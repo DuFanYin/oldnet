@@ -13,7 +13,7 @@ TEST(admit)
 	Settings set = settings_for_tests();
 	set.prompts_at_once = 1;
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);	// home shard 0, stage 0
+	TestNode n(layout, default_link, set, 4, io);	// home shard 0, stage 0
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	CHECK(n.assignment().ready() && n.assignment().shard() == 0 && layout.stage(0) == 0 && layout.last_stage(2));
@@ -64,7 +64,7 @@ TEST(admit)
 	CHECK(n.policies().passed(c2) && started(2) == 2 && n.policies().holds(c1) && n.policies().holds(c2) && started(3) == 0);
 	// an earlier one again: it holds two, so giving one back makes no room; it waits
 	request(5 * S, 0, 50);
-	ticks(5 * S + 1, 6 * S);
+	ticks(5 * S + 1, 6 * S - S / 2);
 	CHECK(started(0) == 0 && n.policies().holds(c1) && n.policies().holds(c2) && n.policies().waits(n.requests().at(0).request));
 	// node 6, of the last stage, has done the prompt's last step (step 0) of 2: not through its prompt
 	// yet, the values of that step are still kept
@@ -151,7 +151,7 @@ TEST(checkpoint_steps)
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 8;
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);
+	TestNode n(layout, default_link, set, 4, io);
 	auto steps = [&](int32_t M, int32_t last) {	// a request of M steps of prompt, its last step `last`
 		std::vector<int32_t> v;
 		for (int32_t i = -1; i <= last + 1; i++)

@@ -49,28 +49,21 @@ void FakeCompute::compute(StepJob &&j)
 	r.job = std::move(j);
 	r.no = ++w.serial;
 	r.ready = true;
-	// a node of a stage that reads tables (the simulation's: stage 0) has the step's rows first, its CPU free meanwhile:
-	// from its storage if it holds them, else from one that does; from none: the shard cannot be computed here, as one
-	// whose load failed (the runtime's: the KV cache lost, the load failed)
+	// a node of a stage that reads tables (the simulation's: stage 0) reads the step's rows of its storage first, its CPU
+	// free meanwhile, if it holds them; else they came with the step, of a node that does (the protocol's: TableRowsPulling)
 	std::optional<uint64_t> rows;
 	const int g = w.layout.stage(shard);
-	if (!bad && w.layout.reads_tables(g) && w.layout.holds_tables(m.id, g)) {
+	const bool given = w.layout.reads_tables(g) && !w.layout.holds_tables(m.id, g);
+	if (!bad && r.job.rows.size() != (given ? w.host.model.rows_bytes(r.job.T) : 0))
+		w.log(std::format("node {}: WRONG: request {} step {}: {} bytes of rows given, for {}", m.id, request_id, r.job.step,
+				  r.job.rows.size(), given ? w.host.model.rows_bytes(r.job.T) : 0));
+	if (!bad && w.layout.reads_tables(g) && !given) {
 		if (const uint64_t ns = rows_read_ns(r.job.T)) {
 			rows = m.storage_reserve(w.now, ns) - w.now;
 			r.ready = false;
 		}
-	} else if (!bad && w.layout.reads_tables(g)) {
-		if (!(rows = rows_ns(g, r.job.T))) {
-			w.rows_none++;
-			m.answer([this, e = load_epoch, request_id, v = r.job.kv_cache_version](Node &k) {
-				k.kv_cache_lost(w.now, e, request_id, v);
-				k.loaded(w.now, e, false);
-			});
-			return;
-		}
-		r.ready = false;
+	} else if (!bad && given)
 		w.rows_remote++;
-	}
 	if (!bad && w.hands_in(g)) {	// the stage before's handoff first: its sum waited for, nothing of its own given
 		begin(r);
 		r.ready = false;
@@ -118,31 +111,9 @@ void FakeCompute::head(uint32_t request_id, int32_t step, std::vector<char> &&in
 	schedule();
 }
 
-std::optional<uint64_t> FakeCompute::rows_ns(int g, int T)
-{
-	const FakeModel &md = w.host.model;
-	const device::StorageSpec &s = w.host.device.storage;
-	for (const int h : rows_order(w.layout, m.id, g))
-		if (hosts.running(h) && net.conn(m.id, h)) {
-			Machine &there = peer(h).m;
-			// a table's rows asked at t: the question there, read in its storage's turn, the answer back
-			auto table = [&](uint64_t t, int rows, double row_bytes) {
-				const double n = (double)T * rows;
-				t += net.latency(m.id, h, 12 + (size_t)n * 4);
-				t = there.storage_reserve(t, s.ns((uint64_t)n, (uint64_t)(n * row_bytes)));
-				return t + net.latency(h, m.id, 8 + (size_t)(n * row_bytes));
-			};
-			return table(table(w.now, md.rows_embd, md.row_embd_bytes), md.rows_ple, md.row_ple_bytes) - w.now;
-		}
-	return std::nullopt;
-}
-
 uint64_t FakeCompute::rows_read_ns(int T) const
 {
-	const device::StorageSpec &s = w.host.device.storage;
-	const FakeModel &md = w.host.model;
-	return s.ns((uint64_t)T * md.rows_embd, (uint64_t)((double)T * md.rows_embd * md.row_embd_bytes)) +
-	       s.ns((uint64_t)T * md.rows_ple, (uint64_t)((double)T * md.rows_ple * md.row_ple_bytes));
+	return w.host.device.storage.ns(w.host.model.rows_of(T), w.host.model.rows_bytes(T));
 }
 
 // the CPU to the step to go first of those that want it, taken from the step computing if that one goes after it. The
@@ -317,7 +288,7 @@ void FakeCompute::add(uint32_t request_id, uint32_t kv_cache_version, int32_t st
 	const uint32_t epoch = load_epoch;
 	m.later_for(0, [this, epoch, request_id, kv_cache_version, step, allreduce, s = out]() mutable {
 		m.protocol_call([this, epoch, request_id, kv_cache_version, step, allreduce, s = std::move(s)]() mutable {
-			m.protocol->sum_out(w.now, epoch, request_id, kv_cache_version, step, allreduce, std::move(s));
+			m.device->node.sum_out(w.now, epoch, request_id, kv_cache_version, step, allreduce, std::move(s));
 		});
 	});
 	sum_in(request_id, kv_cache_version, step, allreduce, std::move(out));
@@ -348,7 +319,7 @@ void FakeCompute::add_slice(uint32_t request_id, uint32_t kv_cache_version, int3
 	const uint32_t epoch = load_epoch;
 	m.later_for(0, [this, epoch, request_id, kv_cache_version, step, allreduce, s = std::move(out)]() mutable {
 		m.protocol_call([this, epoch, request_id, kv_cache_version, step, allreduce, s = std::move(s)]() mutable {
-			m.protocol->sum_out(w.now, epoch, request_id, kv_cache_version, step, allreduce, std::move(s));
+			m.device->node.sum_out(w.now, epoch, request_id, kv_cache_version, step, allreduce, std::move(s));
 		});
 	});
 }
@@ -454,7 +425,7 @@ void FakeCompute::late_callback(const FakeStep &r)
 	const uint64_t acc = r.acc ^ 0x5a5a5a5a5a5a5a5aULL;
 	m.later_for((uint64_t)(w.host.model.step_ms * 1e6 * m.cb.uniform()), [this, job, epoch, allreduce, acc] {
 		m.protocol_call([this, job, epoch, allreduce, acc] {
-			Node &k = *m.protocol;
+			Node &k = m.device->node;
 			const int g = w.layout.stage(shard);
 			if (allreduce < w.own_allreduces(g)) {
 				const AllreduceBytes &b = w.allreduce_bytes[(size_t)g][(size_t)allreduce];
@@ -531,17 +502,12 @@ void FakeCompute::restore(uint32_t request_id, uint32_t, int32_t n_past, std::ve
 	}
 }
 
-// A shard load: every KV cache goes. Read from storage (load_ms), or fetched when another node's storage has it
-// and this one's has not (over the network, sharing the links: Network::bulk) and read as it comes, so that it is
-// read when the fetch ends (the runtime's, runtime/node/shard.h); the fetch fails if its path stays broken for the
-// connection timeout from when it broke, or its source no longer stores the shard when it ends.
-// A read from storage that a later one replaced still ends, and says so with its load epoch; a fetch
-// that ends is in the storage. A fetch stops, failed, as the runtime's (runtime/node/shard.cpp), when a later load
-// replaces it, when the node has failed, or when its source is up again after a restart (the new process does not serve
-// it). In a counterfactual (World::frozen) none ends: the oracle's run is frozen with the nodes on the shards they
-// are on, and one whose load ended would be one it does not have.
-// the shard goes, every KV cache and step with it; a load being read or fetched comes to nothing (load_no moves on)
-void FakeCompute::load(int q, int from, uint32_t epoch)
+// A shard load: every KV cache goes. Read from storage (load_ms): a shard the storage does not hold (the protocol pulls
+// one into it first) is no read, and fails. A read that a later one replaced still ends, and says so with its load
+// epoch. In a counterfactual (World::frozen) none ends: the oracle's run is frozen with the nodes on the shards they are
+// on, and one whose load ended would be one it does not have. The shard goes, every KV cache and step with it; a load
+// being read comes to nothing (load_no moves on)
+void FakeCompute::load(int q, uint32_t epoch)
 {
 	Machine::Outside o(m);
 	for (const auto &[k, r] : steps)
@@ -553,84 +519,23 @@ void FakeCompute::load(int q, int from, uint32_t epoch)
 	ok = false;
 	shard = q;
 	load_epoch = epoch;
-	const uint64_t no = load_no = ++w.serial, life = m.life;
-	net.wanted_changed();	// a fetch for a load this one replaces: stopped now
-	const bool warm = w.host.model.warm && m.incarnation == 1 && from < 0 && w.now < 1000000000ULL;
-	// read (read_ok: the shard is in the storage) after ns
-	auto read = [this, no, q, epoch](bool in_storage, uint64_t ns) {
-		m.storage_use(ns, [this, no, q, epoch, in_storage] {
-			if (w.frozen)
-				return;
-			const bool read_ok = in_storage && store.shards.count(q);
-			w.last_work = w.now;
-			if (load_no == no) {
-				loading = false;
-				ok = read_ok;
-				if (read_ok)
-					m.t_ready = w.now;
-				schedule();
-			}
-			m.answer([this, epoch, read_ok](Node &k) { k.loaded(w.now, epoch, read_ok); });
-		});
-	};
-	if (from < 0 || store.shards.count(q)) {
-		read(true, warm ? 0 : (uint64_t)(w.host.model.load_ms * 1e6));
-		return;
-	}
-	const double size = w.host.model.fetch_ms / 1000 * std::min(net.cfg.up_mbit, net.cfg.down_mbit) * 1e6 / 8;	// fetch_ms on idle links
-	const FakeCompute *src = &peer(from);
-	const uint64_t from_life = src->m.life;
-	auto f = std::make_shared<FetchPieces>();
-	f->src = &src->m;
-	f->wanted = [this, no, life, src, from_life] {
-		return m.life == life && load_no == no && (src->m.life == from_life || src->m.power == Power::off);
-	};
-	f->left = w.host.device.storage.on() ? (uint64_t)size : 0;
-	f->over = f->left == 0;
-	net.bulk(
-		from, m.id, size,
-		[this, src, q, life, read, f](bool fetched) {
-			if (m.life != life)
-				return;
-			fetched = fetched && src->store.shards.count(q);
-			if (!fetched) {
-				f->wanted = [] { return false; };	// its pieces stop
-				read(false, 0);
-				return;
-			}
-			f->net = true;
-			f->done = [this, q, read] {
-				store.shards.insert(q);
-				m.answer([this, q](Node &k) { k.stored(w.now, q); });
-				read(true, 0);	// read as it came
-			};
-			if (f->over && f->written <= w.now)
-				f->done();
-			else if (f->over)
-				m.later_for(f->written - w.now, f->done);
-		},
-		f->wanted);
-	if (!f->over)
-		fetch_piece(f);
-}
-
-void FakeCompute::fetch_piece(const std::shared_ptr<FetchPieces> &f)
-{
-	if (!f->wanted())
-		return;
-	const device::StorageSpec &s = w.host.device.storage;
-	const uint64_t p = std::min<uint64_t>(f->left, device::storage_request), ns = s.ns(f->written ? 0 : 1, p);
-	const uint64_t read = f->src->power == Power::off ? w.now : f->src->storage_reserve(w.now, ns);
-	f->written = m.storage_reserve(std::max(read, f->written), ns);
-	f->left -= p;
-	if (f->left == 0) {
-		f->over = true;
-		if (f->net)
-			m.later_for(f->written - w.now, f->done);
-		return;
-	}
-	const uint64_t across = (uint64_t)((double)p * 8 / (std::min(net.cfg.up_mbit, net.cfg.down_mbit) * 1e6) * 1e9);
-	m.later_for(std::max(read, w.now + across) - w.now, [this, f] { fetch_piece(f); });
+	const uint64_t no = load_no = ++w.serial;
+	const bool warm = w.host.model.warm && m.incarnation == 1 && w.now < 1000000000ULL;
+	const bool stored = store.shards.count(q) > 0;
+	m.storage_use(stored && !warm ? (uint64_t)(w.host.model.load_ms * 1e6) : 0, [this, no, q, epoch] {
+		if (w.frozen)
+			return;
+		const bool read_ok = store.shards.count(q) > 0;	// as the storage holds it now
+		w.last_work = w.now;
+		if (load_no == no) {
+			loading = false;
+			ok = read_ok;
+			if (read_ok)
+				m.t_ready = w.now;
+			schedule();
+		}
+		m.answer([this, epoch, read_ok](Node &k) { k.loaded(w.now, epoch, read_ok); });
+	});
 }
 
 void FakeCompute::corrupt()

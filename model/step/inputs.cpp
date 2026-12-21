@@ -169,6 +169,26 @@ void step_rows(const Hparams &hp, const TableInfo tables[tab_n], const std::vect
 		ple_rows(hp, toks, T, out.ids[tab_ple]);
 }
 
+size_t step_rows_bytes(const Hparams &hp, const TableInfo tables[tab_n], int T)
+{
+	return (size_t)T * ((tables[tab_embd].there ? tables[tab_embd].row_bytes : 0) +
+			    (tables[tab_ple].there ? (size_t)hp.ple_heads * tables[tab_ple].row_bytes : 0));
+}
+
+void read_step_rows(FileRows &f, const TableInfo tables[tab_n], const StepRows &ids, std::vector<char> &out)
+{
+	size_t bytes = 0;
+	for (int t = 0; t < tab_n; t++)
+		bytes += tables[t].there ? ids.ids[t].size() * tables[t].row_bytes : 0;
+	out.resize(bytes);
+	char *at = out.data();
+	for (int t = 0; t < tab_n; t++)
+		if (tables[t].there) {
+			f.read((TableId)t, ids.ids[t].data(), ids.ids[t].size(), at);
+			at += ids.ids[t].size() * tables[t].row_bytes;
+		}
+}
+
 int local_experts(const ModelShard &h, int U, int T, const std::vector<int32_t> &sel, const std::vector<float> &wts,
 		  std::vector<int32_t> &lid, std::vector<float> &lw)
 {

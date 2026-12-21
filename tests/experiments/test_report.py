@@ -16,8 +16,8 @@ from experiments.run.report import core_lines, device_time, report
 
 RUNS_TRIED = ()   # none yet: the counts were renamed after the last run (1213-135340-c30); the next run goes here
 # a node's counts lines: two as a node wrote them, the steps' made up
-NET = ("   {t} node {i}: counts net in_tcp=2 in_udp=28825 in_bytes=82097080 out_tcp=0 "
-       "out_udp=50609 out_bytes=138457881 lost=0 connections_out=0 connections_in=0")
+NET = ("   {t} node {i}: counts net in_udp=28825 in_bytes=82097080 out_udp=50609 out_bytes=138457881 lost=0 "
+       "lost_at_buffer=0")
 PROTOCOL = ("   {t} node {i}: counts protocol pushed=3418 pushed_bytes=75466008 pushed_late=9 "
             "pushed_late_bytes=753828 shown_late=2 pushed_late_all=0 "
             "answered=805 answered_bytes=16277748 checkpoints_pushed=0 checkpoints_pushed_bytes=0 "
@@ -28,7 +28,7 @@ PROTOCOL = ("   {t} node {i}: counts protocol pushed=3418 pushed_bytes=75466008 
             "pieces_whole=3296 pieces_again=0 pieces_wrong=0 pieces_taken=60632 pieces_not_taken=4732 "
             "catch_ups=0 promises_fulfilled=14 missing_by_order=268 refused=0 moves=0 held_most=18514272 "
             "held_most_request=12714144 held_now=6136012 prompts_held_most=1 told_older=0 incarnations_learnt=0 "
-            "chunks_ahead_most=4")
+            "chunks_ahead_most=4 link_idled=1 link_idle_ns=1500000")
 STEPS = ("   {t} node {i}: counts steps decode_steps=3 decode_compute_ns=300000000 decode_allreduce_ns=150000000 "
          "decode_cpu_ns=0 decode_late_ns=10000000 prompt_steps=1 prompt_tokens=4 prompt_compute_ns=400000000 "
          "prompt_allreduce_ns=100000000 prompt_cpu_ns=0 prompt_late_ns=0")
@@ -68,7 +68,8 @@ class MadeUp(unittest.TestCase):
         self.assertIn("node 1: \n", text + "\n")        # restarted, no shard lines: its line all the same
         self.assertIn("faults that never happened (the requests ended first): kill:1@5", text)
         self.assertIn("padding slept, woken after the work was due: 0.02 s of 1.4 s computing", text)
-        self.assertIn("sent, all nodes: 276.9 MB (0 tcp, 101218 udp), dropped going out 0", text)
+        self.assertIn("sent, all nodes: 276.9 MB in 101218 datagrams, dropped going out 0\n", text)
+        self.assertIn("the links up found idle by what waited for them: 2 times, 3.0 ms in all", text)
         self.assertIn("  == CPU busy outside the node cgroups", text)
         self.assertTrue(lines[-1].startswith("FAIL: ") and lines[-1].endswith("(3.0 s of requests)"))
         self.assertEqual(counts[0]["decode_steps"], 3)

@@ -48,12 +48,14 @@ struct StepInput {
 	bool again = false;			// the KV cache's next step is of as many tokens: its graphs are kept (Runner)
 	const int32_t *next = nullptr;		// the KV cache's next step's next_T tokens, if known (a prompt's next
 	int next_T = 0;				// chunk): their table rows are read ahead (Runner: ahead)
+	const std::vector<char> *rows = nullptr;	// the step's rows of the tables, on a node that does not hold them
+							// (RowReader::given)
 };
 
 // Where a step's wall time went, in ns. build: building graphs, allocating them, setting their inputs, reading
 // results back and the host's work between graphs; compute: computing them, and sleeping until the step's work is due
-// on the device (model/run/pad.h), that of its building too. wait: in Communicator::sum, for table rows that come from
-// elsewhere (RowSource::waits), and for the CPU mid-graph (CpuTurn::give). Each named once: STEP_TIMES_COUNTED those a node
+// on the device (model/run/pad.h), that of its building too. wait: in Communicator::sum, and for the CPU mid-graph
+// (CpuTurn::give). Each named once: STEP_TIMES_COUNTED those a node
 // counts as they are, under the same names (runtime/node/compute.h's counts line), STEP_TIMES all of them.
 #define STEP_TIMES_COUNTED(X) \
 	X(late_ns)		/* woken from the padding after the work was due */ \
@@ -147,8 +149,8 @@ struct Runner {
 	bool probes = false;		// keep the named intermediate tensors for checking
 	std::vector<Probe> out_probes;	// last step's
 	StepWatch *watch = nullptr;	// told of each step, if set (the caller's, outliving its steps)
-	// A step's table rows (row_reader.h): from rows.source, the owner's if it sets one (it outlives the Runner), else
-	// from the model's own files
+	// A step's table rows (row_reader.h): of the model's own files, or, on a node that does not hold the tables
+	// (rows.given), with each step (StepInput::rows)
 	RowReader rows;
 	// Set (the caller's, outliving its steps): the Runner sizes graphs, computing none (Sizing above)
 	Sizing *sizing = nullptr;

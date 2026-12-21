@@ -37,9 +37,9 @@ public:
 	static bool of_stage_step(const ValueName &n) { return n.kind == v_hidden || of_allreduce(n); }
 	// what a stage hands on: to the next stage, and the last stage's input to the head
 	static bool handed_on(const ValueName &n) { return n.kind == v_hidden; }
-	// a value of a KV cache's size: a checkpoint, or the KV cache given a node of the same shard; it comes in
-	// pieces, asked for at the taker's pace (BulkPacing::tick)
-	static bool bulk(const ValueName &n) { return n.kind == v_checkpoint || n.kind == v_kv_cache; }
+	// a value of a KV cache's size or larger: a checkpoint, the KV cache given a node of the same shard, a range of a
+	// shard's weights; it comes in pieces, asked for at the taker's pace (BulkPacing::tick)
+	static bool bulk(const ValueName &n) { return n.kind == v_checkpoint || n.kind == v_kv_cache || n.kind == v_shard; }
 	// a value that can be larger than a datagram, and come in pieces: all but a token and the request
 	static bool in_pieces(const ValueName &n) { return of_stage_step(n) || bulk(n); }
 	// a partial sum of the head's all-reduce, of any shard

@@ -9,7 +9,7 @@ Msg value_msg(const NodeRequest &c, const ValueName &n, const Value &v, const No
 {
 	Msg m;
 	m.h = value_msg_header(c, n, v, node, transport);
-	m.data = v.data;
+	m.data = *v.data;
 	return m;
 }
 

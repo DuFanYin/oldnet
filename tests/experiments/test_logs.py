@@ -12,8 +12,8 @@ from experiments.run import MIB
 from experiments.run.measure import budget_of, counts_of, counts_time, memory_from_tsv, memory_lines, shard_events
 from experiments.run.report import in_flight, step_times, summary_of
 
-NET = ("   227.991 node 0: counts net in_tcp=18 in_udp=9578 in_bytes=46398024 out_tcp=82 out_udp=9831 "
-       "out_bytes=15074956 lost=0 connections_out=3 connections_in=2")
+NET = ("   227.991 node 0: counts net in_udp=9578 in_bytes=46398024 out_udp=9831 out_bytes=15074956 lost=0 "
+       "lost_at_buffer=0")
 PROTOCOL = ("   227.991 node 0: counts protocol pushed=384 pushed_bytes=4588568 pulls=1083 pulled_tokens=1083 "
             "held_most=1204416 chunks_ahead_most=3")
 STEPS = ("   227.991 node 0: counts steps decode_steps=63 decode_compute_ns=10448000000 decode_allreduce_ns=3157000000 "
@@ -28,7 +28,7 @@ class Counts(unittest.TestCase):
         self.assertEqual(c["pulled_tokens"], 1083)
         self.assertEqual(c["held_most"], 1204416)
         self.assertEqual((c["decode_steps"], c["decode_compute_ns"], c["prompt_tokens"]), (63, 10448000000, 7))
-        self.assertEqual(list(c)[:2], ["in_tcp", "in_udp"])     # in the order written
+        self.assertEqual(list(c)[:2], ["in_udp", "in_bytes"])   # in the order written
         self.assertNotIn("pushed", counts_of(STEPS))
 
     def test_old_names(self):

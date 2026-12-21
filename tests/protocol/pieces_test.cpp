@@ -7,7 +7,7 @@
 
 using namespace protocol;
 
-// A value larger than a datagram goes in pieces of datagram_max, put together whatever order they come in and
+// A value larger than a piece goes in pieces of piece_max, put together whatever order they come in and
 // from whichever nodes; pieces that do not fit are not taken; the missing ones are wanted by a bitmap, but for one,
 // which their parity puts together
 TEST(pieces)
@@ -29,8 +29,9 @@ TEST(pieces)
 		CHECK(k.add(10, 2, ps[2], 100) == IncomingValue::PieceOutcome::added && k.add(11, 3, ps[0], 100) == IncomingValue::PieceOutcome::added);
 		CHECK(k.add(12, 3, ps[0], 100) == IncomingValue::PieceOutcome::again && k.remaining == 1 && k.bytes == 150 && k.last == 12);
 		CHECK(k.from == (std::vector<std::pair<int, int>>{ { 2, 2 }, { 3, 0 } }));
-		const PullItem w = k.want(ValueName{ v_partial, 1, 4, 3 });
-		CHECK(w.how == PullMode::these && w.count == 3 && w.pieces == std::vector<uint8_t>{ 2 } && !w.wants(0) && w.wants(1) && !w.wants(2));
+		const PullItem w = k.want(ValueName{ v_partial, 1, 4, 3 }, false, these_span_most(1000));	// its bitmap from piece 1
+		CHECK(w.how == PullMode::these && w.count == 3 && w.first == 1 && w.pieces == std::vector<uint8_t>{ 1 } && !w.wants(0) && w.wants(1) &&
+		      !w.wants(2));
 		const std::vector<Msg> only = pieces_of(m.h, m.data, 100, &w);	// the ones wanted alone
 		CHECK(only.size() == 1 && only[0].h.part == (3u << 16 | 1));
 		CHECK(k.add(13, 2, only[0], 100) == IncomingValue::PieceOutcome::whole && k.remaining == 0 && k.whole() == m.data);
@@ -43,7 +44,15 @@ TEST(pieces)
 		IncomingValue k2;
 		CHECK(k2.add(1, 2, ps[1], 100) == IncomingValue::PieceOutcome::added && k2.n_missing() == 1 && k2.missing(0) && !k2.missing(1) && !k2.missing(2));
 		const ValueName n{ v_partial, 1, 4, 3 };
-		CHECK(k2.want(n, true).wants(0) && !k2.want(n, true).wants(2) && k2.want(n).wants(0) && k2.want(n).wants(2));
+		const size_t all = these_span_most(1000);
+		CHECK(k2.want(n, true, all).wants(0) && !k2.want(n, true, all).wants(2) && k2.want(n, false, all).wants(0) && k2.want(n, false, all).wants(2));
+		// of a value of 40 pieces, one come: those wanted span 10 pieces at most from the first (these_span_most), the
+		// rest at a later pull
+		IncomingValue k3;
+		const std::vector<Msg> qs = pieces_of(m.h, std::vector<char>(4000, 1), 100);
+		CHECK(qs.size() == 40 && k3.add(1, 2, qs[5], 100) == IncomingValue::PieceOutcome::added);
+		const PullItem v = k3.want(n, false, 10);
+		CHECK(v.first == 0 && v.wants(0) && !v.wants(5) && v.wants(9) && !v.wants(10) && !v.wants(39));
 	}
 	{	// pieces that do not fit: of another count, beyond it, a middle piece short, one more than max, a count of 1
 		IncomingValue k;
@@ -92,11 +101,11 @@ TEST(pieces)
 					return false;
 			return true;
 		};
-		PieceRun r = PieceRun::of(m.h, m.data, 100);
+		PieceRun r = PieceRun::of(m.h, bytes_of(std::vector<char>(m.data)), 100);
 		CHECK(r.count() == 3 && same(r.msgs(), ps));
 		const std::vector<char> par = parity_bytes(m.data, 100);
 		r.with_parity = true;
-		r.parity = &par;
+		r.parity = bytes_of(std::vector<char>(par));
 		std::vector<Msg> all = ps;
 		all.push_back(ps.back());
 		all.back().h.part = 3u << 16 | parity_index;
@@ -105,7 +114,7 @@ TEST(pieces)
 		r.first = 1;
 		r.with_parity = false;
 		CHECK(same(r.msgs(), std::vector<Msg>(ps.begin() + 1, ps.end())));
-		PieceRun f = PieceRun::of(m.h, m.data, 100);
+		PieceRun f = PieceRun::of(m.h, bytes_of(std::vector<char>(m.data)), 100);
 		f.last = 1;
 		f.in_turn = true;
 		f.in_turn_ms = 5;
@@ -116,10 +125,10 @@ TEST(pieces)
 		w.count = 3;
 		w.first = 1;
 		w.pieces = { 2 };	// piece 2 alone
-		PieceRun only = PieceRun::of(m.h, m.data, 100);
+		PieceRun only = PieceRun::of(m.h, bytes_of(std::vector<char>(m.data)), 100);
 		only.w = &w;
 		CHECK(same(only.msgs(), pieces_of(m.h, m.data, 100, &w)) && only.msgs().size() == 1);
-		PieceRun whole = PieceRun::of(m.h, m.data, 250);	// of one datagram: it alone, with no parity
+		PieceRun whole = PieceRun::of(m.h, bytes_of(std::vector<char>(m.data)), 250);	// of one datagram: it alone, with no parity
 		whole.with_parity = true;
 		Msg one = m;
 		one.h.part = 0;
@@ -201,7 +210,8 @@ TEST(pieces)
 		CHECK(k.asked.waiting == 8 && k.asked.next == 8 && k.to_ask() == 32);
 		CHECK(k.add(11, 4, piece(0), 100) == IncomingValue::PieceOutcome::added && k.came(0, 11) == 0 && k.asked.waiting == 7);
 		int asked_again = 0;
-		PullItem w = k.ask(n, 6, 12, asked_again);
+		const size_t span = these_span_most(1000);
+		PullItem w = k.ask(n, 6, 12, asked_again, span);
 		CHECK(w.count == 40 && w.first == 8 && asked_again == 0 && k.asked.waiting == 13 && k.asked.next == 14);
 		for (int i = 8; i < 14; i++)
 			CHECK(w.wants(i));
@@ -209,15 +219,21 @@ TEST(pieces)
 		CHECK(k.add(13, 4, piece(2), 100) == IncomingValue::PieceOutcome::added && k.came(2, 13) == 0 && k.asked.waiting == 11 && k.asked.again == std::vector<int>{ 1 });
 		CHECK(k.add(20, 4, piece(8), 100) == IncomingValue::PieceOutcome::added && k.came(8, 20) == 8 && k.asked.waiting == 5);	// the ask's first: a trip of 8 ns
 		// 3 to 7, of the burst, passed too: missing
-		w = k.ask(n, 3, 21, asked_again);
+		w = k.ask(n, 3, 21, asked_again, span);
 		CHECK(asked_again == 3 && w.first == 1 && w.wants(1) && !w.wants(2) && w.wants(3) && w.wants(4) && !w.wants(5) && k.asked.waiting == 8 &&
 		      k.asked.next == 14);
 		k.all_missing();
 		CHECK(k.asked.waiting == 0 && k.asked.all_missing && k.asked.since == 20 && k.to_ask() == 37);
-		w = k.ask(n, 100, 30, asked_again);
+		w = k.ask(n, 100, 30, asked_again, span);
 		CHECK(asked_again == 11 && k.asked.since == 20 && w.first == 1 && k.asked.next == 40 && k.asked.waiting == 37 && k.to_ask() == 0);
+		// an ask spans 4 pieces at most from its first (these_span_most): the rest neither wanted nor taken as asked
+		IncomingValue j;
+		j.burst(40, 8, 10);
+		j.all_missing();
+		w = j.ask(n, 100, 11, asked_again, 4);
+		CHECK(asked_again == 4 && w.first == 0 && w.wants(3) && !w.wants(4) && j.asked.waiting == 4 && j.asked.next == 8 && j.to_ask() == 36);
 	}
-	{	// a node: its partial sum pushed in pieces of datagram_max; the other shard's put together
+	{	// a node: its partial sum pushed in pieces of piece_max; the other shard's put together
 		TestBed b;
 		const RequestDelivery &d = b.d();
 		const NodeRequest &c = d.request;
@@ -238,12 +254,12 @@ TEST(pieces)
 		CHECK(b.n->counts().pieces_whole == 1 && d.receiving.none_incoming());
 		// a piece of it, or its parity, come late, after the partial sums went to the compute side to
 		// be added: not taken (taken, it would begin the value anew, its other pieces taken for missing and pulled again)
-		b.io.out.clear();
+		b.fresh();
 		b.n->message(++b.t, Msg(vs[1]));
 		b.n->message(++b.t, parity_piece(v, 2));
 		b.n->tick(b.t + ms_ns(b.set.missing_timeout_ms) + ms_ns(b.set.tick_ms));
 		CHECK(c.computing().adding() == 0 && d.receiving.none_incoming() && b.n->counts().pieces_not_taken == 2 &&
-		      std::none_of(b.io.out.begin(), b.io.out.end(), [](const auto &o) { return o.second.h.type == MsgKind::pull; }));
+		      std::none_of(b.io.sent().begin(), b.io.sent().end(), [](const auto &o) { return o.second.h.type == MsgKind::pull; }));
 	}
 	{	// node 0: its partial sum pushed to its group's node of the stage's other shard (node 1), in pieces, their parity
 		// after them: nothing after the last would show it missing; the parity is their bytes XORed, then the last

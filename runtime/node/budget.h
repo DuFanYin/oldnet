@@ -48,7 +48,6 @@ struct Budget {
 	// memory the most up to the settings' with which the heaviest node still fits it. Every node takes the plan's
 	int retention_chunks = 0, kept_wanted = 0;
 	UdpBuffers udp;			// the UDP sockets' buffers (runtime/net.h, udp_bufs), in the network item
-	int fetch = 0;			// a fetch's socket buffers, each way (runtime/node/fetch.h, fetch_buf), in it too
 	std::vector<NodeBudget> node;	// by stage: every node of it (the most of its ranks)
 	std::vector<int> table_stages;	// the stages whose layers read a table, by the division (Layout::table_stages)
 	uint64_t memory = 0;		// a node's, the plan's (0: not said: nothing is refused)
@@ -72,19 +71,26 @@ struct Budget {
 Budget layout_budget(const model::GgufModel &g, const protocol::Layout &layout, const protocol::Link &link, const protocol::Settings &set, int64_t graph_cap,
 		     const device::DeviceSpec &dev, const model::Stages *given = nullptr);
 Budget plan_budget(const RunPlan &p);		// the plan's (its model opened, metadata only)
+// The plan of a node's process as it runs: p with what its budget b decides: the stages whose layers read a table (their
+// nodes hold those tables, or ask for their rows: Layout::table_stages), and what fits in flight and kept, which the
+// protocol keeps to (Settings: chunks_in_flight, steps_in_flight, retention_chunks; the chunks kept are those between a
+// prompt's checkpoints too: every node's budget is the plan's, so every shard takes them at the same steps)
+RunPlan node_plan(RunPlan p, const Budget &b);
 Budget plan_budget(const model::GgufModel &g, const RunPlan &p);	// ... on its model g: the plan's division, if it says one
 
-// What the network takes at most on a node whose largest message by TCP is msg_most bytes, whose UDP sockets ask udp
-// (net.h) and whose fetches' sockets fetch bytes each way (fetch.h, fetch_buf): the sockets' buffers as the kernel counts
-// them (twice what is asked of it), conn_max connections each way (endpoint.h: whatever the network's size), the
-// fetches served and one fetched, and the messages held, as the runtime caps them
-uint64_t network_bound(uint64_t msg_most, const UdpBuffers &udp, int fetch);
-// Whether the buffers of a node's sockets fit the device's limits (b.max): its UDP sockets', and each way tcp_buf,
-// a fetch's (fetch) and rows_buf (buf_over). "" if they fit (or the limits are not said), else which does not and the limit.
-std::string bufs_over(const UdpBuffers &b, int fetch);
-// ... and the tables' rows across the network (runtime/node/rows.h) on a node of stage g: on a stage that reads tables
-// (Layout::table_stages) a connection to a node that holds them; on a stage whose nodes hold some, the connections
-// such a node serves and one answer
-uint64_t rows_bound(const protocol::Layout &layout, int g);
+// What the network takes at most on a node whose UDP sockets ask udp (net.h): the sockets' buffers as the kernel counts
+// them (twice what is asked of it), the datagrams held until the core has sent them, and a shard's ranges (v_shard,
+// Link::shard_range_bytes), two at a time (protocol::shard_ranges_in_turn): those it pulls into its storage, of each of
+// Link::bulk_holders holders and waiting to be written (ShardPulling), and those it gives (BulkGiving). Each is the same
+// at any scale
+uint64_t network_bound(const UdpBuffers &udp, const protocol::Link &link);
+// Whether the buffers of a node's UDP sockets fit the device's limits (b.max, buf_over). "" if they fit (or the limits
+// are not said), else which does not and the limit.
+std::string bufs_over(const UdpBuffers &b);
+// ... and the tables' rows on a node of stage g, rows_chunk a chunk's of the stage's tables
+// (protocol/node/delivery/table_rows.h): on a stage that reads tables (Layout::table_stages), a step's coming and given
+// the compute side (a node that does not hold them); on a stage whose nodes hold some, those read for others
+// (protocol::rows_reads_most)
+uint64_t rows_bound(const protocol::Layout &layout, int g, uint64_t rows_chunk);
 
 }	// namespace runtime

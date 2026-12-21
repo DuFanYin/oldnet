@@ -134,7 +134,7 @@ class DeviceSpec(unittest.TestCase):
         lines = self.plan([])
         self.assertFalse([x for x in lines if x.startswith("host_gbs")])   # no host number in the device's
         for want in ("pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 23926 10536 3200 10100", "storage_mbs 20",
-                     "storage_ms 0.5", "socket_max 16777216 16777216", "link_up_mbit 20", "link_down_mbit 100",
+                     "storage_ms 0.5", "socket_max 4194304 4194304", "link_up_mbit 20", "link_down_mbit 100",
                      "link_delay_ms 20", "link_jitter_ms 2", "link_loss 0.001"):
             self.assertIn(want, lines)
         self.assertFalse([x for x in lines if x.startswith("multicast")])
@@ -148,13 +148,11 @@ class DeviceSpec(unittest.TestCase):
         self.assertIn("datagram_max 2100", self.plan(["--datagram-max", "2100"]))
         self.assertIn("link_up_mbit 10", self.plan(["--up-mbit", "10"]))
         self.assertFalse([x for x in lines if x.startswith("set link_") or x.startswith("set datagram_max")])
-        # emulated, tc netem gives the links their rates and delay; on the host they have none, and the runtime paces
-        # them, no delay
-        self.assertIn("pace_link 0", lines)
+        # emulated, tc netem gives the links their rates and delay; on the host they have none: no delay, and the
+        # link up's rate only the protocol's own pace (protocol/link.h), as everywhere
         on_host = cli.options(["--stages", "2", "--P", "2"], checking=False)
         with tempfile.TemporaryDirectory() as d:
             host_lines = cli.plan_lines(on_host, Path(d))
-            self.assertIn("pace_link 1", host_lines)
             self.assertIn("link_delay_ms 0", host_lines)
             self.assertIn("link_up_mbit 20", host_lines)
 

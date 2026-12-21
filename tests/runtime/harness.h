@@ -30,8 +30,6 @@
 #include "runtime/net.h"
 #include "runtime/node/cpu_turns.h"
 #include "runtime/node/disk_storage.h"
-#include "runtime/node/fetch.h"
-#include "runtime/node/rows.h"
 #include "runtime/run_plan.h"
 #include "tests/check.h"
 
@@ -91,7 +89,7 @@ inline std::string plan_with(const std::string &lines)
 {
 	static int k = 0;
 	const std::string path = "/tmp/runtime-tests-plan-" + std::to_string(getpid()) + "-" + std::to_string(k++);
-	std::ofstream(path) << "model m.gguf\ndir /tmp\nlayout 1 1 1\nnode 0 127.0.0.1 9000\n" << lines;
+	std::ofstream(path) << "model m.gguf\ndir /tmp\nlayout 1 1 1\nnode 0 127.0.0.1 9000\ncoordinator 0 127.0.0.1 12000\n" << lines;
 	return path;
 }
 
@@ -108,14 +106,30 @@ inline bool plan_refused(const std::string &path)
 	return refused;
 }
 
-// a plan of a node at each port, in order (a layout of as many: endpoint k at ports[k])
+// a plan of a node at each port, in order (a layout of as many: endpoint k at ports[k]), and each node's coordinator
+// endpoint at a port of its own (endpoint N + k)
 inline RunPlan plan_of(const std::vector<int> &ports)
 {
 	RunPlan p;
 	p.layout.N = (int)ports.size();
 	for (int pt : ports)
 		p.addr.push_back({ lo, pt });
+	for (size_t k = 0; k < ports.size(); k++)
+		p.addr.push_back({ lo, free_port() });
 	return p;
+}
+// endpoint id of plan p, as a process that hosts it binds it (Endpoint::At)
+inline Endpoint::At at_of(const RunPlan &p, int id)
+{
+	Endpoint::At a{ id, "", 0 };
+	plan_address(p, id, a.ip, a.port);
+	return a;
+}
+// a process's buffers for datagrams alone (a requester's, a test's)
+inline UdpBuffers test_bufs(const RunPlan &p)
+{
+	const DatagramRoom r = datagram_room(p.layout, p.link, p.set, 0, 0, 0, 0);
+	return udp_buffers(r.in, r.out, p.dev.sock);
 }
 
 // the loop run until done() or s seconds: whether done

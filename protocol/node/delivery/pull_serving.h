@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "protocol/link.h"
+#include "protocol/node/assignment/stored_shards.h"
 #include "protocol/node/base/node_log.h"
 #include "protocol/node/delivery/request_delivery.h"
 #include "protocol/node/delivery/own_record.h"
@@ -24,14 +25,16 @@
 namespace protocol {
 
 // What this node gives in bulk, of no request's things (BulkGiving): a checkpoint asked for, read and given at the
-// taker's pace behind what else this node sends; and whether a checkpoint or a KV cache given to a node is in flight.
+// taker's pace behind what else this node sends; a range of a shard its storage holds, alike; and whether a checkpoint or
+// a KV cache given to a node is in flight.
 // In flight: a pull of a checkpoint this node holds goes later, in pieces as a value goes (pieces.h), at the taker's
 // pace, behind what else this node sends; one already in flight to the node that pulls it is not sent again: the
 // answer says it is coming (name_in_flight).
 class BulkGiving {
 public:
-	BulkGiving(const NodeContext &node, NodeCounts &counts, Transport &transport, StoredCheckpoints &checkpoints)
-		: node(node), counts(counts), transport(transport), checkpoints(checkpoints)
+	BulkGiving(const NodeContext &node, const Link &link, NodeCounts &counts, Transport &transport, StoredCheckpoints &checkpoints,
+		   StoredShards &shards)
+		: node(node), link(link), counts(counts), transport(transport), checkpoints(checkpoints), shards(shards)
 	{
 	}
 
@@ -49,11 +52,25 @@ public:
 	void checkpoint_read(const NodeRequest &c, const ValueName &n, const std::vector<char> &data,
 			     const std::map<ReturnPath, std::vector<PullItem>> &to) const;
 
+	// A pull of range W(q, r) of a shard (of no request; ShardPulling at the taker, by piece from the first): the pieces
+	// asked given, the way the pull came, if this node's storage holds the shard (its bytes still held on the link up at
+	// once, else read: shard_range_read); else word
+	// that it gives none (none): the shard not stored here, or it gives as many ranges as it may at once
+	// (shard_ranges_in_turn: what one taker asks of it fills its link up), so that what it holds for them is the same
+	// whoever asks: the taker asks another node
+	void give_shard_range(const PullItem &w, const ReturnPath &from) const;
+	void shard_range_read(const ValueName &n, const std::vector<char> &data, const std::map<ReturnPath, std::vector<PullItem>> &to) const;
+	void shard_range_none(const ValueName &n, const ReturnPath &asker, int32_t why) const;
+
 private:
+	void answer_shard_range(const ValueName &n, const ReturnPath &asker, const std::vector<char> &data, const PullItem &w) const;
+
 	const NodeContext &node;
+	const Link &link;
 	NodeCounts &counts;
 	Transport &transport;
 	StoredCheckpoints &checkpoints;
+	StoredShards &shards;
 };
 
 // What serving pulls uses of the node (the node holds one, and each PullServing is made of it and a request)
@@ -112,7 +129,7 @@ private:
 	void give_value(const PullItem &w, const ValueName &vn, const Value &v, bool made_here, PullAnswer &a);
 	// slice n of a sum this node holds whole, cut from it (none: it holds none, or its bytes are not known)
 	std::optional<Value> cut_slice(const ValueName &n) const;
-	void answer(const PullAnswer &a, Msg &&m, bool reliable);
+	void answer(const PullAnswer &a, Msg &&m);
 	void say_not(const PullAnswer &a);
 	Msg request_msg() const;
 	bool give_kv_cache(const PullItem &w, const ReturnPath &from, bool *waiting = nullptr);

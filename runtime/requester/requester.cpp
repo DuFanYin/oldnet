@@ -1,7 +1,7 @@
 // requester --plan <file> --id <n >= 2N> --ip <ip> --port <p> --req-id <c> --prompt <file> --n-gen <k>
 //                 --out <file> [--timeout <s>]
 // One request of a run: the protocol's requester (protocol/requester/requester.h) on a real network. It listens on
-// ip:port (TCP and UDP), sends the request to every node in the plan, takes the tokens its coordinator hands on and pulls
+// ip:port (UDP), sends the request to every node in the plan, takes the tokens its coordinator hands on and pulls
 // those it lacks, and ends when it has the k tokens, writing to <out>:
 //   tokens <id>...                    the generated tokens
 //   ms <t>...                         when each came, since it sent the request
@@ -96,16 +96,19 @@ try {
 			prompt.push_back(t);
 		fclose(f);
 	}
+	log_owner(std::format("requester {}: ", id));
 	Loop loop;
-	Requester *rq = nullptr;
-	Endpoint net(plan, id, ip, port, loop, [&rq](Msg &&m) { rq->message(device_ns(), std::move(m)); });
-	Requester requester(plan.layout, plan.set, net, id, request_id, prompt, n_gen);
-	rq = &requester;
-	loop.log_slow("requester " + std::to_string(id) + ": ", [&net](const std::string &s) { net.log(s); });
+	HostDevice dev(loop, device::CoreCosts{});	// a device of its own that charges nothing
+	const DatagramRoom room = datagram_room(plan.layout, plan.link, plan.set, 0, 0, 0, 0);
+	Endpoint net(plan, { Endpoint::At{ id, ip, port } }, loop, dev, udp_buffers(room.in, room.out, plan.dev.sock));
+	Uplink up(plan.link);	// the process's link up: the requester's alone
+	Requester requester(plan.layout, plan.set, net.way_out(id), up, id, request_id, prompt, n_gen);
+	loop.log_slow("", [](const std::string &s) { log_own(s); });
 	if (!fits(requester.request(), plan.set.n_ctx))
 		throw std::runtime_error(std::format("requester {}: {} prompt tokens and {} to generate do not fit in the nodes' {} positions", id, prompt.size(),
 		    n_gen, plan.set.n_ctx));
-	net.start();
+	net.start([&requester](int, Msg &&m) { requester.message(device_ns(), std::move(m)); },
+		  [&requester] { requester.woken(device_ns()); });
 	const uint64_t t0 = device_ns();
 	requester.start(t0);
 	int code = 0;
@@ -126,7 +129,7 @@ try {
 		}
 	});
 	process_ending();
-	net.log("requester " + std::to_string(id) + ": " + net.counts_line());
+	log_own(net.counts_line(id));
 	write_out(out_path, requester);
 	return code;
 } catch (const std::exception &e) {

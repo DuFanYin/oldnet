@@ -28,6 +28,8 @@
 #include "protocol/node/base/node_clock.h"
 #include "protocol/node/base/node_log.h"
 #include "protocol/node/delivery/bulk_pulling.h"
+#include "protocol/node/delivery/shard_pulling.h"
+#include "protocol/node/delivery/table_rows.h"
 #include "protocol/node/delivery/checkpoint_copies.h"
 #include "protocol/node/request/actions.h"
 #include "protocol/node/request/coordinator_role.h"
@@ -48,20 +50,24 @@ namespace protocol {
 
 class Node {
 public:
-	Node(const Layout &l, const Link &k, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st, CoordinatorRoleHost &h)
+	// up: the device's link up, which the coordinators the device holds send through too
+	Node(const Layout &l, const Link &k, const Settings &s, int id, NodeNetwork &n, Uplink &up, ComputeSide &c, NodeStorage &st,
+	     CoordinatorRoleHost &h)
 		: layout(l), link(k), set(s), id(id), net(n), cmp(c), store(st), coordinator_host(h), log(id, n), directory_(l, id), contacts(l, s),
-		  assignment_(layout, set, id, clock_, log, counts_, directory_, contacts, cmp, store),
-		  transport(layout, link, set, id, net, clock_, contacts, directory_, assignment_.shard()),
+		  stored_shards_(store, cmp, link), assignment_(layout, set, id, clock_, log, counts_, directory_, contacts, cmp, store, stored_shards_),
+		  transport(layout, link, set, id, net, up, clock_, contacts, directory_, assignment_.shard()),
 		  checkpoints_(store, log, clock_, set, layout, id, assignment_.shard()),
+		  shard_pulling_(assignment_.context(), link, counts_, log, stored_shards_, down),
+		  rows_pulling_(assignment_.context(), link, counts_, transport, down), rows_giving(assignment_.context(), link, counts_, transport, store),
 		  pushing_(assignment_.context(), link, counts_, transport, requests_),
 		  own_record_(layout, set, id, clock_, log, assignment_, directory_, contacts, checkpoints_, requests_, pushing_),
 		  actions_(assignment_.context(), log, cmp), kv_cache_chain(assignment_.context(), cmp, checkpoints_, log, actions_),
 		  computing(assignment_.context(), link, cmp, counts_, log, actions_, [this] { measure(); }),
 		  coordinator_role(assignment_.context(), assignment_),
-		  giving(assignment_.context(), counts_, transport, checkpoints_),
+		  giving(assignment_.context(), link, counts_, transport, checkpoints_, stored_shards_),
 		  pull_serving{ assignment_.context(), link, counts_, transport, own_record_, pushing_, giving, computing.allreduce_forms() },
 		  checkpoint_copies{ assignment_.context(), counts_, transport, checkpoints_ },
-		  bulk_pulling{ assignment_.context(), counts_, transport, checkpoints_, down, pushing_ }, bulk_pacing(bulk_pulling, link),
+		  bulk_pulling{ assignment_.context(), counts_, transport, checkpoints_, down, pushing_ }, bulk_pacing(bulk_pulling, link, shard_pulling_.receiving()),
 		  pull_timing_{ assignment_.context(), pushing_ },
 		  pulling{ assignment_.context(), link, counts_, transport, bulk_pulling, down, pull_timing_, pushing_ },
 		  record_exchange(layout, link, set, id, clock_, counts_, directory_, assignment_, own_record_, transport, requests_)
@@ -100,7 +106,12 @@ public:
 	void checkpoint_read_done(uint64_t t, uint32_t request_id, int32_t q, int32_t step, bool ok, std::vector<char> &&data);
 	void checkpoint_written(uint64_t t, uint32_t request_id, int32_t q, int32_t step);	// the storage wrote it
 	void loaded(uint64_t t, uint32_t load_epoch, bool ok);	// a shard load done, or not (node_records.cpp)
-	void stored(uint64_t t, int shard);			// a shard its storage now holds (node_records.cpp)
+	// range r of shard q read from the storage for the nodes that pulled it (ok: its bytes `data`); written into it, pulled
+	void shard_read_done(uint64_t t, int q, int r, bool ok, std::vector<char> &&data);
+	void shard_written(uint64_t t, int q, int r);
+	// the rows of request request_id's step `step` of the tables stage g reads, read from the storage for the node that
+	// asked them (ok: their bytes `data`)
+	void rows_read_done(uint64_t t, uint32_t request_id, int g, int32_t step, bool ok, std::vector<char> &&data);
 	void coordinator_ended(uint64_t t, uint32_t request_id);	// its device's coordinator of the request ended by itself (CoordinatorRoleHost)
 
 	// The run's givens
@@ -119,6 +130,7 @@ public:
 		return it == requests_.end() ? nullptr : &it->second.request;
 	}
 	const Assignment &assignment() const { return assignment_; }
+	const ShardPulling &shard_pulling() const { return shard_pulling_; }
 	const OwnRecord &own_record() const { return own_record_; }
 	const NodeCounts &counts() const { return counts_; }
 	const Directory &directory() const { return directory_; }
@@ -129,6 +141,22 @@ public:
 	const NodeClock &clock() const { return clock_; }
 
 private:
+	// An event of the node's, from its start (the time set: NodeClock::event_at) to its end. What waits for its device's
+	// link up goes at both (Transport::pace), as far as the link is free: at the start what earlier events queued, so that
+	// its decisions see the link as it is now; at the end what it queued too, in the link's order (lane now first, as
+	// sent), whatever order it was queued in. Nothing goes in between
+	struct Event {
+		Event(Node &n, uint64_t t) : n(n)
+		{
+			n.clock_.event_at(t);
+			n.transport.pace();
+		}
+		~Event() { n.transport.pace(); }
+		Event(const Event &) = delete;
+		Event &operator=(const Event &) = delete;
+		Node &n;
+	};
+
 	// What the node is besides: its devices, its things, its requests and the rules. A thing's state is its own (only
 	// its methods write it).
 	NodeNetwork &net;
@@ -144,10 +172,14 @@ private:
 	Directory directory_;
 	Contacts contacts;	// what this node heard from each node and coordinator, and sent it (Transport's)
 	std::map<uint32_t, RequestDelivery> requests_;	// a request's things are written by their own methods (request_delivery.h)
+	StoredShards stored_shards_;	// the shards its storage holds
 	Assignment assignment_;	// where it is: its shard, readiness, load
 	Transport transport;
 	Downlink down{ link, set };	// its link down: what came on it lately, the trips of the pieces it asked (BulkPulling's)
 	StoredCheckpoints checkpoints_;	// those its storage holds
+	ShardPulling shard_pulling_;	// a shard it is to load pulled into its storage
+	TableRowsPulling rows_pulling_;	// on a stage that reads tables it does not hold, a step's rows of them
+	TableRowsGiving rows_giving;	// ... and those it holds, read for others
 	// pushing, an optimization, which the protocol's core knows only as Pushes (built before what takes it as Pushes: a
 	// reference to it as its base is taken only once its construction has begun)
 	Pushing pushing_;
@@ -172,11 +204,15 @@ private:
 	// ---- The node itself (node.cpp): a message as it came (the request it is of; a coordinator's poll), what is done
 	// once every poll period, a request's part of a tick
 	void handle(Msg &&m, int via);
+	void shard_msg(Msg &m, const ReturnPath &from);
+	void shard_pull_msg(const Msg &m, const ReturnPath &from);
+	void rows_msg(Msg &m);
+	void load_failed();
 	RequestDelivery *request_of_msg(const Msg &m);
 	void poll_msg(RequestDelivery &d, const Msg &m, const ReturnPath &from);
 	void period();
 	void tick_request(RequestDelivery &d);
-	void drain_uplink();
+	void push_copies();
 	void judged(uint64_t now);
 	std::set<std::pair<uint32_t, int>> failed;	// ... the endpoints it takes to have failed: (0, a node), (a request, -1)
 
@@ -205,7 +241,8 @@ private:
 	std::vector<int> leaving_shard();
 	void told_moved(std::vector<int> whom);
 	void coordinator_role_due();
-	void assign(int q, int from, uint32_t request_id, int by);
+	void assign(int q, uint32_t request_id, int by);
+	void move_to(int q);
 	void take_over(const NodeRequest &c);
 	void step_down(const NodeRequest &c, int to);
 	void coordinator_role_ends(uint32_t request_id);
@@ -222,6 +259,7 @@ private:
 	// of a partial sum (pushed, then the nodes promised it told); the next step begun; the all-reduce gathered, what is made here pushed as it is made; what
 	// it waits for looked at; the request the compute side gives back something of; a request given back where stage 0
 	// has too many in their prompt at once (Policies::to_give_back); catching up begun
+	void request_msg_in(RequestDelivery &d, Msg &&m);
 	void request_in(RequestDelivery &d, const Msg &m);
 	void value_made(RequestDelivery &d, const ValueName &n);
 	void slices_made(RequestDelivery &d, uint32_t allreduce, int32_t step);

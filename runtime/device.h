@@ -1,7 +1,6 @@
 // A device on the host (docs/compute.md, Nodes as devices): what a process's endpoints (endpoint.h) share of the
 // device it stands for. A node's process is one device, its node's endpoint and its coordinator endpoint on it; a
 // requester's endpoint has one of its own that charges nothing.
-// - Its link up, where the network gives it no rate of its own (link_free).
 // - Its one core (device/core.h): the kernel's network work is charged to it as high work, a datagram taken in (take)
 //   and one sent (sent), and so is the protocol's own, by the instructions the loop's thread retires in each event of
 //   the protocol (a turn of the core: what it did before each datagram it sends, then the rest at its end); an event
@@ -26,15 +25,11 @@
 
 namespace runtime {
 
-struct Endpoint;
-
 struct HostDevice {
 	HostDevice(Loop &loop, const device::CoreCosts &costs, const device::StorageSpec &storage = {});
 	HostDevice(const HostDevice &) = delete;
 	HostDevice &operator=(const HostDevice &) = delete;
 
-	std::vector<Endpoint *> endpoints;	// its endpoints (each adds itself)
-	uint64_t link_free = 0;		// pacing its link up: when all its endpoints sent so far will have left it
 
 	device::SharedDevice shared;
 	bool charged() const { return shared.costs.on(); }
@@ -43,7 +38,14 @@ struct HostDevice {
 	bool counts_work() const { return shared.costs.instruction_ps > 0; }
 	bool free() const;	// nothing waits for it, and the high work charged so far is done
 	uint64_t free_at() const { return shared.free_at(); }
-	void run(std::function<void()> f);	// an event of the protocol: now if the core is free, else in its turn
+	void run(std::move_only_function<void()> f);	// an event of the protocol: now if the core is free, else in its turn
+	// an event from another thread (the compute's, the storage's) or for the loop's next pass (one endpoint of the
+	// device to another): run in the loop's thread, in its turn of the core. What it uses lives until the loop stops:
+	// the process holds it longer than the loop runs (runtime/node/node.cpp)
+	void post(std::move_only_function<void()> f)
+	{
+		loop.post([this, f = std::move(f)]() mutable { run(std::move(f)); });
+	}
 	// a message the protocol takes in, f, that reached the node at `at` (the kernel's stamp; 0: the time of the event
 	// being run, or now when none is): in charged from then, or from when the core is free if later; f, an event at
 	// that time
@@ -96,7 +98,7 @@ struct HostDevice {
 
 private:
 	Loop &loop;
-	std::deque<std::pair<uint64_t, std::function<void()>>> waiting;	// since when, the event
+	std::deque<std::pair<uint64_t, std::move_only_function<void()>>> waiting;	// since when, the event
 	bool turn_set = false;			// a turn of the waiting scheduled (drain)
 	bool in_turn = false;			// an event is being run, at turn_at on the core
 	uint64_t turn_at = 0;

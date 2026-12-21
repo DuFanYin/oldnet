@@ -25,6 +25,7 @@ RunPlan read_plan(const std::string &path)
 	double cache_kib = -1, link_up_mbit = Link{}.up_mbit, link_down_mbit = Link{}.down_mbit, link_delay_ms = Link{}.delay_ms,
 	       link_jitter_ms = Link{}.jitter_ms, link_loss = Link{}.loss;
 	std::vector<std::pair<std::string, std::string>> sets;
+	std::vector<std::pair<std::string, int>> addr;	// by endpoint (node and coordinator lines)
 	std::string line;
 	while (std::getline(f, line)) {
 		std::istringstream in(line);
@@ -45,11 +46,6 @@ RunPlan read_plan(const std::string &path)
 			in >> link_loss;
 		else if (k == "datagram_max")
 			in >> datagram_max;
-		else if (k == "pace_link") {
-			int on = 0;
-			in >> on;
-			p.pace_link = on != 0;
-		}
 		else if (k == "dir")
 			in >> p.dir;
 		else if (k == "layout")
@@ -119,8 +115,6 @@ RunPlan read_plan(const std::string &path)
 			in >> p.dev.storage.mbs;
 		else if (k == "storage_ms")
 			in >> p.dev.storage.ms;
-		else if (k == "fetch_mbs")
-			in >> p.fetch_mbs;
 		else if (k == "log_t0")
 			in >> p.log_t0;
 		else if (k == "dilation")
@@ -133,20 +127,24 @@ RunPlan read_plan(const std::string &path)
 			std::getline(in >> std::ws, p.calibrated);
 			in.clear();
 		}
-		else if (k == "node") {
-			int id, port;
+		else if (k == "node" || k == "coordinator") {	// node n's endpoint, or the coordinator endpoint of its device
+			int n, port;
 			std::string ip;
-			in >> id >> ip >> port;
-			if (id != (int)p.addr.size())
-				throw std::runtime_error(std::format("plan {}: node {} out of order", path, id));
-			p.addr.push_back({ ip, port });
+			in >> n >> ip >> port;
+			if (n < 0 || n >= N)
+				throw std::runtime_error(std::format("plan {}: {} {} out of the layout's {} nodes", path, k, n, N));
+			addr.resize((size_t)(2 * N));
+			addr[(size_t)(k == "node" ? n : N + n)] = { ip, port };
 		} else
 			throw std::runtime_error(std::format("plan {}: unknown line: {}", path, line));
 		if (in.fail())
 			throw std::runtime_error(std::format("plan {}: bad line: {}", path, line));
 	}
-	if (G < 1 || P < 1 || N < 1 || (int)p.addr.size() != N || p.model.empty() || p.dir.empty())
-		throw std::runtime_error(std::format("plan {}: needs model, dir, layout G P N and N node lines", path));
+	p.addr = std::move(addr);
+	if (G < 1 || P < 1 || N < 1 || (int)p.addr.size() != 2 * N ||
+	    std::any_of(p.addr.begin(), p.addr.end(), [](const auto &a) { return a.second <= 0; }) || p.model.empty() || p.dir.empty())
+		throw std::runtime_error(std::format("plan {}: needs model, dir, layout G P N, and a node and a coordinator line for each node",
+						     path));
 	if (!p.division.empty() && (int)p.division.size() != G - 1)
 		throw std::runtime_error(std::format("plan {}: a division of {} stages: {} first layers, not {}", path, G, G - 1, p.division.size()));
 	if (p.threads > 1 && p.dev.padded())
@@ -177,9 +175,9 @@ RunPlan read_plan(const std::string &path)
 	for (const auto &[n, v] : sets)
 		if (!set_setting(p.set, n, v))
 			throw std::runtime_error(std::format("plan {}: no setting {}, or {} is not a value of it", path, n, v));
-	const int most = (int)(max_datagram - sizeof(MsgHeader));	// a datagram's data, at most
-	if (p.link.datagram_max < 1 || p.link.datagram_max > most)
-		throw std::runtime_error(std::format("plan {}: datagram_max 1 to {}", path, most));
+	const int most = (int)(max_datagram - 2 * sizeof(MsgHeader));	// a message's data at most: it, and a relay of it, in a datagram
+	if (p.link.piece_max() < 1 || p.link.datagram_max > most)	// a piece of a byte at least
+		throw std::runtime_error(std::format("plan {}: datagram_max {} to {}", path, 1 + device::parity_tail_bytes, most));
 	return p;
 }
 
@@ -222,11 +220,10 @@ std::vector<std::string> device_lines(const device::DeviceFacts &d, double host_
 
 bool plan_address(const RunPlan &p, int e, std::string &ip, int &port)
 {
-	const int n = p.layout.device_of(e);
-	if (n < 0 || n >= (int)p.addr.size())
+	if (e < 0 || e >= (int)p.addr.size())
 		return false;
-	ip = p.addr[(size_t)n].first;
-	port = p.addr[(size_t)n].second + (p.layout.is_coordinator(e) ? coordinator_port_offset : 0);
+	ip = p.addr[(size_t)e].first;
+	port = p.addr[(size_t)e].second;
 	return true;
 }
 

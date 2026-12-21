@@ -62,7 +62,7 @@ FileRows::~FileRows()
 			close(fd);
 }
 
-bool FileRows::read(TableId t, const int32_t *ids, size_t n, char *dst)
+void FileRows::read(TableId t, const int32_t *ids, size_t n, char *dst)
 {
 	const TableInfo &ti = tab[t];
 	if (!ti.there)
@@ -85,7 +85,6 @@ bool FileRows::read(TableId t, const int32_t *ids, size_t n, char *dst)
 			done += (size_t)r;
 		}
 	}
-	return true;
 }
 
 }	// namespace model

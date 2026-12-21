@@ -101,7 +101,7 @@ TEST(start_over)
 		who[2] = s.rec(2, false);
 		who[6] = s.rec(6, false);
 		for (int k = 0; k < 4; k++)
-			s.token(1 * S + 1, 0, k, 70 + k);
+			s.token(s.now + 1, 0, k, 70 + k);
 		CHECK(s.c.done());
 		for (int t = 2; t <= 8; t++)
 			s.period(t * S, who);
@@ -124,7 +124,7 @@ TEST(start_over)
 TEST(assign)
 {
 	// Assign: the nodes of shard 3 never answer. Not there once failure_timeout_ms has passed; then the shard is given a node that
-	// is not the lowest-numbered good one of its shard, one that stores the shard before one that would have to fetch
+	// is not the lowest-numbered good one of its shard, one that stores the shard before one that would have to pull
 	// it.
 	{
 		Scene s;
@@ -139,7 +139,7 @@ TEST(assign)
 		const Msg *m = assign(s.net, &to);
 		std::vector<NodeProgress> keep;
 		CHECK(m && s.c.counts().assigns == 1 && to == 6);	// 4 and 5 could go too; 6 stores shard 3
-		CHECK(m->h.to == 3 && m->h.pos == -1 && m->h.attempt == (1u << 20));
+		CHECK(m->h.to == 3 && m->h.attempt == (1u << 20));
 		// by request, the node that stays on the shard it leaves and how far that one is
 		CHECK(read_keep(*m, keep) && keep == (std::vector<NodeProgress>{ { 1, 2, make_attempt(1, -1), -1 } }));
 		CHECK(s.c.counts().recomputations.empty());	// a node of shard 3 would take the empty KV cache: not broken
@@ -190,23 +190,24 @@ TEST(assign)
 			s.period(t * S, who);
 		CHECK(s.c.counts().assigns == 0 && s.c.counts().recomputations.empty());
 	}
-	// nobody who can go stores the shard: it is fetched from a node that does
-	{
+	// nobody who can go stores the shard: one goes all the same while a node of the view stores it (node 2 stores shards 2
+	// and 3): it pulls the shard's weights itself (ShardPulling); with none storing it, none goes (Assignments::held_elsewhere)
+	for (const bool stored : { true, false }) {
 		Scene s;
 		auto who = s.all();
 		for (int n : { 3, 6, 7 })
 			who.erase(n);
+		if (!stored)
+			who[2].stores = { 2 };
 		for (int t = 2; t <= 6; t++)
 			s.period(t * S, who);
 		int to = -1;
 		const Msg *m = assign(s.net, &to);
 		std::vector<NodeProgress> keep;
-		CHECK(m && to == 4 && m->h.to == 3 && m->h.pos == 2);	// node 2 stores shards 2 and 3
-		CHECK(read_keep(*m, keep) && keep == (std::vector<NodeProgress>{ { 1, 0, make_attempt(1, -1), -1 } }));
+		CHECK(!stored ? !m && s.c.counts().assigns == 0 : m && to == 4 && m->h.to == 3);
+		CHECK(!stored || (read_keep(*m, keep) && keep == (std::vector<NodeProgress>{ { 1, 0, make_attempt(1, -1), -1 } })));
 	}
-	// Two shards assigned at once, both shards fetched, both stored by nodes 0 and 1: from different
-	// nodes (the lowest-numbered for both would put two fetches on one link). Once the nodes are
-	// ready on their shards their fetches are over.
+	// Two shards assigned at once, neither stored by the nodes that go, both by nodes 0 and 1: each node pulls its own
 	{
 		Scene s;
 		auto who = s.all();
@@ -220,17 +221,17 @@ TEST(assign)
 			s.period(t * S, who);
 		const auto v = s.net.of(MsgKind::assign);
 		CHECK(v.size() == 2 && s.c.counts().assigns == 2);
-		std::map<int, std::pair<int, int>> got;		// shard -> node, its shard's source
+		std::map<int, int> got;		// shard -> node
 		for (const auto *e : v)
-			got[e->second.h.to] = { e->first, e->second.h.pos };
-		CHECK(got == (std::map<int, std::pair<int, int>>{ { 2, { 4, 0 } }, { 3, { 5, 1 } } }));
+			got[e->second.h.to] = e->first;
+		CHECK(got == (std::map<int, int>{ { 2, 4 }, { 3, 5 } }));
 	}
-	// The fetches a coordinator started count until their nodes are ready on their shards (Assignments::refresh): node 4
-	// fetching shard 2 from node 0, shard 3 goes from node 1; once node 4 is ready on shard 2, from node 0 again
+	// Whether a node that does not store a shard can have its weights: another node of the view stores it (not the node
+	// itself), not suspect (Assignments::held_elsewhere)
 	{
 		Layout layout = ring_layout(2, 2, 8, 2);
 		Settings set = scene_settings();
-		NodeView nodes(layout, set, 1);	// started at 1 s: the times below a moment later each
+		NodeView nodes(layout, set, 1);
 		nodes.start(1 * S);
 		std::vector<ViewEntry> ans(layout.N);
 		for (int n : { 0, 1, 4, 5 }) {
@@ -238,49 +239,16 @@ TEST(assign)
 			r.shard = layout.home(n);
 			r.ready = true;
 			r.version = 1u << 20;
-			r.stores = n < 2 ? std::vector<int>{ 0, 1, 2, 3 } : std::vector<int>{ n % 4 };
+			r.stores = n == 0 ? std::vector<int>{ 0, 1, 2, 3 } : std::vector<int>{ n % 4 };
 			r.requests = { RequestStatus{ 1, make_attempt(1, -1), -1, true } };
 			ans[n].t = 1 * S;
 		}
-		auto view = [&](uint64_t t) {
-			View v(nodes, t);
-			for (int n : { 0, 1, 4, 5 })
-				v.add(n, ans[n]);
-			return v;
-		};
+		View v(nodes, 1 * S + 1);
+		for (int n : { 0, 1, 4, 5 })
+			v.add(n, ans[n]);
 		Assignments a(layout, set);
-		View v = view(1 * S + 1);
-		CHECK(a.fetch_from(4, 2, v) == 0);
-		a.assigned(4, 2, ans[4].record.version, 0, 1 * S + 1, 1);
-		CHECK(a.fetch_from(5, 3, v) == 1);
-		ans[4].record.shard = 2;
-		ans[4].record.ready = false;
-		ans[4].record.version++;
-		View w = view(1 * S + 2);
-		a.refresh(w);
-		CHECK(a.fetch_from(5, 3, w) == 1);	// node 4 loads shard 2 still
-		ans[4].record.ready = true;
-		View r = view(1 * S + 3);
-		a.refresh(r);
-		CHECK(a.fetch_from(5, 3, r) == 0);
-	}
-	// A source that is moving itself (node 0, loading shard 0) comes after one that is ready
-	// (node 1), though nothing is fetched from either.
-	{
-		Scene s;
-		auto who = s.all();
-		for (int n : { 3, 4, 7 })
-			who.erase(n);
-		who[0].ready = false;
-		who[0].stores = { 0, 3 };
-		who[1].stores = { 1, 3 };
-		who[2].stores = who[6].stores = { 2 };
-		who[5].stores = { 1 };
-		for (int t = 2; t <= 6; t++)
-			s.period(t * S, who);
-		int to = -1;
-		const Msg *m = assign(s.net, &to);
-		CHECK(m && to == 5 && m->h.to == 3 && m->h.pos == 1);
+		CHECK(a.held_elsewhere(4, 2, v) && a.held_elsewhere(4, 1, v));		// node 0 stores 2; nodes 0 and 1 store 1
+		CHECK(!a.held_elsewhere(0, 2, v) && !a.held_elsewhere(4, 9, v));	// only node 0 itself; no such shard
 	}
 	// the node does not take the assignment (its guard): it has done a step since its record, and is farther on
 	// than node 2, named to stay. Its refusal carries its record as it is, which the coordinator takes: node 6 stays
@@ -297,7 +265,7 @@ TEST(assign)
 		std::vector<NodeProgress> keep;
 		CHECK(m && to == 6 && read_keep(*m, keep) && keep == (std::vector<NodeProgress>{ { 1, 2, make_attempt(1, -1), -1 } }));
 		who[6] = s.rec(6, true, make_attempt(1, -1), 0);
-		s.tell(6 * S + 1, 6, who[6], rec_refuse, 3);
+		s.tell(s.now + 1, 6, who[6], rec_refuse, 3);
 		CHECK(s.c.nodes().of(6).record.requests.at(0).done == 0);
 		s.period(7 * S, who);
 		m = assign(s.net, &to);
@@ -343,10 +311,8 @@ TEST(assign)
 	}
 }
 
-// Whom to assign, and whence it fetches: of the nodes that can go, those that store the shard first, then, on a stage that
-// reads the tables, those that hold them by the layout (Layout::holds_tables), then by number; the
-// shard is fetched from a node that is ready before one that is moving itself, then from one with fewer fetches going
-// from it, then the lowest-numbered.
+// Whom to assign: of the nodes that can go, those that store the shard first, then, on a stage that reads the tables,
+// those that hold them by the layout (Layout::holds_tables), then by number. Where the weights come from is the node's.
 TEST(assign_order)
 {
 	// 2 stages of 2 shards, 12 nodes: n, n + 4 and n + 8 on shard n mod 4, node n storing shards n mod 4
@@ -385,21 +351,8 @@ TEST(assign_order)
 	CHECK(order() == (std::vector<int>{ 6, 10, 5, 9, 4, 8 }));
 	layout.table_stages = { 0 };
 
-	// node 4 fetches shard 3, which nodes 2, 6 and 10 store: from the lowest-numbered, node 2
-	CHECK(as.fetch_from(4, 3, fresh) == 2);
-	// one that is ready, or has fewer fetches going from it, comes first
-	ans[2].record.ready = false;
-	CHECK(as.fetch_from(4, 3, fresh) == 6);
-	ans[2].record.ready = true;
-	{	// node 9 fetching shard 3 from node 2, as an assignment the coordinator sent says (Assignments::assigned)
-		Assignments a(layout, set);
-		a.assigned(9, 3, 0, 2, 1 * S, 0);
-		CHECK(a.fetch_from(4, 3, fresh) == 6);
-	}
-
-	// The two together, by the answers to the polls (2 stages of 2 shards, 8 nodes: nodes n and n + 4 on
-	// shard n). Shard 3's nodes never answer; no node that can go (4, 5, 6) stores shard 3, nodes 1 and
-	// 2 do. Node 4 goes and fetches the shard from node 1.
+	// By the answers to the polls (2 stages of 2 shards, 8 nodes: nodes n and n + 4 on shard n). Shard 3's nodes never
+	// answer; no node that can go (4, 5, 6) stores shard 3, nodes 1 and 2 do. Node 4 goes, and pulls the shard of them.
 	Scene sc;
 	auto who = sc.all();
 	who.erase(3);
@@ -411,7 +364,7 @@ TEST(assign_order)
 		sc.period(t * S, who);
 	int to = -1;
 	const Msg *m = assign(sc.net, &to);
-	CHECK(m && m->h.to == 3 && to == 4 && m->h.pos == 1);
+	CHECK(m && m->h.to == 3 && to == 4);
 }
 
 // Recompute: a shard without a KV cache that can progress has the coordinator recompute only when a step still to be made needs it. The
@@ -500,7 +453,7 @@ TEST(checkpoints_coordinator)
 		who[5].checkpoints = { CheckpointEntry{ 2, 3, 8 } };	// another request's
 		s.period(2 * S, who);
 		CHECK(s.net.poll.completed_checkpoint == -1);	// no token yet: step 0's not had
-		s.tokens(2 * S + 1, 9);
+		s.tokens(s.now + 1, 9);
 		s.period(3 * S, who);
 		CHECK(s.net.poll.completed_checkpoint == 0);
 		s.period(4 * S, who);
@@ -517,7 +470,7 @@ TEST(checkpoints_coordinator)
 			who[n].checkpoints.push_back(CheckpointEntry{ 1, n, 16 });
 		s.period(6 * S, who);
 		CHECK(s.net.poll.completed_checkpoint == 8);
-		s.tokens(6 * S + 1, 17);
+		s.tokens(s.now + 1, 17);
 		s.period(7 * S, who);
 		CHECK(s.net.poll.completed_checkpoint == 16);
 		// shard 3's checkpoints at 8 and 16 no longer heard of: it only rises
@@ -538,7 +491,7 @@ TEST(checkpoints_coordinator)
 	{	// the same with shard 3's X(3, 16) still held: from it
 		Scene s(2, 40);
 		s.set.checkpoint_every = 8;
-		s.tokens(1 * S + 1, 17);
+		s.tokens(s.now + 1, 17);
 		auto who = s.all();
 		for (int n = 0; n < 4; n++)
 			who[n].checkpoints = { CheckpointEntry{ 1, n, 8 }, CheckpointEntry{ 1, n, 16 } };
@@ -553,7 +506,7 @@ TEST(checkpoints_coordinator)
 	{	// a checkpoint its storage has not written yet does not make the completed checkpoint
 		Scene s(2, 40);
 		s.set.checkpoint_every = 8;
-		s.tokens(1 * S + 1, 9);
+		s.tokens(s.now + 1, 9);
 		auto who = s.all();
 		for (int n = 0; n < 4; n++)
 			who[n].checkpoints = { CheckpointEntry{ 1, n, 0 }, CheckpointEntry{ 1, n, 8, n != 1 } };
@@ -563,7 +516,7 @@ TEST(checkpoints_coordinator)
 	{	// another coordinator's attempt, followed: the completed checkpoint stays, and the polls tell it
 		Scene s(2, 40);
 		s.set.checkpoint_every = 8;
-		s.tokens(1 * S + 1, 9);
+		s.tokens(s.now + 1, 9);
 		auto who = s.all();
 		for (int n = 0; n < 4; n++)
 			who[n].checkpoints = { CheckpointEntry{ 1, n, 0 }, CheckpointEntry{ 1, n, 8 } };
@@ -578,7 +531,7 @@ TEST(checkpoints_coordinator)
 	{	// The locations: a checkpoint counts on any node that holds it, on its shard or not, storing it or not
 		Scene s(2, 40);
 		s.set.checkpoint_every = 8;
-		s.tokens(1 * S + 1, 9);
+		s.tokens(s.now + 1, 9);
 		auto who = s.all();
 		for (int n = 0; n < 3; n++)
 			who[n].checkpoints = { CheckpointEntry{ 1, n, 8 } };

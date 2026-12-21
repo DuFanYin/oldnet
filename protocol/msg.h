@@ -40,8 +40,7 @@ enum class MsgKind : uint16_t {		// MsgHeader::type
 	poll,			// a coordinator -> every node, every poll period (PollMsg)
 	assign,		// a coordinator -> a node: load shard `to`; attempt = the version of the node's record
 				// the coordinator saw (an assignment is of no request: the field holds the 64-bit
-				// version); pos = a node to fetch the shard from (-1: the node stores it);
-				// data: per request, the node that stays on the shard it leaves and how
+				// version); data: per request, the node that stays on the shard it leaves and how
 				// far that node's record said it is (AssignMsg)
 	kv_cache_ask,		// a node -> the nodes of its own shard: send me the KV cache; step = the last step
 				// of the KV cache it has (no_step: none): only one farther on is of use
@@ -55,13 +54,20 @@ enum class MsgKind : uint16_t {		// MsgHeader::type
 				// store the shard by the layout and are not on it, or in answer to a pull of
 				// v_checkpoint; its name in the header as a value's (BulkHeader), and like a value in
 				// pieces when larger than a datagram (part: pieces.h). Data: a Snapshot (pack_snapshot)
+	shard,			// a range of a shard's weights, v_shard W(q, r), in answer to a pull of it (of no request):
+				// its name in the header as a value's (BulkHeader), in pieces as a checkpoint's. With no
+				// data: not given here (NotGiven)
+	rows_ask,		// a node -> a node that holds the tables stage g reads (Layout::holds_tables): the rows of
+				// step i of request `request_id`, v_rows W(g, i), and the tokens they are of (RowsAsk)
+	rows,			// the rows, in answer: their name in the header as a value's (BulkHeader), in pieces as the
+				// request itself. With no data: not given here (NotGiven)
 };
 
 // a message kind's name, as reports say it ("?": not a kind)
 constexpr std::string_view msg_kind_name(uint16_t k)
 {
 	constexpr std::string_view names[] = { "request", "value", "pull", "record", "poll", "assign", "kv_cache_ask", "kv_cache",
-					       "relay", "checkpoint" };
+					       "relay", "checkpoint", "shard", "rows_ask", "rows" };
 	const unsigned i = (unsigned)k - std::to_underlying(MsgKind::request);
 	return i < std::size(names) ? names[i] : "?";
 }
@@ -98,6 +104,12 @@ enum ValueKind : uint8_t {
 	v_kv_cache,	// Z(q, i): a node of shard q's KV cache after step i, given to a node of q that asked for
 			// one (KV cache transfer); at = q. It comes as a MsgKind::kv_cache, its pieces of one node's copy, as a
 			// checkpoint's; what is missing of them is pulled by name
+	v_shard,	// W(q, r): range r of shard q's weights (Link::shard_range_bytes), as the storages that hold the
+			// shard hold it, the same bytes on every one; at = q, step = r. Of no request: it comes as a
+			// MsgKind::shard
+	v_rows,		// W(g, i): a request's step i's rows of the tables stage g reads (model/tables.h), as stored, each
+			// table's in the order of the step's tokens; at = g, step = i. Read of the storage of a node that
+			// holds the tables for one that does not (MsgKind::rows_ask, MsgKind::rows)
 };
 
 // The head's all-reduce: every shard holds rows of the head (model/model.h: head_rows of the S shards). The last
@@ -483,6 +495,20 @@ struct PullMsg {
 };
 void encode(Msg &m, const PullMsg &p);
 bool decode(const Msg &m, PullMsg &p);
+// the questions (PullMode::ask, PullMode::say: 12 bytes each) a pull of one datagram holds, of max bytes of data
+constexpr size_t pull_questions_most(size_t max)
+{
+	return (max - sizeof(int32_t)) / 12;
+}
+// the pieces a PullMode::these item may want from its first, at most: its bitmap, eight a byte, in a pull of max bytes
+// of data alone (IncomingValue::want, ask). The rest are wanted at a later pull
+constexpr size_t these_span_most(size_t max)
+{
+	return (max - sizeof(int32_t) - 12 - 6) * 8;
+}
+// p's items in as many pulls as their data needs, in order, each of max bytes of data at most and with p's waited_ms;
+// an item is never cut (one alone fits: these_span_most). Their header head's
+std::vector<Msg> pull_msgs(const Msg &head, const PullMsg &p, size_t max);
 
 // MsgKind::record with a node's record: why it is told (rec_periodic, rec_poll, rec_no, rec_refuse, rec_ready: flags); the
 // number of the poll it answers (rec_poll: step); the shard the assignment not taken named (rec_refuse: to); of a "no"
@@ -499,6 +525,10 @@ struct RecordMsg {
 };
 void encode(Msg &m, const RecordMsg &r);
 bool decode(const Msg &m, RecordMsg &r);
+// r in as many messages as its data needs, each of max bytes of data at most and a whole record: its names split among
+// them; of the reports of the nodes a poll asked of (NodeRecord::heard), those that fit, in order (the coordinator asks
+// of the rest at its next polls). Their header head's
+std::vector<Msg> record_msgs(const Msg &head, RecordMsg r, size_t max);
 // MsgKind::record rec_of: other nodes' records, as far as the sender's directory has them (data: int32 how many, then 20 bytes
 // each: int32 the node, int32 its shard, uint32 ready, uint64 the version; read as far as the data goes); in answer to
 // a record of the receiver told older than the one the sender has (RecordExchange::older_record), the counter of that
@@ -548,14 +578,32 @@ void encode(Msg &m, const PollMsg &p);
 bool decode(const Msg &m, PollMsg &p);
 
 // MsgKind::assign: the shard to load (to); the version of the node's record the coordinator saw (an assignment is of no request:
-// attempt holds the 64-bit version); a node to fetch the shard from (pos; -1: the node stores it). Data: by request,
-// the node that stays on the shard it leaves and how far that node's record said it is.
+// attempt holds the 64-bit version). Data: by request, the node that stays on the shard it leaves and how far that node's
+// record said it is. Where the shard's weights come from is the node's (its storage, or the nodes that hold it).
 struct AssignMsg {
 	int32_t shard = -1;
 	uint64_t version = 0;
-	int32_t fetch_from = -1;
 	std::vector<NodeProgress> farthest;
 };
+// MsgKind::shard or MsgKind::rows without data: `name`, asked of the node's storage, is not given here, and why (aux): the
+// storage holds none of it (not_stored), or the node gives as many as it may at once (giving_most): ask another node
+constexpr int32_t not_stored = 0, giving_most = 1;
+struct NotGiven {
+	ValueName name;
+	int32_t why = not_stored;
+};
+void encode(Msg &m, const NotGiven &s);
+bool decode(const Msg &m, NotGiven &s);	// false: a piece, not this
+// MsgKind::rows_ask: the rows asked (what.name: v_rows W(g, i); PullMode::all, or the pieces wanted) and the tokens they
+// are of: the step's T, after those before them its rows need (ComputeSide::rows_history). Data: int32 T, int32 how many
+// tokens, the tokens, then `what` as a pull's item (PullMsg)
+struct RowsAsk {
+	PullItem what;
+	int32_t T = 0;
+	std::vector<int32_t> tokens;
+};
+void encode(Msg &m, const RowsAsk &a);
+bool decode(const Msg &m, RowsAsk &a);	// false: not of v_rows, or not whole
 void encode(Msg &m, const AssignMsg &a);
 bool decode(const Msg &m, AssignMsg &a);
 

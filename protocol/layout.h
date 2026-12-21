@@ -33,9 +33,9 @@ struct Layout {
 
 	int home(int n) const { return n % S; }
 	// whether node n's storage holds the tables stage g reads (none if it reads none): it holds a shard of stage g by
-	// the layout, and those tables once with it, however many it holds. A fetch moves a shard's weights alone: a node
-	// on a shard of such a stage that does not hold its tables reads each step's rows from one that does
-	// (runtime/node/rows.h)
+	// the layout, and those tables once with it, however many it holds. A shard pulled moves its weights alone: a node
+	// on a shard of such a stage that does not hold its tables has each step's rows of one that does
+	// (protocol/node/delivery/table_rows.h)
 	bool holds_tables(int n, int g) const
 	{
 		if (n < 0 || n >= (int)stores.size() || !reads_tables(g))
@@ -88,9 +88,5 @@ std::vector<int> block_starts(int S, int c);
 
 // G stages of P shards, N nodes (node n's home shard is n mod S), each storing the shards of its home's block (at most c)
 Layout block_layout(int G, int P, int N, int c);
-
-// The nodes that hold the tables stage g reads (Layout::holds_tables) in the order node n asks them for rows
-// (runtime/node/rows.h): round from n's place
-std::vector<int> rows_order(const Layout &layout, int n, int g);
 
 }	// namespace protocol

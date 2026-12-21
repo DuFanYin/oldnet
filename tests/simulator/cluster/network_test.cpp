@@ -1,7 +1,6 @@
 // Tests of the simulated network (simulator/cluster/network.h): the links, which queue, on messages sent by hand, no protocol
-// running: a receiver's link down serves messages in the order they reach it, not in the order they were sent; a
-// connection still delivers in order, its messages late for their lost segments as TCP repairs them; a value's pieces
-// each at their own time, each lost on its own, at random or in runs; cuts, one way or both, and who reaches whom
+// running: a receiver's link down serves messages in the order they reach it, not in the order they were sent; a value's
+// pieces each at their own time, each lost on its own, at random or in runs; cuts, one way or both, and who reaches whom
 // following them.
 #include <cmath>
 #include <cstdio>
@@ -57,13 +56,13 @@ struct NetBench : EndpointProcesses {
 		n.burst = burst;
 		return n;
 	}
-	void send(uint64_t t, int from, int to, uint32_t tag, size_t bytes, bool reliable)
+	void send(uint64_t t, int from, int to, uint32_t tag, size_t bytes)
 	{
-		events.at(t, [this, from, to, tag, bytes, reliable] {
+		events.at(t, [this, from, to, tag, bytes] {
 			Msg m = make_msg(MsgKind{}, tag, 0, 0, 0);
 			m.h.src = from;
 			m.data.resize(bytes);
-			net.send(from, to, std::move(m), reliable);
+			net.send(from, to, std::move(m));
 		});
 	}
 	// a value's pieces, tagged first, first + 1, ...: as the protocol sends them (NodeNetwork::datagrams_to)
@@ -106,33 +105,17 @@ TEST(network)
 {
 	// Node 0 sends node 1 a megabyte (its link up busy 400 ms), then node 2 a small message (X): X gets to
 	// node 2's link down after the megabyte has left. 1 ms later node 3 sends node 2 a small message (Y), which gets
-	// there long before X (by 21 ms, or 61 with a connection's handshake): it must not wait for X. Datagrams, then
-	// connections.
-	for (int reliable = 0; reliable < 2; reliable++) {
+	// there long before X (by 21 ms): it must not wait for X
+	{
 		NetBench n(0);
-		n.send(0, 0, 1, 1, 1000000, reliable);
-		n.send(0, 0, 2, 2, 100, reliable);
-		n.send(1000000, 3, 2, 3, 100, reliable);
+		n.send(0, 0, 1, 1, 1000000);
+		n.send(0, 0, 2, 2, 100);
+		n.send(1000000, 3, 2, 3, 100);
 		n.run_until(2000000000ULL);
 		const Got *x = n.of(2), *y = n.of(3);
 		const bool ok = x && y && y->t < x->t && y->t < 100000000ULL && x->t > 400000000ULL;
-		CHECK(ok, std::format("{}: a message sent later that gets to the receiver's link down first goes first "
-			 "(Y at {:.2f} ms, before X at {:.2f} ms; Y before 100 ms)", reliable ? "connections" : "datagrams",
-			 y ? y->t / 1e6 : -1.0, x ? x->t / 1e6 : -1.0));
-	}
-	// A connection from node 0 to node 4, half a megabyte then a small message, with jitter: delivered in order, the
-	// small one after the large one (store-and-forward of whole messages alone would let it pass)
-	{
-		NetBench n(10);
-		n.send(0, 0, 4, 1, 500000, true);
-		n.send(0, 0, 4, 2, 100, true);
-		n.send(0, 0, 4, 3, 100000, true);
-		n.send(0, 0, 4, 4, 10, true);
-		n.run_until(2000000000ULL);
-		bool in_order = n.got.size() == 4;
-		for (size_t i = 0; in_order && i < 4; i++)
-			in_order = n.got[i].tag == i + 1 && (i == 0 || n.got[i].t >= n.got[i - 1].t);
-		CHECK(in_order, std::format("a connection, with jitter: its 4 messages in order ({} delivered)", n.got.size()));
+		CHECK(ok, std::format("a message sent later that gets to the receiver's link down first goes first "
+			 "(Y at {:.2f} ms, before X at {:.2f} ms; Y before 100 ms)", y ? y->t / 1e6 : -1.0, x ? x->t / 1e6 : -1.0));
 	}
 	// A value of 100 pieces of 1200 bytes, node 0 to node 1: each a packet, leaving the link up after the one before
 	// (its header and 1200 bytes at 20 Mbit/s), 20 ms across, through the link down (at 100 Mbit/s) as it comes: the
@@ -143,7 +126,7 @@ TEST(network)
 		n.run_until(2000000000ULL);
 		size_t times = 0;
 		const bool order = n.in_order(&times);
-		const double bits = (sizeof(MsgHeader) + 1200) * 8.0, up = bits / 20e3, down = bits / 100e3;	// ms
+		const double bits = (double)device::NetworkSpec{}.wire_bytes(1200) * 8.0, up = bits / 20e3, down = bits / 100e3;	// ms
 		const double first = n.got.empty() ? -1 : n.got.front().t / 1e6, last = n.got.empty() ? -1 : n.got.back().t / 1e6;
 		const double want_first = up + 20 + down, want_last = 100 * up + 20 + down;
 		CHECK(n.got.size() == 100 && order && times == 100 && std::abs(first - want_first) < 0.01 && std::abs(last - want_last) < 0.01,
@@ -174,61 +157,13 @@ TEST(network)
 			 burst > 1 ? "1750 - 1990" : "1860 - 1940", burst > 1 ? "more than 4" : "less than 1.5", n.got.size(),
 			 order ? "in order" : "NOT in order", times, run));
 	}
-	// A connection's message under loss, the function itself: segments 120 us apart, a round trip of 0.8 ms,
-	// the timeout 200 ms
-	{
-		const uint64_t seg = 120000, rtt = 800000, rto = 200000000;
-		auto late = [&](int n, std::vector<std::pair<int, int>> lost) {
-			std::vector<int> l(n);
-			for (auto [s, k] : lost)
-				l[s] = k;
-			return tcp_late(l, seg, rtt, rto);
-		};
-		const uint64_t third = late(10, { { 2, 1 } }), last = late(10, { { 9, 1 } }), twice = late(10, { { 9, 2 } }),
-			       none = late(10, {}), first3 = late(3, { { 0, 1 } }), fast_twice = late(10, { { 0, 2 } });
-		CHECK(third == rtt - 4 * seg && last == rto && twice == 3 * rto && none == 0 && first3 == rto - 2 * seg &&
-			      fast_twice == 3 * seg + rtt + rto - 9 * seg, std::format("TCP's repair: of 10 segments the third lost late by a round trip less 4 segments "
-			 "({:.3f} ms), the last by the timeout ({:.3f}), the last twice by 3 timeouts ({:.3f}), none 0 ({:.3f}); of 3 the "
-			 "first by the timeout less 2 segments ({:.3f}); of 10 the first twice by 3 segments, a round trip and the "
-			 "timeout less 9 segments ({:.3f})", third / 1e6, last / 1e6, twice / 1e6, none / 1e6, first3 / 1e6, fast_twice / 1e6));
-	}
-	// 200 messages of 20 segments over a connection from node 0 to node 1, with and without 5% of packets lost,
-	// one a second, then 15 ms apart (each 11.6 ms of the link up): each late by its repair (a round trip, 40 ms, at
-	// most when three later segments come; the timeout, 200 ms, else), all delivered in order; 15 ms apart, those behind
-	// one being repaired wait for it (head of line)
-	for (const uint64_t apart : { 1000000000ULL, 15000000ULL }) {
-		const size_t bytes = 20 * 1448 - sizeof(MsgHeader) - 100;
-		NetBench n0(0), n(0, 0.05);
-		for (NetBench *b : { &n0, &n }) {
-			for (uint32_t i = 0; i < 200; i++)
-				b->send(i * apart, 0, 1, i + 1, bytes, true);
-			b->run_until(200 * apart + 5000000000ULL);
-		}
-		size_t times = 0, slow = 0, mid = 0, held = 0;
-		const bool order = n.in_order(&times) && n0.got.size() == 200;
-		for (size_t i = 0; order && i < n.got.size() && i < n0.got.size(); i++) {
-			const uint64_t late = n.got[i].t - n0.got[i].t;
-			slow += late >= 195000000;
-			mid += late > 45000000 && late < 195000000;
-			held += i && n.got[i].t == n.got[i - 1].t && late >= 150000000;
-		}
-		if (apart == 1000000000ULL) {
-			CHECK(n.got.size() == 200 && order && slow >= 20 && slow <= 52 && mid == 0, std::format("200 messages of 20 segments, a second apart, 5% of packets lost: all in order, "
-				 "20 - 52 late by 195 ms or more, none late by 45 - 195 ms ({} delivered, {}, {} late by 195 ms "
-				 "or more, {} by 45 - 195 ms)", n.got.size(), order ? "in order" : "NOT in order", slow, mid));
-		} else {
-			CHECK(n.got.size() == 200 && order && held > 0, std::format("200 messages of 20 segments, 15 ms apart, 5% of packets lost: all in order, "
-				 "some held behind one being repaired, delivered with it 150 ms late or more ({} delivered, {}, "
-				 "{} held)", n.got.size(), order ? "in order" : "NOT in order", held));
-		}
-	}
 	// Cuts: node 0 cut from node 1 one way, a datagram each way: 1 to 0 comes, 0 to 1 does not. Node 0 cut from the rest:
 	// it reaches nobody, and who reaches whom follows (the sets kept are made again); healed, it reaches all again
 	{
 		NetBench n(0);
 		const int one = n.net.add_cut({ 0 }, { 1 }, true);
-		n.send(0, 0, 1, 1, 100, false);
-		n.send(0, 1, 0, 2, 100, false);
+		n.send(0, 0, 1, 1, 100);
+		n.send(0, 1, 0, 2, 100);
 		n.run_until(1000000000ULL);
 		const bool oneway = !n.of(1) && n.of(2) && !n.net.reachable(0, 1) && n.net.reachable(1, 0);
 		n.net.remove_cut(one);

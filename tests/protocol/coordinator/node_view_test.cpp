@@ -18,9 +18,9 @@ TEST(coordinator_polls)
 	CHECK(s.net.of(MsgKind::poll).size() == 8 && s.net.of(MsgKind::poll)[0]->second.h.step == 2 && s.net.of(MsgKind::assign).empty());
 
 	// tokens: taken in order whatever order they come in; a different token for the same step is reported
-	s.token(2 * S + 1, 6, 1, 71);
+	s.token(s.now + 1, 6, 1, 71);
 	CHECK(s.c.tokens().out().empty());
-	s.token(2 * S + 2, 2, 0, 70);
+	s.token(s.now + 1, 2, 0, 70);
 	CHECK(s.c.tokens().out() == (std::vector<int32_t>{ 70, 71 }) && !s.net.logged("WRONG"));
 	s.token(2 * S + 3, 3, 1, 71);
 	CHECK(!s.net.logged("WRONG"));
@@ -28,7 +28,7 @@ TEST(coordinator_polls)
 	CHECK(s.net.logged("WRONG") && s.c.tokens().out() == (std::vector<int32_t>{ 70, 71 }));
 
 	// a node of stage 0 pulls the request and a token: the coordinator has both
-	s.net.out.clear();
+	s.net.forget_sent();
 	Msg a = make_msg(MsgKind::pull, 1, 0, 0, 0);
 	a.h.src = 4;
 	a.data = ask_data({ ValueName{ v_request, 0, 0, 0 }, ValueName{ v_token, 0, 0, 1 }, ValueName{ v_token, 0, 0, 3 } });
@@ -71,9 +71,9 @@ TEST(cut_off)
 
 // A suspect node (not heard of for two poll periods) is neither relied on nor taken as failed. Shard 3's nodes (3, 7)
 // answer until 2 s (heard at 1.5 s): failed at 6 s, and the shard is given a node. (a) Node 6, the node that would go
-// (it stores shard 3), answers until 3 s: suspect at 6 s, and shard 2 lends none: node 4 goes, fetching shard 3 from
-// node 2. (b) Node 2, farther on than node 6, answers until 3 s: which of shard 2's nodes stays is not known, and node 6
-// does not go: node 4 does, fetching from node 6. (c) Node 5, on shard 2 by its record, answers until 3 s: suspect at
+// (it stores shard 3), answers until 3 s: suspect at 6 s, and shard 2 lends none: node 4 goes (it pulls shard 3 of a
+// node that stores it). (b) Node 2, farther on than node 6, answers until 3 s: which of shard 2's nodes stays is not
+// known, and node 6 does not go: node 4 does. (c) Node 5, on shard 2 by its record, answers until 3 s: suspect at
 // 6 s, but not the node that stays there (node 2, as far on and lower-numbered): node 6 goes.
 TEST(suspect)
 {
@@ -95,7 +95,7 @@ TEST(suspect)
 		s.period(6 * S, who);
 		int to = -1;
 		const Msg *m = assign(s.net, &to);
-		CHECK(m && to == 4 && m->h.pos == (farther ? 6 : 2));
+		CHECK(m && to == 4);
 	}
 	{
 		Scene s;
@@ -112,7 +112,7 @@ TEST(suspect)
 		s.period(6 * S, who);
 		int to = -1;
 		const Msg *m = assign(s.net, &to);
-		CHECK(m && to == 6 && m->h.pos == -1);
+		CHECK(m && to == 6);
 	}
 	// Recompute: shard 3's node 7 said at 1.5 s that it has no KV cache of the attempt, then is silent; node 3 says so
 	// from 5 s. The shard is without a KV cache that can progress once node 7 has failed (6 s), not while it is suspect.

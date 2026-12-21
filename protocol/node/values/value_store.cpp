@@ -39,7 +39,7 @@ void ValueStore::came(const ValueName &n, Msg &&m, uint64_t now, const ValueRole
 			drop(p);
 	const ValueStep s = value_header(m.h).step;
 	Value v;
-	v.data = std::move(m.data);
+	v.data = bytes_of(std::move(m.data));
 	v.pos = s.pos;
 	v.T = s.T;
 	v.final = s.final;
@@ -155,7 +155,7 @@ void ValueStore::allreduce_done(int32_t step, uint32_t allreduce, int32_t shard,
 
 void ValueStore::counted_in(const ValueName &n, const Value &v)
 {
-	bytes_ += v.data.size();
+	bytes_ += v.data->size();
 	count++;
 	if ((v.mine || n.kind == v_sum) && n.allreduce != head_allreduce)
 		made_of_[made_on(n)]++;
@@ -165,7 +165,7 @@ void ValueStore::counted_in(const ValueName &n, const Value &v)
 		for (Watched &w : watched)
 			if (w.n == n) {
 				w.held = true;
-				w.bytes = v.data.size();
+				w.bytes = v.data->size();
 			}
 }
 
@@ -174,7 +174,7 @@ void ValueStore::counted_out(const ValueName &n, const Value &v, bool gone)
 	outs_++;
 	if (gone && changes && tell_drops_)
 		dropping.push_back(n);
-	bytes_ -= v.data.size();
+	bytes_ -= v.data->size();
 	count--;
 	if ((v.mine || n.kind == v_sum) && n.allreduce != head_allreduce) {
 		auto it = made_of_.find(made_on(n));
@@ -197,7 +197,7 @@ void ValueStore::watch(std::vector<ValueName> &&names)
 	watched.reserve(names.size());
 	for (const ValueName &n : names) {
 		const Value *v = of(n);
-		watched.push_back(Watched{ n, v != nullptr, v ? v->data.size() : 0 });
+		watched.push_back(Watched{ n, v != nullptr, v ? v->data->size() : 0 });
 	}
 }
 

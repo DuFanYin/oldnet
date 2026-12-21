@@ -28,8 +28,6 @@
 #include "runtime/net.h"
 #include "runtime/node/cpu_turns.h"
 #include "runtime/node/disk_storage.h"
-#include "runtime/node/fetch.h"
-#include "runtime/node/rows.h"
 #include "runtime/run_plan.h"
 
 using namespace model;
@@ -88,7 +86,7 @@ TEST(device_lines)
 	const device::DeviceFacts &duo = *device::device_named("duo256m");
 	const std::vector<std::string> net = { "link_up_mbit 20", "link_down_mbit 100", "link_delay_ms 20", "link_jitter_ms 2", "link_loss 0.001" };
 	std::vector<std::string> want = { "pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 23926 10536 3200 10100", "storage_mbs 20",
-					  "storage_ms 0.5", "socket_max 16777216 16777216", "memory 200", "graph_cap 16" };
+					  "storage_ms 0.5", "socket_max 4194304 4194304", "memory 200", "graph_cap 16" };
 	want.insert(want.end(), net.begin(), net.end());
 	CHECK(device_lines(duo, 0, true) == want);
 	std::vector<std::string> at45 = want;
@@ -111,7 +109,7 @@ TEST(device_lines)
 	CHECK(p.dev.gbs == d.gbs && p.dev.cache == d.cache && p.dev.storage.mbs == d.storage.mbs && p.dev.storage.ms == d.storage.ms &&
 	      p.dev.core.in == d.core.in && p.dev.core.out == d.core.out && p.dev.core.instruction_ps == d.core.instruction_ps &&
 	      p.dev.core.message_instructions == d.core.message_instructions && p.dev.memory == 200ull << 20 && p.graph_cap == 16ll << 20 &&
-	      p.dev.sock.rmem == 16777216 && p.link.loss == 0.001);
+	      p.dev.sock.rmem == 4194304 && p.link.loss == 0.001);
 }
 
 // the network's facts: a node's link and the most a datagram carries, the plan's lines (absent: 100 Mbit/s,
@@ -120,28 +118,26 @@ TEST(device_lines)
 // it, in its order, a prefix before each; what experiments.run reads
 TEST(counts_line)
 {
-	Endpoint::EndpointCounts c;
-	c.in_tcp = 1;
+	Endpoint::Counts c;
+	c.in_udp = 1;
 	c.lost = 9;
-	c.lost_at_cap = 2;
+	c.lost_at_buffer = 2;
 	CountsLine l("net");
 	l.add(c, "x_");
 	l.put("y", 3);
-	CHECK(l.s == "counts net x_in_tcp=1 x_in_udp=0 x_in_bytes=0 x_out_tcp=0 x_out_udp=0 "
-		     "x_out_bytes=0 x_lost=9 x_lost_at_cap=2 x_lost_at_buffer=0 x_link_held=0 x_link_wait_most_ns=0 y=3");
+	CHECK(l.s == "counts net x_in_udp=1 x_in_bytes=0 x_out_udp=0 x_out_bytes=0 x_lost=9 x_lost_at_buffer=2 y=3");
 }
 
 TEST(plan_network)
 {
-	const std::string pa = plan_with("link_up_mbit 2.5\nlink_down_mbit 7\nlink_delay_ms 5\ndatagram_max 1400\npace_link 1\n"),
+	const std::string pa = plan_with("link_up_mbit 2.5\nlink_down_mbit 7\nlink_delay_ms 5\ndatagram_max 1400\n"),
 			  pb = plan_with("");
 	const RunPlan a = read_plan(pa), b = read_plan(pb);
 	unlink(pa.c_str());
 	unlink(pb.c_str());
 	CHECK(a.link.up_mbit == 2.5 && a.link.down_mbit == 7 && a.link.delay_ms == 5 && a.link.datagram_max == 1400);
 	CHECK(b.link.up_mbit == 20 && b.link.down_mbit == 100 && b.link.delay_ms == 20 && b.link.jitter_ms == 2 && b.link.loss == 0.001 &&
-	      b.link.datagram_max == 1280 - 48 - 64);	// the least MTU, less the IP and UDP headers and the message's
-	CHECK(a.pace_link && !b.pace_link);
+	      b.link.datagram_max == 1280 - 48 - 2 * 64);	// the least MTU, less the IP and UDP headers and two message headers (a relay's room)
 	CHECK(plan_refused(plan_with("link_up_mbit 0\n")) && plan_refused(plan_with("link_down_mbit 0\n")));
 	CHECK(plan_refused(plan_with("link_mbit 100\n")));
 	CHECK(plan_refused(plan_with("datagram_max 0\n")));

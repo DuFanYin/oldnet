@@ -171,14 +171,14 @@ TEST(packing)
 		encode(m, PollMsg{});
 		CHECK(m.data.size() == 20);
 	}
-	// an assignment (MsgKind::assign): the shard, the version of the node's record seen (in attempt: it is of no request), a node
-	// to fetch from in the header; by request, the node that stays, in the data
+	// an assignment (MsgKind::assign): the shard and the version of the node's record seen (in attempt: it is of no request) in
+	// the header; by request, the node that stays, in the data
 	{
-		AssignMsg a{ 5, 3ULL << 32 | 7, -1, { { 1, 4, make_attempt(3, -1), 17 }, { 7, -1, 0, no_step } } }, b;
+		AssignMsg a{ 5, 3ULL << 32 | 7, { { 1, 4, make_attempt(3, -1), 17 }, { 7, -1, 0, no_step } } }, b;
 		Msg m = make_msg(MsgKind::assign, 0, 0, 0, 0);
 		encode(m, a);
-		CHECK(m.h.to == 5 && m.h.attempt == (3ULL << 32 | 7) && m.h.pos == -1);
-		CHECK(decode(m, b) && b.shard == 5 && b.version == (3ULL << 32 | 7) && b.fetch_from == -1 && b.farthest == a.farthest);
+		CHECK(m.h.to == 5 && m.h.attempt == (3ULL << 32 | 7));
+		CHECK(decode(m, b) && b.shard == 5 && b.version == (3ULL << 32 | 7) && b.farthest == a.farthest);
 		CHECK(cut_fails(m, [](const Msg &k) {
 			AssignMsg c;
 			return decode(k, c);
@@ -343,4 +343,129 @@ TEST(packing)
 	CHECK(unpack_inner(pack_inner(m), in) && in.h.type == MsgKind::pull && in.h.request_id == 3 && in.h.attempt == 9 && in.h.src == 41 &&
 	      in.data == m.data && in.h.bytes == m.data.size());
 	CHECK(!unpack_inner(std::vector<char>(63), in));
+}
+
+// Every message is one datagram, its data datagram_max bytes at most (device/network.h), at the largest scale (1601
+// nodes, 20 stages): a poll with as many tokens, nodes asked of and locations as it carries; the directory's digest;
+// the records passed on and the versions, as many as fit; a record's names, and the reports of the nodes a poll asked
+// of, in as many whole records as they need (the reports beyond those that fit asked at the next polls); a node's pull
+// of many items, an item of the widest bitmap among them, in as many pulls, the items in order
+TEST(one_datagram)
+{
+	const size_t max = (size_t)default_link.datagram_max;
+	const int N = 1601, G = 20;
+	PollMsg p{ 1, 10, 9, 8, false, PollData{} };
+	p.data.place = 3;
+	p.data.tokens.assign(poll_tokens_most, 7);
+	p.data.about.assign(about_most, N - 1);
+	p.data.locations.assign(locations_most, N - 1);
+	Msg poll = make_msg(MsgKind::poll, 1, 0, 0, 0);
+	encode(poll, p);
+	Msg digest = make_msg(MsgKind::record, 0, 0, 0, 0);
+	encode(digest, DigestMsg{ std::vector<uint64_t>((N + digest_group - 1) / digest_group, 1) });
+	Msg of = make_msg(MsgKind::record, 0, 0, 0, 0);
+	encode(of, RecordsOfMsg{ -1, false, std::vector<RecordOf>(records_of_room((int)max), RecordOf{ N - 1, 319, true, 1 }) });
+	std::vector<int> groups((N + digest_group - 1) / digest_group);
+	for (int g = 0; g < (int)groups.size(); g++)
+		groups[g] = g;
+	VersionsMsg vs;
+	for (int g : Directory::fitting(groups, 0, (int)max))
+		vs.groups.push_back(GroupVersions{ g, std::vector<uint64_t>(digest_group, 1) });
+	Msg versions = make_msg(MsgKind::record, 0, 0, 0, 0);
+	encode(versions, vs);
+	CHECK(poll.data.size() <= max && digest.data.size() <= max && of.data.size() <= max && versions.data.size() <= max && vs.groups.size() > 1);
+
+	NodeRecord r;
+	r.shard = 3;
+	r.stores = { 3, 4, 5, 6, 7 };
+	for (int s = 0; s < 4; s++)
+		r.checkpoints.push_back(CheckpointEntry{ 1, 3 + s, 8 * s, true });
+	RequestStatus st{ 1, make_attempt(2, 8), 9, true };
+	for (int g = 0; g < G; g++)
+		st.retained_stages.push_back(g);
+	r.requests = { st };
+	r.heard.assign(about_most, NeighbourReport{ 1, 5, 7, true, 1, 2, true, st });
+	for (int i = 0; i < (int)about_most; i++)
+		r.heard[i].node = i;
+	RecordMsg answer;
+	answer.why = rec_poll;
+	answer.record = r;
+	const std::vector<Msg> answers = record_msgs(make_msg(MsgKind::record, 1, 0, 0, 0), answer, max);
+	RecordMsg back;
+	CHECK(answers.size() == 1 && answers[0].data.size() <= max && decode(answers[0], back) && !back.record.heard.empty() &&
+	      back.record.heard.size() < about_most && back.record.heard.back().node == (int)back.record.heard.size() - 1);
+	RecordMsg no;
+	no.why = rec_no;
+	no.record = r;
+	no.record.heard.clear();
+	for (int i = 0; i < 200; i++)
+		no.names.push_back(ValueName{ v_partial, 0, i % 16, i });
+	const std::vector<Msg> nos = record_msgs(make_msg(MsgKind::record, 1, 0, 0, 0), no, max);
+	std::vector<ValueName> said;
+	for (const Msg &m : nos) {
+		CHECK(m.data.size() <= max && decode(m, back) && same(back.record, no.record) && back.why == rec_no);
+		said.insert(said.end(), back.names.begin(), back.names.end());
+	}
+	CHECK(nos.size() > 1 && said == no.names);
+
+	PullMsg pull{ 5, {} };
+	for (int i = 0; i < 300; i++)
+		pull.items.push_back(question(ValueName{ v_partial, 0, i % 16, i }));
+	PullItem wide;
+	wide.name = ValueName{ v_checkpoint, 0, 3, 8 };
+	wide.how = PullMode::these;
+	wide.count = 0xffff;
+	wide.pieces.assign(these_span_most(max) / 8, 0xff);
+	pull.items.insert(pull.items.begin() + 150, wide);
+	const std::vector<Msg> pulls = pull_msgs(make_msg(MsgKind::pull, 1, 0, 0, 0), pull, max);
+	std::vector<PullItem> asked;
+	for (const Msg &m : pulls) {
+		PullMsg q;
+		CHECK(m.data.size() <= max && decode(m, q) && q.waited_ms == 5);
+		asked.insert(asked.end(), q.items.begin(), q.items.end());
+	}
+	CHECK(pulls.size() > 2 && asked.size() == pull.items.size());
+	for (size_t i = 0; i < asked.size(); i++)
+		CHECK(asked[i].name == pull.items[i].name && asked[i].how == pull.items[i].how && asked[i].pieces == pull.items[i].pieces);
+}
+
+// A shard's range not given (MsgKind::shard without data, NotGiven): its name and why; a piece of a range is not one
+// what a node's storage gives none of (a shard's range, a step's rows), and why; a piece is not that
+TEST(not_given)
+{
+	Msg m = make_msg(MsgKind::shard, 0, 0, 0, 0);
+	encode(m, NotGiven{ ValueName{ v_shard, 0, 7, 3 }, giving_most });
+	NotGiven s;
+	CHECK(decode(m, s) && s.name == (ValueName{ v_shard, 0, 7, 3 }) && s.why == giving_most);
+	m.data.assign(10, 'x');
+	CHECK(!decode(m, s));
+}
+
+// a step's rows asked: what (all, or the pieces wanted), the step's T and the tokens with their history; not whole, not
+// of rows, or with fewer tokens than T: not one
+TEST(rows_ask)
+{
+	RowsAsk a;
+	a.what.name = ValueName{ v_rows, 0, 1, 9 };
+	a.what.how = PullMode::these;
+	a.what.count = 20;
+	a.what.first = 3;
+	a.what.pieces = { 5 };
+	a.T = 2;
+	a.tokens = { 4, 5, 6, 7 };
+	Msg m = make_msg(MsgKind::rows_ask, 3, 0, 0, 0);
+	encode(m, a);
+	RowsAsk b;
+	CHECK(decode(m, b) && b.what.name == a.what.name && b.what.how == PullMode::these && b.what.count == 20 && b.what.first == 3 &&
+	      b.what.pieces == a.what.pieces && b.T == 2 && b.tokens == a.tokens);
+	Msg cut = m;
+	cut.data.resize(cut.data.size() - 1);
+	CHECK(!decode(cut, b));
+	a.T = 5;
+	encode(m, a);
+	CHECK(!decode(m, b));
+	a.T = 2;
+	a.what.name.kind = v_shard;
+	encode(m, a);
+	CHECK(!decode(m, b));
 }

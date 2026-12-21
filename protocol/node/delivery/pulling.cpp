@@ -191,13 +191,12 @@ void Pulling::send_pulls(const std::map<int, std::vector<PullItem>> &by, bool pi
 				counts.asked_say += w.how == PullMode::say;
 			}
 		counts.pulls++;
-		Msg m = transport.msg(MsgKind::pull, c.tag(now));
-		encode(m, PullMsg{ (int64_t)waited, wants });
 		if (pieces)
 			asked.pulled_now(x, now);
 		else
 			asked.asked_now(x, now);
-		transport.ask_to(x, std::move(m));
+		for (Msg &m : pull_msgs(transport.msg(MsgKind::pull, c.tag(now)), PullMsg{ (int64_t)waited, wants }, (size_t)link.datagram_max))
+			transport.ask_to(x, std::move(m));
 	}
 }
 
@@ -330,7 +329,7 @@ Msg Pulling::request_pull() const
 void Pulling::pull_request_of(const ReturnPath &sender, bool first)
 {
 	if (!c.over() && !c.shape().has_request() && (node.layout.is_requester(sender.src) || first))
-		transport.answer(sender, request_pull(), false);
+		transport.answer(sender, request_pull());
 }
 
 void Pulling::pull_request()
@@ -417,7 +416,7 @@ void Pulling::pieces_pull(const ValueName &n, const ValueName &t, std::map<int, 
 		node.ask_order(std::move(can), name_key(t), has, [&](int x) { return pushes.busy(c.id(), x); });
 	PullItem w;
 	if (k)
-		w = k->want(t, !rest);
+		w = k->want(t, !rest, these_span_most((size_t)link.datagram_max));
 	else {
 		w.name = n;
 		w.how = PullMode::all;

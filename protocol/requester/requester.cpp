@@ -10,8 +10,10 @@
 
 namespace protocol {
 
-Requester::Requester(const Layout &l, const Settings &s, NodeNetwork &io, int id, uint32_t request_id, std::vector<int32_t> prompt, int n_gen)
-	: layout(l), set(s), id(id), request_id(request_id), M(RequestSteps((int)prompt.size(), s.chunk_len).M()), io(io), tokens_(n_gen)
+Requester::Requester(const Layout &l, const Settings &s, NodeNetwork &io, Uplink &up, int id, uint32_t request_id,
+		     std::vector<int32_t> prompt, int n_gen)
+	: layout(l), set(s), id(id), request_id(request_id), M(RequestSteps((int)prompt.size(), s.chunk_len).M()), io(io), up(up),
+	  tokens_(n_gen)
 {
 	request_.requester = id;
 	request_.prompt = std::move(prompt);
@@ -29,28 +31,44 @@ Msg Requester::msg(MsgKind k) const
 	return m;
 }
 
-// The request to every node, reliably: any of them may become its coordinator, and stage 0 computes from it
+// The request to every node, in pieces as a value goes (a node puts them together as a value's): any of them may become
+// its coordinator, and stage 0 computes from it
 void Requester::start(uint64_t t)
 {
+	const Event e(*this, t);
 	if (!fits(request_, set.n_ctx)) {
 		io.log(std::format("requester {}: request {} does not fit in the nodes' {} positions: not sent", id, request_id,
 				   set.n_ctx));
 		return;
 	}
-	now = started_ = t;
+	started_ = t;
 	request_.key = t;
 	tokens_.start(t);
 	on_ = true;
-	for (int n = 0; n < layout.N; n++) {
-		Msg m = msg(MsgKind::request);
-		m.data = pack_request(request_);
-		io.send(n, std::move(m));
-	}
+	request_bytes = bytes_of(pack_request(request_));
+	for (int n = 0; n < layout.N; n++)
+		send_request(n);
+}
+
+void Requester::send_request(int n)
+{
+	up.put_run(io, n, PieceRun::of(msg(MsgKind::request).h, request_bytes, up.piece_max()));
+}
+
+void Requester::pace()
+{
+	if (const uint64_t w = up.pace(now))
+		io.wake_at(w);
+}
+
+void Requester::woken(uint64_t t)
+{
+	const Event e(*this, t);
 }
 
 void Requester::message(uint64_t t, Msg &&m)
 {
-	now = t;
+	const Event e(*this, t);
 	if (!on_ || m.h.request_id != request_id || (!layout.is_node(m.h.src) && !layout.is_coordinator(m.h.src)))
 		return;
 	if (m.h.type == MsgKind::value)
@@ -59,15 +77,13 @@ void Requester::message(uint64_t t, Msg &&m)
 		request_pulled(m);
 }
 
-// A node pulls the request (it lacks it, and heard of it from this requester's pulls of the tokens): given it, reliably
+// A node pulls the request (it lacks it, and heard of it from this requester's pulls of the tokens): given it, in pieces
 void Requester::request_pulled(const Msg &m)
 {
 	PullMsg p;
 	if (!decode(m, p) || std::none_of(p.items.begin(), p.items.end(), [](const PullItem &w) { return w.name.kind == v_request; }))
 		return;
-	Msg a = msg(MsgKind::request);
-	a.data = pack_request(request_);
-	io.send(m.h.src, std::move(a));
+	send_request(m.h.src);
 }
 
 // A token, from the coordinator that hands it on or a node that answers a pull: collected, those it adds logged
@@ -95,7 +111,7 @@ void Requester::token_msg(const Msg &m, int src)
 
 void Requester::tick(uint64_t t)
 {
-	now = t;
+	const Event e(*this, t);
 	if (!on_ || done())
 		return;
 	const uint64_t P = ms_ns(set.poll_ms);
@@ -108,8 +124,9 @@ void Requester::tick(uint64_t t)
 void Requester::pull()
 {
 	PullMsg pull;
-	for (int t : tokens_.missing())
-		pull.items.push_back(question(ValueName{ v_token, 0, 0, M - 1 + t }));
+	for (int t : tokens_.missing())	// the first it lacks, as many as one datagram holds: the rest at its next pulls
+		if (pull.items.size() < pull_questions_most(up.datagram_max()))
+			pull.items.push_back(question(ValueName{ v_token, 0, 0, M - 1 + t }));
 	if (pull.items.empty())
 		return;
 	tokens_.pulled(now);
@@ -123,7 +140,7 @@ void Requester::pull()
 	for (int x : whom) {
 		Msg m = msg(MsgKind::pull);
 		encode(m, pull);
-		io.datagram(x, std::move(m));
+		up.put(io, x, std::move(m));
 	}
 }
 

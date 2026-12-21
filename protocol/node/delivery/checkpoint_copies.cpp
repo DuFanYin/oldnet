@@ -68,10 +68,9 @@ void CheckpointCopies::send()
 		return;
 	transport.up.push_begun({ c.id(), n, x });
 	counts.checkpoints_pushed++;
-	if (auto g = transport.up.bytes(c.id(), n)) {
+	if (auto g = transport.up.bytes(c.id(), n))
 		send_one(n, x, *g);
-		transport.pace();
-	} else
+	else
 		checkpoints.read_for_copy(c.id(), node.shard, n.step, x);
 }
 

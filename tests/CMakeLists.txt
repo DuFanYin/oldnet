@@ -17,6 +17,7 @@ add_executable(protocol-tests main.cpp protocol/layout_test.cpp protocol/value_r
                protocol/node/step/head_test.cpp protocol/node/request/coordinator_role_test.cpp
                protocol/node/delivery/pull_timing_test.cpp protocol/node/delivery/pulling_test.cpp
                protocol/node/delivery/pull_serving_test.cpp protocol/node/delivery/bulk_pulling_test.cpp
+               protocol/node/delivery/shard_pulling_test.cpp protocol/node/delivery/table_rows_test.cpp
                protocol/node/delivery/record_exchange_test.cpp protocol/node/delivery/own_record_test.cpp
                protocol/node/delivery/transport_test.cpp protocol/node/pushing/pushing_nodes_test.cpp
                protocol/node/pushing/pushing_test.cpp
@@ -24,7 +25,7 @@ add_executable(protocol-tests main.cpp protocol/layout_test.cpp protocol/value_r
                protocol/node/policies_test.cpp protocol/node/node_checks_test.cpp
                protocol/coordinator/node_view_test.cpp protocol/coordinator/decisions_test.cpp
                protocol/coordinator/coordinator_test.cpp protocol/coordinator/coordinator_checks_test.cpp protocol/device/coordinator_roles_test.cpp
-               protocol/requester/requester_test.cpp)
+               protocol/requester/requester_test.cpp protocol/link_test.cpp)
 target_link_libraries(protocol-tests PRIVATE protocol)
 add_test(NAME protocol-tests COMMAND protocol-tests)
 
@@ -36,8 +37,7 @@ target_link_libraries(model-tests PRIVATE model)
 add_test(NAME model-tests COMMAND model-tests)
 
 # runtime-tests: the runtime's parts that need no model, the device's core, the run's clock
-add_executable(runtime-tests main.cpp runtime/node/fetch_test.cpp runtime/node/rows_test.cpp
-               runtime/node/disk_storage_test.cpp runtime/node/cpu_turns_test.cpp runtime/device_test.cpp
+add_executable(runtime-tests main.cpp runtime/node/disk_storage_test.cpp runtime/node/cpu_turns_test.cpp runtime/device_test.cpp
                runtime/run_plan_test.cpp runtime/net_test.cpp runtime/endpoint_test.cpp device/core_test.cpp
                device/clock_test.cpp device/memory_test.cpp device/storage_test.cpp)
 target_link_libraries(runtime-tests PRIVATE node)

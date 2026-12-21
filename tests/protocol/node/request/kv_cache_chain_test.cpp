@@ -14,7 +14,7 @@ TEST(checkpoint_sources)
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);	// home shard 0
+	TestNode n(layout, default_link, set, 4, io);	// home shard 0
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	uint64_t t = 2 * S;
@@ -53,9 +53,9 @@ TEST(checkpoint_sources)
 	const ValueName x4{ v_checkpoint, 0, 0, 4 };
 	uint32_t counter = 0;
 	for (uint64_t u = t + 1; u < t + 8 * S && !c.wait().lost(); u += n.tick_ns()) {
-		io.out.clear();
+		io.forget_sent();
 		n.tick(u);
-		for (const auto &[x, m] : io.out) {
+		for (const auto &[x, m] : io.sent()) {
 			std::vector<ValueName> names;
 			if (m.h.type != MsgKind::pull || !pulled_names(m, names) || std::count(names.begin(), names.end(), x4) == 0)
 				continue;
@@ -139,7 +139,7 @@ TEST(first_step_while_loading)
 			set.slices_save_ms = -1000;	// in slices whatever they save
 		FakeIo io;
 		io.allreduce_sizes = { { 0, 32 } };
-		Node n(layout, default_link, set, 4, io, io, io, io);
+		TestNode n(layout, default_link, set, 4, io);
 		n.start(1 * S, 1, layout.stores[4]);
 		CHECK(!n.assignment().ready() && n.assignment().shard() == 0);
 		const uint64_t a = make_attempt(1, -1);
@@ -157,14 +157,14 @@ TEST(first_step_while_loading)
 			Msg m = record_msg(r, x, no.empty() ? rec_periodic : rec_no);
 			m.h.request_id = 1;
 			m.data = record_data(r, no);
-			n.message(t, std::move(m));
+			n.message(std::max(t, io.now), std::move(m));	// as it comes: the device's time, once what it answers has left
 		};
 		auto poll = [&] {	// the coordinator's, on node 8: it is there
 			Msg p = make_msg(MsgKind::poll, 1, 0, 0, 0);
 			p.h.attempt = a;
 			p.h.src = 8;
 			encode(p, PollMsg{ 1, -1, -1, -1, false, {} });
-			n.message(t, std::move(p));
+			n.message(std::max(t, io.now), std::move(p));
 		};
 		for (int x : { 0, 1, 5 })
 			told(x, {});
@@ -178,13 +178,11 @@ TEST(first_step_while_loading)
 		// each node pulled from answers at once: shard 1's are beyond the step; node 0 has it if the mode says so
 		std::set<int> form_of, other_of;
 		for (; t < 8 * S; t += n.tick_ns()) {
-			io.out.clear();
 			n.tick(t);
-			for (size_t i = 0; i < io.out.size(); i++) {
-				const int x = io.out[i].first;
+			io.deliver([&](int x, const Msg &sent) {
 				std::vector<PullItem> ws;
-				if (io.out[i].second.h.type != MsgKind::pull || !read_pull(io.out[i].second, ws) || (x != 0 && x != 1 && x != 5))
-					continue;
+				if (sent.h.type != MsgKind::pull || !read_pull(sent, ws) || (x != 0 && x != 1 && x != 5))
+					return;
 				std::vector<ValueName> no;
 				for (const PullItem &w : ws) {
 					ValueName said = w.name;
@@ -199,7 +197,7 @@ TEST(first_step_while_loading)
 					no.push_back(said);
 				}
 				told(x, no);
-			}
+			}, t + n.tick_ns() - 1);	// what leaves before the next tick
 			if (t % S < n.tick_ns()) {
 				for (int x : { 0, 1, 5 })
 					told(x, {});
@@ -232,7 +230,7 @@ TEST(old_attempt_values)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);	// shard 0: stage 0, with shard 1
+	TestNode n(layout, default_link, set, 4, io);	// shard 0: stage 0, with shard 1
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	uint64_t t = 2 * S;
@@ -282,7 +280,7 @@ TEST(checkpoint_of_dropped_kv_cache)
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);	// shard 0: stage 0
+	TestNode n(layout, default_link, set, 4, io);	// shard 0: stage 0
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	Request q;		// a prompt of one token (step 0); the coordinator has the tokens of steps 0 .. 4
@@ -332,7 +330,7 @@ TEST(start_with_checkpoints)
 	sv.n_past = 26;
 	sv.blob = std::vector<char>(8, 6);
 	io.flash[{ 1, 0, 6 }] = pack_snapshot(sv);
-	Node n(layout, default_link, set, 4, io, io, io, io);
+	TestNode n(layout, default_link, set, 4, io);
 	n.start(1 * S, 2, layout.stores[4], { StoredCheckpoint{ 1, 0, 6, 1 * S } });
 	CHECK(n.checkpoints().has(1, 0, 6) && (n.assignment().version() >> 32) == 2 && n.assignment().version() == (uint64_t)2 << 32);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
@@ -348,7 +346,7 @@ TEST(start_with_checkpoints)
 	NodeRecord rec;
 	std::vector<ValueName> names;
 	bool said = false;
-	for (const auto &[x, o] : io.out)
+	for (const auto &[x, o] : io.sent())
 		if (x == 8 && o.h.type == MsgKind::record && why_of(o) == rec_poll && read_record(o, rec, names))
 			said = rec.checkpoints == (std::vector<CheckpointEntry>{ { 1, 0, 6 } });
 	CHECK(said);

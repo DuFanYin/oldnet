@@ -30,6 +30,12 @@
 	X(uint64_t, copies_refused) \
 	X(uint64_t, checkpoints_answered) X(uint64_t, checkpoints_answered_bytes)	/* ... and given when asked */ \
 	X(uint64_t, kv_caches_given) X(uint64_t, kv_caches_given_bytes)	/* KV caches given to a node of the shard */ \
+	/* ranges of a shard pulled into its storage, whole; begun again, coming no more of their holder (it failed, was \
+	   silent since their pieces were asked, or gave none); read for the nodes that pull them, and the bytes given \
+	   (pieces asked again too) */ \
+	X(uint64_t, shard_ranges_pulled) X(uint64_t, shard_ranges_dropped) X(uint64_t, shard_ranges_read) X(uint64_t, shard_bytes_given) \
+	/* steps' rows of the tables had of another node (this node holds none of them); read for others, and their bytes given */ \
+	X(uint64_t, rows_pulled) X(uint64_t, rows_read) X(uint64_t, rows_bytes_given) \
 	/* pulls of values by name (one a node sent); of the times it pulled, those at once (pulling.cpp) */ \
 	X(uint64_t, pulls) X(uint64_t, pulls_at_once) \
 	/* names pulled: an all-reduce's partial sum or sum, what a stage hands on, a token */ \

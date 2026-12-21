@@ -95,7 +95,7 @@ def step_times(counts, stages, P, slept):
             out.append(f"  a {kind} token's time, each stage's nodes averaged, summed over {n_stages} stages: "
                        f"computing {comp:.2f} s, at all-reduces {allreduce:.2f} s, then for the CPU (another "
                        f"request's step on it) {cpu:.2f} s (the rest of the token's time: between steps)")
-    late, total, comp = woken_late(counts)
+    late, total, comp = padding_late(counts)
     if slept and late:
         worst = max(late, key=late.get)
         out.append(f"  padding slept, woken after the work was due: {total:.2f} s of {comp:.1f} s computing "
@@ -104,7 +104,7 @@ def step_times(counts, stages, P, slept):
     return out
 
 
-def woken_late(counts):
+def padding_late(counts):
     """the padding woken after the work was due against the computing, decode's and the prompt's: by node (of those
     that computed), and over all the nodes, s late and s computing"""
     def both(c, what):     # decode's and the prompt's, s
@@ -131,7 +131,7 @@ def device_time(counts, took, slept):
     behind = {i: c["core_behind_ns"] / 1e9 / took for i, c in nodes.items()}
     worst = max(behind, key=behind.get)
     loops = sum(behind.values()) / len(behind)
-    late, total, comp = woken_late(counts)
+    late, total, comp = padding_late(counts)
     woke = total / comp if slept and comp else 0.0
     held = woke <= HELD and loops <= HELD
     return [f"  the loops behind the device's core: {loops:.2%} of the {took:.1f} s of requests a node on average; "
@@ -251,15 +251,13 @@ def report(a, d, prompts, want, seen):
     if not tot:
         lines.append("  no node wrote its counts")
     else:
-        why = [f"{tot['lost_at_cap']} at the connections' cap" if tot.get("lost_at_cap") else "",
-               f"{tot['lost_at_buffer']} with no room in the send buffer" if tot.get("lost_at_buffer") else ""]
-        why = ", ".join(w for w in why if w)
-        lines.append(f"  sent, all nodes: {tot['out_bytes'] / 1e6:.1f} MB ({tot['out_tcp']} tcp, "
-                     f"{tot['out_udp']} udp), dropped going out {tot['lost']}" + (f" ({why})" if why else ""))
-        if "link_held" in tot and not a.emulate:    # the runtime paced the links (runtime/endpoint.h)
-            most = max(c.get("link_wait_most_ns", 0) for c in counts.values()) / 1e6
-            lines.append(f"  the nodes' links up, paced by the runtime (no emulated links): messages that waited for "
-                         f"theirs {tot['link_held']}, the longest {most:.1f} ms")
+        full = f" ({tot['lost_at_buffer']} with no room in the send buffer)" if tot["lost_at_buffer"] else ""
+        lines.append(f"  sent, all nodes: {tot['out_bytes'] / 1e6:.1f} MB in {tot['out_udp']} datagrams, dropped going "
+                     f"out {tot['lost']}{full}")
+        # the protocol lets go a segment of its link up at a time and asks to be woken half a segment before the link
+        # is free (protocol/link.h): what waited found the link idle only when an event came later than that
+        lines.append(f"  the links up found idle by what waited for them: {tot['link_idled']} times, "
+                     f"{tot['link_idle_ns'] / 1e6:.1f} ms in all")
         lines.append(f"  values pushed {tot['pushed']} ({tot['pushed_bytes'] / 1e6:.1f} MB), "
                      f"by rule L {tot['pushed_late']} ({tot['pushed_late_bytes'] / 1e6:.2f} MB, "
                      f"{tot['shown_late']} times); answered {tot['answered']} "

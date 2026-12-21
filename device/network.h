@@ -16,15 +16,26 @@ namespace device {
 // and the emulator's take them as they are. The datagrams' sizes are the facts of the packets: the least MTU every
 // path carries (IPv6's), less the IP and UDP headers and the protocol's message header (protocol/wire.h checks it)
 constexpr int min_mtu = 1280, ip_udp_header_bytes = 40 + 8;
+// a value's parity piece's bytes beyond a piece: the last piece's size (protocol/pieces.h, parity_bytes)
+constexpr int parity_tail_bytes = 2;
 struct NetworkSpec {
 	double up_mbit = 20, down_mbit = 100;	// Mbit/s, the link's way up (what it sends) and down
 	double delay_ms = 20;			// from one node to any other, one way
 	double jitter_ms = 2;			// a message takes this much longer on average: from 0 to twice it, at random
 	double loss = 0.001;			// of the datagrams, lost at random
 	int header_bytes = 64;			// each datagram's header besides its bytes: the protocol's message header
-	int datagram_max = min_mtu - ip_udp_header_bytes - 64;	// a value's bytes in one datagram (1168); a larger one
-								// goes in pieces of this many
+	// a message's data at most (a value of more goes in pieces of this many): with its header it fits one datagram of
+	// the smallest MTU, and so does a relay of it, the message's header in the relay's data
+	int datagram_max = min_mtu - ip_udp_header_bytes - 2 * header_bytes;
+	int piece_bytes = 0;			// a value's pieces' bytes; 0: piece_max's
 	CoreCosts core;				// what the core spends taking in a datagram and sending one (0: not charged)
+
+	// a datagram of `bytes` bytes of data on a link: those, its message header, and the IP and UDP headers (IPv6's, the
+	// larger: what a node reckons is never faster than its link)
+	// a value's pieces' bytes, and the most it goes whole with: as many as a message holds beside what its parity adds
+	// (the parity of a value in pieces is a message of its own)
+	int piece_max() const { return piece_bytes > 0 ? piece_bytes : datagram_max - parity_tail_bytes; }
+	uint64_t wire_bytes(uint64_t bytes) const { return bytes + (uint64_t)header_bytes + ip_udp_header_bytes; }
 };
 
 // How the values go: a value of one datagram this many times (no parity), a value in pieces with its parity or not;
@@ -68,8 +79,8 @@ struct AllreduceLoad {
 inline AllreduceLoad allreduce_load(const NetworkSpec &net, const Delivery &d, int P, size_t bytes, bool slices, size_t own = 0,
 				    bool handoff = false)
 {
-	const size_t dmax = (size_t)net.datagram_max;
-	const double header = net.header_bytes;
+	const size_t dmax = (size_t)net.piece_max();
+	const double header = (double)net.wire_bytes(0);	// a datagram's bytes besides its data
 	auto datagrams = [&](size_t b) {	// to a node, of a value of b bytes
 		const size_t n = datagrams_of(b, dmax);
 		return n == 1 ? (double)std::max(1, d.copies) : (double)n + (d.parity ? 1 : 0);

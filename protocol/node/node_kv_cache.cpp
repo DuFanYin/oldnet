@@ -21,7 +21,7 @@ namespace protocol {
 // can progress all along.
 void Node::checkpoint_read_done(uint64_t t, uint32_t request_id, int32_t q, int32_t step, bool ok, std::vector<char> &&data)
 {
-	clock_.event_at(t);
+	const Event e(*this, t);
 	const auto r = checkpoints_.reading().find({ request_id, q, step });
 	const bool to_start = r != checkpoints_.reading().end() && r->second.start;
 	const std::optional<StoredCheckpoints::Reading> rd = checkpoints_.read_done(request_id, q, step, ok, data);
@@ -41,7 +41,6 @@ void Node::checkpoint_read_done(uint64_t t, uint32_t request_id, int32_t q, int3
 		giving.checkpoint_read(c, n, data, rd->to);
 		for (int x : rd->push)
 			CheckpointCopies(checkpoint_copies, d).send_one(n, x, data);
-		transport.pace();
 	}
 	if (rd->start && q == assignment_.shard() && assignment_.context().ready) {
 		const KvCacheSource::Source b = start_source(c, checkpoints_.of(c.id()), assignment_.context());
@@ -60,7 +59,7 @@ void Node::checkpoint_read_done(uint64_t t, uint32_t request_id, int32_t q, int3
 
 void Node::checkpoint_written(uint64_t t, uint32_t request_id, int32_t q, int32_t step)
 {
-	clock_.event_at(t);
+	const Event e(*this, t);
 	checkpoints_.written(request_id, q, step);
 }
 
@@ -123,7 +122,7 @@ void Node::checkpoint_msg(RequestDelivery &d, Msg &m, const ReturnPath &from)
 void Node::snapshot_ready(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t n_past,
 			  std::vector<char> &&blob)
 {
-	clock_.event_at(t);
+	const Event e(*this, t);
 	RequestDelivery *cp = request_of_kv_cache(load_epoch, request_id, kv_cache_version);
 	if (!cp)
 		return;

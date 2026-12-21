@@ -52,23 +52,20 @@ struct FakeComputeData {
 
 class FakeCompute : public FakeComputeData, public protocol::ComputeSide {
 public:
-	// peer: another node's compute side (the cluster's), whose machine and storage a shard is fetched from
-	using Peer = std::function<const FakeCompute &(int node)>;
-	FakeCompute(World &w, Machine &m, FakeStorage &store, Network &net, const EndpointProcesses &hosts, Peer peer)
-		: w(w), m(m), store(store), net(net), hosts(hosts), peer(std::move(peer))
-	{
-	}
-	// what the protocol asks (protocol/io.h, ComputeSide). load: from >= 0, the node whose storage the shard is fetched
-	// from
+	FakeCompute(World &w, Machine &m, FakeStorage &store) : w(w), m(m), store(store) {}
+	// what the protocol asks (protocol/io.h, ComputeSide). load: a shard the storage holds (the protocol pulls one it does
+	// not into it first), read in the model's load_ms
 	void compute(protocol::StepJob &&j) override;
 	void head(uint32_t request_id, int32_t step, std::vector<char> &&input) override;
 	void allreduce_in(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, protocol::AllreduceInput &&in) override;
 	void forget(uint32_t request_id) override;
 	void snapshot(uint32_t request_id, uint32_t kv_cache_version) override;
 	void restore(uint32_t request_id, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) override;
-	void load(int shard, int from, uint32_t load_epoch) override;
+	void load(int shard, uint32_t load_epoch) override;
+	uint64_t shard_bytes(int) const override { return (uint64_t)(w.host.model.shard_mb * 1e6); }
 	const std::vector<protocol::AllreduceBytes> &allreduce_bytes(int g) const override { return w.allreduce_bytes.at((size_t)g); }
 	protocol::AllreduceBytes handoff_bytes(int g) const override { return w.handoff_bytes(g); }
+	int rows_history(int g) const override { return w.layout.reads_tables(g) ? w.host.model.rows_history : 0; }
 	// the cluster's two writes: the process goes or starts (what it held is gone), the corrupt fault (its KV caches
 	// changed: the checks must say so)
 	void reset() { static_cast<FakeComputeData &>(*this) = FakeComputeData{}; }
@@ -78,9 +75,6 @@ private:
 	World &w;
 	Machine &m;
 	FakeStorage &store;
-	Network &net;
-	const EndpointProcesses &hosts;
-	const Peer peer;
 
 	// allreduce_in's three cases (AllreduceInput::Kind)
 	void add(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials);
@@ -95,26 +89,9 @@ private:
 	void head_done(uint32_t request_id);
 	void finish(uint32_t request_id);
 	void late_callback(const FakeStep &r);	// PlantedBugs::forgotten_answer
-	// a step's rows of T tokens to this node on stage g, from the first node in its order (rows_order) that holds the
-	// tables g reads, runs and talks with it both ways: a question and its answer a table (both: the simulation's
-	// stage 0 reads both), over the links with nothing else on them, and its storage reading them between in its turn
-	// (Layout::holds_tables, runtime/node/rows.h); none such: nothing
-	std::optional<uint64_t> rows_ns(int g, int T);
-	// the storage reading a step's rows of T tokens of both tables, a read a row (the runtime's RowReader, RowServer)
+	// the storage reading a step's rows of T tokens of both tables, a read a row (the runtime's RowReader)
 	uint64_t rows_read_ns(int T) const;
 	std::vector<char> kv_cache_blob(int shard, const FakeKvCache &st) const;
-	// A fetch's bytes through both storages (load): read from the source's and written to this one's, a piece at a
-	// time, each once the one before would be across the link alone and read; the fetch is done once the network has
-	// brought them all and the last is written
-	struct FetchPieces {
-		Machine *src = nullptr;			// the source's machine
-		std::function<bool()> wanted;		// the fetch still is (Network::bulk)
-		uint64_t left = 0;			// bytes not read yet
-		uint64_t written = 0;			// when the last piece asked is written
-		bool net = false, over = false;		// the network has brought them all; the last piece is asked
-		std::function<void()> done;		// once both are
-	};
-	void fetch_piece(const std::shared_ptr<FetchPieces> &f);
 };
 
 }	// namespace simulator

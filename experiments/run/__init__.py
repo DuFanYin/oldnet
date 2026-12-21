@@ -21,8 +21,10 @@ PROG = "experiments.run"
 RUN_REF = ROOT / "runs" / "ref" / "runtime"    # the runs' references (cli.references())
 RUNS = ROOT / "runs" / "runtime"
 BASE_PORT = 7100
-REQUESTER_PORT_OFFSET = 4000    # requester k at BASE_PORT + this + k: after a node's port + 1000, 2000, 3000 (its shard
-                                # server, its rows, its coordinator endpoint: runtime/)
+# The ports, by endpoint: node i at BASE_PORT + i; its device's coordinator endpoint at that + COORDINATOR_PORT_OFFSET (the
+# plan's node and coordinator lines); requester k at BASE_PORT + REQUESTER_PORT_OFFSET + k
+COORDINATOR_PORT_OFFSET = 3000
+REQUESTER_PORT_OFFSET = 4000
 MAX_NODES = 32
 MAX_EMULATED = 1124      # processes: nodes and requesters (1120 nodes: the largest run planned)
 MIB = 1 << 20

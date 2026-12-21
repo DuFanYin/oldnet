@@ -214,7 +214,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	r.delivered = sim.delivered;
 	r.bytes = (double)sim.bytes;
 	for (int n = 0; n < sim.layout.N; n++)
-		if (const Node *p = sim.nodes[n].protocol.get()) {
+		if (const Node *p = (sim.nodes[n].device ? &sim.nodes[n].device->node : nullptr)) {
 			r.prompts_held_most = std::max(r.prompts_held_most, p->counts().prompts_held_most);
 			if (sim.layout.stage(sim.layout.home(n)) == 0)
 				r.prompts_held_most_stage0 = std::max(r.prompts_held_most_stage0, p->counts().prompts_held_most);

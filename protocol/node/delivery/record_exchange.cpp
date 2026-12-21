@@ -17,25 +17,24 @@ Msg RecordExchange::told_record(uint16_t why, uint32_t echo, uint32_t request_id
 	r.echo = echo;
 	r.refused = refused;
 	r.record = own_record.next_record(why == rec_poll || why == rec_refuse, request_id, about);
-	encode(m, r);
-	return m;
+	return record_msgs(m, r, (size_t)link.datagram_max).front();	// no names: one
 }
 
 void RecordExchange::tell(uint16_t why, const std::vector<int> &whom, uint32_t echo, uint32_t request_id, const std::vector<int> &about)
 {
 	const Msg m = told_record(why, echo, request_id, about);
 	for (int n : whom)
-		transport.to(n, Msg(m), false);
+		transport.to(n, Msg(m));
 }
 
 void RecordExchange::answer_poll(const ReturnPath &from, uint32_t echo, uint32_t request_id, const std::vector<int> &about)
 {
-	transport.answer(from, told_record(rec_poll, echo, request_id, about), false);
+	transport.answer(from, told_record(rec_poll, echo, request_id, about));
 }
 
 void RecordExchange::refuse(const ReturnPath &from, uint32_t request_id, int32_t shard)
 {
-	transport.answer(from, told_record(rec_refuse, 0, request_id, {}, shard), false);
+	transport.answer(from, told_record(rec_refuse, 0, request_id, {}, shard));
 }
 
 // Anti-entropy: every poll period, one node picked at random is told the digest of the versions of the records here
@@ -49,7 +48,7 @@ void RecordExchange::versions_due()
 	for (int g = 0; g < directory.groups(); g++)
 		d.digests.push_back(directory.digest(g, assignment.version()));
 	encode(m, d);
-	transport.to(n, std::move(m), false);
+	transport.to(n, std::move(m));
 }
 
 // Told another node's digest: this node's versions of the groups whose digests differ go back
@@ -66,7 +65,7 @@ void RecordExchange::digest_msg(const Msg &m)
 		return;
 	Msg a = transport.msg(MsgKind::record);
 	encode(a, VersionsMsg{ false, directory.versions(directory.answered(differ, link.datagram_max), assignment.version()) });
-	transport.to(m.h.src, std::move(a), false);
+	transport.to(m.h.src, std::move(a));
 }
 
 // Told the versions another node has of some groups: the records of them this node has newer go back to it
@@ -102,12 +101,12 @@ void RecordExchange::versions_msg(const Msg &m)
 	if (!newer_here.empty()) {
 		Msg a = transport.msg(MsgKind::record);
 		encode(a, RecordsOfMsg{ -1, false, std::move(newer_here) });
-		transport.to(m.h.src, std::move(a), false);
+		transport.to(m.h.src, std::move(a));
 	}
 	if (!older.empty() && !vs.answer) {
 		Msg a = transport.msg(MsgKind::record);
 		encode(a, VersionsMsg{ true, directory.versions(Directory::fitting(older, 0, link.datagram_max), assignment.version()) });
-		transport.to(m.h.src, std::move(a), false);
+		transport.to(m.h.src, std::move(a));
 	}
 }
 
@@ -133,7 +132,7 @@ void RecordExchange::ready_answer(int x, int32_t q)
 		return;
 	Msg a = transport.msg(MsgKind::record);
 	encode(a, RecordsOfMsg{ -1, true, std::move(rs) });
-	transport.to(x, std::move(a), false);
+	transport.to(x, std::move(a));
 }
 
 // other nodes' records passed on, unchanged; the newer version counts. In answer to this node's rec_ready
@@ -176,7 +175,7 @@ void RecordExchange::older_record(int src)
 	counts.told_older++;
 	Msg a = transport.msg(MsgKind::record);
 	encode(a, RecordsOfMsg{ e.counter, false, { RecordOf{ src, e.shard, e.ready, e.version } } });
-	transport.to(src, std::move(a), false);
+	transport.to(src, std::move(a));
 }
 
 // Node x's record into the directory. A newer version means the node has since moved, restarted or

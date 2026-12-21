@@ -4,7 +4,7 @@
 // where a value in pieces goes from one node alone), which puts any one piece missing together. A value of one
 // datagram has no parity (docs/protocol.md, Parity): sent again, it would be saved only from a loss independent of the
 // first's, and it would double what a node takes in; its loss shows by what its sender sends after it. Pieces of a
-// value other than the last are of one size, Link::datagram_max, the same on every node; and a value's name decides
+// value other than the last are of one size, Link::piece_max, the same on every node; and a value's name decides
 // its bits, so the pieces of one value from several nodes make it alike. A checkpoint goes in pieces too; its pieces
 // are put together of one node's copy (node_kv_cache.cpp).
 #pragma once
@@ -14,9 +14,19 @@
 #include <utility>
 #include <vector>
 
+#include <memory>
+
 #include "protocol/msg.h"
 
 namespace protocol {
+
+// A value's bytes, shared and not changed once made: kept by the node's store, and by the link up while datagrams of them
+// wait to go (Uplink), so that what waits to be sent costs no copy
+using Bytes = std::shared_ptr<const std::vector<char>>;
+inline Bytes bytes_of(std::vector<char> &&d)
+{
+	return std::make_shared<const std::vector<char>>(std::move(d));
+}
 
 // the pieces of a message of header h and `data` (more than max bytes; none: at most max, or more than 65535 pieces),
 // of max bytes, the last of the rest; with w (PullMode::these), those of its pieces that w wants. Only the bytes of
@@ -44,21 +54,21 @@ inline size_t pieces_in(size_t bytes, size_t max)
 // its parity when with_parity (`parity`, parity_bytes'; a value of one datagram has none).
 struct PieceRun {
 	MsgHeader h{};
-	const std::vector<char> *data = nullptr;
+	Bytes data;
 	size_t max = 1;
 	int first = 0, last = 0x10000;
 	const PullItem *w = nullptr;
 	bool in_turn = false;
 	uint64_t in_turn_ms = 0;
 	bool with_parity = false;
-	const std::vector<char> *parity = nullptr;
+	Bytes parity;
 
 	// all of a value of header h and bytes d, in pieces of max bytes
-	static PieceRun of(const MsgHeader &h, const std::vector<char> &d, size_t max)
+	static PieceRun of(const MsgHeader &h, Bytes d, size_t max)
 	{
 		PieceRun r;
 		r.h = h;
-		r.data = &d;
+		r.data = std::move(d);
 		r.max = std::max<size_t>(max, 1);
 		return r;
 	}
@@ -143,11 +153,13 @@ struct IncomingValue {
 	int passed() const { return passed_; }	// the pieces before this index every node has passed (-1: none came)
 	bool missing(int i) const { return i >= 0 && i < passed() && !has(i); }
 	int n_missing() const;	// how many
-	// its pieces not here (only those missing, when missing_only), wanted (PullMode::these)
-	PullItem want(const ValueName &n, bool missing_only = false) const;
+	// its pieces not here (only those missing, when missing_only), wanted (PullMode::these): from the first of them, span
+	// pieces at most (these_span_most: the rest at a later pull)
+	PullItem want(const ValueName &n, bool missing_only, size_t span) const;
 
 	// In flight: a checkpoint's or a KV cache's pieces come at the taker's pace (node_kv_cache.cpp): its giver sends the
-	// first few unasked (the burst), the taker asks the rest a window at a time, in order, the way they come. A
+	// first few unasked (the burst), the taker asks the rest a window at a time, in order, the way they come (a shard's
+	// range, whose pieces the taker knows, it asks from the first: burst of none, Receiving::expect). A
 	// piece asked and not come is missing once one asked after it came: the giver sends what it is asked in the order
 	// asked, and a path keeps the order.
 	struct BulkPull {
@@ -178,9 +190,10 @@ struct IncomingValue {
 	void all_missing();
 	// how many are still to be asked: those missing and those never asked, not come
 	int to_ask() const;
-	// up to k pieces to ask now, those missing first (how many: asked_again), then the next never asked, in order: asked (a
-	// new ask) and wanted (PullMode::these, its bitmap from the first of them); none: count 0
-	PullItem ask(const ValueName &n, int k, uint64_t now, int &asked_again);
+	// up to k pieces to ask now, those missing first (how many: asked_again), then the next never asked, in order, within
+	// span pieces of the first (these_span_most): asked (a new ask) and wanted (PullMode::these, its bitmap from the first
+	// of them); none: count 0
+	PullItem ask(const ValueName &n, int k, uint64_t now, int &asked_again, size_t span);
 
 private:
 	int passed_ = -1;	// passed(): the least of from's, kept as they change

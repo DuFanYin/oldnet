@@ -84,3 +84,23 @@ TEST(step_rows)
 	ple_rows(hp, toks, 1, ple);
 	CHECK(r.ids[tab_embd].empty() && r.ids[tab_ple] == ple);
 }
+
+// A step's rows' bytes as given to a node that does not hold the tables (step_rows_bytes, of T alone): those of the rows
+// step_rows reads, of each table there, whatever the tokens
+TEST(step_rows_bytes)
+{
+	const Hparams hp = ple_hparams();
+	const std::vector<int32_t> toks = { 4, 5, 2, 9, 1 };
+	TableInfo tables[tab_n];
+	tables[tab_embd].row_bytes = 2176;
+	tables[tab_ple].row_bytes = 72;
+	for (const auto &[embd, ple] : { std::pair{ true, true }, std::pair{ true, false }, std::pair{ false, true } })
+		for (int T = 1; T <= 3; T++) {
+			tables[tab_embd].there = embd;
+			tables[tab_ple].there = ple;
+			StepRows r;
+			step_rows(hp, tables, toks, T, r);
+			const size_t bytes = r.ids[tab_embd].size() * 2176 + r.ids[tab_ple].size() * 72;
+			CHECK(step_rows_bytes(hp, tables, T) == bytes && bytes > 0);
+		}
+}

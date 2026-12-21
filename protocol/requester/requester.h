@@ -9,6 +9,7 @@
 
 #include "protocol/collected_tokens.h"
 #include "protocol/io.h"
+#include "protocol/link.h"
 #include "protocol/layout.h"
 #include "protocol/msg.h"
 #include "protocol/request_steps.h"
@@ -18,12 +19,15 @@ namespace protocol {
 
 class Requester {
 public:
-	// id: its endpoint (Layout::is_requester)
-	Requester(const Layout &l, const Settings &s, NodeNetwork &io, int id, uint32_t request_id, std::vector<int32_t> prompt, int n_gen);
+	// id: its endpoint (Layout::is_requester); up: its process's link up, which everything it sends waits for (a process
+	// of its own: the link up is the process's, as a device's is the device's)
+	Requester(const Layout &l, const Settings &s, NodeNetwork &io, Uplink &up, int id, uint32_t request_id,
+		  std::vector<int32_t> prompt, int n_gen);
 	// Events
 	void start(uint64_t t);
 	void message(uint64_t t, Msg &&m);
 	void tick(uint64_t t);
+	void woken(uint64_t t);		// at the time it asked (NodeNetwork::wake_at): more of what waits for its link up goes
 	uint64_t tick_ns() const { return ms_ns(set.tick_ms); }
 
 	// The run's givens and the request's
@@ -45,8 +49,25 @@ private:
 	void token_msg(const Msg &m, int src);
 	void request_pulled(const Msg &m);
 	void pull();
+	void send_request(int n);	// the request to node n, in pieces
+	void pace();
+	// An event of the requester's, from its start (the time set) to its end: what waits for its link up goes at both, as a
+	// node's does (Node::Event)
+	struct Event {
+		Event(Requester &q, uint64_t t) : q(q)
+		{
+			q.now = t;
+			q.pace();
+		}
+		~Event() { q.pace(); }
+		Event(const Event &) = delete;
+		Event &operator=(const Event &) = delete;
+		Requester &q;
+	};
 
 	NodeNetwork &io;
+	Uplink &up;
+	Bytes request_bytes;		// the request packed, once: its pieces to every node share them
 	Request request_;
 	CollectedTokens tokens_;
 	bool on_ = false;

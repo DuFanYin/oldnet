@@ -56,8 +56,8 @@ std::vector<std::string> Oracle::verify() const
 	// every shard has a ready node
 	std::vector<int> on(layout.S, 0);
 	for (int n = 0; n < layout.N; n++)
-		if (sim.takes_part(n) && nodes[n].protocol->assignment().ready())
-			on[nodes[n].protocol->assignment().shard()]++;
+		if (sim.takes_part(n) && nodes[n].device->node.assignment().ready())
+			on[nodes[n].device->node.assignment().shard()]++;
 	for (int q = 0; q < layout.S; q++)
 		if (!on[q])
 			bad.push_back("shard " + std::to_string(q) + ": no ready node");
@@ -87,10 +87,10 @@ std::vector<std::string> Oracle::verify() const
 	// than it has told it); and a node learns its incarnation from others only after a wipe
 	for (int y = 0, k = 0; y < layout.N && k < 8; y++)
 		for (int x = 0; x < layout.N && k < 8; x++) {
-			if (x == y || !sim.running(x) || !sim.running(y) || !nodes[x].protocol || !nodes[y].protocol)
+			if (x == y || !sim.running(x) || !sim.running(y) || !nodes[x].device || !nodes[y].device)
 				continue;
-			const DirectoryEntry &e = nodes[y].protocol->directory()[x];
-			const Node &p = *nodes[x].protocol;
+			const DirectoryEntry &e = nodes[y].device->node.directory()[x];
+			const Node &p = nodes[x].device->node;
 			if (e.version > p.assignment().version() ||
 			    (e.version == p.assignment().version() && (e.shard != p.assignment().shard() || e.ready != p.assignment().ready() ||
 								       e.counter > p.own_record().counter()))) {
@@ -117,7 +117,7 @@ size_t Oracle::ends(std::vector<std::string> &bad, uint64_t ready_for) const
 		std::map<int, int32_t> best;
 		for (int n = 0; n < layout.N; n++)
 			if (const NodeRequest *c = sim.takes_part(n) ? kv_cache_that_can_progress(n, k, attempt) : nullptr) {
-				auto [b, fresh] = best.try_emplace(nodes[n].protocol->assignment().shard(), c->kv_cache().done());
+				auto [b, fresh] = best.try_emplace(nodes[n].device->node.assignment().shard(), c->kv_cache().done());
 				b->second = std::max(b->second, c->kv_cache().done());
 			}
 		bool broken = (int)best.size() < layout.S;
@@ -133,35 +133,35 @@ size_t Oracle::ends(std::vector<std::string> &bad, uint64_t ready_for) const
 		}
 		for (int n = 0; n < layout.N; n++) {
 			const SimulatedCluster::SimulatedNode &nd = nodes[n];
-			if (!sim.takes_part(n) || !nd.protocol->assignment().ready() || sim.now - nd.t_ready < ready_for ||
-			    !best.count(nd.protocol->assignment().shard()))
+			if (!sim.takes_part(n) || !nd.device->node.assignment().ready() || sim.now - nd.t_ready < ready_for ||
+			    !best.count(nd.device->node.assignment().shard()))
 				continue;
-			auto it = nd.protocol->requests().find(k);
-			const RequestDelivery *d = it == nd.protocol->requests().end() ? nullptr : &it->second;
+			auto it = nd.device->node.requests().find(k);
+			const RequestDelivery *d = it == nd.device->node.requests().end() ? nullptr : &it->second;
 			const NodeRequest *c = d ? &d->request : nullptr;
 			// without that feature, one without a KV cache, or whose KV cache cannot progress, waits for the next attempt
 			if (!set.kv_cache_transfer && (!c || !c->kv_cache().held() || c->wait().lost()))
 				continue;
 			if (c && c->over())	// let go, a coordinator having every token (--done-at-once)
 				continue;
-			const int32_t want = broken ? best[nd.protocol->assignment().shard()] : last;
+			const int32_t want = broken ? best[nd.device->node.assignment().shard()] : last;
 			if (!c || c->attempt() != attempt || !c->kv_cache().held() || c->kv_cache().done() != want) {
 				if (behind++ < 8) {
 					if (c)	// what it waits for, and who said what: a node left behind is one that
 						// neither went on nor found its lost value
 						bad.push_back(std::format("node {} (shard {}): request {} not at attempt {} step {} but at {}", n,
-							 nd.protocol->assignment().shard(), k, attempt_count(attempt), want, protocol::describe_wait(*d)));
+							 nd.device->node.assignment().shard(), k, attempt_count(attempt), want, protocol::describe_wait(*d)));
 					else
-						bad.push_back(std::format("node {} (shard {}): has not heard of request {}", n, nd.protocol->assignment().shard(), k));
+						bad.push_back(std::format("node {} (shard {}): has not heard of request {}", n, nd.device->node.assignment().shard(), k));
 				}
 				continue;
 			}
 			if (want < 0)
 				continue;
 			auto kv = nd.compute.kv_caches.find(k);
-			if (kv == nd.compute.kv_caches.end() || kv->second.hash != ref.kv_cache_hash[want][nd.protocol->assignment().shard()]) {
+			if (kv == nd.compute.kv_caches.end() || kv->second.hash != ref.kv_cache_hash[want][nd.device->node.assignment().shard()]) {
 				bad.push_back(std::format("node {} (shard {}): request {}: its KV cache at step {} is not the reference's", n,
-					 nd.protocol->assignment().shard(), k, want));
+					 nd.device->node.assignment().shard(), k, want));
 			}
 		}
 	}
@@ -187,9 +187,9 @@ std::vector<std::string> Oracle::let_go() const
 	std::vector<std::string> bad;
 	for (int n = 0; n < layout.N; n++) {
 		const SimulatedCluster::SimulatedNode &nd = nodes[n];
-		if (!sim.running(n) || !nd.protocol)
+		if (!sim.running(n) || !nd.device)
 			continue;
-		for (const auto &[k, d] : nd.protocol->requests()) {
+		for (const auto &[k, d] : nd.device->node.requests()) {
 			const NodeRequest &c = d.request;
 			const char *what = nullptr;
 			bool told = false;
@@ -202,7 +202,7 @@ std::vector<std::string> Oracle::let_go() const
 				what = "let go, a KV cache still held";
 			else if (c.values().size() != 0)
 				what = "let go, values still kept";
-			else if (nd.protocol->checkpoints().of(k))
+			else if (nd.device->node.checkpoints().of(k))
 				what = "let go, checkpoints still kept";
 			else if (nd.compute.kv_caches.count(k) || nd.compute.steps.count(k))
 				what = "let go, the compute side still has it";
@@ -237,10 +237,10 @@ std::vector<std::string> Oracle::waiting(size_t most) const
 			std::map<std::string, int> blocks;
 			for (int n = 0; n < layout.N; n++) {
 				const SimulatedCluster::SimulatedNode &nd = nodes[n];
-				if (!sim.alive(n) || !nd.protocol->assignment().ready() || layout.stage(nd.protocol->assignment().shard()) != g)
+				if (!sim.alive(n) || !nd.device->node.assignment().ready() || layout.stage(nd.device->node.assignment().shard()) != g)
 					continue;
 				nodes_++;
-				const NodeRequest *held = nd.protocol->request(k);
+				const NodeRequest *held = nd.device->node.request(k);
 				if (!held || !held->kv_cache().held()) {
 					nostate++;
 					continue;
@@ -266,9 +266,9 @@ std::vector<std::string> Oracle::waiting(size_t most) const
 			static const char *replies[] = { "none", "not-yet", "passed", "no-hope", "has", "in-flight" };
 			for (int n = 0; n < layout.N && out.size() < most; n++) {
 				const SimulatedCluster::SimulatedNode &nd = nodes[n];
-				if (!sim.alive(n) || !nd.protocol->assignment().ready() || layout.stage(nd.protocol->assignment().shard()) != g)
+				if (!sim.alive(n) || !nd.device->node.assignment().ready() || layout.stage(nd.device->node.assignment().shard()) != g)
 					continue;
-				const NodeRequest *held = nd.protocol->request(k);
+				const NodeRequest *held = nd.device->node.request(k);
 				if (!held || !held->kv_cache().held() || held->wait().values().empty())
 					continue;
 				const ValueName &b = held->wait().values()[0];
@@ -277,7 +277,7 @@ std::vector<std::string> Oracle::waiting(size_t most) const
 					for (const auto &[x, a] : m->answers)
 						said += std::format(" {}:{}", x, replies[(int)a]);
 				out.push_back(std::format("  node {} (shard {}, attempt {}, step {}{}): {}({},{},{}){} answered:{}", n,
-					 nd.protocol->assignment().shard(), attempt_count(held->attempt()), held->kv_cache().done(),
+					 nd.device->node.assignment().shard(), attempt_count(held->attempt()), held->kv_cache().done(),
 					 held->computing().on() ? ", computing" : "", kind_name(b.kind), b.at, b.allreduce, b.step,
 					 b.slice ? std::format(" slice {}", b.slice - 1) : "", said.empty() ? " none yet" : said));
 			}
@@ -295,7 +295,7 @@ std::vector<int> Oracle::ended_broken() const
 		std::vector<bool> ok(layout.S, false);
 		for (int n = 0; n < layout.N; n++)
 			if (kv_cache_that_can_progress(n, k, top))
-				ok[nodes[n].protocol->assignment().shard()] = true;
+				ok[nodes[n].device->node.assignment().shard()] = true;
 		for (int q = 0; q < layout.S; q++)
 			if (!ok[q])
 				out.push_back(q);

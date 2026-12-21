@@ -1,13 +1,18 @@
-// What the protocol's tests share: the layouts they use, a coordinator's network and a coordinator on
-// given records (Cap, Scene), a node's surroundings (FakeIo), the messages they make up.
+// What the protocol's tests share: the layouts they use; the device's runtime a test plays (TestRuntime), a coordinator's
+// network on it (Cap) and a node's surroundings (FakeIo); the endpoints a test puts on it (TestNode, TestCoordinator,
+// TestRequester); a coordinator on given records (Scene); the messages they make up.
 #pragma once
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <format>
+#include <functional>
 #include <map>
 #include <memory>
 #include <print>
+#include <set>
+#include <source_location>
 #include <string>
 
 #include "protocol/coordinator/coordinator.h"
@@ -45,8 +50,9 @@ inline protocol::Settings settings_for_tests()
 	return set;
 }
 
-// the tests' link, unless a test says another: the default (100 Mbit, datagrams of 1168 bytes of data)
+// the tests' link, unless a test says another: the network's default (device/network.h)
 inline const protocol::Link default_link;
+
 
 // A request's coordinator as a node starts it (protocol/io.h, CoordinatorStart): the request (cut in the settings' chunks), the
 // tokens the node has, the first attempt
@@ -64,90 +70,176 @@ inline protocol::CoordinatorStart coordinator_start(const protocol::Settings &se
 }
 
 constexpr uint64_t S = 1000000000;	// a second: the poll period; failure_timeout_ms is four of them
-
-// what node n concludes of the records of request d, as n is in it (pushing_nodes.h, NodeContext): the tensor-parallel
-// groups; whether n, or node x, pushes its shard's values by them (TensorParallelGroups::busy); whether node x is
-// catching up
-inline protocol::TensorParallelGroups groups_of(const protocol::Node &n, const protocol::RequestDelivery &d)
-{
-	return protocol::TensorParallelGroups(d, n.pushing().records_for_pushing(d.request.id()), n.assignment().context(), n.link);
-}
-inline bool pushes_by_record(const protocol::Node &n, const protocol::RequestDelivery &d, int x)
-{
-	return groups_of(n, d).busy(x);
-}
-inline bool pushes_by_record(const protocol::Node &n, const protocol::RequestDelivery &d)
-{
-	return pushes_by_record(n, d, n.id);
-}
-// The compute side's end of node n's step of request_id, as the compute side ends one (protocol/io.h): before the last
-// stage, what its stage hands on (as soon as it is made: Node::hidden_out), and with several shards a stage its partial
-// sum of the handoff (handoff_token bytes a token: FakeIo::handoff_size's), then the step done
-inline void step_done(protocol::Node &n, uint64_t t, uint32_t request_id, uint32_t kv_cache_version, int32_t step, std::vector<char> hidden = { 1 },
-		      protocol::StepResult d = {}, size_t handoff_token = 4)
-{
-	const int32_t q = n.assignment().shard();
-	if (!n.layout.last_stage(q)) {
-		n.hidden_out(t, n.assignment().load_epoch(), request_id, kv_cache_version, step, std::move(hidden));
-		const auto c = n.requests().find(request_id);
-		if (n.layout.P > 1 && c != n.requests().end())
-			n.partial_out(t, n.assignment().load_epoch(), request_id, kv_cache_version, step, protocol::handoff_allreduce,
-				      std::vector<char>(handoff_token * (size_t)c->second.request.computing().T(), 1), 0);
-	}
-	n.done(t, n.assignment().load_epoch(), request_id, kv_cache_version, step, std::move(d));
-}
-
-// what node n heard from each endpoint (Contacts), as its parts read it
-inline const protocol::Contacts &contacts_of(const protocol::Node &n)
-{
-	return n.assignment().context().contacts;
-}
-inline bool catching_up(const protocol::Node &n, const protocol::RequestDelivery &d, int x)
-{
-	return protocol::catching_up(d, n.pushing().records_for_pushing(d.request.id()), x, n.assignment().context());
-}
-// how late node n is now, as it measures it when it tells its neighbours (pushing_nodes.h, lateness)
-inline int32_t lateness(const protocol::Node &n, const protocol::NodeRequest &c)
-{
-	return protocol::lateness(c, n.assignment().context());
-}
-// ... and of its own KV cache of c: whether it can progress; where n takes it from, with none, of the checkpoints its storage
-// holds; whether n pulls a checkpoint to take (start_source, fetching)
-inline bool can_progress(const protocol::Node &n, const protocol::NodeRequest &c)
-{
-	return protocol::can_progress_from(c, n.assignment().ready());
-}
-inline protocol::KvCacheSource::Source start_source(const protocol::Node &n, const protocol::NodeRequest &c)
-{
-	return start_source(c, n.checkpoints().of(c.id()), n.assignment().context());
-}
-inline bool fetching(const protocol::Node &n, const protocol::NodeRequest &c)
-{
-	return fetching(c, n.checkpoints().of(c.id()), n.assignment().context());
-}
 constexpr uint64_t ns_per_ms = 1000000;
 
-// ---- a coordinator on given records
+// ---- the device's runtime, as a test plays it
 
-struct Cap : protocol::NodeNetwork {
+// What runtime/ and the simulator are to a device, for the endpoints a test puts on it (TestNode, TestCoordinator,
+// TestRequester): the device's time, which only goes on; the wakes they ask for (NodeNetwork::wake_at), each given at its
+// time before any event after it; what their link up lets go, each datagram when it was let go and when it left the
+// link, at the link's rate behind those before it (the test's own reckoning of the device's link, not the endpoint's,
+// so that what an endpoint says of its link is checked against it). Every event comes at a time
+// (an endpoint's events go through at), and a test looks at what was sent once the link up has taken all it was given
+// (settle, then sent): a look while some waits is the test's mistake, as what has not gone yet would pass for not sent.
+// A test of the link's pace looks on the way, and says so (sent_so_far).
+// a check of the runtime's rules, failed at the test's line that broke it (w), not the runtime's
+inline void rule(bool ok, std::string_view c, const std::string &what, const std::source_location &w)
+{
+	tests::checks++;
+	if (!ok) {
+		tests::failed(w.file_name(), (int)w.line(), c, what);
+		throw tests::Failed{};
+	}
+}
+using Where = std::source_location;
+
+struct TestRuntime : protocol::NodeNetwork {
+	uint64_t now = 0;		// the device's time: of the last event or wake
+	std::vector<uint64_t> wakes;	// the times its endpoints asked to be woken at, in the order asked
+
+	void wake_at(uint64_t t) override
+	{
+		wakes.push_back(t);
+		due.insert(t);
+	}
+	void datagram(int to, protocol::Msg &&m) override
+	{
+		if (link)
+			link_free_ = std::max(link_free_, now) + link->up_ns(m.data.size());
+		out_left.push_back(link_free_);
+		out.emplace_back(to, std::move(m));
+		out_at.push_back(now);
+	}
+	// an endpoint on the device, while it is: how the runtime wakes it (its own event, not a test's), its link up and the
+	// device's link (every endpoint's the same: else the link is not reckoned)
+	void attach(const void *e, std::function<void(uint64_t)> woken, const protocol::Uplink &up, const protocol::Link &k)
+	{
+		link = endpoints.empty() || link == &k ? &k : nullptr;
+		endpoints.push_back(Endpoint{ e, std::move(woken), &up });
+	}
+	void detach(const void *e)
+	{
+		std::erase_if(endpoints, [&](const Endpoint &x) { return x.e == e; });
+	}
+
+	// time goes on to t, an event's: each wake asked up to then given first, at its time, to every endpoint (one woken
+	// when it did not ask lets go only what may go). The time, for the event
+	uint64_t at(uint64_t t, Where w = Where::current())
+	{
+		rule(t >= now, "t >= now", std::format("an event at {} ns while the device's time is {}: time only goes on", t, now), w);
+		while (!due.empty() && *due.begin() <= t) {
+			now = std::max(now, *due.begin());
+			due.erase(due.begin());
+			for (size_t i = 0; i < endpoints.size(); i++)
+				endpoints[i].woken(now);
+		}
+		now = std::max(now, t);
+		return now;
+	}
+	// the earliest wake asked, given: time goes on to it (false: none asked)
+	bool next()
+	{
+		if (due.empty())
+			return false;
+		at(std::max(now, *due.begin()));
+		return true;
+	}
+	// what waits for the link up goes: time goes on through the wakes asked, while some waits. The device's time then
+	uint64_t settle(Where w = Where::current())
+	{
+		for (int i = 0; waiting(); i++)
+			rule(i < 100000 && next(), "next()", "something waits for the link up, and no wake asked", w);
+		return now;
+	}
+	bool waiting() const
+	{
+		return std::any_of(endpoints.begin(), endpoints.end(), [](const Endpoint &e) { return e.up->waiting() > 0; });
+	}
+
+	// what its endpoints sent, to whom, the link up having taken all (settle first)
+	const std::vector<std::pair<int, protocol::Msg>> &sent(Where w = Where::current()) const
+	{
+		rule(!waiting(), "!waiting()", "a look at what was sent while some waits for the link up (it would pass for not sent): settle first", w);
+		return out;
+	}
+	// ... forgotten: what they send next is what a test looks at (nothing waits: it would pass for what comes next)
+	void forget_sent(Where w = Where::current())
+	{
+		rule(!waiting(), "!waiting()", "what was sent forgotten while some waits for the link up (it would pass for what comes next): settle first", w);
+		forget_sent_so_far();
+	}
+	// The network, as a test plays it, and the endpoints it reaches: what its endpoints send goes to f (to whom, the
+	// message) as it leaves, the link up let go on through the wakes asked, up to `until` (none: until all has gone); f
+	// may give them events (another endpoint's answer, at the device's time), whose sends come to f too. What went to
+	// f is forgotten; what has not left yet goes to f in a later deliver
+	template <class F> void deliver(F &&f, uint64_t until = UINT64_MAX, Where w = Where::current())
+	{
+		for (size_t i = 0;;) {
+			for (; i < out.size(); i++) {
+				const std::pair<int, protocol::Msg> x = out[i];	// a copy: f's events add to out
+				f(x.first, x.second);
+			}
+			if (!waiting() || (!due.empty() && *due.begin() > until))
+				break;
+			rule(next(), "next()", "something waits for the link up, and no wake asked", w);
+		}
+		forget_sent_so_far();
+	}
+	// on the way (a test of the link's pace): what has gone so far; when the i-th was let go (the time of the event or the
+	// wake it went in) and when it had left the link; forgotten
+	const std::vector<std::pair<int, protocol::Msg>> &sent_so_far() const { return out; }
+	uint64_t sent_at(size_t i) const { return out_at.at(i); }
+	uint64_t left_at(size_t i, Where w = Where::current()) const
+	{
+		rule(link != nullptr, "link", "the device's link is not reckoned: its endpoints' links differ", w);
+		return out_left.at(i);
+	}
+	// when all it let go will have left the link
+	uint64_t link_free(Where w = Where::current()) const
+	{
+		rule(link != nullptr, "link", "the device's link is not reckoned: its endpoints' links differ", w);
+		return link_free_;
+	}
+	void forget_sent_so_far()
+	{
+		out.clear();
+		out_at.clear();
+		out_left.clear();
+	}
+
+private:
+	struct Endpoint {
+		const void *e;
+		std::function<void(uint64_t)> woken;
+		const protocol::Uplink *up;
+	};
+	std::vector<Endpoint> endpoints;
+	std::multiset<uint64_t> due;	// the wakes asked and not given yet
 	std::vector<std::pair<int, protocol::Msg>> out;
+	std::vector<uint64_t> out_at, out_left;
+	const protocol::Link *link = nullptr;	// the device's
+	uint64_t link_free_ = 0;		// when all let go has left it
+};
+
+// ---- a coordinator's network
+
+struct Cap : TestRuntime {
 	std::vector<std::string> lines;
 	protocol::PollMsg poll;		// the latest poll it sent (number 0: none yet)
-	void send(int to, protocol::Msg &&m) override { sent(to, std::move(m)); }
-	void datagram(int to, protocol::Msg &&m) override { sent(to, std::move(m)); }
-	void sent(int to, protocol::Msg &&m)
+	void datagram(int to, protocol::Msg &&m) override
 	{
 		protocol::PollMsg p;
 		if (m.h.type == protocol::MsgKind::poll && protocol::decode(m, p) && p.number >= poll.number)
 			poll = p;
-		out.push_back({ to, std::move(m) });
+		TestRuntime::datagram(to, std::move(m));
 	}
 	void log(const std::string &l) override { lines.push_back(l); }
 
-	std::vector<const std::pair<int, protocol::Msg> *> of(protocol::MsgKind k) const
+	// of what it sent, kind k's (sent: the link up having taken all)
+	std::vector<const std::pair<int, protocol::Msg> *> of(protocol::MsgKind k, Where w = Where::current()) const
 	{
 		std::vector<const std::pair<int, protocol::Msg> *> v;
-		for (const auto &x : out)
+		for (const auto &x : sent(w))
 			if (x.second.h.type == k)
 				v.push_back(&x);
 		return v;
@@ -161,129 +253,39 @@ struct Cap : protocol::NodeNetwork {
 	}
 };
 
-// 2 stages of 2 shards, 8 nodes: nodes n and n + 4 are on shard n; node n stores shards n mod 4 and the
-// next. One coordinator (endpoint 8, on node 0's device), request 1: a prompt of one step, 4 tokens to generate. (G stages
-// of 2 shards: 4 G nodes, node n and n + 2 G on shard n, the coordinator endpoint 4 G.)
-inline protocol::Settings scene_settings()
-{
-	protocol::Settings set = settings_for_tests();
-	set.chunk_len = 64;	// the prompt of 20 tokens is one step
-	return set;
-}
-
-struct Scene {
-	protocol::Layout layout;
-	protocol::Settings set;
-	Cap net;
-	protocol::Coordinator c;
-	uint64_t now = 1 * S;	// when it last gave the coordinator an event
-
-	// G stages of two shards, two nodes each; request 1 of a prompt of one step and n_gen tokens (step k gives token k)
-	explicit Scene(int G = 2, int n_gen = 4)
-		: layout(protocol::ring_layout(G, 2, 4 * G, 2)), set(scene_settings()),
-		  c(layout, set, net, 4 * G, coordinator_start(set, 1, std::vector<int32_t>(20, 5), n_gen))
-	{
-		c.start(1 * S);
-		c.tick(1 * S);	// the first poll
-	}
-	// node n's record: on its home shard, ready, request 1 in `attempt`, done up to `done`, holding its next
-	// step's input or not
-	protocol::NodeRecord rec(int n, bool can_progress = true, uint64_t attempt = protocol::make_attempt(1, -1), int32_t done = -1,
-		   bool has_input = false) const
-	{
-		protocol::NodeRecord r;
-		r.shard = layout.home(n);
-		r.ready = true;
-		r.version = 1u << 20;
-		r.stores.assign(layout.stores[n].begin(), layout.stores[n].end());
-		r.requests = { protocol::RequestStatus{ 1, attempt, done, can_progress, has_input } };
-		return r;
-	}
-	std::map<int, protocol::NodeRecord> all(uint64_t attempt = protocol::make_attempt(1, -1)) const
-	{
-		std::map<int, protocol::NodeRecord> m;
-		for (int n = 0; n < layout.N; n++)
-			m[n] = rec(n, true, attempt);
-		return m;
-	}
-	// node n's answer to the latest poll, or to the one `polls_late` before it (an answer that came late)
-	void tell(uint64_t t, int n, const protocol::NodeRecord &r, uint16_t why = protocol::rec_poll, int to = -1, uint32_t polls_late = 0)
-	{
-		protocol::Msg m = protocol::make_msg(protocol::MsgKind::record, 1, 0, 0, 0);
-		protocol::RecordMsg x;
-		x.why = why;
-		x.echo = net.poll.number - polls_late;
-		x.refused = to;
-		x.record = r;
-		protocol::encode(m, x);
-		m.h.src = n;
-		c.message(now = t, std::move(m));
-	}
-	// the tokens from the first the coordinator lacks to k - 1, from node `from`, at t
-	void tokens(uint64_t t, int k, int from = 3)
-	{
-		for (int i = (int)c.tokens().out().size(); i < k; i++)
-			token(t, from, i, 7);
-	}
-	void token(uint64_t t, int from, int k, int32_t tok)
-	{
-		protocol::Msg m = protocol::make_msg(protocol::MsgKind::value, 1, 0, 0, 0);
-		protocol::encode(m.h, protocol::token_header(c.M - 1 + k));
-		m.h.src = from;
-		m.data.resize(4);
-		memcpy(m.data.data(), &tok, 4);
-		c.message(now = t, std::move(m));
-	}
-	// the nodes of `who` answer the poll that is out, then the period at t runs
-	void period(uint64_t t, const std::map<int, protocol::NodeRecord> &who)
-	{
-		for (const auto &[n, r] : who)
-			tell(t - S / 2, n, r);
-		net.out.clear();
-		c.tick(now = t);
-	}
-};
-
-// ---- a node on given messages
+// ---- a node's surroundings
 
 // a node's surroundings: its network, compute side and storage, and its device's coordinators (CoordinatorRoleHost: the
 // coordinators it was asked to hold, and to hold no more)
-struct FakeIo : protocol::NodeNetwork, protocol::ComputeSide, protocol::NodeStorage, protocol::CoordinatorRoleHost {
+struct FakeIo : TestRuntime, protocol::ComputeSide, protocol::NodeStorage, protocol::CoordinatorRoleHost {
 	std::vector<std::string> lines;
 	std::vector<protocol::CoordinatorStart> begun;
 	std::vector<uint32_t> ended;
 	void coordinator_begins(uint64_t, protocol::CoordinatorStart &&s) override { begun.push_back(std::move(s)); }
 	void coordinator_ends(uint64_t, uint32_t r) override { ended.push_back(r); }
 	int loads = 0, restores = 0;
+	std::vector<int> loaded_shards;		// the shards it was asked to load, in order
 	std::vector<std::vector<char>> blobs;	// the KV caches restored, in order
-	std::vector<std::pair<int, protocol::Msg>> out;	// what the node sent, to whom
-	int reliably = 0;			// ... of it, over a connection
-	void send(int to, protocol::Msg &&m) override
-	{
-		reliably++;
-		out.emplace_back(to, std::move(m));
-	}
-	void datagram(int to, protocol::Msg &&m) override { out.emplace_back(to, std::move(m)); }
-	// of what it sent, value n's messages (its pieces, their parity), to whom
-	std::vector<std::pair<int, const protocol::Msg *>> of_value(const protocol::ValueName &n) const
+	// of what it sent (sent: the link up having taken all), value n's messages (its pieces, their parity), to whom
+	std::vector<std::pair<int, const protocol::Msg *>> of_value(const protocol::ValueName &n, Where w = Where::current()) const
 	{
 		std::vector<std::pair<int, const protocol::Msg *>> v;
-		for (const auto &[x, m] : out)
+		for (const auto &[x, m] : sent(w))
 			if (m.h.type == protocol::MsgKind::value && protocol::name_of(m.h) == n)
 				v.emplace_back(x, &m);
 		return v;
 	}
-	std::vector<uint64_t> wakes;		// when the node asked to be woken (woken)
-	void wake_at(uint64_t t) override { wakes.push_back(t); }
 	void log(const std::string &l) override { lines.push_back(l); }
 	std::vector<std::pair<uint32_t, int32_t>> jobs;	// the steps given to compute: request, step
 	std::vector<bool> again;			// ... and whether the next step is of as many tokens
 	std::vector<bool> finals;			// ... and whether its head runs
+	std::vector<std::vector<char>> job_rows;	// ... and the rows of the tables it came with
 	void compute(protocol::StepJob &&j) override
 	{
 		jobs.emplace_back(j.request_id, j.step);
 		again.push_back(j.again);
 		finals.push_back(j.final);
+		job_rows.push_back(std::move(j.rows));
 	}
 	std::vector<std::pair<uint32_t, int32_t>> heads;	// the head's rows asked of it: request, step
 	std::vector<std::vector<char>> head_inputs;		// ... on that input
@@ -326,7 +328,7 @@ struct FakeIo : protocol::NodeNetwork, protocol::ComputeSide, protocol::NodeStor
 		adds.push_back(Add{ r, v, st, a, std::move(partials), s });
 		to_give.push_back(adds.back());
 	}
-	void give_sums(protocol::Node &n, uint64_t t)
+	template <class N> void give_sums(N &n, uint64_t t)
 	{
 		for (Add &a : to_give)
 			n.sum_out(t, n.assignment().load_epoch(), a.request_id, a.kv_cache_version, a.step, a.allreduce, std::move(a.sum));
@@ -352,7 +354,7 @@ struct FakeIo : protocol::NodeNetwork, protocol::ComputeSide, protocol::NodeStor
 		slice_adds.push_back(AddSlice{ r, v, st, a, sl, std::move(slices), s });
 		slices_to_give.push_back(slice_adds.back());
 	}
-	void give_slices(protocol::Node &n, uint64_t t)
+	template <class N> void give_slices(N &n, uint64_t t)
 	{
 		const auto give = std::move(slices_to_give);
 		slices_to_give.clear();
@@ -367,13 +369,23 @@ struct FakeIo : protocol::NodeNetwork, protocol::ComputeSide, protocol::NodeStor
 		restores++;
 		blobs.push_back(std::move(blob));
 	}
-	void load(int, int, uint32_t) override { loads++; }
+	void load(int q, uint32_t) override
+	{
+		loads++;
+		loaded_shards.push_back(q);
+	}
+	// a shard's weights as a storage holds them (one range: a test of pulling says more, with pieces of a datagram's size)
+	uint64_t shard_size = 64;
+	uint64_t shard_bytes(int) const override { return shard_size; }
 	// the all-reduces' partial sums, bytes a token, on every stage (none: every one goes whole)
 	std::vector<protocol::AllreduceBytes> allreduce_sizes;
 	const std::vector<protocol::AllreduceBytes> &allreduce_bytes(int) const override { return allreduce_sizes; }
 	// ... of a stage's handoff, on every stage before the last with several shards a stage (none: it goes whole)
 	protocol::AllreduceBytes handoff_size{ 0, 4 };
 	protocol::AllreduceBytes handoff_bytes(int) const override { return handoff_size; }
+	// the tokens before a step's its rows of a table stage's are of (the PLE table's n-grams)
+	int history = 2;
+	int rows_history(int g) const override { return g == 0 ? history : 0; }
 	std::map<std::tuple<uint32_t, int, int32_t>, std::vector<char>> flash;	// the checkpoints
 	int drops = 0;
 	bool flash_full = false;	// a checkpoint cannot be written
@@ -391,7 +403,7 @@ struct FakeIo : protocol::NodeNetwork, protocol::ComputeSide, protocol::NodeStor
 	}
 	std::vector<std::tuple<uint32_t, int, int32_t>> reads;	// asked of the storage, told by give_reads
 	void checkpoint_read(uint32_t c, int q, int32_t i) override { reads.push_back({ c, q, i }); }
-	void give_reads(protocol::Node &n, uint64_t t)
+	template <class N> void give_reads(N &n, uint64_t t)
 	{
 		const auto rs = std::move(reads);
 		reads.clear();
@@ -403,12 +415,281 @@ struct FakeIo : protocol::NodeNetwork, protocol::ComputeSide, protocol::NodeStor
 	void checkpoint_drop(uint32_t c, int q, int32_t i) override { drops += (int)flash.erase({ c, q, i }); }
 	uint32_t incarnation = 0;	// the incarnation kept, learnt from the others
 	void incarnation_put(uint32_t v) override { incarnation = v; }
+	// a shard's ranges asked to be read (shard, range, bytes) and written (shard, range); the shards said stored. The test
+	// answers them (TestNode::shard_read_done, shard_written)
+	std::vector<std::tuple<int, int, size_t>> range_reads;
+	std::vector<std::pair<int, int>> range_writes;
+	std::set<int> shards_stored;
+	void shard_read(int q, int r, uint64_t, size_t bytes) override { range_reads.emplace_back(q, r, bytes); }
+	void shard_write(int q, int r, uint64_t, std::vector<char> &&) override { range_writes.emplace_back(q, r); }
+	void shard_stored(int q) override { shards_stored.insert(q); }
+	// a step's rows of the tables asked to be read for a node (request, stage, step, T, tokens). The test answers them
+	// (TestNode::rows_read_done)
+	std::vector<std::tuple<uint32_t, int, int32_t, int, std::vector<int32_t>>> rows_reads;
+	void rows_read(uint32_t c, int g, int32_t i, int T, std::vector<int32_t> &&tokens) override { rows_reads.emplace_back(c, g, i, T, std::move(tokens)); }
 	bool logged(const std::string &what) const
 	{
 		for (const std::string &l : lines)
 			if (l.find(what) != std::string::npos)
 				return true;
 		return false;
+	}
+};
+
+
+// ---- the endpoints a test puts on a device
+
+// A node, a coordinator, or a requester, with its device's link up of its own (protocol/link.h): a protocol::Device's
+// parts, alone, as a test makes them, on the runtime a test plays. Their events go as the runtime gives them: at their
+// time, after every wake asked before it (TestRuntime::at); woken is the runtime's, not a test's
+struct UplinkOf {
+	protocol::Uplink uplink;
+	explicit UplinkOf(const protocol::Link &k) : uplink(k) {}
+};
+struct TestNode : UplinkOf, protocol::Node {
+	TestNode(const protocol::Layout &l, const protocol::Link &k, const protocol::Settings &s, int id, FakeIo &io)
+		: UplinkOf(k), Node(l, k, s, id, io, uplink, io, io, io), rt(io)
+	{
+		rt.attach(this, [this](uint64_t t) { Node::woken(t); }, uplink, k);
+	}
+	~TestNode() { rt.detach(this); }
+	TestNode(const TestNode &) = delete;
+	TestNode &operator=(const TestNode &) = delete;
+
+	void start(uint64_t t, uint32_t incarnation, const std::set<int> &stored, const std::vector<protocol::StoredCheckpoint> &checkpointed = {}, Where w = Where::current())
+	{
+		Node::start(rt.at(t, w), incarnation, stored, checkpointed);
+	}
+	void message(uint64_t t, protocol::Msg &&m, Where w = Where::current()) { Node::message(rt.at(t, w), std::move(m)); }
+	void tick(uint64_t t, Where w = Where::current()) { Node::tick(rt.at(t, w)); }
+	void woken(uint64_t t) = delete;
+	void partial_out(uint64_t t, uint32_t e, uint32_t r, uint32_t v, int32_t step, uint32_t a, std::vector<char> &&partial, size_t own = 0, Where w = Where::current())
+	{
+		Node::partial_out(rt.at(t, w), e, r, v, step, a, std::move(partial), own);
+	}
+	void sum_out(uint64_t t, uint32_t e, uint32_t r, uint32_t v, int32_t step, uint32_t a, std::vector<char> &&sum, Where w = Where::current())
+	{
+		Node::sum_out(rt.at(t, w), e, r, v, step, a, std::move(sum));
+	}
+	void done(uint64_t t, uint32_t e, uint32_t r, uint32_t v, int32_t step, protocol::StepResult &&result, Where w = Where::current())
+	{
+		Node::done(rt.at(t, w), e, r, v, step, std::move(result));
+	}
+	void hidden_out(uint64_t t, uint32_t e, uint32_t r, uint32_t v, int32_t step, std::vector<char> &&hidden, Where w = Where::current())
+	{
+		Node::hidden_out(rt.at(t, w), e, r, v, step, std::move(hidden));
+	}
+	void head_made(uint64_t t, uint32_t e, uint32_t r, int32_t step, std::vector<char> &&argmax, Where w = Where::current())
+	{
+		Node::head_made(rt.at(t, w), e, r, step, std::move(argmax));
+	}
+	void kv_cache_lost(uint64_t t, uint32_t e, uint32_t r, uint32_t v, Where w = Where::current()) { Node::kv_cache_lost(rt.at(t, w), e, r, v); }
+	void snapshot_ready(uint64_t t, uint32_t e, uint32_t r, uint32_t v, int32_t n_past, std::vector<char> &&blob, Where w = Where::current())
+	{
+		Node::snapshot_ready(rt.at(t, w), e, r, v, n_past, std::move(blob));
+	}
+	void checkpoint_read_done(uint64_t t, uint32_t r, int32_t q, int32_t step, bool ok, std::vector<char> &&data, Where w = Where::current())
+	{
+		Node::checkpoint_read_done(rt.at(t, w), r, q, step, ok, std::move(data));
+	}
+	void checkpoint_written(uint64_t t, uint32_t r, int32_t q, int32_t step, Where w = Where::current()) { Node::checkpoint_written(rt.at(t, w), r, q, step); }
+	void loaded(uint64_t t, uint32_t e, bool ok, Where w = Where::current()) { Node::loaded(rt.at(t, w), e, ok); }
+	void shard_read_done(uint64_t t, int q, int r, bool ok, std::vector<char> &&data, Where w = Where::current())
+	{
+		Node::shard_read_done(rt.at(t, w), q, r, ok, std::move(data));
+	}
+	void shard_written(uint64_t t, int q, int r, Where w = Where::current()) { Node::shard_written(rt.at(t, w), q, r); }
+	void rows_read_done(uint64_t t, uint32_t c, int g, int32_t i, bool ok, std::vector<char> &&data, Where w = Where::current())
+	{
+		Node::rows_read_done(rt.at(t, w), c, g, i, ok, std::move(data));
+	}
+	void coordinator_ended(uint64_t t, uint32_t r, Where w = Where::current()) { Node::coordinator_ended(rt.at(t, w), r); }
+
+	TestRuntime &rt;
+};
+struct TestCoordinator : UplinkOf, protocol::Coordinator {
+	TestCoordinator(const protocol::Layout &l, const protocol::Settings &s, TestRuntime &io, int id, protocol::CoordinatorStart &&start,
+			const protocol::Link &k = default_link)
+		: UplinkOf(k), Coordinator(l, s, io, uplink, id, std::move(start)), rt(io)
+	{
+		rt.attach(this, [this](uint64_t t) { Coordinator::woken(t); }, uplink, k);
+	}
+	~TestCoordinator() { rt.detach(this); }
+	TestCoordinator(const TestCoordinator &) = delete;
+	TestCoordinator &operator=(const TestCoordinator &) = delete;
+
+	void start(uint64_t t, Where w = Where::current()) { Coordinator::start(rt.at(t, w)); }
+	void message(uint64_t t, protocol::Msg &&m, Where w = Where::current()) { Coordinator::message(rt.at(t, w), std::move(m)); }
+	void tick(uint64_t t, Where w = Where::current()) { Coordinator::tick(rt.at(t, w)); }
+	void woken(uint64_t t) = delete;
+
+	TestRuntime &rt;
+};
+struct TestRequester : UplinkOf, protocol::Requester {
+	TestRequester(const protocol::Layout &l, const protocol::Settings &s, TestRuntime &io, int id, uint32_t request_id, std::vector<int32_t> prompt,
+		      int n_gen, const protocol::Link &k = default_link)
+		: UplinkOf(k), Requester(l, s, io, uplink, id, request_id, std::move(prompt), n_gen), rt(io)
+	{
+		rt.attach(this, [this](uint64_t t) { Requester::woken(t); }, uplink, k);
+	}
+	~TestRequester() { rt.detach(this); }
+	TestRequester(const TestRequester &) = delete;
+	TestRequester &operator=(const TestRequester &) = delete;
+
+	void start(uint64_t t, Where w = Where::current()) { Requester::start(rt.at(t, w)); }
+	void message(uint64_t t, protocol::Msg &&m, Where w = Where::current()) { Requester::message(rt.at(t, w), std::move(m)); }
+	void tick(uint64_t t, Where w = Where::current()) { Requester::tick(rt.at(t, w)); }
+	void woken(uint64_t t) = delete;
+
+	TestRuntime &rt;
+};
+
+// what node n concludes of the records of request d, as n is in it (pushing_nodes.h, NodeContext): the tensor-parallel
+// groups; whether n, or node x, pushes its shard's values by them (TensorParallelGroups::busy); whether node x is
+// catching up
+inline protocol::TensorParallelGroups groups_of(const protocol::Node &n, const protocol::RequestDelivery &d)
+{
+	return protocol::TensorParallelGroups(d, n.pushing().records_for_pushing(d.request.id()), n.assignment().context(), n.link);
+}
+inline bool pushes_by_record(const protocol::Node &n, const protocol::RequestDelivery &d, int x)
+{
+	return groups_of(n, d).busy(x);
+}
+inline bool pushes_by_record(const protocol::Node &n, const protocol::RequestDelivery &d)
+{
+	return pushes_by_record(n, d, n.id);
+}
+// The compute side's end of node n's step of request_id, as the compute side ends one (protocol/io.h): before the last
+// stage, what its stage hands on (as soon as it is made: Node::hidden_out), and with several shards a stage its partial
+// sum of the handoff (handoff_token bytes a token: FakeIo::handoff_size's), then the step done
+inline void step_done(TestNode &n, uint64_t t, uint32_t request_id, uint32_t kv_cache_version, int32_t step, std::vector<char> hidden = { 1 },
+		      protocol::StepResult d = {}, size_t handoff_token = 4)
+{
+	const int32_t q = n.assignment().shard();
+	if (!n.layout.last_stage(q)) {
+		n.hidden_out(t, n.assignment().load_epoch(), request_id, kv_cache_version, step, std::move(hidden));
+		const auto c = n.requests().find(request_id);
+		if (n.layout.P > 1 && c != n.requests().end())
+			n.partial_out(t, n.assignment().load_epoch(), request_id, kv_cache_version, step, protocol::handoff_allreduce,
+				      std::vector<char>(handoff_token * (size_t)c->second.request.computing().T(), 1), 0);
+	}
+	n.done(t, n.assignment().load_epoch(), request_id, kv_cache_version, step, std::move(d));
+}
+
+// what node n heard from each endpoint (Contacts), as its parts read it
+inline const protocol::Contacts &contacts_of(const protocol::Node &n)
+{
+	return n.assignment().context().contacts;
+}
+inline bool catching_up(const protocol::Node &n, const protocol::RequestDelivery &d, int x)
+{
+	return protocol::catching_up(d, n.pushing().records_for_pushing(d.request.id()), x, n.assignment().context());
+}
+// how late node n is now, as it measures it when it tells its neighbours (pushing_nodes.h, lateness)
+inline int32_t lateness(const protocol::Node &n, const protocol::NodeRequest &c)
+{
+	return protocol::lateness(c, n.assignment().context());
+}
+// ... and of its own KV cache of c: whether it can progress; where n takes it from, with none, of the checkpoints its storage
+// holds; whether n pulls a checkpoint to take (start_source, fetching)
+inline bool can_progress(const protocol::Node &n, const protocol::NodeRequest &c)
+{
+	return protocol::can_progress_from(c, n.assignment().ready());
+}
+inline protocol::KvCacheSource::Source start_source(const protocol::Node &n, const protocol::NodeRequest &c)
+{
+	return start_source(c, n.checkpoints().of(c.id()), n.assignment().context());
+}
+inline bool fetching(const protocol::Node &n, const protocol::NodeRequest &c)
+{
+	return fetching(c, n.checkpoints().of(c.id()), n.assignment().context());
+}
+
+
+// 2 stages of 2 shards, 8 nodes: nodes n and n + 4 are on shard n; node n stores shards n mod 4 and the
+// next. One coordinator (endpoint 8, on node 0's device), request 1: a prompt of one step, 4 tokens to generate. (G stages
+// of 2 shards: 4 G nodes, node n and n + 2 G on shard n, the coordinator endpoint 4 G.)
+inline protocol::Settings scene_settings()
+{
+	protocol::Settings set = settings_for_tests();
+	set.chunk_len = 64;	// the prompt of 20 tokens is one step
+	return set;
+}
+
+struct Scene {
+	protocol::Layout layout;
+	protocol::Settings set;
+	Cap net;
+	TestCoordinator c;
+	const uint64_t &now = net.now;	// the device's time: of the coordinator's last event or wake
+
+	// G stages of two shards, two nodes each; request 1 of a prompt of one step and n_gen tokens (step k gives token k)
+	explicit Scene(int G = 2, int n_gen = 4)
+		: layout(protocol::ring_layout(G, 2, 4 * G, 2)), set(scene_settings()),
+		  c(layout, set, net, 4 * G, coordinator_start(set, 1, std::vector<int32_t>(20, 5), n_gen))
+	{
+		c.start(1 * S);
+		c.tick(1 * S);	// the first poll
+		net.settle();
+	}
+	// node n's record: on its home shard, ready, request 1 in `attempt`, done up to `done`, holding its next
+	// step's input or not
+	protocol::NodeRecord rec(int n, bool can_progress = true, uint64_t attempt = protocol::make_attempt(1, -1), int32_t done = -1,
+		   bool has_input = false) const
+	{
+		protocol::NodeRecord r;
+		r.shard = layout.home(n);
+		r.ready = true;
+		r.version = 1u << 20;
+		r.stores.assign(layout.stores[n].begin(), layout.stores[n].end());
+		r.requests = { protocol::RequestStatus{ 1, attempt, done, can_progress, has_input } };
+		return r;
+	}
+	std::map<int, protocol::NodeRecord> all(uint64_t attempt = protocol::make_attempt(1, -1)) const
+	{
+		std::map<int, protocol::NodeRecord> m;
+		for (int n = 0; n < layout.N; n++)
+			m[n] = rec(n, true, attempt);
+		return m;
+	}
+	// node n's answer to the latest poll, or to the one `polls_late` before it (an answer that came late)
+	void tell(uint64_t t, int n, const protocol::NodeRecord &r, uint16_t why = protocol::rec_poll, int to = -1, uint32_t polls_late = 0)
+	{
+		protocol::Msg m = protocol::make_msg(protocol::MsgKind::record, 1, 0, 0, 0);
+		protocol::RecordMsg x;
+		x.why = why;
+		x.echo = net.poll.number - polls_late;
+		x.refused = to;
+		x.record = r;
+		protocol::encode(m, x);
+		m.h.src = n;
+		c.message(t, std::move(m));
+	}
+	// the tokens from the first the coordinator lacks to k - 1, from node `from`, at t
+	void tokens(uint64_t t, int k, int from = 3)
+	{
+		for (int i = (int)c.tokens().out().size(); i < k; i++)
+			token(t, from, i, 7);
+	}
+	void token(uint64_t t, int from, int k, int32_t tok)
+	{
+		protocol::Msg m = protocol::make_msg(protocol::MsgKind::value, 1, 0, 0, 0);
+		protocol::encode(m.h, protocol::token_header(c.M - 1 + k));
+		m.h.src = from;
+		m.data.resize(4);
+		memcpy(m.data.data(), &tok, 4);
+		c.message(t, std::move(m));
+	}
+	// the nodes of `who` answer the poll that is out, then the period at t runs, and what it sends goes (a period's polls
+	// and questions take a few milliseconds of the link up; the next event comes half a second on)
+	void period(uint64_t t, const std::map<int, protocol::NodeRecord> &who)
+	{
+		for (const auto &[n, r] : who)
+			tell(t - S / 2, n, r);
+		net.settle();
+		net.forget_sent();
+		c.tick(t);
+		net.settle();
 	}
 };
 
@@ -426,7 +707,7 @@ inline protocol::Msg request_msg(const protocol::Request &q, uint64_t attempt, i
 inline protocol::Msg assign_msg(int shard, uint64_t version, int src, const std::vector<protocol::NodeProgress> &keep)
 {
 	protocol::Msg m = protocol::make_msg(protocol::MsgKind::assign, 0, 0, 0, 0);
-	protocol::encode(m, protocol::AssignMsg{ shard, version, -1, keep });
+	protocol::encode(m, protocol::AssignMsg{ shard, version, keep });
 	m.h.src = src;
 	return m;
 }
@@ -463,10 +744,10 @@ inline protocol::Msg record_msg(const protocol::NodeRecord &r, int src, uint16_t
 }
 
 // the status of the one request in each record a node told node x for `why` (REC_*), in order
-inline std::vector<protocol::RequestStatus> told_status(const FakeIo &io, int x, uint16_t why = protocol::rec_periodic)
+inline std::vector<protocol::RequestStatus> told_status(const FakeIo &io, int x, uint16_t why = protocol::rec_periodic, Where w = Where::current())
 {
 	std::vector<protocol::RequestStatus> out;
-	for (const auto &[y, m] : io.out) {
+	for (const auto &[y, m] : io.sent(w)) {
 		protocol::RecordMsg r;
 		if (y == x && m.h.type == protocol::MsgKind::record && why_of(m) == why && protocol::decode(m, r) && r.record.requests.size() == 1)
 			out.push_back(r.record.requests[0]);
@@ -597,7 +878,7 @@ struct RoleScene {
 	Layout layout = ring_layout(2, 2, 10, 2);		// S = 4: nodes 4 - 9 can be spared by the layout
 	Settings set = settings_for_tests();
 	FakeIo io;
-	std::unique_ptr<Node> n;
+	std::unique_ptr<TestNode> n;
 	Request r;
 	const int requester = 2 * layout.N;
 	NodeRecord mate;
@@ -605,7 +886,7 @@ struct RoleScene {
 
 	explicit RoleScene(int node) : x(node)
 	{
-		n = std::make_unique<Node>(layout, default_link, set, x, io, io, io, io);
+		n = std::make_unique<TestNode>(layout, default_link, set, x, io);
 		n->start(1 * S, 1, layout.stores[x]);
 		n->loaded(1 * S + 1, n->assignment().load_epoch(), true);
 		mate.shard = layout.home(x);
@@ -626,10 +907,11 @@ struct RoleScene {
 	Msg poll_of_coordinator_on(int on, uint64_t t)
 	{
 		Cap cap;
-		Coordinator c(layout, set, cap, layout.coordinator_of(on), coordinator_start(set, 1, r.prompt, r.n_gen, {}, requester));
+		TestCoordinator c(layout, set, cap, layout.coordinator_of(on), coordinator_start(set, 1, r.prompt, r.n_gen, {}, requester));
 		c.start(t);
 		c.tick(t);
-		for (auto &[to, m] : cap.out)
+		cap.settle();
+		for (auto &[to, m] : cap.sent())
 			if (to == x && m.h.type == MsgKind::poll)
 				return m;
 		return Msg{};
@@ -647,10 +929,10 @@ inline const Msg *assign(const Cap &net, int *to = nullptr)
 }
 
 // the K_PULLs a node sent, to whom
-inline std::vector<std::pair<int, std::vector<PullItem>>> pulls_of(const FakeIo &io)
+inline std::vector<std::pair<int, std::vector<PullItem>>> pulls_of(const FakeIo &io, Where w = Where::current())
 {
 	std::vector<std::pair<int, std::vector<PullItem>>> v;
-	for (const auto &[x, m] : io.out)
+	for (const auto &[x, m] : io.sent(w))
 		if (m.h.type == MsgKind::pull) {
 			std::vector<PullItem> w;
 			CHECK(read_pull(m, w));
@@ -668,9 +950,9 @@ inline std::map<int, bool> promised_to(const RequestDelivery &d, const ValueName
 	return {};
 }
 // a pull the node sent asks for value n (or pieces of it)
-inline bool pulled_value(const FakeIo &io, const ValueName &n)
+inline bool pulled_value(const FakeIo &io, const ValueName &n, Where where = Where::current())
 {
-	for (const auto &[x, w] : pulls_of(io))
+	for (const auto &[x, w] : pulls_of(io, where))
 		for (const PullItem &i : w)
 			if (i.name == n)
 				return true;
@@ -678,10 +960,10 @@ inline bool pulled_value(const FakeIo &io, const ValueName &n)
 }
 
 // the names of the rec_no records a node sent to x
-inline std::vector<ValueName> said_to(const FakeIo &io, int x)
+inline std::vector<ValueName> said_to(const FakeIo &io, int x, Where w = Where::current())
 {
 	std::vector<ValueName> all;
-	for (const auto &[y, m] : io.out)
+	for (const auto &[y, m] : io.sent(w))
 		if (y == x && m.h.type == MsgKind::record && why_of(m) == rec_no) {
 			NodeRecord r;
 			std::vector<ValueName> names;
@@ -717,31 +999,18 @@ inline Msg handoff_from(int q, int32_t i, int32_t pos, int T, int src, size_t ha
 // a value's datagrams as a node sends them (PieceRun): m alone when its data fits one of max bytes, else its pieces
 inline std::vector<Msg> datagrams(const Msg &m, size_t max)
 {
-	return PieceRun::of(m.h, m.data, max).msgs();
+	return PieceRun::of(m.h, bytes_of(std::vector<char>(m.data)), max).msgs();
 }
 // the parity piece of m in pieces of max bytes (more than one), as a node sends it after them
 inline Msg parity_piece(const Msg &m, size_t max)
 {
-	const std::vector<char> p = parity_bytes(m.data, max);
-	PieceRun r = PieceRun::of(m.h, m.data, max);
+	PieceRun r = PieceRun::of(m.h, bytes_of(std::vector<char>(m.data)), max);
 	r.last = 0;
 	r.with_parity = true;
-	r.parity = &p;
+	r.parity = bytes_of(parity_bytes(m.data, max));
 	std::vector<Msg> v = r.msgs();
 	CHECK(v.size() == 1);
 	return v[0];
-}
-// node n woken at each time it asked to be (NodeNetwork::wake_at; the last asked since io.wakes was cleared), while it
-// asks again: what waits for its link up goes. How many times
-inline int woken_while_asked(Node &n, FakeIo &io, int most = 8)
-{
-	int k = 0;
-	for (size_t seen = 0; io.wakes.size() > seen; k++) {
-		CHECK(k < most);
-		seen = io.wakes.size();
-		n.woken(io.wakes.back());
-	}
-	return k;
 }
 // the node asked to be woken at t (NodeNetwork::wake_at)
 inline bool wake_asked(const FakeIo &io, uint64_t t)
@@ -777,7 +1046,7 @@ struct TestBed {
 	Link link;
 	Settings set;
 	FakeIo io;
-	std::unique_ptr<Node> n;
+	std::unique_ptr<TestNode> n;
 	uint64_t t = 2 * S;
 	uint32_t counter = 0;
 	struct Place {
@@ -789,8 +1058,8 @@ struct TestBed {
 	{
 		layout = ring_layout(2, P, 4 * P, 2);
 		set = settings_for_tests();
-		link.datagram_max = 2;
-		n = std::make_unique<Node>(layout, link, set, self, io, io, io, io);
+		link.piece_bytes = 2;	// a value's pieces: messages at the network's size
+		n = std::make_unique<TestNode>(layout, link, set, self, io);
 		n->start(1 * S, 1, layout.stores[self]);
 		n->loaded(1 * S + 1, n->assignment().load_epoch(), true);
 		Request q;
@@ -818,7 +1087,7 @@ struct TestBed {
 		said.for_pushing = catching ? catching_said : late_ms;
 		said.took_ms = took_ms;
 		r.requests.push_back(said);
-		n->message(++t, record_msg(r, x));
+		n->message(next(), record_msg(r, x));
 	}
 	// this node computes request 1's steps up to k, each done `each` after the one before, begun as that one was done
 	// (the tokens it was given are its input)
@@ -832,7 +1101,7 @@ struct TestBed {
 	}
 	// node x's answer to a question: of each of the names, that it has it (name_have) or that it is in flight
 	// (name_in_flight, for aux - 1 ms more at most), or (no bits) that it has not
-	void said(int x, const std::vector<ValueName> &names, uint8_t bits, int aux) { n->message(++t, said_msg(x, names, bits, aux)); }
+	void said(int x, const std::vector<ValueName> &names, uint8_t bits, int aux) { n->message(next(), said_msg(x, names, bits, aux)); }
 	Msg said_msg(int x, const std::vector<ValueName> &names, uint8_t bits, int aux)
 	{
 		NodeRecord r;
@@ -855,4 +1124,16 @@ struct TestBed {
 	}
 	const RequestDelivery &d() { return n->requests().at(1); }
 	const NodeRequest &c() { return d().request; }
+	// what the node sent has gone (TestRuntime::settle), the test's time on to the device's; fresh: and forgotten,
+	// before the event a test looks at
+	void settle(Where w = Where::current()) { t = std::max(t, io.settle(w)); }
+	// the time of the next event: just after the test's and the device's (which goes on past it as the link takes what was
+	// sent: TestRuntime::settle, deliver)
+	uint64_t next() { return t = std::max(t, io.now) + 1; }
+	void fresh(Where w = Where::current())
+	{
+		settle(w);
+		io.forget_sent(w);
+	}
+
 };

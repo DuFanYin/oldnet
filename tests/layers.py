@@ -68,7 +68,9 @@ MAY = {
     "protocol/node": ("protocol",) + NODE[:9],
     "protocol/coordinator": ("protocol",),
     "protocol/requester": ("protocol",),
-    "protocol/device": ("protocol", "protocol/coordinator"),
+    # a device's protocol (protocol/device/device.h): its link up, the coordinators it holds and its node, which it makes
+    # and joins (the node knows the coordinators only as CoordinatorRoleHost, io.h); nothing below includes it
+    "protocol/device": ("protocol", "protocol/coordinator", "protocol/node"),
     "simulator/cluster": ("device",) + PROTOCOL,
     "simulator/oracle": ("device", "simulator/cluster") + PROTOCOL,
     "simulator": ("device", "simulator/cluster", "simulator/oracle") + PROTOCOL,
@@ -99,14 +101,14 @@ ORDER = {
     # whole, pushing as the core sees it, and delivery's rules; pushing; the loop
     "protocol/node/base": ("node_clock", "node_log"),
     "protocol/node/membership": ("directory", "contacts", "node_context", "peer_records", "request_coordinators"),
-    "protocol/node/assignment": ("assignment",),
+    "protocol/node/assignment": ("stored_shards", "assignment"),
     "protocol/node/values": ("value_store", "value_answers", "value_wait", "lost"),
     "protocol/node/kv_cache": ("stored_checkpoints", "kv_cache_state", "kv_cache_source"),
     "protocol/node/step": ("step_computation", "head"),
     "protocol/node/request": ("node_request", "locations", "actions", "kv_cache_chain", "computing",
                               "coordinator_role"),
     "protocol/node/delivery": ("transport", "receiving", "request_delivery", "value_msgs", "pushes", "own_record",
-                               "pull_serving", "checkpoint_copies", "bulk_pulling", "pull_timing", "pulling",
+                               "pull_serving", "checkpoint_copies", "bulk_pulling", "shard_pulling", "table_rows", "pull_timing", "pulling",
                                "record_exchange"),
     "protocol/node/pushing": ("pushing_nodes", "pushing"),
     "protocol/node": ("policies", "node", "node_records", "node_values", "node_compute", "node_kv_cache",

@@ -12,7 +12,7 @@ TEST(peer_moved)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();	// shards 0 and 1 of stage 0, 2 and 3 of the last stage
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);	// shard 0
+	TestNode n(layout, default_link, set, 4, io);	// shard 0
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	Request q;

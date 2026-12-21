@@ -26,6 +26,9 @@ struct StepJob {
 	bool again = false;		// the request's next step is of as many tokens: the compute side may keep what it builds
 	std::vector<int32_t> next;	// a prompt's chunk followed by another: the next chunk's tokens if the node
 					// has them, so the compute side may read its table rows ahead
+	// on a stage that reads tables this node does not hold (Layout::holds_tables): the step's rows of them, v_rows, had
+	// of a node that holds them; else none (the compute side reads its storage's)
+	std::vector<char> rows;
 };
 
 // what a step gave at its end (what its stage hands on was given as it was made: Node::hidden_out)
@@ -38,11 +41,9 @@ struct StepResult {
 // requesters (Layout::is_node). Nothing sent is sure to arrive: the protocol pulls again whatever it lacks (Pull).
 struct NodeNetwork {
 	virtual ~NodeNetwork() = default;
-	// in order per peer, and not lost while the connection to it lasts (TCP); what it holds when
-	// the connection breaks is lost (a connect that fails, a peer that restarts, a path broken for
-	// longer than the connection's timeout)
-	virtual void send(int to, Msg &&m) = 0;
-	virtual void datagram(int to, Msg &&m) = 0;	// may be lost, doubled, late (UDP)
+	// A datagram (UDP): it may be lost, doubled, late. Every message is one (a value larger goes in pieces: pieces.h);
+	// what is lost, whoever needs it asks for again. A process sends through its link up (Uplink), which calls these.
+	virtual void datagram(int to, Msg &&m) = 0;
 	// several datagrams one after another (a value's pieces, made): each as datagram sends it, which is what this
 	// does unless the NodeNetwork takes them together (the simulation does)
 	virtual void datagrams_to(int to, std::vector<Msg> &&ms)
@@ -140,12 +141,17 @@ struct ComputeSide {
 	virtual void forget(uint32_t request_id) = 0;		// its KV cache goes, and its step being computed
 	virtual void snapshot(uint32_t request_id, uint32_t kv_cache_version) = 0;	// asked between steps; then Node::snapshot_ready
 	virtual void restore(uint32_t request_id, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) = 0;
-	// load shard (from >= 0: fetched from that node's storage into this one's, and read as it comes; once all of it
-	// came, Node::stored) as load epoch `load_epoch`: every KV cache goes; then Node::loaded. A failed
-	// loaded may also come after one that said it was done: the shard cannot be computed here (a shard of a stage
-	// that reads tables whose rows none of the nodes that hold them gives: Layout::holds_tables), as if it had not
+	// load shard, which this node's storage holds, as load epoch `load_epoch`: every KV cache goes; then Node::loaded.
+	// A failed loaded may also come after one that said it was done: the shard cannot be computed here (a shard of a
+	// stage that reads tables whose rows none of the nodes that hold them gives: Layout::holds_tables), as if it had not
 	// loaded
-	virtual void load(int shard, int from, uint32_t load_epoch) = 0;
+	virtual void load(int shard, uint32_t load_epoch) = 0;
+	// the bytes of shard's weights as a storage holds them (the model's, known before any shard loads): what a node
+	// pulls of the nodes that hold it, in ranges (v_shard), when its own storage does not
+	virtual uint64_t shard_bytes(int shard) const = 0;
+	// how many tokens before a step's its rows of the tables stage g reads are of (the PLE table's n-grams'; 0: none): the
+	// model's, known before any shard loads (RowsAsk carries them)
+	virtual int rows_history(int g) const = 0;
 	// The all-reduces of a step on stage g but the head's, by number: their partial sums' bytes a token, the model's,
 	// the same on every node and for the whole run, known before any shard loads. With them every node tells alike
 	// how an all-reduce goes (whole or in slices: AllreduceForms::sliced), the nodes computing the step and those
@@ -162,8 +168,8 @@ inline uint64_t step_claim(int T, uint32_t request_id)
 	return (uint64_t)(uint32_t)T << 32 | request_id;
 }
 
-// What the protocol asks of the node's storage beyond the shards: the checkpoints of requests' KV caches
-// (docs/protocol.md, "Checkpoints"). They outlive the process. The defaults keep nothing.
+// What the protocol asks of the node's storage: the checkpoints of requests' KV caches (docs/protocol.md, "Checkpoints"),
+// the shards' weights ("Shards"), and the tables' rows a node holds read for others ("Tables"). They outlive the process. The defaults keep nothing.
 // A storage that writes them later takes one while no more than checkpoints_unwritten_max bytes would wait to be
 // written: a checkpoint step's, one of each shard the node stores (store), of the largest checkpoint (checkpoint_most).
 inline size_t checkpoints_unwritten_max(int store, size_t checkpoint_most)
@@ -173,6 +179,9 @@ inline size_t checkpoints_unwritten_max(int store, size_t checkpoint_most)
 // A node keeps the bytes of at most this many of its checkpoints for its copies at once
 // (CheckpointReplication::copy_begins).
 constexpr int checkpoints_given_most = 2;
+// A node reads at most this many steps' rows of the tables for others at once (TableRowsGiving): one read as the one
+// before goes out; one more is told to ask another node, so that what it holds for them is the same however many ask
+constexpr int rows_reads_most = 2;
 struct NodeStorage {
 	virtual ~NodeStorage() = default;
 	// takes the checkpoint; false: not kept (the protocol does not say it holds it). A storage may write it
@@ -191,6 +200,18 @@ struct NodeStorage {
 	// within checkpoint_put; one dropped or put again before it is written is not told of)
 	// the node's incarnation, greater than its storage had (it was wiped): kept for its next start
 	virtual void incarnation_put(uint32_t) {}
+	// A shard's weights, in ranges (v_shard W(q, r): `bytes` of them from `offset`), read off the node's loop for the
+	// nodes that pull them (the node is told by Node::shard_read_done, later, whether it could be, and its bytes), and
+	// written as they are pulled into it (told by Node::shard_written, later); once every range of shard q is written,
+	// shard_stored: the storage holds q from then on, and outlives the process with it
+	virtual void shard_read(int /*q*/, int /*r*/, uint64_t /*offset*/, size_t /*bytes*/) {}
+	virtual void shard_write(int /*q*/, int /*r*/, uint64_t /*offset*/, std::vector<char> &&) {}
+	virtual void shard_stored(int /*q*/) {}
+	// The rows of the tables stage g reads (v_rows W(g, step) of a request), of the last T of these tokens (those before
+	// them: their history, ComputeSide::rows_history), read off the node's loop for a node that asked them (the node is
+	// told by Node::rows_read_done, later, whether they could be, and their bytes); a storage that holds no such tables
+	// reads none
+	virtual void rows_read(uint32_t /*request_id*/, int /*g*/, int32_t /*step*/, int /*T*/, std::vector<int32_t> && /*tokens*/) {}
 };
 
 // a checkpoint the storage holds when the process starts, with when it was put there

@@ -19,14 +19,12 @@ struct RunPlan {
 	std::string model;		// model <gguf>: every shard is read from it
 	std::string dir;		// dir <path>: node n's storage is <dir>/n<n>/ (disk_storage.h)
 	// layout <G> <P> <N>: G stages of P shards, N nodes, node n's home shard n mod G*P; store <c>: shards a node's
-	// storage holds at first, its home shard and c - 1 more; node <id> <ip> <port>: a line a node, in order, TCP and
-	// UDP on the port
+	// storage holds at first, its home shard and c - 1 more; node <id> <ip> <port>, coordinator <id> <ip> <port>: node
+	// id's endpoint and the coordinator endpoint of its device, a UDP socket each
 	protocol::Layout layout;
-	// link_up_mbit <x> (20), link_down_mbit <x> (100), link_delay_ms <x> (20), datagram_max <n> (1200): a node's link
-	// up and down, a message's delay from one node to another, the most bytes of data a message goes as a datagram with
-	// (protocol/link.h)
+	// link_up_mbit <x> (20), link_down_mbit <x> (100), link_delay_ms <x> (20), datagram_max <n>: a node's link up and
+	// down, a message's delay from one node to another, a message's data at most (the network's: device/network.h)
 	protocol::Link link;
-	bool pace_link = false;			// pace_link 1: the runtime paces what a node sends at link_up_mbit
 	protocol::Settings set;			// set <name> <value>, n_ctx <n> (protocol/settings.h)
 	int threads = 1;			// threads <n>: a node's compute threads
 	// the device each node emulates (device/spec.h; device_lines): pad <ops> <sw> <GB/s> its CPU and memory, cache_kib
@@ -41,10 +39,9 @@ struct RunPlan {
 	std::string calibrated;		// calibrated <text>: where and how the costs were made (a node logs it)
 	int64_t graph_cap = -1;		// graph_cap <MiB>|none, bytes: below 0 the Runner's own; INT64_MAX none
 	std::vector<int> division;	// division <F1,..>: stages 1 to G - 1's first layers, rising; empty: the budget's
-	double fetch_mbs = 0;		// fetch_mbs <x>: a shard fetched from another node goes no faster (0: no limit)
 	uint64_t log_t0 = 0;		// log_t0 <ns>: the logs' times are since this CLOCK_MONOTONIC time (0: each start)
 	double dilation = 1;		// dilation <d>: the run d times slower than its devices (device/clock.h; needs log_t0)
-	std::vector<std::pair<std::string, int>> addr;	// by node: ip, port (node lines)
+	std::vector<std::pair<std::string, int>> addr;	// by endpoint, the nodes' then their coordinator endpoints': ip, port (node and coordinator lines)
 };
 
 RunPlan read_plan(const std::string &path);
@@ -55,9 +52,6 @@ RunPlan read_plan(const std::string &path);
 // network's link (device/network.h). What experiments/run copies into a plan (model-info --device).
 std::vector<std::string> device_lines(const device::DeviceFacts &d, double host_ghz, bool core);
 
-// A coordinator endpoint's port, its node's + this (TCP and UDP; after the shard server's, fetch_port_offset, and the rows',
-// rows_port_offset: runtime/node/)
-constexpr int coordinator_port_offset = 3000;
 
 // endpoint e's address as the plan gives it: a node's, or the coordinator endpoint of a node's device; false: a requester's
 // (learnt) or no endpoint

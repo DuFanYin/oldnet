@@ -193,7 +193,7 @@ uint64_t Assignments::refused(int n, int shard)
 // with the record it was sent for: the period's poll goes out after its decisions, so the assignment did not reach the
 // node before that poll did (lost, or the refusal answering it lost), and its shard is decided again at once (a copy
 // that comes late moves the node all the same: the shard has one node more); or three periods on, when the node does
-// not answer. A fetch is over when its node is ready, on another shard, or failed.
+// not answer.
 void Assignments::refresh(View &v)
 {
 	const uint64_t now = v.now();
@@ -211,11 +211,6 @@ void Assignments::refresh(View &v)
 	}
 	for (const auto &[n, x] : sent)
 		v.without(n);
-	for (auto it = fetching.begin(); it != fetching.end();) {
-		const ViewEntry *f = v.of(it->first);
-		const bool over = v.failed(it->first) || (f && (f->record.ready || f->record.shard != it->second.first));
-		it = over ? fetching.erase(it) : std::next(it);
-	}
 }
 
 // Shard q has no node: none ready on it or loading it by the answers, none assigned it lately (refresh), and every node
@@ -247,7 +242,7 @@ std::vector<Assignments::Move> Assignments::movable(int q, const ShardSummary &s
 {
 	const View &v = summary.view();
 	std::vector<Move> out = possible_moves(summary);
-	// those whose storage holds the shard first (no fetch), then, of a stage that reads tables, those that hold its
+	// those whose storage holds the shard first (nothing to pull), then, of a stage that reads tables, those that hold its
 	// tables by the layout (each step's rows read here, not asked of another node: a round trip a step), then by number
 	auto key = [&](int x) { return std::make_tuple(!stores(v.at(x).record, q), !layout.holds_tables(x, layout.stage(q)), x); };
 	std::sort(out.begin(), out.end(), [&](const Move &a, const Move &b) { return key(a.node) < key(b.node); });
@@ -285,30 +280,16 @@ std::vector<Assignments::Move> Assignments::possible_moves(const ShardSummary &s
 	return out;
 }
 
-// A ready one before one that is moving itself (its record says it is loading a shard: it may be given up, and it is
-// busy), of those the one this coordinator has the fewest fetches going from (a source's link and storage are shared by its
-// fetches: two from one took twice as long on 240 nodes, docs/results/runtime-240-nodes.md), then the lowest-numbered.
-int Assignments::fetch_from(int x, int q, const View &v) const
+bool Assignments::held_elsewhere(int x, int q, const View &v) const
 {
-	std::map<int, int> going;	// by node: the fetches going from it
-	for (const auto &[n, a] : fetching)
-		going[a.second]++;
-	int from = -1;
-	std::tuple<bool, int> best;
-	for (const auto &[n, s] : v) {
-		const std::tuple<bool, int> k = { !s->record.ready, going[n] };
-		if (n != x && stores(s->record, q) && !v.suspect(n) && (from < 0 || k < best)) {
-			from = n;
-			best = k;
-		}
-	}
-	return from;
+	for (const auto &[n, s] : v)
+		if (n != x && stores(s->record, q) && !v.suspect(n))
+			return true;
+	return false;
 }
 
-void Assignments::assigned(int x, int q, uint64_t version, int from, uint64_t now, uint32_t poll)
+void Assignments::assigned(int x, int q, uint64_t version, uint64_t now, uint32_t poll)
 {
-	if (from >= 0)
-		fetching[x] = { q, from };
 	pend[q] = now;
 	sent[x] = Sent{ version, now, poll, q };
 }

@@ -71,8 +71,8 @@ private:
 	std::vector<std::set<int32_t>> written(bool fresh_only) const;
 };
 
-// Assign: what the coordinator sent (pend, sent) and the fetches it started (fetching), and its choices: whether a shard is
-// without a node, who can go to it, whom a node fetches the shard from.
+// Assign: what the coordinator sent (pend, sent), and its choices: whether a shard is without a node, who can go to it,
+// and whether a node that does not store it can have its weights.
 class Assignments {
 public:
 	struct Move {			// a node that can go to another shard
@@ -91,8 +91,7 @@ public:
 
 	// node n refuses an assignment to `shard`: when the coordinator sent it (0: not known), and it is over
 	uint64_t refused(int n, int shard);
-	// what it sent and the fetches it started, by the view; a node assigned and not yet seen to have moved is left out
-	// of the view
+	// what it sent, by the view; a node assigned and not yet seen to have moved is left out of the view
 	void refresh(View &v);
 	// shard q has no node (all_failed: none is ready on it or loading it, and every node last known on it has failed)
 	bool without_node(int q, const ShardSummary &summary, const PollSchedule &polls, bool &all_failed) const;
@@ -100,11 +99,11 @@ public:
 	// then by number); of them, by shard (possible_moves)
 	std::vector<Move> movable(int q, const ShardSummary &summary) const;
 	std::vector<Move> possible_moves(const ShardSummary &summary) const;
-	// the node shard q is fetched from by node x, one in view v that stores it (-1: none there)
-	int fetch_from(int x, int q, const View &v) const;
-	// node x (its record at `version`) is assigned shard q, fetched from node `from` (-1: it stores it), now, after poll
-	// `poll`
-	void assigned(int x, int q, uint64_t version, int from, uint64_t now, uint32_t poll);
+	// shard q's weights are in the storage of a node of view v other than x, not suspect: x can pull them (ShardPulling, at
+	// the node: it finds such nodes itself)
+	bool held_elsewhere(int x, int q, const View &v) const;
+	// node x (its record at `version`) is assigned shard q now, after poll `poll`
+	void assigned(int x, int q, uint64_t version, uint64_t now, uint32_t poll);
 
 private:
 	const Layout &layout;
@@ -114,7 +113,6 @@ private:
 	// it by the next poll; the two more are for a poll or its answer lost (chosen so, not measured)
 	static constexpr uint64_t assignment_wait_polls = 3;
 	std::map<int, Sent> sent;	// by node: the assignment it was sent last
-	std::map<int, std::pair<int, int>> fetching;
 };
 
 }	// namespace protocol

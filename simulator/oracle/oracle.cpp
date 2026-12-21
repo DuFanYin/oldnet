@@ -117,9 +117,9 @@ void Oracle::recomputing(const Coordinator &c, const Coordinator::Counts::Recomp
 			// stand; a location whose KV cache can progress goes on when its turn comes
 			bool queued = false;
 			for (int x = 0; x < layout.N && !queued; x++) {
-				if (!cf->alive(x) || !cf->nodes[x].protocol->assignment().ready() || !layout.first_stage(cf->nodes[x].protocol->assignment().shard()))
+				if (!cf->alive(x) || !cf->nodes[x].device->node.assignment().ready() || !layout.first_stage(cf->nodes[x].device->node.assignment().shard()))
 					continue;
-				const Node &k = *cf->nodes[x].protocol;
+				const Node &k = cf->nodes[x].device->node;
 				const NodeRequest *c = k.request(request_id);
 				queued = c && c->attempt() == r.ends && k.policies().waits(*c) && !k.policies().admitted(*c);
 			}
@@ -129,7 +129,7 @@ void Oracle::recomputing(const Coordinator &c, const Coordinator::Counts::Recomp
 			for (const KvCacheSource &h : went) {
 				if (h.shard != q || (h.kind != KvCacheSource::Kind::memory && h.kind != KvCacheSource::Kind::empty) || !net.reach(endpoint, h.node))
 					continue;
-				const Node &k = *cf->nodes[h.node].protocol;
+				const Node &k = cf->nodes[h.node].device->node;
 				const NodeRequest *c = k.request(request_id);
 				const bool lost = c && c->attempt() == r.ends && c->wait().lost();
 				progressed = progressed || h.step > d0 || h.step == last || (queued && !lost);
@@ -172,7 +172,7 @@ void Oracle::assigned(int node, int was_on, int by)
 // that cannot progress and has not found it out yet.
 void Oracle::before_assign(int node, const Msg &m, std::vector<std::pair<uint32_t, int>> &last_of) const
 {
-	const Node &me = *nodes[node].protocol;
+	const Node &me = nodes[node].device->node;
 	AssignMsg a;
 	decode(m, a);
 	if (a.shard == me.assignment().shard())
@@ -182,7 +182,7 @@ void Oracle::before_assign(int node, const Msg &m, std::vector<std::pair<uint32_
 		uint64_t top = 0;
 		for (int x = 0; x < layout.N; x++)
 			if (sim.alive(x)) {
-				if (const NodeRequest *o = nodes[x].protocol->request(k))
+				if (const NodeRequest *o = nodes[x].device->node.request(k))
 					top = std::max(top, o->attempt());
 			}
 		if (!kv_cache_that_can_progress(node, k, top))
@@ -190,8 +190,8 @@ void Oracle::before_assign(int node, const Msg &m, std::vector<std::pair<uint32_
 		bool other = false;
 		int gap = -1;
 		for (int x = 0; x < layout.N; x++)
-			if (x != node && sim.alive(x) && nodes[x].protocol->assignment().shard() == me.assignment().shard() && kv_cache_that_can_progress(x, k, top)) {
-				const int32_t d = nodes[x].protocol->request(k)->kv_cache().done();
+			if (x != node && sim.alive(x) && nodes[x].device->node.assignment().shard() == me.assignment().shard() && kv_cache_that_can_progress(x, k, top)) {
+				const int32_t d = nodes[x].device->node.request(k)->kv_cache().done();
 				other = other || d >= c.kv_cache().done();
 				gap = gap < 0 ? c.kv_cache().done() - d : std::min(gap, (int)(c.kv_cache().done() - d));
 			}
@@ -211,17 +211,17 @@ void Oracle::after_assign(int node, int was_on, int by, const std::vector<std::p
 	for (const auto &[k, gap] : last_of) {
 		bool just = false;
 		for (int x = 0; x < layout.N && !just; x++) {
-			if (x == node || !nodes[x].incarnation || (sim.alive(x) ? nodes[x].protocol->assignment().shard() : sim.shard_at_death[x]) != was_on)
+			if (x == node || !nodes[x].incarnation || (sim.alive(x) ? nodes[x].device->node.assignment().shard() : sim.shard_at_death[x]) != was_on)
 				continue;
 			const uint64_t t = net.changed(by, x);
 			if (t)
 				just = sim.now - t <= (net.talks(by, x) ? w : failed_within);
 			if (sim.alive(x)) {
-				const NodeRequest *o = nodes[x].protocol->request(k);
+				const NodeRequest *o = nodes[x].device->node.request(k);
 				just = just || (o && o->wait().cannot_progress_since() && sim.now - o->wait().cannot_progress_since() <= w);
 			}
 		}
-		moved.push_back(HarmfulAssignment{ sim.now, node, was_on, nodes[node].protocol->assignment().shard(), by, k, just, gap });
+		moved.push_back(HarmfulAssignment{ sim.now, node, was_on, nodes[node].device->node.assignment().shard(), by, k, just, gap });
 		sim.note("the assignment took shard " + std::to_string(was_on) + "'s farthest KV cache that can progress of request " + std::to_string(k) +
 		     (gap < 0 ? ", none that can progress is left" : ", the best left is " + std::to_string(gap) + " steps behind") +
 		     (just ? " (the others had only just failed)" : " (should not)"));
@@ -290,7 +290,7 @@ void Oracle::second()
 			w.broken_since = sim.now;
 		for (int x = 0; x < layout.N && !whole; x++)	// a shard it is short of being assigned: the time runs
 			if (sim.running(x) && nodes[x].compute.loading && fp.to[nodes[x].compute.shard] != last)
-				w.assigning = sim.now;		// from when the last read ends (a failed fetch is tried again)
+				w.assigning = sim.now;		// from when the last read ends (a failed pull is tried again)
 		const uint64_t since = std::max({ w.broken_since, sim.last_fault, w.assigning });	// broken, and the run as it is
 		if (!whole && reaches && sim.now - since >= tm.broken && !w.told) {
 			std::string short_of;

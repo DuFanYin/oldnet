@@ -12,8 +12,7 @@
 
 #include "device/core.h"
 #include "device/storage.h"
-#include "protocol/device/coordinator_roles.h"
-#include "protocol/node/node.h"
+#include "protocol/device/device.h"
 #include "simulator/cluster/rng.h"
 #include "simulator/cluster/world.h"
 
@@ -23,9 +22,9 @@ struct Machine {
 	World &w;
 	const int id;
 	std::unique_ptr<protocol::NodeNetwork> io;		// its node's way out
-	std::unique_ptr<protocol::Node> protocol;
 	std::unique_ptr<protocol::NodeNetwork> coordinator_io;	// its coordinators'
-	std::unique_ptr<protocol::CoordinatorRoles> roles;
+	std::unique_ptr<protocol::Device> device;		// its protocol: made anew at each start, kept once stopped (read)
+	bool coordinators_counted = false;		// its coordinators' work told (ending) as it stopped
 	Power power = Power::up;
 	uint32_t incarnation = 0;	// 0: not started
 	uint64_t life = 0;		// bumped at power off and at start

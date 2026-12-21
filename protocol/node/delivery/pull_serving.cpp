@@ -21,7 +21,7 @@ void PullServing::pull_msg(const Msg &m, const ReturnPath &from)
 	PullMsg p;
 	if (!decode(m, p))
 		return;
-	PullAnswer a{ from, m.h.src, (int32_t)p.waited_ms, {}, {}, transport.up.free_at() };
+	PullAnswer a{ from, m.h.src, (int32_t)p.waited_ms, {}, {}, transport.up.free_at(node.now()) };
 	for (const PullItem &w : p.items)
 		answer_item(w, a);
 	say_not(a);
@@ -35,12 +35,14 @@ void PullServing::answer_item(const PullItem &w, PullAnswer &a)
 		if (const HeldToken *y = c.values().token(n.step)) {
 			if (y->mine)
 				pushes.pulled(c.id(), a.src, n, a.waited);
-			answer(a, token_msg(c, n.step, *y, node, transport), false);
+			answer(a, token_msg(c, n.step, *y, node, transport));
 			return;
 		}
 	} else if (n.kind == v_request) {
-		if (c.shape().has_request()) {
-			answer(a, request_msg(), true);
+		if (c.shape().has_request()) {	// in pieces, the way the pull came, as a value's
+			Msg r = request_msg();
+			size_t pieces = 0;
+			transport.answer_run(a.from, PieceRun::of(r.h, bytes_of(std::move(r.data)), (size_t)link.piece_max()), &pieces);
 			return;
 		}
 	} else if (ValueRoles::bulk(n)) {
@@ -121,13 +123,14 @@ std::optional<Value> PullServing::cut_slice(const ValueName &n) const
 	const Value *v = c.values().of(whole);
 	const std::optional<AllreduceBytes> b = forms.bytes_of(n.at, n.allreduce);
 	const size_t P = (size_t)node.layout.P, own = b ? b->own * (size_t)(v ? v->T : 0) : 0;
-	if (!v || !b || v->data.size() < P * own)
+	if (!v || !b || v->data->size() < P * own)
 		return std::nullopt;
 	const int s = ValueRoles::slice_rank(n);
-	const ByteRange sl = slice_of(v->data.size() - P * own, s, node.layout.P);
+	const ByteRange sl = slice_of(v->data->size() - P * own, s, node.layout.P);
 	Value cut = *v;
-	cut.data.assign(v->data.begin() + (long)(s * own), v->data.begin() + (long)((s + 1) * own));
-	cut.data.insert(cut.data.end(), v->data.begin() + (long)(P * own + sl.at), v->data.begin() + (long)(P * own + sl.at + sl.size));
+	std::vector<char> d(v->data->begin() + (long)(s * own), v->data->begin() + (long)((s + 1) * own));
+	d.insert(d.end(), v->data->begin() + (long)(P * own + sl.at), v->data->begin() + (long)(P * own + sl.at + sl.size));
+	cut.data = bytes_of(std::move(d));
 	return cut;
 }
 
@@ -135,7 +138,7 @@ void PullServing::give_value(const PullItem &w, const ValueName &vn, const Value
 {
 	const int src = a.src;
 	ValueName said = w.name;
-	const bool fits = v.data.size() <= (size_t)link.datagram_max;
+	const bool fits = v.data->size() <= (size_t)link.piece_max();
 	if (made_here && v.mine && (w.how == PullMode::all || (w.how == PullMode::ask && fits)))
 		pushes.pulled(c.id(), src, vn, a.waited);
 	if (sent.of(vn, v).in_flight(src, node.now()))
@@ -144,14 +147,14 @@ void PullServing::give_value(const PullItem &w, const ValueName &vn, const Value
 		said.kind |= name_have;
 	else {
 		counts.answered++;
-		if (!node.layout.is_node(src)) {		// a coordinator's or a requester's: whole, reliably
+		if (!node.layout.is_node(src)) {		// a coordinator's or a requester's: a token, one datagram
 			Msg m = value_msg(c, vn, v, node, transport);
 			counts.answered_bytes += m.data.size();
-			transport.answer(a.from, std::move(m), true);
+			transport.answer(a.from, std::move(m));
 		} else {
 			// in pieces, the way the pull came (Transport::answer_run)
 			const PullItem *these = w.how == PullMode::these && vn == w.name ? &w : nullptr;
-			PieceRun run = PieceRun::of(value_msg_header(c, vn, v, node, transport), v.data, (size_t)link.datagram_max);
+			PieceRun run = PieceRun::of(value_msg_header(c, vn, v, node, transport), v.data, (size_t)link.piece_max());
 			run.w = these;
 			size_t pieces = 0;
 			const size_t bytes = transport.answer_run(a.from, run, &pieces);
@@ -162,18 +165,18 @@ void PullServing::give_value(const PullItem &w, const ValueName &vn, const Value
 			} else if (ValueRoles::of_allreduce(vn))
 				counts.partials_whole_bytes += bytes;
 		}
-		sent.record_sent(vn, v, src, transport.up.free_at());
+		sent.record_sent(vn, v, src, transport.up.free_at(node.now()));
 		return;
 	}
 	a.nots.push_back(said);
 }
 
 // A token or the request, given whole
-void PullServing::answer(const PullAnswer &a, Msg &&m, bool reliable)
+void PullServing::answer(const PullAnswer &a, Msg &&m)
 {
 	counts.answered++;
 	counts.answered_bytes += m.data.size();
-	transport.answer(a.from, std::move(m), reliable);
+	transport.answer(a.from, std::move(m));
 }
 
 // What was pulled and not given, said no to in one record, with the names and why (to a node: a coordinator asks again)
@@ -183,12 +186,12 @@ void PullServing::say_not(const PullAnswer &a)
 		return;
 	const uint64_t now = node.now();
 	counts.said_no += !a.nots.empty();
-	Msg m = transport.msg(MsgKind::record, c.tag(now));
-	encode(m, RecordMsg{ .why = rec_no,
-			     .in_flight_ms = (int64_t)((a.until > now ? a.until - now : 0) / 1000000),	// name_in_flight: how long
-			     .record = own.next_record(false),
-			     .names = a.nots });
-	transport.answer(a.from, std::move(m), false);
+	const RecordMsg r{ .why = rec_no,
+			   .in_flight_ms = (int64_t)((a.until > now ? a.until - now : 0) / 1000000),	// name_in_flight: how long
+			   .record = own.next_record(false),
+			   .names = a.nots };
+	for (Msg &m : record_msgs(transport.msg(MsgKind::record, c.tag(now)), r, (size_t)link.datagram_max))
+		transport.answer(a.from, std::move(m));
 }
 
 // the request as this node has it, with the generated tokens it has from the first on
@@ -227,7 +230,7 @@ void PullServing::promise(const ValueName &n, int src, bool ask)
 void PullServing::fulfil_promises(const ValueName &n)
 {
 	const Value &v = c.values().at(n);
-	tell_promised(n, [&] { return value_msg(c, n, v, node, transport); }, v.data.size() <= (size_t)link.datagram_max,
+	tell_promised(n, [&] { return value_msg(c, n, v, node, transport); }, v.data->size() <= (size_t)link.piece_max(),
 		      [&](int x) { return sent.of(n, v).pushed_to(x); });
 }
 
@@ -258,10 +261,10 @@ void PullServing::tell_promised(const ValueName &n, const std::function<Msg()> &
 		counts.promises_fulfilled++;
 		if (ask && fits) {
 			if (n.kind == v_token)
-				transport.answer(ReturnPath{ x }, msg_of(), false);
+				transport.answer(ReturnPath{ x }, msg_of());
 			else {	// in pieces, one datagram when it fits (the message lives while they go)
-				const Msg v = msg_of();
-				transport.send_run(x, PieceRun::of(v.h, v.data, (size_t)link.datagram_max));
+				Msg v = msg_of();
+				transport.send_run(x, PieceRun::of(v.h, bytes_of(std::move(v.data)), (size_t)link.piece_max()));
 			}
 			continue;
 		}
@@ -274,7 +277,7 @@ void PullServing::tell_promised(const ValueName &n, const std::function<Msg()> &
 		no.record = own.next_record(false);
 		no.names = { said };
 		encode(a, no);
-		transport.answer(ReturnPath{ x }, std::move(a), false);
+		transport.answer(ReturnPath{ x }, std::move(a));
 	}
 }
 
@@ -286,7 +289,7 @@ void PullServing::say_kv_cache_in_flight(const ReturnPath &asker, const ValueNam
 	const uint64_t until = giving.given_until({ c.id(), n, asker.src });
 	Msg a = transport.msg(MsgKind::kv_cache, c.tag(now));
 	encode(a.h, BulkHeader{ n, (int64_t)((until > now ? until - now : 0) / 1000000) });
-	transport.answer(asker, std::move(a), false);
+	transport.answer(asker, std::move(a));
 }
 
 // The rest of a KV cache it gave to node src (the pieces w wants: a window src asks, or those it misses), from its
@@ -305,7 +308,6 @@ bool PullServing::give_kv_cache(const PullItem &w, const ReturnPath &from, bool 
 	Msg a = transport.msg(MsgKind::kv_cache, c.tag(now));
 	encode(a.h, BulkHeader{ n });
 	counts.kv_caches_given_bytes += transport.send_given({ c.id(), n, src }, from.via, a.h, *g, w.how == PullMode::these ? &w : nullptr, waiting);
-	transport.pace();
 	return true;
 }
 
@@ -325,7 +327,6 @@ void PullServing::give_snapshot(std::vector<char> &&packed)
 		counts.kv_caches_given_bytes += transport.send_given({ c.id(), n, x }, through, m.h, *data, nullptr);
 		transfer.gave(x, n);
 	}
-	transport.pace();
 	for (const auto &[x, through] : transfer.asked_by())
 		say_kv_cache_in_flight(ReturnPath{ x, through }, n);
 }
@@ -381,10 +382,9 @@ bool BulkGiving::give_checkpoint(const MsgHeader &h, const PullItem &w, const Re
 		PullItem all = w;
 		if (all.how != PullMode::these)
 			all.how = PullMode::all;
-		if (auto g = transport.up.bytes(h.request_id, n)) {
+		if (auto g = transport.up.bytes(h.request_id, n))
 			answer_checkpoint(h, n.at, n.step, from, *g, all, waiting);
-			transport.pace();
-		} else
+		else
 			checkpoints.read_for(h.request_id, n.at, n.step, from, std::move(all));
 	}
 	return true;
@@ -408,6 +408,46 @@ void BulkGiving::checkpoint_read(const NodeRequest &c, const ValueName &n, const
 	for (const auto &[asker, items] : to)
 		for (const PullItem &w : items)
 			answer_checkpoint(h, n.at, n.step, asker, data, w);
+}
+
+void BulkGiving::give_shard_range(const PullItem &w, const ReturnPath &from) const
+{
+	const int q = w.name.at, r = w.name.step;
+	const ValueName n{ v_shard, 0, q, r };
+	if (!shards.has(q) || r < 0 || r >= shards.ranges(q)) {
+		shard_range_none(n, from, not_stored);
+		return;
+	}
+	if (auto g = transport.up.bytes(0, n))
+		answer_shard_range(n, from, *g, w);
+	else if (!shards.being_read(q, r) && shards.reading() + transport.up.holds(v_shard) >= shard_ranges_in_turn)
+		shard_range_none(n, from, giving_most);
+	else
+		shards.read_for(q, r, from, PullItem(w));
+}
+
+void BulkGiving::shard_range_read(const ValueName &n, const std::vector<char> &data,
+				  const std::map<ReturnPath, std::vector<PullItem>> &to) const
+{
+	counts.shard_ranges_read++;
+	for (const auto &[asker, items] : to)
+		for (const PullItem &w : items)
+			answer_shard_range(n, asker, data, w);
+}
+
+void BulkGiving::shard_range_none(const ValueName &n, const ReturnPath &asker, int32_t why) const
+{
+	Msg m = transport.msg(MsgKind::shard);
+	encode(m, NotGiven{ n, why });
+	transport.answer(asker, std::move(m));
+}
+
+void BulkGiving::answer_shard_range(const ValueName &n, const ReturnPath &asker, const std::vector<char> &data, const PullItem &w) const
+{
+	MsgHeader a = transport.msg(MsgKind::shard).h;
+	encode(a, BulkHeader{ n });
+	const size_t bytes = transport.send_given({ 0, n, asker.src }, asker.via, a, data, w.how == PullMode::these ? &w : nullptr);
+	counts.shard_bytes_given += bytes;
 }
 
 }	// namespace protocol

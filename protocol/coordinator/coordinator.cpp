@@ -16,9 +16,9 @@ namespace protocol {
 
 // From what its node has of the request (CoordinatorStart): the request and its tokens, the attempt, and the completed checkpoint
 // the polls told it, which it tells from the start
-Coordinator::Coordinator(const Layout &l, const Settings &s, NodeNetwork &io, int id, CoordinatorStart &&start)
+Coordinator::Coordinator(const Layout &l, const Settings &s, NodeNetwork &io, Uplink &up, int id, CoordinatorStart &&start)
 	: layout(l), set(s), id(id), node(l.device_of(id)), request_id(start.request_id),
-	  M(RequestSteps((int)start.request.prompt.size(), start.request.chunk_len).M()), io(io),
+	  M(RequestSteps((int)start.request.prompt.size(), start.request.chunk_len).M()), io(io), up(up),
 	  tokens_(start.request.n_gen, std::move(start.request.tokens)), places(l.N, -1), nodes_(l, s, request_id),
 	  polls_(l, s, request_id), assignments(l, s), completed_checkpoint_(start.completed_checkpoint)
 {
@@ -42,50 +42,58 @@ Msg Coordinator::msg(MsgKind k) const
 void Coordinator::ask_to(int n, Msg &&m)
 {
 	if (nodes_.relay_due(n, now))
-		through_others(n, m, false);
-	send(n, std::move(m), false);
+		through_others(n, m);
+	send(n, std::move(m));
 }
 
 // m to node n through a few nodes heard lately, chosen as a node chooses them (relays_to): those known to hear n
 // first, the nodes that said they heard from it within failure_timeout_ms among them (ask_neighbours)
-void Coordinator::through_others(int n, const Msg &m, bool reliable)
+void Coordinator::through_others(int n, const Msg &m)
 {
 	for (int r : relays_to(
 		     layout, set, id, n, now, set.relays, [this](int x) -> const Contact & { return nodes_.contact(x); },
 		     [this](int x) { return nodes_.shard_of(x); }, [&](int x) { return nodes_.said_heard(x, n, now); }))
-		send(r, relay_wrap(msg(MsgKind::relay), n, m), reliable);
+		send(r, relay_wrap(msg(MsgKind::relay), n, m));
 }
 
 // An answer to a node's question, as a node's goes (answer_route, relay.h)
-void Coordinator::answer(const ReturnPath &asker, Msg &&m, bool reliable)
+void Coordinator::answer(const ReturnPath &asker, Msg &&m)
 {
 	const AnswerRoute w = answer_route(asker, set, [this](int n) { return nodes_.relay_due(n, now); });
 	if (w.others)
-		through_others(asker.src, m, reliable);
-	send(w.to, w.wrapped ? relay_wrap(msg(MsgKind::relay), asker.src, m) : std::move(m), reliable);
+		through_others(asker.src, m);
+	send(w.to, w.wrapped ? relay_wrap(msg(MsgKind::relay), asker.src, m) : std::move(m));
 }
 
 // any message to node n, directly (until n says it heard this coordinator, ask_to counts from the first). It
 // says whether this coordinator hears n, as a node's does (Transport::to): n asks this coordinator through others too
 // when it does not.
-void Coordinator::send(int n, Msg &&m, bool reliable)
+void Coordinator::send(int n, Msg &&m)
 {
 	nodes_.sent_to(n, now);
 	set_heard(m.h, nodes_.hears(n, now));
-	if (reliable)
-		io.send(n, std::move(m));
-	else
-		io.datagram(n, std::move(m));
+	up.put(io, n, std::move(m));
+}
+
+void Coordinator::woken(uint64_t t)
+{
+	const Event e(*this, t);
+}
+
+void Coordinator::pace()
+{
+	if (const uint64_t w = up.pace(now))
+		io.wake_at(w);
 }
 
 void Coordinator::start(uint64_t t)
 {
+	const Event e(*this, t);
 	if (!fits(request, set.n_ctx)) {
 		io.log(std::format("coordinator {}: request {} does not fit in the nodes' {} positions: not started", id, request_id,
 				   set.n_ctx));
 		return;
 	}
-	now = t;
 	nodes_.start(t);
 	tokens_.start(t);
 	on = true;
@@ -102,13 +110,13 @@ void Coordinator::hand_on(size_t from, size_t to)
 		Msg m = msg(MsgKind::value);
 		encode(m.h, token_header(M - 1 + (int32_t)i));
 		m.data = pack_token(tokens_.out()[i]);
-		io.datagram(request.requester, std::move(m));
+		up.put(io, request.requester, std::move(m));
 	}
 }
 
 void Coordinator::tick(uint64_t t)
 {
-	now = t;
+	const Event e(*this, t);
 	if (on && polls_.period_due(now))
 		period();
 }
@@ -117,8 +125,9 @@ void Coordinator::tick(uint64_t t)
 void Coordinator::pull_tokens()
 {
 	PullMsg all, two;
-	for (int t : tokens_.missing())
-		all.items.push_back(question(ValueName{ v_token, 0, 0, M - 1 + t }));
+	for (int t : tokens_.missing())	// the first it lacks, as many as one datagram holds: the rest at its next pulls
+		if (all.items.size() < pull_questions_most(up.datagram_max()))
+			all.items.push_back(question(ValueName{ v_token, 0, 0, M - 1 + t }));
 	if (all.items.empty())
 		return;
 	tokens_.pulled(now);
@@ -135,7 +144,7 @@ void Coordinator::pull_tokens()
 
 void Coordinator::message(uint64_t t, Msg &&m)
 {
-	now = t;
+	const Event e(*this, t);
 	handle(std::move(m), -1);
 }
 
@@ -269,14 +278,14 @@ void Coordinator::pull_msg(const Msg &m, const ReturnPath &from)
 		if (n.kind == v_request) {
 			Request r = request;
 			r.tokens = out;
-			Msg a = msg(MsgKind::request);
-			a.data = pack_request(r);
-			answer(from, std::move(a), true);
+			Msg a = msg(MsgKind::request);	// in pieces, each the way the pull came
+			for (Msg &p : PieceRun::of(a.h, bytes_of(pack_request(r)), up.piece_max()).msgs())
+				answer(from, std::move(p));
 		} else if (n.kind == v_token && k >= 0 && k < (int)out.size()) {
 			Msg a = msg(MsgKind::value);
 			encode(a.h, token_header(n.step));
 			a.data = pack_token(out[k]);
-			answer(from, std::move(a), false);
+			answer(from, std::move(a));
 		}
 	}
 }
@@ -419,22 +428,16 @@ void Coordinator::assign(ShardSummary &summary)
 			continue;
 		const int x = moves[0].node;
 		const NodeRecord &rec = v.at(x).record;
-		int from = -1;
-		if (!Assignments::stores(rec, q)) {
-			from = assignments.fetch_from(x, q, v);
-			if (from < 0)
-				continue;
-		}
+		if (!Assignments::stores(rec, q) && !assignments.held_elsewhere(x, q, v))
+			continue;
 		summary.without(x);
-		assignments.assigned(x, q, rec.version, from, now, polls_.poll_number());
+		assignments.assigned(x, q, rec.version, now, polls_.poll_number());
 		counts_.assigns++;
 		const Contact &cx = nodes_.contact(x);
 		std::string line = std::format("coordinator {}: request {}: shard {} has no node: assigns node {} (on shard {}, heard {:.1f} s "
 					       "ago, by its neighbours {:.1f})", id, request_id, q, x, rec.shard,
 					       cx.heard ? (now - cx.heard) / 1e9 : -1.0,
 					       nodes_.heard_by_neighbours(x) ? (now - nodes_.heard_by_neighbours(x)) / 1e9 : -1.0);
-		if (from >= 0)
-			std::format_to(std::back_inserter(line), ", fetched from node {}", from);
 		for (int n = 0; n < layout.N; n++)		// the shard's nodes it last knew: last heard, directly, by its neighbours
 			if (nodes_.shard_of(n) == q) {
 				const Contact &l = nodes_.contact(n);
@@ -443,9 +446,9 @@ void Coordinator::assign(ShardSummary &summary)
 					       nodes_.heard_by_neighbours(n) ? (now - nodes_.heard_by_neighbours(n)) / 1e9 : -1.0);
 			}
 		io.log(line);
-		trace_transition(io, id, "SendAssignment", request_id, attempt_, "shard={} to={} from={}", q, x, from);
+		trace_transition(io, id, "SendAssignment", request_id, attempt_, "shard={} to={}", q, x);
 		Msg m = msg(MsgKind::assign);
-		encode(m, AssignMsg{ q, rec.version, from, moves[0].farthest });
+		encode(m, AssignMsg{ q, rec.version, moves[0].farthest });
 		ask_to(x, std::move(m));
 	}
 }

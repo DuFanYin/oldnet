@@ -17,7 +17,7 @@ from emulator.network import BURST
 from emulator.record import give_back, runs_dir
 from experiments import BUILD, MODEL, model_tag
 from experiments.llama.model_check import ref_dir, ref_dir_long
-from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, PROG, RUN_REF
+from experiments.run import BASE_PORT, COORDINATOR_PORT_OFFSET, MAX_EMULATED, MAX_NODES, PROG, RUN_REF
 from experiments.run.measure import budget_of, in_flight_of
 from experiments.run.placement import default_cpus
 from experiments.run.procs import Run, child_setup, pin_runner, place_of, run
@@ -106,7 +106,6 @@ def parser():
                     "device's, duo256m 20; else 0, none)")
     ap.add_argument("--storage-ms", type=float, default=None, help="a node's storage's latency: each read or write "
                     "waits this long besides its bytes (default: the emulated device's, duo256m 0.5; else 0)")
-    ap.add_argument("--fetch-mbs", type=float, default=0)
     ap.add_argument("--timeout", type=float, default=600, help="seconds the requesters have")
     ap.add_argument("--dilation", type=float, default=1, metavar="D", help="emulated: the run D times slower than "
                     "its devices: every node and requester keeps the device's clock, the links are D times slower, and "
@@ -274,11 +273,10 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
     fitting_memory())"""
     lines = [f"model {a.model}", f"dir {d}", f"layout {a.stages} {a.P} {a.N}", f"store {a.store}",
              f"threads {a.threads}", f"storage_mbs {a.storage_mbs:g}",
-             f"storage_ms {a.storage_ms:g}", f"fetch_mbs {a.fetch_mbs}", f"set chunk_len {a.chunk_len}",
+             f"storage_ms {a.storage_ms:g}", f"set chunk_len {a.chunk_len}",
              f"log_t0 {log_t0}", f"graph_cap {a.graph_cap or 'none'}",
              a.device["socket_max"],
              f"link_up_mbit {a.up_mbit:g}", f"link_down_mbit {a.down_mbit:g}",
-             f"pace_link {0 if a.emulate else 1}",     # on the host the links have no rate: the runtime paces
              f"link_delay_ms {a.delay_ms if a.emulate else 0:g}",     # on the host, none
              f"link_jitter_ms {a.jitter_ms if a.emulate else 0:g}",
              f"link_loss {float(str(a.loss).rstrip('%')) / 100 if a.emulate else 0:g}"]
@@ -292,10 +290,9 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
         lines.append(f"memory {node_memory(a):.2f}".rstrip("0").rstrip("."))
     lines += place.pad if place else cpu_lines(a.device)
     lines += [f"set {s.replace('=', ' ', 1)}" for s in a.set]
-    if place:
-        lines += [f"node {i} {place.ip(i)} {BASE_PORT + i}" for i in range(a.N)]
-    else:
-        lines += [f"node {i} 127.0.0.1 {BASE_PORT + i}" for i in range(a.N)]
+    ip = place.ip if place else (lambda i: "127.0.0.1")
+    lines += [f"node {i} {ip(i)} {BASE_PORT + i}" for i in range(a.N)]
+    lines += [f"coordinator {i} {ip(i)} {BASE_PORT + COORDINATOR_PORT_OFFSET + i}" for i in range(a.N)]
     return lines
 
 

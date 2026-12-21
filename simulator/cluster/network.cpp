@@ -16,7 +16,6 @@ Network::Network(const Layout &l, const Settings &s, const NetConfig &c, EventQu
 {
 	up_free.assign((size_t)layout.N, 0);
 	down_free.assign((size_t)layout.N, 0);
-	conns.resize((size_t)endpoints());
 }
 
 void Network::add_requester()
@@ -24,7 +23,6 @@ void Network::add_requester()
 	requesters++;
 	up_free.push_back(0);
 	down_free.push_back(0);
-	conns.resize((size_t)endpoints());
 	version++;
 }
 
@@ -50,50 +48,6 @@ bool Network::lost(int from)
 	const double leave = 1 / cfg.burst, enter = std::min(1.0, cfg.loss / (1 - cfg.loss) * leave);
 	bad[(size_t)from] = r.uniform() < (was ? 1 - leave : enter);
 	return was;
-}
-
-uint64_t tcp_late(const std::vector<int> &lost, uint64_t seg, uint64_t rtt, uint64_t rto)
-{
-	const size_t n = lost.size();
-	if (!n)
-		return 0;
-	uint64_t end = (n - 1) * seg;
-	for (size_t s = 0; s < n; s++) {
-		if (!lost[s])
-			continue;
-		size_t later = 0, j = s;
-		while (later < 3 && ++j < n)
-			later += !lost[j];
-		int timeouts = 0;
-		uint64_t t = later == 3 ? j * seg + rtt : s * seg + rto * (1ULL << timeouts++);
-		for (int i = 1; i < lost[s]; i++)
-			t += rto * (1ULL << timeouts++);
-		end = std::max(end, t);
-	}
-	return end - (n - 1) * seg;
-}
-
-uint64_t Network::tcp_repair(int a, int b, size_t n)
-{
-	if (cfg.loss <= 0)
-		return 0;
-	const size_t mss = cfg.mtu - 52;
-	std::vector<int> segs((sizeof(MsgHeader) + n + mss - 1) / mss);
-	Rng &r = stream(rng_tcp, 0x7463700000ULL, a);
-	bool any = false;
-	for (int &l : segs) {
-		if (lost(a)) {
-			l = 1;
-			while (l < 10 && r.uniform() < cfg.loss)	// the 10th time it would have been reset
-				l++;
-		}
-		any |= l > 0;
-	}
-	if (!any)
-		return 0;
-	const uint64_t seg = (uint64_t)(cfg.mtu * 8.0 / (std::min(cfg.up_mbit, cfg.down_mbit) * 1e6) * 1e9);
-	const uint64_t rtt = 2 * latency(a, b, 0);
-	return tcp_late(segs, seg, rtt, std::max<uint64_t>(200000000ULL, 3 * rtt));
 }
 
 // ---- who reaches whom
@@ -220,19 +174,19 @@ const std::vector<std::vector<uint64_t>> &Network::reach_sets() const
 
 uint64_t Network::latency(int, int, size_t n) const
 {
-	const double bits = (sizeof(MsgHeader) + n) * 8.0;
+	const double bits = (double)cfg.wire_bytes(n) * 8.0;
 	return (uint64_t)(bits / (cfg.up_mbit * 1e6) * 1e9 + cfg.delay_ms * 1e6 + bits / (cfg.down_mbit * 1e6) * 1e9);
 }
 
 uint64_t Network::up_ns(size_t n) const
 {
-	return (uint64_t)((sizeof(MsgHeader) + n) * 8.0 / (cfg.up_mbit * 1e6) * 1e9);
+	return (uint64_t)((double)cfg.wire_bytes(n) * 8.0 / (cfg.up_mbit * 1e6) * 1e9);
 }
 
 uint64_t Network::down(int b, size_t n, uint64_t t)
 {
 	uint64_t &free = down_free[(size_t)host(b)];
-	free = std::max(t, free) + (uint64_t)((sizeof(MsgHeader) + n) * 8.0 / (cfg.down_mbit * 1e6) * 1e9);
+	free = std::max(t, free) + (uint64_t)((double)cfg.wire_bytes(n) * 8.0 / (cfg.down_mbit * 1e6) * 1e9);
 	return free;
 }
 
@@ -273,14 +227,7 @@ bool Network::may_send(int from, int to, const Msg &m)
 	return true;
 }
 
-Network::Conn *Network::conn_of(int from, int to)
-{
-	std::map<int, Conn> &m = conns[(size_t)from];
-	auto it = m.find(to);
-	return it == m.end() ? nullptr : &it->second;
-}
-
-void Network::send(int from, int to, Msg &&m, bool reliable)
+void Network::send(int from, int to, Msg &&m)
 {
 	if (!may_send(from, to, m))
 		return;
@@ -294,150 +241,14 @@ void Network::send(int from, int to, Msg &&m, bool reliable)
 		events.at(events.now, [this, to, m = std::move(m)]() mutable { hand(to, std::move(m)); });
 		return;
 	}
-	const bool unknown = is_node(from) && !is_node(to) && !hosts.knows(from, to);
-	if (!reliable) {
-		if (unknown) {
-			to_unknown++;
-			dropped++;
-			return;
-		}
-		std::vector<Msg> one;
-		one.push_back(std::move(m));
-		datagrams_go(from, to, std::move(one));
-		return;
-	}
-	Rng &r = stream(rng_net, 0x6e65740000ULL, from);
-	Conn *c = conn_of(from, to);
-	const ConnSend what = c ? conn_send(c->state, c->since, events.now, cfg.connect_s) : ConnSend::connect;
-	if (what == ConnSend::connect && unknown) {
+	if (is_node(from) && !is_node(to) && !hosts.knows(from, to)) {
 		to_unknown++;
 		dropped++;
 		return;
 	}
-	if (what == ConnSend::connect) {
-		const uint64_t gen = c ? c->generation + 1 : 0;
-		Conn &n = conns[(size_t)from][to] = Conn{};
-		n.since = events.now;
-		n.generation = gen;
-		n.q.push_back({ std::move(m), 0, 0, ++n.seq });
-		connect(from, to);
-		if (n.state == ConnState::connecting)
-			events.at(events.now + s_ns(cfg.connect_s), [this, from, to, gen] {
-				Conn *k = conn_of(from, to);
-				if (k && k->generation == gen && k->state == ConnState::connecting)
-					connect(from, to);
-			});
-		return;
-	}
-	switch (what) {
-	case ConnSend::lose:
-		dropped++;
-		return;
-	case ConnSend::queue:
-		c->q.push_back({ std::move(m), 0, 0, ++c->seq });
-		return;
-	default:
-		break;
-	}
-	c->q.push_back({ std::move(m), 0, 0, ++c->seq });
-	if (!c->broken && conn(from, to) && hosts.life_of(to) == c->peer)
-		put_on_way(*c, from, to, c->q.back(), events.now, jitter(r));
-}
-
-// a connection's message out of the link up from t0 and across: at the receiver's link down not before the one before it
-void Network::put_on_way(Conn &c, int from, int to, Conn::Sent &o, uint64_t t0, uint64_t j)
-{
-	o.t = Conn::in_transit;
-	o.repair = tcp_repair(from, to, o.m.data.size());
-	uint64_t &up = up_free[(size_t)host(from)];
-	up = std::max(t0, up) + up_ns(o.m.data.size());
-	c.at_down = std::max(up + (uint64_t)(cfg.delay_ms * 1e6) + j, c.at_down);
-	events.push(c.at_down, EventKind::conn_down, from, c.generation << 32 | (o.seq & 0xffffffffULL), (uint32_t)to);
-}
-
-void Network::conn_down(int from, int to, uint64_t generation, uint64_t seq)
-{
-	Conn *c = conn_of(from, to);
-	if (!c || (c->generation & 0xffffffffULL) != generation || c->state != ConnState::up)
-		return;
-	for (Conn::Sent &o : c->q) {
-		if ((o.seq & 0xffffffffULL) != seq)
-			continue;
-		if (o.t != Conn::in_transit)	// its path broke on the way
-			return;
-		o.t = std::max(down(to, o.m.data.size(), events.now) + o.repair, c->last);
-		c->last = o.t;
-		if (&o == &c->q.front() && !c->pumping) {
-			c->pumping = true;
-			events.push(o.t, EventKind::conn_pump, from, c->generation, (uint32_t)to);
-		}
-		return;
-	}
-}
-
-void Network::connect(int from, int to)
-{
-	Conn &c = *conn_of(from, to);
-	if (conn(from, to) && hosts.started(to)) {
-		c.state = ConnState::up;
-		c.peer = hosts.life_of(to);
-		c.broken = 0;
-		retime(c, from, to, true);
-		return;
-	}
-	if (events.now - c.since >= s_ns(cfg.connect_s)) {
-		dropped += c.q.size();
-		c.q.clear();
-		c.state = ConnState::dead;
-		c.since = events.now;
-		c.generation++;
-	}
-}
-
-// what it holds goes (again) from now: a new connection first takes a round trip
-void Network::retime(Conn &c, int from, int to, bool handshake)
-{
-	c.generation++;
-	c.pumping = false;
-	c.last = 0;
-	c.at_down = 0;
-	const uint64_t t0 = events.now + (handshake ? 2 * latency(from, to, 0) : 0);
-	for (Conn::Sent &o : c.q)
-		put_on_way(c, from, to, o, t0, 0);
-}
-
-void Network::pump(int from, int to, uint64_t generation)
-{
-	Conn *cp = conn_of(from, to);
-	if (!cp || cp->generation != generation || cp->state != ConnState::up)
-		return;
-	Conn &c = *cp;
-	c.pumping = false;
-	if (c.q.empty() || !c.q.front().t || c.q.front().t == Conn::in_transit)
-		return;
-	if (!conn(from, to) || hosts.life_of(to) != c.peer) {	// broken in flight: it waits for the heal
-		for (Conn::Sent &o : c.q)
-			o.t = 0;
-		if (!c.broken)
-			c.broken = events.now;
-		return;
-	}
-	Msg m = std::move(c.q.front().m);
-	c.q.pop_front();
-	if (!c.q.empty() && c.q.front().t && c.q.front().t != Conn::in_transit) {
-		c.pumping = true;
-		events.push(std::max(events.now, c.q.front().t), EventKind::conn_pump, from, generation, (uint32_t)to);
-	}
-	hand(to, std::move(m));
-}
-
-void Network::reset(Conn &c)
-{
-	dropped += c.q.size();
-	c.q.clear();
-	c.state = ConnState::reset;
-	c.generation++;
-	c.pumping = false;
+	std::vector<Msg> one;
+	one.push_back(std::move(m));
+	datagrams_go(from, to, std::move(one));
 }
 
 void Network::send_datagrams(int from, int to, std::vector<Msg> &&ms)
@@ -552,16 +363,6 @@ void Network::handle(const Event &e)
 	case EventKind::piece_in:
 		piece_in((uint32_t)e.a, e.slot);
 		break;
-	case EventKind::conn_down:
-		conn_down(e.a, (int)e.slot, e.b >> 32, e.b & 0xffffffffULL);
-		break;
-	case EventKind::conn_pump:
-		pump(e.a, (int)e.slot, e.b);
-		break;
-	case EventKind::flows:
-		if (e.b == flow_gen)
-			reflow();
-		break;
 	default:
 		break;
 	}
@@ -584,26 +385,6 @@ void Network::init_talk()
 bool Network::paths_changed(bool heal)
 {
 	version++;
-	for (int from = 0; from < endpoints(); from++)
-		for (auto &[to, c] : conns[(size_t)from]) {
-			if (c.state == ConnState::connecting) {
-				connect(from, to);
-				continue;
-			}
-			if (c.state != ConnState::up)
-				continue;
-			const bool ok = conn(from, to);
-			if (ok && hosts.life_of(to) != c.peer)	// the new process answers with a reset
-				reset(c);
-			else if (!ok && !c.broken)
-				c.broken = events.now;
-			else if (ok && c.broken) {
-				c.broken = 0;
-				retime(c, from, to, false);
-			}
-		}
-	if (!fetches.empty())
-		reflow();
 	if (talk.empty())
 		return false;
 	const size_t E = (size_t)hosts_n();
@@ -628,22 +409,9 @@ bool Network::paths_changed(bool heal)
 	return true;
 }
 
-void Network::sweep()
-{
-	const uint64_t lim = s_ns(cfg.tcp_timeout_s);
-	for (auto &m : conns)
-		for (auto &[to, c] : m)
-			if (c.state == ConnState::up && c.broken && events.now - c.broken >= lim)
-				reset(c);
-	events.at(events.now + 1000000000ULL, [this] { sweep(); });
-}
-
-void Network::process_ended(int n)
+void Network::process_ended(int)
 {
 	version++;
-	for (auto &[to, c] : conns[(size_t)n])
-		dropped += c.q.size();
-	conns[(size_t)n].clear();
 }
 
 int Network::add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway)
@@ -670,69 +438,6 @@ void Network::remove_cut(int id)
 	cuts.erase(id);
 	version++;
 	hosts.log("simulation: cut " + std::to_string(id) + " healed");
-}
-
-// ---- shard fetches
-
-void Network::bulk(int from, int to, double n, std::function<void(bool)> done, std::function<bool()> wanted)
-{
-	reflow();
-	fetches[fetch_no++] = Fetch{ from, to, n * 8, 0, 0, std::move(done), std::move(wanted) };
-	reflow();
-}
-
-void Network::reflow()
-{
-	const double dt = (events.now - flowed_at) / 1e9;
-	flowed_at = events.now;
-	const uint64_t lim = s_ns(cfg.tcp_timeout_s);
-	std::vector<std::pair<std::function<void(bool)>, bool>> over;
-	for (auto it = fetches.begin(); it != fetches.end();) {
-		Fetch &f = it->second;
-		f.bits -= f.rate * dt;
-		const bool ok = conn(f.from, f.to);
-		if (ok)
-			f.broken_since = 0;
-		else if (!f.broken_since)
-			f.broken_since = events.now;
-		if (f.wanted && !f.wanted()) {
-			fetches_cut++;
-			over.push_back({ std::move(f.done), false });
-			it = fetches.erase(it);
-		} else if (f.bits <= 1 || (!ok && events.now - f.broken_since >= lim)) {
-			over.push_back({ std::move(f.done), ok });
-			it = fetches.erase(it);
-		} else
-			++it;
-	}
-	// the links each crosses, shared equally: the sender's up, the receiver's down
-	std::unordered_map<int, int> on;
-	for (auto &[k, f] : fetches)
-		if (!f.broken_since) {
-			on[2 * host(f.from)]++;
-			on[2 * host(f.to) + 1]++;
-		}
-	uint64_t next = fetches.empty() ? 0 : events.now + 1000000000ULL;	// broken paths looked at every second
-	for (auto &[k, f] : fetches) {
-		f.rate = 0;
-		if (f.broken_since)
-			continue;
-		f.rate = std::min(cfg.up_mbit * 1e6 / on[2 * host(f.from)], cfg.down_mbit * 1e6 / on[2 * host(f.to) + 1]);
-		next = std::min(next, events.now + (uint64_t)(f.bits / f.rate * 1e9) + 1);
-	}
-	if (next)
-		events.push(next, EventKind::flows, 0, ++flow_gen);
-	for (auto &[fn, ok] : over)
-		fn(ok);
-}
-
-void Network::wanted_changed()
-{
-	for (const auto &[k, f] : fetches)
-		if (f.wanted && !f.wanted()) {
-			reflow();
-			break;
-		}
 }
 
 }	// namespace simulator

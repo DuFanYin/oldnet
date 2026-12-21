@@ -13,6 +13,10 @@ namespace runtime {
 void log_since(uint64_t t0);		// the origin, a time of the device's clock in ns (device/clock.h: the
 					// run's origin, which it reads as the host's)
 void log_line(const std::string &line);
+// The process's own lines (the protocol's say whose they are themselves): after whose it is ("node 3: "), said once as
+// the process starts
+void log_owner(std::string whose);
+void log_own(const std::string &line);
 
 // A counts line: "counts", its kind, then name=value for each count, in the order given, each a whole number.
 // A struct's counts are named once, where it is defined: its each() gives every one with its name (its X macro:

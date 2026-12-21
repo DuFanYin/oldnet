@@ -103,7 +103,7 @@ int32_t for_pushing_now(const RequestDelivery &d, const NodeContext &node)
 
 TensorParallelGroups::TensorParallelGroups(const RequestDelivery &d, const RecordsForPushing &records, const NodeContext &node, const Link &link,
 					   GroupsMemo *kept)
-	: d(d), c(d.request), records(records), node(node), datagram_max((size_t)link.datagram_max), now(node.now()),
+	: d(d), c(d.request), records(records), node(node), piece_max((size_t)link.piece_max()), now(node.now()),
 	  young(now - c.t_attempt() < records_due_ns(node.set)), memo(kept && !young ? *kept : own)
 {
 	const GroupsMemo::Key key{ now, node.directory.changes(), c.heard.peers.changes(), records.changes, d.transfer.asked_changes(),
@@ -295,15 +295,15 @@ bool TensorParallelGroups::one_datagram(const ValueName &n) const
 	if (n.kind == v_token)
 		return true;
 	if (const Value *v = c.values().of(n))
-		return v->data.size() <= datagram_max;
+		return v->data->size() <= piece_max;
 	if (d.receiving.incoming(n) || !ValueRoles::of_allreduce(n) || !c.computing().on() || n.step != c.computing().step() ||
 	    (int)n.allreduce != c.computing().allreduce())
 		return false;
 	for (const AllreduceSegment &s : c.computing().plan().segments)
 		for (size_t k = 0; k < s.in.size(); k++)
 			if (s.in[k] == n)
-				return s.bytes[k] <= datagram_max;
-	return n.kind == v_sum && !n.slice && c.computing().bytes() <= datagram_max;
+				return s.bytes[k] <= piece_max;
+	return n.kind == v_sum && !n.slice && c.computing().bytes() <= piece_max;
 }
 
 // A partial sum or a slice of the sum, to the stage (of the handoff, to the next stage); the sum whole, to the shard;

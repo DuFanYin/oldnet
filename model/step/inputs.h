@@ -63,6 +63,11 @@ struct StepRows {
 };
 void step_rows(const Hparams &hp, const TableInfo tables[tab_n], const std::vector<int32_t> &toks, int T,
 	       StepRows &out);
+// A step's rows as one buffer, as they are stored (what a node that holds the tables gives one that does not): of each
+// table there, in order, its rows at ids.ids[t] one after another. Their bytes, of T tokens (a row a token of the
+// embeddings, ple_heads of the PLE table); and read of the model's files (FileRows::read: a bad row throws)
+size_t step_rows_bytes(const Hparams &hp, const TableInfo tables[tab_n], int T);
+void read_step_rows(FileRows &f, const TableInfo tables[tab_n], const StepRows &ids, std::vector<char> &out);
 
 // This node's experts (h's) of every token, of the router's choice (sel, wts: U a token), in the token's order: ids
 // among the node's [mx, T] and weights [1, mx, T], the experts' graph's inputs (in_lid, in_lw), mx the most any token

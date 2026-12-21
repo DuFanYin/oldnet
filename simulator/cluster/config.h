@@ -15,15 +15,12 @@
 namespace simulator {
 
 // The network: the nodes' (device::NetworkSpec) but no loss unless given; and what only a simulation sets. A datagram
-// larger than a packet goes in fragments of mtu - 20 bytes, lost when one is; a connection's message in segments of
-// mtu - 52, resent as TCP does. Loss: `loss` of the packets a link up sends, alone (burst <= 1) or in runs of `burst`
-// on average (Gilbert's model).
+// larger than a packet goes in fragments of mtu - 20 bytes, lost when one is. Loss: `loss` of the packets a link up
+// sends, alone (burst <= 1) or in runs of `burst` on average (Gilbert's model).
 struct NetConfig : device::NetworkSpec {
 	NetConfig() { loss = 0; }
 	double burst = 1;
 	int mtu = 1500;
-	double tcp_timeout_s = protocol::tcp_user_timeout_s;	// a connection broken this long is reset
-	double connect_s = protocol::connect_timeout_s;		// a connect gives up after this long
 	double dup = 0;			// datagrams delivered twice, at random
 	double late = 0;		// datagrams up to late_s later, at random
 	double late_s = 5;
@@ -40,7 +37,7 @@ struct ProtocolWork {
 };
 
 // The model a node computes: a step is its all-reduces and one stretch more; its values' sizes; a shard's load and
-// fetch; the process's memory; the protocol's work an input. The defaults are test constants for small layouts (which
+// bytes; the tables' rows; the process's memory; the protocol's work an input. The defaults are test constants for small layouts (which
 // no real shard fits; the protocol's work counted on the suite's, 3 x 3); a layout of the real model takes its profile
 // (model-info --sim-profile, simulate --profile).
 struct FakeModel {
@@ -64,10 +61,14 @@ struct FakeModel {
 	double kv_cache_mb = 0.4, kv_cache_attn_mb = 2.6, kv_cache_pos = 2048;	// a KV cache's bytes as carried
 	bool tiny = false;			// 16 bytes
 	double load_ms = 15000;			// a shard read from storage
-	double fetch_ms = 12000;		// ... fetched alone over idle links (its bytes)
+	double shard_mb = 30;			// ... its weights as a storage holds them, pulled of the nodes that hold it
 	int rows_embd = 1, rows_ple = 16;	// a token's rows of the tables, and their bytes
 	double row_embd_bytes = 2176, row_ple_bytes = 72;
+	int rows_history = 2;			// the tokens before a step's its PLE rows are of (the n-grams': ple_ngram - 1)
 	double ms_of(int g) const { return g >= 0 && g < (int)stage_ms.size() ? stage_ms[(size_t)g] : step_ms; }
+	// a step's rows of the tables, of T tokens (the simulation's stage 0 reads both): how many, and their bytes as stored
+	uint64_t rows_of(int T) const { return (uint64_t)T * (uint64_t)(rows_embd + rows_ple); }
+	uint64_t rows_bytes(int T) const { return (uint64_t)((double)T * (rows_embd * row_embd_bytes + rows_ple * row_ple_bytes)); }
 };
 
 // broken on purpose: each must be reported

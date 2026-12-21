@@ -3,7 +3,7 @@
 //   kill:NODES@T, restart:NODES@T1-T2 (off at T1, its process starts again at T2), stop:NODES@T1-T2,
 //   cut:SET@T1-T2 (SET from everything else), cut:SET|SET@T1-T2 (the two sets from each other, both
 //   reach the rest; no T2: for good), oneway:SET|SET@T1-T2 (what the first set sends the second is
-//   lost; a connection between them does not work, its acknowledgements lost), killrand:F@T (a fraction F of the nodes,
+//   lost: a shard's ranges or a step's rows asked one way do not come back), killrand:F@T (a fraction F of the nodes,
 //   drawn then from those not off),
 //   corrupt:NODES@T (the nodes' KV caches changed: the checks must say so), wipe:NODES@T1-T2 (as restart, its storage
 //   wiped: its incarnation and checkpoints gone, its shards there again)

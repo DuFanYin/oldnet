@@ -68,12 +68,19 @@ public:
 		uint64_t trip = 0;		// of a checkpoint or a KV cache (NEW): the trip it times (IncomingValue::came)
 	};
 	PieceCame piece(const ValueName &n, Msg &m, const ReturnPath &from, uint64_t now, const Link &link);
+	// A checkpoint's or a KV cache's first piece tells its taker how many it has; a value whose pieces and giver the taker
+	// knows before any of it comes (a shard's range: ShardPulling) is begun with none of it asked, so that its pieces are
+	// asked from the first at the taker's pace (BulkPacing::ask_pieces), and no burst is waited for
+	void expect(const ValueName &n, int pieces, int src, uint64_t now);
 	// what came of n in pieces goes (its pull stays, while the wait may pull it again: pieces_dropped)
 	void drop_incoming(const ValueName &n) { incoming_.erase(n); }
 	// its giver said the pieces of n asked wait on its link up until t (of n coming from src)
 	void source_told(const ValueName &n, int src, uint64_t t);
 	// up to k pieces of checkpoint or KV cache n to ask now (IncomingValue::ask)
-	PullItem ask_pieces(const ValueName &n, int k, uint64_t now, int &asked_again) { return incoming_.at(n).ask(n, k, now, asked_again); }
+	PullItem ask_pieces(const ValueName &n, int k, uint64_t now, int &asked_again, size_t span)
+	{
+		return incoming_.at(n).ask(n, k, now, asked_again, span);
+	}
 	// nothing came of n for a while: every piece asked and not come is missing (IncomingValue::all_missing)
 	void all_missing(const ValueName &n) { incoming_.at(n).all_missing(); }
 

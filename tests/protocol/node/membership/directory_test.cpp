@@ -98,35 +98,35 @@ TEST(record_versions)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io, io0, io5;
-	Node n(layout, default_link, set, 4, io, io, io, io);
+	TestNode n(layout, default_link, set, 4, io);
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
-	Node before(layout, default_link, set, 0, io0, io0, io0, io0);	// node 0 at its 4095th start, then at its 4096th
+	TestNode before(layout, default_link, set, 0, io0);	// node 0 at its 4095th start, then at its 4096th
 	before.start(2 * S, 4095, layout.stores[0]);
 	before.loaded(2 * S + 1, before.assignment().load_epoch(), true);
 	n.message(3 * S, record_msg(before.own_record().record(false), 0));
 	CHECK(n.directory()[0].ready && n.directory().version_of(0, n.assignment().version()) == before.assignment().version());
-	Node after(layout, default_link, set, 0, io0, io0, io0, io0);
+	TestNode after(layout, default_link, set, 0, io0);
 	after.start(4 * S, 4096, layout.stores[0]);
 	CHECK(after.assignment().version() > before.assignment().version());
 	n.message(5 * S, record_msg(after.own_record().record(false), 0));
 	CHECK(!n.directory()[0].ready && n.directory().version_of(0, n.assignment().version()) == after.assignment().version());
 	// node 5 learns it in the exchange: node 4's versions (of the one group); back, the record node 4 lacks
 	// (node 5's own) and node 5's versions, as it has older ones; then the records node 5 lacks
-	Node m(layout, default_link, set, 5, io5, io5, io5, io5);
+	TestNode m(layout, default_link, set, 5, io5);
 	m.start(6 * S, 1, layout.stores[5]);
 	Msg v = make_msg(MsgKind::record, 0, 0, 0, 0);
 	encode(v, VersionsMsg{ false, n.directory().versions({ 0 }, n.assignment().version()) });
 	v.h.src = 4;
 	m.message(7 * S, std::move(v));
-	CHECK(io5.out.size() == 2 && io5.out[0].first == 4 && why_of(io5.out[0].second) == rec_of &&
-	      io5.out[1].first == 4 && why_of(io5.out[1].second) == rec_versions2);
-	io.out.clear();
-	n.message(8 * S, std::move(io5.out[0].second));
+	CHECK(io5.sent().size() == 2 && io5.sent()[0].first == 4 && why_of(io5.sent()[0].second) == rec_of &&
+	      io5.sent()[1].first == 4 && why_of(io5.sent()[1].second) == rec_versions2);
+	io.forget_sent();
+	n.message(8 * S, Msg(io5.sent()[0].second));
 	CHECK(n.directory().version_of(5, n.assignment().version()) == m.assignment().version() && n.directory()[5].shard == 1 && !n.directory()[5].ready);
-	n.message(8 * S, std::move(io5.out[1].second));
-	CHECK(io.out.size() == 1 && io.out[0].first == 5 && why_of(io.out[0].second) == rec_of);
-	m.message(9 * S, std::move(io.out[0].second));
+	n.message(8 * S, Msg(io5.sent()[1].second));
+	CHECK(io.sent().size() == 1 && io.sent()[0].first == 5 && why_of(io.sent()[0].second) == rec_of);
+	m.message(9 * S, Msg(io.sent()[0].second));
 	CHECK(m.directory().version_of(0, m.assignment().version()) == after.assignment().version() && m.directory()[0].shard == 0 && !m.directory()[0].ready);
 	CHECK(m.directory().version_of(4, m.assignment().version()) == n.assignment().version() && m.directory()[4].shard == 0 && m.directory()[4].ready);
 }
@@ -141,7 +141,7 @@ TEST(storage_wiped)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io4;
-	Node m(layout, default_link, set, 4, io4, io4, io4, io4);
+	TestNode m(layout, default_link, set, 4, io4);
 	m.start(1 * S, 1, layout.stores[4]);
 	m.loaded(1 * S + 1, m.assignment().load_epoch(), true);
 	auto rec = [&](int32_t shard, bool ready, uint64_t version, uint32_t counter) {
@@ -154,7 +154,7 @@ TEST(storage_wiped)
 	};
 	auto told = [&](NodeRecord &r, uint64_t &attempt) {	// the rec_of node 4 sent node 5, with node 5's record
 		int k = 0;
-		for (auto &[to, msg] : io4.out)
+		for (auto &[to, msg] : io4.sent())
 			if (to == 5 && msg.h.type == MsgKind::record && why_of(msg) == rec_of) {
 				WireReader rd(msg.data);
 				k += rd.get<int32_t>() == 1 && rd.get<int32_t>() == 5;
@@ -170,21 +170,21 @@ TEST(storage_wiped)
 	CHECK(m.directory().version_of(5, m.assignment().version()) == old && m.directory()[5].ready && m.directory()[5].counter == 10);
 	NodeRecord r;
 	uint64_t a = 0;
-	io4.out.clear();
+	io4.forget_sent();
 	m.message(3 * S, rec(1, false, 1ull << 32, 1));	// the storage wiped: incarnation 1
 	CHECK(m.directory().version_of(5, m.assignment().version()) == old && m.directory()[5].counter == 10 && told(r, a) == 1);
 	CHECK(r.shard == 1 && r.ready && r.version == old && a == 11 && m.counts().told_older == 1);
-	io4.out.clear();
+	io4.forget_sent();
 	m.message(3 * S + 1, rec(1, true, 1ull << 32 | 1, 2));	// once a poll period at most
 	CHECK(told(r, a) == 0 && m.directory()[5].counter == 10);
 	m.message(5 * S, rec(2, true, old, 11));	// its version, not the same: not taken
 	CHECK(told(r, a) == 1 && m.directory()[5].shard == 1 && m.directory()[5].counter == 10);
-	io4.out.clear();
+	io4.forget_sent();
 	m.message(7 * S, rec(1, true, old, 12));	// the same: taken, nobody told
 	CHECK(told(r, a) == 0 && m.directory()[5].counter == 12);
 	m.message(9 * S, rec(1, true, old, 12));	// told twice, nothing taken for a period: not taken, told
 	CHECK(told(r, a) == 1 && a == 13 && m.directory()[5].counter == 12);
-	io4.out.clear();
+	io4.forget_sent();
 	const uint64_t n_told = m.counts().told_older;
 	m.message(11 * S, rec(1, true, old, 13));	// taken
 	m.message(11 * S + S / 2, rec(1, true, old, 12));	// late or told twice, among ones taken: not told
@@ -194,12 +194,12 @@ TEST(storage_wiped)
 	CHECK(told(r, a) == 1 && m.directory()[5].shard == 1);
 	// node 5's side
 	auto wiped = [&](FakeIo &io) {
-		auto n = std::make_unique<Node>(layout, default_link, set, 5, io, io, io, io);
+		auto n = std::make_unique<TestNode>(layout, default_link, set, 5, io);
 		n->start(1 * S, 1, layout.stores[5]);
 		n->loaded(1 * S + 1, n->assignment().load_epoch(), true);
 		n->tick(2 * S);		// it tells its record every poll period: twice
 		n->tick(3 * S);
-		io.out.clear();
+		io.forget_sent();
 		return n;
 	};
 	auto of = [&](int32_t shard, bool ready, uint64_t version, uint64_t attempt) {	// node 4 tells node 5 its record
@@ -218,7 +218,7 @@ TEST(storage_wiped)
 	};
 	auto said = [&](FakeIo &io) {	// its record told its neighbours, after the change
 		int k = 0;
-		for (auto &[to, msg] : io.out)
+		for (auto &[to, msg] : io.sent())
 			k += msg.h.type == MsgKind::record && why_of(msg) == rec_periodic;
 		return k;
 	};
@@ -231,7 +231,7 @@ TEST(storage_wiped)
 		CHECK(io.logged("earlier life") && n->counts().incarnations_learnt == 1);
 		NodeRecord t = n->own_record().record(false);
 		CHECK(t.version > old);
-		io.out.clear();
+		io.forget_sent();
 		n->message(5 * S, of(1, true, old, 0));	// learnt once
 		CHECK((n->assignment().version() >> 32) == 4 && said(io) == 0);
 	}
@@ -258,7 +258,8 @@ TEST(storage_wiped)
 	{	// in the exchange of versions: another's version of it, newer
 		FakeIo io;
 		auto n = wiped(io);
-		Node z(layout, default_link, set, 4, io4, io4, io4, io4);
+		FakeIo zio;	// another node 4, on a device of its own
+		TestNode z(layout, default_link, set, 4, zio);
 		z.start(1 * S, 1, layout.stores[4]);
 		z.message(2 * S, rec(1, true, old, 10));
 		Msg v = make_msg(MsgKind::record, 0, 0, 0, 0);
@@ -268,7 +269,7 @@ TEST(storage_wiped)
 		CHECK((n->assignment().version() >> 32) == 4 && io.incarnation == 4);
 		// its versions back carry the new one
 		bool back = false;
-		for (auto &[to, msg] : io.out)
+		for (auto &[to, msg] : io.sent())
 			if (to == 4 && why_of(msg) == rec_versions2) {
 				WireReader rd(msg.data);
 				rd.get<int32_t>();
@@ -277,7 +278,7 @@ TEST(storage_wiped)
 					rd.get<uint64_t>();
 				back = rd.get<uint64_t>() == 4ull << 32;
 			}
-		CHECK(back);
+		CHECK(back && !zio.logged("WRONG"));
 	}
 	CHECK(!io4.logged("WRONG"));
 }
@@ -292,27 +293,27 @@ TEST(directory_digest)
 	Settings set = settings_for_tests();	// 7 groups of 32 nodes, the last of 8
 	CHECK(layout.N == 200);
 	FakeIo ia, ib, ic;
-	Node a(layout, default_link, set, 0, ia, ia, ia, ia), b(layout, default_link, set, 1, ib, ib, ib, ib), c(layout, default_link, set, 2, ic, ic, ic, ic);
+	TestNode a(layout, default_link, set, 0, ia), b(layout, default_link, set, 1, ib), c(layout, default_link, set, 2, ic);
 	a.start(1 * S, 1, layout.stores[0]);
 	b.start(1 * S, 1, layout.stores[1]);
 	c.start(1 * S, 1, layout.stores[2]);
 	CHECK(a.directory().groups() == 7 && digest_msg(a).data.size() == 56);
 	// a and b know only themselves: their digests differ in group 0 alone
 	b.message(2 * S, digest_msg(a));
-	CHECK(ib.out.size() == 1 && ib.out[0].first == 0 && why_of(ib.out[0].second) == rec_versions &&
-	      groups_in(ib.out[0].second) == std::vector<int>{ 0 });
-	a.message(2 * S, std::move(ib.out[0].second));
-	ib.out.clear();
-	CHECK(ia.out.size() == 2 && why_of(ia.out[0].second) == rec_of && why_of(ia.out[1].second) == rec_versions2);
-	b.message(3 * S, std::move(ia.out[0].second));
-	b.message(3 * S, std::move(ia.out[1].second));
-	ia.out.clear();
-	CHECK(b.directory().version_of(0, b.assignment().version()) == a.assignment().version() && ib.out.size() == 1 && why_of(ib.out[0].second) == rec_of);
-	a.message(4 * S, std::move(ib.out[0].second));
-	ib.out.clear();
-	CHECK(a.directory().version_of(1, a.assignment().version()) == b.assignment().version() && ia.out.empty());
+	CHECK(ib.sent().size() == 1 && ib.sent()[0].first == 0 && why_of(ib.sent()[0].second) == rec_versions &&
+	      groups_in(ib.sent()[0].second) == std::vector<int>{ 0 });
+	a.message(2 * S, Msg(ib.sent()[0].second));
+	ib.forget_sent();
+	CHECK(ia.sent().size() == 2 && why_of(ia.sent()[0].second) == rec_of && why_of(ia.sent()[1].second) == rec_versions2);
+	b.message(3 * S, Msg(ia.sent()[0].second));
+	b.message(3 * S, Msg(ia.sent()[1].second));
+	ia.forget_sent();
+	CHECK(b.directory().version_of(0, b.assignment().version()) == a.assignment().version() && ib.sent().size() == 1 && why_of(ib.sent()[0].second) == rec_of);
+	a.message(4 * S, Msg(ib.sent()[0].second));
+	ib.forget_sent();
+	CHECK(a.directory().version_of(1, a.assignment().version()) == b.assignment().version() && ia.sent().empty());
 	b.message(5 * S, digest_msg(a));	// they agree: nothing comes back
-	CHECK(ib.out.empty());
+	CHECK(ib.sent().empty());
 	// c has the records of every node: all of b's groups differ from c's; an answer holds 4 (a datagram of
 	// 1200 bytes), each answer starting one group further on (b has answered once already, a's digest: from
 	// group 1, then from group 2)
@@ -323,16 +324,16 @@ TEST(directory_digest)
 	c.message(6 * S, passed_on_msg({ { 0, layout.home(0), false, a.assignment().version() }, { 1, layout.home(1), false, b.assignment().version() } }, 3));
 	b.message(7 * S, digest_msg(c));
 	b.message(7 * S, digest_msg(c));
-	CHECK(ib.out.size() == 2 && groups_in(ib.out[0].second) == (std::vector<int>{ 1, 2, 3, 4 }) &&
-	      groups_in(ib.out[1].second) == (std::vector<int>{ 2, 3, 4, 5 }) &&
-	      ib.out[0].second.data.size() <= (size_t)default_link.datagram_max);
-	c.message(8 * S, std::move(ib.out[0].second));
-	ib.out.clear();
-	CHECK(ic.out.size() == 1 && why_of(ic.out[0].second) == rec_of && ic.out[0].second.data.size() <= (size_t)default_link.datagram_max &&
-	      ic.out[0].second.data.size() + 20 > (size_t)default_link.datagram_max);
-	ic.out.clear();
+	CHECK(ib.sent().size() == 2 && groups_in(ib.sent()[0].second) == (std::vector<int>{ 1, 2, 3, 4 }) &&
+	      groups_in(ib.sent()[1].second) == (std::vector<int>{ 2, 3, 4, 5 }) &&
+	      ib.sent()[0].second.data.size() <= (size_t)default_link.datagram_max);
+	c.message(8 * S, Msg(ib.sent()[0].second));
+	ib.forget_sent();
+	CHECK(ic.sent().size() == 1 && why_of(ic.sent()[0].second) == rec_of && ic.sent()[0].second.data.size() <= (size_t)default_link.datagram_max &&
+	      ic.sent()[0].second.data.size() + 20 > (size_t)default_link.datagram_max);
+	ic.forget_sent();
 	// b and c exchange until they agree: every message a datagram, a few exchanges
-	std::map<int, std::pair<Node *, FakeIo *>> at{ { 1, { &b, &ib } }, { 2, { &c, &ic } } };
+	std::map<int, std::pair<TestNode *, FakeIo *>> at{ { 1, { &b, &ib } }, { 2, { &c, &ic } } };
 	int exchanges = 0;
 	bool small = true;
 	for (; exchanges < 40; exchanges++) {
@@ -345,12 +346,13 @@ TEST(directory_digest)
 		for (bool moved = true; moved;) {
 			moved = false;
 			for (auto &[id, nio] : at) {
-				std::vector<std::pair<int, Msg>> out = std::move(nio.second->out);
-				nio.second->out.clear();
+				nio.second->settle();
+				std::vector<std::pair<int, Msg>> out = nio.second->sent();
+				nio.second->forget_sent();
 				for (auto &[to, m] : out) {
 					small = small && m.data.size() <= (size_t)default_link.datagram_max;
-					if (at.count(to)) {
-						at[to].first->message((9 + exchanges) * S, std::move(m));
+					if (at.count(to)) {	// at its device's time, if that has gone on past the exchange's
+						at[to].first->message(std::max<uint64_t>((9 + exchanges) * S, at[to].second->now), std::move(m));
 						moved = true;
 					}
 				}

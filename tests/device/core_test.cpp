@@ -29,8 +29,6 @@
 #include "runtime/net.h"
 #include "runtime/node/cpu_turns.h"
 #include "runtime/node/disk_storage.h"
-#include "runtime/node/fetch.h"
-#include "runtime/node/rows.h"
 #include "runtime/run_plan.h"
 
 using namespace device;

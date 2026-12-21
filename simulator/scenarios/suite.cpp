@@ -90,6 +90,10 @@ int suite(const SimulateOptions &base)
 	// the stages before the lost shard's can compute nothing meanwhile (q: it is on stage 0), the request ends a token's
 	// time later than when that token came first.
 	const double lost_lo = 19, lost_hi = 26.2 + g0;
+	// A shard pulled of k nodes that hold it (the stand-in model's 30 MB, at most five at once: Link::pulled_ns), then read
+	// from storage as c's is: c's pause and the pull more, up to a tenth more and half a second (the ranges' asks hide
+	// behind what comes; no loss, and the holders' links idle while the request waits on the shard)
+	auto pulled = [&](int k) { return protocol::Link{}.pulled_ns(30000000, k) / 1e9; };
 	const std::string B = "4,9-17,19,21";
 	std::vector<Scenario> all = {
 		{ "a  no fault", {}, 1, g0 - 0.03, g0 + 0.05 + g_flip, 0, "", "done, no recomputation, one coordinator", nullptr, {}, false, 1 },
@@ -244,20 +248,22 @@ int suite(const SimulateOptions &base)
 		  { "--fault", "kill:7@10", "--fault", "kill:10@10", "--fault", "kill:11@10", "--fault", "kill:12@10", "--fault", "kill:13@10",
 		    "--fault", "kill:14@10", "--fault", "kill:15@10", "--fault", "kill:16@10", "--fault", "kill:17@10", "--fault", "kill:18@10",
 		    "--fault", "kill:19@10", "--fault", "kill:21@10" },
-		  2, lost_lo - 3, lost_hi - 2, 1, "no location",
-		  "(node 20, the coordinator's, lives: first written with it killed) shard 0's other node goes to shard 7, its shard fetched and read as it comes (12 s; c's read from storage, 15 s: 3 s less)" },
+		  2, lost_lo + pulled(2), lost_hi + 1.1 * pulled(2) + 0.5, 1, "no location",
+		  "(node 20, the coordinator's, lives: first written with it killed) shard 0's other node goes to shard 7, its weights pulled of the two "
+		  "nodes left that hold them (6 and 8), then read from its storage: c's pause and the pull" },
 		// The tables are held by the nodes that store a shard of stage 0: those of homes 0, 1, 2, the block of stage 0's
 		// shards. Shard 0's nodes killed, and with them the others of stage 0's other shards: every node that holds the
 		// tables and is left is alone on its shard and stays (1, 2; node 20 holds the coordinator), and the node assigned
-		// (the lowest-numbered that can go, of shards 3 - 8) holds none: it fetches shard 0's weights from a node left that stores it and
-		// has each step's rows from a node that holds the tables (runtime/node/rows.h). (Written before its first run;
+		// (the lowest-numbered that can go, of shards 3 - 8) holds none: it pulls shard 0's weights of the three nodes left that
+		// hold them (1, 2, 20) and has each step's rows from a node that holds the tables. (Written before its first run;
 		// node 20, shard 2's third, killed too until it held the coordinator. With each node storing its home and the two
 		// shards after it, homes 7 and 8 stored shard 0 too, and the other nodes of shards 7 and 8 were killed with them.)
 		{ "j  shard 0 lost, the node assigned without the tables",
 		  { "--fault", "kill:0@10", "--fault", "kill:9@10", "--fault", "kill:18@10", "--fault", "kill:10@10", "--fault",
 		    "kill:19@10", "--fault", "kill:11@10" },
-		  2, lost_lo - 3, lost_hi - 2, 1, "no location",
-		  "as h: its weights fetched and read as they come (3 s less than c); then every step of shard 0 with its rows from another node", nullptr, {},
+		  2, lost_lo + pulled(3), lost_hi + 1.1 * pulled(3) + 0.5, 1, "no location",
+		  "as h: its weights pulled of the three left that hold them, and read; then every step of shard 0 with its rows from another node",
+		  nullptr, {},
 		  true },
 		{ "i  the coordinator cannot reach shard 4's two nodes for 18 s", { "--fault", "cut:4,13|c@10-28" }, 1, g0 - 0.03, g0 + 0.1 + g_flip, 0, "",
 		  "nothing changes: it asks them through other nodes" },
@@ -356,20 +362,23 @@ int suite(const SimulateOptions &base)
 	{
 		Scenario q{ "q  320 shards, 5% loss, 100 shards down to one node, a shard lost",
 			    { "--stages", "20", "--P", "16", "--replication", "2", "--spares", "0", "--store", "5", "--loss", "0.05", "--n-gen", "6",
-			      "--seconds", "300", "--fault", "kill:5@30", "--fault", "kill:325@30" },
-			    2, 19.0, 41.5 + 22.2, 1, "no location", "one assignment, one recomputation, as with no loss and two nodes on every shard" };
-		// At 20 x 16 (first written for 14 x 16, 448 nodes): without loss the token before the faults comes 4.9 s before
-		// them (a token every 8.3 s, the first at 16.8 s), shard 5 is assigned 4.65 s after them, read by 15 s later, and
-		// the prompt's three chunks and the token computed again 16.9 s after: 41.5 s. Loss adds what it added at 14 x 16,
-		// its terms the protocol's periods and not the layout's (a lost answer of the new node, the assignment lost, the
-		// token before the faults late): 22.2 s. The least, the token in flight at the faults coming once shard 5's node is
-		// ready, is the failure found and the shard read: 19 s. (The node holding the coordinator from the start is not
-		// killed: its shard is down to one node already, and it lives)
+			      "--seconds", "300", "--fault", "kill:5@36", "--fault", "kill:325@36" },
+			    2, 19.0, 39.2 + 22.2, 1, "no location", "one assignment, one recomputation, as with no loss and two nodes on every shard" };
+		// At 20 x 16 (first written for 14 x 16, 448 nodes). The faults come midway between the first token and the
+		// second, so that the pause is the recovery's: with one message in twenty lost the first token comes at 29 to
+		// 31.6 s (seeds 1 to 5), the next some 11 s later. (At 30 s, as first written, the faults raced the first
+		// token, and once it came after them the pause was two later tokens'.) Without loss the token before the faults
+		// comes 2.7 s before them (a token every 8.3 s, the first at 16.7 s), shard 5 is assigned 4.65 s after them,
+		// read by 15 s later, and the prompt's three chunks and the token computed again 16.9 s after: 39.2 s. Loss
+		// adds what it added at 14 x 16, its terms the protocol's periods and not the layout's (a lost answer of the
+		// new node, the assignment lost, the token before the faults late): 22.2 s. The least, the token in flight at
+		// the faults coming once shard 5's node is ready, is the failure found and the shard read: 19 s. (The node
+		// holding the coordinator from the start is not killed: its shard is down to one node already, and it lives)
 		const int cl = layout_first_coordinator(block_layout(20, 16, 640, 5), 1);
 		for (int n = 420; n < 520; n++)
 			if (n != cl) {
 				q.args.push_back("--fault");
-				q.args.push_back("kill:" + std::to_string(n) + "@30");
+				q.args.push_back("kill:" + std::to_string(n) + "@36");
 			}
 		all.push_back(q);
 	}

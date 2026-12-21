@@ -14,7 +14,7 @@ TEST(takes_farther_kv_cache)
 	Layout layout = ring_layout(3, 2, 12, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(layout, default_link, set, 8, io, io, io, io);	// shard 2 (stage 1 of three), with node 2
+	TestNode n(layout, default_link, set, 8, io);	// shard 2 (stage 1 of three), with node 2
 	n.start(1 * S, 1, layout.stores[8]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	Request q;
@@ -35,19 +35,20 @@ TEST(takes_farther_kv_cache)
 		Msg m = record_msg(r, 2);
 		n.message(t, std::move(m));
 	};
-	auto asked = [&]() {
+	auto asked = [&]() {	// the KV cache asked of node 2 since the last look, the link up having taken all
+		io.settle();
 		int k = 0;
-		for (const auto &[to, m] : io.out)
+		for (const auto &[to, m] : io.sent())
 			k += m.h.type == MsgKind::kv_cache_ask && to == 2;
-		io.out.clear();
+		io.forget_sent();
 		return k;
 	};
 	n.tick(2 * S + 50 * ns_per_ms);		// from here it waits
 	told(2 * S + 100 * ns_per_ms, 3);		// node 2 has done step 3, and this node has not waited long
 	n.tick(2 * S + 900 * ns_per_ms);
 	CHECK(asked() == 0 && !n.policies().catch_up_due(c));
-	told(3 * S + 100 * ns_per_ms, -1);		// it has waited a poll period, and node 2 is only as far
-	n.tick(3 * S + 200 * ns_per_ms);
+	told(2 * S + 950 * ns_per_ms, -1);		// node 2 only as far, before this node has waited a poll period
+	n.tick(3 * S + 200 * ns_per_ms);		// it has (at 3 s, woken then): nothing to take
 	CHECK(asked() == 0 && !n.policies().catch_up_due(c));
 	told(3 * S + 300 * ns_per_ms, 3);
 	n.tick(3 * S + 400 * ns_per_ms);
@@ -66,7 +67,7 @@ TEST(catch_up_by_kv_cache)
 	Layout layout = ring_layout(3, 2, 12, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(layout, default_link, set, 8, io, io, io, io);
+	TestNode n(layout, default_link, set, 8, io);
 	n.start(1 * S, 1, layout.stores[8]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	Request q;
@@ -88,12 +89,12 @@ TEST(catch_up_by_kv_cache)
 	n.message(2 * S + 600 * ns_per_ms, handoff_from(0, 0, 0, 1, 0));	// shard 0's partial sum of the handoff: the wait begins again
 	n.tick(2 * S + 600 * ns_per_ms);
 	CHECK(!c.wait().waits_for(h) && !c.wait().values().empty() && c.wait().began() >= 2 * S + 600 * ns_per_ms && c.kv_cache().went_on_at() == held_from);
-	io.out.clear();
+	io.forget_sent();
 	n.tick(held_from + ms_ns(set.poll_ms) - 1);
 	CHECK(!n.policies().catch_up_due(c));
 	n.tick(held_from + ms_ns(set.poll_ms));
 	int asked = 0;
-	for (const auto &[to, m] : io.out)
+	for (const auto &[to, m] : io.sent())
 		asked += m.h.type == MsgKind::kv_cache_ask && to == 2;
 	CHECK(n.policies().catch_up_due(c) && asked == 1 && can_progress(n, c));
 	CHECK(!io.logged("WRONG"));
@@ -108,7 +109,7 @@ TEST(record_after_kv_cache)
 	Layout layout = ring_layout(3, 2, 12, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);
+	TestNode n(layout, default_link, set, 4, io);
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	CHECK(n.assignment().shard() == 4 && layout.last_stage(4));
@@ -139,7 +140,7 @@ TEST(record_after_kv_cache)
 		Msg m = record_msg(rx, x, no.empty() ? rec_periodic : rec_no, 1);
 		m.h.attempt = make_attempt(1, -1);
 		m.data = record_data(rx, no);
-		n.message(t, std::move(m));
+		n.message(std::max(t, io.now), std::move(m));	// as it comes: the device's time, once what it answers has left
 	};
 	uint64_t t = 2 * S + 2;
 	for (; t < 6 * S && !c.wait().lost(); t += n.tick_ns()) {
@@ -148,9 +149,11 @@ TEST(record_after_kv_cache)
 				say(t, x, {});
 			n.message(t, poll_msg(1, make_attempt(1, -1), -1, -1, {}, 12));
 		}
-		io.out.clear();
 		n.tick(t);
-		for (const auto &[x, ws] : pulls_of(io)) {
+		io.deliver([&](int x, const Msg &p) {
+			std::vector<PullItem> ws;
+			if (p.h.type != MsgKind::pull || !read_pull(p, ws))
+				return;
 			std::vector<ValueName> no;
 			for (const PullItem &w : ws) {
 				ValueName said = w.name;
@@ -159,13 +162,15 @@ TEST(record_after_kv_cache)
 				no.push_back(said);
 			}
 			say(t, x, no);
-		}
+		}, t + n.tick_ns() - 1);	// what leaves before the next tick
 	}
 	CHECK(c.kv_cache().held() && c.wait().lost() && !can_progress(n, c));
-	io.out.clear();
-	n.message(t, kv_cache_from(10, 4, make_attempt(1, -1), 3, Snapshot{ 1, 7, 4, {} }));
+	io.settle();
+	io.forget_sent();
+	n.message(t = std::max(t, io.now), kv_cache_from(10, 4, make_attempt(1, -1), 3, Snapshot{ 1, 7, 4, {} }));
 	CHECK(io.restores == 1 && c.kv_cache().done() == 3 && can_progress(n, c) && io.logged("one it could not progress from"));
 	CHECK(groups_of(n, d).pool(4) == std::vector<int>({ 10, 4 }));	// catching up: behind
+	io.settle();
 	const std::vector<RequestStatus> told = told_status(io, 10);
 	CHECK(told.size() == 1 && n.counts().catch_ups == 1);
 	CHECK(told[0].done == 3 && told[0].can_progress && told[0].for_pushing == catching_said);
@@ -181,7 +186,7 @@ struct PushingNode {
 	Layout layout;
 	Settings set;
 	FakeIo io;
-	std::unique_ptr<Node> n;
+	std::unique_ptr<TestNode> n;
 	std::vector<int> st;
 	uint64_t t = 2 * S + 1;
 	NodeRecord r0;	// node 0's
@@ -191,7 +196,7 @@ struct PushingNode {
 		layout = ring_layout(2, 2, 8, 3);
 		set = settings_for_tests();
 		set.checkpoint_every = every;
-		n = std::make_unique<Node>(layout, default_link, set, 4, io, io, io, io);
+		n = std::make_unique<TestNode>(layout, default_link, set, 4, io);
 		n->start(1 * S, 1, layout.stores[4]);
 		n->loaded(1 * S + 1, n->assignment().load_epoch(), true);
 		Request q;
@@ -219,7 +224,7 @@ struct PushingNode {
 	{
 		CHECK(c().computing().on() && c().computing().step() == k);
 		step_done(*n, t, 1, c().kv_cache().version(), k, std::vector<char>(busy ? (size_t)((double)busy * default_link.up_mbit / 8000) : 1, 1));
-		look(t);
+		look();
 	}
 	void take(int32_t k)	// its checkpoint at step k: the step computed, then the snapshot for it
 	{
@@ -227,71 +232,56 @@ struct PushingNode {
 			step(k);
 		CHECK(c().kv_cache().done() == k && c().kv_cache().checkpoint_snapshot_step() == k);
 		n->snapshot_ready(t, n->assignment().load_epoch(), 1, c().kv_cache().version(), c().kv_cache().n_past(), std::vector<char>(60000, (char)(7 + k)));
-		look(t);
+		look();
 	}
 	// the last stage has done step k, as its coordinator's poll says
 	void last_stage(int32_t k)
 	{
 		n->message(t, poll_msg(1, make_attempt(1, -1), -1, k));
-		look(t);
+		look();
 	}
-	// What it sent, on its link up as the link takes it (Link::ns: each message once, behind those before it): the link
-	// free from `free`; each copy's pieces, by (step, storage location), when the last of them left it; the
-	// checkpoints' pieces sent since `sent` was cleared: (step, to, index), in the order sent; the messages it passed on
-	uint64_t free = 0;
+	// What it sent, as its link up took it (TestRuntime::left_at: the test's own reckoning of the link, not the node's):
+	// each copy's pieces, by (step, storage location), when the last of them left it; the copies begun, (step, storage
+	// location, when its first piece was let go), in order; the checkpoints' pieces sent since `sent` was cleared: (step,
+	// to, index), in the order sent; the messages it passed on
 	std::map<std::pair<int, int>, uint64_t> left;
+	std::vector<std::tuple<int, int, uint64_t>> begins;
 	std::vector<std::tuple<int, int, int>> sent;
 	int relayed = 0;
-	void look(uint64_t at)	// what it sent at `at`
+	void look()	// what it let go since the last look
 	{
-		for (const auto &[x, m] : io.out) {
-			free = std::max(free, at) + default_link.up_ns(m.data.size());
+		const auto &out = io.sent_so_far();
+		for (size_t i = 0; i < out.size(); i++) {
+			const auto &[x, m] = out[i];
 			relayed += m.h.type == MsgKind::relay;
 			if (m.h.type == MsgKind::checkpoint && m.h.to == 0 && m.h.part) {
-				sent.emplace_back((int)m.h.step, x, (int)(m.h.part & 0xffff));
-				left[{ (int)m.h.step, x }] = free;
+				const int step = (int)m.h.step, k = (int)(m.h.part & 0xffff);
+				sent.emplace_back(step, x, k);
+				if (k == 0)
+					begins.emplace_back(step, x, io.sent_at(i));
+				left[{ step, x }] = io.left_at(i);
 			}
 		}
-		io.out.clear();
+		io.forget_sent_so_far();
 	}
-	// The times it asked to be woken at (NodeNetwork::wake_at): the earliest not woken for since
-	size_t asked = 0;
-	uint64_t wake_due = UINT64_MAX;
-	void asked_wakes()
-	{
-		for (; asked < io.wakes.size(); asked++)
-			wake_due = std::min(wake_due, io.wakes[asked]);
-	}
-	void wake(uint64_t u)	// woken at u if it asked to be by then, as the runtime wakes it
-	{
-		asked_wakes();
-		if (wake_due > u)
-			return;
-		wake_due = UINT64_MAX;
-		n->woken(u);
-	}
-	// woken when it asks, while anything waits for its link up, the storage reading at once (the steps read, in
-	// order); then t: when its link is free. A wake for the link comes when it is free: one asked later than that (by
-	// more than a millisecond) is a decision's
+	// woken as it asks while anything waits for its link up, the storage reading at once (the steps read, in order);
+	// then t: when its link is free
 	std::vector<int32_t> read;
 	void drain()
 	{
-		for (int i = 0; i < 1000; i++) {
+		for (int i = 0;; i++) {
+			CHECK(i < 100000);
 			for (const auto &[r, q, k] : io.reads)
 				read.push_back(k);
-			io.give_reads(*n, t);
-			look(t);
-			asked_wakes();
-			if (wake_due > std::max(t, free) + ns_per_ms && io.reads.empty())
+			io.give_reads(*n, io.now);
+			look();
+			if (io.waiting())
+				CHECK(io.next());
+			else if (io.reads.empty())
 				break;
-			if (wake_due == UINT64_MAX)
-				continue;
-			const uint64_t w = std::max(wake_due, t);
-			wake_due = UINT64_MAX;
-			n->woken(w);
-			look(w);
+			look();
 		}
-		t = std::max(t, free);
+		t = std::max({ t, io.now, io.link_free() });
 	}
 	// the copies begun, in order: (step, to) of each first piece
 	std::vector<std::pair<int, int>> begun() const
@@ -307,7 +297,7 @@ struct PushingNode {
 		PullItem w;
 		w.name = ValueName{ v_checkpoint, 0, 0, step };
 		w.how = PullMode::these;
-		w.count = (uint16_t)pieces_in(io.flash.at({ 1, 0, step }).size(), default_link.datagram_max);
+		w.count = (uint16_t)pieces_in(io.flash.at({ 1, 0, step }).size(), default_link.piece_max());
 		w.first = (uint16_t)first;
 		w.pieces.assign((size_t)(count + 7) / 8, 0);
 		for (int k = 0; k < count; k++)
@@ -332,7 +322,7 @@ struct PushingNode {
 TEST(push_copies_in_turn)
 {
 	PushingNode p(1, S);	// the link busy with values for 1 s
-	Node &n = *p.n;
+	TestNode &n = *p.n;
 	const std::vector<int> &st = p.st;
 	CHECK(st.size() >= 3);
 	const int b = n.link.burst_pieces();
@@ -349,11 +339,11 @@ TEST(push_copies_in_turn)
 	// the link busy again (node 6 pulls step 0's hidden state again, 1 s of it): st[1] asks of its copy, then st[0] of
 	// its, then node 5 pulls the whole
 	p.sent.clear();
+	const uint64_t busy_from = p.t;
 	n.message(p.t, pull_from({ want(ValueName{ v_hidden, 0, 0, 0 }, PullMode::all) }, 6, 0));
-	p.look(p.t);
-	CHECK(p.free >= p.t + S);
+	p.look();
+	CHECK(n.uplink.free_at(p.t) >= p.t + S);	// its link up busy for a second, as it reckons
 	n.message(p.t, p.ask(st[1], 0, b, 4));
-	CHECK(p.io.wakes.back() >= p.t + S);	// behind it
 	n.message(p.t, p.ask(st[0], 0, b, 4));
 	{
 		Msg m = make_msg(MsgKind::pull, 1, 0, 0, 0);
@@ -362,7 +352,8 @@ TEST(push_copies_in_turn)
 		m.data = ask_data({ ValueName{ v_checkpoint, 0, 0, 0 } });
 		n.message(p.t, std::move(m));
 	}
-	p.look(p.t);
+	p.look();
+	CHECK(p.sent.empty());	// behind it
 	p.t += S;
 	p.drain();
 	std::vector<int> to;
@@ -371,7 +362,7 @@ TEST(push_copies_in_turn)
 	std::vector<int> want(to.size() - 8, 5);
 	want.insert(want.end(), 4, st[0]);
 	want.insert(want.end(), 4, st[1]);
-	CHECK(to.size() > 8 && to == want);
+	CHECK(to.size() > 8 && to == want && p.left.at({ 0, 5 }) >= busy_from + S);
 	// step 1 taken while the link is busy and a copy's pieces wait: its bytes not kept; once there is room, its copy
 	// to st[0] begins, read again, and goes straight; node 0 is heard, st[0] never directly
 	p.sent.clear();
@@ -382,7 +373,7 @@ TEST(push_copies_in_turn)
 	const uint64_t answered = n.counts().checkpoints_answered, pushed = n.counts().checkpoints_pushed_bytes;
 	for (uint64_t u = p.t; u <= p.t + 3 * S; u += 100 * ns_per_ms) {
 		n.message(u, record_msg(p.r0, 0));
-		p.look(u);
+		p.look();
 	}
 	p.t += 3 * S;
 	p.relayed = 0;
@@ -405,7 +396,7 @@ TEST(push_copies_in_turn)
 TEST(push_choose)
 {
 	PushingNode p(1, 5 * S);
-	Node &n = *p.n;
+	TestNode &n = *p.n;
 	const std::vector<int> &st = p.st;
 	CHECK(st.size() == 4);
 	for (int32_t step = 0; step <= 4; step++)
@@ -429,8 +420,8 @@ TEST(push_choose)
 	for (uint64_t u = p.t; u <= p.t + 3 * S; u += 25 * ns_per_ms) {
 		n.tick(u);
 		p.io.give_reads(n, u);
-		p.wake(u);
-		p.look(u);
+		p.io.at(u);
+		p.look();
 		while (at.size() < p.begun().size())
 			at.push_back(u);
 		if (!until3)
@@ -459,10 +450,10 @@ TEST(copy_room)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node s(layout, default_link, set, 3, io, io, io, io);	// stores shard 0, off it; node 4, on it, pushes
+	TestNode s(layout, default_link, set, 3, io);	// stores shard 0, off it; node 4, on it, pushes
 	s.start(1 * S, 1, layout.stores[3]);
 	s.loaded(1 * S + 1, s.assignment().load_epoch(), true);
-	const size_t bytes = 60000, max = (size_t)default_link.datagram_max;
+	const size_t bytes = 60000, max = (size_t)default_link.piece_max();
 	io.flash_room = pieces_in(bytes, max) * max;
 	auto copy = [&](int32_t step) {	// node 4's copy of X(0, step), in pieces
 		Msg m = make_msg(MsgKind::checkpoint, 1, 0, 0, 0);
@@ -474,7 +465,7 @@ TEST(copy_room)
 	};
 	auto asked = [&](int32_t step) {	// pulls of X(0, step) sent since the last look
 		bool any = false;
-		for (const auto &[x, m] : io.out) {
+		for (const auto &[x, m] : io.sent()) {
 			std::vector<PullItem> ws;
 			if (m.h.type == MsgKind::pull && read_pull(m, ws))
 				for (const PullItem &w : ws)
@@ -487,8 +478,8 @@ TEST(copy_room)
 	uint64_t t = 3 * S;
 	s.message(t += ns_per_ms, Msg(a[0]));
 	s.message(t += ns_per_ms, Msg(b[0]));
-	for (int i = 0; i < 40; i++)
-		s.woken(t += 25 * ns_per_ms);
+	for (int i = 0; i < 40; i++)	// a second goes on: woken as it asks
+		io.at(t += 25 * ns_per_ms);
 	const RequestDelivery &d = s.requests().at(1);
 	CHECK(d.receiving.incoming(ValueName{ v_checkpoint, 0, 0, 0 }) && !d.receiving.incoming(ValueName{ v_checkpoint, 0, 0, 2 }) &&
 	      s.counts().copies_refused == 1 && asked(0) && !asked(2));
@@ -506,7 +497,7 @@ TEST(push_copy_clock)
 {
 	const uint64_t busy = 5 * S;	// the link up has values to send for that long
 	PushingNode p(1, busy);
-	Node &n = *p.n;
+	TestNode &n = *p.n;
 	const uint64_t begun = p.t;
 	p.take(0);
 	const int x = p.st[0];
@@ -517,8 +508,8 @@ TEST(push_copy_clock)
 	uint64_t u = p.t, left = 0;
 	for (; u <= begun + busy + 2 * ms_ns(n.set.failure_timeout_ms) && on(); u += 25 * ns_per_ms) {
 		n.tick(u);
-		p.wake(u);
-		p.look(u);
+		p.io.at(u);
+		p.look();
 		if (!left && std::any_of(p.sent.begin(), p.sent.end(), [&](const auto &e) { return std::get<1>(e) == x; }))
 			left = u;
 	}
@@ -532,31 +523,32 @@ TEST(push_copy_clock)
 TEST(push_share_taken_over)
 {
 	PushingNode p(1);
-	Node &n = *p.n;
+	TestNode &n = *p.n;
 	p.r0.ready = true;	// node 0 ready: its record of a new version
 	p.r0.version++;
 	p.r0.counter++;
+	const uint64_t heard0 = p.t;	// node 0 last heard of
 	n.message(p.t, record_msg(p.r0, 0));
 	for (int32_t step = 0; step <= 2; step++)
 		p.take(step);
 	p.last_stage(2);
 	p.drain();
-	auto to = [&] {
-		std::set<int> v;
-		for (const auto &[s, x] : p.begun())
-			v.insert(x);
-		return v;
-	};
-	CHECK(to() == (std::set<int>{ p.st[1], p.st[3] }));
-	p.sent.clear();
+	CHECK(!p.begins.empty());
 	const uint64_t until = p.t + ms_ns(n.set.failure_timeout_ms) + 2 * ms_ns(n.set.poll_ms);
 	for (uint64_t u = p.t; u <= until; u += 25 * ns_per_ms) {	// node 0 heard of no more
 		n.tick(u);
 		p.io.give_reads(n, u);
-		p.wake(u);
-		p.look(u);
+		p.look();
 	}
-	const std::vector<std::pair<int, int>> v = p.begun();
-	CHECK(to() == (std::set<int>{ p.st[0], p.st[2] }) && v.size() == 2 && v[0].first == 2 && v[1].first == 2);
+	// with node 0 there, its share: the second and the fourth; once node 0 is taken to have failed, the checkpoint
+	// whose copies go now (step 2) to the others too: each storage location given one copy of it
+	const uint64_t failed = heard0 + ms_ns(n.set.failure_timeout_ms);
+	std::map<std::pair<int, int>, int> copies;
+	for (const auto &[s, x, w] : p.begins) {
+		CHECK(w >= failed ? s == 2 : x == p.st[1] || x == p.st[3]);
+		copies[{ s, x }]++;
+	}
+	for (int x : p.st)
+		CHECK(copies[std::make_pair(2, x)] == 1);
 	CHECK(!p.io.logged("WRONG"));
 }

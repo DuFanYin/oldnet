@@ -31,6 +31,7 @@ struct Route {
 };
 Route route(const ValueName &n, const Layout &layout, int32_t here);
 
+
 // What the nodes said for pushing in their records of one request (RequestStatus::for_pushing), which pushing alone reads
 // and keeps (Pushing): this node, as it last told it (measured then: for_pushing_now; nothing once its KV cache went or
 // was replaced); each other node, as the record of it taken last said (read only while the core keeps that record:
@@ -111,7 +112,7 @@ private:
 	const NodeRequest &c;
 	const RecordsForPushing &records;
 	const NodeContext &node;
-	size_t datagram_max;
+	size_t piece_max;	// a value of one datagram at most (Link::piece_max)
 	uint64_t now;
 	bool young;		// the attempt began less than two poll periods ago (records_due_ns)
 	GroupsMemo own;		// for this question only, or kept

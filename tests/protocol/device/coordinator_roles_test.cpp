@@ -14,7 +14,8 @@ TEST(coordinator_roles)
 	const Settings set = settings_for_tests();
 	Cap net;
 	std::vector<uint32_t> ended;
-	CoordinatorRoles roles(layout, set, 3, net, [&](uint64_t, uint32_t r) { ended.push_back(r); });
+	Uplink up(default_link);
+	CoordinatorRoles roles(layout, set, 3, net, up, [&](uint64_t, uint32_t r) { ended.push_back(r); });
 	roles.coordinator_begins(1 * S, coordinator_start(set, 1, std::vector<int32_t>(20, 5), 4));
 	roles.coordinator_begins(1 * S, coordinator_start(set, 2, std::vector<int32_t>(20, 5), 4));
 	CHECK(roles.coordinators().size() == 2 && roles.coordinators().at(1)->id == layout.coordinator_of(3) && roles.coordinators().at(2)->id == layout.coordinator_of(3));

@@ -7,16 +7,15 @@
 namespace protocol {
 
 // Stay on one shard, its memory empty: its record's version new, on its home shard, not ready; it loads that shard
-void Assignment::start_home(uint32_t incarnation, const std::set<int> &stored)
+void Assignment::start_home(uint32_t incarnation)
 {
 	this->incarnation = incarnation;
-	shards_stored = stored;
 	weights_ = layout.home(id);
 	weights_to(Weights::loading);
 	update_shard("start");
 	record_version = (uint64_t)incarnation << 32;
 	load_epoch_ = 1;
-	cmp.load(weights_, -1, load_epoch_);
+	cmp.load(weights_, load_epoch_);
 }
 
 void Assignment::weights_to(Weights w)
@@ -58,10 +57,10 @@ void Assignment::load_home_again()
 	update_shard("retry");
 	log.logf("loads shard {} again", weights_);
 	load_epoch_++;
-	cmp.load(weights_, -1, load_epoch_);
+	cmp.load(weights_, load_epoch_);
 }
 
-// The shard could not be fetched, or (loaded) cannot be computed here: back to the home shard (Stay on one shard); the
+// The shard could not be pulled or loaded, or (loaded) cannot be computed here: back to the home shard (Stay on one shard); the
 // coordinator, seeing the shard empty, assigns again. The home shard itself: loaded again after a while (no coordinator assigns a
 // node to the shard it is on)
 bool Assignment::load_failed()
@@ -112,15 +111,27 @@ bool Assignment::refuses(const AssignMsg &asked, const std::vector<NodeProgress>
 	return no;
 }
 
-// to shard q: not ready, its record's version new, loading q
-void Assignment::move_to(int q, int from)
+// to shard q: not ready, its record's version new, loading q (from its storage now, or once pulled into it)
+bool Assignment::move_to(int q)
 {
 	weights_ = q;
 	weights_to(Weights::loading);
 	update_shard("assigned");
 	record_version++;
+	if (!stores(q))
+		return true;
 	load_epoch_++;
-	cmp.load(q, from, load_epoch_);
+	cmp.load(q, load_epoch_);
+	return false;
+}
+
+// its shard, pulled into its storage while it was loading it: read from there now
+void Assignment::load_pulled()
+{
+	if (phase != Weights::loading || !stores(weights_))
+		return;
+	load_epoch_++;
+	cmp.load(weights_, load_epoch_);
 }
 
 // Whether this node can be spared from its shard for a coordinator's role: it is on none (it holds a coordinator), or it is not

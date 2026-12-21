@@ -96,7 +96,7 @@ At the speed of a Raspberry Pi 5 (10 GB/s), 15 nodes would draw 150 GB/s, nearly
 
 Whether a run kept the device's time: the host keeps up, or not, in two ways, and each run's report says both. A node's compute: its padding woken after the work was due, against its computing. Its network work: its loop behind its core, from when the core sent a datagram to when it left (the spans' union, `runtime/device.h`), against the requests' time. Each must stay within 1% over the nodes (`HELD`, `experiments/run/report.py`); over it the run's times are not the device's, and it is run again at a larger f. The second shows where two nodes of a stage share a host thread: they take an all-reduce's datagrams at the same moment and one waits for the other, which a device with a core of its own would not.
 
-Not covered: the kernel's own timers. TCP retransmits after at least 200 ms of the host's time, which is 200 ÷ f ms of the device's, and the scheduler's slices are the host's. `mem.tsv`'s times are the memory watch's own, the host's.
+Not covered: the kernel's own timers, which are the host's, and the scheduler's slices. `mem.tsv`'s times are the memory watch's own, the host's.
 
 ## Configuration
 

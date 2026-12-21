@@ -11,7 +11,7 @@ void CoordinatorRoles::coordinator_begins(uint64_t t, CoordinatorStart &&s)
 	const uint32_t r = s.request_id;
 	if (coordinators_.count(r))
 		return;
-	auto c = std::make_unique<Coordinator>(layout, set, net, layout.coordinator_of(node), std::move(s));
+	auto c = std::make_unique<Coordinator>(layout, set, net, up, layout.coordinator_of(node), std::move(s));
 	c->simulation = simulation;
 	net.log(std::format("coordinator {}: request {}: begins on node {} with {} tokens, attempt {}", c->id, r, node,
 			    c->tokens().out().size(), attempt_count(c->attempt())));

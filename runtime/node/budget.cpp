@@ -10,8 +10,6 @@
 #include "protocol/wire.h"
 #include "runtime/endpoint.h"
 #include "runtime/net.h"
-#include "runtime/node/fetch.h"
-#include "runtime/node/rows.h"
 
 using namespace model;
 using namespace protocol;
@@ -32,7 +30,7 @@ struct RequestValuesBudget {
 
 RequestValuesBudget values_of(const Layout &layout, const Link &link, const Settings &s, const ModelCosts &c)
 {
-	const uint64_t C = (uint64_t)std::max(s.chunk_len, 1), D = (uint64_t)std::max(link.datagram_max, 1);
+	const uint64_t C = (uint64_t)std::max(s.chunk_len, 1), D = (uint64_t)std::max(link.piece_max(), 1);
 	// a layer's all-reduces' sums, the PLE layer's own; the largest partial sum (model/costs/layer_costs.h: ModelCosts, by a
 	// stage's plan)
 	const uint64_t sums = layout.P > 1 ? c.sums_token : 0, ple = layout.P > 1 ? c.ple_sum_token : 0,
@@ -80,45 +78,34 @@ uint64_t checkpoint_of(const StageCost &s, int n_ctx)
 
 } // namespace
 
-uint64_t network_bound(uint64_t msg_most, const UdpBuffers &udp, int fetch)
+uint64_t network_bound(const UdpBuffers &udp, const protocol::Link &link)
 {
-	const uint64_t conns = Endpoint::conn_max;
-	const uint64_t msg = msg_most + sizeof(MsgHeader);
-	uint64_t b = 0;
-	b += 2 * conns * 2 * (uint64_t)tcp_buf;		// in and out: a connection carries messages one way
-	b += (uint64_t)(udp.in + udp.out);	// the UDP socket's, as the kernel counts them
-	b += std::max<uint64_t>(Endpoint::out_budget, msg) + conns * Endpoint::out_small;	// waiting to be written
-	b += std::max<uint64_t>(Endpoint::in_budget, msg) + conns * Endpoint::staging_bytes;		// being read
-	b += (uint64_t)serve_max * (2 * 2 * (uint64_t)fetch + fetch_chunk);		// shards served
-	b += 2 * 2 * (uint64_t)fetch + fetch_chunk;					// a shard fetched
+	const uint64_t two = protocol::shard_ranges_in_turn * link.shard_range_bytes();
+	uint64_t b = (uint64_t)(udp.in + udp.out);	// the UDP socket's, as the kernel counts them
+	b += (uint64_t)udp.out;	// the datagrams held until the core has sent them (Endpoint::out): what goes at once, at most
+	b += (uint64_t)link.bulk_holders() * two + two;	// a shard's ranges pulled: coming of each holder, waiting to be written
+	b += two;					// ... given
 	return b;
 }
 
-std::string bufs_over(const UdpBuffers &b, int fetch)
+std::string bufs_over(const UdpBuffers &b)
 {
 	const device::SocketLimits &m = b.max;
 	for (const std::string &why : { buf_over("a UDP socket's receive buffer", b.in / 2, m.rmem, "rmem_max"),
-					 buf_over("a UDP socket's send buffer", b.out / 2, m.wmem, "wmem_max"),
-					 buf_over("a TCP connection's receive buffer", tcp_buf, m.rmem, "rmem_max"),
-					 buf_over("a TCP connection's send buffer", tcp_buf, m.wmem, "wmem_max"),
-					 buf_over("a fetch's receive buffer", fetch, m.rmem, "rmem_max"),
-					 buf_over("a fetch's send buffer", fetch, m.wmem, "wmem_max"),
-					 buf_over("a connection's receive buffer for the tables' rows", rows_buf, m.rmem, "rmem_max"),
-					 buf_over("a connection's send buffer for the tables' rows", rows_buf, m.wmem, "wmem_max") })
+					 buf_over("a UDP socket's send buffer", b.out / 2, m.wmem, "wmem_max") })
 		if (!why.empty())
 			return why;
 	return "";
 }
 
-uint64_t rows_bound(const Layout &layout, int g)
+uint64_t rows_bound(const Layout &layout, int g, uint64_t rows_chunk)
 {
-	const uint64_t conn = 2 * 2 * (uint64_t)rows_buf;
-	uint64_t b = layout.reads_tables(g) ? conn : 0;	// asking
+	uint64_t b = layout.reads_tables(g) ? 2 * rows_chunk : 0;	// pulling
 	bool holds = false;
 	for (int n = 0; n < layout.N && !holds; n++)
 		holds = layout.stage(layout.home(n)) == g && layout.holds_tables(n);
 	if (holds)
-		b += rows_served * conn + RowServer::buffer_most();	// giving
+		b += (uint64_t)rows_reads_most * rows_chunk;	// giving
 	return b;
 }
 
@@ -143,16 +130,15 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const Lin
 			    uint64_t memory, const device::SocketLimits &sock, const Stages *given)
 {
 	const RequestValuesBudget v = values_of(layout, link, set, c);
-	// what goes whole by TCP, at most: a checkpoint, or a chunk's input passed on through others
-	const uint64_t hand = (uint64_t)std::max(set.chunk_len, 1) * c.hand_token;
 	Budget b;
 	b.memory = memory;
 	b.chunks_in_flight = set.chunks_in_flight;
 	b.steps_in_flight = set.steps_in_flight;
 	b.retention_chunks = set.retention_chunks;
-	b.udp = udp_bufs(layout, link, set, c.partial_most_token, c.hand_token, c.embd_token);
-	b.udp.max = sock;
-	b.fetch = fetch_buf(link, set);
+	// a token's rows of the tables, the most of a stage's: both tables are read on one stage at most
+	const uint64_t rows_token = c.rows_raw_embd + c.rows_raw_ple, C = (uint64_t)std::max(set.chunk_len, 1);
+	const DatagramRoom room = datagram_room(layout, link, set, c.partial_most_token, c.hand_token, c.embd_token, rows_token);
+	b.udp = udp_buffers(room.in, room.out, sock);
 	// What depends on the largest checkpoint (the storage's cap, the largest message) is taken from the division
 	// before, from one with none, until the division is the same as the one before (twice, as a rule). The rows'
 	// buffers, before a division says which stages read tables, as the most of a stage that might
@@ -162,9 +148,9 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const Lin
 	for (int gi = 0; gi < layout.G; gi++)
 		any.table_stages.push_back(gi);
 	for (int gi = 0; gi < layout.G; gi++)
-		rows = std::max(rows, rows_bound(any, gi));
+		rows = std::max(rows, rows_bound(any, gi, C * rows_token));
 	for (int round = 0; round < 8; round++) {
-		const uint64_t net = network_bound(std::max(most, hand), b.udp, b.fetch) + rows;
+		const uint64_t net = network_bound(b.udp, link) + rows;
 		const uint64_t ckpt = checkpoints_bound(layout, most);
 		MemoryOverhead bs;
 		bs.per_layer = v.kept_layer + v.flight_layer;
@@ -198,7 +184,8 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const Lin
 		n.values_kept = (uint64_t)n.stage.layers * v.kept_layer + (n.stage.ple ? v.kept_ple : 0) + v.kept;
 		n.values_in_flight = (uint64_t)n.stage.layers * v.flight_layer + (n.stage.ple ? v.flight_ple : 0) + v.flight;
 		n.graphs = n.stage.graphs;
-		n.network = network_bound(std::max(b.checkpoint_most, hand), b.udp, b.fetch) + rows_bound(tl, gi);
+		n.network = network_bound(b.udp, link) +
+			    rows_bound(tl, gi, C * ((n.first == 0 ? c.rows_raw_embd : 0) + (n.stage.ple ? c.rows_raw_ple : 0)));
 		n.checkpoints = checkpoints_bound(layout, b.checkpoint_most);
 		b.node.push_back(n);
 	}
@@ -220,7 +207,7 @@ Budget layout_budget(const GgufModel &g, const Layout &layout, const Link &link,
 	// A prompt's speed first: the layers are divided and the chunks in flight chosen with one chunk kept, the least.
 	// The values in flight are what fits: the most chunks in flight, up to the settings', with which the heaviest
 	// node fits the memory and the sockets the device's limits. A socket's buffers hold a chunk's datagrams, whatever
-	// is in flight (net.cpp, udp_bufs): they fit the limits with every count or with none, so only the memory lowers
+	// is in flight (protocol::datagram_room): they fit the limits with every count or with none, so only the memory lowers
 	// the count, and a plan whose sockets ask more than the limits does not fit with any (refusal says which)
 	Settings one = set;
 	one.retention_chunks = 1;
@@ -285,7 +272,7 @@ std::string Budget::refusal() const
 	if (memory && heaviest().peak() > memory)
 		return std::format("the plan's heaviest node takes {:.2f} MiB, more than its memory, {:.2f} MiB", heaviest().peak() / 1048576.0,
 			    memory / 1048576.0);
-	return bufs_over(udp, fetch);
+	return bufs_over(udp);
 }
 
 void Budget::print(FILE *f) const
@@ -318,7 +305,7 @@ void Budget::print(FILE *f) const
 	std::println(f, "graphs: what they need, at most the cap ({}): the heaviest stage's {:.2f} MiB",
 		graph_cap == UINT64_MAX ? "none" : std::format("{:.2f} MiB", mib(graph_cap)), mib(h.stage.graphs_need));
 	// the sockets: what one asks at most (half the kernel's count), against the device's limits
-	const std::string over = bufs_over(udp, fetch);
+	const std::string over = bufs_over(udp);
 	const std::string verdict = !udp.max.said() ? "the plan says no limits (socket_max)"
 				    : over.empty()  ? std::format("the device's net.core.rmem_max {}, wmem_max {}: fit",
 							   udp.max.rmem, udp.max.wmem)
@@ -331,6 +318,15 @@ void Budget::print(FILE *f) const
 			in ? "fits" : "DOES NOT FIT", in ? mib(memory - h.peak()) : mib(h.peak() - memory));
 	} else
 		std::println(f, "heaviest stage {}: {:.2f} MiB", h.g, mib(h.peak()));
+}
+
+RunPlan node_plan(RunPlan p, const Budget &b)
+{
+	p.layout.table_stages = b.table_stages;
+	p.set.chunks_in_flight = b.chunks_in_flight;
+	p.set.steps_in_flight = b.steps_in_flight;
+	p.set.retention_chunks = b.retention_chunks;
+	return p;
 }
 
 }	// namespace runtime

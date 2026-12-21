@@ -14,25 +14,24 @@ using namespace protocol;
 
 namespace runtime {
 
-RealCompute::RealCompute(const RunPlan &p, int id_, Loop &l, Endpoint &n, DiskStorage &d)
-	: plan(p), id(id_), loop(l), net(n), disk(d), backend(p.threads),
+RealCompute::RealCompute(const RunPlan &p, int id_, Loop &l, HostDevice &dv, DiskStorage &d)
+	: plan(p), id(id_), loop(l), dev(dv), disk(d), backend(p.threads),
 	  slot(p, id_, backend.be, cpu,
 	       { [this](const std::string &s) { logf("{}", s); },
-		 [this](uint32_t epoch, bool ok) { later([epoch, ok](Node &k) { k.loaded(device_ns(), epoch, ok); }); },
-		 [this](int shard) {
-			 later([this, shard](Node &k) {
-				 disk.add_shard(shard);
-				 k.stored(device_ns(), shard);
-			 });
-		 } })
+		 [this](uint32_t epoch, bool ok) { later([epoch, ok](Node &k) { k.loaded(device_ns(), epoch, ok); }); } })
 {
-	slot.shared = &n.device.shared;
+	slot.shared = &dev.shared;
 	head_th = std::thread([this] { heads(); });
 }
 
 // Every request's thread ends: what it was asked is left (a step under way stops at its next
 // all-reduce), its KV cache forgotten. Then the shard's thread (slot), then the backend. What they post
 // to the loop is not run.
+void RealCompute::start(Node &k)
+{
+	node = &k;
+}
+
 RealCompute::~RealCompute()
 {
 	slot.stop();		// a load under way lets the CPU go (the requests' threads may wait for it)
@@ -164,7 +163,17 @@ AllreduceBytes RealCompute::handoff_bytes(int g) const
 	return slot.handoff_bytes.at((size_t)g);
 }
 
-void RealCompute::load(int shard, int from, uint32_t load_epoch_)
+int RealCompute::rows_history(int g) const
+{
+	return g >= 0 && g < (int)slot.stage_tables.size() && slot.stage_tables[(size_t)g][model::tab_ple] ? slot.ple_history : 0;
+}
+
+uint64_t RealCompute::shard_bytes(int shard) const
+{
+	return slot.budget.node.at((size_t)plan.layout.stage(shard)).stage.held;
+}
+
+void RealCompute::load(int shard, uint32_t load_epoch_)
 {
 	reap();
 	asked_epoch = load_epoch_;
@@ -173,7 +182,7 @@ void RealCompute::load(int shard, int from, uint32_t load_epoch_)
 		dying.push_back(c);
 	}
 	requests.clear();
-	slot.load(shard, from, load_epoch_, disk.holds(shard), [wait_for = dying] {
+	slot.load(shard, load_epoch_, disk.holds(shard), [wait_for = dying] {
 		for (const auto &c : wait_for)
 			if (!c->finished)
 				return false;
@@ -443,9 +452,11 @@ bool RealCompute::take_input(const RequestThread &c, const StepJob &j, uint32_t 
 		return false;
 	}
 	const size_t hidden_bytes = (size_t)handed_floats(hp, plan.layout.P) * j.T * sizeof(float);
-	if ((int)j.tokens.size() != j.T || (spec.first > 0 && j.hidden.size() != hidden_bytes)) {
-		logf("WRONG: request {} step {}: {} tokens for {}, {} bytes of input", c.id, j.step, j.tokens.size(), j.T,
-		     j.hidden.size());
+	// the step's rows of the tables, on a node that does not hold them (RowReader::given), as many as they are
+	const size_t rows_bytes = slot.runner->rows.given ? step_rows_bytes(hp, slot.model->tables, j.T) : 0;
+	if ((int)j.tokens.size() != j.T || (spec.first > 0 && j.hidden.size() != hidden_bytes) || j.rows.size() != rows_bytes) {
+		logf("WRONG: request {} step {}: {} tokens for {}, {} bytes of input, {} bytes of rows for {}", c.id, j.step, j.tokens.size(), j.T,
+		     j.hidden.size(), j.rows.size(), rows_bytes);
 		kv_cache_lost(load_epoch_, c.id, j.kv_cache_version);
 		return false;
 	}
@@ -455,6 +466,7 @@ bool RealCompute::take_input(const RequestThread &c, const StepJob &j, uint32_t 
 	in.again = j.again;
 	in.next = j.next.empty() ? nullptr : j.next.data();
 	in.next_T = (int)j.next.size();
+	in.rows = rows_bytes ? &j.rows : nullptr;
 	return true;
 }
 
@@ -517,7 +529,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 			const size_t want = (v.size() + (size_t)(rc.plan.layout.P - 1) * own) * sizeof(float);	// every node's own
 			if (s.size() != want) {
 				if (!s.empty())
-					rc.logf("WRONG: request %u step %d: a sum of %zu bytes for %zu", c.id, j.step, s.size(), want);
+					rc.logf("WRONG: request {} step {}: a sum of {} bytes for {}", c.id, j.step, s.size(), want);
 				bad = true;
 				return false;
 			}
@@ -547,18 +559,10 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 	StepOutput out;
 	spent.start = device_ns();
 	slot.runner->step(*c.kv_cache, in, out, plan.layout.P > 1 ? &ex : nullptr);
-	if (out.left) {		// left at an all-reduce, or its rows not had: the KV cache is half written
+	if (out.left) {		// left at an all-reduce: the KV cache is half written
 		c.kv_cache.reset();
 		if (ex.bad)	// not for a forget, restore or load: the protocol has gone on from it
 			kv_cache_lost(load_epoch_, c.id, j.kv_cache_version);
-		if (slot.rows_lost()) {	// none of the nodes that hold the tables gave them (rows.h): the shard
-					// cannot be computed here, as one whose load failed (the protocol goes back
-					// to its home shard, and the coordinator puts another node on this one)
-			logf("request {} step {}: the tables' rows could not be had: the shard cannot be computed here",
-			     c.id, j.step);
-			kv_cache_lost(load_epoch_, c.id, j.kv_cache_version);
-			later([load_epoch_](Node &k) { k.loaded(device_ns(), load_epoch_, false); });
-		}
 		return false;
 	}
 	spent.step = out.times;

@@ -18,6 +18,7 @@
 #include "protocol/coordinator/node_view.h"
 #include "protocol/collected_tokens.h"
 #include "protocol/io.h"
+#include "protocol/link.h"
 #include "protocol/layout.h"
 #include "protocol/msg.h"
 #include "protocol/request_steps.h"
@@ -37,10 +38,14 @@ public:
 	};
 
 	// id: its endpoint (Layout::coordinator_of its node)
-	Coordinator(const Layout &l, const Settings &s, NodeNetwork &io, int id, CoordinatorStart &&start);
+	// io: the coordinator endpoint's way out; up: its device's link up, which everything it sends waits for
+	Coordinator(const Layout &l, const Settings &s, NodeNetwork &io, Uplink &up, int id, CoordinatorStart &&start);
 	// Events
 	void start(uint64_t t);
 	void message(uint64_t t, Msg &&m);
+	// at the time it asked (NodeNetwork::wake_at): what waits for its device's link up goes on (on a device its node,
+	// woken, does it for both: protocol::Device::woken)
+	void woken(uint64_t t);
 	void tick(uint64_t t);
 
 	// The run's givens and the request's
@@ -78,9 +83,23 @@ private:
 	// message to node n, directly; m through other nodes; an answer, the way the question came
 	Msg msg(MsgKind k) const;
 	void ask_to(int n, Msg &&m);
-	void send(int n, Msg &&m, bool reliable);
-	void through_others(int n, const Msg &m, bool reliable);
-	void answer(const ReturnPath &asker, Msg &&m, bool reliable);
+	void send(int n, Msg &&m);
+	void through_others(int n, const Msg &m);
+	void answer(const ReturnPath &asker, Msg &&m);
+	void pace();	// what may go now of what waits for the link up goes; woken when more may
+	// An event of the coordinator's, from its start (the time set) to its end: what waits for its device's link up goes
+	// at both, as a node's does (Node::Event): nothing in between, what it queued in the link's order
+	struct Event {
+		Event(Coordinator &c, uint64_t t) : c(c)
+		{
+			c.now = t;
+			c.pace();
+		}
+		~Event() { c.pace(); }
+		Event(const Event &) = delete;
+		Event &operator=(const Event &) = delete;
+		Coordinator &c;
+	};
 
 	// What it does: a message as it came (via: the node that passed it on, -1: none), its requester's pull of the tokens,
 	// a node's record, token or pull; the tokens handed on to the requester; the period, its scheduler: a greater attempt followed, then the spec's actions
@@ -112,6 +131,7 @@ private:
 	std::vector<int> to_ask_of(const std::vector<char> &due) const;
 
 	NodeNetwork &io;
+	Uplink &up;
 	Request request;
 	bool on = false;
 	uint64_t now = 0;

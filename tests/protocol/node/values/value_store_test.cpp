@@ -14,7 +14,7 @@ TEST(sum_retained)
 	set.early_partials_kb = 1;
 	set.slices_save_ms = 1e9;	// partial sums whole, whatever their size: no saving reaches it (slices: in slices)
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);	// shard 0: stage 0, with shard 1
+	TestNode n(layout, default_link, set, 4, io);	// shard 0: stage 0, with shard 1
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	Request q;		// a prompt of one token (step 0); the coordinator has the tokens of steps 0 .. 4
@@ -50,8 +50,10 @@ TEST(sum_retained)
 		m.h.src = 5;
 		set_heard(m.h, true);	// node 5 hears this node
 		m.data = ask_data(names);
-		io.out.clear();
+		t = std::max(t, io.settle());	// what it sent before has gone: what comes now is the answer
+		io.forget_sent();
 		n.message(++t, std::move(m));
+		t = std::max(t, io.settle());
 	};
 	auto partial = [&](uint8_t allreduce, int shard, int32_t step = 0) { return ValueName{ v_partial, allreduce, shard, step }; };
 	auto sum = [&](uint8_t allreduce, int32_t step = 0) { return ValueName{ v_sum, allreduce, 0, step }; };
@@ -63,15 +65,15 @@ TEST(sum_retained)
 	// to node 5, twice (a datagram, this node the only one of its shard in groups)
 	CHECK(n.counts().pushed == 2 && n.counts().pushed_bytes == 2 && n.counts().pushed_late == 0);
 	pull({ partial(0, 0) });	// its push to node 5 is still in flight: not sent again, said to be coming
-	CHECK(io.out.size() == 1 && why_of(io.out[0].second) == rec_no);
+	CHECK(io.sent().size() == 1 && why_of(io.sent()[0].second) == rec_no);
 	CHECK(n.counts().answered == 0 && n.counts().said_no == 1);
 	t += 1000000000ULL;
 	pull({ partial(0, 0) });
-	CHECK(io.out.size() == 1 && io.out[0].first == 5 && name_of(io.out[0].second.h) == partial(0, 0));
+	CHECK(io.sent().size() == 1 && io.sent()[0].first == 5 && name_of(io.sent()[0].second.h) == partial(0, 0));
 	CHECK(n.counts().answered == 1 && n.counts().answered_bytes == 1);	// pulled late, but it pushes by its
 	CHECK(n.counts().shown_late == 0);					// records anyway: not counted
 	pull({ partial(0, 0) });	// ... and that answer too
-	CHECK(io.out.size() == 1 && why_of(io.out[0].second) == rec_no);
+	CHECK(io.sent().size() == 1 && why_of(io.sent()[0].second) == rec_no);
 	// the other shard's partial sum comes: the partial sums are given to the compute side to add (its own kept
 	// meanwhile, nothing pulled, the others' not given again); the sum it gives back is kept, the others' partial
 	// sums go, its own stays until it has the sum of its next all-reduce
@@ -84,13 +86,13 @@ TEST(sum_retained)
 	value(partial(0, 1), { 4 });
 	CHECK(io.adds.size() == 1);
 	pull({ partial(0, 0) });
-	CHECK(io.out.size() == 1 && name_of(io.out[0].second.h) == partial(0, 0) && io.out[0].second.data[0] == 3);
+	CHECK(io.sent().size() == 1 && name_of(io.sent()[0].second.h) == partial(0, 0) && io.sent()[0].second.data[0] == 3);
 	io.give_sums(n, ++t);
 	CHECK(io.sums.size() == 1 && io.sums[0][0] == 7 && c.computing().allreduce() == -1 && c.computing().adding() == -1 && c.computing().has_sum(0) && !c.computing().has_sum(1));
 	CHECK(c.values().has(sum(0)) && c.values().has(partial(0, 0)) && !c.values().has(partial(0, 1)) && c.values().size() == 2);
 	// pulled both partial sums: the sum, once
 	pull({ partial(0, 0), partial(0, 1) });
-	CHECK(io.out.size() == 1 && name_of(io.out[0].second.h) == sum(0) && io.out[0].second.data[0] == 7);
+	CHECK(io.sent().size() == 1 && name_of(io.sent()[0].second.h) == sum(0) && io.sent()[0].second.data[0] == 7);
 	CHECK(n.counts().answered == 3 && n.counts().shown_late == 0);
 	// a partial sum of an all-reduce that has its sum is not taken again
 	value(partial(0, 1), { 4 });
@@ -154,7 +156,7 @@ TEST(sum_retained)
 	      c.values().has(hidden(3)) && c.values().has(handoff(3)));
 	// pulled a partial sum of a step whose values are gone: its record, with the name
 	pull({ partial(0, 0, 1) });
-	CHECK(io.out.size() == 1 && io.out[0].second.h.type == MsgKind::record && why_of(io.out[0].second) == rec_no);
+	CHECK(io.sent().size() == 1 && io.sent()[0].second.h.type == MsgKind::record && why_of(io.sent()[0].second) == rec_no);
 	CHECK(n.counts().said_no == 3 && n.counts().answered == 3);
 	// a partial sum of a step done is not taken
 	value(partial(0, 1, 3), { 1 });
@@ -177,7 +179,7 @@ TEST(sum_retained)
 	CHECK(n.counts().pushed == was.pushed);
 	t += 1000000000ULL;
 	pull({ hidden(3) });
-	CHECK(io.out.size() == 1 && n.counts().answered == was.answered + 1 && n.counts().shown_late == was.shown_late + 1);
+	CHECK(io.sent().size() == 1 && n.counts().answered == was.answered + 1 && n.counts().shown_late == was.shown_late + 1);
 	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 4, 1, { 6 });
 	CHECK(n.counts().pushed == was.pushed + 1 && n.counts().pushed_late == was.pushed_late + 1 &&
 	      n.counts().pushed_late_bytes == was.pushed_late_bytes + 1);
@@ -201,7 +203,7 @@ TEST(held_counts)
 		ValueName before;
 		bool any = false;
 		k.each([&](const ValueName &n, const Value &v) {
-			bytes += v.data.size();
+			bytes += v.data->size();
 			first = std::min(first, n.step);
 			n_++;
 			found = found && k.of(n) == &v;
@@ -213,7 +215,7 @@ TEST(held_counts)
 	};
 	auto of = [](size_t bytes) {
 		Value v;
-		v.data.assign(bytes, 1);
+		v.data = bytes_of(std::vector<char>(bytes, 1));
 		return v;
 	};
 	auto partial = [](uint8_t allreduce, int shard, int32_t step) { return ValueName{ v_partial, allreduce, shard, step }; };
@@ -230,10 +232,10 @@ TEST(held_counts)
 	k.put(partial(head_allreduce, 0, 1), of(60));	// this node's partial sum of the head
 	CHECK(walked() && k.size() == 21 && k.first_step() == 0);
 	k.put(hidden(0, 0), of(7));	// in place of the one it had
-	CHECK(walked() && k.at(hidden(0, 0)).data.size() == 7);
-	CHECK(!k.try_put(hidden(0, 0), of(9)).second && walked() && k.at(hidden(0, 0)).data.size() == 7);
+	CHECK(walked() && (*k.at(hidden(0, 0)).data).size() == 7);
+	CHECK(!k.try_put(hidden(0, 0), of(9)).second && walked() && (*k.at(hidden(0, 0)).data).size() == 7);
 	CHECK(k.try_put(sum(1, 0), of(70)).second && walked());
-	CHECK(k.take(hidden(1, 0)).data.size() == 50 && walked());
+	CHECK((*k.take(hidden(1, 0)).data).size() == 50 && walked());
 	k.drop(hidden(1, 0));	// none: nothing goes
 	k.drop(partial(1, 1, 0));
 	CHECK(walked() && k.size() == 20);
@@ -271,7 +273,7 @@ TEST(values_retained_off_shard)
 	Settings set = settings_for_tests();
 	set.retention_chunks = 1;
 	FakeIo io;
-	Node n(layout, default_link, set, 8, io, io, io, io);
+	TestNode n(layout, default_link, set, 8, io);
 	n.start(1 * S, 1, layout.stores[8]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	uint64_t t = 2 * S;
@@ -336,7 +338,7 @@ TEST(low_watermark_each_tick)
 	Settings set = settings_for_tests();
 	set.retention_steps = 2;
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);
+	TestNode n(layout, default_link, set, 4, io);
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	uint64_t t = 2 * S;

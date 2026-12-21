@@ -36,7 +36,6 @@ struct SimulatedCluster final : World, EndpointProcesses {
 		SimulatedCluster &sim;
 		int id;
 		NodeIo(SimulatedCluster &s, int i) : sim(s), id(i) {}
-		void send(int to, protocol::Msg &&m) override;
 		void datagram(int to, protocol::Msg &&m) override;
 		void datagrams_to(int to, std::vector<protocol::Msg> &&ms) override;
 		void wake_at(uint64_t t) override
@@ -60,8 +59,12 @@ struct SimulatedCluster final : World, EndpointProcesses {
 		SimulatedCluster &sim;
 		int id;
 		CoordinatorIo(SimulatedCluster &s, int i) : sim(s), id(i) {}
-		void send(int to, protocol::Msg &&m) override;
 		void datagram(int to, protocol::Msg &&m) override;
+		void wake_at(uint64_t t) override	// its device's link up: the device woken (protocol::Device::woken)
+		{
+			Machine::Outside o(sim.nodes[(size_t)id]);
+			sim.nodes[(size_t)id].wake_at(t);
+		}
 		void log(const std::string &line) override
 		{
 			Machine::Outside o(sim.nodes[(size_t)id]);
@@ -78,8 +81,8 @@ struct SimulatedCluster final : World, EndpointProcesses {
 		SimulatedCluster &sim;
 		int endpoint;
 		RequesterIo(SimulatedCluster &s, int e) : sim(s), endpoint(e) {}
-		void send(int to, protocol::Msg &&m) override { sim.net.send(endpoint, to, std::move(m), true); }
-		void datagram(int to, protocol::Msg &&m) override { sim.net.send(endpoint, to, std::move(m), false); }
+		void datagram(int to, protocol::Msg &&m) override { sim.net.send(endpoint, to, std::move(m)); }
+		void wake_at(uint64_t t) override;	// its link up: the requester woken (Requester::woken)
 		void log(const std::string &line) override { sim.log(line); }
 	};
 	struct SimulatedNode : Machine {
@@ -91,6 +94,7 @@ struct SimulatedCluster final : World, EndpointProcesses {
 	};
 	struct SimulatedRequester {
 		std::unique_ptr<RequesterIo> io;
+		std::unique_ptr<protocol::Uplink> up;	// its process's link up
 		std::unique_ptr<protocol::Requester> r;
 		uint64_t t_start = 0;
 	};
@@ -188,7 +192,7 @@ private:
 	void second();
 	void look_at_directories();
 	void tally(const protocol::Msg &m);
-	void sent(int id, int from, int to, protocol::Msg &&m, bool reliable);	// once its core has sent the first datagram
+	void sent(int id, int from, int to, protocol::Msg &&m);	// once its core has sent the first datagram
 };
 
 }	// namespace simulator

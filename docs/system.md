@@ -26,8 +26,8 @@ A node works on one shard, or on none while its device holds a request's coordin
 
 - **Home shard.** At the start, node n works on shard n mod S, its home shard. It only moves to another shard when a coordinator assigns it there.
 - **Replication.** Several nodes can work on the same shard, as many as the replication factor, and all of them compute every step. None of them leads. If one fails, the others carry on.
-- **Storage.** Each node has storage that survives the process. It holds a few shards (the home shard and the c − 1 after it: [The network](protocol.md#the-network)), plus **checkpoints**: saved copies of requests' KV caches. A node loads a shard from its storage, or fetches it over the network from a node that stores it.
-- **Tables.** Two large tables (the token embeddings and the PLE layer's n-gram table) are read only a few rows at a time. They are kept by the nodes of the stage that reads them. A node of that stage without its own copy asks another node for the rows each step needs.
+- **Storage.** Each node has storage that survives the process. It holds a few shards (the home shard and the c − 1 after it: [The network](protocol.md#the-network)), plus **checkpoints**: saved copies of requests' KV caches. A node loads a shard from its storage; one its storage does not hold, it first pulls into its storage of the nodes that store it, several at once.
+- **Tables.** Two large tables (the token embeddings and the PLE layer's n-gram table) are read only a few rows at a time. They are kept by the nodes of the stage that reads them. A node of that stage without its own copy has each step's rows of one that has, before the step begins.
 
 ### Coordinators and requesters
 
@@ -83,7 +83,7 @@ A step goes through three layers, each a folder that uses only the ones before i
 | `gguf_model` | reads the model's GGUF files and their metadata |
 | `hparams` | the model's hyper-parameters as its GGUF gives them, checked against what the engine implements |
 | `weights` | a node's weights: loaded, repacked, and cut to the node's ranges when layers are split |
-| `tables` | the two tables read a few rows at a time, from the model's files or from another node |
+| `tables` | the two tables read a few rows at a time, from the model's files (on a node without them, by one that has them) |
 | `shard` | what a node holds of the model: its layers, its rows of the output head, its share of split layers (`ShardSpec`, `ModelShard`), worked out in one place |
 | `model` | the weights a node holds (`Model`) |
 | `kv_cache` | a request's KV cache on the node: its state of the node's layers, and its bytes as a snapshot or a checkpoint (`KvCache`) |
@@ -105,7 +105,7 @@ A step goes through three layers, each a folder that uses only the ones before i
 | `cpu_backend` | the CPU backend a step computes on, with a thread pool of its own made once and kept (`CpuBackend`), so that no graph makes and frees a pool |
 | `host_costs` | the host's costs the device's time is charged by: a product's and every other op's, the plan's lines of them, and measuring them |
 | `pad` | makes a fast host behave like a slower device, by charging each operation the device's time and sleeping until it is due (`CpuPad`) |
-| `row_reader` | a step's table rows, read where they are, and the next step's read ahead (`RowReader`) |
+| `row_reader` | a step's table rows, read of the node's storage, or given with the step on a node without the tables, and the next step's read ahead (`RowReader`) |
 | `graph_cache` | which graphs a `Runner` keeps for reuse between steps (`GraphCache`) |
 | `runner` | runs one step (`Runner`): walks the stage's plan, builds each subgraph's graph or runs a kept one, and does the all-reduces between them; it keeps a step's host vectors and the buffers that carry values between subgraphs for the next step, so a step allocates little |
 
@@ -129,7 +129,7 @@ A step goes through three layers, each a folder that uses only the ones before i
 
 [protocol.md](protocol.md) explains the rules.
 
-The protocol has three actors, the nodes, a request's coordinator and its requester, which talk only by messages. `protocol/node/` is a node, `protocol/coordinator/` the coordinator, `protocol/requester/` the requester, and `protocol/` itself holds what they share: a run's settings, the messages on the wire, who holds a request's coordinator, and the tokens collected. None of the actors includes another's files, and the shared ones include none of theirs. `protocol/device/` is what a device holds beside its node, the coordinators: it is on `protocol/coordinator/`, and a node asks it only through `CoordinatorRoleHost` (`protocol/io.h`). `tests/layers.py` checks all of it. A run's layout, which all of them read, is `protocol/layout.h`. Their unit tests are under `tests/protocol/`, in one program, `protocol-tests`.
+The protocol has three actors, the nodes, a request's coordinator and its requester, which talk only by messages. `protocol/node/` is a node, `protocol/coordinator/` the coordinator, `protocol/requester/` the requester, and `protocol/` itself holds what they share: a run's settings, the messages on the wire, who holds a request's coordinator, and the tokens collected. None of the actors includes another's files, and the shared ones include none of theirs. `protocol/device/` is a device's protocol whole (`Device`: its link up, the coordinators it holds beside its node, its node): it is on `protocol/node/` and `protocol/coordinator/`, and a node asks the coordinators only through `CoordinatorRoleHost` (`protocol/io.h`). `tests/layers.py` checks all of it. A run's layout, which all of them read, is `protocol/layout.h`. Their unit tests are under `tests/protocol/`, in one program, `protocol-tests`.
 
 #### protocol/node/: a node
 
@@ -145,9 +145,11 @@ A node is its things, the spec's transitions of a request, the rules that get va
 | `delivery/record_exchange.h`, `delivery/record_exchange.cpp` | the records exchanged between nodes: this node's record told (to its neighbours, in answer to a poll, to an assignment it refuses), the directory's anti-entropy, the records a node that became ready is told, a record learned into the directory (`RecordExchange`) |
 | `delivery/pulling.h`, `delivery/pulling.cpp` | asking for the values a request waits for, in the one order, of its locations, first or everyone; the request itself, which every node needs (`Pulling`) |
 | `delivery/pull_timing.h`, `delivery/pull_timing.cpp` | when a value waited for is pulled, by the evidence of where it is: made, missing, still coming (`PullTiming`) |
-| `delivery/bulk_pulling.h`, `delivery/bulk_pulling.cpp` | pulling in bulk at the node's pace: a checkpoint's or a KV cache's pieces a window at a time, whom a checkpoint is asked of, a KV cache asked of the nodes of the shard (`BulkPulling`) |
+| `delivery/bulk_pulling.h`, `delivery/bulk_pulling.cpp` | pulling in bulk at the node's pace: a checkpoint's or a KV cache's pieces a window at a time, whom a checkpoint is asked of, a KV cache asked of the nodes of the shard (`BulkPulling`); the pace of all it pulls in bulk (`BulkPacing`) |
+| `delivery/shard_pulling.h`, `delivery/shard_pulling.cpp` | a shard it is to load pulled into its storage, in ranges, of several holders at once (`ShardPulling`) |
+| `delivery/table_rows.h`, `delivery/table_rows.cpp` | a step's rows of the tables, on a node without them, asked of one that has them; and those read for others (`TableRowsPulling`, `TableRowsGiving`) |
 | `delivery/checkpoint_copies.h`, `delivery/checkpoint_copies.cpp` | sending a checkpoint's copies to this node's share of the storage locations off its shard (`CheckpointCopies`) |
-| `delivery/pull_serving.h`, `delivery/pull_serving.cpp` | answering a pull (a value, a checkpoint the storage holds, given once read: `BulkGiving`), keeping a promise to say when a value is made, and giving a KV cache (`PullServing`) |
+| `delivery/pull_serving.h`, `delivery/pull_serving.cpp` | answering a pull (a value; a checkpoint or a shard's range the storage holds, given once read: `BulkGiving`), keeping a promise to say when a value is made, and giving a KV cache (`PullServing`) |
 | `delivery/own_record.h`, `delivery/own_record.cpp` | the node's own record, from where it is and each request, and whom it is told to (`OwnRecord`) |
 | `delivery/pushes.h` | pushing as the core sees it (`Pushes`), in its conclusions: what should have come unasked and is missed, the parity that makes it up still to come, whose link up is busy with it, whether the sum whole comes in place of the partial sums; the evidence that a push misses a node |
 | `delivery/value_msgs.h`, `delivery/value_msgs.cpp` | the message a value goes in from this node, pushed or given, and where this node's sending of it went (`value_msg`, `token_msg`, `sent_to`, `in_flight`) |
@@ -169,6 +171,7 @@ A node is its things, the spec's transitions of a request, the rules that get va
 | `values/value_wait.h`, `values/value_wait.cpp` | what a request waits for and since when, and whether a value it waits for is lost (`ValueWait`) |
 | `values/value_answers.h` | what the nodes asked about the values a request waits for answered in this wait (`ValueAnswers`, `MissingValue`) |
 | `values/value_store.h`, `values/value_store.cpp` | a request's values, from a value's coming or making here to its going (`ValueStore`): its values (`Value`, each a copy of its own) and tokens, and what is counted of them |
+| `assignment/stored_shards.h`, `assignment/stored_shards.cpp` | the shards its storage holds, the ranges of the one it pulls written, the ranges read for others (`StoredShards`) |
 | `assignment/assignment.h`, `assignment/assignment.cpp` | where the node is: its shard (none while its device holds a coordinator) and the shard whose weights it has, an assignment's checks, loading, whether it can be spared for a coordinator's role (`Assignment`) |
 | `membership/request_coordinators.h` | a request's coordinators as a node knows them (`RequestCoordinators`): when one was last heard of, the age the node's messages pass on, the request's expiry, the coordinators heard here; the node's place in the order of succession, and whether the request is at its start |
 | `membership/peer_records.h`, `membership/peer_records.cpp` | the others' records of a request, the last stage's step, and the lowest progress (`PeerRecords`) |
@@ -193,10 +196,11 @@ A node is its things, the spec's transitions of a request, the rules that get va
 |---|---|
 | `requester.h`, `requester.cpp` | the requester (`Requester`): sends the request to every node, takes the tokens, pulls those it lacks by name |
 
-#### protocol/device/: the coordinators a device holds
+#### protocol/device/: a device's protocol, and the coordinators it holds
 
 | file | what |
 |---|---|
+| `device.h` | the protocol of one device (`Device`): its link up, the coordinators it holds, its node, each made with the others it calls, in that order; the runtime and the simulation each make one for a device and give it its events |
 | `coordinator_roles.h`, `coordinator_roles.cpp` | the coordinators a device holds beside its node (`CoordinatorRoles`): made when the node takes a role over, given the messages to the coordinator endpoint by request, ended when done or when the node steps down |
 
 #### protocol/: what the actors share
@@ -205,10 +209,10 @@ A node is its things, the spec's transitions of a request, the rules that get va
 |---|---|
 | `layout.h`, `layout.cpp` | a run's layout (`Layout`): shards, nodes, and what each node stores; what an endpoint's number stands for (a node, a device's coordinator endpoint, or a requester) |
 | `settings.h`, `settings.cpp` | the protocol's settings (`Settings`) |
-| `link.h`, `link.cpp` | a node's network link and how full it is in each direction |
-| `msg.h`, `msg.cpp` | the messages and the values' names; one type for each kind of message, whose encode and decode alone read and write the header fields it gives a meaning (`tests/layers.py` checks that nothing else in the protocol, the runtime or the simulator does) and pack its data |
-| `wire.h` | the wire format and the TCP connection's behaviour, shared by the runtime and the simulator |
-| `pieces.h`, `pieces.cpp` | cutting a value into datagram-sized pieces (made, or described for sending from the value's bytes: `PieceRun`) and putting it back together (one buffer the pieces are copied into as they come: `IncomingValue`) |
+| `link.h`, `link.cpp` | a device's network link as the protocol reckons it: its link up, the one queue everything the device sends waits in and leaves from a segment at a time (`Uplink`), and the link down's windows (`Downlink`); the room its sockets keep (`datagram_room`) |
+| `msg.h`, `msg.cpp` | the messages and the values' names; one type for each kind of message, whose encode and decode alone read and write the header fields it gives a meaning (`tests/layers.py` checks that nothing else in the protocol, the runtime or the simulator does) and pack its data; a list that grows with the network in as many messages as it takes, each one datagram (`record_msgs`, `pull_msgs`) |
+| `wire.h` | the wire format: a message is a 64-byte header and its data, shared by the runtime and the simulator |
+| `pieces.h`, `pieces.cpp` | cutting a value into pieces (`Link::piece_max`: its parity, a piece and two bytes more, is a message too; made, or described for sending from the value's bytes: `PieceRun`) and putting it back together (one buffer the pieces are copied into as they come: `IncomingValue`) |
 | `relay.h`, `relay.cpp` | asking through a third node when two nodes cannot reach each other, and how an answer goes back (`answer_route`), a node's and a coordinator's alike |
 | `order.h` | the one order in which a node picks whom to ask for something (`ask_order`) |
 | `value_roles.h`, `value_roles.cpp` | a request's values as a graph, from a value's name and the layout (`ValueRoles`): who makes each value and what shows it made, who takes it and whom it is pulled from, the forms it is waited for in and the sum that stands for it, whether it is of a stage's step or of the KV cache, and who pushes it to whom; the variants that make a step faster (all-reduces in slices, the head's through a partner) are known here only |
@@ -229,13 +233,11 @@ A run has two kinds of process: a device's, which runs its node and the coordina
 
 | file | what |
 |---|---|
-| `node.cpp` | the `compute-node` program: a device's node and the coordinators it holds (`CoordinatorRoles`), at two endpoints that share its core and its link; it stops cleanly when asked, whatever it is doing |
+| `node.cpp` | the `compute-node` program: a device's protocol (`protocol::Device`: its node and the coordinators it holds), at two endpoints that share its core and its link up; it stops cleanly when asked, whatever it is doing |
 | `compute` | the compute side: one thread per request, the all-reduces, saving and restoring KV caches |
-| `shard` | loading the node's shard, from its storage or over the network |
+| `shard` | loading the node's shard from its storage; the tables' rows it holds, read for others |
 | `cpu_turns` | sharing the node's one CPU between steps (`CpuTurns`) |
-| `disk_storage` | a node's storage: the shards it keeps and its checkpoints (`DiskStorage`) |
-| `fetch` | fetching a shard's weights from another node |
-| `rows` | asking another node for table rows, and answering such requests |
+| `disk_storage` | a node's storage: the shards it keeps, a shard's ranges read and written, the tables' rows read for others, and its checkpoints (`DiskStorage`) |
 | `budget` | a node's memory, item by item (`Budget`); a node whose budget does not fit its device does not start |
 | `mem.h` | memory allocator settings for a node with little memory |
 
@@ -251,10 +253,10 @@ A node's memory by its budget is `runtime/node/budget`, in the library `node`.
 
 | file | what |
 |---|---|
-| `endpoint` | the process's network connections, each kept within a memory budget, on a device: they ask it when a message may be taken in and when a datagram leaves, and hand each other what goes between them in the process |
-| `device` | a device on the host (`HostDevice`): the endpoints of a process on it, its link up, and its one core as the loop uses it (its network work charged, the protocol's events each in its turn) |
+| `endpoint` | a device's network: a UDP socket for each endpoint the process hosts (a node's process: its node and its coordinator endpoint; a requester's: itself), each at the address the plan gives; what comes handed to its endpoint in the device's turns of its core, what the protocol's link up lets go sent as the core has sent it; a message to the device's other endpoint handed over in the process |
+| `device` | a device on the host (`HostDevice`): what a process's endpoints share of the device it stands for, its one core as the loop uses it (its network work charged, the protocol's events each in its turn) and its storage's turns |
 | `loop` | the single thread that runs the protocol and its network |
-| `net` | sockets: TCP, UDP |
+| `net` | sockets: UDP datagrams |
 | `log` | the process's log, and the counters it reports |
 | `process` | what a device's or a requester's process does at start and at exit |
 | `run_plan` | the run plan that every process of a run reads (`RunPlan`), and where each endpoint is (`plan_address`) |
@@ -273,7 +275,7 @@ The simulator is in layers, each a folder that uses only the ones before it: `si
 | `fake_model.h` | the stand-in model: a step's output is a hash of its inputs |
 | `world.h`, `world.cpp` | what every part of a run reads: time, the layout, the link, the settings, the configuration, the references, the run's record, the model on the layout |
 | `reference.h`, `reference.cpp` | a request computed in one place: its tokens and every shard's KV cache after each step |
-| `network.h`, `network.cpp` | the simulated network: each device's link up and down, the wide-area network between them, datagrams packet by packet, connections, shard fetches, and cuts |
+| `network.h`, `network.cpp` | the simulated network: each device's link up and down, the wide-area network between them, datagrams packet by packet, and cuts |
 | `machine.h`, `machine.cpp` | a node's machine, the device it is: its power, its process's lives, its one core and the protocol's events in their turns of it |
 | `storage.h`, `storage.cpp` | a node's storage: its shards and checkpoints |
 | `compute.h`, `compute.cpp` | a node's compute side, on the stand-in model |

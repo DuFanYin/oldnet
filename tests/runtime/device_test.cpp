@@ -29,8 +29,6 @@
 #include "runtime/net.h"
 #include "runtime/node/cpu_turns.h"
 #include "runtime/node/disk_storage.h"
-#include "runtime/node/fetch.h"
-#include "runtime/node/rows.h"
 #include "runtime/run_plan.h"
 
 using namespace device;
@@ -49,31 +47,31 @@ TEST(core_gate)
 	std::vector<uint64_t> at;
 	std::vector<int> order;
 	HostDevice ca(loop, CoreCosts{ 0, 2000000, 0 }), cb(loop, CoreCosts{ 3000000, 0, 0 });
-	Endpoint a(plan, 0, lo, pa, loop, ca, [](Msg &&) {});
-	Endpoint b(plan, 1, lo, pb, loop, cb, [&](Msg &&m) {
-		at.push_back(device_ns());
+	Endpoint a(plan, { at_of(plan, 0) }, loop, ca, test_bufs(plan));
+	Endpoint b(plan, { at_of(plan, 1) }, loop, cb, test_bufs(plan));
+	a.start([](int, Msg &&) {}, [] {});
+	b.start([&](int, Msg &&m) {	// at the core's time of the event: what the core charged, however late the loop is
+		at.push_back(cb.time());
 		order.push_back((int)m.h.request_id);
-	});
-	a.start();
-	b.start();
+	}, [] {});
 	const uint64_t t0 = device_ns();
 	for (int k = 0; k < 4; k++)
-		a.datagram(1, numbered(k, 10));
+		a.way_out(0).datagram(1, numbered(k, 10));
 	CHECK(ca.counts.core_out == 4 && ca.counts.core_held == 4 && ca.free_at() >= t0 + 8000000);
 	uint64_t ran = 0;
 	bool asked = false;
 	CHECK(run_until(loop, 2, [&] {
 		if (at.size() == 1 && !asked) {
 			asked = true;
-			cb.run([&] { ran = device_ns(); });
+			cb.run([&] { ran = cb.time(); });
 		}
 		return at.size() == 4 && ran;
 	}));
 	CHECK(order == std::vector<int>({ 0, 1, 2, 3 }) && cb.counts.core_in == 4);
 	CHECK(at[0] >= t0 + 1500000);			// its first datagram's out, less release_early
 	for (size_t k = 1; k < at.size(); k++)
-		CHECK(at[k] - at[k - 1] >= 2900000);	// in, less the time from its charge to the protocol
-	CHECK(ran >= at[0] + 2900000 && ran <= at[1]);	// the event before the next datagram
+		CHECK(at[k] - at[k - 1] >= 3000000);	// in: each after the one before was charged
+	CHECK(ran >= at[0] + 3000000 && ran <= at[1]);	// the event before the next datagram
 }
 
 // The core's own time (device.h): datagrams that wait for it are each at the time the one before freed it, to the
@@ -87,22 +85,21 @@ TEST(core_time)
 	HostDevice cb(loop, CoreCosts{ 1000000, 500000, 0 });
 	std::vector<uint64_t> t, read;
 	uint64_t free_after_send = 0;
-	Endpoint *bp = nullptr;
-	Endpoint a(plan, 0, lo, pa, loop, [](Msg &&) {});
-	Endpoint b(plan, 1, lo, pb, loop, cb, [&](Msg &&) {
+	HostDevice ca(loop, CoreCosts{});	// charges nothing: all six come at once
+	Endpoint a(plan, { at_of(plan, 0) }, loop, ca, test_bufs(plan));
+	Endpoint b(plan, { at_of(plan, 1) }, loop, cb, test_bufs(plan));
+	a.start([](int, Msg &&) {}, [] {});
+	b.start([&](int, Msg &&) {
 		t.push_back(cb.time());
 		read.push_back(device_ns());
 		if (t.size() == 3) {
-			bp->datagram(0, numbered(9, 10));
+			b.way_out(1).datagram(0, numbered(9, 10));
 			free_after_send = cb.free_at();
 		}
-	});
-	bp = &b;
-	a.start();
-	b.start();
+	}, [] {});
 	const uint64_t t0 = device_ns();
-	for (int k = 0; k < 6; k++)	// a charges nothing: all six come at once
-		a.datagram(1, numbered(k, 10));
+	for (int k = 0; k < 6; k++)
+		a.way_out(0).datagram(1, numbered(k, 10));
 	CHECK(run_until(loop, 2, [&] { return t.size() == 6; }));
 	CHECK(t[0] >= t0 && t[0] <= read[0]);
 	for (size_t k = 1; k < t.size(); k++)

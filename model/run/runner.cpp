@@ -427,7 +427,7 @@ struct Runner::StepRun : SubgraphStep, Runner::StepVectors {
 	StepRun &operator=(const StepRun &) = delete;
 
 	// the step's inputs: their shapes, then its data (x: its tokens join the KV cache, its tables' rows are read).
-	// False: the rows could not be had
+	// False: the rows given are not the step's (RowReader::step)
 	bool prepare(StepExecutor &x);
 	bool read_data()
 	{
@@ -439,7 +439,7 @@ struct Runner::StepRun : SubgraphStep, Runner::StepVectors {
 		// chunk) read ahead of it
 		StepRows ids;
 		step_rows(hp, m.tables, kv.tokens, T, ids);
-		if (!r.rows.step(kv.id, ids, r.pad, [this](const std::function<bool()> &read) { return r.clock->let_go(read); }, rows))
+		if (!r.rows.step(kv.id, ids, r.pad, in.rows, rows))
 			return false;
 		if (in.next && in.next_T > 0 && r.rows.reads_ahead()) {
 			const size_t had = kv.tokens.size();
@@ -779,8 +779,8 @@ void Runner::step(KvCache &kv, const StepInput &in, StepOutput &out, Communicato
 			out.times = r.clock->t;
 		}
 	} done{ *this, kv.id, out };
-	if (!s.prepare(x) || !walk(s, x, t_start)) {	// the rows not had, or the exchange said to leave: its
-							// tokens joined the KV cache, which is given up
+	if (!s.prepare(x) || !walk(s, x, t_start)) {	// the rows given not the step's, or the exchange said to leave:
+							// its tokens joined the KV cache, which is given up
 		out.left = true;
 		return;
 	}

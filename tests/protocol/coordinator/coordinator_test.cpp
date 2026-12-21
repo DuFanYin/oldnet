@@ -10,20 +10,22 @@ TEST(coordinator_done)
 {
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
-	FakeIo io;
-	auto flags = [&](Coordinator &c, uint64_t t) {	// its poll of the period at t
-		io.out.clear();
+	auto flags = [&](TestCoordinator &c, uint64_t t) {	// its poll of the period at t, gone
+		c.rt.settle();
+		c.rt.forget_sent();
 		c.tick(t);
+		c.rt.settle();
 		std::set<uint16_t> f;
-		for (const auto &[to, m] : io.out)
+		for (const auto &[to, m] : c.rt.sent())
 			if (m.h.type == MsgKind::poll)
 				f.insert(m.h.flags);
 		return f;
 	};
-	Coordinator a(layout, set, io, 8, coordinator_start(set, 1, { 5, 5 }, 4, { 70, 71 }));
+	Cap na, nb;	// each coordinator on a device of its own
+	TestCoordinator a(layout, set, na, 8, coordinator_start(set, 1, { 5, 5 }, 4, { 70, 71 }));
 	a.start(1 * S);
 	CHECK(!a.done() && flags(a, 2 * S) == (std::set<uint16_t>{ 0 }));
-	Coordinator b(layout, set, io, 8, coordinator_start(set, 1, { 5, 5 }, 4, { 70, 71, 72, 73 }));
+	TestCoordinator b(layout, set, nb, 8, coordinator_start(set, 1, { 5, 5 }, 4, { 70, 71, 72, 73 }));
 	b.start(1 * S);
 	CHECK(b.done() && flags(b, 2 * S) == (std::set<uint16_t>{ poll_done }));
 	Coordinator::Simulation sim{ -1, true };	// the simulation's: done held
@@ -33,7 +35,8 @@ TEST(coordinator_done)
 	CHECK(flags(b, 4 * S) == (std::set<uint16_t>{ poll_done }));
 	// with its last token it says so at once (not held), and has told it once every node not failed answered since
 	for (bool held : { false, true }) {
-		Coordinator c(layout, set, io, 8, coordinator_start(set, 1, { 5, 5 }, 4, { 70, 71 }));
+		Cap io;
+		TestCoordinator c(layout, set, io, 8, coordinator_start(set, 1, { 5, 5 }, 4, { 70, 71 }));
 		c.start(1 * S);
 		Coordinator::Simulation sim{ -1, held };
 		c.simulation = &sim;
@@ -44,22 +47,24 @@ TEST(coordinator_done)
 			m.data.resize(4);
 			const int32_t tok = 70 + k;
 			memcpy(m.data.data(), &tok, 4);
-			io.out.clear();
+			io.settle();
+			io.forget_sent();
 			c.message(t, std::move(m));
 		};
 		uint32_t first = 0;	// the poll that said it has every token: its first, at once (it had not polled)
 		auto polls_done = [&] {
 			int k = 0;
-			for (const auto &[to, m] : io.out)
+			io.settle();
+			for (const auto &[to, m] : io.sent())
 				if (m.h.type == MsgKind::poll && (m.h.flags & poll_done)) {
 					k++;
 					first = poll_in(m).number;
 				}
 			return k;
 		};
-		token(1 * S + 1, 2);
+		token(1 * S + 1 * ns_per_ms, 2);
 		CHECK(!c.done() && polls_done() == 0);
-		token(1 * S + 2, 3);
+		token(1 * S + 2 * ns_per_ms, 3);
 		CHECK(c.done() && polls_done() == (held ? 0 : layout.N) && first == (held ? 0 : 1) && !c.told_done());
 		if (held)
 			continue;
@@ -73,9 +78,9 @@ TEST(coordinator_done)
 			c.message(t, std::move(m));
 		};
 		for (int x = 0; x < layout.N; x++)
-			answer(1 * S + 3, x, x == 5 ? first - 1 : first);	// node 5 answers an earlier poll
+			answer(1 * S + 3 * ns_per_ms, x, x == 5 ? first - 1 : first);	// node 5 answers an earlier poll
 		CHECK(!c.told_done());
-		answer(1 * S + 4, 5, first);
+		answer(1 * S + 4 * ns_per_ms, 5, first);
 		CHECK(c.told_done());
 	}
 }
@@ -87,7 +92,7 @@ TEST(coordinator_relay)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Coordinator c(layout, set, io, 8, coordinator_start(set, 1, { 5, 5 }, 4));
+	TestCoordinator c(layout, set, io, 8, coordinator_start(set, 1, { 5, 5 }, 4));
 	c.start(1 * S);
 	auto from = [&](uint64_t t, int x, int via) {	// a record of node x, through via (-1: directly); x hears the coordinator
 		NodeRecord r;
@@ -105,10 +110,12 @@ TEST(coordinator_relay)
 			c.message(t, std::move(m));
 	};
 	auto relayed = [&](uint64_t t) {	// asks node 1 at t, a period's: through others too?
-		io.out.clear();
+		io.settle();
+		io.forget_sent();
 		c.tick(t);	// a period: it polls, and pulls the tokens it lacks of stage 0's nodes
+		io.settle();	// ... and what it sends goes
 		bool through = false, straight = false;
-		for (const auto &[to, m] : io.out) {
+		for (const auto &[to, m] : io.sent()) {
 			through = through || (m.h.type == MsgKind::relay && m.h.pos == 1);
 			straight = straight || (m.h.type == MsgKind::pull && to == 1);
 		}
@@ -122,8 +129,9 @@ TEST(coordinator_relay)
 			if (x != 1)
 				from(t * S, x, -1);
 		from(t * S + 1, 1, 2);
+		if (t == 2)
+			CHECK(!relayed(2 * S + 2));	// heard directly a period ago
 	}
-	CHECK(!relayed(2 * S + 2));			// heard directly a period ago
 	CHECK(relayed(5 * S + 2));			// directly four periods ago, through 2 since
 	std::vector<bool> got;
 	for (uint64_t t = 6; t <= 15; t++) {
@@ -146,7 +154,7 @@ TEST(coordinator_relay_heard)
 		Layout layout = ring_layout(2, 2, 8, 2);
 		Settings set = settings_for_tests();
 		FakeIo io;
-		Coordinator c(layout, set, io, 8, coordinator_start(set, 1, { 5, 5 }, 4));
+		TestCoordinator c(layout, set, io, 8, coordinator_start(set, 1, { 5, 5 }, 4));
 		c.start(1 * S);
 		auto from = [&](uint64_t t, int x, bool heard_you) {	// a record of node x, directly
 			NodeRecord r;
@@ -158,10 +166,12 @@ TEST(coordinator_relay_heard)
 			c.message(t, std::move(m));
 		};
 		auto relayed = [&](uint64_t t) {	// asks node 1 at t, a period's: through others too?
-			io.out.clear();
+			io.settle();
+			io.forget_sent();
 			c.tick(t);	// a period: it polls, and pulls the tokens it lacks of stage 0's nodes
+			io.settle();	// ... and what it sends goes
 			bool through = false, straight = false;
-			for (const auto &[to, m] : io.out) {
+			for (const auto &[to, m] : io.sent()) {
 				through = through || (m.h.type == MsgKind::relay && m.h.pos == 1);
 				straight = straight || (m.h.type == MsgKind::pull && to == 1);
 			}
@@ -183,19 +193,21 @@ TEST(coordinator_relay_heard)
 			Msg q = make_msg(MsgKind::pull, 1, 0, 0, 0);
 			q.h.src = 1;
 			q.data = ask_data({ ValueName{ v_request, 0, 0, 0 } });
-			io.out.clear();
+			io.settle();
+			io.forget_sent();
 			c.message(t, std::move(q));
+			io.settle();
 			bool straight = false, through = false;
-			for (const auto &[to, m] : io.out) {
+			for (const auto &[to, m] : io.sent()) {
 				straight = straight || (to == 1 && m.h.type == MsgKind::request);
 				through = through || (m.h.type == MsgKind::relay && m.h.pos == 1);
 			}
 			CHECK(straight);
 			return through;
 		};
-		CHECK(pulled(4 * S + 3));
+		CHECK(pulled(4 * S + 3 * ns_per_ms));	// a few milliseconds on: what it sent in the period has gone
 		from(5 * S, 1, true);
-		CHECK(c.nodes().contact(1).unheard == 0 && !relayed(5 * S + 2) && !pulled(5 * S + 3));
+		CHECK(c.nodes().contact(1).unheard == 0 && !relayed(5 * S + 2) && !pulled(5 * S + 3 * ns_per_ms));
 		// a poll's answer with heard_flag is taken as one
 		NodeRecord r;
 		r.shard = 3;

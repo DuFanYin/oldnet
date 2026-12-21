@@ -46,7 +46,7 @@ struct World : EventQueue {
 	void note(const std::string &line) const;	// the oracle's: no event
 
 	// counted for the report
-	uint64_t rows_remote = 0, rows_none = 0, forgotten_answers = 0, last_work = 0;
+	uint64_t rows_remote = 0, forgotten_answers = 0, last_work = 0;
 	uint64_t checkpoints_refused = 0, read_back_ns = 0, incarnations_learnt = 0, storage_waited_ns = 0;
 
 	// the model on the layout. With several shards a stage, its all-reduces; the handoff: a stage before the last hands

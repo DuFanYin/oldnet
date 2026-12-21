@@ -1,11 +1,10 @@
-// compute-node --plan <file> --id <n>: node n of a run (run_plan.h), and the coordinators its device holds while it has
-// taken their role over (protocol/device/coordinator_roles.h). Its protocol (protocol/) on a real network (endpoint.h: two
-// endpoints, its node's and its device's coordinator endpoint's, on one core and one link up), the model (compute.h) and a
-// storage that outlives the process (disk_storage.h). It runs until it is killed, or asked to end (SIGINT, SIGTERM,
+// compute-node --plan <file> --id <n>: node n of a run (run_plan.h), one device. Its protocol (protocol/device/device.h:
+// its node and the coordinators it holds while it has taken their role over) on a real network (endpoint.h: its two
+// endpoints, its node's and its coordinator endpoint, on one core and one link up), the model (compute.h) and a storage
+// that outlives the process (disk_storage.h). It runs until it is killed, or asked to end (SIGINT, SIGTERM,
 // SIGHUP: it then writes its counts, ends its threads and what its storage still had to write, and exits 0). SIGUSR1:
 // its counts, now.
 #include <fcntl.h>
-#include <sys/prctl.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
@@ -22,17 +21,15 @@
 #include <string>
 
 #include "device/clock.h"
-#include "protocol/device/coordinator_roles.h"
+#include "protocol/device/device.h"
 #include "protocol/node/node.h"
 #include "protocol/node/node_checks.h"
 #include "runtime/node/budget.h"
 #include "runtime/node/compute.h"
-#include "runtime/node/fetch.h"
 #include "runtime/endpoint.h"
 #include "runtime/log.h"
 #include "runtime/node/mem.h"
 #include "runtime/process.h"
-#include "runtime/node/rows.h"
 #include "runtime/node/disk_storage.h"
 
 using namespace device;
@@ -48,7 +45,7 @@ namespace {
 struct StallReport {
 	std::map<uint32_t, std::pair<int64_t, uint64_t>> seen;	// by request: attempt and step, since when
 
-	void check(const Node &protocol, uint64_t t, Endpoint &net)
+	void check(const Node &protocol, uint64_t t)
 	{
 		std::erase_if(seen, [&](const auto &e) { return !protocol.requests().count(e.first); });
 		for (const auto &[k, d] : protocol.requests()) {
@@ -66,8 +63,7 @@ struct StallReport {
 				continue;
 			if (t - since < 1000000000ULL)
 				continue;
-			net.log(std::format("node {}: request {} still for {:.1f} s at {}", protocol.id, k, (t - since) / 1e9,
-				 protocol::describe_wait(d).c_str()));
+			log_own(std::format("request {} still for {:.1f} s at {}", k, (t - since) / 1e9, protocol::describe_wait(d).c_str()));
 		}
 	}
 };
@@ -80,7 +76,7 @@ struct MemoryHigh {
 	int fd = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
 	uint64_t told = 0;	// resident bytes when it last told
 
-	void check(const Node &protocol, RealCompute &cmp, Endpoint &net, const std::string &me)
+	void check(const Node &protocol, RealCompute &cmp, const Endpoint &net)
 	{
 		char b[128];
 		const ssize_t r = fd >= 0 ? pread(fd, b, sizeof(b) - 1, 0) : -1;
@@ -113,7 +109,7 @@ struct MemoryHigh {
 			 "graphs kept {:.2f}, datagrams held {:.2f}", mib(res), mib(shared * page), mib(kept), mib(pieces),
 			 mib(cmp.graphs_kept_bytes()), mib(net.held_out_bytes()));
 #endif
-		net.log(me + s);
+		log_own(s);
 	}
 };
 
@@ -156,82 +152,64 @@ try {
 		throw std::invalid_argument("usage: compute-node --plan <file> --id <n>");
 	process_setup();
 	tight_malloc();
+	log_owner(std::format("node {}: ", id));
 	RunPlan read = read_plan(plan_path);
-	// the stages whose layers read a table, by the division of the plan's budget (the model's metadata opened):
-	// their nodes hold those tables, or ask for their rows (Layout::table_stages)
-	read.layout.table_stages = plan_budget(read).table_stages;
-	const RunPlan plan = std::move(read);
+	const Budget budget = plan_budget(read);	// its memory by the plan (budget.h): a plan it does not fit is refused, here too
+	const RunPlan plan = node_plan(std::move(read), budget);
 	if (!plan.layout.is_node(id))
 		throw std::invalid_argument(std::format("node {}: the plan has {} nodes", id, plan.layout.N));
 	device::dilate(plan.log_t0, plan.dilation);	// before any thread, and before the clock is read for the run
 	if (plan.log_t0)
 		log_since(plan.log_t0);
-	Loop loop;
-	// the device (runtime/device.h): its one core, with the plan's core line (the protocol's events in their turns of it,
-	// its network work charged; the loop's timers then wake when asked, not up to 50 us later), its storage, its link up
-	HostDevice dev(loop, plan.dev.core, plan.dev.storage);
-	if (dev.charged())
-		prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
-	std::unique_ptr<Node> protocol;
-	Endpoint net(plan, id, plan.addr[id].first, plan.addr[id].second, loop, dev,
-		     [&protocol](Msg &&m) { protocol->message(device_ns(), std::move(m)); });
-	// its device's coordinator endpoint (Layout::coordinator_of): the coordinators it holds, on the same device as its node
-	std::unique_ptr<CoordinatorRoles> roles;
-	const int coordinator_id = plan.layout.coordinator_of(id);
-	Endpoint coordinator_net(plan, coordinator_id, plan.addr[id].first, plan.addr[id].second + coordinator_port_offset, loop,
-				 dev, [&roles](Msg &&m) { roles->message(device_ns(), std::move(m)); });
-	DiskStorage disk(plan.dir, id, plan.layout.stores[id], dev.shared);
-	const std::string me = "node " + std::to_string(id) + ": ";
-	disk.log = [&net, me](const std::string &s) { net.log(me + s); };
-	disk.read_done = [&loop, &protocol, &dev](uint32_t r, int q, int32_t st, bool ok, std::vector<char> &&data) {
-		auto d = std::make_shared<std::vector<char>>(std::move(data));
-		loop.post([&protocol, &dev, r, q, st, ok, d] {
-			dev.run([&protocol, r, q, st, ok, d] { protocol->checkpoint_read_done(device_ns(), r, q, st, ok, std::move(*d)); });
-		});
-	};
-	disk.written_done = [&loop, &protocol, &dev](uint32_t r, int q, int32_t st) {
-		loop.post([&protocol, &dev, r, q, st] { dev.run([&protocol, r, q, st] { protocol->checkpoint_written(device_ns(), r, q, st); }); });
-	};
-	loop.log_slow(me, [&net](const std::string &s) { net.log(s); });
-	// a shard it sends: read from its storage, and on one host the link paced (fetch_mbs)
-	ShardServer shards(plan.addr[id].first, plan.addr[id].second + fetch_port_offset, fetch_buf(plan.link, plan.set), dev.shared, plan.fetch_mbs,
-			   [&disk](int q) { return disk.holds(q); });
-	RealCompute cmp(plan, id, loop, net, disk);
-	// the tables' rows, given to the nodes on a shard of a stage that reads them that do not hold them, when this one
-	// holds some (rows.h)
-	std::unique_ptr<RowServer> rows;
-	if (plan.layout.holds_tables(id))
-		rows = std::make_unique<RowServer>(plan.addr[id].first, plan.addr[id].second + rows_port_offset, cmp.paths(),
-						   cmp.tables(), dev.shared);
-	// its memory by the plan (runtime/node/budget.h): a plan it does not fit is refused, here too
-	const Budget &budget = cmp.budget();
-	const NodeBudget &nb = budget.node.at(plan.layout.stage(plan.layout.home(id)));
-	disk.max_unwritten = checkpoints_unwritten_max(plan.layout.store, budget.checkpoint_most);
-	net.log(me + budget_line(nb, budget));
+	log_own(budget_line(budget.node.at(plan.layout.stage(plan.layout.home(id))), budget));
 	if (const std::string why = budget.refusal(); !why.empty())
 		throw std::runtime_error(std::format("node {}: {} (model-info --budget)", id, why));
-	// what fits in flight and kept (layout_budget): the protocol keeps to it, and the sockets' buffers are the
-	// budget's. The chunks kept are also those between a prompt's checkpoints: every node's budget is the plan's,
-	// so every shard takes them at the same steps (The checkpoint, protocol/node/node_kv_cache.cpp)
-	Settings set = plan.set;
-	set.chunks_in_flight = budget.chunks_in_flight;
-	set.steps_in_flight = budget.steps_in_flight;
-	set.retention_chunks = budget.retention_chunks;
-	net.bufs = budget.udp;
-	if (const std::string why = udp_bufs_short(net.bufs); !why.empty())	// the host's limit, not the plan's
+	if (const std::string why = udp_bufs_short(budget.udp); !why.empty())	// the host's limit, not the plan's
 		throw std::runtime_error(std::format("node {}: {}", id, why));
-	roles = std::make_unique<CoordinatorRoles>(plan.layout, set, id, coordinator_net,
-					      [&protocol](uint64_t t, uint32_t r) { protocol->coordinator_ended(t, r); });
-	protocol = std::make_unique<Node>(plan.layout, plan.link, set, id, net, cmp, disk, *roles);
-	net.on_wake = [&protocol, &dev] { dev.run([&protocol] { protocol->woken(device_ns()); }); };
-	cmp.protocol = protocol.get();
-	net.log(me + "incarnation " + std::to_string(disk.incarnation) + ", " + std::to_string(disk.held.size()) + " checkpoints in storage");
-	net.start();
-	coordinator_net.start();
-	shards.start();
-	if (rows)
-		rows->start();
-	protocol->start(device_ns(), disk.incarnation, disk.shards(), disk.held);
+
+	// Made in the order each needs the ones before: the device (its core with the plan's core line, its storage), its
+	// storage, its compute, its network; then its protocol, which holds them; then each is started with where what it
+	// does goes, the protocol last
+	Loop loop;
+	HostDevice dev(loop, plan.dev.core, plan.dev.storage);
+	DiskStorage disk(plan.dir, id, plan.layout.stores[id], dev.shared, checkpoints_unwritten_max(plan.layout.store, budget.checkpoint_most));
+	loop.log_slow("", [](const std::string &s) { log_own(s); });
+	RealCompute cmp(plan, id, loop, dev, disk);
+	const int coordinator_id = plan.layout.coordinator_of(id);
+	auto at = [&](int e) {
+		Endpoint::At a{ e, "", 0 };
+		if (!plan_address(plan, e, a.ip, a.port))
+			throw std::invalid_argument(std::format("node {}: the plan gives endpoint {} no address", id, e));
+		return a;
+	};
+	Endpoint net(plan, { at(id), at(coordinator_id) }, loop, dev, budget.udp);
+	protocol::Device device(plan.layout, plan.link, plan.set, id, net.way_out(id), net.way_out(coordinator_id), cmp, disk);
+	cmp.start(device.node);
+	disk.start({ [&dev, &device](uint32_t r, int q, int32_t st, bool ok, std::vector<char> &&data) {
+			    dev.post([&device, r, q, st, ok, data = std::move(data)]() mutable {
+				    device.node.checkpoint_read_done(device_ns(), r, q, st, ok, std::move(data));
+			    });
+		    },
+		     [&dev, &device](uint32_t r, int q, int32_t st) {
+			     dev.post([&device, r, q, st] { device.node.checkpoint_written(device_ns(), r, q, st); });
+		     },
+		     [&dev, &device](int q, int r, bool ok, std::vector<char> &&data) {
+			     dev.post([&device, q, r, ok, data = std::move(data)]() mutable {
+				     device.node.shard_read_done(device_ns(), q, r, ok, std::move(data));
+			     });
+		     },
+		     [&dev, &device](int q, int r) { dev.post([&device, q, r] { device.node.shard_written(device_ns(), q, r); }); },
+		     [&cmp](int g, int T, const std::vector<int32_t> &tokens, std::vector<char> &out, uint64_t &rows) {
+			     return cmp.read_rows(g, T, tokens, out, rows);
+		     },
+		     [&dev, &device](uint32_t r, int g, int32_t st, bool ok, std::vector<char> &&data) {
+			     dev.post([&device, r, g, st, ok, data = std::move(data)]() mutable {
+				     device.node.rows_read_done(device_ns(), r, g, st, ok, std::move(data));
+			     });
+		     } });
+	net.start([&device](int e, Msg &&m) { device.message(e, device_ns(), std::move(m)); }, [&device] { device.woken(device_ns()); });
+	log_own("incarnation " + std::to_string(disk.incarnation) + ", " + std::to_string(disk.held.size()) + " checkpoints in storage");
+	device.node.start(device_ns(), disk.incarnation, disk.shards(), disk.held);
 	uint64_t last_counts = device_ns(), last_stalls = device_ns();
 	bool counts_asked = false;	// experiments.run asks for them before it ends the run
 	int ended_by = 0;
@@ -246,44 +224,41 @@ try {
 	// charged for its in and out stands for: experiments' report sets them side by side), the core's, the steps'
 	auto counts = [&] {
 		last_counts = device_ns();
-		net.log(me + net.counts_line());
-		net.log("coordinator " + std::to_string(coordinator_id) + ": " + coordinator_net.counts_line());
+		log_own(net.counts_line(id));
+		log_line("coordinator " + std::to_string(coordinator_id) + ": " + net.counts_line(coordinator_id));
 		CountsLine p("protocol");
-		p.add(protocol->counts());
-		net.log(me + p.s);
+		p.add(device.node.counts());
+		p.add(device.up.counts());
+		log_own(p.s);
 		CountsLine l("loop");
 		rusage u{};
 		getrusage(RUSAGE_THREAD, &u);
 		l.put("loop_user_ns", (uint64_t)u.ru_utime.tv_sec * 1000000000ULL + (uint64_t)u.ru_utime.tv_usec * 1000);
 		l.put("loop_sys_ns", (uint64_t)u.ru_stime.tv_sec * 1000000000ULL + (uint64_t)u.ru_stime.tv_usec * 1000);
-		net.log(me + l.s);
+		log_own(l.s);
 		if (dev.charged()) {
 			CountsLine c("core");
 			c.add(dev.counts);
-			net.log(me + c.s);
+			log_own(c.s);
 		}
 		if (dev.shared.storage.on()) {	// its storage's pieces, and the time they waited for others'
 			CountsLine st("storage");
 			const SharedDevice::StorageCounts sc = dev.shared.storage_counts();
 			st.put("storage_pieces", sc.pieces);
 			st.put("storage_waited_ns", sc.waited_ns);
-			net.log(me + st.s);
+			log_own(st.s);
 		}
-		net.log(me + cmp.counts_line());
+		log_own(cmp.counts_line());
 	};
 	StallReport stalls;
 	MemoryHigh memory;
 	bool tick_waits = false;	// a tick waits for the core: the next is not asked for meanwhile
-	auto tick = [&] {	// the node's, then the coordinators' its device holds (one turn of the core)
-		protocol->tick(device_ns());
-		roles->tick(device_ns());
-	};
-	loop.run(protocol->tick_ns(), [&] {
+	loop.run(device.node.tick_ns(), [&] {
 		if (!tick_waits) {
 			tick_waits = true;
-			dev.run([&] {
+			dev.run([&] {	// the node's, then the coordinators' its device holds: one turn of the core
 				tick_waits = false;
-				tick();
+				device.tick(device_ns());
 			});
 		}
 		if (device_ns() - last_counts > 10000000000ULL || counts_asked) {	// every 10 s, or asked
@@ -292,15 +267,14 @@ try {
 		}
 		if (device_ns() - last_stalls >= 1000000000ULL) {
 			last_stalls = device_ns();
-			stalls.check(*protocol, last_stalls, net);
+			stalls.check(device.node, last_stalls);
 		}
-		memory.check(*protocol, cmp, net, me);
+		memory.check(device.node, cmp, net);
 	});
 	process_ending();
-	net.log(me + "asked to end (" + strsignal(ended_by) + ")");
+	log_own(std::string("asked to end (") + strsignal(ended_by) + ")");
 	counts();
-	return 0;	// its threads ended, its storage written, as what holds them goes (RowServer, RealCompute, ShardServer,
-			// DiskStorage)
+	return 0;	// its threads ended, its storage written, as what holds them goes (RealCompute, DiskStorage)
 } catch (const std::exception &e) {
 	std::println(stderr, "{}", e.what());
 	return 1;

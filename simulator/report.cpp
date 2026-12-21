@@ -72,7 +72,7 @@ void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &
 	uint64_t held = 0, held1 = 0;
 	NodeCounts cs;	// what the protocols at the end sent of values and pulled (node.h)
 	for (int n = 0; n < sim.layout.N; n++)
-		if (const Node *k = sim.nodes[n].protocol.get()) {
+		if (const Node *k = (sim.nodes[n].device ? &sim.nodes[n].device->node : nullptr)) {
 			held = std::max(held, k->counts().held_most), held1 = std::max(held1, k->counts().held_most_request);
 			cs.pushed += k->counts().pushed, cs.pushed_late += k->counts().pushed_late;
 			cs.answered += k->counts().answered, cs.pulls += k->counts().pulls, cs.said_no += k->counts().said_no;
@@ -110,22 +110,21 @@ void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &
 			 (cs.checkpoints_pushed_bytes + cs.checkpoints_answered_bytes) / 1e6, cs.kv_caches_given_bytes / 1e6,
 			 cs.repaired_bytes / 1e6, cs.bulk_asks);
 	}
-	std::string storage;	// fetches cut, the storage's checkpoints, what no coordinator was sent: said only when there were any
-	if (sim.net.fetches_cut || sim.checkpoints_lost || sim.checkpoints_refused || sim.read_back_ns) {
-		storage = std::format(" fetches_cut={} checkpoints_lost={} checkpoints_refused={} read_back_s={:.3f}",
-			 sim.net.fetches_cut, sim.checkpoints_lost,
+	std::string storage;	// the storage's checkpoints, what no coordinator was sent: said only when there were any
+	if (sim.checkpoints_lost || sim.checkpoints_refused || sim.read_back_ns) {
+		storage = std::format(" checkpoints_lost={} checkpoints_refused={} read_back_s={:.3f}", sim.checkpoints_lost,
 			 sim.checkpoints_refused, sim.read_back_ns / 1e9);
 	}
 	if (sim.storage_waited_ns)	// the storages' pieces, waiting for others'
 		storage += std::format(" storage_waited_s={:.3f}", sim.storage_waited_ns / 1e9);
-	if (sim.rows_remote || sim.rows_none)	// steps of stage 0 whose rows came from another node, or from none
-		storage += " rows_remote=" + std::to_string(sim.rows_remote) + " rows_none=" + std::to_string(sim.rows_none);
+	if (sim.rows_remote)	// steps of stage 0 whose rows came from another node
+		storage += " rows_remote=" + std::to_string(sim.rows_remote);
 	if (sim.net.to_unknown)	// what nodes could not send a requester whose address they had not learnt
 		storage += " to_unknown=" + std::to_string(sim.net.to_unknown);
 	if (sim.storages_wiped) {
 		uint64_t told = 0;
 		for (int n = 0; n < sim.layout.N; n++)
-			if (const Node *k = sim.nodes[n].protocol.get())
+			if (const Node *k = (sim.nodes[n].device ? &sim.nodes[n].device->node : nullptr))
 				told += k->counts().told_older;
 		storage += " wiped=" + std::to_string(sim.storages_wiped) + " learnt=" + std::to_string(sim.incarnations_learnt) +
 			   " told_older=" + std::to_string(told);

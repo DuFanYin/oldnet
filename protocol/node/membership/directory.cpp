@@ -113,6 +113,16 @@ std::vector<int> Directory::checkpoint_sources(int q) const
 	return by_number(std::move(out));
 }
 
+std::vector<int> Directory::shard_holders(int q) const
+{
+	std::vector<int> out;
+	if (q < 0 || q >= layout.S)
+		return out;
+	out = ready_on_[q];
+	out.insert(out.end(), stored[q].begin(), stored[q].end());
+	return by_number(std::move(out));
+}
+
 std::vector<int> Directory::storage_locations_off(int q) const
 {
 	std::vector<int> out;

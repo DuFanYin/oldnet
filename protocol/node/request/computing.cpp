@@ -165,7 +165,7 @@ Computing::Takes Computing::takes(const NodeRequest &c, const ValueName &n, cons
 	return Takes::ahead;
 }
 
-Computing::Next Computing::begin_step(NodeRequest &c, bool prompt_room, std::optional<int32_t> held_back)
+Computing::Next Computing::begin_step(NodeRequest &c, bool prompt_room, std::optional<int32_t> held_back, StepRowsSource &rows)
 {
 	if (!node.ready || !c.kv_cache().held() || c.kv_cache().snapshot_pending())
 		return Next::none;
@@ -175,7 +175,7 @@ Computing::Next Computing::begin_step(NodeRequest &c, bool prompt_room, std::opt
 	const int32_t i = c.kv_cache().done() + 1;
 	StepJob j;
 	Next next = Next::none;
-	if (g == 0 ? !job_from_tokens(c, i, prompt_room, held_back, j, next) : !job_from_input(c, g, i, j, next))
+	if (g == 0 ? !job_from_tokens(c, i, prompt_room, held_back, rows, j, next) : !job_from_input(c, g, i, rows, j, next))
 		return next;
 	j.request_id = c.id();
 	j.kv_cache_version = c.kv_cache().version();
@@ -189,7 +189,8 @@ Computing::Next Computing::begin_step(NodeRequest &c, bool prompt_room, std::opt
 // Step i at the first stage, as its job j: a chunk of the prompt (while the steps in flight allow, and the scheduler lets
 // it begin: prompts_at_once), or the token generated last. False: not now (next: WAIT, its input not
 // here)
-bool Computing::job_from_tokens(NodeRequest &c, int32_t i, bool prompt_room, std::optional<int32_t> held_back, StepJob &j, Next &next)
+bool Computing::job_from_tokens(NodeRequest &c, int32_t i, bool prompt_room, std::optional<int32_t> held_back, StepRowsSource &rows, StepJob &j,
+				Next &next)
 {
 	if (!c.shape().has_request() || i > c.shape().last())
 		return false;
@@ -216,21 +217,29 @@ bool Computing::job_from_tokens(NodeRequest &c, int32_t i, bool prompt_room, std
 		}
 		j.tokens = { c.values().token_of(i - 1) };
 	}
-	return true;
+	return rows_of(c, i, j, j.tokens, rows, j.rows);
 }
 
 // Step i at stage g after the first, as its job j: from its input, what stage g - 1 handed on (taken: the nodes that
 // made it keep it), and the tokens of the prompt's next chunk if its input is here already. False: its input is not
-// here, or not of this KV cache (next: WAIT)
-bool Computing::job_from_input(NodeRequest &c, int g, int32_t i, StepJob &j, Next &next)
+// here, or not of this KV cache (next: WAIT); its rows not here (they are asked for: NONE), the input left
+bool Computing::job_from_input(NodeRequest &c, int g, int32_t i, StepRowsSource &rows, StepJob &j, Next &next)
 {
 	if (!c.computing().has_input(i, c.shape(), c.values(), node.layout, node.shard)) {
 		next = Next::wait;
 		return false;
 	}
 	const ValueRoles r = node.roles();
+	if (const Value *in = c.values().of(*r.handed_in(i)); in && in->pos == c.kv_cache().n_past()) {
+		std::vector<int32_t> tokens;	// the step's, as its input carries them
+		StepJob at;
+		at.pos = in->pos;
+		at.T = in->T;
+		if (hidden_of(*in->data, in->T, tokens, nullptr) && !rows_of(c, i, at, tokens, rows, j.rows))
+			return false;
+	}
 	const Value v = c.values_.take(*r.handed_in(i));	// used: the nodes that made it keep it
-	if (v.pos != c.kv_cache().n_past() || !hidden_of(v.data, v.T, j.tokens, &j.hidden)) {	// logged once: gone, to be pulled again
+	if (v.pos != c.kv_cache().n_past() || !hidden_of(*v.data, v.T, j.tokens, &j.hidden)) {	// logged once: gone, to be pulled again
 		log.logf("WRONG: request {} step {}: input at {}, the KV cache at {}", c.id(), i, v.pos, c.kv_cache().n_past());
 		next = Next::wait;
 		return false;
@@ -245,8 +254,34 @@ bool Computing::job_from_input(NodeRequest &c, int g, int32_t i, StepJob &j, Nex
 	if (i + 1 < c.shape().M()) {
 		const Value *nx = c.values().of(*r.handed_in(i + 1));
 		if (nx && nx->T > 0)
-			hidden_of(nx->data, nx->T, j.next, nullptr);
+			hidden_of(*nx->data, nx->T, j.next, nullptr);
 	}
+	return true;
+}
+
+bool Computing::rows_of(const NodeRequest &c, int32_t i, const StepJob &j, const std::vector<int32_t> &tokens, StepRowsSource &rows,
+			std::vector<char> &out) const
+{
+	const int g = node.layout.stage(node.shard);
+	if (!node.layout.reads_tables(g) || node.layout.holds_tables(node.id, g))
+		return true;
+	// the tokens before the step its rows are of: the prompt's, then those generated (the token of position p past the
+	// prompt is that of step M - 1 + p - its length)
+	const int h = std::min(cmp.rows_history(g), j.pos);
+	const auto &prompt = c.shape().prompt();
+	std::vector<int32_t> all;
+	all.reserve((size_t)h + tokens.size());
+	for (int32_t p = j.pos - h; p < j.pos; p++) {
+		const int32_t t = p < (int32_t)prompt.size() ? prompt[(size_t)p] : c.values().token_of(c.shape().M() - 1 + p - (int32_t)prompt.size());
+		if (t == no_token)
+			return false;
+		all.push_back(t);
+	}
+	all.insert(all.end(), tokens.begin(), tokens.end());
+	std::optional<std::vector<char>> got = rows.take(c, i, j.T, std::move(all));
+	if (!got)
+		return false;
+	out = std::move(*got);
 	return true;
 }
 
@@ -357,7 +392,7 @@ Computing::Begin Computing::reduce_begin(NodeRequest &c)
 		return {};
 	if (const int32_t tok = c.values().token_of(i); p.token && tok != no_token && !p.segments.back().made(c.values())) {
 		Value v;
-		v.data = argmax_bytes(LocalArgmax{ tok, 0.0f });
+		v.data = bytes_of(argmax_bytes(LocalArgmax{ tok, 0.0f }));
 		v.pos = c.computing().pos();
 		v.T = c.computing().T();
 		c.values_.put(*p.segments.back().out, std::move(v));
@@ -368,7 +403,7 @@ Computing::Begin Computing::reduce_begin(NodeRequest &c)
 		Begin b;
 		b.summed = summed(c, j, sum);
 		c.computing_.computes_from(node.now());
-		cmp.allreduce_in(c.id(), c.kv_cache().version(), i, j, AllreduceInput::of_sum(std::vector<char>(c.values().at(sum).data)));
+		cmp.allreduce_in(c.id(), c.kv_cache().version(), i, j, AllreduceInput::of_sum(std::vector<char>(*c.values().at(sum).data)));
 		return b;
 	}
 	return { at, std::nullopt };
@@ -393,7 +428,7 @@ Computing::Segment Computing::reduce_segment(NodeRequest &c, size_t at)
 	case AllreduceSegment::How::bests: {
 		std::vector<char> d = c.computing().head_rows();
 		for (const ValueName &n : s.in) {
-			const std::vector<char> &b = c.values().at(n).data;
+			const std::vector<char> &b = *c.values().at(n).data;
 			d.insert(d.end(), b.begin(), b.end());
 		}
 		c.values_.put(*s.out, c.computing().value_made(std::move(d), node.now()));
@@ -404,9 +439,9 @@ Computing::Segment Computing::reduce_segment(NodeRequest &c, size_t at)
 		std::vector<std::vector<char>> parts;
 		for (size_t k = 0; k < s.in.size(); k++)
 			if ((int)k == s.mine)
-				parts.push_back(c.values().at(s.in[k]).data);
+				parts.push_back(*c.values().at(s.in[k]).data);
 			else
-				parts.push_back(c.values_.take(s.in[k]).data);
+				parts.push_back(*c.values_.take(s.in[k]).data);
 		c.computing_.adding_begins((int)j);
 		c.computing_.computes_from(node.now());
 		cmp.allreduce_in(c.id(), c.kv_cache().version(), i, j,
@@ -417,7 +452,7 @@ Computing::Segment Computing::reduce_segment(NodeRequest &c, size_t at)
 	case AllreduceSegment::How::slices: {
 		std::vector<const std::vector<char> *> slices;
 		for (const ValueName &n : s.in)
-			slices.push_back(&c.values().at(n).data);
+			slices.push_back(c.values().at(n).data.get());
 		std::vector<char> whole = join_slices(slices, c.computing().own());
 		const std::optional<ValueName> out = s.out;	// summed_slices may end the plan, and s with it
 		const bool fresh = c.values_.try_put(*out, c.computing().value_made(std::vector<char>(whole), node.now())).second;
@@ -447,7 +482,7 @@ Computing::Summed Computing::sum_out(NodeRequest &c, uint32_t allreduce, std::ve
 	const ValueName n = node.roles().sum_here(allreduce, step, sliced);
 	if (!sliced) {
 		Value v;
-		v.data = std::move(s);
+		v.data = bytes_of(std::move(s));
 		v.pos = c.computing().pos();
 		v.T = c.computing().T();
 		const bool fresh = c.values_.try_put(n, std::move(v)).second;	// one that came meanwhile stays
@@ -459,7 +494,7 @@ Computing::Summed Computing::sum_out(NodeRequest &c, uint32_t allreduce, std::ve
 	}
 	c.computing_.waits_from(now);	// for the other slices of the sum (the sum whole: it goes on with it)
 	Value v;
-	v.data = std::move(s);
+	v.data = bytes_of(std::move(s));
 	v.pos = c.computing().pos();
 	v.T = c.computing().T();
 	v.mine = true;
@@ -535,13 +570,13 @@ void Computing::head_next(NodeRequest &c)
 		const ValueName n = *e;
 		const Value &v = c.values().at(n);
 		const size_t head = hidden_header_bytes(v.T);
-		if (v.data.size() < head) {	// logged once: it goes, to be pulled again
-			log.logf("WRONG: request {} step {}: the head's input of {} bytes, {} tokens", c.id(), n.step, v.data.size(), v.T);
+		if (v.data->size() < head) {	// logged once: it goes, to be pulled again
+			log.logf("WRONG: request {} step {}: the head's input of {} bytes, {} tokens", c.id(), n.step, v.data->size(), v.T);
 			c.values_.drop(n);
 			continue;
 		}
 		c.head_.begin(n.step);
-		cmp.head(c.id(), c.head().step(), std::vector<char>(v.data.begin() + (long)head, v.data.end()));
+		cmp.head(c.id(), c.head().step(), std::vector<char>(v.data->begin() + (long)head, v.data->end()));
 		return;
 	}
 }
@@ -558,7 +593,7 @@ std::optional<ValueName> Computing::make_head_part(NodeRequest &c, int32_t step,
 	const Value *in = c.values().of(e);
 	if (argmax.size() == local_argmax_bytes && !c.values().has(n)) {
 		Value v;
-		v.data = std::move(argmax);
+		v.data = bytes_of(std::move(argmax));
 		if (in) {
 			v.pos = in->pos;
 			v.T = in->T;

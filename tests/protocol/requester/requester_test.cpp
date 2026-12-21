@@ -15,7 +15,7 @@ TEST(requester)
 	const Settings set = settings_for_tests();
 	Cap net;
 	const int me = 2 * layout.N;
-	Requester q(layout, set, net, me, 1, std::vector<int32_t>(20, 5), 3);
+	TestRequester q(layout, set, net, me, 1, std::vector<int32_t>(20, 5), 3);
 	q.start(1 * S);
 	CHECK(net.of(MsgKind::request).size() == (size_t)layout.N);
 	Request r;
@@ -32,7 +32,7 @@ TEST(requester)
 	q.message(2 * S, token(layout.coordinator_of(5), 0, 70));
 	CHECK(q.tokens().out() == std::vector<int32_t>{ 70 });	// from coordinator 5's endpoint, which it asks first now (below)
 	CHECK(net.logged("requester 16: request 1 token 0 (from coordinator 5)"));
-	net.out.clear();
+	net.forget_sent();
 	q.tick(2 * S + S / 2);
 	CHECK(net.of(MsgKind::pull).empty());
 	q.tick(3 * S + 1);
@@ -60,20 +60,20 @@ TEST(request_lost)
 		pull.h.attempt = make_attempt(1, -1);
 		pull.h.src = x->requester;
 		pull.data = ask_data({ ValueName{ v_token, 0, 0, 3 } });
-		x->io.out.clear();
+		x->io.forget_sent();
 		x->n->message(3 * S, std::move(pull));
 		bool asked = false;
-		for (const auto &[to, m] : x->io.out) {
+		for (const auto &[to, m] : x->io.sent()) {
 			std::vector<ValueName> names;
 			asked = asked || (to == x->requester && m.h.type == MsgKind::pull && pulled_names(m, names) && names.size() == 1 &&
 					  names[0].kind == v_request);
 		}
 		CHECK(asked);
-		x->io.out.clear();
+		x->io.forget_sent();
 		for (uint64_t k = 1; k <= 20; k++)
 			x->n->tick(3 * S + k * 100 * ns_per_ms);
 		bool pulled = false;		// of the node of its shard it heard (the mate): it hears no coordinator
-		for (const auto &[to, m] : x->io.out) {
+		for (const auto &[to, m] : x->io.sent()) {
 			std::vector<ValueName> names;
 			pulled = pulled || (to == x->layout.home(x->x) && m.h.type == MsgKind::pull && pulled_names(m, names) &&
 					    std::any_of(names.begin(), names.end(), [](const ValueName &n) { return n.kind == v_request; }));
@@ -84,9 +84,9 @@ TEST(request_lost)
 	const Layout layout = ring_layout(2, 2, 8, 2);
 	const Settings set = settings_for_tests();
 	Cap net;
-	Requester q(layout, set, net, 2 * layout.N, 1, std::vector<int32_t>(20, 5), 3);
+	TestRequester q(layout, set, net, 2 * layout.N, 1, std::vector<int32_t>(20, 5), 3);
 	q.start(1 * S);
-	net.out.clear();
+	net.forget_sent();
 	Msg pull = make_msg(MsgKind::pull, 1, 0, 0, 0);
 	pull.h.src = 6;
 	pull.data = ask_data({ ValueName{ v_request, 0, 0, 0 } });

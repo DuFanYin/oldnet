@@ -56,13 +56,13 @@ TEST(yields_coordinator_role)
 		s.n->message(due + S, s.poll_of_coordinator_on(after, due + S));
 		CHECK(s.io.ended.empty() && s.n->assignment().holds_coordinator(1));
 	}
-	const size_t out_before = s.io.out.size();
+	const size_t out_before = s.io.sent().size();
 	s.n->message(due + 2 * S, s.poll_of_coordinator_on(layout_first_coordinator(s.layout, 1), due + 2 * S));
 	CHECK(s.io.ended == std::vector<uint32_t>{ 1 } && !s.n->assignment().holds_coordinators());
 	CHECK(s.n->assignment().shard() == s.layout.home(second) && s.n->assignment().ready() && s.io.loads == 1);
 	CHECK(s.io.logged("this one steps down") && s.io.logged(", ready"));
 	bool asked = false;
-	for (size_t i = out_before; i < s.io.out.size(); i++)
-		asked = asked || (s.io.out[i].second.h.type == MsgKind::record && why_of(s.io.out[i].second) == rec_ready);
+	for (size_t i = out_before; i < s.io.sent().size(); i++)
+		asked = asked || (s.io.sent()[i].second.h.type == MsgKind::record && why_of(s.io.sent()[i].second) == rec_ready);
 	CHECK(asked);
 }

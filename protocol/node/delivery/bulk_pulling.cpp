@@ -86,35 +86,52 @@ void BulkPacing::piece(const BulkPiece &p, std::map<uint32_t, RequestDelivery> &
 	ask_pieces(requests);
 }
 
+BulkDue bulk_due(const IncomingValue &k, int src, const NodeContext &node, const Downlink &down)
+{
+	const IncomingValue::BulkPull &a = k.asked;
+	if (!node.contacts.alive(src, node.now()) ||
+	    (a.waiting > 0 && node.clock.reached(std::max(a.since, a.told) + ms_ns(node.set.failure_timeout_ms))))
+		return BulkDue::gone;
+	if (a.waiting <= 0)
+		return BulkDue::none;
+	const uint64_t due = std::max(a.came_t >= a.t ? a.came_t + ms_ns(node.set.missing_timeout_ms) + down.answer_time(src)
+						      : a.t + ms_ns(node.set.ask_after_ms),
+				      a.told);
+	return node.clock.reached(due) ? BulkDue::missing : BulkDue::none;
+}
+
 // In flight, at the taker: the rest of what comes to it in pieces, asked of each giver by piece (PullMode::these), so that
 // the pieces asked and not come are at most its window (Downlink::window, of the longest trip among the givers asked):
 // its link down, not its givers', sets the pace, however many give at once, and a value to it waits behind a
 // millisecond of them at most. Asked a batch at a time (a millisecond of the link, or a quarter of the window if
-// more; less only for the last of one) once there is room for it; what it takes as its KV cache before the copies it
-// keeps, those of one kind in turn, a batch each; of each, the missing pieces first, then the next in order. None of one
-// whose giver said those asked wait on its link up (told): what more is asked would wait behind them.
+// more; less only for the last of one) once there is room for it; what it takes as its KV cache and the shard it loads
+// before the copies it keeps, those of one kind in turn, a batch each; of each, the missing pieces first, then the next
+// in order. None of one whose giver said those asked wait on its link up (told): what more is asked would wait behind
+// them.
 void BulkPacing::ask_pieces(std::map<uint32_t, RequestDelivery> &requests)
 {
 	const uint64_t now = bulk.node.now();
 	struct T {
-		RequestDelivery *d;
+		Receiving *rcv;
+		RequestTag tag;
 		ValueName n;
 		const IncomingValue *k;
 		int src;
 	};
 	std::vector<T> by[2];
 	int waiting = 0;
-	for (auto &[r, d] : requests) {
-		const NodeRequest &c = d.request;
-		for (const auto &[n, k] : d.receiving.all_incoming()) {
-			if (!ValueRoles::bulk(n) || k.from.empty() || !k.asked.rounds)
-				continue;
-			waiting += k.asked.waiting;
-			const int cls = bulk_class(c, n, bulk.checkpoints, bulk.node);
-			if (cls >= 0 && bulk.node.contacts.alive(k.from.begin()->first, now) && k.to_ask() > 0 && bulk.node.clock.reached(k.asked.told))
-				by[cls].push_back(T{ &d, n, &k, k.from.begin()->first });
-		}
-	}
+	auto take = [&](Receiving &rcv, const RequestTag &tag, int cls, const ValueName &n, const IncomingValue &k) {
+		if (!ValueRoles::bulk(n) || k.from.empty() || !k.asked.rounds)
+			return;
+		waiting += k.asked.waiting;
+		if (cls >= 0 && bulk.node.contacts.alive(k.from.begin()->first, now) && k.to_ask() > 0 && bulk.node.clock.reached(k.asked.told))
+			by[cls].push_back(T{ &rcv, tag, n, &k, k.from.begin()->first });
+	};
+	for (auto &[r, d] : requests)
+		for (const auto &[n, k] : d.receiving.all_incoming())
+			take(d.receiving, d.request.tag(now), bulk_class(d.request, n, bulk.checkpoints, bulk.node), n, k);
+	for (const auto &[n, k] : ranges.all_incoming())	// of no request
+		take(ranges, RequestTag{}, 0, n, k);
 	std::vector<T> &ts = by[0].empty() ? by[1] : by[0];
 	if (ts.empty())
 		return;
@@ -130,46 +147,39 @@ void BulkPacing::ask_pieces(std::map<uint32_t, RequestDelivery> &requests)
 		turn = (turn + j + 1) % ts.size();
 		const int before = t.k->asked.waiting;
 		int asked_again = 0;
-		PullItem w = t.d->receiving.ask_pieces(t.n, batch, now, asked_again);
+		PullItem w = t.rcv->ask_pieces(t.n, batch, now, asked_again, these_span_most((size_t)link.datagram_max));
 		if (!w.count)
 			continue;
 		room -= t.k->asked.waiting - before;
 		bulk.counts.repaired += (uint64_t)asked_again;
-		bulk.counts.repaired_bytes += (uint64_t)asked_again * (uint64_t)link.datagram_max;
+		bulk.counts.repaired_bytes += (uint64_t)asked_again * (uint64_t)link.piece_max();
 		bulk.counts.bulk_asks++;
-		Msg m = bulk.transport.msg(MsgKind::pull, t.d->request.tag(now));
+		Msg m = bulk.transport.msg(MsgKind::pull, t.tag);
 		encode(m, PullMsg{ 0, { w } });
 		bulk.transport.ask_via(t.k->asked.via, t.src, std::move(m));	// the way its pieces come
 	}
 }
 
 // The attempt's start, Where: a checkpoint partly in (or a KV cache given, node_kv_cache.cpp), its pieces of the node they came
-// from (its copy: another node's may not be of the same bytes), the rest asked of it at this node's pace (ask_pieces).
-// The pieces asked and not come are missing, and asked again, when nothing came for missing_timeout_ms and as long as
-// that node's answer takes (Downlink::answer_time), once some came since the last ask; when nothing came since it, after ask_after_ms; not
-// before the time that node said they wait on its link up till (told). Of a node that has failed, or has said it has
-// not it, or has sent nothing asked, nor said it waits, for failure_timeout_ms, no more: what came of it goes, and a
-// checkpoint waited for is pulled again. One it takes no more (it has it, or no longer pulls or keeps it): what came
-// of it goes.
+// from (its copy: another node's may not be of the same bytes), the rest asked of it at this node's pace (ask_pieces),
+// what is missing asked again as bulk_due has it. Of a node gone (bulk_due), or that has said it has not it, no more:
+// what came of it goes, and a checkpoint waited for is pulled again. One it takes no more (it has it, or no longer pulls
+// or keeps it): what came of it goes.
 void BulkPulling::review_pieces(const ValueName &n)
 {
-	const uint64_t now = node.now();
 	const IncomingValue *k = receiving.incoming_of(n);
 	if (!k || k->from.empty())
 		return;
 	const int src = k->from.begin()->first;
 	const PullReply said = c.heard.answers.reply(n, src);
-	const IncomingValue::BulkPull &a = k->asked;
-	if (bulk_class(c, n, checkpoints, node) < 0 || !node.contacts.alive(src, now) || (said != PullReply::none && said != PullReply::has && said != PullReply::in_flight) ||
-	    (a.waiting > 0 && node.clock.reached(std::max(a.since, a.told) + ms_ns(node.set.failure_timeout_ms)))) {
+	const BulkDue due = bulk_due(*k, src, node, down);
+	if (bulk_class(c, n, checkpoints, node) < 0 || (said != PullReply::none && said != PullReply::has && said != PullReply::in_flight) ||
+	    due == BulkDue::gone) {
 		receiving.drop_incoming(n);
 		receiving.pieces_dropped(n);
 		return;
 	}
-	if (a.waiting <= 0)
-		return;
-	const uint64_t due = std::max(a.came_t >= a.t ? a.came_t + ms_ns(node.set.missing_timeout_ms) + down.answer_time(src) : a.t + ms_ns(node.set.ask_after_ms), a.told);
-	if (!node.clock.reached(due))
+	if (due != BulkDue::missing)
 		return;
 	counts.pulled_pieces++;
 	receiving.all_missing(n);

@@ -47,6 +47,9 @@ struct Directory {
 	// these are where a node looks first, with those its coordinator told it of (KvCacheSource::locations)
 	std::vector<int> checkpoint_sources(int q) const;
 	std::vector<int> storage_locations_off(int q) const;	// whose storage holds shard q (the layout's) and not on it
+	// whose storage holds shard q's weights: by the layout, or ready on it (a node loads only a shard its storage
+	// holds); by number, not this node. Their records tell only coordinators what else their storage holds
+	std::vector<int> shard_holders(int q) const;
 
 	// Anti-entropy. own: the version of this node's own record
 	void restart(uint32_t incarnation);	// this node's life begins: none told or taken from yet

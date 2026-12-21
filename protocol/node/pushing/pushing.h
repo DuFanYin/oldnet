@@ -119,7 +119,7 @@ private:
 	struct InTurn {
 		int to;
 		const MsgHeader *h;
-		const std::vector<char> *data;	// alive while it is sent
+		Bytes data;
 		int again = 0;
 	};
 	void send_in_turn(const std::vector<InTurn> &to);

@@ -30,6 +30,15 @@ struct AllreduceAt {
 };
 AllreduceAt next_allreduce(const NodeRequest &c, const ValueRoles &r);
 
+// The rows of the tables a step reads (v_rows), on a node of a stage that reads tables it does not hold
+// (Layout::holds_tables): had of a node that holds them, as delivery asks them (TableRowsPulling)
+struct StepRowsSource {
+	virtual ~StepRowsSource() = default;
+	// request c's step i, of these tokens (the step's T, after those before them its rows are of: ComputeSide::rows_history):
+	// its rows, taken, if they are here; else none, and they are asked for (the step begins once they come)
+	virtual std::optional<std::vector<char>> take(const NodeRequest &c, int32_t i, int T, std::vector<int32_t> &&tokens) = 0;
+};
+
 // Computing (computing.cpp): the rules of computing a request's steps on this node. They hold no KV cache: they read and
 // write a request's things up to its step (NodeRequest) and call the compute side; what is made here is handed back to
 // the core, which pushes it (Pushing) and looks at what the request waits for (Pulling) in its order. The node's memory
@@ -59,9 +68,11 @@ public:
 	// The next step, if it can begin (the scheduling's policies, at stage 0: prompt_room, room for it among the requests in
 	// their prompt; held_back, the token the steps in flight hold it back for: Policies): begun, or not now; computing a
 	// step already, its all-reduce gathered (GATHER: Node::gather); its input not here, what it waits for looked at (WAIT:
-	// Node::look_at_wait); BEGUN: a step began (the loop tells catching up: CatchingUp::step_begins)
+	// Node::look_at_wait); BEGUN: a step began (the loop tells catching up: CatchingUp::step_begins). On a stage that reads
+	// tables this node does not hold, a step begins with its rows (rows; StepJob::rows): not here, it is not begun (NONE),
+	// its input left where it is
 	enum class Next : uint8_t { none, begun, gather, wait };
-	Next begin_step(NodeRequest &c, bool prompt_room, std::optional<int32_t> held_back);
+	Next begin_step(NodeRequest &c, bool prompt_room, std::optional<int32_t> held_back, StepRowsSource &rows);
 
 	// What the compute side gives back of the step being computed. Its partial sum of an all-reduce, kept: a value made
 	// whole or in slices, pushed by the loop (Node::value_made, Pushing::push_slices), or a partner's of the head (NONE)
@@ -122,8 +133,13 @@ private:
 	void next_input_missing(const NodeRequest &c, std::optional<int32_t> held_back, std::vector<ValueName> &out) const;
 	void partials_missing(const NodeRequest &c, uint32_t j, int32_t i, int T, std::vector<ValueName> &out) const;
 	void first_step_missing(const NodeRequest &c, std::optional<int32_t> held_back, std::vector<ValueName> &out) const;
-	bool job_from_tokens(NodeRequest &c, int32_t i, bool prompt_room, std::optional<int32_t> held_back, StepJob &j, Next &next);
-	bool job_from_input(NodeRequest &c, int g, int32_t i, StepJob &j, Next &next);
+	bool job_from_tokens(NodeRequest &c, int32_t i, bool prompt_room, std::optional<int32_t> held_back, StepRowsSource &rows, StepJob &j,
+			     Next &next);
+	bool job_from_input(NodeRequest &c, int g, int32_t i, StepRowsSource &rows, StepJob &j, Next &next);
+	// step i's rows into j.rows, of its tokens (j.pos, j.T, these), if this node needs them (its stage reads tables it does
+	// not hold): false while they are not here (asked for), or the tokens before the step its rows are of are not here
+	bool rows_of(const NodeRequest &c, int32_t i, const StepJob &j, const std::vector<int32_t> &tokens, StepRowsSource &rows,
+		     std::vector<char> &out) const;
 	bool gathered(NodeRequest &c, const AllreduceSegment &s);
 	SumMade summed(NodeRequest &c, uint32_t allreduce, const ValueName &sum);
 	SumMade summed_slices(NodeRequest &c, uint32_t allreduce);

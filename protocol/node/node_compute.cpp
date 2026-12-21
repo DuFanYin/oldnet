@@ -9,6 +9,25 @@
 namespace protocol {
 
 // The request came: taken (RequestActions::pull_request), the tokens it carries kept, and the request goes on
+// The request itself, whole or in pieces (pieces.h): taken once whole (request_in); a piece of it while this node has it
+// goes. A piece lost is not asked for: this node pulls the request again while it lacks it (Pulling::pull_request_of).
+void Node::request_msg_in(RequestDelivery &d, Msg &&m)
+{
+	if (m.h.part == 0) {
+		request_in(d, m);
+		return;
+	}
+	if (d.request.shape().has_request() ||
+	    d.request_pieces.add(clock_.now(), m.h.src, m, (size_t)link.piece_max()) != IncomingValue::PieceOutcome::whole)
+		return;
+	Msg whole;
+	whole.h = m.h;
+	whole.h.part = 0;
+	whole.data = d.request_pieces.whole();
+	d.request_pieces = IncomingValue{};
+	request_in(d, whole);
+}
+
 void Node::request_in(RequestDelivery &d, const Msg &m)
 {
 	NodeRequest &c = d.request;
@@ -26,7 +45,7 @@ void Node::request_in(RequestDelivery &d, const Msg &m)
 void Node::schedule(RequestDelivery &d)
 {
 	NodeRequest &c = d.request;
-	switch (computing.begin_step(c, policies_.prompt_room(c), policies_.held_back_by(c, works_from(c) + 1))) {
+	switch (computing.begin_step(c, policies_.prompt_room(c), policies_.held_back_by(c, works_from(c) + 1), rows_pulling_)) {
 	case Computing::Next::begun:	// caught up, if it was catching up and its input was not pulled whole
 		d.catching.step_begins(c.computing().step());
 		break;
@@ -120,7 +139,7 @@ RequestDelivery *Node::computing_step(uint32_t load_epoch, uint32_t request_id, 
 void Node::partial_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step,
 		       uint32_t allreduce, std::vector<char> &&partial, size_t own)
 {
-	clock_.event_at(t);
+	const Event e(*this, t);
 	RequestDelivery *cp = computing_step(load_epoch, request_id, kv_cache_version, step);
 	if (!cp)
 		return;
@@ -143,7 +162,7 @@ void Node::partial_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uin
 void Node::sum_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step,
 		   uint32_t allreduce, std::vector<char> &&s)
 {
-	clock_.event_at(t);
+	const Event e(*this, t);
 	RequestDelivery *cp = computing_step(load_epoch, request_id, kv_cache_version, step);
 	if (!cp || s.empty())
 		return;
@@ -163,7 +182,7 @@ void Node::sum_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_
 void Node::hidden_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step,
 		      std::vector<char> &&hidden)
 {
-	clock_.event_at(t);
+	const Event e(*this, t);
 	RequestDelivery *cp = computing_step(load_epoch, request_id, kv_cache_version, step);
 	if (!cp)
 		return;
@@ -173,7 +192,7 @@ void Node::hidden_out(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint
 
 void Node::head_made(uint64_t t, uint32_t load_epoch, uint32_t request_id, int32_t step, std::vector<char> &&argmax)
 {
-	clock_.event_at(t);
+	const Event e(*this, t);
 	auto it = requests_.find(request_id);
 	if (load_epoch != assignment_.load_epoch() || it == requests_.end() || it->second.request.head().step() != step)
 		return;
@@ -191,7 +210,7 @@ void Node::head_made(uint64_t t, uint32_t load_epoch, uint32_t request_id, int32
 // next step
 void Node::done(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version, int32_t step, StepResult &&result)
 {
-	clock_.event_at(t);
+	const Event e(*this, t);
 	RequestDelivery *cp = computing_step(load_epoch, request_id, kv_cache_version, step);
 	if (!cp)
 		return;
@@ -212,7 +231,7 @@ void Node::done(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t k
 // failed): as if it had none
 void Node::kv_cache_lost(uint64_t t, uint32_t load_epoch, uint32_t request_id, uint32_t kv_cache_version)
 {
-	clock_.event_at(t);
+	const Event e(*this, t);
 	RequestDelivery *d = request_of_kv_cache(load_epoch, request_id, kv_cache_version);
 	if (!d)
 		return;

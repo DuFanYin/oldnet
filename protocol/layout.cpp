@@ -81,15 +81,4 @@ Layout block_layout(int G, int P, int N, int c)
 	return layout;
 }
 
-std::vector<int> rows_order(const Layout &layout, int n, int g)
-{
-	std::vector<int> out;
-	for (int k = 1; k <= layout.N; k++) {
-		const int h = (n + k) % layout.N;
-		if (h != n && layout.holds_tables(h, g))
-			out.push_back(h);
-	}
-	return out;
-}
-
 }	// namespace protocol

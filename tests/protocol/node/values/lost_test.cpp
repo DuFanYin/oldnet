@@ -21,7 +21,7 @@ TEST(lost)
 		Layout layout = ring_layout(2, 2, 8, 2);
 		Settings set = settings_for_tests();
 		FakeIo io;
-		Node n(layout, default_link, set, 4, io, io, io, io);
+		TestNode n(layout, default_link, set, 4, io);
 		n.start(1 * S, 1, layout.stores[4]);
 		n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 		uint64_t t = 2 * S;
@@ -51,7 +51,7 @@ TEST(lost)
 			Msg m = record_msg(r, x, no ? rec_no : rec_periodic);
 			m.h.request_id = 1;
 			m.data = record_data(r, names);
-			n.message(t, std::move(m));
+			n.message(std::max(t, io.now), std::move(m));	// as it comes: the device's time, once what it answers has left
 		};
 		for (const auto &[x, a] : says)
 			told(x, false);
@@ -69,23 +69,20 @@ TEST(lost)
 		// sent as it takes an answer too; every node tells its record every second
 		auto run = [&](uint64_t until) {
 			for (; t < until; t += n.tick_ns()) {
-				io.out.clear();
 				if (t % S < n.tick_ns())	// its coordinator polls every period: the node does not take its role over
 					n.message(t, poll_msg(1, make_attempt(1, -1)));
 				n.tick(t);
-				for (size_t i = 0; i < io.out.size(); i++) {
-					const int x = io.out[i].first;
-					const Msg m = io.out[i].second;
+				io.deliver([&](int x, const Msg &m) {
 					std::vector<ValueName> names;
 					auto of_want = [&](const ValueName &w) {
 						return w.kind == want.kind && w.allreduce == want.allreduce && w.at == want.at && w.step == want.step;
 					};
 					if (m.h.type != MsgKind::pull || !pulled_names(m, names) || !std::any_of(names.begin(), names.end(), of_want))
-						continue;
+						return;
 					pulled.insert(x);
 					if (says.count(x) && !(silent && x == 5) && (x != 6 || six_answers))
 						told(x, true);
-				}
+				}, t + n.tick_ns() - 1);	// what leaves before the next tick
 				if (t % S < n.tick_ns())
 					for (const auto &[x, a] : says)
 						told(x, false);
@@ -133,13 +130,13 @@ TEST(lost_partly_in)
 	const std::vector<Msg> vs = datagrams(value_from(a1, { 4, 1, 1 }, 5), 2);
 	b.n->message(++b.t, Msg(vs[0]));	// its first piece, from node 5; the second lost
 	CHECK(d.receiving.incoming(a1));
-	b.io.out.clear();
+	b.fresh();
 	bool asked = false;
 	const uint64_t t0 = b.t;
 	for (uint64_t t = t0 + ns_per_ms; t < t0 + 3 * S && !c.wait().lost(); t += 5 * ns_per_ms) {
 		b.n->tick(t);
 		const auto p = pulls_of(b.io);
-		b.io.out.clear();
+		b.fresh();
 		b.t = t;
 		for (const auto &[x, w] : p) {
 			asked = asked || std::any_of(w.begin(), w.end(), [&](const PullItem &o) { return o.name == a1 && o.how != PullMode::these; });

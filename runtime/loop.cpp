@@ -49,7 +49,7 @@ Loop::~Loop()
 			close(fd);
 }
 
-void Loop::post(std::function<void()> f)
+void Loop::post(std::move_only_function<void()> f)
 {
 	{
 		std::lock_guard<std::mutex> g(mu);

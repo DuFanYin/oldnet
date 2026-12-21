@@ -5,6 +5,8 @@
 
 namespace protocol {
 
+constexpr size_t name_bytes = 12;	// a name's, as put_names writes it
+
 static void put_names(WireWriter &w, const std::vector<ValueName> &names)
 {
 	w.put<int32_t>((int32_t)names.size());
@@ -201,6 +203,19 @@ static bool unpack_poll(const std::vector<char> &d, PollData &p)
 	return r.ok;
 }
 
+// a PullMode::these item's bitmap as packed: from its first piece, as far as the value goes
+static int bitmap_bytes(const PullItem &x)
+{
+	const int first = std::min<int>(x.first, x.count);
+	return std::min<int>((int)x.pieces.size(), (x.count - first + 7) / 8);
+}
+
+// an item's bytes as packed (pack_wants)
+static size_t item_bytes(const PullItem &x)
+{
+	return 12 + (x.how == PullMode::these ? 6 + (size_t)bitmap_bytes(x) : 0);
+}
+
 static std::vector<char> pack_wants(const std::vector<PullItem> &wants)
 {
 	WireWriter w;
@@ -213,9 +228,9 @@ static std::vector<char> pack_wants(const std::vector<PullItem> &wants)
 		w.put<int32_t>(x.name.at);
 		w.put<int32_t>(x.name.step);
 		if (x.how == PullMode::these) {
-			const int first = std::min<int>(x.first, x.count), bytes = std::min<int>((int)x.pieces.size(), (x.count - first + 7) / 8);
+			const int bytes = bitmap_bytes(x);
 			w.put<uint16_t>(x.count);
-			w.put<uint16_t>((uint16_t)first);
+			w.put<uint16_t>((uint16_t)std::min<int>(x.first, x.count));
 			w.put<uint16_t>((uint16_t)bytes);
 			for (int i = 0; i < bytes; i++)
 				w.put<uint8_t>(x.pieces[i]);
@@ -561,6 +576,29 @@ bool decode(const Msg &m, PullMsg &p)
 	return unpack_wants(m.data, p.items);
 }
 
+std::vector<Msg> pull_msgs(const Msg &head, const PullMsg &p, size_t max)
+{
+	std::vector<Msg> out;
+	PullMsg part{ p.waited_ms, {} };
+	size_t bytes = sizeof(int32_t);
+	auto flush = [&] {
+		Msg m = head;
+		encode(m, part);
+		out.push_back(std::move(m));
+		part.items.clear();
+		bytes = sizeof(int32_t);
+	};
+	for (const PullItem &x : p.items) {
+		if (!part.items.empty() && bytes + item_bytes(x) > max)
+			flush();
+		part.items.push_back(x);
+		bytes += item_bytes(x);
+	}
+	if (!part.items.empty())
+		flush();
+	return out;
+}
+
 void encode(Msg &m, const RecordMsg &r)
 {
 	m.h.flags = (uint16_t)((m.h.flags & heard_flag) | r.why);
@@ -568,6 +606,31 @@ void encode(Msg &m, const RecordMsg &r)
 	m.h.to = r.refused;
 	m.h.aux = ms_field(r.in_flight_ms);
 	m.data = pack_record(r.record, r.names);
+}
+
+std::vector<Msg> record_msgs(const Msg &head, RecordMsg r, size_t max)
+{
+	auto encoded = [&](const RecordMsg &x) {
+		Msg m = head;
+		encode(m, x);
+		return m;
+	};
+	Msg whole = encoded(r);
+	while (whole.data.size() > max && !r.record.heard.empty()) {
+		r.record.heard.pop_back();
+		whole = encoded(r);
+	}
+	if (whole.data.size() <= max || r.names.empty())
+		return { std::move(whole) };
+	const std::vector<ValueName> names = std::move(r.names);
+	r.names.clear();
+	const size_t base = encoded(r).data.size(), each = max > base + name_bytes ? (max - base) / name_bytes : 1;
+	std::vector<Msg> out;
+	for (size_t i = 0; i < names.size(); i += each) {
+		r.names.assign(names.begin() + (long)i, names.begin() + (long)std::min(names.size(), i + each));
+		out.push_back(encoded(r));
+	}
+	return out;
 }
 
 bool decode(const Msg &m, RecordMsg &r)
@@ -642,7 +705,6 @@ void encode(Msg &m, const AssignMsg &a)
 {
 	m.h.to = a.shard;
 	m.h.attempt = a.version;
-	m.h.pos = a.fetch_from;
 	m.data = pack_farthest(a.farthest);
 }
 
@@ -650,8 +712,54 @@ bool decode(const Msg &m, AssignMsg &a)
 {
 	a.shard = m.h.to;
 	a.version = m.h.attempt;
-	a.fetch_from = m.h.pos;
 	return unpack_farthest(m.data, a.farthest);
+}
+
+void encode(Msg &m, const NotGiven &s)
+{
+	put_name(m.h, s.name);
+	m.h.part = 0;
+	m.h.aux = s.why;
+	m.data.clear();
+}
+
+bool decode(const Msg &m, NotGiven &s)
+{
+	if (!m.data.empty() || m.h.part)
+		return false;
+	s = NotGiven{ name_of(m.h), m.h.aux };
+	return true;
+}
+
+void encode(Msg &m, const RowsAsk &a)
+{
+	put_name(m.h, a.what.name);
+	WireWriter w;
+	w.put<int32_t>(a.T);
+	w.put<int32_t>((int32_t)a.tokens.size());
+	for (int32_t t : a.tokens)
+		w.put<int32_t>(t);
+	const std::vector<char> what = pack_wants({ a.what });
+	w.d.insert(w.d.end(), what.begin(), what.end());
+	m.data = std::move(w.d);
+}
+
+bool decode(const Msg &m, RowsAsk &a)
+{
+	WireReader r(m.data);
+	a.T = r.get<int32_t>();
+	const int32_t n = r.get<int32_t>();
+	if (!r.ok || a.T < 1 || n < a.T || (size_t)n * sizeof(int32_t) > r.left)
+		return false;
+	a.tokens.resize((size_t)n);
+	for (int32_t &t : a.tokens)
+		t = r.get<int32_t>();
+	std::vector<PullItem> what;
+	if (!r.ok || !unpack_wants(std::vector<char>(m.data.end() - (long)r.left, m.data.end()), what) || what.size() != 1 ||
+	    what[0].name.kind != v_rows)
+		return false;
+	a.what = std::move(what[0]);
+	return true;
 }
 
 void encode(Msg &m, const KvCacheAskMsg &r)

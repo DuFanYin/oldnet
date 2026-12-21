@@ -20,9 +20,11 @@ namespace protocol {
 
 class CoordinatorRoles final : public CoordinatorRoleHost {
 public:
-	// node: the device's; net: its coordinator endpoint's way out; ended: the node told that a coordinator it held ended by itself
-	CoordinatorRoles(const Layout &l, const Settings &s, int node, NodeNetwork &net, std::function<void(uint64_t, uint32_t)> ended)
-		: layout(l), set(s), node(node), net(net), ended(std::move(ended))
+	// node: the device's; net: its coordinator endpoint's way out; up: the device's link up, its node's too; ended: the
+	// node told that a coordinator it held ended by itself
+	CoordinatorRoles(const Layout &l, const Settings &s, int node, NodeNetwork &net, Uplink &up,
+			 std::function<void(uint64_t, uint32_t)> ended)
+		: layout(l), set(s), node(node), net(net), up(up), ended(std::move(ended))
 	{
 	}
 
@@ -48,6 +50,7 @@ private:
 	void end(const Coordinator &c, const char *why);
 
 	NodeNetwork &net;
+	Uplink &up;
 	std::function<void(uint64_t, uint32_t)> ended;
 	std::map<uint32_t, std::unique_ptr<Coordinator>> coordinators_;
 	uint64_t now = 0;

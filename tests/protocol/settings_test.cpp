@@ -32,19 +32,19 @@ TEST(settings)
 // times) at the link's rate up; a message's trip, one way and the jitter's span; a push's bytes at the rate up
 TEST(derived_times)
 {
-	const Link k;	// the specification's: 20 Mbit up, 20 ms one way, a jitter of 2 ms on average, datagrams of 1168 bytes
+	const Link k;	// the specification's: 20 Mbit up, 20 ms one way, a jitter of 2 ms on average
 	const double least = Settings{}.missing_timeout_ms;
-	const double datagram_ms = (1168 + 64) * 8 / 20e3;	// a datagram, its header too, on the link up: 0.4928 ms
+	const double datagram_ms = (double)k.wire_bytes((uint64_t)k.piece_max()) * 8 / 20e3;	// a value's piece on the link up, its headers too
 	Settings s;
 	derive_times(s, k, 3);	// the network's 7.0 ms
 	CHECK(s.missing_timeout_ms == least && s.trip_ms == 24 && s.trip_mbit == 20);
-	derive_times(s, k, 16);	// 19.8 ms
-	CHECK(s.missing_timeout_ms == least);
+	derive_times(s, k, 16);	// within the default: a piece leaves room for its parity's bytes and a relay's header (piece_max)
+	CHECK(s.missing_timeout_ms == least && 4 + 2 * 16 * datagram_ms < least);
 	derive_times(s, k, 32);
-	CHECK(std::abs(s.missing_timeout_ms - (4 + 2 * 32 * datagram_ms)) < 1e-6);
+	CHECK(s.missing_timeout_ms > least && std::abs(s.missing_timeout_ms - (4 + 2 * 32 * datagram_ms)) < 1e-6);
 	s.datagram_copies = 1;
-	derive_times(s, k, 32);	// 19.8 ms
-	CHECK(s.missing_timeout_ms == least);
+	derive_times(s, k, 32);	// as with 16 and two copies
+	CHECK(s.missing_timeout_ms == least && 4 + 32 * datagram_ms < least);
 	derive_times(s, k, 64);
 	CHECK(std::abs(s.missing_timeout_ms - (4 + 64 * datagram_ms)) < 1e-6);
 }

@@ -25,7 +25,7 @@ static bool read_profile(FakeModel &m, const std::string &path)
 		return false;
 	}
 	const std::map<std::string, double *> reals = { { "step_ms", &m.step_ms }, { "head_ms", &m.head_ms },
-		{ "load_ms", &m.load_ms }, { "fetch_ms", &m.fetch_ms }, { "mem_base", &m.mem_base }, { "mem_tok_kb", &m.mem_tok_kb },
+		{ "load_ms", &m.load_ms }, { "shard_mb", &m.shard_mb }, { "mem_base", &m.mem_base }, { "mem_tok_kb", &m.mem_tok_kb },
 		{ "graph_mb", &m.graph_mb }, { "kv_cache_kb", &m.kv_cache_kb }, { "kv_cache_mb", &m.kv_cache_mb },
 		{ "kv_cache_attn_mb", &m.kv_cache_attn_mb }, { "kv_cache_pos", &m.kv_cache_pos },
 		{ "row_embd_bytes", &m.row_embd_bytes }, { "row_ple_bytes", &m.row_ple_bytes } };
@@ -33,7 +33,7 @@ static bool read_profile(FakeModel &m, const std::string &path)
 		{ "partial_bytes", &m.partial_bytes }, { "own_bytes", &m.own_bytes }, { "head_in_bytes", &m.head_in_bytes },
 		{ "work_message", &m.work.message }, { "work_tick", &m.work.tick }, { "work_wake", &m.work.wake }, { "work_call", &m.work.call } };
 	const std::map<std::string, int *> ints = { { "allreduces", &m.allreduces }, { "vocab", &m.vocab },
-		{ "rows_embd", &m.rows_embd }, { "rows_ple", &m.rows_ple } };
+		{ "rows_embd", &m.rows_embd }, { "rows_ple", &m.rows_ple }, { "rows_history", &m.rows_history } };
 	std::string line;
 	for (int no = 1; std::getline(in, line); no++) {
 		std::istringstream ls(line.substr(0, line.find('#')));
@@ -128,7 +128,7 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		}
 		else if (a == "--step-ms") o.host.model.step_ms = num();
 		else if (a == "--load-ms") o.host.model.load_ms = num();
-		else if (a == "--fetch-ms") o.host.model.fetch_ms = num();
+		else if (a == "--shard-mb") o.host.model.shard_mb = num();
 		else if (a == "--allreduces") o.host.model.allreduces = (int)num();
 		else if (a == "--own-bytes") o.host.model.own_bytes = (size_t)num();
 		else if (a == "--cb-ms") o.host.model.cb_ms = num();

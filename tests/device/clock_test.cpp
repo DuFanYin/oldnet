@@ -28,8 +28,6 @@
 #include "runtime/net.h"
 #include "runtime/node/cpu_turns.h"
 #include "runtime/node/disk_storage.h"
-#include "runtime/node/fetch.h"
-#include "runtime/node/rows.h"
 #include "runtime/run_plan.h"
 
 using namespace device;
@@ -56,16 +54,16 @@ TEST(dilated_clock)
 	Loop loop;
 	const int pa = free_port();
 	const RunPlan plan = plan_of({ pa });
-	Endpoint a(plan, 0, lo, pa, loop, [](Msg &&) {});
-	a.start();
+	HostDevice dev(loop, CoreCosts{});
+	Endpoint a(plan, { at_of(plan, 0) }, loop, dev, test_bufs(plan));
 	uint64_t woke = 0;
-	a.on_wake = [&] {
+	a.start([](int, Msg &&) {}, [&] {
 		woke = host_ns();
 		loop.stop();
-	};
+	});
 	s0 = host_ns();
 	d0 = device_ns();
-	a.wake_at(d0 + 20000000);
+	a.way_out(0).wake_at(d0 + 20000000);
 	loop.run(10000000000ULL, [] {});
 	CHECK(woke >= s0 + 40000000 && woke < s0 + 1000000000);
 	dilate(0, 1);

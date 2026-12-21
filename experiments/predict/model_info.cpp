@@ -18,7 +18,7 @@
 //                                                   the model on that layout as the simulator takes it (simulate
 //                                                   --profile): by stage a decode step's time and its all-reduces;
 //                                                   what a stage hands on, the handoff, the head, a KV cache, a shard's
-//                                                   load and fetch, the tables' rows (not the protocol's work an input,
+//                                                   load and its bytes, the tables' rows (not the protocol's work an input,
 //                                                   work_*: the simulation counts that on the layout, simulate
 //                                                   --protocol-cost, and its profile takes it too)
 //   model-info --layouts <model.gguf> [--nodes N] [--n-ctx N] [--memory MIB]
@@ -103,8 +103,8 @@ static double token_ms(const Hparams &hp, const Budget &b, int P, const Speeds &
 // node of a stage before the last computes apart (head_ms), and the all-reduces it waits at (StagePlan::allreduces: their
 // own bytes and those added, a token); what a stage hands on (with several nodes a layer, but the handoff's sum), a
 // partial sum of the handoff, the head's input; a KV cache at the longest context, the heaviest stage's, all of it taken to
-// grow with the positions; a shard's load from the device's storage and its fetch alone over idle links, the heaviest
-// stage's weights; the tables' rows a token. The process's memory is not modelled: a run of it watches none
+// grow with the positions; a shard's load from the device's storage and its bytes there (what a node pulls of the nodes
+// that hold it), the heaviest stage's weights; the tables' rows a token. The process's memory is not modelled: a run of it watches none
 static void sim_profile(const GgufModel &g, const Hparams &hp, const Budget &b, const Layout &l, const Link &link, const Settings &set,
 			const device::DeviceSpec &dev)
 {
@@ -131,8 +131,10 @@ static void sim_profile(const GgufModel &g, const Hparams &hp, const Budget &b, 
 	std::println("hidden_bytes {}\nhanded_bytes {}\npartial_bytes {}\nhead_in_bytes {}\nvocab {}", c.hand_token, c.hand_token,
 		     c.handoff_token, c.embd_token, hp.n_vocab);
 	std::println("kv_cache_mb 0\nkv_cache_attn_mb {:.3f}\nkv_cache_pos {}", kv / 1e6, n_ctx);
-	std::println("load_ms {:.0f}\nfetch_ms {:.0f}", dev.storage.ns(1, held) / 1e6, held * 8.0 / (std::min(link.up_mbit, link.down_mbit) * 1e3));
-	std::println("rows_embd 1\nrow_embd_bytes {}\nrows_ple {}\nrow_ple_bytes {}", c.rows_raw_embd, c.rows_raw_ple ? 1 : 0, c.rows_raw_ple);
+	std::println("load_ms {:.0f}\nshard_mb {:.3f}", dev.storage.ns(1, held) / 1e6, held / 1e6);
+	// a token's rows of each table, a read a row (the PLE table's ple_heads), and the tokens before a step's its PLE rows are of
+	std::println("rows_embd 1\nrow_embd_bytes {}\nrows_ple {}\nrow_ple_bytes {}\nrows_history {}", c.rows_raw_embd,
+		     c.rows_raw_ple ? hp.ple_heads : 0, c.rows_raw_ple ? c.rows_raw_ple / (uint64_t)hp.ple_heads : 0, hp.ple_ngram - 1);
 }
 
 // one line a stage of a layout's budget: G P g first last, then in bytes its weights, the routed experts of them,
@@ -252,19 +254,25 @@ try {
 		g.open(path);
 		Hparams hp;
 		hp.load(g);
-		Settings set;
-		set.n_ctx = n_ctx;
-		for (const std::string &kv : sets) {
-			const size_t eq = kv.find('=');
-			if (eq == std::string::npos || !set_setting(set, kv.substr(0, eq), kv.substr(eq + 1)))
-				throw std::invalid_argument(std::format("--set {}: no such setting, or not a value of it", kv));
-		}
 		auto layout = [&](int G_, int P_) { return block_layout(G_, P_, G_ * P_, store); };
 		device::DeviceSpec dev = device::duo256m();	// the compute node the system is sized for
 		dev.memory = memory;
 		dev.sock = sock;
 		Link link;	// the network's spec, the device's core (as a run's plan gives it, runtime/run_plan.h)
 		link.core = dev.core;
+		// a layout's settings as its run's plan has them (runtime/run_plan.cpp): the times that follow from the link
+		// for stages of P_ nodes (derive_times), then what --set gives
+		auto settings = [&](int P_) {
+			Settings s;
+			s.n_ctx = n_ctx;
+			derive_times(s, link, P_);
+			for (const std::string &kv : sets) {
+				const size_t eq = kv.find('=');
+				if (eq == std::string::npos || !set_setting(s, kv.substr(0, eq), kv.substr(eq + 1)))
+					throw std::invalid_argument(std::format("--set {}: no such setting, or not a value of it", kv));
+			}
+			return s;
+		};
 		if (what == "--layout" || what == "--sim-profile") {
 			if (G < 1 || G > hp.n_layer || !hp.splits(P))
 				throw std::invalid_argument(std::format("{} stages of {} nodes: 1 to {} stages, and nodes a layer splits over", G, P, hp.n_layer));
@@ -281,6 +289,7 @@ try {
 					if ((int)given.first.size() != G + 1 || given.first[k] <= given.first[k - 1])
 						throw std::invalid_argument(std::format("--division: {} first layers, rising, of 1 to {}", G - 1, hp.n_layer - 1));
 			}
+			const Settings set = settings(P);
 			const Budget b = layout_budget(g, layout(G, P), link, set, graph_cap, dev, division.empty() ? nullptr : &given);
 			if (what == "--sim-profile") {
 				sim_profile(g, hp, b, layout(G, P), link, set, dev);
@@ -292,14 +301,14 @@ try {
 		// --layouts: after a layout's stages, "layout G P mixes ple ms peak fits": what of a layer it splits (1: split),
 		// a decode step's time (token_ms), its heaviest node (bytes) and whether that fits (1); last, "fastest G P ms"
 		// of those that fit
-		const Speeds v{ link, set.delivery(), dev.gbs };
 		int best_G = 0, best_P = 0;
 		double best = 0;
 		for (int P_ = 1; P_ <= nodes; P_++)
 			for (int G_ = 1; hp.splits(P_) && G_ <= hp.n_layer && G_ * P_ <= nodes; G_++) {
+				const Settings set = settings(P_);
 				const Budget b = layout_budget(g, layout(G_, P_), link, set, graph_cap, dev);
 				stage_lines(b, G_, P_);
-				const double ms = token_ms(hp, b, P_, v);
+				const double ms = token_ms(hp, b, P_, Speeds{ link, set.delivery(), dev.gbs });
 				std::println("layout {} {} {:d} {:d} {:.1f} {} {:d}", G_, P_, b.stages.splits.mixes, b.stages.splits.ple, ms,
 					     b.heaviest().peak(), b.fits());
 				if (b.fits() && (!best_G || ms < best)) {

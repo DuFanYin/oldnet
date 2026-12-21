@@ -72,16 +72,16 @@ void Pushing::push(RequestDelivery &d, const ValueName &n, const Value &v)
 	for (size_t i = 0; i < how.to.size(); i++)
 		if (node.contacts.alive(how.to[i], now)) {
 			const int again = i < how.grouped ? times[i] - 1 : 0;
-			in_turn.push_back({ how.to[i], &h, &v.data, again });
+			in_turn.push_back({ how.to[i], &h, v.data, again });
 			for (int k = 0; k <= again; k++)
-				count_push(i >= how.grouped, v.data.size());
+				count_push(i >= how.grouped, v.data->size());
 		}
 	if (in_turn.empty())
 		return;
 	send_in_turn(in_turn);
 	for (const InTurn &i : in_turn)
-		d.sent.push_went(n, v, i.to, transport.up.free_at());
-	d.sent.push_leaves(n, v, transport.up.free_at());
+		d.sent.push_went(n, v, i.to, transport.up.free_at(node.now()));
+	d.sent.push_leaves(n, v, transport.up.free_at(node.now()));
 }
 
 // An all-reduce's partial sum in slices: each slice to the nodes of the adding stage's shard of its rank (this node's own
@@ -112,17 +112,17 @@ void Pushing::push_slices(RequestDelivery &d, uint32_t allreduce, int32_t step)
 		for (size_t i = 0; i < how.to.size(); i++)
 			if (node.contacts.alive(how.to[i], now)) {
 				const int again = i < how.grouped ? times[i] - 1 : 0;
-				to.push_back({ how.to[i], &hs[s], &v.data, again });
+				to.push_back({ how.to[i], &hs[s], v.data, again });
 				of.push_back(n);
 				for (int t = 0; t <= again; t++)
-					count_push(i >= how.grouped, v.data.size());
+					count_push(i >= how.grouped, v.data->size());
 			}
 	}
 	send_in_turn(to);
 	for (size_t i = 0; i < to.size(); i++) {
 		const Value &v = c.values().at(of[i]);
-		d.sent.push_went(of[i], v, to[i].to, transport.up.free_at());
-		d.sent.push_leaves(of[i], v, transport.up.free_at());
+		d.sent.push_went(of[i], v, to[i].to, transport.up.free_at(node.now()));
+		d.sent.push_leaves(of[i], v, transport.up.free_at(node.now()));
 	}
 }
 
@@ -166,14 +166,14 @@ std::vector<int> Pushing::push_token(RequestDelivery &d, int32_t step)
 		if (node.layout.is_node(x) && !node.contacts.alive(x, now))
 			continue;
 		count_push(i >= how.grouped, m.data.size());
-		transport.to(x, Msg(m), false);
+		transport.to(x, Msg(m));
 		out.push_back(x);
 		for (int k = 1; i < to_stage0 && k < times[i]; k++)
 			again.push_back(x);
 	}
 	for (int x : again) {
 		count_push(false, m.data.size());
-		transport.to(x, Msg(m), false);
+		transport.to(x, Msg(m));
 	}
 	return out;
 }
@@ -203,26 +203,26 @@ void Pushing::count_push(bool late_alone, size_t bytes)
 void Pushing::send_in_turn(const std::vector<InTurn> &to)
 {
 	const uint64_t now = node.now();
-	const size_t max = std::max<size_t>((size_t)link.datagram_max, 1);
+	const size_t max = std::max<size_t>((size_t)link.piece_max(), 1);
 	std::vector<PieceRun> rs;
 	rs.reserve(to.size());
 	int most = 0;
 	for (const InTurn &i : to) {
-		rs.push_back(PieceRun::of(*i.h, *i.data, max));
+		rs.push_back(PieceRun::of(*i.h, i.data, max));
 		most = std::max(most, rs.back().count());
 	}
 	// the parity to each, of a value in pieces: its bytes made once a value (the same pieces to every node)
 	auto with_parity = [&](size_t i) { return node.set.parity && rs[i].count() > 1; };
-	std::vector<std::pair<const std::vector<char> *, std::vector<char>>> made;
+	std::vector<std::pair<const std::vector<char> *, Bytes>> made;
 	made.reserve(to.size());
 	auto parity_run = [&](size_t i) {
 		PieceRun p = rs[i];
 		p.first = p.last = 0;
 		p.with_parity = true;
-		auto it = std::find_if(made.begin(), made.end(), [&](const auto &e) { return e.first == to[i].data; });
+		auto it = std::find_if(made.begin(), made.end(), [&](const auto &e) { return e.first == to[i].data.get(); });
 		if (it == made.end())
-			it = made.emplace(made.end(), to[i].data, parity_bytes(*to[i].data, max));
-		p.parity = &it->second;
+			it = made.emplace(made.end(), to[i].data.get(), bytes_of(parity_bytes(*to[i].data, max)));
+		p.parity = it->second;
 		return p;
 	};
 	auto send_parities = [&] {
@@ -243,16 +243,16 @@ void Pushing::send_in_turn(const std::vector<InTurn> &to)
 		return;
 	}
 	// when all of it to each will have left this node's link up, in the order sent
-	auto bytes_of = [&](size_t i, int k) {	// of datagram k of value i
+	auto datagram_bytes = [&](size_t i, int k) {	// of datagram k of value i
 		const size_t s = to[i].data->size();
 		return rs[i].count() == 1 ? s : std::min(max, s - (size_t)k * max);
 	};
-	uint64_t t = std::max(transport.up.free_at(), now);
+	uint64_t t = std::max(transport.up.free_at(node.now()), now);
 	std::vector<uint64_t> until(to.size());
 	for (int k = 0; k < most; k++)
 		for (size_t i = 0; i < to.size(); i++)
 			if (k < rs[i].count())
-				until[i] = t += link.up_ns(bytes_of(i, k));
+				until[i] = t += link.up_ns(datagram_bytes(i, k));
 	for (size_t i = 0; i < to.size(); i++)
 		if (with_parity(i))
 			until[i] = t += link.up_ns(max + 2);
@@ -375,7 +375,7 @@ void Pushing::pulled(uint32_t request_id, int src, const ValueName &n, int32_t w
 	const uint64_t now = node.now();
 	const Value *v = n.kind == v_token ? nullptr : &c.values().at(n);
 	const uint64_t born = v ? std::max(v->born, d.sent.of(n, *v).out()) : c.values().token(n.step)->born;
-	const size_t bytes = v ? v->data.size() : sizeof(int32_t);	// a token: its 4 bytes
+	const size_t bytes = v ? v->data->size() : sizeof(int32_t);	// a token: its 4 bytes
 	if (node.roles().waited_when_asked(n))
 		waited_ms = -1;
 	const uint64_t due = born + ms_ns(node.set.trip_ms) + (uint64_t)((double)bytes * 8e3 / node.set.trip_mbit);

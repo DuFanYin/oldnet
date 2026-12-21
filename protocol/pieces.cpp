@@ -1,5 +1,7 @@
 #include "protocol/pieces.h"
 
+#include "device/network.h"
+
 #include <algorithm>
 #include <cstring>
 
@@ -49,7 +51,7 @@ void xor_into(char *d, const char *s, size_t n)
 std::vector<char> parity_bytes(const std::vector<char> &data, size_t max)
 {
 	max = std::max<size_t>(max, 1);
-	std::vector<char> p(max + 2, 0);
+	std::vector<char> p(max + device::parity_tail_bytes, 0);
 	const size_t n = pieces_in(data.size(), max);
 	for (size_t i = 0; i < n; i++)
 		xor_into(p.data(), data.data() + i * max, std::min(data.size() - i * max, max));
@@ -158,16 +160,25 @@ int IncomingValue::n_missing() const
 	return n;
 }
 
-PullItem IncomingValue::want(const ValueName &n, bool missing_only) const
+PullItem IncomingValue::want(const ValueName &n, bool missing_only, size_t span) const
 {
 	PullItem w;
 	w.name = n;
 	w.how = PullMode::these;
 	w.count = (uint16_t)count;
-	w.pieces.assign(((size_t)count + 7) / 8, 0);
-	for (int i = 0; i < count; i++)
-		if (!has(i) && (!missing_only || missing(i)))
-			w.pieces[(size_t)i / 8] |= (uint8_t)(1u << (i % 8));
+	int first = -1;
+	for (int i = 0; i < count; i++) {
+		if (has(i) || (missing_only && !missing(i)))
+			continue;
+		if (first < 0)
+			w.first = (uint16_t)(first = i);
+		const size_t k = (size_t)(i - first);
+		if (k >= span)
+			break;
+		if (k / 8 >= w.pieces.size())
+			w.pieces.resize(k / 8 + 1, 0);
+		w.pieces[k / 8] |= (uint8_t)(1u << (k % 8));
+	}
 	return w;
 }
 
@@ -244,7 +255,7 @@ int IncomingValue::to_ask() const
 	return n;
 }
 
-PullItem IncomingValue::ask(const ValueName &n, int k, uint64_t now, int &asked_again)
+PullItem IncomingValue::ask(const ValueName &n, int k, uint64_t now, int &asked_again, size_t span)
 {
 	asked_again = 0;
 	PullItem w;
@@ -254,14 +265,15 @@ PullItem IncomingValue::ask(const ValueName &n, int k, uint64_t now, int &asked_
 	std::sort(asked.again.begin(), asked.again.end());
 	asked.again.erase(std::unique(asked.again.begin(), asked.again.end()), asked.again.end());
 	size_t a = 0;
-	for (; a < asked.again.size() && (int)idx.size() < k; a++) {
+	auto within = [&](int i) { return idx.empty() || (size_t)(i - idx.front()) < span; };
+	for (; a < asked.again.size() && (int)idx.size() < k && within(asked.again[a]); a++) {
 		const int i = asked.again[a];
 		if (!has(i) && !asked.round[i])
 			idx.push_back(i);
 	}
 	asked.again.erase(asked.again.begin(), asked.again.begin() + (long)a);
 	asked_again = (int)idx.size();
-	for (; asked.next < count && (int)idx.size() < k; asked.next++)
+	for (; asked.next < count && (int)idx.size() < k && within(asked.next); asked.next++)
 		if (!has(asked.next))
 			idx.push_back(asked.next);
 	if (idx.empty())

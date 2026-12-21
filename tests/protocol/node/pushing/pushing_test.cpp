@@ -22,10 +22,11 @@ TEST(push_in_turn)
 		b.told(2, 2, true);
 		b.told(6, 2, true);
 		const NodeRequest &c = b.c();
-		b.io.out.clear();
+		b.fresh();
 		step_done(*b.n, ++b.t, 1, c.kv_cache().version(), 0, { 1, 2, 3 });
+		b.settle();	// its pieces go at the link's pace: what they say was said as they were sent
 		std::vector<std::pair<int, Msg>> v;
-		for (const auto &[x, m] : b.io.out)
+		for (const auto &[x, m] : b.io.sent())
 			if (m.h.type == MsgKind::value)
 				v.push_back({ x, m });
 		const uint32_t k = ((uint32_t)v.size() - 2) / 2;	// its pieces, and their parity to each after all
@@ -55,7 +56,7 @@ TEST(push_in_turn)
 		std::vector<Msg> vs = datagrams(value_from(h, { 1, 2, 3, 4, 5, 6 }, 4), 2);
 		vs[0].h.aux = 51;
 		vs[0].h.flags |= in_turn_flag;
-		b.io.out.clear();
+		b.fresh();
 		const uint64_t t1 = b.t + 1;
 		b.n->message(t1, Msg(vs[0]));
 		b.n->tick(t1 + q + 1);		// the missing timeout passed: the rest not taken for missing
@@ -95,14 +96,14 @@ TEST(pushing_to_the_late_reach)
 	CHECK(b.n->counts().shown_late == 1);	// pushed to node 1 alone, for two poll periods
 	// the next all-reduce: node 4 pushes its partial sum to node 1 alone
 	b.io.give_sums(*b.n, due + 4);
-	b.io.out.clear();
+	b.fresh();
 	b.n->message(due + 5, value_from(ValueName{ v_partial, 0, 1, 0 }, { 4, 1 }, 1));
 	b.io.give_sums(*b.n, due + 6);
-	b.io.out.clear();
+	b.fresh();
 	b.n->partial_out(due + 7, b.n->assignment().load_epoch(), 1, c.kv_cache().version(), 0, 1, { 5, 1, 1 });
 	CHECK(b.n->counts().pushed_late == 1 && b.n->counts().pushed_late_all == 0);
 	// its two pieces and their parity
-	CHECK(b.io.out.size() == 3 && b.io.out[0].first == 1 && b.io.out[2].first == 1 && b.io.out[0].second.h.type == MsgKind::value);
+	CHECK(b.io.sent().size() == 3 && b.io.sent()[0].first == 1 && b.io.sent()[2].first == 1 && b.io.sent()[0].second.h.type == MsgKind::value);
 	// node 5 too: most of those that take it (nodes 1 and 5): to every one
 	const ValueName a01{ v_partial, 1, 0, 0 };
 	const uint64_t t5 = due + 8 + 2 * ms_ns(b.set.trip_ms);
@@ -140,18 +141,18 @@ TEST(push_to_stage)
 {
 	for (const bool three : { false, true }) {
 		TestBed b(4);
-		Node &n = *b.n;
+		TestNode &n = *b.n;
 		b.told(0, 0, three);
 		if (three)
 			b.told(3, 1, true);
 		const NodeRequest &c = b.c();
 		CHECK(c.computing().on() && c.computing().step() == 0);
-		b.io.out.clear();
+		b.fresh();
 		n.partial_out(++b.t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
 		const int to = three ? 3 : 1;
-		CHECK(b.io.out.size() == 3);
-		for (size_t i = 0; i < b.io.out.size(); i++) {
-			const auto &[x, m] = b.io.out[i];
+		CHECK(b.io.sent().size() == 3);
+		for (size_t i = 0; i < b.io.sent().size(); i++) {
+			const auto &[x, m] = b.io.sent()[i];
 			CHECK(x == to && m.h.src == 4);
 			CHECK(i != 0 || m.data == (std::vector<char>{ 3, 1 }));
 			CHECK(i != 1 || (m.data == std::vector<char>{ 1 } && m.h.part == (2u << 16 | 1)));
@@ -160,14 +161,14 @@ TEST(push_to_stage)
 		CHECK(n.counts().pushed == 1 && n.counts().pushed_bytes == 3);
 		const ValueName a0{ v_partial, 0, 0, 0 };
 		auto in_flight = [&](int x) {
-			b.io.out.clear();
+			b.fresh();
 			n.message(++b.t, pull_from({ want(a0, PullMode::all) }, x, 0));
 			const std::vector<ValueName> s = said_to(b.io, x);
 			return s.size() == 1 && s[0].kind == (v_partial | name_in_flight);
 		};
 		CHECK(in_flight(to) && !in_flight(5));		// node 5, a hot standby: not pushed to, given
 		CHECK(!in_flight(0));		// of its shard: not pushed to, given
-		CHECK(b.io.out.size() == 2 && b.io.out[0].first == 0 && b.io.out[0].second.h.type == MsgKind::value);
+		CHECK(b.io.sent().size() == 2 && b.io.sent()[0].first == 0 && b.io.sent()[0].second.h.type == MsgKind::value);
 		CHECK(!in_flight(7));		// of stage 1
 	}
 }

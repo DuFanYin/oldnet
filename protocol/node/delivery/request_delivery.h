@@ -545,8 +545,8 @@ private:
 // One request on this node (Node::requests): the request (NodeRequest), and how it is delivered: what of its values is
 // coming and how each is pulled, the nodes promised each and where each went, the nodes the wait asked and how far the
 // asking went, what came straight from the others (how far each has made, who asked for a KV cache), the KV cache given
-// to the nodes of its shard that asked and asked for, its checkpoints' copies to the storage locations off its shard.
-// What pushing holds of it is pushing's own (Pushing: to whom it pushes late, what the nodes said for pushing).
+// to the nodes of its shard that asked and asked for, its checkpoints' copies to the storage locations off its shard; the request itself coming in
+// pieces while the node lacks it. What pushing holds of it is pushing's own (Pushing: to whom it pushes late, what the nodes said for pushing).
 struct RequestDelivery {
 	NodeRequest request;
 	Receiving receiving;
@@ -557,6 +557,7 @@ struct RequestDelivery {
 	KvCacheTransfer transfer;
 	CheckpointReplication replication;
 	CatchingUp catching;
+	IncomingValue request_pieces;
 };
 
 }	// namespace protocol

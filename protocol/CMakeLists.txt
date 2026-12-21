@@ -5,6 +5,7 @@ add_library(protocol STATIC layout.cpp settings.cpp request_steps.cpp msg.cpp le
             # a node, its layers from the lowest (tests/layers.py)
             node/membership/directory.cpp node/membership/contacts.cpp
             node/membership/peer_records.cpp
+            node/assignment/stored_shards.cpp
             node/assignment/assignment.cpp
             node/values/value_store.cpp node/values/value_wait.cpp node/values/lost.cpp
             node/kv_cache/stored_checkpoints.cpp
@@ -14,7 +15,7 @@ add_library(protocol STATIC layout.cpp settings.cpp request_steps.cpp msg.cpp le
             node/delivery/transport.cpp node/delivery/receiving.cpp node/delivery/request_delivery.cpp
             node/delivery/value_msgs.cpp node/delivery/own_record.cpp
             node/delivery/pull_serving.cpp node/delivery/checkpoint_copies.cpp
-            node/delivery/bulk_pulling.cpp node/delivery/pull_timing.cpp node/delivery/pulling.cpp
+            node/delivery/bulk_pulling.cpp node/delivery/shard_pulling.cpp node/delivery/table_rows.cpp node/delivery/pull_timing.cpp node/delivery/pulling.cpp
             node/delivery/record_exchange.cpp
             # pushing: the one optimization that is a layer of its own, over the core (tests/layers.py)
             node/pushing/pushing_nodes.cpp node/pushing/pushing.cpp

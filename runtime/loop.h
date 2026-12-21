@@ -70,7 +70,7 @@ struct Loop {
 	Loop &operator=(const Loop &) = delete;
 
 	// from any thread: f runs on the loop's thread, in the next pass
-	void post(std::function<void()> f);
+	void post(std::move_only_function<void()> f);
 	// the loop's thread only: f runs at time t (device_ns) or a little after, in a pass
 	void at(uint64_t t, std::function<void()> f) { calls.emplace(t, std::move(f)); }
 
@@ -113,7 +113,7 @@ private:
 	// the ready, and those a pass resumes (swapped: neither made anew a pass)
 	std::vector<std::shared_ptr<LoopWait>> ready, resuming;
 	std::mutex mu;
-	std::vector<std::function<void()>> posted, running;	// posted: under mu; running: what a pass took of it
+	std::vector<std::move_only_function<void()>> posted, running;	// posted: under mu; running: what a pass took of it
 	std::atomic<bool> any_posted{ false };	// posted is not empty: read without mu (set and cleared under it)
 	std::function<void(int)> signal_f;
 	bool stopped = false;

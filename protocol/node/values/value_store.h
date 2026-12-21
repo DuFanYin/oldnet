@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "protocol/msg.h"
+#include "protocol/pieces.h"
 #include "protocol/settings.h"
 #include "protocol/value_roles.h"
 
@@ -28,7 +29,7 @@ namespace protocol {
 // node made); and which instance of it this is: each value kept, in place of another or anew, is an instance of its own, by
 // which what is of it elsewhere is known to be of it (Sent)
 struct Value {
-	std::vector<char> data;
+	Bytes data;
 	int32_t pos = 0, T = 0;		// the step's position and tokens
 	bool final = false;
 	bool again = false;		// a stage's input: the step's StepJob::again, handed on

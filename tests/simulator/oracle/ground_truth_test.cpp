@@ -51,7 +51,8 @@ TEST(oracle_times)
 	const double ms = 1e6;
 	CHECK(t.read > 0 && t.decode < t.step &&
 		      t.can_progress == t.find + t.get + t.pulls + (uint64_t)(o.set.retention_chunks + o.G) * t.step + (uint64_t)o.set.retention_steps * t.decode &&
-		      t.broken == t.find + (uint64_t)(std::max(o.host.model.fetch_ms, o.host.model.load_ms) * ms) + t.get, std::format("at 0.02 MB/s: a checkpoint of {} bytes, {} storage operations a read, read {:.1f} s, got {:.1f} s, find {:.1f} s, "
+		      t.broken == t.find + sim->link.pulled_ns((uint64_t)(o.host.model.shard_mb * 1e6), 1) + (uint64_t)(o.host.model.load_ms * ms) + t.get,
+	      std::format("at 0.02 MB/s: a checkpoint of {} bytes, {} storage operations a read, read {:.1f} s, got {:.1f} s, find {:.1f} s, "
 		 "pulls {:.2f} s, a chunk's step {:.2f} s, a token's {:.2f} s, can progress {:.1f} s, broken {:.1f} s", t.checkpoint, t.ops, t.read / 1e9, t.get / 1e9,
 		 t.find / 1e9, t.pulls / 1e9, t.step / 1e9, t.decode / 1e9, t.can_progress / 1e9, t.broken / 1e9));
 	// a question answered the first time: found within failure_timeout_ms, two poll periods and one more, a wait
@@ -115,7 +116,7 @@ TEST(oracle_times)
 			 a.net.up_mbit, (u.get - t.get) / 1e9, k - 1, more));
 	}
 	{	// a datagram: the sender's link up, the delay and the most jitter, the receiver's link down, behind the packet
-		// sent before it on its path (a piece: 1168 bytes and a header), behind each request's step's values for each
+		// sent before it on its path (a piece: piece_max bytes and its headers), behind each request's step's values for each
 		// node of a stage on both links, and behind the bulk pieces the protocol lets be on them: on the link up a
 		// millisecond of it and a piece, on the link down a window (a round trip of a piece with nothing queued, and a
 		// millisecond); the sender's core's first datagram out, the receiver's last in (the cores keep up with the links
@@ -132,7 +133,8 @@ TEST(oracle_times)
 		// each of the stage before's shards
 		const double values = ((double)o.host.model.handed_bytes + (o.host.model.allreduces + 1.0) * (o.P - 1) * o.host.model.partial_bytes +
 				       (double)o.P * o.host.model.partial_bytes) * 8;
-		const double step_values = per_stage * (values + sizeof(MsgHeader)), piece = sim->link.datagram_max + sizeof(MsgHeader);
+		const double header = (double)sim->link.wire_bytes(0);	// a datagram's bytes besides its data
+		const double step_values = per_stage * (values + header), piece = sim->link.piece_max() + header;
 		auto trip = [&](double mbit) {
 			const double up = mbit * 1e6;
 			const uint64_t cores = sim->host.device.core.out + sim->host.message_in_ns();
@@ -140,7 +142,7 @@ TEST(oracle_times)
 			Link l = sim->link;
 			l.up_mbit = mbit;
 			const double bulk_up = up / 8e3 + piece;
-			const double bulk_down = std::max<double>(l.burst_pieces(), (double)(2 * cross(piece * 8) + ms_ns(1)) / (double)l.down_ns((uint64_t)l.datagram_max)) * piece;
+			const double bulk_down = std::max<double>(l.burst_pieces(), (double)(2 * cross(piece * 8) + ms_ns(1)) / (double)l.down_ns((uint64_t)l.piece_max())) * piece;
 			return cross(piece * 8) + s_ns((step_values + bulk_up) * 8 / up + (step_values + bulk_down) * 8 / down);
 		};
 		CHECK(tw.trip == trip(o.net.up_mbit) && v.trip == trip(2), std::format("a datagram's trip: {:.3f} s ({:.3f} s expected), the links up and down behind a piece, "
@@ -157,7 +159,7 @@ TEST(oracle_times)
 		// through every stage; behind its 21 checkpoints' copies on a link up and a link down (none in the prompt before
 		// its last step: one every checkpoint_every chunks, 8)
 		const int M = (o.prompt + o.set.chunk_len - 1) / o.set.chunk_len;
-		const double copies = (o.store + 1.0) * per_shard * (t.checkpoint + sizeof(MsgHeader)) * 8;
+		const double copies = (o.store + 1.0) * per_shard * (t.checkpoint + sim->link.wire_bytes(0)) * 8;
 		const uint64_t ckpts = (M - 1) / o.set.checkpoint_every + 1 + o.n_gen / o.set.checkpoint_every;
 		CHECK(t.pass == (uint64_t)(M + o.G) * t.step + (uint64_t)o.n_gen * o.G * t.decode +
 					ckpts * s_ns(copies / (o.net.up_mbit * 1e6) + copies / down),
@@ -264,9 +266,9 @@ TEST(oracle_times)
 					x = n;
 				else if (sim->running(n) && f.on_shard(n) >= 0 && f.on_shard(n) != q && !sim->layout.stores[n].count(q) && y < 0)
 					y = n;
-			auto r = x >= 0 ? sim->nodes[x].protocol->requests().find(1) : sim->nodes[0].protocol->requests().end();
+			auto r = x >= 0 ? sim->nodes[x].device->node.requests().find(1) : sim->nodes[0].device->node.requests().end();
 			got = "no node to try";
-			if (y >= 0 && x >= 0 && r != sim->nodes[x].protocol->requests().end()) {
+			if (y >= 0 && x >= 0 && r != sim->nodes[x].device->node.requests().end()) {
 				const uint64_t attempt = make_attempt(attempt_count(r->second.request.attempt()) + 1, step);
 				std::vector<char> bytes;
 				for (int n = 0; n < N && bytes.empty(); n++)

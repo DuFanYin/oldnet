@@ -34,7 +34,7 @@ Receiving::PieceCame Receiving::piece(const ValueName &n, Msg &m, const ReturnPa
 		if (const int64_t ms = value_header(m.h).in_turn_ms; ms >= 0)
 			k->until = std::max(k->until, now + (uint64_t)ms * 1000000);
 	};
-	switch (k->add(now, m.h.src, m, (size_t)link.datagram_max)) {
+	switch (k->add(now, m.h.src, m, (size_t)link.piece_max())) {
 	case IncomingValue::PieceOutcome::wrong:
 		if (fresh)
 			drop_incoming(n);
@@ -55,6 +55,16 @@ Receiving::PieceCame Receiving::piece(const ValueName &n, Msg &m, const ReturnPa
 	m.h.part = 0;
 	drop_incoming(n);
 	return { PieceCame::Outcome::whole };
+}
+
+void Receiving::expect(const ValueName &n, int pieces, int src, uint64_t now)
+{
+	auto [it, fresh] = incoming_.try_emplace(n);
+	adds += fresh;
+	IncomingValue &k = it->second;
+	k = IncomingValue{};
+	k.burst(pieces, 0, now);
+	k.from = { { src, -1 } };
 }
 
 void Receiving::source_told(const ValueName &n, int src, uint64_t t)

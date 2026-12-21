@@ -20,16 +20,35 @@ struct Rig {
 	Contacts contacts{ layout, set };
 	Directory directory{ layout, 4 };
 	int shard = 0;
-	Transport transport{ layout, default_link, set, 4, io, clock, contacts, directory, shard };
+	Uplink up{ default_link };
+	Transport transport{ layout, default_link, set, 4, io, up, clock, contacts, directory, shard };
 	Rig()
 	{
 		clock.event_at(1 * S);
 		clock.start();
+		io.attach(this, [this](uint64_t t) { clock.event_at(t); transport.pace(); }, up, default_link);	// woken, as a node is
+	}
+	~Rig() { io.detach(this); }
+	Rig(const Rig &) = delete;
+	Rig &operator=(const Rig &) = delete;
+	// the transport's part of an event at t, as the device's runtime gives it (TestRuntime::at), and its end: what waits
+	// for the link up goes at both, as at a node's event's (Node::Event)
+	void at(uint64_t t)
+	{
+		clock.event_at(io.at(t));
+		transport.pace();
+	}
+	void end() { transport.pace(); }
+	// what the transport sent has gone, and is forgotten: what it sends next is what a test looks at
+	void fresh()
+	{
+		io.settle();
+		io.forget_sent();
 	}
 	// node x heard at t, which hears this node, passed on by `via` (-1: straight)
 	void heard(uint64_t t, int x, int via)
 	{
-		clock.event_at(t);
+		at(t);
 		if (via >= 0)
 			contacts.heard_from(ReturnPath{ via, -1 }, false, t);
 		contacts.heard_from(ReturnPath{ x, via }, true, t);
@@ -42,13 +61,15 @@ TEST(relay_direct)
 {
 	Rig g;
 	auto relayed = [&](uint64_t t) {	// asks node 1 at t: sent through others too?
-		g.io.out.clear();
-		g.clock.event_at(t);
+		g.fresh();
+		g.at(t);
 		Msg q = make_msg(MsgKind::pull, 1, 0, 0, 0);
 		q.data = ask_data({ ValueName{ v_partial, 0, 1, 3 } });
 		g.transport.ask_to(1, std::move(q));
+		g.end();
+		g.io.settle();
 		bool through = false, straight = false;
-		for (const auto &[to, m] : g.io.out) {
+		for (const auto &[to, m] : g.io.sent()) {
 			through = through || (m.h.type == MsgKind::relay && m.h.pos == 1 && (to == 2 || to == 3));
 			straight = straight || (m.h.type == MsgKind::pull && to == 1);
 		}
@@ -88,7 +109,7 @@ TEST(relay_coordinator)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);
+	TestNode n(layout, default_link, set, 4, io);
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	const int cl = layout.N;	// the coordinator
@@ -112,10 +133,12 @@ TEST(relay_coordinator)
 		n.message(t, record_msg(r, x, 0));
 	};
 	auto relayed = [&](uint64_t t) {	// a period at t: it asks the coordinator for the request it lacks. Through others too?
-		io.out.clear();
+		io.settle();
+		io.forget_sent();
 		n.tick(t);
+		io.settle();
 		bool through = false, straight = false;
-		for (const auto &[to, m] : io.out) {
+		for (const auto &[to, m] : io.sent()) {
 			through = through || (m.h.type == MsgKind::relay && m.h.pos == cl && (to == 2 || to == 3));
 			straight = straight || (m.h.type == MsgKind::pull && to == cl);
 		}
@@ -156,7 +179,7 @@ TEST(relay_heard)
 		Layout layout = ring_layout(2, 2, 8, 2);
 		Settings set = settings_for_tests();
 		FakeIo io;
-		Node n(layout, default_link, set, 4, io, io, io, io);
+		TestNode n(layout, default_link, set, 4, io);
 		n.start(1 * S, 1, layout.stores[4]);
 		n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 		std::map<int, uint32_t> counter;
@@ -182,10 +205,12 @@ TEST(relay_heard)
 		bool heard = false, heard_relays = true;	// what the question said: heard node 0, ... the relays
 		auto relayed = [&](uint64_t t) {	// a period at t: it asks node 0, of its shard, for the request it lacks.
 							// Through others too?
-			io.out.clear();
+			io.settle();
+			io.forget_sent();
 			n.tick(t);
+			io.settle();
 			bool through = false, straight = false;
-			for (const auto &[to, m] : io.out)
+			for (const auto &[to, m] : io.sent())
 				if (m.h.type == MsgKind::relay && m.h.pos == 0 && (to == 2 || to == 5)) {
 					through = true;
 					heard_relays = heard_relays && (m.h.flags & heard_flag);
@@ -230,7 +255,7 @@ TEST(relay_heard)
 		// its record told then, to a node heard directly within two periods (2, at 9 s + 1, as the relay): heard_flag;
 		// not (5, at 5 s)
 		bool to2 = false, to5 = false, flag2 = true, flag5 = false;
-		for (const auto &[x, m] : io.out)
+		for (const auto &[x, m] : io.sent())
 			if (m.h.type == MsgKind::record && x == 2) {
 				to2 = true;
 				flag2 = flag2 && (m.h.flags & heard_flag);
@@ -246,30 +271,36 @@ TEST(relay_heard)
 			q.h.src = x;
 			q.h.flags = x == 2 ? heard_flag : 0;
 			q.data = ask_data({ ValueName{ v_partial, 0, 1, 3 } });
-			io.out.clear();
+			io.settle();
+			io.forget_sent();
 			n.message(t, std::move(q));
+			io.settle();
 			std::pair<int, int> k{ 0, 0 };
-			for (const auto &[to, m] : io.out) {
+			for (const auto &[to, m] : io.sent()) {
 				k.first += to == x && m.h.type == MsgKind::record;
 				k.second += m.h.type == MsgKind::relay && m.h.pos == x;
 			}
 			return k;
 		};
 		CHECK(pulled(9 * S + 4, 0) == std::make_pair(1, 1));
-		CHECK(pulled(9 * S + 5, 2) == std::make_pair(1, 0));
+		CHECK(pulled(9 * S + 4 + ns_per_ms, 2) == std::make_pair(1, 0));	// once the first's answers have gone
 		// a coordinator: its poll heard directly, the answer says so; two periods later (the request it lacks asked of
 		// it), not
 		Msg poll = make_msg(MsgKind::poll, 1, 0, 0, 0);
 		poll.h.src = 8;
 		poll.h.step = 1;
-		io.out.clear();
+		io.settle();
+		io.forget_sent();
 		n.message(10 * S, std::move(poll));
-		CHECK(io.out.size() == 1 && io.out[0].first == 8 && why_of(io.out[0].second) == rec_poll &&
-		      (io.out[0].second.h.flags & heard_flag));
-		io.out.clear();
+		io.settle();
+		CHECK(io.sent().size() == 1 && io.sent()[0].first == 8 && why_of(io.sent()[0].second) == rec_poll &&
+		      (io.sent()[0].second.h.flags & heard_flag));
+		io.settle();
+		io.forget_sent();
 		n.tick(12 * S + 1);
+		io.settle();
 		int to8 = 0, flagged8 = 0;
-		for (const auto &[x, m] : io.out)
+		for (const auto &[x, m] : io.sent())
 			if (x == 8) {
 				to8++;
 				flagged8 += (m.h.flags & heard_flag) != 0;
@@ -291,7 +322,7 @@ TEST(relay_heard_coordinator)
 		Layout layout = ring_layout(2, 2, 8, 2);
 		Settings set = settings_for_tests();
 		FakeIo io;
-		Node n(layout, default_link, set, 4, io, io, io, io);
+		TestNode n(layout, default_link, set, 4, io);
 		n.start(1 * S, 1, layout.stores[4]);
 		n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 		const int cl = layout.N;
@@ -304,10 +335,12 @@ TEST(relay_heard_coordinator)
 		};
 		auto relayed = [&](uint64_t t) {	// a period at t: it asks the coordinator for the request it lacks. Through others
 							// too?
-			io.out.clear();
+			io.settle();
+			io.forget_sent();
 			n.tick(t);
+			io.settle();
 			bool through = false, straight = false;
-			for (const auto &[to, m] : io.out) {
+			for (const auto &[to, m] : io.sent()) {
 				through = through || (m.h.type == MsgKind::relay && m.h.pos == cl);
 				straight = straight || (m.h.type == MsgKind::pull && to == cl);
 			}
@@ -342,7 +375,7 @@ TEST(relay_heard_coordinator)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Coordinator c(layout, set, io, 8, coordinator_start(set, 1, { 5, 5 }, 4));
+	TestCoordinator c(layout, set, io, 8, coordinator_start(set, 1, { 5, 5 }, 4));
 	c.start(1 * S);
 	NodeRecord r;
 	r.shard = layout.home(1);
@@ -350,9 +383,11 @@ TEST(relay_heard_coordinator)
 	c.message(2 * S, record_msg(r, 1));
 	auto said = [&](uint64_t t) {	// the coordinator's question to node 1 in its period at t (the tokens it lacks) says it
 					// heard node 1?
-		io.out.clear();
+		io.settle();
+		io.forget_sent();
 		c.tick(t);
-		for (const auto &[to, m] : io.out)
+		io.settle();
+		for (const auto &[to, m] : io.sent())
 			if (to == 1 && m.h.type == MsgKind::pull)
 				return (m.h.flags & heard_flag) != 0;
 		CHECK(false);
@@ -372,7 +407,7 @@ TEST(relay_middle)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);
+	TestNode n(layout, default_link, set, 4, io);
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	Request q;
@@ -388,21 +423,26 @@ TEST(relay_middle)
 	pull.h.attempt = make_attempt(1, -1);
 	pull.h.src = 0;
 	pull.data = ask_data({ ValueName{ v_request, 0, 0, 0 } });
-	auto relay = [&](int pos, const Msg &inner) {
+	auto relayed = [&](int pos, const Msg &inner) {	// node 1 passes inner on to this node, for node pos
 		Msg w = make_msg(MsgKind::relay, 0, 0, 0, 0);
 		w.h.src = 1;
 		w.h.pos = pos;
 		w.data = pack_inner(inner);
-		io.out.clear();
-		n.message(3 * S, std::move(w));
+		return w;
+	};
+	auto relay = [&](int pos, const Msg &inner) {	// ... at 3 s, or the device's time past it: what it sends, gone
+		io.settle();
+		io.forget_sent();
+		n.message(std::max(3 * S, io.now), relayed(pos, inner));
+		io.settle();
 	};
 	relay(6, pull);			// for node 6: passed on to it
-	CHECK(io.out.size() == 1 && io.out[0].first == 6 && io.out[0].second.h.type == MsgKind::relay && io.out[0].second.h.pos == 6 &&
-	      io.out[0].second.h.src == 4 && io.out[0].second.data == pack_inner(pull));
+	CHECK(io.sent().size() == 1 && io.sent()[0].first == 6 && io.sent()[0].second.h.type == MsgKind::relay && io.sent()[0].second.h.pos == 6 &&
+	      io.sent()[0].second.h.src == 4 && io.sent()[0].second.data == pack_inner(pull));
 	relay(4, pull);			// for this node: node 0 pulls the request, through node 1
 	Msg inner;
-	CHECK(io.out.size() == 1 && io.out[0].first == 1 && io.out[0].second.h.type == MsgKind::relay && io.out[0].second.h.pos == 0);
-	CHECK(unpack_inner(io.out[0].second.data, inner) && inner.h.type == MsgKind::request && inner.h.src == 4 &&
+	CHECK(io.sent().size() == 1 && io.sent()[0].first == 1 && io.sent()[0].second.h.type == MsgKind::relay && io.sent()[0].second.h.pos == 0);
+	CHECK(unpack_inner(io.sent()[0].second.data, inner) && inner.h.type == MsgKind::request && inner.h.src == 4 &&
 	      inner.h.bytes == inner.data.size());
 	CHECK(contacts_of(n).of(0).heard == 3 * S && contacts_of(n).of(0).direct == 0 && contacts_of(n).of(1).direct == 3 * S);
 	Msg twice = make_msg(MsgKind::relay, 0, 0, 0, 0);
@@ -410,28 +450,47 @@ TEST(relay_middle)
 	twice.h.pos = 4;
 	twice.data = pack_inner(pull);
 	relay(4, twice);
-	CHECK(io.out.empty());
-	// a checkpoint or a KV cache passed on whole goes behind what else this node sends (In flight), over its
-	// connection: with its link up busy (what it sent before: its step 0's hidden state, 100 ms of the link, handed on
-	// to node 2), not at once; the small pull at once still
+	CHECK(io.sent().empty());
+	// a piece of a checkpoint or a KV cache passed on goes behind what else this node sends (In flight): with its link
+	// up busy (what it sent before: its step 0's hidden state, 1.25 MB handed on to node 2, half a second of it), once all
+	// that has left; a small message passed on goes in turn with the rest (lane now), ahead of such a piece though it came
+	// after it
 	step_done(n, 3 * S, 1, n.requests().at(1).request.kv_cache().version(), 0, std::vector<char>(1250000, 1));
+	auto to6 = [&](const Msg &inner) {	// when what it passed on to node 6 left (0: not yet), and how many went before it
+		const auto &out = io.sent_so_far();
+		for (size_t i = 0; i < out.size(); i++)
+			if (out[i].first == 6 && out[i].second.data == pack_inner(inner))
+				return std::make_pair(io.sent_at(i), i);
+		return std::make_pair(uint64_t{ 0 }, out.size());
+	};
 	for (MsgKind k : { MsgKind::checkpoint, MsgKind::kv_cache }) {
 		Msg big = make_msg(k, 1, 0, 0, 0);
 		big.h.src = 0;
-		big.data.assign(3 * default_link.datagram_max, 1);
-		io.wakes.clear();
-		relay(6, big);
-		CHECK(io.out.empty() && io.wakes.size() == 1);	// it waits for the link, free then
-		const uint64_t busy = io.wakes.back();
-		CHECK(busy >= 3 * S + (k == MsgKind::checkpoint ? 100 : 200) * ns_per_ms);
-		const int reliably = io.reliably;
-		n.woken(busy);
-		CHECK(io.out.size() == 1 && io.out[0].first == 6 && io.reliably == reliably + 1 && io.out[0].second.data == pack_inner(big));
-		n.message(busy, pull_from({ want(ValueName{ v_hidden, 0, 0, 0 }, PullMode::all) }, 2, 0));	// busy again: node 2
-	}											// pulls it
-	relay(6, pull);
-	CHECK(io.out.size() == 1 && io.out[0].first == 6);
+		big.data.assign(default_link.piece_max(), 1);	// a piece's (every message is one datagram)
+		const uint64_t from = io.now;
+		io.forget_sent_so_far();
+		n.message(from, relayed(6, big));
+		CHECK(to6(big).first == 0);	// it waits for the link
+		io.settle();
+		const auto [left, before] = to6(big);
+		CHECK(left >= from + 400 * ns_per_ms && before + 1 == io.sent_so_far().size());	// the last, the hidden state gone
+		for (size_t i = 0; i < before; i++)
+			CHECK(io.sent_so_far()[i].first == 2 && io.sent_so_far()[i].second.h.type == MsgKind::value);
+		// busy again: node 2 pulls it, once it has left the link (else it is said to be in flight)
+		n.message(std::max(io.now, io.link_free()), pull_from({ want(ValueName{ v_hidden, 0, 0, 0 }, PullMode::all) }, 2, 0));
+	}
+	{
+		Msg big = make_msg(MsgKind::checkpoint, 1, 0, 0, 0);
+		big.h.src = 0;
+		big.data.assign(default_link.piece_max(), 2);
+		io.forget_sent_so_far();
+		n.message(io.now, relayed(6, big));
+		n.message(io.now, relayed(6, pull));
+		io.settle();
+		CHECK(to6(pull).first > 0 && to6(pull).second + 1 == to6(big).second);	// the pull ahead of the piece
+		io.forget_sent();
+	}
 	set.relay = false;		// the feature off
 	relay(6, pull);
-	CHECK(io.out.empty());
+	CHECK(io.sent().empty());
 }

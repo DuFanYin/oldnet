@@ -63,6 +63,13 @@ private:
 	KvCacheTransfer &transfer;
 };
 
+// In flight, at the taker: what is due of what comes in bulk from src (k): nothing; the pieces asked and not come taken for
+// missing, and asked again (nothing came for missing_timeout_ms and as long as src's answer takes, once some came since the
+// last ask; when nothing came since it, after ask_after_ms; not before the time src said they wait on its link up till);
+// or src is gone (it has failed, or has sent nothing asked, nor said it waits, for failure_timeout_ms): what came of it goes
+enum class BulkDue : uint8_t { none, missing, gone };
+BulkDue bulk_due(const IncomingValue &k, int src, const NodeContext &node, const Downlink &down);
+
 // What a piece that came tells the node's pace of what comes in bulk (Pulling::piece_in): nothing; a piece of a
 // checkpoint or a KV cache came from src, timing a trip (trip: 0, none); one is whole, and its window is free
 struct BulkPiece {
@@ -71,12 +78,14 @@ struct BulkPiece {
 	uint64_t trip = 0;
 };
 
-// The pace of what comes to this node in bulk, of all its requests (BulkPacing): its link down, not its givers', sets
-// it. A piece came (piece); each tick, what goes and what is taken for missing of each (BulkPulling::review_pieces);
-// then the rest asked, a window at a time (ask_pieces).
+// The pace of what comes to this node in bulk, of all its requests and the shard it pulls into its storage (BulkPacing):
+// its link down, not its givers', sets it. A piece came (piece); each tick, what goes and what is taken for missing of
+// each (BulkPulling::review_pieces; a shard's ranges: ShardPulling::tick); then the rest asked, a window at a time
+// (ask_pieces).
 class BulkPacing {
 public:
-	BulkPacing(const BulkPullingParts &bulk, const Link &link) : bulk(bulk), link(link) {}
+	// ranges: what comes of the shard pulled into the storage (ShardPulling's)
+	BulkPacing(const BulkPullingParts &bulk, const Link &link, Receiving &ranges) : bulk(bulk), link(link), ranges(ranges) {}
 
 	void piece(const BulkPiece &p, std::map<uint32_t, RequestDelivery> &requests);
 	void ask_pieces(std::map<uint32_t, RequestDelivery> &requests);
@@ -85,6 +94,7 @@ public:
 private:
 	const BulkPullingParts &bulk;
 	const Link &link;
+	Receiving &ranges;
 	size_t turn = 0;	// whose batch is asked next, of those of one kind (ask_pieces)
 };
 

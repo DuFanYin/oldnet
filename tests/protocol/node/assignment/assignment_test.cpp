@@ -10,7 +10,7 @@ TEST(leaves_for_farther)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);	// home shard 0
+	TestNode n(layout, default_link, set, 4, io);	// home shard 0
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	Request q;
@@ -39,7 +39,7 @@ TEST(leaves_for_farther)
 	// as far and a lower number; a later attempt
 	for (const NodeProgress &k : { NodeProgress{ 1, 0, make_attempt(2, -1), -1 }, NodeProgress{ 1, 7, make_attempt(3, -1), no_step + 1 } }) {
 		FakeIo io2;
-		Node m(layout, default_link, set, 4, io2, io2, io2, io2);
+		TestNode m(layout, default_link, set, 4, io2);
 		m.start(1 * S, 1, layout.stores[4]);
 		m.loaded(1 * S + 1, m.assignment().load_epoch(), true);
 		Msg r2 = request_msg(q, make_attempt(2, -1), 8);
@@ -96,13 +96,13 @@ TEST(farther_alike)
 		};
 		for (const Assignments::Move &mv : moves) {
 			FakeIo io;
-			Node x(layout, default_link, set, mv.node, io, io, io, io);
+			TestNode x(layout, default_link, set, mv.node, io);
 			as_said(x);
 			x.message(3 * S, assign_msg(1, x.assignment().version(), layout.N, mv.farthest));
 			CHECK(x.assignment().shard() == 1);
 		}
 		FakeIo io;
-		Node x(layout, default_link, set, must_stay, io, io, io, io);
+		TestNode x(layout, default_link, set, must_stay, io);
 		as_said(x);
 		for (int n : on)
 			if (n != must_stay) {
@@ -113,22 +113,20 @@ TEST(farther_alike)
 }
 
 // Stay on one shard: a shard that could not be loaded sends the node back to its home shard, to load its own; an answer
-// of a read since replaced does nothing
+// of a read since replaced does nothing. (One that could not be pulled into its storage alike: shard_pulling_test.cpp)
 TEST(load_failed)
 {
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);	// home shard 0; it stores shards 0 and 1
+	TestNode n(layout, default_link, set, 4, io);	// home shard 0; it stores shards 0 and 1
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
-	Msg a = assign_msg(2, n.assignment().version(), 8, {});
-	a.h.pos = 2;			// fetched from node 2
-	n.message(2 * S, std::move(a));
-	CHECK(n.assignment().shard() == 2 && !n.assignment().ready() && io.loads == 2);
+	n.message(2 * S, assign_msg(1, n.assignment().version(), 8, {}));	// a shard its storage holds: loaded at once
+	CHECK(n.assignment().shard() == 1 && !n.assignment().ready() && io.loads == 2 && io.loaded_shards.back() == 1);
 	const uint32_t load_epoch = n.assignment().load_epoch();
 	n.loaded(3 * S, load_epoch, false);
-	CHECK(n.assignment().shard() == 0 && !n.assignment().ready() && io.loads == 3 && n.assignment().load_epoch() != load_epoch && io.logged("could not load shard 2"));
+	CHECK(n.assignment().shard() == 0 && !n.assignment().ready() && io.loads == 3 && n.assignment().load_epoch() != load_epoch && io.logged("could not load shard 1"));
 	n.loaded(4 * S, load_epoch, true);	// the read replaced
 	CHECK(!n.assignment().ready());
 	n.loaded(5 * S, n.assignment().load_epoch(), true);
@@ -144,7 +142,7 @@ TEST(home_load_failed)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);	// home shard 0
+	TestNode n(layout, default_link, set, 4, io);	// home shard 0
 	n.start(1 * S, 1, layout.stores[4]);
 	CHECK(io.loads == 1);
 	n.loaded(2 * S, n.assignment().load_epoch(), false);
@@ -166,7 +164,7 @@ TEST(home_load_failed)
 	CHECK(io.loads == 3);
 	// assigned to another shard meanwhile: it loads that one, not its home shard again
 	FakeIo io2;
-	Node m(layout, default_link, set, 4, io2, io2, io2, io2);
+	TestNode m(layout, default_link, set, 4, io2);
 	m.start(1 * S, 1, layout.stores[4]);
 	m.loaded(2 * S, m.assignment().load_epoch(), false);
 	m.message(3 * S, assign_msg(1, m.assignment().version(), 8, {}));
@@ -176,15 +174,14 @@ TEST(home_load_failed)
 	CHECK(m.assignment().shard() == 1 && io2.loads == 2);
 }
 
-// A node on another shard, ready, told that the shard cannot be computed there after all (a shard of stage 0 whose
-// rows of the tables none of the nodes that hold them gave: runtime/node/rows.h): back to its home shard, as when its
-// load failed; the coordinator, seeing the shard without it, assigns another
+// A node on another shard, ready, told that the shard cannot be computed there after all (its load failed late): back to
+// its home shard, as when its load failed; the coordinator, seeing the shard without it, assigns another
 TEST(cannot_compute)
 {
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);	// home shard 0; it stores shards 0 and 1
+	TestNode n(layout, default_link, set, 4, io);	// home shard 0; it stores shards 0 and 1
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	n.message(2 * S, assign_msg(1, n.assignment().version(), 8, {}));

@@ -26,6 +26,20 @@ void log_since(uint64_t t)
 	t0 = t;
 }
 
+namespace {
+std::string owner;	// set once, before any thread but the main one
+}
+
+void log_owner(std::string whose)
+{
+	owner = std::move(whose);
+}
+
+void log_own(const std::string &line)
+{
+	log_line(owner + line);
+}
+
 void log_line(const std::string &line)
 {
 	std::lock_guard<std::mutex> g(mu);

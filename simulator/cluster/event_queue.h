@@ -17,9 +17,6 @@ enum class EventKind : uint8_t {
 	wake,		// a: device, b: life
 	piece_down,	// a: run: its next piece at the receiver's link down
 	piece_in,	// a: run, slot: piece: handed to the receiver
-	conn_down,	// a: sender, slot: receiver, b: generation << 32 | message
-	conn_pump,	// a: sender, slot: receiver, b: generation
-	flows,		// b: the fetches' generation
 };
 
 struct Event {

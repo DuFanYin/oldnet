@@ -24,27 +24,25 @@ Msg Transport::msg(MsgKind k, const RequestTag &tag) const
 	return m;
 }
 
-// small messages go as datagrams (they may be lost: whoever needs something asks again), large ones
-// reliably. Whatever leaves this node says it is from this node, one passed on too: the receiver
-// answers a question through the node that passed it on (answer), and a runtime learns a
-// coordinator's address from the datagrams that say they are from it, and from what a node passes on from
-// it, which carries the address (relayed_from; runtime/endpoint.cpp). It says too whether this node
-// hears the receiver (the receiver's relay_due).
-void Transport::to(int n, Msg &&m, bool reliable)
+// Whatever leaves this node says it is from this node, one passed on too: the receiver answers a question through the
+// node that passed it on (answer), and a runtime learns a coordinator's address from the datagrams that say they are
+// from it, and from what a node passes on from it, which carries the address (relayed_from; runtime/endpoint.cpp). It
+// says too whether this node hears the receiver (the receiver's relay_due).
+void Transport::stamp(int n, MsgHeader &h, uint64_t now)
 {
-	const uint64_t now = clock.now();
+	h.src = id;
+	set_heard(h, contacts.hears(n, now));
+	contacts.sent_to(n, now);
+}
+
+// one datagram (it may be lost: whoever needs what it says asks again), in lane now of the link up; what may go
+// now goes at once
+void Transport::to(int n, Msg &&m)
+{
 	if (n == id || n < 0)
 		return;
-	m.h.src = id;
-	set_heard(m.h, contacts.hears(n, clock.now()));
-	contacts.sent_to(n, now);
-	up.sent(now, m.data.size());
-	// a MsgKind::relay of a datagram (a value's piece, to be passed on: relay_pieces) is one too, its header more
-	const size_t most = (size_t)link.datagram_max + (m.h.type == MsgKind::relay ? sizeof(MsgHeader) : 0);
-	if (reliable || m.data.size() > most)
-		net.send(n, std::move(m));
-	else
-		net.datagram(n, std::move(m));
+	stamp(n, m.h, clock.now());
+	up.put(net, n, std::move(m));
 }
 
 // The one node through which a large answer to endpoint n also goes, in pieces, across a one-way fault (relay_due_to):
@@ -81,18 +79,18 @@ void Transport::ask_to(int n, Msg &&m)
 		return;
 	if (relay_due_to(n))
 		for (int r : relays(n, set.relays))
-			to(r, relay_wrap(msg(MsgKind::relay), n, m), false);
-	to(n, std::move(m), false);
+			to(r, relay_wrap(msg(MsgKind::relay), n, m));
+	to(n, std::move(m));
 }
 
 // An answer to a question: the way the question came, or directly and through others too (answer_route, relay.h)
-void Transport::answer(const ReturnPath &asker, Msg &&m, bool reliable)
+void Transport::answer(const ReturnPath &asker, Msg &&m)
 {
 	const AnswerRoute w = answer_route(asker, set, [this](int n) { return relay_due_to(n); });
 	if (w.others)
 		for (int r : relays(asker.src, set.relays))
-			to(r, relay_wrap(msg(MsgKind::relay), asker.src, m), reliable);
-	to(w.to, w.wrapped ? relay_wrap(msg(MsgKind::relay), asker.src, m) : std::move(m), reliable);
+			to(r, relay_wrap(msg(MsgKind::relay), asker.src, m));
+	to(w.to, w.wrapped ? relay_wrap(msg(MsgKind::relay), asker.src, m) : std::move(m));
 }
 
 // A value in pieces (run) to the node that pulled it, the way its pull came: back through the node that passed the pull
@@ -117,9 +115,9 @@ size_t Transport::answer_run(const ReturnPath &asker, const PieceRun &run, size_
 void Transport::ask_via(int via, int x, Msg &&m)
 {
 	if (via >= 0 && via != x && set.relay)
-		to(via, relay_wrap(msg(MsgKind::relay), x, m), false);
+		to(via, relay_wrap(msg(MsgKind::relay), x, m));
 	else
-		to(x, std::move(m), false);
+		to(x, std::move(m));
 }
 
 // a message to pass on (it leaves as this node's: Transport::to), or one passed on to this node: true, inner the
@@ -134,52 +132,49 @@ bool Transport::relay_msg(Msg &m, Msg &inner)
 	if (dst != id) {
 		const MsgKind k = relayed_kind(m);
 		if (k == MsgKind::checkpoint || k == MsgKind::kv_cache) {
-			up.add(BulkId{ m.h.request_id, ValueName{}, dst }, dst, std::move(m), true);
-			pace();
+			stamp(dst, m.h, clock.now());
+			up.add(net, BulkId{ m.h.request_id, ValueName{}, dst }, dst, std::move(m));
 			return false;
 		}
-		to(dst, std::move(m), false);
+		to(dst, std::move(m));
 		return false;
 	}
 	return relay_unwrap(m, inner);
 }
 
-// A value's datagrams (r) to node x, as send_these sends them (from this node, saying whether it hears x), read in
-// place; the bytes of data sent (and how many datagrams: pieces)
+// A value's datagrams (r) to node x, from this node, saying whether it hears x, in lane now of the link up (its bytes
+// shared, not copied); the bytes of data sent (and how many datagrams: pieces)
 size_t Transport::send_run(int x, PieceRun r, size_t *pieces)
 {
 	const uint64_t now = clock.now();
-	const bool heard = contacts.hears(x, clock.now());	// heard from directly within the last two poll periods
 	if (layout.is_node(x))
 		contacts.sent_to(x, now);
 	r.h.src = id;
-	set_heard(r.h, heard);
+	set_heard(r.h, contacts.hears(x, now));	// heard from directly within the last two poll periods
 	size_t bytes = 0, n = 0;
 	r.each([&](const MsgHeader &, const char *, size_t k) {
-		up.sent(now, k);
 		bytes += k;
 		n++;
 	});
 	if (pieces)
 		*pieces = n;
-	net.pieces_to(x, r);
+	up.put_run(net, x, r);
 	return bytes;
 }
 
 size_t Transport::send_these(int x, std::vector<Msg> &&ps)
 {
 	const uint64_t now = clock.now();
-	const bool heard = contacts.hears(x, clock.now());	// heard from directly within the last two poll periods
+	const bool heard = contacts.hears(x, now);	// heard from directly within the last two poll periods
 	if (layout.is_node(x))
 		contacts.sent_to(x, now);
 	size_t bytes = 0;
 	for (Msg &p : ps) {
 		p.h.src = id;
 		set_heard(p.h, heard);
-		up.sent(now, p.data.size());
 		bytes += p.data.size();
+		up.put(net, x, std::move(p));
 	}
-	net.datagrams_to(x, std::move(ps));
 	return bytes;
 }
 
@@ -194,7 +189,7 @@ size_t Transport::relay_pieces(int r, int x, const std::vector<Msg> &ps)
 		p.h.src = id;
 		set_heard(p.h, heard);
 		bytes += p.data.size();
-		to(r, relay_wrap(msg(MsgKind::relay), x, p), false);
+		to(r, relay_wrap(msg(MsgKind::relay), x, p));
 	}
 	return bytes;
 }
@@ -202,30 +197,31 @@ size_t Transport::relay_pieces(int r, int x, const std::vector<Msg> &ps)
 // In flight: a checkpoint or a KV cache to node x (g), after everything that waits for this node's link up (a
 // pushed copy, Where: behind all but the copies begun after it, Uplink::add): its pieces that w wants, or
 // unasked (w none: a push, a KV cache given, the answer to a pull of the whole) its first ones, as many as a millisecond
-// of this node's link takes (burst_pieces): x asks the rest at its own pace (BulkPacing::ask_pieces). Straight to x; each reliably
-// through the node a pull came through (as any answer given at once goes: answer; the node passes them on in its own
-// paced lane, relay_msg); an answer also through others when x is not heard directly, but not a pushed copy: no one asked for it. Of a message of header h and `data`, only the bytes of the pieces sent copied. A piece w
-// wants that waits here still for x is not queued again (waiting: one did): x asked again only because nothing came
-// for a while, and is told it is coming (pull_msg). Queued only: the caller paces them (pace) once it has queued all
-// it sends. Returns the bytes of data sent.
+// of this node's link takes (burst_pieces): x asks the rest at its own pace (BulkPacing::ask_pieces). Each piece a
+// datagram: through the node a pull came through, wrapped, as any answer given at once goes (answer); else straight to
+// x, and also through another node when x is not heard directly, but not a pushed copy: no one asked for it. Of a
+// message of header h and `data`, only the bytes of the pieces sent copied. A piece w wants that waits here still for x
+// is not queued again (waiting: one did): x asked again only because nothing came for a while, and is told it is
+// coming (pull_msg). Queued only: the event lets them go at its end (Node::Event). Returns the bytes of data sent.
 size_t Transport::send_given(const BulkId &g, int through, const MsgHeader &h, const std::vector<char> &data, const PullItem *w,
 				bool *waiting)
 {
 	const uint64_t now = clock.now();
 	const int x = std::get<2>(g);
 	PullItem left;
-	w = up.begin(now, g, (int)pieces_in(data.size(), (size_t)link.datagram_max), w, left, waiting);
+	w = up.begin(now, g, (int)pieces_in(data.size(), (size_t)link.piece_max()), w, left, waiting);
 	size_t bytes = 0;
-	auto add = [&](int dst, Msg &&a, size_t data, bool reliable, int piece) {
+	auto add = [&](int dst, Msg &&a, size_t data, int piece) {
 		bytes += data;
-		up.add(g, dst, std::move(a), reliable, piece);
+		stamp(dst, a.h, now);
+		up.add(net, g, dst, std::move(a), piece);
 	};
 	auto index = [](const Msg &p) { return p.h.part ? (int)(p.h.part & 0xffff) : -1; };
 	PullItem first;
 	if (!w) {
 		first.name = std::get<1>(g);
 		first.how = PullMode::these;
-		first.count = (uint16_t)std::min<size_t>(pieces_in(data.size(), (size_t)link.datagram_max), 0xffff);
+		first.count = (uint16_t)std::min<size_t>(pieces_in(data.size(), (size_t)link.piece_max()), 0xffff);
 		const int b = std::min<int>(link.burst_pieces(), first.count);
 		first.pieces.assign((size_t)(b + 7) / 8, 0);
 		for (int i = 0; i < b; i++)
@@ -238,16 +234,16 @@ size_t Transport::send_given(const BulkId &g, int through, const MsgHeader &h, c
 		return a;
 	};
 	std::vector<Msg> ps;
-	if (data.size() <= (size_t)link.datagram_max) {		// one datagram, as it is
+	if (data.size() <= (size_t)link.piece_max()) {		// one datagram, as it is
 		ps.push_back(whole());
 		ps.back().h.part = 0;
 	} else
-		ps = pieces_of(h, data, (size_t)link.datagram_max, w ? w : &first);
-	if (ps.empty() && !w)	// more pieces than a value can have: whole
-		add(x, whole(), data.size(), true, -1);
+		ps = pieces_of(h, data, (size_t)link.piece_max(), w ? w : &first);
+	if (ps.empty())	// more pieces than a value can have (0xffff): none of it can go
+		return 0;
 	auto wrapped = [&](int r) {
 		for (const Msg &p : ps)
-			add(r, relay_wrap(msg(MsgKind::relay), x, p), p.data.size(), true, index(p));
+			add(r, relay_wrap(msg(MsgKind::relay), x, p), p.data.size(), index(p));
 	};
 	if (through >= 0 && through != x && set.relay)
 		wrapped(through);
@@ -257,19 +253,17 @@ size_t Transport::send_given(const BulkId &g, int through, const MsgHeader &h, c
 				wrapped(r);
 		for (Msg &p : ps) {
 			const int i = index(p);
-			add(x, std::move(p), p.data.size(), false, i);
+			add(x, std::move(p), p.data.size(), i);
 		}
 	}
 	return bytes;
 }
 
-// In flight: what waits for this node's link up goes once the link is free (Uplink::pace), each as this node sends it;
-// it asks to be woken when the link is free again (NodeNetwork::wake_at), and goes on at its ticks too
+// In flight: what may go now of what waits for the device's link up goes (Uplink::pace), at an event's ends (Node::Event,
+// Coordinator's, Requester's: nothing on the way); it asks to be woken when more may (NodeNetwork::wake_at)
 void Transport::pace()
 {
-	const uint64_t now = clock.now();
-	if (const uint64_t w = up.pace(now, [&](int x, Msg &&m) { to(x, std::move(m), true); },
-				       [&](int x, std::vector<Msg> &&ps) { send_these(x, std::move(ps)); }))
+	if (const uint64_t w = up.pace(clock.now()))
 		net.wake_at(w);
 }
 

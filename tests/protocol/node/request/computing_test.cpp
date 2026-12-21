@@ -12,7 +12,7 @@ TEST(sum_while_adding)
 	Settings set = settings_for_tests();
 	set.slices_save_ms = 1e9;	// partial sums whole
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);	// shard 0: stage 0, with shard 1
+	TestNode n(layout, default_link, set, 4, io);	// shard 0: stage 0, with shard 1
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	Request q;
@@ -55,8 +55,8 @@ TEST(steps_again)
 	Settings set = settings_for_tests();
 	set.chunks_in_flight = 4;	// the last stage tells stage 0 nothing here: all four chunks in flight
 	FakeIo io, io1;
-	Node n(layout, default_link, set, 4, io, io, io, io);	// shard 0: stage 0
-	Node n1(layout, default_link, set, 6, io1, io1, io1, io1);	// shard 2: stage 1, of the same rank
+	TestNode n(layout, default_link, set, 4, io);	// shard 0: stage 0
+	TestNode n1(layout, default_link, set, 6, io1);	// shard 2: stage 1, of the same rank
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	n1.start(1 * S, 1, layout.stores[6]);
@@ -94,7 +94,7 @@ TEST(steps_again)
 	// the same, with the handoff's partial sums of stage 0's shards (as their nodes give them)
 	int handed = 0;
 	const RequestSteps rs(25, 8);
-	for (const auto &[x, m] : io.out)
+	for (const auto &[x, m] : io.sent())
 		if (x == 6 && m.h.type == MsgKind::value && name_of(m.h).kind == v_hidden) {
 			const int32_t step = name_of(m.h).step;
 			CHECK(step == handed && ((m.h.flags & again_flag) != 0) == want[step]);
@@ -117,7 +117,7 @@ TEST(wrong_input_dropped)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(layout, default_link, set, 6, io, io, io, io);	// shard 2: stage 1
+	TestNode n(layout, default_link, set, 6, io);	// shard 2: stage 1
 	n.start(1 * S, 1, layout.stores[6]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	WireWriter w;	// stage 0's output of step 0: M, last, the token, the bytes
@@ -156,7 +156,7 @@ TEST(handoff_input)
 	Settings set = settings_for_tests();
 	set.slices_save_ms = 1e9;	// whole, whatever its size
 	FakeIo io, io7;
-	Node n(layout, default_link, set, 6, io, io, io, io), n7(layout, default_link, set, 7, io7, io7, io7, io7);
+	TestNode n(layout, default_link, set, 6, io), n7(layout, default_link, set, 7, io7);
 	for (Node *x : { &n, &n7 }) {
 		x->start(1 * S, 1, layout.stores[x == &n ? 6 : 7]);
 		x->loaded(1 * S + 1, x->assignment().load_epoch(), true);

@@ -11,7 +11,7 @@ TEST(has_input)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(layout, default_link, set, 6, io, io, io, io);	// shard 2: stage 1
+	TestNode n(layout, default_link, set, 6, io);	// shard 2: stage 1
 	n.start(1 * S, 1, layout.stores[6]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	auto give = [&](uint64_t t, int32_t step) {

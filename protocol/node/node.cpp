@@ -15,11 +15,12 @@ namespace protocol {
 // Stay on one shard: with its memory empty, a node loads its home shard; nobody assigns it
 void Node::start(uint64_t t, uint32_t incarnation, const std::set<int> &stored, const std::vector<StoredCheckpoint> &checkpointed)
 {
-	clock_.event_at(t);
+	const Event e(*this, t);
 	clock_.start();
 	checkpoints_.from_storage(checkpointed);	// those its storage holds when the process starts
+	stored_shards_.from_storage(stored);
 	directory_.restart(incarnation);
-	assignment_.start_home(incarnation, stored);
+	assignment_.start_home(incarnation);
 }
 
 // The KV cache went (RequestActions::drop_kv_cache), and with it what this node would have made of it: the promises of
@@ -51,6 +52,7 @@ void Node::over(RequestDelivery &d, int told_by)
 	actions_.drop_kv_cache(c);
 	kv_cache_dropped(d);
 	actions_.end(c);
+	rows_pulling_.forget(c.id());
 	d.receiving.drop_values();
 	d.promised.kv_cache_dropped(true, assignment_.roles());
 	drop_checkpoints(d, CheckpointRetention{});
@@ -66,6 +68,7 @@ void Node::expire(RequestDelivery &d)
 	actions_.drop_kv_cache(c);
 	kv_cache_dropped(d);
 	drop_checkpoints(d, CheckpointRetention{});
+	rows_pulling_.forget(c.id());
 	pushing_.request_gone(c.id());
 	policies_.request_gone(c.id());
 }
@@ -101,7 +104,7 @@ void Node::follow(RequestDelivery &d, uint64_t attempt)
 
 void Node::message(uint64_t t, Msg &&m)
 {
-	clock_.event_at(t);
+	const Event e(*this, t);
 	handle(std::move(m), -1);
 }
 
@@ -116,9 +119,23 @@ void Node::handle(Msg &&m, int via)
 	const ReturnPath from{ src, via };
 	const bool heard_you = take_heard(m.h);
 	contacts.heard_from(from, heard_you, now);
-	if (m.h.type == MsgKind::value || m.h.type == MsgKind::checkpoint || (m.h.type == MsgKind::kv_cache && !m.data.empty()))	// a value, a
-		down.came(now);	// checkpoint or a KV cache, or a piece of one: the missing timeout starts again (Pull)
+	if (m.h.type == MsgKind::value || m.h.type == MsgKind::checkpoint ||
+	    (!m.data.empty() && (m.h.type == MsgKind::kv_cache || m.h.type == MsgKind::shard || m.h.type == MsgKind::rows)))
+		down.came(now);	// a value, a checkpoint, a KV cache, a shard's range, a step's rows, or a piece of one: the missing timeout starts again (Pull)
+	if (m.h.type == MsgKind::pull && !m.h.request_id) {	// of no request: a shard's ranges
+		shard_pull_msg(m, from);
+		return;
+	}
 	switch ((MsgKind)m.h.type) {
+	case MsgKind::shard:
+		shard_msg(m, from);
+		return;
+	case MsgKind::rows_ask:		// of no request's state here: the ask carries what its rows are of
+		rows_giving.ask_in(m, from);
+		return;
+	case MsgKind::rows:
+		rows_msg(m);
+		return;
 	case MsgKind::record:
 		record_msg(m, from);
 		return;
@@ -147,7 +164,7 @@ void Node::handle(Msg &&m, int via)
 		Pulling(pulling, d).pull_request_of(from, learnt);
 	switch ((MsgKind)m.h.type) {
 	case MsgKind::request:
-		request_in(d, m);
+		request_msg_in(d, std::move(m));
 		break;
 	case MsgKind::value:
 		value_in(d, std::move(m), from);
@@ -261,7 +278,7 @@ void Node::poll_msg(RequestDelivery &d, const Msg &m, const ReturnPath &from)
 
 void Node::tick(uint64_t t)
 {
-	clock_.event_at(t);
+	const Event e(*this, t);
 	const uint64_t now = clock_.now();
 	if (!clock_.started())
 		return;
@@ -271,9 +288,13 @@ void Node::tick(uint64_t t)
 	if (own_record_.tells_now())
 		period();
 	assignment_.load_home_again();
+	shard_pulling_.tick();	// the shard it loads, pulled into its storage
+	rows_pulling_.tick();	// ... and the rows of the tables it reads, those of the nodes that hold them
+	if (shard_pulling_.failed() || rows_pulling_.failed())
+		load_failed();
 	clock_.tick_begins();
 	coordinator_role_due();	// the coordinator's role, taken over when due (node_records.cpp)
-	drain_uplink();	// In flight: what waits for its link up, when nothing wakes it for that
+	push_copies();	// as its link up has room, when nothing wakes it for that
 	bulk_pacing.tick(requests_);	// ... and what comes to it in pieces, at its pace
 	for (auto &[k, d] : requests_) {
 		NodeRequest &c = d.request;
@@ -360,22 +381,20 @@ void Node::tick_request(RequestDelivery &d)
 // else its link up is free, as it reckons, and what waits for it goes
 void Node::woken(uint64_t t)
 {
-	clock_.event_at(t);
-	transport.up.woken(t);
+	const Event e(*this, t);
 	if (!clock_.started())
 		return;
 	if (clock_.woken_for_due(t)) {
 		tick(t);
 		return;
 	}
-	drain_uplink();
+	push_copies();
 }
 
-// What waits for its link up goes, as far as the link is free (In flight): what the transport paces (node_kv_cache.cpp), then
-// the copies it sends of its shard's checkpoints (Where)
-void Node::drain_uplink()
+// The copies it sends of its shard's checkpoints, begun as its link up has room (Where); what waits for it goes at the
+// event's ends (Event)
+void Node::push_copies()
 {
-	transport.pace();
 	for (auto &[r, d] : requests_)
 		CheckpointCopies(checkpoint_copies, d).send();
 }

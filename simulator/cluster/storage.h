@@ -1,6 +1,8 @@
 // A node's storage, as the runtime's (runtime/node/disk_storage.h): the shards it holds; checkpoints written, and those
-// put and not written yet (read from memory meanwhile, lost with the process); one read or write at a time on the
-// device's storage, reads first. A restart keeps the shards and what is written; a wipe loses what is written too.
+// put and not written yet (read from memory meanwhile, lost with the process); a shard's ranges read for the nodes that
+// pull them and written as they are pulled (their time taken, their bytes not kept: the stand-in model has none); one read
+// or write at a time on the device's storage, reads first. A restart keeps the shards and what is written; a wipe loses
+// what is written too.
 #pragma once
 #include <cstdint>
 #include <deque>
@@ -23,6 +25,18 @@ struct FakeStorage : protocol::NodeStorage {
 	size_t unwritten_bytes = 0;
 	std::deque<std::pair<CheckpointKey, uint64_t>> writes;	// a write, of its put's id
 	std::deque<CheckpointKey> reads;
+	struct Range {
+		int shard = -1, range = -1;
+		size_t bytes = 0;
+	};
+	std::deque<Range> range_reads, range_writes;
+	struct RowsRead {
+		uint32_t request_id = 0;
+		int g = 0;
+		int32_t step = 0;
+		int T = 0;
+	};
+	std::deque<RowsRead> rows_reads;
 	bool busy = false;
 	uint64_t puts = 0;
 
@@ -34,6 +48,10 @@ struct FakeStorage : protocol::NodeStorage {
 	void checkpoint_read(uint32_t request_id, int shard, int32_t step) override;
 	void checkpoint_drop(uint32_t request_id, int shard, int32_t step) override;
 	void incarnation_put(uint32_t v) override;
+	void shard_read(int shard, int range, uint64_t offset, size_t bytes) override;
+	void shard_write(int shard, int range, uint64_t offset, std::vector<char> &&data) override;
+	void shard_stored(int shard) override;
+	void rows_read(uint32_t request_id, int g, int32_t step, int T, std::vector<int32_t> &&tokens) override;
 
 private:
 	World &w;
@@ -41,6 +59,9 @@ private:
 	bool put(const CheckpointKey &k, std::vector<char> &&d, uint64_t t, size_t most);
 	bool written(const CheckpointKey &k, uint64_t id);
 	void read_done(const CheckpointKey &k, bool ok, std::vector<char> &&data);
+	void range_read_done(const Range &g);	// as the storage holds its shard now
+	void range_written(const Range &g);
+	void rows_read_done(const RowsRead &r);
 	void next();
 };
 

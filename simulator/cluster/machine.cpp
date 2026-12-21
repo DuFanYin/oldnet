@@ -63,7 +63,7 @@ uint64_t Machine::storage_reserve(uint64_t t, uint64_t ns)
 void Machine::answer(std::function<void(Node &)> fn)
 {
 	const uint64_t dt = w.host.model.cb_ms > 0 ? (uint64_t)(w.host.model.cb_ms * 1e6 * cb.uniform()) : 0;
-	later_for(dt, [this, fn = std::move(fn)]() mutable { protocol_call([this, fn = std::move(fn)] { fn(*protocol); }); });
+	later_for(dt, [this, fn = std::move(fn)]() mutable { protocol_call([this, fn = std::move(fn)] { fn(device->node); }); });
 }
 
 void Machine::to_protocol(Pending &&p)
@@ -107,7 +107,7 @@ void Machine::on_tick(uint64_t at_life)
 		return;
 	if (power == Power::up)
 		to_protocol(Pending{ Input::tick, 0, {}, {} });
-	w.push(w.now + protocol->tick_ns(), EventKind::tick, id, life);
+	w.push(w.now + device->node.tick_ns(), EventKind::tick, id, life);
 }
 
 void Machine::on_wake(uint64_t at_life)
@@ -130,15 +130,14 @@ void Machine::run(Pending &&p)
 		charge_work(w.host.model.work.tick);
 		w.mix(0x7c ^ (uint64_t)id);
 		InProtocol in(*this, Input::tick);
-		protocol->tick(w.now);
-		roles->tick(w.now);
+		device->tick(w.now);
 		break;
 	}
 	case Input::wake: {	// at a decision's time a tick, counted as one; else the link up's queue going on
-		const bool ticks = protocol->ticks_when_woken(w.now);
+		const bool ticks = device->node.ticks_when_woken(w.now);
 		charge_work(ticks ? w.host.model.work.tick : w.host.model.work.wake);
 		InProtocol in(*this, ticks ? Input::tick : Input::wake);
-		protocol->woken(w.now);
+		device->woken(w.now);
 		break;
 	}
 	case Input::call: {

@@ -12,13 +12,13 @@ struct ChecksScene {
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	std::unique_ptr<Node> n;
+	std::unique_ptr<TestNode> n;
 	NodeChecks checks;
 	NodeObservation f;
 
 	ChecksScene()
 	{
-		n = std::make_unique<Node>(layout, default_link, set, 0, io, io, io, io);
+		n = std::make_unique<TestNode>(layout, default_link, set, 0, io);
 		n->start(1 * S, 1, layout.stores[0]);
 		n->loaded(1 * S + 1, n->assignment().load_epoch(), true);
 		Request r;

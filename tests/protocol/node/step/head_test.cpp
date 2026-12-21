@@ -13,10 +13,11 @@ using namespace protocol;
 TEST(head_last_stage)
 {
 	TestBed b(6, 2, {});	// shard 2: stage 1's rank 0; the step's token not had (head_token)
-	Node &n = *b.n;
+	TestNode &n = *b.n;
 	const NodeRequest &c = b.c();
 	b.told(7, 3, true);	// stage 1's other shard
-	auto to_of = [&](const ValueName &v) {
+	auto to_of = [&](const ValueName &v) {	// whom v went to, once the link up has taken all
+		b.settle();
 		std::set<int> to;
 		for (const auto &[x, m] : b.io.of_value(v))
 			to.insert(x);
@@ -33,11 +34,11 @@ TEST(head_last_stage)
 	for (int q : { 0, 1 })	// stage 0's handoff
 		n.message(++b.t, handoff_from(q, 0, 0, 1, 4 + q));
 	CHECK(c.computing().on() && c.computing().step() == 0);
-	b.io.out.clear();
+	b.fresh();
 	n.hidden_out(++b.t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, { 9, 8 });
 	const ValueName e0{ v_hidden, 0, 1, 0 };
-	CHECK(c.values().has(e0) && c.values().at(e0).data.size() == 14 && c.values().at(e0).data[12] == 9 &&
-	      c.values().at(e0).data[13] == 8 && c.values().at(e0).T == 1);
+	CHECK(c.values().has(e0) && (*c.values().at(e0).data).size() == 14 && (*c.values().at(e0).data)[12] == 9 &&
+	      (*c.values().at(e0).data)[13] == 8 && c.values().at(e0).T == 1);
 	CHECK(to_of(e0) == (std::set<int>{ 0, 1, 5 }));	// stage 0's nodes it knows ready
 	// its rows' best: its partial sum of the head waits for stage 0's shards' (it is their partner)
 	n.partial_out(++b.t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, head_allreduce, { 12, 0, 0, 0, 0, 0, 0, 0 });
@@ -53,7 +54,7 @@ TEST(head_last_stage)
 			n.message(++b.t, Msg(v));
 	}
 	CHECK(to_of(head_of(2)) == (std::set<int>{ 7 }));	// its stage's other node
-	CHECK(c.values().has(head_of(2)) && c.values().at(head_of(2)).data.size() == 24 && c.values().at(head_of(2)).mine);
+	CHECK(c.values().has(head_of(2)) && (*c.values().at(head_of(2)).data).size() == 24 && c.values().at(head_of(2)).mine);
 	CHECK(b.io.adds.size() == 1 && b.io.adds[0].allreduce == head_allreduce && b.io.adds[0].partials.size() == 2);
 	const std::vector<char> &own = b.io.adds[0].partials[0];
 	CHECK(own.size() == 24 && own[0] == 12 && own[8] == 10 && own[16] == 11);
@@ -77,7 +78,7 @@ TEST(head_token)
 {
 	for (const bool had : { false, true }) {
 		TestBed b(6, 2, had ? std::vector<int32_t>{ 70 } : std::vector<int32_t>{});	// shard 2: stage 1's rank 0
-		Node &n = *b.n;
+		TestNode &n = *b.n;
 		const NodeRequest &c = b.c();
 		std::vector<char> d(14, 1);
 		const int32_t shape[2] = { c.shape().M(), c.shape().last() };
@@ -105,13 +106,13 @@ TEST(head_token)
 		StepResult dn;
 		dn.has_token = true;
 		dn.token = 70;
-		b.io.out.clear();
+		b.fresh();
 		n.done(++b.t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, std::move(dn));
 		CHECK(c.kv_cache().done() == 0 && c.values().token_of(0) == 70);
 		// the step's token pushed to stage 0's nodes of this rank (node 0), twice (one datagram, no parity: this node, the
 		// only one of its shard, sends its copy too, after the rest), and to the coordinator once
 		std::multiset<int> to;
-		for (const auto &[x, m] : b.io.out)
+		for (const auto &[x, m] : b.io.sent())
 			if (m.h.type == MsgKind::value && name_of(m.h) == tok)
 				to.insert(x);
 		CHECK((to == std::multiset<int>{ 0, 0, 8 }));
@@ -128,7 +129,7 @@ TEST(head_other_stage)
 	// this node holds a KV cache of the request (computing its step 0), or none
 	for (const bool held : { true, false }) {
 		TestBed b(4);	// shard 0, stage 0
-		Node &n = *b.n;
+		TestNode &n = *b.n;
 		const NodeRequest &c = b.c();
 		b.told(0, 0, false);	// node 0 unable to progress: node 4 pushes shard 0's values (none able: both)
 		b.told(2, 2, true);	// stage 0's partner, shard 2
@@ -153,11 +154,11 @@ TEST(head_other_stage)
 		      b.io.head_inputs[0] == (std::vector<char>{ 9, 9 }) && c.head().step() == 0);
 		input(1, 7, 6, 0);	// taken, its rows computed after step 0's
 		CHECK(b.io.heads.size() == 1 && c.values().has(e1));
-		b.io.out.clear();
+		b.fresh();
 		n.head_made(++b.t, n.assignment().load_epoch(), 1, 0, { 3, 0, 0, 0, 5, 0, 0, 0 });
 		CHECK(c.values().has(h0) && c.values().at(h0).mine && !c.values().has(e0) && n.counts().head_rows_computed == 1);
 		std::set<int> to;
-		for (const auto &[x, m] : b.io.out)
+		for (const auto &[x, m] : b.io.sent())
 			if (m.h.type == MsgKind::value)
 				to.insert(x);
 		CHECK((to == (held ? std::set<int>{ 2, 6 } : std::set<int>{ 6 })));	// no KV cache: nodes 0 and 4 push it, each to one
@@ -187,7 +188,7 @@ TEST(head_promised)
 {
 	for (const bool held : { true, false }) {
 		TestBed b(4);	// shard 0, stage 0
-		Node &n = *b.n;
+		TestNode &n = *b.n;
 		const RequestDelivery &d = b.d();
 		const NodeRequest &c = d.request;
 		if (!held)	// the compute side lost it
@@ -195,10 +196,10 @@ TEST(head_promised)
 		b.told(2, 2, false);	// node 6 first of the partner's nodes, node 0's to push to
 		b.told(6, 2, true);
 		const ValueName h3{ v_partial, head_allreduce, 0, 3 }, e3{ v_hidden, 0, 1, 3 };
-		b.io.out.clear();
+		b.fresh();
 		n.message(++b.t, pull_from({ want(h3, PullMode::all) }, 6, 0));
 		CHECK(promised_to(d, h3).count(6));
-		b.io.out.clear();
+		b.fresh();
 		n.tick(++b.t);	// made: pulled at once, not after waiting for it
 		CHECK(std::count(c.wait().values().begin(), c.wait().values().end(), e3) == 1);
 		bool pulled = false;
@@ -218,12 +219,13 @@ TEST(head_promised)
 		for (const Msg &p : datagrams(v, 2))
 			n.message(++b.t, Msg(p));
 		CHECK(!b.io.heads.empty() && b.io.heads.back() == std::make_pair(1u, 3));
-		b.io.out.clear();
+		b.fresh();
 		n.head_made(++b.t, n.assignment().load_epoch(), 1, 3, { 3, 0, 0, 0, 5, 0, 0, 0 });
+		b.settle();
 		bool told = false;
-		for (const auto &[x, m] : b.io.out)
+		for (const auto &[x, m] : b.io.sent())
 			told = told || (x == 6 && m.h.type == MsgKind::value);
-		for (const auto &[x, m] : b.io.out)
+		for (const auto &[x, m] : b.io.sent())
 			if (x == 6 && m.h.type == MsgKind::record && why_of(m) == rec_no) {
 				NodeRecord r;
 				std::vector<ValueName> names;

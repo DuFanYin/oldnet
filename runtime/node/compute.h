@@ -22,7 +22,8 @@
 #include "model/kv_cache.h"
 #include "model/run/runner.h"
 #include "protocol/node/node.h"
-#include "runtime/endpoint.h"
+#include "runtime/device.h"
+#include "runtime/log.h"
 #include "runtime/loop.h"
 #include "runtime/node/shard.h"
 #include "runtime/node/disk_storage.h"
@@ -32,9 +33,11 @@
 namespace runtime {
 
 struct RealCompute : protocol::ComputeSide {
-	RealCompute(const RunPlan &p, int id, Loop &loop, Endpoint &net, DiskStorage &disk);
+	RealCompute(const RunPlan &p, int id, Loop &loop, HostDevice &dev, DiskStorage &disk);
+	// Its answers go to node (in the device's turns of its core) from now on: given once the node is made, before it
+	// starts (its first ask, a load, comes as it starts)
+	void start(protocol::Node &node);
 	~RealCompute() override;
-	protocol::Node *protocol = nullptr;
 
 	void compute(protocol::StepJob &&j) override;
 	void head(uint32_t request_id, int32_t step, std::vector<char> &&input) override;
@@ -42,9 +45,11 @@ struct RealCompute : protocol::ComputeSide {
 	void forget(uint32_t request_id) override;
 	void snapshot(uint32_t request_id, uint32_t kv_cache_version) override;
 	void restore(uint32_t request_id, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) override;
-	void load(int shard, int from, uint32_t load_epoch_) override;
+	void load(int shard, uint32_t load_epoch_) override;
+	uint64_t shard_bytes(int shard) const override;	// its stage's (the budget's: the most of its ranks)
 	const std::vector<protocol::AllreduceBytes> &allreduce_bytes(int g) const override;	// the slot's
 	protocol::AllreduceBytes handoff_bytes(int g) const override;
+	int rows_history(int g) const override;	// the slot's: the PLE table's n-grams', on a stage that reads it
 
 	// where a step's time goes, the steps done to their end: decode steps (one token) and prompt
 	// steps (more), computing (the weights read and the rest of the CPU), waiting at the all-reduces for
@@ -72,9 +77,11 @@ struct RealCompute : protocol::ComputeSide {
 		return graphs.bytes;
 	}
 	const Budget &budget() const { return slot.budget; }	// a node's memory in the plan's layout
-	// the model's tables and its files: what this node serves when it holds the tables (rows.h)
-	const model::TableInfo *tables() const { return slot.tables; }
-	const std::vector<std::string> &paths() const { return slot.paths; }
+	// for the storage: the rows of stage g's tables a node that holds them gives (ShardSlot::read_rows)
+	bool read_rows(int g, int T, const std::vector<int32_t> &tokens, std::vector<char> &out, uint64_t &rows) const
+	{
+		return slot.read_rows(g, T, tokens, out, rows);
+	}
 
 private:
 	mutable std::mutex graphs_mu;
@@ -112,7 +119,8 @@ private:
 	const RunPlan &plan;
 	const int id;
 	Loop &loop;
-	Endpoint &net;
+	HostDevice &dev;
+	protocol::Node *node = nullptr;	// start's
 	DiskStorage &disk;
 	// the loop's thread
 	std::map<uint32_t, std::shared_ptr<RequestThread>> requests;
@@ -149,13 +157,12 @@ private:
 	std::vector<char> slice_sum(const RequestThread &c, const protocol::StepJob &j, uint32_t allreduce, size_t added, std::vector<std::vector<char>> &&slices);
 	template <class... A> void logf(std::format_string<A...> fmt, A &&...a)	// whole, however long (a shard's costs)
 	{
-		net.log("node " + std::to_string(id) + ": " + std::format(fmt, std::forward<A>(a)...));
+		log_own(std::format(fmt, std::forward<A>(a)...));
 	}
 	// what the compute side tells the protocol: on the loop's thread, in its turn of the device's core (HostDevice)
 	template <class F> void later(F f)
 	{
-		auto p = std::make_shared<F>(std::move(f));
-		loop.post([this, p] { net.device.run([this, p] { (*p)(*protocol); }); });
+		dev.post([this, f = std::move(f)]() mutable { f(*node); });
 	}
 	// the step could not be done or the KV cache not taken: the protocol is told the KV cache is gone
 	void kv_cache_lost(uint32_t load_epoch_, uint32_t request_id, uint32_t kv_cache_version)

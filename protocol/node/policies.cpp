@@ -197,14 +197,14 @@ bool Policies::early_room(const RequestDelivery &d, const Msg &m) const
 		return ((o.kind == v_partial && o.at != shard) || (o.kind == v_sum && o.slice && !mine)) &&
 		       (o.step != next.step || o.allreduce != next.allreduce);
 	};
-	size_t bytes = m.h.part ? (size_t)(m.h.part >> 16) * (size_t)link.datagram_max : m.data.size();
+	size_t bytes = m.h.part ? (size_t)(m.h.part >> 16) * (size_t)link.piece_max() : m.data.size();
 	c.values().each([&](const ValueName &o, const Value &v) {
 		if (ahead(o, v.mine))
-			bytes += v.data.size();
+			bytes += v.data->size();
 	});
 	for (const auto &[o, k] : d.receiving.all_incoming())
 		if (ahead(o, false))
-			bytes += (size_t)k.count * (size_t)link.datagram_max;
+			bytes += (size_t)k.count * (size_t)link.piece_max();
 	return bytes <= (size_t)node.set.early_partials_kb * 1024;
 }
 
@@ -212,7 +212,7 @@ bool Policies::early_room(const RequestDelivery &d, const Msg &m) const
 // to this node, each of its pieces' count of the most a piece holds (protocol/io.h: what the storage's cap holds)
 bool Policies::copy_room(const Msg &m) const
 {
-	const size_t most = (size_t)link.datagram_max;
+	const size_t most = (size_t)link.piece_max();
 	size_t incoming = 0;
 	for (const auto &[r, d] : requests)
 		for (const auto &[n, v] : d.receiving.all_incoming())

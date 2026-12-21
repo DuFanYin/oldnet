@@ -12,7 +12,7 @@ TEST(shape_learned_once)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);	// home shard 0; it stores shards 0 and 1
+	TestNode n(layout, default_link, set, 4, io);	// home shard 0; it stores shards 0 and 1
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	CHECK(n.assignment().ready() && n.assignment().shard() == 0);
@@ -55,7 +55,7 @@ TEST(request_over)
 	Settings set = settings_for_tests();
 	set.checkpoint_every = 2;
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);	// home shard 0, of stage 0
+	TestNode n(layout, default_link, set, 4, io);	// home shard 0, of stage 0
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	Request q;
@@ -86,23 +86,23 @@ TEST(request_over)
 		m.h.step = 1;
 		m.h.pos = -1;
 		m.h.flags = flags;
-		io.out.clear();
+		io.forget_sent();
 		n.message(t, std::move(m));
 	};
 	NodeRecord rec;
 	std::vector<ValueName> names;
 	poll(3 * S, 0);
-	CHECK(!c.over() && io.out.size() == 1 && read_record(io.out[0].second, rec, names) && rec.requests.size() == 1);
+	CHECK(!c.over() && io.sent().size() == 1 && read_record(io.sent()[0].second, rec, names) && rec.requests.size() == 1);
 	poll(4 * S, poll_done);
 	CHECK(c.over() && !c.kv_cache().held() && !c.computing().on() && (c.values().size() == 0) && c.values().tokens().size() == 2);
 	CHECK(!n.checkpoints().of(1) && io.drops == 1 && io.logged("request 1 is over"));
 	// its record says it is over, nothing else of it (told on: Drop)
-	CHECK(io.out.size() == 1 && read_record(io.out[0].second, rec, names) && rec.requests.size() == 1 && rec.requests[0].over &&
+	CHECK(io.sent().size() == 1 && read_record(io.sent()[0].second, rec, names) && rec.requests.size() == 1 && rec.requests[0].over &&
 	      rec.checkpoints.empty());
 	// nothing more is done for it: a later attempt, a checkpoint, a value, a KV cache given are not taken; its ticks
 	// ask nobody for anything (a node without its KV cache asks for one: KV cache transfer)
 	const size_t jobs = io.jobs.size();
-	io.out.clear();
+	io.forget_sent();
 	n.message(5 * S, request_msg(q, make_attempt(2, -1), 8));
 	CHECK(c.attempt() == r1 && !c.kv_cache().held() && io.jobs.size() == jobs);
 	Msg cp2 = make_msg(MsgKind::checkpoint, 1, 0, 0, 0);
@@ -136,7 +136,7 @@ TEST(request_over)
 	n.tick(7 * S);
 	n.tick(9 * S);
 	int asked = 0;
-	for (const auto &[to, m] : io.out)
+	for (const auto &[to, m] : io.sent())
 		asked += m.h.request_id == 1 && m.h.type != MsgKind::record;
 	CHECK(io.jobs.size() == jobs && !c.kv_cache().held() && c.over() && asked == 0);
 	// a pull of a token it keeps is answered
@@ -145,9 +145,9 @@ TEST(request_over)
 	pm.h.src = 8;
 	const int32_t first = c.values().tokens().begin()->first;
 	pm.data = ask_data({ ValueName{ v_token, 0, 0, first } });
-	io.out.clear();
+	io.forget_sent();
 	n.message(10 * S, std::move(pm));
-	CHECK(io.out.size() == 1 && io.out[0].first == 8 && name_of(io.out[0].second.h) == (ValueName{ v_token, 0, 0, first }));
+	CHECK(io.sent().size() == 1 && io.sent()[0].first == 8 && name_of(io.sent()[0].second.h) == (ValueName{ v_token, 0, 0, first }));
 	CHECK(!io.logged("WRONG"));
 }
 
@@ -160,7 +160,7 @@ TEST(contract)
 	Settings set = settings_for_tests();
 	set.n_ctx = 40;
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);	// shard 0: stage 0, with shard 1; node 0 is on shard 0 too
+	TestNode n(layout, default_link, set, 4, io);	// shard 0: stage 0, with shard 1; node 0 is on shard 0 too
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	uint64_t t = 2 * S;
@@ -204,7 +204,7 @@ TEST(contract)
 	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3 });
 	value(other, { 4, 4 });
 	CHECK(io.logged("do not add up") && io.adds.empty() && c.computing().allreduce() == 0 && c.values().has(mine) && !c.values().has(other));
-	CHECK(c.values().at(mine).data == std::vector<char>{ 3 });
+	CHECK((*c.values().at(mine).data) == std::vector<char>{ 3 });
 	CHECK(c.wait().values() == std::vector<ValueName>{ other });
 	value(other, { 4 });
 	io.give_sums(n, ++t);
@@ -218,7 +218,7 @@ TEST(contract)
 	io.to_give = { io.adds.back() };
 	io.give_sums(n, ++t);
 	const ValueName s0{ v_sum, 0, 0, 0 };	// kept with its own partial sum (until the next all-reduce's sum)
-	CHECK(c.computing().has_sum(0) && !c.computing().has_sum(1) && c.values().size() == 2 && c.values().has(s0) && c.values().at(s0).data[0] == 7 && c.values().has(mine));
+	CHECK(c.computing().has_sum(0) && !c.computing().has_sum(1) && c.values().size() == 2 && c.values().has(s0) && (*c.values().at(s0).data)[0] == 7 && c.values().has(mine));
 	// late answers: of the KV cache before (KV cache version), of the shard before (load epoch)
 	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version() - 1, 0, 1, { 1 });
 	n.partial_out(++t, n.assignment().load_epoch() - 1, 1, c.kv_cache().version(), 0, 1, { 1 });
@@ -240,42 +240,43 @@ TEST(contract)
 	};
 	ask0(++t);
 	CHECK(d.transfer.asked_by().count(0) && io.snapshots == 1 && c.kv_cache().snapshot_pending());
-	io.out.clear();
-	io.wakes.clear();
+	io.settle();
+	io.forget_sent();
 	n.snapshot_ready(++t, n.assignment().load_epoch(), 1, c.kv_cache().version() - 1, c.kv_cache().n_past(), { 9 });	// late: nothing
-	CHECK(io.out.empty() && c.kv_cache().snapshot_pending());
-	n.snapshot_ready(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), c.kv_cache().n_past(), { 9, 8 });
-	// In flight: word to node 0 that Z(0, 0) is in flight, at once; the KV cache behind what else this node sent before
-	CHECK(!c.kv_cache().snapshot_pending() && d.transfer.asked_by().empty() && io.out.size() == 1 && io.out[0].first == 0 &&
-	      io.out[0].second.h.type == MsgKind::kv_cache && io.out[0].second.data.empty() && io.out[0].second.h.aux >= 1 &&
-	      name_of(io.out[0].second.h) == (ValueName{ v_kv_cache, 0, 0, 0 }) && !io.wakes.empty());	// it waits for the link
-	woken_while_asked(n, io);
-	const uint64_t went = io.wakes.back();	// when it went, the link free
-	CHECK(io.out.size() == 2 && io.out[1].first == 0);
-	const Msg &sn = io.out[1].second;
+	io.settle();
+	CHECK(io.sent().empty() && c.kv_cache().snapshot_pending());
+	t += 10 * ns_per_ms;	// all it sent before has left its link up: the link idle
+	n.snapshot_ready(t, n.assignment().load_epoch(), 1, c.kv_cache().version(), c.kv_cache().n_past(), { 9, 8 });
+	// In flight: word to node 0 that Z(0, 0) is in flight, then the KV cache, behind what else this node sends
+	io.settle();
+	CHECK(!c.kv_cache().snapshot_pending() && d.transfer.asked_by().empty() && io.sent().size() == 2 && io.sent()[0].first == 0 &&
+	      io.sent()[0].second.h.type == MsgKind::kv_cache && io.sent()[0].second.data.empty() && io.sent()[0].second.h.aux >= 1 &&
+	      name_of(io.sent()[0].second.h) == (ValueName{ v_kv_cache, 0, 0, 0 }) && io.sent()[1].first == 0);
+	const Msg &sn = io.sent()[1].second;
 	Snapshot got;
 	CHECK(sn.h.type == MsgKind::kv_cache && name_of(sn.h) == (ValueName{ v_kv_cache, 0, 0, 0 }) && unpack_snapshot(sn.data, got));
 	CHECK(got.M == c.shape().M() && got.last == c.shape().last() && got.n_past == c.kv_cache().n_past() && got.blob == (std::vector<char>{ 9, 8 }));
 	const std::vector<char> first_bytes = sn.data;
 	// In flight: asked again while it is in flight (not yet off this node's link), it is not given again but said to
-	// be in flight; once it has left, it is given again
+	// be in flight; once it has left, it is given again. It left when the word before it and its own bytes had, from
+	// when it was snapped, the link idle
 	CHECK(*d.transfer.given_to(0) == (ValueName{ v_kv_cache, 0, 0, 0 }));
-	const uint64_t left = went + default_link.up_ns(first_bytes.size());	// when it has left the link up
-	io.out.clear();
+	const uint64_t left = t + default_link.up_ns(io.sent()[0].second.data.size()) + default_link.up_ns(first_bytes.size());
+	io.forget_sent();
 	ask0(left - 1);
-	CHECK(d.transfer.asked_by().empty() && io.snapshots == 1 && !c.kv_cache().snapshot_pending() && io.out.size() == 1 &&
-	      io.out[0].second.h.type == MsgKind::kv_cache && io.out[0].second.data.empty());
-	io.out.clear();
+	io.settle();
+	CHECK(d.transfer.asked_by().empty() && io.snapshots == 1 && !c.kv_cache().snapshot_pending() && io.sent().size() == 1 &&
+	      io.sent()[0].second.h.type == MsgKind::kv_cache && io.sent()[0].second.data.empty());
+	io.forget_sent();
 	t = left;
 	ask0(t);
 	CHECK(d.transfer.asked_by().count(0) && io.snapshots == 2 && c.kv_cache().snapshot_pending());
-	io.wakes.clear();
 	n.snapshot_ready(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), c.kv_cache().n_past(), { 9, 8 });
-	woken_while_asked(n, io);
-	CHECK(!c.kv_cache().snapshot_pending() && io.out.size() == 2 && io.out[0].second.h.type == MsgKind::kv_cache && io.out[1].second.h.type == MsgKind::kv_cache);
+	io.settle();
+	CHECK(!c.kv_cache().snapshot_pending() && io.sent().size() == 2 && io.sent()[0].second.h.type == MsgKind::kv_cache && io.sent()[1].second.h.type == MsgKind::kv_cache);
 	// the same name and the same bytes: its pieces make one with the first's
 	const ValueName z0{ v_kv_cache, 0, 0, 0 };
-	CHECK(name_of(io.out[0].second.h) == z0 && name_of(io.out[1].second.h) == z0 && io.out[1].second.data == first_bytes);
+	CHECK(name_of(io.sent()[0].second.h) == z0 && name_of(io.sent()[1].second.h) == z0 && io.sent()[1].second.data == first_bytes);
 	// the compute side lost the KV cache: as if it had none (a late word of it, nothing). In an attempt from -1 it
 	// takes the empty KV cache, the attempt's start
 	n.kv_cache_lost(++t, n.assignment().load_epoch(), 1, c.kv_cache().version() - 1);
@@ -304,14 +305,14 @@ TEST(contract)
 	CHECK(n.checkpoints().has(1, 0, 3));
 	// the coordinator does not start a request that does not fit
 	FakeIo cio;
-	Coordinator big(layout, set, cio, 8, coordinator_start(set, 2, std::vector<int32_t>(40, 5), 2));
+	TestCoordinator big(layout, set, cio, 8, coordinator_start(set, 2, std::vector<int32_t>(40, 5), 2));
 	big.start(1 * S);
 	big.tick(1 * S);
-	CHECK(cio.out.empty() && cio.logged("does not fit"));	// it polls nobody
-	Coordinator fits(layout, set, cio, 8, coordinator_start(set, 3, std::vector<int32_t>(39, 5), 2));
+	CHECK(cio.sent().empty() && cio.logged("does not fit"));	// it polls nobody
+	TestCoordinator fits(layout, set, cio, 8, coordinator_start(set, 3, std::vector<int32_t>(39, 5), 2));
 	fits.start(1 * S);
 	fits.tick(1 * S);
-	CHECK(!cio.out.empty() && cio.out[0].second.h.type == MsgKind::poll);	// its first poll
+	CHECK(!cio.sent().empty() && cio.sent()[0].second.h.type == MsgKind::poll);	// its first poll
 }
 
 // A node started at time 0 (the simulation's first instant) has started: it takes messages and is ticked
@@ -320,7 +321,7 @@ TEST(start_at_zero)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);
+	TestNode n(layout, default_link, set, 4, io);
 	n.start(0, 1, layout.stores[4]);
 	n.loaded(1, n.assignment().load_epoch(), true);
 	NodeRecord r;
@@ -330,7 +331,7 @@ TEST(start_at_zero)
 	r.counter = 1;
 	n.message(2, record_msg(r, 1));
 	CHECK(n.directory()[1].ready && n.directory()[1].shard == 1);
-	io.out.clear();
+	io.forget_sent();
 	n.tick(ms_ns(set.poll_ms));
-	CHECK(!io.out.empty());		// its record, told to its neighbours
+	CHECK(!io.sent().empty());		// its record, told to its neighbours
 }

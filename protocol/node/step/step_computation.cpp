@@ -136,7 +136,7 @@ bool StepComputation::beyond(const ValueName &n, const KvCacheState &kv_cache, c
 Value StepComputation::value_made(std::vector<char> &&d, uint64_t now) const
 {
 	Value v;
-	v.data = std::move(d);
+	v.data = bytes_of(std::move(d));
 	v.pos = pos_;
 	v.T = T_;
 	v.mine = true;
@@ -147,7 +147,7 @@ Value StepComputation::value_made(std::vector<char> &&d, uint64_t now) const
 Value StepComputation::value_handed_on(const std::vector<char> &hidden, const RequestShape &shape, uint64_t now) const
 {
 	Value v;
-	v.data = pack_hidden(shape.M(), shape.last(), tokens, hidden);
+	v.data = bytes_of(pack_hidden(shape.M(), shape.last(), tokens, hidden));
 	v.pos = pos_;
 	v.T = T_;
 	v.final = final;

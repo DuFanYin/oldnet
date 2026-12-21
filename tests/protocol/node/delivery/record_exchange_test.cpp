@@ -14,8 +14,7 @@ using namespace protocol;
 TEST(ready_asks)
 {
 	TestBed b(1);	// node 1, shard 1: told nodes 0 and 5
-	b.link.datagram_max = 1200;
-	b.io.out.clear();
+	b.fresh();
 	NodeRecord r;
 	r.shard = 3;
 	r.ready = true;
@@ -23,7 +22,7 @@ TEST(ready_asks)
 	r.counter = 1;
 	b.n->message(++b.t, record_msg(r, 7, rec_ready));	// node 7 ready on shard 3 (the same rank's, next stage)
 	bool record = false, of = false;
-	for (const auto &[x, m] : b.io.out) {
+	for (const auto &[x, m] : b.io.sent()) {
 		CHECK(x == 7);
 		record = record || (m.h.type == MsgKind::record && why_of(m) == rec_periodic);
 		if (m.h.type == MsgKind::record && why_of(m) == rec_of) {
@@ -42,22 +41,22 @@ TEST(ready_asks)
 	}
 	CHECK(record && of);
 	// node 1 itself, told that way of node 3 (on shard 3, a neighbour of shard 1) it did not have: tells it its record
-	b.io.out.clear();
+	b.fresh();
 	Msg a = passed_on_msg({ { 3, 3, true, 3u << 20 } }, 5);
 	a.h.step = 1;
 	b.n->message(++b.t, std::move(a));
-	CHECK(b.io.out.size() == 1 && b.io.out[0].first == 3 && why_of(b.io.out[0].second) == rec_periodic);
-	b.io.out.clear();
+	CHECK(b.io.sent().size() == 1 && b.io.sent()[0].first == 3 && why_of(b.io.sent()[0].second) == rec_periodic);
+	b.fresh();
 	Msg again = passed_on_msg({ { 3, 3, true, 3u << 20 } }, 5);	// had it: nothing
 	again.h.step = 1;
 	b.n->message(++b.t, std::move(again));
-	CHECK(b.io.out.empty());
+	CHECK(b.io.sent().empty());
 	// loaded: rec_ready to its neighbours
 	FakeIo io;
-	Node n(b.layout, b.link, b.set, 2, io, io, io, io);
+	TestNode n(b.layout, b.link, b.set, 2, io);
 	n.start(1 * S, 1, b.layout.stores[2]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
-	CHECK(!io.out.empty() && why_of(io.out[0].second) == rec_ready);
+	CHECK(!io.sent().empty() && why_of(io.sent()[0].second) == rec_ready);
 }
 
 // The end of a request (Drop) is told on in the records: a node that its coordinator did not reach learns it from another
@@ -67,7 +66,7 @@ TEST(over_told)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(layout, default_link, set, 4, io, io, io, io);
+	TestNode n(layout, default_link, set, 4, io);
 	n.start(1 * S, 1, layout.stores[4]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	Request r;
@@ -103,7 +102,7 @@ TEST(heard_of)
 	Layout layout = ring_layout(2, 2, 8, 2);
 	Settings set = settings_for_tests();
 	FakeIo io;
-	Node n(layout, default_link, set, 2, io, io, io, io);
+	TestNode n(layout, default_link, set, 2, io);
 	n.start(1 * S, 1, layout.stores[2]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	auto poll = [&](uint64_t t, const std::vector<int> &about) {
@@ -113,12 +112,12 @@ TEST(heard_of)
 		m.h.attempt = make_attempt(1, -1);
 		if (!about.empty())
 			encode(m, PollMsg{ 5, -1, 0, -1, false, PollData{ -1, 0, {}, about, {} } });
-		io.out.clear();
+		io.forget_sent();
 		n.message(t, std::move(m));
 		NodeRecord r;
 		std::vector<ValueName> names;
 		int answers = 0;
-		for (const auto &[to, a] : io.out)
+		for (const auto &[to, a] : io.sent())
 			if (to == 8 && a.h.type == MsgKind::record && (a.h.flags & ~heard_flag) == rec_poll && a.h.step == 5) {
 				CHECK(read_record(a, r, names));
 				answers++;

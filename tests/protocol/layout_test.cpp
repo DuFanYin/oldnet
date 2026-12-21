@@ -21,16 +21,13 @@ TEST(layout)
 		for (int q : st.stores[n])
 			storage_locations[q]++;
 	CHECK(std::count(storage_locations.begin(), storage_locations.end(), 6) == st.S);
-	// the tables: stage 0's alone unless set; a node holds those of the stages of the shards it stores, and asks the
-	// nodes that hold a stage's in its order (round from its place)
+	// the tables: stage 0's alone unless set; a node holds those of the stages of the shards it stores
 	CHECK(one.reads_tables(0) && !one.reads_tables(1) && !one.holds_tables(11, 0) && one.holds_tables(13) &&
-	      !one.holds_tables(5) && !one.holds_tables(7, 1) && rows_order(one, 0, 1).empty());
-	CHECK(rows_order(one, 5, 0) == (std::vector<int>{ 12, 13, 14, 15, 24, 25, 26, 27, 0, 1, 2, 3 }));
+	      !one.holds_tables(5) && !one.holds_tables(7, 1));
 	Layout pl = one;
 	pl.table_stages = { 0, 1 };	// layer 0 on stage 0, the PLE layer on stage 1
 	CHECK(pl.holds_tables(5, 1) && !pl.holds_tables(5, 0) && pl.holds_tables(7, 1) && !pl.holds_tables(8) &&
 	      !pl.holds_tables(9, 2) && pl.holds_tables(3, 0) && !pl.holds_tables(3, 1));
-	CHECK(rows_order(pl, 4, 1) == (std::vector<int>{ 5, 6, 7, 16, 17, 18, 19, 28 }));
 	CHECK(layout.stage(7) == 1 && layout.rank(7) == 3 && layout.shard(1, 3) == 7);
 	CHECK(layout.shard(3, 2) == 2 && layout.shard(-1, 2) == 10);	// the last stage and stage 0 are neighbours
 	CHECK(layout.first_stage(3) && !layout.first_stage(4) && layout.last_stage(8) && !layout.last_stage(7));
