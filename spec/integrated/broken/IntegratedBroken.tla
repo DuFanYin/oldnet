@@ -71,24 +71,22 @@ DropValuesNoStart(w) == LET lw == LowWatermark(w) IN
                               ELSE {qc \in w.storage[n] : qc[2] >= w.completed}]
 
 \* a part nobody holds is lost even while its shard's progress is before it, so the shard will make it
-PartLostIgnoringWillMake(w, q, i) == ~HeldBelieved(w, Part(q, i))
+PartLostIgnoringWillMake(w, q, i, r) == ~HeldBelieved(w, Part(q, i, r))
 
 \* a node drops a value once its own shard's progress is K steps past it, not once the lowest progress is
 RetainsByOwnShard(w, lw, n, v) ==
     /\ ~Ended(w)
     /\ \/ IsToken(v) /\ v[3] >= w.collected
        \/ /\ v[3] > ShardProgress(w, w.shard[n]) - K
-          /\ v[1] = "part" => Output(StageOf(v[2]), v[3]) \notin w.values[n]
-          /\ v[1] = "handpart" => HandSum(StageOf(v[2]), v[3]) \notin w.values[n]
+          /\ v[1] = "part" => Sum(StageOf(v[2]), v[3], v[4]) \notin w.values[n]
 
-\* a node keeps no part of what its stage hands on: its shard's part of the sum the next stage adds goes at once, as
-\* if the node held that sum
-RetainsNoHandPart(w, lw, n, v) ==
+\* a node keeps no part of the handoff: its shard's part of the sum the next stage adds goes at once, as if the node
+\* held that sum
+RetainsNoHandoffPart(w, lw, n, v) ==
     /\ ~Ended(w)
     /\ \/ IsToken(v) /\ v[3] >= w.collected
        \/ /\ InRetention(lw, v[3])
-          /\ v[1] = "part" => Output(StageOf(v[2]), v[3]) \notin w.values[n]
-          /\ v[1] # "handpart"
+          /\ v[1] = "part" => v[4] = 0 /\ Sum(StageOf(v[2]), v[3], 0) \notin w.values[n]
 
 \* the only timeout never fires: a stopped node is never declared failed
 FairSpecNoDeclareFailed == Spec /\ FairCoordinator /\ \A n \in Nodes : FairNode(n)

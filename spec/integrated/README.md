@@ -16,11 +16,14 @@ the tokens: every shard's progress is at the start then, and each value after it
 ## What it models
 
 **Values.** `S(q, i)` is shard `q`'s KV cache after step `i` (`S(q, -1)` is the empty KV cache); a
-node holds one KV cache. `Part(q, i)` is shard `q`'s partial sum of step `i`. `Output(g, i)` is the sum of stage
-`g`'s parts: what step `i` hands on, and on the last stage the token `T(i)`. The input of step `i` of
-stage `g` is the request (`g = 0, i = 0`), `T(i - 1)` (`g = 0`) or `Output(g - 1, i)`. With one shard a
-stage there is no all-reduce and `Part` never appears. Storage holds checkpoints `<<q, c>>`, which
-survive a stop but not a wipe.
+node holds one KV cache. A step has rounds of all-reduce: `Part(q, i, r)` is shard `q`'s part of round `r` of
+step `i`, `Sum(g, i, r)` the sum of stage `g`'s parts. Round 0 is the step's own: a node needs its sum to finish
+the step. On a stage before the last, with several shards a stage, round 1 is the handoff: each shard makes its
+part at the end of the step, and the next stage adds them. `Handed(g, i)` is the rest of what stage `g` hands
+on, which every node of the stage makes. The input of step `i` of stage `g` is the request (`g = 0, i = 0`),
+`T(i - 1)` (`g = 0`), or `Handed(g - 1, i)` and, with several shards a stage, `Sum(g - 1, i, 1)`. On the last
+stage the sum of round 0 is the token `T(i)`. With one shard a stage there are no parts: a sum is made at the
+step. Storage holds checkpoints `<<q, c>>`, which survive a stop but not a wipe.
 
 **Evidence.** The model's evidence is the world's, stale in the ways the real one is: a node that has
 stopped is **believed** to hold what it held until it is declared failed; a node that is up may be declared
@@ -33,8 +36,8 @@ failed by mistake (misjudged) and heard again later; a node hears of a new attem
 | a shard's progress | the farthest step a believed node of it works from in the attempt; the attempt's start for a shard no believed node serves (`ShardProgress`) |
 | a shard will make step `i` | its progress is before `i` (`WillMake`) |
 | the low watermark | the greatest lowest progress of the shards the coordinator told in the attempt: it starts at the attempt's start and does not go back in it when a fault takes a shard's progress back (`LowWatermark`, `told`). A value of step `i` is kept while `i > LowWatermark - K`, on every node, whichever shard it is on now (`InRetention`, `Retains`) |
-| a lost value | no believed node holds the value and the shard that makes it will not make it; stage 0's input of step `i` never is once `T(i - 1)` is collected (`PartLost`, `OutputLost`, `InputLost`, `TokenCollected`) |
-| a node can progress | it works from before the earliest step its shard must make, it has its KV cache or the attempt's start is in storage, and neither the next step's input nor its sum is lost (`NodeCanProgress`); a node with no KV cache asks of the start and of the first step from it while it gets its shard's weights |
+| a lost value | no believed node holds the value and it will not be made again, by how it is made: a shard's part, when its shard will not make the step again; what every node of a stage makes, when no shard of the stage will; a sum, when one of its parts is lost. Stage 0's input of step `i` never is once `T(i - 1)` is collected (`PartLost`, `HandedLost`, `SumLost`, `InputLost`, `TokenCollected`) |
+| a node can progress | it works from before the earliest step its shard must make, it has its KV cache or the attempt's start is in storage, and neither the next step's input nor its sum is lost (`NodeCanProgress`). The coordinator judges it: it hears every node |
 | a shard is stalled | it must make a step (its stage's output of that step is still to be used, and nobody holds it), believed nodes serve it, all of them follow the attempt, and none of them can progress (`Stalled`) |
 
 **A node** computes a step in two halves when there is an all-reduce (`MakePart`, `Finish`), follows a greater
@@ -111,7 +114,7 @@ world by a configuration in `broken/` named for it (`Op <- Other`); each must be
 | `drop-values-no-start` | `g2n3-two-checkpoints` | `DropValues <- DropValuesNoStart` | storage keeps the completed checkpoint and later ones, not the attempt's start |
 | `step-down-never` | `g2n4-coordinator-role` | `StepDown <- StepDownNever` | a coordinator never steps down |
 | `fair-spec-no-declare-failed` | `g2n3` | `FairSpecNoDeclareFailed` | the only timeout never fires |
-| `retains-no-handpart` | `g2p2n5-stop` | `Retains <- RetainsNoHandPart` | a node keeps no part of the sum its stage hands on, as if it held the sum the next stage adds |
+| `retains-no-handoff-part` | `g2p2n5-stop` | `Retains <- RetainsNoHandoffPart` | a node keeps no part of the handoff, as if it held the sum the next stage adds |
 
 Catching up has no broken variant: it only saves time. A node that never catches up waits behind its
 shard's progress, and the shard goes on from the nodes there; if they are lost, the shard is stalled and
@@ -176,18 +179,18 @@ workers' order):
 
 | configuration | caught by | distinct states |
 |---|---|---:|
-| `part-lost-ignoring-will-make` | `AtMostOneRecomputeAfterLastFault` | 6470 |
-| `retains-by-own-shard` | `AtMostOneRecomputeAfterLastFault` | 30243 |
-| `retains-no-handpart` | `AtMostOneRecomputeAfterLastFault` | 3721 |
-| `stalled-counting-unheard` | `AtMostOneRecomputeAfterLastFault` | 3780 |
-| `recompute-from-completed-always` | `AtMostOneRecomputeAfterLastFault` | 166097 |
-| `follow-keeping-cache` | `AtMostOneRecomputeAfterLastFault` | 9451 |
-| `assign-dropping-values` | `AtMostOneRecomputeAfterLastFault` | 268981 |
-| `recompute-keeping-told` | `AtMostOneRecomputeAfterLastFault` | 30486 |
-| `drop-values-no-start` | `AtMostOneRecomputeAfterLastFault` | 9928218 |
-| `leave-unchecked` | `NoMove` | 248 |
-| `step-down-never` | `NoStall` | 711 |
-| `fair-spec-no-declare-failed` | `Live` | 9227 |
+| `part-lost-ignoring-will-make` | `AtMostOneRecomputeAfterLastFault` | 5517 |
+| `retains-by-own-shard` | `AtMostOneRecomputeAfterLastFault` | 30753 |
+| `retains-no-handoff-part` | `AtMostOneRecomputeAfterLastFault` | 8167 |
+| `stalled-counting-unheard` | `AtMostOneRecomputeAfterLastFault` | 4727 |
+| `recompute-from-completed-always` | `AtMostOneRecomputeAfterLastFault` | 156928 |
+| `follow-keeping-cache` | `AtMostOneRecomputeAfterLastFault` | 12593 |
+| `assign-dropping-values` | `AtMostOneRecomputeAfterLastFault` | 271240 |
+| `recompute-keeping-told` | `AtMostOneRecomputeAfterLastFault` | 37966 |
+| `drop-values-no-start` | `AtMostOneRecomputeAfterLastFault` | 9031332 |
+| `leave-unchecked` | `NoMove` | 323 |
+| `step-down-never` | `NoStall` | 1094 |
+| `fair-spec-no-declare-failed` | `Live` | 12076 |
 
 `g3n4` and `g2p2n5` were checked only on an earlier version of the model, in which a node kept its values when it
 followed a new attempt, the low watermark could go back after a fault, and a collected token stood in for the last

@@ -16,33 +16,31 @@
 (* again.                                                                  *)
 (*                                                                         *)
 (* One concept says when. A value is lost when no believed node holds it   *)
-(* and no node will make it in the attempt. A node whose next step needs a *)
-(* lost value cannot progress. A shard none of whose nodes can progress,   *)
-(* nor could from the attempt's start, is stalled, and a stalled shard     *)
-(* makes the coordinator recompute. Each node sees a lost value itself, by *)
-(* asking the nodes that may hold the value: one with no KV cache asks of  *)
-(* the attempt's start and of the first step from it. Everything else      *)
+(* and it will not be made again, by how it is made: a shard's part, when  *)
+(* its shard will not make the step again; what every node of a stage      *)
+(* makes, when no shard of the stage will; a sum, when one of its parts is *)
+(* lost. A node whose next step needs a lost value cannot progress. A      *)
+(* shard none of whose nodes can progress, nor could from the attempt's    *)
+(* start, is stalled, and a stalled shard makes the coordinator recompute. *)
+(* The coordinator sees it: it hears every node. Everything else           *)
 (* (retention, catching up from a node of the same shard, checkpoints)     *)
 (* makes recomputing rarer or shorter. A node that follows a new attempt   *)
 (* drops its values but the tokens: every shard's progress is at the start *)
 (* then, so each value after it is made again.                             *)
 (*                                                                         *)
 (* Values of a step. S(q, i): shard q's KV cache after step i (S(q, -1) is *)
-(* the empty KV cache); a node holds one KV cache. Part(q, i): shard q's   *)
-(* partial sum of step i, made from S(q, i - 1) and the step's input.      *)
-(* Output(g, i): the sum of stage g's parts of step i; on the last stage   *)
-(* it is what the step hands on, the token T(i).                           *)
-(*                                                                         *)
-(* Values handed on. A stage before the last hands on the sum of its       *)
-(* step's last all-reduce, which the next stage adds, and the rest,        *)
-(* Handed(g, i), which every node of stage g makes at the step. Each of    *)
-(* its shards makes its part of the sum, HandPart(q, i), at its step, and  *)
-(* a node of the next stage adds the parts up into HandSum(g, i) as it     *)
-(* takes them. So the input of step i of stage g is the request            *)
-(* (g = 0, i = 0), T(i - 1) (g = 0), or Handed(g - 1, i) and, with several *)
-(* shards a stage, HandSum(g - 1, i). With one shard a stage there is no   *)
-(* all-reduce: Part, HandPart and HandSum never appear, and Handed is all  *)
-(* that is handed on.                                                      *)
+(* the empty KV cache); a node holds one KV cache. A step has rounds of    *)
+(* all-reduce: Part(q, i, r) is shard q's part of round r of step i,       *)
+(* Sum(g, i, r) the sum of stage g's parts. Round 0 is the step's own: a   *)
+(* node needs its sum to finish the step. On a stage before the last, with *)
+(* several shards a stage, round 1 is the handoff: each shard makes its    *)
+(* part at the end of the step, and the next stage adds them. Handed(g, i) *)
+(* is the rest of what stage g hands on, which every node of the stage     *)
+(* makes. So the input of step i of stage g is the request (g = 0, i = 0), *)
+(* T(i - 1) (g = 0), or Handed(g - 1, i) and, with several shards a stage, *)
+(* Sum(g - 1, i, 1). On the last stage the sum of round 0 is the token     *)
+(* T(i). With one shard a stage there are no parts: a sum is made at the   *)
+(* step.                                                                   *)
 (*                                                                         *)
 (* The evidence is the world's, stale in the ways the real one is: a node  *)
 (* that has stopped is believed to hold what it held until it is declared  *)
@@ -104,13 +102,13 @@ StageOf(q) == q \div P
 ShardsOf(g) == {q \in Shards : StageOf(q) = g}
 Home(n) == n % (G * P)
 
-Output(g, i) == <<"sum", g, i>>
-Part(q, i) == <<"part", q, i>>
+\* the values of a step, each with its step third: a shard's part of a round, a stage's sum of it, and the rest of
+\* what a stage hands on
+Part(q, i, r) == <<"part", q, i, r>>
+Sum(g, i, r) == <<"sum", g, i, r>>
 Handed(g, i) == <<"handed", g, i>>
-HandPart(q, i) == <<"handpart", q, i>>
-HandSum(g, i) == <<"handsum", g, i>>
 \* a token: the last stage's sum of a step
-IsToken(v) == v[1] = "sum" /\ v[2] = G - 1
+IsToken(v) == v[1] = "sum" /\ v[2] = LAST
 
 MaxOf(T) == CHOOSE m \in T : \A y \in T : y <= m
 MinOf(T) == CHOOSE m \in T : \A y \in T : m <= y
@@ -154,46 +152,39 @@ ShardProgress(w, q) == MaxOf({w.start} \cup {WorksFrom(w, n) : n \in {m \in Node
 \* in between being made again.
 WillMake(w, q, i) == ShardProgress(w, q) < i
 
-\* shard q's part of step i is lost: no believed node holds it and the shard will not make it
-PartLost(w, q, i) == ~HeldBelieved(w, Part(q, i)) /\ ~WillMake(w, q, i)
-
-\* Output(g, i) is lost: no believed node holds it, and some shard's part of it is lost
-OutputLost(w, g, i) == ~HeldBelieved(w, Output(g, i)) /\ \E q \in ShardsOf(g) : PartLost(w, q, i)
-
-\* what stage g before the last hands on after step i is lost: what every node of the stage makes at the step,
-\* if no believed node holds it and no shard of the stage will make the step; with several shards a stage, or the
-\* sum the next stage adds, if no believed node holds it and some shard's part of it is lost (held by none, the
-\* shard not making the step again)
-HandPartLost(w, q, i) == ~HeldBelieved(w, HandPart(q, i)) /\ ~WillMake(w, q, i)
-HandedLost(w, g, i) ==
-    \/ ~HeldBelieved(w, Handed(g, i)) /\ \A q \in ShardsOf(g) : ~WillMake(w, q, i)
-    \/ P > 1 /\ ~HeldBelieved(w, HandSum(g, i)) /\ \E q \in ShardsOf(g) : HandPartLost(w, q, i)
+\* a value is lost when no believed node holds it and it will not be made again, by how it is made: a shard's part,
+\* by the shard at the step; what every node of a stage makes, by any shard of the stage at the step; a sum, of its
+\* parts (with one shard a stage there are none: no believed node holds one, so the sum is lost when the shard
+\* will not make the step again)
+PartLost(w, q, i, r) == ~HeldBelieved(w, Part(q, i, r)) /\ ~WillMake(w, q, i)
+HandedLost(w, g, i) == ~HeldBelieved(w, Handed(g, i)) /\ \A q \in ShardsOf(g) : ~WillMake(w, q, i)
+SumLost(w, g, i, r) == ~HeldBelieved(w, Sum(g, i, r)) /\ \E q \in ShardsOf(g) : PartLost(w, q, i, r)
 
 \* the input of step i of stage g is lost (the request never is)
 InputLost(w, g, i) ==
-    IF g = 0 THEN i > 0 /\ ~TokenCollected(w, i - 1) /\ OutputLost(w, LAST, i - 1)
-    ELSE HandedLost(w, g - 1, i)
+    IF g = 0 THEN i > 0 /\ ~TokenCollected(w, i - 1) /\ SumLost(w, LAST, i - 1, 0)
+    ELSE HandedLost(w, g - 1, i) \/ (P > 1 /\ SumLost(w, g - 1, i, 1))
 
 \* a node of shard q that holds S(q, j) can progress: the next step's input is not lost, and its sum is held
 \* or no other shard's part of it is lost (the node makes its own)
 CanProgressFrom(w, q, j) ==
     /\ ~InputLost(w, StageOf(q), j + 1)
-    /\ \/ HeldBelieved(w, Output(StageOf(q), j + 1))
-       \/ \A q2 \in ShardsOf(StageOf(q)) \ {q} : ~PartLost(w, q2, j + 1)
+    /\ \/ HeldBelieved(w, Sum(StageOf(q), j + 1, 0))
+       \/ \A q2 \in ShardsOf(StageOf(q)) \ {q} : ~PartLost(w, q2, j + 1, 0)
 
 \* what stage g hands on after step i is still to be used: on the last stage, a token not yet collected;
 \* otherwise a shard of the next stage will make step i
 OutputUsed(w, g, i) == IF g = LAST THEN i >= w.collected ELSE \E q \in ShardsOf(g + 1) : WillMake(w, q, i)
 
-\* shard q must make step i: what its stage hands on of step i is still to be used, and no believed node holds
-\* that or the shard's part of it: on the last stage, the token or the shard's part of it; before it, what every
-\* node of the stage makes, or (with several shards a stage) the sum the next stage adds and the shard's part of it
+\* what stage g hands on after step i: on the last stage the token; before it what every node of the stage makes,
+\* and with several shards a stage the handoff's sum
+HandsOn(g, i) == IF g = LAST THEN {Sum(LAST, i, 0)} ELSE {Handed(g, i)} \cup (IF P > 1 THEN {Sum(g, i, 1)} ELSE {})
+
+\* shard q must make step i: what its stage hands on of step i is still to be used, and no believed node holds some
+\* of it, nor, of a sum, the shard's part of it
 MustMake(w, q, i) ==
     /\ OutputUsed(w, StageOf(q), i)
-    /\ IF StageOf(q) = LAST
-       THEN ~HeldBelieved(w, Output(LAST, i)) /\ ~HeldBelieved(w, Part(q, i))
-       ELSE \/ ~HeldBelieved(w, Handed(StageOf(q), i))
-            \/ P > 1 /\ ~HeldBelieved(w, HandSum(StageOf(q), i)) /\ ~HeldBelieved(w, HandPart(q, i))
+    /\ \E v \in HandsOn(StageOf(q), i) : ~HeldBelieved(w, v) /\ (v[1] = "sum" => ~HeldBelieved(w, Part(q, i, v[4])))
 
 \* the lowest progress, which the coordinator tells
 LowestProgress(w) == MinOf({ShardProgress(w, q) : q \in Shards})
@@ -202,9 +193,8 @@ LowestProgress(w) == MinOf({ShardProgress(w, q) : q \in Shards})
 \* at the attempt's start and does not go back in it, when a fault takes a shard's progress back
 LowWatermark(w) == MaxOf({w.told, LowestProgress(w)})
 
-\* node n of shard q can progress toward step i0, as it sees itself: it works from before step i0 (its KV cache, or
-\* with none the attempt's start, which it can have), and neither the next step's input nor its sum is lost. A
-\* node with no KV cache asks of the start and of the first step from it while it gets its shard's weights
+\* node n of shard q can progress toward step i0: it works from before step i0 (its KV cache, or with none the
+\* attempt's start, which it can have), and neither the next step's input nor its sum is lost
 NodeCanProgress(w, n, q, i0) ==
     /\ WorksFrom(w, n) < i0
     /\ w.cache[n] # NONE \/ StoredBelieved(w, q, w.start)
@@ -241,8 +231,7 @@ Retains(w, lw, n, v) ==
     /\ ~Ended(w)
     /\ \/ IsToken(v) /\ v[3] >= w.collected
        \/ /\ InRetention(lw, v[3])
-          /\ v[1] = "part" => Output(StageOf(v[2]), v[3]) \notin w.values[n]
-          /\ v[1] = "handpart" => HandSum(StageOf(v[2]), v[3]) \notin w.values[n]
+          /\ v[1] = "part" => Sum(StageOf(v[2]), v[3], v[4]) \notin w.values[n]
 
 DropValues(w) == LET lw == LowWatermark(w) IN
     /\ status' = w.status /\ shard' = w.shard /\ attempt' = w.attempt /\ collected' = w.collected /\ completed' = w.completed
@@ -289,35 +278,36 @@ OnShard(n) == IsUp(W0, n) /\ n \notin role
 
 \* the input of step i of stage g is there. The request is always there: the coordinator outside has it, and
 \* with the coordinator a role the requester gives it to whoever asks; so are the tokens collected
-InputThere(w, g, i) ==
-    IF g = 0 THEN i = 0 \/ TokenCollected(w, i - 1) \/ HeldUp(w, Output(LAST, i - 1))
-    ELSE /\ HeldUp(w, Handed(g - 1, i))
-         /\ P > 1 => HeldUp(w, HandSum(g - 1, i)) \/ \A q \in ShardsOf(g - 1) : HeldUp(w, HandPart(q, i))
+\* the sum of round r of step i on stage g can be had by a node that makes the parts of the shards in X: the sum
+\* itself, or every other shard's part
+SumThere(w, g, i, r, X) == HeldUp(w, Sum(g, i, r)) \/ \A q \in ShardsOf(g) \ X : HeldUp(w, Part(q, i, r))
 
-\* what a node of a stage after the first holds once it took step i's input: with several shards a stage, the sum
-\* of the stage before's parts (held, or added up of them); else nothing (what is handed on is used, not kept)
-Took(q, i) == IF StageOf(q) > 0 /\ P > 1 THEN {HandSum(StageOf(q) - 1, i)} ELSE {}
+InputThere(w, g, i) ==
+    IF g = 0 THEN i = 0 \/ TokenCollected(w, i - 1) \/ HeldUp(w, Sum(LAST, i - 1, 0))
+    ELSE HeldUp(w, Handed(g - 1, i)) /\ (P > 1 => SumThere(w, g - 1, i, 1, {}))
+
+\* what a node of a stage after the first holds once it took step i's input: with several shards a stage, the
+\* handoff's sum (held, or added up of its parts); else nothing (what is handed on is used, not kept)
+Took(q, i) == IF StageOf(q) > 0 /\ P > 1 THEN {Sum(StageOf(q) - 1, i, 1)} ELSE {}
 
 \* what a node of shard q makes at step i besides the KV cache: on the last stage the sum (the token); before it
-\* what every node of the stage hands on, and with several shards a stage the shard's part of the sum the next
-\* stage adds
-Made(q, i) == IF StageOf(q) = LAST THEN {Output(LAST, i)}
-              ELSE {Handed(StageOf(q), i)} \cup (IF P > 1 THEN {Output(StageOf(q), i), HandPart(q, i)} ELSE {})
+\* what every node of the stage hands on, and with several shards a stage the step's sum and the shard's part of the
+\* handoff
+Made(q, i) == IF StageOf(q) = LAST THEN {Sum(LAST, i, 0)}
+              ELSE {Handed(StageOf(q), i)} \cup (IF P > 1 THEN {Sum(StageOf(q), i, 0), Part(q, i, 1)} ELSE {})
 
-\* the sum of step i can be had by a node of shard q that makes its own part: the sum itself, or every
-\* other shard's part
-OutputThere(w, q, i) ==
-    HeldUp(w, Output(StageOf(q), i)) \/ \A q2 \in ShardsOf(StageOf(q)) \ {q} : HeldUp(w, Part(q2, i))
+\* the sum of step i can be had by a node of shard q that makes its own part
+OutputThere(w, q, i) == SumThere(w, StageOf(q), i, 0, {q})
 
 \* the first half of step i, when there is an all-reduce: the node makes its part from S(q, i - 1) and the
 \* input, when it cannot finish the step at once (another shard's part is missing and nobody has the sum)
 MakePart(n, i) ==
     LET q == shard[n] IN
     /\ P > 1 /\ OnShard(n) /\ i \in Steps /\ cache[n] = i - 1 /\ InRetention(LowWatermark(W0), i)
-    /\ Part(q, i) \notin values[n]
+    /\ Part(q, i, 0) \notin values[n]
     /\ InputThere(W0, StageOf(q), i)
     /\ ~OutputThere(W0, q, i)
-    /\ DropValues([W0 EXCEPT !.values[n] = @ \cup {Part(q, i)} \cup Took(q, i)])
+    /\ DropValues([W0 EXCEPT !.values[n] = @ \cup {Part(q, i, 0)} \cup Took(q, i)])
     /\ NoGhost
 
 \* step i, from S(q, i - 1): its own part (made in its first half, or now from the input) and the sum (held,
@@ -326,9 +316,9 @@ Finish(n, i) ==
     LET q == shard[n]
         g == StageOf(q)
     IN /\ OnShard(n) /\ i \in Steps /\ cache[n] = i - 1
-       /\ Part(q, i) \in values[n] \/ InputThere(W0, g, i)
+       /\ Part(q, i, 0) \in values[n] \/ InputThere(W0, g, i)
        /\ OutputThere(W0, q, i)
-       /\ DropValues([W0 EXCEPT !.cache[n] = i, !.values[n] = @ \cup Made(q, i) \cup (IF Part(q, i) \in values[n] THEN {} ELSE Took(q, i))])
+       /\ DropValues([W0 EXCEPT !.cache[n] = i, !.values[n] = @ \cup Made(q, i) \cup (IF Part(q, i, 0) \in values[n] THEN {} ELSE Took(q, i))])
        /\ NoGhost
 
 \* the values node n keeps as it comes to the attempt of world w: its tokens alone if it was in an earlier
@@ -376,7 +366,7 @@ Save(n, m) ==
 CoordinatorThere == ~Ended(W0) /\ (~ROLE \/ \E c \in role : IsUp(W0, c))
 
 CollectToken ==
-    /\ collected < L /\ HeldUp(W0, Output(LAST, collected))
+    /\ collected < L /\ HeldUp(W0, Sum(LAST, collected, 0))
     /\ DropValues([W0 EXCEPT !.collected = collected + 1])
     /\ NoGhost
 
