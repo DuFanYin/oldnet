@@ -215,13 +215,17 @@ Machine::InProtocol::InProtocol(Machine &m_, Input kind_, uint16_t message) : m(
 	m.work[(size_t)kind].inputs++;
 	if (kind == Input::message)
 		m.by_message[message].inputs++;
+	m.input_from = m.work[(size_t)kind].instructions;
 	m.mark = m.w.counters->read();
 }
 
 Machine::InProtocol::~InProtocol()
 {
-	if (m.w.counters && --m.inside == 0)
-		m.count_to();
+	if (!m.w.counters || --m.inside > 0)
+		return;
+	m.count_to();
+	Work &k = m.work[(size_t)m.counting];
+	k.most = std::max(k.most, k.instructions - m.input_from);
 }
 
 Machine::Outside::Outside(Machine &m_) : m(m_)

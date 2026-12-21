@@ -78,10 +78,12 @@ struct Machine {
 	// calls.
 	struct Work {
 		uint64_t instructions = 0, cycles = 0, inputs = 0;
+		uint64_t most = 0;	// one input's instructions at the most
 	};
 	Work work[4];		// by Input
 	std::map<uint16_t, Work> by_message;	// a message's, by its kind (protocol/msg.h)
 	uint64_t charged_work = 0;	// what its core was charged for that work, ns: each input its kind's average (ProtocolWork)
+	uint64_t input_from = 0;	// the input being counted: its kind's instructions when it began
 	uint64_t charge_work(uint64_t instructions)	// ... charged now: when it is done
 	{
 		const uint64_t ns = w.host.work_ns(instructions);

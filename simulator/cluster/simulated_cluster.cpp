@@ -500,6 +500,23 @@ void SimulatedCluster::second()
 	world.queue.at(world.queue.now + 1000000000ULL, [this] { second(); });
 	if (checks)
 		memory_held();
+	if (world.counters) {
+		WorkAt w;
+		for (const SimulatedRequester &q : requesters)
+			if (q.r)
+				w.tokens += q.r->tokens().out().size();
+		for (const SimulatedNode &nd : nodes) {
+			for (int k = 0; k < 4; k++) {
+				w.by_input[k].instructions += nd.machine.work[k].instructions;
+				w.by_input[k].inputs += nd.machine.work[k].inputs;
+			}
+			for (const auto &[kind, m] : nd.machine.by_message) {
+				w.by_message[kind].instructions += m.instructions;
+				w.by_message[kind].inputs += m.inputs;
+			}
+		}
+		work_by_second.push_back(std::move(w));
+	}
 	if (watcher)
 		watcher->second();
 }

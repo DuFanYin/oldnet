@@ -82,7 +82,7 @@ static void trace_constants(FILE *f, const SimulatedCluster &sim, uint64_t seed)
 // device's clock) over the run, the most and the mean; its instructions a second at the most, a step's on average (every
 // device's, over the requests' steps), the cycles an instruction; an input's instructions by its kind, on average. Not
 // in the run's record: it is the host's, not the run's. Past the limit (above 0), a problem
-static void protocol_cost(const SimulatedCluster &sim, double limit, RunResult &r, bool print)
+static void protocol_cost(const SimulatedCluster &sim, double limit, bool steady, RunResult &r, bool print)
 {
 	if (!sim.world.counters) {
 		if (print)
@@ -147,6 +147,76 @@ static void protocol_cost(const SimulatedCluster &sim, double limit, RunResult &
 		for (const auto &[k, n] : sim.net.to_down)
 			line += std::format(" {} {:.1f}", protocol::msg_kind_name(k), secs > 0 ? (double)n / devs / secs : 0);
 		std::println("{}", line);
+	}
+	// one input's instructions at the most, by its kind, of any device (and which): what one event can cost a device's
+	// core (that it does not grow with the nodes is tests/scale_dynamic.py's to check)
+	double most_by[4] = {};
+	int most_at[4] = { -1, -1, -1, -1 };
+	for (const SimulatedCluster::SimulatedNode &nd : sim.nodes)
+		for (int k = 0; k < 4; k++)
+			if ((double)nd.machine.work[k].most > most_by[k]) {
+				most_by[k] = (double)nd.machine.work[k].most;
+				most_at[k] = nd.machine.id;
+			}
+	if (print) {
+		using In = Machine::Input;
+		std::println("protocol-cost at the most: an input's instructions, a message {:.0f} (device {}), a tick {:.0f} (device {}), a wake "
+			     "{:.0f} (device {}), a call {:.0f} (device {}); on a device's core {:.2f} ms at the most",
+			     most_by[(int)In::message], most_at[(int)In::message], most_by[(int)In::tick], most_at[(int)In::tick],
+			     most_by[(int)In::wake], most_at[(int)In::wake], most_by[(int)In::call], most_at[(int)In::call],
+			     *std::max_element(most_by, most_by + 4) * ps / 1e9);
+	}
+	// an input's instructions on average, by the input's kind and by the message's, in the first eighth of the requests'
+	// tokens and in the last (every second's totals): what a node does on an event of a kind must not grow as a request
+	// goes on, as what it keeps does not. The mix of kinds may change (the checkpoints grow with the KV cache, a fault
+	// brings pulls), so each kind is held to itself; and only in a run with no faults, whose two eighths do the same.
+	const std::vector<SimulatedCluster::WorkAt> &ws = sim.work_by_second;
+	if (!ws.empty() && ws.back().tokens >= 16) {
+		const size_t T = ws.back().tokens, eighth = T / 8;
+		auto at = [&](size_t tokens) {	// the first second the requesters had so many
+			return (size_t)(std::find_if(ws.begin(), ws.end(), [&](const SimulatedCluster::WorkAt &w) { return w.tokens >= tokens; }) - ws.begin());
+		};
+		const size_t a0 = at(1), a1 = at(eighth), b0 = at(T - eighth), b1 = ws.size() - 1;
+		auto mean = [](const Machine::Work &from, const Machine::Work &to, double &m) {	// false: too few inputs to tell
+			const uint64_t n = to.inputs - from.inputs;
+			m = n ? (double)(to.instructions - from.instructions) / (double)n : 0;
+			return n >= 100;
+		};
+		std::string line = std::format("protocol-cost as the request goes on: an input's instructions on average, the first eighth of the {} "
+					       "tokens and the last, by kind:", T);
+		std::vector<std::string> grew;
+		auto one = [&](const std::string &name, const Machine::Work &f0, const Machine::Work &f1, const Machine::Work &l0,
+			       const Machine::Work &l1) {
+			double first = 0, last = 0;
+			const bool enough = mean(f0, f1, first) & mean(l0, l1, last);
+			if (first == 0 && last == 0)
+				return;
+			line += std::format(" {} {:.0f} {:.0f}", name, first, last);
+			if (enough && first > 0 && last > 1.25 * first)
+				grew.push_back(std::format("{} {:.0f}%", name, 100 * (last / first - 1)));
+		};
+		static const char *inputs[4] = { "message", "tick", "wake", "call" };
+		for (int k = 0; k < 4; k++)
+			one(inputs[k], ws[a0].by_input[k], ws[a1].by_input[k], ws[b0].by_input[k], ws[b1].by_input[k]);
+		line += ";";
+		for (const auto &[kind, w] : ws[b1].by_message) {
+			auto get = [&](size_t i) {
+				auto f = ws[i].by_message.find(kind);
+				return f != ws[i].by_message.end() ? f->second : Machine::Work{};
+			};
+			one(std::string(protocol::msg_kind_name(kind)), get(a0), get(a1), get(b0), get(b1));
+		}
+		if (print)
+			std::println("{}", line);
+		if (limit > 0 && steady && !grew.empty()) {
+			std::string g;
+			for (const std::string &x : grew)
+				g += (g.empty() ? "" : ", ") + x;
+			r.problems.push_back(std::format("the protocol's work an input of a kind grew from the first eighth of the tokens to the last: {}", g));
+			r.ok = false;
+			if (print)
+				std::println("  PROBLEM: {}", r.problems.back());
+		}
 	}
 	if (const double mean_share = 100 * sum / (double)sim.nodes.size(); limit > 0 && mean_share > limit) {
 		r.problems.push_back(std::format("the protocol takes {:.2f}% of a device's core on average, more than {:g}%", mean_share, limit));
@@ -249,7 +319,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	if (print)
 		report(sim, oracle, r, o.requests, seed);
 	if (o.protocol_cost >= 0)
-		protocol_cost(sim, o.protocol_cost, r, print);
+		protocol_cost(sim, o.protocol_cost, o.faults.empty(), r, print);
 	// the coordinators that have every token say so now (--done-at-once: they said so at once); within three and a half
 	// poll periods (the coordinator's next poll, and lost ones) of when its word can have come (two trips, through a
 	// node), every node a coordinator gets to has let the request go

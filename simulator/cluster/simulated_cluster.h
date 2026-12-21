@@ -115,6 +115,12 @@ struct SimulatedCluster final : EndpointProcesses {
 	std::map<int, uint64_t> by_kind;				// messages taken in, by kind
 	std::map<uint16_t, std::pair<uint64_t, uint64_t>> records;	// records, by why: how many, bytes
 	double stale_sum = 0, stale_most = 0;		// the directories' staleness, looked at every second
+	struct WorkAt {	// the protocol's work so far, every device's, by its kind, and the tokens the requesters had then (every second)
+		size_t tokens = 0;
+		Machine::Work by_input[4];			// by Machine::Input
+		std::map<uint16_t, Machine::Work> by_message;	// a message's, by its kind
+	};
+	std::vector<WorkAt> work_by_second;	// when World::counters counts it
 	uint64_t stale_looks = 0, stale_next = 0;
 	uint64_t last_fault = 0;			// when the last fault began or ended
 
