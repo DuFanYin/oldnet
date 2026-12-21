@@ -131,6 +131,74 @@ TEST(rows_with_the_step)
 	}
 }
 
+// The generated tokens before a step that its rows are of are the node's to hold, and no input of the protocol's: a node
+// that took a KV cache further on (catching up) never had the tokens of the steps it passed as inputs, and a push of
+// one may not come. The step waits for them, asked as its input is, and its rows are asked once they are here. The node,
+// waiting for step 3's input (token 2), takes node 2's KV cache after step 4 and is given token 4: step 5's rows are of
+// tokens 2 and 3 besides
+TEST(rows_history_asked)
+{
+	Moved p;
+	p.q.tokens.clear();	// the request alone: no token generated yet
+	p.request();
+	for (int32_t i = 0; i < 3; i++) {	// the prompt's three chunks
+		const auto a = p.asks();
+		CHECK(a.size() == 1 && a[0].second.what.name.step == i);
+		p.rows(a[0].first, i, std::vector<char>(3000, (char)('a' + i)));
+		step_done(*p.n, p.next(), 1, p.c().kv_cache().version(), i);
+		p.n->message(p.next(), poll_msg(1, make_attempt(1, -1), -1, i, {}, p.layout.coordinator_of(0)));	// the last stage as far
+	}
+	CHECK(p.io.jobs.size() == 3 && p.c().kv_cache().done() == 2);
+	NodeRecord r;	// node 2, of its shard, has done step 4
+	r.shard = 0;
+	r.ready = true;
+	r.version = 1u << 20;
+	r.counter = ++p.counter;
+	r.requests = { RequestStatus{ 1, make_attempt(1, -1), 4, true } };
+	p.n->message(p.next(), record_msg(r, 2));
+	p.tick(p.c().kv_cache().went_on_at() + ms_ns(p.set.poll_ms));
+	p.io.settle();
+	int asked = 0;
+	for (const auto &[x, m] : p.io.sent())
+		asked += m.h.type == MsgKind::kv_cache_ask && x == 2;
+	CHECK(asked == 1, std::format("waits for {} values; the KV cache asked {} times", p.c().wait().values().size(), asked));
+	p.n->message(p.next(), kv_cache_from(2, 0, make_attempt(1, -1), 4, Snapshot{ 3, p.c().shape().last(), 22, {} }));
+	CHECK(p.c().kv_cache().done() == 4);
+	auto token = [&](int32_t step, int32_t value) {	// of the last stage's node 3
+		Msg m = make_msg(MsgKind::value, 1, 0, step, 1);
+		name_value(m.h, ValueName{ v_token, 0, 0, step });
+		m.h.attempt = make_attempt(1, -1);
+		m.h.aux2 = 1;
+		m.h.src = 3;
+		m.data.resize(4);
+		memcpy(m.data.data(), &value, 4);
+		p.n->message(p.next(), std::move(m));
+	};
+	p.n->message(p.next(), poll_msg(1, make_attempt(1, -1), -1, 4, {}, p.layout.coordinator_of(0)));
+	token(4, 74);
+	p.io.forget_sent();
+	p.tick(p.t + ms_ns(p.set.poll_ms));
+	p.io.settle();
+	std::set<int32_t> pulled;
+	for (const auto &[x, m] : p.io.sent()) {
+		std::vector<ValueName> names;
+		if (m.h.type == MsgKind::pull && pulled_names(m, names))
+			for (const ValueName &nm : names)
+				if (nm.kind == v_token)
+					pulled.insert(nm.step);
+	}
+	CHECK(p.asks().empty() && p.io.jobs.size() == 3 && p.c().wait().waits_for(ValueName{ v_token, 0, 0, 2 }) &&
+	      p.c().wait().waits_for(ValueName{ v_token, 0, 0, 3 }) && pulled.count(2) && pulled.count(3),
+	      std::format("jobs {}, waits for {} values, tokens pulled {}", p.io.jobs.size(), p.c().wait().values().size(), pulled.size()));
+	token(2, 72);
+	token(3, 73);
+	const auto a = p.asks();
+	CHECK(a.size() == 1 && a[0].second.what.name == (ValueName{ v_rows, 0, 0, 5 }) && a[0].second.tokens == (std::vector<int32_t>{ 72, 73, 74 }));
+	p.rows(a[0].first, 5, std::vector<char>(3000, 'f'));
+	CHECK(p.io.jobs.size() == 4);
+	CHECK(!p.io.logged("WRONG"));
+}
+
 // A holder that gives none (it does not hold the tables) has the rows asked of the next at once; one that sends nothing
 // for ask_after_ms from the ask, or from the time it told it gives them in its turn, has them asked of the next (once
 // every one was, the first again); one that sent some of them, then nothing for missing_timeout_ms and its answer's time,

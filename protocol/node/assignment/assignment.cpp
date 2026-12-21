@@ -118,9 +118,11 @@ bool Assignment::move_to(int q)
 	weights_to(Weights::loading);
 	update_shard("assigned");
 	record_version++;
+	// a load of another shard still going (its home's, after a restart) is not this one: its end goes unheeded, as
+	// whatever the compute side did of the shard it leaves (a new epoch); this one is loaded now, or once pulled
+	load_epoch_++;
 	if (!stores(q))
 		return true;
-	load_epoch_++;
 	cmp.load(q, load_epoch_);
 	return false;
 }

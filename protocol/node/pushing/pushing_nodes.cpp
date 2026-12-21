@@ -24,7 +24,7 @@ TensorParallelGroups::TensorParallelGroups(const RequestDelivery &d, const NodeC
 	: d(d), c(d.request), node(node), piece_max((size_t)link.piece_max()), memo(kept ? *kept : own)
 {
 	const GroupsMemo::Key key{ node.directory.changes(), c.heard.peers.standing_changes(), node.contacts.version(), d.transfer.asked_changes(),
-				   c.attempt(), node.shard, node.ready, can_progress_from(c, node.ready), d.catching.catching_up(), true };
+				   c.attempt(), node.shard, node.ready, node_can_progress(c, node.ready), d.catching.catching_up(), true };
 	if (memo.key != key) {
 		memo.key = key;
 		memo.orders.clear();
@@ -50,13 +50,14 @@ std::vector<int> TensorParallelGroups::ready_nodes(int32_t q) const
 	return nodes;
 }
 
-// A candidate: alive and able to progress (another node by its record of the attempt, or with none of it yet). One
+// A candidate: alive and able to progress, by its record of the attempt (this node by what it tells, as the others
+// take it: one definition, so that the groups agree), or with none of it yet. One
 // catching up is one still, ordered last: left out, a shard whose nodes all catch up would leave its stage no group,
 // nothing pushed in it, every input pulled whole, and so its nodes catching up for ever
 bool TensorParallelGroups::candidate(int y) const
 {
 	if (y == node.id)
-		return can_progress_from(c, node.ready);
+		return node_can_progress(c, node.ready);
 	if (!node.contacts.alive(y))
 		return false;
 	const PeerStatus *p = c.heard.peers.of(y);

@@ -288,9 +288,17 @@ void Oracle::second()
 			w.broken_since = 0;
 		else if (!w.broken_since)
 			w.broken_since = truth.sim.world.queue.now;
-		for (int x = 0; x < truth.layout.N && !whole; x++)	// a shard it is short of being assigned: the time runs
-			if (truth.sim.running(x) && truth.nodes[x].compute.loading && fp.to[truth.nodes[x].compute.shard] != last)
-				w.assigning = truth.sim.world.queue.now;		// from when the last read ends (a failed pull is tried again)
+		// a shard it is short of coming to a node: the time runs from when the last read of it ends, its load's, or of a
+		// pull, a range's write (a pull that stops, or fails and is tried again, lets it run meanwhile)
+		for (int x = 0; x < truth.layout.N && !whole; x++) {
+			const SimulatedCluster::SimulatedNode &k = truth.nodes[x];
+			if (!truth.sim.running(x))
+				continue;
+			if (k.compute.loading && fp.to[k.compute.shard] != last)
+				w.assigning = truth.sim.world.queue.now;
+			else if (k.store.written_shard >= 0 && fp.to[k.store.written_shard] != last)
+				w.assigning = std::max(w.assigning, k.store.written_at);
+		}
 		const uint64_t since = std::max({ w.broken_since, truth.sim.last_fault, w.assigning });	// broken, and the run as it is
 		if (!whole && reaches && truth.sim.world.queue.now - since >= tm.broken && !w.told) {
 			std::string short_of;

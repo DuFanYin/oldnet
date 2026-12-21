@@ -47,9 +47,10 @@ public:
 	const ViewEntry &at(int n) const { return *entries.at(n); }
 	const NodeView &nodes() const { return *nodes_; }
 	uint64_t now() const { return now_; }
-	// node n has failed, or is suspect, as of the view (NodeView::failed, suspect)
+	// node n has failed, is suspect, or owes an answer, as of the view (NodeView::failed, suspect, awaited)
 	bool failed(int n) const;
 	bool suspect(int n) const;
+	bool awaited(int n) const;
 
 	void add(int n, const ViewEntry &e) { entries[n] = &e; }	// node n in it, with what the coordinator has of it
 	void without(int n) { entries.erase(n); }	// node n left out (Assignments::refresh)
@@ -121,6 +122,9 @@ public:
 	// suspect: alive, and not heard of for two poll periods, by the coordinator or by the node's neighbours: what its record
 	// says is of an age the coordinator cannot bound; neither relied on nor taken as failed
 	bool suspect(int n, uint64_t now) const;
+	// awaited: asked, and not heard of since: the question is open. Whom to ask reads it (a representative that owes an
+	// answer: Coordinator::representatives); a decision that rests on how old a record is reads suspect instead
+	bool awaited(int n) const { return asked_at[n] != 0; }
 	// node x was the last to say it heard from node n, within failure_timeout_ms (ask_neighbours: a question to n goes
 	// through it first)
 	bool said_heard(int x, int n, uint64_t now) const;
@@ -155,6 +159,7 @@ private:
 
 inline bool View::failed(int n) const { return nodes_->failed(n, now_); }
 inline bool View::suspect(int n) const { return nodes_->suspect(n, now_); }
+inline bool View::awaited(int n) const { return nodes_->awaited(n); }
 
 // When it polls each node (Polling): of those the coordinator wants polled, every poll period, a failed node every 2, 4, 8
 // ... periods up to backoff_max, every period again once anyone hears it, and in every poll while a pending decision rests

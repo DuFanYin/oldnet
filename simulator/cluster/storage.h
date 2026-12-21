@@ -27,6 +27,8 @@ struct FakeStorage : protocol::NodeStorage {
 	std::map<CheckpointKey, Unwritten> unwritten;
 	size_t unwritten_bytes = 0;
 	std::map<CheckpointKey, uint64_t> reading;		// being read: its request
+	int written_shard = -1;		// the shard a range of which it wrote last, pulled (-1: none), and when: a shard
+	uint64_t written_at = 0;	// coming to the node (the oracle's)
 	uint64_t puts = 0;
 
 	FakeStorage(World &w, Machine &m) : w(w), m(m) {}

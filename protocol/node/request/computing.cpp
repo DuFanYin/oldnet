@@ -58,9 +58,7 @@ void Computing::next_input_missing(const NodeRequest &c, std::optional<int32_t> 
 			out.push_back(*in);
 		if (const int T = step_tokens(c, r, i); T > 0 && !StepComputation::handoff_here(i, c.values(), r))
 			partials_missing(c, handoff_allreduce, i, T, out);
-		return;
-	}
-	if (!c.shape().has_request())
+	} else if (!c.shape().has_request())
 		out.push_back(ValueName{ v_request, 0, 0, 0 });
 	else if (i <= c.shape().last()) {
 		// a generated token's step waits for the token before it; a step held back by the steps in flight, for the
@@ -70,6 +68,30 @@ void Computing::next_input_missing(const NodeRequest &c, std::optional<int32_t> 
 		else if (held_back)
 			out.push_back(ValueName{ v_token, 0, 0, *held_back });
 	}
+	for (int32_t s = history_from(c, i); s < i - 1; s++)	// and the tokens before them its rows are of
+		if (c.values().token_of(s) == no_token)
+			out.push_back(ValueName{ v_token, 0, 0, s });
+}
+
+bool Computing::input_here(const NodeRequest &c, int32_t i) const
+{
+	if (!c.computing().has_input(i, c.shape(), c.values(), node.layout, node.shard))
+		return false;
+	for (int32_t s = history_from(c, i); s < i - 1; s++)
+		if (c.values().token_of(s) == no_token)
+			return false;
+	return true;
+}
+
+// the token of a position p past the prompt is that of step M - 1 + p - its length: of step i's (its position past the
+// prompt i - M), the h before it are those of steps i - 1 - h .. i - 2, of which those from M - 1 on are generated
+int32_t Computing::history_from(const NodeRequest &c, int32_t i) const
+{
+	const int g = node.layout.stage(node.shard);
+	if (node.shard < 0 || !c.shape().has_request() || i < c.shape().M() || i > c.shape().last() || !node.layout.reads_tables(g) ||
+	    node.layout.holds_tables(node.id, g))
+		return i - 1;
+	return std::max(c.shape().M() - 1, i - 1 - cmp.rows_history(g));
 }
 
 // What the first step from the attempt's start needs, on a node loading its shard (it has no KV cache): its input
@@ -210,7 +232,7 @@ bool Computing::job_from_tokens(NodeRequest &c, int32_t i, bool prompt_room, std
 		}
 		counts.chunks_ahead_most = std::max(counts.chunks_ahead_most, i - c.heard.peers.last_stage_progress(c.attempt()));
 	} else {
-		if (!c.computing().has_input(i, c.shape(), c.values(), node.layout, node.shard)) {
+		if (!input_here(c, i)) {
 			next = Next::wait;
 			return false;
 		}
@@ -224,7 +246,7 @@ bool Computing::job_from_tokens(NodeRequest &c, int32_t i, bool prompt_room, std
 // here, or not of this KV cache (next: WAIT); its rows not here (they are asked for: NONE), the input left
 bool Computing::job_from_input(NodeRequest &c, int g, int32_t i, StepRowsSource &rows, StepJob &j, Next &next)
 {
-	if (!c.computing().has_input(i, c.shape(), c.values(), node.layout, node.shard)) {
+	if (!input_here(c, i)) {
 		next = Next::wait;
 		return false;
 	}

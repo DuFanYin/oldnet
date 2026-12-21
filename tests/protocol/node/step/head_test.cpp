@@ -131,7 +131,7 @@ TEST(head_other_stage)
 		TestBed b(4);	// shard 0, stage 0
 		TestNode &n = *b.n;
 		const NodeRequest &c = b.c();
-		b.told(0, 0, false);	// node 0 unable to progress: node 4 pushes shard 0's values (none able: both)
+		b.told(0, 0, false);	// node 0 unable to progress: node 4 pushes shard 0's values
 		b.told(2, 2, true);	// stage 0's partner, shard 2
 		b.told(6, 2, true);
 		if (!held)	// the compute side lost it
@@ -161,7 +161,9 @@ TEST(head_other_stage)
 		for (const auto &[x, m] : b.io.sent())
 			if (m.h.type == MsgKind::value)
 				to.insert(x);
-		CHECK((to == (held ? std::set<int>{ 2, 6 } : std::set<int>{ 6 })));	// no KV cache: nodes 0 and 4 push it, each to one
+		// with no KV cache too: its record says it can progress (nothing it needs is lost), and it takes itself by its
+		// record as the others do, in the group (node 0 not)
+		CHECK((to == std::set<int>{ 2, 6 }));
 		CHECK(b.io.heads.size() == 2 && b.io.heads[1] == std::make_pair(1u, 1) && b.io.head_inputs[1] == (std::vector<char>{ 7, 7 }));
 		input(0, 9, 2, 0);	// made: not taken again
 		CHECK(!c.values().has(e0) && b.io.heads.size() == 2);

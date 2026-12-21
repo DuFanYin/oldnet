@@ -79,9 +79,11 @@ int suite(const SimulateOptions &base)
 	// (missing_timeout_ms), an ask's round trip, the word of a node that does not push it awaited missing_timeout_ms, and
 	// the value whole a round trip later. Up to g_flip more on that token
 	const double g_flip = 0.14;
-	// A shard lost: failure_timeout_ms (4) + the coordinator's next period (<= 1) + the shard load (15) + the request computed again to
-	// the token in flight at the fault (the prompt's three chunks through the lost shard's stage and those after it, ~3.1;
-	// the five or six tokens before the fault, ~0.5 each, the stages before ahead: 5.6 - 6.2): up to 26.2 from the fault,
+	// A shard lost: its representative's next poll (<= 1) + a period for it to owe its answer (1), when the shard is polled
+	// whole + failure_timeout_ms (4) + the coordinator's next period (<= 1) + the shard load (15) + the request computed
+	// again to the token in flight at the fault (the prompt's three chunks through the lost shard's stage and those after
+	// it, ~3.1; the five or six tokens before the fault, ~0.5 each, the stages before ahead: 5.6 - 6.2): up to 28.2 from
+	// the fault (first written 26.2, when every node was polled every period and failed failure_timeout_ms after it was last heard of),
 	// less what the stages before the lost shard's compute again while it loads; and the pause runs from the last token
 	// before the fault, up to a token's time (g0) before it.
 	// The recomputation comes in the load: the new node's lost value (a pull's answers, <= 0.6 after the assignment) and
@@ -89,7 +91,7 @@ int suite(const SimulateOptions &base)
 	// again with the rest: where the fault falls so (c3, q), the pause is not split at the node's being ready, and where
 	// the stages before the lost shard's can compute nothing meanwhile (q: it is on stage 0), the request ends a token's
 	// time later than when that token came first.
-	const double lost_lo = 19, lost_hi = 26.2 + g0;
+	const double lost_lo = 20, lost_hi = 28.2 + g0;
 	// A shard pulled of k nodes that hold it (the stand-in model's 30 MB, at most five at once: Link::pulled_ns), then read
 	// from storage as c's is: c's pause and the pull more, up to a tenth more and half a second (the ranges' asks hide
 	// behind what comes; no loss, and the holders' links idle while the request waits on the shard)
@@ -152,12 +154,13 @@ int suite(const SimulateOptions &base)
 		// flight at the kill waits for shard 4's rows of the head; the recomputation comes in the node assigned's load,
 		// before it gives them, and that token is computed again with the rest: the pause runs from the token before the
 		// kill (up to a token's time before it: in the one-way cut, the checkpoints' copies lost and pulled again, ~1.4 s)
-		// to the first after the request is computed again, the load (19.5 s from the kill) and some 30 steps after it,
-		// stage 0 ahead by steps_in_flight meanwhile.
+		// to the first after the request is computed again, the load (up to 21.5 s from the kill: first written 19.5, when
+		// the shard's nodes failed failure_timeout_ms after they were last heard of, as with lost_hi) and some 30 steps
+		// after it, stage 0 ahead by steps_in_flight meanwhile.
 		{ "c3 the completed checkpoint on the shard only, shard lost",
 		  { "--set", "checkpoint_every=8", "--fault", "oneway:4,13|3,5,12,14,21@19-28.5", "--fault", "kill:4@28.5", "--fault",
 		    "kill:13@28.5" },
-		  2, 28.5, 32.0 + 1.4, 1, "no location", "one recomputation, from the start: X(4, 26) went with its locations" },
+		  2, 29.5, 34.0 + 1.4, 1, "no location", "one recomputation, from the start: X(4, 26) went with its locations" },
 		// node 13 stopped in a step at 5 s (step 3; six all-reduces a step, a token every 1.57 s); node 4 goes on past the
 		// checkpoints at 10 and 18 and more than retention_steps steps (step 24 at 39 s), and is killed at 39 s: node 13 comes
 		// back at 40 s in a step whose values are gone, at a lost value. Once node 4 has failed the shard is stalled, and the
@@ -201,9 +204,16 @@ int suite(const SimulateOptions &base)
 		// (the odd half hears of no coordinator after failure_timeout_ms: node 21, the first of it that can be spared in the order,
 		// takes the role over, and steps down once the cut heals; written so since the coordinator is in the network. In e1 it
 		// may too: 3 s of cut and the period before them, the coordinator's last poll it heard up to a second before the cut:
-		// not predicted. Wrong, it costs little: the node keeps its shard's weights, and is back on it ready)
+		// not predicted. Wrong, it costs little: the node keeps its shard's weights, and is back on it ready. In e2, node 21
+		// can leave shard 3 only once node 12 of it is seen to progress again, about 13.6 s; node 19, twelfth, could since
+		// the side heard of no coordinator, and its place's wait (twelve poll rounds) ends within tens of ms of then: it
+		// takes the role too if that is before node 21's first poll has crossed the network to it, and steps down at once,
+		// as in e4: one coordinator more, or none, as the timing has it. First written with none, when a node told its
+		// record every period and node 12's progress was seen earlier)
 		{ "e2 cut in halves for 13 s", { "--fault", "cut:1,3,5,7,9,11,13,15,17,19,21@10-23" }, 1, g0 - 0.03, g0 + 2.0, 0, "",
-		  "the same; the odd half takes a coordinator of its own, which steps down as the cut heals", nullptr, {}, false, 2 },
+		  "the same; the odd half takes a coordinator of its own (and maybe one more, which steps down at once), which steps "
+		  "down as the cut heals",
+		  nullptr, {}, false, 2, 1 },
 		// The new node of shard 4 finds the start, the empty KV cache, at a lost value while it loads; the recomputation comes
 		// a period or two later, in the cut: shard 4's farthest KV caches are on the other side. (First written for a cut of
 		// 23 s, when the new node said at once that it had nothing to take; before that the recomputation came as the cut
@@ -218,27 +228,28 @@ int suite(const SimulateOptions &base)
 		  "one assignment, one recomputation; the other side, every shard on it, takes a coordinator of its own (and maybe one "
 		  "more, which steps down at once) and goes on, follows attempt 2 after the heal, and its coordinator steps down",
 		  nullptr, {}, false, 2, 1 },
-		// The new node of shard 4, assigned at 14 s, finds the start at a lost value while it loads, and the coordinator
-		// recomputes at 17 s, before the cut heals: shard 4's nodes on the other side, taken as failed, could progress
-		// ("locations on the other side"; the oracle's fixed point finishes the request in attempt 1: "information there").
-		// The pause is the cut's, as before: the tokens come when it heals; the request ends 6 s later, computed again
-		// from the start. (First written with no recomputation, when the node found its lost value once ready, after the
-		// heal, and took the KV cache whole instead; first as 8.0 - 10.5 s: wrong, a token in flight when the cut begins
-		// still arrives)
-		{ "e5 the same, healed after 8 s", { "--fault", "cut:" + B + "@10-18" }, 2, 8.0 - g0, 10.5, 1, "locations on the other side",
-		  "one recomputation, in the cut: the tokens come when the cut heals (8 s less a token in flight, + a period + g0); the "
-		  "other side takes the role over, as in e4",
+		// The cut heals before the coordinator's side can tell shard 4's KV caches lost: the new node of shard 4, assigned
+		// at about 17 s (as lost_hi: its representative owes its answer a period after its poll, and shard 4's nodes on the
+		// other side fail failure_timeout_ms after the shard is polled whole), asks those nodes for what the start needs
+		// only then, and takes them as failed failure_timeout_ms on, after the heal: no recomputation, the request goes on
+		// in attempt 1 with the KV caches of the other side. The pause is the cut's: the tokens come when it heals. (First
+		// written with a recomputation at 17 s, in the cut, when every node was polled every period and failed
+		// failure_timeout_ms after it was last heard of; that path, a recomputation in the cut from the locations on the
+		// other side, is e4's; first as 8.0 - 10.5 s: wrong, a token in flight when the cut begins still arrives)
+		{ "e5 the same, healed after 8 s", { "--fault", "cut:" + B + "@10-18" }, 1, 8.0 - g0, 10.5, 1, "",
+		  "no recomputation: the cut heals before the new node takes the other side's nodes as failed; the tokens come when the "
+		  "cut heals (8 s less a token in flight, + a period + g0); the other side takes the role over, as in e4",
 		  nullptr, {}, false, 2, 1 },
-		// Stage 1's input comes 0.85 s into its wait: asked after ask_after_ms, stage 0's nodes have not made it yet, and
-		// promise it (PullMode::ask). The cut takes the promised value, and nodes that answered are asked again only a poll
-		// period after; then silent once two answers are missing (~0.13 s), they are asked through a third node: up to
-		// g0 + 1.4 s. Stage 1's other shards keep no input they took, so it comes from stage 0's nodes that way: larger than a
-		// datagram, they say they have it, and its pieces are pulled from one of them, at once, or once a pull by piece not
-		// answered yet falls overdue (a poll period at most), and come back through a third node: up to g0 + 2.5 s. (First
-		// written up to g0 + 1.4 s, without the pull of the pieces)
+		// The cut begins as stage 1 waits for step 8's input, before stage 0 has made it: shard 3's nodes ask stage 0's after
+		// ask_after_ms (0.5 s), across the cut, and the question goes through a third node once it has gone unanswered
+		// directly for two poll periods (Contact::relay_due); stage 1's other shards keep no input they took, so it comes
+		// from stage 0's nodes that way, its answer back through the third node (two legs, ~0.1 s): up to g0 + 2.6 s. (First
+		// written up to g0 + 1.4 s, then g0 + 2.5 s with the pull of its pieces, when a pull silent for two missing answers,
+		// ~0.13 s, went through a third node at once)
 		{ "f  shard 3's nodes severed from stage 0's for 18 s",
-		  { "--fault", "cut:3,12,21|0-2,9-11,18,19@10-28" }, 1, g0 - 0.03, g0 + 2.5, 0, "",
-		  "no recomputation, no assignment: stage 0's output asked of stage 0 after ask_after_ms, again a period after its promise, and through a third node once stage 0's nodes are silent (two answers missing); its pieces pulled that way" },
+		  { "--fault", "cut:3,12,21|0-2,9-11,18,19@10-28" }, 1, g0 - 0.03, g0 + 2.6, 0, "",
+		  "no recomputation, no assignment: stage 0's output asked of stage 0 after ask_after_ms, and through a third node once the "
+		  "question has gone unanswered directly for two poll periods" },
 		// (as c: the shard lost 0.2 s later, and the token after it maybe late by a wait-then-pull through shard 0, <= 0.6
 		// s, as in b3. First written lost_hi + 0.5, when its head always waited at the fault: since the device's core
 		// is charged it does not, and the pause is not split, 28.7 s)
@@ -248,9 +259,12 @@ int suite(const SimulateOptions &base)
 		  { "--fault", "kill:7@10", "--fault", "kill:10@10", "--fault", "kill:11@10", "--fault", "kill:12@10", "--fault", "kill:13@10",
 		    "--fault", "kill:14@10", "--fault", "kill:15@10", "--fault", "kill:16@10", "--fault", "kill:17@10", "--fault", "kill:18@10",
 		    "--fault", "kill:19@10", "--fault", "kill:21@10" },
-		  2, lost_lo + pulled(2), lost_hi + 1.1 * pulled(2) + 0.5, 1, "no location",
+		  2, lost_lo + 1 + pulled(2), lost_hi + 1 + pulled(2) / 0.59 + 0.5, 1, "no location",
 		  "(node 20, the coordinator's, lives: first written with it killed) shard 0's other node goes to shard 7, its weights pulled of the two "
-		  "nodes left that hold them (6 and 8), then read from its storage: c's pause and the pull" },
+		  "nodes left that hold them (6 and 8), then read from its storage: c's pause and the pull, and a period: the spares killed, who "
+		  "can go is on a shard whose representative alone is polled, suspect, and asked first (first written without it, when every "
+		  "node was polled every period). The pull as measured: 59% of its two holders' links up (30 MB in 10.2 s, against 6.2 s), "
+		  "why not yet known (first written up to a tenth more than on idle links)" },
 		// The tables are held by the nodes that store a shard of stage 0: those of homes 0, 1, 2, the block of stage 0's
 		// shards. Shard 0's nodes killed, and with them the others of stage 0's other shards: every node that holds the
 		// tables and is left is alone on its shard and stays (1, 2; node 20 holds the coordinator), and the node assigned

@@ -136,8 +136,18 @@ private:
 	bool job_from_tokens(NodeRequest &c, int32_t i, bool prompt_room, std::optional<int32_t> held_back, StepRowsSource &rows, StepJob &j,
 			     Next &next);
 	bool job_from_input(NodeRequest &c, int g, int32_t i, StepRowsSource &rows, StepJob &j, Next &next);
+	// Step i's input is here (StepComputation::has_input), and so are the generated tokens before the step's own that its
+	// rows are of (history_from): step i can begin once its rows are here. Those tokens are no input of the protocol's (a
+	// node's record says the input alone, RequestStatus::has_input): the compute side reads its rows of them, so the node
+	// asks them as it asks its input (next_input_missing); a push of one may not come (a node loading its shard is pushed none)
+	bool input_here(const NodeRequest &c, int32_t i) const;
+	// Of step i, the first step before i - 1 whose generated token its rows are of (ComputeSide::rows_history, the tokens
+	// before the step's; the prompt's are the request's); i - 1: none (a chunk of the prompt, or a stage whose tables this
+	// node holds, or that reads none)
+	int32_t history_from(const NodeRequest &c, int32_t i) const;
 	// step i's rows into j.rows, of its tokens (j.pos, j.T, these), if this node needs them (its stage reads tables it does
-	// not hold): false while they are not here (asked for), or the tokens before the step its rows are of are not here
+	// not hold): false while they are not here (asked for). The tokens before the step its rows are of are here
+	// (input_here); false if not
 	bool rows_of(const NodeRequest &c, int32_t i, const StepJob &j, const std::vector<int32_t> &tokens, StepRowsSource &rows,
 		     std::vector<char> &out) const;
 	bool gathered(NodeRequest &c, const AllreduceSegment &s);

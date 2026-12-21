@@ -356,16 +356,21 @@ void Coordinator::period()
 }
 
 // Each shard's representative, the one its poll goes to (Polling): the farthest node of it in the view, ready, able to
-// progress in the attempt and not suspect (the farthest done, then holding its next step's input, then by number). Its
-// other nodes, not asked, are suspect two periods on: once it is silent, the shard has none, and every node of it is asked
+// progress in the attempt and not suspect (the farthest done, then holding its next step's input, then by number). A
+// shard whose representative of the last period owes an answer (awaited: asked, not heard of since) has none this
+// period: every node of it is asked, and those silent are failed failure_timeout_ms on. Its silence is the evidence,
+// seen one period after it was asked; suspect (two periods unheard) is for the decisions that rest on a record's age.
 std::vector<int> Coordinator::representatives(const View &v) const
 {
 	std::vector<int> rep(layout.S, -1);
+	std::vector<char> owed(layout.S, 0);	// the shards whose last representative owes an answer
+	for (int q = 0; q < (int)reps_.size(); q++)
+		owed[q] = reps_[q] >= 0 && v.awaited(reps_[q]);
 	std::vector<std::pair<int32_t, bool>> best(layout.S);
 	for (const auto &[n, e] : v) {
 		const NodeRecord &r = e->record;
 		const int q = r.shard;
-		if (q < 0 || q >= layout.S || !r.ready || v.suspect(n))
+		if (q < 0 || q >= layout.S || owed[q] || !r.ready || v.suspect(n))
 			continue;
 		const RequestStatus *sd = status_in(r, request_id);
 		if (!sd || sd->attempt != attempt_ || !sd->can_progress)
@@ -521,15 +526,16 @@ void Coordinator::recompute(const ShardSummary &summary, const std::vector<int> 
 // coordinator has not heard of for two poll periods that are its neighbours (on shards next to its own, as the coordinator
 // last knew them), those not failed first, then those heard of last the longest ago (to_ask_of); at most about_most in a
 // poll.
-// Whom it goes to: each shard's representative (reps), which passes it on to its shard (poll_forward: the shard's nodes hear
-// the coordinator's word, without answering); of a shard without one (no node of it in the view can progress, or the one
-// that would is suspect: Recompute and Assign rest on every node of it), every node last known on it and those whose
-// storage holds it by the layout (where its checkpoints and weights are); the nodes on no shard (a coordinator's role, which
-// steps down for one before it in the order); the nodes assigned a shard and not yet seen to move; while a shard is without
-// a node, the nodes of the shards that have more than one (who can go to it: suspect, none would); and every node at the
-// start (nothing known: reps empty) and once it has every token (each is told: told_done). Of them, the failed ones by the
-// backoff, and those a pending decision rests on in every poll (PollSchedule::due). A poll a shard, not a poll a node: its
-// work and its datagrams are as many as the shards, but where a shard is in doubt
+// Whom it goes to: each shard's representative (reps), which passes it on to its shard (poll_forward: the shard's nodes
+// hear the coordinator's word, without answering); of a shard without one (no node of it in the view can progress, or
+// the one that would is suspect, or the last one owes an answer: Recompute and Assign rest on every node of it), every
+// node last known on it and those whose storage holds it by the layout (where its checkpoints and weights are); the
+// nodes on no shard (a coordinator's role, which steps down for one before it in the order); the nodes assigned a shard
+// and not yet seen to move; while a shard is without a node, the nodes of the shards that have more than one (who can
+// go to it: suspect, none would); and every node at the start (nothing known: reps empty) and once it has every token
+// (each is told: told_done). Of them, the failed ones by the backoff, and those a pending decision rests on in every
+// poll (PollSchedule::due). A poll a shard, not a poll a node: its work and its datagrams are as many as the shards,
+// but where a shard is in doubt
 void Coordinator::poll(const std::vector<int> &reps)
 {
 	const uint32_t latest = polls_.poll_number();
@@ -577,6 +583,27 @@ void Coordinator::poll(const std::vector<int> &reps)
 	}
 	const int32_t s = attempt_start(attempt_);
 	std::map<int, std::vector<int>> starts;	// by shard: where its checkpoint at the attempt's start is (PollSchedule::checkpoint_locations)
+	// whom a node polled is asked of: the first about_most in asked's order of those on its shard's neighbours, but
+	// itself. The asked by their shard, each shard's in asked's order (places in it); of each shard polled, its
+	// neighbours' first about_most + 1 (one more, the node itself perhaps among them): a node polled reads its shard's,
+	// not every node asked of, so a period's work is as the nodes polled, not as they times the nodes asked of
+	std::vector<std::vector<int>> asked_on(asked.empty() ? 0 : layout.S);
+	for (int i = 0; i < (int)asked.size(); i++)
+		if (const int32_t q = nodes_.shard_of(asked[i]); q >= 0 && q < layout.S)
+			asked_on[q].push_back(i);
+	std::map<int32_t, std::vector<int>> near_asked;	// by shard polled: those places, in order
+	auto asked_near = [&](int32_t q) -> const std::vector<int> & {
+		auto [it, fresh] = near_asked.try_emplace(q);
+		if (fresh) {
+			for (int r : layout.neighbour_shards(q))
+				for (size_t j = 0; j < asked_on[r].size() && j <= about_most; j++)
+					it->second.push_back(asked_on[r][j]);
+			std::sort(it->second.begin(), it->second.end());
+			if (it->second.size() > about_most + 1)
+				it->second.resize(about_most + 1);
+		}
+		return it->second;
+	};
 	for (int n = 0; n < layout.N; n++) {
 		if (!due[n])
 			continue;
@@ -593,9 +620,10 @@ void Coordinator::poll(const std::vector<int> &reps)
 			const int32_t q = nodes_.shard_of(n);
 			poll.forward = q >= 0 && q < layout.S && !reps.empty() && reps[q] == n;
 		}
-		for (int x : asked)
-			if (x != n && p.about.size() < about_most && layout.neighbours(nodes_.shard_of(n), nodes_.shard_of(x)))
-				p.about.push_back(x);
+		if (const int32_t q = nodes_.shard_of(n); !asked.empty() && q >= 0 && q < layout.S)
+			for (int i : asked_near(q))
+				if (asked[i] != n && p.about.size() < about_most)
+					p.about.push_back(asked[i]);
 		if (s >= 0 && f && f->record.shard >= 0 && f->record.shard < layout.S) {
 			const RequestStatus *sd = status_in(f->record, request_id);
 			if (!sd || sd->attempt != attempt_ || sd->done == no_step) {

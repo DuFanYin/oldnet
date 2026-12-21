@@ -47,12 +47,13 @@ TEST(coordinator_polls)
 }
 
 // Polling: a coordinator that hears no node decides nothing. Every node answers until 1.5 s, shard 3's representative
-// (node 3) until 2.5 s, then none: the representatives asked at 2 s (nodes 0, 1, 2) are suspect at 4 s, their shards'
-// nodes then all asked, and failed at 7 s; shard 3's nodes, alive by their records, nobody answering the latest poll: no
-// assignment. Shard 3's nodes answering again from 7.5 s, the coordinator decides again: nodes 4, 5 and 6, asked at 4 s,
-// fail at 9 s, and at 10 s, on the poll of 9 s, shards 0, 1 and 2 have no node and node 7, the one of shard 3 that can
-// go, is assigned one of them. Node 3 is suspect at 6 s; so not with shard 3's nodes (the last stage) sending the
-// coordinator tokens from 2.5 s without answering a poll (its polls reach no node: they are heard of, not suspect).
+// (node 3) until 2.5 s, then none: the representatives asked at 2 s (nodes 0, 1, 2) owe their answers at 3 s, their
+// shards' nodes are then all asked, and they fail at 7 s; shard 3's nodes, alive by their records, nobody answering the
+// latest poll: no assignment. Shard 3's nodes answering again from 7.5 s, the coordinator decides again: nodes 4, 5 and
+// 6, asked at 3 s, fail at 8 s, and at 8 s, on the poll of 7 s, shards 0, 1 and 2 have no node and node 7, the one of
+// shard 3 that can go, is assigned one of them. Node 3 is suspect at 6 s; so not with shard 3's nodes (the last stage)
+// sending the coordinator tokens from 2.5 s without answering a poll (its polls reach no node: they are heard of, not
+// suspect).
 TEST(cut_off)
 {
 	for (int k : { 0, 2 }) {
@@ -70,26 +71,23 @@ TEST(cut_off)
 		      !s.c.nodes().failed(7, s.now));
 		CHECK(s.c.nodes().suspect(3, s.now) == (k == 0));
 		s.period(7 * S, {});
-		CHECK(s.c.counts().assigns == 0 && s.c.nodes().failed(0, s.now));
-		for (int t = 8; t <= 9; t++) {
-			s.period(t * S, { { 3, who[3] }, { 7, who[7] } });
-			CHECK(s.c.counts().assigns == 0, std::format("k {} t {}: assigned; failed 4 {:d} 0 {:d}", k, t, s.c.nodes().failed(4, s.now),
-								       s.c.nodes().failed(0, s.now)));
-		}
-		s.period(10 * S, { { 3, who[3] }, { 7, who[7] } });
-		CHECK(s.c.counts().assigns == 1 && s.net.logged("assigns node 7"));
+		CHECK(s.c.counts().assigns == 0 && s.c.nodes().failed(0, s.now) && !s.c.nodes().failed(4, s.now));
+		s.period(8 * S, { { 3, who[3] }, { 7, who[7] } });
+		CHECK(s.c.counts().assigns == 1 && s.net.logged("assigns node 7"), std::format("k {}: assigns {}", k, s.c.counts().assigns));
 	}
 }
 
 // A suspect node (not heard of for two poll periods) is neither relied on nor taken as failed. Shard 3's nodes (3, 7)
-// answer until 1.5 s: node 3, its representative asked at 2 s, is suspect at 4 s, when the shard's nodes and those that
-// store it (2, 6) are asked; node 3 fails at 7 s, node 7 (asked at 4 s) at 9 s, and at 10 s, both on the latest poll, the
-// shard is given a node. Then the nodes of the shards with two are asked too (who can go: not asked, they are suspect).
-// (a) Node 6, the node that would go (it stores shard 3), answers until 6.5 s: suspect at 10 s, and shard 2 lends none:
-// node 4 goes (it pulls shard 3 of a node that stores it). (b) Node 2, farther on than node 6 (shard 2's representative),
-// answers until 6.5 s: which of shard 2's nodes stays is not known, and node 6 does not go: node 4 does. (c) Node 5, on
-// shard 2 by its record, never asked but at 9 s, does not answer: suspect at 10 s, but not the node that stays there (node
-// 2, as far on and lower-numbered): node 6 goes.
+// answer until 1.5 s: node 3, its representative asked at 2 s, owes its answer at 3 s, when the shard's nodes and those
+// that store it (2, 6) are asked, every period since; node 3 fails at 7 s and node 7 (asked at 3 s) at 8 s, both on the
+// poll of 7 s, and from 8 s the shard is given a node: by a node heard of within two periods, the nodes of the shards
+// with two asked first when none is. (a) Node 6, the node that would go (it stores shard 3), answers until 4.5 s:
+// suspect at 8 s, and shard 2 lends none; who else can go (4, 5), not asked since 3 s, is suspect too, asked at 8 s,
+// and at 9 s node 4 goes (it pulls shard 3 of a node that stores it). (b) Node 2, farther on than node 6 (shard 2's
+// representative), answers until 4.5 s: which of shard 2's nodes stays is not known, and node 6 does not go; shard 2
+// polled whole since node 2 owed its answer at 6 s, with the nodes that store it, node 5 is heard of, and goes at 8 s.
+// (c) Node 5, on shard 2 by its record, does not answer after 1.5 s: suspect at 8 s, but not the node that stays there
+// (node 2, as far on and lower-numbered): node 6 goes.
 TEST(suspect)
 {
 	const uint64_t a1 = make_attempt(1, -1);
@@ -102,19 +100,25 @@ TEST(suspect)
 		s.period(2 * S, who);
 		who.erase(3);
 		who.erase(7);
-		for (int t = 3; t <= 7; t++)
+		for (int t = 3; t <= 5; t++)
 			s.period(t * S, who);
 		who.erase(farther ? 2 : 6);
-		for (int t = 8; t <= 9; t++)
+		for (int t = 6; t <= 7; t++)
 			s.period(t * S, who);
 		CHECK(s.c.counts().assigns == 0 && s.c.nodes().failed(3, s.now) && !s.c.nodes().failed(farther ? 2 : 6, s.now),
 		      std::format("assigns {} failed 3 {:d} 7 {:d} 6 {:d} 2 {:d}", s.c.counts().assigns, s.c.nodes().failed(3, s.now),
 				  s.c.nodes().failed(7, s.now), s.c.nodes().failed(6, s.now), s.c.nodes().failed(2, s.now)));
-		s.period(10 * S, who);
-		CHECK(s.c.nodes().suspect(farther ? 2 : 6, s.now));
+		s.period(8 * S, who);
 		int to = -1;
 		const Msg *m = assign(s.net, &to);
-		CHECK(m && to == 4);
+		if (!farther) {	// (a): who can go, not asked since 3 s, is suspect; asked now, it answers
+			CHECK(!m && s.c.nodes().suspect(4, s.now) && s.c.nodes().suspect(6, s.now));
+			s.period(9 * S, who);
+			m = assign(s.net, &to);
+			CHECK(s.c.nodes().suspect(6, s.now));
+		} else	// (b): node 5, polled with shard 2 (it stores it) since node 2 owed its answer, is heard of
+			CHECK(s.c.nodes().suspect(2, s.now) && !s.c.nodes().suspect(5, s.now));
+		CHECK(m && to == (farther ? 5 : 4), std::format("farther {:d}: assigned {} {}", farther, m != nullptr, to));
 	}
 	{
 		Scene s;
@@ -124,10 +128,10 @@ TEST(suspect)
 		who.erase(3);
 		who.erase(7);
 		who.erase(5);
-		for (int t = 3; t <= 9; t++)
+		for (int t = 3; t <= 7; t++)
 			s.period(t * S, who);
 		CHECK(s.c.counts().assigns == 0 && s.c.nodes().failed(3, s.now));
-		s.period(10 * S, who);
+		s.period(8 * S, who);
 		CHECK(s.c.nodes().suspect(5, s.now));
 		int to = -1;
 		const Msg *m = assign(s.net, &to);
@@ -286,13 +290,13 @@ TEST(probe)
 		CHECK(s.c.counts().recomputations.size() == (back ? 0u : 1u));
 	}
 	// (c) Assign, a shard's failed nodes on one poll: the coordinator is cut off from 1.5 s as in (a); node 3 sends it tokens
-	// until 4.5 s, node 7 until 5.5 s, and neither answers again: node 3 fails at 10 s and is polled at 10, 12, 16 ...,
-	// node 7 at 11 s and is polled at 11, 13, 17 .... The cut heals at 12.5 s for the others: nodes 0, 1 and 2 answer the
-	// poll of 13 s (their turn), nodes 4, 5 and 6 that of 15 s. At 14 s node 7 is on the latest poll (13 s) and node 3 is
-	// not: both are polled at 14 s, out of their turns; at 15 s shard 3 has no node, and who can go (4, 5, 6: the nodes of
-	// shards with two, asked) answers at 15.5 s: at 16 s node 6 (storing shard 3) is given it. Polling node 3 alone would
-	// leave node 7 out of the poll of 14 s (its turn is 17 s), and the two would take turns, never on one poll. So also
-	// with node 2 (stage 1) at the last step, shard 3 not needed (Recompute asks for no node of it: Assign alone).
+	// until 4.5 s, node 7 until 6.5 s, and neither answers again: node 3 fails at 10 s and is polled at 10, 12, 16 ...,
+	// node 7 at 12 s and is polled at 12, 14, 18 .... The cut heals at 12.5 s for the others: nodes 0, 1 and 2 answer the
+	// poll of 13 s (their turn), and the coordinator decides again at 14 s, when neither node of shard 3 was on the latest
+	// poll: both are polled at 14 s, node 3 out of its turn, with who can go (4, 5, 6: the nodes of shards with two), and
+	// at 15 s shard 3 has no node and node 6 (storing shard 3) is given it. Polling node 7 alone (its turn) would leave
+	// node 3 out of the poll of 14 s (its turn is 16 s), and the two would take turns, never on one poll. So also with
+	// node 2 (stage 1) at the last step, shard 3 not needed (Recompute asks for no node of it: Assign alone).
 	for (bool must_make : { true, false }) {
 		Scene s;
 		auto all = s.all();
@@ -308,14 +312,14 @@ TEST(probe)
 					if (n != 3 && n != 7)
 						who[n] = all.at(n);
 			for (int n : { 3, 7 })
-				if (t <= (n == 3 ? 5 : 6))
+				if (t <= (n == 3 ? 5 : 7))
 					s.token(t * S - S / 2, n, t - 3, 5);
 			s.period(t * S, who);
 			polled = polls(s);
 			if (s.c.counts().assigns > 0)
 				at = t;
 		}
-		CHECK(at == 16);
+		CHECK(at == 15, std::format("must_make {:d}: assigned at {}", must_make, at));
 	}
 	// (d) Recompute, the broken shards' failed nodes on one poll: node 3 (shard 3) is cut off from 2 s (failed at 7 s),
 	// node 2 (shard 2) from 3 s (failed at 8 s), nodes 7 and 6 their shards' representatives since; they say from 12.5 s
@@ -423,14 +427,12 @@ TEST(ask_neighbours)
 		if (k != 0)
 			continue;
 		// node 2's record of node 3 says, at its third telling, that its KV cache cannot progress: taken, and shard 3
-		// (node 11 failed) has no KV cache that can progress; node 11, not polled while node 3 was shard 3's
-		// representative, is polled at 9 s, and the shard recomputed at 10 s
+		// has no KV cache that can progress: node 11, polled with its shard since node 3, its representative, owed its
+		// answer at 3 s, failed at 8 s; the shard is recomputed at once
 		who[2].heard[0].counter = 3;
 		who[2].heard[0].said.can_progress = false;
 		s.period(9 * S, who);
-		CHECK(s.c.nodes().of(3).record.counter == 3 && !s.c.nodes().of(3).record.requests.at(0).can_progress);
-		CHECK(s.c.counts().recomputations.empty());
-		s.period(10 * S, who);
+		CHECK(s.c.nodes().of(3).record.counter == 3 && !s.c.nodes().of(3).record.requests.at(0).can_progress && s.c.nodes().failed(11, s.now));
 		CHECK(s.c.counts().recomputations.size() == 1 && s.c.counts().recomputations.at(0).shards == (std::vector<int>{ 3 }));
 		// its second telling, late: not taken
 		who[2].heard[0].counter = 2;

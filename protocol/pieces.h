@@ -197,6 +197,8 @@ struct IncomingValue {
 
 private:
 	int passed_ = -1;	// passed(): the least of from's, kept as they change
+	int unasked_ = 0;	// the pieces from asked.next on not here: to_ask()'s never asked, kept as they come and are
+				// asked, not counted at each ask (a value of p pieces would cost p squared to take)
 };
 
 }	// namespace protocol

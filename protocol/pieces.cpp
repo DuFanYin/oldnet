@@ -16,7 +16,9 @@ std::vector<Msg> pieces_of(const MsgHeader &h, const std::vector<char> &data, si
 	if (n < 2 || n > 0xffff)
 		return out;
 	out.reserve(w ? 0 : n);
-	for (size_t i = w ? w->first : 0; i < n; i++) {
+	// of a pull, only the pieces its bitmap is of (from its first, a window of a large value): not every piece after it
+	const size_t end = w ? std::min(n, (size_t)w->first + 8 * w->pieces.size()) : n;
+	for (size_t i = w ? w->first : 0; i < end; i++) {
 		if (w && !w->wants((int)i))
 			continue;
 		Msg p;
@@ -96,6 +98,8 @@ IncomingValue::PieceOutcome IncomingValue::add(uint64_t now, int src, const Msg 
 		passed_ = std::min(passed_, h);
 	auto put = [&](size_t k, size_t size) {	// piece k is here, of `size` bytes
 		have[k >> 6] |= 1ull << (k & 63);
+		if ((int)k >= asked.next)
+			unasked_--;
 		if (k + 1 == n)
 			last_bytes = size;
 		bytes += size;
@@ -136,6 +140,7 @@ void IncomingValue::begin(int n)
 	count = n;
 	remaining = n;
 	have.assign(((size_t)n + 63) / 64, 0);
+	unasked_ = n - std::min(asked.next, n);
 }
 
 std::vector<char> IncomingValue::whole()
@@ -192,6 +197,9 @@ void IncomingValue::burst(int pieces, int b, uint64_t now)
 	asked.asks.assign(pieces, 0);
 	asked.rounds = 1;
 	asked.next = std::min(std::max(b, 0), pieces);
+	unasked_ = 0;	// counted once, as the burst begins it
+	for (int i = asked.next; i < count; i++)
+		unasked_ += !has(i);
 	for (int i = 0; i < asked.next; i++) {
 		asked.round[i] = 1;
 		asked.asks[i] = 1;
@@ -247,11 +255,9 @@ void IncomingValue::all_missing()
 
 int IncomingValue::to_ask() const
 {
-	int n = 0;
+	int n = unasked_;
 	for (int i : asked.again)
 		n += !has(i) && !asked.round[i];
-	for (int i = asked.next; i < count; i++)
-		n += !has(i);
 	return n;
 }
 
@@ -274,8 +280,10 @@ PullItem IncomingValue::ask(const ValueName &n, int k, uint64_t now, int &asked_
 	asked.again.erase(asked.again.begin(), asked.again.begin() + (long)a);
 	asked_again = (int)idx.size();
 	for (; asked.next < count && (int)idx.size() < k && within(asked.next); asked.next++)
-		if (!has(asked.next))
+		if (!has(asked.next)) {
 			idx.push_back(asked.next);
+			unasked_--;
+		}
 	if (idx.empty())
 		return w;
 	if (!asked.waiting && !asked.all_missing)

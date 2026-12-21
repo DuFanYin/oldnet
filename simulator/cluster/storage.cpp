@@ -133,6 +133,8 @@ void FakeStorage::shard_write(int shard, int range, uint64_t, std::vector<char> 
 	Machine::Outside o(m);
 	const size_t bytes = data.size();
 	m.storage_ask(device::StorageTier::write, [this, bytes] { return w.host.device.storage.ns(1, bytes); }, [this, shard, range] {
+		written_shard = shard;
+		written_at = w.queue.now;
 		m.protocol_call([this, shard, range] { m.device->node.shard_written(w.queue.now, shard, range); });
 	});
 }
