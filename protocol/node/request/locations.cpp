@@ -8,9 +8,10 @@
 
 namespace protocol {
 
-std::vector<int> locations(const NodeRequest &c, const ValueName &n, const NodeContext &node, bool wide)
+// the nodes of locations() (of a checkpoint: its storage's), and whether the coordinators heard lately are of them too
+static std::vector<int> nodes_of(const NodeRequest &c, const ValueName &n, const NodeContext &node, bool wide, bool &coordinators)
 {
-	const uint64_t now = node.now();
+	coordinators = false;
 	if (n.kind == v_checkpoint)	// the locations, first or wide
 		return c.heard.start.locations(n, node, attempt_start(c.attempt()));
 	const ValueRoles r = node.roles();
@@ -21,9 +22,7 @@ std::vector<int> locations(const NodeRequest &c, const ValueName &n, const NodeC
 		add(node.directory.ready_on_stage(g));
 	for (int32_t q : from.shards)
 		add(node.directory.ready_on(q));
-	if (from.coordinators)
-		for (int cl : c.heard.coordinators.heard_within(now, ms_ns(node.set.failure_timeout_ms)))
-			out.push_back(cl);
+	coordinators = from.coordinators;
 	if (wide && r.may_be_lost(n))
 		for (const auto &[x, p] : c.heard.peers.all())
 			if (std::binary_search(p.retained_stages.begin(), p.retained_stages.end(), r.made_stage(n)))
@@ -33,37 +32,67 @@ std::vector<int> locations(const NodeRequest &c, const ValueName &n, const NodeC
 	return out;
 }
 
-Locations::Key Locations::key_of(const ValueName &n, bool wide) const
+// with the coordinators heard lately, by number
+static std::vector<int> with_coordinators(std::vector<int> v, const NodeRequest &c, const NodeContext &node)
 {
-	const ValueRoles r = node.roles();
-	ValueRoles::Sources from = r.sources(n, wide);
-	return { std::move(from.stages), std::move(from.shards), from.coordinators, wide && r.may_be_lost(n) ? r.made_stage(n) : -1, wide };
+	for (int cl : c.heard.coordinators.heard_within(node.now(), ms_ns(node.set.failure_timeout_ms)))
+		v.insert(std::upper_bound(v.begin(), v.end(), cl), cl);
+	v.erase(std::unique(v.begin(), v.end()), v.end());
+	return v;
 }
 
-const std::vector<int> &Locations::of(const ValueName &n, bool wide)
+std::vector<int> locations(const NodeRequest &c, const ValueName &n, const NodeContext &node, bool wide)
 {
+	bool coordinators;
+	std::vector<int> v = nodes_of(c, n, node, wide, coordinators);
+	return coordinators ? with_coordinators(std::move(v), c, node) : v;
+}
+
+void Locations::evidence_is(const NodeRequest &c, const NodeContext &node)
+{
+	const Evidence e{ node.contacts.version(), node.directory.changes(), c.heard.peers.retained_changes(), node.shard };
+	if (evidence != e) {
+		evidence = e;
+		drawn.clear();
+		alive.clear();
+	}
+}
+
+const std::vector<int> &Locations::of(const NodeRequest &c, const NodeContext &node, const ValueName &n, bool wide)
+{
+	bool coordinators;
 	if (n.kind == v_checkpoint)
-		return checkpoint = locations(c, n, node, wide);
-	const Key k = key_of(n, wide);
+		return now = nodes_of(c, n, node, wide, coordinators);
+	evidence_is(c, node);
+	const ValueRoles::Sources from = node.roles().sources(n, wide);
+	const Key k{ from.stages, from.shards, from.coordinators, wide && node.roles().may_be_lost(n) ? node.roles().made_stage(n) : -1, wide };
 	auto it = drawn.find(k);
 	if (it == drawn.end())
-		it = drawn.emplace(k, locations(c, n, node, wide)).first;
-	return it->second;
+		it = drawn.emplace(k, nodes_of(c, n, node, wide, coordinators)).first;
+	if (!from.coordinators)
+		return it->second;
+	return now = with_coordinators(it->second, c, node);
 }
 
-const std::vector<int> &Locations::alive_of(const ValueName &n)
+const std::vector<int> &Locations::alive_of(const NodeRequest &c, const NodeContext &node, const ValueName &n)
 {
 	auto alive_only = [&](std::vector<int> v) {
-		const uint64_t now = node.now();
-		std::erase_if(v, [&](int x) { return !node.layout.is_node(x) || !node.contacts.alive(x, now); });
+		std::erase_if(v, [&](int x) { return !node.layout.is_node(x) || !node.contacts.alive(x); });
 		return v;
 	};
+	bool coordinators;
 	if (n.kind == v_checkpoint)
-		return checkpoint = alive_only(locations(c, n, node, true));
-	const Key k = key_of(n, true);
+		return now = alive_only(nodes_of(c, n, node, true, coordinators));
+	evidence_is(c, node);
+	const ValueRoles::Sources from = node.roles().sources(n, true);
+	const Key k{ from.stages, from.shards, from.coordinators, node.roles().may_be_lost(n) ? node.roles().made_stage(n) : -1, true };
 	auto it = alive.find(k);
-	if (it == alive.end())
-		it = alive.emplace(k, alive_only(of(n, true))).first;
+	if (it == alive.end()) {
+		auto d = drawn.find(k);
+		if (d == drawn.end())
+			d = drawn.emplace(k, nodes_of(c, n, node, true, coordinators)).first;
+		it = alive.emplace(k, alive_only(d->second)).first;
+	}
 	return it->second;
 }
 
@@ -71,7 +100,7 @@ const std::vector<int> &Locations::alive_of(const ValueName &n)
 static bool value_lost(const NodeRequest &c, const ValueName &n, Locations &places, const NodeContext &node,
 		       const std::map<ValueName, IncomingValue> &incoming)
 {
-	const std::vector<int> &v = places.alive_of(n);
+	const std::vector<int> &v = places.alive_of(c, node, n);
 	if (n.kind == v_checkpoint) {	// every location that is alive has said it has not
 		const auto k = incoming.find(n);
 		return checkpoint_lost(n, v, c.heard.answers, k != incoming.end() ? &k->second : nullptr);

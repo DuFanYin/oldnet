@@ -53,14 +53,14 @@ public:
 	// up: the device's link up, which the coordinators the device holds send through too
 	Node(const Layout &l, const Link &k, const Settings &s, int id, NodeNetwork &n, Uplink &up, ComputeSide &c, NodeStorage &st,
 	     CoordinatorRoleHost &h)
-		: layout(l), link(k), set(s), id(id), net(n), cmp(c), store(st), coordinator_host(h), log(id, n), directory_(l, id), contacts(l, s),
+		: layout(l), link(k), set(s), id(id), net(n), cmp(c), store(st), coordinator_host(h), log(id, n), directory_(l, id), contacts(l, s, &log),
 		  stored_shards_(store, cmp, link), assignment_(layout, set, id, clock_, log, counts_, directory_, contacts, cmp, store, stored_shards_),
 		  transport(layout, link, set, id, net, up, clock_, contacts, directory_, assignment_.shard()),
 		  checkpoints_(store, log, clock_, set, layout, id, assignment_.shard()),
 		  shard_pulling_(assignment_.context(), link, counts_, log, stored_shards_, down),
 		  rows_pulling_(assignment_.context(), link, counts_, transport, down), rows_giving(assignment_.context(), link, counts_, transport, store),
 		  pushing_(assignment_.context(), link, counts_, transport, requests_),
-		  own_record_(layout, set, id, clock_, log, assignment_, directory_, contacts, checkpoints_, requests_, pushing_),
+		  own_record_(layout, set, id, clock_, log, assignment_, directory_, contacts, checkpoints_, requests_),
 		  actions_(assignment_.context(), log, cmp), kv_cache_chain(assignment_.context(), cmp, checkpoints_, log, actions_),
 		  computing(assignment_.context(), link, cmp, counts_, log, actions_, [this] { measure(); }),
 		  coordinator_role(assignment_.context(), assignment_),
@@ -149,6 +149,7 @@ private:
 		Event(Node &n, uint64_t t) : n(n)
 		{
 			n.clock_.event_at(t);
+			n.contacts.judge(n.clock_.now());	// who has failed, as of the event
 			n.transport.pace();
 		}
 		~Event() { n.transport.pace(); }
@@ -210,11 +211,13 @@ private:
 	void load_failed();
 	RequestDelivery *request_of_msg(const Msg &m);
 	void poll_msg(RequestDelivery &d, const Msg &m, const ReturnPath &from);
+	void forward_poll(const NodeRequest &c, const PollMsg &poll, uint64_t attempt);
 	void period();
+	uint64_t period_at = 0;	// when the last poll period began (period)
 	void tick_request(RequestDelivery &d);
 	void push_copies();
 	void judged(uint64_t now);
-	std::set<std::pair<uint32_t, int>> failed;	// ... the endpoints it takes to have failed: (0, a node), (a request, -1)
+	std::set<std::pair<uint32_t, int>> failed;	// ... the requests whose coordinator it takes to have failed: (the request, -1)
 
 	// A request's life, each event of it the request's actions (RequestActions, the KV cache chain's, computing's) and
 	// then what follows of them (the reactions): a new attempt (its KV cache and values go, its tokens stay); over (its
@@ -279,5 +282,13 @@ private:
 	void checkpoint_msg(RequestDelivery &d, Msg &m, const ReturnPath &from);
 	void kv_cache_msg(RequestDelivery &d, Msg &m, const ReturnPath &from);
 };
+
+// What a node's tables that grow with the number of nodes take at most (the budget's: runtime/node/budget.h), by their
+// entries, one a node each at most: what it heard from each node and sent it (Contacts: the contact, whether it is alive,
+// its question pending, its record asked for, whether this node sends to it, its place among those due), the others'
+// records (Directory: the entry, its places in the lists by shard, when it was told and taken; the stores by the layout),
+// and of a request the others' records of it (PeerRecords: the record and the stages it keeps), the round trips of the
+// nodes it asked (Downlink), what came straight from each (PeerArrivals) and how each answered (AskedPeers)
+uint64_t node_tables_most(const Layout &layout);
 
 }	// namespace protocol

@@ -100,9 +100,9 @@ TEST(catch_up_by_kv_cache)
 	CHECK(!io.logged("WRONG"));
 }
 
-// A node that takes a KV cache begins to catch up and tells its neighbours its record at once, which says what it
-// holds once the KV cache is in place: the KV cache at that step, able to progress (it waited at a lost value, and does no longer), catching
-// up, no KV cache coming; and the other node of its shard pushes in its place. Node 4 (shard 4, the last stage of three,
+// A node that takes a KV cache begins to catch up and tells its neighbours its record as news at the tick's end, which
+// says what it holds once the KV cache is in place: the KV cache at that step, able to progress (it waited at a lost
+// value, and does no longer), catching up, no KV cache coming; and the other node of its shard pushes in its place. Node 4 (shard 4, the last stage of three,
 // with node 10), at a lost value, takes node 10's KV cache after step 3.
 TEST(record_after_kv_cache)
 {
@@ -137,7 +137,7 @@ TEST(record_after_kv_cache)
 		rx.version = 1u << 20;
 		rx.counter = ++counter[x];
 		rx.requests = { RequestStatus{ 1, make_attempt(1, -1), x == 10 ? -1 : 2, true } };
-		Msg m = record_msg(rx, x, no.empty() ? rec_periodic : rec_no, 1);
+		Msg m = record_msg(rx, x, no.empty() ? rec_told : rec_no, 1);
 		m.h.attempt = make_attempt(1, -1);
 		m.data = record_data(rx, no);
 		n.message(std::max(t, io.now), std::move(m));	// as it comes: the device's time, once what it answers has left
@@ -169,11 +169,12 @@ TEST(record_after_kv_cache)
 	io.forget_sent();
 	n.message(t = std::max(t, io.now), kv_cache_from(10, 4, make_attempt(1, -1), 3, Snapshot{ 1, 7, 4, {} }));
 	CHECK(io.restores == 1 && c.kv_cache().done() == 3 && can_progress(n, c) && io.logged("one it could not progress from"));
-	CHECK(groups_of(n, d).pool(4) == std::vector<int>({ 10, 4 }));	// catching up: behind
+	CHECK(groups_of(n, d).pool(4) == std::vector<int>({ 10 }));	// catching up: no candidate
+	n.tick(t = std::max(t, io.now) + 1);
 	io.settle();
 	const std::vector<RequestStatus> told = told_status(io, 10);
-	CHECK(told.size() == 1 && n.counts().catch_ups == 1);
-	CHECK(told[0].done == 3 && told[0].can_progress && told[0].for_pushing == catching_said);
+	CHECK(!told.empty() && n.counts().catch_ups == 1);
+	CHECK(told.back().done == 3 && told.back().can_progress && told.back().catching);
 }
 
 // ---- Checkpoint replication
@@ -518,8 +519,9 @@ TEST(push_copy_clock)
 }
 
 // Where: the shard's nodes share its storage locations out, each by its place among those ready and alive by number:
-// with node 0 ready and alive too, node 4, the second, sends to the second and the fourth (by number); node 0 silent
-// for failure_timeout_ms, node 4 sends the checkpoint whose copies go now to the others too
+// with node 0 ready and alive too, node 4, the second, sends to the second and the fourth (by number); node 0 silent,
+// of its shard, is asked for its record two poll periods on and does not answer within failure_timeout_ms: failed, node
+// 4 sends the checkpoint whose copies go now to the others too
 TEST(push_share_taken_over)
 {
 	PushingNode p(1);
@@ -534,15 +536,18 @@ TEST(push_share_taken_over)
 	p.last_stage(2);
 	p.drain();
 	CHECK(!p.begins.empty());
-	const uint64_t until = p.t + ms_ns(n.set.failure_timeout_ms) + 2 * ms_ns(n.set.poll_ms);
-	for (uint64_t u = p.t; u <= until; u += 25 * ns_per_ms) {	// node 0 heard of no more
+	const uint64_t timeout = ms_ns(n.set.failure_timeout_ms), poll = ms_ns(n.set.poll_ms);
+	uint64_t failed = 0;
+	for (uint64_t u = p.t; u <= heard0 + timeout + 4 * poll; u += 25 * ns_per_ms) {	// node 0 heard of no more
 		n.tick(u);
 		p.io.give_reads(n, u);
 		p.look();
+		if (!failed && !contacts_of(n).alive(0))
+			failed = u;
 	}
+	CHECK(failed > heard0 + 2 * poll + timeout && failed <= heard0 + 3 * poll + timeout + 25 * ns_per_ms);
 	// with node 0 there, its share: the second and the fourth; once node 0 is taken to have failed, the checkpoint
 	// whose copies go now (step 2) to the others too: each storage location given one copy of it
-	const uint64_t failed = heard0 + ms_ns(n.set.failure_timeout_ms);
 	std::map<std::pair<int, int>, int> copies;
 	for (const auto &[s, x, w] : p.begins) {
 		CHECK(w >= failed ? s == 2 : x == p.st[1] || x == p.st[3]);

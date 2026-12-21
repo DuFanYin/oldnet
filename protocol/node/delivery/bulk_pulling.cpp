@@ -42,7 +42,6 @@ BulkPulling::Locations BulkPulling::ask_locations(std::vector<int> can, uint64_t
 // said: every location.
 std::vector<int> BulkPulling::checkpoint_asked(const ValueName &n)
 {
-	const uint64_t now = node.now();
 	const std::vector<int> locations = c.heard.start.locations(n, node, attempt_start(c.attempt()));
 	auto said = [&](int x) {
 		const PullReply a = c.heard.answers.reply(n, x);
@@ -51,7 +50,7 @@ std::vector<int> BulkPulling::checkpoint_asked(const ValueName &n)
 	std::vector<int> can;
 	bool in_flight = false;
 	for (int x : locations) {
-		if (x == node.id || !node.layout.is_node(x) || !node.contacts.alive(x, now) || said(x) == 1)
+		if (x == node.id || !node.layout.is_node(x) || !node.contacts.alive(x) || said(x) == 1)
 			continue;
 		can.push_back(x);
 		in_flight = in_flight || said(x) == 2;
@@ -89,7 +88,7 @@ void BulkPacing::piece(const BulkPiece &p, std::map<uint32_t, RequestDelivery> &
 BulkDue bulk_due(const IncomingValue &k, int src, const NodeContext &node, const Downlink &down)
 {
 	const IncomingValue::BulkPull &a = k.asked;
-	if (!node.contacts.alive(src, node.now()) ||
+	if (!node.contacts.alive(src) ||
 	    (a.waiting > 0 && node.clock.reached(std::max(a.since, a.told) + ms_ns(node.set.failure_timeout_ms))))
 		return BulkDue::gone;
 	if (a.waiting <= 0)
@@ -124,7 +123,7 @@ void BulkPacing::ask_pieces(std::map<uint32_t, RequestDelivery> &requests)
 		if (!ValueRoles::bulk(n) || k.from.empty() || !k.asked.rounds)
 			return;
 		waiting += k.asked.waiting;
-		if (cls >= 0 && bulk.node.contacts.alive(k.from.begin()->first, now) && k.to_ask() > 0 && bulk.node.clock.reached(k.asked.told))
+		if (cls >= 0 && bulk.node.contacts.alive(k.from.begin()->first) && k.to_ask() > 0 && bulk.node.clock.reached(k.asked.told))
 			by[cls].push_back(T{ &rcv, tag, n, &k, k.from.begin()->first });
 	};
 	for (auto &[r, d] : requests)

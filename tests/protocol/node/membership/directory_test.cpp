@@ -219,7 +219,7 @@ TEST(storage_wiped)
 	auto said = [&](FakeIo &io) {	// its record told its neighbours, after the change
 		int k = 0;
 		for (auto &[to, msg] : io.sent())
-			k += msg.h.type == MsgKind::record && why_of(msg) == rec_periodic;
+			k += msg.h.type == MsgKind::record && why_of(msg) == rec_told;
 		return k;
 	};
 	{	// a newer one (passed on, no counter)

@@ -45,8 +45,8 @@ int32_t lowest_progress(const View &v, const Layout &layout, uint32_t request_id
 
 // the shards' nodes by the view, and the requests' attempts; a request's attempt: on each shard the nodes whose record
 // says their KV cache can progress
-ShardSummary::ShardSummary(const Layout &l, uint32_t request_id, uint64_t attempt, const View &v)
-	: layout(l), request_id(request_id), attempt(attempt), v(v)
+ShardSummary::ShardSummary(const Layout &l, uint32_t request_id, uint64_t attempt, int32_t last, const View &v)
+	: layout(l), request_id(request_id), attempt(attempt), v(v), done_(l.G, 0), holds_(l.S, 0)
 {
 	ready_.resize(layout.S);
 	loading_.resize(layout.S);
@@ -69,6 +69,19 @@ ShardSummary::ShardSummary(const Layout &l, uint32_t request_id, uint64_t attemp
 			}
 		}
 	}
+	// must_make's: a stage past the last step, a shard holding its input, by the ready nodes able to progress in the attempt
+	for (const auto &[n, x] : v) {
+		const int qq = x->record.shard;
+		if (qq < 0 || qq >= layout.S || !x->record.ready)
+			continue;
+		const RequestStatus *sd = status_in(x->record, request_id);
+		if (!sd || sd->attempt != attempt || !sd->can_progress || sd->done == no_step)
+			continue;
+		if (sd->done >= last)
+			done_[layout.stage(qq)] = holds_[qq] = 1;
+		else if (sd->done == last - 1 && sd->has_input)
+			holds_[qq] = 1;
+	}
 }
 
 void ShardSummary::without(int n)
@@ -87,7 +100,7 @@ void ShardSummary::without(int n)
 // or left out: assigned), or that has not heard of this attempt, is yet to say; a suspect one says what is of an age the
 // coordinator cannot bound: the shard waits for each to say, or to have failed. A shard none of whose nodes is alive is Assign's:
 // its new node takes the start.
-bool ShardSummary::stalled(int q, int32_t last) const
+bool ShardSummary::stalled(int q) const
 {
 	auto cannot = [&](int n) {
 		const ViewEntry *f = v.of(n);
@@ -95,13 +108,13 @@ bool ShardSummary::stalled(int q, int32_t last) const
 		return sd && f->record.shard == q && sd->attempt == attempt && !sd->can_progress;
 	};
 	bool some = false;
-	for (int n = 0; n < layout.N; n++)
-		if (v.nodes().shard_of(n) == q && !v.failed(n)) {
+	for (int n : v.nodes().on(q))
+		if (!v.failed(n)) {
 			if (v.suspect(n) || !cannot(n))
 				return false;
 			some = true;
 		}
-	return some && must_make(q, last);
+	return some && must_make(q);
 }
 
 // A step still to be made needs shard q's stage g when no node of g that is alive has done the request's last step in
@@ -113,29 +126,16 @@ bool ShardSummary::stalled(int q, int32_t last) const
 // the last stage: a node that has done the last step has the last token. Once every shard of the next stage holds the
 // last step's input, nothing g makes is asked for again. The records of the nodes there count, a suspect one's too: what
 // it says it has holds a recomputation back until it has failed
-bool ShardSummary::must_make(int q, int32_t last) const
+bool ShardSummary::must_make(int q) const
 {
-	std::vector<char> done(layout.G, 0), holds(layout.S, 0);	// a stage past the last step; a shard holding its input
-	for (const auto &[n, s] : v) {
-		const int qq = s->record.shard;
-		if (qq < 0 || qq >= layout.S || !s->record.ready)
-			continue;
-		const RequestStatus *sd = status_in(s->record, request_id);
-		if (!sd || sd->attempt != attempt || !sd->can_progress || sd->done == no_step)
-			continue;
-		if (sd->done >= last)
-			done[layout.stage(qq)] = holds[qq] = 1;
-		else if (sd->done == last - 1 && sd->has_input)
-			holds[qq] = 1;
-	}
 	bool next_needs = true;		// the stage after g needs g's output: none after the last stage
 	for (int g = layout.G - 1; g >= layout.stage(q); g--) {
-		const bool needs = !done[g] && next_needs;
+		const bool needs = !done_[g] && next_needs;
 		if (g == layout.stage(q))
 			return needs;
 		bool all_hold = true;
 		for (int qq = g * layout.P; qq < (g + 1) * layout.P; qq++)
-			all_hold = all_hold && holds[qq];
+			all_hold = all_hold && holds_[qq];
 		next_needs = needs && !all_hold;
 	}
 	return true;
@@ -226,12 +226,11 @@ bool Assignments::without_node(int q, const ShardSummary &summary, const PollSch
 	if (!summary.ready(q).empty() || !summary.loading(q).empty())
 		return false;
 	bool on_poll = true;
-	for (int n = 0; n < layout.N; n++)
-		if (v.nodes().shard_of(n) == q) {
-			if (!v.failed(n))
-				return false;
-			on_poll = on_poll && polls.absent(n, v);
-		}
+	for (int n : v.nodes().on(q)) {
+		if (!v.failed(n))
+			return false;
+		on_poll = on_poll && polls.absent(n, v);
+	}
 	all_failed = true;
 	auto pd = pend.find(q);
 	return on_poll && !(pd != pend.end() && v.now() - pd->second < assignment_wait_polls * ms_ns(set.poll_ms));

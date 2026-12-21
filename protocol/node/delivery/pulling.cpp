@@ -125,7 +125,7 @@ void Pulling::whom_to_ask(std::map<int, std::vector<PullItem>> &by, std::map<Val
 		if (n.kind == v_checkpoint)
 			once = due_now(bulk.checkpoint_asked(n));
 		else {	// the nodes of a kind of source due, judged once
-			const std::vector<int> &of = places.of(n, asked.wide() || n.kind == v_request);
+			const std::vector<int> &of = places.of(c, node, n, asked.wide() || n.kind == v_request);
 			auto d = due_of.find(&of);
 			if (d == due_of.end())
 				d = due_of.emplace(&of, due_now(of)).first;
@@ -256,7 +256,6 @@ void Pulling::answer_in(const ReturnPath &from, int32_t q, bool can_progress, co
 // of its answers' times: the nodes that took the value from it before give it.
 void Pulling::widen()
 {
-	const uint64_t now = node.now();
 	if (c.wait().values().empty())
 		return;
 	const uint64_t wait = PullTiming::wait_of(c.wait().values()[0], node.set);
@@ -266,8 +265,8 @@ void Pulling::widen()
 		if (n.kind == v_request)
 			continue;
 		bool hope = false;
-		for (int x : places.of(n, false)) {
-			if (!node.layout.is_node(x) || !node.contacts.alive(x, now) || !node.roles().makes(node.directory[x].shard, n) || asked.silent(x, node.clock, node.set))
+		for (int x : places.of(c, node, n, false)) {
+			if (!node.layout.is_node(x) || !node.contacts.alive(x) || !node.roles().makes(node.directory[x].shard, n) || asked.silent(x, node.clock, node.set))
 				continue;
 			const PullReply a = c.heard.answers.reply(n, x);
 			const bool gave_up = a == PullReply::passed || a == PullReply::no_hope;
@@ -340,7 +339,7 @@ void Pulling::pull_request()
 	std::vector<int> whom = c.heard.coordinators.heard_within(now, ms_ns(node.set.failure_timeout_ms));
 	if (whom.empty() && node.shard >= 0)
 		for (int x : node.directory.ready_on(node.shard))
-			if (x != node.id && node.contacts.alive(x, now))
+			if (x != node.id && node.contacts.alive(x))
 				whom.push_back(x);
 	for (int x : whom)
 		transport.ask_to(x, request_pull());
@@ -460,7 +459,7 @@ std::vector<int> Pulling::piece_sources(const ValueName &n, const IncomingValue 
 				can.push_back(x);
 	if (shown >= 0)
 		can.push_back(shown);
-	for (int x : places.of(n, true))
+	for (int x : places.of(c, node, n, true))
 		can.push_back(x);
 	std::sort(can.begin(), can.end());
 	can.erase(std::unique(can.begin(), can.end()), can.end());

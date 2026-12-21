@@ -31,7 +31,6 @@ struct NodeObservation {
 		int32_t computing_step = -1;
 		size_t waits = 0, values = 0;	// values waited for; values held
 		bool incoming = false;		// a value coming
-		bool catching_up = false, caught_up = false;
 	};
 	std::map<uint32_t, Request> requests;
 	std::set<uint32_t> pushing_kept;	// the requests pushing keeps something of (Pushing::requests_kept)

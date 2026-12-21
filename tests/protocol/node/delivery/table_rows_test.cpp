@@ -160,15 +160,21 @@ TEST(rows_asked_of_another)
 }
 
 // No node that holds the tables is there: none is asked, and after failure_timeout_ms the node goes back to its home
-// shard, as when a load fails (the shard cannot be computed here)
+// shard, as when a load fails (the shard cannot be computed here). Its coordinator polls meanwhile (silent, the node
+// could take its role over: node 3, on its home shard, is there by what it heard of it)
 TEST(rows_not_had)
 {
 	Moved p(0, { 3 });	// a node of the other stage heard; none of those that hold the tables
 	p.request();
 	CHECK(p.asks().empty() && p.io.jobs.empty() && p.n->assignment().shard() == 0);
 	p.tick(p.t + ms_ns(p.set.failure_timeout_ms) / 2);
-	p.tick(p.t + ms_ns(p.set.failure_timeout_ms) + 1);
-	CHECK(p.n->assignment().shard() == 1 && p.io.logged("could not load shard 0"));
+	const uint64_t then = p.t + ms_ns(p.set.failure_timeout_ms) + 1;
+	p.t = then - 2;
+	p.n->message(p.next(), poll_msg(1, make_attempt(1, -1), -1, -1, {}, p.layout.N));	// device 0's coordinator
+	p.tick(then);
+	CHECK(p.n->assignment().shard() == 1 && p.io.logged("could not load shard 0"),
+	      std::format("on shard {} at {} ns, ready {:d}, the load failed {:d}", p.n->assignment().shard(), p.t, p.n->assignment().ready(),
+			  p.io.logged("could not load shard 0")));
 }
 
 // On a stage after the first, a step's input (what the stage before handed on, which carries its tokens) is left where it

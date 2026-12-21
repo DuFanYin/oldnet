@@ -150,24 +150,6 @@ public:
 	}
 	// all-reduce `allreduce` has its sum
 	void allreduce_done(int allreduce, ValueStore &values);
-	// The compute side computes the step from now (it began it, or was given an all-reduce's sum or what to add) or
-	// waits from now (it gave a partial sum, or a slice of the sum, or did the step); computed: how long it has
-	// computed it, its waits for the all-reduces taken off (how late a node is: pushing_nodes.h, lateness)
-	void computes_from(uint64_t now)
-	{
-		if (!computing_) {
-			computing_ = true;
-			since_ = now;
-		}
-	}
-	void waits_from(uint64_t now)
-	{
-		if (computing_) {
-			computing_ = false;
-			computed_ += now - since_;
-		}
-	}
-	uint64_t computed() const { return computed_; }
 	// the step is no more computed: done, or its KV cache forgotten
 	void ends(ValueStore &values)
 	{
@@ -191,8 +173,6 @@ private:
 	size_t own_ = 0;
 	bool sliced_ = false;
 	int allreduces_done_ = 0;
-	bool computing_ = false;
-	uint64_t since_ = 0, computed_ = 0;
 	bool hands_in_ = false;
 	std::vector<char> head_rows_;
 };

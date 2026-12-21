@@ -181,7 +181,6 @@ Computing::Next Computing::begin_step(NodeRequest &c, bool prompt_room, std::opt
 	j.kv_cache_version = c.kv_cache().version();
 	j.step = i;
 	c.computing_.begin(j, node.roles().hands_in(), c.values_);
-	c.computing_.computes_from(node.now());
 	cmp.compute(std::move(j));
 	return Next::begun;
 }
@@ -297,7 +296,6 @@ Computing::Made Computing::make_part(NodeRequest &c, uint32_t allreduce, std::ve
 	const uint64_t now = node.now();
 	const int32_t step = c.computing().step();
 	const ValueRoles r = node.roles();
-	c.computing_.waits_from(now);	// for the all-reduce
 	auto value = [&](std::vector<char> &&d) { return c.computing().value_made(std::move(d), now); };
 	const bool handoff = allreduce == handoff_allreduce;
 	const bool waits_handoff = handoff && partial.empty() && r.hands_in();	// it waits for the stage before's: makes none
@@ -402,7 +400,6 @@ Computing::Begin Computing::reduce_begin(NodeRequest &c)
 		const ValueName sum = *p.segments.back().out;	// (summed ends the plan)
 		Begin b;
 		b.summed = summed(c, j, sum);
-		c.computing_.computes_from(node.now());
 		cmp.allreduce_in(c.id(), c.kv_cache().version(), i, j, AllreduceInput::of_sum(std::vector<char>(*c.values().at(sum).data)));
 		return b;
 	}
@@ -443,7 +440,6 @@ Computing::Segment Computing::reduce_segment(NodeRequest &c, size_t at)
 			else
 				parts.push_back(*c.values_.take(s.in[k]).data);
 		c.computing_.adding_begins((int)j);
-		c.computing_.computes_from(node.now());
 		cmp.allreduce_in(c.id(), c.kv_cache().version(), i, j,
 				 s.how == AllreduceSegment::How::add ? AllreduceInput::of_partials(std::move(parts))
 								: AllreduceInput::of_slice((uint32_t)node.layout.rank(node.shard), std::move(parts)));
@@ -457,7 +453,6 @@ Computing::Segment Computing::reduce_segment(NodeRequest &c, size_t at)
 		const std::optional<ValueName> out = s.out;	// summed_slices may end the plan, and s with it
 		const bool fresh = c.values_.try_put(*out, c.computing().value_made(std::vector<char>(whole), node.now())).second;
 		const SumMade sm = summed_slices(c, j);
-		c.computing_.computes_from(node.now());
 		cmp.allreduce_in(c.id(), c.kv_cache().version(), i, j, AllreduceInput::of_sum(std::move(whole)));
 		return { fresh ? out : std::nullopt, sm };
 	}
@@ -492,7 +487,6 @@ Computing::Summed Computing::sum_out(NodeRequest &c, uint32_t allreduce, std::ve
 			out.push = n;
 		return out;
 	}
-	c.computing_.waits_from(now);	// for the other slices of the sum (the sum whole: it goes on with it)
 	Value v;
 	v.data = bytes_of(std::move(s));
 	v.pos = c.computing().pos();
@@ -622,10 +616,8 @@ void Computing::head_input_used(NodeRequest &c, int32_t step)
 // last hands on went as it was made: hidden_out)
 Computing::Finished Computing::finish(NodeRequest &c, int32_t step, StepResult &&result)
 {
-	c.computing_.waits_from(node.now());
-	const uint64_t took = c.computing().computed();
 	c.computing_.ends(c.values_);
-	c.kv_cache_.step_done(step, c.computing().pos() + c.computing().T(), node.now(), took);
+	c.kv_cache_.step_done(step, c.computing().pos() + c.computing().T(), node.now());
 	log.transition("Finish", c.id(), c.attempt(), "step={}", step);
 	actions.wait_ends(c);
 	Finished f;

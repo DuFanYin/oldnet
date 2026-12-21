@@ -114,8 +114,10 @@ TEST(answer_one_relay)
 			set_heard(p.h, false);
 			return p;
 		};
-		b.n->message(++b.t, pull_of_4(PullMode::ask));	// node 5 sends to node 4: not heard back
-		b.t += 3 * S;
+		b.n->message(++b.t, pull_of_4(PullMode::ask));	// node 5 sends to node 4 (its answer): not heard back
+		b.t += 2 * S;
+		b.n->message(++b.t, pull_of_4(PullMode::ask));	// two periods on, again: not heard back, of what it should have
+		b.t += S;					// heard (sent within two periods)
 		for (int x : { 0, 1 })
 			b.told(x, x, true);
 		if (passed) {	// node 1 passes on to node 5 a record of node 4's

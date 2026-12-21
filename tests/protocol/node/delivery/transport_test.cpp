@@ -4,9 +4,11 @@
 
 using namespace protocol;
 
-// A node asks a node through others when it has not heard from it directly for two poll periods; what others
-// passed on from it does not count (it says the other hears them, not that it hears this node). One not heard
-// from at all for failure_timeout_ms is asked through others every four periods only.
+// A node asks a node through others too when that one does not hear it, as it shows: a question to it unanswered
+// directly for two poll periods, or its direct message saying it does not hear this node though sent to for two
+// periods; silence alone, and what others pass on from it (it says the other hears them, not that it hears this node),
+// do not count. Then each question while relaying is shown to reach it (a message from it came through another within
+// failure_timeout_ms), else once in failure_timeout_ms.
 namespace {
 
 // A node's transport (Transport) on its own: node 4's, of 2 stages of 2 shards and 8 nodes, started at 1 s; what it heard
@@ -36,6 +38,7 @@ struct Rig {
 	void at(uint64_t t)
 	{
 		clock.event_at(io.at(t));
+		contacts.judge(clock.now());
 		transport.pace();
 	}
 	void end() { transport.pace(); }
@@ -76,18 +79,19 @@ TEST(relay_direct)
 		CHECK(straight);
 		return through;
 	};
-	// nodes 1, 2, 3 heard directly at 2 s; then 2 and 3 every second, 1 only through 2
+	// nodes 1, 2, 3 heard directly at 2 s, saying they hear this node; then 2 and 3 every second, 1 only through 2
 	for (int x : { 1, 2, 3 })
 		g.heard(2 * S, x, -1);
+	CHECK(!relayed(2 * S + 2));			// asked directly: its answer not yet due
 	for (uint64_t t = 3; t <= 6; t++) {
 		g.heard(t * S, 2, -1);
 		g.heard(t * S, 3, -1);
 		g.heard(t * S + 1, 1, 2);
 		if (t == 3)
-			CHECK(!relayed(3 * S + 2));	// heard directly a period ago
+			CHECK(!relayed(3 * S + 2));	// unanswered directly a period
 	}
-	CHECK(g.contacts.alive(1, g.clock.now()) && g.contacts.of(1).heard == 6 * S + 1);
-	CHECK(relayed(6 * S + 2));			// directly four periods ago, through 2 since
+	CHECK(g.contacts.alive(1) && g.contacts.of(1).heard == 6 * S + 1);
+	CHECK(relayed(6 * S + 2));			// unanswered directly four periods, heard through 2 since: each question
 	// nothing at all from node 1 after 6 s
 	std::vector<bool> got;
 	for (uint64_t t = 7; t <= 16; t++) {
@@ -95,9 +99,10 @@ TEST(relay_direct)
 		g.heard(t * S, 3, -1);
 		got.push_back(relayed(t * S + 2));
 	}
-	CHECK(!g.contacts.alive(1, g.clock.now()));
-	// there until 10 s (heard 6 s, failure_timeout_ms 4 s): through others at 7, 8, 9; then four periods
-	// after the last time, at 13
+	// asked at 7 s, not heard from since for failure_timeout_ms: failed
+	CHECK(!g.contacts.alive(1));
+	// heard through node 2 until 6 s + 1: through others at 7, 8, 9; then once in failure_timeout_ms (4 s) after the last
+	// time, at 13
 	CHECK(got == (std::vector<bool>{ true, true, true, false, false, false, true, false, false, false }));
 }
 
@@ -153,10 +158,10 @@ TEST(relay_coordinator)
 		if (t > 2)
 			poll(t * S + 1, 2);
 		if (t == 3)
-			CHECK(!relayed(3 * S + 2));	// heard directly a period ago
+			CHECK(!relayed(3 * S + 2));	// asked now: its answer not yet due
 	}
 	CHECK(contacts_of(n).of(cl).heard && contacts_of(n).of(cl).direct == 2 * S && contacts_of(n).of(cl).heard == 6 * S + 1);
-	CHECK(relayed(6 * S + 2));	// directly four periods ago, through 2 since
+	CHECK(relayed(6 * S + 2));	// asked at 3 s, unanswered directly since, heard through 2
 	// heard directly again: directly only
 	poll(7 * S, -1);
 	CHECK(!relayed(7 * S + 2));
@@ -169,7 +174,7 @@ TEST(relay_coordinator)
 }
 
 // That a node is heard directly says nothing of whether it hears this one. A node asks another through
-// others too when what it sent it directly for two poll periods has not been heard, as far as the other said
+// others too when what it asked it directly for two poll periods has not been heard, as far as the other said
 // (heard_flag in what it sent directly; what others pass on from it does not count). What a node sends to a node or
 // a coordinator says whether it heard that one directly within two periods; heard_flag is taken off a message before
 // anything looks at its flags.
@@ -251,19 +256,10 @@ TEST(relay_heard)
 			from(t * S + 1, 0, true, 2);
 		}
 		CHECK(contacts_of(n).of(0).unheard == 6 * S + 2 && contacts_of(n).of(0).direct == 9 * S);
+		// relaying shown to reach it (node 2 passed on from it): through others, by node 2, heard directly within two
+		// periods (at 9 s + 1, as the relay), which what it sends says (heard_flag); not node 5, heard at 5 s, failure_timeout_ms
+		// ago and more: not one to ask through
 		CHECK(relayed(9 * S + 2) && heard_relays);
-		// its record told then, to a node heard directly within two periods (2, at 9 s + 1, as the relay): heard_flag;
-		// not (5, at 5 s)
-		bool to2 = false, to5 = false, flag2 = true, flag5 = false;
-		for (const auto &[x, m] : io.sent())
-			if (m.h.type == MsgKind::record && x == 2) {
-				to2 = true;
-				flag2 = flag2 && (m.h.flags & heard_flag);
-			} else if (m.h.type == MsgKind::record && x == 5) {
-				to5 = true;
-				flag5 = flag5 || (m.h.flags & heard_flag);
-			}
-		CHECK(to2 && flag2 && to5 && !flag5);
 		// a pull that came directly from node 0, which does not say it hears this node: the answer (not here) goes
 		// directly and through others too; from node 2, which says so, directly only
 		auto pulled = [&](uint64_t t, int x) {	// x pulls directly at t: answers to x, directly and through others

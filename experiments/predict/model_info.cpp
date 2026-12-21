@@ -138,17 +138,18 @@ static void sim_profile(const GgufModel &g, const Hparams &hp, const Budget &b, 
 }
 
 // one line a stage of a layout's budget: G P g first last, then in bytes its weights, the routed experts of them,
-// KV cache, values kept, in flight, graphs, network, checkpoints, scratch, fixed, page tables, the load's buffers,
-// fixed loading, the page tables loading, running, loading, peak, what a token reads, the tables stored; and the
-// chunks in flight and kept the layout's budget is for (with --memory: what fits)
+// KV cache, values kept, in flight, graphs, network, checkpoints, the tables that grow with the nodes, scratch, fixed,
+// page tables, the load's buffers, fixed loading, the page tables loading, running, loading, a coordinator, holding
+// one, peak, what a token reads, the tables stored; and the chunks in flight and kept the layout's budget is for (with
+// --memory: what fits)
 static void stage_lines(const Budget &b, int G, int P)
 {
 	for (const NodeBudget &n : b.node) {
-		const uint64_t load_pages = n.loading() - n.stage.held - n.stage.load.bytes() - n.network - fixed_loading;
+		const uint64_t load_pages = n.loading() - n.stage.held - n.stage.load.bytes() - n.network - n.tables - fixed_loading;
 		std::print("stage {} {} {} {} {}", G, P, n.g, n.first, n.last);
 		for (uint64_t x : { n.stage.held, n.stage.experts, n.stage.kv_cache, n.values_kept, n.values_in_flight, n.graphs,
-				    n.network, n.checkpoints, n.stage.scratch, fixed_running, n.pages(), n.stage.load.bytes(),
-				    fixed_loading, load_pages, n.running(), n.loading(), n.peak(), n.stage.read,
+				    n.network, n.checkpoints, n.tables, n.stage.scratch, fixed_running, n.pages(), n.stage.load.bytes(),
+				    fixed_loading, load_pages, n.running(), n.loading(), n.coordinator, n.holding(), n.peak(), n.stage.read,
 				    n.stage.tables, (uint64_t)b.chunks_in_flight, (uint64_t)b.retention_chunks })
 			std::print(" {}", x);
 		std::println();

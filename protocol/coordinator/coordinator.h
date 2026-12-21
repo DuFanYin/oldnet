@@ -65,7 +65,8 @@ public:
 	const NodeView &nodes() const { return nodes_; }
 	const Counts &counts() const { return counts_; }
 	bool done() const { return tokens_.done(); }
-	// it has said it has every token (poll_done), and every node not failed has answered since
+	// it has said it has every token (poll_done), and every node not failed has answered since (counted as they answer and
+	// fail: one look a tick, whatever the nodes)
 	bool told_done() const;
 
 	// For the simulation only (simulator/), one for all the coordinators of a run; none in the runtime. Its
@@ -93,9 +94,14 @@ private:
 		Event(Coordinator &c, uint64_t t) : c(c)
 		{
 			c.now = t;
+			c.nodes_.judge(t);	// who has failed, as of the event
 			c.pace();
 		}
-		~Event() { c.pace(); }
+		~Event()
+		{
+			c.trace_flips();
+			c.pace();
+		}
 		Event(const Event &) = delete;
 		Event &operator=(const Event &) = delete;
 		Coordinator &c;
@@ -111,9 +117,13 @@ private:
 	void pull_msg(const Msg &m, const ReturnPath &from);
 	void hand_on(size_t from, size_t to);
 	void period();
-	void pull_tokens();
+	void pull_tokens(const std::vector<int> &reps);
 	void follow(uint64_t attempt);
-	void poll();
+	// the poll to the nodes Polling wants asked (each shard's representative, reps: -1 none; empty: every node), the
+	// representatives asked to pass it on to their shards
+	void poll(const std::vector<int> &reps);
+	std::vector<int> representatives(const View &v) const;
+	void trace_flips();	// DeclareFailed, HeardAgain: whether nodes are alive, as it changed (NodeView::take_flips)
 	// The spec's actions: CollectToken, token k (tok) from node src (fresh: new); Advance, the completed checkpoint by
 	// the view (summary); Assign, a node to each shard without one; Recompute, of the shards stalled, from the attempt's
 	// start `attempt`
@@ -140,14 +150,25 @@ private:
 	int32_t last_token_step_ = -1;		// the last stage's step as its tokens tell it: the greatest step whose token it has,
 					// made in this attempt (the attempt's start when it begins)
 	uint32_t done_poll = 0;
+	std::vector<char> untold;	// by node: alive, and has answered no poll since done_poll (told_done)
+	int untold_n = 0;		// ... how many
+	std::vector<int> reps_;		// each shard's representative, as the latest period found them (representatives)
 	std::vector<int32_t> places;	// by node: its place in the order of succession, told in the polls (-1: none)
 	NodeView nodes_;
-	std::vector<char> failed_;	// for the trace: by node, whether it took it to have failed (period)
+	std::vector<std::vector<int>> stored_by;	// by shard: the nodes whose storage holds it by the layout
+	bool movers = false;	// a shard is without a node: who can go to it is asked (poll)
 	PollSchedule polls_;
 	Assignments assignments;
 	int32_t completed_checkpoint_ = -1;		// the completed checkpoint: it only rises, a recomputation or another attempt followed
 					// leaves it; the nodes drop the checkpoints older than it but their attempt's start (Drop)
 	Counts counts_;
 };
+
+// What a coordinator of one request takes at most (the budget's: runtime/node/budget.h), by the nodes, one entry a node
+// each at most: what it has of it (NodeView: the newest record, whose lists fit a datagram as it came, the contact, its
+// question pending, whether it failed, when and by whom it was last heard of, its shard and its place by shard; the poll
+// schedule's and the order's entries; a period's view of it and whom it polls), and a poll to it waiting for the device's
+// link up (a period's polls, every node's at most: at the start, once it has every token, or with every shard in doubt)
+uint64_t coordinator_most(const Layout &layout, size_t datagram_max);
 
 }	// namespace protocol

@@ -8,10 +8,10 @@
 add_executable(protocol-tests main.cpp protocol/layout_test.cpp protocol/value_roles_test.cpp
                protocol/request_steps_test.cpp protocol/msg_test.cpp protocol/settings_test.cpp
                protocol/relay_test.cpp protocol/succession_test.cpp protocol/pieces_test.cpp
-               protocol/reduce_test.cpp protocol/node/membership/directory_test.cpp
+               protocol/reduce_test.cpp protocol/node/membership/directory_test.cpp protocol/node/membership/contacts_test.cpp
                protocol/node/membership/peer_records_test.cpp protocol/node/membership/request_coordinators_test.cpp
                protocol/node/assignment/assignment_test.cpp protocol/node/values/value_store_test.cpp
-               protocol/node/values/lost_test.cpp protocol/node/request/kv_cache_chain_test.cpp
+               protocol/node/values/lost_test.cpp protocol/node/request/kv_cache_chain_test.cpp protocol/node/request/locations_test.cpp
                protocol/node/kv_cache/stored_checkpoints_test.cpp protocol/node/delivery/request_delivery_test.cpp
                protocol/node/request/computing_test.cpp protocol/node/step/step_computation_test.cpp
                protocol/node/step/head_test.cpp protocol/node/request/coordinator_role_test.cpp

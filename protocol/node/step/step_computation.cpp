@@ -169,8 +169,6 @@ void StepComputation::begin(const StepJob &j, bool hands_in, ValueStore &values)
 	tokens = j.tokens;
 	adding_ = -1;
 	allreduces_done_ = 0;
-	computing_ = false;
-	computed_ = 0;
 	head_rows_.clear();
 	no_allreduce(values);
 }

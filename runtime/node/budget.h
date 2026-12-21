@@ -1,10 +1,13 @@
 // A compute node's memory from the plan, item by item: the most it holds of each, a bound held while it runs. A plan
 // whose heaviest node does not fit its memory is refused before anything starts (model-info --budget, experiments/run).
 // The items, for one request at a time: its weights, the KV cache of n_ctx positions, the values kept and in flight,
-// the graphs kept, the network's buffers and messages, the checkpoints waiting and coming, a step's scratch, the rest
-// of the process, and their page tables. Loading, it holds its weights, the loader's buffers, its network and a
-// loading process's rest instead; its budget is the larger of the two.
+// the graphs kept, the network's buffers and messages, the checkpoints waiting and coming, its tables that grow with the
+// nodes, a step's scratch, the rest of the process, and their page tables. Loading, it holds its weights, the loader's
+// buffers, its network, its tables and a loading process's rest instead; holding a request's coordinator, off its shard,
+// what it keeps of the shard's (its weights, values and checkpoints: its KV cache goes), its network, its tables and the
+// coordinator. Its budget is the largest of the three.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <vector>
@@ -23,19 +26,30 @@ struct NodeBudget {
 	int g = 0, first = 0, last = 0;	// its stage, the stage's layers
 	model::StageCost stage;		// weights, KV cache, scratch, what a token reads, the tables stored, the loader's buffers
 	uint64_t values_kept = 0, values_in_flight = 0, graphs = 0, network = 0, checkpoints = 0;
+	// its tables that grow with the nodes (protocol::node_tables_most); a request's coordinator, held when it takes the
+	// role (protocol::coordinator_most)
+	uint64_t tables = 0, coordinator = 0;
 	uint64_t mapped() const	// running, but the page tables
 	{
-		return stage.held + stage.kv_cache + values_kept + values_in_flight + graphs + network + checkpoints +
+		return stage.held + stage.kv_cache + values_kept + values_in_flight + graphs + network + checkpoints + tables +
 		       stage.scratch + fixed_running;
 	}
 	uint64_t pages() const { return model::page_tables(mapped()); }
 	uint64_t running() const { return mapped() + pages(); }
 	uint64_t loading() const
 	{
-		const uint64_t m = stage.held + stage.load.bytes() + network + fixed_loading;
+		const uint64_t m = stage.held + stage.load.bytes() + network + tables + fixed_loading;
 		return m + model::page_tables(m);
 	}
-	uint64_t peak() const { return running() > loading() ? running() : loading(); }
+	// holding a coordinator: off its shard, its KV cache gone, no step's graphs nor scratch; its weights, values and
+	// checkpoints kept, and the coordinator besides its own tables
+	uint64_t holding() const
+	{
+		const uint64_t m = stage.held + values_kept + values_in_flight + checkpoints + network + tables + coordinator +
+				   fixed_running;
+		return m + model::page_tables(m);
+	}
+	uint64_t peak() const { return std::max({ running(), loading(), holding() }); }
 };
 
 struct Budget {

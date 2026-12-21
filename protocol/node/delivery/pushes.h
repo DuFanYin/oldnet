@@ -34,9 +34,6 @@ public:
 	// node or coordinator src pulled value n, which this node made, having waited for it waited_ms (-1: not said): the
 	// evidence that the pushes miss src
 	virtual void pulled(uint32_t request_id, int src, const ValueName &n, int32_t waited_ms) = 0;
-	// what this node says for pushing in its record of the request (RequestStatus::for_pushing; 0: nothing), which pushing
-	// alone reads: told in the record (OwnRecord)
-	virtual int32_t for_pushing(uint32_t request_id) const = 0;
 
 protected:
 	~Pushes() = default;

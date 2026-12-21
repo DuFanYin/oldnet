@@ -25,6 +25,7 @@
 #include "protocol/node/membership/directory.h"
 #include "protocol/node/membership/node_context.h"
 #include "protocol/node/request/kv_cache_chain.h"
+#include "protocol/node/request/locations.h"
 #include "protocol/node/request/node_request.h"
 #include "protocol/node/values/value_store.h"
 #include "protocol/pieces.h"
@@ -501,20 +502,17 @@ private:
 
 // Catching up (CatchingUp; docs/protocol.md, "Catching up"): a node that took a KV cache is catching up until it begins
 // a step whose input it did not pull whole (an input pulled whole shows that its push did not come, not that this node
-// is behind: a cut from the pushing node makes a node pull every input whole, level with the others or ahead); caught
-// up, it says so in the next record it tells its neighbours, and catches up no more. What pushing reads of a node's
-// state (catching_up, pushing_nodes.h), written by the loop and by pulling.
+// is behind: a cut from the pushing node makes a node pull every input whole, level with the others or ahead). Its
+// record says so (RequestStatus::catching), told as it changes (OwnRecord::news). What pushing reads of a node's state
+// (catching_up, pushing_nodes.h), written by the loop and by pulling.
 class CatchingUp {
 public:
 	// it took a KV cache, and has not begun a step since whose input it did not pull whole
 	bool catching_up() const { return catching; }
-	// ... it has, and its record has not said so yet (the next record it tells its neighbours does)
-	bool caught_up() const { return caught; }
 
 	// it begins to catch up (it took a KV cache): true if it was not catching up already
 	bool begins()
 	{
-		caught = false;
 		if (catching)
 			return false;
 		catching = true;
@@ -524,19 +522,19 @@ public:
 	void step_begins(int32_t i)
 	{
 		if (catching && pulled != i)
-			caught = true;
+			ends();
 	}
 	// a value of step i's input (ValueRoles::step_input) was pulled whole
 	void pulled_whole(int32_t i) { pulled = std::max(pulled, i); }
-	// its record said it caught up, or a new attempt began
+	// caught up, or a new attempt began
 	void ends()
 	{
-		catching = caught = false;
+		catching = false;
 		pulled = no_step;
 	}
 
 private:
-	bool catching = false, caught = false;
+	bool catching = false;
 	int32_t pulled = no_step;	// the last step whose input it pulled whole
 };
 
@@ -546,7 +544,7 @@ private:
 // coming and how each is pulled, the nodes promised each and where each went, the nodes the wait asked and how far the
 // asking went, what came straight from the others (how far each has made, who asked for a KV cache), the KV cache given
 // to the nodes of its shard that asked and asked for, its checkpoints' copies to the storage locations off its shard; the request itself coming in
-// pieces while the node lacks it. What pushing holds of it is pushing's own (Pushing: to whom it pushes late, what the nodes said for pushing).
+// pieces while the node lacks it; where its values can be, kept while the evidence is as it was (Locations). What pushing holds of it is pushing's own (Pushing: to whom it pushes late, its groups).
 struct RequestDelivery {
 	NodeRequest request;
 	Receiving receiving;
@@ -558,6 +556,7 @@ struct RequestDelivery {
 	CheckpointReplication replication;
 	CatchingUp catching;
 	IncomingValue request_pieces;
+	Locations places;
 };
 
 }	// namespace protocol

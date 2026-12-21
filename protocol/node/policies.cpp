@@ -21,9 +21,8 @@ bool Policies::catch_up_due(const NodeRequest &c) const
 	if (!node.set.catch_up_hint || !c.kv_cache().held() || c.wait().values().empty() ||
 	    !node.clock.reached(c.kv_cache().went_on_at() + ms_ns(node.set.poll_ms)))
 		return false;
-	const uint64_t now = node.now();
 	for (int x : node.directory.nodes_on(node.shard))	// (a node ready is on a shard: none while on none)
-		if (const PeerStatus *p = c.heard.peers.of(x); p && node.directory[x].ready && node.contacts.alive(x, now) &&
+		if (const PeerStatus *p = c.heard.peers.of(x); p && node.directory[x].ready && node.contacts.alive(x) &&
 		    p->attempt == c.attempt() && p->can_progress && p->done > c.kv_cache().done())
 			return true;
 	return false;

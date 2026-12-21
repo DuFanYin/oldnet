@@ -144,11 +144,10 @@ bool Assignment::spare(const std::vector<NodeProgress> &can_progress) const
 {
 	if (holds_coordinators())
 		return true;
-	const uint64_t now = clock.now();
 	std::vector<int> ready, loading;
 	(ready_ ? ready : loading).push_back(id);
 	for (int x : directory.nodes_on(shard_))
-		if (contacts.alive(x, now))
+		if (contacts.alive(x))
 			(directory[x].ready ? ready : loading).push_back(x);
 	if (shard_ < 0 || ready.size() + loading.size() < 2)
 		return false;

@@ -27,12 +27,9 @@ NodeRecord OwnRecord::record(bool with_stores, uint32_t request_id, const std::v
 			s.over = true;
 			r.requests.push_back(s);
 		} else {
-			const std::optional<uint64_t> took = c.kv_cache().held() ? c.kv_cache().took(c.kv_cache().done()) : std::nullopt;
 			r.requests.push_back(RequestStatus{ k, c.attempt(), c.kv_cache().held() ? c.kv_cache().done() : no_step, node_can_progress(c, assignment.ready()),
 						   c.kv_cache().held() && c.computing().has_input(c.kv_cache().done() + 1, c.shape(), c.values(), layout, assignment.shard()),
-						   c.values().tokens_held(c.shape().M()), false, retained_stages(c),
-						   took ? (int32_t)std::min<uint64_t>(*took / 1000000, INT32_MAX) : -1,
-						   pushes.for_pushing(k) });
+						   c.values().tokens_held(c.shape().M()), false, retained_stages(c), d.catching.catching_up() });
 		}
 	}
 	auto rq = requests.find(request_id);
@@ -110,12 +107,34 @@ std::vector<int> OwnRecord::neighbours() const
 	return whom;
 }
 
-bool OwnRecord::tells_now()
+OwnRecord::News OwnRecord::news_now() const
 {
-	const uint64_t now = clock.now();
-	if (now - last_said < ms_ns(set.poll_ms))
+	News n{ assignment.shard(), assignment.ready(), assignment.version(), {} };
+	for (const auto &[k, d] : requests) {
+		const NodeRequest &c = d.request;
+		if (c.over())
+			n.requests.push_back(News::Of{ k, c.attempt(), true, false, false, {} });
+		else
+			n.requests.push_back(News::Of{ k, c.attempt(), false, node_can_progress(c, assignment.ready()), d.catching.catching_up(), retained_stages(c) });
+	}
+	return n;
+}
+
+bool OwnRecord::news()
+{
+	News n = news_now();
+	if (n == told)
 		return false;
-	last_said = now;
+	told = std::move(n);
+	retold = false;
+	return true;
+}
+
+bool OwnRecord::retell()
+{
+	if (retold)
+		return false;
+	retold = true;
 	return true;
 }
 

@@ -48,7 +48,7 @@ TEST(lost)
 				if (says[x] == 2)
 					names.back().kind |= name_beyond;
 			}
-			Msg m = record_msg(r, x, no ? rec_no : rec_periodic);
+			Msg m = record_msg(r, x, no ? rec_no : rec_told);
 			m.h.request_id = 1;
 			m.data = record_data(r, names);
 			n.message(std::max(t, io.now), std::move(m));	// as it comes: the device's time, once what it answers has left

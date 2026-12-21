@@ -13,6 +13,8 @@
 #             that should not have been
 #   layers    each #include along the C++'s layers: the model and the protocol apart, a node and a coordinator
 #             apart, the model's, the protocol's and the simulator's files each on those below it (tests/layers.py)
+#   scale     each use of the number of nodes in the protocol listed with when it runs, none in a message's, a
+#             question's or a tick's work (tests/scale_bounds.py, tests/scale_bounds.tsv)
 #   specnames the spec's names and the code's: spec/conformance/code.tsv says where each name of Integrated.tla is in
 #             the code, each symbol it gives is defined there, the protocol writes each transition log action it
 #             gives, and a spec action's line only in the functions it gives for it (tests/spec_names.py --logs)
@@ -181,6 +183,14 @@ if [ $rc -eq 0 ]; then
 	say layers PASS "$(tail -1 "$O/layers.out" | sed 's/^layers: //')"
 else
 	say layers FAIL "exit $rc ($O/layers.out)"
+fi
+
+uv run python tests/scale_bounds.py > "$O/scale.out" 2>&1
+rc=$?
+if [ $rc -eq 0 ]; then
+	say scale PASS "$(tail -1 "$O/scale.out" | sed 's/^scale_bounds: //')"
+else
+	say scale FAIL "exit $rc ($O/scale.out)"
 fi
 
 uv run python tests/spec_names.py --logs > "$O/specnames.out" 2>&1

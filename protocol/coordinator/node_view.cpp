@@ -19,11 +19,39 @@ NodeView::NodeView(const Layout &l, const Settings &s, uint32_t request_id) : la
 {
 	seen.resize(layout.N);
 	contacts.resize(layout.N);
-	heard_by.resize(layout.N);
+	asked_at.assign(layout.N, 0);
+	failed_.assign(layout.N, 0);
 	heard_by_neighbours_.assign(layout.N, 0);
-	shard_of_.resize(layout.N);
+	reporter_.assign(layout.N, -1);
+	shard_of_.assign(layout.N, -1);
+	on_.resize(layout.S);
 	for (int n = 0; n < layout.N; n++)	// at first the coordinator knows the layout: every node's home shard
-		shard_of_[n] = layout.home(n);
+		known_on(n, layout.home(n));
+}
+
+void NodeView::known_on(int n, int32_t q)
+{
+	const int32_t was = shard_of_[n];
+	if (was == q)
+		return;
+	if (was >= 0 && was < layout.S) {
+		std::vector<int> &v = on_[was];
+		v.erase(std::lower_bound(v.begin(), v.end(), n));
+	}
+	shard_of_[n] = q;
+	if (q >= 0 && q < layout.S) {
+		std::vector<int> &v = on_[q];
+		v.insert(std::lower_bound(v.begin(), v.end(), n), n);
+	}
+}
+
+std::vector<int> NodeView::near(int n) const
+{
+	std::vector<int> out;
+	const int32_t q = shard_of_[n] >= 0 ? shard_of_[n] : layout.home(n);
+	for (int s : layout.neighbour_shards(q))
+		out.insert(out.end(), on_[s].begin(), on_[s].end());
+	return out;
 }
 
 // The newest record: one told later in the node's life, or in a later life (an older one is a telling that came late)
@@ -33,7 +61,7 @@ void NodeView::record_in(int n, NodeRecord &&rec, uint64_t asked, uint64_t now)
 	for (const NeighbourReport &h : rec.heard)
 		heard_of(n, h, asked, now);
 	if (!s.t || rec.version > s.record.version || (rec.version == s.record.version && rec.counter >= s.record.counter)) {
-		shard_of_[n] = rec.shard;
+		known_on(n, rec.shard);
 		rec.heard.clear();
 		s.record = std::move(rec);
 		s.t = now;
@@ -47,7 +75,9 @@ void NodeView::record_in(int n, NodeRecord &&rec, uint64_t asked, uint64_t now)
 // How long ago r heard from x is dated from the question its answer answers: r made the record after the question
 // went, so it heard from x at least that long before the question. Dated from the answer's arrival, a record that
 // came late (a datagram held seconds in flight) would say that x was heard more lately than it was, and a failed node
-// would stay there for the coordinator as much longer. An answer to a question it no longer knows says nothing of when
+// would stay there for the coordinator as much longer. An answer to a question it no longer knows says nothing of when.
+// Heard after the coordinator asked x (or within failure_timeout_ms, x failed), x was alive then: its time to be heard
+// of counts from then (heard_at), not from the answer's arrival, which may be late
 void NodeView::heard_of(int r, const NeighbourReport &h, uint64_t asked, uint64_t now)
 {
 	const int x = h.node;
@@ -55,9 +85,12 @@ void NodeView::heard_of(int r, const NeighbourReport &h, uint64_t asked, uint64_
 		return;
 	if (asked && h.ago_ms >= 0 && ms_ns(h.ago_ms) <= asked) {
 		const uint64_t t = asked - ms_ns(h.ago_ms);
-		uint64_t &w = heard_by[x][r];
-		w = std::max(w, t);
-		heard_by_neighbours_[x] = std::max(heard_by_neighbours_[x], t);
+		if (t > heard_by_neighbours_[x]) {
+			heard_by_neighbours_[x] = t;
+			reporter_[x] = r;
+		}
+		if ((asked_at[x] && t >= asked_at[x]) || (failed_[x] && now - t <= ms_ns(set.failure_timeout_ms)))
+			heard_at(x, t);
 	}
 	ViewEntry &s = seen[x];
 	if (!h.version || (s.t && (h.version < s.record.version || (h.version == s.record.version && h.counter <= s.record.counter))))
@@ -80,26 +113,61 @@ void NodeView::heard_of(int r, const NeighbourReport &h, uint64_t asked, uint64_
 			s.record.requests.push_back(sd);
 	}
 	s.t = now;
-	shard_of_[x] = h.shard;
+	known_on(x, h.shard);
 }
 
-bool NodeView::failed(int n, uint64_t now) const
+void NodeView::heard(int n)
 {
-	if (set.ask_neighbours && heard_by_neighbours_[n] && now - heard_by_neighbours_[n] <= ms_ns(set.failure_timeout_ms))
-		return false;
-	return contacts[n].heard ? !contacts[n].alive(set, now) : now - since_ > ms_ns(set.failure_timeout_ms);
+	if (asked_at[n]) {
+		due.erase({ asked_at[n], n });
+		asked_at[n] = 0;
+	}
+	if (failed_[n]) {
+		failed_[n] = 0;
+		flips.push_back({ n, false });
+	}
+}
+
+void NodeView::heard_at(int n, uint64_t t)
+{
+	if (asked_at[n])
+		due.erase({ asked_at[n], n });
+	asked_at[n] = t;
+	due.insert({ t, n });
+	if (failed_[n]) {
+		failed_[n] = 0;
+		flips.push_back({ n, false });
+	}
+}
+
+void NodeView::asked(int n, uint64_t now)
+{
+	if (!failed_[n] && !asked_at[n]) {
+		asked_at[n] = now;
+		due.insert({ now, n });
+	}
+}
+
+void NodeView::judge(uint64_t now)
+{
+	while (!due.empty() && now - due.begin()->first > ms_ns(set.failure_timeout_ms)) {
+		const int n = due.begin()->second;
+		due.erase(due.begin());
+		asked_at[n] = 0;
+		failed_[n] = 1;
+		flips.push_back({ n, true });
+	}
 }
 
 bool NodeView::suspect(int n, uint64_t now) const
 {
 	const uint64_t last = std::max({ contacts[n].heard, set.ask_neighbours ? heard_by_neighbours_[n] : 0, since_ });
-	return !failed(n, now) && now - last > 2 * ms_ns(set.poll_ms);
+	return !failed_[n] && now - last > 2 * ms_ns(set.poll_ms);
 }
 
 bool NodeView::said_heard(int x, int n, uint64_t now) const
 {
-	auto h = heard_by[n].find(x);
-	return h != heard_by[n].end() && now - h->second <= ms_ns(set.failure_timeout_ms);
+	return reporter_[n] == x && heard_by_neighbours_[n] && now - heard_by_neighbours_[n] <= ms_ns(set.failure_timeout_ms);
 }
 
 View NodeView::view(uint64_t now) const
@@ -135,13 +203,19 @@ void PollSchedule::next(uint64_t now)
 	polled[poll_number_ % polls_kept] = now;
 }
 
-// backoff_max: a failed node is polled, and asked of, every 2, 4, 8 ... periods up to backoff_max (0: every period), the
-// first time in the period it is declared failed; every period again once anyone hears of it; and in every poll while
-// a pending decision rests on whether it is alive (probe_now)
-std::vector<char> PollSchedule::due(const NodeView &nodes, uint64_t now)
+// backoff_max: a failed node wanted is polled, and asked of, every 2, 4, 8 ... periods up to backoff_max (0: every
+// period), the first time in the period it is declared failed; every period again once anyone hears of it; and in every
+// poll while a pending decision rests on whether it is alive (probe_now)
+std::vector<char> PollSchedule::due(const NodeView &nodes, const std::vector<char> &wanted, uint64_t now)
 {
-	std::vector<char> d(layout.N, 1);
+	std::vector<char> d(layout.N, 0);
 	for (int n = 0; n < layout.N; n++) {
+		if (!wanted[n] && !probe_now[n]) {
+			if (!nodes.failed(n, now))
+				poll_gap[n] = 1;
+			continue;
+		}
+		d[n] = 1;
 		if (!nodes.failed(n, now) || set.backoff_max <= 0) {
 			poll_gap[n] = 1;
 		} else {
@@ -171,8 +245,6 @@ std::vector<int> PollSchedule::checkpoint_locations(int q, int32_t step, int sel
 				[&](const CheckpointEntry &c) { return c.request_id == request_id && c.shard == q && c.step == step; }))
 			out.push_back(n);
 	std::stable_sort(out.begin(), out.end(), [&](int a, int b) { return (v.nodes().of(a).poll == latest) > (v.nodes().of(b).poll == latest); });
-	if (out.size() > locations_most)
-		out.resize(locations_most);
 	return out;
 }
 

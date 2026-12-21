@@ -191,7 +191,8 @@ TEST(assign)
 		CHECK(s.c.counts().assigns == 0 && s.c.counts().recomputations.empty());
 	}
 	// nobody who can go stores the shard: one goes all the same while a node of the view stores it (node 2 stores shards 2
-	// and 3): it pulls the shard's weights itself (ShardPulling); with none storing it, none goes (Assignments::held_elsewhere)
+	// and 3): it pulls the shard's weights itself (ShardPulling); with none storing it, none goes (Assignments::held_elsewhere).
+	// Who can go (4, 5), not asked till then, is asked once the shard has no node (6 s), and goes at 7 s
 	for (const bool stored : { true, false }) {
 		Scene s;
 		auto who = s.all();
@@ -199,7 +200,7 @@ TEST(assign)
 			who.erase(n);
 		if (!stored)
 			who[2].stores = { 2 };
-		for (int t = 2; t <= 6; t++)
+		for (int t = 2; t <= 7; t++)
 			s.period(t * S, who);
 		int to = -1;
 		const Msg *m = assign(s.net, &to);
@@ -207,7 +208,10 @@ TEST(assign)
 		CHECK(!stored ? !m && s.c.counts().assigns == 0 : m && to == 4 && m->h.to == 3);
 		CHECK(!stored || (read_keep(*m, keep) && keep == (std::vector<NodeProgress>{ { 1, 0, make_attempt(1, -1), -1 } })));
 	}
-	// Two shards assigned at once, neither stored by the nodes that go, both by nodes 0 and 1: each node pulls its own
+	// Two shards assigned at once, neither stored by the nodes that go, both by nodes 0 and 1: each node pulls its own. At
+	// 6 s node 5 alone can go (asked from 2 s, its storage holding shard 2 by the layout): it is sent shard 2; not moving
+	// here, it answers the poll after with the record the assignment was sent for (lost, as the coordinator takes it), and
+	// at 7 s, node 4 asked as one that can go, shard 2 goes to node 4 and shard 3 to node 5
 	{
 		Scene s;
 		auto who = s.all();
@@ -217,10 +221,10 @@ TEST(assign)
 			who[n].stores = { 0, 1, 2, 3 };
 		for (int n : { 4, 5 })
 			who[n].stores = { n % 4 };
-		for (int t = 2; t <= 6; t++)
+		for (int t = 2; t <= 7; t++)
 			s.period(t * S, who);
 		const auto v = s.net.of(MsgKind::assign);
-		CHECK(v.size() == 2 && s.c.counts().assigns == 2);
+		CHECK(v.size() == 2 && s.c.counts().assigns == 3);
 		std::map<int, int> got;		// shard -> node
 		for (const auto *e : v)
 			got[e->second.h.to] = e->first;
@@ -294,14 +298,15 @@ TEST(assign)
 		CHECK(s.c.counts().recomputations.empty());
 	}
 	// a node that is its shard's only good one is not taken even when it is not the lowest-numbered:
-	// node 0's KV cache cannot progress, so node 4 stays on shard 0
+	// node 0's KV cache cannot progress, so node 4 stays on shard 0 (node 0, not asked till then, is asked as one that can
+	// go at 6 s)
 	{
 		Scene s;
 		auto who = s.all();
 		for (int n : { 3, 5, 6, 7 })
 			who.erase(n);
 		who[0] = s.rec(0, false);
-		for (int t = 2; t <= 6; t++)
+		for (int t = 2; t <= 7; t++)
 			s.period(t * S, who);
 		int to = -1;
 		const Msg *m = assign(s.net, &to);
@@ -339,7 +344,7 @@ TEST(assign_order)
 		}
 	auto order = [&] {
 		std::vector<int> v;
-		for (const auto &m : as.movable(3, ShardSummary(layout, 1, make_attempt(1, -1), fresh)))
+		for (const auto &m : as.movable(3, ShardSummary(layout, 1, make_attempt(1, -1), 3, fresh)))
 			v.push_back(m.node);
 		return v;
 	};
@@ -352,7 +357,9 @@ TEST(assign_order)
 	layout.table_stages = { 0 };
 
 	// By the answers to the polls (2 stages of 2 shards, 8 nodes: nodes n and n + 4 on shard n). Shard 3's nodes never
-	// answer; no node that can go (4, 5, 6) stores shard 3, nodes 1 and 2 do. Node 4 goes, and pulls the shard of them.
+	// answer; no node that can go (4, 5, 6) stores shard 3, nodes 1 and 2 do. Of those that can go, node 6 was heard
+	// lately (asked from 2 s, its storage holding shard 3 by the layout), 4 and 5 not (not asked: suspect): node 6 goes,
+	// and pulls the shard of them.
 	Scene sc;
 	auto who = sc.all();
 	who.erase(3);
@@ -364,7 +371,7 @@ TEST(assign_order)
 		sc.period(t * S, who);
 	int to = -1;
 	const Msg *m = assign(sc.net, &to);
-	CHECK(m && m->h.to == 3 && to == 4);
+	CHECK(m && m->h.to == 3 && to == 6);
 }
 
 // Recompute: a shard without a KV cache that can progress has the coordinator recompute only when a step still to be made needs it. The
@@ -460,7 +467,7 @@ TEST(checkpoints_coordinator)
 		CHECK(!s.net.of(MsgKind::poll).empty());
 		for (const auto *p : s.net.of(MsgKind::poll))
 			CHECK(p->second.h.pos == 0);
-		who[7].checkpoints = { CheckpointEntry{ 1, 3, 8 } };	// shard 3's on its other node does as well
+		who[3].checkpoints.push_back(CheckpointEntry{ 1, 3, 8 });	// shard 3's on its representative too
 		s.period(5 * S, who);
 		CHECK(s.net.poll.completed_checkpoint == 8 && s.c.counts().recomputations.empty());
 		for (const auto *p : s.net.of(MsgKind::poll))
@@ -478,13 +485,16 @@ TEST(checkpoints_coordinator)
 		who[7].checkpoints.clear();
 		s.period(8 * S, who);
 		CHECK(s.net.poll.completed_checkpoint == 16);
-		// shard 2's nodes cannot progress: a recomputation, from the empty KV cache, shard 3's X(3, 16) not held
+		// shard 2's nodes cannot progress (node 6, not its representative, asked at 9 s): a recomputation, from the empty
+		// KV cache, shard 3's X(3, 16) not held
 		who[2] = s.rec(2, false, make_attempt(1, -1), 20);
 		who[6] = s.rec(6, false, make_attempt(1, -1), 20);
 		s.period(9 * S, who);
+		CHECK(s.c.counts().recomputations.empty());
+		s.period(10 * S, who);
 		CHECK(s.c.counts().recomputations.size() == 1 && s.c.attempt() == make_attempt(2, -1) && s.net.logged("attempt 2 from step -1"));
 		CHECK(s.net.poll.completed_checkpoint == 16);	// it belongs to no attempt
-		s.period(10 * S, s.all(make_attempt(2, -1)));
+		s.period(11 * S, s.all(make_attempt(2, -1)));
 		for (const auto *p : s.net.of(MsgKind::poll))
 			CHECK(p->second.h.pos == 16 && p->second.h.attempt == make_attempt(2, -1));
 	}
@@ -500,7 +510,8 @@ TEST(checkpoints_coordinator)
 		who[2] = s.rec(2, false, make_attempt(1, -1), 20);
 		who[6] = s.rec(6, false, make_attempt(1, -1), 20);
 		who[2].checkpoints = { CheckpointEntry{ 1, 2, 16 } };
-		s.period(3 * S, who);
+		s.period(3 * S, who);	// node 6 asked
+		s.period(4 * S, who);
 		CHECK(s.c.counts().recomputations.size() == 1 && s.c.attempt() == make_attempt(2, 16) && s.net.logged("attempt 2 from step 16"));
 	}
 	{	// a checkpoint its storage has not written yet does not make the completed checkpoint
@@ -576,9 +587,9 @@ TEST(lowest_progress)
 
 // Locations: to a node with no KV cache of the attempt (its record has none in it), the coordinator tells in its poll
 // the nodes whose records say they hold its shard's checkpoint at the attempt's start, written or not, itself not among
-// them, those that answered the latest poll first, locations_most at most; none in an attempt from the empty KV cache.
-// Recompute goes by the nodes' own records: a node that pulls the start says it can progress, until every location there has
-// said it has not.
+// them, those that answered the latest poll first, locations_most at most; none in an attempt from the empty KV cache. Of
+// shard 2 only its representative (node 2) is polled, and passes it on (Node::forward_poll). Recompute goes by the nodes'
+// own records: a node that pulls the start says it can progress, until every location there has said it has not.
 TEST(locations_told)
 {
 	Scene s(3, 40);	// 6 shards, 12 nodes: shard 2 has nodes 2 and 8
@@ -609,15 +620,21 @@ TEST(locations_told)
 	auto answering = who;
 	answering.erase(3);		// node 3 does not answer this poll
 	s.period(3 * S, answering);
-	CHECK(told(2) == (std::vector<int>{ 0, 1, 4, 5, 6, 7, 9, 10 }) && told(8) == (std::vector<int>{ 0, 1, 2, 4, 5, 6, 7, 9 }));
+	bool forward = false;
+	for (const auto *p : s.net.of(MsgKind::poll))
+		forward = forward || (p->first == 2 && poll_in(p->second).forward);
+	CHECK(told(2) == (std::vector<int>{ 0, 1, 4, 5, 6, 7, 9, 10 }) && told(8).empty() && forward);
 	CHECK(s.c.counts().recomputations.empty());
-	// they found it at a lost value: the shard is stalled, and recomputed (from the empty KV cache: the coordinator has no token)
+	// they found it at a lost value (node 8 asked once node 2 says so): the shard is stalled, and recomputed (from the empty
+	// KV cache: the coordinator has no token)
 	for (int n : { 2, 8 })
 		who[n].requests[0].can_progress = false;
 	s.period(4 * S, who);
+	CHECK(s.c.counts().recomputations.empty());
+	s.period(5 * S, who);
 	CHECK(s.c.counts().recomputations.size() == 1 && s.c.counts().recomputations.at(0).shards == std::vector<int>{ 2 } &&
 	      s.c.attempt() == make_attempt(3, -1));
 	// an attempt from the empty KV cache: nobody to tell
-	s.period(5 * S, who);
+	s.period(6 * S, who);
 	CHECK(told(2).empty() && told(8).empty());
 }

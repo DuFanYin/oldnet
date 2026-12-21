@@ -6,6 +6,8 @@
 #include <stdexcept>
 
 #include "model/run/runner.h"
+#include "protocol/coordinator/coordinator.h"
+#include "protocol/node/node.h"
 #include "protocol/pieces.h"
 #include "protocol/wire.h"
 #include "runtime/endpoint.h"
@@ -155,8 +157,9 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const Lin
 		MemoryOverhead bs;
 		bs.per_layer = v.kept_layer + v.flight_layer;
 		bs.ple = v.kept_ple + v.flight_ple;
-		bs.running = v.kept + v.flight + net + ckpt + fixed_running;
-		bs.loading = net + fixed_loading;
+		const uint64_t tables = node_tables_most(layout);
+		bs.running = v.kept + v.flight + net + ckpt + tables + fixed_running;
+		bs.loading = net + tables + fixed_loading;
 		Stages st = given ? *given : divide_layers(c, layout.G, bs, memory);
 		st.splits = c.splits;	// a division given says the layers alone
 		uint64_t m = 0;
@@ -187,6 +190,8 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const Lin
 		n.network = network_bound(b.udp, link) +
 			    rows_bound(tl, gi, C * ((n.first == 0 ? c.rows_raw_embd : 0) + (n.stage.ple ? c.rows_raw_ple : 0)));
 		n.checkpoints = checkpoints_bound(layout, b.checkpoint_most);
+		n.tables = node_tables_most(layout);
+		n.coordinator = coordinator_most(layout, (size_t)link.datagram_max);
 		b.node.push_back(n);
 	}
 	return b;
@@ -278,15 +283,15 @@ std::string Budget::refusal() const
 void Budget::print(FILE *f) const
 {
 	auto mib = [](uint64_t b) { return b / 1048576.0; };
-	std::println(f, "# stage layers  weights kv_cache kept flight graphs network checkpoints scratch fixed pages  running  "
-		   "loading(+buffers +fixed)  peak  (MiB); read a token (MiB); tables stored (GiB)");
+	std::println(f, "# stage layers  weights kv_cache kept flight graphs network checkpoints nodes scratch fixed pages  running  "
+		   "loading(+buffers +fixed)  coordinator(+itself)  peak  (MiB); read a token (MiB); tables stored (GiB)");
 	for (const NodeBudget &n : node)
-		std::println(f, "stage {} {}-{}  {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}  {:.2f}  {:.2f} ({:.2f} {:.2f})  {:.2f}  read {:.2f}  "
-			   "tables {:.2f}",
+		std::println(f, "stage {} {}-{}  {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}  {:.2f}  {:.2f} ({:.2f} {:.2f})  "
+			   "{:.2f} ({:.2f})  {:.2f}  read {:.2f}  tables {:.2f}",
 			n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_cache), mib(n.values_kept), mib(n.values_in_flight),
-			mib(n.graphs), mib(n.network), mib(n.checkpoints), mib(n.stage.scratch), mib(fixed_running), mib(n.pages()),
-			mib(n.running()), mib(n.loading()), mib(n.stage.load.bytes()), mib(fixed_loading), mib(n.peak()),
-			mib(n.stage.read), n.stage.tables / 1073741824.0);
+			mib(n.graphs), mib(n.network), mib(n.checkpoints), mib(n.tables), mib(n.stage.scratch), mib(fixed_running), mib(n.pages()),
+			mib(n.running()), mib(n.loading()), mib(n.stage.load.bytes()), mib(fixed_loading), mib(n.holding()), mib(n.coordinator),
+			mib(n.peak()), mib(n.stage.read), n.stage.tables / 1073741824.0);
 	// what of a layer is split over a stage's shards (model/costs/splits.h), as model-check --splits takes it
 	std::println(f, "splits: {}", stages.splits.mixes ? (stages.splits.ple ? "mixes,ple" : "mixes") : (stages.splits.ple ? "ple" : "none"));
 	if (chunks_in_flight != chunks_wanted || steps_in_flight != steps_wanted)

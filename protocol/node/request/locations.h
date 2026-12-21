@@ -25,24 +25,24 @@ namespace protocol {
 // of its storage (KvCacheSource::locations).
 std::vector<int> locations(const NodeRequest &c, const ValueName &n, const NodeContext &node, bool wide);
 
-// The locations of request c's values at one moment (a round of pulling, in which nothing they are drawn from changes):
-// the values of one kind of source (ValueRoles::sources; wide, the stage whose values the others' records keep) have
-// the same, drawn once; a checkpoint's are drawn each time (its storage's: KvCacheSource::locations)
+// The locations of request c's values (locations), kept while the evidence they are drawn from is as it was (its key:
+// the versions of what they read, the nodes alive, the directory, the stages the others' records say they keep, and this
+// node's shard): the values of one kind of source (ValueRoles::sources; wide, the stage whose values the others' records
+// keep) have the same, drawn once. The coordinators heard lately are added each time; a checkpoint's are drawn each time
+// (its storage's: KvCacheSource::locations)
 class Locations {
 public:
-	Locations(const NodeRequest &c, const NodeContext &node) : c(c), node(node) {}
-	const std::vector<int> &of(const ValueName &n, bool wide);
+	const std::vector<int> &of(const NodeRequest &c, const NodeContext &node, const ValueName &n, bool wide);
 	// ... those alive (Contacts::alive), wide: whose answers say whether n is lost
-	const std::vector<int> &alive_of(const ValueName &n);
+	const std::vector<int> &alive_of(const NodeRequest &c, const NodeContext &node, const ValueName &n);
 
 private:
 	using Key = std::tuple<std::vector<int32_t>, std::vector<int32_t>, bool, int32_t, bool>;
-	Key key_of(const ValueName &n, bool wide) const;
-
-	const NodeRequest &c;
-	const NodeContext &node;
-	std::map<Key, std::vector<int>> drawn, alive;
-	std::vector<int> checkpoint;
+	using Evidence = std::tuple<uint64_t, uint64_t, uint64_t, int32_t>;
+	void evidence_is(const NodeRequest &c, const NodeContext &node);	// what is kept goes, the evidence being other now
+	std::optional<Evidence> evidence;
+	std::map<Key, std::vector<int>> drawn, alive;	// of the nodes alone: no coordinator
+	std::vector<int> now;				// what of() gives with the coordinators, or a checkpoint's
 };
 
 // DeclareLost's guard: the first value c waits for that is lost (lost.h: lost, checkpoint_lost), by the answers of its

@@ -201,8 +201,11 @@ enum class PullMode : uint16_t {
 };
 
 // why a record is told (MsgKind::record's flags)
-constexpr uint16_t rec_periodic = 0;	// every poll period, to the neighbours
+constexpr uint16_t rec_told = 0;	// told: to the neighbours on news of it (OwnRecord::news), to a node that asked
+					// (rec_ask) or became ready
 constexpr uint16_t poll_done = 1;	// in a poll: the coordinator has every token of its request (docs/protocol.md)
+constexpr uint16_t poll_forward = 2;	// ... pass it on to the nodes of your shard (to its representative: Coordinator::poll)
+constexpr uint16_t poll_forwarded = 4;	// ... passed on by a node of the shard (Node::forward_poll): not answered
 constexpr uint16_t rec_poll = 1;	// a coordinator's poll answered: step = the poll's number
 constexpr uint16_t rec_no = 2;		// values pulled that it does not give now (RecordMsg)
 constexpr uint16_t rec_refuse = 3;	// an assignment not taken: to = the shard it named
@@ -212,8 +215,10 @@ constexpr uint16_t rec_versions2 = 6;	// the same, in answer to rec_versions: no
 constexpr uint16_t rec_digest = 7;	// not a record: a digest of the versions the sender has, uint64 by group of
 					// digest_group nodes
 constexpr uint16_t rec_ready = 8;	// told when the node became ready on its shard: each node told answers
-					// with its record (rec_periodic), and the records it has of the nodes on the
+					// with its record (rec_told), and the records it has of the nodes on the
 					// sender's neighbouring shards (rec_of)
+constexpr uint16_t rec_ask = 9;		// not a record: the receiver's record asked for (no data), answered with it
+					// (rec_told) the way it came
 constexpr int digest_group = 32;
 // which of MsgKind::record's messages it is (its why: RecordMsg, RecordsOfMsg, VersionsMsg, DigestMsg), as a message's kind
 // tells the rest
@@ -303,12 +308,8 @@ struct RequestStatus {
 					// head's), in order: of a shard it left too, until retention lets them go
 					// (Retain). A node waiting for a value asks those that keep its stage's
 					// (locations, request/locations.h)
-	int32_t took_ms = -1;		// how long its compute side took on step `done`, its waits for the all-reduces
-					// taken off (-1: not known, a KV cache taken after it)
-	int32_t for_pushing = 0;	// what the node says for pushing, which pushing alone reads: whether it is
-					// catching up, or how much longer than another node of its shard it took on a
-					// step that node told, as it measured when it last told its neighbours
-					// (for_pushing_now, pushing_nodes.h)
+	bool catching = false;		// it is catching up and has not caught up (CatchingUp, request_delivery.h): the
+					// tensor-parallel groups put another node of its shard in its place
 };
 
 // a checkpoint a node holds (Locations)
@@ -510,13 +511,13 @@ constexpr size_t these_span_most(size_t max)
 // an item is never cut (one alone fits: these_span_most). Their header head's
 std::vector<Msg> pull_msgs(const Msg &head, const PullMsg &p, size_t max);
 
-// MsgKind::record with a node's record: why it is told (rec_periodic, rec_poll, rec_no, rec_refuse, rec_ready: flags); the
+// MsgKind::record with a node's record: why it is told (rec_told, rec_poll, rec_no, rec_refuse, rec_ready: flags); the
 // number of the poll it answers (rec_poll: step); the shard the assignment not taken named (rec_refuse: to); of a "no"
 // (rec_no), the names it does not give now (those it has with name_have or name_in_flight) and how long until what it
 // sent, and the checkpoints said name_in_flight, will have left its link up, as it reckons (aux). Data: the record, then
 // the names.
 struct RecordMsg {
-	uint16_t why = rec_periodic;
+	uint16_t why = rec_told;
 	uint32_t echo = 0;
 	int32_t refused = -1;
 	int64_t in_flight_ms = -1;	// -1: not said
@@ -558,10 +559,15 @@ struct DigestMsg {
 void encode(Msg &m, const DigestMsg &d);
 bool decode(const Msg &m, int groups, DigestMsg &d);
 
+// MsgKind::record rec_ask: the receiver's record asked for; no data
+struct RecordAskMsg {};
+void encode(Msg &m, const RecordAskMsg &);
+
 // MsgKind::poll: the poll's number, carried back by the answer (a record, rec_poll: step); the coordinator's completed checkpoint
 // (pos); the lowest progress in the poll's attempt, by its view (retention: a value is kept until it is
 // retention_steps before that: aux); the last stage's step in the poll's attempt the coordinator knows (aux2 = 1 + it); whether
-// the coordinator has every token (flags = poll_done). Data (PollData): the node's place in the request's order of
+// the coordinator has every token (flags = poll_done); whether the node passes it on to its shard (poll_forward), or it was
+// passed on (poll_forwarded). Data (PollData): the node's place in the request's order of
 // succession (int32, -1: not told: protocol/succession.h); the tokens the coordinator has from the first the node's record
 // says it lacks (int32 its number, int32 how many, then int32 each); the nodes it asks of (int32 how many, then int32
 // each); the locations it tells of its shard's checkpoint of the attempt's start (int32 how many, then int32 each). False
@@ -572,6 +578,8 @@ struct PollMsg {
 	int32_t lowest_progress = -1;
 	int32_t last_stage_progress = -1;	// -1: not said
 	bool done = false;
+	bool forward = false;		// flags = poll_forward: the node passes it on to its shard
+	bool forwarded = false;		// flags = poll_forwarded: passed on by a node, not answered
 	PollData data;
 };
 void encode(Msg &m, const PollMsg &p);

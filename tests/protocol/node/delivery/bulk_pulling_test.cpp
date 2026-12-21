@@ -35,7 +35,7 @@ TEST(checkpoint_asked)
 		r.counter = ++counter;
 		r.requests = { RequestStatus{ 1, a, 6, true } };
 		Msg m = make_msg(MsgKind::record, no.empty() ? 0 : 1, 0, 0, 0);
-		m.h.flags = no.empty() ? rec_periodic : rec_no;
+		m.h.flags = no.empty() ? rec_told : rec_no;
 		m.h.attempt = a;
 		m.h.src = x;
 		m.data = record_data(r, no);
@@ -140,7 +140,7 @@ TEST(checkpoint_asked_again)
 		r.counter = ++counter;
 		r.requests = { RequestStatus{ 1, a, 6, true } };
 		Msg m = make_msg(MsgKind::record, no.empty() ? 0 : 1, 0, 0, 0);
-		m.h.flags = no.empty() ? rec_periodic : rec_no;
+		m.h.flags = no.empty() ? rec_told : rec_no;
 		m.h.attempt = a;
 		m.h.src = x;
 		m.data = record_data(r, no);
@@ -637,7 +637,7 @@ TEST(checkpoint_pieces)
 			kept = kept && s3->requests().at(1).receiving.incoming(x0);
 		}
 		const int most_again = (int)((last + failure_timeout - ns_per_ms - t1) / wait);
-		CHECK(early == 0 && again >= most_again - 1 && again <= most_again && kept && contacts_of(*s3).alive(4, s3->clock().now()),
+		CHECK(early == 0 && again >= most_again - 1 && again <= most_again && kept && contacts_of(*s3).alive(4),
 		      std::format("asked again {} rounds, {} - {} expected ({} sooner), kept {}", again, most_again - 1, most_again, early, kept));
 		uint64_t dropped = 0;	// the tick that finds what came gone (it goes at its time, woken for it): node 4 heard until then
 		for (; u < last + failure_timeout + wait && !dropped; u += s3->tick_ns()) {
@@ -647,7 +647,7 @@ TEST(checkpoint_pieces)
 			else
 				heard(u);
 		}
-		CHECK(dropped >= last + failure_timeout && dropped < last + failure_timeout + s3->tick_ns() && contacts_of(*s3).alive(4, s3->clock().now()));
+		CHECK(dropped >= last + failure_timeout && dropped < last + failure_timeout + s3->tick_ns() && contacts_of(*s3).alive(4));
 	}
 	// One it takes no more, no piece of it coming since (here: the completed checkpoint is past it, as its coordinator's
 	// poll says): what came of it goes, nothing more of it is asked
@@ -726,8 +726,9 @@ TEST(checkpoint_pieces)
 		answers(through, &straight);
 		CHECK(through[0] == want && through[1] == 1 && straight == 0);
 	}
-	// Asked straight by node 3, which says it does not hear node 4: node 4 answers straight and through
-	// one other node too, as it does a value, not through every node a question to node 3 would go through
+	// Asked straight by node 3, which says it does not hear node 4 though node 4 has sent it pieces for over two periods,
+	// the last within them: node 4 answers straight and through one other node too, as it does a value, not through every
+	// node a question to node 3 would go through
 	{
 		FakeIo io3f;
 		auto s6 = storage_location(io3f);
@@ -742,14 +743,19 @@ TEST(checkpoint_pieces)
 			n.message(u += 1000, record_msg(rx, x));
 		}
 		for (int x : { 0, 2, 5, 6 })
-			CHECK(contacts_of(n).alive(x, n.clock().now()));
-		Msg m = k[0];
-		m.h.flags = (uint16_t)(m.h.flags & ~heard_flag);	// node 3 does not hear node 4
+			CHECK(contacts_of(n).alive(x));
+		auto unheard = [&](uint64_t at) {	// node 3 asks, not hearing node 4
+			Msg m = k[0];
+			m.h.flags = (uint16_t)(m.h.flags & ~heard_flag);
+			n.message(std::max(at, io.now), std::move(m));
+			io.give_reads(n, at);
+			io.settle();
+		};
+		unheard(u += 1000);	// answered straight: its pieces sent, not heard
+		unheard(u += 2 * S);	// two periods on: not yet over two
 		io.forget_sent();
 		io.wakes.clear();
-		n.message(u += 1000, std::move(m));
-		io.give_reads(n, u);
-		io.settle();
+		unheard(u += S);
 		int through[2] = { 0, -1 }, straight = 0;
 		answers(through, &straight);
 		CHECK(straight == (int)wanted(k[0]).size() && through[0] == straight && through[1] >= 0);
@@ -760,11 +766,11 @@ TEST(checkpoint_pieces)
 	// keeps what came, asks nothing more of it before then, and takes node 4 as failed only failure_timeout_ms after that
 	{
 		io.wakes.clear();
-		io.at(11 * S);	// whatever waited before goes
+		io.at(14 * S);	// whatever waited before goes
 		io.settle();
 		FakeIo io3g;
 		auto s7 = storage_location(io3g);
-		uint64_t u = 12 * S;
+		uint64_t u = 15 * S;
 		for (int i = 0; i < b; i++)
 			s7->message(u += 1000, Msg(to3[i]));
 		std::vector<Msg> k = asks(io3g);
@@ -828,7 +834,7 @@ TEST(checkpoint_pieces)
 			if (!s7->requests().at(1).receiving.incoming(x0))
 				break;
 		}
-		CHECK(early == 0 && s7->requests().at(1).receiving.incoming(x0) && contacts_of(*s7).alive(4, s7->clock().now()));
+		CHECK(early == 0 && s7->requests().at(1).receiving.incoming(x0) && contacts_of(*s7).alive(4));
 		uint64_t dropped = 0;	// the tick that finds what came gone (it goes at its time, woken for it): node 4 heard until then
 		for (; u < told + failure_timeout + 2 * ms_ns(set.missing_timeout_ms) + S && !dropped; u += s7->tick_ns()) {
 			s7->tick(u);

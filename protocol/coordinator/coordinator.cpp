@@ -26,6 +26,11 @@ Coordinator::Coordinator(const Layout &l, const Settings &s, NodeNetwork &io, Up
 	if (start.attempt)
 		attempt_ = start.attempt;
 	last_token_step_ = attempt_start(attempt_);
+	stored_by.resize(l.S);
+	for (int n = 0; n < (int)l.stores.size() && n < l.N; n++)
+		for (int q : l.stores[n])
+			if (q >= 0 && q < l.S)
+				stored_by[q].push_back(n);
 }
 
 Msg Coordinator::msg(MsgKind k) const
@@ -41,6 +46,7 @@ Msg Coordinator::msg(MsgKind k) const
 // relay feature, relay.cpp; as for the nodes)
 void Coordinator::ask_to(int n, Msg &&m)
 {
+	nodes_.asked(n, now);
 	if (nodes_.relay_due(n, now))
 		through_others(n, m);
 	send(n, std::move(m));
@@ -51,7 +57,7 @@ void Coordinator::ask_to(int n, Msg &&m)
 void Coordinator::through_others(int n, const Msg &m)
 {
 	for (int r : relays_to(
-		     layout, set, id, n, now, set.relays, [this](int x) -> const Contact & { return nodes_.contact(x); },
+		     layout, set, id, n, now, set.relays, nodes_.near(n), [this](int x) -> const Contact & { return nodes_.contact(x); },
 		     [this](int x) { return nodes_.shard_of(x); }, [&](int x) { return nodes_.said_heard(x, n, now); }))
 		send(r, relay_wrap(msg(MsgKind::relay), n, m));
 }
@@ -59,7 +65,7 @@ void Coordinator::through_others(int n, const Msg &m)
 // An answer to a node's question, as a node's goes (answer_route, relay.h)
 void Coordinator::answer(const ReturnPath &asker, Msg &&m)
 {
-	const AnswerRoute w = answer_route(asker, set, [this](int n) { return nodes_.relay_due(n, now); });
+	const AnswerRoute w = answer_route(asker, set, [this](int n) { return nodes_.contact(n).unheard_long(set, now); });
 	if (w.others)
 		through_others(asker.src, m);
 	send(w.to, w.wrapped ? relay_wrap(msg(MsgKind::relay), asker.src, m) : std::move(m));
@@ -78,6 +84,18 @@ void Coordinator::send(int n, Msg &&m)
 void Coordinator::woken(uint64_t t)
 {
 	const Event e(*this, t);
+}
+
+void Coordinator::trace_flips()
+{
+	for (const auto &[n, failed] : nodes_.take_flips()) {
+		if (io.tracing())
+			trace_transition(io, id, failed ? "DeclareFailed" : "HeardAgain", request_id, attempt_, "of={}", n);
+		if (done_poll && failed != !untold[n] && (failed || nodes_.of(n).poll < done_poll)) {	// told_done counts the others
+			untold[n] = !failed;
+			untold_n += failed ? -1 : 1;
+		}
+	}
 }
 
 void Coordinator::pace()
@@ -121,8 +139,9 @@ void Coordinator::tick(uint64_t t)
 		period();
 }
 
-// the tokens it lacks, by name: from the nodes of stage 0, and the next two from the last stage's
-void Coordinator::pull_tokens()
+// the tokens it lacks, by name: from stage 0, and the next two from the last stage; of each shard its representative (reps),
+// or every node of it, it having none
+void Coordinator::pull_tokens(const std::vector<int> &reps)
 {
 	PullMsg all, two;
 	for (int t : tokens_.missing())	// the first it lacks, as many as one datagram holds: the rest at its next pulls
@@ -132,14 +151,19 @@ void Coordinator::pull_tokens()
 		return;
 	tokens_.pulled(now);
 	two.items.assign(all.items.begin(), all.items.begin() + std::min<size_t>(2, all.items.size()));
-	for (int n = 0; n < layout.N; n++) {
-		const int q = nodes_.shard_of(n);
-		if (q < 0 || !(layout.first_stage(q) || layout.last_stage(q)))
-			continue;
+	auto ask = [&](int n, int32_t q) {
 		Msg m = msg(MsgKind::pull);
 		encode(m, layout.first_stage(q) ? all : two);
 		ask_to(n, std::move(m));
-	}
+	};
+	for (int r = 0; r < layout.P; r++)
+		for (int32_t q : { layout.shard(0, r), layout.shard(layout.G - 1, r) }) {
+			if (reps[q] >= 0)
+				ask(reps[q], q);
+			else
+				for (int n : nodes_.on(q))
+					ask(n, q);
+		}
 }
 
 void Coordinator::message(uint64_t t, Msg &&m)
@@ -208,6 +232,10 @@ void Coordinator::record_msg(const Msg &m, int src)
 	} else {
 		nodes_.answered(src, r.echo);
 		asked = polls_.sent_at(r.echo);
+		if (done_poll && r.echo >= done_poll && untold[src]) {
+			untold[src] = 0;
+			untold_n--;
+		}
 	}
 	nodes_.record_in(src, std::move(rec), asked, now);
 }
@@ -230,10 +258,10 @@ void Coordinator::token_msg(const Msg &m, int src)
 	hand_on(c.from, tokens_.out().size());
 	// with every token it says so at once (poll_done), not at the next period (unless held: the simulation's)
 	if (done() && !done_poll && !(simulation && simulation->hold_done))
-		poll();
+		poll({});
 	// a later token came before an earlier one: that one's push was lost
 	if (!done() && now - tokens_.pulled_at() > ms_ns(set.trip_ms) && tokens_.lacks_earlier())
-		pull_tokens();
+		pull_tokens(reps_);
 }
 
 // CollectToken: token k, tok, from node src, collected (those it adds in order logged); one it had: WRONG if another
@@ -293,16 +321,6 @@ void Coordinator::pull_msg(const Msg &m, const ReturnPath &from)
 // once every poll period: what the view says, the two decisions, the next poll
 void Coordinator::period()
 {
-	if (io.tracing()) {	// DeclareFailed, HeardAgain: the nodes it takes to have failed (NodeView::failed), as each period
-		failed_.resize((size_t)layout.N);
-		for (int n = 0; n < layout.N; n++) {
-			const bool failed = nodes_.failed(n, now);
-			if (failed != (bool)failed_[n]) {
-				failed_[n] = failed;
-				trace_transition(io, id, failed ? "DeclareFailed" : "HeardAgain", request_id, attempt_, "of={}", n);
-			}
-		}
-	}
 	View v = nodes_.view(now);
 	// another coordinator has started a new attempt: follow it; the records the nodes tell once the next poll has
 	// told them of it will count
@@ -312,14 +330,11 @@ void Coordinator::period()
 		v.clear();
 	}
 	// Polling: it decides only in a period in which some node answered its latest poll. One that hears no node is the
-	// one cut off: the records it has stand for failure_timeout_ms after each node's last answer, and it would take the
-	// shards' nodes to have failed one shard after another while still counting the others there
-	bool answered = false;
-	for (int n = 0; n < layout.N && !answered; n++)
-		answered = nodes_.of(n).poll == polls_.poll_number();
-	if (answered && !v.empty()) {
+	// one cut off: the records it has stand while each node, asked, has not failed, and it would take the shards' nodes
+	// to have failed one shard after another while still counting the others there
+	if (nodes_.answered_latest() == polls_.poll_number() && !v.empty()) {
 		assignments.refresh(v);
-		ShardSummary summary(layout, request_id, attempt_, v);
+		ShardSummary summary(layout, request_id, attempt_, M + request.n_gen - 2, v);
 		// each node's place in the order of succession, among those that can be spared as the view has them
 		std::vector<char> spare(layout.N, 0);
 		for (const Assignments::Move &mv : assignments.possible_moves(summary))
@@ -329,13 +344,39 @@ void Coordinator::period()
 		// is pending, not by the backoff, and stay asked for through the periods that decide nothing: whenever the rest
 		// lets the decision go, it is on one poll
 		polls_.probes_cleared();
+		movers = false;
 		advance(summary);
 		assign(summary);
 		recompute_if_due(summary);
 	}
-	poll();
+	reps_ = representatives(v);
+	poll(reps_);
 	if (!done())
-		pull_tokens();
+		pull_tokens(reps_);
+}
+
+// Each shard's representative, the one its poll goes to (Polling): the farthest node of it in the view, ready, able to
+// progress in the attempt and not suspect (the farthest done, then holding its next step's input, then by number). Its
+// other nodes, not asked, are suspect two periods on: once it is silent, the shard has none, and every node of it is asked
+std::vector<int> Coordinator::representatives(const View &v) const
+{
+	std::vector<int> rep(layout.S, -1);
+	std::vector<std::pair<int32_t, bool>> best(layout.S);
+	for (const auto &[n, e] : v) {
+		const NodeRecord &r = e->record;
+		const int q = r.shard;
+		if (q < 0 || q >= layout.S || !r.ready || v.suspect(n))
+			continue;
+		const RequestStatus *sd = status_in(r, request_id);
+		if (!sd || sd->attempt != attempt_ || !sd->can_progress)
+			continue;
+		const std::pair<int32_t, bool> k{ sd->done, sd->has_input };
+		if (rep[q] < 0 || k > best[q]) {
+			rep[q] = n;
+			best[q] = k;
+		}
+	}
+	return rep;
 }
 
 // Advance: the completed checkpoint, by the checkpoints the locations that are alive have written (not suspect: told, it
@@ -372,7 +413,7 @@ std::vector<int> Coordinator::stalled_shards(const ShardSummary &summary) const
 {
 	std::vector<int> shards;
 	for (int q = 0; q < layout.S; q++)
-		if (summary.stalled(q, M + request.n_gen - 2))
+		if (summary.stalled(q))
 			shards.push_back(q);
 	return shards;
 }
@@ -383,11 +424,12 @@ std::vector<int> Coordinator::stalled_shards(const ShardSummary &summary) const
 bool Coordinator::probe_first(const std::vector<int> &shards, const View &v)
 {
 	bool on_poll = true;
-	for (int n = 0; n < layout.N; n++)
-		if (v.failed(n) && std::find(shards.begin(), shards.end(), nodes_.shard_of(n)) != shards.end()) {
-			polls_.probe(n);
-			on_poll = on_poll && polls_.absent(n, v);
-		}
+	for (int q : shards)
+		for (int n : nodes_.on(q))
+			if (v.failed(n)) {
+				polls_.probe(n);
+				on_poll = on_poll && polls_.absent(n, v);
+			}
 	return on_poll;
 }
 
@@ -417,10 +459,11 @@ void Coordinator::assign(ShardSummary &summary)
 	for (int q = 0; q < layout.S; q++) {
 		bool all_failed;
 		const bool none = assignments.without_node(q, summary, polls_, all_failed);
-		if (all_failed)	// a decision rests on whether they are alive: polled in every poll
-			for (int n = 0; n < layout.N; n++)
-				if (nodes_.shard_of(n) == q)
-					polls_.probe(n);
+		if (all_failed) {	// a decision rests on whether they are alive: polled in every poll; and on who can go
+			for (int n : nodes_.on(q))
+				polls_.probe(n);
+			movers = true;
+		}
 		if (!none)
 			continue;
 		std::vector<Assignments::Move> moves = assignments.movable(q, summary);
@@ -438,13 +481,12 @@ void Coordinator::assign(ShardSummary &summary)
 					       "ago, by its neighbours {:.1f})", id, request_id, q, x, rec.shard,
 					       cx.heard ? (now - cx.heard) / 1e9 : -1.0,
 					       nodes_.heard_by_neighbours(x) ? (now - nodes_.heard_by_neighbours(x)) / 1e9 : -1.0);
-		for (int n = 0; n < layout.N; n++)		// the shard's nodes it last knew: last heard, directly, by its neighbours
-			if (nodes_.shard_of(n) == q) {
-				const Contact &l = nodes_.contact(n);
-				std::format_to(std::back_inserter(line), "; node {} heard {:.1f} s ago, directly {:.1f}, by its neighbours {:.1f}", n,
-					       l.heard ? (now - l.heard) / 1e9 : -1.0, l.direct ? (now - l.direct) / 1e9 : -1.0,
-					       nodes_.heard_by_neighbours(n) ? (now - nodes_.heard_by_neighbours(n)) / 1e9 : -1.0);
-			}
+		for (int n : nodes_.on(q)) {	// the shard's nodes it last knew: last heard, directly, by its neighbours
+			const Contact &l = nodes_.contact(n);
+			std::format_to(std::back_inserter(line), "; node {} heard {:.1f} s ago, directly {:.1f}, by its neighbours {:.1f}", n,
+				       l.heard ? (now - l.heard) / 1e9 : -1.0, l.direct ? (now - l.direct) / 1e9 : -1.0,
+				       nodes_.heard_by_neighbours(n) ? (now - nodes_.heard_by_neighbours(n)) / 1e9 : -1.0);
+		}
 		io.log(line);
 		trace_transition(io, id, "SendAssignment", request_id, attempt_, "shard={} to={}", q, x);
 		Msg m = msg(MsgKind::assign);
@@ -478,15 +520,53 @@ void Coordinator::recompute(const ShardSummary &summary, const std::vector<int> 
 // comes from the one who needed it, as for the checkpoints: Drop). ask_neighbours: each node is asked of the nodes the
 // coordinator has not heard of for two poll periods that are its neighbours (on shards next to its own, as the coordinator
 // last knew them), those not failed first, then those heard of last the longest ago (to_ask_of); at most about_most in a
-// poll
-void Coordinator::poll()
+// poll.
+// Whom it goes to: each shard's representative (reps), which passes it on to its shard (poll_forward: the shard's nodes hear
+// the coordinator's word, without answering); of a shard without one (no node of it in the view can progress, or the one
+// that would is suspect: Recompute and Assign rest on every node of it), every node last known on it and those whose
+// storage holds it by the layout (where its checkpoints and weights are); the nodes on no shard (a coordinator's role, which
+// steps down for one before it in the order); the nodes assigned a shard and not yet seen to move; while a shard is without
+// a node, the nodes of the shards that have more than one (who can go to it: suspect, none would); and every node at the
+// start (nothing known: reps empty) and once it has every token (each is told: told_done). Of them, the failed ones by the
+// backoff, and those a pending decision rests on in every poll (PollSchedule::due). A poll a shard, not a poll a node: its
+// work and its datagrams are as many as the shards, but where a shard is in doubt
+void Coordinator::poll(const std::vector<int> &reps)
 {
 	const uint32_t latest = polls_.poll_number();
 	polls_.next(now);
 	const bool say_done = done() && !(simulation && simulation->hold_done);
-	if (say_done && !done_poll)
+	if (say_done && !done_poll) {	// every node alive to answer this poll or a later one (told_done)
 		done_poll = polls_.poll_number();
-	const std::vector<char> due = polls_.due(nodes_, now);
+		untold.assign(layout.N, 0);
+		for (int n = 0; n < layout.N; n++)
+			if (!nodes_.failed(n, now)) {
+				untold[n] = 1;
+				untold_n++;
+			}
+	}
+	std::vector<char> wanted(layout.N, reps.empty() || say_done ? 1 : 0);
+	if (!reps.empty() && !say_done) {
+		for (int q = 0; q < layout.S; q++)
+			if (reps[q] >= 0)
+				wanted[reps[q]] = 1;
+			else {
+				for (int n : nodes_.on(q))
+					wanted[n] = 1;
+				for (int n : stored_by[q])
+					wanted[n] = 1;
+			}
+		for (int n = 0; n < layout.N; n++)
+			if (nodes_.shard_of(n) < 0)
+				wanted[n] = 1;
+		for (int n : assignments.pending())
+			wanted[n] = 1;
+		if (movers)	// a shard without a node: who can go to it, the nodes of a shard that has more than one, asked
+			for (int q = 0; q < layout.S; q++)
+				if (nodes_.on(q).size() > 1)
+					for (int n : nodes_.on(q))
+						wanted[n] = 1;
+	}
+	const std::vector<char> due = polls_.due(nodes_, wanted, now);
 	const std::vector<int> asked = set.ask_neighbours && !say_done ? to_ask_of(due) : std::vector<int>{};
 	View v(nodes_, now);
 	int32_t least = -1, last = -1;
@@ -496,11 +576,12 @@ void Coordinator::poll()
 		last = last_stage_progress(v, layout, request_id, attempt_, last_token_step_);
 	}
 	const int32_t s = attempt_start(attempt_);
+	std::map<int, std::vector<int>> starts;	// by shard: where its checkpoint at the attempt's start is (PollSchedule::checkpoint_locations)
 	for (int n = 0; n < layout.N; n++) {
 		if (!due[n])
 			continue;
 		Msg m = msg(MsgKind::poll);
-		PollMsg poll{ polls_.poll_number(), completed_checkpoint_, least, last, say_done, PollData{} };
+		PollMsg poll{ polls_.poll_number(), completed_checkpoint_, least, last, say_done, false, false, PollData{} };
 		PollData &p = poll.data;
 		p.place = places[n];
 		const ViewEntry *f = v.of(n);
@@ -509,14 +590,22 @@ void Coordinator::poll()
 			p.tokens_from = std::min<int32_t>(sd ? std::max(sd->tokens, 0) : 0, (int32_t)tokens_.out().size());
 			for (size_t i = p.tokens_from; i < tokens_.out().size() && p.tokens.size() < poll_tokens_most; i++)
 				p.tokens.push_back(tokens_.out()[i]);
+			const int32_t q = nodes_.shard_of(n);
+			poll.forward = q >= 0 && q < layout.S && !reps.empty() && reps[q] == n;
 		}
 		for (int x : asked)
 			if (x != n && p.about.size() < about_most && layout.neighbours(nodes_.shard_of(n), nodes_.shard_of(x)))
 				p.about.push_back(x);
 		if (s >= 0 && f && f->record.shard >= 0 && f->record.shard < layout.S) {
 			const RequestStatus *sd = status_in(f->record, request_id);
-			if (!sd || sd->attempt != attempt_ || sd->done == no_step)
-				p.locations = polls_.checkpoint_locations(f->record.shard, s, n, v, latest);
+			if (!sd || sd->attempt != attempt_ || sd->done == no_step) {
+				auto [it, fresh] = starts.try_emplace(f->record.shard);
+				if (fresh)
+					it->second = polls_.checkpoint_locations(f->record.shard, s, -1, v, latest);
+				for (int x : it->second)
+					if (x != n && p.locations.size() < locations_most)
+						p.locations.push_back(x);
+			}
 		}
 		encode(m, poll);
 		ask_to(n, std::move(m));
@@ -541,12 +630,18 @@ std::vector<int> Coordinator::to_ask_of(const std::vector<char> &due) const
 
 bool Coordinator::told_done() const
 {
-	if (!done_poll)
-		return false;
-	for (int n = 0; n < layout.N; n++)
-		if (!nodes_.failed(n, now) && nodes_.of(n).poll < done_poll)
-			return false;
-	return true;
+	return done_poll && untold_n == 0;
+}
+
+uint64_t coordinator_most(const Layout &layout, size_t datagram_max)
+{
+	constexpr uint64_t map_node = 32 + 16;	// a std::map's or std::set's node besides its element: its links and colour, and malloc's
+	const uint64_t record = sizeof(ViewEntry) + datagram_max + 4 * 16;	// its lists' bytes, and malloc's for each
+	const uint64_t view = sizeof(Contact) + sizeof(uint64_t) + 1 + sizeof(uint64_t) + 2 * sizeof(int) + sizeof(int32_t) + sizeof(int) +
+			      map_node + sizeof(std::pair<uint64_t, int>);
+	const uint64_t polls = 3 * sizeof(uint32_t) + 1 + sizeof(int32_t) + 2 + map_node + sizeof(std::pair<int, const ViewEntry *>);
+	const uint64_t queued = sizeof(Msg) + datagram_max;
+	return (uint64_t)layout.N * (record + view + polls + queued);
 }
 
 }	// namespace protocol

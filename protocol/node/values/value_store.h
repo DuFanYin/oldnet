@@ -100,7 +100,8 @@ public:
 		return it == ys.end() ? no_token : it->second.token;
 	}
 	// how many generated tokens it holds, in order from the first (M: the prompt's steps; none while they are not known):
-	// what its record says (RequestStatus::tokens); those tokens (a coordinator it starts has them: CoordinatorStart)
+	// what its record says (RequestStatus::tokens), read with every record (runs: one lookup, whatever the steps);
+	// those tokens (a coordinator it starts has them: CoordinatorStart)
 	int32_t tokens_held(int32_t M) const;
 	std::vector<int32_t> tokens_in_order(int32_t M) const;
 	// the bytes of the values it holds, and the least step of one (INT32_MAX: none): kept as values come and go (every
@@ -183,6 +184,7 @@ private:
 	std::map<int32_t, Step> steps;		// by step: those with a value
 	size_t count = 0;			// values
 	std::map<int32_t, HeldToken> ys;	// every token, by the step that gives it
+	std::map<int32_t, int32_t> runs;	// ys's runs of consecutive steps: the first step, and the one after the last
 	uint64_t bytes_ = 0;			// of the values' data
 	struct Watched {
 		ValueName n;

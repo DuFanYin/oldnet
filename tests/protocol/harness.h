@@ -549,7 +549,7 @@ struct TestRequester : UplinkOf, protocol::Requester {
 // catching up
 inline protocol::TensorParallelGroups groups_of(const protocol::Node &n, const protocol::RequestDelivery &d)
 {
-	return protocol::TensorParallelGroups(d, n.pushing().records_for_pushing(d.request.id()), n.assignment().context(), n.link);
+	return protocol::TensorParallelGroups(d, n.assignment().context(), n.link);
 }
 inline bool pushes_by_record(const protocol::Node &n, const protocol::RequestDelivery &d, int x)
 {
@@ -583,12 +583,7 @@ inline const protocol::Contacts &contacts_of(const protocol::Node &n)
 }
 inline bool catching_up(const protocol::Node &n, const protocol::RequestDelivery &d, int x)
 {
-	return protocol::catching_up(d, n.pushing().records_for_pushing(d.request.id()), x, n.assignment().context());
-}
-// how late node n is now, as it measures it when it tells its neighbours (pushing_nodes.h, lateness)
-inline int32_t lateness(const protocol::Node &n, const protocol::NodeRequest &c)
-{
-	return protocol::lateness(c, n.assignment().context());
+	return protocol::catching_up(d, x, n.assignment().context());
 }
 // ... and of its own KV cache of c: whether it can progress; where n takes it from, with none, of the checkpoints its storage
 // holds; whether n pulls a checkpoint to take (start_source, fetching)
@@ -680,12 +675,18 @@ struct Scene {
 		memcpy(m.data.data(), &tok, 4);
 		c.message(t, std::move(m));
 	}
-	// the nodes of `who` answer the poll that is out, then the period at t runs, and what it sends goes (a period's polls
-	// and questions take a few milliseconds of the link up; the next event comes half a second on)
+	// the nodes of `who` that the poll out went to answer it (the others are not asked: Coordinator::poll), then the
+	// period at t runs, and what it sends goes (a period's polls and questions take a few milliseconds of the link up;
+	// the next event comes half a second on)
 	void period(uint64_t t, const std::map<int, protocol::NodeRecord> &who)
 	{
+		net.settle();
+		std::set<int> polled;
+		for (const auto *p : net.of(protocol::MsgKind::poll))
+			polled.insert(p->first);
 		for (const auto &[n, r] : who)
-			tell(t - S / 2, n, r);
+			if (polled.count(n))
+				tell(t - S / 2, n, r);
 		net.settle();
 		net.forget_sent();
 		c.tick(t);
@@ -720,8 +721,7 @@ inline protocol::Msg poll_msg(uint32_t r, uint64_t attempt, int32_t completed = 
 	protocol::Msg m = protocol::make_msg(protocol::MsgKind::poll, r, 0, 0, 0);
 	m.h.attempt = attempt;
 	m.h.src = src;
-	protocol::encode(m, protocol::PollMsg{ r, completed, protocol::attempt_start(attempt), last, false,
-					       protocol::PollData{ -1, 0, {}, {}, std::move(locations) } });
+	protocol::encode(m, protocol::PollMsg{ r, completed, protocol::attempt_start(attempt), last, false, false, false, protocol::PollData{ -1, 0, {}, {}, std::move(locations) } });
 	return m;
 }
 
@@ -732,7 +732,7 @@ inline uint16_t why_of(const protocol::Msg &m)
 }
 
 // node src's record, told for `why` (REC_*); one to a coordinator names its request (request_id)
-inline protocol::Msg record_msg(const protocol::NodeRecord &r, int src, uint16_t why = protocol::rec_periodic, uint32_t request_id = 0)
+inline protocol::Msg record_msg(const protocol::NodeRecord &r, int src, uint16_t why = protocol::rec_told, uint32_t request_id = 0)
 {
 	protocol::Msg m = protocol::make_msg(protocol::MsgKind::record, request_id, 0, 0, 0);
 	protocol::RecordMsg x;
@@ -744,7 +744,7 @@ inline protocol::Msg record_msg(const protocol::NodeRecord &r, int src, uint16_t
 }
 
 // the status of the one request in each record a node told node x for `why` (REC_*), in order
-inline std::vector<protocol::RequestStatus> told_status(const FakeIo &io, int x, uint16_t why = protocol::rec_periodic, Where w = Where::current())
+inline std::vector<protocol::RequestStatus> told_status(const FakeIo &io, int x, uint16_t why = protocol::rec_told, Where w = Where::current())
 {
 	std::vector<protocol::RequestStatus> out;
 	for (const auto &[y, m] : io.sent(w)) {
@@ -1071,9 +1071,8 @@ struct TestBed {
 			if (x != self)
 				told(x, x % layout.S, true);
 	}
-	// node x's record of request 1: on `shard`, its step done `done` (its compute side took took_ms on it), catching up, as late
-	// as it says (RequestStatus::for_pushing)
-	void told(int x, int shard, bool can_progress, int32_t done = -1, bool catching = false, int32_t late_ms = 0, int32_t took_ms = -1)
+	// node x's record of request 1: on `shard`, its step done `done`, catching up (RequestStatus::catching)
+	void told(int x, int shard, bool can_progress, int32_t done = -1, bool catching = false)
 	{
 		NodeRecord r;
 		Place &w = placed.try_emplace(x, Place{ shard, 1u << 20 }).first->second;
@@ -1084,8 +1083,7 @@ struct TestBed {
 		r.version = w.version;
 		r.counter = ++counter;
 		RequestStatus said{ 1, make_attempt(1, -1), done, can_progress };
-		said.for_pushing = catching ? catching_said : late_ms;
-		said.took_ms = took_ms;
+		said.catching = catching;
 		r.requests.push_back(said);
 		n->message(next(), record_msg(r, x));
 	}

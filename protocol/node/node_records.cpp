@@ -29,8 +29,8 @@ std::vector<NodeProgress> Node::can_progress_nodes(bool peers) const
 	return out;
 }
 
-// A MsgKind::record from a node, by why it is told: the anti-entropy's three (a digest, versions, others' records), or the
-// sender's own record (record_in)
+// A MsgKind::record from a node, by why it is told: the anti-entropy's three (a digest, versions, others' records), its
+// record asked for (answered with this node's), or the sender's own record (record_in)
 void Node::record_msg(const Msg &m, const ReturnPath &from)
 {
 	if (!layout.is_node(m.h.src))
@@ -42,11 +42,13 @@ void Node::record_msg(const Msg &m, const ReturnPath &from)
 		record_exchange.versions_msg(m);
 	else if (why == rec_of)
 		record_exchange.records_of_msg(m);
+	else if (why == rec_ask)
+		record_exchange.answer_ask(from);
 	else
 		record_in(m, from, why);
 }
 
-// The sender's own record (why: rec_periodic, rec_ready, rec_no): into the directory, and each request's part into its
+// The sender's own record (why: rec_told, rec_ready, rec_no): into the directory, and each request's part into its
 // PeerRecords; a "no" is its answer to a pull of this node's too
 void Node::record_in(const Msg &m, const ReturnPath &from, uint16_t why)
 {
@@ -89,9 +91,8 @@ void Node::record_in(const Msg &m, const ReturnPath &from, uint16_t why)
 			if (kv_cache_chain.take_start(c))	// the attempt's start taken, if it can be now
 				schedule(d);
 		}
-		c.heard.peers.record_in(src, PeerStatus{ s.attempt, s.done, s.can_progress, s.has_input, now, s.took_ms,
+		c.heard.peers.record_in(src, PeerStatus{ s.attempt, s.done, s.can_progress, s.has_input, now, s.catching,
 						   e.shard >= 0 && layout.last_stage(e.shard), s.retained_stages });
-		pushing_.record_in(c.id(), src, s.for_pushing);	// what it says for pushing: pushing's alone
 		if (why == rec_no && m.h.request_id == s.request_id && s.attempt == c.attempt())
 			Pulling(pulling, d).answer_in(from, rec.shard, s.can_progress, r.names, (int32_t)r.in_flight_ms);	// Pull: its answer to a pull of this node's
 	}
@@ -159,7 +160,8 @@ void Node::told_moved(std::vector<int> whom)
 	for (int n : own_record_.neighbours())
 		if (std::find(whom.begin(), whom.end(), n) == whom.end())
 			whom.push_back(n);
-	record_exchange.tell(rec_periodic, whom);
+	own_record_.news();	// they have it as it is now
+	record_exchange.tell(rec_told, whom);
 }
 
 // The coordinator's role (protocol/succession.h), every tick: a request it can take over (CoordinatorRole::can_take_over),
@@ -215,7 +217,7 @@ void Node::step_down(const NodeRequest &c, int to)
 void Node::coordinator_role_ends(uint32_t request_id)
 {
 	if (assignment_.coordinator_role_ends(request_id) && !assignment_.holds_coordinators())
-		record_exchange.tell(assignment_.ready() ? rec_ready : rec_periodic, own_record_.neighbours());
+		record_exchange.tell_neighbours(assignment_.ready() ? rec_ready : rec_told);
 }
 
 void Node::coordinator_ended(uint64_t t, uint32_t request_id)
@@ -239,7 +241,7 @@ void Node::loaded(uint64_t t, uint32_t load_epoch, bool ok)
 	}
 	assignment_.loaded();
 	if (assignment_.ready())
-		record_exchange.tell(rec_ready, own_record_.neighbours());	// and their records back at once
+		record_exchange.tell_neighbours(rec_ready);	// and their records back at once
 }
 
 // Its shard cannot be computed here: its load failed, or its weights or its tables' rows cannot be had of any node now

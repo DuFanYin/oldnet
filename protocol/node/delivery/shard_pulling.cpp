@@ -141,7 +141,7 @@ void ShardPulling::begin_ranges()
 	bool any = false;	// a holder alive that gives it, now or later
 	for (int x : node.directory.shard_holders(q)) {
 		const Holder &h = holders[x];
-		if (!node.layout.is_node(x) || !node.contacts.alive(x, now) || h.none)
+		if (!node.layout.is_node(x) || !node.contacts.alive(x) || h.none)
 			continue;
 		any = true;
 		if (node.clock.reached(h.again_at))

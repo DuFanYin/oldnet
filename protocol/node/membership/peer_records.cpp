@@ -48,6 +48,12 @@ void PeerRecords::attempt_begins(uint64_t attempt)
 void PeerRecords::record_in(int x, const PeerStatus &s)
 {
 	changes_++;
+	const auto had = peers.find(x);
+	if (had == peers.end() ? !s.retained_stages.empty() : had->second.retained_stages != s.retained_stages)
+		retained_changes_++;
+	if (had == peers.end() || had->second.attempt != s.attempt || had->second.can_progress != s.can_progress ||
+	    had->second.catching != s.catching)
+		standing_changes_++;
 	peers.insert_or_assign(x, s);
 	if (s.last_stage && s.done != no_step) {
 		auto [it, fresh] = last_stage_done.try_emplace(s.attempt, s.done);
@@ -58,6 +64,11 @@ void PeerRecords::record_in(int x, const PeerStatus &s)
 void PeerRecords::forget(int x)
 {
 	changes_++;
+	if (const auto had = peers.find(x); had != peers.end()) {
+		standing_changes_++;
+		if (!had->second.retained_stages.empty())
+			retained_changes_++;
+	}
 	peers.erase(x);
 }
 

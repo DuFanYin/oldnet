@@ -171,18 +171,17 @@ void Node::kv_cache_msg(RequestDelivery &d, Msg &m, const ReturnPath &from)
 }
 
 // A KV cache taken (KvCacheChain: TakeStart of a checkpoint, CatchUp), and what follows: what delivery learned of
-// what it waited for goes, so do the KV cache it was to give the nodes that asked and the one it was given, and what it
-// said for pushing; the values trimmed (Retain); it begins to catch up, and its record, told at once (lag_begins), says
-// what it holds now: the KV cache, no wait at a lost value, no KV cache coming. Then the request goes on (the caller's
+// what it waited for goes, so do the KV cache it was to give the nodes that asked and the one it was given; the values
+// trimmed (Retain); it begins to catch up (lag_begins), and its record, told as news at the tick's end, says what it
+// holds now: the KV cache, no wait at a lost value, no KV cache coming. Then the request goes on (the caller's
 // scheduling: the head's rows being computed, forgotten with the KV cache it had, given again if some are due, then the
-// next step). DropValues here closes the transition, as the model has it close every action (the loop has it
-// every tick besides): the record lag_begins tells reads the values it keeps, so the trimming comes first.
+// next step). DropValues here closes the transition, as the model has it close every action (the loop has it every
+// tick besides).
 void Node::kv_cache_taken(RequestDelivery &d)
 {
 	wait_changed(d);
 	d.transfer.giving_ends();
 	d.transfer.transfer_ends();
-	pushing_.kv_cache_changed(d.request.id());
 	drop_values(d);
 	lag_begins(d);
 }

@@ -248,7 +248,7 @@ TEST(checkpoints_node)
 	// checkpoint is in flight from it (name_in_flight): no lost value while it is alive. Heard no more, it has failed and
 	// the lost value comes.
 	poll(13 * S, make_attempt(5, 10), 4);
-	CHECK(!c.kv_cache().held() && fetching(n, c) && node_can_progress(c, n.assignment().ready()) && !contacts_of(n).alive(3, n.clock().now()));
+	CHECK(!c.kv_cache().held() && fetching(n, c) && node_can_progress(c, n.assignment().ready()) && !contacts_of(n).alive(3));
 	const uint64_t t0 = 15 * S, half = ms_ns(set.ask_after_ms) / 2;
 	uint64_t t = 13 * S;
 	for (; t < t0 - ms_ns(set.ask_after_ms); t += n.tick_ns())
@@ -256,7 +256,7 @@ TEST(checkpoints_node)
 	CHECK(d.asked.wide());		// it pulls from everyone, long before node 0's "no"
 	for (; t < t0; t += n.tick_ns())
 		n.tick(t);
-	CHECK(!c.wait().lost() && !contacts_of(n).alive(0, n.clock().now()));
+	CHECK(!c.wait().lost() && !contacts_of(n).alive(0));
 	r0.requests = { RequestStatus{ 1, make_attempt(5, 10), no_step, false } };
 	auto no0 = [&](uint64_t t) {
 		r0.counter++;
@@ -269,7 +269,7 @@ TEST(checkpoints_node)
 		n.tick(t);
 		early = early || c.wait().lost();
 	}
-	CHECK(!early && contacts_of(n).alive(0, n.clock().now()) && node_can_progress(c, n.assignment().ready()));	// the answers have not settled
+	CHECK(!early && contacts_of(n).alive(0) && node_can_progress(c, n.assignment().ready()));	// the answers have not settled
 	NodeRecord r3 = r0;
 	r3.shard = 3;
 	Msg rec3 = make_msg(MsgKind::record, 1, 0, 0, 0);
@@ -283,14 +283,14 @@ TEST(checkpoints_node)
 		n.tick(t);
 		early = early || c.wait().lost();
 	}
-	CHECK(!early && contacts_of(n).alive(3, n.clock().now()) && node_can_progress(c, n.assignment().ready()));
+	CHECK(!early && contacts_of(n).alive(3) && node_can_progress(c, n.assignment().ready()));
 	dead = false;
 	for (uint64_t t = t0 + 3 * S; t < t0 + 3 * S + ms_ns(set.failure_timeout_ms) + 2 * S && !dead; t += n.tick_ns()) {
 		no0(t);
 		n.tick(t);
 		dead = c.wait().lost();
 	}
-	CHECK(dead && !contacts_of(n).alive(3, n.clock().now()) && !node_can_progress(c, n.assignment().ready()));
+	CHECK(dead && !contacts_of(n).alive(3) && !node_can_progress(c, n.assignment().ready()));
 }
 
 // The completed checkpoint, a node's: the greatest a poll told, of any attempt (it belongs to none: it only rises). Its

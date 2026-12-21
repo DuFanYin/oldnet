@@ -38,16 +38,17 @@ static bool get_names(WireReader &r, std::vector<ValueName> &names)
 	return r.ok;
 }
 
-// a RequestStatus's flags in one word: 1 it can progress, 2 it holds its next step's input, 8 the request is over there
+// a RequestStatus's flags in one word: 1 it can progress, 2 it holds its next step's input, 4 it is catching up, 8 the request is over there
 static uint32_t said_bits(const RequestStatus &s)
 {
-	return (s.can_progress ? 1u : 0u) | (s.has_input ? 2u : 0u) | (s.over ? 8u : 0u);
+	return (s.can_progress ? 1u : 0u) | (s.has_input ? 2u : 0u) | (s.catching ? 4u : 0u) | (s.over ? 8u : 0u);
 }
 
 static void said_from_bits(RequestStatus &s, uint32_t b)
 {
 	s.can_progress = b & 1;
 	s.has_input = b & 2;
+	s.catching = b & 4;
 	s.over = b & 8;
 }
 
@@ -75,8 +76,6 @@ static std::vector<char> pack_record(const NodeRecord &rec, const std::vector<Va
 		w.put<int32_t>(s.done);
 		w.put<uint32_t>(said_bits(s));
 		w.put<int32_t>(s.tokens);
-		w.put<int32_t>(s.took_ms);
-		w.put<int32_t>(s.for_pushing);
 		w.put<int32_t>((int32_t)s.retained_stages.size());
 		for (int32_t g : s.retained_stages)
 			w.put<int32_t>(g);
@@ -122,7 +121,7 @@ static bool unpack_record(const std::vector<char> &d, NodeRecord &rec, std::vect
 		s.written = r.get<uint8_t>() != 0;
 	}
 	k = r.get<int32_t>();
-	if (!r.ok || k < 0 || (size_t)k * 36 > r.left)
+	if (!r.ok || k < 0 || (size_t)k * 28 > r.left)
 		return false;
 	rec.requests.resize(k);
 	for (RequestStatus &s : rec.requests) {
@@ -131,8 +130,6 @@ static bool unpack_record(const std::vector<char> &d, NodeRecord &rec, std::vect
 		s.done = r.get<int32_t>();
 		said_from_bits(s, r.get<uint32_t>());
 		s.tokens = r.get<int32_t>();
-		s.took_ms = r.get<int32_t>();
-		s.for_pushing = r.get<int32_t>();
 		const int32_t g = r.get<int32_t>();
 		if (!r.ok || g < 0 || (size_t)g * 4 > r.left)
 			return false;
@@ -676,6 +673,12 @@ void encode(Msg &m, const DigestMsg &d)
 	m.data = pack_digest(d.digests);
 }
 
+void encode(Msg &m, const RecordAskMsg &)
+{
+	m.h.flags = (uint16_t)((m.h.flags & heard_flag) | rec_ask);
+	m.data.clear();
+}
+
 bool decode(const Msg &m, int groups, DigestMsg &d)
 {
 	return unpack_digest(m.data, groups, d.digests);
@@ -687,7 +690,8 @@ void encode(Msg &m, const PollMsg &p)
 	m.h.pos = p.completed_checkpoint;
 	m.h.aux = p.lowest_progress;
 	m.h.aux2 = (uint32_t)(p.last_stage_progress + 1);
-	m.h.flags = (uint16_t)((m.h.flags & heard_flag) | (p.done ? poll_done : 0));
+	m.h.flags = (uint16_t)((m.h.flags & heard_flag) | (p.done ? poll_done : 0) | (p.forward ? poll_forward : 0) |
+			       (p.forwarded ? poll_forwarded : 0));
 	m.data = pack_poll(p.data);
 }
 
@@ -698,6 +702,8 @@ bool decode(const Msg &m, PollMsg &p)
 	p.lowest_progress = m.h.aux;
 	p.last_stage_progress = (int32_t)m.h.aux2 - 1;
 	p.done = (m.h.flags & poll_done) != 0;
+	p.forward = (m.h.flags & poll_forward) != 0;
+	p.forwarded = (m.h.flags & poll_forwarded) != 0;
 	return unpack_poll(m.data, p.data);
 }
 

@@ -21,7 +21,7 @@ NodeObservation observe(const Node &n)
 		const NodeRequest &c = d.request;
 		f.requests[r] = NodeObservation::Request{ c.shape().has_request(), c.attempt(), c.heard.peers.low_watermark(), c.over(), c.kv_cache().held(),
 						    c.kv_cache().done(), c.computing().on(), c.computing().step(), c.wait().values().size(),
-						    c.values().size(), !d.receiving.none_incoming(), d.catching.catching_up(), d.catching.caught_up() };
+						    c.values().size(), !d.receiving.none_incoming() };
 	}
 	f.pushing_kept = n.pushing().requests_kept();
 	f.policies_kept = n.policies().requests_kept();
@@ -98,9 +98,6 @@ std::vector<std::string> NodeChecks::check(const NodeObservation &f)
 		if (c.computing && (!f.ready || !c.kv_cache_held || c.computing_step != c.kv_cache_done + 1))
 			say("request {}: computes step {}, ready {:d}, its KV cache {} after step {}", r, c.computing_step, f.ready,
 			    c.kv_cache_held ? "held" : "not held", c.kv_cache_done);
-		// caught up only after catching up
-		if (c.caught_up && !c.catching_up)
-			say("request {}: caught up, not catching up", r);
 	}
 	return bad;
 }

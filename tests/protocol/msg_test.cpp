@@ -12,7 +12,8 @@ static bool same(const NodeRecord &a, const NodeRecord &b)
 		if (a.requests[i].request_id != b.requests[i].request_id || a.requests[i].attempt != b.requests[i].attempt || a.requests[i].done != b.requests[i].done ||
 		    a.requests[i].can_progress != b.requests[i].can_progress || a.requests[i].has_input != b.requests[i].has_input ||
 		    a.requests[i].tokens != b.requests[i].tokens ||
-		    a.requests[i].over != b.requests[i].over || a.requests[i].retained_stages != b.requests[i].retained_stages)
+		    a.requests[i].over != b.requests[i].over || a.requests[i].retained_stages != b.requests[i].retained_stages ||
+		    a.requests[i].catching != b.requests[i].catching)
 			return false;
 	for (size_t i = 0; i < a.heard.size(); i++) {
 		const NeighbourReport &x = a.heard[i], &y = b.heard[i];
@@ -42,7 +43,7 @@ TEST(packing)
 	r.counter = 99;
 	r.stores = { 7, 8, 11 };
 	r.checkpoints = { CheckpointEntry{ 1, 7, 0 }, CheckpointEntry{ 1, 3, 32, false } };
-	r.requests = { RequestStatus{ 1, 4, 17, true, true, 18, false, { 2, 3 }, 250, 31 },
+	r.requests = { RequestStatus{ 1, 4, 17, true, true, 18, false, { 2, 3 }, true },
 		       RequestStatus{ 2, 1ULL << 40, no_step, false, false, 0, true },
 		       RequestStatus{ 9, 1, -1, true, false, 0x7fffffff, false, { 0 } } };
 	r.heard = { NeighbourReport{ 4, 120, 3, true, 2u << 20 | 1, 41, true, RequestStatus{ 1, 4, 16, false, true, 0, false } },
@@ -152,7 +153,7 @@ TEST(packing)
 	// it knows and whether it is done in the header; the node's place in the order of succession, the tokens from the
 	// first it lacks, the nodes it asks of and the locations it tells in the data, each section counted, none left out
 	{
-		PollMsg a{ 17, 32, 16, 40, false, PollData{ 2, 5, { 70, 71 }, { 3, 0, 447 }, { 5, 9, 2 } } }, b;
+		PollMsg a{ 17, 32, 16, 40, false, false, false, PollData{ 2, 5, { 70, 71 }, { 3, 0, 447 }, { 5, 9, 2 } } }, b;
 		Msg m = make_msg(MsgKind::poll, 1, 0, 0, 0);
 		encode(m, a);
 		CHECK(m.h.step == 17 && m.h.pos == 32 && m.h.aux == 16 && m.h.aux2 == 41 && m.h.flags == 0);
@@ -164,7 +165,7 @@ TEST(packing)
 			c.data.resize(k);
 			CHECK(!decode(c, b) && b.number == 17);
 		}
-		a = PollMsg{ 0, -1, -1, -1, true, PollData{ -1, 0, {}, { 3 }, {} } };
+		a = PollMsg{ 0, -1, -1, -1, true, false, false, PollData{ -1, 0, {}, { 3 }, {} } };
 		encode(m, a);
 		CHECK(m.h.flags == poll_done && m.h.aux2 == 0 && decode(m, b) && b.done && b.last_stage_progress == -1 && b.data.place == -1 &&
 		      b.data.tokens.empty() && b.data.about == std::vector<int>{ 3 } && b.data.locations.empty());
@@ -354,7 +355,7 @@ TEST(one_datagram)
 {
 	const size_t max = (size_t)default_link.datagram_max;
 	const int N = 1601, G = 20;
-	PollMsg p{ 1, 10, 9, 8, false, PollData{} };
+	PollMsg p{ 1, 10, 9, 8, false, false, false, PollData{} };
 	p.data.place = 3;
 	p.data.tokens.assign(poll_tokens_most, 7);
 	p.data.about.assign(about_most, N - 1);

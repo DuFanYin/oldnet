@@ -26,20 +26,28 @@ struct ReturnPath {
 struct Contact {
 	uint64_t heard = 0;		// the last message of any kind from it (0: none)
 	uint64_t direct = 0;		// ... that came directly, not passed on by a third node
-	uint64_t unheard = 0;		// when this endpoint first sent it a message directly since it last said
-					// it heard this endpoint directly (0: none since)
+	uint64_t sent = 0;		// the last message this endpoint sent it directly (0: none)
+	uint64_t unheard = 0;		// when this endpoint first sent it a message directly since it last said it heard this
+					// endpoint directly (0: none since)
+	uint64_t unanswered = 0;	// ... first asked it a question directly since then (0: none since)
+	uint64_t denied = 0;		// when it last said, directly, that it did not hear this endpoint though this endpoint
+					// had sent it something it should have heard by then (0: not since it last said it did)
 	uint64_t relayed = 0;		// when a question to it was last also sent through others
 	int through = -1;		// the node that last passed on a message from it: one that hears it
 	uint64_t through_t = 0;		// ... when
 
-	// a message from it: directly, or passed on by node `via`; heard_you: it said it heard this endpoint (heard_flag)
-	void heard_from(uint64_t now, bool directly, bool heard_you, int via = -1)
+	// a message from it: directly, or passed on by node `via`; heard_you: it said it heard this endpoint directly within two
+	// poll periods (heard_flag). Not said, it denies only what it should have heard: this endpoint's last message to it
+	// went within those two periods and two trips (trip_ms) before; silence from this endpoint is no evidence
+	void heard_from(const Settings &set, uint64_t now, bool directly, bool heard_you, int via = -1)
 	{
 		heard = now;
 		if (directly)
 			direct = now;
 		if (directly && heard_you)
-			unheard = 0;
+			unheard = unanswered = denied = 0;
+		else if (directly && unheard && sent && now - sent >= 2 * ms_ns(set.trip_ms) && now - sent <= 2 * ms_ns(set.poll_ms))
+			denied = now;
 		if (!directly && via >= 0) {
 			through = via;
 			through_t = now;
@@ -48,48 +56,60 @@ struct Contact {
 	// a message to it, directly
 	void sent_to(uint64_t now)
 	{
+		sent = now;
 		if (!unheard)
 			unheard = now;
+	}
+	// ... a question (with sent_to): it has an answer, which says whether it hears this endpoint
+	void asked(uint64_t now)
+	{
+		if (!unanswered)
+			unanswered = now;
 	}
 	// heard from within failure_timeout_ms
 	bool alive(const Settings &set, uint64_t now) const { return heard && now - heard <= ms_ns(set.failure_timeout_ms); }
 	// heard from directly within the last two poll periods (what is sent to it says so: heard_flag)
 	bool hears(const Settings &set, uint64_t now) const { return direct && now - direct <= 2 * ms_ns(set.poll_ms); }
-	// it hears this endpoint, as far as it said: it has not left unsaid for two poll periods since this endpoint
-	// sent it something directly (unheard)
-	bool hears_back(const Settings &set, uint64_t now) const
+	// it does not hear this endpoint, as it shows: what was sent it directly for two poll periods is not heard, a question
+	// of them unanswered directly for two periods, or it denied lately (denied: within two periods). Silence alone shows
+	// nothing: what is pushed or told is not answered
+	bool unheard_long(const Settings &set, uint64_t now) const
 	{
-		return !unheard || now - unheard <= 2 * ms_ns(set.poll_ms);
+		const uint64_t wait = 2 * ms_ns(set.poll_ms);
+		return unheard && now - unheard > wait && ((unanswered && now - unanswered > wait) || (denied && now - denied <= wait));
 	}
+	// it hears this endpoint, as far as it shows (unheard_long)
+	bool hears_back(const Settings &set, uint64_t now) const { return !unheard_long(set, now); }
 	// the two hear each other: what goes to it arrives, as far as either knows
 	bool both_ways(const Settings &set, uint64_t now) const { return hears(set, now) && hears_back(set, now); }
-	// does a question to it also go through others (relay.cpp); since: when the asker started; alive: whether
-	// the asker takes it to be alive. When it does, relayed is now
-	bool relay_due(const Settings &set, uint64_t now, uint64_t since, bool alive);
+	// does a question to it also go through others (relay.cpp). When it does, relayed is now
+	bool relay_due(const Settings &set, uint64_t now);
 };
 
 // The nodes a question from endpoint `self` to endpoint n also goes through, a node's question or a coordinator's: the
-// first `most`, in the one order (protocol/order.h), of the nodes other than the two that are alive by what self
-// heard of them (contact(x), x a node). Evidence that x hears n: 2, it passed on to self a message from n within
-// failure_timeout_ms (contact(n).through), or hears(x) (a coordinator: x said it heard from n within failure_timeout_ms); 1, it is on a shard
-// next to n's (shard(x): the shard self has endpoint x on, -1 for a coordinator; Layout::neighbours). Busy: not known of
-// a relay.
-std::vector<int> relays_to(const Layout &layout, const Settings &set, int self, int n, uint64_t now, int most,
+// first `most`, in the one order (protocol/order.h), of those that can hear n by what self knows, other than the two,
+// heard from within failure_timeout_ms (Contact::alive): the node that last passed on to self a message from n
+// (contact(n).through), and `near`, the nodes on the shards next to n's (the asker's directory or view: k·P of them,
+// whatever N is). Evidence that x hears n: 2, it passed on to self a message from n within failure_timeout_ms, or
+// hears(x) (a coordinator: x said it heard from n within failure_timeout_ms); 1, it is on a shard next to n's (shard(x):
+// the shard self has endpoint x on, -1 for a coordinator; Layout::neighbours). Busy: not known of a relay.
+std::vector<int> relays_to(const Layout &layout, const Settings &set, int self, int n, uint64_t now, int most, const std::vector<int> &near,
 			   const std::function<const Contact &(int)> &contact, const std::function<int(int)> &shard,
 			   const std::function<bool(int)> &hears = {});
 
 // How an answer to a question goes, the same for a node's (Transport::answer) and a coordinator's (Coordinator::answer): the way its
 // question came, through the node that passed it on (wrapped: a MsgKind::relay to `to`, which passes it on to the asker);
-// one to a question that came directly goes directly, and also through others (`others`) when relay_due(asker) says
-// so, as a question would: across a one-way fault the asker's question comes directly, the
-// answer does not go back directly, and a copy of the question that came through others may not be answered (what was
-// sent for the first is in flight). relay_due is asked only then (asking it counts as relaying: Contact::relay_due).
+// one to a question that came directly goes directly, and also through others (`others`) when the asker does not hear
+// this endpoint, as it shows (unheard(asker): Contact::unheard_long): across a one-way fault the asker's question comes
+// directly, the answer does not go back directly, and a copy of the question that came through others may not be
+// answered (what was sent for the first is in flight). Not held back as a question is (Contact::relay_due): an answer
+// goes only to an endpoint that asked
 struct AnswerRoute {
 	int to = -1;
 	bool wrapped = false;
 	bool others = false;
 };
-AnswerRoute answer_route(const ReturnPath &asker, const Settings &set, const std::function<bool(int)> &relay_due);
+AnswerRoute answer_route(const ReturnPath &asker, const Settings &set, const std::function<bool(int)> &unheard);
 
 // its messages
 Msg relay_wrap(Msg &&w, int to, const Msg &m);

@@ -22,7 +22,7 @@ TEST(checkpoint_sources)
 		Msg m = make_msg(MsgKind::poll, 1, 0, 0, 0);
 		m.h.attempt = attempt;
 		m.h.src = 8;
-		encode(m, PollMsg{ 1, completed, attempt_start(attempt), last, false, PollData{ -1, 0, {}, {}, locations } });
+		encode(m, PollMsg{ 1, completed, attempt_start(attempt), last, false, false, false, PollData{ -1, 0, {}, {}, locations } });
 		n.message(++t, std::move(m));
 	};
 	auto said = [&]() { return n.own_record().record(true, 1).requests.at(0); };
@@ -93,10 +93,10 @@ TEST(checkpoint_sources)
 	CHECK(!io.logged("WRONG"));
 }
 
-// A suspect location, The start: shard 3's checkpoints are on node 3 alone, which answers until 2 s (heard at 1.5 s), when
-// the completed checkpoint is 8. Shard 2's nodes cannot progress from 5 s: the start would be step 8 with node 3 there and the
-// empty KV cache without it, so the recomputation waits for node 3, failed at 6 s, and starts from the empty KV cache (not
-// from step 8 at 5 s, which nobody but node 3 holds).
+// A suspect location, The start: shard 3's checkpoints are on node 3 alone, which answers until 1.5 s (asked at 2 s), when
+// the completed checkpoint is 8. Shard 2's nodes cannot progress from 4.5 s: the start would be step 8 with node 3 there and
+// the empty KV cache without it, so the recomputation waits for node 3, failed at 7 s, and starts from the empty KV cache
+// (not from step 8 at 5 s, which nobody but node 3 holds).
 TEST(missing_source)
 {
 	Scene s(2, 40);
@@ -119,6 +119,8 @@ TEST(missing_source)
 	s.period(5 * S, with_checkpoints(who));
 	CHECK(s.c.counts().recomputations.empty() && s.net.poll.completed_checkpoint == 8);
 	s.period(6 * S, with_checkpoints(who));
+	CHECK(s.c.counts().recomputations.empty());
+	s.period(7 * S, with_checkpoints(who));
 	CHECK(s.c.counts().recomputations.size() == 1 && s.c.attempt() == make_attempt(2, -1));
 }
 
@@ -154,7 +156,7 @@ TEST(first_step_while_loading)
 			r.version = 1u << 20;
 			r.counter = ++counter[x];
 			r.requests = { RequestStatus{ 1, a, 2, true } };
-			Msg m = record_msg(r, x, no.empty() ? rec_periodic : rec_no);
+			Msg m = record_msg(r, x, no.empty() ? rec_told : rec_no);
 			m.h.request_id = 1;
 			m.data = record_data(r, no);
 			n.message(std::max(t, io.now), std::move(m));	// as it comes: the device's time, once what it answers has left

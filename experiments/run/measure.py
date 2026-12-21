@@ -132,12 +132,17 @@ def memory_from_tsv(text, cgroups):
 
 
 def budget_of(text):
-    """{stage: (running, loading, peak) in MiB} from model-info --budget's lines (runtime/node/budget.h)"""
-    out = {}
+    """{stage: (running, loading, peak) in MiB} from model-info --budget's lines (runtime/node/budget.h), each by the
+    name its header gives its column, the parts in brackets aside: a budget of any version the same"""
+    names, out = None, {}
     for line in text.splitlines():
-        f = line.split()
-        if len(f) >= 18 and f[0] == "stage":
-            out[int(f[1])] = (float(f[13]), float(f[14]), float(f[17]))
+        if line.startswith("# stage "):
+            names = [t.split("(")[0] for t in line[2:].split(";")[0].split() if not t.startswith(("(", "+"))]
+            continue
+        f = [t for t in line.split() if not (t.startswith("(") or t.endswith(")"))]
+        if names and len(f) > len(names) and f[0] == "stage":
+            v = dict(zip(names, f[1:], strict=False))
+            out[int(v["stage"])] = (float(v["running"]), float(v["loading"]), float(v["peak"]))
     return out
 
 

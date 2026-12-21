@@ -81,13 +81,16 @@ constexpr int shard_ranges_in_turn = 2;
 // P - 1 ranks' partial sums of one all-reduce, and the head's input; what it asked in pieces (checkpoints, KV caches):
 // its link down's window at the longest round trip (Downlink::window, twice trip_ms); a chunk's rows of the tables (on a
 // stage that reads tables it does not hold: TableRowsPulling); and small_datagrams of other kinds at once (records,
-// questions, answers, polls: a choice, room for that many besides). sum_token, hand_token, head_token, rows_token: the
+// questions, answers, polls: a choice, room for that many besides; among them, of the answers to a node that became
+// ready, ready_answers_a_tick a tick at most, however many neighbours it has: RecordExchange::ready_answer). sum_token,
+// hand_token, head_token, rows_token: the
 // largest partial sum a token, what a stage hands on a token, the head's input, the most a token's rows of a stage's tables
 // are (0: not known: a coordinator, a requester; none)
 struct DatagramRoom {
 	int64_t in = 0, out = 0;
 };
 constexpr int64_t small_datagrams = 128;
+constexpr int64_t ready_answers_a_tick = small_datagrams / 4;
 DatagramRoom datagram_room(const Layout &layout, const Link &link, const Settings &set, uint64_t sum_token, uint64_t hand_token,
 			   uint64_t head_token, uint64_t rows_token);
 

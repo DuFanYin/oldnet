@@ -104,11 +104,19 @@ class Memory(unittest.TestCase):
                       "130.0 MiB, anonymous 120.0, socket 1.0", lines)
 
     def test_budget(self):
-        b = budget_of("# stage layers ...\n"
-                      "stage 0 0-39  100.00 1.00 1.00 1.00 1.00 1.00 1.00 2.00 2.50 0.30  150.00  "
-                      "140.00 (10.00 3.00)  150.00  read 50.00  tables 1.00\n"
+        b = budget_of("# stage layers  weights kv_cache kept flight graphs network checkpoints nodes scratch fixed "
+                      "pages  running  loading(+buffers +fixed)  coordinator(+itself)  peak  (MiB); read a token "
+                      "(MiB); tables stored (GiB)\n"
+                      "stage 0 0-39  100.00 1.00 1.00 1.00 1.00 1.00 1.00 0.20 1.80 2.50 0.30  150.00  "
+                      "140.00 (10.00 3.00)  145.00 (0.80)  150.00  read 50.00  tables 1.00\n"
                       "heaviest stage 0: 150.00 MiB of 200.00: fits by 50.00 MiB\n")
         self.assertEqual(b, {0: (150.0, 140.0, 150.0)})
+        # an older budget's columns, by their names the same
+        old = budget_of("# stage layers  weights state kept flight graphs network checkpoints fixed  running  "
+                        "loading(+buffers +fixed)  peak  (MiB); read a token (MiB); tables stored (GiB)\n"
+                        "stage 0 0-39  100.00 1.00 1.00 1.00 1.00 1.00 1.00 2.50  120.00  "
+                        "130.00 (10.00 3.00)  130.00  read 50.00  tables 1.00\n")
+        self.assertEqual(old, {0: (120.0, 130.0, 130.0)})
         lines = memory_lines(memory_from_tsv(self.TSV, cgroups=True), 1, 2, b)
         self.assertIn("  memory against the budget (budget.txt), the least margin: anonymous + socket + kernel at one "
                       "look against running, 7.0 MiB (node 0, stage 0: 143.0 of 150.0)", lines)

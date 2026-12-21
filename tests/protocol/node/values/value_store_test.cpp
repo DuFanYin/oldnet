@@ -374,3 +374,28 @@ TEST(low_watermark_each_tick)
 	CHECK(!c.values().has(p1));		// step 1 <= 5 - retention_steps: outside retention
 	CHECK(!io.logged("WRONG"));
 }
+
+// The generated tokens it holds in order from the first (tokens_held, which every record says): the run from the
+// prompt's last step, kept as tokens come in any order at the one way in (set_token), read in one lookup; a gap ends it
+TEST(tokens_held_runs)
+{
+	ValueStore v;
+	const int32_t M = 3;	// the prompt's steps: the first generated token is step 2's
+	auto set = [&](int32_t step) { v.set_token(step, 10 * step, 0, false, 1, 1); };
+	CHECK(v.tokens_held(M) == 0);
+	set(4);			// steps 4 and 5 first: step 2's missing
+	set(5);
+	CHECK(v.tokens_held(M) == 0);
+	set(2);
+	CHECK(v.tokens_held(M) == 1);
+	set(3);			// the two runs joined
+	CHECK(v.tokens_held(M) == 4 && v.tokens_in_order(M) == (std::vector<int32_t>{ 20, 30, 40, 50 }));
+	set(3);			// again: as it was
+	CHECK(v.tokens_held(M) == 4);
+	set(1);			// a step before: the run from step 2 as it was, longer from step 1
+	CHECK(v.tokens_held(M) == 4 && v.tokens_held(2) == 5);
+	set(7);			// after a gap
+	CHECK(v.tokens_held(M) == 4);
+	set(6);
+	CHECK(v.tokens_held(M) == 6 && v.tokens_held(0) == 0);
+}

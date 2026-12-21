@@ -469,25 +469,3 @@ TEST(slice_producer_failed)
 	CHECK(c.values().has(s1) && c.values().at(s1).mine && !d.receiving.incoming(s1));
 	CHECK(!b.io.logged("WRONG"));
 }
-
-// How long the compute side took on a step (StepComputation::computed, KvCacheState::took): from when it was given the
-// step, or an all-reduce's sum or what to add, to when it gave a partial sum (or a slice of the sum) or did the step; its
-// waits for the all-reduces taken off. Node 4 (shard 0, stage 0 of two, two shards a stage), step 2 begun as step 1 was
-// done: its partial sum of all-reduce 0 100 ms on, shard 1's at 400 ms, given it to add; it adds, goes on with the sum
-// whole and does the step at 450 ms: 150 ms
-TEST(time_computing)
-{
-	TestBed b(4, 2, { 70, 71, 72, 73 });
-	const NodeRequest &c = b.c();
-	TestNode &n = *b.n;
-	b.step_to(1);
-	const uint64_t t0 = b.t;
-	CHECK(c.computing().on() && c.computing().step() == 2);
-	n.partial_out(t0 + ms_ns(100), n.assignment().load_epoch(), 1, c.kv_cache().version(), 2, 0, { 3, 1, 1 });
-	n.message(t0 + ms_ns(400), value_from(ValueName{ v_partial, 0, 1, 2 }, { 4, 1, 1 }, 5));
-	CHECK(b.io.adds.size() == 1 && c.computing().computed() == ms_ns(100));
-	n.sum_out(t0 + ms_ns(401), n.assignment().load_epoch(), 1, c.kv_cache().version(), 2, 0, { 7, 2, 2 });
-	step_done(n, t0 + ms_ns(450), 1, c.kv_cache().version(), 2);
-	CHECK(c.kv_cache().done() == 2 && c.kv_cache().took(2) == ms_ns(150));
-	CHECK(!b.io.logged("WRONG"));
-}

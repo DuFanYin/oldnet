@@ -21,8 +21,8 @@ PROG = "experiments.run"
 RUN_REF = ROOT / "runs" / "ref" / "runtime"    # the runs' references (cli.references())
 RUNS = ROOT / "runs" / "runtime"
 BASE_PORT = 7100
-# The ports, by endpoint: node i at BASE_PORT + i; its device's coordinator endpoint at that + COORDINATOR_PORT_OFFSET (the
-# plan's node and coordinator lines); requester k at BASE_PORT + REQUESTER_PORT_OFFSET + k
+# The ports, by endpoint: node i at BASE_PORT + i; its device's coordinator endpoint at that + COORDINATOR_PORT_OFFSET
+# (the plan's node and coordinator lines); requester k at BASE_PORT + REQUESTER_PORT_OFFSET + k
 COORDINATOR_PORT_OFFSET = 3000
 REQUESTER_PORT_OFFSET = 4000
 MAX_NODES = 32

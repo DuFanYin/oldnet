@@ -78,7 +78,7 @@ TEST(farther_alike)
 			answers[n].record.requests = { RequestStatus{ 1, attempt, done[n], true } };
 			fresh.add(n, answers[n]);
 		}
-		const ShardSummary pic(layout, 1, attempt, fresh);	// shard 0's four nodes ready, each with a KV cache that can progress
+		const ShardSummary pic(layout, 1, attempt, 3, fresh);	// shard 0's four nodes ready, each with a KV cache that can progress
 		const std::vector<Assignments::Move> moves = as.movable(1, pic);
 		CHECK(moves.size() == 3);
 		int must_stay = -1;

@@ -1,6 +1,7 @@
 // Tests of the records exchanged between nodes (protocol/node/delivery/record_exchange.h).
 #include <algorithm>
 #include <cstring>
+#include <optional>
 #include <set>
 
 #include "tests/protocol/harness.h"
@@ -24,7 +25,7 @@ TEST(ready_asks)
 	bool record = false, of = false;
 	for (const auto &[x, m] : b.io.sent()) {
 		CHECK(x == 7);
-		record = record || (m.h.type == MsgKind::record && why_of(m) == rec_periodic);
+		record = record || (m.h.type == MsgKind::record && why_of(m) == rec_told);
 		if (m.h.type == MsgKind::record && why_of(m) == rec_of) {
 			of = m.h.step == 1;
 			WireReader rd(m.data);
@@ -45,7 +46,7 @@ TEST(ready_asks)
 	Msg a = passed_on_msg({ { 3, 3, true, 3u << 20 } }, 5);
 	a.h.step = 1;
 	b.n->message(++b.t, std::move(a));
-	CHECK(b.io.sent().size() == 1 && b.io.sent()[0].first == 3 && why_of(b.io.sent()[0].second) == rec_periodic);
+	CHECK(b.io.sent().size() == 1 && b.io.sent()[0].first == 3 && why_of(b.io.sent()[0].second) == rec_told);
 	b.fresh();
 	Msg again = passed_on_msg({ { 3, 3, true, 3u << 20 } }, 5);	// had it: nothing
 	again.h.step = 1;
@@ -57,6 +58,115 @@ TEST(ready_asks)
 	n.start(1 * S, 1, b.layout.stores[2]);
 	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
 	CHECK(!io.sent().empty() && why_of(io.sent()[0].second) == rec_ready);
+}
+
+// The answers to a node made ready come at each answering node's turn, by its place among the ready node's shard's
+// neighbours, ready_answers_a_tick / 2 nodes a tick: what comes to the ready node in a tick is bounded, however many
+// neighbours it has. Node 40 of 80 (20 a shard, every shard next to every other): place 40, its turn the third tick
+TEST(ready_answers_spread)
+{
+	Layout layout = ring_layout(2, 2, 80, 2);
+	Settings set = settings_for_tests();
+	FakeIo io;
+	TestNode n(layout, default_link, set, 40, io);
+	n.start(1 * S, 1, layout.stores[40]);
+	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
+	const uint64_t tick = ms_ns(set.tick_ms);
+	n.tick(2 * S);		// what it had to tell of itself, told
+	io.settle();
+	io.forget_sent();
+	const uint64_t t = io.now + 1;
+	auto answered = [&] {	// its records told node 7
+		io.settle();
+		int k = 0;
+		for (const auto &[x, m] : io.sent())
+			k += x == 7 && m.h.type == MsgKind::record && why_of(m) == rec_told;
+		return k;
+	};
+	CHECK(40 / (ready_answers_a_tick / 2) == 2);
+	NodeRecord r;
+	r.shard = 3;
+	r.ready = true;
+	r.version = 2u << 20;
+	r.counter = 1;
+	n.message(t, record_msg(r, 7, rec_ready));
+	n.tick(t + 2 * tick - 1);
+	CHECK(answered() == 0);
+	n.tick(t + 2 * tick);
+	CHECK(answered() == 1);
+	n.tick(t + 3 * tick);
+	CHECK(answered() == 1);
+}
+
+// A node tells its neighbours its record on news of it (OwnRecord::news: where it is, and of each request its attempt,
+// whether it can progress, is over, catches up, the stages it keeps), at the tick's end, and once more at the next poll
+// period; not every poll period, nor as it does a step (how far it is is no news)
+TEST(told_on_news)
+{
+	TestBed b(4, 2, { 70, 71, 72, 73 });	// node 4 on shard 0, with node 0
+	TestNode &n = *b.n;
+	const uint64_t p = ms_ns(b.set.poll_ms);
+	auto told = [&] {	// records told node 0 since asked last
+		b.settle();
+		const size_t k = told_status(b.io, 0).size();
+		b.io.forget_sent();
+		return k;
+	};
+	n.tick(++b.t);		// what it had to tell, told, and once more at the next poll period
+	n.tick(b.t += p);
+	told();
+	b.step_to(0);		// its first step: it keeps values of its stage now
+	n.tick(++b.t);
+	CHECK(told() == 1);
+	n.tick(b.t += ms_ns(5));
+	CHECK(told() == 0);
+	n.tick(b.t += p);	// once more at the next poll period
+	CHECK(told() == 1);
+	n.tick(b.t += p);
+	CHECK(told() == 0);
+	b.step_to(3);		// three steps on: no news
+	n.tick(++b.t);
+	n.tick(b.t += p);
+	CHECK(told() == 0 && b.c().kv_cache().done() == 3);
+}
+
+// A poll the coordinator asks a node to pass on (poll_forward: its shard's representative): the node answers it, and passes
+// it on to the other nodes of its shard that are alive (poll_forwarded), with what the coordinator says of the request and
+// where its shard's start is, without its own place or the nodes asked of. A node passed a poll takes it as the
+// coordinator's word (here: the request over) and does not answer it
+TEST(poll_passed_on)
+{
+	TestBed b;	// node 4 on shard 0, with node 0, told; its coordinator endpoint 8
+	TestNode &n = *b.n;
+	b.fresh();
+	Msg m = make_msg(MsgKind::poll, 1, 0, 0, 0);
+	m.h.src = 8;
+	m.h.attempt = make_attempt(1, -1);
+	encode(m, PollMsg{ 3, -1, -1, -1, false, true, false, PollData{ 2, 0, {}, { 5 }, { 1, 4, 5 } } });
+	n.message(b.next(), std::move(m));
+	b.settle();
+	int answers = 0;
+	std::optional<PollMsg> to0;
+	for (const auto &[x, q] : b.io.sent()) {
+		answers += x == 8 && q.h.type == MsgKind::record && why_of(q) == rec_poll;
+		if (x == 0 && q.h.type == MsgKind::poll) {
+			PollMsg f;
+			CHECK(decode(q, f) && q.h.src == 4 && q.h.attempt == make_attempt(1, -1));
+			to0 = f;
+		}
+	}
+	CHECK(answers == 1 && to0 && to0->forwarded && !to0->forward && to0->number == 3 && to0->data.place == -1 && to0->data.about.empty() &&
+	      to0->data.locations == (std::vector<int>{ 1, 4, 5 }));
+	b.fresh();
+	Msg f = make_msg(MsgKind::poll, 1, 0, 0, 0);
+	f.h.src = 0;
+	f.h.attempt = make_attempt(1, -1);
+	encode(f, PollMsg{ 4, -1, -1, -1, true, false, true, PollData{} });
+	n.message(b.next(), std::move(f));
+	b.settle();
+	CHECK(b.c().over());
+	for (const auto &[x, q] : b.io.sent())
+		CHECK(!(q.h.type == MsgKind::record && why_of(q) == rec_poll));
 }
 
 // The end of a request (Drop) is told on in the records: a node that its coordinator did not reach learns it from another
@@ -111,7 +221,7 @@ TEST(heard_of)
 		m.h.step = 5;
 		m.h.attempt = make_attempt(1, -1);
 		if (!about.empty())
-			encode(m, PollMsg{ 5, -1, 0, -1, false, PollData{ -1, 0, {}, about, {} } });
+			encode(m, PollMsg{ 5, -1, 0, -1, false, false, false, PollData{ -1, 0, {}, about, {} } });
 		io.forget_sent();
 		n.message(t, std::move(m));
 		NodeRecord r;

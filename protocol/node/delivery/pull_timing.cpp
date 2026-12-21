@@ -62,9 +62,8 @@ PullTiming::HasSaid PullTiming::has_said(const ValueName &n, const ValueName &t)
 	if (!m || !m->one_has())
 		return HasSaid::no;
 	const std::vector<int> by = pushes.pushed_by(c.id(), t);
-	const uint64_t now = node.now();
 	for (const auto &[x, a] : m->answers) {
-		if (a != PullReply::has || (node.layout.is_node(x) && !node.contacts.alive(x, now)))	// a node gone has nothing
+		if (a != PullReply::has || (node.layout.is_node(x) && !node.contacts.alive(x)))	// a node gone has nothing
 			continue;
 		if (by.empty() || std::find(by.begin(), by.end(), x) != by.end())
 			return HasSaid::yes;

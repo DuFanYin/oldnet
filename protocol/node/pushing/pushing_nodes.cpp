@@ -7,16 +7,19 @@
 
 namespace protocol {
 
-// Pushing, by the tensor-parallel groups. A shard's nodes are put in an order by the evidence this node has: the
-// candidates (their records say able to progress, and are renewed) that are not behind, then those behind, then the
-// rest; each by number. A stage has as many complete groups (m) as the fewest candidates any of its ranks has: the
+// Pushing, by the tensor-parallel groups. A shard's nodes are put in an order by the layout: the candidates (alive,
+// not catching up, and able to progress by their record of the attempt, or with no record of it yet), then the rest;
+// each by its place in the layout: the nodes whose home the shard is first, by their replica (n / S), then the nodes
+// moved there, by number. A stage has as many complete groups (m) as the fewest candidates any of its ranks has: the
 // first m nodes of each rank, the i-th of each in group i. Within a group each node pushes what it makes for its stage
-// (its partial sums whole, their slices, its slices of the sums) to its group's nodes of the other ranks: one round
-// of the all-reduce, and the least any node can send in it. The nodes after the first m of a rank are hot standbys:
-// they compute as the others do (their KV caches stay warm), push nothing for the stage, and are each handed the sum
-// whole by a node of its shard in a group, a trip after the groups' nodes have it. Ordered by the evidence, a node
-// slow by its record falls to the end of its rank, and is a hot standby where its rank has more candidates than m.
-// Each node works the groups out of its own records: while two differ a value is pulled now and then.
+// (its partial sums whole, their slices, its slices of the sums) to its group's nodes of the other ranks: one round of
+// the all-reduce, and the least any node can send in it. The nodes after the first m of a rank are hot standbys: they
+// compute as the others do (their KV caches stay warm), push nothing for the stage, and are each handed the sum whole by
+// a node of its shard in a group, a trip after the groups' nodes have it. Each node works the groups out of the layout
+// and of its own evidence, which changes only with a fault: a node found failed (Contacts), a node that says it cannot
+// progress or catches up (its record's news), a node moved (the directory). With no fault every node has the same
+// groups; after one, until each has the evidence, a value is pulled now and then (a push is a hint). A node slower than
+// the others is not put after them: on nodes of one kind no gain from it was measured.
 //
 // What a shard hands to another shard (what its stage hands on, the head's input and partial sums, the tokens): the
 // i-th node of the taking shard has it from the (i mod n)-th of the giving shard's nodes in groups (n of them; of its
@@ -28,85 +31,26 @@ namespace protocol {
 // parity, from one node. What a stage hands on is in pieces in the model: from one node, its
 // parity making up a piece lost.
 
-// Node x is catching up: it took a KV cache, and has not begun a step since whose input came other than pulled whole,
-// or has and its record has not said so yet. This node knows it of itself at once; of another node by its latest
-// record (it says catching_said for pushing), and by its asking this node for a KV cache, until a record of it taken
-// later says otherwise.
-bool catching_up(const RequestDelivery &d, const RecordsForPushing &records, int x, const NodeContext &node)
+// Node x is catching up: it took a KV cache, and has not begun a step since whose input came other than pulled whole.
+// This node knows it of itself at once; of another node by its latest record of the attempt (RequestStatus::catching),
+// and by its asking this node for a KV cache, until a record of it taken later says otherwise.
+bool catching_up(const RequestDelivery &d, int x, const NodeContext &node)
 {
 	const NodeRequest &c = d.request;
 	if (x == node.id)
 		return d.catching.catching_up();
 	const PeerStatus *p = c.heard.peers.of(x);
 	const bool rec = p && p->attempt == c.attempt();
-	if (rec && records.of(x) == catching_said)
+	if (rec && p->catching)
 		return true;
 	const std::optional<uint64_t> s = d.transfer.kv_cache_asked_at(x);
 	return s && (!rec || p->at <= *s);
 }
 
-static const PeerStatus *record_of(const NodeRequest &c, int y, const NodeContext &node)
+TensorParallelGroups::TensorParallelGroups(const RequestDelivery &d, const NodeContext &node, const Link &link, GroupsMemo *kept)
+	: d(d), c(d.request), node(node), piece_max((size_t)link.piece_max()), memo(kept ? *kept : own)
 {
-	const PeerStatus *p = c.heard.peers.of(y);
-	return y != node.id && p && p->attempt == c.attempt() ? p : nullptr;
-}
-
-// At an attempt's start each node taking part tells its record of it within a poll period: until two have passed, a node
-// without one counts as a candidate if it is alive
-static uint64_t records_due_ns(const Settings &set)
-{
-	return 2 * ms_ns(set.poll_ms);
-}
-
-// A record is told every poll period: a candidate's is one taken within two and a half (docs/protocol.md, "Pushing")
-static uint64_t renewed_ns(const Settings &set)
-{
-	return 5 * ms_ns(set.poll_ms) / 2;
-}
-
-// How late this node is: how much longer than another node of its shard its compute side took on the step that node
-// last told it did (the record says how long), of each whose record is renewed and says able to progress; a step it
-// has not done yet, by its last if the two are alike (both a prompt's chunks, or both decode steps). Its compute side's
-// time, its waits for the all-reduces taken off (StepComputation::computed): what makes its pushes late of itself. Not
-// when it did a step: a node gets its input when its group's chain brings it (each group's nodes take the stage
-// before's handoff from the same group, the token around the pipeline back to stage 0), and a node that sends more,
-// whose group is later down the chain, did its steps later though it is no slower; its place taken by another, that one
-// would send as much and be as late, and the groups would change back and forth. A slow node is slow on every step,
-// and makes it up each step while its stage waits for the next (a count of steps cannot tell it). Measured when the
-// node tells its neighbours, and told (for_pushing_now): every node, this one too, orders a shard's nodes by what their
-// latest records say, so that the groups change for all at once.
-int32_t lateness(const NodeRequest &c, const NodeContext &node)
-{
-	if (!c.kv_cache().held() || node.shard < 0)
-		return 0;
-	const uint64_t now = node.now();
-	const int32_t done = c.kv_cache().done(), M = c.shape().M();
-	auto alike = [&](int32_t i, int32_t j) { return M < 0 || (i < M) == (j < M); };
-	uint64_t late = 0;
-	for (int y : node.directory.ready_on(node.shard)) {
-		const PeerStatus *p = record_of(c, y, node);
-		if (!p || !p->can_progress || now - p->at > renewed_ns(node.set) || p->done < 0 || p->took_ms < 0)
-			continue;
-		const std::optional<uint64_t> mine = done >= p->done ? c.kv_cache().took(p->done)
-						     : alike(done, p->done) ? c.kv_cache().took(done) : std::nullopt;
-		const uint64_t theirs = ms_ns(p->took_ms);
-		if (mine && *mine > theirs)
-			late = std::max(late, *mine - theirs);
-	}
-	return (int32_t)std::min<uint64_t>(late / 1000000, catching_said - 1);
-}
-
-int32_t for_pushing_now(const RequestDelivery &d, const NodeContext &node)
-{
-	return d.catching.catching_up() && !d.catching.caught_up() ? catching_said : lateness(d.request, node);
-}
-
-TensorParallelGroups::TensorParallelGroups(const RequestDelivery &d, const RecordsForPushing &records, const NodeContext &node, const Link &link,
-					   GroupsMemo *kept)
-	: d(d), c(d.request), records(records), node(node), piece_max((size_t)link.piece_max()), now(node.now()),
-	  young(now - c.t_attempt() < records_due_ns(node.set)), memo(kept && !young ? *kept : own)
-{
-	const GroupsMemo::Key key{ now, node.directory.changes(), c.heard.peers.changes(), records.changes, d.transfer.asked_changes(),
+	const GroupsMemo::Key key{ node.directory.changes(), c.heard.peers.standing_changes(), node.contacts.version(), d.transfer.asked_changes(),
 				   c.attempt(), node.shard, node.ready, can_progress_from(c, node.ready), d.catching.catching_up(), true };
 	if (memo.key != key) {
 		memo.key = key;
@@ -127,23 +71,25 @@ std::vector<int> TensorParallelGroups::ready_nodes(int32_t q) const
 	std::vector<int> nodes = node.directory.ready_on(q);
 	if (q == node.shard && node.ready)
 		nodes.insert(std::lower_bound(nodes.begin(), nodes.end(), node.id), node.id);
+	const Layout &l = node.layout;
+	auto place = [&](int x) { return l.home(x) == q ? std::pair{ 0, x / l.S } : std::pair{ 1, x }; };
+	std::stable_sort(nodes.begin(), nodes.end(), [&](int a, int b) { return place(a) < place(b); });
 	return nodes;
 }
 
-// A candidate: this node, if it can progress; another, if its record says able to progress and is renewed, or, at an
-// attempt's start before its record of it came, if it is alive
+// A candidate: alive (this node is), not catching up, and able to progress: this node by its KV cache, another by its
+// record of the attempt, or with none of it yet (at the attempt's start, before its record of it came)
 bool TensorParallelGroups::candidate(int y) const
 {
 	if (y == node.id)
-		return can_progress_from(c, node.ready);
-	const PeerStatus *p = record_of(c, y, node);
-	return p ? p->can_progress && now - p->at <= renewed_ns(node.set) : young && node.contacts.alive(y, now);
+		return can_progress_from(c, node.ready) && !catching_up(d, y, node);
+	if (!node.contacts.alive(y) || catching_up(d, y, node))
+		return false;
+	const PeerStatus *p = c.heard.peers.of(y);
+	return !p || p->attempt != c.attempt() || p->can_progress;
 }
 
-// Shard q's nodes that are ready there, in order: the candidates, then the rest. Behind, while one of the candidates is
-// neither: catching up (catching_up), or slower than the least late of those not catching up by more than
-// missing_timeout_ms (lateness, as each said: its compute side's time on a step): what it pushes would come later than
-// its takers wait, whoever took its place.
+// Shard q's nodes that are ready there, in order: the candidates, then the rest, each by its place in the layout
 const TensorParallelGroups::Order &TensorParallelGroups::order(int32_t q)
 {
 	auto [it, fresh] = memo.orders.try_emplace(q);
@@ -151,36 +97,11 @@ const TensorParallelGroups::Order &TensorParallelGroups::order(int32_t q)
 	if (!fresh)
 		return o;
 	o.nodes = ready_nodes(q);
-	auto late = [&](int y) -> int64_t {
-		const PeerStatus *p = record_of(c, y, node);
-		return y == node.id ? records.own : p ? records.of(y) : 0;
-	};
-	std::vector<int> rank(o.nodes.size(), 2);	// 0 a candidate not behind, 1 one behind, 2 none
-	std::vector<char> catching(o.nodes.size(), 0);
-	std::optional<int64_t> least;	// of the candidates not catching up: the least late, and so not behind
-	for (size_t k = 0; k < o.nodes.size(); k++)
-		if (candidate(o.nodes[k])) {
-			rank[k] = 0;
-			o.candidates++;
-			catching[k] = catching_up(d, records, o.nodes[k], node);
-			if (!catching[k])
-				least = std::min(least.value_or(INT64_MAX), late(o.nodes[k]));
-		}
-	for (size_t k = 0; k < o.nodes.size(); k++)
-		if (rank[k] == 0 && least && (catching[k] || late(o.nodes[k]) > *least + node.set.missing_timeout_ms))
-			rank[k] = 1;
-	std::vector<size_t> by(o.nodes.size());
-	for (size_t k = 0; k < by.size(); k++)
-		by[k] = k;
-	std::stable_sort(by.begin(), by.end(), [&](size_t a, size_t b) { return rank[a] < rank[b]; });
-	std::vector<int> sorted;
-	for (size_t k : by)
-		sorted.push_back(o.nodes[k]);
-	o.nodes = std::move(sorted);
+	o.candidates = (int)(std::stable_partition(o.nodes.begin(), o.nodes.end(), [&](int y) { return candidate(y); }) - o.nodes.begin());
 	return o;
 }
 
-// counted, not ordered: whether a node is a candidate does not depend on its being behind
+// counted, not ordered
 int TensorParallelGroups::complete(int32_t g)
 {
 	auto [it, fresh] = memo.completes.try_emplace(g, 0);

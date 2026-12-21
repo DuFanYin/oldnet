@@ -27,7 +27,7 @@ Msg Transport::msg(MsgKind k, const RequestTag &tag) const
 // Whatever leaves this node says it is from this node, one passed on too: the receiver answers a question through the
 // node that passed it on (answer), and a runtime learns a coordinator's address from the datagrams that say they are
 // from it, and from what a node passes on from it, which carries the address (relayed_from; runtime/endpoint.cpp). It
-// says too whether this node hears the receiver (the receiver's relay_due).
+// says too whether this node hears the receiver (the receiver's relay_due, Contact::hears_back).
 void Transport::stamp(int n, MsgHeader &h, uint64_t now)
 {
 	h.src = id;
@@ -45,7 +45,7 @@ void Transport::to(int n, Msg &&m)
 	up.put(net, n, std::move(m));
 }
 
-// The one node through which a large answer to endpoint n also goes, in pieces, across a one-way fault (relay_due_to):
+// The one node through which a large answer to endpoint n also goes, in pieces, across a one-way fault:
 // the first a question to n goes through (relays), in the order every asker asks in (protocol/order.h). -1: none
 // there.
 int Transport::relay_for(int n)
@@ -54,25 +54,28 @@ int Transport::relay_for(int n)
 	return v.empty() ? -1 : v[0];
 }
 
-// the nodes to ask through: up to `most` of those heard lately, those known to hear n first (relays_to). n is a
-// node or a coordinator: what this node has of a coordinator is in its contacts (Contacts::of), and a coordinator is on no shard
+// the nodes to ask through: up to `most` of those heard lately that can hear n, those known to hear n first (relays_to):
+// of a node, those on the shards next to its (on none: next to its home); of a coordinator, which polls every node, those
+// next to this node's. What this node has of a coordinator is in its contacts (Contacts::of), and a coordinator is on no
+// shard
 std::vector<int> Transport::relays(int n, int most)
 {
 	const uint64_t now = clock.now();
+	const int32_t of = layout.is_node(n) ? directory[n].shard : shard;
+	const std::vector<int> near = directory.neighbours(of >= 0 ? of : layout.home(layout.is_node(n) ? n : id));
 	auto contact = [this](int x) -> const Contact & { return contacts.of(x); };
-	return relays_to(layout, set, id, n, now, most, contact, [this](int x) { return layout.is_node(x) ? directory[x].shard : -1; });
+	return relays_to(layout, set, id, n, now, most, near, contact, [this](int x) { return layout.is_node(x) ? directory[x].shard : -1; });
 }
 
-// does a question to endpoint n also go through others: Contact::relay_due, with what the directory has of a node,
-// or what this node heard of a coordinator (a coordinator is alive while heard from within Settings::failure_timeout_ms, as a
-// node is)
+// does a question to endpoint n also go through others: Contact::relay_due, with whether this node takes it to be alive
+// (a coordinator is while heard from within Settings::failure_timeout_ms)
 bool Transport::relay_due_to(int n)
 {
-	const uint64_t now = clock.now();
-	return contacts.relay_due(n, now, clock.started().value_or(now));
+	return contacts.relay_due(n, clock.now());
 }
 
-// a question to endpoint n, a node or a coordinator; through others too when relay_due_to says so
+// a question to endpoint n, a node or a coordinator (Contacts::asked: the time to hear from it begins); through others
+// too when relay_due_to says so
 void Transport::ask_to(int n, Msg &&m)
 {
 	if (n == id || n < 0)
@@ -80,13 +83,14 @@ void Transport::ask_to(int n, Msg &&m)
 	if (relay_due_to(n))
 		for (int r : relays(n, set.relays))
 			to(r, relay_wrap(msg(MsgKind::relay), n, m));
+	contacts.asked(n, true, clock.now());
 	to(n, std::move(m));
 }
 
 // An answer to a question: the way the question came, or directly and through others too (answer_route, relay.h)
 void Transport::answer(const ReturnPath &asker, Msg &&m)
 {
-	const AnswerRoute w = answer_route(asker, set, [this](int n) { return relay_due_to(n); });
+	const AnswerRoute w = answer_route(asker, set, [this](int n) { return contacts.unheard_long(n, clock.now()); });
 	if (w.others)
 		for (int r : relays(asker.src, set.relays))
 			to(r, relay_wrap(msg(MsgKind::relay), asker.src, m));
@@ -94,8 +98,8 @@ void Transport::answer(const ReturnPath &asker, Msg &&m)
 }
 
 // A value in pieces (run) to the node that pulled it, the way its pull came: back through the node that passed the pull
-// on (asker.via), each piece passed on as a datagram (relay_pieces); else straight, and across a one-way fault (relay_due:
-// what goes straight may not arrive) through one other node too (relay_for). Straight, its bytes read in place
+// on (asker.via), each piece passed on as a datagram (relay_pieces); else straight, and across a one-way fault (the asker
+// does not hear this node, as it shows: what goes straight may not arrive) through one other node too (relay_for). Straight, its bytes read in place
 // (send_run). The bytes sent to the node (not those of the copy through another), and how many pieces
 size_t Transport::answer_run(const ReturnPath &asker, const PieceRun &run, size_t *pieces)
 {
@@ -104,7 +108,7 @@ size_t Transport::answer_run(const ReturnPath &asker, const PieceRun &run, size_
 		*pieces = ps.size();
 		return relay_pieces(asker.via, asker.src, ps);
 	}
-	if (relay_due_to(asker.src))
+	if (set.relay && contacts.unheard_long(asker.src, clock.now()))
 		if (const int r = relay_for(asker.src); r >= 0)
 			relay_pieces(r, asker.src, run.msgs());
 	return send_run(asker.src, run, pieces);
@@ -114,7 +118,9 @@ size_t Transport::answer_run(const ReturnPath &asker, const PieceRun &run, size_
 // the ask came), or straight: one copy of the ask and of its answer
 void Transport::ask_via(int via, int x, Msg &&m)
 {
-	if (via >= 0 && via != x && set.relay)
+	const bool through = via >= 0 && via != x && set.relay;
+	contacts.asked(x, !through, clock.now());
+	if (through)
 		to(via, relay_wrap(msg(MsgKind::relay), x, m));
 	else
 		to(x, std::move(m));
@@ -248,7 +254,7 @@ size_t Transport::send_given(const BulkId &g, int through, const MsgHeader &h, c
 	if (through >= 0 && through != x && set.relay)
 		wrapped(through);
 	else {
-		if (!up.pushed(g) && relay_due_to(x))	// through one other node too, as a value is
+		if (!up.pushed(g) && set.relay && contacts.unheard_long(x, clock.now()))	// through one other node too, as a value is
 			if (const int r = relay_for(x); r >= 0)
 				wrapped(r);
 		for (Msg &p : ps) {

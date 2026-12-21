@@ -25,7 +25,7 @@ void Node::start(uint64_t t, uint32_t incarnation, const std::set<int> &stored, 
 
 // The KV cache went (RequestActions::drop_kv_cache), and with it what this node would have made of it: the promises of
 // it, the KV cache it was to give the nodes of its shard that asked, what came of how far the others are in its steps,
-// what the wait learned of how its values are pulled, what it said for pushing. The values it holds stay: a value is the
+// what the wait learned of how its values are pulled. The values it holds stay: a value is the
 // request's, of no KV cache or shard, and goes by retention (Retain), at a new attempt (follow), with the request, or with
 // the node's memory. The head's rows being computed went with the KV cache: the scheduling gives them again, if some are
 // still due (Computing::head_next: the caller's, or the next tick's; a reaction schedules nothing).
@@ -35,7 +35,6 @@ void Node::kv_cache_dropped(RequestDelivery &d)
 	d.promised.kv_cache_dropped(false, assignment_.roles());
 	d.arrivals.kv_cache_dropped();
 	wait_changed(d);
-	pushing_.kv_cache_changed(d.request.id());
 }
 
 // A coordinator has every token of the request (poll_done): its KV cache, values and checkpoints go, its tokens stay
@@ -244,7 +243,10 @@ RequestDelivery *Node::request_of_msg(const Msg &m)
 // stage's step it knows and the lowest progress in the poll's attempt, the locations of its shard's start,
 // this node's place in the order of succession, the tokens it lacks);
 // answered the way it came (RecordExchange::answer_poll). A coordinator before this node's own in the order polls: this node's
-// coordinator steps down for it (protocol/succession.h). Tokens it brought: the request goes on at once, as with any token
+// coordinator steps down for it (protocol/succession.h). Tokens it brought: the request goes on at once, as with any token.
+// Passed on by a node of its shard (poll_forwarded: Node::forward_poll), the coordinator's word all the same, but for what
+// was that node's own (its place, the nodes asked of): not answered, nor stepped down for; asked to pass it on
+// (poll_forward: this node its shard's representative), it does
 void Node::poll_msg(RequestDelivery &d, const Msg &m, const ReturnPath &from)
 {
 	NodeRequest &c = d.request;
@@ -261,19 +263,48 @@ void Node::poll_msg(RequestDelivery &d, const Msg &m, const ReturnPath &from)
 			if (poll.last_stage_progress != -1)
 				c.heard.peers.raise_last_stage_watermark(poll.last_stage_progress);
 			c.heard.peers.raise_low_watermark(poll.lowest_progress);
-			if (!p.locations.empty())
-				c.heard.start.locations_told(p.locations, layout.N);
+			if (!p.locations.empty()) {	// of its shard's start: passed on, those of every node of it, this one too
+				std::vector<int> l = p.locations;
+				std::erase(l, id);
+				c.heard.start.locations_told(l, layout.N);
+			}
 		}
-		c.heard.coordinators.set_place(p.place);
+		if (!poll.forwarded)
+			c.heard.coordinators.set_place(p.place);
 		if (c.shape().M() >= 1)
 			for (size_t i = 0; i < p.tokens.size(); i++)
 				set_token(d, c.shape().M() - 1 + p.tokens_from + (int32_t)i, p.tokens[i], 0, false, from.src);
 	}
-	if (coordinator_role.steps_down_to(c, from.src))
-		step_down(c, from.src);
-	record_exchange.answer_poll(from, poll.number, c.id(), p.about);
+	if (!poll.forwarded) {
+		if (coordinator_role.steps_down_to(c, from.src))
+			step_down(c, from.src);
+		if (poll.forward)
+			forward_poll(c, poll, m.h.attempt);
+		record_exchange.answer_poll(from, poll.number, c.id(), p.about);
+	}
 	if (!c.over() && c.shape().M() >= 1 && !p.tokens.empty())
 		schedule(d);
+}
+
+// This node its shard's representative, the coordinator's poll passed on to the other nodes its directory has on its shard
+// that are alive: what the coordinator says of the request (its attempt, the completed checkpoint, the progress, the
+// tokens this node was sent, whether it is over, where the shard's start is), not this node's own (its place, the nodes
+// asked of), as passed on (poll_forwarded): each takes it as the coordinator's word, and hears of the coordinator by it,
+// without answering it. A poll a shard, not a poll a node of it: one more datagram for each of them a poll period
+void Node::forward_poll(const NodeRequest &c, const PollMsg &poll, uint64_t attempt)
+{
+	if (assignment_.shard() < 0)
+		return;
+	PollMsg f = poll;
+	f.forward = false;
+	f.forwarded = true;
+	f.data.place = -1;
+	f.data.about.clear();
+	Msg m = transport.msg(MsgKind::poll, RequestTag{ c.id(), attempt, c.heard.coordinators.age(clock_.now()) });
+	encode(m, f);
+	for (int x : directory_.nodes_on(assignment_.shard()))
+		if (x != id && contacts.alive(x))
+			transport.to(x, Msg(m));
 }
 
 void Node::tick(uint64_t t)
@@ -285,8 +316,12 @@ void Node::tick(uint64_t t)
 	clock_.ran(t, ms_ns(set.poll_ms));
 	if (log.tracing())
 		judged(now);
-	if (own_record_.tells_now())
+	const bool period_now = now - period_at >= ms_ns(set.poll_ms);
+	if (period_now) {
+		period_at = now;
 		period();
+	}
+	record_exchange.answers_due();	// to the nodes that became ready, at its turn
 	assignment_.load_home_again();
 	shard_pulling_.tick();	// the shard it loads, pulled into its storage
 	rows_pulling_.tick();	// ... and the rows of the tables it reads, those of the nodes that hold them
@@ -309,23 +344,28 @@ void Node::tick(uint64_t t)
 			if (!c.over())
 				tick_request(d);
 		}
+	// what changed of it in the tick and in the events before it, told; else, at a poll period, what was told before told
+	// once more (the record told now is the whole record: it tells that too)
+	if (!record_exchange.tell_news() && period_now)
+		record_exchange.retell();
 	clock_.wake_for_due(net);
 }
 
-// Once every poll period: Tell (what it says for pushing measured now and told from now on, its record told to its
-// neighbours: a node caught up has said so now), the directory's digest, the request itself pulled where this node lacks
-// it (Pulling::pull_request), the requests no coordinator asked about for expire_s gone (expire), and what delivery, the
-// storage and the contacts keep of what is gone. Drop: of requests not known here; those given are no longer in flight
-// once they have left the link up, their bytes kept ask_after_ms more, for the pieces pulled again
+// Once every poll period: the records of the nodes it depends on and has not heard from asked for (Contacts::probes_due: those it sends to, those of its shard), the directory's digest,
+// the request itself pulled where this node lacks it (Pulling::pull_request), the requests no coordinator asked about
+// for expire_s gone (expire), and what delivery, the storage and the contacts keep of what is gone. Drop: of requests
+// not known here; those given are no longer in flight once they have left the link up, their bytes kept ask_after_ms
+// more, for the pieces pulled again
 void Node::period()
 {
 	const uint64_t now = clock_.now();
-	for (auto &[k, d] : requests_)
-		pushing_.tells(d);
-	record_exchange.tell(rec_periodic, own_record_.neighbours());
-	for (auto &[k, d] : requests_)
-		if (d.catching.caught_up())
-			d.catching.ends();
+	std::vector<int> mates;
+	if (assignment_.shard() >= 0)
+		for (int x : directory_.nodes_on(assignment_.shard()))
+			if (x != id)
+				mates.push_back(x);
+	for (int x : contacts.probes_due(mates, now))
+		record_exchange.ask(x);
 	record_exchange.versions_due();
 	for (auto &[k, d] : requests_)
 		Pulling(pulling, d).pull_request();
@@ -408,8 +448,8 @@ void Node::wait_changed(RequestDelivery &d)
 	d.asked.wait_changed();
 }
 
-// For the trace (DeclareFailed, HeardAgain), every tick: the nodes it heard from and takes to have failed (Contacts::
-// there), and each request's coordinator, of which it has heard nothing for failure_timeout_ms (as it takes the coordinator's role over)
+// For the trace (DeclareFailed, HeardAgain), every tick: each request's coordinator, of which it has heard nothing for
+// failure_timeout_ms (as it takes the coordinator's role over). The nodes' are traced as Contacts changes
 void Node::judged(uint64_t now)
 {
 	auto declare = [&](uint32_t req, uint64_t attempt, int of, bool fails) {
@@ -422,14 +462,24 @@ void Node::judged(uint64_t now)
 			failed.erase(k);
 		log.transition(fails ? "DeclareFailed" : "HeardAgain", req, attempt, "of={}", of);
 	};
-	for (int n = 0; n < layout.N; n++)
-		if (n != id && contacts.of(n).heard)
-			declare(0, 0, n, !contacts.alive(n, now));
 	for (const auto &[k, d] : requests_) {
 		const NodeRequest &c = d.request;
 		if (!c.over())
 			declare(k, c.attempt(), c.heard.coordinators.last_heard(), now - c.heard.coordinators.last() > ms_ns(set.failure_timeout_ms));
 	}
+}
+
+uint64_t node_tables_most(const Layout &layout)
+{
+	constexpr uint64_t map_node = 32 + 16;	// a std::map's or std::set's node besides its element: its links and colour, and malloc's
+	uint64_t stores = 0;
+	for (const std::set<int> &s : layout.stores)
+		stores += s.size();
+	const uint64_t contacts = sizeof(Contact) + 1 + 2 * sizeof(uint64_t) + 1 + sizeof(int) + map_node + sizeof(std::pair<uint64_t, int>);
+	const uint64_t directory = sizeof(DirectoryEntry) + 3 * sizeof(int) + 2 * sizeof(uint64_t);
+	const uint64_t peers = map_node + sizeof(int) + sizeof(PeerStatus) + (uint64_t)layout.G * sizeof(int32_t);
+	const uint64_t delivery = 3 * (map_node + sizeof(int) + 2 * sizeof(uint64_t));
+	return (uint64_t)layout.N * (contacts + directory + peers + delivery) + stores * sizeof(int);
 }
 
 }	// namespace protocol

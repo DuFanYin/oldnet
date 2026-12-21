@@ -1,10 +1,11 @@
 // The records exchanged between nodes (RecordExchange, record_exchange.cpp; docs/protocol.md, "Records"): this node's
-// record told (Tell: to its neighbours every poll period, to the nodes that become ready, in answer to a poll or to an
-// assignment it refuses), the directory's anti-entropy (a digest of the versions here, told to one node every poll period; the versions of the
-// groups that differ, and the records newer here, back), the records a node that became ready is told, a node told that
-// its record here is newer, and a record learned into the directory (each request's records of that node go with the
-// one before). Delivery's: a rule, it holds no KV cache; the directory, the node's own record and where it is are the
-// node's things (directory.h, own_record.h, assignment.h).
+// record told (Tell: to its neighbours on news of it and once more a poll period after, to the nodes that become ready
+// or ask for it, in answer to a poll or to an assignment it refuses), a node's record asked for (by a node that depends
+// on it and has not heard from it: Contacts::probes_due), the directory's anti-entropy (a digest of the versions here,
+// told to one node every poll period; the versions of the groups that differ, and the records newer here, back), the
+// records a node that became ready is told, a node told that its record here is newer, and a record learned into the
+// directory (each request's records of that node go with the one before). Delivery's: a rule, it holds no KV cache; the
+// directory, the node's own record and where it is are the node's things (directory.h, own_record.h, assignment.h).
 #pragma once
 #include <cstdint>
 #include <map>
@@ -39,6 +40,15 @@ public:
 	// node has of the nodes the poll asked of: about)
 	void tell(uint16_t why, const std::vector<int> &whom, uint32_t echo = 0, uint32_t request_id = 0,
 		  const std::vector<int> &about = {});
+	// ... to its neighbours (OwnRecord::neighbours), which have its news then (OwnRecord::news); on news of it, and once
+	// more at the poll period after (retell)
+	void tell_neighbours(uint16_t why);
+	bool tell_news();	// told now
+	void retell();
+	// node x's record asked for (rec_ask: a question, Transport::ask_to), and another node's question answered the way
+	// it came
+	void ask(int x);
+	void answer_ask(const ReturnPath &from);
 	void answer_poll(const ReturnPath &from, uint32_t echo, uint32_t request_id, const std::vector<int> &about);
 	// Assign refused (rec_refuse): this node's record, to the assigning coordinator the way the assignment came, as a
 	// poll's answer (the coordinator takes it as one), its request named and the shard refused
@@ -48,8 +58,11 @@ public:
 	void digest_msg(const Msg &m);
 	void versions_msg(const Msg &m);
 	void records_of_msg(const Msg &m);
-	// node x became ready on shard q (rec_ready): told this node's record and its neighbours'
+	// Node x became ready on shard q (rec_ready): told this node's record and its neighbours', at this node's turn among
+	// q's neighbours (answers_due, every tick): so many of them answer in a tick that what comes to x of it is
+	// ready_answers_a_tick datagrams at most (link.h), however many neighbours it has
 	void ready_answer(int x, int32_t q);
+	void answers_due();
 	// a node whose record here is newer than the one it told is told the one here
 	void older_record(int src);
 	// node x's record into the directory; a record of an earlier life of this node, newer than its own
@@ -57,6 +70,13 @@ public:
 	void learnt_self(uint64_t seen);
 
 private:
+	void answer_ready(int x, int32_t q);
+	struct ReadyAnswer {
+		int x = -1;
+		int32_t q = -1;
+		uint64_t at = 0;	// when it is answered
+	};
+	std::vector<ReadyAnswer> ready_answers;	// the nodes that became ready, answered at this node's turn
 	Msg told_record(uint16_t why, uint32_t echo, uint32_t request_id, const std::vector<int> &about, int32_t refused = -1);
 
 	const Layout &layout;

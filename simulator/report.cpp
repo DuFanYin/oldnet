@@ -20,10 +20,10 @@ void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &
 	for (const auto &[k, v] : sim.by_kind)
 		kinds += std::format(" {}={}", protocol::msg_kind_name(k), v);
 	std::println("messages:{}", kinds);
-	static const char *whys[] = { "periodic", "poll", "no", "refuse", "of", "versions", "versions2", "digest", "ready" };
+	static const char *whys[] = { "told", "poll", "no", "refuse", "of", "versions", "versions2", "digest", "ready", "ask" };
 	std::string recs;
 	for (const auto &[k, v] : sim.records)
-		recs += std::string(" ") + (k < 9 ? whys[k] : "?") + "=" + std::to_string(v.first) + "/" +
+		recs += std::string(" ") + (k < std::size(whys) ? whys[k] : "?") + "=" + std::to_string(v.first) + "/" +
 			std::to_string(v.second) + "B";
 	std::println("records:{}", recs);
 	std::println("directories: stale {:.3f}% on average, {:.3f}% at most (looked at {} times)",

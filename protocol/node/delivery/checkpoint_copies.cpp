@@ -17,10 +17,9 @@ std::vector<int> CheckpointCopiesParts::share() const
 {
 	if (!node.ready || node.shard < 0)
 		return {};
-	const uint64_t now = node.now();
 	int at = 0, n = 1;	// this node's place, of how many
 	for (int y : node.directory.ready_on(node.shard))
-		if (node.contacts.alive(y, now)) {
+		if (node.contacts.alive(y)) {
 			at += y < node.id;
 			n++;
 		}

@@ -40,7 +40,7 @@ void TableRowsPulling::ask(Coming &k, bool next)
 			k.passed.insert(k.node);
 		std::vector<int> can;
 		for (int x : node.directory.shard_holders(node.shard))
-			if (x != node.id && node.layout.holds_tables(x, k.name.at) && node.contacts.alive(x, now))
+			if (x != node.id && node.layout.holds_tables(x, k.name.at) && node.contacts.alive(x))
 				can.push_back(x);
 		can = node.ask_order(std::move(can), name_key(k.name), [](int) { return 0; }, [](int) { return false; });
 		auto it = std::find_if(can.begin(), can.end(), [&](int x) { return !k.passed.count(x); });
@@ -94,8 +94,8 @@ void TableRowsPulling::tick()
 			continue;
 		waiting = true;
 		for (int x : node.directory.shard_holders(node.shard))
-			any = any || (x != node.id && node.layout.holds_tables(x, k.name.at) && node.contacts.alive(x, now));
-		if (k.node < 0 || !node.contacts.alive(k.node, now)) {
+			any = any || (x != node.id && node.layout.holds_tables(x, k.name.at) && node.contacts.alive(x));
+		if (k.node < 0 || !node.contacts.alive(k.node)) {
 			ask(k, true);
 			continue;
 		}

@@ -34,8 +34,9 @@ int32_t lowest_progress(const View &v, const Layout &layout, uint32_t request_id
 // period; Recompute's judgement is made on it and on the view.
 class ShardSummary {
 public:
-	// the picture of view v, the coordinator's request (request_id) in its attempt; it holds v, which outlives it unchanged
-	ShardSummary(const Layout &l, uint32_t request_id, uint64_t attempt, const View &v);
+	// the picture of view v, the coordinator's request (request_id) in its attempt, whose last step is `last` (the step that
+	// gives the last token); it holds v, which outlives it unchanged
+	ShardSummary(const Layout &l, uint32_t request_id, uint64_t attempt, int32_t last, const View &v);
 
 	const View &view() const { return v; }
 
@@ -47,10 +48,10 @@ public:
 	const std::map<uint32_t, std::vector<std::vector<int>>> &can_progress_nodes() const { return can_progress_nodes_; }
 	void without(int n);	// node n left out (assigned)
 
-	// Recompute: shard q is stalled (last: the step that gives the last token)
-	bool stalled(int q, int32_t last) const;
+	// Recompute: shard q is stalled (of the nodes last known on it: NodeView::on)
+	bool stalled(int q) const;
 	// Recompute: a step still to be made needs shard q
-	bool must_make(int q, int32_t last) const;
+	bool must_make(int q) const;
 	// The completed checkpoint the view makes: the greatest step up to `latest_token_step` (the step of the latest token the coordinator has)
 	// every shard has a checkpoint of, written, on a location that is alive (-1: none); fresh_only: on one not suspect
 	int32_t completed_checkpoint(int32_t latest_token_step, bool fresh_only) const;
@@ -63,6 +64,7 @@ private:
 	const uint32_t request_id;
 	const uint64_t attempt;
 	const View &v;		// the view it is the picture of
+	std::vector<char> done_, holds_;	// by stage: past the last step; by shard: holding its input (must_make)
 	std::vector<std::vector<int>> ready_, loading_;	// by shard
 	std::map<uint32_t, uint64_t> attempts_;
 	std::map<uint32_t, std::vector<std::vector<int>>> can_progress_nodes_;
@@ -104,6 +106,14 @@ public:
 	bool held_elsewhere(int x, int q, const View &v) const;
 	// node x (its record at `version`) is assigned shard q now, after poll `poll`
 	void assigned(int x, int q, uint64_t version, uint64_t now, uint32_t poll);
+	// the nodes assigned a shard and not yet seen to have moved (polled: Coordinator::poll)
+	std::vector<int> pending() const
+	{
+		std::vector<int> out;
+		for (const auto &[n, a] : sent)
+			out.push_back(n);
+		return out;
+	}
 
 private:
 	const Layout &layout;

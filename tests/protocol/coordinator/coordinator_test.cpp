@@ -130,9 +130,9 @@ TEST(coordinator_relay)
 				from(t * S, x, -1);
 		from(t * S + 1, 1, 2);
 		if (t == 2)
-			CHECK(!relayed(2 * S + 2));	// heard directly a period ago
+			CHECK(!relayed(2 * S + 2));	// asked now: its answer not yet due
 	}
-	CHECK(relayed(5 * S + 2));			// directly four periods ago, through 2 since
+	CHECK(relayed(5 * S + 2));			// asked at 2 s, unanswered directly since, heard through 2
 	std::vector<bool> got;
 	for (uint64_t t = 6; t <= 15; t++) {
 		for (int x = 0; x < layout.N; x++)
@@ -141,13 +141,14 @@ TEST(coordinator_relay)
 		got.push_back(relayed(t * S + 2));
 	}
 	CHECK(c.nodes().failed(1, 15 * S + 2));	// as of the last period
-	// heard (through 2) at 5 s + 1 ns, failure_timeout_ms 4 s: failed from 9 s. Through others at 6, 7, 8;
-	// failed, four periods after the last time: 12
+	// heard through 2 at 5 s + 1 ns, failure_timeout_ms 4 s: relaying shown to reach it until 9 s, through others at 6, 7,
+	// 8; then once in failure_timeout_ms after the last time: 12
 	CHECK(got == (std::vector<bool>{ true, true, true, false, false, false, true, false, false, false }));
 }
 
 // A node heard back, the coordinator's side: it asks a node through others too when what it sent it directly for two periods has
-// not been heard, as far as the node said; heard_flag is taken off before a record's flags are looked at.
+// not been heard, as far as the node said, and so an answer to the node's question; heard_flag is taken off before a
+// record's flags are looked at.
 TEST(coordinator_relay_heard)
 {
 	{

@@ -41,10 +41,10 @@ class Pulling : private PullingParts {
 public:
 	Pulling(const PullingParts &p, RequestDelivery &d)
 		: PullingParts(p), c(d.request), answers(d.request.heard.answers), receiving(d.receiving), asked(d.asked),
-		  arrivals(d.arrivals), catching(d.catching), timing(p.timing_parts, d), bulk(p.bulk_parts, d), places(d.request, p.node)
+		  arrivals(d.arrivals), catching(d.catching), timing(p.timing_parts, d), bulk(p.bulk_parts, d), places(d.places)
 	{
 	}
-	// the request's locations as this round has them (each kind drawn once in it)
+	// the request's locations (each kind drawn once while the evidence is as it was)
 	Locations &locations() { return places; }
 
 	// A piece of value n, or of a checkpoint or a KV cache, came (a whole one: whole at once): put together with those
@@ -103,7 +103,7 @@ private:
 	CatchingUp &catching;
 	const PullTiming timing;
 	BulkPulling bulk;
-	mutable Locations places;
+	Locations &places;
 };
 
 }	// namespace protocol

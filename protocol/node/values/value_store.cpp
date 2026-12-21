@@ -13,7 +13,17 @@ ValueStore::TokenIn ValueStore::set_token(int32_t step, int32_t token, uint64_t 
 	auto [it, fresh] = ys.try_emplace(step);
 	HeldToken &t = it->second;
 	in.fresh = fresh;
-	if (fresh) {
+	if (fresh) {	// the run it ends, begins or joins
+		auto after = runs.upper_bound(step);
+		int32_t first = step, end = step + 1;
+		if (after != runs.end() && after->first == end) {
+			end = after->second;
+			after = runs.erase(after);
+		}
+		if (after != runs.begin() && std::prev(after)->second == step)
+			std::prev(after)->second = end;
+		else
+			runs.emplace_hint(after, first, end);
 		t.token = token;
 		t.mine = mine;
 		t.born = now;
@@ -247,10 +257,11 @@ int32_t ValueStore::tokens_held(int32_t M) const
 {
 	if (M < 1)
 		return 0;
-	int32_t k = 0;
-	for (auto it = ys.lower_bound(M - 1); it != ys.end() && it->first == M - 1 + k; ++it)
-		k++;
-	return k;
+	auto it = runs.upper_bound(M - 1);
+	if (it == runs.begin())
+		return 0;
+	--it;
+	return it->second > M - 1 ? it->second - (M - 1) : 0;
 }
 
 std::vector<int32_t> ValueStore::tokens_in_order(int32_t M) const

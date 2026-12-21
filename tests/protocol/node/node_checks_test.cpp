@@ -120,9 +120,4 @@ TEST(node_checks)
 		s.c().computing_step = 3;
 		CHECK(s.says("computes step 3"));
 	}
-	{	// caught up without catching up
-		ChecksScene s;
-		s.c().caught_up = true;
-		CHECK(s.says("caught up, not catching up"));
-	}
 }

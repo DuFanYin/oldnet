@@ -145,12 +145,12 @@ void KvCacheTransfer::transfer_ends()
 bool KvCacheTransfer::in_flight(const NodeRequest &c, const std::map<ValueName, IncomingValue> &incoming, const NodeContext &node) const
 {
 	const uint64_t now = node.now();
-	if (from >= 0 && now < until && node.contacts.alive(from, now) && takes_kv_cache(c, step, node))
+	if (from >= 0 && now < until && node.contacts.alive(from) && takes_kv_cache(c, step, node))
 		return true;
 	for (const auto &[n, k] : incoming)
 		if (n.kind == v_kv_cache && takes_kv_cache(c, n.step, node))
 			for (const auto &[x, i] : k.from)
-				if (node.contacts.alive(x, now))
+				if (node.contacts.alive(x))
 					return true;
 	return false;
 }

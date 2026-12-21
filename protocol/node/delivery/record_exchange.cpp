@@ -27,6 +27,38 @@ void RecordExchange::tell(uint16_t why, const std::vector<int> &whom, uint32_t e
 		transport.to(n, Msg(m));
 }
 
+void RecordExchange::tell_neighbours(uint16_t why)
+{
+	own_record.news();
+	tell(why, own_record.neighbours());
+}
+
+bool RecordExchange::tell_news()
+{
+	if (!own_record.news())
+		return false;
+	tell(rec_told, own_record.neighbours());
+	return true;
+}
+
+void RecordExchange::retell()
+{
+	if (own_record.retell())
+		tell(rec_told, own_record.neighbours());
+}
+
+void RecordExchange::ask(int x)
+{
+	Msg m = transport.msg(MsgKind::record);
+	encode(m, RecordAskMsg{});
+	transport.ask_to(x, std::move(m));
+}
+
+void RecordExchange::answer_ask(const ReturnPath &from)
+{
+	transport.answer(from, told_record(rec_told, 0, 0, {}));
+}
+
 void RecordExchange::answer_poll(const ReturnPath &from, uint32_t echo, uint32_t request_id, const std::vector<int> &about)
 {
 	transport.answer(from, told_record(rec_poll, echo, request_id, about));
@@ -110,13 +142,36 @@ void RecordExchange::versions_msg(const Msg &m)
 	}
 }
 
-// Node x became ready on shard q (rec_ready). It is told this node's record, and the records this node has of
-// the nodes on q's neighbouring shards, as many as a datagram holds (rec_of, step 1): within a round trip, not
-// a poll period, it knows its neighbours (who pushes, how far each is), and tells its record to those it did
-// not know (records_of_msg), which then push to it
+// Node x became ready on shard q (rec_ready): answered at this node's turn, by its place among q's neighbours (its
+// directory's, by number), ready_answers_a_tick / 2 of them a tick (two datagrams each): the k·P neighbours' answers come
+// in k·P / 16 ticks, a few hundred milliseconds at most, and its room for small datagrams holds them
 void RecordExchange::ready_answer(int x, int32_t q)
 {
-	tell(rec_periodic, { x });
+	std::erase_if(ready_answers, [&](const ReadyAnswer &a) { return a.x == x; });
+	const std::vector<int> nb = directory.neighbours(q);
+	const int64_t place = std::lower_bound(nb.begin(), nb.end(), id) - nb.begin(), turn = place / (ready_answers_a_tick / 2);
+	if (turn == 0)
+		answer_ready(x, q);
+	else
+		ready_answers.push_back(ReadyAnswer{ x, q, clock.now() + (uint64_t)turn * ms_ns(set.tick_ms) });
+}
+
+void RecordExchange::answers_due()
+{
+	const uint64_t now = clock.now();
+	const auto later = std::stable_partition(ready_answers.begin(), ready_answers.end(), [&](const ReadyAnswer &a) { return a.at > now; });
+	const std::vector<ReadyAnswer> due(later, ready_answers.end());
+	ready_answers.erase(later, ready_answers.end());
+	for (const ReadyAnswer &a : due)
+		answer_ready(a.x, a.q);
+}
+
+// It is told this node's record, and the records this node has of the nodes on q's neighbouring shards, as many as a
+// datagram holds (rec_of, step 1): within a few ticks, not a poll period, it knows its neighbours (who pushes, how far
+// each is), and tells its record to those it did not know (records_of_msg), which then push to it
+void RecordExchange::answer_ready(int x, int32_t q)
+{
+	tell(rec_told, { x });
 	if (q < 0 || q >= layout.S)
 		return;
 	const size_t room = records_of_room(link.datagram_max);
@@ -152,7 +207,7 @@ void RecordExchange::records_of_msg(const Msg &m)
 			if (fresh && r.answers_ready && assignment.ready() && rd && s >= 0 && s < layout.S) {
 				const std::vector<int> nb = own_record.neighbours();
 				if (std::find(nb.begin(), nb.end(), x) != nb.end())
-					tell(rec_periodic, { x });
+					tell(rec_told, { x });
 			}
 			continue;
 		}
@@ -195,7 +250,7 @@ void RecordExchange::learn(int x, int32_t shard, bool ready, uint64_t version)
 void RecordExchange::learnt_self(uint64_t seen)
 {
 	assignment.learnt_self(seen);
-	tell(rec_periodic, own_record.neighbours());
+	tell_neighbours(rec_told);
 }
 
 }	// namespace protocol

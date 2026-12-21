@@ -251,16 +251,12 @@ void Node::give_back()
 	kv_cache_dropped(back);
 }
 
-// This node begins to catch up (it took a KV cache): its neighbours are told its record at once, what it says for
-// pushing measured now, so that the groups put another node of its shard in its place. Only after a fault: a node
-// that keeps its KV cache never begins to.
+// This node begins to catch up (it took a KV cache): its record says so (news, told at the tick's end), so that the
+// groups put another node of its shard in its place. Only after a fault: a node that keeps its KV cache never begins to.
 void Node::lag_begins(RequestDelivery &d)
 {
-	if (!d.catching.begins())
-		return;
-	counts_.catch_ups++;
-	pushing_.tells(d);
-	record_exchange.tell(rec_periodic, own_record_.neighbours());
+	if (d.catching.begins())
+		counts_.catch_ups++;
 }
 
 // What it waits for (wanted), looked at whenever that may have changed: the wait counts from when it began

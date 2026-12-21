@@ -135,8 +135,8 @@ TEST(late_receivers_expire)
 // A partial sum pushed to its stage within a tensor-parallel group (pushing_nodes.h): to its group's node of the
 // stage's other shard, its pieces and their parity; in flight to it until it has left this node's link up (a pull is
 // told so), given to any other node that pulls it. 2 stages of 2 shards, 8 nodes: node 4 (shard 0, stage 0). Node 0
-// unable to progress: one group, nodes 4 and 1, node 5 a hot standby. With node 3 on shard 1 too and node 0 able:
-// two groups, nodes 0 and 1, nodes 4 and 3, node 5 a hot standby.
+// unable to progress: one group, nodes 4 and 1, node 5 a hot standby. With node 3 moved to shard 1 too and node 0 able:
+// two groups by the layout, nodes 0 and 1, nodes 4 and 5 (shard 1's own nodes first), node 3 a hot standby.
 TEST(push_to_stage)
 {
 	for (const bool three : { false, true }) {
@@ -149,7 +149,7 @@ TEST(push_to_stage)
 		CHECK(c.computing().on() && c.computing().step() == 0);
 		b.fresh();
 		n.partial_out(++b.t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 0, 0, { 3, 1, 1 });
-		const int to = three ? 3 : 1;
+		const int to = three ? 5 : 1, standby = three ? 3 : 5;
 		CHECK(b.io.sent().size() == 3);
 		for (size_t i = 0; i < b.io.sent().size(); i++) {
 			const auto &[x, m] = b.io.sent()[i];
@@ -166,7 +166,7 @@ TEST(push_to_stage)
 			const std::vector<ValueName> s = said_to(b.io, x);
 			return s.size() == 1 && s[0].kind == (v_partial | name_in_flight);
 		};
-		CHECK(in_flight(to) && !in_flight(5));		// node 5, a hot standby: not pushed to, given
+		CHECK(in_flight(to) && !in_flight(standby));	// a hot standby: not pushed to, given
 		CHECK(!in_flight(0));		// of its shard: not pushed to, given
 		CHECK(b.io.sent().size() == 2 && b.io.sent()[0].first == 0 && b.io.sent()[0].second.h.type == MsgKind::value);
 		CHECK(!in_flight(7));		// of stage 1

@@ -26,7 +26,7 @@ struct PeerStatus {
 	bool can_progress = false;
 	bool has_input = false;		// it holds its next step's input (RequestStatus::has_input)
 	uint64_t at = 0;		// when it was taken
-	int32_t took_ms = -1;		// how long its compute side took on step `done` (-1: not known; RequestStatus::took_ms)
+	bool catching = false;		// it is catching up (RequestStatus::catching)
 	bool last_stage = false;	// it said this on a shard of the last stage (the directory's shard of it, which
 					// is the one of the record's version as long as the record is kept)
 	std::vector<int32_t> retained_stages = {};	// the stages it made values on that it keeps (RequestStatus::retained_stages)
@@ -65,9 +65,12 @@ public:
 	void record_in(int x, const PeerStatus &s);
 	void forget(int x);
 	uint64_t changes() const { return changes_; }	// how often a record came or went
+	uint64_t retained_changes() const { return retained_changes_; }	// ... said other stages kept (retained_stages)
+	// ... said another attempt, or another whether its node can progress or is catching up
+	uint64_t standing_changes() const { return standing_changes_; }
 private:
 	std::map<int, PeerStatus> peers;	// their records, at the versions the directory has
-	uint64_t changes_ = 0;
+	uint64_t changes_ = 0, retained_changes_ = 0, standing_changes_ = 0;
 	// done_by's question of the records, worked out once while the records, the directory and the attempt are as
 	// they were: by stage g, the farthest step a record of this attempt says its node, on stage g or a later one,
 	// has done (no_step: none)
