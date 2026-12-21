@@ -16,11 +16,11 @@ namespace simulator {
 //
 // The layout: 3 stages of 3 shards, 22 nodes on their home shards (n % 9): shards 0 - 3 have three nodes each (n, n + 9,
 // n + 18), shards 4 - 8 two (n, n + 9). Each node stores the shards of its home's block of three (homes 3 - 5 store
-// shards 3 - 5); the nodes that store a shard of stage 0 hold the tables. A request's coordinator is the first node of
-// its order the requester reaches: request 1's order begins at node 21 (shard 3's third), request 2's at node 16 (shard
-// 7's second), request 3's at node 15 (shard 6's second); that node takes the role (one take-over, counted) and leaves
-// its shard to the others, if it can be spared: a node of its shard with a lower id keeps up with it (Node::spare; so
-// it can, but for request 3 in l2). The requests go one after another. A prompt of 20 tokens, three chunks (steps 0 - 2), and 40 tokens: steps 0 - 41; the faults fall at
+// shards 3 - 5); the nodes that store a shard of stage 0 hold the tables. The coordinator is the first node of the
+// order, the greatest id, that can be spared (Node::spare: a node of its shard with a lower id keeps up with it): node 21
+// (shard 3's third), which the first request's requester takes as it. It takes the role (one take-over, counted), leaves
+// its shard to the others, and holds the role from then on, between the requests too. The requests go one after another,
+// or at once (the last ones). A prompt of 20 tokens, three chunks (steps 0 - 2), and 40 tokens: steps 0 - 41; the faults fall at
 // 10 s, some ten tokens in. The settings' defaults: a checkpoint at step 2 and every 16 steps after; the values of a step
 // kept while it is above the low watermark less 16.
 //
@@ -32,20 +32,20 @@ namespace simulator {
 // kept, so nothing is recomputed. Fewer values kept (retention_steps 2), the shard is stalled and the coordinator
 // recomputes, from the newest checkpoint every shard's believed nodes hold: none of the shard lost is held by anyone (a
 // node stores its own), so from the start. A coordinator heard of by nobody for a timeout is taken over by the first
-// node of the order that can be spared, each one before it heard and unable to: nodes 0 - 8 are each the lowest of a
-// shard, so it is node 9 if it is up; a coordinator that hears one before it in the order steps down. The pauses are
-// measured, not predicted.
+// node of the order that can be spared, each one before it absent, or heard and unable to: node 20 if it is up; a
+// coordinator that hears one before it in the order steps down. The pauses are measured, not predicted.
 struct Scenario {
 	const char *name;
 	std::vector<std::string> args;
 	std::vector<uint32_t> attempts;	// the greatest attempt begun of each request at the end (one: of every request)
 	int moves;			// nodes wished onto another shard that went (-1: not predicted)
-	int take_overs;			// the coordinator's roles taken, the first of each request's included (-1: not predicted)
+	int take_overs;			// the coordinator's role taken, the first time included (-1: not predicted)
 	int race;			// ... and up to this many more: nodes that can take the role over at the same time both
 					// may, the later in the order stepping down as it hears the other
 	const char *says;
 	const char *must = nullptr;	// broken on purpose: a problem with this in it must be reported
 	bool rows_remote = false;	// a node of stage 0 has a step's rows from another node (it does not hold the tables)
+	int admissions = -1;		// requests admitted into a lane (-1: each once; -2: not predicted)
 };
 
 int suite(const SimulateOptions &base)
@@ -89,9 +89,8 @@ int suite(const SimulateOptions &base)
 		// a cut shorter than a timeout: no node is taken as absent (a node first asked once it is no longer heard)
 		{ "e1 cut in halves for 3 s", { "--fault", "cut:1,3,5,7,9,11,13,15,17,19,21@10-13" }, { 0 }, 0, 1, 0,
 		  "nothing changes but the pause: both halves have every shard" },
-		// the even half (with the requester) hears of no coordinator: the first of its order that can be spared takes the
-		// role over (node 18, node 0 of its shard heard; nodes 10, 12, 14 and 16 hear no node of theirs with a lower id) and
-		// steps down as the cut heals. Each half has every shard: nothing stalls, no shard is without a node
+		// the even half (with the requester) hears of no coordinator: the first of the order that can be spared takes the
+		// role over (node 20, node 2 of its shard heard) and steps down as the cut heals. Each half has every shard: nothing stalls, no shard is without a node
 		{ "e2 cut in halves for 13 s", { "--fault", "cut:1,3,5,7,9,11,13,15,17,19,21@10-23" }, { 0 }, 0, 2, 0,
 		  "no recomputation, no move; the even half takes a coordinator of its own, which steps down as the cut heals" },
 		// the coordinator's side (node 21's, with the requester) lacks shard 4: its nodes are on the other side, with
@@ -123,17 +122,18 @@ int suite(const SimulateOptions &base)
 		  { 0 }, 1, 1, 0, "as h: its weights pulled; then every step of shard 0 with its rows from another node", nullptr, true },
 		// the coordinator takes shard 4's nodes as absent (it does not hear them; they hear the others) and wishes a
 		// node onto shard 4, which catches up from them. They take the coordinator as absent too, but neither takes the
-		// role over: node 4 is its shard's lowest, and nodes 9 - 12, before node 13 in the order, can be spared
+		// role over: they hear the others, who hear it; and node 4 is its shard's lowest, and nodes 14 - 17, before node 13
+		// in the order, can be spared
 		{ "i  the coordinator cannot reach shard 4's two nodes for 18 s", { "--fault", "cut:4,13|c@10-28" }, { 0 }, 1, 1, 0,
 		  "one move onto shard 4; no recomputation; no take-over" },
-		{ "k  two requests, no fault", { "--requests", "2" }, { 0 }, 0, 2, 0, "both done, one after the other; a coordinator each" },
+		{ "k  two requests, no fault", { "--requests", "2" }, { 0 }, 0, 1, 0, "both done, one after the other, one coordinator" },
 		{ "l  two requests, both nodes of a shard killed in the first",
-		  { "--requests", "2", "--fault", "kill:4@10", "--fault", "kill:13@10" }, { 0 }, 1, 2, 0, "as c; the second request on the nodes left" },
+		  { "--requests", "2", "--fault", "kill:4@10", "--fault", "kill:13@10" }, { 0 }, 1, 1, 0, "as c; the second request on the nodes left" },
 		{ "l2 three requests, two shards lost at once in the first",
 		  { "--requests", "3", "--fault", "kill:4@10", "--fault", "kill:13@10", "--fault", "kill:8@10", "--fault", "kill:17@10" }, { 0 }, 2,
-		  3, 0, "two moves, no recomputation" },
-		// the coordinator's node killed: the first node of the order that can be spared (node 9) takes the role over, a
-		// timeout after it asks the coordinator and hears nothing, with the request and tokens it has
+		  1, 0, "two moves, no recomputation" },
+		// the coordinator's node killed: the next node of the order that can be spared (node 20) takes the role over, a
+		// timeout after it asks the coordinator and hears nothing
 		{ "m  the coordinator's node killed: another takes the role over", { "--fault", "kill:c@10" }, { 0 }, 0, 2, 0,
 		  "no recomputation, no move: a node takes the role over and goes on" },
 		{ "n  a shard lost, then the coordinator's node killed",
@@ -157,16 +157,55 @@ int suite(const SimulateOptions &base)
 		{ "r  one way: shard 7's only node's messages lost",
 		  { "--fault", "kill:16@5", "--fault", "oneway:7|3,4,5,8,12,13,14,17,21@8-60" }, { 0 }, 1, 1, 0,
 		  "one move onto shard 7, no recomputation" },
+		// ---- requests at once, two lanes (--every S: each starts S seconds after the one before, done or not)
+		{ "u1 two requests at once, no fault", { "--requests", "2", "--every", "0", "--set", "requests_at_once=2" }, { 0 }, 0, 1, 0,
+		  "both done" },
+		{ "u2 three requests at once, two lanes", { "--requests", "3", "--every", "0", "--set", "requests_at_once=2" }, { 0 }, 0, 1, 0,
+		  "all done: the third admitted once one before it is done" },
+		{ "u3 two at once, a node of shard 4 killed",
+		  { "--requests", "2", "--every", "0", "--set", "requests_at_once=2", "--fault", "kill:4@10" }, { 0 }, 0, 1, 0,
+		  "nothing recomputed, nothing moved: node 13 goes on with both" },
+		// a node moved starts no step meanwhile, in either lane, and leaves as both let it (Node::leave_ok); the values of both
+		// requests are kept
+		{ "u4 two at once, both nodes of a shard killed",
+		  { "--requests", "2", "--every", "0", "--set", "requests_at_once=2", "--fault", "kill:4@10", "--fault", "kill:13@10" }, { 0 }, 1, 1, 0,
+		  "one move onto shard 4, for both; no recomputation" },
+		{ "u5 the same, two steps' values kept",
+		  { "--requests", "2", "--every", "0", "--set", "requests_at_once=2", "--set", "retention_steps=2", "--fault", "kill:4@10", "--fault",
+		    "kill:13@10" }, { 1 }, 1, 1, 0, "shard 4 stalled in both: one recomputation of each, one move" },
+		// (the requests come once the nodes have a coordinator, node 21)
+		{ "u6 two at once, the coordinator's node killed",
+		  { "--requests", "2", "--start", "6", "--every", "0", "--set", "requests_at_once=2", "--fault", "kill:c@15" }, { 0 }, 0, 2, 0,
+		  "no recomputation, no move: a node takes the role over, of both" },
+		// node 21, stopped from 10 to 20 s, still takes itself as the coordinator as it runs again, and so does node 20: both
+		// may admit the second request, which comes at 20 s. Of one lane and epoch it is one admission; of two lanes, two runs
+		// of the same values
+		{ "u7 the coordinator's node stopped for 10 s, a request as it runs again",
+		  { "--requests", "2", "--every", "19", "--set", "requests_at_once=2", "--fault", "stop:c@10-20" }, { 0 }, 0, 2, 0,
+		  "both done, no recomputation; the other coordinator steps down", nullptr, false, -2 },
+		// one lane: the second request waits; the first one's requester is not heard from 10 s on, taken as absent a timeout
+		// after it is asked, and its lane given to the second. Heard again at 60 s, it finds another in its lane, and waits
+		{ "u8 a requester cut off for 50 s, another waiting for its lane",
+		  { "--requests", "2", "--every", "5", "--fault", "cut:r0@10-60" }, { 0 }, 0, 1, 0,
+		  "the second request into the first one's lane; then the first again, with the tokens it had: three admissions", nullptr, false, 3 },
+		// ... with two lanes the second goes into the other, and the first goes on as if its requester were there
+		{ "u8b the same, two lanes",
+		  { "--requests", "2", "--every", "15", "--set", "requests_at_once=2", "--fault", "cut:r0@10-60" }, { 0 }, 0, 1, 0,
+		  "each admitted once: the first requester takes the tokens made meanwhile as it is heard again" },
+		// node 4 is cut off in the first request, and heard again in the third: what it kept of the first goes as it is told of
+		// the third
+		{ "u9 a node cut off while its lane goes to the next request but one",
+		  { "--requests", "3", "--fault", "cut:4@40-125" }, { 0 }, 0, 1, 0, "all done, nothing recomputed, nothing left on node 4" },
 	};
 	// The real number of shards, 5% of datagrams lost, a hundred shards down to one node and shard 5 lost: the
 	// coordinator wishes a node onto it; 8 steps, every value kept: no recomputation. (The coordinator's node, the first
-	// of request 1's order, is not among those killed)
+	// of the order, is not among those killed)
 	{
 		Scenario q{ "q  320 shards, 5% loss, 100 shards down to one node, a shard lost",
 			    { "--stages", "20", "--P", "16", "--replication", "2", "--spares", "0", "--store", "5", "--loss", "0.05", "--n-gen", "6",
 			      "--seconds", "300", "--fault", "kill:5@36", "--fault", "kill:325@36" },
 			    { 0 }, 1, 1, 0, "one move onto shard 5, no recomputation" };
-		const int cl = at_order(1, 0, 640);
+		const int cl = at_order(0, 640);
 		for (int n = 420; n < 520; n++)
 			if (n != cl) {
 				q.args.push_back("--fault");
@@ -184,6 +223,7 @@ int suite(const SimulateOptions &base)
 	};
 	all.insert(all.end(), broken.begin(), broken.end());
 	int missed = 0;
+	std::erase_if(all, [&](const Scenario &s) { return !std::string(s.name).starts_with(base.only); });
 	for (const Scenario &s : all) {
 		SimulateOptions o = base;
 		o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3, o.n_gen = 40;
@@ -214,6 +254,8 @@ int suite(const SimulateOptions &base)
 					    s.race ? std::format(" to {}", s.take_overs + s.race) : "");
 		if ((r.rows_remote > 0) != s.rows_remote)
 			miss += std::format(" rows from another node in {} steps", r.rows_remote);
+		if (const uint64_t want = s.admissions >= 0 ? (uint64_t)s.admissions : (uint64_t)o.requests; s.admissions != -2 && r.admissions != want)
+			miss += std::format(" admissions {} (predicted {})", r.admissions, want);
 		if (!r.done)
 			miss += " not done";
 		if (!r.ok)

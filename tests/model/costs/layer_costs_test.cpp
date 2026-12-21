@@ -155,11 +155,11 @@ TEST(divide_layers)
 	// values, scratch, graphs kept, besides) and loading (weights, the loader's buffers, besides), each with the page
 	// tables of what it maps
 	const uint64_t loading = s1.held + s1.load.bytes() + (4u << 20);
-	const uint64_t running = s1.held + s1.kv_cache + 2 * 3 + 5 + s1.scratch + s1.graphs + 7;
+	const uint64_t running = s1.held + s1.kv_caches + 2 * 3 + 5 + s1.scratch + s1.graphs + 7;
 	CHECK(s1.graphs > 0 && s1.graphs == s1.graphs_need && s1.ple && !s0.ple && !s2.ple);
 	CHECK(node_peak(s1, { 3, 5, 7, 4u << 20 }) == loading + page_tables(loading));
 	CHECK(node_peak(s1, { 3, 5, 7, 0 }) == running + page_tables(running));
-	const uint64_t running2 = s2.held + s2.kv_cache + 3 + s2.scratch + s2.graphs + 7;
+	const uint64_t running2 = s2.held + s2.kv_caches + 3 + s2.scratch + s2.graphs + 7;
 	CHECK(node_peak(s2, { 3, 5, 7, 0 }) == std::max(running2 + page_tables(running2),
 						     s2.held + s2.load.bytes() + page_tables(s2.held + s2.load.bytes())));
 	CHECK(page_tables(512u << 20) == (1u << 20) + (72u << 10));

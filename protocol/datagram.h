@@ -1,9 +1,10 @@
 // The one datagram the protocol sends (docs/protocol.md, "One datagram"). Every one carries
 // the sender's evidence: its stamp, the last stamp of the receiver's it heard (its echo: the receiver knows how old what
-// follows is), what it is told and its record. Besides, a coordinator's carries what it would have the
-// receiver do (its wish: a shard) and the nodes on shards not their home; an ask carries the names asked (none: tell me
-// your record); an answer one piece of a value. Nothing is a session: no sequence numbers, no acknowledgements. A value
-// still missing is asked again; a value that came twice is put once.
+// follows is), what it tells of itself, and a section a lane: what it is told of the lane and its record in it. A
+// requester's has one section, its request's. Besides, a coordinator's carries what it would have the receiver do (its
+// wish: a shard) and the nodes on shards not their home; an ask carries the names asked (none: tell me of yourself); an
+// answer one piece of a value. Nothing is a session: no sequence numbers, no acknowledgements. A value still missing is
+// asked again; a value that came twice is put once.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -31,6 +32,9 @@ struct Piece {
 	bool operator==(const Piece &) const = default;
 };
 
+// a requester's section, its request not heard to be in a lane
+constexpr uint8_t no_lane = 255;
+
 // a node on a shard other than its home: the coordinator tells (Datagram::guests)
 struct Guest {
 	int32_t node = -1, shard = -1;
@@ -53,12 +57,20 @@ struct Stamp {
 	auto operator<=>(const Stamp &) const = default;
 };
 
+// what the sender says of a lane
+struct Section {
+	uint8_t lane = no_lane;
+	Told told;
+	LaneRecord rec;		// of the admission told says
+	bool operator==(const Section &) const = default;
+};
+
 struct Datagram {
 	int32_t from = -1;
 	Stamp stamp;			// the sender's
 	Stamp echo;			// the receiver's the sender last heard (t 0: none)
-	Told told;
-	Record rec;
+	Self self;			// a node's; a requester's: the coordinator it takes, and nothing else
+	std::vector<Section> sections;	// a node's lanes, as many as fit; a requester's request, in the lane it heard it is in
 	int32_t wish = -1;		// a coordinator's: the shard it would have the receiver on (-1: none)
 	std::vector<Guest> guests;	// a coordinator's
 	bool asking = false;		// an ask: answered at least with a datagram back
@@ -71,19 +83,24 @@ struct Datagram {
 constexpr size_t datagram_bytes = device::min_mtu - device::ip_udp_header_bytes;
 // a value's pieces: the bytes of each datagram that carries one, the last fewer (the network's: device/network.h)
 constexpr uint32_t piece_bytes = (uint32_t)device::piece_bytes;
+// what a datagram takes besides its piece's bytes, beside a whole piece at most
+constexpr size_t header_most = datagram_bytes - piece_bytes;
 // the pieces of a value of `total` bytes an ask asks for, by their offsets (one at least): from its offset (a piece's),
 // its length's bytes (0: `window` bytes); an offset past the value's end asks from its start
 std::vector<uint32_t> pieces_asked(const Ask &a, uint32_t total, uint32_t window);
 Piece piece_at(const Name &n, const std::vector<char> &bytes, uint32_t off);
 std::vector<Piece> pieces_asked(const Ask &a, const std::vector<char> &bytes, uint32_t window);
 
-// the request, as a value: its id, the requester, n_gen, chunk_len, the prompt's length and tokens, int32 each
+// the request, as a value: its requester and number, n_gen, chunk_len, the prompt's length and tokens, int32 each
 std::vector<char> encode_request(const Request &r);
 bool decode_request(const std::vector<char> &b, Request &r);
 
 std::vector<char> encode(const Datagram &d);
 bool decode(const std::vector<char> &bytes, Datagram &d);	// false: not one
-// the bytes a datagram takes but its piece's bytes: what is left of datagram_bytes for them
+// the bytes a datagram takes but its piece's bytes, room for a piece's header kept when it has none yet; of them, a
+// section's and an ask's
 size_t header_size(const Datagram &d);
+size_t section_size(const Section &s);
+constexpr size_t name_bytes = 24, ask_bytes = name_bytes + 8;
 
 }	// namespace protocol

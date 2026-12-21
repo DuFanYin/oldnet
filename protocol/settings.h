@@ -20,6 +20,8 @@ struct Settings {
 	int n_ctx = 2048;		// positions a node's KV cache holds: a longer request is not taken
 	int checkpoint_every = 16;	// checkpoints at the prompt's last step and every this many steps after (0: none)
 	int order_asked = 4;		// a node takes the coordinator's role over once it heard this many before it in the order
+	int requests_at_once = 1;	// the lanes: how many requests the nodes compute at once, each with memory of its own
+	int requesters_heard = 16;	// a node keeps what this many requesters said at most: one more is heard again later
 	int window_kb = 64;		// of a value larger than this, a node asks this much of one holder at a time (derive_times)
 	int range_kb = 1024;		// a shard's weights go in ranges of this many KiB
 };

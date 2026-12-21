@@ -35,27 +35,24 @@ def out_of(d, k):
     return p if p.exists() or not (d / f"client{k}.out").exists() else d / f"client{k}.out"
 
 
-RECOMPUTED = re.compile(r"node \d+: request (\d+): shard \d+ stalled: attempt")
-ASSIGNED = re.compile(r"node \d+: request (\d+): node \d+ to shard")
-BEGINS = re.compile(r"^\s*([\d.]+) node (\d+): takes the coordinator's role of request (\d+) over", re.M)
+# a request in the nodes' logs: its requester's endpoint and number ("641/1"; a run before the lanes: its number alone)
+RECOMPUTED = re.compile(r"node \d+: request (\d+)(/\d+)?: shard \d+ stalled: attempt")
+ASSIGNED = re.compile(r"node \d+: (?:request \d+: )?node \d+ to shard")
+BEGINS = re.compile(r"^\s*([\d.]+) node (\d+): takes the coordinator's role (?:of request \d+ )?over", re.M)
 
 
-def coordinators_did(logs):
-    """what each request's coordinators did, by request (from 1), from the nodes' logs (a node that holds a request's
-    coordinator role logs what it decides: protocol/node.h): {"recomputations": the attempts begun again, "assigns":
-    the nodes wished onto a shard, "on": the nodes that took the role, in the order they took it}"""
-    out, began = {}, {}
+def coordinators_did(logs, N):
+    """what the coordinators did, from the logs of the N nodes (a node that holds the role logs what it decides:
+    protocol/node.h): {"recomputations": the attempts begun again, by request (from 1: requester N + k - 1's is k),
+    "assigns": the nodes wished onto a shard, "on": the nodes that took the role, in the order they took it}"""
+    again, assigns, began = {}, 0, []
     for text in logs.values():
-        for pat, key in ((RECOMPUTED, "recomputations"), (ASSIGNED, "assigns")):
-            for m in pat.finditer(text):
-                e = out.setdefault(int(m.group(1)), {"recomputations": 0, "assigns": 0, "on": []})
-                e[key] += 1
-        for m in BEGINS.finditer(text):
-            out.setdefault(int(m.group(3)), {"recomputations": 0, "assigns": 0, "on": []})
-            began.setdefault(int(m.group(3)), []).append((float(m.group(1)), int(m.group(2))))
-    for k, b in began.items():
-        out[k]["on"] = [n for _, n in sorted(b)]
-    return out
+        for m in RECOMPUTED.finditer(text):
+            k = int(m.group(1)) - N + 1 if m.group(2) else int(m.group(1))
+            again[k] = again.get(k, 0) + 1
+        assigns += len(ASSIGNED.findall(text))
+        began += [(float(m.group(1)), int(m.group(2))) for m in BEGINS.finditer(text)]
+    return {"recomputations": again, "assigns": assigns, "on": [n for _, n in sorted(began)]}
 
 
 def summary_of(out_path, want):
@@ -201,12 +198,11 @@ def report(a, d, prompts, want, seen):
     pending = [tuple(f) for f in seen.get("pending") or []]
     ok = not wrong and not crashed
     lines = []
-    did = coordinators_did(logs)
+    did = coordinators_did(logs, a.N)
     for k in range(len(prompts)):
         s = summary_of(out_of(d, k), want[k])
-        c = did.get(k + 1, {"recomputations": 0, "assigns": 0, "on": []})
         if s["recomputations"] is None:
-            s["recomputations"], s["assigns"] = c["recomputations"], c["assigns"]
+            s["recomputations"] = did["recomputations"].get(k + 1, 0)
         if a.stops:             # it must stop: fewer tokens than asked for, each the reference's
             good = s["first_diff"] is None and s["n"] < len(want[k])
         else:
@@ -219,9 +215,11 @@ def report(a, d, prompts, want, seen):
         per = f"{1 / s['rate']:.2f} s a token" if s["rate"] else "-"
         lines.append(f"  request {k + 1} ({len(prompts[k])} prompt tokens, {a.prompt[k]}): {verdict}; first token "
                      f"after {s['first_ms'] or 0:.0f} ms, then {per}, longest pause {s['pause_ms']:.0f} ms (before "
-                     f"token {s['pause_at']}); recomputations {s['recomputations']}, shards assigned {s['assigns']}" +
-                     (f", coordinators on node{'s' * (len(c['on']) > 1)} {', '.join(map(str, c['on']))}"
-                      if c["on"] else ""))
+                     f"token {s['pause_at']}); recomputations {s['recomputations']}" +
+                     (f", shards assigned {s['assigns']}" if s["assigns"] is not None else ""))
+    if did["on"]:
+        lines.append(f"  the coordinator's role: taken by node{'s' * (len(did['on']) > 1)} "
+                     f"{', '.join(map(str, did['on']))}; shards assigned {did['assigns']}")
     lines.append(f"  nodes' WRONG lines: {len(wrong)}" + (f" (first: {wrong[0]})" if wrong else ""))
     if crashed:
         lines.append(f"  nodes that ended by themselves: {crashed} (see their logs)")

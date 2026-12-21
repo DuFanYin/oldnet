@@ -42,20 +42,25 @@ namespace {
 // A request that has not gone on for a second, once a second: where the node is and what it waits for (Node::waits), as
 // the simulation tells of a node left behind.
 struct StallReport {
-	std::pair<int64_t, int64_t> seen{ -1, -1 };	// its request and attempt, its KV cache and step
-	uint64_t since = 0;
+	struct At {			// of a lane: its run and attempt, its KV cache and step
+		uint32_t run = 0, attempt = 0;
+		int32_t cache = NONE, step = NONE;
+		bool operator==(const At &) const = default;
+	};
+	std::map<int, std::pair<At, uint64_t>> seen;	// by lane: and since when
 
 	void check(const Node &protocol, uint64_t t)
 	{
-		const Record &r = protocol.record();
-		const std::pair<int64_t, int64_t> at{ ((int64_t)r.request << 32) + r.attempt.number, ((int64_t)r.cache << 32) + r.step };
-		if (at != seen || r.request == 0 || protocol.told().done || r.role) {
-			seen = at;
-			since = t;
-			return;
+		for (int k = 0; k < protocol.lanes(); k++) {
+			const LaneRecord &r = protocol.record(k);
+			const At at{ protocol.run_no(k), r.attempt.number, r.cache, r.step };
+			auto &[was, since] = seen[k];
+			if (at != was || at.run == 0 || protocol.role()) {
+				was = at;
+				since = t;
+			} else if (t - since >= 1000000000ULL)
+				log_own(std::format("request {} still for {:.1f} s: {}", protocol.told(k).request().str(), (t - since) / 1e9, protocol.waits()));
 		}
-		if (t - since >= 1000000000ULL)
-			log_own(std::format("request {} still for {:.1f} s: {}", r.request, (t - since) / 1e9, protocol.waits()));
 	}
 };
 
@@ -102,7 +107,7 @@ std::string budget_line(const NodeBudget &n, const Budget &b)
 	const std::string s = std::format("budget of stage {} (layers {}-{}): weights {:.2f}, KV cache {:.2f}, values kept {:.2f}, in flight {:.2f}, graphs {:.2f}, "
 		 "network {:.2f}, checkpoints {:.2f}, serving {:.2f}, scratch {:.2f}, fixed {:.2f}, page tables {:.2f}: running {:.2f}; loading {:.2f} "
 		 "(load buffers {:.2f}); peak {:.2f} MiB; steps_in_flight {}, retention_steps {}",
-		 n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_cache), mib(n.values_kept), mib(n.values_in_flight),
+		 n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_caches), mib(n.values_kept), mib(n.values_in_flight),
 		 mib(n.graphs), mib(n.network), mib(n.checkpoints), mib(n.serving), mib(n.stage.scratch), mib(fixed_running), mib(n.pages()),
 		 mib(n.running()), mib(n.loading()), mib(n.stage.load.bytes()), mib(n.peak()), b.steps_in_flight, b.retention_steps);
 	if (!b.memory)
@@ -153,7 +158,7 @@ try {
 	// does goes, the protocol last
 	Loop loop;
 	HostDevice dev(loop, plan.dev.core, plan.dev.storage);
-	DiskStorage disk(plan.dir, id, plan.layout.stores[id], dev.shared, checkpoints_unwritten_max(plan.layout.store, budget.checkpoint_most));
+	DiskStorage disk(plan.dir, id, plan.layout.stores[id], dev.shared, checkpoints_unwritten_max(plan.set.requests_at_once, plan.layout.store, budget.checkpoint_most));
 	loop.log_slow("", [](const std::string &s) { log_own(s); });
 	RealCompute cmp(plan, id, loop, dev, disk);
 	Endpoint::At at{ id, "", 0 };
@@ -162,14 +167,10 @@ try {
 	Endpoint net(plan, at, loop, dev, budget.udp);
 	Node node(plan.layout, plan.set, id, net.way_out(), cmp, disk);
 	cmp.start(node);
-	disk.start({ [&dev, &node](uint32_t r, int q, int32_t st, bool ok, std::vector<char> &&data) {
-			    dev.post([&node, r, q, st, ok, data = std::move(data)]() mutable {
-				    node.checkpoint_read_done(device_ns(), r, q, st, ok, std::move(data));
-			    });
+	disk.start({ [&dev, &node](const CheckpointId &c, bool ok, std::vector<char> &&data) {
+			    dev.post([&node, c, ok, data = std::move(data)]() mutable { node.checkpoint_read_done(device_ns(), c, ok, std::move(data)); });
 		    },
-		     [&dev, &node](uint32_t r, int q, int32_t st) {
-			     dev.post([&node, r, q, st] { node.checkpoint_written(device_ns(), r, q, st); });
-		     },
+		     [&dev, &node](const CheckpointId &c) { dev.post([&node, c] { node.checkpoint_written(device_ns(), c); }); },
 		     [&dev, &node](int q, int r, bool ok, std::vector<char> &&data) {
 			     dev.post([&node, q, r, ok, data = std::move(data)]() mutable {
 				     node.shard_read_done(device_ns(), q, r, ok, std::move(data));

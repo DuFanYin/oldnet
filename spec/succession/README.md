@@ -1,17 +1,18 @@
 # spec/succession/
 
-`Succession.tla` checks who holds a request's coordinator role.
+`Succession.tla` checks who holds the coordinator's role. The role is a device's: it outlives requests, so a request comes with any nodes holding it, or none.
 
-The coordinator is a role that a node takes on. It is not a program outside the network. Every node holds the request and its tokens, so any node can become the coordinator. The nodes are in one order, fixed by the request's name. A node takes the role over when two things hold: it can be spared from its shard, and it hears no coordinator. A coordinator that hears another coordinator earlier in the order steps down: it stops and goes back to being a node. Taking the role gives nothing up, so it is decided by silence alone. A wrong judgement makes a second coordinator for a while, and two coordinators are safe (the guard keeps the farthest node of a shard where it is, and a coordinator follows the greatest attempt it sees).
+The coordinator is a role that a node takes on. It is not a program outside the network. Taking it needs no request, so any node can become the coordinator. The nodes are in one order, the greatest id first. A node takes the role over when two things hold: it can be spared from its shard, and it hears no coordinator. A coordinator that hears another coordinator earlier in the order steps down: it stops and goes back to being a node. Taking the role gives nothing up, so it is decided by silence alone. A wrong judgement makes a second coordinator for a while, and two coordinators are safe (the guard keeps the farthest node of a shard where it is, and a coordinator follows the greatest attempt it sees).
 
-This module checks only that the role settles. What the protocol does while one coordinator stops and another takes over is checked in `../integrated` (its `TakeOver`, `EarlyTakeOver` and `StepDown` actions, in the world `g2n4-coordinator-role`).
+This module checks only that the role settles, from any holders. What the protocol does while one coordinator stops and another takes over is checked in `../integrated` (its `TakeOver`, `EarlyTakeOver` and `StepDown` actions, in the world `g2n4-coordinator-role`).
 
 ## The model
 
 There is no time and no messages:
 
 - `hears[a][b]` says whether node `a` hears node `b`'s polls now.
-- The order is the nodes' numbers. Any permutation of them gives the same check.
+- The order is the nodes' numbers, the greatest first. Any permutation of them gives the same check.
+- At the start every node is up and hears every other, and any nodes hold the role.
 - `spare[n]` says whether node `n` can leave its shard: its memory is empty, or a node of its shard that comes before it in the guard's order is there. The world may change it (`Pin`), a bounded number of times.
 
 The protocol's acts:
@@ -35,14 +36,14 @@ The protocol makes a node wait by its place in the order: a node waits longer th
 
 ## Results
 
-`worlds/n4`: 4 nodes, one stop, two cuts, one misjudged silence and two changes of being spare. Every property holds: 165669 distinct states, 15 s on 2 workers.
+`worlds/n4`: 4 nodes, one stop, two cuts, one misjudged silence and two changes of being spare. Every property holds: 634483 distinct states, 1 min 15 s on 2 workers.
 
 Each broken variant, in `broken/SuccessionBroken.tla` (which extends `Succession`), swapped in by a configuration in `broken/` named for it, fails `Settles`:
 
 | configuration | swapped in | result |
 |---|---|---|
-| `step-down-never` | `StepDown <- StepDownNever`: a coordinator never steps down | `Settles` violated: two coordinators made by a misjudged silence stay two |
-| `take-over-deaf` | `TakeOver <- TakeOverDeaf`: a spare node takes the role over whatever it hears | `Settles` violated |
+| `step-down-never` | `StepDown <- StepDownNever`: a coordinator never steps down | `Settles` violated: two coordinators (held as the request comes, or made by a misjudged silence) stay two |
+| `take-over-deaf` | `TakeOver <- TakeOverDeaf`: a spare node takes the role over whatever it hears | `Settles` violated: a node takes the role over, steps down for a coordinator it hears, and takes it again, for ever |
 
 ## Running
 

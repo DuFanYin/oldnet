@@ -55,6 +55,7 @@ struct ModelCosts {
 	uint64_t rows_raw_embd = 0, rows_raw_ple = 0;	// ... as read alone (one buffer for both tables)
 	uint64_t rows_ids_embd = 0, rows_ids_ple = 0;	// ... their ids (the next chunk's, read ahead with its rows)
 	uint64_t graph_cap = UINT64_MAX;	// the plan's cap on the graphs kept (UINT64_MAX: none)
+	int requests = 1;		// computed at once: each has a KV cache of its own, and the graphs on it
 	std::vector<CostItem> layer;	// by layer
 	CostItem head_rows;			// a node's rows of the head (output.weight's), on every stage
 	CostItem head_mix;			// the head's mix (output_hc_*), on the last stage
@@ -71,10 +72,11 @@ ModelCosts model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, 
 // end)
 struct StageCost {
 	int layers = 0;
-	uint64_t held = 0, experts = 0, read = 0, kv_cache = 0, tables = 0;
+	uint64_t held = 0, experts = 0, read = 0, tables = 0;
+	uint64_t kv_cache = 0, kv_caches = 0;	// a request's, and those of the requests computed at once
 	bool ple = false;		// it holds the PLE layer
 	uint64_t scratch = 0;		// scratch_bytes
-	uint64_t graphs_need = 0;	// graphs_kept: what one state's graphs take at most
+	uint64_t graphs_need = 0;	// graphs_kept, of each request computed at once: what their states' graphs take at most
 	uint64_t graphs = 0;		// ... at most the cap (graph_cap): what the budget charges
 	LoadBuffers load;
 };

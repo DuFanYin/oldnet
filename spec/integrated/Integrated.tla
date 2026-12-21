@@ -11,9 +11,9 @@
 (* coordinator starts a new attempt, and every node starts again from the  *)
 (* attempt's start, the completed checkpoint or the empty KV cache. The    *)
 (* pipeline from stage 0 is the smallest computation whose input is always *)
-(* there (the tokens), and with one request at a time the stages after the *)
-(* lost shard's recompute in its shadow, so the whole request starts       *)
-(* again.                                                                  *)
+(* there (the tokens), so the whole request starts again: with one request *)
+(* at a time the stages after the lost shard recompute in its shadow; with *)
+(* several at once they take time from the others, never their bits.       *)
 (*                                                                         *)
 (* One concept says when. A value is lost when no believed node holds it   *)
 (* and it will not be made again, by how it is made: a shard's part, when  *)
@@ -52,6 +52,13 @@
 (* FALSE), or a role that a node takes on (ROLE = TRUE). It keeps five     *)
 (* things: the tokens collected, the assignments, the completed            *)
 (* checkpoint, the attempt and the low watermark it told in the attempt.   *)
+(*                                                                         *)
+(* Requests at once share the nodes, their shards and the coordinator's    *)
+(* role, which is a device's and outlives a request: each request is this  *)
+(* model, begun with the nodes on the shards the requests before it left   *)
+(* them on and the role held or not (Init). A node leaves its shard only   *)
+(* as every request it computes lets it, so that each request sees an      *)
+(* Assign, a TakeOver or a LeaveKept of its own.                           *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
@@ -225,7 +232,7 @@ InRetention(lw, i) == i > lw - K
 (* leaves its shard. Storage keeps the completed checkpoint and later      *)
 (* ones, and the attempt's start. A stopped or misjudged node's memory is  *)
 (* not touched: it stands for what the others still believe it holds. The  *)
-(* coordinator's role ends with the request.                               *)
+(* coordinator's role outlives the request.                                *)
 
 Retains(w, lw, n, v) ==
     /\ ~Ended(w)
@@ -237,7 +244,7 @@ DropValues(w) == LET lw == LowWatermark(w) IN
     /\ status' = w.status /\ shard' = w.shard /\ attempt' = w.attempt /\ collected' = w.collected /\ completed' = w.completed
     /\ current' = w.current /\ start' = w.start /\ requestLocations' = w.requestLocations
     /\ told' = lw
-    /\ role' = IF Ended(w) THEN {} ELSE w.role
+    /\ role' = w.role
     /\ stops' = w.stops /\ restarts' = w.restarts /\ wipes' = w.wipes /\ misjudgements' = w.misjudgements /\ misjudgedTakeOvers' = w.misjudgedTakeOvers
     /\ values' = [n \in Nodes |-> IF IsUp(w, n) THEN {v \in w.values[n] : Retains(w, lw, n, v)} ELSE w.values[n]]
     /\ cache' = [n \in Nodes |-> IF IsUp(w, n) /\ Ended(w) THEN NONE ELSE w.cache[n]]
@@ -256,14 +263,17 @@ ActualProgress(w, q) ==
                \cup {c \in CP : \E n \in Nodes : IsUp(w, n) /\ <<q, c>> \in w.storage[n]})
 
 -----------------------------------------------------------------------------
+\* a request begins with the nodes on any shards (where the requests before it left them) and, the coordinator a
+\* role, at most one node holding it, which holds no KV cache of the request
 Init ==
     /\ status = [n \in Nodes |-> "up"]
-    /\ shard = [n \in Nodes |-> Home(n)]
-    /\ cache = [n \in Nodes |-> -1]
+    /\ shard \in [Nodes -> Shards]
+    /\ role \in IF ROLE THEN {{}} \cup {{n} : n \in Nodes} ELSE {{}}
+    /\ cache = [n \in Nodes |-> IF n \in role THEN NONE ELSE -1]
     /\ attempt = [n \in Nodes |-> 0]
     /\ values = [n \in Nodes |-> {}]
     /\ storage = [n \in Nodes |-> {}]
-    /\ collected = 0 /\ completed = -1 /\ current = 0 /\ start = -1 /\ told = -1 /\ role = {} /\ requestLocations = Nodes
+    /\ collected = 0 /\ completed = -1 /\ current = 0 /\ start = -1 /\ told = -1 /\ requestLocations = Nodes
     /\ stops = 0 /\ restarts = 0 /\ wipes = 0 /\ misjudgements = 0 /\ misjudgedTakeOvers = 0
     /\ since = 0 /\ moved = FALSE
 
@@ -362,9 +372,13 @@ Save(n, m) ==
 (* The coordinator: the tokens collected, the assignments, the completed   *)
 (* checkpoint and the attempt. Tokens need no coordinator: with the        *)
 (* coordinator a role the requester takes them by name from any node. The  *)
-(* other three need a coordinator that is up, until the request ends.      *)
+(* other three need a coordinator that is up, until the request ends; the  *)
+(* completed checkpoint and the attempt, one that holds the request.       *)
 
-CoordinatorThere == ~Ended(W0) /\ (~ROLE \/ \E c \in role : IsUp(W0, c))
+\* a coordinator is up: it assigns the nodes to shards, which are the devices' (the request is not needed)
+CoordinatorUp == ~Ended(W0) /\ (~ROLE \/ \E c \in role : IsUp(W0, c))
+\* ... and it holds the request: it decides of it
+CoordinatorThere == ~Ended(W0) /\ (~ROLE \/ \E c \in role : IsUp(W0, c) /\ c \in requestLocations)
 
 CollectToken ==
     /\ collected < L /\ HeldUp(W0, Sum(LAST, collected, 0))
@@ -410,39 +424,42 @@ Assign(n, p) ==
         w2 == [W0 EXCEPT !.shard[n] = p, !.cache[n] = NONE, !.values[n] = ValuesFollowing(W0, n), !.attempt[n] = current]
     IN /\ OnShard(n) /\ p # q
        /\ ~\E m \in Nodes : Believed(W0, m) /\ Serves(W0, m, p)
-       /\ CoordinatorThere /\ LeaveOK(n)
+       /\ CoordinatorUp /\ LeaveOK(n)
        /\ DropValues(w2)
        /\ moved' = (moved \/ Moves(q, w2))
        /\ UNCHANGED since
 
 -----------------------------------------------------------------------------
-(* The coordinator as a role. Every node holds the request and its tokens; *)
-(* a node that lacks them pulls them (the requester always has them). The  *)
-(* nodes are in one order, fixed by the request's name (here their ids).   *)
-(* When no coordinator is heard, the first node in the order that holds    *)
-(* the request and can be spared takes the role over. It keeps its weights *)
-(* and values, and its KV cache until it may leave its shard (the guard),  *)
-(* which the node that lets it be spared soon lets it. A coordinator that  *)
-(* hears a coordinator earlier in the order steps down and is on its shard *)
-(* again, with the KV cache it kept, if any. A coordinator that stops is   *)
-(* heard until it is declared failed, so nobody takes over before then.    *)
+(* The coordinator as a role, a device's: it outlives the request. Every   *)
+(* node holds the request and its tokens; a node that lacks them pulls     *)
+(* them (the requester always has them). When no coordinator is heard, a   *)
+(* node that can be spared takes the role over, whatever it holds of the   *)
+(* request: it decides of a request once it holds it. It keeps its         *)
+(* weights and values, and its KV cache until it may leave its shard (the  *)
+(* guard), which the node that lets it be spared soon lets it. The nodes   *)
+(* are in one order, the greatest id first: a coordinator that hears a     *)
+(* coordinator earlier in it steps down and is on its shard again, with    *)
+(* the KV cache it kept, if any. A coordinator that stops is heard until   *)
+(* it is declared failed, so nobody takes over before then.                *)
 
-Order(n) == n
+\* the greatest id first: of a shard's nodes, those that can be spared (Spare) before its lowest
+Order(n) == N - 1 - n
 \* n can be spared: a believed node of its shard with a lower id is in its attempt, a step behind it at most. A
 \* shard's lowest node is never spared, the others are while they keep up: not the guard's rank, which turns with
 \* each step, so that the nodes after n in the order judge it as n does
 Spare(n) == \E m \in Nodes : m < n /\ Believed(W0, m) /\ Serves(W0, m, shard[n]) /\ attempt[m] = attempt[n] /\ cache[m] >= cache[n] - 1
 CoordinatorHeard == \E c \in role : Believed(W0, c)
 
+\* any node that can be spared: which one, the other requests on the nodes may decide (one that one of them keeps
+\* from being spared is not), so none is put first
 TakeOver(n) ==
-    /\ ROLE /\ ~Ended(W0) /\ OnShard(n) /\ n \in requestLocations /\ ~CoordinatorHeard /\ Spare(n)
-    /\ \A m \in Nodes : Order(m) < Order(n) => ~(OnShard(m) /\ m \in requestLocations /\ Spare(m))
+    /\ ROLE /\ ~Ended(W0) /\ OnShard(n) /\ ~CoordinatorHeard /\ Spare(n)
     /\ DropValues([W0 EXCEPT !.role = @ \cup {n}])
     /\ NoGhost
 
 \* a misjudged silence: a node takes the role over while a coordinator is up (two coordinators)
 EarlyTakeOver(n) ==
-    /\ ROLE /\ misjudgedTakeOvers < MJ /\ ~Ended(W0) /\ OnShard(n) /\ n \in requestLocations /\ CoordinatorHeard /\ Spare(n)
+    /\ ROLE /\ misjudgedTakeOvers < MJ /\ ~Ended(W0) /\ OnShard(n) /\ CoordinatorHeard /\ Spare(n)
     /\ DropValues([W0 EXCEPT !.role = @ \cup {n}, !.misjudgedTakeOvers = @ + 1])
     /\ Fault
 

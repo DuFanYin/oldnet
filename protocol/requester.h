@@ -1,9 +1,11 @@
-// A request's requester: the one outside the nodes who asks. Until it hears a coordinator, it tells of the request the
-// first node in the request's order that answers and is not heard to say it cannot be spared (which takes the
-// coordinator's role); it gives the request and the tokens it collected to whoever asks for them, takes the tokens by
-// name, one after another, of the nodes that hold them, and tells the coordinator how many it has; once it has them
-// all, it tells the coordinator so until the coordinator says it knows. It decides nothing. Like the protocol's
-// other parties it does no I/O and reads no clock.
+// A request's requester: the one outside the nodes who asks. It names the request, and tells the coordinator of it each
+// poll period: until the coordinator admits it into a lane, that it waits; then, how many tokens it has. Until it hears of
+// a coordinator, it tells the first nodes in the order, and takes the first of them that answers and is not heard to say
+// it cannot be spared as the coordinator (which takes the role). It gives the request and the tokens it collected to
+// whoever asks for them, and takes the tokens by name, one after another, of the nodes that hold them; once it has them
+// all, it says so until the coordinator says it knows (over). Its request pushed out of its lane by another before it is
+// done, it waits again, with the tokens it has. It decides nothing. Like the protocol's other parties it does no I/O and
+// reads no clock.
 #pragma once
 #include <cstdint>
 #include <map>
@@ -22,8 +24,8 @@ namespace protocol {
 
 class Requester {
 public:
-	// id: its endpoint (Layout::is_requester); request_id: greater than any request before it
-	Requester(const Layout &l, const Settings &s, NodeNetwork &net, int id, uint32_t request_id, std::vector<int32_t> prompt, int n_gen);
+	// id: its endpoint (Layout::is_requester); number: its own of the request, one it has not used before
+	Requester(const Layout &l, const Settings &s, NodeNetwork &net, int id, uint32_t number, std::vector<int32_t> prompt, int n_gen);
 	Requester(const Requester &) = delete;
 	Requester &operator=(const Requester &) = delete;
 
@@ -36,7 +38,7 @@ public:
 	const Layout &layout;
 	const Settings &set;
 	const int id;
-	const uint32_t request_id;
+	const RequestId request_id;
 
 	// ---- what the simulation and the runtime read of it
 	struct Tokens {
@@ -49,6 +51,7 @@ public:
 	const Tokens &tokens() const { return tokens_; }
 	bool on() const { return on_; }		// it started: its request fits
 	bool done() const { return on_ && (int)tokens_.out_.size() >= req.n_gen; }
+	bool over() const { return over_; }	// done, and the coordinator knows: nothing is left to say
 	uint64_t started() const { return started_; }
 
 private:
@@ -58,19 +61,24 @@ private:
 	Request req;
 	std::vector<char> req_bytes;
 	RequestSteps steps;
-	Told told_;
+	uint8_t lane = no_lane;			// the lane its request is in, as the nodes say
+	Told told_;				// ... of its admission (of epoch 0: it waits for one)
 	Tokens tokens_;
 	std::map<int32_t, int32_t> ahead;	// tokens that came before an earlier one
 	std::map<int32_t, std::set<int32_t>> guests;
 	std::map<int32_t, std::pair<uint64_t, uint32_t>> asked;	// by step: when, how many times
-	bool on_ = false;
+	bool on_ = false, over_ = false;
 	uint64_t now = 0, started_ = 0, told_at = 0;	// ... when it last told its coordinator
-	int32_t told_to = -1;				// ... which
+	int32_t told_to = -1;				// ... whom it took as it
 
 	void talk();
 	void collect(int32_t step, int32_t token);
-	int32_t coordinator() const;
+	void hear(const Section &s, bool coordinator);
+	int32_t coordinator() const;		// that it hears of (-1: none)
+	std::vector<int32_t> first_nodes() const;	// ... none: whom it tells instead, the one it takes as it first
+	uint32_t told_times = 0;
 	int32_t token_target(int32_t i, uint32_t tries, bool any) const;
+	bool holds(int32_t x, const Entry &e, const Name &n) const;
 	Datagram head_to(int32_t to) const;
 	void send(int32_t to, Datagram &&d);
 };

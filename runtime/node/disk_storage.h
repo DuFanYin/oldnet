@@ -2,7 +2,8 @@
 //   incarnation     1 the first time the node starts, + 1 each start after
 //   stores          the shards the storage holds (at first the layout's); their bytes are read from the model file, and a
 //                   shard's ranges pulled into it or given from it take the device's storage's time and are not kept
-//   checkpoints/<request_id>_<shard>_<step>   the checkpoints, each written whole or not at all (.tmp, synced, renamed)
+//   checkpoints/<lane>_<epoch>_<requester>_<number>_<shard>_<step>   the checkpoints (protocol/names.h, CheckpointId),
+//                   each written whole or not at all (.tmp, synced, renamed)
 // The tables' rows it holds are the model file's, read for the nodes that ask them (rows_read) a read a row.
 // Each read and write is a request in the device's storage's queue (device/shared_device.h), of the tier of what waits
 // for it, done on the storage's thread, so the loop's thread never waits on the storage; a checkpoint that cannot be
@@ -35,14 +36,14 @@ struct DiskStorage : protocol::NodeStorage {
 	// thread; one dropped, or put again, before is not told of); a shard's range read, and written (from the storage's
 	// thread). Given as it starts, before anything is asked of it
 	struct Done {
-		std::function<void(uint32_t request_id, int shard, int32_t step, bool ok, std::vector<char> &&data)> read = {};
-		std::function<void(uint32_t request_id, int shard, int32_t step)> written = {};
+		std::function<void(const protocol::CheckpointId &c, bool ok, std::vector<char> &&data)> read = {};
+		std::function<void(const protocol::CheckpointId &c)> written = {};
 		std::function<void(int shard, int range, bool ok, std::vector<char> &&data)> range_read = {};
 		std::function<void(int shard, int range)> range_written = {};
 		// how the rows of the tables stage g reads are read of the model's files (the compute side's:
 		// RealCompute::read_rows; none: it reads none), and where they go, read or not (from the storage's thread)
 		std::function<bool(int g, int T, const std::vector<int32_t> &tokens, std::vector<char> &out, uint64_t &rows)> rows_of = {};
-		std::function<void(uint32_t request_id, int g, int32_t step, bool ok, std::vector<char> &&data)> rows_read = {};
+		std::function<void(uint32_t run_no, int g, int32_t step, bool ok, std::vector<char> &&data)> rows_read = {};
 	};
 	void start(Done d);
 	static constexpr uint64_t slow_write_ns = 100000000;	// a checkpoint written this slowly, a line in the log
@@ -52,11 +53,11 @@ struct DiskStorage : protocol::NodeStorage {
 	void shard_read(int shard, int range, uint64_t offset, size_t bytes) override;
 	void shard_write(int shard, int range, uint64_t offset, std::vector<char> &&data) override;
 	void shard_stored(int shard) override;
-	void rows_read(uint32_t request_id, int g, int32_t step, int T, std::vector<int32_t> &&tokens) override;
-	bool checkpoint_put(uint32_t request_id, int shard, int32_t step, std::vector<char> &&data) override;
+	void rows_read(uint32_t run_no, int g, int32_t step, int T, std::vector<int32_t> &&tokens) override;
+	bool checkpoint_put(const protocol::CheckpointId &c, std::vector<char> &&data) override;
 	bool checkpoint_room(size_t incoming, size_t bytes) const override;
-	void checkpoint_read(uint32_t request_id, int shard, int32_t step, bool start) override;
-	void checkpoint_drop(uint32_t request_id, int shard, int32_t step) override;
+	void checkpoint_read(const protocol::CheckpointId &c, bool start) override;
+	void checkpoint_drop(const protocol::CheckpointId &c) override;
 	void incarnation_put(uint32_t v) override;	// written in its turn; the next start takes v + 1
 
 private:
@@ -66,7 +67,7 @@ private:
 	mutable std::mutex mu;		// stores
 	std::set<int> stores;
 	bool set_stores(const std::set<int> &s);	// false: the file not written
-	std::string checkpoint_path(uint32_t request_id, int shard, int32_t step) const;
+	std::string checkpoint_path(const protocol::CheckpointId &c) const;
 
 	mutable std::mutex wmu;		// unwritten, reading
 	// the checkpoints put and not written yet, by path: their bytes (read from memory meanwhile), and their write's request

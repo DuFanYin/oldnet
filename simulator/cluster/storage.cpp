@@ -21,14 +21,13 @@ size_t FakeStorage::lose_unwritten()
 }
 
 // Written in its turn, or at once with no storage time; refused past the storage's cap (checkpoints_unwritten_max)
-bool FakeStorage::checkpoint_put(uint32_t request_id, int shard, int32_t step, std::vector<char> &&d)
+bool FakeStorage::checkpoint_put(const CheckpointId &k, std::vector<char> &&d)
 {
 	Machine::Outside o(m);
-	const CheckpointKey k{ request_id, shard, step };
 	const bool timed = w.host.device.storage.on();
 	auto it = unwritten.find(k);
 	const size_t others = unwritten_bytes - (it != unwritten.end() ? it->second.data.size() : 0);
-	if (timed && others > 0 && others + d.size() > checkpoints_unwritten_max(w.layout.store, w.checkpoint_most())) {
+	if (timed && others > 0 && others + d.size() > checkpoints_unwritten_max(w.set.requests_at_once, w.layout.store, w.checkpoint_most())) {
 		w.checkpoints_refused++;
 		return false;
 	}
@@ -45,7 +44,7 @@ bool FakeStorage::checkpoint_put(uint32_t request_id, int shard, int32_t step, s
 		unwritten_bytes -= v->second.data.size();
 		flash[k] = { std::move(v->second.data), v->second.t };
 		unwritten.erase(v);
-		m.protocol_call([this, k] { m.node->checkpoint_written(m.clock(), std::get<0>(k), std::get<1>(k), std::get<2>(k)); });
+		m.protocol_call([this, k] { m.node->checkpoint_written(m.clock(), k); });
 	});
 	return true;
 }
@@ -56,20 +55,19 @@ bool FakeStorage::checkpoint_room(size_t incoming, size_t bytes) const
 	if (!w.host.device.storage.on())
 		return true;
 	const size_t before = unwritten_bytes + incoming;
-	return before == 0 || before + bytes <= checkpoints_unwritten_max(w.layout.store, w.checkpoint_most());
+	return before == 0 || before + bytes <= checkpoints_unwritten_max(w.set.requests_at_once, w.layout.store, w.checkpoint_most());
 }
 
-void FakeStorage::read_done(const CheckpointKey &k, bool ok, std::vector<char> &&data)
+void FakeStorage::read_done(const CheckpointId &k, bool ok, std::vector<char> &&data)
 {
 	auto d = std::make_shared<std::vector<char>>(std::move(data));
-	m.protocol_call([this, k, ok, d] { m.node->checkpoint_read_done(m.clock(), std::get<0>(k), std::get<1>(k), std::get<2>(k), ok, std::move(*d)); });
+	m.protocol_call([this, k, ok, d] { m.node->checkpoint_read_done(m.clock(), k, ok, std::move(*d)); });
 }
 
 // One in memory is read at once, off the node's loop; one written in its turn, a step's when the node starts from it
-void FakeStorage::checkpoint_read(uint32_t request_id, int shard, int32_t step, bool start)
+void FakeStorage::checkpoint_read(const CheckpointId &k, bool start)
 {
 	Machine::Outside o(m);
-	const CheckpointKey k{ request_id, shard, step };
 	const device::StorageTier tier = start ? device::StorageTier::step : device::StorageTier::others;
 	if (auto u = unwritten.find(k); u != unwritten.end()) {
 		auto data = std::make_shared<std::vector<char>>(u->second.data);
@@ -93,10 +91,9 @@ void FakeStorage::checkpoint_read(uint32_t request_id, int shard, int32_t step, 
 }
 
 // gone from the process at once; from the storage once deleted, in its turn
-void FakeStorage::checkpoint_drop(uint32_t request_id, int shard, int32_t step)
+void FakeStorage::checkpoint_drop(const CheckpointId &k)
 {
 	Machine::Outside o(m);
-	const CheckpointKey k{ request_id, shard, step };
 	if (auto u = unwritten.find(k); u != unwritten.end()) {
 		unwritten_bytes -= u->second.data.size();
 		m.storage_cancel(u->second.write);
@@ -107,13 +104,13 @@ void FakeStorage::checkpoint_drop(uint32_t request_id, int shard, int32_t step)
 }
 
 // a step's rows of the tables, as many as T tokens' are, the same bytes on every node that holds them, a read a row
-void FakeStorage::rows_read(uint32_t request_id, int g, int32_t step, int T, std::vector<int32_t> &&)
+void FakeStorage::rows_read(uint32_t run_no, int g, int32_t step, int T, std::vector<int32_t> &&)
 {
 	Machine::Outside o(m);
 	m.storage_ask(device::StorageTier::step, [this, T] { return w.host.device.storage.ns(w.host.model.rows_of(T), w.host.model.rows_bytes(T)); },
-		      [this, request_id, g, step, T] {
+		      [this, run_no, g, step, T] {
 			      auto d = std::make_shared<std::vector<char>>(w.host.model.rows_bytes(T), (char)(g * 7 + step));
-			      m.protocol_call([this, request_id, g, step, d] { m.node->rows_read_done(m.clock(), request_id, g, step, true, std::move(*d)); });
+			      m.protocol_call([this, run_no, g, step, d] { m.node->rows_read_done(m.clock(), run_no, g, step, true, std::move(*d)); });
 		      });
 }
 

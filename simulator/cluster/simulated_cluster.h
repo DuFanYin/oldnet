@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -14,9 +15,24 @@
 
 namespace simulator {
 
+// what a node says: of itself, and by lane what it is told and its record
+struct NodeSays {
+	protocol::Self self;
+	std::vector<protocol::Told> told;
+	std::vector<protocol::LaneRecord> rec;
+	NodeSays() = default;
+	explicit NodeSays(const protocol::Node &k) : self(k.self())
+	{
+		for (int l = 0; l < k.lanes(); l++) {
+			told.push_back(k.told(l));
+			rec.push_back(k.record(l));
+		}
+	}
+};
+
 struct Watcher {
-	// after each input of node n's process: what it said of itself before it (its record, what it was told)
-	virtual void after(int n, const protocol::Record &before, const protocol::Told &told_before) = 0;
+	// after each input of node n's process: what it said before it
+	virtual void after(int n, const NodeSays &before) = 0;
 
 protected:
 	~Watcher() = default;
@@ -46,8 +62,8 @@ struct SimulatedCluster final : EndpointProcesses {
 	struct SimulatedRequester {
 		std::unique_ptr<RequesterIo> io;
 		std::unique_ptr<protocol::Requester> r;
-		uint64_t t_start = 0;	// it starts then, or once the requester before it is done, the gap later
-		uint64_t gap = 0;
+		uint64_t t_start = 0;	// it starts then; or, a gap given, that long after the requester before it is done
+		std::optional<uint64_t> gap;
 		bool started = false;
 	};
 
@@ -55,7 +71,7 @@ struct SimulatedCluster final : EndpointProcesses {
 	Network net;
 	Rng rng_start, rng_fault;
 	std::vector<SimulatedNode> nodes;		// made at once, never added to
-	std::vector<SimulatedRequester> requesters;	// requester i is endpoint N + i: one request at a time, in turn
+	std::vector<SimulatedRequester> requesters;	// requester i is endpoint N + i, and asks request i + 1
 	uint64_t delivered = 0, bytes = 0, checkpoints_lost = 0, storages_wiped = 0;
 	struct WorkAt {	// the protocol's work so far, every device's, by its kind, and the tokens the requesters had then (every second)
 		size_t tokens = 0;
@@ -65,12 +81,13 @@ struct SimulatedCluster final : EndpointProcesses {
 	uint64_t last_fault = 0;			// when the last fault began or ended
 
 	SimulatedCluster(const protocol::Layout &l, const protocol::Settings &s, const NetConfig &n, const SimulationConfig &h, uint64_t seed);
-	// a requester of a request, which starts at t_start_s, or `gap_s` after the requester before it is done
-	int add_requester(uint32_t request_id, std::vector<int32_t> prompt, int n_gen, double t_start_s, double gap_s);
-	const protocol::Requester *requester_of(uint32_t request_id) const;
+	// a requester of the next request, which starts at t_start_s, or, gap_s of 0 or more, that long after the one before it
+	// is done (the first at t_start_s)
+	int add_requester(std::vector<int32_t> prompt, int n_gen, double t_start_s, double gap_s = -1);
+	const protocol::Requester *requester_of(uint32_t request) const;
 	void run_until(uint64_t t, const std::function<bool()> &stop = nullptr);
 	protocol::Node::Counts counts() const;			// every node's, over its lives
-	std::vector<int> coordinators_of(uint32_t request_id) const;	// the nodes that hold its role, of those not off
+	std::vector<int> coordinators() const;		// the nodes that hold the role, of those not off
 
 	// the hosts, as the network asks
 	bool alive(int x) const override { return !net.is_node(x) || (nodes[x].machine.incarnation && nodes[x].machine.power != Power::off); }
@@ -105,8 +122,7 @@ struct SimulatedCluster final : EndpointProcesses {
 	Watcher *watcher = nullptr;
 
 private:
-	std::vector<protocol::Record> before;	// by node: its record before the input being handled
-	std::vector<protocol::Told> told_before;
+	std::vector<NodeSays> before;	// by node: what it said before the input being handled
 	void dispatch(Event &e);
 	void second();
 	void start_requester(int i);

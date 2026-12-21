@@ -8,8 +8,8 @@ node.
 A shard that has lost its KV cache cannot progress by itself: under tensor parallelism its next step needs
 its stage's all-reduces, and nobody keeps them for long. So the request is **recomputed**: the coordinator
 starts a new attempt, and every node starts again from the attempt's start, the completed checkpoint or the
-empty KV cache. With one request at a time the stages after the lost shard would wait for it anyway, so the
-whole request starts again. Everything else (retention, catching up from a node of the same shard,
+empty KV cache. So the whole request starts again: with one request at a time the stages after the lost shard
+recompute in its shadow; with several at once they take time from the others, never their bits. Everything else (retention, catching up from a node of the same shard,
 checkpoints) makes a recomputation rarer or shorter. A node that follows a new attempt drops its values but
 the tokens: every shard's progress is at the start then, and each value after it is made again.
 
@@ -50,11 +50,22 @@ attempt, with a fault, or with the request.
 storage and whose token is collected (`Advance`), assigns a node to a shard no believed node serves
 (`Assign`, with the guard `LeaveOK`), and recomputes when a shard is stalled (`Recompute`): from the
 completed checkpoint if every shard has it in storage, else from the empty KV cache. It tells the nodes the
-lowest progress, and keeps the greatest it told in the attempt (`told`), which is the low watermark. With `ROLE = TRUE` the coordinator is a
-role a node takes on (`TakeOver`, `EarlyTakeOver`, `StepDown`, `PullRequest`): the first node in the order that
-can be spared (`Spare`: a believed node of its shard with a lower id keeps up with it, a step behind at most). It
-keeps its KV cache until it may leave its shard (`LeaveKept`, with the guard `LeaveOK`), and has it again if it
-steps down first.
+lowest progress, and keeps the greatest it told in the attempt (`told`), which is the low watermark. Assigning
+needs a coordinator that is up (`CoordinatorUp`): shards are the devices'. The completed checkpoint and the
+attempt need one that holds the request (`CoordinatorThere`).
+
+With `ROLE = TRUE` the coordinator is a role a node takes on, a device's, which outlives the request (`TakeOver`,
+`EarlyTakeOver`, `StepDown`, `PullRequest`). When no coordinator is heard, any node that can be spared takes it
+over (`Spare`: a believed node of its shard with a lower id keeps up with it, a step behind at most); which one,
+the other requests on the nodes may decide, so none is put first. The nodes are in one order, the greatest id
+first (`Order`), and a coordinator that hears one earlier in it steps down. A coordinator keeps its KV cache
+until it may leave its shard (`LeaveKept`, with the guard `LeaveOK`), and has it again if it steps down first.
+
+**Requests at once** share the nodes, their shards and the coordinator's role. Each request is this model, begun
+where the requests before it left the nodes (`Init`): the nodes on any shards, and with `ROLE` at most one node
+holding the role, which holds no KV cache of the request. A node leaves its shard only as every request it
+computes lets it, so each request sees an `Assign`, a `TakeOver` or a `LeaveKept` of its own. What the requests
+share is checked in [`../lanes/`](../lanes/README.md).
 
 **Faults**: a stop (`Stop`), the only timeout (`DeclareFailed`: a stopped node is declared failed), a restart with an
 empty memory on the home shard (`Restart`), a storage wipe (`Wipe`), and a misjudgement (`Misjudge`: a node
@@ -149,12 +160,37 @@ successors.
 
 ## Results
 
-TLC, breadth first. The model changed once since some of these were checked: a stage's hand-on joined its last
+TLC, breadth first. A request begins with the nodes on any shards and the role held or not (`Init`), so every world has
+more starts than it had when a request began with each node on its home shard and no coordinator. With them, 8
+workers, no violation:
+
+| world | distinct states | depth | TLC time |
+|---|---:|---:|---:|
+| `g2n3` | 8448052 | 37 | 7 min 13 s |
+
+and each broken variant is caught, by the property listed (the states found by then depend on the workers' order):
+
+| configuration | caught by | distinct states |
+|---|---|---:|
+| `part-lost-ignoring-will-make` | `AtMostOneRecomputeAfterLastFault` | 1136 |
+| `retains-by-own-shard` | `AtMostOneRecomputeAfterLastFault` | 117082 |
+| `retains-no-handoff-part` | `AtMostOneRecomputeAfterLastFault` | 2037698 |
+| `stalled-counting-unheard` | `AtMostOneRecomputeAfterLastFault` | 11207 |
+| `recompute-from-completed-always` | `AtMostOneRecomputeAfterLastFault` | 751844 |
+| `follow-keeping-cache` | `AtMostOneRecomputeAfterLastFault` | 30440 |
+| `assign-dropping-values` | `AtMostOneRecomputeAfterLastFault` | 1255595 |
+| `recompute-keeping-told` | `AtMostOneRecomputeAfterLastFault` | 59771 |
+| `drop-values-no-start` | `AtMostOneRecomputeAfterLastFault` | 55006658 |
+| `leave-unchecked` | `NoMove` | 140 |
+| `step-down-never` | `NoStall` | 3638 |
+| `fair-spec-no-declare-failed` | `Live` | 12149 |
+
+The rest was checked with the starts before. The model changed once since some of these were checked: a stage's hand-on joined its last
 all-reduce (the next stage adds the hand-on's partial sums, and each node keeps its part of the sum its stage hands on).
 With one shard a stage, or one stage, there are no partial sums to hand on, and the change leaves such a world as it
 was: `g2n3` and `g1p2n3`, checked again, have the same states as before, to the state.
 
-On this version, with 8 workers, no violation:
+After that change, with 8 workers, no violation:
 
 | world | distinct states | depth | TLC time |
 |---|---:|---:|---:|
@@ -168,7 +204,7 @@ On this version, with 8 workers, no violation:
 Since the coordinator keeps its KV cache until it may leave (`Spare`, `LeaveKept`), `g2n4-coordinator-role` with 8
 workers for 1 h: 81.3 million distinct states, to depth 21, 25.9 million still to check when it was stopped; no
 violation. The change does not reach a world with no coordinator's role (no node ever holds it there), and of the
-broken variants below only `step-down-never`, checked again, is of one with it.
+broken variants only `step-down-never`, checked again, is of one with it.
 
 On the version before, with 48 workers (three CCDs), checked whole, no violation; each has one shard a stage, or one
 stage, which the change does not reach, and none was checked again:
@@ -181,24 +217,6 @@ stage, which the change does not reach, and none was checked again:
 | `g2n3-misjudge` | 78096888 | 52 | 1 h 5 min |
 | `g2n3-live` | 1822258 | 38 | 16 min |
 | `g1p2n3-live` | 4457388 | 41 | 1 h 15 min |
-
-On this version each broken variant is caught, by the property listed (the states found by then depend on the
-workers' order):
-
-| configuration | caught by | distinct states |
-|---|---|---:|
-| `part-lost-ignoring-will-make` | `AtMostOneRecomputeAfterLastFault` | 5517 |
-| `retains-by-own-shard` | `AtMostOneRecomputeAfterLastFault` | 30753 |
-| `retains-no-handoff-part` | `AtMostOneRecomputeAfterLastFault` | 8167 |
-| `stalled-counting-unheard` | `AtMostOneRecomputeAfterLastFault` | 4727 |
-| `recompute-from-completed-always` | `AtMostOneRecomputeAfterLastFault` | 156928 |
-| `follow-keeping-cache` | `AtMostOneRecomputeAfterLastFault` | 12593 |
-| `assign-dropping-values` | `AtMostOneRecomputeAfterLastFault` | 271240 |
-| `recompute-keeping-told` | `AtMostOneRecomputeAfterLastFault` | 37966 |
-| `drop-values-no-start` | `AtMostOneRecomputeAfterLastFault` | 9031332 |
-| `leave-unchecked` | `NoMove` | 323 |
-| `step-down-never` | `NoStall` | 2820 |
-| `fair-spec-no-declare-failed` | `Live` | 12076 |
 
 `g3n4` and `g2p2n5` were checked only on an earlier version of the model, in which a node kept its values when it
 followed a new attempt, the low watermark could go back after a fault, and a collected token stood in for the last

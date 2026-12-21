@@ -130,10 +130,10 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 		}
 		return true;
 	};
-	// --deleg: the node that holds request 1's first coordinator (the first in its order, told by the requester) cut off
+	// --deleg: the node that holds the coordinator's role first (the first in the order, told by the requester) cut off
 	// from everything for a while or for good; another takes its role over
 	if (base.deleg && N > S + 1) {
-		const int first = at_order(1, 0, N);
+		const int first = at_order(0, N);
 		const double t1 = uni(rng, 2, 25);
 		std::set<int> d = dead;
 		d.insert(first);

@@ -13,7 +13,7 @@ Each computer, or **node**, has 200 MiB of memory, one slow CPU core (0.25 GHz),
 
 - **Sharding.** The model's layers are divided into stages, and each stage's layers are split across its shards. A token passes through the stages in turn; within a stage, the shards combine their partial results with all-reduces, always adding in the same order, so every node gets the same bits. Details: [compute.md](docs/compute.md).
 - **Values by name.** Everything nodes exchange has a name that fixes its bits, so a missing value can be taken from anyone who has it. Nothing needs to be agreed on beyond the nodes' own records of what they hold.
-- **Two decisions, one place.** Each request's coordinator watches the nodes and makes the only two decisions: give a shard with no node a new node, and recompute the request when some shard has lost its KV cache. Checkpoints let a recomputation resume partway. The coordinator is a role one node takes on, and when that node fails another takes it over, so nothing outside the nodes has to survive. Details: [protocol.md](docs/protocol.md).
+- **Two decisions, one place.** The coordinator watches the nodes and makes the only two decisions: give a shard with no node a new node, and recompute the request when some shard has lost its KV cache. Checkpoints let a recomputation resume partway. The coordinator is a role one node takes on, and when that node fails another takes it over, so nothing outside the nodes has to survive. Details: [protocol.md](docs/protocol.md).
 - **Mistakes cost time, never tokens.** A step only runs on exactly the KV cache that came before it, so a wrong guess about a failure can slow a request down but cannot change its answer.
 
 ## How it is tested

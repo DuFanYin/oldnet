@@ -34,12 +34,12 @@ std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed,
 			if (n >= 0 && n < layout.N)
 				sim->world.slow[(size_t)n] = 3.0;
 	}
-	// the requests one after another: the first at 1 s, each next `stagger` after the one before is done
+	// the requests: the first at `start`; each next `stagger` after the one before is done, or `every` after it started
 	for (int k = 0; k < o.requests; k++) {
 		std::vector<int32_t> prompt((size_t)o.prompt);
 		for (int i = 0; i < o.prompt; i++)
 			prompt[(size_t)i] = (int32_t)(mix64(1000 + (uint64_t)k, (uint64_t)i) % (uint64_t)o.host.model.vocab);
-		sim->add_requester((uint32_t)k + 1, prompt, o.n_gen, 1.0, o.stagger);
+		sim->add_requester(prompt, o.n_gen, o.start + (o.every >= 0 ? k * o.every : 0), o.every >= 0 ? -1 : o.stagger);
 	}
 	double last = 0;
 	for (const std::string &f : o.faults)
@@ -63,10 +63,10 @@ static uint64_t longest(const SimulateOptions &o, const SimulatedCluster &sim, d
 		step += o.host.model.ms_of(g) / 1e3 + (w.n_allreduces(g * w.layout.P, false) + 1) * trip;
 	const double link = std::max(1.0, std::min(o.net.up_mbit, o.net.down_mbit));
 	const double load = o.host.model.load_ms / 1e3 + o.host.model.shard_mb * 8 / link * 5;
-	double s = 1 + load;
+	double s = o.start + load;
 	int32_t steps = 0;
 	for (const auto &[k, ref] : w.refs) {
-		s += o.stagger + 6 * (ref.last() + 1) * step;
+		s += std::max(o.stagger, o.every) + 6 * (ref.last() + 1) * step;
 		steps = std::max(steps, ref.last() + 1);
 	}
 	const int32_t again = w.set.checkpoint_every > 0 ? std::min(steps, w.set.checkpoint_every) : steps;
@@ -225,6 +225,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	const Node::Counts c = sim.counts();
 	r.moves = c.moves;
 	r.take_overs = c.take_overs;
+	r.admissions = c.admissions;
 	r.rows_remote = sim.world.rows_remote;
 	// what the user saw of each request: each token when its requester had it, from when it sent the request
 	for (const auto &[k, ref] : sim.world.refs) {
@@ -248,8 +249,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		report(sim, oracle, r, o.requests, seed);
 	if (o.protocol_cost >= 0)
 		protocol_cost(sim, o.protocol_cost, o.faults.empty(), r, print);
-	// two failure timeouts and four polls on (the coordinator holds its role until every node it believes has echoed
-	// the request done, and then lets it go), every node that takes part has let every request done go
+	// two failure timeouts and four polls on (the coordinator tells every node that the request is done), every node that
+	// takes part has let every request done go
 	if (r.done) {
 		sim.run_until(sim.world.queue.now + 2 * ms_ns(sim.world.set.failure_timeout_ms) + 4 * ms_ns(sim.world.set.poll_ms));
 		for (const std::string &s : oracle.let_go()) {

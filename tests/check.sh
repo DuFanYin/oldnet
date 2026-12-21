@@ -31,8 +31,8 @@
 #             fits:1), each taking that from the plan and stage 0 keeping to it; in local-d shard 0's nodes
 #             die and so do those that would go to it holding the tables, so a node without them goes, and a
 #             node's log must say it read the tables' rows from the nodes that hold them (11 nodes, 6 killed: the
-#             five that live on are one a shard and one more, which can be spared and takes the coordinator's role; so
-#             one request: two would each need a node to spare for its coordinator, and five nodes are one short);
+#             five that live on are one a shard and one more, which can be spared and takes the coordinator's role; one
+#             request);
 #             and local-wrong: the nodes built with broken_sums.patch, and that run must fail, its tokens not the
 #             reference's
 ulimit -c 0

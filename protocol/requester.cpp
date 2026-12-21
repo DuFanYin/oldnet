@@ -2,14 +2,15 @@
 
 #include <algorithm>
 #include <cstring>
+#include <utility>
 
 namespace protocol {
 
-Requester::Requester(const Layout &l, const Settings &s, NodeNetwork &n, int id, uint32_t request_id, std::vector<int32_t> prompt, int n_gen)
-	: layout(l), set(s), id(id), request_id(request_id), net(n), graph(l), ev(ms_ns(s.failure_timeout_ms))
+Requester::Requester(const Layout &l, const Settings &s, NodeNetwork &n, int id, uint32_t number, std::vector<int32_t> prompt, int n_gen)
+	: layout(l), set(s), id(id), request_id{ id, number }, net(n), graph(l),
+	  ev(ms_ns(s.failure_timeout_ms), l.N, std::max(s.requests_at_once, 1))
 {
 	req.id = request_id;
-	req.requester = id;
 	req.n_gen = n_gen;
 	req.chunk_len = s.chunk_len;
 	req.prompt = std::move(prompt);
@@ -23,8 +24,7 @@ void Requester::start(uint64_t t)
 	on_ = true;
 	req_bytes = encode_request(req);
 	steps = RequestSteps((int)req.prompt.size(), req.chunk_len, req.n_gen);
-	told_.request = request_id;
-	told_.requester = id;
+	told_.admission.request = request_id;
 	told_.collected = steps.M() - 1;
 	talk();
 }
@@ -43,17 +43,19 @@ void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 		return;
 	d.from = from;
 	ev.own_echo(d);
-	if (d.told.request == request_id)
-		told_.join(d.told);	// the attempt and the low watermark: whose records say they hold a token
-	if (ev.heard(d, now) && layout.is_node(from)) {
+	if (!layout.is_node(from))
+		return;
+	for (const Section &s : d.sections)
+		hear(s, d.self.role);
+	if (ev.heard(d, now)) {
 		for (auto it = guests.begin(); it != guests.end();) {
 			it->second.erase(from);
 			it = it->second.empty() ? guests.erase(it) : std::next(it);
 		}
-		if (!d.rec.role && d.rec.shard >= 0 && d.rec.shard < layout.S && d.rec.shard != layout.home(from))
-			guests[d.rec.shard].insert(from);
+		if (!d.self.role && d.self.shard >= 0 && d.self.shard < layout.S && d.self.shard != layout.home(from))
+			guests[d.self.shard].insert(from);
 	}
-	if (d.piece && d.piece->name.kind == Kind::token && d.piece->off == 0 && d.piece->total == 4 && d.piece->bytes.size() == 4) {
+	if (d.piece && d.piece->name.request == request_id && d.piece->name.kind == Kind::token && d.piece->off == 0 && d.piece->total == 4 && d.piece->bytes.size() == 4) {
 		int32_t token = no_token;
 		memcpy(&token, d.piece->bytes.data(), 4);
 		collect(d.piece->name.step, token);
@@ -63,6 +65,8 @@ void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 	for (const Ask &a : d.asks) {
 		std::vector<char> token(4);
 		const std::vector<char> *v = nullptr;
+		if (a.name.request != request_id)
+			continue;
 		if (a.name.kind == Kind::request)
 			v = &req_bytes;
 		else if (a.name.kind == Kind::token && a.name.step >= steps.M() - 1 && a.name.step < told_.collected) {
@@ -80,6 +84,32 @@ void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 	if (!gave && d.asking)
 		send(from, head_to(from));
 	talk();
+}
+
+// what a node says of a lane: its request admitted into it (of two admissions the later), what is told of it; or another's
+// admitted into the lane it was in, later: its own waits again, unless it is done. coordinator: the node holds the role
+void Requester::hear(const Section &s, bool coordinator)
+{
+	const Admission &a = s.told.admission;
+	if (a.epoch != 0 && a.request == request_id && a > told_.admission) {
+		const Told mine = std::exchange(told_, s.told);
+		told_.done = mine.done;
+		told_.collected = mine.collected;
+		lane = s.lane;
+	} else if (s.lane == lane && a > told_.admission) {
+		over_ = over_ || told_.done;
+		if (!told_.done) {
+			Told mine;
+			mine.admission.request = request_id;
+			mine.collected = told_.collected;
+			told_ = mine;
+			lane = no_lane;
+			asked.clear();
+		}
+	} else if (s.lane == lane && a == told_.admission) {
+		over_ = over_ || (coordinator && s.told.done);
+		told_.join(s.told);	// the attempt and the low watermark: whose records say they hold a token
+	}
 }
 
 void Requester::collect(int32_t step, int32_t token)
@@ -100,37 +130,59 @@ void Requester::collect(int32_t step, int32_t token)
 	}
 }
 
-// the coordinator heard, the first in the order; else the first node in the order not absent, nor heard to say it cannot
-// be spared (it would leave its shard without a node); else the first not absent
+// one that says it holds the role, the first in the order; else one that a node it hears follows
 int32_t Requester::coordinator() const
 {
-	int32_t c = -1;
-	for (const auto &[x, e] : ev.seen)
-		if (layout.is_node(x) && ev.fresh(x, now) && e.rec.role && e.rec.request == request_id &&
-		    (c < 0 || order_in(request_id, x, layout.N) < order_in(request_id, c, layout.N)))
-			c = x;
-	int32_t any = -1;
-	for (int32_t k = 0; c < 0 && k < layout.N; k++) {
-		const int32_t x = at_order(request_id, k, layout.N);
-		if (ev.absent(x, now))
+	int32_t c = -1, followed = -1;
+	auto first = [&](int32_t &best, int32_t x) {
+		if (best < 0 || order_of(x, layout.N) < order_of(best, layout.N))
+			best = x;
+	};
+	for (const auto &[x, e] : ev.seen) {
+		if (!layout.is_node(x) || !ev.fresh(x, now))
 			continue;
-		if (any < 0)
-			any = x;
-		if (const Entry *e = ev.fresh_entry(x, now); !e || e->rec.request != request_id || e->rec.spare)
-			c = x;
+		if (e.self.role)
+			first(c, x);
+		else if (const int32_t y = e.self.coordinator; layout.is_node(y) && !ev.fresh(y, now) && ev.follows_one_there(e, now))
+			first(followed, y);
 	}
-	return c >= 0 ? c : any;
+	return c >= 0 ? c : followed;
+}
+
+// the first nodes in the order not absent, as many as hear one another before one takes the role; with fewer, those taken
+// as absent in turn (asked is how one is heard again): the first of them not heard to say it cannot be spared (it would
+// leave its shard without a node) before the others
+std::vector<int32_t> Requester::first_nodes() const
+{
+	std::vector<int32_t> out;
+	const int most = std::max(set.order_asked, 1);
+	for (int32_t k = 0; k < layout.N && (int)out.size() < most; k++)
+		if (const int32_t x = at_order(k, layout.N); !ev.absent(x, now))
+			out.push_back(x);
+	for (int32_t k = 0; k < layout.N && (int)out.size() < most; k++)
+		if (const int32_t x = (int32_t)((told_times * (uint32_t)most + (uint32_t)k) % (uint32_t)layout.N); ev.absent(x, now))
+			out.push_back(x);
+	std::stable_partition(out.begin(), out.end(), [&](int32_t x) {
+		const Entry *e = ev.fresh_entry(x, now);
+		return !e || e->self.spare;
+	});
+	return out;
+}
+
+bool Requester::holds(int32_t x, const Entry &e, const Name &n) const
+{
+	const Heard *h = ev.fresh_said(x, e, lane, now);
+	return h && h->told.admission == told_.admission && graph.holds(x, e.self, h->rec, told_, set.retention_steps, n);
 }
 
 // a node whose record says it holds token i; else, if any will do, whom to ask of the last stage's nodes
 // (Evidence::whom_to_ask), in turn
 int32_t Requester::token_target(int32_t i, uint32_t tries, bool any) const
 {
-	const Name n = token_name(i);
-	auto holds = [&](int32_t x, const Entry &e) { return graph.holds(x, e.rec, told_, set.retention_steps, n); };
+	const Name n = token_name(request_id, i);
 	std::vector<int32_t> xs;
 	for (const auto &[x, e] : ev.seen)
-		if (layout.is_node(x) && ev.fresh(x, now) && holds(x, e))
+		if (layout.is_node(x) && holds(x, e, n))
 			xs.push_back(x);
 	if (xs.empty() && !any)
 		return -1;
@@ -138,25 +190,32 @@ int32_t Requester::token_target(int32_t i, uint32_t tries, bool any) const
 		for (int32_t x : graph.nodes_of_stage(graph.LAST(), guests))
 			xs.push_back(x);
 	return ev.whom_to_ask(
-		xs, now, holds, [&](int32_t x, const Entry &e) { return graph.makes(x, e.rec, told_, n); }, tries + (uint32_t)id);
+		xs, lane, now, [&](int32_t x, const Entry &e) { return holds(x, e, n); },
+		[&](int32_t x, const Entry &e) {
+			const Heard *h = ev.fresh_said(x, e, lane, now);
+			return h && h->told.admission == told_.admission && graph.makes(x, e.self, h->rec, told_, n);
+		},
+		tries + (uint32_t)id);
 }
 
 void Requester::talk()
 {
 	if (!on_)
 		return;
-	// the coordinator: told each poll period what it collected; once it has every token, until it says it knows
+	// the coordinator: told each poll period what it has, until it says it knows it is done
 	const int32_t c = coordinator();
-	const Entry *e = c >= 0 ? ev.fresh_entry(c, now) : nullptr;
-	const bool knows = told_.done && e && e->told.request == request_id && e->told.done;
-	if (c >= 0 && !knows && (told_at == 0 || c != told_to || now - told_at >= ms_ns(set.poll_ms))) {
-		Datagram d = head_to(c);
-		d.asking = true;
-		send(c, std::move(d));
+	const std::vector<int32_t> to = c >= 0 ? std::vector<int32_t>{ c } : first_nodes();
+	if (!over_ && !to.empty() && (told_at == 0 || to.front() != told_to || now - told_at >= ms_ns(set.poll_ms))) {
 		told_at = now;
-		told_to = c;
+		told_to = to.front();
+		told_times++;
+		for (int32_t x : to) {
+			Datagram d = head_to(x);
+			d.asking = true;
+			send(x, std::move(d));
+		}
 	}
-	if (told_.done)
+	if (told_.done || lane == no_lane)
 		return;
 	// the next token, of a node that holds it or else one that may; a few after it, of nodes that hold them
 	std::map<int32_t, Datagram> out;
@@ -176,7 +235,7 @@ void Requester::talk()
 			it->second = head_to(x);
 			it->second.asking = true;
 		}
-		it->second.asks.push_back(Ask{ token_name(i), 0, 0 });
+		it->second.asks.push_back(Ask{ token_name(request_id, i), 0, 0 });
 	}
 	for (auto &[x, d] : out)
 		send(x, std::move(d));
@@ -188,7 +247,8 @@ Datagram Requester::head_to(int32_t to) const
 	d.from = id;
 	d.stamp = Stamp{ ev.life, now };
 	d.echo = ev.echo_for(to);
-	d.told = told_;
+	d.self.coordinator = told_to;
+	d.sections.push_back(Section{ lane, told_, {} });
 	return d;
 }
 

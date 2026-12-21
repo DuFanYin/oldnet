@@ -49,7 +49,7 @@ AssignDroppingValues(n, p) ==
         w2 == [W0 EXCEPT !.shard[n] = p, !.cache[n] = NONE, !.values[n] = {v \in @ : IsToken(v)}, !.attempt[n] = current]
     IN /\ OnShard(n) /\ p # q
        /\ ~\E m \in Nodes : Believed(W0, m) /\ Serves(W0, m, p)
-       /\ CoordinatorThere /\ LeaveOK(n)
+       /\ CoordinatorUp /\ LeaveOK(n)
        /\ DropValues(w2)
        /\ moved' = (moved \/ Moves(q, w2))
        /\ UNCHANGED since
@@ -62,7 +62,7 @@ DropValuesNoStart(w) == LET lw == LowWatermark(w) IN
     /\ status' = w.status /\ shard' = w.shard /\ attempt' = w.attempt /\ collected' = w.collected /\ completed' = w.completed
     /\ current' = w.current /\ start' = w.start /\ requestLocations' = w.requestLocations
     /\ told' = lw
-    /\ role' = IF Ended(w) THEN {} ELSE w.role
+    /\ role' = w.role
     /\ stops' = w.stops /\ restarts' = w.restarts /\ wipes' = w.wipes /\ misjudgements' = w.misjudgements /\ misjudgedTakeOvers' = w.misjudgedTakeOvers
     /\ values' = [n \in Nodes |-> IF IsUp(w, n) THEN {v \in w.values[n] : Retains(w, lw, n, v)} ELSE w.values[n]]
     /\ cache' = [n \in Nodes |-> IF IsUp(w, n) /\ Ended(w) THEN NONE ELSE w.cache[n]]

@@ -16,7 +16,9 @@ struct SimulateOptions {
 	using Target = protocol::TargetLayout;
 	int G = Target::G, P = Target::P, replication = Target::replication, spares = Target::spares, store = Target::store;
 	int requests = 1, n_gen = 16, prompt = 20;
-	double stagger = 2;		// a request starts this long after the one before it is done (the first at 1 s)
+	double start = 1;		// the first request starts then
+	double stagger = 2;		// ... each next this long after the one before it is done
+	double every = -1;		// ... or, 0 or more, this long after the one before it started, done or not
 	double seconds = 0;		// the longest a run may take (0: from the run's facts, run.cpp)
 	protocol::Settings set;
 	NetConfig net;
@@ -25,6 +27,7 @@ struct SimulateOptions {
 	std::vector<std::string> faults;
 	std::vector<int> slow;
 	bool verbose = false, twice = false, suite = false, each = false;
+	std::string only;		// --suite: the scenarios whose names begin so (none: all)
 	double protocol_cost = -1;	// --protocol-cost PCT: the protocol's own work counted, said, and a problem past PCT% of
 					// a device's core on average (0: said only; below 0: not counted)
 	int random = 0, first = 0;

@@ -1,6 +1,6 @@
-// The node's CPU, one holder at a time. Who asks for it gives a claim (claim()): the work of fewer tokens
-// first (a decode step before a prompt's chunk, whose stretches between all-reduces are as many times as
-// long), then the lower request number, then who asked first. Every node of a stage holds the same
+// The node's CPU, one holder at a time. Who asks for it gives a claim (protocol/io.h, step_claim): the work of fewer
+// tokens first (a decode step before a prompt's chunk, whose stretches between all-reduces are as many times as
+// long), then the request admitted first, then who asked first. Every node of a stage holds the same
 // requests' steps and orders them alike, so its nodes compute the same request's stretch at once and
 // its all-reduces are not kept waiting by a node busy with another request. The holder lets the CPU go
 // at an all-reduce, at its end, and mid-graph between two ops when a claim before its own waits
@@ -19,7 +19,6 @@
 namespace runtime {
 
 struct CpuTurns {
-	static uint64_t claim(int tokens, uint32_t req) { return protocol::step_claim(tokens, req); }
 	void lock(uint64_t claim = 0);	// 0: before every step (a shard's load)
 	void unlock();
 	bool outranked() const		// a claim before the holder's waits (cheap: asked between ops)

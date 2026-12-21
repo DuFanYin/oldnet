@@ -9,7 +9,7 @@ using namespace protocol;
 
 namespace simulator {
 
-Reference reference(const World &w, uint32_t request_id, const std::vector<int32_t> &prompt, int n_gen)
+Reference reference(const World &w, uint32_t request, const std::vector<int32_t> &prompt, int n_gen)
 {
 	const Layout &layout = w.layout;
 	const FakeModel &md = w.host.model;
@@ -20,7 +20,7 @@ Reference reference(const World &w, uint32_t request_id, const std::vector<int32
 	const int M = r.steps.M(), last = r.last();
 	std::vector<uint64_t> kv(layout.S);
 	for (int q = 0; q < layout.S; q++)
-		kv[q] = kv_cache0(q, request_id);
+		kv[q] = kv_cache0(q, request);
 	for (int i = 0; i <= last; i++) {
 		const int pos = r.steps.pos(i), T = r.steps.T(i);
 		std::vector<int32_t> toks;

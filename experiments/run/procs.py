@@ -447,7 +447,7 @@ def run(a, r, prompts, rec):
                 (r.dir / f"prompt{k}.txt").write_text(" ".join(map(str, prompts[k])) + "\n")
                 proc = a.N + k
                 cmd = [a.bin / "requester", "--plan", r.plan, "--id", a.N + k, "--ip", r.place.ip(proc),
-                       "--port", BASE_PORT + REQUESTER_PORT_OFFSET + k, "--req-id", k + 1, "--prompt",
+                       "--port", BASE_PORT + REQUESTER_PORT_OFFSET + k, "--prompt",
                        r.dir / f"prompt{k}.txt", "--n-gen", a.n_gen, "--out", r.dir / f"requester{k}.out",
                        "--timeout", a.timeout]
                 r.requesters[k] = r.place.popen(r.logs, proc, cmd, r.dir / f"requester{k}.log", "w")

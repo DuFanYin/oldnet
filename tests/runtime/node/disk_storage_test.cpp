@@ -40,6 +40,9 @@ namespace {
 
 SharedDevice none(CoreCosts{}, StorageSpec{});	// a device whose storage is not emulated: as fast as it goes
 
+// of the request in lane 0, its first admission: requester 9's second
+CheckpointId at(int32_t shard, int32_t step) { return CheckpointId{ 0, Admission{ 1, RequestId{ 9, 2 } }, shard, step }; }
+
 std::vector<char> bytes(size_t n, char c)
 {
 	std::vector<char> v(n);
@@ -74,7 +77,7 @@ struct Reads {
 	// what the store is to tell of a read (DiskStorage::Done::read)
 	auto done()
 	{
-		return [this](uint32_t, int, int32_t, bool k, std::vector<char> &&d) {
+		return [this](const CheckpointId &, bool k, std::vector<char> &&d) {
 			std::lock_guard<std::mutex> g(m);
 			ok = k;
 			data = std::move(d);
@@ -82,12 +85,12 @@ struct Reads {
 			cv.notify_all();
 		};
 	}
-	bool get(DiskStorage &s, uint32_t r, int q, int32_t st, std::vector<char> &got)
+	bool get(DiskStorage &s, const CheckpointId &c, std::vector<char> &got)
 	{
 		std::unique_lock<std::mutex> l(m);
 		const int want = n + 1;
 		l.unlock();
-		s.checkpoint_read(r, q, st, false);
+		s.checkpoint_read(c, false);
 		l.lock();
 		cv.wait(l, [&] { return n >= want; });
 		got = data;
@@ -105,9 +108,9 @@ struct Writes {
 	// what the store is to tell of a checkpoint written (DiskStorage::Done::written)
 	auto done()
 	{
-		return [this](uint32_t, int, int32_t st) {
+		return [this](const CheckpointId &c) {
 			std::lock_guard<std::mutex> g(m);
-			steps.push_back(st);
+			steps.push_back(c.step);
 			cv.notify_all();
 		};
 	}
@@ -143,17 +146,17 @@ TEST(checkpoint_read_before_written)
 	DiskStorage s(d, 0, { 1 }, slow, 8u << 20);	// several may wait
 	s.start({ reads.done(), w.done() });
 	const std::vector<char> want = bytes(3u << 20, 'b');
-	CHECK(s.checkpoint_put(1, 2, 3, std::vector<char>(want)));
+	CHECK(s.checkpoint_put(at(2, 3), std::vector<char>(want)));
 	std::vector<char> got;
-	CHECK(reads.get(s, 1, 2, 3, got) && got == want && w.count() == 0);	// from memory: not written yet
+	CHECK(reads.get(s, at(2, 3), got) && got == want && w.count() == 0);	// from memory: not written yet
 	w.wait(1);
-	CHECK(file_is(d + "/n0/checkpoints/1_2_3", want));
+	CHECK(file_is(d + "/n0/checkpoints/0_1_9_2_2_3", want));
 	got.clear();
-	CHECK(reads.get(s, 1, 2, 3, got) && got == want);	// from the file now
-	CHECK(!reads.get(s, 1, 2, 4, got));
-	CHECK(s.checkpoint_put(1, 2, 5, bytes(1000, 'x')) && s.checkpoint_put(1, 2, 6, bytes(1000, 'y')));
+	CHECK(reads.get(s, at(2, 3), got) && got == want);	// from the file now
+	CHECK(!reads.get(s, at(2, 4), got));
+	CHECK(s.checkpoint_put(at(2, 5), bytes(1000, 'x')) && s.checkpoint_put(at(2, 6), bytes(1000, 'y')));
 	got.clear();
-	CHECK(reads.get(s, 1, 2, 3, got) && got == want && !w.has(6));	// a read does not wait for the writes waiting
+	CHECK(reads.get(s, at(2, 3), got) && got == want && !w.has(6));	// a read does not wait for the writes waiting
 }
 
 // An incarnation learnt is written in its turn, before the store ends, and the next start goes on from it
@@ -184,30 +187,30 @@ TEST(checkpoint_dropped_or_put_again)
 	Writes w;
 	DiskStorage s(d, 0, { 1 }, slow, 1u << 20);	// several may wait
 	s.start({ reads.done(), w.done() });
-	CHECK(s.checkpoint_put(1, 9, 0, bytes(10, 'z')));	// the writer busy with it while the next ones come
-	CHECK(s.checkpoint_put(1, 0, 2, bytes(1000, 'c')));
-	s.checkpoint_drop(1, 0, 2);
+	CHECK(s.checkpoint_put(at(9, 0), bytes(10, 'z')));	// the writer busy with it while the next ones come
+	CHECK(s.checkpoint_put(at(0, 2), bytes(1000, 'c')));
+	s.checkpoint_drop(at(0, 2));
 	std::vector<char> got;
-	CHECK(!reads.get(s, 1, 0, 2, got));		// dropped before it was written: gone
+	CHECK(!reads.get(s, at(0, 2), got));		// dropped before it was written: gone
 	const std::vector<char> second = bytes(2000, 'd');
-	CHECK(s.checkpoint_put(1, 9, 1, bytes(10, 'z')));	// busy again
-	CHECK(s.checkpoint_put(1, 0, 3, bytes(1000, 'c')));
-	s.checkpoint_drop(1, 0, 3);
-	CHECK(s.checkpoint_put(1, 0, 3, std::vector<char>(second)));
+	CHECK(s.checkpoint_put(at(9, 1), bytes(10, 'z')));	// busy again
+	CHECK(s.checkpoint_put(at(0, 3), bytes(1000, 'c')));
+	s.checkpoint_drop(at(0, 3));
+	CHECK(s.checkpoint_put(at(0, 3), std::vector<char>(second)));
 	w.wait(3);
 	// at most the two it was busy with, the one put again over, and the two deletes, an access each: neither the dropped
 	// one nor the one it replaced (an access whose write took the host 200 ms or more waits for no piece)
 	CHECK(slow.storage_counts().pieces <= 5);
-	CHECK(gone(d + "/n0/checkpoints/1_0_2"));
-	CHECK(file_is(d + "/n0/checkpoints/1_0_3", second));
-	CHECK(s.checkpoint_put(1, 0, 1, bytes(1000, 'a')));
+	CHECK(gone(d + "/n0/checkpoints/0_1_9_2_0_2"));
+	CHECK(file_is(d + "/n0/checkpoints/0_1_9_2_0_3", second));
+	CHECK(s.checkpoint_put(at(0, 1), bytes(1000, 'a')));
 	w.wait(4);
-	CHECK(!gone(d + "/n0/checkpoints/1_0_1"));
-	s.checkpoint_drop(1, 0, 1);				// dropped once written
-	CHECK(s.checkpoint_put(1, 9, 2, bytes(10, 'z')));	// written once the drop is done
+	CHECK(!gone(d + "/n0/checkpoints/0_1_9_2_0_1"));
+	s.checkpoint_drop(at(0, 1));				// dropped once written
+	CHECK(s.checkpoint_put(at(9, 2), bytes(10, 'z')));	// written once the drop is done
 	w.wait(5);
-	CHECK(gone(d + "/n0/checkpoints/1_0_1"));
-	CHECK(!reads.get(s, 1, 0, 1, got));
+	CHECK(gone(d + "/n0/checkpoints/0_1_9_2_0_1"));
+	CHECK(!reads.get(s, at(0, 1), got));
 }
 
 // What waits to be written is bounded: a checkpoint that would take it past max_unwritten is not taken (a
@@ -224,20 +227,20 @@ TEST(checkpoint_bounded)
 	const size_t most = 3u << 20;
 	DiskStorage s(d, 0, { 1 }, slow, most);
 	s.start({ reads.done(), w.done() });	// a node's own (runtime/node/budget.h)
-	CHECK(s.checkpoint_put(1, 0, 1, bytes(most / 2, 'a')));
-	CHECK(!s.checkpoint_put(1, 0, 2, bytes(most / 2 + 1, 'b')));
-	CHECK(s.checkpoint_put(1, 0, 3, bytes(most / 4, 'c')));
-	CHECK(s.checkpoint_put(1, 0, 1, bytes(most * 3 / 4, 'd')));	// put again: in place of its own bytes
-	CHECK(!s.checkpoint_put(1, 0, 4, bytes(1, 'e')));
-	s.checkpoint_drop(1, 0, 3);
-	CHECK(s.checkpoint_put(1, 0, 4, bytes(most / 4, 'e')));
+	CHECK(s.checkpoint_put(at(0, 1), bytes(most / 2, 'a')));
+	CHECK(!s.checkpoint_put(at(0, 2), bytes(most / 2 + 1, 'b')));
+	CHECK(s.checkpoint_put(at(0, 3), bytes(most / 4, 'c')));
+	CHECK(s.checkpoint_put(at(0, 1), bytes(most * 3 / 4, 'd')));	// put again: in place of its own bytes
+	CHECK(!s.checkpoint_put(at(0, 4), bytes(1, 'e')));
+	s.checkpoint_drop(at(0, 3));
+	CHECK(s.checkpoint_put(at(0, 4), bytes(most / 4, 'e')));
 	w.wait(2);
 	CHECK(w.has(1) && w.has(4) && !w.has(3));
 	std::vector<char> got;
-	CHECK(!reads.get(s, 1, 0, 2, got));				// the one not taken
-	CHECK(s.checkpoint_put(1, 0, 5, bytes(most * 2, 'f')));		// alone: taken
+	CHECK(!reads.get(s, at(0, 2), got));				// the one not taken
+	CHECK(s.checkpoint_put(at(0, 5), bytes(most * 2, 'f')));		// alone: taken
 	w.wait(3);
-	CHECK(file_is(d + "/n0/checkpoints/1_0_5", bytes(most * 2, 'f')));
+	CHECK(file_is(d + "/n0/checkpoints/0_1_9_2_0_5", bytes(most * 2, 'f')));
 }
 
 // A store that goes writes what was put first (the storage takes 300 ms an access: nothing is written yet when it goes);
@@ -253,20 +256,20 @@ TEST(checkpoint_written_before_the_end)
 		Writes w;
 		DiskStorage s(d, 0, { 1 }, slow, 4u << 20);	// both may wait
 		s.start({ {}, w.done() });
-		CHECK(s.checkpoint_put(1, 0, 1, bytes(1u << 20, 'a')));
-		CHECK(s.checkpoint_put(1, 4, 5, std::vector<char>(want)));
+		CHECK(s.checkpoint_put(at(0, 1), bytes(1u << 20, 'a')));
+		CHECK(s.checkpoint_put(at(4, 5), std::vector<char>(want)));
 		CHECK(w.count() == 0);
 	}						// the store goes: what was put is written first
-	CHECK(file_is(d + "/n0/checkpoints/1_4_5", want));
-	FILE *f = fopen((d + "/n0/checkpoints/1_4_6.tmp").c_str(), "w");	// a write a kill cut short
+	CHECK(file_is(d + "/n0/checkpoints/0_1_9_2_4_5", want));
+	FILE *f = fopen((d + "/n0/checkpoints/0_1_9_2_4_6.tmp").c_str(), "w");	// a write a kill cut short
 	CHECK(f && fputs("half", f) >= 0 && fclose(f) == 0);
 	DiskStorage again(d, 0, { 1 }, none);			// the next incarnation finds it, and not the half
 	CHECK(again.incarnation == 2);
 	bool found = false;
 	for (const StoredCheckpoint &h : again.held)
-		found = found || (h.request_id == 1 && h.shard == 4 && h.step == 5);
+		found = found || h.id == at(4, 5);
 	CHECK(found && again.held.size() == 2);
-	CHECK(gone(d + "/n0/checkpoints/1_4_6.tmp"));
+	CHECK(gone(d + "/n0/checkpoints/0_1_9_2_4_6.tmp"));
 }
 
 // With a storage of a rate and a latency a checkpoint takes the latency and its bytes at that rate to write,
@@ -283,16 +286,16 @@ TEST(checkpoint_at_rate)
 	s.start({ reads.done(), w.done() });
 	const std::vector<char> want = bytes(2000000, 'r');
 	const uint64_t put = device_ns();
-	CHECK(s.checkpoint_put(1, 0, 1, std::vector<char>(want)));
+	CHECK(s.checkpoint_put(at(0, 1), std::vector<char>(want)));
 	std::vector<char> got;
 	uint64_t t = device_ns();
-	CHECK(reads.get(s, 1, 0, 1, got) && got == want);
+	CHECK(reads.get(s, at(0, 1), got) && got == want);
 	CHECK(device_ns() - t < 100000000);		// from memory
 	w.wait(1);
 	CHECK(device_ns() - put >= 300000000);		// written
 	got.clear();
 	t = device_ns();
-	CHECK(reads.get(s, 1, 0, 1, got) && got == want);
+	CHECK(reads.get(s, at(0, 1), got) && got == want);
 	CHECK(device_ns() - t >= 300000000);		// read back
 }
 
@@ -308,15 +311,15 @@ TEST(checkpoint_read_stops_at_the_end)
 		Writes w;
 		DiskStorage s(d, 0, { 1 }, none);
 		s.start({ {}, w.done() });
-		CHECK(s.checkpoint_put(1, 0, 1, std::vector<char>(want)));
+		CHECK(s.checkpoint_put(at(0, 1), std::vector<char>(want)));
 		w.wait(1);
 	}
 	SharedDevice dev(CoreCosts{}, StorageSpec{ 1, 0 });
 	auto *s = new DiskStorage(d, 0, { 1 }, dev);
 	CHECK(s->held.size() == 1);
 	std::atomic<int> told{ 0 };
-	s->start({ [&](uint32_t, int, int32_t, bool, std::vector<char> &&) { told++; }, {} });
-	s->checkpoint_read(1, 0, 1, false);
+	s->start({ [&](const CheckpointId &, bool, std::vector<char> &&) { told++; }, {} });
+	s->checkpoint_read(at(0, 1), false);
 	usleep(200000);					// reading
 	const uint64_t t0 = device_ns();
 	delete s;
@@ -324,7 +327,7 @@ TEST(checkpoint_read_stops_at_the_end)
 	// host's disk takes (its cache dropped when it was written: 130 ms for 2 MB on a shared host, more at times)
 	CHECK(since(t0) < 1.0);
 	CHECK(told == 0);
-	CHECK(file_is(d + "/n0/checkpoints/1_0_1", want));
+	CHECK(file_is(d + "/n0/checkpoints/0_1_9_2_0_1", want));
 }
 
 // A shard's ranges (protocol/io.h, NodeStorage::shard_read, shard_write): each read and written in its turn on the
@@ -333,7 +336,7 @@ TEST(checkpoint_read_stops_at_the_end)
 // too. The storage takes 1 MB/s and 200 ms an access here
 // A stage's tables' rows read for a node that asked them (NodeStorage::rows_read): as the compute side reads them of the
 // model's files (Done::rows_of), on the storage's thread before the writes (a step's read), at the device's storage's time for a read a
-// row; told (Done::rows_read) with the request, stage and step they are of; one that cannot be read, told so, not read
+// row; told (Done::rows_read) with the run, stage and step they are of; one that cannot be read, told so, not read
 TEST(rows_read)
 {
 	const RunDir rd;

@@ -1,6 +1,6 @@
-// The simulation's compute side (compute.h, fake_model.h). A node has one CPU; each request has at most one step
+// The simulation's compute side (compute.h, fake_model.h). A node has one CPU; each request's run has at most one step
 // being computed, all-reduces + 1 stretches of compute, waiting at each all-reduce for the stage's partial sums
-// (allreduce_in) while the CPU goes to another request's step in the runtime's order (step_claim). With a handoff
+// (allreduce_in) while the CPU goes to another run's step in the runtime's order (step_claim). With a handoff
 // (World::hands_off) a step waits for the stage before's sum before it computes, and a stage that hands
 // one off gives what it hands on and its partial sum of it at its end. It holds the
 // protocol to the contract of ComputeSide and writes WRONG where the protocol breaks it. Its answers reach the
@@ -34,17 +34,17 @@ std::vector<char> FakeCompute::kv_cache_blob(int q, const FakeKvCache &kv) const
 void FakeCompute::compute(StepJob &&j)
 {
 	Machine::Outside o(m);
-	const uint32_t request_id = j.request_id;
+	const uint32_t run_no = j.run.no, request = w.request_no(j.run.request);
 	const char *bad = nullptr;
-	auto ref = w.refs.find(request_id);
+	auto ref = w.refs.find(request);
 	if (loading || !ok)
 		bad = "without its shard loaded";
-	else if (steps.count(request_id))
+	else if (steps.count(run_no))
 		bad = "while a step of it is being computed";
 	else if (ref != w.refs.end() && j.step > ref->second.last())
 		bad = "beyond its last step";
 	if (bad) {
-		w.log(std::format("node {}: WRONG: request {} step {} asked of the compute side {}", m.id, request_id, j.step, bad));
+		w.log(std::format("node {}: WRONG: request {} step {} asked of the compute side {}", m.id, request, j.step, bad));
 	}
 	FakeStep r;
 	r.job = std::move(j);
@@ -56,7 +56,7 @@ void FakeCompute::compute(StepJob &&j)
 	const int g = w.layout.stage(shard);
 	const bool given = w.layout.reads_tables(g) && !w.layout.holds_tables(m.id, g);
 	if (!bad && r.job.rows.size() != (given ? w.host.model.rows_bytes(r.job.T) : 0))
-		w.log(std::format("node {}: WRONG: request {} step {}: {} bytes of rows given, for {}", m.id, request_id, r.job.step,
+		w.log(std::format("node {}: WRONG: request {} step {}: {} bytes of rows given, for {}", m.id, request, r.job.step,
 				  r.job.rows.size(), given ? w.host.model.rows_bytes(r.job.T) : 0));
 	if (!bad && w.layout.reads_tables(g) && !given) {
 		if (const uint64_t ns = rows_read_ns(r.job.T)) {
@@ -71,15 +71,15 @@ void FakeCompute::compute(StepJob &&j)
 		r.waiting = true;
 		r.allreduce = handoff_round;
 		r.own = 0;
-		m.answer([this, epoch = load_epoch, request_id, kv_cache_version = r.job.kv_cache_version, step = r.job.step](Node &k) {
-			k.partial_out(m.clock(), epoch, request_id, kv_cache_version, step, handoff_round, {}, 0);
+		m.answer([this, epoch = load_epoch, run_no, kv_cache_version = r.job.kv_cache_version, step = r.job.step](Node &k) {
+			k.partial_out(m.clock(), epoch, run_no, kv_cache_version, step, handoff_round, {}, 0);
 		});
 	}
 	const uint64_t no = r.no;
-	steps[request_id] = std::move(r);
+	steps[run_no] = std::move(r);
 	if (rows)	// a step's read in the storage's queue
-		m.storage_ask(device::StorageTier::step, [ns = *rows] { return ns; }, [this, request_id, no] {
-			auto it = steps.find(request_id);
+		m.storage_ask(device::StorageTier::step, [ns = *rows] { return ns; }, [this, run_no, no] {
+			auto it = steps.find(run_no);
 			if (it != steps.end() && it->second.no == no) {
 				it->second.ready = true;
 				schedule();
@@ -89,26 +89,27 @@ void FakeCompute::compute(StepJob &&j)
 }
 
 // The head's rows of this shard on the last stage's input, a stretch of their own: one at a time a request
-void FakeCompute::head(uint32_t request_id, int32_t step, std::vector<char> &&input)
+void FakeCompute::head(const RunId &run, int32_t step, std::vector<char> &&input)
 {
+	const uint32_t run_no = run.no;
 	Machine::Outside o(m);
 	const char *bad = loading || !ok		? "without its shard loaded"
-			  : heads.count(request_id)		? "while the head of it is being computed"
+			  : heads.count(run_no)		? "while the head of it is being computed"
 			  : w.layout.last_stage(shard)	? "on the last stage"
 							: nullptr;
 	if (bad) {
-		w.log(std::format("node {}: WRONG: request {} step {}: the head's rows asked of the compute side {}", m.id, request_id, step, bad));
+		w.log(std::format("node {}: WRONG: request {} step {}: the head's rows asked of the compute side {}", m.id, w.request_no(run.request), step, bad));
 		return;
 	}
 	FakeStep r;
-	r.job.request_id = request_id;
+	r.job.run = run;
 	r.job.step = step;
 	r.job.T = 1;
 	r.job.hidden = std::move(input);
 	r.head = true;
 	r.no = ++w.serial;
 	r.ready = true;
-	heads[request_id] = std::move(r);
+	heads[run_no] = std::move(r);
 	schedule();
 }
 
@@ -126,7 +127,7 @@ void FakeCompute::schedule()
 	if (loading || (steps.empty() && heads.empty() && copies.empty()))
 		return;
 	auto before = [](const FakeStep &a, const FakeStep &b) {
-		return step_claim(a.job.T, a.job.request_id) < step_claim(b.job.T, b.job.request_id);
+		return step_claim(a.job.T, a.job.run) < step_claim(b.job.T, b.job.run);
 	};
 	FakeStep *pick = nullptr;
 	for (auto *mp : { &copies, &heads, &steps })
@@ -149,12 +150,12 @@ void FakeCompute::schedule()
 		stretch = ++w.serial;	// its stretch's end does nothing
 	}
 	FakeStep &r = *pick;
-	const uint32_t request_id = r.job.request_id;
+	const uint32_t run_no = r.job.run.no;
 	if (!r.begun && !r.head && !r.copy)
 		begin(r);
 	r.ready = false;
 	busy = true;
-	running = request_id;
+	running = run_no;
 	running_no = r.no;
 	const uint64_t stretch_no = stretch = ++w.serial, step_no = r.no;
 	r.begun = true;
@@ -169,15 +170,15 @@ void FakeCompute::schedule()
 	piece_start = w.queue.now;
 	piece_dt = dt;
 	piece_end = m.core.low_end(w.queue.now, dt);
-	m.later_for(piece_end - w.queue.now, [this, request_id, step_no, stretch_no] { stretch_done(request_id, step_no, stretch_no); });
+	m.later_for(piece_end - w.queue.now, [this, run_no, step_no, stretch_no] { stretch_done(run_no, step_no, stretch_no); });
 }
 
 void FakeCompute::begin(FakeStep &r)
 {
-	const uint32_t request_id = r.job.request_id;
-	FakeKvCache &kv = kv_caches.try_emplace(request_id, FakeKvCache{ 0, simulator::kv_cache0(shard, request_id) }).first->second;
+	const uint32_t request = w.request_no(r.job.run.request);
+	FakeKvCache &kv = kv_caches.try_emplace(r.job.run.no, FakeKvCache{ 0, simulator::kv_cache0(shard, request), r.job.run.request }).first->second;
 	if (kv.n_past != r.job.pos) {
-		w.log(std::format("node {}: WRONG: request {} step {} given at {}, the KV cache is at {}", m.id, request_id,
+		w.log(std::format("node {}: WRONG: request {} step {} given at {}, the KV cache is at {}", m.id, request,
 			 r.job.step, r.job.pos, kv.n_past));
 	}
 	r.acc = simulator::input(r.job.pos, r.job.tokens, r.job.hidden.empty() ? 0 : simulator::digest(r.job.hidden));
@@ -188,34 +189,34 @@ void FakeCompute::begin(FakeStep &r)
 
 // a stretch of a step computed (unless high work charged meanwhile put its end later): the next all-reduce, or the
 // step's end
-void FakeCompute::stretch_done(uint32_t request_id, uint64_t step_no, uint64_t stretch_no)
+void FakeCompute::stretch_done(uint32_t run_no, uint64_t step_no, uint64_t stretch_no)
 {
 	if (!busy || stretch != stretch_no)
 		return;
 	if (const uint64_t e = m.core.low_end(piece_start, piece_dt); e > w.queue.now) {
 		piece_end = e;
-		m.later_for(e - w.queue.now, [this, request_id, step_no, stretch_no] { stretch_done(request_id, step_no, stretch_no); });
+		m.later_for(e - w.queue.now, [this, run_no, step_no, stretch_no] { stretch_done(run_no, step_no, stretch_no); });
 		return;
 	}
 	busy = false;
-	if (auto c = copies.find(request_id); c != copies.end() && c->second.no == step_no) {
-		copy_done(request_id);
+	if (auto c = copies.find(run_no); c != copies.end() && c->second.no == step_no) {
+		copy_done(run_no);
 		schedule();
 		return;
 	}
-	if (auto h = heads.find(request_id); h != heads.end() && h->second.no == step_no) {
-		head_done(request_id);
+	if (auto h = heads.find(run_no); h != heads.end() && h->second.no == step_no) {
+		head_done(run_no);
 		schedule();
 		return;
 	}
-	auto it = steps.find(request_id);
+	auto it = steps.find(run_no);
 	if (it == steps.end() || it->second.no != step_no) {	// forgotten meanwhile
 		schedule();
 		return;
 	}
 	FakeStep &r = it->second;
 	if (r.allreduces_done >= w.n_allreduces(shard, r.job.final)) {
-		finish(request_id);
+		finish(run_no);
 		schedule();
 		return;
 	}
@@ -223,7 +224,7 @@ void FakeCompute::stretch_done(uint32_t request_id, uint64_t step_no, uint64_t s
 	if (r.allreduces_done < w.own_allreduces(w.layout.stage(shard))) {	// this shard's partial sum: what any node of the shard would give
 		const AllreduceBytes &b = w.allreduce_bytes[(size_t)w.layout.stage(shard)][(size_t)r.allreduces_done];
 		r.own = b.own * r.job.T;
-		partial = simulator::partial_value(simulator::partial(kv_caches[request_id].hash, r.acc, r.allreduces_done), (b.own + b.added) * r.job.T,
+		partial = simulator::partial_value(simulator::partial(kv_caches[run_no].hash, r.acc, r.allreduces_done), (b.own + b.added) * r.job.T,
 					       r.own, w.layout.P);
 		r.allreduce = (uint32_t)r.allreduces_done;
 	} else {		// the head: its input, then the best token of this shard's rows of it, all its own
@@ -236,28 +237,28 @@ void FakeCompute::stretch_done(uint32_t request_id, uint64_t step_no, uint64_t s
 	const uint32_t allreduce = r.allreduce, kv_cache_version = r.job.kv_cache_version, epoch = load_epoch;
 	const int32_t step = r.job.step;
 	r.waiting = true;
-	m.answer([this, epoch, request_id, kv_cache_version, step, allreduce, own = r.own, partial = std::move(partial),
+	m.answer([this, epoch, run_no, kv_cache_version, step, allreduce, own = r.own, partial = std::move(partial),
 		  input = std::move(input)](Node &k) mutable {
 		if (allreduce == head_round)
-			k.hidden_out(m.clock(), epoch, request_id, kv_cache_version, step, std::move(input));
-		k.partial_out(m.clock(), epoch, request_id, kv_cache_version, step, allreduce, std::move(partial), own);
+			k.hidden_out(m.clock(), epoch, run_no, kv_cache_version, step, std::move(input));
+		k.partial_out(m.clock(), epoch, run_no, kv_cache_version, step, allreduce, std::move(partial), own);
 	});
 	schedule();
 }
 
 // What the protocol gives a step waiting at an all-reduce: the partial sums, a slice of them, or the sum
-void FakeCompute::allreduce_in(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, AllreduceInput &&in)
+void FakeCompute::allreduce_in(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, AllreduceInput &&in)
 {
 	Machine::Outside o(m);
 	switch (in.what) {
 	case AllreduceInput::Kind::partials:
-		add(request_id, kv_cache_version, step, allreduce, std::move(in.parts));
+		add(run_no, kv_cache_version, step, allreduce, std::move(in.parts));
 		return;
 	case AllreduceInput::Kind::slice:
-		add_slice(request_id, kv_cache_version, step, allreduce, in.slice, std::move(in.parts));
+		add_slice(run_no, kv_cache_version, step, allreduce, in.slice, std::move(in.parts));
 		return;
 	case AllreduceInput::Kind::sum:
-		sum_in(request_id, kv_cache_version, step, allreduce, std::move(in.sum));
+		sum_in(run_no, kv_cache_version, step, allreduce, std::move(in.sum));
 		return;
 	}
 }
@@ -267,9 +268,9 @@ void FakeCompute::allreduce_in(uint32_t request_id, uint32_t kv_cache_version, i
 // partial sums in rank order (fake_model.h's add_sliced), at least 8 bytes; of the head's partial sums, the best of
 // them all (argmax_of). A function of the partial sums alone. The step goes on with it, and it is given back to the
 // protocol at once (as the runtime's comes before the step's next partial sum).
-void FakeCompute::add(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials)
+void FakeCompute::add(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials)
 {
-	const FakeStep *r = waiting_at(request_id, kv_cache_version, step, allreduce);
+	const FakeStep *r = waiting_at(run_no, kv_cache_version, step, allreduce);
 	std::vector<char> out;
 	std::string why;
 	if (allreduce == head_round)
@@ -283,26 +284,26 @@ void FakeCompute::add(uint32_t request_id, uint32_t kv_cache_version, int32_t st
 	}
 	if (out.size() < 8) {
 		w.log(std::format("node {}: WRONG: request {} step {} all-reduce {}: partial sums given that do not add up", m.id,
-			 request_id, step, allreduce));
+			 r ? w.request_no(r->job.run.request) : 0, step, allreduce));
 		return;
 	}
 	if (!r)
 		return;
 	const uint32_t epoch = load_epoch;
-	m.later_for(0, [this, epoch, request_id, kv_cache_version, step, allreduce, s = out]() mutable {
-		m.protocol_call([this, epoch, request_id, kv_cache_version, step, allreduce, s = std::move(s)]() mutable {
-			m.node->sum_out(m.clock(), epoch, request_id, kv_cache_version, step, allreduce, std::move(s));
+	m.later_for(0, [this, epoch, run_no, kv_cache_version, step, allreduce, s = out]() mutable {
+		m.protocol_call([this, epoch, run_no, kv_cache_version, step, allreduce, s = std::move(s)]() mutable {
+			m.node->sum_out(m.clock(), epoch, run_no, kv_cache_version, step, allreduce, std::move(s));
 		});
 	});
-	sum_in(request_id, kv_cache_version, step, allreduce, std::move(out));
+	sum_in(run_no, kv_cache_version, step, allreduce, std::move(out));
 }
 
 // A slice of an all-reduce's partial sums: that slice of the sum (as add makes it: fake_model.h's add_range), its own
 // rank's own bytes before it, given back to the protocol at once; the step waits on for the sum
-void FakeCompute::add_slice(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, uint32_t slice,
+void FakeCompute::add_slice(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, uint32_t slice,
 			    std::vector<std::vector<char>> &&slices)
 {
-	const FakeStep *r = waiting_at(request_id, kv_cache_version, step, allreduce);
+	const FakeStep *r = waiting_at(run_no, kv_cache_version, step, allreduce);
 	if (!r)		// nothing to add for (its own bytes are the step's)
 		return;
 	const size_t own = r->own;
@@ -312,7 +313,7 @@ void FakeCompute::add_slice(uint32_t request_id, uint32_t kv_cache_version, int3
 		fits = slices[k].size() == n + (k == slice ? own : 0);
 	if (!fits) {
 		w.log(std::format("node {}: WRONG: request {} step {} all-reduce {}: slices given that do not add up", m.id,
-			 request_id, step, allreduce));
+			 w.request_no(r->job.run.request), step, allreduce));
 		return;
 	}
 	std::string why;
@@ -320,16 +321,16 @@ void FakeCompute::add_slice(uint32_t request_id, uint32_t kv_cache_version, int3
 		simulator::add_range(o, in, 0, added);
 	}, why);
 	const uint32_t epoch = load_epoch;
-	m.later_for(0, [this, epoch, request_id, kv_cache_version, step, allreduce, s = std::move(out)]() mutable {
-		m.protocol_call([this, epoch, request_id, kv_cache_version, step, allreduce, s = std::move(s)]() mutable {
-			m.node->sum_out(m.clock(), epoch, request_id, kv_cache_version, step, allreduce, std::move(s));
+	m.later_for(0, [this, epoch, run_no, kv_cache_version, step, allreduce, s = std::move(out)]() mutable {
+		m.protocol_call([this, epoch, run_no, kv_cache_version, step, allreduce, s = std::move(s)]() mutable {
+			m.node->sum_out(m.clock(), epoch, run_no, kv_cache_version, step, allreduce, std::move(s));
 		});
 	});
 }
 
-FakeCompute::FakeStep *FakeCompute::waiting_at(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce)
+FakeCompute::FakeStep *FakeCompute::waiting_at(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce)
 {
-	auto it = steps.find(request_id);
+	auto it = steps.find(run_no);
 	if (it == steps.end())
 		return nullptr;
 	FakeStep &r = it->second;
@@ -338,9 +339,9 @@ FakeCompute::FakeStep *FakeCompute::waiting_at(uint32_t request_id, uint32_t kv_
 	return &r;
 }
 
-void FakeCompute::sum_in(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, std::vector<char> &&sum)
+void FakeCompute::sum_in(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, std::vector<char> &&sum)
 {
-	FakeStep *rp = waiting_at(request_id, kv_cache_version, step, allreduce);
+	FakeStep *rp = waiting_at(run_no, kv_cache_version, step, allreduce);
 	if (!rp || sum.size() < 8)
 		return;
 	FakeStep &r = *rp;
@@ -353,22 +354,22 @@ void FakeCompute::sum_in(uint32_t request_id, uint32_t kv_cache_version, int32_t
 	}
 	memcpy(&r.token, sum.data(), 4);
 	const uint64_t step_no = r.no;
-	m.later_for(0, [this, request_id, step_no] {
-		auto i2 = steps.find(request_id);
+	m.later_for(0, [this, run_no, step_no] {
+		auto i2 = steps.find(run_no);
 		if (i2 == steps.end() || i2->second.no != step_no)
 			return;
-		finish(request_id);
+		finish(run_no);
 		schedule();
 	});
 }
 
 // the step's end: the KV cache takes it in; what the stage hands on (and its partial sum of the handoff, if it hands one
 // off, after it), or the step's token
-void FakeCompute::finish(uint32_t request_id)
+void FakeCompute::finish(uint32_t run_no)
 {
-	FakeStep r = std::move(steps[request_id]);
-	steps.erase(request_id);
-	FakeKvCache &kv = kv_caches[request_id];
+	FakeStep r = std::move(steps[run_no]);
+	steps.erase(run_no);
+	FakeKvCache &kv = kv_caches[run_no];
 	std::vector<char> handed, handoff;	// of the KV cache the step began with, as its other partial sums
 	if (!w.layout.last_stage(shard)) {
 		handed = simulator::bytes(simulator::hidden(r.acc), w.handed_bytes() * r.job.T);
@@ -378,10 +379,11 @@ void FakeCompute::finish(uint32_t request_id)
 	}
 	kv.hash = simulator::next_kv_cache(kv.hash, r.acc);
 	kv.n_past = r.job.pos + r.job.T;
-	auto ref = w.refs.find(request_id);	// bit for bit the KV cache of the request computed in one place
+	const uint32_t request = w.request_no(r.job.run.request);
+	auto ref = w.refs.find(request);	// bit for bit the KV cache of the request computed in one place
 	if (ref != w.refs.end() && r.job.step < (int32_t)ref->second.kv_cache_hash.size() && ref->second.kv_cache_hash[r.job.step][shard] != kv.hash) {
 		w.log(std::format("node {}: WRONG: request {} step {} on shard {}: the KV cache is not the reference's", m.id,
-			 request_id, r.job.step, shard));
+			 request, r.job.step, shard));
 	}
 	StepResult d;
 	if (w.layout.last_stage(shard) && r.job.final) {	// one shard: no all-reduce of the head
@@ -392,26 +394,26 @@ void FakeCompute::finish(uint32_t request_id)
 	w.last_work = w.queue.now;
 	const uint32_t epoch = load_epoch, kv_cache_version = r.job.kv_cache_version;
 	const int32_t step = r.job.step;
-	m.answer([this, epoch, request_id, kv_cache_version, step, d = std::move(d), handed = std::move(handed), handoff = std::move(handoff)](Node &k) mutable {
+	m.answer([this, epoch, run_no, kv_cache_version, step, d = std::move(d), handed = std::move(handed), handoff = std::move(handoff)](Node &k) mutable {
 		if (!handed.empty())
-			k.hidden_out(m.clock(), epoch, request_id, kv_cache_version, step, std::move(handed));
+			k.hidden_out(m.clock(), epoch, run_no, kv_cache_version, step, std::move(handed));
 		if (!handoff.empty())
-			k.partial_out(m.clock(), epoch, request_id, kv_cache_version, step, handoff_round, std::move(handoff), 0);
-		k.done(m.clock(), epoch, request_id, kv_cache_version, step, std::move(d));
+			k.partial_out(m.clock(), epoch, run_no, kv_cache_version, step, handoff_round, std::move(handoff), 0);
+		k.done(m.clock(), epoch, run_no, kv_cache_version, step, std::move(d));
 	});
 }
 
 // the head's rows of a request computed: the best token of them, to the protocol (head_made)
-void FakeCompute::head_done(uint32_t request_id)
+void FakeCompute::head_done(uint32_t run_no)
 {
-	const FakeStep r = std::move(heads[request_id]);
-	heads.erase(request_id);
+	const FakeStep r = std::move(heads[run_no]);
+	heads.erase(run_no);
 	std::vector<char> best = argmax_bytes(simulator::head(simulator::digest(r.job.hidden), shard, w.layout.S, w.host.model.vocab));
 	w.last_work = w.queue.now;
 	const uint32_t epoch = load_epoch;
 	const int32_t step = r.job.step;
-	m.answer([this, epoch, request_id, step, best = std::move(best)](Node &k) mutable {
-		k.head_made(m.clock(), epoch, request_id, step, std::move(best));
+	m.answer([this, epoch, run_no, step, best = std::move(best)](Node &k) mutable {
+		k.head_made(m.clock(), epoch, run_no, step, std::move(best));
 	});
 }
 
@@ -432,98 +434,101 @@ void FakeCompute::late_callback(const FakeStep &r)
 			const int g = w.layout.stage(shard);
 			if (allreduce < w.own_allreduces(g)) {
 				const AllreduceBytes &b = w.allreduce_bytes[(size_t)g][(size_t)allreduce];
-				k.partial_out(m.clock(), epoch, job.request_id, job.kv_cache_version, job.step, (uint32_t)allreduce,
+				k.partial_out(m.clock(), epoch, job.run.no, job.kv_cache_version, job.step, (uint32_t)allreduce,
 					      simulator::bytes(acc, (b.own + b.added) * job.T), b.own * job.T);
 			}
 			StepResult d;
 			if (!w.layout.last_stage(shard))
-				k.hidden_out(m.clock(), epoch, job.request_id, job.kv_cache_version, job.step,
+				k.hidden_out(m.clock(), epoch, job.run.no, job.kv_cache_version, job.step,
 					     simulator::bytes(simulator::hidden(acc), w.handed_bytes() * job.T));
 			else if (job.final) {
 				d.has_token = true;
 				d.token = (int32_t)(acc % (uint64_t)w.host.model.vocab);
 			}
-			k.done(m.clock(), epoch, job.request_id, job.kv_cache_version, job.step, std::move(d));
+			k.done(m.clock(), epoch, job.run.no, job.kv_cache_version, job.step, std::move(d));
 		});
 	});
 }
 
-void FakeCompute::forget(uint32_t request_id)
+void FakeCompute::forget(uint32_t run_no)
 {
 	Machine::Outside o(m);
-	auto r = steps.find(request_id);
+	auto r = steps.find(run_no);
 	if (r != steps.end())
 		late_callback(r->second);
-	kv_caches.erase(request_id);
-	steps.erase(request_id);
-	heads.erase(request_id);
-	copies.erase(request_id);
+	kv_caches.erase(run_no);
+	steps.erase(run_no);
+	heads.erase(run_no);
+	copies.erase(run_no);
 }
 
 // asked between two steps: the KV cache's bytes, once copied (the CPU taken, as by the runtime's)
-void FakeCompute::snapshot(uint32_t request_id, uint32_t kv_cache_version)
+void FakeCompute::snapshot(const RunId &run, uint32_t kv_cache_version)
 {
+	const uint32_t run_no = run.no;
 	Machine::Outside o(m);
-	if (loading || !ok || steps.count(request_id)) {
-		w.log(std::format("node {}: WRONG: request {}'s state asked for {}", m.id, request_id,
-			 steps.count(request_id) ? "while a step of it is being computed" : "without its shard loaded"));
+	if (loading || !ok || steps.count(run_no)) {
+		w.log(std::format("node {}: WRONG: request {}'s state asked for {}", m.id, w.request_no(run.request),
+			 steps.count(run_no) ? "while a step of it is being computed" : "without its shard loaded"));
 	}
-	auto at = kv_caches.find(request_id);
-	copy(request_id, kv_cache_version, 1, w.kv_cache_bytes(at == kv_caches.end() ? 0 : at->second.n_past));
+	auto at = kv_caches.find(run_no);
+	copy(run, kv_cache_version, 1, w.kv_cache_bytes(at == kv_caches.end() ? 0 : at->second.n_past));
 }
 
 // a KV cache put in place, the CPU taken to copy it in before the request's next step: bytes that are not a KV cache of
 // this shard at that position are the protocol's error
-void FakeCompute::restore(uint32_t request_id, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob)
+void FakeCompute::restore(const RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob)
 {
+	const uint32_t run_no = run.no;
 	Machine::Outside o(m);
-	auto r = steps.find(request_id);
+	auto r = steps.find(run_no);
 	if (r != steps.end())
 		late_callback(r->second);
-	steps.erase(request_id);
-	FakeKvCache &kv = kv_caches[request_id];
+	steps.erase(run_no);
+	FakeKvCache &kv = kv_caches[run_no];
 	kv.n_past = n_past;
+	kv.request = run.request;
 	int32_t q = -1, n = -1;
 	if (blob.size() >= 16) {
 		memcpy(&kv.hash, blob.data(), 8);
 		memcpy(&q, blob.data() + 8, 4);
 		memcpy(&n, blob.data() + 12, 4);
 	}
-	const bool size_ok = blob.size() == kv_cache_blob(shard, FakeKvCache{ n_past, 0 }).size();
+	const bool size_ok = blob.size() == kv_cache_blob(shard, FakeKvCache{ n_past, 0, {} }).size();
 	if (loading || !ok || q != shard || n != n_past || !size_ok) {
 		w.log(std::format("node {}: WRONG: request {} restored on shard {} at {} from {} bytes of shard {} at {}{}", m.id,
-			 request_id, shard, n_past, blob.size(), q, n, loading || !ok ? ", its shard not read" : ""));
+			 w.request_no(run.request), shard, n_past, blob.size(), q, n, loading || !ok ? ", its shard not read" : ""));
 	}
-	copy(request_id, kv_cache_version, 2, blob.size());
+	copy(run, kv_cache_version, 2, blob.size());
 }
 
 // A KV cache's copy of `bytes` (kind: FakeStep::copy), on the CPU as a step of one token of its request: before the
 // request's steps, as the runtime does it in the request's turn
-void FakeCompute::copy(uint32_t request_id, uint32_t kv_cache_version, uint8_t kind, size_t bytes)
+void FakeCompute::copy(const RunId &run, uint32_t kv_cache_version, uint8_t kind, size_t bytes)
 {
 	FakeStep c;
-	c.job.request_id = request_id;
+	c.job.run = run;
 	c.job.kv_cache_version = kv_cache_version;
 	c.job.T = 1;
 	c.copy = kind;
 	c.copy_bytes = bytes;
 	c.no = ++w.serial;
 	c.ready = true;
-	copies[request_id] = std::move(c);
+	copies[run.no] = std::move(c);
 	schedule();
 }
 
-void FakeCompute::copy_done(uint32_t request_id)
+void FakeCompute::copy_done(uint32_t run_no)
 {
-	const FakeStep c = std::move(copies[request_id]);
-	copies.erase(request_id);
+	const FakeStep c = std::move(copies[run_no]);
+	copies.erase(run_no);
 	if (c.copy != 1)
 		return;
-	auto it = kv_caches.find(request_id);
-	const FakeKvCache kv = it == kv_caches.end() ? FakeKvCache{ 0, simulator::kv_cache0(shard, request_id) } : it->second;
+	auto it = kv_caches.find(run_no);
+	const FakeKvCache kv = it == kv_caches.end() ? FakeKvCache{ 0, simulator::kv_cache0(shard, w.request_no(c.job.run.request)), c.job.run.request } : it->second;
 	const uint32_t epoch = load_epoch;
-	m.answer([this, epoch, request_id, kv_cache_version = c.job.kv_cache_version, n_past = kv.n_past, blob = kv_cache_blob(shard, kv)](Node &k) mutable {
-		k.snapshot_ready(m.clock(), epoch, request_id, kv_cache_version, n_past, std::move(blob));
+	m.answer([this, epoch, run_no, kv_cache_version = c.job.kv_cache_version, n_past = kv.n_past, blob = kv_cache_blob(shard, kv)](Node &k) mutable {
+		k.snapshot_ready(m.clock(), epoch, run_no, kv_cache_version, n_past, std::move(blob));
 	});
 }
 

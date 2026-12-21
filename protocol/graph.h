@@ -43,23 +43,25 @@ public:
 	bool takes_rows(int node, int g) const { return layout.reads_tables(g) && !layout.holds_tables(node, g); }
 
 	// the nodes that may hold a value by the layout: those on its shard by their home, or on its stage; those whose
-	// storage holds it. guests: the nodes on a shard not their home, as the coordinator tells them
-	std::vector<int32_t> candidates(const Name &n, const std::map<int32_t, std::set<int32_t>> &guests, int32_t requester) const;
+	// storage holds it; the requester of a request and its tokens. guests: the nodes on a shard not their home, as the
+	// coordinator tells them
+	std::vector<int32_t> candidates(const Name &n, const std::map<int32_t, std::set<int32_t>> &guests) const;
 	std::vector<int32_t> nodes_on(int32_t q, const std::map<int32_t, std::set<int32_t>> &guests) const;
 	std::vector<int32_t> nodes_of_stage(int g, const std::map<int32_t, std::set<int32_t>> &guests) const;
 
-	// what a node holds by its record r (from: the node; told: what it was told; K: the retention): what it made of the
-	// steps after its KV cache's since, within retention, in the attempt it follows. Never more than it holds; less when
-	// it holds a value its record does not show (a value of a shard it left, a part it took of another)
-	bool holds(int32_t from, const Record &r, const Told &told, int K, const Name &n) const;
+	// what a node holds by its record r (from: the node, which says s of itself; told: what it was told of the lane r is
+	// of; K: the retention): what it made of the steps after its KV cache's since, within retention, in the attempt it
+	// follows. Never more than it holds; less when it holds a value its record does not show (a value of a shard it left,
+	// a part it took of another)
+	bool holds(int32_t from, const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const;
 	// ... or will have it, by its record: a value of a step after its KV cache, of the stage or shard it is on (a sum's
 	// slice: of the shard of its rank), in the attempt it follows; what it makes on demand: the head's part of its shard,
 	// the tables' rows, a shard's weights
-	bool makes(int32_t from, const Record &r, const Told &told, const Name &n) const;
+	bool makes(int32_t from, const Self &s, const LaneRecord &r, const Told &told, const Name &n) const;
 
 private:
 	// r made step i of stage g and keeps its values: it follows the attempt, its KV cache went from before i to i or past
-	bool made(const Record &r, const Told &told, int K, int g, int32_t i) const;
+	bool made(const Self &s, const LaneRecord &r, const Told &told, int K, int g, int32_t i) const;
 };
 
 }	// namespace protocol

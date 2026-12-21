@@ -1,7 +1,7 @@
 // A compute node's memory from the plan, item by item: the most it holds of each, a bound held while it runs. A plan
 // whose heaviest node does not fit its memory is refused before anything starts (model-info --budget, experiments/run).
-// The items, for one request at a time: its weights, the KV cache of n_ctx positions, the request's values kept and in
-// flight, the graphs kept, the network's buffers, the checkpoints in memory, what it makes for others and what waits for
+// The items: its weights; for each request computed at once (Settings::requests_at_once), a KV cache of n_ctx positions,
+// the graphs kept on it and the request's values kept and in flight; the network's buffers, the checkpoints in memory, what it makes for others and what waits for
 // its link up, its tables that grow with the nodes, a step's scratch, the rest of the process, and their page tables
 // (protocol/memory.h says the protocol's). Loading, it holds its weights, the loader's buffers, its network, its tables
 // and a loading process's rest instead. Its budget is the larger of the two. Holding a request's coordinator role, a node
@@ -31,7 +31,7 @@ struct NodeBudget {
 	uint64_t serving = 0, tables = 0;
 	uint64_t mapped() const	// running, but the page tables
 	{
-		return stage.held + stage.kv_cache + values_kept + values_in_flight + graphs + network + checkpoints + serving + tables +
+		return stage.held + stage.kv_caches + values_kept + values_in_flight + graphs + network + checkpoints + serving + tables +
 		       stage.scratch + fixed_running;
 	}
 	uint64_t pages() const { return model::page_tables(mapped()); }

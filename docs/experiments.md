@@ -25,9 +25,9 @@ Every option is described in the package's docstring (`experiments/run/__init__.
 
 ### What a run does
 
-1. It lays out G stages of P shards over the nodes (`--replication` nodes of each shard and one node more, for a request's coordinator, or `--nodes` in all, at least S + 1) and writes the plan that every process reads (`runtime/run_plan.h`).
+1. It lays out G stages of P shards over the nodes (`--replication` nodes of each shard and one node more, for the coordinator, or `--nodes` in all, at least S + 1) and writes the plan that every process reads (`runtime/run_plan.h`).
 2. It checks everything before starting anything: the options, the faults, and the memory. A layout whose heaviest node does not fit the device's memory by its budget ([compute.md](compute.md#memory)), or whose sockets need more than the device allows, is refused, with the budget printed (`budget.txt`).
-3. It starts the nodes and waits until every one is ready, then starts one requester per prompt, all at once (or `--start K@T`: request K at T seconds). A request's coordinator is a role that one of the nodes takes on ([protocol.md](protocol.md#the-coordinators-role)).
+3. It starts the nodes and waits until every one is ready, then starts one requester per prompt, all at once (or `--start K@T`: request K at T seconds); the nodes compute `requests_at_once` of them at a time, the others wait. The coordinator is a role that one of the nodes takes on ([protocol.md](protocol.md#the-coordinators-role)).
 4. It injects the faults, timed in seconds after the requesters start, on one node or a set (`0-3,7`): `kill:I@T`; `restart:I@T`, which keeps the node's storage but empties its memory; and `stop:I@T1-T2`.
 
 `--node-mem fits:K` gives the nodes the least memory in which K chunks of a prompt in flight still fit, to test that nodes keep to what their memory allows.

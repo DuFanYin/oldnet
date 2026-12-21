@@ -37,12 +37,13 @@ class MadeUp(unittest.TestCase):
             (d / "node0.log").write_text(counts(9.0, 0) + "   1.0 node 0: loaded shard 0 (layers 0-1, 0.10 GiB read) "
                                                           "in 2.0 s\n")
             (d / "node1.log").write_text("   1.0 node 1: WRONG partial sum\n" + counts(4.0, 1))
-            # a request's coordinator's lines, in the logs of the nodes that took its role: node 2's, then node 1's
-            (d / "node2.log").write_text("   0.5 node 2: takes the coordinator's role of request 1 over\n"
-                                         "   1.5 node 2: request 1: node 0 to shard 1\n")
+            # the coordinator's lines, in the logs of the nodes that took its role: node 2's, then node 1's (the request
+            # of requester 3, three nodes: the run's first)
+            (d / "node2.log").write_text("   0.5 node 2: takes the coordinator's role over\n"
+                                         "   1.5 node 2: node 0 to shard 1\n")
             (d / "node1.log").write_text((d / "node1.log").read_text() +
-                                         "   2.5 node 1: takes the coordinator's role of request 1 over\n"
-                                         "   3.0 node 1: request 1: shard 0 stalled: attempt 1 from -1\n")
+                                         "   2.5 node 1: takes the coordinator's role over\n"
+                                         f"   3.0 node 1: request {a.N}/1: shard 0 stalled: attempt 1 from -1\n")
             (d / "requester0.out").write_text("tokens 1 2 3\nms 1000.0 1500.0 2000.0\n")
             seen = {"took": 3.0, "pending": [[5.0, "kill", 1]], "crashed": [1], "oom": [], "unanswered": [1],
                     "started": [[0, 1], [1, 2]], "memory": None, "noise": [{"tag": "requests", "other_cpu": 0.01,
@@ -52,7 +53,8 @@ class MadeUp(unittest.TestCase):
         self.assertFalse(ok)
         text = "\n".join(lines)
         self.assertIn("request 1 (4 prompt tokens, p0): same; first token after 1000 ms, then 0.50 s a token", text)
-        self.assertIn("recomputations 1, shards assigned 1, coordinators on nodes 2, 1", text)
+        self.assertIn("recomputations 1\n", text)
+        self.assertIn("the coordinator's role: taken by nodes 2, 1; shards assigned 1\n", text)
         self.assertIn("nodes' WRONG lines: 1 (first:    1.0 node 1: WRONG partial sum)", text)
         self.assertIn("nodes that ended by themselves: [1]", text)
         self.assertIn("nodes that did not write their counts when asked at the end (theirs below are older): 1", text)

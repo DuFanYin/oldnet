@@ -60,7 +60,7 @@ inline uint64_t digest_of_bytes(uint64_t h, size_t n)
 	return digest_words(n < 8 ? 8 : n, [h](size_t i) { return word_of(h, 8, i); });
 }
 
-inline uint64_t kv_cache0(int shard, uint32_t request_id) { return mix64(mix64(0x5ea7, (uint64_t)shard), request_id); }
+inline uint64_t kv_cache0(int shard, uint32_t request) { return mix64(mix64(0x5ea7, (uint64_t)shard), request); }
 
 // the step's input: hidden_digest is 0 for stage 0
 inline uint64_t input(int32_t pos, const std::vector<int32_t> &tokens, uint64_t hidden_digest)

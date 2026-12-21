@@ -23,7 +23,7 @@ Besides its layers, every shard holds a range of the rows of the **output head**
 
 ### Nodes
 
-A node works on one shard, or on none while it holds a request's coordinator role.
+A node works on one shard, or on none while it holds the coordinator's role.
 
 - **Home shard.** At the start, node n works on shard n mod S, its home shard. It only moves to another shard when a coordinator assigns it there.
 - **Replication.** Several nodes can work on the same shard, as many as the replication factor, and all of them compute every step. None of them leads. If one fails, the others carry on.
@@ -32,15 +32,16 @@ A node works on one shard, or on none while it holds a request's coordinator rol
 
 ### Coordinators and requesters
 
-Each request has a **coordinator**. The coordinator:
+The nodes have a **coordinator**. The coordinator:
 
-1. asks every node for its **record**, which says where the node is and what it holds, every half timeout;
-2. makes the protocol's two decisions. If no node is working on some shard, the coordinator **assigns** one. If no node of some shard can progress, the coordinator has the request **recomputed**: it starts a new attempt;
-3. tells every node, in what each datagram carries, the attempt, the low watermark (how far every shard has come) and the latest checkpoint every shard has stored.
+1. admits the requests, as many at once as the nodes have **lanes** (one by default; [Requests at once](protocol.md#requests-at-once));
+2. asks every node for its **record**, which says where the node is and what it holds, every half timeout;
+3. makes the protocol's two decisions. If no node is working on some shard, the coordinator **assigns** one. If no node of some shard can progress, the coordinator has the request **recomputed**: it starts a new attempt;
+4. tells every node, in what each datagram carries, each lane's request, its attempt, the low watermark (how far every shard has come) and the latest checkpoint every shard has stored.
 
-The coordinator is a role, not a computer of its own. A node takes it on and leaves its shard for it, once another node of its shard keeps up with it. Everything the coordinator keeps is in what every node is told, so if that node fails, the next node in the request's order takes the role over with no handover ([protocol.md](protocol.md#the-coordinators-role)). A run of S shards therefore needs at least S + 1 nodes.
+The coordinator is a role, not a computer of its own. A node takes it on and leaves its shard for it, once another node of its shard keeps up with it. Everything the coordinator keeps is in what every node is told, so if that node fails, the next node in the order takes the role over with no handover ([protocol.md](protocol.md#the-coordinators-role)). A run of S shards therefore needs at least S + 1 nodes.
 
-Each request also has a **requester**, outside the nodes: it tells the request to the first node of the request's order, gives the request to every node that asks, and takes the tokens by name of the nodes that hold them. It decides nothing.
+Each request also has a **requester**, outside the nodes: it tells the coordinator of the request, gives the request to every node that asks, and takes the tokens by name of the nodes that hold them. It decides nothing.
 
 ### A token's way
 
@@ -130,12 +131,12 @@ A step goes through three layers, each a folder that uses only the ones before i
 
 [protocol.md](protocol.md) explains the rules.
 
-The protocol has two parties, the nodes and a request's requester, which talk only by datagrams; a node holds a request's coordinator role itself when it takes it over. `protocol/` is one folder, its files in layers, each including only those before it (`tests/layers.py` checks it). Their unit tests are under `tests/protocol/`, in one program, `protocol-tests`.
+The protocol has two parties, the nodes and a request's requester, which talk only by datagrams; a node holds the coordinator's role itself when it takes it over. `protocol/` is one folder, its files in layers, each including only those before it (`tests/layers.py` checks it). Their unit tests are under `tests/protocol/`, in one program, `protocol-tests`.
 
 | file | what |
 |---|---|
 | `layout.h`, `layout.cpp` | a run's layout (`Layout`): shards, the nodes' homes, what each node stores and the nodes that store each shard, the stages that read tables and the nodes that hold them, the head's partners; what an endpoint's number stands for (a node or a requester) |
-| `names.h` | the names of a request's values (`Name`), an attempt, the request, what every node is told (`Told`, joined, never overwritten) and what a node tells of itself (`Record`); the request's order |
+| `names.h` | a request's name (`RequestId`), its values' (`Name`), an attempt, the request, what every node is told of a lane (`Told`, joined, never overwritten), what a node tells of itself (`Self`) and of its work in a lane (`LaneRecord`); the nodes' order |
 | `request_steps.h`, `request_steps.cpp` | how a request's tokens are cut into steps (`RequestSteps`) |
 | `reduce.h` | an all-reduce's arithmetic, which the compute, the protocol and the simulator share: how partial sums make the sum, how the head's bests make the token, how a sum is cut into slices and put back together |
 | `settings.h`, `settings.cpp` | the protocol's settings (`Settings`), and those derived from the network (`derive_times`) |

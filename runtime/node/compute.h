@@ -41,11 +41,11 @@ struct RealCompute : protocol::ComputeSide {
 	~RealCompute() override;
 
 	void compute(protocol::StepJob &&j) override;
-	void head(uint32_t request_id, int32_t step, std::vector<char> &&input) override;
-	void allreduce_in(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, protocol::AllreduceInput &&in) override;
-	void forget(uint32_t request_id) override;
-	void snapshot(uint32_t request_id, uint32_t kv_cache_version) override;
-	void restore(uint32_t request_id, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) override;
+	void head(const protocol::RunId &run, int32_t step, std::vector<char> &&input) override;
+	void allreduce_in(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, protocol::AllreduceInput &&in) override;
+	void forget(uint32_t run_no) override;
+	void snapshot(const protocol::RunId &run, uint32_t kv_cache_version) override;
+	void restore(const protocol::RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) override;
 	void load(int shard, uint32_t load_epoch_) override;
 	uint64_t shard_bytes(int shard) const override;	// its stage's (the budget's: the most of its ranks)
 	const std::vector<protocol::AllreduceBytes> &allreduce_bytes(int g) const override;	// the slot's
@@ -98,9 +98,9 @@ private:
 		int32_t n_past = 0;
 		std::vector<char> blob;
 	};
-	// a request's thread and what it shares with the loop's
+	// a request's run's thread and what it shares with the loop's
 	struct RequestThread {
-		uint32_t id = 0;
+		protocol::RunId id;
 		std::mutex mu;
 		std::condition_variable cv;
 		std::deque<ComputeOp> ops;
@@ -120,14 +120,14 @@ private:
 	protocol::Node *node = nullptr;	// start's
 	DiskStorage &disk;
 	// the loop's thread
-	std::map<uint32_t, std::shared_ptr<RequestThread>> requests;
+	std::map<uint32_t, std::shared_ptr<RequestThread>> requests;	// by run
 	std::vector<std::shared_ptr<RequestThread>> dying;
 	uint64_t op_no = 0;
 	model::CpuBackend backend;
 	CpuTurns cpu;
 	ShardSlot slot;				// its model with the CPU (ShardSlot::with_cpu)
 
-	std::shared_ptr<RequestThread> request_of(uint32_t c);
+	std::shared_ptr<RequestThread> request_of(const protocol::RunId &run);
 	void push(RequestThread &c, ComputeOp &&op, bool cut);
 	void reap();
 	void run(std::shared_ptr<RequestThread> c);
@@ -163,16 +163,16 @@ private:
 		dev.post([this, f = std::move(f)]() mutable { f(*node); });
 	}
 	// the step could not be done or the KV cache not taken: the protocol is told the KV cache is gone
-	void kv_cache_lost(uint32_t load_epoch_, uint32_t request_id, uint32_t kv_cache_version)
+	void kv_cache_lost(uint32_t load_epoch_, uint32_t run_no, uint32_t kv_cache_version)
 	{
-		later([load_epoch_, request_id, kv_cache_version](protocol::Node &k) { k.kv_cache_lost(device::device_ns(), load_epoch_, request_id, kv_cache_version); });
+		later([load_epoch_, run_no, kv_cache_version](protocol::Node &k) { k.kv_cache_lost(device::device_ns(), load_epoch_, run_no, kv_cache_version); });
 	}
 	// this shard's rows of the head on its input (n_embd floats), the CPU held: their best token and its logit, 8
 	// bytes (the head's partial sum); empty if the input is not of the model's size (logged)
-	std::vector<char> head_best(const ShardSlot::Held &h, const float *input, size_t floats, uint32_t request_id, int32_t step);
+	std::vector<char> head_best(const ShardSlot::Held &h, const float *input, size_t floats, const protocol::RequestId &request, int32_t step);
 	// the head's rows asked of a node of a stage before the last (head), in the load epoch they were asked in
 	struct HeadJob {
-		uint32_t request_id = 0;
+		protocol::RunId run;
 		int32_t step = 0;
 		uint32_t load_epoch = 0;
 		std::vector<char> input;

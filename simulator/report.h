@@ -17,7 +17,7 @@ struct RunResult {
 	// of the requests, at the most: from its start to its first token, to its last, the longest between two tokens; s
 	double first = 0, total = 0, pause = 0, t_end = 0;
 	uint32_t recomputations = 0;				// attempts begun after the first, of every request
-	uint64_t moves = 0, take_overs = 0, delivered = 0, hash = 0;
+	uint64_t moves = 0, take_overs = 0, admissions = 0, delivered = 0, hash = 0;
 	uint64_t rows_remote = 0;				// steps whose rows of the tables came from another node
 	double bytes = 0;					// delivered
 };

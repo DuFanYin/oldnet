@@ -23,10 +23,10 @@ struct FakeStorage : protocol::NodeStorage {
 	};
 	std::set<int> shards;					// held, as the process has them
 	std::set<int> shards_unwritten;				// ... of them, those the storage has not written are held
-	std::map<CheckpointKey, std::pair<std::vector<char>, uint64_t>> flash;	// written: bytes, when put
-	std::map<CheckpointKey, Unwritten> unwritten;
+	std::map<protocol::CheckpointId, std::pair<std::vector<char>, uint64_t>> flash;	// written: bytes, when put
+	std::map<protocol::CheckpointId, Unwritten> unwritten;
 	size_t unwritten_bytes = 0;
-	std::map<CheckpointKey, uint64_t> reading;		// being read: its request
+	std::map<protocol::CheckpointId, uint64_t> reading;		// being read: its request
 	int written_shard = -1;		// the shard a range of which it wrote last, pulled (-1: none), and when: a shard
 	uint64_t written_at = 0;	// coming to the node (the oracle's)
 	uint64_t puts = 0;
@@ -34,20 +34,20 @@ struct FakeStorage : protocol::NodeStorage {
 	FakeStorage(World &w, Machine &m) : w(w), m(m) {}
 	size_t lose_unwritten();	// the process goes: what was not written, and what it asked of the storage
 
-	bool checkpoint_put(uint32_t request_id, int shard, int32_t step, std::vector<char> &&d) override;
+	bool checkpoint_put(const protocol::CheckpointId &k, std::vector<char> &&d) override;
 	bool checkpoint_room(size_t incoming, size_t bytes) const override;
-	void checkpoint_read(uint32_t request_id, int shard, int32_t step, bool start) override;
-	void checkpoint_drop(uint32_t request_id, int shard, int32_t step) override;
+	void checkpoint_read(const protocol::CheckpointId &k, bool start) override;
+	void checkpoint_drop(const protocol::CheckpointId &k) override;
 	void incarnation_put(uint32_t v) override;
 	void shard_read(int shard, int range, uint64_t offset, size_t bytes) override;
 	void shard_write(int shard, int range, uint64_t offset, std::vector<char> &&data) override;
 	void shard_stored(int shard) override;
-	void rows_read(uint32_t request_id, int g, int32_t step, int T, std::vector<int32_t> &&tokens) override;
+	void rows_read(uint32_t run_no, int g, int32_t step, int T, std::vector<int32_t> &&tokens) override;
 
 private:
 	World &w;
 	Machine &m;
-	void read_done(const CheckpointKey &k, bool ok, std::vector<char> &&data);
+	void read_done(const protocol::CheckpointId &k, bool ok, std::vector<char> &&data);
 };
 
 }	// namespace simulator

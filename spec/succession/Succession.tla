@@ -1,14 +1,14 @@
 ------------------------------ MODULE Succession ------------------------------
 (***************************************************************************)
-(* Who holds a request's coordinator role. The coordinator is a role a     *)
-(* node takes on: the nodes are in one order, fixed by the request's name; *)
-(* a node that can be spared from its shard and hears no coordinator takes *)
-(* the role over; a coordinator that hears a coordinator before it in the  *)
-(* order steps down goes back to being a node. Taking the role gives       *)
-(* nothing up, so it is decided by silence alone, and a wrong judgement    *)
-(* only makes a second coordinator. This module checks that the role       *)
-(* settles: once the faults stop, exactly one node holds it, if any node   *)
-(* that can hold it is up.                                                 *)
+(* Who holds the coordinator's role, a device's, which outlives requests.  *)
+(* The coordinator is a role a node takes on: the nodes are in one order,  *)
+(* the greatest id first; a node that can be spared from its shard and     *)
+(* hears no coordinator takes the role over; a coordinator that hears a    *)
+(* coordinator before it in the order steps down and goes back to being a  *)
+(* node. Taking the role gives nothing up, so it is decided by silence     *)
+(* alone, and a wrong judgement only makes a second coordinator. This      *)
+(* module checks that the role settles from any holders: once the faults   *)
+(* stop, exactly one node holds it, if any node that can hold it is up.    *)
 (*                                                                         *)
 (* No time, no messages: hears[a][b] says whether a hears b's polls now.   *)
 (* The order is the nodes' numbers (any permutation of them is the same    *)
@@ -49,7 +49,7 @@ Feasible == \E n \in Nodes : up[n] /\ (role[n] = "coordinator" \/ spare[n])
 
 Init ==
     /\ up = [n \in Nodes |-> TRUE]
-    /\ role = [n \in Nodes |-> "node"]          \* the requester has handed the request in
+    /\ role \in [Nodes -> {"node", "coordinator"}]     \* whoever holds it as a request comes: it outlives requests
     /\ spare \in [Nodes -> BOOLEAN]
     /\ hears = [a \in Nodes |-> [b \in Nodes |-> TRUE]]
     /\ stops = 0 /\ cuts = 0 /\ misjudgedTakeOvers = 0 /\ spareChanges = 0
@@ -68,8 +68,8 @@ MisTakeOver(n) ==
     /\ UNCHANGED <<up, spare, hears, stops, cuts, spareChanges>>
 
 \* step down: a coordinator that hears a coordinator before it in the order stops; it goes back to being a node
-\* with its memory empty, so it is spare
-Before(d, c) == d < c
+\* with its memory empty, so it is spare. The greatest id first (Integrated's Order)
+Before(d, c) == d > c
 StepDown(c) ==
     /\ up[c] /\ role[c] = "coordinator"
     /\ \E d \in Coordinators : d # c /\ Before(d, c) /\ hears[c][d]

@@ -6,15 +6,15 @@
 
 namespace protocol {
 
-View::View(const Graph &graph, const RequestSteps &steps, const Told &told, int K, std::vector<std::pair<int32_t, Record>> &&b)
+View::View(const Graph &graph, const RequestSteps &steps, const Told &told, int K, std::vector<Believed> &&b)
 	: graph(graph), steps(steps), told(told), K(K), believed(std::move(b)), serving_((size_t)graph.layout.S)
 {
-	for (const auto &[n, r] : believed)
-		if (r.request == told.request && !r.role && r.shard >= 0 && r.shard < graph.layout.S)
-			serving_[(size_t)r.shard].emplace_back(n, &r);
+	for (const Believed &n : believed)
+		if (!n.self->role && n.self->shard >= 0 && n.self->shard < graph.layout.S)
+			serving_[(size_t)n.self->shard].push_back(n);
 }
 
-int32_t View::works_from(const Record &r) const
+int32_t View::works_from(const LaneRecord &r) const
 {
 	return r.attempt == told.attempt && r.cache != NONE ? r.cache : told.attempt.start;
 }
@@ -22,8 +22,8 @@ int32_t View::works_from(const Record &r) const
 int32_t View::progress(int32_t q) const
 {
 	int32_t p = told.attempt.start;
-	for (const auto &[n, r] : serving(q))
-		p = std::max(p, works_from(*r));
+	for (const Believed &n : serving(q))
+		p = std::max(p, works_from(*n.rec));
 	return p;
 }
 
@@ -38,16 +38,16 @@ int32_t View::lowest() const
 bool View::stage_made(int g, int32_t i) const
 {
 	for (int32_t q : graph.shards_of(g))
-		for (const auto &[n, r] : serving(q))
-			if (graph.holds(n, *r, told, K, handed_name(g, i)))
+		for (const Believed &n : serving(q))
+			if (graph.holds(n.node, *n.self, *n.rec, told, K, handed_name(told.request(), g, i)))
 				return true;
 	return false;
 }
 
 bool View::handoff_part_held(int32_t q, int32_t i) const
 {
-	for (const auto &[n, r] : serving(q))
-		if (graph.holds(n, *r, told, K, part_name(q, handoff_round, i)))
+	for (const Believed &n : serving(q))
+		if (graph.holds(n.node, *n.self, *n.rec, told, K, part_name(told.request(), q, handoff_round, i)))
 			return true;
 	return false;
 }
@@ -56,8 +56,8 @@ bool View::token_held(int32_t i) const
 {
 	if (i < steps.M() - 1 || i < told.collected)
 		return true;
-	for (const auto &[n, r] : believed)
-		if (r.request == told.request && r.tokens > i)
+	for (const Believed &n : believed)
+		if (n.rec->tokens > i)
 			return true;
 	return stage_made(graph.LAST(), i);
 }
@@ -112,16 +112,16 @@ bool View::stored_believed(int32_t q, int32_t k) const
 {
 	if (k == EMPTY)
 		return true;
-	for (const auto &[n, r] : believed)
-		if (r.request == told.request && std::find(r.stored.begin(), r.stored.end(), std::pair<int32_t, int32_t>{ q, k }) != r.stored.end())
+	for (const Believed &n : believed)
+		if (const auto &stored = n.rec->stored; std::find(stored.begin(), stored.end(), std::pair<int32_t, int32_t>{ q, k }) != stored.end())
 			return true;
 	return false;
 }
 
-bool View::can_progress(const Record &r, int32_t i0) const
+bool View::can_progress(const Believed &n, int32_t i0) const
 {
-	const int32_t w = works_from(r);
-	return w < i0 && (r.cache != NONE || stored_believed(r.shard, told.attempt.start)) && can_progress_from(r.shard, w);
+	const int32_t q = n.self->shard, w = works_from(*n.rec);
+	return w < i0 && (n.rec->cache != NONE || stored_believed(q, told.attempt.start)) && can_progress_from(q, w);
 }
 
 bool View::output_used(int g, int32_t i) const
@@ -148,8 +148,8 @@ bool View::stalled(int32_t q) const
 {
 	if (told.done || serving(q).empty())
 		return false;
-	for (const auto &[n, r] : serving(q))
-		if (r->attempt != told.attempt)
+	for (const Believed &n : serving(q))
+		if (n.rec->attempt != told.attempt)
 			return false;
 	// the earliest step it must make (MustMake's least): none before the next stage's (the last stage: the requester's)
 	// need, and it may be past the shard's progress, where the next stage went on by values of nodes now gone
@@ -169,8 +169,8 @@ bool View::stalled(int32_t q) const
 		}
 	if (!i0)
 		return false;
-	for (const auto &[n, r] : serving(q))
-		if (can_progress(*r, *i0))
+	for (const Believed &n : serving(q))
+		if (can_progress(n, *i0))
 			return false;
 	return true;
 }
@@ -178,11 +178,10 @@ bool View::stalled(int32_t q) const
 std::optional<int32_t> View::advance() const
 {
 	std::map<int32_t, std::set<int32_t>> shards_at;	// a checkpoint's step: the shards a believed node stores it of
-	for (const auto &[n, r] : believed)
-		if (r.request == told.request)
-			for (const auto &[q, c] : r.stored)
-				if (c > told.completed && c < told.collected)
-					shards_at[c].insert(q);
+	for (const Believed &n : believed)
+		for (const auto &[q, c] : n.rec->stored)
+			if (c > told.completed && c < told.collected)
+				shards_at[c].insert(q);
 	for (auto it = shards_at.rbegin(); it != shards_at.rend(); ++it)
 		if ((int)it->second.size() == graph.layout.S)
 			return it->first;

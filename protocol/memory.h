@@ -1,5 +1,6 @@
-// What a node holds of the protocol's at most, item by item, as a node's budget counts it (runtime/node/budget.h): a
-// request's values, kept and in flight; what it makes for others and what waits for its link up; the checkpoints in
+// What a node holds of the protocol's at most, item by item, as a node's budget counts it (runtime/node/budget.h), of all
+// its lanes (Settings::requests_at_once), each with room of its own, so that no request drops a value or waits for
+// another's: the requests' values, kept and in flight; what it makes for others and what waits for its link up; the checkpoints in
 // memory; and its tables, which grow with the nodes. They follow from the layout, the settings and the bytes a token of
 // each kind of value is, not from a model: the runtime gives the model's (model/costs/layer_costs.h).
 #pragma once
@@ -24,7 +25,7 @@ struct ValueBytes {
 	uint64_t rows = 0;		// the tables' rows the stage reads, R(g, i) (none: it reads none)
 };
 
-// A request's values on a node of a stage of P shards, most bytes: per layer of the stage, of the PLE layer's own
+// The requests' values on a node of a stage of P shards, most bytes: per layer of the stage, of the PLE layer's own
 // all-reduce, and besides; kept (the steps whose values it keeps) and in flight (the step it computes)
 struct RequestValues {
 	uint64_t kept_layer = 0, kept_ple = 0, kept = 0, flight_layer = 0, flight_ple = 0, flight = 0;
@@ -44,7 +45,7 @@ uint64_t serving_most(const Layout &layout, const Settings &s, const ValueBytes 
 
 // The checkpoints a node holds in memory, of `most` bytes at most: those waiting to be written (within the storage's
 // cap, checkpoints_unwritten_max), the snapshot it makes, and the one it takes, coming in pieces and then restored
-uint64_t checkpoints_held_most(const Layout &layout, uint64_t most);
+uint64_t checkpoints_held_most(const Layout &layout, const Settings &s, uint64_t most);
 
 // Its tables that grow with the nodes: what it heard of each (Evidence), the coordinator's wishes and the nodes off
 // their home, what others asked it and wait for (Node::awaited), and the pieces it gave in a timeout (Node::gave)

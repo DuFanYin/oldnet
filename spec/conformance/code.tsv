@@ -43,7 +43,7 @@ OutputUsed	definition	protocol/rules.cpp:View::output_used	-	-
 HandsOn	definition	protocol/rules.cpp:View::must_make	-	-
 MustMake	definition	protocol/rules.cpp:View::must_make	-	-
 LowestProgress	definition	protocol/rules.cpp:View::lowest	-	-
-LowWatermark	definition	protocol/node_talk.cpp:Node::decide	-	-
+LowWatermark	definition	protocol/node_talk.cpp:Node::decide_on	-	-
 NodeCanProgress	definition	protocol/rules.cpp:View::can_progress	-	-
 Stalled	definition	protocol/rules.cpp:View::stalled	-	-
 InRetention	definition	protocol/graph.cpp:Graph::made ; protocol/node.cpp:Node::retain	-	-
@@ -67,17 +67,18 @@ Follow	action	protocol/node.cpp:Node::follow	-	a node hears of a greater attempt
 TakeStart	action	protocol/node.cpp:Node::take_kv_cache	-	a node of the attempt with no KV cache takes the attempt's start (from storage, another node, or the empty KV cache)
 CatchUp	action	protocol/node.cpp:Node::take_kv_cache	-	a node more than a step behind its shard takes a checkpoint of the shard nearer the shard's progress
 Save	action	protocol/node.cpp:Node::save	-	a checkpoint is written to a node's storage
+CoordinatorUp	spec	-	-	-
 CoordinatorThere	spec	-	-	-
 CollectToken	action	protocol/requester.cpp:Requester::collect	-	the requester collects a step's token, and every node is told how many it has
-Advance	action	protocol/node_talk.cpp:Node::decide	-	the coordinator raises the completed checkpoint: every shard's is in storage, and its step's token collected
+Advance	action	protocol/node_talk.cpp:Node::decide_on	-	the coordinator raises the completed checkpoint: every shard's is in storage, and its step's token collected
 NewStart	definition	protocol/rules.cpp:View::new_start	-	-
-Recompute	action	protocol/node_talk.cpp:Node::decide	-	a shard is stalled: the coordinator starts a new attempt, from the completed checkpoint or the empty KV cache
+Recompute	action	protocol/node_talk.cpp:Node::decide_on	-	a shard is stalled: the coordinator starts a new attempt, from the completed checkpoint or the empty KV cache
 Rank	definition	protocol/node.cpp:Node::leave_ok	-	-
 Before	definition	protocol/node.cpp:Node::leave_ok	-	-
 LeaveOK	definition	protocol/node.cpp:Node::leave_ok	-	-
 Moves	spec	-	-	-
-Assign	action	protocol/node_talk.cpp:Node::decide ; protocol/node.cpp:Node::next	-	the coordinator wishes a node that can be spared onto a shard no node serves, and the node goes once it may leave
-Order	definition	protocol/node.h:order	-	-
+Assign	action	protocol/node_talk.cpp:Node::assign ; protocol/node.cpp:Node::next	-	the coordinator wishes a node that can be spared onto a shard no node serves, and the node goes once it may leave
+Order	definition	protocol/names.h:order_of	-	-
 Spare	definition	protocol/node.cpp:Node::spare	-	-
 CoordinatorHeard	definition	protocol/node.cpp:Node::coordinator ; protocol/node.cpp:Node::others_hear	-	-
 TakeOver	action	protocol/node.cpp:Node::take_over_ok ; protocol/node.cpp:Node::next	-	a node takes the coordinator's role over, no coordinator heard of

@@ -28,8 +28,7 @@ SimulatedCluster::SimulatedCluster(const Layout &l, const Settings &s, const Net
 	deaths_at.assign((size_t)N, 0);
 	shard_at_death.assign((size_t)N, -1);
 	stopped_at.assign((size_t)N, 0);
-	before.assign((size_t)N, Record{});
-	told_before.assign((size_t)N, Told{});
+	before.assign((size_t)N, NodeSays{});
 	for (int i = 0; i < N; i++) {
 		SimulatedNode &nd = nodes[(size_t)i];
 		nd.machine.io = std::make_unique<NodeIo>(*this, i);
@@ -65,34 +64,34 @@ void SimulatedCluster::start_node(int n)
 	nd.machine.node = std::make_unique<Node>(world.layout, world.set, n, *nd.machine.io, nd.compute, nd.store);
 	std::vector<StoredCheckpoint> checkpointed;
 	for (const auto &[key, v] : nd.store.flash)
-		checkpointed.push_back(StoredCheckpoint{ std::get<0>(key), std::get<1>(key), std::get<2>(key), v.second });
+		checkpointed.push_back(StoredCheckpoint{ key, v.second });
 	{
 		Machine::InProtocol in(nd.machine, Machine::Input::call);
 		// its life: the incarnation, and a draw of its own (of the seed: the same seed, the same run)
 		const Life l{ nd.machine.incarnation, (uint32_t)mix64(world.seed ^ 0x64726177, (uint64_t)n << 32 | life) };
 		nd.machine.node->start(nd.machine.clock(), l, nd.store.shards, checkpointed);
 	}
-	before[(size_t)n] = nd.machine.node->record();
-	told_before[(size_t)n] = nd.machine.node->told();
+	before[(size_t)n] = NodeSays(*nd.machine.node);
 	world.queue.push(world.queue.now + 1 + rng_start.next() % nd.machine.node->tick_ns(), EventKind::tick, n, life);
 	net_changed(life > 1);
 }
 
-int SimulatedCluster::add_requester(uint32_t request_id, std::vector<int32_t> prompt, int n_gen, double t_start_s, double gap_s)
+int SimulatedCluster::add_requester(std::vector<int32_t> prompt, int n_gen, double t_start_s, double gap_s)
 {
 	const int i = (int)requesters.size();
-	if (!world.refs.count(request_id))
-		world.refs[request_id] = reference(world, request_id, prompt, n_gen);
+	const uint32_t request = (uint32_t)i + 1;
+	world.refs[request] = reference(world, request, prompt, n_gen);
 	requesters.emplace_back();
 	net.add_requester();
 	const int e = world.layout.N + i;
 	SimulatedRequester &q = requesters.back();
 	q.io = std::make_unique<RequesterIo>(*this, e);
 	q.t_start = s_ns(t_start_s);
-	q.gap = s_ns(gap_s);
-	q.r = std::make_unique<Requester>(world.layout, world.set, *q.io, e, request_id, std::move(prompt), n_gen);
-	if (i == 0)
-		world.queue.at(q.t_start, [this] { start_requester(0); });
+	if (gap_s >= 0 && i > 0)
+		q.gap = s_ns(gap_s);
+	q.r = std::make_unique<Requester>(world.layout, world.set, *q.io, e, 1, std::move(prompt), n_gen);
+	if (!q.gap)
+		world.queue.at(q.t_start, [this, i] { start_requester(i); });
 	return i;
 }
 
@@ -102,7 +101,7 @@ void SimulatedCluster::start_requester(int i)
 	if (world.frozen || q.started)
 		return;
 	q.started = true;
-	log(std::format("simulation: requester {} starts request {}", world.layout.N + i, q.r->request_id));
+	log(std::format("simulation: requester {} starts request {}", world.layout.N + i, i + 1));
 	q.r->start(world.queue.now);
 	world.queue.push(world.queue.now, EventKind::requester_tick, i);
 }
@@ -128,8 +127,8 @@ void SimulatedCluster::dispatch(Event &e)
 		r.tick(world.queue.now);
 		if (r.done() && (size_t)e.a + 1 < requesters.size()) {	// the next request, in its turn
 			const SimulatedRequester &next = requesters[(size_t)e.a + 1];
-			if (!next.started)
-				world.queue.at(std::max(next.t_start, world.queue.now + next.gap), [this, k = e.a + 1] { start_requester(k); });
+			if (!next.started && next.gap)
+				world.queue.at(std::max(next.t_start, world.queue.now + *next.gap), [this, k = e.a + 1] { start_requester(k); });
 		}
 		world.queue.push(world.queue.now + r.tick_ns(), EventKind::requester_tick, e.a);
 		break;
@@ -152,12 +151,9 @@ void SimulatedCluster::run_until(uint64_t t, const std::function<bool()> &stop)
 	world.queue.now = t;
 }
 
-const Requester *SimulatedCluster::requester_of(uint32_t request_id) const
+const Requester *SimulatedCluster::requester_of(uint32_t request) const
 {
-	for (const SimulatedRequester &q : requesters)
-		if (q.r && q.r->request_id == request_id)
-			return q.r.get();
-	return nullptr;
+	return request >= 1 && request <= requesters.size() ? requesters[request - 1].r.get() : nullptr;
 }
 
 Node::Counts SimulatedCluster::counts() const
@@ -171,11 +167,11 @@ Node::Counts SimulatedCluster::counts() const
 	return t;
 }
 
-std::vector<int> SimulatedCluster::coordinators_of(uint32_t request_id) const
+std::vector<int> SimulatedCluster::coordinators() const
 {
 	std::vector<int> out;
 	for (const SimulatedNode &nd : nodes)
-		if (nd.machine.node && nd.machine.power != Power::off && nd.machine.node->role() && nd.machine.node->told().request == request_id)
+		if (nd.machine.node && nd.machine.power != Power::off && nd.machine.node->role())
 			out.push_back(nd.machine.id);
 	return out;
 }
@@ -371,10 +367,9 @@ void SimulatedCluster::after_event(Machine &m)
 	const size_t n = (size_t)m.id;
 	if (watcher) {
 		Machine::Outside o(m);
-		watcher->after(m.id, before[n], told_before[n]);
+		watcher->after(m.id, before[n]);
 	}
-	before[n] = m.node->record();
-	told_before[n] = m.node->told();
+	before[n] = NodeSays(*m.node);
 }
 
 }	// namespace simulator

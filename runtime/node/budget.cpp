@@ -92,7 +92,7 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const dev
 		MemoryOverhead bs;
 		bs.per_layer = v.kept_layer + v.flight_layer;
 		bs.ple = v.kept_ple + v.flight_ple;
-		bs.running = v.kept + v.flight + net_bytes + checkpoints_held_most(layout, most) + serving_most(any, set, value_bytes(c, rows_most), most) +
+		bs.running = v.kept + v.flight + net_bytes + checkpoints_held_most(layout, set, most) + serving_most(any, set, value_bytes(c, rows_most), most) +
 			     tables + fixed_running;
 		bs.loading = net_bytes + tables + fixed_loading;
 		Stages st = given ? *given : divide_layers(c, layout.G, bs, memory);
@@ -126,7 +126,7 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const dev
 		n.values_in_flight = (uint64_t)n.stage.layers * sv.flight_layer + (n.stage.ple ? sv.flight_ple : 0) + sv.flight;
 		n.graphs = n.stage.graphs;
 		n.network = net_bytes;
-		n.checkpoints = checkpoints_held_most(layout, b.checkpoint_most);
+		n.checkpoints = checkpoints_held_most(layout, set, b.checkpoint_most);
 		n.serving = serving_most(tl, set, value_bytes(c, rows_most), b.checkpoint_most);
 		n.tables = tables;
 		b.node.push_back(n);
@@ -141,6 +141,7 @@ Budget layout_budget(const GgufModel &g, const Layout &layout, const device::Net
 	const device::SocketLimits &sock = dev.sock;
 	const int n_ctx = set.n_ctx;
 	ModelCosts c = model_costs(g, layout.P, layout.S, n_ctx, set.chunk_len, Speeds{ net, dev.gbs });
+	c.requests = std::max(set.requests_at_once, 1);
 	c.graph_cap = graph_cap < 0 ? default_graph_cap : graph_cap == INT64_MAX ? UINT64_MAX : (uint64_t)graph_cap;
 	const int wanted = std::max(set.steps_in_flight, 1);
 	// A prompt's speed first: the layers are divided and the steps in flight chosen with one step kept, the least.
@@ -218,7 +219,7 @@ void Budget::print(FILE *f) const
 	for (const NodeBudget &n : node)
 		std::println(f, "stage {} {}-{}  {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}  {:.2f}  {:.2f} ({:.2f} {:.2f})  "
 			   "{:.2f}  read {:.2f}  tables {:.2f}",
-			n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_cache), mib(n.values_kept), mib(n.values_in_flight),
+			n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_caches), mib(n.values_kept), mib(n.values_in_flight),
 			mib(n.graphs), mib(n.network), mib(n.checkpoints), mib(n.serving), mib(n.tables), mib(n.stage.scratch), mib(fixed_running),
 			mib(n.pages()), mib(n.running()), mib(n.loading()), mib(n.stage.load.bytes()), mib(fixed_loading), mib(n.peak()),
 			mib(n.stage.read), n.stage.tables / 1073741824.0);

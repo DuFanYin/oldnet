@@ -94,7 +94,9 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--spares") o.spares = (int)num();
 		else if (a == "--store") o.store = (int)num();
 		else if (a == "--requests") o.requests = (int)num();
+		else if (a == "--start") o.start = num();
 		else if (a == "--stagger") o.stagger = num();
+		else if (a == "--every") o.every = num();
 		else if (a == "--n-gen") o.n_gen = (int)num();
 		else if (a == "--prompt") o.prompt = (int)num();
 		else if (a == "--seconds") o.seconds = num();
@@ -153,6 +155,7 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--slow") o.slow.push_back((int)num());
 		// the run
 		else if (a == "--fault" && i + 1 < args.size()) o.faults.push_back(args[++i]);
+		else if (a == "--only") o.only = i + 1 < args.size() ? args[++i] : "";
 		else if (a == "--verbose") o.verbose = true;
 		else if (a == "--protocol-cost") o.protocol_cost = num();
 		else if (a == "--twice") o.twice = true;

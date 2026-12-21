@@ -1,8 +1,9 @@
-// requester --plan <file> --id <n >= 2N> --ip <ip> --port <p> --req-id <c> --prompt <file> --n-gen <k>
+// requester --plan <file> --id <n >= N> --ip <ip> --port <p> [--number <c>] --prompt <file> --n-gen <k>
 //                 --out <file> [--timeout <s>]
 // One request of a run: the protocol's requester (protocol/requester.h) on a real network. It listens on ip:port (UDP),
-// tells the request's coordinator of it, gives the request to the nodes that ask for it, asks for the tokens it lacks,
-// and ends when it has the k tokens, writing to <out>:
+// tells the coordinator of the request (its name: this requester's id and the number, one it has not used before; 1 if
+// not given), gives it to the nodes that ask for it, asks for the tokens it lacks, and ends when it has the k tokens and
+// the coordinator knows (or a failure timeout after it has them), writing to <out>:
 //   tokens <id>...                    the generated tokens
 //   ms <t>...                         when each came, since it sent the request
 // What the request's coordinators did (its recomputations, the shards they wished nodes on, the take-overs) is in the logs
@@ -51,7 +52,7 @@ int main(int argc, char **argv)
 try {
 	std::string plan_path, ip, prompt_path, out_path;
 	int id = -1, port = 0, n_gen = 0;
-	uint32_t request_id = 0;
+	uint32_t number = 1;
 	double timeout_s = 600;
 	for (int i = 1; i + 1 < argc; i += 2) {
 		const std::string a = argv[i], v = argv[i + 1];
@@ -63,8 +64,8 @@ try {
 			ip = v;
 		else if (a == "--port")
 			port = atoi(v.c_str());
-		else if (a == "--req-id")
-			request_id = (uint32_t)atoll(v.c_str());
+		else if (a == "--number")
+			number = (uint32_t)atoll(v.c_str());
 		else if (a == "--prompt")
 			prompt_path = v;
 		else if (a == "--n-gen")
@@ -76,9 +77,9 @@ try {
 		else
 			throw std::invalid_argument(std::format("requester: unknown option {}", a));
 	}
-	if (plan_path.empty() || ip.empty() || prompt_path.empty() || out_path.empty() || port <= 0 || n_gen <= 0 || !request_id)
-		throw std::invalid_argument("usage: requester --plan <file> --id <n> --ip <ip> --port <p> --req-id <c> --prompt <file> --n-gen <k> "
-		    "--out <file> [--timeout <s>]");
+	if (plan_path.empty() || ip.empty() || prompt_path.empty() || out_path.empty() || port <= 0 || n_gen <= 0)
+		throw std::invalid_argument("usage: requester --plan <file> --id <n> --ip <ip> --port <p> [--number <c>] --prompt <file> "
+		    "--n-gen <k> --out <file> [--timeout <s>]");
 	process_setup();
 	const RunPlan plan = read_plan(plan_path);
 	if (!plan.layout.is_requester(id))
@@ -100,7 +101,7 @@ try {
 	Loop loop;
 	HostDevice dev(loop, device::CoreCosts{});	// a device of its own that charges nothing
 	Endpoint net(plan, Endpoint::At{ id, ip, port }, loop, dev, udp_room(plan.net, plan.set, plan.layout.N, plan.dev.sock));
-	Requester requester(plan.layout, plan.set, net.way_out(), id, request_id, prompt, n_gen);
+	Requester requester(plan.layout, plan.set, net.way_out(), id, number, prompt, n_gen);
 	loop.log_slow("", [](const std::string &s) { log_own(s); });
 	if (!fits((int)prompt.size(), n_gen, plan.set.n_ctx))
 		throw std::runtime_error(std::format("requester {}: {} prompt tokens and {} to generate do not fit in the nodes' {} positions", id, prompt.size(),
@@ -118,9 +119,9 @@ try {
 	loop.run(requester.tick_ns(), [&] {
 		const uint64_t t = device_ns();
 		requester.tick(t);
-		if (requester.done())
+		if (requester.over() || (requester.done() && t - requester.tokens().came_at().back() > ms_ns(plan.set.failure_timeout_ms)))
 			loop.stop();
-		else if (t - t0 > s_ns(timeout_s)) {
+		else if (!requester.done() && t - t0 > s_ns(timeout_s)) {
 			code = 2;
 			loop.stop();
 		}

@@ -1,5 +1,6 @@
 // Tests of the coordinator's judgements (protocol/rules.h) on records built by hand: two stages of one shard, nodes 0
 // and 2 on shard 0, nodes 1 and 3 on shard 1; a prompt of one step and four steps more (steps 0 to 4), one step kept.
+#include <deque>
 #include <utility>
 #include <vector>
 
@@ -19,24 +20,35 @@ struct World {
 	Told told;
 	World()
 	{
-		told.request = 1;
-		told.requester = 4;
+		told.admission = Admission{ 1, RequestId{ 4, 1 } };
 		told.attempt = Attempt{ 1, EMPTY };
 		told.watermark = 2;
 		told.collected = 3;	// the tokens of steps 0 to 2
 	}
 	// node n on shard q, its KV cache after step `cache`, in the attempt
-	std::pair<int32_t, Record> on(int32_t n, int32_t q, int32_t cache) const
+	struct Says {
+		int32_t node;
+		Self self;
+		LaneRecord lane;
+	};
+	Says on(int32_t n, int32_t q, int32_t cache) const
 	{
-		Record r;
-		r.request = told.request;
-		r.shard = q;
-		r.loaded = true;
-		r.attempt = told.attempt;
-		r.cache = cache;
-		return { n, r };
+		Says s{ n, {}, {} };
+		s.self.shard = q;
+		s.self.loaded = true;
+		s.lane.attempt = told.attempt;
+		s.lane.cache = cache;
+		return s;
 	}
-	View view(std::vector<std::pair<int32_t, Record>> believed) const { return View(graph, steps, told, 1, std::move(believed)); }
+	mutable std::deque<std::vector<Says>> said;	// what the views are of
+	View view(std::vector<Says> nodes) const
+	{
+		said.push_back(std::move(nodes));
+		std::vector<Believed> believed;
+		for (const Says &s : said.back())
+			believed.push_back(Believed{ s.node, &s.self, &s.lane });
+		return View(graph, steps, told, 1, std::move(believed));
+	}
 };
 
 }	// namespace
@@ -57,7 +69,7 @@ TEST(rules_stalled)
 	CHECK(left.progress(1) == 0 && left.stalled(1) && left.stalled(0));
 	// ... not while a node of the shard follows another attempt (it is told the attempt first)
 	auto behind = w.on(3, 1, 0);
-	behind.second.attempt = Attempt{ 0, EMPTY };
+	behind.lane.attempt = Attempt{ 0, EMPTY };
 	CHECK(!w.view({ w.on(0, 0, 3), w.on(2, 0, 3), behind }).stalled(1));
 	// ... nor once the request is done, nor of a shard no node serves (Assign's)
 	World done;
@@ -66,7 +78,7 @@ TEST(rules_stalled)
 	CHECK(!w.view({ w.on(0, 0, 3), w.on(2, 0, 3) }).stalled(1));
 	// a node holding the coordinator's role serves no shard
 	auto role = w.on(1, 1, 2);
-	role.second.role = true;
+	role.self.role = true;
 	CHECK(w.view({ w.on(0, 0, 3), w.on(2, 0, 3), role, w.on(3, 1, 0) }).stalled(1));
 }
 
@@ -76,16 +88,16 @@ TEST(rules_checkpoints)
 {
 	World w;
 	auto a = w.on(0, 0, 3), b = w.on(1, 1, 2);
-	a.second.stored = { { 0, 0 }, { 0, 2 } };
-	b.second.stored = { { 1, 0 } };
+	a.lane.stored = { { 0, 0 }, { 0, 2 } };
+	b.lane.stored = { { 1, 0 } };
 	CHECK(w.view({ a, b }).advance() == 0);
-	b.second.stored.push_back({ 1, 2 });
+	b.lane.stored.push_back({ 1, 2 });
 	CHECK(w.view({ a, b }).advance() == 2);
 	w.told.collected = 2;	// the token of step 2 not collected yet: a checkpoint after it waits
 	CHECK(w.view({ a, b }).advance() == 0);
 	w.told.completed = 0;
 	CHECK(!w.view({ a, b }).advance());
 	CHECK(w.view({ a, b }).new_start() == 0);
-	b.second.stored = { { 1, 2 } };	// shard 1's checkpoint of step 0 gone: the attempt starts from the empty KV cache
+	b.lane.stored = { { 1, 2 } };	// shard 1's checkpoint of step 0 gone: the attempt starts from the empty KV cache
 	CHECK(w.view({ a, b }).new_start() == EMPTY);
 }

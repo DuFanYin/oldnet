@@ -150,7 +150,8 @@ StageCost stage_cost(const ModelCosts &c, int a, int b)
 			break;
 		}
 	s.scratch = scratch_bytes(c, a, b);
-	s.graphs_need = graphs_kept(c, a, b);
+	s.kv_caches = (uint64_t)c.requests * s.kv_cache;
+	s.graphs_need = (uint64_t)c.requests * graphs_kept(c, a, b);
 	s.graphs = std::min(s.graphs_need, c.graph_cap);
 	return s;
 }
@@ -228,7 +229,7 @@ uint64_t scratch_bytes(const ModelCosts &c, int a, int b)
 
 uint64_t node_peak(const StageCost &s, const MemoryOverhead &b)
 {
-	uint64_t running = s.held + s.kv_cache + (uint64_t)s.layers * b.per_layer + (s.ple ? b.ple : 0) + s.scratch + s.graphs + b.running;
+	uint64_t running = s.held + s.kv_caches + (uint64_t)s.layers * b.per_layer + (s.ple ? b.ple : 0) + s.scratch + s.graphs + b.running;
 	uint64_t loading = s.held + s.load.bytes() + b.loading;
 	running += page_tables(running);
 	loading += page_tables(loading);

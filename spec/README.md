@@ -4,16 +4,17 @@ TLA+ specifications of the protocol.
 
 ## Layout
 
-Three models:
+Four models:
 
 - `ideal/Ideal.tla`: the top-level specification. It says only what the requester of a request may observe: its tokens, in order, each equal to the reference token, and (given a world that stays feasible) all of them. Every specification of the protocol is to refine it.
 - `integrated/Integrated.tla`: the protocol, one request as a graph of named values, with faults, the coordinator's two decisions (assign, recompute) and retention, in one model with no exceptions (no time and no messages, only the order of events). It checks safety, liveness under a feasible world and the refinement of `Ideal`, and each rule has a broken variant that is caught ([integrated/README.md](integrated/README.md)).
-- `succession/Succession.tla`: which node holds the coordinator's role. A node takes the role over when it no longer hears a coordinator and none before it in the request's order holds it, and a coordinator steps down for one before it; with a network that cuts and heals, and nodes that stop, there is in the end one coordinator exactly, once the world stays feasible (a coordinator node and a full set of compute nodes up). Each rule has a broken variant that is caught ([succession/README.md](succession/README.md)).
+- `succession/Succession.tla`: which node holds the coordinator's role, a device's, which outlives requests. A node that can be spared takes the role over when it hears no coordinator, and a coordinator steps down for one before it in the order (the greatest id first); from any holders, with a network that cuts and heals and nodes that stop, there is in the end one coordinator exactly, once the world stays feasible (a coordinator node and a full set of compute nodes up). Each rule has a broken variant that is caught ([succession/README.md](succession/README.md)).
+- `lanes/Lanes.tla`: requests at once, what they share: the shards the nodes are on, the coordinator's role, and what every node is told of each lane. A request is admitted into a lane under a new epoch, a node is told each lane as a lattice, and a node leaves its shard only as every lane lets it; it checks that no move loses a lane's farthest KV cache and that every request is done. Each rule has a broken variant that is caught ([lanes/README.md](lanes/README.md)).
 
 Around a model, by kind:
 
 - `<model>/worlds/`: the configurations the model must pass, one world each. A world is named for its shape (`g2n3`: two stages, three nodes; `g1p2n3`: one stage of two shards) and for what it changes (`g2n3-wipe`: one storage wipe); `-live` checks liveness in the same world.
-- `<model>/broken/`: the model's broken variants, in one module that extends it (`IntegratedBroken.tla`, `SuccessionBroken.tla`), and a configuration for each, named for the variant it swaps in (`Op <- Other`) on a world. Each must be caught.
+- `<model>/broken/`: the model's broken variants, in one module that extends it (`IntegratedBroken.tla`, `SuccessionBroken.tla`, `LanesBroken.tla`), and a configuration for each, named for the variant it swaps in (`Op <- Other`) on a world. Each must be caught.
 
 What checks the code against `Integrated`, in `conformance/` ([conformance/README.md](conformance/README.md)):
 

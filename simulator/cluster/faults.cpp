@@ -19,11 +19,13 @@ static bool parse_set(const SimulatedCluster &sim, const std::string &s, std::se
 		// each item whole: "3x" is not node 3, and "5-3" is no range
 		const int len = (int)item.size();
 		int a, b, k = -1;
-		if (item == "c" || item == "r")
+		if (item == "c")
+			out.insert(at_order(0, sim.world.layout.N));
+		else if (item == "r")
 			for (size_t c = 0; c < sim.requesters.size(); c++)
-				out.insert(item == "r" ? sim.world.layout.N + (int)c : at_order((uint32_t)c + 1, 0, sim.world.layout.N));
+				out.insert(sim.world.layout.N + (int)c);
 		else if ((item[0] == 'c' || item[0] == 'r') && sscanf(item.c_str() + 1, "%d%n", &a, &k) == 1 && k + 1 == len)
-			out.insert(item[0] == 'r' ? sim.world.layout.N + a : at_order((uint32_t)a + 1, 0, sim.world.layout.N));
+			out.insert(item[0] == 'r' ? sim.world.layout.N + a : at_order(a, sim.world.layout.N));
 		else if (k = -1, sscanf(item.c_str(), "%d-%d%n", &a, &b, &k) == 2 && k == len && a <= b)
 			for (int x = a; x <= b; x++)
 				out.insert(x);

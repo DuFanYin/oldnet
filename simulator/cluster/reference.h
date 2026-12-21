@@ -7,6 +7,6 @@
 
 namespace simulator {
 
-Reference reference(const World &w, uint32_t request_id, const std::vector<int32_t> &prompt, int n_gen);
+Reference reference(const World &w, uint32_t request, const std::vector<int32_t> &prompt, int n_gen);
 
 }	// namespace simulator

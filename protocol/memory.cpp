@@ -9,9 +9,10 @@ namespace protocol {
 
 namespace {
 
-// what a node keeps of each endpoint it heard of (Evidence's entry, its record and what it is told, in a map), and of
-// each node in the coordinator's and the shards' maps (its wish, its role, the shard it is on off its home)
-constexpr uint64_t entry_held = 320, node_held = 3 * 48;
+// what a node keeps of each endpoint it heard of (Evidence's entry, in a map), and of each lane of it (what it is told and
+// its record, its checkpoints: Heard), and of each node in the coordinator's and the shards' maps (its wish, its role,
+// the shard it is on off its home)
+constexpr uint64_t entry_held = 176, heard_held = 224, node_held = 3 * 48;
 // a name others asked of it and wait for, by asker (Node::awaited), and the most such names an asker waits for at once:
 // a step's inputs and all-reduces' values, and a value it makes for it (the head's part, rows, a checkpoint, weights)
 constexpr uint64_t awaited_held = 96, awaited_names = 16;
@@ -20,6 +21,8 @@ constexpr uint64_t gave_held = 64;
 // a piece waiting for the link up besides its bytes (Node::outbox: its name, its vector, malloc's, the deque's slot, the
 // set of those queued)
 constexpr uint64_t queued_held = 160;
+
+uint64_t lanes(const Settings &s) { return (uint64_t)std::max(s.requests_at_once, 1); }
 
 }	// namespace
 
@@ -44,29 +47,31 @@ RequestValues request_values_most(const Layout &layout, const Settings &s, const
 	if (P > 1)
 		v.flight += std::max((P - 1) * C * b.partial_most, P * C * handoff) + 2 * C * b.partial_most + 3 * P * value_held;
 	v.flight += 2 * (uint64_t)layout.S * 8 + 2 * value_held;
+	for (uint64_t *x : { &v.kept_layer, &v.kept_ple, &v.kept, &v.flight_layer, &v.flight_ple, &v.flight })
+		*x *= lanes(s);
 	return v;
 }
 
 uint64_t serving_most(const Layout &layout, const Settings &s, const ValueBytes &b, uint64_t checkpoint)
 {
 	const uint64_t C = (uint64_t)std::max(s.chunk_len, 1), steps = (uint64_t)std::max(s.retention_steps + s.steps_in_flight, 1);
-	uint64_t m = steps * (8 + value_held);						// the head's parts
+	uint64_t m = steps * (8 + value_held);						// of a lane: the head's parts
 	m += (uint64_t)layout.table_stages.size() * steps * (C * b.rows + value_held);	// rows read for others
-	m += checkpoint + 2 * (uint64_t)s.range_kb * 1024 + 3 * value_held;		// a checkpoint, two ranges
+	m += checkpoint + value_held;							// a checkpoint
 	const uint64_t window = (uint64_t)s.window_kb * 1024, pieces = (window + piece_bytes - 1) / piece_bytes;
 	m += (2 * (uint64_t)layout.P + 1) * (window + pieces * queued_held);		// the outbox
-	return m;
+	return lanes(s) * m + 2 * ((uint64_t)s.range_kb * 1024 + value_held);		// two ranges of a shard's weights
 }
 
-uint64_t checkpoints_held_most(const Layout &layout, uint64_t most)
+uint64_t checkpoints_held_most(const Layout &layout, const Settings &s, uint64_t most)
 {
-	return checkpoints_unwritten_max(layout.store, most) + 2 * most;
+	return checkpoints_unwritten_max(s.requests_at_once, layout.store, most) + 2 * lanes(s) * most;
 }
 
 uint64_t node_tables_most(const Layout &layout, const Settings &s)
 {
 	const uint64_t N = (uint64_t)layout.N;
-	uint64_t m = N * (entry_held + node_held) + N * awaited_names * awaited_held;
+	uint64_t m = N * (entry_held + lanes(s) * (heard_held + awaited_names * awaited_held) + node_held) + (uint64_t)s.requesters_heard * (entry_held + heard_held);
 	// the pieces its link up gives in a timeout
 	const double pieces = s.up_mbit * 1e6 / 8 * s.failure_timeout_ms / 1e3 / (double)piece_bytes;
 	m += (uint64_t)pieces * gave_held;

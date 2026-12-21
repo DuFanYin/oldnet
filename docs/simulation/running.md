@@ -9,11 +9,11 @@ docker exec oldnet ./build/simulate --stages 3 --P 3 --replication 2 --spares 4 
 | | options |
 |---|---|
 | layout | `--stages`, `--P`, `--replication`, `--spares`, `--store` |
-| requests | `--requests`, `--stagger` (seconds from one request done to the next), `--prompt` (tokens), `--n-gen` |
+| requests | `--requests`, `--start` (when the first starts, 1 s), `--stagger` (seconds from one request done to the next) or `--every` (from one started to the next, done or not), `--prompt` (tokens), `--n-gen` |
 | network | `--loss` (the share of IP packets lost), `--burst` (in runs this long on average), `--delay-ms` (one way, default 20), `--jitter-ms` (default 2), `--dup P` (duplicated datagrams), `--late P` and `--late-s` (late datagrams), `--up-mbit` and `--down-mbit` (a node's link up and down, default 20 and 100) |
 | compute side | `--profile FILE` (the model's sizes and times, `key value` lines), `--step-ms`, `--allreduces` (per step), `--own-bytes` (the part of a partial sum that is the node's own share), `--cb-ms` (answers up to this late), `--late-cb P` (a step the protocol dropped still answers, changed, with this chance), `--mem-mb` (a node over this much memory goes off), `--mem-gbs` (the device's memory bandwidth, default 0.5), `--load-ms`, `--shard-mb` (a shard's weights as pulled), `--storage-mbs` (default 20) and `--storage-ms` (default 0.5), `--core in,out,instruction_ps,message_instructions` (a node's core: [README.md](README.md); `0,0,0,0` charges nothing), `--slow N` (node N computes three times slower), `--cold` (every node starts with nothing read), `--tiny-kv-caches` |
 | the run | `--seed`, `--seconds` (the longest the run goes on; by default from the run's facts: [checks.md](checks.md#when-a-run-ends)), `--verbose` (every node's log, in virtual time), `--twice` (the same seed again: every event must be the same), `--other-seed S` (another seed: the tokens must be the same), `--protocol-cost PCT` (the protocol's own work counted: [what it prints](#what-a-run-prints)) |
-| many runs | `--suite`, `--random N` and its switches ([scenarios.md](scenarios.md)) |
+| many runs | `--suite` (`--only NAME`: the scenarios whose names begin so), `--random N` and its switches ([scenarios.md](scenarios.md)) |
 
 Faults (`--fault`, any number of them):
 
@@ -29,7 +29,7 @@ Faults (`--fault`, any number of them):
 | `killrand:F@T` | a fraction F of the nodes, drawn from those still on |
 | `corrupt:NODES@T` | the nodes' KV caches are changed: the checks must catch it |
 
-A SET is a list of nodes and ranges, `c` for the first node of each request's order (the node that takes the coordinator's role first, unless it cannot be reached: `at_order`), `cI` for request I + 1's, `r` for every requester, `rI` for requester I: `0-15,40,c`. NODES is a SET of nodes only (`c` among them), all hit at once: `kill:0-3,7@60`. A fault whose nodes or set do not parse is refused, and the run with it.
+A SET is a list of nodes and ranges, `c` for the first node of the coordinator's order (the node that takes the role first, unless it cannot be spared: `at_order`), `cI` for the one I places after it, `r` for every requester, `rI` for requester I: `0-15,40,c`. NODES is a SET of nodes only (`c` among them), all hit at once: `kill:0-3,7@60`. A fault whose nodes or set do not parse is refused, and the run with it.
 
 ## What a run prints
 

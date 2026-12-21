@@ -12,9 +12,18 @@
 
 namespace protocol {
 
+// A request's run on a node, from its admission into a lane until it is over there (Node::Run), as the protocol names it to
+// the compute side and the storage. No two runs of a process have one number, and what comes back carries it: an answer
+// that comes after its run is over is no other's
+struct RunId {
+	uint32_t no = 0;
+	uint64_t turn = 0;		// its place among the node's runs, the earlier admitted first (step_claim)
+	RequestId request;
+};
+
 // a step for the compute side
 struct StepJob {
-	uint32_t request_id = 0;
+	RunId run;
 	uint32_t kv_cache_version = 0;		// of the request's KV cache here: what comes back carries it
 	int32_t step = 0;
 	int32_t pos = 0;		// the position the step starts at: the KV cache's
@@ -90,15 +99,15 @@ struct AllreduceBytes {
 	size_t own = 0, added = 0;
 };
 
-// What the protocol asks of the compute side. Requests are independent of each other: a step
-// waiting at an all-reduce does not hold up another request's step (the model's yielding).
+// What the protocol asks of the compute side. A node's runs, one a lane at most (Settings::requests_at_once), are
+// independent of each other: a step waiting at an all-reduce does not hold up another run's step (the model's yielding).
 //
-// Its answers come later, as calls into the protocol, each with the load epoch and (for a request) the
-// state version it was asked in; the protocol drops those of an older load epoch or KV cache version, so the
+// Its answers come later, as calls into the protocol, each with the load epoch and (for a run) the run's number and the
+// state version it was asked in; the protocol drops those of an older load epoch or KV cache version, or of a run over, so the
 // compute side may answer late, or answer work that has been replaced. Between load() and the
 // loaded() of its load epoch the protocol asks for no step, snapshot or restore. When the compute side
 // cannot do what it was asked (the blob it is given is not a KV cache of its shard, a step fails), it
-// says so with Node::kv_cache_lost: the protocol takes it that the request's KV cache is gone.
+// says so with Node::kv_cache_lost: the protocol takes it that the run's KV cache is gone.
 struct ComputeSide {
 	virtual ~ComputeSide() = default;
 	// one step; then Node::partial_out at each all-reduce (saying which of its bytes are its own, not
@@ -113,14 +122,14 @@ struct ComputeSide {
 	// step), after its tokens): their best token and its logit, 8 bytes, as a node of the last stage gives its own at
 	// the head's all-reduce; then Node::head_made. Of no KV cache: asked of a node of any other stage, whatever
 	// it holds of the request, a step of it being computed or not
-	virtual void head(uint32_t request_id, int32_t step, std::vector<char> &&input) = 0;
-	// What the protocol has of the all-reduce the step waits at (AllreduceInput); what is not of that request's KV cache
+	virtual void head(const RunId &run, int32_t step, std::vector<char> &&input) = 0;
+	// What the protocol has of the all-reduce the step waits at (AllreduceInput); what is not of that run's KV cache
 	// version, step and all-reduce, or comes once the step has what ends its wait, is dropped
-	virtual void allreduce_in(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, AllreduceInput &&in) = 0;
-	virtual void forget(uint32_t request_id) = 0;		// its KV cache goes, and its step being computed
-	virtual void snapshot(uint32_t request_id, uint32_t kv_cache_version) = 0;	// asked between steps; then Node::snapshot_ready
+	virtual void allreduce_in(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, AllreduceInput &&in) = 0;
+	virtual void forget(uint32_t run_no) = 0;		// its KV cache goes, and its step being computed
+	virtual void snapshot(const RunId &run, uint32_t kv_cache_version) = 0;	// asked between steps; then Node::snapshot_ready
 	// a KV cache put in place, of n_past positions: the one before goes, and its step being computed with it
-	virtual void restore(uint32_t request_id, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) = 0;
+	virtual void restore(const RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) = 0;
 	// load shard, which this node's storage holds, as load epoch `load_epoch`: every KV cache goes; then Node::loaded.
 	// A failed loaded may also come after one that said it was done: the shard cannot be computed here (a shard of a
 	// stage that reads tables whose rows none of the nodes that hold them gives: Layout::holds_tables), as if it had not
@@ -140,25 +149,26 @@ struct ComputeSide {
 };
 
 // The order in which the steps ready on a node take its CPU, one at a time: the smaller claim first, fewer tokens
-// first, then the lower request number, so a stage's nodes compute the same request's stretch at once.
-inline uint64_t step_claim(int T, uint32_t request_id)
-{
-	return (uint64_t)(uint32_t)T << 32 | request_id;
-}
+// first, then the run admitted first, so a stage's nodes compute the same request's stretch at once. No run waits for
+// ever: a step of one token takes a node's CPU for one stage's stretch of it, so runs fewer than the stages leave it free
+// most of the time, and a prompt's steps wait only for those of requests admitted before.
+inline uint64_t run_turn(uint32_t epoch, int lane) { return (uint64_t)epoch << 8 | (uint8_t)lane; }
+inline uint64_t step_claim(int T, const RunId &run) { return (uint64_t)(uint32_t)T << 40 | run.turn; }
 
 // What the protocol asks of the node's storage: the checkpoints of requests' KV caches (docs/protocol.md, "Checkpoints"),
 // the shards' weights ("Shards"), and the tables' rows a node holds read for others ("Tables"). They outlive the process. The defaults keep nothing.
 // A storage that writes them later takes one while no more than checkpoints_unwritten_max bytes would wait to be
-// written: a checkpoint step's, one of each shard the node stores (store), of the largest checkpoint (checkpoint_most).
-inline size_t checkpoints_unwritten_max(int store, size_t checkpoint_most)
+// written: a checkpoint step's, one of each shard the node stores (store), of the largest checkpoint (checkpoint_most),
+// for each lane.
+inline size_t checkpoints_unwritten_max(int lanes, int store, size_t checkpoint_most)
 {
-	return (size_t)(store > 1 ? store : 1) * checkpoint_most;
+	return (size_t)(lanes > 1 ? lanes : 1) * (size_t)(store > 1 ? store : 1) * checkpoint_most;
 }
 struct NodeStorage {
 	virtual ~NodeStorage() = default;
 	// takes the checkpoint; false: not kept (the protocol does not say it holds it). A storage may write it
 	// later: a read has it meanwhile
-	virtual bool checkpoint_put(uint32_t, int /*shard*/, int32_t /*step*/, std::vector<char> &&) { return false; }
+	virtual bool checkpoint_put(const CheckpointId &, std::vector<char> &&) { return false; }
 	// whether it would take a checkpoint of `bytes`, put after those waiting to be written and `coming` bytes of others
 	// put before it (the copies coming to the node), as checkpoint_put takes one: none waits nor comes, or all of
 	// them within its cap; one that writes at once has room
@@ -167,8 +177,8 @@ struct NodeStorage {
 	// node is told by Node::checkpoint_read_done, later (never from within this call), whether it
 	// could be read, and its bytes. start: this node starts from it, a step waits for it (else another node does,
 	// or a copy: device/storage.h, StorageTier); asked again with start, one being read goes as such
-	virtual void checkpoint_read(uint32_t, int /*shard*/, int32_t /*step*/, bool /*start*/) {}
-	virtual void checkpoint_drop(uint32_t, int, int32_t) {}
+	virtual void checkpoint_read(const CheckpointId &, bool /*start*/) {}
+	virtual void checkpoint_drop(const CheckpointId &) {}
 	// (a checkpoint put is written: the node is told by Node::checkpoint_written, later, never from
 	// within checkpoint_put; one dropped or put again before it is written is not told of)
 	// the node's life learnt of the others' echoes, greater than its storage had (it was wiped): kept for its next start,
@@ -181,17 +191,16 @@ struct NodeStorage {
 	virtual void shard_read(int /*q*/, int /*r*/, uint64_t /*offset*/, size_t /*bytes*/) {}
 	virtual void shard_write(int /*q*/, int /*r*/, uint64_t /*offset*/, std::vector<char> &&) {}
 	virtual void shard_stored(int /*q*/) {}
-	// The rows of the tables stage g reads (R(g, step) of a request), of the last T of these tokens (those before
+	// The rows of the tables stage g reads (R(g, step) of a run's request), of the last T of these tokens (those before
 	// them: their history, ComputeSide::rows_history), read off the node's loop for a node that asked them (the node is
 	// told by Node::rows_read_done, later, whether they could be, and their bytes); a storage that holds no such tables
 	// reads none
-	virtual void rows_read(uint32_t /*request_id*/, int /*g*/, int32_t /*step*/, int /*T*/, std::vector<int32_t> && /*tokens*/) {}
+	virtual void rows_read(uint32_t /*run_no*/, int /*g*/, int32_t /*step*/, int /*T*/, std::vector<int32_t> && /*tokens*/) {}
 };
 
 // a checkpoint the storage holds when the process starts, with when it was put there
 struct StoredCheckpoint {
-	uint32_t request_id = 0;
-	int32_t shard = -1, step = -1;
+	CheckpointId id;
 	uint64_t t = 0;
 };
 

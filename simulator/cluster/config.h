@@ -3,7 +3,6 @@
 #pragma once
 #include <cstdint>
 #include <string>
-#include <tuple>
 #include <vector>
 
 #include "device/network.h"
@@ -90,8 +89,6 @@ struct Reference {				// a request computed in one place
 	std::vector<std::vector<uint64_t>> kv_cache_hash;	// by step, by shard: after it
 	int32_t last() const { return steps.M() + n_gen - 2; }
 };
-
-using CheckpointKey = std::tuple<uint32_t, int, int32_t>;	// request, shard, step
 
 enum class Power { up, stopped, off };
 

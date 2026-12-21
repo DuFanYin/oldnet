@@ -1,5 +1,5 @@
-// A node's compute side (compute.cpp says how it computes): one CPU, a step of each request at a time, the
-// requests in turn. It does what the protocol's ComputeSide asks (protocol/io.h), on the
+// A node's compute side (compute.cpp says how it computes): one CPU, a step of each request's run (protocol/io.h, RunId)
+// at a time, the runs in turn. It does what the protocol's ComputeSide asks (protocol/io.h), on the
 // node's machine (machine.h) and its storage (storage.h), and answers the protocol through the machine.
 #pragma once
 #include <cstdint>
@@ -19,6 +19,7 @@ struct FakeComputeData {
 	struct FakeKvCache {
 		int32_t n_past = 0;
 		uint64_t hash = 0;
+		protocol::RequestId request;
 	};
 	struct FakeStep {			// a step being computed, or the head's rows of a request (head)
 		protocol::StepJob job;
@@ -39,14 +40,14 @@ struct FakeComputeData {
 	};
 	int shard = -1;
 	uint32_t load_epoch = 0;
-	std::map<uint32_t, FakeKvCache> kv_caches;
+	std::map<uint32_t, FakeKvCache> kv_caches;	// by run, as the steps, the head's rows and the copies
 	std::map<uint32_t, FakeStep> steps;
-	std::map<uint32_t, FakeStep> heads;		// the head's rows being computed, by request (they take the CPU as steps do)
-	std::map<uint32_t, FakeStep> copies;		// a KV cache's snapshot or restore, by request (it takes the CPU before its steps)
+	std::map<uint32_t, FakeStep> heads;		// the head's rows being computed (they take the CPU as steps do)
+	std::map<uint32_t, FakeStep> copies;		// a KV cache's snapshot or restore (it takes the CPU before its steps)
 	bool busy = false, loading = false;
 	bool ok = false;			// its shard loaded: it computes on its shard (the oracle's fact)
 	uint64_t stretch = 0, load_no = 0;	// stale timers do nothing
-	uint32_t running = 0;			// busy: the request whose stretch is computed, and its step
+	uint32_t running = 0;			// busy: the run whose stretch is computed, and its step
 	uint64_t running_no = 0;
 	// ... the piece of it computed now: from when, how much (ns of the core to itself), and when it ends, the high work
 	// charged to the machine's core so far having had the core first (Machine::core; looked at again then)
@@ -59,11 +60,11 @@ public:
 	// what the protocol asks (protocol/io.h, ComputeSide). load: a shard the storage holds (the protocol pulls one it does
 	// not into it first), read in the model's load_ms
 	void compute(protocol::StepJob &&j) override;
-	void head(uint32_t request_id, int32_t step, std::vector<char> &&input) override;
-	void allreduce_in(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, protocol::AllreduceInput &&in) override;
-	void forget(uint32_t request_id) override;
-	void snapshot(uint32_t request_id, uint32_t kv_cache_version) override;
-	void restore(uint32_t request_id, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) override;
+	void head(const protocol::RunId &run, int32_t step, std::vector<char> &&input) override;
+	void allreduce_in(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, protocol::AllreduceInput &&in) override;
+	void forget(uint32_t run_no) override;
+	void snapshot(const protocol::RunId &run, uint32_t kv_cache_version) override;
+	void restore(const protocol::RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) override;
 	void load(int shard, uint32_t load_epoch) override;
 	uint64_t shard_bytes(int) const override { return (uint64_t)(w.host.model.shard_mb * 1e6); }
 	const std::vector<protocol::AllreduceBytes> &allreduce_bytes(int g) const override { return w.allreduce_bytes.at((size_t)g); }
@@ -80,19 +81,19 @@ private:
 	FakeStorage &store;
 
 	// allreduce_in's three cases (AllreduceInput::Kind)
-	void add(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials);
-	void sum_in(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, std::vector<char> &&sum);
-	void add_slice(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, uint32_t slice,
+	void add(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, std::vector<std::vector<char>> &&partials);
+	void sum_in(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, std::vector<char> &&sum);
+	void add_slice(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, uint32_t slice,
 		       std::vector<std::vector<char>> &&slices);
-	// the step of request_id waiting at this all-reduce, of that KV cache and step (nullptr: none)
-	FakeStep *waiting_at(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce);
+	// the run's step waiting at this all-reduce, of that KV cache and step (nullptr: none)
+	FakeStep *waiting_at(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce);
 	void begin(FakeStep &r);	// the step's start: its KV cache's place checked, what it computes from
 	void schedule();
-	void stretch_done(uint32_t request_id, uint64_t step_no, uint64_t stretch_no);	// a stretch of a step computed
-	void head_done(uint32_t request_id);
-	void copy(uint32_t request_id, uint32_t kv_cache_version, uint8_t kind, size_t bytes);
-	void copy_done(uint32_t request_id);
-	void finish(uint32_t request_id);
+	void stretch_done(uint32_t run_no, uint64_t step_no, uint64_t stretch_no);	// a stretch of a step computed
+	void head_done(uint32_t run_no);
+	void copy(const protocol::RunId &run, uint32_t kv_cache_version, uint8_t kind, size_t bytes);
+	void copy_done(uint32_t run_no);
+	void finish(uint32_t run_no);
 	void late_callback(const FakeStep &r);	// PlantedBugs::forgotten_answer
 	// the storage reading a step's rows of T tokens of both tables, a read a row (the runtime's RowReader)
 	uint64_t rows_read_ns(int T) const;

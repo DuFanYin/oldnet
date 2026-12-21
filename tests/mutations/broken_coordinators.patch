@@ -3,14 +3,14 @@
 # stalls it again and again, and the oracle must report a recomputation that is not the first since the last fault.
 --- a/protocol/rules.cpp
 +++ b/protocol/rules.cpp
-@@ -170,9 +170,9 @@
+@@ -169,9 +169,9 @@
  	if (!i0)
  		return false;
- 	for (const auto &[n, r] : serving(q))
--		if (can_progress(*r, *i0))
+ 	for (const Believed &n : serving(q))
+-		if (can_progress(n, *i0))
 -			return false;
 -	return true;
-+		if (!can_progress(*r, *i0))	// broken: one node that cannot progress, whatever the others
++		if (!can_progress(n, *i0))	// broken: one node that cannot progress, whatever the others
 +			return true;
 +	return false;
  }

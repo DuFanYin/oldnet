@@ -6,6 +6,8 @@
 
 namespace protocol {
 
+std::string RequestId::str() const { return *this ? std::format("{}/{}", requester, number) : "none"; }
+
 std::string Name::str() const
 {
 	switch (kind) {
@@ -23,7 +25,7 @@ std::string Name::str() const
 
 namespace {
 
-constexpr uint8_t version = 2;
+constexpr uint8_t version = 3;
 
 struct Writer {
 	std::vector<char> out;
@@ -33,8 +35,14 @@ struct Writer {
 		out.resize(n + sizeof v);
 		memcpy(out.data() + n, &v, sizeof v);
 	}
+	void put_request(const RequestId &r)
+	{
+		put(r.requester);
+		put(r.number);
+	}
 	void put_name(const Name &n)
 	{
+		put_request(n.request);
 		put((uint8_t)n.kind);
 		put(n.round);
 		put(n.at);
@@ -64,9 +72,17 @@ struct Reader {
 		at += sizeof v;
 		return v;
 	}
+	RequestId request()
+	{
+		RequestId r;
+		r.requester = get<int32_t>();
+		r.number = get<uint32_t>();
+		return r;
+	}
 	Name name()
 	{
 		Name n;
+		n.request = request();
 		n.kind = (Kind)get<uint8_t>();
 		n.round = get<uint8_t>();
 		n.at = get<int32_t>();
@@ -95,30 +111,35 @@ void put_head(Writer &w, const Datagram &d)
 		w.put(s->life.draw);
 		w.put(s->t);
 	}
-	const Told &t = d.told;
-	w.put(t.request);
-	w.put(t.requester);
-	w.put((uint8_t)t.done);
-	w.put(t.collected);
-	w.put(t.completed);
-	w.put_attempt(t.attempt);
-	w.put(t.watermark);
-	const Record &r = d.rec;
-	w.put(r.request);
-	w.put((uint8_t)(r.role | r.loaded << 1 | r.spare << 2 | r.prompt << 3));
-	w.put(r.coordinator);
-	w.put(r.coordinator_age);
-	w.put(r.shard);
-	w.put_attempt(r.attempt);
-	w.put(r.cache);
-	w.put(r.since);
-	w.put(r.step);
-	w.put(r.round);
-	w.put(r.tokens);
-	w.put((uint8_t)r.stored.size());
-	for (const auto &[q, c] : r.stored) {
-		w.put(q);
-		w.put(c);
+	const Self &self = d.self;
+	w.put(self.shard);
+	w.put((uint8_t)(self.role | self.loaded << 1 | self.spare << 2));
+	w.put(self.coordinator);
+	w.put(self.coordinator_age);
+	w.put((uint8_t)d.sections.size());
+	for (const Section &s : d.sections) {
+		w.put(s.lane);
+		const Told &t = s.told;
+		w.put(t.admission.epoch);
+		w.put_request(t.admission.request);
+		w.put((uint8_t)t.done);
+		w.put(t.collected);
+		w.put(t.completed);
+		w.put_attempt(t.attempt);
+		w.put(t.watermark);
+		const LaneRecord &r = s.rec;
+		w.put((uint8_t)r.prompt);
+		w.put_attempt(r.attempt);
+		w.put(r.cache);
+		w.put(r.since);
+		w.put(r.step);
+		w.put(r.round);
+		w.put(r.tokens);
+		w.put((uint8_t)r.stored.size());
+		for (const auto &[q, c] : r.stored) {
+			w.put(q);
+			w.put(c);
+		}
 	}
 	w.put(d.wish);
 	w.put((uint8_t)d.guests.size());
@@ -153,11 +174,18 @@ std::vector<char> encode(const Datagram &d)
 	return std::move(w.out);
 }
 
+// as put_head writes them
+size_t section_size(const Section &s)
+{
+	return 64 + 8 * s.rec.stored.size();	// the lane, what it is told (33), the record (30, and 8 a checkpoint)
+}
+
 size_t header_size(const Datagram &d)
 {
-	Writer w;
-	put_head(w, d);
-	return w.out.size() + (d.piece ? 0 : 28);	// room for a piece's header when it has none yet: its name, offset, total and size
+	size_t n = 63 + 8 * d.guests.size() + ask_bytes * d.asks.size();	// the version, from, the stamps, self, wish, the counts
+	for (const Section &s : d.sections)
+		n += section_size(s);
+	return n + name_bytes + 12;	// a piece's header: its name, offset, total and size
 }
 
 bool decode(const std::vector<char> &bytes, Datagram &d)
@@ -172,33 +200,38 @@ bool decode(const std::vector<char> &bytes, Datagram &d)
 		s->life.draw = r.get<uint32_t>();
 		s->t = r.get<uint64_t>();
 	}
-	Told &t = d.told;
-	t.request = r.get<uint32_t>();
-	t.requester = r.get<int32_t>();
-	t.done = r.get<uint8_t>() != 0;
-	t.collected = r.get<int32_t>();
-	t.completed = r.get<int32_t>();
-	t.attempt = r.attempt();
-	t.watermark = r.get<int32_t>();
-	Record &c = d.rec;
-	c.request = r.get<uint32_t>();
+	Self &self = d.self;
+	self.shard = r.get<int32_t>();
 	const uint8_t flags = r.get<uint8_t>();
-	c.role = flags & 1;
-	c.loaded = flags & 2;
-	c.spare = flags & 4;
-	c.prompt = flags & 8;
-	c.coordinator = r.get<int32_t>();
-	c.coordinator_age = r.get<uint64_t>();
-	c.shard = r.get<int32_t>();
-	c.attempt = r.attempt();
-	c.cache = r.get<int32_t>();
-	c.since = r.get<int32_t>();
-	c.step = r.get<int32_t>();
-	c.round = r.get<int32_t>();
-	c.tokens = r.get<int32_t>();
-	for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
-		const int32_t q = r.get<int32_t>();
-		c.stored.emplace_back(q, r.get<int32_t>());
+	self.role = flags & 1;
+	self.loaded = flags & 2;
+	self.spare = flags & 4;
+	self.coordinator = r.get<int32_t>();
+	self.coordinator_age = r.get<uint64_t>();
+	for (int k = r.get<uint8_t>(); k > 0 && r.ok; k--) {
+		Section s;
+		s.lane = r.get<uint8_t>();
+		Told &t = s.told;
+		t.admission.epoch = r.get<uint32_t>();
+		t.admission.request = r.request();
+		t.done = r.get<uint8_t>() != 0;
+		t.collected = r.get<int32_t>();
+		t.completed = r.get<int32_t>();
+		t.attempt = r.attempt();
+		t.watermark = r.get<int32_t>();
+		LaneRecord &c = s.rec;
+		c.prompt = r.get<uint8_t>() != 0;
+		c.attempt = r.attempt();
+		c.cache = r.get<int32_t>();
+		c.since = r.get<int32_t>();
+		c.step = r.get<int32_t>();
+		c.round = r.get<int32_t>();
+		c.tokens = r.get<int32_t>();
+		for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
+			const int32_t q = r.get<int32_t>();
+			c.stored.emplace_back(q, r.get<int32_t>());
+		}
+		d.sections.push_back(std::move(s));
 	}
 	d.wish = r.get<int32_t>();
 	for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
@@ -281,7 +314,7 @@ std::vector<Piece> pieces_asked(const Ask &a, const std::vector<char> &bytes, ui
 std::vector<char> encode_request(const Request &r)
 {
 	std::vector<char> b;
-	for (int32_t v : { (int32_t)r.id, r.requester, r.n_gen, r.chunk_len, (int32_t)r.prompt.size() })
+	for (int32_t v : { r.id.requester, (int32_t)r.id.number, r.n_gen, r.chunk_len, (int32_t)r.prompt.size() })
 		put_int(b, v);
 	for (int32_t t : r.prompt)
 		put_int(b, t);
@@ -292,8 +325,7 @@ bool decode_request(const std::vector<char> &b, Request &r)
 {
 	if (b.size() < 20)
 		return false;
-	r.id = (uint32_t)int_at(b, 0);
-	r.requester = int_at(b, 4);
+	r.id = RequestId{ int_at(b, 0), (uint32_t)int_at(b, 4) };
 	r.n_gen = int_at(b, 8);
 	r.chunk_len = int_at(b, 12);
 	const int32_t m = int_at(b, 16);

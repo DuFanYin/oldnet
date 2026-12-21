@@ -53,15 +53,15 @@ RealCompute::~RealCompute()
 
 // ---------------------------------------------------------------- the loop's side
 
-std::shared_ptr<RealCompute::RequestThread> RealCompute::request_of(uint32_t c)
+std::shared_ptr<RealCompute::RequestThread> RealCompute::request_of(const RunId &run)
 {
-	auto it = requests.find(c);
+	auto it = requests.find(run.no);
 	if (it != requests.end())
 		return it->second;
 	auto cv = std::make_shared<RequestThread>();
-	cv->id = c;
-	cv->th = std::thread([this, cv] { run(cv); });
-	requests[c] = cv;
+	cv->id = run;
+	cv->th = std::thread([this, cv] { this->run(cv); });
+	requests[run.no] = cv;
 	return cv;
 }
 
@@ -92,25 +92,25 @@ void RealCompute::reap()
 void RealCompute::compute(StepJob &&j)
 {
 	reap();
-	auto c = request_of(j.request_id);
+	auto c = request_of(j.run);
 	ComputeOp op(ComputeOp::Kind::step);
 	op.job = std::move(j);
 	push(*c, std::move(op), false);
 }
 
-void RealCompute::head(uint32_t request_id, int32_t step, std::vector<char> &&input)
+void RealCompute::head(const RunId &run, int32_t step, std::vector<char> &&input)
 {
 	{
 		std::lock_guard<std::mutex> g(head_mu);
-		head_jobs.push_back(HeadJob{ request_id, step, asked_epoch, std::move(input) });
+		head_jobs.push_back(HeadJob{ run, step, asked_epoch, std::move(input) });
 	}
 	head_cv.notify_all();
 }
 
-void RealCompute::forget(uint32_t request_id)
+void RealCompute::forget(uint32_t run_no)
 {
 	reap();
-	auto it = requests.find(request_id);
+	auto it = requests.find(run_no);
 	if (it == requests.end())
 		return;
 	push(*it->second, ComputeOp(ComputeOp::Kind::forget), true);
@@ -118,28 +118,28 @@ void RealCompute::forget(uint32_t request_id)
 	requests.erase(it);
 }
 
-void RealCompute::snapshot(uint32_t request_id, uint32_t kv_cache_version)
+void RealCompute::snapshot(const RunId &run, uint32_t kv_cache_version)
 {
 	ComputeOp op(ComputeOp::Kind::snapshot);
 	op.kv_cache_version = kv_cache_version;
-	push(*request_of(request_id), std::move(op), false);
+	push(*request_of(run), std::move(op), false);
 }
 
-void RealCompute::restore(uint32_t request_id, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob)
+void RealCompute::restore(const RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob)
 {
 	ComputeOp op(ComputeOp::Kind::restore);
 	op.kv_cache_version = kv_cache_version;
 	op.n_past = n_past;
 	op.blob = std::move(blob);
-	push(*request_of(request_id), std::move(op), true);
+	push(*request_of(run), std::move(op), true);
 }
 
-// What the protocol gives the step waiting at an all-reduce: taken if the step waits at it (request_id's, of that KV cache,
+// What the protocol gives the step waiting at an all-reduce: taken if the step waits at it (the run's, of that KV cache,
 // step and all-reduce) and has neither its sum nor the partial sums yet, a slice if it has none to add yet; the step
 // woken
-void RealCompute::allreduce_in(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, AllreduceInput &&in)
+void RealCompute::allreduce_in(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, AllreduceInput &&in)
 {
-	auto it = requests.find(request_id);
+	auto it = requests.find(run_no);
 	if (it == requests.end())
 		return;
 	it->second->handoff.give(AllreduceHandoff::For{ kv_cache_version, allreduce, step }, std::move(in));
@@ -201,30 +201,30 @@ void RealCompute::heads()
 		}
 		std::vector<char> best;
 		uint32_t epoch = 0;
-		slot.with_cpu(CpuTurns::claim(1, h.request_id), [&](ShardSlot::Held &held) {
+		slot.with_cpu(step_claim(1, h.run), [&](ShardSlot::Held &held) {
 			epoch = held.epoch();
 			if (held.runner() && epoch == h.load_epoch && held.model()->shard.has_head)
-				best = head_best(held, (const float *)h.input.data(), h.input.size() / sizeof(float), h.request_id, h.step);
+				best = head_best(held, (const float *)h.input.data(), h.input.size() / sizeof(float), h.run.request, h.step);
 		});
 		if (!best.empty())
 			later([epoch, h = std::move(h), best = std::move(best)](Node &k) mutable {
-				k.head_made(device_ns(), epoch, h.request_id, h.step, std::move(best));
+				k.head_made(device_ns(), epoch, h.run.no, h.step, std::move(best));
 			});
 	}
 }
 
-std::vector<char> RealCompute::head_best(const ShardSlot::Held &h, const float *input, size_t floats, uint32_t request_id, int32_t step)
+std::vector<char> RealCompute::head_best(const ShardSlot::Held &h, const float *input, size_t floats, const RequestId &request, int32_t step)
 {
 	const Hparams &hp = h.model()->hp;
 	if (floats != (size_t)hp.n_embd) {
-		logf("WRONG: request {} step {}: the head's input of {} floats, not {}", request_id, step, floats, hp.n_embd);
+		logf("WRONG: request {} step {}: the head's input of {} floats, not {}", request.str(), step, floats, hp.n_embd);
 		return {};
 	}
 	std::vector<float> logits;
 	h.runner()->head(input, 1, logits);
 	const int rows = (int)(h.model()->shard.head_hi - h.model()->shard.head_lo);
 	if ((int)logits.size() != rows) {
-		logf("WRONG: request {} step {}: {} logits for {} rows", request_id, step, logits.size(), rows);
+		logf("WRONG: request {} step {}: {} logits for {} rows", request.str(), step, logits.size(), rows);
 		return {};
 	}
 	int i = 0;
@@ -260,7 +260,7 @@ void RealCompute::run(std::shared_ptr<RequestThread> cp)
 			if (op.no < c.cut)	// asked before a forget, restore or load
 				continue;
 		}
-		c.claim = CpuTurns::claim(op.kind == ComputeOp::Kind::step ? op.job.T : 1, c.id);
+		c.claim = step_claim(op.kind == ComputeOp::Kind::step ? op.job.T : 1, c.id);
 		const bool forgot = slot.with_cpu(c.claim, [&](ShardSlot::Held &h) {
 			{
 				std::lock_guard<std::mutex> g(c.mu);
@@ -292,17 +292,17 @@ void RealCompute::run(std::shared_ptr<RequestThread> cp)
 					c.kv_cache->save(blob);
 					return device::copied(blob.size());
 				});
-				later([load_epoch_, request_id = c.id, kv_cache_version = op.kv_cache_version, n_past = c.kv_cache->n_past,
+				later([load_epoch_, run_no = c.id.no, kv_cache_version = op.kv_cache_version, n_past = c.kv_cache->n_past,
 				       blob = std::move(blob)](Node &k) mutable {
-					k.snapshot_ready(device_ns(), load_epoch_, request_id, kv_cache_version, n_past, std::move(blob));
+					k.snapshot_ready(device_ns(), load_epoch_, run_no, kv_cache_version, n_past, std::move(blob));
 				});
 			} else {		// RESTORE
 				const int32_t at = KvCache::n_past_of(op.blob.data(), op.blob.size());
 				if (!c.kv_cache->fits(op.blob.data(), op.blob.size()) || at != op.n_past) {
-					logf("WRONG: request {}: {} bytes at {} to restore at {}, not a KV cache of this shard", c.id,
+					logf("WRONG: request {}: {} bytes at {} to restore at {}, not a KV cache of this shard", c.id.request.str(),
 					     op.blob.size(), at, op.n_past);
 					c.kv_cache.reset();
-					kv_cache_lost(load_epoch_, c.id, op.kv_cache_version);
+					kv_cache_lost(load_epoch_, c.id.no, op.kv_cache_version);
 				} else
 					h.runner()->outside([&] {
 						c.kv_cache->load(op.blob.data(), op.blob.size());
@@ -329,8 +329,8 @@ bool RealCompute::wait_sum(RequestThread &c, uint64_t no, ShardSlot::Held &h, ui
 	out.added = added;
 	if (!c.handoff.begin(no, AllreduceHandoff::For{ j.kv_cache_version, allreduce, j.step }))
 		return false;
-	later([load_epoch_, request_id = c.id, kv_cache_version = j.kv_cache_version, step = j.step, allreduce, own, p = std::move(partial_)](Node &k) mutable {
-		k.partial_out(device_ns(), load_epoch_, request_id, kv_cache_version, step, allreduce, std::move(p), own);
+	later([load_epoch_, run_no = c.id.no, kv_cache_version = j.kv_cache_version, step = j.step, allreduce, own, p = std::move(partial_)](Node &k) mutable {
+		k.partial_out(device_ns(), load_epoch_, run_no, kv_cache_version, step, allreduce, std::move(p), own);
 	});
 	bool got = false;
 	h.without([&](auto back) {
@@ -352,8 +352,8 @@ bool RealCompute::wait_sum(RequestThread &c, uint64_t no, ShardSlot::Held &h, ui
 				});
 			});
 			if (!s.empty())
-				later([load_epoch_, request_id = c.id, kv_cache_version = j.kv_cache_version, step = j.step, allreduce, s = std::move(s)](Node &k) mutable {
-					k.sum_out(device_ns(), load_epoch_, request_id, kv_cache_version, step, allreduce, std::move(s));
+				later([load_epoch_, run_no = c.id.no, kv_cache_version = j.kv_cache_version, step = j.step, allreduce, s = std::move(s)](Node &k) mutable {
+					k.sum_out(device_ns(), load_epoch_, run_no, kv_cache_version, step, allreduce, std::move(s));
 				});
 		}
 	}, cpu_ns);
@@ -367,7 +367,7 @@ std::vector<char> RealCompute::slice_sum(const RequestThread &c, const StepJob &
 	std::string why;
 	std::vector<char> s = reduce_floats(slices, added, why);
 	if (s.empty())
-		logf("WRONG: request {} step {} all-reduce {}: a slice: {}", c.id, j.step, allreduce, why);
+		logf("WRONG: request {} step {} all-reduce {}: a slice: {}", c.id.request.str(), j.step, allreduce, why);
 	return s;
 }
 
@@ -381,11 +381,11 @@ std::vector<char> RealCompute::sum_of(const RequestThread &c, uint32_t load_epoc
 	std::string why;
 	std::vector<char> s = head ? argmax_of(parts, why) : reduce_floats(parts, given.added, why);
 	if (s.empty()) {
-		logf("WRONG: request {} step {} all-reduce {}: {}", c.id, j.step, allreduce, why);
+		logf("WRONG: request {} step {} all-reduce {}: {}", c.id.request.str(), j.step, allreduce, why);
 		return s;
 	}
-	later([load_epoch_, request_id = c.id, kv_cache_version = j.kv_cache_version, step = j.step, allreduce, s2 = s](Node &k) mutable {
-		k.sum_out(device_ns(), load_epoch_, request_id, kv_cache_version, step, allreduce, std::move(s2));
+	later([load_epoch_, run_no = c.id.no, kv_cache_version = j.kv_cache_version, step = j.step, allreduce, s2 = s](Node &k) mutable {
+		k.sum_out(device_ns(), load_epoch_, run_no, kv_cache_version, step, allreduce, std::move(s2));
 	});
 	return s;
 }
@@ -416,17 +416,17 @@ bool RealCompute::take_input(const RequestThread &c, const StepJob &j, const Sha
 	const Hparams &hp = h.model()->hp;
 	const ShardSpec &spec = h.spec();
 	if (kv.n_past != j.pos) {
-		logf("WRONG: request {} step {} given at {}, the KV cache is at {}", c.id, j.step, j.pos, kv.n_past);
-		kv_cache_lost(load_epoch_, c.id, j.kv_cache_version);
+		logf("WRONG: request {} step {} given at {}, the KV cache is at {}", c.id.request.str(), j.step, j.pos, kv.n_past);
+		kv_cache_lost(load_epoch_, c.id.no, j.kv_cache_version);
 		return false;
 	}
 	const size_t hidden_bytes = (size_t)handed_floats(hp, plan.layout.P) * j.T * sizeof(float);
 	// the step's rows of the tables, on a node that does not hold them (RowReader::given), as many as they are
 	const size_t rows_bytes = h.runner()->rows.given ? step_rows_bytes(hp, h.model()->tables, j.T) : 0;
 	if ((int)j.tokens.size() != j.T || (spec.first > 0 && j.hidden.size() != hidden_bytes) || j.rows.size() != rows_bytes) {
-		logf("WRONG: request {} step {}: {} tokens for {}, {} bytes of input, {} bytes of rows for {}", c.id, j.step, j.tokens.size(), j.T,
+		logf("WRONG: request {} step {}: {} tokens for {}, {} bytes of input, {} bytes of rows for {}", c.id.request.str(), j.step, j.tokens.size(), j.T,
 		     j.hidden.size(), j.rows.size(), rows_bytes);
-		kv_cache_lost(load_epoch_, c.id, j.kv_cache_version);
+		kv_cache_lost(load_epoch_, c.id.no, j.kv_cache_version);
 		return false;
 	}
 	in.tokens = j.tokens.data();
@@ -482,16 +482,16 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 		void hand_on(const std::vector<float> &h) override
 		{
 			handed = true;
-			rc.later([load_epoch = load_epoch, request_id = c.id, kv_cache_version = j.kv_cache_version, step = j.step,
+			rc.later([load_epoch = load_epoch, run_no = c.id.no, kv_cache_version = j.kv_cache_version, step = j.step,
 				  b = std::vector<char>((const char *)h.data(), (const char *)(h.data() + h.size()))](Node &k) mutable {
-				k.hidden_out(device_ns(), load_epoch, request_id, kv_cache_version, step, std::move(b));
+				k.hidden_out(device_ns(), load_epoch, run_no, kv_cache_version, step, std::move(b));
 			});
 		}
 		void give(std::vector<float> &&p) override
 		{
-			rc.later([load_epoch = load_epoch, request_id = c.id, kv_cache_version = j.kv_cache_version, step = j.step,
+			rc.later([load_epoch = load_epoch, run_no = c.id.no, kv_cache_version = j.kv_cache_version, step = j.step,
 				  b = std::vector<char>((const char *)p.data(), (const char *)(p.data() + p.size()))](Node &k) mutable {
-				k.partial_out(device_ns(), load_epoch, request_id, kv_cache_version, step, handoff_round, std::move(b), 0);
+				k.partial_out(device_ns(), load_epoch, run_no, kv_cache_version, step, handoff_round, std::move(b), 0);
 			});
 		}
 		bool finish(uint32_t number, std::vector<float> &v) override	// the CPU held, padded
@@ -500,7 +500,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 			const size_t want = (v.size() + (size_t)(rc.plan.layout.P - 1) * own) * sizeof(float);	// every node's own
 			if (s.size() != want) {
 				if (!s.empty())
-					rc.logf("WRONG: request {} step {}: a sum of {} bytes for {}", c.id, j.step, s.size(), want);
+					rc.logf("WRONG: request {} step {}: a sum of {} bytes for {}", c.id.request.str(), j.step, s.size(), want);
 				bad = true;
 				return false;
 			}
@@ -533,7 +533,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 	if (out.left) {		// left at an all-reduce: the KV cache is half written
 		c.kv_cache.reset();
 		if (ex.bad)	// not for a forget, restore or load: the protocol has gone on from it
-			kv_cache_lost(load_epoch_, c.id, j.kv_cache_version);
+			kv_cache_lost(load_epoch_, c.id.no, j.kv_cache_version);
 		return false;
 	}
 	spent.step = out.times;
@@ -541,12 +541,12 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 		ex.hand_on(out.hidden);
 	else if (final) {
 		// the head's input to the protocol at once (every other shard's rows take it), then this shard's rows of it
-		later([load_epoch_, request_id = c.id, kv_cache_version = j.kv_cache_version, step = j.step,
+		later([load_epoch_, run_no = c.id.no, kv_cache_version = j.kv_cache_version, step = j.step,
 		       e = std::vector<char>((const char *)out.head_input.data(), (const char *)(out.head_input.data() + out.head_input.size()))](
-			      Node &k) mutable { k.hidden_out(device_ns(), load_epoch_, request_id, kv_cache_version, step, std::move(e)); });
-		std::vector<char> p = head_best(h, out.head_input.data(), out.head_input.size(), c.id, j.step);
+			      Node &k) mutable { k.hidden_out(device_ns(), load_epoch_, run_no, kv_cache_version, step, std::move(e)); });
+		std::vector<char> p = head_best(h, out.head_input.data(), out.head_input.size(), c.id.request, j.step);
 		if (p.empty()) {
-			kv_cache_lost(load_epoch_, c.id, j.kv_cache_version);
+			kv_cache_lost(load_epoch_, c.id.no, j.kv_cache_version);
 			return false;
 		}
 		int32_t token;
@@ -561,9 +561,9 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 			const std::vector<char> s = sum_of(c, load_epoch_, j, head_round, true, std::move(given));
 			if (s.size() != 8) {
 				if (!s.empty())
-					logf("WRONG: request {} step {}: the head's sum of {} bytes", c.id, j.step, s.size());
+					logf("WRONG: request {} step {}: the head's sum of {} bytes", c.id.request.str(), j.step, s.size());
 				c.kv_cache.reset();
-				kv_cache_lost(load_epoch_, c.id, j.kv_cache_version);
+				kv_cache_lost(load_epoch_, c.id.no, j.kv_cache_version);
 				return false;
 			}
 			memcpy(&token, s.data(), 4);
@@ -586,8 +586,8 @@ void RealCompute::hand_back(const RequestThread &c, const StepJob &j, uint32_t l
 #define X(n) tm.n += spent.step.n;
 	STEP_TIMES_COUNTED(X)
 #undef X
-	later([load_epoch_, request_id = c.id, kv_cache_version = j.kv_cache_version, stp = j.step, d = std::move(d)](Node &k) mutable {
-		k.done(device_ns(), load_epoch_, request_id, kv_cache_version, stp, std::move(d));
+	later([load_epoch_, run_no = c.id.no, kv_cache_version = j.kv_cache_version, stp = j.step, d = std::move(d)](Node &k) mutable {
+		k.done(device_ns(), load_epoch_, run_no, kv_cache_version, stp, std::move(d));
 	});
 }
 

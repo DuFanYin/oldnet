@@ -117,17 +117,17 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 				unlink((dir + "/checkpoints/" + e->d_name).c_str());
 				continue;
 			}
-			unsigned c;
-			int q, st;
+			CheckpointId c;
 			char tail;
-			if (sscanf(e->d_name, "%u_%d_%d%c", &c, &q, &st, &tail) != 3)
+			if (sscanf(e->d_name, "%d_%u_%d_%u_%d_%d%c", &c.lane, &c.admission.epoch, &c.admission.request.requester,
+				   &c.admission.request.number, &c.shard, &c.step, &tail) != 6)
 				continue;
 			struct stat sb;
 			if (stat((dir + "/checkpoints/" + e->d_name).c_str(), &sb) != 0)
 				continue;
 			const uint64_t put = (uint64_t)sb.st_mtim.tv_sec * 1000000000ULL + sb.st_mtim.tv_nsec;
 			const uint64_t age = device_span(wall_ns > put ? wall_ns - put : 0);	// the host's, as the device's
-			held.push_back(StoredCheckpoint{ c, q, st, now > age ? now - age : 0 });
+			held.push_back(StoredCheckpoint{ c, now > age ? now - age : 0 });
 		}
 		closedir(d);
 	}
@@ -179,7 +179,7 @@ void DiskStorage::shard_read(int shard, int range, uint64_t, size_t bytes)
 }
 
 // read of the model's files, which stand for the storage, a read a row
-void DiskStorage::rows_read(uint32_t request_id, int g, int32_t step, int T, std::vector<int32_t> &&tokens)
+void DiskStorage::rows_read(uint32_t run_no, int g, int32_t step, int T, std::vector<int32_t> &&tokens)
 {
 	struct Read {
 		std::vector<int32_t> tokens;
@@ -192,9 +192,9 @@ void DiskStorage::rows_read(uint32_t request_id, int g, int32_t step, int T, std
 		uint64_t rows = 0;
 		r->ok = done.rows_of && done.rows_of(g, T, r->tokens, r->data, rows);
 		return std::pair<uint64_t, uint64_t>{ r->ok ? rows : 0, r->ok ? r->data.size() : 0 };
-	}, [this, r, request_id, g, step] {
+	}, [this, r, run_no, g, step] {
 		if (done.rows_read)
-			done.rows_read(request_id, g, step, r->ok, std::move(r->data));
+			done.rows_read(run_no, g, step, r->ok, std::move(r->data));
 	});
 }
 
@@ -233,15 +233,16 @@ DiskStorage::~DiskStorage()
 	shared.storage_forget(this);
 }
 
-std::string DiskStorage::checkpoint_path(uint32_t request_id, int shard, int32_t step) const
+std::string DiskStorage::checkpoint_path(const CheckpointId &c) const
 {
-	return dir + "/checkpoints/" + std::to_string(request_id) + "_" + std::to_string(shard) + "_" + std::to_string(step);
+	return std::format("{}/checkpoints/{}_{}_{}_{}_{}_{}", dir, c.lane, c.admission.epoch, c.admission.request.requester, c.admission.request.number, c.shard,
+			   c.step);
 }
 
-bool DiskStorage::checkpoint_put(uint32_t request_id, int shard, int32_t step, std::vector<char> &&data)
+bool DiskStorage::checkpoint_put(const CheckpointId &c, std::vector<char> &&data)
 {
 	auto d = std::make_shared<const std::vector<char>>(std::move(data));
-	const std::string p = checkpoint_path(request_id, shard, step);
+	const std::string p = checkpoint_path(c);
 	std::lock_guard<std::mutex> g(wmu);
 	auto it = unwritten.find(p);
 	const size_t others = unwritten_bytes - (it != unwritten.end() ? it->second.first->size() : 0);
@@ -259,7 +260,7 @@ bool DiskStorage::checkpoint_put(uint32_t request_id, int shard, int32_t step, s
 		w->ok = write_whole(p, d->data(), d->size());
 		w->ns = device_ns() - t;	// the write itself: the rate's wait is no slow storage
 		return std::pair<uint64_t, uint64_t>{ w->ok ? 1 : 0, w->ok ? d->size() : 0 };
-	}, [this, p, d, w, request_id, shard, step] {
+	}, [this, p, d, w, c] {
 		size_t left;
 		bool still = false;	// the one put: not dropped or put again meanwhile
 		{
@@ -273,7 +274,7 @@ bool DiskStorage::checkpoint_put(uint32_t request_id, int shard, int32_t step, s
 			left = unwritten.size();
 		}
 		if (w->ok && still && done.written)
-			done.written(request_id, shard, step);
+			done.written(c);
 		const std::string name = p.substr(p.rfind('/') + 1);
 		if (!w->ok)
 			log_own(std::format("checkpoint {} ({} bytes) could not be written", name, d->size()));
@@ -294,9 +295,9 @@ bool DiskStorage::checkpoint_room(size_t incoming, size_t bytes) const
 
 // One not written yet is read from memory, at once; else in the storage's turn, a step's when this node starts from it,
 // else another node's (one asked again to start from goes in that turn)
-void DiskStorage::checkpoint_read(uint32_t request_id, int shard, int32_t step, bool start)
+void DiskStorage::checkpoint_read(const CheckpointId &c, bool start)
 {
-	const std::string p = checkpoint_path(request_id, shard, step);
+	const std::string p = checkpoint_path(c);
 	const StorageTier tier = start ? StorageTier::step : StorageTier::others;
 	std::shared_ptr<const std::vector<char>> mem;
 	{
@@ -312,19 +313,19 @@ void DiskStorage::checkpoint_read(uint32_t request_id, int shard, int32_t step, 
 			reading[p] = ask(tier, [p, data, ok] {
 				*ok = read_whole(p, *data);
 				return std::pair<uint64_t, uint64_t>{ *ok ? 1 : 0, *ok ? data->size() : 0 };
-			}, [this, p, data, ok, request_id, shard, step] {
+			}, [this, p, data, ok, c] {
 				{
 					std::lock_guard<std::mutex> l(wmu);
 					reading.erase(p);
 				}
 				if (done.read)
-					done.read(request_id, shard, step, *ok, std::move(*data));
+					done.read(c, *ok, std::move(*data));
 			});
 			return;
 		}
 	}
 	if (done.read)		// not written yet: from memory
-		done.read(request_id, shard, step, true, std::vector<char>(*mem));
+		done.read(c, true, std::vector<char>(*mem));
 }
 
 // An incarnation learnt from the other nodes (this storage was wiped): the next start goes on from it
@@ -339,9 +340,9 @@ void DiskStorage::incarnation_put(uint32_t v)
 	}, [] {});
 }
 
-void DiskStorage::checkpoint_drop(uint32_t request_id, int shard, int32_t step)
+void DiskStorage::checkpoint_drop(const CheckpointId &c)
 {
-	const std::string p = checkpoint_path(request_id, shard, step);
+	const std::string p = checkpoint_path(c);
 	{
 		std::lock_guard<std::mutex> g(wmu);
 		auto it = unwritten.find(p);
