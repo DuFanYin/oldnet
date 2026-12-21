@@ -6,7 +6,8 @@
 
 # protocol-tests: each rule on given messages and records, and the layout
 add_executable(protocol-tests main.cpp protocol/layout_test.cpp protocol/value_roles_test.cpp
-               protocol/request_steps_test.cpp protocol/msg_test.cpp protocol/settings_test.cpp
+               protocol/request_steps_test.cpp protocol/msg_test.cpp protocol/msg_wire_test.cpp
+               protocol/settings_test.cpp
                protocol/relay_test.cpp protocol/succession_test.cpp protocol/pieces_test.cpp
                protocol/reduce_test.cpp protocol/node/membership/directory_test.cpp protocol/node/membership/contacts_test.cpp
                protocol/node/membership/peer_records_test.cpp protocol/node/membership/request_coordinators_test.cpp

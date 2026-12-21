@@ -25,6 +25,37 @@
 
 namespace protocol {
 
+// Data made or read by hand, as a message carries it (plain little-endian numbers, as the wire): what a test writes that
+// no encode does (a stage's input of its own), or reads that no decode gives
+struct WireWriter {
+	std::vector<char> d;
+	template <class T> void put(const T &x)
+	{
+		const size_t at = d.size();
+		d.resize(at + sizeof(T));
+		memcpy(d.data() + at, &x, sizeof(T));
+	}
+};
+struct WireReader {
+	const char *p;
+	size_t left;
+	bool ok = true;
+	WireReader(const std::vector<char> &d, size_t from = 0) : p(d.data() + from), left(d.size() - from) {}
+	template <class T> T get()
+	{
+		T x{};
+		if (left < sizeof(T)) {
+			ok = false;
+			left = 0;
+			return x;
+		}
+		memcpy(&x, p, sizeof(T));
+		p += sizeof(T);
+		left -= sizeof(T);
+		return x;
+	}
+};
+
 // A layout whose storage is a ring of homes, each node its home shard and the c - 1 after it (in shard order, round): the
 // protocol's tests' fixture, whatever the system places (block_layout). The protocol reads only what each node stores.
 inline Layout ring_layout(int G, int P, int N, int c)

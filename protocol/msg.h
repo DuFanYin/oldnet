@@ -139,7 +139,7 @@ inline uint64_t name_key(const ValueName &n)
 }
 
 // header fields of a value: flags = kind (0xf) | all-reduce << 4 (0xff0) | again_flag | final_flag | in_turn_flag; to = at, the
-// name's slice in its top byte (at < 2^24); step. final_flag: the step's head runs (StepJob::final); again_flag: the request's
+// name's slice in its top byte (at < 2^24, the slice under 128: P is far less); step. final_flag: the step's head runs (StepJob::final); again_flag: the request's
 // next step is of as many tokens (StepJob::again). Stage 0 knows both from the request, the other stages from their
 // input. in_turn_flag: the first piece of a value sent to several nodes in turn (Pushing::send_in_turn); aux =
 // 1 + the milliseconds until all of it to this node (the rest, and its parity) will have left the sender's link
@@ -174,6 +174,7 @@ inline bool take_heard(MsgHeader &h)
 struct ValueStep {
 	int32_t pos = 0, T = 0;
 	bool final = false, again = false;
+	bool operator==(const ValueStep &) const = default;
 };
 
 // In a "no" (rec_no), a name's kind with this bit: the node that answers makes such values and its
@@ -233,6 +234,7 @@ struct RecordOf {
 	int32_t node = -1, shard = -1;
 	bool ready = false;
 	uint64_t version = 0;
+	bool operator==(const RecordOf &) const = default;
 };
 inline size_t records_of_room(int datagram_max)	// how many go in a datagram
 {
@@ -243,6 +245,7 @@ inline size_t records_of_room(int datagram_max)	// how many go in a datagram
 struct GroupVersions {
 	int32_t group = 0;
 	std::vector<uint64_t> versions;
+	bool operator==(const GroupVersions &) const = default;
 };
 
 constexpr int32_t no_step = INT32_MIN;
@@ -253,6 +256,7 @@ constexpr int32_t no_step = INT32_MIN;
 struct NetworkAddress {
 	int32_t port = 0;
 	uint32_t ipv4 = 0;
+	bool operator==(const NetworkAddress &) const = default;
 };
 
 // A request's attempt: how many times it was started (from 1), and the step it starts from this
@@ -310,6 +314,7 @@ struct RequestStatus {
 					// (locations, request/locations.h)
 	bool catching = false;		// it is catching up and has not caught up (CatchingUp, request_delivery.h): the
 					// tensor-parallel groups put another node of its shard in its place
+	bool operator==(const RequestStatus &) const = default;
 };
 
 // a checkpoint a node holds (Locations)
@@ -332,6 +337,7 @@ struct NeighbourReport {
 	uint32_t counter = 0;
 	bool has_said = false;		// it was told the polled request's part of the record
 	RequestStatus said;
+	bool operator==(const NeighbourReport &) const = default;
 };
 
 struct NodeRecord {
@@ -343,6 +349,7 @@ struct NodeRecord {
 	std::vector<CheckpointEntry> checkpoints;	// told to coordinators only
 	std::vector<RequestStatus> requests;
 	std::vector<NeighbourReport> heard;	// told to coordinators only: of the nodes its poll asked of
+	bool operator==(const NodeRecord &) const = default;
 };
 
 // A request: what its requester asks, which it sends every node, and the tokens generated so far that the sender has
@@ -352,36 +359,7 @@ struct Request {
 	int32_t requester = -1;		// its endpoint (Layout::is_requester): the coordinator hands it the tokens
 	int32_t n_gen = 0, chunk_len = 64;
 	std::vector<int32_t> prompt, tokens;
-};
-
-// ---- packing (plain little-endian structs, as the rest of the wire)
-struct WireWriter {
-	std::vector<char> d;
-	template <class T> void put(const T &x)
-	{
-		const size_t at = d.size();
-		d.resize(at + sizeof(T));
-		memcpy(d.data() + at, &x, sizeof(T));
-	}
-};
-struct WireReader {
-	const char *p;
-	size_t left;
-	bool ok = true;
-	WireReader(const std::vector<char> &d, size_t from = 0) : p(d.data() + from), left(d.size() - from) {}
-	template <class T> T get()
-	{
-		T x{};
-		if (left < sizeof(T)) {
-			ok = false;
-			left = 0;
-			return x;
-		}
-		memcpy(&x, p, sizeof(T));
-		p += sizeof(T);
-		left -= sizeof(T);
-		return x;
-	}
+	bool operator==(const Request &) const = default;
 };
 
 // a value a pull wants (PullMsg), and what of it (PullMode; question: a name alone, PullMode::ask)
@@ -398,6 +376,7 @@ struct PullItem {
 		const int k = i - first;
 		return k >= 0 && i < count && k / 8 < (int)pieces.size() && (pieces[k / 8] >> (k % 8) & 1);
 	}
+	bool operator==(const PullItem &) const = default;
 };
 // A poll's data (PollMsg)
 // A poll carries at most this many tokens (512 bytes): a node that lacks more has the rest in the polls after
@@ -413,6 +392,7 @@ struct PollData {
 	std::vector<int32_t> tokens;
 	std::vector<int> about;
 	std::vector<int> locations;	// of the checkpoint of the node's shard the attempt starts from
+	bool operator==(const PollData &) const = default;
 };
 inline PullItem question(const ValueName &n)
 {
@@ -436,6 +416,7 @@ struct NodeProgress {
 struct Snapshot {
 	int32_t M = -1, last = -1, n_past = 0;
 	std::vector<char> blob;		// the compute side's
+	bool operator==(const Snapshot &) const = default;
 };
 std::vector<char> pack_snapshot(const Snapshot &s);
 bool unpack_snapshot(const std::vector<char> &d, Snapshot &s);
@@ -444,7 +425,9 @@ std::vector<char> pack_inner(const Msg &m);	// MsgKind::relay's data: the header
 bool unpack_inner(const std::vector<char> &d, Msg &m);
 
 // ---- One type a kind of message: what a message of its kind says beyond the header's own fields (wire.h). encode
-// writes it into a message and decode reads it out (msg.cpp); they alone read or write the header's fields whose
+// writes it into a message and decode reads it out, both by the one list of its fields (msg.cpp: wire), which also
+// gives the least bytes each thing takes, so that a count in the data is checked before anything is made of it; a
+// message read back is equal (==) to the one written. They alone read or write the header's fields whose
 // meaning depends on the kind (aux, aux2, pos, to, step, flags, T). What a message does not say is the header's as
 // made (make_msg); heard_flag is left as it is. A duration is whole milliseconds, -1 when not said; on the wire 1 + it, at
 // most INT32_MAX, 0 when not said. Of the kinds whose data passes untouched the type is of the header alone.
@@ -463,6 +446,7 @@ struct ValueHeader {
 	int64_t in_turn_ms = -1;	// -1: not sent in turn
 	bool made_in_attempt = false;	// a token's
 	int32_t last_stage_step = -1;	// any other value's (-1: not said)
+	bool operator==(const ValueHeader &) const = default;
 };
 void encode(MsgHeader &h, const ValueHeader &v);
 ValueHeader value_header(const MsgHeader &h);
@@ -479,6 +463,7 @@ inline ValueHeader token_header(int32_t step)
 struct BulkHeader {
 	ValueName name;
 	int64_t in_flight_ms = -1;	// -1: not said
+	bool operator==(const BulkHeader &) const = default;
 };
 void encode(MsgHeader &h, const BulkHeader &b);
 BulkHeader bulk_header(const MsgHeader &h);
@@ -493,6 +478,7 @@ ValueName name_of(const MsgHeader &h);
 struct PullMsg {
 	int64_t waited_ms = -1;	// -1: not said
 	std::vector<PullItem> items;
+	bool operator==(const PullMsg &) const = default;
 };
 void encode(Msg &m, const PullMsg &p);
 bool decode(const Msg &m, PullMsg &p);
@@ -523,6 +509,7 @@ struct RecordMsg {
 	int64_t in_flight_ms = -1;	// -1: not said
 	NodeRecord record;
 	std::vector<ValueName> names;
+	bool operator==(const RecordMsg &) const = default;
 };
 void encode(Msg &m, const RecordMsg &r);
 bool decode(const Msg &m, RecordMsg &r);
@@ -538,6 +525,7 @@ struct RecordsOfMsg {
 	int64_t counter_here = -1;	// -1: not such an answer
 	bool answers_ready = false;
 	std::vector<RecordOf> records;
+	bool operator==(const RecordsOfMsg &) const = default;
 };
 void encode(Msg &m, const RecordsOfMsg &r);
 bool decode(const Msg &m, RecordsOfMsg &r);
@@ -548,6 +536,7 @@ bool decode(const Msg &m, RecordsOfMsg &r);
 struct VersionsMsg {
 	bool answer = false;	// rec_versions2
 	std::vector<GroupVersions> groups;
+	bool operator==(const VersionsMsg &) const = default;
 };
 void encode(Msg &m, const VersionsMsg &v);
 bool decode(const Msg &m, int N, VersionsMsg &v);
@@ -555,6 +544,7 @@ bool decode(const Msg &m, int N, VersionsMsg &v);
 // fewer than `groups`.
 struct DigestMsg {
 	std::vector<uint64_t> digests;
+	bool operator==(const DigestMsg &) const = default;
 };
 void encode(Msg &m, const DigestMsg &d);
 bool decode(const Msg &m, int groups, DigestMsg &d);
@@ -581,6 +571,7 @@ struct PollMsg {
 	bool forward = false;		// flags = poll_forward: the node passes it on to its shard
 	bool forwarded = false;		// flags = poll_forwarded: passed on by a node, not answered
 	PollData data;
+	bool operator==(const PollMsg &) const = default;
 };
 void encode(Msg &m, const PollMsg &p);
 bool decode(const Msg &m, PollMsg &p);
@@ -592,6 +583,7 @@ struct AssignMsg {
 	int32_t shard = -1;
 	uint64_t version = 0;
 	std::vector<NodeProgress> farthest;
+	bool operator==(const AssignMsg &) const = default;
 };
 // MsgKind::shard or MsgKind::rows without data: `name`, asked of the node's storage, is not given now, and why (aux): the
 // storage holds none of it (not_stored: ask another node), or the node gives as many as it may at once and this one waits
@@ -601,6 +593,7 @@ struct NotGiven {
 	ValueName name;
 	int32_t why = not_stored;
 	uint32_t wait_ms = 0;
+	bool operator==(const NotGiven &) const = default;
 };
 void encode(Msg &m, const NotGiven &s);
 bool decode(const Msg &m, NotGiven &s);	// false: a piece, not this
@@ -611,6 +604,7 @@ struct RowsAsk {
 	PullItem what;
 	int32_t T = 0;
 	std::vector<int32_t> tokens;
+	bool operator==(const RowsAsk &) const = default;
 };
 void encode(Msg &m, const RowsAsk &a);
 bool decode(const Msg &m, RowsAsk &a);	// false: not of v_rows, or not whole
@@ -621,6 +615,7 @@ bool decode(const Msg &m, AssignMsg &a);
 // farther on is of use
 struct KvCacheAskMsg {
 	int32_t done = no_step;
+	bool operator==(const KvCacheAskMsg &) const = default;
 };
 void encode(Msg &m, const KvCacheAskMsg &r);
 KvCacheAskMsg kv_cache_ask(const Msg &m);
@@ -630,6 +625,7 @@ KvCacheAskMsg kv_cache_ask(const Msg &m);
 struct RelayHeader {
 	int32_t to = -1;
 	NetworkAddress carried;
+	bool operator==(const RelayHeader &) const = default;
 };
 void encode(MsgHeader &h, const RelayHeader &r);
 RelayHeader relay_header(const MsgHeader &h);
