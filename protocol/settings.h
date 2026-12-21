@@ -8,12 +8,13 @@
 
 namespace protocol {
 
-// The defaults: those measured on 224 shards of 200 MiB nodes on 100 Mbit links (docs/results/runtime-240-nodes.md).
+// Where each default comes from (derived as a run starts, chosen and why, or not yet derived): docs/protocol.md, "Settings".
 struct Settings {
 	// The times and sizes the protocol goes by
 	double tick_ms = 25;		// the protocol is ticked at least this often
-	double poll_ms = 1000;		// the poll period: a node tells its record, a coordinator polls for records
-	double failure_timeout_ms = 4000;	// silent this long: failed. The one time that judges a fault
+	double poll_ms = 1000;		// the poll period: a node retells its news and asks of the silent it relies on; a
+					// coordinator polls
+	double failure_timeout_ms = 4000;	// asked and not heard of this long: failed. The one time that judges a fault
 	int backoff_max = 16;		// a failed node is polled every 2, 4, 8 ... periods up to this (0: every period)
 	double expire_s = 600;		// a request no coordinator asked about this long is dropped
 	double load_retry_ms = 5000;	// a node whose home shard could not be loaded loads it again after this long

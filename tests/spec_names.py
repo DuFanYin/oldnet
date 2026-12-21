@@ -1,11 +1,13 @@
 """The protocol's spec and its code name the same things: a table says where each name of the spec is.
 
   tests/spec_names.py [--logs]   exit 0 if spec/conformance/code.tsv names every top-level name of
-                                 spec/integrated/Integrated.tla and nothing else, and each symbol it gives is defined in
-                                 the file it gives; with --logs, also that the protocol writes each transition log
-                                 action it gives (the action's name, a string in protocol/'s code), writes a spec
-                                 action's line in the functions the table gives for it alone, and that each of those
-                                 functions writes one; else each one that does not hold, and exit 1
+                                 spec/integrated/Integrated.tla and nothing else, each symbol it gives is defined in
+                                 the file it gives, and docs/protocol.md's table of the actions is the one the table
+                                 makes; with --logs, also that the protocol writes each transition log action it gives
+                                 (the action's name, a string in protocol/'s code), writes a spec action's line in the
+                                 functions the table gives for it alone, and that each of those functions writes one;
+                                 else each one that does not hold, and exit 1
+  tests/spec_names.py --table    write that table of the actions into docs/protocol.md
 
 A name of the spec is an action (a transition of the protocol), a definition (a conclusion the protocol draws), the
 world's (what the simulation does or knows: faults, the ground truth) or the spec's own (constants, helpers, ghosts,
@@ -21,6 +23,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = ROOT / "spec/integrated/Integrated.tla"
 TABLE = ROOT / "spec/conformance/code.tsv"
+DOC = ROOT / "docs/protocol.md"
+# where docs/protocol.md's table of the actions is, between these lines
+DOC_FROM = "<!-- the spec's actions, made of spec/conformance/code.tsv: tests/spec_names.py --table -->"
+DOC_TO = "<!-- end of the spec's actions -->"
 KINDS = ("action", "definition", "world", "spec")
 PUSHING = "protocol/node/pushing/"
 
@@ -62,17 +68,37 @@ def logs_written(text):
     return out
 
 
-def main(logs):
+def actions_table(rows):
+    """docs/protocol.md's table of the spec's actions: each, what it does, and where it is (a function a participant)"""
+    out = ["| action | what it does | where |", "|---|---|---|"]
+    for name, (_i, kind, code, _log, what) in rows.items():
+        if kind == "action":
+            where = ", ".join(f"`{p.partition(':')[2]}` (`{p.partition(':')[0]}`)" for p in code.split(" ; "))
+            out.append(f"| `{name}` | {what} | {where} |")
+    return "\n".join(out)
+
+
+def doc_parts():
+    """docs/protocol.md before its table of the actions (with the line that begins it), the table, and after it"""
+    text = DOC.read_text()
+    a, b = text.find(DOC_FROM), text.find(DOC_TO)
+    if a < 0 or b < a:
+        return None
+    a += len(DOC_FROM) + 1
+    return text[:a], text[a:b].rstrip("\n"), text[b:]
+
+
+def main(logs, table=False):
     errors = []
     rows = {}
     for i, line in enumerate(TABLE.read_text().splitlines(), 1):
         if not line.strip() or line.startswith("#"):
             continue
         f = line.split("\t")
-        if len(f) != 4:
-            errors.append(f"code.tsv:{i}: {len(f)} fields, not 4")
+        if len(f) != 5:
+            errors.append(f"code.tsv:{i}: {len(f)} fields, not 5")
             continue
-        name, kind, code, log = f
+        name, kind, code, log, what = f
         if name in rows:
             errors.append(f"code.tsv:{i}: {name} twice")
         if kind not in KINDS:
@@ -81,7 +107,21 @@ def main(logs):
             errors.append(f"code.tsv:{i}: {name}: an {kind} has a place in the code")
         if kind == "spec" and (code != "-" or log != "-"):
             errors.append(f"code.tsv:{i}: {name}: the spec's own has no code and no log")
-        rows[name] = (i, kind, code, log)
+        if (kind == "action") == (what == "-"):
+            errors.append(f"code.tsv:{i}: {name}: what it does is said of an action alone")
+        rows[name] = (i, kind, code, log, what)
+
+    parts = doc_parts()
+    if table:
+        if errors or not parts:
+            print(*errors, "docs/protocol.md: no place for the table" if not parts else "", sep="\n")
+            return 1
+        DOC.write_text(parts[0] + actions_table(rows) + "\n" + parts[2])
+        return 0
+    if not parts:
+        errors.append("docs/protocol.md: no table of the spec's actions (between its two lines: DOC_FROM, DOC_TO)")
+    elif parts[1] != actions_table(rows):
+        errors.append("docs/protocol.md: its table of the spec's actions is not code.tsv's (spec_names.py --table)")
 
     names = spec_names()
     for n in sorted(names - rows.keys()):
@@ -90,7 +130,7 @@ def main(logs):
         errors.append(f"code.tsv:{rows[n][0]}: {n} is not a name of Integrated.tla")
 
     texts = {}
-    for name, (i, _kind, code, _log) in rows.items():
+    for name, (i, _kind, code, _log, _what) in rows.items():
         if code == "-":
             continue
         for place in code.split(" ; "):
@@ -107,14 +147,14 @@ def main(logs):
 
     if logs:
         protocol = "\n".join(p.read_text() for p in (ROOT / "protocol").rglob("*.cpp"))
-        for name, (i, _kind, _code, log) in rows.items():
+        for name, (i, _kind, _code, log, _what) in rows.items():
             for action in log.split(", ") if log != "-" else []:
                 if f'"{action}"' not in protocol:
                     errors.append(f"code.tsv:{i}: {name}: the protocol writes no {action}")
         # a spec action's line is the transition itself: written where the table says the action is, nowhere else, and
         # by each function the table gives for it
         where = {}
-        for _i, kind, code, log in rows.values():
+        for _i, kind, code, log, _what in rows.values():
             if kind == "action" and log != "-":
                 for action in log.split(", "):
                     where.setdefault(action, set()).update(place.partition(":")[2] for place in code.split(" ; "))
@@ -125,7 +165,7 @@ def main(logs):
                 if action in where and function not in where[action]:
                     errors.append(f"{p.relative_to(ROOT)}:{line}: {action} is written in {function}, not in what "
                                   f"code.tsv gives ({', '.join(sorted(where[action]))})")
-        for name, (i, kind, code, log) in rows.items():
+        for name, (i, kind, code, log, _what) in rows.items():
             if kind == "action" and log != "-":
                 for place in code.split(" ; "):
                     function = place.partition(":")[2]
@@ -138,4 +178,4 @@ def main(logs):
 
 
 if __name__ == "__main__":
-    sys.exit(main("--logs" in sys.argv[1:]))
+    sys.exit(main("--logs" in sys.argv[1:], "--table" in sys.argv[1:]))

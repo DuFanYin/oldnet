@@ -31,6 +31,8 @@ The system:
 - [system.md](docs/system.md): the big picture and a map of the code.
 - [compute.md](docs/compute.md): how the nodes divide the model's computation, how memory is budgeted, and how a node behaves like a slower device.
 - [protocol.md](docs/protocol.md): how nodes and coordinators keep requests going through failures.
+- [embedding.md](docs/embedding.md): how another system gives the protocol its network, compute and storage.
+- [models.md](docs/models.md): every model a number is predicted by: survival, a token's time, memory, the link, recovery.
 - [simulation/](docs/simulation/README.md): the simulator, its scenarios, and its random failure runs.
 
 The emulator and the experiments:

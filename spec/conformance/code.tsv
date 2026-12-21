@@ -1,111 +1,112 @@
 # Where each name of Integrated.tla is in the code (tests/spec_names.py checks this file).
-# name	kind	code	log
+# name	kind	code	log	what
 # kind: action (a transition of the protocol), definition (a conclusion the protocol draws), world (what the
 # simulation does or knows: faults, the ground truth), spec (the spec's own: constants, helpers, ghosts,
-# properties, fairness). code: file:Symbol, one per participant, separated by " ; ".
+# properties, fairness). code: file:Symbol, one per participant, separated by " ; ". what: of an action, what it does
+# (docs/protocol.md's table of the actions is made of it: tests/spec_names.py --table).
 # log: the transition log's actions for it (records/trace contract; each line action=<name>), separated by ", "; "-" for none.
 # An action's line is written by each function given for it and by no other (tests/spec_names.py --logs): Assign's by
 # the coordinator as it sends the assignment (SendAssignment) and by the node as it takes it (Assign). DropValues' Drop
 # is written by the hook RequestActions::learn sets in ValueStore, wherever values go.
-NONE	spec	-	-
-Nodes	spec	-	-
-Stages	spec	-	-
-Shards	spec	-	-
-Steps	spec	-	-
-LAST	spec	-	-
-StageOf	definition	protocol/layout.h:stage	-
-ShardsOf	spec	-	-
-Home	definition	protocol/layout.h:home	-
-Output	spec	-	-
-Part	spec	-	-
-Handed	spec	-	-
-HandPart	spec	-	-
-HandSum	spec	-	-
-IsToken	spec	-	-
-MaxOf	spec	-	-
-MinOf	spec	-	-
-vars	spec	-	-
-Believed	definition	protocol/node/membership/contacts.h:alive ; protocol/coordinator/node_view.h:failed	DeclareFailed, HeardAgain
-IsUp	world	simulator/cluster/simulated_cluster.h:takes_part	-
-Serves	definition	protocol/node/assignment/assignment.h:shard	-
-Ended	definition	protocol/collected_tokens.h:done	-
-TokenCollected	definition	protocol/collected_tokens.h:CollectedTokens	-
-HeldUp	world	-	-
-HeldBelieved	definition	protocol/node/request/locations.cpp:locations	-
-CacheAvailable	definition	protocol/node/request/kv_cache_chain.cpp:start_source	-
-StoredBelieved	definition	protocol/coordinator/decisions.cpp:ShardSummary::stored	-
-WorksFrom	definition	protocol/node/request/node_request.h:works_from	-
-ShardProgress	definition	protocol/coordinator/decisions.cpp:lowest_progress	-
-WillMake	definition	protocol/node/values/lost.cpp:lost	-
-PartLost	definition	protocol/node/values/lost.cpp:lost	-
-OutputLost	definition	protocol/node/values/lost.cpp:lost	-
-HandPartLost	definition	protocol/node/values/lost.cpp:lost	-
-HandedLost	definition	protocol/node/values/lost.cpp:lost	-
-InputLost	definition	protocol/node/values/lost.cpp:lost	-
-CanProgressFrom	definition	protocol/node/request/node_request.h:can_progress_from	-
-OutputUsed	definition	protocol/coordinator/decisions.cpp:ShardSummary::must_make	-
-MustMake	definition	protocol/coordinator/decisions.cpp:ShardSummary::must_make	-
-LowestProgress	definition	protocol/coordinator/decisions.cpp:lowest_progress	-
-LowWatermark	definition	protocol/node/membership/peer_records.h:low_watermark	-
-NodeCanProgress	definition	protocol/node/request/node_request.h:node_can_progress	CanProgress
-Stalled	definition	protocol/coordinator/decisions.cpp:ShardSummary::stalled	-
-InRetention	definition	protocol/settings.h:retention_of	-
-Retains	definition	protocol/node/values/value_store.cpp:ValueStore::drop_outside_retention	-
-DropValues	definition	protocol/node/request/actions.cpp:RequestActions::drop_values	Drop
-W0	spec	-	-
-ActualProgress	world	-	-
-Init	spec	-	-
-NoGhost	spec	-	-
-Fault	spec	-	-
-OnShard	definition	protocol/node/assignment/assignment.h:shard	-
-InputThere	definition	protocol/node/step/step_computation.cpp:StepComputation::has_input	-
-OutputThere	definition	protocol/node/step/step_computation.cpp:StepComputation::missing	-
-Took	spec	-	-
-Made	spec	-	-
-MakePart	action	protocol/node/request/computing.cpp:Computing::make_part ; protocol/node/request/computing.cpp:Computing::make_head_part	MakePart
-Finish	action	protocol/node/request/computing.cpp:Computing::finish	Finish
-ValuesFollowing	definition	protocol/node/request/actions.cpp:RequestActions::follow	-
-Follow	action	protocol/node/request/actions.cpp:RequestActions::follow	Follow
-TakeStart	action	protocol/node/request/kv_cache_chain.cpp:KvCacheChain::take_start ; protocol/node/request/kv_cache_chain.cpp:KvCacheChain::take_start_from	TakeStart
-CatchUp	action	protocol/node/request/kv_cache_chain.cpp:KvCacheChain::catch_up	CatchUp
-Save	action	protocol/node/request/kv_cache_chain.cpp:KvCacheChain::save	Save
-CoordinatorThere	spec	-	-
-CollectToken	action	protocol/coordinator/coordinator.cpp:Coordinator::collect_token	CollectToken
-Advance	action	protocol/coordinator/coordinator.cpp:Coordinator::advance	Advance
-NewStart	definition	protocol/coordinator/coordinator.cpp:Coordinator::recompute	-
-Recompute	action	protocol/coordinator/coordinator.cpp:Coordinator::recompute	Recompute
-Rank	definition	protocol/node/assignment/assignment.cpp:Assignment::refuses	-
-Before	definition	protocol/node/assignment/assignment.cpp:Assignment::refuses	-
-LeaveOK	definition	protocol/node/assignment/assignment.cpp:Assignment::refuses	-
-Moves	spec	-	-
-Assign	action	protocol/coordinator/coordinator.cpp:Coordinator::assign ; protocol/node/node_records.cpp:Node::assign	Assign, SendAssignment
-Order	definition	protocol/succession.cpp:succession_before	-
-Spare	definition	protocol/node/assignment/assignment.cpp:Assignment::spare	-
-CoordinatorHeard	definition	protocol/node/membership/request_coordinators.h:heard_from	-
-TakeOver	action	protocol/node/node_records.cpp:Node::take_over	TakeOver
-EarlyTakeOver	action	protocol/node/node_records.cpp:Node::take_over	TakeOver
-StepDown	action	protocol/node/node_records.cpp:Node::step_down	StepDown
-PullRequest	action	protocol/node/request/actions.cpp:RequestActions::pull_request	PullRequest
-Stop	world	simulator/cluster/simulated_cluster.cpp:SimulatedCluster::stop	-
-DeclareFailed	world	-	-
-Restart	world	simulator/cluster/simulated_cluster.cpp:SimulatedCluster::restart	-
-Wipe	world	simulator/cluster/simulated_cluster.cpp:SimulatedCluster::restart	-
-Misjudge	world	simulator/cluster/simulated_cluster.cpp:SimulatedCluster::add_cut	-
-HeardAgain	world	simulator/cluster/simulated_cluster.cpp:SimulatedCluster::remove_cut	-
-Progress	spec	-	-
-Next	spec	-	-
-Spec	spec	-	-
-FairNode	spec	-	-
-FairCoordinator	spec	-	-
-Fairness	spec	-	-
-FairSpec	spec	-	-
-Finished	spec	-	-
-Feasible	spec	-	-
-NoStall	spec	-	-
-Live	spec	-	-
-AtMostOneRecomputeAfterLastFault	spec	-	-
-NoMove	spec	-	-
-NothingLeft	spec	-	-
-I	spec	-	-
-IdealSafe	spec	-	-
-IdealLive	spec	-	-
+NONE	spec	-	-	-
+Nodes	spec	-	-	-
+Stages	spec	-	-	-
+Shards	spec	-	-	-
+Steps	spec	-	-	-
+LAST	spec	-	-	-
+StageOf	definition	protocol/layout.h:stage	-	-
+ShardsOf	spec	-	-	-
+Home	definition	protocol/layout.h:home	-	-
+Output	spec	-	-	-
+Part	spec	-	-	-
+Handed	spec	-	-	-
+HandPart	spec	-	-	-
+HandSum	spec	-	-	-
+IsToken	spec	-	-	-
+MaxOf	spec	-	-	-
+MinOf	spec	-	-	-
+vars	spec	-	-	-
+Believed	definition	protocol/node/membership/contacts.h:alive ; protocol/coordinator/node_view.h:failed	DeclareFailed, HeardAgain	-
+IsUp	world	simulator/cluster/simulated_cluster.h:takes_part	-	-
+Serves	definition	protocol/node/assignment/assignment.h:shard	-	-
+Ended	definition	protocol/collected_tokens.h:done	-	-
+TokenCollected	definition	protocol/collected_tokens.h:CollectedTokens	-	-
+HeldUp	world	-	-	-
+HeldBelieved	definition	protocol/node/request/locations.cpp:locations	-	-
+CacheAvailable	definition	protocol/node/request/kv_cache_chain.cpp:start_source	-	-
+StoredBelieved	definition	protocol/coordinator/decisions.cpp:ShardSummary::stored	-	-
+WorksFrom	definition	protocol/node/request/node_request.h:works_from	-	-
+ShardProgress	definition	protocol/coordinator/decisions.cpp:lowest_progress	-	-
+WillMake	definition	protocol/node/values/lost.cpp:lost	-	-
+PartLost	definition	protocol/node/values/lost.cpp:lost	-	-
+OutputLost	definition	protocol/node/values/lost.cpp:lost	-	-
+HandPartLost	definition	protocol/node/values/lost.cpp:lost	-	-
+HandedLost	definition	protocol/node/values/lost.cpp:lost	-	-
+InputLost	definition	protocol/node/values/lost.cpp:lost	-	-
+CanProgressFrom	definition	protocol/node/request/node_request.h:can_progress_from	-	-
+OutputUsed	definition	protocol/coordinator/decisions.cpp:ShardSummary::must_make	-	-
+MustMake	definition	protocol/coordinator/decisions.cpp:ShardSummary::must_make	-	-
+LowestProgress	definition	protocol/coordinator/decisions.cpp:lowest_progress	-	-
+LowWatermark	definition	protocol/node/membership/peer_records.h:low_watermark	-	-
+NodeCanProgress	definition	protocol/node/request/node_request.h:node_can_progress	CanProgress	-
+Stalled	definition	protocol/coordinator/decisions.cpp:ShardSummary::stalled	-	-
+InRetention	definition	protocol/settings.h:retention_of	-	-
+Retains	definition	protocol/node/values/value_store.cpp:ValueStore::drop_outside_retention	-	-
+DropValues	definition	protocol/node/request/actions.cpp:RequestActions::drop_values	Drop	-
+W0	spec	-	-	-
+ActualProgress	world	-	-	-
+Init	spec	-	-	-
+NoGhost	spec	-	-	-
+Fault	spec	-	-	-
+OnShard	definition	protocol/node/assignment/assignment.h:shard	-	-
+InputThere	definition	protocol/node/step/step_computation.cpp:StepComputation::has_input	-	-
+OutputThere	definition	protocol/node/step/step_computation.cpp:StepComputation::missing	-	-
+Took	spec	-	-	-
+Made	spec	-	-	-
+MakePart	action	protocol/node/request/computing.cpp:Computing::make_part ; protocol/node/request/computing.cpp:Computing::make_head_part	MakePart	a node makes its part of a step from the step before's sum and its input, when it cannot finish the step at once
+Finish	action	protocol/node/request/computing.cpp:Computing::finish	Finish	a node finishes a step: its own part and the sum (held, or added up of the other shards' parts)
+ValuesFollowing	definition	protocol/node/request/actions.cpp:RequestActions::follow	-	-
+Follow	action	protocol/node/request/actions.cpp:RequestActions::follow	Follow	a node hears of a greater attempt and follows it: it drops its KV cache and its values but the tokens
+TakeStart	action	protocol/node/request/kv_cache_chain.cpp:KvCacheChain::take_start ; protocol/node/request/kv_cache_chain.cpp:KvCacheChain::take_start_from	TakeStart	a node of the attempt with no KV cache takes the attempt's start (from storage, another node, or the empty KV cache)
+CatchUp	action	protocol/node/request/kv_cache_chain.cpp:KvCacheChain::catch_up	CatchUp	a node with no KV cache, or more than a step behind a node of its shard, takes that node's KV cache
+Save	action	protocol/node/request/kv_cache_chain.cpp:KvCacheChain::save	Save	a checkpoint is written to a node's storage
+CoordinatorThere	spec	-	-	-
+CollectToken	action	protocol/coordinator/coordinator.cpp:Coordinator::collect_token	CollectToken	the coordinator collects a step's token
+Advance	action	protocol/coordinator/coordinator.cpp:Coordinator::advance	Advance	the coordinator raises the completed checkpoint: every shard's is in storage, and its step's token collected
+NewStart	definition	protocol/coordinator/coordinator.cpp:Coordinator::recompute	-	-
+Recompute	action	protocol/coordinator/coordinator.cpp:Coordinator::recompute	Recompute	a shard is stalled: the coordinator starts a new attempt, from the completed checkpoint or the empty KV cache
+Rank	definition	protocol/node/assignment/assignment.cpp:Assignment::refuses	-	-
+Before	definition	protocol/node/assignment/assignment.cpp:Assignment::refuses	-	-
+LeaveOK	definition	protocol/node/assignment/assignment.cpp:Assignment::refuses	-	-
+Moves	spec	-	-	-
+Assign	action	protocol/coordinator/coordinator.cpp:Coordinator::assign ; protocol/node/node_records.cpp:Node::assign	Assign, SendAssignment	the coordinator puts a node on a shard no node serves, and the node takes it
+Order	definition	protocol/succession.cpp:succession_before	-	-
+Spare	definition	protocol/node/assignment/assignment.cpp:Assignment::spare	-	-
+CoordinatorHeard	definition	protocol/node/membership/request_coordinators.h:heard_from	-	-
+TakeOver	action	protocol/node/node_records.cpp:Node::take_over	TakeOver	a node takes the coordinator's role over, no coordinator heard of
+EarlyTakeOver	action	protocol/node/node_records.cpp:Node::take_over	TakeOver	a misjudged silence: a node takes the role over while a coordinator is up
+StepDown	action	protocol/node/node_records.cpp:Node::step_down	StepDown	a coordinator steps down for one before it in the order of succession
+PullRequest	action	protocol/node/request/actions.cpp:RequestActions::pull_request	PullRequest	a node that lacks the request pulls it
+Stop	world	simulator/cluster/simulated_cluster.cpp:SimulatedCluster::stop	-	-
+DeclareFailed	world	-	-	-
+Restart	world	simulator/cluster/simulated_cluster.cpp:SimulatedCluster::restart	-	-
+Wipe	world	simulator/cluster/simulated_cluster.cpp:SimulatedCluster::restart	-	-
+Misjudge	world	simulator/cluster/simulated_cluster.cpp:SimulatedCluster::add_cut	-	-
+HeardAgain	world	simulator/cluster/simulated_cluster.cpp:SimulatedCluster::remove_cut	-	-
+Progress	spec	-	-	-
+Next	spec	-	-	-
+Spec	spec	-	-	-
+FairNode	spec	-	-	-
+FairCoordinator	spec	-	-	-
+Fairness	spec	-	-	-
+FairSpec	spec	-	-	-
+Finished	spec	-	-	-
+Feasible	spec	-	-	-
+NoStall	spec	-	-	-
+Live	spec	-	-	-
+AtMostOneRecomputeAfterLastFault	spec	-	-	-
+NoMove	spec	-	-	-
+NothingLeft	spec	-	-	-
+I	spec	-	-	-
+IdealSafe	spec	-	-	-
+IdealLive	spec	-	-	-

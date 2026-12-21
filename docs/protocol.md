@@ -372,6 +372,29 @@ A few rules keep the layers so:
 - A fact that follows from one unit's state as it changes is kept by that unit's transitions (how far the last stage is, kept by `PeerRecords` as the records come, never lower in an attempt when one goes, since every event asks it several times and a walk over every node's record would grow with the network; the bytes a request's values hold, the least step of one and the stages of those the node made, kept by `ValueStore` as values come and go, since every event measures them and a walk would grow with what a node keeps; the plan of the all-reduce being computed, made by `StepComputation` where the all-reduce's shape is set, and which of the values it gathers are kept and their bytes, kept by `ValueStore` as values come and go for the names the plan gives it when it is made (`StepComputation`'s transitions are given the values kept), since every value that comes reads them; how far each sender of a value coming in pieces has passed, kept by `IncomingValue` as its pieces come); a fact that takes work across units is worked out where a conclusion uses it, not ahead for every caller.
 - A unit or a rule holds only the references it uses, and a function makes one decision.
 
+### The spec's actions in the code
+
+The spec (`spec/integrated/Integrated.tla`) is the protocol's core. Each of its actions is one function of each participant that takes it, a node's or a coordinator's, and that function writes the action's line in the transition log; `spec/conformance/code.tsv` says where each name of the spec is, and `tests/spec_names.py` checks it, and that this table is the one it makes. The rest of the code is how the core is made to go fast and to survive: delivery, pushing, the transport.
+
+<!-- the spec's actions, made of spec/conformance/code.tsv: tests/spec_names.py --table -->
+| action | what it does | where |
+|---|---|---|
+| `MakePart` | a node makes its part of a step from the step before's sum and its input, when it cannot finish the step at once | `Computing::make_part` (`protocol/node/request/computing.cpp`), `Computing::make_head_part` (`protocol/node/request/computing.cpp`) |
+| `Finish` | a node finishes a step: its own part and the sum (held, or added up of the other shards' parts) | `Computing::finish` (`protocol/node/request/computing.cpp`) |
+| `Follow` | a node hears of a greater attempt and follows it: it drops its KV cache and its values but the tokens | `RequestActions::follow` (`protocol/node/request/actions.cpp`) |
+| `TakeStart` | a node of the attempt with no KV cache takes the attempt's start (from storage, another node, or the empty KV cache) | `KvCacheChain::take_start` (`protocol/node/request/kv_cache_chain.cpp`), `KvCacheChain::take_start_from` (`protocol/node/request/kv_cache_chain.cpp`) |
+| `CatchUp` | a node with no KV cache, or more than a step behind a node of its shard, takes that node's KV cache | `KvCacheChain::catch_up` (`protocol/node/request/kv_cache_chain.cpp`) |
+| `Save` | a checkpoint is written to a node's storage | `KvCacheChain::save` (`protocol/node/request/kv_cache_chain.cpp`) |
+| `CollectToken` | the coordinator collects a step's token | `Coordinator::collect_token` (`protocol/coordinator/coordinator.cpp`) |
+| `Advance` | the coordinator raises the completed checkpoint: every shard's is in storage, and its step's token collected | `Coordinator::advance` (`protocol/coordinator/coordinator.cpp`) |
+| `Recompute` | a shard is stalled: the coordinator starts a new attempt, from the completed checkpoint or the empty KV cache | `Coordinator::recompute` (`protocol/coordinator/coordinator.cpp`) |
+| `Assign` | the coordinator puts a node on a shard no node serves, and the node takes it | `Coordinator::assign` (`protocol/coordinator/coordinator.cpp`), `Node::assign` (`protocol/node/node_records.cpp`) |
+| `TakeOver` | a node takes the coordinator's role over, no coordinator heard of | `Node::take_over` (`protocol/node/node_records.cpp`) |
+| `EarlyTakeOver` | a misjudged silence: a node takes the role over while a coordinator is up | `Node::take_over` (`protocol/node/node_records.cpp`) |
+| `StepDown` | a coordinator steps down for one before it in the order of succession | `Node::step_down` (`protocol/node/node_records.cpp`) |
+| `PullRequest` | a node that lacks the request pulls it | `RequestActions::pull_request` (`protocol/node/request/actions.cpp`) |
+<!-- end of the spec's actions -->
+
 ### `protocol/`: what the parties share
 
 The values' graph (`value_roles.h`, `ValueRoles`): who makes each value, who takes it, which values go together on the link, what stands for it, and who pushes it to whom; the variants that make a step faster (slices, the output head through partners) are known here only. How a request is cut into steps (`request_steps.h`); the messages, one type for each kind (`msg.h`); the settings, with a switch for each part that only saves time (`settings.h`); who holds a request's coordinator (`succession.h`); the tokens collected, the coordinator's and the requester's (`collected_tokens.h`); the checkpoints a recomputation may start from (`completed_checkpoint.h`); the one order (`order.h`); pieces, a link and asking through a third node, a node's and a coordinator's alike (`pieces.h`, `link.h`, `relay.h`); what the protocol asks of its surroundings (`io.h`); and the trace's lines (`trace.h`). Every file is listed in [system.md](system.md#protocol-what-the-actors-share).
@@ -503,31 +526,31 @@ In layers too: its view of the nodes, the two decisions, then the coordinator it
 
 ## Settings
 
-The protocol's settings are `Settings` in `protocol/settings.h`, set by name: `set <name> <value>` in the plan file, or `--set name=value` to `experiments.run` and `simulate`. The defaults were measured on 240 compute nodes of 200 MiB on 100 Mbit links, each with one slow core (as estimated then, 22.4 times slower than a host thread), performing close to a Milk-V Duo 256M: 224 shards ([results/runtime-240-nodes.md](results/runtime-240-nodes.md#the-settings)).
+The protocol's settings are `Settings` in `protocol/settings.h`, set by name: `set <name> <value>` in the plan file, or `--set name=value` to `experiments.run` and `simulate`. Each default says where it comes from: derived (from the link, the layout or a node's memory, as a run starts: `derive_times`, the budget), chosen (an engineering choice, for the reason given), or not yet derived (the value the earlier runs on a rack network settled on, to be derived from the network's and the nodes' facts).
 
-| setting | default | what |
-|---|---|---|
-| `poll_ms` | 1000 | the poll period: a node tells its news once more, sends its digest, and asks for the records of silent nodes it relies on; a coordinator polls |
-| `failure_timeout_ms` | 4000 | asked and not heard of this long: failed (a request's coordinator not heard of this long: taken over) |
-| `missing_timeout_ms` | 20, or more from the link | nothing awaited arrived this long: pull what is missing, ask about what has not come. The nodes that make a value make it within this of each other (the one that pushes it sends more, and is later). Unless set, more where the network puts more between two pieces of one value to one taker: the jitter's span and the most datagrams a node's run puts between them (a partial sum's slices to the other ranks, each `datagram_copies` times), at the link's rate up |
-| `trip_ms` | from the link (24) | a message from one node to another has arrived by then. A node none of whose answers has been timed yet is waited for twice this (a round trip); a value pulled whole this long after it was made (plus its bytes at `trip_mbit`) shows a push did not arrive. Unless set, one way and the jitter's span |
-| `ask_after_ms` | 500 | an input or a token not known to be made is asked about after this long |
-| `retention_steps`, `steps_in_flight` | 16, 16 | decode steps: values kept until the low watermark is this many steps on (retention); stage 0 at most this many ahead of the last stage |
-| `retention_chunks`, `chunks_in_flight` | 16, one a stage | the same for a prompt's chunks; a node takes the most that fit its memory, up to these. One chunk in flight a stage keeps every stage busy, short only of a chunk's trips between stages when the stages are equally fast |
-| `chunk_len` | 8 | tokens in a prompt chunk |
-| `early_partials_kb` | 1024 | partial sums that arrive before their all-reduce, kept up to this much |
-| `datagram_copies` | 2 | copies of a value of one datagram, from different nodes where the giving shard has them in groups (it has no parity: a lost one is pulled once its copies are missing too) |
-| `slices_save_ms` | 0 | slices are used only where they end an all-reduce this much sooner on its busiest node (negative: wherever they can, to test; one no saving reaches: every partial sum whole) |
-| `trip_mbit` | from the link (20) | a value pulled whole `trip_ms` after it was made, plus its bytes at this rate, shows a push did not arrive. Unless set, the link's rate up |
-| `checkpoint_every` | 16 | generated tokens between checkpoints (0: none) |
-| `prompt_checkpoints` | on | checkpoints in the prompt too, every `checkpoint_every` chunks |
-| `prompts_at_once` | 1 | requests stage 0 has in their prompt at once (0: no limit) |
-| `expire_s` | 600 | a request no coordinator asked about this long is dropped |
-| `backoff_max` | 16 | a failed node is polled every 2, 4, 8 … periods up to this many (0: every period) |
-| `relays` | 4 | nodes a question is also sent through (a large answer: one) |
-| `tick_ms` | 25 | the protocol is ticked at least this often |
-| `load_retry_ms` | 5000 | a node whose home shard failed to load tries again after this long |
-| `n_ctx` | 0 | positions a node's KV cache holds; a longer request is refused (0: no limit) |
+| setting | default | what | where the default comes from |
+|---|---|---|---|
+| `poll_ms` | 1000 | the poll period: a node tells its news once more, sends its digest, and asks for the records of silent nodes it relies on; a coordinator polls | chosen: a decision waits at most a period, and a period costs a poll a shard |
+| `failure_timeout_ms` | 4000 | asked and not heard of this long: failed (a request's coordinator not heard of this long: taken over) | not yet derived: the longest a node alive takes to answer (a round trip, its core's queue, its longest compute or storage wait), and a margin |
+| `missing_timeout_ms` | 20, or more from the link | nothing awaited arrived this long: pull what is missing, ask about what has not come. The nodes that make a value make it within this of each other (the one that pushes it sends more, and is later). Unless set, more where the network puts more between two pieces of one value to one taker: the jitter's span and the most datagrams a node's run puts between them (a partial sum's slices to the other ranks, each `datagram_copies` times), at the link's rate up | derived from the link: the jitter's span and the datagrams a run puts between two of a value's pieces |
+| `trip_ms` | from the link (24) | a message from one node to another has arrived by then. A node none of whose answers has been timed yet is waited for twice this (a round trip); a value pulled whole this long after it was made (plus its bytes at `trip_mbit`) shows a push did not arrive. Unless set, one way and the jitter's span | derived from the link: one way and the jitter's span |
+| `ask_after_ms` | 500 | an input or a token not known to be made is asked about after this long | chosen: asked sooner, the push answers most of the questions anyway |
+| `retention_steps`, `steps_in_flight` | 16, 16 | decode steps: values kept until the low watermark is this many steps on (retention); stage 0 at most this many ahead of the last stage | chosen, within a node's memory (the budget checks it) |
+| `retention_chunks`, `chunks_in_flight` | 16, one a stage | the same for a prompt's chunks; a node takes the most that fit its memory, up to these. One chunk in flight a stage keeps every stage busy, short only of a chunk's trips between stages when the stages are equally fast | derived by the budget: the most that fit, up to these |
+| `chunk_len` | 8 | tokens in a prompt chunk | chosen with `chunks_in_flight`, by a node's memory |
+| `early_partials_kb` | 1024 | partial sums that arrive before their all-reduce, kept up to this much | chosen, within a node's memory (in the budget) |
+| `datagram_copies` | 2 | copies of a value of one datagram, from different nodes where the giving shard has them in groups (it has no parity: a lost one is pulled once its copies are missing too) | measured: with one copy a token took 36% longer, at 512 nodes and 1% loss ([Parity](#parity)) |
+| `slices_save_ms` | 0 | slices are used only where they end an all-reduce this much sooner on its busiest node (negative: wherever they can, to test; one no saving reaches: every partial sum whole) | chosen: slices wherever they save anything |
+| `trip_mbit` | from the link (20) | a value pulled whole `trip_ms` after it was made, plus its bytes at this rate, shows a push did not arrive. Unless set, the link's rate up | derived from the link: its rate up |
+| `checkpoint_every` | 16 | generated tokens between checkpoints (0: none) | not yet derived: a checkpoint's cost (the snapshot, its write, its copies on the link up) against the steps computed again after a fault |
+| `prompt_checkpoints` | on | checkpoints in the prompt too, every `checkpoint_every` chunks | kept to measure what it saves |
+| `prompts_at_once` | 1 | requests stage 0 has in their prompt at once (0: no limit) | chosen: a request at a time is the study's case |
+| `expire_s` | 600 | a request no coordinator asked about this long is dropped | chosen: far longer than any pause a fault makes |
+| `backoff_max` | 16 | a failed node is polled every 2, 4, 8 … periods up to this many (0: every period) | chosen: a failed node costs little and is found again within this many periods |
+| `relays` | 4 | nodes a question is also sent through (a large answer: one) | chosen: enough paths around a cut, few datagrams more |
+| `tick_ms` | 25 | the protocol is ticked at least this often | chosen: what an event misses waits at most this |
+| `load_retry_ms` | 5000 | a node whose home shard failed to load tries again after this long | chosen: a storage that failed is given time |
+| `n_ctx` | 2048 | positions a node's KV cache holds, at least 1; a longer request is refused | the requests': the longest a request may be (the budget holds its KV cache) |
 
 The features below are on by default. Each can be switched off to measure what it buys:
 

@@ -6,6 +6,7 @@ This page gives the big picture and a map of the code. Two pages go deeper:
 
 - [compute.md](compute.md): how the nodes divide the model's computation between them.
 - [protocol.md](protocol.md): how the nodes and coordinators keep going when nodes fail.
+- [models.md](models.md): the models every predicted number comes from, each with its formula and where it was checked.
 
 ## Roles
 
@@ -200,7 +201,7 @@ A node is its things, the spec's transitions of a request, the rules that get va
 
 | file | what |
 |---|---|
-| `device.h` | the protocol of one device (`Device`): its link up, the coordinators it holds, its node, each made with the others it calls, in that order; the runtime and the simulation each make one for a device and give it its events |
+| `device.h` | the protocol of one device (`Device`): its link up, the coordinators it holds, its node, each made with the others it calls, in that order; the runtime and the simulation each make one for a device and give it its events ([embedding.md](embedding.md): how another system would) |
 | `coordinator_roles.h`, `coordinator_roles.cpp` | the coordinators a device holds beside its node (`CoordinatorRoles`): made when the node takes a role over, given the messages to the coordinator endpoint by request, ended when done or when the node steps down |
 
 #### protocol/: what the actors share
