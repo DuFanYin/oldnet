@@ -31,7 +31,7 @@ static bool read_profile(FakeModel &m, const std::string &path)
 		{ "row_embd_bytes", &m.row_embd_bytes }, { "row_ple_bytes", &m.row_ple_bytes } };
 	const std::map<std::string, size_t *> sizes = { { "hidden_bytes", &m.hidden_bytes }, { "handed_bytes", &m.handed_bytes },
 		{ "partial_bytes", &m.partial_bytes }, { "own_bytes", &m.own_bytes }, { "head_in_bytes", &m.head_in_bytes },
-		{ "work_message", &m.work.message }, { "work_tick", &m.work.tick }, { "work_wake", &m.work.wake }, { "work_call", &m.work.call } };
+		{ "work_message", &m.work.message }, { "work_tick", &m.work.tick }, { "work_call", &m.work.call } };
 	const std::map<std::string, int *> ints = { { "allreduces", &m.allreduces }, { "vocab", &m.vocab },
 		{ "rows_embd", &m.rows_embd }, { "rows_ple", &m.rows_ple }, { "rows_history", &m.rows_history } };
 	std::string line;
@@ -151,19 +151,10 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--tiny-kv-caches") o.host.model.tiny = true;
 		else if (a == "--cold") o.host.model.warm = false;
 		else if (a == "--slow") o.slow.push_back((int)num());
-		// broken on purpose, to check the checks
-		else if (a == "--hold") o.host.bugs.hold = true;
-		else if (a == "--no-recompute") o.no_recompute = true;
-		else if (a == "--no-pulls") o.net.no_pulls = true;
-		else if (a == "--done-at-once") o.done_at_once = true;
 		// the run
 		else if (a == "--fault" && i + 1 < args.size()) o.faults.push_back(args[++i]);
 		else if (a == "--verbose") o.verbose = true;
-		else if (a == "--no-checks") o.checks = false;
 		else if (a == "--protocol-cost") o.protocol_cost = num();
-		else if (a == "--trace" && i + 1 < args.size()) o.trace = args[++i];
-		else if (a == "--oracle") o.oracle = true;
-		else if (a == "--no-oracle") o.oracle = false;
 		else if (a == "--twice") o.twice = true;
 		else if (a == "--suite") o.suite = true;
 		else if (a == "--random") o.random = (int)num();
@@ -200,15 +191,14 @@ std::string describe(const SimulateOptions &o)
 	std::string net;
 	if (o.net.delay_ms != dn.delay_ms || o.net.up_mbit != dn.up_mbit || o.net.down_mbit != dn.down_mbit)
 		net = std::format(" delay-ms {:g} up-mbit {:g} down-mbit {:g}", o.net.delay_ms, o.net.up_mbit, o.net.down_mbit);
-	return std::format("{}x{} replication {} spares {} store {}, n-gen {}, loss {:g}{} jitter-ms {:g} dup {:g} late {:g}{}, cb-ms {:g} late-cb {:g}{}{}{}{}{}{}",
+	return std::format("{}x{} replication {} spares {} store {}, n-gen {}, loss {:g}{} jitter-ms {:g} dup {:g} late {:g}{}, cb-ms {:g} late-cb {:g}{}{}{}{}{}",
 		 o.G, o.P, o.replication, o.spares, o.store, o.n_gen, o.net.loss, o.net.burst > 1 ? std::format(" burst {:g}", o.net.burst) : "",
 		 o.net.jitter_ms, o.net.dup, o.net.late, net,
 		 o.host.model.cb_ms, o.host.bugs.forgotten_answer,
 		 o.host.device.memory > 0 ? " mem-mb " + std::to_string((int)(o.host.device.memory / 1048576)) : "",
 		 o.host.device.storage.mbs != d.device.storage.mbs ? " storage-mbs " + std::to_string(o.host.device.storage.mbs) : "",
 		 o.host.device.storage.ms != d.device.storage.ms ? " storage-ms " + std::to_string(o.host.device.storage.ms) : "",
-		 o.host.device.gbs != d.device.gbs ? " mem-gbs " + std::to_string(o.host.device.gbs) : "", core,
-		 o.set.slices_save_ms < 0 ? " slices whatever they save" : "");
+		 o.host.device.gbs != d.device.gbs ? " mem-gbs " + std::to_string(o.host.device.gbs) : "", core);
 }
 
 }	// namespace simulator

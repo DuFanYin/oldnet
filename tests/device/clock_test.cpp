@@ -22,7 +22,6 @@
 #include "runtime/node/budget.h"
 #include "model/model.h"
 #include "protocol/reduce.h"
-#include "protocol/relay.h"
 #include "runtime/endpoint.h"
 #include "runtime/log.h"
 #include "runtime/net.h"
@@ -52,18 +51,13 @@ TEST(dilated_clock)
 	sleep_ns(20000000);	// the device's 20 ms: the host's 40
 	CHECK(host_ns() - s0 >= 40000000 && device_ns() - d0 >= 20000000 && host_ns() - s0 < 1000000000);
 	Loop loop;
-	const int pa = free_port();
-	const RunPlan plan = plan_of({ pa });
-	HostDevice dev(loop, CoreCosts{});
-	Endpoint a(plan, { at_of(plan, 0) }, loop, dev, test_bufs(plan));
 	uint64_t woke = 0;
-	a.start([](int, Msg &&) {}, [&] {
+	s0 = host_ns();
+	d0 = device_ns();
+	loop.at(d0 + 20000000, [&] {	// a time of the device's clock
 		woke = host_ns();
 		loop.stop();
 	});
-	s0 = host_ns();
-	d0 = device_ns();
-	a.way_out(0).wake_at(d0 + 20000000);
 	loop.run(10000000000ULL, [] {});
 	CHECK(woke >= s0 + 40000000 && woke < s0 + 1000000000);
 	dilate(0, 1);

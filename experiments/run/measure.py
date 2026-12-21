@@ -146,19 +146,19 @@ def budget_of(text):
     return out
 
 
-IN_FLIGHT = re.compile(r"in flight: chunks_in_flight (\d+), steps_in_flight (\d+)")
-NODE_IN_FLIGHT = re.compile(r"node (\d+): budget of stage .*; chunks_in_flight (\d+), steps_in_flight (\d+)")
+IN_FLIGHT = re.compile(r"in flight: steps_in_flight (\d+)[^\n]*\nkept: retention_steps (\d+)")
+NODE_IN_FLIGHT = re.compile(r"node (\d+): budget of stage .*; steps_in_flight (\d+), retention_steps (\d+)")
 
 
 def in_flight_of(text):
-    """(chunks_in_flight, steps_in_flight) that model-info --budget's lines say every node takes, None if they
-    do not say"""
+    """(steps_in_flight, retention_steps) that model-info --budget's lines say every node takes, None if they do
+    not say"""
     m = IN_FLIGHT.search(text)
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
 def node_in_flight(log):
-    """[(chunks_in_flight, steps_in_flight)] that a node's budget lines say it took, one a process it ran"""
+    """[(steps_in_flight, retention_steps)] that a node's budget lines say it took, one a process it ran"""
     return [(int(m.group(2)), int(m.group(3))) for m in NODE_IN_FLIGHT.finditer(log)]
 
 

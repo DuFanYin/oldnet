@@ -12,16 +12,14 @@ namespace simulator {
 struct RunResult {
 	bool ok = false, done = false;
 	std::vector<std::string> problems;
-	std::map<uint32_t, std::vector<int32_t>> tokens;
-	std::map<uint32_t, uint64_t> attempts;
-	std::map<std::string, int> why;		// the recomputations' shards, by verdict
+	std::map<uint32_t, std::vector<int32_t>> tokens;	// by request: its requester's
+	std::map<uint32_t, uint32_t> attempts;			// by request: the greatest attempt begun (0: computed once)
+	// of the requests, at the most: from its start to its first token, to its last, the longest between two tokens; s
 	double first = 0, total = 0, pause = 0, t_end = 0;
-	int recomputations = 0, ended_broken = 0;
-	int prompts_held_most = 0, prompts_held_most_stage0 = 0;	// the most requests a node had in their prompt at once; of stage 0
-	uint64_t assigns = 0, moves = 0, refused = 0, delivered = 0, hash = 0;
-	uint64_t coordinators = 0;	// the requests' coordinators, all of them (a take-over: one more)
-	uint64_t rows_remote = 0;	// steps whose rows of the tables came from another node
-	double bytes = 0;		// delivered
+	uint32_t recomputations = 0;				// attempts begun after the first, of every request
+	uint64_t moves = 0, take_overs = 0, delivered = 0, hash = 0;
+	uint64_t rows_remote = 0;				// steps whose rows of the tables came from another node
+	double bytes = 0;					// delivered
 };
 
 // the run's counts and its line of results (simulation-result: ...), on stdout

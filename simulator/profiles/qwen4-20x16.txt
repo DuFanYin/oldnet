@@ -86,5 +86,4 @@ rows_history 2
 # this profile, with a quarter of the nodes killed and with none, the larger of the two)
 work_message 10100
 work_tick 387000
-work_wake 2600
 work_call 217000

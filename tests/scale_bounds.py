@@ -2,7 +2,7 @@
 listed in tests/scale_bounds.tsv with when it runs and why its bound holds. None in what a message, a question or a tick
 does (WHEN_NOT): a node's work and its memory for an event are the same at any number of nodes; what grows with them is
 built at the start, or done once a request, once a poll period or in a coordinator's decision, and the budget counts
-what is kept (protocol::node_tables_most, protocol::coordinator_most).
+what is kept (protocol::node_tables_most).
 
   tests/scale_bounds.py    exit 0 if every use of the number of nodes (`<a layout>.N`) in protocol/ is listed, none in
                            a message's, a question's or a tick's work, and every listing is still in use; else each

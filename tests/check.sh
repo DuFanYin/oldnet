@@ -9,10 +9,10 @@
 #             scenario as predicted, a run ok with no problem); with <base dir> (another check's sim/, or
 #             sim_outputs.sh's out dir), each the same as the base's, byte for byte (jobs names the binary: not compared)
 #   mutants   the checks catch a protocol broken on purpose (tests/mutations/): the simulator built with
-#             broken_coordinators.patch, a scenario of the suite's, and the oracle must report the recomputation
-#             that should not have been
-#   layers    each #include along the C++'s layers: the model and the protocol apart, a node and a coordinator
-#             apart, the model's, the protocol's and the simulator's files each on those below it (tests/layers.py)
+#             broken_coordinators.patch, a scenario of the suite's, and the oracle must report a recomputation that
+#             is not the first since the last fault
+#   layers    each #include along the C++'s layers: the model and the protocol apart, the model's, the protocol's
+#             and the simulator's files each on those below it (tests/layers.py)
 #   scale     each use of the number of nodes in the protocol listed with when it runs, none in a message's, a
 #             question's or a tick's work (tests/scale_bounds.py, tests/scale_bounds.tsv)
 #   specnames the spec's names and the code's: spec/conformance/code.tsv says where each name of Integrated.tla is in
@@ -27,12 +27,12 @@
 #             it, byte for byte
 #   --model:  model_check, the model against llama.cpp's reference outputs, bit for bit (a few minutes)
 #   --local:  four runs of the runtime's processes on this host (local-a to -d), each giving the
-#             reference's tokens; local-a's nodes with the least memory one chunk in flight fits (--node-mem
+#             reference's tokens; local-a's nodes with the least memory one step in flight fits (--node-mem
 #             fits:1), each taking that from the plan and stage 0 keeping to it; in local-d shard 0's nodes
 #             die and so do those that would go to it holding the tables, so a node without them goes, and a
 #             node's log must say it read the tables' rows from the nodes that hold them (11 nodes, 6 killed: the
-#             five that live on are one a shard and one for the coordinator's role, which a node takes on; so one request:
-#             two requests' orders put their coordinators on two devices, and five nodes are then one short);
+#             five that live on are one a shard and one more, which can be spared and takes the coordinator's role; so
+#             one request: two would each need a node to spare for its coordinator, and five nodes are one short);
 #             and local-wrong: the nodes built with broken_sums.patch, and that run must fail, its tokens not the
 #             reference's
 ulimit -c 0
@@ -165,12 +165,13 @@ if [ $built -ne 1 ]; then
 elif ! mutant mutant-coordinators tests/mutations/broken_coordinators.patch simulate; then
 	say mutants FAIL "the mutant not built ($O/mutant-coordinators)"
 else
-	# the suite's cluster (simulator/scenarios/suite.cpp): node 4 comes back ready at a lost value, node 13 goes on
+	# the suite's cluster (simulator/scenarios/suite.cpp): node 4 comes back ready at a lost value, node 13 goes on;
+	# one step kept, so a node a step behind its shard's other cannot progress
 	"$O/mutant-coordinators/bin/simulate" --stages 3 --P 3 --replication 2 --spares 4 --store 3 --n-gen 40 \
-		--set checkpoint_every=0 --set retention_chunks=1 --set kv_cache_transfer=0 --fault restart:4@10-11 \
+		--set checkpoint_every=0 --set retention_steps=1 --fault restart:4@10-11 \
 		> "$O/mutant-coordinators.out" 2>&1
 	rc=$?
-	if [ $rc -ne 0 ] && grep -q "whose nodes could progress" "$O/mutant-coordinators.out"; then
+	if [ $rc -ne 0 ] && grep -q "recomputed again" "$O/mutant-coordinators.out"; then
 		say mutants PASS "broken coordinators reported"
 	else
 		say mutants FAIL "broken coordinators not reported (exit $rc, $O/mutant-coordinators.out)"

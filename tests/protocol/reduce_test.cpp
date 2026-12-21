@@ -1,6 +1,12 @@
 // Tests of an all-reduce's arithmetic (protocol/reduce.h).
-#include "tests/protocol/harness.h"
+#include <cstring>
+#include <string>
+#include <vector>
 
+#include "protocol/reduce.h"
+#include "tests/check.h"
+
+using namespace protocol;
 
 namespace {
 

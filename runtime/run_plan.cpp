@@ -21,11 +21,11 @@ RunPlan read_plan(const std::string &path)
 	if (!f)
 		throw std::runtime_error(std::format("cannot read the plan {}", path));
 	RunPlan p;
-	int G = 0, P = 0, N = 0, store = 1, n_ctx = protocol::Settings{}.n_ctx, datagram_max = Link{}.datagram_max;
-	double cache_kib = -1, link_up_mbit = Link{}.up_mbit, link_down_mbit = Link{}.down_mbit, link_delay_ms = Link{}.delay_ms,
-	       link_jitter_ms = Link{}.jitter_ms, link_loss = Link{}.loss;
+	int G = 0, P = 0, N = 0, store = 1, n_ctx = protocol::Settings{}.n_ctx;
+	double cache_kib = -1;
+	device::NetworkSpec &net = p.net;
 	std::vector<std::pair<std::string, std::string>> sets;
-	std::vector<std::pair<std::string, int>> addr;	// by endpoint (node and coordinator lines)
+	std::vector<std::pair<std::string, int>> addr;	// by node (node lines)
 	std::string line;
 	while (std::getline(f, line)) {
 		std::istringstream in(line);
@@ -35,17 +35,15 @@ RunPlan read_plan(const std::string &path)
 		if (k == "model")
 			in >> p.model;
 		else if (k == "link_up_mbit")
-			in >> link_up_mbit;
+			in >> net.up_mbit;
 		else if (k == "link_down_mbit")
-			in >> link_down_mbit;
+			in >> net.down_mbit;
 		else if (k == "link_delay_ms")
-			in >> link_delay_ms;
+			in >> net.delay_ms;
 		else if (k == "link_jitter_ms")
-			in >> link_jitter_ms;
+			in >> net.jitter_ms;
 		else if (k == "link_loss")
-			in >> link_loss;
-		else if (k == "datagram_max")
-			in >> datagram_max;
+			in >> net.loss;
 		else if (k == "dir")
 			in >> p.dir;
 		else if (k == "layout")
@@ -127,24 +125,23 @@ RunPlan read_plan(const std::string &path)
 			std::getline(in >> std::ws, p.calibrated);
 			in.clear();
 		}
-		else if (k == "node" || k == "coordinator") {	// node n's endpoint, or the coordinator endpoint of its device
+		else if (k == "node") {	// node n's endpoint
 			int n, port;
 			std::string ip;
 			in >> n >> ip >> port;
 			if (n < 0 || n >= N)
 				throw std::runtime_error(std::format("plan {}: {} {} out of the layout's {} nodes", path, k, n, N));
-			addr.resize((size_t)(2 * N));
-			addr[(size_t)(k == "node" ? n : N + n)] = { ip, port };
+			addr.resize((size_t)N);
+			addr[(size_t)n] = { ip, port };
 		} else
 			throw std::runtime_error(std::format("plan {}: unknown line: {}", path, line));
 		if (in.fail())
 			throw std::runtime_error(std::format("plan {}: bad line: {}", path, line));
 	}
 	p.addr = std::move(addr);
-	if (G < 1 || P < 1 || N < 1 || (int)p.addr.size() != 2 * N ||
+	if (G < 1 || P < 1 || N < 1 || (int)p.addr.size() != N ||
 	    std::any_of(p.addr.begin(), p.addr.end(), [](const auto &a) { return a.second <= 0; }) || p.model.empty() || p.dir.empty())
-		throw std::runtime_error(std::format("plan {}: needs model, dir, layout G P N, and a node and a coordinator line for each node",
-						     path));
+		throw std::runtime_error(std::format("plan {}: needs model, dir, layout G P N, and a node line for each node", path));
 	if (!p.division.empty() && (int)p.division.size() != G - 1)
 		throw std::runtime_error(std::format("plan {}: a division of {} stages: {} first layers, not {}", path, G, G - 1, p.division.size()));
 	if (p.threads > 1 && p.dev.padded())
@@ -159,25 +156,16 @@ RunPlan read_plan(const std::string &path)
 	if (!(p.dilation >= 1) || (p.dilation != 1 && !p.log_t0))
 		throw std::runtime_error(std::format("plan {}: a dilation of 1 or more, and with log_t0 (the device's clock is the host's from then)", path));
 	p.layout = block_layout(G, P, N, store);
-	if (!(link_up_mbit > 0) || !(link_down_mbit > 0))
+	if (!(net.up_mbit > 0) || !(net.down_mbit > 0))
 		throw std::runtime_error(std::format("plan {}: link_up_mbit and link_down_mbit above 0", path));
-	if (!(link_delay_ms >= 0) || !(link_jitter_ms >= 0) || !(link_loss >= 0 && link_loss < 1))
+	if (!(net.delay_ms >= 0) || !(net.jitter_ms >= 0) || !(net.loss >= 0 && net.loss < 1))
 		throw std::runtime_error(std::format("plan {}: link_delay_ms and link_jitter_ms 0 or more, link_loss 0 to below 1", path));
-	p.link.up_mbit = link_up_mbit;
-	p.link.down_mbit = link_down_mbit;
-	p.link.datagram_max = datagram_max;
-	p.link.delay_ms = link_delay_ms;
-	p.link.jitter_ms = link_jitter_ms;
-	p.link.loss = link_loss;
-	p.link.core = p.dev.core;
+	net.core = p.dev.core;
 	p.set.n_ctx = n_ctx;
-	derive_times(p.set, p.link, P);	// what follows from the link, before what the plan sets
+	derive_times(p.set, net);	// what follows from the link, before what the plan sets
 	for (const auto &[n, v] : sets)
 		if (!set_setting(p.set, n, v))
 			throw std::runtime_error(std::format("plan {}: no setting {}, or {} is not a value of it", path, n, v));
-	const int most = (int)(max_datagram - 2 * sizeof(MsgHeader));	// a message's data at most: it, and a relay of it, in a datagram
-	if (p.link.piece_max() < 1 || p.link.datagram_max > most)	// a piece of a byte at least
-		throw std::runtime_error(std::format("plan {}: datagram_max {} to {}", path, 1 + device::parity_tail_bytes, most));
 	return p;
 }
 

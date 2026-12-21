@@ -45,7 +45,7 @@ bool FakeStorage::checkpoint_put(uint32_t request_id, int shard, int32_t step, s
 		unwritten_bytes -= v->second.data.size();
 		flash[k] = { std::move(v->second.data), v->second.t };
 		unwritten.erase(v);
-		m.protocol_call([this, k] { m.device->node.checkpoint_written(w.queue.now, std::get<0>(k), std::get<1>(k), std::get<2>(k)); });
+		m.protocol_call([this, k] { m.node->checkpoint_written(m.clock(), std::get<0>(k), std::get<1>(k), std::get<2>(k)); });
 	});
 	return true;
 }
@@ -62,7 +62,7 @@ bool FakeStorage::checkpoint_room(size_t incoming, size_t bytes) const
 void FakeStorage::read_done(const CheckpointKey &k, bool ok, std::vector<char> &&data)
 {
 	auto d = std::make_shared<std::vector<char>>(std::move(data));
-	m.protocol_call([this, k, ok, d] { m.device->node.checkpoint_read_done(w.queue.now, std::get<0>(k), std::get<1>(k), std::get<2>(k), ok, std::move(*d)); });
+	m.protocol_call([this, k, ok, d] { m.node->checkpoint_read_done(m.clock(), std::get<0>(k), std::get<1>(k), std::get<2>(k), ok, std::move(*d)); });
 }
 
 // One in memory is read at once, off the node's loop; one written in its turn, a step's when the node starts from it
@@ -113,7 +113,7 @@ void FakeStorage::rows_read(uint32_t request_id, int g, int32_t step, int T, std
 	m.storage_ask(device::StorageTier::step, [this, T] { return w.host.device.storage.ns(w.host.model.rows_of(T), w.host.model.rows_bytes(T)); },
 		      [this, request_id, g, step, T] {
 			      auto d = std::make_shared<std::vector<char>>(w.host.model.rows_bytes(T), (char)(g * 7 + step));
-			      m.protocol_call([this, request_id, g, step, d] { m.device->node.rows_read_done(w.queue.now, request_id, g, step, true, std::move(*d)); });
+			      m.protocol_call([this, request_id, g, step, d] { m.node->rows_read_done(m.clock(), request_id, g, step, true, std::move(*d)); });
 		      });
 }
 
@@ -124,7 +124,7 @@ void FakeStorage::shard_read(int shard, int range, uint64_t, size_t bytes)
 	m.storage_ask(device::StorageTier::others, [this, bytes] { return w.host.device.storage.ns(1, bytes); }, [this, shard, range, bytes] {
 		const bool ok = shards.count(shard) > 0;
 		auto d = std::make_shared<std::vector<char>>(ok ? bytes : 0, (char)(shard * 31 + range));
-		m.protocol_call([this, shard, range, ok, d] { m.device->node.shard_read_done(w.queue.now, shard, range, ok, std::move(*d)); });
+		m.protocol_call([this, shard, range, ok, d] { m.node->shard_read_done(m.clock(), shard, range, ok, std::move(*d)); });
 	});
 }
 
@@ -135,7 +135,7 @@ void FakeStorage::shard_write(int shard, int range, uint64_t, std::vector<char> 
 	m.storage_ask(device::StorageTier::write, [this, bytes] { return w.host.device.storage.ns(1, bytes); }, [this, shard, range] {
 		written_shard = shard;
 		written_at = w.queue.now;
-		m.protocol_call([this, shard, range] { m.device->node.shard_written(w.queue.now, shard, range); });
+		m.protocol_call([this, shard, range] { m.node->shard_written(m.clock(), shard, range); });
 	});
 }
 

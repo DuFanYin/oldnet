@@ -10,8 +10,8 @@ using namespace protocol;
 
 namespace simulator {
 
-World::World(const Layout &l, const Link &k, const Settings &s, const SimulationConfig &h, uint64_t seed_)
-	: layout(l), link(k), set(s), host(h), seed(seed_)
+World::World(const Layout &l, const Settings &s, const SimulationConfig &h, uint64_t seed_)
+	: layout(l), set(s), host(h), seed(seed_)
 {
 	const FakeModel &m = host.model;
 	if ((!m.stage_allreduces.empty() && (int)m.stage_allreduces.size() != layout.G) || (!m.stage_ms.empty() && (int)m.stage_ms.size() != layout.G))

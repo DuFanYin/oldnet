@@ -2,7 +2,6 @@
 #include <cstdio>
 #include <cstdlib>
 
-#include "protocol/succession.h"
 #include "simulator/cluster/faults.h"
 
 using namespace protocol;
@@ -22,9 +21,9 @@ static bool parse_set(const SimulatedCluster &sim, const std::string &s, std::se
 		int a, b, k = -1;
 		if (item == "c" || item == "r")
 			for (size_t c = 0; c < sim.requesters.size(); c++)
-				out.insert(item == "r" ? 2 * sim.world.layout.N + (int)c : layout_first_coordinator(sim.world.layout, (uint32_t)c + 1));
+				out.insert(item == "r" ? sim.world.layout.N + (int)c : at_order((uint32_t)c + 1, 0, sim.world.layout.N));
 		else if ((item[0] == 'c' || item[0] == 'r') && sscanf(item.c_str() + 1, "%d%n", &a, &k) == 1 && k + 1 == len)
-			out.insert(item[0] == 'r' ? 2 * sim.world.layout.N + a : layout_first_coordinator(sim.world.layout, (uint32_t)a + 1));
+			out.insert(item[0] == 'r' ? sim.world.layout.N + a : at_order((uint32_t)a + 1, 0, sim.world.layout.N));
 		else if (k = -1, sscanf(item.c_str(), "%d-%d%n", &a, &b, &k) == 2 && k == len && a <= b)
 			for (int x = a; x <= b; x++)
 				out.insert(x);

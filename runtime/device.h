@@ -1,6 +1,6 @@
 // A device on the host (docs/compute.md, Nodes as devices): what a process's endpoints (endpoint.h) share of the
-// device it stands for. A node's process is one device, its node's endpoint and its coordinator endpoint on it; a
-// requester's endpoint has one of its own that charges nothing.
+// device it stands for. A node's process is one device, its node's endpoint on it; a requester's endpoint has one of
+// its own that charges nothing.
 // - Its one core (device/core.h): the kernel's network work is charged to it as high work, a datagram taken in (take)
 //   and one sent (sent), and so is the protocol's own, by the instructions the loop's thread retires in each event of
 //   the protocol (a turn of the core: what it did before each datagram it sends, then the rest at its end); an event

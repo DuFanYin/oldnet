@@ -144,12 +144,12 @@ class DeviceSpec(unittest.TestCase):
             unplaced = cli.plan_lines(cli.options(self.ARGS, checking=False), Path(d))
         self.assertIn("core 23926 10536 3200 10100", unplaced)
         self.assertEqual([x.split()[-1] for x in unplaced if x.startswith("pad ")], ["0.5"])
-        # the network's facts are the plan's lines, not settings: its links, its datagram
-        self.assertIn("datagram_max 2100", self.plan(["--datagram-max", "2100"]))
+        # the network's facts are the plan's lines, not settings: its links (its datagrams are the least MTU's,
+        # everywhere alike: device/network.h)
         self.assertIn("link_up_mbit 10", self.plan(["--up-mbit", "10"]))
-        self.assertFalse([x for x in lines if x.startswith("set link_") or x.startswith("set datagram_max")])
+        self.assertFalse([x for x in lines if x.startswith("set link_") or x.startswith("datagram_max")])
         # emulated, tc netem gives the links their rates and delay; on the host they have none: no delay, and the
-        # link up's rate only the protocol's own pace (protocol/link.h), as everywhere
+        # link up's rate only the protocol's own pace (protocol/node_talk.cpp, Node::drain), as everywhere
         on_host = cli.options(["--stages", "2", "--P", "2"], checking=False)
         with tempfile.TemporaryDirectory() as d:
             host_lines = cli.plan_lines(on_host, Path(d))

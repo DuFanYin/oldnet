@@ -8,7 +8,7 @@
 Faults, in the device's seconds after the requesters start, of a node I or a set (0-3,7): kill:I@T, restart:I@T (its
 storage kept, its memory empty), stop:I@T1-T2. Prompts: p0-p3, long0:M (the first M tokens of the first long one), or
 a file of token ids. A run passes when every request got the reference's tokens, no node logged WRONG or ended by
-itself, every fault happened and every node kept to its budget's chunks in flight; with --stops (the faults leave a
+itself, every fault happened and every node kept to its budget's steps in flight; with --stops (the faults leave a
 shard no node can serve: survival-odds --draw ... --want infeasible), when every request ends at --timeout with fewer
 tokens, each the reference's.
 
@@ -21,9 +21,8 @@ PROG = "experiments.run"
 RUN_REF = ROOT / "runs" / "ref" / "runtime"    # the runs' references (cli.references())
 RUNS = ROOT / "runs" / "runtime"
 BASE_PORT = 7100
-# The ports, by endpoint: node i at BASE_PORT + i; its device's coordinator endpoint at that + COORDINATOR_PORT_OFFSET
-# (the plan's node and coordinator lines); requester k at BASE_PORT + REQUESTER_PORT_OFFSET + k
-COORDINATOR_PORT_OFFSET = 3000
+# The ports, by endpoint: node i at BASE_PORT + i (the plan's node lines); requester k at BASE_PORT +
+# REQUESTER_PORT_OFFSET + k
 REQUESTER_PORT_OFFSET = 4000
 MAX_NODES = 32
 MAX_EMULATED = 1124      # processes: nodes and requesters (1120 nodes: the largest run planned)

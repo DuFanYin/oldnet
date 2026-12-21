@@ -51,7 +51,10 @@ storage and whose token is collected (`Advance`), assigns a node to a shard no b
 (`Assign`, with the guard `LeaveOK`), and recomputes when a shard is stalled (`Recompute`): from the
 completed checkpoint if every shard has it in storage, else from the empty KV cache. It tells the nodes the
 lowest progress, and keeps the greatest it told in the attempt (`told`), which is the low watermark. With `ROLE = TRUE` the coordinator is a
-role a node takes on (`TakeOver`, `EarlyTakeOver`, `StepDown`, `PullRequest`).
+role a node takes on (`TakeOver`, `EarlyTakeOver`, `StepDown`, `PullRequest`): the first node in the order that
+can be spared (`Spare`: a believed node of its shard with a lower id keeps up with it, a step behind at most). It
+keeps its KV cache until it may leave its shard (`LeaveKept`, with the guard `LeaveOK`), and has it again if it
+steps down first.
 
 **Faults**: a stop (`Stop`), the only timeout (`DeclareFailed`: a stopped node is declared failed), a restart with an
 empty memory on the home shard (`Restart`), a storage wipe (`Wipe`), and a misjudgement (`Misjudge`: a node
@@ -162,6 +165,11 @@ On this version, with 8 workers, no violation:
 `g2p2n5-stop`, the smallest world with a hand-on of partial sums, is checked to depth 18 only: every behaviour of up to
 18 steps, none longer.
 
+Since the coordinator keeps its KV cache until it may leave (`Spare`, `LeaveKept`), `g2n4-coordinator-role` with 8
+workers for 1 h: 81.3 million distinct states, to depth 21, 25.9 million still to check when it was stopped; no
+violation. The change does not reach a world with no coordinator's role (no node ever holds it there), and of the
+broken variants below only `step-down-never`, checked again, is of one with it.
+
 On the version before, with 48 workers (three CCDs), checked whole, no violation; each has one shard a stage, or one
 stage, which the change does not reach, and none was checked again:
 
@@ -189,7 +197,7 @@ workers' order):
 | `recompute-keeping-told` | `AtMostOneRecomputeAfterLastFault` | 37966 |
 | `drop-values-no-start` | `AtMostOneRecomputeAfterLastFault` | 9031332 |
 | `leave-unchecked` | `NoMove` | 323 |
-| `step-down-never` | `NoStall` | 1094 |
+| `step-down-never` | `NoStall` | 2820 |
 | `fair-spec-no-declare-failed` | `Live` | 12076 |
 
 `g3n4` and `g2p2n5` were checked only on an earlier version of the model, in which a node kept its values when it

@@ -24,7 +24,6 @@
 #include "runtime/node/budget.h"
 #include "model/model.h"
 #include "protocol/reduce.h"
-#include "protocol/relay.h"
 #include "runtime/endpoint.h"
 #include "runtime/log.h"
 #include "runtime/net.h"
@@ -89,7 +88,7 @@ inline std::string plan_with(const std::string &lines)
 {
 	static int k = 0;
 	const std::string path = "/tmp/runtime-tests-plan-" + std::to_string(getpid()) + "-" + std::to_string(k++);
-	std::ofstream(path) << "model m.gguf\ndir /tmp\nlayout 1 1 1\nnode 0 127.0.0.1 9000\ncoordinator 0 127.0.0.1 12000\n" << lines;
+	std::ofstream(path) << "model m.gguf\ndir /tmp\nlayout 1 1 1\nnode 0 127.0.0.1 9000\n" << lines;
 	return path;
 }
 
@@ -106,16 +105,13 @@ inline bool plan_refused(const std::string &path)
 	return refused;
 }
 
-// a plan of a node at each port, in order (a layout of as many: endpoint k at ports[k]), and each node's coordinator
-// endpoint at a port of its own (endpoint N + k)
+// a plan of a node at each port, in order (a layout of as many: node k at ports[k]); requesters from N
 inline RunPlan plan_of(const std::vector<int> &ports)
 {
 	RunPlan p;
 	p.layout.N = (int)ports.size();
 	for (int pt : ports)
 		p.addr.push_back({ lo, pt });
-	for (size_t k = 0; k < ports.size(); k++)
-		p.addr.push_back({ lo, free_port() });
 	return p;
 }
 // endpoint id of plan p, as a process that hosts it binds it (Endpoint::At)
@@ -125,11 +121,10 @@ inline Endpoint::At at_of(const RunPlan &p, int id)
 	plan_address(p, id, a.ip, a.port);
 	return a;
 }
-// a process's buffers for datagrams alone (a requester's, a test's)
+// a process's buffers (a requester's, a test's)
 inline UdpBuffers test_bufs(const RunPlan &p)
 {
-	const DatagramRoom r = datagram_room(p.layout, p.link, p.set, 0, 0, 0, 0);
-	return udp_buffers(r.in, r.out, p.dev.sock);
+	return udp_room(p.net, p.set, p.layout.N, p.dev.sock);
 }
 
 // the loop run until done() or s seconds: whether done
@@ -147,21 +142,22 @@ inline bool run_until(Loop &loop, double s, const std::function<bool()> &done)
 	return ok;
 }
 
-inline Msg numbered(int k, size_t bytes)
+// datagram k's bytes, of its own pattern (not the protocol's datagram: its first byte is no version of it, for any k
+// below 8)
+inline std::vector<char> numbered(int k, size_t bytes)
 {
-	Msg m = make_msg(MsgKind{ 1 }, (uint32_t)k, 0, 0, 0);
-	m.data.resize(bytes);
+	std::vector<char> d(bytes);
 	for (size_t i = 0; i < bytes; i++)
-		m.data[i] = (char)(k * 31 + i * 7);
-	return m;
+		d[i] = (char)(k * 31 + i * 7 + 2);
+	return d;
 }
 
-inline bool intact(const Msg &m, int k, size_t bytes)
+inline bool intact(const std::vector<char> &d, int k, size_t bytes)
 {
-	if (m.h.request_id != (uint32_t)k || m.data.size() != bytes || m.h.bytes != bytes)
+	if (d.size() != bytes)
 		return false;
 	for (size_t i = 0; i < bytes; i++)
-		if (m.data[i] != (char)(k * 31 + i * 7))
+		if (d[i] != (char)(k * 31 + i * 7 + 2))
 			return false;
 	return true;
 }

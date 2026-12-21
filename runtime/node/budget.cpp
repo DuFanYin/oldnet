@@ -6,12 +6,7 @@
 #include <stdexcept>
 
 #include "model/run/runner.h"
-#include "protocol/coordinator/coordinator.h"
 #include "protocol/memory.h"
-#include "protocol/node/node.h"
-#include "protocol/pieces.h"
-#include "protocol/wire.h"
-#include "runtime/endpoint.h"
 #include "runtime/net.h"
 
 using namespace model;
@@ -21,12 +16,21 @@ namespace runtime {
 
 namespace {
 
-// set with n chunks in flight, and decode steps in flight no more than those chunks' tokens
+// set with n steps in flight
 Settings with_in_flight(const Settings &set, int n)
 {
 	Settings s = set;
-	s.chunks_in_flight = n;
-	s.steps_in_flight = std::min(set.steps_in_flight, n * std::max(set.chunk_len, 1));
+	s.steps_in_flight = n;
+	return s;
+}
+
+// ... and n steps kept, the prompt's checkpoints no further apart
+Settings with_kept(const Settings &set, int n)
+{
+	Settings s = set;
+	s.retention_steps = n;
+	if (s.checkpoint_every > n)
+		s.checkpoint_every = n;
 	return s;
 }
 
@@ -36,15 +40,20 @@ uint64_t checkpoint_of(const StageCost &s, int n_ctx)
 	return s.kv_cache + 8 * sizeof(int32_t) + (uint64_t)n_ctx * sizeof(int32_t);
 }
 
+// a token's values of a node of a stage of layers [first, last] that reads the tables of `rows` bytes a token (none:
+// it reads none, or holds them)
+ValueBytes value_bytes(const ModelCosts &c, uint64_t rows)
+{
+	return ValueBytes{ c.sums_token, c.allreduces_layer, c.ple_sum_token, c.partial_most_token, c.hand_token, c.handoff_token, rows };
+}
+
 } // namespace
 
-uint64_t network_bound(const UdpBuffers &udp, const protocol::Link &link)
+uint64_t network_bound(const UdpBuffers &udp, const Settings &set)
 {
-	const uint64_t two = protocol::shard_ranges_in_turn * link.shard_range_bytes();
 	uint64_t b = (uint64_t)(udp.in + udp.out);	// the UDP socket's, as the kernel counts them
 	b += (uint64_t)udp.out;	// the datagrams held until the core has sent them (Endpoint::out): what goes at once, at most
-	b += (uint64_t)link.bulk_holders() * two + two;	// a shard's ranges pulled: coming of each holder, waiting to be written
-	b += two;					// ... given
+	b += 4 * (uint64_t)set.range_kb * 1024;	// a shard's ranges pulled: two coming, two waiting to be written
 	return b;
 }
 
@@ -58,51 +67,34 @@ std::string bufs_over(const UdpBuffers &b)
 	return "";
 }
 
-uint64_t rows_bound(const Layout &layout, int g, uint64_t rows_chunk)
-{
-	uint64_t b = layout.reads_tables(g) ? 2 * rows_chunk : 0;	// pulling
-	bool holds = false;
-	for (int n = 0; n < layout.N && !holds; n++)
-		holds = layout.stage(layout.home(n)) == g && layout.holds_tables(n);
-	if (holds)
-		b += (uint64_t)rows_reads_most * rows_chunk;	// giving
-	return b;
-}
-
-
-// the budget of lay, link and set on costs c, as they are set
-static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const Link &link, const Settings &set, int n_ctx,
+// the budget of lay and set on costs c, as they are set
+static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const device::NetworkSpec &net, const Settings &set, int n_ctx,
 			    uint64_t memory, const device::SocketLimits &sock, const Stages *given)
 {
-	const RequestValues v = request_values_most(layout, link, set, ValueBytes{ c.sums_token, c.ple_sum_token, c.partial_most_token, c.hand_token, c.handoff_token });
 	Budget b;
 	b.memory = memory;
-	b.chunks_in_flight = set.chunks_in_flight;
 	b.steps_in_flight = set.steps_in_flight;
-	b.retention_chunks = set.retention_chunks;
+	b.retention_steps = set.retention_steps;
+	b.udp = udp_room(net, set, layout.N, sock);
+	const uint64_t net_bytes = network_bound(b.udp, set), tables = node_tables_most(layout, set);
 	// a token's rows of the tables, the most of a stage's: both tables are read on one stage at most
-	const uint64_t rows_token = c.rows_raw_embd + c.rows_raw_ple, C = (uint64_t)std::max(set.chunk_len, 1);
-	const DatagramRoom room = datagram_room(layout, link, set, c.partial_most_token, c.hand_token, c.embd_token, rows_token);
-	b.udp = udp_buffers(room.in, room.out, sock);
-	// What depends on the largest checkpoint (the storage's cap, the largest message) is taken from the division
-	// before, from one with none, until the division is the same as the one before (twice, as a rule). The rows'
-	// buffers, before a division says which stages read tables, as the most of a stage that might
-	uint64_t most = 0, rows = 0;
+	const uint64_t rows_most = c.rows_raw_embd + c.rows_raw_ple;
+	// What depends on the largest checkpoint (the checkpoints held, what is made for others) is taken from the division
+	// before, from one with none, until the division is the same as the one before (twice, as a rule); the values as
+	// on a stage that reads the tables, the most
 	Layout any = layout;
 	any.table_stages.clear();
 	for (int gi = 0; gi < layout.G; gi++)
 		any.table_stages.push_back(gi);
-	for (int gi = 0; gi < layout.G; gi++)
-		rows = std::max(rows, rows_bound(any, gi, C * rows_token));
+	const RequestValues v = request_values_most(any, set, value_bytes(c, rows_most));
+	uint64_t most = 0;
 	for (int round = 0; round < 8; round++) {
-		const uint64_t net = network_bound(b.udp, link) + rows;
-		const uint64_t ckpt = checkpoints_held_most(layout, most);
 		MemoryOverhead bs;
 		bs.per_layer = v.kept_layer + v.flight_layer;
 		bs.ple = v.kept_ple + v.flight_ple;
-		const uint64_t tables = node_tables_most(layout);
-		bs.running = v.kept + v.flight + net + ckpt + tables + fixed_running;
-		bs.loading = net + tables + fixed_loading;
+		bs.running = v.kept + v.flight + net_bytes + checkpoints_held_most(layout, most) + serving_most(any, set, value_bytes(c, rows_most), most) +
+			     tables + fixed_running;
+		bs.loading = net_bytes + tables + fixed_loading;
 		Stages st = given ? *given : divide_layers(c, layout.G, bs, memory);
 		st.splits = c.splits;	// a division given says the layers alone
 		uint64_t m = 0;
@@ -116,7 +108,6 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const Lin
 	}
 	for (int gi = 0; gi < b.stages.G(); gi++)	// the items count the division's own
 		b.checkpoint_most = std::max(b.checkpoint_most, checkpoint_of(stage_cost(c, b.stages.begin(gi), b.stages.end(gi)), n_ctx));
-	b.checkpoint_pieces = pieces_in(b.checkpoint_most, (size_t)link.piece_max());
 	Layout tl = layout;	// the division's stages that read tables, and so ask for their rows or give them
 	for (int gi = 0; gi < b.stages.G(); gi++)
 		if (stage_cost(c, b.stages.begin(gi), b.stages.end(gi)).tables > 0)
@@ -128,67 +119,60 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const Lin
 		n.first = b.stages.begin(gi);
 		n.last = b.stages.end(gi) - 1;
 		n.stage = stage_cost(c, n.first, n.last + 1);
-		n.values_kept = (uint64_t)n.stage.layers * v.kept_layer + (n.stage.ple ? v.kept_ple : 0) + v.kept;
-		n.values_in_flight = (uint64_t)n.stage.layers * v.flight_layer + (n.stage.ple ? v.flight_ple : 0) + v.flight;
+		const uint64_t rows = tl.reads_tables(gi) ? (n.first == 0 ? c.rows_raw_embd : 0) + (n.stage.ple ? c.rows_raw_ple : 0) : 0;
+		const ValueBytes vb = value_bytes(c, rows);
+		const RequestValues sv = request_values_most(tl, set, vb);
+		n.values_kept = (uint64_t)n.stage.layers * sv.kept_layer + (n.stage.ple ? sv.kept_ple : 0) + sv.kept;
+		n.values_in_flight = (uint64_t)n.stage.layers * sv.flight_layer + (n.stage.ple ? sv.flight_ple : 0) + sv.flight;
 		n.graphs = n.stage.graphs;
-		n.network = network_bound(b.udp, link) +
-			    rows_bound(tl, gi, C * ((n.first == 0 ? c.rows_raw_embd : 0) + (n.stage.ple ? c.rows_raw_ple : 0)));
+		n.network = net_bytes;
 		n.checkpoints = checkpoints_held_most(layout, b.checkpoint_most);
-		n.tables = node_tables_most(layout);
-		n.coordinator = coordinator_most(layout, (size_t)link.datagram_max);
+		n.serving = serving_most(tl, set, value_bytes(c, rows_most), b.checkpoint_most);
+		n.tables = tables;
 		b.node.push_back(n);
 	}
 	return b;
 }
 
-Budget layout_budget(const GgufModel &g, const Layout &layout, const Link &link, const Settings &asked, int64_t graph_cap,
+Budget layout_budget(const GgufModel &g, const Layout &layout, const device::NetworkSpec &net, const Settings &set, int64_t graph_cap,
 		     const device::DeviceSpec &dev, const Stages *given)
 {
 	const uint64_t memory = dev.memory;
 	const device::SocketLimits &sock = dev.sock;
-	// the settings, with this layout's chunks in flight (0: one a stage)
-	Settings set = asked;
-	set.chunks_in_flight = asked.chunks_in_flight_for(layout.G);
 	const int n_ctx = set.n_ctx;
-	ModelCosts c = model_costs(g, layout.P, layout.S, n_ctx, set.chunk_len, Speeds{ link, set.delivery(), dev.gbs });
+	ModelCosts c = model_costs(g, layout.P, layout.S, n_ctx, set.chunk_len, Speeds{ net, dev.gbs });
 	c.graph_cap = graph_cap < 0 ? default_graph_cap : graph_cap == INT64_MAX ? UINT64_MAX : (uint64_t)graph_cap;
-	const int wanted = std::max(set.chunks_in_flight, 1);
-	// A prompt's speed first: the layers are divided and the chunks in flight chosen with one chunk kept, the least.
-	// The values in flight are what fits: the most chunks in flight, up to the settings', with which the heaviest
-	// node fits the memory and the sockets the device's limits. A socket's buffers hold a chunk's datagrams, whatever
-	// is in flight (protocol::datagram_room): they fit the limits with every count or with none, so only the memory lowers
-	// the count, and a plan whose sockets ask more than the limits does not fit with any (refusal says which)
-	Settings one = set;
-	one.retention_chunks = 1;
-	Budget b = budget_as_set(c, layout, link, one, n_ctx, memory, sock, given);
+	const int wanted = std::max(set.steps_in_flight, 1);
+	// A prompt's speed first: the layers are divided and the steps in flight chosen with one step kept, the least.
+	// The values in flight are what fits: the most steps in flight, up to the settings', with which the heaviest node
+	// fits the memory. The sockets' buffers are the same with any count (udp_room): a plan whose sockets ask more than
+	// the device's limits does not fit with any (refusal says which)
+	const Settings one = with_kept(set, 1);
+	Budget b = budget_as_set(c, layout, net, with_in_flight(one, wanted), n_ctx, memory, sock, given);
 	for (int n = wanted - 1; memory && n >= 1 && b.heaviest().peak() > memory; n--)
-		b = budget_as_set(c, layout, link, with_in_flight(one, n), n_ctx, memory, sock, given);
-	// Then the chunks kept, which are also the chunks between a prompt's checkpoints: the most up to the settings'
+		b = budget_as_set(c, layout, net, with_in_flight(one, n), n_ctx, memory, sock, given);
+	// Then the steps kept, which are also the most steps between a prompt's checkpoints: the most up to the settings'
 	// with which the heaviest node of that division still fits, those in flight as chosen (a plan that does not fit
 	// with one keeps one, and is refused)
 	const Stages division = b.stages;
-	Settings kept = set;
-	kept.chunks_in_flight = b.chunks_in_flight;
-	kept.steps_in_flight = b.steps_in_flight;
-	for (int k = std::max(set.retention_chunks, 1); k > 1; k--) {
-		kept.retention_chunks = k;
-		const Budget t = budget_as_set(c, layout, link, kept, n_ctx, memory, sock, &division);
+	const Settings flight = with_in_flight(set, b.steps_in_flight);
+	for (int k = std::max(set.retention_steps, 1); k > 1; k--) {
+		const Budget t = budget_as_set(c, layout, net, with_kept(flight, k), n_ctx, memory, sock, &division);
 		if (!memory || t.heaviest().peak() <= memory) {
 			b = t;
 			break;
 		}
 	}
 	b.graph_cap = c.graph_cap;
-	b.chunks_wanted = set.chunks_in_flight;
 	b.steps_wanted = set.steps_in_flight;
-	b.kept_wanted = set.retention_chunks;
+	b.kept_wanted = set.retention_steps;
 	return b;
 }
 
 Budget plan_budget(const GgufModel &g, const RunPlan &p)
 {
 	if (p.division.empty())
-		return layout_budget(g, p.layout, p.link, p.set, p.graph_cap, p.dev);
+		return layout_budget(g, p.layout, p.net, p.set, p.graph_cap, p.dev);
 	Hparams hp;
 	hp.load(g);
 	Stages given;
@@ -197,7 +181,7 @@ Budget plan_budget(const GgufModel &g, const RunPlan &p)
 	given.first.push_back(hp.n_layer);
 	if (given.first[given.first.size() - 2] >= hp.n_layer)
 		throw std::runtime_error(std::format("plan: a division of {} layers: first layers below {}", hp.n_layer, hp.n_layer));
-	return layout_budget(g, p.layout, p.link, p.set, p.graph_cap, p.dev, &given);
+	return layout_budget(g, p.layout, p.net, p.set, p.graph_cap, p.dev, &given);
 }
 
 Budget plan_budget(const RunPlan &p)
@@ -221,37 +205,34 @@ std::string Budget::refusal() const
 	if (memory && heaviest().peak() > memory)
 		return std::format("the plan's heaviest node takes {:.2f} MiB, more than its memory, {:.2f} MiB", heaviest().peak() / 1048576.0,
 			    memory / 1048576.0);
-	if (checkpoint_pieces > 0xffff)
-		return std::format("its largest checkpoint, {} bytes, goes in {} pieces, more than a value may ({})", checkpoint_most,
-			    checkpoint_pieces, 0xffff);
+	if (checkpoint_most > UINT32_MAX)
+		return std::format("its largest checkpoint, {} bytes, is larger than a value may be ({})", checkpoint_most, UINT32_MAX);
 	return bufs_over(udp);
 }
 
 void Budget::print(FILE *f) const
 {
 	auto mib = [](uint64_t b) { return b / 1048576.0; };
-	std::println(f, "# stage layers  weights kv_cache kept flight graphs network checkpoints nodes scratch fixed pages  running  "
-		   "loading(+buffers +fixed)  coordinator(+itself)  peak  (MiB); read a token (MiB); tables stored (GiB)");
+	std::println(f, "# stage layers  weights kv_cache kept flight graphs network checkpoints serving nodes scratch fixed pages  running  "
+		   "loading(+buffers +fixed)  peak  (MiB); read a token (MiB); tables stored (GiB)");
 	for (const NodeBudget &n : node)
-		std::println(f, "stage {} {}-{}  {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}  {:.2f}  {:.2f} ({:.2f} {:.2f})  "
-			   "{:.2f} ({:.2f})  {:.2f}  read {:.2f}  tables {:.2f}",
+		std::println(f, "stage {} {}-{}  {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}  {:.2f}  {:.2f} ({:.2f} {:.2f})  "
+			   "{:.2f}  read {:.2f}  tables {:.2f}",
 			n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_cache), mib(n.values_kept), mib(n.values_in_flight),
-			mib(n.graphs), mib(n.network), mib(n.checkpoints), mib(n.tables), mib(n.stage.scratch), mib(fixed_running), mib(n.pages()),
-			mib(n.running()), mib(n.loading()), mib(n.stage.load.bytes()), mib(fixed_loading), mib(n.holding()), mib(n.coordinator),
-			mib(n.peak()), mib(n.stage.read), n.stage.tables / 1073741824.0);
+			mib(n.graphs), mib(n.network), mib(n.checkpoints), mib(n.serving), mib(n.tables), mib(n.stage.scratch), mib(fixed_running),
+			mib(n.pages()), mib(n.running()), mib(n.loading()), mib(n.stage.load.bytes()), mib(fixed_loading), mib(n.peak()),
+			mib(n.stage.read), n.stage.tables / 1073741824.0);
 	// what of a layer is split over a stage's shards (model/costs/splits.h), as model-check --splits takes it
 	std::println(f, "splits: {}", stages.splits.mixes ? (stages.splits.ple ? "mixes,ple" : "mixes") : (stages.splits.ple ? "ple" : "none"));
-	if (chunks_in_flight != chunks_wanted || steps_in_flight != steps_wanted)
-		std::println(f, "in flight: chunks_in_flight {}, steps_in_flight {}: what fits (the settings' {}, {})",
-			chunks_in_flight, steps_in_flight, chunks_wanted, steps_wanted);
+	if (steps_in_flight != steps_wanted)
+		std::println(f, "in flight: steps_in_flight {}: what fits (the settings' {})", steps_in_flight, steps_wanted);
 	else
-		std::println(f, "in flight: chunks_in_flight {}, steps_in_flight {} (the settings')", chunks_in_flight,
-			steps_in_flight);
-	// the prompt's chunks kept, and between its checkpoints
-	if (retention_chunks != kept_wanted)
-		std::println(f, "kept: retention_chunks {}: what fits (the settings' {})", retention_chunks, kept_wanted);
+		std::println(f, "in flight: steps_in_flight {} (the settings')", steps_in_flight);
+	// the steps kept, and between a prompt's checkpoints
+	if (retention_steps != kept_wanted)
+		std::println(f, "kept: retention_steps {}: what fits (the settings' {})", retention_steps, kept_wanted);
 	else
-		std::println(f, "kept: retention_chunks {} (the settings')", retention_chunks);
+		std::println(f, "kept: retention_steps {} (the settings')", retention_steps);
 	const NodeBudget &h = heaviest();
 	// the graphs: what one KV cache's need (model/costs/layer_costs.h, graphs_kept), at most the cap
 	std::println(f, "graphs: what they need, at most the cap ({}): the heaviest stage's {:.2f} MiB",
@@ -275,9 +256,7 @@ void Budget::print(FILE *f) const
 RunPlan node_plan(RunPlan p, const Budget &b)
 {
 	p.layout.table_stages = b.table_stages;
-	p.set.chunks_in_flight = b.chunks_in_flight;
-	p.set.steps_in_flight = b.steps_in_flight;
-	p.set.retention_chunks = b.retention_chunks;
+	p.set = with_kept(with_in_flight(p.set, b.steps_in_flight), b.retention_steps);
 	return p;
 }
 

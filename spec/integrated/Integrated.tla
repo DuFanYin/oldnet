@@ -249,9 +249,10 @@ W0 == [status |-> status, shard |-> shard, cache |-> cache, attempt |-> attempt,
        completed |-> completed, current |-> current, start |-> start, told |-> told, role |-> role, requestLocations |-> requestLocations,
        stops |-> stops, restarts |-> restarts, wipes |-> wipes, misjudgements |-> misjudgements, misjudgedTakeOvers |-> misjudgedTakeOvers]
 
-\* the farthest KV cache of shard q among the nodes that are really up (memory or storage)
+\* the farthest KV cache of shard q among the nodes that are really up (memory or storage; a node that took the
+\* coordinator's role over keeps its KV cache until it may leave)
 ActualProgress(w, q) ==
-    MaxOf({-1} \cup {w.cache[n] : n \in {m \in Nodes : IsUp(w, m) /\ Serves(w, m, q)}}
+    MaxOf({-1} \cup {w.cache[n] : n \in {m \in Nodes : IsUp(w, m) /\ w.shard[m] = q}}
                \cup {c \in CP : \E n \in Nodes : IsUp(w, n) /\ <<q, c>> \in w.storage[n]})
 
 -----------------------------------------------------------------------------
@@ -419,32 +420,39 @@ Assign(n, p) ==
 (* a node that lacks them pulls them (the requester always has them). The  *)
 (* nodes are in one order, fixed by the request's name (here their ids).   *)
 (* When no coordinator is heard, the first node in the order that holds    *)
-(* the request and can be spared takes the role over: it leaves its shard  *)
-(* as if assigned (the guard), drops the request's KV cache and keeps its  *)
-(* weights and values. A coordinator that hears a coordinator earlier in   *)
-(* the order steps down and is on its shard again, with no KV cache. A     *)
-(* coordinator that stops is heard until it is declared failed, so nobody  *)
-(* takes over before then.                                                 *)
+(* the request and can be spared takes the role over. It keeps its weights *)
+(* and values, and its KV cache until it may leave its shard (the guard),  *)
+(* which the node that lets it be spared soon lets it. A coordinator that  *)
+(* hears a coordinator earlier in the order steps down and is on its shard *)
+(* again, with the KV cache it kept, if any. A coordinator that stops is   *)
+(* heard until it is declared failed, so nobody takes over before then.    *)
 
 Order(n) == n
-Spare(n) == LeaveOK(n)
+\* n can be spared: a believed node of its shard with a lower id is in its attempt, a step behind it at most. A
+\* shard's lowest node is never spared, the others are while they keep up: not the guard's rank, which turns with
+\* each step, so that the nodes after n in the order judge it as n does
+Spare(n) == \E m \in Nodes : m < n /\ Believed(W0, m) /\ Serves(W0, m, shard[n]) /\ attempt[m] = attempt[n] /\ cache[m] >= cache[n] - 1
 CoordinatorHeard == \E c \in role : Believed(W0, c)
 
 TakeOver(n) ==
-    LET w2 == [W0 EXCEPT !.role = @ \cup {n}, !.cache[n] = NONE] IN
     /\ ROLE /\ ~Ended(W0) /\ OnShard(n) /\ n \in requestLocations /\ ~CoordinatorHeard /\ Spare(n)
     /\ \A m \in Nodes : Order(m) < Order(n) => ~(OnShard(m) /\ m \in requestLocations /\ Spare(m))
-    /\ DropValues(w2)
-    /\ moved' = (moved \/ Moves(shard[n], w2))
-    /\ UNCHANGED since
+    /\ DropValues([W0 EXCEPT !.role = @ \cup {n}])
+    /\ NoGhost
 
 \* a misjudged silence: a node takes the role over while a coordinator is up (two coordinators)
 EarlyTakeOver(n) ==
-    LET w2 == [W0 EXCEPT !.role = @ \cup {n}, !.cache[n] = NONE, !.misjudgedTakeOvers = @ + 1] IN
     /\ ROLE /\ misjudgedTakeOvers < MJ /\ ~Ended(W0) /\ OnShard(n) /\ n \in requestLocations /\ CoordinatorHeard /\ Spare(n)
+    /\ DropValues([W0 EXCEPT !.role = @ \cup {n}, !.misjudgedTakeOvers = @ + 1])
+    /\ Fault
+
+\* a coordinator drops the KV cache it kept as it took the role over, once it may leave its shard
+LeaveKept(c) ==
+    LET w2 == [W0 EXCEPT !.cache[c] = NONE] IN
+    /\ c \in role /\ IsUp(W0, c) /\ cache[c] # NONE /\ LeaveOK(c)
     /\ DropValues(w2)
-    /\ moved' = (moved \/ Moves(shard[n], w2))
-    /\ since' = 0
+    /\ moved' = (moved \/ Moves(shard[c], w2))
+    /\ UNCHANGED since
 
 StepDown(c) ==
     /\ c \in role /\ IsUp(W0, c)
@@ -504,7 +512,7 @@ Progress ==
                         \/ \E m \in Nodes : CatchUp(n, m) \/ Save(n, m)
                         \/ DeclareFailed(n)
                         \/ \E p \in Shards : Assign(n, p)
-                        \/ TakeOver(n) \/ StepDown(n) \/ PullRequest(n)
+                        \/ TakeOver(n) \/ LeaveKept(n) \/ StepDown(n) \/ PullRequest(n)
     \/ CollectToken \/ Recompute \/ \E c \in CP : Advance(c)
 
 Next == \/ Progress
@@ -517,7 +525,7 @@ FairNode(n) ==
     /\ WF_vars(Follow(n)) /\ WF_vars(TakeStart(n))
     /\ \A m \in Nodes : WF_vars(CatchUp(n, m)) /\ WF_vars(Save(n, m))
     /\ \A p \in Shards : WF_vars(Assign(n, p))
-    /\ WF_vars(TakeOver(n)) /\ WF_vars(StepDown(n)) /\ WF_vars(PullRequest(n))
+    /\ WF_vars(TakeOver(n)) /\ WF_vars(LeaveKept(n)) /\ WF_vars(StepDown(n)) /\ WF_vars(PullRequest(n))
 FairCoordinator == WF_vars(CollectToken) /\ WF_vars(Recompute) /\ \A c \in CP : WF_vars(Advance(c))
 
 \* the protocol's acts are taken when they can be, and the only timeout fires: a stopped node is declared

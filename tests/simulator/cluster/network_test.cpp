@@ -1,9 +1,10 @@
-// Tests of the simulated network (simulator/cluster/network.h): the links, which queue, on messages sent by hand, no protocol
-// running: a receiver's link down serves messages in the order they reach it, not in the order they were sent; a value's
+// Tests of the simulated network (simulator/cluster/network.h): the links, which queue, on datagrams sent by hand, no protocol
+// running: a receiver's link down serves datagrams in the order they reach it, not in the order they were sent; a value's
 // pieces each at their own time, each lost on its own, at random or in runs; cuts, one way or both, and who reaches whom
 // following them.
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <format>
 
 #include "tests/simulator/harness.h"
@@ -24,19 +25,17 @@ struct Got {
 // 8 nodes, the default links (20 Mbit up, 100 down, 20 ms one way), none started: only what is sent here goes
 struct NetBench : EndpointProcesses {
 	Layout layout = block_layout(1, 4, 8, 1);
-	Settings set;
 	EventQueue events;
 	Network net;
 	std::vector<Got> got;
-	NetBench(double jitter_ms, double loss = 0, double burst = 1) : net(layout, set, config(jitter_ms, loss, burst), events, *this, 1) {}
-	// every node's process there and running, in its first life, knowing no coordinator; what comes is taken
+	NetBench(double jitter_ms, double loss = 0, double burst = 1) : net(layout, config(jitter_ms, loss, burst), events, *this, 1) {}
+	// every node's process there and running; what comes is taken, by the tag in its first bytes
 	bool alive(int) const override { return true; }
 	bool running(int) const override { return true; }
-	uint64_t life_of(int) const override { return 0; }
 	bool started(int) const override { return true; }
 	bool knows(int, int) const override { return false; }
 	void learn(int, int) override {}
-	void take(int to, Msg &&m) override { got.push_back({ to, m.h.request_id, events.now }); }
+	void take(int to, int, std::vector<char> &&d) override { got.push_back({ to, tag_of(d), events.now }); }
 	void log(const std::string &) override {}
 	void run_until(uint64_t t)
 	{
@@ -56,27 +55,28 @@ struct NetBench : EndpointProcesses {
 		n.burst = burst;
 		return n;
 	}
+	static std::vector<char> tagged(uint32_t tag, size_t bytes)
+	{
+		std::vector<char> d(std::max(bytes, sizeof tag));
+		std::memcpy(d.data(), &tag, sizeof tag);
+		return d;
+	}
+	static uint32_t tag_of(const std::vector<char> &d)
+	{
+		uint32_t tag = 0;
+		std::memcpy(&tag, d.data(), std::min(d.size(), sizeof tag));
+		return tag;
+	}
 	void send(uint64_t t, int from, int to, uint32_t tag, size_t bytes)
 	{
-		events.at(t, [this, from, to, tag, bytes] {
-			Msg m = make_msg(MsgKind{}, tag, 0, 0, 0);
-			m.h.src = from;
-			m.data.resize(bytes);
-			net.send(from, to, std::move(m));
-		});
+		events.at(t, [this, from, to, tag, bytes] { net.send(from, to, tagged(tag, bytes)); });
 	}
-	// a value's pieces, tagged first, first + 1, ...: as the protocol sends them (NodeNetwork::datagrams_to)
+	// a value's pieces, tagged first, first + 1, ...: a datagram each, all handed to the link up at once
 	void pieces(uint64_t t, int from, int to, uint32_t first, int count, size_t bytes)
 	{
 		events.at(t, [this, from, to, first, count, bytes] {
-			std::vector<Msg> ms;
-			for (int i = 0; i < count; i++) {
-				Msg m = make_msg(MsgKind{}, first + i, 0, 0, 0);
-				m.h.src = from;
-				m.data.resize(bytes);
-				ms.push_back(std::move(m));
-			}
-			net.send_datagrams(from, to, std::move(ms));
+			for (int i = 0; i < count; i++)
+				net.send(from, to, tagged(first + (uint32_t)i, bytes));
 		});
 	}
 	// delivered in the order sent; and at how many times
@@ -118,7 +118,7 @@ TEST(network)
 			 "(Y at {:.2f} ms, before X at {:.2f} ms; Y before 100 ms)", y ? y->t / 1e6 : -1.0, x ? x->t / 1e6 : -1.0));
 	}
 	// A value of 100 pieces of 1200 bytes, node 0 to node 1: each a packet, leaving the link up after the one before
-	// (its header and 1200 bytes at 20 Mbit/s), 20 ms across, through the link down (at 100 Mbit/s) as it comes: the
+	// (its IP and UDP headers and 1200 bytes at 20 Mbit/s), 20 ms across, through the link down (at 100 Mbit/s) as it comes: the
 	// first at a packet up, 20 ms and a packet down, the last 99 packets up later; each at its own time
 	{
 		NetBench n(0);
@@ -126,7 +126,7 @@ TEST(network)
 		n.run_until(2000000000ULL);
 		size_t times = 0;
 		const bool order = n.in_order(&times);
-		const double bits = (double)device::NetworkSpec{}.wire_bytes(1200) * 8.0, up = bits / 20e3, down = bits / 100e3;	// ms
+		const double bits = (1200.0 + device::ip_udp_header_bytes) * 8.0, up = bits / 20e3, down = bits / 100e3;	// ms
 		const double first = n.got.empty() ? -1 : n.got.front().t / 1e6, last = n.got.empty() ? -1 : n.got.back().t / 1e6;
 		const double want_first = up + 20 + down, want_last = 100 * up + 20 + down;
 		CHECK(n.got.size() == 100 && order && times == 100 && std::abs(first - want_first) < 0.01 && std::abs(last - want_last) < 0.01,

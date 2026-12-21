@@ -771,7 +771,7 @@ bool gen_split(const CheckOptions &o)
 					}
 			};
 			// the steps, and whether each is followed by one of as many tokens, as a node is told (StepJob::again)
-			const RequestSteps steps((int)prompt.size(), o.chunk_len);
+			const RequestSteps steps((int)prompt.size(), o.chunk_len, o.n_gen);
 			const int last = steps.M() + o.n_gen - 2;
 			for (int i = 0; i < steps.M(); i++)
 				step(prompt.data() + steps.pos(i), steps.T(i), steps.final(i), i < last && steps.T(i + 1) == steps.T(i),
@@ -816,7 +816,7 @@ bool gen_split(const CheckOptions &o)
 			std::println(f, "{}", t);
 		fclose(f);
 		std::println("{}: {} prompt tokens in {} steps (chunks of at most {}), {} generated", path,
-		             o.prompts[c].size(), RequestSteps((int)o.prompts[c].size(), o.chunk_len).M(), o.chunk_len, o.n_gen);
+		             o.prompts[c].size(), RequestSteps((int)o.prompts[c].size(), o.chunk_len, o.n_gen).M(), o.chunk_len, o.n_gen);
 	}
 	return true;
 }

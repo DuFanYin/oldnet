@@ -1,6 +1,6 @@
 // Which weights of a split layer are split (model/shard.h, Splits), by the network's cost rule (device/network.h):
 // a family is split where the read it saves a node takes longer than the all-reduces it adds. Every node chooses
-// alike, of the model, the nodes a layer, the network's spec, how the values go and the memory's bandwidth alone.
+// alike, of the model, the nodes a layer, the network's spec and the memory's bandwidth alone.
 #pragma once
 #include "device/network.h"
 #include "model/gguf_model.h"
@@ -9,11 +9,10 @@
 
 namespace model {
 
-// What a layout's times are reckoned from: the network (its link, delay, datagrams and core), how the values go on it,
-// and the device's memory's bandwidth (GB/s: bytes per ns; 0: not said, reads taken as free)
+// What a layout's times are reckoned from: the network (its link, delay, datagrams and core) and the device's memory's
+// bandwidth (GB/s: bytes per ns; 0: not said, reads taken as free)
 struct Speeds {
 	device::NetworkSpec net;
-	device::Delivery delivery;
 	double gbs = 0;
 };
 

@@ -17,7 +17,7 @@ from emulator.network import BURST
 from emulator.record import give_back, runs_dir
 from experiments import BUILD, MODEL, model_tag
 from experiments.llama.model_check import ref_dir, ref_dir_long
-from experiments.run import BASE_PORT, COORDINATOR_PORT_OFFSET, MAX_EMULATED, MAX_NODES, PROG, RUN_REF
+from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, PROG, RUN_REF
 from experiments.run.measure import budget_of, in_flight_of
 from experiments.run.placement import default_cpus
 from experiments.run.procs import Run, child_setup, pin_runner, place_of, run
@@ -93,9 +93,6 @@ def parser():
     ap.add_argument("--n-gen", type=int, default=32)
     ap.add_argument("--threads", type=int, default=1, help="compute threads a node")
     ap.add_argument("--set", action="append", default=[], help="a protocol setting: name=value (repeat)")
-    ap.add_argument("--datagram-max", type=int, help="the most bytes of data a message goes as a datagram with "
-                    "(not given: the network's, device/network.h: an IPv6 packet of the least MTU each; more: IP "
-                    "fragments)")
     ap.add_argument("--fault", action="append", default=[], help="kill:I@T, restart:I@T, stop:I@T1-T2 (I: a node "
                     "or a set, 0-3,7)")
     ap.add_argument("--stops", action="store_true", help="the faults leave a shard no node can serve: every "
@@ -129,7 +126,7 @@ def parser():
                     "MiB or none (default: the emulated device's, duo256m 16; none on the host)")
     ap.add_argument("--node-mem", default=None, metavar="MIB", help="a node's memory, for its budget (emulated, "
                     "its cgroup's too; default the device's, none on the host), or fits:K, the least with which K "
-                    "chunks in flight fit the plan's heaviest node (the nodes must take K)")
+                    "steps in flight fit the plan's heaviest node (the nodes must take K)")
     ap.add_argument("--loss", default=None, help="emulated: the packets every node's link up loses, e.g. 1%% (default "
                     "0.1%%, the network's)")
     ap.add_argument("--burst", type=float, default=None, metavar="B", help="emulated: the loss in runs of B packets on "
@@ -280,8 +277,6 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
              f"link_delay_ms {a.delay_ms if a.emulate else 0:g}",     # on the host, none
              f"link_jitter_ms {a.jitter_ms if a.emulate else 0:g}",
              f"link_loss {float(str(a.loss).rstrip('%')) / 100 if a.emulate else 0:g}"]
-    if a.datagram_max:
-        lines.append(f"datagram_max {a.datagram_max}")
     if a.division:
         lines.append(f"division {a.division}")
     if log_t0 and a.dilation != 1:      # the run's plan (the budget's has no origin, and needs no clock)
@@ -292,7 +287,6 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
     lines += [f"set {s.replace('=', ' ', 1)}" for s in a.set]
     ip = place.ip if place else (lambda i: "127.0.0.1")
     lines += [f"node {i} {ip(i)} {BASE_PORT + i}" for i in range(a.N)]
-    lines += [f"coordinator {i} {ip(i)} {BASE_PORT + COORDINATOR_PORT_OFFSET + i}" for i in range(a.N)]
     return lines
 
 
@@ -319,16 +313,13 @@ def model_budget(a, d, extra=(), memory=True):
 
 
 def fitting_memory(a, d):
-    """--node-mem fits:K: the least memory, to 0.01 MiB, with which the plan's heaviest node fits with K chunks in
-    flight: its budget with K chunks and their tokens' decode steps in flight (what layout_budget takes for K,
-    runtime/node/budget.cpp: no more decode steps than the chunks' tokens, and those in flight are the more of the
-    two), one chunk kept (layout_budget chooses those in flight with one kept, then keeps more where they fit:
-    here none) and no memory said, its peak as printed (to 0.005 MiB) and 0.01 MiB more; one chunk more in flight
-    or kept takes at least its tokens' hidden states, 256 KiB at 8 tokens, so K is the most that fits. Sockets over
-    the device's limits (exit 1 with no memory said) are check_budget()'s to refuse"""
+    """--node-mem fits:K: the least memory, to 0.01 MiB, with which the plan's heaviest node fits with K steps in
+    flight: its budget with K steps in flight, one step kept (layout_budget chooses those in flight with one kept, then
+    keeps more where they fit: here none) and no memory said, its peak as printed (to 0.005 MiB) and 0.01 MiB more;
+    one step more in flight or kept takes at least a chunk's values, so K is the most that fits. Sockets over the
+    device's limits (exit 1 with no memory said) are check_budget()'s to refuse"""
     K = a.node_fits
-    r = model_budget(a, d, [f"set chunks_in_flight {K}", f"set steps_in_flight {K * a.chunk_len}",
-                            "set retention_chunks 1"], memory=False)
+    r = model_budget(a, d, [f"set steps_in_flight {K}", "set retention_steps 1"], memory=False)
     peaks = [p for _, _, p in budget_of(r.stdout).values()]
     if r.returncode not in (0, 1) or not peaks:
         sys.exit(f"{PROG}: model-info --budget failed:\n{(r.stdout + r.stderr)[-3000:]}")
@@ -339,7 +330,7 @@ def check_budget(a, d):
     """a node's memory and sockets by the plan (model-info --budget: runtime/node/budget.h), to d/budget.txt: a layout
     whose heaviest node does not fit a node's memory, or whose sockets ask more than the device's limits
     (net.core.rmem_max, wmem_max), is refused here, before anything starts; with --node-mem fits:K, the memory
-    found first (fitting_memory()), and the budget must take K chunks in flight. What of a layer the layout splits
+    found first (fitting_memory()), and the budget must take K steps in flight. What of a layer the layout splits
     (its line "splits: S", as model-check --splits takes it)"""
     if a.node_fits:
         a.node_mem = fitting_memory(a, d)
@@ -356,7 +347,7 @@ def check_budget(a, d):
     taken = in_flight_of(r.stdout)
     if a.node_fits and (not taken or taken[0] != a.node_fits):
         sys.exit(f"{PROG}: --node-mem fits:{a.node_fits}: with {a.node_mem:.2f} MiB the budget takes "
-                 f"{taken[0] if taken else '?'} chunks in flight ({d / 'budget.txt'})")
+                 f"{taken[0] if taken else '?'} steps in flight ({d / 'budget.txt'})")
     splits = [ln.split()[1] for ln in r.stdout.splitlines() if ln.startswith("splits: ")]
     if len(splits) != 1:
         sys.exit(f"{PROG}: model-info --budget said no splits ({d / 'budget.txt'})")

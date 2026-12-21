@@ -391,7 +391,7 @@ std::vector<char> RealCompute::sum_of(const RequestThread &c, uint32_t load_epoc
 }
 
 // the model's handoff, as the protocol numbers it
-static_assert(model::handoff_number == protocol::handoff_allreduce);
+static_assert(model::handoff_number == protocol::handoff_round);
 
 // A step, the CPU held: its input taken, computed, its result handed back to the protocol
 void RealCompute::step(RequestThread &c, ComputeOp &op, ShardSlot::Held &h)
@@ -475,7 +475,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 		{
 			own = 0;
 			const uint64_t w0 = device_ns();
-			const bool ok = rc.wait_sum(c, no, h, load_epoch, j, handoff_allreduce, {}, 0, v.size() * sizeof(float), given, spent.cpu_waited);
+			const bool ok = rc.wait_sum(c, no, h, load_epoch, j, handoff_round, {}, 0, v.size() * sizeof(float), given, spent.cpu_waited);
 			spent.waited += device_ns() - w0;
 			return ok;
 		}
@@ -491,7 +491,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 		{
 			rc.later([load_epoch = load_epoch, request_id = c.id, kv_cache_version = j.kv_cache_version, step = j.step,
 				  b = std::vector<char>((const char *)p.data(), (const char *)(p.data() + p.size()))](Node &k) mutable {
-				k.partial_out(device_ns(), load_epoch, request_id, kv_cache_version, step, handoff_allreduce, std::move(b), 0);
+				k.partial_out(device_ns(), load_epoch, request_id, kv_cache_version, step, handoff_round, std::move(b), 0);
 			});
 		}
 		bool finish(uint32_t number, std::vector<float> &v) override	// the CPU held, padded
@@ -554,11 +554,11 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 		if (plan.layout.S > 1) {	// every shard's best: one more all-reduce, the head's
 			const uint64_t w0 = device_ns();
 			SizedAllreduceInput given;
-			const bool ok = wait_sum(c, no, h, load_epoch_, j, head_allreduce, std::move(p), 8, 0, given, spent.cpu_waited);
+			const bool ok = wait_sum(c, no, h, load_epoch_, j, head_round, std::move(p), 8, 0, given, spent.cpu_waited);
 			spent.waited += device_ns() - w0;
 			if (!ok)
 				return false;
-			const std::vector<char> s = sum_of(c, load_epoch_, j, head_allreduce, true, std::move(given));
+			const std::vector<char> s = sum_of(c, load_epoch_, j, head_round, true, std::move(given));
 			if (s.size() != 8) {
 				if (!s.empty())
 					logf("WRONG: request {} step {}: the head's sum of {} bytes", c.id, j.step, s.size());

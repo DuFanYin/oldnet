@@ -10,7 +10,6 @@
 #include "device/spec.h"
 #include "protocol/io.h"
 #include "protocol/request_steps.h"
-#include "protocol/wire.h"
 
 namespace simulator {
 
@@ -24,16 +23,14 @@ struct NetConfig : device::NetworkSpec {
 	double dup = 0;			// datagrams delivered twice, at random
 	double late = 0;		// datagrams up to late_s later, at random
 	double late_s = 5;
-	bool no_pulls = false;		// broken on purpose: no pull between nodes arrives
 };
 
 // The protocol's own work an input of each kind takes a node's core, on average, in instructions: what the runtime
-// counts as it goes, which the simulation's time cannot hang on. A message; a tick (a wake at a decision's time is one:
-// Node::ticks_when_woken); a wake that only sends what waits for the link up; the compute's or the storage's answer. It
-// grows with the layout (a tick looks at what each step waits for, so with a stage's width): a layout's profile has
-// its own, as simulate --protocol-cost counts them on it
+// counts as it goes, which the simulation's time cannot hang on. A message; a tick; the compute's or the storage's
+// answer. It grows with the layout (a tick looks at what each step waits for, so with a stage's width): a layout's
+// profile has its own, as simulate --protocol-cost counts them on it
 struct ProtocolWork {
-	uint64_t message = 0, tick = 0, wake = 0, call = 0;
+	uint64_t message = 0, tick = 0, call = 0;
 };
 
 // The model a node computes: a step is its all-reduces and one stretch more; its values' sizes; a shard's load and
@@ -41,7 +38,7 @@ struct ProtocolWork {
 // no real shard fits; the protocol's work counted on the suite's, 3 x 3); a layout of the real model takes its profile
 // (model-info --sim-profile, simulate --profile).
 struct FakeModel {
-	ProtocolWork work = { 3900, 34600, 1750, 47300 };
+	ProtocolWork work = { 3900, 34600, 47300 };
 	int allreduces = 2;			// a step's, but the head's
 	// a layout of the real model, by stage: the all-reduces a step waits at, each a token's own bytes and those added
 	// (empty: allreduces a step, the last of a stage before the last handed on, of partial_bytes with own_bytes own)
@@ -71,9 +68,8 @@ struct FakeModel {
 	uint64_t rows_bytes(int T) const { return (uint64_t)((double)T * (rows_embd * row_embd_bytes + rows_ple * row_ple_bytes)); }
 };
 
-// broken on purpose: each must be reported
+// a compute side that misbehaves, as the protocol must bear
 struct PlantedBugs {
-	bool hold = false;			// a step at an all-reduce keeps the CPU from other requests' steps
 	double forgotten_answer = 0;		// a step forgotten still calls back, at random, with changed data
 };
 

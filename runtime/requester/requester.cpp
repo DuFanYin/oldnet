@@ -1,12 +1,12 @@
 // requester --plan <file> --id <n >= 2N> --ip <ip> --port <p> --req-id <c> --prompt <file> --n-gen <k>
 //                 --out <file> [--timeout <s>]
-// One request of a run: the protocol's requester (protocol/requester/requester.h) on a real network. It listens on
-// ip:port (UDP), sends the request to every node in the plan, takes the tokens its coordinator hands on and pulls
-// those it lacks, and ends when it has the k tokens, writing to <out>:
+// One request of a run: the protocol's requester (protocol/requester.h) on a real network. It listens on ip:port (UDP),
+// tells the request's coordinator of it, gives the request to the nodes that ask for it, asks for the tokens it lacks,
+// and ends when it has the k tokens, writing to <out>:
 //   tokens <id>...                    the generated tokens
 //   ms <t>...                         when each came, since it sent the request
-// What the request's coordinators did (its recomputations, the shards they assigned, the take-overs) is in the logs of the
-// nodes whose devices held them (protocol/device/coordinator_roles.h). Exit code 0 when it has them all; 2 if the timeout
+// What the request's coordinators did (its recomputations, the shards they wished nodes on, the take-overs) is in the logs
+// of the nodes that held the role. Exit code 0 when it has them all; 2 if the timeout
 // came first, 3 if it was asked to end (SIGINT, SIGTERM, SIGHUP) first (what it had is written either way).
 #include <csignal>
 #include <cstdio>
@@ -18,7 +18,7 @@
 #include <vector>
 
 #include "device/clock.h"
-#include "protocol/requester/requester.h"
+#include "protocol/requester.h"
 #include "runtime/endpoint.h"
 #include "runtime/log.h"
 #include "runtime/process.h"
@@ -82,7 +82,7 @@ try {
 	process_setup();
 	const RunPlan plan = read_plan(plan_path);
 	if (!plan.layout.is_requester(id))
-		throw std::invalid_argument(std::format("a requester's id is at least twice the number of nodes, {}", 2 * plan.layout.N));
+		throw std::invalid_argument(std::format("a requester's id is at least the number of nodes, {}", plan.layout.N));
 	device::dilate(plan.log_t0, plan.dilation);	// before the clock is read for the run
 	if (plan.log_t0)
 		log_since(plan.log_t0);
@@ -99,16 +99,13 @@ try {
 	log_owner(std::format("requester {}: ", id));
 	Loop loop;
 	HostDevice dev(loop, device::CoreCosts{});	// a device of its own that charges nothing
-	const DatagramRoom room = datagram_room(plan.layout, plan.link, plan.set, 0, 0, 0, 0);
-	Endpoint net(plan, { Endpoint::At{ id, ip, port } }, loop, dev, udp_buffers(room.in, room.out, plan.dev.sock));
-	Uplink up(plan.link);	// the process's link up: the requester's alone
-	Requester requester(plan.layout, plan.set, net.way_out(id), up, id, request_id, prompt, n_gen);
+	Endpoint net(plan, Endpoint::At{ id, ip, port }, loop, dev, udp_room(plan.net, plan.set, plan.layout.N, plan.dev.sock));
+	Requester requester(plan.layout, plan.set, net.way_out(), id, request_id, prompt, n_gen);
 	loop.log_slow("", [](const std::string &s) { log_own(s); });
-	if (!fits(requester.request(), plan.set.n_ctx))
+	if (!fits((int)prompt.size(), n_gen, plan.set.n_ctx))
 		throw std::runtime_error(std::format("requester {}: {} prompt tokens and {} to generate do not fit in the nodes' {} positions", id, prompt.size(),
 		    n_gen, plan.set.n_ctx));
-	net.start([&requester](int, Msg &&m) { requester.message(device_ns(), std::move(m)); },
-		  [&requester] { requester.woken(device_ns()); });
+	net.start([&requester](int from, std::vector<char> &&d) { requester.message(device_ns(), from, std::move(d)); });
 	const uint64_t t0 = device_ns();
 	requester.start(t0);
 	int code = 0;
@@ -129,7 +126,7 @@ try {
 		}
 	});
 	process_ending();
-	log_own(net.counts_line(id));
+	log_own(net.counts_line());
 	write_out(out_path, requester);
 	return code;
 } catch (const std::exception &e) {

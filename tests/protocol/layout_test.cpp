@@ -1,5 +1,10 @@
 // Tests of the layout (protocol/layout.h): the stages, shards and nodes, and who stores what.
-#include "tests/protocol/harness.h"
+#include <algorithm>
+#include <set>
+#include <vector>
+
+#include "protocol/layout.h"
+#include "tests/check.h"
 
 using namespace protocol;
 

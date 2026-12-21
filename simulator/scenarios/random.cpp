@@ -1,17 +1,17 @@
 // Runs with faults drawn from the seed (--random N; docs/simulation/scenarios.md). Predicted before any run: every
-// request done; no recomputation that was not needed; no node left behind; no assignment that took a
-// shard's last KV cache that can progress away.
+// request done with the reference's tokens; after the last fault a request recomputed once at most; no node leaving
+// its shard while what it leaves behind is behind its KV cache, every node of the shard up; nothing of a request kept
+// once it is done (the oracle's checks, oracle.h).
 //
 // Each seed also draws the run's switches (datagrams doubled and late, the compute side's answers
 // late and stale ones coming back, a memory bound, packets lost in runs) and the two more kinds of fault
 // (nodes stopped, nodes killed at random), unless the option is given: then it holds for every seed.
 #include <algorithm>
 #include <cstdio>
-#include <filesystem>
 #include <format>
 #include <print>
 
-#include "protocol/succession.h"
+#include "protocol/names.h"
 #include "simulator/run.h"
 #include "simulator/scenarios/random.h"
 
@@ -87,11 +87,9 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 	const double cb = uni(sw, 0, 5);
 	if (!given("cb-ms"))
 		o.host.model.cb_ms = cb;
-	const double p_mem = sw.uniform();	// the node's 200 MiB: not with prompts of whole
-						// chunks at once on a node unless only one is let in (prompts_at_once),
-						// nor with chunks of 64 (a step of 64 tokens takes more)
+	const double p_mem = sw.uniform();	// the node's 200 MiB: not with chunks of 64 (a step of 64 tokens takes more)
 	if (!given("mem-mb"))
-		o.host.device.memory = p_mem < 0.5 && !(base.prefill && o.set.prompts_at_once == 0) && !base.chunks ? 200u << 20 : 0;
+		o.host.device.memory = p_mem < 0.5 && !base.chunks ? 200u << 20 : 0;
 	// the packets lost, when they are, in runs (the sender's link up: Gilbert's model), of 2 to 15 on average, a third of
 	// the seeds
 	const double p_burst = sw.uniform(), burst = uni(sw, 2, 15);
@@ -108,12 +106,6 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 	const double p_ls = ls.uniform(), loss = uni(ls, 0.005, 0.03);
 	if (base.chunks && !given("loss"))
 		o.net.loss = p_ls < 0.5 ? loss : 0;
-	// half the seeds with every all-reduce that can go in slices in slices, whatever they save (the small shape's
-	// would not: AllreduceForms), so that their pushes, pulls and questions meet the faults too
-	// (drawn apart, as the storage)
-	Rng sc(mix64((uint64_t)seed, 0x7363));
-	if (!given("set slices_save_ms") && sc.uniform() < 0.5)
-		o.set.slices_save_ms = -1000;
 	// half the seeds with partial sums whose first bytes are the node's own (its share of a value put together, as the
 	// model's mixer's and FFN's inputs: 512 bytes of 8192 a token), so that what is sliced after them, and the sum put
 	// together of them, meet the faults too (drawn apart, as the storage)
@@ -138,10 +130,10 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 		}
 		return true;
 	};
-	// --deleg: the node that holds request 1's first coordinator (the first in its order of those the layout spares: the
-	// nodes from S on) cut off from everything for a while or for good; another takes its role over
+	// --deleg: the node that holds request 1's first coordinator (the first in its order, told by the requester) cut off
+	// from everything for a while or for good; another takes its role over
 	if (base.deleg && N > S + 1) {
-		const int first = layout_first_coordinator(layout, 1);
+		const int first = at_order(1, 0, N);
 		const double t1 = uni(rng, 2, 25);
 		std::set<int> d = dead;
 		d.insert(first);
@@ -225,17 +217,13 @@ int random_runs(const SimulateOptions &base)
 		std::println(stderr, "--random draws the faults itself, seed by seed");
 		return 2;
 	}
-	int bad = 0, recomputations = 0, ended_broken = 0, total = 0, prompts_held_most = 0, prompts_held_most_stage0 = 0;
-	uint64_t refused = 0, delivered = 0, moves = 0;
+	int bad = 0, total = 0;
+	uint64_t recomputations = 0, take_overs = 0, delivered = 0, moves = 0;
 	double bytes = 0;
-	std::map<std::string, int> why, on;
+	std::map<std::string, int> on;
 	std::vector<double> pauses, firsts;
 	for (int seed = base.first; seed < base.first + base.random; seed++) {
 		SimulateOptions o = drawn(base, seed);
-		if (!base.trace.empty()) {
-			std::filesystem::create_directories(base.trace);
-			o.trace = base.trace + "/" + std::to_string(seed) + ".trace";
-		}
 		for (const std::string &f : o.faults)
 			on[f.substr(0, f.find_first_of(":@"))]++;
 		on["dup"] += o.net.dup > 0;
@@ -245,30 +233,21 @@ int random_runs(const SimulateOptions &base)
 		on["burst"] += o.net.loss > 0 && o.net.burst > 1;
 		on["storage-mbs"] += o.host.device.storage.mbs != base.host.device.storage.mbs;
 		on["loss"] += o.net.loss > 0;
-		on["slices"] += o.set.slices_save_ms < 0;
 		on["own-bytes"] += o.host.model.own_bytes > 0;
 		const RunResult r = run(o, o.seed, base.random == 1);	// one seed: shown in full
 		total++;
 		recomputations += r.recomputations;
-		ended_broken += r.ended_broken > 0;
+		take_overs += r.take_overs;
 		moves = std::max(moves, r.moves);
-		prompts_held_most = std::max(prompts_held_most, r.prompts_held_most);
-		prompts_held_most_stage0 = std::max(prompts_held_most_stage0, r.prompts_held_most_stage0);
-		refused += r.refused;
 		delivered += r.delivered;
 		bytes += r.bytes;
-		for (const auto &[k, n] : r.why)
-			why[k] += n;
 		if (r.done) {
 			pauses.push_back(r.pause);
 			firsts.push_back(r.first);
 		}
-		if (base.each && (r.recomputations || r.pause >= 10)) {	// which seeds have which recomputations, long pauses
-			std::string w;
-			for (const auto &[k, n] : r.why)
-				w += " " + std::to_string(n) + " x \"" + k + "\"";
-			std::println("  seed {}: pause {:.1f} s, recomputations {}, their shards:{}", seed, r.pause, r.recomputations, w);
-		}
+		if (base.each && (r.recomputations || r.pause >= 10))	// which seeds have recomputations, long pauses
+			std::println("  seed {}: pause {:.1f} s, recomputations {}, moves {}, take-overs {}", seed, r.pause, r.recomputations,
+				     r.moves, r.take_overs);
 		if (!r.ok) {
 			bad++;
 			if (bad <= 12) {
@@ -285,24 +264,21 @@ int random_runs(const SimulateOptions &base)
 	}
 	std::sort(pauses.begin(), pauses.end());
 	std::sort(firsts.begin(), firsts.end());
-	std::string w, sws;
-	for (const auto &[k, n] : why)
-		w += " " + std::to_string(n) + " x \"" + k + "\"";
+	std::string sws;
 	for (const auto &[k, n] : on)
 		sws += " " + k + " " + std::to_string(n);
-	std::println("random faults, seeds {} - {}: {} of {} with a problem (not done, a recomputation or an assignment that should not have "
-	       "been, a node left behind)", base.first, base.first + base.random - 1, bad, total);
-	std::println("  recomputations {}, their shards:{}", recomputations, w.empty() ? " none" : w);
+	std::println("random faults, seeds {} - {}: {} of {} with a problem (not done, a token not the reference's, a recomputation again "
+		     "after the last fault, a node that left its shard's farthest KV cache, something kept of a request done)",
+		     base.first, base.first + base.random - 1, bad, total);
+	std::println("  recomputations {}, take-overs {}", recomputations, take_overs);
 	if (!pauses.empty()) {
 		std::println("  longest pause: median {:.1f} s, nine in ten under {:.1f} s, the most {:.1f} s", pauses[pauses.size() / 2],
 		       pauses[pauses.size() * 9 / 10], pauses.back());
 		std::println("  the first token: median {:.1f} s, nine in ten before {:.1f} s, the latest {:.1f} s", firsts[firsts.size() / 2],
 		       firsts[firsts.size() * 9 / 10], firsts.back());
 	}
-	std::println("  messages a run {:.0f} thousand (a value's pieces each one), {:.0f} MB; ended with a shard without a KV cache that can progress "
-	       "(not computed again) {}; most moves in a run {}; assignments not taken {}", delivered / 1e3 / std::max(1, total),
-	       bytes / 1e6 / std::max(1, total), ended_broken, moves, refused);
-	std::println("  the most requests a node had in their prompt at once {}, a node of stage 0 (by its home shard) {}", prompts_held_most, prompts_held_most_stage0);
+	std::println("  datagrams a run {:.0f} thousand, {:.0f} MB; most moves in a run {}", delivered / 1e3 / std::max(1, total),
+		     bytes / 1e6 / std::max(1, total), moves);
 	std::println("  runs with each fault and switch:{}", sws);
 	return bad ? 1 : 0;
 }

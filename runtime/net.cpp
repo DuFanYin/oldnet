@@ -18,7 +18,6 @@
 #include <system_error>
 
 #include "device/clock.h"
-#include "protocol/pieces.h"
 
 using namespace device;
 using namespace protocol;
@@ -121,17 +120,9 @@ bool udp_addr(const std::string &ip, int port, sockaddr_in &a)
 	return addr_of(ip, port, a);
 }
 
-int udp_send(int fd, const sockaddr_in &to, const MsgHeader &h, const char *data, size_t bytes)
+int udp_send(int fd, const sockaddr_in &to, const char *data, size_t bytes)
 {
-	MsgHeader g = h;
-	g.bytes = bytes;
-	iovec iov[2] = { { &g, sizeof(g) }, { (void *)data, bytes } };
-	msghdr mh{};
-	mh.msg_name = (void *)&to;
-	mh.msg_namelen = sizeof(to);
-	mh.msg_iov = iov;
-	mh.msg_iovlen = bytes ? 2 : 1;
-	return sendmsg(fd, &mh, MSG_DONTWAIT) < 0 ? errno : 0;	// lost if it cannot go now, as on a network
+	return sendto(fd, data, bytes, MSG_DONTWAIT, (const sockaddr *)&to, sizeof(to)) < 0 ? errno : 0;	// lost if it cannot go now, as on a network
 }
 
 int UdpIn::recv(int fd)
@@ -166,30 +157,13 @@ int UdpIn::recv(int fd)
 	return 1;
 }
 
-bool UdpIn::msg(Msg &m, sockaddr_in &from) const
+bool UdpIn::bytes(std::vector<char> &out, sockaddr_in &from) const
 {
-	if (got < sizeof(m.h))
+	if (got > max_datagram)
 		return false;
-	memcpy(&m.h, buf.get(), sizeof(m.h));
-	if (m.h.magic != msg_magic || m.h.version != msg_version || m.h.bytes != (uint64_t)got - sizeof(m.h))
-		return false;
-	m.data.assign(buf.get() + sizeof(m.h), buf.get() + got);
+	out.assign(buf.get(), buf.get() + got);
 	from = from_;
 	return true;
-}
-
-uint32_t ipv4_bits(const std::string &ip)
-{
-	in_addr a{};
-	return inet_pton(AF_INET, ip.c_str(), &a) == 1 ? a.s_addr : 0;
-}
-
-std::string ipv4_text(uint32_t bits)
-{
-	in_addr a{};
-	a.s_addr = bits;
-	char s[INET_ADDRSTRLEN];
-	return inet_ntop(AF_INET, &a, s, sizeof(s)) ? s : "";
 }
 
 }	// namespace runtime

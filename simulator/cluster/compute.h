@@ -27,7 +27,7 @@ struct FakeComputeData {
 		size_t copy_bytes = 0;
 		uint64_t no = 0;
 		int allreduces_done = 0;	// the stage's own all-reduces passed
-		uint32_t allreduce = 0;	// the one it waits at (head_allreduce: the head's; handoff_allreduce: the stage before's)
+		uint32_t allreduce = 0;	// the one it waits at (head_round: the head's; handoff_round: the stage before's)
 		size_t own = 0;		// the own bytes of its partial sum at the all-reduce it waits at
 		uint64_t acc = 0;	// the step so far
 		bool ready = false;	// wants the CPU

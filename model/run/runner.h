@@ -104,7 +104,7 @@ struct Communicator {
 	virtual bool handed_sum(std::vector<float> &sum) = 0;
 };
 // The handoff's number among a step's all-reduces (finish): above a stage's own (Subgraph::ar_number) and below the
-// head's, as the protocol numbers them (protocol/msg.h, handoff_allreduce)
+// head's, as the protocol numbers them (protocol/names.h, handoff_round)
 constexpr uint32_t handoff_number = 254;
 
 // The metadata of a graph as the Runner builds it (its scratch's)

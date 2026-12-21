@@ -1,5 +1,5 @@
-// What the protocol asks of its surroundings (node.h): the network (NodeNetwork), the compute side (ComputeSide), the
-// node's storage (NodeStorage) and its device's coordinators (CoordinatorRoleHost), and what goes between them and the protocol.
+// What the protocol asks of its surroundings (node.h): the network (NodeNetwork), the compute side (ComputeSide) and the
+// node's storage (NodeStorage), and what goes between them and the protocol.
 // The simulation (simulator/) gives every node made-up ones, the runtime (runtime/) real ones; what gives them needs no
 // more of the protocol than this.
 #pragma once
@@ -8,8 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "protocol/msg.h"
-#include "protocol/pieces.h"
+#include "protocol/names.h"
 
 namespace protocol {
 
@@ -26,7 +25,7 @@ struct StepJob {
 	bool again = false;		// the request's next step is of as many tokens: the compute side may keep what it builds
 	std::vector<int32_t> next;	// a prompt's chunk followed by another: the next chunk's tokens if the node
 					// has them, so the compute side may read its table rows ahead
-	// on a stage that reads tables this node does not hold (Layout::holds_tables): the step's rows of them, v_rows, had
+	// on a stage that reads tables this node does not hold (Layout::holds_tables): the step's rows of them, R(g, i), had
 	// of a node that holds them; else none (the compute side reads its storage's)
 	std::vector<char> rows;
 };
@@ -37,32 +36,12 @@ struct StepResult {
 	int32_t token = no_token;
 };
 
-// What the protocol asks of the network. The endpoints are the nodes, the coordinators their devices hold and the
-// requesters (Layout::is_node). Nothing sent is sure to arrive: the protocol pulls again whatever it lacks (Pull).
+// What the protocol asks of the network: datagrams (UDP), each its bytes; they may be lost, doubled, late. The endpoints
+// are the nodes (0 .. N - 1) and the requesters (Layout::is_requester).
 struct NodeNetwork {
 	virtual ~NodeNetwork() = default;
-	// A datagram (UDP): it may be lost, doubled, late. Every message is one (a value larger goes in pieces: pieces.h);
-	// what is lost, whoever needs it asks for again. A process sends through its link up (Uplink), which calls these.
-	virtual void datagram(int to, Msg &&m) = 0;
-	// several datagrams one after another (a value's pieces, made): each as datagram sends it, which is what this
-	// does unless the NodeNetwork takes them together (the simulation does)
-	virtual void datagrams_to(int to, std::vector<Msg> &&ms)
-	{
-		for (Msg &m : ms)
-			datagram(to, std::move(m));
-	}
-	// a value's datagrams described (PieceRun: its bytes read in place), to node `to`: made (PieceRun::msgs) and sent as
-	// datagrams_to sends them, unless the NodeNetwork sends them as they are (the runtime does) or takes them together
-	// (the simulation does)
-	virtual void pieces_to(int to, const PieceRun &r) { datagrams_to(to, r.msgs()); }
-	// Node::woken is to be called at time t (or later), for datagrams that wait for the node's link up or a decision
-	// that waits for that time. Without it they go, and are taken, at the node's ticks alone.
-	virtual void wake_at(uint64_t /*t*/) {}
+	virtual void send(int to, std::vector<char> &&bytes) = 0;
 	virtual void log(const std::string &line) = 0;
-	// The trace: one line for each transition of the protocol's state, to check a run against the specification.
-	// Nothing is decided by it, and nothing is made for it unless tracing() says so.
-	virtual bool tracing() const { return false; }
-	virtual void trace(const std::string & /*line*/) {}
 };
 
 // What the protocol gives a step waiting at an all-reduce (ComputeSide::allreduce_in), the sum made as protocol/reduce.h says:
@@ -123,15 +102,15 @@ struct AllreduceBytes {
 struct ComputeSide {
 	virtual ~ComputeSide() = default;
 	// one step; then Node::partial_out at each all-reduce (saying which of its bytes are its own, not
-	// added), Node::done at its end. On a stage that takes a handoff (handoff_allreduce, protocol/msg.h), first
+	// added), Node::done at its end. On a stage that takes a handoff (handoff_round, protocol/names.h), first
 	// Node::partial_out of the handoff with nothing of its own: the step waits for its sum. On a stage before the
 	// last, what it hands on (Node::hidden_out) as soon as it is made: with a handoff, before its partial sum of the
 	// handoff, which is not waited for (the step ends). At the last stage, of a step whose head runs: the head's input
 	// (Node::hidden_out) before the head's all-reduce, whose partial sum is the best token of the shard's rows of the
-	// head and its logit (head_allreduce)
+	// head and its logit (head_round)
 	virtual void compute(StepJob &&j) = 0;
-	// The head's rows of this node's shard on the head's input of step `step` (the last stage's, after its tokens:
-	// v_hidden of stage G - 1): their best token and its logit, 8 bytes, as a node of the last stage gives its own at
+	// The head's rows of this node's shard on the head's input of step `step` (what the last stage hands on, H(G - 1,
+	// step), after its tokens): their best token and its logit, 8 bytes, as a node of the last stage gives its own at
 	// the head's all-reduce; then Node::head_made. Of no KV cache: asked of a node of any other stage, whatever
 	// it holds of the request, a step of it being computed or not
 	virtual void head(uint32_t request_id, int32_t step, std::vector<char> &&input) = 0;
@@ -140,6 +119,7 @@ struct ComputeSide {
 	virtual void allreduce_in(uint32_t request_id, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, AllreduceInput &&in) = 0;
 	virtual void forget(uint32_t request_id) = 0;		// its KV cache goes, and its step being computed
 	virtual void snapshot(uint32_t request_id, uint32_t kv_cache_version) = 0;	// asked between steps; then Node::snapshot_ready
+	// a KV cache put in place, of n_past positions: the one before goes, and its step being computed with it
 	virtual void restore(uint32_t request_id, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) = 0;
 	// load shard, which this node's storage holds, as load epoch `load_epoch`: every KV cache goes; then Node::loaded.
 	// A failed loaded may also come after one that said it was done: the shard cannot be computed here (a shard of a
@@ -147,17 +127,15 @@ struct ComputeSide {
 	// loaded
 	virtual void load(int shard, uint32_t load_epoch) = 0;
 	// the bytes of shard's weights as a storage holds them (the model's, known before any shard loads): what a node
-	// pulls of the nodes that hold it, in ranges (v_shard), when its own storage does not
+	// pulls of the nodes that hold it, in ranges (W(q, r)), when its own storage does not
 	virtual uint64_t shard_bytes(int shard) const = 0;
 	// how many tokens before a step's its rows of the tables stage g reads are of (the PLE table's n-grams'; 0: none): the
-	// model's, known before any shard loads (RowsAsk carries them)
+	// model's, known before any shard loads (the node that reads the rows works out which tokens they are of)
 	virtual int rows_history(int g) const = 0;
 	// The all-reduces of a step on stage g but the head's, by number: their partial sums' bytes a token, the model's,
-	// the same on every node and for the whole run, known before any shard loads. With them every node tells alike
-	// how an all-reduce goes (whole or in slices: AllreduceForms::sliced), the nodes computing the step and those
-	// waiting for its values with no KV cache. One not among them goes whole
+	// the same on every node and for the whole run, known before any shard loads
 	virtual const std::vector<AllreduceBytes> &allreduce_bytes(int g) const = 0;
-	// ... of stage g's handoff (handoff_allreduce), which stage g + 1 adds: the model's as well (none: g hands off none)
+	// ... of stage g's handoff (handoff_round), which stage g + 1 adds: the model's as well (none: g hands off none)
 	virtual AllreduceBytes handoff_bytes(int g) const = 0;
 };
 
@@ -176,12 +154,6 @@ inline size_t checkpoints_unwritten_max(int store, size_t checkpoint_most)
 {
 	return (size_t)(store > 1 ? store : 1) * checkpoint_most;
 }
-// A node keeps the bytes of at most this many of its checkpoints for its copies at once
-// (CheckpointReplication::copy_begins).
-constexpr int checkpoints_given_most = 2;
-// A node reads at most this many steps' rows of the tables for others at once (TableRowsGiving): one read as the one
-// before goes out; one more is told to ask another node, so that what it holds for them is the same however many ask
-constexpr int rows_reads_most = 2;
 struct NodeStorage {
 	virtual ~NodeStorage() = default;
 	// takes the checkpoint; false: not kept (the protocol does not say it holds it). A storage may write it
@@ -199,16 +171,17 @@ struct NodeStorage {
 	virtual void checkpoint_drop(uint32_t, int, int32_t) {}
 	// (a checkpoint put is written: the node is told by Node::checkpoint_written, later, never from
 	// within checkpoint_put; one dropped or put again before it is written is not told of)
-	// the node's incarnation, greater than its storage had (it was wiped): kept for its next start
+	// the node's life learnt of the others' echoes, greater than its storage had (it was wiped): kept for its next start,
+	// which takes the one after it
 	virtual void incarnation_put(uint32_t) {}
-	// A shard's weights, in ranges (v_shard W(q, r): `bytes` of them from `offset`), read off the node's loop for the
+	// A shard's weights, in ranges (W(q, r): `bytes` of them from `offset`), read off the node's loop for the
 	// nodes that pull them (the node is told by Node::shard_read_done, later, whether it could be, and its bytes), and
 	// written as they are pulled into it (told by Node::shard_written, later); once every range of shard q is written,
 	// shard_stored: the storage holds q from then on, and outlives the process with it
 	virtual void shard_read(int /*q*/, int /*r*/, uint64_t /*offset*/, size_t /*bytes*/) {}
 	virtual void shard_write(int /*q*/, int /*r*/, uint64_t /*offset*/, std::vector<char> &&) {}
 	virtual void shard_stored(int /*q*/) {}
-	// The rows of the tables stage g reads (v_rows W(g, step) of a request), of the last T of these tokens (those before
+	// The rows of the tables stage g reads (R(g, step) of a request), of the last T of these tokens (those before
 	// them: their history, ComputeSide::rows_history), read off the node's loop for a node that asked them (the node is
 	// told by Node::rows_read_done, later, whether they could be, and their bytes); a storage that holds no such tables
 	// reads none
@@ -220,26 +193,6 @@ struct StoredCheckpoint {
 	uint32_t request_id = 0;
 	int32_t shard = -1, step = -1;
 	uint64_t t = 0;
-};
-
-// A request's coordinator as a node that takes the role over starts it (protocol/succession.h): what it rebuilds from the
-// node, which every node holds: the request with the tokens the node has, the attempt, and the completed checkpoint as
-// the coordinator's polls told it
-struct CoordinatorStart {
-	uint32_t request_id = 0;
-	Request request;
-	uint64_t attempt = 0;
-	int32_t completed_checkpoint = -1;
-};
-
-// What the node asks of its device beyond its own part: to hold a request's coordinator (the node has left its shard), and
-// to hold it no more (it steps down for one before it in the order). A coordinator that ends by itself (it has every
-// token, and every node has heard so: Coordinator::told_done) the device ends, and tells the node (Node::coordinator_ended).
-struct CoordinatorRoleHost {
-	virtual ~CoordinatorRoleHost() = default;
-	// at time t, the time of the node's event
-	virtual void coordinator_begins(uint64_t t, CoordinatorStart &&s) = 0;
-	virtual void coordinator_ends(uint64_t t, uint32_t request_id) = 0;
 };
 
 }	// namespace protocol

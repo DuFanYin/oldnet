@@ -22,7 +22,6 @@
 #include "runtime/node/budget.h"
 #include "model/model.h"
 #include "protocol/reduce.h"
-#include "protocol/relay.h"
 #include "runtime/endpoint.h"
 #include "runtime/log.h"
 #include "runtime/net.h"
@@ -109,11 +108,9 @@ TEST(device_lines)
 	CHECK(p.dev.gbs == d.gbs && p.dev.cache == d.cache && p.dev.storage.mbs == d.storage.mbs && p.dev.storage.ms == d.storage.ms &&
 	      p.dev.core.in == d.core.in && p.dev.core.out == d.core.out && p.dev.core.instruction_ps == d.core.instruction_ps &&
 	      p.dev.core.message_instructions == d.core.message_instructions && p.dev.memory == 200ull << 20 && p.graph_cap == 16ll << 20 &&
-	      p.dev.sock.rmem == 4194304 && p.link.loss == 0.001);
+	      p.dev.sock.rmem == 4194304 && p.net.loss == 0.001);
 }
 
-// the network's facts: a node's link and the most a datagram carries, the plan's lines (absent: 100 Mbit/s,
-// 1200 bytes), not settings
 // a counts line (log.h): "counts", the kind, then each count of a struct as name=value, named as the struct names
 // it, in its order, a prefix before each; what experiments.run reads
 TEST(counts_line)
@@ -125,23 +122,28 @@ TEST(counts_line)
 	CountsLine l("net");
 	l.add(c, "x_");
 	l.put("y", 3);
-	CHECK(l.s == "counts net x_in_udp=1 x_in_bytes=0 x_out_udp=0 x_out_bytes=0 x_lost=9 x_lost_at_buffer=2 y=3");
+	CHECK(l.s == "counts net x_in_udp=1 x_in_bytes=0 x_out_udp=0 x_out_bytes=0 x_lost=9 x_lost_at_buffer=2 x_in_unknown=0 y=3");
 }
 
+// the network's facts: a node's link, a datagram's delay and jitter, the datagrams lost, the plan's lines (absent: the
+// network's defaults), not settings; the settings that follow from them (derive_times), unless a set line says
 TEST(plan_network)
 {
-	const std::string pa = plan_with("link_up_mbit 2.5\nlink_down_mbit 7\nlink_delay_ms 5\ndatagram_max 1400\n"),
-			  pb = plan_with("");
-	const RunPlan a = read_plan(pa), b = read_plan(pb);
+	const std::string pa = plan_with("link_up_mbit 2.5\nlink_down_mbit 7\nlink_delay_ms 5\nlink_jitter_ms 1\nlink_loss 0.01\n"),
+			  pb = plan_with(""), pc = plan_with("link_delay_ms 5\nset ask_again_ms 100\n");
+	const RunPlan a = read_plan(pa), b = read_plan(pb), c = read_plan(pc);
 	unlink(pa.c_str());
 	unlink(pb.c_str());
-	CHECK(a.link.up_mbit == 2.5 && a.link.down_mbit == 7 && a.link.delay_ms == 5 && a.link.datagram_max == 1400);
-	CHECK(b.link.up_mbit == 20 && b.link.down_mbit == 100 && b.link.delay_ms == 20 && b.link.jitter_ms == 2 && b.link.loss == 0.001 &&
-	      b.link.datagram_max == 1280 - 48 - 2 * 64);	// the least MTU, less the IP and UDP headers and two message headers (a relay's room)
+	unlink(pc.c_str());
+	CHECK(a.net.up_mbit == 2.5 && a.net.down_mbit == 7 && a.net.delay_ms == 5 && a.net.jitter_ms == 1 && a.net.loss == 0.01);
+	CHECK(b.net.up_mbit == 20 && b.net.down_mbit == 100 && b.net.delay_ms == 20 && b.net.jitter_ms == 2 && b.net.loss == 0.001);
+	// a value asked again after two of the longest trips and a tick; the link up's rate; the window two round trips of it
+	CHECK(a.set.ask_again_ms == 2 * (5 + 2) + a.set.tick_ms && a.set.up_mbit == 2.5 && a.set.window_kb == 64);
+	CHECK(b.set.ask_again_ms == 2 * (20 + 4) + b.set.tick_ms && b.set.up_mbit == 20 && b.set.window_kb == 256);
+	CHECK(c.set.ask_again_ms == 100);
 	CHECK(plan_refused(plan_with("link_up_mbit 0\n")) && plan_refused(plan_with("link_down_mbit 0\n")));
 	CHECK(plan_refused(plan_with("link_mbit 100\n")));
-	CHECK(plan_refused(plan_with("datagram_max 0\n")));
-	CHECK(plan_refused(plan_with("datagram_max 70000\n")));
+	CHECK(plan_refused(plan_with("datagram_max 1400\n")));		// no longer a line
+	CHECK(plan_refused(plan_with("coordinator 0 127.0.0.1 12000\n")));
 	CHECK(plan_refused(plan_with("set link_up_mbit 10\n")));
-	CHECK(plan_refused(plan_with("set datagram_max 2100\n")));
 }

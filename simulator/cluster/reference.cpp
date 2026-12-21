@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-#include "protocol/msg.h"
+#include "protocol/names.h"
 #include "simulator/cluster/fake_model.h"
 
 using namespace protocol;
@@ -16,7 +16,7 @@ Reference reference(const World &w, uint32_t request_id, const std::vector<int32
 	Reference r;
 	r.prompt = prompt;
 	r.n_gen = n_gen;
-	r.steps = RequestSteps((int)prompt.size(), w.set.chunk_len);
+	r.steps = RequestSteps((int)prompt.size(), w.set.chunk_len, n_gen);
 	const int M = r.steps.M(), last = r.last();
 	std::vector<uint64_t> kv(layout.S);
 	for (int q = 0; q < layout.S; q++)
@@ -54,7 +54,7 @@ Reference reference(const World &w, uint32_t request_id, const std::vector<int32
 			}
 			if (w.hands_off(g)) {
 				const AllreduceBytes b = w.handoff_bytes(g);
-				handoff = said(handoff_allreduce, b.own * T, b.added * T);
+				handoff = said(handoff_round, b.own * T, b.added * T);
 			}
 			if (g == layout.G - 1 && r.steps.final(i)) {	// the head: every shard's rows, in shard order
 				const uint64_t in = digest_of_bytes(head_input(acc), md.head_in_bytes);

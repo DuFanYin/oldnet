@@ -1,4 +1,4 @@
-// What every process of a run (a node, a coordinator) does first, before it starts any thread, and at its end.
+// What every process of a run (a node, a requester) does first, before it starts any thread, and at its end.
 #pragma once
 
 namespace runtime {

@@ -1,7 +1,7 @@
-// compute-node --plan <file> --id <n>: node n of a run (run_plan.h), one device. Its protocol (protocol/device/device.h:
-// its node and the coordinators it holds while it has taken their role over) on a real network (endpoint.h: its two
-// endpoints, its node's and its coordinator endpoint, on one core and one link up), the model (compute.h) and a storage
-// that outlives the process (disk_storage.h). It runs until it is killed, or asked to end (SIGINT, SIGTERM,
+// compute-node --plan <file> --id <n>: node n of a run (run_plan.h), one device. Its protocol (protocol/node.h: the
+// node, which holds a request's coordinator role itself when it takes it over) on a real network (endpoint.h: its
+// endpoint, on one core and one link up), the model (compute.h) and a storage that outlives the process
+// (disk_storage.h). It runs until it is killed, or asked to end (SIGINT, SIGTERM,
 // SIGHUP: it then writes its counts, ends its threads and what its storage still had to write, and exits 0). SIGUSR1:
 // its counts, now.
 #include <fcntl.h>
@@ -17,13 +17,12 @@
 #include <map>
 #include <memory>
 #include <print>
+#include <random>
 #include <stdexcept>
 #include <string>
 
 #include "device/clock.h"
-#include "protocol/device/device.h"
-#include "protocol/node/node.h"
-#include "protocol/node/node_checks.h"
+#include "protocol/node.h"
 #include "runtime/node/budget.h"
 #include "runtime/node/compute.h"
 #include "runtime/endpoint.h"
@@ -40,38 +39,30 @@ namespace runtime {
 
 namespace {
 
-// A request that has not gone on for a second, once a second: how far it is and what it waits
-// for, as the simulation tells of a node left behind (a value: kind.all-reduce@shard/step, and who said no).
+// A request that has not gone on for a second, once a second: where the node is and what it waits for (Node::waits), as
+// the simulation tells of a node left behind.
 struct StallReport {
-	std::map<uint32_t, std::pair<int64_t, uint64_t>> seen;	// by request: attempt and step, since when
+	std::pair<int64_t, int64_t> seen{ -1, -1 };	// its request and attempt, its KV cache and step
+	uint64_t since = 0;
 
 	void check(const Node &protocol, uint64_t t)
 	{
-		std::erase_if(seen, [&](const auto &e) { return !protocol.requests().count(e.first); });
-		for (const auto &[k, d] : protocol.requests()) {
-			const protocol::NodeRequest &c = d.request;
-			if (t - c.heard.coordinators.last() > ms_ns(protocol.set.failure_timeout_ms))	// no coordinator asks about it now
-				continue;
-			const int64_t at = ((int64_t)attempt_count(c.attempt()) << 32) + (c.kv_cache().held() ? c.kv_cache().done() : no_step);
-			auto it = seen.find(k);
-			if (it == seen.end() || it->second.first != at) {
-				seen[k] = { at, t };
-				continue;
-			}
-			const uint64_t since = it->second.second;
-			if (c.shape().last() >= 0 && c.kv_cache().done() >= c.shape().last())
-				continue;
-			if (t - since < 1000000000ULL)
-				continue;
-			log_own(std::format("request {} still for {:.1f} s at {}", k, (t - since) / 1e9, protocol::describe_wait(d).c_str()));
+		const Record &r = protocol.record();
+		const std::pair<int64_t, int64_t> at{ ((int64_t)r.request << 32) + r.attempt.number, ((int64_t)r.cache << 32) + r.step };
+		if (at != seen || r.request == 0 || protocol.told().done || r.role) {
+			seen = at;
+			since = t;
+			return;
 		}
+		if (t - since >= 1000000000ULL)
+			log_own(std::format("request {} still for {:.1f} s: {}", r.request, (t - since) / 1e9, protocol.waits()));
 	}
 };
 
 // Its memory at its most, by what holds it: each time its resident memory has grown a MiB past what it last told, what
-// the budget's items that change as it runs hold now (budget.h): the values kept and those coming in pieces, the kept
-// graphs, the datagrams held to go later, and what malloc has in use and free in its heap. A node over its memory is
-// killed (memory.max): its last such line is its memory just before.
+// the budget's items that change as it runs hold now (budget.h): the values it holds, those coming in pieces and what
+// it makes for others (Node::held_bytes), the kept graphs, the datagrams held to go later, and what malloc has in use
+// and free in its heap. A node over its memory is killed (memory.max): its last such line is its memory just before.
 struct MemoryHigh {
 	int fd = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
 	uint64_t told = 0;	// resident bytes when it last told
@@ -90,26 +81,17 @@ struct MemoryHigh {
 		if (res < told + (1u << 20))
 			return;
 		told = res;
-		uint64_t kept = 0, pieces = 0;
-		for (const auto &[k, d] : protocol.requests()) {
-			kept += d.request.values().bytes();
-			for (const auto &[n, v] : d.receiving.all_incoming())
-				pieces += v.buf.capacity() + v.parity.capacity() + v.have.capacity() * sizeof(uint64_t);
-		}
 		auto mib = [](uint64_t x) { return x / 1048576.0; };
+		const std::string s = std::format("memory at its most: resident {:.2f} MiB (shared {:.2f}): values held {:.2f}, graphs kept {:.2f}, "
+						  "datagrams held {:.2f}", mib(res), mib(shared * page), mib(protocol.held_bytes()),
+						  mib(cmp.graphs_kept_bytes()), mib(net.held_out_bytes()));
 #if defined(__GLIBC__)
 		const struct mallinfo2 m = mallinfo2();
-		const std::string s = std::format(
-			 "memory at its most: resident {:.2f} MiB (shared {:.2f}): values kept {:.2f}, in pieces {:.2f}, graphs kept "
-			 "{:.2f}, datagrams held {:.2f}; malloc in use {:.2f} (mapped {:.2f}), free in its heap {:.2f}",
-			 mib(res), mib(shared * page), mib(kept), mib(pieces), mib(cmp.graphs_kept_bytes()), mib(net.held_out_bytes()),
-			 mib(m.uordblks + m.hblkhd), mib(m.hblkhd), mib(m.fordblks));
+		log_own(s + std::format("; malloc in use {:.2f} (mapped {:.2f}), free in its heap {:.2f}", mib(m.uordblks + m.hblkhd),
+					mib(m.hblkhd), mib(m.fordblks)));
 #else
-		const std::string s = std::format("memory at its most: resident {:.2f} MiB (shared {:.2f}): values kept {:.2f}, in pieces {:.2f}, "
-			 "graphs kept {:.2f}, datagrams held {:.2f}", mib(res), mib(shared * page), mib(kept), mib(pieces),
-			 mib(cmp.graphs_kept_bytes()), mib(net.held_out_bytes()));
-#endif
 		log_own(s);
+#endif
 	}
 };
 
@@ -118,12 +100,11 @@ std::string budget_line(const NodeBudget &n, const Budget &b)
 {
 	auto mib = [](uint64_t x) { return x / 1048576.0; };
 	const std::string s = std::format("budget of stage {} (layers {}-{}): weights {:.2f}, KV cache {:.2f}, values kept {:.2f}, in flight {:.2f}, graphs {:.2f}, "
-		 "network {:.2f}, checkpoints {:.2f}, scratch {:.2f}, fixed {:.2f}, page tables {:.2f}: running {:.2f}; loading {:.2f} "
-		 "(load buffers {:.2f}); peak {:.2f} MiB; chunks_in_flight {}, steps_in_flight {}, retention_chunks {}",
+		 "network {:.2f}, checkpoints {:.2f}, serving {:.2f}, scratch {:.2f}, fixed {:.2f}, page tables {:.2f}: running {:.2f}; loading {:.2f} "
+		 "(load buffers {:.2f}); peak {:.2f} MiB; steps_in_flight {}, retention_steps {}",
 		 n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_cache), mib(n.values_kept), mib(n.values_in_flight),
-		 mib(n.graphs), mib(n.network), mib(n.checkpoints), mib(n.stage.scratch), mib(fixed_running), mib(n.pages()),
-		 mib(n.running()), mib(n.loading()), mib(n.stage.load.bytes()), mib(n.peak()), b.chunks_in_flight,
-		 b.steps_in_flight, b.retention_chunks);
+		 mib(n.graphs), mib(n.network), mib(n.checkpoints), mib(n.serving), mib(n.stage.scratch), mib(fixed_running), mib(n.pages()),
+		 mib(n.running()), mib(n.loading()), mib(n.stage.load.bytes()), mib(n.peak()), b.steps_in_flight, b.retention_steps);
 	if (!b.memory)
 		return s + " (the plan says no memory: nothing refused)";
 	return s + std::format(" of {:.2f}", mib(b.memory));
@@ -175,41 +156,38 @@ try {
 	DiskStorage disk(plan.dir, id, plan.layout.stores[id], dev.shared, checkpoints_unwritten_max(plan.layout.store, budget.checkpoint_most));
 	loop.log_slow("", [](const std::string &s) { log_own(s); });
 	RealCompute cmp(plan, id, loop, dev, disk);
-	const int coordinator_id = plan.layout.coordinator_of(id);
-	auto at = [&](int e) {
-		Endpoint::At a{ e, "", 0 };
-		if (!plan_address(plan, e, a.ip, a.port))
-			throw std::invalid_argument(std::format("node {}: the plan gives endpoint {} no address", id, e));
-		return a;
-	};
-	Endpoint net(plan, { at(id), at(coordinator_id) }, loop, dev, budget.udp);
-	protocol::Device device(plan.layout, plan.link, plan.set, id, net.way_out(id), net.way_out(coordinator_id), cmp, disk);
-	cmp.start(device.node);
-	disk.start({ [&dev, &device](uint32_t r, int q, int32_t st, bool ok, std::vector<char> &&data) {
-			    dev.post([&device, r, q, st, ok, data = std::move(data)]() mutable {
-				    device.node.checkpoint_read_done(device_ns(), r, q, st, ok, std::move(data));
+	Endpoint::At at{ id, "", 0 };
+	if (!plan_address(plan, id, at.ip, at.port))
+		throw std::invalid_argument(std::format("node {}: the plan gives it no address", id));
+	Endpoint net(plan, at, loop, dev, budget.udp);
+	Node node(plan.layout, plan.set, id, net.way_out(), cmp, disk);
+	cmp.start(node);
+	disk.start({ [&dev, &node](uint32_t r, int q, int32_t st, bool ok, std::vector<char> &&data) {
+			    dev.post([&node, r, q, st, ok, data = std::move(data)]() mutable {
+				    node.checkpoint_read_done(device_ns(), r, q, st, ok, std::move(data));
 			    });
 		    },
-		     [&dev, &device](uint32_t r, int q, int32_t st) {
-			     dev.post([&device, r, q, st] { device.node.checkpoint_written(device_ns(), r, q, st); });
+		     [&dev, &node](uint32_t r, int q, int32_t st) {
+			     dev.post([&node, r, q, st] { node.checkpoint_written(device_ns(), r, q, st); });
 		     },
-		     [&dev, &device](int q, int r, bool ok, std::vector<char> &&data) {
-			     dev.post([&device, q, r, ok, data = std::move(data)]() mutable {
-				     device.node.shard_read_done(device_ns(), q, r, ok, std::move(data));
+		     [&dev, &node](int q, int r, bool ok, std::vector<char> &&data) {
+			     dev.post([&node, q, r, ok, data = std::move(data)]() mutable {
+				     node.shard_read_done(device_ns(), q, r, ok, std::move(data));
 			     });
 		     },
-		     [&dev, &device](int q, int r) { dev.post([&device, q, r] { device.node.shard_written(device_ns(), q, r); }); },
+		     [&dev, &node](int q, int r) { dev.post([&node, q, r] { node.shard_written(device_ns(), q, r); }); },
 		     [&cmp](int g, int T, const std::vector<int32_t> &tokens, std::vector<char> &out, uint64_t &rows) {
 			     return cmp.read_rows(g, T, tokens, out, rows);
 		     },
-		     [&dev, &device](uint32_t r, int g, int32_t st, bool ok, std::vector<char> &&data) {
-			     dev.post([&device, r, g, st, ok, data = std::move(data)]() mutable {
-				     device.node.rows_read_done(device_ns(), r, g, st, ok, std::move(data));
+		     [&dev, &node](uint32_t r, int g, int32_t st, bool ok, std::vector<char> &&data) {
+			     dev.post([&node, r, g, st, ok, data = std::move(data)]() mutable {
+				     node.rows_read_done(device_ns(), r, g, st, ok, std::move(data));
 			     });
 		     } });
-	net.start([&device](int e, Msg &&m) { device.message(e, device_ns(), std::move(m)); }, [&device] { device.woken(device_ns()); });
+	net.start([&node](int from, std::vector<char> &&d) { node.message(device_ns(), from, std::move(d)); });
 	log_own("incarnation " + std::to_string(disk.incarnation) + ", " + std::to_string(disk.held.size()) + " checkpoints in storage");
-	device.node.start(device_ns(), disk.incarnation, disk.shards(), disk.held);
+	// its life: the incarnation, and a draw of the system's entropy that no other process has
+	node.start(device_ns(), protocol::Life{ disk.incarnation, std::random_device{}() }, disk.shards(), disk.held);
 	uint64_t last_counts = device_ns(), last_stalls = device_ns();
 	bool counts_asked = false;	// experiments.run asks for them before it ends the run
 	int ended_by = 0;
@@ -224,11 +202,9 @@ try {
 	// charged for its in and out stands for: experiments' report sets them side by side), the core's, the steps'
 	auto counts = [&] {
 		last_counts = device_ns();
-		log_own(net.counts_line(id));
-		log_line("coordinator " + std::to_string(coordinator_id) + ": " + net.counts_line(coordinator_id));
+		log_own(net.counts_line());
 		CountsLine p("protocol");
-		p.add(device.node.counts());
-		p.add(device.up.counts());
+		p.add(node.counts());
 		log_own(p.s);
 		CountsLine l("loop");
 		rusage u{};
@@ -253,12 +229,12 @@ try {
 	StallReport stalls;
 	MemoryHigh memory;
 	bool tick_waits = false;	// a tick waits for the core: the next is not asked for meanwhile
-	loop.run(device.node.tick_ns(), [&] {
+	loop.run(node.tick_ns(), [&] {
 		if (!tick_waits) {
 			tick_waits = true;
-			dev.run([&] {	// the node's, then the coordinators' its device holds: one turn of the core
+			dev.run([&] {	// one turn of the core
 				tick_waits = false;
-				device.tick(device_ns());
+				node.tick(device_ns());
 			});
 		}
 		if (device_ns() - last_counts > 10000000000ULL || counts_asked) {	// every 10 s, or asked
@@ -267,9 +243,9 @@ try {
 		}
 		if (device_ns() - last_stalls >= 1000000000ULL) {
 			last_stalls = device_ns();
-			stalls.check(device.node, last_stalls);
+			stalls.check(node, last_stalls);
 		}
-		memory.check(device.node, cmp, net);
+		memory.check(node, cmp, net);
 	});
 	process_ending();
 	log_own(std::string("asked to end (") + strsignal(ended_by) + ")");

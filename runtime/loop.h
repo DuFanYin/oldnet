@@ -1,4 +1,4 @@
-// A process's event loop: the one thread that runs its protocol (or coordinator) and its network. It waits, in one
+// A process's event loop: the one thread that runs its protocol (a node, or a requester) and its network. It waits, in one
 // epoll (edge-triggered), for its sockets, its timers, the functions other threads post (an eventfd) and the
 // process's signals (a signalfd: process.h). What reads and writes the sockets are coroutines (LoopTask) that wait
 // for one of these at a time (Loop::wait): nothing the loop runs blocks. A pass: the events that came, the timers
@@ -88,8 +88,8 @@ struct Loop {
 	uint64_t slow_ns = 0;
 	std::function<void(uint64_t, bool)> on_slow;
 
-	// a line in the log for each event or tick that holds the thread slow_event_ns or more, after who: a node
-	// or a coordinator held that long hears nobody, and the others may take it as failed
+	// a line in the log for each event or tick that holds the thread slow_event_ns or more, after who: a node held
+	// that long hears nobody, and the others may take it as absent
 	static constexpr uint64_t slow_event_ns = 300000000;
 	void log_slow(const std::string &who, std::function<void(const std::string &)> log);
 

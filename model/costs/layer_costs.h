@@ -38,6 +38,7 @@ struct ModelCosts {
 					// floats; model/step/stage_plan.h: AllreduceSpec)
 	uint64_t sum_most_token = 0;	// ... a layer's largest all-reduce's value (the FFN's input: n_embd + n_expert floats)
 	uint64_t sums_token = 0;	// ... a layer's all-reduces' values together (but the PLE layer's own)
+	int allreduces_layer = 0;	// ... and how many they are
 	uint64_t ple_sum_token = 0;	// ... the PLE layer's own all-reduce's value, on its stage (SubgraphKind::ple: with P > 1)
 	uint64_t partial_most_token = 0;	// ... a layer's largest partial sum (the mixer's: n_embd floats; a node's
 						// share of the FFN's input is n_embd / P and the logits)

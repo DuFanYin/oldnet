@@ -23,7 +23,6 @@
 #include "runtime/node/budget.h"
 #include "model/model.h"
 #include "protocol/reduce.h"
-#include "protocol/relay.h"
 #include "runtime/endpoint.h"
 #include "runtime/log.h"
 #include "runtime/net.h"
@@ -47,16 +46,18 @@ TEST(core_gate)
 	std::vector<uint64_t> at;
 	std::vector<int> order;
 	HostDevice ca(loop, CoreCosts{ 0, 2000000, 0 }), cb(loop, CoreCosts{ 3000000, 0, 0 });
-	Endpoint a(plan, { at_of(plan, 0) }, loop, ca, test_bufs(plan));
-	Endpoint b(plan, { at_of(plan, 1) }, loop, cb, test_bufs(plan));
-	a.start([](int, Msg &&) {}, [] {});
-	b.start([&](int, Msg &&m) {	// at the core's time of the event: what the core charged, however late the loop is
+	Endpoint a(plan, at_of(plan, 0), loop, ca, test_bufs(plan));
+	Endpoint b(plan, at_of(plan, 1), loop, cb, test_bufs(plan));
+	a.start([](int, std::vector<char> &&) {});
+	b.start([&](int, std::vector<char> &&d) {	// at the core's time of the event: what the core charged, however late the loop is
 		at.push_back(cb.time());
-		order.push_back((int)m.h.request_id);
-	}, [] {});
+		for (int k = 0; k < 4; k++)
+			if (intact(d, k, 10))
+				order.push_back(k);
+	});
 	const uint64_t t0 = device_ns();
 	for (int k = 0; k < 4; k++)
-		a.way_out(0).datagram(1, numbered(k, 10));
+		a.way_out().send(1, numbered(k, 10));
 	CHECK(ca.counts.core_out == 4 && ca.counts.core_held == 4 && ca.free_at() >= t0 + 8000000);
 	uint64_t ran = 0;
 	bool asked = false;
@@ -86,20 +87,20 @@ TEST(core_time)
 	std::vector<uint64_t> t, read;
 	uint64_t free_after_send = 0;
 	HostDevice ca(loop, CoreCosts{});	// charges nothing: all six come at once
-	Endpoint a(plan, { at_of(plan, 0) }, loop, ca, test_bufs(plan));
-	Endpoint b(plan, { at_of(plan, 1) }, loop, cb, test_bufs(plan));
-	a.start([](int, Msg &&) {}, [] {});
-	b.start([&](int, Msg &&) {
+	Endpoint a(plan, at_of(plan, 0), loop, ca, test_bufs(plan));
+	Endpoint b(plan, at_of(plan, 1), loop, cb, test_bufs(plan));
+	a.start([](int, std::vector<char> &&) {});
+	b.start([&](int, std::vector<char> &&) {
 		t.push_back(cb.time());
 		read.push_back(device_ns());
 		if (t.size() == 3) {
-			b.way_out(1).datagram(0, numbered(9, 10));
+			b.way_out().send(0, numbered(9, 10));
 			free_after_send = cb.free_at();
 		}
-	}, [] {});
+	});
 	const uint64_t t0 = device_ns();
 	for (int k = 0; k < 6; k++)
-		a.way_out(0).datagram(1, numbered(k, 10));
+		a.way_out().send(1, numbered(k, 10));
 	CHECK(run_until(loop, 2, [&] { return t.size() == 6; }));
 	CHECK(t[0] >= t0 && t[0] <= read[0]);
 	for (size_t k = 1; k < t.size(); k++)

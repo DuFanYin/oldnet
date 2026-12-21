@@ -73,10 +73,13 @@ Layout block_layout(int G, int P, int N, int c)
 		for (int h = starts[b]; h < starts[b + 1]; h++)
 			block_of[h] = (int)b;
 	layout.stores.assign(N, {});
+	layout.storers.assign(layout.S, {});
 	for (int n = 0; n < N; n++) {
 		const int b = block_of[layout.home(n)];
-		for (int q = starts[b]; q < starts[b + 1]; q++)
+		for (int q = starts[b]; q < starts[b + 1]; q++) {
 			layout.stores[n].insert(q);
+			layout.storers[q].push_back(n);
+		}
 	}
 	return layout;
 }

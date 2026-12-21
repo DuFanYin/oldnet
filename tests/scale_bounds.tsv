@@ -2,52 +2,18 @@
 # when: start (built once: a node's, a coordinator's), request (once a request), period (once a poll period), decision
 # (a coordinator's period, deciding), poll (a coordinator's poll), number (the number used, nothing walked or kept),
 # budget (the budget's sums), requester (the requester's, one in a run). Never message, question nor tick.
-protocol/coordinator/coordinator.cpp	Coordinator::Coordinator	tokens_(start.request.n_gen, std::move(start.request.tokens)), places(l.N, -1), nodes_(l, s, request_id),	start	each node's place in the order, kept (coordinator_most)
-protocol/coordinator/coordinator.cpp	Coordinator::Coordinator	for (int n = 0; n < (int)l.stores.size() && n < l.N; n++)	start	the shards' stores by the layout, once
-protocol/coordinator/coordinator.cpp	Coordinator::period	std::vector<char> spare(layout.N, 0);	decision	who can be spared, a period's decision (succession_places)
-protocol/coordinator/coordinator.cpp	Coordinator::poll	untold.assign(layout.N, 0);	poll	once, the poll that says it has every token (told_done counts after)
-protocol/coordinator/coordinator.cpp	Coordinator::poll	for (int n = 0; n < layout.N; n++)	poll	a period's poll: whom it goes to (the nodes on no shard; at the start and at the end, every node)
-protocol/coordinator/coordinator.cpp	Coordinator::poll	std::vector<char> wanted(layout.N, reps.empty() || say_done ? 1 : 0);	poll	a period's poll: whom it goes to
-protocol/coordinator/coordinator.cpp	Coordinator::poll	for (int n = 0; n < layout.N; n++) {	poll	a period's poll: one to each node due (a shard's representative but where a shard is in doubt)
-protocol/coordinator/coordinator.cpp	Coordinator::to_ask_of	for (int n = 0; n < layout.N; n++)	poll	a period's poll: the nodes due to ask of
-protocol/coordinator/coordinator.cpp	coordinator_most	return (uint64_t)layout.N * (record + view + polls + queued);	budget	the budget's item
-protocol/coordinator/node_view.cpp	NodeView::NodeView	seen.resize(layout.N);	start	the newest record of each node (coordinator_most)
-protocol/coordinator/node_view.cpp	NodeView::NodeView	contacts.resize(layout.N);	start	each node's contact (coordinator_most)
-protocol/coordinator/node_view.cpp	NodeView::NodeView	asked_at.assign(layout.N, 0);	start	each node's question pending (coordinator_most)
-protocol/coordinator/node_view.cpp	NodeView::NodeView	failed_.assign(layout.N, 0);	start	whether each node failed (coordinator_most)
-protocol/coordinator/node_view.cpp	NodeView::NodeView	heard_by_neighbours_.assign(layout.N, 0);	start	when each node was last heard of by a neighbour (coordinator_most)
-protocol/coordinator/node_view.cpp	NodeView::NodeView	reporter_.assign(layout.N, -1);	start	... by which (coordinator_most)
-protocol/coordinator/node_view.cpp	NodeView::NodeView	shard_of_.assign(layout.N, -1);	start	each node's shard (coordinator_most)
-protocol/coordinator/node_view.cpp	NodeView::NodeView	for (int n = 0; n < layout.N; n++)	start	every node on its home shard, once
-protocol/coordinator/node_view.cpp	NodeView::view	for (int n = 0; n < layout.N; n++)	period	a period's view: one entry a node alive
-protocol/coordinator/node_view.cpp	PollSchedule::PollSchedule	poll_gap.assign(layout.N, 1);	start	each node's backoff (coordinator_most)
-protocol/coordinator/node_view.cpp	PollSchedule::PollSchedule	poll_due.assign(layout.N, 0);	start	... and its next poll (coordinator_most)
-protocol/coordinator/node_view.cpp	PollSchedule::PollSchedule	last_probe.assign(layout.N, 0);	start	each node's latest poll (coordinator_most)
-protocol/coordinator/node_view.cpp	PollSchedule::PollSchedule	probe_now.assign(layout.N, 0);	start	whether a decision rests on each node (coordinator_most)
-protocol/coordinator/node_view.cpp	PollSchedule::due	std::vector<char> d(layout.N, 0);	poll	a period's poll: whom it goes to
-protocol/coordinator/node_view.cpp	PollSchedule::due	for (int n = 0; n < layout.N; n++) {	poll	a period's poll: each node wanted, by its backoff
-protocol/layout.cpp	block_layout	layout.N = N;	number	the layout's own
-protocol/node/delivery/record_exchange.cpp	RecordExchange::versions_due	if (layout.N < 2)	number	a comparison
-protocol/node/delivery/record_exchange.cpp	RecordExchange::versions_msg	if (!decode(m, layout.N, vs))	number	the node numbers' bound in the decode: what is walked is the message's, a datagram
-protocol/node/membership/contacts.h	-	: layout(layout), set(set), log(log), nodes(layout.N), alive_(layout.N, not_heard), asked_at(layout.N, 0),	start	each node's contact and state (node_tables_most)
-protocol/node/membership/contacts.h	-	probed_at(layout.N, 0), in_sending(layout.N, 0)	start	... its record asked for, whether this node sends to it (node_tables_most)
-protocol/node/membership/directory.cpp	Directory::Directory	: layout(layout_), self(self_), entries(layout_.N), ready_on_(layout_.S), on(layout_.S), homes(layout_.S), stored(layout_.S)	start	each node's entry (node_tables_most)
-protocol/node/membership/directory.cpp	Directory::Directory	for (int n = 0; n < layout.N; n++)	start	the homes by the layout, once
-protocol/node/membership/directory.cpp	Directory::Directory	for (int n = 0; n < (int)layout.stores.size() && n < layout.N; n++)	start	the stores by the layout, once
-protocol/node/membership/directory.cpp	Directory::restart	told_older.assign(layout.N, 0);	start	at a restart: when each node was told (node_tables_most)
-protocol/node/membership/directory.cpp	Directory::restart	taken_from.assign(layout.N, 0);	start	... and taken from (node_tables_most)
-protocol/node/membership/directory.cpp	Directory::digest	for (int x = g * digest_group; x < std::min(layout.N, (g + 1) * digest_group); x++)	period	a group's digest: every group's when the digest is told (once a period) and when one comes (once a period, on average)
-protocol/node/membership/directory.cpp	Directory::versions	for (int x = g * digest_group; x < std::min(layout.N, (g + 1) * digest_group); x++)	period	the versions of the groups a digest found apart, those a datagram holds: in answer to a digest, once a period on average
-protocol/node/membership/directory.cpp	Directory::digest_to	int n = (int)((rng >> 33) % (uint64_t)(layout.N - 1));	number	a node picked at random
-protocol/node/membership/directory.h	-	int groups() const { return (layout.N + digest_group - 1) / digest_group; }	number	how many groups
-protocol/node/membership/node_context.h	-	return protocol::ask_order(std::move(v), layout.N, order_start(id, key),	number	the order's rotation: what is ordered is the candidates given
-protocol/node/node.cpp	Node::poll_msg	c.heard.start.locations_told(l, layout.N);	number	the node numbers' bound: what is walked is the locations told, locations_most
-protocol/node/node.cpp	node_tables_most	return (uint64_t)layout.N * (contacts + directory + peers + delivery) + stores * sizeof(int);	budget	the budget's item
-protocol/relay.cpp	relays_to	std::move(can), layout.N, order_start(self, (uint64_t)(uint32_t)n), [&](int x) { return contact(x).both_ways(set, now); },	number	the order's rotation: what is ordered is the candidates near the one asked, k P
-protocol/requester/requester.cpp	Requester::start	for (int n = 0; n < layout.N; n++)	requester	the requester's request to every node, once
-protocol/requester/requester.cpp	Requester::pull	const int r = (int)(order_start(id, pulls++) % (uint64_t)layout.N);	requester	a node picked: the requester's
-protocol/requester/requester.cpp	Requester::pull	for (int i = 0; i < nodes_asked && i < layout.N; i++)	requester	the nodes it asks: nodes_asked of them
-protocol/requester/requester.cpp	Requester::pull	whom.push_back((r + i * layout.N / nodes_asked) % layout.N);	requester	... spread over the nodes
-protocol/succession.cpp	layout_place	for (int x = layout.S; x < layout.N; x++)	request	a node's place before any coordinator told it one: once a request it learns
-protocol/succession.cpp	layout_first_coordinator	for (int x = layout.S; x < layout.N; x++)	request	the first coordinator by the layout: once a request
-protocol/succession.cpp	poll_round_ns	const uint64_t sends = (uint64_t)layout.N * (link.core.out + link.up_ns(poll_data));	number	a time reckoned
+protocol/graph.cpp	Graph::nodes_on	for (int32_t n = q; n < layout.N; n += layout.S)	number	a shard's nodes by their home, one each S nodes: N / S of them, as many as a shard's replicas, not the nodes
+protocol/layout.cpp	block_layout	layout.N = N;	start	the layout, made once: each node's stores and each shard's storers
+protocol/memory.cpp	node_tables_most	const uint64_t N = (uint64_t)layout.N;	budget	the budget's item: what a node keeps of each node heard
+protocol/node.cpp	Node::preds	out.push_back(at_order(told_.request, k, layout.N));	number	the order_asked nodes before it in the request's order, by their places
+protocol/node.h	-	int32_t order(int32_t x) const { return order_in(told_.request, x, layout.N); }	number	a node's place in the request's order
+protocol/node_talk.cpp	Node::coordinate	const uint64_t every = std::max<uint64_t>(1, ev.timeout / 2 / (uint64_t)layout.N);	poll	the coordinator's polls: each node once a half timeout, spread over it
+protocol/node_talk.cpp	Node::coordinate	for (; run.poll_time + every <= now && k < layout.N; k++) {	poll	the polls due since the last tick (every node at once as it takes the role)
+protocol/node_talk.cpp	Node::coordinate	const int32_t x = (int32_t)(run.poll_at++ % (uint32_t)layout.N);	poll	the next node polled, in turn
+protocol/node_talk.cpp	Node::coordinate	if (k == layout.N)	poll	every node polled at once: the polls start again from now
+protocol/node_talk.cpp	Node::decide	for (int32_t x = 0; x < layout.N; x++) {	decision	a poll period's decision: the request done, every node told so before the role goes
+protocol/node_talk.cpp	Node::decide	for (int32_t x = 0; x < layout.N; x++)	decision	a poll period's decision: every node heard or absent before Recompute and Assign; a new attempt told to every node at once
+protocol/node_talk.cpp	Node::guests_for	out.push_back(all[(k + run.poll_at / (uint32_t)layout.N) % all.size()]);	number	the turn through the nodes off their home, one more each time every node was polled
+protocol/requester.cpp	Requester::coordinator	(c < 0 || order_in(request_id, x, layout.N) < order_in(request_id, c, layout.N)))	number	the places of the coordinators heard
+protocol/requester.cpp	Requester::coordinator	for (int32_t k = 0; c < 0 && k < layout.N; k++) {	requester	none heard: the first node in the order not absent and not said unable to be spared, the requester's alone
+protocol/requester.cpp	Requester::coordinator	const int32_t x = at_order(request_id, k, layout.N);	requester	... the node in place k

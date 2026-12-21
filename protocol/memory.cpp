@@ -1,55 +1,76 @@
 #include "protocol/memory.h"
 
 #include <algorithm>
-#include <vector>
 
+#include "protocol/datagram.h"
 #include "protocol/io.h"
-#include "protocol/pieces.h"
 
 namespace protocol {
 
 namespace {
 
-// what a value coming in pieces holds besides its bytes, a piece: the piece's vector in IncomingValue::got and malloc's
-// header of its bytes (protocol/pieces.h)
-constexpr uint64_t piece_held = sizeof(std::vector<char>) + 16;
+// what a node keeps of each endpoint it heard of (Evidence's entry, its record and what it is told, in a map), and of
+// each node in the coordinator's and the shards' maps (its wish, its role, the shard it is on off its home)
+constexpr uint64_t entry_held = 320, node_held = 3 * 48;
+// a name others asked of it and wait for, by asker (Node::awaited), and the most such names an asker waits for at once:
+// a step's inputs and all-reduces' values, and a value it makes for it (the head's part, rows, a checkpoint, weights)
+constexpr uint64_t awaited_held = 96, awaited_names = 16;
+// a piece given, kept for a timeout (Node::gave: its offset, its stamp and when it left, in a map)
+constexpr uint64_t gave_held = 64;
+// a piece waiting for the link up besides its bytes (Node::outbox: its name, its vector, malloc's, the deque's slot, the
+// set of those queued)
+constexpr uint64_t queued_held = 160;
 
 }	// namespace
 
-RequestValues request_values_most(const Layout &layout, const Link &link, const Settings &s, const ValueBytes &b)
+RequestValues request_values_most(const Layout &layout, const Settings &s, const ValueBytes &b)
 {
-	const uint64_t C = (uint64_t)std::max(s.chunk_len, 1), D = (uint64_t)std::max(link.piece_max(), 1);
-	const uint64_t sums = layout.P > 1 ? b.sums : 0, ple = layout.P > 1 ? b.ple_sum : 0, partial = layout.P > 1 ? b.partial_most : 0,
-		       hand = b.hand, handoff = layout.P > 1 && layout.G > 1 ? b.handoff : 0;
-	auto in_pieces = [D](uint64_t bytes) { return bytes ? bytes + pieces_in(bytes, D) * piece_held : 0; };
-	// tokens of the steps kept and in flight: chunks of C tokens (as many in flight as the layout's stages, unless set),
-	// generated steps of one
-	const uint64_t kept = (uint64_t)s.retention_chunks * C + (uint64_t)s.retention_steps,
-		       flight = std::max((uint64_t)s.chunks_in_flight_for(layout.G) * C, (uint64_t)s.steps_in_flight);
+	// the steps whose values it keeps: from the low watermark less retention_steps to steps_in_flight past it (Node::retain,
+	// Node::compute_step), each a chunk of C tokens at most
+	const uint64_t C = (uint64_t)std::max(s.chunk_len, 1), steps = (uint64_t)std::max(s.retention_steps + s.steps_in_flight, 1);
+	const uint64_t P = (uint64_t)layout.P, layer = (uint64_t)std::max(b.allreduces, 0);
+	const uint64_t handoff = layout.G > 1 && P > 1 ? b.handoff : 0;
 	RequestValues v;
-	v.kept_layer = kept * sums;
-	v.kept_ple = kept * ple;
-	// what it hands on, and the handoff twice: on a stage between two others its own partial sum of it (kept, as it
-	// never holds its sum) and the stage before's sum, which it makes for its last layer's experts' sum (each layer's
-	// sums are counted)
-	v.kept = kept * (hand + 2 * handoff);
-	v.flight_layer = flight * sums;
-	v.flight_ple = flight * ple;
-	// what it made, and its input from the stage before as it comes in pieces; the other P - 1 shards' partial
-	// sums of the all-reduce under way (or the stage before's P of its handoff) and those kept ahead of theirs
-	// (early_partials_kb), in pieces; its own partial sum, kept with the sum until the next all-reduce's; and a value put
-	// together from its pieces, whole beside them (IncomingValue::whole: at most a chunk's input)
-	v.flight = flight * hand + in_pieces(flight * hand);
-	if (layout.P > 1)
-		v.flight += (uint64_t)(handoff ? layout.P : layout.P - 1) * in_pieces(C * partial) + in_pieces((uint64_t)s.early_partials_kb * 1024) +
-			    C * partial;
-	v.flight += C * hand;
+	// kept, each step: its all-reduces' sums; its input from the stage before and what it hands on; the stage before's
+	// handoff sum and its own partial sum of its handoff, which the next stage sums; the rows it reads; the token
+	v.kept_layer = steps * (C * b.sums + layer * value_held);
+	v.kept_ple = steps * (C * b.ple_sum + value_held);
+	v.kept = steps * (C * (2 * b.hand + 2 * handoff + b.rows) + 4 + 6 * value_held);
+	// in flight, the step it computes: its own partial sum of each all-reduce, kept until its KV cache is past the step
+	// (each no larger than its sum); of the all-reduce under way, the others' partial sums (or the stage before's P of
+	// its handoff) as they come, and in slices those of its slice and the others' slices of the sum; the head's bests
+	v.flight_layer = C * b.sums + layer * value_held;
+	v.flight_ple = C * b.ple_sum + value_held;
+	if (P > 1)
+		v.flight += std::max((P - 1) * C * b.partial_most, P * C * handoff) + 2 * C * b.partial_most + 3 * P * value_held;
+	v.flight += 2 * (uint64_t)layout.S * 8 + 2 * value_held;
 	return v;
+}
+
+uint64_t serving_most(const Layout &layout, const Settings &s, const ValueBytes &b, uint64_t checkpoint)
+{
+	const uint64_t C = (uint64_t)std::max(s.chunk_len, 1), steps = (uint64_t)std::max(s.retention_steps + s.steps_in_flight, 1);
+	uint64_t m = steps * (8 + value_held);						// the head's parts
+	m += (uint64_t)layout.table_stages.size() * steps * (C * b.rows + value_held);	// rows read for others
+	m += checkpoint + 2 * (uint64_t)s.range_kb * 1024 + 3 * value_held;		// a checkpoint, two ranges
+	const uint64_t window = (uint64_t)s.window_kb * 1024, pieces = (window + piece_bytes - 1) / piece_bytes;
+	m += (2 * (uint64_t)layout.P + 1) * (window + pieces * queued_held);		// the outbox
+	return m;
 }
 
 uint64_t checkpoints_held_most(const Layout &layout, uint64_t most)
 {
-	return checkpoints_unwritten_max(layout.store, most) + (2 + checkpoints_given_most) * most;
+	return checkpoints_unwritten_max(layout.store, most) + 2 * most;
+}
+
+uint64_t node_tables_most(const Layout &layout, const Settings &s)
+{
+	const uint64_t N = (uint64_t)layout.N;
+	uint64_t m = N * (entry_held + node_held) + N * awaited_names * awaited_held;
+	// the pieces its link up gives in a timeout
+	const double pieces = s.up_mbit * 1e6 / 8 * s.failure_timeout_ms / 1e3 / (double)piece_bytes;
+	m += (uint64_t)pieces * gave_held;
+	return m;
 }
 
 }	// namespace protocol

@@ -39,6 +39,7 @@ ModelCosts model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, 
 		const uint64_t b = (uint64_t)p.ar->value(P) * sizeof(float);
 		c.sum_most_token = std::max(c.sum_most_token, b);
 		(p.kind == SubgraphKind::ple ? c.ple_sum_token : c.sums_token) += b;
+		c.allreduces_layer += p.kind != SubgraphKind::ple;
 		c.partial_most_token = std::max(c.partial_most_token, (uint64_t)p.ar->partial() * sizeof(float));
 		if (p.kind == SubgraphKind::mixer)
 			c.sum_token = b;

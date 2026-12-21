@@ -216,7 +216,7 @@ try {
 		set.n_ctx = 49;
 		device::DeviceSpec dev = plan.dev;
 		dev.memory = 0;
-		stages = layout_budget(g, plan.layout, plan.link, set, -1, dev).stages;
+		stages = layout_budget(g, plan.layout, plan.net, set, -1, dev).stages;
 		made = products(g, hp, stages, P, cols);
 	}
 	malloc_trim(0);

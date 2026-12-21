@@ -24,7 +24,7 @@ if(SANITIZE)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
-# includes are written from the repository's root: "device/clock.h", "model/run/runner.h", "protocol/wire.h"
+# includes are written from the repository's root: "device/clock.h", "model/run/runner.h", "protocol/datagram.h"
 include_directories(${LLAMA}/ggml/include ${LLAMA}/include ${CMAKE_CURRENT_SOURCE_DIR})
 link_directories(${LLAMA_BIN})
 set(CMAKE_BUILD_RPATH ${LLAMA_BIN})

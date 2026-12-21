@@ -70,8 +70,9 @@ struct DeviceFacts {
 
 // duo256m: the compute node the system is sized for (one Cortex-A53 at 1 GHz with 256 MB in the package, a Milk-V Duo
 // 256M's class), in absolute numbers: a host core at 0.25 GHz, 0.5 GB/s, a microSD card at 20 MB/s and 0.5 ms an access,
-// an OS image's socket limits of 4 MiB (what a node's sockets ask is the link's and the value graph's, whatever the
-// nodes: protocol/link.h, datagram_room). host: the host's own CPU, not emulated (a run of the network alone).
+// an OS image's socket limits of 4 MiB (what a node's sockets ask is two of the protocol's ticks of its link each way,
+// and a datagram from each node and to each: runtime/net.h, udp_room). host: the host's own CPU, not emulated (a run of
+// the network alone).
 inline constexpr DeviceFacts devices[] = {
 	{ .name = "duo256m", .ops_ghz = 0.25, .sw_ghz = 0.25, .gbs = 0.5, .cache_kib = 2048, .memory_mib = 200, .graph_cap_mib = 16,
 	  .storage = { 20, 0.5 }, .sock = { 4194304, 4194304 } },

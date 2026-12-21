@@ -1,13 +1,10 @@
-// A run: its simulation built, an oracle attached, run until it has settled (Oracle::settled), judged (Oracle::verify),
-// reported, and then the nodes' letting go checked (Oracle::let_go).
+// A run: its simulation built, an oracle attached, run until every request is done (or the time a run may take),
+// judged (Oracle::verify), reported, and then, a while on, the nodes' letting go checked (Oracle::let_go).
 #include <algorithm>
 #include <cstdio>
 #include <format>
-#include <map>
-#include <numeric>
 #include <print>
 
-#include "protocol/succession.h"
 #include "simulator/run.h"
 #include "simulator/cluster/faults.h"
 #include "simulator/oracle/oracle.h"
@@ -16,38 +13,33 @@ using namespace protocol;
 
 namespace simulator {
 
-// The simulation of a run: its nodes, its requesters, its faults on the queue (run attaches the oracle). All of it
-// here: a counterfactual is this function again with the same seed, and must be the same run up to the moment it
-// stops at.
+// The simulation of a run: its nodes, its requesters, its faults on the queue (run attaches the oracle). All of it here:
+// the same seed, the same run.
 std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed, double *last_fault, bool *bad)
 {
 	const Layout layout = block_layout(o.G, o.P, o.G * o.P * o.replication + o.spares, o.store);
-	Link link;	// the protocol knows its link: the simulated network's facts, its device's core's costs
-	static_cast<device::NetworkSpec &>(link) = o.net;
-	link.core = o.host.device.core;
-	Settings set = o.set;	// the times that follow from the link (derive_times), but those the options set
+	Settings set = o.set;	// the times that follow from the network (derive_times), but those the options set
 	Settings derived = set;
-	derive_times(derived, link, layout.P);
-	auto given = [&](const char *name) { return o.given.count(std::string("set ") + name) > 0; };
-	if (!given("missing_timeout_ms"))
-		set.missing_timeout_ms = derived.missing_timeout_ms;
-	if (!given("trip_ms"))
-		set.trip_ms = derived.trip_ms;
-	if (!given("trip_mbit"))
-		set.trip_mbit = derived.trip_mbit;
-	auto sim = std::make_unique<SimulatedCluster>(layout, link, set, o.net, o.host, seed);
-	sim->coordinator_simulation = protocol::Coordinator::Simulation{ o.no_recompute ? 0 : -1, !o.done_at_once };
+	derive_times(derived, o.net);
+	if (!o.given.count("set ask_again_ms"))
+		set.ask_again_ms = derived.ask_again_ms;
+	if (!o.given.count("set up_mbit"))
+		set.up_mbit = derived.up_mbit;
+	if (!o.given.count("set window_kb"))
+		set.window_kb = derived.window_kb;
+	auto sim = std::make_unique<SimulatedCluster>(layout, set, o.net, o.host, seed);
 	if (!o.slow.empty()) {
-		sim->world.slow.assign(layout.N, 1.0);
+		sim->world.slow.assign((size_t)layout.N, 1.0);
 		for (int n : o.slow)
 			if (n >= 0 && n < layout.N)
-				sim->world.slow[n] = 3.0;
+				sim->world.slow[(size_t)n] = 3.0;
 	}
+	// the requests one after another: the first at 1 s, each next `stagger` after the one before is done
 	for (int k = 0; k < o.requests; k++) {
-		std::vector<int32_t> prompt(o.prompt);
+		std::vector<int32_t> prompt((size_t)o.prompt);
 		for (int i = 0; i < o.prompt; i++)
-			prompt[i] = (int32_t)(mix64(1000 + k, i) % (uint64_t)o.host.model.vocab);
-		sim->add_requester(k + 1, prompt, o.n_gen, 1.0 + k * o.stagger);
+			prompt[(size_t)i] = (int32_t)(mix64(1000 + (uint64_t)k, (uint64_t)i) % (uint64_t)o.host.model.vocab);
+		sim->add_requester((uint32_t)k + 1, prompt, o.n_gen, 1.0, o.stagger);
 	}
 	double last = 0;
 	for (const std::string &f : o.faults)
@@ -58,30 +50,35 @@ std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed,
 	return sim;
 }
 
-// what a trace's check (spec/conformance/trace.py) takes as the model's constants: the layout, the settings retention
-// and the checkpoints follow from, each request's steps and its order of succession
-static void trace_constants(FILE *f, const SimulatedCluster &sim, uint64_t seed)
+// The longest a run may take: generous, from the run's facts. Each request's steps six times over, a step through every
+// stage (its compute, a trip for each all-reduce it waits at and one for its hand-on: the link's delay, its jitter
+// twice, an ask again and two ticks) and the head's; the gap before it. Each fault: two failure timeouts, a shard
+// loaded (read, and pulled at a fifth of the slower link) and a checkpoint's steps again. From the last fault's time
+static uint64_t longest(const SimulateOptions &o, const SimulatedCluster &sim, double last)
 {
-	std::println(f, "# seed {}", seed);
-	std::println(f, "# layout G={} P={} N={}", sim.world.layout.G, sim.world.layout.P, sim.world.layout.N);
-	std::println(f, "# settings retention_steps={} retention_chunks={} checkpoint_every={} prompt_checkpoints={}",
-		     sim.world.set.retention_steps, sim.world.set.retention_chunks, sim.world.set.checkpoint_every, (int)sim.world.set.prompt_checkpoints);
-	for (const auto &[id, ref] : sim.world.refs) {
-		std::println(f, "# request req={} prompt_steps={} gen={} steps={}", id, ref.steps.M(), ref.n_gen, ref.last() + 1);
-		std::vector<int> order(sim.world.layout.N);
-		std::iota(order.begin(), order.end(), 0);
-		std::sort(order.begin(), order.end(), [id = id](int a, int b) { return protocol::succession_before(id, a, b); });
-		std::string s;
-		for (int n : order)
-			s += (s.empty() ? "" : ",") + std::to_string(n);
-		std::println(f, "# order req={} nodes={}", id, s);
+	const World &w = sim.world;
+	const double trip = (o.net.delay_ms + 2 * o.net.jitter_ms + w.set.ask_again_ms + 2 * w.set.tick_ms) / 1e3;
+	double step = o.host.model.head_ms / 1e3 + trip;
+	for (int g = 0; g < w.layout.G; g++)
+		step += o.host.model.ms_of(g) / 1e3 + (w.n_allreduces(g * w.layout.P, false) + 1) * trip;
+	const double link = std::max(1.0, std::min(o.net.up_mbit, o.net.down_mbit));
+	const double load = o.host.model.load_ms / 1e3 + o.host.model.shard_mb * 8 / link * 5;
+	double s = 1 + load;
+	int32_t steps = 0;
+	for (const auto &[k, ref] : w.refs) {
+		s += o.stagger + 6 * (ref.last() + 1) * step;
+		steps = std::max(steps, ref.last() + 1);
 	}
+	const int32_t again = w.set.checkpoint_every > 0 ? std::min(steps, w.set.checkpoint_every) : steps;
+	s += (double)o.faults.size() * (2 * w.set.failure_timeout_ms / 1e3 + load + again * step);
+	return s_ns(last + s);
 }
 
 // The protocol's own work (Machine::Work), on its line: of each device, its cycles on its core (a host core at the
 // device's clock) over the run, the most and the mean; its instructions a second at the most, a step's on average (every
-// device's, over the requests' steps), the cycles an instruction; an input's instructions by its kind, on average. Not
-// in the run's record: it is the host's, not the run's. Past the limit (above 0), a problem
+// device's, over the requests' steps), the cycles an instruction; an input's instructions by its kind, on average and at
+// the most. Not in the run's record: it is the host's, not the run's. Past the limit (above 0), a problem; and in a run
+// with no faults, an input of a kind that takes a quarter more in the last eighth of the tokens than in the first
 static void protocol_cost(const SimulatedCluster &sim, double limit, bool steady, RunResult &r, bool print)
 {
 	if (!sim.world.counters) {
@@ -89,18 +86,26 @@ static void protocol_cost(const SimulatedCluster &sim, double limit, bool steady
 			std::println("protocol-cost: not counted (the host gives no counters)");
 		return;
 	}
-	// a device's core takes an instruction of the protocol's code instruction_ps (CoreCosts), whatever the host's load
+	using In = Machine::Input;
+	static const char *inputs[3] = { "message", "tick", "call" };
 	const double t = (double)sim.world.queue.now, ps = (double)sim.world.host.device.core.instruction_ps;
 	double most = 0, sum = 0, ips = 0, instr = 0, cycles = 0, charged = 0;
 	int top = -1;
-	double by[4][2] = {};	// instructions, inputs: by Machine::Input
+	double by[3][2] = {};	// instructions, inputs: by Machine::Input
+	double most_by[3] = {};
+	int most_at[3] = { -1, -1, -1 };
 	for (const SimulatedCluster::SimulatedNode &nd : sim.nodes) {
 		double i = 0, c = 0;
-		for (int k = 0; k < 4; k++) {
-			i += (double)nd.machine.work[k].instructions;
-			c += (double)nd.machine.work[k].cycles;
-			by[k][0] += (double)nd.machine.work[k].instructions;
-			by[k][1] += (double)nd.machine.work[k].inputs;
+		for (int k = 0; k < 3; k++) {
+			const Machine::Work &wk = nd.machine.work[k];
+			i += (double)wk.instructions;
+			c += (double)wk.cycles;
+			by[k][0] += (double)wk.instructions;
+			by[k][1] += (double)wk.inputs;
+			if ((double)wk.most > most_by[k]) {
+				most_by[k] = (double)wk.most;
+				most_at[k] = nd.machine.id;
+			}
 		}
 		const double share = t > 0 ? i * ps / 1000 / t : 0;
 		if (share > most) {
@@ -116,60 +121,24 @@ static void protocol_cost(const SimulatedCluster &sim, double limit, bool steady
 	int32_t steps = 0;
 	for (const auto &[k, ref] : sim.world.refs)
 		steps += ref.last() + 1;
-	auto mean = [&](int k) { return by[k][1] > 0 ? by[k][0] / by[k][1] : 0; };
-	auto rate = [&](int k) { return t > 0 ? by[k][1] / (double)sim.nodes.size() / (t / 1e9) : 0; };	// a device's, a second
-	if (print)
-		std::println("protocol-cost: a device's core {:.2f}% at most (device {}), {:.2f}% on average (charged {:.2f}%); {:.2f} M "
-		     "instructions a second at most, {:.0f} k a step on average, {:.2f} cycles an instruction; an input's instructions "
-		     "on average: a message {:.0f}, a tick {:.0f}, a wake {:.0f}, a call {:.0f}; a device's inputs a second on average: "
-		     "messages {:.0f}, ticks {:.1f}, wakes {:.1f}, calls {:.1f}",
-		     100 * most, top, 100 * sum / (double)sim.nodes.size(), 100 * charged / (double)sim.nodes.size(), ips / 1e6,
-		     steps > 0 ? instr / (double)sim.nodes.size() / steps / 1e3 : 0, instr > 0 ? cycles / instr : 0,
-		     mean((int)Machine::Input::message), mean((int)Machine::Input::tick), mean((int)Machine::Input::wake),
-		     mean((int)Machine::Input::call), rate((int)Machine::Input::message), rate((int)Machine::Input::tick),
-		     rate((int)Machine::Input::wake), rate((int)Machine::Input::call));
-	if (print) {	// the same work by its kind, and a message's by the message's kind; the messages lost at a node that was off
-		std::map<uint16_t, Machine::Work> msgs;
-		for (const SimulatedCluster::SimulatedNode &nd : sim.nodes)
-			for (const auto &[k, w] : nd.machine.by_message) {
-				msgs[k].instructions += w.instructions;
-				msgs[k].inputs += w.inputs;
-			}
-		auto pct = [&](double i) { return instr > 0 ? 100 * i / instr : 0; };
-		const double devs = (double)sim.nodes.size(), secs = t / 1e9;
-		std::string line = std::format("protocol-cost by kind, of its instructions: message {:.1f}%, tick {:.1f}%, wake {:.1f}%, call {:.1f}%; "
-					       "a message's kind: its share, instructions each, a device's a second:", pct(by[(int)Machine::Input::message][0]),
-					       pct(by[(int)Machine::Input::tick][0]), pct(by[(int)Machine::Input::wake][0]), pct(by[(int)Machine::Input::call][0]));
-		for (const auto &[k, w] : msgs)
-			line += std::format(" {} {:.1f}% {:.0f} {:.1f};", protocol::msg_kind_name(k), pct((double)w.instructions),
-					    w.inputs ? (double)w.instructions / (double)w.inputs : 0, secs > 0 ? (double)w.inputs / devs / secs : 0);
-		line += " lost at a node that was off, a device's a second:";
-		for (const auto &[k, n] : sim.net.to_down)
-			line += std::format(" {} {:.1f}", protocol::msg_kind_name(k), secs > 0 ? (double)n / devs / secs : 0);
-		std::println("{}", line);
-	}
-	// one input's instructions at the most, by its kind, of any device (and which): what one event can cost a device's
-	// core (that it does not grow with the nodes is tests/scale_dynamic.py's to check)
-	double most_by[4] = {};
-	int most_at[4] = { -1, -1, -1, -1 };
-	for (const SimulatedCluster::SimulatedNode &nd : sim.nodes)
-		for (int k = 0; k < 4; k++)
-			if ((double)nd.machine.work[k].most > most_by[k]) {
-				most_by[k] = (double)nd.machine.work[k].most;
-				most_at[k] = nd.machine.id;
-			}
+	const double devs = (double)sim.nodes.size();
+	auto mean = [&](In k) { return by[(int)k][1] > 0 ? by[(int)k][0] / by[(int)k][1] : 0; };
+	auto rate = [&](In k) { return t > 0 ? by[(int)k][1] / devs / (t / 1e9) : 0; };	// a device's, a second
 	if (print) {
-		using In = Machine::Input;
-		std::println("protocol-cost at the most: an input's instructions, a message {:.0f} (device {}), a tick {:.0f} (device {}), a wake "
-			     "{:.0f} (device {}), a call {:.0f} (device {}); on a device's core {:.2f} ms at the most",
-			     most_by[(int)In::message], most_at[(int)In::message], most_by[(int)In::tick], most_at[(int)In::tick],
-			     most_by[(int)In::wake], most_at[(int)In::wake], most_by[(int)In::call], most_at[(int)In::call],
-			     *std::max_element(most_by, most_by + 4) * ps / 1e9);
+		std::println("protocol-cost: a device's core {:.2f}% at most (device {}), {:.2f}% on average (charged {:.2f}%); {:.2f} M "
+			     "instructions a second at most, {:.0f} k a step on average, {:.2f} cycles an instruction; an input's instructions "
+			     "on average: a message {:.0f}, a tick {:.0f}, a call {:.0f}; a device's inputs a second on average: messages {:.0f}, "
+			     "ticks {:.1f}, calls {:.1f}",
+			     100 * most, top, 100 * sum / devs, 100 * charged / devs, ips / 1e6, steps > 0 ? instr / devs / steps / 1e3 : 0,
+			     instr > 0 ? cycles / instr : 0, mean(In::message), mean(In::tick), mean(In::call), rate(In::message), rate(In::tick),
+			     rate(In::call));
+		std::println("protocol-cost at the most: an input's instructions, a message {:.0f} (device {}), a tick {:.0f} (device {}), a call "
+			     "{:.0f} (device {}); on a device's core {:.2f} ms at the most",
+			     most_by[0], most_at[0], most_by[1], most_at[1], most_by[2], most_at[2],
+			     *std::max_element(most_by, most_by + 3) * ps / 1e9);
 	}
-	// an input's instructions on average, by the input's kind and by the message's, in the first eighth of the requests'
-	// tokens and in the last (every second's totals): what a node does on an event of a kind must not grow as a request
-	// goes on, as what it keeps does not. The mix of kinds may change (the checkpoints grow with the KV cache, a fault
-	// brings pulls), so each kind is held to itself; and only in a run with no faults, whose two eighths do the same.
+	// an input's instructions on average, by its kind, in the first eighth of the requests' tokens and in the last (every
+	// second's totals): what a node does on an input of a kind must not grow as a request goes on, as what it keeps does not
 	const std::vector<SimulatedCluster::WorkAt> &ws = sim.work_by_second;
 	if (!ws.empty() && ws.back().tokens >= 16) {
 		const size_t T = ws.back().tokens, eighth = T / 8;
@@ -177,7 +146,7 @@ static void protocol_cost(const SimulatedCluster &sim, double limit, bool steady
 			return (size_t)(std::find_if(ws.begin(), ws.end(), [&](const SimulatedCluster::WorkAt &w) { return w.tokens >= tokens; }) - ws.begin());
 		};
 		const size_t a0 = at(1), a1 = at(eighth), b0 = at(T - eighth), b1 = ws.size() - 1;
-		auto mean = [](const Machine::Work &from, const Machine::Work &to, double &m) {	// false: too few inputs to tell
+		auto avg = [](const Machine::Work &from, const Machine::Work &to, double &m) {	// false: too few inputs to tell
 			const uint64_t n = to.inputs - from.inputs;
 			m = n ? (double)(to.instructions - from.instructions) / (double)n : 0;
 			return n >= 100;
@@ -185,26 +154,14 @@ static void protocol_cost(const SimulatedCluster &sim, double limit, bool steady
 		std::string line = std::format("protocol-cost as the request goes on: an input's instructions on average, the first eighth of the {} "
 					       "tokens and the last, by kind:", T);
 		std::vector<std::string> grew;
-		auto one = [&](const std::string &name, const Machine::Work &f0, const Machine::Work &f1, const Machine::Work &l0,
-			       const Machine::Work &l1) {
+		for (int k = 0; k < 3; k++) {
 			double first = 0, last = 0;
-			const bool enough = mean(f0, f1, first) & mean(l0, l1, last);
+			const bool enough = avg(ws[a0].by_input[k], ws[a1].by_input[k], first) & avg(ws[b0].by_input[k], ws[b1].by_input[k], last);
 			if (first == 0 && last == 0)
-				return;
-			line += std::format(" {} {:.0f} {:.0f}", name, first, last);
+				continue;
+			line += std::format(" {} {:.0f} {:.0f}", inputs[k], first, last);
 			if (enough && first > 0 && last > 1.25 * first)
-				grew.push_back(std::format("{} {:.0f}%", name, 100 * (last / first - 1)));
-		};
-		static const char *inputs[4] = { "message", "tick", "wake", "call" };
-		for (int k = 0; k < 4; k++)
-			one(inputs[k], ws[a0].by_input[k], ws[a1].by_input[k], ws[b0].by_input[k], ws[b1].by_input[k]);
-		line += ";";
-		for (const auto &[kind, w] : ws[b1].by_message) {
-			auto get = [&](size_t i) {
-				auto f = ws[i].by_message.find(kind);
-				return f != ws[i].by_message.end() ? f->second : Machine::Work{};
-			};
-			one(std::string(protocol::msg_kind_name(kind)), get(a0), get(a1), get(b0), get(b1));
+				grew.push_back(std::format("{} {:.0f}%", inputs[k], 100 * (last / first - 1)));
 		}
 		if (print)
 			std::println("{}", line);
@@ -218,7 +175,7 @@ static void protocol_cost(const SimulatedCluster &sim, double limit, bool steady
 				std::println("  PROBLEM: {}", r.problems.back());
 		}
 	}
-	if (const double mean_share = 100 * sum / (double)sim.nodes.size(); limit > 0 && mean_share > limit) {
+	if (const double mean_share = 100 * sum / devs; limit > 0 && mean_share > limit) {
 		r.problems.push_back(std::format("the protocol takes {:.2f}% of a device's core on average, more than {:g}%", mean_share, limit));
 		r.ok = false;
 		if (print)
@@ -238,71 +195,42 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		return r;
 	}
 	sim.world.verbose = o.verbose && print;
-	sim.checks = o.checks;
 	if (o.protocol_cost >= 0 && device::thread_counters().on())
 		sim.world.counters = &device::thread_counters();
-	std::unique_ptr<FILE, int (*)(FILE *)> trace(nullptr, fclose);
-	if (!o.trace.empty()) {
-		trace.reset(fopen(o.trace.c_str(), "a"));
-		sim.trace_file = trace.get();
-		if (trace)
-			trace_constants(trace.get(), sim, seed);
-	}
-	Oracle oracle(sim, o.oracle, [o, seed] { return build(o, seed); });
+	Oracle oracle(sim);
 	sim.watcher = &oracle;
-	const GroundTruth::OracleTimes tm = oracle.truth.times();
-	// The longest a run may take (--seconds: as given): from its last fault or its last requester's start, a chain broken
-	// recomputed, one whole moving again, the requests computed once, and once more for a chain to move
-	uint64_t limit = s_ns(o.seconds);
-	if (!limit) {
-		limit = s_ns(last);
-		for (const auto &q : sim.requesters)
-			limit = std::max(limit, q.t_start);
-		limit += tm.broken + 2 * tm.can_progress + tm.pass;
-	}
-	// It ends once every request is done and nothing is left that would change the checks (Oracle::settled), looked at
-	// each poll period from when the protocol has seen the last fault (OracleTimes::find: a failure found; heal: an end)
-	const uint64_t poll = ms_ns(sim.world.set.poll_ms), seen = std::max(tm.find, tm.heal);
-	uint64_t t_done = 0, next = 0;
+	const uint64_t limit = o.seconds > 0 ? s_ns(o.seconds) : longest(o, sim, last);
+	// it ends once every request is done, looked at every tick
+	const uint64_t tick = ms_ns(sim.world.set.tick_ms);
+	uint64_t next = 0;
+	auto all_done = [&] {
+		for (const auto &[k, ref] : sim.world.refs)
+			if (const Requester *q = sim.requester_of(k); !q || !q->done())
+				return false;
+		return true;
+	};
 	sim.run_until(limit, [&] {
 		if (sim.world.queue.now < next)
 			return false;
-		next = sim.world.queue.now + poll;
-		if (!t_done) {
-			for (const auto &[k, ref] : sim.world.refs)
-				if (const Requester *q = sim.requester_of(k); !q || !q->done())
-					return false;
-			t_done = sim.world.queue.now;
-		}
-		return sim.world.queue.now >= std::max(s_ns(last), sim.last_fault) + seen && oracle.settled();
+		next = sim.world.queue.now + tick;
+		return all_done();
 	});
+	r.done = all_done();
 	r.problems = oracle.verify();
 	r.ok = r.problems.empty();
-	r.done = t_done != 0;
 	r.hash = sim.world.hash;
 	r.t_end = sim.world.queue.now / 1e9;
 	r.delivered = sim.delivered;
 	r.bytes = (double)sim.bytes;
-	for (int n = 0; n < sim.world.layout.N; n++)
-		if (const Node *p = (sim.nodes[n].machine.device ? &sim.nodes[n].machine.device->node : nullptr)) {
-			r.prompts_held_most = std::max(r.prompts_held_most, p->counts().prompts_held_most);
-			if (sim.world.layout.stage(sim.world.layout.home(n)) == 0)
-				r.prompts_held_most_stage0 = std::max(r.prompts_held_most_stage0, p->counts().prompts_held_most);
-		}
-	r.ended_broken = (int)oracle.ended_broken().size();
-	r.moves = sim.moves();
+	const Node::Counts c = sim.counts();
+	r.moves = c.moves;
+	r.take_overs = c.take_overs;
 	r.rows_remote = sim.world.rows_remote;
-	r.refused = sim.refused();
-	for (const auto &v : oracle.verdicts)
-		r.why[v.why]++;
-	// what the user saw of each request: each token when its requester had it, from when it sent the request; what its
-	// coordinators did, all it had
+	// what the user saw of each request: each token when its requester had it, from when it sent the request
 	for (const auto &[k, ref] : sim.world.refs) {
-		const SimulatedCluster::CoordinatorTally ct = sim.coordinator_tally(k);
-		r.recomputations += (int)ct.begun.size();
-		r.assigns += ct.assigns;
-		r.coordinators += ct.coordinators;
-		r.attempts[k] = ct.attempt;
+		const auto b = oracle.begun.find(k);
+		r.attempts[k] = b != oracle.begun.end() ? b->second : 0;
+		r.recomputations += r.attempts[k];
 		const Requester *q = sim.requester_of(k);
 		if (!q || !q->on())
 			continue;
@@ -320,12 +248,10 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		report(sim, oracle, r, o.requests, seed);
 	if (o.protocol_cost >= 0)
 		protocol_cost(sim, o.protocol_cost, o.faults.empty(), r, print);
-	// the coordinators that have every token say so now (--done-at-once: they said so at once); within three and a half
-	// poll periods (the coordinator's next poll, and lost ones) of when its word can have come (two trips, through a
-	// node), every node a coordinator gets to has let the request go
-	if (t_done) {
-		sim.coordinator_simulation.hold_done = false;
-		sim.run_until(sim.world.queue.now + 3 * poll + poll / 2 + 2 * tm.trip);
+	// two failure timeouts and four polls on (the coordinator holds its role until every node it believes has echoed
+	// the request done, and then lets it go), every node that takes part has let every request done go
+	if (r.done) {
+		sim.run_until(sim.world.queue.now + 2 * ms_ns(sim.world.set.failure_timeout_ms) + 4 * ms_ns(sim.world.set.poll_ms));
 		for (const std::string &s : oracle.let_go()) {
 			r.problems.push_back(s);
 			r.ok = false;

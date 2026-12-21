@@ -14,9 +14,8 @@ enum class EventKind : uint8_t {
 	tick,		// a: device, b: life
 	requester_tick,	// a: requester
 	core_turn,	// a: device, b: life
-	wake,		// a: device, b: life
-	piece_down,	// a: run: its next piece at the receiver's link down
-	piece_in,	// a: run, slot: piece: handed to the receiver
+	datagram_down,	// a: a datagram in flight: at the receiver's link down
+	datagram_in,	// a: a datagram in flight: handed to the receiver
 };
 
 struct Event {

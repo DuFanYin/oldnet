@@ -14,8 +14,11 @@ from experiments.run.report import in_flight, step_times, summary_of
 
 NET = ("   227.991 node 0: counts net in_udp=9578 in_bytes=46398024 out_udp=9831 out_bytes=15074956 lost=0 "
        "lost_at_buffer=0")
-PROTOCOL = ("   227.991 node 0: counts protocol pushed=384 pushed_bytes=4588568 pulls=1083 pulled_tokens=1083 "
-            "held_most=1204416 chunks_ahead_most=3")
+PROTOCOL = ("   227.991 node 0: counts protocol recomputations=0 moves=0 take_overs=0 datagrams_in=9578 "
+            "datagrams_out=9831 bytes_out=15074956 pieces_in=8211 pieces_unused=40")
+# an older protocol's, as its runs' logs have it
+OLD_PROTOCOL = ("   227.991 node 0: counts protocol pushed=384 pushed_bytes=4588568 pulls=1083 pulled_tokens=1083 "
+                "held_most=1204416 chunks_ahead_most=3")
 STEPS = ("   227.991 node 0: counts steps decode_steps=63 decode_compute_ns=10448000000 decode_allreduce_ns=3157000000 "
          "decode_cpu_ns=0 decode_late_ns=0 prompt_steps=1 prompt_tokens=7 prompt_compute_ns=277000000 "
          "prompt_allreduce_ns=338000000 prompt_cpu_ns=0 prompt_late_ns=0 graphs_kept=3")
@@ -25,42 +28,40 @@ class Counts(unittest.TestCase):
     def test_as_named(self):
         c = counts_of("\n".join([NET, PROTOCOL, STEPS]))
         self.assertEqual(c["out_bytes"], 15074956)
-        self.assertEqual(c["pulled_tokens"], 1083)
-        self.assertEqual(c["held_most"], 1204416)
+        self.assertEqual((c["pieces_in"], c["pieces_unused"]), (8211, 40))
         self.assertEqual((c["decode_steps"], c["decode_compute_ns"], c["prompt_tokens"]), (63, 10448000000, 7))
         self.assertEqual(list(c)[:2], ["in_udp", "in_bytes"])   # in the order written
-        self.assertNotIn("pushed", counts_of(STEPS))
+        self.assertNotIn("pieces_in", counts_of(STEPS))
 
     def test_old_names(self):
         # a run's logs from before the counts were renamed: read under today's names
-        old = PROTOCOL.replace("pushed=384", "pushed=384 pushed_rule_l=9 caught_behind=2 pre_most=1")
+        old = OLD_PROTOCOL.replace("pushed=384", "pushed=384 pushed_rule_l=9 caught_behind=2 pre_most=1")
         c = counts_of(old)
         self.assertEqual((c["pushed_late"], c["catch_ups"], c["prompts_held_most"], c["pushed"]), (9, 2, 1, 384))
         self.assertNotIn("pushed_rule_l", c)
 
     def test_not_counts(self):
-        # the coordinator endpoint's, in its node's log: not the node's
+        # an older run's coordinator endpoint's, in its node's log: not the node's
         coordinator = NET.replace("node 0", "coordinator 8")
-        broken = PROTOCOL.replace("pushed=384", "pushed=x")     # cut or garbled: not a counts line
+        broken = PROTOCOL.replace("moves=0", "moves=x")     # cut or garbled: not a counts line
         self.assertEqual(counts_of("\n".join([coordinator, broken])), {})
         self.assertIsNone(counts_time(coordinator))
 
     def test_in_flight(self):
-        budget = "in flight: chunks_in_flight 1, steps_in_flight 8: what fits (the settings' 14, 16)\n"
+        budget = ("in flight: steps_in_flight 8: what fits (the settings' 16)\n"
+                  "kept: retention_steps 4: what fits (the settings' 16)\n")
         line = ("   0.5 node {}: budget of stage 0 (layers 0-19): weights 1.00, KV cache 1.00, values kept 1.00, in "
-                "flight 1.00, graphs 1.00, network 1.00, checkpoints 1.00, scratch 1.00, fixed 1.00, page tables "
-                "0.10: running 9.10; loading 9.10 (load buffers 1.00); peak 9.10 MiB; chunks_in_flight {}, "
-                "steps_in_flight {}, retention_chunks 16 of 9.20")
+                "flight 1.00, graphs 1.00, network 1.00, checkpoints 1.00, serving 1.00, scratch 1.00, fixed 1.00, "
+                "page tables 0.10: running 10.10; loading 9.10 (load buffers 1.00); peak 10.10 MiB; steps_in_flight "
+                "{}, retention_steps {} of 10.20")
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "budget.txt").write_text(budget)
-            logs = {0: line.format(0, 1, 8), 1: line.format(1, 1, 8)}
-            lines, ok = in_flight(d, logs, {0: {"chunks_ahead_most": 1}, 1: {}})
+            logs = {0: line.format(0, 8, 4), 1: line.format(1, 8, 4)}
+            lines, ok = in_flight(d, logs, {})
             self.assertTrue(ok)
-            self.assertEqual(lines, ["  in flight by the budget: chunks_in_flight 1, steps_in_flight 8; nodes that "
-                                     "took otherwise: none; a prompt's chunks begun ahead of the last stage at most "
-                                     "1 (node 0)"])
-            self.assertFalse(in_flight(d, logs, {0: {"chunks_ahead_most": 2}})[1])
-            logs[1] += "\n" + line.format(1, 14, 16)        # its process again, the settings' taken
+            self.assertEqual(lines, ["  in flight by the budget: steps_in_flight 8, retention_steps 4; nodes that "
+                                     "took otherwise: none"])
+            logs[1] += "\n" + line.format(1, 16, 16)        # its process again, the settings' taken
             lines, ok = in_flight(d, logs, {})
             self.assertFalse(ok)
             self.assertIn("nodes that took otherwise: 1", lines[0])

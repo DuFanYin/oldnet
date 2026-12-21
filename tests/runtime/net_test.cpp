@@ -24,7 +24,6 @@
 #include "runtime/node/budget.h"
 #include "model/model.h"
 #include "protocol/reduce.h"
-#include "protocol/relay.h"
 #include "runtime/endpoint.h"
 #include "runtime/log.h"
 #include "runtime/net.h"
@@ -37,40 +36,19 @@ using namespace model;
 using namespace protocol;
 using namespace runtime;
 
-// A UDP socket's buffers as the budget counts them: the room the protocol asks (protocol::datagram_room), each datagram
-// charged datagram_charge (udp_buffers). In: what may come at once, a chunk's values in pieces, what it asked in pieces
-// (its link down's window), a chunk's rows of the tables and the small datagrams; out: what the protocol's link up lets go at once, the same whatever
-// the layout (its pacing holds the rest). The kernel's count of a buffer is no more (twice what it is asked: the same, when the size may be forced),
-// and a socket bound with them keeps that many pieces
+// A UDP socket's buffers as the budget counts them: the room a node keeps (udp_room), each datagram charged
+// datagram_charge (udp_buffers). Each way, what its link carries in two of the protocol's ticks, in datagrams of the
+// least MTU, and a record from each node (to each). The kernel's count of a buffer is no more (twice what it is asked:
+// the same, when the size may be forced), and a socket bound with them keeps that many datagrams
 TEST(udp_buffers)
 {
-	const Layout layout = block_layout(14, 16, 224, 3);	// a node a shard
-	const Link link;
+	const device::NetworkSpec net;
 	const Settings set;
-	// a partial sum a token, what a stage hands on, the head's input, a token's rows of the tables
-	auto room = [&](const Layout &l) { return datagram_room(l, link, set, 8192, 32768, 8192, 3328); };
-	const DatagramRoom r = room(layout);
-	const UdpBuffers b = udp_buffers(r.in, r.out, {});
-	auto pieces = [&](size_t bytes) { return (int)((bytes + (size_t)link.piece_max() - 1) / (size_t)link.piece_max()); };
-	const int input = pieces(8 * 32768), partial = pieces(8 * 8192), head = pieces(8192), rows = pieces(8 * 3328);
-	const int window = Downlink(link, set).window(2 * ms_ns(set.trip_ms));	// asked in pieces: the longest round trip's
-	// in: a chunk's input, 8 x 32 KiB, in pieces of piece_max; on a partner of the head, the 16 shards' of stage 0 its
-	// best; the stage's 15 others' partial sums and the stage before's 16 of its handoff, a chunk's each; the head's:
-	// the other 15 partners' on the last stage, a datagram each (17 bests, 136 bytes), more than the head's input
-	// elsewhere; what it asked in pieces, its link down's window, and a chunk's rows (any node may be put on a stage that
-	// reads tables it does not hold), whatever the layout
-	CHECK(window > link.burst_pieces() && r.in == input + 16 + (15 + 16) * partial + 15 + window + rows + small_datagrams &&
-	      b.in == r.in * datagram_charge);
-	// out: the link's, two segments of its way up of the smallest datagrams (Link::send_buffer_datagrams), whatever the
-	// layout and the values' sizes
-	CHECK(r.out == link.send_buffer_datagrams() && b.out == r.out * datagram_charge);
-	// one shard a stage: the last stage the partner of the 13 others, no other partner; the head's input elsewhere
-	const DatagramRoom one = room(block_layout(14, 1, 14, 3));
-	CHECK(one.in == input + 13 + head + window + rows + small_datagrams && one.out == r.out);
-	// two stages of 70 shards: a partner gives the best of 70, 568 bytes, a datagram; the handoff's 70 partial sums
-	const DatagramRoom wide = room(block_layout(2, 70, 140, 1));
-	CHECK(wide.in == input + 70 + (69 + 70) * partial + 69 + window + rows + small_datagrams && wide.out == r.out);
-	CHECK(room(block_layout(1, 1, 1, 1)).in == input + window + rows + small_datagrams);
+	const UdpBuffers b = udp_room(net, set, 224, {});
+	// 100 Mbit/s down and 20 up for 50 ms, in datagrams of 1280 bytes: 488 and 97 (and one more), and the 224 nodes'
+	CHECK(b.in == (488 + 1 + 224) * datagram_charge && b.out == (97 + 1 + 224) * datagram_charge);
+	// a layout of more nodes: a datagram more for each
+	CHECK(udp_room(net, set, 1000, {}).in == b.in + (1000 - 224) * datagram_charge);
 	const int fd = udp_bind(lo, free_port(), b);
 	int in = 0, out = 0;
 	socklen_t n = sizeof(int);
@@ -78,13 +56,13 @@ TEST(udp_buffers)
 	CHECK(in <= b.in && out <= b.out);
 	if (geteuid() == 0)
 		CHECK(in == b.in && out == b.out);
-	// the buffer keeps the datagrams it is counted for: that many pieces sent to it, none read, all come
+	// the buffer keeps the datagrams it is counted for: that many of the protocol's largest sent to it, none read, all come
 	sockaddr_in to{};
 	socklen_t tl = sizeof(to);
 	CHECK(getsockname(fd, (sockaddr *)&to, &tl) == 0);
 	const int tx = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	const std::vector<char> piece(sizeof(MsgHeader) + link.datagram_max, 'p');
-	const int want = 219 + small_datagrams;
+	const std::vector<char> piece(max_datagram, 'p');
+	const int want = 488 + 1 + 224;
 	for (int k = 0; k < want; k++)
 		CHECK(sendto(tx, piece.data(), piece.size(), 0, (sockaddr *)&to, sizeof(to)) == (ssize_t)piece.size());
 	std::this_thread::sleep_for(std::chrono::milliseconds(50));

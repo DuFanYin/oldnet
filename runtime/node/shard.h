@@ -2,8 +2,8 @@
 //
 // Every shard is read from the plan's one model file, which stands for the device's storage: the read takes its turn
 // there (device/shared_device.h). Only a shard the storage holds is read: the protocol pulls one it does not into the
-// storage first (protocol/node/delivery/shard_pulling.h). The tables a stage reads rows of are not pulled: a node that does
-// not hold them has each step's rows of one that does (protocol/node/delivery/table_rows.h, read_rows). A load begins
+// storage first, range by range (protocol/names.h, W(q, r)). The tables a stage reads rows of are not pulled: a node that
+// does not hold them has each step's rows of one that does (protocol/names.h, R(g, i)). A load begins
 // once the requests' threads are done; the old
 // shard goes first. A newer load, or the node ending, stops an older one where it is (the protocol drops what is not of
 // its load epoch).

@@ -35,15 +35,15 @@ def out_of(d, k):
     return p if p.exists() or not (d / f"client{k}.out").exists() else d / f"client{k}.out"
 
 
-RECOMPUTED = re.compile(r"coordinator \d+: request (\d+) is recomputed")
-ASSIGNED = re.compile(r"coordinator \d+: request (\d+): shard \d+ has no node: assigns node")
-BEGINS = re.compile(r"^\s*([\d.]+) coordinator \d+: request (\d+): begins on node (\d+)", re.M)
+RECOMPUTED = re.compile(r"node \d+: request (\d+): shard \d+ stalled: attempt")
+ASSIGNED = re.compile(r"node \d+: request (\d+): node \d+ to shard")
+BEGINS = re.compile(r"^\s*([\d.]+) node (\d+): takes the coordinator's role of request (\d+) over", re.M)
 
 
 def coordinators_did(logs):
-    """what each request's coordinators did, by request (from 1), from the nodes' logs (the coordinators their devices
-    held: protocol/device/coordinator_roles.h): {"recomputations", "assigns", "on": the nodes that held one, in the
-    order they began}"""
+    """what each request's coordinators did, by request (from 1), from the nodes' logs (a node that holds a request's
+    coordinator role logs what it decides: protocol/node.h): {"recomputations": the attempts begun again, "assigns":
+    the nodes wished onto a shard, "on": the nodes that took the role, in the order they took it}"""
     out, began = {}, {}
     for text in logs.values():
         for pat, key in ((RECOMPUTED, "recomputations"), (ASSIGNED, "assigns")):
@@ -51,8 +51,8 @@ def coordinators_did(logs):
                 e = out.setdefault(int(m.group(1)), {"recomputations": 0, "assigns": 0, "on": []})
                 e[key] += 1
         for m in BEGINS.finditer(text):
-            out.setdefault(int(m.group(2)), {"recomputations": 0, "assigns": 0, "on": []})
-            began.setdefault(int(m.group(2)), []).append((float(m.group(1)), int(m.group(3))))
+            out.setdefault(int(m.group(3)), {"recomputations": 0, "assigns": 0, "on": []})
+            began.setdefault(int(m.group(3)), []).append((float(m.group(1)), int(m.group(2))))
     for k, b in began.items():
         out[k]["on"] = [n for _, n in sorted(b)]
     return out
@@ -166,24 +166,16 @@ def core_lines(counts, device):
 
 def in_flight(d, logs, counts):
     """what the nodes took in flight against the budget's (budget.txt, runtime/node/budget.h): every node's budget
-    lines must say the budget's chunks_in_flight and steps_in_flight, and stage 0 must not have begun a prompt's
-    chunk more than chunks_in_flight steps beyond the last stage's; (lines, ok), nothing for a run whose files do
-    not say"""
+    lines must say the budget's steps_in_flight and retention_steps (the protocol computes no step further ahead:
+    protocol/node.h); (lines, ok), nothing for a run whose files do not say"""
     b = Path(d) / "budget.txt"
     want = in_flight_of(b.read_text()) if b.exists() else None
     if want is None:
         return [], True
     other = sorted(i for i, log in logs.items() if any(x != want for x in node_in_flight(log)))
-    line = (f"  in flight by the budget: chunks_in_flight {want[0]}, steps_in_flight {want[1]}; nodes that took "
+    line = (f"  in flight by the budget: steps_in_flight {want[0]}, retention_steps {want[1]}; nodes that took "
             f"otherwise: {fmt_list(other) if other else 'none'}")
-    ahead = {i: c["chunks_ahead_most"] for i, c in counts.items() if "chunks_ahead_most" in c}
-    ok = not other
-    if ahead:
-        most = max(ahead, key=ahead.get)
-        ok = ok and ahead[most] <= want[0]
-        line += (f"; a prompt's chunks begun ahead of the last stage at most {ahead[most]} (node {most})" +
-                 ("" if ahead[most] <= want[0] else ": MORE than chunks_in_flight"))
-    return [line], ok
+    return [line], not other
 
 
 def write_counts(d, counts):
@@ -254,30 +246,10 @@ def report(a, d, prompts, want, seen):
         full = f" ({tot['lost_at_buffer']} with no room in the send buffer)" if tot["lost_at_buffer"] else ""
         lines.append(f"  sent, all nodes: {tot['out_bytes'] / 1e6:.1f} MB in {tot['out_udp']} datagrams, dropped going "
                      f"out {tot['lost']}{full}")
-        # the protocol lets go a segment of its link up at a time and asks to be woken half a segment before the link
-        # is free (protocol/link.h): what waited found the link idle only when an event came later than that
-        lines.append(f"  the links up found idle by what waited for them: {tot['link_idled']} times, "
-                     f"{tot['link_idle_ns'] / 1e6:.1f} ms in all")
-        lines.append(f"  values pushed {tot['pushed']} ({tot['pushed_bytes'] / 1e6:.1f} MB), "
-                     f"by rule L {tot['pushed_late']} ({tot['pushed_late_bytes'] / 1e6:.2f} MB, "
-                     f"{tot['shown_late']} times); answered {tot['answered']} "
-                     f"({tot['answered_bytes'] / 1e6:.1f} MB); checkpoints pushed {tot['checkpoints_pushed']} "
-                     f"({tot['checkpoints_pushed_bytes'] / 1e6:.1f} MB), answered {tot['checkpoints_answered']}; "
-                     f"KV caches given {tot['kv_caches_given']} ({tot['kv_caches_given_bytes'] / 1e6:.1f} MB)")
-        kept = max((c.get("held_most", 0) for c in counts.values()), default=0)
-        lines.append(f"  pulls {tot['pulls']} (at once {tot['pulls_at_once']} times; names: partial sums "
-                     f"{tot['pulled_partials']}, inputs {tot['pulled_inputs']}, tokens {tot['pulled_tokens']}); "
-                     f"said no {tot['said_no']}; values kept at most {kept / 1e6:.2f} MB a node")
-        lines.append(f"  values put together from pieces {tot['pieces_whole']}, pieces again {tot['pieces_again']}, "
-                     f"pieces that did not fit {tot['pieces_wrong']}")
-        lines.append(f"  names asked about {tot['asked']}, pulled by piece {tot['pulled_pieces']}; pieces given when "
-                     f"pulled by piece or asked again of a checkpoint or KV cache {tot['repaired']} "
-                     f"({tot['repaired_bytes'] / 1e6:.2f} MB); rule L pushes to every taker "
-                     f"{tot['pushed_late_all']}; a checkpoint's or KV cache's pieces asked {tot['bulk_asks']} times")
-        lines.append(f"  asked only to say {tot['asked_say']}; pieces taken {tot['pieces_taken']}, for a value no "
-                     f"longer taken {tot['pieces_not_taken']}; caught up {tot['catch_ups']} times; told of a value "
-                     f"made {tot['promises_fulfilled']}; pulled as missing by what came after them "
-                     f"{tot['missing_by_order']}")
+        # the protocol's own (protocol/node.h, Node::Counts): a piece unused is one of a value the node held or no
+        # longer asked (a copy, or one that crossed a later answer)
+        lines.append(f"  the protocol, all nodes: datagrams in {tot['datagrams_in']}, out {tot['datagrams_out']} "
+                     f"({tot['bytes_out'] / 1e6:.1f} MB); pieces in {tot['pieces_in']}, unused {tot['pieces_unused']}")
     flight, flight_ok = in_flight(d, logs, counts)
     ok = ok and flight_ok
     lines += flight

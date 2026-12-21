@@ -8,7 +8,7 @@ namespace model {
 
 double allreduce_ms(const Speeds &v, int P, const AllreduceSpec &a, int T, bool handoff)
 {
-	return device::allreduce_ms_as_sent(v.net, v.delivery, P, (size_t)a.partial() * sizeof(float) * T,
+	return device::allreduce_ms_as_sent(v.net, P, (size_t)a.partial() * sizeof(float) * T,
 					    (size_t)a.own * sizeof(float) * T, handoff);
 }
 

@@ -108,7 +108,7 @@ void Machine::storage_next()
 void Machine::answer(std::function<void(Node &)> fn)
 {
 	const uint64_t dt = w.host.model.cb_ms > 0 ? (uint64_t)(w.host.model.cb_ms * 1e6 * cb.uniform()) : 0;
-	later_for(dt, [this, fn = std::move(fn)]() mutable { protocol_call([this, fn = std::move(fn)] { fn(device->node); }); });
+	later_for(dt, [this, fn = std::move(fn)]() mutable { protocol_call([this, fn = std::move(fn)] { fn(*node); }); });
 }
 
 void Machine::to_protocol(Pending &&p)
@@ -153,38 +153,21 @@ void Machine::on_tick(uint64_t at_life)
 	if (life != at_life || power == Power::off)
 		return;
 	if (power == Power::up)
-		to_protocol(Pending{ Input::tick, 0, {}, {} });
-	w.queue.push(w.queue.now + device->node.tick_ns(), EventKind::tick, id, life);
-}
-
-void Machine::on_wake(uint64_t at_life)
-{
-	if (life != at_life || power == Power::off)
-		return;
-	if (power == Power::stopped)
-		on_resume.push_back([this] { to_protocol(Pending{ Input::wake, 0, {}, {} }); });
-	else
-		to_protocol(Pending{ Input::wake, 0, {}, {} });
+		to_protocol(Pending{ Input::tick, -1, {}, {} });
+	w.queue.push(w.queue.now + node->tick_ns(), EventKind::tick, id, life);
 }
 
 void Machine::run(Pending &&p)
 {
 	switch (p.kind) {
 	case Input::message:
-		take_message(p.to, std::move(p.m));
+		take_message(p.from, std::move(p.d));
 		break;
 	case Input::tick: {
 		charge_work(w.host.model.work.tick);
 		w.mix(0x7c ^ (uint64_t)id);
 		InProtocol in(*this, Input::tick);
-		device->tick(w.queue.now);
-		break;
-	}
-	case Input::wake: {	// at a decision's time a tick, counted as one; else the link up's queue going on
-		const bool ticks = device->node.ticks_when_woken(w.queue.now);
-		charge_work(ticks ? w.host.model.work.tick : w.host.model.work.wake);
-		InProtocol in(*this, ticks ? Input::tick : Input::wake);
-		device->woken(w.queue.now);
+		node->tick(clock());
 		break;
 	}
 	case Input::call: {
@@ -199,22 +182,16 @@ void Machine::run(Pending &&p)
 void Machine::count_to()
 {
 	const device::ThreadCounters::Reading r = w.counters->read();
-	for (Work *k : { &work[(size_t)counting], counting == Input::message ? &by_message[counting_message] : nullptr })
-		if (k) {
-			k->instructions += r.instructions - mark.instructions;
-			k->cycles += r.cycles - mark.cycles;
-		}
+	work[(size_t)counting].instructions += r.instructions - mark.instructions;
+	work[(size_t)counting].cycles += r.cycles - mark.cycles;
 }
 
-Machine::InProtocol::InProtocol(Machine &m_, Input kind_, uint16_t message) : m(m_), kind(kind_)
+Machine::InProtocol::InProtocol(Machine &m_, Input kind_) : m(m_), kind(kind_)
 {
 	if (!m.w.counters || m.inside++ > 0)
 		return;
 	m.counting = kind;
-	m.counting_message = message;
 	m.work[(size_t)kind].inputs++;
-	if (kind == Input::message)
-		m.by_message[message].inputs++;
 	m.input_from = m.work[(size_t)kind].instructions;
 	m.mark = m.w.counters->read();
 }

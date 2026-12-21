@@ -1,50 +1,44 @@
-// Tests of the settings by name (protocol/settings.h).
-#include <cmath>
-
-#include "tests/protocol/harness.h"
+// Tests of the settings (protocol/settings.h): each set by its name, a count only to a whole number; and those that
+// follow from the network's facts.
+#include "device/network.h"
+#include "protocol/settings.h"
+#include "tests/check.h"
 
 using namespace protocol;
 
-// The settings by name: a number for a number, a whole one for a count, a switch's words; nothing
-// else is taken (a value that is not one was 0 before)
 TEST(settings)
 {
 	Settings s;
-	CHECK(s.checkpoint_every > 0 && s.checkpoint_every <= s.retention_steps);	// a shard that loses all its nodes goes on from a checkpoint
-	CHECK(set_setting(s, "missing_timeout_ms", "70") && s.missing_timeout_ms == 70);
-	CHECK(set_setting(s, "missing_timeout_ms", "1e9") && s.missing_timeout_ms == 1e9);
-	CHECK(!set_setting(s, "partial_timeout_ms", "20") && !set_setting(s, "multicast_max", "60000"));
-	CHECK(!set_setting(s, "link_mbit", "10") && !set_setting(s, "datagram_max", "2100"));	// the network's: Link
+	CHECK(set_setting(s, "tick_ms", "5") && s.tick_ms == 5);
+	CHECK(set_setting(s, "failure_timeout_ms", "1e4") && s.failure_timeout_ms == 1e4);
 	CHECK(set_setting(s, "retention_steps", "8") && s.retention_steps == 8);
-	CHECK(set_setting(s, "load_retry_ms", "2000") && s.load_retry_ms == 2000);
-	CHECK(!set_setting(s, "retention_steps", "8.5") && !set_setting(s, "retention_steps", "1e12") && s.retention_steps == 8);
-	CHECK(!set_setting(s, "poll_ms", "") && !set_setting(s, "poll_ms", "abc") && !set_setting(s, "poll_ms", "5x") && s.poll_ms == 1000);
-	CHECK(set_setting(s, "relay", "off") && !s.relay && set_setting(s, "relay", "1") && s.relay);
-	CHECK(!set_setting(s, "relay", "maybe") && s.relay);
-	CHECK(set_setting(s, "slices", "off") && !s.slices && set_setting(s, "parity", "0") && !s.parity &&
-	      set_setting(s, "catch_up_hint", "false") && !s.catch_up_hint);
+	CHECK(!set_setting(s, "retention_steps", "8.5") && !set_setting(s, "retention_steps", "eight") && s.retention_steps == 8);
+	CHECK(!set_setting(s, "poll_ms", "") && !set_setting(s, "poll_ms", "5x") && s.poll_ms == 1000);
+	// the network's facts are no settings (device::NetworkSpec), nor are the old protocol's
+	CHECK(!set_setting(s, "datagram_max", "1200") && !set_setting(s, "link_up_mbit", "20") && !set_setting(s, "relay", "1"));
 	CHECK(!set_setting(s, "no_such", "1"));
+	for (const char *n : { "tick_ms", "poll_ms", "failure_timeout_ms", "ask_again_ms", "up_mbit", "retention_steps", "steps_in_flight",
+			       "chunk_len", "n_ctx", "checkpoint_every", "order_asked", "window_kb", "range_kb" })
+		CHECK(set_setting(s, n, "3"), n);
 }
 
-// The times that follow from the link (derive_times): the missing timeout, its default (the nodes that make a value,
-// within it of each other) or, where more, the jitter's span (0 to twice its mean) and the most datagrams a node's run
-// puts between two of one value's to one taker (a partial sum's slices to the other P - 1 ranks, each datagram_copies
-// times) at the link's rate up; a message's trip, one way and the jitter's span; a push's bytes at the rate up
+// a value asked has come by a trip each way and a tick (the network's trip: its delay and the jitter's span); the link
+// up's rate; the window, what the link up sends in two round trips, in whole 64 KiB
 TEST(derived_times)
 {
-	const Link k;	// the specification's: 20 Mbit up, 20 ms one way, a jitter of 2 ms on average
-	const double least = Settings{}.missing_timeout_ms;
-	const double datagram_ms = (double)k.wire_bytes((uint64_t)k.piece_max()) * 8 / 20e3;	// a value's piece on the link up, its headers too
+	device::NetworkSpec net;	// 20 Mbit/s up, 20 ms, 2 ms of jitter
+	CHECK(net.trip_ms() == 24);
 	Settings s;
-	derive_times(s, k, 3);	// the network's 7.0 ms
-	CHECK(s.missing_timeout_ms == least && s.trip_ms == 24 && s.trip_mbit == 20);
-	derive_times(s, k, 16);	// within the default: a piece leaves room for its parity's bytes and a relay's header (piece_max)
-	CHECK(s.missing_timeout_ms == least && 4 + 2 * 16 * datagram_ms < least);
-	derive_times(s, k, 32);
-	CHECK(s.missing_timeout_ms > least && std::abs(s.missing_timeout_ms - (4 + 2 * 32 * datagram_ms)) < 1e-6);
-	s.datagram_copies = 1;
-	derive_times(s, k, 32);	// as with 16 and two copies
-	CHECK(s.missing_timeout_ms == least && 4 + 32 * datagram_ms < least);
-	derive_times(s, k, 64);
-	CHECK(std::abs(s.missing_timeout_ms - (4 + 64 * datagram_ms)) < 1e-6);
+	derive_times(s, net);
+	CHECK(s.ask_again_ms == 2 * 24 + s.tick_ms && trip_ms(s) == 24 && s.up_mbit == 20);
+	CHECK(s.window_kb == 256);	// 20 Mbit/s for 96 ms: 240 KB
+	net.delay_ms = net.jitter_ms = 0;	// a host's own: no trip, the least window
+	Settings z;
+	derive_times(z, net);
+	CHECK(z.ask_again_ms == z.tick_ms && trip_ms(z) == 0 && z.window_kb == 64);
+	net.up_mbit = 100;
+	net.delay_ms = 40;
+	Settings w;
+	derive_times(w, net);
+	CHECK(w.up_mbit == 100 && w.window_kb == 2048 && trip_ms(w) == 40);	// 100 Mbit/s for 160 ms: 2000 KB
 }
