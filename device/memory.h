@@ -37,6 +37,9 @@ inline uint64_t roofline(uint64_t compute, uint64_t over, uint64_t cold, double 
 	return over + std::max(compute, mem);
 }
 
+// the bytes a copy moves through memory: each read, then written (a KV cache's snapshot, and its restore)
+inline uint64_t copied(uint64_t bytes) { return 2 * bytes; }
+
 inline uint64_t DeviceCache::touch(uintptr_t lo, uintptr_t hi)
 {
 	if (hi <= lo)

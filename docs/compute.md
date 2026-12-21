@@ -97,6 +97,8 @@ ggml's repacked expert product (`CPU_REPACK` `mul_mat_id`) gives wrong results w
 
 Each request on a node has its own thread, and only one of them holds the node's CPU at a time. When a step reaches an all-reduce, it hands its partial sum to the protocol, gives up the CPU and waits; meanwhile another request's step can compute. This is what prevents deadlock: otherwise two nodes of a stage, each busy with a different request, could each wait at an all-reduce for the other.
 
+The shard's model is reached only with the CPU held (`ShardSlot::with_cpu` in `runtime/node/shard.h`): the holder gets it through what it holds (`Held`), lets the CPU go for a wait at an all-reduce and takes it again when the wait ends (`Held::without`), and gives it to a step that goes first mid-graph (`Held::yield`). The wait itself (`AllreduceHandoff` in `runtime/node/allreduce_handoff.h`) takes only what is for it: a sum or partial sums of the same KV cache, step and all-reduce, and slices of partial sums to add meanwhile; whatever comes before it begins or after it ends goes, and a forget, restore or load asked after the step ends the wait with nothing. A step keeps the stage's plan it began with (`Runner::plan`, a shared snapshot), whatever changes after.
+
 **Who goes next.** Every node uses the same order (`step_claim` in `protocol/io.h`, used by `CpuTurns` in `runtime/node/cpu_turns.h` and by the simulator): steps with fewer tokens first (a decode step before a prompt chunk), then the lower request number. A step lets go of the CPU mid-graph, after its current op, when a step that goes first is waiting (`CpuTurn` in `model/run/runner.h`). Because all nodes of a stage use the same order, they work on the same request at the same time, and their all-reduces are not held up.
 
 Loading a shard goes before every step. Stage 0 limits how many requests are in their prompt at once (`prompts_at_once`).
@@ -121,7 +123,7 @@ QSA, the model's attention in 10 of its 40 layers, lets each token see 2048 posi
 
 ## A node's KV cache
 
-A request's KV cache on a node (`KvCache` in `model/kv_cache.h`) is saved whole, either as a snapshot given to another node of the same shard or as a checkpoint. It can be loaded on any node with the same layers, shard and context length. Only the cache cells in use are saved. At 14 × 16, a node with an attention layer holds 268 KiB plus 1344 bytes per position used.
+A request's KV cache on a node (`KvCache` in `model/kv_cache.h`) is saved whole, either as a snapshot given to another node of the same shard or as a checkpoint. Saving or restoring it takes the CPU in its request's turn, its bytes read and written at the device's memory bandwidth (`device::copied`; the simulator charges the same), and does not let the CPU go midway: it is one copy between two steps of its request (11.6 ms at a full context on the compute node), which can hold up only another request's step. It can be loaded on any node with the same layers, shard and context length. Only the cache cells in use are saved. At 14 × 16, a node with an attention layer holds 268 KiB plus 1344 bytes per position used.
 
 ## Memory
 
@@ -246,12 +248,14 @@ What an op reads and writes comes from the device's memory at its bandwidth, unl
 
 ### Storage
 
-The device has one storage, and whatever reads or writes it takes its turn there (`device/storage.h`; on a node, `device/shared_device.h`): the step's table rows, the rows the node gives other nodes, its checkpoints, its shard's load from storage, and both ends of a shard's fetch (the source reads each chunk before it sends it, the fetching node writes each chunk as it comes, and the fetch is done once the last is written).
+The device has one storage and one order for it, whoever asks: the protocol (its checkpoints, a shard's ranges, the table rows it gives) or the compute side (a step's table rows, a shard's load). Every read and write is a request in one queue (`device/storage.h`, `StorageQueue`), which the runtime's device runs on a thread of its own (`device/shared_device.h`) and the simulator's machine as events (`simulator/cluster/machine.h`), so the two cannot order it differently.
 
-- Requests go one at a time, first come, first served on the device's clock.
-- A read or write longer than the largest request goes in pieces, each asked when the one before has ended, so another's small read waits at most one piece. The largest request is 512 KiB, Linux's SD host driver's (sdhci) cap: about 26 ms at 20 MB/s.
-- A request takes the first gap from the device time it may start at, not the turn in which a thread asks: a compute thread's padding keeps its own device time, which may run ahead of the clock (below).
-- The host's own time doing the I/O counts as the first part of the device's.
+- A request has a **tier**, by what waits for it: a step (its table rows, the node's own or those it gives another node's step; a checkpoint the node starts from); another node or a load (a shard's range or a checkpoint read for another node; a shard loaded); nothing soon (a write: a range pulled, a checkpoint, the file of the shards held, a deleted checkpoint, the incarnation). The highest tier goes first, first come, first served within one.
+- A request takes the storage a piece at a time, at most the largest request's time, and the order is looked at again between pieces, so a request waits at most a piece for one of a lower tier: a step's rows wait at most one piece of a checkpoint being written, not the whole checkpoint. The largest request is 512 KiB, Linux's SD host driver's (sdhci) cap: about 26 ms at 20 MB/s.
+- A piece starts when the storage is free and its request may start, on the device's clock: a compute thread's padding keeps its own device time, which may run ahead of the clock (below), and its read starts there.
+- The host's own I/O for a request (a checkpoint's file written or read) runs within its first piece; its time is the device's, not added to it.
+- Every access is charged, the small ones too: the shards-held file, a delete, the incarnation each take an access (half a millisecond on the compute node's microSD).
+- What the process holds changes at once; what outlives it (a checkpoint, the shards held, a delete, the incarnation) once written: a process that goes first keeps what its storage had.
 
 A step reads its table rows on its own thread: at 14 × 16, stage 0 reads 17 rows per token (one of the token embeddings and 16 of the n-gram table), about 8.7 ms, or about 69 ms for an 8-token chunk.
 

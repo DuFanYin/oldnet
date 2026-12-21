@@ -38,10 +38,10 @@ std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed,
 	auto sim = std::make_unique<SimulatedCluster>(layout, link, set, o.net, o.host, seed);
 	sim->coordinator_simulation = protocol::Coordinator::Simulation{ o.no_recompute ? 0 : -1, !o.done_at_once };
 	if (!o.slow.empty()) {
-		sim->slow.assign(layout.N, 1.0);
+		sim->world.slow.assign(layout.N, 1.0);
 		for (int n : o.slow)
 			if (n >= 0 && n < layout.N)
-				sim->slow[n] = 3.0;
+				sim->world.slow[n] = 3.0;
 	}
 	for (int k = 0; k < o.requests; k++) {
 		std::vector<int32_t> prompt(o.prompt);
@@ -63,12 +63,12 @@ std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed,
 static void trace_constants(FILE *f, const SimulatedCluster &sim, uint64_t seed)
 {
 	std::println(f, "# seed {}", seed);
-	std::println(f, "# layout G={} P={} N={}", sim.layout.G, sim.layout.P, sim.layout.N);
+	std::println(f, "# layout G={} P={} N={}", sim.world.layout.G, sim.world.layout.P, sim.world.layout.N);
 	std::println(f, "# settings retention_steps={} retention_chunks={} checkpoint_every={} prompt_checkpoints={}",
-		     sim.set.retention_steps, sim.set.retention_chunks, sim.set.checkpoint_every, (int)sim.set.prompt_checkpoints);
-	for (const auto &[id, ref] : sim.refs) {
+		     sim.world.set.retention_steps, sim.world.set.retention_chunks, sim.world.set.checkpoint_every, (int)sim.world.set.prompt_checkpoints);
+	for (const auto &[id, ref] : sim.world.refs) {
 		std::println(f, "# request req={} prompt_steps={} gen={} steps={}", id, ref.steps.M(), ref.n_gen, ref.last() + 1);
-		std::vector<int> order(sim.layout.N);
+		std::vector<int> order(sim.world.layout.N);
 		std::iota(order.begin(), order.end(), 0);
 		std::sort(order.begin(), order.end(), [id = id](int a, int b) { return protocol::succession_before(id, a, b); });
 		std::string s;
@@ -84,37 +84,37 @@ static void trace_constants(FILE *f, const SimulatedCluster &sim, uint64_t seed)
 // in the run's record: it is the host's, not the run's. Past the limit (above 0), a problem
 static void protocol_cost(const SimulatedCluster &sim, double limit, RunResult &r, bool print)
 {
-	if (!sim.counters) {
+	if (!sim.world.counters) {
 		if (print)
 			std::println("protocol-cost: not counted (the host gives no counters)");
 		return;
 	}
 	// a device's core takes an instruction of the protocol's code instruction_ps (CoreCosts), whatever the host's load
-	const double t = (double)sim.now, ps = (double)sim.host.device.core.instruction_ps;
+	const double t = (double)sim.world.queue.now, ps = (double)sim.world.host.device.core.instruction_ps;
 	double most = 0, sum = 0, ips = 0, instr = 0, cycles = 0, charged = 0;
 	int top = -1;
 	double by[4][2] = {};	// instructions, inputs: by Machine::Input
 	for (const SimulatedCluster::SimulatedNode &nd : sim.nodes) {
 		double i = 0, c = 0;
 		for (int k = 0; k < 4; k++) {
-			i += (double)nd.work[k].instructions;
-			c += (double)nd.work[k].cycles;
-			by[k][0] += (double)nd.work[k].instructions;
-			by[k][1] += (double)nd.work[k].inputs;
+			i += (double)nd.machine.work[k].instructions;
+			c += (double)nd.machine.work[k].cycles;
+			by[k][0] += (double)nd.machine.work[k].instructions;
+			by[k][1] += (double)nd.machine.work[k].inputs;
 		}
 		const double share = t > 0 ? i * ps / 1000 / t : 0;
 		if (share > most) {
 			most = share;
-			top = nd.id;
+			top = nd.machine.id;
 		}
 		sum += share;
-		charged += t > 0 ? (double)nd.charged_work / t : 0;
+		charged += t > 0 ? (double)nd.machine.charged_work / t : 0;
 		ips = std::max(ips, t > 0 ? i / (t / 1e9) : 0);
 		instr += i;
 		cycles += c;
 	}
 	int32_t steps = 0;
-	for (const auto &[k, ref] : sim.refs)
+	for (const auto &[k, ref] : sim.world.refs)
 		steps += ref.last() + 1;
 	auto mean = [&](int k) { return by[k][1] > 0 ? by[k][0] / by[k][1] : 0; };
 	auto rate = [&](int k) { return t > 0 ? by[k][1] / (double)sim.nodes.size() / (t / 1e9) : 0; };	// a device's, a second
@@ -131,7 +131,7 @@ static void protocol_cost(const SimulatedCluster &sim, double limit, RunResult &
 	if (print) {	// the same work by its kind, and a message's by the message's kind; the messages lost at a node that was off
 		std::map<uint16_t, Machine::Work> msgs;
 		for (const SimulatedCluster::SimulatedNode &nd : sim.nodes)
-			for (const auto &[k, w] : nd.by_message) {
+			for (const auto &[k, w] : nd.machine.by_message) {
 				msgs[k].instructions += w.instructions;
 				msgs[k].inputs += w.inputs;
 			}
@@ -167,10 +167,10 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		r.problems.push_back("bad fault spec");
 		return r;
 	}
-	sim.verbose = o.verbose && print;
+	sim.world.verbose = o.verbose && print;
 	sim.checks = o.checks;
 	if (o.protocol_cost >= 0 && device::thread_counters().on())
-		sim.counters = &device::thread_counters();
+		sim.world.counters = &device::thread_counters();
 	std::unique_ptr<FILE, int (*)(FILE *)> trace(nullptr, fclose);
 	if (!o.trace.empty()) {
 		trace.reset(fopen(o.trace.c_str(), "a"));
@@ -180,7 +180,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	}
 	Oracle oracle(sim, o.oracle, [o, seed] { return build(o, seed); });
 	sim.watcher = &oracle;
-	const GroundTruth::OracleTimes tm = oracle.times();
+	const GroundTruth::OracleTimes tm = oracle.truth.times();
 	// The longest a run may take (--seconds: as given): from its last fault or its last requester's start, a chain broken
 	// recomputed, one whole moving again, the requests computed once, and once more for a chain to move
 	uint64_t limit = s_ns(o.seconds);
@@ -192,42 +192,42 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	}
 	// It ends once every request is done and nothing is left that would change the checks (Oracle::settled), looked at
 	// each poll period from when the protocol has seen the last fault (OracleTimes::find: a failure found; heal: an end)
-	const uint64_t poll = ms_ns(sim.set.poll_ms), seen = std::max(tm.find, tm.heal);
+	const uint64_t poll = ms_ns(sim.world.set.poll_ms), seen = std::max(tm.find, tm.heal);
 	uint64_t t_done = 0, next = 0;
 	sim.run_until(limit, [&] {
-		if (sim.now < next)
+		if (sim.world.queue.now < next)
 			return false;
-		next = sim.now + poll;
+		next = sim.world.queue.now + poll;
 		if (!t_done) {
-			for (const auto &[k, ref] : sim.refs)
+			for (const auto &[k, ref] : sim.world.refs)
 				if (const Requester *q = sim.requester_of(k); !q || !q->done())
 					return false;
-			t_done = sim.now;
+			t_done = sim.world.queue.now;
 		}
-		return sim.now >= std::max(s_ns(last), sim.last_fault) + seen && oracle.settled();
+		return sim.world.queue.now >= std::max(s_ns(last), sim.last_fault) + seen && oracle.settled();
 	});
 	r.problems = oracle.verify();
 	r.ok = r.problems.empty();
 	r.done = t_done != 0;
-	r.hash = sim.hash;
-	r.t_end = sim.now / 1e9;
+	r.hash = sim.world.hash;
+	r.t_end = sim.world.queue.now / 1e9;
 	r.delivered = sim.delivered;
 	r.bytes = (double)sim.bytes;
-	for (int n = 0; n < sim.layout.N; n++)
-		if (const Node *p = (sim.nodes[n].device ? &sim.nodes[n].device->node : nullptr)) {
+	for (int n = 0; n < sim.world.layout.N; n++)
+		if (const Node *p = (sim.nodes[n].machine.device ? &sim.nodes[n].machine.device->node : nullptr)) {
 			r.prompts_held_most = std::max(r.prompts_held_most, p->counts().prompts_held_most);
-			if (sim.layout.stage(sim.layout.home(n)) == 0)
+			if (sim.world.layout.stage(sim.world.layout.home(n)) == 0)
 				r.prompts_held_most_stage0 = std::max(r.prompts_held_most_stage0, p->counts().prompts_held_most);
 		}
 	r.ended_broken = (int)oracle.ended_broken().size();
 	r.moves = sim.moves();
-	r.rows_remote = sim.rows_remote;
+	r.rows_remote = sim.world.rows_remote;
 	r.refused = sim.refused();
 	for (const auto &v : oracle.verdicts)
 		r.why[v.why]++;
 	// what the user saw of each request: each token when its requester had it, from when it sent the request; what its
 	// coordinators did, all it had
-	for (const auto &[k, ref] : sim.refs) {
+	for (const auto &[k, ref] : sim.world.refs) {
 		const SimulatedCluster::CoordinatorTally ct = sim.coordinator_tally(k);
 		r.recomputations += (int)ct.begun.size();
 		r.assigns += ct.assigns;
@@ -255,7 +255,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	// node), every node a coordinator gets to has let the request go
 	if (t_done) {
 		sim.coordinator_simulation.hold_done = false;
-		sim.run_until(sim.now + 3 * poll + poll / 2 + 2 * tm.trip);
+		sim.run_until(sim.world.queue.now + 3 * poll + poll / 2 + 2 * tm.trip);
 		for (const std::string &s : oracle.let_go()) {
 			r.problems.push_back(s);
 			r.ok = false;

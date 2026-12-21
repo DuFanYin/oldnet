@@ -401,8 +401,17 @@ struct FakeIo : TestRuntime, protocol::ComputeSide, protocol::NodeStorage, proto
 	{
 		return !flash_full && (incoming == 0 || incoming + bytes <= flash_room);
 	}
-	std::vector<std::tuple<uint32_t, int, int32_t>> reads;	// asked of the storage, told by give_reads
-	void checkpoint_read(uint32_t c, int q, int32_t i) override { reads.push_back({ c, q, i }); }
+	// asked of the storage, told by give_reads: each once while it is read, as a storage reads it (asked again: in a
+	// step's turn, start); those asked to start from
+	std::vector<std::tuple<uint32_t, int, int32_t>> reads;
+	std::set<std::tuple<uint32_t, int, int32_t>> reads_to_start;
+	void checkpoint_read(uint32_t c, int q, int32_t i, bool start) override
+	{
+		if (std::find(reads.begin(), reads.end(), std::tuple<uint32_t, int, int32_t>{ c, q, i }) == reads.end())
+			reads.push_back({ c, q, i });
+		if (start)
+			reads_to_start.insert({ c, q, i });
+	}
 	template <class N> void give_reads(N &n, uint64_t t)
 	{
 		const auto rs = std::move(reads);

@@ -18,7 +18,8 @@
 
 namespace simulator {
 
-struct Oracle final : GroundTruth, Watcher {
+struct Oracle final : Watcher {
+	GroundTruth truth;
 	// rebuild: this run again from its start (the same seed), without an oracle
 	Oracle(const SimulatedCluster &sim, bool oracle, std::function<std::unique_ptr<SimulatedCluster>()> rebuild);
 	bool oracle = true;			// judge every recomputation with the fixed point too, and every second
@@ -30,7 +31,7 @@ struct Oracle final : GroundTruth, Watcher {
 	// none that the coordinator reaches, or a checkpoint that the node to take it does not reach), "locations cannot progress" (in
 	// this run again from its start with only the recomputations before this one, the faults frozen from this event on
 	// and no shard load ending, none of the nodes on it the coordinator reaches got beyond the farthest of those KV caches in the
-	// oracle's time for a chain that can progress, OracleTimes::can_progress), "just reconnected" (they could, but a fault
+	// oracle's time for a chain that can progress, GroundTruth::OracleTimes::can_progress), "just reconnected" (they could, but a fault
 	// ended within the time the coordinator's picture takes to follow), or "should not" (none of these: the
 	// recomputation was not needed). And of the recomputation as a whole (shard -1), "information there": the
 	// oracle's fixed point has the request finish in the attempt it ends, so what it needed was there. A

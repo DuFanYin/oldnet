@@ -165,7 +165,7 @@ TEST(first_step_while_loading)
 			Msg p = make_msg(MsgKind::poll, 1, 0, 0, 0);
 			p.h.attempt = a;
 			p.h.src = 8;
-			encode(p, PollMsg{ 1, -1, -1, -1, false, {} });
+			encode(p, PollMsg{ 1, -1, -1, -1, false, false, false, PollData{} });
 			n.message(std::max(t, io.now), std::move(p));
 		};
 		for (int x : { 0, 1, 5 })
@@ -297,7 +297,7 @@ TEST(checkpoint_of_dropped_kv_cache)
 		Msg m = make_msg(MsgKind::poll, 1, 0, 0, 0);
 		m.h.attempt = attempt;
 		m.h.src = 8;
-		encode(m, PollMsg{ 1, completed, attempt_start(attempt), -1, false, {} });
+		encode(m, PollMsg{ 1, completed, attempt_start(attempt), -1, false, false, false, PollData{} });
 		n.message(++t, std::move(m));
 		n.tick(++t);
 	};
@@ -339,7 +339,7 @@ TEST(start_with_checkpoints)
 	Msg m = make_msg(MsgKind::poll, 1, 0, 0, 0);
 	m.h.attempt = make_attempt(3, 6);
 	m.h.src = 8;
-	encode(m, PollMsg{ 1, 6, 6, -1, false, {} });
+	encode(m, PollMsg{ 1, 6, 6, -1, false, false, false, PollData{} });
 	n.message(2 * S, std::move(m));
 	const NodeRequest &c = n.requests().at(1).request;
 	io.give_reads(n, 2 * S + 1);
@@ -358,7 +358,7 @@ TEST(start_with_checkpoints)
 		Msg p = make_msg(MsgKind::poll, 1, 0, 0, 0);
 		p.h.attempt = attempt;
 		p.h.src = 8;
-		encode(p, PollMsg{ 1, completed, attempt_start(attempt), -1, false, {} });
+		encode(p, PollMsg{ 1, completed, attempt_start(attempt), -1, false, false, false, PollData{} });
 		n.message(t, std::move(p));
 	};
 	poll(3 * S, make_attempt(4, 6), 6);
@@ -382,7 +382,7 @@ TEST(start_with_checkpoints)
 	poll(5 * S, make_attempt(6, 6), 6);
 	CHECK(!w.kv_cache().held() && !fetching(n, w) && node_can_progress(w, n.assignment().ready()));
 	n.tick(5 * S + 1);
-	CHECK(io.reads.size() == 1 && node_can_progress(w, n.assignment().ready()));
+	CHECK(io.reads.size() == 1 && io.reads_to_start.count(io.reads[0]) && node_can_progress(w, n.assignment().ready()));
 	io.give_reads(n, 5 * S + 2);
 	CHECK(w.kv_cache().held() && w.kv_cache().done() == 6 && io.restores == 2);
 }

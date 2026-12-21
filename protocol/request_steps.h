@@ -12,11 +12,11 @@
 
 namespace protocol {
 
-// A request fits in a node's KV cache of n_ctx positions (Settings::n_ctx; 0: any): its prompt and the tokens to
+// A request fits in a node's KV cache of n_ctx positions (Settings::n_ctx): its prompt and the tokens to
 // generate, but the last, which is never computed on. Its requester, its coordinator and a node that takes it judge alike.
 inline bool fits(const Request &r, int n_ctx)
 {
-	return n_ctx <= 0 || (int64_t)r.prompt.size() + r.n_gen - 1 <= n_ctx;
+	return (int64_t)r.prompt.size() + r.n_gen - 1 <= n_ctx;
 }
 
 struct RequestSteps {

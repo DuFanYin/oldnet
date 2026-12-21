@@ -168,6 +168,8 @@ struct Uplink {
 	const OutgoingBulk *going_of(const BulkId &g) const;
 	// the steps of request req's shard `shard`'s checkpoints given lately (OutgoingBulk::lately), as of now
 	std::set<int32_t> checkpoints_given(uint32_t request_id, int32_t shard, uint64_t now, uint64_t after) const;
+	// ... of every request and shard: (request, shard, step)
+	std::set<std::tuple<uint32_t, int32_t, int32_t>> checkpoints_given(uint64_t now, uint64_t after) const;
 	// Drop: what waits of a request's checkpoints it no longer keeps goes no more
 	void unsend(uint32_t request_id, const CheckpointRetention &kept);
 	// Where: a pushed copy begun (its pieces go behind those of the copies begun before it), and ended

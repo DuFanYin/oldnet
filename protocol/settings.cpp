@@ -42,7 +42,7 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			    I{ "relays", &s.relays }, I{ "checkpoint_every", &s.checkpoint_every }, I{ "prompts_at_once", &s.prompts_at_once },
 			    I{ "n_ctx", &s.n_ctx }, I{ "backoff_max", &s.backoff_max } })
 		if (name == d.n) {
-			if (!num || v != std::trunc(v) || v < INT_MIN || v > INT_MAX)
+			if (!num || v != std::trunc(v) || v < INT_MIN || v > INT_MAX || (d.p == &s.n_ctx && v < 1))
 				return false;
 			*d.p = (int)v;
 			return true;

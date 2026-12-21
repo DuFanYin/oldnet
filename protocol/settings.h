@@ -29,7 +29,7 @@ struct Settings {
 					// at most what fits a node's memory)
 	int chunk_len = 8;		// tokens in a chunk of a prompt (the nodes' memory decides, with chunks_in_flight)
 	int prompts_at_once = 1;	// requests a node of stage 0 has in their prompt at once (0: no limit)
-	int n_ctx = 0;			// positions a node's KV cache holds: a longer request is not taken (0: no limit)
+	int n_ctx = 2048;		// positions a node's KV cache holds, at least 1: a longer request is not taken
 	int checkpoint_every = 16;	// a checkpoint of every shard's KV cache at the prompt's last step and every this many
 					// generated tokens after it (0: no checkpoints)
 

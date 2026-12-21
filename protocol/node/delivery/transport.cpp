@@ -6,6 +6,7 @@
 // its pace, behind everything else (in flight, node_kv_cache.cpp).
 #include "protocol/node/delivery/transport.h"
 
+#include <format>
 #include <algorithm>
 
 #include "protocol/pieces.h"
@@ -245,8 +246,11 @@ size_t Transport::send_given(const BulkId &g, int through, const MsgHeader &h, c
 		ps.back().h.part = 0;
 	} else
 		ps = pieces_of(h, data, (size_t)link.piece_max(), w ? w : &first);
-	if (ps.empty())	// more pieces than a value can have (0xffff): none of it can go
+	if (ps.empty()) {	// more pieces than a value can have (0xffff): none of it can go (runtime/node/budget.h refuses a plan
+				// whose checkpoints would be)
+		net.log(std::format("a value of {} bytes is more than {} pieces: not sent", data.size(), 0xffff));
 		return 0;
+	}
 	auto wrapped = [&](int r) {
 		for (const Msg &p : ps)
 			add(r, relay_wrap(msg(MsgKind::relay), x, p), p.data.size(), index(p));

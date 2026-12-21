@@ -48,15 +48,19 @@ std::vector<int> BulkPulling::checkpoint_asked(const ValueName &n)
 		return a == PullReply::none ? 0 : has_or_coming(a) ? 2 : 1;
 	};
 	std::vector<int> can;
-	bool in_flight = false;
+	bool in_flight = false, full = false;
 	for (int x : locations) {
 		if (x == node.id || !node.layout.is_node(x) || !node.contacts.alive(x) || said(x) == 1)
 			continue;
+		if (asked.gives_none_now(x, node.now())) {	// it gives as many as it may: asked again later
+			full = true;
+			continue;
+		}
 		can.push_back(x);
 		in_flight = in_flight || said(x) == 2;
 	}
 	if (can.empty())
-		return locations;
+		return full ? std::vector<int>{} : locations;
 	const PiecePull *f = receiving.piece_pull(n);
 	const std::set<int> none;
 	const std::set<int> &tried = f ? f->tried : none;

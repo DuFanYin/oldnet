@@ -100,6 +100,12 @@ void Node::checkpoint_msg(RequestDelivery &d, Msg &m, const ReturnPath &from)
 	const bool restore =
 		fetching(c, checkpoints_.of(c.id()), assignment_.context()) && q == assignment_.shard() && step == attempt_start(c.attempt());
 	const bool keep = retains_checkpoint(c, checkpoints_, q, step);
+	if (NotGiven none; restore && decode(m, none)) {	// it gives as many as it may now: an answer; another node is asked
+		d.asked.answered(m.h.src, clock_.now());
+		if (none.why == giving_most)
+			d.asked.giving_most(m.h.src, clock_.now() + ms_ns(set.poll_ms));
+		return;
+	}
 	if (!restore && !keep) {	// what came of it goes
 		d.receiving.drop_incoming(n);
 		return;

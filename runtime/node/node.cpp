@@ -243,7 +243,7 @@ try {
 		}
 		if (dev.shared.storage.on()) {	// its storage's pieces, and the time they waited for others'
 			CountsLine st("storage");
-			const SharedDevice::StorageCounts sc = dev.shared.storage_counts();
+			const device::StorageQueue::Counts sc = dev.shared.storage_counts();
 			st.put("storage_pieces", sc.pieces);
 			st.put("storage_waited_ns", sc.waited_ns);
 			log_own(st.s);

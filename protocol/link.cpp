@@ -87,6 +87,10 @@ void Uplink::put(NodeNetwork &net, int dst, Msg &&m)
 void Uplink::put_run(NodeNetwork &net, int dst, const PieceRun &r)
 {
 	const int n = r.count();
+	if (n == 0) {	// more pieces than a value can have: none of it can go (runtime/node/budget.h refuses such a plan)
+		net.log(std::format("a value of {} bytes is more than {} pieces: not sent", r.data->size(), 0xffff));
+		return;
+	}
 	auto one = [&](PieceRun p, size_t bytes) { enqueue(QueuedPiece{ &net, dst, std::move(p), bytes, {}, -1, 0 }); };
 	if (n == 1) {
 		if (r.first <= 0 && r.last > 0)
@@ -261,6 +265,15 @@ const Uplink::OutgoingBulk *Uplink::going_of(const BulkId &g) const
 {
 	auto it = going.find(g);
 	return it != going.end() ? &it->second : nullptr;
+}
+
+std::set<std::tuple<uint32_t, int32_t, int32_t>> Uplink::checkpoints_given(uint64_t now, uint64_t after) const
+{
+	std::set<std::tuple<uint32_t, int32_t, int32_t>> out;
+	for (const auto &[g, b] : going)
+		if (const auto &[r, n, to] = g; n.kind == v_checkpoint && b.lately(now, after))
+			out.insert({ r, n.at, n.step });
+	return out;
 }
 
 std::set<int32_t> Uplink::checkpoints_given(uint32_t request_id, int32_t shard, uint64_t now, uint64_t after) const

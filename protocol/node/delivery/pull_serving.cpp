@@ -69,8 +69,11 @@ bool PullServing::answer_bulk(const PullItem &w, PullAnswer &a)
 	const ValueName &n = w.name;
 	bool waiting = false;
 	const MsgHeader h = transport.msg(MsgKind::checkpoint, c.tag(node.now())).h;	// a checkpoint's
-	if (!(n.kind == v_checkpoint ? giving.give_checkpoint(h, w, a.from, &waiting) : give_kv_cache(w, a.from, &waiting)))
+	bool full = false;
+	if (!(n.kind == v_checkpoint ? giving.give_checkpoint(h, w, a.from, &waiting, &full) : give_kv_cache(w, a.from, &waiting)))
 		return false;
+	if (full)	// said: it gives as many as it may now
+		return true;
 	if (w.how == PullMode::these && !waiting)
 		return true;
 	a.nots.push_back(n);
@@ -372,7 +375,7 @@ uint64_t BulkGiving::given_until(const BulkId &g) const
 	return transport.up.until(node.now(), g, n.kind == v_checkpoint && checkpoints.reading().count({ r, n.at, n.step }));
 }
 
-bool BulkGiving::give_checkpoint(const MsgHeader &h, const PullItem &w, const ReturnPath &from, bool *waiting) const
+bool BulkGiving::give_checkpoint(const MsgHeader &h, const PullItem &w, const ReturnPath &from, bool *waiting, bool *full) const
 {
 	const int src = from.src;
 	const ValueName &n = w.name;
@@ -384,10 +387,28 @@ bool BulkGiving::give_checkpoint(const MsgHeader &h, const PullItem &w, const Re
 			all.how = PullMode::all;
 		if (auto g = transport.up.bytes(h.request_id, n))
 			answer_checkpoint(h, n.at, n.step, from, *g, all, waiting);
-		else
+		else if (!checkpoint_room(h.request_id, n)) {
+			Msg m;
+			m.h = h;
+			encode(m, NotGiven{ n, giving_most });
+			transport.answer(from, std::move(m));
+			if (full)
+				*full = true;
+		} else
 			checkpoints.read_for(h.request_id, n.at, n.step, from, std::move(all));
 	}
 	return true;
+}
+
+// The checkpoints whose bytes this node holds to give, read or being read, for a pull or for its copies, or given lately:
+// at most checkpoints_given_most at once, as its copies are (CheckpointReplication::copy_begins), so what it holds of them
+// is bounded (runtime/node/budget.h); one more is asked of another node meanwhile
+bool BulkGiving::checkpoint_room(uint32_t request_id, const ValueName &n) const
+{
+	std::set<std::tuple<uint32_t, int32_t, int32_t>> held = transport.up.checkpoints_given(node.now(), ms_ns(node.set.ask_after_ms));
+	for (const auto &[k, r] : checkpoints.reading())
+		held.insert(k);
+	return held.count({ request_id, n.at, n.step }) || (int)held.size() < checkpoints_given_most;
 }
 
 void BulkGiving::answer_checkpoint(const MsgHeader &h, int32_t q, int32_t step, const ReturnPath &asker, const std::vector<char> &data,

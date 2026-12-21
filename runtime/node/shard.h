@@ -19,6 +19,7 @@
 #include <string>
 #include <thread>
 
+#include "device/clock.h"
 #include "model/run/runner.h"
 #include "protocol/io.h"
 #include "runtime/node/budget.h"
@@ -62,17 +63,69 @@ struct ShardSlot {
 	// now and then). The loop's thread; a newer load replaces it.
 	void load(int shard, uint32_t epoch, bool stored, std::function<bool()> ready);
 
-	// held with the CPU: the model and its Runner (none while a load is under way or after one failed),
-	// what they hold and the load epoch they are of
-	std::unique_ptr<model::Model> model;
-	std::unique_ptr<model::Runner> runner;
-	model::ShardSpec spec;
-	uint32_t epoch = 0;
+	// What the holder of the node's CPU has of its shard (with_cpu): the model and its Runner (none while a load is under
+	// way or after one failed), what they hold and the load epoch they are of; and the ways it lets the CPU go meanwhile
+	class Held {
+	public:
+		model::Model *model() const { return s.model.get(); }
+		model::Runner *runner() const { return s.runner.get(); }
+		const model::ShardSpec &spec() const { return s.spec; }
+		uint32_t epoch() const { return s.epoch; }
+		// f without the CPU (a wait at an all-reduce), taken again with the same claim once f returns; f may have it for a
+		// while: back(g) runs g with it. How long taking it waited is added to waited
+		template <class F> void without(F &&f, uint64_t &waited)
+		{
+			s.cpu.unlock();
+			struct Again {
+				Held &h;
+				uint64_t &waited;
+				~Again() { h.take(waited); }
+			} again{ *this, waited };
+			f([&](auto &&g) {
+				take(waited);
+				struct Let {
+					CpuTurns &cpu;
+					~Let() { cpu.unlock(); }
+				} let{ s.cpu };
+				g();
+			});
+		}
+		bool outranked() const { return s.cpu.outranked(); }	// a claim before this one waits (cheap: between ops)
+		void yield() { s.cpu.yield(); }				// the CPU to it, and taken again
+
+	private:
+		friend struct ShardSlot;
+		Held(ShardSlot &s_, uint64_t claim_) : s(s_), claim(claim_) {}
+		ShardSlot &s;
+		uint64_t claim;
+		void take(uint64_t &waited)
+		{
+			const uint64_t t = device::device_ns();
+			s.cpu.lock(claim);
+			waited += device::device_ns() - t;
+		}
+	};
+	// f(held) with the node's CPU, taken for claim (CpuTurns::claim) and let go once f returns
+	template <class F> decltype(auto) with_cpu(uint64_t claim, F &&f)
+	{
+		cpu.lock(claim);
+		struct Let {
+			CpuTurns &cpu;
+			~Let() { cpu.unlock(); }
+		} let{ cpu };
+		Held h(*this, claim);
+		return f(h);
+	}
 	// the node's device: its core, which its Runner's padding waits behind, and its storage, which the load and the
 	// padding's reads wait their turns on (model/run/pad.h, CpuPad::shared); set before the first load
 	device::SharedDevice *shared = nullptr;
 
 private:
+	// with the CPU (Held): the model and its Runner, what they hold and the load epoch they are of
+	std::unique_ptr<model::Model> model;
+	std::unique_ptr<model::Runner> runner;
+	model::ShardSpec spec;
+	uint32_t epoch = 0;
 	model::Hparams hp;
 	mutable std::mutex rows_mu;
 	mutable std::unique_ptr<model::FileRows> files;	// read_rows's

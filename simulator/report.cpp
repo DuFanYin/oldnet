@@ -38,28 +38,28 @@ void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &
 	// there is a node for every shard, every shard is still stored, and a node that takes part holds the
 	// tables of every stage that reads some (Layout::holds_tables: the simulation's stage 0 reads their rows).
 	int alive = 0, unstored = 0;
-	std::vector<char> held_by(sim.layout.G, 0);
+	std::vector<char> held_by(sim.world.layout.G, 0);
 	size_t most = 0;
-	std::vector<char> has(sim.layout.S, 0);
-	for (int n = 0; n < sim.layout.N; n++)
+	std::vector<char> has(sim.world.layout.S, 0);
+	for (int n = 0; n < sim.world.layout.N; n++)
 		if (sim.takes_part(n)) {
 			alive++;
-			for (int g : sim.layout.table_stages)
-				held_by[g] = held_by[g] || sim.layout.holds_tables(n, g);
+			for (int g : sim.world.layout.table_stages)
+				held_by[g] = held_by[g] || sim.world.layout.holds_tables(n, g);
 			most = std::max(most, sim.nodes[n].store.shards.size());
 			for (int q : sim.nodes[n].store.shards)
 				has[q] = 1;
 		}
-	for (int q = 0; q < sim.layout.S; q++)
+	for (int q = 0; q < sim.world.layout.S; q++)
 		unstored += !has[q];
 	bool tables = true;
-	for (int g : sim.layout.table_stages)
+	for (int g : sim.world.layout.table_stages)
 		tables = tables && held_by[g];
 	// anything wrong, whether or not the run completed: a line logged WRONG, a token a requester or a coordinator
 	// has that is not the reference's
-	int wrong = (int)sim.wrong.size();
+	int wrong = (int)sim.world.wrong.size();
 	auto count_wrong = [&](uint32_t k, const std::vector<int32_t> &out) {
-		const auto &ref = sim.refs.at(k).tokens;
+		const auto &ref = sim.world.refs.at(k).tokens;
 		for (size_t i = 0; i < out.size(); i++)
 			wrong += i >= ref.size() || out[i] != ref[i];
 	};
@@ -71,8 +71,8 @@ void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &
 	// the most bytes of values a node's protocol kept at one time: of all its requests, of one
 	uint64_t held = 0, held1 = 0;
 	NodeCounts cs;	// what the protocols at the end sent of values and pulled (node.h)
-	for (int n = 0; n < sim.layout.N; n++)
-		if (const Node *k = (sim.nodes[n].device ? &sim.nodes[n].device->node : nullptr)) {
+	for (int n = 0; n < sim.world.layout.N; n++)
+		if (const Node *k = (sim.nodes[n].machine.device ? &sim.nodes[n].machine.device->node : nullptr)) {
 			held = std::max(held, k->counts().held_most), held1 = std::max(held1, k->counts().held_most_request);
 			cs.pushed += k->counts().pushed, cs.pushed_late += k->counts().pushed_late;
 			cs.answered += k->counts().answered, cs.pulls += k->counts().pulls, cs.said_no += k->counts().said_no;
@@ -111,22 +111,22 @@ void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &
 			 cs.repaired_bytes / 1e6, cs.bulk_asks);
 	}
 	std::string storage;	// the storage's checkpoints, what no coordinator was sent: said only when there were any
-	if (sim.checkpoints_lost || sim.checkpoints_refused || sim.read_back_ns) {
+	if (sim.checkpoints_lost || sim.world.checkpoints_refused || sim.world.read_back_ns) {
 		storage = std::format(" checkpoints_lost={} checkpoints_refused={} read_back_s={:.3f}", sim.checkpoints_lost,
-			 sim.checkpoints_refused, sim.read_back_ns / 1e9);
+			 sim.world.checkpoints_refused, sim.world.read_back_ns / 1e9);
 	}
-	if (sim.storage_waited_ns)	// the storages' pieces, waiting for others'
-		storage += std::format(" storage_waited_s={:.3f}", sim.storage_waited_ns / 1e9);
-	if (sim.rows_remote)	// steps of stage 0 whose rows came from another node
-		storage += " rows_remote=" + std::to_string(sim.rows_remote);
+	if (sim.world.storage_waited_ns)	// the storages' pieces, waiting for others'
+		storage += std::format(" storage_waited_s={:.3f}", sim.world.storage_waited_ns / 1e9);
+	if (sim.world.rows_remote)	// steps of stage 0 whose rows came from another node
+		storage += " rows_remote=" + std::to_string(sim.world.rows_remote);
 	if (sim.net.to_unknown)	// what nodes could not send a requester whose address they had not learnt
 		storage += " to_unknown=" + std::to_string(sim.net.to_unknown);
 	if (sim.storages_wiped) {
 		uint64_t told = 0;
-		for (int n = 0; n < sim.layout.N; n++)
-			if (const Node *k = (sim.nodes[n].device ? &sim.nodes[n].device->node : nullptr))
+		for (int n = 0; n < sim.world.layout.N; n++)
+			if (const Node *k = (sim.nodes[n].machine.device ? &sim.nodes[n].machine.device->node : nullptr))
 				told += k->counts().told_older;
-		storage += " wiped=" + std::to_string(sim.storages_wiped) + " learnt=" + std::to_string(sim.incarnations_learnt) +
+		storage += " wiped=" + std::to_string(sim.storages_wiped) + " learnt=" + std::to_string(sim.world.incarnations_learnt) +
 			   " told_older=" + std::to_string(told);
 	}
 	std::println("simulation-result: ok={:d} seed={} nodes={} shards={} requests={} done={:d} t_end={:.3f} first={:.3f} total={:.3f} pause={:.3f} "
@@ -134,11 +134,11 @@ void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &
 	       "alive={} unstored={} possible={:d} most_stored={} wrong={} held_mb={:.2f} held_request_mb={:.2f} prompts_held_most={} prompts_held_most_stage0={} "
 	       "forgotten_answers={} mem_mb={:.1f} pushed={} pushed_late={} answered={} pulls={} said_no={} asked={} "
 	       "by_piece={} repaired={} again={} shown_late={} answered_mb={:.1f} partials_whole_mb={:.1f} allreduce_in_kb={:.2f}{}{}{}",
-	       r.ok, seed, sim.layout.N, sim.layout.S, requests, r.done, r.t_end, r.first, r.total, r.pause,
+	       r.ok, seed, sim.world.layout.N, sim.world.layout.S, requests, r.done, r.t_end, r.first, r.total, r.pause,
 	       r.coordinators, r.recomputations, r.assigns, r.moves, r.refused,
-	       sim.delivered, sim.net.dropped, sim.bytes / 1e6, sim.events(),
-	       sim.hash, alive, unstored, alive >= sim.layout.S && unstored == 0 && tables, most, wrong, held / 1e6, held1 / 1e6,
-	       r.prompts_held_most, r.prompts_held_most_stage0, sim.forgotten_answers, sim.mem_most, cs.pushed,
+	       sim.delivered, sim.net.dropped, sim.bytes / 1e6, sim.world.queue.events(),
+	       sim.world.hash, alive, unstored, alive >= sim.world.layout.S && unstored == 0 && tables, most, wrong, held / 1e6, held1 / 1e6,
+	       r.prompts_held_most, r.prompts_held_most_stage0, sim.world.forgotten_answers, sim.mem_most, cs.pushed,
 	       cs.pushed_late, cs.answered, cs.pulls,
 	       cs.said_no, cs.asked, cs.pulled_pieces,
 	       cs.repaired, cs.pieces_again, cs.shown_late, cs.answered_bytes / 1e6,

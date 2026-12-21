@@ -14,58 +14,59 @@ using namespace protocol;
 namespace simulator {
 
 SimulatedCluster::SimulatedNode::SimulatedNode(SimulatedCluster &c, int i)
-	: Machine(c, i), store(c, *this), compute(c, *this, store)
+	: machine(c.world, i), store(c.world, machine), compute(c.world, machine, store)
 {
 }
 
 // everything set up in the same order whatever the run is for (the run, or a counterfactual of it)
 SimulatedCluster::SimulatedCluster(const Layout &l, const Link &k, const Settings &s, const NetConfig &n, const SimulationConfig &h, uint64_t seed_)
-	: World(l, k, s, h, seed_), net(layout, set, n, *this, *this, seed_), rng_start(mix64(seed_, 0x7374617274ULL)), rng_fault(mix64(seed_, 0x6661756c74ULL))
+	: world(l, k, s, h, seed_), net(world.layout, world.set, n, world.queue, *this, seed_), rng_start(mix64(seed_, 0x7374617274ULL)), rng_fault(mix64(seed_, 0x6661756c74ULL))
 {
-	nodes.reserve((size_t)layout.N);
-	for (int i = 0; i < layout.N; i++)
+	world.after_event = [this](Machine &m) { after_event(m); };
+	nodes.reserve((size_t)world.layout.N);
+	for (int i = 0; i < world.layout.N; i++)
 		nodes.emplace_back(*this, i);
-	deaths_at.assign((size_t)layout.N, 0);
-	shard_at_death.assign((size_t)layout.N, -1);
-	stopped_at.assign((size_t)layout.N, 0);
-	for (int i = 0; i < layout.N; i++) {
+	deaths_at.assign((size_t)world.layout.N, 0);
+	shard_at_death.assign((size_t)world.layout.N, -1);
+	stopped_at.assign((size_t)world.layout.N, 0);
+	for (int i = 0; i < world.layout.N; i++) {
 		SimulatedNode &nd = nodes[(size_t)i];
-		nd.io = std::make_unique<NodeIo>(*this, i);
-		nd.coordinator_io = std::make_unique<CoordinatorIo>(*this, i);
-		nd.store.shards = layout.stores[(size_t)i];
-		nd.take_message = [this](int to, Msg &&m) { takes_now(to, std::move(m)); };
+		nd.machine.io = std::make_unique<NodeIo>(*this, i);
+		nd.machine.coordinator_io = std::make_unique<CoordinatorIo>(*this, i);
+		nd.store.shards = world.layout.stores[(size_t)i];
+		nd.machine.take_message = [this](int to, Msg &&m) { takes_now(to, std::move(m)); };
 	}
-	for (int i = 0; i < layout.N; i++)	// each node starts at a time of its own within 100 ms
-		at(rng_start.next() % 100000000ULL, [this, i] { start_node(i); });
-	at(200000000ULL, [this] { net.init_talk(); });
-	at(1000000000ULL, [this] { second(); });
-	if (host.device.memory > 0)
-		at(100000000ULL, [this] { mem_tick(); });
+	for (int i = 0; i < world.layout.N; i++)	// each node starts at a time of its own within 100 ms
+		world.queue.at(rng_start.next() % 100000000ULL, [this, i] { start_node(i); });
+	world.queue.at(200000000ULL, [this] { net.init_talk(); });
+	world.queue.at(1000000000ULL, [this] { second(); });
+	if (world.host.device.memory > 0)
+		world.queue.at(100000000ULL, [this] { mem_tick(); });
 }
 
 // a process starts: its memory empty, its storage as it is, holding no coordinator; it loads its home shard
 void SimulatedCluster::start_node(int n)
 {
 	SimulatedNode &nd = nodes[(size_t)n];
-	nd.incarnation++;
-	const uint64_t life = ++nd.life;
-	nd.power = Power::up;
+	nd.machine.incarnation++;
+	const uint64_t life = ++nd.machine.life;
+	nd.machine.power = Power::up;
 	nd.compute.reset();
-	nd.on_resume.clear();
-	nd.held.clear();
-	nd.core_anew();
-	nd.requesters_known.clear();
+	nd.machine.on_resume.clear();
+	nd.machine.held.clear();
+	nd.machine.core_anew();
+	nd.machine.requesters_known.clear();
 	checkpoints_lost += nd.store.lose_unwritten();
-	if (nd.device) {
-		nd.moves += nd.device->node.counts().moves;
-		nd.refused += nd.device->node.counts().refused;
+	if (nd.machine.device) {
+		nd.machine.moves += nd.machine.device->node.counts().moves;
+		nd.machine.refused += nd.machine.device->node.counts().refused;
 	}
 	coordinators_ended(n);
-	nd.device = std::make_unique<protocol::Device>(layout, link, set, n, *nd.io, *nd.coordinator_io, nd.compute, nd.store);
-	nd.coordinators_counted = false;
-	nd.device->roles.simulation = &coordinator_simulation;
-	nd.device->roles.ending = [this, n](const Coordinator &c) {
-		Machine::Outside o(nodes[(size_t)n]);	// the simulation's: the oracle's verdicts
+	nd.machine.device = std::make_unique<protocol::Device>(world.layout, world.link, world.set, n, *nd.machine.io, *nd.machine.coordinator_io, nd.compute, nd.store);
+	nd.machine.coordinators_counted = false;
+	nd.machine.device->roles.simulation = &coordinator_simulation;
+	nd.machine.device->roles.ending = [this, n](const Coordinator &c) {
+		Machine::Outside o(nodes[(size_t)n].machine);	// the simulation's: the oracle's verdicts
 		recomputations_begun(n, c);
 		recomputations_told.erase({ n, c.request_id });
 		CoordinatorTally &t = ended_coordinators[c.request_id];
@@ -79,31 +80,31 @@ void SimulatedCluster::start_node(int n)
 	std::vector<StoredCheckpoint> checkpointed;
 	for (const auto &[key, v] : nd.store.flash)
 		checkpointed.push_back(StoredCheckpoint{ std::get<0>(key), std::get<1>(key), std::get<2>(key), v.second });
-	nd.device->node.start(now, nd.incarnation, nd.store.shards, checkpointed);
-	after_event(nd);
-	push(now + 1 + rng_start.next() % nd.device->node.tick_ns(), EventKind::tick, n, life);
+	nd.machine.device->node.start(world.queue.now, nd.machine.incarnation, nd.store.shards, checkpointed);
+	after_event(nd.machine);
+	world.queue.push(world.queue.now + 1 + rng_start.next() % nd.machine.device->node.tick_ns(), EventKind::tick, n, life);
 	net_changed(life > 1);
 }
 
 int SimulatedCluster::add_requester(uint32_t request_id, std::vector<int32_t> prompt, int n_gen, double t_start_s)
 {
 	const int i = (int)requesters.size();
-	if (!refs.count(request_id))
-		refs[request_id] = reference(*this, request_id, prompt, n_gen);
+	if (!world.refs.count(request_id))
+		world.refs[request_id] = reference(world, request_id, prompt, n_gen);
 	requesters.emplace_back();
 	net.add_requester();
-	const int e = 2 * layout.N + i;
+	const int e = 2 * world.layout.N + i;
 	SimulatedRequester &q = requesters.back();
 	q.io = std::make_unique<RequesterIo>(*this, e);
 	q.t_start = s_ns(t_start_s);
-	q.up = std::make_unique<Uplink>(link);
-	q.r = std::make_unique<Requester>(layout, set, *q.io, *q.up, e, request_id, std::move(prompt), n_gen);
-	at(q.t_start, [this, i, e, request_id] {
-		if (frozen)
+	q.up = std::make_unique<Uplink>(world.link);
+	q.r = std::make_unique<Requester>(world.layout, world.set, *q.io, *q.up, e, request_id, std::move(prompt), n_gen);
+	world.queue.at(q.t_start, [this, i, e, request_id] {
+		if (world.frozen)
 			return;
 		log("simulation: requester " + std::to_string(e) + " starts request " + std::to_string(request_id));
-		requesters[(size_t)i].r->start(now);
-		push(now, EventKind::requester_tick, i);
+		requesters[(size_t)i].r->start(world.queue.now);
+		world.queue.push(world.queue.now, EventKind::requester_tick, i);
 	});
 	return i;
 }
@@ -112,25 +113,25 @@ void SimulatedCluster::dispatch(Event &e)
 {
 	switch (e.kind) {
 	case EventKind::call:
-		EventQueue::take(e.slot)();
+		world.queue.take(e.slot)();
 		break;
 	case EventKind::device_call:
-		nodes[(size_t)e.a].on_call(e.b, e.slot);
+		nodes[(size_t)e.a].machine.on_call(e.b, e.slot);
 		break;
 	case EventKind::tick:
-		nodes[(size_t)e.a].on_tick(e.b);
+		nodes[(size_t)e.a].machine.on_tick(e.b);
 		break;
 	case EventKind::core_turn:
-		nodes[(size_t)e.a].on_core_turn(e.b);
+		nodes[(size_t)e.a].machine.on_core_turn(e.b);
 		break;
 	case EventKind::wake:
-		nodes[(size_t)e.a].on_wake(e.b);
+		nodes[(size_t)e.a].machine.on_wake(e.b);
 		break;
 	case EventKind::requester_tick: {
 		Requester &r = *requesters[(size_t)e.a].r;
-		mix(0xc1 ^ (uint64_t)e.a);
-		r.tick(now);
-		push(now + r.tick_ns(), EventKind::requester_tick, e.a);
+		world.mix(0xc1 ^ (uint64_t)e.a);
+		r.tick(world.queue.now);
+		world.queue.push(world.queue.now + r.tick_ns(), EventKind::requester_tick, e.a);
 		break;
 	}
 	default:
@@ -142,30 +143,30 @@ void SimulatedCluster::run_until(uint64_t t, const std::function<bool()> &stop)
 {
 	Event e;
 	for (;;) {
-		if (stop_before >= 0 && next_no(t) == stop_before) {	// a counterfactual, at the event it judges
-			replayed = hash == expect_hash;
+		if (stop_before >= 0 && world.queue.next_no(t) == stop_before) {	// a counterfactual, at the event it judges
+			replayed = world.hash == expect_hash;
 			freeze();
 		}
-		event_hash = hash;
-		if (!next(t, e))
+		event_hash = world.hash;
+		if (!world.queue.next(t, e))
 			break;
 		dispatch(e);
-		if (now >= stale_next) {
+		if (world.queue.now >= stale_next) {
 			look_at_directories();
-			stale_next = now + 1000000000ULL;
+			stale_next = world.queue.now + 1000000000ULL;
 		}
 		if (stop && stop())
 			return;
 	}
-	now = t;
+	world.queue.now = t;
 }
 
 std::vector<const Coordinator *> SimulatedCluster::coordinators_of(uint32_t request_id) const
 {
 	std::vector<const Coordinator *> out;
 	for (const SimulatedNode &nd : nodes)
-		if (nd.device && nd.power != Power::off)
-			if (auto it = nd.device->roles.coordinators().find(request_id); it != nd.device->roles.coordinators().end())
+		if (nd.machine.device && nd.machine.power != Power::off)
+			if (auto it = nd.machine.device->roles.coordinators().find(request_id); it != nd.machine.device->roles.coordinators().end())
 				out.push_back(it->second.get());
 	return out;
 }
@@ -174,8 +175,8 @@ std::vector<const Coordinator *> SimulatedCluster::all_coordinators() const
 {
 	std::vector<const Coordinator *> out;
 	for (const SimulatedNode &nd : nodes)
-		if (nd.device && nd.power != Power::off)
-			for (const auto &[r, c] : nd.device->roles.coordinators())
+		if (nd.machine.device && nd.machine.power != Power::off)
+			for (const auto &[r, c] : nd.machine.device->roles.coordinators())
 				out.push_back(c.get());
 	return out;
 }
@@ -206,24 +207,24 @@ const Requester *SimulatedCluster::requester_of(uint32_t request_id) const
 void SimulatedCluster::coordinators_ended(int n)
 {
 	SimulatedNode &nd = nodes[(size_t)n];
-	if (!nd.device || nd.coordinators_counted)
+	if (!nd.machine.device || nd.machine.coordinators_counted)
 		return;
-	nd.coordinators_counted = true;
-	for (const auto &[r, c] : nd.device->roles.coordinators())
-		if (nd.device->roles.ending)
-			nd.device->roles.ending(*c);
+	nd.machine.coordinators_counted = true;
+	for (const auto &[r, c] : nd.machine.device->roles.coordinators())
+		if (nd.machine.device->roles.ending)
+			nd.machine.device->roles.ending(*c);
 }
 
 void SimulatedCluster::look_at_directories()
 {
 	uint64_t entries = 0, stale = 0;
-	for (int i = 0; i < layout.N; i++) {
-		const Node *a = nodes[(size_t)i].device ? &nodes[(size_t)i].device->node : nullptr;
-		if (!a || nodes[(size_t)i].power == Power::off)
+	for (int i = 0; i < world.layout.N; i++) {
+		const Node *a = nodes[(size_t)i].machine.device ? &nodes[(size_t)i].machine.device->node : nullptr;
+		if (!a || nodes[(size_t)i].machine.power == Power::off)
 			continue;
-		for (int x = 0; x < layout.N; x++) {
-			const Node *b = nodes[(size_t)x].device ? &nodes[(size_t)x].device->node : nullptr;
-			if (x == i || !b || nodes[(size_t)x].power == Power::off)
+		for (int x = 0; x < world.layout.N; x++) {
+			const Node *b = nodes[(size_t)x].machine.device ? &nodes[(size_t)x].machine.device->node : nullptr;
+			if (x == i || !b || nodes[(size_t)x].machine.power == Power::off)
 				continue;
 			entries++;
 			stale += a->directory()[x].version < b->assignment().version();
@@ -241,7 +242,7 @@ uint64_t SimulatedCluster::moves() const
 {
 	uint64_t m = 0;
 	for (const SimulatedNode &nd : nodes)
-		m += nd.moves + (nd.device ? nd.device->node.counts().moves : 0);
+		m += nd.machine.moves + (nd.machine.device ? nd.machine.device->node.counts().moves : 0);
 	return m;
 }
 
@@ -249,7 +250,7 @@ uint64_t SimulatedCluster::refused() const
 {
 	uint64_t m = 0;
 	for (const SimulatedNode &nd : nodes)
-		m += nd.refused + (nd.device ? nd.device->node.counts().refused : 0);
+		m += nd.machine.refused + (nd.machine.device ? nd.machine.device->node.counts().refused : 0);
 	return m;
 }
 
@@ -267,48 +268,48 @@ void SimulatedCluster::tally(const Msg &m)
 
 void SimulatedCluster::learn(int node, int requester)
 {
-	if (!nodes[(size_t)node].knows(requester))
-		nodes[(size_t)node].requesters_known.push_back(requester);
+	if (!nodes[(size_t)node].machine.knows(requester))
+		nodes[(size_t)node].machine.requesters_known.push_back(requester);
 }
 
 // the one way into a process: a requester's at once; a node's, or a coordinator's its device holds, in its turn of the
 // device's core; a stopped node's kernel holds it until the node runs again
 void SimulatedCluster::take(int to, Msg &&m)
 {
-	if (layout.is_requester(to)) {
+	if (world.layout.is_requester(to)) {
 		tally(m);
-		mix((uint64_t)to << 32 ^ (uint64_t)(uint32_t)m.h.src << 8 ^ std::to_underlying(m.h.type));
-		requesters[(size_t)(to - 2 * layout.N)].r->message(now, std::move(m));
+		world.mix((uint64_t)to << 32 ^ (uint64_t)(uint32_t)m.h.src << 8 ^ std::to_underlying(m.h.type));
+		requesters[(size_t)(to - 2 * world.layout.N)].r->message(world.queue.now, std::move(m));
 		return;
 	}
-	SimulatedNode &nd = nodes[(size_t)layout.device_of(to)];
-	if (nd.power == Power::stopped) {
-		nd.held.emplace_back(to, std::move(m));
+	SimulatedNode &nd = nodes[(size_t)world.layout.device_of(to)];
+	if (nd.machine.power == Power::stopped) {
+		nd.machine.held.emplace_back(to, std::move(m));
 		return;
 	}
-	nd.to_protocol(Machine::Pending{ Machine::Input::message, to, std::move(m), {} });
+	nd.machine.to_protocol(Machine::Pending{ Machine::Input::message, to, std::move(m), {} });
 }
 
 void SimulatedCluster::takes_now(int to, Msg &&m)
 {
 	const int from = m.h.src;
-	SimulatedNode &nd = nodes[(size_t)layout.device_of(to)];
-	nd.charge(host.device.core.in);
-	nd.charge_work(host.model.work.message);
+	SimulatedNode &nd = nodes[(size_t)world.layout.device_of(to)];
+	nd.machine.charge(world.host.device.core.in);
+	nd.machine.charge_work(world.host.model.work.message);
 	if (m.h.type == MsgKind::relay && relay_header(m.h).carried.port) {	// the requester's address it passes on
 		const int c = relayed_from(m);
-		if (net.is_endpoint(c) && layout.is_requester(c))
-			learn(nd.id, c);
+		if (net.is_endpoint(c) && world.layout.is_requester(c))
+			learn(nd.machine.id, c);
 	}
 	tally(m);
-	mix((uint64_t)to << 32 ^ (uint64_t)(uint32_t)from << 8 ^ std::to_underlying(m.h.type));
-	Machine::InProtocol in(nd, Machine::Input::message, std::to_underlying(m.h.type));
-	if (layout.is_coordinator(to)) {
-		nd.device->roles.message(now, std::move(m));
+	world.mix((uint64_t)to << 32 ^ (uint64_t)(uint32_t)from << 8 ^ std::to_underlying(m.h.type));
+	Machine::InProtocol in(nd.machine, Machine::Input::message, std::to_underlying(m.h.type));
+	if (world.layout.is_coordinator(to)) {
+		nd.machine.device->roles.message(world.queue.now, std::move(m));
 		return;
 	}
 	if (watcher && (m.h.type == MsgKind::assign || m.h.type == MsgKind::relay)) {	// does it take a shard's farthest KV cache away
-		const int was_on = nd.device->node.assignment().shard();
+		const int was_on = nd.machine.device->node.assignment().shard();
 		int by = from;
 		Msg inner;
 		const Msg *assign = nullptr;
@@ -319,70 +320,70 @@ void SimulatedCluster::takes_now(int to, Msg &&m)
 			by = inner.h.src;
 		}
 		{
-			Machine::Outside o(nd);	// the oracle's
+			Machine::Outside o(nd.machine);	// the oracle's
 			watcher->assigning(to, assign);
 		}
-		nd.device->node.message(now, std::move(m));
-		if (nd.device->node.assignment().shard() != was_on) {
-			Machine::Outside o(nd);
+		nd.machine.device->node.message(world.queue.now, std::move(m));
+		if (nd.machine.device->node.assignment().shard() != was_on) {
+			Machine::Outside o(nd.machine);
 			watcher->assigned(to, was_on, by);
 		}
 		return;
 	}
-	nd.device->node.message(now, std::move(m));
+	nd.machine.device->node.message(world.queue.now, std::move(m));
 }
 
 void SimulatedCluster::net_changed(bool heal)
 {
 	if (net.paths_changed(heal))
-		last_fault = now;
+		last_fault = world.queue.now;
 }
 
 // what a process sends goes to the network once its core has sent the first datagram of it
 void SimulatedCluster::sent(int id, int from, int to, Msg &&m)
 {
-	const uint64_t t = nodes[(size_t)id].sends(1);
-	if (t <= now)
+	const uint64_t t = nodes[(size_t)id].machine.sends(1);
+	if (t <= world.queue.now)
 		net.send(from, to, std::move(m));
 	else
-		nodes[(size_t)id].later_for(t - now, [this, from, to, m = std::move(m)]() mutable { net.send(from, to, std::move(m)); });
+		nodes[(size_t)id].machine.later_for(t - world.queue.now, [this, from, to, m = std::move(m)]() mutable { net.send(from, to, std::move(m)); });
 }
 
 void SimulatedCluster::NodeIo::datagram(int to, Msg &&m)
 {
-	Machine::Outside o(sim.nodes[(size_t)id]);
+	Machine::Outside o(sim.nodes[(size_t)id].machine);
 	sim.sent(id, id, to, std::move(m));
 }
 
 void SimulatedCluster::CoordinatorIo::datagram(int to, Msg &&m)
 {
-	Machine::Outside o(sim.nodes[(size_t)id]);
-	sim.sent(id, sim.layout.coordinator_of(id), to, std::move(m));
+	Machine::Outside o(sim.nodes[(size_t)id].machine);
+	sim.sent(id, sim.world.layout.coordinator_of(id), to, std::move(m));
 }
 
 void SimulatedCluster::RequesterIo::wake_at(uint64_t t)
 {
-	sim.at(std::max(t, sim.now), [this] {
-		if (Requester *r = sim.requesters[(size_t)(endpoint - 2 * sim.layout.N)].r.get())
-			r->woken(sim.now);
+	sim.world.queue.at(std::max(t, sim.world.queue.now), [this] {
+		if (Requester *r = sim.requesters[(size_t)(endpoint - 2 * sim.world.layout.N)].r.get())
+			r->woken(sim.world.queue.now);
 	});
 }
 
 void SimulatedCluster::NodeIo::datagrams_to(int to, std::vector<Msg> &&ms)
 {
-	Machine::Outside o(sim.nodes[(size_t)id]);
-	const uint64_t t = sim.nodes[(size_t)id].sends(ms.size());
-	if (t <= sim.now)
+	Machine::Outside o(sim.nodes[(size_t)id].machine);
+	const uint64_t t = sim.nodes[(size_t)id].machine.sends(ms.size());
+	if (t <= sim.world.queue.now)
 		sim.net.send_datagrams(id, to, std::move(ms));
 	else
-		sim.nodes[(size_t)id].later_for(t - sim.now, [this, to, ms = std::move(ms)]() mutable { sim.net.send_datagrams(id, to, std::move(ms)); });
+		sim.nodes[(size_t)id].machine.later_for(t - sim.world.queue.now, [this, to, ms = std::move(ms)]() mutable { sim.net.send_datagrams(id, to, std::move(ms)); });
 }
 
 void SimulatedCluster::mem_tick()
 {
-	at(now + 100000000ULL, [this] { mem_tick(); });
+	world.queue.at(world.queue.now + 100000000ULL, [this] { mem_tick(); });
 	bool off = false;
-	for (int n = 0; n < layout.N; n++) {
+	for (int n = 0; n < world.layout.N; n++) {
 		SimulatedNode &nd = nodes[(size_t)n];
 		if (!alive(n))
 			continue;
@@ -390,12 +391,12 @@ void SimulatedCluster::mem_tick()
 		for (const auto &[k, r] : nd.compute.steps)
 			if (r.begun)
 				T = std::max(T, r.job.T);
-		double mb = host.model.mem_base + host.model.mem_tok_kb * T / 1024 + nd.device->node.counts().held_now / 1048576.0;
+		double mb = world.host.model.mem_base + world.host.model.mem_tok_kb * T / 1024 + nd.machine.device->node.counts().held_now / 1048576.0;
 		for (const auto &[k, kv] : nd.compute.kv_caches)
-			mb += host.model.graph_mb + host.model.kv_cache_kb * kv.n_past / 1024;
+			mb += world.host.model.graph_mb + world.host.model.kv_cache_kb * kv.n_past / 1024;
 		mem_most = std::max(mem_most, mb);
-		if (host.device.memory > 0 && mb > host.device.memory / 1048576.0) {
-			mem_over.push_back(std::format("at {:.3f} node {}: out of memory ({:.1f} MiB, {} requests, a step of {} tokens)", now / 1e9, n, mb,
+		if (world.host.device.memory > 0 && mb > world.host.device.memory / 1048576.0) {
+			mem_over.push_back(std::format("at {:.3f} node {}: out of memory ({:.1f} MiB, {} requests, a step of {} tokens)", world.queue.now / 1e9, n, mb,
 						       nd.compute.kv_caches.size(), T));
 			log("simulation: " + mem_over.back());
 			power_off(n);
@@ -409,38 +410,38 @@ void SimulatedCluster::mem_tick()
 void SimulatedCluster::power_off(int n)
 {
 	SimulatedNode &nd = nodes[(size_t)n];
-	if (nd.power == Power::off)
+	if (nd.machine.power == Power::off)
 		return;
-	nd.power = Power::off;
-	nd.storage.clear();
-	deaths_at[(size_t)n] = now;
+	nd.machine.power = Power::off;
+	nd.machine.storage.clear();
+	deaths_at[(size_t)n] = world.queue.now;
 	if (trace_file)
 		trace(n, "fault=Stop node=" + std::to_string(n));
-	shard_at_death[(size_t)n] = nd.device ? nd.device->node.assignment().shard() : -1;
-	nd.life++;
+	shard_at_death[(size_t)n] = nd.machine.device ? nd.machine.device->node.assignment().shard() : -1;
+	nd.machine.life++;
 	coordinators_ended(n);
-	nd.held.clear();
-	nd.on_resume.clear();
-	nd.core_anew();
+	nd.machine.held.clear();
+	nd.machine.on_resume.clear();
+	nd.machine.core_anew();
 	nd.compute.reset();
 	checkpoints_lost += nd.store.lose_unwritten();
 	net.process_ended(n);
-	net.process_ended(layout.coordinator_of(n));
-	last_fault = now;
+	net.process_ended(world.layout.coordinator_of(n));
+	last_fault = world.queue.now;
 	log("simulation: node " + std::to_string(n) + " off (was on shard " + std::to_string(shard_at_death[(size_t)n]) + ")");
 }
 
 void SimulatedCluster::restart(int n, bool wiped)
 {
-	if (nodes[(size_t)n].power != Power::off)
+	if (nodes[(size_t)n].machine.power != Power::off)
 		return;
-	last_fault = now;
+	last_fault = world.queue.now;
 	log("simulation: node " + std::to_string(n) + " restarts" + (wiped ? ", its storage wiped" : ""));
 	if (trace_file)
 		trace(n, "fault=Restart node=" + std::to_string(n) + " wiped=" + (wiped ? "1" : "0"));
 	if (wiped) {
 		storages_wiped++;
-		nodes[(size_t)n].incarnation = 0;
+		nodes[(size_t)n].machine.incarnation = 0;
 		nodes[(size_t)n].store.flash.clear();
 	}
 	start_node(n);
@@ -448,11 +449,11 @@ void SimulatedCluster::restart(int n, bool wiped)
 
 void SimulatedCluster::stop(int n)
 {
-	if (nodes[(size_t)n].power != Power::up)
+	if (nodes[(size_t)n].machine.power != Power::up)
 		return;
-	nodes[(size_t)n].power = Power::stopped;
-	stopped_at[(size_t)n] = now;
-	last_fault = now;
+	nodes[(size_t)n].machine.power = Power::stopped;
+	stopped_at[(size_t)n] = world.queue.now;
+	last_fault = world.queue.now;
 	log("simulation: node " + std::to_string(n) + " stopped");
 	net_changed();
 }
@@ -460,27 +461,27 @@ void SimulatedCluster::stop(int n)
 void SimulatedCluster::resume(int n)
 {
 	SimulatedNode &nd = nodes[(size_t)n];
-	if (nd.power != Power::stopped)
+	if (nd.machine.power != Power::stopped)
 		return;
-	nd.power = Power::up;
-	last_fault = now;
+	nd.machine.power = Power::up;
+	last_fault = world.queue.now;
 	log("simulation: node " + std::to_string(n) + " runs again");
-	std::deque<std::pair<int, Msg>> h = std::move(nd.held);
-	nd.held.clear();
+	std::deque<std::pair<int, Msg>> h = std::move(nd.machine.held);
+	nd.machine.held.clear();
 	for (auto &[to, m] : h)
 		take(to, std::move(m));
-	std::vector<std::function<void()>> r = std::move(nd.on_resume);
-	nd.on_resume.clear();
+	std::vector<std::function<void()>> r = std::move(nd.machine.on_resume);
+	nd.machine.on_resume.clear();
 	for (auto &fn : r)
 		fn();
-	nd.drain_core();
+	nd.machine.drain_core();
 	net_changed();
 }
 
 int SimulatedCluster::add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway)
 {
 	const int id = net.add_cut(a, b, oneway);
-	last_fault = now;
+	last_fault = world.queue.now;
 	net_changed();
 	return id;
 }
@@ -488,20 +489,20 @@ int SimulatedCluster::add_cut(const std::set<int> &a, const std::set<int> &b, bo
 void SimulatedCluster::remove_cut(int id)
 {
 	net.remove_cut(id);
-	last_fault = now;
+	last_fault = world.queue.now;
 	net_changed();
 }
 
 void SimulatedCluster::second()
 {
-	at(now + 1000000000ULL, [this] { second(); });
+	world.queue.at(world.queue.now + 1000000000ULL, [this] { second(); });
 	if (watcher)
 		watcher->second();
 }
 
 void SimulatedCluster::freeze()
 {
-	frozen = true;
+	world.frozen = true;
 	coordinator_simulation.hold_done = true;
 }
 
@@ -531,7 +532,7 @@ void SimulatedCluster::after_event(Machine &m)
 	for (std::string &b : bad) {
 		n_broken++;
 		if (broken.size() < 20)
-			broken.push_back(std::format("{:.3f} ", now / 1e9) + b);
+			broken.push_back(std::format("{:.3f} ", world.queue.now / 1e9) + b);
 	}
 }
 
@@ -548,7 +549,7 @@ void SimulatedCluster::recomputations_begun(int n, const Coordinator &c)
 
 void SimulatedCluster::trace(int endpoint, const std::string &line)
 {
-	std::println(trace_file, "{:.6f} {} {}", now / 1e9, endpoint, line);
+	std::println(trace_file, "{:.6f} {} {}", world.queue.now / 1e9, endpoint, line);
 }
 
 }	// namespace simulator

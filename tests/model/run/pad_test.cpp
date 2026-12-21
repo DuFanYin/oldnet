@@ -1,4 +1,5 @@
 // Tests of how the device's time is charged (model/run/pad.h): its storage, the roofline, work outside a graph, its cache, weights in a file mapping.
+#include <format>
 #include <stdexcept>
 #include <algorithm>
 #include <cmath>
@@ -91,8 +92,9 @@ TEST(pad_storage)
 }
 
 // A read ahead of the work that wants it (a prompt's next chunk's rows): the device's compute goes on meanwhile and
-// waits only where the rows are used, for what is left of the read; the storage does one read at a time, so a read
-// after it waits for it too; the CPU not emulated, the read ahead slept for where it is used
+// waits only where the rows are used, for what is left of the read; the storage does one read at a time, first asked
+// first within a tier, so a read after it waits for it too; the CPU not emulated, the read ahead waited for where it
+// is used
 TEST(pad_storage_ahead)
 {
 	Weights w;
@@ -105,18 +107,17 @@ TEST(pad_storage_ahead)
 	CHECK(small < 15000000 && big > 60000000);
 	const uint64_t t0 = device_ns();
 	pad.resume();
-	const uint64_t r1 = pad.storage_ahead(17, 3328, 0);
-	CHECK(r1 >= t0 + small && r1 < device_ns() + small);	// from where the work is
+	const auto r1 = pad.storage_ahead(17, 3328, 0);
 	CHECK(pad.n.storage_ns == small && pad.n.ahead_ops == 17 && pad.n.storage_ops == 17);
 	retire(1000000);					// 21.4 ms and more on the device: the read done
 	pad.point();
 	pad.wait_storage(r1);
-	CHECK(pad.n.storage_wait_ns == 0);
-	const uint64_t r2 = pad.storage_ahead(136, 26624, 0);
+	CHECK(pad.n.storage_wait_ns == 0 && r1->end >= t0 + small && r1->end < t0 + small + 10000000);	// from where the work was
+	const auto r2 = pad.storage_ahead(136, 26624, 0);
 	pad.point();
 	pad.wait_storage(r2);					// used at once: all of it waited for
-	CHECK(pad.n.storage_wait_ns <= big && pad.n.storage_wait_ns + 2000000 >= big);
-	const uint64_t r3 = pad.storage_ahead(136, 26624, 0);
+	CHECK(pad.n.storage_wait_ns <= big && pad.n.storage_wait_ns + 2000000 >= big, std::format("waited {} ns of a read of {}", pad.n.storage_wait_ns, big));
+	const auto r3 = pad.storage_ahead(136, 26624, 0);
 	pad.point();
 	pad.storage(17, 3328, 0);				// after the read ahead, which it waits for
 	pad.point();
@@ -131,7 +132,7 @@ TEST(pad_storage_ahead)
 	pad.n = {};
 	pad.resume();
 	const uint64_t t = device_ns();
-	const uint64_t r4 = pad.storage_ahead(17, 3328, 0);
+	const auto r4 = pad.storage_ahead(17, 3328, 0);
 	CHECK(device_ns() - t < small / 2);
 	pad.point();
 	pad.wait_storage(r4);

@@ -34,7 +34,7 @@ TEST(checkpoints_node)
 		Msg m = make_msg(MsgKind::poll, request_id, 0, 0, 0);
 		m.h.attempt = attempt;
 		m.h.src = 8;
-		encode(m, PollMsg{ 1, common, attempt_start(attempt), -1, false, {} });
+		encode(m, PollMsg{ 1, common, attempt_start(attempt), -1, false, false, false, PollData{} });
 		io.forget_sent();
 		n.message(t, std::move(m));
 	};
@@ -322,7 +322,7 @@ TEST(completed_attempt)
 		Msg m = make_msg(MsgKind::poll, 1, 0, 0, 0);
 		m.h.attempt = attempt;
 		m.h.src = 8;
-		encode(m, PollMsg{ 1, common, attempt_start(attempt), -1, false, {} });
+		encode(m, PollMsg{ 1, common, attempt_start(attempt), -1, false, false, false, PollData{} });
 		n.message(t, std::move(m));
 	};
 	auto has = [&](int32_t step) { return n.checkpoints().has(1, 1, step); };
@@ -390,7 +390,7 @@ TEST(checkpoints_leave)
 	Msg pm = make_msg(MsgKind::poll, 1, 0, 0, 0);
 	pm.h.attempt = make_attempt(1, -1);
 	pm.h.src = 8;
-	encode(pm, PollMsg{ 1, -1, -1, -1, false, {} });
+	encode(pm, PollMsg{ 1, -1, -1, -1, false, false, false, PollData{} });
 	io.forget_sent();
 	n.message(7 * S, std::move(pm));
 	NodeRecord rec;
@@ -399,4 +399,67 @@ TEST(checkpoints_leave)
 	CHECK(rec.shard == 3 && rec.checkpoints == (std::vector<CheckpointEntry>{ { 1, 0, 4, false }, { 1, 1, 2, false }, { 1, 2, 6, false },
 										  { 1, 2, 8, false } }));	// none written yet
 	CHECK(!io.logged("WRONG"));
+}
+
+// A node gives at most checkpoints_given_most checkpoints at once, their bytes held: read or being read for the nodes
+// that pull them, or for its copies, or given lately. Pulled one more, it says it gives as many as it may (NotGiven,
+// giving_most) and reads none; one of those it gives is given still. Once their bytes have gone (ask_after_ms after the
+// last of them left), it gives the next. Shard 1's checkpoints, which node 4 stores and does not copy (not its shard's)
+TEST(checkpoints_given_most)
+{
+	Layout layout = ring_layout(2, 2, 8, 2);
+	Settings set = settings_for_tests();
+	set.checkpoint_every = 2;
+	FakeIo io;
+	TestNode n(layout, default_link, set, 4, io);	// home shard 0; it stores shards 0 and 1
+	n.start(1 * S, 1, layout.stores[4]);
+	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
+	const uint64_t r1 = make_attempt(1, -1);
+	for (int32_t step : { 2, 4, 6 }) {
+		Snapshot sv;
+		sv.M = 1;
+		sv.last = 7;
+		sv.n_past = 20 + step;
+		sv.blob = std::vector<char>(8, (char)step);
+		Msg m = make_msg(MsgKind::checkpoint, 1, 0, 0, 0);
+		m.h.attempt = r1;
+		m.h.src = 1;
+		m.h.to = 1;
+		m.h.step = (uint32_t)step;
+		m.data = pack_snapshot(sv);
+		n.message(2 * S, std::move(m));
+	}
+	CHECK(n.checkpoints().has(1, 1, 2) && n.checkpoints().has(1, 1, 4) && n.checkpoints().has(1, 1, 6));
+	auto pull = [&](uint64_t t, int from, int32_t step) {
+		Msg m = make_msg(MsgKind::pull, 1, 0, 0, 0);
+		m.h.attempt = r1;
+		m.h.src = from;
+		set_heard(m.h, true);
+		m.data = ask_data({ ValueName{ v_checkpoint, 0, 1, step } });
+		n.message(t, std::move(m));
+	};
+	auto full = [&](int to, int32_t step) {	// told it gives as many as it may
+		int k = 0;
+		for (const auto &[x, m] : io.sent()) {
+			NotGiven g;
+			k += x == to && m.h.type == MsgKind::checkpoint && decode(m, g) && g.why == giving_most && g.name.at == 1 && g.name.step == step;
+		}
+		return k;
+	};
+	static_assert(checkpoints_given_most == 2);
+	io.forget_sent();
+	pull(2 * S + 1, 5, 2);
+	pull(2 * S + 1, 6, 4);
+	CHECK(io.reads.size() == 2 && full(5, 2) == 0 && full(6, 4) == 0);
+	pull(2 * S + 1, 7, 6);
+	CHECK(io.reads.size() == 2 && full(7, 6) == 1);
+	pull(2 * S + 1, 7, 4);					// one it gives
+	CHECK(io.reads.size() == 2 && full(7, 4) == 0);
+	io.give_reads(n, 2 * S + ns_per_ms);
+	io.settle();
+	const uint64_t later = 2 * S + ns_per_ms + ms_ns(set.ask_after_ms) + 50 * ns_per_ms;
+	n.tick(later);
+	io.forget_sent();
+	pull(later, 7, 6);
+	CHECK(io.reads.size() == 1 && full(7, 6) == 0);
 }

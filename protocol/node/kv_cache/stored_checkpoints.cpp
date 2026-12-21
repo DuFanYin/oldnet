@@ -44,11 +44,13 @@ bool StoredCheckpoints::save(uint32_t req, int32_t q, int32_t step, std::vector<
 	return put;
 }
 
-StoredCheckpoints::Reading &StoredCheckpoints::read(uint32_t req, int32_t q, int32_t step)
+// one read for whoever asks while it is read; in a step's turn of the storage once this node starts from it
+StoredCheckpoints::Reading &StoredCheckpoints::read(uint32_t req, int32_t q, int32_t step, bool start)
 {
 	auto [it, fresh] = reading_.try_emplace({ req, q, step });
-	if (fresh)
-		store.checkpoint_read(req, q, step);
+	if (fresh || (start && !it->second.start))
+		store.checkpoint_read(req, q, step, start);
+	it->second.start = it->second.start || start;
 	return it->second;
 }
 

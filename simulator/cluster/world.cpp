@@ -32,13 +32,13 @@ void World::log(const std::string &line)
 	if (line.find("WRONG") != std::string::npos)
 		wrong.push_back(line);
 	if (verbose)
-		std::println("{:10.3f} {}", now / 1e9, line);
+		std::println("{:10.3f} {}", queue.now / 1e9, line);
 }
 
 void World::note(const std::string &line) const
 {
 	if (verbose)
-		std::println("{:10.3f} simulation: {}", now / 1e9, line);
+		std::println("{:10.3f} simulation: {}", queue.now / 1e9, line);
 }
 
 AllreduceBytes World::handoff_bytes(int g) const
@@ -70,7 +70,7 @@ double World::slowest_stretch_ns(int T) const
 size_t World::kv_cache_bytes(int32_t n_past) const
 {
 	const FakeModel &m = host.model;
-	return 16 + (m.tiny ? 0 : (size_t)((m.kv_cache_mb + m.kv_cache_attn_mb * std::min(1.0, n_past / m.kv_cache_pos)) * 1e6));
+	return 16 + (m.tiny ? 0 : (size_t)((m.kv_cache_mb + m.kv_cache_attn_mb * n_past / m.kv_cache_pos) * 1e6));
 }
 
 }	// namespace simulator

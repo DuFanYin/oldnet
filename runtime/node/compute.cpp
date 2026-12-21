@@ -142,15 +142,7 @@ void RealCompute::allreduce_in(uint32_t request_id, uint32_t kv_cache_version, i
 	auto it = requests.find(request_id);
 	if (it == requests.end())
 		return;
-	RequestThread &c = *it->second;
-	{
-		std::lock_guard<std::mutex> g(c.mu);
-		std::optional<AllreduceInput> &to = in.what == AllreduceInput::Kind::slice ? c.slice : c.given;
-		if (!c.waiting || c.given || c.w_kv_cache_version != kv_cache_version || c.w_step != step || c.w_allreduce != allreduce || to)
-			return;
-		to = std::move(in);
-	}
-	c.cv.notify_all();
+	it->second->handoff.give(AllreduceHandoff::For{ kv_cache_version, allreduce, step }, std::move(in));
 }
 
 const std::vector<AllreduceBytes> &RealCompute::allreduce_bytes(int g) const
@@ -207,12 +199,13 @@ void RealCompute::heads()
 			h = std::move(head_jobs.front());
 			head_jobs.pop_front();
 		}
-		cpu.lock(CpuTurns::claim(1, h.request_id));
 		std::vector<char> best;
-		const uint32_t epoch = slot.epoch;
-		if (slot.runner && epoch == h.load_epoch && slot.model->shard.has_head)
-			best = head_best((const float *)h.input.data(), h.input.size() / sizeof(float), h.request_id, h.step);
-		cpu.unlock();
+		uint32_t epoch = 0;
+		slot.with_cpu(CpuTurns::claim(1, h.request_id), [&](ShardSlot::Held &held) {
+			epoch = held.epoch();
+			if (held.runner() && epoch == h.load_epoch && held.model()->shard.has_head)
+				best = head_best(held, (const float *)h.input.data(), h.input.size() / sizeof(float), h.request_id, h.step);
+		});
 		if (!best.empty())
 			later([epoch, h = std::move(h), best = std::move(best)](Node &k) mutable {
 				k.head_made(device_ns(), epoch, h.request_id, h.step, std::move(best));
@@ -220,26 +213,26 @@ void RealCompute::heads()
 	}
 }
 
-std::vector<char> RealCompute::head_best(const float *input, size_t floats, uint32_t request_id, int32_t step)
+std::vector<char> RealCompute::head_best(const ShardSlot::Held &h, const float *input, size_t floats, uint32_t request_id, int32_t step)
 {
-	const Hparams &hp = slot.model->hp;
+	const Hparams &hp = h.model()->hp;
 	if (floats != (size_t)hp.n_embd) {
 		logf("WRONG: request {} step {}: the head's input of {} floats, not {}", request_id, step, floats, hp.n_embd);
 		return {};
 	}
 	std::vector<float> logits;
-	slot.runner->head(input, 1, logits);
-	const int rows = (int)(slot.model->shard.head_hi - slot.model->shard.head_lo);
+	h.runner()->head(input, 1, logits);
+	const int rows = (int)(h.model()->shard.head_hi - h.model()->shard.head_lo);
 	if ((int)logits.size() != rows) {
 		logf("WRONG: request {} step {}: {} logits for {} rows", request_id, step, logits.size(), rows);
 		return {};
 	}
 	int i = 0;
-	slot.runner->outside([&] {	// the best of them: work of the head's, after its graph
+	h.runner()->outside([&] {	// the best of them: work of the head's, after its graph
 		i = greedy(logits.data(), rows);
 		return (uint64_t)rows * sizeof(float);
 	});
-	const int32_t token = (int32_t)(slot.model->shard.head_lo + i);
+	const int32_t token = (int32_t)(h.model()->shard.head_lo + i);
 	std::vector<char> best(8);
 	memcpy(best.data(), &token, 4);
 	memcpy(best.data() + 4, &logits[i], 4);
@@ -268,60 +261,59 @@ void RealCompute::run(std::shared_ptr<RequestThread> cp)
 				continue;
 		}
 		c.claim = CpuTurns::claim(op.kind == ComputeOp::Kind::step ? op.job.T : 1, c.id);
-		cpu.lock(c.claim);
-		bool cut;
-		{
-			std::lock_guard<std::mutex> g(c.mu);
-			cut = op.no < c.cut;	// or while it waited for the CPU
-		}
-		if (cut) {
-			cpu.unlock();
-			continue;
-		}
-		if (op.kind == ComputeOp::Kind::forget) {
-			c.kv_cache.reset();	// its graphs go with it (KvCacheWatch)
-			note_graphs();
-			cpu.unlock();
+		const bool forgot = slot.with_cpu(c.claim, [&](ShardSlot::Held &h) {
+			{
+				std::lock_guard<std::mutex> g(c.mu);
+				if (op.no < c.cut)	// or while it waited for the CPU
+					return false;
+			}
+			if (op.kind == ComputeOp::Kind::forget) {
+				c.kv_cache.reset();	// its graphs go with it (KvCacheWatch)
+				note_graphs(h);
+				return true;
+			}
+			if (!h.runner())	// no shard: nothing to compute on
+				return false;
+			const uint32_t load_epoch_ = h.epoch();
+			if (!c.kv_cache) {
+				c.kv_cache = std::make_unique<KvCache>();
+				c.kv_cache->init(*h.model(), backend.be, plan.set.n_ctx);
+			}
+			if (op.kind == ComputeOp::Kind::step) {
+				step(c, op, h);
+				note_graphs(h);
+			} else if (op.kind == ComputeOp::Kind::snapshot) {
+				// the device's CPU and memory: the KV cache read, the bytes written (device::copied). Not let go of
+				// midway: one copy (11.6 ms at a full context), between two steps of its request and in its turn, holds
+				// up only another request's step; cut into pieces to let go between them, it would gain only where
+				// requests run at once
+				std::vector<char> blob;
+				h.runner()->outside([&] {
+					c.kv_cache->save(blob);
+					return device::copied(blob.size());
+				});
+				later([load_epoch_, request_id = c.id, kv_cache_version = op.kv_cache_version, n_past = c.kv_cache->n_past,
+				       blob = std::move(blob)](Node &k) mutable {
+					k.snapshot_ready(device_ns(), load_epoch_, request_id, kv_cache_version, n_past, std::move(blob));
+				});
+			} else {		// RESTORE
+				const int32_t at = KvCache::n_past_of(op.blob.data(), op.blob.size());
+				if (!c.kv_cache->fits(op.blob.data(), op.blob.size()) || at != op.n_past) {
+					logf("WRONG: request {}: {} bytes at {} to restore at {}, not a KV cache of this shard", c.id,
+					     op.blob.size(), at, op.n_past);
+					c.kv_cache.reset();
+					kv_cache_lost(load_epoch_, c.id, op.kv_cache_version);
+				} else
+					h.runner()->outside([&] {
+						c.kv_cache->load(op.blob.data(), op.blob.size());
+						return device::copied(op.blob.size());
+					});
+			}
+			return false;
+		});
+		if (forgot) {
 			c.finished = true;
 			return;
-		}
-		if (!slot.runner) {	// no shard: nothing to compute on
-			cpu.unlock();
-			continue;
-		}
-		const uint32_t load_epoch_ = slot.epoch;
-		if (!c.kv_cache) {
-			c.kv_cache = std::make_unique<KvCache>();
-			c.kv_cache->init(*slot.model, backend.be, plan.set.n_ctx);
-		}
-		if (op.kind == ComputeOp::Kind::step) {
-			step(c, op);
-			note_graphs();
-			cpu.unlock();
-		} else if (op.kind == ComputeOp::Kind::snapshot) {	// the device's CPU and memory: the KV cache read, the bytes written
-			std::vector<char> blob;
-			slot.runner->outside([&] {
-				c.kv_cache->save(blob);
-				return 2 * (uint64_t)blob.size();
-			});
-			const int32_t n_past = c.kv_cache->n_past;
-			cpu.unlock();
-			later([load_epoch_, request_id = c.id, kv_cache_version = op.kv_cache_version, n_past, blob = std::move(blob)](Node &k) mutable {
-				k.snapshot_ready(device_ns(), load_epoch_, request_id, kv_cache_version, n_past, std::move(blob));
-			});
-		} else {		// RESTORE
-			const int32_t at = KvCache::n_past_of(op.blob.data(), op.blob.size());
-			if (!c.kv_cache->fits(op.blob.data(), op.blob.size()) || at != op.n_past) {
-				logf("WRONG: request {}: {} bytes at {} to restore at {}, not a KV cache of this shard", c.id,
-				     op.blob.size(), at, op.n_past);
-				c.kv_cache.reset();
-				kv_cache_lost(load_epoch_, c.id, op.kv_cache_version);
-			} else
-				slot.runner->outside([&] {
-					c.kv_cache->load(op.blob.data(), op.blob.size());
-					return 2 * (uint64_t)op.blob.size();
-				});
-			cpu.unlock();
 		}
 	}
 }
@@ -330,64 +322,41 @@ void RealCompute::run(std::shared_ptr<RequestThread> cp)
 // added; the head's best all of it; added, the bytes of each partial sum that are added: at the stage before's handoff
 // this node gives none of its own, and they are the handoff's), the CPU given up, the sum or the partial sums taken (or
 // the step left: false), the CPU taken again.
-bool RealCompute::wait_sum(RequestThread &c, uint64_t no, uint32_t load_epoch_, const StepJob &j, uint32_t allreduce, std::vector<char> &&partial_,
-			   size_t own, size_t added, SizedAllreduceInput &out, uint64_t &cpu_ns)
+bool RealCompute::wait_sum(RequestThread &c, uint64_t no, ShardSlot::Held &h, uint32_t load_epoch_, const StepJob &j, uint32_t allreduce,
+			   std::vector<char> &&partial_, size_t own, size_t added, SizedAllreduceInput &out, uint64_t &cpu_ns)
 {
 	own = std::min(own, partial_.size());
 	out.added = added;
-	{
-		std::lock_guard<std::mutex> g(c.mu);
-		if (no < c.cut)
-			return false;
-		c.waiting = true;
-		c.given.reset();
-		c.slice.reset();
-		c.w_kv_cache_version = j.kv_cache_version;
-		c.w_step = j.step;
-		c.w_allreduce = allreduce;
-	}
+	if (!c.handoff.begin(no, AllreduceHandoff::For{ j.kv_cache_version, allreduce, j.step }))
+		return false;
 	later([load_epoch_, request_id = c.id, kv_cache_version = j.kv_cache_version, step = j.step, allreduce, own, p = std::move(partial_)](Node &k) mutable {
 		k.partial_out(device_ns(), load_epoch_, request_id, kv_cache_version, step, allreduce, std::move(p), own);
 	});
-	cpu.unlock();
-	bool got;
-	for (;;) {
-		std::vector<std::vector<char>> slices;
-		uint32_t slice;
-		{
-			std::unique_lock<std::mutex> g(c.mu);
-			c.cv.wait(g, [&] { return c.given || c.slice || no < c.cut; });
-			if (c.given || no < c.cut) {
-				got = c.given.has_value();
+	bool got = false;
+	h.without([&](auto back) {
+		for (;;) {
+			AllreduceInput in;
+			const AllreduceHandoff::Got g = c.handoff.wait(in);
+			if (g != AllreduceHandoff::Got::slice) {
+				got = g == AllreduceHandoff::Got::input;
 				if (got)
-					out.in = std::move(*c.given);
-				c.waiting = false;
-				c.given.reset();
-				c.slice.reset();
-				break;
+					out.in = std::move(in);
+				return;
 			}
-			slices = std::move(c.slice->parts);
-			slice = c.slice->slice;
-			c.slice.reset();
-		}
-		// a slice of the partial sums: added with the CPU held, as the node's work, and given back; the step waits on
-		const uint64_t c0 = device_ns();
-		cpu.lock(c.claim);
-		cpu_ns += device_ns() - c0;
-		std::vector<char> s;
-		slot.runner->outside([&] {
-			s = slice_sum(c, j, allreduce, slice_of(out.added, (int)slice, plan.layout.P).size, std::move(slices));
-			return (uint64_t)(plan.layout.P + 1) * s.size();	// the slices read, the sum written
-		});
-		cpu.unlock();
-		if (!s.empty())
-			later([load_epoch_, request_id = c.id, kv_cache_version = j.kv_cache_version, step = j.step, allreduce, s = std::move(s)](Node &k) mutable {
-				k.sum_out(device_ns(), load_epoch_, request_id, kv_cache_version, step, allreduce, std::move(s));
+			// a slice of the partial sums: added with the CPU, as the node's work, and given back; the step waits on
+			std::vector<char> s;
+			back([&] {
+				h.runner()->outside([&] {
+					s = slice_sum(c, j, allreduce, slice_of(out.added, (int)in.slice, plan.layout.P).size, std::move(in.parts));
+					return (uint64_t)(plan.layout.P + 1) * s.size();	// the slices read, the sum written
+				});
 			});
-	}
-	const uint64_t c0 = device_ns();
-	cpu.lock(c.claim);
-	cpu_ns += device_ns() - c0;
+			if (!s.empty())
+				later([load_epoch_, request_id = c.id, kv_cache_version = j.kv_cache_version, step = j.step, allreduce, s = std::move(s)](Node &k) mutable {
+					k.sum_out(device_ns(), load_epoch_, request_id, kv_cache_version, step, allreduce, std::move(s));
+				});
+		}
+	}, cpu_ns);
 	return got;
 }
 
@@ -425,27 +394,27 @@ std::vector<char> RealCompute::sum_of(const RequestThread &c, uint32_t load_epoc
 static_assert(model::handoff_number == protocol::handoff_allreduce);
 
 // A step, the CPU held: its input taken, computed, its result handed back to the protocol
-void RealCompute::step(RequestThread &c, ComputeOp &op)
+void RealCompute::step(RequestThread &c, ComputeOp &op, ShardSlot::Held &h)
 {
 	const StepJob &j = op.job;
-	const uint32_t load_epoch_ = slot.epoch;
+	const uint32_t load_epoch_ = h.epoch();
 	StepInput in;
-	if (!take_input(c, j, load_epoch_, in))
+	if (!take_input(c, j, h, load_epoch_, in))
 		return;
 	StepResult d;
 	StepTimeBreakdown spent;
-	if (!compute_step(c, op.no, j, load_epoch_, in, d, spent))
+	if (!compute_step(c, op.no, j, h, load_epoch_, in, d, spent))
 		return;
 	hand_back(c, j, load_epoch_, std::move(d), spent);
 }
 
 // The step's input: its tokens, and the hidden state of the stage before unless the shard is of stage 0, at the
 // state's position (false: not, logged, and the protocol told the KV cache is gone)
-bool RealCompute::take_input(const RequestThread &c, const StepJob &j, uint32_t load_epoch_, StepInput &in)
+bool RealCompute::take_input(const RequestThread &c, const StepJob &j, const ShardSlot::Held &h, uint32_t load_epoch_, StepInput &in)
 {
 	const KvCache &kv = *c.kv_cache;
-	const Hparams &hp = slot.model->hp;
-	const ShardSpec &spec = slot.spec;
+	const Hparams &hp = h.model()->hp;
+	const ShardSpec &spec = h.spec();
 	if (kv.n_past != j.pos) {
 		logf("WRONG: request {} step {} given at {}, the KV cache is at {}", c.id, j.step, j.pos, kv.n_past);
 		kv_cache_lost(load_epoch_, c.id, j.kv_cache_version);
@@ -453,7 +422,7 @@ bool RealCompute::take_input(const RequestThread &c, const StepJob &j, uint32_t 
 	}
 	const size_t hidden_bytes = (size_t)handed_floats(hp, plan.layout.P) * j.T * sizeof(float);
 	// the step's rows of the tables, on a node that does not hold them (RowReader::given), as many as they are
-	const size_t rows_bytes = slot.runner->rows.given ? step_rows_bytes(hp, slot.model->tables, j.T) : 0;
+	const size_t rows_bytes = h.runner()->rows.given ? step_rows_bytes(hp, h.model()->tables, j.T) : 0;
 	if ((int)j.tokens.size() != j.T || (spec.first > 0 && j.hidden.size() != hidden_bytes) || j.rows.size() != rows_bytes) {
 		logf("WRONG: request {} step {}: {} tokens for {}, {} bytes of input, {} bytes of rows for {}", c.id, j.step, j.tokens.size(), j.T,
 		     j.hidden.size(), j.rows.size(), rows_bytes);
@@ -473,20 +442,22 @@ bool RealCompute::take_input(const RequestThread &c, const StepJob &j, uint32_t 
 // The step computed on the shard, the CPU let go at its all-reduces and mid-graph: what it gives the protocol (the
 // hidden state for the next stage, or at the last stage the head's input and the step's token: the best of every
 // shard's rows of the head, at one more all-reduce) and where its time went (false: left at an all-reduce, or no token)
-bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, uint32_t load_epoch_, StepInput &in, StepResult &d, StepTimeBreakdown &spent)
+bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, ShardSlot::Held &h, uint32_t load_epoch_, StepInput &in, StepResult &d,
+			       StepTimeBreakdown &spent)
 {
-	const bool last = slot.model->shard.has_head_mix, final = last && j.final;
+	const bool last = h.model()->shard.has_head_mix, final = last && j.final;
 	struct Ex : Communicator {
 		RealCompute &rc;
 		RequestThread &c;
+		ShardSlot::Held &h;
 		uint64_t no;
 		uint32_t load_epoch;
 		const StepJob &j;
 		StepTimeBreakdown &spent;
 		bool bad = false;	// a sum not of this all-reduce: the step is left
 		SizedAllreduceInput given;
-		Ex(RealCompute &rc_, RequestThread &c_, uint64_t no_, uint32_t load_epoch_, const StepJob &j_, StepTimeBreakdown &spent_)
-			: rc(rc_), c(c_), no(no_), load_epoch(load_epoch_), j(j_), spent(spent_) {}
+		Ex(RealCompute &rc_, RequestThread &c_, ShardSlot::Held &h_, uint64_t no_, uint32_t load_epoch_, const StepJob &j_, StepTimeBreakdown &spent_)
+			: rc(rc_), c(c_), h(h_), no(no_), load_epoch(load_epoch_), j(j_), spent(spent_) {}
 		size_t own = 0;		// the partial sum's own floats
 		bool handed = false;	// what the stage hands on is given
 		bool sum(uint32_t number, std::vector<float> &v, size_t own_) override
@@ -495,7 +466,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 			std::vector<char> p((const char *)v.data(), (const char *)(v.data() + v.size()));
 			const size_t added = (v.size() - own) * sizeof(float);
 			const uint64_t w0 = device_ns();
-			const bool ok = rc.wait_sum(c, no, load_epoch, j, number, std::move(p), own * sizeof(float), added, given, spent.cpu_waited);
+			const bool ok = rc.wait_sum(c, no, h, load_epoch, j, number, std::move(p), own * sizeof(float), added, given, spent.cpu_waited);
 			spent.waited += device_ns() - w0;
 			return ok;
 		}
@@ -504,7 +475,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 		{
 			own = 0;
 			const uint64_t w0 = device_ns();
-			const bool ok = rc.wait_sum(c, no, load_epoch, j, handoff_allreduce, {}, 0, v.size() * sizeof(float), given, spent.cpu_waited);
+			const bool ok = rc.wait_sum(c, no, h, load_epoch, j, handoff_allreduce, {}, 0, v.size() * sizeof(float), given, spent.cpu_waited);
 			spent.waited += device_ns() - w0;
 			return ok;
 		}
@@ -537,28 +508,28 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 			memcpy(v.data(), s.data(), s.size());
 			return true;
 		}
-	} ex(*this, c, no, load_epoch_, j, spent);
+	} ex(*this, c, h, no, load_epoch_, j, spent);
 	// mid-graph, the CPU to a step to go first (CpuTurns::outranked), on the request's own backend
 	struct Mid final : CpuTurn {
-		CpuTurns &cpu;
+		ShardSlot::Held &h;
 		StepTimeBreakdown &spent;
-		Mid(CpuTurns &cpu_, StepTimeBreakdown &spent_) : cpu(cpu_), spent(spent_) {}
-		bool wanted() override { return cpu.outranked(); }
+		Mid(ShardSlot::Held &h_, StepTimeBreakdown &spent_) : h(h_), spent(spent_) {}
+		bool wanted() override { return h.outranked(); }
 		void give() override
 		{
 			const uint64_t w0 = device_ns();
-			cpu.yield();
+			h.yield();
 			const uint64_t w = device_ns() - w0;
 			spent.waited += w;
 			spent.cpu_waited += w;
 		}
-	} mid(cpu, spent);
+	} mid(h, spent);
 	mid.be = c.be ? c.be->be : nullptr;
 	in.skip_head = !final;
 	in.turn = c.be ? &mid : nullptr;
 	StepOutput out;
 	spent.start = device_ns();
-	slot.runner->step(*c.kv_cache, in, out, plan.layout.P > 1 ? &ex : nullptr);
+	h.runner()->step(*c.kv_cache, in, out, plan.layout.P > 1 ? &ex : nullptr);
 	if (out.left) {		// left at an all-reduce: the KV cache is half written
 		c.kv_cache.reset();
 		if (ex.bad)	// not for a forget, restore or load: the protocol has gone on from it
@@ -573,7 +544,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 		later([load_epoch_, request_id = c.id, kv_cache_version = j.kv_cache_version, step = j.step,
 		       e = std::vector<char>((const char *)out.head_input.data(), (const char *)(out.head_input.data() + out.head_input.size()))](
 			      Node &k) mutable { k.hidden_out(device_ns(), load_epoch_, request_id, kv_cache_version, step, std::move(e)); });
-		std::vector<char> p = head_best(out.head_input.data(), out.head_input.size(), c.id, j.step);
+		std::vector<char> p = head_best(h, out.head_input.data(), out.head_input.size(), c.id, j.step);
 		if (p.empty()) {
 			kv_cache_lost(load_epoch_, c.id, j.kv_cache_version);
 			return false;
@@ -583,7 +554,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 		if (plan.layout.S > 1) {	// every shard's best: one more all-reduce, the head's
 			const uint64_t w0 = device_ns();
 			SizedAllreduceInput given;
-			const bool ok = wait_sum(c, no, load_epoch_, j, head_allreduce, std::move(p), 8, 0, given, spent.cpu_waited);
+			const bool ok = wait_sum(c, no, h, load_epoch_, j, head_allreduce, std::move(p), 8, 0, given, spent.cpu_waited);
 			spent.waited += device_ns() - w0;
 			if (!ok)
 				return false;
@@ -620,11 +591,11 @@ void RealCompute::hand_back(const RequestThread &c, const StepJob &j, uint32_t l
 	});
 }
 
-void RealCompute::note_graphs()
+void RealCompute::note_graphs(const ShardSlot::Held &h)
 {
-	if (!slot.runner)
+	if (!h.runner())
 		return;
-	const GraphStats g = slot.runner->graph_stats();
+	const GraphStats g = h.runner()->graph_stats();
 	std::lock_guard<std::mutex> l(graphs_mu);
 	graphs = g;
 }

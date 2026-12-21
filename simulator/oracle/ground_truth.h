@@ -24,7 +24,7 @@ struct GroundTruth {
 	const std::vector<double> &slow;
 
 	explicit GroundTruth(const SimulatedCluster &s)
-		: sim(s), layout(s.layout), link(s.link), set(s.set), host(s.host), net(s.net), nodes(s.nodes), refs(s.refs), slow(s.slow)
+		: sim(s), layout(s.world.layout), link(s.world.link), set(s.world.set), host(s.world.host), net(s.net), nodes(s.nodes), refs(s.world.refs), slow(s.world.slow)
 	{
 	}
 

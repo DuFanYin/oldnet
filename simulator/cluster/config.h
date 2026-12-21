@@ -58,7 +58,7 @@ struct FakeModel {
 	double cb_ms = 1;			// an answer reaches the protocol up to this long later, at random
 	bool warm = true;			// the run starts with every home shard read
 	double mem_base = 168, mem_tok_kb = 224, graph_mb = 1, kv_cache_kb = 6;	// a process's memory, MiB
-	double kv_cache_mb = 0.4, kv_cache_attn_mb = 2.6, kv_cache_pos = 2048;	// a KV cache's bytes as carried
+	double kv_cache_mb = 0.4, kv_cache_attn_mb = 2.6, kv_cache_pos = 2048;	// a KV cache's bytes as carried: kv_cache_mb, and kv_cache_attn_mb each kv_cache_pos positions
 	bool tiny = false;			// 16 bytes
 	double load_ms = 15000;			// a shard read from storage
 	double shard_mb = 30;			// ... its weights as a storage holds them, pulled of the nodes that hold it

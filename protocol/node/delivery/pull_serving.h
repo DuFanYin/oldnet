@@ -42,7 +42,8 @@ public:
 	// link up, or not yet off it; when it will have left the link up, as it reckons now
 	bool given_in_flight(const BulkId &g) const;
 	uint64_t given_until(const BulkId &g) const;
-	bool give_checkpoint(const MsgHeader &h, const PullItem &w, const ReturnPath &from, bool *waiting = nullptr) const;
+	bool give_checkpoint(const MsgHeader &h, const PullItem &w, const ReturnPath &from, bool *waiting = nullptr, bool *full = nullptr) const;
+	bool checkpoint_room(uint32_t request_id, const ValueName &n) const;
 	// What node asker.src wants of checkpoint X(q, step) of the request of h, its bytes `data` (read, or still on the
 	// link up), the way its pull came (asker.via)
 	void answer_checkpoint(const MsgHeader &h, int32_t q, int32_t step, const ReturnPath &asker, const std::vector<char> &data,

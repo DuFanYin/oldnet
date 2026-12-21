@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -97,17 +98,16 @@ struct CpuPad {
 	void compute(ggml_backend_t be, ggml_cgraph *gf, int T, const std::function<void()> &between = {});
 	void begin();			// a step begins: the cache is empty (what ran between steps took it)
 	void point();			// pads this thread's work since the last point or graph (sw), by its instructions
-	// Reads of the device's storage, ops of them, bytes in all, done on this thread since the last point,
-	// in host_ns of wall clock: its CPU is not padded, and the device waits dev.storage for it (added to when
-	// the work is due; the CPU not emulated, slept now, less host_ns), after what its storage was given before
-	// (storage_ahead). Call point() before the read.
+	// Reads of the device's storage, ops of them, bytes in all, done on this thread since the last point, in host_ns
+	// of wall clock: its CPU is not padded, and the device waits dev.storage for it, a step's read in the storage's
+	// queue (device/storage.h; added to when the work is due; the CPU not emulated, waited for now, less host_ns).
+	// Call point() before the read.
 	void storage(uint64_t ops, uint64_t bytes, uint64_t host_ns);
 	// ... a read ahead of the work that wants it (a prompt's next chunk's table rows): the device's compute goes on
-	// meanwhile, its storage doing the read once it has done what it was given before. Returns when the storage
-	// has it (the device's clock, ns), for wait_storage before it is used.
-	uint64_t storage_ahead(uint64_t ops, uint64_t bytes, uint64_t host_ns);
-	// the device waits until then (a read ahead done; the CPU not emulated, slept now). Call point() before.
-	void wait_storage(uint64_t ready);
+	// meanwhile, the storage doing the read in its turn. For wait_storage before it is used (none: no storage time).
+	std::shared_ptr<device::SharedDevice::StorageEnd> storage_ahead(uint64_t ops, uint64_t bytes, uint64_t host_ns);
+	// the device waits until the storage has it (the CPU not emulated, waited for now). Call point() before.
+	void wait_storage(const std::shared_ptr<device::SharedDevice::StorageEnd> &read);
 	// The work since the last point was on bytes of memory outside a graph (a state saved or loaded: what
 	// it reads and writes): padded as an op on them (sw), all of them read from the device's memory
 	void work(uint64_t bytes);

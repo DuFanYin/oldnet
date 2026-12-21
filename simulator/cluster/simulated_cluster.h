@@ -31,7 +31,7 @@ protected:
 	~Watcher() = default;
 };
 
-struct SimulatedCluster final : World, EndpointProcesses {
+struct SimulatedCluster final : EndpointProcesses {
 	struct NodeIo : protocol::NodeNetwork {
 		SimulatedCluster &sim;
 		int id;
@@ -40,18 +40,18 @@ struct SimulatedCluster final : World, EndpointProcesses {
 		void datagrams_to(int to, std::vector<protocol::Msg> &&ms) override;
 		void wake_at(uint64_t t) override
 		{
-			Machine::Outside o(sim.nodes[(size_t)id]);
-			sim.nodes[(size_t)id].wake_at(t);
+			Machine::Outside o(sim.nodes[(size_t)id].machine);
+			sim.nodes[(size_t)id].machine.wake_at(t);
 		}
 		void log(const std::string &line) override
 		{
-			Machine::Outside o(sim.nodes[(size_t)id]);
+			Machine::Outside o(sim.nodes[(size_t)id].machine);
 			sim.log(line);
 		}
 		bool tracing() const override { return sim.trace_file != nullptr; }
 		void trace(const std::string &line) override
 		{
-			Machine::Outside o(sim.nodes[(size_t)id]);
+			Machine::Outside o(sim.nodes[(size_t)id].machine);
 			sim.trace(id, line);
 		}
 	};
@@ -62,19 +62,19 @@ struct SimulatedCluster final : World, EndpointProcesses {
 		void datagram(int to, protocol::Msg &&m) override;
 		void wake_at(uint64_t t) override	// its device's link up: the device woken (protocol::Device::woken)
 		{
-			Machine::Outside o(sim.nodes[(size_t)id]);
-			sim.nodes[(size_t)id].wake_at(t);
+			Machine::Outside o(sim.nodes[(size_t)id].machine);
+			sim.nodes[(size_t)id].machine.wake_at(t);
 		}
 		void log(const std::string &line) override
 		{
-			Machine::Outside o(sim.nodes[(size_t)id]);
+			Machine::Outside o(sim.nodes[(size_t)id].machine);
 			sim.log(line);
 		}
 		bool tracing() const override { return sim.trace_file != nullptr; }
 		void trace(const std::string &line) override
 		{
-			Machine::Outside o(sim.nodes[(size_t)id]);
-			sim.trace(sim.layout.coordinator_of(id), line);
+			Machine::Outside o(sim.nodes[(size_t)id].machine);
+			sim.trace(sim.world.layout.coordinator_of(id), line);
 		}
 	};
 	struct RequesterIo : protocol::NodeNetwork {	// a device of its own
@@ -85,7 +85,8 @@ struct SimulatedCluster final : World, EndpointProcesses {
 		void wake_at(uint64_t t) override;	// its link up: the requester woken (Requester::woken)
 		void log(const std::string &line) override { sim.log(line); }
 	};
-	struct SimulatedNode : Machine {
+	struct SimulatedNode {
+		Machine machine;
 		FakeStorage store;
 		FakeCompute compute;
 		protocol::NodeChecks invariants;
@@ -104,6 +105,7 @@ struct SimulatedCluster final : World, EndpointProcesses {
 		uint64_t assigns = 0, attempt = 0;
 	};
 
+	World world;
 	Network net;
 	Rng rng_start, rng_fault;
 	std::vector<SimulatedNode> nodes;		// made at once, never added to
@@ -129,24 +131,24 @@ struct SimulatedCluster final : World, EndpointProcesses {
 	// the hosts, as the network asks: a coordinator endpoint's process is its device's
 	bool alive(int x) const override
 	{
-		const int n = layout.device_of(x);
-		return n < 0 || (nodes[n].incarnation && nodes[n].power != Power::off);
+		const int n = world.layout.device_of(x);
+		return n < 0 || (nodes[n].machine.incarnation && nodes[n].machine.power != Power::off);
 	}
 	bool running(int x) const override
 	{
-		const int n = layout.device_of(x);
-		return n < 0 || (nodes[n].incarnation && nodes[n].power == Power::up);
+		const int n = world.layout.device_of(x);
+		return n < 0 || (nodes[n].machine.incarnation && nodes[n].machine.power == Power::up);
 	}
 	bool takes_part(int x) const { return alive(x) && !net.cut_off(x); }	// at the end: on, not cut off for good
-	uint64_t life_of(int x) const override { return layout.device_of(x) >= 0 ? nodes[layout.device_of(x)].life : 1; }
+	uint64_t life_of(int x) const override { return world.layout.device_of(x) >= 0 ? nodes[world.layout.device_of(x)].machine.life : 1; }
 	bool started(int x) const override
 	{
-		return layout.device_of(x) >= 0 ? nodes[layout.device_of(x)].incarnation > 0 : requesters[x - 2 * layout.N].r != nullptr;
+		return world.layout.device_of(x) >= 0 ? nodes[world.layout.device_of(x)].machine.incarnation > 0 : requesters[x - 2 * world.layout.N].r != nullptr;
 	}
-	bool knows(int node, int x) const override { return layout.is_coordinator(x) || nodes[node].knows(x); }
+	bool knows(int node, int x) const override { return world.layout.is_coordinator(x) || nodes[node].machine.knows(x); }
 	void learn(int node, int requester) override;
 	void take(int to, protocol::Msg &&m) override;
-	void log(const std::string &line) override { World::log(line); }
+	void log(const std::string &line) override { world.log(line); }
 	void takes_now(int to, protocol::Msg &&m);
 
 	// the nodes' invariants after each input of a node's process; the trace (--trace)
@@ -154,7 +156,7 @@ struct SimulatedCluster final : World, EndpointProcesses {
 	std::vector<std::string> broken;
 	uint64_t n_broken = 0;
 	FILE *trace_file = nullptr;
-	void after_event(Machine &m) override;
+	void after_event(Machine &m);
 	void recomputations_begun(int n, const protocol::Coordinator &c);
 	std::map<std::pair<int, uint32_t>, size_t> recomputations_told;
 	int recomputations = 0;

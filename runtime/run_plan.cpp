@@ -21,7 +21,7 @@ RunPlan read_plan(const std::string &path)
 	if (!f)
 		throw std::runtime_error(std::format("cannot read the plan {}", path));
 	RunPlan p;
-	int G = 0, P = 0, N = 0, store = 1, n_ctx = 2048, datagram_max = Link{}.datagram_max;
+	int G = 0, P = 0, N = 0, store = 1, n_ctx = protocol::Settings{}.n_ctx, datagram_max = Link{}.datagram_max;
 	double cache_kib = -1, link_up_mbit = Link{}.up_mbit, link_down_mbit = Link{}.down_mbit, link_delay_ms = Link{}.delay_ms,
 	       link_jitter_ms = Link{}.jitter_ms, link_loss = Link{}.loss;
 	std::vector<std::pair<std::string, std::string>> sets;

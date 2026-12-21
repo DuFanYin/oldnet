@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "device/shared_device.h"
 #include "model/step/inputs.h"
 #include "model/tables.h"
 
@@ -41,7 +42,7 @@ private:
 		uint64_t kv_cache = 0;
 		StepRows ids;
 		std::vector<char> raw;
-		uint64_t ready = 0;
+		std::shared_ptr<device::SharedDevice::StorageEnd> ready;
 	} ah;
 	uint64_t rows_of(const StepRows &ids) const;	// how many rows ids are, of the tables there
 };

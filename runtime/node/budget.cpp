@@ -112,19 +112,12 @@ uint64_t rows_bound(const Layout &layout, int g, uint64_t rows_chunk)
 }
 
 // The checkpoints item of a node (budget.h), most the largest checkpoint: what waits to be written and the copies
-// coming to it, within the storage's cap (protocol/io.h); one being written and one KV cache made or taken whole; and, a
-// node with storage locations off its shard (a shard two nodes' storage holds: one may be off it, a home node that
-// moved), the bytes of the checkpoints it gives (checkpoints_given_most): every node of a shard gives its share of them
-// (CheckpointCopiesParts::share)
+// coming to it, within the storage's cap (protocol/io.h); one being written and one KV cache made or taken whole; and
+// the bytes of the checkpoints it gives, its copies to the storage locations and those pulled of its storage alike, at
+// most checkpoints_given_most at once (CheckpointReplication::copy_begins, BulkGiving::checkpoint_room)
 static uint64_t checkpoints_bound(const Layout &layout, uint64_t most)
 {
-	std::vector<int> storage_locations(layout.S, 0);
-	bool off = false;
-	for (const std::set<int> &s : layout.stores)
-		for (int q : s)
-			off = off || ++storage_locations[q] > 1;
-	const uint64_t given = off ? checkpoints_given_most : 0;
-	return checkpoints_unwritten_max(layout.store, most) + (2 + given) * most;
+	return checkpoints_unwritten_max(layout.store, most) + (2 + checkpoints_given_most) * most;
 }
 
 // the budget of lay, link and set on costs c, as they are set
@@ -173,6 +166,7 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const Lin
 	}
 	for (int gi = 0; gi < b.stages.G(); gi++)	// the items count the division's own
 		b.checkpoint_most = std::max(b.checkpoint_most, checkpoint_of(stage_cost(c, b.stages.begin(gi), b.stages.end(gi)), n_ctx));
+	b.checkpoint_pieces = pieces_in(b.checkpoint_most, (size_t)link.piece_max());
 	Layout tl = layout;	// the division's stages that read tables, and so ask for their rows or give them
 	for (int gi = 0; gi < b.stages.G(); gi++)
 		if (stage_cost(c, b.stages.begin(gi), b.stages.end(gi)).tables > 0)
@@ -205,7 +199,7 @@ Budget layout_budget(const GgufModel &g, const Layout &layout, const Link &link,
 	// the settings, with this layout's chunks in flight (0: one a stage)
 	Settings set = asked;
 	set.chunks_in_flight = asked.chunks_in_flight_for(layout.G);
-	const int n_ctx = set.n_ctx > 0 ? set.n_ctx : 2048;
+	const int n_ctx = set.n_ctx;
 	ModelCosts c = model_costs(g, layout.P, layout.S, n_ctx, set.chunk_len, Speeds{ link, set.delivery(), dev.gbs });
 	c.graph_cap = graph_cap < 0 ? default_graph_cap : graph_cap == INT64_MAX ? UINT64_MAX : (uint64_t)graph_cap;
 	const int wanted = std::max(set.chunks_in_flight, 1);
@@ -277,6 +271,9 @@ std::string Budget::refusal() const
 	if (memory && heaviest().peak() > memory)
 		return std::format("the plan's heaviest node takes {:.2f} MiB, more than its memory, {:.2f} MiB", heaviest().peak() / 1048576.0,
 			    memory / 1048576.0);
+	if (checkpoint_pieces > 0xffff)
+		return std::format("its largest checkpoint, {} bytes, goes in {} pieces, more than a value may ({})", checkpoint_most,
+			    checkpoint_pieces, 0xffff);
 	return bufs_over(udp);
 }
 

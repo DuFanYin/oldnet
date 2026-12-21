@@ -35,7 +35,7 @@ static std::map<Item, std::vector<int>> held_values(const GroundTruth &gt, uint3
 	for (int x = 0; x < N; x++) {
 		if (!gt.sim.running(x))
 			continue;
-		const NodeRequest *c = gt.nodes[(size_t)x].device->node.request(request_id);
+		const NodeRequest *c = gt.nodes[(size_t)x].machine.device->node.request(request_id);
 		if (!c)
 			continue;
 		if (c->shape().has_request())
@@ -74,8 +74,8 @@ const NodeRequest *GroundTruth::kv_cache_that_can_progress(int x, uint32_t reque
 {
 	if (!sim.alive(x))
 		return nullptr;
-	const NodeRequest *c = nodes[x].device->node.request(request_id);
-	return c && c->attempt() == attempt && can_progress_from(*c, nodes[x].device->node.assignment().ready()) ? c : nullptr;
+	const NodeRequest *c = nodes[x].machine.device->node.request(request_id);
+	return c && c->attempt() == attempt && can_progress_from(*c, nodes[x].machine.device->node.assignment().ready()) ? c : nullptr;
 }
 
 uint64_t GroundTruth::greatest_attempt(uint32_t request_id) const
@@ -118,7 +118,7 @@ std::vector<GroundTruth::KvCacheSource> GroundTruth::held(uint32_t request_id, u
 		const int q = on_shard(x);
 		if (q < 0)
 			continue;
-		const Node &k = nodes[x].device->node;
+		const Node &k = nodes[x].machine.device->node;
 		const NodeRequest *c = k.request(request_id);
 		auto kv = nodes[x].compute.kv_caches.find(request_id);
 		const int32_t mine = c && c->attempt() == attempt && kv != nodes[x].compute.kv_caches.end()
@@ -322,9 +322,9 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 					for (size_t k = 0; k < can.size(); k++) {
 						const int x = can[k];
 						bool ok = true;
-						for (int a = 0; a < sim.own_allreduces(g) && ok; a++)
+						for (int a = 0; a < sim.world.own_allreduces(g) && ok; a++)
 							ok = sum_ok(x, g, g, i, a, can);
-						if (ok && sim.hands_in(g))
+						if (ok && sim.world.hands_in(g))
 							ok = sum_ok(x, g - 1, g, i, handoff_allreduce, can);
 						const bool head = g == layout.G - 1 && steps.final(i) && !has(x, { Kind::tok, 0, i, 0, 0 }) &&
 								  !(coordinator_reached(x) && coordinator_tokens > (size_t)(i - (M - 1)));
@@ -347,13 +347,13 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 				for (int x : can) {
 					done[(size_t)x] = i;
 					changed = true;
-					for (int a = 0; a < sim.own_allreduces(g); a++) {
+					for (int a = 0; a < sim.world.own_allreduces(g); a++) {
 						give(x, { Kind::part, on(x), i, a, 0 });
 						give(x, { Kind::sum, g, i, a, 0 });
 					}
-					if (sim.hands_off(g))
+					if (sim.world.hands_off(g))
 						give(x, { Kind::part, on(x), i, handoff_allreduce, 0 });
-					if (sim.hands_in(g))
+					if (sim.world.hands_in(g))
 						give(x, { Kind::sum, g - 1, i, handoff_allreduce, 0 });
 					if (!layout.last_stage(on(x)))
 						give(x, { Kind::hid, g, i, 0, 0 });
@@ -385,7 +385,7 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	int requests = 0, Tm = 1;
 	for (const auto &[k, r] : refs) {
 		const int32_t last = r.last();
-		t.checkpoint = std::max(t.checkpoint, 12 + sim.kv_cache_bytes(r.steps.pos(last) + r.steps.T(last)));
+		t.checkpoint = std::max(t.checkpoint, 12 + sim.world.kv_cache_bytes(r.steps.pos(last) + r.steps.T(last)));
 		for (int32_t i = 0; i < r.steps.M(); i++)
 			Tm = std::max(Tm, r.steps.T(i));
 		requests++;
@@ -397,8 +397,8 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	// (SimulationConfig::device); the rest go as the links take them, or each as the slower core does it
 	const double up = net.cfg.up_mbit * 1e6, down = net.cfg.down_mbit * 1e6;
 	const double delay_s = (net.cfg.delay_ms + 2 * net.cfg.jitter_ms) / 1e3;
-	const CoreCosts &core = sim.host.device.core;
-	const uint64_t message_in = sim.host.message_in_ns();
+	const CoreCosts &core = sim.world.host.device.core;
+	const uint64_t message_in = sim.world.host.message_in_ns();
 	const double header = (double)link.wire_bytes(0);	// a datagram's bytes besides its data, IP and UDP's too
 	const double datagram_ns = ((double)link.piece_max() + header) * 8 / std::min(up, down) * 1e9;
 	const double core_over = std::max(0.0, (double)std::max(message_in, core.out) - datagram_ns);	// a datagram's
@@ -446,19 +446,19 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	int ar = 0;
 	double partial_most = 0, own_most = 0, added_most = 0;
 	for (int g = 0; g < layout.G; g++) {
-		ar = std::max(ar, sim.n_allreduces(layout.shard(g, 0), true));
-		for (const AllreduceBytes &b : sim.allreduce_bytes[(size_t)g]) {
+		ar = std::max(ar, sim.world.n_allreduces(layout.shard(g, 0), true));
+		for (const AllreduceBytes &b : sim.world.allreduce_bytes[(size_t)g]) {
 			partial_most = std::max(partial_most, (double)(b.own + b.added));
 			own_most = std::max(own_most, (double)b.own);
 			added_most = std::max(added_most, (double)b.added);
 		}
 	}
-	const bool handoff = sim.hands_in(layout.G - 1);	// every stage after the first takes one, then
+	const bool handoff = sim.world.hands_in(layout.G - 1);	// every stage after the first takes one, then
 	auto partial = [&](int T) { return partial_most * T; };
 	auto own = [&](int T) { return own_most * T; };
 	auto slice = [&](int T) { return added_most * T / layout.P; };
-	auto handed = [&](int T) { return (double)sim.handoff_bytes(0).added * T; };	// a partial sum of the handoff
-	auto input = [&](int T) { return (double)sim.handed_bytes() * T; };
+	auto handed = [&](int T) { return (double)sim.world.handoff_bytes(0).added * T; };	// a partial sum of the handoff
+	auto input = [&](int T) { return (double)sim.world.handed_bytes() * T; };
 	auto sliced = [&](int T) { return device::allreduce_in_slices(link, set.delivery(), layout.P, (size_t)partial(T), (size_t)own(T)); };
 	auto handoff_sliced = [&](int T) { return device::allreduce_in_slices(link, set.delivery(), layout.P, (size_t)handed(T), 0, true); };
 	auto copied = [&](double b) { return (b <= link.piece_max() ? std::max(1, s.datagram_copies) : 1) * b; };
@@ -497,7 +497,7 @@ GroundTruth::OracleTimes GroundTruth::times() const
 	double slowest = 1;
 	for (double x : slow)
 		slowest = std::max(slowest, x);
-	auto compute = [&](int T) { return sim.slowest_stretch_ns(T) / 1e9 * (ar + 1) * slowest; };
+	auto compute = [&](int T) { return sim.world.slowest_stretch_ns(T) / 1e9 * (ar + 1) * slowest; };
 	// the head, of a step whose head runs, with more than one stage: the last stage's input to it to each other stage
 	// from its partner (to each of their nodes), a shard's rows on the slowest node, each such stage's shards' bests back
 	// to its partner, the partners' partial sums to the last stage, an answer each

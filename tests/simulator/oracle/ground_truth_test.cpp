@@ -47,11 +47,11 @@ TEST(oracle_times)
 	const SimulateOptions o = base();
 	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
 	const GroundTruth::OracleTimes t = GroundTruth(*sim).times();
-	const protocol::Settings &s = sim->set;	// the run's: the times that follow from the link among them (derive_times)
+	const protocol::Settings &s = sim->world.set;	// the run's: the times that follow from the link among them (derive_times)
 	const double ms = 1e6;
 	CHECK(t.read > 0 && t.decode < t.step &&
 		      t.can_progress == t.find + t.get + t.pulls + (uint64_t)(o.set.retention_chunks + o.G) * t.step + (uint64_t)o.set.retention_steps * t.decode &&
-		      t.broken == t.find + sim->link.pulled_ns((uint64_t)(o.host.model.shard_mb * 1e6), 1) + (uint64_t)(o.host.model.load_ms * ms) + t.get,
+		      t.broken == t.find + sim->world.link.pulled_ns((uint64_t)(o.host.model.shard_mb * 1e6), 1) + (uint64_t)(o.host.model.load_ms * ms) + t.get,
 	      std::format("at 0.02 MB/s: a checkpoint of {} bytes, {} storage operations a read, read {:.1f} s, got {:.1f} s, find {:.1f} s, "
 		 "pulls {:.2f} s, a chunk's step {:.2f} s, a token's {:.2f} s, can progress {:.1f} s, broken {:.1f} s", t.checkpoint, t.ops, t.read / 1e9, t.get / 1e9,
 		 t.find / 1e9, t.pulls / 1e9, t.step / 1e9, t.decode / 1e9, t.can_progress / 1e9, t.broken / 1e9));
@@ -110,7 +110,7 @@ TEST(oracle_times)
 		a.net.up_mbit = o.net.up_mbit / 2;
 		const GroundTruth::OracleTimes u = times(a);
 		std::unique_ptr<SimulatedCluster> sim = build(o, 1);
-		const double k = (o.store + 1.0) * ((sim->layout.N + sim->layout.S - 1) / sim->layout.S);
+		const double k = (o.store + 1.0) * ((sim->world.layout.N + sim->world.layout.S - 1) / sim->world.layout.S);
 		const double more = k * t.checkpoint * 8 / (o.net.up_mbit * 1e6);
 		CHECK(u.get - t.get >= s_ns(more) && u.step > t.step && u.decode > t.decode, std::format("links up of {:g} Mbit: got {:.2f} s later (its bytes and {:.0f} copies ahead of it: {:.2f} s more at least)",
 			 a.net.up_mbit, (u.get - t.get) / 1e9, k - 1, more));
@@ -127,19 +127,19 @@ TEST(oracle_times)
 		b.net.up_mbit = 2;
 		const GroundTruth::OracleTimes tw = times(w), v = times(b);
 		std::unique_ptr<SimulatedCluster> sim = build(o, 1);
-		const int per_shard = (sim->layout.N + sim->layout.S - 1) / sim->layout.S, per_stage = (sim->layout.N + sim->layout.G - 1) / sim->layout.G;
+		const int per_shard = (sim->world.layout.N + sim->world.layout.S - 1) / sim->world.layout.S, per_stage = (sim->world.layout.N + sim->world.layout.G - 1) / sim->world.layout.G;
 		// a chunk of 8 tokens on the last stage: its input (what the stage before hands on, with a handoff: several
 		// shards a stage), the partial sums of its all-reduces, the head's included, and the handoff's partial sums of
 		// each of the stage before's shards
 		const double values = ((double)o.host.model.handed_bytes + (o.host.model.allreduces + 1.0) * (o.P - 1) * o.host.model.partial_bytes +
 				       (double)o.P * o.host.model.partial_bytes) * 8;
-		const double header = (double)sim->link.wire_bytes(0);	// a datagram's bytes besides its data
-		const double step_values = per_stage * (values + header), piece = sim->link.piece_max() + header;
+		const double header = (double)sim->world.link.wire_bytes(0);	// a datagram's bytes besides its data
+		const double step_values = per_stage * (values + header), piece = sim->world.link.piece_max() + header;
 		auto trip = [&](double mbit) {
 			const double up = mbit * 1e6;
-			const uint64_t cores = sim->host.device.core.out + sim->host.message_in_ns();
+			const uint64_t cores = sim->world.host.device.core.out + sim->world.host.message_in_ns();
 			auto cross = [&](double b) { return s_ns((o.net.delay_ms + 2 * o.net.jitter_ms) / 1e3 + (b / up + b / down)) + cores; };
-			Link l = sim->link;
+			Link l = sim->world.link;
 			l.up_mbit = mbit;
 			const double bulk_up = up / 8e3 + piece;
 			const double bulk_down = std::max<double>(l.burst_pieces(), (double)(2 * cross(piece * 8) + ms_ns(1)) / (double)l.down_ns((uint64_t)l.piece_max())) * piece;
@@ -159,7 +159,7 @@ TEST(oracle_times)
 		// through every stage; behind its 21 checkpoints' copies on a link up and a link down (none in the prompt before
 		// its last step: one every checkpoint_every chunks, 8)
 		const int M = (o.prompt + o.set.chunk_len - 1) / o.set.chunk_len;
-		const double copies = (o.store + 1.0) * per_shard * (t.checkpoint + sim->link.wire_bytes(0)) * 8;
+		const double copies = (o.store + 1.0) * per_shard * (t.checkpoint + sim->world.link.wire_bytes(0)) * 8;
 		const uint64_t ckpts = (M - 1) / o.set.checkpoint_every + 1 + o.n_gen / o.set.checkpoint_every;
 		CHECK(t.pass == (uint64_t)(M + o.G) * t.step + (uint64_t)o.n_gen * o.G * t.decode +
 					ckpts * s_ns(copies / (o.net.up_mbit * 1e6) + copies / down),
@@ -195,7 +195,7 @@ TEST(oracle_times)
 			a.set.relay = k != 1;
 			std::unique_ptr<SimulatedCluster> sim = build(a, 1);
 			sim->run_until(s_ns(2));	// every node up, request 1's coordinator on its device
-			const int N = sim->layout.N, d = protocol::layout_first_coordinator(sim->layout, 1), c = sim->layout.coordinator_of(d);
+			const int N = sim->world.layout.N, d = protocol::layout_first_coordinator(sim->world.layout, 1), c = sim->world.layout.coordinator_of(d);
 			const int far = d == 3 ? 4 : 3;	// a node neither 0, 1, 2 nor the coordinator's
 			std::set<int> rest, others;
 			for (int x = 0; x < N; x++) {
@@ -231,7 +231,7 @@ TEST(oracle_times)
 		std::unique_ptr<SimulatedCluster> sim = build(q, 1);
 		size_t largest = 0;
 		sim->run_until(s_ns(600), [&] {	// its 160 tokens are done long before
-			for (int n = 0; n < sim->layout.N; n++) {
+			for (int n = 0; n < sim->world.layout.N; n++) {
 				for (const auto &[k, f] : sim->nodes[n].store.flash)
 					largest = std::max(largest, f.first.size());
 				for (const auto &[k, u] : sim->nodes[n].store.unwritten)
@@ -248,12 +248,12 @@ TEST(oracle_times)
 		bool ok = false;
 		std::unique_ptr<SimulatedCluster> sim = build(o, 1);
 		sim->run_until(s_ns(120));	// checkpoints taken, the request not done
-		const int N = sim->layout.N;
+		const int N = sim->world.layout.N;
 		const GroundTruth f(*sim);
 		const CheckpointKey *key = nullptr;
 		for (int n = 0; n < N && !key; n++)
 			for (const auto &[k, c] : sim->nodes[n].store.flash)
-				if (std::get<0>(k) == 1 && !sim->layout.last_stage(std::get<1>(k)) && std::get<2>(k) >= 0) {
+				if (std::get<0>(k) == 1 && !sim->world.layout.last_stage(std::get<1>(k)) && std::get<2>(k) >= 0) {
 					key = &k;
 					break;
 				}
@@ -264,11 +264,11 @@ TEST(oracle_times)
 			for (int n = 0; n < N; n++)
 				if (f.on_shard(n) == q && x < 0)
 					x = n;
-				else if (sim->running(n) && f.on_shard(n) >= 0 && f.on_shard(n) != q && !sim->layout.stores[n].count(q) && y < 0)
+				else if (sim->running(n) && f.on_shard(n) >= 0 && f.on_shard(n) != q && !sim->world.layout.stores[n].count(q) && y < 0)
 					y = n;
-			auto r = x >= 0 ? sim->nodes[x].device->node.requests().find(1) : sim->nodes[0].device->node.requests().end();
+			auto r = x >= 0 ? sim->nodes[x].machine.device->node.requests().find(1) : sim->nodes[0].machine.device->node.requests().end();
 			got = "no node to try";
-			if (y >= 0 && x >= 0 && r != sim->nodes[x].device->node.requests().end()) {
+			if (y >= 0 && x >= 0 && r != sim->nodes[x].machine.device->node.requests().end()) {
 				const uint64_t attempt = make_attempt(attempt_count(r->second.request.attempt()) + 1, step);
 				std::vector<char> bytes;
 				for (int n = 0; n < N && bytes.empty(); n++)
@@ -296,10 +296,10 @@ TEST(oracle_times)
 		int loading[2] = { 0, 0 }, loads = 0;
 		for (int frozen = 0; frozen < 2; frozen++) {
 			std::unique_ptr<SimulatedCluster> sim = build(o, 1);
-			sim->frozen = frozen;
+			sim->world.frozen = frozen;
 			sim->run_until(30000000000ULL);
 			loads = 0;
-			for (int n = 0; n < sim->layout.N; n++) {
+			for (int n = 0; n < sim->world.layout.N; n++) {
 				loads += sim->nodes[n].compute.shard >= 0;
 				loading[frozen] += sim->nodes[n].compute.shard >= 0 && sim->nodes[n].compute.loading;
 			}

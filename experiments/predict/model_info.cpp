@@ -108,7 +108,7 @@ static double token_ms(const Hparams &hp, const Budget &b, int P, const Speeds &
 static void sim_profile(const GgufModel &g, const Hparams &hp, const Budget &b, const Layout &l, const Link &link, const Settings &set,
 			const device::DeviceSpec &dev)
 {
-	const int n_ctx = set.n_ctx > 0 ? set.n_ctx : 2048;
+	const int n_ctx = set.n_ctx;
 	const Speeds v{ link, set.delivery(), dev.gbs };
 	const ModelCosts c = model_costs(g, l.P, l.S, n_ctx, set.chunk_len, v);
 	std::println("# model-info --sim-profile: {} stages of {} nodes, n_ctx {}", l.G, l.P, n_ctx);
@@ -173,7 +173,7 @@ using namespace experiments;
 
 int main(int argc, char **argv)
 try {
-	int la = -1, lb = -1, G = 0, P = 0, n_ctx = 2048, store = 1, nodes = 256;
+	int la = -1, lb = -1, G = 0, P = 0, n_ctx = protocol::Settings{}.n_ctx, store = 1, nodes = 256;
 	int64_t graph_cap = -1;
 	uint64_t memory = 0;
 	double host_ghz = 0;

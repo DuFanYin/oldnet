@@ -78,9 +78,9 @@ class Layouts(unittest.TestCase):
     def test_known(self):
         """every node holds each layer's hyper-connection mixes and router whole (the network's spec splits only the
         PLE layer's products: model/costs/splits.h), so a stage of three layers does not fit 200 MiB with the settings'
-        (a chunk in flight a stage, 16 kept): 14 x 16 needs 206.10 MiB, 24 x 8 220.29 and 13 x 16 253.63 (its stage of
-        four layers); with what fits in flight 14 x 16 does with all 14 of its chunks, keeping 7 of the prompt's (the
-        most up to the settings' 16 that still fit), 24 x 8 at 8 of its 24 keeping one, and 13 x 16 not even with one.
+        (a chunk in flight a stage, 16 kept): 14 x 16 needs 211.90 MiB, 24 x 8 226.09 and 13 x 16 259.70 (its stage of
+        four layers); with what fits in flight 14 x 16 does with 12 of its 14 chunks, keeping one of the prompt's, and
+        24 x 8 and 13 x 16 not even with one.
         With no memory given, what a layout needs with the settings' (its lightest division); with 200 MiB, its fastest
         division that fits. The network item holds the UDP sockets' buffers (protocol/link.h, datagram_room): what may
         come at once (a chunk's input from the stage before as its P partial sums, the handoff joining the all-reduce,
@@ -89,21 +89,21 @@ class Layouts(unittest.TestCase):
         of the link up, whatever the nodes; and a shard's ranges pulled and given, two at a time (runtime/node/budget.h,
         network_bound); on a stage that reads tables, its rows pulled and given (rows_bound)"""
         most = {k: max(s["peak"] for s in self.layout[k]) / MIB for k in ((14, 16), (24, 8), (13, 16))}
-        self.assertAlmostEqual(most[14, 16], 206.10, places=2)
-        self.assertAlmostEqual(most[24, 8], 220.29, places=2)
-        self.assertAlmostEqual(most[13, 16], 253.63, places=2)
+        self.assertAlmostEqual(most[14, 16], 211.90, places=2)
+        self.assertAlmostEqual(most[24, 8], 226.09, places=2)
+        self.assertAlmostEqual(most[13, 16], 259.70, places=2)
         self.assertEqual({self.layout[k][0]["retention_chunks"] for k in self.layout}, {16})
         fit = budgets(memory_mib=200)
-        self.assertEqual([fit[k][0]["chunks"] for k in ((14, 16), (24, 8), (13, 16))], [14, 8, 1])
-        self.assertEqual([fit[k][0]["retention_chunks"] for k in ((14, 16), (24, 8), (13, 16))], [7, 1, 1])
-        self.assertAlmostEqual(max(s["peak"] for s in fit[14, 16]) / MIB, 199.90, places=2)
-        self.assertAlmostEqual(max(s["peak"] for s in fit[24, 8]) / MIB, 199.66, places=2)
-        self.assertAlmostEqual(max(s["peak"] for s in fit[13, 16]) / MIB, 229.29, places=2)
+        self.assertEqual([fit[k][0]["chunks"] for k in ((14, 16), (24, 8), (13, 16))], [12, 1, 1])
+        self.assertEqual([fit[k][0]["retention_chunks"] for k in ((14, 16), (24, 8), (13, 16))], [1, 1, 1])
+        self.assertAlmostEqual(max(s["peak"] for s in fit[14, 16]) / MIB, 199.79, places=2)
+        self.assertAlmostEqual(max(s["peak"] for s in fit[24, 8]) / MIB, 200.13, places=2)
+        self.assertAlmostEqual(max(s["peak"] for s in fit[13, 16]) / MIB, 235.35, places=2)
 
     def test_in_flight_fits(self):
         """with a node's memory every layout fits it, its chunks in flight cut to what fits, or does not fit even
         with one in flight (and is refused), never more in flight than its stages; the fewest nodes that fit 200 MiB:
-        160, 40 x 4 at 35 chunks in flight (a layer a stage); then 168, 21 x 8 at 6; then 176, 22 x 8 at 8"""
+        160, 40 x 4 at 27 chunks in flight (a layer a stage); then 208, 26 x 8 at 1; then 216, 27 x 8 at 1"""
         for mem in (200, 350):
             for (G, P), st in budgets(memory_mib=mem).items():
                 most = max(s["peak"] for s in st)
@@ -112,8 +112,8 @@ class Layouts(unittest.TestCase):
                 self.assertTrue(1 <= st[0]["retention_chunks"] <= 16, (mem, G, P))
         fit = budgets(memory_mib=200)
         fitting = sorted((G * P, G) for (G, P), st in fit.items() if max(s["peak"] for s in st) <= 200 * MIB)
-        self.assertEqual(fitting[:3], [(160, 40), (168, 21), (176, 22)])
-        self.assertEqual([fit[k][0]["chunks"] for k in ((40, 4), (21, 8), (22, 8))], [35, 6, 8])
+        self.assertEqual(fitting[:3], [(160, 40), (208, 26), (216, 27)])
+        self.assertEqual([fit[k][0]["chunks"] for k in ((40, 4), (26, 8), (27, 8))], [27, 1, 1])
 
     def test_division(self):
         """14 x 16 with 200 MiB: the fastest at a prompt that fits, 2, 3 x 12, 2 (stage 0's PLE layer waits at an

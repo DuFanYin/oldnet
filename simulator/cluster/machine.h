@@ -48,18 +48,25 @@ struct Machine {
 	std::deque<Pending> for_core;
 	bool core_turn = false;
 	std::function<void(int, protocol::Msg &&)> take_message;	// the cluster's
-	device::StorageTimeline storage;
+	// Its storage (device/storage.h): one queue, whoever asks, run here a piece at a time. start, when the request first
+	// has the storage: the ns it takes (what it reads as the storage has it then); done, once its last piece has ended.
+	// Not modelled (no storage time), at once off the protocol's turn. A piece under way when the process goes still
+	// ends (storage_free): the storage outlives the process, what the process asked of it does not (storage_lost)
+	device::StorageQueue storage;
+	uint64_t storage_free = 0;
+	uint64_t storage_ask(device::StorageTier tier, std::function<uint64_t()> start, std::function<void()> done);
+	void storage_raise(uint64_t id, device::StorageTier tier) { storage.raise(id, tier); }
+	void storage_cancel(uint64_t id);
+	void storage_lost();
 
 	Machine(World &w, int id);
 	bool knows(int requester) const;
 	void later_for(uint64_t dt, std::function<void()> fn);
-	void storage_use(uint64_t ns, std::function<void()> fn);	// a piece at a time, each when the last ended
-	uint64_t storage_reserve(uint64_t t, uint64_t ns);	// pieces back to back from t: when they end
 	void answer(std::function<void(protocol::Node &)> fn);	// a compute side's answer, a little later
 	void protocol_call(std::function<void()> fn) { to_protocol(Pending{ Input::call, 0, {}, std::move(fn) }); }
 	void to_protocol(Pending &&p);
-	bool core_free() const { return for_core.empty() && core.free_at() <= w.now && power == Power::up; }
-	uint64_t charge(uint64_t ns) { return core.high(w.now, ns); }
+	bool core_free() const { return for_core.empty() && core.free_at() <= w.queue.now && power == Power::up; }
+	uint64_t charge(uint64_t ns) { return core.high(w.queue.now, ns); }
 	uint64_t sends(size_t n);	// n datagrams' work: when the first has left
 	void core_anew();
 	void drain_core();
@@ -104,9 +111,17 @@ struct Machine {
 	void on_core_turn(uint64_t at_life);
 	void on_tick(uint64_t at_life);
 	void on_wake(uint64_t at_life);
-	void wake_at(uint64_t t) { w.push(std::max(t, w.now), EventKind::wake, id, life); }
+	void wake_at(uint64_t t) { w.queue.push(std::max(t, w.queue.now), EventKind::wake, id, life); }
 
 private:
+	struct StorageCalls {
+		std::function<uint64_t()> start;
+		std::function<void()> done;
+	};
+	std::map<uint64_t, StorageCalls> storage_calls;
+	bool storage_running = false;	// a piece under way, of this process
+	uint64_t storage_wake = 0;	// woken then to start one (0: not asked)
+	void storage_next();
 	void run(Pending &&p);
 	device::ThreadCounters::Reading mark;	// the counters when the protocol's work was last counted to
 	Input counting = Input::call;		// the input whose work is being counted

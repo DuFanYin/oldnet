@@ -25,6 +25,7 @@
 #include "runtime/device.h"
 #include "runtime/log.h"
 #include "runtime/loop.h"
+#include "runtime/node/allreduce_handoff.h"
 #include "runtime/node/shard.h"
 #include "runtime/node/disk_storage.h"
 #include "runtime/node/cpu_turns.h"
@@ -86,7 +87,7 @@ struct RealCompute : protocol::ComputeSide {
 private:
 	mutable std::mutex graphs_mu;
 	model::GraphStats graphs;		// the Runner's, as the last step or forget left them
-	void note_graphs();		// with the CPU held
+	void note_graphs(const ShardSlot::Held &h);
 	struct ComputeOp {
 		enum class Kind { step, snapshot, restore, forget } kind = Kind::step;
 		ComputeOp() = default;
@@ -104,11 +105,7 @@ private:
 		std::condition_variable cv;
 		std::deque<ComputeOp> ops;
 		uint64_t cut = 0;		// what was asked before this is left
-		bool waiting = false;		// a step waits at this all-reduce for its sum
-		uint32_t w_kv_cache_version = 0, w_allreduce = 0;
-		int32_t w_step = 0;
-		std::optional<protocol::AllreduceInput> given;	// the sum or the partial sums: the wait ends
-		std::optional<protocol::AllreduceInput> slice;	// a slice of the partial sums to add meanwhile (the step waits on)
+		AllreduceHandoff handoff{ mu, cv, cut };	// a step's wait at an all-reduce
 		std::atomic<bool> finished{ false };
 		std::thread th;
 		std::unique_ptr<model::KvCache> kv_cache;	// its thread's
@@ -128,13 +125,13 @@ private:
 	uint64_t op_no = 0;
 	model::CpuBackend backend;
 	CpuTurns cpu;
-	ShardSlot slot;				// held with the CPU
+	ShardSlot slot;				// its model with the CPU (ShardSlot::with_cpu)
 
 	std::shared_ptr<RequestThread> request_of(uint32_t c);
 	void push(RequestThread &c, ComputeOp &&op, bool cut);
 	void reap();
 	void run(std::shared_ptr<RequestThread> c);
-	void step(RequestThread &c, ComputeOp &op);
+	void step(RequestThread &c, ComputeOp &op, ShardSlot::Held &h);
 	// where one step's time went (times counts it)
 	struct StepTimeBreakdown {
 		uint64_t start = 0;		// computing begun
@@ -142,8 +139,9 @@ private:
 		uint64_t cpu_waited = 0;	// ... of it, for the CPU
 		model::StepTimes step;			// the Runner's (its STEP_TIMES_COUNTED counted as they are)
 	};
-	bool take_input(const RequestThread &c, const protocol::StepJob &j, uint32_t load_epoch_, model::StepInput &in);
-	bool compute_step(RequestThread &c, uint64_t no, const protocol::StepJob &j, uint32_t load_epoch_, model::StepInput &in, protocol::StepResult &d, StepTimeBreakdown &spent);
+	bool take_input(const RequestThread &c, const protocol::StepJob &j, const ShardSlot::Held &h, uint32_t load_epoch_, model::StepInput &in);
+	bool compute_step(RequestThread &c, uint64_t no, const protocol::StepJob &j, ShardSlot::Held &h, uint32_t load_epoch_, model::StepInput &in,
+			  protocol::StepResult &d, StepTimeBreakdown &spent);
 	void hand_back(const RequestThread &c, const protocol::StepJob &j, uint32_t load_epoch_, protocol::StepResult &&d, const StepTimeBreakdown &spent);
 	// what a step waiting at an all-reduce is given: the sum, or the partial sums to add (added: the bytes of each
 	// that are added, after its own)
@@ -151,7 +149,7 @@ private:
 		protocol::AllreduceInput in;
 		size_t added = 0;
 	};
-	bool wait_sum(RequestThread &c, uint64_t no, uint32_t load_epoch_, const protocol::StepJob &j, uint32_t allreduce, std::vector<char> &&partial_,
+	bool wait_sum(RequestThread &c, uint64_t no, ShardSlot::Held &h, uint32_t load_epoch_, const protocol::StepJob &j, uint32_t allreduce, std::vector<char> &&partial_,
 		      size_t own, size_t added, SizedAllreduceInput &given, uint64_t &cpu_ns);
 	std::vector<char> sum_of(const RequestThread &c, uint32_t load_epoch_, const protocol::StepJob &j, uint32_t allreduce, bool head, SizedAllreduceInput &&given);
 	std::vector<char> slice_sum(const RequestThread &c, const protocol::StepJob &j, uint32_t allreduce, size_t added, std::vector<std::vector<char>> &&slices);
@@ -171,7 +169,7 @@ private:
 	}
 	// this shard's rows of the head on its input (n_embd floats), the CPU held: their best token and its logit, 8
 	// bytes (the head's partial sum); empty if the input is not of the model's size (logged)
-	std::vector<char> head_best(const float *input, size_t floats, uint32_t request_id, int32_t step);
+	std::vector<char> head_best(const ShardSlot::Held &h, const float *input, size_t floats, uint32_t request_id, int32_t step);
 	// the head's rows asked of a node of a stage before the last (head), in the load epoch they were asked in
 	struct HeadJob {
 		uint32_t request_id = 0;

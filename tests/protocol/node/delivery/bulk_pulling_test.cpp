@@ -22,7 +22,7 @@ TEST(checkpoint_asked)
 	Msg p = make_msg(MsgKind::poll, 1, 0, 0, 0);
 	p.h.attempt = a;
 	p.h.src = 8;
-	encode(p, PollMsg{ 1, -1, 6, -1, false, {} });
+	encode(p, PollMsg{ 1, -1, 6, -1, false, false, false, PollData{} });
 	n.message(2 * S, std::move(p));
 	const NodeRequest &c = n.requests().at(1).request;
 	CHECK(fetching(n, c));
@@ -95,7 +95,7 @@ TEST(checkpoint_asked)
 	Msg p2 = make_msg(MsgKind::poll, 1, 0, 0, 0);
 	p2.h.attempt = a;
 	p2.h.src = 8;
-	encode(p2, PollMsg{ 1, -1, 6, -1, false, {} });
+	encode(p2, PollMsg{ 1, -1, 6, -1, false, false, false, PollData{} });
 	n2.message(2 * S, std::move(p2));
 	std::set<int> all;
 	for (t = 2 * S + 1; t < 4 * S && all.empty(); t += n2.tick_ns()) {
@@ -106,6 +106,78 @@ TEST(checkpoint_asked)
 		io2.forget_sent();
 	}
 	CHECK(all == (std::set<int>{ 0, 3, 7 }));
+}
+
+// The attempt's start, a giver that gives as many checkpoints as it may (NotGiven, giving_most): an answer; the next
+// giver is asked, and that one again only a poll period on. Every giver so: none is asked meanwhile. Node 4 pulls shard
+// 0's checkpoint at step 6, as in checkpoint_asked: of 0 first, then 3, then 7
+TEST(checkpoint_giving_most)
+{
+	Layout layout = ring_layout(2, 2, 8, 2);
+	Settings set = settings_for_tests();
+	set.checkpoint_every = 2;
+	FakeIo io;
+	TestNode n(layout, default_link, set, 4, io);
+	n.start(1 * S, 1, layout.stores[4]);
+	n.loaded(1 * S + 1, n.assignment().load_epoch(), true);
+	const uint64_t a = make_attempt(2, 6);
+	Msg p = make_msg(MsgKind::poll, 1, 0, 0, 0);
+	p.h.attempt = a;
+	p.h.src = 8;
+	encode(p, PollMsg{ 1, -1, 6, -1, false, false, false, PollData{} });
+	n.message(2 * S, std::move(p));
+	uint64_t counter = 0;
+	auto tell = [&](uint64_t t, int x, int32_t q) {
+		NodeRecord r;
+		r.shard = q;
+		r.ready = true;
+		r.version = 1u << 20;
+		r.counter = ++counter;
+		r.requests = { RequestStatus{ 1, a, 6, true } };
+		Msg m = make_msg(MsgKind::record, 0, 0, 0, 0);
+		m.h.flags = rec_told;
+		m.h.attempt = a;
+		m.h.src = x;
+		m.data = record_data(r, {});
+		n.message(t, std::move(m));
+	};
+	const ValueName x6{ v_checkpoint, 0, 0, 6 };
+	auto full = [&](uint64_t t, int x) {
+		Msg m = make_msg(MsgKind::checkpoint, 1, 0, 0, 0);
+		m.h.attempt = a;
+		m.h.src = x;
+		encode(m, NotGiven{ x6, giving_most });
+		n.message(t, std::move(m));
+	};
+	std::vector<ValueName> names;
+	auto asked = [&]() {
+		std::set<int> to;
+		for (const auto &[x, m] : io.sent())
+			if (m.h.type == MsgKind::pull && pulled_names(m, names) && names == std::vector<ValueName>{ x6 })
+				to.insert(x);
+		io.forget_sent();
+		return to;
+	};
+	auto until_asked = [&](uint64_t &t, uint64_t end) {	// whom the first pull from t asks, by end
+		std::set<int> to;
+		for (; t < end && to.empty(); t += n.tick_ns()) {
+			n.tick(t);
+			to = asked();
+		}
+		return to;
+	};
+	for (int x : { 0, 3, 7 })
+		tell(2 * S + 1, x, x == 0 ? 0 : 3);
+	uint64_t t = 2 * S + 1;
+	CHECK(until_asked(t, 4 * S) == (std::set<int>{ 0 }));
+	const uint64_t t0 = t;
+	full(t, 0);
+	CHECK(until_asked(t, t + S / 2) == (std::set<int>{ 3 }));
+	full(t, 3);
+	CHECK(until_asked(t, t + S / 2) == (std::set<int>{ 7 }));
+	full(t, 7);
+	CHECK(until_asked(t, t0 + ms_ns(set.poll_ms) - n.tick_ns()).empty());	// every giver full: none
+	CHECK(until_asked(t, t0 + 2 * ms_ns(set.poll_ms)).count(0) == 1);	// a poll period on: 0 again
 }
 
 // The attempt's start: a giver that said the checkpoint is in flight, whose pieces then stopped coming, is asked again at the next
@@ -126,7 +198,7 @@ TEST(checkpoint_asked_again)
 	Msg p = make_msg(MsgKind::poll, 1, 0, 0, 0);
 	p.h.attempt = a;
 	p.h.src = 8;
-	encode(p, PollMsg{ 1, -1, 6, -1, false, {} });
+	encode(p, PollMsg{ 1, -1, 6, -1, false, false, false, PollData{} });
 	n.message(2 * S, std::move(p));
 	const RequestDelivery &d = n.requests().at(1);
 	const NodeRequest &c = d.request;

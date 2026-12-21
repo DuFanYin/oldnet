@@ -80,9 +80,9 @@ public:
 	bool save(uint32_t req, int32_t q, int32_t step, std::vector<char> data);
 	// X(q, step) of request req is read from the storage off the loop, once for whoever asks while it is read: for the
 	// node that pulled it (from: the pieces w wants), for this node's copy to storage location x, to start from
-	void read_for(uint32_t req, int32_t q, int32_t step, const ReturnPath &from, PullItem &&w) { read(req, q, step).to[from].push_back(std::move(w)); }
-	void read_for_copy(uint32_t req, int32_t q, int32_t step, int x) { read(req, q, step).push.insert(x); }
-	void read_to_start(uint32_t req, int32_t q, int32_t step) { read(req, q, step).start = true; }
+	void read_for(uint32_t req, int32_t q, int32_t step, const ReturnPath &from, PullItem &&w) { read(req, q, step, false).to[from].push_back(std::move(w)); }
+	void read_for_copy(uint32_t req, int32_t q, int32_t step, int x) { read(req, q, step, false).push.insert(x); }
+	void read_to_start(uint32_t req, int32_t q, int32_t step) { read(req, q, step, true); }
 	// ... read (ok: whole, its bytes `data`): what it was read for. One that could not be read, or that is not whole,
 	// is forgotten: kept, it would be started from and pulled again and again (nothing: nor one not being read)
 	std::optional<Reading> read_done(uint32_t req, int32_t q, int32_t step, bool ok, const std::vector<char> &data);
@@ -105,7 +105,7 @@ private:
 	const int &shard;
 	std::map<uint32_t, OfRequest> by_request;
 	std::map<std::tuple<uint32_t, int32_t, int32_t>, Reading> reading_;
-	Reading &read(uint32_t req, int32_t q, int32_t step);
+	Reading &read(uint32_t req, int32_t q, int32_t step, bool start);
 };
 
 }	// namespace protocol

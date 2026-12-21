@@ -133,7 +133,7 @@ TEST(sum_retained)
 		Msg m = make_msg(MsgKind::poll, 1, 0, 0, 0);
 		m.h.attempt = make_attempt(1, -1);
 		m.h.src = 8;
-		encode(m, PollMsg{ ++polls, -1, least, -1, false, {} });
+		encode(m, PollMsg{ ++polls, -1, least, -1, false, false, false, PollData{} });
 		n.message(++t, std::move(m));
 	};
 	n.partial_out(++t, n.assignment().load_epoch(), 1, c.kv_cache().version(), 1, 0, { 1 });
@@ -321,7 +321,7 @@ TEST(values_retained_off_shard)
 	Msg pm = make_msg(MsgKind::poll, 1, 0, 0, 0);
 	pm.h.attempt = make_attempt(1, -1);
 	pm.h.src = 16;
-	encode(pm, PollMsg{ 1, -1, 1, -1, false, {} });
+	encode(pm, PollMsg{ 1, -1, 1, -1, false, false, false, PollData{} });
 	n.message(++t, std::move(pm));
 	n.tick(++t);
 	CHECK(!n.assignment().ready() && !c.values().has(h0) && !c.values().has(s0) && stages().empty() && !told(0) && !told(9) && told(2));
@@ -364,7 +364,7 @@ TEST(low_watermark_each_tick)
 	Msg pm = make_msg(MsgKind::poll, 1, 0, 0, 0);
 	pm.h.attempt = a;
 	pm.h.src = 8;
-	encode(pm, PollMsg{ 1, -1, 5, -1, false, {} });
+	encode(pm, PollMsg{ 1, -1, 5, -1, false, false, false, PollData{} });
 	n.message(++t, std::move(pm));
 	n.tick(++t);
 	const ValueName p1{ v_partial, 0, 1, 1 };

@@ -235,7 +235,8 @@ A run has two kinds of process: a device's, which runs its node and the coordina
 |---|---|
 | `node.cpp` | the `compute-node` program: a device's protocol (`protocol::Device`: its node and the coordinators it holds), at two endpoints that share its core and its link up; it stops cleanly when asked, whatever it is doing |
 | `compute` | the compute side: one thread per request, the all-reduces, saving and restoring KV caches |
-| `shard` | loading the node's shard from its storage; the tables' rows it holds, read for others |
+| `allreduce_handoff.h` | a step's wait at an all-reduce, between its request's thread and the loop's: what it takes, what goes (`AllreduceHandoff`) |
+| `shard` | loading the node's shard from its storage; the tables' rows it holds, read for others; its model reached only with the CPU held (`ShardSlot::with_cpu`) |
 | `cpu_turns` | sharing the node's one CPU between steps (`CpuTurns`) |
 | `disk_storage` | a node's storage: the shards it keeps, a shard's ranges read and written, the tables' rows read for others, and its checkpoints (`DiskStorage`) |
 | `budget` | a node's memory, item by item (`Budget`); a node whose budget does not fit its device does not start |

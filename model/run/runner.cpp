@@ -357,13 +357,13 @@ size_t graph_meta_bytes()
 	return graph_bytes(graph_nodes);
 }
 
-const StagePlan &Runner::plan()
+std::shared_ptr<const StagePlan> Runner::plan()
 {
 	const ModelShard &h = m.shard;
 	if (!h.has_layers())
 		throw std::logic_error("this node has no layers: no stage's plan");
-	if (plan_.subgraphs.empty() || plan_.first != h.first || plan_.last != h.last || plan_.P != h.P || handoff_ != h.handoff) {
-		plan_ = stage_plan(m.hp, h.P, h.splits, h.first, h.last, h.handoff);
+	if (!plan_ || plan_->first != h.first || plan_->last != h.last || plan_->P != h.P || handoff_ != h.handoff) {
+		plan_ = std::make_shared<const StagePlan>(stage_plan(m.hp, h.P, h.splits, h.first, h.last, h.handoff));
 		handoff_ = h.handoff;
 	}
 	return plan_;
@@ -761,7 +761,8 @@ void Runner::step(KvCache &kv, const StepInput &in, StepOutput &out, Communicato
 		throw std::logic_error("this node needs the hidden state of the node before");
 	if (!ex && m.shard.P > 1)
 		throw std::logic_error(std::format("a step of layers split over {} nodes needs an exchange", m.shard.P));
-	StepRun s(*this, kv, in, out, ex, plan());
+	const std::shared_ptr<const StagePlan> held = plan();	// this step's, to its end
+	StepRun s(*this, kv, in, out, ex, *held);
 	ComputingExecutor live(*this);
 	SizingExecutor sized(*this, sizing);
 	StepExecutor &x = sizing ? static_cast<StepExecutor &>(sized) : static_cast<StepExecutor &>(live);

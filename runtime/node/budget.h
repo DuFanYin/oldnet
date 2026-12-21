@@ -66,10 +66,11 @@ struct Budget {
 	std::vector<int> table_stages;	// the stages whose layers read a table, by the division (Layout::table_stages)
 	uint64_t memory = 0;		// a node's, the plan's (0: not said: nothing is refused)
 	uint64_t checkpoint_most = 0;	// the largest checkpoint of the layout's shards
+	uint64_t checkpoint_pieces = 0;	// ... the pieces it goes in (a value goes in at most 0xffff: protocol/pieces.h)
 	uint64_t graph_cap = 0;		// the graph cache's cap (UINT64_MAX: none)
 	const NodeBudget &heaviest() const;
-	// "" if the heaviest node fits the memory (if said) and the sockets' buffers the device's limits (if said:
-	// udp.max, bufs_over), else why not
+	// "" if the heaviest node fits the memory (if said), the sockets' buffers the device's limits (if said: udp.max,
+	// bufs_over) and the largest checkpoint the pieces a value may go in, else why not
 	std::string refusal() const;
 	bool fits() const { return refusal().empty(); }
 	// a line a stage, item by item (MiB), and whether the heaviest node fits

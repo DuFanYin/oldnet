@@ -23,6 +23,8 @@ struct FakeComputeData {
 	struct FakeStep {			// a step being computed, or the head's rows of a request (head)
 		protocol::StepJob job;
 		bool head = false;	// the head's rows of the last stage's input (ComputeSide::head): job.hidden, job.T = 1
+		uint8_t copy = 0;	// a KV cache copied, the CPU taken as by the head's rows: 1 its snapshot, 2 its restore
+		size_t copy_bytes = 0;
 		uint64_t no = 0;
 		int allreduces_done = 0;	// the stage's own all-reduces passed
 		uint32_t allreduce = 0;	// the one it waits at (head_allreduce: the head's; handoff_allreduce: the stage before's)
@@ -40,6 +42,7 @@ struct FakeComputeData {
 	std::map<uint32_t, FakeKvCache> kv_caches;
 	std::map<uint32_t, FakeStep> steps;
 	std::map<uint32_t, FakeStep> heads;		// the head's rows being computed, by request (they take the CPU as steps do)
+	std::map<uint32_t, FakeStep> copies;		// a KV cache's snapshot or restore, by request (it takes the CPU before its steps)
 	bool busy = false, loading = false;
 	bool ok = false;			// its shard loaded: it computes on its shard (the oracle's fact)
 	uint64_t stretch = 0, load_no = 0;	// stale timers do nothing
@@ -87,6 +90,8 @@ private:
 	void schedule();
 	void stretch_done(uint32_t request_id, uint64_t step_no, uint64_t stretch_no);	// a stretch of a step computed
 	void head_done(uint32_t request_id);
+	void copy(uint32_t request_id, uint32_t kv_cache_version, uint8_t kind, size_t bytes);
+	void copy_done(uint32_t request_id);
 	void finish(uint32_t request_id);
 	void late_callback(const FakeStep &r);	// PlantedBugs::forgotten_answer
 	// the storage reading a step's rows of T tokens of both tables, a read a row (the runtime's RowReader)

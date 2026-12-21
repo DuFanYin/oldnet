@@ -157,7 +157,7 @@ void ShardSlot::read(const Ask &a)
 	}
 	runner = std::make_unique<Runner>(*model, be);
 	// a value's name holds the number of its all-reduce in a step in a byte (protocol/msg.h), below the head's
-	const size_t allreduces = runner->plan().allreduces.size();
+	const size_t allreduces = runner->plan()->allreduces.size();
 	if (plan.layout.P > 1 && allreduces >= head_allreduce)
 		throw std::runtime_error(std::format("node: shard {}: {} all-reduces a step: a value's name numbers them 0 to {}, the head's {}", a.shard, allreduces,
 		    head_allreduce - 1, head_allreduce));
@@ -202,11 +202,11 @@ void ShardSlot::read(const Ask &a)
 	const ShardSpec s = spec;
 	cpu.unlock();
 	trim_memory();		// what the load used and freed goes back to the system
-	if (!shared->storage_wait(tensors, (uint64_t)read, device_ns() - t0, [&](uint64_t until) {
-			   const uint64_t now = device_ns();
-			   return until <= now || wait_ns(until - now, a.no);
-		   }))		// the model file stands for the storage: its read is part of the storage's time
-		return;			// a newer load
+	// the model file stands for the storage: its read is part of the storage's time, a load's in the storage's queue
+	const uint64_t all = shared->storage.ns(tensors, (uint64_t)read), host = device_ns() - t0;
+	if (shared->storage.on() && shared->storage_wait(device::StorageTier::others, device_ns(), all > host ? all - host : 0,
+							 [&] { return wait_ns(0, a.no); }) == 0)
+		return;		// a newer load
 	logf("loaded shard {} (layers {}-{}, rows {}-{} of the head, {:.2f} GiB; the tables' rows read {}) in {:.1f} s",
 	     a.shard, s.first, s.last, s.head_lo, s.head_hi, read / 1073741824.0,
 	     !plan.layout.reads_tables(plan.layout.stage(a.shard))	    ? "nowhere"

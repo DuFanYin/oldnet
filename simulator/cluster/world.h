@@ -3,6 +3,7 @@
 // the report.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -19,7 +20,8 @@ namespace simulator {
 
 struct Machine;
 
-struct World : EventQueue {
+struct World {
+	EventQueue queue;		// time: the events due
 	protocol::Layout layout;
 	protocol::Link link;		// what the protocol knows of its link: the network's, its core's costs
 	protocol::Settings set;
@@ -62,11 +64,10 @@ struct World : EventQueue {
 	double stretch_ns(int g, int T) const;			// a stretch of compute of a step of T tokens on stage g
 	double slowest_stretch_ns(int T) const;
 	size_t kv_cache_bytes(int32_t n_past) const;
-	size_t checkpoint_most() const { return kv_cache_bytes((int32_t)host.model.kv_cache_pos); }
+	size_t checkpoint_most() const { return kv_cache_bytes(set.n_ctx); }	// a KV cache of every position (Settings::n_ctx)
 
 	World(const protocol::Layout &l, const protocol::Link &k, const protocol::Settings &s, const SimulationConfig &h, uint64_t seed);
-	virtual ~World() = default;
-	virtual void after_event(Machine &) {}	// after each input of a node's process: the cluster checks it
+	std::function<void(Machine &)> after_event;	// after each input of a node's process: the cluster checks it (none: nothing)
 };
 
 }	// namespace simulator

@@ -88,7 +88,7 @@ struct Reads {
 		std::unique_lock<std::mutex> l(m);
 		const int want = n + 1;
 		l.unlock();
-		s.checkpoint_read(r, q, st);
+		s.checkpoint_read(r, q, st, false);
 		l.lock();
 		cv.wait(l, [&] { return n >= want; });
 		got = data;
@@ -96,8 +96,8 @@ struct Reads {
 	}
 };
 
-// A store's checkpoints written, as it tells them (Done::written, from the writer's thread): which, and waited for. The
-// writer does what it is given in order, so a checkpoint put after a drop is written once the drop is done. Made before
+// A store's checkpoints written, as it tells them (Done::written, from the storage's thread): which, and waited for. The
+// writes go in the order asked, so a checkpoint put after a drop is written once the drop is done. Made before
 // the store, as Reads.
 struct Writes {
 	std::mutex m;
@@ -132,7 +132,7 @@ struct Writes {
 }	// namespace
 
 // A checkpoint not written yet is read from memory, and once written from the file. A read goes before the writes waiting
-// to be done. The storage takes 200 ms an access, so the writer is busy with one while the next ones wait.
+// to be done. The storage takes 200 ms an access, so it is busy with one while the next ones wait.
 TEST(checkpoint_read_before_written)
 {
 	const RunDir rd;
@@ -157,7 +157,7 @@ TEST(checkpoint_read_before_written)
 	CHECK(reads.get(s, 1, 2, 3, got) && got == want && !w.has(6));	// a read does not wait for the writes waiting
 }
 
-// An incarnation learnt is written at once, and the next start goes on from it
+// An incarnation learnt is written in its turn, before the store ends, and the next start goes on from it
 TEST(incarnation_put)
 {
 	const RunDir rd;
@@ -173,8 +173,8 @@ TEST(incarnation_put)
 	CHECK(s.incarnation == 8);
 }
 
-// A checkpoint dropped, or put again, before it is written is not written; one dropped once written is deleted. The
-// storage takes 200 ms an access, one storage piece each.
+// A checkpoint dropped, or put again, before it is written is not written; one dropped once written is deleted, and
+// each drop deletes in its turn. The storage takes 200 ms an access, one storage piece each.
 TEST(checkpoint_dropped_or_put_again)
 {
 	const RunDir rd;
@@ -196,9 +196,9 @@ TEST(checkpoint_dropped_or_put_again)
 	s.checkpoint_drop(1, 0, 3);
 	CHECK(s.checkpoint_put(1, 0, 3, std::vector<char>(second)));
 	w.wait(3);
-	// at most the two it was busy with and the one put again over: neither the dropped one nor the one it replaced (an
-	// access whose write took the host 200 ms or more waits for no piece)
-	CHECK(slow.storage_counts().pieces <= 3);
+	// at most the two it was busy with, the one put again over, and the two deletes, an access each: neither the dropped
+	// one nor the one it replaced (an access whose write took the host 200 ms or more waits for no piece)
+	CHECK(slow.storage_counts().pieces <= 5);
 	CHECK(gone(d + "/n0/checkpoints/1_0_2"));
 	CHECK(file_is(d + "/n0/checkpoints/1_0_3", second));
 	CHECK(s.checkpoint_put(1, 0, 1, bytes(1000, 'a')));
@@ -317,7 +317,7 @@ TEST(checkpoint_read_stops_at_the_end)
 	CHECK(s->held.size() == 1);
 	std::atomic<int> told{ 0 };
 	s->start({ [&](uint32_t, int, int32_t, bool, std::vector<char> &&) { told++; }, {} });
-	s->checkpoint_read(1, 0, 1);
+	s->checkpoint_read(1, 0, 1, false);
 	usleep(200000);					// reading
 	const uint64_t t0 = device_ns();
 	delete s;
@@ -333,7 +333,7 @@ TEST(checkpoint_read_stops_at_the_end)
 // (they stand for the shard's: the model file has its weights). Once said stored, the shard is held, through a restart
 // too. The storage takes 1 MB/s and 200 ms an access here
 // A stage's tables' rows read for a node that asked them (NodeStorage::rows_read): as the compute side reads them of the
-// model's files (Done::rows_of), on the writer's thread before the writes, at the device's storage's time for a read a
+// model's files (Done::rows_of), on the storage's thread before the writes (a step's read), at the device's storage's time for a read a
 // row; told (Done::rows_read) with the request, stage and step they are of; one that cannot be read, told so, not read
 TEST(rows_read)
 {

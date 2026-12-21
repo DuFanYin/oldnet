@@ -131,7 +131,6 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 		}
 		closedir(d);
 	}
-	writer = std::thread(&DiskStorage::write_loop, this);
 }
 
 bool DiskStorage::set_stores(const std::set<int> &s)
@@ -158,52 +157,70 @@ bool DiskStorage::holds(int shard) const
 	return stores.count(shard) > 0;
 }
 
+// A request of its own in the device's storage's queue: start runs on the storage's thread when the request has the
+// storage, and says how many reads or writes of how many bytes the device does for it (the host's own time in it is
+// within the device's: its pieces start before it). done runs on that thread once the device has done it
+uint64_t DiskStorage::ask(StorageTier tier, std::function<std::pair<uint64_t, uint64_t>()> start, std::function<void()> done)
+{
+	return shared.storage_ask(tier, device_ns(), [this, start = std::move(start)] {
+		const auto [ops, bytes] = start();
+		return shared.storage.ns(ops, bytes);
+	}, [done = std::move(done)](uint64_t) { done(); }, this);
+}
+
+// a shard's range: its bytes stand for the shard's (the model file has them)
 void DiskStorage::shard_read(int shard, int range, uint64_t, size_t bytes)
 {
-	{
-		std::lock_guard<std::mutex> g(wmu);
-		StorageRead r;
-		r.what = StorageRead::What::range;
-		r.shard = shard;
-		r.range = range;
-		r.bytes = bytes;
-		reads.push_back(std::move(r));
-	}
-	wcv.notify_one();
+	ask(StorageTier::others, [bytes] { return std::pair<uint64_t, uint64_t>{ 1, bytes }; }, [this, shard, range, bytes] {
+		std::vector<char> data(bytes, (char)(shard * 31 + range));
+		if (done.range_read)
+			done.range_read(shard, range, true, std::move(data));
+	});
 }
 
+// read of the model's files, which stand for the storage, a read a row
 void DiskStorage::rows_read(uint32_t request_id, int g, int32_t step, int T, std::vector<int32_t> &&tokens)
 {
-	{
-		std::lock_guard<std::mutex> l(wmu);
-		StorageRead r;
-		r.what = StorageRead::What::rows;
-		r.request_id = request_id;
-		r.shard = g;
-		r.step = step;
-		r.T = T;
-		r.tokens = std::move(tokens);
-		reads.push_back(std::move(r));
-	}
-	wcv.notify_one();
+	struct Read {
+		std::vector<int32_t> tokens;
+		std::vector<char> data;
+		bool ok = false;
+	};
+	auto r = std::make_shared<Read>();
+	r->tokens = std::move(tokens);
+	ask(StorageTier::step, [this, r, g, T] {
+		uint64_t rows = 0;
+		r->ok = done.rows_of && done.rows_of(g, T, r->tokens, r->data, rows);
+		return std::pair<uint64_t, uint64_t>{ r->ok ? rows : 0, r->ok ? r->data.size() : 0 };
+	}, [this, r, request_id, g, step] {
+		if (done.rows_read)
+			done.rows_read(request_id, g, step, r->ok, std::move(r->data));
+	});
 }
 
+// its time taken, its bytes not kept (the model file has them)
 void DiskStorage::shard_write(int shard, int range, uint64_t, std::vector<char> &&data)
 {
-	{
-		std::lock_guard<std::mutex> g(wmu);
-		ops.push_back(StorageOp{ StorageOp::What::range, ++next_id, "", std::make_shared<const std::vector<char>>(std::move(data)), 0, shard, range });
-	}
-	wcv.notify_one();
+	const uint64_t bytes = data.size();
+	ask(StorageTier::write, [bytes] { return std::pair<uint64_t, uint64_t>{ 1, bytes }; }, [this, shard, range] {
+		if (done.range_written)
+			done.range_written(shard, range);
+	});
 }
 
+// held from now on; the file that says so written in its turn
 void DiskStorage::shard_stored(int shard)
 {
 	{
-		std::lock_guard<std::mutex> g(wmu);
-		ops.push_back(StorageOp{ StorageOp::What::stored, ++next_id, "", nullptr, 0, shard });
+		std::lock_guard<std::mutex> g(mu);
+		stores.insert(shard);
 	}
-	wcv.notify_one();
+	ask(StorageTier::write, [this, shard] {
+		const std::set<int> s = shards();
+		if (!set_stores(s))
+			log_own(std::format("cannot write {}/stores (shard {} stored)", dir, shard));
+		return std::pair<uint64_t, uint64_t>{ 1, 0 };
+	}, [] {});
 }
 
 void DiskStorage::start(Done d)
@@ -213,13 +230,7 @@ void DiskStorage::start(Done d)
 
 DiskStorage::~DiskStorage()
 {
-	{
-		std::lock_guard<std::mutex> g(wmu);
-		stop = true;
-	}
-	wcv.notify_all();
-	if (writer.joinable())
-		writer.join();
+	shared.storage_forget(this);
 }
 
 std::string DiskStorage::checkpoint_path(uint32_t request_id, int shard, int32_t step) const
@@ -231,18 +242,46 @@ bool DiskStorage::checkpoint_put(uint32_t request_id, int shard, int32_t step, s
 {
 	auto d = std::make_shared<const std::vector<char>>(std::move(data));
 	const std::string p = checkpoint_path(request_id, shard, step);
-	{
-		std::lock_guard<std::mutex> g(wmu);
-		auto it = unwritten.find(p);
-		const size_t others = unwritten_bytes - (it != unwritten.end() ? it->second.second->size() : 0);
-		if (others > 0 && others + d->size() > max_unwritten)
-			return false;
-		const uint64_t id = ++next_id;
-		unwritten[p] = { id, d };
-		unwritten_bytes = others + d->size();
-		ops.push_back(StorageOp{ StorageOp::What::checkpoint, id, p, d, request_id, shard, step });
-	}
-	wcv.notify_one();
+	std::lock_guard<std::mutex> g(wmu);
+	auto it = unwritten.find(p);
+	const size_t others = unwritten_bytes - (it != unwritten.end() ? it->second.first->size() : 0);
+	if (others > 0 && others + d->size() > max_unwritten)
+		return false;
+	if (it != unwritten.end())	// put again: the one before is not written
+		shared.storage_cancel(it->second.second);
+	struct Write {
+		bool ok = false;
+		uint64_t ns = 0;
+	};
+	auto w = std::make_shared<Write>();
+	const uint64_t id = ask(StorageTier::write, [this, p, d, w] {
+		const uint64_t t = device_ns();
+		w->ok = write_whole(p, d->data(), d->size());
+		w->ns = device_ns() - t;	// the write itself: the rate's wait is no slow storage
+		return std::pair<uint64_t, uint64_t>{ w->ok ? 1 : 0, w->ok ? d->size() : 0 };
+	}, [this, p, d, w, request_id, shard, step] {
+		size_t left;
+		bool still = false;	// the one put: not dropped or put again meanwhile
+		{
+			std::lock_guard<std::mutex> l(wmu);
+			auto u = unwritten.find(p);
+			if (u != unwritten.end() && u->second.first == d) {
+				unwritten_bytes -= d->size();
+				unwritten.erase(u);
+				still = true;
+			}
+			left = unwritten.size();
+		}
+		if (w->ok && still && done.written)
+			done.written(request_id, shard, step);
+		const std::string name = p.substr(p.rfind('/') + 1);
+		if (!w->ok)
+			log_own(std::format("checkpoint {} ({} bytes) could not be written", name, d->size()));
+		else if (w->ns >= slow_write_ns)
+			log_own(std::format("checkpoint {} ({} bytes) written in {:.3f} s, {} waiting", name, d->size(), w->ns / 1e9, left));
+	});
+	unwritten[p] = { d, id };
+	unwritten_bytes = others + d->size();
 	return true;
 }
 
@@ -253,45 +292,51 @@ bool DiskStorage::checkpoint_room(size_t incoming, size_t bytes) const
 	return before == 0 || before + bytes <= max_unwritten;
 }
 
-void DiskStorage::checkpoint_read(uint32_t request_id, int shard, int32_t step)
+// One not written yet is read from memory, at once; else in the storage's turn, a step's when this node starts from it,
+// else another node's (one asked again to start from goes in that turn)
+void DiskStorage::checkpoint_read(uint32_t request_id, int shard, int32_t step, bool start)
 {
 	const std::string p = checkpoint_path(request_id, shard, step);
+	const StorageTier tier = start ? StorageTier::step : StorageTier::others;
 	std::shared_ptr<const std::vector<char>> mem;
 	{
 		std::lock_guard<std::mutex> g(wmu);
-		auto it = unwritten.find(p);
-		if (it != unwritten.end())
-			mem = it->second.second;
-		else {
-			StorageRead r;
-			r.request_id = request_id;
-			r.shard = shard;
-			r.step = step;
-			reads.push_back(std::move(r));
+		if (auto it = unwritten.find(p); it != unwritten.end())
+			mem = it->second.first;
+		else if (auto r = reading.find(p); r != reading.end()) {
+			shared.storage_raise(r->second, tier);
+			return;
+		} else {
+			auto data = std::make_shared<std::vector<char>>();
+			auto ok = std::make_shared<bool>(false);
+			reading[p] = ask(tier, [p, data, ok] {
+				*ok = read_whole(p, *data);
+				return std::pair<uint64_t, uint64_t>{ *ok ? 1 : 0, *ok ? data->size() : 0 };
+			}, [this, p, data, ok, request_id, shard, step] {
+				{
+					std::lock_guard<std::mutex> l(wmu);
+					reading.erase(p);
+				}
+				if (done.read)
+					done.read(request_id, shard, step, *ok, std::move(*data));
+			});
+			return;
 		}
-	}
-	if (!mem) {
-		wcv.notify_one();
-		return;
 	}
 	if (done.read)		// not written yet: from memory
 		done.read(request_id, shard, step, true, std::vector<char>(*mem));
-}
-
-bool DiskStorage::until_or_end(uint64_t until)
-{
-	const uint64_t now = device_ns();
-	std::unique_lock<std::mutex> l(wmu);
-	return !wcv.wait_for(l, std::chrono::nanoseconds(host_span(until > now ? until - now : 0)), [&] { return stop; });
 }
 
 // An incarnation learnt from the other nodes (this storage was wiped): the next start goes on from it
 void DiskStorage::incarnation_put(uint32_t v)
 {
 	incarnation = v;
-	const std::string s = std::to_string(v) + "\n";
-	if (!write_whole(dir + "/incarnation", s.data(), s.size()))
-		log_own("cannot write " + dir + "/incarnation");
+	ask(StorageTier::write, [this, v] {
+		const std::string s = std::to_string(v) + "\n";
+		if (!write_whole(dir + "/incarnation", s.data(), s.size()))
+			log_own("cannot write " + dir + "/incarnation");
+		return std::pair<uint64_t, uint64_t>{ 1, 0 };
+	}, [] {});
 }
 
 void DiskStorage::checkpoint_drop(uint32_t request_id, int shard, int32_t step)
@@ -301,105 +346,15 @@ void DiskStorage::checkpoint_drop(uint32_t request_id, int shard, int32_t step)
 		std::lock_guard<std::mutex> g(wmu);
 		auto it = unwritten.find(p);
 		if (it != unwritten.end()) {
-			unwritten_bytes -= it->second.second->size();
+			unwritten_bytes -= it->second.first->size();
+			shared.storage_cancel(it->second.second);
 			unwritten.erase(it);
 		}
-		ops.push_back(StorageOp{ StorageOp::What::unlink, ++next_id, p, nullptr });
 	}
-	wcv.notify_one();
-}
-
-void DiskStorage::write_loop()
-{
-	for (;;) {
-		StorageOp op;
-		{
-			std::unique_lock<std::mutex> l(wmu);
-			wcv.wait(l, [&] { return stop || !reads.empty() || !ops.empty(); });
-			if (!stop && !reads.empty()) {	// a read first: the node waits for it, not for the writes
-				const StorageRead r = std::move(reads.front());
-				reads.pop_front();
-				l.unlock();
-				if (r.what == StorageRead::What::rows) {	// read of the model's files, which stand for the storage, a read a row
-					std::vector<char> data;
-					uint64_t rows = 0;
-					const uint64_t t = device_ns();
-					const bool ok = done.rows_of && done.rows_of(r.shard, r.T, r.tokens, data, rows);
-					if (ok && !shared.storage_wait(rows, data.size(), device_ns() - t, [this](uint64_t u) { return until_or_end(u); }))
-						continue;
-					if (done.rows_read)
-						done.rows_read(r.request_id, r.shard, r.step, ok, std::move(data));
-					continue;
-				}
-				if (r.what == StorageRead::What::range) {	// a shard's range: its bytes stand for the shard's (the model file has them)
-					if (!shared.storage_wait(1, r.bytes, 0, [this](uint64_t u) { return until_or_end(u); }))
-						continue;
-					std::vector<char> data(r.bytes, (char)(r.shard * 31 + r.range));
-					if (done.range_read)
-						done.range_read(r.shard, r.range, true, std::move(data));
-					continue;
-				}
-				std::vector<char> data;
-				const uint64_t t = device_ns();
-				const bool ok = read_whole(checkpoint_path(r.request_id, r.shard, r.step), data);
-				if (ok && !shared.storage_wait(1, data.size(), device_ns() - t, [this](uint64_t u) { return until_or_end(u); }))
-					continue;	// ended meanwhile: of no use now
-				if (done.read)
-					done.read(r.request_id, r.shard, r.step, ok, std::move(data));
-				continue;
-			}
-			if (ops.empty())	// ended: the reads asked are of no use now
-				return;
-			op = std::move(ops.front());
-			ops.pop_front();
-			if (op.what == StorageOp::What::checkpoint) {
-				auto it = unwritten.find(op.path);
-				if (it == unwritten.end() || it->second.first != op.id)	// dropped or put again
-					continue;
-			}
-		}
-		if (op.what == StorageOp::What::unlink) {
-			unlink(op.path.c_str());
-		} else if (op.what == StorageOp::What::range) {	// its time taken, its bytes not kept (the model file has them)
-			shared.storage_wait(1, op.data->size(), 0);
-			if (done.range_written)
-				done.range_written(op.shard, op.step);
-		} else if (op.what == StorageOp::What::stored) {
-			std::set<int> s = shards();
-			s.insert(op.shard);
-			if (!set_stores(s))
-				log_own(std::format("cannot write {}/stores (shard {} stored)", dir, op.shard));
-		} else {
-			const uint64_t t = device_ns();
-			const bool ok = write_whole(op.path, op.data->data(), op.data->size());
-			const uint64_t ns = device_ns() - t;	// the write itself: the rate's wait is no slow storage
-			if (ok)
-				shared.storage_wait(1, op.data->size(), ns);
-			size_t left;
-			bool still = false;	// the one put: not dropped or put again meanwhile
-			{
-				std::lock_guard<std::mutex> g(wmu);
-				auto it = unwritten.find(op.path);
-				if (it != unwritten.end() && it->second.first == op.id) {
-					unwritten_bytes -= it->second.second->size();
-					unwritten.erase(it);
-					still = true;
-				}
-				left = unwritten.size();
-			}
-			if (ok && still && done.written)
-				done.written(op.request_id, op.shard, op.step);
-			const std::string name = op.path.substr(op.path.rfind('/') + 1);
-			std::string buf;
-			if (!ok)
-				buf = std::format("checkpoint {} ({} bytes) could not be written", name, op.data->size());
-			else if (ns >= slow_write_ns)
-				buf = std::format("checkpoint {} ({} bytes) written in {:.3f} s, {} waiting", name,
-					 op.data->size(), ns / 1e9, left);
-			if (!buf.empty())
-				log_own(buf);
-		}
-	}
+	ask(StorageTier::write, [p] {
+		unlink(p.c_str());
+		return std::pair<uint64_t, uint64_t>{ 1, 0 };
+	}, [] {});
 }
 
 }	// namespace runtime

@@ -22,9 +22,9 @@ static bool parse_set(const SimulatedCluster &sim, const std::string &s, std::se
 		int a, b, k = -1;
 		if (item == "c" || item == "r")
 			for (size_t c = 0; c < sim.requesters.size(); c++)
-				out.insert(item == "r" ? 2 * sim.layout.N + (int)c : layout_first_coordinator(sim.layout, (uint32_t)c + 1));
+				out.insert(item == "r" ? 2 * sim.world.layout.N + (int)c : layout_first_coordinator(sim.world.layout, (uint32_t)c + 1));
 		else if ((item[0] == 'c' || item[0] == 'r') && sscanf(item.c_str() + 1, "%d%n", &a, &k) == 1 && k + 1 == len)
-			out.insert(item[0] == 'r' ? 2 * sim.layout.N + a : layout_first_coordinator(sim.layout, (uint32_t)a + 1));
+			out.insert(item[0] == 'r' ? 2 * sim.world.layout.N + a : layout_first_coordinator(sim.world.layout, (uint32_t)a + 1));
 		else if (k = -1, sscanf(item.c_str(), "%d-%d%n", &a, &b, &k) == 2 && k == len && a <= b)
 			for (int x = a; x <= b; x++)
 				out.insert(x);
@@ -56,8 +56,8 @@ bool schedule(SimulatedCluster *sim, const std::string &f, double &last)
 		return false;
 	const bool span = nt == 2 && t2 > t1;
 	auto on = [sim](double t, std::function<void()> fn) {
-		sim->at(s_ns(t), [sim, fn = std::move(fn)] {
-			if (!sim->frozen)
+		sim->world.queue.at(s_ns(t), [sim, fn = std::move(fn)] {
+			if (!sim->world.frozen)
 				fn();
 		});
 	};
@@ -65,7 +65,7 @@ bool schedule(SimulatedCluster *sim, const std::string &f, double &last)
 	// coordinator, is refused rather than read as its first number
 	const bool node = kind == "kill" || kind == "restart" || kind == "wipe" || kind == "stop" || kind == "corrupt";
 	std::set<int> ns;
-	if (node && (!parse_set(*sim, arg, ns) || *ns.begin() < 0 || *ns.rbegin() >= sim->layout.N))
+	if (node && (!parse_set(*sim, arg, ns) || *ns.begin() < 0 || *ns.rbegin() >= sim->world.layout.N))
 		return false;
 	last = std::max(last, span ? t2 : t1);
 	if (kind == "kill")
@@ -120,10 +120,10 @@ bool schedule(SimulatedCluster *sim, const std::string &f, double &last)
 		const double frac = atof(arg.c_str());
 		on(t1, [sim, frac] {
 			std::vector<int> up;
-			for (int i = 0; i < sim->layout.N; i++)
-				if (sim->nodes[i].power != Power::off)
+			for (int i = 0; i < sim->world.layout.N; i++)
+				if (sim->nodes[i].machine.power != Power::off)
 					up.push_back(i);
-			const int k = (int)(frac * sim->layout.N + 0.5);
+			const int k = (int)(frac * sim->world.layout.N + 0.5);
 			for (int i = 0; i < k && !up.empty(); i++) {
 				const size_t j = sim->rng_fault.next() % up.size();
 				sim->power_off(up[j]);

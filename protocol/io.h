@@ -193,8 +193,9 @@ struct NodeStorage {
 	virtual bool checkpoint_room(size_t /*incoming*/, size_t /*bytes*/) const { return false; }
 	// reads a checkpoint off the node's loop, so that a slow storage holds up no message and no step; the
 	// node is told by Node::checkpoint_read_done, later (never from within this call), whether it
-	// could be read, and its bytes
-	virtual void checkpoint_read(uint32_t, int /*shard*/, int32_t /*step*/) {}
+	// could be read, and its bytes. start: this node starts from it, a step waits for it (else another node does,
+	// or a copy: device/storage.h, StorageTier); asked again with start, one being read goes as such
+	virtual void checkpoint_read(uint32_t, int /*shard*/, int32_t /*step*/, bool /*start*/) {}
 	virtual void checkpoint_drop(uint32_t, int, int32_t) {}
 	// (a checkpoint put is written: the node is told by Node::checkpoint_written, later, never from
 	// within checkpoint_put; one dropped or put again before it is written is not told of)

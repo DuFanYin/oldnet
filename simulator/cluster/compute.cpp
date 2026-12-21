@@ -7,6 +7,7 @@
 // protocol a little later, as the runtime's do (FakeModel::cb_ms).
 #include "simulator/cluster/compute.h"
 #include "simulator/cluster/fake_model.h"
+#include "device/memory.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -59,7 +60,7 @@ void FakeCompute::compute(StepJob &&j)
 				  r.job.rows.size(), given ? w.host.model.rows_bytes(r.job.T) : 0));
 	if (!bad && w.layout.reads_tables(g) && !given) {
 		if (const uint64_t ns = rows_read_ns(r.job.T)) {
-			rows = m.storage_reserve(w.now, ns) - w.now;
+			rows = ns;
 			r.ready = false;
 		}
 	} else if (!bad && given)
@@ -71,13 +72,13 @@ void FakeCompute::compute(StepJob &&j)
 		r.allreduce = handoff_allreduce;
 		r.own = 0;
 		m.answer([this, epoch = load_epoch, request_id, kv_cache_version = r.job.kv_cache_version, step = r.job.step](Node &k) {
-			k.partial_out(w.now, epoch, request_id, kv_cache_version, step, handoff_allreduce, {}, 0);
+			k.partial_out(w.queue.now, epoch, request_id, kv_cache_version, step, handoff_allreduce, {}, 0);
 		});
 	}
 	const uint64_t no = r.no;
 	steps[request_id] = std::move(r);
-	if (rows)
-		m.later_for(*rows, [this, request_id, no] {
+	if (rows)	// a step's read in the storage's queue
+		m.storage_ask(device::StorageTier::step, [ns = *rows] { return ns; }, [this, request_id, no] {
 			auto it = steps.find(request_id);
 			if (it != steps.end() && it->second.no == no) {
 				it->second.ready = true;
@@ -122,18 +123,18 @@ void FakeCompute::schedule()
 {
 	if (!busy)	// no low work on the core until a stretch begins
 		m.core.low_none();
-	if (loading || (steps.empty() && heads.empty()))
+	if (loading || (steps.empty() && heads.empty() && copies.empty()))
 		return;
 	bool held = false;		// the broken compute side: a step begun keeps the others out
 	if (w.host.bugs.hold)
-		for (const auto *mp : { &heads, &steps })
+		for (const auto *mp : { &copies, &heads, &steps })
 			for (const auto &[k, r] : *mp)
 				held = held || r.begun;
 	auto before = [](const FakeStep &a, const FakeStep &b) {
 		return step_claim(a.job.T, a.job.request_id) < step_claim(b.job.T, b.job.request_id);
 	};
 	FakeStep *pick = nullptr;
-	for (auto *mp : { &heads, &steps })
+	for (auto *mp : { &copies, &heads, &steps })
 		for (auto &[k, r] : *mp)
 			if (r.ready && (!held || r.begun) && (!pick || before(r, *pick)))
 				pick = &r;
@@ -141,12 +142,12 @@ void FakeCompute::schedule()
 		return;
 	if (busy) {		// a step forgotten meanwhile ends its stretch
 		FakeStep *cur = nullptr;
-		for (auto *mp : { &heads, &steps })
+		for (auto *mp : { &copies, &heads, &steps })
 			if (auto it = mp->find(running); it != mp->end() && it->second.no == running_no)
 				cur = &it->second;
-		if (w.host.bugs.hold || !cur || !before(*pick, *cur))
+		if (w.host.bugs.hold || !cur || cur->copy || !before(*pick, *cur))	// a copy is not cut: the runtime's holds the CPU
 			return;
-		cur->left = piece_dt - std::min(piece_dt, m.core.idle(piece_start, w.now));	// what the core had for it so far
+		cur->left = piece_dt - std::min(piece_dt, m.core.idle(piece_start, w.queue.now));	// what the core had for it so far
 		cur->cut = true;
 		cur->ready = true;
 		busy = false;
@@ -154,7 +155,7 @@ void FakeCompute::schedule()
 	}
 	FakeStep &r = *pick;
 	const uint32_t request_id = r.job.request_id;
-	if (!r.begun && !r.head)
+	if (!r.begun && !r.head && !r.copy)
 		begin(r);
 	r.ready = false;
 	busy = true;
@@ -164,14 +165,16 @@ void FakeCompute::schedule()
 	r.begun = true;
 	const int g = w.layout.stage(shard);
 	const double stretches = !r.head && w.hands_off(g) && r.allreduces_done == w.own_allreduces(g) ? 2 : 1;	// the last, about the handoff
+	// a copy: its bytes read and written at the device's memory bandwidth, as the runtime charges it (device/memory.h)
 	const uint64_t dt = r.cut ? r.left
-				  : (uint64_t)((r.head ? w.host.model.head_ms * 1e6 : stretches * w.stretch_ns(g, r.job.T)) * (w.slow.empty() ? 1.0 : w.slow[m.id]));
+			    : r.copy ? device::roofline(0, 0, device::copied(r.copy_bytes), w.host.device.gbs)
+				     : (uint64_t)((r.head ? w.host.model.head_ms * 1e6 : stretches * w.stretch_ns(g, r.job.T)) * (w.slow.empty() ? 1.0 : w.slow[m.id]));
 	r.cut = false;
-	m.core.low_from(w.now);
-	piece_start = w.now;
+	m.core.low_from(w.queue.now);
+	piece_start = w.queue.now;
 	piece_dt = dt;
-	piece_end = m.core.low_end(w.now, dt);
-	m.later_for(piece_end - w.now, [this, request_id, step_no, stretch_no] { stretch_done(request_id, step_no, stretch_no); });
+	piece_end = m.core.low_end(w.queue.now, dt);
+	m.later_for(piece_end - w.queue.now, [this, request_id, step_no, stretch_no] { stretch_done(request_id, step_no, stretch_no); });
 }
 
 void FakeCompute::begin(FakeStep &r)
@@ -194,12 +197,17 @@ void FakeCompute::stretch_done(uint32_t request_id, uint64_t step_no, uint64_t s
 {
 	if (!busy || stretch != stretch_no)
 		return;
-	if (const uint64_t e = m.core.low_end(piece_start, piece_dt); e > w.now) {
+	if (const uint64_t e = m.core.low_end(piece_start, piece_dt); e > w.queue.now) {
 		piece_end = e;
-		m.later_for(e - w.now, [this, request_id, step_no, stretch_no] { stretch_done(request_id, step_no, stretch_no); });
+		m.later_for(e - w.queue.now, [this, request_id, step_no, stretch_no] { stretch_done(request_id, step_no, stretch_no); });
 		return;
 	}
 	busy = false;
+	if (auto c = copies.find(request_id); c != copies.end() && c->second.no == step_no) {
+		copy_done(request_id);
+		schedule();
+		return;
+	}
 	if (auto h = heads.find(request_id); h != heads.end() && h->second.no == step_no) {
 		head_done(request_id);
 		schedule();
@@ -236,8 +244,8 @@ void FakeCompute::stretch_done(uint32_t request_id, uint64_t step_no, uint64_t s
 	m.answer([this, epoch, request_id, kv_cache_version, step, allreduce, own = r.own, partial = std::move(partial),
 		  input = std::move(input)](Node &k) mutable {
 		if (allreduce == head_allreduce)
-			k.hidden_out(w.now, epoch, request_id, kv_cache_version, step, std::move(input));
-		k.partial_out(w.now, epoch, request_id, kv_cache_version, step, allreduce, std::move(partial), own);
+			k.hidden_out(w.queue.now, epoch, request_id, kv_cache_version, step, std::move(input));
+		k.partial_out(w.queue.now, epoch, request_id, kv_cache_version, step, allreduce, std::move(partial), own);
 	});
 	schedule();
 }
@@ -288,7 +296,7 @@ void FakeCompute::add(uint32_t request_id, uint32_t kv_cache_version, int32_t st
 	const uint32_t epoch = load_epoch;
 	m.later_for(0, [this, epoch, request_id, kv_cache_version, step, allreduce, s = out]() mutable {
 		m.protocol_call([this, epoch, request_id, kv_cache_version, step, allreduce, s = std::move(s)]() mutable {
-			m.device->node.sum_out(w.now, epoch, request_id, kv_cache_version, step, allreduce, std::move(s));
+			m.device->node.sum_out(w.queue.now, epoch, request_id, kv_cache_version, step, allreduce, std::move(s));
 		});
 	});
 	sum_in(request_id, kv_cache_version, step, allreduce, std::move(out));
@@ -319,7 +327,7 @@ void FakeCompute::add_slice(uint32_t request_id, uint32_t kv_cache_version, int3
 	const uint32_t epoch = load_epoch;
 	m.later_for(0, [this, epoch, request_id, kv_cache_version, step, allreduce, s = std::move(out)]() mutable {
 		m.protocol_call([this, epoch, request_id, kv_cache_version, step, allreduce, s = std::move(s)]() mutable {
-			m.device->node.sum_out(w.now, epoch, request_id, kv_cache_version, step, allreduce, std::move(s));
+			m.device->node.sum_out(w.queue.now, epoch, request_id, kv_cache_version, step, allreduce, std::move(s));
 		});
 	});
 }
@@ -386,15 +394,15 @@ void FakeCompute::finish(uint32_t request_id)
 		d.token = w.layout.S < 2 ? simulator::head(simulator::digest_of_bytes(simulator::head_input(r.acc), w.host.model.head_in_bytes), 0, 1, w.host.model.vocab).token
 				      : r.token;
 	}
-	w.last_work = w.now;
+	w.last_work = w.queue.now;
 	const uint32_t epoch = load_epoch, kv_cache_version = r.job.kv_cache_version;
 	const int32_t step = r.job.step;
 	m.answer([this, epoch, request_id, kv_cache_version, step, d = std::move(d), handed = std::move(handed), handoff = std::move(handoff)](Node &k) mutable {
 		if (!handed.empty())
-			k.hidden_out(w.now, epoch, request_id, kv_cache_version, step, std::move(handed));
+			k.hidden_out(w.queue.now, epoch, request_id, kv_cache_version, step, std::move(handed));
 		if (!handoff.empty())
-			k.partial_out(w.now, epoch, request_id, kv_cache_version, step, handoff_allreduce, std::move(handoff), 0);
-		k.done(w.now, epoch, request_id, kv_cache_version, step, std::move(d));
+			k.partial_out(w.queue.now, epoch, request_id, kv_cache_version, step, handoff_allreduce, std::move(handoff), 0);
+		k.done(w.queue.now, epoch, request_id, kv_cache_version, step, std::move(d));
 	});
 }
 
@@ -404,11 +412,11 @@ void FakeCompute::head_done(uint32_t request_id)
 	const FakeStep r = std::move(heads[request_id]);
 	heads.erase(request_id);
 	std::vector<char> best = argmax_bytes(simulator::head(simulator::digest(r.job.hidden), shard, w.layout.S, w.host.model.vocab));
-	w.last_work = w.now;
+	w.last_work = w.queue.now;
 	const uint32_t epoch = load_epoch;
 	const int32_t step = r.job.step;
 	m.answer([this, epoch, request_id, step, best = std::move(best)](Node &k) mutable {
-		k.head_made(w.now, epoch, request_id, step, std::move(best));
+		k.head_made(w.queue.now, epoch, request_id, step, std::move(best));
 	});
 }
 
@@ -429,18 +437,18 @@ void FakeCompute::late_callback(const FakeStep &r)
 			const int g = w.layout.stage(shard);
 			if (allreduce < w.own_allreduces(g)) {
 				const AllreduceBytes &b = w.allreduce_bytes[(size_t)g][(size_t)allreduce];
-				k.partial_out(w.now, epoch, job.request_id, job.kv_cache_version, job.step, (uint32_t)allreduce,
+				k.partial_out(w.queue.now, epoch, job.request_id, job.kv_cache_version, job.step, (uint32_t)allreduce,
 					      simulator::bytes(acc, (b.own + b.added) * job.T), b.own * job.T);
 			}
 			StepResult d;
 			if (!w.layout.last_stage(shard))
-				k.hidden_out(w.now, epoch, job.request_id, job.kv_cache_version, job.step,
+				k.hidden_out(w.queue.now, epoch, job.request_id, job.kv_cache_version, job.step,
 					     simulator::bytes(simulator::hidden(acc), w.handed_bytes() * job.T));
 			else if (job.final) {
 				d.has_token = true;
 				d.token = (int32_t)(acc % (uint64_t)w.host.model.vocab);
 			}
-			k.done(w.now, epoch, job.request_id, job.kv_cache_version, job.step, std::move(d));
+			k.done(w.queue.now, epoch, job.request_id, job.kv_cache_version, job.step, std::move(d));
 		});
 	});
 }
@@ -454,9 +462,10 @@ void FakeCompute::forget(uint32_t request_id)
 	kv_caches.erase(request_id);
 	steps.erase(request_id);
 	heads.erase(request_id);
+	copies.erase(request_id);
 }
 
-// asked between two steps: the KV cache's bytes, a little later
+// asked between two steps: the KV cache's bytes, once copied (the CPU taken, as by the runtime's)
 void FakeCompute::snapshot(uint32_t request_id, uint32_t kv_cache_version)
 {
 	Machine::Outside o(m);
@@ -464,23 +473,13 @@ void FakeCompute::snapshot(uint32_t request_id, uint32_t kv_cache_version)
 		w.log(std::format("node {}: WRONG: request {}'s state asked for {}", m.id, request_id,
 			 steps.count(request_id) ? "while a step of it is being computed" : "without its shard loaded"));
 	}
-	const uint32_t epoch = load_epoch;
-	// twice the KV cache's bytes at the device's memory bandwidth: read, and written into the snapshot
 	auto at = kv_caches.find(request_id);
-	const uint64_t ns = (uint64_t)(2.0 * (double)w.kv_cache_bytes(at == kv_caches.end() ? 0 : at->second.n_past) / w.host.device.gbs);
-	m.later_for(ns, [this, request_id, kv_cache_version, epoch] {
-		auto it = kv_caches.find(request_id);
-		if (load_epoch != epoch)
-			return;
-		const FakeKvCache kv = it == kv_caches.end() ? FakeKvCache{ 0, simulator::kv_cache0(shard, request_id) } : it->second;
-		m.answer([this, epoch, request_id, kv_cache_version, n_past = kv.n_past, blob = kv_cache_blob(shard, kv)](Node &k) mutable {
-			k.snapshot_ready(w.now, epoch, request_id, kv_cache_version, n_past, std::move(blob));
-		});
-	});
+	copy(request_id, kv_cache_version, 1, w.kv_cache_bytes(at == kv_caches.end() ? 0 : at->second.n_past));
 }
 
-// a KV cache put in place: bytes that are not a KV cache of this shard at that position are the protocol's error
-void FakeCompute::restore(uint32_t request_id, uint32_t, int32_t n_past, std::vector<char> &&blob)
+// a KV cache put in place, the CPU taken to copy it in before the request's next step: bytes that are not a KV cache of
+// this shard at that position are the protocol's error
+void FakeCompute::restore(uint32_t request_id, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob)
 {
 	Machine::Outside o(m);
 	auto r = steps.find(request_id);
@@ -500,6 +499,37 @@ void FakeCompute::restore(uint32_t request_id, uint32_t, int32_t n_past, std::ve
 		w.log(std::format("node {}: WRONG: request {} restored on shard {} at {} from {} bytes of shard {} at {}{}", m.id,
 			 request_id, shard, n_past, blob.size(), q, n, loading || !ok ? ", its shard not read" : ""));
 	}
+	copy(request_id, kv_cache_version, 2, blob.size());
+}
+
+// A KV cache's copy of `bytes` (kind: FakeStep::copy), on the CPU as a step of one token of its request: before the
+// request's steps, as the runtime does it in the request's turn
+void FakeCompute::copy(uint32_t request_id, uint32_t kv_cache_version, uint8_t kind, size_t bytes)
+{
+	FakeStep c;
+	c.job.request_id = request_id;
+	c.job.kv_cache_version = kv_cache_version;
+	c.job.T = 1;
+	c.copy = kind;
+	c.copy_bytes = bytes;
+	c.no = ++w.serial;
+	c.ready = true;
+	copies[request_id] = std::move(c);
+	schedule();
+}
+
+void FakeCompute::copy_done(uint32_t request_id)
+{
+	const FakeStep c = std::move(copies[request_id]);
+	copies.erase(request_id);
+	if (c.copy != 1)
+		return;
+	auto it = kv_caches.find(request_id);
+	const FakeKvCache kv = it == kv_caches.end() ? FakeKvCache{ 0, simulator::kv_cache0(shard, request_id) } : it->second;
+	const uint32_t epoch = load_epoch;
+	m.answer([this, epoch, request_id, kv_cache_version = c.job.kv_cache_version, n_past = kv.n_past, blob = kv_cache_blob(shard, kv)](Node &k) mutable {
+		k.snapshot_ready(w.queue.now, epoch, request_id, kv_cache_version, n_past, std::move(blob));
+	});
 }
 
 // A shard load: every KV cache goes. Read from storage (load_ms): a shard the storage does not hold (the protocol pulls
@@ -515,27 +545,33 @@ void FakeCompute::load(int q, uint32_t epoch)
 	kv_caches.clear();
 	steps.clear();
 	heads.clear();
+	copies.clear();
 	loading = true;
 	ok = false;
 	shard = q;
 	load_epoch = epoch;
 	const uint64_t no = load_no = ++w.serial;
-	const bool warm = w.host.model.warm && m.incarnation == 1 && w.now < 1000000000ULL;
+	const bool warm = w.host.model.warm && m.incarnation == 1 && w.queue.now < 1000000000ULL;
 	const bool stored = store.shards.count(q) > 0;
-	m.storage_use(stored && !warm ? (uint64_t)(w.host.model.load_ms * 1e6) : 0, [this, no, q, epoch] {
+	const uint64_t read_ns = stored && !warm ? (uint64_t)(w.host.model.load_ms * 1e6) : 0;
+	auto loaded = [this, no, q, epoch] {
 		if (w.frozen)
 			return;
 		const bool read_ok = store.shards.count(q) > 0;	// as the storage holds it now
-		w.last_work = w.now;
+		w.last_work = w.queue.now;
 		if (load_no == no) {
 			loading = false;
 			ok = read_ok;
 			if (read_ok)
-				m.t_ready = w.now;
+				m.t_ready = w.queue.now;
 			schedule();
 		}
-		m.answer([this, epoch, read_ok](Node &k) { k.loaded(w.now, epoch, read_ok); });
-	});
+		m.answer([this, epoch, read_ok](Node &k) { k.loaded(w.queue.now, epoch, read_ok); });
+	};
+	if (read_ns)	// a load's read in the storage's queue
+		m.storage_ask(device::StorageTier::others, [read_ns] { return read_ns; }, std::move(loaded));
+	else
+		m.later_for(0, std::move(loaded));
 }
 
 void FakeCompute::corrupt()

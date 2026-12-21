@@ -171,8 +171,8 @@ struct Runner {
 	// until it goes away, under the same lock as its steps.
 	void step(KvCache &kv, const StepInput &in, StepOutput &out, Communicator *ex = nullptr);
 	// The plan of the layers the model holds (made again if they changed: model-check narrows a model's layers
-	// to run each alone); dies if it holds none
-	const StagePlan &plan();
+	// to run each alone); dies if it holds none. A snapshot: a step keeps the one it began with, a change makes another
+	std::shared_ptr<const StagePlan> plan();
 
 	// This node's rows of the head (Model::has_head) on its input [n_embd, T] (StepOutput::head_input of the last
 	// layer's node): their logits [rows, T]. Of no KV cache: between steps, or while a step waits (at an all-reduce or
@@ -200,7 +200,7 @@ private:
 	struct Scratch;
 	std::unique_ptr<Scratch> scratch;
 	std::unique_ptr<GraphCache> cache;
-	StagePlan plan_;
+	std::shared_ptr<const StagePlan> plan_;
 	bool handoff_ = true;		// what plan_ was made with (ModelShard::handoff)
 	// The step's time (StepTimes) and its device's (pad): a step begins, a graph is computed, the CPU is let go
 	// and taken again (Suspension), the step ends; work outside steps (StepClock)
