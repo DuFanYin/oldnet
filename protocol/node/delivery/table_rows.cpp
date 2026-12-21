@@ -63,6 +63,7 @@ void TableRowsPulling::ask(Coming &k, bool next)
 	encode(m, a);
 	transport.ask_to(k.node, std::move(m));
 	k.asked = now;
+	k.told = 0;
 }
 
 std::optional<uint32_t> TableRowsPulling::piece_in(Msg &m)
@@ -72,7 +73,9 @@ std::optional<uint32_t> TableRowsPulling::piece_in(Msg &m)
 		return std::nullopt;
 	Coming &k = it->second;
 	if (NotGiven none; decode(m, none)) {
-		if (m.h.src == k.node)
+		if (m.h.src == k.node && none.why == queued)	// given in its turn: waited for, not asked of another
+			k.told = node.now() + ms_ns(none.wait_ms);
+		else if (m.h.src == k.node)
 			ask(k, true);
 		return std::nullopt;
 	}
@@ -101,7 +104,7 @@ void TableRowsPulling::tick()
 		}
 		const bool came = k.in.count > 0 && k.in.last > k.asked;	// something since the ask
 		const uint64_t due = came ? k.in.last + ms_ns(node.set.missing_timeout_ms) + down.answer_time(k.node)
-					  : k.asked + ms_ns(node.set.ask_after_ms);
+					  : std::max(k.asked, k.told) + ms_ns(node.set.ask_after_ms);
 		if (node.clock.reached(due))
 			ask(k, !came);
 	}
@@ -132,12 +135,18 @@ void TableRowsGiving::ask_in(const Msg &m, const ReturnPath &from)
 	const ValueName &n = a.what.name;
 	if (!node.layout.holds_tables(node.id, n.at))
 		none(m.h.request_id, n, from, not_stored);
-	else if ((int)reading.size() >= rows_reads_most)
-		none(m.h.request_id, n, from, giving_most);
-	else {
-		reading.push_back(Reading{ m.h.request_id, a.what, from });
-		storage.rows_read(m.h.request_id, n.at, n.step, a.T, std::move(a.tokens));
-	}
+	else if ((int)reading.size() >= rows_reads_most) {	// its turn waited for (GiveQueue): about as many reads as before it
+		const size_t ahead = waiting.put(from, n, WaitingAsk{ m.h.request_id, std::move(a) });
+		none(m.h.request_id, n, from, queued, (uint32_t)((ahead / rows_reads_most + 1) * read_ns / 1000000));
+	} else
+		read(m.h.request_id, std::move(a), from);
+}
+
+void TableRowsGiving::read(uint32_t request_id, RowsAsk &&a, const ReturnPath &from)
+{
+	const ValueName n = a.what.name;
+	reading.push_back(Reading{ request_id, a.what, from, node.now() });
+	storage.rows_read(request_id, n.at, n.step, a.T, std::move(a.tokens));
 }
 
 void TableRowsGiving::read_done(uint32_t request_id, int g, int32_t step, bool ok, std::vector<char> &&data)
@@ -149,6 +158,9 @@ void TableRowsGiving::read_done(uint32_t request_id, int g, int32_t step, bool o
 		return;
 	const Reading r = std::move(*it);
 	reading.erase(it);
+	read_ns = node.now() - r.since;
+	if (auto w = waiting.take())	// the next in its turn
+		read(w->ask.request_id, std::move(w->ask.a), w->from);
 	if (!ok) {
 		none(request_id, r.what.name, r.to, not_stored);
 		return;
@@ -162,10 +174,10 @@ void TableRowsGiving::read_done(uint32_t request_id, int g, int32_t step, bool o
 	counts.rows_bytes_given += transport.answer_run(r.to, run, &pieces);
 }
 
-void TableRowsGiving::none(uint32_t request_id, const ValueName &n, const ReturnPath &to, int32_t why) const
+void TableRowsGiving::none(uint32_t request_id, const ValueName &n, const ReturnPath &to, int32_t why, uint32_t wait_ms) const
 {
 	Msg m = transport.msg(MsgKind::rows, RequestTag{ request_id });
-	encode(m, NotGiven{ n, why });
+	encode(m, NotGiven{ n, why, wait_ms });
 	transport.answer(to, std::move(m));
 }
 

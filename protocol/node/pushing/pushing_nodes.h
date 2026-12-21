@@ -1,12 +1,6 @@
-// Who pushes what a shard makes, to whom, of a request on this node (docs/protocol.md, "Pushing"; why each is so:
-// pushing_nodes.cpp): by the layout, and by the evidence this node has of the nodes (alive, catching up, able to
-// progress) and of its own KV cache. Each stage's
-// nodes form tensor-parallel groups, one node of each rank, that do the stage's all-reduces among themselves; the
-// nodes left over are hot standbys, which compute as the others do and are handed each sum whole. The pushing nodes
-// push by it (Pushing) and the takers wait by it for a push, so it is one rule for both. Of getting a value there, not
-// of whether it is right: a push is a hint, and what is not pushed is pulled. The core knows it only through Pushing's
-// answers as Pushes (delivery/pushes.h): with pushing off nobody pushes, and the core pulls once a value is waited for
-// long enough.
+// Who pushes what a shard makes, to whom, of a request on this node: the tensor-parallel groups, worked out of the
+// layout and of this node's evidence (docs/protocol.md, "Pushing"). The pushers push by it and the takers wait by it,
+// one rule for both; a push is a hint, and what is not pushed is pulled.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -22,10 +16,8 @@
 
 namespace protocol {
 
-// Where a value made on shard `here` goes: to the nodes of a shard, or to each of some stages. A partial sum or a
-// slice of the sum, to the stage; the sum whole, to the shard (its hot standbys); the head's partial sum of a stage
-// before the last, to its stage's partner (Layout::head_from); what the stage hands on, to the nodes of this rank in
-// the next stage; the last stage's input to the head, to each stage this shard is the partner of.
+// Where a value made on shard `here` goes: the nodes of a shard (a sum whole: its hot standbys), or of each of some
+// stages (a partial sum or a slice: the stage; what a stage hands on: the next; the head's values: the partners)
 struct Route {
 	bool to_shard = false;
 	std::vector<int32_t> to;	// the shard, or the stages
@@ -33,15 +25,14 @@ struct Route {
 Route route(const ValueName &n, const Layout &layout, int32_t here);
 
 
-// Node x is catching up (as this node knows: of itself at once, of another by its record and its asking for a KV cache).
+// Node x is catching up (it took the KV cache of a node farther on, and has not begun a step since whose input it did
+// not pull whole), as this node knows: of itself at once, of another by its record or its asking this node for a KV cache
 bool catching_up(const RequestDelivery &d, int x, const NodeContext &node);
 
-// What a request's groups were worked out of, and what was worked out: kept between questions (Pushing) while all of it
-// is as it was: the directory, the nodes alive (Contacts::version), what the records say of each node's standing
-// (PeerRecords::standing_changes), the nodes that asked for a KV cache, the attempt, and this node's place and state
+// A request's groups as worked out, kept between questions while what they were worked out of (key) is unchanged
 struct GroupsMemo {
 	struct Order {
-		std::vector<int> nodes;	// the candidates, then the rest; each by its place in the layout
+		std::vector<int> nodes;	// the candidates (those catching up last), then the rest
 		int candidates = 0;
 	};
 	struct Key {
@@ -54,28 +45,24 @@ struct GroupsMemo {
 	std::map<int32_t, int> completes;
 };
 
-// The tensor-parallel groups of a request, as this node knows them now (pushing_nodes.cpp tells how they are formed),
-// and who pushes what to whom by them. Made for one question or one push: it keeps the orders it works out meanwhile,
-// in memo while what they are made of is as it was (none: for this question only).
+// A request's tensor-parallel groups as this node knows them now, and who pushes what to whom by them: made for one
+// question or push, its orders kept in memo (none: for this question only)
 class TensorParallelGroups {
 public:
 	TensorParallelGroups(const RequestDelivery &d, const NodeContext &node, const Link &link, GroupsMemo *memo = nullptr);
 	TensorParallelGroups(const TensorParallelGroups &) = delete;
 
-	// the nodes that push value n to node y, first the one whose copy is the first, a node once for each copy it sends
-	// (none: nobody pushes it to y)
+	// the nodes that push value n to node y, the first copy's first, a node once for each copy it sends
 	std::vector<int> sources(const ValueName &n, int y);
 	// the copies of value n node x pushes to node y (0: none)
 	int sends(int x, const ValueName &n, int y);
 	bool pushes(int x, const ValueName &n, int y);
-	// node x pushes its shard's values: one of its shard's nodes in a complete group (of any candidate, its stage
-	// having none)
+	// node x pushes its shard's values: it is in a complete group (or, its stage having none, a candidate)
 	bool busy(int x);
-	// value n goes in one datagram, by what this node has of it, or of its all-reduce being computed (false: in pieces,
-	// or not known)
+	// value n goes in one datagram, by what this node has of it or of its all-reduce (false: in pieces, or not known)
 	bool one_datagram(const ValueName &n) const;
-	// of shard q, the nodes that push what it gives other shards: its nodes in complete groups (of its candidates, its
-	// stage having none; all its nodes, it having no candidate), in order (none: q is no shard)
+	// shard q's nodes that push what it gives other shards, in order: those in complete groups, else its candidates, else
+	// all of them
 	std::vector<int> pool(int32_t q);
 
 private:

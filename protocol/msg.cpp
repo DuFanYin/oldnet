@@ -726,6 +726,7 @@ void encode(Msg &m, const NotGiven &s)
 	put_name(m.h, s.name);
 	m.h.part = 0;
 	m.h.aux = s.why;
+	m.h.aux2 = s.wait_ms;
 	m.data.clear();
 }
 
@@ -733,7 +734,7 @@ bool decode(const Msg &m, NotGiven &s)
 {
 	if (!m.data.empty() || m.h.part)
 		return false;
-	s = NotGiven{ name_of(m.h), m.h.aux };
+	s = NotGiven{ name_of(m.h), m.h.aux, m.h.aux2 };
 	return true;
 }
 

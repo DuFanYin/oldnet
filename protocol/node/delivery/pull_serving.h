@@ -12,6 +12,7 @@
 #include <set>
 #include <vector>
 
+#include "protocol/node/delivery/give_queue.h"
 #include "protocol/link.h"
 #include "protocol/node/assignment/stored_shards.h"
 #include "protocol/node/base/node_log.h"
@@ -42,29 +43,45 @@ public:
 	// link up, or not yet off it; when it will have left the link up, as it reckons now
 	bool given_in_flight(const BulkId &g) const;
 	uint64_t given_until(const BulkId &g) const;
-	bool give_checkpoint(const MsgHeader &h, const PullItem &w, const ReturnPath &from, bool *waiting = nullptr, bool *full = nullptr) const;
-	bool checkpoint_room(uint32_t request_id, const ValueName &n) const;
+	// A pull of checkpoint w.name of the request of h: false if not stored here. One given already (its bytes on the
+	// link up) or being read joined at once, any other waiting its turn (GiveQueue) behind those before it, as many held
+	// to give at once as it may (checkpoints_given_most): queued_until, when it is in flight from, about (0: not waiting)
+	bool give_checkpoint(const MsgHeader &h, const PullItem &w, const ReturnPath &from, bool *waiting = nullptr, uint64_t *queued_until = nullptr);
 	// What node asker.src wants of checkpoint X(q, step) of the request of h, its bytes `data` (read, or still on the
 	// link up), the way its pull came (asker.via)
 	void answer_checkpoint(const MsgHeader &h, int32_t q, int32_t step, const ReturnPath &asker, const std::vector<char> &data,
-			       const PullItem &w, bool *waiting = nullptr) const;
+			       const PullItem &w, bool *waiting = nullptr);
 	// Checkpoint n of request c, read from the storage (its bytes `data`) for the nodes that pulled it meanwhile (to):
 	// what each wants of it, the way its pull came
 	void checkpoint_read(const NodeRequest &c, const ValueName &n, const std::vector<char> &data,
-			     const std::map<ReturnPath, std::vector<PullItem>> &to) const;
+			     const std::map<ReturnPath, std::vector<PullItem>> &to);
 
 	// A pull of range W(q, r) of a shard (of no request; ShardPulling at the taker, by piece from the first): the pieces
-	// asked given, the way the pull came, if this node's storage holds the shard (its bytes still held on the link up at
-	// once, else read: shard_range_read); else word
-	// that it gives none (none): the shard not stored here, or it gives as many ranges as it may at once
-	// (shard_ranges_in_turn: what one taker asks of it fills its link up), so that what it holds for them is the same
-	// whoever asks: the taker asks another node
-	void give_shard_range(const PullItem &w, const ReturnPath &from) const;
+	// asked given, the way the pull came, if this node's storage holds the shard (its bytes still held on the link up, or
+	// read: shard_range_read); one not given or read already waits its turn (GiveQueue) behind those before it, as many
+	// given at once as it may (shard_ranges_in_turn: what one taker asks of it fills its link up; what it holds for them
+	// the same whoever asks), the taker told about how long (NotGiven, queued); the shard not stored here, word of that
+	void give_shard_range(const PullItem &w, const ReturnPath &from);
 	void shard_range_read(const ValueName &n, const std::vector<char> &data, const std::map<ReturnPath, std::vector<PullItem>> &to) const;
-	void shard_range_none(const ValueName &n, const ReturnPath &asker, int32_t why) const;
+	void shard_range_none(const ValueName &n, const ReturnPath &asker, int32_t why, uint32_t wait_ms = 0) const;
+	// the asks waiting their turn given, as many as there is room for now (at the start of each event of the node's
+	// (Node::Event), as what was given before leaves the link up)
+	void give_waiting();
 
 private:
 	void answer_shard_range(const ValueName &n, const ReturnPath &asker, const std::vector<char> &data, const PullItem &w) const;
+	void serve_checkpoint(const MsgHeader &h, const PullItem &w, const ReturnPath &from, bool *waiting = nullptr);
+	void serve_range(const ValueName &n, const PullItem &w, const ReturnPath &from);
+	bool checkpoint_room(uint32_t request_id, const ValueName &n) const;
+	bool range_room(int q, int r) const;
+	uint64_t turn_at(size_t ahead, uint64_t bytes) const;
+	struct CheckpointAsk {
+		MsgHeader h;
+		PullItem w;
+	};
+	GiveQueue<PullItem> ranges_waiting;
+	GiveQueue<CheckpointAsk> checkpoints_waiting;
+	uint64_t last_checkpoint_bytes = 0;	// the last checkpoint given: how long one takes on the link up, about
 
 	const NodeContext &node;
 	const Link &link;
@@ -82,7 +99,7 @@ struct PullServingParts {
 	Transport &transport;
 	OwnRecord &own;			// a record to say no with (next_record)
 	Pushes &pushes;			// a pull of a value this node made: evidence that its pushes miss the node (pulled)
-	const BulkGiving &giving;	// a checkpoint given, and whether one is in flight
+	BulkGiving &giving;		// a checkpoint given, and whether one is in flight
 	const AllreduceForms &forms;	// an all-reduce's bytes: a slice cut from a sum held whole (Computing's)
 };
 

@@ -270,6 +270,14 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 	for (int x = 0; x < N; x++)
 		if (on(x) >= 0)
 			out.from[(size_t)on(x)] = std::max(out.from[(size_t)on(x)], done[(size_t)x]);
+	// Past what the run holds (every value held, every step done, the tokens the coordinators have), a decode step is made
+	// of what the step before made, by the same nodes on the same network: once two such steps are done by the same nodes,
+	// so is every one after, to the last
+	int32_t held_past = M + (int32_t)coordinator_tokens;
+	for (const auto &[it, xs] : locations)
+		held_past = std::max(held_past, std::get<2>(it));
+	for (int x = 0; x < N; x++)
+		held_past = std::max(held_past, done[(size_t)x]);
 
 	for (bool changed = true; changed;) {
 		changed = false;
@@ -296,9 +304,17 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 				changed = true;
 			}
 		}
-		// the steps
-		for (int g = 0; g < layout.G; g++)
-			for (int32_t i = 0; i <= last; i++) {
+		// the steps, each by every stage in order before the next: what a stage makes of a step (what it hands on, the token)
+		// is there for the stages that take it within the pass. From the first step any node is at
+		int32_t first = last + 1;
+		for (int x = 0; x < N; x++)
+			if (on(x) >= 0 && done[(size_t)x] >= -1)
+				first = std::min(first, done[(size_t)x] + 1);
+		std::vector<int> did, did_before;	// the nodes that did the step, and the step before
+		for (int32_t i = std::max(first, 0); i <= last; i++) {
+			did_before = std::move(did);
+			did.clear();
+			for (int g = 0; g < layout.G; g++) {
 				std::vector<int> can;
 				for (int x = 0; x < N; x++) {
 					const int q = on(x);
@@ -346,6 +362,7 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 				}
 				for (int x : can) {
 					done[(size_t)x] = i;
+					did.push_back(x);
 					changed = true;
 					for (int a = 0; a < sim.world.own_allreduces(g); a++) {
 						give(x, { Kind::part, on(x), i, a, 0 });
@@ -361,6 +378,20 @@ GroundTruth::ChainReach GroundTruth::fixed_point(uint32_t request_id, uint64_t a
 						give(x, { Kind::tok, 0, i, 0, 0 });
 				}
 			}
+			if (did.empty()) {	// none went on: from the next step a node is at
+				int32_t next = last + 1;
+				for (int x = 0; x < N; x++)
+					if (on(x) >= 0 && done[(size_t)x] >= i)
+						next = std::min(next, done[(size_t)x] + 1);
+				i = next - 1;
+				continue;
+			}
+			if (i > held_past + 1 && i >= M + 1 && did == did_before) {	// the same from here on
+				for (int x : did)
+					done[(size_t)x] = last;
+				break;
+			}
+		}
 	}
 	out.to.assign((size_t)S, -2);
 	for (int x = 0; x < N; x++)

@@ -10,6 +10,7 @@
 #include <set>
 #include <vector>
 
+#include "protocol/node/delivery/give_queue.h"
 #include "protocol/io.h"
 #include "protocol/link.h"
 #include "protocol/msg.h"
@@ -51,6 +52,7 @@ private:
 		std::vector<int32_t> tokens;
 		int node = -1;		// asked of it last (-1: none could be)
 		uint64_t asked = 0;	// then
+		uint64_t told = 0;	// it said it gives them in its turn, about then: waited for as if asked then
 		std::set<int> passed;	// the nodes asked that gave none, or sent nothing: asked again once every other was
 		IncomingValue in;
 		std::optional<std::vector<char>> whole;
@@ -74,7 +76,9 @@ public:
 	{
 	}
 	// A MsgKind::rows_ask: read of the storage for the asker (NodeStorage::rows_read), if this node holds the tables of
-	// that stage by the layout and reads fewer than rows_reads_most (io.h); else word that it gives none (NotGiven)
+	// that stage by the layout and reads fewer than rows_reads_most (io.h); while it reads as many, the ask waits its turn
+	// (GiveQueue), the asker told about how long (NotGiven, queued: as many reads before it as wait ahead, each as long as
+	// the last); not holding them, word that it gives none (NotGiven)
 	void ask_in(const Msg &m, const ReturnPath &from);
 	// read (Node::rows_read_done): the pieces asked given, the way the ask came, and the bytes not kept (asked again, read
 	// again); not read: none given
@@ -85,8 +89,15 @@ private:
 		uint32_t request_id = 0;
 		PullItem what;
 		ReturnPath to;
+		uint64_t since = 0;	// begun then
 	};
-	void none(uint32_t request_id, const ValueName &n, const ReturnPath &to, int32_t why) const;
+	void none(uint32_t request_id, const ValueName &n, const ReturnPath &to, int32_t why, uint32_t wait_ms = 0) const;
+	void read(uint32_t request_id, RowsAsk &&a, const ReturnPath &from);
+	struct WaitingAsk {
+		uint32_t request_id = 0;
+		RowsAsk a;
+	};
+	GiveQueue<WaitingAsk> waiting;	// the asks waiting their turn
 
 	const NodeContext &node;
 	const Link &link;
@@ -94,6 +105,7 @@ private:
 	Transport &transport;
 	NodeStorage &storage;
 	std::vector<Reading> reading;	// rows_reads_most at most
+	uint64_t read_ns = 0;		// how long the last read took
 };
 
 }	// namespace protocol

@@ -25,7 +25,7 @@ IsToken	spec	-	-
 MaxOf	spec	-	-
 MinOf	spec	-	-
 vars	spec	-	-
-Believed	definition	protocol/node/membership/contacts.h:alive ; protocol/coordinator/node_view.cpp:NodeView::failed	DeclareFailed, HeardAgain
+Believed	definition	protocol/node/membership/contacts.h:alive ; protocol/coordinator/node_view.h:failed	DeclareFailed, HeardAgain
 IsUp	world	simulator/cluster/simulated_cluster.h:takes_part	-
 Serves	definition	protocol/node/assignment/assignment.h:shard	-
 Ended	definition	protocol/collected_tokens.h:done	-

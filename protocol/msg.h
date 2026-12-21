@@ -593,12 +593,14 @@ struct AssignMsg {
 	uint64_t version = 0;
 	std::vector<NodeProgress> farthest;
 };
-// MsgKind::shard or MsgKind::rows without data: `name`, asked of the node's storage, is not given here, and why (aux): the
-// storage holds none of it (not_stored), or the node gives as many as it may at once (giving_most): ask another node
-constexpr int32_t not_stored = 0, giving_most = 1;
+// MsgKind::shard or MsgKind::rows without data: `name`, asked of the node's storage, is not given now, and why (aux): the
+// storage holds none of it (not_stored: ask another node), or the node gives as many as it may at once and this one waits
+// its turn (queued: it comes in about wait_ms, aux2; GiveQueue)
+constexpr int32_t not_stored = 0, queued = 1;
 struct NotGiven {
 	ValueName name;
 	int32_t why = not_stored;
+	uint32_t wait_ms = 0;
 };
 void encode(Msg &m, const NotGiven &s);
 bool decode(const Msg &m, NotGiven &s);	// false: a piece, not this

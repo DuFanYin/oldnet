@@ -144,13 +144,15 @@ private:
 	// An event of the node's, from its start (the time set: NodeClock::event_at) to its end. What waits for its device's
 	// link up goes at both (Transport::pace), as far as the link is free: at the start what earlier events queued, so that
 	// its decisions see the link as it is now; at the end what it queued too, in the link's order (lane now first, as
-	// sent), whatever order it was queued in. Nothing goes in between
+	// sent), whatever order it was queued in. Nothing goes in between. What went at the start makes room for the asks
+	// waiting their turn (BulkGiving::give_waiting): given then, so that the link up does not idle while one waits
 	struct Event {
 		Event(Node &n, uint64_t t) : n(n)
 		{
 			n.clock_.event_at(t);
 			n.contacts.judge(n.clock_.now());	// who has failed, as of the event
 			n.transport.pace();
+			n.giving.give_waiting();
 		}
 		~Event() { n.transport.pace(); }
 		Event(const Event &) = delete;

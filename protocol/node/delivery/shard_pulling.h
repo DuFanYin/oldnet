@@ -39,8 +39,8 @@ public:
 	Receiving &receiving() { return rcv; }	// what comes in pieces, paced with the requests' (BulkPacing)
 
 	// A MsgKind::shard came: a piece of a range (whole: its bytes go to the storage, and the next ranges are begun), or a
-	// holder's word that it gives none (it does not store the shard: not asked again; it gives as many as it may: asked
-	// again a poll period later)
+	// holder's word that it gives none (it does not store the shard: not asked again) or gives it in its turn (waited
+	// for till then: GiveQueue)
 	BulkPiece piece_in(Msg &m, const ReturnPath &from);
 	// Each tick: what is due of each range coming (bulk_due: what is missing asked again; of a holder gone, or silent
 	// since its pieces were asked, the range asked of another), then ranges begun (begin_ranges)
@@ -57,7 +57,6 @@ private:
 	};
 	struct Holder {
 		int ranges = 0;		// ranges asked of it, not whole
-		uint64_t again_at = 0;	// it gave none (busy): asked again then
 		bool none = false;	// it does not hold the shard
 	};
 	ValueName name(int r) const { return ValueName{ v_shard, 0, q, r }; }

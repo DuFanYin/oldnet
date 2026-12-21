@@ -1,7 +1,7 @@
 # protocol/: the distributed system's rules; it knows nothing of the model, does no I/O and reads no clock. Here is
 # what a run's nodes and coordinators share; node/ is a node, coordinator/ a request's coordinator (tests/layers.py:
 # neither includes the other).
-add_library(protocol STATIC layout.cpp settings.cpp request_steps.cpp msg.cpp leave_guard.cpp trace.cpp pieces.cpp link.cpp relay.cpp collected_tokens.cpp succession.cpp value_roles.cpp
+add_library(protocol STATIC layout.cpp settings.cpp request_steps.cpp msg.cpp leave_guard.cpp trace.cpp pieces.cpp link.cpp memory.cpp relay.cpp collected_tokens.cpp succession.cpp value_roles.cpp
             # a node, its layers from the lowest (tests/layers.py)
             node/membership/directory.cpp node/membership/contacts.cpp
             node/membership/peer_records.cpp

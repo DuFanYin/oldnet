@@ -280,18 +280,10 @@ public:
 	void widen() { wide_ = true; }
 	// what the wait is for changed: the nodes asked are as not asked, nobody asked of it yet; how long each took to
 	// answer stays (a node pulled from is waited for that long more)
-	// x gives as many checkpoints as it may at once (NotGiven, giving_most): asked again a poll period on
-	void giving_most(int x, uint64_t again_at) { full_until[x] = again_at; }
-	bool gives_none_now(int x, uint64_t now) const
-	{
-		auto it = full_until.find(x);
-		return it != full_until.end() && now < it->second;
-	}
 	void wait_changed()
 	{
 		asked.clear();
 		pulled_at.clear();
-		full_until.clear();
 		asked_made_ = false;
 		t_no = 0;
 		wide_ = false;
@@ -301,7 +293,6 @@ public:
 private:
 	std::map<int, Peer> asked;
 	std::map<int, uint64_t> pulled_at;	// by node: when this node last pulled from it, not answered yet
-	std::map<int, uint64_t> full_until;	// by node: it gives no checkpoint now, until then (giving_most)
 	std::map<int, uint64_t> answered_in;	// by node: how long its last answer to a pull took (a record, or the
 						// first piece of a value pulled from it), kept from one wait to the next
 	bool asked_made_ = false;
@@ -509,17 +500,18 @@ private:
 
 // ---- Catching up
 
-// Catching up (CatchingUp; docs/protocol.md, "Catching up"): a node that took a KV cache is catching up until it begins
+// Catching up (CatchingUp; docs/protocol.md, "Catching up"): a node that took the KV cache of a node farther on (CatchUp;
+// not the attempt's start, which every node of the attempt starts from) is catching up until it begins
 // a step whose input it did not pull whole (an input pulled whole shows that its push did not come, not that this node
 // is behind: a cut from the pushing node makes a node pull every input whole, level with the others or ahead). Its
 // record says so (RequestStatus::catching), told as it changes (OwnRecord::news). What pushing reads of a node's state
 // (catching_up, pushing_nodes.h), written by the loop and by pulling.
 class CatchingUp {
 public:
-	// it took a KV cache, and has not begun a step since whose input it did not pull whole
+	// it took a node's KV cache, and has not begun a step since whose input it did not pull whole
 	bool catching_up() const { return catching; }
 
-	// it begins to catch up (it took a KV cache): true if it was not catching up already
+	// it begins to catch up (it took a node's KV cache): true if it was not catching up already
 	bool begins()
 	{
 		if (catching)

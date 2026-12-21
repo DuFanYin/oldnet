@@ -1,5 +1,7 @@
 #include "simulator/cluster/simulated_cluster.h"
 
+#include "protocol/memory.h"
+
 #include <cstdio>
 #include <format>
 #include <print>
@@ -496,8 +498,55 @@ void SimulatedCluster::remove_cut(int id)
 void SimulatedCluster::second()
 {
 	world.queue.at(world.queue.now + 1000000000ULL, [this] { second(); });
+	if (checks)
+		memory_held();
 	if (watcher)
 		watcher->second();
+}
+
+// Every node's values, against what a node's budget counts of them (protocol/memory.h, the runtime's own sum): the stand-in
+// model's bytes a token, its stage's all-reduces as one layer. Over it, the budget misses what the protocol holds: WRONG
+void SimulatedCluster::memory_held()
+{
+	for (int n = 0; n < world.layout.N; n++) {
+		const SimulatedNode &nd = nodes[(size_t)n];
+		if (!nd.machine.incarnation || nd.machine.power == Power::off || !nd.machine.device)
+			continue;
+		const protocol::Node &node = nd.machine.device->node;
+		const int q = node.assignment().shard();
+		if (q < 0)
+			continue;
+		const int g = world.layout.stage(q);
+		protocol::ValueBytes b;
+		for (const protocol::AllreduceBytes &a : world.allreduce_bytes[(size_t)g]) {
+			b.sums += a.added + (size_t)world.layout.P * a.own;
+			b.partial_most = std::max<uint64_t>(b.partial_most, a.own + a.added);
+		}
+		b.hand = world.handed_bytes();
+		b.handoff = std::max(world.handoff_bytes(g).added, g > 0 ? world.handoff_bytes(g - 1).added : 0);	// its own, or the stage before's
+		const uint64_t most = protocol::request_values_most(world.layout, world.link, world.set, b).of_stage(1, false);
+		for (const auto &[id, d] : node.requests()) {
+			const uint64_t held = d.request.values().bytes();
+			if (held <= most)
+				continue;
+			// by kind, stage or shard, all-reduce, slice: bytes, the first step, the last
+			std::map<std::tuple<int, int, int, int>, std::tuple<uint64_t, int32_t, int32_t>> of;
+			d.request.values().each([&](const protocol::ValueName &v, const protocol::Value &x) {
+				auto [it, fresh] = of.try_emplace({ (int)v.kind, (int)v.at, (int)v.allreduce, (int)v.slice }, 0, v.step, v.step);
+				auto &[bytes, first, last] = it->second;
+				bytes += x.data ? x.data->size() : 0;
+				first = std::min(first, v.step);
+				last = std::max(last, v.step);
+			});
+			std::string kinds;
+			for (const auto &[k, e] : of)
+				kinds += std::format(" kind {} at {} all-reduce {} slice {}: {} bytes, steps {}-{};", std::get<0>(k), std::get<1>(k),
+						     std::get<2>(k), std::get<3>(k), std::get<0>(e), std::get<1>(e), std::get<2>(e));
+			world.log(std::format("node {}: WRONG: request {}'s values {} bytes, over the {} a node's budget counts (protocol/memory.h): done {}, "
+					      "low watermark {};{}",
+					      n, id, held, most, d.request.kv_cache().done(), d.request.heard.peers.low_watermark(), kinds));
+		}
+	}
 }
 
 void SimulatedCluster::freeze()

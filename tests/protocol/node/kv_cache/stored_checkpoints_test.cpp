@@ -402,9 +402,10 @@ TEST(checkpoints_leave)
 }
 
 // A node gives at most checkpoints_given_most checkpoints at once, their bytes held: read or being read for the nodes
-// that pull them, or for its copies, or given lately. Pulled one more, it says it gives as many as it may (NotGiven,
-// giving_most) and reads none; one of those it gives is given still. Once their bytes have gone (ask_after_ms after the
-// last of them left), it gives the next. Shard 1's checkpoints, which node 4 stores and does not copy (not its shard's)
+// that pull them, or for its copies, or given lately. Pulled one more, it reads none: the pull waits its turn, the taker
+// told the checkpoint is in flight (name_in_flight) till about then; one of those it gives is given still. Once their
+// bytes have gone (ask_after_ms after the last of them left), the one waiting is read, not pulled again. Shard 1's
+// checkpoints, which node 4 stores and does not copy (not its shard's)
 TEST(checkpoints_given_most)
 {
 	Layout layout = ring_layout(2, 2, 8, 2);
@@ -438,11 +439,13 @@ TEST(checkpoints_given_most)
 		m.data = ask_data({ ValueName{ v_checkpoint, 0, 1, step } });
 		n.message(t, std::move(m));
 	};
-	auto full = [&](int to, int32_t step) {	// told it gives as many as it may
+	auto in_flight = [&](int to, int32_t step) {	// its record, saying the checkpoint is in flight
 		int k = 0;
 		for (const auto &[x, m] : io.sent()) {
-			NotGiven g;
-			k += x == to && m.h.type == MsgKind::checkpoint && decode(m, g) && g.why == giving_most && g.name.at == 1 && g.name.step == step;
+			NodeRecord r;
+			std::vector<ValueName> v;
+			k += x == to && m.h.type == MsgKind::record && why_of(m) == rec_no && read_record(m, r, v) && v.size() == 1 &&
+			     v[0].kind == (v_checkpoint | name_in_flight) && v[0].at == 1 && v[0].step == step;
 		}
 		return k;
 	};
@@ -450,16 +453,15 @@ TEST(checkpoints_given_most)
 	io.forget_sent();
 	pull(2 * S + 1, 5, 2);
 	pull(2 * S + 1, 6, 4);
-	CHECK(io.reads.size() == 2 && full(5, 2) == 0 && full(6, 4) == 0);
-	pull(2 * S + 1, 7, 6);
-	CHECK(io.reads.size() == 2 && full(7, 6) == 1);
+	CHECK(io.reads.size() == 2);
+	pull(2 * S + 1, 7, 6);					// its turn waited for
+	CHECK(io.reads.size() == 2 && in_flight(7, 6) == 1);
 	pull(2 * S + 1, 7, 4);					// one it gives
-	CHECK(io.reads.size() == 2 && full(7, 4) == 0);
+	CHECK(io.reads.size() == 2 && in_flight(7, 4) == 1);
 	io.give_reads(n, 2 * S + ns_per_ms);
 	io.settle();
+	CHECK(io.reads.empty());				// their bytes held, given lately
 	const uint64_t later = 2 * S + ns_per_ms + ms_ns(set.ask_after_ms) + 50 * ns_per_ms;
 	n.tick(later);
-	io.forget_sent();
-	pull(later, 7, 6);
-	CHECK(io.reads.size() == 1 && full(7, 6) == 0);
+	CHECK(io.reads == (std::vector<std::tuple<uint32_t, int, int32_t>>{ { 1, 1, 6 } }));
 }

@@ -3,7 +3,7 @@
 # must not change in a change that keeps the protocol's behaviour (byte for byte): the suite, seven random sets,
 # three runs with every node's log, two on the target layout with the model's profile (641 nodes, a quarter of them
 # killed at random; 961, half), which also count the protocol's own work and fail past 10% of a device's core on average (its line,
-# protocol-cost:, is the host's, not the run's: compared without it). N runs at once (6 unless given); the two large
+# protocol-cost: and protocol-cost by kind:, are the host's, not the run's: compared without them). N runs at once (6 unless given); the two large
 # ones take the longest.
 # <out dir>/jobs is the commands run (it names the binary, so it is not one of the outputs); <out dir>/done
 # is made when all have ended. Run from anywhere: it works from the repository's root.

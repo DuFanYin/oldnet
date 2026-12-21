@@ -435,9 +435,9 @@ TEST(one_datagram)
 TEST(not_given)
 {
 	Msg m = make_msg(MsgKind::shard, 0, 0, 0, 0);
-	encode(m, NotGiven{ ValueName{ v_shard, 0, 7, 3 }, giving_most });
+	encode(m, NotGiven{ ValueName{ v_shard, 0, 7, 3 }, queued, 2500 });
 	NotGiven s;
-	CHECK(decode(m, s) && s.name == (ValueName{ v_shard, 0, 7, 3 }) && s.why == giving_most);
+	CHECK(decode(m, s) && s.name == (ValueName{ v_shard, 0, 7, 3 }) && s.why == queued && s.wait_ms == 2500);
 	m.data.assign(10, 'x');
 	CHECK(!decode(m, s));
 }

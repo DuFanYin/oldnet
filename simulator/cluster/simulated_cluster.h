@@ -192,6 +192,7 @@ struct SimulatedCluster final : EndpointProcesses {
 private:
 	void dispatch(Event &e);
 	void second();
+	void memory_held();	// every node's values against its budget's, every second
 	void look_at_directories();
 	void tally(const protocol::Msg &m);
 	void sent(int id, int from, int to, protocol::Msg &&m);	// once its core has sent the first datagram

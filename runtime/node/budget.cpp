@@ -7,6 +7,7 @@
 
 #include "model/run/runner.h"
 #include "protocol/coordinator/coordinator.h"
+#include "protocol/memory.h"
 #include "protocol/node/node.h"
 #include "protocol/pieces.h"
 #include "protocol/wire.h"
@@ -19,49 +20,6 @@ using namespace protocol;
 namespace runtime {
 
 namespace {
-
-// what a value coming in pieces holds besides its bytes, a piece: the piece's vector in IncomingValue::got and malloc's
-// header of its bytes (protocol/pieces.h)
-constexpr uint64_t piece_held = sizeof(std::vector<char>) + 16;
-
-// the values of one request on a node of a stage of P shards: per layer of the stage, of the PLE layer's own
-// all-reduce on its stage, and besides
-struct RequestValuesBudget {
-	uint64_t kept_layer = 0, kept_ple = 0, kept = 0, flight_layer = 0, flight_ple = 0, flight = 0;
-};
-
-RequestValuesBudget values_of(const Layout &layout, const Link &link, const Settings &s, const ModelCosts &c)
-{
-	const uint64_t C = (uint64_t)std::max(s.chunk_len, 1), D = (uint64_t)std::max(link.piece_max(), 1);
-	// a layer's all-reduces' sums, the PLE layer's own; the largest partial sum (model/costs/layer_costs.h: ModelCosts, by a
-	// stage's plan)
-	const uint64_t sums = layout.P > 1 ? c.sums_token : 0, ple = layout.P > 1 ? c.ple_sum_token : 0,
-		       partial = layout.P > 1 ? c.partial_most_token : 0, hand = c.hand_token,
-		       handoff = layout.P > 1 && layout.G > 1 ? c.handoff_token : 0;
-	auto in_pieces = [D](uint64_t bytes) { return bytes ? bytes + pieces_in(bytes, D) * piece_held : 0; };
-	// tokens of the steps kept and in flight: chunks of C tokens, generated steps of one
-	const uint64_t kept = (uint64_t)s.retention_chunks * C + (uint64_t)s.retention_steps,
-		       flight = std::max((uint64_t)s.chunks_in_flight * C, (uint64_t)s.steps_in_flight);
-	RequestValuesBudget v;
-	v.kept_layer = kept * sums;
-	v.kept_ple = kept * ple;
-	// what it hands on, and the handoff: on a stage between two others its own partial sum of it (kept, as it never
-	// holds its sum) and the stage before's sum, for its last layer's experts' sum it no longer makes (each layer's
-	// sums are counted)
-	v.kept = kept * (hand + handoff);
-	v.flight_layer = flight * sums;
-	v.flight_ple = flight * ple;
-	// what it made, and its input from the stage before as it comes in pieces; the other P - 1 shards' partial
-	// sums of the all-reduce under way (or the stage before's P of its handoff) and those kept ahead of theirs
-	// (early_partials_kb), in pieces; its own partial sum, kept with the sum until the next all-reduce's; and a value put
-	// together from its pieces, whole beside them (IncomingValue::whole: at most a chunk's input)
-	v.flight = flight * hand + in_pieces(flight * hand);
-	if (layout.P > 1)
-		v.flight += (uint64_t)(handoff ? layout.P : layout.P - 1) * in_pieces(C * partial) + in_pieces((uint64_t)s.early_partials_kb * 1024) +
-			    C * partial;
-	v.flight += C * hand;
-	return v;
-}
 
 // set with n chunks in flight, and decode steps in flight no more than those chunks' tokens
 Settings with_in_flight(const Settings &set, int n)
@@ -111,20 +69,12 @@ uint64_t rows_bound(const Layout &layout, int g, uint64_t rows_chunk)
 	return b;
 }
 
-// The checkpoints item of a node (budget.h), most the largest checkpoint: what waits to be written and the copies
-// coming to it, within the storage's cap (protocol/io.h); one being written and one KV cache made or taken whole; and
-// the bytes of the checkpoints it gives, its copies to the storage locations and those pulled of its storage alike, at
-// most checkpoints_given_most at once (CheckpointReplication::copy_begins, BulkGiving::checkpoint_room)
-static uint64_t checkpoints_bound(const Layout &layout, uint64_t most)
-{
-	return checkpoints_unwritten_max(layout.store, most) + (2 + checkpoints_given_most) * most;
-}
 
 // the budget of lay, link and set on costs c, as they are set
 static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const Link &link, const Settings &set, int n_ctx,
 			    uint64_t memory, const device::SocketLimits &sock, const Stages *given)
 {
-	const RequestValuesBudget v = values_of(layout, link, set, c);
+	const RequestValues v = request_values_most(layout, link, set, ValueBytes{ c.sums_token, c.ple_sum_token, c.partial_most_token, c.hand_token, c.handoff_token });
 	Budget b;
 	b.memory = memory;
 	b.chunks_in_flight = set.chunks_in_flight;
@@ -146,7 +96,7 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const Lin
 		rows = std::max(rows, rows_bound(any, gi, C * rows_token));
 	for (int round = 0; round < 8; round++) {
 		const uint64_t net = network_bound(b.udp, link) + rows;
-		const uint64_t ckpt = checkpoints_bound(layout, most);
+		const uint64_t ckpt = checkpoints_held_most(layout, most);
 		MemoryOverhead bs;
 		bs.per_layer = v.kept_layer + v.flight_layer;
 		bs.ple = v.kept_ple + v.flight_ple;
@@ -183,7 +133,7 @@ static Budget budget_as_set(const ModelCosts &c, const Layout &layout, const Lin
 		n.graphs = n.stage.graphs;
 		n.network = network_bound(b.udp, link) +
 			    rows_bound(tl, gi, C * ((n.first == 0 ? c.rows_raw_embd : 0) + (n.stage.ple ? c.rows_raw_ple : 0)));
-		n.checkpoints = checkpoints_bound(layout, b.checkpoint_most);
+		n.checkpoints = checkpoints_held_most(layout, b.checkpoint_most);
 		n.tables = node_tables_most(layout);
 		n.coordinator = coordinator_most(layout, (size_t)link.datagram_max);
 		b.node.push_back(n);

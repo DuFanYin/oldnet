@@ -100,12 +100,6 @@ void Node::checkpoint_msg(RequestDelivery &d, Msg &m, const ReturnPath &from)
 	const bool restore =
 		fetching(c, checkpoints_.of(c.id()), assignment_.context()) && q == assignment_.shard() && step == attempt_start(c.attempt());
 	const bool keep = retains_checkpoint(c, checkpoints_, q, step);
-	if (NotGiven none; restore && decode(m, none)) {	// it gives as many as it may now: an answer; another node is asked
-		d.asked.answered(m.h.src, clock_.now());
-		if (none.why == giving_most)
-			d.asked.giving_most(m.h.src, clock_.now() + ms_ns(set.poll_ms));
-		return;
-	}
 	if (!restore && !keep) {	// what came of it goes
 		d.receiving.drop_incoming(n);
 		return;
@@ -172,14 +166,15 @@ void Node::kv_cache_msg(RequestDelivery &d, Msg &m, const ReturnPath &from)
 		return;
 	kv_cache_chain.catch_up(c, n, std::move(s), m.h.src);
 	kv_cache_taken(d);
+	lag_begins(d);	// it starts from a step its shard has passed
 	computing.head_next(c);
 	schedule(d);
 }
 
 // A KV cache taken (KvCacheChain: TakeStart of a checkpoint, CatchUp), and what follows: what delivery learned of
 // what it waited for goes, so do the KV cache it was to give the nodes that asked and the one it was given; the values
-// trimmed (Retain); it begins to catch up (lag_begins), and its record, told as news at the tick's end, says what it
-// holds now: the KV cache, no wait at a lost value, no KV cache coming. Then the request goes on (the caller's
+// trimmed (Retain); its record, told as news at the tick's end, says what it holds now: the KV cache, no wait at a lost
+// value, no KV cache coming. Taking the attempt's start is no catching up: every node of the attempt starts there. Then the request goes on (the caller's
 // scheduling: the head's rows being computed, forgotten with the KV cache it had, given again if some are due, then the
 // next step). DropValues here closes the transition, as the model has it close every action (the loop has it every
 // tick besides).
@@ -189,7 +184,6 @@ void Node::kv_cache_taken(RequestDelivery &d)
 	d.transfer.giving_ends();
 	d.transfer.transfer_ends();
 	drop_values(d);
-	lag_begins(d);
 }
 
 }	// namespace protocol

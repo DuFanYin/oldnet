@@ -96,9 +96,9 @@ TEST(groups_moment_disagree)
 	CHECK(groups_of(*two.n, two.d()).sources(a1, 10).empty() && groups_of(*two.n, two.d()).pool(0) == groups_of(*one.n, one.d()).pool(0));
 }
 
-// The order of a shard's nodes, by the layout: the candidates, then the rest; each by its place in the layout, the
-// nodes whose home the shard is by their replica, then the nodes moved there by number. A candidate: alive, not
-// catching up, able to progress by its record. How far a node is, or how fast, does not order it
+// The order of a shard's nodes, by the layout: the candidates, those catching up after the others, then the rest; each by
+// its place in the layout, the nodes whose home the shard is by their replica, then the nodes moved there by number. A
+// candidate: alive, able to progress by its record. How far a node is, or how fast, does not order it
 TEST(order_by_layout)
 {
 	TestBed b(4, 2, { 70, 71, 72, 73, 74 });	// nodes 0, 1 and 5 told it can progress; the tokens of steps 0 .. 4 had
@@ -110,8 +110,8 @@ TEST(order_by_layout)
 	b.told(1, 1, true, 0);	// node 1 a step behind node 5, node 5 four steps on: the same order
 	b.told(5, 1, true, 4);
 	CHECK(pool(1) == V({ 1, 5 }));
-	b.told(1, 1, true, 4, true);	// node 1 catching up: no candidate, one complete group (shard 1 has one candidate)
-	CHECK(pool(1) == V({ 5 }) && pool(0) == V({ 0 }));
+	b.told(1, 1, true, 4, true);	// node 1 catching up: a candidate still, after node 5; two complete groups
+	CHECK(pool(1) == V({ 5, 1 }) && pool(0) == V({ 0, 4 }));
 	b.told(1, 1, true, 4);	// caught up
 	CHECK(pool(1) == V({ 1, 5 }));
 	b.told(3, 1, true);	// node 3 (home shard 3) moved to shard 1: after the nodes whose home it is, a hot standby
@@ -122,9 +122,9 @@ TEST(order_by_layout)
 	CHECK(pool(0) == V({ 4 }) && pool(1) == V({ 5 }));
 }
 
-// The order of a shard's nodes by the evidence of who is catching up: a node catching up (it took a KV cache) is no
-// candidate: of itself at once, of another by its KV cache request and what its record says (RequestStatus::catching),
-// until a record of it taken later says otherwise. An input pulled whole neither begins catching up nor ends it. Its
+// The order of a shard's nodes by the evidence of who is catching up: a node catching up (it took a KV cache of a node
+// farther on) comes after the others of its shard: of itself at once, of another by its KV cache request and what its
+// record says (RequestStatus::catching), until a record of it taken later says otherwise. An input pulled whole neither begins catching up nor ends it. Its
 // record says so as news, at the tick's end. A node silent is alive as it was last heard: silence says nothing (what is
 // pushed to a node is not answered); asked (its record, being of its shard) and not heard from within the time to hear
 // from it, it is failed, and no candidate. At an attempt's start a node ready on the shard counts before its record of
@@ -151,9 +151,9 @@ TEST(order_by_evidence)
 		q.h.from = 0;
 		q.h.attempt = make_attempt(1, -1);
 		n.message(++b.t, std::move(q));
-		CHECK(catching_up(n, d, 0) && order() == V({ 4 }));
+		CHECK(catching_up(n, d, 0) && order() == V({ 4, 0 }));
 		b.told(0, 0, true, -1, true);	// its record says so
-		CHECK(catching_up(n, d, 0) && order() == V({ 4 }));
+		CHECK(catching_up(n, d, 0) && order() == V({ 4, 0 }));
 		b.told(0, 0, true);		// caught up
 		CHECK(!catching_up(n, d, 0) && order() == V({ 0, 4 }));
 		b.fresh();
@@ -165,14 +165,14 @@ TEST(order_by_evidence)
 		CHECK(told_catching(b, 0) == std::vector<bool>{ false } && order() == V({ 0, 4 }));
 		b.fresh();
 		// ... and node 0's after step 1: step 2's input (step 1's token) not here, it catches up; its record says so at the
-		// tick's end; no candidate
+		// tick's end; after node 0
 		n.message(++b.t, kv_cache_from(0, 0, make_attempt(1, -1), 1, Snapshot{ 1, 7, 2, {} }));
 		CHECK(c.kv_cache().done() == 1 && n.counts().catch_ups == 2 && catching_up(n, d, 4));
 		n.tick(++b.t);
 		const std::vector<bool> said = told_catching(b, 0);
 		CHECK(said == std::vector<bool>{ true }, std::format("told {} records, {} catching up", said.size(), std::ranges::count(said, true)));
-		CHECK(order() == V({ 0 }));
-		b.told(0, 0, true, 1, true);	// both catching up: no candidate on shard 0, its nodes push its values
+		CHECK(order() == V({ 0, 4 }));
+		b.told(0, 0, true, 1, true);	// both catching up: both candidates still, by the layout
 		CHECK(order() == V({ 0, 4 }) && catching_up(n, d, 0));
 	}
 	{	// node 0 silent ten poll periods: alive, a candidate; asked for its record (of this node's shard, silent), it does

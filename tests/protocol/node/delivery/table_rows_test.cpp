@@ -79,10 +79,10 @@ struct Moved {
 		for (Msg &p : pieces_of(h.h, bytes, default_link.piece_max(), w))
 			n->message(next(), std::move(p));
 	}
-	void none(int x, int32_t i, int32_t why)
+	void none(int x, int32_t i, int32_t why, uint32_t wait_ms = 0)
 	{
 		Msg m = make_msg(MsgKind::rows, 1, 0, 0, 0);
-		encode(m, NotGiven{ ValueName{ v_rows, 0, g, i }, why });
+		encode(m, NotGiven{ ValueName{ v_rows, 0, g, i }, why, wait_ms });
 		m.h.src = x;
 		n->message(next(), std::move(m));
 	}
@@ -131,9 +131,10 @@ TEST(rows_with_the_step)
 	}
 }
 
-// A holder that gives none (it reads as many as it may, or does not hold the tables) or sends nothing for ask_after_ms
-// has the rows asked of the next (once every one was, the first again); one that sent some of them, then nothing for
-// missing_timeout_ms and its answer's time, is asked the rest, by piece
+// A holder that gives none (it does not hold the tables) has the rows asked of the next at once; one that sends nothing
+// for ask_after_ms from the ask, or from the time it told it gives them in its turn, has them asked of the next (once
+// every one was, the first again); one that sent some of them, then nothing for missing_timeout_ms and its answer's time,
+// is asked the rest, by piece
 TEST(rows_asked_of_another)
 {
 	Moved p;
@@ -141,10 +142,14 @@ TEST(rows_asked_of_another)
 	auto a = p.asks();
 	CHECK(a.size() == 1);
 	const int first = a[0].first, other = first == 0 ? 2 : 0;
-	p.none(first, 0, giving_most);
+	p.none(first, 0, not_stored);
 	a = p.asks();
 	CHECK(a.size() == 1 && a[0].first == other && a[0].second.what.how == PullMode::all);
+	p.none(other, 0, queued, 2000);	// in its turn, in about 2 s: waited for, not asked of another meanwhile
+	const uint64_t told = p.t + ms_ns(2000);
 	p.tick(p.t + ms_ns(p.set.ask_after_ms) + 1);
+	CHECK(p.asks().empty());
+	p.tick(told + ms_ns(p.set.ask_after_ms) + 1);
 	a = p.asks();
 	CHECK(a.size() == 1 && a[0].first == first);
 	const std::vector<char> rows(5000, 'r');
@@ -214,9 +219,9 @@ TEST(rows_input_stays)
 }
 
 // Giving: a step's rows asked of a node that holds the tables of that stage (by the layout) are read of its storage
-// (NodeStorage::rows_read: the step's, with their history), at most rows_reads_most at once; one more asked is told it
-// reads as many as it may (giving_most), rows of a stage whose tables it does not hold that it holds none (not_stored).
-// Read, they are given in pieces, those asked
+// (NodeStorage::rows_read: the step's, with their history), at most rows_reads_most at once; one more asked waits its
+// turn, told so (queued), and is read as soon as a read ends, not asked again; rows of a stage whose tables it does not
+// hold, word that it holds none (not_stored). Read, they are given in pieces, those asked
 TEST(rows_given)
 {
 	Layout layout = ring_layout(2, 1, 4, 1);	// stage 0 reads the tables: node 0 holds them
@@ -244,7 +249,7 @@ TEST(rows_given)
 	const PullItem two = first_pieces(4, count, 2);
 	ask(1, 0, 4, &two);
 	ask(3, 0, 5);
-	ask(1, 0, 6);	// a third: as many read as may be
+	ask(1, 0, 6);	// a third: its turn waited for
 	ask(1, 1, 4);	// of stage 1, whose tables it does not hold
 	CHECK(io.rows_reads.size() == 2 && std::get<0>(io.rows_reads[0]) == 1 && std::get<1>(io.rows_reads[0]) == 0 &&
 	      std::get<2>(io.rows_reads[0]) == 4 && std::get<3>(io.rows_reads[0]) == 1 &&
@@ -254,7 +259,7 @@ TEST(rows_given)
 	for (const auto &[x, m] : io.sent())
 		if (NotGiven none; m.h.type == MsgKind::rows && decode(m, none))
 			why[{ none.name.at, none.name.step }] = none.why;
-	CHECK(why == (std::map<std::pair<int, int>, int32_t>{ { { 0, 6 }, giving_most }, { { 1, 4 }, not_stored } }));
+	CHECK(why == (std::map<std::pair<int, int>, int32_t>{ { { 0, 6 }, queued }, { { 1, 4 }, not_stored } }));
 	io.forget_sent();
 	g.rows_read_done(t = std::max(t, io.now) + 1, 1, 0, 4, true, std::vector<char>(rows));
 	io.settle();
@@ -265,6 +270,5 @@ TEST(rows_given)
 			given.insert((int)(m.h.part & 0xffff));
 		}
 	CHECK(given == (std::set<int>{ 0, 1 }) && g.counts().rows_read == 1);
-	ask(1, 0, 6);	// one read fewer: read
-	CHECK(io.rows_reads.size() == 3);
+	CHECK(io.rows_reads.size() == 3 && std::get<2>(io.rows_reads.back()) == 6);	// one read ended: the one waiting read
 }

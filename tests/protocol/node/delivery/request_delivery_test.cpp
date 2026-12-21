@@ -169,7 +169,7 @@ TEST(record_after_kv_cache)
 	io.forget_sent();
 	n.message(t = std::max(t, io.now), kv_cache_from(10, 4, make_attempt(1, -1), 3, Snapshot{ 1, 7, 4, {} }));
 	CHECK(io.restores == 1 && c.kv_cache().done() == 3 && can_progress(n, c) && io.logged("one it could not progress from"));
-	CHECK(groups_of(n, d).pool(4) == std::vector<int>({ 10 }));	// catching up: no candidate
+	CHECK(groups_of(n, d).pool(4).front() == 10);	// catching up: after the other node of its shard
 	n.tick(t = std::max(t, io.now) + 1);
 	io.settle();
 	const std::vector<RequestStatus> told = told_status(io, 10);

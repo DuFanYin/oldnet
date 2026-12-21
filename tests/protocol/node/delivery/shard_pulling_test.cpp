@@ -99,11 +99,11 @@ struct Pull {
 		for (Msg &p : pieces_of(h.h, std::vector<char>(bytes, 'w'), default_link.piece_max()))
 			n.message(next(), std::move(p));
 	}
-	// holder x gives none of range r: why (not_stored, giving_most)
-	void none(int x, int r, int32_t why)
+	// holder x gives none of range r now: why (not_stored; queued, given in its turn in about wait_ms)
+	void none(int x, int r, int32_t why, uint32_t wait_ms = 0)
 	{
 		Msg m = make_msg(MsgKind::shard, 0, 0, 0, 0);
-		encode(m, NotGiven{ ValueName{ v_shard, 0, 0, r }, why });
+		encode(m, NotGiven{ ValueName{ v_shard, 0, 0, r }, why, wait_ms });
 		m.h.src = x;
 		n.message(next(), std::move(m));
 	}
@@ -178,10 +178,10 @@ TEST(shard_range_asked_by_piece)
 	CHECK(began.size() >= 2 && pieces < 5 * count, std::format("{} ranges asked, {} pieces", began.size(), pieces));
 }
 
-// The holders change: one that does not hold the shard is not asked again; one that gives as many ranges as it may is not
-// asked again for a poll period; their ranges are begun of others. A range whose holder sends nothing for
-// failure_timeout_ms since its pieces were asked is begun again (of any that holds the shard, itself too: a pull or an
-// answer may be lost)
+// The holders change: one that does not hold the shard is not asked again, its range begun of another. One that gives its
+// range in its turn keeps it: neither asked more of it nor taken for failed till the time it told. A range whose holder
+// sends nothing for failure_timeout_ms since its pieces were asked (or since the time told) is begun again (of any that
+// holds the shard, itself too: a pull or an answer may be lost)
 TEST(shard_pulled_holders_change)
 {
 	Pull p(6);
@@ -192,28 +192,30 @@ TEST(shard_pulled_holders_change)
 	const int a = it->first, ra = it->second[0];
 	++it;
 	const int b = it->first, rb = it->second[0];
+	p.asks();
 	p.none(a, ra, not_stored);
-	p.none(b, rb, giving_most);
-	CHECK(p.n.counts().shard_ranges_dropped == 2);
+	p.none(b, rb, queued, 2000);
+	CHECK(p.n.counts().shard_ranges_dropped == 1);
 	p.tick(3 * S);
 	const auto then = p.coming();
 	std::map<int, std::vector<int>> fresh;	// of the holders not giving at first
 	for (const auto &[x, rs] : then)
 		if (!first.count(x))
 			fresh[x] = rs;
-	std::vector<int> want{ ra, rb, 5 };
-	std::sort(want.begin(), want.end());
-	want.pop_back();	// the two lowest of those not coming, of the two holders not giving yet
-	CHECK(all_of(fresh) == want && fresh.size() == 2 && !then.count(a) && !then.count(b));
+	CHECK(all_of(fresh) == std::vector<int>{ ra } && !then.count(a) && then.count(b) && then.at(b) == std::vector<int>{ rb });
+	for (const auto &[x, w] : p.asks())
+		CHECK(x != b && x != a);
 	// nothing comes: at failure_timeout_ms from their asks, every range whose pieces were asked is begun again (the
-	// holders heard all along, just before), never of a
+	// holders heard all along, just before), never of a; b's not yet, its time counted from the time it told
 	p.asks();
 	p.t = std::max(p.t, 3 * S + ms_ns(p.set.failure_timeout_ms));
 	for (int x = 0; x < p.layout.N; x += 2)
 		p.heard(x);
 	p.tick(3 * S + ms_ns(p.set.failure_timeout_ms) + 100000000);
 	const auto again = p.coming();
-	CHECK(p.n.counts().shard_ranges_dropped >= 2 + 3 && !again.count(a) && all_of(again).size() == 5);
+	CHECK(p.n.counts().shard_ranges_dropped >= 1 + 3 && !again.count(a) && all_of(again).size() == 5 && again.count(b) &&
+	      std::count(again.at(b).begin(), again.at(b).end(), rb) == 1,
+	      std::format("{} dropped, coming {}", p.n.counts().shard_ranges_dropped, all_of(again).size()));
 	for (const auto &[x, w] : p.asks())
 		CHECK(x != a);
 }
@@ -230,10 +232,11 @@ TEST(shard_not_pulled)
 }
 
 // Giving: a range of a shard the storage holds is read, then the pieces asked of it given; a node gives at most
-// shard_ranges_in_turn ranges at once, being read or with pieces of it not yet left its link up, and answers another
-// that it is busy (one being read is given to whoever asks it meanwhile); one of a shard it does not hold, that it does
-// not store it. A range is given until each of its pieces has left (the taker asks them as its window lets it): then its
-// bytes go (read again if pieces are asked again), and it gives another
+// shard_ranges_in_turn ranges at once, being read or with pieces of it not yet left its link up (one being read, or
+// held, is given to whoever asks it meanwhile); another waits its turn, its taker told about how long, and asked again
+// keeps its place; one of a shard it does not hold, word that it does not store it. A range is given until each of its
+// pieces has left (the taker asks them as its window lets it): then its bytes go (read again if pieces are asked again),
+// and the one waiting first is read, not asked again
 TEST(shard_range_given)
 {
 	Pull p(20);	// node 1 asks; the giver is node 0, which holds shard 0
@@ -256,15 +259,15 @@ TEST(shard_range_given)
 	pull(1, 0, 4, 0, count);
 	CHECK(io.range_reads == (std::vector<std::tuple<int, int, size_t>>{ { 0, 3, (size_t)range }, { 0, 4, (size_t)range } }));
 	pull(5, 0, 4, 0, count);	// being read: no read more
-	pull(3, 0, 5, 0, count);	// a third: busy
+	pull(3, 0, 5, 0, count);	// a third: its turn waited for
 	pull(3, 1, 0, 0, count);	// a shard it does not hold
 	CHECK(io.range_reads.size() == 2);
 	io.settle();
-	std::map<int, int32_t> why;	// by shard: the word given node 3
+	std::map<int, NotGiven> why;	// by shard: the word given node 3
 	for (const auto &[x, m] : io.sent())
 		if (NotGiven none; m.h.type == MsgKind::shard && decode(m, none))
-			why[none.name.at] = none.why;
-	CHECK(why == (std::map<int, int32_t>{ { 0, giving_most }, { 1, not_stored } }));
+			why[none.name.at] = none;
+	CHECK(why.size() == 2 && why[0].why == queued && why[0].wait_ms > 0 && why[1].why == not_stored);
 	io.forget_sent();
 	g.shard_read_done(t = std::max(t, io.now) + 1, 0, 3, true, std::vector<char>(range, 'g'));
 	io.settle();
@@ -277,12 +280,12 @@ TEST(shard_range_given)
 		}
 	CHECK(pieces == half && g.counts().shard_ranges_read == 1);
 	io.forget_sent();
-	pull(3, 0, 5, 0, count);	// range 3's first half has left, the rest not asked yet: busy still
+	pull(3, 0, 5, 0, count);	// range 3's first half has left, the rest not asked yet: it waits still, its place kept
 	io.settle();
-	CHECK(io.range_reads.size() == 2 && io.sent().size() == 1 && io.sent()[0].second.h.type == MsgKind::shard);
-	pull(1, 0, 3, half, count);	// node 1 asks the rest of range 3: given of the bytes held
-	io.settle();
+	NotGiven still;
+	CHECK(io.range_reads.size() == 2 && io.sent().size() == 1 && decode(io.sent()[0].second, still) && still.why == queued);
+	pull(1, 0, 3, half, count);	// node 1 asks the rest of range 3: given of the bytes held, no read more
 	CHECK(io.range_reads.size() == 2);
-	pull(3, 0, 5, 0, count);	// each of range 3's pieces has left: one more is read
+	io.settle();	// each of range 3's pieces has left: the one waiting is read as the link up frees, not asked again
 	CHECK(io.range_reads.size() == 3 && std::get<1>(io.range_reads.back()) == 5);
 }

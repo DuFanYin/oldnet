@@ -69,16 +69,14 @@ bool PullServing::answer_bulk(const PullItem &w, PullAnswer &a)
 	const ValueName &n = w.name;
 	bool waiting = false;
 	const MsgHeader h = transport.msg(MsgKind::checkpoint, c.tag(node.now())).h;	// a checkpoint's
-	bool full = false;
-	if (!(n.kind == v_checkpoint ? giving.give_checkpoint(h, w, a.from, &waiting, &full) : give_kv_cache(w, a.from, &waiting)))
+	uint64_t queued_until = 0;	// waiting its turn (GiveQueue): in flight from then on, about
+	if (!(n.kind == v_checkpoint ? giving.give_checkpoint(h, w, a.from, &waiting, &queued_until) : give_kv_cache(w, a.from, &waiting)))
 		return false;
-	if (full)	// said: it gives as many as it may now
-		return true;
 	if (w.how == PullMode::these && !waiting)
 		return true;
 	a.nots.push_back(n);
 	a.nots.back().kind |= name_in_flight;
-	a.until = std::max(a.until, giving.given_until({ c.id(), n, a.src }));
+	a.until = std::max(a.until, queued_until ? queued_until : giving.given_until({ c.id(), n, a.src }));
 	return true;
 }
 
@@ -375,34 +373,51 @@ uint64_t BulkGiving::given_until(const BulkId &g) const
 	return transport.up.until(node.now(), g, n.kind == v_checkpoint && checkpoints.reading().count({ r, n.at, n.step }));
 }
 
-bool BulkGiving::give_checkpoint(const MsgHeader &h, const PullItem &w, const ReturnPath &from, bool *waiting, bool *full) const
+// A checkpoint pulled: one already given (its bytes on the link up) or being read is joined at once; any other waits its
+// turn, after those before it (give_waiting)
+bool BulkGiving::give_checkpoint(const MsgHeader &h, const PullItem &w, const ReturnPath &from, bool *waiting, uint64_t *queued_until)
 {
 	const int src = from.src;
 	const ValueName &n = w.name;
 	if (!checkpoints.has(h.request_id, n.at, n.step))
 		return false;
-	if (w.how == PullMode::these || !given_in_flight({ h.request_id, n, src })) {
-		PullItem all = w;
-		if (all.how != PullMode::these)
-			all.how = PullMode::all;
-		if (auto g = transport.up.bytes(h.request_id, n))
-			answer_checkpoint(h, n.at, n.step, from, *g, all, waiting);
-		else if (!checkpoint_room(h.request_id, n)) {
-			Msg m;
-			m.h = h;
-			encode(m, NotGiven{ n, giving_most });
-			transport.answer(from, std::move(m));
-			if (full)
-				*full = true;
-		} else
-			checkpoints.read_for(h.request_id, n.at, n.step, from, std::move(all));
+	if (w.how != PullMode::these && given_in_flight({ h.request_id, n, src }))
+		return true;
+	PullItem all = w;
+	if (all.how != PullMode::these)
+		all.how = PullMode::all;
+	if (transport.up.bytes(h.request_id, n) || checkpoints.reading().count({ h.request_id, n.at, n.step })) {
+		checkpoints_waiting.remove(src, n);
+		serve_checkpoint(h, all, from, waiting);
+		return true;
+	}
+	checkpoints_waiting.put(from, n, CheckpointAsk{ h, all });
+	give_waiting();
+	if (auto ahead = checkpoints_waiting.place(src, n)) {	// its turn waited for: in flight from then on, about
+		if (waiting)
+			*waiting = true;
+		if (queued_until)
+			*queued_until = turn_at(*ahead, last_checkpoint_bytes);
 	}
 	return true;
 }
 
+// A checkpoint given now: its bytes still on the link up, or read (gone meanwhile: nothing; the asker, told it was in
+// flight, asks again when that time is past, and hears it is not here)
+void BulkGiving::serve_checkpoint(const MsgHeader &h, const PullItem &w, const ReturnPath &from, bool *waiting)
+{
+	const ValueName &n = w.name;
+	if (!checkpoints.has(h.request_id, n.at, n.step))
+		return;
+	if (auto g = transport.up.bytes(h.request_id, n))
+		answer_checkpoint(h, n.at, n.step, from, *g, w, waiting);
+	else
+		checkpoints.read_for(h.request_id, n.at, n.step, from, PullItem(w));
+}
+
 // The checkpoints whose bytes this node holds to give, read or being read, for a pull or for its copies, or given lately:
 // at most checkpoints_given_most at once, as its copies are (CheckpointReplication::copy_begins), so what it holds of them
-// is bounded (runtime/node/budget.h); one more is asked of another node meanwhile
+// is bounded (protocol/memory.h); one more waits its turn (GiveQueue)
 bool BulkGiving::checkpoint_room(uint32_t request_id, const ValueName &n) const
 {
 	std::set<std::tuple<uint32_t, int32_t, int32_t>> held = transport.up.checkpoints_given(node.now(), ms_ns(node.set.ask_after_ms));
@@ -411,19 +426,49 @@ bool BulkGiving::checkpoint_room(uint32_t request_id, const ValueName &n) const
 	return held.count({ request_id, n.at, n.step }) || (int)held.size() < checkpoints_given_most;
 }
 
+// A range of a shard is given while fewer than shard_ranges_in_turn are being read or have pieces on the link up
+bool BulkGiving::range_room(int q, int r) const
+{
+	return shards.being_read(q, r) || shards.reading() + transport.up.holds(v_shard) < shard_ranges_in_turn;
+}
+
+// When an ask with `ahead` before it in its queue is given, about: once what the link up holds has left, and each before
+// it, of `bytes` (what such a one was), has
+uint64_t BulkGiving::turn_at(size_t ahead, uint64_t bytes) const
+{
+	const uint64_t now = node.now();
+	return transport.up.until(now, BulkId{}, true) + (uint64_t)(ahead + 1) * link.up_ns(bytes);
+}
+
+void BulkGiving::give_waiting()
+{
+	while (!ranges_waiting.empty() && range_room(ranges_waiting.front().name.at, ranges_waiting.front().name.step)) {
+		auto w = ranges_waiting.take();
+		serve_range(w->name, w->ask, w->from);
+	}
+	while (!checkpoints_waiting.empty()) {
+		const auto &f = checkpoints_waiting.front();
+		if (checkpoints.has(f.ask.h.request_id, f.name.at, f.name.step) && !checkpoint_room(f.ask.h.request_id, f.name))
+			break;
+		auto w = checkpoints_waiting.take();
+		serve_checkpoint(w->ask.h, w->ask.w, w->from);
+	}
+}
+
 void BulkGiving::answer_checkpoint(const MsgHeader &h, int32_t q, int32_t step, const ReturnPath &asker, const std::vector<char> &data,
-				    const PullItem &w, bool *waiting) const
+				    const PullItem &w, bool *waiting)
 {
 	MsgHeader a = h;
 	encode(a, BulkHeader{ ValueName{ v_checkpoint, 0, q, step } });
 	const size_t bytes = transport.send_given({ h.request_id, ValueName{ v_checkpoint, 0, q, step }, asker.src }, asker.via, a, data,
 						  w.how == PullMode::these ? &w : nullptr, waiting);
+	last_checkpoint_bytes = data.size();
 	counts.checkpoints_answered++;
 	counts.checkpoints_answered_bytes += bytes;
 }
 
 void BulkGiving::checkpoint_read(const NodeRequest &c, const ValueName &n, const std::vector<char> &data,
-				 const std::map<ReturnPath, std::vector<PullItem>> &to) const
+				 const std::map<ReturnPath, std::vector<PullItem>> &to)
 {
 	const MsgHeader h = transport.msg(MsgKind::checkpoint, c.tag(node.now())).h;
 	for (const auto &[asker, items] : to)
@@ -431,7 +476,9 @@ void BulkGiving::checkpoint_read(const NodeRequest &c, const ValueName &n, const
 			answer_checkpoint(h, n.at, n.step, asker, data, w);
 }
 
-void BulkGiving::give_shard_range(const PullItem &w, const ReturnPath &from) const
+// A range of a shard pulled: one already given (its bytes on the link up) or being read is joined at once; any other
+// waits its turn, after those before it (give_waiting), the taker told about how long
+void BulkGiving::give_shard_range(const PullItem &w, const ReturnPath &from)
 {
 	const int q = w.name.at, r = w.name.step;
 	const ValueName n{ v_shard, 0, q, r };
@@ -439,12 +486,30 @@ void BulkGiving::give_shard_range(const PullItem &w, const ReturnPath &from) con
 		shard_range_none(n, from, not_stored);
 		return;
 	}
+	if (shards.being_read(q, r) || transport.up.bytes(0, n)) {
+		ranges_waiting.remove(from.src, n);
+		serve_range(n, w, from);
+		return;
+	}
+	ranges_waiting.put(from, n, w);
+	give_waiting();
+	if (auto ahead = ranges_waiting.place(from.src, n)) {
+		const uint64_t at = turn_at(*ahead, link.shard_range_bytes()), now = node.now();
+		shard_range_none(n, from, queued, (uint32_t)((at > now ? at - now : 0) / 1000000));
+	}
+}
+
+// A range of a shard given now: its bytes still on the link up, or read
+void BulkGiving::serve_range(const ValueName &n, const PullItem &w, const ReturnPath &from)
+{
+	if (!shards.has(n.at)) {
+		shard_range_none(n, from, not_stored);
+		return;
+	}
 	if (auto g = transport.up.bytes(0, n))
 		answer_shard_range(n, from, *g, w);
-	else if (!shards.being_read(q, r) && shards.reading() + transport.up.holds(v_shard) >= shard_ranges_in_turn)
-		shard_range_none(n, from, giving_most);
 	else
-		shards.read_for(q, r, from, PullItem(w));
+		shards.read_for(n.at, n.step, from, PullItem(w));
 }
 
 void BulkGiving::shard_range_read(const ValueName &n, const std::vector<char> &data,
@@ -456,10 +521,10 @@ void BulkGiving::shard_range_read(const ValueName &n, const std::vector<char> &d
 			answer_shard_range(n, asker, data, w);
 }
 
-void BulkGiving::shard_range_none(const ValueName &n, const ReturnPath &asker, int32_t why) const
+void BulkGiving::shard_range_none(const ValueName &n, const ReturnPath &asker, int32_t why, uint32_t wait_ms) const
 {
 	Msg m = transport.msg(MsgKind::shard);
-	encode(m, NotGiven{ n, why });
+	encode(m, NotGiven{ n, why, wait_ms });
 	transport.answer(asker, std::move(m));
 }
 

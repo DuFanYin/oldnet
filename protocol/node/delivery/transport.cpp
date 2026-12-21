@@ -246,9 +246,10 @@ size_t Transport::send_given(const BulkId &g, int through, const MsgHeader &h, c
 		ps.back().h.part = 0;
 	} else
 		ps = pieces_of(h, data, (size_t)link.piece_max(), w ? w : &first);
-	if (ps.empty()) {	// more pieces than a value can have (0xffff): none of it can go (runtime/node/budget.h refuses a plan
-				// whose checkpoints would be)
-		net.log(std::format("a value of {} bytes is more than {} pieces: not sent", data.size(), 0xffff));
+	if (ps.empty()) {	// none of it wanted, or more pieces than a value can have (0xffff): none of it can go
+				// (runtime/node/budget.h refuses a plan whose checkpoints would be)
+		if (pieces_in(data.size(), (size_t)link.piece_max()) > 0xffff)
+			net.log(std::format("a value of {} bytes is more than {} pieces: not sent", data.size(), 0xffff));
 		return 0;
 	}
 	auto wrapped = [&](int r) {

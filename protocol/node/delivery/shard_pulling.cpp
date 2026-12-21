@@ -76,12 +76,12 @@ BulkPiece ShardPulling::piece_in(Msg &m, const ReturnPath &from)
 	if (q < 0 || n.kind != v_shard || n.at != q || r < 0 || r >= (int)ranges_.size() || ranges_[(size_t)r].holder != x)
 		return {};
 	const uint64_t now = node.now();
-	if (NotGiven none; decode(m, none)) {	// it gives none
-		Holder &h = holders[x];
-		if (none.why == giving_most)
-			h.again_at = now + ms_ns(node.set.poll_ms);
-		else
-			h.none = true;
+	if (NotGiven none; decode(m, none)) {
+		if (none.why == queued) {	// given in its turn: waited for till then, not asked again nor of another
+			rcv.source_told(n, x, now + ms_ns(none.wait_ms));
+			return {};
+		}
+		holders[x].none = true;		// it does not store the shard
 		for (int i = 0; i < (int)ranges_.size(); i++)
 			if (ranges_[(size_t)i].holder == x)
 				drop(i);
@@ -144,8 +144,7 @@ void ShardPulling::begin_ranges()
 		if (!node.layout.is_node(x) || !node.contacts.alive(x) || h.none)
 			continue;
 		any = true;
-		if (node.clock.reached(h.again_at))
-			can.push_back(x);
+		can.push_back(x);
 	}
 	no_holder_since = any ? 0 : no_holder_since ? no_holder_since : now;
 	int giving = 0;
