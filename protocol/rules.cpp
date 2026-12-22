@@ -14,11 +14,6 @@ View::View(const Graph &graph, const RequestSteps &steps, const Told &told, int 
 			serving_[(size_t)n.self->shard].push_back(n);
 }
 
-int32_t View::works_from(const LaneRecord &r) const
-{
-	return r.attempt == told.attempt && r.cache != NONE ? r.cache : told.attempt.start;
-}
-
 int32_t View::progress(int32_t q) const
 {
 	int32_t p = told.attempt.start;

@@ -52,6 +52,9 @@
 (* FALSE), or a role that a node takes on (ROLE = TRUE). It keeps five     *)
 (* things: the tokens collected, the assignments, the completed            *)
 (* checkpoint, the attempt and the low watermark it told in the attempt.   *)
+(* Only a coordinator tells the low watermark, and a node computes at most *)
+(* J steps past it (its memory holds no more): while no coordinator is up  *)
+(* the nodes come to a halt there, until one takes the role over.          *)
 (*                                                                         *)
 (* Requests at once share the nodes, their shards and the coordinator's    *)
 (* role, which is a device's and outlives a request: each request is this  *)
@@ -68,6 +71,7 @@ CONSTANTS
     N,      \* nodes; node n's home shard is n % (G * P)
     L,      \* steps (tokens) of the request
     K,      \* retention: a node drops a value of step i once the low watermark is K steps past it
+    J,      \* steps in flight: a node computes step i only while i <= the low watermark + J (L or more: always)
     CP,     \* the checkpoint steps
     F, RS,  \* at most F stops, at most RS restarts
     WP,     \* at most WP storage wipes
@@ -76,7 +80,7 @@ CONSTANTS
     MJ      \* at most MJ take-overs while a coordinator is up (a misjudged silence: two coordinators)
 
 ASSUME /\ G \in Nat \ {0} /\ P \in Nat \ {0} /\ N >= G * P /\ L \in Nat \ {0}
-       /\ K \in Nat \ {0} /\ CP \subseteq 0 .. L - 1
+       /\ K \in Nat \ {0} /\ J \in Nat \ {0} /\ CP \subseteq 0 .. L - 1
        /\ F \in Nat /\ RS \in Nat /\ WP \in Nat /\ HB \in Nat /\ ROLE \in BOOLEAN /\ MJ \in Nat
 
 VARIABLES
@@ -158,6 +162,12 @@ ShardProgress(w, q) == MaxOf({w.start} \cup {WorksFrom(w, n) : n \in {m \in Node
 \* before step i. A node behind it takes the KV cache there; it does not count on the steps
 \* in between being made again.
 WillMake(w, q, i) == ShardProgress(w, q) < i
+\* a coordinator is up to tell the nodes: the one outside, or a node that holds the role
+Tells(w) == ~ROLE \/ \E c \in w.role : IsUp(w, c)
+
+\* at the attempt's start and does not go back in it, when a fault takes a shard's progress back. While no
+\* coordinator is up to tell it, it stays where it was told last
+LowWatermark(w) == IF Tells(w) THEN MaxOf({w.told, LowestProgress(w)}) ELSE w.told
 
 \* a value is lost when no believed node holds it and it will not be made again, by how it is made: a shard's part,
 \* by the shard at the step; what every node of a stage makes, by any shard of the stage at the step; a sum, of its
@@ -310,11 +320,16 @@ Made(q, i) == IF StageOf(q) = LAST THEN {Sum(LAST, i, 0)}
 \* the sum of step i can be had by a node of shard q that makes its own part
 OutputThere(w, q, i) == SumThere(w, StageOf(q), i, 0, {q})
 
+\* step i is in flight: a node computes no step more than J past the low watermark (it keeps what it made of the
+\* steps since, and its memory holds that many)
+InFlight(w, i) == i <= LowWatermark(w) + J
+
 \* the first half of step i, when there is an all-reduce: the node makes its part from S(q, i - 1) and the
 \* input, when it cannot finish the step at once (another shard's part is missing and nobody has the sum)
 MakePart(n, i) ==
     LET q == shard[n] IN
     /\ P > 1 /\ OnShard(n) /\ i \in Steps /\ cache[n] = i - 1 /\ InRetention(LowWatermark(W0), i)
+    /\ InFlight(W0, i)
     /\ Part(q, i, 0) \notin values[n]
     /\ InputThere(W0, StageOf(q), i)
     /\ ~OutputThere(W0, q, i)
@@ -326,7 +341,7 @@ MakePart(n, i) ==
 Finish(n, i) ==
     LET q == shard[n]
         g == StageOf(q)
-    IN /\ OnShard(n) /\ i \in Steps /\ cache[n] = i - 1
+    IN /\ OnShard(n) /\ i \in Steps /\ cache[n] = i - 1 /\ InFlight(W0, i)
        /\ Part(q, i, 0) \in values[n] \/ InputThere(W0, g, i)
        /\ OutputThere(W0, q, i)
        /\ DropValues([W0 EXCEPT !.cache[n] = i, !.values[n] = @ \cup Made(q, i) \cup (IF Part(q, i, 0) \in values[n] THEN {} ELSE Took(q, i))])
@@ -361,6 +376,9 @@ CatchUp(n, m) ==
     /\ DropValues([W0 EXCEPT !.cache[n] = cache[m]])
     /\ NoGhost
 
+\* the protocol's core, without catching up: a world swaps it in ("CatchUp <- NoCatchUp")
+NoCatchUp(n, m) == FALSE
+
 \* a checkpoint is written to a node's storage
 Save(n, m) ==
     LET q == shard[n] IN
@@ -376,7 +394,7 @@ Save(n, m) ==
 (* completed checkpoint and the attempt, one that holds the request.       *)
 
 \* a coordinator is up: it assigns the nodes to shards, which are the devices' (the request is not needed)
-CoordinatorUp == ~Ended(W0) /\ (~ROLE \/ \E c \in role : IsUp(W0, c))
+CoordinatorUp == ~Ended(W0) /\ Tells(W0)
 \* ... and it holds the request: it decides of it
 CoordinatorThere == ~Ended(W0) /\ (~ROLE \/ \E c \in role : IsUp(W0, c) /\ c \in requestLocations)
 
@@ -444,10 +462,15 @@ Assign(n, p) ==
 
 \* the greatest id first: of a shard's nodes, those that can be spared (Spare) before its lowest
 Order(n) == N - 1 - n
-\* n can be spared: a believed node of its shard with a lower id is in its attempt, a step behind it at most. A
-\* shard's lowest node is never spared, the others are while they keep up: not the guard's rank, which turns with
-\* each step, so that the nodes after n in the order judge it as n does
-Spare(n) == \E m \in Nodes : m < n /\ Believed(W0, m) /\ Serves(W0, m, shard[n]) /\ attempt[m] = attempt[n] /\ cache[m] >= cache[n] - 1
+\* n can be spared: its shard keeps a believed node that ranks before it for good (the guard, LeaveOK, lets n go
+\* then, at once or a step after n stops). Of the nodes that go on, each but the one of the lowest id, while a
+\* lower one keeps up, a step behind it at most: not the guard's rank, which turns with each step, so that the
+\* nodes after n in the order judge it as n does. A node that does not go on (left behind, past the retention)
+\* computes no more: the rank stands, and it is spared for any node that ranks before it
+Spare(n) == \E m \in Nodes \ {n} :
+    /\ Believed(W0, m) /\ Serves(W0, m, shard[n])
+    /\ IF GoesOn(W0, n) THEN m < n /\ GoesOn(W0, m) /\ attempt[m] = attempt[n] /\ cache[m] >= cache[n] - 1
+       ELSE Before(Rank(W0, m), Rank(W0, n))
 CoordinatorHeard == \E c \in role : Believed(W0, c)
 
 \* any node that can be spared: which one, the other requests on the nodes may decide (one that one of them keeps

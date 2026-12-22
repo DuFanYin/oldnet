@@ -576,27 +576,44 @@ bool Node::load()
 	return false;
 }
 
-// it can be spared: it is on no shard, or its shard keeps a node of a lower id, and in every lane one such is in its
-// attempt, a step behind it at most (one not yet told of the request at its start). A shard's node of the lowest id is
-// never spared, the others are as long as they keep up: it does not turn with each step, as which node is farther on
-// does, so the nodes after it in the order and the requester judge it as it does. Taking the role over, it keeps its KV
-// caches until it may leave (leave_ok), which such a node soon lets it
+// node x of its shard, by its record r of a lane, ranks before it there: a farther KV cache, then a lower id
+bool Node::ranks_before(int32_t x, const LaneRecord &r, const Lane &l) const
+{
+	return r.cache > l.run->work.cache || (r.cache == l.run->work.cache && x < id);
+}
+
+// Spare: it can be spared. It is on no shard; or every lane's request lets it: its shard keeps a node that ranks
+// before it there for good, so that the guard (leave_ok) lets it go, at once or a step after it stops. Of the nodes that
+// go on, each but the one of the lowest id, while a lower one keeps up, in its attempt and a step behind it at most
+// (one not yet told of the request at its start): that does not turn with each step, as which node is farther on does,
+// so the nodes after it in the order and the requester judge it as it does. A node that does not go on (left behind,
+// past the retention) computes no more: the rank stands, and any node that ranks before it spares it. With no request,
+// its shard keeps a node of a lower id. Taking the role over, it keeps its KV caches until it may leave
 bool Node::spare() const
 {
 	if (shard_ < 0)
 		return true;
-	std::vector<int32_t> lower = mates();
-	std::erase_if(lower, [&](int32_t x) { return x > id; });
-	return !lower.empty() && std::all_of(lanes_.begin(), lanes_.end(), [&](const Lane &l) {
-		return !l.run || std::any_of(lower.begin(), lower.end(), [&](int32_t x) {
+	const std::vector<int32_t> on = mates();
+	if (std::none_of(lanes_.begin(), lanes_.end(), [](const Lane &l) { return l.run.has_value(); }))
+		return std::any_of(on.begin(), on.end(), [&](int32_t x) { return x < id; });
+	const int K = set.retention_steps;
+	return std::all_of(lanes_.begin(), lanes_.end(), [&](const Lane &l) {
+		if (!l.run)
+			return true;
+		const Work &w = l.run->work;
+		const bool on_going = goes_on(w.attempt, w.cache, l.told, K);
+		return std::any_of(on.begin(), on.end(), [&](int32_t x) {
 			const LaneRecord *r = fresh_record(x, l);
-			return r && r->attempt == l.run->work.attempt && r->cache >= l.run->work.cache - 1;
+			if (!r)
+				return false;
+			if (!on_going)
+				return ranks_before(x, *r, l);
+			return x < id && goes_on(r->attempt, r->cache, l.told, K) && r->attempt == w.attempt && r->cache >= w.cache - 1;
 		});
 	});
 }
 
-// LeaveOK, of every lane: it holds no KV cache of it, or a node of its shard ranks before it in it (a farther KV cache,
-// then a lower id)
+// LeaveOK, of every lane: it holds no KV cache of it, or a node of its shard ranks before it in it
 bool Node::leave_ok() const
 {
 	if (!keeps_kv_cache())
@@ -605,7 +622,7 @@ bool Node::leave_ok() const
 	return std::all_of(lanes_.begin(), lanes_.end(), [&](const Lane &l) {
 		return !l.run || l.run->work.cache == NONE || std::any_of(on.begin(), on.end(), [&](int32_t x) {
 			const LaneRecord *r = fresh_record(x, l);
-			return r && (r->cache > l.run->work.cache || (r->cache == l.run->work.cache && x < id));
+			return r && ranks_before(x, *r, l);
 		});
 	});
 }

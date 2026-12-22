@@ -65,6 +65,21 @@ int suite(const SimulateOptions &base)
 		{ "b4 a node restarted takes its shard's KV cache, then the shard's other node killed",
 		  { "--load-ms", "200", "--fault", "restart:4@10-10.5", "--fault", "kill:13@13" }, { 0 }, 0, 1, 0,
 		  "nothing recomputed: node 4 caught up from node 13 before node 13 was killed" },
+		// the fewest nodes a request can do with, one of them left behind. 19 nodes: two a shard and one more, which
+		// holds the role. One step's values kept and no checkpoint: node 4, restarted at 10 s, is left behind, past the
+		// retention. At 30 s one node of every other shard is killed, at 45 s the coordinator: ten nodes left, one a
+		// shard and shard 4's second. One of shard 4's two takes the role over: the one that can be spared (Node::spare)
+		{ "b5 ten nodes left, the coordinator killed: the role taken over by one of shard 4's two",
+		  { "--spares", "1", "--n-gen", "60", "--set", "retention_steps=1", "--set", "checkpoint_every=0", "--fault", "restart:4@10-11",
+		    "--fault", "kill:9@30", "--fault", "kill:10@30", "--fault", "kill:11@30", "--fault", "kill:12@30", "--fault", "kill:14@30",
+		    "--fault", "kill:15@30", "--fault", "kill:16@30", "--fault", "kill:17@30", "--fault", "kill:c@45" },
+		  { 0 }, 0, 2, 1, "no recomputation, no move; node 4 took node 13's KV cache, keeps up, and node 13 takes the role over" },
+		// node 4 stays behind and computes no more: it is the one that can be spared, any node that ranks before it there
+		{ "b6 the same, without catching up",
+		  { "--spares", "1", "--n-gen", "60", "--set", "retention_steps=1", "--set", "checkpoint_every=0", "--set", "catch_up=0",
+		    "--fault", "restart:4@10-11", "--fault", "kill:9@30", "--fault", "kill:10@30", "--fault", "kill:11@30", "--fault", "kill:12@30",
+		    "--fault", "kill:14@30", "--fault", "kill:15@30", "--fault", "kill:16@30", "--fault", "kill:17@30", "--fault", "kill:c@45" },
+		  { 0 }, 0, 2, 1, "no recomputation, no move; node 4, left behind, takes the role over" },
 		{ "c  both nodes of a shard killed", { "--fault", "kill:4@10", "--fault", "kill:13@10" }, { 0 }, 1, 1, 0,
 		  "one move onto shard 4 (a node that stores it: 3, 12, 5 or 14); it takes the empty KV cache and computes from the "
 		  "values kept: no recomputation" },

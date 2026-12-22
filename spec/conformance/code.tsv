@@ -31,9 +31,10 @@ HeldUp	world	-	-	-
 HeldBelieved	definition	protocol/graph.cpp:Graph::holds	-	-
 CacheAvailable	definition	protocol/node.cpp:Node::catch_up_target	-	-
 StoredBelieved	definition	protocol/rules.cpp:View::stored_believed	-	-
-WorksFrom	definition	protocol/rules.cpp:View::works_from	-	-
+WorksFrom	definition	protocol/rules.h:works_from	-	-
 ShardProgress	definition	protocol/rules.cpp:View::progress	-	-
 WillMake	definition	protocol/rules.h:will_make	-	-
+Tells	spec	-	-	-
 PartLost	definition	protocol/rules.cpp:View::can_progress_from ; protocol/rules.cpp:View::handoff_lost	-	-
 HandedLost	definition	protocol/rules.cpp:View::handed_lost	-	-
 SumLost	definition	protocol/rules.cpp:View::handoff_lost	-	-
@@ -68,13 +69,15 @@ TakeStart	action	protocol/node.cpp:Node::take_kv_cache	-	a node of the attempt w
 CatchUp	action	protocol/node.cpp:Node::take_kv_cache	-	a node more than a step behind its shard takes a checkpoint of the shard nearer the shard's progress
 Save	action	protocol/node.cpp:Node::save	-	a checkpoint is written to a node's storage
 CoordinatorUp	spec	-	-	-
+InFlight	definition	protocol/node_run.cpp:Node::compute_step	-	-
+NoCatchUp	spec	-	-	-
 CoordinatorThere	spec	-	-	-
 CollectToken	action	protocol/requester.cpp:Requester::collect	-	the requester collects a step's token, and every node is told how many it has
 Advance	action	protocol/node_talk.cpp:Node::decide_on	-	the coordinator raises the completed checkpoint: every shard's is in storage, and its step's token collected
 NewStart	definition	protocol/rules.cpp:View::new_start	-	-
 Recompute	action	protocol/node_talk.cpp:Node::decide_on	-	a shard is stalled: the coordinator starts a new attempt, from the completed checkpoint or the empty KV cache
-Rank	definition	protocol/node.cpp:Node::leave_ok	-	-
-Before	definition	protocol/node.cpp:Node::leave_ok	-	-
+Rank	definition	protocol/node.cpp:Node::ranks_before	-	-
+Before	definition	protocol/node.cpp:Node::ranks_before	-	-
 LeaveOK	definition	protocol/node.cpp:Node::leave_ok	-	-
 Moves	spec	-	-	-
 Assign	action	protocol/node_talk.cpp:Node::assign ; protocol/node.cpp:Node::next	-	the coordinator wishes a node that can be spared onto a shard no node serves, and the node goes once it may leave

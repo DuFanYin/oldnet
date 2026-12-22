@@ -16,6 +16,19 @@
 
 namespace protocol {
 
+// WorksFrom: the step a node works from in the attempt a lane is told, by the attempt it follows and its KV cache
+inline int32_t works_from(const Attempt &attempt, int32_t cache, const Told &told)
+{
+	return attempt == told.attempt && cache != NONE ? cache : told.attempt.start;
+}
+
+// GoesOn: it goes on by computing, working from no more than the retention (K steps) before the low watermark: what
+// its next step takes is kept
+inline bool goes_on(const Attempt &attempt, int32_t cache, const Told &told, int K)
+{
+	return works_from(attempt, cache, told) >= told.watermark - K;
+}
+
 // what a believed node says of itself, and of the lane (at_start: one not told of its request yet)
 struct Believed {
 	int32_t node;
@@ -33,9 +46,10 @@ public:
 	const int K;
 	const std::vector<Believed> believed;
 
-	int32_t works_from(const LaneRecord &r) const;	// WorksFrom
+	int32_t works_from(const LaneRecord &r) const { return protocol::works_from(r.attempt, r.cache, told); }
 	int32_t progress(int32_t q) const;		// ShardProgress
 	bool will_make(int32_t q, int32_t i) const { return progress(q) < i; }
+	bool goes_on(const LaneRecord &r) const { return protocol::goes_on(r.attempt, r.cache, told, K); }
 	int32_t lowest() const;				// LowestProgress
 	bool stalled(int32_t q) const;			// Stalled
 	std::optional<int32_t> advance() const;		// Advance: the greatest checkpoint step it may complete

@@ -35,7 +35,8 @@ failed by mistake (misjudged) and heard again later; a node hears of a new attem
 |---|---|
 | a shard's progress | the farthest step a believed node of it works from in the attempt; the attempt's start for a shard no believed node serves (`ShardProgress`) |
 | a shard will make step `i` | its progress is before `i` (`WillMake`) |
-| the low watermark | the greatest lowest progress of the shards the coordinator told in the attempt: it starts at the attempt's start and does not go back in it when a fault takes a shard's progress back (`LowWatermark`, `told`). A value of step `i` is kept while `i > LowWatermark - K`, on every node, whichever shard it is on now (`InRetention`, `Retains`) |
+| the low watermark | the greatest lowest progress of the shards the coordinator told in the attempt: it starts at the attempt's start and does not go back in it when a fault takes a shard's progress back (`LowWatermark`, `told`). A value of step `i` is kept while `i > LowWatermark - K`, on every node, whichever shard it is on now (`InRetention`, `Retains`). Only a coordinator tells it: while none is up it stays where it was told last (`Tells`) |
+| a step in flight | a node computes step `i` only while `i <= LowWatermark + J` (`InFlight`): its memory holds that many steps' values. So without a coordinator the nodes come to a halt `J` steps past the low watermark, until one takes the role over |
 | a lost value | no believed node holds the value and it will not be made again, by how it is made: a shard's part, when its shard will not make the step again; what every node of a stage makes, when no shard of the stage will; a sum, when one of its parts is lost. Stage 0's input of step `i` never is once `T(i - 1)` is collected (`PartLost`, `HandedLost`, `SumLost`, `InputLost`, `TokenCollected`) |
 | a node can progress | it works from before the earliest step its shard must make, it has its KV cache or the attempt's start is in storage, and neither the next step's input nor its sum is lost (`NodeCanProgress`). The coordinator judges it: it hears every node |
 | a shard is stalled | it must make a step (its stage's output of that step is still to be used, and nobody holds it), believed nodes serve it, all of them follow the attempt, and none of them can progress (`Stalled`) |
@@ -56,7 +57,9 @@ attempt need one that holds the request (`CoordinatorThere`).
 
 With `ROLE = TRUE` the coordinator is a role a node takes on, a device's, which outlives the request (`TakeOver`,
 `EarlyTakeOver`, `StepDown`, `PullRequest`). When no coordinator is heard, any node that can be spared takes it
-over (`Spare`: a believed node of its shard with a lower id keeps up with it, a step behind at most); which one,
+over (`Spare`: its shard keeps a believed node that ranks before it for good, so that the guard lets it go. Of the
+nodes that go on, each but the one of the lowest id, while a lower one keeps up with it, a step behind at most; a
+node that does not go on, left behind past the retention, for any node that ranks before it); which one,
 the other requests on the nodes may decide, so none is put first. The nodes are in one order, the greatest id
 first (`Order`), and a coordinator that hears one earlier in it steps down. A coordinator keeps its KV cache
 until it may leave its shard (`LeaveKept`, with the guard `LeaveOK`), and has it again if it steps down first.
@@ -78,6 +81,7 @@ that is up is declared failed, then heard again by `HeardAgain`).
 | `G`, `P`, `N` | stages, shards a stage, nodes (node `n`'s home shard is `n % (G * P)`) |
 | `L` | steps (tokens) of the request |
 | `K` | retention, in steps |
+| `J` | steps in flight: a node computes no step more than `J` past the low watermark (`L` or more: it never binds) |
 | `CP` | the steps a checkpoint is taken at |
 | `F`, `RS`, `WP`, `HB` | at most so many stops, restarts, wipes and misjudgements |
 | `ROLE`, `MJ` | the coordinator a role; at most `MJ` take-overs while a coordinator is up (two coordinators) |
@@ -111,6 +115,9 @@ world of the same name.
 | `g2n3-retention2` | `g2n3` with 4 steps and a retention of 2 |
 | `g2n4-two-stops` | two stages, 4 nodes, two stops, one restart |
 | `g2n4-coordinator-role` | two stages, 4 nodes, the coordinator a role, one misjudged take-over, one stop, one restart |
+| `g2n4-left-behind` | two stages, 4 nodes, 4 steps, the coordinator a role, one stop, one step in flight, no catching up (`CatchUp <- NoCatchUp`): a node left behind, past the retention, with the fewest nodes up |
+
+`J` is the world's steps in every world but `g2n4-left-behind`: it never binds there.
 
 Each rule has a broken variant, in `broken/IntegratedBroken.tla` (which extends `Integrated`), swapped in on a
 world by a configuration in `broken/` named for it (`Op <- Other`); each must be caught:
@@ -127,6 +134,7 @@ world by a configuration in `broken/` named for it (`Op <- Other`); each must be
 | `recompute-keeping-told` | `g2n3` | `Recompute <- RecomputeKeepingTold` | the low watermark does not start again with a new attempt |
 | `drop-values-no-start` | `g2n3-two-checkpoints` | `DropValues <- DropValuesNoStart` | storage keeps the completed checkpoint and later ones, not the attempt's start |
 | `step-down-never` | `g2n4-coordinator-role` | `StepDown <- StepDownNever` | a coordinator never steps down |
+| `spare-only-kept-up` | `g2n4-left-behind` | `Spare <- SpareOnlyKeptUp` | only a node that keeps up behind a lower one can be spared, not one left behind |
 | `fair-spec-no-declare-failed` | `g2n3` | `FairSpecNoDeclareFailed` | the only timeout never fires |
 | `retains-no-handoff-part` | `g2p2n5-stop` | `Retains <- RetainsNoHandoffPart` | a node keeps no part of the handoff, as if it held the sum the next stage adds |
 
@@ -205,6 +213,14 @@ Since the coordinator keeps its KV cache until it may leave (`Spare`, `LeaveKept
 workers for 1 h: 81.3 million distinct states, to depth 21, 25.9 million still to check when it was stopped; no
 violation. The change does not reach a world with no coordinator's role (no node ever holds it there), and of the
 broken variants only `step-down-never`, checked again, is of one with it.
+
+Since the steps in flight are in the model (`J`, `InFlight`), only a coordinator that is up tells the low watermark
+(`Tells`) and a node left behind can be spared (`Spare`), with 16 workers: `g2n4-left-behind`, whole, no violation
+(399167 distinct states, depth 28, 15 s), and `spare-only-kept-up` is caught by `NoStall` (102654 distinct states by
+then). A world with no coordinator's role is as it was, `J` its steps: `g2n3`, checked again, has the states it had
+after whether a value will be made came to be asked of each node by itself (14849775 distinct of 98586626 generated;
+the tables above are of the model before that). `g2n4-coordinator-role`, where the low watermark now stays while no coordinator is
+up, was not checked again.
 
 On the version before, with 48 workers (three CCDs), checked whole, no violation; each has one shard a stage, or one
 stage, which the change does not reach, and none was checked again:

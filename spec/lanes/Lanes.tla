@@ -78,7 +78,8 @@ LeaveOK(n) == \A k \in Lanes : LeaveOKLane(n, k)
 Moves(n) == \E k \in Lanes : cache[n][k] # NONE /\ Far(shard[n], k, Key(told[n][k]), {n}) < cache[n][k]
 
 \* it can be spared: in every lane it holds a KV cache of, a node of its shard with a lower id keeps up with it, a step
-\* behind at most; and its shard keeps a node of a lower id
+\* behind at most; and its shard keeps a node of a lower id. (This model has no retention: Integrated's Spare also
+\* spares a node left behind, past it, which computes no more.)
 Spare(n) ==
     /\ \E m \in Nodes : m < n /\ Serves(m, shard[n])
     /\ \A k \in Lanes : cache[n][k] # NONE =>

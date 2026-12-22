@@ -140,7 +140,7 @@ def run_constants(head, req):
             return s["prompt_checkpoints"] and (i + 1) % every == 0
         return (i - (m - 1)) % every == 0
 
-    c = {"G": lay["G"], "P": lay["P"], "N": lay["N"], "L": steps, "K": s["retention_steps"],
+    c = {"G": lay["G"], "P": lay["P"], "N": lay["N"], "L": steps, "K": s["retention_steps"], "J": s["steps_in_flight"],
          "CP": "{" + ", ".join(str(i) for i in range(steps) if checkpoint(i)) + "}",
          "F": MANY, "RS": MANY, "WP": MANY, "HB": MANY, "ROLE": "TRUE", "MJ": MANY}
     return "CONSTANTS\n" + "".join(f"    {k} = {v}\n" for k, v in c.items()) + "    Order <- TOrder\n"

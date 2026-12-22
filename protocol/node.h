@@ -301,6 +301,7 @@ private:
 	void retain();
 	void retain(Lane &l);
 	void expire(Give &g) const;
+	bool ranks_before(int32_t x, const LaneRecord &r, const Lane &l) const;
 	bool spare() const;
 	bool leave_ok() const;
 	bool take_over_ok() const;

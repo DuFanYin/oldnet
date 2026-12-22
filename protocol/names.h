@@ -166,7 +166,7 @@ struct Self {
 	int32_t shard = -1;		// the shard it is on
 	bool loaded = false;		// ... its weights loaded: it computes on it
 	bool role = false;		// it holds the coordinator's role
-	bool spare = false;		// it can be spared (Node::spare): its shard keeps a node of a lower id, a step behind it at most
+	bool spare = false;		// it can be spared (Node::spare): its shard keeps a node that ranks before it for good
 	int32_t coordinator = -1;	// the coordinator it heard (itself, holding the role): the first in the order not absent
 	uint64_t coordinator_age = 0;	// ... how long ago it last echoed it (ns)
 	bool operator==(const Self &) const = default;
