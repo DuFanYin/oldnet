@@ -39,6 +39,7 @@ struct Entry {
 	Self self;
 	int32_t wish = -1;
 	std::vector<Heard> said;	// by lane; a requester's: one, of its request
+	uint64_t turns_at = 0;	// when what is believed of it is next looked at for time alone (Evidence::turned; 0: not)
 };
 
 // What a datagram heard changed of what is known of its sender (Evidence::heard), as whoever reads the evidence sees
@@ -138,14 +139,17 @@ public:
 		e.asked = stamp;
 		e.asks_since = 0;
 		unanswered_endpoints.insert(x);
+		turns_next(x, e);
 	}
 	// a requester is not asked (it speaks while it is there): one not heard lately is judged from now on by whether it
 	// speaks again
 	void judge_from(int32_t x, uint64_t now)
 	{
 		Entry &e = seen[x];
-		if (e.asked == 0 && !fresh(x, now))
+		if (e.asked == 0 && !fresh(x, now)) {
 			e.asked = now;
+			turns_next(x, e);
+		}
 	}
 	// d, not heard yet (heard), answers an ask its sender was taken as absent by, in the life it had: the network was cut,
 	// its process was not gone
@@ -203,7 +207,29 @@ public:
 			c.stands = d.echo.t != 0;
 		}
 		c.answers = answered != (within(e.echo, now) && time_unanswered(e, now) <= times.quiet_after(link(d.from)));
+		turns_next(d.from, e);
 		return c;
+	}
+	// The endpoints of which what is believed may have turned since the last call by time alone, none of them having
+	// said a word: one believed no more (what it said of itself, or of a lane, a timeout old), one that answers no more
+	// (quiet), one absent. With what heard and forget_absences say changed, that is every change of what fresh, quiet,
+	// absent and fresh_said give: whoever keeps something made of them makes it again for these, and for no other.
+	// Never fewer than turned (more, where one said the same again meanwhile)
+	std::vector<int32_t> turned(uint64_t now)
+	{
+		std::vector<int32_t> out;
+		looked = now;
+		while (!turns.empty() && turns.begin()->first <= now) {
+			const int32_t x = turns.begin()->second;
+			turns.erase(turns.begin());
+			auto it = seen.find(x);
+			if (it == seen.end())
+				continue;	// (a requester forgotten)
+			it->second.turns_at = 0;
+			turns_next(x, it->second);
+			out.push_back(x);
+		}
+		return out;
 	}
 	// every node taken as absent is as one never asked: what it was judged by is void (refutes_absence). Them
 	std::vector<int32_t> forget_absences(uint64_t now)
@@ -286,15 +312,28 @@ public:
 	Classified classified(const std::vector<int32_t> &xs, int lane, uint64_t now, KindOf kind_of, int32_t asked_last, uint32_t turn,
 			      int32_t own = -1, int own_silent = 0) const
 	{
+		return chosen(
+			xs,
+			[&](size_t i) -> std::pair<int, int32_t> {
+				const int32_t x = xs[i];
+				const Entry *e = answering_on(x, lane, now);
+				if (!e && (x != own || quiet(x, now)))
+					return { 0, 0 };
+				return e ? kind_of(x, *e) : std::pair<int, int32_t>{ own_silent, 0 };
+			},
+			asked_last, turn, own);
+	}
+	// ... the one taken of the candidates, each with what it is: kind_at(i) gives the kind and the rank of xs[i] (kind 0:
+	// nothing), however it was come by (classified asks the evidence; one who kept what each is gives that)
+	template <class KindAt> Classified chosen(const std::vector<int32_t> &xs, KindAt kind_at, int32_t asked_last, uint32_t turn, int32_t own = -1) const
+	{
 		Classified c;
 		int32_t rank = 0;
 		bool last_is_one = false;	// the node asked last is of the kind taken (c.kind)
 		std::vector<int32_t> best;	// those of that kind, of the greatest rank
-		for (int32_t x : xs) {
-			const Entry *e = answering_on(x, lane, now);
-			if (!e && (x != own || quiet(x, now)))
-				continue;
-			const std::pair<int, int32_t> k = e ? kind_of(x, *e) : std::pair<int, int32_t>{ own_silent, 0 };
+		for (size_t i = 0; i < xs.size(); i++) {
+			const int32_t x = xs[i];
+			const std::pair<int, int32_t> k = kind_at(i);
 			if (k.first == 0 || k.first < c.kind)
 				continue;
 			if (k.first > c.kind) {
@@ -342,6 +381,33 @@ public:
 private:
 	const Link nominal;
 	std::set<int32_t> unanswered_endpoints;	// those asked by a datagram and not answered, until taken as absent
+	// when each endpoint is next looked at for time alone (Entry::turns_at), the earliest first; and the time of the
+	// last look (turned)
+	std::set<std::pair<uint64_t, int32_t>> turns;
+	uint64_t looked = 0;
+
+	// e, of endpoint x, is other than it was: the next time after the last look at which what is believed of it turns
+	// by time alone, as it stands now (its echo or a lane's a timeout old; its earliest ask unanswered past what makes it
+	// quiet, and absent). An earlier time it was to be looked at stays: looked at then, it is found as it is
+	void turns_next(int32_t x, Entry &e)
+	{
+		uint64_t t = 0;
+		auto after = [&](uint64_t from, uint64_t span) {
+			if (const uint64_t at = from + span + 1; from != 0 && at > looked && (t == 0 || at < t))
+				t = at;
+		};
+		after(e.echo, timeout);
+		for (const Heard &h : e.said)
+			after(h.echo, timeout);
+		after(e.asked, times.quiet_after(link(x)));
+		after(e.asked, timeout);
+		if (t == 0 || (e.turns_at != 0 && e.turns_at <= t))
+			return;
+		if (e.turns_at != 0)
+			turns.erase({ e.turns_at, x });
+		e.turns_at = t;
+		turns.insert({ t, x });
+	}
 
 	// an echo is within the timeout: what came with it is believed
 	bool within(uint64_t echo, uint64_t now) const { return echo != 0 && now - echo <= timeout; }

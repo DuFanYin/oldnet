@@ -7,6 +7,7 @@ protocol/graph.cpp	Graph::list	for (int32_t n = q; n < layout.N; n += layout.S)	
 protocol/layout.cpp	block_layout	layout.N = N;	start	the layout, made once: each node's stores and each shard's storers
 protocol/memory.cpp	node_tables_most	const uint64_t N = (uint64_t)layout.N;	budget	the budget's item: what a node keeps of each node heard
 protocol/node.cpp	Node::Node	ev(times, terms.link, l.N, terms.lanes), up(times, terms.link, switches.sent_twice), lanes_((size_t)ev.lanes)	number	an endpoint from there on is a requester (Evidence)
+protocol/node.cpp	Node::Node	heard_serial.resize((size_t)l.N);	start	by node, the count of the changes heard of it: made once
 protocol/node.cpp	Node::preds	const int32_t mine = order_of(id, layout.N);	number	its place in the order
 protocol/node.cpp	Node::preds	out.push_back(at_order(k, layout.N));	number	the order_asked nodes before it in the order, by their places
 protocol/node.cpp	Node::coordinator	if (x != id && !ev.absent(x, now) && (c < 0 || order_of(x, layout.N) < order_of(c, layout.N)))	number	the places of the coordinators heard

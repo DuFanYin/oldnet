@@ -12,6 +12,7 @@
 // gives a token, with the head's all-reduce: each of its shards' part is its own best and those of the shards it is the
 // partner of (Layout::head_served), which make theirs of the head's input H(G - 1, i), at any time, with no KV cache.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -73,6 +74,19 @@ inline bool goes_on(const Attempt &attempt, int32_t cache, const Told &told, int
 {
 	return works_from(attempt, cache, told) >= kept_after(told, K);
 }
+
+// some steps, one after another: from..to (none: to before from)
+struct Steps {
+	int32_t from = 0, to = -1;
+	static constexpr Steps all() { return { INT32_MIN, INT32_MAX }; }
+	bool has(int32_t i) const { return from <= i && i <= to; }
+	void add(int32_t first, int32_t last)	// and these
+	{
+		if (last < first)
+			return;
+		*this = to < from ? Steps{ first, last } : Steps{ std::min(from, first), std::max(to, last) };
+	}
+};
 
 // A name's candidates: one of the graph's tables, and at most one node besides (a token's requester, after the table's)
 struct Candidates {
@@ -150,6 +164,14 @@ public:
 	// same. The tables below are made of the layout and of this, again when it changes (and only then: the return)
 	bool place(int32_t x, int32_t q);
 	const std::map<int32_t, std::set<int32_t>> &guests() const { return guests_; }	// by shard: the nodes on it not by their home
+	// the shard node x is a guest of (-1: none); and whether shard q's list (nodes_on) has it: by its home, or as a guest
+	int32_t guest_on(int32_t x) const { return layout.is_node(x) ? guest_on_[(size_t)x] : -1; }
+	bool listed_on(int32_t x, int32_t q) const { return layout.is_node(x) && q >= 0 && (layout.home(x) == q || guest_on_[(size_t)x] == q); }
+	// ... and a stage's (nodes_of_stage)
+	bool listed_of(int32_t x, int g) const
+	{
+		return layout.is_node(x) && g >= 0 && (layout.stage(layout.home(x)) == g || (guest_on_[(size_t)x] >= 0 && layout.stage(guest_on_[(size_t)x]) == g));
+	}
 
 	// the nodes that may hold a value by the layout: those on its shard, or on its stage; those whose storage holds it;
 	// the requester of a request and its tokens
@@ -179,6 +201,13 @@ public:
 	// inputs the node that takes it asks for, so that in a pipeline that flows what is asked of its maker is made soon.
 	// One far from the value's step (it starts again from a checkpoint, or lags) makes it, but later
 	bool makes_soon(int32_t from, const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const;
+	// The steps whose parts and sums a node holds, makes or makes soon otherwise by record b than by record a, all else
+	// said of it the same (holds, makes, makes_soon, as they read a record): all of them when the attempt is another,
+	// when one has a KV cache and the other none, or when one goes on and the other does not; else those between the
+	// two KV caches, between where each was taken, those past the step one works from and no more than
+	// steps_asked_ahead past the other's, and the step each computes if it, its all-reduce or its handoff is another.
+	// Never fewer than differ
+	Steps steps_other(const LaneRecord &a, const LaneRecord &b, const Told &told, int K) const;
 	// A step's value a node on `shard` holds is still kept, at its own place (lo: kept_after; cache: its KV cache;
 	// holds(name): whether it holds a value): one of a step past lo; and of those, a sum's slice until it holds the sum
 	// (it cuts it of the sum); another shard's part until it holds the sum, its own until it also finished the step (the

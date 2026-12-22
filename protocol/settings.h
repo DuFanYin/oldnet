@@ -36,6 +36,7 @@ struct Settings {
 	int requests_at_once = 1;	// the lanes: how many requests the nodes compute at once, each with memory of its own
 	int requesters_heard = 16;	// a node keeps what this many requesters said at most: one more is heard again later
 	int range_kb = 1024;		// a shard's weights go in ranges of this many KiB
+	int verify = 0;			// a node makes all it keeps from one settling to the next anew each time, and stops the process if what it kept is other: for the checks, at the cost of the work kept things save (0: it does not)
 };
 
 // The settings that follow from the network's facts: a value asked of a node has come by twice the delay and the

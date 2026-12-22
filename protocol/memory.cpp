@@ -9,12 +9,13 @@ namespace protocol {
 
 namespace {
 
-// what a node keeps of each endpoint it heard of (Evidence's entry, in a map), and of each lane of it (what it is told and
+// what a node keeps of each endpoint it heard of (Evidence's entry, in a map, and its place among the times at which
+// what is believed of one is looked at again, a set's: Evidence::turned), and of each lane of it (what it is told and
 // its record, its checkpoints: Heard), and of each node in the coordinator's and the shards' maps (its wish, its role,
 // the shard it is on off its home) and in the graph's tables (Graph::place: the shard it is a guest of, its place on
 // its shard's list, its stage's and those with its shard's weights, and the lists' heads, a shard's two for a node at
 // least)
-constexpr uint64_t entry_held = 176, heard_held = 224, node_held = 3 * 48 + 4 * 4 + 2 * 24;
+constexpr uint64_t entry_held = 176 + 8 + 48, heard_held = 224, node_held = 3 * 48 + 4 * 4 + 2 * 24;
 // a name others asked of it and wait for, by asker (Node::awaited), and the most such names an asker waits for at once:
 // a step's inputs and all-reduces' values, and a value it makes for it (the head's part, rows, a checkpoint, weights)
 constexpr uint64_t awaited_held = 96, awaited_names = 16;

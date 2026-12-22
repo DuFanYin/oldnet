@@ -178,6 +178,27 @@ bool Graph::makes_soon(int32_t from, const Self &s, const LaneRecord &r, const T
 	return on_demand || n.step <= works_from(r, told) + steps_asked_ahead;
 }
 
+Steps Graph::steps_other(const LaneRecord &a, const LaneRecord &b, const Told &told, int K) const
+{
+	const int32_t wa = works_from(a, told), wb = works_from(b, told), lo = kept_after(told, K);
+	if (a.attempt != b.attempt || (a.cache == NONE) != (b.cache == NONE) || (wa >= lo) != (wb >= lo))
+		return Steps::all();
+	Steps s;
+	if (a.cache != b.cache)		// made
+		s.add(std::min(a.cache, b.cache) + 1, std::max(a.cache, b.cache));
+	if (a.since != b.since)
+		s.add(std::min(a.since, b.since) + 1, std::max(a.since, b.since));
+	if (wa != wb)			// makes, makes_soon
+		s.add(std::min(wa, wb) + 1, std::max(wa, wb) + steps_asked_ahead);
+	if (a.step != b.step || a.round != b.round || a.handed != b.handed) {	// under_way, and how far
+		if (a.step != NONE)
+			s.add(a.step, a.step);
+		if (b.step != NONE)
+			s.add(b.step, b.step);
+	}
+	return s;
+}
+
 bool Graph::holds(int32_t from, const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const
 {
 	switch (n.kind) {

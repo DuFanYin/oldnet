@@ -1,6 +1,8 @@
 // What others ask of a node: given if it holds it; else made or read of its storage for them; else answered with what
 // it says of itself alone. The pieces it gives go to its link up (protocol/uplink.h).
 #include <algorithm>
+#include <cstdlib>
+#include <format>
 
 #include "protocol/bytes.h"
 #include "protocol/node.h"
@@ -22,8 +24,10 @@ void Node::answer(const Datagram &d)
 				weights_read.asked(a.name, now);
 			else if (auto it = weights_out.jobs.find(a.name); it != weights_out.jobs.end())
 				it->second.used = now;
-			else if (stored_shards.count(a.name.at))
+			else if (stored_shards.count(a.name.at)) {
 				weights_out.jobs[a.name] = Job{ false, now, d.from };
+				weights_out.used(now);
+			}
 			if (range)
 				up.give(d.from, a, *range, d.echo.t, now, ev.link(d.from));
 			else
@@ -77,8 +81,11 @@ void Node::make_for(Lane &l, const Name &n, int32_t from)
 	std::map<Name, Job> &jobs = l.run->out.jobs;
 	if (auto it = jobs.find(n); it != jobs.end())
 		it->second.used = now;
-	else if (makes_on_demand(l, n))
+	else if (makes_on_demand(l, n)) {
 		jobs[n] = Job{ false, now, from };
+		l.run->out.jobs_changed++;
+		l.run->out.used(now);
+	}
 }
 
 // what waits for its link up leaves (Uplink::drain): but what is for a node taken as absent
@@ -124,20 +131,24 @@ void Node::serve_made(Lane &l)
 				else if (rows_tokens(l, n.at, n.step, tokens, nullptr)) {
 					store.rows_read(run.id.no, n.at, n.step, run.steps.T(n.step), std::move(tokens));
 					s.making = true;
+					run.out.jobs_changed++;
 				}
 				break;
 			}
 			case Kind::snapshot:	// a checkpoint of its storage: one read for others at a time (snapshot_needed)
 				if (!makes_on_demand(l, n))
 					keep = false;
-				else if (std::none_of(run.values.all().begin(), run.values.all().end(), [&](const auto &kv) { return read_for_others(kv.first); }) &&
+				else if (std::none_of(run.values.that_go().begin(), run.values.that_go().end(), [&](const auto &kv) { return read_for_others(kv.first); }) &&
 					 std::none_of(run.out.jobs.begin(), run.out.jobs.end(), [&](const auto &kv) { return read_for_others(kv.first) && kv.second.making; })) {
 					store.checkpoint_read(CheckpointId{ l.k, l.told.admission, n.at, n.step }, false);
 					s.making = true;
+					run.out.jobs_changed++;
 				}
 				break;
 			default: keep = false;
 			}
+		if (!keep)
+			run.out.jobs_changed++;
 		it = keep ? std::next(it) : run.out.jobs.erase(it);
 	}
 }
@@ -162,17 +173,39 @@ void Node::serve_weights()
 
 // what it made for others, and what it was to, goes once no one asked for a timeout (a snapshot it holds whole:
 // Node::snapshot_needed)
+//
+// Looked for when the earliest of them may have gone (Give::used_since), not each time
 void Node::expire(Give &g, Values &v) const
 {
-	std::erase_if(g.jobs, [&](const auto &kv) { return !kv.second.making && now - kv.second.used > ev.timeout; });
-	v.drop([&](const Name &n, const Values::Held &h) { return h.kept == Values::Kept::asked && n.kind != Kind::snapshot && now - h.used > ev.timeout; });
+	const auto job_goes = [&](const auto &kv) { return !kv.second.making && now - kv.second.used > ev.timeout; };
+	const auto value_goes = [&](const Name &n, const Values::Held &h) { return h.kept == Values::Kept::asked && n.kind != Kind::snapshot && now - h.used > ev.timeout; };
+	if (!Give::gone_by(g.used_since, now, ev.timeout)) {
+		if (verify && (std::any_of(g.jobs.begin(), g.jobs.end(), job_goes) ||
+			       std::any_of(v.that_go().begin(), v.that_go().end(), [&](const auto &kv) { return value_goes(kv.first, kv.second); }))) {
+			net.log(std::format("node {}: what it made for others was to be looked at", id));
+			std::abort();
+		}
+		return;
+	}
+	if (std::erase_if(g.jobs, job_goes))
+		g.jobs_changed++;
+	v.drop(value_goes);
+	g.used_since = Give::none;
+	for (const auto &[n, job] : g.jobs)
+		if (!job.making)
+			g.used(job.used);
+	for (const auto &[n, h] : v.that_go())
+		if (h.kept == Values::Kept::asked && n.kind != Kind::snapshot)
+			g.used(h.used);
 }
 
 // what it was to make or read for others is made: a value it holds, while it is asked for
 void Node::made_for(Give &g, Values &v, const Name &n, std::vector<char> &&bytes, uint64_t used)
 {
-	g.jobs.erase(n);
+	if (g.jobs.erase(n))
+		g.jobs_changed++;
 	v.put(n, std::move(bytes), Values::Kept::asked, used);
+	g.used(used);
 }
 
 // ... or was not: it is read no more
@@ -184,9 +217,11 @@ void Node::not_made_for(Give &g, Values &v, const Name &n, const uint64_t *used)
 		return;
 	}
 	Job &job = g.jobs[n];
+	g.jobs_changed++;
 	job.making = false;
 	if (used)
 		job.used = *used;
+	g.used(job.used);
 }
 
 void Node::head_made(uint64_t t, uint32_t epoch, uint32_t run_no, int32_t step, std::vector<char> &&argmax)
@@ -218,6 +253,7 @@ void Node::checkpoint_read_done(uint64_t t, const CheckpointId &c, bool ok, std:
 		made_for(g, l->run->values, n, std::move(data), h ? h->used : job != g.jobs.end() ? job->second.used : 0);
 	else {
 		checkpoints.erase(c);
+		stored_changed++;
 		not_made_for(g, l->run->values, n, nullptr);
 	}
 	settle();

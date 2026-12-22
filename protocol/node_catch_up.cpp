@@ -77,7 +77,7 @@ void Node::answer_kv_cache_ask(Lane &l, int32_t from, const Ask &a, const Awaite
 		up.give(from, Ask{ p->first, 0, a.len }, p->second.bytes, wait.echo, now, ev.link(from));
 		return;
 	}
-	l.run->out.awaited[packed_name(l.told.request(), shard_, NONE, id)][from] = Awaited{ 0, a.len, wait.at, wait.echo };
+	l.run->out.keep(packed_name(l.told.request(), shard_, NONE, id), from, Awaited{ 0, a.len, wait.at, wait.echo });
 }
 
 }	// namespace protocol

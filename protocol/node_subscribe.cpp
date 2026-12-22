@@ -9,6 +9,8 @@
 // a poll period (Node::ask_for). Without asks kept every ask is of a node that may hold the value now, each candidate in
 // its turn, and a request is as right and only slower.
 #include <algorithm>
+#include <cstdlib>
+#include <format>
 
 #include "protocol/node.h"
 
@@ -78,15 +80,21 @@ bool Node::will_have(const Lane &l, const Name &n) const
 void Node::keep_ask(Give &g, const Lane *l, const Name &n, int32_t from, const Awaited &w)
 {
 	if (switches.asks_kept && (!l || will_have(*l, n)))
-		g.awaited[n][from] = w;
+		g.keep(n, from, w);
 }
 
-// the asks it kept: each answered once it holds what was asked (its KV cache as it is: the snapshot it packed, by that
-// one's name), or dropped a timeout after it came, or once it makes the value no more
-void Node::give_awaited(Give &g, const Lane *l)
+// The asks it kept: each answered once it holds what was asked (its KV cache as it is: the snapshot it packed, by that
+// one's name), or dropped a timeout after it came, or once it makes the value no more.
+//
+// An ask kept stands as it was left until what it reads is other: so each time only those are looked at whose value
+// came to be held (the names of held_changed; a slice's, the whole it is cut of), and the one for its KV cache as it
+// is; and all of them when what it will have may be other (Give::WillHave), when the request or a token came (held by
+// the request and the step alone: Node::held), or when the earliest may have waited a timeout (Give::kept_since)
+void Node::give_awaited(Give &g, const std::vector<Name> &held_changed, const Lane *l)
 {
 	Values &values = l ? lanes_[(size_t)l->k].run->values : weights_read;
-	for (auto it = g.awaited.begin(); it != g.awaited.end();) {
+	// the asks for a name: given, dropped, or left; dry: only whether any would be given or dropped
+	auto look = [&](std::map<Name, std::map<int32_t, Awaited>>::iterator it, bool dry) {
 		const Name *as = &it->first;
 		const std::vector<char> *b = nullptr;
 		std::optional<std::vector<char>> cut;
@@ -100,22 +108,66 @@ void Node::give_awaited(Give &g, const Lane *l)
 				if (const auto *p = keep ? packed_to_give(*l) : nullptr) {
 					as = &p->first;
 					b = &p->second.bytes;
-					values.asked(p->first, now);
+					if (!dry)
+						values.asked(p->first, now);
 				}
 			} else if (!b)
 				keep = will_have(*l, it->first);
 		} else
 			b = values.get(it->first);
+		bool any = false;
 		for (auto a = it->second.begin(); a != it->second.end();)
-			if (b) {
 				up.give(a->first, Ask{ *as, a->second.off, a->second.len }, *b, a->second.echo, now, ev.link(a->first));
+			if (b || !keep || now - a->second.at > ev.timeout) {
+				any = true;
+				if (dry)
+					break;
+				if (b)
+					up.give(a->first, Ask{ *as, a->second.off, a->second.len }, *b, a->second.echo, now, ev.link(a->first), precedence(a->first, l));
 				a = it->second.erase(a);
-			} else if (!keep || now - a->second.at > ev.timeout)
-				a = it->second.erase(a);
-			else
+			} else
 				++a;
-		it = it->second.empty() ? g.awaited.erase(it) : std::next(it);
+		return any;
+	};
+	std::optional<Give::WillHave> will;
+	if (l)
+		will = Give::WillHave{ self_.shard, self_.loaded, self_.role, l->run->req.has_value(), l->rec, l->told, stored_changed, placed };
+	bool all = g.will_have != will || Give::gone_by(g.kept_since, now, ev.timeout) ||
+		   std::any_of(held_changed.begin(), held_changed.end(), [](const Name &n) { return n.kind == Kind::request || n.kind == Kind::token; });
+	if (all) {
+		g.will_have = will;
+		g.kept_since = Give::none;
+		for (auto it = g.awaited.begin(); it != g.awaited.end();) {
+			look(it, false);
+			for (const auto &[from, a] : it->second)
+				g.kept_since = std::min(g.kept_since, a.at);
+			it = it->second.empty() ? g.awaited.erase(it) : std::next(it);
+		}
+		return;
 	}
+	if (g.awaited.empty())
+		return;
+	std::set<Name> names;	// in the order of the names, as all of them are looked at
+	for (const Name &n : held_changed) {
+		names.insert(n);
+		if (n.slice < 0 && (n.kind == Kind::part || n.kind == Kind::sum))
+			for (int k = 0; k < layout.P; k++)
+				names.insert(slice_name(n, k));
+	}
+	if (l)
+		names.insert(packed_name(l->told.request(), shard_, NONE, id));
+	for (const Name &n : names)
+		if (auto it = g.awaited.find(n); it != g.awaited.end()) {
+			look(it, false);
+			if (it->second.empty())
+				g.awaited.erase(it);
+		}
+	if (verify)
+		for (auto it = g.awaited.begin(); it != g.awaited.end(); ++it)
+			if (look(it, true)) {
+				net.log(std::format("node {}: lane {}: an ask it kept for {} was to be looked at", id, l ? l->k : -1, it->first.str()));
+				std::abort();
+			}
 }
 
 }	// namespace protocol

@@ -10,12 +10,14 @@ namespace protocol {
 
 Node::Node(const Layout &l, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
 	: layout(l), terms(terms_of(s)), switches(switches_of(s)), times(timing_of(s)), id(id), net(n), cmp(c), store(st), graph(l),
+	: layout(l), terms(terms_of(s)), switches(switches_of(s)), times(timing_of(s)), group(group_identity(l, terms, times)), verify(s.verify != 0), id(id), net(n), cmp(c), store(st), graph(l),
 	  ev(times, terms.link, l.N, terms.lanes), up(times, terms.link, switches.sent_twice), lanes_((size_t)ev.lanes)
 {
 	for (int k = 0; k < ev.lanes; k++) {
 		lanes_[(size_t)k].k = k;
 		lanes_[(size_t)k].terms = terms.request;
 	}
+	heard_serial.resize((size_t)l.N);
 }
 
 void Node::start(uint64_t t, Life life, const std::set<int> &stored, const std::vector<StoredCheckpoint> &checkpointed)
@@ -25,6 +27,7 @@ void Node::start(uint64_t t, Life life, const std::set<int> &stored, const std::
 	stored_shards = std::set<int32_t>(stored.begin(), stored.end());
 	for (const StoredCheckpoint &c : checkpointed)
 		checkpoints.insert(c.id);
+	stored_changed++;
 	shard_ = layout.home(id);
 	period_at = t;
 	settle();
@@ -90,15 +93,39 @@ void Node::hear(Datagram &&d)
 	const auto first = ev.seen.lower_bound(layout.N);
 	if (node || ev.seen.count(d.from) || std::distance(first, ev.seen.end()) < terms.requesters_heard) {
 		const bool cut_off = node && ev.refutes_absence(d, now);
-		if (ev.heard(d, now) && node)
+		// what it is believed to say of each lane, before and after: of a lane alone that is other, the steps it matters to
+		const auto believed = [&](const Lane &l) -> std::optional<LaneRecord> {
+			const LaneRecord *r = node ? fresh_record(d.from, l) : nullptr;
+			if (!r)
+				return std::nullopt;
+			LaneRecord b;	// (what Graph::steps_other reads of it)
+			b.attempt = r->attempt, b.cache = r->cache, b.since = r->since, b.step = r->step, b.round = r->round, b.handed = r->handed;
+			return b;
+		};
+		std::vector<std::optional<LaneRecord>> before;
+		for (const Lane &l : lanes_)
+			before.push_back(believed(l));
+		const Change c = ev.heard(d, now);
+		if (node && (c.self || c.answers || c.life || (c.lanes && lanes_.size() > 64)))
+			heard_changed.push_back(HeardChanged{ d.from });
+		else if (node && c.lanes)
+			for (const Lane &l : lanes_)
+				if (c.lanes >> l.k & 1) {
+					const std::optional<LaneRecord> after = believed(l);
+					const std::optional<LaneRecord> &was = before[(size_t)l.k];
+					heard_changed.push_back(HeardChanged{ d.from, l.k, was && after ? graph.steps_other(*was, *after, l.told, l.terms.retention_steps) : Steps::all() });
+				}
+		if (c && node)
 			note_shard(d.from, d.self.shard, d.self.role);
 		// one taken as absent answers, its process the same: the network was cut, and those judged absent meanwhile may
 		// be there too. Each is as one never asked: the coordinator asks it at once, and what it decides waits for its
 		// answer, or a timeout again (Evidence::settled)
 		if (cut_off)
-			for (int32_t x : ev.forget_absences(now))
+			for (int32_t x : ev.forget_absences(now)) {
+				heard_changed.push_back(HeardChanged{ x });
 				if (role_)
 					role_->poll_now.insert(x);
+			}
 		if (node && d.stamp == ev.seen.at(d.from).theirs) {	// the latest it said
 			if (d.self.role) {
 				coordinators[d.from] = d.wish;
@@ -140,8 +167,10 @@ void Node::hear_told(Lane &l, const Told &t)
 	tell(l, t);
 	const Told &told = l.told;
 	if (role_ && (told.admission != before.admission || told.completed != before.completed || told.attempt != before.attempt || told.watermark != before.watermark))
-		for (int32_t x : ev.forget_absences(now))
+		for (int32_t x : ev.forget_absences(now)) {
+			heard_changed.push_back(HeardChanged{ x });
 			role_->poll_now.insert(x);
+		}
 }
 
 // node x is on shard q (-1, or holding the coordinator's role: on none); a node not on its home is a guest of its shard
@@ -149,7 +178,8 @@ void Node::note_shard(int32_t x, int32_t q, bool role)
 {
 	if (!layout.is_node(x) || x == id)
 		return;
-	graph.place(x, role ? -1 : q);
+	if (graph.place(x, role ? -1 : q))
+		placed++;
 }
 
 // a requester not heard for a timeout is forgotten, but one whose request is in a lane: whether it is there decides whether
@@ -279,9 +309,11 @@ void Node::settle()
 			poll(x);
 	}
 	for (Lane &l : lanes_)
-		if (l.run)
-			give_awaited(l.run->out, &l);
-	give_awaited(weights_out, nullptr);
+		if (l.run) {
+			l.run->held_changed = l.run->values.changed();
+			give_awaited(l.run->out, l.run->held_changed, &l);
+		}
+	give_awaited(weights_out, weights_read.changed(), nullptr);
 	ask();
 	drain();
 }
@@ -382,6 +414,7 @@ void Node::retain()
 		else {
 			store.checkpoint_drop(*it);
 			it = checkpoints.erase(it);
+			stored_changed++;
 		}
 	}
 }

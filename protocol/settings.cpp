@@ -61,7 +61,7 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			    I{ "attempts_most", &s.attempts_most }, I{ "catch_up", &s.catch_up }, I{ "asks_kept", &s.asks_kept }, I{ "allreduce_slices", &s.allreduce_slices }, I{ "sent_twice", &s.sent_twice },
 			    I{ "checkpoint_copies", &s.checkpoint_copies }, I{ "order_asked", &s.order_asked },
 			    I{ "requests_at_once", &s.requests_at_once },
-			    I{ "requesters_heard", &s.requesters_heard }, I{ "range_kb", &s.range_kb } })
+			    I{ "requesters_heard", &s.requesters_heard }, I{ "range_kb", &s.range_kb }, I{ "verify", &s.verify } })
 		if (name == i.name) {
 			if (v != (double)(int)v)
 				return false;

@@ -62,6 +62,13 @@ Settings with(int Settings::*setting, int value)
 	return s;
 }
 
+// ... and the node of a test compares what it keeps from one settling to the next with the same made anew
+Settings verified(Settings s)
+{
+	s.verify = 1;
+	return s;
+}
+
 // two stages of one shard, five nodes, requesters from 5 on; node 1 on the last stage; node 4 the coordinator. Or
 // another layout, the node on its home shard, the last node the coordinator
 struct OneNode {
@@ -76,7 +83,7 @@ struct OneNode {
 	Datagram said;		// what the coordinator says
 
 	explicit OneNode(const Layout &of = block_layout(2, 1, 5, 1), int id = 1, const Settings &s = {})
-		: layout(of), coordinator(of.N - 1), set(s), node{ layout, set, id, net, compute, storage }
+		: layout(of), coordinator(of.N - 1), set(verified(s)), node{ layout, set, id, net, compute, storage }
 	{
 		node.start(t, Life{ 1, 1 }, { id % layout.S });
 		node.loaded(t, compute.epoch, true);
