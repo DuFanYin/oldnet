@@ -121,6 +121,24 @@ int32_t Graph::counterpart(const Name &n, int32_t shard, int32_t asker) const
 	return x == asker ? -1 : x;	// (its home's list has it while it is on another shard)
 }
 
+bool Graph::of_layout(const Name &n) const
+{
+	const bool whole = n.slice == -1, plain = whole && n.round == 0 && n.by == -1;
+	const bool stage = n.at >= 0 && n.at < layout.G, shard = n.at >= 0 && n.at < layout.S, slice = n.slice >= -1 && n.slice < layout.P;
+	switch (n.kind) {
+	case Kind::request: return plain && n.at == 0 && n.step == 0;
+	case Kind::token: return plain && n.at == 0 && n.step >= 0;
+	case Kind::handed:
+	case Kind::rows: return plain && stage && n.step >= 0;
+	case Kind::part: return n.by == -1 && shard && slice && n.step >= 0;
+	case Kind::sum: return n.by == -1 && stage && slice && n.step >= 0;
+	case Kind::snapshot:
+		return whole && shard && (n.by == -1 || layout.is_node(n.by)) && (n.round == 0 ? n.step >= 0 : n.round == packed_round && (n.step >= 0 || n.step == NONE));
+	case Kind::weights: return plain && shard && n.step >= 0 && !n.request;
+	}
+	return false;
+}
+
 Candidates Graph::candidates(const Name &n) const
 {
 	switch (n.kind) {

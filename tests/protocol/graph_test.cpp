@@ -286,3 +286,28 @@ TEST(graph_kept)
 	// what is of no step's retention is not this judgment's to let go
 	CHECK(kept(token_name(r1, 1)) && kept(request_name(r1)));
 }
+
+// A name of the layout's values: every name the protocol makes of it is one; one of a stage, shard, slice or node the
+// layout has none of, of a step before the first, or with a number its kind has none of, is not
+TEST(graph_of_layout)
+{
+	const Graph g(layout);	// 2 x 2, nine nodes
+	for (const Name &n : { request_name(r1), token_name(r1, 0), handed_name(r1, 1, 7), part_name(r1, 3, head_round, 0), part_name(r1, 0, handoff_round, 2),
+			       sum_name(r1, 1, 5, 9), slice_name(sum_name(r1, 0, 5, 9), 1), slice_name(part_name(r1, 2, 5, 9), 0), snapshot_name(r1, 3, 16, -1),
+			       snapshot_name(r1, 0, 0, 8), packed_name(r1, 1, NONE, -1), packed_name(r1, 1, 12, 5), weights_name(3, 40), rows_name(r1, 0, 0) })
+		CHECK(g.of_layout(n));
+	for (const Name &n : { token_name(r1, -1), handed_name(r1, 2, 0), handed_name(r1, 0, -7), part_name(r1, 4, 0, 0), part_name(r1, -1, 0, 0), sum_name(r1, 2, 0, 0),
+			       slice_name(sum_name(r1, 0, 5, 9), 2), slice_name(part_name(r1, 0, 5, 9), -2), slice_name(handed_name(r1, 0, 0), 0),
+			       snapshot_name(r1, 4, 0, -1), snapshot_name(r1, 0, 0, 9), snapshot_name(r1, 0, NONE, -1), packed_name(r1, 0, EMPTY, 1),
+			       weights_name(4, 0), weights_name(0, -1), rows_name(r1, 2, 0), rows_name(r1, 0, -7) })
+		CHECK(!g.of_layout(n));
+	Name junk = weights_name(1, 0);
+	junk.by = 3;	// a shard's weights are no node's
+	CHECK(!g.of_layout(junk));
+	junk = weights_name(1, 0);
+	junk.request = r1;	// ... and no request's
+	CHECK(!g.of_layout(junk));
+	junk = token_name(r1, 0);
+	junk.round = 2;
+	CHECK(!g.of_layout(junk));
+}

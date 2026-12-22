@@ -153,7 +153,7 @@ void Node::put(Lane &l, const Name &n, std::vector<char> &&bytes)
 	switch (n.kind) {
 	case Kind::request: {
 		Request r;
-		if (run.req || !decode_request(bytes, r) || r.id != l.told.request() || !fits((int)r.prompt.size(), r.n_gen, terms.n_ctx))
+		if (run.req || !decode_request(bytes, r) || r.id != l.told.request() || !fits((int)r.prompt.size(), r.chunk_len, r.n_gen, terms.n_ctx))
 			return;
 		run.steps = RequestSteps((int)r.prompt.size(), r.chunk_len, r.n_gen);
 		run.req = std::move(r);
@@ -164,6 +164,8 @@ void Node::put(Lane &l, const Name &n, std::vector<char> &&bytes)
 		return;
 	}
 	case Kind::token:
+		if (bytes.size() != sizeof(int32_t))
+			return;
 		run.tokens[n.step] = int_at(bytes, 0);
 		run.values.put(token_name(l.told.request(), n.step), std::move(bytes), Values::Kept::run);
 		while (run.req && run.tokens.count(run.tokens_to))
@@ -172,6 +174,10 @@ void Node::put(Lane &l, const Name &n, std::vector<char> &&bytes)
 	case Kind::snapshot:
 		run.values.put(n, std::move(bytes), Values::Kept::asked, now);
 		return;
+	case Kind::handed:	// the step's tokens first: how many, then each (they are read wherever it is used)
+		if (bytes.size() < 4 || int_at(bytes, 0) < 0 || (size_t)int_at(bytes, 0) > (bytes.size() - 4) / 4)
+			return;
+		[[fallthrough]];
 	default: run.work.values[n] = std::move(bytes); return;
 		run.values.put(n, std::move(bytes), Values::Kept::step);
 	}
@@ -426,6 +432,21 @@ bool Node::has_input(const Lane &l, int32_t i, const Recipe &r, StepJob &job) co
 		if (!rows)
 			return false;
 		job.rows = *rows;
+	}
+	// the step after, as the compute side may use it: of as many tokens, what it builds for this step serves that one
+	// too; and a prompt's next chunk, if the node has its tokens (stage 0 with the request; a later stage once it holds
+	// what the stage before hands on of it), so that the rows of the tables it reads are read ahead
+	if (i + 1 < run.steps.L()) {
+		job.again = run.steps.T(i + 1) == job.T;
+		if (i + 1 < run.steps.M() && layout.reads_tables(g) && layout.holds_tables(id, g)) {
+			if (g == 0)
+				job.next = step_tokens(l, i + 1);
+			else if (const std::vector<char> *h = held(l, handed_name(run.id.request, g - 1, i + 1)); h && h->size() >= 4) {
+				const int32_t T = int_at(*h, 0);
+				for (int32_t k = 0; T == run.steps.T(i + 1) && k < T && h->size() >= 4 + 4 * (size_t)T; k++)
+					job.next.push_back(int_at(*h, 4 + 4 * (size_t)k));
+			}
+		}
 	}
 	return true;
 }

@@ -674,14 +674,15 @@ void Node::ask_for(Fetch &f, const std::vector<Want> &ws, bool same, const Lane 
 bool Node::Fetch::take(const Piece &p, uint64_t now, std::optional<std::vector<char>> &whole)
 {
 	auto a = asked.find(asked_as(p.name));
-	if (a == asked.end() || p.off % piece_bytes != 0 || (p.total > 0 && p.off >= p.total) || (p.parity && !parity_fits(p)))
+	if (a == asked.end() || p.off % piece_bytes != 0 || (p.total > 0 && p.off >= p.total) ||
+	    (p.parity ? !parity_fits(p) : p.bytes.size() != piece_len(p.total, p.off)))
 		return false;
 	if (p.name.kind == Kind::snapshot) {
 		if (p.name.by != a->second.to)
 			return false;
 		comes_no_more([&](const auto &kv) { return kv.first != p.name && asked_as(kv.first) == a->first; });
 	}
-	const uint32_t pieces = p.total == 0 ? 1 : (p.total + piece_bytes - 1) / piece_bytes;
+	const uint32_t pieces = pieces_of(p.total);
 	Slot &s = comes(p.name);
 	if (s.have.empty() || s.total != p.total)
 		s = Slot{ p.total, std::vector<char>(p.total), std::vector<bool>(pieces), pieces, std::nullopt };
@@ -708,7 +709,7 @@ bool Node::Fetch::take(const Piece &p, uint64_t now, std::optional<std::vector<c
 		}
 		made = restored(p, s.bytes, k);
 		bytes = &made;
-	} else if (p.bytes.size() != std::min(piece_bytes, p.total - p.off) || s.have[k])
+	} else if (s.have[k])
 		return false;
 	for (;;) {	// the piece; and with it, what the parity kept is all but one of: that one too
 		std::copy(bytes->begin(), bytes->end(), s.bytes.begin() + (size_t)k * piece_bytes);

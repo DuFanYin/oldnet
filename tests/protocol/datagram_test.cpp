@@ -156,6 +156,10 @@ TEST(datagram_pieces_asked)
 	CHECK(pieces_asked(Ask{ request_name(r1), 0, 0 }, 0, P) == (std::vector<uint32_t>{ 0 }));		// an empty value: one piece
 	const std::vector<Piece> ps = pieces_asked(Ask{ token_name(r1, 3), 0, 0 }, std::vector<char>{ 1, 2, 3, 4 }, P);
 	CHECK(ps.size() == 1 && ps[0].total == 4 && ps[0].bytes == (std::vector<char>{ 1, 2, 3, 4 }) && ps[0].name == token_name(r1, 3));
+	// how many pieces a value is, and its last one's bytes: of any size a value may be
+	CHECK(pieces_of(0) == 1 && pieces_of(1) == 1 && pieces_of(P) == 1 && pieces_of(P + 1) == 2);
+	CHECK(pieces_of(UINT32_MAX) == (uint32_t)((UINT32_MAX + (uint64_t)P - 1) / P) && pieces_of(UINT32_MAX) > 4000000);
+	CHECK(piece_len(0, 0) == 0 && piece_len(P + 1, 0) == P && piece_len(P + 1, P) == 1 && piece_len(P, 2 * P) == 0);
 }
 
 TEST(datagram_request)

@@ -173,6 +173,10 @@ public:
 		return layout.is_node(x) && g >= 0 && (layout.stage(layout.home(x)) == g || (guest_on_[(size_t)x] >= 0 && layout.stage(guest_on_[(size_t)x]) == g));
 	}
 
+	// n is a name of this layout's values: its stage, shard, slice and node the layout's, its step none before the first
+	// (a snapshot packed, asked as it is: none), and what a name of its kind has none of as in every such name, so that a
+	// value has one name. What a datagram names otherwise no node of the group says (Node::message)
+	bool of_layout(const Name &n) const;
 	// the nodes that may hold a value by the layout: those on its shard, or on its stage; those whose storage holds it;
 	// the requester of a request and its tokens
 	Candidates candidates(const Name &n) const;

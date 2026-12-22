@@ -19,7 +19,7 @@ Requester::Requester(const Layout &l, const Settings &s, NodeNetwork &n, int id,
 void Requester::start(uint64_t t)
 {
 	now = started_ = t;
-	if (req.prompt.empty() || req.n_gen < 1 || !fits((int)req.prompt.size(), req.n_gen, terms.n_ctx))
+	if (!fits((int)req.prompt.size(), req.chunk_len, req.n_gen, terms.n_ctx))
 		return;
 	on_ = true;
 	req_bytes = encode_request(req);

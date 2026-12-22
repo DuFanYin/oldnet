@@ -229,15 +229,17 @@ void Node::not_made_for(Give &g, Values &v, const Name &n, const uint64_t *used)
 	g.used(job.used);
 }
 
+// The head's part its compute side made: of the shard whose weights made it, the one loaded in this load epoch
+// (lane_of_run), whatever shard the node is on by now (sent on to one it has yet to load, it is on that one already)
 void Node::head_made(uint64_t t, uint32_t epoch, uint32_t run_no, int32_t step, std::vector<char> &&argmax)
 {
 	now = std::max(now, t);
 	Lane *l = lane_of_run(epoch, run_no);
-	if (!l)
+	if (!l || loaded_ < 0)
 		return;
 	if (l->run->work.heading == step)
 		l->run->work.heading = NONE;
-	made_for(l->run->out, l->run->values, part_name(l->told.request(), shard_, head_round, step), std::move(argmax), now);
+	made_for(l->run->out, l->run->values, part_name(l->told.request(), loaded_, head_round, step), std::move(argmax), now);
 	settle();
 }
 

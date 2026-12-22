@@ -39,6 +39,9 @@ void Node::message(uint64_t t, int from, std::vector<char> &&bytes)
 	Datagram d;
 	if (!decode(bytes, d))
 		return;
+	// a name that is none of the layout's values no node of the group says: the datagram is not one of its
+	if (std::any_of(d.asks.begin(), d.asks.end(), [&](const Ask &a) { return !graph.of_layout(a.name); }) || (d.piece && !graph.of_layout(d.piece->name)))
+		return;
 	d.from = from;
 	counts_.datagrams_in++;
 	// an echo of another process's stamp, of its incarnation or a later one: its storage was wiped (it gave the incarnation

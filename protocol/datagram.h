@@ -88,6 +88,10 @@ constexpr size_t datagram_bytes = device::min_mtu - device::ip_udp_header_bytes;
 constexpr uint32_t piece_bytes = (uint32_t)device::piece_bytes;
 // what a datagram takes besides its piece's bytes, beside a whole piece at most
 constexpr size_t header_most = datagram_bytes - piece_bytes;
+// how many pieces a value of `total` bytes is (one at least: an empty value's, of no bytes), and the bytes of its piece
+// at `off`: wherever pieces are counted or measured
+constexpr uint32_t pieces_of(uint32_t total) { return total == 0 ? 1 : (uint32_t)(((uint64_t)total + piece_bytes - 1) / piece_bytes); }
+constexpr uint32_t piece_len(uint32_t total, uint32_t off) { return std::min(piece_bytes, total - std::min(off, total)); }
 // the pieces of a value of `total` bytes an ask asks for, by their offsets (one at least): from its offset (a piece's),
 // its length's bytes (0: `window` bytes); an offset past the value's end asks from its start
 std::vector<uint32_t> pieces_asked(const Ask &a, uint32_t total, uint32_t window);

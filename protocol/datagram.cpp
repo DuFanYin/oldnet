@@ -286,17 +286,9 @@ std::vector<uint32_t> pieces_asked(const Ask &a, uint32_t total, uint32_t window
 Piece piece_at(const Name &n, const std::vector<char> &bytes, uint32_t off)
 {
 	const uint32_t total = (uint32_t)bytes.size();
-	const uint32_t k = std::min(piece_bytes, total - std::min(off, total));
+	const uint32_t k = piece_len(total, off);
 	return Piece{ n, off, total, std::vector<char>(bytes.begin() + std::min(off, total), bytes.begin() + std::min(off, total) + k) };
 }
-
-namespace {
-
-// how many pieces a value of `total` bytes is (one at least), and the bytes of its piece at `off`
-uint32_t pieces_of(uint32_t total) { return total == 0 ? 1 : (total + piece_bytes - 1) / piece_bytes; }
-uint32_t piece_len(uint32_t total, uint32_t off) { return std::min(piece_bytes, total - std::min(off, total)); }
-
-}	// namespace
 
 Piece parity_at(const Name &n, const std::vector<char> &bytes, uint32_t off, uint32_t count)
 {

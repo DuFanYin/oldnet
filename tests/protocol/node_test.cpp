@@ -187,6 +187,45 @@ TEST(node_takes_its_lanes_requests)
 	CHECK(!o.node.told(0).live() && o.node.run_no(0) == 0 && o.compute.forgotten == (std::vector<uint32_t>{ 1, 2 }) && o.node.held_bytes() == 0);
 }
 
+// What a step's job says of the step after, for the compute side (StepJob::again, next): whether it is of as many tokens,
+// so that what is built for this step serves that one; and a prompt's next chunk, where the node reads the tables, for
+// its rows to be read ahead. Node 0, on stage 0: a prompt of four tokens in chunks of two, then three tokens to generate
+TEST(node_says_the_step_after)
+{
+	OneNode o(block_layout(2, 1, 5, 1), 0);
+	const RequestId a{ 5, 1 };
+	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.hears();
+	o.piece(request_name(a), encode_request(Request{ a, 3, 2, { 11, 12, 13, 14 } }));
+	auto done = [&](int32_t step) {
+		const uint32_t version = o.compute.jobs.back().kv_cache_version;
+		o.node.hidden_out(o.t, o.compute.epoch, 1, version, step, std::vector<char>(4, 'h'));
+		o.node.done(o.t, o.compute.epoch, 1, version, step, StepResult{});
+	};
+	// the prompt's first chunk: the second is of two tokens too, and they are these
+	CHECK(o.compute.jobs.size() == 1);
+	if (o.compute.jobs.size() != 1)
+		return;
+	CHECK(o.compute.jobs[0].step == 0 && o.compute.jobs[0].T == 2 && o.compute.jobs[0].again && o.compute.jobs[0].next == (std::vector<int32_t>{ 13, 14 }));
+	done(0);
+	// its last: the step after is a generated token's, of one
+	CHECK(o.compute.jobs.size() == 2);
+	if (o.compute.jobs.size() != 2)
+		return;
+	CHECK(o.compute.jobs[1].step == 1 && o.compute.jobs[1].T == 2 && !o.compute.jobs[1].again && o.compute.jobs[1].next.empty());
+	// a prompt of one token: the step after is a generated token's, of one too, and no chunk of the prompt; with one
+	// token to generate the prompt's step is the request's last, and none is after it
+	for (int n_gen : { 2, 1 }) {
+		OneNode p(block_layout(2, 1, 5, 1), 0);
+		p.said.sections[0].told.admission = Admission{ 1, a };
+		p.hears();
+		p.piece(request_name(a), encode_request(Request{ a, n_gen, 2, { 11 } }));
+		CHECK(p.compute.jobs.size() == 1);
+		if (p.compute.jobs.size() == 1)
+			CHECK(p.compute.jobs[0].T == 1 && p.compute.jobs[0].again == (n_gen == 2) && p.compute.jobs[0].next.empty());
+	}
+}
+
 // A node's record says how far the step it computes is, at the head too: the others, who wait for what it has made of
 // the step, find it by its record alone. Two stages of two shards; node 2 on shard 2, the last stage's partner of stage
 // 0's shards 0 and 1
@@ -216,6 +255,45 @@ TEST(node_record_at_the_head)
 	// the step done: of a step made, the record says its KV cache
 	o.node.done(o.t, o.compute.epoch, 1, version, 0, StepResult{ true, 33 });
 	CHECK(o.node.record(0).cache == 0 && o.node.record(0).step == NONE && !o.node.record(0).handed && o.node.record(0).round == -1);
+}
+
+// The head's part a node's compute side makes for others is of the shard whose weights made it. Two stages of two
+// shards; node 0, of shard 0, is sent on to shard 1, which its storage does not hold: it is on shard 1 at once and has
+// shard 0 loaded until it has pulled the other's weights. What its compute side makes meanwhile is shard 0's, by name
+TEST(node_heads_part_is_of_the_shard_loaded)
+{
+	OneNode o(block_layout(2, 2, 9, 1), 0);
+	const RequestId a{ 9, 1 };
+	o.said.wish = 1;
+	o.hears();
+	CHECK(o.node.shard() == 1 && !o.node.shard_loaded());
+	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.hears();
+	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
+	CHECK(o.node.run_no(0) == 1);
+	o.node.head_made(o.t, o.compute.epoch, 1, 0, std::vector<char>(8, 'm'));
+	CHECK(o.node.has(0, part_name(a, 0, head_round, 0)) && !o.node.has(0, part_name(a, 1, head_round, 0)));
+}
+
+// A datagram that names what is none of the layout's values is none of the group's: not heard, whatever else it says
+TEST(node_hears_no_name_out_of_the_layout)
+{
+	OneNode o(block_layout(2, 2, 9, 1), 0);
+	const RequestId a{ 9, 1 };
+	o.said.sections[0].told.admission = Admission{ 1, a };
+	const uint64_t before = o.node.counts().datagrams_in;
+	for (const Name &n : { slice_name(sum_name(a, 0, 0, 0), 2), rows_name(a, 0, -7), part_name(a, 4, head_round, 0) }) {
+		o.said.asks = { Ask{ n, 0, 0 } };
+		o.hears();
+		CHECK(o.node.counts().datagrams_in == before && !o.node.told(0).live());
+	}
+	o.said.asks.clear();
+	o.said.piece = piece_at(slice_name(sum_name(a, 0, 0, 0), 2), std::vector<char>(8, 'x'), 0);
+	o.hears();
+	CHECK(o.node.counts().datagrams_in == before && !o.node.told(0).live());
+	o.said.piece.reset();
+	o.hears();
+	CHECK(o.node.counts().datagrams_in == before + 1 && o.node.told(0).live());
 }
 
 // A sum of a node that holds it, before a part that is only to be made. The same layout: node 2 at the head's

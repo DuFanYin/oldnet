@@ -23,10 +23,12 @@ struct RequestSteps {
 	int end(int i) const { return pos(i) + T(i); }		// the KV cache's positions after step i
 };
 
-// a request fits in a node's KV cache of n_ctx positions: its prompt and the tokens to generate, but the last
-inline bool fits(int prompt, int n_gen, int n_ctx)
+// A request the group serves: of a prompt, in chunks of a token at least, for a token at least; and it fits in a node's
+// KV cache of n_ctx positions, its prompt and the tokens to generate, but the last. What a requester asks and what a
+// node takes as a request
+inline bool fits(int prompt, int chunk_len, int n_gen, int n_ctx)
 {
-	return (int64_t)prompt + n_gen - 1 <= n_ctx;
+	return prompt >= 1 && chunk_len >= 1 && n_gen >= 1 && (int64_t)prompt + n_gen - 1 <= n_ctx;
 }
 
 }	// namespace protocol

@@ -32,7 +32,8 @@ TEST(request_steps)
 	// every step, the prompt's and those of the tokens it generates but the last; the KV cache's positions after each;
 	// a request fits a KV cache of its prompt and the tokens it generates but the last
 	CHECK(d.L() == 9 + 5 - 1 && d.end(7) == 512 && d.end(8) == 513 && d.end(12) == 517);
-	CHECK(fits(7, 32, 38) && !fits(7, 32, 37));
+	CHECK(fits(7, 8, 32, 38) && !fits(7, 8, 32, 37));
+	CHECK(!fits(0, 8, 32, 64) && !fits(7, 0, 32, 64) && !fits(7, 8, 0, 64) && fits(1, 1, 1, 1));	// no prompt, no chunk, no token
 	// every prompt, every chunk length: the steps cover the prompt in order, none is longer than
 	// the chunk length (3 when it is 2), and a token is alone only where a piece of 512 leaves it
 	for (int L : { 2, 3, 8, 64 })
