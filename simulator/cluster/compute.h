@@ -44,6 +44,17 @@ struct FakeComputeData {
 	std::map<uint32_t, FakeStep> steps;
 	std::map<uint32_t, FakeStep> heads;		// the head's rows being computed (they take the CPU as steps do)
 	std::map<uint32_t, FakeStep> copies;		// a KV cache's snapshot or restore (it takes the CPU before its steps)
+	// the snapshots copied whose bytes are on their way to the protocol, by the copy's number: the run. The protocol
+	// asked for them and has not heard: to it the snapshot is still being made
+	std::map<uint64_t, uint32_t> snapshots_coming;
+	bool snapshot_coming(uint32_t run_no) const
+	{
+		for (const auto &[no, run] : snapshots_coming)
+			if (run == run_no)
+				return true;
+		return false;
+	}
+	bool mute = false;			// the mute fault: a snapshot copied is never given
 	bool busy = false, loading = false;
 	bool ok = false;			// its shard loaded: it computes on its shard (the oracle's fact)
 	uint64_t stretch = 0, load_no = 0;	// stale timers do nothing
@@ -70,8 +81,8 @@ public:
 	const std::vector<protocol::AllreduceBytes> &allreduce_bytes(int g) const override { return w.allreduce_bytes.at((size_t)g); }
 	protocol::AllreduceBytes handoff_bytes(int g) const override { return w.handoff_bytes(g); }
 	int rows_history(int g) const override { return w.layout.reads_tables(g) ? w.host.model.rows_history : 0; }
-	// the cluster's two writes: the process goes or starts (what it held is gone), the corrupt fault (its KV caches
-	// changed: the checks must say so)
+	// the cluster's writes: the process goes or starts (what it held is gone), the corrupt fault (its KV caches
+	// changed: the checks must say so), the mute fault (FakeComputeData::mute)
 	void reset() { static_cast<FakeComputeData &>(*this) = FakeComputeData{}; }
 	void corrupt();
 

@@ -28,7 +28,7 @@ struct World {
 	std::map<uint32_t, Reference> refs;	// by request, numbered from 1 as their requesters were made
 	uint32_t request_no(const protocol::RequestId &r) const { return (uint32_t)(r.requester - layout.N) + 1; }	// each asks one
 	uint64_t serial = 0;		// numbers the compute sides' steps, stretches and loads
-	bool frozen = false;		// a counterfactual: no more faults, no requester starts, no shard load ends
+	bool frozen = false;		// a counterfactual: no more faults, no requester starts
 	bool verbose = false;
 	const device::ThreadCounters *counters = nullptr;	// the protocol's own work is counted with them (none: not counted)
 

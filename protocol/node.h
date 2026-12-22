@@ -87,6 +87,9 @@ public:
 	{
 		return lanes_[(size_t)k].run ? lanes_[(size_t)k].run->tokens : std::map<int32_t, int32_t>{};
 	}
+	// ... whether its memory has a value of the lane's request, whole; whether the coordinator would have it elsewhere
+	bool has(int k, const Name &n) const { return held(lanes_[(size_t)k], n) != nullptr; }
+	bool leaving() const { return wished() != shard_; }
 	// What it did: the attempts it started as the coordinator, the requests it admitted, the shards it left for another,
 	// the coordinator's role taken over; datagrams in and out, the bytes out; the pieces that came, and of them those of
 	// what it held or no longer asked. Each named once, in NODE_COUNTS; each() gives every one with its name

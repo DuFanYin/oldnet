@@ -380,6 +380,7 @@ void FakeCompute::finish(uint32_t run_no)
 	kv.hash = simulator::next_kv_cache(kv.hash, r.acc);
 	kv.n_past = r.job.pos + r.job.T;
 	const uint32_t request = w.request_no(r.job.run.request);
+	if (w.account && m.id < w.layout.S) {	// (with several nodes a shard: those of the first node of each, which ask one another)
 	auto ref = w.refs.find(request);	// bit for bit the KV cache of the request computed in one place
 	if (ref != w.refs.end() && r.job.step < (int32_t)ref->second.kv_cache_hash.size() && ref->second.kv_cache_hash[r.job.step][shard] != kv.hash) {
 		w.log(std::format("node {}: WRONG: request {} step {} on shard {}: the KV cache is not the reference's", m.id,
@@ -522,21 +523,21 @@ void FakeCompute::copy_done(uint32_t run_no)
 {
 	const FakeStep c = std::move(copies[run_no]);
 	copies.erase(run_no);
-	if (c.copy != 1)
+	if (c.copy != 1 || mute)
 		return;
 	auto it = kv_caches.find(run_no);
 	const FakeKvCache kv = it == kv_caches.end() ? FakeKvCache{ 0, simulator::kv_cache0(shard, w.request_no(c.job.run.request)), c.job.run.request } : it->second;
 	const uint32_t epoch = load_epoch;
-	m.answer([this, epoch, run_no, kv_cache_version = c.job.kv_cache_version, n_past = kv.n_past, blob = kv_cache_blob(shard, kv)](Node &k) mutable {
+	snapshots_coming[c.no] = run_no;
+	m.answer([this, no = c.no, epoch, run_no, kv_cache_version = c.job.kv_cache_version, n_past = kv.n_past, blob = kv_cache_blob(shard, kv)](Node &k) mutable {
+		snapshots_coming.erase(no);
 		k.snapshot_ready(m.clock(), epoch, run_no, kv_cache_version, n_past, std::move(blob));
 	});
 }
 
 // A shard load: every KV cache goes. Read from storage (load_ms): a shard the storage does not hold (the protocol pulls
 // one into it first) is no read, and fails. A read that a later one replaced still ends, and says so with its load
-// epoch. In a counterfactual (World::frozen) none ends: the oracle's run is frozen with the nodes on the shards they are
-// on, and one whose load ended would be one it does not have. The shard goes, every KV cache and step with it; a load
-// being read comes to nothing (load_no moves on)
+// epoch. The shard goes, every KV cache and step with it; a load being read comes to nothing (load_no moves on)
 void FakeCompute::load(int q, uint32_t epoch)
 {
 	Machine::Outside o(m);
@@ -555,8 +556,6 @@ void FakeCompute::load(int q, uint32_t epoch)
 	const bool stored = store.shards.count(q) > 0;
 	const uint64_t read_ns = stored && !warm ? (uint64_t)(w.host.model.load_ms * 1e6) : 0;
 	auto loaded = [this, no, q, epoch] {
-		if (w.frozen)
-			return;
 		const bool read_ok = store.shards.count(q) > 0;	// as the storage holds it now
 		w.last_work = w.queue.now;
 		if (load_no == no) {

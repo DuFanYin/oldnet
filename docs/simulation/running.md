@@ -39,7 +39,7 @@ A run that did not finish says where each request waits ([checks.md](checks.md#w
 |---|---|
 | `ok`, `done`, `seed`, `nodes`, `shards`, `requests` | whether it passed, whether every request was done; the run |
 | `t_end`, `first`, `total`, `pause` | when it ended; of the requests, the latest first token, the longest from a request to its last token, and the longest pause between two tokens (s) |
-| `recomputations`, `take_overs`, `moves` | attempts begun after the first, coordinator's roles taken (each request's first included), nodes wished onto another shard that went |
+| `recomputations`, `needless`, `admissions`, `take_overs`, `moves` | attempts begun after the first, those of them not needed ([checks.md](checks.md#by-the-facts)), requests admitted into a lane, coordinator's roles taken (the first included), nodes wished onto another shard that went |
 | `delivered`, `dropped`, `mbytes`, `events`, `hash` | the network's datagrams and bytes, the events run, and the hash of every event: the same seed, the same hash |
 | `alive`, `unstored`, `possible`, `most_stored` | at the end: the nodes that take part, the shards none of them stores, whether a request could still be computed (a node for every shard and one more, every shard stored, the tables held), the most shards one stores |
 | `wrong`, `mem_mb`, `forgotten_answers` | lines logged `WRONG` and tokens not the reference's; the most memory a node took (watched with `--mem-mb`); answers of the compute side, changed, to steps the protocol dropped (`--late-cb`) |

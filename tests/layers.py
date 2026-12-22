@@ -62,7 +62,7 @@ ORDER = {
                  "rules", "memory", "requester", "node", "node_talk"),
     "simulator/cluster": ("event_queue", "rng", "config", "fake_model", "world", "reference", "network", "machine",
                           "storage", "compute", "simulated_cluster", "faults"),
-    "simulator/oracle": ("ground_truth", "oracle", "invariants"),
+    "simulator/oracle": ("ground_truth", "oracle"),
     "simulator": ("options", "report", "run"),
     "simulator/scenarios": ("suite", "random"),
 }

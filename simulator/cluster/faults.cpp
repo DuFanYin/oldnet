@@ -64,7 +64,7 @@ bool schedule(SimulatedCluster *sim, const std::string &f, double &last)
 	};
 	// a node fault takes a set of nodes, each the same at once (kill:0-3,7@60); one that does not parse, or names a
 	// coordinator, is refused rather than read as its first number
-	const bool node = kind == "kill" || kind == "restart" || kind == "wipe" || kind == "stop" || kind == "corrupt";
+	const bool node = kind == "kill" || kind == "restart" || kind == "wipe" || kind == "stop" || kind == "corrupt" || kind == "mute";
 	std::set<int> ns;
 	if (node && (!parse_set(*sim, arg, ns) || *ns.begin() < 0 || *ns.rbegin() >= sim->world.layout.N))
 		return false;
@@ -115,6 +115,13 @@ bool schedule(SimulatedCluster *sim, const std::string &f, double &last)
 			for (int x : ns) {
 				sim->nodes[x].compute.corrupt();
 				sim->log("simulation: node " + std::to_string(x) + "'s KV caches corrupted");
+			}
+		});
+	else if (kind == "mute")	// a broken node, to check the checks: it copies its KV cache when asked and never gives the copy
+		on(t1, [sim, ns] {
+			for (int x : ns) {
+				sim->nodes[x].compute.mute = true;
+				sim->log("simulation: node " + std::to_string(x) + "'s compute side gives no snapshot from now on");
 			}
 		});
 	else if (kind == "killrand") {

@@ -25,6 +25,7 @@ struct FakeStorage : protocol::NodeStorage {
 	std::set<int> shards_unwritten;				// ... of them, those the storage has not written are held
 	std::map<protocol::CheckpointId, std::pair<std::vector<char>, uint64_t>> flash;	// written: bytes, when put
 	std::map<protocol::CheckpointId, Unwritten> unwritten;
+	std::set<protocol::CheckpointId> dropping;		// written, and dropped by the process: deleted in the storage's turn
 	size_t unwritten_bytes = 0;
 	std::map<protocol::CheckpointId, uint64_t> reading;		// being read: its request
 	int written_shard = -1;		// the shard a range of which it wrote last, pulled (-1: none), and when: a shard

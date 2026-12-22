@@ -13,6 +13,7 @@ size_t FakeStorage::lose_unwritten()
 	unwritten.clear();
 	unwritten_bytes = 0;
 	reading.clear();
+	dropping.clear();	// (the deletes it asked for go with it: its next process finds them written, and drops them again)
 	for (int q : shards_unwritten)
 		shards.erase(q);
 	shards_unwritten.clear();
@@ -99,8 +100,13 @@ void FakeStorage::checkpoint_drop(const CheckpointId &k)
 		m.storage_cancel(u->second.write);
 		unwritten.erase(u);
 	}
-	if (flash.count(k))
-		m.storage_ask(device::StorageTier::write, [this] { return w.host.device.storage.ns(1, 0); }, [this, k] { flash.erase(k); });
+	if (flash.count(k)) {
+		dropping.insert(k);
+		m.storage_ask(device::StorageTier::write, [this] { return w.host.device.storage.ns(1, 0); }, [this, k] {
+			flash.erase(k);
+			dropping.erase(k);
+		});
+	}
 }
 
 // a step's rows of the tables, as many as T tokens' are, the same bytes on every node that holds them, a read a row

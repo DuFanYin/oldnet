@@ -235,6 +235,10 @@ int suite(const SimulateOptions &base)
 		// finds shard 4 lost
 		{ "x4 a fault never found", { "--seconds", "120", "--set", "failure_timeout_ms=1e9", "--fault", "kill:4@10", "--fault", "kill:13@10" },
 		  {}, -1, -1, 0, "shard 4 lost, never found: no progress", "no progress" },
+		// node 4's compute side gives no snapshot from 10 s on: at the next checkpoint step (18) the node asks for one and
+		// waits for it for good, the next step's input in its memory; node 13 goes on, and the request is done
+		{ "x5 a snapshot never given", { "--fault", "mute:4@10" }, {}, -1, -1, 0, "node 4 begins no step after step 18, with all the next one takes",
+		  "a node idle" },
 	};
 	all.insert(all.end(), broken.begin(), broken.end());
 	int missed = 0;

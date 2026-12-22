@@ -59,6 +59,7 @@ public:
 	std::vector<uint64_t> heals;
 
 	uint64_t dropped = 0, to_unknown = 0, to_down = 0;
+	std::vector<uint64_t> up_busy;		// by endpoint: how long its link up carried what it sent, ns
 
 private:
 	const protocol::Layout &layout;

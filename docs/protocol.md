@@ -265,6 +265,7 @@ The protocol's settings are `Settings` in `protocol/settings.h`, set by name: `s
 | `requesters_heard` | 16 | a node keeps what this many requesters said at most | chosen: more than wait at once for a lane; one more is heard again a poll period later |
 | `n_ctx` | 2048 | positions a node's KV cache holds: a longer request is not taken | the requests': the longest a request may be (the budget holds its KV cache) |
 | `checkpoint_every` | 16 | checkpoints at the prompt's last step and every this many steps after (0: none) | chosen: a checkpoint's cost against the steps computed again after a fault |
+| `attempts_most` | -1 | a request is computed again this many times at most (below 0: as often as it takes) | chosen: a request goes on while it can; the simulator bounds it to see what a recomputation was for |
 | `order_asked` | 4 | a node takes the coordinator's role over once it heard this many before it in the order | chosen: a few, so that a cut seldom makes two coordinators |
 | `range_kb` | 1024 | a shard's weights go in ranges of this many KiB | chosen: a range a storage write |
 

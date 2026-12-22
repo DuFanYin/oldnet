@@ -27,7 +27,9 @@ add_executable(runtime-tests main.cpp runtime/node/allreduce_handoff_test.cpp ru
 target_link_libraries(runtime-tests PRIVATE node)
 add_test(NAME runtime-tests COMMAND runtime-tests)
 
-# simulator-tests: the simulator's parts on runs built by hand: the simulated network, the made-up model
-add_executable(simulator-tests main.cpp simulator/cluster/network_test.cpp simulator/cluster/fake_model_test.cpp)
+# simulator-tests: the simulator's parts on runs built by hand: the simulated network, the made-up model, what the
+# oracle takes for true
+add_executable(simulator-tests main.cpp simulator/cluster/network_test.cpp simulator/cluster/fake_model_test.cpp
+               simulator/oracle/ground_truth_test.cpp)
 target_link_libraries(simulator-tests PRIVATE simulator)
 add_test(NAME simulator-tests COMMAND simulator-tests)

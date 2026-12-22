@@ -137,6 +137,9 @@ void Network::send(int from, int to, std::vector<char> &&d)
 	Rng &r = stream(rng_net, 0x6e65740000ULL, from);
 	uint64_t &up = up_free[(size_t)from];
 	up = std::max(up, events.now) + up_ns(d.size());
+	if (up_busy.size() <= (size_t)from)
+		up_busy.resize((size_t)from + 1);
+	up_busy[(size_t)from] += up_ns(d.size());
 	const size_t packets = (8 + d.size() + cfg.mtu - 21) / (size_t)(cfg.mtu - 20);
 	const bool path_ok = reachable(from, to);
 	bool gone = !path_ok;

@@ -1,25 +1,54 @@
 // The simulation's oracle of a run (simulated_cluster.h): it watches the cluster as it runs (Watcher: after each input of
 // a node's process) and checks what the run left at its end, reading the cluster and never writing it. What it judges is
-// the run's outcome: every request done, with the tokens of the request computed in one place (the reference); and
-// three of the integrated model's properties: NoMove (moved), AtMostOneRecomputeAfterLastFault (again), NothingLeft
-// (let_go); and what the lanes add: a node told of a lane never goes back to an earlier admission, and its compute side
-// holds one KV cache a lane at most (wrong).
+// - the run's outcome: every request done, with the tokens of the request computed in one place (the reference);
+// - three of the integrated model's properties: NoMove (moved), AtMostOneRecomputeAfterLastFault (again), NothingLeft
+//   (let_go); and what the lanes add: a node told of a lane never goes back to an earlier admission, and its compute
+//   side holds one KV cache a lane at most (wrong);
+// - against what is true of the cluster (ground_truth.h): each recomputation, whether it was needed (needless); every
+//   second, whether a request that cannot go on is repaired, and one that can goes on (stuck), and whether a node with
+//   all it takes for its next step computes it (idle); and after each input, whether a node has what its record says it
+//   has (untrue): every decision is made of the records.
+// It judges itself too: a recomputation is judged again by the run made anew without it (disagree).
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "simulator/cluster/simulated_cluster.h"
+#include "simulator/oracle/ground_truth.h"
 
 namespace simulator {
 
 struct Oracle final : Watcher {
-	explicit Oracle(const SimulatedCluster &sim) : sim(sim) {}
+	// again: this run's cluster built anew, to be run again from its start with its requests computed again `attempts` times
+	// at most (none: no recomputation is judged a second time)
+	using RunAgain = std::function<std::unique_ptr<SimulatedCluster>(int attempts)>;
+	explicit Oracle(const SimulatedCluster &sim, RunAgain run_again = nullptr) : sim(sim), truth(sim), run_again(std::move(run_again)) {}
 	const SimulatedCluster &sim;
+	const GroundTruth truth;
+	const RunAgain run_again;
 
 	void after(int n, const NodeSays &before) override;
+	void second() override;
+
+	// A recomputation of a request that could have gone on: the attempt it ended gets to the last step with what there
+	// was (GroundTruth::reach). just: a fault began or ended so lately (a timeout and two poll periods) that what the
+	// coordinator had heard may be of before it; else a problem
+	struct Needless {
+		uint64_t t;
+		uint32_t request, attempt;	// the one begun
+		bool just;
+	};
+	std::vector<Needless> needless;
+	std::vector<std::string> disagree;	// where the run made again without a recomputation says otherwise
+	std::vector<std::string> stuck;		// a request that cannot go on and is not repaired, or can and does not, for too long
+	std::vector<std::string> untrue;	// what a node said it had, and had not
+	uint64_t idle = 0;			// the seconds a node was found with its next step's inputs, and no step begun
+	std::string idle_first;
 
 	// NoMove: a node left its shard (for another, or for the coordinator's role) with the farthest KV cache of it, in
 	// memory or in storage, though every node on it was up: what it left behind is behind what it took away
@@ -50,6 +79,16 @@ struct Oracle final : Watcher {
 	std::vector<std::string> waiting(size_t most = 16) const;	// of a run that did not finish: where each request waits
 
 private:
+	struct Progress {		// of a request not done
+		uint64_t since = 0;		// since when it is as it is: cannot go on, or can and has not
+		bool whole = false, told = false;
+		int64_t progress = -1;
+		uint32_t attempt = 0;
+	};
+	std::map<uint32_t, Progress> watched;
+	void judge(uint32_t request, const protocol::Attempt &ended);
+	void idling(int n);
+	void says_true(int n, int lane);
 	std::map<uint32_t, std::pair<uint64_t, std::set<uint32_t>>> since_fault;	// by request: the last fault, the attempts since
 	std::map<int, uint64_t> role_since;	// the nodes that hold a coordinator's role: since when
 	uint64_t fault_of(int c) const;	// the last fault, as coordinator c begins an attempt

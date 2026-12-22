@@ -209,9 +209,8 @@ The simulator is in layers, each a folder that uses only the ones before it: `si
 
 | `oracle/` | what |
 |---|---|
-| `ground_truth.h`, `ground_truth.cpp` | the oracle's ground truth of a cluster: who holds a KV cache that can progress, the fixed point, the oracle's times |
-| `oracle.h`, `oracle.cpp` | the oracle as a run goes: each recomputation, each assignment, every second |
-| `invariants.cpp` | the checks at the end of a run |
+| `ground_truth.h`, `ground_truth.cpp` | what is true of a request in a cluster, and how far it can get with what there is |
+| `oracle.h`, `oracle.cpp` | the oracle: as a run goes, each input, each recomputation, every second; and the checks at its end |
 
 | file | what |
 |---|---|

@@ -345,6 +345,8 @@ void SimulatedCluster::remove_cut(int id)
 void SimulatedCluster::second()
 {
 	world.queue.at(world.queue.now + 1000000000ULL, [this] { second(); });
+	if (watcher)
+		watcher->second();
 	if (world.counters) {
 		WorkAt w;
 		for (const SimulatedRequester &q : requesters)

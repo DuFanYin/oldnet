@@ -183,6 +183,23 @@ static void protocol_cost(const SimulatedCluster &sim, double limit, bool steady
 	}
 }
 
+	// the links up, of the first node of each shard, of the second, ...: what share of the run each carried what it sent
+	const double run_ns = (double)std::max<uint64_t>(w.queue.now, 1);
+	for (int first = 0; first < w.layout.N; first += w.layout.S) {
+		double sum = 0, most = 0;
+		int at = first;
+		const int end = std::min(first + w.layout.S, w.layout.N);
+		for (int x = first; x < end; x++) {
+			const double b = (size_t)x < sim.net.up_busy.size() ? (double)sim.net.up_busy[(size_t)x] / run_ns : 0;
+			sum += b;
+			if (b > most) {
+				most = b;
+				at = x;
+			}
+		}
+		std::println("account: the links up of nodes {} to {}: busy {:.1f}% of the run on average, the busiest {:.1f}% (node {})", first, end - 1,
+			     100 * sum / (end - first), 100 * most, at);
+	}
 RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 {
 	RunResult r;
@@ -197,7 +214,11 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	sim.world.verbose = o.verbose && print;
 	if (o.protocol_cost >= 0 && device::thread_counters().on())
 		sim.world.counters = &device::thread_counters();
-	Oracle oracle(sim);
+	Oracle oracle(sim, [&](int attempts) {
+		SimulateOptions other = o;
+		other.set.attempts_most = attempts;
+		return build(other, seed, nullptr, nullptr);
+	});
 	sim.watcher = &oracle;
 	const uint64_t limit = o.seconds > 0 ? s_ns(o.seconds) : longest(o, sim, last);
 	// it ends once every request is done, looked at every tick
@@ -225,6 +246,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	const Node::Counts c = sim.counts();
 	r.moves = c.moves;
 	r.take_overs = c.take_overs;
+	r.needless = oracle.needless.size();
 	r.admissions = c.admissions;
 	r.rows_remote = sim.world.rows_remote;
 	// what the user saw of each request: each token when its requester had it, from when it sent the request
@@ -249,10 +271,11 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		report(sim, oracle, r, o.requests, seed);
 	if (o.protocol_cost >= 0)
 		protocol_cost(sim, o.protocol_cost, o.faults.empty(), r, print);
-	// two failure timeouts and four polls on (the coordinator tells every node that the request is done), every node that
-	// takes part has let every request done go
+	// two failure timeouts and four polls on from the later of its end and the last fault's (the coordinator tells every
+	// node it reaches that the request is done: one still cut off or stopped is told once it is reached again), every node
+	// that takes part has let every request done go
 	if (r.done) {
-		sim.run_until(sim.world.queue.now + 2 * ms_ns(sim.world.set.failure_timeout_ms) + 4 * ms_ns(sim.world.set.poll_ms));
+		sim.run_until(std::max(sim.world.queue.now, s_ns(last)) + 2 * ms_ns(sim.world.set.failure_timeout_ms) + 4 * ms_ns(sim.world.set.poll_ms));
 		for (const std::string &s : oracle.let_go()) {
 			r.problems.push_back(s);
 			r.ok = false;

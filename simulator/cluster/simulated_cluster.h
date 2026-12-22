@@ -33,6 +33,7 @@ struct NodeSays {
 struct Watcher {
 	// after each input of node n's process: what it said before it
 	virtual void after(int n, const NodeSays &before) = 0;
+	virtual void second() = 0;	// once a second of the run
 
 protected:
 	~Watcher() = default;
