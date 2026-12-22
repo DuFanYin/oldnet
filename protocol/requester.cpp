@@ -7,8 +7,9 @@
 namespace protocol {
 
 Requester::Requester(const Layout &l, const Settings &s, NodeNetwork &n, int id, uint32_t number, std::vector<int32_t> prompt, int n_gen)
-	: layout(l), set(s), id(id), request_id{ id, number }, net(n), graph(l),
 	  ev(ms_ns(s.failure_timeout_ms), l.N, std::max(s.requests_at_once, 1))
+	: layout(l), terms(terms_of(s)), switches(switches_of(s)), times(timing_of(s)), id(id), request_id{ id, number }, net(n), graph(l),
+	  ev(times, terms.link, l.N, terms.lanes)
 {
 	req.id = request_id;
 	req.n_gen = n_gen;
@@ -19,7 +20,7 @@ Requester::Requester(const Layout &l, const Settings &s, NodeNetwork &n, int id,
 void Requester::start(uint64_t t)
 {
 	now = started_ = t;
-	if (req.prompt.empty() || req.n_gen < 1 || !fits((int)req.prompt.size(), req.n_gen, set.n_ctx))
+	if (req.prompt.empty() || req.n_gen < 1 || !fits((int)req.prompt.size(), req.n_gen, terms.n_ctx))
 		return;
 	on_ = true;
 	req_bytes = encode_request(req);
@@ -48,13 +49,8 @@ void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 	for (const Section &s : d.sections)
 		hear(s, d.self.role);
 	if (ev.heard(d, now)) {
-		for (auto it = guests.begin(); it != guests.end();) {
-			it->second.erase(from);
-			it = it->second.empty() ? guests.erase(it) : std::next(it);
-		}
-		if (!d.self.role && d.self.shard >= 0 && d.self.shard < layout.S && d.self.shard != layout.home(from))
-			guests[d.self.shard].insert(from);
-	}
+	if (ev.heard(d, now))
+		graph.place(from, d.self.role ? -1 : d.self.shard);
 	if (d.piece && d.piece->name.request == request_id && d.piece->name.kind == Kind::token && d.piece->off == 0 && d.piece->total == 4 && d.piece->bytes.size() == 4) {
 		int32_t token = no_token;
 		memcpy(&token, d.piece->bytes.data(), 4);
@@ -74,7 +70,7 @@ void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 			v = &token;
 		}
 		if (v)
-			for (Piece &p : pieces_asked(a, *v, (uint32_t)set.window_kb * 1024)) {
+			for (Piece &p : pieces_asked(a, *v, times.window(ev.link(from)))) {
 				Datagram r = head_to(from);
 				r.piece = std::move(p);
 				send(from, std::move(r));
@@ -155,7 +151,7 @@ int32_t Requester::coordinator() const
 std::vector<int32_t> Requester::first_nodes() const
 {
 	std::vector<int32_t> out;
-	const int most = std::max(set.order_asked, 1);
+	const int most = std::max(terms.order_asked, 1);
 	for (int32_t k = 0; k < layout.N && (int)out.size() < most; k++)
 		if (const int32_t x = at_order(k, layout.N); !ev.absent(x, now))
 			out.push_back(x);
@@ -172,7 +168,7 @@ std::vector<int32_t> Requester::first_nodes() const
 bool Requester::holds(int32_t x, const Entry &e, const Name &n) const
 {
 	const Heard *h = ev.fresh_said(x, e, lane, now);
-	return h && h->told.admission == told_.admission && graph.holds(x, e.self, h->rec, told_, set.retention_steps, n);
+	return h && h->told.admission == told_.admission && graph.holds(x, e.self, h->rec, told_, terms.request.retention_steps, n);
 }
 
 // a node whose record says it holds token i; else, if any will do, whom to ask of the last stage's nodes
@@ -187,7 +183,7 @@ int32_t Requester::token_target(int32_t i, uint32_t tries, bool any) const
 	if (xs.empty() && !any)
 		return -1;
 	if (any)
-		for (int32_t x : graph.nodes_of_stage(graph.LAST(), guests))
+		for (int32_t x : graph.nodes_of_stage(graph.LAST()))
 			xs.push_back(x);
 	return ev.whom_to_ask(
 		xs, lane, now, [&](int32_t x, const Entry &e) { return holds(x, e, n); },
@@ -196,6 +192,8 @@ int32_t Requester::token_target(int32_t i, uint32_t tries, bool any) const
 			return h && h->told.admission == told_.admission && graph.makes(x, e.self, h->rec, told_, n);
 		},
 		tries + (uint32_t)id);
+	if (x < 0 && switches.asks_kept)
+			return !holds(y, e, n) && h && h->told.admission == told_.admission && graph.makes(y, e.self, h->rec, told_, terms.request.retention_steps, n);
 }
 
 void Requester::talk()
@@ -205,7 +203,7 @@ void Requester::talk()
 	// the coordinator: told each poll period what it has, until it says it knows it is done
 	const int32_t c = coordinator();
 	const std::vector<int32_t> to = c >= 0 ? std::vector<int32_t>{ c } : first_nodes();
-	if (!over_ && !to.empty() && (told_at == 0 || to.front() != told_to || now - told_at >= ms_ns(set.poll_ms))) {
+	if (!over_ && !to.empty() && (told_at == 0 || to.front() != told_to || now - told_at >= times.poll)) {
 		told_at = now;
 		told_to = to.front();
 		told_times++;
@@ -223,7 +221,7 @@ void Requester::talk()
 		if (ahead.count(i))
 			continue;
 		auto &[at, tries] = asked[i];
-		if (at != 0 && now - at < ms_ns(set.ask_again_ms))
+		if (at != 0 && now - at < times.ask_again(terms.link))
 			continue;
 		const int32_t x = token_target(i, tries, i == told_.collected);
 		if (x < 0)

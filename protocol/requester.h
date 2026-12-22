@@ -33,10 +33,12 @@ public:
 	void start(uint64_t t);
 	void message(uint64_t t, int from, std::vector<char> &&bytes);
 	void tick(uint64_t t);
-	uint64_t tick_ns() const { return ms_ns(set.tick_ms); }
+	uint64_t tick_ns() const { return times.tick; }
 
 	const Layout &layout;
-	const Settings &set;
+	const Terms terms;	// the group's
+	const Switches switches;
+	const Timing times;
 	const int id;
 	const RequestId request_id;
 
@@ -65,7 +67,6 @@ private:
 	Told told_;				// ... of its admission (of epoch 0: it waits for one)
 	Tokens tokens_;
 	std::map<int32_t, int32_t> ahead;	// tokens that came before an earlier one
-	std::map<int32_t, std::set<int32_t>> guests;
 	std::map<int32_t, std::pair<uint64_t, uint32_t>> asked;	// by step: when, how many times
 	bool on_ = false, over_ = false;
 	uint64_t now = 0, started_ = 0, told_at = 0;	// ... when it last told its coordinator

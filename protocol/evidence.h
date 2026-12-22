@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "protocol/datagram.h"
+#include "protocol/settings.h"
 
 namespace protocol {
 
@@ -34,11 +35,29 @@ struct Entry {
 	std::vector<Heard> said;	// by lane; a requester's: one, of its request
 };
 
+// What a datagram heard changed of what is known of its sender (Evidence::heard), as whoever reads the evidence sees
+// it: said of what stands and is believed (fresh), so one that makes a node believed again changes what it says, in
+// the same words or not. Never less than changed (more, where telling would cost what it saves)
+struct Change {
+	bool stands = false;	// what it says of itself is later than what stood, and has an echo
+	bool self = false;	// ... and is other than what was believed of it: its shard, what it loaded, the role, whether it
+				// can be spared, the coordinator it follows, the shard that one would have it on
+	uint64_t lanes = 0;	// by lane, a bit (the first 64): what it says of the lane, told or record, is other than was believed
+	bool answers = false;	// whether it answers (fresh, and not quiet) is other than it was
+	bool life = false;	// it is in a later life: nothing left with it waits there
+	explicit operator bool() const { return stands; }
+};
+
 class Evidence {
 public:
-	// nodes: how many, an endpoint from there on a requester; lanes: what a node says of
 	Evidence(uint64_t timeout, int32_t nodes, int lanes) : timeout(timeout), nodes(nodes), lanes(lanes) {}
 	const uint64_t timeout;
+	// times: the timetable; nominal: the condition of a link by its profile; nodes: how many, an endpoint from there on a
+	// requester; lanes: what a node says of
+	Evidence(const Timing &times, const Link &nominal, int32_t nodes, int lanes)
+		: times(times), timeout(times.timeout), poll(times.poll), nodes(nodes), lanes(lanes), nominal(nominal)
+	const Timing times;
+	const uint64_t timeout, poll;	// (the timetable's: how long what a node said of itself stands before it is asked again)
 	const int32_t nodes;
 	const int lanes;
 	std::map<int32_t, Entry> seen;
@@ -63,6 +82,10 @@ public:
 		auto it = seen.find(x);
 		return it != seen.end() && !fresh(x, now) && it->second.asked != 0 && now - it->second.asked > timeout;
 	}
+		return it != seen.end() && time_unanswered(it->second, now) > times.quiet_after(link(x));
+	// The condition of the link to x: the profile's, to every one. (The one place that will say otherwise, once a node
+	// measures its links: every number of the timetable that goes by the peer is asked with this)
+	const Link &link(int32_t) const { return nominal; }
 	const Entry *fresh_entry(int32_t x, uint64_t now) const { return fresh(x, now) ? &seen.at(x) : nullptr; }
 	// what x said of the lane (a requester: of its request), as fresh as fresh says of x itself (none: it is not)
 	const Heard *fresh_said(int32_t x, int lane, uint64_t now) const
@@ -92,14 +115,22 @@ public:
 		if (!fresh(x, now) && e.asked == 0)
 			e.asked = now;
 	}
-	// a datagram heard of d.from, its echo this endpoint's (own_echo): of what it says of itself, and of each lane, the
 	// newest by its echo (then its own stamp) stands. True: a newer one of itself
 	bool heard(const Datagram &d, uint64_t now)
+	// a datagram heard of d.from at `now`, its echo this endpoint's (own_echo): of what it says of itself, and of each
+	// lane, the newest by its echo (then its own stamp) stands; an echo of an ask's stamp or a later one answers the ask
+	// (one sent after it stands). What it changed of what is known of its sender (Change)
+	Change heard(const Datagram &d, uint64_t now)
 	{
 		Entry &e = seen[d.from];
 		const bool node = d.from < nodes;
 		if (e.said.empty())
 			e.said.resize(node ? (size_t)lanes : 1);
+		Change c;
+		const bool answered = within(e.echo, now) && time_unanswered(e, now) <= times.quiet_after(link(d.from));
+		if (other_life && d.stamp > e.theirs) {
+			c.life = true;
+		}
 		e.theirs = std::max(e.theirs, d.stamp);
 		auto newer = [&](uint64_t echo, const Stamp &stamp) {	// with no echo, a hint: until one comes with one
 			if (d.echo.t == 0)
@@ -107,18 +138,29 @@ public:
 			return d.echo.t > echo || (d.echo.t == echo && d.stamp > stamp);
 		};
 		for (const Section &s : d.sections)
-			if (const size_t k = node ? s.lane : 0; k < e.said.size() && newer(e.said[k].echo, e.said[k].stamp))
-				e.said[k] = Heard{ d.echo.t, d.stamp, s.told, s.rec };
-		if (!newer(e.echo, e.stamp))
-			return false;
-		e.echo = d.echo.t;
-		e.stamp = d.stamp;
-		e.self = d.self;
-		e.wish = d.wish;
 		if (d.echo.t != 0 && now - d.echo.t <= timeout)
 			e.asked = 0;
-		return d.echo.t != 0;
+			if (const size_t k = node ? s.lane : 0; k < e.said.size() && newer(e.said[k].echo, e.said[k].stamp)) {
+				Heard &h = e.said[k];
+				if (k < 64 && (!within(h.echo, now) || h.told != s.told || h.rec != s.rec))
+					c.lanes |= uint64_t{ 1 } << k;
+				h = Heard{ d.echo.t, d.stamp, s.told, s.rec };
+			}
+		if (newer(e.echo, e.stamp)) {
+			const Self &was = e.self, &is = d.self;
+			c.self = !within(e.echo, now) || e.wish != d.wish || was.shard != is.shard || was.loaded != is.loaded || was.role != is.role ||
+				 was.spare != is.spare || was.coordinator != is.coordinator;
+			e.echo = d.echo.t;
+			e.stamp = d.stamp;
+			e.self = d.self;
+			e.wish = d.wish;
+			c.stands = d.echo.t != 0;
+		}
+		c.answers = answered != (within(e.echo, now) && time_unanswered(e, now) <= times.quiet_after(link(d.from)));
+		return c;
 	}
+			if (now >= e.last_ask && now - e.last_ask >= ask_interval(x, e))
+		return now >= e.last_ask && now - e.last_ask >= (e.asked != 0 ? ask_interval(x, e) : poll);
 	// the coordinator a node heard (its entry e) follows is there, as far as this one can tell: it does not take it as
 	// absent, or the node heard it later than it took it so (one cut off hears of it by those that are not)
 	bool follows_one_there(const Entry &e, uint64_t now) const
@@ -159,6 +201,10 @@ public:
 	}
 
 private:
+	const Link nominal;
+	// an echo is within the timeout: what came with it is believed
+	bool within(uint64_t echo, uint64_t now) const { return echo != 0 && now - echo <= timeout; }
+	uint64_t ask_interval(int32_t x, const Entry &e) const { return std::min(times.ask_again(link(x)) << std::min<uint32_t>(e.asks_since, 20), timeout); }
 	template <class Said> bool all_nodes(int32_t but, uint64_t now, Said said) const
 	{
 		auto it = seen.begin();		// in the endpoints' order, as x goes
@@ -170,8 +216,8 @@ private:
 			if (it == seen.end() || it->first != x)
 				return false;	// not asked yet
 			const Entry &e = it->second;
-			const bool is_fresh = e.echo != 0 && now - e.echo <= timeout;
 			if (is_fresh ? !said(x, e) : e.asked == 0 || now - e.asked <= timeout)
+			if (within(e.echo, now) ? !said(x, e) : time_unanswered(e, now) <= timeout)
 				return false;
 		}
 		return true;

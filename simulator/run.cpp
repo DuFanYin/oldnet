@@ -25,8 +25,6 @@ std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed,
 		set.ask_again_ms = derived.ask_again_ms;
 	if (!o.given.count("set up_mbit"))
 		set.up_mbit = derived.up_mbit;
-	if (!o.given.count("set window_kb"))
-		set.window_kb = derived.window_kb;
 	auto sim = std::make_unique<SimulatedCluster>(layout, set, o.net, o.host, seed);
 	if (!o.slow.empty()) {
 		sim->world.slow.assign((size_t)layout.N, 1.0);

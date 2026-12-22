@@ -34,7 +34,7 @@ TEST(memory_bounds)
 	const uint64_t serving = serving_most(l, s, b, 1000);
 	CHECK(serving_most(l, s, b, 2000) == serving + 1000 && serving > 2 * 1024 * 1024 + 5 * 64 * 1024);
 	Settings wide = s;
-	wide.window_kb = 128;
+	wide.up_mbit = 40;	// twice the link up: twice the window
 	CHECK(serving_most(l, wide, b, 1000) > serving + 5 * 64 * 1024);
 	CHECK(checkpoints_held_most(l, s, 1000) == 3000 && checkpoints_held_most(block_layout(2, 2, 8, 2), s, 1000) == 4000);
 	// two requests at once: each its values, what it serves and its checkpoints; one shard's two ranges for both

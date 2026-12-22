@@ -137,6 +137,7 @@ The protocol has two parties, the nodes and a request's requester, which talk on
 |---|---|
 | `layout.h`, `layout.cpp` | a run's layout (`Layout`): shards, the nodes' homes, what each node stores and the nodes that store each shard, the stages that read tables and the nodes that hold them, the head's partners; what an endpoint's number stands for (a node or a requester) |
 | `names.h` | a request's name (`RequestId`), its values' (`Name`), an attempt, the request, what every node is told of a lane (`Told`, joined, never overwritten), what a node tells of itself (`Self`) and of its work in a lane (`LaneRecord`); the nodes' order |
+| `bytes.h` | an int32 in a value's bytes |
 | `request_steps.h`, `request_steps.cpp` | how a request's tokens are cut into steps (`RequestSteps`) |
 | `reduce.h` | an all-reduce's arithmetic, which the compute, the protocol and the simulator share: how partial sums make the sum, how the head's bests make the token, how a sum is cut into slices and put back together |
 | `settings.h`, `settings.cpp` | the protocol's settings (`Settings`), and those derived from the network (`derive_times`) |
@@ -147,7 +148,7 @@ The protocol has two parties, the nodes and a request's requester, which talk on
 | `rules.h`, `rules.cpp` | the spec's definitions over what a coordinator believes (`View`): a shard's progress, the lowest, a value lost, a shard stalled, the completed checkpoint raised, a new attempt's start |
 | `memory.h`, `memory.cpp` | what a node holds of the protocol's at most, item by item, as a node's budget counts it |
 | `requester.h`, `requester.cpp` | the requester (`Requester`): tells the coordinator, gives the request and its tokens, takes the tokens by name |
-| `node.h`, `node.cpp`, `node_talk.cpp` | a node (`Node`): one loop that joins what it is told, takes what a node says of itself and the pieces it lacks, then does what it can now (`node.cpp`: the spec's actions, in order; the compute side's and the storage's answers) and asks for what it lacks (`node_talk.cpp`: its datagrams, whom it asks, its outbox at its link up's pace, and holding the coordinator's role, its polls and decisions) |
+| `node.h`, `node.cpp`, `node_run.cpp`, `node_fetch.cpp`, `node_give.cpp`, `node_coordinator.cpp` | a node (`Node`): one loop that joins what it is told, takes what a node says of itself and the pieces it lacks, then does what it can now (`node.cpp`: the process); a request's run on it, its values, KV cache and steps (`node_run.cpp`); what it lacks and whom it asks (`node_fetch.cpp`); what others ask of it, and its outbox at its link up's pace (`node_give.cpp`); holding the coordinator's role, its polls, decisions and admissions (`node_coordinator.cpp`) |
 
 ### runtime/: the protocol in real processes
 

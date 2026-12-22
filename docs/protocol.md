@@ -209,6 +209,7 @@ The protocol is one folder, `protocol/`, its files in layers, each including onl
 | `layout.h` | the layout: the shards, the nodes' homes, what each stores, the stages that read tables, the head's partners |
 | `names.h` | a request's name, its values' names, an attempt, the request, an admission, `Told`, `Self` and `LaneRecord`, the nodes' order |
 | `request_steps.h` | how a request is cut into steps |
+| `bytes.h` | an int32 in a value's bytes |
 | `reduce.h` | an all-reduce's arithmetic: parts, slices, the sum of bests |
 | `settings.h` | the settings, and those derived from the network |
 | `io.h` | what the protocol asks of its surroundings: the network, the compute side, the storage |
@@ -218,7 +219,7 @@ The protocol is one folder, `protocol/`, its files in layers, each including onl
 | `rules.h` | the spec's definitions over what a coordinator believes: progress, lost, stalled, the new start |
 | `memory.h` | what a node holds of the protocol's at most, item by item, for its budget |
 | `requester.h` | the requester |
-| `node.h` | a node: `node.cpp` what it does now (the spec's actions), `node_talk.cpp` its datagrams, asks, and the coordinator's polls, decisions and admissions |
+| `node.h` | a node, in a file for each part of its state: `node.cpp` the process (its loop, what it hears and says, what moves it), `node_run.cpp` a request's run in a lane (its values, its KV cache, its steps), `node_fetch.cpp` what it lacks and takes of others, `node_give.cpp` what others ask of it, `node_coordinator.cpp` the coordinator's role |
 
 The same `Node` and `Requester` run in the simulator and in the real processes, which give them a network, a compute side and a storage (`protocol/io.h`; how another system embeds them: [embedding.md](embedding.md)).
 
@@ -229,21 +230,21 @@ The spec (`spec/integrated/Integrated.tla`) is the protocol's core. Each of its 
 <!-- the spec's actions, made of spec/conformance/code.tsv: tests/spec_names.py --table -->
 | action | what it does | where |
 |---|---|---|
-| `MakePart` | a node makes its part of an all-reduce of a step: of its input and the sums before it | `Node::partial_out` (`protocol/node.cpp`) |
-| `Finish` | a node finishes a step: its own parts and each all-reduce's sum (held, or added up of the other shards' parts) | `Node::done` (`protocol/node.cpp`) |
-| `Follow` | a node hears of a greater attempt and follows it: it drops its KV cache and its values but the tokens | `Node::follow` (`protocol/node.cpp`) |
-| `TakeStart` | a node of the attempt with no KV cache takes the attempt's start (from storage, another node, or the empty KV cache) | `Node::take_kv_cache` (`protocol/node.cpp`) |
-| `CatchUp` | a node more than a step behind its shard takes a checkpoint of the shard nearer the shard's progress | `Node::take_kv_cache` (`protocol/node.cpp`) |
-| `Save` | a checkpoint is written to a node's storage | `Node::save` (`protocol/node.cpp`) |
+| `MakePart` | a node makes its part of an all-reduce of a step: of its input and the sums before it | `Node::partial_out` (`protocol/node_run.cpp`) |
+| `Finish` | a node finishes a step: its own parts and each all-reduce's sum (held, or added up of the other shards' parts) | `Node::done` (`protocol/node_run.cpp`) |
+| `Follow` | a node hears of a greater attempt and follows it: it drops its KV cache and its values but the tokens | `Node::follow` (`protocol/node_run.cpp`) |
+| `TakeStart` | a node of the attempt with no KV cache takes the attempt's start (from storage, another node, or the empty KV cache) | `Node::take_kv_cache` (`protocol/node_run.cpp`) |
+| `CatchUp` | a node more than a step behind its shard takes a checkpoint of the shard nearer the shard's progress | `Node::take_kv_cache` (`protocol/node_run.cpp`) |
+| `Save` | a checkpoint is written to a node's storage | `Node::save` (`protocol/node_run.cpp`) |
 | `CollectToken` | the requester collects a step's token, and every node is told how many it has | `Requester::collect` (`protocol/requester.cpp`) |
-| `Advance` | the coordinator raises the completed checkpoint: every shard's is in storage, and its step's token collected | `Node::decide_on` (`protocol/node_talk.cpp`) |
-| `Recompute` | a shard is stalled: the coordinator starts a new attempt, from the completed checkpoint or the empty KV cache | `Node::decide_on` (`protocol/node_talk.cpp`) |
-| `Assign` | the coordinator wishes a node that can be spared onto a shard no node serves, and the node goes once it may leave | `Node::assign` (`protocol/node_talk.cpp`), `Node::next` (`protocol/node.cpp`) |
+| `Advance` | the coordinator raises the completed checkpoint: every shard's is in storage, and its step's token collected | `Node::decide_on` (`protocol/node_coordinator.cpp`) |
+| `Recompute` | a shard is stalled: the coordinator starts a new attempt, from the completed checkpoint or the empty KV cache | `Node::decide_on` (`protocol/node_coordinator.cpp`) |
+| `Assign` | the coordinator wishes a node that can be spared onto a shard no node serves, and the node goes once it may leave | `Node::assign` (`protocol/node_coordinator.cpp`), `Node::next` (`protocol/node.cpp`) |
 | `TakeOver` | a node takes the coordinator's role over, no coordinator heard of | `Node::take_over_ok` (`protocol/node.cpp`), `Node::next` (`protocol/node.cpp`) |
 | `EarlyTakeOver` | a misjudged silence: a node takes the role over while a coordinator is up | `Node::take_over_ok` (`protocol/node.cpp`), `Node::next` (`protocol/node.cpp`) |
 | `LeaveKept` | a coordinator drops the KV cache it kept as it took the role over, once it may leave its shard | `Node::next` (`protocol/node.cpp`) |
 | `StepDown` | a coordinator steps down for one before it in the order | `Node::next` (`protocol/node.cpp`) |
-| `PullRequest` | a node that lacks the request pulls it | `Node::wants` (`protocol/node_talk.cpp`) |
+| `PullRequest` | a node that lacks the request pulls it | `Node::wants` (`protocol/node_fetch.cpp`) |
 <!-- end of the spec's actions -->
 
 ## Settings

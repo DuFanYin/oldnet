@@ -5,6 +5,8 @@
 #include <map>
 #include <optional>
 
+#include "protocol/graph.h"
+
 using namespace protocol;
 
 namespace simulator {
@@ -47,6 +49,7 @@ struct Closure {
 	const Layout &layout;
 	const Reference &ref;
 	const RequestId id;
+	const Graph graph;
 	const int S, P, last_stage;
 	const Requester *requester;
 	std::vector<int> up;				// the nodes that run
@@ -57,7 +60,7 @@ struct Closure {
 
 	Closure(const GroundTruth &t, uint32_t request, const GroundTruth::Where &where)
 		: truth(t), w(where), sim(t.sim), world(sim.world), layout(world.layout), ref(world.refs.at(request)), id(w.admission.request),
-		  S(layout.S), P(layout.P), last_stage(layout.G - 1), requester(sim.requester_of(request))
+		  graph(layout), S(layout.S), P(layout.P), last_stage(layout.G - 1), requester(sim.requester_of(request))
 	{
 		const int N = layout.N, E = sim.net.endpoints();
 		near.assign((size_t)N, std::vector<char>((size_t)E));
@@ -159,76 +162,66 @@ struct Closure {
 		});
 	}
 
+	// step i's recipe for x (Graph::recipe): the names are the protocol's; who has what is asked of the devices here
+	Recipe recipe(int x, int32_t i) const
+	{
+		const int32_t q = on[(size_t)x];
+		return graph.recipe(id, ref.steps, q, x, i, world.own_allreduces(layout.stage(q)));
+	}
+
 	// what node x lacks of step i and cannot have, but the all-reduces' (its first; none: nothing)
 	std::optional<Name> input_lacks(int x, int32_t i)
 	{
-		const int g = layout.stage(on[(size_t)x]);
-		if (g > 0) {
-			if (const Name h = handed_name(id, g - 1, i); !has(x, h))
-				return h;
-		} else if (i < ref.steps.M()) {
+		const Recipe r = recipe(x, i);
+		if (!r.input) {		// the prompt's tokens: the request's
 			if (!has(x, request_name(id)) && !asks_requester(x))
 				return request_name(id);
-		} else if (!token(x, i - 1))
-			return token_name(id, i - 1);
-		if (const Name r = rows_name(id, g, i); layout.reads_tables(g) && !layout.holds_tables(x, g) && !has(x, r) &&
-						       std::none_of(up.begin(), up.end(), [&](int y) { return near[(size_t)x][(size_t)y] && layout.holds_tables(y, g); }))
-			return r;
+		} else if (r.input->kind == Kind::token ? !token(x, r.input->step) : !has(x, *r.input))
+			return r.input;
+		const int g = layout.stage(on[(size_t)x]);
+		if (r.rows && !has(x, *r.rows) && std::none_of(up.begin(), up.end(), [&](int y) { return near[(size_t)x][(size_t)y] && layout.holds_tables(y, g); }))
+			return r.rows;
 		return std::nullopt;
 	}
-	// a shard's part of an all-reduce of step i that no node x reaches holds, nor one of `with` makes with it (gs: the stage
-	// the parts are of; none lacking, or the sum there: nothing)
-	std::optional<Name> sum_lacks(int x, int gs, uint8_t j, int32_t i, const std::vector<int> &with)
+	// a shard's part of an all-reduce that no node x reaches holds, nor one of `with` makes with it (none lacking, or the
+	// sum there: nothing)
+	std::optional<Name> sum_lacks(int x, const Round &a, const std::vector<int> &with)
 	{
-		if (has(x, sum_name(id, gs, j, i)))
+		if (has(x, a.sum))
 			return std::nullopt;
-		for (int k = 0; k < P; k++) {
-			const int32_t q = gs * P + k;
-			const bool makes = q == on[(size_t)x] ||
-					   std::any_of(with.begin(), with.end(), [&](int y) { return on[(size_t)y] == q && near[(size_t)x][(size_t)y]; });
-			if (!makes && !has(x, part_name(id, q, j, i)))
-				return part_name(id, q, j, i);
+		for (const Name &p : a.parts) {
+			const bool makes = p.at == on[(size_t)x] ||
+					   std::any_of(with.begin(), with.end(), [&](int y) { return on[(size_t)y] == p.at && near[(size_t)x][(size_t)y]; });
+			if (!makes && !has(x, p))
+				return p;
 		}
 		return std::nullopt;
 	}
-	// ... of all of step i's: those of its stage, the handoff's before it, and where the head runs, the bests of the shards
-	// it is the partner of, which any node on them makes of the head's input
+	// ... of all of step i's, in the order it waits at them; and where the head runs, the bests of the shards it is the
+	// partner of, which any node on them makes of the head's input
 	std::optional<Name> sums_lack(int x, int32_t i, const std::vector<int> &with)
 	{
-		const int g = layout.stage(on[(size_t)x]);
-		if (world.hands_in(g))
-			if (auto n = sum_lacks(x, g - 1, handoff_round, i, with))
+		const Recipe r = recipe(x, i);
+		for (const Round &a : r.rounds) {
+			if (a.round == head_round && !has(x, a.sum) && !has(x, part_name(id, on[(size_t)x], head_round, i)))
+				for (const Name &p : a.gathered)
+					if (!has(x, p) && std::none_of(up.begin(), up.end(), [&](int y) { return on[(size_t)y] == p.at && near[(size_t)x][(size_t)y]; }))
+						return p;
+			if (auto n = sum_lacks(x, a, with))
 				return n;
-		for (int j = 0; j < world.own_allreduces(g); j++)
-			if (auto n = sum_lacks(x, g, (uint8_t)j, i, with))
-				return n;
-		if (g != last_stage || !ref.steps.final(i) || S < 2)
-			return std::nullopt;
-		if (!has(x, sum_name(id, g, head_round, i)) && !has(x, part_name(id, on[(size_t)x], head_round, i)))
-			for (int32_t q : layout.head_served(on[(size_t)x]))
-				if (!has(x, part_name(id, q, head_round, i)) &&
-				    std::none_of(up.begin(), up.end(), [&](int y) { return on[(size_t)y] == q && near[(size_t)x][(size_t)y]; }))
-					return part_name(id, q, head_round, i);
-		return sum_lacks(x, g, head_round, i, with);
+		}
+		return std::nullopt;
 	}
 
-	// what a step of x gives
 	// what a step of x gives: the sums it waited at and what the recipe says besides
 	void gives(int x, int32_t i)
 	{
-		const int32_t q = on[(size_t)x];
-		const int g = layout.stage(q);
+		const Recipe r = recipe(x, i);
 		at[(size_t)x] = i;
-		for (int j = 0; j < world.own_allreduces(g); j++)
-			made(x, sum_name(id, g, (uint8_t)j, i));
-		if (world.hands_in(g))
-			made(x, sum_name(id, g - 1, handoff_round, i));
-		if (world.hands_off(g))
-			made(x, part_name(id, q, handoff_round, i));
-		made(x, handed_name(id, g, i));
-		if (g == last_stage && ref.steps.final(i))
-			made(x, token_name(id, i));
+		for (const Round &a : r.rounds)
 			made(x, a.sum);
+		for (const Name &v : r.gives)
+			made(x, v);
 	}
 
 	// KV caches taken: with none, the attempt's start; a checkpoint more than a step on, no farther than its shard is

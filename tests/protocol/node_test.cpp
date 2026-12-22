@@ -51,6 +51,14 @@ struct Compute : ComputeSide {
 	AllreduceBytes handoff_bytes(int) const override { return {}; }
 };
 
+// the settings with one of them otherwise (a node takes its settings as it is made)
+Settings with(int Settings::*setting, int value)
+{
+	Settings s;
+	s.*setting = value;
+	return s;
+}
+
 // two stages of one shard, five nodes, requesters from 5 on; node 1 on the last stage; node 4 the coordinator
 struct OneNode {
 	const Layout layout = block_layout(2, 1, 5, 1);
@@ -63,6 +71,8 @@ struct OneNode {
 	Datagram said;		// what node 4 says
 
 	OneNode()
+	explicit OneNode(const Layout &of = block_layout(2, 1, 5, 1), int id = 1, const Settings &s = {})
+		: layout(of), coordinator(of.N - 1), set(s), node{ layout, set, id, net, compute, storage }
 	{
 		node.start(t, Life{ 1, 1 }, { 1 });
 		node.loaded(t, compute.epoch, true);
@@ -150,3 +160,12 @@ TEST(node_takes_its_lanes_requests)
 	o.hears();
 	CHECK(!o.node.told(0).live() && o.node.run_no(0) == 0 && o.compute.forgotten == (std::vector<uint32_t>{ 1, 2 }) && o.node.held_bytes() == 0);
 }
+// part not made; no ask waits with it for what it will do: the part is asked of shard 3's nodes each in its turn, and
+// the sum looked for too. Node 7 says its step is made, so it holds the sum: the sum is asked of it
+	OneNode o(block_layout(2, 2, 9, 1), 2, with(&Settings::asks_kept, 0));
+	// the part is asked of the shard's nodes each in its turn: of node 7, which may hold it, and of node 3 again at its
+	// turn, no sooner for what it says it will make. The sum is looked for too
+	CHECK(part_of[7] >= 1 && part_of[3] >= 1 && part_of[3] <= part_of[7], std::format("the part asked of 3 {} times, of 7 {}", part_of[3], part_of[7]));
+		OneNode o(block_layout(2, 2, 9, 1), 2, with(&Settings::asked_once, once));
+	OneNode o(block_layout(2, 2, 9, 1), 2, with(&Settings::asked_once, 1));
+		OneNode o(block_layout(2, 1, 5, 1), 1, with(&Settings::last_window_once, once));

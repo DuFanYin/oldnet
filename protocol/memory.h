@@ -37,9 +37,9 @@ struct RequestValues {
 RequestValues request_values_most(const Layout &layout, const Settings &s, const ValueBytes &b);
 
 // What a node makes for others and what waits for its link up, at most, of a checkpoint of `checkpoint` bytes at most:
-// the values made for those that ask (Node::served: the head's parts, the tables' rows, a checkpoint read of its
+// the values made for those that ask (Values::Kept::asked: the head's parts, the tables' rows, a checkpoint read of its
 // storage, two ranges of a shard's weights), and the pieces given that wait for its link up (Node::outbox), a window
-// (Settings::window_kb) of each node that asks it a step's values at once: its stage's other P - 1 and the next stage's
+// (Timing::window) of each node that asks it a step's values at once: its stage's other P - 1 and the next stage's
 // P, and a puller of its weights or a checkpoint
 uint64_t serving_most(const Layout &layout, const Settings &s, const ValueBytes &b, uint64_t checkpoint);
 

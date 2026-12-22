@@ -13,7 +13,6 @@ namespace {
 
 const Layout layout = block_layout(2, 2, 9, 1);
 const RequestId r1{ 9, 1 };
-const std::map<int32_t, std::set<int32_t>> none;
 
 Told told_of()
 {
@@ -46,24 +45,95 @@ Says on(int32_t q, int32_t cache, int32_t step = NONE, int32_t round = -1)
 TEST(graph_candidates)
 {
 	const Graph g(layout);
-	CHECK(g.nodes_on(0, none) == (std::vector<int32_t>{ 0, 4, 8 }) && g.nodes_on(1, none) == (std::vector<int32_t>{ 1, 5 }));
-	CHECK(g.nodes_of_stage(0, none) == (std::vector<int32_t>{ 0, 4, 8, 1, 5 }));
-	// a node off its home, as the coordinator tells: on the shard's list after its own
-	const std::map<int32_t, std::set<int32_t>> guests{ { 1, { 6 } } };
-	CHECK(g.nodes_on(1, guests) == (std::vector<int32_t>{ 1, 5, 6 }));
-	CHECK(g.candidates(part_name(r1, 1, 3, 5), none) == (std::vector<int32_t>{ 1, 5 }));
-	CHECK(g.candidates(sum_name(r1, 0, 3, 5), none) == g.nodes_of_stage(0, none));
-	CHECK(g.candidates(sum_name(r1, 0, handoff_round, 5), none) == g.nodes_of_stage(1, none));	// added by the next stage
-	CHECK(g.candidates(handed_name(r1, 0, 5), none) == g.nodes_of_stage(0, none));
-	std::vector<int32_t> tokens = g.nodes_of_stage(1, none);
+	CHECK(g.nodes_on(0) == (std::vector<int32_t>{ 0, 4, 8 }) && g.nodes_on(1) == (std::vector<int32_t>{ 1, 5 }));
+	CHECK(g.nodes_of_stage(0) == (std::vector<int32_t>{ 0, 4, 8, 1, 5 }));
+	// a node off its home, as the coordinator tells: on the shard's list after its own, and on its home's all the same;
+	// the tables change when where it is does, and only then
+	Graph moved(layout);
+	CHECK(moved.place(6, 1) && !moved.place(6, 1) && moved.nodes_on(1) == (std::vector<int32_t>{ 1, 5, 6 }) && moved.nodes_on(2) == g.nodes_on(2));
+	CHECK(moved.nodes_of_stage(0) == (std::vector<int32_t>{ 0, 4, 8, 1, 5, 6 }) && moved.candidates(weights_name(1, 0)).list() == (std::vector<int32_t>{ 1, 5, 6 }));
+	CHECK(moved.guests() == (std::map<int32_t, std::set<int32_t>>{ { 1, { 6 } } }));
+	CHECK(moved.place(6, 3) && moved.nodes_on(1) == g.nodes_on(1) && moved.nodes_on(3).back() == 6 && moved.place(6, 2) && !moved.place(6, -1));
+	CHECK(moved.guests().empty() && moved.nodes_on(3) == g.nodes_on(3) && moved.nodes_of_stage(1) == g.nodes_of_stage(1) && !moved.place(layout.N, 0));
+	CHECK(g.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5 }));
+	CHECK(g.candidates(sum_name(r1, 0, 3, 5)).list() == g.nodes_of_stage(0));
+	CHECK(g.candidates(sum_name(r1, 0, handoff_round, 5)).list() == g.nodes_of_stage(1));	// added by the next stage
+	CHECK(g.candidates(handed_name(r1, 0, 5)).list() == g.nodes_of_stage(0));
+	std::vector<int32_t> tokens = g.nodes_of_stage(1);
 	tokens.push_back(9);
-	CHECK(g.candidates(token_name(r1, 5), none) == tokens && g.candidates(request_name(r1), none) == (std::vector<int32_t>{ 9 }));
-	CHECK(g.candidates(snapshot_name(r1, 2, 7, 6), none) == (std::vector<int32_t>{ 6 }));
+	CHECK(g.candidates(token_name(r1, 5)).list() == tokens && g.candidates(request_name(r1)).list() == (std::vector<int32_t>{ 9 }));
+	CHECK(g.candidates(snapshot_name(r1, 2, 7, 6)).list() == (std::vector<int32_t>{ 6 }));
 	// a shard's weights: the nodes whose storage holds it, then those on it
-	CHECK(g.candidates(weights_name(1, 0), none) == (std::vector<int32_t>{ 1, 5 }));
+	CHECK(g.candidates(weights_name(1, 0)).list() == (std::vector<int32_t>{ 1, 5 }));
 	CHECK(g.hands_off(0) && !g.hands_off(1) && g.adding_stage(0, handoff_round) == 1 && g.adding_stage(0, 3) == 0);
 }
 
+// a step's recipe: what it begins with, the all-reduces it waits at in their order, what it gives; and where each value
+// is made, which says the same the other way round
+TEST(graph_recipe)
+{
+	const Layout three = block_layout(3, 3, 22, 3);
+	const Graph g(three);
+	const RequestSteps steps(20, 8, 4);	// 3 prompt steps (M = 3), 6 steps in all; tokens from step 2 on
+	CHECK(steps.M() == 3 && steps.L() == 6 && !steps.final(1) && steps.final(2));
+	// stage 0, a prompt step: the prompt's tokens are the request's; its own two all-reduces; it hands on, and its part of
+	// the handoff. A node that holds no tables of the stage takes its rows
+	const Recipe first = g.recipe(r1, steps, 1, 1, 1, 2);
+	CHECK(!first.input && !first.rows && first.rounds.size() == 2 && first.rounds[0].stage == 0 && first.rounds[1].round == 1);
+	CHECK(first.rounds[0].sum == sum_name(r1, 0, 0, 1) && first.rounds[0].parts == (std::vector<Name>{ part_name(r1, 0, 0, 1), part_name(r1, 1, 0, 1), part_name(r1, 2, 0, 1) }));
+	CHECK(first.gives == (std::vector<Name>{ handed_name(r1, 0, 1), part_name(r1, 1, handoff_round, 1) }));
+	CHECK(g.recipe(r1, steps, 1, 21, 1, 2).rows == rows_name(r1, 0, 1));	// node 21: its storage holds stage 1's shards
+	// ... a step past the prompt: the token of the step before
+	CHECK(g.recipe(r1, steps, 1, 1, 3, 2).input == token_name(r1, 2));
+	// stage 1: what stage 0 hands on, and its handoff first, whose parts are stage 0's
+	const Recipe mid = g.recipe(r1, steps, 4, 4, 1, 1);
+	CHECK(mid.input == handed_name(r1, 0, 1) && mid.rounds.size() == 2 && mid.rounds[0].stage == 0 && mid.rounds[0].round == handoff_round);
+	CHECK(mid.rounds[0].sum == sum_name(r1, 0, handoff_round, 1) && mid.rounds[0].parts[2] == part_name(r1, 2, handoff_round, 1) && mid.rounds[1].stage == 1);
+	// the last stage: no handoff of its own; at a step that gives a token the head's all-reduce last, its shard gathering
+	// the parts of the shards it is the partner of, and the token
+	const Recipe quiet = g.recipe(r1, steps, 7, 7, 1, 0), last = g.recipe(r1, steps, 7, 7, 2, 0);
+	CHECK(quiet.rounds.size() == 1 && quiet.gives.empty());
+	CHECK(last.rounds.size() == 2 && last.rounds[1].round == head_round && last.rounds[1].stage == 2 && last.rounds[1].parts.size() == 3);
+	CHECK(last.rounds[1].gathered == (std::vector<Name>{ part_name(r1, 3, head_round, 2), part_name(r1, 4, head_round, 2), part_name(r1, 5, head_round, 2) }));
+	CHECK(last.gives == (std::vector<Name>{ handed_name(r1, 2, 2), token_name(r1, 2) }));
+	// one shard a stage: no handoff, and the head's all-reduce all the same (the last stage gathers the others' parts)
+	const Layout chain = block_layout(2, 1, 5, 1);
+	const Recipe alone = Graph(chain).recipe(r1, steps, 1, 1, 2, 0);
+	CHECK(alone.rounds.size() == 1 && alone.rounds[0].round == head_round && alone.rounds[0].gathered == (std::vector<Name>{ part_name(r1, 0, head_round, 2) }));
+	// where a value is made: every value of a recipe is made on the stage and shard the recipe is of (the handoff's sum:
+	// added by the stage that takes it), and every part by its shard; and a node of that shard makes it
+	for (int32_t q = 0; q < three.S; q++)
+		for (int32_t i = 0; i < steps.L(); i++) {
+			const Recipe r = g.recipe(r1, steps, q, q, i, 2);
+			for (const Name &v : r.gives)
+				CHECK(g.makes_on(g.made_on(v), q) && (v.kind == Kind::part) == (g.made_on(v).shard == q));
+			for (const Round &a : r.rounds) {
+				CHECK(g.makes_on(g.made_on(a.sum), q) && g.added_stage(three.stage(q), a.round) == a.stage && g.adding_stage(a.stage, a.round) == three.stage(q));
+				CHECK(g.makes_on(g.made_on(slice_name(a.sum, three.rank(q))), q) && !g.makes_on(g.made_on(slice_name(a.sum, (three.rank(q) + 1) % 3)), q));
+				for (const Name &p : a.parts)
+					CHECK(g.made_on(p).shard == p.at && g.made_on(p).stage == a.stage && g.makes_on(g.made_on(p), p.at));
+			}
+			if (r.input)	// ... and what it begins with is made by another stage: the one before, or the last
+				CHECK(g.made_on(*r.input).stage == (three.stage(q) > 0 ? three.stage(q) - 1 : 2) && !g.makes_on(g.made_on(*r.input), q));
+		}
+	CHECK(g.made_on(request_name(r1)).stage < 0 && g.made_on(rows_name(r1, 0, 1)).stage < 0 && g.made_on(snapshot_name(r1, 1, 2, 1)).stage < 0);
+}
+
+	CHECK(g.nodes_on(3) == (std::vector<int32_t>{ 3, 12, 21 }) && g.nodes_on(0) == (std::vector<int32_t>{ 0, 9, 18 }));
+	for (int32_t x : g.nodes_of_stage(2))
+		givers.insert(g.counterpart(handed_name(r1, 1, 5), three.home(x), x));
+	CHECK(g.counterpart(handed_name(r1, 1, 5), 7, 7) == 4 && g.counterpart(handed_name(r1, 1, 5), 7, 16) == 13);
+	CHECK(g.counterpart(handed_name(r1, 0, 5), 3, 3) == 0 && g.counterpart(handed_name(r1, 0, 5), 3, 12) == 9 &&
+	      g.counterpart(handed_name(r1, 0, 5), 3, 21) == 18 && g.counterpart(handed_name(r1, 0, 5), 4, 13) == 10);
+	CHECK(g.counterpart(part_name(r1, 4, 0, 5), 3, 12) == 13 && g.counterpart(slice_name(part_name(r1, 4, handoff_round, 5), 0), 6, 6) == 4);
+	CHECK(g.counterpart(slice_name(sum_name(r1, 1, 0, 5), 1), 3, 3) == 4 && g.counterpart(slice_name(sum_name(r1, 1, 0, 5), 1), 5, 14) == 13);
+	CHECK(g.counterpart(slice_name(sum_name(r1, 0, handoff_round, 5), 2), 3, 12) == 14 && g.counterpart(token_name(r1, 5), 1, 10) == 16);
+	Graph with_guest(three);
+	with_guest.place(20, 7);
+	CHECK(with_guest.counterpart(handed_name(r1, 1, 5), 7, 20) == 4 && with_guest.counterpart(handed_name(r1, 1, 5), 7, 16) == 13);
+	CHECK(g.counterpart(part_name(r1, 4, 0, 5), 4, 4) == -1 && g.counterpart(slice_name(sum_name(r1, 1, 0, 5), 1), 4, 13) == -1);
+	CHECK(g.counterpart(sum_name(r1, 1, 0, 5), 3, 3) == -1 && g.counterpart(snapshot_name(r1, 4, 5, 13), 4, 4) == -1 &&
+	      g.counterpart(token_name(r1, 5), 7, 7) == -1);
 // what a node holds by its record: of an all-reduce, its own part from when it made it until its step is done, the sum
 // once it is past it; what its step made, within retention
 TEST(graph_holds)
@@ -123,8 +193,31 @@ TEST(graph_makes)
 	Says other = r;
 	other.lane.attempt = Attempt{ 0, EMPTY };
 	CHECK(!g.makes(1, other.self, other.lane, t, part_name(r1, 1, 3, 5)));
+	CHECK(works_from(r.lane, t) == 4 && works_from(other.lane, t) == EMPTY && works_from(none_yet.lane, t) == EMPTY);
 	// weights: of its storage, or loaded; rows: of a node whose storage holds the stage's tables
 	CHECK(g.makes(5, on(2, 4).self, on(2, 4).lane, t, weights_name(1, 0)) && g.makes(6, on(2, 4).self, on(2, 4).lane, t, weights_name(2, 0)) && !g.makes(6, on(1, 4).self, on(1, 4).lane, t, weights_name(3, 0)));
 	CHECK(g.makes(0, r.self, r.lane, t, rows_name(r1, 0, 5)) && !g.makes(2, r.self, r.lane, t, rows_name(r1, 0, 5)) && !g.makes(0, r.self, r.lane, t, rows_name(r1, 1, 5)));
 	CHECK(g.takes_rows(2, 0) && !g.takes_rows(0, 0) && !g.takes_rows(2, 1));
+}
+
+// a step's value a node holds is still kept, at its own place: a node on shard 1, its KV cache at step 5, the values of
+// steps up to 2 kept no more
+TEST(graph_kept)
+{
+	const Graph g(layout);
+	std::set<Name> has;
+	auto kept = [&](const Name &n, int32_t cache = 5) { return g.kept(n, 2, 1, cache, [&](const Name &s) { return has.count(s) > 0; }); };
+	CHECK(!kept(handed_name(r1, 0, 2)) && kept(handed_name(r1, 0, 3)) && !kept(rows_name(r1, 0, 2)) && kept(rows_name(r1, 0, 3)));
+	CHECK(!kept(sum_name(r1, 0, 3, 2)) && !kept(part_name(r1, 0, 3, 2)) && !kept(part_name(r1, 1, handoff_round, 2)));
+	// a sum's slice and another shard's part, until it holds the sum; its own part, until it also finished the step
+	const Name sum = sum_name(r1, 0, 3, 5), later = sum_name(r1, 0, 3, 6);
+	CHECK(kept(slice_name(sum, 1)) && kept(part_name(r1, 0, 3, 5)) && kept(part_name(r1, 1, 3, 5)) && kept(part_name(r1, 1, 3, 6)));
+	has = { sum, later };
+	CHECK(kept(sum) && !kept(slice_name(sum, 1)) && !kept(part_name(r1, 0, 3, 5)) && !kept(part_name(r1, 1, 3, 5)));
+	CHECK(!kept(part_name(r1, 0, 3, 6)) && kept(part_name(r1, 1, 3, 6)) && !kept(part_name(r1, 1, 3, 6), 6));
+	// its own part of the handoff: while it keeps the step's values, whatever sum it holds (that one is the next stage's)
+	has.insert(sum_name(r1, 0, handoff_round, 5));
+	CHECK(kept(part_name(r1, 1, handoff_round, 5)) && !kept(part_name(r1, 0, handoff_round, 5)));
+	// what is of no step's retention is not this judgment's to let go
+	CHECK(kept(token_name(r1, 1)) && kept(request_name(r1)));
 }

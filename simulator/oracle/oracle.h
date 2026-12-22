@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "protocol/graph.h"
 #include "simulator/cluster/simulated_cluster.h"
 #include "simulator/oracle/ground_truth.h"
 
@@ -27,9 +28,10 @@ struct Oracle final : Watcher {
 	// again: this run's cluster built anew, to be run again from its start with its requests computed again `attempts` times
 	// at most (none: no recomputation is judged a second time)
 	using RunAgain = std::function<std::unique_ptr<SimulatedCluster>(int attempts)>;
-	explicit Oracle(const SimulatedCluster &sim, RunAgain run_again = nullptr) : sim(sim), truth(sim), run_again(std::move(run_again)) {}
+	explicit Oracle(const SimulatedCluster &sim, RunAgain run_again = nullptr) : sim(sim), truth(sim), graph(sim.world.layout), run_again(std::move(run_again)) {}
 	const SimulatedCluster &sim;
 	const GroundTruth truth;
+	const protocol::Graph graph;	// the layout's: every node on its home
 	const RunAgain run_again;
 
 	void after(int n, const NodeSays &before) override;

@@ -11,14 +11,16 @@ namespace {
 
 // what a node keeps of each endpoint it heard of (Evidence's entry, in a map), and of each lane of it (what it is told and
 // its record, its checkpoints: Heard), and of each node in the coordinator's and the shards' maps (its wish, its role,
-// the shard it is on off its home)
-constexpr uint64_t entry_held = 176, heard_held = 224, node_held = 3 * 48;
+// the shard it is on off its home) and in the graph's tables (Graph::place: the shard it is a guest of, its place on
+// its shard's list, its stage's and those with its shard's weights, and the lists' heads, a shard's two for a node at
+// least)
+constexpr uint64_t entry_held = 176, heard_held = 224, node_held = 3 * 48 + 4 * 4 + 2 * 24;
 // a name others asked of it and wait for, by asker (Node::awaited), and the most such names an asker waits for at once:
 // a step's inputs and all-reduces' values, and a value it makes for it (the head's part, rows, a checkpoint, weights)
 constexpr uint64_t awaited_held = 96, awaited_names = 16;
-// a piece given, kept for a timeout (Node::gave: its offset, its stamp and when it left, in a map)
+// a piece given, kept for a timeout (Uplink::gave: its offset, its stamp and when it left, in a map)
 constexpr uint64_t gave_held = 64;
-// a piece waiting for the link up besides its bytes (Node::outbox: its name, its vector, malloc's, the deque's slot, the
+// a piece waiting for the link up besides its bytes (Uplink::outbox: its name, its vector, malloc's, the deque's slot, the
 // set of those queued)
 constexpr uint64_t queued_held = 160;
 
@@ -58,7 +60,7 @@ uint64_t serving_most(const Layout &layout, const Settings &s, const ValueBytes 
 	uint64_t m = steps * (8 + value_held);						// of a lane: the head's parts
 	m += (uint64_t)layout.table_stages.size() * steps * (C * b.rows + value_held);	// rows read for others
 	m += checkpoint + value_held;							// a checkpoint
-	const uint64_t window = (uint64_t)s.window_kb * 1024, pieces = (window + piece_bytes - 1) / piece_bytes;
+	const uint64_t window = timing_of(s).window(terms_of(s).link), pieces = (window + piece_bytes - 1) / piece_bytes;
 	m += (2 * (uint64_t)layout.P + 1) * (window + pieces * queued_held);		// the outbox
 	return lanes(s) * m + 2 * ((uint64_t)s.range_kb * 1024 + value_held);		// two ranges of a shard's weights
 }

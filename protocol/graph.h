@@ -1,5 +1,7 @@
-// A request's values as a graph (the world's facts: the layout and the request's steps; no settings, no state): who
 // makes a value, who may hold it, what a step takes, and what a node holds by its record.
+// A request's values as a graph (the world's facts: the layout, the request's steps, and who is on which shard as far
+// as its owner was told; no settings, no time, nothing heard of what a node holds): who makes a value, who may hold
+// it, what a step takes, and what a node holds or makes by its record.
 //
 // A node on shard q, stage g, makes step i from the KV cache after step i - 1 and the step's input: at stage 0 its
 // tokens (the prompt's chunk, or the token of the step before), else what stage g - 1 hands on, H(g - 1, i), and with
@@ -13,17 +15,98 @@
 #pragma once
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
 #include "protocol/layout.h"
 #include "protocol/names.h"
+#include "protocol/request_steps.h"
+#include "protocol/settings.h"
 
 namespace protocol {
 
+// An all-reduce a step waits at: the parts of a stage's shards, added. The step goes on with the sum, held or made of
+// every part
+struct Round {
+	int stage = 0;			// the stage whose shards' parts they are: its own; the handoff's, the stage before
+	uint8_t round = 0;
+	Name sum;
+	std::vector<Name> parts;	// every shard's, in shard order
+	std::vector<Name> gathered;	// the head's: the parts of the shards its shard is the partner of (Layout::head_served),
+					// which with its own best make its part
+};
+
+// A step's recipe: what a node on a shard takes for a step of a request, and what the step gives. Written here once: a
+// node asks for, computes with and keeps by it, and so does whoever follows a request from outside
+struct Recipe {
+	std::optional<Name> input;	// what it begins with, of another: the token of the step before, or what the stage before
+					// hands on (none: the prompt's tokens, which are the request's)
+	std::optional<Name> rows;	// its rows of the tables, of a node that holds them (none: it reads its own, or none)
+	std::vector<Round> rounds;	// in the order it waits at them: the handoff's of the stage before, its own, the head's
+	std::vector<Name> gives;	// besides its parts and the sums: what its stage hands on, its part of the handoff, the token
+};
+
+// Where a value is made: on a stage, by every node of it alike (what it hands on, a token, a sum), by those of one
+// shard (a part), or by those of the shard of a rank (a sum's slice). stage -1: no step makes it (the request, a
+// snapshot, a shard's weights, the tables' rows)
+struct MadeOn {
+	int stage = -1;
+	int32_t shard = -1;	// (-1: any of the stage)
+	int rank = -1;		// (-1: any)
+};
+
+// The step a node works from in the attempt a lane is told (the spec's WorksFrom): its KV cache, if it follows the
+// attempt and holds one; else the attempt's start, which it will take
+inline int32_t works_from(const Attempt &attempt, int32_t cache, const Told &told)
+{
+	return attempt == told.attempt && cache != NONE ? cache : told.attempt.start;
+}
+inline int32_t works_from(const LaneRecord &r, const Told &told) { return works_from(r.attempt, r.cache, told); }
+
+// The step whose values, and those of the steps before it, are kept no more: the retention (K steps) before the low
+// watermark. A value of step i is kept while i is past it
+inline int32_t kept_after(const Told &told, int K) { return told.watermark - K; }
+
+// A node goes on by computing (the spec's GoesOn): it works from no step before that one, so that what its next step
+// takes is kept. One that does not takes a KV cache farther on (CatchUp) or waits for the next attempt
+inline bool goes_on(const Attempt &attempt, int32_t cache, const Told &told, int K)
+{
+	return works_from(attempt, cache, told) >= kept_after(told, K);
+}
+
+// A name's candidates: one of the graph's tables, and at most one node besides (a token's requester, after the table's)
+struct Candidates {
+	const std::vector<int32_t> *table = nullptr;
+	int32_t also = -1;
+
+	size_t size() const { return (table ? table->size() : 0) + (also >= 0 ? 1 : 0); }
+	int32_t operator[](size_t k) const { return table && k < table->size() ? (*table)[k] : also; }
+	struct Iterator {
+		const Candidates *of;
+		size_t k;
+		int32_t operator*() const { return (*of)[k]; }
+		Iterator &operator++()
+		{
+			k++;
+			return *this;
+		}
+		bool operator!=(const Iterator &o) const { return k != o.k; }
+	};
+	Iterator begin() const { return { this, 0 }; }
+	Iterator end() const { return { this, size() }; }
+	std::vector<int32_t> list() const
+	{
+		std::vector<int32_t> out;
+		for (int32_t x : *this)
+			out.push_back(x);
+		return out;
+	}
+};
+
 class Graph {
 public:
-	explicit Graph(const Layout &l) : layout(l) {}
+	explicit Graph(const Layout &l);
 	const Layout &layout;
 
 	int LAST() const { return layout.G - 1; }
@@ -38,16 +121,43 @@ public:
 	bool hands_off(int g) const { return g < layout.G - 1 && layout.P > 1; }
 	// the stage that adds all-reduce j's parts of stage g: the handoff's, the next one
 	int adding_stage(int g, uint8_t j) const { return j == handoff_round ? g + 1 : g; }
+	// ... and the stage whose parts a step of stage g adds at all-reduce j
+	int added_stage(int g, uint8_t j) const { return j == handoff_round ? g - 1 : g; }
+
+	// the recipe of step i of a request on shard q, for `node` (which holds the tables its stage reads, or takes their
+	// rows). own_rounds: the all-reduces a step of q's stage waits at besides the handoff's and the head's, as the model
+	// on the layout has them (ComputeSide::allreduce_bytes)
+	Recipe recipe(const RequestId &request, const RequestSteps &steps, int32_t q, int32_t node, int32_t i, int own_rounds) const;
+	MadeOn made_on(const Name &n) const;
+	// a node on shard q makes what is made there
+	bool makes_on(const MadeOn &m, int32_t q) const
+	{
+		return m.stage >= 0 && q >= 0 && layout.stage(q) == m.stage && (m.shard < 0 || q == m.shard) && (m.rank < 0 || layout.rank(q) == m.rank);
+	}
+
+	// All-reduce j (not the head's) of a stage goes in slices: where they end it sooner on a link up, by the link's
+	// profile, which every node goes by alike (whole: the bytes of a part; own: of what a shard adds). Two nodes that
+	// judged this differently would ask each other for values the other has no name for
+	bool in_slices(const Link &profile, uint8_t j, size_t whole, size_t own) const
+	{
+		return j != head_round && device::allreduce_in_slices(profile.up_mbit, (double)profile.trip_ns / 1e6, layout.P, whole, own, j == handoff_round);
+	}
 
 	// what a node of stage g that holds no tables of it takes of another for step i (none: it reads its own, or none)
 	bool takes_rows(int node, int g) const { return layout.reads_tables(g) && !layout.holds_tables(node, g); }
 
-	// the nodes that may hold a value by the layout: those on its shard by their home, or on its stage; those whose
-	// storage holds it; the requester of a request and its tokens. guests: the nodes on a shard not their home, as the
-	// coordinator tells them
-	std::vector<int32_t> candidates(const Name &n, const std::map<int32_t, std::set<int32_t>> &guests) const;
-	std::vector<int32_t> nodes_on(int32_t q, const std::map<int32_t, std::set<int32_t>> &guests) const;
-	std::vector<int32_t> nodes_of_stage(int g, const std::map<int32_t, std::set<int32_t>> &guests) const;
+	// Node x is on shard q, as the coordinator or the node itself tells (-1, or its home: on no other). A node on a
+	// shard not its home is a guest of it: on the shard's list after those whose home it is, and on its home's all the
+	// same. The tables below are made of the layout and of this, again when it changes (and only then: the return)
+	bool place(int32_t x, int32_t q);
+	const std::map<int32_t, std::set<int32_t>> &guests() const { return guests_; }	// by shard: the nodes on it not by their home
+
+	// the nodes that may hold a value by the layout: those on its shard, or on its stage; those whose storage holds it;
+	// the requester of a request and its tokens
+	Candidates candidates(const Name &n) const;
+	const std::vector<int32_t> &nodes_on(int32_t q) const { return q >= 0 && q < layout.S ? on_[(size_t)q] : none_; }
+	const std::vector<int32_t> &nodes_of_stage(int g) const { return g >= 0 && g < layout.G ? of_stage_[(size_t)g] : none_; }
+	int32_t counterpart(const Name &n, int32_t shard, int32_t asker) const;
 
 	// what a node holds by its record r (from: the node, which says s of itself; told: what it was told of the lane r is
 	// of; K: the retention): what it made of the steps after its KV cache's since, within retention, in the attempt it
@@ -58,8 +168,36 @@ public:
 	// slice: of the shard of its rank), in the attempt it follows; what it makes on demand: the head's part of its shard,
 	// the tables' rows, a shard's weights
 	bool makes(int32_t from, const Self &s, const LaneRecord &r, const Told &told, const Name &n) const;
+	// A step's value a node on `shard` holds is still kept, at its own place (lo: kept_after; cache: its KV cache;
+	// holds(name): whether it holds a value): one of a step past lo; and of those, a sum's slice until it holds the sum
+	// (it cuts it of the sum); another shard's part until it holds the sum, its own until it also finished the step (the
+	// sum is then what its record says it holds), but its own of the handoff, which its record says it holds while it
+	// keeps the step's values (the sum is the next stage's)
+	template <class Holds> bool kept(const Name &n, int32_t lo, int32_t shard, int32_t cache, Holds &&holds) const
+	{
+		switch (n.kind) {
+		case Kind::handed:
+		case Kind::rows: return n.step > lo;
+		case Kind::sum: return n.step > lo && !(n.slice >= 0 && holds(sum_name(n.request, n.at, n.round, n.step)));
+		case Kind::part:
+			if (n.step <= lo || (n.at == shard && n.round == handoff_round))
+				return n.step > lo;
+			return !(holds(sum_name(n.request, layout.stage(n.at), n.round, n.step)) && (n.at != shard || cache >= n.step));
+		default: return true;
+		}
+	}
+	// A node can go on by computing: it is on a shard whose weights it has loaded, and goes on (goes_on). Of one that
+	// cannot no value is counted on
+		return !s.role && s.shard >= 0 && s.loaded && goes_on(r.attempt, r.cache, told, K);
 
 private:
+	std::map<int32_t, std::set<int32_t>> guests_;
+	std::vector<int32_t> guest_on_;				// by node: the shard it is a guest of (-1: none)
+	std::vector<std::vector<int32_t>> on_, with_weights_;	// by shard: the nodes on it; ... and before them those storing it
+	std::vector<std::vector<int32_t>> of_stage_, with_tables_;	// by stage: the nodes on its shards; those holding its tables
+	const std::vector<int32_t> none_;
+	void list(int32_t q);	// shard q's tables, and its stage's, anew
+
 	// r made step i of stage g and keeps its values: it follows the attempt, its KV cache went from before i to i or past
 	bool made(const Self &s, const LaneRecord &r, const Told &told, int K, int g, int32_t i) const;
 };

@@ -175,7 +175,6 @@ void Oracle::says_true(int n, int lane)
 	const Self &self = k.self();
 	if (!t.live() || untrue.size() > 20)
 		return;
-	const Graph graph(sim.world.layout);
 	const RequestId &id = t.request();
 	const int K = sim.world.set.retention_steps;
 	auto check = [&](const Name &v) {
@@ -192,26 +191,28 @@ void Oracle::says_true(int n, int lane)
 			untrue.push_back(std::format("at {:.3f} node {} says its storage has shard {}'s checkpoint after step {}, and it has not", sim.world.queue.now / 1e9, n, q, c));
 	if (self.shard < 0 || r.cache == NONE)
 		return;
-	const int g = sim.world.layout.stage(self.shard), ars = sim.world.own_allreduces(g);
-	auto rounds = [&](int32_t i) {
-		for (int j = 0; j < ars; j++) {
-			check(sum_name(id, g, (uint8_t)j, i));
-			check(part_name(id, self.shard, (uint8_t)j, i));
+	// of a step, by its recipe (Graph::recipe): the sums it waits at and its own parts of them, and what it gives besides
+	const RequestSteps &steps = sim.world.refs.at(sim.world.request_no(id)).steps;
+	auto step = [&](int32_t i) {
+		const Recipe rc = graph.recipe(id, steps, self.shard, n, i, sim.world.own_allreduces(sim.world.layout.stage(self.shard)));
+		for (const Round &a : rc.rounds) {
+			check(a.sum);
+			for (const Name &p : a.parts)
+				if (p.at == self.shard)
+					check(p);
 		}
+		for (const Name &v : rc.gives)
+			check(v);
 	};
-	for (int32_t i = std::max({ r.since + 1, t.watermark - K, 0 }); i <= r.cache; i++) {
-		rounds(i);
-		if (g < sim.world.layout.G - 1 || i >= first)	// the last stage's is the head's input, of a step that gives a token
-			check(handed_name(id, g, i));
-		if (sim.world.hands_in(g))
-			check(sum_name(id, g - 1, handoff_round, i));
-		if (sim.world.hands_off(g))
-			check(part_name(id, self.shard, handoff_round, i));
+	for (int32_t i = std::max({ r.since + 1, kept_after(t, K), 0 }); i <= r.cache; i++) {
+		step(i);
 		if (i >= first)
 			check(token_name(id, i));
 	}
 	if (r.step != NONE)
 		rounds(r.step);
+	if (r.step != NONE)
+		step(r.step);
 }
 
 // Is node n idle with all it takes for a step of some request? It computes on its shard, begins no step, waits for
@@ -237,8 +238,8 @@ void Oracle::idling(int n)
 		const int32_t i = r.cache + 1;
 		if (i >= steps.L() || i > t.watermark + sim.world.set.steps_in_flight)
 			continue;
-		const bool input = g > 0 ? k.has(l, handed_name(t.request(), g - 1, i)) : i < steps.M() || k.has(l, token_name(t.request(), i - 1));
-		const bool rows = !sim.world.layout.reads_tables(g) || sim.world.layout.holds_tables(n, g) || k.has(l, rows_name(t.request(), g, i));
+		const Recipe rc = graph.recipe(t.request(), steps, q, n, i, sim.world.own_allreduces(g));
+		const bool input = !rc.input || k.has(l, *rc.input), rows = !rc.rows || k.has(l, *rc.rows);
 		if (input && rows && idle++ == 0)
 			idle_first = std::format("at {:.3f} node {} (shard {}): request {} step {}", sim.world.queue.now / 1e9, n, q, request, i);
 	}

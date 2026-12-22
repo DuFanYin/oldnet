@@ -37,6 +37,8 @@
 #include "protocol/request_steps.h"
 #include "protocol/rules.h"
 #include "protocol/settings.h"
+#include "protocol/uplink.h"
+#include "protocol/values.h"
 
 namespace protocol {
 
@@ -46,7 +48,9 @@ public:
 	Node(const Node &) = delete;
 	Node &operator=(const Node &) = delete;
 	const Layout &layout;
-	const Settings &set;
+	const Terms terms;	// the group's
+	const Switches switches;
+	const Timing times;
 	const int id;
 
 	// ---- events. Each comes with the device's time t.
@@ -55,7 +59,7 @@ public:
 	void start(uint64_t t, Life life, const std::set<int> &stored, const std::vector<StoredCheckpoint> &checkpointed = {});
 	void message(uint64_t t, int from, std::vector<char> &&bytes);
 	void tick(uint64_t t);		// at least every tick_ns()
-	uint64_t tick_ns() const { return ms_ns(set.tick_ms); }
+	uint64_t tick_ns() const { return times.tick; }
 	// the compute side's answers (ComputeSide), of a run (RunId::no)
 	void partial_out(uint64_t t, uint32_t load_epoch, uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce,
 			 std::vector<char> &&partial, size_t own = 0);
@@ -114,7 +118,7 @@ public:
 	};
 	const Counts &counts() const { return counts_; }
 	const Evidence &evidence() const { return ev; }
-	uint64_t held_bytes() const;	// of values, what comes in pieces and what it serves
+	uint64_t held_bytes() const;	// of the values it holds whole and of what comes in pieces
 	std::string waits() const;	// what it waits for, on a line: by lane, its KV cache and step, what it asks and of whom it asked
 
 private:
@@ -123,6 +127,7 @@ private:
 	NodeStorage &store;
 	Graph graph;
 	Evidence ev;
+	Uplink up;		// its link up: what waits to leave, in what order, and what left
 	Counts counts_;
 	uint64_t now = 0;
 	Self self_;		// what it says of itself, as of its last settle
@@ -150,15 +155,15 @@ private:
 		bool take(const Piece &p, uint64_t now, std::optional<std::vector<char>> &whole);
 		uint64_t held_bytes() const;
 	};
-	// what it makes or reads for others, by name: the head's part of a stage before the last, the tables' rows, a
 	// checkpoint, a range of weights. Asked and not held, it is to be made (from: who asked, who holds what it is made
 	// of); made, it is given to whoever asks, until no one has for a timeout
-	struct Served {
-		std::vector<char> bytes;
-		bool made = false;
-		bool making = false;	// read of its storage
-		uint64_t used = 0;
-		int32_t from = -1;
+	// What it is to make or read for others, by name: the head's part of a stage before the last, the tables' rows, a
+	// checkpoint, a range of weights. Asked and not held, it is to be made; made, it is a value it holds (Values, kept
+	// while it is asked for) and this goes
+	struct Job {
+		bool making = false;	// it is being read of its storage
+		uint64_t used = 0;	// when it was last asked for
+		int32_t from = -1;	// who asked, who holds what it is made of
 	};
 	// an ask for what it lacks, answered once it holds it (made, taken or read), or dropped a timeout after it came: the
 	// window asked and when
@@ -168,9 +173,8 @@ private:
 		uint64_t echo = 0;	// the asker's echo in the ask
 	};
 	struct Give {			// what others ask of it
-		std::map<Name, Served> served;
+		std::map<Name, Job> jobs;
 		std::map<Name, std::map<int32_t, Awaited>> awaited;	// by asker
-		uint64_t held_bytes() const;
 	};
 
 	// ---- the process's (its life: Evidence::life)
@@ -181,7 +185,6 @@ private:
 	std::set<int32_t> stored_shards;	// its storage's
 	std::set<CheckpointId> checkpoints;	// its storage's, written
 	std::set<CheckpointId> putting;		// ... put, not yet written
-	std::map<int32_t, std::set<int32_t>> guests;	// by shard: the nodes on it not by their home
 	struct Pulled {		// a shard's weights pulled into its storage, range by range
 		int32_t q = -1;
 		int32_t ranges = 0;
@@ -190,6 +193,7 @@ private:
 	std::optional<Pulled> pulled;
 	Fetch weights_in;		// ... their ranges, asked of others
 	Give weights_out;		// ranges of the shards its storage holds, asked by others
+	Values weights_read;		// ... those read of it, held while they are asked for
 	uint32_t run_counter = 0, version_counter = 0;
 	// the nodes heard holding the coordinator's role, until heard without it (believed until taken as absent): the shard
 	// each would have it on (-1: none)
@@ -215,7 +219,7 @@ private:
 		struct Intake {				// a request it takes in, to admit it
 			RequestId request;
 			Fetch fetch;
-			std::vector<char> bytes;	// the request itself (none: it has not come)
+			Values values;			// the request itself, once it has come
 		};
 		std::optional<Intake> intake;
 	};
@@ -238,19 +242,17 @@ private:
 		bool snapshotting = false;
 		int32_t reading = NONE;		// the step of a checkpoint read of its storage, to take
 		int32_t heading = NONE;		// the step of the head's part being made for others
-		std::map<Name, std::vector<char>> values;	// the request's values it holds
 	};
 
 	// ---- a request's run: from when it is told of its admission until it is told the request is done, or of the lane's next
 	struct Run {
 		RunId id;
-		std::optional<Request> req;
-		std::vector<char> req_bytes;
+		std::optional<Request> req;	// the request it holds, read
 		RequestSteps steps;
-		std::map<int32_t, int32_t> tokens;	// by step
-		std::map<int32_t, std::vector<char>> token_bytes;
+		std::map<int32_t, int32_t> tokens;	// by step: the tokens it holds, read
 		int32_t tokens_to = 0;		// the first step from the prompt's last whose token it lacks (0: no request yet),
 						// moved on as the request and the tokens come
+		Values values;			// the request's values it holds whole
 		Fetch in;
 		Give out;
 		Work work;
@@ -259,51 +261,36 @@ private:
 	// ---- the lanes
 	struct Lane {
 		int k = 0;			// its number
+		RequestTerms terms;		// of the request in it: the group's, as it was admitted
 		Told told;			// joined, and written by the coordinator's decisions
 		std::optional<Run> run;		// while told is live: tell alone makes it and lets it go
 		LaneRecord rec;			// what it says of it, as of its last settle: of told's admission
 	};
 	std::vector<Lane> lanes_;
 
-	// its link up (Settings::up_mbit): the pieces it gives leave in the order given, no faster than the link takes them,
-	// so that they wait here and not on the link, each as it was given (what it gives it holds until it left); a piece
-	// given again while it waits keeps its place. A value of one piece goes twice, the second after what waits when the
-	// first leaves: a loss costs the wait, not an ask again. What else it sends (asks, records, an answer with no
-	// piece) goes at once
-	struct Queued {
-		int32_t to;
-		Piece piece;
-		bool again = false;	// the second
-	};
 	std::deque<Queued> outbox;
-	std::set<std::tuple<int32_t, Name, uint32_t>> queued;
-	uint64_t link_free = 0;		// when its link up has sent all it was given
-	// the pieces that left, for a timeout: by asker and value, by offset, the stamp of the datagram and when it left the
-	// link up as the node paces it (link_free once it was sent). A piece asked again by one whose ask echoes an earlier
-	// stamp, less than two trips after it left, crossed the ask and is not given again; one asked by an ask that echoes it
-	// or a later, or later than that, was lost
-	struct Gave {
-		uint64_t stamp, left;
-	};
-	std::map<std::pair<int32_t, Name>, std::map<uint32_t, Gave>> gave;
-
-	// ---- node.cpp: what it does now
+	// ---- node.cpp: the process
+	void hear(Datagram &&d);
+	void hear_requester(const Section &s);	// what a requester says of its request, whatever lane it is in
+	void note_shard(int32_t x, int32_t q, bool role);
+	void forget_requesters();
+	void probe();
+	uint32_t probe_turn = 0;
+	Self make_self() const;
+	// what every datagram to `to` carries: its lanes, `first` before the others (-1: in turn), as many as keep its header
+	// within `most` bytes
+	Datagram head_to(int32_t to, int first, size_t most);
+	uint32_t lane_turn = 0;
+	uint64_t send(int32_t to, Datagram &&d);	// its stamp's clock: the time, each datagram's later than the one before
+	uint64_t stamped = 0;
 	void settle();
 	bool next();			// one action taken: the process's, then each lane's
-	bool next_in(Lane &l);
 	void tell(Lane &l, const Told &t);	// joined: a run ends, and one begins
-	bool follow(Lane &l);
-	void drop_kv_cache(Lane &l);
 	void drop_kv_caches();
 	bool keeps_kv_cache() const;	// of any lane
-	bool load();
-	bool take_kv_cache(Lane &l);
-	bool save(Lane &l);
-	bool compute_step(Lane &l);
-	bool give_sums(Lane &l);
 	void retain();
-	void retain(Lane &l);
-	void expire(Give &g) const;
+	bool load();
+	void put_weights(const Name &n, std::vector<char> &&bytes);
 	bool ranks_before(int32_t x, const LaneRecord &r, const Lane &l) const;
 	bool spare() const;
 	bool leave_ok() const;
@@ -311,58 +298,53 @@ private:
 	bool others_hear() const;	// a node it hears believes a coordinator: it walks the nodes heard, once a poll period
 	int32_t coordinator() const;	// the first in the order of the coordinators heard (-1: none)
 	int32_t wished() const;		// the shard that one would have it on (its own: none other)
+	std::vector<int32_t> preds() const;
 	std::vector<int32_t> mates() const;	// the other nodes on its shard, heard
 	const LaneRecord *fresh_record(int32_t x, const Lane &l) const;	// node x's, of the lane's request (at_start: x is not told of it)
-	int32_t catch_up_target(const Lane &l) const;
-	bool stores(const Lane &l, int32_t q, int32_t step) const;	// its storage, the request's checkpoint of shard q
-	Self make_self() const;
-	LaneRecord make_record(const Lane &l) const;
-	bool has_input(const Lane &l, int32_t i, StepJob &job) const;
-	const std::vector<char> *held(const Lane &l, const Name &n) const;
-	std::optional<std::vector<char>> slice_held(const Lane &l, const Name &n) const;	// a slice it holds, or cuts of what it holds
-	AllreduceBytes round_bytes(const Lane &l, int sg, uint8_t j, int32_t i) const;	// stage sg's partial sums of all-reduce j of step i
-	bool sliced(const Lane &l, int sg, uint8_t j, int32_t i) const;
-	const std::vector<char> *snapshot_held(const Lane &l, int32_t q, int32_t c) const;	// of any node's packing
-	void put(Lane &l, const Name &n, std::vector<char> &&bytes);
-	void put_weights(const Name &n, std::vector<char> &&bytes);
-	std::vector<int32_t> step_tokens(const Lane &l, int32_t i) const;
-	bool rows_tokens(const Lane &l, int g, int32_t i, std::vector<int32_t> &out, std::vector<int32_t> *missing) const;
-	void serve_made(Lane &l);
-	void serve_weights();
 	Lane *lane_of_run(uint32_t run_no);	// (none: the run is over)
 	Lane *lane_of_run(uint32_t load_epoch, uint32_t run_no);	// ... or its shard is loaded no more
 	Lane *lane_of(const CheckpointId &c);	// ... the run the checkpoint is of
 	int lane_of(const RequestId &r) const;	// a lane with a run of the request (-1: none)
-	std::vector<int32_t> preds() const;
 	bool on_shard() const { return !role_ && shard_ >= 0; }
 	int stage() const { return layout.stage(shard_); }
+	uint64_t period_at = 0;
 
-	// ---- node_talk.cpp: datagrams
-	void hear(Datagram &&d);
-	void hear_requester(const Section &s);	// what a requester says of its request, whatever lane it is in
-	void take(const Piece &p);
-	void answer(const Datagram &d);
-	void give(int32_t to, const Ask &a, const std::vector<char> &bytes, uint64_t echo);
-	void give_awaited(Give &g, const Lane *l);
-	void drain();			// what waits for its link up: as much as it takes by the next tick
-	void make_for(Lane &l, const Name &n, int32_t from);	// asked of it and not held: made or read for whoever asks next
-	uint64_t send(int32_t to, Datagram &&d);	// its stamp's clock: the time, each datagram's later than the one before
-	uint64_t stamped = 0;
-	// what every datagram to `to` carries: its lanes, `first` before the others (-1: in turn), as many as keep its header
-	// within `most` bytes
-	Datagram head_to(int32_t to, int first, size_t most);
-	uint32_t lane_turn = 0;
+	// ---- node_run.cpp: a request's run in a lane
+	LaneRecord make_record(const Lane &l) const;
+	bool next_in(Lane &l);
+	bool follow(Lane &l);
+	void drop_kv_cache(Lane &l);
+	const std::vector<char> *held(const Lane &l, const Name &n) const;
+	AllreduceBytes round_bytes(const Lane &l, int sg, uint8_t j, int32_t i) const;	// stage sg's partial sums of all-reduce j of step i
+	Recipe recipe(const Lane &l, int32_t i) const;	// of step i of the lane's request on its shard (Graph::recipe)
+	const std::vector<char> *snapshot_held(const Lane &l, int32_t q, int32_t c) const;	// of any node's packing
+	std::vector<const std::pair<const Name, Values::Held> *> snapshots_held(const Lane &l, int32_t q) const;
+	void put(Lane &l, const Name &n, std::vector<char> &&bytes);
+	std::vector<int32_t> step_tokens(const Lane &l, int32_t i) const;
+	bool rows_tokens(const Lane &l, int g, int32_t i, std::vector<int32_t> &out, std::vector<int32_t> *missing) const;
+	void retain(Lane &l);
+	int32_t catch_up_target(const Lane &l) const;
+	bool stores(const Lane &l, int32_t q, int32_t step) const;	// its storage, the request's checkpoint of shard q
+	bool take_kv_cache(Lane &l);
+	bool save(Lane &l);
+	const std::pair<const Name, Values::Held> *packed_held(const Lane &l) const;	// the snapshot it packed of its KV cache (one at most)
+	bool snapshot_needed(const Lane &l, const Name &n, const Values::Held &s) const;
+	const std::pair<const Name, Values::Held> *packed_to_give(const Lane &l) const;	// ... the snapshot it packed of it, still to give
+	bool has_input(const Lane &l, int32_t i, StepJob &job) const;
+	bool compute_step(Lane &l);
+	bool give_sums(Lane &l);
+
+	// ---- node_fetch.cpp: what it lacks, and takes of others
 	struct Want {
 		Name name;		// a snapshot's of by -1: of any node's packing
 		int32_t hint = -1;	// a node that holds it, likely
 	};
+
 	std::vector<Want> wants(const Lane &l) const;
-	std::vector<Want> weights_wanted() const;
 	void want(const Lane &l, std::vector<Want> &out, const Name &n, int32_t hint = -1) const;
 	void want_sum(const Lane &l, std::vector<Want> &out, const Name &sum, const std::vector<Name> &parts) const;
-	void want_round(const Lane &l, std::vector<Want> &out, int sg, uint8_t j, int32_t i) const;
-	void ask();
-	void ask_for(Fetch &f, const std::vector<Want> &ws, const Lane *l, std::map<int32_t, Datagram> &out);
+	void want_round(const Lane &l, std::vector<Want> &out, const Round &a) const;
+	std::vector<Want> weights_wanted() const;
 	int32_t target(const Fetch &f, const Want &w, uint32_t tries, const Lane *l) const;
 	uint32_t place() const;	// its place among its stage's nodes: whom of several alike it asks
 	bool sticks(const Name &n, const Asked &a, const Lane *l) const;	// asked again of the node asked last
@@ -370,21 +352,40 @@ private:
 	// record (Graph), a requester its request and the tokens it collected
 	bool holds(int32_t x, const Entry &e, const Name &n, const Lane *l) const;
 	bool makes(int32_t x, const Entry &e, const Name &n, const Lane *l) const;
-	void probe();
-	void note_shard(int32_t x, int32_t q, bool role);
-	void forget_requesters();
-	// the coordinator's
+	void ask();
+	void ask_for(Fetch &f, const std::vector<Want> &ws, const Lane *l, std::map<int32_t, Datagram> &out);
+	void take(const Piece &p);
+
+	// ---- node_give.cpp: what others ask of it
+	void answer(const Datagram &d);
+	void make_for(Lane &l, const Name &n, int32_t from);	// asked of it and not held: made or read for whoever asks next
+	void give_awaited(Give &g, const Lane *l);
+	void drain();			// what waits for its link up: as much as it takes by the next tick
+	void serve_made(Lane &l);
+	void serve_weights();
+	void expire(Give &g, Values &v) const;
+	void made_for(Give &g, Values &v, const Name &n, std::vector<char> &&bytes, uint64_t used);
+	void not_made_for(Give &g, Values &v, const Name &n, const uint64_t *used);
+
+	// ---- node_slices.cpp: all-reduces in slices (Settings::allreduce_slices)
+	bool sliced(const Lane &l, int sg, uint8_t j, int32_t i) const;
+	std::optional<std::vector<char>> slice_held(const Lane &l, const Name &n) const;	// a slice it holds, or cuts of what it holds
+	void want_slices(const Lane &l, std::vector<Want> &out, const Round &a) const;
+	bool give_slices(Lane &l, const Round &a);
+
+	bool makes(int32_t x, const Entry &e, const Name &n, const Lane *l, bool soon = false) const;
+	bool will_have(const Lane &l, const Name &n) const;
+	void keep_ask(Give &g, const Lane *l, const Name &n, int32_t from, const Awaited &w);
+	// ---- node_coordinator.cpp: the coordinator's role, while it holds it
+	void poll(int32_t x);
 	void coordinate();
+	std::vector<Believed> believed(const Lane &l) const;
+	std::vector<Guest> guests_for(int32_t x) const;
 	void decide();			// its decisions, once a poll period: they walk every node's record
 	void decide_on(Lane &l);
 	void assign();
-	bool admit();
 	const Told *waiting(int32_t x) const;	// requester x's request, if it waits for a lane
-	void poll(int32_t x);
-	std::vector<Believed> believed(const Lane &l) const;
-	std::vector<Guest> guests_for(int32_t x) const;
-	uint64_t period_at = 0;
-	uint32_t probe_turn = 0;
+	bool admit();
 };
 
 }	// namespace protocol

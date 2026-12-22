@@ -8,7 +8,7 @@
 # built by hand, what a node hears and holds at most, whose values it takes (the rest of a node's behaviour: the
 # simulator's runs, tests/check.sh)
 add_executable(protocol-tests main.cpp protocol/layout_test.cpp protocol/request_steps_test.cpp protocol/reduce_test.cpp
-               protocol/settings_test.cpp protocol/datagram_test.cpp protocol/evidence_test.cpp protocol/graph_test.cpp
+               protocol/settings_test.cpp protocol/values_test.cpp protocol/datagram_test.cpp protocol/evidence_test.cpp protocol/graph_test.cpp
                protocol/rules_test.cpp protocol/memory_test.cpp protocol/node_test.cpp)
 target_link_libraries(protocol-tests PRIVATE protocol)
 add_test(NAME protocol-tests COMMAND protocol-tests)

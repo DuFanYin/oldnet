@@ -55,11 +55,15 @@ ORDER = {
     "model/run": ("cpu_backend", "host_costs", "pad", "row_reader", "graph_cache", "runner"),
     "model/costs": ("splits", "graph_sizes", "layer_costs"),
     # the protocol: the world's facts (the layout, the names, a request's steps, an all-reduce's arithmetic, the
-    # settings) and what the compute side and the storage are to it; the datagram, what a node heard, the value graph
-    # and the coordinator's judgements over it, what a node holds at most; the requester and the node (its own and its
-    # talk to the others)
-    "protocol": ("layout", "names", "request_steps", "reduce", "settings", "io", "datagram", "evidence", "graph",
-                 "rules", "memory", "requester", "node", "node_talk"),
+    # a request's run on it, what it takes of others and gives them, the coordinator's role)
+    # settings) and what the compute side and the storage are to it; the values a node holds; the datagram, what a
+    # node heard, the value graph and the coordinator's judgements over it, what a node holds at most; the requester
+    # and the node (its process, a request's run on it, what it takes of others and gives them, catching up, the
+    # checkpoints it keeps of other shards, the coordinator's role)
+    "protocol": ("layout", "names", "request_steps", "bytes", "reduce", "settings", "io", "values", "datagram", "uplink",
+                 "evidence", "graph", "rules", "memory", "requester", "node", "node_run", "node_fetch", "node_give",
+                 "node_coordinator"),
+                 "node_slices", "node_subscribe", "node_catch_up", "node_copies", "node_coordinator"),
     "simulator/cluster": ("event_queue", "rng", "config", "fake_model", "world", "reference", "network", "machine",
                           "storage", "compute", "simulated_cluster", "faults"),
     "simulator/oracle": ("ground_truth", "oracle"),

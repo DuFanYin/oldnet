@@ -4,6 +4,8 @@
 #include <cstring>
 #include <format>
 
+#include "protocol/bytes.h"
+
 namespace protocol {
 
 std::string RequestId::str() const { return *this ? std::format("{}/{}", requester, number) : "none"; }
@@ -262,25 +264,6 @@ bool decode(const std::vector<char> &bytes, Datagram &d)
 	}
 	return r.ok && r.at == bytes.size();
 }
-
-namespace {
-
-void put_int(std::vector<char> &b, int32_t v)
-{
-	const size_t n = b.size();
-	b.resize(n + 4);
-	memcpy(b.data() + n, &v, 4);
-}
-
-int32_t int_at(const std::vector<char> &b, size_t at)
-{
-	int32_t v = 0;
-	if (at + 4 <= b.size())
-		memcpy(&v, b.data() + at, 4);
-	return v;
-}
-
-}	// namespace
 
 std::vector<uint32_t> pieces_asked(const Ask &a, uint32_t total, uint32_t window)
 {

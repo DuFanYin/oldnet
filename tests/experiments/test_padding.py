@@ -149,7 +149,7 @@ class DeviceSpec(unittest.TestCase):
         self.assertIn("link_up_mbit 10", self.plan(["--up-mbit", "10"]))
         self.assertFalse([x for x in lines if x.startswith("set link_") or x.startswith("datagram_max")])
         # emulated, tc netem gives the links their rates and delay; on the host they have none: no delay, and the
-        # link up's rate only the protocol's own pace (protocol/node_talk.cpp, Node::drain), as everywhere
+        # link up's rate only the protocol's own pace (protocol/node_give.cpp, Node::drain), as everywhere
         on_host = cli.options(["--stages", "2", "--P", "2"], checking=False)
         with tempfile.TemporaryDirectory() as d:
             host_lines = cli.plan_lines(on_host, Path(d))

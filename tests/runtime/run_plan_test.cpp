@@ -138,8 +138,8 @@ TEST(plan_network)
 	CHECK(a.net.up_mbit == 2.5 && a.net.down_mbit == 7 && a.net.delay_ms == 5 && a.net.jitter_ms == 1 && a.net.loss == 0.01);
 	CHECK(b.net.up_mbit == 20 && b.net.down_mbit == 100 && b.net.delay_ms == 20 && b.net.jitter_ms == 2 && b.net.loss == 0.001);
 	// a value asked again after two of the longest trips and a tick; the link up's rate; the window two round trips of it
-	CHECK(a.set.ask_again_ms == 2 * (5 + 2) + a.set.tick_ms && a.set.up_mbit == 2.5 && a.set.window_kb == 64);
-	CHECK(b.set.ask_again_ms == 2 * (20 + 4) + b.set.tick_ms && b.set.up_mbit == 20 && b.set.window_kb == 256);
+	CHECK(a.set.ask_again_ms == 2 * (5 + 2) + a.set.tick_ms && a.set.up_mbit == 2.5 && protocol::timing_of(a.set).window(protocol::terms_of(a.set).link) == 64 * 1024);
+	CHECK(b.set.ask_again_ms == 2 * (20 + 4) + b.set.tick_ms && b.set.up_mbit == 20 && protocol::timing_of(b.set).window(protocol::terms_of(b.set).link) == 256 * 1024);
 	CHECK(c.set.ask_again_ms == 100);
 	CHECK(plan_refused(plan_with("link_up_mbit 0\n")) && plan_refused(plan_with("link_down_mbit 0\n")));
 	CHECK(plan_refused(plan_with("link_mbit 100\n")));

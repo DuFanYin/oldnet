@@ -10,10 +10,30 @@ void derive_times(Settings &set, const device::NetworkSpec &net)
 {
 	set.ask_again_ms = 2 * net.trip_ms() + set.tick_ms;
 	set.up_mbit = net.up_mbit;
-	// what the link up sends in two round trips, in whole 64 KiB: a window asked again once half of it came keeps the
-	// link busy
-	const double kb = 2 * net.up_mbit * 1e3 / 8 * 2 * net.trip_ms() / 1e3;
-	set.window_kb = std::max(64, 64 * (int)std::ceil(kb / 64));
+}
+
+Terms terms_of(const Settings &s)
+{
+	Terms t;
+	t.lanes = std::max(s.requests_at_once, 1);
+	t.n_ctx = s.n_ctx;
+	t.range_bytes = (uint64_t)s.range_kb * 1024;
+	t.order_asked = s.order_asked;
+	t.requesters_heard = s.requesters_heard;
+	t.attempts_most = s.attempts_most;
+	t.link = Link{ ms_ns(trip_ms(s)), s.up_mbit };
+	t.request = RequestTerms{ s.retention_steps, s.steps_in_flight, s.checkpoint_every };
+	return t;
+}
+
+Switches switches_of(const Settings &s)
+{
+	return Switches{ s.catch_up != 0, s.asks_kept != 0, s.allreduce_slices != 0, s.sent_twice != 0, s.asked_once != 0, s.last_window_once != 0, s.checkpoint_copies != 0 };
+}
+
+Timing timing_of(const Settings &s)
+{
+	return Timing{ ms_ns(s.tick_ms), ms_ns(s.poll_ms), ms_ns(s.failure_timeout_ms) };
 }
 
 bool set_setting(Settings &s, const std::string &name, const std::string &value)
@@ -39,8 +59,9 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 	for (const I &i : { I{ "retention_steps", &s.retention_steps }, I{ "steps_in_flight", &s.steps_in_flight },
 			    I{ "chunk_len", &s.chunk_len }, I{ "n_ctx", &s.n_ctx }, I{ "checkpoint_every", &s.checkpoint_every },
 			    I{ "attempts_most", &s.attempts_most }, I{ "order_asked", &s.order_asked },
+			    I{ "attempts_most", &s.attempts_most }, I{ "catch_up", &s.catch_up }, I{ "asks_kept", &s.asks_kept }, I{ "allreduce_slices", &s.allreduce_slices }, I{ "sent_twice", &s.sent_twice },
 			    I{ "requests_at_once", &s.requests_at_once },
-			    I{ "requesters_heard", &s.requesters_heard }, I{ "window_kb", &s.window_kb }, I{ "range_kb", &s.range_kb } })
+			    I{ "requesters_heard", &s.requesters_heard }, I{ "range_kb", &s.range_kb } })
 		if (name == i.name) {
 			if (v != (double)(int)v)
 				return false;
