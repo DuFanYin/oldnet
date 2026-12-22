@@ -11,7 +11,8 @@ function, one for each participant that draws it: a node's, a coordinator's) and
 action it writes. `tests/spec_names.py --logs` checks it as part of `tests/check.sh`: every name of the spec is
 in the table and nothing else is, every function it gives is defined where it says, the protocol writes each log
 action it gives, and the line of a spec action is written in the functions the table gives for it and nowhere
-else.
+else. `actions.md` is the table of the actions alone, made of `code.tsv` (`tests/spec_names.py --table`); the same
+check says when the two differ.
 
 ## Checking a trace
 

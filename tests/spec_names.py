@@ -2,12 +2,13 @@
 
   tests/spec_names.py [--logs]   exit 0 if spec/conformance/code.tsv names every top-level name of
                                  spec/integrated/Integrated.tla and nothing else, each symbol it gives is defined in
-                                 the file it gives, and docs/protocol.md's table of the actions is the one the table
-                                 makes; with --logs, also that the protocol writes each transition log action it gives
+                                 the file it gives, and spec/conformance/actions.md's table of the actions is the one
+                                 the table makes; with --logs, also that the protocol writes each transition log
+                                 action it gives
                                  (the action's name, a string in protocol/'s code), writes a spec action's line in the
                                  functions the table gives for it alone, and that each of those functions writes one;
                                  else each one that does not hold, and exit 1
-  tests/spec_names.py --table    write that table of the actions into docs/protocol.md
+  tests/spec_names.py --table    write that table of the actions into spec/conformance/actions.md
 
 A name of the spec is an action (a transition of the protocol), a definition (a conclusion the protocol draws), the
 world's (what the simulation does or knows: faults, the ground truth) or the spec's own (constants, helpers, ghosts,
@@ -22,8 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SPEC = ROOT / "spec/integrated/Integrated.tla"
 TABLE = ROOT / "spec/conformance/code.tsv"
-DOC = ROOT / "docs/protocol.md"
-# where docs/protocol.md's table of the actions is, between these lines
+DOC = ROOT / "spec/conformance/actions.md"
+# where its table of the actions is, between these lines
 DOC_FROM = "<!-- the spec's actions, made of spec/conformance/code.tsv: tests/spec_names.py --table -->"
 DOC_TO = "<!-- end of the spec's actions -->"
 KINDS = ("action", "definition", "world", "spec")
@@ -67,7 +68,7 @@ def logs_written(text):
 
 
 def actions_table(rows):
-    """docs/protocol.md's table of the spec's actions: each, what it does, and where it is (a function a participant)"""
+    """the table of the spec's actions (DOC's): each, what it does, and where it is (a function a participant)"""
     out = ["| action | what it does | where |", "|---|---|---|"]
     for name, (_i, kind, code, _log, what) in rows.items():
         if kind == "action":
@@ -77,7 +78,7 @@ def actions_table(rows):
 
 
 def doc_parts():
-    """docs/protocol.md before its table of the actions (with the line that begins it), the table, and after it"""
+    """DOC before its table of the actions (with the line that begins it), the table, and after it"""
     text = DOC.read_text()
     a, b = text.find(DOC_FROM), text.find(DOC_TO)
     if a < 0 or b < a:
@@ -112,14 +113,14 @@ def main(logs, table=False):
     parts = doc_parts()
     if table:
         if errors or not parts:
-            print(*errors, "docs/protocol.md: no place for the table" if not parts else "", sep="\n")
+            print(*errors, "spec/conformance/actions.md: no place for the table" if not parts else "", sep="\n")
             return 1
         DOC.write_text(parts[0] + actions_table(rows) + "\n" + parts[2])
         return 0
     if not parts:
-        errors.append("docs/protocol.md: no table of the spec's actions (between its two lines: DOC_FROM, DOC_TO)")
+        errors.append("spec/conformance/actions.md: no table of the spec's actions (between its two lines: DOC_FROM, DOC_TO)")
     elif parts[1] != actions_table(rows):
-        errors.append("docs/protocol.md: its table of the spec's actions is not code.tsv's (spec_names.py --table)")
+        errors.append("spec/conformance/actions.md: its table of the spec's actions is not code.tsv's (spec_names.py --table)")
 
     names = spec_names()
     for n in sorted(names - rows.keys()):

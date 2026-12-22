@@ -3,7 +3,7 @@
 # kind: action (a transition of the protocol), definition (a conclusion the protocol draws), world (what the
 # simulation does or knows: faults, the ground truth), spec (the spec's own: constants, helpers, ghosts,
 # properties, fairness). code: file:Symbol, one per participant, separated by " ; ". what: of an action, what it does
-# (docs/protocol.md's table of the actions is made of it: tests/spec_names.py --table).
+# (actions.md's table of the actions is made of it: tests/spec_names.py --table).
 # log: the transition log's actions for it, separated by ", "; "-" for none. The protocol writes no transition log:
 # Trace.tla's events are the protocol's before this one, and a run's trace waits for a mapping of this one's.
 NONE	spec	-	-	-
