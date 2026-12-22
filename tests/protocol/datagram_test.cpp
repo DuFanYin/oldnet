@@ -62,6 +62,8 @@ TEST(datagram_round_trip)
 	d.guests.clear();
 	d.sections.resize(1);
 	d.sections[0].rec.stored.assign(8, { 300, 8 });
+	RequestTerms terms;	// 16 steps in flight and a checkpoint every 16: 4 + 1 steps stored, of 6 shards each
+	terms.steps_in_flight = terms.checkpoint_every = 16;
 	d.piece = piece_at(part_name(r1, 300, 41, 12), std::vector<char>(5000, 'x'), 0);
 	CHECK(d.piece->bytes.size() == piece_bytes && encode(d).size() <= datagram_bytes);
 	Datagram head = d;

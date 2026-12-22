@@ -15,17 +15,52 @@ namespace protocol {
 inline uint64_t ms_ns(double ms) { return (uint64_t)(ms * 1e6); }
 inline uint64_t s_ns(double s) { return (uint64_t)(s * 1e9); }
 
+// The numbers a person chose, each here alone: what Settings, a request's terms and the timetable start from. A number
+// is chosen within the range its conditions leave it (planning/numbers.h reckons the range in any conditions, what
+// follows of the number chosen, and whether it is within), for the study's layouts: 20 stages of 16 shards, 321 to 1601
+// nodes, five shards stored; a trip of 24 ms, 20 Mbit/s up, a datagram in a thousand lost; a shard loaded in 5.3 s.
+// A group in other conditions sets its own (its plan's set lines).
+namespace chosen {
+// The failure timeout. From 3.3 s, in which the coordinator's device carries a round of 1601 nodes that each take
+// every ask (0.58 s at 321 nodes: four asks answered), to 5.3 s, what a node's replacement takes. 4 s: one number for
+// every count of nodes, 0.7 s above the least of the most; with it a cut of 2 s and a pause of 3.95 s take no node as
+// absent
+inline constexpr double failure_timeout_ms = 4000;
+// The poll period. From 73 ms, what an answer takes, to a quarter of the timeout, with which an ask kept is said again
+// three times before it goes. The most: the least work, and the three times are the margin against loss
+inline constexpr double poll_ms = 1000;
+// The steps in flight. A prompt's pipeline is full with a step on each of the 20 stages and those the low watermark is
+// behind by: 3 s at the most, of 0.72 s a chunk on a stage, 24. Measured there (321 nodes, a prompt of 30 chunks): the
+// first token after 35.5 s, 41.3 s with 16; 28 would gain 2% more and take four of the steps kept
+inline constexpr int steps_in_flight = 24;
+// The steps kept. From 1 to those back to the completed checkpoint (18). 7: a node paused as long as the timeout lets
+// it (3.95 s) comes up by computing, at the fastest the low watermark goes (0.57 s a step computed again, 0.72 s a
+// chunk), and a KV cache taken of another node has come (1.5 s at the longest context). With one node a shard there
+// is no other to take one of, and the 24 and the 7 are what a node of 200 MiB holds there; where it holds fewer the
+// plan gives the steps in flight first, and a node left behind takes a KV cache of the shard's other node. What fewer
+// kept cost: a shard lost past an attempt's first 7 steps is recomputed from the checkpoint by all, where the node
+// moved onto it would have computed alone up to the 16th (a pause 1 to 7 s longer, of 40-token requests on 22 nodes)
+inline constexpr int retention_steps = 7;
+// The checkpoint interval. A checkpoint adds 0.39 s to a request at a short context and 1.4 s at 1024 positions
+// (measured; by the two, 2.4 s at the longest), of a token's 7 s; a recomputation computes half an interval again on
+// average, 0.57 s a step (measured, with 16 steps in flight and with 24). From 2, with which one is completed before
+// the next, to 43, whose steps take as long again as the rest of the pause. 16: of the worlds from no fault at all
+// to a recomputation every 20 tokens, at any context, none has an interval that costs 0.15 s a token (2%) less; 32
+// costs 0.32 s more than the best with a recomputation every 20 tokens, 8 costs 0.29 s more with none
+inline constexpr int checkpoint_every = 16;
+}	// namespace chosen
+
 struct Settings {
 	double tick_ms = 25;		// the protocol is ticked at least this often
-	double poll_ms = 1000;		// a node asks a node of its shard, and the node before it in the order, once this long
-	double failure_timeout_ms = 4000;	// asked and not heard of this long: absent. The one time that judges a fault
+	double poll_ms = chosen::poll_ms;	// a node asks a node of its shard, and the node before it in the order, once this long
+	double failure_timeout_ms = chosen::failure_timeout_ms;	// asked and not heard of this long: absent. The one time that judges a fault
 	double ask_again_ms = 50;	// a value still missing is asked of another node after this long (derive_times)
 	double up_mbit = 20;		// the node's link up, Mbit/s: what it gives leaves no faster (derive_times: the network's)
-	int retention_steps = 16;	// K: a value of step i is kept while i > the low watermark - K
-	int steps_in_flight = 16;	// a node computes step i only while i <= the low watermark + this
+	int retention_steps = chosen::retention_steps;	// K: a value of step i is kept while i > the low watermark - K
+	int steps_in_flight = chosen::steps_in_flight;	// a node computes step i only while i <= the low watermark + this
 	int chunk_len = 8;		// tokens in a chunk of a prompt
 	int n_ctx = 2048;		// positions a node's KV cache holds: a longer request is not taken
-	int checkpoint_every = 16;	// checkpoints at the prompt's last step and every this many steps after (0: none)
+	int checkpoint_every = chosen::checkpoint_every;	// checkpoints at the prompt's last step and every this many steps after (0: none)
 	int attempts_most = -1;		// a request is computed again this many times at most (below 0: as often as it takes)
 	int catch_up = 1;		// a node the low watermark left behind takes its shard's KV cache farther on (0: it waits for the next attempt)
 	int asks_kept = 1;		// an ask for a value is kept by the node that is to make it, and answered once it has it (0: every ask is of a node that may hold it now)
@@ -59,9 +94,9 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 // every node goes by the same for one request. A lane's: the group's, copied as a request is admitted into the lane,
 // and read of the lane alone
 struct RequestTerms {
-	int retention_steps = 16;	// K: a value of step i is kept while i > the low watermark - K
-	int steps_in_flight = 16;	// J: a node computes step i only while i <= the low watermark + J
-	int checkpoint_every = 16;	// E: checkpoints at the prompt's last step and every E steps after (0: none)
+	int retention_steps = chosen::retention_steps;	// K: a value of step i is kept while i > the low watermark - K
+	int steps_in_flight = chosen::steps_in_flight;	// J: a node computes step i only while i <= the low watermark + J
+	int checkpoint_every = chosen::checkpoint_every;	// E: checkpoints at the prompt's last step and every E steps after (0: none)
 };
 
 // The condition of a link: a datagram's way over it at its longest, the rate up, and how many of the datagrams are
@@ -101,8 +136,8 @@ struct Switches {
 struct Timing {
 	// ---- the group's (ns)
 	uint64_t tick = ms_ns(25);	// the protocol is ticked at least this often
-	uint64_t poll = ms_ns(1000);	// a node asks a node of its shard, and the node before it in the order, once this long
-	uint64_t timeout = ms_ns(4000);	// asked and not heard of this long: absent. The one time that judges a fault; and how
+	uint64_t poll = ms_ns(chosen::poll_ms);	// a node asks a node of its shard, and the node before it in the order, once this long
+	uint64_t timeout = ms_ns(chosen::failure_timeout_ms);	// asked and not heard of this long: absent. The one time that judges a fault; and how
 					// long what is kept for another is kept
 	// ---- the device's
 	uint64_t late = ms_ns(1);	// a call the node asks for at a time (Node::link_free_at) comes this long after it at most

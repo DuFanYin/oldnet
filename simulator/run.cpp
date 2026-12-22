@@ -8,6 +8,8 @@
 #include <string>
 
 #include "planning/budget.h"
+#include "planning/numbers.h"
+#include "protocol/datagram.h"
 #include "simulator/run.h"
 #include "simulator/cluster/faults.h"
 #include "simulator/oracle/oracle.h"
@@ -65,6 +67,54 @@ Settings settings_of(const SimulateOptions &o, const Layout &layout)
 	if (const std::string why = b.refusal(); !why.empty())
 		throw std::invalid_argument(std::format("--model-data: {}", why));
 	return b.settings(set);
+}
+
+// The conditions of a run (planning/numbers.h), as its simulation has them: the layout, the network, the device, and the
+// model's times on the layout by its profile. A step of a token on a stage: its compute, each all-reduce's and the
+// handoff's time on the link and its trips, and the ask that starts it (a trip and a tick)
+planning::Conditions conditions_of(const SimulateOptions &o, const Layout &layout, const Settings &set)
+{
+	const World w(layout, set, o.host, 0);
+	const FakeModel &m = o.host.model;
+	planning::Conditions c;
+	c.N = layout.N;
+	c.G = layout.G;
+	c.P = layout.P;
+	c.copies = planning::copies_a_giver(layout);
+	c.trip_s = o.net.trip_ms() / 1e3;
+	c.tick_s = set.tick_ms / 1e3;
+	c.up_mbit = o.net.up_mbit;
+	c.loss = set.loss;
+	c.poll_s = std::max((double)(header_most + device::ip_udp_header_bytes) * 8 / (o.net.up_mbit * 1e6),
+			    (double)(o.host.message_in_ns() + o.host.device.core.out) / 1e9);
+	c.storage_mbs = o.host.device.storage.mbs;
+	c.load_s = m.load_ms / 1e3;
+	c.pull_s = device::wire_bytes((size_t)(m.shard_mb * 1e6)) * 8 / (o.net.up_mbit * 1e6);
+	c.checkpoint_bytes = w.checkpoint_most();
+	const double ask = c.trip_s + c.tick_s;
+	auto up = [&](const AllreduceBytes &a, bool handoff) {
+		const size_t bytes = a.own + a.added;
+		return device::allreduce_load(layout.P, bytes, device::allreduce_in_slices(o.net.up_mbit, o.net.trip_ms(), layout.P, bytes, a.own, handoff),
+					      a.own, handoff).up;
+	};
+	for (int g = 0; g < layout.G; g++) {
+		double step = w.stretch_ns(g, 1) * (w.own_allreduces(g) + (w.hands_off(g) ? 1 : 0) + 1) / 1e9 + ask, bytes = 0;
+		for (const AllreduceBytes &a : w.allreduce_bytes[(size_t)g]) {
+			step += device::allreduce_ms_as_sent(o.net, layout.P, a.own + a.added, a.own) / 1e3;
+			bytes += up(a, false);
+		}
+		if (w.hands_off(g)) {
+			const AllreduceBytes a = w.handoff_bytes(g);
+			step += device::allreduce_ms_as_sent(o.net, layout.P, a.own + a.added, a.own, true) / 1e3;
+			bytes += up(a, true);
+		} else
+			bytes += device::wire_bytes(w.handed_bytes());
+		c.step_s = std::max(c.step_s, step);
+		c.token_s += step;
+		c.step_up_bytes = std::max(c.step_up_bytes, bytes);
+	}
+	c.token_s += m.head_ms / 1e3 + ask;
+	return c;
 }
 
 }	// namespace
@@ -273,6 +323,24 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		return r;
 	}
 	sim.world.verbose = o.verbose && print;
+	if (print) {
+		// The numbers the run goes by against its conditions (planning/numbers.h): with one that fails a premise of the
+		// rules there, nothing runs, as a real node refuses such a plan; but one the options set, which is said and
+		// run (a run may be made to see what that does)
+		const Settings &set = sim.world.set;
+		const planning::Chosen chosen{ set.failure_timeout_ms / 1e3, set.poll_ms / 1e3, set.checkpoint_every, set.steps_in_flight, set.retention_steps };
+		const planning::Numbers n = planning::numbers(conditions_of(o, sim.world.layout, set), chosen);
+		if (o.account)
+			n.print(stdout, chosen);
+		for (const planning::Numbers::Out &f : n.fails)
+			if (o.given.count("set " + f.setting))
+				std::println("numbers: {} as set: {}", f.setting, f.why);
+			else
+				r.problems.push_back(std::format("the settings do not suit the run's conditions: {} (--set {}=... to run so all the same)", f.why,
+								 f.setting));
+		if (!r.problems.empty())
+			return r;
+	}
 	if (o.protocol_cost >= 0 && device::thread_counters().on())
 		sim.world.counters = &device::thread_counters();
 	Oracle oracle(sim, [&](int attempts) {

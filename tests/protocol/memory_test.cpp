@@ -9,7 +9,8 @@ using namespace protocol;
 TEST(memory_bounds)
 {
 	const Layout l = block_layout(2, 2, 8, 1);	// two shards a stage, four shards
-	Settings s;					// chunks of 8 tokens, 16 steps kept, 16 in flight: 32 steps
+	Settings s;					// chunks of 8 tokens; 16 steps kept, 16 in flight: 32 steps
+	s.retention_steps = s.steps_in_flight = 16;
 	ValueBytes b;
 	b.sums = 100;
 	b.allreduces = 2;

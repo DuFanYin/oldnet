@@ -297,6 +297,11 @@ TEST(node_hears_no_name_out_of_the_layout)
 }
 
 // A sum of a node that holds it, before a part that is only to be made. The same layout: node 2 at the head's
+	Settings set;	// 16 steps in flight and a checkpoint every 16: a record tells of five steps at most
+	set.steps_in_flight = set.checkpoint_every = 16;
+	OneNode o(layout, 5, set, checkpointed);
+	CHECK(shards.size() == 5 && stored_steps_most(layout, RequestTerms{ set.retention_steps, set.steps_in_flight, set.checkpoint_every }) == 5);
+	OneNode p(wide, 5, set, moved);
 // all-reduce lacks the part of shard 3, of nodes 3 (its counterpart) and 7. Node 3 answers, at the step, its part not
 // made: the part is asked of it, and the sum of no one. Node 7 says its step is made, so it holds the sum and that part
 // was made already, by it: the sum is asked of it, and the part no more, though node 3 still says it will make it

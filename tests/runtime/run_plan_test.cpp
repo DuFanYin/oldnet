@@ -165,17 +165,18 @@ TEST(plan_says_its_budget)
 	planning::Budget b;
 	b.steps_in_flight = 8;
 	b.retention_steps = 4;
-	CHECK(a.set.steps_in_flight == 16 && a.set.retention_steps == 16 && a.set.checkpoint_every == 16);
+	CHECK(a.set.steps_in_flight == chosen::steps_in_flight && a.set.retention_steps == chosen::retention_steps &&
+	      a.set.checkpoint_every == chosen::checkpoint_every);
 	CHECK(!plan_differs(a, b).empty());
 	const std::vector<std::string> lines = budget_lines(a, b);
-	CHECK(lines == std::vector<std::string>({ "set steps_in_flight 8", "set retention_steps 4", "set checkpoint_every 4", "tables none" }));
+	CHECK(lines == std::vector<std::string>({ "set steps_in_flight 8", "set retention_steps 4", "set checkpoint_every 16", "tables none" }));
 	std::string text;
 	for (const std::string &l : lines)
 		text += l + "\n";
 	const std::string pd = plan_with(text);
 	const RunPlan d = read_plan(pd);
 	unlink(pd.c_str());
-	CHECK(d.set.steps_in_flight == 8 && d.set.retention_steps == 4 && d.set.checkpoint_every == 4 && d.layout.table_stages.empty());
+	CHECK(d.set.steps_in_flight == 8 && d.set.retention_steps == 4 && d.set.checkpoint_every == 16 && d.layout.table_stages.empty());
 	CHECK(plan_differs(d, b).empty());
 	b.table_stages = { 0 };
 	CHECK(!plan_differs(d, b).empty());	// the tables' stages alone

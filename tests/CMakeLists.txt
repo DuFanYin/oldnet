@@ -21,8 +21,8 @@ target_link_libraries(model-tests PRIVATE model)
 add_test(NAME model-tests COMMAND model-tests)
 
 # planning-tests: the planning on made-up data, no model: the data as a file, what a layout's layers cost a node, their
-# division, a layout's budget
-add_executable(planning-tests main.cpp planning/model_data_test.cpp planning/stage_test.cpp planning/budget_test.cpp)
+# division, a layout's budget, the ranges of the numbers chosen
+add_executable(planning-tests main.cpp planning/model_data_test.cpp planning/stage_test.cpp planning/budget_test.cpp planning/numbers_test.cpp)
 target_link_libraries(planning-tests PRIVATE planning)
 add_test(NAME planning-tests COMMAND planning-tests)
 

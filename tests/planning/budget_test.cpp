@@ -39,7 +39,8 @@ bool alike(const Budget &a, const Budget &b)
 TEST(layout_budget)
 {
 	const Layout l = block_layout(2, 2, 8, 1);
-	const Settings set;	// 16 steps in flight, 16 kept, a checkpoint every 16
+	Settings set;	// 16 steps in flight, 16 kept, a checkpoint every 16
+	set.steps_in_flight = set.retention_steps = set.checkpoint_every = 16;
 	const ModelData m = data_of(set);
 	const device::NetworkSpec net;
 	device::DeviceSpec dev;	// no memory said: nothing is refused, the steps are the settings'
@@ -55,11 +56,12 @@ TEST(layout_budget)
 	const Budget less = layout_budget(m, l, net, set, UINT64_MAX, dev);
 	CHECK(less.fits() && less.steps_in_flight == 16 && less.retention_steps < 16 && less.retention_steps >= 1);
 	CHECK(less.heaviest().peak() <= dev.memory && less.kept_wanted == 16);
-	// ... and the settings it decides keep to them: a prompt's checkpoints no further apart than the steps kept
+	// ... and the settings it decides keep to them, the rest as set
 	const Settings fit = less.settings(set);
-	CHECK(fit.steps_in_flight == 16 && fit.retention_steps == less.retention_steps && fit.checkpoint_every == less.retention_steps);
+	CHECK(fit.steps_in_flight == 16 && fit.retention_steps == less.retention_steps && fit.checkpoint_every == set.checkpoint_every);
 	CHECK(fit.chunk_len == set.chunk_len && fit.failure_timeout_ms == set.failure_timeout_ms);
 	// a byte less than one step kept and all in flight take: fewer in flight, one kept
+	// a byte less than one step kept and all in flight take: fewer in flight, and one kept or two
 	Settings one = set;
 	one.retention_steps = 1;
 	dev.memory = 0;
@@ -97,3 +99,22 @@ TEST(layout_budget)
 	dev.memory = all.heaviest().peak() - 1;
 	CHECK(alike(layout_budget(read, l, net, set, UINT64_MAX, dev), less) && !alike(less, all));
 }
+
+// the copies of a checkpoint a giver gives: the storages that hold its shard and are not on it, shared among its nodes
+TEST(copies_a_giver)
+{
+	// a node a shard and one more, each storing its home alone: the one more holds the role, and takes none but its
+	// home's, which that shard's one node gives
+	CHECK(copies_a_giver(block_layout(2, 2, 5, 1)) == 1);
+	// two nodes a shard and none more, each storing its home alone: the last holds the role, and its home's other node
+	// gives it a copy
+	CHECK(copies_a_giver(block_layout(2, 2, 8, 1)) == 1);
+	// 20 stages of 16 shards in blocks of five, a node a shard and one more: the four other storages of a block, and in
+	// the first block the one more
+	CHECK(copies_a_giver(block_layout(20, 16, 321, 5)) == 5);
+	// three stages of three shards in blocks of three, 22 nodes: the blocks' shards are stored by nine, seven and six
+	// nodes; a shard of the first has three nodes on it (six copies, two each), one of the second two (the last node,
+	// whose home is shard 3, holds the role: five copies, three a giver at the most), one of the third two (four copies)
+	CHECK(copies_a_giver(block_layout(3, 3, 22, 3)) == 3);
+}
+

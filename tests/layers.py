@@ -66,7 +66,7 @@ ORDER = {
     "protocol": ("layout", "names", "request_steps", "bytes", "reduce", "settings", "io", "values", "datagram", "uplink",
                  "evidence", "graph", "rules", "memory", "requester", "node", "node_run", "node_fetch", "node_give",
                  "node_slices", "node_subscribe", "node_catch_up", "node_copies", "node_coordinator"),
-    "planning": ("speeds", "model_data", "stage", "sockets", "budget"),
+    "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "budget"),
     "simulator/cluster": ("event_queue", "rng", "config", "fake_model", "world", "reference", "network", "machine",
                           "storage", "compute", "simulated_cluster", "faults"),
     "simulator/oracle": ("ground_truth", "oracle"),
