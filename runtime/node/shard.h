@@ -43,7 +43,7 @@ struct ShardSlot {
 
 	// what shard is, of the plan's layout: its stage's layers as the budget divides them
 	model::ShardSpec spec_of(int shard) const;
-	Budget budget;			// a node's memory in the plan's layout, by stage (runtime/node/budget.h)
+	ModelBudget budget;		// a node's memory in the plan's layout, by stage (runtime/node/budget.h)
 	// the model's tables, wherever they are read (model/tables.h), and its files; by stage, whether it reads each (the
 	// embeddings with layer 0, the PLE table with the PLE layer: model/model.cpp); how many tokens before a step's its PLE
 	// rows are of (its n-grams': protocol::ComputeSide::rows_history)

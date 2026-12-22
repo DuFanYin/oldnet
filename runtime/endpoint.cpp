@@ -48,7 +48,7 @@ struct Endpoint::Port final : NodeNetwork {
 	void log(const std::string &line) override { log_line(line); }
 };
 
-Endpoint::Endpoint(const RunPlan &p, At at, Loop &l, HostDevice &dev, const UdpBuffers &bufs)
+Endpoint::Endpoint(const RunPlan &p, At at, Loop &l, HostDevice &dev, const planning::UdpBuffers &bufs)
 	: plan(p), loop(l), device(dev), port(std::make_unique<Port>(*this, at.id)), tasks(l)
 {
 	plan_at.resize((size_t)p.layout.N);

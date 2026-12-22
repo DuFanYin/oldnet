@@ -1,4 +1,4 @@
-"""A node's memory by the plan (runtime/node/budget.h) as model-info gives it, and as experiments.run takes it: every
+"""A node's memory by the plan (planning/budget.h) as model-info gives it, and as experiments.run takes it: every
 layout's items add up, the layers are divided as they must be, and a plan that does not fit is refused before anything
 starts. Needs build/model-info and the model (skipped otherwise)."""
 import functools
@@ -82,10 +82,10 @@ class Layouts(unittest.TestCase):
         layers); with what fits, 14 x 16 does with 3 steps in flight and one kept, and 24 x 8 and 13 x 16 not even
         with one of each.
         With no memory given, what a layout needs with the settings' (its lightest division); with 200 MiB, its fastest
-        division that fits. The network item holds the UDP sockets' buffers (runtime/net.h, udp_room): in datagrams,
+        division that fits. The network item holds the UDP sockets' buffers (planning/sockets.h, udp_room): in datagrams,
         what the link carries each way in two ticks of 25 ms (488 at 100 Mbit/s down, 97 at 20 up) and one from each
         of the 224 nodes and one more, the datagrams going out twice (held until the core has sent them); and a shard's
-        ranges, two coming and two waiting to be written, 1 MiB each (runtime/node/budget.h, network_bound)"""
+        ranges, two coming and two waiting to be written, 1 MiB each (planning/sockets.h, network_bound)"""
         most = {k: max(s["peak"] for s in self.layout[k]) / MIB for k in ((14, 16), (24, 8), (13, 16))}
         self.assertAlmostEqual(most[14, 16], 228.07, places=2)
         self.assertAlmostEqual(most[24, 8], 232.47, places=2)

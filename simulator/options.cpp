@@ -128,6 +128,17 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 			else if (!read_profile(o.host.model, args[++i]))
 				return false;
 		}
+		else if (a == "--model-data") {
+			if (i + 1 >= args.size())
+				missing = true;
+			else
+				try {
+					o.data = std::make_shared<const planning::ModelData>(planning::read_model_data(args[++i]));
+				} catch (const std::invalid_argument &e) {
+					std::println(stderr, "--model-data: {}", e.what());
+					return false;
+				}
+		}
 		else if (a == "--step-ms") o.host.model.step_ms = num();
 		else if (a == "--load-ms") o.host.model.load_ms = num();
 		else if (a == "--shard-mb") o.host.model.shard_mb = num();

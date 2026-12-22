@@ -1,78 +1,17 @@
-// Tests of what a layout's layers cost (model/costs/layer_costs.h): the division of the layers among stages, the graphs a node keeps.
+// Tests of what a node of a stage holds by a model's data (planning/stage.h): the division of the layers among stages, the
+// graphs a node keeps.
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <functional>
-#include <memory>
 #include <optional>
-#include <string>
-#include <sys/wait.h>
 #include <tuple>
-#include <unistd.h>
 #include <vector>
 
-#include "tests/model/harness.h"
-#include "device/clock.h"
-#include "model/run/pad.h"
-#include "ggml-cpu.h"
-#include "model/costs/layer_costs.h"
-#include "model/run/graph_cache.h"
-#include "model/run/runner.h"
-#include "model/step/graph.h"
-#include "model/step/inputs.h"
-#include "model/step/stage_plan.h"
-#include "model/tables.h"
+#include "planning/stage.h"
+#include "tests/check.h"
+#include "tests/planning/harness.h"
 
-using namespace model;
-
-// made-up costs of L layers (MiB-ish numbers, some alike so that divisions tie), the PLE layer 1 (an all-reduce more
-// than the rest's two, 7.5 ms of them against 6.25), a memory that reads a byte a ms, so that a stage's reads weigh in
-// its pace as its all-reduces do; a node's rows of the head, the head's mix heavy to hold and light to read; each layer's graphs
-// (one shape of one count of QSA blocks), a chunk's rest growing with its layer, so that a stage's grow with its layers
-static ModelCosts made_up(int L, unsigned seed)
-{
-	ModelCosts c;
-	c.layer.resize(L);
-	for (int il = 0; il < L; il++) {
-		seed = seed * 1103515245u + 12345u;
-		ModelCosts::CostItem &p = c.layer[il];
-		p.held = 10 + (seed >> 16) % 4 * 5;
-		p.read = p.held / 2 + (seed >> 20) % 3;
-		p.kv_cache = (seed >> 24) % 2;
-		p.load.read = (seed >> 26) % 3;
-		p.allreduce_ms = il == 1 ? 7.5 : 6.25;
-	}
-	c.speeds.gbs = 1e-6;
-	c.tokens = 2;
-	c.graph_meta = 11;
-	c.head_rows.held = 4;
-	c.head_rows.read = 4;
-	c.head_mix.held = 22;
-	c.head_mix.read = 6;
-	c.ple_layers = { 1 };
-	c.embd_table = 100;
-	c.ple_table = 1000;
-	// a chunk's (k 0) and a decode step's (1): layer il's opening graph as a stage's first, as another, its rest; the
-	// last graph without and with the head (each one graph: kept, in the scratch)
-	GraphTable t;
-	t.carry = 1;
-	for (int k = 0; k < 2; k++) {
-		StepGraphs sg;
-		sg.layer.resize(L);
-		for (int il = 0; il < L; il++) {
-			sg.layer[il].open_first.graph(k ? 2 : 5, k ? 1 : 3);
-			sg.layer[il].open_inner.graph(k ? 1 : 4, k ? 1 : 2);
-			sg.layer[il].rest.graph(k ? 3 : 6 + il, k ? 2 : 4 + il);
-		}
-		sg.last[0].graph(k ? 1 : 2, 1);
-		sg.last[1].graph(k ? 2 : 3, 1);
-		t.split[k] = { { sg } };
-	}
-	c.graphs = { t };
-	return c;
-}
+using namespace planning;
 
 // Against every division of L layers into G stages, with a node's memory none, one that only the lightest fit,
 // more, and less than any: of those whose heaviest node fits it (with none given or none fitting, of the
@@ -83,10 +22,11 @@ static ModelCosts made_up(int L, unsigned seed)
 TEST(divide_layers)
 {
 	const MemoryOverhead b = { 3, 4, 7, 9 };
+	const Speeds v = slow();
 	int faster = 0;	// divisions given a memory not the lightest
 	for (unsigned seed = 1; seed <= 6; seed++)
 		for (int L = 1; L <= 9; L++) {
-			const ModelCosts c = made_up(L, seed);
+			const ModelData c = made_up(L, seed);
 			for (int G = 1; G <= L; G++) {
 				// every division's (pace, most read, peak, sum of squares, the stages' first layers from the
 				// last back)
@@ -100,9 +40,9 @@ TEST(divide_layers)
 						for (int k = 0; k < G; k++) {
 							const StageCost s = stage_cost(c, first[k], first[k + 1]);
 							const uint64_t read = s.read - c.head_rows.read - (k == G - 1 ? c.head_mix.read : 0);
-							double ms = read_ms(c.speeds, read);
+							double ms = read_ms(v, read);
 							for (int il = first[k]; il < first[k + 1]; il++)
-								ms += c.layer[il].allreduce_ms;
+								ms += allreduces_ms(c, il, v);
 							pace = std::max(pace, (uint64_t)std::llround(ms * 1e6));
 							most = std::max(most, read);
 							peak = std::max(peak, node_peak(s, b));
@@ -128,18 +68,20 @@ TEST(divide_layers)
 					for (const Division &d : all)
 						if (std::get<2>(d) <= fit && (!best || d < *best))
 							best = d;
-					const Stages st = divide_layers(c, G, b, memory);
-					std::vector<int> back(st.first.rbegin() + 1, st.first.rend());
-					CHECK(st.G() == G && st.begin(0) == 0 && st.end(G - 1) == L);
+					const std::vector<int> st = divide_layers(c, G, b, v, {}, memory);
+					std::vector<int> back(st.rbegin() + 1, st.rend());
+					CHECK((int)st.size() == G + 1 && st.front() == 0 && st.back() == L);
 					CHECK(back == std::get<4>(*best));
 					faster += memory > lightest && std::get<2>(*best) > lightest;
 				}
 			}
 		}
 	CHECK(faster > 0);	// the memory does choose faster divisions, not only the lightest
+	// what a chunk's step waits at a layer's all-reduces: each a trip and its bytes on the link, the PLE layer's three
+	CHECK(allreduces_ms(made_up(4, 7), 1, v) > allreduces_ms(made_up(4, 7), 0, v) && allreduces_ms(made_up(4, 7), 0, v) > 6);
 	// a stage holds the tables of its layers (in its storage), which it reads no more of a token; every stage its rows
 	// of the head, the last the head's mix
-	const ModelCosts c = made_up(4, 7);
+	const ModelData c = made_up(4, 7);
 	const StageCost s0 = stage_cost(c, 0, 1), s1 = stage_cost(c, 1, 3), s2 = stage_cost(c, 3, 4);
 	CHECK(s0.tables == 100 && s1.tables == 1000 && s2.tables == 0);
 	CHECK(s0.held == c.layer[0].held + 4 && s0.read == c.layer[0].read + 4);
@@ -154,14 +96,14 @@ TEST(divide_layers)
 	// a node's peak: the larger of running (weights, state, per layer, on the PLE layer's stage its own all-reduce's
 	// values, scratch, graphs kept, besides) and loading (weights, the loader's buffers, besides), each with the page
 	// tables of what it maps
-	const uint64_t loading = s1.held + s1.load.bytes() + (4u << 20);
+	const uint64_t loading = s1.held + s1.load_bytes() + (4u << 20);
 	const uint64_t running = s1.held + s1.kv_caches + 2 * 3 + 5 + s1.scratch + s1.graphs + 7;
 	CHECK(s1.graphs > 0 && s1.graphs == s1.graphs_need && s1.ple && !s0.ple && !s2.ple);
 	CHECK(node_peak(s1, { 3, 5, 7, 4u << 20 }) == loading + page_tables(loading));
 	CHECK(node_peak(s1, { 3, 5, 7, 0 }) == running + page_tables(running));
 	const uint64_t running2 = s2.held + s2.kv_caches + 3 + s2.scratch + s2.graphs + 7;
 	CHECK(node_peak(s2, { 3, 5, 7, 0 }) == std::max(running2 + page_tables(running2),
-						     s2.held + s2.load.bytes() + page_tables(s2.held + s2.load.bytes())));
+						     s2.held + s2.load_bytes() + page_tables(s2.held + s2.load_bytes())));
 	CHECK(page_tables(512u << 20) == (1u << 20) + (72u << 10));
 }
 
@@ -174,8 +116,7 @@ TEST(divide_layers)
 // tables, the head's graph.
 TEST(graphs_kept)
 {
-	ModelCosts c = made_up(4, 7);
-	c.P = 2;
+	ModelData c = made_up(4, 7);
 	c.tokens = 8;
 	c.layer[2].attention = true;
 	// a step's graphs: layer il's opening graph as a stage's first f, as another i, its rest r; the last graph
@@ -215,9 +156,9 @@ TEST(graphs_kept)
 	c.graphs = { t };
 	// the cap: a stage is charged its need, at most the cap
 	CHECK(stage_cost(c, 2, 3).graphs == stage_cost(c, 2, 3).graphs_need);
-	c.graph_cap = 1000;
-	CHECK(stage_cost(c, 2, 3).graphs_need == 2270 && stage_cost(c, 2, 3).graphs == 1000);
-	c.graph_cap = UINT64_MAX;
+	CHECK(stage_cost(c, 2, 3, { 1, 1000 }).graphs_need == 2270 && stage_cost(c, 2, 3, { 1, 1000 }).graphs == 1000);
+	// two requests at once: a KV cache each, and the graphs on each
+	CHECK(stage_cost(c, 2, 3, { 2, UINT64_MAX }).graphs == 2 * 2270 && stage_cost(c, 2, 3, { 2, UINT64_MAX }).kv_caches == 2 * stage_cost(c, 2, 3).kv_cache);
 	// the scratch: 11, the largest built in it of layer 2's (5 x 32) and kept (5 x 302), the CarryBuffer 9
 	const uint64_t s2 = scratch_bytes(c, 2, 3);
 	CHECK(s2 == 11 + 5 * 32 + 5 * 302 + 9);

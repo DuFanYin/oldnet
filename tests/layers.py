@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MODEL = ("model", "model/step", "model/run")
 PROTOCOL = ("protocol",)
+PLANNING = ("planning",)
 RUNTIME = ("runtime", "runtime/node", "runtime/requester")
 SIMULATOR = ("simulator/cluster", "simulator/oracle", "simulator", "simulator/scenarios")
 TEST = re.compile(r"^tests/")
@@ -30,20 +31,23 @@ MAY = {
     "model": (),
     "model/step": ("model",),
     "model/run": ("device", "model", "model/step"),
-    "model/costs": ("device",) + MODEL,
+    # the model's costs are the planning's data of it (planning/model_data.h), its times by the planning's speeds
+    "model/costs": ("device",) + MODEL + ("planning/model_data", "planning/speeds"),
     # the protocol takes of the device the network's facts (device/network.h): its datagram, the link's rate
     "protocol": ("device/network",),
-    "simulator/cluster": ("device",) + PROTOCOL,
-    "simulator/oracle": ("device", "simulator/cluster") + PROTOCOL,
-    "simulator": ("device", "simulator/cluster", "simulator/oracle") + PROTOCOL,
-    "simulator/scenarios": ("device", "simulator/cluster", "simulator/oracle", "simulator") + PROTOCOL,
+    # a deployment's plan, of data alone: no model, no process
+    "planning": ("device",) + PROTOCOL,
+    "simulator/cluster": ("device",) + PROTOCOL + PLANNING,
+    "simulator/oracle": ("device", "simulator/cluster") + PROTOCOL + PLANNING,
+    "simulator": ("device", "simulator/cluster", "simulator/oracle") + PROTOCOL + PLANNING,
+    "simulator/scenarios": ("device", "simulator/cluster", "simulator/oracle", "simulator") + PROTOCOL + PLANNING,
     # the program, on what it runs
-    "simulator/main": ("device",) + SIMULATOR + PROTOCOL,
-    "runtime": ("device", "protocol"),
-    "runtime/node": ("device",) + MODEL + ("model/costs", "protocol", "runtime"),
-    "runtime/requester": ("device/clock", "protocol", "runtime"),
+    "simulator/main": ("device",) + SIMULATOR + PROTOCOL + PLANNING,
+    "runtime": ("device", "protocol", "planning"),
+    "runtime/node": ("device",) + MODEL + ("model/costs", "protocol", "planning", "runtime"),
+    "runtime/requester": ("device/clock", "protocol", "planning/sockets", "runtime"),
     # the instruments: the model checked, measured, and the runs
-    "experiments": ("device",) + MODEL + ("model/costs",) + PROTOCOL + RUNTIME + SIMULATOR,
+    "experiments": ("device",) + MODEL + ("model/costs",) + PROTOCOL + PLANNING + RUNTIME + SIMULATOR,
     "emulator": (),
 }
 
@@ -62,6 +66,7 @@ ORDER = {
     "protocol": ("layout", "names", "request_steps", "bytes", "reduce", "settings", "io", "values", "datagram", "uplink",
                  "evidence", "graph", "rules", "memory", "requester", "node", "node_run", "node_fetch", "node_give",
                  "node_slices", "node_subscribe", "node_catch_up", "node_copies", "node_coordinator"),
+    "planning": ("speeds", "model_data", "stage", "sockets", "budget"),
     "simulator/cluster": ("event_queue", "rng", "config", "fake_model", "world", "reference", "network", "machine",
                           "storage", "compute", "simulated_cluster", "faults"),
     "simulator/oracle": ("ground_truth", "oracle"),

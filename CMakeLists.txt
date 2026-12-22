@@ -37,6 +37,7 @@ enable_testing()	# ctest: the unit tests (tests/CMakeLists.txt), and the simulat
 # part; nothing to build. The parts, each after what it uses:
 add_subdirectory(model)		# the model on one node
 add_subdirectory(protocol)	# the distributed system's rules
+add_subdirectory(planning)	# a deployment's plan: how the layers are divided, what a node's memory holds
 add_subdirectory(simulator)	# the protocol in one process
 add_subdirectory(runtime)	# the protocol on real nodes and coordinators
 add_subdirectory(experiments)	# the model against llama.cpp, and the instruments: model-check, dump-ref, model-info, pad-bench

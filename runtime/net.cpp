@@ -42,15 +42,6 @@ static sockaddr_in must_addr(const std::string &ip, int port)
 
 // ---------------------------------------------------------------- datagrams
 
-// what one buffer asks of the device's limit (the kernel doubles it): "" if it fits, else why not
-std::string buf_over(const char *what, int64_t asked, int64_t limit, const char *name)
-{
-	if (limit <= 0 || asked <= limit)
-		return "";
-	return std::format("{} asks {} bytes, more than the device's net.core.{}, {} (the plan's socket_max)", what,
-		    asked, name, limit);
-}
-
 // a socket's buffer: half the bytes (the kernel doubles it), forced where the process may (CAP_NET_ADMIN), but
 // never beyond the device's limit (0: not said). "" if the kernel gives it, else why not: it caps the size at the
 // host's limit unless it may be forced
@@ -58,9 +49,9 @@ static std::string udp_buf(int fd, int force, int opt, int64_t bytes, int64_t de
 {
 	const int half = (int)std::min<int64_t>(bytes / 2, INT32_MAX);
 	const char *limit = opt == SO_RCVBUF ? "rmem_max" : "wmem_max";
-	if (const std::string why = buf_over(opt == SO_RCVBUF ? "a UDP socket's receive buffer" : "a UDP socket's send buffer",
+	if (const std::string why = planning::buf_over(opt == SO_RCVBUF ? "a UDP socket's receive buffer" : "a UDP socket's send buffer",
 					     half, device_max, limit); !why.empty())
-		return why;	// the plan's budget is refused before this (runtime/node/budget.h)
+		return why;	// the plan's budget is refused before this (planning/budget.h)
 	if (setsockopt(fd, SOL_SOCKET, force, &half, sizeof(half)) != 0)
 		setsockopt(fd, SOL_SOCKET, opt, &half, sizeof(half));
 	int got = 0;
@@ -83,7 +74,7 @@ static std::string udp_buf(int fd, int force, int opt, int64_t bytes, int64_t de
 		    device_max > 0 ? std::format(", the device's {}", device_max) : "", half, limit, half);
 }
 
-std::string udp_bufs_short(const UdpBuffers &b)
+std::string udp_bufs_short(const planning::UdpBuffers &b)
 {
 	const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	if (fd < 0)
@@ -95,7 +86,7 @@ std::string udp_bufs_short(const UdpBuffers &b)
 	return why;
 }
 
-int udp_bind(const std::string &ip, int port, const UdpBuffers &b)
+int udp_bind(const std::string &ip, int port, const planning::UdpBuffers &b)
 {
 	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	sockaddr_in a = must_addr(ip, port);

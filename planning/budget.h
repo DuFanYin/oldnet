@@ -1,0 +1,90 @@
+// The planning: of a model's data (planning/model_data.h), a layout, the device's and the network's profiles and the
+// settings wanted, how the layers are divided among the stages, the steps in flight and the steps kept that fit, and a
+// compute node's memory item by item: the most it holds of each, a bound held while it runs. A plan whose heaviest node
+// does not fit its memory is refused before anything starts. A real node and a simulation go by the same one.
+// The items: its weights; for each request computed at once (Settings::requests_at_once), a KV cache of n_ctx positions,
+// the graphs kept on it and the request's values kept and in flight; the network's buffers, the checkpoints in memory,
+// what it makes for others and what waits for its link up, its tables that grow with the nodes, a step's scratch, the
+// rest of the process, and their page tables (protocol/memory.h says the protocol's). Loading, it holds its weights, the
+// loader's buffers, its network, its tables and a loading process's rest instead. Its budget is the larger of the two.
+// Holding a request's coordinator role, a node keeps what it held on its shard until it may leave it, and then less.
+#pragma once
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "device/network.h"
+#include "device/spec.h"
+#include "planning/model_data.h"
+#include "planning/sockets.h"
+#include "planning/stage.h"
+#include "protocol/layout.h"
+#include "protocol/settings.h"
+
+namespace planning {
+
+// The process besides the items, running and loading (measured), with room.
+constexpr uint64_t fixed_running = 2560ull << 10, fixed_loading = 3ull << 20;
+
+struct NodeBudget {
+	int g = 0, first = 0, last = 0;	// its stage, the stage's layers
+	StageCost stage;		// weights, KV cache, scratch, what a token reads, the tables stored, the loader's buffers
+	uint64_t values_kept = 0, values_in_flight = 0, graphs = 0, network = 0, checkpoints = 0;
+	// what it makes for others and what waits for its link up (protocol::serving_most); its tables that grow with the
+	// nodes (protocol::node_tables_most)
+	uint64_t serving = 0, tables = 0;
+	uint64_t mapped() const	// running, but the page tables
+	{
+		return stage.held + stage.kv_caches + values_kept + values_in_flight + graphs + network + checkpoints + serving + tables +
+		       stage.scratch + fixed_running;
+	}
+	uint64_t pages() const { return page_tables(mapped()); }
+	uint64_t running() const { return mapped() + pages(); }
+	uint64_t loading() const
+	{
+		const uint64_t m = stage.held + stage.load_bytes() + network + tables + fixed_loading;
+		return m + page_tables(m);
+	}
+	uint64_t peak() const { return std::max(running(), loading()); }
+};
+
+struct Budget {
+	std::vector<int> first;		// the division: each stage's first layer, then the number of layers (G + 1)
+	// the steps in flight the items are for: the settings', or with a memory, the most up to the settings' with which the
+	// heaviest node fits it. A node takes these (settings), so a plan it fits is held by construction
+	int steps_in_flight = 0, steps_wanted = 0;
+	// the steps whose values are kept, and the steps between a prompt's checkpoints no more: the settings', or with a
+	// memory the most up to the settings' with which the heaviest node still fits it. Every node takes the plan's
+	int retention_steps = 0, kept_wanted = 0;
+	UdpBuffers udp;			// the UDP sockets' buffers (planning/sockets.h, udp_room), in the network item
+	std::vector<NodeBudget> node;	// by stage: every node of it (the most of its ranks)
+	std::vector<int> table_stages;	// the stages whose layers read a table, by the division (Layout::table_stages)
+	uint64_t memory = 0;		// a node's, the plan's (0: not said: nothing is refused)
+	uint64_t checkpoint_most = 0;	// the largest checkpoint of the layout's shards
+	uint64_t graph_cap = 0;		// the graph cache's cap (UINT64_MAX: none)
+	const NodeBudget &heaviest() const;
+	// "" if the heaviest node fits the memory (if said), the sockets' buffers the device's limits (if said: udp.max,
+	// bufs_over) and the largest checkpoint a value's size, else why not
+	std::string refusal() const;
+	bool fits() const { return refusal().empty(); }
+	// The settings as the budget decides them: set with the steps that fit in flight and kept, which the protocol keeps
+	// to (steps_in_flight, retention_steps; a prompt's checkpoints no further apart than the steps kept,
+	// checkpoint_every: every node's budget is the plan's, so every shard takes them at the same steps)
+	protocol::Settings settings(protocol::Settings set) const;
+	// a line a stage, item by item (MiB), and whether the heaviest node fits
+	void print(FILE *f) const;
+};
+
+// The budget of the layout and the settings set on the model of data m (made for the layout's P and S, the settings'
+// n_ctx and chunk_len: else it throws), network net, with the graph cache's cap graph_cap (bytes; UINT64_MAX: none),
+// nodes of device dev (its memory, bytes, 0: not said; its socket limits; its memory's bandwidth, which with the network
+// reckons the layout's times); the layers divided by it (divide_layers) with one step kept, or as given (each stage's
+// first layer, then the number of layers). Then the steps in flight (Budget::steps_in_flight), then the steps kept
+// (Budget::retention_steps), each the most up to the settings' that fits. A plan that does not fit even with one step
+// in flight is refused (Budget::refusal).
+Budget layout_budget(const ModelData &m, const protocol::Layout &layout, const device::NetworkSpec &net, const protocol::Settings &set,
+		     uint64_t graph_cap, const device::DeviceSpec &dev, const std::vector<int> *given = nullptr);
+
+}	// namespace planning

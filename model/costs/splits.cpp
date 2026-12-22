@@ -6,15 +6,11 @@
 
 namespace model {
 
+using planning::read_ms;
+
 double allreduce_ms(const Speeds &v, int P, const AllreduceSpec &a, int T, bool handoff)
 {
-	return device::allreduce_ms_as_sent(v.net, P, (size_t)a.partial() * sizeof(float) * T,
-					    (size_t)a.own * sizeof(float) * T, handoff);
-}
-
-double read_ms(const Speeds &v, uint64_t bytes)
-{
-	return v.gbs > 0 ? (double)bytes / (v.gbs * 1e6) : 0;
+	return planning::allreduce_ms(v, P, (uint64_t)a.own * sizeof(float), (uint64_t)a.added * sizeof(float), T, handoff);
 }
 
 Splits choose_splits(const GgufModel &g, int P, const Speeds &v)

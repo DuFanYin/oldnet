@@ -28,16 +28,17 @@ ShardSlot::ShardSlot(const RunPlan &p, int id_, ggml_backend_t be_, CpuTurns &cp
 	hp.load(g);
 	ple_history = hp.ple_ngram - 1;
 	auto bytes = [](const AllreduceSpec &a) { return AllreduceBytes{ (size_t)a.own * sizeof(float), (size_t)a.added * sizeof(float) }; };
-	for (int s = 0; s < budget.stages.G(); s++) {
-		const StagePlan sp = stage_plan(hp, plan.layout.P, budget.stages.splits, budget.stages.begin(s), budget.stages.end(s) - 1, true);
+	const Stages stages = budget.stages();
+	for (int s = 0; s < stages.G(); s++) {
+		const StagePlan sp = stage_plan(hp, plan.layout.P, stages.splits, stages.begin(s), stages.end(s) - 1, true);
 		std::vector<AllreduceBytes> &b = allreduce_bytes.emplace_back();
 		for (const AllreduceSpec &a : sp.allreduces)
 			b.push_back(bytes(a));
 		handoff_bytes.push_back(sp.handoff ? bytes(*sp.handoff) : AllreduceBytes{});
 		std::array<bool, tab_n> &t = stage_tables.emplace_back();
-		t[tab_embd] = budget.stages.begin(s) == 0;
+		t[tab_embd] = stages.begin(s) == 0;
 		t[tab_ple] = std::any_of(hp.ple_layers.begin(), hp.ple_layers.end(),
-					 [&](int64_t l) { return l >= budget.stages.begin(s) && l < budget.stages.end(s); });
+					 [&](int64_t l) { return l >= stages.begin(s) && l < stages.end(s); });
 	}
 	n_vocab = g.get("output.weight").meta->ne[1];
 	std::string why;
@@ -90,7 +91,7 @@ ShardSlot::~ShardSlot()
 
 ShardSpec ShardSlot::spec_of(int shard) const
 {
-	return shard_spec(budget.stages, plan.layout.P, plan.layout.stage(shard), plan.layout.rank(shard), n_vocab);
+	return shard_spec(budget.stages(), plan.layout.P, plan.layout.stage(shard), plan.layout.rank(shard), n_vocab);
 }
 
 void ShardSlot::load(int shard, uint32_t epoch_, bool stored, std::function<bool()> ready)

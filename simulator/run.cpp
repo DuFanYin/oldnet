@@ -4,7 +4,10 @@
 #include <cstdio>
 #include <format>
 #include <print>
+#include <stdexcept>
+#include <string>
 
+#include "planning/budget.h"
 #include "simulator/run.h"
 #include "simulator/cluster/faults.h"
 #include "simulator/oracle/oracle.h"
@@ -13,18 +16,65 @@ using namespace protocol;
 
 namespace simulator {
 
-// The simulation of a run: its nodes, its requesters, its faults on the queue (run attaches the oracle). All of it here:
-// the same seed, the same run.
-std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed, double *last_fault, bool *bad)
+namespace {
+
+Layout layout_of(const SimulateOptions &o)
 {
-	const Layout layout = block_layout(o.G, o.P, o.G * o.P * o.replication + o.spares, o.store);
-	Settings set = o.set;	// the times that follow from the network (derive_times), but those the options set
+	return block_layout(o.G, o.P, o.G * o.P * o.replication + o.spares, o.store);
+}
+
+// the settings wanted: the options', the times that follow from the network (derive_times), but those the options set
+Settings wanted(const SimulateOptions &o)
+{
+	Settings set = o.set;
 	Settings derived = set;
 	derive_times(derived, o.net);
 	if (!o.given.count("set ask_again_ms"))
 		set.ask_again_ms = derived.ask_again_ms;
 	if (!o.given.count("set up_mbit"))
 		set.up_mbit = derived.up_mbit;
+	return set;
+}
+
+// The plan of a run with a model's data (SimulateOptions::data): the layout's budget by the planning, as a real node's
+// plan has it (planning/budget.h), of the settings wanted, on the run's network (the device's core its core, as a run's
+// plan gives it) and the run's device: its memory the options' (--mem-mb), else what the compute node may use of its own
+// (device/spec.h); its sockets' limits and its graphs' cap the compute node's. Throws if the data is of another layout
+planning::Budget planned(const SimulateOptions &o, const Layout &layout, const Settings &set)
+{
+	const device::DeviceFacts &node = device::compute_node;
+	device::DeviceSpec dev = o.host.device;
+	if (!dev.memory)
+		dev.memory = (uint64_t)(node.memory_mib * 1048576);
+	if (!dev.sock.said())
+		dev.sock = node.sock;
+	device::NetworkSpec net = o.net;
+	net.core = dev.core;
+	const uint64_t graph_cap = node.graph_cap_mib < 0 ? UINT64_MAX : (uint64_t)(node.graph_cap_mib * 1048576);
+	return planning::layout_budget(*o.data, layout, net, set, graph_cap, dev);
+}
+
+// A run's settings: those wanted, and with a model's data the steps in flight and kept that its plan decides. A plan
+// whose heaviest node does not fit is refused, as a real node refuses it: nothing runs
+Settings settings_of(const SimulateOptions &o, const Layout &layout)
+{
+	const Settings set = wanted(o);
+	if (!o.data)
+		return set;
+	const planning::Budget b = planned(o, layout, set);
+	if (const std::string why = b.refusal(); !why.empty())
+		throw std::invalid_argument(std::format("--model-data: {}", why));
+	return b.settings(set);
+}
+
+}	// namespace
+
+// The simulation of a run: its nodes, its requesters, its faults on the queue (run attaches the oracle). All of it here:
+// the same seed, the same run.
+std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed, double *last_fault, bool *bad)
+{
+	const Layout layout = layout_of(o);
+	const Settings set = settings_of(o, layout);
 	auto sim = std::make_unique<SimulatedCluster>(layout, set, o.net, o.host, seed);
 	if (!o.slow.empty()) {
 		sim->world.slow.assign((size_t)layout.N, 1.0);
@@ -203,6 +253,16 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	RunResult r;
 	double last = 0;
 	bool bad = false;
+	if (print && o.data) {	// what the plan decides, before anything runs (one that does not fit: build says why)
+		const Settings set = wanted(o);
+		const planning::Budget b = planned(o, layout_of(o), set);
+		const Settings fit = b.settings(set);
+		if (b.fits())
+			std::println("plan: steps_in_flight {} (wanted {}), retention_steps {} (wanted {}), checkpoint_every {} (wanted {}): what fits a "
+				     "node of {:.2f} MiB, its heaviest stage {} at {:.2f} MiB (planning/budget.h)",
+				     fit.steps_in_flight, set.steps_in_flight, fit.retention_steps, set.retention_steps, fit.checkpoint_every,
+				     set.checkpoint_every, b.memory / 1048576.0, b.heaviest().g, b.heaviest().peak() / 1048576.0);
+	}
 	std::unique_ptr<SimulatedCluster> built = build(o, seed, &last, &bad);
 	SimulatedCluster &sim = *built;
 	if (bad) {

@@ -36,8 +36,8 @@ struct ShardSpec {
 };
 
 // The layers of each of G stages: stage g holds [first[g], first[g + 1]); and what of a layer split over a stage's
-// shards is split. How they are divided and split is model/costs/layer_costs.h's (divide_layers: by a node's memory
-// and the network); the reference (experiments/llama/model_check) is one stage.
+// shards is split. How they are divided is the planning's (planning/stage.h, divide_layers: by a node's memory and the
+// network), what is split model/costs/splits.h's; the reference (experiments/llama/model_check) is one stage.
 struct Stages {
 	std::vector<int> first;		// G + 1: each stage's first layer, then the number of layers
 	Splits splits;

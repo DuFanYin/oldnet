@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <format>
 #include <fstream>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 
@@ -25,6 +26,7 @@ RunPlan read_plan(const std::string &path)
 	double cache_kib = -1;
 	device::NetworkSpec &net = p.net;
 	std::vector<std::pair<std::string, std::string>> sets;
+	std::optional<std::vector<int>> tables;
 	std::vector<std::pair<std::string, int>> addr;	// by node (node lines)
 	std::string line;
 	while (std::getline(f, line)) {
@@ -109,6 +111,19 @@ RunPlan read_plan(const std::string &path)
 				p.division.push_back((int)f);
 				at = comma + 1;
 			}
+		} else if (k == "tables") {
+			std::string v;
+			in >> v;
+			tables.emplace();
+			for (size_t at = 0; v != "none" && at < v.size();) {
+				const size_t comma = std::min(v.find(',', at), v.size());
+				char *end = nullptr;
+				const long g = strtol(v.c_str() + at, &end, 10);
+				if (end != v.c_str() + comma || g < 0 || (!tables->empty() && g <= tables->back()))
+					throw std::runtime_error(std::format("plan {}: tables <stages, rising> or none: {}", path, line));
+				tables->push_back((int)g);
+				at = comma + 1;
+			}
 		} else if (k == "storage_mbs")
 			in >> p.dev.storage.mbs;
 		else if (k == "storage_ms")
@@ -156,6 +171,11 @@ RunPlan read_plan(const std::string &path)
 	if (!(p.dilation >= 1) || (p.dilation != 1 && !p.log_t0))
 		throw std::runtime_error(std::format("plan {}: a dilation of 1 or more, and with log_t0 (the device's clock is the host's from then)", path));
 	p.layout = block_layout(G, P, N, store);
+	if (tables) {
+		if (!tables->empty() && tables->back() >= G)
+			throw std::runtime_error(std::format("plan {}: tables of stage {}: the layout has {} stages", path, tables->back(), G));
+		p.layout.table_stages = std::move(*tables);
+	}
 	if (!(net.up_mbit > 0) || !(net.down_mbit > 0))
 		throw std::runtime_error(std::format("plan {}: link_up_mbit and link_down_mbit above 0", path));
 	if (!(net.delay_ms >= 0) || !(net.jitter_ms >= 0) || !(net.loss >= 0 && net.loss < 1))

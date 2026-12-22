@@ -255,9 +255,9 @@ try {
 		device::NetworkSpec net;	// the device's core, as a run's plan gives it (runtime/run_plan.h)
 		net.core = dev.core;
 		derive_times(set, net);	// the times that follow from the network, as a run's plan has them
-		const Budget b = layout_budget(g, block_layout(G, P, G * P, 1), net, set,
+		const ModelBudget b = layout_budget(g, block_layout(G, P, G * P, 1), net, set,
 					       graph_cap_mib < 0 ? -1 : (int64_t)(graph_cap_mib * 1048576), dev);
-		spec = shard_spec(b.stages, P, shard / P, shard % P, hp.n_vocab);
+		spec = shard_spec(b.stages(), P, shard / P, shard % P, hp.n_vocab);
 		if (la >= 0) {
 			if (lb >= hp.n_layer)
 				throw std::invalid_argument(std::format("--layers {}-{} of {}", la, lb, hp.n_layer));

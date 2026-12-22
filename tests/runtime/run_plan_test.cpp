@@ -147,3 +147,36 @@ TEST(plan_network)
 	CHECK(plan_refused(plan_with("coordinator 0 127.0.0.1 12000\n")));
 	CHECK(plan_refused(plan_with("set link_up_mbit 10\n")));
 }
+
+// what a plan's budget decides is the plan's to say: the stages whose layers read a table (a line), the steps in flight
+// and kept and the checkpoint interval (set lines); a plan that says other than its budget takes differs, and the lines
+// the budget gives for it make it one that does not
+TEST(plan_says_its_budget)
+{
+	const std::string pa = plan_with(""), pb = plan_with("tables none\n"), pc = plan_with("tables 0\n");
+	const RunPlan a = read_plan(pa), none = read_plan(pb), c = read_plan(pc);
+	unlink(pa.c_str());
+	unlink(pb.c_str());
+	unlink(pc.c_str());
+	CHECK(a.layout.table_stages == std::vector<int>{ 0 } && none.layout.table_stages.empty() && c.layout.table_stages == std::vector<int>{ 0 });
+	CHECK(plan_refused(plan_with("tables 1\n")));		// the layout has one stage
+	CHECK(plan_refused(plan_with("tables 0,0\n")) && plan_refused(plan_with("tables x\n")));
+
+	planning::Budget b;
+	b.steps_in_flight = 8;
+	b.retention_steps = 4;
+	CHECK(a.set.steps_in_flight == 16 && a.set.retention_steps == 16 && a.set.checkpoint_every == 16);
+	CHECK(!plan_differs(a, b).empty());
+	const std::vector<std::string> lines = budget_lines(a, b);
+	CHECK(lines == std::vector<std::string>({ "set steps_in_flight 8", "set retention_steps 4", "set checkpoint_every 4", "tables none" }));
+	std::string text;
+	for (const std::string &l : lines)
+		text += l + "\n";
+	const std::string pd = plan_with(text);
+	const RunPlan d = read_plan(pd);
+	unlink(pd.c_str());
+	CHECK(d.set.steps_in_flight == 8 && d.set.retention_steps == 4 && d.set.checkpoint_every == 4 && d.layout.table_stages.empty());
+	CHECK(plan_differs(d, b).empty());
+	b.table_stages = { 0 };
+	CHECK(!plan_differs(d, b).empty());	// the tables' stages alone
+}

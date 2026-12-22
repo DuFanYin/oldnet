@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "device/clock.h"
+#include "planning/sockets.h"
 #include "protocol/requester.h"
 #include "runtime/endpoint.h"
 #include "runtime/log.h"
@@ -100,7 +101,7 @@ try {
 	log_owner(std::format("requester {}: ", id));
 	Loop loop;
 	HostDevice dev(loop, device::CoreCosts{});	// a device of its own that charges nothing
-	Endpoint net(plan, Endpoint::At{ id, ip, port }, loop, dev, udp_room(plan.net, plan.set, plan.layout.N, plan.dev.sock));
+	Endpoint net(plan, Endpoint::At{ id, ip, port }, loop, dev, planning::udp_room(plan.net, plan.set, plan.layout.N, plan.dev.sock));
 	Requester requester(plan.layout, plan.set, net.way_out(), id, number, prompt, n_gen);
 	loop.log_slow("", [](const std::string &s) { log_own(s); });
 	if (!fits((int)prompt.size(), n_gen, plan.set.n_ctx))

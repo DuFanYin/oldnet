@@ -33,11 +33,12 @@
 
 using namespace device;
 using namespace model;
+using namespace planning;
 using namespace protocol;
 using namespace runtime;
 
-// A UDP socket's buffers as the budget counts them: the room a node keeps (udp_room), each datagram charged
-// datagram_charge (udp_buffers). Each way, what its link carries in two of the protocol's ticks, in datagrams of the
+// A UDP socket's buffers as the budget counts them (planning/sockets.h): the room a node keeps (udp_room), each datagram
+// charged datagram_charge (udp_buffers). Each way, what its link carries in two of the protocol's ticks, in datagrams of the
 // least MTU, and a record from each node (to each). The kernel's count of a buffer is no more (twice what it is asked:
 // the same, when the size may be forced), and a socket bound with them keeps that many datagrams
 TEST(udp_buffers)

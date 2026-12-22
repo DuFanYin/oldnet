@@ -25,7 +25,7 @@ namespace runtime {
 
 struct DiskStorage : protocol::NodeStorage {
 	// max_unwritten: what may wait to be written, checkpoints_unwritten_max (protocol/io.h) of the plan's store and the
-	// layout's largest checkpoint (runtime/node/budget.h); 0: one at a time
+	// layout's largest checkpoint (planning/budget.h); 0: one at a time
 	DiskStorage(const std::string &dir, int id, const std::set<int> &first_stores, device::SharedDevice &shared,
 		    size_t max_unwritten = 0);
 	~DiskStorage() override;		// writes what is still to be written first; its reads go

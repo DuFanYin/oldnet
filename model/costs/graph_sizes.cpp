@@ -17,12 +17,10 @@
 
 namespace model {
 
-void GraphTotals::add(const GraphTotals &o)
-{
-	kept += o.kept;
-	kept_most = std::max(kept_most, o.kept_most);
-	scratch_most = std::max(scratch_most, o.scratch_most);
-}
+using planning::GraphTable;
+using planning::GraphTotals;
+using planning::LayerGraphs;
+using planning::StepGraphs;
 
 namespace {
 

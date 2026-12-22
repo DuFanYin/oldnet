@@ -7,8 +7,9 @@
 //                                                   core costs were measured at), its core charged unless --no-core;
 //                                                   what experiments/run copies into a plan
 //   model-info --budget <plan>                      a node's memory in the plan's layout, stage by stage and item by
-//                                                   item (runtime/node/budget.h); exit 1 if the heaviest node does not
-//                                                   fit the plan's memory (experiments/run asks before a run)
+//                                                   item (planning/budget.h); exit 1 if the heaviest node does not
+//                                                   fit the plan's memory (experiments/run asks before a run); then
+//                                                   what the plan is to say of it, a line each ("plan: <line>")
 //   model-info --layout <model.gguf> G P [--division F1,F2,..] [--n-ctx N] [--store C] [--graph-cap MIB|none]
 //              [--memory MIB] [--socket-max RMEM,WMEM] [--set NAME=VALUE]..
 //                                                   the same for G stages of P nodes and the settings' defaults (or
@@ -21,6 +22,13 @@
 //                                                   load and its bytes, the tables' rows (not the protocol's work an input,
 //                                                   work_*: the simulation counts that on the layout, simulate
 //                                                   --protocol-cost, and its profile takes it too)
+//   model-info --model-data <model.gguf> G P [--n-ctx N] [--set chunk_len=N]
+//                                                   the planning's data of the model on that layout (planning/model_data.h),
+//                                                   as a simulation reads it (simulate --model-data)
+//   model-info --data-layout <data> [--division F1,F2,..] [--store C] [--graph-cap MIB|none] [--memory MIB]
+//              [--socket-max RMEM,WMEM] [--set NAME=VALUE]..
+//                                                   what --layout gives, of such a data alone, no model: its layout's
+//                                                   budget by the planning (but what of a layer is split)
 //   model-info --layouts <model.gguf> [--nodes N] [--n-ctx N] [--memory MIB]
 //                                                   every layout of G stages of P nodes, at most N nodes (256), as
 //                                                   --layout gives it: one line a stage, then one of the layout (what
@@ -28,7 +36,7 @@
 //                                                   whether that fits); last, the fastest that fits
 // The layouts are of the compute node the system is sized for (device/spec.h, duo256m: its memory's bandwidth and its
 // core) on the network's spec (device/network.h), which split and divide the layers (model/costs/splits.h). With a
-// memory, the steps in flight, then the steps kept, are what fits it (runtime/node/budget.h, layout_budget); with the
+// memory, the steps in flight, then the steps kept, are what fits it (planning/budget.h, layout_budget); with the
 // device's socket limits (--layout: net.core.rmem_max and wmem_max, bytes), a layout whose sockets ask more does not
 // fit at all.
 #include <algorithm>
@@ -41,6 +49,8 @@
 #include <vector>
 
 #include "ggml.h"
+#include "model/costs/layer_costs.h"
+#include "model/costs/splits.h"
 #include "model/gguf_model.h"
 #include "model/model.h"
 #include "model/run/runner.h"
@@ -48,6 +58,7 @@
 #include "runtime/run_plan.h"
 
 using namespace model;
+using namespace planning;
 using namespace protocol;
 using namespace runtime;
 
@@ -83,13 +94,13 @@ static void info(const std::string &path, int la, int lb)
 // all-reduce across the two stages, its partial sums behind what is handed on besides on the link up, first come,
 // first served); the head, its rows on every shard: three trips (its input to every shard, the best token of each to the
 // stage that takes the next, then to the first stage)
-static double token_ms(const Hparams &hp, const Budget &b, int P, const Speeds &v)
+static double token_ms(const Hparams &hp, const ModelBudget &b, int P, const Speeds &v)
 {
 	const double up = (double)handed_floats(hp, P) * sizeof(float) * 8 / (v.net.up_mbit * 1e3);
 	double ms = 3 * v.net.delay_ms;
 	for (const NodeBudget &n : b.node) {
 		ms += read_ms(v, n.stage.read);
-		const StagePlan sp = stage_plan(hp, P, b.stages.splits, n.first, n.last, true);
+		const StagePlan sp = stage_plan(hp, P, b.splits, n.first, n.last, true);
 		if (n.last < hp.n_layer - 1)
 			ms += up + (sp.handoff ? allreduce_ms(v, P, *sp.handoff, 1, true) : v.net.delay_ms);
 		for (const AllreduceSpec &a : sp.allreduces)
@@ -105,12 +116,12 @@ static double token_ms(const Hparams &hp, const Budget &b, int P, const Speeds &
 // partial sum of the handoff, the head's input; a KV cache at the longest context, the heaviest stage's, all of it taken to
 // grow with the positions; a shard's load from the device's storage and its bytes there (what a node pulls of the nodes
 // that hold it), the heaviest stage's weights; the tables' rows a token. The process's memory is not modelled: a run of it watches none
-static void sim_profile(const GgufModel &g, const Hparams &hp, const Budget &b, const Layout &l, const device::NetworkSpec &net,
+static void sim_profile(const GgufModel &g, const Hparams &hp, const ModelBudget &b, const Layout &l, const device::NetworkSpec &net,
 			const Settings &set, const device::DeviceSpec &dev)
 {
 	const int n_ctx = set.n_ctx;
 	const Speeds v{ net, dev.gbs };
-	const ModelCosts c = model_costs(g, l.P, l.S, n_ctx, set.chunk_len, v);
+	const ModelData c = model_costs(g, l.P, l.S, n_ctx, set.chunk_len, b.splits);
 	std::println("# model-info --sim-profile: {} stages of {} nodes, n_ctx {}", l.G, l.P, n_ctx);
 	std::println("stages {}", l.G);
 	std::string ms;
@@ -120,7 +131,7 @@ static void sim_profile(const GgufModel &g, const Hparams &hp, const Budget &b, 
 		const double t = read_ms(v, n.stage.read - (n.last < hp.n_layer - 1 ? c.head_rows.read : 0));
 		ms += std::format("{}{:.3f}", ms.empty() ? "" : ",", t);
 		most = std::max(most, t);
-		for (const AllreduceSpec &a : stage_plan(hp, l.P, b.stages.splits, n.first, n.last, true).allreduces)
+		for (const AllreduceSpec &a : stage_plan(hp, l.P, b.splits, n.first, n.last, true).allreduces)
 			std::println("allreduce {} {} {}", n.g, a.own * sizeof(float), a.added * sizeof(float));
 		kv = std::max(kv, n.stage.kv_cache);
 		held = std::max(held, n.stage.held);
@@ -142,13 +153,13 @@ static void sim_profile(const GgufModel &g, const Hparams &hp, const Budget &b, 
 // up, the tables that grow with the nodes, scratch, fixed, page tables, the load's buffers, fixed loading, the page
 // tables loading, running, loading, peak, what a token reads, the tables stored; and the steps in flight and kept the
 // layout's budget is for (with --memory: what fits)
-static void stage_lines(const Budget &b, int G, int P)
+static void stage_lines(const ModelBudget &b, int G, int P)
 {
 	for (const NodeBudget &n : b.node) {
-		const uint64_t load_pages = n.loading() - n.stage.held - n.stage.load.bytes() - n.network - n.tables - fixed_loading;
+		const uint64_t load_pages = n.loading() - n.stage.held - n.stage.load_bytes() - n.network - n.tables - fixed_loading;
 		std::print("stage {} {} {} {} {}", G, P, n.g, n.first, n.last);
 		for (uint64_t x : { n.stage.held, n.stage.experts, n.stage.kv_cache, n.values_kept, n.values_in_flight, n.graphs,
-				    n.network, n.checkpoints, n.serving, n.tables, n.stage.scratch, fixed_running, n.pages(), n.stage.load.bytes(),
+				    n.network, n.checkpoints, n.serving, n.tables, n.stage.scratch, fixed_running, n.pages(), n.stage.load_bytes(),
 				    fixed_loading, load_pages, n.running(), n.loading(), n.peak(), n.stage.read, n.stage.tables,
 				    (uint64_t)b.steps_in_flight, (uint64_t)b.retention_steps })
 			std::print(" {}", x);
@@ -164,6 +175,9 @@ static void stage_lines(const Budget &b, int G, int P)
 	    "       model-info --layout <model> G P [--division F1,F2,..] [--n-ctx N] [--store C] [--graph-cap MIB|none] "
 	    "[--memory MIB] [--socket-max RMEM,WMEM] [--set NAME=VALUE]..\n"
 	    "       model-info --sim-profile <model> G P [--division F1,F2,..] [--n-ctx N] [--store C]\n"
+	    "       model-info --model-data <model> G P [--n-ctx N] [--set chunk_len=N]\n"
+	    "       model-info --data-layout <data> [--division F1,F2,..] [--store C] [--graph-cap MIB|none] [--memory MIB] "
+	    "[--socket-max RMEM,WMEM] [--set NAME=VALUE]..\n"
 	    "       model-info --layouts <model> [--nodes N] [--n-ctx N] [--memory MIB]");
 }
 
@@ -188,10 +202,10 @@ try {
 				usage();
 			return argv[++i];
 		};
-		if (a == "--info" || a == "--budget" || a == "--layouts" || a == "--device") {
+		if (a == "--info" || a == "--budget" || a == "--layouts" || a == "--device" || a == "--data-layout") {
 			what = a;
 			path = next();
-		} else if (a == "--layout" || a == "--sim-profile") {
+		} else if (a == "--layout" || a == "--sim-profile" || a == "--model-data") {
 			what = a;
 			path = next();
 			G = atoi(next());
@@ -229,6 +243,41 @@ try {
 	}
 	if (what.empty())
 		usage();
+	auto layout = [&](int G_, int P_) { return block_layout(G_, P_, G_ * P_, store); };
+	device::DeviceSpec dev = device::duo256m();	// the compute node the system is sized for
+	dev.memory = memory;
+	dev.sock = sock;
+	device::NetworkSpec net;	// the network's spec, the device's core (as a run's plan gives it, runtime/run_plan.h)
+	net.core = dev.core;
+	// a layout's settings as its run's plan has them (runtime/run_plan.cpp): the times that follow from the network
+	// (derive_times), then what --set gives
+	auto settings = [&](Settings s) {
+		s.n_ctx = n_ctx;
+		derive_times(s, net);
+		for (const std::string &kv : sets) {
+			const size_t eq = kv.find('=');
+			if (eq == std::string::npos || !set_setting(s, kv.substr(0, eq), kv.substr(eq + 1)))
+				throw std::invalid_argument(std::format("--set {}: no such setting, or not a value of it", kv));
+		}
+		return s;
+	};
+	// --division's: each stage's first layer, then the number of layers (none said: empty)
+	auto first_layers = [&](int G_, int n_layer) {
+		std::vector<int> first;
+		if (division.empty())
+			return first;
+		first.push_back(0);
+		for (size_t at = 0; at < division.size();) {
+			const size_t comma = division.find(',', at);
+			first.push_back(atoi(division.substr(at, comma - at).c_str()));
+			at = comma == std::string::npos ? division.size() : comma + 1;
+		}
+		first.push_back(n_layer);
+		for (int k = 1; k < (int)first.size(); k++)
+			if ((int)first.size() != G_ + 1 || first[k] <= first[k - 1])
+				throw std::invalid_argument(std::format("--division: {} first layers, rising, of 1 to {}", G_ - 1, n_layer - 1));
+		return first;
+	};
 	if (what == "--info")
 		info(path, la, lb);
 	else if (what == "--device") {
@@ -244,10 +293,27 @@ try {
 	}
 	else if (what == "--budget") {
 		const RunPlan p = read_plan(path);
-		const Budget b = plan_budget(p);
+		const ModelBudget b = plan_budget(p);
 		// the steps in flight are the budget's line "in flight" alone: what fits, and the settings' most
 		std::println("layout {} x {}, n_ctx {}, chunk_len {}, graph cap {}", p.layout.G, p.layout.P, p.set.n_ctx, p.set.chunk_len,
 		       p.graph_cap == INT64_MAX ? "none" : std::format("{:.1f} MiB", (p.graph_cap < 0 ? default_graph_cap : (uint64_t)p.graph_cap) / 1048576.0));
+		b.print(stdout);
+		// what the plan is to say of it (budget_lines): the lines of a plan its nodes take
+		for (const std::string &line : budget_lines(p, b))
+			std::println("plan: {}", line);
+		return b.fits() ? 0 : 1;
+	} else if (what == "--data-layout") {
+		// the data's layout and its context; its steps' most tokens unless --set says a chunk (which the planning then
+		// refuses, if it is another)
+		const ModelData d = read_model_data(path);
+		if (d.P < 1 || d.S < d.P || d.S % d.P)
+			throw std::invalid_argument(std::format("{}: {} shards of {} a stage", path, d.S, d.P));
+		n_ctx = d.n_ctx;
+		Settings of_data;
+		of_data.chunk_len = d.tokens;
+		const std::vector<int> given = first_layers(d.S / d.P, d.n_layer());
+		const uint64_t cap = graph_cap < 0 ? default_graph_cap : graph_cap == INT64_MAX ? UINT64_MAX : (uint64_t)graph_cap;
+		const Budget b = planning::layout_budget(d, layout(d.S / d.P, d.P), net, settings(of_data), cap, dev, given.empty() ? nullptr : &given);
 		b.print(stdout);
 		return b.fits() ? 0 : 1;
 	} else {
@@ -255,43 +321,23 @@ try {
 		g.open(path);
 		Hparams hp;
 		hp.load(g);
-		auto layout = [&](int G_, int P_) { return block_layout(G_, P_, G_ * P_, store); };
-		device::DeviceSpec dev = device::duo256m();	// the compute node the system is sized for
-		dev.memory = memory;
-		dev.sock = sock;
-		device::NetworkSpec net;	// the network's spec, the device's core (as a run's plan gives it, runtime/run_plan.h)
-		net.core = dev.core;
-		// a layout's settings as its run's plan has them (runtime/run_plan.cpp): the times that follow from the network
-		// (derive_times), then what --set gives
-		auto settings = [&](int) {
-			Settings s;
-			s.n_ctx = n_ctx;
-			derive_times(s, net);
-			for (const std::string &kv : sets) {
-				const size_t eq = kv.find('=');
-				if (eq == std::string::npos || !set_setting(s, kv.substr(0, eq), kv.substr(eq + 1)))
-					throw std::invalid_argument(std::format("--set {}: no such setting, or not a value of it", kv));
-			}
-			return s;
-		};
-		if (what == "--layout" || what == "--sim-profile") {
+		if (what == "--layout" || what == "--sim-profile" || what == "--model-data") {
 			if (G < 1 || G > hp.n_layer || !hp.splits(P))
 				throw std::invalid_argument(std::format("{} stages of {} nodes: 1 to {} stages, and nodes a layer splits over", G, P, hp.n_layer));
 			Stages given;
-			if (!division.empty()) {
-				given.first.push_back(0);
-				for (size_t at = 0; at < division.size();) {
-					const size_t comma = division.find(',', at);
-					given.first.push_back(atoi(division.substr(at, comma - at).c_str()));
-					at = comma == std::string::npos ? division.size() : comma + 1;
-				}
-				given.first.push_back(hp.n_layer);
-				for (int k = 1; k < (int)given.first.size(); k++)
-					if ((int)given.first.size() != G + 1 || given.first[k] <= given.first[k - 1])
-						throw std::invalid_argument(std::format("--division: {} first layers, rising, of 1 to {}", G - 1, hp.n_layer - 1));
+			given.first = first_layers(G, hp.n_layer);
+			const Settings set = settings({});
+			if (what == "--model-data") {
+				const Splits sp = choose_splits(g, P, Speeds{ net, dev.gbs });
+				std::println("# model-info --model-data: the planning's data (planning/model_data.h) of {} on {} stages of {} nodes, n_ctx {}, steps of "
+					     "{} tokens at most",
+					     path.substr(path.rfind('/') + 1), G, P, set.n_ctx, std::max(set.chunk_len, 1));
+				std::println("# of a layer, split over a stage's nodes: {} (model/costs/splits.h: by the network's spec and the compute node's memory)",
+					     sp.mixes ? (sp.ple ? "mixes,ple" : "mixes") : (sp.ple ? "ple" : "none"));
+				std::print("{}", model_data_text(model_costs(g, P, G * P, set.n_ctx, set.chunk_len, sp)));
+				return 0;
 			}
-			const Settings set = settings(P);
-			const Budget b = layout_budget(g, layout(G, P), net, set, graph_cap, dev, division.empty() ? nullptr : &given);
+			const ModelBudget b = layout_budget(g, layout(G, P), net, set, graph_cap, dev, division.empty() ? nullptr : &given);
 			if (what == "--sim-profile") {
 				sim_profile(g, hp, b, layout(G, P), net, set, dev);
 				return 0;
@@ -306,11 +352,11 @@ try {
 		double best = 0;
 		for (int P_ = 1; P_ <= nodes; P_++)
 			for (int G_ = 1; hp.splits(P_) && G_ <= hp.n_layer && G_ * P_ <= nodes; G_++) {
-				const Settings set = settings(P_);
-				const Budget b = layout_budget(g, layout(G_, P_), net, set, graph_cap, dev);
+				const Settings set = settings({});
+				const ModelBudget b = layout_budget(g, layout(G_, P_), net, set, graph_cap, dev);
 				stage_lines(b, G_, P_);
 				const double ms = token_ms(hp, b, P_, Speeds{ net, dev.gbs });
-				std::println("layout {} {} {:d} {:d} {:.1f} {} {:d}", G_, P_, b.stages.splits.mixes, b.stages.splits.ple, ms,
+				std::println("layout {} {} {:d} {:d} {:.1f} {} {:d}", G_, P_, b.splits.mixes, b.splits.ple, ms,
 					     b.heaviest().peak(), b.fits());
 				if (b.fits() && (!best_G || ms < best)) {
 					best = ms;

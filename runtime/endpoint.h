@@ -37,9 +37,9 @@ public:
 		std::string ip;
 		int port;
 	};
-	// the endpoint `at` of a plan's run, on device dev, its socket bound with buffers bufs (UdpBuffers: the device's
+	// the endpoint `at` of a plan's run, on device dev, its socket bound with buffers bufs (planning::UdpBuffers: the device's
 	// limits checked)
-	Endpoint(const RunPlan &p, At at, Loop &loop, HostDevice &dev, const UdpBuffers &bufs);
+	Endpoint(const RunPlan &p, At at, Loop &loop, HostDevice &dev, const planning::UdpBuffers &bufs);
 	~Endpoint();
 	Endpoint(const Endpoint &) = delete;
 	Endpoint &operator=(const Endpoint &) = delete;

@@ -13,12 +13,18 @@ add_executable(protocol-tests main.cpp protocol/layout_test.cpp protocol/request
 target_link_libraries(protocol-tests PRIVATE protocol)
 add_test(NAME protocol-tests COMMAND protocol-tests)
 
-# model-tests: the model's parts that need no model file, the device's time charged, what a layout's layers cost
+# model-tests: the model's parts that need no model file, the device's time charged
 add_executable(model-tests main.cpp model/run/graph_cache_test.cpp model/step/inputs_test.cpp model/step/stage_plan_test.cpp
-               model/shard_test.cpp model/costs/layer_costs_test.cpp model/run/pad_test.cpp model/run/host_costs_test.cpp
+               model/shard_test.cpp model/run/pad_test.cpp model/run/host_costs_test.cpp
                model/step/graph_test.cpp)	# last: its threads (OpenMP's) stay, spinning, after it
 target_link_libraries(model-tests PRIVATE model)
 add_test(NAME model-tests COMMAND model-tests)
+
+# planning-tests: the planning on made-up data, no model: the data as a file, what a layout's layers cost a node, their
+# division, a layout's budget
+add_executable(planning-tests main.cpp planning/model_data_test.cpp planning/stage_test.cpp planning/budget_test.cpp)
+target_link_libraries(planning-tests PRIVATE planning)
+add_test(NAME planning-tests COMMAND planning-tests)
 
 # runtime-tests: the runtime's parts that need no model, the device's core, the run's clock
 add_executable(runtime-tests main.cpp runtime/node/allreduce_handoff_test.cpp runtime/node/disk_storage_test.cpp runtime/node/cpu_turns_test.cpp runtime/device_test.cpp
@@ -28,8 +34,8 @@ target_link_libraries(runtime-tests PRIVATE node)
 add_test(NAME runtime-tests COMMAND runtime-tests)
 
 # simulator-tests: the simulator's parts on runs built by hand: the simulated network, the made-up model, what the
-# oracle takes for true
+# oracle takes for true, a run's settings by its plan
 add_executable(simulator-tests main.cpp simulator/cluster/network_test.cpp simulator/cluster/fake_model_test.cpp
-               simulator/oracle/ground_truth_test.cpp)
+               simulator/oracle/ground_truth_test.cpp simulator/run_test.cpp)
 target_link_libraries(simulator-tests PRIVATE simulator)
 add_test(NAME simulator-tests COMMAND simulator-tests)

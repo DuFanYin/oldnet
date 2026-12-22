@@ -18,7 +18,8 @@ struct RunPlan {
 	std::string model;		// model <gguf>: every shard is read from it
 	std::string dir;		// dir <path>: node n's storage is <dir>/n<n>/ (disk_storage.h)
 	// layout <G> <P> <N>: G stages of P shards, N nodes, node n's home shard n mod G*P; store <c>: shards a node's
-	// storage holds at first, its home shard and c - 1 more; node <id> <ip> <port>: node id's endpoint, a UDP socket
+	// storage holds at first, its home shard and c - 1 more; node <id> <ip> <port>: node id's endpoint, a UDP socket;
+	// tables <g,..>|none: the stages whose layers read a table (Layout::table_stages; no line: stage 0)
 	protocol::Layout layout;
 	// link_up_mbit <x> (20), link_down_mbit <x> (100), link_delay_ms <x> (20), link_jitter_ms <x> (2), link_loss <x>
 	// (0.001): a node's link up and down, a datagram's delay from one node to another and its jitter, the datagrams lost

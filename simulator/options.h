@@ -2,10 +2,12 @@
 // many (--suite, --random).
 #pragma once
 #include <cstdint>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "planning/model_data.h"
 #include "protocol/layout.h"
 #include "protocol/settings.h"
 #include "simulator/cluster/config.h"
@@ -23,6 +25,10 @@ struct SimulateOptions {
 	protocol::Settings set;
 	NetConfig net;
 	SimulationConfig host;
+	// --model-data FILE: the planning's data of the model on the run's layout (planning/model_data.h, model-info
+	// --model-data). With it the run's steps in flight and kept are the planning's, as a real node's plan has them
+	// (run.cpp, planned); without, the settings'
+	std::shared_ptr<const planning::ModelData> data;
 	uint64_t seed = 1, other = 0;
 	std::vector<std::string> faults;
 	std::vector<int> slow;

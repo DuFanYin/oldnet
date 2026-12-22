@@ -285,6 +285,7 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
         lines.append(f"memory {node_memory(a):.2f}".rstrip("0").rstrip("."))
     lines += place.pad if place else cpu_lines(a.device)
     lines += [f"set {s.replace('=', ' ', 1)}" for s in a.set]
+    lines += getattr(a, "budget_says", [])      # after --set's: what the budget takes of them (check_budget())
     ip = place.ip if place else (lambda i: "127.0.0.1")
     lines += [f"node {i} {ip(i)} {BASE_PORT + i}" for i in range(a.N)]
     return lines
@@ -327,15 +328,25 @@ def fitting_memory(a, d):
 
 
 def check_budget(a, d):
-    """a node's memory and sockets by the plan (model-info --budget: runtime/node/budget.h), to d/budget.txt: a layout
+    """a node's memory and sockets by the plan (model-info --budget: planning/budget.h), to d/budget.txt: a layout
     whose heaviest node does not fit a node's memory, or whose sockets ask more than the device's limits
     (net.core.rmem_max, wmem_max), is refused here, before anything starts; with --node-mem fits:K, the memory
-    found first (fitting_memory()), and the budget must take K steps in flight. What of a layer the layout splits
-    (its line "splits: S", as model-check --splits takes it)"""
+    found first (fitting_memory()), and the budget must take K steps in flight. The plan's lines from here on say what
+    the budget takes (its lines "plan: ...": the steps in flight and kept, the checkpoint interval, the tables' stages):
+    every process runs by the plan as it reads it, and a node refuses one that says other than its budget takes; the
+    budget in d/budget.txt is that plan's. What of a layer the layout splits (its line "splits: S", as model-check
+    --splits takes it)"""
     if a.node_fits:
         a.node_mem = fitting_memory(a, d)
         print(f"{PROG}: --node-mem fits:{a.node_fits}: {a.node_mem:.2f} MiB", flush=True)
     r = model_budget(a, d)
+    says = [ln[len("plan: "):] for ln in r.stdout.splitlines() if ln.startswith("plan: ")]
+    if r.returncode in (0, 1) and says:
+        a.budget_says = says
+        r = model_budget(a, d)
+        if [ln[len("plan: "):] for ln in r.stdout.splitlines() if ln.startswith("plan: ")] != says:
+            sys.exit(f"{PROG}: the budget of the plan that says what its budget takes ({'; '.join(says)}) takes "
+                     f"other:\n{r.stdout}")
     (d / "budget.txt").write_text(r.stdout + r.stderr)
     give_back(d / "budget.txt")
     if r.returncode == 1:

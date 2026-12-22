@@ -122,9 +122,9 @@ inline Endpoint::At at_of(const RunPlan &p, int id)
 	return a;
 }
 // a process's buffers (a requester's, a test's)
-inline UdpBuffers test_bufs(const RunPlan &p)
+inline planning::UdpBuffers test_bufs(const RunPlan &p)
 {
-	return udp_room(p.net, p.set, p.layout.N, p.dev.sock);
+	return planning::udp_room(p.net, p.set, p.layout.N, p.dev.sock);
 }
 
 // the loop run until done() or s seconds: whether done

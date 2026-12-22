@@ -226,7 +226,7 @@ TEST(checkpoint_bounded)
 	Writes w;
 	const size_t most = 3u << 20;
 	DiskStorage s(d, 0, { 1 }, slow, most);
-	s.start({ reads.done(), w.done() });	// a node's own (runtime/node/budget.h)
+	s.start({ reads.done(), w.done() });	// a node's own (planning/budget.h)
 	CHECK(s.checkpoint_put(at(0, 1), bytes(most / 2, 'a')));
 	CHECK(!s.checkpoint_put(at(0, 2), bytes(most / 2 + 1, 'b')));
 	CHECK(s.checkpoint_put(at(0, 3), bytes(most / 4, 'c')));

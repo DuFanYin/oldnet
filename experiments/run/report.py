@@ -162,7 +162,7 @@ def core_lines(counts, device):
 
 
 def in_flight(d, logs, counts):
-    """what the nodes took in flight against the budget's (budget.txt, runtime/node/budget.h): every node's budget
+    """what the nodes took in flight against the budget's (budget.txt, planning/budget.h): every node's budget
     lines must say the budget's steps_in_flight and retention_steps (the protocol computes no step further ahead:
     protocol/node.h); (lines, ok), nothing for a run whose files do not say"""
     b = Path(d) / "budget.txt"

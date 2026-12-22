@@ -6,23 +6,16 @@
 #include "model/gguf_model.h"
 #include "model/shard.h"
 #include "model/step/stage_plan.h"
+#include "planning/speeds.h"
 
 namespace model {
 
-// What a layout's times are reckoned from: the network (its link, delay, datagrams and core) and the device's memory's
-// bandwidth (GB/s: bytes per ns; 0: not said, reads taken as free)
-struct Speeds {
-	device::NetworkSpec net;
-	double gbs = 0;
-};
+using planning::Speeds;
 
 // The time a step of T tokens of a stage of P nodes a layer waits at an all-reduce (AllreduceSpec, model/step/stage_plan.h)
-// on its busiest node, whole or in slices as the protocol sends it (device/network.h, allreduce_ms_as_sent; handoff: the
+// on its busiest node, whole or in slices as the protocol sends it (planning/speeds.h, of its bytes a token; handoff: the
 // next stage adds it, StagePlan::handoff)
 double allreduce_ms(const Speeds &v, int P, const AllreduceSpec &a, int T, bool handoff = false);
-
-// The time the device's memory takes to read `bytes` bytes (0 with its bandwidth not said)
-double read_ms(const Speeds &v, uint64_t bytes);
 
 // Of model g split over P nodes a layer (P > 1), each family split where at a decode step (a token) its bytes less the
 // largest rank's share (what a node reads less) take its memory longer than the all-reduces the stage plans of all the
