@@ -164,8 +164,8 @@ void Oracle::judge(uint32_t request, const Attempt &ended)
 }
 
 // Does node n have what its record says (Graph::holds, which every node and the coordinator go by)? Of the values of the
-// steps it says it made and of the step it computes, those there are, the tokens, the request, the checkpoints its storage
-// has written
+// steps it says it made and of the step it computes (what its stage hands on and its part of the head's all-reduce too),
+// those there are, the tokens, the request, the checkpoints its storage has written
 void Oracle::says_true(int n, int lane)
 {
 	const SimulatedCluster::SimulatedNode &nd = sim.nodes[(size_t)n];
@@ -210,8 +210,6 @@ void Oracle::says_true(int n, int lane)
 			check(token_name(id, i));
 	}
 	if (r.step != NONE)
-		rounds(r.step);
-	if (r.step != NONE)
 		step(r.step);
 }
 
@@ -241,7 +239,7 @@ void Oracle::idling(int n)
 		const Recipe rc = graph.recipe(t.request(), steps, q, n, i, sim.world.own_allreduces(g));
 		const bool input = !rc.input || k.has(l, *rc.input), rows = !rc.rows || k.has(l, *rc.rows);
 		if (input && rows && idle++ == 0)
-			idle_first = std::format("at {:.3f} node {} (shard {}): request {} step {}", sim.world.queue.now / 1e9, n, q, request, i);
+			idle_first = std::format("at {:.3f} node {} (shard {}): request {} step {}; {}", sim.world.queue.now / 1e9, n, q, request, i, k.waits());
 	}
 }
 
@@ -274,7 +272,17 @@ void Oracle::second()
 		GroundTruth::Reach reach;
 		if (w.lane >= 0 && !w.done)
 			reach = truth.reach(k, w);
-		const bool changed = reach.whole != p.whole || w.attempt.number != p.attempt || (reach.whole || w.lane < 0 ? reach.progress != p.progress : loading);
+		// one in no lane: it can be admitted while a lane is free and its requester reaches the coordinator; its time runs
+		// from then, not from when it began to wait for a lane
+		bool admissible = false;
+		if (w.lane < 0) {
+			const Node &c = *sim.nodes[(size_t)cs.front()].machine.node;
+			for (int l = 0; l < c.lanes(); l++)
+				admissible = admissible || !c.told(l).live();
+			admissible = admissible && sim.net.reach(cs.front(), sim.world.layout.N + (int)k - 1);
+		}
+		const bool changed = (w.lane < 0 && !admissible) || reach.whole != p.whole || w.attempt.number != p.attempt ||
+				     (reach.whole || w.lane < 0 ? reach.progress != p.progress : loading);
 		if (changed || p.since == 0) {
 			p.since = now;
 			p.told = false;
@@ -285,18 +293,12 @@ void Oracle::second()
 		const uint64_t for_ns = now - std::max(p.since, sim.last_fault);
 		if (p.told || for_ns < (reach.whole ? truth.going_by() : truth.repaired_by()))
 			continue;
-		if (w.lane < 0) {	// it waits: for a lane, if none is free
-			const Node &c = *sim.nodes[(size_t)cs.front()].machine.node;
-			bool free = false;
-			for (int l = 0; l < c.lanes(); l++)
-				free = free || !c.told(l).live();
-			if (!free || !sim.net.reach(cs.front(), sim.world.layout.N + (int)k - 1))
-				continue;
+		if (w.lane < 0)
 			stuck.push_back(std::format("at {:.3f} request {}: a lane is free, and it is not admitted for {:.0f} s", now / 1e9, k, for_ns / 1e9));
 		else if (reach.whole && reach.next < 0)		// no step is left to make: what stands still is the tokens' way to the requester
 			stuck.push_back(std::format("at {:.3f} request {}: its last step is made, and its requester has not all its tokens for {:.0f} s", now / 1e9, k,
 						    for_ns / 1e9));
-		} else if (reach.whole)
+		else if (reach.whole)
 			stuck.push_back(std::format("at {:.3f} request {}: it can go on to its last step, and has not gone on for {:.0f} s; node {} can make step {} now: {}", now / 1e9, k,
 						    for_ns / 1e9, reach.next, reach.next_step, sim.nodes[(size_t)reach.next].machine.node->waits()));
 		else

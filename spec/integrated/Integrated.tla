@@ -17,7 +17,7 @@
 (*                                                                         *)
 (* One concept says when. A value is lost when no believed node holds it   *)
 (* and it will not be made again, by how it is made: a shard's part, when  *)
-(* its shard will not make the step again; what every node of a stage      *)
+(* no node of its shard will make the step; what every node of a stage     *)
 (* makes, when no shard of the stage will; a sum, when one of its parts is *)
 (* lost. A node whose next step needs a lost value cannot progress. A      *)
 (* shard none of whose nodes can progress, nor could from the attempt's    *)
@@ -158,16 +158,34 @@ WorksFrom(w, n) == IF w.attempt[n] = w.current /\ w.cache[n] # NONE THEN w.cache
 \* moves only forward in an attempt but at a fault.
 ShardProgress(w, q) == MaxOf({w.start} \cup {WorksFrom(w, n) : n \in {m \in Nodes : Believed(w, m) /\ Serves(w, m, q)}})
 
-\* shard q will make its part (or, with one shard a stage, the sum) of step i in the attempt: its progress is
-\* before step i. A node behind it takes the KV cache there; it does not count on the steps
-\* in between being made again.
-WillMake(w, q, i) == ShardProgress(w, q) < i
+\* the lowest progress, which the coordinator tells
+LowestProgress(w) == MinOf({ShardProgress(w, q) : q \in Shards})
+
 \* a coordinator is up to tell the nodes: the one outside, or a node that holds the role
 Tells(w) == ~ROLE \/ \E c \in w.role : IsUp(w, c)
 
+\* the low watermark: the greatest lowest progress told in the attempt (a node takes only a greater one); it starts
 \* at the attempt's start and does not go back in it, when a fault takes a shard's progress back. While no
 \* coordinator is up to tell it, it stays where it was told last
 LowWatermark(w) == IF Tells(w) THEN MaxOf({w.told, LowestProgress(w)}) ELSE w.told
+
+\* shard q is still to come to step i in the attempt: its progress is before it. What a stage still needs of the
+\* stage before is told by how far its shards have come: a node behind its shard's progress may take the KV cache
+\* there.
+ToCome(w, q, i) == ShardProgress(w, q) < i
+
+\* node n goes on by computing: it works from no more than the retention before the low watermark, so that what
+\* its next step takes is kept. A node left behind takes a KV cache farther on, or waits for the next attempt.
+GoesOn(w, n) == WorksFrom(w, n) >= LowWatermark(w) - K
+
+\* shard q will make its part (or, with one shard a stage, the sum) of step i in the attempt: a believed node of
+\* it that goes on works from before step i; or no believed node serves it and the attempt's start is before step i
+\* (the node assigned to it will work from there). Node by node: how far one node has come says nothing of what
+\* another holds or is still to make. (The evidence of each node is of its own age: a node that took a KV cache is
+\* heard at its new step before the node that made the steps up to it is.)
+WillMake(w, q, i) ==
+    LET Q == {n \in Nodes : Believed(w, n) /\ Serves(w, n, q)}
+    IN IF Q = {} THEN w.start < i ELSE \E n \in Q : WorksFrom(w, n) < i /\ GoesOn(w, n)
 
 \* a value is lost when no believed node holds it and it will not be made again, by how it is made: a shard's part,
 \* by the shard at the step; what every node of a stage makes, by any shard of the stage at the step; a sum, of its
@@ -190,8 +208,8 @@ CanProgressFrom(w, q, j) ==
        \/ \A q2 \in ShardsOf(StageOf(q)) \ {q} : ~PartLost(w, q2, j + 1, 0)
 
 \* what stage g hands on after step i is still to be used: on the last stage, a token not yet collected;
-\* otherwise a shard of the next stage will make step i
-OutputUsed(w, g, i) == IF g = LAST THEN i >= w.collected ELSE \E q \in ShardsOf(g + 1) : WillMake(w, q, i)
+\* otherwise a shard of the next stage is still to come to step i
+OutputUsed(w, g, i) == IF g = LAST THEN i >= w.collected ELSE \E q \in ShardsOf(g + 1) : ToCome(w, q, i)
 
 \* what stage g hands on after step i: on the last stage the token; before it what every node of the stage makes,
 \* and with several shards a stage the handoff's sum
@@ -202,13 +220,6 @@ HandsOn(g, i) == IF g = LAST THEN {Sum(LAST, i, 0)} ELSE {Handed(g, i)} \cup (IF
 MustMake(w, q, i) ==
     /\ OutputUsed(w, StageOf(q), i)
     /\ \E v \in HandsOn(StageOf(q), i) : ~HeldBelieved(w, v) /\ (v[1] = "sum" => ~HeldBelieved(w, Part(q, i, v[4])))
-
-\* the lowest progress, which the coordinator tells
-LowestProgress(w) == MinOf({ShardProgress(w, q) : q \in Shards})
-
-\* the low watermark: the greatest lowest progress told in the attempt (a node takes only a greater one); it starts
-\* at the attempt's start and does not go back in it, when a fault takes a shard's progress back
-LowWatermark(w) == MaxOf({w.told, LowestProgress(w)})
 
 \* node n of shard q can progress toward step i0: it works from before step i0 (its KV cache, or with none the
 \* attempt's start, which it can have), and neither the next step's input nor its sum is lost

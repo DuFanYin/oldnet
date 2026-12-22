@@ -18,7 +18,6 @@ TEST(settings)
 	CHECK(!set_setting(s, "datagram_max", "1200") && !set_setting(s, "link_up_mbit", "20") && !set_setting(s, "relay", "1"));
 	CHECK(!set_setting(s, "no_such", "1"));
 	for (const char *n : { "tick_ms", "poll_ms", "failure_timeout_ms", "ask_again_ms", "up_mbit", "retention_steps", "steps_in_flight",
-			       "chunk_len", "n_ctx", "checkpoint_every", "attempts_most", "order_asked", "requests_at_once", "requesters_heard", "window_kb", "range_kb" })
 			       "chunk_len", "n_ctx", "checkpoint_every", "attempts_most", "order_asked", "requests_at_once", "requesters_heard", "range_kb",
 			       "catch_up", "checkpoint_copies", "asks_kept", "allreduce_slices", "sent_twice" })
 		CHECK(set_setting(s, n, "3"), n);

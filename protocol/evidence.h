@@ -1,15 +1,19 @@
 // What a node has heard of the others (the spec's world w, as one node sees it). A node is heard only through its
 // echo of this node's stamp: what it said is as old as the echo at most, a bound the node knows. It is believed (fresh)
-// while that bound is within the timeout; absent once asked and not heard for longer, the one timeout. Neither, it
-// says nothing either way: a value it may hold is not counted on, nor counted lost. What a node says before it echoes
-// anything (the first this node hears of it) is kept as it said it, of an age not known, until a datagram with an echo
-// comes: a hint of whom to ask, never evidence. An echo is of this endpoint's clock only in its life (Stamp): one of a
-// stamp of another life is none. A datagram carries as many of the sender's lanes as fit, so what it said of each lane
-// has an echo of its own.
+// while that bound is within the timeout. It is asked by a datagram that asks for an answer, and has answered once it
+// echoes that datagram's stamp or a later one: absent, asked and not answered for the timeout, the one time that judges a
+// fault; quiet, not answered for a few times what an answer takes (no value is asked of it meanwhile). An ask not
+// answered is asked again, twice as long after each, so that no loss of a datagram or two makes a node absent. Neither
+// fresh nor absent, a node says nothing either way: a value it may hold is not counted on, nor counted lost. What a
+// node says before it echoes anything (the first this node hears of it) is kept as it said it, of an age not known, until
+// a datagram with an echo comes: a hint of whom to ask, never evidence. An echo is of this endpoint's clock only in its
+// life (Stamp): one of a stamp of another life is none. A datagram carries as many of the sender's lanes as fit, so what
+// it said of each lane has an echo of its own.
 #pragma once
-#include <array>
+#include <algorithm>
 #include <cstdint>
 #include <map>
+#include <set>
 #include <vector>
 
 #include "protocol/datagram.h"
@@ -26,7 +30,9 @@ struct Heard {
 };
 
 struct Entry {
-	uint64_t asked = 0;	// first asked since it was last fresh (0: not)
+	uint64_t asked = 0;	// the stamp of the earliest ask of it not answered (0: none)
+	uint64_t last_ask = 0;	// ... of the latest ask of it (0: never asked)
+	uint32_t asks_since = 0;	// asks after `asked`: the next comes twice as long after as the one before
 	uint64_t echo = 0;	// the latest of this node's stamps it echoed, its clock in its life (0: none)
 	Stamp stamp;		// ... its own stamp in that datagram
 	Stamp theirs;		// its latest stamp heard: echoed back to it
@@ -48,14 +54,20 @@ struct Change {
 	explicit operator bool() const { return stands; }
 };
 
+// one of the candidates a classifier takes for something (Evidence::classified), and the kind it is of
+struct Classified {
+	int32_t node = -1;	// (-1: none)
+	int kind = 0;
+};
+
 class Evidence {
 public:
-	Evidence(uint64_t timeout, int32_t nodes, int lanes) : timeout(timeout), nodes(nodes), lanes(lanes) {}
-	const uint64_t timeout;
 	// times: the timetable; nominal: the condition of a link by its profile; nodes: how many, an endpoint from there on a
 	// requester; lanes: what a node says of
 	Evidence(const Timing &times, const Link &nominal, int32_t nodes, int lanes)
 		: times(times), timeout(times.timeout), poll(times.poll), nodes(nodes), lanes(lanes), nominal(nominal)
+	{
+	}
 	const Timing times;
 	const uint64_t timeout, poll;	// (the timetable's: how long what a node said of itself stands before it is asked again)
 	const int32_t nodes;
@@ -80,13 +92,19 @@ public:
 	bool absent(int32_t x, uint64_t now) const
 	{
 		auto it = seen.find(x);
-		return it != seen.end() && !fresh(x, now) && it->second.asked != 0 && now - it->second.asked > timeout;
+		return it != seen.end() && time_unanswered(it->second, now) > timeout;
 	}
+	bool quiet(int32_t x, uint64_t now) const
+	{
+		auto it = seen.find(x);
 		return it != seen.end() && time_unanswered(it->second, now) > times.quiet_after(link(x));
+	}
 	// The condition of the link to x: the profile's, to every one. (The one place that will say otherwise, once a node
 	// measures its links: every number of the timetable that goes by the peer is asked with this)
 	const Link &link(int32_t) const { return nominal; }
 	const Entry *fresh_entry(int32_t x, uint64_t now) const { return fresh(x, now) ? &seen.at(x) : nullptr; }
+	// ... and it answers: one a value is asked of by what it said
+	const Entry *answering_entry(int32_t x, uint64_t now) const { return fresh(x, now) && !quiet(x, now) ? &seen.at(x) : nullptr; }
 	// what x said of the lane (a requester: of its request), as fresh as fresh says of x itself (none: it is not)
 	const Heard *fresh_said(int32_t x, int lane, uint64_t now) const
 	{
@@ -108,15 +126,37 @@ public:
 		return all_nodes(but, now, [&](int32_t x, const Entry &e) { return fresh_said(x, e, lane, now) != nullptr; });
 	}
 
-	// x is asked now: from now it may be judged absent, unless it is fresh
-	void asking(int32_t x, uint64_t now)
+	// x is asked, by the datagram of this stamp: it may be judged absent from then, until it answers
+	void asking(int32_t x, uint64_t stamp)
 	{
 		Entry &e = seen[x];
-		if (!fresh(x, now) && e.asked == 0)
+		e.last_ask = stamp;
+		if (e.asked != 0) {
+			e.asks_since++;
+			return;
+		}
+		e.asked = stamp;
+		e.asks_since = 0;
+		unanswered_endpoints.insert(x);
+	}
+	// a requester is not asked (it speaks while it is there): one not heard lately is judged from now on by whether it
+	// speaks again
+	void judge_from(int32_t x, uint64_t now)
+	{
+		Entry &e = seen[x];
+		if (e.asked == 0 && !fresh(x, now))
 			e.asked = now;
 	}
-	// newest by its echo (then its own stamp) stands. True: a newer one of itself
-	bool heard(const Datagram &d, uint64_t now)
+	// d, not heard yet (heard), answers an ask its sender was taken as absent by, in the life it had: the network was cut,
+	// its process was not gone
+	bool refutes_absence(const Datagram &d, uint64_t now) const
+	{
+		auto it = seen.find(d.from);
+		if (it == seen.end())
+			return false;
+		const Entry &e = it->second;
+		return e.asked != 0 && d.echo.t >= e.asked && time_unanswered(e, now) > timeout && e.theirs.t != 0 && e.theirs.life == d.stamp.life;
+	}
 	// a datagram heard of d.from at `now`, its echo this endpoint's (own_echo): of what it says of itself, and of each
 	// lane, the newest by its echo (then its own stamp) stands; an echo of an ask's stamp or a later one answers the ask
 	// (one sent after it stands). What it changed of what is known of its sender (Change)
@@ -132,14 +172,20 @@ public:
 			c.life = true;
 		}
 		e.theirs = std::max(e.theirs, d.stamp);
+		if (e.asked != 0 && d.echo.t >= e.asked) {
+			e.asked = e.last_ask > d.echo.t ? e.last_ask : 0;
+			e.asks_since = 0;
+			if (e.asked != 0)
+				unanswered_endpoints.insert(d.from);
+			else
+				unanswered_endpoints.erase(d.from);
+		}
 		auto newer = [&](uint64_t echo, const Stamp &stamp) {	// with no echo, a hint: until one comes with one
 			if (d.echo.t == 0)
 				return echo == 0 && d.stamp > stamp;
 			return d.echo.t > echo || (d.echo.t == echo && d.stamp > stamp);
 		};
 		for (const Section &s : d.sections)
-		if (d.echo.t != 0 && now - d.echo.t <= timeout)
-			e.asked = 0;
 			if (const size_t k = node ? s.lane : 0; k < e.said.size() && newer(e.said[k].echo, e.said[k].stamp)) {
 				Heard &h = e.said[k];
 				if (k < 64 && (!within(h.echo, now) || h.told != s.told || h.rec != s.rec))
@@ -159,8 +205,49 @@ public:
 		c.answers = answered != (within(e.echo, now) && time_unanswered(e, now) <= times.quiet_after(link(d.from)));
 		return c;
 	}
+	// every node taken as absent is as one never asked: what it was judged by is void (refutes_absence). Them
+	std::vector<int32_t> forget_absences(uint64_t now)
+	{
+		std::vector<int32_t> out;
+		for (auto &[x, e] : seen)
+			if (x < nodes && time_unanswered(e, now) > timeout) {
+				e.asked = e.last_ask = 0;
+				e.asks_since = 0;
+				unanswered_endpoints.erase(x);
+				out.push_back(x);
+			}
+		return out;
+	}
+	// The asks not answered whose next is due, each twice as long after the one before; one taken as absent is asked no
+	// more by itself (a value asked of it, or its turn, asks it). ask(x): x is asked about itself by a datagram (asking)
+	template <class Ask> void repeat_unanswered_asks(uint64_t now, Ask ask)
+	{
+		for (auto it = unanswered_endpoints.begin(); it != unanswered_endpoints.end();) {
+			const int32_t x = *it;
+			const Entry &e = seen.at(x);
+			if (e.asked == 0 || time_unanswered(e, now) > timeout) {
+				it = unanswered_endpoints.erase(it);
+				continue;
+			}
+			++it;
 			if (now >= e.last_ask && now - e.last_ask >= ask_interval(x, e))
+				ask(x);
+		}
+	}
+	// it is time to ask x about itself: it was never asked; or asked and not answered, twice as long after each ask (a
+	// timeout at most: so one taken as absent is asked, and heard again); or it answered, a poll period ago (what it says
+	// may have changed)
+	bool ask_due(int32_t x, uint64_t now) const { return ask_due(x, now, poll); }
+	// ... or, asked for a value by its name, `again` after it answered: the value may have been made since
+	bool ask_due(int32_t x, uint64_t now, uint64_t again) const
+	{
+		auto it = seen.find(x);
+		if (it == seen.end() || it->second.last_ask == 0)
+			return true;
+		const Entry &e = it->second;
+		return now >= e.last_ask && now - e.last_ask >= (e.asked != 0 ? ask_interval(e) : again);
 		return now >= e.last_ask && now - e.last_ask >= (e.asked != 0 ? ask_interval(x, e) : poll);
+	}
 	// the coordinator a node heard (its entry e) follows is there, as far as this one can tell: it does not take it as
 	// absent, or the node heard it later than it took it so (one cut off hears of it by those that are not)
 	bool follows_one_there(const Entry &e, uint64_t now) const
@@ -179,31 +266,88 @@ public:
 		auto it = seen.find(x);
 		return it == seen.end() ? Stamp{} : it->second.theirs;
 	}
-	// Whom to ask for a value of the lane (-1: of no lane), of the candidates (the asker not among them): one that holds
-	// it by its record, else one that makes it, else one not heard lately (it may hold it), else one taken as absent
-	// (asking it is how it is heard again), else one whose record says it neither holds it nor makes it (it cannot, as its
-	// record stands): each kind before the next, so that a candidate that says it cannot never keeps one that may from
-	// being asked. Of several alike, the one at `turn`. -1: no candidate
-	template <class Holds, class Makes>
-	int32_t whom_to_ask(const std::vector<int32_t> &xs, int lane, uint64_t now, Holds holds, Makes makes, uint32_t turn) const
+	// x, if it answers and says of the lane (-1: of no lane): what it said is gone by (none: it is not such a node)
+	const Entry *answering_on(int32_t x, int lane, uint64_t now) const
 	{
-		std::array<std::vector<int32_t>, 5> by;
+		const Entry *e = answering_entry(x, now);
+		return e && lane >= 0 && x < nodes && !fresh_said(x, *e, lane, now) ? nullptr : e;
+	}
+	// One of the candidates xs (the asker not among them; in the layout's order) that a classifier takes for something:
+	// kind_of(x, entry) gives the kind and the rank of one that answers and says of the lane (kind 0: nothing; a greater
+	// kind before a lesser); the asker's own (its counterpart by the layout, Graph::counterpart; -1: none) that says
+	// nothing of the lane and is not quiet is of the kind own_silent. Of those of the greatest kind: the node asked last
+	// (asked_last) while it is one of them, whatever its rank, so that a value comes of one node; else of those of the
+	// greatest rank its own, so that the askers of a value ask each another node and no node's link up carries the value
+	// twice while another's is idle; without it, the one at `turn` among them: an asker whose own will do stays with it
+	// whoever else it hears of, and those whose own will not are spread over the others. The order among nodes is the
+	// layout's, never what their records say of how far each is next to another: a record is as old as the last datagram
+	// of its node, and such a comparison would rank the nodes by how lately each was heard.
+	template <class KindOf>
+	Classified classified(const std::vector<int32_t> &xs, int lane, uint64_t now, KindOf kind_of, int32_t asked_last, uint32_t turn,
+			      int32_t own = -1, int own_silent = 0) const
+	{
+		Classified c;
+		int32_t rank = 0;
+		bool last_is_one = false;	// the node asked last is of the kind taken (c.kind)
+		std::vector<int32_t> best;	// those of that kind, of the greatest rank
 		for (int32_t x : xs) {
-			const Entry *e = fresh_entry(x, now);
-			if (e && lane >= 0 && !fresh_said(x, *e, lane, now))
-				e = nullptr;
-			by[e ? (holds(x, *e) ? 0 : makes(x, *e) ? 1 : 4) : absent(x, now) ? 3 : 2].push_back(x);
+			const Entry *e = answering_on(x, lane, now);
+			if (!e && (x != own || quiet(x, now)))
+				continue;
+			const std::pair<int, int32_t> k = e ? kind_of(x, *e) : std::pair<int, int32_t>{ own_silent, 0 };
+			if (k.first == 0 || k.first < c.kind)
+				continue;
+			if (k.first > c.kind) {
+				c.kind = k.first;
+				rank = k.second;
+				last_is_one = false;
+				best.clear();
+			}
+			last_is_one = last_is_one || x == asked_last;
+			if (k.second > rank) {
+				rank = k.second;
+				best.clear();
+			}
+			if (k.second == rank)
+				best.push_back(x);
 		}
-		for (const std::vector<int32_t> &c : by)
-			if (!c.empty())
-				return c[turn % c.size()];
-		return -1;
+		if (!best.empty())
+			c.node = last_is_one ? asked_last : std::find(best.begin(), best.end(), own) != best.end() ? own : best[turn % best.size()];
+		return c;
+	}
+	// The candidate to ask next, whatever each is taken for: the one it is time to ask (ask_due) that was asked longest
+	// ago, those never asked first, from `turn` on, and before them `hint` (a node likely to hold what is asked). By who
+	// was asked last, not by what each said, which may change at every answer: every candidate is asked in its turn.
+	// again: how long after it answered a candidate is asked again (about itself: a poll period; for a value by its
+	// name: what an answer takes, so that each candidate is asked for it once a turn through them all). -1: none is due
+	int32_t next_to_ask(const std::vector<int32_t> &xs, uint64_t now, uint32_t turn, int32_t hint, uint64_t again) const
+	{
+		if (hint >= 0 && std::find(xs.begin(), xs.end(), hint) != xs.end() && ask_due(hint, now, again))
+			return hint;
+		int32_t next = -1;
+		uint64_t oldest = UINT64_MAX;
+		for (size_t k = 0; k < xs.size(); k++) {
+			const int32_t x = xs[(k + turn) % xs.size()];
+			if (!ask_due(x, now, again))
+				continue;
+			auto it = seen.find(x);
+			if (const uint64_t t = it == seen.end() ? 0 : it->second.last_ask; t < oldest) {
+				oldest = t;
+				next = x;
+			}
+		}
+		return next;
 	}
 
 private:
 	const Link nominal;
+	std::set<int32_t> unanswered_endpoints;	// those asked by a datagram and not answered, until taken as absent
+
 	// an echo is within the timeout: what came with it is believed
 	bool within(uint64_t echo, uint64_t now) const { return echo != 0 && now - echo <= timeout; }
+	// how long e's earliest ask has had no answer (0: none has none)
+	uint64_t time_unanswered(const Entry &e, uint64_t now) const { return e.asked != 0 && now > e.asked ? now - e.asked : 0; }
+	// from its latest ask to the next: what an answer takes, twice as long after each, a timeout at most
 	uint64_t ask_interval(int32_t x, const Entry &e) const { return std::min(times.ask_again(link(x)) << std::min<uint32_t>(e.asks_since, 20), timeout); }
 	template <class Said> bool all_nodes(int32_t but, uint64_t now, Said said) const
 	{
@@ -216,7 +360,6 @@ private:
 			if (it == seen.end() || it->first != x)
 				return false;	// not asked yet
 			const Entry &e = it->second;
-			if (is_fresh ? !said(x, e) : e.asked == 0 || now - e.asked <= timeout)
 			if (within(e.echo, now) ? !said(x, e) : time_unanswered(e, now) <= timeout)
 				return false;
 		}

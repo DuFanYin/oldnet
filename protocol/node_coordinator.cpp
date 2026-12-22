@@ -19,12 +19,11 @@ void Node::poll(int32_t x)
 	d.asking = true;
 	d.guests = gs;
 	send(x, std::move(d));
-	if (layout.is_node(x) && !ev.fresh(x, now))
-		role_->unheard[x].at = now;
 }
 
 // every node asked once each half timeout, a few at a time (all at once as it takes the role: Role::poll_now): a tick's
-// share of a period's polls; and those not heard since, again
+// share of a period's polls. One that does not answer is asked again as any node asked is (Evidence::repeat_unanswered_asks),
+// until heard or taken as absent: what it decides waits for them (Evidence::settled)
 void Node::coordinate()
 {
 	Role &r = *role_;
@@ -38,17 +37,6 @@ void Node::coordinate()
 	}
 	if (k == layout.N)
 		r.poll_time = now;
-	for (auto it = r.unheard.begin(); it != r.unheard.end();) {
-		if (ev.fresh(it->first, now) || ev.absent(it->first, now)) {
-			it = r.unheard.erase(it);
-			continue;
-		}
-		if (now - it->second.at >= ms_ns(set.ask_again_ms) << std::min<uint32_t>(it->second.times, 5)) {
-			it->second.times++;
-			poll(it->first);
-		}
-		++it;
-	}
 }
 
 std::vector<Believed> Node::believed(const Lane &l) const
@@ -89,8 +77,9 @@ void Node::decide()
 		if (l.run && l.run->req)
 			decide_on(l);
 		if (const int32_t x = l.told.request().requester; l.told.live() && !ev.fresh(x, now)) {
-			ev.asking(x, now);
-			if (ev.heard_of(x))
+			if (!ev.heard_of(x))
+				ev.judge_from(x, now);
+			else if (ev.ask_due(x, now))
 				poll(x);
 		}
 	}
@@ -102,7 +91,6 @@ void Node::decide()
 void Node::decide_on(Lane &l)
 {
 	Told &told = l.told;
-	if (const auto c = v.advance(); c && *c > told.completed) {
 	View v(graph, l.run->steps, told, l.terms.retention_steps, believed(l));
 	if (const auto c = v.advance(switches.checkpoint_copies); c && *c > told.completed) {
 		net.log(std::format("node {}: request {}: checkpoint {} completed", id, told.request().str(), *c));

@@ -22,6 +22,16 @@ int32_t View::progress(int32_t q) const
 	return p;
 }
 
+bool View::will_make(int32_t q, int32_t i) const
+{
+	if (serving(q).empty())
+		return told.attempt.start < i;
+	for (const Believed &n : serving(q))
+		if (works_from(*n.rec) < i && goes_on(*n.rec))
+			return true;
+	return false;
+}
+
 int32_t View::lowest() const
 {
 	int32_t lo = INT32_MAX;
@@ -124,7 +134,7 @@ bool View::output_used(int g, int32_t i) const
 	if (g == graph.LAST())
 		return i >= told.collected;
 	for (int32_t q : graph.shards_of(g + 1))
-		if (will_make(q, i))
+		if (to_come(q, i))
 			return true;
 	return false;
 }
@@ -170,16 +180,32 @@ bool View::stalled(int32_t q) const
 	return true;
 }
 
-std::optional<int32_t> View::advance() const
+std::optional<int32_t> View::advance(bool copies) const
 {
-	std::map<int32_t, std::set<int32_t>> shards_at;	// a checkpoint's step: the shards a believed node stores it of
-	for (const Believed &n : believed)
+	struct Checkpoint {
+		std::set<int32_t> shards, copied;	// the shards a believed node stores it of; ... a node not on the shard (a copy)
+	};
+	std::map<int32_t, Checkpoint> at;	// by a checkpoint's step
+	std::set<int32_t> copies_kept;		// the shards a believed node not on them keeps copies of
+	const std::vector<std::set<int>> &stores = graph.layout.stores;
+	for (const Believed &n : believed) {
+		auto off_shard = [&](int32_t q) { return n.self->role || n.self->shard != q; };
 		for (const auto &[q, c] : n.rec->stored)
-			if (c > told.completed && c < told.collected)
-				shards_at[c].insert(q);
-	for (auto it = shards_at.rbegin(); it != shards_at.rend(); ++it)
-		if ((int)it->second.size() == graph.layout.S)
+			if (c > told.completed && c < told.collected) {
+				at[c].shards.insert(q);
+				if (off_shard(q))
+					at[c].copied.insert(q);
+			}
+		if (copies && n.node < (int32_t)stores.size())
+			for (int32_t q : stores[(size_t)n.node])
+				if (off_shard(q))
+					copies_kept.insert(q);
+	}
+	for (auto it = at.rbegin(); it != at.rend(); ++it) {
+		const Checkpoint &c = it->second;
+		if ((int)c.shards.size() == graph.layout.S && std::includes(c.copied.begin(), c.copied.end(), copies_kept.begin(), copies_kept.end()))
 			return it->first;
+	}
 	return std::nullopt;
 }
 

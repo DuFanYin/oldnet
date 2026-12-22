@@ -34,7 +34,9 @@ failed by mistake (misjudged) and heard again later; a node hears of a new attem
 | concept | definition |
 |---|---|
 | a shard's progress | the farthest step a believed node of it works from in the attempt; the attempt's start for a shard no believed node serves (`ShardProgress`) |
-| a shard will make step `i` | its progress is before `i` (`WillMake`) |
+| a shard is still to come to step `i` | its progress is before `i` (`ToCome`): what a stage still needs of the stage before |
+| a node goes on by computing | it works from no more than the retention before the low watermark, so what its next step takes is kept (`GoesOn`) |
+| a shard will make step `i` | a believed node of it that goes on works from before `i`; or none serves it and the attempt's start is before `i` (`WillMake`). Node by node: how far one node has come says nothing of what another holds or is still to make |
 | the low watermark | the greatest lowest progress of the shards the coordinator told in the attempt: it starts at the attempt's start and does not go back in it when a fault takes a shard's progress back (`LowWatermark`, `told`). A value of step `i` is kept while `i > LowWatermark - K`, on every node, whichever shard it is on now (`InRetention`, `Retains`). Only a coordinator tells it: while none is up it stays where it was told last (`Tells`) |
 | a step in flight | a node computes step `i` only while `i <= LowWatermark + J` (`InFlight`): its memory holds that many steps' values. So without a coordinator the nodes come to a halt `J` steps past the low watermark, until one takes the role over |
 | a lost value | no believed node holds the value and it will not be made again, by how it is made: a shard's part, when its shard will not make the step again; what every node of a stage makes, when no shard of the stage will; a sum, when one of its parts is lost. Stage 0's input of step `i` never is once `T(i - 1)` is collected (`PartLost`, `HandedLost`, `SumLost`, `InputLost`, `TokenCollected`) |

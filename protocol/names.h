@@ -22,6 +22,8 @@ constexpr int32_t EMPTY = -1;		// the empty KV cache, the step before the first
 constexpr int32_t no_token = -1;
 constexpr uint8_t handoff_round = 254;	// the handoff: a stage before the last ends its step with its parts, the next adds them
 constexpr uint8_t head_round = 255;	// the head's: every shard's best token of its rows of the head
+constexpr int32_t steps_asked_ahead = 2;	// a node asks for the inputs of so many steps past the one it works from
+constexpr uint8_t packed_round = 1;	// a snapshot's: as the node packed it of its own KV cache (0: as its storage holds it)
 
 // A request's name: who asks it, and that one's own count of its requests. Its requester names it, so no two requests
 // have one name; their order only breaks a tie (Told::key)
@@ -42,7 +44,9 @@ enum class Kind : uint8_t {
 			// ... and their slices (an all-reduce in slices, Node::sliced): A(q, j, i)/r, slice r of what q's part adds,
 			// q's own bytes first if q is of rank r; S(g, j, i)/r, the same slice of the sum, which the adding stage's
 			// shard of rank r makes (protocol/reduce.h)
-	snapshot,	// X(q, i, by): shard q's KV cache after step i as node `by` packed it (a node's packing is its own)
+	snapshot,	// X(q, i, by): shard q's KV cache after step i as node `by`'s storage holds it; X(q, i, by)*, as `by` packed
+			// it of its own KV cache (round packed_round; asked with no step: as it is). A node's packing is its own,
+			// and a storage may hold another's: two names, so that each is the same bytes whenever it is given
 	weights,	// W(q, r): range r of shard q's weights, the same bytes in every storage that holds q; of no request
 	rows,		// R(g, i): step i's rows of the tables stage g reads, the same bytes in every storage that holds them
 };
@@ -96,6 +100,7 @@ inline Name slice_name(Name n, int rank)
 	return n;
 }
 inline Name snapshot_name(const RequestId &r, int32_t q, int32_t i, int32_t by) { return name_of(r, Kind::snapshot, 0, q, i, by); }
+inline Name packed_name(const RequestId &r, int32_t q, int32_t i, int32_t by) { return name_of(r, Kind::snapshot, packed_round, q, i, by); }
 inline Name weights_name(int32_t q, int32_t range) { return name_of(RequestId{}, Kind::weights, 0, q, range); }
 inline Name rows_name(const RequestId &r, int32_t g, int32_t i) { return name_of(r, Kind::rows, 0, g, i); }
 
@@ -178,10 +183,12 @@ struct LaneRecord {
 	Attempt attempt;		// the attempt it follows
 	int32_t cache = NONE;		// its KV cache: after this step
 	int32_t since = NONE;		// ... taken after this step: it made the values of the steps after
-	// the step it computes (NONE: none), and of it the last all-reduce whose part it made (-1: none yet): it holds those
-	// parts, and the sums of the all-reduces before
+	// the step it computes (NONE: none), and of it the last all-reduce whose part it made (-1: none yet; at the last stage
+	// the head's, head_round, once its part of it is made): it holds those parts, and the sums of the all-reduces before
 	int32_t step = NONE;
 	int32_t round = -1;
+	bool handed = false;		// ... and what its stage hands on of that step is made (at the last stage: the head's input):
+					// it holds it, and the sum of every all-reduce of its stage
 	int32_t tokens = 0;		// the tokens it has, from the first, one after another
 	bool prompt = false;		// it has the request
 	std::vector<std::pair<int32_t, int32_t>> stored;	// the request's checkpoints its storage holds: (shard, step)

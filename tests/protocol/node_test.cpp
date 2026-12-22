@@ -1,7 +1,10 @@
 // Tests of a node (protocol/node.h) alone, fed datagrams by hand: it takes the values of the request in its lane and of
 // no other, whatever comes late; a lane's next request finds nothing of the one before, on it or on its compute side.
+// A sum it lacks is asked of a node that holds it before a part of it that is only to be made. With asks not kept, a value
+// is asked of the nodes that may hold it, each in its turn.
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <map>
 #include <string>
 #include <vector>
@@ -59,26 +62,27 @@ Settings with(int Settings::*setting, int value)
 	return s;
 }
 
-// two stages of one shard, five nodes, requesters from 5 on; node 1 on the last stage; node 4 the coordinator
+// two stages of one shard, five nodes, requesters from 5 on; node 1 on the last stage; node 4 the coordinator. Or
+// another layout, the node on its home shard, the last node the coordinator
 struct OneNode {
-	const Layout layout = block_layout(2, 1, 5, 1);
+	const Layout layout;
+	const int coordinator;
 	Settings set;
 	Net net;
 	Compute compute;
 	NodeStorage storage;
-	Node node{ layout, set, 1, net, compute, storage };
+	Node node;
 	uint64_t t = 1000000;
-	Datagram said;		// what node 4 says
+	Datagram said;		// what the coordinator says
 
-	OneNode()
 	explicit OneNode(const Layout &of = block_layout(2, 1, 5, 1), int id = 1, const Settings &s = {})
 		: layout(of), coordinator(of.N - 1), set(s), node{ layout, set, id, net, compute, storage }
 	{
-		node.start(t, Life{ 1, 1 }, { 1 });
+		node.start(t, Life{ 1, 1 }, { id % layout.S });
 		node.loaded(t, compute.epoch, true);
-		said.from = 4;
+		said.from = coordinator;
 		said.self.role = true;
-		said.self.coordinator = 4;
+		said.self.coordinator = coordinator;
 		said.sections.resize(1);
 		said.sections[0].lane = 0;
 		said.sections[0].rec.prompt = true;
@@ -86,7 +90,7 @@ struct OneNode {
 	void hears()
 	{
 		said.stamp = Stamp{ Life{ 1, 4 }, t += 1000000 };
-		node.message(t, 4, encode(said));
+		node.message(t, coordinator, encode(said));
 	}
 	void piece(const Name &n, const std::vector<char> &bytes)
 	{
@@ -132,6 +136,9 @@ TEST(node_takes_its_lanes_requests)
 		const StepJob &j = o.compute.jobs[0];
 		CHECK(j.run.no == 1 && j.run.request == a && j.step == 0 && j.tokens == (std::vector<int32_t>{ 11 }) && j.hidden == std::vector<char>(4, 'a'));
 	}
+	// the step ends with the head's all-reduce, with one shard a stage too: its sum is asked for while the step runs, of
+	// the other node of its shard
+	CHECK(o.net.asked(3, sum_name(a, 1, head_round, 0)));
 	o.node.done(o.t, o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0, StepResult{ true, 33 });
 	CHECK(o.node.record(0).cache == 0 && o.node.tokens(0) == (std::map<int32_t, int32_t>{ { 0, 33 } }));
 
@@ -142,7 +149,18 @@ TEST(node_takes_its_lanes_requests)
 	CHECK(o.node.run_no(0) == 2 && o.compute.forgotten == (std::vector<uint32_t>{ 1 }) && o.node.tokens(0).empty());
 	CHECK(o.node.record(0) == LaneRecord{});
 	o.piece(request_name(b), req_b);
-	CHECK(o.node.record(0).cache == EMPTY && o.net.asked(0, handed_name(b, 0, 0)));
+	// step 0's input, of stage 0's nodes (0, 2 and 4): it is asked of its counterpart among them (node 0: the first on
+	// its shard, as this node is on its own), which by the layout is about to make it though it has not answered yet: at
+	// once, and with its next ask again. The others are not asked for it (node 4, asked for the request and not heard
+	// since, and node 3, asked for the head's sum of a's step and not heard, are asked again with no name)
+	CHECK(o.node.record(0).cache == EMPTY);
+	CHECK(o.net.asked(0, handed_name(b, 0, 0)) && !o.net.asked(2, handed_name(b, 0, 0)) && !o.net.asked(4, handed_name(b, 0, 0)));
+	const size_t sent = o.net.sent.size();
+	o.node.tick(o.t += ms_ns(o.set.ask_again_ms));
+	CHECK(o.net.asked(0, handed_name(b, 0, 0)) && !o.net.asked(2, handed_name(b, 0, 0)) && !o.net.asked(4, handed_name(b, 0, 0)));
+	CHECK(o.net.sent.size() == sent + 3);
+	for (size_t k = sent; k < o.net.sent.size(); k++)
+		CHECK(o.net.sent[k].second.asking && (o.net.sent[k].first == 0) == !o.net.sent[k].second.asks.empty());
 	// what comes late of a: its H(0, 0), of the name b now asks for but its request; its compute side's answer
 	const uint64_t before = o.unused();
 	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
@@ -160,12 +178,165 @@ TEST(node_takes_its_lanes_requests)
 	o.hears();
 	CHECK(!o.node.told(0).live() && o.node.run_no(0) == 0 && o.compute.forgotten == (std::vector<uint32_t>{ 1, 2 }) && o.node.held_bytes() == 0);
 }
+
+// A node's record says how far the step it computes is, at the head too: the others, who wait for what it has made of
+// the step, find it by its record alone. Two stages of two shards; node 2 on shard 2, the last stage's partner of stage
+// 0's shards 0 and 1
+TEST(node_record_at_the_head)
+{
+	OneNode o(block_layout(2, 2, 9, 1), 2);
+	const RequestId a{ 9, 1 };
+	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.hears();
+	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
+	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
+	CHECK(o.compute.jobs.size() == 1 && o.node.record(0).step == 0 && o.node.record(0).round == -1 && !o.node.record(0).handed);
+	if (o.compute.jobs.size() != 1)
+		return;
+	const uint32_t version = o.compute.jobs[0].kv_cache_version;
+	// what its stage hands on, the head's input, made: its record says so, and nothing of the head's all-reduce yet
+	o.node.hidden_out(o.t, o.compute.epoch, 1, version, 0, std::vector<char>(4, 'h'));
+	CHECK(o.node.record(0).handed && o.node.record(0).round == -1 && o.node.has(0, handed_name(a, 1, 0)));
+	// its best of the head's rows: its part of the head's all-reduce is that and the bests of the shards before it whose
+	// partner it is, which it asks for
+	o.node.partial_out(o.t, o.compute.epoch, 1, version, 0, head_round, std::vector<char>(8, 'm'), 8);
+	CHECK(o.node.record(0).round == -1 && !o.node.has(0, part_name(a, 2, head_round, 0)));
+	o.piece(part_name(a, 0, head_round, 0), std::vector<char>(8, 'x'));
+	CHECK(o.node.record(0).round == -1);
+	o.piece(part_name(a, 1, head_round, 0), std::vector<char>(8, 'y'));
+	CHECK(o.node.record(0).round == head_round && o.node.record(0).handed && o.node.record(0).step == 0 && o.node.has(0, part_name(a, 2, head_round, 0)));
+	// the step done: of a step made, the record says its KV cache
+	o.node.done(o.t, o.compute.epoch, 1, version, 0, StepResult{ true, 33 });
+	CHECK(o.node.record(0).cache == 0 && o.node.record(0).step == NONE && !o.node.record(0).handed && o.node.record(0).round == -1);
+}
+
+// A sum of a node that holds it, before a part that is only to be made. The same layout: node 2 at the head's
+// all-reduce lacks the part of shard 3, of nodes 3 (its counterpart) and 7. Node 3 answers, at the step, its part not
+// made: the part is asked of it, and the sum of no one. Node 7 says its step is made, so it holds the sum and that part
+// was made already, by it: the sum is asked of it, and the part no more, though node 3 still says it will make it
+TEST(node_takes_a_sum_held_before_a_part_to_be_made)
+{
+	OneNode o(block_layout(2, 2, 9, 1), 2);
+	const RequestId a{ 9, 1 };
+	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.hears();
+	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
+	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
+	CHECK(o.compute.jobs.size() == 1);
+	if (o.compute.jobs.size() != 1)
+		return;
+	const uint32_t version = o.compute.jobs[0].kv_cache_version;
+	o.node.hidden_out(o.t, o.compute.epoch, 1, version, 0, std::vector<char>(4, 'h'));
+	o.node.partial_out(o.t, o.compute.epoch, 1, version, 0, head_round, std::vector<char>(8, 'm'), 8);
+	o.piece(part_name(a, 0, head_round, 0), std::vector<char>(8, 'x'));
+	o.piece(part_name(a, 1, head_round, 0), std::vector<char>(8, 'y'));
+	CHECK(o.node.record(0).round == head_round);
+	const Name part = part_name(a, 3, head_round, 0), sum = sum_name(a, 1, head_round, 0);
+	// what a node on shard 3 says of the request, with an echo of this node's clock: it answers
+	auto says = [&](int from, const LaneRecord &rec) {
+		Datagram d;
+		d.from = from;
+		d.stamp = Stamp{ Life{ 1, (uint32_t)from }, o.t += 1000000 };
+		d.echo = Stamp{ Life{ 1, 1 }, o.t };
+		d.self.shard = 3;
+		d.self.loaded = true;
+		d.self.coordinator = o.coordinator;
+		d.sections.resize(1);
+		d.sections[0].lane = 0;
+		d.sections[0].told.admission = Admission{ 1, a };
+		d.sections[0].rec = rec;
+		o.node.message(o.t, from, encode(d));
+	};
+	// what it asks next, and of whom
+	auto asks = [&] {
+		o.net.sent.clear();
+		o.node.tick(o.t += ms_ns(o.set.ask_again_ms));
+	};
+	LaneRecord at_the_step, past_it;
+	at_the_step.prompt = past_it.prompt = true;
+	at_the_step.cache = EMPTY;
+	at_the_step.step = 0;
+	at_the_step.handed = true;
+	past_it.cache = 0;
+	says(3, at_the_step);
+	asks();
+	CHECK(o.net.asked(3, part) && !o.net.asked(3, sum) && !o.net.asked(7, sum) && !o.net.asked(7, part));
+	says(7, past_it);
+	asks();
+	CHECK(o.net.asked(7, sum) && !o.net.asked(3, part) && !o.net.asked(7, part) && !o.net.asked(3, sum));
+}
+
+// Asks not kept (Settings::asks_kept 0): a node asks only nodes that may hold the value now, and one asked for what it
+// lacks keeps nothing of the ask. The layout and the step of the test before: node 3 answers that it is at the step, its
 // part not made; no ask waits with it for what it will do: the part is asked of shard 3's nodes each in its turn, and
 // the sum looked for too. Node 7 says its step is made, so it holds the sum: the sum is asked of it
+TEST(node_asks_not_kept)
+{
 	OneNode o(block_layout(2, 2, 9, 1), 2, with(&Settings::asks_kept, 0));
+	const RequestId a{ 9, 1 };
+	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.hears();
+	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
+	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
+	CHECK(o.compute.jobs.size() == 1);
+	if (o.compute.jobs.size() != 1)
+		return;
+	const uint32_t version = o.compute.jobs[0].kv_cache_version;
+	o.node.hidden_out(o.t, o.compute.epoch, 1, version, 0, std::vector<char>(4, 'h'));
+	o.node.partial_out(o.t, o.compute.epoch, 1, version, 0, head_round, std::vector<char>(8, 'm'), 8);
+	o.piece(part_name(a, 0, head_round, 0), std::vector<char>(8, 'x'));
+	o.piece(part_name(a, 1, head_round, 0), std::vector<char>(8, 'y'));
+	const Name part = part_name(a, 3, head_round, 0), sum = sum_name(a, 1, head_round, 0);
+	auto says = [&](int from, const LaneRecord &rec, const std::vector<Ask> &asks = {}) {
+		Datagram d;
+		d.from = from;
+		d.stamp = Stamp{ Life{ 1, (uint32_t)from }, o.t += 1000000 };
+		d.echo = Stamp{ Life{ 1, 1 }, o.t };
+		d.self.shard = 3;
+		d.self.loaded = true;
+		d.self.coordinator = o.coordinator;
+		d.sections.resize(1);
+		d.sections[0].lane = 0;
+		d.sections[0].told.admission = Admission{ 1, a };
+		d.sections[0].rec = rec;
+		d.asks = asks;
+		d.asking = !asks.empty();
+		o.node.message(o.t, from, encode(d));
+	};
+	LaneRecord at_the_step, past_it;
+	at_the_step.prompt = past_it.prompt = true;
+	at_the_step.cache = EMPTY;
+	at_the_step.step = 0;
+	at_the_step.handed = true;
+	past_it.cache = 0;
+	says(3, at_the_step);
 	// the part is asked of the shard's nodes each in its turn: of node 7, which may hold it, and of node 3 again at its
 	// turn, no sooner for what it says it will make. The sum is looked for too
+	std::map<int, int> part_of, sum_of;
+	for (int k = 0; k < 8; k++) {
+		o.net.sent.clear();
+		o.node.tick(o.t += ms_ns(o.set.ask_again_ms));
+		for (int x = 0; x < 9; x++) {
+			part_of[x] += o.net.asked(x, part);
+			sum_of[x] += o.net.asked(x, sum);
+		}
+	}
 	CHECK(part_of[7] >= 1 && part_of[3] >= 1 && part_of[3] <= part_of[7], std::format("the part asked of 3 {} times, of 7 {}", part_of[3], part_of[7]));
+	CHECK(sum_of[3] + sum_of[6] + sum_of[7] + sum_of[8] >= 1);
+	says(7, past_it);
+	o.net.sent.clear();
+	o.node.tick(o.t += ms_ns(o.set.ask_again_ms));
+	CHECK(o.net.asked(7, sum) && !o.net.asked(3, part) && !o.net.asked(7, part));
+	// asked for a value it is to make and has not yet (what its stage hands on of step 1), it keeps nothing of the ask:
+	// made later, the value goes to no one that did not ask again
+	o.net.sent.clear();
+	says(7, past_it, { Ask{ handed_name(a, 1, 1), 0, 0 } });
+	o.piece(sum, std::vector<char>(8, 's'));
+	bool gave = false;
+	for (const auto &[to, d] : o.net.sent)
+		gave = gave || (d.piece && d.piece->name == handed_name(a, 1, 1));
+	CHECK(!gave);
+}
 		OneNode o(block_layout(2, 2, 9, 1), 2, with(&Settings::asked_once, once));
 	OneNode o(block_layout(2, 2, 9, 1), 2, with(&Settings::asked_once, 1));
 		OneNode o(block_layout(2, 1, 5, 1), 1, with(&Settings::last_window_once, once));

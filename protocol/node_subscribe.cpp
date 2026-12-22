@@ -1,4 +1,21 @@
 // Asks kept (Switches::asks_kept): a value is asked of the node that is to make it before any node has it, and that node
+// keeps the ask and gives the value the moment it has it. In a pipeline that flows the node that takes a value waits for
+// the one that makes it, so most values are asked before they are: kept, an ask costs the value one trip from the moment
+// it is made; not kept, the asker finds it at its next turn through the candidates.
+//
+// That a node will make a value is a forecast: its record says where it stands, not that what it waits for will come.
+// So it decides nothing but where an ask waits. A node that holds the value is asked before any that is to make it
+// (Node::giver sees none of this file), and while an ask waits here the asker goes on looking for a holder, a candidate
+// a poll period (Node::ask_for). Without asks kept every ask is of a node that may hold the value now, each candidate in
+// its turn, and a request is as right and only slower.
+#include <algorithm>
+
+#include "protocol/node.h"
+
+namespace protocol {
+
+// ---- the asker
+
 // node x makes a value, by its record (Graph::makes; soon: Graph::makes_soon)
 // (one not told of the lane's admission yet works from the attempt's start: the ask tells it)
 bool Node::makes(int32_t x, const Entry &e, const Name &n, const Lane *l, bool soon) const
@@ -16,12 +33,43 @@ bool Node::makes(int32_t x, const Entry &e, const Name &n, const Lane *l, bool s
 	return r && by(*r, l->told);
 }
 
+// what node x is to a value it does not hold, by its record: to make it soon (2), or later (1); neither (0)
+int Node::maker(int32_t x, const Entry &e, const Name &n, const Lane *l) const
+{
+	return holds(x, e, n, l) ? 0 : makes(x, e, n, l, true) ? 2 : makes(x, e, n, l) ? 1 : 0;
+}
+
+// The node an ask for a value no node is known to hold is left with: one that is to make it soon before one that is to
+// later (Graph::makes_soon); the asker's counterpart by the layout (own) that has said nothing of the lane is by the
+// layout about to make it, until it says otherwise or is found quiet, so that a request's first value is asked of it and
+// which other nodes the asker happens to have heard does not take it from the node the layout gives it. Of several
+// alike as Evidence::classified has it. -1: none, or asks are not kept
+int32_t Node::maker_to_ask(const Want &w, const std::vector<int32_t> &xs, int32_t last, const Lane *l, int32_t own) const
+{
 	if (!switches.asks_kept)
+		return -1;
+	return ev.classified(xs, l ? l->k : -1, now, [&](int32_t x, const Entry &e) { return std::pair<int, int32_t>{ maker(x, e, w.name, l), 0 }; },
 				     if (k == 1 && x == own && l && switches.asked_once)
+			     last, place(), own, 2)
+		.node;
+}
+
+// a node that answers is to make n, by its record: its ask can wait there
+bool Node::maker_known(const Lane &l, const Name &n) const
+{
 	if (!switches.asks_kept)
+		return false;
 	for (int32_t x : graph.candidates(n))
+		if (const Entry *e = x == id ? nullptr : ev.answering_entry(x, now); e && maker(x, *e, n, &l))
+			return true;
+	return false;
+}
+
+// ---- the asked
+
 // it is to have a value it lacks: it makes or reads it for who asks, or makes it as it goes on (by its own record)
 bool Node::will_have(const Lane &l, const Name &n) const
+{
 	return makes_on_demand(l, n) || graph.makes(id, self_, l.rec, l.told, l.terms.retention_steps, n);
 }
 
@@ -30,8 +78,44 @@ bool Node::will_have(const Lane &l, const Name &n) const
 void Node::keep_ask(Give &g, const Lane *l, const Name &n, int32_t from, const Awaited &w)
 {
 	if (switches.asks_kept && (!l || will_have(*l, n)))
+		g.awaited[n][from] = w;
+}
+
+// the asks it kept: each answered once it holds what was asked (its KV cache as it is: the snapshot it packed, by that
+// one's name), or dropped a timeout after it came, or once it makes the value no more
+void Node::give_awaited(Give &g, const Lane *l)
+{
 	Values &values = l ? lanes_[(size_t)l->k].run->values : weights_read;
+	for (auto it = g.awaited.begin(); it != g.awaited.end();) {
+		const Name *as = &it->first;
+		const std::vector<char> *b = nullptr;
+		std::optional<std::vector<char>> cut;
+		bool keep = true;
+		if (l) {
+			b = held(*l, it->first);
+			if (!b && (cut = slice_held(*l, it->first)))
+				b = &*cut;
+			if (!b && it->first.kind == Kind::snapshot && it->first.round == packed_round) {
+				keep = gives_kv_cache(*l);
+				if (const auto *p = keep ? packed_to_give(*l) : nullptr) {
+					as = &p->first;
+					b = &p->second.bytes;
 					values.asked(p->first, now);
+				}
+			} else if (!b)
+				keep = will_have(*l, it->first);
 		} else
 			b = values.get(it->first);
+		for (auto a = it->second.begin(); a != it->second.end();)
+			if (b) {
 				up.give(a->first, Ask{ *as, a->second.off, a->second.len }, *b, a->second.echo, now, ev.link(a->first));
+				a = it->second.erase(a);
+			} else if (!keep || now - a->second.at > ev.timeout)
+				a = it->second.erase(a);
+			else
+				++a;
+		it = it->second.empty() ? g.awaited.erase(it) : std::next(it);
+	}
+}
+
+}	// namespace protocol

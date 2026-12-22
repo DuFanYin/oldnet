@@ -224,7 +224,8 @@ struct Closure {
 			made(x, v);
 	}
 
-	// KV caches taken: with none, the attempt's start; a checkpoint more than a step on, no farther than its shard is
+	// KV caches taken: with none, the attempt's start; the KV cache of a node of its shard it reaches, more than a step on
+	// (or with none of its own); a checkpoint more than a step on, no farther than its shard is
 	bool take()
 	{
 		std::vector<int32_t> best((size_t)S, NONE);
@@ -241,6 +242,11 @@ struct Closure {
 				a = w.attempt.start;
 				changed = true;
 			}
+			for (int y : up)
+				if (const int32_t b = on[(size_t)y] == q && near[(size_t)x][(size_t)y] ? at[(size_t)y] : NONE; b >= 0 && (a == NONE || b > a + 1)) {
+					a = b;
+					changed = true;
+				}
 			for (int32_t c = best[(size_t)q]; a != NONE && c > a + 1; c--)
 				if (stored(x, q, c)) {
 					a = c;

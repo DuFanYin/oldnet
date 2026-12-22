@@ -82,6 +82,31 @@ TEST(rules_stalled)
 	CHECK(w.view({ w.on(0, 0, 3), w.on(2, 0, 3), role, w.on(3, 1, 0) }).stalled(1));
 }
 
+// Whether a value will be made is asked of each node's record by itself. Node 0 took node 2's KV cache after step 3 and
+// made none of the steps up to it; node 2's record is the older, and says step 2. Step 3 of stage 0, which node 1 takes
+// next, is not lost: by its own record node 2 is still to make it. (By the shard's progress alone, 3, it would be lost,
+// and shard 1 stalled.) Lost once every node of the shard is past it holding nothing of it, or the only one before it
+// is left behind by the low watermark
+TEST(rules_will_make_by_node)
+{
+	const World w;
+	auto took = w.on(0, 0, 3);
+	took.lane.since = 3;
+	const View v = w.view({ took, w.on(2, 0, 2), w.on(1, 1, 2) });
+	CHECK(v.progress(0) == 3 && !v.to_come(0, 3) && v.to_come(1, 3) && v.will_make(0, 3));
+	CHECK(!v.stalled(0) && !v.stalled(1));
+	const View made = w.view({ took, w.on(2, 0, 3), w.on(1, 1, 2) });	// node 2 heard at step 3, which it made: it holds it
+	CHECK(!made.will_make(0, 3) && !made.stalled(1));
+	auto took_too = w.on(2, 0, 3);
+	took_too.lane.since = 3;
+	const View none = w.view({ took, took_too, w.on(1, 1, 2) });
+	CHECK(!none.will_make(0, 3) && none.stalled(1));
+	const View behind = w.view({ took, w.on(2, 0, 0), w.on(1, 1, 2) });	// node 2 two steps behind the low watermark, one kept
+	CHECK(!behind.goes_on(w.on(2, 0, 0).lane) && !behind.will_make(0, 3) && behind.stalled(1));
+	// a shard no node serves: the node assigned to it works from the attempt's start
+	CHECK(w.view({ w.on(1, 1, 2) }).will_make(0, 0) && w.view({ w.on(1, 1, 2) }).will_make(0, 3));
+}
+
 // the checkpoint the coordinator may complete: the greatest every shard's storage holds, after the completed one and
 // before the tokens collected; an attempt's start, the completed checkpoint if every shard's is held
 TEST(rules_checkpoints)
@@ -90,14 +115,38 @@ TEST(rules_checkpoints)
 	auto a = w.on(0, 0, 3), b = w.on(1, 1, 2);
 	a.lane.stored = { { 0, 0 }, { 0, 2 } };
 	b.lane.stored = { { 1, 0 } };
-	CHECK(w.view({ a, b }).advance() == 0);
+	CHECK(w.view({ a, b }).advance(false) == 0);
 	b.lane.stored.push_back({ 1, 2 });
-	CHECK(w.view({ a, b }).advance() == 2);
+	CHECK(w.view({ a, b }).advance(false) == 2);
 	w.told.collected = 2;	// the token of step 2 not collected yet: a checkpoint after it waits
-	CHECK(w.view({ a, b }).advance() == 0);
+	CHECK(w.view({ a, b }).advance(false) == 0);
 	w.told.completed = 0;
-	CHECK(!w.view({ a, b }).advance());
+	CHECK(!w.view({ a, b }).advance(false));
 	CHECK(w.view({ a, b }).new_start() == 0);
 	b.lane.stored = { { 1, 2 } };	// shard 1's checkpoint of step 0 gone: the attempt starts from the empty KV cache
 	CHECK(w.view({ a, b }).new_start() == EMPTY);
+}
+
+// copies (Settings::checkpoint_copies): where a believed node whose storage holds a shard's weights is not on the shard
+// (it serves another, or holds the coordinator's role), a checkpoint is completed only once such a node stores the
+// shard's too: the shard goes to it once its own nodes are lost
+TEST(rules_checkpoint_copies)
+{
+	World w;
+	auto a = w.on(0, 0, 3), b = w.on(1, 1, 2), moved = w.on(2, 1, 2);	// node 2's storage holds shard 0; it serves shard 1
+	a.lane.stored = { { 0, 0 } };
+	b.lane.stored = { { 1, 0 } };
+	CHECK(w.view({ a, b, moved }).advance(false) == 0 && !w.view({ a, b, moved }).advance(true));
+	moved.lane.stored = { { 0, 0 } };
+	CHECK(w.view({ a, b, moved }).advance(true) == 0);
+	// ... every shard's stored by some believed node all the same, a copy as good as the shard's own
+	CHECK(w.view({ b, moved }).advance(true) == 0 && !w.view({ a, moved }).advance(true));
+	// with every node on a shard its storage holds, and with none of them believed: the shards' own alone
+	CHECK(w.view({ a, b }).advance(true) == 0 && w.view({ a, b, w.on(3, 1, 2) }).advance(true) == 0);
+	// the coordinator's node is off its home too
+	auto role = w.on(3, 1, 2);
+	role.self.role = true;
+	CHECK(!w.view({ a, b, role }).advance(true));
+	role.lane.stored = { { 1, 0 } };
+	CHECK(w.view({ a, b, role }).advance(true) == 0);
 }

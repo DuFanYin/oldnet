@@ -1,4 +1,3 @@
-// makes a value, who may hold it, what a step takes, and what a node holds by its record.
 // A request's values as a graph (the world's facts: the layout, the request's steps, and who is on which shard as far
 // as its owner was told; no settings, no time, nothing heard of what a node holds): who makes a value, who may hold
 // it, what a step takes, and what a node holds or makes by its record.
@@ -157,6 +156,13 @@ public:
 	Candidates candidates(const Name &n) const;
 	const std::vector<int32_t> &nodes_on(int32_t q) const { return q >= 0 && q < layout.S ? on_[(size_t)q] : none_; }
 	const std::vector<int32_t> &nodes_of_stage(int g) const { return g >= 0 && g < layout.G ? of_stage_[(size_t)g] : none_; }
+	// The node an asker takes a value of, of the nodes that make it alike: the one at its own place among them. What a
+	// stage hands on every node of it makes and every node of the next takes; a part, every node of its shard, for the
+	// nodes of the other shards (a slice: of the shard of its rank); a sum's slice, every node of the shard of its rank,
+	// for the stage's others. All have it soonest when no node's link up carries it twice while another's carries it to
+	// none, so each asker takes it of another: the k-th node on its shard, of the k-th node on the shard that makes it
+	// (what a stage hands on, a token: the shard of the asker's own rank). By the layout alone, so every asker works
+	// out the same pairing with no word between them. -1: none (a value any one node holds, or one it makes itself)
 	int32_t counterpart(const Name &n, int32_t shard, int32_t asker) const;
 
 	// what a node holds by its record r (from: the node, which says s of itself; told: what it was told of the lane r is
@@ -164,10 +170,15 @@ public:
 	// follows. Never more than it holds; less when it holds a value its record does not show (a value of a shard it left,
 	// a part it took of another)
 	bool holds(int32_t from, const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const;
-	// ... or will have it, by its record: a value of a step after its KV cache, of the stage or shard it is on (a sum's
-	// slice: of the shard of its rank), in the attempt it follows; what it makes on demand: the head's part of its shard,
-	// the tables' rows, a shard's weights
-	bool makes(int32_t from, const Self &s, const LaneRecord &r, const Told &told, const Name &n) const;
+	// ... or makes it, by its record: it can go on by computing (can_progress), and the value is of a step after the one
+	// it works from, of the stage or shard it is on (a sum's slice: of the shard of its rank); a checkpoint of its shard
+	// it has yet to come to; what it makes on demand: the head's part of its shard, the tables' rows, a shard's weights.
+	// Neither holding nor making it, it has nothing to give of it as it stands
+	bool makes(int32_t from, const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const;
+	// ... and soon: on demand; or of a step no more than steps_asked_ahead past the one it works from, the steps whose
+	// inputs the node that takes it asks for, so that in a pipeline that flows what is asked of its maker is made soon.
+	// One far from the value's step (it starts again from a checkpoint, or lags) makes it, but later
+	bool makes_soon(int32_t from, const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const;
 	// A step's value a node on `shard` holds is still kept, at its own place (lo: kept_after; cache: its KV cache;
 	// holds(name): whether it holds a value): one of a step past lo; and of those, a sum's slice until it holds the sum
 	// (it cuts it of the sum); another shard's part until it holds the sum, its own until it also finished the step (the
@@ -188,7 +199,10 @@ public:
 	}
 	// A node can go on by computing: it is on a shard whose weights it has loaded, and goes on (goes_on). Of one that
 	// cannot no value is counted on
+	bool can_progress(const Self &s, const LaneRecord &r, const Told &told, int K) const
+	{
 		return !s.role && s.shard >= 0 && s.loaded && goes_on(r.attempt, r.cache, told, K);
+	}
 
 private:
 	std::map<int32_t, std::set<int32_t>> guests_;
@@ -200,6 +214,9 @@ private:
 
 	// r made step i of stage g and keeps its values: it follows the attempt, its KV cache went from before i to i or past
 	bool made(const Self &s, const LaneRecord &r, const Told &told, int K, int g, int32_t i) const;
+	// r computes step i in the attempt and keeps what it made of it so far: a step the low watermark is K past keeps
+	// nothing, under way or made (Node::retain)
+	bool under_way(const LaneRecord &r, const Told &told, int K, int32_t i) const;
 };
 
 }	// namespace protocol

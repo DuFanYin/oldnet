@@ -58,8 +58,8 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 		}
 	for (const I &i : { I{ "retention_steps", &s.retention_steps }, I{ "steps_in_flight", &s.steps_in_flight },
 			    I{ "chunk_len", &s.chunk_len }, I{ "n_ctx", &s.n_ctx }, I{ "checkpoint_every", &s.checkpoint_every },
-			    I{ "attempts_most", &s.attempts_most }, I{ "order_asked", &s.order_asked },
 			    I{ "attempts_most", &s.attempts_most }, I{ "catch_up", &s.catch_up }, I{ "asks_kept", &s.asks_kept }, I{ "allreduce_slices", &s.allreduce_slices }, I{ "sent_twice", &s.sent_twice },
+			    I{ "checkpoint_copies", &s.checkpoint_copies }, I{ "order_asked", &s.order_asked },
 			    I{ "requests_at_once", &s.requests_at_once },
 			    I{ "requesters_heard", &s.requesters_heard }, I{ "range_kb", &s.range_kb } })
 		if (name == i.name) {

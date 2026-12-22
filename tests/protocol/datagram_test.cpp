@@ -29,6 +29,7 @@ Datagram full()
 	r.since = 9;
 	r.step = 12;
 	r.round = 41;
+	r.handed = true;
 	r.tokens = 4;
 	r.prompt = true;
 	r.stored = { { 300, 8 }, { 301, 8 } };

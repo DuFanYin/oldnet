@@ -67,7 +67,7 @@ uint64_t serving_most(const Layout &layout, const Settings &s, const ValueBytes 
 
 uint64_t checkpoints_held_most(const Layout &layout, const Settings &s, uint64_t most)
 {
-	return checkpoints_unwritten_max(s.requests_at_once, layout.store, most) + 2 * lanes(s) * most;
+	return checkpoints_unwritten_max(s.requests_at_once, layout.store, most) + 3 * lanes(s) * most;
 }
 
 uint64_t node_tables_most(const Layout &layout, const Settings &s)

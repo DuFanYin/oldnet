@@ -44,7 +44,8 @@ RequestValues request_values_most(const Layout &layout, const Settings &s, const
 uint64_t serving_most(const Layout &layout, const Settings &s, const ValueBytes &b, uint64_t checkpoint);
 
 // The checkpoints a node holds in memory, of `most` bytes at most: those waiting to be written (within the storage's
-// cap, checkpoints_unwritten_max), the snapshot it makes, and the one it takes, coming in pieces and then restored
+// cap, checkpoints_unwritten_max), the snapshot it packs of its KV cache, the one it takes, coming in pieces and then
+// restored, and the copy of another shard's it asked for, coming in pieces and then put to its storage
 uint64_t checkpoints_held_most(const Layout &layout, const Settings &s, uint64_t most);
 
 // Its tables that grow with the nodes: what it heard of each (Evidence), the coordinator's wishes and the nodes off

@@ -9,8 +9,6 @@
 namespace protocol {
 
 Node::Node(const Layout &l, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
-	: layout(l), set(s), id(id), net(n), cmp(c), store(st), graph(l), ev(ms_ns(s.failure_timeout_ms), l.N, std::max(s.requests_at_once, 1)),
-	  lanes_((size_t)ev.lanes)
 	: layout(l), terms(terms_of(s)), switches(switches_of(s)), times(timing_of(s)), id(id), net(n), cmp(c), store(st), graph(l),
 	  ev(times, terms.link, l.N, terms.lanes), up(times, terms.link, switches.sent_twice), lanes_((size_t)ev.lanes)
 {
@@ -71,6 +69,9 @@ void Node::tick(uint64_t t)
 	if (role_)
 		coordinate();
 	settle();
+	// who was asked and did not answer: again. After what it lacks was asked for (settle): of them, the one a value is
+	// asked of was asked with it
+	ev.repeat_unanswered_asks(now, [&](int32_t x) { ask_about_itself(x); });
 }
 
 // ---- what it hears
@@ -84,14 +85,20 @@ void Node::hear(Datagram &&d)
 		if (!node)
 			hear_requester(s);
 		else if (s.lane < lanes_.size())
-			tell(lanes_[s.lane], s.told);
+			hear_told(lanes_[s.lane], s.told);
 	// a requester more than it keeps what they said of: it is heard again once another is forgotten
 	const auto first = ev.seen.lower_bound(layout.N);
 	if (node || ev.seen.count(d.from) || std::distance(first, ev.seen.end()) < terms.requesters_heard) {
-		const bool newer = ev.heard(d, now);
-		if (node && newer)
+		const bool cut_off = node && ev.refutes_absence(d, now);
 		if (ev.heard(d, now) && node)
 			note_shard(d.from, d.self.shard, d.self.role);
+		// one taken as absent answers, its process the same: the network was cut, and those judged absent meanwhile may
+		// be there too. Each is as one never asked: the coordinator asks it at once, and what it decides waits for its
+		// answer, or a timeout again (Evidence::settled)
+		if (cut_off)
+			for (int32_t x : ev.forget_absences(now))
+				if (role_)
+					role_->poll_now.insert(x);
 		if (node && d.stamp == ev.seen.at(d.from).theirs) {	// the latest it said
 			if (d.self.role) {
 				coordinators[d.from] = d.wish;
@@ -113,7 +120,7 @@ void Node::hear(Datagram &&d)
 void Node::hear_requester(const Section &s)
 {
 	if (s.told.admission.epoch != 0 && s.lane < lanes_.size())
-		tell(lanes_[s.lane], s.told);
+		hear_told(lanes_[s.lane], s.told);
 	for (Lane &l : lanes_)
 		if (l.told.live() && l.told.request() == s.told.request()) {
 			Told t = l.told;
@@ -121,6 +128,20 @@ void Node::hear_requester(const Section &s)
 			t.collected = s.told.collected;
 			tell(l, t);
 		}
+}
+
+// What another says a lane is told, joined. A coordinator told what a coordinator decides, and it did not decide it:
+// another holds the role too, or held it since, and decided it by nodes this one may take as absent (a cut healed, and
+// what is told came across it before they were heard). Each of them is as one never asked: it asks it at once, and what
+// it decides waits for its answer, or a timeout again (Evidence::settled)
+void Node::hear_told(Lane &l, const Told &t)
+{
+	const Told before = l.told;
+	tell(l, t);
+	const Told &told = l.told;
+	if (role_ && (told.admission != before.admission || told.completed != before.completed || told.attempt != before.attempt || told.watermark != before.watermark))
+		for (int32_t x : ev.forget_absences(now))
+			role_->poll_now.insert(x);
 }
 
 // node x is on shard q (-1, or holding the coordinator's role: on none); a node not on its home is a guest of its shard
@@ -137,15 +158,15 @@ void Node::forget_requesters()
 {
 	for (auto it = ev.seen.lower_bound(layout.N); it != ev.seen.end();) {
 		const int32_t x = it->first;
-		if (!ev.fresh(x, now))
-			ev.asking(x, now);
+		ev.judge_from(x, now);
 		const bool in_lane = std::any_of(lanes_.begin(), lanes_.end(), [&](const Lane &l) { return l.told.live() && l.told.request().requester == x; });
 		it = ev.absent(x, now) && !in_lane ? ev.seen.erase(it) : std::next(it);
 	}
 }
 
-// at each poll period: a node of its shard; a coordinator it has not heard of lately; with no coordinator believed, the
-// nodes before it in the order, whatever they said before: whether one of them can take the role decides whether it may
+// at each poll period: a node of its shard; a coordinator it has not heard of lately (to be heard again or found absent;
+// one taken as absent, once a timeout); with no coordinator believed, the nodes before it in the order, whatever they
+// said before: whether one of them can take the role decides whether it may
 void Node::probe()
 {
 	std::vector<int32_t> peers;
@@ -153,19 +174,27 @@ void Node::probe()
 		for (int32_t x : graph.nodes_on(shard_))
 			if (x != id)
 				peers.push_back(x);
-	auto ask_of = [&](int32_t x) {
-		Datagram d = head_to(x, -1, datagram_bytes);
-		d.asking = true;
-		send(x, std::move(d));
-	};
 	if (!peers.empty())
-		ask_of(peers[probe_turn++ % peers.size()]);
-	for (const auto &[x, w] : coordinators)	// a coordinator gone quiet: asked, to be heard again or found absent
-		if (x != id && !ev.fresh(x, now) && !ev.absent(x, now))
-			ask_of(x);
+		ask_about_itself(peers[probe_turn++ % peers.size()]);
+	for (const auto &[x, w] : coordinators)
+		if (x != id && !ev.fresh(x, now) && ev.ask_due(x, now))
+			ask_about_itself(x);
 	if (coordinator() < 0)
 		for (int32_t x : preds())
-			ask_of(x);
+			ask_about_itself(x);
+}
+
+void Node::ask_about_itself(int32_t x)
+{
+	if (x == id || (!layout.is_node(x) && !ev.heard_of(x)))	// (a requester's address comes with what it sends)
+		return;
+	if (role_) {
+		poll(x);
+		return;
+	}
+	Datagram d = head_to(x, -1, datagram_bytes);
+	d.asking = true;
+	send(x, std::move(d));
 }
 
 // ---- what it says
@@ -214,10 +243,10 @@ Datagram Node::head_to(int32_t to, int first, size_t most)
 
 uint64_t Node::send(int32_t to, Datagram &&d)
 {
-	if (d.asking)
-		ev.asking(to, now);
 	stamped = std::max(now, stamped + 1);
 	d.stamp = Stamp{ ev.life, stamped };
+	if (d.asking)
+		ev.asking(to, stamped);
 	std::vector<char> b = encode(d);
 	counts_.datagrams_out++;
 	counts_.bytes_out += b.size();
@@ -232,6 +261,9 @@ void Node::settle()
 {
 	while (next()) {
 	}
+	for (Lane &l : lanes_)
+		if (l.run)
+			store_snapshots(l);
 	retain();
 	for (Lane &l : lanes_)
 		if (l.run)
@@ -583,7 +615,7 @@ std::string Node::waits() const
 		s += " (the coordinator)";
 	auto fetching = [&](const Fetch &f) {
 		for (const auto &[n, a] : f.asked)
-			s += std::format("; asks {} of {} ({} nodes, {} quiet{})", n.str(), a.to, a.tries, a.quiet, a.len ? std::format(", window {}+{}", a.off, a.len) : "");
+			s += std::format("; asks {} of {} (for {:.3f} s{})", n.str(), a.to, (double)(now - a.lacked_since) / 1e9, a.len ? std::format(", window {}+{}", a.off, a.len) : "");
 		for (const auto &[n, c] : f.coming)
 			if (c.missing)
 				s += std::format("; {} {} of {} pieces missing", n.str(), c.missing, c.have.size());

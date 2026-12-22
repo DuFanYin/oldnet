@@ -7,7 +7,6 @@
 namespace protocol {
 
 Requester::Requester(const Layout &l, const Settings &s, NodeNetwork &n, int id, uint32_t number, std::vector<int32_t> prompt, int n_gen)
-	  ev(ms_ns(s.failure_timeout_ms), l.N, std::max(s.requests_at_once, 1))
 	: layout(l), terms(terms_of(s)), switches(switches_of(s)), times(timing_of(s)), id(id), request_id{ id, number }, net(n), graph(l),
 	  ev(times, terms.link, l.N, terms.lanes)
 {
@@ -33,6 +32,12 @@ void Requester::start(uint64_t t)
 void Requester::tick(uint64_t t)
 {
 	now = std::max(now, t);
+	if (on_)
+		ev.repeat_unanswered_asks(now, [&](int32_t x) {	// who was asked and did not answer: again
+			Datagram d = head_to(x);
+			d.asking = true;
+			send(x, std::move(d));
+		});
 	talk();
 }
 
@@ -48,7 +53,6 @@ void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 		return;
 	for (const Section &s : d.sections)
 		hear(s, d.self.role);
-	if (ev.heard(d, now)) {
 	if (ev.heard(d, now))
 		graph.place(from, d.self.role ? -1 : d.self.shard);
 	if (d.piece && d.piece->name.request == request_id && d.piece->name.kind == Kind::token && d.piece->off == 0 && d.piece->total == 4 && d.piece->bytes.size() == 4) {
@@ -171,9 +175,10 @@ bool Requester::holds(int32_t x, const Entry &e, const Name &n) const
 	return h && h->told.admission == told_.admission && graph.holds(x, e.self, h->rec, told_, terms.request.retention_steps, n);
 }
 
-// a node whose record says it holds token i; else, if any will do, whom to ask of the last stage's nodes
-// (Evidence::whom_to_ask), in turn
-int32_t Requester::token_target(int32_t i, uint32_t tries, bool any) const
+// The node token i is asked of (last: the one asked last): one whose record says it holds it; else, if any will do, of the
+// last stage's nodes one that is to make it, where asks are kept (the ask waits there); else each in its turn
+// (Evidence::next_to_ask)
+int32_t Requester::token_target(int32_t i, int32_t last, bool any) const
 {
 	const Name n = token_name(request_id, i);
 	std::vector<int32_t> xs;
@@ -184,16 +189,18 @@ int32_t Requester::token_target(int32_t i, uint32_t tries, bool any) const
 		return -1;
 	if (any)
 		for (int32_t x : graph.nodes_of_stage(graph.LAST()))
-			xs.push_back(x);
-	return ev.whom_to_ask(
-		xs, lane, now, [&](int32_t x, const Entry &e) { return holds(x, e, n); },
-		[&](int32_t x, const Entry &e) {
-			const Heard *h = ev.fresh_said(x, e, lane, now);
-			return h && h->told.admission == told_.admission && graph.makes(x, e.self, h->rec, told_, n);
-		},
-		tries + (uint32_t)id);
+			if (std::find(xs.begin(), xs.end(), x) == xs.end())
+				xs.push_back(x);
+	auto one = [&](auto is) {
+		return ev.classified(xs, lane, now, [&](int32_t x, const Entry &e) { return std::pair<int, int32_t>{ is(x, e), 0 }; }, last, (uint32_t)id).node;
+	};
+	int32_t x = one([&](int32_t y, const Entry &e) { return holds(y, e, n); });
 	if (x < 0 && switches.asks_kept)
+		x = one([&](int32_t y, const Entry &e) {
+			const Heard *h = ev.fresh_said(y, e, lane, now);
 			return !holds(y, e, n) && h && h->told.admission == told_.admission && graph.makes(y, e.self, h->rec, told_, terms.request.retention_steps, n);
+		});
+	return x >= 0 ? x : ev.next_to_ask(xs, now, (uint32_t)id, -1, ev.ask_again);
 }
 
 void Requester::talk()
@@ -220,14 +227,14 @@ void Requester::talk()
 	for (int32_t i = told_.collected; i < std::min(told_.collected + 4, steps.L()); i++) {
 		if (ahead.count(i))
 			continue;
-		auto &[at, tries] = asked[i];
+		auto &[at, of] = asked.try_emplace(i, 0, -1).first->second;
 		if (at != 0 && now - at < times.ask_again(terms.link))
 			continue;
-		const int32_t x = token_target(i, tries, i == told_.collected);
+		const int32_t x = token_target(i, of, i == told_.collected);
+		at = now;
 		if (x < 0)
 			continue;
-		at = now;
-		tries++;
+		of = x;
 		auto [it, first] = out.try_emplace(x);
 		if (first) {
 			it->second = head_to(x);

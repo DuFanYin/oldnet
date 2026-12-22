@@ -67,7 +67,7 @@ private:
 	Told told_;				// ... of its admission (of epoch 0: it waits for one)
 	Tokens tokens_;
 	std::map<int32_t, int32_t> ahead;	// tokens that came before an earlier one
-	std::map<int32_t, std::pair<uint64_t, uint32_t>> asked;	// by step: when, how many times
+	std::map<int32_t, std::pair<uint64_t, int32_t>> asked;	// by step: when, and of which node
 	bool on_ = false, over_ = false;
 	uint64_t now = 0, started_ = 0, told_at = 0;	// ... when it last told its coordinator
 	int32_t told_to = -1;				// ... whom it took as it
@@ -78,7 +78,7 @@ private:
 	int32_t coordinator() const;		// that it hears of (-1: none)
 	std::vector<int32_t> first_nodes() const;	// ... none: whom it tells instead, the one it takes as it first
 	uint32_t told_times = 0;
-	int32_t token_target(int32_t i, uint32_t tries, bool any) const;
+	int32_t token_target(int32_t i, int32_t last, bool any) const;
 	bool holds(int32_t x, const Entry &e, const Name &n) const;
 	Datagram head_to(int32_t to) const;
 	void send(int32_t to, Datagram &&d);

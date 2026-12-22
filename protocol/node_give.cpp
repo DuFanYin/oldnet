@@ -1,5 +1,5 @@
-// What others ask of a node: given if it holds it, else made or read of its storage for them, or waited for; the pieces it
-// gives, behind one another on its link up.
+// What others ask of a node: given if it holds it; else made or read of its storage for them; else answered with what
+// it says of itself alone. The pieces it gives go to its link up (protocol/uplink.h).
 #include <algorithm>
 
 #include "protocol/bytes.h"
@@ -7,8 +7,9 @@
 
 namespace protocol {
 
-// each ask: given, or answered once it has it; the asker is answered at once that it was heard (what it gives waits for
-// its link up). What is of a request in no lane here it does not have, and will not
+// each ask: given, if it holds what is asked; else what it makes or reads for who asks is begun (make_for), and the ask
+// is kept where asks are (keep_ask, node_subscribe.cpp); the asker is answered at once that it was heard (what it gives
+// waits for its link up). What is of a request in no lane here it does not have, and will not
 void Node::answer(const Datagram &d)
 {
 	for (const Ask &a : d.asks) {
@@ -26,7 +27,6 @@ void Node::answer(const Datagram &d)
 			if (range)
 				up.give(d.from, a, *range, d.echo.t, now, ev.link(d.from));
 			else
-				weights_out.awaited[a.name][d.from] = wait;
 				keep_ask(weights_out, nullptr, a.name, d.from, wait);
 			continue;
 		}
@@ -42,9 +42,11 @@ void Node::answer(const Datagram &d)
 			}
 		if (!of)
 			continue;
+		if (!b && a.name.kind == Kind::snapshot && a.name.round == packed_round) {	// its KV cache as it is (node_catch_up.cpp)
+			answer_kv_cache_ask(*of, d.from, a, wait);
+			continue;
+		}
 		if (!b) {
-			make_for(*of, a.name, d.from);
-			of->run->out.awaited[a.name][d.from] = wait;
 			make_for(*of, a.name, d.from);
 			keep_ask(of->run->out, of, a.name, d.from, wait);
 			continue;
@@ -56,62 +58,32 @@ void Node::answer(const Datagram &d)
 		send(d.from, head_to(d.from, d.asks.empty() ? -1 : lane_of(d.asks.front().name.request), datagram_bytes));
 }
 
-void Node::make_for(Lane &l, const Name &n, int32_t from)
+// what it makes or reads for who asks: the head's part of its shard, a stage before the last; the tables' rows; a
+// checkpoint its storage holds (written or not)
+bool Node::makes_on_demand(const Lane &l, const Name &n) const
 {
 	const Run &run = *l.run;
-	std::map<Name, Served> &served = l.run->out.served;
-	if (auto it = served.find(n); it != served.end()) {
-		it->second.used = now;
-		return;
-	}
-	bool can = false;
 	switch (n.kind) {
-	case Kind::part:
-		can = n.round == head_round && n.at == shard_ && !layout.last_stage(shard_) && run.req && n.step < run.steps.L();
-		break;
-	case Kind::rows: can = run.req && layout.holds_tables(id, n.at) && n.step < run.steps.L(); break;
-	case Kind::snapshot: can = n.by == id && stores(l, n.at, n.step); break;
-	default: break;
+	case Kind::part: return n.round == head_round && n.at == shard_ && !layout.last_stage(shard_) && run.req && n.step < run.steps.L();
+	case Kind::rows: return run.req && layout.holds_tables(id, n.at) && n.step < run.steps.L();
+	case Kind::snapshot:
+		return n.round != packed_round && n.by == id && (stores(l, n.at, n.step) || putting.count(CheckpointId{ l.k, l.told.admission, n.at, n.step }));
+	default: return false;
 	}
-	if (can)
+}
+
+void Node::make_for(Lane &l, const Name &n, int32_t from)
+{
 	std::map<Name, Job> &jobs = l.run->out.jobs;
 	if (auto it = jobs.find(n); it != jobs.end())
+		it->second.used = now;
+	else if (makes_on_demand(l, n))
 		jobs[n] = Job{ false, now, from };
 }
 
-// the asks it kept: each answered once it holds what was asked, or dropped a timeout after it came
-void Node::give_awaited(Give &g, const Lane *l)
-{
-	for (auto it = g.awaited.begin(); it != g.awaited.end();) {
-		const std::vector<char> *b = nullptr;
-		std::optional<std::vector<char>> cut;
-		if (l) {
-			b = held(*l, it->first);
-			if (!b && (cut = slice_held(*l, it->first)))
-				b = &*cut;
-		} else if (auto s = g.served.find(it->first); s != g.served.end() && s->second.made)
-			b = &s->second.bytes;
-		for (auto a = it->second.begin(); a != it->second.end();)
-			if (b) {
-				give(a->first, Ask{ it->first, a->second.off, a->second.len }, *b, a->second.echo);
-				up.give(a->first, Ask{ *as, a->second.off, a->second.len }, *b, a->second.echo, now);
-				a = it->second.erase(a);
-			} else if (now - a->second.at > ev.timeout)
-				a = it->second.erase(a);
-			else
-				++a;
-		it = it->second.empty() ? g.awaited.erase(it) : std::next(it);
-	}
-}
-
-			outbox.push_back(Queued{ to, piece_at(a.name, bytes, off) });
 // what waits for its link up leaves (Uplink::drain): but what is for a node taken as absent
 void Node::drain()
 {
-	while (!outbox.empty() && link_free < now + tick_ns()) {
-		Queued q = std::move(outbox.front());
-		outbox.pop_front();
-			outbox.push_back(Queued{ q.to, q.piece, true });
 	up.drain(
 		now, tick_ns(), [&](int32_t to) { return ev.absent(to, now); },
 		[&](int32_t to, Piece &&piece) {
@@ -155,10 +127,9 @@ void Node::serve_made(Lane &l)
 				}
 				break;
 			}
-			case Kind::snapshot:
-				if (n.by != id || !stores(l, n.at, n.step))
+			case Kind::snapshot:	// a checkpoint of its storage: one read for others at a time (snapshot_needed)
+				if (!makes_on_demand(l, n))
 					keep = false;
-				else {
 				else if (std::none_of(run.values.all().begin(), run.values.all().end(), [&](const auto &kv) { return read_for_others(kv.first); }) &&
 					 std::none_of(run.out.jobs.begin(), run.out.jobs.end(), [&](const auto &kv) { return read_for_others(kv.first) && kv.second.making; })) {
 					store.checkpoint_read(CheckpointId{ l.k, l.told.admission, n.at, n.step }, false);
@@ -189,12 +160,10 @@ void Node::serve_weights()
 	}
 }
 
-// what it made for others goes once no one asked for a timeout
 // what it made for others, and what it was to, goes once no one asked for a timeout (a snapshot it holds whole:
 // Node::snapshot_needed)
 void Node::expire(Give &g, Values &v) const
 {
-	std::erase_if(g.served, [&](const auto &kv) { return !kv.second.making && now - kv.second.used > ev.timeout; });
 	std::erase_if(g.jobs, [&](const auto &kv) { return !kv.second.making && now - kv.second.used > ev.timeout; });
 	v.drop([&](const Name &n, const Values::Held &h) { return h.kept == Values::Kept::asked && n.kind != Kind::snapshot && now - h.used > ev.timeout; });
 }
@@ -240,8 +209,6 @@ void Node::checkpoint_read_done(uint64_t t, const CheckpointId &c, bool ok, std:
 		return;
 	if (c.shard == shard_ && l->run->work.reading == c.step)
 		l->run->work.reading = NONE;
-	Served &s = l->run->out.served[snapshot_name(l->told.request(), c.shard, c.step, id)];
-	s.used = now;
 	// (asked for by no one: its own to take, and no one's time on it)
 	const Name n = snapshot_name(l->told.request(), c.shard, c.step, id);
 	Give &g = l->run->out;

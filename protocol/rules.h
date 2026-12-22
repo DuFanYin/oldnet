@@ -2,9 +2,11 @@
 // fresh node's record stands for that node (the spec's world w). The coordinator alone asks these: it hears every node, so "no believed
 // node holds it" is said only where every node has been heard. Step by step, as the spec has them: a step's
 // all-reduces are one (a node that made the step keeps their sums), and what a node holds follows from its record
-// (Graph::holds). A part a node holds is never counted: a shard's part counts as lost once the shard is past its step
-// and no node of the stage keeps the sum, which may judge a value lost that a node still holds (one recomputation
-// more), never one held that is lost.
+// (Graph::holds). A part a node holds is never counted: a shard's part counts as lost once no node of the shard is to
+// make its step and no node of the stage keeps the sum, which may judge a value lost that a node still holds (one
+// recomputation more), never one held that is lost. Whether a value will be made is asked of each node's record by
+// itself: the records are each of its own age, and how far one node says it has come says nothing of what another
+// holds.
 #pragma once
 #include <cstdint>
 #include <optional>
@@ -35,11 +37,15 @@ public:
 
 	int32_t works_from(const LaneRecord &r) const { return protocol::works_from(r, told); }	// WorksFrom (graph.h)
 	int32_t progress(int32_t q) const;		// ShardProgress
-	bool will_make(int32_t q, int32_t i) const { return progress(q) < i; }
+	bool to_come(int32_t q, int32_t i) const { return progress(q) < i; }	// ToCome
 	bool goes_on(const LaneRecord &r) const { return protocol::goes_on(r.attempt, r.cache, told, K); }
+	bool will_make(int32_t q, int32_t i) const;	// WillMake
 	int32_t lowest() const;				// LowestProgress
 	bool stalled(int32_t q) const;			// Stalled
-	std::optional<int32_t> advance() const;		// Advance: the greatest checkpoint step it may complete
+	// Advance: the greatest checkpoint step it may complete. copies: only once a believed node off each shard stores the
+	// shard's too, where one such node's storage holds the shard's weights (Settings::checkpoint_copies): the nodes the
+	// shard goes to once its own are lost, with which the completed checkpoint is never lost alone
+	std::optional<int32_t> advance(bool copies) const;
 	int32_t new_start() const;			// NewStart
 	const std::vector<Believed> &serving(int32_t q) const { return serving_[(size_t)q]; }
 

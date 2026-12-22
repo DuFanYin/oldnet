@@ -6,7 +6,6 @@ protocol/graph.cpp	Graph::Graph	: layout(l), guest_on_((size_t)l.N, -1), on_((si
 protocol/graph.cpp	Graph::list	for (int32_t n = q; n < layout.N; n += layout.S)	number	a shard's nodes by their home, one each S nodes: N / S of them, as many as a shard's replicas, not the nodes
 protocol/layout.cpp	block_layout	layout.N = N;	start	the layout, made once: each node's stores and each shard's storers
 protocol/memory.cpp	node_tables_most	const uint64_t N = (uint64_t)layout.N;	budget	the budget's item: what a node keeps of each node heard
-protocol/node.cpp	Node::Node	: layout(l), set(s), id(id), net(n), cmp(c), store(st), graph(l), ev(ms_ns(s.failure_timeout_ms), l.N, std::max(s.requests_at_once, 1)),	number	an endpoint from there on is a requester (Evidence)
 protocol/node.cpp	Node::Node	ev(times, terms.link, l.N, terms.lanes), up(times, terms.link, switches.sent_twice), lanes_((size_t)ev.lanes)	number	an endpoint from there on is a requester (Evidence)
 protocol/node.cpp	Node::preds	const int32_t mine = order_of(id, layout.N);	number	its place in the order
 protocol/node.cpp	Node::preds	out.push_back(at_order(k, layout.N));	number	the order_asked nodes before it in the order, by their places
@@ -23,7 +22,6 @@ protocol/node_coordinator.cpp	Node::decide_on	for (int32_t x = 0; x < layout.N; 
 protocol/node_coordinator.cpp	Node::admit	for (auto it = ev.seen.lower_bound(layout.N); it != ev.seen.end(); ++it)	number	the requesters it heard: requesters_heard at most
 protocol/node_coordinator.cpp	Node::admit	for (int32_t x = 0; x < layout.N; x++)	decision	a request admitted: every node told at once
 protocol/node_coordinator.cpp	Node::guests_for	out.push_back(all[(k + role_->poll_at / (uint32_t)layout.N) % all.size()]);	number	the turn through the nodes off their home, one more each time every node was polled
-protocol/requester.cpp	Requester::Requester	ev(ms_ns(s.failure_timeout_ms), l.N, std::max(s.requests_at_once, 1))	number	an endpoint from there on is a requester (Evidence)
 protocol/requester.cpp	Requester::Requester	ev(times, terms.link, l.N, terms.lanes)	number	an endpoint from there on is a requester (Evidence)
 protocol/requester.cpp	Requester::coordinator	if (best < 0 || order_of(x, layout.N) < order_of(best, layout.N))	number	the places of the coordinators heard
 protocol/requester.cpp	Requester::first_nodes	for (int32_t k = 0; k < layout.N && (int)out.size() < most; k++)	requester	none heard: the first nodes in the order not absent, order_asked of them; with fewer, those absent in turn

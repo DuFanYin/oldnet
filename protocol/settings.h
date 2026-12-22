@@ -27,8 +27,11 @@ struct Settings {
 	int n_ctx = 2048;		// positions a node's KV cache holds: a longer request is not taken
 	int checkpoint_every = 16;	// checkpoints at the prompt's last step and every this many steps after (0: none)
 	int attempts_most = -1;		// a request is computed again this many times at most (below 0: as often as it takes)
+	int catch_up = 1;		// a node the low watermark left behind takes its shard's KV cache farther on (0: it waits for the next attempt)
+	int asks_kept = 1;		// an ask for a value is kept by the node that is to make it, and answered once it has it (0: every ask is of a node that may hold it now)
 	int allreduce_slices = 1;	// an all-reduce goes in slices where they end it sooner on a link up (0: every one whole)
 	int sent_twice = 1;		// a value of one piece is sent twice: a loss costs the wait, not an ask again (0: once)
+	int checkpoint_copies = 1;	// a shard's checkpoints are kept off it too, in the storages that hold its weights (0: by its own nodes only)
 	int order_asked = 4;		// a node takes the coordinator's role over once it heard this many before it in the order
 	int requests_at_once = 1;	// the lanes: how many requests the nodes compute at once, each with memory of its own
 	int requesters_heard = 16;	// a node keeps what this many requesters said at most: one more is heard again later

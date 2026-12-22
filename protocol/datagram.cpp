@@ -18,7 +18,7 @@ std::string Name::str() const
 	case Kind::handed: return std::format("H({},{})", at, step);
 	case Kind::part: return std::format("A({},{},{}){}", at, (int)round, step, slice >= 0 ? std::format("/{}", slice) : "");
 	case Kind::sum: return std::format("S({},{},{}){}", at, (int)round, step, slice >= 0 ? std::format("/{}", slice) : "");
-	case Kind::snapshot: return std::format("X({},{},{})", at, step, by);
+	case Kind::snapshot: return std::format("X({},{},{}){}", at, step == NONE ? "now" : std::to_string(step), by, round == packed_round ? "*" : "");
 	case Kind::weights: return std::format("W({},{})", at, step);
 	case Kind::rows: return std::format("R({},{})", at, step);
 	}
@@ -130,7 +130,7 @@ void put_head(Writer &w, const Datagram &d)
 		w.put_attempt(t.attempt);
 		w.put(t.watermark);
 		const LaneRecord &r = s.rec;
-		w.put((uint8_t)r.prompt);
+		w.put((uint8_t)((r.prompt ? 1 : 0) | (r.handed ? 2 : 0)));
 		w.put_attempt(r.attempt);
 		w.put(r.cache);
 		w.put(r.since);
@@ -222,7 +222,9 @@ bool decode(const std::vector<char> &bytes, Datagram &d)
 		t.attempt = r.attempt();
 		t.watermark = r.get<int32_t>();
 		LaneRecord &c = s.rec;
-		c.prompt = r.get<uint8_t>() != 0;
+		const uint8_t has = r.get<uint8_t>();
+		c.prompt = (has & 1) != 0;
+		c.handed = (has & 2) != 0;
 		c.attempt = r.attempt();
 		c.cache = r.get<int32_t>();
 		c.since = r.get<int32_t>();
