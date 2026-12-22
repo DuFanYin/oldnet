@@ -19,7 +19,7 @@ void Node::answer(const Datagram &d)
 		if (!a.name.request) {
 			if (a.name.kind != Kind::weights)
 				continue;
-			const std::vector<char> *range = weights_read.get(a.name);
+			const Values::Bytes range = weights_read.share(a.name);
 			if (range)
 				weights_read.asked(a.name, now);
 			else if (auto it = weights_out.jobs.find(a.name); it != weights_out.jobs.end())
@@ -30,19 +30,17 @@ void Node::answer(const Datagram &d)
 			}
 			if (range)
 				up.give(d.from, a, *range, d.echo.t, now, ev.link(d.from));
+				up.give(d.from, a, range, d.echo.t, now, ev.link(d.from), precedence(d.from, nullptr));
 			else
 				keep_ask(weights_out, nullptr, a.name, d.from, wait);
 			continue;
 		}
 		Lane *of = nullptr;	// a lane its request is in: of two, one that holds it
-		const std::vector<char> *b = nullptr;
-		std::optional<std::vector<char>> cut;
+		Values::Bytes b;
 		for (Lane &l : lanes_)
 			if (l.run && l.told.request() == a.name.request && !b) {
 				of = &l;
-				b = held(l, a.name);
-				if (!b && (cut = slice_held(l, a.name)))
-					b = &*cut;
+				b = to_give(l, a.name);
 			}
 		if (!of)
 			continue;
@@ -57,6 +55,7 @@ void Node::answer(const Datagram &d)
 		}
 		of->run->values.asked(a.name, now);
 		up.give(d.from, a, *b, d.echo.t, now, ev.link(d.from));
+		up.give(d.from, a, b, d.echo.t, now, ev.link(d.from), precedence(d.from, of));
 	}
 	if (d.asking)
 		send(d.from, head_to(d.from, d.asks.empty() ? -1 : lane_of(d.asks.front().name.request), datagram_bytes));
@@ -86,6 +85,12 @@ void Node::make_for(Lane &l, const Name &n, int32_t from)
 		l.run->out.jobs_changed++;
 		l.run->out.used(now);
 	}
+}
+
+void Node::link_free(uint64_t t)
+{
+	now = std::max(now, t);
+	drain();
 }
 
 // what waits for its link up leaves (Uplink::drain): but what is for a node taken as absent

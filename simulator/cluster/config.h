@@ -26,10 +26,13 @@ struct NetConfig : device::NetworkSpec {
 
 // The protocol's own work an input of each kind takes a node's core, on average, in instructions: what the runtime
 // counts as it goes, which the simulation's time cannot hang on. A message; a tick; the compute's or the storage's
-// answer. It grows with the layout (a tick looks at what each step waits for, so with a stage's width): a layout's
 // profile has its own, as simulate --protocol-cost counts them on it
+// answer; the call a node asks for its link up (Node::link_free). It grows with the layout (a tick looks at what each
+// step waits for, so with a stage's width): a layout's profile has its own, as simulate --protocol-cost counts them on
+// it. An average a kind is all that is charged: where a kind's inputs are of two sorts (--protocol-cost says how they
+// spread) each input is charged between the two
 struct ProtocolWork {
-	uint64_t message = 0, tick = 0, call = 0;
+	uint64_t message = 0, tick = 0, call = 0, link = 0;
 };
 
 // The model a node computes: a step is its all-reduces and one stretch more; its values' sizes; a shard's load and
@@ -38,6 +41,7 @@ struct ProtocolWork {
 // (model-info --sim-profile, simulate --profile).
 struct FakeModel {
 	ProtocolWork work = { 3900, 34600, 47300 };
+	ProtocolWork work = { 18600, 19500, 120500, 29400 };
 	int allreduces = 2;			// a step's, but the head's
 	// a layout of the real model, by stage: the all-reduces a step waits at, each a token's own bytes and those added
 	// (empty: allreduces a step, the last of a stage before the last handed on, of partial_bytes with own_bytes own)

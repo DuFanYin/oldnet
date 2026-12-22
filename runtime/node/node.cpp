@@ -188,6 +188,23 @@ try {
 			     });
 		     } });
 	net.start([&node](int from, std::vector<char> &&d) { node.message(device_ns(), from, std::move(d)); });
+	// Its link up asks to be called at a time, between its ticks (Node::link_free_at): asked after each event, the call
+	// an event of its own then, in the core's turn; set once for a time, and again when the node says an earlier one
+	uint64_t link_call = 0;	// the time of the call set, until it is run (0: none)
+	dev.after_event = [&] {
+		const uint64_t t = node.link_free_at();
+		if (!t || (link_call && link_call <= t))
+			return;
+		link_call = t;
+		loop.at(t, [&, t] {
+			if (link_call != t)	// asked for an earlier time since
+				return;
+			dev.run([&] {
+				link_call = 0;
+				node.link_free(device_ns());
+			});
+		});
+	};
 	log_own("incarnation " + std::to_string(disk.incarnation) + ", " + std::to_string(disk.held.size()) + " checkpoints in storage");
 	// its life: the incarnation, and a draw of the system's entropy that no other process has
 	node.start(device_ns(), protocol::Life{ disk.incarnation, std::random_device{}() }, disk.shards(), disk.held);

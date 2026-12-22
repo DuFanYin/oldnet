@@ -674,7 +674,7 @@ void Node::ask_for(Fetch &f, const std::vector<Want> &ws, bool same, const Lane 
 bool Node::Fetch::take(const Piece &p, uint64_t now, std::optional<std::vector<char>> &whole)
 {
 	auto a = asked.find(asked_as(p.name));
-	if (a == asked.end() || p.off % piece_bytes != 0 || (p.total > 0 && p.off >= p.total))
+	if (a == asked.end() || p.off % piece_bytes != 0 || (p.total > 0 && p.off >= p.total) || (p.parity && !parity_fits(p)))
 		return false;
 	if (p.name.kind == Kind::snapshot) {
 		if (p.name.by != a->second.to)
@@ -684,13 +684,46 @@ bool Node::Fetch::take(const Piece &p, uint64_t now, std::optional<std::vector<c
 	const uint32_t pieces = p.total == 0 ? 1 : (p.total + piece_bytes - 1) / piece_bytes;
 	Slot &s = comes(p.name);
 	if (s.have.empty() || s.total != p.total)
-		s = Slot{ p.total, std::vector<char>(p.total), std::vector<bool>(pieces), pieces };
-	const uint32_t k = p.off / piece_bytes;
-	if (p.bytes.size() != std::min(piece_bytes, p.total - p.off) || s.have[k])
+		s = Slot{ p.total, std::vector<char>(p.total), std::vector<bool>(pieces), pieces, std::nullopt };
+	// how many pieces of a parity's run are missing; k: the last of them
+	auto missing_of = [&](const Piece &parity, uint32_t &k) {
+		uint32_t m = 0;
+		for (uint32_t i = parity.off / piece_bytes, end = i + parity.parity; i < end; i++)
+			if (!s.have[i]) {
+				m++;
+				k = i;
+			}
+		return m;
+	};
+	uint32_t k = p.off / piece_bytes;
+	std::vector<char> made;
+	const std::vector<char> *bytes = &p.bytes;
+	if (p.parity) {
+		const uint32_t m = missing_of(p, k);
+		if (m == 0)
+			return false;
+		if (m > 1) {
+			s.parity = p;
+			return true;
+		}
+		made = restored(p, s.bytes, k);
+		bytes = &made;
+	} else if (p.bytes.size() != std::min(piece_bytes, p.total - p.off) || s.have[k])
 		return false;
-	std::copy(p.bytes.begin(), p.bytes.end(), s.bytes.begin() + p.off);
-	s.have[k] = true;
-	if (--s.missing == 0) {
+	for (;;) {	// the piece; and with it, what the parity kept is all but one of: that one too
+		std::copy(bytes->begin(), bytes->end(), s.bytes.begin() + (size_t)k * piece_bytes);
+		s.have[k] = true;
+		s.missing--;
+		if (!s.parity || missing_of(*s.parity, k) > 1)
+			break;
+		const Piece parity = std::move(*s.parity);
+		s.parity.reset();
+		if (s.have[k])	// none of its run is missing
+			break;
+		made = restored(parity, s.bytes, k);
+		bytes = &made;
+	}
+	if (s.missing == 0) {
 		whole = std::move(s.bytes);
 		coming.erase(p.name);
 		if (notes)
@@ -778,7 +811,7 @@ uint64_t Node::Fetch::held_bytes() const
 {
 	uint64_t b = 0;
 	for (const auto &[n, c] : coming)
-		b += c.bytes.size();
+		b += c.bytes.size() + (c.parity ? c.parity->bytes.size() : 0);
 	return b;
 }
 

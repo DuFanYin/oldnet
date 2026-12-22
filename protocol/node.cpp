@@ -11,7 +11,7 @@ namespace protocol {
 Node::Node(const Layout &l, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
 	: layout(l), terms(terms_of(s)), switches(switches_of(s)), times(timing_of(s)), id(id), net(n), cmp(c), store(st), graph(l),
 	: layout(l), terms(terms_of(s)), switches(switches_of(s)), times(timing_of(s)), group(group_identity(l, terms, times)), verify(s.verify != 0), id(id), net(n), cmp(c), store(st), graph(l),
-	  ev(times, terms.link, l.N, terms.lanes), up(times, terms.link, switches.sent_twice), lanes_((size_t)ev.lanes)
+	  ev(times, terms.link, l.N, terms.lanes), up(times, terms.link, switches.parity), lanes_((size_t)ev.lanes)
 {
 	for (int k = 0; k < ev.lanes; k++) {
 		lanes_[(size_t)k].k = k;

@@ -2,10 +2,15 @@
 // its storage; of the process, the ranges of weights it read for others; of a coordinator, the request it takes in.
 // One way in (put) and one way out (drop): whatever comes to be held comes by the one, and nothing goes but by the
 // other. It knows neither who wants a value nor who asked for one.
+//
+// A value's bytes are never other once it is held (a name's bytes are the same whenever). What is given of it shares
+// them (share) and copies none: the pieces that wait for the link up (Uplink) are of these bytes, which are there until
+// the last of them left, the value held meanwhile or dropped.
 #pragma once
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -23,10 +28,12 @@ public:
 		step,	// a step's, made or taken to make it: by the retention, on the node's own record
 		asked,	// made or read for others, and a snapshot whole: while it is asked for, by the time
 	};
+	using Bytes = std::shared_ptr<const std::vector<char>>;
 	struct Held {
-		std::vector<char> bytes;
+		Bytes shared;		// its bytes
 		Kept kept = Kept::step;
 		uint64_t used = 0;	// when it was last asked for (Kept::asked; 0: by no one)
+		const std::vector<char> &bytes() const { return *shared; }
 	};
 	// A run's values grow with the request, a token a step, and none goes while the run is; the others go in time, and
 	// are as many as the steps kept take. They are held apart, so that what may go is gone through without what stays
@@ -44,7 +51,7 @@ public:
 		const auto [it, fresh] = among(n).try_emplace(n);
 		if (!fresh)
 			as_[(size_t)it->second.kept]--;
-		it->second = Held{ std::move(bytes), kept, used };
+		it->second = Held{ std::make_shared<const std::vector<char>>(std::move(bytes)), kept, used };
 		as_[(size_t)kept]++;
 		count_++;
 		if (fresh && notes)
@@ -60,7 +67,13 @@ public:
 	const std::vector<char> *get(const Name &n) const
 	{
 		const Held *h = held(n);
-		return h ? &h->bytes : nullptr;
+		return h ? h->shared.get() : nullptr;
+	}
+	// its bytes, to give: shared with who takes them (null: not held)
+	Bytes share(const Name &n) const
+	{
+		const Held *h = held(n);
+		return h ? h->shared : nullptr;
 	}
 	// it was asked for now
 	void asked(const Name &n, uint64_t now)
@@ -95,7 +108,7 @@ public:
 		uint64_t b = 0;
 		for (const std::map<Name, Held> *m : { &run_, &go_ })
 			for (const auto &[n, h] : *m)
-				b += h.bytes.size();
+				b += h.bytes().size();
 		return b;
 	}
 

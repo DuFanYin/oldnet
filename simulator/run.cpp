@@ -135,16 +135,17 @@ static void protocol_cost(const SimulatedCluster &sim, double limit, bool steady
 		return;
 	}
 	using In = Machine::Input;
-	static const char *inputs[3] = { "message", "tick", "call" };
+	constexpr int K = Machine::inputs;
+	static const char *inputs[K] = { "message", "tick", "call", "link call" };
 	const double t = (double)sim.world.queue.now, ps = (double)sim.world.host.device.core.instruction_ps;
 	double most = 0, sum = 0, ips = 0, instr = 0, cycles = 0, charged = 0;
 	int top = -1;
-	double by[3][2] = {};	// instructions, inputs: by Machine::Input
-	double most_by[3] = {};
-	int most_at[3] = { -1, -1, -1 };
+	double by[K][2] = {};	// instructions, inputs: by Machine::Input
+	double most_by[K] = {};
+	int most_at[K] = { -1, -1, -1, -1 };
 	for (const SimulatedCluster::SimulatedNode &nd : sim.nodes) {
 		double i = 0, c = 0;
-		for (int k = 0; k < 3; k++) {
+		for (int k = 0; k < K; k++) {
 			const Machine::Work &wk = nd.machine.work[k];
 			i += (double)wk.instructions;
 			c += (double)wk.cycles;
@@ -175,15 +176,17 @@ static void protocol_cost(const SimulatedCluster &sim, double limit, bool steady
 	if (print) {
 		std::println("protocol-cost: a device's core {:.2f}% at most (device {}), {:.2f}% on average (charged {:.2f}%); {:.2f} M "
 			     "instructions a second at most, {:.0f} k a step on average, {:.2f} cycles an instruction; an input's instructions "
-			     "on average: a message {:.0f}, a tick {:.0f}, a call {:.0f}; a device's inputs a second on average: messages {:.0f}, "
-			     "ticks {:.1f}, calls {:.1f}",
+			     "on average: a message {:.0f}, a tick {:.0f}, a call {:.0f}, a link call {:.0f}; a device's inputs a second on "
+			     "average: messages {:.0f}, ticks {:.1f}, calls {:.1f}, link calls {:.1f}",
 			     100 * most, top, 100 * sum / devs, 100 * charged / devs, ips / 1e6, steps > 0 ? instr / devs / steps / 1e3 : 0,
-			     instr > 0 ? cycles / instr : 0, mean(In::message), mean(In::tick), mean(In::call), rate(In::message), rate(In::tick),
-			     rate(In::call));
+			     instr > 0 ? cycles / instr : 0, mean(In::message), mean(In::tick), mean(In::call), mean(In::link), rate(In::message),
+			     rate(In::tick), rate(In::call), rate(In::link));
 		std::println("protocol-cost at the most: an input's instructions, a message {:.0f} (device {}), a tick {:.0f} (device {}), a call "
-			     "{:.0f} (device {}); on a device's core {:.2f} ms at the most",
-			     most_by[0], most_at[0], most_by[1], most_at[1], most_by[2], most_at[2],
-			     *std::max_element(most_by, most_by + 3) * ps / 1e9);
+			     "{:.0f} (device {}), a link call {:.0f} (device {}); on a device's core {:.2f} ms at the most",
+			     most_by[0], most_at[0], most_by[1], most_at[1], most_by[2], most_at[2], most_by[3], most_at[3],
+			     *std::max_element(most_by, most_by + K) * ps / 1e9);
+		for (int k = 0; k < K; k++) {
+			for (int k = 0; k < K; k++)
 	}
 	// an input's instructions on average, by its kind, in the first eighth of the requests' tokens and in the last (every
 	// second's totals): what a node does on an input of a kind must not grow as a request goes on, as what it keeps does not
@@ -202,7 +205,7 @@ static void protocol_cost(const SimulatedCluster &sim, double limit, bool steady
 		std::string line = std::format("protocol-cost as the request goes on: an input's instructions on average, the first eighth of the {} "
 					       "tokens and the last, by kind:", T);
 		std::vector<std::string> grew;
-		for (int k = 0; k < 3; k++) {
+		for (int k = 0; k < K; k++) {
 			double first = 0, last = 0;
 			const bool enough = avg(ws[a0].by_input[k], ws[a1].by_input[k], first) & avg(ws[b0].by_input[k], ws[b1].by_input[k], last);
 			if (first == 0 && last == 0)

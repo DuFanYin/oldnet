@@ -176,7 +176,31 @@ void Machine::run(Pending &&p)
 		p.fn();
 		break;
 	}
+	case Input::link: {
+		link_call = 0;	// asked anew from here on (link_wanted)
+		charge_work(w.host.model.work.link);
+		InProtocol in(*this, Input::link);
+		node->link_free(clock());
+		break;
 	}
+	}
+	link_wanted();
+}
+
+void Machine::link_wanted()
+{
+	const uint64_t at = node ? node->link_free_at() : 0;
+	if (!at)
+		return;
+	const uint64_t t = std::max(world_time(at), w.queue.now);
+	if (link_call && link_call_life == life && link_call <= t)
+		return;
+	link_call = t;
+	link_call_life = life;
+	later_for(t - w.queue.now, [this, t] {
+		if (link_call == t && link_call_life == life)	// not asked for an earlier time since
+			to_protocol(Pending{ Input::link, -1, {}, {} });
+	});
 }
 
 void Machine::count_to()

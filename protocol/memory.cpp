@@ -21,9 +21,10 @@ constexpr uint64_t entry_held = 176 + 8 + 48, heard_held = 224, node_held = 3 * 
 constexpr uint64_t awaited_held = 96, awaited_names = 16;
 // a piece given, kept for a timeout (Uplink::gave: its offset, its stamp and when it left, in a map)
 constexpr uint64_t gave_held = 64;
-// a piece waiting for the link up besides its bytes (Uplink::outbox: its name, its vector, malloc's, the deque's slot, the
-// set of those queued)
-constexpr uint64_t queued_held = 160;
+// A piece waiting for the link up (Uplink::outbox: whom for, its name and place, its value's bytes shared, the deque's
+// slot; and its place in the set of those queued). A run's parity that waits: the deque's slot. A run under way, of
+// each name an asker waits for (Uplink::runs: a map's)
+constexpr uint64_t queued_held = 56 + 80, parity_held = 56, run_held = 96;
 
 }	// namespace
 
@@ -42,12 +43,13 @@ RequestValues request_values_most(const Layout &layout, const Terms &t, int toke
 	v.kept = steps * (C * (2 * b.hand + 2 * handoff + b.rows) + 4 + 6 * value_held);
 	// in flight, the step it computes: its own partial sum of each all-reduce, kept until its KV cache is past the step
 	// (each no larger than its sum); of the all-reduce under way, the others' partial sums (or the stage before's P of
-	// its handoff) as they come, and in slices those of its slice and the others' slices of the sum; the head's bests
+	// its handoff) as they come, and in slices those of its slice and the others' slices of the sum; the head's bests.
+	// Of each value that comes, a parity kept of it at most, a piece's bytes (Fetch's Slot::parity)
 	v.flight_layer = C * b.sums + layer * value_held;
 	v.flight_ple = C * b.ple_sum + value_held;
 	if (P > 1)
-		v.flight += std::max((P - 1) * C * b.partial_most, P * C * handoff) + 2 * C * b.partial_most + 3 * P * value_held;
-	v.flight += 2 * (uint64_t)layout.S * 8 + 2 * value_held;
+		v.flight += std::max((P - 1) * C * b.partial_most, P * C * handoff) + 2 * C * b.partial_most + 3 * P * (value_held + piece_bytes);
+	v.flight += 2 * (uint64_t)layout.S * 8 + 2 * (value_held + piece_bytes);
 	for (uint64_t *x : { &v.kept_layer, &v.kept_ple, &v.kept, &v.flight_layer, &v.flight_ple, &v.flight })
 		*x *= (uint64_t)t.lanes;
 	return v;
@@ -59,8 +61,12 @@ uint64_t serving_most(const Layout &layout, const Terms &t, const Timing &times,
 	uint64_t m = steps * (8 + value_held);						// of a lane: the head's parts
 	m += (uint64_t)layout.table_stages.size() * steps * (C * b.rows + value_held);	// rows read for others
 	m += checkpoint + value_held;							// a checkpoint
+	// The outbox, of each asker: a window's pieces, and the parities that wait of their runs, one of each name it waits
+	// for and of every Timing::run pieces. The window's bytes are the values', shared, not the pieces' own: they are
+	// held here still for the values the node no longer holds while pieces of them wait
 	const uint64_t window = times.window(t.link), pieces = (window + piece_bytes - 1) / piece_bytes;
-	m += (2 * (uint64_t)layout.P + 1) * (window + pieces * queued_held);		// the outbox
+	const uint64_t runs = awaited_names + pieces / times.run(t.link);
+	m += (2 * (uint64_t)layout.P + 1) * (window + pieces * queued_held + runs * (parity_held + run_held));
 	return (uint64_t)t.lanes * m + 2 * (t.range_bytes + value_held);			// two ranges of a shard's weights
 }
 

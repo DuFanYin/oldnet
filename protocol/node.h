@@ -63,6 +63,11 @@ public:
 	void message(uint64_t t, int from, std::vector<char> &&bytes);
 	void tick(uint64_t t);		// at least every tick_ns()
 	uint64_t tick_ns() const { return times.tick; }
+	// Its link up: when it is to be called for it before its next tick (0: not before), and that call. What waits there
+	// that no step waits for (a snapshot's pieces, a shard's weights') is handed to the link only as it comes free, so
+	// who drives the node calls it then, Timing::late after at most (Uplink::wanted_at); the call makes nothing else go on
+	uint64_t link_free_at() const { return up.wanted_at(); }
+	void link_free(uint64_t t);
 	// the compute side's answers (ComputeSide), of a run (RunId::no)
 	void partial_out(uint64_t t, uint32_t load_epoch, uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce,
 			 std::vector<char> &&partial, size_t own = 0);
@@ -142,6 +147,9 @@ private:
 		std::vector<char> bytes;
 		std::vector<bool> have;
 		uint32_t missing = 0;
+		// a parity that came with more than one of its pieces missing (some may be on their way still), the latest: once
+		// all but one of them came, that one is made of it
+		std::optional<Piece> parity;
 	};
 	struct Fetch;
 	struct Asked {
@@ -222,6 +230,10 @@ private:
 		}
 		// a piece of a value it asked for: false, not one, or it came before; whole: the value, once every piece came
 		bool take(const Piece &p, uint64_t now, std::optional<std::vector<char>> &whole);
+		// A parity (Piece::parity) is the one piece missing of its run, as if that piece came; with none missing it is
+		// nothing (false), with several it is kept (Slot::parity). A window half come is asked on at once, the rest and
+		// as much again; last_once: but not a value's last window, which has nothing past it to ask for
+		// (Settings::last_window_once)
 		uint64_t held_bytes() const;
 	};
 	// What it is to make or read for others, by name: the head's part of a stage before the last, the tables' rows, a
@@ -473,7 +485,9 @@ private:
 	bool next_in(Lane &l);
 	bool follow(Lane &l);
 	void drop_kv_cache(Lane &l);
+	Name name_held(const Lane &l, const Name &n) const;	// the name the lane's run holds a value by
 	const std::vector<char> *held(const Lane &l, const Name &n) const;
+	Values::Bytes to_give(const Lane &l, const Name &n) const;	// its bytes, shared; a slice it does not hold, cut of the whole
 	AllreduceBytes round_bytes(const Lane &l, int sg, uint8_t j, int32_t i) const;	// stage sg's partial sums of all-reduce j of step i
 	Recipe recipe(const Lane &l, int32_t i) const;	// of step i of the lane's request on its shard (Graph::recipe)
 	const std::vector<char> *snapshot_held(const Lane &l, int32_t q, int32_t c) const;	// of any node's, stored or packed

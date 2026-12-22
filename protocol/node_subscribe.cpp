@@ -96,25 +96,22 @@ void Node::give_awaited(Give &g, const std::vector<Name> &held_changed, const La
 	// the asks for a name: given, dropped, or left; dry: only whether any would be given or dropped
 	auto look = [&](std::map<Name, std::map<int32_t, Awaited>>::iterator it, bool dry) {
 		const Name *as = &it->first;
-		const std::vector<char> *b = nullptr;
-		std::optional<std::vector<char>> cut;
+		Values::Bytes b;
 		bool keep = true;
 		if (l) {
-			b = held(*l, it->first);
-			if (!b && (cut = slice_held(*l, it->first)))
-				b = &*cut;
+			b = to_give(*l, it->first);
 			if (!b && it->first.kind == Kind::snapshot && it->first.round == packed_round) {
 				keep = gives_kv_cache(*l);
 				if (const auto *p = keep ? packed_to_give(*l) : nullptr) {
 					as = &p->first;
-					b = &p->second.bytes;
+					b = p->second.shared;
 					if (!dry)
 						values.asked(p->first, now);
 				}
 			} else if (!b)
 				keep = will_have(*l, it->first);
 		} else
-			b = values.get(it->first);
+			b = values.share(it->first);
 		bool any = false;
 		for (auto a = it->second.begin(); a != it->second.end();)
 				up.give(a->first, Ask{ *as, a->second.off, a->second.len }, *b, a->second.echo, now, ev.link(a->first));
@@ -123,7 +120,7 @@ void Node::give_awaited(Give &g, const std::vector<Name> &held_changed, const La
 				if (dry)
 					break;
 				if (b)
-					up.give(a->first, Ask{ *as, a->second.off, a->second.len }, *b, a->second.echo, now, ev.link(a->first), precedence(a->first, l));
+					up.give(a->first, Ask{ *as, a->second.off, a->second.len }, b, a->second.echo, now, ev.link(a->first), precedence(a->first, l));
 				a = it->second.erase(a);
 			} else
 				++a;

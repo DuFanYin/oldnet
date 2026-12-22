@@ -87,3 +87,6 @@ rows_history 2
 work_message 10100
 work_tick 387000
 work_call 217000
+# counted 41900, 70200 and 359100: a node asks a value of as many more nodes. A call for the link up (the last) is
+# of few nodes at a time, those that give a snapshot or a shard's weights
+work_link 36000

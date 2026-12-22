@@ -1,7 +1,9 @@
 // Tests of the one datagram (protocol/datagram.h): what it carries comes back as it went, a datagram cut short or with
 // bytes to spare is none, one with a whole piece fits the smallest MTU; the pieces an ask asks for; the request as a
 // value; and what a node is told of a lane, joined (protocol/names.h, Told).
+#include <algorithm>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "protocol/datagram.h"
@@ -68,6 +70,53 @@ TEST(datagram_round_trip)
 	const Datagram f = full();
 	CHECK(header_size(f) == encode(f).size() + name_bytes + 12);	// room for a piece's header
 	CHECK(section_size(f.sections[0]) == section_size(f.sections[1]) + 2 * 8);
+}
+
+// A run's parity: the xor of its pieces, on the line what a piece is; any one of the run is the parity less the others,
+// the value's last piece, shorter than the others, too
+TEST(datagram_parity)
+{
+	const Name n = part_name(r1, 300, 41, 12);
+	const uint32_t P = piece_bytes;
+	std::vector<char> bytes(3 * P + 100);
+	for (size_t k = 0; k < bytes.size(); k++)
+		bytes[k] = (char)(k * 31 + k / 7);
+	auto less = [&](uint32_t k) {	// the value as it came without piece k
+		std::vector<char> b = bytes;
+		std::fill(b.begin() + k * P, b.begin() + std::min<size_t>(b.size(), (k + 1) * P), 0);
+		return b;
+	};
+	const Piece whole = parity_at(n, bytes, 0, 4);
+	CHECK(whole.parity == 4 && whole.off == 0 && whole.total == bytes.size() && whole.bytes.size() == P && parity_fits(whole));
+	for (uint32_t k = 0; k < 4; k++)
+		CHECK(restored(whole, less(k), k) == piece_at(n, bytes, k * P).bytes, std::to_string(k));
+	// on the line: as it went, and no more bytes than the run's first piece
+	Datagram d = full(), back;
+	d.asks.clear();
+	Datagram plain = d;
+	d.piece = whole;
+	plain.piece = piece_at(n, bytes, 0);
+	CHECK(decode(encode(d, group), group, back) && back == d && back.piece->parity == 4);
+	CHECK(encode(d, group).size() == encode(plain, group).size());
+	// a run in the middle; one that ends with the short piece; of the short piece alone
+	const Piece middle = parity_at(n, bytes, P, 2), end = parity_at(n, bytes, 2 * P, 2), last = parity_at(n, bytes, 3 * P, 1);
+	CHECK(parity_fits(middle) && restored(middle, less(1), 1) == piece_at(n, bytes, P).bytes && restored(middle, less(2), 2) == piece_at(n, bytes, 2 * P).bytes);
+	CHECK(parity_fits(end) && end.bytes.size() == P && restored(end, less(3), 3) == piece_at(n, bytes, 3 * P).bytes);
+	CHECK(parity_fits(last) && last.bytes == piece_at(n, bytes, 3 * P).bytes && restored(last, less(3), 3) == last.bytes);
+	// of one piece: the piece
+	const Piece one = parity_at(n, std::vector<char>{ 1, 2, 3, 4 }, 0, 1);
+	CHECK(one.parity == 1 && one.bytes == (std::vector<char>{ 1, 2, 3, 4 }) && parity_fits(one));
+	// no run of the value it says: past its pieces, from no piece's offset, not of the first piece's bytes; a piece is none
+	Piece bad = whole;
+	bad.parity = 5;
+	CHECK(!parity_fits(bad));
+	bad = middle;
+	bad.off = P + 1;
+	CHECK(!parity_fits(bad));
+	bad = middle;
+	bad.bytes.resize(100);
+	CHECK(!parity_fits(bad));
+	CHECK(!parity_fits(plain.piece.value()));
 }
 
 TEST(datagram_not_one)

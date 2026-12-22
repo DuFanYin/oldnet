@@ -17,9 +17,10 @@ TEST(settings)
 	// the network's facts are no settings (device::NetworkSpec), nor are the old protocol's
 	CHECK(!set_setting(s, "datagram_max", "1200") && !set_setting(s, "link_up_mbit", "20") && !set_setting(s, "relay", "1"));
 	CHECK(!set_setting(s, "no_such", "1"));
-	for (const char *n : { "tick_ms", "poll_ms", "failure_timeout_ms", "ask_again_ms", "up_mbit", "retention_steps", "steps_in_flight",
+	for (const char *n : { "tick_ms", "poll_ms", "failure_timeout_ms", "ask_again_ms", "up_mbit", "loss", "retention_steps", "steps_in_flight",
 			       "chunk_len", "n_ctx", "checkpoint_every", "attempts_most", "order_asked", "requests_at_once", "requesters_heard", "range_kb",
 			       "catch_up", "checkpoint_copies", "asks_kept", "allreduce_slices", "sent_twice" })
+			       "catch_up", "checkpoint_copies", "asks_kept", "allreduce_slices", "parity", "asked_once", "last_window_once" })
 		CHECK(set_setting(s, n, "3"), n);
 }
 
@@ -62,7 +63,7 @@ TEST(settings_parts)
 	CHECK(t.request.retention_steps == 3 && t.request.steps_in_flight == 5 && t.request.checkpoint_every == 7 && t.attempts_most == -1);
 	CHECK(t.link.trip_ns == ms_ns(24) && t.link.up_mbit == 20);
 	const Switches w = switches_of(s);
-	CHECK(w.catch_up && !w.asks_kept && w.allreduce_slices && w.sent_twice && w.asked_once && w.last_window_once && w.checkpoint_copies);
+	CHECK(w.catch_up && !w.asks_kept && w.allreduce_slices && w.parity && w.asked_once && w.last_window_once && w.checkpoint_copies);
 	const Timing times = timing_of(s);
 	CHECK(times.tick == ms_ns(s.tick_ms) && times.poll == ms_ns(s.poll_ms) && times.timeout == ms_ns(s.failure_timeout_ms));
 	CHECK(times.ask_again(t.link) == ms_ns(s.ask_again_ms) && times.quiet_after(t.link) == 4 * ms_ns(s.ask_again_ms) && times.crossing(t.link) == ms_ns(48));
@@ -70,4 +71,10 @@ TEST(settings_parts)
 	// a link twice as long and half as fast: answers take longer, the window is the same bytes
 	const Link far{ 2 * t.link.trip_ns, t.link.up_mbit / 2 };
 	CHECK(times.ask_again(far) == ms_ns(96) + times.tick && times.window(far) == times.window(t.link) && times.on_link(far, 0) == 2 * times.on_link(t.link, 0));
+	// the pieces a parity is of: a datagram of the smallest MTU takes 512 us on the link, a repair an ask's 73 ms and two
+	// trips; with one datagram in a thousand lost, sqrt(2 x 0.512 / (1e-6 x 121)), 91. Ten times the loss, a tenth of
+	// them; none lost, as many as a parity may be of; every other one, each piece again
+	CHECK(t.link.loss == 0.001 && times.on_link(t.link, device::min_mtu - device::ip_udp_header_bytes) == 512000 && times.run(t.link) == 91);
+	CHECK(times.run(Link{ t.link.trip_ns, t.link.up_mbit, 0.01 }) == 9 && times.run(Link{ t.link.trip_ns, t.link.up_mbit, 0 }) == parity_most);
+	CHECK(times.run(Link{ t.link.trip_ns, t.link.up_mbit, 0.5 }) == 1);
 }

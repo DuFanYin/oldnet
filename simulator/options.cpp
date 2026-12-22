@@ -31,7 +31,7 @@ static bool read_profile(FakeModel &m, const std::string &path)
 		{ "row_embd_bytes", &m.row_embd_bytes }, { "row_ple_bytes", &m.row_ple_bytes } };
 	const std::map<std::string, size_t *> sizes = { { "hidden_bytes", &m.hidden_bytes }, { "handed_bytes", &m.handed_bytes },
 		{ "partial_bytes", &m.partial_bytes }, { "own_bytes", &m.own_bytes }, { "head_in_bytes", &m.head_in_bytes },
-		{ "work_message", &m.work.message }, { "work_tick", &m.work.tick }, { "work_call", &m.work.call } };
+		{ "work_message", &m.work.message }, { "work_tick", &m.work.tick }, { "work_call", &m.work.call }, { "work_link", &m.work.link } };
 	const std::map<std::string, int *> ints = { { "allreduces", &m.allreduces }, { "vocab", &m.vocab },
 		{ "rows_embd", &m.rows_embd }, { "rows_ple", &m.rows_ple }, { "rows_history", &m.rows_history } };
 	std::string line;

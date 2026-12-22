@@ -24,11 +24,14 @@ struct Ask {
 	bool operator==(const Ask &) const = default;
 };
 
-// bytes [off, off + bytes.size()) of a value of `total` bytes
+// bytes [off, off + bytes.size()) of a value of `total` bytes. Or, with parity n > 0, none of its bytes but the parity
+// of its n pieces from off: their xor, as long as the first of them (the value's last piece may be shorter: what it
+// lacks counts as zeros). Any one of the n is the parity less the others (restored); of one piece, it is the piece
 struct Piece {
 	Name name;
 	uint32_t off = 0, total = 0;
 	std::vector<char> bytes;
+	uint8_t parity = 0;
 	bool operator==(const Piece &) const = default;
 };
 
@@ -90,6 +93,14 @@ constexpr size_t header_most = datagram_bytes - piece_bytes;
 std::vector<uint32_t> pieces_asked(const Ask &a, uint32_t total, uint32_t window);
 Piece piece_at(const Name &n, const std::vector<char> &bytes, uint32_t off);
 std::vector<Piece> pieces_asked(const Ask &a, const std::vector<char> &bytes, uint32_t window);
+// the parity of the `count` pieces from off (a piece's offset; all of them the value's)
+Piece parity_at(const Name &n, const std::vector<char> &bytes, uint32_t off, uint32_t count);
+// A parity's pieces are of the value it says (its offset a piece's, each of its pieces one of the value's, its bytes as
+// many as the first of them)
+bool parity_fits(const Piece &parity);
+// The piece k of a parity's run, by the others: `bytes` the value's as far as it came, zeros where it did not (so that
+// with k alone missing of the run, they are the others')
+std::vector<char> restored(const Piece &parity, const std::vector<char> &bytes, uint32_t k);
 
 // the request, as a value: its requester and number, n_gen, chunk_len, the prompt's length and tokens, int32 each
 std::vector<char> encode_request(const Request &r);

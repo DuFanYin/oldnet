@@ -1,5 +1,6 @@
 // Tests of what a node holds of the protocol's at most (protocol/memory.h): pinned on a small case, so that a change of
 // the reckoning is seen; and how each bound goes with what it follows from.
+#include "protocol/datagram.h"
 #include "protocol/memory.h"
 #include "tests/check.h"
 
@@ -25,8 +26,9 @@ TEST(memory_bounds)
 	CHECK(v.kept_layer == 32 * (8 * 100 + 2 * value_held) && v.kept_ple == 32 * (8 * 10 + value_held));
 	CHECK(v.kept == 32 * (8 * (2 * 200 + 2 * 300) + 4 + 6 * value_held));
 	CHECK(v.flight_layer == 8 * 100 + 2 * value_held && v.flight_ple == 8 * 10 + value_held);
-	// the stage before's two parts of its handoff outweigh the other shard's part of an all-reduce
-	CHECK(v.flight == 2 * 8 * 300 + 2 * 8 * 50 + 3 * 2 * value_held + 2 * 4 * 8 + 2 * value_held);
+	// the stage before's two parts of its handoff outweigh the other shard's part of an all-reduce; of each value that
+	// comes, a parity kept: a piece's bytes
+	CHECK(v.flight == 2 * 8 * 300 + 2 * 8 * 50 + 3 * 2 * (value_held + piece_bytes) + 2 * 4 * 8 + 2 * (value_held + piece_bytes));
 	CHECK(v.of_stage(10, true) == 10 * (v.kept_layer + v.flight_layer) + v.kept_ple + v.flight_ple + v.kept + v.flight &&
 	      v.of_stage(10, false) == v.of_stage(10, true) - v.kept_ple - v.flight_ple);
 	// more kept, more held; one shard a stage: no other shard's parts, no handoff
@@ -34,7 +36,7 @@ TEST(memory_bounds)
 	more.retention_steps = 32;
 	CHECK(values(l, more).kept > v.kept && values(l, more).flight == v.flight);
 	const RequestValues one = values(block_layout(2, 1, 4, 1), s);
-	CHECK(one.flight == 2 * 2 * 8 + 2 * value_held && one.kept == 32 * (8 * 2 * 200 + 4 + 6 * value_held));
+	CHECK(one.flight == 2 * 2 * 8 + 2 * (value_held + piece_bytes) && one.kept == 32 * (8 * 2 * 200 + 4 + 6 * value_held));
 	// what it serves: a checkpoint, two ranges, the outbox's windows (its stage's others and the next stage's, a puller)
 	const uint64_t serving = serves(s, 1000);
 	CHECK(serves(s, 2000) == serving + 1000 && serving > 2 * 1024 * 1024 + 5 * 64 * 1024);

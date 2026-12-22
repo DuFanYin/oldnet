@@ -53,6 +53,8 @@ struct HostDevice {
 	{
 		if (!charged()) {
 			f();
+			if (!in_turn && after_event)
+				after_event();
 			return;
 		}
 		const uint64_t t = at ? std::min(at, device::device_ns()) : time();
@@ -64,6 +66,9 @@ struct HostDevice {
 	uint64_t sent();		// a datagram the event being run sends: the event's work so far, then out, after what is charged
 				// before them; when it has left the core (nothing charged: now)
 	uint64_t time() const { return in_turn ? turn_at : device::device_ns(); }	// the core's time of the event being run; now if none is
+	// after each event of the protocol, once it is done (not one within another), outside what the core is charged: what
+	// the process does on what the protocol then says (a call it asks for at a time, runtime/node/node.cpp)
+	std::function<void()> after_event;
 	// a datagram the core sent at `at` leaves now, later (Endpoint::out): the loop was behind the core from `at` to now.
 	// Late, by how much; and the time the loop was behind, the union of those spans: the datagrams of a burst left
 	// late together count their span once (their ends come in order, now never goes back)
@@ -123,6 +128,8 @@ private:
 			charge_work();
 		in_turn = was;
 		turn_at = was_at;
+		if (!was && after_event)
+			after_event();
 	}
 };
 

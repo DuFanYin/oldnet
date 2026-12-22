@@ -2,6 +2,7 @@
 // no other, whatever comes late; a lane's next request finds nothing of the one before, on it or on its compute side.
 // A sum it lacks is asked of a node that holds it before a part of it that is only to be made. With asks not kept, a value
 // is asked of the nodes that may hold it, each in its turn.
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <format>
@@ -347,3 +348,147 @@ TEST(node_asks_not_kept)
 		OneNode o(block_layout(2, 2, 9, 1), 2, with(&Settings::asked_once, once));
 	OneNode o(block_layout(2, 2, 9, 1), 2, with(&Settings::asked_once, 1));
 		OneNode o(block_layout(2, 1, 5, 1), 1, with(&Settings::last_window_once, once));
+
+// A run's parity (Piece::parity) taken: what stage 0 hands on of step 0, four pieces, the last a short one. With one
+// piece of the run missing, that one is made of the parity and the others at once. With two missing the parity is kept,
+// and makes the second once the first came. One whose pieces all came, or that is no run of the value, is of no use.
+// A value of one piece is its parity
+TEST(node_takes_a_parity)
+{
+	const RequestId a{ 5, 1 };
+	const Name hidden = handed_name(a, 0, 0);
+	const uint32_t P = piece_bytes;
+	std::vector<char> bytes = handed(11, 'a');
+	for (size_t k = bytes.size(); k < 3 * P + 100; k++)
+		bytes.push_back((char)(k * 31 + k / 7));
+	auto admitted = [&](OneNode &o) {
+		o.said.sections[0].told.admission = Admission{ 1, a };
+		o.hears();
+	};
+	auto comes = [&](OneNode &o, const Piece &p) {
+		o.said.piece = p;
+		o.hears();
+		o.said.piece.reset();
+	};
+	auto whole = [&](const OneNode &o) {
+		return o.compute.jobs.size() == 1 && o.compute.jobs[0].hidden == std::vector<char>(bytes.begin() + 8, bytes.end());
+	};
+	{	// one missing, whichever
+		for (uint32_t lost = 0; lost < 4; lost++) {
+			OneNode o;
+			admitted(o);
+			o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
+			for (uint32_t k = 0; k < 4; k++)
+				if (k != lost)
+					comes(o, piece_at(hidden, bytes, k * P));
+			CHECK(o.compute.jobs.empty());
+			const uint64_t unused = o.unused();
+			comes(o, parity_at(hidden, bytes, 0, 4));
+			CHECK(whole(o) && o.unused() == unused, std::to_string(lost));
+		}
+	}
+	{	// two missing: the parity waits for one of them
+		OneNode o;
+		admitted(o);
+		o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
+		comes(o, piece_at(hidden, bytes, 0));
+		comes(o, piece_at(hidden, bytes, 3 * P));
+		const uint64_t held = o.node.held_bytes(), unused = o.unused();
+		comes(o, parity_at(hidden, bytes, 3 * P, 1));	// of a piece that came
+		Piece bad = parity_at(hidden, bytes, 0, 4);
+		bad.parity = 5;					// of more pieces than the value's
+		comes(o, bad);
+		CHECK(o.unused() == unused + 2 && o.node.held_bytes() == held && o.compute.jobs.empty());
+		comes(o, parity_at(hidden, bytes, 0, 4));
+		CHECK(o.unused() == unused + 2 && o.node.held_bytes() == held + P && o.compute.jobs.empty());
+		comes(o, piece_at(hidden, bytes, 2 * P));
+		CHECK(whole(o));
+	}
+	{	// the parities before their pieces, a run at a time: the later one is the one kept
+		OneNode o;
+		admitted(o);
+		o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
+		comes(o, parity_at(hidden, bytes, 0, 2));
+		comes(o, piece_at(hidden, bytes, P));
+		comes(o, parity_at(hidden, bytes, 2 * P, 2));
+		CHECK(o.compute.jobs.empty());
+		comes(o, piece_at(hidden, bytes, 3 * P));
+		CHECK(whole(o));
+	}
+	{	// a value of one piece, the piece lost
+		OneNode o;
+		admitted(o);
+		comes(o, parity_at(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }), 0, 1));
+		CHECK(o.node.record(0).prompt && o.unused() == 0);
+	}
+}
+
+// The pieces a node gives are followed by their parity (Settings::parity). Node 2, on the last stage, asked for what its
+// stage hands on of step 0, four pieces: the four, then the parity of the four, which with three of them makes the
+// fourth. Asked for the request, one piece: the piece, and the piece again. Without the setting, the pieces alone
+TEST(node_gives_a_parity)
+{
+	const uint32_t P = piece_bytes;
+	for (int parity : { 0, 1 }) {
+		OneNode o(block_layout(2, 2, 9, 1), 2, with(&Settings::parity, parity));
+		const RequestId a{ 9, 1 };
+		const Name handed_on = handed_name(a, 1, 0);
+		o.said.sections[0].told.admission = Admission{ 1, a };
+		o.hears();
+		o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
+		o.piece(handed_name(a, 0, 0), handed(11, 'a'));
+		CHECK(o.compute.jobs.size() == 1);
+		if (o.compute.jobs.size() != 1)
+			return;
+		std::vector<char> made;
+		for (size_t k = 0; k < 3 * P + 100 - 8; k++)
+			made.push_back((char)(k * 29 + k / 5));
+		std::vector<char> value = handed(11, 'a');
+		value.resize(8);
+		value.insert(value.end(), made.begin(), made.end());
+		o.node.hidden_out(o.t, o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0, std::move(made));
+		CHECK(o.node.has(0, handed_on));
+		// node 3 asks, and takes what the node sends it by the ticks after
+		auto asked = [&](const Name &n) {
+			Datagram d;
+			d.from = 3;
+			d.stamp = Stamp{ Life{ 1, 3 }, o.t += 1000000 };
+			d.echo = Stamp{ Life{ 1, 1 }, o.t };
+			d.self.shard = 3;
+			d.self.loaded = true;
+			d.self.coordinator = o.coordinator;
+			d.sections.resize(1);
+			d.sections[0].lane = 0;
+			d.sections[0].told.admission = Admission{ 1, a };
+			d.sections[0].rec.prompt = true;
+			d.asks = { Ask{ n, 0, 0 } };
+			d.asking = true;
+			o.net.sent.clear();
+			o.node.message(o.t, 3, encode(d, o.node.group));
+			for (int k = 0; k < 4; k++)
+				o.node.tick(o.t += ms_ns(o.set.tick_ms));
+			std::vector<Piece> got;
+			for (const auto &[to, s] : o.net.sent)
+				if (to == 3 && s.piece && s.piece->name == n)
+					got.push_back(*s.piece);
+			return got;
+		};
+		const std::vector<Piece> got = asked(handed_on);
+		CHECK(got.size() == (size_t)(4 + parity), std::format("{} pieces", got.size()));
+		for (uint32_t k = 0; k < 4 && k < got.size(); k++)
+			CHECK(got[k] == piece_at(handed_on, value, k * P), std::to_string(k));
+		if (parity && got.size() == 5) {
+			CHECK(got[4] == parity_at(handed_on, value, 0, 4));
+			std::vector<char> less = value;
+			std::fill(less.begin() + 2 * P, less.begin() + 3 * P, 0);
+			CHECK(restored(got[4], less, 2) == got[2].bytes);
+		}
+		const std::vector<char> request = encode_request(Request{ a, 4, 8, { 11 } });
+		const std::vector<Piece> one = asked(request_name(a));
+		CHECK(one.size() == (size_t)(1 + parity), std::format("{} pieces", one.size()));
+		if (one.size() == (size_t)(1 + parity)) {
+			CHECK(one[0] == piece_at(request_name(a), request, 0));
+			CHECK(!parity || (one[1].parity == 1 && one[1].bytes == request && one[1] == parity_at(request_name(a), request, 0, 1)));
+		}
+	}
+}

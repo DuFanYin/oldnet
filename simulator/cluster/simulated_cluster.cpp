@@ -353,7 +353,7 @@ void SimulatedCluster::second()
 			if (q.r)
 				w.tokens += q.r->tokens().out().size();
 		for (const SimulatedNode &nd : nodes)
-			for (int k = 0; k < 3; k++) {
+			for (int k = 0; k < Machine::inputs; k++) {
 				w.by_input[k].instructions += nd.machine.work[k].instructions;
 				w.by_input[k].inputs += nd.machine.work[k].inputs;
 			}

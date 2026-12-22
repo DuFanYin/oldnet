@@ -76,7 +76,7 @@ struct SimulatedCluster final : EndpointProcesses {
 	uint64_t delivered = 0, bytes = 0, checkpoints_lost = 0, storages_wiped = 0;
 	struct WorkAt {	// the protocol's work so far, every device's, by its kind, and the tokens the requesters had then (every second)
 		size_t tokens = 0;
-		Machine::Work by_input[3];			// by Machine::Input
+		Machine::Work by_input[Machine::inputs];	// by Machine::Input
 	};
 	std::vector<WorkAt> work_by_second;	// when World::counters counts it
 	uint64_t last_fault = 0;			// when the last fault began or ended

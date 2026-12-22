@@ -79,16 +79,32 @@ void Node::drop_kv_cache(Lane &l)
 
 // ---- its values (Values: what it holds whole)
 
+// the name a lane's run holds a value by: the request and a token, by the request and the step alone
+Name Node::name_held(const Lane &l, const Name &n) const
+{
+	switch (n.kind) {
+	case Kind::request: return request_name(l.told.request());
+	case Kind::token: return token_name(l.told.request(), n.step);
+	default: return n;
+	}
+}
+
 const std::vector<char> *Node::held(const Lane &l, const Name &n) const
+{
+	return l.run ? l.run->values.get(name_held(l, n)) : nullptr;
+}
+
+// ... and its bytes to give, shared with the pieces of it that wait for the link up (Values::share: none copied); of a
+// slice it does not hold, cut of the whole it holds (slice_held)
+Values::Bytes Node::to_give(const Lane &l, const Name &n) const
 {
 	if (!l.run)
 		return nullptr;
-	const Values &values = l.run->values;
-	switch (n.kind) {	// the request and a token: held by the request and the step alone
-	case Kind::request: return values.get(request_name(l.told.request()));
-	case Kind::token: return values.get(token_name(l.told.request(), n.step));
-	default: return values.get(n);
-	}
+	if (Values::Bytes b = l.run->values.share(name_held(l, n)))
+		return b;
+	if (std::optional<std::vector<char>> cut = slice_held(l, n))
+		return std::make_shared<const std::vector<char>>(std::move(*cut));
+	return nullptr;
 }
 
 AllreduceBytes Node::round_bytes(const Lane &l, int sg, uint8_t j, int32_t i) const
@@ -125,7 +141,7 @@ const std::vector<char> *Node::snapshot_held(const Lane &l, int32_t q, int32_t c
 {
 	for (const auto *p : snapshots_held(l, q))
 		if (p->first.step == c)
-			return &p->second.bytes;
+			return &p->second.bytes();
 	return nullptr;
 }
 
@@ -340,9 +356,9 @@ void Node::store_snapshots(Lane &l)
 	for (int32_t q : qs)
 		for (const auto *p : snapshots_held(l, q)) {
 			const CheckpointId c{ l.k, l.told.admission, q, p->first.step };
-			if (!checkpoint_to_store(l, q, c.step) || checkpoints.count(c) || putting.count(c) || !store.checkpoint_room(0, p->second.bytes.size()))
+			if (!checkpoint_to_store(l, q, c.step) || checkpoints.count(c) || putting.count(c) || !store.checkpoint_room(0, p->second.bytes().size()))
 				continue;
-			if (store.checkpoint_put(c, std::vector<char>(p->second.bytes))) {
+			if (store.checkpoint_put(c, std::vector<char>(p->second.bytes()))) {
 				putting.insert(c);
 				stored_changed++;
 			}

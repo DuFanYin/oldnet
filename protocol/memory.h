@@ -40,9 +40,10 @@ RequestValues request_values_most(const Layout &layout, const Terms &t, int toke
 
 // What a node makes for others and what waits for its link up, at most, of a checkpoint of `checkpoint` bytes at most:
 // the values made for those that ask (Values::Kept::asked: the head's parts, the tables' rows, a checkpoint read of its
-// storage, two ranges of a shard's weights), and the pieces given that wait for its link up (Node::outbox), a window
+// storage, two ranges of a shard's weights), and the pieces given that wait for its link up (Uplink), a window
 // (Timing::window) of each node that asks it a step's values at once: its stage's other P - 1 and the next stage's
-// P, and a puller of its weights or a checkpoint
+// P, and a puller of its weights or a checkpoint. (A piece that waits shares its value's bytes: the window's bytes are
+// reckoned for the values no longer held otherwise, which stay until their last piece left)
 uint64_t serving_most(const Layout &layout, const Terms &t, const Timing &times, int tokens, const ValueBytes &b, uint64_t checkpoint);
 
 // The checkpoints a node holds in memory, of `most` bytes at most: those waiting to be written (within the storage's

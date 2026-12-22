@@ -28,6 +28,7 @@ std::string Name::str() const
 namespace {
 
 constexpr uint8_t version = 3;
+constexpr uint32_t form = 7;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
 	std::vector<char> out;
@@ -156,7 +157,7 @@ void put_head(Writer &w, const Datagram &d)
 		w.put(a.off);
 		w.put(a.len);
 	}
-	w.put((uint8_t)d.piece.has_value());
+	w.put((uint8_t)(d.piece ? 1 + d.piece->parity : 0));	// none; a piece; the parity of so many (parity_most at most)
 	if (d.piece) {
 		w.put_name(d.piece->name);
 		w.put(d.piece->off);
@@ -252,8 +253,9 @@ bool decode(const std::vector<char> &bytes, Datagram &d)
 		a.len = r.get<uint32_t>();
 		d.asks.push_back(a);
 	}
-	if (r.get<uint8_t>()) {
+	if (const uint8_t piece = r.get<uint8_t>()) {
 		Piece p;
+		p.parity = (uint8_t)(piece - 1);
 		p.name = r.name();
 		p.off = r.get<uint32_t>();
 		p.total = r.get<uint32_t>();
@@ -286,6 +288,44 @@ Piece piece_at(const Name &n, const std::vector<char> &bytes, uint32_t off)
 	const uint32_t total = (uint32_t)bytes.size();
 	const uint32_t k = std::min(piece_bytes, total - std::min(off, total));
 	return Piece{ n, off, total, std::vector<char>(bytes.begin() + std::min(off, total), bytes.begin() + std::min(off, total) + k) };
+}
+
+namespace {
+
+// how many pieces a value of `total` bytes is (one at least), and the bytes of its piece at `off`
+uint32_t pieces_of(uint32_t total) { return total == 0 ? 1 : (total + piece_bytes - 1) / piece_bytes; }
+uint32_t piece_len(uint32_t total, uint32_t off) { return std::min(piece_bytes, total - std::min(off, total)); }
+
+}	// namespace
+
+Piece parity_at(const Name &n, const std::vector<char> &bytes, uint32_t off, uint32_t count)
+{
+	const uint32_t total = (uint32_t)bytes.size();
+	Piece p{ n, off, total, std::vector<char>(piece_len(total, off)), (uint8_t)count };
+	for (uint32_t i = 0; i < count; i++) {
+		const uint32_t from = off + i * piece_bytes, len = piece_len(total, from);
+		for (uint32_t b = 0; b < len; b++)
+			p.bytes[b] ^= bytes[from + b];
+	}
+	return p;
+}
+
+bool parity_fits(const Piece &p)
+{
+	return p.parity > 0 && p.off % piece_bytes == 0 && p.off / piece_bytes + p.parity <= pieces_of(p.total) && p.bytes.size() == piece_len(p.total, p.off);
+}
+
+std::vector<char> restored(const Piece &p, const std::vector<char> &bytes, uint32_t k)
+{
+	std::vector<char> out = p.bytes;
+	for (uint32_t i = 0; i < p.parity; i++) {
+		const uint32_t from = p.off + i * piece_bytes, len = piece_len(p.total, from);
+		if (from / piece_bytes != k)
+			for (uint32_t b = 0; b < len; b++)
+				out[b] ^= bytes[from + b];
+	}
+	out.resize(piece_len(p.total, k * piece_bytes));
+	return out;
 }
 
 std::vector<Piece> pieces_asked(const Ask &a, const std::vector<char> &bytes, uint32_t window)

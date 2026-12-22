@@ -40,7 +40,8 @@ struct Machine {
 
 	// its one core (device/core.h): the protocol's and the kernel's work charged first, the compute after; each input of
 	// its protocol begins once the work before it is done, in the order they came
-	enum class Input : uint8_t { message, tick, call };
+	enum class Input : uint8_t { message, tick, call, link };	// (link: the call its node asks for its link up, link_wanted)
+	static constexpr int inputs = 4;
 	struct Pending {
 		Input kind;
 		int from = 0;			// a datagram's sender
@@ -82,7 +83,8 @@ struct Machine {
 		uint64_t instructions = 0, cycles = 0, inputs = 0;
 		uint64_t most = 0;	// one input's instructions at the most
 	};
-	Work work[3];		// by Input
+	Work work[inputs];	// by Input
+	uint64_t spread[inputs][octaves][2] = {};
 	uint64_t charged_work = 0;	// what its core was charged for that work, ns: each input its kind's average (ProtocolWork)
 	uint64_t input_from = 0;	// the input being counted: its kind's instructions when it began
 	uint64_t charge_work(uint64_t instructions)	// ... charged now: when it is done
@@ -124,6 +126,11 @@ private:
 	uint64_t storage_wake = 0;	// woken then to start one (0: not asked)
 	void storage_next();
 	void run(Pending &&p);
+	// Its node asks to be called for its link up at a time of its clock (Node::link_free_at): an input of its own, in
+	// the core's turn, then; asked once for a time, and again when the node says an earlier one. link_call: the world's
+	// time asked for, in the life link_call_life, until that input is run (0: none)
+	uint64_t link_call = 0, link_call_life = 0;
+	void link_wanted();
 	device::ThreadCounters::Reading mark;	// the counters when the protocol's work was last counted to
 	Input counting = Input::call;		// the input whose work is being counted
 	int inside = 0, outside = 0;		// InProtocol and Outside open
