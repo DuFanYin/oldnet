@@ -21,74 +21,22 @@ std::vector<Node::Want> Node::wants(const Lane &l) const
 	return out;
 }
 
-// ... in the order it asks for them, a name as often as something takes it: group by group (wanted_groups)
+// ... in the order it asks for them, a name as often as something takes it: need by need (needs)
 std::vector<Node::Want> Node::list_wants(const Lane &l) const
 {
 	std::vector<Want> out;
-	for (const Wanted::Group &g : wanted_groups(l)) {
-		const std::vector<Want> ws = group_wants(l, g);
+	for (const Need &g : needs(l)) {
+		const std::vector<Want> ws = routes(l, g);
 		out.insert(out.end(), ws.begin(), ws.end());
 	}
 	return out;
 }
 
-// The groups of what a lane's run wants, in the order it asks for them, by the lane's own state and the process's
-// (Wanted::Key says all of it that is read here and in group_wants)
-std::vector<Node::Wanted::Group> Node::wanted_groups(const Lane &l) const
-{
-	using Of = Wanted::Group::Of;
-	std::vector<Wanted::Group> out;
-	const Run &run = *l.run;
-	const Work &work = run.work;
-	const Told &told = l.told;
-	auto group = [&](Of of) -> Wanted::Group & {
-		out.emplace_back().of = of;
-		return out.back();
-	};
-	auto round = [&](int32_t i, const Round &a) {
-		Wanted::Group &g = group(Of::round);
-		g.step = i;
-		g.round = a;
-	};
-	if (!run.req) {
-		group(Of::request);
-		return out;
-	}
-	group(Of::jobs);	// what it was asked to make: what it is made of
-	group(Of::copies);	// the checkpoints of other shards it keeps (node_copies.cpp)
-	if (!on_shard() || loaded_ != shard_)
-		return out;
-	const int g = stage();
-	const int32_t lo = kept_after(told, l.terms.retention_steps);	// the values of steps up to here are kept no more
-	group(Of::kv_cache);	// TakeStart, CatchUp
-	if (work.cache == NONE)
-		return out;
-	// the all-reduces of the step it computes (Graph::recipe), the one it waits at and those ahead of it: each part is
-	// given once it is made, and the handoff of the stage before was on its way before the step began
-	if (work.step && work.step->i > lo)
-		for (const Round &a : work.step->recipe.rounds)
-			round(work.step->i, a);
-	// what its next steps take of the stage before: what each begins with, the handoff that stage ends it with, its rows
-	for (int32_t i = work.cache + 1; i <= work.cache + steps_asked_ahead && i < run.steps.L() && i <= told.watermark + l.terms.steps_in_flight; i++) {
-		if (i <= lo || (work.step && work.step->i >= i))
-			continue;
-		const Recipe r = recipe(l, i);
-		if (r.input)
-			group(Of::value).name = *r.input;
-		for (const Round &a : r.rounds)
-			if (a.stage != g)
-				round(i, a);
-		if (r.rows)
-			group(Of::value).name = *r.rows;
-	}
-	return out;
-}
-
-// what a group wants, as things are: by which values are held and which are coming (reads_value says which names it
+// the names a need is asked by, as things are: by which values are held and which are coming (reads_value says which names it
 // looks at), and by what is heard of the nodes that may give them (reads_node)
-std::vector<Node::Want> Node::group_wants(const Lane &l, const Wanted::Group &g) const
+std::vector<Node::Want> Node::routes(const Lane &l, const Need &g) const
 {
-	using Of = Wanted::Group::Of;
+	using Of = Need::Of;
 	std::vector<Want> out;
 	const Run &run = *l.run;
 	const RequestId &request = l.told.request();
@@ -111,9 +59,9 @@ std::vector<Node::Want> Node::group_wants(const Lane &l, const Wanted::Group &g)
 	case Of::copies: want_copies(l, out); break;
 	case Of::kv_cache:
 		if (const KvCacheChoice t = kv_cache_to_take(l); t.current)
-			out.push_back(Want{ packed_name(request, shard_, NONE, -1) });
-		else if (t.step >= 0 && !snapshot_held(l, shard_, t.step) && !stores(l, shard_, t.step))
-			out.push_back(Want{ snapshot_name(request, shard_, t.step, -1) });
+			out.push_back(Want{ packed_name(request, res.shard, NONE, -1) });
+		else if (t.step >= 0 && !snapshot_held(l, res.shard, t.step) && !stores(l, res.shard, t.step))
+			out.push_back(Want{ snapshot_name(request, res.shard, t.step, -1) });
 		break;
 	case Of::round: want_round(l, out, g.round); break;
 	case Of::value: want(l, out, g.name); break;
@@ -123,9 +71,9 @@ std::vector<Node::Want> Node::group_wants(const Lane &l, const Wanted::Group &g)
 
 // a group looks at whether n is held, or coming: the request; the tokens and what the last stage hands on, of which
 // its jobs are made; the snapshots; the parts and the sums of its all-reduce, and their slices; its one value
-bool Node::reads_value(const Wanted::Group &g, const Name &n) const
+bool Node::reads_value(const Need &g, const Name &n) const
 {
-	using Of = Wanted::Group::Of;
+	using Of = Need::Of;
 	switch (g.of) {
 	case Of::request: return n.kind == Kind::request;
 	case Of::jobs: return n.kind == Kind::token || (n.kind == Kind::handed && n.at == graph.LAST());
@@ -146,11 +94,11 @@ bool Node::reads_value(const Wanted::Group &g, const Name &n) const
 // ... and at what is heard of node x: of its shard's nodes, to catch up; of the nodes that may give a part of its
 // all-reduce or the sum (Graph::candidates: those of the stage whose parts they are, and of the stage that adds them;
 // at the head's, those on the shards whose parts it gathers)
-bool Node::reads_node(const Wanted::Group &g, int32_t x) const
+bool Node::reads_node(const Need &g, int32_t x) const
 {
-	using Of = Wanted::Group::Of;
+	using Of = Need::Of;
 	switch (g.of) {
-	case Of::kv_cache: return graph.listed_on(x, shard_);
+	case Of::kv_cache: return graph.listed_on(x, res.shard);
 	case Of::round:
 		return graph.listed_of(x, g.round.stage) || graph.listed_of(x, graph.adding_stage(g.round.stage, g.round.round)) ||
 		       std::any_of(g.round.gathered.begin(), g.round.gathered.end(), [&](const Name &p) { return graph.listed_on(x, p.at); });
@@ -162,33 +110,35 @@ bool Node::reads_node(const Wanted::Group &g, int32_t x) const
 // laid out by; else each group made anew that looks at a value whose being held changed, at one that began to come or
 // comes no more, or at a node of which what is heard changed (heard: as it said, or by time alone). The same as wants
 // gives, each time: with Settings::verify it is compared
-const std::vector<Node::Want> &Node::wants_kept(Lane &l, const std::vector<HeardChanged> &heard)
+const std::vector<Node::Want> &Node::wants_kept(Lane &l, const std::vector<Peers::Changed> &heard)
 {
 	Run &run = *l.run;
 	Wanted &w = run.wanted;
-	const Wanted::Key key{ run.req.has_value(), shard_, loaded_, role_.has_value(), l.told, run.work.cache, run.work.step ? run.work.step->i : NONE,
-			       run.out.jobs_changed, stored_changed, placed };
+	const Wanted::Key key{ run.req.has_value(), res.shard, res.loaded, role_.has_value(), l.told, run.work.kv.cache, run.work.kv.step ? run.work.kv.step->i : NONE,
+			       run.out.jobs_changed, cps.changes(), peers.placed };
 	const std::vector<Name> &held = run.held_changed;
 	const std::vector<Name> coming = std::exchange(run.in.noted, {});
 	bool other = false;
 	if (!w.key || *w.key != key) {
 		w.key = key;
-		w.groups = wanted_groups(l);
+		w.needs.clear();
+		for (Need &n : needs(l))
+			w.needs.push_back(Wanted::Routed{ std::move(n), {}, true });
 		other = true;
 	} else
-		for (Wanted::Group &g : w.groups) {
+		for (Wanted::Routed &g : w.needs) {
 			if (g.stale)
 				continue;
-			g.stale = std::any_of(held.begin(), held.end(), [&](const Name &n) { return reads_value(g, n); }) ||
-				  std::any_of(coming.begin(), coming.end(), [&](const Name &n) { return reads_value(g, n); }) ||
-				  std::any_of(heard.begin(), heard.end(), [&](const HeardChanged &h) {
+			g.stale = std::any_of(held.begin(), held.end(), [&](const Name &n) { return reads_value(g.need, n); }) ||
+				  std::any_of(coming.begin(), coming.end(), [&](const Name &n) { return reads_value(g.need, n); }) ||
+				  std::any_of(heard.begin(), heard.end(), [&](const Peers::Changed &h) {
 					  // (of the steps of an all-reduce, a record says by the step: Graph::steps_other)
-					  return (h.lane < 0 || h.lane == l.k) && reads_node(g, h.x) && (g.of != Wanted::Group::Of::round || h.steps.has(g.step));
+					  return (h.lane < 0 || h.lane == l.k) && reads_node(g.need, h.x) && (g.need.of != Need::Of::round || h.steps.has(g.need.step));
 				  });
 		}
-	for (Wanted::Group &g : w.groups)
+	for (Wanted::Routed &g : w.needs)
 		if (g.stale) {
-			std::vector<Want> ws = group_wants(l, g);
+			std::vector<Want> ws = routes(l, g.need);
 			g.stale = false;
 			if (ws != g.wants) {
 				g.wants = std::move(ws);
@@ -199,7 +149,7 @@ const std::vector<Node::Want> &Node::wants_kept(Lane &l, const std::vector<Heard
 	if (other) {
 		w.all.clear();
 		std::set<Name> seen;
-		for (const Wanted::Group &g : w.groups)
+		for (const Wanted::Routed &g : w.needs)
 			for (const Want &x : g.wants)
 				if (seen.insert(x.name).second)
 					w.all.push_back(x);
@@ -221,7 +171,7 @@ void Node::want(const Lane &l, std::vector<Want> &out, const Name &n, int32_t hi
 bool Node::giver_known(const Lane &l, const Name &n) const
 {
 	for (int32_t x : graph.candidates(n))
-		if (const Entry *e = x == id ? nullptr : ev.answering_entry(x, now); e && gives(x, *e, n, &l).first)
+		if (const Entry *e = x == id ? nullptr : peers.ev.answering_entry(x, now); e && gives(x, *e, n, &l).first)
 			return true;
 	return false;
 }
@@ -267,22 +217,12 @@ void Node::want_round(const Lane &l, std::vector<Want> &out, const Round &a) con
 		return;
 	}
 	std::vector<Name> parts;
-	if (!a.gathered.empty() && !held(l, part_name(a.sum.request, shard_, a.round, a.sum.step)))
+	if (!a.gathered.empty() && !held(l, part_name(a.sum.request, res.shard, a.round, a.sum.step)))
 		parts = a.gathered;
 	for (const Name &p : a.parts)
-		if (p.at != shard_)
+		if (p.at != res.shard)
 			parts.push_back(p);
 	want_sum(l, out, a.sum, parts);
-}
-
-// its shard's weights, two ranges at a time
-std::vector<Node::Want> Node::weights_wanted() const
-{
-	std::vector<Want> out;
-	for (int32_t r = 0; pulled && r < pulled->ranges && out.size() < 2; r++)
-		if (!pulled->written.count(r) && !pulled->writing.count(r))
-			out.push_back(Want{ weights_name(pulled->q, r) });
-	return out;
 }
 
 // ---- of whom
@@ -297,14 +237,14 @@ std::vector<int32_t> Node::candidates(const Want &w, const Lane *l) const
 	if (n.kind == Kind::snapshot) {
 		xs = graph.nodes_on(n.at);
 		if (n.round != packed_round && l)
-			for (const auto &[x, e] : ev.seen)
+			for (const auto &[x, e] : peers.ev.seen)
 				if (const LaneRecord *r = layout.is_node(x) ? fresh_record(x, *l) : nullptr;
 				    r && std::find(r->stored.begin(), r->stored.end(), std::pair<int32_t, int32_t>{ n.at, n.step }) != r->stored.end())
 					xs.push_back(x);
 	} else {
 		xs = graph.candidates(n).list();
 		if (n.kind == Kind::request && l)
-			for (const auto &[x, e] : ev.seen)
+			for (const auto &[x, e] : peers.ev.seen)
 				if (layout.is_node(x) && (int)e.said.size() > l->k && e.said[(size_t)l->k].told.admission == l->told.admission && e.said[(size_t)l->k].rec.prompt)
 					xs.push_back(x);
 	}
@@ -312,7 +252,7 @@ std::vector<int32_t> Node::candidates(const Want &w, const Lane *l) const
 		xs.push_back(w.hint);
 	std::vector<int32_t> out;
 	for (int32_t x : xs)
-		if (x >= 0 && x != id && (layout.is_node(x) || ev.heard_of(x)) && std::find(out.begin(), out.end(), x) == out.end())
+		if (x >= 0 && x != id && (layout.is_node(x) || peers.ev.heard_of(x)) && std::find(out.begin(), out.end(), x) == out.end())
 			out.push_back(x);
 	return out;
 }
@@ -323,7 +263,7 @@ std::vector<int32_t> Node::candidates(const Want &w, const Lane *l) const
 // node it asked last; its counterpart by the layout (own); else by its place among its stage's nodes. -1: none known
 int32_t Node::giver(const Want &w, const std::vector<int32_t> &xs, int32_t last, const Lane *l, int32_t own) const
 {
-	return ev.classified(xs, l ? l->k : -1, now, [&](int32_t x, const Entry &e) { return gives(x, e, w.name, l); }, last, place(), own).node;
+	return peers.ev.classified(xs, l ? l->k : -1, now, [&](int32_t x, const Entry &e) { return gives(x, e, w.name, l); }, last, place(), own).node;
 }
 
 // its place among the nodes of its stage as Graph::nodes_of_stage lists them: its shard's rank, then its place on the
@@ -332,9 +272,9 @@ int32_t Node::giver(const Want &w, const std::vector<int32_t> &xs, int32_t last,
 // shards)
 uint32_t Node::place() const
 {
-	if (shard_ < 0)
+	if (res.shard < 0)
 		return (uint32_t)id;
-	const std::vector<int32_t> &ns = graph.nodes_of_stage(layout.stage(shard_));
+	const std::vector<int32_t> &ns = graph.nodes_of_stage(layout.stage(res.shard));
 	return (uint32_t)(std::find(ns.begin(), ns.end(), id) - ns.begin());
 }
 
@@ -349,7 +289,7 @@ std::pair<int, int32_t> Node::gives(int32_t x, const Entry &e, const Name &n, co
 	if (n.kind != Kind::snapshot || n.round != packed_round)
 		return { 1, 0 };
 	const LaneRecord *r = l && layout.is_node(x) ? fresh_record(x, *l) : nullptr;
-	const int32_t mine = l->run->work.cache;
+	const int32_t mine = l->run->work.kv.cache;
 	if (!r || (mine != NONE && r->cache <= mine + 1))
 		return { 0, 0 };
 	return { 1, (e.self.spare ? 1 << 30 : 0) + r->cache };
@@ -366,7 +306,7 @@ bool Node::holds(int32_t x, const Entry &e, const Name &n, const Lane *l) const
 		m.by = x;	// as x has it
 	if (!l)
 		return graph.holds(x, e.self, at_start, Told{}, terms.request.retention_steps, m);
-	const Heard *h = ev.fresh_said(x, e, l->k, now);
+	const Heard *h = peers.ev.fresh_said(x, e, l->k, now);
 	return h && h->told.admission == l->told.admission && graph.holds(x, e.self, h->rec, l->told, l->terms.retention_steps, m);
 }
 
@@ -382,22 +322,24 @@ void Node::ask()
 	auto listed = [](const Fetch &f, const std::vector<Want> &ws) {
 		return std::equal(ws.begin(), ws.end(), f.listed.begin(), f.listed.end(), [](const Want &w, const Name &n) { return w.name == n; });
 	};
-	const std::vector<Want> weights = weights_wanted();
+	std::vector<Want> weights;	// its shard's, pulled into its storage
+	for (const Name &n : res.lacked())
+		weights.push_back(Want{ n });
 	ask_for(weights_in, weights, listed(weights_in, weights), nullptr, o);
 	// the nodes of which what is heard is other than when it last settled: as they said, or by time alone
-	std::vector<HeardChanged> heard = std::exchange(heard_changed, {});
-	for (int32_t x : ev.turned(now))
-		heard.push_back(HeardChanged{ x });
-	for (const HeardChanged &h : heard)
+	std::vector<Peers::Changed> heard = std::exchange(peers.changed, {});
+	for (int32_t x : peers.ev.turned(now))
+		heard.push_back(Peers::Changed{ x });
+	for (const Peers::Changed &h : heard)
 		if (layout.is_node(h.x))
-			heard_serial[(size_t)h.x]++;
+			peers.serial[(size_t)h.x]++;
 	for (Lane &l : lanes_)
 			ask_for(l.run->in, wants(l), &l, out);
 		ask_for(role_->intake->fetch, { Want{ request_name(role_->intake->request) } }, nullptr, out);
 	for (auto &[x, d] : out)
 		send(x, std::move(d));
 		if (l.run) {
-			if (const Run::AskedBy by{ l.told, shard_, role_.has_value(), placed }; l.run->asked_by != by) {
+			if (const Run::AskedBy by{ l.told, res.shard, role_.has_value(), peers.placed }; l.run->asked_by != by) {
 				l.run->asked_by = by;
 				l.run->asked_serial++;
 			}
@@ -409,6 +351,7 @@ void Node::ask()
 		ask_for(role_->intake->fetch, request, listed(role_->intake->fetch, request), nullptr, o);
 	}
 	ask_waiting(o);
+		peers.ev.told_asks(x, stamp);
 namespace {
 
 // the name as it is asked of node x: a snapshot's, that node's (a node's packing is its own)
@@ -456,25 +399,10 @@ void Node::ask_waiting(AsksOut &o)
 
 }
 
-namespace {
-
-// the name a piece's value is asked by: a snapshot's, of any node's; one packed of a KV cache as it is, of no step
-Name asked_as(Name n)
-{
-	if (n.kind == Kind::snapshot) {
-		n.by = -1;
-		if (n.round == packed_round)
-			n.step = NONE;
-	}
-	return n;
-}
-
-}	// namespace
-
 Node::Whom Node::whom_anew(const Want &w, Asked &a, const Lane *l, uint32_t turn) const
 {
 	Whom d;
-	a.own = on_shard() ? graph.counterpart(w.name, shard_, id) : -1;
+	a.own = on_shard() ? graph.counterpart(w.name, res.shard, id) : -1;
 	a.xs = candidates(w, l);
 	d.x = giver(w, a.xs, a.to, l, a.own);
 	d.taken = d.x >= 0;
@@ -482,7 +410,7 @@ Node::Whom Node::whom_anew(const Want &w, Asked &a, const Lane *l, uint32_t turn
 		d.x = maker_to_ask(w, a.xs, a.to, l, a.own, a.lacked_since);
 	d.with_maker = !d.taken && d.x >= 0;
 	if (d.x < 0)
-		d.x = ev.next_in_turn(a.xs, now, turn, a.to, w.hint);
+		d.x = peers.ev.next_in_turn(a.xs, now, turn, a.to, w.hint);
 	return d;
 }
 
@@ -499,8 +427,8 @@ Node::Whom Node::whom(const Want &w, Asked &a, const Lane *l, uint32_t turn) con
 		return whom_anew(w, a, l, turn);
 	}
 	const auto known = [&](int32_t x) {
-		const Entry *e = ev.answering_on(x, l->k, now);
-		Asked::Known k{ x, heard_serial[(size_t)x], e != nullptr, !e && !ev.quiet(x, now), { 0, 0 }, 0 };
+		const Entry *e = peers.ev.answering_on(x, l->k, now);
+		Asked::Known k{ x, peers.serial[(size_t)x], e != nullptr, !e && !peers.ev.quiet(x, now), { 0, 0 }, 0 };
 		if (e) {
 			k.gives = gives(x, *e, w.name, l);
 			k.maker = k.gives.first ? 0 : makes(x, *e, w.name, l, true) ? 2 : makes(x, *e, w.name, l) ? 1 : 0;	// (maker: what holds it makes it no more)
@@ -509,20 +437,20 @@ Node::Whom Node::whom(const Want &w, Asked &a, const Lane *l, uint32_t turn) con
 	};
 	if (a.known_by != l->run->asked_serial) {
 		a.known_by = l->run->asked_serial;
-		a.own = on_shard() ? graph.counterpart(w.name, shard_, id) : -1;
+		a.own = on_shard() ? graph.counterpart(w.name, res.shard, id) : -1;
 		a.xs = candidates(w, l);
 		a.known.clear();
 		for (int32_t x : a.xs)
 			a.known.push_back(known(x));
 	} else
 		for (Asked::Known &k : a.known)
-			if (k.serial != heard_serial[(size_t)k.x])
+			if (k.serial != peers.serial[(size_t)k.x])
 				k = known(k.x);
 	Whom d;
-	d.x = ev.chosen(a.xs, [&](size_t i) { return a.known[i].answers ? a.known[i].gives : std::pair<int, int32_t>{ 0, 0 }; }, a.to, turn, a.own).node;
+	d.x = peers.ev.chosen(a.xs, [&](size_t i) { return a.known[i].answers ? a.known[i].gives : std::pair<int, int32_t>{ 0, 0 }; }, a.to, turn, a.own).node;
 	d.taken = d.x >= 0;
 	if (!d.taken && switches.asks_kept)	// (maker_to_ask)
-		d.x = ev.chosen(
+		d.x = peers.ev.chosen(
 				a.xs,
 				[&](size_t i) -> std::pair<int, int32_t> {
 					const Asked::Known &k = a.known[i];
@@ -530,7 +458,7 @@ Node::Whom Node::whom(const Want &w, Asked &a, const Lane *l, uint32_t turn) con
 						return { k.x == a.own && k.silent ? 2 : 0, 0 };
 					int m = k.maker;
 					if (m == 1 && k.x == a.own && switches.asked_once)
-						if (const Heard *h = ev.fresh_said(k.x, l->k, now); !h || h->echo < a.lacked_since)
+						if (const Heard *h = peers.ev.fresh_said(k.x, l->k, now); !h || h->echo < a.lacked_since)
 							m = 2;
 					return { m, 0 };
 				},
@@ -538,7 +466,7 @@ Node::Whom Node::whom(const Want &w, Asked &a, const Lane *l, uint32_t turn) con
 			      .node;
 	d.with_maker = !d.taken && d.x >= 0;
 	if (d.x < 0)
-		d.x = ev.next_in_turn(a.xs, now, turn, a.to, w.hint);
+		d.x = peers.ev.next_in_turn(a.xs, now, turn, a.to, w.hint);
 	if (verify) {
 		Asked b = a;
 		if (whom_anew(w, b, l, turn) != d || b.xs != a.xs || b.own != a.own) {
@@ -616,10 +544,10 @@ void Node::ask_for(Fetch &f, const std::vector<Want> &ws, bool same, const Lane 
 			continue;
 		// its counterpart, while another is asked (it did not answer) and it says nothing of the lane: asked about
 		// itself when it is time, so that once it is heard again the next value is asked of it
-		if (own >= 0 && own != x && ev.ask_due(own, now) && !(ev.answering_entry(own, now) && (!l || ev.fresh_said(own, l->k, now))))
+		if (own >= 0 && own != x && peers.ev.ask_due(own, now) && !(peers.ev.answering_entry(own, now) && (!l || peers.ev.fresh_said(own, l->k, now))))
 			datagram_to(own);
 			if (taken || now - std::max(a.lacked_since, a.probed_at) < times.poll)
-			if (const int32_t o = ev.next_due(others, now, turn); o >= 0)
+			if (const int32_t o = peers.ev.next_due(others, now, turn); o >= 0)
 		// a snapshot comes of one node: its pieces of another go (a node's packing is its own)
 		Name name = w.name;
 		auto slot = f.coming.find(name);
@@ -630,10 +558,11 @@ void Node::ask_for(Fetch &f, const std::vector<Want> &ws, bool same, const Lane 
 			if (slot != f.coming.end())
 				name = slot->first;	// packed as its KV cache was: of the step it came with
 		}
+		const uint64_t heard = a.said != 0 ? peers.ev.asks_heard(x) : 0;
 		if (a.said != 0 && slot == f.coming.end() && heard >= a.said && heard + times.poll > now && !(a.late_at != 0 && now >= a.late_at) &&
 			look_on();	// (it goes with what else waits at x, should an ask be said to x this time: ask_waiting)
 		// the window from the first piece missing; of it, the pieces missing only (those that came after a lost one stay)
-		const uint32_t window = times.window(ev.link(x));
+		const uint32_t window = times.window(peers.ev.link(x));
 		uint32_t off = 0;
 		std::vector<Ask> gaps;
 		if (slot != f.coming.end()) {
@@ -669,114 +598,8 @@ void Node::ask_for(Fetch &f, const std::vector<Want> &ws, bool same, const Lane 
 	}
 }
 
-// a piece of a value asked for: the whole value, once every piece came. A snapshot's, of the node it is asked of: one
-// packed anew (of another step) takes the place of the one that was coming
 bool Node::Fetch::take(const Piece &p, uint64_t now, std::optional<std::vector<char>> &whole)
-{
-	auto a = asked.find(asked_as(p.name));
-	if (a == asked.end() || p.off % piece_bytes != 0 || (p.total > 0 && p.off >= p.total) ||
-	    (p.parity ? !parity_fits(p) : p.bytes.size() != piece_len(p.total, p.off)))
-		return false;
-	if (p.name.kind == Kind::snapshot) {
-		if (p.name.by != a->second.to)
-			return false;
-		comes_no_more([&](const auto &kv) { return kv.first != p.name && asked_as(kv.first) == a->first; });
-	}
-	const uint32_t pieces = pieces_of(p.total);
-	Slot &s = comes(p.name);
-	if (s.have.empty() || s.total != p.total)
-		s = Slot{ p.total, std::vector<char>(p.total), std::vector<bool>(pieces), pieces, std::nullopt };
-	// how many pieces of a parity's run are missing; k: the last of them
-	auto missing_of = [&](const Piece &parity, uint32_t &k) {
-		uint32_t m = 0;
-		for (uint32_t i = parity.off / piece_bytes, end = i + parity.parity; i < end; i++)
-			if (!s.have[i]) {
-				m++;
-				k = i;
-			}
-		return m;
-	};
-	uint32_t k = p.off / piece_bytes;
-	std::vector<char> made;
-	const std::vector<char> *bytes = &p.bytes;
-	if (p.parity) {
-		const uint32_t m = missing_of(p, k);
-		if (m == 0)
-			return false;
-		if (m > 1) {
-			s.parity = p;
-			return true;
-		}
-		made = restored(p, s.bytes, k);
-		bytes = &made;
-	} else if (s.have[k])
-		return false;
-	for (;;) {	// the piece; and with it, what the parity kept is all but one of: that one too
-		std::copy(bytes->begin(), bytes->end(), s.bytes.begin() + (size_t)k * piece_bytes);
-		s.have[k] = true;
-		s.missing--;
-		if (!s.parity || missing_of(*s.parity, k) > 1)
-			break;
-		const Piece parity = std::move(*s.parity);
-		s.parity.reset();
-		if (s.have[k])	// none of its run is missing
-			break;
-		made = restored(parity, s.bytes, k);
-		bytes = &made;
-	}
-	if (s.missing == 0) {
-		whole = std::move(s.bytes);
-		coming.erase(p.name);
-		if (notes)
-			noted.push_back(p.name);
-		by_when.erase(a->second.turn);
-		asked.erase(a);
-		relist = true;
-		return true;
-	}
-	asked_at(a->second, now);	// it comes: asked again only once none has come for a while
-	// the window asked came half: the rest and as much again asked at once (what is on its way is not given again)
-	const uint32_t from = a->second.off / piece_bytes;
-	const uint32_t to = std::min<uint32_t>(pieces, (uint32_t)(((uint64_t)a->second.off + a->second.len + piece_bytes - 1) / piece_bytes));
 	if (std::all_of(s.have.begin() + from, s.have.begin() + std::max(from, from + (to - std::min(from, to) + 1) / 2), [](bool h) { return h; }))
-		asked_at(a->second, 0);
-	return true;
-}
-
-void Node::Fetch::list(std::vector<Name> names)
-{
-	listed = std::move(names);
-	relist = false;
-	std::vector<Name> wanted = listed;
-	std::sort(wanted.begin(), wanted.end());
-	std::erase_if(asked, [&](auto &kv) {
-		const bool goes = !std::binary_search(wanted.begin(), wanted.end(), kv.first);
-		if (goes)
-			by_when.erase(kv.second.turn);
-		return goes;
-	});
-	comes_no_more([&](const auto &kv) { return !asked.count(asked_as(kv.first)); });
-	for (uint32_t i = 0; i < listed.size(); i++) {
-		const auto [it, anew] = asked.try_emplace(listed[i]);
-		Asked &a = it->second;
-		if (anew)
-			a.turn = by_when.insert(by_when.begin(), &a);
-		a.place_ = i;
-	}
-}
-
-std::vector<Node::Asked *> Node::Fetch::due(uint64_t now, uint64_t again) const
-{
-	std::vector<Asked *> as;
-	for (Asked *a : by_when) {
-		if (a->at_ != 0 && now - a->at_ < again)
-			break;
-		as.push_back(a);
-	}
-	std::sort(as.begin(), as.end(), [](const Asked *a, const Asked *b) { return a->place_ < b->place_; });
-	return as;
-}
-
 // a piece goes to who lacks its value, by its name: the shard it pulls, a lane whose request it is of, the request the
 // coordinator takes in; one of a request in no lane here goes nowhere
 void Node::take(const Piece &p)
@@ -788,7 +611,7 @@ void Node::take(const Piece &p)
 		taken = weights_in.take(p, now, whole);
 		taken = weights_in.take(p, now, whole, switches.last_window_once);
 		if (whole)
-			put_weights(p.name, std::move(*whole));
+			res.put(p.name, std::move(*whole), store);
 	}
 	for (Lane &l : lanes_)
 		if (p.name.request && l.run && l.told.request() == p.name.request && !held(l, p.name)) {
@@ -806,14 +629,6 @@ void Node::take(const Piece &p)
 			role_->intake->values.put(request_name(role_->intake->request), std::move(*whole), Values::Kept::run);
 	}
 	counts_.pieces_unused += !taken;
-}
-
-uint64_t Node::Fetch::held_bytes() const
-{
-	uint64_t b = 0;
-	for (const auto &[n, c] : coming)
-		b += c.bytes.size() + (c.parity ? c.parity->bytes.size() : 0);
-	return b;
 }
 
 }	// namespace protocol

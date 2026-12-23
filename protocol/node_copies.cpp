@@ -14,6 +14,7 @@ namespace protocol {
 bool Node::keeps_copies_of(int32_t q) const
 {
 	return switches.checkpoint_copies && (role_ || q != shard_) && id < (int)layout.stores.size() && layout.stores[(size_t)id].count(q) > 0;
+	return terms.checkpoint_copies && layout.keeps_copies(id, role_.has_value(), res.shard, q);
 }
 
 // the checkpoint steps it keeps a copy of: the completed one, from which a new attempt starts; and the latest one the low
@@ -43,7 +44,7 @@ void Node::want_copies(const Lane &l, std::vector<Want> &out) const
 	for (int32_t q : layout.stores[(size_t)id])
 		if (keeps_copies_of(q))
 			for (int32_t c : copied_steps(l)) {
-				if (stores(l, q, c) || putting.count(CheckpointId{ l.k, l.told.admission, q, c }))
+				if (stores(l, q, c) || cps.puts(CheckpointId{ l.k, l.told.admission, q, c }))
 					continue;
 				if (!snapshot_held(l, q, c))
 					out.push_back(Want{ snapshot_name(l.told.request(), q, c, -1) });

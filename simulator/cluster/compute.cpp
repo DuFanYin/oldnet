@@ -73,7 +73,7 @@ void FakeCompute::compute(StepJob &&j)
 		r.allreduce = handoff_round;
 		r.own = 0;
 		m.answer([this, epoch = load_epoch, run_no, kv_cache_version = r.job.kv_cache_version, step = r.job.step](Node &k) {
-			k.partial_out(m.clock(), epoch, run_no, kv_cache_version, step, handoff_round, {}, 0);
+			k.input(m.clock(), Computed::partial({ epoch, run_no, kv_cache_version, step }, handoff_round, {}));
 		});
 	}
 	const uint64_t no = r.no;
@@ -242,8 +242,8 @@ void FakeCompute::stretch_done(uint32_t run_no, uint64_t step_no, uint64_t stret
 	m.answer([this, epoch, run_no, kv_cache_version, step, allreduce, own = r.own, partial = std::move(partial),
 		  input = std::move(input)](Node &k) mutable {
 		if (allreduce == head_round)
-			k.hidden_out(m.clock(), epoch, run_no, kv_cache_version, step, std::move(input));
-		k.partial_out(m.clock(), epoch, run_no, kv_cache_version, step, allreduce, std::move(partial), own);
+			k.input(m.clock(), Computed::hidden({ epoch, run_no, kv_cache_version, step }, std::move(input)));
+		k.input(m.clock(), Computed::partial({ epoch, run_no, kv_cache_version, step }, allreduce, std::move(partial), own));
 	});
 	schedule();
 }
@@ -294,7 +294,7 @@ void FakeCompute::add(uint32_t run_no, uint32_t kv_cache_version, int32_t step, 
 	const uint32_t epoch = load_epoch;
 	m.later_for(0, [this, epoch, run_no, kv_cache_version, step, allreduce, s = out]() mutable {
 		m.protocol_call([this, epoch, run_no, kv_cache_version, step, allreduce, s = std::move(s)]() mutable {
-			m.node->sum_out(m.clock(), epoch, run_no, kv_cache_version, step, allreduce, std::move(s));
+			m.node->input(m.clock(), Computed::sum({ epoch, run_no, kv_cache_version, step }, allreduce, std::move(s)));
 		});
 	});
 	sum_in(run_no, kv_cache_version, step, allreduce, std::move(out));
@@ -325,7 +325,7 @@ void FakeCompute::add_slice(uint32_t run_no, uint32_t kv_cache_version, int32_t 
 	const uint32_t epoch = load_epoch;
 	m.later_for(0, [this, epoch, run_no, kv_cache_version, step, allreduce, s = std::move(out)]() mutable {
 		m.protocol_call([this, epoch, run_no, kv_cache_version, step, allreduce, s = std::move(s)]() mutable {
-			m.node->sum_out(m.clock(), epoch, run_no, kv_cache_version, step, allreduce, std::move(s));
+			m.node->input(m.clock(), Computed::sum({ epoch, run_no, kv_cache_version, step }, allreduce, std::move(s)));
 		});
 	});
 }
@@ -405,10 +405,10 @@ void FakeCompute::finish(uint32_t run_no)
 	const int32_t step = r.job.step;
 	m.answer([this, epoch, run_no, kv_cache_version, step, d = std::move(d), handed = std::move(handed), handoff = std::move(handoff)](Node &k) mutable {
 		if (!handed.empty())
-			k.hidden_out(m.clock(), epoch, run_no, kv_cache_version, step, std::move(handed));
+			k.input(m.clock(), Computed::hidden({ epoch, run_no, kv_cache_version, step }, std::move(handed)));
 		if (!handoff.empty())
-			k.partial_out(m.clock(), epoch, run_no, kv_cache_version, step, handoff_round, std::move(handoff), 0);
-		k.done(m.clock(), epoch, run_no, kv_cache_version, step, std::move(d));
+			k.input(m.clock(), Computed::partial({ epoch, run_no, kv_cache_version, step }, handoff_round, std::move(handoff)));
+		k.input(m.clock(), Computed::done({ epoch, run_no, kv_cache_version, step }, std::move(d)));
 	});
 }
 
@@ -422,7 +422,7 @@ void FakeCompute::head_done(uint32_t run_no)
 	const uint32_t epoch = load_epoch;
 	const int32_t step = r.job.step;
 	m.answer([this, epoch, run_no, step, best = std::move(best)](Node &k) mutable {
-		k.head_made(m.clock(), epoch, run_no, step, std::move(best));
+		k.input(m.clock(), Computed::head({ epoch, run_no, 0, step }, std::move(best)));
 	});
 }
 
@@ -443,18 +443,16 @@ void FakeCompute::late_callback(const FakeStep &r)
 			const int g = w.layout.stage(shard);
 			if (allreduce < w.own_allreduces(g)) {
 				const AllreduceBytes &b = w.allreduce_bytes[(size_t)g][(size_t)allreduce];
-				k.partial_out(m.clock(), epoch, job.run.no, job.kv_cache_version, job.step, (uint32_t)allreduce,
-					      simulator::bytes(acc, (b.own + b.added) * job.T), b.own * job.T);
+				k.input(m.clock(), Computed::partial({ epoch, job.run.no, job.kv_cache_version, job.step }, (uint32_t)allreduce, simulator::bytes(acc, (b.own + b.added) * job.T), b.own * job.T));
 			}
 			StepResult d;
 			if (!w.layout.last_stage(shard))
-				k.hidden_out(m.clock(), epoch, job.run.no, job.kv_cache_version, job.step,
-					     simulator::bytes(simulator::hidden(acc), w.handed_bytes() * job.T));
+				k.input(m.clock(), Computed::hidden({ epoch, job.run.no, job.kv_cache_version, job.step }, simulator::bytes(simulator::hidden(acc), w.handed_bytes() * job.T)));
 			else if (job.final) {
 				d.has_token = true;
 				d.token = (int32_t)(acc % (uint64_t)w.host.model.vocab);
 			}
-			k.done(m.clock(), epoch, job.run.no, job.kv_cache_version, job.step, std::move(d));
+			k.input(m.clock(), Computed::done({ epoch, job.run.no, job.kv_cache_version, job.step }, std::move(d)));
 		});
 	});
 }
@@ -539,7 +537,7 @@ void FakeCompute::copy_done(uint32_t run_no)
 	snapshots_coming[c.no] = run_no;
 	m.answer([this, no = c.no, epoch, run_no, kv_cache_version = c.job.kv_cache_version, n_past = kv.n_past, blob = kv_cache_blob(shard, kv)](Node &k) mutable {
 		snapshots_coming.erase(no);
-		k.snapshot_ready(m.clock(), epoch, run_no, kv_cache_version, n_past, std::move(blob));
+		k.input(m.clock(), Computed::snapshot({ epoch, run_no, kv_cache_version }, n_past, std::move(blob)));
 	});
 }
 
@@ -573,7 +571,7 @@ void FakeCompute::load(int q, uint32_t epoch)
 				m.t_ready = w.queue.now;
 			schedule();
 		}
-		m.answer([this, epoch, read_ok](Node &k) { k.loaded(m.clock(), epoch, read_ok); });
+		m.answer([this, epoch, read_ok](Node &k) { k.input(m.clock(), Computed::loaded(epoch, read_ok)); });
 	};
 	if (read_ns)	// a load's read in the storage's queue
 		m.storage_ask(device::StorageTier::others, [read_ns] { return read_ns; }, std::move(loaded));

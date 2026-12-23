@@ -208,7 +208,7 @@ void SimulatedCluster::takes_now(int to, int from, std::vector<char> &&d)
 	nd.machine.charge_work(world.host.model.work.message);
 	world.mix((uint64_t)to << 32 ^ (uint64_t)(uint32_t)from << 8 ^ d.size());
 	Machine::InProtocol in(nd.machine, Machine::Input::message);
-	nd.machine.node->message(nd.machine.clock(), from, std::move(d));
+	nd.machine.node->input(nd.machine.clock(), Arrived{ from, std::move(d) });
 }
 
 void SimulatedCluster::net_changed(bool heal)

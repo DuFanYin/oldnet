@@ -1,0 +1,183 @@
+#include <algorithm>
+#include <cstdlib>
+#include <format>
+
+#include "protocol/role.h"
+
+namespace protocol {
+
+Role::Role(int32_t id, const Layout &layout, const Terms &terms, const Evidence &ev, const Graph &graph, NodeNetwork &net, uint64_t now)
+	: id(id), layout(layout), terms(terms), ev(ev), graph(graph), net(net), poll_at((uint32_t)id), poll_time(now)
+{
+	for (int32_t x = 0; x < layout.N; x++)
+		if (x != id)
+			poll_now.insert(x);
+}
+
+// of the nodes by shard that `by_shard` lists, those of the stages node x is near: a few at a time, in turn
+std::vector<Guest> Role::near(int32_t x, const std::map<int32_t, std::set<int32_t>> &by_shard, uint64_t now) const
+{
+	const Entry *e = ev.fresh_entry(x, now);
+	const int gx = e && e->self.shard >= 0 ? layout.stage(e->self.shard) : -1;
+	std::vector<Guest> all;
+	for (const auto &[q, xs] : by_shard) {
+		const int g = layout.stage(q);
+		if (gx < 0 || std::abs(g - gx) <= 1 || g == graph.LAST() || gx == graph.LAST())
+			for (int32_t y : xs)
+				all.push_back(Guest{ y, q });
+	}
+	std::vector<Guest> out;
+	for (size_t k = 0; k < all.size() && out.size() < 8; k++)
+		out.push_back(all[(k + poll_at / (uint32_t)layout.N) % all.size()]);
+	return out;
+}
+
+// Advance: the checkpoint being completed is completed once every shard's storage holds it and, where copies are kept off
+// a shard, such a storage too (View::Checkpoints). With none being completed, or one some shard's storage holds no more,
+// the latest that every shard's storage holds is the one: no earlier than the one before, and completed at once where no
+// copies are kept of it. So the copies are all of one checkpoint, however long one takes
+Role::Decided Role::decide_on(Told &told, const RequestSteps &steps, int K, std::vector<Believed> &&believed, bool settled)
+{
+	Decided d;
+	View v(graph, steps, told, K, std::move(believed));
+	const View::Checkpoints stored = v.checkpoints(terms.checkpoint_copies);
+	for (int k = 0; k < 2; k++) {
+		if (told.completing > told.completed && stored.complete(told.completing)) {
+			net.log(std::format("node {}: request {}: checkpoint {} completed", id, told.request().str(), told.completing));
+			told.completed = told.completing;
+			d.checkpoints_completed++;
+		}
+		if (told.completing > told.completed && stored.of_every_shard(told.completing))
+			break;
+		const std::optional<int32_t> next = stored.latest(std::max(told.completed, told.completing));
+		if (!next)
+			break;
+		told.completing = *next;
+	}
+	told.watermark = std::max(told.watermark, v.lowest());
+	if (!settled || (terms.attempts_most >= 0 && (int64_t)told.attempt.number >= terms.attempts_most))
+		return d;
+	for (int32_t q = 0; q < layout.S; q++)
+		if (v.stalled(q)) {
+			const Attempt a{ told.attempt.number + 1, v.new_start() };
+			net.log(std::format("node {}: request {}: shard {} stalled: attempt {} from {}", id, told.request().str(), q, a.number, a.start));
+			told.attempt = a;
+			told.watermark = a.start;
+			d.recomputations++;
+			for (int32_t x = 0; x < layout.N; x++)	// told at once
+				if (x != id)
+					poll_now.insert(x);
+			return d;
+		}
+	return d;
+}
+
+// A node wished onto a shard before serves it already, while its shard keeps another node and it has not said it is
+// there (what it says comes after the wish; whether it can be spared turns as its shard follows an attempt)
+void Role::assign(uint64_t now)
+{
+	std::map<int32_t, const Self *> on;	// the nodes on shards
+	std::vector<size_t> serving((size_t)layout.S);
+	for (const auto &[x, e] : ev.seen)
+		if (layout.is_node(x) && x != id && ev.fresh(x, now) && !e.self.role && e.self.shard >= 0 && e.self.shard < layout.S) {
+			on[x] = &e.self;
+			serving[(size_t)e.self.shard]++;
+		}
+	std::map<int32_t, int32_t> next;
+	auto wish = [&](int32_t x, int32_t q) {
+		next[x] = q;
+		serving[(size_t)on.at(x)->shard]--;
+		serving[(size_t)q]++;
+	};
+	for (const auto &[x, q] : wishes)
+		if (auto it = on.find(x); it != on.end() && it->second->shard != q && serving[(size_t)it->second->shard] >= 2)
+			wish(x, q);
+	for (int32_t q = 0; q < layout.S; q++) {
+		if (serving[(size_t)q] > 0)
+			continue;
+		int32_t best = -1;
+		bool best_stores = false;
+		for (const auto &[x, s] : on) {
+			if (!s->spare || serving[(size_t)s->shard] < 2 || next.count(x))
+				continue;
+			const bool stores = x < (int32_t)layout.stores.size() && layout.stores[(size_t)x].count(q);
+			if (best < 0 || (stores && !best_stores)) {
+				best = x;
+				best_stores = stores;
+			}
+		}
+		if (best >= 0)
+			wish(best, q);
+	}
+	const std::map<int32_t, int32_t> before = std::move(wishes);
+	wishes = std::move(next);
+	for (const auto &[x, q] : wishes)	// told at once
+		if (auto it = before.find(x); it == before.end() || it->second != q) {
+			net.log(std::format("node {}: node {} to shard {}", id, x, q));
+			poll_now.insert(x);
+		}
+}
+
+const Told *Role::waiting(int32_t x, const std::vector<const Told *> &lanes, uint64_t now) const
+{
+	const auto e = ev.seen.find(x);
+	const Told *t = e == ev.seen.end() || e->second.said.empty() || ev.absent(x, now) ? nullptr : &e->second.said.front().told;
+	if (!t || t->request().requester != x || t->done)
+		return nullptr;
+	return std::any_of(lanes.begin(), lanes.end(), [&](const Told *l) { return l->admission.epoch != 0 && l->request() == t->request(); }) ? nullptr : t;
+}
+
+// One at a time, of the requesters that wait each in its turn, it takes the request itself in first: from its admission
+// on it has what it decides of. A lane is free that no request was in or whose request is done; with none, one whose
+// requester is absent (the request is of no use to anyone, and is left to go on until another needs its lane). It
+// admits once it has heard every node, of every lane, or takes it as absent: no node it believes was told of a later
+// admission than it was; and what the requester said last, as evidence, is that it waits
+bool Role::admit(const std::vector<const Told *> &lanes, uint64_t now, std::optional<Admitted> &admitted)
+{
+	std::optional<Intake> &in = intake;
+	auto free = std::find_if(lanes.begin(), lanes.end(), [&](const Told *l) { return !l->live(); });
+	if (free == lanes.end())
+		free = std::find_if(lanes.begin(), lanes.end(), [&](const Told *l) { return ev.absent(l->request().requester, now); });
+	const Told *t = in ? waiting(in->request.requester, lanes, now) : nullptr;
+	if (in && (free == lanes.end() || !t || t->request() != in->request)) {
+		in.reset();
+		return true;
+	}
+	if (free == lanes.end())
+		return false;
+	if (!in) {
+		int32_t next = -1;	// the first after the last one's, else the first
+		for (auto it = ev.seen.lower_bound(layout.N); it != ev.seen.end(); ++it)
+			if (waiting(it->first, lanes, now) && (next < 0 || (next <= turn && it->first > turn)))
+				next = it->first;
+		if (next < 0)
+			return false;
+		turn = next;
+		in.emplace().request = waiting(next, lanes, now)->request();
+		return true;
+	}
+	const std::vector<char> *whole = in->values.get(request_name(in->request));
+	if (!whole || !ev.fresh_said(in->request.requester, 0, now))
+		return false;
+	uint32_t epoch = 0;
+	for (size_t k = 0; k < lanes.size(); k++) {
+		if (!ev.settled_on((int)k, id, now))
+			return false;
+		epoch = std::max(epoch, lanes[k]->admission.epoch);
+	}
+	Admitted a;
+	a.lane = (int)(free - lanes.begin());
+	a.told.admission = Admission{ epoch + 1, in->request };
+	a.told.collected = t->collected;
+	a.request = *whole;
+	in.reset();
+	net.log(std::format("node {}: request {} into lane {} (epoch {})", id, a.told.request().str(), a.lane, epoch + 1));
+	for (int32_t x = 0; x < layout.N; x++)
+		if (x != id)
+			poll_now.insert(x);
+	poll_now.insert(a.told.request().requester);
+	admitted = std::move(a);
+	return true;
+}
+
+}	// namespace protocol

@@ -165,7 +165,7 @@ private:
 	// the step could not be done or the KV cache not taken: the protocol is told the KV cache is gone
 	void kv_cache_lost(uint32_t load_epoch_, uint32_t run_no, uint32_t kv_cache_version)
 	{
-		later([load_epoch_, run_no, kv_cache_version](protocol::Node &k) { k.kv_cache_lost(device::device_ns(), load_epoch_, run_no, kv_cache_version); });
+		later([load_epoch_, run_no, kv_cache_version](protocol::Node &k) { k.input(device::device_ns(), protocol::Computed::kv_cache_lost({ load_epoch_, run_no, kv_cache_version })); });
 	}
 	// this shard's rows of the head on its input (n_embd floats), the CPU held: their best token and its logit, 8
 	// bytes (the head's partial sum); empty if the input is not of the model's size (logged)

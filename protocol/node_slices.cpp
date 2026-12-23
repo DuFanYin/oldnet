@@ -53,10 +53,10 @@ std::optional<std::vector<char>> Node::slice_held(const Lane &l, const Name &n) 
 // (want_sum); and the sum's other slices
 void Node::want_slices(const Lane &l, std::vector<Want> &out, const Round &a) const
 {
-	const int r = layout.rank(shard_);
+	const int r = layout.rank(res.shard);
 	std::vector<Name> parts;
 	for (const Name &p : a.parts)
-		if (p.at != shard_)
+		if (p.at != res.shard)
 			parts.push_back(slice_name(p, r));
 	want_sum(l, out, slice_name(a.sum, r), parts);
 	for (int k = 0; k < layout.P; k++)
@@ -69,7 +69,7 @@ void Node::want_slices(const Lane &l, std::vector<Want> &out, const Round &a) co
 bool Node::give_slices(Lane &l, const Round &a)
 {
 	Work &work = l.run->work;
-	Step &s = *work.step;
+	Step &s = *work.kv.step;
 	std::vector<const std::vector<char> *> slices;
 	for (int k = 0; k < layout.P; k++)
 		if (const std::vector<char> *b = held(l, slice_name(a.sum, k)))
@@ -78,7 +78,7 @@ bool Node::give_slices(Lane &l, const Round &a)
 		put(l, a.sum, join_slices(slices, round_bytes(l, a.stage, a.round, s.i).own));
 		return true;
 	}
-	const int r = layout.rank(shard_);
+	const int r = layout.rank(res.shard);
 	if (s.slicing >= 0 || held(l, slice_name(a.sum, r)))
 		return false;
 	std::vector<std::vector<char>> parts;
@@ -89,7 +89,7 @@ bool Node::give_slices(Lane &l, const Round &a)
 		parts.push_back(std::move(*b));
 	}
 	s.slicing = a.round;
-	cmp.allreduce_in(l.run->id.no, work.version, s.i, a.round, AllreduceInput::of_slice((uint32_t)r, std::move(parts)));
+	cmp.allreduce_in(l.run->id.no, work.kv.version, s.i, a.round, AllreduceInput::of_slice((uint32_t)r, std::move(parts)));
 	return true;
 }
 

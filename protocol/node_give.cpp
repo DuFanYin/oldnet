@@ -24,13 +24,14 @@ void Node::answer(const Datagram &d)
 				weights_read.asked(a.name, now);
 			else if (auto it = weights_out.jobs.find(a.name); it != weights_out.jobs.end())
 				it->second.used = now;
-			else if (stored_shards.count(a.name.at)) {
+			else if (res.stored.count(a.name.at)) {
 				weights_out.jobs[a.name] = Job{ false, now, d.from };
 				weights_out.used(now);
 			}
 			if (range)
 				up.give(d.from, a, *range, d.echo.t, now, ev.link(d.from));
 				up.give(d.from, a, range, d.echo.t, now, ev.link(d.from), precedence(d.from, nullptr));
+				up.give(d.from, a, range, d.echo.t, now, peers.ev.link(d.from));
 			else
 				keep_ask(weights_out, nullptr, a.name, d.from, wait);
 			continue;
@@ -56,6 +57,7 @@ void Node::answer(const Datagram &d)
 		of->run->values.asked(a.name, now);
 		up.give(d.from, a, *b, d.echo.t, now, ev.link(d.from));
 		up.give(d.from, a, b, d.echo.t, now, ev.link(d.from), precedence(d.from, of));
+		up.give(d.from, a, b, d.echo.t, now, peers.ev.link(d.from));
 	}
 	if (d.asking)
 		send(d.from, head_to(d.from, d.asks.empty() ? -1 : lane_of(d.asks.front().name.request), datagram_bytes));
@@ -67,10 +69,10 @@ bool Node::makes_on_demand(const Lane &l, const Name &n) const
 {
 	const Run &run = *l.run;
 	switch (n.kind) {
-	case Kind::part: return n.round == head_round && n.at == shard_ && !layout.last_stage(shard_) && run.req && n.step < run.steps.L();
+	case Kind::part: return n.round == head_round && n.at == res.shard && !layout.last_stage(res.shard) && run.req && n.step < run.steps.L();
 	case Kind::rows: return run.req && layout.holds_tables(id, n.at) && n.step < run.steps.L();
 	case Kind::snapshot:
-		return n.round != packed_round && n.by == id && (stores(l, n.at, n.step) || putting.count(CheckpointId{ l.k, l.told.admission, n.at, n.step }));
+		return n.round != packed_round && n.by == id && (stores(l, n.at, n.step) || cps.puts(CheckpointId{ l.k, l.told.admission, n.at, n.step }));
 	default: return false;
 	}
 }
@@ -87,17 +89,11 @@ void Node::make_for(Lane &l, const Name &n, int32_t from)
 	}
 }
 
-void Node::link_free(uint64_t t)
-{
-	now = std::max(now, t);
-	drain();
-}
-
 // what waits for its link up leaves (Uplink::drain): but what is for a node taken as absent
 void Node::drain()
 {
 	up.drain(
-		now, tick_ns(), [&](int32_t to) { return ev.absent(to, now); },
+		now, tick_ns(), [&](int32_t to) { return peers.ev.absent(to, now); },
 		[&](int32_t to, Piece &&piece) {
 			Datagram d = head_to(to, lane_of(piece.name.request), header_most);
 			d.piece = std::move(piece);
@@ -120,9 +116,9 @@ void Node::serve_made(Lane &l)
 		if (!s.making)
 			switch (n.kind) {
 			case Kind::part:	// the head's part of its shard, of the last stage's output
-				if (n.round != head_round || n.at != shard_ || layout.last_stage(shard_) || !run.req)
+				if (n.round != head_round || n.at != res.shard || layout.last_stage(res.shard) || !run.req)
 					keep = false;
-				else if (run.work.heading == NONE && loaded_ == shard_ && loading < 0)
+				else if (run.work.heading == NONE && res.loaded == res.shard && res.loading < 0)
 					if (const std::vector<char> *h = held(l, handed_name(request, graph.LAST(), n.step))) {
 						const int32_t T = int_at(*h, 0);
 						cmp.head(run.id, n.step, std::vector<char>(h->begin() + 4 + 4 * (long)T, h->end()));
@@ -166,7 +162,7 @@ void Node::serve_weights()
 		bool keep = true;
 		if (!s.making) {
 			const uint64_t range = terms.range_bytes, off = (uint64_t)n.step * range, total = cmp.shard_bytes(n.at);
-			keep = stored_shards.count(n.at) && off < total;
+			keep = res.stored.count(n.at) && off < total;
 			if (keep) {
 				store.shard_read(n.at, n.step, off, (size_t)std::min(range, total - off));
 				s.making = true;
@@ -182,9 +178,9 @@ void Node::serve_weights()
 // Looked for when the earliest of them may have gone (Give::used_since), not each time
 void Node::expire(Give &g, Values &v) const
 {
-	const auto job_goes = [&](const auto &kv) { return !kv.second.making && now - kv.second.used > ev.timeout; };
-	const auto value_goes = [&](const Name &n, const Values::Held &h) { return h.kept == Values::Kept::asked && n.kind != Kind::snapshot && now - h.used > ev.timeout; };
-	if (!Give::gone_by(g.used_since, now, ev.timeout)) {
+	const auto job_goes = [&](const auto &kv) { return !kv.second.making && now - kv.second.used > peers.ev.timeout; };
+	const auto value_goes = [&](const Name &n, const Values::Held &h) { return h.kept == Values::Kept::asked && n.kind != Kind::snapshot && now - h.used > peers.ev.timeout; };
+	if (!Give::gone_by(g.used_since, now, peers.ev.timeout)) {
 		if (verify && (std::any_of(g.jobs.begin(), g.jobs.end(), job_goes) ||
 			       std::any_of(v.that_go().begin(), v.that_go().end(), [&](const auto &kv) { return value_goes(kv.first, kv.second); }))) {
 			net.log(std::format("node {}: what it made for others was to be looked at", id));
@@ -230,27 +226,26 @@ void Node::not_made_for(Give &g, Values &v, const Name &n, const uint64_t *used)
 }
 
 // The head's part its compute side made: of the shard whose weights made it, the one loaded in this load epoch
-// (lane_of_run), whatever shard the node is on by now (sent on to one it has yet to load, it is on that one already)
-void Node::head_made(uint64_t t, uint32_t epoch, uint32_t run_no, int32_t step, std::vector<char> &&argmax)
+// (lane_of), whatever shard the node is on by now (sent on to one it has yet to load, it is on that one already)
+void Node::head_made(const Ticket &of, std::vector<char> &&argmax)
 {
-	now = std::max(now, t);
-	Lane *l = lane_of_run(epoch, run_no);
-	if (!l || loaded_ < 0)
+	Lane *l = lane_of(of, Of::run);
+	if (!l || res.loaded < 0)
 		return;
+	const int32_t step = of.step;
 	if (l->run->work.heading == step)
 		l->run->work.heading = NONE;
-	made_for(l->run->out, l->run->values, part_name(l->told.request(), loaded_, head_round, step), std::move(argmax), now);
+	made_for(l->run->out, l->run->values, part_name(l->told.request(), res.loaded, head_round, step), std::move(argmax), now);
 	settle();
 }
 
-void Node::checkpoint_read_done(uint64_t t, const CheckpointId &c, bool ok, std::vector<char> &&data)
+void Node::checkpoint_read_done(const CheckpointId &c, bool ok, std::vector<char> &&data)
 {
-	now = std::max(now, t);
 	Lane *l = lane_of(c);
 	if (!l)
 		return;
-	if (c.shard == shard_ && l->run->work.reading == c.step)
-		l->run->work.reading = NONE;
+	if (c.shard == res.shard && l->run->work.kv.reading == c.step)
+		l->run->work.kv.reading = NONE;
 	// (asked for by no one: its own to take, and no one's time on it)
 	const Name n = snapshot_name(l->told.request(), c.shard, c.step, id);
 	Give &g = l->run->out;
@@ -259,16 +254,14 @@ void Node::checkpoint_read_done(uint64_t t, const CheckpointId &c, bool ok, std:
 	if (ok)
 		made_for(g, l->run->values, n, std::move(data), h ? h->used : job != g.jobs.end() ? job->second.used : 0);
 	else {
-		checkpoints.erase(c);
-		stored_changed++;
+		cps.unreadable(c);
 		not_made_for(g, l->run->values, n, nullptr);
 	}
 	settle();
 }
 
-void Node::shard_read_done(uint64_t t, int q, int r, bool ok, std::vector<char> &&data)
+void Node::shard_read_done(int q, int r, bool ok, std::vector<char> &&data)
 {
-	now = std::max(now, t);
 	if (ok)
 		made_for(weights_out, weights_read, weights_name(q, r), std::move(data), now);
 	else
@@ -276,9 +269,8 @@ void Node::shard_read_done(uint64_t t, int q, int r, bool ok, std::vector<char> 
 	settle();
 }
 
-void Node::rows_read_done(uint64_t t, uint32_t run_no, int g, int32_t step, bool ok, std::vector<char> &&data)
+void Node::rows_read_done(uint32_t run_no, int g, int32_t step, bool ok, std::vector<char> &&data)
 {
-	now = std::max(now, t);
 	Lane *l = lane_of_run(run_no);
 	if (!l)
 		return;

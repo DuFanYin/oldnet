@@ -170,24 +170,24 @@ try {
 	Node node(plan.layout, plan.set, id, net.way_out(), cmp, disk);
 	cmp.start(node);
 	disk.start({ [&dev, &node](const CheckpointId &c, bool ok, std::vector<char> &&data) {
-			    dev.post([&node, c, ok, data = std::move(data)]() mutable { node.checkpoint_read_done(device_ns(), c, ok, std::move(data)); });
+			    dev.post([&node, c, ok, data = std::move(data)]() mutable { node.input(device_ns(), Stored::checkpoint_read(c, ok, std::move(data))); });
 		    },
-		     [&dev, &node](const CheckpointId &c) { dev.post([&node, c] { node.checkpoint_written(device_ns(), c); }); },
+		     [&dev, &node](const CheckpointId &c) { dev.post([&node, c] { node.input(device_ns(), Stored::checkpoint_written(c)); }); },
 		     [&dev, &node](int q, int r, bool ok, std::vector<char> &&data) {
 			     dev.post([&node, q, r, ok, data = std::move(data)]() mutable {
-				     node.shard_read_done(device_ns(), q, r, ok, std::move(data));
+				     node.input(device_ns(), Stored::shard_read(q, r, ok, std::move(data)));
 			     });
 		     },
-		     [&dev, &node](int q, int r) { dev.post([&node, q, r] { node.shard_written(device_ns(), q, r); }); },
+		     [&dev, &node](int q, int r) { dev.post([&node, q, r] { node.input(device_ns(), Stored::shard_written(q, r)); }); },
 		     [&cmp](int g, int T, const std::vector<int32_t> &tokens, std::vector<char> &out, uint64_t &rows) {
 			     return cmp.read_rows(g, T, tokens, out, rows);
 		     },
 		     [&dev, &node](uint32_t r, int g, int32_t st, bool ok, std::vector<char> &&data) {
 			     dev.post([&node, r, g, st, ok, data = std::move(data)]() mutable {
-				     node.rows_read_done(device_ns(), r, g, st, ok, std::move(data));
+				     node.input(device_ns(), Stored::rows_read(r, g, st, ok, std::move(data)));
 			     });
 		     } });
-	net.start([&node](int from, std::vector<char> &&d) { node.message(device_ns(), from, std::move(d)); });
+	net.start([&node](int from, std::vector<char> &&d) { node.input(device_ns(), Arrived{ from, std::move(d) }); });
 	// Its link up asks to be called at a time, between its ticks (Node::link_free_at): asked after each event, the call
 	// an event of its own then, in the core's turn; set once for a time, and again when the node says an earlier one
 	uint64_t link_call = 0;	// the time of the call set, until it is run (0: none)
@@ -201,7 +201,7 @@ try {
 				return;
 			dev.run([&] {
 				link_call = 0;
-				node.link_free(device_ns());
+				node.input(device_ns(), Due{ Due::Of::link });
 			});
 		});
 	};
@@ -254,7 +254,7 @@ try {
 			tick_waits = true;
 			dev.run([&] {	// one turn of the core
 				tick_waits = false;
-				node.tick(device_ns());
+				node.input(device_ns(), Due{});
 			});
 		}
 		if (device_ns() - last_counts > 10000000000ULL || counts_asked) {	// every 10 s, or asked

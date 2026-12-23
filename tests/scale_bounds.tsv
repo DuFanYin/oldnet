@@ -7,23 +7,22 @@ protocol/graph.cpp	Graph::Graph	holds_of_((size_t)l.N), asked_on_((size_t)l.S), 
 protocol/graph.cpp	Graph::list	for (int32_t n = q; n < layout.N; n += layout.S)	number	a shard's nodes by their home, one each S nodes: N / S of them, as many as a shard's replicas, not the nodes
 protocol/layout.cpp	block_layout	layout.N = N;	start	the layout, made once: each node's stores and each shard's storers
 protocol/memory.cpp	node_tables_most	const uint64_t N = (uint64_t)layout.N;	budget	the budget's item: what a node keeps of each node heard
-protocol/node.cpp	Node::Node	ev(times, terms.link, l.N, terms.lanes), up(times, terms.link, switches.parity), lanes_((size_t)ev.lanes)	number	an endpoint from there on is a requester (Evidence)
-protocol/node.cpp	Node::Node	heard_serial.resize((size_t)l.N);	start	by node, the count of the changes heard of it: made once
-protocol/node.cpp	Node::preds	const int32_t mine = order_of(id, layout.N);	number	its place in the order
-protocol/node.cpp	Node::preds	out.push_back(at_order(k, layout.N));	number	the order_asked nodes before it in the order, by their places
-protocol/node.cpp	Node::coordinator	if (x != id && !ev.absent(x, now) && (c < 0 || order_of(x, layout.N) < order_of(c, layout.N)))	number	the places of the coordinators heard
+protocol/peers.h	-	: ev(times, terms.link, layout.N, terms.lanes), serial((size_t)layout.N), id(id), layout(layout), order_asked(terms.order_asked), graph(graph)	start	an endpoint from there on is a requester (Evidence); and, by node, the count of the changes heard of it: made once
+protocol/peers.h	-	const int32_t mine = order_of(id, layout.N);	number	its place in the order
+protocol/peers.h	-	out.push_back(at_order(k, layout.N));	number	the order_asked nodes before it in the order, by their places
+protocol/peers.h	-	if (x != id && !ev.absent(x, now) && (c < 0 || order_of(x, layout.N) < order_of(c, layout.N)))	number	the places of the coordinators heard
 protocol/node.cpp	Node::next	if (c >= 0 && order_of(c, layout.N) < order_of(id, layout.N)) {	number	a coordinator's place against its own
-protocol/node.cpp	Node::next	for (int32_t x = 0; x < layout.N; x++)	decision	the role taken over: every node told at once
-protocol/node.cpp	Node::hear	const auto first = ev.seen.lower_bound(layout.N);	number	the requesters it heard, after the nodes: requesters_heard at most
 protocol/node.cpp	Node::forget_requesters	for (auto it = ev.seen.lower_bound(layout.N); it != ev.seen.end();) {	number	the requesters it heard: requesters_heard at most
-protocol/node_coordinator.cpp	Node::coordinate	const uint64_t every = std::max<uint64_t>(1, ev.timeout / 2 / (uint64_t)layout.N);	poll	the coordinator's polls: each node once a half timeout, spread over it
-protocol/node_coordinator.cpp	Node::coordinate	for (; r.poll_time + every <= now && k < layout.N; k++) {	poll	the polls due since the last tick
-protocol/node_coordinator.cpp	Node::coordinate	const int32_t x = (int32_t)(r.poll_at++ % (uint32_t)layout.N);	poll	the next node polled, in turn
-protocol/node_coordinator.cpp	Node::coordinate	if (k == layout.N)	poll	every node polled at once: the polls start again from now
-protocol/node_coordinator.cpp	Node::decide_on	for (int32_t x = 0; x < layout.N; x++)	decision	a new attempt told to every node at once
-protocol/node_coordinator.cpp	Node::admit	for (auto it = ev.seen.lower_bound(layout.N); it != ev.seen.end(); ++it)	number	the requesters it heard: requesters_heard at most
-protocol/node_coordinator.cpp	Node::admit	for (int32_t x = 0; x < layout.N; x++)	decision	a request admitted: every node told at once
-protocol/node_coordinator.cpp	Node::near	out.push_back(all[(k + role_->poll_at / (uint32_t)layout.N) % all.size()]);	number	the turn through the nodes off their home, or through those that hold what they made on a shard they left, one more each time every node was polled
+protocol/node.cpp	Node::hear	const auto first = peers.ev.seen.lower_bound(layout.N);	number	the requesters it heard, after the nodes: requesters_heard at most
+protocol/role.h	-	const uint64_t every = std::max<uint64_t>(1, ev.timeout / 2 / (uint64_t)layout.N);	poll	the coordinator's polls: each node once a half timeout, spread over it
+protocol/role.h	-	for (; poll_time + every <= now && k < layout.N; k++) {	poll	the polls due since the last tick
+protocol/role.h	-	const int32_t x = (int32_t)(poll_at++ % (uint32_t)layout.N);	poll	the next node polled, in turn
+protocol/role.h	-	if (k == layout.N)	poll	every node polled at once: the polls start again from now
+protocol/role.cpp	Role::Role	for (int32_t x = 0; x < layout.N; x++)	decision	the role taken over: every node told at once
+protocol/role.cpp	Role::decide_on	for (int32_t x = 0; x < layout.N; x++)	decision	a new attempt told to every node at once
+protocol/role.cpp	Role::admit	for (auto it = ev.seen.lower_bound(layout.N); it != ev.seen.end(); ++it)	number	the requesters it heard: requesters_heard at most
+protocol/role.cpp	Role::admit	for (int32_t x = 0; x < layout.N; x++)	decision	a request admitted: every node told at once
+protocol/role.cpp	Role::near	out.push_back(all[(k + poll_at / (uint32_t)layout.N) % all.size()]);	number	the turn through the nodes off their home, or through those that hold what they made on a shard they left, one more each time every node was polled
 protocol/requester.cpp	Requester::Requester	ev(times, terms.link, l.N, terms.lanes)	number	an endpoint from there on is a requester (Evidence)
 protocol/requester.cpp	Requester::coordinator	if (best < 0 || order_of(x, layout.N) < order_of(best, layout.N))	number	the places of the coordinators heard
 protocol/requester.cpp	Requester::first_nodes	for (int32_t k = 0; k < layout.N && (int)out.size() < most; k++)	requester	none heard: the first nodes in the order not absent, order_asked of them; with fewer, those absent in turn

@@ -51,7 +51,9 @@ int32_t Node::maker_to_ask(const Want &w, const std::vector<int32_t> &xs, int32_
 	if (!switches.asks_kept)
 		return -1;
 	return ev.classified(xs, l ? l->k : -1, now, [&](int32_t x, const Entry &e) { return std::pair<int, int32_t>{ maker(x, e, w.name, l), 0 }; },
+	return peers.ev.classified(xs, l ? l->k : -1, now,
 				     if (k == 1 && x == own && l && switches.asked_once)
+					     if (const Heard *h = peers.ev.fresh_said(x, e, l->k, now); !h || h->echo < since)
 			     last, place(), own, 2)
 		.node;
 }
@@ -62,7 +64,7 @@ bool Node::maker_known(const Lane &l, const Name &n) const
 	if (!switches.asks_kept)
 		return false;
 	for (int32_t x : graph.candidates(n))
-		if (const Entry *e = x == id ? nullptr : ev.answering_entry(x, now); e && maker(x, *e, n, &l))
+		if (const Entry *e = x == id ? nullptr : peers.ev.answering_entry(x, now); e && maker(x, *e, n, &l))
 			return true;
 	return false;
 }
@@ -115,12 +117,13 @@ void Node::give_awaited(Give &g, const std::vector<Name> &held_changed, const La
 		bool any = false;
 		for (auto a = it->second.begin(); a != it->second.end();)
 				up.give(a->first, Ask{ *as, a->second.off, a->second.len }, *b, a->second.echo, now, ev.link(a->first));
-			if (b || !keep || now - a->second.at > ev.timeout) {
+			if (b || !keep || now - a->second.at > peers.ev.timeout) {
 				any = true;
 				if (dry)
 					break;
 				if (b)
 					up.give(a->first, Ask{ *as, a->second.off, a->second.len }, b, a->second.echo, now, ev.link(a->first), precedence(a->first, l));
+					up.give(a->first, Ask{ *as, a->second.off, a->second.len }, b, a->second.echo, now, peers.ev.link(a->first));
 				a = it->second.erase(a);
 			} else
 				++a;
@@ -128,8 +131,8 @@ void Node::give_awaited(Give &g, const std::vector<Name> &held_changed, const La
 	};
 	std::optional<Give::WillHave> will;
 	if (l)
-		will = Give::WillHave{ self_.shard, self_.loaded, self_.role, l->run->req.has_value(), l->rec, l->told, stored_changed, placed };
-	bool all = g.will_have != will || Give::gone_by(g.kept_since, now, ev.timeout) ||
+		will = Give::WillHave{ self_.shard, self_.loaded, self_.role, l->run->req.has_value(), l->rec, l->told, cps.changes(), peers.placed };
+	bool all = g.will_have != will || Give::gone_by(g.kept_since, now, peers.ev.timeout) ||
 		   std::any_of(held_changed.begin(), held_changed.end(), [](const Name &n) { return n.kind == Kind::request || n.kind == Kind::token; });
 	if (all) {
 		g.will_have = will;
@@ -152,7 +155,7 @@ void Node::give_awaited(Give &g, const std::vector<Name> &held_changed, const La
 				names.insert(slice_name(n, k));
 	}
 	if (l)
-		names.insert(packed_name(l->told.request(), shard_, NONE, id));
+		names.insert(packed_name(l->told.request(), res.shard, NONE, id));
 	for (const Name &n : names)
 		if (auto it = g.awaited.find(n); it != g.awaited.end()) {
 			look(it, false);

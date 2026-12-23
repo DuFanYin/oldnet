@@ -172,7 +172,7 @@ void Machine::run(Pending &&p)
 		charge_work(w.host.model.work.tick);
 		w.mix(0x7c ^ (uint64_t)id);
 		InProtocol in(*this, Input::tick);
-		node->tick(clock());
+		node->input(clock(), Due{});
 		break;
 	}
 	case Input::call: {
@@ -185,7 +185,7 @@ void Machine::run(Pending &&p)
 		link_call = 0;	// asked anew from here on (link_wanted)
 		charge_work(w.host.model.work.link);
 		InProtocol in(*this, Input::link);
-		node->link_free(clock());
+		node->input(clock(), Due{ Due::Of::link });
 		break;
 	}
 	}

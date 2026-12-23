@@ -87,7 +87,7 @@ struct OneNode {
 		: layout(of), coordinator(of.N - 1), set(verified(s)), node{ layout, set, id, net, compute, storage }
 	{
 		node.start(t, Life{ 1, 1 }, { id % layout.S });
-		node.loaded(t, compute.epoch, true);
+		node.input(t, Computed::loaded(compute.epoch, true));
 		said.from = coordinator;
 		said.self.role = true;
 		said.self.coordinator = coordinator;
@@ -99,6 +99,7 @@ struct OneNode {
 	{
 		said.stamp = Stamp{ Life{ 1, 4 }, t += 1000000 };
 		node.message(t, coordinator, encode(said));
+		node.input(t, Arrived{ coordinator, encode(said, node.group) });
 	}
 	void piece(const Name &n, const std::vector<char> &bytes)
 	{
@@ -147,7 +148,7 @@ TEST(node_takes_its_lanes_requests)
 	// the step ends with the head's all-reduce, with one shard a stage too: its sum is asked for while the step runs, of
 	// the other node of its shard
 	CHECK(o.net.asked(3, sum_name(a, 1, head_round, 0)));
-	o.node.done(o.t, o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0, StepResult{ true, 33 });
+	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0 }, StepResult{ true, 33 }));
 	CHECK(o.node.record(0).cache == 0 && o.node.tokens(0) == (std::map<int32_t, int32_t>{ { 0, 33 } }));
 
 	// the lane's next request: its own run, from the start, the KV cache of the one before gone
@@ -164,7 +165,7 @@ TEST(node_takes_its_lanes_requests)
 	CHECK(o.node.record(0).cache == EMPTY);
 	CHECK(o.net.asked(0, handed_name(b, 0, 0)) && !o.net.asked(2, handed_name(b, 0, 0)) && !o.net.asked(4, handed_name(b, 0, 0)));
 	const size_t sent = o.net.sent.size();
-	o.node.tick(o.t += ms_ns(o.set.ask_again_ms));
+	o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
 	CHECK(o.net.asked(0, handed_name(b, 0, 0)) && !o.net.asked(2, handed_name(b, 0, 0)) && !o.net.asked(4, handed_name(b, 0, 0)));
 	CHECK(o.net.sent.size() == sent + 3);
 	for (size_t k = sent; k < o.net.sent.size(); k++)
@@ -172,7 +173,7 @@ TEST(node_takes_its_lanes_requests)
 	// what comes late of a: its H(0, 0), of the name b now asks for but its request; its compute side's answer
 	const uint64_t before = o.unused();
 	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
-	o.node.done(o.t, o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0, StepResult{ true, 44 });
+	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0 }, StepResult{ true, 44 }));
 	CHECK(o.unused() == before + 1 && o.compute.jobs.size() == 1 && o.node.tokens(0).empty() && o.node.record(0).cache == EMPTY);
 	// told of a's admission again by one that has not heard since: b stays
 	o.said.sections[0].told.admission = Admission{ 1, a };
@@ -199,8 +200,8 @@ TEST(node_says_the_step_after)
 	o.piece(request_name(a), encode_request(Request{ a, 3, 2, { 11, 12, 13, 14 } }));
 	auto done = [&](int32_t step) {
 		const uint32_t version = o.compute.jobs.back().kv_cache_version;
-		o.node.hidden_out(o.t, o.compute.epoch, 1, version, step, std::vector<char>(4, 'h'));
-		o.node.done(o.t, o.compute.epoch, 1, version, step, StepResult{});
+		o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, version, step }, std::vector<char>(4, 'h')));
+		o.node.input(o.t, Computed::done({ o.compute.epoch, 1, version, step }, StepResult{}));
 	};
 	// the prompt's first chunk: the second is of two tokens too, and they are these
 	CHECK(o.compute.jobs.size() == 1);
@@ -242,18 +243,18 @@ TEST(node_record_at_the_head)
 		return;
 	const uint32_t version = o.compute.jobs[0].kv_cache_version;
 	// what its stage hands on, the head's input, made: its record says so, and nothing of the head's all-reduce yet
-	o.node.hidden_out(o.t, o.compute.epoch, 1, version, 0, std::vector<char>(4, 'h'));
+	o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, version, 0 }, std::vector<char>(4, 'h')));
 	CHECK(o.node.record(0).handed && o.node.record(0).round == -1 && o.node.has(0, handed_name(a, 1, 0)));
 	// its best of the head's rows: its part of the head's all-reduce is that and the bests of the shards before it whose
 	// partner it is, which it asks for
-	o.node.partial_out(o.t, o.compute.epoch, 1, version, 0, head_round, std::vector<char>(8, 'm'), 8);
+	o.node.input(o.t, Computed::partial({ o.compute.epoch, 1, version, 0 }, head_round, std::vector<char>(8, 'm'), 8));
 	CHECK(o.node.record(0).round == -1 && !o.node.has(0, part_name(a, 2, head_round, 0)));
 	o.piece(part_name(a, 0, head_round, 0), std::vector<char>(8, 'x'));
 	CHECK(o.node.record(0).round == -1);
 	o.piece(part_name(a, 1, head_round, 0), std::vector<char>(8, 'y'));
 	CHECK(o.node.record(0).round == head_round && o.node.record(0).handed && o.node.record(0).step == 0 && o.node.has(0, part_name(a, 2, head_round, 0)));
 	// the step done: of a step made, the record says its KV cache
-	o.node.done(o.t, o.compute.epoch, 1, version, 0, StepResult{ true, 33 });
+	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, version, 0 }, StepResult{ true, 33 }));
 	CHECK(o.node.record(0).cache == 0 && o.node.record(0).step == NONE && !o.node.record(0).handed && o.node.record(0).round == -1);
 }
 
@@ -271,10 +272,12 @@ TEST(node_heads_part_is_of_the_shard_loaded)
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 	CHECK(o.node.run_no(0) == 1);
-	o.node.head_made(o.t, o.compute.epoch, 1, 0, std::vector<char>(8, 'm'));
+	o.node.input(o.t, Computed::head({ o.compute.epoch, 1, 0, 0 }, std::vector<char>(8, 'm')));
 	CHECK(o.node.has(0, part_name(a, 0, head_round, 0)) && !o.node.has(0, part_name(a, 1, head_round, 0)));
 }
 
+	o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
+	o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
 // A datagram that names what is none of the layout's values is none of the group's: not heard, whatever else it says
 TEST(node_hears_no_name_out_of_the_layout)
 {
@@ -317,8 +320,8 @@ TEST(node_takes_a_sum_held_before_a_part_to_be_made)
 	if (o.compute.jobs.size() != 1)
 		return;
 	const uint32_t version = o.compute.jobs[0].kv_cache_version;
-	o.node.hidden_out(o.t, o.compute.epoch, 1, version, 0, std::vector<char>(4, 'h'));
-	o.node.partial_out(o.t, o.compute.epoch, 1, version, 0, head_round, std::vector<char>(8, 'm'), 8);
+	o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, version, 0 }, std::vector<char>(4, 'h')));
+	o.node.input(o.t, Computed::partial({ o.compute.epoch, 1, version, 0 }, head_round, std::vector<char>(8, 'm'), 8));
 	o.piece(part_name(a, 0, head_round, 0), std::vector<char>(8, 'x'));
 	o.piece(part_name(a, 1, head_round, 0), std::vector<char>(8, 'y'));
 	CHECK(o.node.record(0).round == head_round);
@@ -337,11 +340,12 @@ TEST(node_takes_a_sum_held_before_a_part_to_be_made)
 		d.sections[0].told.admission = Admission{ 1, a };
 		d.sections[0].rec = rec;
 		o.node.message(o.t, from, encode(d));
+		o.node.input(o.t, Arrived{ from, encode(d, o.node.group) });
 	};
 	// what it asks next, and of whom
 	auto asks = [&] {
 		o.net.sent.clear();
-		o.node.tick(o.t += ms_ns(o.set.ask_again_ms));
+		o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
 	};
 	LaneRecord at_the_step, past_it;
 	at_the_step.prompt = past_it.prompt = true;
@@ -357,6 +361,10 @@ TEST(node_takes_a_sum_held_before_a_part_to_be_made)
 	CHECK(o.net.asked(7, sum) && !o.net.asked(3, part) && !o.net.asked(7, part) && !o.net.asked(3, sum));
 }
 
+	o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, version, 0 }, std::vector<char>(4, 'h')));
+	o.node.input(o.t, Computed::partial({ o.compute.epoch, 1, version, 0 }, head_round, std::vector<char>(8, 'm'), 8));
+	o.node.input(o.t, Arrived{ 7, encode(d, o.node.group) });
+	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, version, 0 }, StepResult{ true, 33 }));
 // Asks not kept (Settings::asks_kept 0): a node asks only nodes that may hold the value now, and one asked for what it
 // lacks keeps nothing of the ask. The layout and the step of the test before: node 3 answers that it is at the step, its
 // part not made; no ask waits with it for what it will do: the part is asked of shard 3's nodes each in its turn, and
@@ -373,8 +381,8 @@ TEST(node_asks_not_kept)
 	if (o.compute.jobs.size() != 1)
 		return;
 	const uint32_t version = o.compute.jobs[0].kv_cache_version;
-	o.node.hidden_out(o.t, o.compute.epoch, 1, version, 0, std::vector<char>(4, 'h'));
-	o.node.partial_out(o.t, o.compute.epoch, 1, version, 0, head_round, std::vector<char>(8, 'm'), 8);
+	o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, version, 0 }, std::vector<char>(4, 'h')));
+	o.node.input(o.t, Computed::partial({ o.compute.epoch, 1, version, 0 }, head_round, std::vector<char>(8, 'm'), 8));
 	o.piece(part_name(a, 0, head_round, 0), std::vector<char>(8, 'x'));
 	o.piece(part_name(a, 1, head_round, 0), std::vector<char>(8, 'y'));
 	const Name part = part_name(a, 3, head_round, 0), sum = sum_name(a, 1, head_round, 0);
@@ -393,6 +401,7 @@ TEST(node_asks_not_kept)
 		d.asks = asks;
 		d.asking = !asks.empty();
 		o.node.message(o.t, from, encode(d));
+		o.node.input(o.t, Arrived{ from, encode(d, o.node.group) });
 	};
 	LaneRecord at_the_step, past_it;
 	at_the_step.prompt = past_it.prompt = true;
@@ -406,7 +415,7 @@ TEST(node_asks_not_kept)
 	std::map<int, int> part_of, sum_of;
 	for (int k = 0; k < 8; k++) {
 		o.net.sent.clear();
-		o.node.tick(o.t += ms_ns(o.set.ask_again_ms));
+		o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
 		for (int x = 0; x < 9; x++) {
 			part_of[x] += o.net.asked(x, part);
 			sum_of[x] += o.net.asked(x, sum);
@@ -416,7 +425,7 @@ TEST(node_asks_not_kept)
 	CHECK(sum_of[3] + sum_of[6] + sum_of[7] + sum_of[8] >= 1);
 	says(7, past_it);
 	o.net.sent.clear();
-	o.node.tick(o.t += ms_ns(o.set.ask_again_ms));
+	o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
 	CHECK(o.net.asked(7, sum) && !o.net.asked(3, part) && !o.net.asked(7, part));
 	// asked for a value it is to make and has not yet (what its stage hands on of step 1), it keeps nothing of the ask:
 	// made later, the value goes to no one that did not ask again
@@ -428,6 +437,8 @@ TEST(node_asks_not_kept)
 		gave = gave || (d.piece && d.piece->name == handed_name(a, 1, 1));
 	CHECK(!gave);
 }
+		o.node.input(o.t, Arrived{ from, encode(d, o.node.group) });
+		o.node.input(o.t += ms_ns(ms), Due{});
 		OneNode o(block_layout(2, 2, 9, 1), 2, with(&Settings::asked_once, once));
 	OneNode o(block_layout(2, 2, 9, 1), 2, with(&Settings::asked_once, 1));
 		OneNode o(block_layout(2, 1, 5, 1), 1, with(&Settings::last_window_once, once));
@@ -529,7 +540,7 @@ TEST(node_gives_a_parity)
 		std::vector<char> value = handed(11, 'a');
 		value.resize(8);
 		value.insert(value.end(), made.begin(), made.end());
-		o.node.hidden_out(o.t, o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0, std::move(made));
+		o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0 }, std::move(made)));
 		CHECK(o.node.has(0, handed_on));
 		// node 3 asks, and takes what the node sends it by the ticks after
 		auto asked = [&](const Name &n) {
@@ -547,9 +558,9 @@ TEST(node_gives_a_parity)
 			d.asks = { Ask{ n, 0, 0 } };
 			d.asking = true;
 			o.net.sent.clear();
-			o.node.message(o.t, 3, encode(d, o.node.group));
+			o.node.input(o.t, Arrived{ 3, encode(d, o.node.group) });
 			for (int k = 0; k < 4; k++)
-				o.node.tick(o.t += ms_ns(o.set.tick_ms));
+				o.node.input(o.t += ms_ns(o.set.tick_ms), Due{});
 			std::vector<Piece> got;
 			for (const auto &[to, s] : o.net.sent)
 				if (to == 3 && s.piece && s.piece->name == n)
@@ -591,13 +602,13 @@ TEST(node_tells_what_it_made_before)
 	CHECK(o.compute.jobs.size() == 1);
 	if (o.compute.jobs.size() != 1)
 		return;
-	o.node.done(o.t, o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0, StepResult{ true, 33 });
+	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0 }, StepResult{ true, 33 }));
 	CHECK(o.node.record(0).cache == 0 && o.node.record(0).made.empty());
-	o.node.kv_cache_lost(o.t, o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version);
+	o.node.input(o.t, Computed::kv_cache_lost({ o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version }));
 	CHECK(o.node.record(0).cache != 0 && o.node.record(0).made == (std::vector<Made>{ Made{ 1, EMPTY, 0 } }));
 	// what it tells others carries it
 	o.net.sent.clear();
-	o.node.tick(o.t += ms_ns(o.set.ask_again_ms));
+	o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
 	CHECK(!o.net.sent.empty() && !o.net.sent.back().second.sections.empty() && o.net.sent.back().second.sections[0].rec.made.size() == 1);
 	o.said.sections[0].told.attempt = Attempt{ 1, EMPTY };
 	o.hears();
@@ -620,10 +631,10 @@ TEST(node_keeps_of_a_step_what_its_stage_makes)
 	if (o.compute.jobs.size() != 1)
 		return;
 	const uint32_t version = o.compute.jobs[0].kv_cache_version;
-	o.node.hidden_out(o.t, o.compute.epoch, 1, version, 0, std::vector<char>(4, 'h'));
-	o.node.done(o.t, o.compute.epoch, 1, version, 0, StepResult{});
+	o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, version, 0 }, std::vector<char>(4, 'h')));
+	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, version, 0 }, StepResult{}));
 	CHECK(o.node.has(0, handed_name(a, 1, 0)) && o.node.has(0, handed_name(a, 2, 0)));
-	o.node.kv_cache_lost(o.t, o.compute.epoch, 1, version);
+	o.node.input(o.t, Computed::kv_cache_lost({ o.compute.epoch, 1, version }));
 	CHECK(o.node.has(0, handed_name(a, 1, 0)) && o.node.has(0, handed_name(a, 2, 0)));
 	Datagram mate;
 	mate.from = 6;
@@ -637,7 +648,7 @@ TEST(node_keeps_of_a_step_what_its_stage_makes)
 	mate.sections[0].told.admission = Admission{ 1, a };
 	mate.sections[0].rec.prompt = true;
 	mate.sections[0].rec.cache = 0;
-	o.node.message(o.t, 6, encode(mate, o.node.group));
+	o.node.input(o.t, Arrived{ 6, encode(mate, o.node.group) });
 	o.said.wish = 0;
 	o.hears();
 	CHECK(o.node.shard() == 0 && o.node.counts().moves == 1);

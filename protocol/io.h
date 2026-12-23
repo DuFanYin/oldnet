@@ -45,6 +45,134 @@ struct StepResult {
 	int32_t token = no_token;
 };
 
+// ---- What drives a node (Node::input): one input at a time, each with the device's time. A datagram came (Arrived); it
+// is time (Due); its compute side answers (Computed); its storage answers (Stored). Nothing else comes in.
+
+// What a piece of work the node hands its compute side is of, which the answer carries back: the load epoch its shard's
+// weights are loaded in, the run, the version of the run's KV cache and the step. An answer whose ticket is of the
+// node's state no more (the weights loaded anew, the run over, that KV cache let go of, the step replaced) is not
+// taken, and that is judged in one place (Node::lane_of): the compute side may answer late, or answer work that has
+// been replaced
+struct Ticket {
+	uint32_t load_epoch = 0;
+	uint32_t run = 0;		// RunId::no (0: of no run)
+	uint32_t kv_cache = 0;		// the version of the run's KV cache (0: of none)
+	int32_t step = NONE;		// (NONE: of no step)
+};
+
+struct Arrived {
+	int from = -1;
+	std::vector<char> bytes;	// a datagram's
+};
+
+// it is time: the node's tick (at least every Node::tick_ns), or its link up is to be given more (Node::link_free_at)
+struct Due {
+	enum class Of : uint8_t { tick, link } of = Of::tick;
+};
+
+struct Computed {
+	enum class What : uint8_t { partial, sum, hidden, done, head, kv_cache_lost, snapshot, loaded } what = What::done;
+	Ticket of;
+	uint32_t allreduce = 0;		// partial, sum
+	std::vector<char> bytes;	// a partial sum; a sum; what the stage hands on; the head's best; a snapshot
+	size_t own = 0;			// partial: how many of its bytes are its own, not added
+	StepResult result;		// done
+	int32_t n_past = 0;		// snapshot: the positions it is of
+	bool ok = true;			// loaded
+
+	static Computed partial(const Ticket &of, uint32_t allreduce, std::vector<char> &&bytes, size_t own = 0)
+	{
+		Computed c{ What::partial, of };
+		c.allreduce = allreduce, c.bytes = std::move(bytes), c.own = own;
+		return c;
+	}
+	static Computed sum(const Ticket &of, uint32_t allreduce, std::vector<char> &&bytes)
+	{
+		Computed c{ What::sum, of };
+		c.allreduce = allreduce, c.bytes = std::move(bytes);
+		return c;
+	}
+	static Computed hidden(const Ticket &of, std::vector<char> &&bytes)
+	{
+		Computed c{ What::hidden, of };
+		c.bytes = std::move(bytes);
+		return c;
+	}
+	static Computed done(const Ticket &of, StepResult &&result)
+	{
+		Computed c{ What::done, of };
+		c.result = std::move(result);
+		return c;
+	}
+	static Computed head(const Ticket &of, std::vector<char> &&best)
+	{
+		Computed c{ What::head, of };
+		c.bytes = std::move(best);
+		return c;
+	}
+	static Computed kv_cache_lost(const Ticket &of) { return Computed{ What::kv_cache_lost, of }; }
+	static Computed snapshot(const Ticket &of, int32_t n_past, std::vector<char> &&blob)
+	{
+		Computed c{ What::snapshot, of };
+		c.n_past = n_past, c.bytes = std::move(blob);
+		return c;
+	}
+	static Computed loaded(uint32_t load_epoch, bool ok)
+	{
+		Computed c{ What::loaded, Ticket{ load_epoch } };
+		c.ok = ok;
+		return c;
+	}
+
+private:
+	Computed(What what, const Ticket &of) : what(what), of(of) {}
+};
+
+struct Stored {
+	enum class What : uint8_t { checkpoint_read, checkpoint_written, shard_read, shard_written, rows_read } what = What::checkpoint_written;
+	CheckpointId checkpoint;	// checkpoint_read, checkpoint_written
+	int shard = -1, range = -1;	// shard_read, shard_written
+	uint32_t run = 0;		// rows_read: the run (RunId::no), the stage and the step
+	int stage = -1;
+	int32_t step = NONE;
+	bool ok = true;			// the reads: whether it could be read
+	std::vector<char> data;		// ... and its bytes
+
+	static Stored checkpoint_read(const CheckpointId &c, bool ok, std::vector<char> &&data)
+	{
+		Stored s{ What::checkpoint_read };
+		s.checkpoint = c, s.ok = ok, s.data = std::move(data);
+		return s;
+	}
+	static Stored checkpoint_written(const CheckpointId &c)
+	{
+		Stored s{ What::checkpoint_written };
+		s.checkpoint = c;
+		return s;
+	}
+	static Stored shard_read(int shard, int range, bool ok, std::vector<char> &&data)
+	{
+		Stored s{ What::shard_read };
+		s.shard = shard, s.range = range, s.ok = ok, s.data = std::move(data);
+		return s;
+	}
+	static Stored shard_written(int shard, int range)
+	{
+		Stored s{ What::shard_written };
+		s.shard = shard, s.range = range;
+		return s;
+	}
+	static Stored rows_read(uint32_t run, int stage, int32_t step, bool ok, std::vector<char> &&data)
+	{
+		Stored s{ What::rows_read };
+		s.run = run, s.stage = stage, s.step = step, s.ok = ok, s.data = std::move(data);
+		return s;
+	}
+
+private:
+	explicit Stored(What what) : what(what) {}
+};
+
 // What the protocol asks of the network: datagrams (UDP), each its bytes; they may be lost, doubled, late. The endpoints
 // are the nodes (0 .. N - 1) and the requesters (Layout::is_requester).
 struct NodeNetwork {
