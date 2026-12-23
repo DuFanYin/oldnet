@@ -17,6 +17,9 @@ size_t FakeStorage::lose_unwritten()
 	for (int q : shards_unwritten)
 		shards.erase(q);
 	shards_unwritten.clear();
+	for (int g : tables_unwritten)
+		tables.erase(g);
+	tables_unwritten.clear();
 	m.storage_lost();
 	return n;
 }
@@ -120,35 +123,40 @@ void FakeStorage::rows_read(uint32_t run_no, int g, int32_t step, int T, std::ve
 		      });
 }
 
-// as the storage holds its shard when the read is done
-void FakeStorage::shard_read(int shard, int range, uint64_t, size_t bytes)
+// as the storage holds what the range is of when the read is done
+void FakeStorage::range_read(const Name &range, uint64_t, size_t bytes)
 {
 	Machine::Outside o(m);
-	m.storage_ask(device::StorageTier::others, [this, bytes] { return w.host.device.storage.ns(1, bytes); }, [this, shard, range, bytes] {
-		const bool ok = shards.count(shard) > 0;
-		auto d = std::make_shared<std::vector<char>>(ok ? bytes : 0, (char)(shard * 31 + range));
-		m.protocol_call([this, shard, range, ok, d] { m.node->input(m.clock(), Stored::shard_read(shard, range, ok, std::move(*d))); });
+	m.storage_ask(device::StorageTier::others, [this, bytes] { return w.host.device.storage.ns(1, bytes); }, [this, range, bytes] {
+		const bool ok = holds(range);
+		auto d = std::make_shared<std::vector<char>>(ok ? bytes : 0, (char)(range.at * 31 + range.step + (int)range.kind));
+		m.protocol_call([this, range, ok, d] { m.node->input(m.clock(), Stored::range_read(range, ok, std::move(*d))); });
 	});
 }
 
-void FakeStorage::shard_write(int shard, int range, uint64_t, std::vector<char> &&data)
+void FakeStorage::range_write(const Name &range, uint64_t, std::vector<char> &&data)
 {
 	Machine::Outside o(m);
 	const size_t bytes = data.size();
-	m.storage_ask(device::StorageTier::write, [this, bytes] { return w.host.device.storage.ns(1, bytes); }, [this, shard, range] {
-		written_shard = shard;
-		written_at = w.queue.now;
-		m.protocol_call([this, shard, range] { m.node->input(m.clock(), Stored::shard_written(shard, range)); });
+	m.storage_ask(device::StorageTier::write, [this, bytes] { return w.host.device.storage.ns(1, bytes); }, [this, range] {
+		if (range.kind == Kind::weights) {
+			written_shard = range.at;
+			written_at = w.queue.now;
+		}
+		m.protocol_call([this, range] { m.node->input(m.clock(), Stored::range_written(range)); });
 	});
 }
 
 // held at once; past the process once its file is written
-void FakeStorage::shard_stored(int shard)
+void FakeStorage::stored(const Name &whole)
 {
 	Machine::Outside o(m);
-	shards.insert(shard);
-	shards_unwritten.insert(shard);
-	m.storage_ask(device::StorageTier::write, [this] { return w.host.device.storage.ns(1, 0); }, [this, shard] { shards_unwritten.erase(shard); });
+	const bool weights = whole.kind == Kind::weights;
+	const int at = whole.at;
+	(weights ? shards : tables).insert(at);
+	(weights ? shards_unwritten : tables_unwritten).insert(at);
+	m.storage_ask(device::StorageTier::write, [this] { return w.host.device.storage.ns(1, 0); },
+		      [this, weights, at] { (weights ? shards_unwritten : tables_unwritten).erase(at); });
 }
 
 // the next start goes on from it once it is written

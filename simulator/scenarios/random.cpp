@@ -113,19 +113,28 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 	if (!given("own-bytes") && ow.uniform() < 0.5)
 		o.host.model.own_bytes = 512;
 
-	// every shard has a node and a node for the coordinator's role, and every shard a node that stores it, whichever
-	// `unknown` more nodes go
+	// every shard has a node and a node for the coordinator's role, and every shard a node that stores it, and every
+	// stage's tables one that holds them, whichever `unknown` more nodes go. A node whose storage was wiped stores
+	// nothing (what it pulls again it pulls of one that does)
 	const Layout layout = block_layout(o.G, o.P, N, o.store);
-	std::set<int> dead;
+	std::set<int> dead, wiped;
 	int unknown = 0;		// nodes killed at random: which, not known here
 	auto viable = [&](const std::set<int> &d, int more) {
 		if (N - (int)d.size() - more < S + 1)
 			return false;
+		auto holds = [&](int n) { return !d.count(n) && !wiped.count(n); };
 		for (int q = 0; q < S; q++) {
 			int stored = 0;
 			for (int n = 0; n < N; n++)
-				stored += !d.count(n) && layout.stores[n].count(q);
+				stored += holds(n) && layout.stores[n].count(q);
 			if (stored <= more)
+				return false;
+		}
+		for (int g : layout.table_stages) {
+			int held = 0;
+			for (int n = 0; n < N; n++)
+				held += holds(n) && layout.holds_tables(n, g);
+			if (held <= more)
 				return false;
 		}
 		return true;
@@ -174,6 +183,8 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 			}
 			if (!back)
 				dead = d;
+			else if (base.wipes)	// (back with nothing in its storage: as viable as with them gone, which d was)
+				wiped.insert(ks.begin(), ks.end());
 		} else if (kind == 2) {
 			std::string a = list(sample(every, 2 + pick(N / 2 - 1)));
 			if (o.requests > 1)	// several requesters can fall on either side

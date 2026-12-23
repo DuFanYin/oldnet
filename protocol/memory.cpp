@@ -4,6 +4,7 @@
 
 #include "protocol/datagram.h"
 #include "protocol/evidence.h"
+#include "protocol/give.h"
 #include "protocol/io.h"
 
 namespace protocol {
@@ -19,7 +20,7 @@ namespace {
 // its shard's list, its stage's and those with its shard's weights, each list and that with its holders after it, and
 // the lists' heads, a shard's two for a node at least; Graph::holders: the shards it holds what it made on, a set's
 // head)
-constexpr uint64_t entry_held = 176 + 8 + 48, heard_held = 184, stored_held = 8, made_held = 12, node_held = 4 * 48 + 6 * 4 + 2 * 24;
+constexpr uint64_t entry_held = 192 + 8 + 48, heard_held = 184, stored_held = 8, made_held = 12, node_held = 4 * 48 + 6 * 4 + 2 * 24;
 static_assert(sizeof(Heard) <= heard_held);
 // a name others asked of it and wait for, by asker (Node::awaited), and the most such names an asker waits for at once:
 // a step's inputs and all-reduces' values, and a value it makes for it (the head's part, rows, a checkpoint, weights)
@@ -49,7 +50,7 @@ RequestValues request_values_most(const Layout &layout, const Terms &t, int toke
 	// in flight, the step it computes: its own partial sum of each all-reduce, kept until its KV cache is past the step
 	// (each no larger than its sum); of the all-reduce under way, the others' partial sums (or the stage before's P of
 	// its handoff) as they come, and in slices those of its slice and the others' slices of the sum; the head's bests.
-	// Of each value that comes, a parity kept of it at most, a piece's bytes (Fetch's Slot::parity)
+	// Of each value that comes, a parity kept of it at most, a piece's bytes (Assembly::parity)
 	v.flight_layer = C * b.sums + layer * value_held;
 	v.flight_ple = C * b.ple_sum + value_held;
 	if (P > 1)
@@ -72,7 +73,7 @@ uint64_t serving_most(const Layout &layout, const Terms &t, const Timing &times,
 	const uint64_t window = times.window(t.link), pieces = (window + piece_bytes - 1) / piece_bytes;
 	const uint64_t runs = awaited_names + pieces / times.run(t.link);
 	m += (2 * (uint64_t)layout.P + 1) * (window + pieces * queued_held + runs * (parity_held + run_held));
-	return (uint64_t)t.lanes * m + 2 * (t.range_bytes + value_held);			// two ranges of a shard's weights
+	return (uint64_t)t.lanes * m + ranges_read_most * (t.range_bytes + value_held);	// the ranges of shards' weights
 }
 
 uint64_t checkpoints_held_most(const Layout &layout, const Terms &t, uint64_t most)

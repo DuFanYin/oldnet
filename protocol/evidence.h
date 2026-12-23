@@ -230,7 +230,7 @@ public:
 		if (newer(e.echo, e.stamp)) {
 			const Self &was = e.self, &is = d.self;
 			c.self = !within(e.echo, now) || e.wish != d.wish || was.shard != is.shard || was.loaded != is.loaded || was.role != is.role ||
-				 was.spare != is.spare || was.coordinator != is.coordinator;
+				 was.spare != is.spare || was.coordinator != is.coordinator || was.storage != is.storage;
 			e.echo = d.echo.t;
 			e.stamp = d.stamp;
 			e.self = d.self;

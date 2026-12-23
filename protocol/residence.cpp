@@ -6,15 +6,24 @@ void Residence::load(ComputeSide &cmp)
 {
 	loading = shard;
 	loaded = -1;
+	tables_loaded = tables.count(layout.stage(shard)) > 0;
 	cmp.load(shard, ++epoch);
 }
 
 bool Residence::pull()
 {
-	if (loading >= 0 || shard < 0 || loaded == shard || stored.count(shard) || (pulled && pulled->q == shard))
+	const auto begin = [&](const Name &unit, uint64_t bytes) {
+		pulled = Pulled{ unit, terms.ranges_of(bytes), {}, {} };
+		return true;
+	};
+	if (loading < 0 && shard >= 0 && loaded != shard && !stored.count(shard) && !(pulled && pulled->unit == weights_name(shard, 0)))
+		return begin(weights_name(shard, 0), terms.model.stages[(size_t)layout.stage(shard)].shard_bytes);
+	if (pulled)
 		return false;
-	pulled = Pulled{ shard, terms.ranges(layout.stage(shard)), {}, {} };
-	return true;
+	for (int g : layout.tables_held(id))
+		if (!tables.count(g))
+			return begin(tables_name(g, 0), terms.model.stages[(size_t)g].tables_bytes);
+	return false;
 }
 
 bool Residence::answered(uint32_t of_epoch, bool ok)
@@ -24,37 +33,39 @@ bool Residence::answered(uint32_t of_epoch, bool ok)
 	if (ok)
 		loaded = loading;
 	else
-		stored.erase(loading);
+		stored_changes += stored.erase(loading);
 	loading = -1;
 	return true;
 }
 
-std::vector<Name> Residence::lacked() const
+std::vector<Name> Residence::lacked(int at_once) const
 {
 	std::vector<Name> out;
-	for (int32_t r = 0; pulled && r < pulled->ranges && out.size() < 2; r++)
-		if (!pulled->written.count(r) && !pulled->writing.count(r))
-			out.push_back(weights_name(pulled->q, r));
+	for (int32_t r = 0; pulled && r < pulled->ranges && (int)out.size() < at_once; r++)
+		if (!pulled->written.count(r) && !pulled->writing.count(r)) {
+			out.push_back(pulled->unit);
+			out.back().step = r;
+		}
 	return out;
 }
 
 void Residence::put(const Name &range, std::vector<char> &&bytes, NodeStorage &store)
 {
-	if (pulled && pulled->q == range.at && !pulled->written.count(range.step) && !pulled->writing.count(range.step)) {
+	if (pulled && pulled->unit == whole_of(range) && !pulled->written.count(range.step) && !pulled->writing.count(range.step)) {
 		pulled->writing.insert(range.step);
-		store.shard_write(range.at, range.step, (uint64_t)range.step * terms.range_bytes, std::move(bytes));
+		store.range_write(range, (uint64_t)range.step * terms.range_bytes, std::move(bytes));
 	}
 }
 
-void Residence::written(int q, int r, NodeStorage &store)
+void Residence::written(const Name &range, NodeStorage &store)
 {
-	if (!pulled || pulled->q != q)
+	if (!pulled || pulled->unit != whole_of(range))
 		return;
-	pulled->writing.erase(r);
-	pulled->written.insert(r);
-	if ((int32_t)pulled->written.size() == pulled->ranges) {
-		store.shard_stored(q);
-		stored.insert(q);
+	pulled->writing.erase(range.step);
+	pulled->written.insert(range.step);
+	if ((int32_t)pulled->written.size() >= pulled->ranges) {
+		store.stored(pulled->unit);
+		stored_changes += (range.kind == Kind::weights ? stored : tables).insert(range.at).second;
 		pulled.reset();
 	}
 }

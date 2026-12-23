@@ -29,6 +29,7 @@ World::World(const Layout &l, const Settings &s, const SimulationConfig &h, uint
 			s.handoff = AllreduceBytes{ 0, m.partial_bytes };
 		s.rows_history = layout.reads_tables(g) ? m.rows_history : 0;
 		s.shard_bytes = (uint64_t)(m.shard_mb * 1e6);
+		s.tables_bytes = layout.reads_tables(g) ? (uint64_t)(m.tables_mb * 1e6) : 0;
 	}
 }
 

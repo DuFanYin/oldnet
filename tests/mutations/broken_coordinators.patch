@@ -15,4 +15,4 @@
 +	return false;
  }
  
- std::optional<int32_t> View::advance() const
+ View::Checkpoints View::checkpoints(bool copies) const

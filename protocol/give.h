@@ -12,6 +12,10 @@
 
 namespace protocol {
 
+// the ranges of shards' weights a node holds read for others at once (protocol/memory.h reckons them): the others asked
+// wait, each read as one of these is asked for no more
+constexpr size_t ranges_read_most = 2;
+
 // What it is to make or read for others, by name: the head's part of a stage before the last, the tables' rows, a
 // checkpoint, a range of weights. Asked and not held, it is to be made; made, it is a value it holds (Values, kept
 // while it is asked for) and this goes

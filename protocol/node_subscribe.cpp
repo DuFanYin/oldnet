@@ -24,11 +24,8 @@ bool Node::makes(int32_t x, const Entry &e, const Name &n, const Lane *l, bool s
 {
 	if (!layout.is_node(x))
 		return false;
-	Name m = n;
-	if (m.kind == Kind::snapshot)
-		m.by = x;
 	const int K = l ? l->terms.retention_steps : terms.request.retention_steps;
-	auto by = [&](const LaneRecord &r, const Told &told) { return soon ? graph.makes_soon(x, e.self, r, told, K, m) : graph.makes(x, e.self, r, told, K, m); };
+	auto by = [&](const LaneRecord &r, const Told &told) { return soon ? graph.makes_soon(x, e.self, r, told, K, n) : graph.makes(x, e.self, r, told, K, n); };
 	if (!l || n.kind == Kind::rows)	// of no request, or made by the layout alone
 		return by(at_start, Told{});
 	const LaneRecord *r = fresh_record(x, *l);
@@ -103,47 +100,35 @@ bool Node::will_have(const Lane &l, const Name &n) const
 	return makes_on_demand(l, n) || graph.makes(id, self_, l.rec, l.told, l.terms.retention_steps, n);
 }
 
-// an ask for what it lacks is kept: of a lane's request, if it is to have it (will_have); of a shard's weights, while
-// the range is read
+// an ask for what it lacks is kept: of a lane's request, if it is to have it (will_have); of a shard's weights, which
+// its storage holds, until the range is read
 void Node::keep_ask(Give &g, const Lane *l, const Name &n, int32_t from, const Awaited &w)
 {
 	if (switches.asks_kept && (!l || will_have(*l, n)))
 		g.keep(n, from, w);
 }
 
-// The asks it kept: each answered once it holds what was asked (its KV cache as it is: the snapshot it packed, by that
-// one's name), or dropped three poll periods after it was last said (Timing::asks_kept_for), or once it makes the value no more. That last the asker is told at
+// The asks it kept: each answered once it holds what was asked, or dropped three poll periods after it was last said
+// (Timing::asks_kept_for), or once it makes the value no more. That last the asker is told at
 // once, by what the node says of itself: the forecast it left the ask on is over (a node takes an all-reduce's sum of
 // another and makes its own part no more), and the asker, which else looks for a holder a candidate a poll period,
 // asks at once for what the record says the node holds instead.
 //
 // An ask kept stands as it was left until what it reads is other: so each time only those are looked at whose value
-// came to be held (the names of held_changed; a slice's, the whole it is cut of), and the one for its KV cache as it
-// is; and all of them when what it will have may be other (Give::WillHave), when the request or a token came (held by
+// came to be held (the names of held_changed; a slice's, the whole it is cut of); and all of them when what it will
+// have may be other (Give::WillHave), when the request or a token came (held by
 // the request and the step alone: Node::held), or when the earliest may have waited as long as an ask is kept (Give::kept_since)
 void Node::give_awaited(Give &g, const std::vector<Name> &held_changed, const Lane *l)
 {
-	Values &values = l ? lanes_[(size_t)l->k].run->values : weights_read;
 	std::set<int32_t> no_more;	// the askers of asks dropped as what it makes no more
 	// the asks for a name: given, dropped, or left; dry: only whether any would be given or dropped
 	auto look = [&](std::map<Name, std::map<int32_t, Awaited>>::iterator it, bool dry) {
-		const Name *as = &it->first;
-		Values::Bytes b;
-		bool keep = true;
-		if (l) {
-			b = to_give(*l, it->first);
-			if (!b && it->first.kind == Kind::snapshot && it->first.round == packed_round) {
-				keep = gives_kv_cache(*l);
-				if (const auto *p = keep ? packed_to_give(*l) : nullptr) {
-					as = &p->first;
-					b = p->second.shared;
-					if (!dry)
-						values.asked(p->first, now);
-				}
-			} else if (!b)
-				keep = will_have(*l, it->first);
-		} else
-			b = values.share(it->first);
+		const Name &n = it->first;
+		Values &values = l ? lanes_[(size_t)l->k].run->holding(n) : weights_read;
+		const Values::Bytes b = l ? to_give(*l, n) : values.share(n);
+		const bool keep = b || (l ? will_have(*l, n) : res.holds(n));
+		if (b && !dry)
+			values.asked(n, now);
 		bool any = false;
 		for (auto a = it->second.begin(); a != it->second.end();)
 			if (b || !keep || now - a->second.at > times.asks_kept_for()) {
@@ -151,7 +136,7 @@ void Node::give_awaited(Give &g, const std::vector<Name> &held_changed, const La
 				if (dry)
 					break;
 				if (b)
-					up.give(a->first, Ask{ *as, a->second.off, a->second.len }, b, a->second.echo, now, peers.ev.link(a->first));
+					up.give(a->first, Ask{ n, a->second.off, a->second.len }, b, a->second.echo, now, peers.ev.link(a->first));
 				else if (!keep)
 					no_more.insert(a->first);
 				a = it->second.erase(a);
@@ -164,7 +149,8 @@ void Node::give_awaited(Give &g, const std::vector<Name> &held_changed, const La
 		for (int32_t x : no_more)
 			send(x, head_to(x, l ? l->k : -1, datagram_bytes));
 	};
-	std::optional<Give::WillHave> will;
+	Give::WillHave will{};	// (of no lane: of the shards its storage holds)
+	will.stored = res.stored_changes;
 	if (l)
 		will = Give::WillHave{ self_.shard, self_.loaded, self_.role, l->run->req.has_value(), l->rec, l->told, l->run->cps.changes(), peers.placed };
 	bool all = g.will_have != will || Give::gone_by(g.kept_since, now, times.asks_kept_for()) ||
@@ -190,8 +176,6 @@ void Node::give_awaited(Give &g, const std::vector<Name> &held_changed, const La
 			for (int k = 0; k < layout.P; k++)
 				names.insert(slice_name(n, k));
 	}
-	if (l)
-		names.insert(packed_name(l->told.request(), res.shard, NONE, id));
 	for (const Name &n : names)
 		if (auto it = g.awaited.find(n); it != g.awaited.end()) {
 			look(it, false);

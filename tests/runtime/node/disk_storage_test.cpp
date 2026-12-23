@@ -143,7 +143,7 @@ TEST(checkpoint_read_before_written)
 	SharedDevice slow(CoreCosts{}, StorageSpec{ 0, 200 });
 	Reads reads;
 	Writes w;
-	DiskStorage s(d, 0, { 1 }, slow, 8u << 20);	// several may wait
+	DiskStorage s(d, 0, { 1 }, { 0 }, slow, 8u << 20);	// several may wait
 	s.start({ reads.done(), w.done() });
 	const std::vector<char> want = bytes(3u << 20, 'b');
 	CHECK(s.checkpoint_put(at(2, 3), std::vector<char>(want)));
@@ -166,12 +166,12 @@ TEST(incarnation_put)
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
 	{
-		DiskStorage s(d, 0, { 1 }, none);
+		DiskStorage s(d, 0, { 1 }, { 0 }, none);
 		CHECK(s.incarnation == 1);
 		s.incarnation_put(7);
 		CHECK(s.incarnation == 7);
 	}
-	DiskStorage s(d, 0, { 1 }, none);
+	DiskStorage s(d, 0, { 1 }, { 0 }, none);
 	CHECK(s.incarnation == 8);
 }
 
@@ -185,7 +185,7 @@ TEST(checkpoint_dropped_or_put_again)
 	SharedDevice slow(CoreCosts{}, StorageSpec{ 0, 200 });
 	Reads reads;
 	Writes w;
-	DiskStorage s(d, 0, { 1 }, slow, 1u << 20);	// several may wait
+	DiskStorage s(d, 0, { 1 }, { 0 }, slow, 1u << 20);	// several may wait
 	s.start({ reads.done(), w.done() });
 	CHECK(s.checkpoint_put(at(9, 0), bytes(10, 'z')));	// the writer busy with it while the next ones come
 	CHECK(s.checkpoint_put(at(0, 2), bytes(1000, 'c')));
@@ -225,7 +225,7 @@ TEST(checkpoint_bounded)
 	Reads reads;
 	Writes w;
 	const size_t most = 3u << 20;
-	DiskStorage s(d, 0, { 1 }, slow, most);
+	DiskStorage s(d, 0, { 1 }, { 0 }, slow, most);
 	s.start({ reads.done(), w.done() });	// a node's own (planning/budget.h)
 	CHECK(s.checkpoint_put(at(0, 1), bytes(most / 2, 'a')));
 	CHECK(!s.checkpoint_put(at(0, 2), bytes(most / 2 + 1, 'b')));
@@ -254,7 +254,7 @@ TEST(checkpoint_written_before_the_end)
 	{
 		SharedDevice slow(CoreCosts{}, StorageSpec{ 0, 300 });
 		Writes w;
-		DiskStorage s(d, 0, { 1 }, slow, 4u << 20);	// both may wait
+		DiskStorage s(d, 0, { 1 }, { 0 }, slow, 4u << 20);	// both may wait
 		s.start({ {}, w.done() });
 		CHECK(s.checkpoint_put(at(0, 1), bytes(1u << 20, 'a')));
 		CHECK(s.checkpoint_put(at(4, 5), std::vector<char>(want)));
@@ -263,7 +263,7 @@ TEST(checkpoint_written_before_the_end)
 	CHECK(file_is(d + "/n0/checkpoints/0_1_9_2_4_5", want));
 	FILE *f = fopen((d + "/n0/checkpoints/0_1_9_2_4_6.tmp").c_str(), "w");	// a write a kill cut short
 	CHECK(f && fputs("half", f) >= 0 && fclose(f) == 0);
-	DiskStorage again(d, 0, { 1 }, none);			// the next incarnation finds it, and not the half
+	DiskStorage again(d, 0, { 1 }, { 0 }, none);			// the next incarnation finds it, and not the half
 	CHECK(again.incarnation == 2);
 	bool found = false;
 	for (const StoredCheckpoint &h : again.held)
@@ -282,7 +282,7 @@ TEST(checkpoint_at_rate)
 	SharedDevice dev(CoreCosts{}, StorageSpec{ 10, 100 });	// 10 MB/s and 100 ms: 2 MB in 0.3 s
 	Reads reads;
 	Writes w;
-	DiskStorage s(d, 0, { 1 }, dev);
+	DiskStorage s(d, 0, { 1 }, { 0 }, dev);
 	s.start({ reads.done(), w.done() });
 	const std::vector<char> want = bytes(2000000, 'r');
 	const uint64_t put = device_ns();
@@ -309,13 +309,13 @@ TEST(checkpoint_read_stops_at_the_end)
 	const std::vector<char> want = bytes(2000000, 'e');
 	{
 		Writes w;
-		DiskStorage s(d, 0, { 1 }, none);
+		DiskStorage s(d, 0, { 1 }, { 0 }, none);
 		s.start({ {}, w.done() });
 		CHECK(s.checkpoint_put(at(0, 1), std::vector<char>(want)));
 		w.wait(1);
 	}
 	SharedDevice dev(CoreCosts{}, StorageSpec{ 1, 0 });
-	auto *s = new DiskStorage(d, 0, { 1 }, dev);
+	auto *s = new DiskStorage(d, 0, { 1 }, { 0 }, dev);
 	CHECK(s->held.size() == 1);
 	std::atomic<int> told{ 0 };
 	s->start({ [&](const CheckpointId &, bool, std::vector<char> &&) { told++; }, {} });
@@ -330,7 +330,7 @@ TEST(checkpoint_read_stops_at_the_end)
 	CHECK(file_is(d + "/n0/checkpoints/0_1_9_2_0_1", want));
 }
 
-// A shard's ranges (protocol/io.h, NodeStorage::shard_read, shard_write): each read and written in its turn on the
+// The ranges of a shard's weights and of a stage's tables (protocol/io.h, NodeStorage::range_read, range_write): each read and written in its turn on the
 // device's storage, at its rate and latency, reads first; a range read is as many bytes as asked, the same each time
 // (they stand for the shard's: the model file has its weights). Once said stored, the shard is held, through a restart
 // too. The storage takes 1 MB/s and 200 ms an access here
@@ -352,7 +352,7 @@ TEST(rows_read)
 		return cv.wait_for(l, std::chrono::seconds(20), f);
 	};
 	{
-		DiskStorage s(d, 0, { 1 }, slow);
+		DiskStorage s(d, 0, { 1 }, { 0 }, slow);
 		DiskStorage::Done done;
 		done.rows_of = [&](int g, int T, const std::vector<int32_t> &tokens, std::vector<char> &out, uint64_t &rows) {
 			{
@@ -393,44 +393,52 @@ TEST(shard_ranges)
 	SharedDevice slow(CoreCosts{}, StorageSpec{ 1, 200 });
 	std::mutex m;
 	std::condition_variable cv;
-	std::vector<std::tuple<int, int, bool, std::vector<char>>> read;
-	std::vector<std::pair<int, int>> written;
+	std::vector<std::tuple<Name, bool, std::vector<char>>> read;
+	std::vector<Name> written;
 	auto until = [&](const std::function<bool()> &f) {
 		std::unique_lock<std::mutex> l(m);
 		return cv.wait_for(l, std::chrono::seconds(20), f);
 	};
 	{
-		DiskStorage s(d, 0, { 1 }, slow);
+		DiskStorage s(d, 0, { 1 }, { 0 }, slow);
 		DiskStorage::Done done;
-		done.range_read = [&](int q, int r, bool ok, std::vector<char> &&b) {
+		done.range_read = [&](const Name &range, bool ok, std::vector<char> &&b) {
 			std::lock_guard<std::mutex> g(m);
-			read.emplace_back(q, r, ok, std::move(b));
+			read.emplace_back(range, ok, std::move(b));
 			cv.notify_all();
 		};
-		done.range_written = [&](int q, int r) {
+		done.range_written = [&](const Name &range) {
 			std::lock_guard<std::mutex> g(m);
-			written.emplace_back(q, r);
+			written.push_back(range);
 			cv.notify_all();
 		};
 		s.start(std::move(done));
 		const uint64_t t0 = device_ns();
-		s.shard_write(2, 0, 0, bytes(100000, 'w'));
-		s.shard_write(2, 1, 100000, bytes(50000, 'w'));
-		s.shard_read(1, 3, 300000, 100000);
-		s.shard_read(1, 3, 300000, 100000);
+		s.range_write(weights_name(2, 0), 0, bytes(100000, 'w'));
+		s.range_write(weights_name(2, 1), 100000, bytes(50000, 'w'));
+		s.range_read(weights_name(1, 3), 300000, 100000);
+		s.range_read(weights_name(1, 3), 300000, 100000);
 		CHECK(until([&] { return written.size() == 2 && read.size() == 2; }));
 		const uint64_t took = device_ns() - t0;
-		CHECK(std::get<0>(read[0]) == 1 && std::get<1>(read[0]) == 3 && std::get<2>(read[0]) && std::get<3>(read[0]).size() == 100000 &&
-		      std::get<3>(read[1]) == std::get<3>(read[0]));
-		CHECK(written == (std::vector<std::pair<int, int>>{ { 2, 0 }, { 2, 1 } }));
+		CHECK(std::get<0>(read[0]) == weights_name(1, 3) && std::get<1>(read[0]) && std::get<2>(read[0]).size() == 100000 &&
+		      std::get<2>(read[1]) == std::get<2>(read[0]));
+		CHECK(written == (std::vector<Name>{ weights_name(2, 0), weights_name(2, 1) }));
 		// four accesses, 350 KB: at least 0.8 s and 0.35 s
 		CHECK(took >= slow.storage.ns(4, 350000), std::format("{:.3f} s", took / 1e9));
 		CHECK(!s.holds(2));
-		s.shard_stored(2);
+		s.stored(weights_name(2, 0));
 		for (int i = 0; i < 2000 && !s.holds(2); i++)
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		CHECK(s.shards() == (std::set<int>{ 1, 2 }));
+		// a range of what it does not hold is not read; a stage's tables are held alike, once stored
+		CHECK(s.tables() == (std::set<int>{ 0 }) && !s.holds_tables(1));
+		s.range_read(tables_name(1, 0), 0, 1000);
+		CHECK(until([&] { return read.size() == 3; }) && !std::get<1>(read[2]) && std::get<2>(read[2]).empty());
+		s.stored(tables_name(1, 0));
+		CHECK(s.holds_tables(1));
 	}
-	DiskStorage s(d, 0, { 1 }, none);	// a restart: the shards it held
+	DiskStorage s(d, 0, { 1 }, { 0 }, none);	// a restart: the shards and the tables it held
 	CHECK(s.shards() == (std::set<int>{ 1, 2 }));
+	for (int i = 0; i < 2000 && s.tables().size() < 2; i++)	// (the file that says so is written in its turn)
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 }

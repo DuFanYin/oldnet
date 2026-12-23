@@ -3,7 +3,7 @@
 // Runner) is held by one at a time (CpuTurns). A step gives the CPU up at each all-reduce while it waits for the
 // stage's partial sums (allreduce_in), and between two ops when one to go first waits for it, so requests never wait
 // on each other in a circle. At the last stage a step gives the head's input to the protocol (hidden_out) and computes
-// the shard's rows of the head. forget, restore and load leave what was asked before them: a step under way stops at
+// the shard's rows of the head. A KV cache let go of, a restore and a load leave what was asked before them: a step under way stops at
 // its next all-reduce.
 #pragma once
 #include <atomic>
@@ -43,7 +43,8 @@ struct RealCompute : protocol::ComputeSide {
 	void compute(protocol::StepJob &&j) override;
 	void head(const protocol::RunId &run, int32_t step, std::vector<char> &&input) override;
 	void allreduce_in(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, protocol::AllreduceInput &&in) override;
-	void forget(uint32_t run_no) override;
+	void drop_kv_cache(uint32_t run_no) override;
+	void run_over(uint32_t run_no) override;
 	void snapshot(const protocol::RunId &run, uint32_t kv_cache_version) override;
 	void restore(const protocol::RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) override;
 	void load(int shard, uint32_t load_epoch_) override;

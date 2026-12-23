@@ -2,8 +2,8 @@
 //
 // Every shard is read from the plan's one model file, which stands for the device's storage: the read takes its turn
 // there (device/shared_device.h). Only a shard the storage holds is read: the protocol pulls one it does not into the
-// storage first, range by range (protocol/names.h, W(q, r)). The tables a stage reads rows of are not pulled: a node that
-// does not hold them has each step's rows of one that does (protocol/names.h, R(g, i)). A load begins
+// storage first, range by range (protocol/names.h, W(q, r)). A shard loaded with the tables its stage reads not in the
+// storage has each step's rows given to it, of a storage that holds them (protocol/names.h, R(g, i)). A load begins
 // once the requests' threads are done; the old
 // shard goes first. A newer load, or the node ending, stops an older one where it is (the protocol drops what is not of
 // its load epoch).
@@ -57,7 +57,7 @@ struct ShardSlot {
 	bool read_rows(int g, int T, const std::vector<int32_t> &tokens, std::vector<char> &out, uint64_t &rows) const;
 	// Read shard for the load of epoch, which this node's storage holds (stored false: it fails), once ready() (asked
 	// now and then). The loop's thread; a newer load replaces it.
-	void load(int shard, uint32_t epoch, bool stored, std::function<bool()> ready);
+	void load(int shard, uint32_t epoch, bool stored, bool tables, std::function<bool()> ready);
 
 	// What the holder of the node's CPU has of its shard (with_cpu): the model and its Runner (none while a load is under
 	// way or after one failed), what they hold and the load epoch they are of; and the ways it lets the CPU go meanwhile
@@ -128,7 +128,7 @@ private:
 	struct Ask {
 		int shard = -1;
 		uint32_t epoch = 0;
-		bool stored = false;
+		bool stored = false, tables = false;	// what the storage holds: the shard; the tables its stage reads
 		std::function<bool()> ready;
 		uint64_t no = 0;
 	};

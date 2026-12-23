@@ -225,6 +225,22 @@ int suite(const SimulateOptions &base)
 		// the third
 		{ "u9 a node cut off while its lane goes to the next request but one",
 		  { "--requests", "3", "--fault", "cut:4@40-125" }, { 0 }, 0, 1, 0, "all done, nothing recomputed, nothing left on node 4" },
+		// A storage wiped holds nothing: no checkpoint, no shard's weights, no tables. Its node says so of it (Self::storage)
+		// and pulls its shard's weights again of a node whose storage holds them, then the tables the layout has it
+		// hold. Node 4, back at 12 s, pulls shard 4 while node 13 goes on
+		{ "w1 a node's storage wiped: it pulls its shard again", { "--fault", "wipe:4@10-12" }, { 0 }, 0, 1, 0,
+		  "nothing recomputed, nothing moved: node 13 goes on while node 4 pulls shard 4" },
+		// ... a node of stage 0, which reads the tables: back, it holds none, and takes each step's rows of a node that
+		// does until it has pulled the tables too; from then it reads its rows of its own storage (200 tokens: the request
+		// goes on until it computes again)
+		{ "w2 a node of stage 0 wiped: its rows of another node until its tables are back",
+		  { "--n-gen", "200", "--fault", "wipe:0@10-12" }, { 0 }, 0, 1, 0, "nothing recomputed; node 0's first steps take their rows of another node",
+		  nullptr, true },
+		// five of the six nodes whose storage holds shards 6 to 8, both nodes of shards 6 and 7 among them: node 17 alone
+		// holds those weights, and all five pull theirs of it (every value kept: they compute up from the start)
+		{ "w3 five of a block's six storages wiped: all pull of the one left",
+		  { "--set", "retention_steps=64", "--fault", "wipe:6,7,8,15,16@5-8" }, { 0 }, 0, 1, 0,
+		  "done, nothing recomputed: the weights of shards 6 to 8 come of node 17" },
 	};
 	// The real number of shards, 5% of datagrams lost, a hundred shards down to one node and shard 5 lost: the
 	// coordinator wishes a node onto it; 8 steps, every value kept: no recomputation. (The coordinator's node, the first

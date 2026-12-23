@@ -25,7 +25,7 @@ static bool read_profile(FakeModel &m, const std::string &path)
 		return false;
 	}
 	const std::map<std::string, double *> reals = { { "step_ms", &m.step_ms }, { "head_ms", &m.head_ms },
-		{ "load_ms", &m.load_ms }, { "shard_mb", &m.shard_mb }, { "mem_base", &m.mem_base }, { "mem_tok_kb", &m.mem_tok_kb },
+		{ "load_ms", &m.load_ms }, { "shard_mb", &m.shard_mb }, { "tables_mb", &m.tables_mb }, { "mem_base", &m.mem_base }, { "mem_tok_kb", &m.mem_tok_kb },
 		{ "graph_mb", &m.graph_mb }, { "kv_cache_kb", &m.kv_cache_kb }, { "kv_cache_mb", &m.kv_cache_mb },
 		{ "kv_cache_attn_mb", &m.kv_cache_attn_mb }, { "kv_cache_pos", &m.kv_cache_pos },
 		{ "row_embd_bytes", &m.row_embd_bytes }, { "row_ple_bytes", &m.row_ple_bytes } };

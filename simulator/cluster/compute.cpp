@@ -55,7 +55,7 @@ void FakeCompute::compute(StepJob &&j)
 	// free meanwhile, if it holds them; else they came with the step, of a node that does (R(g, i), protocol/names.h)
 	std::optional<uint64_t> rows;
 	const int g = w.layout.stage(shard);
-	const bool given = w.layout.reads_tables(g) && !w.layout.holds_tables(m.id, g);
+	const bool given = w.layout.reads_tables(g) && !tables_loaded;
 	if (!bad && r.job.rows.size() != (given ? w.host.model.rows_bytes(r.job.T) : 0))
 		w.log(std::format("node {}: WRONG: request {} step {}: {} bytes of rows given, for {}", m.id, request, r.job.step,
 				  r.job.rows.size(), given ? w.host.model.rows_bytes(r.job.T) : 0));
@@ -64,7 +64,7 @@ void FakeCompute::compute(StepJob &&j)
 			rows = ns;
 			r.ready = false;
 		}
-	} else if (!bad && given)
+	} else if (!bad && given && !store.tables.count(g))	// (given, with the tables in its own storage: read of that)
 		w.rows_remote++;
 	if (!bad && w.hands_in(g)) {	// the stage before's handoff first: its sum waited for, nothing of its own given
 		begin(r);
@@ -457,7 +457,8 @@ void FakeCompute::late_callback(const FakeStep &r)
 	});
 }
 
-void FakeCompute::forget(uint32_t run_no)
+// the run's KV cache goes, with its step and its copy under way; the head's rows asked of the run are of no KV cache
+void FakeCompute::drop_kv_cache(uint32_t run_no)
 {
 	Machine::Outside o(m);
 	auto r = steps.find(run_no);
@@ -465,8 +466,14 @@ void FakeCompute::forget(uint32_t run_no)
 		late_callback(r->second);
 	kv_caches.erase(run_no);
 	steps.erase(run_no);
-	heads.erase(run_no);
 	copies.erase(run_no);
+}
+
+void FakeCompute::run_over(uint32_t run_no)
+{
+	drop_kv_cache(run_no);
+	Machine::Outside o(m);
+	heads.erase(run_no);
 }
 
 // asked between two steps: the KV cache's bytes, once copied (the CPU taken, as by the runtime's)
@@ -556,6 +563,7 @@ void FakeCompute::load(int q, uint32_t epoch)
 	loading = true;
 	ok = false;
 	shard = q;
+	tables_loaded = store.tables.count(w.layout.stage(q)) > 0;
 	load_epoch = epoch;
 	const uint64_t no = load_no = ++w.serial;
 	const bool warm = w.host.model.warm && m.incarnation == 1 && w.queue.now < 1000000000ULL;

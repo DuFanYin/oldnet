@@ -5,6 +5,7 @@ import json
 import math
 import os
 import selectors
+import shutil
 import signal
 import socket
 import struct
@@ -322,6 +323,20 @@ class Run:
                                          self.dir / f"node{i}.log", "a")
         self.started[i] = self.started.get(i, 0) + 1
 
+    def wipe_node(self, i):
+        """node i's storage emptied, its process killed first: no shard's weights (a stores file with none in it:
+        one missing is written anew as the layout's), no checkpoint, no incarnation"""
+        old = self.nodes.get(i)
+        if old is not None and old.poll() is None:
+            self.signal(i, signal.SIGKILL)
+            old.wait()
+        n = self.dir / f"n{i}"
+        shutil.rmtree(n / "checkpoints", ignore_errors=True)
+        (n / "incarnation").unlink(missing_ok=True)
+        (n / "tables").unlink(missing_ok=True)
+        n.mkdir(exist_ok=True)
+        (n / "stores").write_text("")
+
     def signal(self, i, sig):
         p = self.nodes[i]
         if p.poll() is None:
@@ -474,6 +489,9 @@ def run(a, r, prompts, rec):
                             f"{fmt_list(ids)}")
                 for _, what, i in due:
                     if what == "restart":
+                        r.start_node(i)
+                    elif what == "wipe":
+                        r.wipe_node(i)
                         r.start_node(i)
                     else:
                         r.signal(i, {"kill": signal.SIGKILL, "stop": signal.SIGSTOP, "cont": signal.SIGCONT}[what])

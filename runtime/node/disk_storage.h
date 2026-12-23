@@ -1,6 +1,6 @@
 // A node's storage, which outlives its process (a device's flash): <dir>/n<id>/ of the plan's run.
 //   incarnation     1 the first time the node starts, + 1 each start after
-//   stores          the shards the storage holds (at first the layout's); their bytes are read from the model file, and a
+//   stores, tables  the shards and the stages' tables the storage holds (at first the layout's); their bytes are read from the model file, and a
 //                   shard's ranges pulled into it or given from it take the device's storage's time and are not kept
 //   checkpoints/<lane>_<epoch>_<requester>_<number>_<shard>_<step>   the checkpoints (protocol/names.h, CheckpointId),
 //                   each written whole or not at all (.tmp, synced, renamed)
@@ -26,33 +26,35 @@ namespace runtime {
 struct DiskStorage : protocol::NodeStorage {
 	// max_unwritten: what may wait to be written, checkpoints_unwritten_max (protocol/io.h) of the plan's store and the
 	// layout's largest checkpoint (planning/budget.h); 0: one at a time
-	DiskStorage(const std::string &dir, int id, const std::set<int> &first_stores, device::SharedDevice &shared,
+	// first_stores, first_tables: the shards and the stages' tables the layout has it hold, which it holds at its first start
+	DiskStorage(const std::string &dir, int id, const std::set<int> &first_stores, const std::set<int> &first_tables, device::SharedDevice &shared,
 		    size_t max_unwritten = 0);
 	~DiskStorage() override;		// writes what is still to be written first; its reads go
 	uint32_t incarnation = 0;
 	std::vector<protocol::StoredCheckpoint> held;	// the checkpoints found at the start
 	// Where what it did is told: a checkpoint read, whether it could be, and its bytes (from the storage's thread, or from
 	// the caller's for one not written yet: not to call the protocol at once); a checkpoint written (from the storage's
-	// thread; one dropped, or put again, before is not told of); a shard's range read, and written (from the storage's
-	// thread). Given as it starts, before anything is asked of it
+	// thread; one dropped, or put again, before is not told of); a range of a shard's weights or of a stage's tables
+	// read, and written (from the storage's thread). Given as it starts, before anything is asked of it
 	struct Done {
 		std::function<void(const protocol::CheckpointId &c, bool ok, std::vector<char> &&data)> read = {};
 		std::function<void(const protocol::CheckpointId &c)> written = {};
-		std::function<void(int shard, int range, bool ok, std::vector<char> &&data)> range_read = {};
-		std::function<void(int shard, int range)> range_written = {};
+		std::function<void(const protocol::Name &range, bool ok, std::vector<char> &&data)> range_read = {};
+		std::function<void(const protocol::Name &range)> range_written = {};
 		// how the rows of the tables stage g reads are read of the model's files (the compute side's:
 		// RealCompute::read_rows; none: it reads none), and where they go, read or not (from the storage's thread)
 		std::function<bool(int g, int T, const std::vector<int32_t> &tokens, std::vector<char> &out, uint64_t &rows)> rows_of = {};
 		std::function<void(uint32_t run_no, int g, int32_t step, bool ok, std::vector<char> &&data)> rows_read = {};
 	};
 	void start(Done d);
-	static constexpr uint64_t slow_write_ns = 100000000;	// a checkpoint written this slowly, a line in the log
 
 	std::set<int> shards() const;	// the shards it holds (from any thread)
-	bool holds(int shard) const;	// ...
-	void shard_read(int shard, int range, uint64_t offset, size_t bytes) override;
-	void shard_write(int shard, int range, uint64_t offset, std::vector<char> &&data) override;
-	void shard_stored(int shard) override;
+	std::set<int> tables() const;	// ... and the stages whose tables
+	bool holds(int shard) const;
+	bool holds_tables(int g) const;
+	void range_read(const protocol::Name &range, uint64_t offset, size_t bytes) override;
+	void range_write(const protocol::Name &range, uint64_t offset, std::vector<char> &&data) override;
+	void stored(const protocol::Name &whole) override;
 	void rows_read(uint32_t run_no, int g, int32_t step, int T, std::vector<int32_t> &&tokens) override;
 	bool checkpoint_put(const protocol::CheckpointId &c, std::vector<char> &&data) override;
 	bool checkpoint_room(size_t incoming, size_t bytes) const override;
@@ -64,9 +66,10 @@ private:
 	Done done;
 	const size_t max_unwritten;
 	std::string dir;
-	mutable std::mutex mu;		// stores
-	std::set<int> stores;
+	mutable std::mutex mu;		// stores, tables_
+	std::set<int> stores, tables_;
 	bool set_stores(const std::set<int> &s);	// false: the file not written
+	bool set_tables(const std::set<int> &s);
 	std::string checkpoint_path(const protocol::CheckpointId &c) const;
 
 	mutable std::mutex wmu;		// unwritten, reading

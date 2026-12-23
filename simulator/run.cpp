@@ -38,6 +38,8 @@ Settings wanted(const SimulateOptions &o)
 		set.ask_again_ms = derived.ask_again_ms;
 	if (!o.given.count("set up_mbit"))
 		set.up_mbit = derived.up_mbit;
+	if (!o.given.count("set down_mbit"))
+		set.down_mbit = derived.down_mbit;
 	return set;
 }
 
@@ -610,7 +612,9 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 				sent.of.resize(most);
 			sent.to[(uint64_t)(uint32_t)from << 32 | (uint32_t)to] += bytes.size();
 			protocol::Datagram d;
-			if (!protocol::decode(bytes, group, d)) {
+			if (protocol::Piece p; protocol::decode_bulk(bytes, group, p))
+				d.piece = std::move(p);	// (a datagram of a piece alone: counted as one that carries it and nothing else)
+			else if (!protocol::decode(bytes, group, d)) {
 				sent.unread++;
 				return;
 			}

@@ -33,6 +33,7 @@ SimulatedCluster::SimulatedCluster(const Layout &l, const Settings &s, const Net
 		SimulatedNode &nd = nodes[(size_t)i];
 		nd.machine.io = std::make_unique<NodeIo>(*this, i);
 		nd.store.shards = world.layout.stores[(size_t)i];
+		nd.store.tables = world.layout.tables_held(i);
 		nd.machine.take_message = [this, i](int from, std::vector<char> &&d) { takes_now(i, from, std::move(d)); };
 	}
 	for (int i = 0; i < N; i++)	// each node starts at a time of its own within 100 ms
@@ -69,7 +70,7 @@ void SimulatedCluster::start_node(int n)
 		Machine::InProtocol in(nd.machine, Machine::Input::call);
 		// its life: the incarnation, and a draw of its own (of the seed: the same seed, the same run)
 		const Life l{ nd.machine.incarnation, (uint32_t)mix64(world.seed ^ 0x64726177, (uint64_t)n << 32 | life) };
-		nd.machine.node->start(nd.machine.clock(), l, nd.store.shards, checkpointed);
+		nd.machine.node->start(nd.machine.clock(), l, nd.store.shards, nd.store.tables, checkpointed);
 	}
 	before[(size_t)n] = NodeSays(*nd.machine.node);
 	world.queue.push(world.queue.now + 1 + rng_start.next() % nd.machine.node->tick_ns(), EventKind::tick, n, life);
@@ -291,7 +292,8 @@ void SimulatedCluster::restart(int n, bool wiped)
 		storages_wiped++;
 		nodes[(size_t)n].machine.incarnation = 0;
 		nodes[(size_t)n].store.flash.clear();
-		nodes[(size_t)n].store.shards = world.layout.stores[(size_t)n];
+		nodes[(size_t)n].store.shards.clear();
+		nodes[(size_t)n].store.tables.clear();
 	}
 	start_node(n);
 }

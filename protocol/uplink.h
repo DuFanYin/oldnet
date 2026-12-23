@@ -50,15 +50,17 @@ public:
 
 	// The pieces of the window asked, of a value of these bytes, each to go in a datagram of its own, behind what it gave
 	// before: but those waiting already, and those that may be on their way, sent after the latest the asker heard
-	// (echo) and less than two trips after they left (the ask crossed them; one asked later than that was lost). asker:
-	// the condition of the link to it
+	// (echo) and less than two trips after they left (the ask crossed them; one asked later than that was lost). A
+	// piece that left in a datagram with no stamp (a snapshot's, a shard's weights') may be on its way for as long,
+	// whatever the asker heard since. asker: the condition of the link to it
 	void give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t echo, uint64_t now, const Link &asker);
 
 	// The pieces that wait. Those a step waits for, as many as the link takes by the next tick (a datagram's worth
 	// ahead): the node is called again by then. A snapshot's or a shard's weights', when none of those waits, only as far
 	// ahead of the link as the call asked for them may come late twice over (wanted_at): what was handed to the link is
 	// not taken back, and a step's piece given next leaves behind all of it. absent(to): the piece is dropped; send(to,
-	// piece): the node sends it in a datagram (sent) and gives that one's stamp
+	// piece, bulk): the node sends it in a datagram (sent) and gives that one's stamp (0: it carries none), bulk
+	// saying it is of those that go when none a step waits for does
 	template <class Absent, class Send> void drain(uint64_t now, uint64_t tick, Absent absent, Send send)
 	{
 		for (;;) {
@@ -76,7 +78,7 @@ public:
 			}
 			if (!q.parity && run_most > 0)
 				run_on(q, first);
-			const uint64_t stamp = send(q.to, q.parity ? parity_at(q.name, *q.bytes, q.off, q.parity) : piece_at(q.name, *q.bytes, q.off));
+			const uint64_t stamp = send(q.to, q.parity ? parity_at(q.name, *q.bytes, q.off, q.parity) : piece_at(q.name, *q.bytes, q.off), bulk);
 			if (q.parity <= 1)	// a piece, or all of one (its parity): it left then
 				gave[{ q.to, q.name }][q.off] = Gave{ stamp, free_at_ };
 		}
@@ -119,7 +121,7 @@ private:
 	// the pieces that left, for a timeout: by asker and value, by offset, the stamp of the datagram and when it left the
 	// link as the node paces it (free_at once it was sent). A piece asked again by one whose ask echoes an earlier stamp,
 	// less than two trips after it left, crossed the ask and is not given again; one asked by an ask that echoes it or a
-	// later, or later than that, was lost
+	// later, or later than that, was lost. stamp 0: the datagram carried none, and the piece is on its way those two trips
 	struct Gave {
 		uint64_t stamp, left;
 	};

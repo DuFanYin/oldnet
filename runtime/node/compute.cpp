@@ -107,7 +107,17 @@ void RealCompute::head(const RunId &run, int32_t step, std::vector<char> &&input
 	head_cv.notify_all();
 }
 
-void RealCompute::forget(uint32_t run_no)
+// (the head's rows are asked of another thread, which a KV cache let go of does not touch)
+void RealCompute::run_over(uint32_t run_no)
+{
+	{
+		std::lock_guard<std::mutex> g(head_mu);
+		std::erase_if(head_jobs, [&](const HeadJob &h) { return h.run.no == run_no; });
+	}
+	drop_kv_cache(run_no);
+}
+
+void RealCompute::drop_kv_cache(uint32_t run_no)
 {
 	reap();
 	auto it = requests.find(run_no);
@@ -154,7 +164,7 @@ void RealCompute::load(int shard, uint32_t load_epoch_)
 		dying.push_back(c);
 	}
 	requests.clear();
-	slot.load(shard, load_epoch_, disk.holds(shard), [wait_for = dying] {
+	slot.load(shard, load_epoch_, disk.holds(shard), disk.holds_tables(plan.layout.stage(shard)), [wait_for = dying] {
 		for (const auto &c : wait_for)
 			if (!c->finished)
 				return false;

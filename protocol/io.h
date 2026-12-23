@@ -129,9 +129,9 @@ private:
 };
 
 struct Stored {
-	enum class What : uint8_t { checkpoint_read, checkpoint_written, shard_read, shard_written, rows_read } what = What::checkpoint_written;
+	enum class What : uint8_t { checkpoint_read, checkpoint_written, range_read, range_written, rows_read } what = What::checkpoint_written;
 	CheckpointId checkpoint;	// checkpoint_read, checkpoint_written
-	int shard = -1, range = -1;	// shard_read, shard_written
+	Name range;			// range_read, range_written: W(q, r) or T(g, r)
 	uint32_t run = 0;		// rows_read: the run (RunId::no), the stage and the step
 	int stage = -1;
 	int32_t step = NONE;
@@ -150,16 +150,16 @@ struct Stored {
 		s.checkpoint = c;
 		return s;
 	}
-	static Stored shard_read(int shard, int range, bool ok, std::vector<char> &&data)
+	static Stored range_read(const Name &range, bool ok, std::vector<char> &&data)
 	{
-		Stored s{ What::shard_read };
-		s.shard = shard, s.range = range, s.ok = ok, s.data = std::move(data);
+		Stored s{ What::range_read };
+		s.range = range, s.ok = ok, s.data = std::move(data);
 		return s;
 	}
-	static Stored shard_written(int shard, int range)
+	static Stored range_written(const Name &range)
 	{
-		Stored s{ What::shard_written };
-		s.shard = shard, s.range = range;
+		Stored s{ What::range_written };
+		s.range = range;
 		return s;
 	}
 	static Stored rows_read(uint32_t run, int stage, int32_t step, bool ok, std::vector<char> &&data)
@@ -248,11 +248,17 @@ struct ComputeSide {
 	// What the protocol has of the all-reduce the step waits at (AllreduceInput); what is not of that run's KV cache
 	// version, step and all-reduce, or comes once the step has what ends its wait, is dropped
 	virtual void allreduce_in(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, AllreduceInput &&in) = 0;
-	virtual void forget(uint32_t run_no) = 0;		// its KV cache goes, and its step being computed
+	// A run's work is of two owners, as its answers' tickets say: of its KV cache (a step, an all-reduce's input, a
+	// snapshot, a restore), or of the run alone (the head's rows, of no KV cache). Its KV cache goes, and what was asked
+	// of it with it, answered no more; the head's rows asked before are made and answered all the same
+	virtual void drop_kv_cache(uint32_t run_no) = 0;
+	// ... the run is over: all that was asked of it goes
+	virtual void run_over(uint32_t run_no) = 0;
 	virtual void snapshot(const RunId &run, uint32_t kv_cache_version) = 0;	// asked between steps; then Node::snapshot_ready
 	// a KV cache put in place, of n_past positions: the one before goes, and its step being computed with it
 	virtual void restore(const RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) = 0;
-	// load shard, which this node's storage holds, as load epoch `load_epoch`: every KV cache goes; then Node::loaded,
+	// load shard, which this node's storage holds, as load epoch `load_epoch`: every KV cache goes, and all that was
+	// asked before, the head's rows too (they are of the weights loaded then), answered no more; then Node::loaded,
 	// once: done, or failed (the storage does not hold the shard after all, or its read failed: it is pulled again)
 	virtual void load(int shard, uint32_t load_epoch) = 0;
 };
@@ -293,13 +299,14 @@ struct NodeStorage {
 	// the node's life learnt of the others' echoes, greater than its storage had (it was wiped): kept for its next start,
 	// which takes the one after it
 	virtual void incarnation_put(uint32_t) {}
-	// A shard's weights, in ranges (W(q, r): `bytes` of them from `offset`), read off the node's loop for the
-	// nodes that pull them (the node is told by Node::shard_read_done, later, whether it could be, and its bytes), and
-	// written as they are pulled into it (told by Node::shard_written, later); once every range of shard q is written,
-	// shard_stored: the storage holds q from then on, and outlives the process with it
-	virtual void shard_read(int /*q*/, int /*r*/, uint64_t /*offset*/, size_t /*bytes*/) {}
-	virtual void shard_write(int /*q*/, int /*r*/, uint64_t /*offset*/, std::vector<char> &&) {}
-	virtual void shard_stored(int /*q*/) {}
+	// What a storage holds from the start, a shard's weights and the tables a stage reads, in ranges (W(q, r), T(g, r):
+	// `bytes` of them from `offset`): read off the node's loop for the nodes that pull them (the node is told by
+	// Node::range_read_done, later, whether it could be, and its bytes), and written as they are pulled into it (told
+	// by Node::range_written, later); once every range of one is written, stored (whole: its range 0): the storage holds
+	// it from then on, and outlives the process with it
+	virtual void range_read(const Name & /*range*/, uint64_t /*offset*/, size_t /*bytes*/) {}
+	virtual void range_write(const Name & /*range*/, uint64_t /*offset*/, std::vector<char> &&) {}
+	virtual void stored(const Name & /*whole*/) {}
 	// The rows of the tables stage g reads (R(g, step) of a run's request), of the last T of these tokens (those before
 	// them: their history, ModelShape::Stage::rows_history), read off the node's loop for a node that asked them (the node is
 	// told by Node::rows_read_done, later, whether they could be, and their bytes); a storage that holds no such tables

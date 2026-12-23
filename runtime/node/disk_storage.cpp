@@ -23,6 +23,16 @@ using namespace protocol;
 
 namespace runtime {
 
+// A checkpoint's bytes in 64 bits (FNV-1a), for its line in the log: the same name's are the same bytes on every node,
+// and a run's report holds them against each other
+static uint64_t digest(const std::vector<char> &d)
+{
+	uint64_t h = 14695981039346656037ull;
+	for (const char c : d)
+		h = (h ^ (unsigned char)c) * 1099511628211ull;
+	return h;
+}
+
 // Whole or not at all: written to path.tmp, synced, renamed into place (the rename does not outlive
 // the data); its pages then let go of (a page cache's pages are charged to the node's memory)
 static bool write_whole(const std::string &path, const void *data, size_t n)
@@ -82,7 +92,7 @@ static bool is_tmp(const std::string &name)
 	return name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0;
 }
 
-DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int> &first_stores, SharedDevice &shared_,
+DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int> &first_stores, const std::set<int> &first_tables, SharedDevice &shared_,
 			 size_t max_unwritten_)
 	: max_unwritten(max_unwritten_), shared(shared_)
 {
@@ -98,12 +108,18 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 	const std::string s = std::to_string(incarnation) + "\n";
 	if (!write_whole(dir + "/incarnation", s.data(), s.size()))
 		throw std::runtime_error(std::format("cannot write {}/incarnation", dir));
+	// what it holds of the shards' weights and of the stages' tables: at its first start the layout's (first_stores,
+	// first_tables); from then on what its files say: one emptied since has a stores file with no shard in it and no
+	// tables file
 	std::ifstream f(dir + "/stores");
 	if (f) {
 		int q;
 		while (f >> q)
 			stores.insert(q);
-	} else if (!set_stores(first_stores))
+		std::ifstream t(dir + "/tables");
+		while (t >> q)
+			tables_.insert(q);
+	} else if (!set_stores(first_stores) || !set_tables(first_tables))
 		throw std::runtime_error(std::format("cannot write {}/stores", dir));
 	// the checkpoints held, with when each was put there (on this host's clock: its age only matters); a
 	// write that a kill cut short goes
@@ -145,16 +161,40 @@ bool DiskStorage::set_stores(const std::set<int> &s)
 	return write_whole(dir + "/stores", text.data(), text.size());
 }
 
+bool DiskStorage::set_tables(const std::set<int> &s)
+{
+	{
+		std::lock_guard<std::mutex> g(mu);
+		tables_ = s;
+	}
+	std::string text;
+	for (int g : s)
+		text += std::to_string(g) + "\n";
+	return write_whole(dir + "/tables", text.data(), text.size());
+}
+
 std::set<int> DiskStorage::shards() const
 {
 	std::lock_guard<std::mutex> g(mu);
 	return stores;
 }
 
+std::set<int> DiskStorage::tables() const
+{
+	std::lock_guard<std::mutex> g(mu);
+	return tables_;
+}
+
 bool DiskStorage::holds(int shard) const
 {
 	std::lock_guard<std::mutex> g(mu);
 	return stores.count(shard) > 0;
+}
+
+bool DiskStorage::holds_tables(int stage) const
+{
+	std::lock_guard<std::mutex> g(mu);
+	return tables_.count(stage) > 0;
 }
 
 // A request of its own in the device's storage's queue: start runs on the storage's thread when the request has the
@@ -168,13 +208,14 @@ uint64_t DiskStorage::ask(StorageTier tier, std::function<std::pair<uint64_t, ui
 	}, [done = std::move(done)](uint64_t) { done(); }, this);
 }
 
-// a shard's range: its bytes stand for the shard's (the model file has them)
-void DiskStorage::shard_read(int shard, int range, uint64_t, size_t bytes)
+// a range of a shard's weights or of a stage's tables: its bytes stand for theirs (the model file has them)
+void DiskStorage::range_read(const Name &range, uint64_t, size_t bytes)
 {
-	ask(StorageTier::others, [bytes] { return std::pair<uint64_t, uint64_t>{ 1, bytes }; }, [this, shard, range, bytes] {
-		std::vector<char> data(bytes, (char)(shard * 31 + range));
+	ask(StorageTier::others, [bytes] { return std::pair<uint64_t, uint64_t>{ 1, bytes }; }, [this, range, bytes] {
+		const bool ok = range.kind == Kind::weights ? holds(range.at) : holds_tables(range.at);
+		std::vector<char> data(ok ? bytes : 0, (char)(range.at * 31 + range.step + (int)range.kind));
 		if (done.range_read)
-			done.range_read(shard, range, true, std::move(data));
+			done.range_read(range, ok, std::move(data));
 	});
 }
 
@@ -199,26 +240,26 @@ void DiskStorage::rows_read(uint32_t run_no, int g, int32_t step, int T, std::ve
 }
 
 // its time taken, its bytes not kept (the model file has them)
-void DiskStorage::shard_write(int shard, int range, uint64_t, std::vector<char> &&data)
+void DiskStorage::range_write(const Name &range, uint64_t, std::vector<char> &&data)
 {
 	const uint64_t bytes = data.size();
-	ask(StorageTier::write, [bytes] { return std::pair<uint64_t, uint64_t>{ 1, bytes }; }, [this, shard, range] {
+	ask(StorageTier::write, [bytes] { return std::pair<uint64_t, uint64_t>{ 1, bytes }; }, [this, range] {
 		if (done.range_written)
-			done.range_written(shard, range);
+			done.range_written(range);
 	});
 }
 
 // held from now on; the file that says so written in its turn
-void DiskStorage::shard_stored(int shard)
+void DiskStorage::stored(const Name &whole)
 {
+	const bool weights = whole.kind == Kind::weights;
 	{
 		std::lock_guard<std::mutex> g(mu);
-		stores.insert(shard);
+		(weights ? stores : tables_).insert(whole.at);
 	}
-	ask(StorageTier::write, [this, shard] {
-		const std::set<int> s = shards();
-		if (!set_stores(s))
-			log_own(std::format("cannot write {}/stores (shard {} stored)", dir, shard));
+	ask(StorageTier::write, [this, weights, whole] {
+		if (!(weights ? set_stores(shards()) : set_tables(tables())))
+			log_own(std::format("cannot write {}/{} ({} stored)", dir, weights ? "stores" : "tables", whole.str()));
 		return std::pair<uint64_t, uint64_t>{ 1, 0 };
 	}, [] {});
 }
@@ -252,13 +293,14 @@ bool DiskStorage::checkpoint_put(const CheckpointId &c, std::vector<char> &&data
 		shared.storage_cancel(it->second.second);
 	struct Write {
 		bool ok = false;
-		uint64_t ns = 0;
+		uint64_t ns = 0, digest = 0;
 	};
 	auto w = std::make_shared<Write>();
 	const uint64_t id = ask(StorageTier::write, [this, p, d, w] {
 		const uint64_t t = device_ns();
 		w->ok = write_whole(p, d->data(), d->size());
 		w->ns = device_ns() - t;	// the write itself: the rate's wait is no slow storage
+		w->digest = digest(*d);
 		return std::pair<uint64_t, uint64_t>{ w->ok ? 1 : 0, w->ok ? d->size() : 0 };
 	}, [this, p, d, w, c] {
 		size_t left;
@@ -278,8 +320,9 @@ bool DiskStorage::checkpoint_put(const CheckpointId &c, std::vector<char> &&data
 		const std::string name = p.substr(p.rfind('/') + 1);
 		if (!w->ok)
 			log_own(std::format("checkpoint {} ({} bytes) could not be written", name, d->size()));
-		else if (w->ns >= slow_write_ns)
-			log_own(std::format("checkpoint {} ({} bytes) written in {:.3f} s, {} waiting", name, d->size(), w->ns / 1e9, left));
+		else
+			log_own(std::format("checkpoint {} ({} bytes, {:016x}) written in {:.3f} s, {} waiting", name, d->size(), w->digest, w->ns / 1e9,
+					    left));
 	});
 	unwritten[p] = { d, id };
 	unwritten_bytes = others + d->size();

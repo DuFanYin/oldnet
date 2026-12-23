@@ -178,7 +178,7 @@ void Oracle::says_true(int n, int lane)
 	const RequestId &id = t.request();
 	const int K = sim.world.set.retention_steps;
 	auto check = [&](const Name &v) {
-		if (graph.holds(n, self, r, t, K, v) && !k.has(lane, v))
+		if (graph.holds(self, r, t, K, v) && !k.has(lane, v))
 			untrue.push_back(std::format("at {:.3f} node {} (shard {}, request {}) says it has {}, and has not", sim.world.queue.now / 1e9, n, self.shard,
 						     sim.world.request_no(id), v.str()));
 	};
@@ -194,7 +194,7 @@ void Oracle::says_true(int n, int lane)
 	// of a step, by its recipe (Graph::recipe): the sums it waits at and its own parts of them, and what it gives besides
 	const RequestSteps &steps = sim.world.refs.at(sim.world.request_no(id)).steps;
 	auto step = [&](int32_t i) {
-		const Recipe rc = graph.recipe(id, steps, self.shard, n, i);
+		const Recipe rc = graph.recipe(id, steps, self.shard, n, self.storage, i);
 		for (const Round &a : rc.rounds) {
 			check(a.sum);
 			for (const Name &p : a.parts)
@@ -235,7 +235,9 @@ void Oracle::idling(int n)
 		const int32_t i = r.cache + 1;
 		if (i >= steps.L() || i > t.watermark + sim.world.set.steps_in_flight)
 			continue;
-		const Recipe rc = graph.recipe(t.request(), steps, q, n, i);
+		OffLayout loaded = nd.store.said(sim.world.layout, n, q);	// (as its own steps go by it: Residence::as_loaded)
+		loaded.no_tables = !nd.compute.tables_loaded;
+		const Recipe rc = graph.recipe(t.request(), steps, q, n, loaded, i);
 		const bool input = !rc.input || k.has(l, *rc.input), rows = !rc.rows || k.has(l, *rc.rows);
 		if (input && rows && idle++ == 0)
 			idle_first = std::format("at {:.3f} node {} (shard {}): request {} step {}; {}", sim.world.queue.now / 1e9, n, q, request, i, k.waits());

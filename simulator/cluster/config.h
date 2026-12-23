@@ -62,6 +62,7 @@ struct FakeModel {
 	bool tiny = false;			// 16 bytes
 	double load_ms = 15000;			// a shard read from storage
 	double shard_mb = 30;			// ... its weights as a storage holds them, pulled of the nodes that hold it
+	double tables_mb = 30;			// the tables a stage reads, as a storage holds them, pulled alike
 	int rows_embd = 1, rows_ple = 16;	// a token's rows of the tables, and their bytes
 	double row_embd_bytes = 2176, row_ple_bytes = 72;
 	int rows_history = 2;			// the tokens before a step's its PLE rows are of (the n-grams': ple_ngram - 1)

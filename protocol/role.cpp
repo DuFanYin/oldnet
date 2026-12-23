@@ -6,8 +6,9 @@
 
 namespace protocol {
 
-Role::Role(int32_t id, const Layout &layout, const Terms &terms, const Evidence &ev, const Graph &graph, NodeNetwork &net, uint64_t now)
-	: id(id), layout(layout), terms(terms), ev(ev), graph(graph), net(net), poll_at((uint32_t)id), poll_time(now)
+Role::Role(int32_t id, const Self &self, const Layout &layout, const Terms &terms, const Evidence &ev, const Graph &graph, NodeNetwork &net,
+	   uint64_t now)
+	: id(id), self(self), layout(layout), terms(terms), ev(ev), graph(graph), net(net), poll_at((uint32_t)id), poll_time(now)
 {
 	for (int32_t x = 0; x < layout.N; x++)
 		if (x != id)
@@ -35,21 +36,23 @@ std::vector<Guest> Role::near(int32_t x, const std::map<int32_t, std::set<int32_
 bool Role::feasible(uint64_t now) const
 {
 	size_t nodes = 0;
-	std::vector<bool> weights((size_t)layout.S);
-	auto stores = [&](int32_t x) {
-		if (x < (int32_t)layout.stores.size())
-			for (int32_t q : layout.stores[(size_t)x])
+	std::vector<bool> weights((size_t)layout.S), tables((size_t)layout.G);
+	auto stores = [&](int32_t x, const Self &s) {
+		for (int32_t q : layout.stored(x, s.storage))
+			if (q < layout.S)
 				weights[(size_t)q] = true;
+		for (int g : layout.table_stages)
+			if (g < layout.G && layout.holds_tables(x, s.storage, g))
+				tables[(size_t)g] = true;
 	};
-	stores(id);
+	stores(id, self);
 	for (const auto &[x, e] : ev.seen)
 		if (layout.is_node(x) && x != id && ev.fresh(x, now)) {
 			nodes++;
-			stores(x);
-			if (e.self.loaded && e.self.shard >= 0 && e.self.shard < layout.S)
-				weights[(size_t)e.self.shard] = true;
+			stores(x, e.self);
 		}
-	return nodes >= (size_t)layout.S && std::find(weights.begin(), weights.end(), false) == weights.end();
+	return nodes >= (size_t)layout.S && std::find(weights.begin(), weights.end(), false) == weights.end() &&
+	       std::all_of(layout.table_stages.begin(), layout.table_stages.end(), [&](int g) { return g >= layout.G || tables[(size_t)g]; });
 }
 
 // Advance: the checkpoint being completed is completed once every shard's storage holds it and, where copies are kept off
@@ -120,7 +123,7 @@ void Role::assign(uint64_t now)
 		for (const auto &[x, s] : on) {
 			if (!s->spare || serving[(size_t)s->shard] < 2 || next.count(x))
 				continue;
-			const bool stores = x < (int32_t)layout.stores.size() && layout.stores[(size_t)x].count(q);
+			const bool stores = layout.stores_weights(x, s->storage, q);
 			if (best < 0 || (stores && !best_stores)) {
 				best = x;
 				best_stores = stores;

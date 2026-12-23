@@ -8,10 +8,10 @@ void Uplink::give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t echo, u
 	const uint64_t crossing = times.crossing(asker);
 	for (uint32_t off : pieces_asked(a, (uint32_t)bytes->size(), times.window(asker))) {
 		if (g != gave.end())
-			if (auto s = g->second.find(off); s != g->second.end() && s->second.stamp > echo && now < s->second.left + crossing)
+			if (auto s = g->second.find(off); s != g->second.end() && (s->second.stamp == 0 || s->second.stamp > echo) && now < s->second.left + crossing)
 				continue;
 		if (queued.insert({ to, a.name, off }).second)
-			(a.name.kind == Kind::snapshot || a.name.kind == Kind::weights ? bulk_outbox : outbox).push_back(Queued{ to, a.name, off, bytes, 0 });
+			(of_no_step(a.name) ? bulk_outbox : outbox).push_back(Queued{ to, a.name, off, bytes, 0 });
 	}
 }
 

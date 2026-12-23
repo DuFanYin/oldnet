@@ -18,16 +18,17 @@ std::string Name::str() const
 	case Kind::handed: return std::format("H({},{})", at, step);
 	case Kind::part: return std::format("A({},{},{}){}", at, (int)round, step, slice >= 0 ? std::format("/{}", slice) : "");
 	case Kind::sum: return std::format("S({},{},{}){}", at, (int)round, step, slice >= 0 ? std::format("/{}", slice) : "");
-	case Kind::snapshot: return std::format("X({},{},{}){}", at, step == NONE ? "now" : std::to_string(step), by, round == packed_round ? "*" : "");
+	case Kind::snapshot: return std::format("X({},{})", at, step);
 	case Kind::weights: return std::format("W({},{})", at, step);
 	case Kind::rows: return std::format("R({},{})", at, step);
+	case Kind::tables: return std::format("T({},{})", at, step);
 	}
 	return "?";
 }
 
 namespace {
 
-constexpr uint32_t form = 11;	// the datagram's form: what it carries and how (of the group's identity)
+constexpr uint32_t form = 15;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
 	std::vector<char> out;
@@ -49,7 +50,6 @@ struct Writer {
 		put(n.round);
 		put(n.at);
 		put(n.step);
-		put(n.by);
 		put(n.slice);
 	}
 	void put_attempt(const Attempt &a)
@@ -89,9 +89,8 @@ struct Reader {
 		n.round = get<uint8_t>();
 		n.at = get<int32_t>();
 		n.step = get<int32_t>();
-		n.by = get<int32_t>();
 		n.slice = get<int16_t>();
-		if (n.kind < Kind::request || n.kind > Kind::rows)
+		if (n.kind < Kind::request || n.kind > Kind::tables)
 			ok = false;
 		return n;
 	}
@@ -181,9 +180,19 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 	}
 	const Self &self = d.self;
 	w.put(self.shard);
-	w.put((uint8_t)(self.role | self.loaded << 1 | self.spare << 2));
+	const OffLayout &off = self.storage;
+	const bool as_layout = off == OffLayout{};
+	w.put((uint8_t)(self.role | self.loaded << 1 | self.spare << 2 | !as_layout << 3));
 	w.put(self.coordinator);
 	w.put(self.coordinator_age);
+	if (!as_layout) {	// its storage is not as the layout has it: what it lacks, what it holds besides
+		const size_t more = (size_t)std::count_if(off.more.begin(), off.more.end(), [](int32_t q) { return q >= 0; });
+		w.put(off.lacks);
+		w.put((uint8_t)(more | off.no_tables << 7));
+		for (int32_t q : off.more)
+			if (q >= 0)
+				w.put(q);
+	}
 	w.put((uint8_t)d.sections.size());
 	for (const Section &s : d.sections) {
 		w.put(s.lane);
@@ -197,13 +206,15 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 		w.put_attempt(t.attempt);
 		w.put(t.watermark);
 		const LaneRecord &r = s.rec;
-		w.put((uint8_t)((r.prompt ? 1 : 0) | (r.handed ? 2 : 0)));
+		w.put((uint8_t)((r.prompt ? 1 : 0) | (r.handed ? 2 : 0) | (r.packed != NONE ? 4 : 0)));
 		w.put_attempt(r.attempt);
 		w.put(r.cache);
 		w.put(r.since);
 		w.put(r.step);
 		w.put(r.round);
 		w.put(r.tokens);
+		if (r.packed != NONE)
+			w.put(r.packed);
 		put_stored(w, r);
 		w.put((uint8_t)r.made.size());
 		for (const Made &m : r.made) {
@@ -258,10 +269,11 @@ uint32_t group_identity(const Layout &l, const Terms &t, const Timing &times)
 	}
 	for (int g : l.table_stages)
 		mix((uint64_t)g);
-	uint64_t up = 0;
+	uint64_t up = 0, down = 0;
 	memcpy(&up, &t.link.up_mbit, sizeof up);
+	memcpy(&down, &t.link.down_mbit, sizeof down);
 	for (uint64_t v : { (uint64_t)t.lanes, (uint64_t)t.n_ctx, t.range_bytes, (uint64_t)t.order_asked, (uint64_t)t.requesters_heard, (uint64_t)t.attempts_most,
-			    t.link.trip_ns, up, (uint64_t)t.request.retention_steps, (uint64_t)t.request.steps_in_flight, (uint64_t)t.request.checkpoint_every,
+			    t.link.trip_ns, up, down, (uint64_t)t.request.retention_steps, (uint64_t)t.request.steps_in_flight, (uint64_t)t.request.checkpoint_every,
 			    (uint64_t)t.allreduce_slices, (uint64_t)t.checkpoint_copies, times.poll, times.timeout })
 		mix(v);
 	// the model's shape: which values there are, and how many bytes each all-reduce and each shard's weights are
@@ -271,7 +283,7 @@ uint32_t group_identity(const Layout &l, const Terms &t, const Timing &times)
 		for (const AllreduceBytes &a : s.allreduces)
 			for (uint64_t v : { (uint64_t)a.own, (uint64_t)a.added })
 				mix(v);
-		for (uint64_t v : { (uint64_t)s.handoff.own, (uint64_t)s.handoff.added, (uint64_t)s.rows_history, s.shard_bytes })
+		for (uint64_t v : { (uint64_t)s.handoff.own, (uint64_t)s.handoff.added, (uint64_t)s.rows_history, s.shard_bytes, s.tables_bytes })
 			mix(v);
 	}
 	return (uint32_t)(h ^ (h >> 32));
@@ -286,17 +298,50 @@ std::vector<char> encode(const Datagram &d, uint32_t group)
 	return std::move(w.out);
 }
 
+std::vector<char> encode_bulk(const Piece &p, uint32_t group)
+{
+	Writer w;
+	w.out.reserve(bulk_head_bytes + p.bytes.size());
+	w.put(bulk_identity(group));
+	w.put_name(p.name);
+	w.put(p.off);
+	w.put(p.total);
+	w.put(p.parity);
+	w.out.insert(w.out.end(), p.bytes.begin(), p.bytes.end());
+	return std::move(w.out);
+}
+
+bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p)
+{
+	Reader r{ bytes };
+	if (r.get<uint32_t>() != bulk_identity(group))
+		return false;
+	p.name = r.name();
+	p.off = r.get<uint32_t>();
+	p.total = r.get<uint32_t>();
+	p.parity = r.get<uint8_t>();
+	if (!r.ok || (uint64_t)p.off + (bytes.size() - r.at) > p.total)
+		return false;
+	p.bytes.assign(bytes.begin() + (ptrdiff_t)r.at, bytes.end());
+	return true;
+}
+
 // as put_head writes them
 size_t section_size(const Section &s)
 {
-	// the lane, what it is told (37), the record (29, its checkpoints, and what it made before: how many, and each)
-	return section_bytes + stored_bytes(s.rec) + made_bytes * s.rec.made.size();
+	// the lane, what it is told (37), the record (29, the snapshot it holds if it holds one, its checkpoints, and what
+	// it made before: how many, and each)
+	return section_bytes - (s.rec.packed == NONE ? 4 : 0) + stored_bytes(s.rec) + made_bytes * s.rec.made.size();
 }
 
 size_t header_size(const Datagram &d)
 {
-	// the group, from, the stamps, self, wish, the counts
-	size_t n = head_bytes + 8 * (d.guests.size() + d.holders.size()) + ask_bytes * d.asks.size();	// (room for a piece's own)
+	// the group, from, the stamps, self (of a storage not as the layout has it: what it lacks, how many it holds
+	// besides, and each), wish, the counts
+	const OffLayout &off = d.self.storage;
+	const size_t more = (size_t)std::count_if(off.more.begin(), off.more.end(), [](int32_t q) { return q >= 0; });
+	size_t n = head_bytes - (off == OffLayout{} ? off_layout_bytes : 4 * (off.more.size() - more)) + 8 * (d.guests.size() + d.holders.size()) +
+		   ask_bytes * d.asks.size();	// (room for a piece's own)
 	for (const Section &s : d.sections)
 		n += section_size(s);
 	return n;
@@ -322,6 +367,16 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 	self.spare = flags & 4;
 	self.coordinator = r.get<int32_t>();
 	self.coordinator_age = r.get<uint64_t>();
+	if (flags & 8) {
+		OffLayout &off = self.storage;
+		off.lacks = r.get<uint32_t>();
+		const uint8_t more = r.get<uint8_t>();
+		off.no_tables = more & 0x80;
+		if ((more & 0x7f) > off.more.size())
+			r.ok = false;
+		for (size_t k = 0; r.ok && k < (size_t)(more & 0x7f); k++)
+			off.more[k] = r.get<int32_t>();
+	}
 	for (int k = r.get<uint8_t>(); k > 0 && r.ok; k--) {
 		Section s;
 		s.lane = r.get<uint8_t>();
@@ -344,6 +399,8 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 		c.step = r.get<int32_t>();
 		c.round = r.get<int32_t>();
 		c.tokens = r.get<int32_t>();
+		if (has & 4)
+			c.packed = r.get<int32_t>();
 		get_stored(r, c);
 		for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
 			Made m;

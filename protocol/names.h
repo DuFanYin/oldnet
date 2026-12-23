@@ -15,6 +15,8 @@
 #include <utility>
 #include <vector>
 
+#include "protocol/layout.h"
+
 namespace protocol {
 
 constexpr int32_t NONE = -2;		// no KV cache
@@ -23,7 +25,6 @@ constexpr int32_t no_token = -1;
 constexpr uint8_t handoff_round = 254;	// the handoff: a stage before the last ends its step with its parts, the next adds them
 constexpr uint8_t head_round = 255;	// the head's: every shard's best token of its rows of the head
 constexpr int32_t steps_asked_ahead = 2;	// a node asks for the inputs of so many steps past the one it works from
-constexpr uint8_t packed_round = 1;	// a snapshot's: as the node packed it of its own KV cache (0: as its storage holds it)
 
 // A request's name: who asks it, and that one's own count of its requests. Its requester names it, so no two requests
 // have one name; their order only breaks a tie (Told::key)
@@ -44,47 +45,46 @@ enum class Kind : uint8_t {
 			// ... and their slices (an all-reduce in slices, Node::sliced): A(q, j, i)/r, slice r of what q's part adds,
 			// q's own bytes first if q is of rank r; S(g, j, i)/r, the same slice of the sum, which the adding stage's
 			// shard of rank r makes (protocol/reduce.h)
-	snapshot,	// X(q, i, by): shard q's KV cache after step i as node `by`'s storage holds it; X(q, i, by)*, as `by` packed
-			// it of its own KV cache (round packed_round; asked with no step: as it is). A node's packing is its own,
-			// and a storage may hold another's: two names, so that each is the same bytes whenever it is given
+	snapshot,	// X(q, i): shard q's KV cache after step i, packed: the same bytes whichever node of the shard packed them
+			// (the steps up to i are the same computation on each), whether one packed them for its storage, at a
+			// checkpoint's step, or for a node of its shard that asked, and wherever they are held since
 	weights,	// W(q, r): range r of shard q's weights, the same bytes in every storage that holds q; of no request
 	rows,		// R(g, i): step i's rows of the tables stage g reads, the same bytes in every storage that holds them
+	tables,		// T(g, r): range r of the tables stage g reads, the same bytes in every storage that holds them; of no request
 };
 
-// Compared as three words, for the maps that hold thousands: what tells names apart first, whose they are last (a map's
-// are of one request, as a rule). So a value's snapshots, by any node, lie one after another (the least: by 0)
+// Compared as words, for the maps that hold thousands: what tells names apart first, whose they are last (a map's are
+// of one request, as a rule). So a shard's snapshots lie one after another, by step
 struct Name {
 	Kind kind = Kind::request;
 	uint8_t round = 0;	// part, sum: the all-reduce
 	int16_t slice = -1;	// part, sum: the slice, by rank (-1: the whole value)
-	int32_t at = 0;		// handed, sum, rows: the stage; part, snapshot, weights: the shard
-	int32_t by = -1;	// snapshot: the node that packed it
-	int32_t step = 0;	// the step (weights: the range)
-	RequestId request;	// whose value it is (weights: none)
+	int32_t at = 0;		// handed, sum, rows, tables: the stage; part, snapshot, weights: the shard
+	int32_t step = 0;	// the step (weights, tables: the range)
+	RequestId request;	// whose value it is (weights, tables: none)
 	std::strong_ordering operator<=>(const Name &o) const
 	{
-		return word(0) != o.word(0) ? word(0) <=> o.word(0) : word(1) != o.word(1) ? word(1) <=> o.word(1) : word(2) <=> o.word(2);
+		return word(0) != o.word(0) ? word(0) <=> o.word(0) : step != o.step ? (uint32_t)step <=> (uint32_t)o.step : word(12) <=> o.word(12);
 	}
-	bool operator==(const Name &o) const { return word(0) == o.word(0) && word(1) == o.word(1) && word(2) == o.word(2); }
+	bool operator==(const Name &o) const { return word(0) == o.word(0) && step == o.step && word(12) == o.word(12); }
 	std::string str() const;	// without its request
 
 private:
-	uint64_t word(int k) const
+	uint64_t word(size_t at_byte) const	// (kind, round, slice, at: the first; the request: the last)
 	{
 		uint64_t w;
-		memcpy(&w, (const char *)this + 8 * k, 8);
+		memcpy(&w, (const char *)this + at_byte, 8);
 		return w;
 	}
 };
-static_assert(sizeof(Name) == 24 && std::endian::native == std::endian::little);
+static_assert(sizeof(Name) == 20 && sizeof(RequestId) == 8 && std::endian::native == std::endian::little);
 
-inline Name name_of(const RequestId &r, Kind kind, uint8_t round, int32_t at, int32_t step, int32_t by = -1)
+inline Name name_of(const RequestId &r, Kind kind, uint8_t round, int32_t at, int32_t step)
 {
 	Name n;
 	n.kind = kind;
 	n.round = round;
 	n.at = at;
-	n.by = by;
 	n.step = step;
 	n.request = r;
 	return n;
@@ -99,10 +99,20 @@ inline Name slice_name(Name n, int rank)
 	n.slice = (int16_t)rank;
 	return n;
 }
-inline Name snapshot_name(const RequestId &r, int32_t q, int32_t i, int32_t by) { return name_of(r, Kind::snapshot, 0, q, i, by); }
-inline Name packed_name(const RequestId &r, int32_t q, int32_t i, int32_t by) { return name_of(r, Kind::snapshot, packed_round, q, i, by); }
+inline Name snapshot_name(const RequestId &r, int32_t q, int32_t i) { return name_of(r, Kind::snapshot, 0, q, i); }
 inline Name weights_name(int32_t q, int32_t range) { return name_of(RequestId{}, Kind::weights, 0, q, range); }
 inline Name rows_name(const RequestId &r, int32_t g, int32_t i) { return name_of(r, Kind::rows, 0, g, i); }
+inline Name tables_name(int32_t g, int32_t range) { return name_of(RequestId{}, Kind::tables, 0, g, range); }
+// What a storage holds from the start and a node pulls into its own when it is not there, range by range: a shard's
+// weights, the tables a stage reads. Of no request. The whole of the one a range is of: its range 0 names it
+inline bool in_storage(const Name &n) { return n.kind == Kind::weights || n.kind == Kind::tables; }
+inline Name whole_of(Name range)
+{
+	range.step = 0;
+	return range;
+}
+// No step's recipe takes it: no step waits for it, however long it is on its way
+inline bool of_no_step(const Name &n) { return n.kind == Kind::snapshot || in_storage(n); }
 
 // The attempts of a request: the coordinator starts each, from its start (EMPTY, or a checkpoint's step). Ordered by
 // number, then start: one number has one start.
@@ -171,7 +181,8 @@ struct Told {
 inline int32_t order_of(int32_t x, int32_t N) { return N - 1 - x; }	// node x's place
 inline int32_t at_order(int32_t k, int32_t N) { return N - 1 - k; }	// the node in place k
 
-// What a node tells of itself in every datagram, whatever the requests: where it is, and whom it follows
+// What a node tells of itself in every datagram, whatever the requests: where it is, what its storage holds, and whom
+// it follows
 struct Self {
 	int32_t shard = -1;		// the shard it is on
 	bool loaded = false;		// ... its weights loaded: it computes on it
@@ -179,6 +190,7 @@ struct Self {
 	bool spare = false;		// it can be spared (Node::spare): its shard keeps a node that ranks before it for good
 	int32_t coordinator = -1;	// the coordinator it heard (itself, holding the role): the first in the order not absent
 	uint64_t coordinator_age = 0;	// ... how long ago it last echoed it (ns)
+	OffLayout storage;		// what its storage holds of the shards' weights and of the tables, where not as the layout
 	bool operator==(const Self &) const = default;
 };
 
@@ -235,6 +247,9 @@ struct LaneRecord {
 	// shard it does not name as not stored. A step's are together, its shards ascending (Node::make_record; of how
 	// many: stored_most, datagram.h)
 	std::vector<std::pair<int32_t, int32_t>> stored;
+	// the snapshot of its shard it holds whole in its memory, the latest: after this step (NONE: none). Packed of its
+	// own KV cache or taken of another node, it gives it to who asks all the same
+	int32_t packed = NONE;
 	bool operator==(const LaneRecord &) const = default;
 };
 inline const LaneRecord at_start;	// of a node not told of a lane's admission yet: at the request's start

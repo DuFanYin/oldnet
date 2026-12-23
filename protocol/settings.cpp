@@ -10,6 +10,7 @@ void derive_times(Settings &set, const device::NetworkSpec &net)
 {
 	set.ask_again_ms = 2 * net.trip_ms() + set.tick_ms;
 	set.up_mbit = net.up_mbit;
+	set.down_mbit = net.down_mbit;
 }
 
 Terms terms_of(const Settings &s, const ModelShape &model)
@@ -22,7 +23,7 @@ Terms terms_of(const Settings &s, const ModelShape &model)
 	t.order_asked = s.order_asked;
 	t.requesters_heard = s.requesters_heard;
 	t.attempts_most = s.attempts_most;
-	t.link = Link{ ms_ns(trip_ms(s)), s.up_mbit, s.loss };
+	t.link = Link{ ms_ns(trip_ms(s)), s.up_mbit, s.loss, s.down_mbit };
 	t.request = RequestTerms{ s.retention_steps, s.steps_in_flight, s.checkpoint_every };
 	t.allreduce_slices = s.allreduce_slices != 0;
 	t.checkpoint_copies = s.checkpoint_copies != 0;
@@ -54,7 +55,7 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 		int *p;
 	};
 	for (const D &d : { D{ "tick_ms", &s.tick_ms }, D{ "poll_ms", &s.poll_ms }, D{ "failure_timeout_ms", &s.failure_timeout_ms },
-			    D{ "ask_again_ms", &s.ask_again_ms }, D{ "up_mbit", &s.up_mbit }, D{ "loss", &s.loss } })
+			    D{ "ask_again_ms", &s.ask_again_ms }, D{ "up_mbit", &s.up_mbit }, D{ "down_mbit", &s.down_mbit }, D{ "loss", &s.loss } })
 		if (name == d.name) {
 			*d.p = v;
 			return true;

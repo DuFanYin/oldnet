@@ -34,9 +34,18 @@ class MadeUp(unittest.TestCase):
             def counts(t, i):
                 return "\n".join(x.format(t=t, i=i) for x in (NET, PROTOCOL, STEPS)) + "\n"
 
+            # two checkpoints written: one name's bytes the same on two nodes, the other's not
             (d / "node0.log").write_text(counts(9.0, 0) + "   1.0 node 0: loaded shard 0 (layers 0-1, 0.10 GiB read) "
-                                                          "in 2.0 s\n")
-            (d / "node1.log").write_text("   1.0 node 1: WRONG partial sum\n" + counts(4.0, 1))
+                                                          "in 2.0 s\n"
+                                         "   2.0 node 0: checkpoint 0_1_3_1_0_2 (64 bytes, 00000000000000aa) written "
+                                         "in 0.001 s, 0 waiting\n"
+                                         "   2.1 node 0: checkpoint 0_1_3_1_0_18 (64 bytes, 00000000000000bb) written "
+                                         "in 0.001 s, 0 waiting\n")
+            (d / "node1.log").write_text("   1.0 node 1: WRONG partial sum\n" + counts(4.0, 1) +
+                                         "   2.0 node 1: checkpoint 0_1_3_1_0_2 (64 bytes, 00000000000000aa) written "
+                                         "in 0.001 s, 0 waiting\n"
+                                         "   2.1 node 1: checkpoint 0_1_3_1_0_18 (64 bytes, 00000000000000cc) written "
+                                         "in 0.001 s, 0 waiting\n")
             # the coordinator's lines, in the logs of the nodes that took its role: node 2's, then node 1's (the request
             # of requester 3, three nodes: the run's first)
             (d / "node2.log").write_text("   0.5 node 2: takes the coordinator's role over\n"
@@ -56,6 +65,8 @@ class MadeUp(unittest.TestCase):
         self.assertIn("recomputations 1\n", text)
         self.assertIn("the coordinator's role: taken by nodes 2, 1; shards assigned 1\n", text)
         self.assertIn("nodes' WRONG lines: 1 (first:    1.0 node 1: WRONG partial sum)", text)
+        self.assertIn("checkpoints written: 4 of 2 names, 1 DIFFERENT between nodes (first: 0_1_3_1_0_18: 64 bytes "
+                      "00000000000000bb on node 0; 64 bytes 00000000000000cc on node 1)", text)
         self.assertIn("nodes that ended by themselves: [1]", text)
         self.assertIn("nodes that did not write their counts when asked at the end (theirs below are older): 1", text)
         self.assertIn("node 1: \n", text + "\n")        # restarted, no shard lines: its line all the same

@@ -39,6 +39,26 @@ def out_of(d, k):
 RECOMPUTED = re.compile(r"node \d+: request (\d+)(/\d+)?: shard \d+ stalled: attempt")
 ASSIGNED = re.compile(r"node \d+: (?:request \d+: )?node \d+ to shard")
 BEGINS = re.compile(r"^\s*([\d.]+) node (\d+): takes the coordinator's role (?:of request \d+ )?over", re.M)
+# a checkpoint a node wrote into its storage (runtime/node/disk_storage.cpp): its name, its bytes and their digest
+WRITTEN = re.compile(r"checkpoint (\S+) \((\d+) bytes, ([0-9a-f]{16})\) written")
+
+
+def checkpoints_written(logs):
+    """The checkpoints the nodes wrote, by name: the same name's (a request's, a shard's, a step's) are the same bytes
+    whichever node packed them, or took them of another. Returns ok and the report's line"""
+    by_name = {}
+    for i, log in logs.items():
+        for name, size, dig in WRITTEN.findall(log):
+            by_name.setdefault(name, {}).setdefault((int(size), dig), []).append(i)
+    n = sum(len(v) for kinds in by_name.values() for v in kinds.values())
+    differ = {name: kinds for name, kinds in by_name.items() if len(kinds) > 1}
+    line = f"  checkpoints written: {n} of {len(by_name)} names, each name's the same bytes on every node"
+    if differ:
+        name, kinds = sorted(differ.items())[0]
+        line = (f"  checkpoints written: {n} of {len(by_name)} names, {len(differ)} DIFFERENT between nodes (first: "
+                f"{name}: " + "; ".join(f"{size} bytes {dig} on node{'s' * (len(v) > 1)} {fmt_list(sorted(set(v)))}"
+                                        for (size, dig), v in sorted(kinds.items())) + ")")
+    return not differ, line
 
 
 def coordinators_did(logs, N):
@@ -221,6 +241,9 @@ def report(a, d, prompts, want, seen):
         lines.append(f"  the coordinator's role: taken by node{'s' * (len(did['on']) > 1)} "
                      f"{', '.join(map(str, did['on']))}; shards assigned {did['assigns']}")
     lines.append(f"  nodes' WRONG lines: {len(wrong)}" + (f" (first: {wrong[0]})" if wrong else ""))
+    same, line = checkpoints_written(logs)
+    ok = ok and same
+    lines.append(line)
     if crashed:
         lines.append(f"  nodes that ended by themselves: {crashed} (see their logs)")
     if seen.get("oom"):
@@ -306,7 +329,7 @@ def seen_from_files(d, a):
     d = Path(d)
     started = {}
     for _, what, i in a.faults:
-        if what == "restart":
+        if what in ("restart", "wipe"):
             started[i] = started.get(i, 1) + 1
     mem = d / "mem.tsv"
     return {"took": took_from_requesters(d, len(a.prompt)), "took_from": "the requesters' logs",

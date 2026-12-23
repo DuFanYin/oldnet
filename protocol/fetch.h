@@ -12,29 +12,10 @@
 
 #include "protocol/datagram.h"
 #include "protocol/names.h"
+#include "protocol/pieces.h"
 
 namespace protocol {
 
-// the name a piece's value is asked by: a snapshot's, of any node's; one packed of a KV cache as it is, of no step
-inline Name asked_as(Name n)
-{
-	if (n.kind == Kind::snapshot) {
-		n.by = -1;
-		if (n.round == packed_round)
-			n.step = NONE;
-	}
-	return n;
-}
-
-struct Slot {			// a value coming in pieces
-	uint32_t total = 0;
-	std::vector<char> bytes;
-	std::vector<bool> have;
-	uint32_t missing = 0;
-	// a parity that came with more than one of its pieces missing (some may be on their way still), the latest: once
-	// all but one of them came, that one is made of it
-	std::optional<Piece> parity;
-};
 struct Fetch;
 struct Asked {
 	int32_t to = -1;	// the node it asks
@@ -73,7 +54,7 @@ private:
 // when it is other than it was (list); a name is looked at when it is to be asked: at once, and again a while after
 // it was last asked or a piece of it last came (due)
 struct Fetch {
-	std::map<Name, Slot> coming;	// each of a name asked (a snapshot's: the one node's it is asked of)
+	std::map<Name, Assembly> coming;	// each of a name asked
 	std::map<Name, Asked> asked;	// of each name listed (but one whose value came whole since: relist)
 	std::vector<Name> listed;	// what is wanted, as it was last listed
 	bool relist = true;		// a name listed is asked for no more: its value came whole. Listed again, it is asked anew
@@ -100,7 +81,7 @@ private:
 	std::list<Asked *> by_when;	// those asked: first those to be asked now, then by when each was last asked, the earliest first
 
 public:
-	Slot &comes(const Name &n)	// the pieces of n as they come: begun if none came yet
+	Assembly &comes(const Name &n)	// the pieces of n as they come: begun if none came yet
 	{
 		const auto [it, first] = coming.try_emplace(n);
 		if (first && notes)
@@ -118,7 +99,7 @@ public:
 	}
 	// a piece of a value it asked for, come of node `of`: false, not one, or it came before; whole: the value, once every piece came.
 	// A parity (Piece::parity) is the one piece missing of its run, as if that piece came; with none missing it is
-	// nothing (false), with several it is kept (Slot::parity). A window half come is asked on at once, the rest and
+	// nothing (false), with several it is kept (Assembly::parity). A window half come is asked on at once, the rest and
 	// as much again; last_once: but not a value's last window, which has nothing past it to ask for
 	// (Settings::last_window_once)
 	bool take(const Piece &p, int32_t of, uint64_t now, std::optional<std::vector<char>> &whole, bool last_once);

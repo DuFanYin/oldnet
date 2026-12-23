@@ -21,7 +21,7 @@ Datagram full()
 	d.from = 37;
 	d.stamp = Stamp{ Life{ 3, 0xdeadbeef }, 123456789012ULL };
 	d.echo = Stamp{ Life{ 2, 0x01234567 }, 98765432101ULL };
-	d.self = Self{ 300, true, false, true, 5, 4000000 };
+	d.self = Self{ 300, true, false, true, 5, 4000000, OffLayout{ 5, { 301, 7 }, true } };	// (its storage not as the layout has it)
 	Section s;
 	s.lane = 1;
 	s.told = Told{ Admission{ 4, r1 }, true, 12, 8, 16, Attempt{ 3, 8 }, 10 };
@@ -44,7 +44,7 @@ Datagram full()
 	d.holders = { Guest{ 37, 299 } };
 	d.asking = true;
 	d.asks = { Ask{ part_name(r1, 300, 41, 12), 896, 65536 }, Ask{ slice_name(sum_name(r1, 18, 7, 12), 15), 0, 0 },
-		   Ask{ snapshot_name(r1, 300, 8, 2), 1792, 0 }, Ask{ handed_name(r1, 2, 12), 0, 262144, true } };
+		   Ask{ snapshot_name(r1, 300, 8), 1792, 0 }, Ask{ handed_name(r1, 2, 12), 0, 262144, true } };
 	return d;
 }
 
@@ -90,7 +90,7 @@ TEST(datagram_round_trip)
 	CHECK(header_size(head) <= header_most && header_size(head) == encode(d, group).size() - piece_bytes);
 	// ... whatever the terms: checkpoints a step apart with many steps in flight, a record tells of as many as fit
 	const RequestTerms close{ 16, 32, 1 };
-	CHECK(stored_steps_most(layout, close) == 18 && stored_bytes_of((size_t)layout.store + 1, 18) <= stored_room);
+	CHECK(stored_steps_most(layout, close) == 15 && stored_bytes_of((size_t)layout.store + 1, 15) <= stored_room);
 	stored.clear();
 	for (int c = stored_steps_most(layout, close); c > 0; c--)
 		for (int32_t q = 300; q <= 300 + layout.store; q++)
@@ -203,7 +203,7 @@ TEST(datagram_request)
 	CHECK(b.size() == 20 + 16 && decode_request(b, back) && back == r);
 	CHECK(!decode_request(std::vector<char>(b.begin(), b.end() - 1), back) && !decode_request({}, back));
 	CHECK(part_name(r1, 3, 41, 12).str() == "A(3,41,12)" && slice_name(sum_name(r1, 1, 254, 4), 2).str() == "S(1,254,4)/2" &&
-	      token_name(r1, 5).str() == "Y(5)" && snapshot_name(r1, 3, 8, 2).str() == "X(3,8,2)");
+	      token_name(r1, 5).str() == "Y(5)" && snapshot_name(r1, 3, 8).str() == "X(3,8)");
 }
 
 // a lane as it is told, a lattice: of two admissions the later whole (a later epoch; of one epoch, the greater request),
@@ -301,4 +301,30 @@ TEST(datagram_group)
 	m = times;
 	m.tick += 1;
 	CHECK(group_identity(layout, terms, m) == group);
+}
+
+// A piece of a snapshot or of a shard's weights alone in its datagram: the group's other identity, the name, where the
+// piece is of how many bytes, and its bytes, a whole piece's within a datagram. Neither kind of datagram is read as the
+// other, nor one of another group, nor one cut short of its header or with bytes past its value's end
+TEST(datagram_of_a_piece_alone)
+{
+	const Name snap = snapshot_name(r1, 300, 12);
+	const std::vector<char> value(5000, 'x');
+	Piece back;
+	for (const Piece &p : { piece_at(snap, value, 0), piece_at(snap, value, 4480), parity_at(snap, value, 0, 4), piece_at(weights_name(3, 9), std::vector<char>{}, 0) }) {
+		const std::vector<char> b = encode_bulk(p, group);
+		CHECK(b.size() == bulk_head_bytes + p.bytes.size() && b.size() <= datagram_bytes);
+		CHECK(decode_bulk(b, group, back) && back == p);
+		Datagram d;
+		CHECK(!decode(b, group, d) && !decode_bulk(b, group + 1, back));
+	}
+	Datagram d = full();
+	CHECK(!decode_bulk(encode(d, group), group, back));
+	std::vector<char> b = encode_bulk(piece_at(snap, value, 4480), group);
+	for (size_t n : { (size_t)0, (size_t)3, bulk_head_bytes - 1 }) {
+		std::vector<char> cut(b.begin(), b.begin() + (long)n);
+		CHECK(!decode_bulk(cut, group, back));
+	}
+	b.push_back(0);	// (the value's last piece, and a byte more)
+	CHECK(!decode_bulk(b, group, back));
 }

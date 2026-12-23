@@ -63,9 +63,9 @@ ORDER = {
     # node heard, the value graph and the coordinator's judgements over it, what a node holds at most; the requester
     # and the node (its process, a request's run on it, what it takes of others and gives them, catching up, the
     # checkpoints it keeps of other shards, the coordinator's role)
-    "protocol": ("layout", "names", "request_steps", "bytes", "reduce", "settings", "io", "residence", "checkpoints", "values", "datagram", "uplink", "fetch", "give",
+    "protocol": ("layout", "names", "request_steps", "bytes", "reduce", "settings", "io", "residence", "checkpoints", "values", "datagram", "pieces", "uplink", "fetch", "give",
                  "evidence", "graph", "peers", "rules", "role", "memory", "requester", "node", "node_run", "node_fetch", "node_give",
-                 "node_slices", "node_subscribe", "node_catch_up", "node_copies", "node_coordinator"),
+                 "node_slices", "node_subscribe", "node_checkpoints", "node_catch_up", "node_coordinator"),
     "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "budget"),
     "simulator/cluster": ("event_queue", "rng", "config", "fake_model", "world", "reference", "network", "machine",
                           "storage", "compute", "simulated_cluster", "faults"),

@@ -117,7 +117,9 @@ public:
 	const Layout &layout;
 	const Terms terms;
 	const ModelShape::Stage &shape(int g) const { return terms.model.stages[(size_t)g]; }	// the model's, of stage g
-	int32_t ranges(int32_t q) const { return terms.ranges(layout.stage(q)); }	// the ranges shard q's weights go in
+	// how many bytes what a storage holds is, whole (in_storage: a shard's weights, a stage's tables), and its ranges
+	uint64_t stored_bytes(const Name &n) const { return n.kind == Kind::weights ? shape(layout.stage(n.at)).shard_bytes : shape(n.at).tables_bytes; }
+	int32_t ranges(const Name &n) const { return terms.ranges_of(stored_bytes(n)); }
 
 	int LAST() const { return layout.G - 1; }
 	std::vector<int32_t> shards_of(int g) const
@@ -134,16 +136,16 @@ public:
 	// ... and the stage whose parts a step of stage g adds at all-reduce j
 	int added_stage(int g, uint8_t j) const { return j == handoff_round ? g - 1 : g; }
 
-	// the recipe of step i of a request on shard q, for `node` (which holds the tables its stage reads, or takes their
-	// rows): its all-reduces are the stage before's handoff, those a step of q's stage waits at as the model on the
-	// layout has them (ModelShape::Stage::allreduces), and the head's
-	Recipe recipe(const RequestId &request, const RequestSteps &steps, int32_t q, int32_t node, int32_t i) const;
+	// the recipe of step i of a request on shard q, for `node` (which holds the tables its stage reads, as it says of
+	// its storage, or takes their rows): its all-reduces are the stage before's handoff, those a step of q's stage waits
+	// at as the model on the layout has them (ModelShape::Stage::allreduces), and the head's
+	Recipe recipe(const RequestId &request, const RequestSteps &steps, int32_t q, int32_t node, const OffLayout &storage, int32_t i) const;
 	MadeOn made_on(const Name &n) const;
-	// a value made when it is asked for, whatever step its maker is at: the tables' rows, a shard's weights, the head's
-	// part of a shard of a stage before the last
+	// a value made when it is asked for, whatever step its maker is at: the tables' rows, what a storage holds (a
+	// shard's weights, a stage's tables), the head's part of a shard of a stage before the last
 	bool made_when_asked(const Name &n) const
 	{
-		return n.kind == Kind::rows || n.kind == Kind::weights || (n.kind == Kind::part && n.round == head_round && layout.stage(n.at) != LAST());
+		return n.kind == Kind::rows || in_storage(n) || (n.kind == Kind::part && n.round == head_round && layout.stage(n.at) != LAST());
 	}
 	// Two values are made at one point of a step by the nodes of one stage: parts (or their slices) of one all-reduce;
 	// a part of the handoff and what the stage hands on; slices of one sum. One of them come, the others were made too
@@ -162,8 +164,9 @@ public:
 		return j != head_round && device::allreduce_in_slices(profile.up_mbit, (double)profile.trip_ns / 1e6, layout.P, whole, own, j == handoff_round);
 	}
 
-	// what a node of stage g that holds no tables of it takes of another for step i (none: it reads its own, or none)
-	bool takes_rows(int node, int g) const { return layout.reads_tables(g) && !layout.holds_tables(node, g); }
+	// what a node of stage g that holds no tables of it (as it says of its storage) takes of another for step i (none:
+	// it reads its own, or none)
+	bool takes_rows(int node, const OffLayout &storage, int g) const { return layout.reads_tables(g) && !layout.holds_tables(node, storage, g); }
 
 	// Node x is on shard q, as the coordinator or the node itself tells (-1, or its home: on no other). A node on a
 	// shard not its home is a guest of it: on the shard's list after those whose home it is, and on its home's all the
@@ -205,19 +208,21 @@ public:
 	// nodes of the other shards (a slice: of the shard of its rank); a sum's slice, every node of the shard of its rank,
 	// for the stage's others. All have it soonest when no node's link up carries it twice while another's carries it to
 	// none, so each asker takes it of another: the k-th node on its shard, of the k-th node on the shard that makes it
-	// (what a stage hands on, a token: the shard of the asker's own rank). By the layout alone, so every asker works
+	// (what a stage hands on, a token: the shard of the asker's own rank). A range of a shard's weights is in several
+	// storages alike: the ranges a node pulls at once are each of another of them, in turn from the asker's own place,
+	// so that they come over as many links up. By the layout alone, so every asker works
 	// out the same pairing with no word between them. -1: none (a value any one node holds, or one it makes itself)
 	int32_t counterpart(const Name &n, int32_t shard, int32_t asker) const;
 
-	// what a node holds by its record r (from: the node, which says s of itself; told: what it was told of the lane r is
+	// what a node holds by its record r (s: what it says of itself; told: what it was told of the lane r is
 	// of; K: the retention): what it made of the steps after its KV cache's since, and with the KV caches it let go of
 	// (LaneRecord::made: the spec's HeldBelieved counts a value wherever its node is now), within retention, in the
 	// attempt it follows. Never more than it holds; less when it holds a value its record does not show (a part it took
 	// of another)
-	bool holds(int32_t from, const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const;
+	bool holds(const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const;
 	// ... or makes it, by its record: it can go on by computing (can_progress), and the value is of a step after the one
-	// it works from, of the stage or shard it is on (a sum's slice: of the shard of its rank); a checkpoint of its shard
-	// it has yet to come to; what it makes on demand: the head's part of its shard, the tables' rows, a shard's weights.
+	// it works from, of the stage or shard it is on (a sum's slice: of the shard of its rank); its shard's KV cache as it
+	// has it next between two steps; what it makes on demand: the head's part of its shard, the tables' rows, a shard's weights.
 	// Neither holding nor making it, it has nothing to give of it as it stands
 	bool makes(int32_t from, const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const;
 	// ... and soon: on demand; or of a step no more than steps_asked_ahead past the one it works from, the steps whose

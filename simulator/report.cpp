@@ -28,7 +28,7 @@ void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &
 		if (sim.takes_part(n)) {
 			alive++;
 			for (int g : l.table_stages)
-				held_by[(size_t)g] = held_by[(size_t)g] || l.holds_tables(n, g);
+				held_by[(size_t)g] = held_by[(size_t)g] || sim.nodes[(size_t)n].store.tables.count(g);
 			most = std::max(most, sim.nodes[(size_t)n].store.shards.size());
 			for (int q : sim.nodes[(size_t)n].store.shards)
 				has[(size_t)q] = 1;

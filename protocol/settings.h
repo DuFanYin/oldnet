@@ -57,6 +57,7 @@ struct Settings {
 	double failure_timeout_ms = chosen::failure_timeout_ms;	// asked and not heard of this long: absent. The one time that judges a fault
 	double ask_again_ms = 50;	// a value still missing is asked of another node after this long (derive_times)
 	double up_mbit = 20;		// the node's link up, Mbit/s: what it gives leaves no faster (derive_times: the network's)
+	double down_mbit = 100;		// ... and down: what it takes of several nodes at once comes no faster (derive_times)
 	int retention_steps = chosen::retention_steps;	// K: a value of step i is kept while i > the low watermark - K
 	int steps_in_flight = chosen::steps_in_flight;	// a node computes step i only while i <= the low watermark + this
 	int chunk_len = 8;		// tokens in a chunk of a prompt
@@ -102,12 +103,17 @@ struct RequestTerms {
 	int checkpoint_every = chosen::checkpoint_every;	// E: checkpoints at the prompt's last step and every E steps after (0: none)
 };
 
-// The condition of a link: a datagram's way over it at its longest, the rate up, and how many of the datagrams are
-// lost. The link's profile's, the same to every peer, until a node measures the link to each
+// The condition of a link: a datagram's way over it at its longest, the rates up and down, and how many of the
+// datagrams are lost. The link's profile's, the same to every peer, until a node measures the link to each
 struct Link {
 	uint64_t trip_ns = ms_ns(24);
 	double up_mbit = 20;
 	double loss = 0.001;
+	double down_mbit = 100;
+	// how many nodes' links up one link down takes at once: what is in a storage of several nodes (a shard's weights,
+	// in ranges) is taken of so many of them at a time, and comes as fast as the link down lets it. Two at least:
+	// of one node too, a range is on its way while the one before is written
+	int givers_at_once() const { return std::max(2, (int)(down_mbit / up_mbit)); }
 };
 
 // the pieces a parity is of at most: what a datagram's one byte says, beside "no piece" and "a piece" (Piece::parity)
@@ -135,6 +141,9 @@ struct ModelShape {
 		// the bytes of the weights of a shard of the stage as a storage holds them: what a node pulls of the nodes
 		// that hold it, in ranges (W(q, r)), when its own storage does not
 		uint64_t shard_bytes = 0;
+		// ... and of the tables the stage reads (0: it reads none): pulled alike, in ranges (T(g, r)), by a node whose
+		// storage is to hold them and does not
+		uint64_t tables_bytes = 0;
 		bool operator==(const Stage &) const = default;
 	};
 	ModelShape() = default;		// of no stage: a model nobody runs
@@ -160,8 +169,10 @@ struct Terms {
 	// completes one by the copies, the nodes that keep them go by the same). Off, a request is as right and only slower
 	bool allreduce_slices = true, checkpoint_copies = true;
 	ModelShape model;		// the model's shape on the layout, a stage of the layout each
-	// the ranges the weights of a shard of stage g go in
-	int32_t ranges(int g) const { return (int32_t)((model.stages[(size_t)g].shard_bytes + range_bytes - 1) / range_bytes); }
+	// the ranges so many bytes go in; those of the weights of a shard of stage g, and of the tables stage g reads
+	int32_t ranges_of(uint64_t bytes) const { return (int32_t)((bytes + range_bytes - 1) / range_bytes); }
+	int32_t ranges(int g) const { return ranges_of(model.stages[(size_t)g].shard_bytes); }
+	int32_t table_ranges(int g) const { return ranges_of(model.stages[(size_t)g].tables_bytes); }
 };
 
 // The switches: one an optimization, a node's own (another's may be otherwise), each off leaves a request as right and
@@ -183,6 +194,9 @@ struct Timing {
 	// said: three of the periods at which its asker says it again, which is the group's poll period on either side. So
 	// the two ends go by one number, and two sayings lost in a row leave the ask where it is, whatever the timeout
 	uint64_t asks_kept_for() const { return 3 * poll; }
+	// How fast the low watermark moves is counted over this many poll periods (Node::pace): whole steps, so off by a
+	// step at most, over a time in which several go by
+	static constexpr int pace_periods = 4;
 	// ---- the device's
 	uint64_t late = ms_ns(1);	// a call the node asks for at a time (Node::link_free_at) comes this long after it at most
 	// ---- by the peer

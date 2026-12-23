@@ -129,9 +129,9 @@ RunPlan read_plan(const std::string &path)
 		} else if (k == "stage") {
 			int g = -1;
 			protocol::ModelShape::Stage s;
-			std::string weights, history, handoff, allreduces, rest;
-			in >> g >> weights >> s.shard_bytes >> history >> s.rows_history >> handoff >> s.handoff.own >> s.handoff.added >> allreduces;
-			bool ok = !in.fail() && g >= 0 && weights == "weights" && history == "history" && handoff == "handoff" && allreduces == "allreduces" && s.rows_history >= 0;
+			std::string weights, tables_word, history, handoff, allreduces, rest;
+			in >> g >> weights >> s.shard_bytes >> tables_word >> s.tables_bytes >> history >> s.rows_history >> handoff >> s.handoff.own >> s.handoff.added >> allreduces;
+			bool ok = !in.fail() && g >= 0 && weights == "weights" && tables_word == "tables" && history == "history" && handoff == "handoff" && allreduces == "allreduces" && s.rows_history >= 0;
 			while (ok && in >> rest) {
 				protocol::AllreduceBytes a;
 				char *end = nullptr;

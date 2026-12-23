@@ -59,6 +59,9 @@ struct FakeComputeData {
 	bool mute = false;			// the mute fault: a snapshot copied is never given
 	bool busy = false, loading = false;
 	bool ok = false;			// its shard loaded: it computes on its shard (the oracle's fact)
+	// ... with the tables its stage reads in the storage then: it reads a step's rows itself (else they come with the
+	// step, of a storage that holds them: another node's, or its own since)
+	bool tables_loaded = false;
 	uint64_t stretch = 0, load_no = 0;	// stale timers do nothing
 	uint32_t running = 0;			// busy: the run whose stretch is computed, and its step
 	uint64_t running_no = 0;
@@ -75,7 +78,8 @@ public:
 	void compute(protocol::StepJob &&j) override;
 	void head(const protocol::RunId &run, int32_t step, std::vector<char> &&input) override;
 	void allreduce_in(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, protocol::AllreduceInput &&in) override;
-	void forget(uint32_t run_no) override;
+	void drop_kv_cache(uint32_t run_no) override;
+	void run_over(uint32_t run_no) override;
 	void snapshot(const protocol::RunId &run, uint32_t kv_cache_version) override;
 	void restore(const protocol::RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) override;
 	void load(int shard, uint32_t load_epoch) override;

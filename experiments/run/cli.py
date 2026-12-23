@@ -93,8 +93,8 @@ def parser():
     ap.add_argument("--n-gen", type=int, default=32)
     ap.add_argument("--threads", type=int, default=1, help="compute threads a node")
     ap.add_argument("--set", action="append", default=[], help="a protocol setting: name=value (repeat)")
-    ap.add_argument("--fault", action="append", default=[], help="kill:I@T, restart:I@T, stop:I@T1-T2 (I: a node "
-                    "or a set, 0-3,7)")
+    ap.add_argument("--fault", action="append", default=[], help="kill:I@T, restart:I@T, wipe:I@T (started again, its "
+                    "storage emptied), stop:I@T1-T2 (I: a node or a set, 0-3,7)")
     ap.add_argument("--stops", action="store_true", help="the faults leave a shard no node can serve: every "
                     "request must end at --timeout with the reference's first tokens")
     ap.add_argument("--start", action="append", default=[], metavar="K@T",
@@ -366,7 +366,8 @@ def check_budget(a, d):
 
 
 def faults(specs, N):
-    """[(t, what, node)] in time order: what is kill, restart, stop or cont"""
+    """[(t, what, node)] in time order: what is kill, restart, wipe (started again with its storage emptied), stop
+    or cont"""
     ev = []
     for f in specs:
         kind, _, rest = f.partition(":")
@@ -378,12 +379,12 @@ def faults(specs, N):
             if kind == "stop":
                 t1, _, t2 = when.partition("-")
                 ev += [(float(t1), "stop", i) for i in ids] + [(float(t2), "cont", i) for i in ids]
-            elif kind in ("kill", "restart"):
+            elif kind in ("kill", "restart", "wipe"):
                 ev += [(float(when), kind, i) for i in ids]
             else:
                 sys.exit(f"{PROG}: unknown fault {f}")
         except ValueError:
-            sys.exit(f"{PROG}: --fault {f}: kill:I@T, restart:I@T, stop:I@T1-T2 (I: a node or a set, 0-3,7)")
+            sys.exit(f"{PROG}: --fault {f}: kill:I@T, restart:I@T, wipe:I@T, stop:I@T1-T2 (I: a node or a set, 0-3,7)")
         bad = [i for i in ids if not 0 <= i < N]
         if bad:
             sys.exit(f"{PROG}: --fault {f}: no node {bad[0]} of {N}")

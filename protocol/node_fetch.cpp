@@ -58,10 +58,8 @@ std::vector<Node::Want> Node::routes(const Lane &l, const Need &g) const
 		break;
 	case Of::copies: want_copies(l, out); break;
 	case Of::kv_cache:
-		if (const KvCacheChoice t = kv_cache_to_take(l); t.current)
-			out.push_back(Want{ packed_name(request, res.shard, NONE, -1) });
-		else if (t.step >= 0 && !snapshot_held(l, res.shard, t.step) && !stores(l, res.shard, t.step))
-			out.push_back(Want{ snapshot_name(request, res.shard, t.step, -1) });
+		if (const int32_t c = kv_cache_to_take(l).step; c >= 0 && !snapshot_held(l, res.shard, c) && !stores(l, res.shard, c))
+			out.push_back(Want{ snapshot_name(request, res.shard, c) });
 		break;
 	case Of::round: want_round(l, out, g.round); break;
 	case Of::value: want(l, out, g.name); break;
@@ -117,7 +115,7 @@ const std::vector<Node::Want> &Node::wants_kept(Lane &l, const std::vector<Peers
 	Run &run = *l.run;
 	Wanted &w = run.wanted;
 	const Wanted::Key key{ run.req.has_value(), res.shard, res.loaded, role_.has_value(), l.told, run.work.kv.cache, run.work.kv.step ? run.work.kv.step->i : NONE,
-			       run.work.kv.step ? run.work.kv.step->waiting : -1, run.out.jobs_changed, run.cps.changes(), peers.placed };
+			       run.work.kv.step ? run.work.kv.step->waiting : -1, run.work.kv.too_late, run.out.jobs_changed, run.cps.changes(), peers.placed };
 	const std::vector<Name> &held = run.held_changed;
 	const std::vector<Name> coming = std::exchange(run.in.noted, {});
 	bool other = false;
@@ -163,9 +161,10 @@ const std::vector<Node::Want> &Node::wants_kept(Lane &l, const std::vector<Peers
 	return w.all;
 }
 
+// (what it makes itself when asked, it asks of no one: a step's rows of the tables its own storage holds)
 void Node::want(const Lane &l, std::vector<Want> &out, const Name &n, int32_t hint) const
 {
-	if (!held(l, n))
+	if (!held(l, n) && !makes_on_demand(l, n))
 		out.push_back(Want{ n, hint });
 }
 
@@ -238,9 +237,9 @@ void Node::want_round(const Lane &l, std::vector<Want> &out, const Round &a) con
 
 // ---- of whom
 
-// The nodes a value is asked of: its candidates by the layout; of a checkpoint, the nodes on its shard, those whose
+// The nodes a value is asked of: its candidates by the layout; of a snapshot, the nodes on its shard, those whose
 // record says their storage holds it, and those the layout has store its shard's weights (which keep the shard's
-// checkpoints off it: node_copies.cpp); of the request, any node that said it has it (once had, it has it: what it said
+// checkpoints off it: node_checkpoints.cpp); of the request, any node that said it has it (once had, it has it: what it said
 // first will do); and the hint. But itself, and a requester not heard yet (its address comes with what it sends)
 std::vector<int32_t> Node::candidates(const Want &w, const Lane *l) const
 {
@@ -248,14 +247,13 @@ std::vector<int32_t> Node::candidates(const Want &w, const Lane *l) const
 	std::vector<int32_t> xs;
 	if (n.kind == Kind::snapshot) {
 		xs = graph.nodes_on(n.at);
-		if (n.round != packed_round && l)
+		if (l)
 			for (const auto &[x, e] : peers.ev.seen)
 				if (const LaneRecord *r = layout.is_node(x) ? fresh_record(x, *l) : nullptr;
 				    r && std::find(r->stored.begin(), r->stored.end(), std::pair<int32_t, int32_t>{ n.at, n.step }) != r->stored.end())
 					xs.push_back(x);
-		if (n.round != packed_round)
-			for (int32_t x : graph.candidates(weights_name(n.at, 0)))
-				xs.push_back(x);
+		for (int32_t x : graph.candidates(weights_name(n.at, 0)))
+			xs.push_back(x);
 	} else {
 		xs = graph.candidates(n).list();
 		if (n.kind == Kind::request && l)
@@ -294,20 +292,12 @@ uint32_t Node::place() const
 }
 
 // Whether node x gives a value by its record, and its rank among those that do ({ 0, 0 }: it does not): it holds it.
-// Those alike are asked by the asker's place (Evidence::classified), whatever their records say of how far each is. But
-// its shard's KV cache as it is, of a node more than a step past its own: one that can be spared first (packing it holds
-// no one up), then the farthest on by what it said (it is at least there: any of them will do, and one node gives it)
+// Those alike are asked by the asker's place (Evidence::classified), whatever their records say of how far each is. A
+// snapshot is held on its shard and off it (the storages that keep the shard's checkpoints): of one off it first, whose
+// link up carries no step's values
 std::pair<int, int32_t> Node::gives(int32_t x, const Entry &e, const Name &n, const Lane *l) const
 {
-	if (!holds(x, e, n, l))
-		return { 0, 0 };
-	if (n.kind != Kind::snapshot || n.round != packed_round)
-		return { 1, 0 };
-	const LaneRecord *r = l && layout.is_node(x) ? fresh_record(x, *l) : nullptr;
-	const int32_t mine = l->run->work.kv.cache;
-	if (!r || (mine != NONE && r->cache <= mine + 1))
-		return { 0, 0 };
-	return { 1, (e.self.spare ? 1 << 30 : 0) + r->cache };
+	return { holds(x, e, n, l) ? 1 : 0, n.kind == Kind::snapshot && !graph.listed_on(x, n.at) ? 1 : 0 };
 }
 
 bool Node::holds(int32_t x, const Entry &e, const Name &n, const Lane *l) const
@@ -316,13 +306,10 @@ bool Node::holds(int32_t x, const Entry &e, const Name &n, const Lane *l) const
 		const Told *t = e.said.empty() ? nullptr : &e.said.front().told;
 		return t && t->request() == n.request && (n.kind == Kind::request || (n.kind == Kind::token && n.step < t->collected));
 	}
-	Name m = n;
-	if (m.kind == Kind::snapshot)
-		m.by = x;	// as x has it
 	if (!l)
-		return graph.holds(x, e.self, at_start, Told{}, terms.request.retention_steps, m);
+		return graph.holds(e.self, at_start, Told{}, terms.request.retention_steps, n);
 	const Heard *h = peers.ev.fresh_said(x, e, l->k, now);
-	return h && h->told.admission == l->told.admission && graph.holds(x, e.self, h->rec, l->told, l->terms.retention_steps, m);
+	return h && h->told.admission == l->told.admission && graph.holds(e.self, h->rec, l->told, l->terms.retention_steps, n);
 }
 
 // ---- asked, and taken
@@ -336,9 +323,18 @@ void Node::ask()
 	auto listed = [](const Fetch &f, const std::vector<Want> &ws) {
 		return std::equal(ws.begin(), ws.end(), f.listed.begin(), f.listed.end(), [](const Want &w, const Name &n) { return w.name == n; });
 	};
-	std::vector<Want> weights;	// its shard's, pulled into its storage
-	for (const Name &n : res.lacked())
-		weights.push_back(Want{ n });
+	// its shard's weights, or a stage's tables, pulled into its storage: as many ranges at once as nodes that answer say
+	// their storage holds them, and as its link down takes (Link::givers_at_once)
+	std::vector<Want> weights;
+	if (res.pulled) {
+		int storing = 0;
+		const Name &any = res.pulled->unit;
+		for (int32_t x : graph.candidates(any))
+			if (const Entry *e = x == id ? nullptr : peers.ev.answering_entry(x, now); e && makes(x, *e, any, nullptr))
+				storing++;
+		for (const Name &n : res.lacked(std::clamp(storing, 2, terms.link.givers_at_once())))
+			weights.push_back(Want{ n });
+	}
 	ask_for(weights_in, weights, listed(weights_in, weights), nullptr, o);
 	// the nodes of which what is heard is other than when it last settled: as they said, or by time alone
 	std::vector<Peers::Changed> heard = std::exchange(peers.changed, {});
@@ -375,18 +371,6 @@ void Node::ask()
 	}
 }
 
-namespace {
-
-// the name as it is asked of node x: a snapshot's, that node's (a node's packing is its own)
-Name asked_of(Name n, int32_t x)
-{
-	if (n.kind == Kind::snapshot)
-		n.by = x;
-	return n;
-}
-
-}	// namespace
-
 // Asked once: what else waits at a maker an ask is said to goes with it. That datagram names every ask waiting at the
 // node: once the node echoes it, it has them all (Evidence::told_asks). What waits at a node is every ask left with it
 // (said) but those said this time by their windows; they go in the order they were asked for
@@ -398,7 +382,7 @@ void Node::ask_waiting(AsksOut &o)
 	if (makers.empty())
 		return;
 	struct Waiting {
-		Name name;	// as it is asked of that node
+		Name name;
 		Asked *asked;
 		Fetch *fetch;
 		int lane;
@@ -411,7 +395,7 @@ void Node::ask_waiting(AsksOut &o)
 				as.push_back(&a);
 		std::sort(as.begin(), as.end(), [](const Asked *a, const Asked *b) { return a->place() < b->place(); });
 		for (Asked *a : as)
-			waits[a->to].push_back({ asked_of(g.fetch->listed[a->place()], a->to), a, g.fetch, g.lane });
+			waits[a->to].push_back({ g.fetch->listed[a->place()], a, g.fetch, g.lane });
 	}
 	for (const auto &[x, ws] : waits)
 		for (const Waiting &w : ws) {
@@ -631,8 +615,7 @@ void Node::ask_for(Fetch &f, const std::vector<Want> &ws, bool same, const Lane 
 		// (Ask::ready: given if held, else nothing kept of the ask nor made for it). Each period of its counterpart and
 		// the nodes of its own shard, which take what it takes and are the likeliest to hold it, and of one more of its
 		// other candidates, in the value's turn. So a node that holds the value and whose record does not say so is
-		// found, as it is by the search when no ask is kept. (A snapshot is its packer's own, and comes of one node: a
-		// candidate for one is asked of itself, and its record says what its storage holds)
+		// found, as it is by the search when no ask is kept
 		auto look_on = [&](uint32_t off, uint32_t len) {
 			if (taken || w.holds_up == HoldsUp::not_yet)
 				return;
@@ -640,11 +623,7 @@ void Node::ask_for(Fetch &f, const std::vector<Want> &ws, bool same, const Lane 
 			if (now - std::max(since, a.probed_at) < times.poll)
 				return;
 			a.probed_at = now;
-			auto look = [&](int32_t o) {
-				Datagram &to = datagram_to(o);
-				if (w.name.kind != Kind::snapshot)
-					to.asks.push_back(Ask{ w.name, off, len, true });
-			};
+			auto look = [&](int32_t o) { datagram_to(o).asks.push_back(Ask{ w.name, off, len, true }); };
 			std::vector<int32_t> rest;
 			for (int32_t o : xs)
 				if (o == x)
@@ -658,16 +637,8 @@ void Node::ask_for(Fetch &f, const std::vector<Want> &ws, bool same, const Lane 
 				look(o);
 			}
 		};
-		// a snapshot comes of one node: its pieces of another go (a node's packing is its own)
-		Name name = w.name;
-		auto slot = f.coming.find(name);
-		if (name.kind == Kind::snapshot) {
-			name.by = x;
-			f.comes_no_more([&](const auto &kv) { return kv.first.by != x && asked_as(kv.first) == w.name; });
-			slot = std::find_if(f.coming.begin(), f.coming.end(), [&](const auto &kv) { return asked_as(kv.first) == w.name; });
-			if (slot != f.coming.end())
-				name = slot->first;	// packed as its KV cache was: of the step it came with
-		}
+		const Name &name = w.name;
+		const auto slot = f.coming.find(name);
 		// it waits at x to be made (no piece of it came: one that came says the value is there, and what is missing of it is
 		// asked for, by its pieces, once none came for a while: Fetch::take), x has heard it, and none for no longer than a
 		// poll period; and it has nothing new to say
@@ -681,20 +652,9 @@ void Node::ask_for(Fetch &f, const std::vector<Want> &ws, bool same, const Lane 
 		const uint32_t window = times.window(peers.ev.link(x));
 		uint32_t off = 0;
 		std::vector<Ask> gaps;
-		if (slot != f.coming.end()) {
-			const std::vector<bool> &h = slot->second.have;
-			size_t k = (size_t)(std::find(h.begin(), h.end(), false) - h.begin());
-			off = (uint32_t)k * piece_bytes;
-			const size_t end = std::min(h.size(), ((size_t)off + window + piece_bytes - 1) / piece_bytes);
-			while (k < end && gaps.size() < 16) {
-				size_t e = k;
-				while (e < end && !h[e])
-					e++;
-				gaps.push_back(Ask{ name, (uint32_t)k * piece_bytes, (uint32_t)(e - k) * piece_bytes });
-				for (k = e; k < end && h[k]; k++) {
-				}
-			}
-		}
+		if (slot != f.coming.end())
+			for (const auto &[at, len] : slot->second.gaps(window, off))
+				gaps.push_back(Ask{ name, at, len });
 		if (gaps.empty())
 			gaps.push_back(Ask{ name, off, window });
 		a.to = x;
@@ -710,31 +670,44 @@ void Node::ask_for(Fetch &f, const std::vector<Want> &ws, bool same, const Lane 
 }
 
 // a piece goes to who lacks its value, by its name: the shard it pulls, a lane whose request it is of, the request the
-// coordinator takes in; one of a request in no lane here goes nowhere
-void Node::take(const Piece &p, int32_t from)
+// coordinator takes in; one of a request in no lane here goes nowhere. Whether there is anything to settle for: its
+// value came whole, or the window asked of it came half and is to be asked on now; a piece more of a value not whole
+// is nothing else the node decides by
+bool Node::take(const Piece &p, int32_t from)
 {
 	counts_.pieces_in++;
-	bool taken = false;
+	bool taken = false, settles = false;
 	std::optional<std::vector<char>> whole;
+	const auto into = [&](Fetch &f) {
+		whole.reset();
+		if (!f.take(p, from, now, whole, switches.last_window_once))
+			return false;
+		taken = true;
+		const auto a = f.asked.find(p.name);
+		settles = settles || whole || (a != f.asked.end() && a->second.at() == 0);
+		return true;
+	};
 	if (!p.name.request) {
-		taken = weights_in.take(p, from, now, whole, switches.last_window_once);
+		into(weights_in);
 		if (whole)
 			res.put(p.name, std::move(*whole), store);
 	}
 	for (Lane &l : lanes_)
 		if (p.name.request && l.run && l.told.request() == p.name.request && !held(l, p.name)) {
-			whole.reset();
-			taken = l.run->in.take(p, from, now, whole, switches.last_window_once) || taken;
+			if (into(l.run->in) && p.name.kind == Kind::snapshot && p.name.at == res.shard) {	// how many bytes one is
+				l.run->snapshot_of = res.shard;
+				l.run->snapshot_bytes = p.total;
+			}
 			if (whole)
 				put(l, p.name, std::move(*whole));
 		}
 	if (role_ && role_->intake && role_->intake->request == p.name.request) {
-		whole.reset();
-		taken = role_->intake->fetch.take(p, from, now, whole, switches.last_window_once) || taken;
+		into(role_->intake->fetch);
 		if (whole && !whole->empty())	// (an empty one is none: it is asked for again)
 			role_->intake->values.put(request_name(role_->intake->request), std::move(*whole), Values::Kept::run);
 	}
 	counts_.pieces_unused += !taken;
+	return settles;
 }
 
 }	// namespace protocol

@@ -24,7 +24,8 @@ class Role {
 public:
 	// node `id` takes the role over at `now`: every node is told at once, so that it is heard before another would take
 	// the role over
-	Role(int32_t id, const Layout &layout, const Terms &terms, const Evidence &ev, const Graph &graph, NodeNetwork &net, uint64_t now);
+	Role(int32_t id, const Self &self, const Layout &layout, const Terms &terms, const Evidence &ev, const Graph &graph, NodeNetwork &net,
+	     uint64_t now);
 
 	std::map<int32_t, int32_t> wishes;	// node -> the shard it would have it on
 	std::set<int32_t> poll_now;		// told at once what it just decided: polled as the node settles
@@ -60,9 +61,9 @@ public:
 	std::vector<Guest> holders_for(int32_t x, uint64_t now) const { return near(x, graph.holders(), now); }
 
 	// What it reaches is feasible: a request can be answered there. The fresh nodes are as many as the shards (a node
-	// serves one shard at a time; this one holds the role), and each shard's weights are in the storage of one of
-	// them, this one's among them: of a node that has them loaded, or as the layout has it (a storage wiped since
-	// counts still, which only lets more through). It cannot tell nodes that are gone from nodes it is cut off from,
+	// serves one shard at a time; this one holds the role), and each shard's weights, and the tables of each stage that
+	// reads any, are in the storage of one of them, this one's among them, as each says of its own (Self::storage: a
+	// storage emptied since the start holds none). It cannot tell nodes that are gone from nodes it is cut off from,
 	// so what says that something is not there (a shard with no node, a shard stalled, no later admission) it says
 	// only of a feasible reach: where a shard cannot be served the request is not answered whatever it decides, and
 	// what it decided there would only take the nodes on the other side of the cut back
@@ -88,6 +89,7 @@ public:
 
 private:
 	const int32_t id;
+	const Self &self;	// what its node says of itself
 	const Layout &layout;
 	const Terms &terms;
 	const Evidence &ev;

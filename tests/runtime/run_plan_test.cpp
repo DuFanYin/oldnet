@@ -163,21 +163,21 @@ TEST(plan_says_its_budget)
 	CHECK(plan_refused(plan_with("tables 0,0\n")) && plan_refused(plan_with("tables x\n")));
 	// a stage line: of a stage the layout has, once, its all-reduces' bytes in pairs; with none, a stage of nothing
 	CHECK(a.shape == protocol::ModelShape(1));
-	CHECK(plan_refused(plan_with("stage 1 weights 1 history 0 handoff 0 0 allreduces\n")));
-	CHECK(plan_refused(plan_with("stage 0 weights 1 history 0 handoff 0 0 allreduces 8\n")) && plan_refused(plan_with("stage 0 weights 1 history 0 handoff 0 0\n")));
-	CHECK(plan_refused(plan_with("stage 0 weights 1 history 0 handoff 0 0 allreduces\nstage 0 weights 1 history 0 handoff 0 0 allreduces\n")));
+	CHECK(plan_refused(plan_with("stage 1 weights 1 tables 0 history 0 handoff 0 0 allreduces\n")));
+	CHECK(plan_refused(plan_with("stage 0 weights 1 tables 0 history 0 handoff 0 0 allreduces 8\n")) && plan_refused(plan_with("stage 0 weights 1 tables 0 history 0 handoff 0 0\n")));
+	CHECK(plan_refused(plan_with("stage 0 weights 1 tables 0 history 0 handoff 0 0 allreduces\nstage 0 weights 1 tables 0 history 0 handoff 0 0 allreduces\n")));
 
 	ModelBudget b;
 	b.steps_in_flight = 8;
 	b.retention_steps = 4;
 	b.shape = protocol::ModelShape(1);
-	b.shape.stages[0] = protocol::ModelShape::Stage{ { { 4096, 0 }, { 2048, 2048 } }, { 0, 4096 }, 2, 5000000 };
+	b.shape.stages[0] = protocol::ModelShape::Stage{ { { 4096, 0 }, { 2048, 2048 } }, { 0, 4096 }, 2, 5000000, 7000000 };
 	CHECK(a.set.steps_in_flight == chosen::steps_in_flight && a.set.retention_steps == chosen::retention_steps &&
 	      a.set.checkpoint_every == chosen::checkpoint_every);
 	CHECK(!plan_differs(a, b).empty());
 	const std::vector<std::string> lines = budget_lines(a, b);
 	CHECK(lines == std::vector<std::string>({ "set steps_in_flight 8", "set retention_steps 4", "set checkpoint_every 16", "tables none",
-						  "stage 0 weights 5000000 history 2 handoff 0 4096 allreduces 4096 0 2048 2048" }));
+						  "stage 0 weights 5000000 tables 7000000 history 2 handoff 0 4096 allreduces 4096 0 2048 2048" }));
 	std::string text;
 	for (const std::string &l : lines)
 		text += l + "\n";

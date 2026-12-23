@@ -2,5 +2,5 @@
 # and datagrams, a node's link up (uplink), the value graph (graph), the coordinator's judgements (rules), a node, a requester, and what a node holds
 # at most (memory).
 add_library(protocol STATIC layout.cpp settings.cpp request_steps.cpp datagram.cpp uplink.cpp residence.cpp fetch.cpp graph.cpp rules.cpp role.cpp
-            node.cpp node_run.cpp node_fetch.cpp node_give.cpp node_slices.cpp node_subscribe.cpp node_coordinator.cpp node_catch_up.cpp node_copies.cpp
+            node.cpp node_run.cpp node_fetch.cpp node_give.cpp node_slices.cpp node_subscribe.cpp node_coordinator.cpp node_checkpoints.cpp node_catch_up.cpp
             requester.cpp memory.cpp)

@@ -25,8 +25,12 @@ struct Net : NodeNetwork {
 	void send(int to, std::vector<char> &&bytes) override
 	{
 		Datagram d;
-		decode(bytes, group, d);
-		last[to] = d.stamp;
+		if (Piece p; decode_bulk(bytes, group, p))
+			d.piece = std::move(p);	// (a datagram of a piece alone: no stamp)
+		else {
+			decode(bytes, group, d);
+			last[to] = d.stamp;
+		}
 		sent.emplace_back(to, d);
 	}
 	void log(const std::string &) override {}
@@ -44,23 +48,36 @@ struct Net : NodeNetwork {
 struct Compute : ComputeSide {
 	uint32_t epoch = 0;
 	std::vector<StepJob> jobs;
-	std::vector<uint32_t> forgotten;
+	std::vector<uint32_t> forgotten, dropped;	// the runs over; those whose KV cache was let go of
+	std::vector<int32_t> heads;			// the steps whose head's rows were asked
 	void compute(StepJob &&j) override { jobs.push_back(std::move(j)); }
-	void head(const RunId &, int32_t, std::vector<char> &&) override {}
+	void head(const RunId &, int32_t step, std::vector<char> &&) override { heads.push_back(step); }
 	void allreduce_in(uint32_t, uint32_t, int32_t, uint32_t, AllreduceInput &&) override {}
-	void forget(uint32_t run_no) override { forgotten.push_back(run_no); }
+	void drop_kv_cache(uint32_t run_no) override { dropped.push_back(run_no); }
+	void run_over(uint32_t run_no) override { forgotten.push_back(run_no); }
 	void snapshot(const RunId &, uint32_t) override {}
 	void restore(const RunId &, uint32_t, int32_t, std::vector<char> &&) override {}
 	void load(int, uint32_t load_epoch) override { epoch = load_epoch; }
 };
 
+// what a node asked of its storage
+struct Store : NodeStorage {
+	std::vector<Name> written, held;	// the ranges it wrote; what it holds whole since
+	std::vector<std::pair<int, int32_t>> rows;	// the rows it was to read: the stage, the step
+	void range_write(const Name &range, uint64_t, std::vector<char> &&) override { written.push_back(range); }
+	void stored(const Name &whole) override { held.push_back(whole); }
+	void rows_read(uint32_t, int g, int32_t step, int, std::vector<int32_t> &&) override { rows.emplace_back(g, step); }
+};
+
 // the model's shape the tests' nodes are given: a step waits at no all-reduce but the handoff's and the head's, whose
-// partial sums are of no bytes a token; no rows' history; a shard's weights one byte, one range
+// partial sums are of no bytes a token; no rows' history; a shard's weights one byte, one range, and so a stage's tables
 ModelShape shape_of(const Layout &l)
 {
 	ModelShape m(l.G);
-	for (ModelShape::Stage &s : m.stages)
-		s.shard_bytes = 1;
+	for (int g = 0; g < l.G; g++) {
+		m.stages[(size_t)g].shard_bytes = 1;
+		m.stages[(size_t)g].tables_bytes = l.reads_tables(g) ? 1 : 0;
+	}
 	return m;
 }
 
@@ -87,17 +104,23 @@ struct OneNode {
 	Settings set;
 	Net net;
 	Compute compute;
-	NodeStorage storage;
+	Store storage;
 	Node node;
 	uint64_t t = 1000000;
 	Datagram said;		// what the coordinator says
 
-	explicit OneNode(const Layout &of = block_layout(2, 1, 5, 1), int id = 1, const Settings &s = {}, const std::vector<StoredCheckpoint> &checkpointed = {})
+	// emptied: its storage holds nothing (else its home shard's weights and the tables the layout has it hold, loaded)
+	explicit OneNode(const Layout &of = block_layout(2, 1, 5, 1), int id = 1, const Settings &s = {}, const std::vector<StoredCheckpoint> &checkpointed = {},
+			 bool emptied = false)
 		: layout(of), coordinator(of.N - 1), set(verified(s)), node{ layout, shape_of(layout), set, id, net, compute, storage }
 	{
 		net.group = node.group;
-		node.start(t, Life{ 1, 1 }, { id % layout.S }, checkpointed);
-		node.input(t, Computed::loaded(compute.epoch, true));
+		if (emptied)
+			node.start(t, Life{ 1, 1 }, {}, {}, checkpointed);
+		else {
+			node.start(t, Life{ 1, 1 }, { id % layout.S }, layout.tables_held(id), checkpointed);
+			node.input(t, Computed::loaded(compute.epoch, true));
+		}
 		said.from = coordinator;
 		said.self.role = true;
 		said.self.coordinator = coordinator;
@@ -285,6 +308,92 @@ TEST(node_heads_part_is_of_the_shard_loaded)
 	CHECK(o.node.run_no(0) == 1);
 	o.node.input(o.t, Computed::head({ o.compute.epoch, 1, 0, 0 }, std::vector<char>(8, 'm')));
 	CHECK(o.node.has(0, part_name(a, 0, head_round, 0)) && !o.node.has(0, part_name(a, 1, head_round, 0)));
+}
+
+// The head's part a node makes for others is the run's work, of no KV cache: asked of its compute side once, it is made
+// and answered whatever becomes of the node's KV cache meanwhile (a new attempt), and is not asked a second time. It is
+// of the weights loaded when it was asked: after another load, which answers nothing asked before it, it is asked anew
+TEST(node_heads_part_outlives_its_kv_cache)
+{
+	OneNode o(block_layout(2, 2, 9, 1), 0);
+	const RequestId a{ 9, 1 };
+	Told &told = o.said.sections[0].told;
+	told.admission = Admission{ 1, a };
+	o.hears();
+	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
+	// asked for its shard's part of the head's of step 0: once it has the head's input, its compute side is asked
+	o.said.asks = { Ask{ part_name(a, 0, head_round, 0), 0, 65536 } };
+	o.hears();
+	o.said.asks.clear();
+	o.piece(handed_name(a, 1, 0), handed(11, 'h'));
+	CHECK(o.compute.heads == (std::vector<int32_t>{ 0 }));
+	// a new attempt: its KV cache goes, the head's rows asked do not, and their answer is taken
+	told.attempt = Attempt{ 1, EMPTY };
+	o.hears();
+	CHECK(o.compute.dropped == (std::vector<uint32_t>{ 1 }) && o.compute.forgotten.empty() && o.compute.heads.size() == 1);
+	o.node.input(o.t, Computed::head({ o.compute.epoch, 1, 0, 0 }, std::vector<char>(8, 'm')));
+	CHECK(o.node.has(0, part_name(a, 0, head_round, 0)) && o.compute.heads.size() == 1);
+	// step 1's asked, then the node sent on to shard 1 (it holds no KV cache: the next attempt starts from a checkpoint it
+	// has yet to take), whose weights it pulls and loads: what was asked is answered no more, and asked for shard 1's
+	// part of that step the node asks its compute side again
+	told.attempt = Attempt{ 2, 0 };
+	o.hears();
+	o.said.asks = { Ask{ part_name(a, 0, head_round, 1), 0, 65536 } };
+	o.hears();
+	o.said.asks.clear();
+	o.piece(handed_name(a, 1, 1), handed(12, 'h'));
+	CHECK(o.compute.heads == (std::vector<int32_t>{ 0, 1 }));
+	o.said.wish = 1;
+	o.hears();
+	o.piece(weights_name(1, 0), std::vector<char>(1, 'w'));
+	o.node.input(o.t, Stored::range_written(weights_name(1, 0)));
+	CHECK(o.compute.epoch == 2);
+	o.node.input(o.t, Computed::loaded(o.compute.epoch, true));
+	CHECK(o.node.shard() == 1 && o.node.shard_loaded() && o.compute.heads.size() == 2);
+	o.said.asks = { Ask{ part_name(a, 1, head_round, 1), 0, 65536 } };
+	o.hears();
+	CHECK(o.compute.heads == (std::vector<int32_t>{ 0, 1, 1 }));
+	o.node.input(o.t, Computed::head({ o.compute.epoch, 1, 0, 1 }, std::vector<char>(8, 'n')));
+	CHECK(o.node.has(0, part_name(a, 1, head_round, 1)));
+}
+
+// A storage emptied: the node pulls its shard's weights again and loads them, then pulls the tables the layout has it
+// hold. Until they are there it says it has none, and a step's rows are another node's to give; from then it says it
+// has them, and reads its rows of its own storage as it would for a node that asked, though its weights were loaded
+// with no tables there
+TEST(node_pulls_its_tables_again)
+{
+	OneNode o(block_layout(2, 1, 5, 1), 0, {}, {}, true);	// node 0, of stage 0, which reads tables
+	const auto asked = [&](const Name &n) {
+		for (const auto &[to, d] : o.net.sent)
+			for (const Ask &a : d.asks)
+				if (a.name == n)
+					return true;
+		return false;
+	};
+	o.hears();
+	CHECK(o.node.shard() == 0 && !o.node.shard_loaded() && asked(weights_name(0, 0)) && !asked(tables_name(0, 0)));
+	CHECK(o.node.self().storage.lacks == 1 && o.node.self().storage.no_tables);
+	o.piece(weights_name(0, 0), std::vector<char>(1, 'w'));
+	CHECK(o.storage.written == (std::vector<Name>{ weights_name(0, 0) }));
+	o.node.input(o.t, Stored::range_written(weights_name(0, 0)));
+	CHECK(o.storage.held == (std::vector<Name>{ weights_name(0, 0) }) && o.compute.epoch == 1);
+	o.node.input(o.t, Computed::loaded(o.compute.epoch, true));
+	o.hears();
+	CHECK(o.node.shard_loaded() && o.node.self().storage.lacks == 0 && o.node.self().storage.no_tables && asked(tables_name(0, 0)));
+	// a request: its first step's rows are asked of another node, and nothing is computed without them
+	const RequestId a{ 9, 1 };
+	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.hears();
+	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
+	CHECK(asked(rows_name(a, 0, 0)) && o.compute.jobs.empty() && o.storage.rows.empty());
+	// the tables come: its storage holds them, it says so, and reads the step's rows of it
+	o.piece(tables_name(0, 0), std::vector<char>(1, 't'));
+	o.node.input(o.t, Stored::range_written(tables_name(0, 0)));
+	CHECK(o.storage.held == (std::vector<Name>{ weights_name(0, 0), tables_name(0, 0) }) && !o.node.self().storage.no_tables);
+	CHECK(o.storage.rows == (std::vector<std::pair<int, int32_t>>{ { 0, 0 } }) && o.compute.jobs.empty());
+	o.node.input(o.t, Stored::rows_read(1, 0, 0, true, std::vector<char>(6, 'r')));
+	CHECK(o.compute.jobs.size() == 1 && o.compute.jobs[0].rows == std::vector<char>(6, 'r') && o.compute.epoch == 1);
 }
 
 // A node whose storage holds a shard's weights, not on that shard, copies the shard's checkpoint the coordinator names as

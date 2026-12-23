@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <format>
+#include <stdexcept>
 
 namespace protocol {
 
@@ -60,6 +62,8 @@ std::vector<int> block_starts(int S, int c)
 
 Layout block_layout(int G, int P, int N, int c)
 {
+	if (c > 32)	// (a node tells which of them its storage lacks in as many bits: OffLayout)
+		throw std::invalid_argument(std::format("a storage of {} shards: 32 at most", c));
 	Layout layout;
 	layout.G = G;
 	layout.P = P;

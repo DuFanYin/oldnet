@@ -1,4 +1,5 @@
-// The one datagram the protocol sends (docs/protocol.md, "One datagram"). Every one carries
+// The datagram the protocol says everything in, and the one that carries a piece of a snapshot or of a shard's weights
+// and nothing else (encode_bulk). Every one of the first carries
 // the sender's evidence: its stamp, the last stamp of the receiver's it heard (its echo: the receiver knows how old what
 // follows is), what it tells of itself, and a section a lane: what it is told of the lane and its record in it. A
 // requester's has one section, its request's. Besides, a coordinator's carries what it would have the receiver do (its
@@ -129,11 +130,24 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d);	// fal
 // section's and an ask's
 size_t header_size(const Datagram &d);
 size_t section_size(const Section &s);
-constexpr size_t name_bytes = 24, ask_bytes = name_bytes + 8;
+constexpr size_t name_bytes = 20, ask_bytes = name_bytes + 8;
+
+// A piece of a snapshot or of a shard's weights goes in a datagram of its own, which carries the piece and nothing else:
+// no stamp, no echo, nothing its sender tells. It is no evidence of its sender (who asks for the pieces asks to be
+// answered, and that answer is), and no sender is written in it: a node's datagrams are known by where they come from.
+// It begins with the group's other identity, which no datagram of the first kind begins with; then the value's name,
+// the piece's offset, the value's total and the parity's count, and the piece's bytes to the datagram's end
+constexpr uint32_t bulk_identity(uint32_t group) { return group ^ 0x6b6c7562; }
+constexpr size_t bulk_head_bytes = 4 + name_bytes + 9;
+std::vector<char> encode_bulk(const Piece &p, uint32_t group);
+bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p);	// false: no such datagram of the group's
+
 // ... of a datagram with no section, no ask and no node told of (the group, from, the stamps, self, wish, the counts;
-// a piece's own: its name, offset, total and size); of a section whose record tells of no checkpoint and of nothing
-// made before (the lane, what it is told, the record); of each thing a record tells it made before
-constexpr size_t head_bytes = 67 + name_bytes + 12, section_bytes = 68, made_bytes = 12;
+// a piece's own: its name, offset, total and size); of what a node tells of a storage that is not as the layout has it
+// (Self::storage: nothing of one that is) at most; of a section whose record tells of no checkpoint and of nothing made
+// before (the lane, what it is told, the record); of each thing a record tells it made before
+constexpr size_t off_layout_bytes = 4 + 1 + 4 * 2;
+constexpr size_t head_bytes = 67 + off_layout_bytes + name_bytes + 12, section_bytes = 72, made_bytes = 12;
 
 // What a record tells it made before it let go of a KV cache (LaneRecord::made) at most, the latest: a node let go of
 // more of them in an attempt, within the steps kept, when it was moved again and again; what it says less of it is

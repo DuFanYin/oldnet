@@ -45,7 +45,7 @@ int32_t View::lowest() const
 
 bool View::stage_made(int g, int32_t i) const
 {
-	const auto holds = [&](const Believed &n) { return graph.holds(n.node, *n.self, *n.rec, told, K, handed_name(told.request(), g, i)); };
+	const auto holds = [&](const Believed &n) { return graph.holds(*n.self, *n.rec, told, K, handed_name(told.request(), g, i)); };
 	for (int32_t q : graph.shards_of(g))
 		if (std::any_of(serving(q).begin(), serving(q).end(), holds))
 			return true;
@@ -54,7 +54,7 @@ bool View::stage_made(int g, int32_t i) const
 
 bool View::handoff_part_held(int32_t q, int32_t i) const
 {
-	const auto holds = [&](const Believed &n) { return graph.holds(n.node, *n.self, *n.rec, told, K, part_name(told.request(), q, handoff_round, i)); };
+	const auto holds = [&](const Believed &n) { return graph.holds(*n.self, *n.rec, told, K, part_name(told.request(), q, handoff_round, i)); };
 	return std::any_of(serving(q).begin(), serving(q).end(), holds) || std::any_of(made_before_.begin(), made_before_.end(), holds);
 }
 

@@ -178,7 +178,7 @@ std::vector<int32_t> Requester::first_nodes() const
 bool Requester::holds(int32_t x, const Entry &e, const Name &n) const
 {
 	const Heard *h = ev.fresh_said(x, e, lane, now);
-	return h && h->told.admission == told_.admission && graph.holds(x, e.self, h->rec, told_, terms.request.retention_steps, n);
+	return h && h->told.admission == told_.admission && graph.holds(e.self, h->rec, told_, terms.request.retention_steps, n);
 }
 
 // The node token i is asked of (last: the one asked last): one whose record says it holds it; else, if any will do, of

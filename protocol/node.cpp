@@ -10,7 +10,7 @@ namespace protocol {
 
 Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
 	: layout(l), terms(terms_of(s, m)), switches(switches_of(s)), times(timing_of(s)), group(group_identity(l, terms, times)), verify(s.verify != 0), id(id), net(n), cmp(c), store(st), graph(l, terms),
-	  peers(id, l, terms, times, graph), up(times, terms.link, switches.parity), res(l, terms), lanes_((size_t)terms.lanes)
+	  peers(id, l, terms, times, graph), up(times, terms.link, switches.parity), res(l, terms, id), lanes_((size_t)terms.lanes)
 {
 	for (int k = 0; k < peers.ev.lanes; k++) {
 		lanes_[(size_t)k].k = k;
@@ -18,11 +18,12 @@ Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, Node
 	}
 }
 
-void Node::start(uint64_t t, Life life, const std::set<int> &stored, const std::vector<StoredCheckpoint> &checkpointed)
+void Node::start(uint64_t t, Life life, const std::set<int> &stored, const std::set<int> &tables, const std::vector<StoredCheckpoint> &checkpointed)
 {
 	now = peers.born = t;
 	peers.ev.life = life;
 	res.stored = std::set<int32_t>(stored.begin(), stored.end());
+	res.tables = std::set<int32_t>(tables.begin(), tables.end());
 	checkpoints_found.found(checkpointed, lanes(), store);
 	res.shard = layout.home(id);
 	period_at = t;
@@ -67,14 +68,24 @@ void Node::input(uint64_t t, Stored &&in)
 	switch (in.what) {
 	case Stored::What::checkpoint_read: checkpoint_read_done(in.checkpoint, in.ok, std::move(in.data)); break;
 	case Stored::What::checkpoint_written: checkpoint_written(in.checkpoint); break;
-	case Stored::What::shard_read: shard_read_done(in.shard, in.range, in.ok, std::move(in.data)); break;
-	case Stored::What::shard_written: shard_written(in.shard, in.range); break;
+	case Stored::What::range_read: range_read_done(in.range, in.ok, std::move(in.data)); break;
+	case Stored::What::range_written: range_written(in.range); break;
 	case Stored::What::rows_read: rows_read_done(in.run, in.stage, in.step, in.ok, std::move(in.data)); break;
 	}
 }
 
 void Node::message(int from, std::vector<char> &&bytes)
 {
+	// a piece of a snapshot or of a shard's weights, alone in its datagram: it tells nothing of its sender, and the node
+	// settles for it only as take says
+	if (Piece p; decode_bulk(bytes, group, p)) {
+		if (!layout.is_node(from) || from == id || !graph.of_layout(p.name))
+			return;
+		counts_.datagrams_in++;
+		if (take(p, from))
+			settle();
+		return;
+	}
 	Datagram d;
 	if (!decode(bytes, group, d))
 		return;
@@ -105,6 +116,9 @@ void Node::tick()
 		peers.heard_by_others = peers.others_hear(now);
 		peers.listened = peers.listened || now - peers.born > peers.ev.timeout;
 		forget_requesters();
+		for (Lane &l : lanes_)
+			if (l.run)
+				pace(l);
 		if (role_)
 			decide();
 		else
@@ -292,6 +306,7 @@ Self Node::make_self() const
 	s.loaded = shard_loaded();
 	s.role = role();
 	s.spare = spare();
+	s.storage = res.said();
 	s.coordinator = role_ ? id : peers.coordinator(now);
 	if (s.coordinator >= 0 && s.coordinator != id) {
 		const Entry *e = peers.ev.fresh_entry(s.coordinator, now);
@@ -375,6 +390,8 @@ void Node::settle()
 	for (Lane &l : lanes_)
 		if (l.run) {
 			l.run->held_changed = l.run->values.changed();
+			for (const Name &n : l.run->snapshots.changed())
+				l.run->held_changed.push_back(n);
 			give_awaited(l.run->out, l.run->held_changed, &l);
 		}
 	give_awaited(weights_out, weights_read.changed(), nullptr);
@@ -402,7 +419,7 @@ bool Node::next()
 	}
 	if (take_over_ok()) {					// TakeOver
 		net.log(std::format("node {}: takes the coordinator's role over", id));
-		role_.emplace(id, layout, terms, peers.ev, graph, net, now);
+		role_.emplace(id, self_, layout, terms, peers.ev, graph, net, now);
 		counts_.take_overs++;
 		return true;
 	}
@@ -415,6 +432,8 @@ bool Node::next()
 	}
 	if (res.loaded != res.shard)
 		return load();
+	if (res.pull())		// the tables its storage is to hold and does not
+		return true;
 	for (Lane &l : lanes_)
 		if (l.run && l.run->req && next_in(l))
 			return true;
@@ -430,7 +449,7 @@ void Node::tell(Lane &l, const Told &t)
 	if (l.told.admission == before && l.run.has_value() == l.told.live())
 		return;
 	if (l.run) {
-		cmp.forget(l.run->id.no);
+		cmp.run_over(l.run->id.no);
 		l.run->cps.drop(store);
 	}
 	l.run.reset();
@@ -490,9 +509,9 @@ void Node::loaded(uint32_t epoch, bool ok)
 	settle();
 }
 
-void Node::shard_written(int q, int r)
+void Node::range_written(const Name &range)
 {
-	res.written(q, r, store);
+	res.written(range, store);
 	settle();
 }
 
@@ -623,7 +642,7 @@ uint64_t Node::held_bytes() const
 		b += role_->intake->fetch.held_bytes() + role_->intake->values.bytes();
 	for (const Lane &l : lanes_)
 		if (l.run)
-			b += l.run->values.bytes() + l.run->in.held_bytes();
+			b += l.run->values.bytes() + l.run->snapshots.bytes() + l.run->in.held_bytes();
 	return b;
 }
 

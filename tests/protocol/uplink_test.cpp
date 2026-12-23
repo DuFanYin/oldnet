@@ -28,10 +28,10 @@ std::vector<Left> leave(Uplink &up, uint64_t now, uint64_t tick, int32_t absent 
 	std::vector<Left> out;
 	up.drain(
 		now, tick, [&](int32_t to) { return to == absent; },
-		[&](int32_t to, Piece &&p) {
+		[&](int32_t to, Piece &&p, bool bulk) -> uint64_t {
 			up.sent(p.bytes.size() + 100, now);
 			out.push_back(Left{ to, std::move(p) });
-			return now;
+			return bulk ? 0 : now + 1;	// (a stamp: never 0)
 		});
 	return out;
 }
@@ -163,7 +163,7 @@ TEST(uplink_runs_go_on_over_asks)
 TEST(uplink_bulk_waits_for_the_link)
 {
 	const Timing times;
-	const Name snap = snapshot_name(r1, 2, 16, 5), part = part_name(r1, 0, 0, 3);
+	const Name snap = snapshot_name(r1, 2, 16), part = part_name(r1, 0, 0, 3);
 	const Uplink::Bytes big = value(100 * P), small = value(2 * P);
 	const uint64_t piece = times.on_link(nominal, P + 100), tick = ms_ns(25);
 	Uplink up(times, nominal, false);
@@ -190,4 +190,26 @@ TEST(uplink_bulk_waits_for_the_link)
 			break;
 	}
 	CHECK(of_snap == 100 && calls < 100, std::format("{} pieces in {} calls", of_snap, calls));
+}
+
+// A piece asked again less than two trips after it left crossed its ask, and is not given again: a step's, if the ask
+// echoes a datagram before the piece's (one that echoes the piece's, or a later, did not get it: it was lost); a
+// snapshot's, whose datagram has no stamp, whatever the ask echoes. Asked later than that, either was lost
+TEST(uplink_gives_no_piece_again_that_crossed_its_ask)
+{
+	const Timing times;
+	const Name part = part_name(r1, 0, 0, 3), snap = snapshot_name(r1, 2, 16);
+	const Uplink::Bytes one = value(P);
+	Uplink up(times, nominal, false);
+	up.give(3, Ask{ part, 0, 0 }, one, 0, 0, nominal);
+	up.give(8, Ask{ snap, 0, 0 }, one, 0, 0, nominal);
+	CHECK(leave(up, 0, long_tick).size() == 2);	// (the step's with stamp 1, the snapshot's with none)
+	const uint64_t soon = times.crossing(nominal) / 2, late = up.free_at() + times.crossing(nominal);
+	up.give(3, Ask{ part, 0, 0 }, one, 0, soon, nominal);
+	up.give(8, Ask{ snap, 0, 0 }, one, 7, soon, nominal);
+	CHECK(leave(up, soon, long_tick).empty());
+	up.give(3, Ask{ part, 0, 0 }, one, 1, soon, nominal);
+	CHECK(said(leave(up, soon, long_tick), part, 3) == "0 ");
+	up.give(8, Ask{ snap, 0, 0 }, one, 7, late, nominal);
+	CHECK(said(leave(up, late, long_tick), snap, 8) == "0 ");
 }

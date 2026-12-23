@@ -160,7 +160,7 @@ try {
 	// does goes, the protocol last
 	Loop loop;
 	HostDevice dev(loop, plan.dev.core, plan.dev.storage);
-	DiskStorage disk(plan.dir, id, plan.layout.stores[id], dev.shared, checkpoints_unwritten_max(plan.set.requests_at_once, plan.layout.store, budget.checkpoint_most));
+	DiskStorage disk(plan.dir, id, plan.layout.stores[id], plan.layout.tables_held(id), dev.shared, checkpoints_unwritten_max(plan.set.requests_at_once, plan.layout.store, budget.checkpoint_most));
 	loop.log_slow("", [](const std::string &s) { log_own(s); });
 	RealCompute cmp(plan, id, loop, dev, disk);
 	Endpoint::At at{ id, "", 0 };
@@ -173,12 +173,12 @@ try {
 			    dev.post([&node, c, ok, data = std::move(data)]() mutable { node.input(device_ns(), Stored::checkpoint_read(c, ok, std::move(data))); });
 		    },
 		     [&dev, &node](const CheckpointId &c) { dev.post([&node, c] { node.input(device_ns(), Stored::checkpoint_written(c)); }); },
-		     [&dev, &node](int q, int r, bool ok, std::vector<char> &&data) {
-			     dev.post([&node, q, r, ok, data = std::move(data)]() mutable {
-				     node.input(device_ns(), Stored::shard_read(q, r, ok, std::move(data)));
+		     [&dev, &node](const protocol::Name &range, bool ok, std::vector<char> &&data) {
+			     dev.post([&node, range, ok, data = std::move(data)]() mutable {
+				     node.input(device_ns(), Stored::range_read(range, ok, std::move(data)));
 			     });
 		     },
-		     [&dev, &node](int q, int r) { dev.post([&node, q, r] { node.input(device_ns(), Stored::shard_written(q, r)); }); },
+		     [&dev, &node](const protocol::Name &range) { dev.post([&node, range] { node.input(device_ns(), Stored::range_written(range)); }); },
 		     [&cmp](int g, int T, const std::vector<int32_t> &tokens, std::vector<char> &out, uint64_t &rows) {
 			     return cmp.read_rows(g, T, tokens, out, rows);
 		     },
@@ -207,7 +207,7 @@ try {
 	};
 	log_own("incarnation " + std::to_string(disk.incarnation) + ", " + std::to_string(disk.held.size()) + " checkpoints in storage");
 	// its life: the incarnation, and a draw of the system's entropy that no other process has
-	node.start(device_ns(), protocol::Life{ disk.incarnation, std::random_device{}() }, disk.shards(), disk.held);
+	node.start(device_ns(), protocol::Life{ disk.incarnation, std::random_device{}() }, disk.shards(), disk.tables(), disk.held);
 	uint64_t last_counts = device_ns(), last_stalls = device_ns();
 	bool counts_asked = false;	// experiments.run asks for them before it ends the run
 	int ended_by = 0;

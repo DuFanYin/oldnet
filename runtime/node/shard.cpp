@@ -88,11 +88,11 @@ ShardSpec ShardSlot::spec_of(int shard) const
 	return shard_spec(budget.stages(), plan.layout.P, plan.layout.stage(shard), plan.layout.rank(shard), n_vocab);
 }
 
-void ShardSlot::load(int shard, uint32_t epoch_, bool stored, std::function<bool()> ready)
+void ShardSlot::load(int shard, uint32_t epoch_, bool stored, bool tables, std::function<bool()> ready)
 {
 	{
 		std::lock_guard<std::mutex> g(mu);
-		asked = Ask{ shard, epoch_, stored, std::move(ready), ++newest };
+		asked = Ask{ shard, epoch_, stored, tables, std::move(ready), ++newest };
 	}
 	cv.notify_all();
 }
@@ -159,7 +159,7 @@ void ShardSlot::read(const Ask &a)
 	runner->pad.dev = plan.dev;
 	runner->pad.shared = shared;
 	const int g = plan.layout.stage(a.shard);
-	runner->rows.given = plan.layout.reads_tables(g) && !plan.layout.holds_tables(id, g);	// its rows of those that hold them
+	runner->rows.given = plan.layout.reads_tables(g) && !(a.tables && plan.layout.holds_tables(id, g));	// its rows of those that hold them
 	// a product's compute (model/run/pad.h): the plan's table, made for every node of the run, or measured here
 	const uint64_t c0 = device_ns();
 	std::string told;	// for the log
@@ -205,7 +205,7 @@ void ShardSlot::read(const Ask &a)
 	logf("loaded shard {} (layers {}-{}, rows {}-{} of the head, {:.2f} GiB; the tables' rows read {}) in {:.1f} s",
 	     a.shard, s.first, s.last, s.head_lo, s.head_hi, read / 1073741824.0,
 	     !plan.layout.reads_tables(plan.layout.stage(a.shard))	    ? "nowhere"
-	     : plan.layout.holds_tables(id, plan.layout.stage(a.shard)) ? "here"
+	     : a.tables && plan.layout.holds_tables(id, plan.layout.stage(a.shard)) ? "here"
 								    : "from the nodes that hold them",
 	     (device_ns() - t0) / 1e9);
 	if (!told.empty())

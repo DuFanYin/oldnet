@@ -162,11 +162,21 @@ struct Closure {
 		});
 	}
 
+	// what node x's storage holds, where that is not as the layout has it (one fill() put there: no storage's)
+	OffLayout storage(int x) const { return x < layout.N ? sim.nodes[(size_t)x].store.said(layout, x, on[(size_t)x]) : OffLayout{}; }
+	// ... as its own steps go by it: the tables as they were when its weights were loaded (Residence::as_loaded)
+	OffLayout as_loaded(int x) const
+	{
+		OffLayout o = storage(x);
+		o.no_tables = x >= layout.N || !sim.nodes[(size_t)x].compute.tables_loaded;
+		return o;
+	}
+
 	// step i's recipe for x (Graph::recipe): the names are the protocol's; who has what is asked of the devices here
 	Recipe recipe(int x, int32_t i) const
 	{
 		const int32_t q = on[(size_t)x];
-		return graph.recipe(id, ref.steps, q, x, i);
+		return graph.recipe(id, ref.steps, q, x, as_loaded(x), i);
 	}
 
 	// what node x lacks of step i and cannot have, but the all-reduces' (its first; none: nothing)
@@ -179,7 +189,8 @@ struct Closure {
 		} else if (r.input->kind == Kind::token ? !token(x, r.input->step) : !has(x, *r.input))
 			return r.input;
 		const int g = layout.stage(on[(size_t)x]);
-		if (r.rows && !has(x, *r.rows) && std::none_of(up.begin(), up.end(), [&](int y) { return near[(size_t)x][(size_t)y] && layout.holds_tables(y, g); }))
+		if (r.rows && !has(x, *r.rows) && !sim.nodes[(size_t)x].store.tables.count(g) &&
+		    std::none_of(up.begin(), up.end(), [&](int y) { return near[(size_t)x][(size_t)y] && layout.holds_tables(y, storage(y), g); }))
 			return r.rows;
 		return std::nullopt;
 	}

@@ -29,7 +29,7 @@ Ended	definition	protocol/requester.cpp:Requester::collect	-	-
 TokenCollected	definition	protocol/rules.cpp:View::token_held	-	-
 HeldUp	world	-	-	-
 HeldBelieved	definition	protocol/graph.cpp:Graph::holds	-	-
-CacheAvailable	definition	protocol/node_run.cpp:Node::kv_cache_to_take	-	-
+CacheAvailable	definition	protocol/node_checkpoints.cpp:Node::kv_cache_to_take	-	-
 StoredBelieved	definition	protocol/rules.cpp:View::stored_believed	-	-
 WorksFrom	definition	protocol/graph.h:works_from	-	-
 ShardProgress	definition	protocol/rules.cpp:View::progress	-	-
@@ -68,9 +68,9 @@ MakePart	action	protocol/node_run.cpp:Node::partial_out	-	a node makes its part 
 Finish	action	protocol/node_run.cpp:Node::done	-	a node finishes a step: its own parts and each all-reduce's sum (held, or added up of the other shards' parts)
 ValuesFollowing	definition	protocol/node_run.cpp:Node::follow	-	-
 Follow	action	protocol/node_run.cpp:Node::follow	-	a node hears of a greater attempt and follows it: it drops its KV cache and its values but the tokens
-TakeStart	action	protocol/node_run.cpp:Node::take_kv_cache	-	a node of the attempt with no KV cache takes the attempt's start (from storage, another node, or the empty KV cache)
-CatchUp	action	protocol/node_run.cpp:Node::take_kv_cache	-	a node the low watermark left behind takes its shard's KV cache farther on: a checkpoint in its storage, else the KV cache of a node of its shard as that one has it
-Save	action	protocol/node_run.cpp:Node::save	-	a checkpoint is written to a node's storage
+TakeStart	action	protocol/node_checkpoints.cpp:Node::take_kv_cache	-	a node of the attempt with no KV cache takes the attempt's start (from storage, another node, or the empty KV cache)
+CatchUp	action	protocol/node_checkpoints.cpp:Node::take_kv_cache	-	a node the low watermark left behind takes its shard's KV cache farther on: a checkpoint in its storage, else the KV cache of a node of its shard as that one has it
+Save	action	protocol/node_checkpoints.cpp:Node::save	-	a checkpoint is written to a node's storage
 CoordinatorUp	spec	-	-	-
 InFlight	definition	protocol/node_run.cpp:Node::compute_step	-	-
 NoCatchUp	spec	-	-	-
