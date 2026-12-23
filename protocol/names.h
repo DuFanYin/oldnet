@@ -115,7 +115,8 @@ inline Name whole_of(Name range)
 inline bool of_no_step(const Name &n) { return n.kind == Kind::snapshot || in_storage(n); }
 
 // The attempts of a request: the coordinator starts each, from its start (EMPTY, or a checkpoint's step). Ordered by
-// number, then start: one number has one start.
+// number, then start: two coordinators at once may each start the attempt of a number, from another start, and every
+// node follows the greater of the two.
 struct Attempt {
 	uint32_t number = 0;
 	int32_t start = EMPTY;

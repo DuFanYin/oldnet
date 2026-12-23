@@ -1,6 +1,6 @@
 # spec/conformance/
 
-What checks the code against the integrated model (`../integrated/Integrated.tla`): a table of where each of
+What checks the code against the integrated model (`../2-decisions/integrated/Integrated.tla`): a table of where each of
 its names is in the code, and a run's trace checked against it.
 
 ## Where its names are in the code
@@ -38,7 +38,7 @@ which stands for `Integrated`'s, takes it for the chunks.
 `trace.py run TRACE` reads a simulation's trace (`simulator --trace`): its head gives the constants (the
 layout, retention, the checkpoint steps, each request's steps), and each request is checked with the
 faults while it runs. `trace.py check LOG CFG` checks a log of events with the constants of a world
-(`../integrated/worlds/`).
+(`../2-decisions/integrated/worlds/`).
 `trace.py gen CFG DEPTH SEED [WANT]` tests the mapping itself: `TraceGen.tla` writes each step of
 `Integrated` as the code's events (the values taken before a step, a snapshot before a KV cache is taken, the
 judgement that declares a node failed), and TLC's simulation of it gives behaviours, optionally ones that take

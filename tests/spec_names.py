@@ -1,7 +1,7 @@
 """The protocol's spec and its code name the same things: a table says where each name of the spec is.
 
   tests/spec_names.py [--logs]   exit 0 if spec/conformance/code.tsv names every top-level name of
-                                 spec/integrated/Integrated.tla and nothing else, each symbol it gives is defined in
+                                 spec/2-decisions/integrated/Integrated.tla and nothing else, each symbol it gives is defined in
                                  the file it gives, and spec/conformance/actions.md's table of the actions is the one
                                  the table makes; with --logs, also that the protocol writes each transition log
                                  action it gives
@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-SPEC = ROOT / "spec/integrated/Integrated.tla"
+SPEC = ROOT / "spec/2-decisions/integrated/Integrated.tla"
 TABLE = ROOT / "spec/conformance/code.tsv"
 DOC = ROOT / "spec/conformance/actions.md"
 # where its table of the actions is, between these lines

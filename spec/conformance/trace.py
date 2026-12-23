@@ -10,7 +10,7 @@
                                                           given)
   python3 spec/conformance/trace.py check LOG CFG [DIR]  the same for the events of LOG (Trace.tla's, one a line:
                                                           action=<what> n= m= i= p= c= k=), with the constants of
-                                                          CFG (a world of spec/integrated/worlds)
+                                                          CFG (a world of spec/2-decisions/integrated/worlds)
   python3 spec/conformance/trace.py gen CFG DEPTH SEED [WANT]
                                                           a behaviour of Integrated up to DEPTH steps, by TLC's
                                                           simulation of TraceGen.tla with SEED, as LOG above takes:
@@ -28,7 +28,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 # Trace.tla and TraceGen.tla extend Integrated, which refines Ideal
-LIBRARY = [HERE, HERE.parent / "integrated", HERE.parent / "ideal"]
+LIBRARY = [HERE, HERE.parent / "2-decisions" / "integrated", HERE.parent / "1-observed" / "ideal"]
 JAR = "/opt/tla/tla2tools.jar"
 EVENT_KEYS = ("a", "n", "m", "i", "p", "c", "k")
 

@@ -1,6 +1,6 @@
 # The spec's actions in the code
 
-Each action of `../integrated/Integrated.tla` is one function of each party that takes it. The table below is made of
+Each action of `../2-decisions/integrated/Integrated.tla` is one function of each party that takes it. The table below is made of
 `code.tsv` (`tests/spec_names.py --table` writes it; the check fails when the two differ).
 
 <!-- the spec's actions, made of spec/conformance/code.tsv: tests/spec_names.py --table -->
