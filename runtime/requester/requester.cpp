@@ -1,6 +1,6 @@
 // requester --plan <file> --id <n >= N> --ip <ip> --port <p> [--number <c>] --prompt <file> --n-gen <k>
 //                 --out <file> [--timeout <s>]
-// One request of a run: the protocol's requester (protocol/requester.h) on a real network. It listens on ip:port (UDP),
+// One request of a run: the protocol's requester (protocol/requester/requester.h) on a real network. It listens on ip:port (UDP),
 // tells the coordinator of the request (its name: this requester's id and the number, one it has not used before; 1 if
 // not given), gives it to the nodes that ask for it, asks for the tokens it lacks, and ends when it has the k tokens and
 // the coordinator knows (or a failure timeout after it has them), writing to <out>:
@@ -20,7 +20,7 @@
 
 #include "device/clock.h"
 #include "planning/sockets.h"
-#include "protocol/requester.h"
+#include "protocol/requester/requester.h"
 #include "runtime/endpoint.h"
 #include "runtime/log.h"
 #include "runtime/process.h"

@@ -1,4 +1,4 @@
-// The numbers a group goes by that a person chooses (protocol/settings.h: the failure timeout, the poll period, the
+// The numbers a group goes by that a person chooses (protocol/base/settings.h: the failure timeout, the poll period, the
 // checkpoint interval, the steps in flight and kept), against the conditions the group runs in (the layout, the link,
 // the device, the model's times): the range the conditions leave each, what follows of the numbers chosen (the outage and
 // the pause that take no node as absent, the pause after a shard is lost), and whether each is within its range. Nothing

@@ -37,7 +37,7 @@ constexpr int layer_graphs = (int)SubgraphKind::last;
 
 // An all-reduce of split layers, floats a token: each node's own share of the value (which the value takes as it is,
 // in rank order) and what is added. A node's partial sum is its own share, then what is added; the value is the P
-// shares in rank order, then the sum of what is added (protocol/reduce.h). The PLE layer's: the value of n_embd put
+// shares in rank order, then the sum of what is added (protocol/base/reduce.h). The PLE layer's: the value of n_embd put
 // together of the nodes' shares, then per stream the key's squares and its products with the query, added (2 hc);
 // a mix's projection down: added (hc_lr + hc); the mixer's input: put together; the mixer's and the experts' partial
 // sums: added (n_embd); the FFN's input: put together, then the router's logits, added (n_expert).

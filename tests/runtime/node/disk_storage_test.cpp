@@ -23,7 +23,7 @@
 #include "gguf.h"
 #include "runtime/node/budget.h"
 #include "model/model.h"
-#include "protocol/reduce.h"
+#include "protocol/base/reduce.h"
 #include "runtime/endpoint.h"
 #include "runtime/log.h"
 #include "runtime/net.h"
@@ -330,7 +330,7 @@ TEST(checkpoint_read_stops_at_the_end)
 	CHECK(file_is(d + "/n0/checkpoints/0_1_9_2_0_1", want));
 }
 
-// The ranges of a shard's weights and of a stage's tables (protocol/io.h, NodeStorage::range_read, range_write): each read and written in its turn on the
+// The ranges of a shard's weights and of a stage's tables (protocol/io/storage.h, NodeStorage::range_read, range_write): each read and written in its turn on the
 // device's storage, at its rate and latency, reads first; a range read is as many bytes as asked, the same each time
 // (they stand for the shard's: the model file has its weights). Once said stored, the shard is held, through a restart
 // too. The storage takes 1 MB/s and 200 ms an access here

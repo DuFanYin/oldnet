@@ -6,7 +6,7 @@
 #include <format>
 #include <iterator>
 
-#include "protocol/graph.h"
+#include "protocol/base/graph.h"
 
 using namespace protocol;
 

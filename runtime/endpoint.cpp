@@ -9,7 +9,7 @@
 #include <format>
 #include <stdexcept>
 
-#include "protocol/datagram.h"
+#include "protocol/transport/datagram.h"
 #include "runtime/log.h"
 
 using namespace device;

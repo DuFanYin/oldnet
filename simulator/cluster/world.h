@@ -7,10 +7,12 @@
 #include <string>
 #include <vector>
 
-#include "protocol/layout.h"
+#include "protocol/base/layout.h"
 #include "device/clock.h"
-#include "protocol/io.h"
-#include "protocol/settings.h"
+#include "protocol/io/compute.h"
+#include "protocol/io/network.h"
+#include "protocol/io/storage.h"
+#include "protocol/base/settings.h"
 #include "simulator/cluster/config.h"
 #include "simulator/cluster/event_queue.h"
 

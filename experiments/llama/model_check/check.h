@@ -5,7 +5,7 @@
 #include <vector>
 
 #include "model/shard.h"
-#include "protocol/settings.h"
+#include "protocol/base/settings.h"
 
 namespace experiments {
 

@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-#include "protocol/graph.h"
+#include "protocol/base/graph.h"
 #include "simulator/cluster/simulated_cluster.h"
 #include "simulator/oracle/ground_truth.h"
 

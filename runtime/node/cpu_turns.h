@@ -1,4 +1,4 @@
-// The node's CPU, one holder at a time. Who asks for it gives a claim (protocol/io.h, step_claim): the work of fewer
+// The node's CPU, one holder at a time. Who asks for it gives a claim (protocol/io/compute.h, step_claim): the work of fewer
 // tokens first (a decode step before a prompt's chunk, whose stretches between all-reduces are as many times as
 // long), then the request admitted first, then who asked first. Every node of a stage holds the same
 // requests' steps and orders them alike, so its nodes compute the same request's stretch at once and
@@ -14,7 +14,7 @@
 #include <set>
 #include <utility>
 
-#include "protocol/io.h"
+#include "protocol/io/compute.h"
 
 namespace runtime {
 

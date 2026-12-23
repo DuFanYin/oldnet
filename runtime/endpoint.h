@@ -15,7 +15,7 @@
 #include <string>
 #include <vector>
 
-#include "protocol/io.h"
+#include "protocol/io/network.h"
 #include "runtime/device.h"
 #include "runtime/loop.h"
 #include "runtime/net.h"
@@ -32,7 +32,7 @@ public:
 	// a choice, a timer for each datagram would cost the loop more than the core's time it is early by
 	static constexpr uint64_t release_early = 500000;
 
-	struct At {	// the endpoint it hosts: its id (protocol/layout.h) and address
+	struct At {	// the endpoint it hosts: its id (protocol/base/layout.h) and address
 		int id;
 		std::string ip;
 		int port;
@@ -76,7 +76,7 @@ private:
 	void unsent(int err);
 
 	const RunPlan &plan;
-	const uint32_t group;	// the group's identity (protocol/datagram.h)
+	const uint32_t group;	// the group's identity (protocol/transport/datagram.h)
 	Loop &loop;
 	HostDevice &device;
 	std::unique_ptr<Port> port;

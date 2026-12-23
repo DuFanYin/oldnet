@@ -32,7 +32,7 @@
 #include <string_view>
 #include <vector>
 
-#include "protocol/layout.h"
+#include "protocol/base/layout.h"
 
 namespace experiments {
 

@@ -12,7 +12,7 @@
 
 #include "planning/budget.h"
 #include "planning/numbers.h"
-#include "protocol/datagram.h"
+#include "protocol/transport/datagram.h"
 #include "simulator/run.h"
 #include "simulator/cluster/faults.h"
 #include "simulator/oracle/oracle.h"

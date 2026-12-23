@@ -8,8 +8,8 @@
 #include <vector>
 
 #include "device/spec.h"
-#include "protocol/layout.h"
-#include "protocol/settings.h"
+#include "protocol/base/layout.h"
+#include "protocol/base/settings.h"
 #include "runtime/net.h"
 
 namespace runtime {
@@ -29,7 +29,7 @@ struct RunPlan {
 	// (0.001): a node's link up and down, a datagram's delay from one node to another and its jitter, the datagrams lost
 	// (the network's: device/network.h); its core's costs are the device's (core)
 	device::NetworkSpec net;
-	protocol::Settings set;			// set <name> <value>, n_ctx <n> (protocol/settings.h)
+	protocol::Settings set;			// set <name> <value>, n_ctx <n> (protocol/base/settings.h)
 	int threads = 1;			// threads <n>: a node's compute threads
 	// the device each node emulates (device/spec.h; device_lines): pad <ops> <sw> <GB/s> its CPU and memory, cache_kib
 	// <n> a core's cache, core <in> <out> <instruction_ps> <message_instructions> its core's high work (device/core.h,

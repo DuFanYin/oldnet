@@ -83,7 +83,7 @@ struct StepOutput {
 
 // A split layer's all-reduce (model/step/stage_plan.h): every node of the layer gives its partial result and gets back the
 // value of all of them, the same on every node: their own shares in rank order 0..P-1, then the rest added in rank
-// order (protocol/reduce.h). number: which of the step's all-reduces (Subgraph::ar_number). sum returns false if the step is
+// order (protocol/base/reduce.h). number: which of the step's all-reduces (Subgraph::ar_number). sum returns false if the step is
 // to be left (the KV cache it was computed on is given up). A step may yield in sum: another thread may run another
 // state's step on the same Runner meanwhile (the caller's lock, given up in sum and taken again before it returns).
 // finish follows sum, the step's own again: work done there is padded as the rest of the step's.
@@ -104,7 +104,7 @@ struct Communicator {
 	virtual bool handed_sum(std::vector<float> &sum) = 0;
 };
 // The handoff's number among a step's all-reduces (finish): above a stage's own (Subgraph::ar_number) and below the
-// head's, as the protocol numbers them (protocol/names.h, handoff_round)
+// head's, as the protocol numbers them (protocol/base/names.h, handoff_round)
 constexpr uint32_t handoff_number = 254;
 
 // The metadata of a graph as the Runner builds it (its scratch's)

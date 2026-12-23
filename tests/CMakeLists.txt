@@ -1,5 +1,5 @@
 # tests/: the unit tests of every part, apart from the code they test, in the source's tree: a file for each unit
-# tested, under the path of that unit (tests/protocol/graph_test.cpp tests protocol/graph.h). Each program is main.cpp
+# tested, under the path of that unit (tests/protocol/base/graph_test.cpp tests protocol/base/graph.h). Each program is main.cpp
 # and its files; a test registers itself (tests/check.h) and runs in the order its file defines it, the files in the
 # order listed here. A part's harness.h holds the fixtures of several files' tests. tests/layers.py checks that no test
 # is anywhere else.
@@ -7,9 +7,9 @@
 # protocol-tests: the layout, the names and the datagram, the value graph, the coordinator's judgements on records
 # built by hand, what a node hears and holds at most, whose values it takes (the rest of a node's behaviour: the
 # simulator's runs, tests/check.sh)
-add_executable(protocol-tests main.cpp protocol/layout_test.cpp protocol/request_steps_test.cpp protocol/reduce_test.cpp
-               protocol/settings_test.cpp protocol/values_test.cpp protocol/datagram_test.cpp protocol/evidence_test.cpp protocol/graph_test.cpp
-               protocol/rules_test.cpp protocol/memory_test.cpp protocol/uplink_test.cpp protocol/node_test.cpp)
+add_executable(protocol-tests main.cpp protocol/base/layout_test.cpp protocol/base/request_steps_test.cpp protocol/base/reduce_test.cpp
+               protocol/base/settings_test.cpp protocol/exchange/values_test.cpp protocol/transport/datagram_test.cpp protocol/evidence/evidence_test.cpp protocol/base/graph_test.cpp
+               protocol/coordinator/rules_test.cpp protocol/transport/uplink_test.cpp protocol/node_test.cpp)
 target_link_libraries(protocol-tests PRIVATE protocol)
 add_test(NAME protocol-tests COMMAND protocol-tests)
 

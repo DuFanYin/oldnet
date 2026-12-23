@@ -458,7 +458,7 @@ def run(a, r, prompts, rec):
         with MemoryWatch(r) as mem, noise:
             def start_requester(k):
                 """request k's requester: process N + k (the emulator's node it runs in), its protocol's endpoint N + k
-                (protocol/layout.h)"""
+                (protocol/base/layout.h)"""
                 (r.dir / f"prompt{k}.txt").write_text(" ".join(map(str, prompts[k])) + "\n")
                 proc = a.N + k
                 cmd = [a.bin / "requester", "--plan", r.plan, "--id", a.N + k, "--ip", r.place.ip(proc),

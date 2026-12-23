@@ -7,9 +7,11 @@
 
 #include "device/network.h"
 #include "device/spec.h"
-#include "protocol/io.h"
-#include "protocol/request_steps.h"
-#include "protocol/settings.h"
+#include "protocol/io/compute.h"
+#include "protocol/io/network.h"
+#include "protocol/io/storage.h"
+#include "protocol/base/request_steps.h"
+#include "protocol/base/settings.h"
 
 namespace simulator {
 

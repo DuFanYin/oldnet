@@ -11,7 +11,7 @@
 #include "model/gguf_model.h"
 #include "model/shard.h"
 #include "planning/budget.h"
-#include "protocol/layout.h"
+#include "protocol/base/layout.h"
 #include "runtime/run_plan.h"
 
 namespace runtime {

@@ -5,7 +5,7 @@
 #include <map>
 #include <optional>
 
-#include "protocol/graph.h"
+#include "protocol/base/graph.h"
 
 using namespace protocol;
 

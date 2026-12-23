@@ -11,7 +11,7 @@
 #include <format>
 #include <print>
 
-#include "protocol/names.h"
+#include "protocol/base/names.h"
 #include "simulator/run.h"
 #include "simulator/scenarios/random.h"
 

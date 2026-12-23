@@ -21,7 +21,7 @@
 #include "gguf.h"
 #include "runtime/node/budget.h"
 #include "model/model.h"
-#include "protocol/reduce.h"
+#include "protocol/base/reduce.h"
 #include "runtime/endpoint.h"
 #include "runtime/log.h"
 #include "runtime/net.h"

@@ -52,7 +52,7 @@ void FakeCompute::compute(StepJob &&j)
 	r.ready = true;
 	r.asked = r.wait_from = w.queue.now;
 	// a node of a stage that reads tables (the simulation's: stage 0) reads the step's rows of its storage first, its CPU
-	// free meanwhile, if it holds them; else they came with the step, of a node that does (R(g, i), protocol/names.h)
+	// free meanwhile, if it holds them; else they came with the step, of a node that does (R(g, i), protocol/base/names.h)
 	std::optional<uint64_t> rows;
 	const int g = w.layout.stage(shard);
 	const bool given = w.layout.reads_tables(g) && !tables_loaded;
@@ -265,7 +265,7 @@ void FakeCompute::allreduce_in(uint32_t run_no, uint32_t kv_cache_version, int32
 	}
 }
 
-// An all-reduce's sum, as protocol/reduce.h makes it: of partial sums of one size, their own bytes in rank order (as many as
+// An all-reduce's sum, as protocol/base/reduce.h makes it: of partial sums of one size, their own bytes in rank order (as many as
 // the step waiting gave its own), then a value of the rest's size whose every slice says the hash of that slice of the
 // partial sums in rank order (fake_model.h's add_sliced), at least 8 bytes; of the head's partial sums, the best of
 // them all (argmax_of). A function of the partial sums alone. The step goes on with it, and it is given back to the

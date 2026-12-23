@@ -20,7 +20,7 @@
 ulimit -c 0
 set -u
 
-# the optimizations' switches (protocol/settings.h: each 1 by default, 0 switches it off)
+# the optimizations' switches (protocol/base/settings.h: each 1 by default, 0 switches it off)
 SWITCHES="catch_up asks_kept allreduce_slices parity asked_once last_window_once checkpoint_copies"
 
 P=6

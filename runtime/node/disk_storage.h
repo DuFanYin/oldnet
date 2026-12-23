@@ -2,7 +2,7 @@
 //   incarnation     1 the first time the node starts, + 1 each start after
 //   stores, tables  the shards and the stages' tables the storage holds (at first the layout's); their bytes are read from the model file, and a
 //                   shard's ranges pulled into it or given from it take the device's storage's time and are not kept
-//   checkpoints/<lane>_<epoch>_<requester>_<number>_<shard>_<step>   the checkpoints (protocol/names.h, CheckpointId),
+//   checkpoints/<lane>_<epoch>_<requester>_<number>_<shard>_<step>   the checkpoints (protocol/base/names.h, CheckpointId),
 //                   each written whole or not at all (.tmp, synced, renamed)
 // The tables' rows it holds are the model file's, read for the nodes that ask them (rows_read) a read a row.
 // Each read and write is a request in the device's storage's queue (device/shared_device.h), of the tier of what waits
@@ -19,12 +19,12 @@
 #include <vector>
 
 #include "device/shared_device.h"
-#include "protocol/io.h"
+#include "protocol/io/storage.h"
 
 namespace runtime {
 
 struct DiskStorage : protocol::NodeStorage {
-	// max_unwritten: what may wait to be written, checkpoints_unwritten_max (protocol/io.h) of the plan's store and the
+	// max_unwritten: what may wait to be written, checkpoints_unwritten_max (protocol/io/storage.h) of the plan's store and the
 	// layout's largest checkpoint (planning/budget.h); 0: one at a time
 	// first_stores, first_tables: the shards and the stages' tables the layout has it hold, which it holds at its first start
 	DiskStorage(const std::string &dir, int id, const std::set<int> &first_stores, const std::set<int> &first_tables, device::SharedDevice &shared,

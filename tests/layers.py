@@ -17,7 +17,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 MODEL = ("model", "model/step", "model/run")
-PROTOCOL = ("protocol",)
+# the protocol's parts, the lowest first: each includes those before it
+PROTOCOL = ("protocol/base", "protocol/io", "protocol/transport", "protocol/evidence", "protocol/exchange",
+            "protocol/serving", "protocol/coordinator", "protocol/requester", "protocol")
 PLANNING = ("planning",)
 RUNTIME = ("runtime", "runtime/node", "runtime/requester")
 SIMULATOR = ("simulator/cluster", "simulator/oracle", "simulator", "simulator/scenarios")
@@ -33,8 +35,20 @@ MAY = {
     "model/run": ("device", "model", "model/step"),
     # the model's costs are the planning's data of it (planning/model_data.h), its times by the planning's speeds
     "model/costs": ("device",) + MODEL + ("planning/model_data", "planning/speeds"),
-    # the protocol takes of the device the network's facts (device/network.h): its datagram, the link's rate
-    "protocol": ("device/network",),
+    # the protocol, a directory a part: the world's facts (base); what it asks of the network, the compute side and the
+    # storage, and what they answer (io); the datagram and a node's link up (transport); what a node heard (evidence); the values a node holds,
+    # takes and gives (exchange); where a node serves and the checkpoints it keeps (serving); the coordinator's judgements
+    # and its role (coordinator); the requester; and over them all the node and what it holds at most (protocol/'s
+    # own files). It takes of the device the network's facts (device/network.h): its datagram, the link's rate
+    "protocol/base": ("device/network",),
+    "protocol/io": PROTOCOL[:1],
+    "protocol/transport": ("device/network",) + PROTOCOL[:2],
+    "protocol/evidence": PROTOCOL[:3],
+    "protocol/exchange": PROTOCOL[:4],
+    "protocol/serving": PROTOCOL[:5],
+    "protocol/coordinator": PROTOCOL[:6],
+    "protocol/requester": PROTOCOL[:7],
+    "protocol": PROTOCOL[:8],
     # a deployment's plan, of data alone: no model, no process
     "planning": ("device",) + PROTOCOL,
     "simulator/cluster": ("device",) + PROTOCOL + PLANNING,
@@ -43,9 +57,9 @@ MAY = {
     "simulator/scenarios": ("device", "simulator/cluster", "simulator/oracle", "simulator") + PROTOCOL + PLANNING,
     # the program, on what it runs
     "simulator/main": ("device",) + SIMULATOR + PROTOCOL + PLANNING,
-    "runtime": ("device", "protocol", "planning"),
-    "runtime/node": ("device",) + MODEL + ("model/costs", "protocol", "planning", "runtime"),
-    "runtime/requester": ("device/clock", "protocol", "planning/sockets", "runtime"),
+    "runtime": ("device",) + PROTOCOL + ("planning",),
+    "runtime/node": ("device",) + MODEL + ("model/costs",) + PROTOCOL + ("planning", "runtime"),
+    "runtime/requester": ("device/clock",) + PROTOCOL + ("planning/sockets", "runtime"),
     # the instruments: the model checked, measured, and the runs
     "experiments": ("device",) + MODEL + ("model/costs",) + PROTOCOL + PLANNING + RUNTIME + SIMULATOR,
     "emulator": (),
@@ -58,14 +72,19 @@ ORDER = {
     "model/step": ("stage_plan", "inputs", "graph", "built", "subgraph"),
     "model/run": ("cpu_backend", "host_costs", "pad", "row_reader", "graph_cache", "runner"),
     "model/costs": ("splits", "graph_sizes", "layer_costs"),
-    # the protocol: the world's facts (the layout, the names, a request's steps, an all-reduce's arithmetic, the
-    # settings) and what the compute side and the storage are to it; the values a node holds; the datagram, what a
-    # node heard, the value graph and the coordinator's judgements over it, what a node holds at most; the requester
-    # and the node (its process, a request's run on it, what it takes of others and gives them, catching up, the
-    # checkpoints it keeps of other shards, the coordinator's role)
-    "protocol": ("layout", "names", "request_steps", "bytes", "reduce", "settings", "io", "residence", "checkpoints", "values", "datagram", "pieces", "uplink", "fetch", "give",
-                 "evidence", "graph", "peers", "rules", "role", "memory", "requester", "node", "node_run", "node_fetch", "node_give",
-                 "node_slices", "node_subscribe", "node_checkpoints", "node_catch_up", "node_coordinator"),
+    # the protocol's parts: the layout, the names, a request's steps, an all-reduce's arithmetic, the settings, the
+    # value graph; the datagram and the link up; what a node heard; the values a node holds, takes and gives; where a
+    # node is, the checkpoints it keeps; the coordinator's judgements and its role
+    "protocol/base": ("layout", "names", "request_steps", "bytes", "reduce", "settings", "graph"),
+    "protocol/transport": ("datagram", "pieces", "uplink"),
+    "protocol/evidence": ("evidence", "peers", "sender"),
+    "protocol/exchange": ("values", "fetch", "give", "owner", "sources", "giving", "asking"),
+    "protocol/serving": ("residence", "checkpoints", "run", "run_checkpoints", "run_exchange", "weights_exchange"),
+    "protocol/coordinator": ("rules", "coordinator"),
+    "protocol/requester": ("requester",),
+    # the node (its process and where its parts meet, what it holds at most; what it takes of others and gives
+    # them)
+    "protocol": ("node",),
     "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "budget"),
     "simulator/cluster": ("event_queue", "rng", "config", "fake_model", "world", "reference", "network", "machine",
                           "storage", "compute", "simulated_cluster", "faults"),

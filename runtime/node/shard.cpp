@@ -151,7 +151,7 @@ void ShardSlot::read(const Ask &a)
 		return;
 	}
 	runner = std::make_unique<Runner>(*model, be);
-	// a value's name holds the number of its all-reduce in a step in a byte (protocol/names.h), below the head's
+	// a value's name holds the number of its all-reduce in a step in a byte (protocol/base/names.h), below the head's
 	const size_t allreduces = runner->plan()->allreduces.size();
 	if (plan.layout.P > 1 && allreduces >= head_round)
 		throw std::runtime_error(std::format("node: shard {}: {} all-reduces a step: a value's name numbers them 0 to {}, the head's {}", a.shard, allreduces,

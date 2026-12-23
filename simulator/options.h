@@ -8,8 +8,8 @@
 #include <vector>
 
 #include "planning/model_data.h"
-#include "protocol/layout.h"
-#include "protocol/settings.h"
+#include "protocol/base/layout.h"
+#include "protocol/base/settings.h"
 #include "simulator/cluster/config.h"
 
 namespace simulator {

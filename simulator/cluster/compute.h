@@ -1,5 +1,5 @@
-// A node's compute side (compute.cpp says how it computes): one CPU, a step of each request's run (protocol/io.h, RunId)
-// at a time, the runs in turn. It does what the protocol's ComputeSide asks (protocol/io.h), on the
+// A node's compute side (compute.cpp says how it computes): one CPU, a step of each request's run (protocol/io/compute.h, RunId)
+// at a time, the runs in turn. It does what the protocol's ComputeSide asks (protocol/io/compute.h), on the
 // node's machine (machine.h) and its storage (storage.h), and answers the protocol through the machine.
 #pragma once
 #include <cstdint>
@@ -73,7 +73,7 @@ struct FakeComputeData {
 class FakeCompute : public FakeComputeData, public protocol::ComputeSide {
 public:
 	FakeCompute(World &w, Machine &m, FakeStorage &store) : w(w), m(m), store(store) {}
-	// what the protocol asks (protocol/io.h, ComputeSide). load: a shard the storage holds (the protocol pulls one it does
+	// what the protocol asks (protocol/io/compute.h, ComputeSide). load: a shard the storage holds (the protocol pulls one it does
 	// not into it first), read in the model's load_ms
 	void compute(protocol::StepJob &&j) override;
 	void head(const protocol::RunId &run, int32_t step, std::vector<char> &&input) override;

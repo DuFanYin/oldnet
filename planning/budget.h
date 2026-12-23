@@ -5,7 +5,7 @@
 // The items: its weights; for each request computed at once (Settings::requests_at_once), a KV cache of n_ctx positions,
 // the graphs kept on it and the request's values kept and in flight; the network's buffers, the checkpoints in memory,
 // what it makes for others and what waits for its link up, its tables that grow with the nodes, a step's scratch, the
-// rest of the process, and their page tables (protocol/memory.h says the protocol's). Loading, it holds its weights, the
+// rest of the process, and their page tables (Node::held_most says the protocol's). Loading, it holds its weights, the
 // loader's buffers, its network, its tables and a loading process's rest instead. Its budget is the larger of the two.
 // Holding a request's coordinator role, a node keeps what it held on its shard until it may leave it, and then less.
 #pragma once
@@ -21,8 +21,8 @@
 #include "planning/numbers.h"
 #include "planning/sockets.h"
 #include "planning/stage.h"
-#include "protocol/layout.h"
-#include "protocol/settings.h"
+#include "protocol/base/layout.h"
+#include "protocol/base/settings.h"
 
 namespace planning {
 
@@ -33,8 +33,8 @@ struct NodeBudget {
 	int g = 0, first = 0, last = 0;	// its stage, the stage's layers
 	StageCost stage;		// weights, KV cache, scratch, what a token reads, the tables stored, the loader's buffers
 	uint64_t values_kept = 0, values_in_flight = 0, graphs = 0, network = 0, checkpoints = 0;
-	// what it makes for others and what waits for its link up (protocol::serving_most); its tables that grow with the
-	// nodes (protocol::node_tables_most)
+	// what it makes for others and what waits for its link up (Node::HeldMost::serving); its tables that grow with the
+	// nodes (Node::HeldMost::tables)
 	uint64_t serving = 0, tables = 0;
 	uint64_t mapped() const	// running, but the page tables
 	{

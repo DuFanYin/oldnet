@@ -12,7 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "protocol/layout.h"
+#include "protocol/base/layout.h"
 #include "simulator/cluster/config.h"
 #include "simulator/cluster/event_queue.h"
 #include "simulator/cluster/rng.h"

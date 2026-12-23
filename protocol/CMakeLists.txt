@@ -1,6 +1,14 @@
-# protocol/: the distributed system's rules; it knows nothing of the model, does no I/O and reads no clock. The names
-# and datagrams, a node's link up (uplink), the value graph (graph), the coordinator's judgements (rules), a node, a requester, and what a node holds
-# at most (memory).
-add_library(protocol STATIC layout.cpp settings.cpp request_steps.cpp datagram.cpp uplink.cpp residence.cpp fetch.cpp graph.cpp rules.cpp role.cpp
-            node.cpp node_run.cpp node_fetch.cpp node_give.cpp node_slices.cpp node_subscribe.cpp node_coordinator.cpp node_checkpoints.cpp node_catch_up.cpp
-            requester.cpp memory.cpp)
+# protocol/: the distributed system's rules; it knows nothing of the model, does no I/O and reads no clock. One directory
+# a part, each over those before it: base/ (the layout, the names, a request's steps, the settings, the value graph),
+# io/ (what the protocol asks of the network, the compute side and the storage, and what they answer), transport/ (the datagram, a node's link up), evidence/ (what a node heard of the others, and what it sends), exchange/ (the values a node
+# holds, takes and gives), serving/ (where a node serves, a request's run on it, the checkpoints it keeps), coordinator/ (the coordinator's judgements
+# and its role), requester/. The files here are over every directory: a node (node.cpp), and with it what it holds at most.
+add_library(protocol STATIC
+            base/layout.cpp base/settings.cpp base/request_steps.cpp base/graph.cpp
+            transport/datagram.cpp transport/uplink.cpp
+            evidence/peers.cpp evidence/sender.cpp
+            exchange/fetch.cpp exchange/sources.cpp exchange/giving.cpp exchange/asking.cpp
+            serving/residence.cpp serving/run.cpp serving/run_checkpoints.cpp serving/run_exchange.cpp serving/weights_exchange.cpp
+            coordinator/rules.cpp coordinator/coordinator.cpp
+            requester/requester.cpp
+            node.cpp)

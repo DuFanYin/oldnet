@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-#include "protocol/names.h"
+#include "protocol/base/names.h"
 #include "simulator/cluster/fake_model.h"
 
 using namespace protocol;

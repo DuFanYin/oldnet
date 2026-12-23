@@ -2,8 +2,8 @@
 //
 // Every shard is read from the plan's one model file, which stands for the device's storage: the read takes its turn
 // there (device/shared_device.h). Only a shard the storage holds is read: the protocol pulls one it does not into the
-// storage first, range by range (protocol/names.h, W(q, r)). A shard loaded with the tables its stage reads not in the
-// storage has each step's rows given to it, of a storage that holds them (protocol/names.h, R(g, i)). A load begins
+// storage first, range by range (protocol/base/names.h, W(q, r)). A shard loaded with the tables its stage reads not in the
+// storage has each step's rows given to it, of a storage that holds them (protocol/base/names.h, R(g, i)). A load begins
 // once the requests' threads are done; the old
 // shard goes first. A newer load, or the node ending, stops an older one where it is (the protocol drops what is not of
 // its load epoch).
@@ -21,7 +21,7 @@
 
 #include "device/clock.h"
 #include "model/run/runner.h"
-#include "protocol/io.h"
+#include "protocol/io/storage.h"
 #include "runtime/node/budget.h"
 #include "runtime/node/cpu_turns.h"
 #include "runtime/run_plan.h"

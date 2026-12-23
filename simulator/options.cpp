@@ -106,7 +106,7 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 			const std::string kv = i + 1 < args.size() ? args[++i] : "";
 			const size_t eq = kv.find('=');
 			if (eq == std::string::npos || !set_setting(o.set, kv.substr(0, eq), kv.substr(eq + 1))) {
-				std::println(stderr, "--set {}: not a setting=value of Settings (protocol/settings.h)", kv);
+				std::println(stderr, "--set {}: not a setting=value of Settings (protocol/base/settings.h)", kv);
 				return false;
 			}
 			o.given.insert("set " + kv.substr(0, eq));

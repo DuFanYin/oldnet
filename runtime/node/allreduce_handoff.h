@@ -10,7 +10,7 @@
 #include <mutex>
 #include <optional>
 
-#include "protocol/io.h"
+#include "protocol/io/compute.h"
 
 namespace runtime {
 

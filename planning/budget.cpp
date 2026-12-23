@@ -4,9 +4,9 @@
 #include <print>
 #include <stdexcept>
 
-#include "protocol/datagram.h"
-#include "protocol/memory.h"
-#include "protocol/names.h"
+#include "protocol/transport/datagram.h"
+#include "protocol/base/names.h"
+#include "protocol/node.h"
 
 using namespace protocol;
 
@@ -37,10 +37,10 @@ uint64_t checkpoint_of(const StageCost &s, int n_ctx)
 }
 
 // a token's values of a node of a stage that reads the tables of `rows` bytes a token (none: it reads none, or holds
-// them)
-ValueBytes value_bytes(const ModelData &c, uint64_t rows)
+// them); rows_most: the most a stage reads, which a node whose storage holds the tables reads for it
+ValueBytes value_bytes(const ModelData &c, uint64_t rows, uint64_t rows_most)
 {
-	return ValueBytes{ c.sums_token, c.allreduces_layer, c.ple_sum_token, c.partial_most_token, c.hand_token, c.handoff_token, rows };
+	return ValueBytes{ c.sums_token, c.allreduces_layer, c.ple_sum_token, c.partial_most_token, c.hand_token, c.handoff_token, rows, rows_most };
 }
 
 // what the budget takes besides the model's data, the layout and the settings: the network, the device's memory, its
@@ -65,7 +65,7 @@ Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &s
 	b.steps_in_flight = set.steps_in_flight;
 	b.retention_steps = set.retention_steps;
 	b.udp = udp_room(w.net, set, layout.N, w.sock);
-	const uint64_t net_bytes = network_bound(b.udp, set), tables = node_tables_most(layout, terms, times);
+	const uint64_t net_bytes = network_bound(b.udp, set);
 	// a token's rows of the tables, the most of a stage's: both tables are read on one stage at most
 	const uint64_t rows_most = c.rows_raw_embd + c.rows_raw_ple;
 	// What depends on the largest checkpoint (the checkpoints held, what is made for others) is taken from the division
@@ -75,15 +75,16 @@ Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &s
 	any.table_stages.clear();
 	for (int gi = 0; gi < layout.G; gi++)
 		any.table_stages.push_back(gi);
-	const RequestValues v = request_values_most(any, terms, tokens, value_bytes(c, rows_most));
 	uint64_t most = 0;
 	for (int round = 0; round < 8; round++) {
+		// what a node holds of the protocol's at most (Node::held_most), by the largest checkpoint as known so far
+		const Node::HeldMost h = Node::held_most(any, terms, times, tokens, value_bytes(c, rows_most, rows_most), most);
+		const RequestValues &v = h.values;
 		MemoryOverhead bs;
 		bs.per_layer = v.kept_layer + v.flight_layer;
 		bs.ple = v.kept_ple + v.flight_ple;
-		bs.running = v.kept + v.flight + net_bytes + checkpoints_held_most(layout, terms, most) +
-			     serving_most(any, terms, times, tokens, value_bytes(c, rows_most), most) + tables + fixed_running;
-		bs.loading = net_bytes + tables + fixed_loading;
+		bs.running = v.kept + v.flight + net_bytes + h.checkpoints + h.serving + h.tables + fixed_running;
+		bs.loading = net_bytes + h.tables + fixed_loading;
 		const std::vector<int> first = given ? *given : divide_layers(c, layout.G, bs, w.speeds, w.caches, w.memory);
 		uint64_t m = 0;
 		for (size_t gi = 0; gi + 1 < first.size(); gi++)
@@ -109,15 +110,15 @@ Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &s
 		n.last = b.first[gi + 1] - 1;
 		n.stage = cost(n.first, n.last + 1);
 		const uint64_t rows = tl.reads_tables(gi) ? (n.first == 0 ? c.rows_raw_embd : 0) + (n.stage.ple ? c.rows_raw_ple : 0) : 0;
-		const ValueBytes vb = value_bytes(c, rows);
-		const RequestValues sv = request_values_most(tl, terms, tokens, vb);
+		const Node::HeldMost h = Node::held_most(tl, terms, times, tokens, value_bytes(c, rows, rows_most), b.checkpoint_most);
+		const RequestValues &sv = h.values;
 		n.values_kept = (uint64_t)n.stage.layers * sv.kept_layer + (n.stage.ple ? sv.kept_ple : 0) + sv.kept;
 		n.values_in_flight = (uint64_t)n.stage.layers * sv.flight_layer + (n.stage.ple ? sv.flight_ple : 0) + sv.flight;
 		n.graphs = n.stage.graphs;
 		n.network = net_bytes;
-		n.checkpoints = checkpoints_held_most(layout, terms, b.checkpoint_most);
-		n.serving = serving_most(tl, terms, times, tokens, value_bytes(c, rows_most), b.checkpoint_most);
-		n.tables = tables;
+		n.checkpoints = h.checkpoints;
+		n.serving = h.serving;
+		n.tables = h.tables;
 		b.node.push_back(n);
 	}
 	return b;

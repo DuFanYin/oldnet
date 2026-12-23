@@ -6,7 +6,7 @@
 
 #include "device/network.h"
 #include "device/spec.h"
-#include "protocol/settings.h"
+#include "protocol/base/settings.h"
 
 namespace planning {
 

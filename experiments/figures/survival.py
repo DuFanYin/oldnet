@@ -8,7 +8,7 @@ from emulator.record import git_version
 from experiments import BUILD
 from experiments.figures.style import INK2, MARK, S, end_labels, footer, save
 
-STAGES, P = 20, 16      # the target layout (protocol/layout.h, TargetLayout): 320 shards
+STAGES, P = 20, 16      # the target layout (protocol/base/layout.h, TargetLayout): 320 shards
 COPIES = (2, 3, 4, 5)   # nodes: S k + 1, k copies of the model and the client's node
 STORES = (3, 5, 8)      # shards a node stores
 

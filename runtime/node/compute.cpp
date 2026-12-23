@@ -4,7 +4,7 @@
 #include <cstdarg>
 #include <cstring>
 
-#include "protocol/reduce.h"
+#include "protocol/base/reduce.h"
 #include "ggml-cpu.h"
 #include "runtime/log.h"
 
@@ -266,7 +266,7 @@ void RealCompute::run(std::shared_ptr<RequestThread> cp)
 				return false;
 			const uint32_t load_epoch_ = h.epoch();
 			if (!c.kv_cache) {
-				c.kv_cache = std::make_unique<KvCache>();
+				c.kv_cache = std::make_unique<model::KvCache>();
 				c.kv_cache->init(*h.model(), backend.be, plan.set.n_ctx);
 			}
 			if (op.kind == ComputeOp::Kind::step) {
@@ -287,7 +287,7 @@ void RealCompute::run(std::shared_ptr<RequestThread> cp)
 					k.input(device_ns(), Computed::snapshot({ load_epoch_, run_no, kv_cache_version }, n_past, std::move(blob)));
 				});
 			} else {		// RESTORE
-				const int32_t at = KvCache::n_past_of(op.blob.data(), op.blob.size());
+				const int32_t at = model::KvCache::n_past_of(op.blob.data(), op.blob.size());
 				if (!c.kv_cache->fits(op.blob.data(), op.blob.size()) || at != op.n_past) {
 					logf("WRONG: request {}: {} bytes at {} to restore at {}, not a KV cache of this shard", c.id.request.str(),
 					     op.blob.size(), at, op.n_past);
@@ -402,7 +402,7 @@ void RealCompute::step(RequestThread &c, ComputeOp &op, ShardSlot::Held &h)
 // state's position (false: not, logged, and the protocol told the KV cache is gone)
 bool RealCompute::take_input(const RequestThread &c, const StepJob &j, const ShardSlot::Held &h, uint32_t load_epoch_, StepInput &in)
 {
-	const KvCache &kv = *c.kv_cache;
+	const model::KvCache &kv = *c.kv_cache;
 	const Hparams &hp = h.model()->hp;
 	const ShardSpec &spec = h.spec();
 	if (kv.n_past != j.pos) {

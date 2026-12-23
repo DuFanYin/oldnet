@@ -1,0 +1,45 @@
+// What is done with what others ask of an owner (Give, with its owner): an ask is answered, given if the owner holds
+// what is asked, else noted as a job if the owner makes it when asked, and kept where asks are (Switches::asks_kept) if
+// the owner is to have it; the asks kept are answered once it does; and what was made for others goes once no one
+// asks. The pieces it gives go to the node's link up (protocol/transport/uplink.h). How a value is made, and whether
+// it will be, is the owner's to say.
+#pragma once
+#include <cstdint>
+#include <set>
+#include <vector>
+
+#include "protocol/base/layout.h"
+#include "protocol/base/names.h"
+#include "protocol/base/settings.h"
+#include "protocol/evidence/evidence.h"
+#include "protocol/exchange/give.h"
+#include "protocol/exchange/owner.h"
+#include "protocol/exchange/values.h"
+#include "protocol/io/network.h"
+#include "protocol/transport/uplink.h"
+
+namespace protocol {
+
+// Made as it is used, of the node as it is then
+struct Giving {
+	const int id;
+	const Layout &layout;
+	const Switches &switches;
+	const Timing &times;
+	const bool verify;
+	const Evidence &ev;
+	Uplink &up;
+	NodeNetwork &net;	// (its log)
+	const uint64_t now;
+
+	// an ask of `from`, in a datagram of this echo
+	void answer(Owner &o, const Ask &a, int32_t from, uint64_t echo) const;
+	void make_for(Owner &o, const Name &n, int32_t from) const;
+	// The asks kept (Settings::asks_kept), looked at: held_changed, the names whose being held changed since the owner
+	// last settled. The askers of those dropped as what the owner makes no more: each is to be told so at once, by
+	// what the node says of itself
+	std::set<int32_t> kept(Owner &o, const std::vector<Name> &held_changed) const;
+	void expire(Give &g, Values &v) const;
+};
+
+}	// namespace protocol

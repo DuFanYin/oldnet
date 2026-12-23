@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-#include "protocol/requester.h"
+#include "protocol/requester/requester.h"
 #include "simulator/cluster/compute.h"
 
 namespace simulator {

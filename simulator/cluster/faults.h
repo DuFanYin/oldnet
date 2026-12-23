@@ -9,7 +9,7 @@
 //   give no snapshot they are asked for from then on: the checks must say so), wipe:NODES@T1-T2 (as restart, its
 //   storage wiped: its incarnation, its checkpoints, its shards and its tables gone)
 //   SET: nodes and ranges of nodes, "c" for the node of each request's first coordinator (the first in the request's
-//   order: protocol/names.h, at_order), "cI" for request I + 1's, "r" for every requester, "rI" for requester I:
+//   order: protocol/base/names.h, at_order), "cI" for request I + 1's, "r" for every requester, "rI" for requester I:
 //   0-15,40,c. NODES: a SET of nodes only, "c" and "cI" among them (each one the same at once: kill:0-3,7@60). A SPEC
 //   whose nodes or set do not parse is refused, not cut short.
 #pragma once

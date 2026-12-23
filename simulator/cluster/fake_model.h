@@ -1,14 +1,14 @@
 // The simulation's made-up model: everything a step gives is a hash of what went in, so any node computing a shard's
 // step gives the same bits, a KV cache that missed anything gives other bits, and the tokens do not depend on timing.
 // Used by the nodes' compute side (compute.cpp) and the reference (reference.cpp). A shard's partial sum is
-// said in its own bytes and in each of the P slices of the rest (protocol/reduce.h, slice_of), so the sum is the
+// said in its own bytes and in each of the P slices of the rest (protocol/base/reduce.h, slice_of), so the sum is the
 // same bits whether added whole or slice by slice; a step's token is the best of the shards' best rows of the head.
 #pragma once
 #include <cstdint>
 #include <cstring>
 #include <vector>
 
-#include "protocol/reduce.h"
+#include "protocol/base/reduce.h"
 #include "simulator/cluster/rng.h"
 
 namespace simulator {
@@ -112,7 +112,7 @@ inline uint64_t slice_sum(const std::vector<const char *> &slices, size_t n)
 }
 // What is added of partial sums (in: each one's added bytes, in rank order), n bytes from `at` of each: a value of n
 // bytes that says slice_sum of them, put at `at` of out. add_range of each slice of what is added (slice_of) is the
-// sum's (protocol/reduce.h's reduce_with); add_range of a slice alone is that slice of the sum.
+// sum's (protocol/base/reduce.h's reduce_with); add_range of a slice alone is that slice of the sum.
 inline void add_range(char *out, const std::vector<const char *> &in, size_t at, size_t n)
 {
 	std::vector<const char *> ps;

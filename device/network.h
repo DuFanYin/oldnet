@@ -15,7 +15,7 @@ namespace device {
 // The datagrams' sizes are the facts of the packets: the least MTU every path carries (IPv6's), less the IP and UDP
 // headers (IPv6's, the larger: what a node reckons is never faster than its link). A value goes in pieces of
 // piece_bytes, one a datagram: what the least MTU leaves beside the headers and the protocol's own, with room for what
-// it tells (protocol/datagram.h)
+// it tells (protocol/transport/datagram.h)
 constexpr int min_mtu = 1280, ip_udp_header_bytes = 40 + 8;
 constexpr size_t piece_bytes = 896;
 
@@ -41,7 +41,7 @@ inline double wire_bytes(size_t bytes)
 	return (double)bytes + (double)pieces_of(bytes) * (double)(min_mtu - piece_bytes);
 }
 
-// The largest of P slices of `bytes` bytes that are added, whole 4-byte words each (protocol/reduce.h, slice_of)
+// The largest of P slices of `bytes` bytes that are added, whole 4-byte words each (protocol/base/reduce.h, slice_of)
 inline size_t largest_slice(size_t bytes, int P)
 {
 	const size_t words = bytes / 4;
@@ -92,7 +92,7 @@ inline double allreduce_ms(const NetworkSpec &net, int P, size_t bytes, bool sli
 
 // An all-reduce goes in slices where what they save the link up, at up_mbit, takes longer than a trip at its longest
 // (trip_ms), which the slices' round adds. Only what is added word by word is sliced, at least a word a slice; never
-// with P < 2. The protocol reckons with its own rate and trip (protocol/settings.h, trip_ms), the model with the
+// with P < 2. The protocol reckons with its own rate and trip (protocol/base/settings.h, trip_ms), the model with the
 // network's (NetworkSpec::trip_ms): the same where the settings are the network's (protocol::derive_times).
 inline bool allreduce_in_slices(double up_mbit, double trip_ms, int P, size_t bytes, size_t own = 0, bool handoff = false)
 {

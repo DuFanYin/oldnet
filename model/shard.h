@@ -49,7 +49,7 @@ struct Stages {
 
 // What shard (g, k) of stages of P shards holds of a model of n_vocab rows of the head: stage g's
 // layers, split over the stage's P shards as st says, rank k the k-th, and its rows of the head, every shard's
-// share: of the G P shards the (g P + k)-th (head_rows; the protocol's shard number, protocol/layout.h)
+// share: of the G P shards the (g P + k)-th (head_rows; the protocol's shard number, protocol/base/layout.h)
 ShardSpec shard_spec(const Stages &st, int P, int g, int k, int64_t n_vocab);
 // shard q of S's rows of the head: [V q / S, V (q + 1) / S)
 std::pair<int64_t, int64_t> head_rows(int S, int q, int64_t n_vocab);

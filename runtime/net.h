@@ -11,8 +11,8 @@
 #include "device/spec.h"
 #include "device/network.h"
 #include "planning/sockets.h"
-#include "protocol/datagram.h"
-#include "protocol/settings.h"
+#include "protocol/transport/datagram.h"
+#include "protocol/base/settings.h"
 
 namespace runtime {
 
