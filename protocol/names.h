@@ -177,12 +177,22 @@ struct Self {
 	bool operator==(const Self &) const = default;
 };
 
+// The values a node made on a shard and holds still, of a KV cache it has let go of since (it left the shard, took the
+// coordinator's role, or took another KV cache): of the steps after `since` up to `upto`
+struct Made {
+	int32_t shard = -1, since = NONE, upto = NONE;
+	bool operator==(const Made &) const = default;
+};
+
 // ... and of its work in a lane, of the request the Told beside it names: the spec's variables of a node for one request
 // (cache, attempt, storage, requestLocations), and what follows from them: what it holds (graph.h)
 struct LaneRecord {
 	Attempt attempt;		// the attempt it follows
 	int32_t cache = NONE;		// its KV cache: after this step
 	int32_t since = NONE;		// ... taken after this step: it made the values of the steps after
+	// ... and what it made in the attempt before it let go of a KV cache (ValuesFollowing: the values stay with the
+	// node), the latest first (of how many: made_most, datagram.h)
+	std::vector<Made> made;
 	// the step it computes (NONE: none), and of it the last all-reduce whose part it made (-1: none yet; at the last stage
 	// the head's, head_round, once its part of it is made): it holds those parts, and the sums of the all-reduces before
 	int32_t step = NONE;

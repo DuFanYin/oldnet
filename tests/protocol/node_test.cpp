@@ -575,3 +575,71 @@ TEST(node_gives_a_parity)
 		}
 	}
 }
+
+// What a node made with a KV cache stays with it when the KV cache goes (the spec's Assign leaves a node its values),
+// and its record goes on telling it (LaneRecord::made), so that the coordinator counts it as held and who lacks it asks
+// this node. Node 1, on the last stage, made step 0; its compute side then loses the KV cache. Of an attempt after,
+// nothing of it is told: its values are made again
+TEST(node_tells_what_it_made_before)
+{
+	OneNode o;
+	const RequestId a{ 5, 1 };
+	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.hears();
+	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
+	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
+	CHECK(o.compute.jobs.size() == 1);
+	if (o.compute.jobs.size() != 1)
+		return;
+	o.node.done(o.t, o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0, StepResult{ true, 33 });
+	CHECK(o.node.record(0).cache == 0 && o.node.record(0).made.empty());
+	o.node.kv_cache_lost(o.t, o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version);
+	CHECK(o.node.record(0).cache != 0 && o.node.record(0).made == (std::vector<Made>{ Made{ 1, EMPTY, 0 } }));
+	// what it tells others carries it
+	o.net.sent.clear();
+	o.node.tick(o.t += ms_ns(o.set.ask_again_ms));
+	CHECK(!o.net.sent.empty() && !o.net.sent.back().second.sections.empty() && o.net.sent.back().second.sections[0].rec.made.size() == 1);
+	o.said.sections[0].told.attempt = Attempt{ 1, EMPTY };
+	o.hears();
+	CHECK(o.node.record(0).made.empty());
+}
+
+// Of a step a node keeps what the stage it is on makes of it (Graph::kept), and what it made before it let go of a KV
+// cache. Node 2, on stage 2 of four, made step 0 of what stage 1 handed it and loses the KV cache; node 6 of its shard
+// made the step too, so that it may leave, and the coordinator would have it on shard 0: what stage 1 handed goes, a
+// stage's input it is on no more, and what it made itself stays
+TEST(node_keeps_of_a_step_what_its_stage_makes)
+{
+	OneNode o(block_layout(4, 1, 9, 1), 2);
+	const RequestId a{ 5, 1 };
+	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.hears();
+	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
+	o.piece(handed_name(a, 1, 0), handed(11, 'a'));
+	CHECK(o.compute.jobs.size() == 1);
+	if (o.compute.jobs.size() != 1)
+		return;
+	const uint32_t version = o.compute.jobs[0].kv_cache_version;
+	o.node.hidden_out(o.t, o.compute.epoch, 1, version, 0, std::vector<char>(4, 'h'));
+	o.node.done(o.t, o.compute.epoch, 1, version, 0, StepResult{});
+	CHECK(o.node.has(0, handed_name(a, 1, 0)) && o.node.has(0, handed_name(a, 2, 0)));
+	o.node.kv_cache_lost(o.t, o.compute.epoch, 1, version);
+	CHECK(o.node.has(0, handed_name(a, 1, 0)) && o.node.has(0, handed_name(a, 2, 0)));
+	Datagram mate;
+	mate.from = 6;
+	mate.stamp = Stamp{ Life{ 1, 6 }, o.t += 1000000 };
+	mate.echo = Stamp{ Life{ 1, 1 }, o.t };
+	mate.self.shard = 2;
+	mate.self.loaded = true;
+	mate.self.coordinator = o.coordinator;
+	mate.sections.resize(1);
+	mate.sections[0].lane = 0;
+	mate.sections[0].told.admission = Admission{ 1, a };
+	mate.sections[0].rec.prompt = true;
+	mate.sections[0].rec.cache = 0;
+	o.node.message(o.t, 6, encode(mate, o.node.group));
+	o.said.wish = 0;
+	o.hears();
+	CHECK(o.node.shard() == 0 && o.node.counts().moves == 1);
+	CHECK(!o.node.has(0, handed_name(a, 1, 0)) && o.node.has(0, handed_name(a, 2, 0)));
+}

@@ -29,6 +29,7 @@ namespace {
 
 constexpr uint8_t version = 3;
 constexpr uint32_t form = 7;	// the datagram's form: what it carries and how (of the group's identity)
+constexpr uint32_t form = 10;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
 	std::vector<char> out;
@@ -143,12 +144,20 @@ void put_head(Writer &w, const Datagram &d)
 			w.put(q);
 			w.put(c);
 		}
+		w.put((uint8_t)r.made.size());
+		for (const Made &m : r.made) {
+			w.put(m.shard);
+			w.put(m.since);
+			w.put(m.upto);
+		}
 	}
 	w.put(d.wish);
-	w.put((uint8_t)d.guests.size());
-	for (const Guest &g : d.guests) {
-		w.put(g.node);
-		w.put(g.shard);
+	for (const std::vector<Guest> *gs : { &d.guests, &d.holders }) {
+		w.put((uint8_t)gs->size());
+		for (const Guest &g : *gs) {
+			w.put(g.node);
+			w.put(g.shard);
+		}
 	}
 	w.put((uint8_t)d.asking);
 	w.put((uint8_t)d.asks.size());
@@ -181,11 +190,15 @@ std::vector<char> encode(const Datagram &d)
 size_t section_size(const Section &s)
 {
 	return 64 + 8 * s.rec.stored.size();	// the lane, what it is told (33), the record (30, and 8 a checkpoint)
+	// the lane, what it is told (37), the record (29, its checkpoints, and what it made before: how many, and each)
+	return 68 + stored_bytes(s.rec) + 12 * s.rec.made.size();
 }
 
 size_t header_size(const Datagram &d)
 {
 	size_t n = 63 + 8 * d.guests.size() + ask_bytes * d.asks.size();	// the version, from, the stamps, self, wish, the counts
+	// the group, from, the stamps, self, wish, the counts
+	size_t n = 67 + 8 * (d.guests.size() + d.holders.size()) + ask_bytes * d.asks.size();
 	for (const Section &s : d.sections)
 		n += section_size(s);
 	return n + name_bytes + 12;	// a piece's header: its name, offset, total and size
@@ -236,15 +249,23 @@ bool decode(const std::vector<char> &bytes, Datagram &d)
 			const int32_t q = r.get<int32_t>();
 			c.stored.emplace_back(q, r.get<int32_t>());
 		}
+		for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
+			Made m;
+			m.shard = r.get<int32_t>();
+			m.since = r.get<int32_t>();
+			m.upto = r.get<int32_t>();
+			c.made.push_back(m);
+		}
 		d.sections.push_back(std::move(s));
 	}
 	d.wish = r.get<int32_t>();
-	for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
-		Guest g;
-		g.node = r.get<int32_t>();
-		g.shard = r.get<int32_t>();
-		d.guests.push_back(g);
-	}
+	for (std::vector<Guest> *gs : { &d.guests, &d.holders })
+		for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
+			Guest g;
+			g.node = r.get<int32_t>();
+			g.shard = r.get<int32_t>();
+			gs->push_back(g);
+		}
 	d.asking = r.get<uint8_t>() != 0;
 	for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
 		Ask a;

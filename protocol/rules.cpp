@@ -9,9 +9,12 @@ namespace protocol {
 View::View(const Graph &graph, const RequestSteps &steps, const Told &told, int K, std::vector<Believed> &&b)
 	: graph(graph), steps(steps), told(told), K(K), believed(std::move(b)), serving_((size_t)graph.layout.S)
 {
-	for (const Believed &n : believed)
+	for (const Believed &n : believed) {
 		if (!n.self->role && n.self->shard >= 0 && n.self->shard < graph.layout.S)
 			serving_[(size_t)n.self->shard].push_back(n);
+		if (!n.rec->made.empty())
+			made_before_.push_back(n);
+	}
 }
 
 int32_t View::progress(int32_t q) const
@@ -42,19 +45,17 @@ int32_t View::lowest() const
 
 bool View::stage_made(int g, int32_t i) const
 {
+	const auto holds = [&](const Believed &n) { return graph.holds(n.node, *n.self, *n.rec, told, K, handed_name(told.request(), g, i)); };
 	for (int32_t q : graph.shards_of(g))
-		for (const Believed &n : serving(q))
-			if (graph.holds(n.node, *n.self, *n.rec, told, K, handed_name(told.request(), g, i)))
-				return true;
-	return false;
+		if (std::any_of(serving(q).begin(), serving(q).end(), holds))
+			return true;
+	return std::any_of(made_before_.begin(), made_before_.end(), holds);
 }
 
 bool View::handoff_part_held(int32_t q, int32_t i) const
 {
-	for (const Believed &n : serving(q))
-		if (graph.holds(n.node, *n.self, *n.rec, told, K, part_name(told.request(), q, handoff_round, i)))
-			return true;
-	return false;
+	const auto holds = [&](const Believed &n) { return graph.holds(n.node, *n.self, *n.rec, told, K, part_name(told.request(), q, handoff_round, i)); };
+	return std::any_of(serving(q).begin(), serving(q).end(), holds) || std::any_of(made_before_.begin(), made_before_.end(), holds);
 }
 
 bool View::token_held(int32_t i) const

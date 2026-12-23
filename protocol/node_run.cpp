@@ -10,20 +10,32 @@
 
 namespace protocol {
 
-LaneRecord Node::make_record(const Lane &l) const
+// What the record says of its work in the lane: the attempt, its KV cache, the step it computes, and what it made with
+// the KV caches it let go of. By these alone a step's value is held by the record (Graph::holds), and by the same it
+// is kept (retain)
+LaneRecord Node::work_record(const Lane &l) const
 {
 	LaneRecord r;
-	if (!l.run)
-		return r;
 	const Work &w = l.run->work;
 	r.attempt = w.attempt;
 	r.cache = w.cache;
 	r.since = w.since;
+	for (const Made &m : w.made)
+		if (m.upto > kept_after(l.told, l.terms.retention_steps))
+			r.made.push_back(m);
 	if (w.step) {
 		r.step = w.step->i;
 		r.round = w.step->round;
 		r.handed = w.step->handed;
 	}
+	return r;
+}
+
+LaneRecord Node::make_record(const Lane &l) const
+{
+	if (!l.run)
+		return {};
+	LaneRecord r = work_record(l);
 	r.tokens = l.run->tokens_to;
 	r.prompt = l.run->req.has_value();
 	// the request's: the completed one and the attempt's start first (a new attempt starts from them), then the latest
@@ -61,14 +73,25 @@ bool Node::follow(Lane &l)
 		return false;
 	drop_kv_cache(l);
 	work.attempt = l.told.attempt;
+	work.made.clear();
 	l.run->values.drop([](const Name &, const Values::Held &h) { return h.kept == Values::Kept::step; });	// each value after the start is made again
 	l.run->in.comes_no_more([](const auto &kv) { return kv.first.kind != Kind::request && kv.first.kind != Kind::token; });
 	return true;
 }
 
+// Its KV cache goes (it leaves the shard, takes the coordinator's role, follows an attempt, or the compute side lost
+// it). What it made with it stays (the spec's Assign leaves a node its values: ValuesFollowing), and from here its
+// record tells it apart (LaneRecord::made): the latest first, those wholly out of the retention gone, made_most at most
 void Node::drop_kv_cache(Lane &l)
 {
 	Work &work = l.run->work;
+	if (work.cache != NONE && work.cache > work.since) {
+		const int32_t lo = kept_after(l.told, l.terms.retention_steps);
+		std::erase_if(work.made, [&](const Made &m) { return m.upto <= lo; });
+		work.made.insert(work.made.begin(), Made{ shard_, work.since, work.cache });
+		if (work.made.size() > made_most)
+			work.made.pop_back();
+	}
 	cmp.forget(l.run->id.no);
 	work.version = ++version_counter;
 	work.cache = work.since = NONE;
@@ -231,13 +254,23 @@ bool Node::rows_tokens(const Lane &l, int g, int32_t i, std::vector<int32_t> &ou
 // once it is for nothing (snapshot_needed)
 void Node::retain(Lane &l)
 {
-	const int32_t lo = kept_after(l.told, l.terms.retention_steps), cache = l.run->work.cache;
+	const int32_t lo = kept_after(l.told, l.terms.retention_steps), since = l.run->work.since, cache = l.run->work.cache;
 	const auto holds = [&](const Name &n) { return held(l, n) != nullptr; };
+		return std::any_of(made.begin(), made.end(), [&](const Made &m) { return n.step > m.since && n.step <= m.upto && graph.given_by_step(n, m.shard); });
+	// what its record says it holds, as it is now: the judgment another node makes of that record, not one of its own
+	Self self;
+	self.shard = res.shard;
+	self.role = role();
+	const LaneRecord rec = work_record(l);
+	const auto says = [&](const Name &n) { return graph.holds(id, self, rec, l.told, l.terms.retention_steps, n); };
 	Values &values = l.run->values;
 	// a step's: whether one is kept follows from these and from which values are held, so they are gone through when
 	// one of those is other than the last time
-	const auto step_goes = [&](const Name &n, const Values::Held &h) { return h.kept == Values::Kept::step && !graph.kept(n, lo, shard_, cache, holds); };
-	if (l.run->retained != Run::Retained{ lo, shard_, cache, values.count() })
+	const auto step_goes = [&](const Name &n, const Values::Held &h) {
+		return h.kept == Values::Kept::step && !graph.kept(n, lo, shard_, since, cache, holds, made_before);
+		return h.kept == Values::Kept::step && !graph.kept(n, lo, res.shard, cache, holds, says);
+	};
+	if (l.run->retained != Run::Retained{ lo, shard_, since, cache, values.count() })
 		values.drop(step_goes);
 	else if (verify && std::any_of(values.that_go().begin(), values.that_go().end(), [&](const auto &kv) { return step_goes(kv.first, kv.second); })) {
 		net.log(std::format("node {}: lane {}: a step's value it holds was to go", id, l.k));
@@ -246,7 +279,7 @@ void Node::retain(Lane &l)
 	// a snapshot: held for others, as nothing else is but what was made for who asked
 	if (values.held_as(Values::Kept::asked))
 		values.drop([&](const Name &n, const Values::Held &h) { return h.kept == Values::Kept::asked && n.kind == Kind::snapshot && !snapshot_needed(l, n, h); });
-	l.run->retained = Run::Retained{ lo, shard_, cache, values.count() };	// (a snapshot gone makes no step's value go)
+	l.run->retained = Run::Retained{ lo, shard_, since, cache, values.count() };	// (a snapshot gone makes no step's value go)
 }
 
 // ---- its KV cache

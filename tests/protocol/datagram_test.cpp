@@ -35,11 +35,13 @@ Datagram full()
 	r.tokens = 4;
 	r.prompt = true;
 	r.stored = { { 300, 8 }, { 301, 8 } };
+	r.made = { Made{ 299, 8, 9 } };
 	Section other;	// a lane no request was in
 	other.lane = 0;
 	d.sections = { s, other };
 	d.wish = 17;
 	d.guests = { Guest{ 640, 3 }, Guest{ 2, 319 } };
+	d.holders = { Guest{ 37, 299 } };
 	d.asking = true;
 	d.asks = { Ask{ part_name(r1, 300, 41, 12), 896, 65536 }, Ask{ slice_name(sum_name(r1, 18, 7, 12), 15), 0, 0 },
 		   Ask{ snapshot_name(r1, 300, 8, 2), 1792, 0 } };
@@ -59,8 +61,12 @@ TEST(datagram_round_trip)
 	CHECK(decode(encode(d), back) && back == d);
 	// with a lane whose storage holds the most it says of (eight checkpoints), a whole piece fits a datagram; what its
 	// header takes is as reckoned
+	// storage holds) and of the most it made before (made_most), a whole piece fits a datagram; what its header takes
+	// is as reckoned
 	d.guests.clear();
+	d.holders.clear();
 	d.sections.resize(1);
+	d.sections[0].rec.made.assign(made_most, Made{ 299, 8, 9 });
 	d.sections[0].rec.stored.assign(8, { 300, 8 });
 	RequestTerms terms;	// 16 steps in flight and a checkpoint every 16: 4 + 1 steps stored, of 6 shards each
 	terms.steps_in_flight = terms.checkpoint_every = 16;
@@ -72,6 +78,8 @@ TEST(datagram_round_trip)
 	const Datagram f = full();
 	CHECK(header_size(f) == encode(f).size() + name_bytes + 12);	// room for a piece's header
 	CHECK(section_size(f.sections[0]) == section_size(f.sections[1]) + 2 * 8);
+	// two shards; a count, a step and its bits; what it made before a KV cache it let go of
+	CHECK(section_size(f.sections[0]) == section_size(f.sections[1]) + 2 * 4 + 1 + 4 + 1 + 12);
 }
 
 // A run's parity: the xor of its pieces, on the line what a piece is; any one of the run is the parity less the others,

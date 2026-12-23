@@ -103,6 +103,7 @@ void Node::hear(Datagram &&d)
 				return std::nullopt;
 			LaneRecord b;	// (what Graph::steps_other reads of it)
 			b.attempt = r->attempt, b.cache = r->cache, b.since = r->since, b.step = r->step, b.round = r->round, b.handed = r->handed;
+			b.made = r->made;
 			return b;
 		};
 		std::vector<std::optional<LaneRecord>> before;
@@ -118,8 +119,10 @@ void Node::hear(Datagram &&d)
 					const std::optional<LaneRecord> &was = before[(size_t)l.k];
 					heard_changed.push_back(HeardChanged{ d.from, l.k, was && after ? graph.steps_other(*was, *after, l.told, l.terms.retention_steps) : Steps::all() });
 				}
-		if (c && node)
+		if (c && node) {
 			note_shard(d.from, d.self.shard, d.self.role);
+			note_made(d.from);
+		}
 		// one taken as absent answers, its process the same: the network was cut, and those judged absent meanwhile may
 		// be there too. Each is as one never asked: the coordinator asks it at once, and what it decides waits for its
 		// answer, or a timeout again (Evidence::settled)
@@ -134,6 +137,9 @@ void Node::hear(Datagram &&d)
 				coordinators[d.from] = d.wish;
 				for (const Guest &g : d.guests)
 					note_shard(g.node, g.shard, false);
+				for (const Guest &g : d.holders)
+					if (g.node != id && graph.holder(g.node, g.shard))
+						placed++;
 			} else
 				coordinators.erase(d.from);
 		}
@@ -182,6 +188,22 @@ void Node::note_shard(int32_t x, int32_t q, bool role)
 	if (!layout.is_node(x) || x == id)
 		return;
 	if (graph.place(x, role ? -1 : q))
+		placed++;
+}
+
+// what node x says, lane by lane, that it made with KV caches it let go of and holds: the shards it is asked for their
+// values of from here on, with the nodes on them (Graph::holders); those and no other, by what it says itself (this
+// node: by its own records, which the coordinator tells the others of as it does of any node's)
+void Node::note_made(int32_t x)
+{
+	if (!layout.is_node(x))
+		return;
+	std::vector<int32_t> shards;
+	for (const Lane &l : lanes_)
+		if (const LaneRecord *r = x == id ? &l.rec : fresh_record(x, l))
+			for (const Made &m : r->made)
+				shards.push_back(m.shard);
+	if (graph.holders(x, shards))
 		placed++;
 }
 
@@ -305,6 +327,7 @@ void Node::settle()
 	self_ = make_self();
 	for (Lane &l : lanes_)
 		l.rec = make_record(l);
+	note_made(id);
 	if (role_) {			// what it just decided, told at once
 		const std::set<int32_t> now_ = std::move(role_->poll_now);
 		role_->poll_now.clear();

@@ -5,7 +5,8 @@
 namespace protocol {
 
 Graph::Graph(const Layout &l)
-	: layout(l), guest_on_((size_t)l.N, -1), on_((size_t)l.S), with_weights_((size_t)l.S), of_stage_((size_t)l.G), with_tables_((size_t)l.G)
+	: layout(l), guest_on_((size_t)l.N, -1), on_((size_t)l.S), with_weights_((size_t)l.S), of_stage_((size_t)l.G), with_tables_((size_t)l.G),
+	  holds_of_((size_t)l.N), asked_on_((size_t)l.S), asked_of_stage_((size_t)l.G)
 {
 	for (int32_t q = 0; q < layout.S; q++)
 		list(q);
@@ -36,10 +37,51 @@ void Graph::list(int32_t q)
 	for (int32_t n : on)
 		if (std::find(w.begin(), w.end(), n) == w.end())
 			w.push_back(n);
-	std::vector<int32_t> &stage = of_stage_[(size_t)layout.stage(q)];
+	std::vector<int32_t> &asked = asked_on_[(size_t)q];
+	asked = on;
+	if (auto it = holders_.find(q); it != holders_.end())
+		for (int32_t n : it->second)
+			if (std::find(on.begin(), on.end(), n) == on.end())
+				asked.push_back(n);
+	std::vector<int32_t> &stage = of_stage_[(size_t)layout.stage(q)], &asked_stage = asked_of_stage_[(size_t)layout.stage(q)];
 	stage.clear();
-	for (int32_t p : shards_of(layout.stage(q)))
+	asked_stage.clear();
+	for (int32_t p : shards_of(layout.stage(q))) {
 		stage.insert(stage.end(), on_[(size_t)p].begin(), on_[(size_t)p].end());
+		asked_stage.insert(asked_stage.end(), asked_on_[(size_t)p].begin(), asked_on_[(size_t)p].end());
+	}
+}
+
+bool Graph::holder(int32_t x, int32_t q)
+{
+	if (!layout.is_node(x) || q < 0 || q >= layout.S || !holds_of_[(size_t)x].insert(q).second)
+		return false;
+	holders_[q].insert(x);
+	list(q);
+	return true;
+}
+
+bool Graph::holders(int32_t x, const std::vector<int32_t> &shards)
+{
+	if (!layout.is_node(x))
+		return false;
+	std::set<int32_t> &of = holds_of_[(size_t)x];
+	bool changed = false;
+	for (auto it = of.begin(); it != of.end();) {
+		const int32_t q = *it;
+		if (std::find(shards.begin(), shards.end(), q) != shards.end()) {
+			++it;
+			continue;
+		}
+		it = of.erase(it);
+		if (auto h = holders_.find(q); h != holders_.end() && h->second.erase(x) && h->second.empty())
+			holders_.erase(h);
+		list(q);
+		changed = true;
+	}
+	for (int32_t q : shards)
+		changed = holder(x, q) || changed;
+	return changed;
 }
 
 bool Graph::place(int32_t x, int32_t q)
@@ -148,7 +190,12 @@ Candidates Graph::candidates(const Name &n) const
 	case Kind::part:
 	case Kind::sum: {	// the nodes where it is made (a sum's slice: every node of the stage, which cuts it of the sum)
 		const MadeOn m = made_on(n);
-		return { m.shard >= 0 ? &nodes_on(m.shard) : &nodes_of_stage(m.stage), n.kind == Kind::token ? n.request.requester : -1 };
+		const std::vector<int32_t> *xs = &none_;
+		if (m.shard >= 0 && m.shard < layout.S)
+			xs = &asked_on_[(size_t)m.shard];
+		else if (m.shard < 0 && m.stage >= 0 && m.stage < layout.G)
+			xs = &asked_of_stage_[(size_t)m.stage];
+		return { xs, n.kind == Kind::token ? n.request.requester : -1 };
 	}
 	case Kind::snapshot: return { &none_, n.by };
 	case Kind::weights: return { n.at >= 0 && n.at < layout.S ? &with_weights_[(size_t)n.at] : &none_, -1 };
@@ -157,11 +204,49 @@ Candidates Graph::candidates(const Name &n) const
 	return { &none_, -1 };
 }
 
-bool Graph::made(const Self &s, const LaneRecord &r, const Told &told, int K, int g, int32_t i) const
+bool Graph::made(const Self &s, const LaneRecord &r, const Told &told, int K, int g, int32_t i, int32_t q) const
 {
-	if (s.role || s.shard < 0 || layout.stage(s.shard) != g || r.attempt != told.attempt || r.cache == NONE)
+	if (r.attempt != told.attempt || i <= kept_after(told, K))
 		return false;
-	return i > std::max(r.since, kept_after(told, K)) && i <= r.cache;
+	const auto on = [&](int32_t p) { return p >= 0 && p < layout.S && layout.stage(p) == g && (q < 0 || p == q); };
+	const bool again = r.cache != NONE && i > r.since && i <= r.cache;	// made with the KV cache it has
+	if (again)	// ... and what it made of the step before, on a shard of another stage, it keeps no more (kept)
+		return !s.role && on(s.shard);
+	return std::any_of(r.made.begin(), r.made.end(), [&](const Made &m) { return on(m.shard) && i > m.since && i <= m.upto; });
+}
+
+bool Graph::of_step(const Name &n, int32_t q) const
+{
+	if (n.kind == Kind::handed && n.at == LAST())
+		return true;
+	if (q < 0 || q >= layout.S)
+		return false;
+	const int g = layout.stage(q);
+	switch (n.kind) {
+	case Kind::handed: return n.at == g || n.at == g - 1;
+	case Kind::rows: return n.at == g;
+	case Kind::sum: return adding_stage(n.at, n.round) == g;
+	case Kind::part: {
+		const int of = n.at >= 0 && n.at < layout.S ? layout.stage(n.at) : -1;
+		if (n.round == head_round)	// the last stage's, and those of the shards its shard gathers the head's parts of
+			return g == LAST();
+		return n.round == handoff_round ? of == g - 1 || n.at == q : of == g;
+	}
+	default: return false;
+	}
+}
+
+bool Graph::given_by_step(const Name &n, int32_t q) const
+{
+	if (q < 0 || q >= layout.S)
+		return false;
+	const int g = layout.stage(q);
+	switch (n.kind) {
+	case Kind::handed: return n.at == g;
+	case Kind::sum: return adding_stage(n.at, n.round) == g;
+	case Kind::part: return n.round == handoff_round && n.at == q;
+	default: return false;
+	}
 }
 
 bool Graph::under_way(const LaneRecord &r, const Told &told, int K, int32_t i) const
@@ -199,7 +284,7 @@ bool Graph::makes_soon(int32_t from, const Self &s, const LaneRecord &r, const T
 Steps Graph::steps_other(const LaneRecord &a, const LaneRecord &b, const Told &told, int K) const
 {
 	const int32_t wa = works_from(a, told), wb = works_from(b, told), lo = kept_after(told, K);
-	if (a.attempt != b.attempt || (a.cache == NONE) != (b.cache == NONE) || (wa >= lo) != (wb >= lo))
+	if (a.attempt != b.attempt || (a.cache == NONE) != (b.cache == NONE) || (wa >= lo) != (wb >= lo) || a.made != b.made)
 		return Steps::all();
 	Steps s;
 	if (a.cache != b.cache)		// made
@@ -227,7 +312,7 @@ bool Graph::holds(int32_t from, const Self &s, const LaneRecord &r, const Told &
 	case Kind::part:	// the handoff's once the step is made; an all-reduce's while its step goes on (the head's: of a shard
 				// of the last stage; one of another stage is made when asked for, and no record says it)
 		if (n.round == handoff_round)
-			return s.shard == n.at && made(s, r, told, K, made_on(n).stage, n.step);
+			return made(s, r, told, K, made_on(n).stage, n.step, n.at);
 		return s.shard == n.at && under_way(r, told, K, n.step) && r.round >= n.round;
 	case Kind::sum:		// once the step is made; an all-reduce's of its own stage once its step is past it (past them all,
 				// once what the stage hands on is made)

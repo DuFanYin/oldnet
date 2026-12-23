@@ -51,7 +51,10 @@ public:
 
 private:
 	std::vector<std::vector<Believed>> serving_;	// by shard: the believed nodes on it
-	bool stage_made(int g, int32_t i) const;	// a believed node of stage g made step i and keeps its values
+	// the believed nodes that hold what they made with a KV cache they let go of (LaneRecord::made): wherever they are
+	// now, what they made counts as held (HeldBelieved; the spec's Assign leaves a node its values)
+	std::vector<Believed> made_before_;
+	bool stage_made(int g, int32_t i) const;	// a believed node made step i of stage g and keeps its values
 	bool handoff_part_held(int32_t q, int32_t i) const;
 	bool token_held(int32_t i) const;
 	bool handed_lost(int g, int32_t i) const;	// HandedLost

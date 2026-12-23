@@ -107,6 +107,29 @@ TEST(rules_will_make_by_node)
 	CHECK(w.view({ w.on(1, 1, 2) }).will_make(0, 0) && w.view({ w.on(1, 1, 2) }).will_make(0, 3));
 }
 
+// What a node made stays with it when it lets go of its KV cache (the spec's Assign leaves a node its values), and is
+// held wherever the node is now. Node 2 made steps 2 and 3 on shard 0 and was put on shard 1; node 0 took a KV cache
+// after step 3 and made neither. Step 3 of stage 0, which node 1 takes next, is held, by node 2: nothing stalls. Had
+// node 2 brought nothing, it would be lost, and shard 1 stalled: one recomputation more
+TEST(rules_made_before_is_held)
+{
+	const World w;
+	auto took = w.on(0, 0, 3);
+	took.lane.since = 3;
+	auto moved = w.on(2, 1, NONE);
+	CHECK(w.view({ took, moved, w.on(1, 1, 2) }).stalled(1));
+	moved.lane.made = { Made{ 0, 1, 3 } };
+	const View v = w.view({ took, moved, w.on(1, 1, 2) });
+	CHECK(!v.stalled(1) && !v.stalled(0));
+	// ... holding the coordinator's role as well
+	moved.self.role = true;
+	CHECK(!w.view({ took, moved, w.on(1, 1, 2) }).stalled(1));
+	// ... but a step the low watermark has left the retention behind
+	World later;
+	later.told.watermark = 4;
+	CHECK(later.view({ took, moved, w.on(1, 1, 2) }).stalled(1));
+}
+
 // the checkpoint the coordinator may complete: the greatest every shard's storage holds, after the completed one and
 // before the tokens collected; an attempt's start, the completed checkpoint if every shard's is held
 TEST(rules_checkpoints)

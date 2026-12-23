@@ -351,6 +351,9 @@ private:
 	struct Work {
 		Attempt attempt;
 		int32_t cache = NONE, since = NONE;
+		// what it made in the attempt with the KV caches it let go of (drop_kv_cache), while any of it is kept: its
+		// record tells it (LaneRecord::made), and the values are held as those of its KV cache are
+		std::vector<Made> made;
 		uint32_t version = 0;
 		std::optional<Step> step;
 		bool snapshotting = false;
@@ -406,7 +409,7 @@ private:
 		std::vector<Name> held_changed;	// ... those whose being held changed since it last settled, taken as it settles
 		// what the step's values were last gone through by, for those kept no more (retain)
 		struct Retained {
-			int32_t lo, shard, cache;
+			int32_t lo, shard, since, cache;
 			uint64_t values;	// Values::count
 			bool operator==(const Retained &) const = default;
 		};
@@ -441,6 +444,7 @@ private:
 	void hear(Datagram &&d);
 	void hear_requester(const Section &s);	// what a requester says of its request, whatever lane it is in
 	void note_shard(int32_t x, int32_t q, bool role);
+	void note_made(int32_t x);
 	void forget_requesters();
 	void probe();
 	uint32_t probe_turn = 0;
@@ -482,6 +486,7 @@ private:
 		int32_t hint = -1;	// a node that holds it, likely
 	// ---- node_run.cpp: a request's run in a lane
 	LaneRecord make_record(const Lane &l) const;
+	LaneRecord work_record(const Lane &l) const;	// ... the half that says of its work: what a step's value is held by
 	bool next_in(Lane &l);
 	bool follow(Lane &l);
 	void drop_kv_cache(Lane &l);
@@ -600,7 +605,9 @@ private:
 	void poll(int32_t x);
 	void coordinate();
 	std::vector<Believed> believed(const Lane &l) const;
+	std::vector<Guest> near(int32_t x, const std::map<int32_t, std::set<int32_t>> &by_shard) const;
 	std::vector<Guest> guests_for(int32_t x) const;
+	std::vector<Guest> holders_for(int32_t x) const;
 	void decide();			// its decisions, once a poll period: they walk every node's record
 	void decide_on(Lane &l);
 	void assign();

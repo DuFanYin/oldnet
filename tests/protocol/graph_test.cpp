@@ -66,6 +66,17 @@ TEST(graph_candidates)
 	// a shard's weights: the nodes whose storage holds it, then those on it
 	CHECK(g.candidates(weights_name(1, 0)).list() == (std::vector<int32_t>{ 1, 5 }));
 	CHECK(g.hands_off(0) && !g.hands_off(1) && g.adding_stage(0, handoff_round) == 1 && g.adding_stage(0, 3) == 0);
+	// a node that holds what it made on a shard it is on no more: asked for what is made there after the nodes on it,
+	// and on no list of the shard's; as the coordinator tells (this one too), or as it says itself (these and no other)
+	Graph held(layout);
+	CHECK(held.holder(6, 1) && !held.holder(6, 1) && held.nodes_on(1) == g.nodes_on(1) && held.nodes_of_stage(0) == g.nodes_of_stage(0));
+	CHECK(held.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5, 6 }));
+	CHECK(held.candidates(handed_name(r1, 0, 5)).list() == (std::vector<int32_t>{ 0, 4, 8, 1, 5, 6 }) && held.candidates(weights_name(1, 0)).list() == (std::vector<int32_t>{ 1, 5 }));
+	CHECK(held.holders() == (std::map<int32_t, std::set<int32_t>>{ { 1, { 6 } } }));
+	CHECK(held.holders(6, { 0 }) && !held.holders(6, { 0 }) && held.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5 }));
+	CHECK(held.candidates(part_name(r1, 0, 3, 5)).list() == (std::vector<int32_t>{ 0, 4, 8, 6 }));
+	CHECK(held.holders(6, {}) && held.holders().empty() && held.candidates(handed_name(r1, 0, 5)).list() == g.nodes_of_stage(0) && !held.holder(layout.N, 0));
+	CHECK(held.holder(5, 1) && held.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5 }));	// one on the shard: there already
 }
 
 // a step's recipe: what it begins with, the all-reduces it waits at in their order, what it gives; and where each value
@@ -217,6 +228,24 @@ TEST(graph_holds)
 	Says role = on(-1, NONE);
 	role.self.role = true;
 	CHECK(!g.holds(7, role.self, role.lane, t, 2, handed_name(r1, 1, 4)) && !g.holds(7, role.self, role.lane, t, 2, part_name(r1, 3, 0, 5)));
+	// What it made with a KV cache it let go of since, it holds still, wherever it is now: steps 2 to 4 on shard 1, and
+	// it is on shard 2 with no KV cache. Within retention, in the attempt; its part of the handoff, of the shard it made
+	// it on. Holding the coordinator's role, the same
+	Says left = on(2, NONE);
+	left.lane.made = { Made{ 1, 1, 4 } };
+	CHECK(g.holds(1, left.self, left.lane, t, 2, handed_name(r1, 0, 4)) && g.holds(1, left.self, left.lane, t, 2, handed_name(r1, 0, 3)));
+	CHECK(!g.holds(1, left.self, left.lane, t, 2, handed_name(r1, 0, 2)) && !g.holds(1, left.self, left.lane, t, 2, handed_name(r1, 0, 5)) && !g.holds(1, left.self, left.lane, t, 2, handed_name(r1, 1, 4)));
+	CHECK(g.holds(1, left.self, left.lane, t, 2, part_name(r1, 1, handoff_round, 4)) && !g.holds(1, left.self, left.lane, t, 2, part_name(r1, 0, handoff_round, 4)));
+	CHECK(g.holds(1, left.self, left.lane, t, 2, sum_name(r1, 0, 9, 4)) && !g.holds(1, left.self, left.lane, later, 2, handed_name(r1, 0, 4)));
+	left.self.role = true;
+	CHECK(g.holds(1, left.self, left.lane, t, 2, handed_name(r1, 0, 4)) && !g.holds(1, left.self, left.lane, t, 2, handed_name(r1, 1, 4)));
+	// ... but of a step it has made again since, with the KV cache it has, on a shard of another stage: of a step a
+	// node keeps what one stage makes of it (Graph::kept)
+	Says again = on(2, 4);
+	again.lane.since = 3;
+	again.lane.made = { Made{ 1, 1, 4 } };
+	CHECK(g.holds(1, again.self, again.lane, t, 2, handed_name(r1, 0, 3)) && !g.holds(1, again.self, again.lane, t, 2, handed_name(r1, 0, 4)));
+	CHECK(g.holds(1, again.self, again.lane, t, 2, handed_name(r1, 1, 4)) && !g.holds(1, again.self, again.lane, t, 2, part_name(r1, 1, handoff_round, 4)));
 }
 
 // what a node makes, by its record: one that can go on by computing (it works from no more than the retention before the
@@ -270,8 +299,10 @@ TEST(graph_makes)
 TEST(graph_kept)
 {
 	const Graph g(layout);
-	std::set<Name> has;
-	auto kept = [&](const Name &n, int32_t cache = 5) { return g.kept(n, 2, 1, cache, [&](const Name &s) { return has.count(s) > 0; }); };
+	std::set<Name> has, says;	// says: what its own record says it holds (Graph::holds of it)
+	auto kept = [&](const Name &n, int32_t cache = 5) {
+		return g.kept(n, 2, 1, cache, [&](const Name &s) { return has.count(s) > 0; }, [&](const Name &s) { return says.count(s) > 0; });
+	};
 	CHECK(!kept(handed_name(r1, 0, 2)) && kept(handed_name(r1, 0, 3)) && !kept(rows_name(r1, 0, 2)) && kept(rows_name(r1, 0, 3)));
 	CHECK(!kept(sum_name(r1, 0, 3, 2)) && !kept(part_name(r1, 0, 3, 2)) && !kept(part_name(r1, 1, handoff_round, 2)));
 	// a sum's slice and another shard's part, until it holds the sum; its own part, until it also finished the step
@@ -283,6 +314,32 @@ TEST(graph_kept)
 	// its own part of the handoff: while it keeps the step's values, whatever sum it holds (that one is the next stage's)
 	has.insert(sum_name(r1, 0, handoff_round, 5));
 	CHECK(kept(part_name(r1, 1, handoff_round, 5)) && !kept(part_name(r1, 0, handoff_round, 5)));
+	// ... and its own of a shard it made the step on before it let go of that KV cache, while its record says it holds
+	// it (not once it made the step again with the KV cache it has: the record says so no more); of no step kept no more
+	says = { part_name(r1, 0, handoff_round, 5), part_name(r1, 0, handoff_round, 2) };
+	CHECK(kept(part_name(r1, 0, handoff_round, 5)) && !kept(part_name(r1, 0, handoff_round, 2)));
+	says.clear();
+	CHECK(!kept(part_name(r1, 0, handoff_round, 5)));
+	// what its record says it holds is kept whatever else: a record never says more than is there
+	says = { part_name(r1, 0, 3, 5) };
+	CHECK(kept(part_name(r1, 0, 3, 5)));
+	says.clear();
+	// Of a step, what one stage makes of it. Four stages of one shard, a node on shard 2: what its step begins with and
+	// hands on, the handoff it adds (none here: one shard a stage), and what the last stage hands on, of which the head's
+	// parts are made; nothing of another stage's steps, but what it made there before of a step it has not made since
+	const Layout four = block_layout(4, 1, 9, 1);
+	const Graph g4(four);
+	std::set<Name> before;
+	auto kept4 = [&](const Name &n) {
+		return g4.kept(n, 2, 2, 5, [](const Name &) { return false; }, [&](const Name &s) { return before.count(s) > 0; });
+	};
+	CHECK(kept4(handed_name(r1, 1, 4)) && kept4(handed_name(r1, 2, 4)) && kept4(handed_name(r1, 3, 4)) && !kept4(handed_name(r1, 0, 4)));
+	CHECK(kept4(sum_name(r1, 2, 0, 4)) && !kept4(sum_name(r1, 0, 0, 4)) && !kept4(rows_name(r1, 0, 4)) && !kept4(part_name(r1, 0, 0, 4)));
+	before = { handed_name(r1, 0, 3) };	// (step 4 made again since with the KV cache it has: its record says of its shard's)
+	CHECK(kept4(handed_name(r1, 0, 3)) && !kept4(handed_name(r1, 0, 4)) && !kept4(sum_name(r1, 0, 0, 4)));
+	before = { handed_name(r1, 0, 3), handed_name(r1, 0, 4), sum_name(r1, 0, 0, 4) };
+	CHECK(kept4(handed_name(r1, 0, 4)) && kept4(sum_name(r1, 0, 0, 4)));
+	CHECK(g4.of_step(handed_name(r1, 3, 4), -1) && !g4.of_step(handed_name(r1, 1, 4), -1) && g4.given_by_step(handed_name(r1, 0, 4), 0) && !g4.given_by_step(handed_name(r1, 0, 4), 1));
 	// what is of no step's retention is not this judgment's to let go
 	CHECK(kept(token_name(r1, 1)) && kept(request_name(r1)));
 }

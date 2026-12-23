@@ -11,13 +11,15 @@ namespace protocol {
 void Node::poll(int32_t x)
 {
 	const std::vector<Guest> gs = layout.is_node(x) ? guests_for(x) : std::vector<Guest>{};
+	const std::vector<Guest> hs = layout.is_node(x) ? holders_for(x) : std::vector<Guest>{};
 	int first = -1;
 	for (const Lane &l : lanes_)	// a requester's: the lane its request is in
 		if (l.told.request().requester == x)
 			first = l.k;
-	Datagram d = head_to(x, first, datagram_bytes - 8 * gs.size());
+	Datagram d = head_to(x, first, datagram_bytes - 8 * (gs.size() + hs.size()));
 	d.asking = true;
 	d.guests = gs;
+	d.holders = hs;
 	send(x, std::move(d));
 }
 
@@ -49,13 +51,13 @@ std::vector<Believed> Node::believed(const Lane &l) const
 	return out;
 }
 
-// the nodes not on their home, of the stages node x is near: a few at a time, in turn
-std::vector<Guest> Node::guests_for(int32_t x) const
+// of the nodes by shard that `by_shard` lists, those of the stages node x is near: a few at a time, in turn
+std::vector<Guest> Node::near(int32_t x, const std::map<int32_t, std::set<int32_t>> &by_shard) const
 {
 	const Entry *e = ev.fresh_entry(x, now);
 	const int gx = e && e->self.shard >= 0 ? layout.stage(e->self.shard) : -1;
 	std::vector<Guest> all;
-	for (const auto &[q, xs] : graph.guests()) {
+	for (const auto &[q, xs] : by_shard) {
 		const int g = layout.stage(q);
 		if (gx < 0 || std::abs(g - gx) <= 1 || g == graph.LAST() || gx == graph.LAST())
 			for (int32_t y : xs)
@@ -65,6 +67,20 @@ std::vector<Guest> Node::guests_for(int32_t x) const
 	for (size_t k = 0; k < all.size() && out.size() < 8; k++)
 		out.push_back(all[(k + role_->poll_at / (uint32_t)layout.N) % all.size()]);
 	return out;
+}
+
+// the nodes not on their home ...
+std::vector<Guest> Node::guests_for(int32_t x) const
+{
+	return near(x, graph.guests());
+}
+
+// ... and those that hold what they made on a shard with a KV cache they let go of, as their records say (note_made):
+// who lacks a value made there asks them too. The coordinator counts such a value as held (View::stage_made), so it
+// starts no attempt for it: whoever is to take the value must come to know of whom
+std::vector<Guest> Node::holders_for(int32_t x) const
+{
+	return near(x, graph.holders());
 }
 
 // ---- its decisions

@@ -38,7 +38,8 @@ struct Piece {
 // a requester's section, its request not heard to be in a lane
 constexpr uint8_t no_lane = 255;
 
-// a node on a shard other than its home: the coordinator tells (Datagram::guests)
+// a node on a shard other than its home: the coordinator tells (Datagram::guests); and a node that holds values it
+// made on a shard it is on no more (Datagram::holders)
 struct Guest {
 	int32_t node = -1, shard = -1;
 	bool operator==(const Guest &) const = default;
@@ -76,6 +77,7 @@ struct Datagram {
 	std::vector<Section> sections;	// a node's lanes, as many as fit; a requester's request, in the lane it heard it is in
 	int32_t wish = -1;		// a coordinator's: the shard it would have the receiver on (-1: none)
 	std::vector<Guest> guests;	// a coordinator's
+	std::vector<Guest> holders;	// a coordinator's: who holds a shard's values off it, by the records it believes
 	bool asking = false;		// an ask: answered at least with a datagram back
 	std::vector<Ask> asks;
 	std::optional<Piece> piece;
@@ -118,4 +120,8 @@ size_t header_size(const Datagram &d);
 size_t section_size(const Section &s);
 constexpr size_t name_bytes = 24, ask_bytes = name_bytes + 8;
 
+// What a record tells it made before it let go of a KV cache (LaneRecord::made) at most, the latest: a node let go of
+// more of them in an attempt, within the steps kept, when it was moved again and again; what it says less of it is
+// asked less for
+constexpr size_t made_most = 4;
 }	// namespace protocol

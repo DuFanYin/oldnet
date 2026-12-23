@@ -2,7 +2,8 @@
 # when: start (built once: a node's, a coordinator's), request (once a request), period (once a poll period), decision
 # (a coordinator's period, deciding), poll (a coordinator's poll), number (the number used, nothing walked or kept),
 # budget (the budget's sums), requester (the requester's, one in a run). Never message, question nor tick.
-protocol/graph.cpp	Graph::Graph	: layout(l), guest_on_((size_t)l.N, -1), on_((size_t)l.S), with_weights_((size_t)l.S), of_stage_((size_t)l.G), with_tables_((size_t)l.G)	start	the graph's tables, made once: each node on its shard's list and its stage's (the budget's node_held)
+protocol/graph.cpp	Graph::Graph	: layout(l), guest_on_((size_t)l.N, -1), on_((size_t)l.S), with_weights_((size_t)l.S), of_stage_((size_t)l.G), with_tables_((size_t)l.G),	start	the graph's tables, made once: each node on its shard's list and its stage's (the budget's node_held)
+protocol/graph.cpp	Graph::Graph	holds_of_((size_t)l.N), asked_on_((size_t)l.S), asked_of_stage_((size_t)l.G)	start	... and, of each node, the shards it holds what it made on (none, as a rule): made once (the budget's node_held)
 protocol/graph.cpp	Graph::list	for (int32_t n = q; n < layout.N; n += layout.S)	number	a shard's nodes by their home, one each S nodes: N / S of them, as many as a shard's replicas, not the nodes
 protocol/layout.cpp	block_layout	layout.N = N;	start	the layout, made once: each node's stores and each shard's storers
 protocol/memory.cpp	node_tables_most	const uint64_t N = (uint64_t)layout.N;	budget	the budget's item: what a node keeps of each node heard
@@ -22,7 +23,7 @@ protocol/node_coordinator.cpp	Node::coordinate	if (k == layout.N)	poll	every nod
 protocol/node_coordinator.cpp	Node::decide_on	for (int32_t x = 0; x < layout.N; x++)	decision	a new attempt told to every node at once
 protocol/node_coordinator.cpp	Node::admit	for (auto it = ev.seen.lower_bound(layout.N); it != ev.seen.end(); ++it)	number	the requesters it heard: requesters_heard at most
 protocol/node_coordinator.cpp	Node::admit	for (int32_t x = 0; x < layout.N; x++)	decision	a request admitted: every node told at once
-protocol/node_coordinator.cpp	Node::guests_for	out.push_back(all[(k + role_->poll_at / (uint32_t)layout.N) % all.size()]);	number	the turn through the nodes off their home, one more each time every node was polled
+protocol/node_coordinator.cpp	Node::near	out.push_back(all[(k + role_->poll_at / (uint32_t)layout.N) % all.size()]);	number	the turn through the nodes off their home, or through those that hold what they made on a shard they left, one more each time every node was polled
 protocol/requester.cpp	Requester::Requester	ev(times, terms.link, l.N, terms.lanes)	number	an endpoint from there on is a requester (Evidence)
 protocol/requester.cpp	Requester::coordinator	if (best < 0 || order_of(x, layout.N) < order_of(best, layout.N))	number	the places of the coordinators heard
 protocol/requester.cpp	Requester::first_nodes	for (int32_t k = 0; k < layout.N && (int)out.size() < most; k++)	requester	none heard: the first nodes in the order not absent, order_asked of them; with fewer, those absent in turn

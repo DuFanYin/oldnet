@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "protocol/datagram.h"
+#include "protocol/evidence.h"
 #include "protocol/io.h"
 
 namespace protocol {
@@ -12,10 +13,15 @@ namespace {
 // what a node keeps of each endpoint it heard of (Evidence's entry, in a map, and its place among the times at which
 // what is believed of one is looked at again, a set's: Evidence::turned), and of each lane of it (what it is told and
 // its record, its checkpoints: Heard), and of each node in the coordinator's and the shards' maps (its wish, its role,
+// at most, and what it made before it let go of a KV cache, made_held each and made_most of them at most), and of each
+// node in the coordinator's and the shards' maps (its wish, its role,
 // the shard it is on off its home) and in the graph's tables (Graph::place: the shard it is a guest of, its place on
-// its shard's list, its stage's and those with its shard's weights, and the lists' heads, a shard's two for a node at
-// least)
 constexpr uint64_t entry_held = 176 + 8 + 48, heard_held = 224, node_held = 3 * 48 + 4 * 4 + 2 * 24;
+// its shard's list, its stage's and those with its shard's weights, each list and that with its holders after it, and
+// the lists' heads, a shard's two for a node at least; Graph::holders: the shards it holds what it made on, a set's
+// head)
+constexpr uint64_t entry_held = 176 + 8 + 48, heard_held = 184, stored_held = 8, made_held = 12, node_held = 4 * 48 + 6 * 4 + 2 * 24;
+static_assert(sizeof(Heard) <= heard_held);
 // a name others asked of it and wait for, by asker (Node::awaited), and the most such names an asker waits for at once:
 // a step's inputs and all-reduces' values, and a value it makes for it (the head's part, rows, a checkpoint, weights)
 constexpr uint64_t awaited_held = 96, awaited_names = 16;
@@ -79,6 +85,7 @@ uint64_t node_tables_most(const Layout &layout, const Terms &t, const Timing &ti
 {
 	const uint64_t N = (uint64_t)layout.N;
 	uint64_t m = N * (entry_held + (uint64_t)t.lanes * (heard_held + awaited_names * awaited_held) + node_held) + (uint64_t)t.requesters_heard * (entry_held + heard_held);
+	const uint64_t heard_node = heard_held + stored_held * stored_most(layout, t.request) + made_held * made_most;
 	// the pieces its link up gives in a timeout
 	const double pieces = t.link.up_mbit * 1e6 / 8 * ((double)times.timeout / 1e6) / 1e3 / (double)piece_bytes;
 	m += (uint64_t)pieces * gave_held;
