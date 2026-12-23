@@ -55,7 +55,7 @@ TEST(numbers_timeout)
 	CHECK(near(n.outage_s, 2) && near(n.pause_s, 3.952));
 	CHECK(near(n.absent_odds, std::pow(1 - 0.999 * 0.999, 6), 1e-20));
 	CHECK(near(n.polls_share, 2 * 320 * 0.0001728 / 4));
-	CHECK(near(n.poll_s.least, 0.073) && near(n.poll_s.most, 1));
+	CHECK(near(n.poll_s.least, 0.073) && near(n.poll_s.most, 1.9875));
 	CHECK(n.fails.empty() && n.costs.empty());
 	// no loss reckoned with: quiet and absent at once, but that the coordinator's link takes longer for three asks of
 	// each of 320 nodes than the 0.292 s
@@ -79,12 +79,11 @@ TEST(numbers_timeout)
 	c.N = 1601;
 	n = numbers(c, chosen);
 	CHECK(near(n.timeout_s.least, 6 * 2 * 1600 * 0.0001728, 1e-9) && n.fails.empty());
-	// the verdict: a timeout below the least, and above the most; a poll period shorter than an answer takes, and one
-	// that says an ask kept again fewer than three times
+	// the verdict: a timeout below the least, and above the most; a poll period shorter than an answer takes
 	Chosen other = chosen;
 	other.timeout_s = 3;
 	n = numbers(c, other);
-	CHECK(out(n.fails, "failure_timeout_ms") && out(n.costs, "poll_ms") && n.fails.size() == 1);
+	CHECK(out(n.fails, "failure_timeout_ms") && !out(n.costs, "poll_ms") && n.fails.size() == 1);
 	other.timeout_s = 6;
 	CHECK(out(numbers(c, other).costs, "failure_timeout_ms") && numbers(c, other).fails.empty());
 	other = chosen;
@@ -94,7 +93,7 @@ TEST(numbers_timeout)
 	other.poll_s = 1.99;
 	CHECK(out(numbers(c, other).fails, "poll_ms"));
 	other.poll_s = 1.98;
-	CHECK(out(numbers(c, other).costs, "poll_ms") && numbers(c, other).fails.empty());
+	CHECK(!out(numbers(c, other).costs, "poll_ms") && numbers(c, other).fails.empty());
 }
 
 TEST(numbers_steps)

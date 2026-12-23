@@ -36,6 +36,8 @@ struct Entry {
 	uint64_t echo = 0;	// the latest of this node's stamps it echoed, its clock in its life (0: none)
 	Stamp stamp;		// ... its own stamp in that datagram
 	Stamp theirs;		// its latest stamp heard: echoed back to it
+	std::vector<uint64_t> asks_told;	// the stamps of this node's datagrams that named every ask waiting at it, those it has not echoed (the latest few)
+	uint64_t asks_heard = 0;	// ... the latest of them it echoed, that very datagram: it has every ask named by then (0: none)
 	Self self;
 	int32_t wish = -1;
 	std::vector<Heard> said;	// by lane; a requester's: one, of its request
@@ -141,6 +143,22 @@ public:
 		unanswered_endpoints.insert(x);
 		turns_next(x, e);
 	}
+	// The datagram of this stamp names to x every ask that waits at it (the asks kept by a node that is to make what is
+	// asked: node_subscribe.cpp). x has them once it echoes that very datagram (asks_heard): the echo of a later one,
+	// which may name none, says x is there, and nothing of whether the one before it came. In another life of x's
+	// nothing waits at it (heard)
+	void told_asks(int32_t x, uint64_t stamp)
+	{
+		Entry &e = seen[x];
+		if (e.asks_told.size() >= 8)
+			e.asks_told.erase(e.asks_told.begin());
+		e.asks_told.push_back(stamp);
+	}
+	uint64_t asks_heard(int32_t x) const
+	{
+		auto it = seen.find(x);
+		return it == seen.end() ? 0 : it->second.asks_heard;
+	}
 	// a requester is not asked (it speaks while it is there): one not heard lately is judged from now on by whether it
 	// speaks again
 	void judge_from(int32_t x, uint64_t now)
@@ -172,17 +190,30 @@ public:
 			e.said.resize(node ? (size_t)lanes : 1);
 		Change c;
 		const bool answered = within(e.echo, now) && time_unanswered(e, now) <= times.quiet_after(link(d.from));
+		// the asks that wait at it (told_asks): none in another life of its; heard, by its echo of the datagram that named
+		// them, unless this one is of a process before
+		const bool other_life = e.theirs.t != 0 && d.stamp.life != e.theirs.life;
 		if (other_life && d.stamp > e.theirs) {
+			e.asks_heard = 0;
 			c.life = true;
 		}
+		if (d.echo.t != 0 && !(other_life && d.stamp < e.theirs))
+			if (auto it = std::find(e.asks_told.begin(), e.asks_told.end(), d.echo.t); it != e.asks_told.end()) {
+				e.asks_heard = std::max(e.asks_heard, d.echo.t);
+				e.asks_told.erase(e.asks_told.begin(), it + 1);
+			}
 		e.theirs = std::max(e.theirs, d.stamp);
 		if (e.asked != 0 && d.echo.t >= e.asked) {
+			// an ask sent after the one echoed has no answer yet: it is the earliest unanswered, and the next comes as
+			// long after it as it would have with no answer at all (a node that answers later than an answer takes
+			// would else be asked again at the shortest interval for ever, by every node that asks it)
 			e.asked = e.last_ask > d.echo.t ? e.last_ask : 0;
-			e.asks_since = 0;
 			if (e.asked != 0)
 				unanswered_endpoints.insert(d.from);
-			else
+			else {
+				e.asks_since = 0;
 				unanswered_endpoints.erase(d.from);
+			}
 		}
 		auto newer = [&](uint64_t echo, const Stamp &stamp) {	// with no echo, a hint: until one comes with one
 			if (d.echo.t == 0)
@@ -263,15 +294,12 @@ public:
 	// it is time to ask x about itself: it was never asked; or asked and not answered, twice as long after each ask (a
 	// timeout at most: so one taken as absent is asked, and heard again); or it answered, a poll period ago (what it says
 	// may have changed)
-	bool ask_due(int32_t x, uint64_t now) const { return ask_due(x, now, poll); }
-	// ... or, asked for a value by its name, `again` after it answered: the value may have been made since
-	bool ask_due(int32_t x, uint64_t now, uint64_t again) const
+	bool ask_due(int32_t x, uint64_t now) const
 	{
 		auto it = seen.find(x);
 		if (it == seen.end() || it->second.last_ask == 0)
 			return true;
 		const Entry &e = it->second;
-		return now >= e.last_ask && now - e.last_ask >= (e.asked != 0 ? ask_interval(e) : again);
 		return now >= e.last_ask && now - e.last_ask >= (e.asked != 0 ? ask_interval(x, e) : poll);
 	}
 	// the coordinator a node heard (its entry e) follows is there, as far as this one can tell: it does not take it as
@@ -354,20 +382,36 @@ public:
 			c.node = last_is_one ? asked_last : std::find(best.begin(), best.end(), own) != best.end() ? own : best[turn % best.size()];
 		return c;
 	}
-	// The candidate to ask next, whatever each is taken for: the one it is time to ask (ask_due) that was asked longest
-	// ago, those never asked first, from `turn` on, and before them `hint` (a node likely to hold what is asked). By who
-	// was asked last, not by what each said, which may change at every answer: every candidate is asked in its turn.
-	// again: how long after it answered a candidate is asked again (about itself: a poll period; for a value by its
-	// name: what an answer takes, so that each candidate is asked for it once a turn through them all). -1: none is due
-	int32_t next_to_ask(const std::vector<int32_t> &xs, uint64_t now, uint32_t turn, int32_t hint, uint64_t again) const
+	// The candidate a value is asked of next, by its name, whatever each is taken for: the one after the node the value
+	// was asked of last (`last`), in the candidates' order; with none asked yet, or that node a candidate no more,
+	// `hint` (a node likely to hold the value) if it is a candidate, else the one at `turn`. The turn is the value's: by
+	// whom it was asked of, not by when each node was last asked anything (a node asked for other values meanwhile would
+	// never be due for this one), nor by what each said, which may change at every answer. So every candidate is asked
+	// for the value once a turn through them all. What is the node's is whether it answers: one that does not (quiet) is
+	// passed over until an ask of it is due (ask_due: twice as long after each, a timeout at most, so that one taken as
+	// absent is asked, and heard again). -1: none answers and none is due
+	int32_t next_in_turn(const std::vector<int32_t> &xs, uint64_t now, uint32_t turn, int32_t last, int32_t hint) const
 	{
-		if (hint >= 0 && std::find(xs.begin(), xs.end(), hint) != xs.end() && ask_due(hint, now, again))
-			return hint;
+		const size_t n = xs.size();
+		auto place = [&](int32_t x) { return (size_t)(std::find(xs.begin(), xs.end(), x) - xs.begin()); };
+		size_t first = place(last) + 1;
+		if (first > n)
+			first = place(hint) < n ? place(hint) : turn;
+		for (size_t k = 0; k < n; k++)
+			if (const int32_t x = xs[(first + k) % n]; !quiet(x, now) || ask_due(x, now))
+				return x;
+		return -1;
+	}
+	// The candidate to ask about itself next (what it says may have changed): the one it is time to ask (ask_due) that
+	// was asked longest ago, those never asked first, from `turn` on. Here the time is the node's: whatever it was asked
+	// last, its answer said what it says of itself. -1: none is due
+	int32_t next_due(const std::vector<int32_t> &xs, uint64_t now, uint32_t turn) const
+	{
 		int32_t next = -1;
 		uint64_t oldest = UINT64_MAX;
 		for (size_t k = 0; k < xs.size(); k++) {
 			const int32_t x = xs[(k + turn) % xs.size()];
-			if (!ask_due(x, now, again))
+			if (!ask_due(x, now))
 				continue;
 			auto it = seen.find(x);
 			if (const uint64_t t = it == seen.end() ? 0 : it->second.last_ask; t < oldest) {

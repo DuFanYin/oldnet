@@ -67,6 +67,8 @@ struct Settings {
 	int allreduce_slices = 1;	// an all-reduce goes in slices where they end it sooner on a link up (0: every one whole)
 	double loss = 0.001;		// of the datagrams on a link, lost: what a node reckons with (how many pieces a parity is of: Timing::run)
 	int parity = 1;			// the pieces given are followed by their parity, a run at a time (of one piece: the piece again): a piece lost is made of the others, not asked for again (0: none)
+	int asked_once = 1;		// an ask that waits at the node that is to make the value is said until that node has heard it: then with what else is said to that node, once a poll period, and each ask_again once the value is late (0: each ask_again)
+	int last_window_once = 1;	// a value's last window is asked for once: not again when half of it came, as a window with more to come past it is (0: every window)
 	int checkpoint_copies = 1;	// a shard's checkpoints are kept off it too, in the storages that hold its weights (0: by its own nodes only)
 	int order_asked = 4;		// a node takes the coordinator's role over once it heard this many before it in the order
 	int requests_at_once = 1;	// the lanes: how many requests the nodes compute at once, each with memory of its own
@@ -138,7 +140,11 @@ struct Timing {
 	uint64_t tick = ms_ns(25);	// the protocol is ticked at least this often
 	uint64_t poll = ms_ns(chosen::poll_ms);	// a node asks a node of its shard, and the node before it in the order, once this long
 	uint64_t timeout = ms_ns(chosen::failure_timeout_ms);	// asked and not heard of this long: absent. The one time that judges a fault; and how
-					// long what is kept for another is kept
+					// long what is made for another is kept
+	// An ask kept by the node that is to make what is asked (node_subscribe.cpp) is kept this long after it was last
+	// said: three of the periods at which its asker says it again, which is the group's poll period on either side. So
+	// the two ends go by one number, and two sayings lost in a row leave the ask where it is, whatever the timeout
+	uint64_t asks_kept_for() const { return 3 * poll; }
 	// ---- the device's
 	uint64_t late = ms_ns(1);	// a call the node asks for at a time (Node::link_free_at) comes this long after it at most
 	// ---- by the peer

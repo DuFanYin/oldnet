@@ -17,10 +17,13 @@
 
 namespace protocol {
 
-// bytes [off, off + len) of a value (len 0: up to its end)
+// bytes [off, off + len) of a value (len 0: up to its end). ready: only if the node asked holds the value now: it gives
+// it, or does nothing of the ask (it keeps none, and makes nothing for it). So a value can be looked for, by name, of
+// nodes that may hold it while its ask waits with the node that is to make it, and comes of one of them at most
 struct Ask {
 	Name name;
-	uint32_t off = 0, len = 0;
+	uint32_t off = 0, len = 0;	// (len: under 2^31)
+	bool ready = false;
 	bool operator==(const Ask &) const = default;
 };
 

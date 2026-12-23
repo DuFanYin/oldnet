@@ -79,10 +79,11 @@ std::vector<Node::Need> Node::needs(const Lane &l) const
 		out.emplace_back().of = of;
 		return out.back();
 	};
-	auto round = [&](int32_t i, const Round &a) {
+	auto round = [&](int32_t i, const Round &a, HoldsUp holds_up) {
 		Need &g = group(Of::round);
 		g.step = i;
 		g.round = a;
+		g.holds_up = holds_up;
 	};
 	if (!run.req) {
 		group(Of::request);
@@ -97,23 +98,32 @@ std::vector<Node::Need> Node::needs(const Lane &l) const
 	if (work.kv.cache == NONE)
 		return out;
 	// the all-reduces of the step it computes (Graph::recipe), the one it waits at and those ahead of it: each part is
-	// given once it is made, and the handoff of the stage before was on its way before the step began
+	// given once it is made, and the handoff of the stage before was on its way before the step began. The step is
+	// stopped for the one it waits at; the others hold nothing up yet
 	const int K = l.terms.retention_steps;
 	if (work.kv.step && graph.takes_kept(res.shard, work.kv.step->i, told, K))
 		for (const Round &a : work.kv.step->recipe.rounds)
-			round(work.kv.step->i, a);
-	// what its next steps take of the stage before: what each begins with, the handoff that stage ends it with, its rows
+			round(work.kv.step->i, a, work.kv.step->waiting == (int)a.round ? HoldsUp::stopped : HoldsUp::not_yet);
+	// what its next steps take of the stage before: what each begins with, the handoff that stage ends it with, its
+	// rows. With no step computed, it is stopped for what the next one begins with
 	for (int32_t i = work.kv.cache + 1; i <= work.kv.cache + steps_asked_ahead && i < run.steps.L() && i <= told.watermark + l.terms.steps_in_flight; i++) {
 		if (!graph.takes_kept(res.shard, i, told, K) || (work.kv.step && work.kv.step->i >= i))
 			continue;
 		const Recipe r = recipe(l, i);
-		if (r.input)
-			group(Of::value).name = *r.input;
+		const HoldsUp begins = !work.kv.step && i == work.kv.cache + 1 ? HoldsUp::stopped : HoldsUp::not_yet;
+		if (r.input) {
+			Need &v = group(Of::value);
+			v.name = *r.input;
+			v.holds_up = begins;
+		}
 		for (const Round &a : r.rounds)
 			if (a.stage != g)
-				round(i, a);
-		if (r.rows)
-			group(Of::value).name = *r.rows;
+				round(i, a, HoldsUp::not_yet);
+		if (r.rows) {
+			Need &v = group(Of::value);
+			v.name = *r.rows;
+			v.holds_up = begins;
+		}
 	}
 	return out;
 }
@@ -249,8 +259,10 @@ void Node::put(Lane &l, const Name &n, std::vector<char> &&bytes)
 		if (bytes.size() < 4 || int_at(bytes, 0) < 0 || (size_t)int_at(bytes, 0) > (bytes.size() - 4) / 4)
 			return;
 		[[fallthrough]];
-	default: run.work.values[n] = std::move(bytes); return;
+	default:
 		run.values.put(n, std::move(bytes), Values::Kept::step);
+		expect_made_with(l, n);
+		return;
 	}
 }
 

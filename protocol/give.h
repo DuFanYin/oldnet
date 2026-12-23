@@ -20,15 +20,15 @@ struct Job {
 	uint64_t used = 0;	// when it was last asked for
 	int32_t from = -1;	// who asked, who holds what it is made of
 };
-// an ask for what it lacks and makes (will_have), answered once it holds it (made or read), or dropped a timeout after
-// it came or once it makes it no more: the window asked and when
+// an ask for what it lacks and makes (will_have), answered once it holds it (made or read), or dropped three poll
+// periods after it was last said (Timing::asks_kept_for) or once it makes it no more: the window asked and when
 struct Awaited {
 	uint32_t off = 0, len = 0;
 	uint64_t at = 0;
 	uint64_t echo = 0;	// the asker's echo in the ask
 };
-// What others ask of it. What goes of it by time alone (a job, a value made, an ask kept: each a timeout after it was
-// last asked for) is looked for when the earliest of them may have gone, not each time: by a time none was used
+// What others ask of it. What goes of it by time alone (a job or a value made, a timeout after it was last
+// asked for; an ask kept, three poll periods after it was last said) is looked for when the earliest of them may have gone, not each time: by a time none was used
 // before, which is no later than the earliest and is that once all were looked at
 struct Give {
 	static constexpr uint64_t none = ~0ull;

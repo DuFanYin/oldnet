@@ -19,7 +19,6 @@ TEST(settings)
 	CHECK(!set_setting(s, "no_such", "1"));
 	for (const char *n : { "tick_ms", "poll_ms", "failure_timeout_ms", "ask_again_ms", "up_mbit", "loss", "retention_steps", "steps_in_flight",
 			       "chunk_len", "n_ctx", "checkpoint_every", "attempts_most", "order_asked", "requests_at_once", "requesters_heard", "range_kb",
-			       "catch_up", "checkpoint_copies", "asks_kept", "allreduce_slices", "sent_twice" })
 			       "catch_up", "checkpoint_copies", "asks_kept", "allreduce_slices", "parity", "asked_once", "last_window_once" })
 		CHECK(set_setting(s, n, "3"), n);
 }

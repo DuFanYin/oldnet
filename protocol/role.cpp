@@ -136,6 +136,11 @@ void Role::assign(uint64_t now)
 			net.log(std::format("node {}: node {} to shard {}", id, x, q));
 			poll_now.insert(x);
 		}
+	for (const auto &[x, q] : before)	// ... and so is a node it would have elsewhere no more: it does not go by what it was told before
+		if (!wishes.count(x)) {
+			net.log(std::format("node {}: node {} to stay", id, x));
+			poll_now.insert(x);
+		}
 }
 
 const Told *Role::waiting(int32_t x, const std::vector<const Told *> &lanes, uint64_t now) const

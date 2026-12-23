@@ -57,9 +57,10 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	n.outage_s = F / 2;
 	n.pause_s = std::max(F - 2 * c.trip_s, 0.0);
 	n.polls_share = F > 0 ? 2 * std::max(c.N - 1, 0) * c.poll_s / F : 0;
-	// The poll period: no shorter than an answer takes; an ask kept is kept a timeout, and said again three times
-	// within it
-	n.poll_s = { A, F / 4 };
+	// The poll period: no shorter than an answer takes; no longer than leaves two of them in the timeout a node listens
+	// through before it may take the coordinator's role (the verdict). An ask kept is kept three of them, whatever the
+	// timeout: a longer period only makes each thing that goes by it later
+	n.poll_s = { A, std::max(A, (F - c.tick_s) / 2) };
 	// The low watermark a node goes by: the coordinator hears a node once a round, decides once a poll period and tells
 	const double age = F / 2 + T + c.trip_s;
 	n.low_watermark_age_s = age;
@@ -115,12 +116,9 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	// order said last; each says whether it can be spared by what it heard of its own shard's nodes, asked once a poll
 	// period from its first on. With fewer than two periods in the timeout it goes by answers given before that, each of
 	// which says "not to be spared", and several take the role at once
-	else if (2 * T + c.tick_s > F + 1e-9)
+	else if (T > n.poll_s.most + 1e-9)
 		n.fails.push_back({ "poll_ms", std::format("a poll period of {:.0f} ms leaves fewer than two of them in the timeout a node listens through before it may take "
 							  "the coordinator's role ({:.0f} ms at most): several take it at once",
-							  T * 1e3, (F - c.tick_s) / 2 * 1e3) });
-	else if (T > n.poll_s.most + 1e-9)
-		n.costs.push_back({ "poll_ms", std::format("a poll period of {:.0f} ms says an ask kept again fewer than three times in a timeout ({:.0f} ms at most)",
 							  T * 1e3, n.poll_s.most * 1e3) });
 	if (chosen.in_flight > n.in_flight.most)
 		n.costs.push_back({ "steps_in_flight", std::format("{} steps in flight are more than the {:.0f} a pipeline is full with", chosen.in_flight,

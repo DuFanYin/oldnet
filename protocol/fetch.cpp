@@ -6,7 +6,7 @@ namespace protocol {
 
 // a piece of a value asked for: the whole value, once every piece came. A snapshot's, of the node it is asked of: one
 // packed anew (of another step) takes the place of the one that was coming
-bool Fetch::take(const Piece &p, uint64_t now, std::optional<std::vector<char>> &whole, bool last_once)
+bool Fetch::take(const Piece &p, int32_t of, uint64_t now, std::optional<std::vector<char>> &whole, bool last_once)
 {
 	auto a = asked.find(asked_as(p.name));
 	if (a == asked.end() || p.off % piece_bytes != 0 || (p.total > 0 && p.off >= p.total) ||
@@ -60,6 +60,7 @@ bool Fetch::take(const Piece &p, uint64_t now, std::optional<std::vector<char>> 
 		bytes = &made;
 	}
 	a->second.said = 0;	// the value is there: its ask waits no more for it to be made (what is missing of it is asked for)
+	a->second.from = of;
 	if (s.missing == 0) {
 		whole = std::move(s.bytes);
 		coming.erase(p.name);

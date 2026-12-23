@@ -29,7 +29,7 @@ namespace {
 
 constexpr uint8_t version = 3;
 constexpr uint32_t form = 7;	// the datagram's form: what it carries and how (of the group's identity)
-constexpr uint32_t form = 10;	// the datagram's form: what it carries and how (of the group's identity)
+constexpr uint32_t form = 11;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
 	std::vector<char> out;
@@ -164,7 +164,7 @@ void put_head(Writer &w, const Datagram &d)
 	for (const Ask &a : d.asks) {
 		w.put_name(a.name);
 		w.put(a.off);
-		w.put(a.len);
+		w.put(a.len | (a.ready ? 1u << 31 : 0));
 	}
 	w.put((uint8_t)(d.piece ? 1 + d.piece->parity : 0));	// none; a piece; the parity of so many (parity_most at most)
 	if (d.piece) {
@@ -272,6 +272,8 @@ bool decode(const std::vector<char> &bytes, Datagram &d)
 		a.name = r.name();
 		a.off = r.get<uint32_t>();
 		a.len = r.get<uint32_t>();
+		a.ready = a.len >> 31;
+		a.len &= ~(1u << 31);
 		d.asks.push_back(a);
 	}
 	if (const uint8_t piece = r.get<uint8_t>()) {

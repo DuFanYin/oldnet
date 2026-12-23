@@ -58,7 +58,8 @@ struct Numbers {
 	// ---- the ranges of the numbers chosen (each of the conditions and of the numbers chosen before it)
 	Range timeout_s;		// least: the asks_least-th ask's answer is back, and the coordinator's device carries its
 					// round with every ask taken; most: what replacing a node takes (no less than the least)
-	Range poll_s;			// least: an answer's time; most: an ask kept a timeout is said again three times
+	Range poll_s;			// least: an answer's time; most: two of them are over in the timeout a node listens through before
+					// it may take the coordinator's role
 	Range in_flight;		// most: a pipeline is full
 	Range kept;			// least: a KV cache of the longest context taken of another node comes in time (fewer,
 					// a node left behind there does not catch up); most: back to the completed checkpoint

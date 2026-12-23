@@ -44,7 +44,7 @@ Datagram full()
 	d.holders = { Guest{ 37, 299 } };
 	d.asking = true;
 	d.asks = { Ask{ part_name(r1, 300, 41, 12), 896, 65536 }, Ask{ slice_name(sum_name(r1, 18, 7, 12), 15), 0, 0 },
-		   Ask{ snapshot_name(r1, 300, 8, 2), 1792, 0 } };
+		   Ask{ snapshot_name(r1, 300, 8, 2), 1792, 0 }, Ask{ handed_name(r1, 2, 12), 0, 262144, true } };
 	return d;
 }
 

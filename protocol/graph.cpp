@@ -150,6 +150,22 @@ Recipe Graph::recipe(const RequestId &request, const RequestSteps &steps, int32_
 	return r;
 }
 
+bool Graph::made_together(const Name &a, const Name &b) const
+{
+	if (a.request != b.request || a.step != b.step)
+		return false;
+	if (a.kind == Kind::sum || b.kind == Kind::sum)
+		return a.kind == b.kind && a.slice >= 0 && b.slice >= 0 && a.at == b.at && a.round == b.round;
+	// the stage and the all-reduce a part is of; what a stage hands on: with its parts of the handoff
+	auto of = [&](const Name &n) {
+		if (n.kind == Kind::part)
+			return std::pair<int, int>{ layout.stage(n.at), n.round };
+		return n.kind == Kind::handed && hands_off(n.at) ? std::pair<int, int>{ n.at, handoff_round } : std::pair<int, int>{ -1, 0 };
+	};
+	const std::pair<int, int> x = of(a);
+	return x.first >= 0 && x == of(b);
+}
+
 MadeOn Graph::made_on(const Name &n) const
 {
 	switch (n.kind) {
@@ -290,8 +306,7 @@ bool Graph::makes_soon(int32_t from, const Self &s, const LaneRecord &r, const T
 {
 	if (!makes(from, s, r, told, K, n))
 		return false;
-	const bool on_demand = n.kind == Kind::rows || n.kind == Kind::weights || (n.kind == Kind::part && n.round == head_round && layout.stage(n.at) != LAST());
-	return on_demand || n.step <= works_from(r, told) + steps_asked_ahead;
+	return made_when_asked(n) || n.step <= works_from(r, told) + steps_asked_ahead;
 }
 
 Steps Graph::steps_other(const LaneRecord &a, const LaneRecord &b, const Told &told, int K) const

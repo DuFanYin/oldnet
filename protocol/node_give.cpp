@@ -20,6 +20,8 @@ void Node::answer(const Datagram &d)
 			if (a.name.kind != Kind::weights)
 				continue;
 			const Values::Bytes range = weights_read.share(a.name);
+			if (!range && a.ready)
+				continue;
 			if (range)
 				weights_read.asked(a.name, now);
 			else if (auto it = weights_out.jobs.find(a.name); it != weights_out.jobs.end())
@@ -43,7 +45,7 @@ void Node::answer(const Datagram &d)
 				of = &l;
 				b = to_give(l, a.name);
 			}
-		if (!of)
+		if (!of || (!b && a.ready))	// (asked only if it holds it: nothing kept of the ask, nothing made for it)
 			continue;
 		if (!b && a.name.kind == Kind::snapshot && a.name.round == packed_round) {	// its KV cache as it is (node_catch_up.cpp)
 			answer_kv_cache_ask(*of, d.from, a, wait);

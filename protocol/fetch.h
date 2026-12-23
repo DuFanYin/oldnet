@@ -39,9 +39,11 @@ struct Fetch;
 struct Asked {
 	int32_t to = -1;	// the node it asks
 	uint64_t lacked_since = 0;	// when it began to lack it
-	uint64_t probed_at = 0;	// ... last asked another candidate of itself, the ask waiting at a node that is to make it
+	uint64_t probed_at = 0;	// ... last looked for it of other candidates, the ask waiting at a node that is to make it
+	int32_t looked = -1;	// ... the last of them, of those asked in the value's turn
+	int32_t from = -1;	// the node a piece of it last came of: it holds the value, whatever its record says
 	uint64_t said = 0;	// its ask waits at the node that is to make it (to): the stamp of the first datagram that named to that node every ask waiting at it, this one among them (0: none has)
-	uint64_t late_at = 0;	// when it is late: a value made with it came, an answer's time before (0: none has)
+	uint64_t late_at = 0;	// when it is late, waiting on what is to make it: a value made with it came, an answer's time before; a node that holds it was first seen, a poll period before (0: neither)
 	uint32_t off = 0, len = 0;	// the window asked
 	// What each of its candidates is to the name, as it was heard when that was made (Node::whom): one is made anew
 	// when what is heard of its node changed since (Node::heard_serial), all of them when what the lane is told,
@@ -114,12 +116,12 @@ public:
 			return goes;
 		});
 	}
-	// a piece of a value it asked for: false, not one, or it came before; whole: the value, once every piece came.
+	// a piece of a value it asked for, come of node `of`: false, not one, or it came before; whole: the value, once every piece came.
 	// A parity (Piece::parity) is the one piece missing of its run, as if that piece came; with none missing it is
 	// nothing (false), with several it is kept (Slot::parity). A window half come is asked on at once, the rest and
 	// as much again; last_once: but not a value's last window, which has nothing past it to ask for
 	// (Settings::last_window_once)
-	bool take(const Piece &p, uint64_t now, std::optional<std::vector<char>> &whole, bool last_once);
+	bool take(const Piece &p, int32_t of, uint64_t now, std::optional<std::vector<char>> &whole, bool last_once);
 	uint64_t held_bytes() const;
 };
 

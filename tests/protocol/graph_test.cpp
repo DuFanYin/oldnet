@@ -1,5 +1,6 @@
 // Tests of the value graph (protocol/graph.h): who may hold a value, who makes it, what a node holds by its record. Two
 // stages of two shards, nine nodes (node n's home is n mod 4: shard 0 has three), as a local run has them.
+#include <algorithm>
 #include <map>
 #include <set>
 #include <vector>
@@ -141,6 +142,26 @@ TEST(graph_recipe)
 				CHECK(g.made_on(*r.input).stage == (three.stage(q) > 0 ? three.stage(q) - 1 : 2) && !g.makes_on(g.made_on(*r.input), q));
 		}
 	CHECK(g.made_on(request_name(r1)).stage < 0 && g.made_on(rows_name(r1, 0, 1)).stage < 0 && g.made_on(snapshot_name(r1, 1, 2, 1)).stage < 0);
+}
+
+// what is made together: the parts of one all-reduce of a step, in slices or whole; what a stage hands on and its parts
+// of the handoff; the slices of one sum. And what is made when asked for
+TEST(graph_made_together)
+{
+	const Layout three = block_layout(3, 3, 22, 3);
+	const Graph g(three);
+	CHECK(g.made_together(part_name(r1, 0, 1, 3), part_name(r1, 2, 1, 3)) && g.made_together(slice_name(part_name(r1, 0, 1, 3), 1), part_name(r1, 2, 1, 3)));
+	CHECK(!g.made_together(part_name(r1, 0, 1, 3), part_name(r1, 2, 0, 3)) && !g.made_together(part_name(r1, 0, 1, 3), part_name(r1, 2, 1, 4)));
+	CHECK(!g.made_together(part_name(r1, 0, 1, 3), part_name(r1, 3, 1, 3)));	// of another stage
+	CHECK(g.made_together(handed_name(r1, 0, 3), part_name(r1, 1, handoff_round, 3)) && !g.made_together(handed_name(r1, 1, 3), part_name(r1, 1, handoff_round, 3)));
+	CHECK(!g.made_together(handed_name(r1, 2, 3), handed_name(r1, 2, 3)));	// the last stage hands nothing off
+	CHECK(g.made_together(slice_name(sum_name(r1, 0, 1, 3), 0), slice_name(sum_name(r1, 0, 1, 3), 2)));
+	CHECK(!g.made_together(sum_name(r1, 0, 1, 3), slice_name(sum_name(r1, 0, 1, 3), 2)) && !g.made_together(slice_name(sum_name(r1, 0, 1, 3), 0), slice_name(part_name(r1, 0, 1, 3), 2)));
+	CHECK(!g.made_together(token_name(r1, 3), token_name(r1, 3)) && !g.made_together(part_name(r1, 0, 1, 3), part_name(RequestId{ 9, 2 }, 2, 1, 3)));
+	// one shard a stage: no handoff, so what a stage hands on is made with nothing
+	CHECK(!Graph(block_layout(2, 1, 5, 1)).made_together(handed_name(r1, 0, 3), handed_name(r1, 0, 3)));
+	CHECK(g.made_when_asked(rows_name(r1, 0, 1)) && g.made_when_asked(weights_name(1, 0)) && g.made_when_asked(part_name(r1, 3, head_round, 2)));
+	CHECK(!g.made_when_asked(part_name(r1, 7, head_round, 2)) && !g.made_when_asked(part_name(r1, 3, 0, 2)) && !g.made_when_asked(handed_name(r1, 0, 2)));
 }
 
 // a value made soon: of a step no more than the steps asked ahead past the one its maker works from, or on demand

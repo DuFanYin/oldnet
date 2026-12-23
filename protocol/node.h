@@ -134,8 +134,6 @@ private:
 
 	// ---- values on their way. One of a request is in the tables of the request's run, one of a shard's weights in the
 	// process's: where a value goes follows from its name, and what is of no request here has nowhere to go
-		// a piece of a value it asked for: false, not one, or it came before; whole: the value, once every piece came
-		bool take(const Piece &p, uint64_t now, std::optional<std::vector<char>> &whole);
 	// ---- the process's (its life: Evidence::life)
 	Residence res;			// its shard, and that shard's weights
 	Checkpoints cps;			// its storage's
@@ -166,6 +164,9 @@ private:
 		uint32_t version;
 		int32_t cache, since;		// the step it is after (NONE: none held); the step it was taken at
 		std::optional<Step> step;
+		// since when the compute side has no step of it: none begun, or the step waits at an all-reduce (0: it has
+		// one). What the step is stopped for holds the node up from then (settle)
+		uint64_t stopped_at = 0;
 		bool snapshotting = false;
 		int32_t reading = NONE;		// the step of a checkpoint read of its storage, to take
 	};
@@ -180,9 +181,17 @@ private:
 		int32_t heading = NONE;		// the step of the head's part being made for others (of no KV cache)
 	};
 
+	// From when a value lacked holds the node up: from when it is asked for; from when its KV cache's computation
+	// stopped for it (KvCache::stopped_at: the all-reduce its step waits at, what its next step begins with while none
+	// runs); or not yet, asked ahead of the step that takes it, so that it is on its way when the step comes to it
+	enum class HoldsUp : uint8_t { asked, stopped, not_yet };
 	struct Want {
 		Name name;		// a snapshot's of by -1: of any node's; one packed of a KV cache as it is, of no step
 		int32_t hint = -1;	// wanted to make what another asked for: who asked, a node that holds it, likely
+		// a sum wanted beside its parts, which nodes that are there are to make soon: asked only of a node that holds
+		// it, and only once one has held it for a poll period (ask_for)
+		bool lazy = false;
+		HoldsUp holds_up = HoldsUp::asked;	// (its need's)
 		bool operator==(const Want &) const = default;
 	};
 	// What a lane's run needs, by its own place and the process's alone (needs), in the order it is asked for: the request
@@ -194,6 +203,7 @@ private:
 		int32_t step = NONE;	// round: the step
 		Round round;		// round: the all-reduce
 		Name name;		// value: the one name (what a step begins with, its rows)
+		HoldsUp holds_up = HoldsUp::asked;
 	};
 	// The names each need is asked by (routes), kept from one settling to the next. Which needs there are follows from
 	// the lane's own state and the process's (Key): other than it was, they are laid out anew. What a need is asked by
@@ -212,6 +222,7 @@ private:
 			bool role = false;
 			Told told;
 			int32_t cache = NONE, step = NONE;	// its KV cache; the step it computes (NONE: none)
+			int waiting = -1;			// ... the all-reduce that step waits at (-1: none)
 			uint64_t jobs = 0, stored = 0, placed = 0;	// Give::jobs_changed, Checkpoints::changes, Node::placed
 			bool operator==(const Key &) const = default;
 		};
@@ -321,7 +332,6 @@ private:
 	int stage() const { return layout.stage(res.shard); }
 	uint64_t period_at = 0;
 
-		int32_t hint = -1;	// a node that holds it, likely
 	// ---- node_run.cpp: a request's run in a lane
 	LaneRecord make_record(const Lane &l) const;
 	LaneRecord work_record(const Lane &l) const;	// ... the half that says of its work: what a step's value is held by
@@ -395,21 +405,35 @@ private:
 	};
 	Whom whom(const Want &w, Asked &a, const Lane *l, uint32_t turn) const;
 	Whom whom_anew(const Want &w, Asked &a, const Lane *l, uint32_t turn) const;	// ... by the evidence as it is, nothing kept
+	Whom of_its_pieces(Whom d, const Asked &a) const;
 	uint32_t place() const;	// its place among its stage's nodes: whom of several alike it asks
 	// what x says of n (e: its entry; l: the lane n's request is in, none for weights): a node by its record (Graph), a
 	// requester its request and the tokens it collected
 	std::pair<int, int32_t> gives(int32_t x, const Entry &e, const Name &n, const Lane *l) const;
 	bool holds(int32_t x, const Entry &e, const Name &n, const Lane *l) const;
+	void expect_made_with(Lane &l, const Name &n);	// what was made with n and is lacked: late a moment after
 	void ask();
-	void ask_for(Fetch &f, const std::vector<Want> &ws, const Lane *l, std::map<int32_t, Datagram> &out);
+	// What one settling asks (ask): the datagrams, by the node asked. And of the asks that wait at a node that is to make
+	// the value (Settings::asked_once): those said to it now; those that wait there with nothing new to say, which go with
+	// whatever is said to that node, so that a datagram which says an ask to a maker names all that waits there (to be
+	// made: a value of which a piece came waits no more, and is asked for by its pieces); the nodes whose asks took more
+	// than one datagram (no one of them names all)
+	struct AsksOut {
 		struct Asking {
 			Fetch *fetch;
+			int lane;	// (-1: of no lane)
+		};
+		std::map<int32_t, Datagram> out;
+		std::vector<std::pair<int32_t, Asked *>> said;
 		std::vector<Asking> asking;		// what was asked for this time, in that order
 		std::set<const Asked *> windows;	// the asks said this time by their windows: those do not go again with what waits
+		std::set<int32_t> split;
+	};
+	Datagram &ask_datagram(AsksOut &o, int32_t x, int lane);
 	// same: ws is what f was last asked for (Fetch::listed)
 	void ask_for(Fetch &f, const std::vector<Want> &ws, bool same, const Lane *l, AsksOut &o);
 	void ask_waiting(AsksOut &o);
-	void take(const Piece &p);
+	void take(const Piece &p, int32_t from);
 
 	// ---- node_give.cpp: what others ask of it
 	void answer(const Datagram &d);
@@ -431,8 +455,9 @@ private:
 	// ---- node_subscribe.cpp: asks kept by the node that is to make what is asked (Settings::asks_kept)
 	bool makes(int32_t x, const Entry &e, const Name &n, const Lane *l, bool soon = false) const;
 	int maker(int32_t x, const Entry &e, const Name &n, const Lane *l) const;
-	int32_t maker_to_ask(const Want &w, const std::vector<int32_t> &xs, int32_t last, const Lane *l, int32_t own) const;
-	bool maker_known(const Lane &l, const Name &n) const;
+	int32_t maker_to_ask(const Want &w, const std::vector<int32_t> &xs, int32_t last, const Lane *l, int32_t own, uint64_t since) const;
+	bool maker_known(const Lane &l, const Name &n, bool soon = false) const;
+	bool own_makes_soon(const Want &w, const Asked &a, const Lane *l) const;
 	bool will_have(const Lane &l, const Name &n) const;
 	void keep_ask(Give &g, const Lane *l, const Name &n, int32_t from, const Awaited &w);
 	// held_changed: the names whose being held changed since it last settled

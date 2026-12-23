@@ -51,7 +51,7 @@ Target ask_target(const Evidence &ev, const std::vector<int32_t> &xs, int lane, 
 		asked_last, turn, own, soon);
 	if (c.node >= 0)
 		return { c.node, (What)c.kind };
-	return { ev.next_to_ask(xs, now, turn, hint, ev.poll), nothing };
+	return { ev.next_in_turn(xs, now, turn, asked_last, hint), nothing };
 }
 
 // when a datagram is heard, in a test that reads nothing of what it changed (Change: evidence_change does)
@@ -78,12 +78,13 @@ TEST(evidence)
 	CHECK(!ev.heard(from(5, 390, 250, 2), any_time) && !ev.heard(from(5, 399, 300, 2), any_time) && cache_of(ev.seen.at(5)) == 4);
 	CHECK(ev.heard(from(5, 401, 300, 5), any_time) && cache_of(ev.seen.at(5)) == 5 && ev.echo_for(5) == (Stamp{ Life{ 1, 5 }, 401 }));
 	// asked again while believed: it is judged by this ask from then on. An echo of a stamp before the ask does not answer
-	// it; of two asks, an echo between them leaves the later not answered
+	// it; of two asks, an echo between them leaves the later not answered, and the ask after it as long off as it was
+	// (an answer that comes late does not bring the asks back to their shortest interval)
 	ev.asking(5, 1000);
 	CHECK(ev.heard(from(5, 402, 900, 6), any_time) && ev.seen.at(5).asked == 1000);
 	ev.asking(5, 1500);
 	CHECK(ev.seen.at(5).asked == 1000 && ev.seen.at(5).asks_since == 1);
-	CHECK(ev.heard(from(5, 403, 1200, 6), any_time) && ev.seen.at(5).asked == 1500 && ev.seen.at(5).asks_since == 0);
+	CHECK(ev.heard(from(5, 403, 1200, 6), any_time) && ev.seen.at(5).asked == 1500 && ev.seen.at(5).asks_since == 1);
 	CHECK(!ev.absent(5, 1500 + T) && ev.absent(5, 1501 + T));
 	CHECK(ev.heard(from(5, 9000, 8800, 6), any_time) && ev.seen.at(5).asked == 0 && ev.fresh(5, 9000) && !ev.absent(5, 9000));
 }
@@ -198,8 +199,8 @@ TEST(evidence_lives)
 
 // the node a value is asked of: one that answers and holds it by its record (here: cache 9 or more), else one that makes
 // it (cache 5 to 8, here of a greater rank the farther on); the node asked last as long as it is one of them, else the
-// asker's own (its counterpart by the layout) if it is among the best, else the one at its turn among them. With neither known, the
-// candidates it is time to ask, the one asked longest ago first, whatever each said; before them the hint
+// asker's own (its counterpart by the layout) if it is among the best, else the one at its turn among them. With neither
+// known, the candidates each in the value's turn, whatever each said and whatever else each was asked; first the hint
 TEST(ask_target)
 {
 	const uint64_t now = 10000;
@@ -243,25 +244,32 @@ TEST(ask_target)
 	// a holder that does not answer (quiet) is not asked for the value by what it said: another is, or a maker
 	ev.asking(6, now - 4 * A - 1);
 	CHECK(ev.fresh(6, now) && target(all, 6, 0).node == 7 && target({ 1, 4, 6 }, 6, 0).node == 4);
-	// neither known: of the candidates it is time to ask about themselves, one never asked first, then the one asked
-	// longest ago: one taken as absent too (asking it is how it is heard again), not one that answered lately
+	// asked about themselves (what each says may have changed), the time is the node's: of those it is time to ask, one
+	// never asked first, then the one asked longest ago; one that answered, a poll period after it was asked
+	CHECK(ev.next_due(neither, now, 0) == 3 && ev.next_due({ 1, 2 }, now, 0) == 2 && ev.next_due({ 1 }, now, 0) == -1 && ev.next_due({}, now, 0) == -1);
+	CHECK(ev.next_due({ 1 }, now - 11 + P, 0) == -1 && ev.next_due({ 1 }, now - 10 + P, 0) == 1);
+	// neither known: the value is asked of its candidates each in its turn, whatever each said: first of the one at the
+	// asker's turn, then each time of the one after the one it was asked of last. One taken as absent too (asking it is
+	// how it is heard again); a node asked last that is a candidate no more: from the asker's turn again
 	a = target(neither, -1, 0);
-	CHECK(a.node == 3 && a.as == nothing && target(neither, -1, 1).node == 3);
+	CHECK(a.node == 1 && a.as == nothing && target(neither, -1, 1).node == 2 && target(neither, -1, 2).node == 3 && target(neither, -1, 3).node == 1);
+	CHECK(target(neither, 1, 0).node == 2 && target(neither, 2, 0).node == 3 && target(neither, 3, 0).node == 1 && target(neither, 7, 2).node == 3);
+	CHECK(target({ 1 }, 1, 0).node == 1 && target({}, -1, 0).node == -1);
+	// the turn is the value's: a candidate asked just now, for whatever else, answered since or not yet, is asked for it
+	// all the same (by when each node was last asked, a value whose candidates are asked for others would wait for ever)
 	ev.asking(3, now);
-	CHECK(target(neither, -1, 0).node == 2);
+	answers(1, 2, now);
+	CHECK(target(neither, 2, 0).node == 3 && target(neither, 3, 0).node == 1 && target({ 1 }, 1, 0).node == 1 && target({ 3 }, 3, 0).node == 3);
+	// what is the node's is whether it answers: one that does not (quiet) is passed over until an ask of it is due, twice
+	// as long after each, and the one after it is asked
 	ev.asking(2, now);
-	CHECK(target(neither, -1, 0).node == -1 && target({ 1 }, -1, 0).node == -1 && target({}, -1, 0).node == -1);
-	// ... each again as its time comes: an ask not answered twice as long after each, one answered a poll period after
-	CHECK(target_at(now + A, neither, -1, 0).node == 3 && target_at(now + 2 * A - 1, { 1, 2 }, -1, 0).node == -1 && target_at(now + 2 * A, { 1, 2 }, -1, 0).node == 2);
-	CHECK(target_at(now - 11 + P, { 1 }, -1, 0).node == -1 && target_at(now - 10 + P, { 1 }, -1, 0).node == 1);
-	// ... asked for a value by its name, one that answered is asked again as soon as an answer takes
-	CHECK(ev.next_to_ask({ 1 }, now - 11 + A, 0, -1, A) == -1 && ev.next_to_ask({ 1 }, now - 10 + A, 0, -1, A) == 1);
-	// the asker's own that does not answer: in its turn, as the others
-	CHECK(ask_target(ev, neither, 0, now + A, source_of, -1, 0, 2).node == 3 && ask_target(ev, neither, 0, now + A, source_of, -1, 0, 3).node == 3);
-	// the hint, a node likely to hold it, before them when it is time to ask it and it is a candidate
-	CHECK(ask_target(ev, { 1, 2, 3, 8 }, 0, now + A, source_of, -1, 0, -1, 3).node == 3 && ask_target(ev, { 1, 2, 3, 8 }, 0, now + A, source_of, -1, 0).node == 8);
-	CHECK(ask_target(ev, { 1, 2, 3 }, 0, now + A, source_of, -1, 0, -1, 8).node == 3 && ask_target(ev, { 1, 2 }, 0, now + A, source_of, -1, 0, -1, 2).node == -1);
-	CHECK(ask_target(ev, { 1, 2, 3, 8 }, 0, now, source_of, -1, 0, -1, 3).node == 8);	// not yet time to ask the hint
+	CHECK(target(neither, 1, 0).node == 3 && target({ 2 }, -1, 0).node == -1);
+	CHECK(target_at(now + 2 * A - 1, neither, 1, 0).node == 3 && target_at(now + 2 * A, neither, 1, 0).node == 2);
+	// the hint, a node likely to hold it, first if it is a candidate, and the turn goes on from it; no candidate: from the
+	// asker's turn; one that does not answer: the one after it
+	auto hinted = [&](const std::vector<int32_t> &xs, int32_t asked_last, int32_t hint) { return ask_target(ev, xs, 0, now, source_of, asked_last, 0, -1, hint).node; };
+	CHECK(hinted({ 1, 2, 3, 8 }, -1, 3) == 3 && hinted({ 1, 2, 3, 8 }, 3, 3) == 8 && hinted({ 1, 2, 3, 8 }, 8, 3) == 1);
+	CHECK(hinted({ 1, 3 }, -1, 8) == 1 && hinted({ 1, 2, 3 }, -1, 2) == 3);
 }
 
 // a holder before a maker, and of the makers one that makes the value soon before one that makes it later: the node
@@ -334,14 +342,15 @@ TEST(ask_target_own_by_the_layout)
 	CHECK(ask_target(other, { 1, 2, 3 }, 0, now, source_of, -1, 0, 2).node == 2 && ask_target(other, { 1, 2, 3 }, 0, now, source_of, -1, 0, 3).node == 3);
 }
 
-// with no holder or maker known every candidate is asked in its turn, though one of them answers at once each time and
-// says it is neither: by when each was asked last, not by what each is taken for
+// with no holder or maker known every candidate is asked once a turn through them, though one of them answers at once
+// each time and says it is neither, and the others have not answered yet: by whom the value was asked of last, not by
+// what each is taken for
 TEST(ask_target_reaches_every_candidate)
 {
 	Evidence ev(times, link, 10, 1);
 	auto none = [](int32_t, const Entry &) { return std::pair<What, int32_t>{ nothing, 0 }; };
 	std::vector<int32_t> asked;
-	for (uint64_t now = 1000; now < 1000 + 4 * A; now += A) {
+	for (uint64_t now = 1000; now < 1000 + 6 * A; now += A) {
 		const int32_t x = ask_target(ev, { 1, 2, 3 }, 0, now, none, asked.empty() ? -1 : asked.back(), 0).node;
 		CHECK(x >= 0);
 		asked.push_back(x);
@@ -349,7 +358,7 @@ TEST(ask_target_reaches_every_candidate)
 		if (x == 1)
 			CHECK(ev.heard(from(1, now, now, 0), any_time));
 	}
-	CHECK(asked == (std::vector<int32_t>{ 1, 2, 3, 2 }));
+	CHECK(asked == (std::vector<int32_t>{ 1, 2, 3, 1, 2, 3 }));
 }
 
 // lanes: what a node says of each has the echo of the datagram that carried it, and is as old as that: one its newer

@@ -187,7 +187,7 @@ void Node::hear(Datagram &&d)
 		peers.listened = peers.listened || (!node && d.self.coordinator == id);
 	}
 	if (d.piece)
-		take(*d.piece);
+		take(*d.piece, d.from);
 	if (d.asking || !d.asks.empty())
 		answer(d);
 }
@@ -348,8 +348,15 @@ void Node::settle()
 	while (next()) {
 	}
 	for (Lane &l : lanes_)
-		if (l.run)
+		if (l.run) {
+			// (the compute side answers by an input of its own: no stop goes by between two settlings unseen)
+			KvCache &kv = l.run->work.kv;
+			if (kv.step && kv.step->running)
+				kv.stopped_at = 0;
+			else if (kv.stopped_at == 0)
+				kv.stopped_at = now;
 			store_snapshots(l);
+		}
 	retain();
 	for (Lane &l : lanes_)
 		if (l.run)
