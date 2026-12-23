@@ -439,6 +439,7 @@ private:
 	void give_awaited(Give &g, const std::vector<Name> &held_changed, const Lane *l);
 
 	// ---- node_coordinator.cpp: the coordinator's role, while it holds it
+	Datagram tells(int32_t x, int first);
 	void poll(int32_t x);
 	void coordinate();
 	std::vector<Believed> believed(const Lane &l) const;

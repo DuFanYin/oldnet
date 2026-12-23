@@ -60,6 +60,10 @@ StepDownNever(c) == FALSE
 \* only a node that keeps up behind a lower one can be spared: not one left behind, past the retention
 SpareOnlyKeptUp(n) == \E m \in Nodes : m < n /\ Believed(W0, m) /\ Serves(W0, m, shard[n]) /\ attempt[m] = attempt[n] /\ cache[m] >= cache[n] - 1
 
+\* a node goes on while its next step's input is kept, whatever became of the other shards' parts the step waits for
+GoesOnByInput(w, n) ==
+    \A v \in Input(StageOf(w.shard[n]), WorksFrom(w, n) + 1) : IsToken(v) \/ InRetention(LowWatermark(w), v[3])
+
 \* storage keeps only the completed checkpoint and later ones, not the attempt's start
 DropValuesNoStart(w) == LET lw == LowWatermark(w) IN
     /\ status' = w.status /\ shard' = w.shard /\ attempt' = w.attempt /\ collected' = w.collected /\ completed' = w.completed

@@ -7,18 +7,25 @@
 
 namespace protocol {
 
-void Node::poll(int32_t x)
+// What the coordinator tells an endpoint of the others, with what every datagram carries (first: the lane said first;
+// -1: a requester's own, else in turn): the nodes not on their home, and those that hold what they made on a shard
+// they left, a few at a time. A node and a requester alike: either asks them for what it lacks
+Datagram Node::tells(int32_t x, int first)
 {
-	const std::vector<Guest> gs = layout.is_node(x) ? role_->guests_for(x, now) : std::vector<Guest>{};
-	const std::vector<Guest> hs = layout.is_node(x) ? role_->holders_for(x, now) : std::vector<Guest>{};
-	int first = -1;
+	std::vector<Guest> gs = role_->guests_for(x, now), hs = role_->holders_for(x, now);
 	for (const Lane &l : lanes_)	// a requester's: the lane its request is in
-		if (l.told.request().requester == x)
+		if (first < 0 && l.told.request().requester == x)
 			first = l.k;
 	Datagram d = head_to(x, first, datagram_bytes - 8 * (gs.size() + hs.size()));
+	d.guests = std::move(gs);
+	d.holders = std::move(hs);
+	return d;
+}
+
+void Node::poll(int32_t x)
+{
+	Datagram d = tells(x, -1);
 	d.asking = true;
-	d.guests = gs;
-	d.holders = hs;
 	send(x, std::move(d));
 }
 
@@ -51,7 +58,7 @@ void Node::decide()
 				poll(x);
 		}
 	}
-	if (peers.ev.settled(id, now))
+	if (peers.ev.settled(id, now) && role_->feasible(now))
 		role_->assign(now);
 }
 
@@ -62,7 +69,7 @@ void Node::decide_on(Lane &l)
 		net.log(std::format("node {}: request {}: checkpoint {} completed", id, told.request().str(), *c));
 		told.completed = *c;
 	Told told = l.told;
-	const Role::Decided d = role_->decide_on(told, l.run->steps, l.terms.retention_steps, believed(l), peers.ev.settled_on(l.k, id, now));
+	const Role::Decided d = role_->decide_on(told, l.run->steps, l.terms.retention_steps, believed(l), peers.ev.settled_on(l.k, id, now), now);
 	counts_.checkpoints_completed += d.checkpoints_completed;
 	counts_.recomputations += d.recomputations;
 	tell(l, told);

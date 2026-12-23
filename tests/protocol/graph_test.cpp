@@ -58,8 +58,16 @@ TEST(graph_candidates)
 	CHECK(g.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5 }));
 	CHECK(g.candidates(sum_name(r1, 0, 3, 5)).list() == g.nodes_of_stage(0));
 	CHECK(g.candidates(sum_name(r1, 0, handoff_round, 5)).list() == g.nodes_of_stage(1));	// added by the next stage
-	CHECK(g.candidates(handed_name(r1, 0, 5)).list() == g.nodes_of_stage(0));
+	// what a stage hands on: its nodes, which make it, then the next stage's, which take it
+	std::vector<int32_t> handed = g.nodes_of_stage(0);
+	for (int32_t x : g.nodes_of_stage(1))
+		handed.push_back(x);
+	CHECK(g.candidates(handed_name(r1, 0, 5)).list() == handed && g.candidates(handed_name(r1, 1, 5)).list() == g.nodes_of_stage(1));
+	// a token: the nodes of the last stage, which make it; those of stage 0, which take it and hold it as long as the run;
+	// its requester
 	std::vector<int32_t> tokens = g.nodes_of_stage(1);
+	for (int32_t x : g.nodes_of_stage(0))
+		tokens.push_back(x);
 	tokens.push_back(9);
 	CHECK(g.candidates(token_name(r1, 5)).list() == tokens && g.candidates(request_name(r1)).list() == (std::vector<int32_t>{ 9 }));
 	CHECK(g.candidates(snapshot_name(r1, 2, 7, 6)).list() == (std::vector<int32_t>{ 6 }));
@@ -71,11 +79,16 @@ TEST(graph_candidates)
 	Graph held(layout);
 	CHECK(held.holder(6, 1) && !held.holder(6, 1) && held.nodes_on(1) == g.nodes_on(1) && held.nodes_of_stage(0) == g.nodes_of_stage(0));
 	CHECK(held.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5, 6 }));
-	CHECK(held.candidates(handed_name(r1, 0, 5)).list() == (std::vector<int32_t>{ 0, 4, 8, 1, 5, 6 }) && held.candidates(weights_name(1, 0)).list() == (std::vector<int32_t>{ 1, 5 }));
+	// (what stage 0 hands on: its nodes and that one, then stage 1's others, which take it)
+	std::vector<int32_t> handed_held{ 0, 4, 8, 1, 5, 6 };
+	for (int32_t x : g.nodes_of_stage(1))
+		if (x != 6)
+			handed_held.push_back(x);
+	CHECK(held.candidates(handed_name(r1, 0, 5)).list() == handed_held && held.candidates(weights_name(1, 0)).list() == (std::vector<int32_t>{ 1, 5 }));
 	CHECK(held.holders() == (std::map<int32_t, std::set<int32_t>>{ { 1, { 6 } } }));
 	CHECK(held.holders(6, { 0 }) && !held.holders(6, { 0 }) && held.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5 }));
 	CHECK(held.candidates(part_name(r1, 0, 3, 5)).list() == (std::vector<int32_t>{ 0, 4, 8, 6 }));
-	CHECK(held.holders(6, {}) && held.holders().empty() && held.candidates(handed_name(r1, 0, 5)).list() == g.nodes_of_stage(0) && !held.holder(layout.N, 0));
+	CHECK(held.holders(6, {}) && held.holders().empty() && held.candidates(handed_name(r1, 0, 5)).list() == handed && !held.holder(layout.N, 0));
 	CHECK(held.holder(5, 1) && held.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5 }));	// one on the shard: there already
 }
 

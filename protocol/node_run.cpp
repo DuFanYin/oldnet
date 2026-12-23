@@ -93,18 +93,18 @@ std::vector<Node::Need> Node::needs(const Lane &l) const
 	if (!on_shard() || res.loaded != res.shard)
 		return out;
 	const int g = stage();
-	const int32_t lo = kept_after(told, l.terms.retention_steps);	// the values of steps up to here are kept no more
 	group(Of::kv_cache);	// TakeStart, CatchUp
 	if (work.kv.cache == NONE)
 		return out;
 	// the all-reduces of the step it computes (Graph::recipe), the one it waits at and those ahead of it: each part is
 	// given once it is made, and the handoff of the stage before was on its way before the step began
-	if (work.kv.step && work.kv.step->i > lo)
+	const int K = l.terms.retention_steps;
+	if (work.kv.step && graph.takes_kept(res.shard, work.kv.step->i, told, K))
 		for (const Round &a : work.kv.step->recipe.rounds)
 			round(work.kv.step->i, a);
 	// what its next steps take of the stage before: what each begins with, the handoff that stage ends it with, its rows
 	for (int32_t i = work.kv.cache + 1; i <= work.kv.cache + steps_asked_ahead && i < run.steps.L() && i <= told.watermark + l.terms.steps_in_flight; i++) {
-		if (i <= lo || (work.kv.step && work.kv.step->i >= i))
+		if (!graph.takes_kept(res.shard, i, told, K) || (work.kv.step && work.kv.step->i >= i))
 			continue;
 		const Recipe r = recipe(l, i);
 		if (r.input)
@@ -139,9 +139,9 @@ void Node::drop_kv_cache(Lane &l)
 	if (work.kv.cache != NONE && work.kv.cache > work.kv.since) {
 		const int32_t lo = kept_after(l.told, l.terms.retention_steps);
 		std::erase_if(work.made, [&](const Made &m) { return m.upto <= lo; });
-		work.made.insert(work.made.begin(), Made{ res.shard, work.kv.since, work.kv.cache });
+		made_then(work.made, Made{ res.shard, work.kv.since, work.kv.cache });
 		if (work.made.size() > made_most)
-			work.made.pop_back();
+			work.made.resize(made_most);
 	}
 	cmp.forget(l.run->id.no);	// (the run's work there goes whole: the head's part it makes for others with it)
 	work.kv = KvCache(++version_counter);
@@ -304,7 +304,6 @@ void Node::retain(Lane &l)
 {
 	const int32_t lo = kept_after(l.told, l.terms.retention_steps), since = l.run->work.kv.since, cache = l.run->work.kv.cache;
 	const auto holds = [&](const Name &n) { return held(l, n) != nullptr; };
-		return std::any_of(made.begin(), made.end(), [&](const Made &m) { return n.step > m.since && n.step <= m.upto && graph.given_by_step(n, m.shard); });
 	// what its record says it holds, as it is now: the judgment another node makes of that record, not one of its own
 	Self self;
 	self.shard = res.shard;
@@ -336,18 +335,19 @@ bool Node::stores(const Lane &l, int32_t q, int32_t step) const
 	return cps.holds(CheckpointId{ l.k, l.told.admission, q, step });
 }
 
-// The KV cache it is to take. It goes on by computing while it works from no more than the retention before the low
-// watermark (Graph::can_progress): the input of its next step is kept. With no KV cache, it takes the attempt's start if
-// that is so of it (TakeStart). Left behind, its shard's KV cache farther on (CatchUp: node_catch_up.cpp); with none to
-// have, the start all the same
+// The KV cache it is to take, on its shard: a node that holds the coordinator's role computes no step, so it has no
+// place in the attempt and none to take (a checkpoint its storage holds it reads for who asks, and keeps none back as
+// its own start). While it goes on by computing (Graph::goes_on: what its next step takes of the others is kept) it
+// takes none: with a KV cache it computes from it, and with none it takes the attempt's start (TakeStart). Left behind,
+// its shard's KV cache farther on (CatchUp: node_catch_up.cpp); with none to have, the start all the same
 Node::KvCacheChoice Node::kv_cache_to_take(const Lane &l) const
 {
-	const Work &work = l.run->work;
-	const int32_t lo = kept_after(l.told, l.terms.retention_steps), start = l.told.attempt.start;
-	if (work.kv.cache != NONE && work.kv.cache >= lo)
+	if (!on_shard())
 		return {};
-	if (work.kv.cache == NONE && start >= lo)
-		return { start };
+	const Work &work = l.run->work;
+	const int32_t start = l.told.attempt.start;
+	if (graph.goes_on(res.shard, work.attempt, work.kv.cache, l.told, l.terms.retention_steps))
+		return work.kv.cache != NONE ? KvCacheChoice{} : KvCacheChoice{ start };
 	if (const KvCacheChoice t = kv_cache_to_catch_up(l))
 		return t;
 	return work.kv.cache == NONE ? KvCacheChoice{ start } : KvCacheChoice{};

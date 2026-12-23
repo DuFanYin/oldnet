@@ -227,8 +227,9 @@ void Node::want_round(const Lane &l, std::vector<Want> &out, const Round &a) con
 
 // ---- of whom
 
-// The nodes a value is asked of: its candidates by the layout; of a checkpoint, the nodes on its shard and those whose
-// record says their storage holds it; of the request, any node that said it has it (once had, it has it: what it said
+// The nodes a value is asked of: its candidates by the layout; of a checkpoint, the nodes on its shard, those whose
+// record says their storage holds it, and those the layout has store its shard's weights (which keep the shard's
+// checkpoints off it: node_copies.cpp); of the request, any node that said it has it (once had, it has it: what it said
 // first will do); and the hint. But itself, and a requester not heard yet (its address comes with what it sends)
 std::vector<int32_t> Node::candidates(const Want &w, const Lane *l) const
 {
@@ -241,6 +242,9 @@ std::vector<int32_t> Node::candidates(const Want &w, const Lane *l) const
 				if (const LaneRecord *r = layout.is_node(x) ? fresh_record(x, *l) : nullptr;
 				    r && std::find(r->stored.begin(), r->stored.end(), std::pair<int32_t, int32_t>{ n.at, n.step }) != r->stored.end())
 					xs.push_back(x);
+		if (n.round != packed_round)
+			for (int32_t x : graph.candidates(weights_name(n.at, 0)))
+				xs.push_back(x);
 	} else {
 		xs = graph.candidates(n).list();
 		if (n.kind == Kind::request && l)

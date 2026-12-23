@@ -13,9 +13,9 @@ Each action of `../integrated/Integrated.tla` is one function of each party that
 | `CatchUp` | a node the low watermark left behind takes its shard's KV cache farther on: a checkpoint in its storage, else the KV cache of a node of its shard as that one has it | `Node::take_kv_cache` (`protocol/node_run.cpp`) |
 | `Save` | a checkpoint is written to a node's storage | `Node::save` (`protocol/node_run.cpp`) |
 | `CollectToken` | the requester collects a step's token, and every node is told how many it has | `Requester::collect` (`protocol/requester.cpp`) |
-| `Advance` | the coordinator raises the completed checkpoint: every shard's is in storage, and its step's token collected | `Node::decide_on` (`protocol/node_coordinator.cpp`) |
-| `Recompute` | a shard is stalled: the coordinator starts a new attempt, from the completed checkpoint or the empty KV cache | `Node::decide_on` (`protocol/node_coordinator.cpp`) |
-| `Assign` | the coordinator wishes a node that can be spared onto a shard no node serves, and the node goes once it may leave | `Node::assign` (`protocol/node_coordinator.cpp`), `Node::next` (`protocol/node.cpp`) |
+| `Advance` | the coordinator raises the completed checkpoint: every shard's is in storage, and its step's token collected | `Role::decide_on` (`protocol/role.cpp`) |
+| `Recompute` | a shard is stalled: the coordinator starts a new attempt, from the completed checkpoint or the empty KV cache | `Role::decide_on` (`protocol/role.cpp`) |
+| `Assign` | the coordinator wishes a node that can be spared onto a shard no node serves, and the node goes once it may leave | `Role::assign` (`protocol/role.cpp`), `Node::next` (`protocol/node.cpp`) |
 | `TakeOver` | a node takes the coordinator's role over, no coordinator heard of | `Node::take_over_ok` (`protocol/node.cpp`), `Node::next` (`protocol/node.cpp`) |
 | `EarlyTakeOver` | a misjudged silence: a node takes the role over while a coordinator is up | `Node::take_over_ok` (`protocol/node.cpp`), `Node::next` (`protocol/node.cpp`) |
 | `LeaveKept` | a coordinator drops the KV cache it kept as it took the role over, once it may leave its shard | `Node::next` (`protocol/node.cpp`) |

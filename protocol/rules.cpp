@@ -30,7 +30,7 @@ bool View::will_make(int32_t q, int32_t i) const
 	if (serving(q).empty())
 		return told.attempt.start < i;
 	for (const Believed &n : serving(q))
-		if (works_from(*n.rec) < i && goes_on(*n.rec))
+		if (works_from(*n.rec) < i && goes_on(q, *n.rec))
 			return true;
 	return false;
 }

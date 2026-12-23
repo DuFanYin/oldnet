@@ -174,9 +174,29 @@ LowWatermark(w) == IF Tells(w) THEN MaxOf({w.told, LowestProgress(w)}) ELSE w.to
 \* there.
 ToCome(w, q, i) == ShardProgress(w, q) < i
 
-\* node n goes on by computing: it works from no more than the retention before the low watermark, so that what
-\* its next step takes is kept. A node left behind takes a KV cache farther on, or waits for the next attempt.
-GoesOn(w, n) == WorksFrom(w, n) >= LowWatermark(w) - K
+\* in retention: a value of step i is kept until the low watermark has been K steps past it in the attempt. Only a
+\* shard that has not passed step i can use it; a node behind its shard's progress takes the KV cache there.
+\* lw: the low watermark (LowWatermark), computed once by whoever asks for many values
+InRetention(lw, i) == i > lw - K
+
+\* what stage g hands on after step i: on the last stage the token; before it what every node of the stage makes,
+\* and with several shards a stage the handoff's sum
+HandsOn(g, i) == IF g = LAST THEN {Sum(LAST, i, 0)} ELSE {Handed(g, i)} \cup (IF P > 1 THEN {Sum(g, i, 1)} ELSE {})
+
+\* the input of step i of stage g: what the stage before hands on of the step; on stage 0 the token of the step
+\* before, and at step 0 the request, which is always there
+Input(g, i) == IF g > 0 THEN HandsOn(g - 1, i) ELSE IF i > 0 THEN HandsOn(LAST, i - 1) ELSE {}
+
+\* node n goes on by computing: each value its next step takes of another node is kept, whoever holds it. The step
+\* takes its input, and the other shards' parts of its sum (as the sum, or one by one). A token is kept until it is
+\* collected, and the coordinator and the requester hold it after; any other value while its step is in retention.
+\* A node left behind takes a KV cache farther on, or waits for the next attempt.
+GoesOn(w, n) ==
+    LET q == w.shard[n]
+        i == WorksFrom(w, n) + 1
+        lw == LowWatermark(w)
+    IN \A v \in Input(StageOf(q), i) \cup {Part(q2, i, 0) : q2 \in ShardsOf(StageOf(q)) \ {q}} :
+           IsToken(v) \/ InRetention(lw, v[3])
 
 \* shard q will make its part (or, with one shard a stage, the sum) of step i in the attempt: a believed node of
 \* it that goes on works from before step i; or no believed node serves it and the attempt's start is before step i
@@ -211,10 +231,6 @@ CanProgressFrom(w, q, j) ==
 \* otherwise a shard of the next stage is still to come to step i
 OutputUsed(w, g, i) == IF g = LAST THEN i >= w.collected ELSE \E q \in ShardsOf(g + 1) : ToCome(w, q, i)
 
-\* what stage g hands on after step i: on the last stage the token; before it what every node of the stage makes,
-\* and with several shards a stage the handoff's sum
-HandsOn(g, i) == IF g = LAST THEN {Sum(LAST, i, 0)} ELSE {Handed(g, i)} \cup (IF P > 1 THEN {Sum(g, i, 1)} ELSE {})
-
 \* shard q must make step i: what its stage hands on of step i is still to be used, and no believed node holds some
 \* of it, nor, of a sum, the shard's part of it
 MustMake(w, q, i) ==
@@ -239,11 +255,6 @@ Stalled(w, q) ==
        /\ Q # {}
        /\ \A n \in Q : w.attempt[n] = w.current
        /\ ~\E n \in Q : NodeCanProgress(w, n, q, i0)
-
-\* in retention: a value of step i is kept until the low watermark has been K steps past it in the attempt. Only a
-\* shard that has not passed step i can use it; a node behind its shard's progress takes the KV cache there.
-\* lw: the low watermark (LowWatermark), computed once by whoever asks for many values
-InRetention(lw, i) == i > lw - K
 
 -----------------------------------------------------------------------------
 (* What a node keeps, applied at once after every action. A node that is   *)

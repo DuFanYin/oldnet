@@ -59,8 +59,10 @@ void Node::answer(const Datagram &d)
 		up.give(d.from, a, b, d.echo.t, now, ev.link(d.from), precedence(d.from, of));
 		up.give(d.from, a, b, d.echo.t, now, peers.ev.link(d.from));
 	}
-	if (d.asking)
-		send(d.from, head_to(d.from, d.asks.empty() ? -1 : lane_of(d.asks.front().name.request), datagram_bytes));
+	if (d.asking) {
+		const int first = d.asks.empty() ? -1 : lane_of(d.asks.front().name.request);
+		send(d.from, role_ ? tells(d.from, first) : head_to(d.from, first, datagram_bytes));
+	}
 }
 
 // what it makes or reads for who asks: the head's part of its shard, a stage before the last; the tables' rows; a

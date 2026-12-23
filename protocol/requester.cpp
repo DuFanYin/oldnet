@@ -55,6 +55,12 @@ void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 		hear(s, d.self.role);
 	if (ev.heard(d, now))
 		graph.place(from, d.self.role ? -1 : d.self.shard);
+	if (d.self.role) {	// what the coordinator tells of the others: who is not on its home, who holds what it made on a shard it left
+		for (const Guest &g : d.guests)
+			graph.place(g.node, g.shard);
+		for (const Guest &g : d.holders)
+			graph.holder(g.node, g.shard);
+	}
 	if (d.piece && d.piece->name.request == request_id && d.piece->name.kind == Kind::token && d.piece->off == 0 && d.piece->total == 4 && d.piece->bytes.size() == 4) {
 		int32_t token = no_token;
 		memcpy(&token, d.piece->bytes.data(), 4);
@@ -175,9 +181,11 @@ bool Requester::holds(int32_t x, const Entry &e, const Name &n) const
 	return h && h->told.admission == told_.admission && graph.holds(x, e.self, h->rec, told_, terms.request.retention_steps, n);
 }
 
-// The node token i is asked of (last: the one asked last): one whose record says it holds it; else, if any will do, of the
 // last stage's nodes one that is to make it, where asks are kept (the ask waits there); else each in its turn
 // (Evidence::next_to_ask)
+// The node token i is asked of (last: the one asked last): one whose record says it holds it; else, if any will do, of
+// the token's candidates (Graph::candidates) one that is to make it, where asks are kept (the ask waits there); else
+// each in the token's turn (Evidence::next_in_turn)
 int32_t Requester::token_target(int32_t i, int32_t last, bool any) const
 {
 	const Name n = token_name(request_id, i);
@@ -188,8 +196,8 @@ int32_t Requester::token_target(int32_t i, int32_t last, bool any) const
 	if (xs.empty() && !any)
 		return -1;
 	if (any)
-		for (int32_t x : graph.nodes_of_stage(graph.LAST()))
-			if (std::find(xs.begin(), xs.end(), x) == xs.end())
+		for (int32_t x : graph.candidates(n))
+			if (x != id && std::find(xs.begin(), xs.end(), x) == xs.end())
 				xs.push_back(x);
 	auto one = [&](auto is) {
 		return ev.classified(xs, lane, now, [&](int32_t x, const Entry &e) { return std::pair<int, int32_t>{ is(x, e), 0 }; }, last, (uint32_t)id).node;

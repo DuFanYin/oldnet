@@ -101,8 +101,12 @@ TEST(rules_will_make_by_node)
 	took_too.lane.since = 3;
 	const View none = w.view({ took, took_too, w.on(1, 1, 2) });
 	CHECK(!none.will_make(0, 3) && none.stalled(1));
-	const View behind = w.view({ took, w.on(2, 0, 0), w.on(1, 1, 2) });	// node 2 two steps behind the low watermark, one kept
-	CHECK(!behind.goes_on(w.on(2, 0, 0).lane) && !behind.will_make(0, 3) && behind.stalled(1));
+	// node 2 two steps behind the low watermark, one kept: on stage 0, of one shard, its step takes tokens alone, which
+	// are kept for good; it goes on, and what it is to make is not lost
+	const View behind = w.view({ took, w.on(2, 0, 0), w.on(1, 1, 2) });
+	CHECK(behind.goes_on(0, w.on(2, 0, 0).lane) && behind.will_make(0, 3) && !behind.stalled(1));
+	// a node of the next stage as far behind takes what stage 0 hands on, which is kept no more: it does not go on
+	CHECK(!behind.goes_on(1, w.on(3, 1, 0).lane) && behind.goes_on(1, w.on(3, 1, 1).lane));
 	// a shard no node serves: the node assigned to it works from the attempt's start
 	CHECK(w.view({ w.on(1, 1, 2) }).will_make(0, 0) && w.view({ w.on(1, 1, 2) }).will_make(0, 3));
 }

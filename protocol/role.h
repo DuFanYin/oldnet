@@ -59,15 +59,23 @@ public:
 	// attempt for it: whoever is to take the value must come to know of whom
 	std::vector<Guest> holders_for(int32_t x, uint64_t now) const { return near(x, graph.holders(), now); }
 
+	// What it reaches is feasible: a request can be answered there. The fresh nodes are as many as the shards (a node
+	// serves one shard at a time; this one holds the role), and each shard's weights are in the storage of one of
+	// them, this one's among them: of a node that has them loaded, or as the layout has it (a storage wiped since
+	// counts still, which only lets more through). It cannot tell nodes that are gone from nodes it is cut off from,
+	// so what says that something is not there (a shard with no node, a shard stalled, no later admission) it says
+	// only of a feasible reach: where a shard cannot be served the request is not answered whatever it decides, and
+	// what it decided there would only take the nodes on the other side of the cut back
+	bool feasible(uint64_t now) const;
 	// What it decides of a lane's request, written into `told` (the lane's, as it is told): Advance, the low watermark;
-	// and, settled (every node heard of the lane, or absent), Recompute. steps, K: the request's; believed: every fresh
-	// node's word of the lane, the node's own among them
+	// and, settled (every node heard of the lane, or absent) and its reach feasible, Recompute. steps, K: the request's;
+	// believed: every fresh node's word of the lane, the node's own among them
 	struct Decided {
 		uint64_t checkpoints_completed = 0, recomputations = 0;
 	};
-	Decided decide_on(Told &told, const RequestSteps &steps, int K, std::vector<Believed> &&believed, bool settled);
+	Decided decide_on(Told &told, const RequestSteps &steps, int K, std::vector<Believed> &&believed, bool settled, uint64_t now);
 	// Assign: a shard no node serves is given one that can be spared, of a shard served by two, the storage of which
-	// holds it if one does
+	// holds it if one does; by what the nodes say now alone
 	void assign(uint64_t now);
 	// Admission: a request that waits goes into a free lane, under an epoch later than any (lanes: what each lane is
 	// told). Whether anything came of it; admitted: the lane, what it is told from now on, and the request itself

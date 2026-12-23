@@ -32,11 +32,31 @@ std::vector<Guest> Role::near(int32_t x, const std::map<int32_t, std::set<int32_
 	return out;
 }
 
+bool Role::feasible(uint64_t now) const
+{
+	size_t nodes = 0;
+	std::vector<bool> weights((size_t)layout.S);
+	auto stores = [&](int32_t x) {
+		if (x < (int32_t)layout.stores.size())
+			for (int32_t q : layout.stores[(size_t)x])
+				weights[(size_t)q] = true;
+	};
+	stores(id);
+	for (const auto &[x, e] : ev.seen)
+		if (layout.is_node(x) && x != id && ev.fresh(x, now)) {
+			nodes++;
+			stores(x);
+			if (e.self.loaded && e.self.shard >= 0 && e.self.shard < layout.S)
+				weights[(size_t)e.self.shard] = true;
+		}
+	return nodes >= (size_t)layout.S && std::find(weights.begin(), weights.end(), false) == weights.end();
+}
+
 // Advance: the checkpoint being completed is completed once every shard's storage holds it and, where copies are kept off
 // a shard, such a storage too (View::Checkpoints). With none being completed, or one some shard's storage holds no more,
 // the latest that every shard's storage holds is the one: no earlier than the one before, and completed at once where no
 // copies are kept of it. So the copies are all of one checkpoint, however long one takes
-Role::Decided Role::decide_on(Told &told, const RequestSteps &steps, int K, std::vector<Believed> &&believed, bool settled)
+Role::Decided Role::decide_on(Told &told, const RequestSteps &steps, int K, std::vector<Believed> &&believed, bool settled, uint64_t now)
 {
 	Decided d;
 	View v(graph, steps, told, K, std::move(believed));
@@ -55,7 +75,7 @@ Role::Decided Role::decide_on(Told &told, const RequestSteps &steps, int K, std:
 		told.completing = *next;
 	}
 	told.watermark = std::max(told.watermark, v.lowest());
-	if (!settled || (terms.attempts_most >= 0 && (int64_t)told.attempt.number >= terms.attempts_most))
+	if (!settled || !feasible(now) || (terms.attempts_most >= 0 && (int64_t)told.attempt.number >= terms.attempts_most))
 		return d;
 	for (int32_t q = 0; q < layout.S; q++)
 		if (v.stalled(q)) {
@@ -72,8 +92,11 @@ Role::Decided Role::decide_on(Told &told, const RequestSteps &steps, int K, std:
 	return d;
 }
 
-// A node wished onto a shard before serves it already, while its shard keeps another node and it has not said it is
-// there (what it says comes after the wish; whether it can be spared turns as its shard follows an attempt)
+// The wishes follow from what the nodes say now, each time, and from nothing it wished before: a shard no fresh node
+// says it is on is given the first node, in the nodes' order, that says it can be spared and whose shard keeps
+// another (one whose storage holds the shard before one that would pull it). So a node wished onto a shard that has not
+// gone (it cannot be spared after all, or is heard no more) is wished there no longer, and the next is. A wish stands
+// with the node only as long as the coordinator says it again (every datagram of its says the wish, or none)
 void Role::assign(uint64_t now)
 {
 	std::map<int32_t, const Self *> on;	// the nodes on shards
@@ -89,9 +112,6 @@ void Role::assign(uint64_t now)
 		serving[(size_t)on.at(x)->shard]--;
 		serving[(size_t)q]++;
 	};
-	for (const auto &[x, q] : wishes)
-		if (auto it = on.find(x); it != on.end() && it->second->shard != q && serving[(size_t)it->second->shard] >= 2)
-			wish(x, q);
 	for (int32_t q = 0; q < layout.S; q++) {
 		if (serving[(size_t)q] > 0)
 			continue;
@@ -158,6 +178,8 @@ bool Role::admit(const std::vector<const Told *> &lanes, uint64_t now, std::opti
 	}
 	const std::vector<char> *whole = in->values.get(request_name(in->request));
 	if (!whole || !ev.fresh_said(in->request.requester, 0, now))
+		return false;
+	if (!feasible(now))
 		return false;
 	uint32_t epoch = 0;
 	for (size_t k = 0; k < lanes.size(); k++) {

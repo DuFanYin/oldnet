@@ -68,13 +68,6 @@ inline int32_t works_from(const LaneRecord &r, const Told &told) { return works_
 // watermark. A value of step i is kept while i is past it
 inline int32_t kept_after(const Told &told, int K) { return told.watermark - K; }
 
-// A node goes on by computing (the spec's GoesOn): it works from no step before that one, so that what its next step
-// takes is kept. One that does not takes a KV cache farther on (CatchUp) or waits for the next attempt
-inline bool goes_on(const Attempt &attempt, int32_t cache, const Told &told, int K)
-{
-	return works_from(attempt, cache, told) >= kept_after(told, K);
-}
-
 // some steps, one after another: from..to (none: to before from)
 struct Steps {
 	int32_t from = 0, to = -1;
@@ -183,8 +176,13 @@ public:
 	// (a snapshot packed, asked as it is: none), and what a name of its kind has none of as in every such name, so that a
 	// value has one name. What a datagram names otherwise no node of the group says (Node::message)
 	bool of_layout(const Name &n) const;
-	// the nodes that may hold a value by the layout: those on its shard, or on its stage, and those that hold what they
-	// made there (holders); those whose storage holds it; the requester of a request and its tokens
+	// The nodes that may hold a value by the layout: those on the shard, or the stage, that makes it, and those that hold
+	// what they made there (holders); after them those that take it as it is for their own steps, and hold it while
+	// they keep the step (of what a stage hands on, the next stage's nodes; of a token, stage 0's); those whose storage
+	// holds it; the requester of a request and its tokens. (A part is taken to be added: who took it holds the sum,
+	// which is asked of the nodes of the stage that adds it.) A node of a shard comes level with another of it by what
+	// that one took for the step: when those that made a step's input are gone, the nodes that took it are all that
+	// hold it
 	Candidates candidates(const Name &n) const;
 	const std::vector<int32_t> &nodes_on(int32_t q) const { return q >= 0 && q < layout.S ? on_[(size_t)q] : none_; }
 	const std::vector<int32_t> &nodes_of_stage(int g) const { return g >= 0 && g < layout.G ? of_stage_[(size_t)g] : none_; }
@@ -253,11 +251,29 @@ public:
 			return true;
 		return !(holds(sum_name(n.request, layout.stage(n.at), n.round, n.step)) && (n.at != shard || cache >= n.step));
 	}
+	// Each value step i of a node on shard q takes of another node is kept, whoever holds it. A step takes its input,
+	// and the other shards' parts of its sums. A token is kept for good (a node holds it as long as the run, and its
+	// requester collects it); any other value while its step is past the retention before the low watermark. So a step
+	// that takes tokens alone can be made whatever the low watermark, and any other only while it is past that step. A
+	// node asks for a step's values, and is counted on to make it, by this alone
+	bool takes_kept(int32_t q, int32_t i, const Told &told, int K) const
+	{
+		const bool kept = i > kept_after(told, K);		// a step's value
+		const bool input = layout.stage(q) == 0 || kept;	// its input: a token; else what the stage before hands on
+		const bool parts = layout.P == 1 || kept;		// the other shards' parts: none with one shard a stage
+		return input && parts;
+	}
+	// A node on shard q goes on by computing (the spec's GoesOn): what its next step takes of the others is kept. One
+	// that does not go on takes a KV cache farther on (CatchUp) or waits for the next attempt
+	bool goes_on(int32_t q, const Attempt &attempt, int32_t cache, const Told &told, int K) const
+	{
+		return takes_kept(q, works_from(attempt, cache, told) + 1, told, K);
+	}
 	// A node can go on by computing: it is on a shard whose weights it has loaded, and goes on (goes_on). Of one that
 	// cannot no value is counted on
 	bool can_progress(const Self &s, const LaneRecord &r, const Told &told, int K) const
 	{
-		return !s.role && s.shard >= 0 && s.loaded && goes_on(r.attempt, r.cache, told, K);
+		return !s.role && s.shard >= 0 && s.loaded && goes_on(s.shard, r.attempt, r.cache, told, K);
 	}
 
 private:
@@ -268,6 +284,8 @@ private:
 	std::map<int32_t, std::set<int32_t>> holders_;		// by shard: the nodes that hold what they made on it (holders)
 	std::vector<std::set<int32_t>> holds_of_;		// by node: the shards it does of
 	std::vector<std::vector<int32_t>> asked_on_, asked_of_stage_;	// the nodes on a shard, on a stage's, and after them its holders
+	std::vector<int32_t> asked_token_;	// the last stage's, as asked_of_stage_ has them, then stage 0's
+	std::vector<std::vector<int32_t>> asked_handed_;	// by stage: its own, as asked_of_stage_ has them, then the next stage's
 	const std::vector<int32_t> none_;
 	void list(int32_t q);	// shard q's tables, and its stage's, anew
 

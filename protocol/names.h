@@ -183,6 +183,31 @@ struct Made {
 	int32_t shard = -1, since = NONE, upto = NONE;
 	bool operator==(const Made &) const = default;
 };
+// A node holds of a step what one stage makes of it, so of the stretches it made with KV caches it let go of
+// (LaneRecord::made, the latest first) no two have a step: one made later takes its steps from those before it
+// (made_then). The one that has step i (none: it made the step with no such KV cache, or holds its values no more).
+// What a node holds of what it made before is asked here, by the node as it keeps its values and by whoever reads its
+// record alike
+inline const Made *made_with(const std::vector<Made> &made, int32_t i)
+{
+	for (const Made &m : made)
+		if (i > m.since && i <= m.upto)
+			return &m;
+	return nullptr;
+}
+// ... and a stretch made later, put first: what is left of each before it, outside its steps (the steps of one on both
+// sides of it: two stretches)
+inline void made_then(std::vector<Made> &made, const Made &later)
+{
+	std::vector<Made> out{ later };
+	for (const Made &m : made) {
+		if (m.since < std::min(m.upto, later.since))
+			out.push_back(Made{ m.shard, m.since, std::min(m.upto, later.since) });
+		if (std::max(m.since, later.upto) < m.upto)
+			out.push_back(Made{ m.shard, std::max(m.since, later.upto), m.upto });
+	}
+	made = std::move(out);
+}
 
 // ... and of its work in a lane, of the request the Told beside it names: the spec's variables of a node for one request
 // (cache, attempt, storage, requestLocations), and what follows from them: what it holds (graph.h)

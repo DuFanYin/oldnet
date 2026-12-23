@@ -80,6 +80,14 @@ int suite(const SimulateOptions &base)
 		    "--fault", "restart:4@10-11", "--fault", "kill:9@30", "--fault", "kill:10@30", "--fault", "kill:11@30", "--fault", "kill:12@30",
 		    "--fault", "kill:14@30", "--fault", "kill:15@30", "--fault", "kill:16@30", "--fault", "kill:17@30", "--fault", "kill:c@45" },
 		  { 0 }, 0, 2, 1, "no recomputation, no move; node 4, left behind, takes the role over" },
+		// Two stages of one shard: a step of stage 0 takes tokens alone, which are kept for good. Node 4, started again with
+		// no KV cache of its shard to take, computes from the request's first step; node 0, its shard's other node, is
+		// killed while node 4 is far behind the low watermark, past the retention. It goes on all the same
+		// (Graph::goes_on): what it takes is there, and what stage 1 waits for it makes
+		{ "b7 one shard a stage: a node of stage 0, left behind, is all its shard keeps",
+		  { "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--n-gen", "200", "--set", "catch_up=0",
+		    "--fault", "restart:4@8-9", "--fault", "kill:0@26" },
+		  { 0 }, 0, 1, 0, "no recomputation, no move: node 4 comes up by computing, and stage 1 waits for it" },
 		{ "c  both nodes of a shard killed", { "--fault", "kill:4@10", "--fault", "kill:13@10" }, { 0 }, 1, 1, 0,
 		  "one move onto shard 4 (a node that stores it: 3, 12, 5 or 14); it takes the empty KV cache and computes from the "
 		  "values kept: no recomputation" },

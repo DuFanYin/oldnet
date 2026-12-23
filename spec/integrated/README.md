@@ -35,7 +35,7 @@ failed by mistake (misjudged) and heard again later; a node hears of a new attem
 |---|---|
 | a shard's progress | the farthest step a believed node of it works from in the attempt; the attempt's start for a shard no believed node serves (`ShardProgress`) |
 | a shard is still to come to step `i` | its progress is before `i` (`ToCome`): what a stage still needs of the stage before |
-| a node goes on by computing | it works from no more than the retention before the low watermark, so what its next step takes is kept (`GoesOn`) |
+| a node goes on by computing | each value its next step takes of another node is kept, whoever holds it: the step's input (`Input`), and the other shards' parts of its sum. A token is kept until it is collected and held for good after; any other value while its step is in retention (`GoesOn`). So a node that takes only tokens (stage 0, one shard a stage) always goes on; any other, while it works from no more than the retention before the low watermark |
 | a shard will make step `i` | a believed node of it that goes on works from before `i`; or none serves it and the attempt's start is before `i` (`WillMake`). Node by node: how far one node has come says nothing of what another holds or is still to make |
 | the low watermark | the greatest lowest progress of the shards the coordinator told in the attempt: it starts at the attempt's start and does not go back in it when a fault takes a shard's progress back (`LowWatermark`, `told`). A value of step `i` is kept while `i > LowWatermark - K`, on every node, whichever shard it is on now (`InRetention`, `Retains`). Only a coordinator tells it: while none is up it stays where it was told last (`Tells`) |
 | a step in flight | a node computes step `i` only while `i <= LowWatermark + J` (`InFlight`): its memory holds that many steps' values. So without a coordinator the nodes come to a halt `J` steps past the low watermark, until one takes the role over |
@@ -118,6 +118,7 @@ world of the same name.
 | `g2n4-two-stops` | two stages, 4 nodes, two stops, one restart |
 | `g2n4-coordinator-role` | two stages, 4 nodes, the coordinator a role, one misjudged take-over, one stop, one restart |
 | `g2n4-left-behind` | two stages, 4 nodes, 4 steps, the coordinator a role, one stop, one step in flight, no catching up (`CatchUp <- NoCatchUp`): a node left behind, past the retention, with the fewest nodes up |
+| `g1p2n2-two-restarts` | one stage of two shards, 2 nodes, otherwise as `g2n3` but two stops and two restarts: each shard's one node may start again behind the low watermark, past the retention |
 
 `J` is the world's steps in every world but `g2n4-left-behind`: it never binds there.
 
@@ -137,6 +138,7 @@ world by a configuration in `broken/` named for it (`Op <- Other`); each must be
 | `drop-values-no-start` | `g2n3-two-checkpoints` | `DropValues <- DropValuesNoStart` | storage keeps the completed checkpoint and later ones, not the attempt's start |
 | `step-down-never` | `g2n4-coordinator-role` | `StepDown <- StepDownNever` | a coordinator never steps down |
 | `spare-only-kept-up` | `g2n4-left-behind` | `Spare <- SpareOnlyKeptUp` | only a node that keeps up behind a lower one can be spared, not one left behind |
+| `goes-on-by-input` | `g1p2n2-two-restarts` | `GoesOn <- GoesOnByInput` | a node goes on while its next step's input is kept, whatever became of the other shards' parts the step waits for |
 | `fair-spec-no-declare-failed` | `g2n3` | `FairSpecNoDeclareFailed` | the only timeout never fires |
 | `retains-no-handoff-part` | `g2p2n5-stop` | `Retains <- RetainsNoHandoffPart` | a node keeps no part of the handoff, as if it held the sum the next stage adds |
 
@@ -224,7 +226,17 @@ after whether a value will be made came to be asked of each node by itself (1484
 the tables above are of the model before that). `g2n4-coordinator-role`, where the low watermark now stays while no coordinator is
 up, was not checked again.
 
-On the version before, with 48 workers (three CCDs), checked whole, no violation; each has one shard a stage, or one
+Since a node goes on by what its next step takes of the others (`GoesOn`, `Input`), value by value, with 16 workers,
+whole, no violation: `g2n4-left-behind` (296083 distinct states, depth 28, 12 s), `g2n3` (7344565, depth 38, 5 min 27 s),
+`g2n3-retention2` (43219218, depth 44, 41 min) and the new `g1p2n2-two-restarts` (671593, depth 42, 21 s);
+`goes-on-by-input` is caught by `NoStall` (8820 distinct states by then, depth 13) and `spare-only-kept-up` still is. The
+worlds of one shard a stage have fewer states than before (`g2n3` had 14849775), which is what a node of stage 0 left
+behind going on, where the request was recomputed before, would give; the states were not compared one by one. A world
+of several shards a stage is as it was, the definition saying there what the distance said (`g1p2n3`, `g2p2n5`: not
+checked again). `g2n3-wipe`, `g2n3-misjudge` and `g2n3-two-checkpoints` have
+not been checked whole since.
+
+On the version before that, with 48 workers (three CCDs), checked whole, no violation; each has one shard a stage, or one
 stage, which the change does not reach, and none was checked again:
 
 | world | distinct states | depth | TLC time |
@@ -246,8 +258,8 @@ is stalled again, and the coordinator recomputes again (`recompute-from-complete
 
 ## What writing it down found
 
-Each fix is a definition, not a case. All but the last were counterexamples of TLC; the last, and the
-second half of the fourth, came from reading the code against the model:
+Each fix is a definition, not a case. The first eight were counterexamples of TLC; the ninth, and the
+second half of the fourth, came from reading the code against the model; the tenth from runs of the simulator:
 
 1. **An empty shard will make its values.** A shard with no believed node is given one, which works from
    the attempt's start. So whether a shard will make a step is decided by its progress, and the progress of
@@ -279,3 +291,9 @@ second half of the fourth, came from reading the code against the model:
    so it does not go back in an attempt when a fault takes a shard's progress back; it starts again at a new
    attempt. Kept from the attempt before, it is past the new attempt's first steps, and each of their
    values is dropped as soon as it is made (`recompute-keeping-told`).
+10. **A node goes on while what its next step takes of the others is kept**, value by value. Written as a
+    distance (it works from no more than the retention before the low watermark), it said the same of every
+    node but one that takes only tokens, which are not kept by the retention: such a node, left behind, was
+    judged unable to go on while it could, and the request was recomputed for nothing. No property here told
+    the two apart (one recomputation after a fault is allowed); runs of the simulator did, on a layout of one
+    shard a stage.

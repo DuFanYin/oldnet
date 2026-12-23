@@ -519,14 +519,14 @@ bool Node::spare() const
 			return true;
 		const Work &w = l.run->work;
 		const int K = l.terms.retention_steps;
-		const bool on_going = goes_on(w.attempt, w.kv.cache, l.told, K);
+		const bool on_going = graph.goes_on(res.shard, w.attempt, w.kv.cache, l.told, K);
 		return std::any_of(on.begin(), on.end(), [&](int32_t x) {
 			const LaneRecord *r = fresh_record(x, l);
 			if (!r)
 				return false;
 			if (!on_going)
 				return ranks_before(x, *r, l);
-			return x < id && goes_on(r->attempt, r->cache, l.told, K) && r->attempt == w.attempt && r->cache >= w.kv.cache - 1;
+			return x < id && graph.goes_on(res.shard, r->attempt, r->cache, l.told, K) && r->attempt == w.attempt && r->cache >= w.kv.cache - 1;
 		});
 	});
 }

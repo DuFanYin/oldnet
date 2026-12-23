@@ -6,7 +6,7 @@ namespace protocol {
 
 Graph::Graph(const Layout &l)
 	: layout(l), guest_on_((size_t)l.N, -1), on_((size_t)l.S), with_weights_((size_t)l.S), of_stage_((size_t)l.G), with_tables_((size_t)l.G),
-	  holds_of_((size_t)l.N), asked_on_((size_t)l.S), asked_of_stage_((size_t)l.G)
+	  holds_of_((size_t)l.N), asked_on_((size_t)l.S), asked_of_stage_((size_t)l.G), asked_handed_((size_t)l.G)
 {
 	for (int32_t q = 0; q < layout.S; q++)
 		list(q);
@@ -50,6 +50,18 @@ void Graph::list(int32_t q)
 		stage.insert(stage.end(), on_[(size_t)p].begin(), on_[(size_t)p].end());
 		asked_stage.insert(asked_stage.end(), asked_on_[(size_t)p].begin(), asked_on_[(size_t)p].end());
 	}
+	// those that make a value, then those that take it: the tokens' (of the last stage, taken by stage 0), and what
+	// each stage hands on (taken by the next)
+	auto then = [&](const std::vector<int32_t> &made, const std::vector<int32_t> &taken) {
+		std::vector<int32_t> out = made;
+		for (int32_t n : taken)
+			if (std::find(made.begin(), made.end(), n) == made.end())
+				out.push_back(n);
+		return out;
+	};
+	asked_token_ = then(asked_of_stage_[(size_t)LAST()], of_stage_[0]);
+	for (int g = 0; g < layout.G; g++)
+		asked_handed_[(size_t)g] = then(asked_of_stage_[(size_t)g], g < LAST() ? of_stage_[(size_t)g + 1] : none_);
 }
 
 bool Graph::holder(int32_t x, int32_t q)
@@ -185,8 +197,8 @@ Candidates Graph::candidates(const Name &n) const
 {
 	switch (n.kind) {
 	case Kind::request: return { &none_, n.request.requester };
-	case Kind::token:
-	case Kind::handed:
+	case Kind::token: return { &asked_token_, n.request.requester };
+	case Kind::handed: return { n.at >= 0 && n.at < layout.G ? &asked_handed_[(size_t)n.at] : &none_, -1 };
 	case Kind::part:
 	case Kind::sum: {	// the nodes where it is made (a sum's slice: every node of the stage, which cuts it of the sum)
 		const MadeOn m = made_on(n);
@@ -195,7 +207,7 @@ Candidates Graph::candidates(const Name &n) const
 			xs = &asked_on_[(size_t)m.shard];
 		else if (m.shard < 0 && m.stage >= 0 && m.stage < layout.G)
 			xs = &asked_of_stage_[(size_t)m.stage];
-		return { xs, n.kind == Kind::token ? n.request.requester : -1 };
+		return { xs, -1 };
 	}
 	case Kind::snapshot: return { &none_, n.by };
 	case Kind::weights: return { n.at >= 0 && n.at < layout.S ? &with_weights_[(size_t)n.at] : &none_, -1 };
@@ -212,7 +224,8 @@ bool Graph::made(const Self &s, const LaneRecord &r, const Told &told, int K, in
 	const bool again = r.cache != NONE && i > r.since && i <= r.cache;	// made with the KV cache it has
 	if (again)	// ... and what it made of the step before, on a shard of another stage, it keeps no more (kept)
 		return !s.role && on(s.shard);
-	return std::any_of(r.made.begin(), r.made.end(), [&](const Made &m) { return on(m.shard) && i > m.since && i <= m.upto; });
+	const Made *m = made_with(r.made, i);
+	return m && on(m->shard);
 }
 
 bool Graph::of_step(const Name &n, int32_t q) const
