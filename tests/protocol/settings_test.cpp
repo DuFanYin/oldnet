@@ -27,7 +27,7 @@ TEST(settings)
 // up's rate; the window, what the link up sends in two round trips, in whole 64 KiB (the timetable's, of the link)
 TEST(derived_times)
 {
-	auto window_kb = [](const Settings &s) { return timing_of(s).window(terms_of(s).link) / 1024; };
+	auto window_kb = [](const Settings &s) { return timing_of(s).window(terms_of(s, {}).link) / 1024; };
 	device::NetworkSpec net;	// 20 Mbit/s up, 20 ms, 2 ms of jitter
 	CHECK(net.trip_ms() == 24);
 	Settings s;
@@ -57,7 +57,7 @@ TEST(settings_parts)
 	s.checkpoint_every = 7;
 	s.range_kb = 2;
 	s.asks_kept = 0;
-	const Terms t = terms_of(s);
+	const Terms t = terms_of(s, {});
 	CHECK(t.lanes == 1 && t.n_ctx == s.n_ctx && t.range_bytes == 2048 && t.order_asked == s.order_asked && t.requesters_heard == s.requesters_heard);
 	CHECK(t.request.retention_steps == 3 && t.request.steps_in_flight == 5 && t.request.checkpoint_every == 7 && t.attempts_most == -1);
 	CHECK(t.link.trip_ns == ms_ns(24) && t.link.up_mbit == 20);
@@ -65,7 +65,7 @@ TEST(settings_parts)
 	CHECK(t.allreduce_slices && t.checkpoint_copies);
 	Settings whole = s;
 	whole.allreduce_slices = whole.checkpoint_copies = 0;
-	CHECK(!terms_of(whole).allreduce_slices && !terms_of(whole).checkpoint_copies);
+	CHECK(!terms_of(whole, {}).allreduce_slices && !terms_of(whole, {}).checkpoint_copies);
 	const Switches w = switches_of(s);
 	CHECK(w.catch_up && !w.asks_kept && w.parity && w.asked_once && w.last_window_once);
 	const Timing times = timing_of(s);

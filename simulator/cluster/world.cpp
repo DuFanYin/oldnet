@@ -18,13 +18,18 @@ World::World(const Layout &l, const Settings &s, const SimulationConfig &h, uint
 		throw std::invalid_argument(std::format("the model's profile is of {} stages, the layout has {}",
 							std::max(m.stage_allreduces.size(), m.stage_ms.size()), layout.G));
 	const size_t own = std::min(m.own_bytes, m.partial_bytes);
-	for (int g = 0; g < layout.G; g++)
-		if (!tensor_parallel())
-			allreduce_bytes.emplace_back();
-		else if (!m.stage_allreduces.empty())
-			allreduce_bytes.push_back(m.stage_allreduces[(size_t)g]);
-		else
-			allreduce_bytes.emplace_back((size_t)(m.allreduces - (hands_off(g) ? 1 : 0)), AllreduceBytes{ own, m.partial_bytes - own });
+	shape = protocol::ModelShape(layout.G);
+	for (int g = 0; g < layout.G; g++) {
+		protocol::ModelShape::Stage &s = shape.stages[(size_t)g];
+		if (tensor_parallel() && !m.stage_allreduces.empty())
+			s.allreduces = m.stage_allreduces[(size_t)g];
+		else if (tensor_parallel())
+			s.allreduces.assign((size_t)(m.allreduces - (hands_off(g) ? 1 : 0)), AllreduceBytes{ own, m.partial_bytes - own });
+		if (hands_off(g))
+			s.handoff = AllreduceBytes{ 0, m.partial_bytes };
+		s.rows_history = layout.reads_tables(g) ? m.rows_history : 0;
+		s.shard_bytes = (uint64_t)(m.shard_mb * 1e6);
+	}
 }
 
 void World::log(const std::string &line)
@@ -39,11 +44,6 @@ void World::note(const std::string &line) const
 {
 	if (verbose)
 		std::println("{:10.3f} simulation: {}", queue.now / 1e9, line);
-}
-
-AllreduceBytes World::handoff_bytes(int g) const
-{
-	return hands_off(g) ? AllreduceBytes{ 0, host.model.partial_bytes } : AllreduceBytes{};
 }
 
 int World::n_allreduces(int shard, bool final) const

@@ -21,10 +21,11 @@ namespace {
 struct Net : NodeNetwork {
 	std::vector<std::pair<int, Datagram>> sent;
 	std::map<int, Stamp> last;	// the stamp of the last datagram sent to each
+	uint32_t group = 0;	// the node's
 	void send(int to, std::vector<char> &&bytes) override
 	{
 		Datagram d;
-		decode(bytes, d);
+		decode(bytes, group, d);
 		last[to] = d.stamp;
 		sent.emplace_back(to, d);
 	}
@@ -44,7 +45,6 @@ struct Compute : ComputeSide {
 	uint32_t epoch = 0;
 	std::vector<StepJob> jobs;
 	std::vector<uint32_t> forgotten;
-	const std::vector<AllreduceBytes> no_allreduce;
 	void compute(StepJob &&j) override { jobs.push_back(std::move(j)); }
 	void head(const RunId &, int32_t, std::vector<char> &&) override {}
 	void allreduce_in(uint32_t, uint32_t, int32_t, uint32_t, AllreduceInput &&) override {}
@@ -52,11 +52,17 @@ struct Compute : ComputeSide {
 	void snapshot(const RunId &, uint32_t) override {}
 	void restore(const RunId &, uint32_t, int32_t, std::vector<char> &&) override {}
 	void load(int, uint32_t load_epoch) override { epoch = load_epoch; }
-	uint64_t shard_bytes(int) const override { return 1; }
-	int rows_history(int) const override { return 0; }
-	const std::vector<AllreduceBytes> &allreduce_bytes(int) const override { return no_allreduce; }
-	AllreduceBytes handoff_bytes(int) const override { return {}; }
 };
+
+// the model's shape the tests' nodes are given: a step waits at no all-reduce but the handoff's and the head's, whose
+// partial sums are of no bytes a token; no rows' history; a shard's weights one byte, one range
+ModelShape shape_of(const Layout &l)
+{
+	ModelShape m(l.G);
+	for (ModelShape::Stage &s : m.stages)
+		s.shard_bytes = 1;
+	return m;
+}
 
 // the settings with one of them otherwise (a node takes its settings as it is made)
 Settings with(int Settings::*setting, int value)
@@ -87,8 +93,9 @@ struct OneNode {
 	Datagram said;		// what the coordinator says
 
 	explicit OneNode(const Layout &of = block_layout(2, 1, 5, 1), int id = 1, const Settings &s = {}, const std::vector<StoredCheckpoint> &checkpointed = {})
-		: layout(of), coordinator(of.N - 1), set(verified(s)), node{ layout, set, id, net, compute, storage }
+		: layout(of), coordinator(of.N - 1), set(verified(s)), node{ layout, shape_of(layout), set, id, net, compute, storage }
 	{
+		net.group = node.group;
 		node.start(t, Life{ 1, 1 }, { id % layout.S }, checkpointed);
 		node.input(t, Computed::loaded(compute.epoch, true));
 		said.from = coordinator;
@@ -101,7 +108,6 @@ struct OneNode {
 	void hears()
 	{
 		said.stamp = Stamp{ Life{ 1, 4 }, t += 1000000 };
-		node.message(t, coordinator, encode(said));
 		node.input(t, Arrived{ coordinator, encode(said, node.group) });
 	}
 	void piece(const Name &n, const std::vector<char> &bytes)
@@ -426,7 +432,6 @@ TEST(node_takes_a_sum_held_a_poll_period_after_a_part_to_be_made_soon)
 		d.sections[0].lane = 0;
 		d.sections[0].told.admission = Admission{ 1, a };
 		d.sections[0].rec = rec;
-		o.node.message(o.t, from, encode(d));
 		o.node.input(o.t, Arrived{ from, encode(d, o.node.group) });
 	};
 	// what it asks next, and of whom
@@ -547,7 +552,6 @@ TEST(node_asks_not_kept)
 		d.sections[0].rec = rec;
 		d.asks = asks;
 		d.asking = !asks.empty();
-		o.node.message(o.t, from, encode(d));
 		o.node.input(o.t, Arrived{ from, encode(d, o.node.group) });
 	};
 	LaneRecord at_the_step, past_it;
@@ -612,7 +616,6 @@ TEST(node_asks_once)
 		d.sections[0].rec.prompt = true;
 		d.sections[0].rec.cache = EMPTY;
 		d.sections[0].rec.step = 0;
-		o.node.message(o.t, from, encode(d));
 		o.node.input(o.t, Arrived{ from, encode(d, o.node.group) });
 	};
 	auto asks = [&](OneNode &o, double ms) {

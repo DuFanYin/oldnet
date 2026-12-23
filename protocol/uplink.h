@@ -48,15 +48,11 @@ public:
 	}
 	uint64_t free_at() const { return free_at_; }	// when it has sent all it was given
 
-	// after they left (the ask crossed them; one asked later than that was lost). asker: the condition of the link to it
-	void give(int32_t to, const Ask &a, const std::vector<char> &bytes, uint64_t echo, uint64_t now, const Link &asker);
 	// The pieces of the window asked, of a value of these bytes, each to go in a datagram of its own, behind what it gave
 	// before: but those waiting already, and those that may be on their way, sent after the latest the asker heard
 	// (echo) and less than two trips after they left (the ask crossed them; one asked later than that was lost). asker:
-	// the condition of the link to it. precedence: the node's word on what is to leave first, a lesser one before a
-	// greater (the link up knows nothing of why); kept with each piece, and not gone by yet: they leave in the order
-	// given
-	void give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t echo, uint64_t now, const Link &asker, uint32_t precedence);
+	// the condition of the link to it
+	void give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t echo, uint64_t now, const Link &asker);
 
 	// The pieces that wait. Those a step waits for, as many as the link takes by the next tick (a datagram's worth
 	// ahead): the node is called again by then. A snapshot's or a shard's weights', when none of those waits, only as far
@@ -77,7 +73,6 @@ public:
 			if (absent(q.to)) {
 				runs.erase({ q.to, q.name });
 				continue;
-				first.push_back(Queued{ q.to, q.piece, true });
 			}
 			if (!q.parity && run_most > 0)
 				run_on(q, first);

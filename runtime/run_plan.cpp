@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <format>
 #include <fstream>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -27,6 +28,7 @@ RunPlan read_plan(const std::string &path)
 	device::NetworkSpec &net = p.net;
 	std::vector<std::pair<std::string, std::string>> sets;
 	std::optional<std::vector<int>> tables;
+	std::map<int, protocol::ModelShape::Stage> stages;	// by stage (stage lines)
 	std::vector<std::pair<std::string, int>> addr;	// by node (node lines)
 	std::string line;
 	while (std::getline(f, line)) {
@@ -124,6 +126,23 @@ RunPlan read_plan(const std::string &path)
 				tables->push_back((int)g);
 				at = comma + 1;
 			}
+		} else if (k == "stage") {
+			int g = -1;
+			protocol::ModelShape::Stage s;
+			std::string weights, history, handoff, allreduces, rest;
+			in >> g >> weights >> s.shard_bytes >> history >> s.rows_history >> handoff >> s.handoff.own >> s.handoff.added >> allreduces;
+			bool ok = !in.fail() && g >= 0 && weights == "weights" && history == "history" && handoff == "handoff" && allreduces == "allreduces" && s.rows_history >= 0;
+			while (ok && in >> rest) {
+				protocol::AllreduceBytes a;
+				char *end = nullptr;
+				a.own = strtoull(rest.c_str(), &end, 10);
+				ok = !*end && static_cast<bool>(in >> a.added);
+				s.allreduces.push_back(a);
+			}
+			if (!ok || !stages.emplace(g, std::move(s)).second)
+				throw std::runtime_error(std::format("plan {}: stage <g> weights <bytes> history <tokens> handoff <own> <added> allreduces [<own> <added>].., "
+								     "once a stage: {}", path, line));
+			in.clear();	// read to the line's end
 		} else if (k == "storage_mbs")
 			in >> p.dev.storage.mbs;
 		else if (k == "storage_ms")
@@ -175,6 +194,12 @@ RunPlan read_plan(const std::string &path)
 		if (!tables->empty() && tables->back() >= G)
 			throw std::runtime_error(std::format("plan {}: tables of stage {}: the layout has {} stages", path, tables->back(), G));
 		p.layout.table_stages = std::move(*tables);
+	}
+	p.shape = protocol::ModelShape(G);
+	for (auto &[g, s] : stages) {
+		if (g >= G)
+			throw std::runtime_error(std::format("plan {}: a stage line of stage {}: the layout has {} stages", path, g, G));
+		p.shape.stages[(size_t)g] = std::move(s);
 	}
 	if (!(net.up_mbit > 0) || !(net.down_mbit > 0))
 		throw std::runtime_error(std::format("plan {}: link_up_mbit and link_down_mbit above 0", path));

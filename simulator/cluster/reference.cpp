@@ -49,11 +49,11 @@ Reference reference(const World &w, uint32_t request, const std::vector<int32_t>
 			if (w.hands_in(g))
 				acc = mix64(acc, handoff);
 			for (int j = 0; j < w.own_allreduces(g); j++) {
-				const AllreduceBytes &b = w.allreduce_bytes[(size_t)g][(size_t)j];
+				const AllreduceBytes &b = w.shape.stages[(size_t)g].allreduces[(size_t)j];
 				acc = mix64(acc, said(j, b.own * T, b.added * T));
 			}
 			if (w.hands_off(g)) {
-				const AllreduceBytes b = w.handoff_bytes(g);
+				const AllreduceBytes b = w.shape.stages[(size_t)g].handoff;
 				handoff = said(handoff_round, b.own * T, b.added * T);
 			}
 			if (g == layout.G - 1 && r.steps.final(i)) {	// the head: every shard's rows, in shard order

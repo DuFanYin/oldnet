@@ -102,7 +102,7 @@ try {
 	Loop loop;
 	HostDevice dev(loop, device::CoreCosts{});	// a device of its own that charges nothing
 	Endpoint net(plan, Endpoint::At{ id, ip, port }, loop, dev, planning::udp_room(plan.net, plan.set, plan.layout.N, plan.dev.sock));
-	Requester requester(plan.layout, plan.set, net.way_out(), id, number, prompt, n_gen);
+	Requester requester(plan.layout, plan.shape, plan.set, net.way_out(), id, number, prompt, n_gen);
 	loop.log_slow("", [](const std::string &s) { log_own(s); });
 	if (!fits((int)prompt.size(), plan.set.chunk_len, n_gen, plan.set.n_ctx))
 		throw std::runtime_error(std::format("requester {}: {} prompt tokens and {} to generate are none, or do not fit in the nodes' {} positions", id, prompt.size(),

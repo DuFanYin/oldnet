@@ -9,6 +9,7 @@
 #include "device/spec.h"
 #include "protocol/io.h"
 #include "protocol/request_steps.h"
+#include "protocol/settings.h"
 
 namespace simulator {
 

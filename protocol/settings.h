@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "device/network.h"
 
@@ -112,6 +113,36 @@ struct Link {
 // the pieces a parity is of at most: what a datagram's one byte says, beside "no piece" and "a piece" (Piece::parity)
 constexpr uint32_t parity_most = 254;
 
+// An all-reduce's partial sums, bytes a token: a node's own first (its share of a value put together), then what is
+// added word by word (Node::partial_out)
+struct AllreduceBytes {
+	size_t own = 0, added = 0;
+	bool operator==(const AllreduceBytes &) const = default;
+};
+
+// The model's shape on the layout, by stage: what of the model says which values there are and how many bytes each is.
+// The model's, the same on every node and for the whole run, known before any shard loads: whoever makes a node gives
+// it the shape, and two nodes that differ in it are of two groups (one would ask for a value the other never makes)
+struct ModelShape {
+	struct Stage {
+		// the all-reduces a step of the stage waits at besides the handoff's and the head's, by number: their partial
+		// sums' bytes a token
+		std::vector<AllreduceBytes> allreduces;
+		AllreduceBytes handoff;		// ... of its handoff (handoff_round), which the next stage adds (none: it hands off none)
+		// how many tokens before a step's its rows of the tables the stage reads are of (the PLE table's n-grams'; 0:
+		// none): the node that reads the rows works out which tokens they are of
+		int rows_history = 0;
+		// the bytes of the weights of a shard of the stage as a storage holds them: what a node pulls of the nodes
+		// that hold it, in ranges (W(q, r)), when its own storage does not
+		uint64_t shard_bytes = 0;
+		bool operator==(const Stage &) const = default;
+	};
+	ModelShape() = default;		// of no stage: a model nobody runs
+	explicit ModelShape(int G) : stages((size_t)G) {}	// of G stages, each with no all-reduce and no weights yet
+	std::vector<Stage> stages;
+	bool operator==(const ModelShape &) const = default;
+};
+
 // The group's terms: what the nodes deployed together must all agree on, beside the layout (Layout). Two nodes that
 // differ in one of them wait for each other for ever, or take different bytes by one name
 struct Terms {
@@ -128,6 +159,9 @@ struct Terms {
 	// sooner (what a value is named and who makes it); whether a shard's checkpoints are kept off it too (the coordinator
 	// completes one by the copies, the nodes that keep them go by the same). Off, a request is as right and only slower
 	bool allreduce_slices = true, checkpoint_copies = true;
+	ModelShape model;		// the model's shape on the layout, a stage of the layout each
+	// the ranges the weights of a shard of stage g go in
+	int32_t ranges(int g) const { return (int32_t)((model.stages[(size_t)g].shard_bytes + range_bytes - 1) / range_bytes); }
 };
 
 // The switches: one an optimization, a node's own (another's may be otherwise), each off leaves a request as right and
@@ -180,7 +214,7 @@ struct Timing {
 	}
 };
 
-Terms terms_of(const Settings &s);
+Terms terms_of(const Settings &s, const ModelShape &model);
 Switches switches_of(const Settings &s);
 Timing timing_of(const Settings &s);
 

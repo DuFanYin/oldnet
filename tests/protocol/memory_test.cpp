@@ -19,10 +19,10 @@ TEST(memory_bounds)
 	b.hand = 200;
 	b.handoff = 300;
 	// the account by the settings' terms and timetable, a step of the settings' chunk
-	auto values = [&](const Layout &lay, const Settings &x) { return request_values_most(lay, terms_of(x), x.chunk_len, b); };
-	auto serves = [&](const Settings &x, uint64_t checkpoint) { return serving_most(l, terms_of(x), timing_of(x), x.chunk_len, b, checkpoint); };
-	auto checkpoints = [&](const Layout &lay, const Settings &x) { return checkpoints_held_most(lay, terms_of(x), 1000); };
-	auto tables = [&](const Layout &lay, const Settings &x) { return node_tables_most(lay, terms_of(x), timing_of(x)); };
+	auto values = [&](const Layout &lay, const Settings &x) { return request_values_most(lay, terms_of(x, {}), x.chunk_len, b); };
+	auto serves = [&](const Settings &x, uint64_t checkpoint) { return serving_most(l, terms_of(x, {}), timing_of(x), x.chunk_len, b, checkpoint); };
+	auto checkpoints = [&](const Layout &lay, const Settings &x) { return checkpoints_held_most(lay, terms_of(x, {}), 1000); };
+	auto tables = [&](const Layout &lay, const Settings &x) { return node_tables_most(lay, terms_of(x, {}), timing_of(x)); };
 	const RequestValues v = values(l, s);
 	CHECK(v.kept_layer == 32 * (8 * 100 + 2 * value_held) && v.kept_ple == 32 * (8 * 10 + value_held));
 	CHECK(v.kept == 32 * (8 * (2 * 200 + 2 * 300) + 4 + 6 * value_held));

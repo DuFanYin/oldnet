@@ -221,12 +221,6 @@ struct AllreduceInput {
 	}
 };
 
-// An all-reduce's partial sums, bytes a token: a node's own first (its share of a value put together), then what is
-// added word by word (Node::partial_out)
-struct AllreduceBytes {
-	size_t own = 0, added = 0;
-};
-
 // What the protocol asks of the compute side. A node's runs, one a lane at most (Settings::requests_at_once), are
 // independent of each other: a step waiting at an all-reduce does not hold up another run's step (the model's yielding).
 //
@@ -261,17 +255,6 @@ struct ComputeSide {
 	// load shard, which this node's storage holds, as load epoch `load_epoch`: every KV cache goes; then Node::loaded,
 	// once: done, or failed (the storage does not hold the shard after all, or its read failed: it is pulled again)
 	virtual void load(int shard, uint32_t load_epoch) = 0;
-	// the bytes of shard's weights as a storage holds them (the model's, known before any shard loads): what a node
-	// pulls of the nodes that hold it, in ranges (W(q, r)), when its own storage does not
-	virtual uint64_t shard_bytes(int shard) const = 0;
-	// how many tokens before a step's its rows of the tables stage g reads are of (the PLE table's n-grams'; 0: none): the
-	// model's, known before any shard loads (the node that reads the rows works out which tokens they are of)
-	virtual int rows_history(int g) const = 0;
-	// The all-reduces of a step on stage g but the head's, by number: their partial sums' bytes a token, the model's,
-	// the same on every node and for the whole run, known before any shard loads
-	virtual const std::vector<AllreduceBytes> &allreduce_bytes(int g) const = 0;
-	// ... of stage g's handoff (handoff_round), which stage g + 1 adds: the model's as well (none: g hands off none)
-	virtual AllreduceBytes handoff_bytes(int g) const = 0;
 };
 
 // The order in which the steps ready on a node take its CPU, one at a time: the smaller claim first, fewer tokens
@@ -318,7 +301,7 @@ struct NodeStorage {
 	virtual void shard_write(int /*q*/, int /*r*/, uint64_t /*offset*/, std::vector<char> &&) {}
 	virtual void shard_stored(int /*q*/) {}
 	// The rows of the tables stage g reads (R(g, step) of a run's request), of the last T of these tokens (those before
-	// them: their history, ComputeSide::rows_history), read off the node's loop for a node that asked them (the node is
+	// them: their history, ModelShape::Stage::rows_history), read off the node's loop for a node that asked them (the node is
 	// told by Node::rows_read_done, later, whether they could be, and their bytes); a storage that holds no such tables
 	// reads none
 	virtual void rows_read(uint32_t /*run_no*/, int /*g*/, int32_t /*step*/, int /*T*/, std::vector<int32_t> && /*tokens*/) {}

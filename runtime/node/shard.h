@@ -46,7 +46,7 @@ struct ShardSlot {
 	ModelBudget budget;		// a node's memory in the plan's layout, by stage (runtime/node/budget.h)
 	// the model's tables, wherever they are read (model/tables.h), and its files; by stage, whether it reads each (the
 	// embeddings with layer 0, the PLE table with the PLE layer: model/model.cpp); how many tokens before a step's its PLE
-	// rows are of (its n-grams': protocol::ComputeSide::rows_history)
+	// rows are of (its n-grams': the budget's shape says it by stage)
 	model::TableInfo tables[model::tab_n];
 	std::vector<std::string> paths;
 	std::vector<std::array<bool, model::tab_n>> stage_tables;
@@ -55,10 +55,6 @@ struct ShardSlot {
 	// them gives them (model::read_step_rows), read of the model's files into out, and how many: false if a row is not in
 	// the tables. On the storage's thread (protocol::NodeStorage::rows_read), one at a time
 	bool read_rows(int g, int T, const std::vector<int32_t> &tokens, std::vector<char> &out, uint64_t &rows) const;
-	// by stage, its step's all-reduces but the head's: their partial sums' bytes a token, as its plan has them
-	// (model/step/stage_plan.h; the protocol's ComputeSide::allreduce_bytes)
-	std::vector<std::vector<protocol::AllreduceBytes>> allreduce_bytes;
-	std::vector<protocol::AllreduceBytes> handoff_bytes;	// ... of its handoff (none: it hands none on)
 	// Read shard for the load of epoch, which this node's storage holds (stored false: it fails), once ready() (asked
 	// now and then). The loop's thread; a newer load replaces it.
 	void load(int shard, uint32_t epoch, bool stored, std::function<bool()> ready);

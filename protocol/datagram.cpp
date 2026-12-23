@@ -27,8 +27,6 @@ std::string Name::str() const
 
 namespace {
 
-constexpr uint8_t version = 3;
-constexpr uint32_t form = 8;	// the datagram's form: what it carries and how (of the group's identity)
 constexpr uint32_t form = 11;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
@@ -172,9 +170,9 @@ void get_stored(Reader &r, LaneRecord &c)
 	}
 }
 
-void put_head(Writer &w, const Datagram &d)
+void put_head(Writer &w, const Datagram &d, uint32_t group)
 {
-	w.put(version);
+	w.put(group);
 	w.put(d.from);
 	for (const Stamp *s : { &d.stamp, &d.echo }) {
 		w.put(s->life.incarnation);
@@ -240,11 +238,49 @@ void put_head(Writer &w, const Datagram &d)
 
 }	// namespace
 
-std::vector<char> encode(const Datagram &d)
+uint32_t group_identity(const Layout &l, const Terms &t, const Timing &times)
+{
+	uint64_t h = 14695981039346656037ull;	// FNV-1a, of each number's eight bytes
+	const auto mix = [&](uint64_t v) {
+		for (int k = 0; k < 8; k++) {
+			h ^= (v >> (8 * k)) & 0xff;
+			h *= 1099511628211ull;
+		}
+	};
+	mix(form);
+	mix(piece_bytes);
+	for (int v : { l.G, l.P, l.S, l.N, (int)l.stores.size(), (int)l.table_stages.size() })
+		mix((uint64_t)v);
+	for (const std::set<int> &stored : l.stores) {
+		mix(stored.size());
+		for (int q : stored)
+			mix((uint64_t)q);
+	}
+	for (int g : l.table_stages)
+		mix((uint64_t)g);
+	uint64_t up = 0;
+	memcpy(&up, &t.link.up_mbit, sizeof up);
+	for (uint64_t v : { (uint64_t)t.lanes, (uint64_t)t.n_ctx, t.range_bytes, (uint64_t)t.order_asked, (uint64_t)t.requesters_heard, (uint64_t)t.attempts_most,
+			    t.link.trip_ns, up, (uint64_t)t.request.retention_steps, (uint64_t)t.request.steps_in_flight, (uint64_t)t.request.checkpoint_every,
 			    (uint64_t)t.allreduce_slices, (uint64_t)t.checkpoint_copies, times.poll, times.timeout })
+		mix(v);
+	// the model's shape: which values there are, and how many bytes each all-reduce and each shard's weights are
+	mix(t.model.stages.size());
+	for (const ModelShape::Stage &s : t.model.stages) {
+		mix(s.allreduces.size());
+		for (const AllreduceBytes &a : s.allreduces)
+			for (uint64_t v : { (uint64_t)a.own, (uint64_t)a.added })
+				mix(v);
+		for (uint64_t v : { (uint64_t)s.handoff.own, (uint64_t)s.handoff.added, (uint64_t)s.rows_history, s.shard_bytes })
+			mix(v);
+	}
+	return (uint32_t)(h ^ (h >> 32));
+}
+
+std::vector<char> encode(const Datagram &d, uint32_t group)
 {
 	Writer w;
-	put_head(w, d);
+	put_head(w, d, group);
 	if (d.piece)
 		w.out.insert(w.out.end(), d.piece->bytes.begin(), d.piece->bytes.end());
 	return std::move(w.out);
@@ -259,7 +295,6 @@ size_t section_size(const Section &s)
 
 size_t header_size(const Datagram &d)
 {
-	size_t n = 63 + 8 * d.guests.size() + ask_bytes * d.asks.size();	// the version, from, the stamps, self, wish, the counts
 	// the group, from, the stamps, self, wish, the counts
 	size_t n = head_bytes + 8 * (d.guests.size() + d.holders.size()) + ask_bytes * d.asks.size();	// (room for a piece's own)
 	for (const Section &s : d.sections)
@@ -267,11 +302,11 @@ size_t header_size(const Datagram &d)
 	return n;
 }
 
-bool decode(const std::vector<char> &bytes, Datagram &d)
+bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 {
 	Reader r{ bytes };
 	d = Datagram{};
-	if (r.get<uint8_t>() != version)
+	if (r.get<uint32_t>() != group)
 		return false;
 	d.from = r.get<int32_t>();
 	for (Stamp *s : { &d.stamp, &d.echo }) {

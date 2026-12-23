@@ -1,13 +1,17 @@
 #include "protocol/graph.h"
 
 #include <algorithm>
+#include <format>
+#include <stdexcept>
 
 namespace protocol {
 
-Graph::Graph(const Layout &l)
-	: layout(l), guest_on_((size_t)l.N, -1), on_((size_t)l.S), with_weights_((size_t)l.S), of_stage_((size_t)l.G), with_tables_((size_t)l.G),
+Graph::Graph(const Layout &l, const Terms &t)
+	: layout(l), terms(t), guest_on_((size_t)l.N, -1), on_((size_t)l.S), with_weights_((size_t)l.S), of_stage_((size_t)l.G), with_tables_((size_t)l.G),
 	  holds_of_((size_t)l.N), asked_on_((size_t)l.S), asked_of_stage_((size_t)l.G), asked_handed_((size_t)l.G)
 {
+	if ((int)terms.model.stages.size() != layout.G)
+		throw std::invalid_argument(std::format("the model's shape is of {} stages, the layout has {}", terms.model.stages.size(), layout.G));
 	for (int32_t q = 0; q < layout.S; q++)
 		list(q);
 	// the nodes that hold a stage's tables: those storing a shard of it (Layout::holds_tables)
@@ -115,10 +119,10 @@ bool Graph::place(int32_t x, int32_t q)
 	return true;
 }
 
-Recipe Graph::recipe(const RequestId &request, const RequestSteps &steps, int32_t q, int32_t node, int32_t i, int own_rounds) const
+Recipe Graph::recipe(const RequestId &request, const RequestSteps &steps, int32_t q, int32_t node, int32_t i) const
 {
 	Recipe r;
-	const int g = layout.stage(q);
+	const int g = layout.stage(q), own_rounds = (int)shape(g).allreduces.size();
 	auto round = [&](int sg, uint8_t j) {
 		Round a{ sg, j, sum_name(request, sg, j, i), {}, {} };
 		for (int32_t p : shards_of(sg))
@@ -195,16 +199,21 @@ bool Graph::of_layout(const Name &n) const
 {
 	const bool whole = n.slice == -1, plain = whole && n.round == 0 && n.by == -1;
 	const bool stage = n.at >= 0 && n.at < layout.G, shard = n.at >= 0 && n.at < layout.S, slice = n.slice >= -1 && n.slice < layout.P;
+	// the all-reduce is one stage g has: one its steps wait at, as the model on the layout has them; its handoff's;
+	// the head's, whose sum is the last stage's and whose parts every shard's nodes make (Node::head_made)
+	const auto round = [&](int g, bool part) {
+		return n.round == handoff_round ? hands_off(g) : n.round == head_round ? layout.S > 1 && (part || g == LAST()) : n.round < shape(g).allreduces.size();
+	};
 	switch (n.kind) {
 	case Kind::request: return plain && n.at == 0 && n.step == 0;
 	case Kind::token: return plain && n.at == 0 && n.step >= 0;
 	case Kind::handed:
 	case Kind::rows: return plain && stage && n.step >= 0;
-	case Kind::part: return n.by == -1 && shard && slice && n.step >= 0;
-	case Kind::sum: return n.by == -1 && stage && slice && n.step >= 0;
+	case Kind::part: return n.by == -1 && shard && slice && n.step >= 0 && round(layout.stage(n.at), true);
+	case Kind::sum: return n.by == -1 && stage && slice && n.step >= 0 && round(n.at, false);
 	case Kind::snapshot:
 		return whole && shard && (n.by == -1 || layout.is_node(n.by)) && (n.round == 0 ? n.step >= 0 : n.round == packed_round && (n.step >= 0 || n.step == NONE));
-	case Kind::weights: return plain && shard && n.step >= 0 && !n.request;
+	case Kind::weights: return plain && shard && n.step >= 0 && n.step < ranges(n.at) && !n.request;
 	}
 	return false;
 }

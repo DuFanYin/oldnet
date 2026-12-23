@@ -8,10 +8,9 @@
 
 namespace protocol {
 
-Node::Node(const Layout &l, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
-	: layout(l), terms(terms_of(s)), switches(switches_of(s)), times(timing_of(s)), id(id), net(n), cmp(c), store(st), graph(l),
-	: layout(l), terms(terms_of(s)), switches(switches_of(s)), times(timing_of(s)), group(group_identity(l, terms, times)), verify(s.verify != 0), id(id), net(n), cmp(c), store(st), graph(l),
-	  peers(id, l, terms, times, graph), up(times, terms.link, switches.parity), res(terms.range_bytes), lanes_((size_t)terms.lanes)
+Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
+	: layout(l), terms(terms_of(s, m)), switches(switches_of(s)), times(timing_of(s)), group(group_identity(l, terms, times)), verify(s.verify != 0), id(id), net(n), cmp(c), store(st), graph(l, terms),
+	  peers(id, l, terms, times, graph), up(times, terms.link, switches.parity), res(l, terms), lanes_((size_t)terms.lanes)
 {
 	for (int k = 0; k < peers.ev.lanes; k++) {
 		lanes_[(size_t)k].k = k;
@@ -77,7 +76,7 @@ void Node::input(uint64_t t, Stored &&in)
 void Node::message(int from, std::vector<char> &&bytes)
 {
 	Datagram d;
-	if (!decode(bytes, d))
+	if (!decode(bytes, group, d))
 		return;
 	// a name that is none of the layout's values no node of the group says: the datagram is not one of its
 	if (std::any_of(d.asks.begin(), d.asks.end(), [&](const Ask &a) { return !graph.of_layout(a.name); }) || (d.piece && !graph.of_layout(d.piece->name)))
@@ -334,7 +333,7 @@ uint64_t Node::send(int32_t to, Datagram &&d)
 	d.stamp = Stamp{ peers.ev.life, stamped };
 	if (d.asking)
 		peers.ev.asking(to, stamped);
-	std::vector<char> b = encode(d);
+	std::vector<char> b = encode(d, group);
 	counts_.datagrams_out++;
 	counts_.bytes_out += b.size();
 	up.sent(b.size(), now);
@@ -479,7 +478,7 @@ bool Node::load()
 		res.load(cmp);
 		return true;
 	}
-	return res.pull(cmp);
+	return res.pull();
 }
 
 void Node::loaded(uint32_t epoch, bool ok)

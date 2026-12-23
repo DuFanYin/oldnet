@@ -60,7 +60,7 @@ struct Closure {
 
 	Closure(const GroundTruth &t, uint32_t request, const GroundTruth::Where &where)
 		: truth(t), w(where), sim(t.sim), world(sim.world), layout(world.layout), ref(world.refs.at(request)), id(w.admission.request),
-		  graph(layout), S(layout.S), P(layout.P), last_stage(layout.G - 1), requester(sim.requester_of(request))
+		  graph(layout, protocol::terms_of(world.set, world.shape)), S(layout.S), P(layout.P), last_stage(layout.G - 1), requester(sim.requester_of(request))
 	{
 		const int N = layout.N, E = sim.net.endpoints();
 		near.assign((size_t)N, std::vector<char>((size_t)E));
@@ -166,7 +166,7 @@ struct Closure {
 	Recipe recipe(int x, int32_t i) const
 	{
 		const int32_t q = on[(size_t)x];
-		return graph.recipe(id, ref.steps, q, x, i, world.own_allreduces(layout.stage(q)));
+		return graph.recipe(id, ref.steps, q, x, i);
 	}
 
 	// what node x lacks of step i and cannot have, but the all-reduces' (its first; none: nothing)

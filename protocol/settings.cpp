@@ -12,9 +12,10 @@ void derive_times(Settings &set, const device::NetworkSpec &net)
 	set.up_mbit = net.up_mbit;
 }
 
-Terms terms_of(const Settings &s)
+Terms terms_of(const Settings &s, const ModelShape &model)
 {
 	Terms t;
+	t.model = model;
 	t.lanes = std::max(s.requests_at_once, 1);
 	t.n_ctx = s.n_ctx;
 	t.range_bytes = (uint64_t)s.range_kb * 1024;

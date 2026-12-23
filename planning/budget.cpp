@@ -56,7 +56,7 @@ struct World {
 // the budget of the layout and set on data c, as they are set
 Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &set, const World &w, const std::vector<int> *given)
 {
-	const Terms terms = terms_of(set);
+	const Terms terms = terms_of(set, ModelShape{});	// (the memory's bounds read nothing of the model's shape)
 	const Timing times = timing_of(set);
 	const int tokens = set.chunk_len, n_ctx = set.n_ctx;
 	auto cost = [&](int a, int e) { return stage_cost(c, a, e, w.caches); };

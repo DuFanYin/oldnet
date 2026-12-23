@@ -52,13 +52,15 @@ namespace protocol {
 
 class Node {
 public:
-	Node(const Layout &l, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st);
+	// l, m: the group's layout and the model's shape on it, as whoever deploys the group has them
+	Node(const Layout &l, const ModelShape &m, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st);
 	Node(const Node &) = delete;
 	Node &operator=(const Node &) = delete;
 	const Layout &layout;
 	const Terms terms;	// the group's
 	const Switches switches;
 	const Timing times;
+	const uint32_t group;	// the group's identity: what its datagrams begin with
 	const bool verify;	// what it keeps from one settling to the next is made anew each time and compared (Settings::verify)
 	const int id;
 

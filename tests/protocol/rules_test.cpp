@@ -13,9 +13,17 @@ using namespace protocol;
 
 namespace {
 
+// the group's terms with a model's shape of layout l, a step waiting at no all-reduce
+Terms terms_on(const Layout &l)
+{
+	Terms t;
+	t.model = ModelShape(l.G);
+	return t;
+}
+
 struct World {
 	const Layout layout = block_layout(2, 1, 4, 1);
-	const Graph graph{ layout };
+	const Graph graph{ layout, terms_on(layout) };
 	const RequestSteps steps{ 8, 8, 5 };
 	Told told;
 	World()

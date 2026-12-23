@@ -2,8 +2,7 @@
 
 namespace protocol {
 
-void Uplink::give(int32_t to, const Ask &a, const std::vector<char> &bytes, uint64_t echo, uint64_t now, const Link &asker)
-void Uplink::give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t echo, uint64_t now, const Link &asker, uint32_t precedence)
+void Uplink::give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t echo, uint64_t now, const Link &asker)
 {
 	const auto g = gave.find({ to, a.name });
 	const uint64_t crossing = times.crossing(asker);
@@ -12,8 +11,7 @@ void Uplink::give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t echo, u
 			if (auto s = g->second.find(off); s != g->second.end() && s->second.stamp > echo && now < s->second.left + crossing)
 				continue;
 		if (queued.insert({ to, a.name, off }).second)
-			(a.name.kind == Kind::snapshot || a.name.kind == Kind::weights ? bulk_outbox : outbox).push_back(Queued{ to, piece_at(a.name, bytes, off) });
-			(a.name.kind == Kind::snapshot || a.name.kind == Kind::weights ? bulk_outbox : outbox).push_back(Queued{ to, a.name, off, bytes, 0, precedence });
+			(a.name.kind == Kind::snapshot || a.name.kind == Kind::weights ? bulk_outbox : outbox).push_back(Queued{ to, a.name, off, bytes, 0 });
 	}
 }
 
@@ -21,11 +19,11 @@ void Uplink::run_on(const Queued &q, std::deque<Queued> &box)
 {
 	Run &r = runs.try_emplace({ q.to, q.name }, Run{ q.off, 0 }).first->second;
 	if (r.off + r.count * piece_bytes != q.off) {	// it follows another piece than the run's last: that run ends, one begins
-		box.push_back(Queued{ q.to, q.name, r.off, q.bytes, r.count, q.precedence });
+		box.push_back(Queued{ q.to, q.name, r.off, q.bytes, r.count });
 		r = Run{ q.off, 0 };
 	}
 	if (++r.count == run_most || !queued.contains({ q.to, q.name, q.off + piece_bytes })) {
-		box.push_back(Queued{ q.to, q.name, r.off, q.bytes, r.count, q.precedence });
+		box.push_back(Queued{ q.to, q.name, r.off, q.bytes, r.count });
 		runs.erase({ q.to, q.name });
 	}
 }

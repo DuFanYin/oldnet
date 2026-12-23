@@ -49,7 +49,7 @@ struct Endpoint::Port final : NodeNetwork {
 };
 
 Endpoint::Endpoint(const RunPlan &p, At at, Loop &l, HostDevice &dev, const planning::UdpBuffers &bufs)
-	: plan(p), loop(l), device(dev), port(std::make_unique<Port>(*this, at.id)), tasks(l)
+	: plan(p), group(protocol::group_identity(p.layout, protocol::terms_of(p.set, p.shape), protocol::timing_of(p.set))), loop(l), device(dev), port(std::make_unique<Port>(*this, at.id)), tasks(l)
 {
 	plan_at.resize((size_t)p.layout.N);
 	for (int x = 0; x < p.layout.N; x++) {
@@ -124,7 +124,7 @@ int Endpoint::sender(const std::vector<char> &d, const sockaddr_in &a)
 	if (auto it = at_of.find(k); it != at_of.end())
 		return it->second;
 	Datagram g;
-	if (!decode(d, g) || !plan.layout.is_requester(g.from) || g.from == port->id)
+	if (!decode(d, group, g) || !plan.layout.is_requester(g.from) || g.from == port->id)
 		return -1;
 	if (auto old = learned.find(g.from); old != learned.end())
 		at_of.erase(key_of(old->second));

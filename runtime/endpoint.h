@@ -76,6 +76,7 @@ private:
 	void unsent(int err);
 
 	const RunPlan &plan;
+	const uint32_t group;	// the group's identity (protocol/datagram.h)
 	Loop &loop;
 	HostDevice &device;
 	std::unique_ptr<Port> port;

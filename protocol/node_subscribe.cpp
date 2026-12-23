@@ -146,13 +146,11 @@ void Node::give_awaited(Give &g, const std::vector<Name> &held_changed, const La
 			b = values.share(it->first);
 		bool any = false;
 		for (auto a = it->second.begin(); a != it->second.end();)
-				up.give(a->first, Ask{ *as, a->second.off, a->second.len }, *b, a->second.echo, now, ev.link(a->first));
 			if (b || !keep || now - a->second.at > times.asks_kept_for()) {
 				any = true;
 				if (dry)
 					break;
 				if (b)
-					up.give(a->first, Ask{ *as, a->second.off, a->second.len }, b, a->second.echo, now, ev.link(a->first), precedence(a->first, l));
 					up.give(a->first, Ask{ *as, a->second.off, a->second.len }, b, a->second.echo, now, peers.ev.link(a->first));
 				else if (!keep)
 					no_more.insert(a->first);

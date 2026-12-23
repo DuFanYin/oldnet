@@ -102,12 +102,12 @@ planning::Conditions conditions_of(const SimulateOptions &o, const Layout &layou
 	};
 	for (int g = 0; g < layout.G; g++) {
 		double step = w.stretch_ns(g, 1) * (w.own_allreduces(g) + (w.hands_off(g) ? 1 : 0) + 1) / 1e9 + ask, bytes = 0;
-		for (const AllreduceBytes &a : w.allreduce_bytes[(size_t)g]) {
+		for (const AllreduceBytes &a : w.shape.stages[(size_t)g].allreduces) {
 			step += device::allreduce_ms_as_sent(o.net, layout.P, a.own + a.added, a.own) / 1e3;
 			bytes += up(a, false);
 		}
 		if (w.hands_off(g)) {
-			const AllreduceBytes a = w.handoff_bytes(g);
+			const AllreduceBytes a = w.shape.stages[(size_t)g].handoff;
 			step += device::allreduce_ms_as_sent(o.net, layout.P, a.own + a.added, a.own, true) / 1e3;
 			bytes += up(a, true);
 		} else
@@ -598,9 +598,9 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	sim.world.verbose = o.verbose && print;
 	sim.world.account = o.account && print;
 	Sent sent;
-	const protocol::Graph graph(sim.world.layout);
+	const protocol::Graph graph(sim.world.layout, protocol::terms_of(sim.world.set, sim.world.shape));
 	if (sim.world.account) {
-		const uint32_t group = protocol::group_identity(sim.world.layout, protocol::terms_of(sim.world.set), protocol::timing_of(sim.world.set));
+		const uint32_t group = protocol::group_identity(sim.world.layout, protocol::terms_of(sim.world.set, sim.world.shape), protocol::timing_of(sim.world.set));
 		sent.node = o.account_node;
 		sent.node_from = s_ns(o.account_from);
 		sent.node_to = s_ns(o.account_to);

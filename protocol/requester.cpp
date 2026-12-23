@@ -6,8 +6,8 @@
 
 namespace protocol {
 
-Requester::Requester(const Layout &l, const Settings &s, NodeNetwork &n, int id, uint32_t number, std::vector<int32_t> prompt, int n_gen)
-	: layout(l), terms(terms_of(s)), switches(switches_of(s)), times(timing_of(s)), id(id), request_id{ id, number }, net(n), graph(l),
+Requester::Requester(const Layout &l, const ModelShape &m, const Settings &s, NodeNetwork &n, int id, uint32_t number, std::vector<int32_t> prompt, int n_gen)
+	: layout(l), terms(terms_of(s, m)), switches(switches_of(s)), times(timing_of(s)), group(group_identity(l, terms, times)), id(id), request_id{ id, number }, net(n), graph(l, terms),
 	  ev(times, terms.link, l.N, terms.lanes)
 {
 	req.id = request_id;
@@ -45,7 +45,7 @@ void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 {
 	now = std::max(now, t);
 	Datagram d;
-	if (!on_ || !decode(bytes, d))
+	if (!on_ || !decode(bytes, group, d))
 		return;
 	d.from = from;
 	ev.own_echo(d);
@@ -267,7 +267,7 @@ void Requester::send(int32_t to, Datagram &&d)
 {
 	if (d.asking)
 		ev.asking(to, now);
-	net.send(to, encode(d));
+	net.send(to, encode(d, group));
 }
 
 }	// namespace protocol

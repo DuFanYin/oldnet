@@ -21,6 +21,10 @@ struct RunPlan {
 	// storage holds at first, its home shard and c - 1 more; node <id> <ip> <port>: node id's endpoint, a UDP socket;
 	// tables <g,..>|none: the stages whose layers read a table (Layout::table_stages; no line: stage 0)
 	protocol::Layout layout;
+	// stage <g> weights <bytes> history <tokens> handoff <own> <added> allreduces [<own> <added>]..: the model's shape on
+	// the layout, stage g's (protocol::ModelShape::Stage; no line: none of each). The model's, which a requester does
+	// not open: so a plan says it (budget_lines)
+	protocol::ModelShape shape;
 	// link_up_mbit <x> (20), link_down_mbit <x> (100), link_delay_ms <x> (20), link_jitter_ms <x> (2), link_loss <x>
 	// (0.001): a node's link up and down, a datagram's delay from one node to another and its jitter, the datagrams lost
 	// (the network's: device/network.h); its core's costs are the device's (core)

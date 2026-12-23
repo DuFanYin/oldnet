@@ -24,8 +24,9 @@ namespace protocol {
 
 class Requester {
 public:
-	// id: its endpoint (Layout::is_requester); number: its own of the request, one it has not used before
-	Requester(const Layout &l, const Settings &s, NodeNetwork &net, int id, uint32_t number, std::vector<int32_t> prompt, int n_gen);
+	// l, m: the group's layout and the model's shape on it (the nodes'); id: its endpoint (Layout::is_requester);
+	// number: its own of the request, one it has not used before
+	Requester(const Layout &l, const ModelShape &m, const Settings &s, NodeNetwork &net, int id, uint32_t number, std::vector<int32_t> prompt, int n_gen);
 	Requester(const Requester &) = delete;
 	Requester &operator=(const Requester &) = delete;
 
@@ -39,6 +40,7 @@ public:
 	const Terms terms;	// the group's
 	const Switches switches;
 	const Timing times;
+	const uint32_t group;	// the group's identity
 	const int id;
 	const RequestId request_id;
 

@@ -72,10 +72,10 @@ TEST(requester_address)
 	auto into = [](std::vector<std::pair<int, std::vector<char>>> &v) {
 		return [&v](int from, std::vector<char> &&d) { v.emplace_back(from, std::move(d)); };
 	};
-	auto of_requester = [](int id) {	// the protocol's datagram, from requester id
+	auto of_requester = [&plan](int id) {	// the protocol's datagram, from requester id
 		Datagram d;
 		d.from = id;
-		return encode(d);
+		return encode(d, group_identity(plan.layout, terms_of(plan.set, plan.shape), timing_of(plan.set)));
 	};
 	Endpoint n0(plan, at_of(plan, 0), loop, dev, test_bufs(plan));
 	n0.start(into(at0));

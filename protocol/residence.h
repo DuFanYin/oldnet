@@ -8,13 +8,15 @@
 #include <vector>
 
 #include "protocol/io.h"
+#include "protocol/layout.h"
 #include "protocol/names.h"
+#include "protocol/settings.h"
 
 namespace protocol {
 
 class Residence {
 public:
-	explicit Residence(uint64_t range_bytes) : range_bytes(range_bytes) {}
+	Residence(const Layout &layout, const Terms &terms) : layout(layout), terms(terms) {}
 
 	int32_t shard = -1;		// the shard it is on
 	int32_t loaded = -1;		// the shard the compute side has loaded (-1: none)
@@ -34,8 +36,9 @@ public:
 	bool to_load() const { return loading < 0 && shard >= 0 && loaded != shard && stored.count(shard) > 0; }
 	// ... and are loaded, in a new load epoch
 	void load(ComputeSide &cmp);
-	// its storage does not hold them: they are pulled into it first. Whether that began now
-	bool pull(const ComputeSide &cmp);
+	// its storage does not hold them: they are pulled into it first, in the ranges the model's shape has of them
+	// (Terms::ranges). Whether that began now
+	bool pull();
 	// the compute side's answer to a load; false: of an earlier load epoch, and nothing is other. Loaded, the shard
 	// is `loaded`; failed, its storage does not hold the shard after all (it is pulled again)
 	bool answered(uint32_t of_epoch, bool ok);
@@ -47,7 +50,8 @@ public:
 	void written(int q, int r, NodeStorage &store);
 
 private:
-	const uint64_t range_bytes;	// a range's bytes (the group's)
+	const Layout &layout;
+	const Terms &terms;	// the group's: a range's bytes, and how many bytes the weights of a shard are
 };
 
 }	// namespace protocol

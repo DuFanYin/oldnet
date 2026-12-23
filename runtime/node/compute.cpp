@@ -145,26 +145,6 @@ void RealCompute::allreduce_in(uint32_t run_no, uint32_t kv_cache_version, int32
 	it->second->handoff.give(AllreduceHandoff::For{ kv_cache_version, allreduce, step }, std::move(in));
 }
 
-const std::vector<AllreduceBytes> &RealCompute::allreduce_bytes(int g) const
-{
-	return slot.allreduce_bytes.at((size_t)g);
-}
-
-AllreduceBytes RealCompute::handoff_bytes(int g) const
-{
-	return slot.handoff_bytes.at((size_t)g);
-}
-
-int RealCompute::rows_history(int g) const
-{
-	return g >= 0 && g < (int)slot.stage_tables.size() && slot.stage_tables[(size_t)g][model::tab_ple] ? slot.ple_history : 0;
-}
-
-uint64_t RealCompute::shard_bytes(int shard) const
-{
-	return slot.budget.node.at((size_t)plan.layout.stage(shard)).stage.held;
-}
-
 void RealCompute::load(int shard, uint32_t load_epoch_)
 {
 	reap();

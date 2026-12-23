@@ -207,8 +207,8 @@ AllreduceBytes Node::round_bytes(const Lane &l, int sg, uint8_t j, int32_t i) co
 {
 	AllreduceBytes a;
 	if (j == handoff_round)
-		a = cmp.handoff_bytes(sg);
-	else if (const std::vector<AllreduceBytes> &b = cmp.allreduce_bytes(sg); j < b.size())
+		a = graph.shape(sg).handoff;
+	else if (const std::vector<AllreduceBytes> &b = graph.shape(sg).allreduces; j < b.size())
 		a = b[j];
 	const size_t T = l.run && l.run->req && i < l.run->steps.L() ? (size_t)l.run->steps.T(i) : 0;
 	return AllreduceBytes{ a.own * T, a.added * T };
@@ -216,7 +216,7 @@ AllreduceBytes Node::round_bytes(const Lane &l, int sg, uint8_t j, int32_t i) co
 
 Recipe Node::recipe(const Lane &l, int32_t i) const
 {
-	return graph.recipe(l.told.request(), l.run->steps, res.shard, id, i, (int)cmp.allreduce_bytes(stage()).size());
+	return graph.recipe(l.told.request(), l.run->steps, res.shard, id, i);
 }
 
 // the snapshots of shard q it holds whole: read of its storage, packed of its KV cache, or taken of another node
@@ -297,8 +297,8 @@ std::vector<int32_t> Node::step_tokens(const Lane &l, int32_t i) const
 	return out;
 }
 
-// the tokens step i's rows of the tables of stage g are of: those before the step its rows need (the compute side's
-// rows_history), then the step's. A position past the prompt's is the token of a step (the first: step M - 1's)
+// the tokens step i's rows of the tables of stage g are of: those before the step its rows need (the model's
+// shape's rows_history), then the step's. A position past the prompt's is the token of a step (the first: step M - 1's)
 bool Node::rows_tokens(const Lane &l, int g, int32_t i, std::vector<int32_t> &out, std::vector<int32_t> *missing) const
 {
 	const Run &run = *l.run;
@@ -306,7 +306,7 @@ bool Node::rows_tokens(const Lane &l, int g, int32_t i, std::vector<int32_t> &ou
 		return false;
 	const int m = (int)run.req->prompt.size();
 	const int pos = run.steps.pos(i);
-	const int h = std::min(cmp.rows_history(g), pos);
+	const int h = std::min(graph.shape(g).rows_history, pos);
 	bool ok = true;
 	for (int p = pos - h; p < run.steps.end(i); p++) {
 		if (p < m) {

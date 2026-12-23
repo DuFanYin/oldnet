@@ -223,7 +223,7 @@ void FakeCompute::stretch_done(uint32_t run_no, uint64_t step_no, uint64_t stret
 	}
 	std::vector<char> partial, input;
 	if (r.allreduces_done < w.own_allreduces(w.layout.stage(shard))) {	// this shard's partial sum: what any node of the shard would give
-		const AllreduceBytes &b = w.allreduce_bytes[(size_t)w.layout.stage(shard)][(size_t)r.allreduces_done];
+		const AllreduceBytes &b = w.shape.stages[(size_t)w.layout.stage(shard)].allreduces[(size_t)r.allreduces_done];
 		r.own = b.own * r.job.T;
 		partial = simulator::partial_value(simulator::partial(kv_caches[run_no].hash, r.acc, r.allreduces_done), (b.own + b.added) * r.job.T,
 					       r.own, w.layout.P);
@@ -379,7 +379,7 @@ void FakeCompute::finish(uint32_t run_no)
 		handed = simulator::bytes(simulator::hidden(r.acc), w.handed_bytes() * r.job.T);
 		if (w.hands_off(w.layout.stage(shard)))
 			handoff = simulator::partial_value(simulator::partial(kv.hash, r.acc, handoff_round),
-							   w.handoff_bytes(w.layout.stage(shard)).added * r.job.T, 0, w.layout.P);
+							   w.shape.stages[(size_t)w.layout.stage(shard)].handoff.added * r.job.T, 0, w.layout.P);
 	}
 	kv.hash = simulator::next_kv_cache(kv.hash, r.acc);
 	kv.n_past = r.job.pos + r.job.T;
@@ -442,7 +442,7 @@ void FakeCompute::late_callback(const FakeStep &r)
 			Node &k = *m.node;
 			const int g = w.layout.stage(shard);
 			if (allreduce < w.own_allreduces(g)) {
-				const AllreduceBytes &b = w.allreduce_bytes[(size_t)g][(size_t)allreduce];
+				const AllreduceBytes &b = w.shape.stages[(size_t)g].allreduces[(size_t)allreduce];
 				k.input(m.clock(), Computed::partial({ epoch, job.run.no, job.kv_cache_version, job.step }, (uint32_t)allreduce, simulator::bytes(acc, (b.own + b.added) * job.T), b.own * job.T));
 			}
 			StepResult d;

@@ -112,8 +112,12 @@ struct Candidates {
 
 class Graph {
 public:
-	explicit Graph(const Layout &l);
+	// of a layout and the group's terms, whose model's shape is of that layout (a stage each: else it throws)
+	Graph(const Layout &l, const Terms &t);
 	const Layout &layout;
+	const Terms terms;
+	const ModelShape::Stage &shape(int g) const { return terms.model.stages[(size_t)g]; }	// the model's, of stage g
+	int32_t ranges(int32_t q) const { return terms.ranges(layout.stage(q)); }	// the ranges shard q's weights go in
 
 	int LAST() const { return layout.G - 1; }
 	std::vector<int32_t> shards_of(int g) const
@@ -131,9 +135,9 @@ public:
 	int added_stage(int g, uint8_t j) const { return j == handoff_round ? g - 1 : g; }
 
 	// the recipe of step i of a request on shard q, for `node` (which holds the tables its stage reads, or takes their
-	// rows). own_rounds: the all-reduces a step of q's stage waits at besides the handoff's and the head's, as the model
-	// on the layout has them (ComputeSide::allreduce_bytes)
-	Recipe recipe(const RequestId &request, const RequestSteps &steps, int32_t q, int32_t node, int32_t i, int own_rounds) const;
+	// rows): its all-reduces are the stage before's handoff, those a step of q's stage waits at as the model on the
+	// layout has them (ModelShape::Stage::allreduces), and the head's
+	Recipe recipe(const RequestId &request, const RequestSteps &steps, int32_t q, int32_t node, int32_t i) const;
 	MadeOn made_on(const Name &n) const;
 	// a value made when it is asked for, whatever step its maker is at: the tables' rows, a shard's weights, the head's
 	// part of a shard of a stage before the last
@@ -181,7 +185,8 @@ public:
 	bool holders(int32_t x, const std::vector<int32_t> &shards);
 	bool holder(int32_t x, int32_t q);
 	const std::map<int32_t, std::set<int32_t>> &holders() const { return holders_; }	// by shard
-	// n is a name of this layout's values: its stage, shard, slice and node the layout's, its step none before the first
+	// n is a name of this layout's values: its stage, shard, slice and node the layout's, its all-reduce one the model
+	// has on that stage and its range one of that shard's weights (the model's shape), its step none before the first
 	// (a snapshot packed, asked as it is: none), and what a name of its kind has none of as in every such name, so that a
 	// value has one name. What a datagram names otherwise no node of the group says (Node::message)
 	bool of_layout(const Name &n) const;

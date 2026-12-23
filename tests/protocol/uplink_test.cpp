@@ -68,21 +68,21 @@ TEST(uplink_parity_follows_a_run)
 	const Uplink::Bytes four = value(3 * P + 100), single = value(40);
 	{
 		Uplink up(times, nominal,true);
-		up.give(3, Ask{ a, 0, 0 }, four, 0, 0, nominal,0);
+		up.give(3, Ask{ a, 0, 0 }, four, 0, 0, nominal);
 		const std::vector<Left> left = leave(up, 0, long_tick);
 		CHECK(said(left, a, 3) == "0 1 2 3 0x4 ", said(left, a, 3));
 		CHECK(left.size() == 5 && left[4].piece == parity_at(a, *four, 0, 4));
 	}
 	{
 		Uplink up(times, nominal,true);
-		up.give(3, Ask{ one, 0, 0 }, single, 0, 0, nominal,0);
+		up.give(3, Ask{ one, 0, 0 }, single, 0, 0, nominal);
 		const std::vector<Left> left = leave(up, 0, long_tick);
 		CHECK(said(left, one, 3) == "0 0x1 " && left.size() == 2 && left[1].piece.bytes == *single);
 	}
 	{
 		Uplink up(times, nominal,true);
-		up.give(3, Ask{ a, 0, 0 }, four, 0, 0, nominal,0);
-		up.give(4, Ask{ b, 0, 0 }, four, 0, 0, nominal,0);
+		up.give(3, Ask{ a, 0, 0 }, four, 0, 0, nominal);
+		up.give(4, Ask{ b, 0, 0 }, four, 0, 0, nominal);
 		const std::vector<Left> left = leave(up, 0, long_tick);
 		CHECK(left.size() == 10);
 		std::string order;
@@ -92,8 +92,8 @@ TEST(uplink_parity_follows_a_run)
 	}
 	{
 		Uplink up(times, nominal,false);
-		up.give(3, Ask{ a, 0, 0 }, four, 0, 0, nominal,0);
-		up.give(3, Ask{ one, 0, 0 }, single, 0, 0, nominal,0);
+		up.give(3, Ask{ a, 0, 0 }, four, 0, 0, nominal);
+		up.give(3, Ask{ one, 0, 0 }, single, 0, 0, nominal);
 		const std::vector<Left> left = leave(up, 0, long_tick);
 		CHECK(left.size() == 5 && said(left, a, 3) == "0 1 2 3 " && said(left, one, 3) == "0 ");
 	}
@@ -115,7 +115,7 @@ TEST(uplink_runs_go_on_over_asks)
 	// ten pieces given at a time, five or six leaving by the next (a piece's datagram takes the link about 0.4 ms)
 	const uint64_t tick = 5 * times.on_link(nominal,P + 100);
 	for (uint32_t k = 0; k < 200; k += 10) {
-		up.give(3, Ask{ a, k * P, 10 * P }, big, 0, now, nominal,0);
+		up.give(3, Ask{ a, k * P, 10 * P }, big, 0, now, nominal);
 		more(leave(up, now, tick));
 		now += tick;
 	}
@@ -134,23 +134,23 @@ TEST(uplink_runs_go_on_over_asks)
 			CHECK(l.piece == parity_at(a, *big, l.piece.off, l.piece.parity));
 	// a stop: what was given left, then more is
 	Uplink stop(times, nominal,true);
-	stop.give(3, Ask{ a, 0, 3 * P }, big, 0, 0, nominal,0);
+	stop.give(3, Ask{ a, 0, 3 * P }, big, 0, 0, nominal);
 	std::vector<Left> first = leave(stop, 0, long_tick);
-	stop.give(3, Ask{ a, 3 * P, 2 * P }, big, 0, ms_ns(2000), nominal,0);
+	stop.give(3, Ask{ a, 3 * P, 2 * P }, big, 0, ms_ns(2000), nominal);
 	std::vector<Left> second = leave(stop, ms_ns(2000), long_tick);
 	CHECK(said(first, a, 3) == "0 1 2 0x3 " && said(second, a, 3) == "3 4 3x2 ", said(first, a, 3) + "| " + said(second, a, 3));
 	// a piece of the middle given behind later ones (asked again: it was lost), while a run is under way: the run ends
 	// where the value's order does, and the piece is a run of its own
 	Uplink again(times, nominal,true);
-	again.give(3, Ask{ a, 10 * P, 2 * P }, big, 0, 0, nominal,0);
-	again.give(3, Ask{ a, 4 * P, P }, big, 0, 0, nominal,0);
-	again.give(3, Ask{ a, 12 * P, 2 * P }, big, 0, 0, nominal,0);
+	again.give(3, Ask{ a, 10 * P, 2 * P }, big, 0, 0, nominal);
+	again.give(3, Ask{ a, 4 * P, P }, big, 0, 0, nominal);
+	again.give(3, Ask{ a, 12 * P, 2 * P }, big, 0, 0, nominal);
 	const std::vector<Left> mixed = leave(again, 0, long_tick);
 	CHECK(said(mixed, a, 3) == "10 11 4 12 13 10x2 4x1 12x2 ", said(mixed, a, 3));
 	// to one absent: its pieces are dropped, and nothing of a run of them follows
 	Uplink gone(times, nominal,true);
-	gone.give(3, Ask{ a, 0, 2 * P }, big, 0, 0, nominal,0);
-	gone.give(4, Ask{ a, 0, 2 * P }, big, 0, 0, nominal,0);
+	gone.give(3, Ask{ a, 0, 2 * P }, big, 0, 0, nominal);
+	gone.give(4, Ask{ a, 0, 2 * P }, big, 0, 0, nominal);
 	const std::vector<Left> kept = leave(gone, 0, long_tick, 3);
 	CHECK(said(kept, a, 3).empty() && said(kept, a, 4) == "0 1 0x2 " && kept.size() == 3);
 }
@@ -168,13 +168,13 @@ TEST(uplink_bulk_waits_for_the_link)
 	const uint64_t piece = times.on_link(nominal, P + 100), tick = ms_ns(25);
 	Uplink up(times, nominal, false);
 	CHECK(up.wanted_at() == 0);
-	up.give(8, Ask{ snap, 0, 100 * P }, big, 0, 0, nominal, 0);
+	up.give(8, Ask{ snap, 0, 100 * P }, big, 0, 0, nominal);
 	std::vector<Left> left = leave(up, 0, tick);
 	size_t of_snap = left.size();
 	CHECK(of_snap == (size_t)(2 * times.late / piece) + 1 && of_snap < 10, std::format("{} left", of_snap));
 	CHECK(up.wanted_at() == up.free_at() - times.late);
 	// a step's pieces given now: the next on the link, all of them, and no more of the snapshot with them
-	up.give(3, Ask{ part, 0, 0 }, small, 0, 0, nominal, 0);
+	up.give(3, Ask{ part, 0, 0 }, small, 0, 0, nominal);
 	CHECK(up.wanted_at() == 0);
 	left = leave(up, 0, tick);
 	CHECK(left.size() == 2 && said(left, part, 3) == "0 1 ", std::format("{} left", left.size()));

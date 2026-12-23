@@ -14,7 +14,9 @@
 #include <vector>
 
 #include "device/network.h"
+#include "protocol/layout.h"
 #include "protocol/names.h"
+#include "protocol/settings.h"
 
 namespace protocol {
 
@@ -116,8 +118,13 @@ std::vector<char> restored(const Piece &parity, const std::vector<char> &bytes, 
 std::vector<char> encode_request(const Request &r);
 bool decode_request(const std::vector<char> &b, Request &r);
 
-std::vector<char> encode(const Datagram &d);
-bool decode(const std::vector<char> &bytes, Datagram &d);	// false: not one
+// The group's identity: a digest of what all its nodes must agree on (the layout, the group's terms, the timetable's
+// agreed numbers) and of this datagram's form. Every datagram begins with it, and bytes that begin otherwise are no
+// datagram: a node of another group is as one that is not there, which leaves a request not done, never done wrong
+uint32_t group_identity(const Layout &layout, const Terms &terms, const Timing &times);
+
+std::vector<char> encode(const Datagram &d, uint32_t group);
+bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d);	// false: not one of the group's
 // the bytes a datagram takes but its piece's bytes, room for a piece's header kept when it has none yet; of them, a
 // section's and an ask's
 size_t header_size(const Datagram &d);

@@ -63,9 +63,10 @@ struct World {
 	bool tensor_parallel() const { return layout.P > 1 && (!host.model.stage_allreduces.empty() || host.model.allreduces > 0); }
 	bool hands_off(int g) const { return tensor_parallel() && g < layout.G - 1; }
 	bool hands_in(int g) const { return g > 0 && hands_off(g - 1); }
-	int own_allreduces(int g) const { return (int)allreduce_bytes[(size_t)g].size(); }
-	std::vector<std::vector<protocol::AllreduceBytes>> allreduce_bytes;	// by stage, those a step waits at, by number
-	protocol::AllreduceBytes handoff_bytes(int g) const;
+	// ... as its nodes and its requesters are given it: by stage, the all-reduces a step waits at and the handoff's, the
+	// tokens before a step's its rows are of, a shard's weights
+	protocol::ModelShape shape;
+	int own_allreduces(int g) const { return (int)shape.stages[(size_t)g].allreduces.size(); }
 	size_t handed_bytes() const { return tensor_parallel() ? host.model.handed_bytes : host.model.hidden_bytes; }
 	int n_allreduces(int shard, bool final) const;		// its own, the head's included
 	double stretch_ns(int g, int T) const;			// a stretch of compute of a step of T tokens on stage g

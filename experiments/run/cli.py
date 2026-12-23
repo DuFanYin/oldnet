@@ -332,10 +332,10 @@ def check_budget(a, d):
     whose heaviest node does not fit a node's memory, or whose sockets ask more than the device's limits
     (net.core.rmem_max, wmem_max), is refused here, before anything starts; with --node-mem fits:K, the memory
     found first (fitting_memory()), and the budget must take K steps in flight. The plan's lines from here on say what
-    the budget takes (its lines "plan: ...": the steps in flight and kept, the checkpoint interval, the tables' stages):
-    every process runs by the plan as it reads it, and a node refuses one that says other than its budget takes; the
-    budget in d/budget.txt is that plan's. What of a layer the layout splits (its line "splits: S", as model-check
-    --splits takes it)"""
+    the budget takes (its lines "plan: ...": the steps in flight and kept, the checkpoint interval, the tables' stages,
+    the model's shape a stage): every process runs by the plan as it reads it, and a node refuses one that says other
+    than its budget takes; the budget in d/budget.txt is that plan's. What of a layer the layout splits (its line
+    "splits: S", as model-check --splits takes it)"""
     if a.node_fits:
         a.node_mem = fitting_memory(a, d)
         print(f"{PROG}: --node-mem fits:{a.node_fits}: {a.node_mem:.2f} MiB", flush=True)

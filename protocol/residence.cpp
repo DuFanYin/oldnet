@@ -9,11 +9,11 @@ void Residence::load(ComputeSide &cmp)
 	cmp.load(shard, ++epoch);
 }
 
-bool Residence::pull(const ComputeSide &cmp)
+bool Residence::pull()
 {
 	if (loading >= 0 || shard < 0 || loaded == shard || stored.count(shard) || (pulled && pulled->q == shard))
 		return false;
-	pulled = Pulled{ shard, (int32_t)((cmp.shard_bytes(shard) + range_bytes - 1) / range_bytes), {}, {} };
+	pulled = Pulled{ shard, terms.ranges(layout.stage(shard)), {}, {} };
 	return true;
 }
 
@@ -42,7 +42,7 @@ void Residence::put(const Name &range, std::vector<char> &&bytes, NodeStorage &s
 {
 	if (pulled && pulled->q == range.at && !pulled->written.count(range.step) && !pulled->writing.count(range.step)) {
 		pulled->writing.insert(range.step);
-		store.shard_write(range.at, range.step, (uint64_t)range.step * range_bytes, std::move(bytes));
+		store.shard_write(range.at, range.step, (uint64_t)range.step * terms.range_bytes, std::move(bytes));
 	}
 }
 

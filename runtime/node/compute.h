@@ -47,10 +47,6 @@ struct RealCompute : protocol::ComputeSide {
 	void snapshot(const protocol::RunId &run, uint32_t kv_cache_version) override;
 	void restore(const protocol::RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) override;
 	void load(int shard, uint32_t load_epoch_) override;
-	uint64_t shard_bytes(int shard) const override;	// its stage's (the budget's: the most of its ranks)
-	const std::vector<protocol::AllreduceBytes> &allreduce_bytes(int g) const override;	// the slot's
-	protocol::AllreduceBytes handoff_bytes(int g) const override;
-	int rows_history(int g) const override;	// the slot's: the PLE table's n-grams', on a stage that reads it
 
 	// where a step's time goes, the steps done to their end: decode steps (one token) and prompt
 	// steps (more), computing (the weights read and the rest of the CPU), waiting at the all-reduces for

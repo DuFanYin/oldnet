@@ -79,10 +79,6 @@ public:
 	void snapshot(const protocol::RunId &run, uint32_t kv_cache_version) override;
 	void restore(const protocol::RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) override;
 	void load(int shard, uint32_t load_epoch) override;
-	uint64_t shard_bytes(int) const override { return (uint64_t)(w.host.model.shard_mb * 1e6); }
-	const std::vector<protocol::AllreduceBytes> &allreduce_bytes(int g) const override { return w.allreduce_bytes.at((size_t)g); }
-	protocol::AllreduceBytes handoff_bytes(int g) const override { return w.handoff_bytes(g); }
-	int rows_history(int g) const override { return w.layout.reads_tables(g) ? w.host.model.rows_history : 0; }
 	// the cluster's writes: the process goes or starts (what it held is gone), the corrupt fault (its KV caches
 	// changed: the checks must say so), the mute fault (FakeComputeData::mute)
 	void reset() { static_cast<FakeComputeData &>(*this) = FakeComputeData{}; }

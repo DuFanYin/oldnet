@@ -27,14 +27,8 @@ ShardSlot::ShardSlot(const RunPlan &p, int id_, ggml_backend_t be_, CpuTurns &cp
 	budget = plan_budget(g, plan);
 	hp.load(g);
 	ple_history = hp.ple_ngram - 1;
-	auto bytes = [](const AllreduceSpec &a) { return AllreduceBytes{ (size_t)a.own * sizeof(float), (size_t)a.added * sizeof(float) }; };
 	const Stages stages = budget.stages();
 	for (int s = 0; s < stages.G(); s++) {
-		const StagePlan sp = stage_plan(hp, plan.layout.P, stages.splits, stages.begin(s), stages.end(s) - 1, true);
-		std::vector<AllreduceBytes> &b = allreduce_bytes.emplace_back();
-		for (const AllreduceSpec &a : sp.allreduces)
-			b.push_back(bytes(a));
-		handoff_bytes.push_back(sp.handoff ? bytes(*sp.handoff) : AllreduceBytes{});
 		std::array<bool, tab_n> &t = stage_tables.emplace_back();
 		t[tab_embd] = stages.begin(s) == 0;
 		t[tab_ple] = std::any_of(hp.ple_layers.begin(), hp.ple_layers.end(),

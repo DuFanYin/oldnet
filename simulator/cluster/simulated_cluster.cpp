@@ -61,7 +61,7 @@ void SimulatedCluster::start_node(int n)
 	checkpoints_lost += nd.store.lose_unwritten();
 	if (nd.machine.node)
 		nd.machine.past += nd.machine.node->counts();
-	nd.machine.node = std::make_unique<Node>(world.layout, world.set, n, *nd.machine.io, nd.compute, nd.store);
+	nd.machine.node = std::make_unique<Node>(world.layout, world.shape, world.set, n, *nd.machine.io, nd.compute, nd.store);
 	std::vector<StoredCheckpoint> checkpointed;
 	for (const auto &[key, v] : nd.store.flash)
 		checkpointed.push_back(StoredCheckpoint{ key, v.second });
@@ -89,7 +89,7 @@ int SimulatedCluster::add_requester(std::vector<int32_t> prompt, int n_gen, doub
 	q.t_start = s_ns(t_start_s);
 	if (gap_s >= 0 && i > 0)
 		q.gap = s_ns(gap_s);
-	q.r = std::make_unique<Requester>(world.layout, world.set, *q.io, e, 1, std::move(prompt), n_gen);
+	q.r = std::make_unique<Requester>(world.layout, world.shape, world.set, *q.io, e, 1, std::move(prompt), n_gen);
 	if (!q.gap)
 		world.queue.at(q.t_start, [this, i] { start_requester(i); });
 	return i;

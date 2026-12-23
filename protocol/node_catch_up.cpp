@@ -74,8 +74,6 @@ void Node::answer_kv_cache_ask(Lane &l, int32_t from, const Ask &a, const Awaite
 		return;
 	if (const auto *p = packed_to_give(l)) {
 		l.run->values.asked(p->first, now);
-		up.give(from, Ask{ p->first, 0, a.len }, p->second.bytes, wait.echo, now, ev.link(from));
-		up.give(from, Ask{ p->first, 0, a.len }, p->second.shared, wait.echo, now, ev.link(from), precedence(from, &l));
 		up.give(from, Ask{ p->first, 0, a.len }, p->second.shared, wait.echo, now, peers.ev.link(from));
 		return;
 	}

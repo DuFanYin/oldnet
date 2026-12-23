@@ -138,8 +138,8 @@ TEST(plan_network)
 	CHECK(a.net.up_mbit == 2.5 && a.net.down_mbit == 7 && a.net.delay_ms == 5 && a.net.jitter_ms == 1 && a.net.loss == 0.01);
 	CHECK(b.net.up_mbit == 20 && b.net.down_mbit == 100 && b.net.delay_ms == 20 && b.net.jitter_ms == 2 && b.net.loss == 0.001);
 	// a value asked again after two of the longest trips and a tick; the link up's rate; the window two round trips of it
-	CHECK(a.set.ask_again_ms == 2 * (5 + 2) + a.set.tick_ms && a.set.up_mbit == 2.5 && protocol::timing_of(a.set).window(protocol::terms_of(a.set).link) == 64 * 1024);
-	CHECK(b.set.ask_again_ms == 2 * (20 + 4) + b.set.tick_ms && b.set.up_mbit == 20 && protocol::timing_of(b.set).window(protocol::terms_of(b.set).link) == 256 * 1024);
+	CHECK(a.set.ask_again_ms == 2 * (5 + 2) + a.set.tick_ms && a.set.up_mbit == 2.5 && protocol::timing_of(a.set).window(protocol::terms_of(a.set, {}).link) == 64 * 1024);
+	CHECK(b.set.ask_again_ms == 2 * (20 + 4) + b.set.tick_ms && b.set.up_mbit == 20 && protocol::timing_of(b.set).window(protocol::terms_of(b.set, {}).link) == 256 * 1024);
 	CHECK(c.set.ask_again_ms == 100);
 	CHECK(plan_refused(plan_with("link_up_mbit 0\n")) && plan_refused(plan_with("link_down_mbit 0\n")));
 	CHECK(plan_refused(plan_with("link_mbit 100\n")));
@@ -149,8 +149,8 @@ TEST(plan_network)
 }
 
 // what a plan's budget decides is the plan's to say: the stages whose layers read a table (a line), the steps in flight
-// and kept and the checkpoint interval (set lines); a plan that says other than its budget takes differs, and the lines
-// the budget gives for it make it one that does not
+// and kept and the checkpoint interval (set lines), the model's shape on the layout (a line a stage); a plan that says
+// other than its budget takes differs, and the lines the budget gives for it make it one that does not
 TEST(plan_says_its_budget)
 {
 	const std::string pa = plan_with(""), pb = plan_with("tables none\n"), pc = plan_with("tables 0\n");
@@ -161,23 +161,34 @@ TEST(plan_says_its_budget)
 	CHECK(a.layout.table_stages == std::vector<int>{ 0 } && none.layout.table_stages.empty() && c.layout.table_stages == std::vector<int>{ 0 });
 	CHECK(plan_refused(plan_with("tables 1\n")));		// the layout has one stage
 	CHECK(plan_refused(plan_with("tables 0,0\n")) && plan_refused(plan_with("tables x\n")));
+	// a stage line: of a stage the layout has, once, its all-reduces' bytes in pairs; with none, a stage of nothing
+	CHECK(a.shape == protocol::ModelShape(1));
+	CHECK(plan_refused(plan_with("stage 1 weights 1 history 0 handoff 0 0 allreduces\n")));
+	CHECK(plan_refused(plan_with("stage 0 weights 1 history 0 handoff 0 0 allreduces 8\n")) && plan_refused(plan_with("stage 0 weights 1 history 0 handoff 0 0\n")));
+	CHECK(plan_refused(plan_with("stage 0 weights 1 history 0 handoff 0 0 allreduces\nstage 0 weights 1 history 0 handoff 0 0 allreduces\n")));
 
-	planning::Budget b;
+	ModelBudget b;
 	b.steps_in_flight = 8;
 	b.retention_steps = 4;
+	b.shape = protocol::ModelShape(1);
+	b.shape.stages[0] = protocol::ModelShape::Stage{ { { 4096, 0 }, { 2048, 2048 } }, { 0, 4096 }, 2, 5000000 };
 	CHECK(a.set.steps_in_flight == chosen::steps_in_flight && a.set.retention_steps == chosen::retention_steps &&
 	      a.set.checkpoint_every == chosen::checkpoint_every);
 	CHECK(!plan_differs(a, b).empty());
 	const std::vector<std::string> lines = budget_lines(a, b);
-	CHECK(lines == std::vector<std::string>({ "set steps_in_flight 8", "set retention_steps 4", "set checkpoint_every 16", "tables none" }));
+	CHECK(lines == std::vector<std::string>({ "set steps_in_flight 8", "set retention_steps 4", "set checkpoint_every 16", "tables none",
+						  "stage 0 weights 5000000 history 2 handoff 0 4096 allreduces 4096 0 2048 2048" }));
 	std::string text;
 	for (const std::string &l : lines)
 		text += l + "\n";
 	const std::string pd = plan_with(text);
 	const RunPlan d = read_plan(pd);
 	unlink(pd.c_str());
-	CHECK(d.set.steps_in_flight == 8 && d.set.retention_steps == 4 && d.set.checkpoint_every == 16 && d.layout.table_stages.empty());
+	CHECK(d.set.steps_in_flight == 8 && d.set.retention_steps == 4 && d.set.checkpoint_every == 16 && d.layout.table_stages.empty() && d.shape == b.shape);
 	CHECK(plan_differs(d, b).empty());
 	b.table_stages = { 0 };
 	CHECK(!plan_differs(d, b).empty());	// the tables' stages alone
+	b.table_stages.clear();
+	b.shape.stages[0].allreduces.pop_back();
+	CHECK(!plan_differs(d, b).empty());	// ... the model's shape alone
 }

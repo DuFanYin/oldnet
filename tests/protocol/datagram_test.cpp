@@ -48,17 +48,20 @@ Datagram full()
 	return d;
 }
 
+const Layout layout = block_layout(20, 16, 641, 5);
+const uint32_t group = group_identity(layout, Terms{}, Timing{});
+
 }	// namespace
 
 TEST(datagram_round_trip)
 {
 	Datagram d = full(), back;
-	CHECK(decode(encode(d), back) && back == d);
+	CHECK(decode(encode(d, group), group, back) && back == d);
 	// a piece: its bytes after the head
 	d.asks.clear();
 	d.piece = piece_at(part_name(r1, 300, 41, 12), std::vector<char>(5000, 'x'), 4480);
 	CHECK(d.piece->bytes.size() == 520 && d.piece->total == 5000);
-	CHECK(decode(encode(d), back) && back == d);
+	CHECK(decode(encode(d, group), group, back) && back == d);
 	// a record's checkpoints: steps of different shards, more than a byte's bits of shards
 	std::vector<std::pair<int32_t, int32_t>> &stored = d.sections[0].rec.stored;
 	stored = { { 3, 40 }, { 300, 40 }, { 301, 40 }, { 300, 8 }, { 305, 24 } };
@@ -80,11 +83,11 @@ TEST(datagram_round_trip)
 			stored.emplace_back(q, 8 * c);
 	CHECK(stored.size() == stored_most(layout, terms) && stored.size() == 30);
 	d.piece = piece_at(part_name(r1, 300, 41, 12), std::vector<char>(5000, 'x'), 0);
-	CHECK(d.piece->bytes.size() == piece_bytes && encode(d).size() <= datagram_bytes);
+	CHECK(d.piece->bytes.size() == piece_bytes && encode(d, group).size() <= datagram_bytes);
 	CHECK(decode(encode(d, group), group, back) && back == d);
 	Datagram head = d;
 	head.piece.reset();
-	CHECK(header_size(head) <= header_most && header_size(head) == encode(d).size() - piece_bytes);
+	CHECK(header_size(head) <= header_most && header_size(head) == encode(d, group).size() - piece_bytes);
 	// ... whatever the terms: checkpoints a step apart with many steps in flight, a record tells of as many as fit
 	const RequestTerms close{ 16, 32, 1 };
 	CHECK(stored_steps_most(layout, close) == 18 && stored_bytes_of((size_t)layout.store + 1, 18) <= stored_room);
@@ -97,7 +100,7 @@ TEST(datagram_round_trip)
 	CHECK(stored.size() == stored_most(layout, close) && header_size(head) <= header_most && encode(d, group).size() <= datagram_bytes);
 	CHECK(decode(encode(d, group), group, back) && back == d);
 	const Datagram f = full();
-	CHECK(header_size(f) == encode(f).size() + name_bytes + 12);	// room for a piece's header
+	CHECK(header_size(f) == encode(f, group).size() + name_bytes + 12);	// room for a piece's header
 	// two shards; a count, a step and its bits; what it made before a KV cache it let go of
 	CHECK(section_size(f.sections[0]) == section_size(f.sections[1]) + 2 * 4 + 1 + 4 + 1 + 12);
 }
@@ -152,27 +155,27 @@ TEST(datagram_parity)
 TEST(datagram_not_one)
 {
 	Datagram d = full(), back;
-	std::vector<char> b = encode(d);
+	std::vector<char> b = encode(d, group);
 	for (size_t n : { (size_t)0, (size_t)1, b.size() / 2, b.size() - 1 }) {
 		std::vector<char> cut(b.begin(), b.begin() + (long)n);
-		CHECK(!decode(cut, back));
+		CHECK(!decode(cut, group, back));
 	}
 	std::vector<char> more = b;
 	more.push_back(0);
-	CHECK(!decode(more, back));
+	CHECK(!decode(more, group, back));
 	std::vector<char> other = b;
-	other[0] = (char)(b[0] + 1);	// another version
-	CHECK(!decode(other, back));
+	other[0] = (char)(b[0] + 1);	// of another group
+	CHECK(!decode(other, group, back));
 	// a piece whose bytes are not as many as it says, or past its value's end
 	d.asks.clear();
 	d.piece = Piece{ part_name(r1, 1, 0, 0), 896, 1000, std::vector<char>(200, 'y') };
-	b = encode(d);
-	CHECK(!decode(b, back));
+	b = encode(d, group);
+	CHECK(!decode(b, group, back));
 	d.piece->bytes.resize(104);
-	CHECK(decode(encode(d), back) && back == d);
-	b = encode(d);
+	CHECK(decode(encode(d, group), group, back) && back == d);
+	b = encode(d, group);
 	b.pop_back();
-	CHECK(!decode(b, back));
+	CHECK(!decode(b, group, back));
 }
 
 // the pieces an ask asks for: from its offset (a piece's), its length or the window, to the value's end
@@ -235,9 +238,67 @@ TEST(told_join)
 	CHECK(de == ed && de.done && de.collected == 5 && de.completed == 2 && de.attempt == (Attempt{ 2, 2 }) && de.watermark == 3);
 	CHECK(de.completing == 18);	// the checkpoint being completed: the later one named
 }
+
+// the group's identity: other where any of what its nodes must agree on is, the same where what differs is a node's own
+TEST(datagram_group)
+{
+	const Terms terms;
+	const Timing times;
+	Datagram d = full(), back;
+	CHECK(group == group_identity(block_layout(20, 16, 641, 5), terms, times));
+	std::set<uint32_t> others{ group };
+	auto other = [&](const Layout &l, const Terms &t, const Timing &m) {
+		const uint32_t g = group_identity(l, t, m);
+		CHECK(others.insert(g).second && !decode(encode(d, group), g, back) && decode(encode(d, g), g, back) && back == d);
+	};
+	other(block_layout(20, 16, 642, 5), terms, times);	// a node more
+	other(block_layout(20, 16, 641, 4), terms, times);	// what the storages hold
+	other(block_layout(16, 20, 641, 5), terms, times);
+	Layout tables = layout;
+	tables.table_stages = { 0, 7 };
+	other(tables, terms, times);
 	for (int k = 0; k < 13; k++) {
+		Terms t = terms;
+		int *of[] = { &t.lanes, &t.n_ctx, &t.order_asked, &t.requesters_heard, &t.attempts_most, &t.request.retention_steps, &t.request.steps_in_flight,
+			      &t.request.checkpoint_every };
+		if (k < 8)
+			*of[k] += 1;
+		else if (k == 8)
+			t.range_bytes *= 2;
+		else if (k == 9)
+			t.link.trip_ns += 1;
 		else if (k == 10)
+			t.link.up_mbit = 20.5;
 		else if (k == 11)
 			t.allreduce_slices = false;	// the two optimizations every node judges alike
 		else
 			t.checkpoint_copies = false;
+		other(layout, t, times);
+	}
+	// the model's shape on the layout: with a stage each and nothing on any; then an all-reduce on one, its bytes, a
+	// handoff's, the rows' history, a shard's weights
+	for (int k = 0; k < 7; k++) {
+		Terms t = terms;
+		t.model = ModelShape(layout.G);
+		ModelShape::Stage &s = t.model.stages[3];
+		if (k >= 1 && k <= 3)
+			s.allreduces.push_back(AllreduceBytes{ k == 2 ? 8u : 0u, k == 3 ? 8u : 0u });
+		else if (k == 4)
+			s.handoff.added = 8;
+		else if (k == 5)
+			s.rows_history = 2;
+		else if (k == 6)
+			s.shard_bytes = 1;
+		other(layout, t, times);
+	}
+	Timing m = times;
+	m.poll += 1;
+	other(layout, terms, m);
+	m = times;
+	m.timeout += 1;
+	other(layout, terms, m);
+	// how often a node is ticked is its own
+	m = times;
+	m.tick += 1;
+	CHECK(group_identity(layout, terms, m) == group);
+}

@@ -31,8 +31,6 @@ void Node::answer(const Datagram &d)
 				weights_out.used(now);
 			}
 			if (range)
-				up.give(d.from, a, *range, d.echo.t, now, ev.link(d.from));
-				up.give(d.from, a, range, d.echo.t, now, ev.link(d.from), precedence(d.from, nullptr));
 				up.give(d.from, a, range, d.echo.t, now, peers.ev.link(d.from));
 			else
 				keep_ask(weights_out, nullptr, a.name, d.from, wait);
@@ -57,8 +55,6 @@ void Node::answer(const Datagram &d)
 			continue;
 		}
 		of->run->values.asked(a.name, now);
-		up.give(d.from, a, *b, d.echo.t, now, ev.link(d.from));
-		up.give(d.from, a, b, d.echo.t, now, ev.link(d.from), precedence(d.from, of));
 		up.give(d.from, a, b, d.echo.t, now, peers.ev.link(d.from));
 	}
 	if (d.asking) {
@@ -165,7 +161,7 @@ void Node::serve_weights()
 		Job &s = it->second;
 		bool keep = true;
 		if (!s.making) {
-			const uint64_t range = terms.range_bytes, off = (uint64_t)n.step * range, total = cmp.shard_bytes(n.at);
+			const uint64_t range = terms.range_bytes, off = (uint64_t)n.step * range, total = graph.shape(layout.stage(n.at)).shard_bytes;
 			keep = res.stored.count(n.at) && off < total;
 			if (keep) {
 				store.shard_read(n.at, n.step, off, (size_t)std::min(range, total - off));

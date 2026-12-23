@@ -167,7 +167,7 @@ try {
 	if (!plan_address(plan, id, at.ip, at.port))
 		throw std::invalid_argument(std::format("node {}: the plan gives it no address", id));
 	Endpoint net(plan, at, loop, dev, budget.udp);
-	Node node(plan.layout, plan.set, id, net.way_out(), cmp, disk);
+	Node node(plan.layout, plan.shape, plan.set, id, net.way_out(), cmp, disk);
 	cmp.start(node);
 	disk.start({ [&dev, &node](const CheckpointId &c, bool ok, std::vector<char> &&data) {
 			    dev.post([&node, c, ok, data = std::move(data)]() mutable { node.input(device_ns(), Stored::checkpoint_read(c, ok, std::move(data))); });
