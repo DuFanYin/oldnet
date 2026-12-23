@@ -62,11 +62,11 @@ void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &
 	std::println("simulation-result: ok={:d} seed={} nodes={} shards={} requests={} done={:d} t_end={:.3f} first={:.3f} total={:.3f} "
 		     "pause={:.3f} recomputations={} needless={} admissions={} take_overs={} moves={} delivered={} dropped={} mbytes={:.1f} events={} hash={:016x} "
 		     "alive={} unstored={} possible={:d} most_stored={} wrong={} mem_mb={:.1f} datagrams_out={} mbytes_out={:.1f} "
-		     "pieces_in={} pieces_unused={} forgotten_answers={}{}",
+		     "pieces_in={} pieces_unused={} forgotten_answers={} checkpoints_completed={}{}",
 		     r.ok, seed, l.N, l.S, requests, r.done, r.t_end, r.first, r.total, r.pause, r.recomputations, r.needless, r.admissions, r.take_overs, r.moves,
 		     sim.delivered, sim.net.dropped, sim.bytes / 1e6, sim.world.queue.events(), sim.world.hash, alive, unstored,
 		     alive >= l.S + 1 && unstored == 0 && tables, most, wrong, sim.mem_most, c.datagrams_out, c.bytes_out / 1e6,
-		     c.pieces_in, c.pieces_unused, sim.world.forgotten_answers, storage);
+		     c.pieces_in, c.pieces_unused, sim.world.forgotten_answers, r.checkpoints_completed, storage);
 }
 
 }	// namespace simulator

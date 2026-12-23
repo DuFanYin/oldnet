@@ -23,12 +23,14 @@ Terms terms_of(const Settings &s)
 	t.attempts_most = s.attempts_most;
 	t.link = Link{ ms_ns(trip_ms(s)), s.up_mbit, s.loss };
 	t.request = RequestTerms{ s.retention_steps, s.steps_in_flight, s.checkpoint_every };
+	t.allreduce_slices = s.allreduce_slices != 0;
+	t.checkpoint_copies = s.checkpoint_copies != 0;
 	return t;
 }
 
 Switches switches_of(const Settings &s)
 {
-	return Switches{ s.catch_up != 0, s.asks_kept != 0, s.allreduce_slices != 0, s.parity != 0, s.asked_once != 0, s.last_window_once != 0, s.checkpoint_copies != 0 };
+	return Switches{ s.catch_up != 0, s.asks_kept != 0, s.parity != 0, s.asked_once != 0, s.last_window_once != 0 };
 }
 
 Timing timing_of(const Settings &s)

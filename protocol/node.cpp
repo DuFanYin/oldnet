@@ -24,7 +24,7 @@ void Node::start(uint64_t t, Life life, const std::set<int> &stored, const std::
 	now = peers.born = t;
 	peers.ev.life = life;
 	res.stored = std::set<int32_t>(stored.begin(), stored.end());
-	cps.found(checkpointed);
+	checkpoints_found.found(checkpointed, lanes(), store);
 	res.shard = layout.home(id);
 	period_at = t;
 	settle();
@@ -215,7 +215,8 @@ void Node::hear_told(Lane &l, const Told &t)
 	const Told before = l.told;
 	tell(l, t);
 	const Told &told = l.told;
-	if (role_ && (told.admission != before.admission || told.completed != before.completed || told.attempt != before.attempt || told.watermark != before.watermark))
+	if (role_ && (told.admission != before.admission || told.completed != before.completed || told.completing != before.completing ||
+		      told.attempt != before.attempt || told.watermark != before.watermark))
 		for (int32_t x : peers.ev.forget_absences(now)) {
 			peers.changed.push_back(Peers::Changed{ x });
 			role_->poll_now.insert(x);
@@ -429,15 +430,18 @@ void Node::tell(Lane &l, const Told &t)
 	l.told.join(t);
 	if (l.told.admission == before && l.run.has_value() == l.told.live())
 		return;
-	if (l.run)
+	if (l.run) {
 		cmp.forget(l.run->id.no);
+		l.run->cps.drop(store);
+	}
 	l.run.reset();
 	l.rec = LaneRecord{};
-	if (!l.told.live())
-		return;
-	l.terms = terms.request;
-	const RunId run{ ++run_counter, run_turn(l.told.admission.epoch, l.k), l.told.request() };
-	l.run.emplace(run, l.told.attempt, ++version_counter);
+	if (l.told.live()) {
+		l.terms = terms.request;
+		const RunId run{ ++run_counter, run_turn(l.told.admission.epoch, l.k), l.told.request() };
+		l.run.emplace(run, l.k, l.told.admission, l.told.attempt, ++version_counter);
+	}
+	checkpoints_found.told(l.k, l.told, l.run ? &l.run->cps : nullptr, store);
 }
 
 void Node::drop_kv_caches()
@@ -452,24 +456,18 @@ bool Node::keeps_kv_cache() const
 	return std::any_of(lanes_.begin(), lanes_.end(), [](const Lane &l) { return l.run && l.run->work.kv.cache != NONE; });
 }
 
-// Retains, of every lane; and of the checkpoints in its storage: of each lane's request, the completed one and later
-// ones and the attempt's start; none of an admission before (a request over). One of a later admission than it is told of is of before this
-// process: it stays until the lane is told of
+// Retains, of every lane; and of its run's checkpoints in the storage: the completed one and later ones and the
+// attempt's start. (Those of an admission over go with their run, and those found of one as the process started as the
+// lane is told: tell)
 void Node::retain()
 {
 	for (Lane &l : lanes_)
 		if (l.run) {
 			retain(l);
 			expire(l.run->out, l.run->values);
+			l.run->cps.keep(l.told.completed, l.told.attempt.start, store);
 		}
 	expire(weights_out, weights_read);
-	cps.retain(
-		[&](const CheckpointId &c) {
-			const Told *t = c.lane >= 0 && c.lane < lanes() ? &lanes_[(size_t)c.lane].told : nullptr;
-			return t && (c.admission > t->admission ||
-				     (c.admission == t->admission && !t->done && (c.step >= t->completed || c.step == t->attempt.start)));
-		},
-		store);
 }
 
 // ---- its shard's weights

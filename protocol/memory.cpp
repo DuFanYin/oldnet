@@ -12,11 +12,10 @@ namespace {
 
 // what a node keeps of each endpoint it heard of (Evidence's entry, in a map, and its place among the times at which
 // what is believed of one is looked at again, a set's: Evidence::turned), and of each lane of it (what it is told and
-// its record, its checkpoints: Heard), and of each node in the coordinator's and the shards' maps (its wish, its role,
+// its record: Heard; besides the checkpoints the record tells of, a node's, stored_held each and stored_most of them
 // at most, and what it made before it let go of a KV cache, made_held each and made_most of them at most), and of each
 // node in the coordinator's and the shards' maps (its wish, its role,
 // the shard it is on off its home) and in the graph's tables (Graph::place: the shard it is a guest of, its place on
-constexpr uint64_t entry_held = 176 + 8 + 48, heard_held = 224, node_held = 3 * 48 + 4 * 4 + 2 * 24;
 // its shard's list, its stage's and those with its shard's weights, each list and that with its holders after it, and
 // the lists' heads, a shard's two for a node at least; Graph::holders: the shards it holds what it made on, a set's
 // head)
@@ -84,8 +83,8 @@ uint64_t checkpoints_held_most(const Layout &layout, const Terms &t, uint64_t mo
 uint64_t node_tables_most(const Layout &layout, const Terms &t, const Timing &times)
 {
 	const uint64_t N = (uint64_t)layout.N;
-	uint64_t m = N * (entry_held + (uint64_t)t.lanes * (heard_held + awaited_names * awaited_held) + node_held) + (uint64_t)t.requesters_heard * (entry_held + heard_held);
 	const uint64_t heard_node = heard_held + stored_held * stored_most(layout, t.request) + made_held * made_most;
+	uint64_t m = N * (entry_held + (uint64_t)t.lanes * (heard_node + awaited_names * awaited_held) + node_held) + (uint64_t)t.requesters_heard * (entry_held + heard_held);
 	// the pieces its link up gives in a timeout
 	const double pieces = t.link.up_mbit * 1e6 / 8 * ((double)times.timeout / 1e6) / 1e3 / (double)piece_bytes;
 	m += (uint64_t)pieces * gave_held;

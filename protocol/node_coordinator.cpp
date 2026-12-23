@@ -62,12 +62,8 @@ void Node::decide()
 		role_->assign(now);
 }
 
-// Advance, the low watermark; once every node is heard or absent, Recompute
 void Node::decide_on(Lane &l)
 {
-	if (const auto c = v.advance(switches.checkpoint_copies); c && *c > told.completed) {
-		net.log(std::format("node {}: request {}: checkpoint {} completed", id, told.request().str(), *c));
-		told.completed = *c;
 	Told told = l.told;
 	const Role::Decided d = role_->decide_on(told, l.run->steps, l.terms.retention_steps, believed(l), peers.ev.settled_on(l.k, id, now), now);
 	counts_.checkpoints_completed += d.checkpoints_completed;

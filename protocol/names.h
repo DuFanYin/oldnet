@@ -130,14 +130,18 @@ struct Admission {
 
 // What every node is told of a lane, which holds one request at a time (Settings::requests_at_once lanes): one writer a
 // field, every node joins what it hears. The admission (the coordinator's); whether the requester has every token and how
-// many it has (the requester's); the completed checkpoint, the attempt and its low watermark (the coordinator's). A later
-// admission is taken whole, and what was told of the one before goes: a request done stays done here until the lane's
-// next, and none is told of again.
+// many it has (the requester's); the completed checkpoint, the one being completed, the attempt and its low watermark (the
+// coordinator's). A later admission is taken whole, and what was told of the one before goes: a request done stays done
+// here until the lane's next, and none is told of again.
 struct Told {
 	Admission admission;
 	bool done = false;
 	int32_t collected = 0;
 	int32_t completed = EMPTY;
+	// The checkpoint being completed: the one every shard's storage held when the coordinator chose it, and which the
+	// nodes that keep copies off the shards copy (node_copies.cpp); the same until it is completed, so that a copy that
+	// takes longer than the steps between two checkpoints is still made. None, or the completed one: none being completed
+	int32_t completing = EMPTY;
 	Attempt attempt;
 	int32_t watermark = EMPTY;
 	const RequestId &request() const { return admission.request; }
@@ -152,6 +156,7 @@ struct Told {
 		done = done || o.done;
 		collected = std::max(collected, o.collected);
 		completed = std::max(completed, o.completed);
+		completing = std::max(completing, o.completing);
 		if (o.attempt > attempt) {
 			attempt = o.attempt;
 			watermark = o.watermark;
@@ -226,7 +231,10 @@ struct LaneRecord {
 					// it holds it, and the sum of every all-reduce of its stage
 	int32_t tokens = 0;		// the tokens it has, from the first, one after another
 	bool prompt = false;		// it has the request
-	std::vector<std::pair<int32_t, int32_t>> stored;	// the request's checkpoints its storage holds: (shard, step)
+	// the request's checkpoints its storage holds: (shard, step). A step whole or not at all: who reads it takes a
+	// shard it does not name as not stored. A step's are together, its shards ascending (Node::make_record; of how
+	// many: stored_most, datagram.h)
+	std::vector<std::pair<int32_t, int32_t>> stored;
 	bool operator==(const LaneRecord &) const = default;
 };
 inline const LaneRecord at_start;	// of a node not told of a lane's admission yet: at the request's start

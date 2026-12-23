@@ -6,6 +6,7 @@
 // answer one piece of a value. Nothing is a session: no sequence numbers, no acknowledgements. A value still missing is
 // asked again; a value that came twice is put once.
 #pragma once
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -122,9 +123,38 @@ bool decode(const std::vector<char> &bytes, Datagram &d);	// false: not one
 size_t header_size(const Datagram &d);
 size_t section_size(const Section &s);
 constexpr size_t name_bytes = 24, ask_bytes = name_bytes + 8;
+// ... of a datagram with no section, no ask and no node told of (the group, from, the stamps, self, wish, the counts;
+// a piece's own: its name, offset, total and size); of a section whose record tells of no checkpoint and of nothing
+// made before (the lane, what it is told, the record); of each thing a record tells it made before
+constexpr size_t head_bytes = 67 + name_bytes + 12, section_bytes = 68, made_bytes = 12;
 
 // What a record tells it made before it let go of a KV cache (LaneRecord::made) at most, the latest: a node let go of
 // more of them in an attempt, within the steps kept, when it was moved again and again; what it says less of it is
 // asked less for
 constexpr size_t made_most = 4;
+// The bytes the checkpoints a record tells of (LaneRecord::stored) take, of `steps` steps of `shards` shards each (as
+// put_stored writes them: a count, the shards, a count, and each step with a bit a shard)
+constexpr size_t stored_bytes_of(size_t shards, size_t steps) { return 1 + (shards && steps ? 4 * shards + 1 + steps * (4 + (shards + 7) / 8) : 0); }
+// ... at most: what a lane's section leaves them beside a whole piece, a record telling the most it made before
+constexpr size_t stored_room = header_most - head_bytes - section_bytes - made_bytes * made_most;
+// The checkpoints a record tells of at most. Their steps: the completed one, the attempt's start, and those after the
+// completed one that a storage holds while a checkpoint is completed within a checkpoint interval of the low
+// watermark's passing it: the one being completed, the one before it, and those its node made ahead of the low
+// watermark (steps_in_flight); but as many as there is room for (stored_room), for a datagram that carries a piece
+// carries a section whatever its size (Node::head_to), and the steps a record says first are those a new attempt and
+// the checkpoint being completed go by (Node::make_record, which counts the room by the shards it names: a node moved
+// from shard to shard names more). Of a step: the shards the layout has a storage hold, and the node's own off them.
+// (So a datagram counts a record's shards and its steps in a byte each.)
+inline int stored_steps_most(const Layout &l, const RequestTerms &t)
+{
+	if (t.checkpoint_every <= 0)
+		return 0;
+	const size_t shards = (size_t)l.store + 1;
+	size_t fit = 0;
+	while (stored_bytes_of(shards, fit + 1) <= stored_room)
+		fit++;
+	return (int)std::min<size_t>(4 + (size_t)(std::max(t.steps_in_flight, 0) + t.checkpoint_every - 1) / (size_t)t.checkpoint_every, fit);
+}
+inline size_t stored_most(const Layout &l, const RequestTerms &t) { return (size_t)stored_steps_most(l, t) * (size_t)(l.store + 1); }
+
 }	// namespace protocol

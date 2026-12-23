@@ -28,7 +28,7 @@ std::string Name::str() const
 namespace {
 
 constexpr uint8_t version = 3;
-constexpr uint32_t form = 7;	// the datagram's form: what it carries and how (of the group's identity)
+constexpr uint32_t form = 8;	// the datagram's form: what it carries and how (of the group's identity)
 constexpr uint32_t form = 11;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
@@ -106,6 +106,72 @@ struct Reader {
 	}
 };
 
+// A record's checkpoints, as a datagram carries them: the shards they are of, each once, ascending (a byte's count, then
+// each); and, if any, step by step as the record has them (a byte's count; a step's are together), the step and which
+// of those shards, a bit each. Read back, a step's shards are ascending, as a record has them (LaneRecord::stored)
+std::pair<size_t, size_t> stored_counts(const LaneRecord &r)	// the shards, the steps
+{
+	size_t shards = 0, steps = 0;
+	for (size_t i = 0; i < r.stored.size(); i++) {
+		size_t j = 0;
+		while (j < i && r.stored[j].first != r.stored[i].first)
+			j++;
+		shards += j == i;
+		steps += i == 0 || r.stored[i].second != r.stored[i - 1].second;
+	}
+	return { shards, steps };
+}
+
+size_t stored_bytes(const LaneRecord &r)
+{
+	const auto [shards, steps] = stored_counts(r);
+	return stored_bytes_of(shards, steps);
+}
+
+void put_stored(Writer &w, const LaneRecord &r)
+{
+	std::vector<int32_t> qs;
+	for (const auto &[q, c] : r.stored)
+		qs.push_back(q);
+	std::sort(qs.begin(), qs.end());
+	qs.erase(std::unique(qs.begin(), qs.end()), qs.end());
+	w.put((uint8_t)qs.size());
+	for (int32_t q : qs)
+		w.put(q);
+	if (qs.empty())
+		return;
+	w.put((uint8_t)stored_counts(r).second);
+	std::vector<uint8_t> bits((qs.size() + 7) / 8);
+	for (size_t i = 0; i < r.stored.size(); i++) {
+		const auto &[q, c] = r.stored[i];
+		const size_t b = (size_t)(std::lower_bound(qs.begin(), qs.end(), q) - qs.begin());
+		bits[b / 8] |= (uint8_t)(1u << (b % 8));
+		if (i + 1 == r.stored.size() || r.stored[i + 1].second != c) {
+			w.put(c);
+			for (uint8_t &x : bits) {
+				w.put(x);
+				x = 0;
+			}
+		}
+	}
+}
+
+void get_stored(Reader &r, LaneRecord &c)
+{
+	std::vector<int32_t> qs((size_t)r.get<uint8_t>());
+	for (int32_t &q : qs)
+		q = r.get<int32_t>();
+	for (int n = qs.empty() ? 0 : r.get<uint8_t>(); n > 0 && r.ok; n--) {
+		const int32_t step = r.get<int32_t>();
+		for (size_t b = 0; b < qs.size(); b += 8) {
+			const uint8_t bits = r.get<uint8_t>();
+			for (size_t k = 0; k < 8 && b + k < qs.size(); k++)
+				if (bits >> k & 1)
+					c.stored.emplace_back(qs[b + k], step);
+		}
+	}
+}
+
 void put_head(Writer &w, const Datagram &d)
 {
 	w.put(version);
@@ -129,6 +195,7 @@ void put_head(Writer &w, const Datagram &d)
 		w.put((uint8_t)t.done);
 		w.put(t.collected);
 		w.put(t.completed);
+		w.put(t.completing);
 		w.put_attempt(t.attempt);
 		w.put(t.watermark);
 		const LaneRecord &r = s.rec;
@@ -139,11 +206,7 @@ void put_head(Writer &w, const Datagram &d)
 		w.put(r.step);
 		w.put(r.round);
 		w.put(r.tokens);
-		w.put((uint8_t)r.stored.size());
-		for (const auto &[q, c] : r.stored) {
-			w.put(q);
-			w.put(c);
-		}
+		put_stored(w, r);
 		w.put((uint8_t)r.made.size());
 		for (const Made &m : r.made) {
 			w.put(m.shard);
@@ -178,6 +241,7 @@ void put_head(Writer &w, const Datagram &d)
 }	// namespace
 
 std::vector<char> encode(const Datagram &d)
+			    (uint64_t)t.allreduce_slices, (uint64_t)t.checkpoint_copies, times.poll, times.timeout })
 {
 	Writer w;
 	put_head(w, d);
@@ -189,19 +253,18 @@ std::vector<char> encode(const Datagram &d)
 // as put_head writes them
 size_t section_size(const Section &s)
 {
-	return 64 + 8 * s.rec.stored.size();	// the lane, what it is told (33), the record (30, and 8 a checkpoint)
 	// the lane, what it is told (37), the record (29, its checkpoints, and what it made before: how many, and each)
-	return 68 + stored_bytes(s.rec) + 12 * s.rec.made.size();
+	return section_bytes + stored_bytes(s.rec) + made_bytes * s.rec.made.size();
 }
 
 size_t header_size(const Datagram &d)
 {
 	size_t n = 63 + 8 * d.guests.size() + ask_bytes * d.asks.size();	// the version, from, the stamps, self, wish, the counts
 	// the group, from, the stamps, self, wish, the counts
-	size_t n = 67 + 8 * (d.guests.size() + d.holders.size()) + ask_bytes * d.asks.size();
+	size_t n = head_bytes + 8 * (d.guests.size() + d.holders.size()) + ask_bytes * d.asks.size();	// (room for a piece's own)
 	for (const Section &s : d.sections)
 		n += section_size(s);
-	return n + name_bytes + 12;	// a piece's header: its name, offset, total and size
+	return n;
 }
 
 bool decode(const std::vector<char> &bytes, Datagram &d)
@@ -233,6 +296,7 @@ bool decode(const std::vector<char> &bytes, Datagram &d)
 		t.done = r.get<uint8_t>() != 0;
 		t.collected = r.get<int32_t>();
 		t.completed = r.get<int32_t>();
+		t.completing = r.get<int32_t>();
 		t.attempt = r.attempt();
 		t.watermark = r.get<int32_t>();
 		LaneRecord &c = s.rec;
@@ -245,10 +309,7 @@ bool decode(const std::vector<char> &bytes, Datagram &d)
 		c.step = r.get<int32_t>();
 		c.round = r.get<int32_t>();
 		c.tokens = r.get<int32_t>();
-		for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
-			const int32_t q = r.get<int32_t>();
-			c.stored.emplace_back(q, r.get<int32_t>());
-		}
+		get_stored(r, c);
 		for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
 			Made m;
 			m.shard = r.get<int32_t>();

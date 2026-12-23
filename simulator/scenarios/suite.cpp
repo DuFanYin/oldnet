@@ -46,6 +46,7 @@ struct Scenario {
 	const char *must = nullptr;	// broken on purpose: a problem with this in it must be reported
 	bool rows_remote = false;	// a node of stage 0 has a step's rows from another node (it does not hold the tables)
 	int admissions = -1;		// requests admitted into a lane (-1: each once; -2: not predicted)
+	int completed = -1;		// checkpoints completed, of every request (-1: not predicted)
 };
 
 int suite(const SimulateOptions &base)
@@ -58,6 +59,11 @@ int suite(const SimulateOptions &base)
 		}
 	std::vector<Scenario> all = {
 		{ "a  no fault", {}, { 0 }, 0, 1, 0, "done, no recomputation, no move" },
+		// each storage holds five shards, its node's own and four it keeps the checkpoints of too; 60 tokens, steps 0 -
+		// 61: a checkpoint at steps 2, 18, 34 and 50, each completed once every shard's is stored on it and off it, which
+		// the coordinator knows of the records: a node's tells of a step with every shard its storage holds of it
+		{ "a2 no fault, each storage holding five shards", { "--store", "5", "--n-gen", "60" }, { 0 }, 0, 1, 0,
+		  "done, no recomputation, no move; the checkpoints of steps 2, 18, 34 and 50 completed", nullptr, false, -1, 4 },
 		{ "b1 a node of shard 4 killed", { "--fault", "kill:4@10" }, { 0 }, 0, 1, 0, "nothing recomputed, nothing moved: node 13 goes on" },
 		{ "b3 a node of shard 0 killed", { "--fault", "kill:0@10" }, { 0 }, 0, 1, 0, "the same: shard 0 is not special" },
 		// node 4 restarts at 10 s (its process new, its storage kept; loads of 0.2 s), takes node 13's KV cache (a
@@ -283,13 +289,16 @@ int suite(const SimulateOptions &base)
 			miss += std::format(" rows from another node in {} steps", r.rows_remote);
 		if (const uint64_t want = s.admissions >= 0 ? (uint64_t)s.admissions : (uint64_t)o.requests; s.admissions != -2 && r.admissions != want)
 			miss += std::format(" admissions {} (predicted {})", r.admissions, want);
+		if (s.completed >= 0 && r.checkpoints_completed != (uint64_t)s.completed)
+			miss += std::format(" checkpoints completed {} (predicted {})", r.checkpoints_completed, s.completed);
 		if (!r.done)
 			miss += " not done";
 		if (!r.ok)
 			miss += " problems";
 		std::println("{:<62} {}", s.name, miss.empty() ? "as predicted" : "MISSED:" + miss);
-		std::println("      measured: done {:d}, pause {:.2f} s, first {:.2f} s, total {:.2f} s, recomputations {}, moves {}, take-overs {}{}",
-			     r.done, r.pause, r.first, r.total, r.recomputations, r.moves, r.take_overs,
+		std::println("      measured: done {:d}, pause {:.2f} s, first {:.2f} s, total {:.2f} s, recomputations {}, moves {}, take-overs {}, "
+			     "checkpoints completed {}{}",
+			     r.done, r.pause, r.first, r.total, r.recomputations, r.moves, r.take_overs, r.checkpoints_completed,
 			     r.rows_remote ? std::format(", rows from another node in {} steps", r.rows_remote) : "");
 		std::println("      predicted: {}", s.says);
 		for (const std::string &p : r.problems)

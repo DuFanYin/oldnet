@@ -181,32 +181,45 @@ bool View::stalled(int32_t q) const
 	return true;
 }
 
-std::optional<int32_t> View::advance(bool copies) const
+View::Checkpoints View::checkpoints(bool copies) const
 {
-	struct Checkpoint {
-		std::set<int32_t> shards, copied;	// the shards a believed node stores it of; ... a node not on the shard (a copy)
-	};
-	std::map<int32_t, Checkpoint> at;	// by a checkpoint's step
-	std::set<int32_t> copies_kept;		// the shards a believed node not on them keeps copies of
+	Checkpoints cp;
+	cp.S = graph.layout.S;
 	const std::vector<std::set<int>> &stores = graph.layout.stores;
 	for (const Believed &n : believed) {
-		auto off_shard = [&](int32_t q) { return n.self->role || n.self->shard != q; };
 		for (const auto &[q, c] : n.rec->stored)
 			if (c > told.completed && c < told.collected) {
-				at[c].shards.insert(q);
-				if (off_shard(q))
-					at[c].copied.insert(q);
+				cp.at[c].shards.insert(q);
+				if (n.self->role || n.self->shard != q)
+					cp.at[c].copied.insert(q);
 			}
-		if (copies && n.node < (int32_t)stores.size())
+		if (copies && n.node >= 0 && n.node < (int32_t)stores.size())
 			for (int32_t q : stores[(size_t)n.node])
-				if (off_shard(q))
-					copies_kept.insert(q);
+				if (graph.layout.keeps_copies(n.node, n.self->role, n.self->shard, q))
+					cp.copies_kept.insert(q);
 	}
-	for (auto it = at.rbegin(); it != at.rend(); ++it) {
-		const Checkpoint &c = it->second;
-		if ((int)c.shards.size() == graph.layout.S && std::includes(c.copied.begin(), c.copied.end(), copies_kept.begin(), copies_kept.end()))
+	return cp;
+}
+
+bool View::Checkpoints::of_every_shard(int32_t c) const
+{
+	const auto it = at.find(c);
+	return it != at.end() && (int)it->second.shards.size() == S;
+}
+
+bool View::Checkpoints::complete(int32_t c) const
+{
+	if (!of_every_shard(c))
+		return false;
+	const std::set<int32_t> &copied = at.at(c).copied;
+	return std::includes(copied.begin(), copied.end(), copies_kept.begin(), copies_kept.end());
+}
+
+std::optional<int32_t> View::Checkpoints::latest(int32_t after) const
+{
+	for (auto it = at.rbegin(); it != at.rend() && it->first > after; ++it)
+		if ((int)it->second.shards.size() == S)
 			return it->first;
-	}
 	return std::nullopt;
 }
 

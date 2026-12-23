@@ -61,8 +61,13 @@ TEST(settings_parts)
 	CHECK(t.lanes == 1 && t.n_ctx == s.n_ctx && t.range_bytes == 2048 && t.order_asked == s.order_asked && t.requesters_heard == s.requesters_heard);
 	CHECK(t.request.retention_steps == 3 && t.request.steps_in_flight == 5 && t.request.checkpoint_every == 7 && t.attempts_most == -1);
 	CHECK(t.link.trip_ns == ms_ns(24) && t.link.up_mbit == 20);
+	// the two optimizations every node judges alike are the group's; the others a node's own
+	CHECK(t.allreduce_slices && t.checkpoint_copies);
+	Settings whole = s;
+	whole.allreduce_slices = whole.checkpoint_copies = 0;
+	CHECK(!terms_of(whole).allreduce_slices && !terms_of(whole).checkpoint_copies);
 	const Switches w = switches_of(s);
-	CHECK(w.catch_up && !w.asks_kept && w.allreduce_slices && w.parity && w.asked_once && w.last_window_once && w.checkpoint_copies);
+	CHECK(w.catch_up && !w.asks_kept && w.parity && w.asked_once && w.last_window_once);
 	const Timing times = timing_of(s);
 	CHECK(times.tick == ms_ns(s.tick_ms) && times.poll == ms_ns(s.poll_ms) && times.timeout == ms_ns(s.failure_timeout_ms));
 	CHECK(times.ask_again(t.link) == ms_ns(s.ask_again_ms) && times.quiet_after(t.link) == 4 * ms_ns(s.ask_again_ms) && times.crossing(t.link) == ms_ns(48));

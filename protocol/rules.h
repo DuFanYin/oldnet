@@ -42,10 +42,27 @@ public:
 	bool will_make(int32_t q, int32_t i) const;	// WillMake
 	int32_t lowest() const;				// LowestProgress
 	bool stalled(int32_t q) const;			// Stalled
-	// Advance: the greatest checkpoint step it may complete. copies: only once a believed node off each shard stores the
-	// shard's too, where one such node's storage holds the shard's weights (Settings::checkpoint_copies): the nodes the
-	// shard goes to once its own are lost, with which the completed checkpoint is never lost alone
-	std::optional<int32_t> advance(bool copies) const;
+	// Advance: what the believed nodes' storages hold of the request's checkpoints after the completed one, their tokens
+	// collected. The spec completes any checkpoint every shard's storage holds; the coordinator names one first
+	// (Told::completing), so that the copies kept off the shards are all of that one, and completes that one
+	struct Checkpoints {
+		// by step: the shards a believed node stores it of; of them those a node off the shard does (a copy)
+		struct Of {
+			std::set<int32_t> shards, copied;
+		};
+		std::map<int32_t, Of> at;
+		std::set<int32_t> copies_kept;	// the shards a believed node off them keeps copies of (Layout::keeps_copies)
+		int S = 0;
+		// every shard's of step c is stored: one that may be the one being completed, and stays it
+		bool of_every_shard(int32_t c) const;
+		// ... and, of each shard copies are kept of, by a node off it too: it is completed. The nodes a shard goes to once
+		// its own are lost have it, and the completed checkpoint is never lost alone
+		bool complete(int32_t c) const;
+		// the latest step after `after` every shard's is stored of: the next to be the one being completed
+		std::optional<int32_t> latest(int32_t after) const;
+	};
+	// copies: whether the group keeps them (Terms::checkpoint_copies); without, no shard's are counted on
+	Checkpoints checkpoints(bool copies) const;
 	int32_t new_start() const;			// NewStart
 	const std::vector<Believed> &serving(int32_t q) const { return serving_[(size_t)q]; }
 

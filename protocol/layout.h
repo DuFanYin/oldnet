@@ -30,6 +30,10 @@ struct Layout {
 	bool is_requester(int e) const { return e >= N; }
 
 	int home(int n) const { return n % S; }
+	// whether node n, on shard `on` (holding a coordinator's role: on none), keeps shard q's checkpoints off the shard,
+	// where the group keeps such copies (Terms::checkpoint_copies): its storage holds q's weights, and it is not on q.
+	// The nodes q goes to once its own are lost; what a node goes by and what the coordinator counts on of it
+	bool keeps_copies(int n, bool role, int on, int q) const { return n >= 0 && n < (int)stores.size() && stores[(size_t)n].count(q) > 0 && (role || on != q); }
 	// whether node n's storage holds the tables stage g reads (none if it reads none): it holds a shard of stage g by
 	// the layout, and those tables once with it, however many it holds. A shard pulled moves its weights alone: a node
 	// on a shard of such a stage that does not hold its tables has each step's rows of one that does (R(g, i),

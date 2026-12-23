@@ -168,7 +168,7 @@ void Node::give_awaited(Give &g, const std::vector<Name> &held_changed, const La
 	};
 	std::optional<Give::WillHave> will;
 	if (l)
-		will = Give::WillHave{ self_.shard, self_.loaded, self_.role, l->run->req.has_value(), l->rec, l->told, cps.changes(), peers.placed };
+		will = Give::WillHave{ self_.shard, self_.loaded, self_.role, l->run->req.has_value(), l->rec, l->told, l->run->cps.changes(), peers.placed };
 	bool all = g.will_have != will || Give::gone_by(g.kept_since, now, times.asks_kept_for()) ||
 		   std::any_of(held_changed.begin(), held_changed.end(), [](const Name &n) { return n.kind == Kind::request || n.kind == Kind::token; });
 	if (all) {

@@ -34,8 +34,8 @@ Node::KvCacheChoice Node::kv_cache_to_catch_up(const Lane &l) const
 		if (c >= lo && c > l.told.attempt.start && c <= reach && (work.kv.cache == NONE || c > work.kv.cache + 1))
 			best = std::max(best, c);
 	};
-	for (auto c = cps.written().lower_bound(CheckpointId{ l.k, l.told.admission, res.shard, 0 });
-	     c != cps.written().end() && c->lane == l.k && c->admission == l.told.admission && c->shard == res.shard; ++c)
+	const std::set<CheckpointId> &written = l.run->cps.written();
+	for (auto c = written.lower_bound(l.run->cps.id(res.shard, 0)); c != written.end() && c->shard == res.shard; ++c)
 		consider(c->step);
 	for (const auto *p : snapshots_held(l, res.shard))
 		consider(p->first.step);

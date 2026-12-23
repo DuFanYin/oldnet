@@ -258,10 +258,8 @@ struct ComputeSide {
 	virtual void snapshot(const RunId &run, uint32_t kv_cache_version) = 0;	// asked between steps; then Node::snapshot_ready
 	// a KV cache put in place, of n_past positions: the one before goes, and its step being computed with it
 	virtual void restore(const RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) = 0;
-	// load shard, which this node's storage holds, as load epoch `load_epoch`: every KV cache goes; then Node::loaded.
-	// A failed loaded may also come after one that said it was done: the shard cannot be computed here (a shard of a
-	// stage that reads tables whose rows none of the nodes that hold them gives: Layout::holds_tables), as if it had not
-	// loaded
+	// load shard, which this node's storage holds, as load epoch `load_epoch`: every KV cache goes; then Node::loaded,
+	// once: done, or failed (the storage does not hold the shard after all, or its read failed: it is pulled again)
 	virtual void load(int shard, uint32_t load_epoch) = 0;
 	// the bytes of shard's weights as a storage holds them (the model's, known before any shard loads): what a node
 	// pulls of the nodes that hold it, in ranges (W(q, r)), when its own storage does not

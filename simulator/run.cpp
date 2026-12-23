@@ -711,6 +711,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	r.take_overs = c.take_overs;
 	r.needless = oracle.needless.size();
 	r.admissions = c.admissions;
+	r.checkpoints_completed = c.checkpoints_completed;
 	r.rows_remote = sim.world.rows_remote;
 	// what the user saw of each request: each token when its requester had it, from when it sent the request
 	for (const auto &[k, ref] : sim.world.refs) {

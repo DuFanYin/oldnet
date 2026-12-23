@@ -94,10 +94,12 @@ public:
 	// ... whether its memory has a value of the lane's request, whole; whether the coordinator would have it elsewhere
 	bool has(int k, const Name &n) const { return held(lanes_[(size_t)k], n) != nullptr; }
 	bool leaving() const { return wished() != res.shard; }
-	// What it did: the attempts it started as the coordinator, the requests it admitted, the shards it left for another,
-	// the coordinator's role taken over; datagrams in and out, the bytes out; the pieces that came, and of them those of
-	// what it held or no longer asked. Each named once, in NODE_COUNTS; each() gives every one with its name
-#define NODE_COUNTS(X) X(recomputations) X(admissions) X(moves) X(take_overs) X(datagrams_in) X(datagrams_out) X(bytes_out) X(pieces_in) X(pieces_unused)
+	// What it did: the attempts it started as the coordinator, the requests it admitted, the checkpoints it completed, the
+	// shards it left for another, the coordinator's role taken over; datagrams in and out, the bytes out; the pieces that
+	// came, and of them those of what it held or no longer asked. Each named once, in NODE_COUNTS; each() gives every one
+	// with its name
+#define NODE_COUNTS(X) \
+	X(recomputations) X(admissions) X(checkpoints_completed) X(moves) X(take_overs) X(datagrams_in) X(datagrams_out) X(bytes_out) X(pieces_in) X(pieces_unused)
 	struct Counts {
 #define X(n) uint64_t n = 0;
 		NODE_COUNTS(X)
@@ -136,7 +138,7 @@ private:
 	// process's: where a value goes follows from its name, and what is of no request here has nowhere to go
 	// ---- the process's (its life: Evidence::life)
 	Residence res;			// its shard, and that shard's weights
-	Checkpoints cps;			// its storage's
+	CheckpointsFound checkpoints_found;	// its storage's as the process started, of no run of this process yet
 	Fetch weights_in;		// the ranges of the weights it pulls (Residence::lacked), asked of others
 	Give weights_out;		// ranges of the shards its storage holds, asked by others
 	Values weights_read{ true };	// ... those read of it, held while they are asked for
@@ -263,7 +265,11 @@ private:
 		Wanted wanted;
 		Give out;
 		Work work;
-		Run(const RunId &id, const Attempt &attempt, uint32_t version) : id(id), work(attempt, version) {}
+		Checkpoints cps;	// its checkpoints in the node's storage: dropped with it (tell)
+		Run(const RunId &id, int32_t lane, const Admission &admission, const Attempt &attempt, uint32_t version)
+			: id(id), work(attempt, version), cps(lane, admission)
+		{
+		}
 	};
 
 	// ---- the lanes
@@ -373,7 +379,7 @@ private:
 	void answer_kv_cache_ask(Lane &l, int32_t from, const Ask &a, const Awaited &wait);
 
 	// ---- node_copies.cpp: a shard's checkpoints kept off it, by the nodes whose storage holds its weights
-	// (Settings::checkpoint_copies)
+	// (Terms::checkpoint_copies)
 	bool keeps_copies_of(int32_t q) const;	// of shard q's checkpoints
 	std::vector<int32_t> copied_steps(const Lane &l) const;	// ... those of these steps
 	void want_copies(const Lane &l, std::vector<Want> &out) const;
@@ -446,7 +452,7 @@ private:
 	void made_for(Give &g, Values &v, const Name &n, std::vector<char> &&bytes, uint64_t used);
 	void not_made_for(Give &g, Values &v, const Name &n, const uint64_t *used);
 
-	// ---- node_slices.cpp: all-reduces in slices (Settings::allreduce_slices)
+	// ---- node_slices.cpp: all-reduces in slices (Terms::allreduce_slices)
 	bool sliced(const Lane &l, int sg, uint8_t j, int32_t i) const;
 	std::optional<std::vector<char>> slice_held(const Lane &l, const Name &n) const;	// a slice it holds, or cuts of what it holds
 	void want_slices(const Lane &l, std::vector<Want> &out, const Round &a) const;

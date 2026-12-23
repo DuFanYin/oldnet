@@ -76,7 +76,7 @@ bool Node::makes_on_demand(const Lane &l, const Name &n) const
 	case Kind::part: return n.round == head_round && n.at == res.shard && !layout.last_stage(res.shard) && run.req && n.step < run.steps.L();
 	case Kind::rows: return run.req && layout.holds_tables(id, n.at) && n.step < run.steps.L();
 	case Kind::snapshot:
-		return n.round != packed_round && n.by == id && (stores(l, n.at, n.step) || cps.puts(CheckpointId{ l.k, l.told.admission, n.at, n.step }));
+		return n.round != packed_round && n.by == id && (stores(l, n.at, n.step) || run.cps.puts(n.at, n.step));
 	default: return false;
 	}
 }
@@ -258,7 +258,7 @@ void Node::checkpoint_read_done(const CheckpointId &c, bool ok, std::vector<char
 	if (ok)
 		made_for(g, l->run->values, n, std::move(data), h ? h->used : job != g.jobs.end() ? job->second.used : 0);
 	else {
-		cps.unreadable(c);
+		l->run->cps.unreadable(c, store);
 		not_made_for(g, l->run->values, n, nullptr);
 	}
 	settle();

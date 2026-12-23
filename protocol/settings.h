@@ -124,12 +124,16 @@ struct Terms {
 	Link link;			// the link's profile: what all go by where all must judge alike (whether an all-reduce
 					// goes in slices), whatever each measures of its own
 	RequestTerms request;		// ... of every request, for now
+	// The two optimizations whose judgment is every node's alike: whether an all-reduce goes in slices where they end it
+	// sooner (what a value is named and who makes it); whether a shard's checkpoints are kept off it too (the coordinator
+	// completes one by the copies, the nodes that keep them go by the same). Off, a request is as right and only slower
+	bool allreduce_slices = true, checkpoint_copies = true;
 };
 
-// The switches: one an optimization, each off leaves a request as right and only slower
+// The switches: one an optimization, a node's own (another's may be otherwise), each off leaves a request as right and
+// only slower
 struct Switches {
-	bool catch_up = true, asks_kept = true, allreduce_slices = true, parity = true, asked_once = true, last_window_once = true,
-	     checkpoint_copies = true;
+	bool catch_up = true, asks_kept = true, parity = true, asked_once = true, last_window_once = true;
 };
 
 // The timetable: every "how long" and "how fast" of the protocol, and nothing of its state. The group's numbers are

@@ -1,4 +1,4 @@
-// All-reduces in slices (Switches::allreduce_slices): an all-reduce goes in slices where they end it sooner on a node's
+// All-reduces in slices (Terms::allreduce_slices, the group's): an all-reduce goes in slices where they end it sooner on a node's
 // link up than the partial sums whole. Whole, a node gives its part to each of the stage's other shards (the handoff's:
 // the next stage's) and adds theirs; in slices, a slice of it to each, and its slice of the sum, the own bytes first, to
 // each other: a P-th of the bytes on each link. The same sum either way (protocol/reduce.h): without slices every
@@ -11,11 +11,11 @@
 namespace protocol {
 
 // An all-reduce goes in slices where they end it sooner than the partial sums whole, by more than the trip they add.
-// Only what is added, a word a slice at least; never the head's. Every node judges it alike: of the settings, the
+// Only what is added, a word a slice at least; never the head's. Every node judges it alike: of the group's terms, the
 // layout and the request
 bool Node::sliced(const Lane &l, int sg, uint8_t j, int32_t i) const
 {
-	if (j == head_round || !switches.allreduce_slices)
+	if (j == head_round || !terms.allreduce_slices)
 		return false;
 	const AllreduceBytes a = round_bytes(l, sg, j, i);
 	return graph.in_slices(terms.link, j, a.own + a.added, a.own);

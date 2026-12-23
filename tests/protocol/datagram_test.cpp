@@ -24,7 +24,7 @@ Datagram full()
 	d.self = Self{ 300, true, false, true, 5, 4000000 };
 	Section s;
 	s.lane = 1;
-	s.told = Told{ Admission{ 4, r1 }, true, 12, 8, Attempt{ 3, 8 }, 10 };
+	s.told = Told{ Admission{ 4, r1 }, true, 12, 8, 16, Attempt{ 3, 8 }, 10 };
 	LaneRecord &r = s.rec;
 	r.attempt = Attempt{ 3, 8 };
 	r.cache = 11;
@@ -59,25 +59,45 @@ TEST(datagram_round_trip)
 	d.piece = piece_at(part_name(r1, 300, 41, 12), std::vector<char>(5000, 'x'), 4480);
 	CHECK(d.piece->bytes.size() == 520 && d.piece->total == 5000);
 	CHECK(decode(encode(d), back) && back == d);
-	// with a lane whose storage holds the most it says of (eight checkpoints), a whole piece fits a datagram; what its
-	// header takes is as reckoned
+	// a record's checkpoints: steps of different shards, more than a byte's bits of shards
+	std::vector<std::pair<int32_t, int32_t>> &stored = d.sections[0].rec.stored;
+	stored = { { 3, 40 }, { 300, 40 }, { 301, 40 }, { 300, 8 }, { 305, 24 } };
+	for (int32_t q = 310; q < 320; q++)
+		stored.emplace_back(q, 23);
+	CHECK(decode(encode(d, group), group, back) && back == d);
+	// with a lane whose record tells of the most checkpoints it may (stored_most: of each step, every shard its
 	// storage holds) and of the most it made before (made_most), a whole piece fits a datagram; what its header takes
 	// is as reckoned
 	d.guests.clear();
 	d.holders.clear();
 	d.sections.resize(1);
 	d.sections[0].rec.made.assign(made_most, Made{ 299, 8, 9 });
-	d.sections[0].rec.stored.assign(8, { 300, 8 });
+	stored.clear();
 	RequestTerms terms;	// 16 steps in flight and a checkpoint every 16: 4 + 1 steps stored, of 6 shards each
 	terms.steps_in_flight = terms.checkpoint_every = 16;
+	for (int c = stored_steps_most(layout, terms); c > 0; c--)
+		for (int32_t q = 300; q <= 300 + layout.store; q++)
+			stored.emplace_back(q, 8 * c);
+	CHECK(stored.size() == stored_most(layout, terms) && stored.size() == 30);
 	d.piece = piece_at(part_name(r1, 300, 41, 12), std::vector<char>(5000, 'x'), 0);
 	CHECK(d.piece->bytes.size() == piece_bytes && encode(d).size() <= datagram_bytes);
+	CHECK(decode(encode(d, group), group, back) && back == d);
 	Datagram head = d;
 	head.piece.reset();
 	CHECK(header_size(head) <= header_most && header_size(head) == encode(d).size() - piece_bytes);
+	// ... whatever the terms: checkpoints a step apart with many steps in flight, a record tells of as many as fit
+	const RequestTerms close{ 16, 32, 1 };
+	CHECK(stored_steps_most(layout, close) == 18 && stored_bytes_of((size_t)layout.store + 1, 18) <= stored_room);
+	stored.clear();
+	for (int c = stored_steps_most(layout, close); c > 0; c--)
+		for (int32_t q = 300; q <= 300 + layout.store; q++)
+			stored.emplace_back(q, c);
+	head = d;
+	head.piece.reset();
+	CHECK(stored.size() == stored_most(layout, close) && header_size(head) <= header_most && encode(d, group).size() <= datagram_bytes);
+	CHECK(decode(encode(d, group), group, back) && back == d);
 	const Datagram f = full();
 	CHECK(header_size(f) == encode(f).size() + name_bytes + 12);	// room for a piece's header
-	CHECK(section_size(f.sections[0]) == section_size(f.sections[1]) + 2 * 8);
 	// two shards; a count, a step and its bits; what it made before a KV cache it let go of
 	CHECK(section_size(f.sections[0]) == section_size(f.sections[1]) + 2 * 4 + 1 + 4 + 1 + 12);
 }
@@ -188,7 +208,7 @@ TEST(datagram_request)
 TEST(told_join)
 {
 	const RequestId r2{ 642, 1 };
-	Told a{ Admission{ 3, r2 }, true, 9, 8, Attempt{ 2, 8 }, 12 }, b{ Admission{ 4, r1 }, false, 1, EMPTY, Attempt{}, EMPTY };
+	Told a{ Admission{ 3, r2 }, true, 9, 8, 8, Attempt{ 2, 8 }, 12 }, b{ Admission{ 4, r1 }, false, 1, EMPTY, EMPTY, Attempt{}, EMPTY };
 	CHECK(!Told{}.live() && !a.live() && b.live());
 	Told ab = a, ba = b;
 	ab.join(b);
@@ -203,12 +223,21 @@ TEST(told_join)
 	d.collected = 5;
 	d.attempt = Attempt{ 1, EMPTY };
 	d.watermark = 7;
+	d.completing = 18;
 	e.done = true;
 	e.completed = 2;
+	e.completing = 2;
 	e.attempt = Attempt{ 2, 2 };
 	e.watermark = 3;
 	Told de = d, ed = e;
 	de.join(e);
 	ed.join(d);
 	CHECK(de == ed && de.done && de.collected == 5 && de.completed == 2 && de.attempt == (Attempt{ 2, 2 }) && de.watermark == 3);
+	CHECK(de.completing == 18);	// the checkpoint being completed: the later one named
 }
+	for (int k = 0; k < 13; k++) {
+		else if (k == 10)
+		else if (k == 11)
+			t.allreduce_slices = false;	// the two optimizations every node judges alike
+		else
+			t.checkpoint_copies = false;

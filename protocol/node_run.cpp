@@ -38,16 +38,31 @@ LaneRecord Node::make_record(const Lane &l) const
 	LaneRecord r = work_record(l);
 	r.tokens = l.run->tokens_to;
 	r.prompt = l.run->req.has_value();
-	// the request's: the completed one and the attempt's start first (a new attempt starts from them), then the latest
-	for (const CheckpointId &c : cps.written())
-		if (c.lane == l.k && c.admission == l.told.admission)
-			r.stored.emplace_back(c.shard, c.step);
-	auto first = [&](const std::pair<int32_t, int32_t> &a) { return a.second == l.told.completed || a.second == l.told.attempt.start; };
+	// the request's: the completed one and the attempt's start first (a new attempt starts from them) with the one being
+	// completed (the coordinator completes it by what is said of it), then the latest; a step with every shard its
+	// storage holds of it, or not at all (LaneRecord::stored), so the steps that fit
+	for (const CheckpointId &c : l.run->cps.written())
+		r.stored.emplace_back(c.shard, c.step);
+	auto first = [&](const std::pair<int32_t, int32_t> &a) {
+		return a.second == l.told.completed || a.second == l.told.attempt.start || a.second == l.told.completing;
+	};
 	std::sort(r.stored.begin(), r.stored.end(), [&](const auto &a, const auto &b) {
 		return first(a) != first(b) ? first(a) : a.second != b.second ? a.second > b.second : a.first < b.first;
 	});
-	if (r.stored.size() > 8)
-		r.stored.resize(8);
+	const size_t steps_most = (size_t)stored_steps_most(layout, l.terms), most = stored_most(layout, l.terms);
+	size_t told = 0, steps = 0;	// of the first `steps` steps
+	std::vector<int32_t> shards;	// ... the shards they name
+	while (told < r.stored.size() && steps < steps_most) {
+		size_t end = told;
+		for (; end < r.stored.size() && r.stored[end].second == r.stored[told].second; end++)
+			if (std::find(shards.begin(), shards.end(), r.stored[end].first) == shards.end())
+				shards.push_back(r.stored[end].first);
+		if (end > most || stored_bytes_of(shards.size(), steps + 1) > stored_room)
+			break;
+		told = end;
+		steps++;
+	}
+	r.stored.resize(told);
 	return r;
 }
 
@@ -344,7 +359,7 @@ void Node::retain(Lane &l)
 
 bool Node::stores(const Lane &l, int32_t q, int32_t step) const
 {
-	return cps.holds(CheckpointId{ l.k, l.told.admission, q, step });
+	return l.run->cps.holds(q, step);
 }
 
 // The KV cache it is to take, on its shard: a node that holds the coordinator's role computes no step, so it has no
@@ -404,7 +419,7 @@ bool Node::save(Lane &l)
 		return false;
 	const int32_t c = work.kv.cache;
 	const bool checkpoint = checkpoint_to_store(l, res.shard, c) && !stores(l, res.shard, c) && !snapshot_held(l, res.shard, c) &&
-				std::none_of(cps.putting().begin(), cps.putting().end(), [&](const CheckpointId &p) { return p.lane == l.k && p.shard == res.shard; });
+				std::none_of(l.run->cps.putting().begin(), l.run->cps.putting().end(), [&](const CheckpointId &p) { return p.shard == res.shard; });
 	if (!checkpoint && !packing_wanted(l))
 		return false;
 	work.kv.snapshotting = true;
@@ -451,10 +466,11 @@ void Node::store_snapshots(Lane &l)
 		qs.insert(res.shard);
 	for (int32_t q : qs)
 		for (const auto *p : snapshots_held(l, q)) {
-			const CheckpointId c{ l.k, l.told.admission, q, p->first.step };
-			if (!checkpoint_to_store(l, q, c.step) || cps.holds(c) || cps.puts(c) || !store.checkpoint_room(0, p->second.bytes().size()))
+			Checkpoints &cps = l.run->cps;
+			const int32_t c = p->first.step;
+			if (!checkpoint_to_store(l, q, c) || cps.holds(q, c) || cps.puts(q, c) || !store.checkpoint_room(0, p->second.bytes().size()))
 				continue;
-			cps.put(c, std::vector<char>(p->second.bytes()), store);
+			cps.put(cps.id(q, c), std::vector<char>(p->second.bytes()), store);
 		}
 }
 
@@ -465,8 +481,7 @@ void Node::store_snapshots(Lane &l)
 // no one has asked for it for a few times what an answer takes
 bool Node::snapshot_needed(const Lane &l, const Name &n, const Values::Held &s) const
 {
-	const CheckpointId c{ l.k, l.told.admission, n.at, n.step };
-	if (checkpoint_to_store(l, n.at, n.step) && !cps.holds(c) && !cps.puts(c))
+	if (checkpoint_to_store(l, n.at, n.step) && !l.run->cps.holds(n.at, n.step) && !l.run->cps.puts(n.at, n.step))
 		return true;
 	if (n.at == res.shard && kv_cache_to_take(l).step == n.step)
 		return true;
@@ -480,7 +495,8 @@ bool Node::snapshot_needed(const Lane &l, const Name &n, const Values::Held &s) 
 
 void Node::checkpoint_written(const CheckpointId &c)
 {
-	cps.wrote(c);		// of a request over meanwhile, it goes as it settles (retain)
+	if (Lane *l = lane_of(c))	// (of a run over meanwhile it was dropped with the run, and is no one's)
+		l->run->cps.wrote(c);
 	settle();
 }
 

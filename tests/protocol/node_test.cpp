@@ -86,10 +86,10 @@ struct OneNode {
 	uint64_t t = 1000000;
 	Datagram said;		// what the coordinator says
 
-	explicit OneNode(const Layout &of = block_layout(2, 1, 5, 1), int id = 1, const Settings &s = {})
+	explicit OneNode(const Layout &of = block_layout(2, 1, 5, 1), int id = 1, const Settings &s = {}, const std::vector<StoredCheckpoint> &checkpointed = {})
 		: layout(of), coordinator(of.N - 1), set(verified(s)), node{ layout, set, id, net, compute, storage }
 	{
-		node.start(t, Life{ 1, 1 }, { id % layout.S });
+		node.start(t, Life{ 1, 1 }, { id % layout.S }, checkpointed);
 		node.input(t, Computed::loaded(compute.epoch, true));
 		said.from = coordinator;
 		said.self.role = true;
@@ -281,8 +281,40 @@ TEST(node_heads_part_is_of_the_shard_loaded)
 	CHECK(o.node.has(0, part_name(a, 0, head_round, 0)) && !o.node.has(0, part_name(a, 1, head_round, 0)));
 }
 
+// A node whose storage holds a shard's weights, not on that shard, copies the shard's checkpoint the coordinator names as
+// the one being completed (and the completed one): not one the low watermark is merely past, nor a later one, so that
+// every such node copies the same one until it is completed. Two stages of two shards, a storage holding two shards
+TEST(node_copies_the_checkpoint_being_completed)
+{
+	const Layout two = block_layout(2, 2, 9, 2);
+	OneNode o(two, 0);
+	int32_t q = -1;
+	for (int s : two.stores[0])
+		if (s != 0)
+			q = s;
+	CHECK(q > 0);
+	const RequestId a{ 9, 1 };
+	Told &told = o.said.sections[0].told;
+	told.admission = Admission{ 1, a };
+	told.watermark = 20;
+	o.said.sections[0].rec.stored = { { q, 0 }, { q, 16 } };	// what the coordinator's node's storage holds
+	o.hears();
+	o.piece(request_name(a), encode_request(Request{ a, 40, 8, { 11 } }));
+	const auto asks = [&](int32_t c) {
+		for (const auto &[to, d] : o.net.sent)
+			for (const Ask &k : d.asks)
+				if (k.name.kind == Kind::snapshot && k.name.at == q && k.name.step == c)
+					return true;
+		return false;
+	};
 	o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
+	CHECK(!asks(0) && !asks(16));
+	told.completing = 0;
+	o.hears();
 	o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
+	CHECK(asks(0) && !asks(16));
+}
+
 // A datagram that names what is none of the layout's values is none of the group's: not heard, whatever else it says
 TEST(node_hears_no_name_out_of_the_layout)
 {
@@ -304,12 +336,60 @@ TEST(node_hears_no_name_out_of_the_layout)
 	CHECK(o.node.counts().datagrams_in == before + 1 && o.node.told(0).live());
 }
 
-// A sum of a node that holds it, before a part that is only to be made. The same layout: node 2 at the head's
+// A node's record tells of a checkpoint step with every shard its storage holds of it, or not of the step: the
+// coordinator completes a checkpoint once every shard's is told of (View::advance), and a shard left out of a step is
+// one not stored. Three stages of three shards, a storage holding five shards at most (a node of shards 0 - 3 stores
+// those four, one of shards 4 - 8 those five); node 5's holds the request's checkpoints of its five shards after seven steps. Told the
+// completed one (24) and the attempt's start (8), it keeps those and the later ones, and its record tells of as many
+// steps as it may: those two first, then the latest
+TEST(node_record_tells_a_checkpoint_step_whole)
+{
+	const Layout layout = block_layout(3, 3, 22, 5);
+	const RequestId a{ 22, 1 };
+	const Admission admission{ 1, a };
+	const std::vector<int32_t> shards(layout.stores[5].begin(), layout.stores[5].end());
+	std::vector<StoredCheckpoint> checkpointed;
+	for (int32_t step : { 8, 24, 40, 56, 72, 88, 104 })
+		for (int32_t q : shards)
+			checkpointed.push_back(StoredCheckpoint{ CheckpointId{ 0, admission, q, step }, 0 });
 	Settings set;	// 16 steps in flight and a checkpoint every 16: a record tells of five steps at most
 	set.steps_in_flight = set.checkpoint_every = 16;
 	OneNode o(layout, 5, set, checkpointed);
+	Told &told = o.said.sections[0].told;
+	told.admission = admission;
+	told.collected = 110;
+	told.completed = 24;
+	told.attempt = Attempt{ 1, 8 };
+	told.watermark = 100;
+	o.hears();
 	CHECK(shards.size() == 5 && stored_steps_most(layout, RequestTerms{ set.retention_steps, set.steps_in_flight, set.checkpoint_every }) == 5);
+	std::vector<std::pair<int32_t, int32_t>> whole;
+	for (int32_t step : { 24, 8, 104, 88, 72 })
+		for (int32_t q : shards)
+			whole.emplace_back(q, step);
+	CHECK(o.node.record(0).stored == whole);
+	// ... and what it sends says the same
+	CHECK(!o.net.sent.empty() && !o.net.sent.back().second.sections.empty() && o.net.sent.back().second.sections[0].rec.stored == whole);
+	// A node moved from shard to shard holds each step's of other shards, so its record names more shards: it tells of
+	// as many steps as their bytes leave room for beside a piece (stored_room). Six shards a step, none twice: three steps
+	const Layout wide = block_layout(20, 16, 641, 5);
+	const Admission b{ 1, RequestId{ 641, 1 } };
+	std::vector<StoredCheckpoint> moved;
+	for (int32_t step : { 8, 24, 72, 88, 104 })
+		for (int32_t j = 0; j < 6; j++)
+			moved.push_back(StoredCheckpoint{ CheckpointId{ 0, b, step + j, step }, 0 });
 	OneNode p(wide, 5, set, moved);
+	p.said.sections[0].told = told;
+	p.said.sections[0].told.admission = b;
+	p.hears();
+	std::vector<std::pair<int32_t, int32_t>> three;
+	for (int32_t step : { 24, 8, 104 })
+		for (int32_t j = 0; j < 6; j++)
+			three.emplace_back(step + j, step);
+	CHECK(stored_bytes_of(18, 3) <= stored_room && stored_bytes_of(24, 4) > stored_room);
+	CHECK(p.node.record(0).stored == three);
+}
+
 // A sum of a node that holds it, and a part that is to be made soon. Two stages of two shards again: node 2 at the head's
 // all-reduce lacks the part of shard 3, of nodes 3 (its counterpart) and 7. Node 3 answers, at the step, its part not
 // made: the part is asked of it, and the sum of no one. Node 7 says its step is made, so it holds the sum: the part is

@@ -19,6 +19,7 @@ struct RunResult {
 	uint32_t recomputations = 0;				// attempts begun after the first, of every request
 	uint64_t needless = 0;					// ... that were not needed (Oracle::needless)
 	uint64_t moves = 0, take_overs = 0, admissions = 0, delivered = 0, hash = 0;
+	uint64_t checkpoints_completed = 0;			// of every request (Node::Counts)
 	uint64_t rows_remote = 0;				// steps whose rows of the tables came from another node
 	double bytes = 0;					// delivered
 };

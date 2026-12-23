@@ -117,7 +117,7 @@ const std::vector<Node::Want> &Node::wants_kept(Lane &l, const std::vector<Peers
 	Run &run = *l.run;
 	Wanted &w = run.wanted;
 	const Wanted::Key key{ run.req.has_value(), res.shard, res.loaded, role_.has_value(), l.told, run.work.kv.cache, run.work.kv.step ? run.work.kv.step->i : NONE,
-			       run.work.kv.step ? run.work.kv.step->waiting : -1, run.out.jobs_changed, cps.changes(), peers.placed };
+			       run.work.kv.step ? run.work.kv.step->waiting : -1, run.out.jobs_changed, run.cps.changes(), peers.placed };
 	const std::vector<Name> &held = run.held_changed;
 	const std::vector<Name> coming = std::exchange(run.in.noted, {});
 	bool other = false;

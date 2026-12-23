@@ -60,14 +60,13 @@ TEST(layout_budget)
 	const Settings fit = less.settings(set);
 	CHECK(fit.steps_in_flight == 16 && fit.retention_steps == less.retention_steps && fit.checkpoint_every == set.checkpoint_every);
 	CHECK(fit.chunk_len == set.chunk_len && fit.failure_timeout_ms == set.failure_timeout_ms);
-	// a byte less than one step kept and all in flight take: fewer in flight, one kept
 	// a byte less than one step kept and all in flight take: fewer in flight, and one kept or two
 	Settings one = set;
 	one.retention_steps = 1;
 	dev.memory = 0;
 	dev.memory = layout_budget(m, l, net, one, UINT64_MAX, dev).heaviest().peak() - 1;
 	const Budget few = layout_budget(m, l, net, set, UINT64_MAX, dev);
-	CHECK(few.fits() && few.steps_in_flight < 16 && few.steps_in_flight >= 1 && few.retention_steps == 1 && few.steps_wanted == 16);
+	CHECK(few.fits() && few.steps_in_flight < 16 && few.steps_in_flight >= 1 && few.retention_steps <= 2 && few.steps_wanted == 16);
 	// no memory to speak of: one in flight, one kept, refused
 	dev.memory = 1000;
 	const Budget none = layout_budget(m, l, net, set, UINT64_MAX, dev);

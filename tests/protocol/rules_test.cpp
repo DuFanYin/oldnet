@@ -134,27 +134,29 @@ TEST(rules_made_before_is_held)
 	CHECK(later.view({ took, moved, w.on(1, 1, 2) }).stalled(1));
 }
 
-// the checkpoint the coordinator may complete: the greatest every shard's storage holds, after the completed one and
-// before the tokens collected; an attempt's start, the completed checkpoint if every shard's is held
+// the checkpoint the coordinator names to be completed next: the latest every shard's storage holds, after the completed
+// one and before the tokens collected; with no copies kept, one every shard's storage holds is complete. An attempt's
+// start: the completed checkpoint if every shard's is held
 TEST(rules_checkpoints)
 {
 	World w;
 	auto a = w.on(0, 0, 3), b = w.on(1, 1, 2);
 	a.lane.stored = { { 0, 0 }, { 0, 2 } };
 	b.lane.stored = { { 1, 0 } };
-	CHECK(w.view({ a, b }).advance(false) == 0);
+	const auto stored = [&](bool copies = false) { return w.view({ a, b }).checkpoints(copies); };
+	CHECK(stored().latest(EMPTY) == 0 && stored().of_every_shard(0) && stored().complete(0) && !stored().of_every_shard(2) && !stored().complete(2));
 	b.lane.stored.push_back({ 1, 2 });
-	CHECK(w.view({ a, b }).advance(false) == 2);
+	CHECK(stored().latest(EMPTY) == 2 && stored().latest(0) == 2 && !stored().latest(2) && stored().complete(2) && stored().complete(0));
 	w.told.collected = 2;	// the token of step 2 not collected yet: a checkpoint after it waits
-	CHECK(w.view({ a, b }).advance(false) == 0);
+	CHECK(stored().latest(EMPTY) == 0 && !stored().of_every_shard(2));
 	w.told.completed = 0;
-	CHECK(!w.view({ a, b }).advance(false));
+	CHECK(!stored().latest(EMPTY) && !stored().of_every_shard(0));
 	CHECK(w.view({ a, b }).new_start() == 0);
 	b.lane.stored = { { 1, 2 } };	// shard 1's checkpoint of step 0 gone: the attempt starts from the empty KV cache
 	CHECK(w.view({ a, b }).new_start() == EMPTY);
 }
 
-// copies (Settings::checkpoint_copies): where a believed node whose storage holds a shard's weights is not on the shard
+// copies (Terms::checkpoint_copies): where a believed node whose storage holds a shard's weights is not on the shard
 // (it serves another, or holds the coordinator's role), a checkpoint is completed only once such a node stores the
 // shard's too: the shard goes to it once its own nodes are lost
 TEST(rules_checkpoint_copies)
@@ -163,17 +165,26 @@ TEST(rules_checkpoint_copies)
 	auto a = w.on(0, 0, 3), b = w.on(1, 1, 2), moved = w.on(2, 1, 2);	// node 2's storage holds shard 0; it serves shard 1
 	a.lane.stored = { { 0, 0 } };
 	b.lane.stored = { { 1, 0 } };
-	CHECK(w.view({ a, b, moved }).advance(false) == 0 && !w.view({ a, b, moved }).advance(true));
+	// every shard's storage holds it: it may be the one being completed; complete only with no copies kept
+	CHECK(w.view({ a, b, moved }).checkpoints(false).complete(0));
+	CHECK(w.view({ a, b, moved }).checkpoints(true).of_every_shard(0) && w.view({ a, b, moved }).checkpoints(true).latest(EMPTY) == 0);
+	CHECK(!w.view({ a, b, moved }).checkpoints(true).complete(0));
 	moved.lane.stored = { { 0, 0 } };
-	CHECK(w.view({ a, b, moved }).advance(true) == 0);
+	CHECK(w.view({ a, b, moved }).checkpoints(true).complete(0));
 	// ... every shard's stored by some believed node all the same, a copy as good as the shard's own
-	CHECK(w.view({ b, moved }).advance(true) == 0 && !w.view({ a, moved }).advance(true));
+	CHECK(w.view({ b, moved }).checkpoints(true).complete(0) && !w.view({ a, moved }).checkpoints(true).of_every_shard(0));
 	// with every node on a shard its storage holds, and with none of them believed: the shards' own alone
-	CHECK(w.view({ a, b }).advance(true) == 0 && w.view({ a, b, w.on(3, 1, 2) }).advance(true) == 0);
+	CHECK(w.view({ a, b }).checkpoints(true).complete(0) && w.view({ a, b, w.on(3, 1, 2) }).checkpoints(true).complete(0));
 	// the coordinator's node is off its home too
 	auto role = w.on(3, 1, 2);
 	role.self.role = true;
-	CHECK(!w.view({ a, b, role }).advance(true));
+	CHECK(!w.view({ a, b, role }).checkpoints(true).complete(0));
 	role.lane.stored = { { 1, 0 } };
-	CHECK(w.view({ a, b, role }).advance(true) == 0);
+	CHECK(w.view({ a, b, role }).checkpoints(true).complete(0));
+	// a later one every shard's storage holds, not copied yet: the next to be named, while the one before is complete
+	a.lane.stored.push_back({ 0, 16 });
+	b.lane.stored.push_back({ 1, 16 });
+	w.told.collected = 17;
+	const View::Checkpoints later = w.view({ a, b, role }).checkpoints(true);
+	CHECK(later.latest(0) == 16 && later.of_every_shard(16) && !later.complete(16) && later.complete(0));
 }
