@@ -50,6 +50,7 @@ void FakeCompute::compute(StepJob &&j)
 	r.job = std::move(j);
 	r.no = ++w.serial;
 	r.ready = true;
+	r.asked = r.wait_from = w.queue.now;
 	// a node of a stage that reads tables (the simulation's: stage 0) reads the step's rows of its storage first, its CPU
 	// free meanwhile, if it holds them; else they came with the step, of a node that does (R(g, i), protocol/names.h)
 	std::optional<uint64_t> rows;
@@ -237,6 +238,7 @@ void FakeCompute::stretch_done(uint32_t run_no, uint64_t step_no, uint64_t stret
 	const uint32_t allreduce = r.allreduce, kv_cache_version = r.job.kv_cache_version, epoch = load_epoch;
 	const int32_t step = r.job.step;
 	r.waiting = true;
+	r.wait_from = w.queue.now;
 	m.answer([this, epoch, run_no, kv_cache_version, step, allreduce, own = r.own, partial = std::move(partial),
 		  input = std::move(input)](Node &k) mutable {
 		if (allreduce == head_round)
@@ -346,6 +348,8 @@ void FakeCompute::sum_in(uint32_t run_no, uint32_t kv_cache_version, int32_t ste
 		return;
 	FakeStep &r = *rp;
 	r.waiting = false;
+	(allreduce == handoff_round ? r.waited_in : r.waited) += w.queue.now - r.wait_from;
+	r.waits += allreduce != handoff_round;
 	if (allreduce != head_round) {	// (the handoff's too: before the step's first stretch)
 		r.acc = mix64(r.acc, simulator::sum_said(sum, r.own, w.layout.P));
 		r.ready = true;
@@ -381,6 +385,10 @@ void FakeCompute::finish(uint32_t run_no)
 	kv.n_past = r.job.pos + r.job.T;
 	const uint32_t request = w.request_no(r.job.run.request);
 	if (w.account && m.id < w.layout.S) {	// (with several nodes a shard: those of the first node of each, which ask one another)
+		std::vector<World::StepTimes> &by_stage = w.step_times[{ request, r.job.step }];
+		by_stage.resize((size_t)w.layout.G);
+		by_stage[(size_t)w.layout.stage(shard)] = World::StepTimes{ r.asked, w.queue.now, r.waited_in, r.waited, r.waits, m.id };
+	}
 	auto ref = w.refs.find(request);	// bit for bit the KV cache of the request computed in one place
 	if (ref != w.refs.end() && r.job.step < (int32_t)ref->second.kv_cache_hash.size() && ref->second.kv_cache_hash[r.job.step][shard] != kv.hash) {
 		w.log(std::format("node {}: WRONG: request {} step {} on shard {}: the KV cache is not the reference's", m.id,

@@ -37,6 +37,8 @@ struct FakeComputeData {
 		bool cut = false;	// its stretch cut short by a step to go first: left ns of it to compute
 		uint64_t left = 0;
 		int32_t token = protocol::no_token;
+		uint64_t asked = 0, wait_from = 0, waited_in = 0, waited = 0;	// World::StepTimes
+		int waits = 0;
 	};
 	int shard = -1;
 	uint32_t load_epoch = 0;

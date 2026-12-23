@@ -47,6 +47,7 @@ struct Machine {
 		int from = 0;			// a datagram's sender
 		std::vector<char> d;
 		std::function<void()> fn;
+		uint64_t at = 0;		// when it came, where it waits for the core
 	};
 	device::CoreTimeline core;
 	std::deque<Pending> for_core;
@@ -70,7 +71,13 @@ struct Machine {
 	void protocol_call(std::function<void()> fn) { to_protocol(Pending{ Input::call, -1, {}, std::move(fn) }); }
 	void to_protocol(Pending &&p);
 	bool core_free() const { return for_core.empty() && core.free_at() <= w.queue.now && power == Power::up; }
-	uint64_t charge(uint64_t ns) { return core.high(w.queue.now, ns); }
+	uint64_t charge(uint64_t ns)
+	{
+		core_charged += ns;
+		return core.high(w.queue.now, ns);
+	}
+	// its core's high work over its lives, ns; and the inputs that waited for the core: how many, how long in all and at the most
+	uint64_t core_charged = 0, waited_n = 0, waited_ns = 0, waited_most = 0;
 	uint64_t sends(size_t n);	// n datagrams' work: when the first has left
 	void core_anew();
 	void drain_core();
@@ -84,6 +91,10 @@ struct Machine {
 		uint64_t most = 0;	// one input's instructions at the most
 	};
 	Work work[inputs];	// by Input
+	// ... and how an input's instructions spread: by Input, then by the octave (the inputs of 2^b instructions up to
+	// twice that; none under bucket 0's), how many inputs and their instructions. An average says nothing of a kind
+	// whose inputs are of two sorts, one tens of times the other
+	static constexpr int octaves = 40;
 	uint64_t spread[inputs][octaves][2] = {};
 	uint64_t charged_work = 0;	// what its core was charged for that work, ns: each input its kind's average (ProtocolWork)
 	uint64_t input_from = 0;	// the input being counted: its kind's instructions when it began

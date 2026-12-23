@@ -5,6 +5,7 @@
 // between sets of endpoints. The hosts on it (EndpointProcesses) say whether a process is there to take what comes.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -60,6 +61,7 @@ public:
 
 	uint64_t dropped = 0, to_unknown = 0, to_down = 0;
 	std::vector<uint64_t> up_busy;		// by endpoint: how long its link up carried what it sent, ns
+	std::function<void(int, int, const std::vector<char> &)> on_send;	// asked for: each datagram (from, to) as it is sent
 
 private:
 	const protocol::Layout &layout;

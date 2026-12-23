@@ -168,6 +168,12 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--fault" && i + 1 < args.size()) o.faults.push_back(args[++i]);
 		else if (a == "--only") o.only = i + 1 < args.size() ? args[++i] : "";
 		else if (a == "--verbose") o.verbose = true;
+		else if (a == "--account") o.account = true;
+		else if (a == "--account-node" && i + 3 < args.size()) {
+			o.account_node = std::stoi(args[++i]);
+			o.account_from = std::stod(args[++i]);
+			o.account_to = std::stod(args[++i]);
+		}
 		else if (a == "--protocol-cost") o.protocol_cost = num();
 		else if (a == "--twice") o.twice = true;
 		else if (a == "--suite") o.suite = true;

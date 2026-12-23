@@ -83,10 +83,10 @@ rows_ple 16
 row_ple_bytes 72
 rows_history 2
 # the protocol's work an input on this layout, instructions (not the model's: simulate --protocol-cost counted them on
-# this profile, with a quarter of the nodes killed and with none, the larger of the two)
-work_message 10100
-work_tick 387000
-work_call 217000
+# this profile with one node a shard, 321 nodes, a request of 4 tokens and no fault). With two a shard, 641 nodes, it
 # counted 41900, 70200 and 359100: a node asks a value of as many more nodes. A call for the link up (the last) is
 # of few nodes at a time, those that give a snapshot or a shard's weights
+work_message 40800
+work_tick 50100
+work_call 331600
 work_link 36000

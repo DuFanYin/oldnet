@@ -1,6 +1,7 @@
 #include "simulator/cluster/machine.h"
 
 #include <algorithm>
+#include <bit>
 
 #include "simulator/cluster/fake_model.h"
 
@@ -119,6 +120,7 @@ void Machine::to_protocol(Pending &&p)
 			w.after_event(*this);
 		return;
 	}
+	p.at = w.queue.now;
 	for_core.push_back(std::move(p));
 	drain_core();
 }
@@ -140,6 +142,9 @@ void Machine::on_core_turn(uint64_t at_life)
 	while (!for_core.empty() && power == Power::up && core.free_at() <= w.queue.now) {
 		Pending p = std::move(for_core.front());
 		for_core.pop_front();
+		waited_n++;
+		waited_ns += w.queue.now - p.at;
+		waited_most = std::max(waited_most, w.queue.now - p.at);
 		run(std::move(p));
 		if (w.after_event)
 			w.after_event(*this);
@@ -226,7 +231,11 @@ Machine::InProtocol::~InProtocol()
 		return;
 	m.count_to();
 	Work &k = m.work[(size_t)m.counting];
-	k.most = std::max(k.most, k.instructions - m.input_from);
+	const uint64_t n = k.instructions - m.input_from;
+	k.most = std::max(k.most, n);
+	uint64_t *s = m.spread[(size_t)m.counting][std::min(std::bit_width(n), octaves) - (n > 0)];
+	s[0]++;
+	s[1] += n;
 }
 
 Machine::Outside::Outside(Machine &m_) : m(m_)

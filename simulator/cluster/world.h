@@ -47,6 +47,15 @@ struct World {
 
 	// counted for the report
 	uint64_t rows_remote = 0, forgotten_answers = 0, last_work = 0;
+	// --account: of each step of each request, by stage, the step that ended last on a node of the stage: when its
+	// node's protocol asked it of the compute side and when it ended; of the time between, how long it waited for the
+	// stage before's handoff's sum and at its own all-reduces (the head's too), and at how many
+	struct StepTimes {
+		uint64_t asked = 0, ended = 0, waited_in = 0, waited = 0;
+		int waits = 0, node = -1;
+	};
+	bool account = false;
+	std::map<std::pair<uint32_t, int32_t>, std::vector<StepTimes>> step_times;	// by request and step: by stage
 	uint64_t checkpoints_refused = 0, read_back_ns = 0, incarnations_learnt = 0, storage_waited_ns = 0;
 
 	// the model on the layout. With several shards a stage, its all-reduces; the handoff: a stage before the last hands
