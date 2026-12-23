@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -169,15 +170,32 @@ public:
 			turns_next(x, e);
 		}
 	}
+	// The requesters taken as absent are known no more, but those keep(x) says to: all that is kept of one goes, its
+	// place among those asked and not answered with its entry (the one place an entry goes)
+	template <class Keep> void forget_absent_requesters(uint64_t now, Keep keep)
+	{
+		for (auto it = seen.lower_bound(nodes); it != seen.end();) {
+			const int32_t x = it->first;
+			judge_from(x, now);
+			if (absent(x, now) && !keep(x)) {
+				unanswered_endpoints.erase(x);
+				it = seen.erase(it);
+			} else
+				++it;
+		}
+	}
 	// d, not heard yet (heard), answers an ask its sender was taken as absent by, in the life it had: the network was cut,
-	// its process was not gone
-	bool refutes_absence(const Datagram &d, uint64_t now) const
+	// its process was not gone. What it gives: the time of this endpoint's clock its sender echoed last before; a
+	// datagram sent then came there and its answer back, so the network was not cut until then (0: no echo of it yet)
+	std::optional<uint64_t> refutes_absence(const Datagram &d, uint64_t now) const
 	{
 		auto it = seen.find(d.from);
 		if (it == seen.end())
-			return false;
+			return std::nullopt;
 		const Entry &e = it->second;
-		return e.asked != 0 && d.echo.t >= e.asked && time_unanswered(e, now) > timeout && e.theirs.t != 0 && e.theirs.life == d.stamp.life;
+		if (e.asked != 0 && d.echo.t >= e.asked && time_unanswered(e, now) > timeout && e.theirs.t != 0 && e.theirs.life == d.stamp.life)
+			return e.echo;
+		return std::nullopt;
 	}
 	// a datagram heard of d.from at `now`, its echo this endpoint's (own_echo): of what it says of itself, and of each
 	// lane, the newest by its echo (then its own stamp) stands; an echo of an ask's stamp or a later one answers the ask
@@ -262,12 +280,15 @@ public:
 		}
 		return out;
 	}
-	// every node taken as absent is as one never asked: what it was judged by is void (refutes_absence). Them
-	std::vector<int32_t> forget_absences(uint64_t now)
+	// The nodes taken as absent by a silence the network's cut may have had a part in are as ones never asked: what they
+	// were judged by is void. connected_until: the network was not cut until then (refutes_absence); a node whose
+	// timeout had run out by then was silent that long while others answered, and stays absent. 0: nothing is known of
+	// when, and every one is void (a coordinator told what another decided: Node::hear_told). Them
+	std::vector<int32_t> forget_absences(uint64_t now, uint64_t connected_until = 0)
 	{
 		std::vector<int32_t> out;
 		for (auto &[x, e] : seen)
-			if (x < nodes && time_unanswered(e, now) > timeout) {
+			if (x < nodes && time_unanswered(e, now) > timeout && e.asked + timeout >= connected_until) {
 				e.asked = e.last_ask = 0;
 				e.asks_since = 0;
 				unanswered_endpoints.erase(x);

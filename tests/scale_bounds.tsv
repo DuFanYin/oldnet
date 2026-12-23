@@ -13,7 +13,6 @@ protocol/peers.h	-	const int32_t mine = order_of(id, layout.N);	number	its place
 protocol/peers.h	-	out.push_back(at_order(k, layout.N));	number	the order_asked nodes before it in the order, by their places
 protocol/peers.h	-	if (x != id && !ev.absent(x, now) && (c < 0 || order_of(x, layout.N) < order_of(c, layout.N)))	number	the places of the coordinators heard
 protocol/node.cpp	Node::next	if (c >= 0 && order_of(c, layout.N) < order_of(id, layout.N)) {	number	a coordinator's place against its own
-protocol/node.cpp	Node::forget_requesters	for (auto it = ev.seen.lower_bound(layout.N); it != ev.seen.end();) {	number	the requesters it heard: requesters_heard at most
 protocol/node.cpp	Node::hear	const auto first = peers.ev.seen.lower_bound(layout.N);	number	the requesters it heard, after the nodes: requesters_heard at most
 protocol/role.h	-	const uint64_t every = std::max<uint64_t>(1, ev.timeout / 2 / (uint64_t)layout.N);	poll	the coordinator's polls: each node once a half timeout, spread over it
 protocol/role.h	-	for (; poll_time + every <= now && k < layout.N; k++) {	poll	the polls due since the last tick
@@ -29,3 +28,4 @@ protocol/requester.cpp	Requester::coordinator	if (best < 0 || order_of(x, layout
 protocol/requester.cpp	Requester::first_nodes	for (int32_t k = 0; k < layout.N && (int)out.size() < most; k++)	requester	none heard: the first nodes in the order not absent, order_asked of them; with fewer, those absent in turn
 protocol/requester.cpp	Requester::first_nodes	if (const int32_t x = at_order(k, layout.N); !ev.absent(x, now))	requester	... the node in place k
 protocol/requester.cpp	Requester::first_nodes	if (const int32_t x = (int32_t)((told_times * (uint32_t)most + (uint32_t)k) % (uint32_t)layout.N); ev.absent(x, now))	requester	... the absent ones, others each time
+protocol/requester/requester.cpp	Requester::first_nodes	if (const int32_t x = (int32_t)((period * (uint32_t)most + (uint32_t)k) % (uint32_t)layout.N); ev.absent(x, now))	requester	... the absent ones, others each time

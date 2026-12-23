@@ -145,7 +145,6 @@ void Node::hear(Datagram &&d)
 		else if (s.lane < lanes_.size())
 			hear_told(lanes_[s.lane], s.told);
 	// a requester more than it keeps what they said of: it is heard again once another is forgotten
-		const bool cut_off = node && ev.refutes_absence(d, now);
 	const auto first = peers.ev.seen.lower_bound(layout.N);
 	if (node || peers.ev.seen.count(d.from) || std::distance(first, peers.ev.seen.end()) < terms.requesters_heard) {
 		const std::optional<uint64_t> cut_off = node ? peers.ev.refutes_absence(d, now) : std::nullopt;	// the network not cut until then
@@ -177,10 +176,10 @@ void Node::hear(Datagram &&d)
 			note_made(d.from);
 		}
 		// one taken as absent answers, its process the same: the network was cut, and those judged absent meanwhile may
-		// be there too. Each is as one never asked: the coordinator asks it at once, and what it decides waits for its
+		// be there too (one whose timeout had run out while that node still answered was not judged by the cut, and
+		// stays). Each is as one never asked: the coordinator asks it at once, and what it decides waits for its
 		// answer, or a timeout again (Evidence::settled)
 		if (cut_off)
-			for (int32_t x : ev.forget_absences(now)) {
 			for (int32_t x : peers.ev.forget_absences(now, *cut_off)) {
 				peers.changed.push_back(Peers::Changed{ x });
 				if (role_)
@@ -255,13 +254,9 @@ void Node::note_made(int32_t x)
 // the lane is free (admit)
 void Node::forget_requesters()
 {
-	for (auto it = ev.seen.lower_bound(layout.N); it != ev.seen.end();) {
-		const int32_t x = it->first;
-		ev.judge_from(x, now);
-		const bool in_lane = std::any_of(lanes_.begin(), lanes_.end(), [&](const Lane &l) { return l.told.live() && l.told.request().requester == x; });
-		it = ev.absent(x, now) && !in_lane ? ev.seen.erase(it) : std::next(it);
-	}
 	peers.ev.forget_absent_requesters(now, [&](int32_t x) {
+		return std::any_of(lanes_.begin(), lanes_.end(), [&](const Lane &l) { return l.told.live() && l.told.request().requester == x; });
+	});
 }
 
 // at each poll period: a node of its shard; a coordinator it has not heard of lately (to be heard again or found absent;

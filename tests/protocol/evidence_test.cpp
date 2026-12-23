@@ -141,15 +141,50 @@ TEST(evidence_absence_refuted)
 		CHECK(!ev.refutes_absence(d, now - 1));				// within the timeout
 		CHECK(!ev.refutes_absence(from(1, 20, 900, 0), now));		// an echo of a stamp before the ask: no answer to it
 		CHECK(!ev.refutes_absence(from(3, 30, 1000, 0), now));		// of one not taken as absent
-		CHECK(ev.refutes_absence(d, now) == !restarted);
+		CHECK(ev.refutes_absence(d, now).has_value() == !restarted);
 		if (restarted)
 			continue;
+		CHECK(ev.refutes_absence(d, now) == 100u);	// what it echoed last before: the network was not cut until then
 		CHECK(ev.heard(d, any_time));
 		CHECK(ev.forget_absences(now) == (std::vector<int32_t>{ 2 }));	// node 1 has answered; the requester is none of them
 		CHECK(!ev.absent(1, now) && !ev.absent(2, now) && ev.seen.at(2).asked == 0 && ev.ask_due(2, now) && ev.absent(12, now));
 		CHECK(!ev.settled(0, now + T));	// asked anew, each has its timeout again
 		ev.asking(2, now);
 		CHECK(!ev.absent(2, now + T) && ev.absent(2, now + T + 1));
+	}
+}
+
+// ... but one taken as absent before the cut stays so: its timeout had run out while the node whose absence is refuted
+// still answered, so the cut had no part in its silence. Node 4 does not answer from 500 on; node 1 answers an ask of
+// 5000, a timeout later and more; then nodes 1 and 2 answer no more, and node 1 is heard again in the life it had. Node
+// 2 was judged meanwhile and is as never asked; node 4 is absent still. With nothing known of when (a coordinator told
+// what another decided), every one is void
+TEST(evidence_absence_before_the_cut_stands)
+{
+	for (bool known : { true, false }) {
+		Evidence ev(times, link, 10, 1);
+		for (int32_t x : { 1, 2, 4 }) {
+			ev.asking(x, 100);
+			CHECK(ev.heard(from(x, 10, 100, 0), any_time));
+		}
+		ev.asking(4, 500);
+		ev.asking(1, 500 + T + 500);
+		CHECK(ev.heard(from(1, 20, 500 + T + 500, 0), any_time));
+		for (int32_t x : { 1, 2 })
+			ev.asking(x, 500 + T + 700);
+		const uint64_t now = 500 + T + 701 + T;
+		CHECK(ev.absent(1, now) && ev.absent(2, now) && ev.absent(4, now));
+		const Datagram d = from(1, 30, 500 + T + 700, 0);
+		const std::optional<uint64_t> until = ev.refutes_absence(d, now);
+		CHECK(until == 500 + T + 500);
+		CHECK(ev.heard(d, any_time));
+		if (known) {
+			CHECK(ev.forget_absences(now, *until) == (std::vector<int32_t>{ 2 }));
+			CHECK(!ev.absent(1, now) && !ev.absent(2, now) && ev.absent(4, now) && ev.seen.at(4).asked == 500);
+		} else {
+			CHECK(ev.forget_absences(now) == (std::vector<int32_t>{ 2, 4 }));
+			CHECK(!ev.absent(2, now) && !ev.absent(4, now));
+		}
 	}
 }
 
@@ -164,6 +199,18 @@ TEST(evidence_requester)
 	ev.judge_from(12, 500 + T);	// judged already: from the first
 	CHECK(ev.seen.at(12).asked == 101 + T && !ev.absent(12, 101 + 2 * T) && ev.absent(12, 102 + 2 * T));
 	CHECK(ev.heard(from(12, 6, 200 + T, 0), any_time) && ev.seen.at(12).asked == 0 && ev.fresh(12, 102 + 2 * T));
+	// one taken as absent is known no more, but one that is to be kept: and one that was asked by a datagram and never
+	// answered is no more among those whose asks are repeated (its entry gone, the repeating would look it up)
+	ev.asking(12, 300 + T);
+	ev.asking(13, 300 + T);
+	int asked = 0;
+	ev.repeat_unanswered_asks(300 + T + A, [&](int32_t) { asked++; });
+	CHECK(asked == 2 && ev.absent(12, 301 + 2 * T) && ev.absent(13, 301 + 2 * T));
+	ev.forget_absent_requesters(301 + 2 * T, [](int32_t x) { return x == 13; });
+	CHECK(!ev.seen.count(12) && ev.seen.count(13));
+	asked = 0;
+	ev.repeat_unanswered_asks(301 + 2 * T, [&](int32_t) { asked++; });
+	CHECK(asked == 0);
 }
 
 // lives: node 5's device restarts, its clock back near its start, its incarnation one more: its stamps of the new life
