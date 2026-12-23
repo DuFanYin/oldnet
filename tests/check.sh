@@ -1,7 +1,12 @@
 #!/bin/bash
-# tests/check.sh [--model] [--local] [-P N] <name> [<base dir>]: the whole check of a change, run inside the
+# tests/check.sh [--quick] [--model] [--local] [-P N] <name> [<base dir>]: the whole check of a change, run inside the
 # container from anywhere (it works from the repository's root). Output under runs/check/<name>/; one line a
 # step on stdout; exit 0 only if every step passed.
+#   --quick:  a change's check in a few minutes, between whole ones: build/ built on as it is (not from empty), ctest,
+#             the simulation's small runs in place of its standard outputs (small: tests/sim_small.sh into
+#             runs/check/<name>/small/, each run meeting its own verdict; with <base dir>, another quick check's
+#             small/ or sim_small.sh's out dir, each output the same as the base's, byte for byte), layers, scale and
+#             specnames. No mutants, no Python's checks, no emulator's
 #   build     build/ made again from empty: it must build with no warning
 #   ctest     the unit tests and the simulation's scenarios
 #   sims      the simulation's 14 standard outputs (tests/sim_outputs.sh, N at once, 6 unless given), into
@@ -37,9 +42,10 @@
 #             reference's
 ulimit -c 0
 set -u
-model=0 local=0 P=6 args=()
+quick=0 model=0 local=0 P=6 args=()
 while [ $# -gt 0 ]; do
 	case $1 in
+	--quick) quick=1 ;;
 	--model) model=1 ;;
 	--local) local=1 ;;
 	-P) P=$2; shift ;;
@@ -49,7 +55,7 @@ while [ $# -gt 0 ]; do
 	shift
 done
 if [ ${#args[@]} -lt 1 ] || [ ${#args[@]} -gt 2 ]; then
-	echo "usage: tests/check.sh [--model] [--local] [-P N] <name> [<base dir>]" >&2
+	echo "usage: tests/check.sh [--quick] [--model] [--local] [-P N] <name> [<base dir>]" >&2
 	exit 2
 fi
 name=${args[0]}
@@ -78,8 +84,8 @@ by_rc() {
 	fi
 }
 
-# build: from an empty build/, no warning (the compiler's or CMake's)
-rm -rf build
+# build: from an empty build/ (--quick: on as it is), no warning (the compiler's or CMake's)
+[ $quick -eq 1 ] || rm -rf build
 { cmake -S . -B build && cmake --build build -j16; } > "$O/build.out" 2>&1
 rc=$?
 warnings=$(grep -ci warning "$O/build.out")
@@ -103,6 +109,27 @@ if [ $built -eq 1 ]; then
 		say ctest FAIL "exit $rc ($O/ctest.out)"
 	fi
 
+	if [ $quick -eq 1 ]; then
+		# the small runs, each judged by what it wrote (sim_small.sh's last line counts them); against the base's, the
+		# outputs alone (jobs names the binary; runs, summary and the exit codes follow from the outputs)
+		tests/sim_small.sh -P "$P" build/simulate "$O/small" > "$O/small.out" 2>&1
+		rc=$?
+		differ=
+		if [ -n "$base" ]; then
+			for f in $({ ls -- "$base"; ls -- "$O/small"; } 2>/dev/null | grep '\.txt$' | sort -u); do
+				cmp -s "$base/$f" "$O/small/$f" || differ="$differ $f"
+			done
+		fi
+		if [ $rc -ne 0 ]; then
+			say small FAIL "$(tail -n 1 "$O/small.out") ($O/small.out)"
+		elif [ -z "$base" ]; then
+			say small PASS "$(tail -n 1 "$O/small.out"), no base to compare with"
+		elif [ -z "$differ" ]; then
+			say small PASS "$(tail -n 1 "$O/small.out"), the same as $base"
+		else
+			say small FAIL "not the same as $base:$differ"
+		fi
+	else
 	tests/sim_outputs.sh -P "$P" build/simulate "$O/sim" > "$O/sim.out" 2>&1
 	outs=$(cd "$O/sim" && ls -- *.txt 2>/dev/null | tr '\n' ' ')
 	n=$(echo "$outs" | wc -w)
@@ -134,9 +161,10 @@ if [ $built -eq 1 ]; then
 			say sims FAIL "not the same as $base:$differ"
 		fi
 	fi
+	fi
 else
 	say ctest FAIL "not built"
-	say sims FAIL "not built"
+	say "$([ $quick -eq 1 ] && echo small || echo sims)" FAIL "not built"
 fi
 
 # mutant <name> <patch> <program>...: the source as checked (the working tree's files, tracked and new ones not
@@ -160,7 +188,9 @@ mutant() {
 	done
 }
 
-if [ $built -ne 1 ]; then
+if [ $quick -eq 1 ]; then
+	:
+elif [ $built -ne 1 ]; then
 	say mutants FAIL "not built"
 elif ! mutant mutant-coordinators tests/mutations/broken_coordinators.patch simulate; then
 	say mutants FAIL "the mutant not built ($O/mutant-coordinators)"
@@ -198,6 +228,7 @@ uv run python tests/spec_names.py --logs > "$O/specnames.out" 2>&1
 rc=$?
 by_rc specnames $rc "$O/specnames.out"
 
+if [ $quick -eq 0 ]; then
 uv run --group lint ruff check > "$O/ruff.out" 2>&1
 rc=$?
 by_rc ruff $rc "$O/ruff.out"
@@ -226,6 +257,7 @@ elif diff -r "$ebase" "$O/emu" > "$O/emu.diff" 2>&1; then
 	say emu PASS "$(cat "$O/emu.out"), the same as $ebase"
 else
 	say emu FAIL "not the same as $ebase: $(grep -c '^diff\|^Only' "$O/emu.diff") files ($O/emu.diff)"
+fi
 fi
 
 if [ $model -eq 1 ]; then

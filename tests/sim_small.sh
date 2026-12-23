@@ -1,1 +1,144 @@
+#!/bin/bash
+# tests/sim_small.sh [-P N] [--switches] <simulate> <out dir> [simulate options]...
+#
+# The simulation's runs on small layouts, each judged by what it wrote: one to three minutes. On three stages of three
+# shards (22 nodes): requests without a fault, four with known faults and every node's log (one of them on 19 nodes,
+# down to the fewest a request can end with), random faults from 110 seeds, and the scenarios with their predictions
+# (all but the one on the target layout, which tests/sim_outputs.sh runs). On two and three stages of one shard: a
+# request each.
+#
+#   a request       its program ends with 0, its last line says ok=1, and no line says PROBLEM
+#   random faults   0 of the seeds with a problem
+#   scenarios       0 not as predicted; every scenario of simulator/scenarios/suite.cpp is in one of the groups run
+#
+# The options after <out dir> go to every run (--set catch_up=0: the runs with an optimization switched off).
+# --switches runs it all with the defaults, with each optimization switched off alone, and with all of them off: the
+# protocol's core must end every request with the reference's tokens whatever is switched off, only later.
+#
+# Each line written is a run: "ok", or "FAILED" with what is wrong. It ends with 1 if a run failed, with 2 if it could
+# not run. N runs at once (6 unless given). Run from anywhere.
+ulimit -c 0
+set -u
+
+# the optimizations' switches (protocol/settings.h: each 1 by default, 0 switches it off)
 SWITCHES="catch_up asks_kept allreduce_slices parity asked_once last_window_once checkpoint_copies"
+
+P=6
+switches=0
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-P) P=$2; shift 2 ;;
+	--switches) switches=1; shift ;;
+	*) break ;;
+	esac
+done
+if [ $# -lt 2 ]; then
+	echo "usage: tests/sim_small.sh [-P N] [--switches] <simulate> <out dir> [simulate options]..." >&2
+	exit 2
+fi
+B=$(realpath "$1")
+O=$(realpath -m "$2")
+shift 2
+EXTRA="$*"
+cd "$(dirname "$0")/.." || exit 2
+[ -x "$B" ] || { echo "sim_small.sh: $B: not a program" >&2; exit 2; }
+
+# the scenarios' groups: the first letters of their names in the source, but the target layout's (q)
+GROUPS_=$(grep -oE '\{ "[a-z][a-z0-9]* ' simulator/scenarios/suite.cpp | cut -c4 | sort -u | grep -v q | tr '\n' ' ')
+[ -n "$GROUPS_" ] || { echo "sim_small.sh: no scenarios found in simulator/scenarios/suite.cpp" >&2; exit 2; }
+
+S="--stages 3 --P 3 --replication 2 --spares 4 --store 3"
+C="--P 1 --replication 2 --spares 2 --store 2 --n-gen 4 --start 1"	# one shard a stage: a chain
+
+# batch <dir> <options>: every run with these options, into <dir>; returns how many failed
+batch() {
+	local o=$1 opts=$2 failed=0 n f rc last why
+	rm -rf "${o:?}"
+	mkdir -p "$o"
+	job() {		# job <name> <kind> <arguments>: one program, its output and how it ended
+		echo "$1 $2" >> "$o/runs"
+		echo "$B $3 $opts > $o/$1.txt 2>&1; echo \$? > $o/$1.rc" >> "$o/jobs"
+	}
+	# the longest first
+	job hard random "--random 60 --first 1 --hard --oneway --each"
+	job deleg random "--random 50 --first 3000 --deleg --oneway --each"
+	for g in $GROUPS_; do
+		job "scenarios-$g" scenarios "--suite --only $g"
+	done
+	job start1 request "$S --n-gen 6 --start 1"
+	job start10 request "$S --n-gen 6 --start 10"
+	job prompt40 request "$S --n-gen 4 --start 10 --prompt 40"
+	job nofault request "$S --n-gen 40 --verbose"
+	# a node restarted with one step's values kept and no checkpoint: left behind its shard's other node
+	job behind request "$S --n-gen 40 --set checkpoint_every=0 --set retention_steps=1 --fault restart:4@10-11 --seconds 300 --verbose"
+	# ... and then the fewest nodes a request can end with (19 nodes: two a shard and one more): a node of every other
+	# shard killed, then the coordinator's; ten are left, one a shard and the node left behind beside its shard's other
+	job edge request "--stages 3 --P 3 --replication 2 --spares 1 --store 3 --n-gen 60 --set checkpoint_every=0 --set retention_steps=1 --fault restart:4@10-11 --fault kill:9-12,14-17@30 --fault kill:18@45 --seconds 300 --verbose"
+	job shard-lost request "$S --n-gen 40 --set retention_steps=2 --fault kill:4@10 --fault kill:13@10 --verbose"
+	job cut request "$S --n-gen 40 --fault cut:0-8,13@10-36 --verbose"
+	job chain2 request "--stages 2 $C"
+	job chain3 request "--stages 3 $C"
+	tr '\n' '\0' < "$o/jobs" | xargs -0 -P "$P" -I{} bash -c '{}'
+
+	local scenarios=0
+	while read -r n kind; do
+		f=$o/$n.txt
+		rc=$(cat "$o/$n.rc" 2>/dev/null)
+		last=$(tail -n 1 "$f" 2>/dev/null)
+		why=
+		case $kind in
+		request)
+			if [[ $last != "simulation-result: "* ]]; then why="did not end with its result"
+			elif [[ $last != "simulation-result: ok=1 "* ]]; then why="not ok: $(grep -m 1 PROBLEM "$f" | sed 's/^ *//')"
+			elif grep -q PROBLEM "$f"; then why="a problem: $(grep -m 1 PROBLEM "$f" | sed 's/^ *//')"
+			elif [ "$rc" != 0 ]; then why="ended with ${rc:-nothing}"
+			fi
+			last=$(grep -oE 'first=[0-9.]+ total=[0-9.]+ pause=[0-9.]+ recomputations=[0-9]+' <<< "$last") ;;
+		random)
+			last=$(grep -m 1 -oE '^random faults, seeds [0-9]+ - [0-9]+: [0-9]+ of [0-9]+ with a problem' "$f")
+			if [ -z "$last" ]; then why="did not end with its count"
+			elif [[ $last != *": 0 of "* ]]; then why="seeds with a problem"
+			elif [ "$rc" != 0 ]; then why="ended with ${rc:-nothing}"
+			fi ;;
+		scenarios)
+			if [[ ! $last =~ ^([0-9]+)\ scenarios,\ ([0-9]+)\ not\ as\ predicted$ ]]; then why="did not end with its count"
+			else
+				scenarios=$((scenarios + BASH_REMATCH[1]))
+				if [ "${BASH_REMATCH[1]}" = 0 ]; then why="no scenario run"
+				elif [ "${BASH_REMATCH[2]}" != 0 ]; then why="$(grep -E ' MISSED' "$f" | sed -E 's/ +MISSED:/:/' | paste -sd ';')"
+				elif [ "$rc" != 0 ]; then why="ended with ${rc:-nothing}"
+				fi
+			fi ;;
+		esac
+		if [ -z "$why" ]; then
+			echo "ok      $n  $last"
+		else
+			echo "FAILED  $n: $why"
+			failed=$((failed + 1))
+		fi
+	done < "$o/runs" > "$o/summary"
+	cat "$o/summary"
+	echo "$(wc -l < "$o/runs") runs ($scenarios scenarios), $failed failed${opts:+, with $opts}" | tee -a "$o/summary"
+	return $failed
+}
+
+if [ $switches = 0 ]; then
+	batch "$O" "$EXTRA"
+	[ $? = 0 ]
+	exit
+fi
+
+failed=0
+label() { echo "== $1"; }
+label "the defaults"
+batch "$O/default" "$EXTRA" || failed=1
+all=
+for s in $SWITCHES; do
+	label "$s off"
+	batch "$O/$s" "--set $s=0 $EXTRA" || failed=1
+	all="$all --set $s=0"
+done
+label "all off"
+batch "$O/all" "${all# } $EXTRA" || failed=1
+[ $failed = 0 ] && echo "every setting: nothing failed" || echo "FAILED: see above"
+exit $failed
