@@ -65,6 +65,8 @@ DropValues	definition	protocol/serving/run.cpp:Lane::retain	-	-
 W0	spec	-	-	-
 ActualProgress	world	-	-	-
 Init	spec	-	-	-
+InitOne	spec	-	-	-
+InitCaughtUp	spec	-	-	-
 NoGhost	spec	-	-	-
 Fault	spec	-	-	-
 OnShard	definition	protocol/node.h:on_shard	-	-
@@ -111,6 +113,9 @@ HeardAgain	world	simulator/cluster/simulated_cluster.cpp:SimulatedCluster::remov
 Progress	spec	-	-	-
 Next	spec	-	-	-
 Spec	spec	-	-	-
+SpecOne	spec	-	-	-
+SpecCaughtUp	spec	-	-	-
+FirstAttempt	spec	-	-	-
 FairNode	spec	-	-	-
 FairCoordinator	spec	-	-	-
 Fairness	spec	-	-	-
@@ -126,6 +131,7 @@ I	spec	-	-	-
 IdealSafe	spec	-	-	-
 IdealLive	spec	-	-	-
 Key	spec	-	-	-
+KeyOneAsker	spec	-	-	-
 Question	spec	-	-	-
 SameQuestion	spec	-	-	-
 AnsAttempt	spec	-	-	-

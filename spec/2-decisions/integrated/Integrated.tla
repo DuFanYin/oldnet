@@ -22,7 +22,8 @@
 (* lost. Who lacks a value says it is lost, by answers: it asks the other  *)
 (* nodes, each answers with what it says of itself when it answers, and    *)
 (* the value is lost when every believed node has answered and no answer   *)
-(* holds it or will make it. An answer stands for the question it answers, *)
+(* holds it or will make it (one that says it is stuck makes nothing). An  *)
+(* answer stands for the question it answers,                              *)
 (* in its attempt, until the answerer is declared failed or a later life   *)
 (* of it is heard. A node that does not go on (by its own position and the *)
 (* low watermark it is told), or whose next step needs a lost value, says  *)
@@ -219,10 +220,11 @@ GoesOn(w, n) ==
 \* it works from before step i; or no believed node serves it and the attempt's start is before step i (the node
 \* assigned to it will work from there). Node by node: how far one node has come says nothing of what another holds
 \* or is still to make. Whether a node before step i can go on is not worked out for it: if it cannot, it lacks a
-\* value itself and says so
+\* value itself and says so, and a node that says it is stuck makes nothing. (A node that caught up is past steps whose
+\* values it never had; the node behind it may be the only one before step i, and stuck, while its shard is not stalled)
 WillMake(w, q, i) ==
     LET Q == {n \in Nodes : Believed(w, n) /\ Serves(w, n, q)}
-    IN IF Q = {} THEN w.start < i ELSE \E n \in Q : WorksFrom(w, n) < i
+    IN IF Q = {} THEN w.start < i ELSE \E n \in Q \ w.stuck : WorksFrom(w, n) < i
 
 \* a value is lost when no believed node holds it and it will not be made again, by how it is made: a shard's part,
 \* by the shard at the step; what every node of a stage makes, by any shard of the stage at the step; a sum, of its
@@ -249,8 +251,9 @@ CanProgressFrom(w, q, j) ==
 (* now: its question is its key (its attempt, its shard, how far it is).   *)
 (* An answer is what the answerer says of itself when it answers: the      *)
 (* shard it serves, how far it is, its attempt, which of the values of the *)
-(* question it holds, which of the checkpoints of j's shard it stores, and *)
-(* its life. An answer stands for its question in its attempt; it is void *)
+(* question it holds, which of the checkpoints of j's shard it stores, its *)
+(* life, and whether it is stuck. An answer stands for its question in its *)
+(* attempt; it is void                                                     *)
 (* once j's key changes, once the answerer is declared failed, or once j   *)
 (* hears a later life of it. Who collects the tokens answers the nodes    *)
 (* how many it has collected; the coordinator (REQ) asks the nodes what    *)
@@ -258,12 +261,19 @@ CanProgressFrom(w, q, j) ==
 (* later fault's.                                                          *)
 
 REQ == N
-NOANS == [key |-> <<>>, srv |-> NONE, cache |-> NONE, att |-> NONE, held |-> {}, sto |-> {}, life |-> NONE]
+NOANS == [key |-> <<>>, srv |-> NONE, cache |-> NONE, att |-> NONE, held |-> {}, sto |-> {}, life |-> NONE, stuck |-> FALSE]
 NOCANS == [key |-> <<>>, col |-> NONE]
 NOSANS == [key |-> NONE, sto |-> {}, life |-> NONE]
 
 \* j's question: its attempt, its shard and how far it is (none while it is not up or the request has ended)
 Key(w, j) == IF IsUp(w, j) /\ ~Ended(w) THEN <<w.attempt[j], w.shard[j], w.cache[j]>> ELSE <<>>
+
+\* one node asks at a time, for a world too large when every node may: a world swaps it in ("Key <- KeyOneAsker"). With
+\* no fault and a node on every shard, a node's answers tell nothing but whether that node is stuck, so whatever a
+\* shard's one node can come to say is said here too; with a fault it is not so (two nodes may have to be stuck at once)
+KeyOneAsker(w, j) ==
+    IF IsUp(w, j) /\ ~Ended(w) /\ \A k \in Nodes \ {j} : w.cans[k] = NOCANS /\ \A x \in Nodes : w.ans[k][x] = NOANS
+    THEN <<w.attempt[j], w.shard[j], w.cache[j]>> ELSE <<>>
 
 \* what voids j's answers when it changes: its question
 Question(w, j) == Key(w, j)
@@ -275,13 +285,6 @@ SameQuestion(w, j, k) == k = Key(w, j)
 Clamp(a, c) == IF a = NONE \/ c = NONE THEN a
                ELSE IF a > c THEN c + 1 ELSE IF a < c THEN (IF c - 1 < -1 THEN -1 ELSE c - 1) ELSE c
 
-\* x's answer to the question k: what x says of itself now
-AnswerOf(w, x, k) ==
-    [key |-> k, srv |-> IF x \in w.role THEN NONE ELSE w.shard[x],
-     cache |-> IF k = <<>> THEN w.cache[x] ELSE Clamp(w.cache[x], k[3]), att |-> w.attempt[x],
-     held |-> IF k = <<>> \/ k[3] = NONE THEN {} ELSE {v \in w.values[x] : v[3] \in {k[3], k[3] + 1}},
-     sto |-> IF k # <<>> /\ k[3] = NONE THEN {c \in CP : <<k[2], c>> \in w.storage[x]} ELSE {},
-     life |-> w.life[x]]
 CAnswerOf(w, j) == [key |-> Key(w, j), col |-> w.collected]
 
 \* the attempt an answer is of, as j takes it
@@ -307,7 +310,8 @@ AView(w, j) ==
                  !.values = [x \in Nodes |-> IF own(x) THEN w.values[x] ELSE A[x].held],
                  !.storage = [x \in Nodes |-> IF own(x) THEN w.storage[x] ELSE {<<w.shard[j], c>> : c \in A[x].sto}],
                  !.role = {},
-                 !.collected = IF CansOK(w, j) THEN w.cans[j].col ELSE 0]
+                 !.collected = IF CansOK(w, j) THEN w.cans[j].col ELSE 0,
+                 !.stuck = {x \in Nodes : ~own(x) /\ A[x].stuck}]
 
 \* every believed node and the collector have answered j's present question, in its attempt
 AllAnswered(w, n) == (\A x \in Nodes \ {n} : Believed(w, x) => AnsOK(w, n, x)) /\ CansOK(w, n)
@@ -325,6 +329,14 @@ Stuck(w, n) ==
              /\ IF w.cache[n] = NONE THEN ~StoredBelieved(V, q, w.start)
                 ELSE w.cache[n] < L - 1 /\ ~CanProgressFrom(V, q, w.cache[n])
 
+\* x's answer to the question k: what x says of itself now
+AnswerOf(w, x, k) ==
+    [key |-> k, srv |-> IF x \in w.role THEN NONE ELSE w.shard[x],
+     cache |-> IF k = <<>> THEN w.cache[x] ELSE Clamp(w.cache[x], k[3]), att |-> w.attempt[x],
+     held |-> IF k = <<>> \/ k[3] = NONE THEN {} ELSE {v \in w.values[x] : v[3] \in {k[3], k[3] + 1}},
+     sto |-> IF k # <<>> /\ k[3] = NONE THEN {c \in CP : <<k[2], c>> \in w.storage[x]} ELSE {},
+     life |-> w.life[x], stuck |-> Stuck(w, x)]
+
 -----------------------------------------------------------------------------
 (* What a node keeps, applied at once after every action. A node that is   *)
 (* up keeps, until the request ends: a token not yet collected; a value in *)
@@ -338,7 +350,8 @@ Stuck(w, n) ==
 W0 == [status |-> status, shard |-> shard, cache |-> cache, attempt |-> attempt, values |-> values, storage |-> storage, collected |-> collected,
        completed |-> completed, current |-> current, start |-> start, told |-> told, role |-> role, requestLocations |-> requestLocations,
        stops |-> stops, restarts |-> restarts, wipes |-> wipes, misjudgements |-> misjudgements, misjudgedTakeOvers |-> misjudgedTakeOvers,
-       life |-> life, hl |-> hl, ans |-> ans, cans |-> cans, sans |-> sans]
+       life |-> life, hl |-> hl, ans |-> ans, cans |-> cans, sans |-> sans,
+       stuck |-> {}] \* who says it is stuck: known of an answer alone (AView)
 
 Retains(w, lw, n, v) ==
     /\ ~Ended(w)
@@ -389,6 +402,29 @@ Init ==
     /\ storage = [n \in Nodes |-> {}]
     /\ collected = 0 /\ completed = -1 /\ current = 0 /\ start = -1 /\ told = -1 /\ requestLocations = Nodes
     /\ stops = 0 /\ restarts = 0 /\ wipes = 0 /\ misjudgements = 0 /\ misjudgedTakeOvers = 0
+    /\ life = [n \in Nodes |-> 0] /\ hl = [j \in Nodes \cup {REQ} |-> [x \in Nodes |-> 0]]
+    /\ ans = [j \in Nodes |-> [x \in Nodes |-> NOANS]] /\ cans = [j \in Nodes |-> NOCANS]
+    /\ sans = [x \in Nodes |-> NOSANS]
+    /\ since = 0 /\ moved = FALSE
+
+\* one start alone, for a world too large from every start: the nodes on the shards in turn (node n on n % (G * P)), and,
+\* the coordinator a role, the last node holding it. What such a world shows is of this start only
+InitOne == Init /\ shard = [n \in Nodes |-> Home(n)] /\ role = IF ROLE THEN {N - 1} ELSE {}
+
+\* the moment a world is begun at (three stages, 6 nodes, 2 steps, a retention of 1, no restart), 13 steps from Init:
+\* nodes 0 and 1 made both steps of stages 0 and 1, nodes 3 and 4 caught up with them, so they are past step 1 and hold
+\* nothing of it, and nodes 0 and 1 stopped. Node 2 (stage 2) lacks what stage 1 hands on of step 1; node 5, the one
+\* node of stage 1 before step 1, lacks what stage 0 handed on of it; and node 4 lacks nothing yet
+InitCaughtUp ==
+    /\ status = [n \in Nodes |-> IF n \in {0, 1} THEN "failed" ELSE "up"]
+    /\ shard = [n \in Nodes |-> CASE n \in {0, 3} -> 0 [] n \in {1, 4, 5} -> 1 [] n = 2 -> 2]
+    /\ role = {}
+    /\ cache = [n \in Nodes |-> CASE n \in {0, 1} -> NONE [] n \in {3, 4} -> 1 [] n \in {2, 5} -> 0]
+    /\ attempt = [n \in Nodes |-> 0]
+    /\ values = [n \in Nodes |-> IF n = 2 THEN {Sum(2, 0, 0)} ELSE IF n = 5 THEN {Handed(1, 0)} ELSE {}]
+    /\ storage = [n \in Nodes |-> {}]
+    /\ collected = 1 /\ completed = -1 /\ current = 0 /\ start = -1 /\ told = 0 /\ requestLocations = Nodes
+    /\ stops = 2 /\ restarts = 0 /\ wipes = 0 /\ misjudgements = 0 /\ misjudgedTakeOvers = 0
     /\ life = [n \in Nodes |-> 0] /\ hl = [j \in Nodes \cup {REQ} |-> [x \in Nodes |-> 0]]
     /\ ans = [j \in Nodes |-> [x \in Nodes |-> NOANS]] /\ cans = [j \in Nodes |-> NOCANS]
     /\ sans = [x \in Nodes |-> NOSANS]
@@ -729,6 +765,12 @@ Next == \/ Progress
         \/ \E n \in Nodes : Stop(n) \/ Restart(n) \/ Wipe(n) \/ Misjudge(n) \/ HeardAgain(n) \/ EarlyTakeOver(n)
 
 Spec == Init /\ [][Next]_vars
+\* ... from the one start
+SpecOne == InitOne /\ [][Next]_vars
+\* ... from the moment of InitCaughtUp
+SpecCaughtUp == InitCaughtUp /\ [][Next]_vars
+\* a world followed only until a new attempt starts (a CONSTRAINT)
+FirstAttempt == current = 0
 
 FairNode(n) ==
     /\ \A i \in Steps : WF_vars(MakePart(n, i)) /\ WF_vars(Finish(n, i))
