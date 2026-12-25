@@ -396,6 +396,100 @@ TEST(node_pulls_its_tables_again)
 	CHECK(o.compute.jobs.size() == 1 && o.compute.jobs[0].rows == std::vector<char>(6, 'r') && o.compute.epoch == 1);
 }
 
+// The last tables of a stage in the storage of the node that holds the coordinator's role. Two stages of a shard, each
+// reading tables, five nodes; node 4's storage is to hold both stages' tables, the others' their own stage's. Emptied,
+// it pulls its shard's weights and begins on stage 0's tables, takes the role over, and has those tables of node 0,
+// which is gone after; node 2's storage, emptied before, holds its weights again and no tables. So stage 0's tables are
+// in node 4's storage alone and stage 1's in those of nodes 1 and 3: every shard can be served with a node over, and
+// the coordinator, which says and counts each stage's tables by themselves, admits a request that waits. What its
+// storage is still to hold, stage 1's tables, it pulls as any node does, the role or not
+TEST(coordinator_holds_the_last_tables_of_a_stage)
+{
+	Layout layout = block_layout(2, 1, 5, 1);
+	layout.stores[4].insert(1);	// (a block's storages are alike: node 4's alone is to hold the other stage's shard besides)
+	layout.storers[1].push_back(4);
+	layout.table_stages = { 0, 1 };
+	OneNode o(layout, 4, {}, {}, true);
+	const Evidence &ev = o.node.evidence();
+	std::set<int> gone;
+	auto says = [&](int from, const Told &told, std::optional<Piece> piece = std::nullopt) {
+		Datagram d;
+		d.from = from;
+		d.stamp = Stamp{ Life{ 1, (uint32_t)from + 1 }, o.t };
+		if (auto it = o.net.last.find(from); it != o.net.last.end())
+			d.echo = it->second;
+		if (from < o.layout.N) {
+			d.self.shard = from % o.layout.S;
+			d.self.loaded = true;
+			if (from == 2)
+				d.self.storage = o.layout.off_layout(2, { 0 }, {});
+		}
+		d.sections.push_back(Section{ from < o.layout.N ? (uint8_t)0 : no_lane, told, {} });
+		d.piece = std::move(piece);
+		o.node.input(o.t, Arrived{ from, encode(d, o.node.group) });
+	};
+	// a tick, then the answer of every node there: whether the tick was a poll period's
+	uint64_t period_at = o.t;
+	auto tick = [&] {
+		o.node.input(o.t += o.node.tick_ns(), Due{});
+		const bool period = o.t - period_at >= o.node.times.poll;
+		if (period)
+			period_at = o.t;
+		for (int x = 0; x < 4; x++)
+			if (!gone.count(x) && o.net.last.count(x))
+				says(x, Told{});
+		return period;
+	};
+	const auto asked = [&](const Name &n) {
+		for (const auto &[to, d] : o.net.sent)
+			for (const Ask &a : d.asks)
+				if (a.name == n)
+					return true;
+		return false;
+	};
+	// its shard's weights, of node 0; loaded, it begins on stage 0's tables
+	tick();
+	CHECK(asked(weights_name(0, 0)) && !asked(tables_name(0, 0)));
+	says(0, Told{}, piece_at(weights_name(0, 0), std::vector<char>(1, 'w'), 0));
+	o.node.input(o.t, Stored::range_written(weights_name(0, 0)));
+	o.node.input(o.t, Computed::loaded(o.compute.epoch, true));
+	tick();
+	CHECK(o.node.shard_loaded() && asked(tables_name(0, 0)) && !asked(tables_name(1, 0)) && !o.node.role());
+	// no coordinator heard for a timeout: it takes the role over (nodes 0 and 2 are on its shard), the tables still to come
+	for (int k = 0; k < 1000 && !(o.node.role() && ev.settled_on(0, 4, o.t)); k++)
+		tick();
+	CHECK(o.node.role() && ev.settled_on(0, 4, o.t));
+	says(0, Told{}, piece_at(tables_name(0, 0), std::vector<char>(1, 't'), 0));
+	o.node.input(o.t, Stored::range_written(tables_name(0, 0)));
+	CHECK(o.storage.held == (std::vector<Name>{ weights_name(0, 0), tables_name(0, 0) }));
+	// node 0 is gone: taken as absent, and every other node heard
+	gone.insert(0);
+	for (int k = 0; k < 1000 && !(ev.absent(0, o.t) && ev.settled_on(0, 4, o.t)); k++)
+		tick();
+	CHECK(ev.absent(0, o.t) && ev.settled_on(0, 4, o.t) && o.node.role());
+	// a request waits, whole, its requester heard: admitted with what else the coordinator decides, within a poll period
+	const RequestId a{ 5, 1 };
+	Told waits;
+	waits.admission.request = a;
+	says(5, waits);
+	says(5, waits, piece_at(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }), 0));
+	CHECK(ev.settled_on(0, 4, o.t) && ev.fresh(5, o.t) && o.node.counts().admissions == 0);
+	for (int k = 0, periods = 0; k < 1000 && periods < 3 && o.node.counts().admissions == 0; k++)
+		periods += tick();
+	CHECK(ev.fresh(5, o.t));	// (three poll periods at most: its requester is heard still)
+	CHECK(o.node.counts().admissions == 1 && o.node.told(0).live() && o.node.told(0).request() == a);
+	// what it says of its storage: its shard's weights and stage 0's tables there, the other shard's and stage 1's not
+	const OffLayout &said = o.node.self().storage;
+	CHECK(o.layout.stored(4, said) == (std::set<int>{ 0 }) && o.layout.holds_tables(4, said, 0) && !o.layout.holds_tables(4, said, 1));
+	// stage 1's tables it asked for once stage 0's were in its storage, holding the role; they come, and it lacks none
+	CHECK(asked(tables_name(1, 0)));
+	says(1, Told{}, piece_at(tables_name(1, 0), std::vector<char>(1, 'u'), 0));
+	o.node.input(o.t, Stored::range_written(tables_name(1, 0)));
+	tick();
+	CHECK(o.storage.held == (std::vector<Name>{ weights_name(0, 0), tables_name(0, 0), tables_name(1, 0) }));
+	CHECK(o.layout.holds_tables(4, o.node.self().storage, 0) && o.layout.holds_tables(4, o.node.self().storage, 1) && o.node.role());
+}
+
 // A node whose storage holds a shard's weights, not on that shard, copies the shard's checkpoint the coordinator names as
 // the one being completed (and the completed one): not one the low watermark is merely past, nor a later one, so that
 // every such node copies the same one until it is completed. Two stages of two shards, a storage holding two shards
@@ -1079,4 +1173,57 @@ TEST(memory_bounds)
 	CHECK(tables(l, fast) > tables(l, s));
 	// of each node, what the graph's tables, the coordinator's wishes and the coordinators heard keep: each says its own
 	CHECK(Graph::node_held + Coordinator::wish_held + Peers::coordinator_held == 4 * 48 + 6 * 4 + 2 * 24);
+}
+
+// A coordinator takes in a request that waits as it hears of it, and admits it with what else it decides, once a poll
+// period: with every node heard and the request whole, no datagram and no tick between admits it, for whether every node
+// is accounted for is looked at node by node. Node 4 of five, two stages of one shard; the others answer every tick
+TEST(node_admits_once_a_poll_period)
+{
+	OneNode o(block_layout(2, 1, 5, 1), 4);
+	const RequestId a{ 5, 1 };
+	uint64_t period_at = o.t;
+	Told waits;
+	waits.admission.request = a;
+	auto says = [&](int from, const Told &told, std::optional<Piece> piece = std::nullopt) {
+		Datagram d;
+		d.from = from;
+		d.stamp = Stamp{ Life{ 1, (uint32_t)from + 1 }, o.t };
+		if (auto it = o.net.last.find(from); it != o.net.last.end())
+			d.echo = it->second;
+		if (from < o.layout.N) {
+			d.self.shard = from % o.layout.S;
+			d.self.loaded = true;
+		}
+		d.sections.push_back(Section{ from < o.layout.N ? (uint8_t)0 : no_lane, told, {} });
+		d.piece = std::move(piece);
+		o.node.input(o.t, Arrived{ from, encode(d, o.node.group) });
+	};
+	// a tick, then every node's answer: whether the tick was a poll period's
+	auto tick = [&] {
+		o.node.input(o.t += o.node.tick_ns(), Due{});
+		const bool period = o.t - period_at >= o.node.times.poll;
+		if (period)
+			period_at = o.t;
+		for (int x = 0; x < 4; x++)
+			if (o.net.last.count(x))
+				says(x, Told{});
+		return period;
+	};
+	for (int k = 0; k < 1000 && !(o.node.role() && o.node.evidence().settled_on(0, 4, o.t)); k++)
+		tick();
+	CHECK(o.node.role() && o.node.evidence().settled_on(0, 4, o.t));
+	for (int k = 0; k < 1000 && !tick(); k++) {
+	}
+	// it waits: asked for at once; then it is whole, and its requester heard
+	says(5, waits);
+	CHECK(o.net.asked(5, request_name(a)));
+	says(5, waits, piece_at(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }), 0));
+	CHECK(o.node.counts().admissions == 0);
+	bool period = false;
+	for (int k = 0; k < 1000 && !period; k++) {
+		period = tick();
+		CHECK(o.node.counts().admissions == (period ? 1u : 0u));
+	}
+	CHECK(period && o.node.told(0).live() && o.node.told(0).request() == a && o.node.record(0).prompt);
 }

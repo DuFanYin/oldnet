@@ -436,6 +436,34 @@ TEST(evidence_lanes)
 	CHECK(ev.heard(d, any_time) && ev.fresh_said(7, 0, 4100)->told.collected == 6 && ev.seen.at(7).said.size() == 1);
 }
 
+// A request over for every node there: each absent, or fresh of every lane and computing it in none
+TEST(evidence_settled_over)
+{
+	Evidence ev(times, link, 3, 2);
+	const auto says = [&](int32_t x, uint64_t now, const Told &a, const Told &b) {
+		Datagram d = from(x, now, now, 0);
+		Section other = d.sections[0];
+		d.sections[0].told = a;
+		other.lane = 1;
+		other.told = b;
+		d.sections.push_back(other);
+		ev.asking(x, now);
+		CHECK(ev.heard(d, any_time));
+	};
+	const RequestId r{ 7, 1 }, next{ 8, 1 };
+	Told live, done, later;
+	live.admission = done.admission = Admission{ 1, r };
+	done.done = true;
+	later.admission = Admission{ 2, next };
+	says(1, 100, done, Told{});
+	CHECK(!ev.settled_over(r, 2, 0, 200));	// node 2 not heard
+	says(2, 200, Told{}, live);
+	CHECK(!ev.settled_over(r, 2, 0, 300));
+	says(2, 300, later, done);
+	CHECK(ev.settled_over(r, 2, 0, 400) && !ev.settled_over(next, 2, 0, 400));
+	CHECK(!ev.settled_over(r, 2, 0, 6000));	// what they said is too old, and neither is absent
+}
+
 // what a datagram heard changed of its sender, as whoever reads the evidence sees it: of what is believed
 TEST(evidence_change)
 {

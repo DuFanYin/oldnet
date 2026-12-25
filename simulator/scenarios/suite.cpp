@@ -101,8 +101,8 @@ int suite(const SimulateOptions &base)
 		// lacks what stage 2 is to hand on of it: node 6 is past the step and node 10 comes to it no more
 		// (Graph::to_make), so it is stuck as well, all of the shard
 		{ "b8 a shard's one node past a step without its values, the other stuck before it",
-		  { "--stages", "4", "--P", "1", "--replication", "3", "--spares", "0", "--store", "1", "--n-gen", "40", "--fault", "stop:10@10.4-60", "--fault",
-		    "cut:3,7|2,6,10@11.45-65", "--fault", "restart:5@17-18", "--fault", "restart:6@17-18", "--fault", "kill:1,9,2@50" },
+		  { "--stages", "4", "--P", "1", "--replication", "3", "--spares", "0", "--store", "1", "--n-gen", "40", "--fault", "stop:10@11.31-60.91", "--fault",
+		    "cut:3,7|2,6,10@12.36-65.91", "--fault", "restart:5@17.91-18.91", "--fault", "restart:6@17.91-18.91", "--fault", "kill:1,9,2@50.91" },
 		  { 1 }, 0, 1, 1, "one recomputation: shard 3 says it is stuck once node 10 does" },
 		{ "c  both nodes of a shard killed", { "--fault", "kill:4@10", "--fault", "kill:13@10" }, { 0 }, 1, 1, 0,
 		  "one move onto shard 4 (a node that stores it: 3, 12, 5 or 14); it takes the empty KV cache and computes from the "
@@ -252,6 +252,11 @@ int suite(const SimulateOptions &base)
 		{ "v4 the requester stopped while a shard is lost and the rest computed",
 		  { "--n-gen", "16", "--set", "retention_steps=2", "--fault", "stop:r0@6-50", "--fault", "kill:4,13@8" }, { 1 }, 1, 1, 0,
 		  "one recomputation, one move, and the last token made before the requester runs again at 50 s", nullptr, false, -1, -1, 50 },
+		// ... done: it says so until the coordinator says that every node knows. This one is gone 0.1 s after it heard, before
+		// it told a node: the requester tells the next, and nothing is left of the request (Oracle::let_go)
+		{ "v5 the coordinator gone as it hears that the request is done",
+		  { "--stages", "4", "--P", "1", "--replication", "2", "--spares", "4", "--requests", "2", "--every", "5", "--fault", "kill:self@after-done#2+0.1" },
+		  { 0 }, 0, 2, 0, "both done, nothing recomputed, the role taken over once more, nothing left of either" },
 		// A storage wiped holds nothing: no checkpoint, no shard's weights, no tables. Its node says so of it (Self::storage)
 		// and pulls its shard's weights again of a node whose storage holds them, then the tables the layout has it
 		// hold. Node 4, back at 12 s, pulls shard 4 while node 13 goes on

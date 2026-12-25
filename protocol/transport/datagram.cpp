@@ -28,7 +28,7 @@ std::string Name::str() const
 
 namespace {
 
-constexpr uint32_t form = 17;	// the datagram's form: what it carries and how (of the group's identity)
+constexpr uint32_t form = 19;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
 	std::vector<char> out;
@@ -182,12 +182,14 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 	w.put(self.shard);
 	const OffLayout &off = self.storage;
 	const bool as_layout = off == OffLayout{};
-	w.put((uint8_t)(self.role | self.loaded << 1 | self.spare << 2 | !as_layout << 3));
+	w.put((uint8_t)(self.role | self.loaded << 1 | self.spare << 2 | !as_layout << 3 | d.over << 4));
 	w.put(self.coordinator);
 	w.put(self.coordinator_age);
 	if (!as_layout) {	// its storage is not as the layout has it: what it lacks, what it holds besides
 		w.put(off.lacks);
-		w.put((uint8_t)(off.more.size() | off.no_tables << 7));
+		w.put((uint8_t)(off.more.size() | (off.no_tables != 0) << 7));
+		if (off.no_tables)
+			w.put(off.no_tables);
 		for (uint8_t b : off.more)
 			w.put(b);
 	}
@@ -368,13 +370,15 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 	self.role = flags & 1;
 	self.loaded = flags & 2;
 	self.spare = flags & 4;
+	d.over = flags & 16;
 	self.coordinator = r.get<int32_t>();
 	self.coordinator_age = r.get<uint64_t>();
 	if (flags & 8) {
 		OffLayout &off = self.storage;
 		off.lacks = r.get<uint32_t>();
 		const uint8_t more = r.get<uint8_t>();
-		off.no_tables = more & 0x80;
+		if (more & 0x80)
+			off.no_tables = r.get<uint32_t>();
 		for (int n = more & 0x7f; n > 0 && r.ok; n--)
 			off.more.push_back(r.get<uint8_t>());
 	}

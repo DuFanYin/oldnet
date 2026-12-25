@@ -14,11 +14,14 @@ namespace protocol {
 // What a node's storage holds where that is not what the layout has it hold: the layout tells what each storage held at
 // the start, the node what its own holds now (a storage emptied holds nothing until the node has pulled it again; a
 // node moved holds the shard it pulled).
-// Nothing in it: as the layout. Of the weights it says all, neither more nor less: a shard's have no other source than
-// the storages that hold them, and of one no node says it holds nothing is asked and nothing decided
+// Nothing in it: as the layout. Of the weights and of the tables it says all, neither more nor less, each shard's and
+// each stage's by themselves: they have no other source than the storages that hold them, and of what no node says it
+// holds nothing is asked and nothing decided
 struct OffLayout {
 	uint32_t lacks = 0;		// the layout's shards whose weights it does not hold: a bit each, in their order
-	bool no_tables = false;		// of the tables the layout has it hold some are not there: it gives no stage's rows
+	// the stages whose tables the layout has it hold and it does not: a bit each, as the layout lists them
+	// (Layout::tables_bit; no more of them than of its shards)
+	uint32_t no_tables = 0;
 	std::vector<uint8_t> more;	// the shards whose weights it holds besides: a bit each of all the shards, up to the last held
 	bool holds_besides(int32_t q) const { return q >= 0 && (size_t)q / 8 < more.size() && (more[(size_t)q / 8] >> (q % 8) & 1); }
 	void hold_besides(int32_t q)
@@ -76,8 +79,25 @@ struct Layout {
 				return true;
 		return false;
 	}
-	// ... as node n says of its storage (OffLayout): the layout's, unless they are gone
-	bool holds_tables(int n, const OffLayout &o, int g) const { return !o.no_tables && holds_tables(n, g); }
+	// the bit of stage g's tables in what node n says its storage lacks of them (OffLayout::no_tables): the stages whose
+	// tables the layout has it hold, as table_stages lists them; none if g's are not among them
+	uint32_t tables_bit(int n, int g) const
+	{
+		uint32_t bit = 1;
+		for (int t : table_stages)
+			if (holds_tables(n, t)) {
+				if (t == g)
+					return bit;
+				bit <<= 1;
+			}
+		return 0;
+	}
+	// ... as node n says of its storage (OffLayout): the layout's, but a stage's it says are not there
+	bool holds_tables(int n, const OffLayout &o, int g) const
+	{
+		const uint32_t bit = tables_bit(n, g);
+		return bit && !(o.no_tables & bit);
+	}
 	// the stages whose tables the layout has node n's storage hold
 	std::set<int> tables_held(int n) const
 	{
@@ -112,8 +132,9 @@ struct Layout {
 	OffLayout off_layout(int n, const std::set<int32_t> &held, const std::set<int32_t> &tables) const
 	{
 		OffLayout o;
-		for (int g : tables_held(n))
-			o.no_tables = o.no_tables || !tables.count(g);
+		for (int g : table_stages)
+			if (!tables.count(g))
+				o.no_tables |= tables_bit(n, g);
 		size_t k = 0;
 		if (n >= 0 && n < (int)stores.size())
 			for (int q : stores[(size_t)n])

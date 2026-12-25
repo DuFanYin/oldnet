@@ -3,7 +3,7 @@
 // a coordinator, it tells the first nodes in the order, and takes the first of them that answers and is not heard to say
 // it cannot be spared as the coordinator (which takes the role). It gives the request and the tokens it collected to
 // whoever asks for them, and takes the tokens by name, one after another, of the nodes that hold them; once it has them
-// all, it says so until the coordinator says it knows (over). Its request pushed out of its lane by another before it is
+// all, it says so until the coordinator says that every node there knows (over). Its request pushed out of its lane by another before it is
 // done, it waits again, with the tokens it has. It decides nothing. Like the protocol's other parties it does no I/O and
 // reads no clock.
 #pragma once
@@ -55,7 +55,7 @@ public:
 	const Tokens &tokens() const { return tokens_; }
 	bool on() const { return on_; }		// it started: its request fits
 	bool done() const { return on_ && (int)tokens_.out_.size() >= req.n_gen; }
-	bool over() const { return over_; }	// done, and the coordinator knows: nothing is left to say
+	bool over() const { return over_; }	// done, and every node there knows, as the coordinator says: nothing is left to say
 	uint64_t started() const { return started_; }
 
 private:
@@ -76,7 +76,7 @@ private:
 
 	void talk();
 	void collect(int32_t step, int32_t token);
-	void hear(const Section &s, bool coordinator);
+	void hear(const Section &s);
 	int32_t coordinator() const;		// that it hears of (-1: none)
 	std::vector<int32_t> first_nodes() const;	// ... none: whom it tells instead, the one it takes as it first
 	int32_t token_target(int32_t i, int32_t last, bool any) const;

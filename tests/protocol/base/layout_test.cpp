@@ -65,3 +65,28 @@ TEST(layout)
 	CHECK(two.neighbour_shards(1) == (std::vector<int>{ 0, 1, 2, 3 }) && two.neighbour_shards(3) == (std::vector<int>{ 0, 1, 2, 3 }) &&
 	      two.neighbours(0, 2) && two.neighbours(0, 3));
 }
+
+// What a node says of its storage (OffLayout) tells each stage's tables by themselves: a storage that is to hold two
+// stages' tables and holds one's says so, and is read so, whichever of them it is and whatever is said of the other
+TEST(layout_tables_said_stage_by_stage)
+{
+	Layout two = block_layout(2, 1, 5, 2);	// two stages of a shard each, every node's storage holding both shards
+	two.table_stages = { 0, 1 };
+	CHECK(two.tables_held(4) == (std::set<int>{ 0, 1 }));
+	const OffLayout first = two.off_layout(4, { 0 }, { 0 }), second = two.off_layout(4, { 0, 1 }, { 1 }), none = two.off_layout(4, { 0, 1 }, {});
+	CHECK(two.holds_tables(4, first, 0) && !two.holds_tables(4, first, 1));
+	CHECK(!two.holds_tables(4, second, 0) && two.holds_tables(4, second, 1) && !(first == second));
+	CHECK(!two.holds_tables(4, none, 0) && !two.holds_tables(4, none, 1) && !(none == first) && !(none == second));
+	CHECK(two.off_layout(4, { 0, 1 }, { 0, 1 }) == OffLayout{} && two.holds_tables(4, {}, 0) && two.holds_tables(4, {}, 1));
+	// ... in whatever order the layout lists the stages
+	Layout turned = two;
+	turned.table_stages = { 1, 0 };
+	CHECK(turned.holds_tables(4, turned.off_layout(4, { 0, 1 }, { 0 }), 0) && !turned.holds_tables(4, turned.off_layout(4, { 0, 1 }, { 0 }), 1) &&
+	      !turned.holds_tables(4, turned.off_layout(4, { 0, 1 }, { 1 }), 0) && turned.holds_tables(4, turned.off_layout(4, { 0, 1 }, { 1 }), 1));
+	// a storage that is to hold one stage's: what it says is of that stage, and it holds no other's whatever it says
+	Layout one = block_layout(2, 1, 5, 1);
+	one.table_stages = { 0, 1 };
+	const OffLayout gone = one.off_layout(1, { 1 }, {});
+	CHECK(!one.holds_tables(1, gone, 1) && !one.holds_tables(1, gone, 0) && one.holds_tables(1, {}, 1) && !one.holds_tables(1, {}, 0));
+	CHECK(one.off_layout(1, { 1 }, { 1 }) == OffLayout{} && one.off_layout(1, { 1 }, { 0, 1 }) == OffLayout{});
+}

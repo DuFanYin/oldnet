@@ -87,6 +87,7 @@ struct Datagram {
 	std::vector<Guest> guests;	// a coordinator's
 	std::vector<Guest> holders;	// a coordinator's: who holds a shard's values off it, by the records it believes
 	std::vector<Guest> storing;	// ... and who stores something of the receiver's shard besides the layout's storers
+	bool over = false;		// ... to a requester: its request is done, and no node there still takes it as not done
 	bool asking = false;		// an ask: answered at least with a datagram back
 	std::vector<Ask> asks;
 	std::optional<Piece> piece;
@@ -149,10 +150,14 @@ bool begins_bulk(const std::vector<char> &bytes, uint32_t group);	// begins as o
 // a piece's own: its name, offset, total and size); of a section whose record tells of no checkpoint and of nothing made
 // before (the lane, what it is told, the record); of each thing a record tells it made before
 constexpr size_t head_bytes = 67 + name_bytes + 12, section_bytes = 72, made_bytes = 12;
-// ... of what a node tells of its storage (Self::storage), nothing of one that is as the layout has it: what it lacks,
-// how many bytes follow, and those, a bit a shard; and of the nodes a coordinator tells of
-constexpr size_t off_layout_bytes = 4 + 1;
-inline size_t storage_bytes(const OffLayout &o) { return o == OffLayout{} ? 0 : off_layout_bytes + o.more.size(); }
+// ... of what a node tells of its storage (Self::storage), nothing of one that is as the layout has it: the shards it
+// lacks, how many bytes follow of those it holds besides, and those, a bit a shard; before them, of one that lacks
+// tables, the stages it lacks them of; and of the nodes a coordinator tells of
+constexpr size_t off_layout_bytes = 4 + 1, tables_lacked_bytes = 4;
+inline size_t storage_bytes(const OffLayout &o)
+{
+	return o == OffLayout{} ? 0 : off_layout_bytes + (o.no_tables ? tables_lacked_bytes : 0) + o.more.size();
+}
 inline size_t told_bytes(const std::vector<Guest> &guests, const std::vector<Guest> &holders, const std::vector<Guest> &storing)
 {
 	return 8 * (guests.size() + holders.size()) + (storing.empty() ? 0 : 1 + 8 * storing.size());
@@ -169,7 +174,7 @@ constexpr size_t stored_bytes_of(size_t shards, size_t steps) { return 1 + (shar
 // what the node tells of its storage (storage_bytes): that is told whole, for there is nothing in its place, and of the
 // checkpoints fewer, for an earlier start is there always
 constexpr size_t stored_room = header_most - head_bytes - section_bytes - made_bytes * made_most;
-static_assert(off_layout_bytes + shards_most / 8 + stored_bytes_of(6, 3) <= stored_room);
+static_assert(off_layout_bytes + tables_lacked_bytes + shards_most / 8 + stored_bytes_of(6, 3) <= stored_room);
 // The checkpoints a record tells of at most. Their steps: the completed one, the attempt's start, and those after the
 // completed one that a storage holds while a checkpoint is completed within a checkpoint interval of the low
 // watermark's passing it: the one being completed, the one before it, and those its node made ahead of the low

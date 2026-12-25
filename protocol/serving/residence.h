@@ -35,12 +35,16 @@ public:
 	bool holds(const Name &range) const { return (range.kind == Kind::weights ? stored : tables).count(range.at) > 0; }
 	// what it says of its storage, where that is not as the layout has it
 	OffLayout said() const { return layout.off_layout(id, stored, tables); }
-	// ... and what its own steps go by: the same, but the tables as they were when its weights were loaded
+	// ... and what its own steps go by: the same, but the tables its shard's stage reads as they were when its weights
+	// were loaded
 	OffLayout as_loaded() const
 	{
-		OffLayout o = said();
-		o.no_tables = !tables_loaded;
-		return o;
+		std::set<int32_t> with = tables;
+		if (tables_loaded)
+			with.insert(layout.stage(shard));
+		else
+			with.erase(layout.stage(shard));
+		return layout.off_layout(id, stored, with);
 	}
 	struct Pulled {			// a shard's weights, or a stage's tables, pulled into its storage
 		Name unit;		// whose ranges (whole_of)

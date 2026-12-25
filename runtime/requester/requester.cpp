@@ -3,7 +3,7 @@
 // One request of a run: the protocol's requester (protocol/requester/requester.h) on a real network. It listens on ip:port (UDP),
 // tells the coordinator of the request (its name: this requester's id and the number, one it has not used before; by the
 // clock if not given, number.h), gives it to the nodes that ask for it, asks for the tokens it lacks, and ends when it
-// has the k tokens and the coordinator knows (or a failure timeout after it has them), writing to <out>:
+// has the k tokens and every node there knows (or three failure timeouts after it has them), writing to <out>:
 //   tokens <id>...                    the generated tokens
 //   ms <t>...                         when each came, since it sent the request
 // What the request's coordinators did (its recomputations, the shards they wished nodes on, the take-overs) is in the logs
@@ -122,7 +122,7 @@ try {
 	loop.run(requester.tick_ns(), [&] {
 		const uint64_t t = device_ns();
 		requester.tick(t);
-		if (requester.over() || (requester.done() && t - requester.tokens().came_at().back() > ms_ns(plan.set.failure_timeout_ms)))
+		if (requester.over() || (requester.done() && t - requester.tokens().came_at().back() > 3 * ms_ns(plan.set.failure_timeout_ms)))
 			loop.stop();
 		else if (!requester.done() && t - t0 > s_ns(timeout_s)) {
 			code = 2;

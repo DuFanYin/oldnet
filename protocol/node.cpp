@@ -405,26 +405,31 @@ bool Node::next()
 			drop_kv_caches();
 			return true;
 		}
-		return admit();
-	}
-	if (peers.take_over_ok(now) && spare()) {		// TakeOver: no coordinator believed, and it can be spared
+		if (coordinator_->take_in(lanes_told(), now))
+			return true;
+	} else if (peers.take_over_ok(now) && spare()) {	// TakeOver: no coordinator believed, and it can be spared
 		net.log(std::format("node {}: takes the coordinator's role over", id));
 		coordinator_.emplace(id, self_, layout, terms, peers.ev, graph, net, now);
 		sender.wishes = &coordinator_->wishes;
 		counts_.take_overs++;
 		return true;
-	}
-	if (const int32_t w = wished(); w != res.shard && leave_ok()) {	// Assign
+	} else if (const int32_t w = wished(); w != res.shard && leave_ok()) {	// Assign
 		net.log(std::format("node {}: assigned shard {} (was {})", id, w, res.shard));
 		drop_kv_caches();
 		res.shard = w;
 		counts_.moves++;
 		return true;
-	}
-	if (res.loaded != res.shard)
-		return load();
-	if (res.pull())		// the tables its storage is to hold and does not
+	} else if (res.to_load()) {				// its shard's weights, which its storage holds
+		drop_kv_caches();
+		res.load(cmp);
 		return true;
+	}
+	// What its storage is to hold and does not (Residence::pull), whatever its node does: the storage is the device's, and
+	// under the coordinator's role it is counted, asked and given of as any other
+	if (res.pull())
+		return true;
+	if (coordinator_ || res.loaded != res.shard)		// a step is computed on a shard, with its weights loaded
+		return false;
 	for (Lane &l : lanes_)					// each lane's own, as if its request were alone
 		if (l.run && l.run->req) {
 			std::optional<Name> rows;	// its next step's, lacked
@@ -479,16 +484,6 @@ void Node::retain()
 
 // ---- its shard's weights
 
-bool Node::load()
-{
-	if (res.to_load()) {
-		drop_kv_caches();
-		res.load(cmp);
-		return true;
-	}
-	return res.pull();
-}
-
 void Node::loaded(uint32_t epoch, bool ok)
 {
 	if (!res.answered(epoch, ok))
@@ -533,8 +528,8 @@ int32_t Node::wished() const
 // ---- the coordinator's role, while it holds it
 
 // Its decisions, each poll period: of each lane's request, as if it were alone (a request it does not have yet is left
-// as it is), joined into what the lane is told; whether the requesters of those in the lanes are there; and of the
-// nodes, whatever the requests (Assign)
+// as it is), joined into what the lane is told; whether the requesters of those in the lanes are there; of the nodes,
+// whatever the requests (Assign); of the request that waits (Admit); and which requests done every node knows of
 void Node::decide()
 {
 	for (Lane &l : lanes_) {
@@ -549,24 +544,28 @@ void Node::decide()
 			coordinator_->poll(sender, l.told.request().requester, now);
 	}
 	coordinator_->assign(now);
+	admit();
+	coordinator_->find_over(lanes_told(), now);
 }
 
 // Admission (Coordinator::admit): the request it admits is told to its lane, where it has a run from then on
-bool Node::admit()
+void Node::admit()
 {
-	std::vector<const Told *> lanes;
+	std::optional<Coordinator::Admitted> in = coordinator_->admit(lanes_told(), now);
+	if (!in)
+		return;
+	Lane &l = lanes_[(size_t)in->lane];
+	tell(l, in->told);
+	l.put(request_name(in->told.request()), std::move(in->request));
+	counts_.admissions++;
+}
+
+std::vector<const Told *> Node::lanes_told() const
+{
+	std::vector<const Told *> out;
 	for (const Lane &l : lanes_)
-		lanes.push_back(&l.told);
-	std::optional<Coordinator::Admitted> in;
-	if (!coordinator_->admit(lanes, now, in))
-		return false;
-	if (in) {
-		Lane &l = lanes_[(size_t)in->lane];
-		tell(l, in->told);
-		l.put(request_name(in->told.request()), std::move(in->request));
-		counts_.admissions++;
-	}
-	return true;
+		out.push_back(&l.told);
+	return out;
 }
 
 // ---- its lanes

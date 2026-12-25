@@ -23,7 +23,8 @@ protocol/coordinator/coordinator.h	-	for (; poll_time + every <= now && k < layo
 protocol/coordinator/coordinator.h	-	const int32_t x = (int32_t)(poll_at++ % (uint32_t)layout.N);	poll	the next node polled, in turn
 protocol/coordinator/coordinator.h	-	if (k == layout.N)	poll	every node polled at once: the polls start again from now
 protocol/coordinator/coordinator.cpp	Coordinator::tell_all	for (int32_t x = 0; x < layout.N; x++)	decision	what it just decided (the role taken over, a stall seen, a new attempt, a request admitted) told to every node at once
-protocol/coordinator/coordinator.cpp	Coordinator::admit	for (auto it = ev.seen.lower_bound(layout.N); it != ev.seen.end(); ++it)	number	the requesters it heard: requesters_heard at most
+protocol/coordinator/coordinator.cpp	Coordinator::take_in	for (auto it = ev.seen.lower_bound(layout.N); it != ev.seen.end(); ++it)	number	the requesters it heard: requesters_heard at most
+protocol/coordinator/coordinator.cpp	Coordinator::find_over	for (auto it = ev.seen.lower_bound(layout.N); it != ev.seen.end(); ++it)	number	the requesters it heard: requesters_heard at most, once a poll period
 protocol/coordinator/coordinator.cpp	Coordinator::near	out.push_back(all[(k + poll_at / (uint32_t)layout.N) % all.size()]);	number	the turn through the nodes off their home, or through those that hold what they made on a shard they left, one more each time every node was polled
 protocol/coordinator/coordinator.cpp	Coordinator::storing_for	out.push_back(all[(k + poll_at / (uint32_t)layout.N) % all.size()]);	number	the turn through those that store something of a shard they left, one more each time every node was polled
 protocol/requester/requester.cpp	Requester::Requester	ev(times, terms.link, l.N, terms.lanes)	number	an endpoint from there on is a requester (Evidence)

@@ -52,7 +52,8 @@ void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 	if (!layout.is_node(from))
 		return;
 	for (const Section &s : d.sections)
-		hear(s, d.self.role);
+		hear(s);
+	over_ = over_ || (d.self.role && d.over && told_.done);
 	if (ev.heard(d, now))
 		graph.place(from, d.self.role ? -1 : d.self.shard);
 	if (d.self.role) {	// what the coordinator tells of the others: who is not on its home, who holds what it made on a shard it left
@@ -93,8 +94,8 @@ void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 }
 
 // what a node says of a lane: its request admitted into it (of two admissions the later), what is told of it; or another's
-// admitted into the lane it was in, later: its own waits again, unless it is done. coordinator: the node holds the role
-void Requester::hear(const Section &s, bool coordinator)
+// admitted into the lane it was in, later: its own waits again, unless it is done
+void Requester::hear(const Section &s)
 {
 	const Admission &a = s.told.admission;
 	if (a.epoch != 0 && a.request == request_id && a > told_.admission) {
@@ -103,7 +104,6 @@ void Requester::hear(const Section &s, bool coordinator)
 		told_.collected = mine.collected;
 		lane = s.lane;
 	} else if (s.lane == lane && a > told_.admission) {
-		over_ = over_ || told_.done;
 		if (!told_.done) {
 			Told mine;
 			mine.admission.request = request_id;
@@ -112,10 +112,8 @@ void Requester::hear(const Section &s, bool coordinator)
 			lane = no_lane;
 			asked.clear();
 		}
-	} else if (s.lane == lane && a == told_.admission) {
-		over_ = over_ || (coordinator && s.told.done);
+	} else if (s.lane == lane && a == told_.admission)
 		told_.join(s.told);	// the attempt and the low watermark: whose records say they hold a token
-	}
 }
 
 void Requester::collect(int32_t step, int32_t token)
@@ -216,7 +214,9 @@ void Requester::talk()
 {
 	if (!on_)
 		return;
-	// the coordinator: told each poll period what it has, until it says it knows it is done
+	// the coordinator: told each poll period what it has, until it says that every node knows it is done. That the
+	// coordinator knows is not enough: gone before it told another, it would leave none who does, and the request's KV
+	// caches and checkpoints kept
 	const int32_t c = coordinator();
 	const std::vector<int32_t> to = c >= 0 ? std::vector<int32_t>{ c } : first_nodes();
 	if (!over_ && !to.empty() && (told_at == 0 || to.front() != told_to || now - told_at >= times.poll)) {

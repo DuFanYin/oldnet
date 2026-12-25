@@ -15,7 +15,7 @@ namespace {
 
 const RequestId r1{ 641, 7 };
 
-OffLayout besides(uint32_t lacks, const std::vector<int32_t> &shards, bool no_tables = false)
+OffLayout besides(uint32_t lacks, const std::vector<int32_t> &shards, uint32_t no_tables = 0)
 {
 	OffLayout o{ lacks, no_tables, {} };
 	for (int32_t q : shards)
@@ -29,7 +29,7 @@ Datagram full()
 	d.from = 37;
 	d.stamp = Stamp{ Life{ 3, 0xdeadbeef }, 123456789012ULL };
 	d.echo = Stamp{ Life{ 2, 0x01234567 }, 98765432101ULL };
-	d.self = Self{ 300, true, false, true, 5, 4000000, besides(5, { 301, 7 }, true) };	// (its storage not as the layout has it)
+	d.self = Self{ 300, true, false, true, 5, 4000000, besides(5, { 301, 7 }, 2) };	// (its storage not as the layout has it)
 	Section s;
 	s.lane = 1;
 	s.told = Told{ Admission{ 4, r1 }, true, 12, 8, 16, Attempt{ 3, 8 }, 10 };
@@ -51,6 +51,7 @@ Datagram full()
 	d.guests = { Guest{ 640, 3 }, Guest{ 2, 319 } };
 	d.holders = { Guest{ 37, 299 } };
 	d.storing = { Guest{ 12, 300 }, Guest{ 640, 300 } };
+	d.over = true;
 	d.asking = true;
 	d.asks = { Ask{ part_name(r1, 300, 41, 12), 896, 65536 }, Ask{ slice_name(sum_name(r1, 18, 7, 12), 15), 0, 0 },
 		   Ask{ snapshot_name(r1, 300, 8), 1792, 0 }, Ask{ handed_name(r1, 2, 12), 0, 262144, true } };
@@ -66,6 +67,13 @@ TEST(datagram_round_trip)
 {
 	Datagram d = full(), back;
 	CHECK(decode(encode(d, group), group, back) && back == d);
+	// what its storage holds of two stages' tables, one stage's gone: read as it was said, stage by stage
+	Layout two = block_layout(2, 1, 5, 2);
+	two.table_stages = { 0, 1 };
+	Datagram t = d;
+	t.self.storage = two.off_layout(4, { 0, 1 }, { 0 });
+	CHECK(decode(encode(t, group), group, back) && back == t && two.holds_tables(4, back.self.storage, 0) && !two.holds_tables(4, back.self.storage, 1));
+	CHECK(header_size(t) == encode(t, group).size() + name_bytes + 12);
 	d.asking = false;	// (that it asks and that it tells of who stores the shard are said in one byte)
 	CHECK(decode(encode(d, group), group, back) && back == d);
 	// a piece: its bytes after the head
@@ -112,9 +120,10 @@ TEST(datagram_round_trip)
 	head.piece.reset();
 	CHECK(stored.size() == stored_most(layout, close) && header_size(head) <= header_most && encode(d, group).size() <= datagram_bytes);
 	CHECK(decode(encode(d, group), group, back) && back == d);
-	// ... and whatever its storage holds besides the layout's, every shard there may be: the checkpoints told are fewer
-	d.self.storage = besides(31, { 0, shards_most - 1 }, true);
-	CHECK(storage_bytes(d.self.storage) == off_layout_bytes + shards_most / 8);
+	// ... and whatever its storage holds besides the layout's, every shard there may be, and lacks of its tables: the
+	// checkpoints told are fewer
+	d.self.storage = besides(31, { 0, shards_most - 1 }, 3);
+	CHECK(storage_bytes(d.self.storage) == off_layout_bytes + tables_lacked_bytes + shards_most / 8);
 	while (section_size(d.sections[0]) + storage_bytes(d.self.storage) > header_most - head_bytes)
 		stored.resize(stored.size() - 6);
 	head = d;

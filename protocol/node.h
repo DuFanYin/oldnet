@@ -18,7 +18,8 @@
 //
 // It holds the coordinator's role itself (TakeOver, StepDown), for every request and between them: then it serves no
 // shard, asks every node in turn, admits requests into the lanes and decides (rules.h); everything the coordinator keeps
-// is in what every node is told, so the next one in the order takes over with no handover.
+// is in what every node is told, so the next one in the order takes over with no handover. Its storage is the device's
+// all the while: what it holds is given to who asks, and what it is to hold and does not is pulled, as under no role.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -206,7 +207,6 @@ private:
 	void drop_kv_caches();
 	bool keeps_kv_cache() const;	// of any lane
 	void retain();
-	bool load();
 	bool spare() const;
 	bool leave_ok() const;
 	int32_t wished() const;		// the shard that one would have it on (its own: none other)
@@ -264,7 +264,8 @@ private:
 
 	// ---- the coordinator's role (protocol/coordinator/coordinator.h), where it meets the node while it holds it
 	void decide();			// its decisions, once a poll period: they walk every node's record
-	bool admit();
+	void admit();
+	std::vector<const Told *> lanes_told() const;	// what each lane is told
 };
 
 }	// namespace protocol

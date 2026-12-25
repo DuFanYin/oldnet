@@ -125,16 +125,26 @@ public:
 	// the storage of which holds it if one does; by what the nodes say now alone, once each is heard or absent and its
 	// reach is feasible
 	void assign(uint64_t now);
-	// Admission: a request that waits goes into a free lane, under an epoch later than any (lanes: what each lane is
-	// told). Whether anything came of it; admitted: the lane, what it is told from now on, and the request itself
+	// A request that waits is taken in (intake) while a lane is free, and let go once it waits no more: whether either came
+	// of it. It looks at the requesters alone, so that a request is on its way as soon as it is heard of (lanes: what
+	// each lane is told)
+	bool take_in(const std::vector<const Told *> &lanes, uint64_t now);
+	// Admission, a decision as the others, of what every node says: the request it has taken in goes into a free lane,
+	// under an epoch later than any. The lane, what it is told from now on, and the request itself (none: not yet)
 	struct Admitted {
 		int lane = -1;
 		Told told;
 		std::vector<char> request;
 	};
-	bool admit(const std::vector<const Told *> &lanes, uint64_t now, std::optional<Admitted> &admitted);
+	std::optional<Admitted> admit(const std::vector<const Told *> &lanes, uint64_t now);
+
+	// The requests done that no node there still computes, of the requesters it hears (lanes: what each of its node's lanes
+	// is told). The requester says its request is done until it is told so (tells): from then on whoever takes the role
+	// over knows it, and without it no other may be left who does
+	void find_over(const std::vector<const Told *> &lanes, uint64_t now);
 
 private:
+	std::set<RequestId> over;
 	const int32_t id;
 	const Self &self;	// what its node says of itself
 	const Layout &layout;
@@ -163,6 +173,7 @@ private:
 	bool feasible(uint64_t now) const;
 	std::vector<Guest> near(int32_t x, const std::map<int32_t, std::set<int32_t>> &by_shard, uint64_t now) const;
 	const Told *waiting(int32_t x, const std::vector<const Told *> &lanes, uint64_t now) const;	// requester x's request, if it waits for a lane
+	int free_lane(const std::vector<const Told *> &lanes, uint64_t now) const;	// a lane a request that waits may go into
 };
 
 }	// namespace protocol

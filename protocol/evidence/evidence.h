@@ -180,6 +180,17 @@ public:
 		});
 	}
 
+	// ... and none, by what it said of its lanes, still computes request r: each was told that it is done, or of a later one
+	bool settled_over(const RequestId &r, int lanes, int32_t but, uint64_t now) const
+	{
+		return all_nodes(but, now, [&](int32_t x, const Entry &e) {
+			for (int k = 0; k < lanes; k++)
+				if (const Heard *h = fresh_said(x, e, k, now); !h || (h->told.live() && h->told.request() == r))
+					return false;
+			return true;
+		});
+	}
+
 	// An echo of another process's stamp, of this one's incarnation or a later one: its storage was wiped (it gave the
 	// incarnation again), and the others heard a process before it. It takes the incarnation after, which its storage
 	// is to keep for its next start: whether it did
