@@ -194,8 +194,8 @@ int suite(const SimulateOptions &base)
 		    "kill:13@10" }, { 1 }, 1, 1, 0, "shard 4 stalled in both: one recomputation of each, one move" },
 		// (the requests come once the nodes have a coordinator, node 21)
 		{ "u6 two at once, the coordinator's node killed",
-		  { "--requests", "2", "--start", "6", "--every", "0", "--set", "requests_at_once=2", "--fault", "kill:c@15" }, { 0 }, 0, 2, 0,
-		  "no recomputation, no move: a node takes the role over, of both" },
+		  { "--requests", "2", "--start", "6", "--every", "0", "--set", "requests_at_once=2", "--fault", "kill:c@15" }, { 0 }, 0, 2, 1,
+		  "no recomputation, no move: a node takes the role over, of both (or two do, and one steps down for the other)" },
 		// node 21, stopped from 10 to 20 s, still takes itself as the coordinator as it runs again, and so does node 20: both
 		// may admit the second request, which comes at 20 s. Of one lane and epoch it is one admission; of two lanes, two runs
 		// of the same values
@@ -313,6 +313,10 @@ int suite(const SimulateOptions &base)
 		// waits for it for good, the next step's input in its memory; node 13 goes on, and the request is done
 		{ "x5 a snapshot never given", { "--fault", "mute:4@10" }, {}, -1, -1, 0, "node 4 begins no step after step 18, with all the next one takes",
 		  "a node idle" },
+		// node 4's storage loses the logs it was given at 10 s, the node not told: its record says its stage's log is put
+		// through a step whose values are neither in its memory nor in its storage
+		{ "x6 a log lost by the storage", { "--fault", "forget:4@10" }, {}, -1, -1, 0, "node 4 says it has values of its log it has not",
+		  "says it has" },
 	};
 	all.insert(all.end(), broken.begin(), broken.end());
 	int missed = 0;

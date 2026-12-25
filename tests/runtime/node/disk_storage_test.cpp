@@ -330,6 +330,169 @@ TEST(checkpoint_read_stops_at_the_end)
 	CHECK(file_is(d + "/n0/checkpoints/0_1_9_2_0_1", want));
 }
 
+namespace {
+
+// A store's logs, as it tells of them (Done::log_written, log_read, from the storage's thread, or the caller's for a
+// value not written yet), waited for. Made before the store, as Reads
+struct LogTold {
+	std::mutex m;
+	std::condition_variable cv;
+	std::vector<Name> written;
+	int reads = 0;
+	bool ok = false;
+	std::vector<char> data;
+	DiskStorage::Done done()
+	{
+		DiskStorage::Done d;
+		d.log_written = [this](const LogId &, const Name &n) {
+			std::lock_guard<std::mutex> g(m);
+			written.push_back(n);
+			cv.notify_all();
+		};
+		d.log_read = [this](const LogId &, const Name &, bool k, std::vector<char> &&b) {
+			std::lock_guard<std::mutex> g(m);
+			ok = k;
+			data = std::move(b);
+			reads++;
+			cv.notify_all();
+		};
+		return d;
+	}
+	void wait(size_t n)
+	{
+		std::unique_lock<std::mutex> l(m);
+		cv.wait(l, [&] { return written.size() >= n; });
+	}
+	size_t count()
+	{
+		std::lock_guard<std::mutex> g(m);
+		return written.size();
+	}
+	bool get(DiskStorage &s, const LogId &log, const Name &n, std::vector<char> &got)
+	{
+		std::unique_lock<std::mutex> l(m);
+		const int want = reads + 1;
+		l.unlock();
+		s.log_read(log, n, false);
+		l.lock();
+		cv.wait(l, [&] { return reads >= want; });
+		got = data;
+		return ok;
+	}
+};
+
+std::shared_ptr<const std::vector<char>> shared(std::vector<char> &&b) { return std::make_shared<const std::vector<char>>(std::move(b)); }
+
+}	// namespace
+
+// A request's log at a stage: a value is read from memory until it is written, then from the log's file; a name put again
+// is not written again. The storage takes 200 ms an access, so the first value is being written while the next come
+TEST(log_written_and_read)
+{
+	const RunDir rd;
+	const std::string &d = rd.d;
+	CHECK(!d.empty());
+	SharedDevice slow(CoreCosts{}, StorageSpec{ 0, 200 });
+	LogTold told;
+	DiskStorage s(d, 0, { 1 }, { 0 }, slow);
+	s.start(told.done());
+	const RequestId r{ 9, 2 };
+	const LogId log{ r, 1 };
+	const Name a = handed_name(r, 0, 0), b = slice_name(sum_name(r, 1, 3, 0), 2), c = part_name(r, 4, handoff_round, 1);
+	const std::vector<char> va = bytes(5000, 'a'), vb = bytes(10, 'b'), vc = bytes(70000, 'c');
+	s.log_put(log, a, shared(std::vector<char>(va)));
+	s.log_put(log, b, shared(std::vector<char>(vb)));
+	std::vector<char> got;
+	CHECK(told.get(s, log, b, got) && got == vb && told.count() == 0);	// from memory
+	s.log_put(log, a, shared(bytes(5000, 'x')));				// put again: not written again
+	s.log_put(log, c, shared(std::vector<char>(vc)));
+	told.wait(3);
+	CHECK(told.written == (std::vector<Name>{ a, b, c }));
+	for (const auto &[n, v] : { std::pair{ a, va }, std::pair{ b, vb }, std::pair{ c, vc } })
+		CHECK(told.get(s, log, n, got) && got == v);			// from the file
+	CHECK(!told.get(s, log, part_name(r, 4, handoff_round, 2), got) && !told.get(s, LogId{ r, 0 }, a, got));
+	struct stat sb;
+	CHECK(stat((d + "/n0/logs/9_2_1").c_str(), &sb) == 0 && (size_t)sb.st_size == 3 * 24 + va.size() + vb.size() + vc.size());
+}
+
+// A log dropped: what waits to be written is not written, nor told of; what is written, its file, deleted in its turn.
+// The storage takes 200 ms an access
+TEST(log_dropped)
+{
+	const RunDir rd;
+	const std::string &d = rd.d;
+	CHECK(!d.empty());
+	SharedDevice slow(CoreCosts{}, StorageSpec{ 0, 200 });
+	LogTold told;
+	DiskStorage s(d, 0, { 1 }, { 0 }, slow);
+	s.start(told.done());
+	const RequestId r{ 9, 2 };
+	const LogId log{ r, 0 }, other{ RequestId{ 9, 3 }, 0 };
+	s.log_put(log, handed_name(r, 0, 0), shared(bytes(100, 'a')));
+	told.wait(1);
+	CHECK(!gone(d + "/n0/logs/9_2_0"));
+	s.log_put(other, handed_name(other.request, 0, 0), shared(bytes(100, 'o')));	// busy with it while the next ones come
+	s.log_put(log, handed_name(r, 0, 1), shared(bytes(100, 'b')));
+	s.log_drop(log);
+	std::vector<char> got;
+	CHECK(!told.get(s, log, handed_name(r, 0, 1), got));
+	s.log_put(other, handed_name(other.request, 0, 1), shared(bytes(100, 'p')));	// written once the delete is done
+	told.wait(3);
+	CHECK(told.written == (std::vector<Name>{ handed_name(r, 0, 0), handed_name(other.request, 0, 0), handed_name(other.request, 0, 1) }));
+	CHECK(gone(d + "/n0/logs/9_2_0") && !gone(d + "/n0/logs/9_3_0"));
+	CHECK(!told.get(s, log, handed_name(r, 0, 0), got));
+}
+
+// A store that goes writes what was put first; the next incarnation finds each log with the names written in it, and
+// reads them back. A value a kill cut short goes, and so does what follows it
+TEST(log_found_at_the_start)
+{
+	const RunDir rd;
+	const std::string &d = rd.d;
+	CHECK(!d.empty());
+	const RequestId r{ 9, 2 };
+	const LogId log{ r, 1 }, other{ r, 0 };
+	const Name a = handed_name(r, 0, 3), b = sum_name(r, 1, 0, 3), c = handed_name(r, 1, 3);
+	{
+		SharedDevice slow(CoreCosts{}, StorageSpec{ 0, 100 });
+		LogTold told;
+		DiskStorage s(d, 0, { 1 }, { 0 }, slow);
+		s.start(told.done());
+		s.log_put(log, a, shared(bytes(3000, 'a')));
+		s.log_put(log, b, shared(bytes(4000, 'b')));
+		s.log_put(other, c, shared(bytes(10, 'c')));
+		CHECK(told.count() == 0);
+	}							// the store goes: what was put is written first
+	{
+		LogTold told;
+		DiskStorage s(d, 0, { 1 }, { 0 }, none);
+		s.start(told.done());
+		std::vector<StoredLog> held = s.logs_held();
+		std::sort(held.begin(), held.end(), [](const StoredLog &x, const StoredLog &y) { return x.id < y.id; });
+		CHECK(held.size() == 2 && held[0].id == other && held[0].names == std::vector<Name>{ c } && held[1].id == log &&
+		      held[1].names == (std::vector<Name>{ a, b }));
+		std::vector<char> got;
+		CHECK(told.get(s, log, b, got) && got == bytes(4000, 'b'));
+		s.log_put(log, a, shared(bytes(3000, 'x')));	// written already: not again
+		s.log_put(log, c, shared(bytes(500, 'c')));
+		told.wait(1);
+		CHECK(told.written == std::vector<Name>{ c });
+	}
+	// a kill cuts the last value short: 100 bytes of its 500 written
+	struct stat sb;
+	CHECK(stat((d + "/n0/logs/9_2_1").c_str(), &sb) == 0 && truncate((d + "/n0/logs/9_2_1").c_str(), sb.st_size - 400) == 0);
+	LogTold told;
+	DiskStorage s(d, 0, { 1 }, { 0 }, none);
+	s.start(told.done());
+	bool found = false;
+	for (const StoredLog &h : s.logs_held())
+		found = found || (h.id == log && h.names == std::vector<Name>{ a, b });
+	CHECK(found);
+	CHECK(stat((d + "/n0/logs/9_2_1").c_str(), &sb) == 0 && (size_t)sb.st_size == 2 * 24 + 3000 + 4000);
+	std::vector<char> got;
+	CHECK(!told.get(s, log, c, got) && told.get(s, log, a, got) && got == bytes(3000, 'a'));
+}
+
 // The ranges of a shard's weights and of a stage's tables (protocol/io/storage.h, NodeStorage::range_read, range_write): each read and written in its turn on the
 // device's storage, at its rate and latency, reads first; a range read is as many bytes as asked, the same each time
 // (they stand for the shard's: the model file has its weights). Once said stored, the shard is held, through a restart

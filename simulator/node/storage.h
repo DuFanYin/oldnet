@@ -3,12 +3,13 @@
 // of a shard's weights or of a stage's tables read for the nodes that pull them and written as they are pulled (their
 // time taken, their bytes not kept: the stand-in model has none). Every read and write is a request in the device's
 // storage's queue (Machine::storage_ask, device/storage.h), of the tier of what waits for it. What the process holds of
-// it changes at once; what outlives it (a checkpoint, the shards and the tables held, a delete, the incarnation), once
-// written. A restart keeps the shards, the tables and what is written; a wipe leaves nothing: the shards' weights and
+// it changes at once; what outlives it (a checkpoint, a log's value, the shards and the tables held, a delete, the
+// incarnation), once written. A restart keeps the shards, the tables and what is written; a wipe leaves nothing: the shards' weights and
 // the tables are gone too, and come back as the node pulls them.
 #pragma once
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -38,10 +39,23 @@ struct FakeStorage : protocol::NodeStorage {
 	int written_shard = -1;		// the shard a range of whose weights it wrote last, pulled (-1: none), and when: a
 	uint64_t written_at = 0;	// shard coming to the node (the oracle's)
 	uint64_t puts = 0;
+	// The requests' logs: written, by name, their bytes (shared with the node's while it holds them); being written,
+	// each with its write's request; dropped by the process, deleted in the storage's turn
+	using Bytes = std::shared_ptr<const std::vector<char>>;
+	struct LogWrite {
+		Bytes bytes;
+		uint64_t write = 0;
+	};
+	std::map<protocol::LogId, std::map<protocol::Name, Bytes>> logs, logs_dropping;
+	std::map<protocol::LogId, std::map<protocol::Name, LogWrite>> logs_unwritten;
+	uint64_t log_bytes() const;	// written, and not dropped
+	// what a read of a log's value finds: written; or, unwritten too, being written (null: neither)
+	Bytes log_value(const protocol::LogId &id, const protocol::Name &n, bool unwritten) const;
 
 	FakeStorage(SimulationEnvironment &env, Machine &m) : env(env), m(m) {}
 	void lose_unwritten();		// the process goes: what was not written, and what it asked of the storage
 	void wipe();			// nothing left: the checkpoints written, the shards and the tables
+	void forget_logs();		// broken on purpose: the logs it was given gone, written or not, the process not told
 	// counted for the report: the checkpoints lost so, those refused past the storage's cap, the time reading them back,
 	// the incarnations written
 	struct Counts {
@@ -58,11 +72,16 @@ struct FakeStorage : protocol::NodeStorage {
 	void range_write(const protocol::Name &range, uint64_t offset, std::vector<char> &&data) override;
 	void stored(const protocol::Name &whole) override;
 	void rows_read(uint32_t run_no, int g, int32_t step, int T, std::vector<int32_t> &&tokens) override;
+	void log_put(const protocol::LogId &id, const protocol::Name &n, Bytes bytes) override;
+	void log_read(const protocol::LogId &id, const protocol::Name &n, bool step) override;
+	void log_drop(const protocol::LogId &id) override;
+	std::vector<protocol::StoredLog> logs_held() const override;
 
 private:
 	SimulationEnvironment &env;
 	Machine &m;
 	void read_done(const protocol::CheckpointId &k, bool ok, std::vector<char> &&data);
+	void log_read_done(const protocol::LogId &id, const protocol::Name &n, const Bytes &bytes);
 };
 
 }	// namespace simulator

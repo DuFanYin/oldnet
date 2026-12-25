@@ -154,6 +154,14 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		});
 	} while (!all_done() && sim.env.queue.now < limit());
 	r.done = all_done();
+	// as the run ends, of each node up and each lane with a request: how far its KV cache is, and its stage's log
+	if (o.verbose && print)
+		for (const SimulatedNode &nd : sim.nodes)
+			if (nd.machine.power == Power::up && nd.machine.node)
+				for (int l = 0; l < nd.machine.node->lanes(); l++)
+					if (const protocol::Node &k = *nd.machine.node; k.told(l).live())
+						std::println("  node {} lane {}: shard {}, KV cache after step {}, log put through step {}", nd.machine.id, l, k.self().shard,
+							     k.record(l).cache, k.record(l).log_to);
 	Oracle::Verdict verdict = oracle.verify();
 	r.problems = std::move(verdict.problems);
 	r.wrong = verdict.wrong;

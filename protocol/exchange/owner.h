@@ -125,6 +125,9 @@ struct Owner {
 	// (Giving::spare)
 	virtual void asked(const Name &, uint64_t, bool /*spare*/) {}
 	virtual bool makes_on_demand(const Name &) const { return false; }	// asked of it and not held, it makes or reads it for who asks
+	// ... it reads it of its storage, where it is as held: what a node says it holds is so, there or in memory (an ask
+	// of a value held, Ask::ready, is one of it)
+	virtual bool stores(const Name &) const { return false; }
 	virtual bool will_have(const Name &) const { return false; }	// it is to have a value it lacks
 	virtual Give::WillHave will_have_by() const { return {}; }	// ... what says so, all of it
 

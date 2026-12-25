@@ -68,6 +68,11 @@ struct Store : NodeStorage {
 	void range_write(const Name &range, uint64_t, std::vector<char> &&) override { written.push_back(range); }
 	void stored(const Name &whole) override { held.push_back(whole); }
 	void rows_read(uint32_t, int g, int32_t step, int, std::vector<int32_t> &&) override { rows.emplace_back(g, step); }
+	std::vector<std::pair<LogId, Name>> logged, log_reads;	// the values put to its logs, and read; the logs dropped
+	std::vector<LogId> logs_dropped;
+	void log_put(const LogId &id, const Name &n, std::shared_ptr<const std::vector<char>>) override { logged.emplace_back(id, n); }
+	void log_read(const LogId &id, const Name &n, bool) override { log_reads.emplace_back(id, n); }
+	void log_drop(const LogId &id) override { logs_dropped.push_back(id); }
 };
 
 // the model's shape the tests' nodes are given: a step waits at no all-reduce but the handoff's and the head's, whose
@@ -233,6 +238,109 @@ TEST(node_takes_its_lanes_requests)
 	o.said.sections[0].told.done = false;
 	o.hears();
 	CHECK(!o.node.told(0).live() && o.node.run_no(0) == 0 && o.compute.forgotten == (std::vector<uint32_t>{ 1, 2 }) && o.node.held_bytes() == 0);
+}
+
+// A step's values go into its stage's log as they come to be held, each put to the storage once: what it takes (what the
+// stage before hands on), what it comes to have (the head's sum), what it makes (what it hands on to the head); not the
+// request nor the token. Once each of step 0's is put the log is put through step 0, written or not; the storage's word
+// that one is written leaves it in the log, no more being written. The lane given to another request before this one is over: its log stays,
+// and the next run of the request has it again. The request over: its log is dropped. Node 1, on the last stage
+TEST(node_logs_a_steps_values)
+{
+	OneNode o;
+	const RequestId a{ 5, 1 }, b{ 6, 1 };
+	const LogId log{ a, 1 };
+	const std::vector<char> req = encode_request(Request{ a, 4, 8, { 11 } });
+	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.hears();
+	o.piece(request_name(a), req);
+	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
+	CHECK(o.compute.jobs.size() == 1);
+	const Ticket step0{ o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0 };
+	o.piece(sum_name(a, 1, head_round, 0), std::vector<char>(4, 's'));
+	o.node.input(o.t, Computed::hidden(step0, std::vector<char>(4, 'h')));
+	o.node.input(o.t, Computed::done(step0, StepResult{ true, 33 }));
+	const std::vector<Name> step0_logged{ handed_name(a, 0, 0), sum_name(a, 1, head_round, 0), handed_name(a, 1, 0) };
+	CHECK(o.storage.logged.size() == 3);
+	for (size_t i = 0; i < o.storage.logged.size() && i < 3; i++)
+		CHECK(o.storage.logged[i].first == log && o.storage.logged[i].second == step0_logged[i], o.storage.logged[i].second.str());
+	CHECK(o.node.log(log) && o.node.log(log)->putting().size() == 3 && o.node.log_to(0) == 0 && o.node.record(0).log_to == 0);
+	for (const Name &n : step0_logged)
+		o.node.input(o.t, Stored::log_written(log, n));
+	CHECK(o.node.log(log)->has(step0_logged[2]) && o.node.log(log)->putting().empty() && o.node.log_to(0) == 0);
+	// the lane's next request before a is over: a's log stays, and comes back with a
+	o.said.sections[0].told = Told{};
+	o.said.sections[0].told.admission = Admission{ 2, b };
+	o.hears();
+	CHECK(o.storage.logs_dropped.empty() && o.node.log(log) && o.node.log(log)->has(step0_logged[0]) && o.node.log_to(0) == EMPTY);
+	o.said.sections[0].told.admission = Admission{ 3, a };
+	o.hears();
+	o.piece(request_name(a), req);
+	CHECK(o.node.run_no(0) == 3 && o.node.log_to(0) == 0 && o.storage.logs_dropped.empty() && o.storage.logged.size() == 3);
+	// a done: its log is dropped
+	o.said.sections[0].told.done = true;
+	o.hears();
+	CHECK(o.storage.logs_dropped == std::vector<LogId>{ log } && !o.node.log(log));
+}
+
+// A value let go of in memory and held in its log is given of the storage to whoever asks it: node 1 ran a's step 0 and
+// its lane runs b now. Asked while its lane held it, the lane gives it, and nothing is read; asked once the lane holds
+// it no more, it is read of the storage once (asked twice meanwhile), and given as it comes (the ask kept). Looked for
+// by one that asks only who holds it (Ask::ready), it is held all the same: read and given. A value that could not be
+// read the log holds no more: asked again, it is read no more, and nothing more is given
+TEST(node_gives_of_its_logs)
+{
+	OneNode o;
+	const RequestId a{ 5, 1 }, b{ 6, 1 };
+	const LogId log{ a, 1 };
+	const Name in = handed_name(a, 0, 0), head = sum_name(a, 1, head_round, 0), out = handed_name(a, 1, 0);
+	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.hears();
+	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
+	o.piece(in, handed(11, 'a'));
+	const Ticket step0{ o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0 };
+	o.piece(head, std::vector<char>(4, 's'));
+	o.node.input(o.t, Computed::hidden(step0, std::vector<char>(4, 'h')));
+	o.node.input(o.t, Computed::done(step0, StepResult{ true, 33 }));
+	for (const auto &[id, n] : o.storage.logged)
+		o.node.input(o.t, Stored::log_written(id, n));
+	const auto given = [&](const Name &n) {
+		return std::count_if(o.net.sent.begin(), o.net.sent.end(),
+				     [&](const auto &s) { return s.first == o.coordinator && s.second.piece && s.second.piece->name == n && !s.second.piece->parity; });
+	};
+	const auto ask = [&](const Name &n) {
+		o.said.asks = { Ask{ n, 0, 0 } };
+		o.hears();
+		o.said.asks.clear();
+	};
+	ask(out);
+	CHECK(o.node.has(0, out) && given(out) == 1 && o.storage.log_reads.empty());
+	// its lane runs b: a's values are let go of in memory, its log stays
+	o.said.sections[0].told = Told{};
+	o.said.sections[0].told.admission = Admission{ 2, b };
+	o.hears();
+	CHECK(!o.node.has(0, in) && o.node.log(log) && o.node.log(log)->has(in));
+	ask(in);
+	ask(in);
+	CHECK(o.storage.log_reads == (std::vector<std::pair<LogId, Name>>{ { log, in } }) && given(in) == 0);
+	o.node.input(o.t, Stored::log_read(log, in, true, handed(11, 'a')));
+	CHECK(given(in) == 1);
+	ask(in);	// held while it is asked for: not read again
+	CHECK(o.storage.log_reads.size() == 1);
+	// looked for by who holds it
+	o.said.asks = { Ask{ head, 0, 0, true } };
+	o.hears();
+	o.said.asks.clear();
+	CHECK(o.storage.log_reads.size() == 2 && o.storage.log_reads.back().second == head && given(head) == 0);
+	o.node.input(o.t, Stored::log_read(log, head, true, std::vector<char>(4, 's')));
+	CHECK(given(head) == 1);
+	// not read: the log holds it no more
+	ask(out);
+	CHECK(o.storage.log_reads.size() == 3 && o.storage.log_reads.back().second == out);
+	o.node.input(o.t, Stored::log_read(log, out, false, {}));
+	CHECK(given(out) == 1 && !o.node.log(log)->has(out) && o.node.log(log)->has(in));
+	ask(out);
+	CHECK(given(out) == 1 && o.storage.log_reads.size() == 3);
 }
 
 // What a step's job says of the step after, for the compute side (StepJob::again, next): whether it is of as many tokens,

@@ -10,12 +10,12 @@ namespace protocol {
 
 // An ask: given, if the owner holds what is asked; else what it makes or reads for who asks is begun (make_for), and
 // the ask is kept where asks are (Switches::asks_kept) if the owner is to have what is asked. Asked only if it holds it
-// (Ask::ready): nothing kept of the ask, nothing made for it
+// (Ask::ready): nothing kept of the ask, nothing made for it, but of what it holds in its storage (Owner::stores)
 void Giving::answer(Owner &o, const Ask &a, int32_t from, uint64_t echo, int32_t shard) const
 {
 	const bool more = spare(a.name, shard);
 	const Values::Bytes b = o.to_give(a.name);
-	if (!b && a.ready)
+	if (!b && a.ready && !o.stores(a.name))
 		return;
 	if (!b) {
 		make_for(o, a.name, from, more);

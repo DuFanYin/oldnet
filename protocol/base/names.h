@@ -99,6 +99,12 @@ inline Name slice_name(Name n, int rank)
 	n.slice = (int16_t)rank;
 	return n;
 }
+// the part or the sum a slice is of (a name of no slice: itself)
+inline Name unsliced(Name n)
+{
+	n.slice = -1;
+	return n;
+}
 inline Name snapshot_name(const RequestId &r, int32_t q, int32_t i) { return name_of(r, Kind::snapshot, 0, q, i); }
 inline Name weights_name(int32_t q, int32_t range) { return name_of(RequestId{}, Kind::weights, 0, q, range); }
 inline Name rows_name(const RequestId &r, int32_t g, int32_t i) { return name_of(r, Kind::rows, 0, g, i); }
@@ -244,6 +250,9 @@ struct LaneRecord {
 					// it holds it, and the sum of every all-reduce of its stage
 	int32_t tokens = 0;		// the tokens it has, from the first, one after another
 	bool prompt = false;		// it has the request
+	// the log of the request at the stage of the shard it is on (logged): the last step from the first on through which
+	// each step's values are put to it, the KV cache's step or not (EMPTY: not the first's). Of the stage it is on alone
+	int32_t log_to = EMPTY;
 	// It is stuck, in the attempt it follows: of what its computation waits for something is gone, by the answers of
 	// every node it believes that could give it (each said after it began to ask, in this attempt: it holds it not,
 	// and is not to make it). Its own to say: no one works it out of its record
@@ -266,6 +275,15 @@ struct CheckpointId {
 	Admission admission;
 	int32_t shard = -1, step = -1;
 	auto operator<=>(const CheckpointId &) const = default;
+};
+
+// A request's log at a stage, in a node's storage: the values the node's steps of that stage took and made. Of the
+// request and the stage alone, not of a lane, an admission or a shard: a node that left the stage, or whose request
+// was admitted again, finds it all the same
+struct LogId {
+	RequestId request;
+	int32_t stage = -1;
+	auto operator<=>(const LogId &) const = default;
 };
 
 }	// namespace protocol

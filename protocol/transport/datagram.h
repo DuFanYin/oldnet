@@ -22,8 +22,8 @@
 
 namespace protocol {
 
-// bytes [off, off + len) of a value (len 0: up to its end). ready: only if the node asked holds the value now: it gives
-// it, or does nothing of the ask (it keeps none, and makes nothing for it). So a value can be looked for, by name, of
+// bytes [off, off + len) of a value (len 0: up to its end). ready: only if the node asked holds the value now (in its
+// storage too: read, then given): it gives it, or does nothing of the ask (it keeps none, and makes nothing for it). So a value can be looked for, by name, of
 // nodes that may hold it while its ask waits with the node that is to make it, and comes of one of them at most
 struct Ask {
 	Name name;
@@ -164,7 +164,7 @@ bool begins_bulk(const std::vector<char> &bytes, uint32_t group);	// begins as o
 // roster's digest, the counts; a piece's own: its name, offset, total and size); of a section whose record tells of no
 // checkpoint and of nothing made before (the lane, what it is told, the record); of each thing a record tells it made
 // before
-constexpr size_t head_bytes = 73 + name_bytes + 12, section_bytes = 72, made_bytes = 12;
+constexpr size_t head_bytes = 73 + name_bytes + 12, section_bytes = 74, made_bytes = 12;
 // ... of what a node tells of its storage (Self::storage), nothing of one that is as the layout has it: the shards it
 // lacks, how many bytes follow of those it holds besides, and those, a bit a shard; before them, of one that lacks
 // tables, the stages it lacks them of; and of the roster's entries it carries (their count, and each)

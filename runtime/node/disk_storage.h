@@ -4,6 +4,10 @@
 //                   shard's ranges pulled into it or given from it take the device's storage's time and are not kept
 //   checkpoints/<lane>_<epoch>_<requester>_<number>_<shard>_<step>   the checkpoints (protocol/base/names.h, CheckpointId),
 //                   each written whole or not at all (.tmp, synced, renamed)
+//   logs/<requester>_<number>_<stage>   a request's log at a stage (protocol/base/names.h, LogId): its values one after
+//                   another, each appended and synced; a value is a header (its bytes' length, 4; its name's kind, round,
+//                   slice, stage or shard and step, 12; its bytes' digest, 8; little-endian) and its bytes. Read through
+//                   as it starts, which makes the index: from the first value not whole on, a kill cut it short, and it goes
 // The tables' rows it holds are the model file's, read for the nodes that ask them (rows_read) a read a row.
 // Each read and write is a request in the device's storage's queue (device/shared_device.h), of the tier of what waits
 // for it, done on the storage's thread, so the loop's thread never waits on the storage; a checkpoint that cannot be
@@ -45,6 +49,10 @@ struct DiskStorage : protocol::NodeStorage {
 		// RealCompute::read_rows; none: it reads none), and where they go, read or not (from the storage's thread)
 		std::function<bool(int g, int T, const std::vector<int32_t> &tokens, std::vector<char> &out, uint64_t &rows)> rows_of = {};
 		std::function<void(uint32_t run_no, int g, int32_t step, bool ok, std::vector<char> &&data)> rows_read = {};
+		// a log's value read (as a checkpoint), and written (from the storage's thread; one whose log was dropped
+		// before is not told of)
+		std::function<void(const protocol::LogId &log, const protocol::Name &n, bool ok, std::vector<char> &&data)> log_read = {};
+		std::function<void(const protocol::LogId &log, const protocol::Name &n)> log_written = {};
 	};
 	void start(Done d);
 
@@ -61,8 +69,24 @@ struct DiskStorage : protocol::NodeStorage {
 	void checkpoint_read(const protocol::CheckpointId &c, bool start) override;
 	void checkpoint_drop(const protocol::CheckpointId &c) override;
 	void incarnation_put(uint32_t v) override;	// written in its turn; the next start takes v + 1
+	void log_put(const protocol::LogId &log, const protocol::Name &n, std::shared_ptr<const std::vector<char>> bytes) override;
+	void log_read(const protocol::LogId &log, const protocol::Name &n, bool step) override;
+	void log_drop(const protocol::LogId &log) override;
+	std::vector<protocol::StoredLog> logs_held() const override { return logs_found; }
 
 private:
+	std::vector<protocol::StoredLog> logs_found;	// as it started
+	// where each value written is in its log's file: from, and how many bytes (its header's after it). Of the
+	// storage's thread, which writes and deletes the files, and read under wmu
+	struct Extent {
+		uint64_t at = 0;
+		uint32_t bytes = 0;
+	};
+	std::map<protocol::LogId, std::map<protocol::Name, Extent>> log_index;
+	// the values put and not written yet, by log and name: their bytes, and their write's request
+	std::map<protocol::LogId, std::map<protocol::Name, std::pair<std::shared_ptr<const std::vector<char>>, uint64_t>>> log_unwritten;
+	std::string log_path(const protocol::LogId &log) const;
+	void logs_read();	// the logs the storage holds, as it starts: the index, and logs_found
 	Done done;
 	const size_t max_unwritten;
 	std::string dir;

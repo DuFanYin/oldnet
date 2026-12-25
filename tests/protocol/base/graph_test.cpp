@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "protocol/base/graph.h"
+#include "protocol/base/reduce.h"
 #include "tests/check.h"
 
 using namespace protocol;
@@ -483,6 +484,61 @@ TEST(graph_kept)
 	CHECK(g4.of_step(handed_name(r1, 3, 4), -1) && !g4.of_step(handed_name(r1, 1, 4), -1) && g4.given_by_step(handed_name(r1, 0, 4), 0) && !g4.given_by_step(handed_name(r1, 0, 4), 1));
 	// what is of no step's retention is not this judgment's to let go
 	CHECK(kept(token_name(r1, 1)) && kept(request_name(r1)));
+}
+
+// What a node holds by its log, as its record says how far the log is put: each value the log of its stage holds of a
+// step through there, whatever its KV cache and the attempt, and each slice of one (cut of the whole when asked for);
+// none of a later step, of another shard's part, of a part of another all-reduce, nor the tables' rows
+TEST(graph_holds_by_its_log)
+{
+	const Graph g(layout, terms_on(layout, { 1, 1 }));
+	Told t = told_of();
+	t.attempt = Attempt{ 2, EMPTY };	// (its record is of the attempt before: it has no KV cache in this one)
+	Says r = on(1, NONE);
+	r.lane.log_to = 3;
+	const auto holds = [&](const Name &n) { return g.holds(r.self, r.lane, t, 2, n); };
+	const Name handed = handed_name(r1, 0, 3), sum = sum_name(r1, 0, 0, 3), part = part_name(r1, 1, handoff_round, 3);
+	CHECK(holds(handed) && holds(sum) && holds(part) && holds(handed_name(r1, 0, 0)));
+	CHECK(holds(slice_name(sum, 0)) && holds(slice_name(sum, 1)) && holds(slice_name(part, 0)) && holds(slice_name(part, 1)));
+	CHECK(!holds(handed_name(r1, 0, 4)) && !holds(slice_name(sum_name(r1, 0, 0, 4), 0)) && !holds(slice_name(part_name(r1, 1, handoff_round, 4), 1)));
+	CHECK(!holds(part_name(r1, 0, handoff_round, 3)) && !holds(slice_name(part_name(r1, 0, handoff_round, 3), 0)));
+	CHECK(!holds(part_name(r1, 1, 0, 3)) && !holds(slice_name(part_name(r1, 1, 0, 3), 0)) && !holds(rows_name(r1, 0, 3)));
+}
+
+// A slice is cut of the whole value by the model's bytes a token: the slices of a sum, joined, are the sum; of a part,
+// the slice of its shard's rank begins with the part's own bytes and the others have none of them. None of a value
+// that is not whole tokens, and none by a name that is no slice
+TEST(graph_cuts_a_slice_of_the_whole)
+{
+	const Layout three = block_layout(3, 3, 22, 3);
+	Terms t = terms_on(three, { 1, 0, 0 });
+	t.model.stages[0].allreduces[0] = AllreduceBytes{ 2, 8 };	// a token: 2 bytes of its own, 8 added
+	const Graph g(three, t);
+	const auto bytes = [](size_t n) {
+		std::vector<char> b(n);
+		for (size_t i = 0; i < n; i++)
+			b[i] = (char)('a' + i);
+		return b;
+	};
+	// a sum of two tokens: three shards' own bytes, then what is added
+	const std::vector<char> sum = bytes(2 * (3 * 2 + 8));
+	const Name s = sum_name(r1, 0, 0, 4);
+	std::vector<std::vector<char>> cuts;
+	for (int k = 0; k < 3; k++) {
+		const std::optional<std::vector<char>> c = g.cut(slice_name(s, k), sum);
+		CHECK(c.has_value());
+		cuts.push_back(*c);
+	}
+	CHECK(join_slices({ &cuts[0], &cuts[1], &cuts[2] }, 4) == sum);
+	// shard 1's part of two tokens (its rank 1): its own bytes, then what it adds, 16 bytes in slices of 4, 4 and 8
+	const std::vector<char> part = bytes(2 * (2 + 8));
+	const Name p = part_name(r1, 1, 0, 4);
+	CHECK(g.cut(slice_name(p, 0), part) == std::vector<char>(part.begin() + 4, part.begin() + 8));
+	std::vector<char> own_first(part.begin(), part.begin() + 4);
+	own_first.insert(own_first.end(), part.begin() + 8, part.begin() + 12);
+	CHECK(g.cut(slice_name(p, 1), part) == own_first);
+	CHECK(g.cut(slice_name(p, 2), part) == std::vector<char>(part.begin() + 12, part.end()));
+	CHECK(!g.cut(p, part) && !g.cut(s, sum) && !g.cut(slice_name(p, 0), bytes(7)) && !g.cut(slice_name(handed_name(r1, 0, 4), 0), part));
 }
 
 // A name of the layout's values: every name the protocol makes of it is one; one of a stage, shard, slice or node the

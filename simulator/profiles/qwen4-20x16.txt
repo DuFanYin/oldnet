@@ -93,9 +93,11 @@ stage_token_ms 8.9,7.5,7.7,7.5,7.7,7.5,7.7,7.5,7.7,7.5,7.7,7.5,7.7,7.5,7.7,7.5,7
 # with one node a shard, 321 nodes, a prompt of 7 tokens, 4 to generate and no fault). With two a shard, 641 nodes, it
 # was counted only with an earlier program, whose message took more. A piece alone in its datagram costs about the same on any layout: on 9
 # real nodes, 2 stages of 2, one that did nothing but take a shard's weights in spent 3100 a datagram, its ticks with it,
-# and one that did little but give them 12600, by their processes' counters
+# and one that did little but give them 12600, by their processes' counters. A note (a log's value written, which the
+# node only notes) was counted later, the same way, with the others as above
 work_message 62100
 work_tick 66100
 work_call 453300
 work_bulk_in 2600
 work_bulk_out 10300
+work_noted 671

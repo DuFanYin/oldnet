@@ -108,7 +108,7 @@ TEST(datagram_round_trip)
 	CHECK(header_size(head) <= header_most && header_size(head) == encode(d, group).size() - piece_bytes);
 	// ... whatever the terms: checkpoints a step apart with many steps in flight, a record tells of as many as fit
 	const RequestTerms close{ 16, 32, 1 };
-	CHECK(stored_steps_most(layout, close) == 17 && stored_bytes_of((size_t)layout.store + 1, 17) <= stored_room);
+	CHECK(stored_steps_most(layout, close) == 16 && stored_bytes_of((size_t)layout.store + 1, 16) <= stored_room && stored_bytes_of((size_t)layout.store + 1, 17) > stored_room);
 	stored.clear();
 	for (int c = stored_steps_most(layout, close); c > 0; c--)
 		for (int32_t q = 300; q <= 300 + layout.store; q++)

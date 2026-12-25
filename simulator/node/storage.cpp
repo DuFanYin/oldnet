@@ -20,14 +20,117 @@ void FakeStorage::lose_unwritten()
 	for (int g : tables_unwritten)
 		tables.erase(g);
 	tables_unwritten.clear();
+	logs_unwritten.clear();
+	for (auto &[id, values] : logs_dropping)	// (as the checkpoints' deletes)
+		logs[id].merge(values);
+	logs_dropping.clear();
 	m.storage_lost();
 }
 
 void FakeStorage::wipe()
 {
 	flash.clear();
+	logs.clear();
 	shards.clear();
 	tables.clear();
+}
+
+void FakeStorage::forget_logs()
+{
+	logs.clear();
+	logs_unwritten.clear();	// (their writes find them gone: dropped)
+}
+
+uint64_t FakeStorage::log_bytes() const
+{
+	uint64_t b = 0;
+	for (const auto &[id, values] : logs)
+		for (const auto &[n, bytes] : values)
+			b += bytes->size();
+	return b;
+}
+
+// Written in its turn, or at once with no storage time; a name written or being written is not written again
+void FakeStorage::log_put(const LogId &id, const Name &n, Bytes bytes)
+{
+	WorkMeter::Outside o(m.meter);
+	if (const auto l = logs.find(id); l != logs.end() && l->second.count(n))
+		return;
+	if (const auto u = logs_unwritten.find(id); u != logs_unwritten.end() && u->second.count(n))
+		return;
+	const size_t size = bytes->size();
+	LogWrite &w = logs_unwritten[id][n];
+	w.bytes = std::move(bytes);
+	w.write = m.storage_ask(device::StorageTier::write, [this, size] { return env.config.device.storage.ns(1, size); }, [this, id, n] {
+		const auto u = logs_unwritten.find(id);
+		if (u == logs_unwritten.end() || !u->second.count(n))	// dropped
+			return;
+		const auto v = u->second.find(n);
+		logs[id][n] = std::move(v->second.bytes);
+		u->second.erase(v);
+		if (u->second.empty())
+			logs_unwritten.erase(u);
+		m.protocol_note([this, id, n] { m.node->input(m.clock(), Stored::log_written(id, n)); });	// (the node only notes it)
+	});
+}
+
+void FakeStorage::log_read_done(const LogId &id, const Name &n, const Bytes &bytes)
+{
+	auto d = std::make_shared<std::vector<char>>(bytes ? *bytes : std::vector<char>());
+	m.protocol_call([this, id, n, ok = bytes != nullptr, d] { m.node->input(m.clock(), Stored::log_read(id, n, ok, std::move(*d))); });
+}
+
+FakeStorage::Bytes FakeStorage::log_value(const LogId &id, const Name &n, bool unwritten) const
+{
+	if (const auto l = logs.find(id); l != logs.end())
+		if (const auto v = l->second.find(n); v != l->second.end())
+			return v->second;
+	if (unwritten)
+		if (const auto u = logs_unwritten.find(id); u != logs_unwritten.end())
+			if (const auto v = u->second.find(n); v != u->second.end())
+				return v->second.bytes;
+	return nullptr;
+}
+
+// One not written yet is read at once, off the node's loop; one written in its turn
+void FakeStorage::log_read(const LogId &id, const Name &n, bool step)
+{
+	WorkMeter::Outside o(m.meter);
+	if (const auto u = logs_unwritten.find(id); u != logs_unwritten.end() && u->second.count(n)) {
+		m.later_for(0, [this, id, n, b = log_value(id, n, true)] { log_read_done(id, n, b); });
+		return;
+	}
+	m.storage_ask(step ? device::StorageTier::step : device::StorageTier::others, [this, id, n] {
+		const Bytes b = log_value(id, n, false);	// as the storage has it now
+		return env.config.device.storage.ns(1, b ? b->size() : 0);
+	}, [this, id, n] { log_read_done(id, n, log_value(id, n, false)); });
+}
+
+// gone from the process at once; from the storage once deleted, in its turn
+void FakeStorage::log_drop(const LogId &id)
+{
+	WorkMeter::Outside o(m.meter);
+	if (const auto u = logs_unwritten.find(id); u != logs_unwritten.end()) {
+		for (const auto &[n, w] : u->second)
+			m.storage_cancel(w.write);
+		logs_unwritten.erase(u);
+	}
+	if (const auto l = logs.find(id); l != logs.end()) {
+		logs_dropping[id].merge(l->second);
+		logs.erase(l);
+		m.storage_ask(device::StorageTier::write, [this] { return env.config.device.storage.ns(1, 0); }, [this, id] { logs_dropping.erase(id); });
+	}
+}
+
+std::vector<StoredLog> FakeStorage::logs_held() const
+{
+	std::vector<StoredLog> out;
+	for (const auto &[id, values] : logs) {
+		StoredLog &s = out.emplace_back(StoredLog{ id, {} });
+		for (const auto &[n, bytes] : values)
+			s.names.push_back(n);
+	}
+	return out;
 }
 
 // Written in its turn, or at once with no storage time; refused past the storage's cap (checkpoints_unwritten_max)

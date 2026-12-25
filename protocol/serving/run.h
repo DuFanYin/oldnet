@@ -25,13 +25,14 @@
 #include "protocol/io/network.h"
 #include "protocol/io/storage.h"
 #include "protocol/serving/checkpoints.h"
+#include "protocol/serving/log.h"
 #include "protocol/serving/residence.h"
 
 namespace protocol {
 
 // The node a lane is on, as the lane reads it and calls it; the same for every lane of the node. The node's own, none of
-// it a lane's: the group's layout and terms, the value graph, where the node serves, its compute side and its storage,
-// and the counts the runs and the KV caches of all its lanes are told apart by
+// it a lane's: the group's layout and terms, the value graph, where the node serves, its compute side and its storage
+// with the requests' logs there, and the counts the runs and the KV caches of all its lanes are told apart by
 struct Host {
 	const int id;
 	const Layout &layout;
@@ -46,6 +47,7 @@ struct Host {
 	NodeNetwork &net;	// (its log)
 	uint32_t &run_counter, &version_counter;
 	CheckpointsFound &checkpoints_found;
+	Logs &logs;
 };
 
 // What a lane is given of its node each time it is called, besides: what is neither the lane's own nor where the node
@@ -118,7 +120,7 @@ struct Run {
 	std::vector<Name> step_values_put;
 	// what the step's values were last gone through by, for those kept no more (retain)
 	struct Retained {
-		int32_t lo, shard, since, cache;
+		int32_t lo, shard, since, cache, log_to;
 		uint64_t values;	// Values::count
 		bool operator==(const Retained &) const = default;
 	};
@@ -151,6 +153,10 @@ struct Lane {
 	bool next(const Outside &o, std::optional<Name> &rows_lacked);
 	void drop_kv_cache();
 	void retain(const Outside &o);
+	// Of a step's value n: whether the lane's record as it is now (rec: work_record()) says it holds n, the judgment
+	// another node makes of that record (Graph::holds); and whether its memory's copy may go, held as h
+	bool says(const Outside &o, const LaneRecord &rec, const Name &n) const;
+	bool memory_goes(const Outside &o, const LaneRecord &rec, const Name &n, const Values::Held &h) const;
 	// as its node settles: since when no step of its runs (KvCache::stopped_at); and the names whose being held
 	// changed since the last time, of its values and its snapshots, taken (Run::held_changed)
 	void note_stopped(uint64_t now);
@@ -163,6 +169,9 @@ struct Lane {
 	Name name_held(const Name &n) const;	// the name the lane's run holds a value by
 	const std::vector<char> *held(const Name &n) const;
 	void put(const Name &n, std::vector<char> &&bytes);
+	// through which step the log of its stage has every step's values put, as its recipes have them (EMPTY: none):
+	// LaneRecord::log_to. Asked, the log's reach is moved on to it (Log::to): the lane's own state is as it was
+	int32_t log_to() const;
 	AllreduceBytes round_bytes(int sg, uint8_t j, int32_t i) const;	// stage sg's partial sums of all-reduce j of step i
 	Recipe recipe(int32_t i) const;	// of step i of the lane's request on its shard (Graph::recipe)
 	std::vector<int32_t> step_tokens(int32_t i) const;
@@ -202,6 +211,8 @@ struct Lane {
 
 private:
 	bool has_input(int32_t i, const Recipe &r, StepJob &job) const;	// (r: the step's recipe)
+	void log(const Name &n);	// a step's value it came to hold, into its stage's log
+	bool over() const;	// its run's request is over, as it knows: told so, or it holds every token
 	bool compute_step(std::optional<Name> &rows_lacked);
 	bool resume_step();
 	bool resume_sliced(const Round &a);

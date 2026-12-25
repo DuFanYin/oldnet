@@ -212,7 +212,11 @@ try {
 			     dev.post([&node, r, g, st, ok, data = std::move(data)]() mutable {
 				     node.input(device_ns(), Stored::rows_read(r, g, st, ok, std::move(data)));
 			     });
-		     } });
+		     },
+		     [&dev, &node](const LogId &log, const protocol::Name &n, bool ok, std::vector<char> &&data) {
+			     dev.post([&node, log, n, ok, data = std::move(data)]() mutable { node.input(device_ns(), Stored::log_read(log, n, ok, std::move(data))); });
+		     },
+		     [&dev, &node](const LogId &log, const protocol::Name &n) { dev.post([&node, log, n] { node.input(device_ns(), Stored::log_written(log, n)); }); } });
 	net.start([&node](int from, std::vector<char> &&d) { node.input(device_ns(), Arrived{ from, std::move(d) }); });
 	// Its link up asks to be called at a time, between its ticks (Node::link_free_at): asked after each event, the call
 	// an event of its own then, in the core's turn; set once for a time, and again when the node says an earlier one
@@ -231,7 +235,10 @@ try {
 			});
 		});
 	};
-	log_own("incarnation " + std::to_string(disk.incarnation) + ", " + std::to_string(disk.held.size()) + " checkpoints in storage");
+	size_t logged = 0;
+	for (const StoredLog &l : disk.logs_held())
+		logged += l.names.size();
+	log_own(std::format("incarnation {}, {} checkpoints and {} logs ({} values) in storage", disk.incarnation, disk.held.size(), disk.logs_held().size(), logged));
 	// its life: the incarnation, and a draw of the system's entropy that no other process has
 	node.start(device_ns(), protocol::Life{ disk.incarnation, std::random_device{}() }, disk.shards(), disk.tables(), disk.held);
 	uint64_t last_counts = device_ns(), last_stalls = device_ns();

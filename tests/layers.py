@@ -82,12 +82,14 @@ ORDER = {
     "model/costs": ("splits", "graph_sizes", "layer_costs"),
     # the protocol's parts: the layout, the names, a request's steps, an all-reduce's arithmetic, the settings, the
     # value graph; the datagram and the link up; what a node heard; the values a node holds, takes and gives; where a
-    # node is, the checkpoints it keeps; the coordinator's judgements and its role
+    # node is, the checkpoints and the logs it keeps; the coordinator's judgements and its role
     "protocol/base": ("layout", "names", "request_steps", "bytes", "reduce", "settings", "graph"),
     "protocol/transport": ("datagram", "pieces", "uplink"),
     "protocol/evidence": ("evidence", "roster", "peers", "sender"),
     "protocol/exchange": ("values", "fetch", "give", "owner", "sources", "giving", "asking"),
-    "protocol/serving": ("residence", "checkpoints", "run", "run_checkpoints", "run_exchange", "weights_exchange"),
+    "protocol/serving": ("residence", "checkpoints", "log", "run", "run_checkpoints", "run_exchange", "weights_exchange"),
+    "protocol/serving": ("residence", "checkpoints", "log", "logs_exchange", "run", "run_checkpoints",
+                         "run_exchange", "weights_exchange"),
     "protocol/coordinator": ("rules", "coordinator"),
     "protocol/requester": ("requester",),
     # the node (its process and where its parts meet, what it holds at most; what it takes of others and gives

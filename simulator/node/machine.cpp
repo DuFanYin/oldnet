@@ -186,6 +186,12 @@ void Machine::run(Pending &&p)
 		p.fn();
 		break;
 	}
+	case WorkMeter::Input::noted: {
+		charge_work(env.config.model.work.noted);
+		WorkMeter::InProtocol in(meter, WorkMeter::Input::noted);
+		p.fn();
+		break;
+	}
 	case WorkMeter::Input::link: {	// its work is that of the pieces it gives (sends)
 		link_call = 0;	// asked anew from here on (link_wanted)
 		WorkMeter::InProtocol in(meter, WorkMeter::Input::link);

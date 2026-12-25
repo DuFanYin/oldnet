@@ -100,6 +100,7 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 	mkdir(run_dir.c_str(), 0755);
 	mkdir(dir.c_str(), 0755);
 	mkdir((dir + "/checkpoints").c_str(), 0755);
+	mkdir((dir + "/logs").c_str(), 0755);
 	{
 		std::ifstream f(dir + "/incarnation");
 		f >> incarnation;
@@ -147,6 +148,204 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 		}
 		closedir(d);
 	}
+	logs_read();
+}
+
+// ---- the logs
+
+// a log value's header in its file: its bytes' length, its name but the request (the file's), its bytes' digest
+constexpr size_t log_header = 24;
+
+static void put_le(std::vector<char> &out, uint64_t v, size_t n)
+{
+	for (size_t i = 0; i < n; i++)
+		out.push_back((char)(v >> (8 * i)));
+}
+
+static uint64_t get_le(const char *p, size_t n)
+{
+	uint64_t v = 0;
+	for (size_t i = 0; i < n; i++)
+		v |= (uint64_t)(unsigned char)p[i] << (8 * i);
+	return v;
+}
+
+std::string DiskStorage::log_path(const LogId &log) const
+{
+	return std::format("{}/logs/{}_{}_{}", dir, log.request.requester, log.request.number, log.stage);
+}
+
+// Each log file read through: its values whole, by name, where each is; from the first one not whole on (a write a
+// kill cut short) the file is cut off
+void DiskStorage::logs_read()
+{
+	DIR *d = opendir((dir + "/logs").c_str());
+	if (!d)
+		return;
+	while (dirent *e = readdir(d)) {
+		LogId log;
+		char tail;
+		if (sscanf(e->d_name, "%d_%u_%d%c", &log.request.requester, &log.request.number, &log.stage, &tail) != 3)
+			continue;
+		const std::string p = log_path(log);
+		std::vector<char> data;
+		if (!read_whole(p, data))
+			continue;
+		std::map<Name, Extent> &index = log_index[log];
+		StoredLog found{ log, {} };
+		size_t at = 0;
+		while (at + log_header <= data.size()) {
+			const char *h = data.data() + at;
+			const uint32_t bytes = (uint32_t)get_le(h, 4);
+			if (bytes > data.size() - at - log_header || get_le(h + 16, 8) != digest(std::vector<char>(h + log_header, h + log_header + bytes)))
+				break;
+			Name n = name_of(log.request, (Kind)h[4], (uint8_t)h[5], (int32_t)get_le(h + 8, 4), (int32_t)get_le(h + 12, 4));
+			n.slice = (int16_t)get_le(h + 6, 2);
+			index[n] = Extent{ at + log_header, bytes };
+			found.names.push_back(n);
+			at += log_header + bytes;
+		}
+		if (at < data.size() && truncate(p.c_str(), (off_t)at) != 0)
+			log_own(std::format("cannot cut {} short", p));
+		logs_found.push_back(std::move(found));
+	}
+	closedir(d);
+}
+
+// Appended in its turn and synced, then in the index; a name written or being written is not written again
+void DiskStorage::log_put(const LogId &log, const Name &n, std::shared_ptr<const std::vector<char>> bytes)
+{
+	std::lock_guard<std::mutex> g(wmu);
+	if (const auto i = log_index.find(log); i != log_index.end() && i->second.count(n))
+		return;
+	if (const auto u = log_unwritten.find(log); u != log_unwritten.end() && u->second.count(n))
+		return;
+	auto ok = std::make_shared<bool>(false);
+	const uint64_t id = ask(StorageTier::write, [this, log, n, bytes, ok] {
+		std::vector<char> h;
+		put_le(h, bytes->size(), 4);
+		h.push_back((char)n.kind);
+		h.push_back((char)n.round);
+		put_le(h, (uint16_t)n.slice, 2);
+		put_le(h, (uint32_t)n.at, 4);
+		put_le(h, (uint32_t)n.step, 4);
+		put_le(h, digest(*bytes), 8);
+		const std::string p = log_path(log);
+		const int fd = open(p.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+		struct stat sb;
+		*ok = fd >= 0 && fstat(fd, &sb) == 0;
+		const uint64_t at = *ok ? (uint64_t)sb.st_size : 0;
+		const std::vector<char> *parts[] = { &h, bytes.get() };
+		for (const std::vector<char> *part : parts) {
+			const char *q = part->data();
+			size_t left = part->size();
+			while (*ok && left) {
+				const ssize_t w = write(fd, q, left);
+				if (w < 0 && errno == EINTR)
+					continue;
+				*ok = w > 0;
+				if (*ok) {
+					q += w;
+					left -= (size_t)w;
+				}
+			}
+		}
+		*ok = *ok && fdatasync(fd) == 0;
+		if (fd >= 0) {
+			posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+			close(fd);
+		}
+		if (*ok) {
+			std::lock_guard<std::mutex> l(wmu);
+			log_index[log][n] = Extent{ at + log_header, (uint32_t)bytes->size() };
+		} else if (fd >= 0 && truncate(p.c_str(), (off_t)at) != 0)	// none of it, or the next would follow a value not whole
+			log_own(std::format("cannot cut {} short", p));
+		return std::pair<uint64_t, uint64_t>{ *ok ? 1 : 0, *ok ? log_header + bytes->size() : 0 };
+	}, [this, log, n, bytes, ok] {
+		bool still = false;	// its log not dropped meanwhile
+		{
+			std::lock_guard<std::mutex> l(wmu);
+			if (const auto u = log_unwritten.find(log); u != log_unwritten.end() && u->second.count(n) && u->second[n].first == bytes) {
+				u->second.erase(n);
+				if (u->second.empty())
+					log_unwritten.erase(u);
+				still = true;
+			}
+		}
+		if (!*ok)
+			log_own(std::format("log {}: {} ({} bytes) could not be written", log_path(log), n.str(), bytes->size()));
+		else if (still && done.log_written)
+			done.log_written(log, n);
+	});
+	log_unwritten[log][n] = { std::move(bytes), id };
+}
+
+// One not written yet is read from memory, at once; else in the storage's turn
+void DiskStorage::log_read(const LogId &log, const Name &n, bool step)
+{
+	std::shared_ptr<const std::vector<char>> mem;
+	{
+		std::lock_guard<std::mutex> g(wmu);
+		if (const auto u = log_unwritten.find(log); u != log_unwritten.end())
+			if (const auto v = u->second.find(n); v != u->second.end())
+				mem = v->second.first;
+	}
+	if (mem) {
+		if (done.log_read)
+			done.log_read(log, n, true, std::vector<char>(*mem));
+		return;
+	}
+	auto data = std::make_shared<std::vector<char>>();
+	auto ok = std::make_shared<bool>(false);
+	ask(step ? StorageTier::step : StorageTier::others, [this, log, n, data, ok] {
+		Extent x;
+		{
+			std::lock_guard<std::mutex> l(wmu);
+			const auto i = log_index.find(log);
+			const auto e = i != log_index.end() ? i->second.find(n) : std::map<Name, Extent>::iterator{};
+			*ok = i != log_index.end() && e != i->second.end();
+			if (*ok)
+				x = e->second;
+		}
+		const int fd = *ok ? open(log_path(log).c_str(), O_RDONLY | O_CLOEXEC) : -1;
+		data->resize(fd >= 0 ? x.bytes : 0);
+		size_t got = 0;
+		while (fd >= 0 && got < data->size()) {
+			const ssize_t r = pread(fd, data->data() + got, data->size() - got, (off_t)(x.at + got));
+			if (r < 0 && errno == EINTR)
+				continue;
+			if (r <= 0)
+				break;
+			got += (size_t)r;
+		}
+		if (fd >= 0)
+			close(fd);
+		*ok = fd >= 0 && got == data->size();
+		return std::pair<uint64_t, uint64_t>{ *ok ? 1 : 0, *ok ? data->size() : 0 };
+	}, [this, log, n, data, ok] {
+		if (done.log_read)
+			done.log_read(log, n, *ok, std::move(*data));
+	});
+}
+
+// gone from the process at once (what waits to be written is not written); its file deleted in the storage's turn,
+// after every value of it written before
+void DiskStorage::log_drop(const LogId &log)
+{
+	{
+		std::lock_guard<std::mutex> g(wmu);
+		if (const auto u = log_unwritten.find(log); u != log_unwritten.end()) {
+			for (const auto &[n, w] : u->second)
+				shared.storage_cancel(w.second);
+			log_unwritten.erase(u);
+		}
+	}
+	ask(StorageTier::write, [this, log] {
+		unlink(log_path(log).c_str());
+		std::lock_guard<std::mutex> l(wmu);
+		log_index.erase(log);
+		return std::pair<uint64_t, uint64_t>{ 1, 0 };
+	}, [] {});
 }
 
 bool DiskStorage::set_stores(const std::set<int> &s)

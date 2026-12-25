@@ -24,7 +24,7 @@ namespace simulator {
 // any layout. A layout's profile has its own, as simulate --protocol-cost counts them on it. Averages are all that is
 // charged: --protocol-cost says how a kind's inputs spread
 struct ProtocolWork {
-	uint64_t message = 0, tick = 0, call = 0, bulk_in = 0, bulk_out = 0;
+	uint64_t message = 0, tick = 0, call = 0, bulk_in = 0, bulk_out = 0, noted = 0;
 };
 
 // The model a node computes: a step is its all-reduces and one stretch more; its values' sizes; a shard's load and
@@ -33,7 +33,7 @@ struct ProtocolWork {
 // shard, a request of 40 tokens without a fault); a layout of the real model takes its profile (model-info
 // --sim-profile, simulate --profile).
 struct FakeModel {
-	ProtocolWork work = { .message = 24400, .tick = 26400, .call = 215800, .bulk_in = 1800, .bulk_out = 10200 };
+	ProtocolWork work = { .message = 24400, .tick = 26400, .call = 215800, .bulk_in = 1800, .bulk_out = 10200, .noted = 715 };
 	int allreduces = 2;			// a step's, but the head's
 	// a layout of the real model, by stage: the all-reduces a step waits at, each a token's own bytes and those added
 	// (empty: allreduces a step, the last of a stage before the last handed on, of partial_bytes with own_bytes own)

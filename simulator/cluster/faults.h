@@ -6,7 +6,8 @@
 //   reach the rest; no T2: for good), oneway:SET|SET@T1-T2 (what the first set sends the second is
 //   lost: a shard's ranges or a step's rows asked one way do not come back), killrand:F@T (kill of ~F x N nodes),
 //   corrupt:NODES@T (the nodes' KV caches changed: the checks must say so), mute:NODES@T (the nodes' compute sides
-//   give no snapshot they are asked for from then on: the checks must say so), wipe:NODES@T1-T2 (as restart, its
+//   give no snapshot they are asked for from then on: the checks must say so), forget:NODES@T (the nodes' storages lose
+//   the logs they were given, the nodes not told: the checks must say so), wipe:NODES@T1-T2 (as restart, its
 //   storage wiped: its incarnation, its checkpoints, its shards and its tables gone)
 //   SET: nodes and ranges of nodes, "c" for the node of each request's first coordinator (the first in the request's
 //   order: protocol/base/names.h, at_order), "cI" for request I + 1's, "r" for every requester, "rI" for requester I:

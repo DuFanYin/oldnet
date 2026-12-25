@@ -23,6 +23,12 @@ bool Lane::tell(const Told &t)
 	if (run) {
 		host.cmp.run_over(run->id.no);
 		run->cps.drop(host.store);
+		// The request's logs are dropped once a lane is told it is over, or a run of it ends holding every token.
+		// Neither comes to a node that never holds the last token (a stage before the last) and hears of the lane's
+		// next admission before the request's end: the next admission overwrites what the lane was told, its end
+		// with it. Such a log stays in the storage until every node keeps the request's tokens and its end itself
+		if (over())
+			host.logs.over(run->id.request, host.store);
 	}
 	run.reset();
 	rec = LaneRecord{};
@@ -30,9 +36,16 @@ bool Lane::tell(const Told &t)
 		terms = host.terms.request;
 		const RunId id{ ++host.run_counter, run_turn(told.admission.epoch, k), told.request() };
 		run.emplace(id, k, told.admission, told.attempt, ++host.version_counter);
-	}
+	} else if (told.done)
+		host.logs.over(told.request(), host.store);
 	host.checkpoints_found.told(k, told, run ? &run->cps : nullptr, host.store);
 	return true;
+}
+
+// (of the run as it ends in tell: told is joined already, so its request is told's while the admission is the same)
+bool Lane::over() const
+{
+	return (told.done && told.request() == run->id.request) || (run->req && run->tokens_to >= run->steps.L());
 }
 
 // a lane's next action, as if its request were alone
@@ -66,8 +79,8 @@ LaneRecord Lane::record() const
 	return r;
 }
 
-// What the record says of its work in the lane: the attempt, its KV cache, the step it computes, and what it made with
-// the KV caches it let go of. By these alone a step's value is held by the record (Graph::holds), and by the same it
+// What the record says of its work in the lane: the attempt, its KV cache, the step it computes, how far its stage's log
+// is put, and what it made with the KV caches it let go of. By these alone a step's value is held by the record (Graph::holds), and by the same it
 // is kept (retain)
 LaneRecord Lane::work_record() const
 {
@@ -76,6 +89,7 @@ LaneRecord Lane::work_record() const
 	r.attempt = w.attempt;
 	r.cache = w.kv.cache;
 	r.since = w.kv.since;
+	r.log_to = log_to();
 	for (const Made &m : w.made)
 		if (m.upto > kept_after(told, terms.retention_steps))
 			r.made.push_back(m);
@@ -250,8 +264,33 @@ void Lane::put(const Name &n, std::vector<char> &&bytes)
 	default:
 		run.values.put(n, std::move(bytes), Values::Kept::step);
 		run.step_values_put.push_back(n);
+		log(n);
 		return;
 	}
+}
+
+// Of what its stage's log holds (logged): put to the storage as it is held, its bytes shared with it (Log::put: once)
+void Lane::log(const Name &n)
+{
+	const int32_t q = host.res.shard;
+	if (q < 0 || !logged(host.layout, q, n))
+		return;
+	host.logs.of(LogId{ run->id.request, host.layout.stage(q) }).put(n, run->values.share(n), host.store);
+}
+
+int32_t Lane::log_to() const
+{
+	const int32_t q = host.res.shard;
+	if (q < 0 || !run || !run->req)
+		return EMPTY;
+	Log *log = host.logs.find(LogId{ run->id.request, host.layout.stage(q) });
+	if (!log)
+		return EMPTY;
+	return log->to(q, [&](int32_t i) -> std::optional<std::vector<Name>> {
+		if (i >= run->steps.L())
+			return std::nullopt;
+		return logged_of(host.layout, q, recipe(i));
+	});
 }
 
 std::vector<int32_t> Lane::step_tokens(int32_t i) const
@@ -304,28 +343,36 @@ bool Lane::rows_tokens(int g, int32_t i, std::vector<int32_t> &out, std::vector<
 void Lane::retain(const Outside &o)
 {
 	const int32_t lo = kept_after(told, terms.retention_steps), since = run->work.kv.since, cache = run->work.kv.cache;
-	const auto holds = [&](const Name &n) { return held(n) != nullptr; };
-	// what its record says it holds, as it is now: the judgment another node makes of that record, not one of its own
-	Self self;
-	self.shard = host.res.shard;
-	self.role = o.role;
 	const LaneRecord rec = work_record();
-	const auto says = [&](const Name &n) { return host.graph.holds(self, rec, told, terms.retention_steps, n); };
 	Values &values = run->values;
-	// a step's: whether one is kept follows from these and from which values are held, so they are gone through when
-	// one of those is other than the last time
-	const auto step_goes = [&](const Name &n, const Values::Held &h) {
-		return h.kept == Values::Kept::step && !host.graph.kept(n, lo, host.res.shard, cache, holds, says);
-	};
-	if (run->retained != Run::Retained{ lo, host.res.shard, since, cache, values.count() })
+	// a step's: whether one goes follows from these and from which values are held, so they are gone through when one
+	// of those is other than the last time
+	const auto step_goes = [&](const Name &n, const Values::Held &h) { return memory_goes(o, rec, n, h); };
+	if (run->retained != Run::Retained{ lo, host.res.shard, since, cache, rec.log_to, values.count() })
 		values.drop(step_goes);
 	else if (host.verify && std::any_of(values.that_go().begin(), values.that_go().end(), [&](const auto &kv) { return step_goes(kv.first, kv.second); })) {
 		host.net.log(std::format("node {}: lane {}: a step's value it holds was to go", host.id, k));
 		std::abort();
 	}
-	run->retained = Run::Retained{ lo, host.res.shard, since, cache, values.count() };
+	run->retained = Run::Retained{ lo, host.res.shard, since, cache, rec.log_to, values.count() };
 	run->snapshots.drop([&](const Name &n, const Values::Held &h) { return !snapshot_needed(o, n, h); });
 	run->cps.keep(told.completed, told.attempt.start, host.store);
+}
+
+// what its record says it holds, as it is now: the judgment another node makes of that record, not one of its own
+bool Lane::says(const Outside &o, const LaneRecord &rec, const Name &n) const
+{
+	Self self;
+	self.shard = host.res.shard;
+	self.role = o.role;
+	return host.graph.holds(self, rec, told, terms.retention_steps, n);
+}
+
+bool Lane::memory_goes(const Outside &o, const LaneRecord &rec, const Name &n, const Values::Held &h) const
+{
+	const auto holds = [&](const Name &m) { return held(m) != nullptr; };
+	return h.kept == Values::Kept::step &&
+	       !host.graph.kept(n, kept_after(told, terms.retention_steps), host.res.shard, run->work.kv.cache, holds, [&](const Name &m) { return says(o, rec, m); });
 }
 
 // (the compute side answers by an input of its own: no stop goes by between two settlings unseen)
@@ -556,32 +603,13 @@ bool Lane::sliced(int sg, uint8_t j, int32_t i) const
 	return host.graph.in_slices(host.terms.link, j, a.own + a.added, a.own);
 }
 
-// a slice it holds, or cut of the whole it holds: of a part, slice r of what it adds, its own bytes first if it is of
-// rank r; of a sum, the own bytes of rank r and slice r of what is added (join_slices)
+// a slice it holds, or cut of the whole it holds (Graph::cut)
 std::optional<std::vector<char>> Lane::slice_held(const Name &n) const
 {
 	if (const std::vector<char> *b = held(n))
 		return *b;
-	if (n.slice < 0 || (n.kind != Kind::part && n.kind != Kind::sum))
-		return std::nullopt;
-	Name whole = n;
-	whole.slice = -1;
-	const std::vector<char> *w = held(whole);
-	if (!w)
-		return std::nullopt;
-	const int P = host.layout.P, r = n.slice;
-	const AllreduceBytes a = round_bytes(n.kind == Kind::part ? host.layout.stage(n.at) : n.at, n.round, n.step);
-	const ByteRange s = slice_of(a.added, r, P);
-	const size_t own_all = n.kind == Kind::part ? a.own : (size_t)P * a.own;	// what is not added, before what is
-	if (w->size() != own_all + a.added)
-		return std::nullopt;
-	std::vector<char> out;
-	if (n.kind == Kind::sum)
-		out.assign(w->begin() + (long)(r * a.own), w->begin() + (long)((r + 1) * a.own));
-	else if (host.layout.rank(n.at) == r)
-		out.assign(w->begin(), w->begin() + (long)a.own);
-	out.insert(out.end(), w->begin() + (long)(own_all + s.at), w->begin() + (long)(own_all + s.at + s.size));
-	return out;
+	const std::vector<char> *w = n.slice >= 0 ? held(unsliced(n)) : nullptr;
+	return w ? host.graph.cut(n, *w) : std::nullopt;
 }
 
 // the all-reduce in slices the step waits at (resume_step): the sum put together of its slices, once it holds them all;

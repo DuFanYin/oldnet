@@ -47,6 +47,15 @@ struct Recipe {
 	std::vector<Name> gives;	// besides its parts and the sums: what its stage hands on, its part of the handoff, the token
 };
 
+// Whether the log of the stage of shard q, a node's on q, holds a value of this name: of a step of the stage, what it
+// takes of others (what the stage before hands on, the sum of that stage's handoff, the tables' rows it does not read
+// itself) and what it makes or comes to have (the sum of each of its all-reduces, the head's too; what it hands on;
+// its own part of its handoff). Not the request nor a token (the request's own, apart), a part of any other all-reduce
+// (for nothing once its sum is held, which the log has), a slice (of a sum the log has whole), a snapshot
+bool logged(const Layout &layout, int32_t q, const Name &n);
+// ... and of a step's recipe on shard q, the values its log holds: what the step takes, waits for and gives, as above
+std::vector<Name> logged_of(const Layout &layout, int32_t q, const Recipe &r);
+
 // Where a value is made: on a stage, by every node of it alike (what it hands on, a token, a sum), by those of one
 // shard (a part), or by those of the shard of a rank (a sum's slice). stage -1: no step makes it (the request, a
 // snapshot, a shard's weights, the tables' rows)
@@ -164,6 +173,12 @@ public:
 		return j != head_round && device::allreduce_in_slices(profile.up_mbit, (double)profile.trip_ns / 1e6, layout.P, whole, own, j == handoff_round);
 	}
 
+	// A slice of a part or of a sum, cut of the whole value: of a part, slice r of what it adds, its own bytes first if
+	// its shard is of rank r; of a sum, the own bytes of rank r and slice r of what is added (join_slices). By the
+	// model's bytes a token of that all-reduce, the tokens as many as the whole is of (none: n is no slice, or the
+	// whole is of no such size). Whoever gives a slice of a whole it holds, in its memory or in a log, cuts it here
+	std::optional<std::vector<char>> cut(const Name &n, const std::vector<char> &whole) const;
+
 	// what a node of stage g that holds no tables of it (as it says of its storage) takes of another for step i (none:
 	// it reads its own, or none)
 	bool takes_rows(int node, const OffLayout &storage, int g) const { return layout.reads_tables(g) && !layout.holds_tables(node, storage, g); }
@@ -214,7 +229,8 @@ public:
 	int32_t counterpart(const Name &n, int32_t shard, int32_t asker) const;
 
 	// what a node holds by its record r (s: what it says of itself; told: what it was told of the lane r is
-	// of; K: the retention): what it made of the steps after its KV cache's since, and with the KV caches it let go of
+	// of; K: the retention): what the log of the stage it is on holds through r.log_to (logged), and each slice of that
+	// (cut of the whole when asked for: cut), but the tables' rows, which their storers read when asked; what it made of the steps after its KV cache's since, and with the KV caches it let go of
 	// (LaneRecord::made: the spec's HeldBelieved counts a value wherever its node is now), within retention, in the
 	// attempt it follows. Never more than it holds; less when it holds a value its record does not show (a part it took
 	// of another)
@@ -243,7 +259,7 @@ public:
 	// said of it the same (holds, makes, makes_soon, as they read a record): all of them when the attempt is another,
 	// when one has a KV cache and the other none, when one goes on and the other does not, or when what they made with
 	// KV caches let go of since is other; else those between the
-	// two KV caches, between where each was taken, those past the step one works from and no more than
+	// two logs' ends, between the two KV caches, between where each was taken, those past the step one works from and no more than
 	// steps_asked_ahead past the other's, and the step each computes if it, its all-reduce or its handoff is another.
 	// Never fewer than differ
 	Steps steps_other(const LaneRecord &a, const LaneRecord &b, const Told &told, int K) const;

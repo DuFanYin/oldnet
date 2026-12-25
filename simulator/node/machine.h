@@ -72,6 +72,7 @@ struct Machine {
 	void later_for(uint64_t dt, std::function<void()> fn);
 	void answer(std::function<void(protocol::Node &)> fn);	// a compute side's answer, a little later
 	void protocol_call(std::function<void()> fn) { to_protocol(Pending{ WorkMeter::Input::call, -1, {}, std::move(fn) }); }
+	void protocol_note(std::function<void()> fn) { to_protocol(Pending{ WorkMeter::Input::noted, -1, {}, std::move(fn) }); }	// (WorkMeter::Input::noted)
 	void to_protocol(Pending &&p);
 	bool core_free() const { return for_core.empty() && core.free_at() <= env.queue.now && power == Power::up; }
 	uint64_t charge(uint64_t ns)

@@ -16,7 +16,8 @@ namespace protocol {
 Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
 	: layout(l), terms(terms_of(s, m)), switches(switches_of(s)), times(timing_of(s)), group(group_identity(l, terms, times)), verify(s.verify != 0), id(id), net(n), cmp(c), store(st), graph(l, terms),
 	  peers(id, l, terms, times, graph), up(times, terms.link, switches.parity), sender(id, group, peers.ev, peers.roster, up, net, self_, now, counts_.datagrams_out, counts_.bytes_out), res(l, terms, id), weights(res, graph, terms, times, store),
-	  host_{ id, layout, terms, switches, times, verify, graph, res, cmp, store, net, run_counter, version_counter, checkpoints_found }, exchanges_((size_t)terms.lanes)
+	  logs_exchange(logs, graph, terms, store),
+	  host_{ id, layout, terms, switches, times, verify, graph, res, cmp, store, net, run_counter, version_counter, checkpoints_found, logs }, exchanges_((size_t)terms.lanes)
 {
 	lanes_.reserve((size_t)terms.lanes);
 	for (int k = 0; k < terms.lanes; k++)
@@ -34,6 +35,7 @@ void Node::start(uint64_t t, Life life, const std::set<int> &stored, const std::
 	res.stored = std::set<int32_t>(stored.begin(), stored.end());
 	res.tables = std::set<int32_t>(tables.begin(), tables.end());
 	checkpoints_found.found(checkpointed, lanes(), store);
+	logs.found(store.logs_held());
 	res.shard = layout.home(id);
 	period_at = t;
 	settle();
@@ -114,6 +116,16 @@ void Node::input(uint64_t t, Stored &&in)
 			exchange(*l).rows_read(in.stage, in.step, in.ok, std::move(in.data), now);
 			settle();
 		}
+		break;
+	case Stored::What::log_written:	// (nothing it decides reads which are written yet: it does not settle for it)
+		if (Log *l = logs.find(in.log))
+			l->wrote(in.value);
+		break;
+	case Stored::What::log_read:	// read for who asked it; one not read is the log's no more
+		logs.read_done(in.log, in.value, in.ok);
+		logs_exchange.read_done(in.value, in.ok, std::move(in.data), now);
+		tell_no_more(giving().kept(logs_exchange, logs_exchange.read.changed()), -1);
+		settle();
 		break;
 	}
 }
@@ -323,8 +335,10 @@ void Node::answer(const Datagram &d)
 	}
 }
 
-// The owner a name is asked of: of no request, the process's weights, if they are what a storage holds; else a lane
-// its request is in: of two, one that holds it. What is of a request in no lane here it does not have, and will not
+// The owner a name is asked of: of no request, the process's weights, if they are what a storage holds. Of a request:
+// a lane it is in that holds it in memory; else its logs, if one holds it (written or being written; a slice: the
+// whole it is cut of), whatever lane its request is in or none; else a lane its request is in. What is of a request in no lane here and in no log it does
+// not have, and will not
 Owner *Node::asked_of(const Name &n)
 {
 	if (!n.request)
@@ -333,6 +347,8 @@ Owner *Node::asked_of(const Name &n)
 	for (Lane &l : lanes_)
 		if (l.run && l.told.request() == n.request && (!of || !of->to_give(n)))
 			of = &exchange(l);
+	if ((!of || !of->to_give(n)) && (logs_exchange.to_give(n) || logs_exchange.makes_on_demand(n)))
+		return &logs_exchange;
 	return of;
 }
 
@@ -490,7 +506,7 @@ void Node::drop_kv_caches()
 }
 
 // Retains, of every lane (Lane::retain: its values, its snapshots, its checkpoints in the storage); and what it made for
-// others, once no one asks
+// others, once no one asks. What was asked of its logs since is read for who asked (LogsExchange::make)
 void Node::retain()
 {
 	for (Lane &l : lanes_)
@@ -499,6 +515,8 @@ void Node::retain()
 			giving().expire(exchange(l).out, l.run->values);
 		}
 	giving().expire(weights.out, weights.read);
+	giving().expire(logs_exchange.out, logs_exchange.read);
+	logs_exchange.make();
 }
 
 // ---- its shard's weights

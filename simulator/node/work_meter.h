@@ -12,9 +12,10 @@ namespace simulator {
 
 struct WorkMeter {
 	// the kinds of a protocol's inputs (bulk: a message that is a piece alone, ModelOnLayout::bulk; link: the call its
-	// node asks for its link up, Machine's link_wanted)
-	enum class Input : uint8_t { message, bulk, tick, call, link };
-	static constexpr int inputs = 5;
+	// node asks for its link up, Machine's link_wanted; noted: a storage's answer the protocol only notes, deciding nothing
+	// on it, as a log's value written, where a call settles)
+	enum class Input : uint8_t { message, bulk, tick, call, link, noted };
+	static constexpr int inputs = 6;
 
 	explicit WorkMeter(const SimulationEnvironment &env) : env(env) {}
 	struct Work {

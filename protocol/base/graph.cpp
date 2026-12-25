@@ -1,5 +1,7 @@
 #include "protocol/base/graph.h"
 
+#include "protocol/base/reduce.h"
+
 #include <algorithm>
 #include <bit>
 #include <format>
@@ -7,6 +9,33 @@
 #include <stdexcept>
 
 namespace protocol {
+
+bool logged(const Layout &layout, int32_t q, const Name &n)
+{
+	const int32_t g = layout.stage(q);
+	switch (n.kind) {
+	case Kind::handed: return n.at == g || n.at == g - 1;
+	case Kind::rows: return n.at == g;
+	case Kind::sum: return n.slice < 0 && (n.round == handoff_round ? n.at == g - 1 : n.at == g);
+	case Kind::part: return n.slice < 0 && n.round == handoff_round && n.at == q;
+	default: return false;
+	}
+}
+
+std::vector<Name> logged_of(const Layout &layout, int32_t q, const Recipe &r)
+{
+	std::vector<Name> all, out;
+	for (const std::optional<Name> &n : { r.input, r.rows })
+		if (n)
+			all.push_back(*n);
+	for (const Round &a : r.rounds)
+		all.push_back(a.sum);
+	all.insert(all.end(), r.gives.begin(), r.gives.end());
+	for (const Name &n : all)
+		if (logged(layout, q, n))
+			out.push_back(n);
+	return out;
+}
 
 Graph::Graph(const Layout &l, const Terms &t)
 	: layout(l), terms(t), guest_on_((size_t)l.N, -1), left_of_((size_t)l.N), stored_of_((size_t)l.N), on_((size_t)l.S), with_weights_((size_t)l.S),
@@ -132,6 +161,31 @@ bool Graph::said(int32_t x, int32_t shard, const std::vector<int32_t> &left, con
 	for (int32_t q : other)
 		list(q);
 	return !other.empty();
+}
+
+std::optional<std::vector<char>> Graph::cut(const Name &n, const std::vector<char> &whole) const
+{
+	if (n.slice < 0 || (n.kind != Kind::part && n.kind != Kind::sum))
+		return std::nullopt;
+	const int sg = n.kind == Kind::part ? layout.stage(n.at) : n.at, P = layout.P, r = n.slice;
+	AllreduceBytes a;
+	if (n.round == handoff_round)
+		a = shape(sg).handoff;
+	else if (n.round < shape(sg).allreduces.size())
+		a = shape(sg).allreduces[n.round];
+	// a token's bytes: what is not added (a part's own; a sum's, every shard's), then what is added
+	const size_t own_token = n.kind == Kind::part ? a.own : (size_t)P * a.own, token = own_token + a.added;
+	if (token == 0 ? !whole.empty() : whole.size() % token != 0)
+		return std::nullopt;
+	const size_t T = token ? whole.size() / token : 0, own = a.own * T, own_all = own_token * T;
+	const ByteRange s = slice_of(a.added * T, r, P);
+	std::vector<char> out;
+	if (n.kind == Kind::sum)
+		out.assign(whole.begin() + (long)(r * own), whole.begin() + (long)((r + 1) * own));
+	else if (layout.rank(n.at) == r)
+		out.assign(whole.begin(), whole.begin() + (long)own);
+	out.insert(out.end(), whole.begin() + (long)(own_all + s.at), whole.begin() + (long)(own_all + s.at + s.size));
+	return out;
 }
 
 Recipe Graph::recipe(const RequestId &request, const RequestSteps &steps, int32_t q, int32_t node, const OffLayout &storage, int32_t i) const
@@ -373,6 +427,8 @@ Steps Graph::steps_other(const LaneRecord &a, const LaneRecord &b, const Told &t
 	if (a.attempt != b.attempt || (a.cache == NONE) != (b.cache == NONE) || (wa >= lo) != (wb >= lo) || a.made != b.made || a.packed != b.packed)
 		return Steps::all();
 	Steps s;
+	if (a.log_to != b.log_to)	// its log
+		s.add(std::min(a.log_to, b.log_to) + 1, std::max(a.log_to, b.log_to));
 	if (a.cache != b.cache)		// made
 		s.add(std::min(a.cache, b.cache) + 1, std::max(a.cache, b.cache));
 	if (a.since != b.since)
@@ -390,6 +446,8 @@ Steps Graph::steps_other(const LaneRecord &a, const LaneRecord &b, const Told &t
 
 bool Graph::holds(const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const
 {
+	if (s.shard >= 0 && s.shard < layout.S && n.kind != Kind::rows && n.step <= r.log_to && logged(layout, s.shard, unsliced(n)))
+		return true;
 	switch (n.kind) {
 	case Kind::request: return r.prompt;
 	case Kind::token: return n.step < r.tokens || made(s, r, told, K, made_on(n).stage, n.step);

@@ -28,7 +28,7 @@ std::string Name::str() const
 
 namespace {
 
-constexpr uint32_t form = 20;	// the datagram's form: what it carries and how (of the group's identity)
+constexpr uint32_t form = 21;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
 	std::vector<char> out;
@@ -267,8 +267,9 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 		w.put(r.cache);
 		w.put(r.since);
 		w.put(r.step);
-		w.put(r.round);
+		w.put((int16_t)r.round);	// (-1, or an all-reduce: under 256)
 		w.put(r.tokens);
+		w.put(r.log_to);
 		if (r.packed != NONE)
 			w.put(r.packed);
 		put_stored(w, r);
@@ -411,7 +412,7 @@ bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p)
 // as put_head writes them
 size_t section_size(const Section &s)
 {
-	// the lane, what it is told (37), the record (29, the snapshot it holds if it holds one, its checkpoints, and what
+	// the lane, what it is told (37), the record (31, the snapshot it holds if it holds one, its checkpoints, and what
 	// it made before: how many, and each)
 	return section_bytes - (s.rec.packed == NONE ? 4 : 0) + stored_bytes(s.rec) + made_bytes * s.rec.made.size();
 }
@@ -476,8 +477,9 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 		c.cache = r.get<int32_t>();
 		c.since = r.get<int32_t>();
 		c.step = r.get<int32_t>();
-		c.round = r.get<int32_t>();
+		c.round = r.get<int16_t>();
 		c.tokens = r.get<int32_t>();
+		c.log_to = r.get<int32_t>();
 		if (has & 4)
 			c.packed = r.get<int32_t>();
 		get_stored(r, c);

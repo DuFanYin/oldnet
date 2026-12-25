@@ -24,13 +24,14 @@ void protocol_cost(const SimulatedCluster &sim, double limit, bool steady, RunRe
 	}
 	using In = WorkMeter::Input;
 	constexpr int K = WorkMeter::inputs;
-	static const char *inputs[K] = { "message", "piece alone", "tick", "call", "link call" };
+	static const char *inputs[K] = { "message", "piece alone", "tick", "call", "link call", "note" };
 	const double t = (double)sim.env.queue.now, ps = (double)sim.env.config.device.core.instruction_ps;
 	double most = 0, sum = 0, ips = 0, instr = 0, cycles = 0, charged = 0;
 	int top = -1;
 	double by[K][3] = {};	// instructions, inputs, the pieces given alone in them: by WorkMeter::Input
 	double most_by[K] = {};
-	int most_at[K] = { -1, -1, -1, -1, -1 };
+	int most_at[K];
+	std::fill(most_at, most_at + K, -1);
 	for (const SimulatedNode &nd : sim.nodes) {
 		double i = 0, c = 0;
 		for (int k = 0; k < K; k++) {
@@ -68,11 +69,12 @@ void protocol_cost(const SimulatedCluster &sim, double limit, bool steady, RunRe
 	if (print) {
 		std::println("protocol-cost: a device's core {:.2f}% at most (device {}), {:.2f}% on average (charged {:.2f}%); {:.2f} M "
 			     "instructions a second at most, {:.0f} k a step on average, {:.2f} cycles an instruction; the instructions on "
-			     "average (ProtocolWork): message {:.0f}, tick {:.0f}, call {:.0f}, bulk_in {:.0f}, bulk_out {:.0f}; a device's "
-			     "inputs a second on average: messages {:.0f}, pieces alone {:.0f}, ticks {:.1f}, calls {:.1f}, link calls {:.1f}",
+			     "average (ProtocolWork): message {:.0f}, tick {:.0f}, call {:.0f}, bulk_in {:.0f}, bulk_out {:.0f}, noted {:.0f}; a "
+			     "device's inputs a second on average: messages {:.0f}, pieces alone {:.0f}, ticks {:.1f}, calls {:.1f}, link calls "
+			     "{:.1f}, notes {:.1f}",
 			     100 * most, top, 100 * sum / devs, 100 * charged / devs, ips / 1e6, steps > 0 ? instr / devs / steps / 1e3 : 0,
-			     instr > 0 ? cycles / instr : 0, mean(In::message), mean(In::tick), mean(In::call), mean(In::bulk), given, rate(In::message),
-			     rate(In::bulk), rate(In::tick), rate(In::call), rate(In::link));
+			     instr > 0 ? cycles / instr : 0, mean(In::message), mean(In::tick), mean(In::call), mean(In::bulk), given, mean(In::noted),
+			     rate(In::message), rate(In::bulk), rate(In::tick), rate(In::call), rate(In::link), rate(In::noted));
 		std::string at_most;
 		for (int k = 0; k < K; k++)
 			at_most += std::format(" a {} {:.0f} (device {}){}", inputs[k], most_by[k], most_at[k], k + 1 < K ? "," : ";");

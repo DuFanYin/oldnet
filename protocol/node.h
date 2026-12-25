@@ -49,6 +49,7 @@
 #include "protocol/evidence/peers.h"
 #include "protocol/evidence/sender.h"
 #include "protocol/base/request_steps.h"
+#include "protocol/serving/logs_exchange.h"
 #include "protocol/serving/residence.h"
 #include "protocol/serving/run.h"
 #include "protocol/serving/run_exchange.h"
@@ -114,6 +115,9 @@ public:
 	}
 	// ... whether its memory has a value of the lane's request, whole; whether the coordinator would have it elsewhere
 	bool has(int k, const Name &n) const { return lanes_[(size_t)k].held(n) != nullptr; }
+	// ... a request's log at a stage in its storage, as its list says (null: none); through which step the lane's log is whole
+	const Log *log(const LogId &id) const { return logs.find(id); }
+	int32_t log_to(int k) const { return lanes_[(size_t)k].log_to(); }
 	bool leaving() const { return wished() != res.shard; }
 	// the node whose answer it took last to leave its shard on, the one it left on if it just did (-1: none)
 	int32_t spared_by() const { return peers.lower_taken(); }
@@ -188,9 +192,11 @@ private:
 	// ---- the process's (its life: Evidence::life)
 	Residence res;			// its shard, that shard's weights, and what its storage holds
 	CheckpointsFound checkpoints_found;	// its storage's as the process started, of no run of this process yet
+	Logs logs;				// the requests' logs in its storage
 	// the ranges of the weights or the tables it pulls (Residence::lacked), asked of others (in); the ranges its storage
 	// holds, asked by others (out), and those read of it, held while they are asked for (read)
 	WeightsExchange weights;
+	LogsExchange logs_exchange;	// the values of its logs, read for others
 	uint32_t run_counter = 0, version_counter = 0;
 	// the coordinator's role, while it holds it
 	std::optional<Coordinator> coordinator_;
@@ -244,7 +250,8 @@ private:
 
 	// ---- what it lacks and takes of others (protocol/exchange/asking.h; of whom: protocol/exchange/sources.h), and
 	// what others ask of it (protocol/exchange/giving.h). Who owns values here, in the order they ask: the process's
-	// weights; then those of a request's: each lane's run, and the request the coordinator takes in
+	// weights and its logs (which ask for nothing); then those of a request's: each lane's run, and the request the
+	// coordinator takes in
 	template <class Self, class F> void request_owners(this Self &self, F &&f)
 	{
 		for (auto &l : self.lanes_)
@@ -256,6 +263,7 @@ private:
 	template <class Self, class F> void owners(this Self &self, F &&f)
 	{
 		f(self.weights);
+		f(self.logs_exchange);
 		self.request_owners(f);
 	}
 	void ask();

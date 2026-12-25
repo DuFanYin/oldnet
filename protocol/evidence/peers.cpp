@@ -49,7 +49,7 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back, in
 		if (!r)
 			return std::nullopt;
 		LaneRecord b;	// (what Graph::steps_other reads of it)
-		b.attempt = r->attempt, b.cache = r->cache, b.since = r->since, b.step = r->step, b.round = r->round, b.handed = r->handed;
+		b.attempt = r->attempt, b.cache = r->cache, b.since = r->since, b.step = r->step, b.round = r->round, b.handed = r->handed, b.log_to = r->log_to;
 		b.made = r->made;
 		return b;
 	};

@@ -3,8 +3,8 @@
 // things:
 // - right, in any world: each token a requester or a node has is that of the request computed in one place (the
 //   reference), and so is each step's KV cache (Record::wrong); and what the nodes go by is so: a node has what its
-//   record says it has (untrue), told of a lane it never goes back to an earlier admission, and its compute side holds
-//   one KV cache a lane at most (wrong);
+//   record says it has (untrue: as its record changes, and of its log a few steps each second besides), told of a lane
+//   it never goes back to an earlier admission, and its compute side holds one KV cache a lane at most (wrong);
 // - complete: every request done at the run's end; and every second, while a request can be computed by the nodes there
 //   are (SimulatedCluster::feasible; else nothing is asked), one that cannot go on is repaired in time, one that can goes on
 //   (stuck), and a node with all it takes for its next step computes it (idle);
@@ -100,7 +100,11 @@ private:
 	uint64_t pieces = 0, came = 0;	// the pieces the nodes took of values they lacked, all told, and when that last grew
 	void judge(uint32_t request, const protocol::Attempt &ended);
 	void idling(int n);
-	void says_true(int n, int lane);
+	void says_true(int n, int lane, int32_t log_from);
+	void said_held(int n, int lane, const protocol::Name &v);
+	void log_true(int n, int lane, int32_t from, int32_t to);
+	static constexpr int32_t log_steps_a_second = 32;
+	std::map<std::pair<int, int>, int32_t> log_looked;	// by node and lane: the next step of its log to look at (second)
 	std::map<uint32_t, std::pair<uint64_t, std::set<uint32_t>>> since_fault;	// by request: the last fault, the attempts since
 	std::map<int, uint64_t> role_since;	// the nodes that hold a coordinator's role: since when
 	uint64_t fault_of(int c) const;	// the last fault, as coordinator c begins an attempt

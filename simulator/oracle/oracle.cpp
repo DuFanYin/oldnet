@@ -103,8 +103,9 @@ void Oracle::after(int n, const NodeSays &before)
 				judge(request, t0.attempt);
 			attempt_begun(n, request, t.attempt.number, start_gone(n, t, before.asking_since[(size_t)l]));
 		}
+		// (its log: the steps its record came past since the last time, all of them when it may be another log's)
 		if (!(r == r0) || t.watermark != t0.watermark || t.admission != t0.admission)
-			says_true(n, l);
+			says_true(n, l, t.admission == t0.admission && self.shard == before.self.shard ? r0.log_to + 1 : 0);
 		if (r.cache > r0.cache && t.live() && sim.env.layout.last_stage(self.shard))
 			if (const uint32_t request = sim.env.request_no(t.request()); r.cache == sim.env.refs.at(request).steps.L() - 1)
 				made.emplace(request, sim.env.queue.now);
@@ -179,10 +180,42 @@ void Oracle::judge(uint32_t request, const Attempt &ended)
 					       q->done() ? "is done" : std::format("stops at {} tokens", tokens)));
 }
 
-// Does node n have what its record says (Graph::holds, which every node and the coordinator go by)? Of the values of the
-// steps it says it made and of the step it computes (what its stage hands on and its part of the head's all-reduce too),
-// those there are, the tokens, the request, the checkpoints its storage has written
-void Oracle::says_true(int n, int lane)
+// Node n says it holds v, of its lane's request (Graph::holds, which every node and the coordinator go by), and has it
+// neither in its memory nor, a value of its stage's log, put to its storage (written or not)
+void Oracle::said_held(int n, int lane, const Name &v)
+{
+	const SimulatedNode &nd = sim.nodes[(size_t)n];
+	const Node &k = *nd.machine.node;
+	const Told &t = k.told(lane);
+	const Self &self = k.self();
+	const LogId log{ t.request(), self.shard >= 0 ? sim.env.layout.stage(self.shard) : -1 };
+	if (graph.holds(self, k.record(lane), t, sim.env.set.retention_steps, v) && !k.has(lane, v) &&
+	    !(self.shard >= 0 && logged(sim.env.layout, self.shard, v) && nd.store.log_value(log, v, true)))
+		untrue.push_back(std::format("at {:.3f} node {} (shard {}, request {}) says it has {}, and has not", sim.env.queue.now / 1e9, n, self.shard,
+					     sim.env.request_no(t.request()), v.str()));
+}
+
+// ... each value of its stage's log of the steps from..to, of those through the step its record says the log is put
+// to (LaneRecord::log_to)
+void Oracle::log_true(int n, int lane, int32_t from, int32_t to)
+{
+	const Node &k = *sim.nodes[(size_t)n].machine.node;
+	const Told &t = k.told(lane);
+	const Self &self = k.self();
+	if (!t.live() || self.shard < 0 || untrue.size() > 20)
+		return;
+	const RequestSteps &steps = sim.env.refs.at(sim.env.request_no(t.request())).steps;
+	to = std::min({ to, k.record(lane).log_to, steps.L() - 1 });
+	for (int32_t i = std::max(from, 0); i <= to; i++)
+		for (const Name &v : logged_of(sim.env.layout, self.shard, graph.recipe(t.request(), steps, self.shard, n, self.storage, i)))
+			said_held(n, lane, v);
+}
+
+// Does node n have what its record says? Of the values of the steps it says it made and of the step it computes (what
+// its stage hands on and its part of the head's all-reduce too), those there are, the tokens, the request, the
+// checkpoints its storage has written; and its stage's log from step log_from on (those before were looked at as its
+// record came past them, and are again in their turn: second)
+void Oracle::says_true(int n, int lane, int32_t log_from)
 {
 	const SimulatedNode &nd = sim.nodes[(size_t)n];
 	const Node &k = *nd.machine.node;
@@ -193,11 +226,7 @@ void Oracle::says_true(int n, int lane)
 		return;
 	const RequestId &id = t.request();
 	const int K = sim.env.set.retention_steps;
-	auto check = [&](const Name &v) {
-		if (graph.holds(self, r, t, K, v) && !k.has(lane, v))
-			untrue.push_back(std::format("at {:.3f} node {} (shard {}, request {}) says it has {}, and has not", sim.env.queue.now / 1e9, n, self.shard,
-						     sim.env.request_no(id), v.str()));
-	};
+	auto check = [&](const Name &v) { said_held(n, lane, v); };
 	check(request_name(id));
 	const int32_t first = sim.env.refs.at(sim.env.request_no(id)).steps.M() - 1;	// the prompt's steps before give none
 	if (r.tokens > first)
@@ -205,10 +234,20 @@ void Oracle::says_true(int n, int lane)
 	for (const auto &[q, c] : r.stored)
 		if (!nd.store.flash.count(CheckpointId{ lane, t.admission, q, c }))
 			untrue.push_back(std::format("at {:.3f} node {} says its storage has shard {}'s checkpoint after step {}, and it has not", sim.env.queue.now / 1e9, n, q, c));
-	if (self.shard < 0 || r.cache == NONE)
+	if (self.shard < 0)
+		return;
+	const RequestSteps &steps = sim.env.refs.at(sim.env.request_no(id)).steps;
+	log_true(n, lane, log_from, r.log_to);
+	// what it says of its stage's log says nothing of another stage's: the values of that step there, on the shard of its rank
+	const Layout &layout = sim.env.layout;
+	if (r.log_to >= 0 && r.log_to < steps.L())
+		for (int g = 0; g < layout.G; g++)
+			if (const int32_t q = g * layout.P + layout.rank(self.shard); g != layout.stage(self.shard))
+				for (const Name &v : logged_of(layout, q, graph.recipe(id, steps, q, n, self.storage, r.log_to)))
+					check(v);
+	if (r.cache == NONE)
 		return;
 	// of a step, by its recipe (Graph::recipe): the sums it waits at and its own parts of them, and what it gives besides
-	const RequestSteps &steps = sim.env.refs.at(sim.env.request_no(id)).steps;
 	auto step = [&](int32_t i) {
 		const Recipe rc = graph.recipe(id, steps, self.shard, n, self.storage, i);
 		for (const Round &a : rc.rounds) {
@@ -272,6 +311,17 @@ void Oracle::second()
 	const uint64_t now = sim.env.queue.now;
 	if (sim.counterfactual)
 		return;
+	// what a record says of its log is so still, whether the record changed or not: of each node that runs, a few steps
+	// of each lane's log each second, in turn from the first (a node's check does not grow with the request's steps)
+	for (int n = 0; n < sim.env.layout.N; n++)
+		if (sim.running(n) && sim.nodes[(size_t)n].machine.node)
+			for (int l = 0; l < sim.nodes[(size_t)n].machine.node->lanes(); l++) {
+				int32_t &at = log_looked[{ n, l }];
+				if (at > sim.nodes[(size_t)n].machine.node->record(l).log_to)
+					at = 0;
+				log_true(n, l, at, at + log_steps_a_second - 1);
+				at += log_steps_a_second;
+			}
 	if (!sim.feasible(sim.there())) {
 		watched.clear();
 		return;
