@@ -27,7 +27,7 @@ Every action but the faults is weakly fair.
 
 Taken for granted:
 
-- what an up node goes on holding comes to one that lacks it and hears that node (`Taken`, `../../4-exchange/taking/`). That needs a node's word to be true when it is said, so a node must know at once that its storage was emptied: what fails otherwise is `Taking`'s variant `says-more-than-held`, and is not seen here;
+- what an up node goes on holding comes to one that lacks it and hears that node (`Taken`, `../../4-exchange/taking/`). That needs a node's word to be true when it is said, so a node must know at once that its storage was emptied: otherwise a value nobody holds is taken as held and never made again, which is `../keep/`'s to show (its variant that lets a value go before it is written), and is not seen here;
 - a word is heard at once by all that hear it, and a node hears every other on its shard, those of another home too;
 - a wish of the coordinator's and the move it leads to are one action.
 
