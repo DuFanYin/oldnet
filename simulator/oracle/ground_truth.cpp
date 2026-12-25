@@ -11,6 +11,34 @@ using namespace protocol;
 
 namespace simulator {
 
+std::set<int> GroundTruth::there() const
+{
+	std::set<int> out;
+	for (int x = 0; x < sim.world.layout.N; x++)
+		if (sim.takes_part(x))
+			out.insert(x);
+	return out;
+}
+
+int GroundTruth::unstored(const std::set<int> &nodes) const
+{
+	std::set<int> held;
+	for (int x : nodes) {
+		const std::set<int> &shards = sim.nodes[(size_t)x].store.shards;
+		held.insert(shards.begin(), shards.end());
+	}
+	return sim.world.layout.S - (int)held.size();
+}
+
+bool GroundTruth::feasible(const std::set<int> &nodes) const
+{
+	const Layout &l = sim.world.layout;
+	auto tables = [&](int g) {
+		return std::any_of(nodes.begin(), nodes.end(), [&](int x) { return sim.nodes[(size_t)x].store.tables.count(g) > 0; });
+	};
+	return (int)nodes.size() >= l.S + 1 && unstored(nodes) == 0 && std::all_of(l.table_stages.begin(), l.table_stages.end(), tables);
+}
+
 int GroundTruth::on_shard(int x) const
 {
 	const SimulatedCluster::SimulatedNode &nd = sim.nodes[(size_t)x];
@@ -36,6 +64,48 @@ GroundTruth::Where GroundTruth::where(uint32_t request) const
 		}
 	}
 	return w;
+}
+
+GroundTruth::Where GroundTruth::held(int lane) const
+{
+	Where w;
+	for (int x = 0; x < sim.world.layout.N; x++) {
+		if (!sim.running(x) || sim.net.cut_off(x))	// (as in where)
+			continue;
+		const Node &k = *sim.nodes[(size_t)x].machine.node;
+		if (lane >= k.lanes())
+			continue;
+		const Told &t = k.told(lane);
+		if (t.admission.epoch == 0 || t.admission < w.admission)
+			continue;
+		if (t.admission > w.admission)
+			w = Where{ lane, t.admission, t.attempt, t.done };
+		w.attempt = std::max(w.attempt, t.attempt);
+		w.done = w.done || t.done;
+	}
+	return w;
+}
+
+int32_t GroundTruth::cached(int x, const Where &w) const
+{
+	const SimulatedCluster::SimulatedNode &nd = sim.nodes[(size_t)x];
+	if (w.lane < 0)
+		return -1;
+	const Node &k = *nd.machine.node;
+	if (k.told(w.lane).admission != w.admission || k.record(w.lane).attempt != w.attempt)
+		return -1;
+	const auto kv = nd.compute.kv_caches.find(k.run_no(w.lane));
+	return kv != nd.compute.kv_caches.end() ? kv->second.n_past : -1;
+}
+
+GroundTruth::Look GroundTruth::look(uint32_t request) const
+{
+	Look l{ where(request), {} };
+	for (int x = 0; x < sim.world.layout.N; x++) {
+		const int q = on_shard(x);
+		l.nodes.emplace_back(q, q >= 0 ? cached(x, l.where) : -1);
+	}
+	return l;
 }
 
 namespace {
@@ -82,13 +152,10 @@ struct Closure {
 	// had for nothing, if the attempt starts there
 	int32_t step_of(int x) const
 	{
-		const SimulatedCluster::SimulatedNode &nd = sim.nodes[(size_t)x];
-		const Node &k = *nd.machine.node;
-		if (k.told(w.lane).admission == w.admission && k.record(w.lane).attempt == w.attempt)
-			if (auto kv = nd.compute.kv_caches.find(k.run_no(w.lane)); kv != nd.compute.kv_caches.end())
-				for (int32_t i = ref.last(); i >= 0; i--)
-					if (ref.steps.end(i) == kv->second.n_past)
-						return i;
+		if (const int32_t n = truth.cached(x, w); n >= 0)
+			for (int32_t i = ref.last(); i >= 0; i--)
+				if (ref.steps.end(i) == n)
+					return i;
 		return w.attempt.start == EMPTY ? EMPTY : NONE;
 	}
 
@@ -189,7 +256,7 @@ struct Closure {
 		} else if (r.input->kind == Kind::token ? !token(x, r.input->step) : !has(x, *r.input))
 			return r.input;
 		const int g = layout.stage(on[(size_t)x]);
-		if (r.rows && !has(x, *r.rows) && !sim.nodes[(size_t)x].store.tables.count(g) &&
+		if (r.rows && !has(x, *r.rows) && !layout.holds_tables(x, storage(x), g) &&
 		    std::none_of(up.begin(), up.end(), [&](int y) { return near[(size_t)x][(size_t)y] && layout.holds_tables(y, storage(y), g); }))
 			return r.rows;
 		return std::nullopt;
@@ -304,9 +371,6 @@ GroundTruth::Reach GroundTruth::reach(uint32_t request, const Where &w, bool fil
 		return out;
 	};
 	r.from = by_shard();
-	for (int x : c.up)
-		if (c.on[(size_t)x] >= 0)
-			r.progress += c.at[(size_t)x];
 	// past every step a value is held of, a step is made of what the step before gave: once two in a row are made by the same
 	// nodes, all the rest are
 	int32_t held_to = c.ref.steps.M() + (c.requester ? (int32_t)c.requester->tokens().out().size() : 0);

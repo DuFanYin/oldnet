@@ -1,14 +1,17 @@
 // The simulation's oracle of a run (simulated_cluster.h): it watches the cluster as it runs (Watcher: after each input of
-// a node's process) and checks what the run left at its end, reading the cluster and never writing it. What it judges is
-// - the run's outcome: every request done, with the tokens of the request computed in one place (the reference);
-// - three of the integrated model's properties: NoMove (moved), AtMostOneRecomputeAfterLastFault (again), NothingLeft
-//   (let_go); and what the lanes add: a node told of a lane never goes back to an earlier admission, and its compute
-//   side holds one KV cache a lane at most (wrong);
-// - against what is true of the cluster (ground_truth.h): each recomputation, whether it was needed (needless); every
-//   second, whether a request that cannot go on is repaired, and one that can goes on (stuck), and whether a node with
-//   all it takes for its next step computes it (idle); and after each input, whether a node has what its record says it
-//   has (untrue): every decision is made of the records.
-// It judges itself too: a recomputation is judged again by the run made anew without it (disagree).
+// a node's process) and checks what the run left at its end, reading the cluster and never writing it. It judges three
+// things:
+// - right, in any world: each token a requester or a node has is that of the request computed in one place (the
+//   reference), and so is each step's KV cache (World::wrong); and what the nodes go by is so: a node has what its
+//   record says it has (untrue), told of a lane it never goes back to an earlier admission, and its compute side holds
+//   one KV cache a lane at most (wrong);
+// - complete: every request done at the run's end; and every second, while a request can be computed by the nodes there
+//   are (GroundTruth::feasible; else nothing is asked), one that cannot go on is repaired in time, one that can goes on
+//   (stuck), and a node with all it takes for its next step computes it (idle);
+// - sparing, by three of the integrated model's properties: AtMostOneRecomputeAfterLastFault (again), NoMove (moved),
+//   NothingLeft (let_go).
+// It counts, and judges nothing by it, the recomputations of a request that could have gone on (needless): how many
+// there may be is again's to say.
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -25,8 +28,9 @@
 namespace simulator {
 
 struct Oracle final : Watcher {
-	// again: this run's cluster built anew, to be run again from its start with its requests computed again `attempts` times
-	// at most (none: no recomputation is judged a second time)
+	// The oracle's check of itself, asked for by giving it: this run's cluster built anew, to be run again from its start
+	// with its requests computed again `attempts` times at most. Each recomputation counted needless or not is judged a
+	// second time by such a run, at the cost of that run
 	using RunAgain = std::function<std::unique_ptr<SimulatedCluster>(int attempts)>;
 	explicit Oracle(const SimulatedCluster &sim, RunAgain run_again = nullptr) : sim(sim), truth(sim), graph(sim.world.layout, protocol::terms_of(sim.world.set, sim.world.shape)), run_again(std::move(run_again)) {}
 	const SimulatedCluster &sim;
@@ -38,23 +42,22 @@ struct Oracle final : Watcher {
 	void second() override;
 
 	// A recomputation of a request that could have gone on: the attempt it ended gets to the last step with what there
-	// was (GroundTruth::reach). just: a fault is in effect still (a cut not healed, a node stopped: what there is
-	// counts nodes the coordinator cannot reach), or one began or ended so lately (a timeout and three poll periods)
-	// that what the coordinator had heard may be of before it; else a problem
+	// was (GroundTruth::reach). It is what the recomputation cost that need not have been, not a fault of the protocol's:
+	// what there was counts nodes the coordinator does not reach, and what it has not heard yet
 	struct Needless {
 		uint64_t t;
 		uint32_t request, attempt;	// the one begun
-		bool just;
 	};
 	std::vector<Needless> needless;
-	std::vector<std::string> disagree;	// where the run made again without a recomputation says otherwise
+	std::vector<std::string> disagree;	// where the run made again without a recomputation says otherwise (RunAgain)
 	std::vector<std::string> stuck;		// a request that cannot go on and is not repaired, or can and does not, for too long
 	std::vector<std::string> untrue;	// what a node said it had, and had not
 	uint64_t idle = 0;			// the seconds a node was found with its next step's inputs, and no step begun
 	std::string idle_first;
 
 	// NoMove: a node left its shard (for another, or for the coordinator's role) with the farthest KV cache of it, in
-	// memory or in storage, though every node on it was up: what it left behind is behind what it took away
+	// memory or in storage, though every node on it was up: what it left behind is behind what it took away. Of a
+	// request its lane holds, not done (GroundTruth::held)
 	struct Move {
 		uint64_t t;
 		int node, from;
@@ -80,18 +83,23 @@ struct Oracle final : Watcher {
 
 	std::vector<std::string> wrong;		// what the lanes add, broken
 
-	std::vector<std::string> verify() const;	// after the run, the problems found
+	struct Verdict {
+		std::vector<std::string> problems;
+		size_t wrong = 0;	// what was wrong, done or not: the steps logged so, the requesters' tokens not the reference's
+	};
+	Verdict verify() const;				// after the run
 	std::vector<std::string> let_go() const;	// NothingLeft: once a request is done, no node keeps anything of it
 	std::vector<std::string> waiting(size_t most = 16) const;	// of a run that did not finish: where each request waits
 
 private:
-	struct Progress {		// of a request not done
-		uint64_t since = 0;		// since when it is as it is: cannot go on, or can and has not
-		bool whole = false, told = false;
-		int64_t progress = -1;
-		uint32_t attempt = 0;
+	struct Still {			// a request not done
+		uint64_t since = 0;		// since when it looks as it does
+		GroundTruth::Look look;
+		bool told = false;		// ... said to be stuck
 	};
-	std::map<uint32_t, Progress> watched;
+	std::map<uint32_t, Still> watched;
+	uint64_t loaded = 0;		// when a node was last seen loading or pulling a shard
+	uint64_t pieces = 0, came = 0;	// the pieces the nodes took of values they lacked, all told, and when that last grew
 	void judge(uint32_t request, const protocol::Attempt &ended);
 	void idling(int n);
 	void says_true(int n, int lane);

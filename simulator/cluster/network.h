@@ -56,7 +56,6 @@ public:
 	bool reachable(int a, int b) const;	// a's packets reach b: both on, a path from a to b
 	// no path from e to any other, nor from any to it (for_good: nor will there be, once the cuts that heal have)
 	bool cut_off(int e, bool for_good = false) const;
-	bool cut_now() const { return !cuts.empty(); }	// a cut is in effect: begun and not healed
 	bool reach(int a, int b) const;		// a question from a and its answer get between them
 	uint64_t latency(size_t bytes) const;	// with nothing else on the links, no jitter
 	std::vector<uint64_t> heals;

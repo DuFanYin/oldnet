@@ -687,12 +687,14 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	}
 	if (o.protocol_cost >= 0 && device::thread_counters().on())
 		sim.world.counters = &device::thread_counters();
-	Oracle oracle(sim, [&](int attempts) {
-		SimulateOptions other = o;
-		other.set.attempts_most = attempts;
-		return build(other, seed, nullptr, nullptr);
-	});
+	Oracle::RunAgain run_again;
+	if (o.self_check)
+		run_again = [&](int attempts) {
+			SimulateOptions other = o;
+			other.set.attempts_most = attempts;
 			return build(other, seed);
+		};
+	Oracle oracle(sim, run_again);
 	sim.watcher = &oracle;
 	const auto limit = [&] { return o.seconds > 0 ? s_ns(o.seconds) : longest(o, sim); };
 	// it ends once every request is done, or its requester gone, looked at every tick
@@ -713,7 +715,9 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		});
 	} while (!all_done() && sim.world.queue.now < limit());
 	r.done = all_done();
-	r.problems = oracle.verify();
+	Oracle::Verdict verdict = oracle.verify();
+	r.problems = std::move(verdict.problems);
+	r.wrong = verdict.wrong;
 	r.ok = r.problems.empty();
 	r.hash = sim.world.hash;
 	r.t_end = sim.world.queue.now / 1e9;

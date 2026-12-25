@@ -18,7 +18,8 @@ struct RunResult {
 	double first = 0, total = 0, pause = 0, t_end = 0;
 	double made = 0;					// when the last token of the last request was made; s of the run
 	uint32_t recomputations = 0;				// attempts begun after the first, of every request
-	uint64_t needless = 0;					// ... that were not needed (Oracle::needless)
+	uint64_t needless = 0;					// ... that were not needed (Oracle::needless): no problem, a cost
+	size_t wrong = 0;					// steps and tokens (Oracle::Verdict)
 	uint64_t moves = 0, take_overs = 0, admissions = 0, delivered = 0, hash = 0;
 	uint64_t checkpoints_completed = 0;			// of every request (Node::Counts)
 	uint64_t rows_remote = 0;				// steps whose rows of the tables came from another node

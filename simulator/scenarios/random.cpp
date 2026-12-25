@@ -317,7 +317,8 @@ int random_runs(const SimulateOptions &base)
 		return 2;
 	}
 	int bad = 0, total = 0, fewest = 0, too_few = 0;
-	uint64_t recomputations = 0, take_overs = 0, delivered = 0, moves = 0;
+	uint64_t recomputations = 0, needless = 0, take_overs = 0, delivered = 0, moves = 0;
+	auto unneeded = [](uint64_t n) { return n ? std::format(" ({} not needed)", n) : ""; };
 	double bytes = 0;
 	std::map<std::string, int> on;
 	std::vector<double> pauses, firsts;
@@ -340,6 +341,7 @@ int random_runs(const SimulateOptions &base)
 		const RunResult r = run(o, o.seed, base.random == 1);	// one seed: shown in full
 		total++;
 		recomputations += r.recomputations;
+		needless += r.needless;
 		take_overs += r.take_overs;
 		moves = std::max(moves, r.moves);
 		fewest += r.feasible && r.spare == 0;
@@ -351,8 +353,8 @@ int random_runs(const SimulateOptions &base)
 			firsts.push_back(r.first);
 		}
 		if (base.each && (r.recomputations || r.pause >= 10))	// which seeds have recomputations, long pauses
-			std::println("  seed {}: pause {:.1f} s, recomputations {}, moves {}, take-overs {}", seed, r.pause, r.recomputations,
-				     r.moves, r.take_overs);
+			std::println("  seed {}: pause {:.1f} s, recomputations {}{}, moves {}, take-overs {}", seed, r.pause, r.recomputations,
+				     unneeded(r.needless), r.moves, r.take_overs);
 		if (!r.ok) {
 			bad++;
 			if (bad <= 12) {
@@ -375,7 +377,7 @@ int random_runs(const SimulateOptions &base)
 	std::println("random faults, seeds {} - {}: {} of {} with a problem (not done, a token not the reference's, a recomputation again "
 		     "after the last fault, a node that left its shard's farthest KV cache, something kept of a request done)",
 		     base.first, base.first + base.random - 1, bad, total);
-	std::println("  recomputations {}, take-overs {}", recomputations, take_overs);
+	std::println("  recomputations {}{}, take-overs {}", recomputations, unneeded(needless), take_overs);
 	if (!pauses.empty()) {
 		std::println("  longest pause: median {:.1f} s, nine in ten under {:.1f} s, the most {:.1f} s", pauses[pauses.size() / 2],
 		       pauses[pauses.size() * 9 / 10], pauses.back());
