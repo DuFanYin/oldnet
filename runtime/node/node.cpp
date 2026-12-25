@@ -18,6 +18,7 @@
 #include <memory>
 #include <print>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
 
@@ -60,6 +61,31 @@ struct StallReport {
 				since = t;
 			} else if (t - since >= 1000000000ULL)
 				log_own(std::format("request {} still for {:.1f} s: {}", protocol.told(k).request().str(), (t - since) / 1e9, protocol.waits()));
+		}
+	}
+};
+
+// Whom the coordinator takes as absent, looked at once a second: a line as it does (for how long already) and as the node
+// is heard again. What it decides goes by them, so a run's report holds its recomputations against them
+// (experiments/run/faults.py)
+struct AbsentReport {
+	std::set<int> told;
+
+	void check(const Node &protocol, uint64_t t)
+	{
+		if (!protocol.role()) {
+			told.clear();
+			return;
+		}
+		const Evidence &ev = protocol.evidence();
+		for (const auto &[x, e] : ev.seen) {
+			if (!protocol.layout.is_node(x))
+				continue;
+			if (!ev.absent(x, t)) {
+				if (told.erase(x))
+					log_own(std::format("hears node {} again", x));
+			} else if (told.insert(x).second)
+				log_own(std::format("takes node {} as absent, for {:.3f} s now", x, (t - e.asked - ev.timeout) / 1e9));
 		}
 	}
 };
@@ -232,6 +258,13 @@ try {
 		l.put("loop_user_ns", (uint64_t)u.ru_utime.tv_sec * 1000000000ULL + (uint64_t)u.ru_utime.tv_usec * 1000);
 		l.put("loop_sys_ns", (uint64_t)u.ru_stime.tv_sec * 1000000000ULL + (uint64_t)u.ru_stime.tv_usec * 1000);
 		log_own(l.s);
+		CountsLine h("held");	// what it holds of requests not done: nothing, once every node was told they are
+		uint64_t lanes = 0;
+		for (int k = 0; k < node.lanes(); k++)
+			lanes += node.told(k).live();
+		h.put("held_lanes", lanes);
+		h.put("held_kv_caches", cmp.runs_held());
+		log_own(h.s);
 		if (dev.charged()) {
 			CountsLine c("core");
 			c.add(dev.counts);
@@ -247,6 +280,7 @@ try {
 		log_own(cmp.counts_line());
 	};
 	StallReport stalls;
+	AbsentReport absent;
 	MemoryHigh memory;
 	bool tick_waits = false;	// a tick waits for the core: the next is not asked for meanwhile
 	loop.run(node.tick_ns(), [&] {
@@ -264,6 +298,7 @@ try {
 		if (device_ns() - last_stalls >= 1000000000ULL) {
 			last_stalls = device_ns();
 			stalls.check(node, last_stalls);
+			absent.check(node, last_stalls);
 		}
 		memory.check(node, cmp, net);
 	});

@@ -137,7 +137,7 @@ class Kernel:
                 out = json.dumps([{"ifname": d, "operstate": "UP"} for d in sorted(self.devs.get(cmd[2], ()))])
             elif cmd[:3] == ["ip", "netns", "exec"] and cmd[4] == "cat":
                 self.calls.append(" ".join(cmd))
-                out = "1\n"
+                out = "0\n" if cmd[5].endswith("/rp_filter") else "1\n"     # as netns.ROUTER_SYSCTL sets them
             elif cmd[:3] == ["ip", "netns", "exec"] or cmd[0] == "mount":
                 self.calls.append(" ".join(cmd))
                 if cmd[0] == "mount" and "resctrl" in cmd:

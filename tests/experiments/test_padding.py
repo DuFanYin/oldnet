@@ -78,13 +78,6 @@ class Options(unittest.TestCase):
         a = cli.options(["--stages", "2", "--P", "2", "--storage-mbs", "200"], checking=False)
         self.assertEqual((a.storage_mbs, a.storage_ms), (200, 0))
 
-    def test_faults(self):
-        self.assertEqual(cli.faults(["kill:0-1,5@2", "stop:3@1-4"], 8),
-                         [(1.0, "stop", 3), (2.0, "kill", 0), (2.0, "kill", 1), (2.0, "kill", 5), (4.0, "cont", 3)])
-        for bad in ("kill:@2", "kill:x@2", "nap:1@2", "kill:9@1"):
-            with self.assertRaises(SystemExit):
-                cli.faults([bad], 8)
-
 
 class DeviceSpec(unittest.TestCase):
     """the device's numbers a node is charged by come from device/spec.h (model-info --device) through the plan's

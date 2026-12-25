@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from emulator.host import fmt_list
-from experiments.run import stage_of
+from experiments.run import faults, stage_of
 from experiments.run.measure import (
     budget_of,
     counts_of,
@@ -181,6 +181,16 @@ def core_lines(counts, device):
             f"{tot('core_late')} ({tot('core_late_ns') / 1e6:.1f} ms in all)"]
 
 
+def let_go(left):
+    """whether the nodes let go of the requests once they were done (procs.Run.let_go()), and the report's line"""
+    when = f"{left['after']:.1f} s after the last was done"
+    if not left["held"]:
+        return True, f"  held of the requests {when}: nothing, by the {left['nodes']} nodes asked"
+    return False, (f"  held of the requests {when}, and it is to be NOTHING: " +
+                   "; ".join(f"node {i}: {lanes} lanes not told, {kv} KV caches, {written} checkpoints"
+                             for i, lanes, kv, written in left["held"]))
+
+
 def in_flight(d, logs, counts):
     """what the nodes took in flight against the budget's (budget.txt, planning/budget.h): every node's budget
     lines must say the budget's steps_in_flight and retention_steps (the protocol computes no step further ahead:
@@ -206,10 +216,11 @@ def write_counts(d, counts):
 
 def report(a, d, prompts, want, seen):
     """The summary's report lines and the verdict: every request's tokens against the reference, no node
-    WRONG, none ended by itself, every fault happened, every node in flight as the budget says (in_flight());
-    then the memory, what the nodes sent and pulled,
-    a token's time, the shards fetched and loaded, the noise. From the run directory d's files and seen (what
-    run() saw, as seen.json keeps it). Returns ok, the lines and every node's counts."""
+    WRONG, none ended by itself, every fault happened, each recomputation the first of its request since a fault
+    (faults.judged()), nothing held of the requests once they are done (let_go()), every node in flight as the budget
+    says (in_flight()); then the memory, what the nodes sent and pulled, a token's time, the shards fetched and loaded,
+    the noise. From the run directory d's files and seen (what run() saw, as seen.json keeps it). Returns ok, the lines
+    and every node's counts."""
     from emulator.noise import noise_lines
     d = Path(d)
     logs = {i: node_log(d, i) for i in range(a.N)}
@@ -237,6 +248,13 @@ def report(a, d, prompts, want, seen):
                      f"after {s['first_ms'] or 0:.0f} ms, then {per}, longest pause {s['pause_ms']:.0f} ms (before "
                      f"token {s['pause_at']}); recomputations {s['recomputations']}" +
                      (f", shards assigned {s['assigns']}" if s["assigns"] is not None else ""))
+    judged, once = faults.judged(faults.recomputations(logs, faults.happened(seen.get("events") or [])))
+    ok = ok and once
+    lines += judged
+    if seen.get("left") and not a.stops:
+        gone, line = let_go(seen["left"])
+        ok = ok and gone
+        lines.append(line)
     if did["on"]:
         lines.append(f"  the coordinator's role: taken by node{'s' * (len(did['on']) > 1)} "
                      f"{', '.join(map(str, did['on']))}; shards assigned {did['assigns']}")
@@ -289,7 +307,7 @@ def report(a, d, prompts, want, seen):
     if pending:     # the run ended first: it did not test what it was asked to
         ok = False
         lines.append("  faults that never happened (the requests ended first): " +
-                     ", ".join(f"{what}:{i}@{t:g}" for t, what, i in pending))
+                     ", ".join(f"{what}:{a.cuts[i].said if what in faults.CUT else i}@{t:g}" for t, what, i in pending))
     lines += ["  " + line for line in noise_lines(seen.get("noise") or [])]
     if seen.get("not_in_files"):
         lines.append("  not in the run's files (it has no seen.json): " + "; ".join(seen["not_in_files"]))

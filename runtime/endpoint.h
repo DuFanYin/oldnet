@@ -2,7 +2,7 @@
 // process: its node; a requester's: itself), a UDP socket at its own address, on the loop's thread (loop.h). What comes is
 // handed on in the order it came, in the device's turns of its core, charged from when it came, with the endpoint it
 // came from: a node's by its address, the plan's; a requester's by the datagram's sender, whose address is learnt from
-// it (a node sends a requester nothing before it heard from it). What the protocol sends goes as the device's core has
+// each (a node sends a requester nothing before it heard from it). What the protocol sends goes as the device's core has
 // sent it.
 #pragma once
 #include <netinet/in.h>
@@ -82,8 +82,8 @@ private:
 	std::unique_ptr<Port> port;
 	std::function<void(int, std::vector<char> &&)> deliver;
 	std::vector<sockaddr_in> plan_at;		// the nodes' UDP addresses (the plan's), by id: resolved once (sin_family 0: not an address)
-	std::map<uint64_t, int> at_of;			// ... and the endpoint at each address: the nodes', and the requesters' learnt
-	std::map<int, sockaddr_in> learned;		// the requesters' addresses, by id (sender)
+	std::map<uint64_t, int> node_at;		// ... and the node at each
+	std::map<int, sockaddr_in> learned;		// the requesters' addresses, by id: where each was last heard from (sender)
 	LoopTasks tasks;				// last: its coroutines are destroyed before what they use
 };
 

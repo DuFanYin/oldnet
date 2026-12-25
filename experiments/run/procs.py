@@ -18,8 +18,8 @@ from pathlib import Path
 from emulator.host import fmt_list, keyed, parse_list
 from emulator.signals import held
 from experiments import no_core
-from experiments.run import BASE_PORT, MIB, REQUESTER_PORT_OFFSET, RUNS
-from experiments.run.measure import MemoryWatch, counts_time
+from experiments.run import BASE_PORT, MIB, REQUESTER_PORT_OFFSET, RUNS, faults
+from experiments.run.measure import MemoryWatch, counts_of, counts_time, let_go_in
 from experiments.run.placement import calibration_core, place, runner_cpus
 
 _affinity = None        # the CPUs this process had before pin_runner(): what its children get back
@@ -238,6 +238,11 @@ class EmulatedLauncher:
     def cgroup(self, i):
         return self.cg / self.at(i)["ns"]
 
+    def cut(self, no, cut, begins):
+        """cut number no (faults.Cut: an endpoint is the emulator's node of its number) begins, or ends"""
+        from emulator import netns
+        (netns.cut if begins else netns.heal)(self.cluster, no, cut.a, cut.b, cut.oneway)
+
 
 def emulation_config(a, core_of):
     """The emulator's config for the run's processes (the nodes, then the requesters), each an emulator node on the
@@ -344,6 +349,17 @@ class Run:
                 self.killed.add(p.pid)
             p.send_signal(sig)
 
+    def happen(self, what, which):
+        """one event of a fault (faults.Event): of node which, or of the cut of that number"""
+        if what in ("cut", "oneway", "heal"):
+            self.place.cut(which, self.a.cuts[which], what != "heal")
+        elif what in ("restart", "wipe"):
+            if what == "wipe":
+                self.wipe_node(which)
+            self.start_node(which)
+        else:
+            self.signal(which, {"kill": signal.SIGKILL, "stop": signal.SIGSTOP, "cont": signal.SIGCONT}[what])
+
     def ended_by_themselves(self):
         """the nodes whose process ended without the run killing it"""
         return sorted(i for i, p in self.nodes.items() if p.poll() is not None and p.pid not in self.killed)
@@ -402,6 +418,31 @@ class Run:
             time.sleep(0.05)
         return sorted(waiting)
 
+    def held_now(self, i):
+        """what node i holds of requests, by its last counts and its storage: [node, lanes told of one not done, KV
+        caches, checkpoints]; None: its counts do not say"""
+        c = counts_of(self.log_tail(i))
+        if "held_lanes" not in c:
+            return None
+        written = [p.name for p in (self.dir / f"n{i}" / "checkpoints").glob("*") if p.suffix != ".tmp"]
+        return [i, c["held_lanes"], c["held_kv_caches"], len(written)]
+
+    def let_go(self, wait, but=()):
+        """Once the requests are done: asks the nodes still running (none of but) for their counts until none holds
+        anything of a request, at most wait of the device's seconds. Returns what is held then: {"after": s waited,
+        "nodes": how many were asked, "held": held_now() of those that hold something still}, and the nodes that did
+        not write their counts when asked last"""
+        t0 = self.log_time()
+        while True:
+            unanswered = self.ask_counts()
+            after = self.log_time() - t0
+            looked = [h for h in (self.held_now(i) for i, p in self.nodes.items() if p.poll() is None and i not in but)
+                      if h]
+            held = [h for h in looked if any(h[1:])]
+            if not held or after >= wait:
+                return {"after": after, "nodes": len(looked), "held": held}, unanswered
+            time.sleep(0.5)
+
     def stop_all(self):
         """every node and requester still running, killed (a stopped one continued first), and what they logged
         written; not cut short by a signal"""
@@ -458,11 +499,11 @@ def run(a, r, prompts, rec):
         with MemoryWatch(r) as mem, noise:
             def start_requester(k):
                 """request k's requester: process N + k (the emulator's node it runs in), its protocol's endpoint N + k
-                (protocol/base/layout.h)"""
+                (protocol/base/layout.h); its one request of the run, whose nodes are new: number 1"""
                 (r.dir / f"prompt{k}.txt").write_text(" ".join(map(str, prompts[k])) + "\n")
                 proc = a.N + k
                 cmd = [a.bin / "requester", "--plan", r.plan, "--id", a.N + k, "--ip", r.place.ip(proc),
-                       "--port", BASE_PORT + REQUESTER_PORT_OFFSET + k, "--prompt",
+                       "--port", BASE_PORT + REQUESTER_PORT_OFFSET + k, "--number", 1, "--prompt",
                        r.dir / f"prompt{k}.txt", "--n-gen", a.n_gen, "--out", r.dir / f"requester{k}.out",
                        "--timeout", a.timeout]
                 r.requesters[k] = r.place.popen(r.logs, proc, cmd, r.dir / f"requester{k}.log", "w")
@@ -484,25 +525,22 @@ def run(a, r, prompts, rec):
                 while pending and pending[0][0] <= now:
                     due.append(pending.pop(0))
                 for what in dict.fromkeys(w for _, w, _ in due):
-                    ids = [i for _, w, i in due if w == what]
-                    rec.log(f"  at {now:.1f} s ({r.log_time():.1f} s in the logs): {what} node{'s' * (len(ids) > 1)} "
-                            f"{fmt_list(ids)}")
-                for _, what, i in due:
-                    if what == "restart":
-                        r.start_node(i)
-                    elif what == "wipe":
-                        r.wipe_node(i)
-                        r.start_node(i)
-                    else:
-                        r.signal(i, {"kill": signal.SIGKILL, "stop": signal.SIGSTOP, "cont": signal.SIGCONT}[what])
+                    rec.log(faults.line(what, [i for _, w, i in due if w == what], a.cuts, now, r.log_time()))
+                for _, what, which in due:
+                    r.happen(what, which)
                 time.sleep(0.05)
             took = (time.time() - t0) / a.dilation
-        unanswered = r.ask_counts()
+        # the nodes' last counts, once they let go of the requests (those that cannot end hold on: --stops)
+        budget = r.dir / "budget.txt"
+        wait = let_go_in(budget.read_text()) if budget.exists() and not a.stops else None
+        healed = {k for _, what, k in a.faults if what == "heal"}
+        for_good = {i for k, c in enumerate(a.cuts) if k not in healed for i in c.a}
+        left, unanswered = r.let_go(wait or 0, but=for_good)
         crashed = r.ended_by_themselves()
         oom = r.oom_killed() if a.emulate else []
     finally:
         r.stop_all()
     return {"took": took, "pending": [list(f) for f in pending], "crashed": crashed, "oom": oom,
-            "unanswered": unanswered, "started": [[i, k] for i, k in sorted(r.started.items())],
+            "unanswered": unanswered, "left": left, "started": [[i, k] for i, k in sorted(r.started.items())],
             "memory": mem.state()}
 

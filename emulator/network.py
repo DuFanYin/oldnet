@@ -13,6 +13,9 @@ With a rate netem sends a link's packets in order, jitter and all: a packet does
 Loss in runs (burst over 1) is netem's Gilbert model (gemodel): from the good state, which loses none, into the bad,
 which loses all, at loss / (1 - loss) / burst a packet, back at 1 / burst, as the simulator draws it.
 
+A cut is the router's (cut_lines()): it drops what one set of nodes sends another. So a datagram on its way as the cut
+begins is lost if it has not reached the router yet, and the links and their queues stay as they are.
+
 Everything here is pure, like emulator/config.py's layout: the graph and its tc lines can be printed and checked without
 the system (emulator/netns.py brings them up). The names of the emulator's namespaces and devices are here too, with
 the rule that tells them from others.
@@ -30,6 +33,7 @@ WAN = "wan"                                      # the router's namespace
 NS_RE = re.compile(r"^(n\d+|wan)$")              # the emulator's namespaces: the nodes and the router
 NODE_DEV = "eth0"                                # a node's end of its link
 IFNAME_MAX = 15
+CUT_TABLE = 1000    # the routing tables of the cuts in the router's namespace: two each, from this one on
 LIMIT = 100000      # netem's queue length in packets: large enough that the rate limit, not the queue, decides
 
 RATE = re.compile(r"^\d+(\.\d+)?(bit|kbit|mbit|gbit)$")
@@ -150,3 +154,19 @@ def shaping(cluster):
         by_ns.setdefault(router["ns"], []).append(
             f"qdisc replace dev {router['dev']} root netem {down_args(sh['down'])}")
     return by_ns
+
+
+def cut_lines(cluster, no, a, b, oneway):
+    """The ip lines, in the router's namespace, that begin cut number no, and those that end it: nothing the nodes a
+    (ids) send reaches the nodes b, nor, unless oneway, the other way. What comes in from a node of one side is looked
+    up first in a routing table with a black hole for each node of the other, and goes on to the main table when it is
+    for none of them. So a cut takes a line a node, however many pairs it parts, and cuts at once, each with tables of
+    its own, add up."""
+    nodes = cluster["nodes"]
+    begin, end = [], []
+    for table, (src, dst) in enumerate([(a, b)] if oneway else [(a, b), (b, a)], CUT_TABLE + 2 * no):
+        rules = [f"pref {table} iif n{i} lookup {table}" for i in src]
+        begin += [f"route add blackhole {nodes[i]['ip']}/32 table {table}" for i in dst]
+        begin += [f"rule add {r}" for r in rules]
+        end += [f"rule del {r}" for r in rules] + [f"route flush table {table}"]
+    return begin, end

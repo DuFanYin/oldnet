@@ -17,7 +17,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 from emulator import network
 
-ROUTER_SYSCTL = {"net.ipv4.ip_forward": "1"}    # the router's namespace forwards
+# The router's namespace forwards, and takes a packet whatever its source: with the source looked up (rp_filter), a path
+# cut one way (cut()) would be cut the other way too. Its links take the default's as they are made
+ROUTER_SYSCTL = {"net.ipv4.ip_forward": "1", "net.ipv4.conf.all.rp_filter": "0", "net.ipv4.conf.default.rp_filter": "0"}
 
 
 POOL = 32         # iproute2 processes at once
@@ -70,17 +72,17 @@ def read_sysctl(netns, key):
 
 
 def up_batches(cluster):
-    """what bringing the network of cluster up runs: the container's namespace's batch (the namespaces and the veth
+    """what bringing the network of cluster up runs: the container's namespace's two batches (the namespaces, the veth
     pairs) and each namespace's ({ns: lines})"""
     nodes = cluster["nodes"]
     by_ns = {n["ns"]: [] for n in nodes} | {network.WAN: []}     # each namespace's batch
 
     # 1. namespaces and veth pairs, from the container's namespace (each end made in its own)
-    host = [f"netns add {ns}" for ns in by_ns]
+    spaces, pairs = [f"netns add {ns}" for ns in by_ns], []
     for ln in cluster["links"]:
         a, b = ln["ends"]
         ea, eb = (f"name {e['dev']} netns {e['ns']} address {e['mac']}" for e in (a, b))
-        host.append(f"link add {ea} type veth peer {eb}")
+        pairs.append(f"link add {ea} type veth peer {eb}")
 
     # 2. every link's two ends: an address each in its /31, up. addrgenmode none: no IPv6 link-local addresses and their
     # chatter on the links
@@ -96,13 +98,14 @@ def up_batches(cluster):
     # 4. static neighbours: no ARP at scale
     for ns, entries in network.neighbours(cluster).items():
         by_ns[ns] += [f"neigh replace {ip} lladdr {mac} dev {dev} nud permanent" for ip, dev, mac in entries]
-    return host, by_ns
+    return spaces, pairs, by_ns
 
 
 def up(cluster):
-    host, by_ns = up_batches(cluster)
-    run_batch(host)
+    spaces, pairs, by_ns = up_batches(cluster)
+    run_batch(spaces)
     sysctl(network.WAN, ROUTER_SYSCTL)
+    run_batch(pairs)
     each_ns(lambda e: run_batch(e[1], netns=e[0]), by_ns.items())
     for key, want in ROUTER_SYSCTL.items():
         if read_sysctl(network.WAN, key) != want:
@@ -113,6 +116,16 @@ def up(cluster):
 def shape(cluster):
     """every link's netem qdiscs (network.py, shaping), a tc batch a namespace"""
     each_ns(lambda e: run_batch(e[1], netns=e[0], tool="tc"), network.shaping(cluster).items())
+
+
+def cut(cluster, no, a, b, oneway=False):
+    """cut number no begins: the router drops what the nodes a send the nodes b, and the other way unless oneway"""
+    run_batch(network.cut_lines(cluster, no, a, b, oneway)[0], netns=network.WAN)
+
+
+def heal(cluster, no, a, b, oneway=False):
+    """... and ends"""
+    run_batch(network.cut_lines(cluster, no, a, b, oneway)[1], netns=network.WAN)
 
 
 def wait_up(cluster, timeout=10.0):

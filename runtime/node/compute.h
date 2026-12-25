@@ -74,6 +74,7 @@ struct RealCompute : protocol::ComputeSide {
 		std::lock_guard<std::mutex> l(graphs_mu);
 		return graphs.bytes;
 	}
+	size_t runs_held() const { return requests.size(); }	// the requests' runs it keeps a KV cache for
 	const ModelBudget &budget() const { return slot.budget; }	// a node's memory in the plan's layout
 	// for the storage: the rows of stage g's tables a node that holds them gives (ShardSlot::read_rows)
 	bool read_rows(int g, int T, const std::vector<int32_t> &tokens, std::vector<char> &out, uint64_t &rows) const

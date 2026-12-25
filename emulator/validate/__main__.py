@@ -14,7 +14,7 @@ from emulator.lifecycle import needs_root_and_nothing_up
 from emulator.noise import log_noise
 from emulator.record import ExperimentTest
 from emulator.signals import end_on
-from emulator.validate import cpu, isolation, memory, network, scheduling
+from emulator.validate import cpu, cuts, isolation, memory, network, scheduling
 from emulator.validate.common import need_probes
 
 CHECKS = {
@@ -34,6 +34,7 @@ CHECKS = {
               "against the profile's: the time dilation that config should use"),
     "network": (network.network, "ping between neighbours, one-way delays between all nodes at three loads "
                 "with the CPU they cost, iperf3 (the reference config without time dilation)"),
+    "cuts": (cuts.cuts, "who hears whom before, while and after paths between nodes are cut, both ways and one way"),
     "dilation": (network.dilation, "the network checks with the reference config's time dilation, in "
                  "emulated time"),
 }

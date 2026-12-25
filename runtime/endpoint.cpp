@@ -58,7 +58,7 @@ Endpoint::Endpoint(const RunPlan &p, At at, Loop &l, HostDevice &dev, const plan
 		if (!plan_address(p, x, a, pt) || !udp_addr(a, pt, plan_at[(size_t)x]))
 			plan_at[(size_t)x] = {};
 		else
-			at_of[key_of(plan_at[(size_t)x])] = x;
+			node_at[key_of(plan_at[(size_t)x])] = x;
 	}
 	port->fd = udp_bind(at.ip, at.port, bufs);
 	if (device.charged())	// what comes is charged from when it came (datagrams)
@@ -116,20 +116,16 @@ bool Endpoint::where(int to, sockaddr_in &a) const
 	return true;
 }
 
-// The endpoint a datagram came from: the node or the requester at its address; else the requester the datagram says sent
-// it, whose address is learnt so (a requester started again elsewhere is learnt again); -1: none it knows
+// The endpoint a datagram came from: the node at its address; else the requester the datagram says sent it, which is at
+// that address from then on (one started again may be elsewhere, or be where another was); -1: none it knows
 int Endpoint::sender(const std::vector<char> &d, const sockaddr_in &a)
 {
-	const uint64_t k = key_of(a);
-	if (auto it = at_of.find(k); it != at_of.end())
+	if (auto it = node_at.find(key_of(a)); it != node_at.end())
 		return it->second;
 	Datagram g;
 	if (!decode(d, group, g) || !plan.layout.is_requester(g.from) || g.from == port->id)
 		return -1;
-	if (auto old = learned.find(g.from); old != learned.end())
-		at_of.erase(key_of(old->second));
 	learned[g.from] = a;
-	at_of[k] = g.from;
 	return g.from;
 }
 

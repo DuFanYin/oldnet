@@ -17,7 +17,7 @@ from emulator.network import BURST
 from emulator.record import give_back, runs_dir
 from experiments import BUILD, MODEL, model_tag
 from experiments.llama.model_check import ref_dir, ref_dir_long
-from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, PROG, RUN_REF
+from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, PROG, RUN_REF, faults
 from experiments.run.measure import budget_of, in_flight_of
 from experiments.run.placement import default_cpus
 from experiments.run.procs import Run, child_setup, pin_runner, place_of, run
@@ -93,8 +93,9 @@ def parser():
     ap.add_argument("--n-gen", type=int, default=32)
     ap.add_argument("--threads", type=int, default=1, help="compute threads a node")
     ap.add_argument("--set", action="append", default=[], help="a protocol setting: name=value (repeat)")
-    ap.add_argument("--fault", action="append", default=[], help="kill:I@T, restart:I@T, wipe:I@T (started again, its "
-                    "storage emptied), stop:I@T1-T2 (I: a node or a set, 0-3,7)")
+    ap.add_argument("--fault", action="append", default=[], help="kill:I@T, restart:I@T[-U], wipe:I@T[-U] (started "
+                    "again, its storage emptied), stop:I@T-U; emulated: cut:A[|B]@T[-U], oneway:A|B@T[-U] (I: a node "
+                    "or a set, 0-3,7; A, B: requesters too, r or r0; experiments/run/faults.py)")
     ap.add_argument("--stops", action="store_true", help="the faults leave a shard no node can serve: every "
                     "request must end at --timeout with the reference's first tokens")
     ap.add_argument("--start", action="append", default=[], metavar="K@T",
@@ -175,7 +176,12 @@ def options(argv=None, checking=True):
         sys.exit(f"{PROG}: {a.N} node processes: more than {MAX_NODES}, beyond the largest run planned on the host")
     if a.N < S + 1:
         sys.exit(f"{PROG}: {a.N} nodes for {S} shards: {S + 1} at least, one for the coordinator's role")
-    a.faults = faults(a.fault, a.N)
+    try:
+        a.faults, a.cuts = faults.parse(a.fault, a.N, len(a.prompt))
+    except ValueError as e:
+        sys.exit(f"{PROG}: {e}")
+    if a.cuts and not a.emulate:
+        sys.exit(f"{PROG}: --fault cut and oneway are the emulator's (--emulate)")
     node_mem(a)
     if a.graph_cap is not None and a.graph_cap != "none":
         try:
@@ -363,32 +369,6 @@ def check_budget(a, d):
     if len(splits) != 1:
         sys.exit(f"{PROG}: model-info --budget said no splits ({d / 'budget.txt'})")
     return splits[0]
-
-
-def faults(specs, N):
-    """[(t, what, node)] in time order: what is kill, restart, wipe (started again with its storage emptied), stop
-    or cont"""
-    ev = []
-    for f in specs:
-        kind, _, rest = f.partition(":")
-        nodes, _, when = rest.partition("@")
-        try:
-            ids = parse_list(nodes)
-            if not ids:
-                raise ValueError(nodes)
-            if kind == "stop":
-                t1, _, t2 = when.partition("-")
-                ev += [(float(t1), "stop", i) for i in ids] + [(float(t2), "cont", i) for i in ids]
-            elif kind in ("kill", "restart", "wipe"):
-                ev += [(float(when), kind, i) for i in ids]
-            else:
-                sys.exit(f"{PROG}: unknown fault {f}")
-        except ValueError:
-            sys.exit(f"{PROG}: --fault {f}: kill:I@T, restart:I@T, wipe:I@T, stop:I@T1-T2 (I: a node or a set, 0-3,7)")
-        bad = [i for i in ids if not 0 <= i < N]
-        if bad:
-            sys.exit(f"{PROG}: --fault {f}: no node {bad[0]} of {N}")
-    return sorted(ev)
 
 
 def main(argv=None):

@@ -30,6 +30,7 @@
 #include "runtime/net.h"
 #include "runtime/node/cpu_turns.h"
 #include "runtime/node/disk_storage.h"
+#include "runtime/requester/number.h"
 #include "runtime/run_plan.h"
 
 using namespace device;
@@ -59,9 +60,8 @@ TEST(between_nodes)
 }
 
 // A requester's address, learnt from its datagrams: a node the requester never reached cannot send it any (lost); once
-// it heard the requester, it can, and what comes from there is the requester's. A requester started again on another port
-// is learnt again. A datagram from an address no endpoint is known at, not the protocol's datagram of a requester, is
-// dropped
+// it heard the requester, it can. A requester started again on another port is learnt again, and another requester at a
+// port one was at is itself. A datagram from an address that is no node's, not the protocol's of a requester, is dropped
 TEST(requester_address)
 {
 	Loop loop;
@@ -91,9 +91,17 @@ TEST(requester_address)
 		n0.way_out().send(1, numbered(2, 10));
 		CHECK(run_until(loop, 2, [&] { return at1.size() == 1; }));
 		CHECK(at1[0].first == 0 && intact(at1[0].second, 2, 10) && n0.counts().lost == 1);
-		r1.way_out().send(0, numbered(3, 10));	// from its address: the requester's, whatever it holds
+	}
+	{	// requester 2 where requester 1 was
+		Endpoint r2(plan, Endpoint::At{ 2, lo, pc }, loop, dev, test_bufs(plan));
+		std::vector<std::pair<int, std::vector<char>>> at2;
+		r2.start(into(at2));
+		r2.way_out().send(0, of_requester(2));
 		CHECK(run_until(loop, 2, [&] { return at0.size() == 2; }));
-		CHECK(at0[1].first == 1 && intact(at0[1].second, 3, 10));
+		CHECK(at0[1].first == 2);
+		n0.way_out().send(2, numbered(3, 10));
+		CHECK(run_until(loop, 2, [&] { return at2.size() == 1; }));
+		CHECK(intact(at2[0].second, 3, 10));
 	}
 	// requester 1 again, at another port: learnt there
 	Endpoint r1(plan, Endpoint::At{ 1, lo, pd }, loop, dev, test_bufs(plan));
@@ -104,6 +112,13 @@ TEST(requester_address)
 	n0.way_out().send(1, numbered(4, 10));
 	CHECK(run_until(loop, 2, [&] { return at1.size() == 1; }));
 	CHECK(at0[2].first == 1 && intact(at1[0].second, 4, 10));
+}
+
+// A request's number by the clock: a later one each time it is taken, by whatever process
+TEST(number_by_the_clock)
+{
+	const uint32_t a = number_by_clock(), b = number_by_clock();
+	CHECK(b - a >= 1 && b - a < 1000);
 }
 
 // Each node at the address the plan gives it (its node line); a requester is not in the plan
