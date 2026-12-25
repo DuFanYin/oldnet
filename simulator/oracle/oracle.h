@@ -8,8 +8,8 @@
 // - complete: every request done at the run's end; and every second, while a request can be computed by the nodes there
 //   are (SimulatedCluster::feasible; else nothing is asked), one that cannot go on is repaired in time, one that can goes on
 //   (stuck), and a node with all it takes for its next step computes it (idle);
-// - sparing, by three of the integrated model's properties: AtMostOneRecomputeAfterLastFault (again), NoMove (moved),
-//   NothingLeft (let_go).
+// - sparing, by two of the integrated model's properties, AtMostOneRecomputeAfterLastFault (again) and NothingLeft
+//   (let_go), and by the keep model's NoneEmptied (emptied).
 // It counts, and judges nothing by it, the recomputations of a request that could have gone on (needless): how many
 // there may be is again's to say.
 #pragma once
@@ -55,16 +55,14 @@ struct Oracle final : Watcher {
 	uint64_t idle = 0;			// the seconds a node was found with its next step's inputs, and no step begun
 	std::string idle_first;
 
-	// NoMove: a node left its shard (for another, or for the coordinator's role) with the farthest KV cache of it, in
-	// memory or in storage, though every node on it was up: what it left behind is behind what it took away. Of a
-	// request its lane holds, not done (GroundTruth::held)
-	struct Move {
+	// NoneEmptied: a node left its shard (for another, or for the coordinator's role) and no node up is on it, though
+	// no node failed of those whose words it went by: the node whose word it went on (Node::spared_by), the node that
+	// one had gone on as it left the shard itself, and so on (left). A fault of any other node excuses nothing
+	struct Emptied {
 		uint64_t t;
-		int node, from;
-		uint32_t request;
-		int32_t cache, left;	// its KV cache, and the farthest left (NONE: none)
+		int node, from, on;	// ... the node whose word it went on (-1: none)
 	};
-	std::vector<Move> moved;
+	std::vector<Emptied> emptied;
 	// AtMostOneRecomputeAfterLastFault: after the last fault a request is recomputed once at most. The faults: the run's
 	// (SimulatedCluster::last_fault: one began or ended) and the judgements the model counts as faults, as the
 	// coordinator that begins an attempt makes them: a node it takes as absent (DeclareFailed; Misjudge, when the node is
@@ -108,7 +106,16 @@ private:
 	uint64_t fault_of(int c) const;	// the last fault, as coordinator c begins an attempt
 	void attempt_begun(int c, uint32_t request, uint32_t attempt, bool gone);
 	bool start_gone(int c, const protocol::Told &told, uint64_t asking_since) const;
-	void left(int n, const NodeSays &before, int lane);	// a node left its shard, or dropped a lane's KV cache of it: NoMove
+	// The keep model's ghost: each node's last move off a shard in its process (by node and shard): the node whose word
+	// it went on (-1: none), the life that word was said in, and the process that moved (Machine::incarnation)
+	struct Leave {
+		int32_t on = -1;
+		protocol::Life word;
+		uint32_t incarnation = 0;
+	};
+	std::map<std::pair<int, int>, Leave> leaves;
+	std::map<int, uint32_t> process;	// by node: its process as last looked at (after)
+	void left(int n, int from);				// node n left shard `from`: NoneEmptied
 };
 
 }	// namespace simulator

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <format>
+#include <utility>
 
 #include "protocol/base/graph.h"
 
@@ -107,49 +108,40 @@ void Oracle::after(int n, const NodeSays &before)
 		if (r.cache > r0.cache && t.live() && sim.env.layout.last_stage(self.shard))
 			if (const uint32_t request = sim.env.request_no(t.request()); r.cache == sim.env.refs.at(request).steps.L() - 1)
 				made.emplace(request, sim.env.queue.now);
-		// a node left its shard holding a KV cache (a coordinator keeps the one it had, until it drops it)
-		if (t0.live() && r0.cache != NONE && t.admission == t0.admission && !t.done && r.attempt == r0.attempt &&
-		    (self.shard != before.self.shard || (self.role && r.cache == NONE)))
-			left(n, before, l);
 	}
+	// a node left its shard, by its own move (one started again is at home by a fault, with no word)
+	const bool again = std::exchange(process[n], nd.machine.incarnation) != nd.machine.incarnation;
+	if (!again && !before.self.role && before.self.shard >= 0 && (self.role || self.shard != before.self.shard))
+		left(n, before.self.shard);
 }
 
-// Is what is left of the shard behind it (Moves), every node believed on it up (one off or stopped for less than a timeout
-// is believed)? Asked of a request its lane still holds, not done, by what the nodes that run are told (GroundTruth::held):
-// the node that leaves goes by what its shard's others answered, and may not have heard yet what they have since, that
-// the request is done or the lane another's. Of such a request no KV cache is gone on from, and none is moved
-void Oracle::left(int n, const NodeSays &before, int lane)
+// Node n left shard `from`, by its own move. With a node up on the shard still, nothing is asked. Else the words it went
+// by are followed, as they are at this moment: n went on the word of a node (Node::spared_by) that said it was on the
+// shard; that node, the same process and up, is not on it, so it left it too, on another's word; and so on. A node of
+// them that is not up, or is a process after the one that gave its word, failed after it: the fault that excuses the
+// move. The words that end at no such node (none to go on, a node that never left, or words that come back to a node)
+// emptied the shard with no fault of theirs
+void Oracle::left(int n, int from)
 {
-	const int q = before.self.shard;
-	const LaneRecord &rec = before.rec[(size_t)lane];
-	const Admission &admission = before.told[(size_t)lane].admission;
-	const uint64_t now = sim.env.queue.now;
-	if (const GroundTruth::Where held = truth.held(lane); held.admission > admission || (held.admission == admission && held.done))
-		return;
-	int32_t left = NONE;
-	for (const SimulatedNode &nd : sim.nodes) {
-		const int m = nd.machine.id;
-		if (m == n || !nd.machine.node)
-			continue;
-		const Node &k = *nd.machine.node;
-		if (k.told(lane).admission != admission || k.self().role || k.self().shard != q)
-			continue;
-		if (nd.machine.power != Power::up) {
-			const uint64_t gone = nd.machine.power == Power::off ? sim.deaths_at[(size_t)m] : sim.stopped_at[(size_t)m];
-			if (now - gone <= ms_ns(sim.env.set.failure_timeout_ms))
-				return;
-			continue;
-		}
-		if (const LaneRecord &r = k.record(lane); r.attempt == rec.attempt && r.cache != NONE)
-			left = std::max(left, r.cache);
+	const SimulatedNode &nd = sim.nodes[(size_t)n];
+	const Node &k = *nd.machine.node;
+	Leave mine{ k.spared_by(), Life{}, nd.machine.incarnation };
+	if (const auto e = k.evidence().seen.find(mine.on); e != k.evidence().seen.end())
+		mine.word = e->second.stamp.life;
+	leaves[{ n, from }] = mine;
+	for (const SimulatedNode &o : sim.nodes)
+		if (o.machine.id != n && o.machine.node && o.machine.incarnation > 0 && o.machine.power == Power::up && !o.machine.node->role() &&
+		    o.machine.node->shard() == from)
+			return;
+	const Leave *l = &mine;
+	for (int i = 0; i < sim.env.layout.N && l && l->on >= 0; i++) {
+		const Machine &m = sim.nodes[(size_t)l->on].machine;
+		if (m.power != Power::up || !m.node || m.node->evidence().life.draw != l->word.draw)
+			return;
+		const auto it = leaves.find({ l->on, from });
+		l = it != leaves.end() && it->second.incarnation == m.incarnation ? &it->second : nullptr;
 	}
-	for (const SimulatedNode &nd : sim.nodes)
-		if (nd.machine.power == Power::up && nd.machine.incarnation > 0)
-			for (const auto &[c, v] : nd.store.flash)
-				if (c.admission == admission && c.shard == q)
-					left = std::max(left, c.step);
-	if (left < rec.cache)
-		moved.push_back(Move{ now, n, q, sim.env.request_no(admission.request), rec.cache, left });
+	emptied.push_back(Emptied{ sim.env.queue.now, n, from, mine.on });
 }
 
 // A recomputation begins: could the attempt it ends have gone on? By what there is, a node given to each shard that has
@@ -252,7 +244,7 @@ void Oracle::idling(int n)
 		const LaneRecord &r = k.record(l);
 		const Told &t = k.told(l);
 		const uint32_t run = k.run_no(l), request = run ? sim.env.request_no(t.request()) : 0;
-		if (!run || r.cache == NONE || r.step != NONE || r.attempt != t.attempt || !r.prompt || k.leaving() || nd.compute.copies.count(run) ||
+		if (!run || r.cache == NONE || r.step != NONE || r.attempt != t.attempt || !r.prompt || nd.compute.copies.count(run) ||
 		    nd.compute.snapshot_coming(run) || nd.compute.steps.count(run))
 			continue;
 		const RequestSteps &steps = sim.env.refs.at(request).steps;
@@ -369,10 +361,10 @@ Oracle::Verdict Oracle::verify() const
 		return std::format("request {}: recomputed again at {:.3f} (attempt {}), the last fault at {:.3f}", again[i].request, again[i].t / 1e9,
 				   again[i].attempt, again[i].fault / 1e9);
 	});
-	some(moved.size(), [&](size_t i) {
-		const Move &m = moved[i];
-		return std::format("at {:.3f} node {} left shard {} with request {}'s KV cache after step {}, the farthest left after step {}",
-				   m.t / 1e9, m.node, m.from, m.request, m.cache, m.left);
+	some(emptied.size(), [&](size_t i) {
+		const Emptied &e = emptied[i];
+		return std::format("at {:.3f} node {} left shard {} on node {}'s word, and no node is on it; no node of the words it went by failed",
+				   e.t / 1e9, e.node, e.from, e.on);
 	});
 	// every request: its requester has all its tokens, the reference's; so has every node of those it has
 	for (const auto &[k, ref] : sim.env.refs) {

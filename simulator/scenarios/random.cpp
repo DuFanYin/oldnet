@@ -1,7 +1,6 @@
 // Runs with faults drawn from the seed (--random N). Predicted before any run: every request done with the reference's
-// tokens; after the last fault a request recomputed once at most; no node leaving its shard while what it leaves behind
-// is behind its KV cache, every node of the shard up; nothing of a request kept once it is over (the oracle's checks,
-// oracle.h).
+// tokens; after the last fault a request recomputed once at most; no move leaving a shard with no node, but after a fault;
+// nothing of a request kept once it is over (the oracle's checks, oracle.h).
 //
 // Each seed draws the run's switches (datagrams doubled and late, the compute side's answers late and stale ones coming
 // back, a memory bound, packets lost for a time, a slow storage, one request or two), unless the option is given: then it
@@ -375,7 +374,7 @@ int random_runs(const SimulateOptions &base)
 	for (const auto &[k, n] : on)
 		sws += " " + k + " " + std::to_string(n);
 	std::println("random faults, seeds {} - {}: {} of {} with a problem (not done, a token not the reference's, a recomputation again "
-		     "after the last fault, a node that left its shard's farthest KV cache, something kept of a request done)",
+		     "after the last fault, a shard left with no node with no fault to excuse it, something kept of a request done)",
 		     base.first, base.first + base.random - 1, bad, total);
 	std::println("  recomputations {}{}, take-overs {}", recomputations, unneeded(needless), take_overs);
 	if (!pauses.empty()) {

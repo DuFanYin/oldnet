@@ -18,10 +18,11 @@ TEST(moments_of_a_shard_lost)
 	CHECK(r.sim->requester_of(1)->done() && c.recomputations == 1 && c.moves == 1);
 	CHECK(r.of("after-admit").size() == c.admissions && r.of("after-take-over").size() == c.take_overs &&
 	      r.of("after-checkpoint").size() == c.checkpoints_completed && r.of("after-token").size() == 20 && r.of("after-done").size() == 1);
-	// the node sent to shard 4 leaves its own; it says it is stuck there, the coordinator asks, and begins the attempt
+	// the node sent to shard 4 leaves its own, as it is told (it may: a lower node of its shard answered); it says it is
+	// stuck there, the coordinator asks, and begins the attempt
 	const std::vector<Seen> told = r.of("before-leave"), left = r.of("after-leave"), stuck = r.of("after-stuck");
 	CHECK(told.size() == 1 && left.size() == 1 && told[0].m.node == left[0].m.node && told[0].m.shard == left[0].m.shard && left[0].m.needs == 4 &&
-	      told[0].t < left[0].t);
+	      told[0].t == left[0].t);
 	CHECK(!stuck.empty() && stuck[0].m.node == left[0].m.node && stuck[0].m.shard == 4);
 	const std::vector<Seen> asks = r.of("before-recompute"), again = r.of("after-recompute");
 	CHECK(asks.size() == 1 && again.size() == 1 && again[0].m == (Moment{ Decision::recompute, true, 21, 4, 4 }) && asks[0].m.node == 21);

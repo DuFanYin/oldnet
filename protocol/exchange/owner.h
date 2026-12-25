@@ -52,7 +52,6 @@ struct Here {
 	uint64_t now = 0;
 	int32_t shard = -1;	// the shard it is on (-1: none)
 	bool role = false;	// it holds the coordinator's role: it serves no shard, whatever shard it is on
-	bool leaving = false;	// the coordinator would have it on another shard
 	bool on_shard() const { return !role && shard >= 0; }
 };
 

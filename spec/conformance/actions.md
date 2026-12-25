@@ -17,10 +17,9 @@ Each action of `../2-decisions/integrated/Integrated.tla` is one function of eac
 | `CollectToken` | the requester collects a step's token, and every node is told how many it has | `Requester::collect` (`protocol/requester/requester.cpp`) |
 | `Advance` | the coordinator raises the completed checkpoint: every shard's is in storage, and its step's token collected | `Coordinator::decide_on` (`protocol/coordinator/coordinator.cpp`) |
 | `Recompute` | a shard is stalled: the coordinator starts a new attempt, from the completed checkpoint or the empty KV cache | `Coordinator::decide_on` (`protocol/coordinator/coordinator.cpp`) |
-| `Assign` | the coordinator wishes a node that can be spared onto a shard no node serves, and the node goes once it may leave | `Coordinator::assign` (`protocol/coordinator/coordinator.cpp`), `Node::next` (`protocol/node.cpp`) |
+| `Assign` | the coordinator wishes a node that can be spared onto a shard no node serves, and the node goes at once if a lower node of its shard answered it is on it | `Coordinator::assign` (`protocol/coordinator/coordinator.cpp`), `Node::next` (`protocol/node.cpp`) |
 | `TakeOver` | a node takes the coordinator's role over, no coordinator heard of | `take_over_ok` (`protocol/evidence/peers.h`), `Node::next` (`protocol/node.cpp`) |
 | `EarlyTakeOver` | a misjudged silence: a node takes the role over while a coordinator is up | `take_over_ok` (`protocol/evidence/peers.h`), `Node::next` (`protocol/node.cpp`) |
-| `LeaveKept` | a coordinator drops the KV cache it kept as it took the role over, once it may leave its shard | `Node::next` (`protocol/node.cpp`) |
 | `StepDown` | a coordinator steps down for one before it in the order | `Node::next` (`protocol/node.cpp`) |
 | `PullRequest` | a node that lacks the request pulls it | `Sources::wants` (`protocol/exchange/sources.cpp`) |
 <!-- end of the spec's actions -->

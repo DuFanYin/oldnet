@@ -35,8 +35,7 @@ bool Lane::tell(const Told &t)
 	return true;
 }
 
-// a lane's next action, as if its request were alone; but a node the coordinator would have on another shard begins no
-// step, so that the nodes of its shard come as far as it in every lane, and every lane lets it go at once
+// a lane's next action, as if its request were alone
 bool Lane::next(const Outside &o, std::optional<Name> &rows_lacked)
 {
 	if (take_kv_cache(o))				// TakeStart, CatchUp
@@ -47,7 +46,7 @@ bool Lane::next(const Outside &o, std::optional<Name> &rows_lacked)
 		return true;
 	if (save(o))					// Save
 		return true;
-	return !o.leaving && compute_step(rows_lacked);	// MakePart, Finish
+	return compute_step(rows_lacked);		// MakePart, Finish
 }
 
 bool Lane::goes_on() const
@@ -90,38 +89,6 @@ LaneRecord Lane::work_record() const
 
 // What a lane's run needs, in the order it asks for it, by the lane's own state and the node's (the node keeps what is
 // asked by them, by all of it that is read here: RunExchange::Key)
-// node x of its shard, by its record r of the lane, ranks before its node there: in the attempt it follows itself (a
-// record of another says nothing of this one), a farther KV cache, then a lower id
-bool Lane::ranks_before(int32_t x, const LaneRecord &r) const
-{
-	return r.attempt == run->work.attempt && (r.cache > run->work.kv.cache || (r.cache == run->work.kv.cache && x < host.id));
-}
-
-bool Lane::outranked(const OnShard &on) const
-{
-	return std::any_of(on.begin(), on.end(), [&](const auto &m) { return ranks_before(m.first, *m.second); });
-}
-
-// Its shard keeps a node that ranks before its node there for good, so that the guard (LeaveOK) lets it go, at once or
-// a step after it stops. Of the nodes that go on, each but the one of the lowest id, while a lower one keeps up, in its
-// attempt and a step behind it at most (one not yet told of the request at its start): that does not turn with each
-// step, as which node is farther on does, so the nodes after it in the order and the requester judge it as it does. A
-// node that does not go on (left behind, past the retention) computes no more: the rank stands, and any node that
-// ranks before it spares it
-bool Lane::spared(const OnShard &on) const
-{
-	const Work &w = run->work;
-	const int K = terms.retention_steps;
-	const int32_t q = host.res.shard;
-	const bool on_going = host.graph.goes_on(q, w.attempt, w.kv.cache, told, K);
-	return std::any_of(on.begin(), on.end(), [&](const auto &m) {
-		const auto &[x, r] = m;
-		if (!on_going)
-			return ranks_before(x, *r);
-		return x < host.id && host.graph.goes_on(q, r->attempt, r->cache, told, K) && r->attempt == w.attempt && r->cache >= w.kv.cache - 1;
-	});
-}
-
 std::vector<Need> Lane::needs(const Outside &o) const
 {
 	using Of = Need::Of;

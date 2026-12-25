@@ -83,16 +83,16 @@ struct World {
 	void hear(const Datagram &d, uint64_t now)
 	{
 		bool back = false;
-		peers.hear(d, now, back);
+		peers.hear(d, now, back, 1);
 	}
 	bool gone(const Name &n, uint64_t since, uint64_t now) const
 	{
-		const Sources src{ 1, layout, terms, switches, times, false, graph, peers, const_cast<Net &>(net), Here{ now, 1, false, false }, now };
+		const Sources src{ 1, layout, terms, switches, times, false, graph, peers, const_cast<Net &>(net), Here{ now, 1, false }, now };
 		return src.gone(Want{ n }, Reading{ 0, &told, 1 }, since);
 	}
 	std::vector<int32_t> candidates(const Name &n, uint64_t now) const
 	{
-		const Sources src{ 1, layout, terms, switches, times, false, graph, peers, const_cast<Net &>(net), Here{ now, 1, false, false }, now };
+		const Sources src{ 1, layout, terms, switches, times, false, graph, peers, const_cast<Net &>(net), Here{ now, 1, false }, now };
 		return src.candidates(Want{ n }, Reading{ -1, &told, 1 });
 	}
 };
@@ -272,7 +272,7 @@ TEST(sources_who_gave_a_piece_and_started_again)
 	a.from = 5;
 	a.from_life = Life{ 1, 10 };
 	auto whom = [&](uint64_t now) {
-		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false, false }, now };
+		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false }, now };
 		return src.whom(Want{ n }, a, Reading{}, 0, 0).x;
 	};
 	CHECK(whom(210) == 5 && whom(220) == 5);

@@ -6,6 +6,8 @@
 # (actions.md's table of the actions is made of it: tests/spec_names.py --table).
 # log: the transition log's actions for it, separated by ", "; "-" for none. The protocol writes no transition log:
 # Trace.tla's events are the protocol's before this one, and a run's trace waits for a mapping of this one's.
+# Leaving a shard (Assign, TakeOver, StepDown in the code) follows spec/2-decisions/keep, its MayLeave: Integrated's
+# guards of it, LeaveOK and Spare, and its LeaveKept are in no code.
 NONE	spec	-	-	-
 Nodes	spec	-	-	-
 Stages	spec	-	-	-
@@ -91,17 +93,17 @@ Advance	action	protocol/coordinator/coordinator.cpp:Coordinator::decide_on	-	the
 NewStart	definition	protocol/coordinator/rules.cpp:View::new_start	-	-
 StartGone	spec	-	-	-
 Recompute	action	protocol/coordinator/coordinator.cpp:Coordinator::decide_on	-	a shard is stalled: the coordinator starts a new attempt, from the completed checkpoint or the empty KV cache
-Rank	definition	protocol/serving/run.cpp:Lane::ranks_before	-	-
-Before	definition	protocol/serving/run.cpp:Lane::ranks_before	-	-
-LeaveOK	definition	protocol/node.cpp:Node::leave_ok	-	-
+Rank	spec	-	-	-
+Before	spec	-	-	-
+LeaveOK	spec	-	-	-
 Moves	spec	-	-	-
-Assign	action	protocol/coordinator/coordinator.cpp:Coordinator::assign ; protocol/node.cpp:Node::next	-	the coordinator wishes a node that can be spared onto a shard no node serves, and the node goes once it may leave
+Assign	action	protocol/coordinator/coordinator.cpp:Coordinator::assign ; protocol/node.cpp:Node::next	-	the coordinator wishes a node that can be spared onto a shard no node serves, and the node goes at once if a lower node of its shard answered it is on it
 Order	definition	protocol/base/names.h:order_of	-	-
-Spare	definition	protocol/node.cpp:Node::spare	-	-
+Spare	spec	-	-	-
 CoordinatorHeard	definition	protocol/evidence/peers.h:coordinator ; protocol/evidence/peers.h:others_hear	-	-
 TakeOver	action	protocol/evidence/peers.h:take_over_ok ; protocol/node.cpp:Node::next	-	a node takes the coordinator's role over, no coordinator heard of
 EarlyTakeOver	action	protocol/evidence/peers.h:take_over_ok ; protocol/node.cpp:Node::next	-	a misjudged silence: a node takes the role over while a coordinator is up
-LeaveKept	action	protocol/node.cpp:Node::next	-	a coordinator drops the KV cache it kept as it took the role over, once it may leave its shard
+LeaveKept	spec	-	-	-
 StepDown	action	protocol/node.cpp:Node::next	-	a coordinator steps down for one before it in the order
 PullRequest	action	protocol/exchange/sources.cpp:Sources::wants	-	a node that lacks the request pulls it
 Stop	world	simulator/cluster/simulated_cluster.cpp:SimulatedCluster::stop	-	-

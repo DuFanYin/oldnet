@@ -202,7 +202,7 @@ bool Node::hear(Datagram &&d)
 	// what it says of itself and of the lanes, and what it tells of the roster (Peers::hear); the nodes no longer taken
 	// as absent by it, a coordinator asks at once
 	bool back = false;
-	for (int32_t x : peers.hear(d, now, back))
+	for (int32_t x : peers.hear(d, now, back, on_shard() ? res.shard : -1))
 		if (coordinator_)
 			coordinator_->poll_now.insert(x);
 	// another keeps an entry of this node of a life not earlier than its own: its storage was wiped, as by such an echo
@@ -365,14 +365,6 @@ void Node::drain()
 
 void Node::settle()
 {
-	if (const bool would_go = res.shard >= 0 && keeps_kv_cache() && (coordinator_ || leaving()); !would_go)
-		leave_asked = 0;
-	else if (leave_asked == 0) {
-		leave_asked = sender.stamp();
-		for (int32_t x : graph.nodes_on(res.shard))
-			if (x != id)
-				ask_about_itself(x);
-	}
 	while (next()) {
 	}
 	for (Lane &l : lanes_)
@@ -418,7 +410,7 @@ void Node::settle()
 
 bool Node::next()
 {
-	for (Lane &l : lanes_)					// Follow: a coordinator's too, of the KV cache it keeps
+	for (Lane &l : lanes_)					// Follow: a coordinator's too
 		if (l.run && l.follow()) {
 			// what was coming of a step's value is of the attempt before. The request, its tokens and its snapshots are
 			// the same bytes in every attempt, and what is coming of them stays
@@ -426,25 +418,26 @@ bool Node::next()
 			return true;
 		}
 	if (coordinator_) {
-		if (const int32_t c = peers.coordinator_before(now); c >= 0) {	// StepDown: a coordinator before it in the order is heard
+		// StepDown: a coordinator before it in the order is heard. It is on its home shard again (TakeOver)
+		if (const int32_t c = peers.coordinator_before(now); c >= 0) {
 			net.log(std::format("node {}: steps down for {}", id, c));
 			sender.wishes = nullptr;
 			coordinator_.reset();
 			return true;
 		}
-		if (keeps_kv_cache() && leave_ok()) {		// LeaveKept
-			drop_kv_caches();
-			return true;
-		}
 		if (coordinator_->take_in(lanes_told(), now))
 			return true;
-	} else if (peers.take_over_ok(now) && spare()) {	// TakeOver: no coordinator believed, and it can be spared
+	} else if (peers.take_over_ok(now) && spare()) {
+		// TakeOver: no coordinator believed, and it can be spared: it leaves its shard at once. Under the role it
+		// serves none; the shard it is on once it steps down is its home, as of a process that starts
 		net.log(std::format("node {}: takes the coordinator's role over", id));
+		drop_kv_caches();
+		res.shard = layout.home(id);
 		coordinator_.emplace(id, self_, layout, terms, peers.ev, graph, net, now);
 		sender.wishes = &coordinator_->wishes;
 		counts_.take_overs++;
 		return true;
-	} else if (const int32_t w = wished(); w != res.shard && leave_ok()) {	// Assign
+	} else if (const int32_t w = wished(); w != res.shard && spare()) {	// Assign: wished onto another shard, it goes at once
 		net.log(std::format("node {}: assigned shard {} (was {})", id, w, res.shard));
 		drop_kv_caches();
 		res.shard = w;
@@ -496,11 +489,6 @@ void Node::drop_kv_caches()
 			l.drop_kv_cache();
 }
 
-bool Node::keeps_kv_cache() const
-{
-	return std::any_of(lanes_.begin(), lanes_.end(), [](const Lane &l) { return l.keeps_kv_cache(); });
-}
-
 // Retains, of every lane (Lane::retain: its values, its snapshots, its checkpoints in the storage); and what it made for
 // others, once no one asks
 void Node::retain()
@@ -526,28 +514,11 @@ void Node::loaded(uint32_t epoch, bool ok)
 
 // ---- what moves it
 
-// Spare: it can be spared. It is on no shard; or every lane's request lets it (Lane::spared); with no request, its
-// shard keeps a node of a lower id. Taking the role over, it keeps its KV caches until it may leave
+// Spare: it can leave its shard. It is on none; or a node of its shard with a lower id answered that it is on it
+// (Peers::lower_answered), whatever the lanes: what a KV cache let go of had made is in the logs
 bool Node::spare() const
 {
-	if (res.shard < 0)
-		return true;
-	if (std::none_of(lanes_.begin(), lanes_.end(), [](const Lane &l) { return l.run.has_value(); }))
-		return peers.lower_on(res.shard, now);
-	return std::all_of(lanes_.begin(), lanes_.end(), [&](const Lane &l) { return !l.run || l.spared(peers.records_on(res.shard, l.k, now)); });
-}
-
-// LeaveOK, of every lane: it holds no KV cache of it, or a node of its shard ranks before it in it (Lane::outranked):
-// by its own KV cache as it is now, and by what that node answered after this one began to want to go (leave_asked).
-// What a node said before is no ground to go on: it may have restarted since
-bool Node::leave_ok() const
-{
-	if (!keeps_kv_cache())
-		return true;
-	if (leave_asked == 0)
-		return false;
-	return std::all_of(lanes_.begin(), lanes_.end(),
-			   [&](const Lane &l) { return !l.keeps_kv_cache() || l.outranked(peers.records_on(res.shard, l.k, now, leave_asked)); });
+	return res.shard < 0 || peers.lower_answered(res.shard, now) >= 0;
 }
 
 int32_t Node::wished() const

@@ -148,10 +148,13 @@ public:
 		auto it = seen.find(x);
 		return it == seen.end() ? Life{} : it->second.theirs.life;
 	}
-	// what node x answered of a lane to what was asked of it after `since` (none: nothing yet). An answer stands however
-	// long ago it was heard, until the node is heard to have started again: what it said then was of its life before.
-	// So whoever waits for the answers of many nodes, asked one after the other, has them all in the end; that they
-	// are all fresh at one time it might never have
+	// A word of a node's (e: its entry), which came with this echo and its own stamp, answers what was asked of it
+	// after `since`: it echoed a later stamp of this node's, in the life the node was last heard in. An answer stands
+	// however long ago it was heard, until the node is heard to have started again: what it said then was of its life
+	// before. So whoever waits for the answers of many nodes, asked one after the other, has them all in the end; that
+	// they are all fresh at one time it might never have
+	static bool answers(const Entry &e, uint64_t echo, const Stamp &stamp, uint64_t since) { return echo > since && stamp.life == e.theirs.life; }
+	// what node x answered of a lane to what was asked of it after `since` (none: nothing yet)
 	const Heard *answered(int32_t x, int lane, uint64_t since) const
 	{
 		auto it = seen.find(x);
@@ -159,7 +162,13 @@ public:
 			return nullptr;
 		const Entry &e = it->second;
 		const size_t k = x < nodes ? (size_t)lane : 0;
-		return k < e.said.size() && e.said[k].echo > since && e.said[k].stamp.life == e.theirs.life ? &e.said[k] : nullptr;
+		return k < e.said.size() && answers(e, e.said[k].echo, e.said[k].stamp, since) ? &e.said[k] : nullptr;
+	}
+	// ... and of itself (Entry::self), to anything it was ever asked
+	const Entry *answered(int32_t x) const
+	{
+		auto it = seen.find(x);
+		return it != seen.end() && answers(it->second, it->second.echo, it->second.stamp, 0) ? &it->second : nullptr;
 	}
 	// every node but `but` is absent or fresh: asked, each has given its answer (settled), and of the lane (settled_on)
 	bool settled(int32_t but, uint64_t now) const

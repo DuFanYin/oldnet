@@ -188,7 +188,7 @@ struct Self {
 	int32_t shard = -1;		// the shard it is on
 	bool loaded = false;		// ... its weights loaded: it computes on it
 	bool role = false;		// it holds the coordinator's role
-	bool spare = false;		// it can be spared (Node::spare): its shard keeps a node that ranks before it for good
+	bool spare = false;		// it can be spared (Node::spare): a node of its shard with a lower id answered that it is on it
 	int32_t coordinator = -1;	// the coordinator it heard (itself, holding the role): the first in the order not absent
 	uint64_t coordinator_age = 0;	// ... how long ago it last echoed it (ns)
 	OffLayout storage;		// what its storage holds of the shards' weights and of the tables, where not as the layout

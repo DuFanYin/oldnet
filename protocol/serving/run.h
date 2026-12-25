@@ -54,9 +54,6 @@ struct Outside {
 	uint64_t now = 0;
 	// the node holds the coordinator's role: it serves no shard, whatever shard it is on
 	bool role = false;
-	// the coordinator would have the node on another shard: its lanes begin no step, so that the nodes of its shard
-	// come as far as it in every lane, and every lane lets it go at once
-	bool leaving = false;
 	// What others ask of the lane's run and it does not hold: a node waits for its KV cache as it is, packed (X(q, i):
 	// q its shard, i the step its KV cache is after); a checkpoint of its storage waits to be read for one that asked
 	bool kv_cache_asked = false, checkpoint_waits = false;
@@ -162,13 +159,6 @@ struct Lane {
 	LaneRecord work_record() const;	// ... the half that says of its work: what a step's value is held by
 	std::vector<Need> needs(const Outside &o) const;
 	bool goes_on() const;	// it goes on by computing: what its next step takes of the others is kept (Graph::goes_on)
-	// ---- whether it lets its node go. on: the other nodes of its shard that are heard there, each with its record of
-	// the lane's request
-	using OnShard = std::vector<std::pair<int32_t, const LaneRecord *>>;
-	bool keeps_kv_cache() const { return run && run->work.kv.cache != NONE; }
-	bool ranks_before(int32_t x, const LaneRecord &r) const;	// node x, by its record: a farther KV cache, then a lower id
-	bool outranked(const OnShard &on) const;	// LeaveOK, of a lane that keeps a KV cache: one of them ranks before it
-	bool spared(const OnShard &on) const;		// Spare, of a lane with a run
 	// its values
 	Name name_held(const Name &n) const;	// the name the lane's run holds a value by
 	const std::vector<char> *held(const Name &n) const;

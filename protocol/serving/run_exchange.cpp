@@ -16,7 +16,6 @@ Outside RunExchange::outside(const Here &h) const
 	Outside o;
 	o.now = h.now;
 	o.role = h.role;
-	o.leaving = h.leaving;
 	const int32_t cache = lane.run->work.kv.cache;
 	o.kv_cache_asked = cache >= 0 && out.awaited.count(snapshot_name(lane.told.request(), host.res.shard, cache)) > 0;
 	o.checkpoint_waits = std::any_of(out.jobs.begin(), out.jobs.end(), [](const auto &kv) { return kv.first.kind == Kind::snapshot && !kv.second.making; });

@@ -14,7 +14,8 @@
 // one of an earlier is not taken, so a new attempt or a new start may cut a step short at any time.
 //
 // Requests at once share the process and nothing else. What moves the node (another shard, the coordinator's role) is of
-// the process and waits until every lane lets it (spare, leave_ok); the rest is each lane's own, as if it were alone.
+// the process, by what a node of its shard answered and nothing of a lane's (spare), and lets every lane's KV cache go at
+// once; the rest is each lane's own, as if it were alone.
 //
 // It holds the coordinator's role itself (TakeOver, StepDown), for every request and between them: then it serves no
 // shard, asks every node in turn, admits requests into the lanes and decides (rules.h); everything the coordinator keeps
@@ -114,6 +115,8 @@ public:
 	// ... whether its memory has a value of the lane's request, whole; whether the coordinator would have it elsewhere
 	bool has(int k, const Name &n) const { return lanes_[(size_t)k].held(n) != nullptr; }
 	bool leaving() const { return wished() != res.shard; }
+	// the node whose answer it took last to leave its shard on, the one it left on if it just did (-1: none)
+	int32_t spared_by() const { return peers.lower_taken(); }
 	// What it did: the attempts it started as the coordinator, the requests it admitted, the checkpoints it completed, the
 	// shards it left for another, the coordinator's role taken over; datagrams in and out, the bytes out; the pieces that
 	// came, and of them those of what it held or no longer asked. Each named once, in NODE_COUNTS; each() gives every one
@@ -208,10 +211,8 @@ private:
 	void tell(Lane &l, const Told &t);	// joined: a run ends, and one begins
 	void hear_told(Lane &l, const Told &t);	// ... as another says it
 	void drop_kv_caches();
-	bool keeps_kv_cache() const;	// of any lane
 	void retain();
 	bool spare() const;
-	bool leave_ok() const;
 	int32_t wished() const;		// the shard that one would have it on (its own: none other)
 	Lane *lane_of_run(uint32_t run_no);	// (none: the run is over)
 	// The lane of the run a compute side's answer is of, by its ticket, if the answer is of the node's state still: its
@@ -228,12 +229,9 @@ private:
 	bool on_shard() const { return !coordinator_ && res.shard >= 0; }
 	int stage() const { return layout.stage(res.shard); }
 	uint64_t period_at = 0;
-	// It would leave its shard (wished onto another, or holding the role with a KV cache kept): its last stamp as it
-	// began to (0: it would not). It goes by what the shard's other nodes answer after that, each asked at once
-	uint64_t leave_asked = 0;
 
 	// ---- a request's run in a lane (protocol/serving/run.h), where it meets what is the node's
-	Here here() const { return Here{ now, res.shard, role(), leaving() }; }	// the node's own place, as it is now
+	Here here() const { return Here{ now, res.shard, role() }; }	// the node's own place, as it is now
 	Sources sources() const
 	{
 		const Here h = here();

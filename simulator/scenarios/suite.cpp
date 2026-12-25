@@ -17,7 +17,7 @@ namespace simulator {
 // The layout: 3 stages of 3 shards, 22 nodes on their home shards (n % 9): shards 0 - 3 have three nodes each (n, n + 9,
 // n + 18), shards 4 - 8 two (n, n + 9). Each node stores the shards of its home's block of three (homes 3 - 5 store
 // shards 3 - 5); the nodes that store a shard of stage 0 hold the tables. The coordinator is the first node of the
-// order, the greatest id, that can be spared (Node::spare: a node of its shard with a lower id keeps up with it): node 21
+// order, the greatest id, that can be spared (Node::spare: a node of its shard with a lower id answered it is on it): node 21
 // (shard 3's third), which the first request's requester takes as it. It takes the role (one take-over, counted), leaves
 // its shard to the others, and holds the role from then on, between the requests too. The requests go one after another,
 // or at once (the last ones). A prompt of 20 tokens, three chunks (steps 0 - 2), and 40 tokens: steps 0 - 41; the faults fall at
@@ -26,8 +26,8 @@ namespace simulator {
 //
 // What follows from them. A node killed whose shard has another goes unnoticed but for its values asked of others. A
 // shard lost (every node of it failed) is found by the coordinator a timeout after it asks its nodes and hears nothing;
-// once it has heard from every node or taken it as absent, it wishes a node that can leave its shard (one of a shard
-// another node of which is as far on: Node::leave_ok) onto it, preferring one whose storage holds it: one move. That node
+// once it has heard from every node or taken it as absent, it wishes a node that can leave its shard (Node::spare) onto
+// it, preferring one whose storage holds it: one move, at once. That node
 // takes the attempt's start, the empty KV cache, and computes from the values kept: 10 s in, every value since step 0 is
 // kept, so nothing is recomputed. Fewer values kept (retention_steps 2), the shard is stalled and the coordinator
 // recomputes, from the newest checkpoint every shard's believed nodes hold: none of the shard lost is held by anyone (a
@@ -70,13 +70,13 @@ int suite(const SimulateOptions &base)
 		// the fewest nodes a request can do with, one of them left behind. 19 nodes: two a shard and one more, which
 		// holds the role. One step's values kept and no checkpoint: node 4, restarted at 10 s, is left behind, past the
 		// retention. At 30 s one node of every other shard is killed, at 45 s the coordinator: ten nodes left, one a
-		// shard and shard 4's second. One of shard 4's two takes the role over: the one that can be spared (Node::spare)
-		// node 4 stays behind and computes no more: it is the one that can be spared, any node that ranks before it there
-		{ "b6 ten nodes left, the coordinator killed: the role taken over by the node left behind",
+		// shard and shard 4's second. Node 13 takes the role over: node 4, of a lower id, answered it is on shard 4.
+		// Node 4, its shard's lowest, never leaves, however far behind: shard 4 is stalled, and recomputed from the start
+		{ "b6 ten nodes left, the coordinator killed: the role taken over, the node left behind stays",
 		  { "--spares", "1", "--n-gen", "60", "--set", "retention_steps=1", "--set", "checkpoint_every=0",
 		    "--fault", "restart:4@10-11", "--fault", "kill:9@30", "--fault", "kill:10@30", "--fault", "kill:11@30", "--fault", "kill:12@30",
 		    "--fault", "kill:14@30", "--fault", "kill:15@30", "--fault", "kill:16@30", "--fault", "kill:17@30", "--fault", "kill:c@45" },
-		  { 0 }, 0, 2, 1, "no recomputation, no move; node 4, left behind, takes the role over" },
+		  { 1 }, 0, 2, 1, "one recomputation, no move; node 13 takes the role over, node 4 stays on shard 4" },
 		// Two stages of one shard: a step of stage 0 takes tokens alone, which are kept for good. Node 4, started again with
 		// no KV cache of its shard to take, computes from the request's first step; node 0, its shard's other node, is
 		// killed while node 4 is far behind the low watermark, past the retention. It goes on all the same
@@ -185,8 +185,7 @@ int suite(const SimulateOptions &base)
 		{ "u3 two at once, a node of shard 4 killed",
 		  { "--requests", "2", "--every", "0", "--set", "requests_at_once=2", "--fault", "kill:4@10" }, { 0 }, 0, 1, 0,
 		  "nothing recomputed, nothing moved: node 13 goes on with both" },
-		// a node moved starts no step meanwhile, in either lane, and leaves as both let it (Node::leave_ok); the values of both
-		// requests are kept
+		// the node moved goes at once, its KV caches of both lanes let go of; the values of both requests are kept
 		{ "u4 two at once, both nodes of a shard killed",
 		  { "--requests", "2", "--every", "0", "--set", "requests_at_once=2", "--fault", "kill:4@10", "--fault", "kill:13@10" }, { 0 }, 1, 1, 0,
 		  "one move onto shard 4, for both; no recomputation" },

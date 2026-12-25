@@ -105,13 +105,14 @@ void Moments::node(int n, const NodeSays &before, const NodeSays &now)
 			stuck_on = now.self.shard;
 			comes({ Decision::stuck, true, n, stuck_on, stuck_on });
 		}
-		// (it holds the role, and lets go of the KV cache it had kept of its shard)
+		// (it holds the role, and lets go of the KV cache it had of its shard)
 		gone = gone || (now.self.role && r.attempt == r0.attempt && r0.cache != NONE && r.cache == NONE && !t.done);
 	}
-	if (now.leaving && !before.leaving && !now.self.role)
+	// told to go: wished onto another shard. A node that may leave goes as it is told, in the same input
+	if (!before.leaving && !now.self.role && (now.leaving || now.self.shard != before.self.shard))
 		comes({ Decision::leave, false, n, q, q });
 	if (gone)
-		comes({ Decision::leave, true, n, q, now.self.shard });
+		comes({ Decision::leave, true, n, q, now.self.role ? q : now.self.shard });	// (under the role it is on none)
 	if (now.self.coordinator < 0 && before.self.coordinator >= 0)
 		comes({ Decision::take_over, false, n, q, q });
 	if (now.self.role != before.self.role)

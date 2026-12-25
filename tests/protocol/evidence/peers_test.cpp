@@ -1,6 +1,7 @@
 // Tests of the turn in which a node meets every other (protocol/evidence/peers.h, Peers::meet): one a poll period, each
 // once in as many periods as there are others, those taken as absent too; and the next at once while the one asked
-// last has not answered.
+// last has not answered. Of the node of its shard a node may leave on (Peers::lower_answered): one of a lower id that
+// answered it is on the shard, however long ago, until it is taken as absent, heard in a later life, or says otherwise.
 #include <cstdint>
 #include <set>
 #include <vector>
@@ -37,7 +38,7 @@ struct World {
 		d.echo = Stamp{ peers.ev.life, stamp };
 		d.self.shard = layout.home(x);
 		bool back = false;
-		peers.hear(d, now, back);
+		peers.hear(d, now, back, 0);	// (every node on shard 0)
 	}
 };
 
@@ -105,4 +106,78 @@ TEST(peers_meets_the_next_while_one_does_not_answer)
 	w.answers(c, now, now + times.poll + 1);
 	const int32_t d = w.peers.meet(now + times.poll + w.again, false);
 	CHECK(d >= 0 && d != c);
+}
+
+// Node 3 of six, all on shard 0: it may leave on a node of a lower id that answered it is on shard 0, one at a time,
+// however long ago that was; the answer is void once the node is taken as absent, is heard in a later life, or says it
+// is on another shard or holds the role. Void, it is void for good: the node is to answer again
+TEST(peers_leaves_on_a_lower_node_that_answered)
+{
+	World w(6, 3);
+	uint64_t now = 10 * times.poll;
+	// node x says it is on shard q (holding the role, or not), in its life of that incarnation, echoing a datagram of
+	// this node's of that stamp (0: none)
+	const auto says = [&](int32_t x, uint32_t incarnation, int32_t q, bool role, uint64_t echo) {
+		Datagram d;
+		d.from = x;
+		d.stamp = Stamp{ Life{ incarnation, (uint32_t)x + 1 }, now += 1000 };
+		d.echo = Stamp{ w.peers.ev.life, echo };
+		d.self.shard = q;
+		d.self.role = role;
+		bool back = false;
+		w.peers.hear(d, now, back, 0);
+	};
+	CHECK(w.peers.lower_answered(0, now) == -1);
+	// a node of a higher id answers; node 1 says it with no echo (a hint, not an answer): no ground
+	says(5, 1, 0, false, now);
+	says(1, 1, 0, false, 0);
+	CHECK(w.peers.lower_answered(0, now) == -1);
+	// node 1 answers: the node goes on it, of shard 0 alone, however long it is not heard again
+	says(1, 1, 0, false, now);
+	CHECK(w.peers.lower_answered(0, now) == 1 && w.peers.lower_answered(0, now + 100 * times.timeout) == 1 && w.peers.lower_answered(2, now) == -1);
+	// node 2 answers too: one at a time, node 1 still
+	says(2, 1, 0, false, now);
+	CHECK(w.peers.lower_answered(0, now) == 1);
+	// node 1 says it is on shard 1: void, and node 2 is taken as it is heard next
+	says(1, 1, 1, false, now);
+	CHECK(w.peers.lower_answered(0, now) == -1);
+	says(2, 1, 0, false, now);
+	CHECK(w.peers.lower_answered(0, now) == 2);
+	// node 2 heard in a later life, before it echoes anything: void; its answer in that life stands
+	says(2, 2, 0, false, 0);
+	CHECK(w.peers.lower_answered(0, now) == -1);
+	says(2, 2, 0, false, now);
+	CHECK(w.peers.lower_answered(0, now) == 2);
+	// node 2 takes the coordinator's role: void
+	says(2, 2, 0, true, now);
+	CHECK(w.peers.lower_answered(0, now) == -1);
+	// node 0 answers, then is asked and does not answer for a timeout: taken as absent, void
+	says(0, 1, 0, false, now);
+	CHECK(w.peers.lower_answered(0, now) == 0);
+	w.peers.ev.asking(0, now);
+	now += times.timeout + times.poll;
+	CHECK(w.peers.ev.absent(0, now) && w.peers.lower_answered(0, now) == -1);
+	// the absence is undone with no word of node 0's (the network was cut): what it answered before stays void, though
+	// it stands as it was; node 4, of a higher id, is heard meanwhile
+	w.peers.forget_absences(now);
+	says(4, 1, 0, false, now);
+	CHECK(!w.peers.ev.absent(0, now) && w.peers.ev.answered(0) && w.peers.lower_answered(0, now) == -1);
+	// ... until it answers again
+	says(0, 1, 0, false, now);
+	CHECK(w.peers.lower_answered(0, now) == 0);
+	// taken as absent again, and heard again by an echo of a datagram before the one it did not answer: absent still
+	w.peers.ev.asking(0, now);
+	const uint64_t before = now - 1;
+	now += times.timeout + times.poll;
+	says(0, 1, 0, false, before);
+	CHECK(w.peers.ev.absent(0, now) && w.peers.lower_answered(0, now) == -1);
+	// this node is on shard 2 now: an answer of shard 0 is none
+	says(1, 1, 0, false, now);
+	CHECK(w.peers.lower_answered(0, now) == 1);
+	Datagram d;
+	d.from = 5;
+	d.stamp = Stamp{ Life{ 1, 6 }, now += 1000 };
+	bool back = false;
+	w.peers.hear(d, now, back, 2);
+	CHECK(w.peers.lower_answered(0, now) == -1 && w.peers.lower_answered(2, now) == -1);
 }

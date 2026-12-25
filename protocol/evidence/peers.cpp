@@ -33,10 +33,11 @@ int32_t Peers::meet(uint64_t now, bool period)
 	return met;
 }
 
-std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back)
+std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back, int32_t q)
 {
 	std::vector<int32_t> released;
 	const bool node = layout.is_node(d.from);
+	keep_lower(q, now);	// (taken as absent by now: before this datagram undoes any absence)
 	// a requester more than it keeps what they said of: it is heard again once another is forgotten
 	const auto first = ev.seen.lower_bound(layout.N);
 	if (!(node || ev.seen.count(d.from) || std::distance(first, ev.seen.end()) < requesters_heard))
@@ -56,6 +57,11 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back)
 	for (size_t k = 0; k < lanes.size(); k++)
 		before.push_back(believed(k));
 	const Change c = ev.heard(d, now);
+	// the node it may leave its shard on: let go of as its word says otherwise; and taken, a node of a lower id whose
+	// word this datagram made (an answer since any it gave before), while it goes on none
+	keep_lower(q, now);
+	if (node && c.stands && lower < 0 && d.from < id && answers_on(d.from, q, now))
+		lower = d.from;
 	back = roster.heard(d, ev.life, now);
 	spoke.push_back(d.from);
 	if (node && (c.self || c.answers || c.life || (c.lanes && lanes.size() > 64)))
@@ -89,6 +95,8 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back)
 
 std::vector<int32_t> Peers::forget_absences(uint64_t now)
 {
+	if (lower >= 0 && ev.absent(lower, now))	// (its answer is void for good: keep_lower)
+		lower = -1;
 	std::vector<int32_t> out = ev.forget_absences(now);
 	for (int32_t x : out)
 		changed.push_back(Changed{ x });
