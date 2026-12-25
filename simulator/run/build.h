@@ -1,0 +1,29 @@
+// A run built: its layout and settings of the options (with a model's data, the planning's), its conditions, its
+// cluster with its requesters and its faults; and the longest it may take.
+#pragma once
+#include <cstdint>
+#include <memory>
+
+#include "planning/budget.h"
+#include "planning/numbers.h"
+#include "protocol/base/layout.h"
+#include "protocol/base/settings.h"
+#include "simulator/cluster/simulated_cluster.h"
+#include "simulator/run/options.h"
+
+namespace simulator {
+
+protocol::Layout layout_of(const SimulateOptions &o);
+// the settings wanted: the options', the times that follow from the network (derive_times), but those the options set
+protocol::Settings wanted(const SimulateOptions &o);
+// the plan of a run with a model's data (std::invalid_argument: the data is of another layout)
+planning::Budget planned(const SimulateOptions &o, const protocol::Layout &layout, const protocol::Settings &set);
+// the conditions of a run (planning/numbers.h), as its simulation has them
+planning::Conditions conditions_of(const SimulateOptions &o, const protocol::Layout &layout, const protocol::Settings &set);
+// the cluster of a run of o with seed, its faults scheduled (bad: one did not parse).
+// With a model's data (SimulateOptions::data) its settings are the planning's: std::invalid_argument if the data is not
+// of the run's layout, or the plan's heaviest node does not fit the device
+std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed, bool *bad = nullptr);
+uint64_t longest(const SimulateOptions &o, const SimulatedCluster &sim);	// the longest a run may take, ns
+
+}	// namespace simulator

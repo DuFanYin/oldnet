@@ -22,7 +22,8 @@ PROTOCOL = ("protocol/base", "protocol/io", "protocol/transport", "protocol/evid
             "protocol/serving", "protocol/coordinator", "protocol/requester", "protocol")
 PLANNING = ("planning",)
 RUNTIME = ("runtime", "runtime/node", "runtime/requester")
-SIMULATOR = ("simulator/cluster", "simulator/oracle", "simulator", "simulator/scenarios")
+SIMULATOR = ("simulator/base", "simulator/model", "simulator/network", "simulator/node", "simulator/cluster",
+             "simulator/oracle", "simulator/run", "simulator/scenarios")
 TEST = re.compile(r"^tests/")
 TEST_NAME = re.compile(r"(^|/)(test_\w+|\w+_tests?)\.(h|cpp|c|py)$")
 
@@ -51,10 +52,17 @@ MAY = {
     "protocol": PROTOCOL[:8],
     # a deployment's plan, of data alone: no model, no process
     "planning": ("device",) + PROTOCOL,
-    "simulator/cluster": ("device",) + PROTOCOL + PLANNING,
-    "simulator/oracle": ("device", "simulator/cluster") + PROTOCOL + PLANNING,
-    "simulator": ("device", "simulator/cluster", "simulator/oracle") + PROTOCOL + PLANNING,
-    "simulator/scenarios": ("device", "simulator/cluster", "simulator/oracle", "simulator") + PROTOCOL + PLANNING,
+    # the simulator, a directory a part, each on those below it: virtual time and the run's record (base); the made-up
+    # model (model) and the network (network), neither on the other; a node (node); the cluster and its faults
+    # (cluster); the oracle; a run built, run and reported (run), which alone takes the planning; what is run (scenarios)
+    "simulator/base": (),
+    "simulator/model": ("simulator/base",) + PROTOCOL[:3],
+    "simulator/network": ("device/network", "simulator/base") + PROTOCOL[:1],
+    "simulator/node": ("device",) + SIMULATOR[:3] + PROTOCOL,
+    "simulator/cluster": ("device",) + SIMULATOR[:4] + PROTOCOL,
+    "simulator/oracle": ("device",) + SIMULATOR[:5] + PROTOCOL,
+    "simulator/run": ("device",) + SIMULATOR[:6] + PROTOCOL + PLANNING,
+    "simulator/scenarios": ("device",) + SIMULATOR[:7] + PROTOCOL + PLANNING,
     # the program, on what it runs
     "simulator/main": ("device",) + SIMULATOR + PROTOCOL + PLANNING,
     "runtime": ("device",) + PROTOCOL + ("planning",),
@@ -86,10 +94,13 @@ ORDER = {
     # them)
     "protocol": ("node",),
     "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "budget"),
-    "simulator/cluster": ("event_queue", "rng", "config", "fake_model", "world", "reference", "network", "machine",
-                          "storage", "compute", "moments", "simulated_cluster", "faults"),
+    "simulator/base": ("rng", "event_queue", "record"),
+    "simulator/model": ("fake_model", "model_on_layout", "reference"),
+    "simulator/network": ("network",),
+    "simulator/node": ("environment", "work_meter", "machine", "storage", "compute", "node"),
+    "simulator/cluster": ("moments", "simulated_cluster", "faults"),
     "simulator/oracle": ("ground_truth", "oracle"),
-    "simulator": ("options", "report", "run"),
+    "simulator/run": ("options", "build", "report", "account", "protocol_cost", "run"),
     "simulator/scenarios": ("suite", "random"),
 }
 

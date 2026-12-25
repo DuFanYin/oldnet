@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <format>
 #include <iterator>
+#include <map>
 #include <utility>
 
 #include "simulator/cluster/faults.h"
@@ -37,17 +38,17 @@ bool parse_whom(const SimulatedCluster &sim, const std::string &s, bool aimed, W
 		int a, b, k = -1;
 		if (aimed && (item == "self" || item == "mate" || item == "mates" || item == "holder" || item == "holders"))
 			out.aimed.insert(item);
-		else if (item[0] == 's' && sscanf(item.c_str() + 1, "%d%n", &a, &k) == 1 && k + 1 == len && a >= 0 && a < sim.world.layout.S)
+		else if (item[0] == 's' && sscanf(item.c_str() + 1, "%d%n", &a, &k) == 1 && k + 1 == len && a >= 0 && a < sim.env.layout.S)
 			out.shards.insert(a);
 		else if (item[0] == '~' && sscanf(item.c_str() + 1, "%d%n", &a, &k) == 1 && k + 1 == len && a > 0)
 			out.drawn = a;
 		else if (item == "c")
-			out.named.insert(at_order(0, sim.world.layout.N));
+			out.named.insert(at_order(0, sim.env.layout.N));
 		else if (item == "r")
 			for (size_t c = 0; c < sim.requesters.size(); c++)
-				out.named.insert(sim.world.layout.N + (int)c);
+				out.named.insert(sim.env.layout.N + (int)c);
 		else if ((item[0] == 'c' || item[0] == 'r') && sscanf(item.c_str() + 1, "%d%n", &a, &k) == 1 && k + 1 == len)
-			out.named.insert(item[0] == 'r' ? sim.world.layout.N + a : at_order(a, sim.world.layout.N));
+			out.named.insert(item[0] == 'r' ? sim.env.layout.N + a : at_order(a, sim.env.layout.N));
 		else if (k = -1, sscanf(item.c_str(), "%d-%d%n", &a, &b, &k) == 2 && k == len && a <= b)
 			for (int x = a; x <= b; x++)
 				out.named.insert(x);
@@ -75,12 +76,12 @@ std::set<int> resolve(SimulatedCluster &sim, const Whom &w, const Moment &m, con
 		put(x);
 	const auto those = [&](auto is) {
 		std::vector<int> v;
-		for (const SimulatedCluster::SimulatedNode &nd : sim.nodes)
+		for (const SimulatedNode &nd : sim.nodes)
 			if (nd.machine.power != Power::off && is(nd))
 				v.push_back(nd.machine.id);
 		return v;
 	};
-	const auto on = [](const SimulatedCluster::SimulatedNode &nd, int q) { return !nd.machine.node->role() && nd.machine.node->shard() == q; };
+	const auto on = [](const SimulatedNode &nd, int q) { return !nd.machine.node->role() && nd.machine.node->shard() == q; };
 	for (int q : w.shards)
 		for (int x : those([&](const auto &nd) { return on(nd, q); }))
 			put(x);
@@ -88,7 +89,7 @@ std::set<int> resolve(SimulatedCluster &sim, const Whom &w, const Moment &m, con
 		int self = m.node;
 		if (const std::vector<int> cs = sim.coordinators(); self < 0 && !cs.empty())
 			self = cs.front();
-		const int any = m.shard < 0 ? (int)(sim.rng_fault.next() % (uint64_t)sim.world.layout.S) : -1;
+		const int any = m.shard < 0 ? (int)(sim.rng_fault.next() % (uint64_t)sim.env.layout.S) : -1;
 		const int of = m.shard < 0 ? any : m.shard, needs = m.needs < 0 ? any : m.needs;
 		for (const std::string &a : w.aimed) {
 			std::vector<int> v;
@@ -146,79 +147,115 @@ bool parse_when(const std::string &s, When &w)
 	return n >= 1;
 }
 
-}	// namespace
+// a fault as its spec has it: what it does, to whom, when
+struct Fault {
+	enum Kind { killrand, kill, restart, wipe, stop, freeze, corrupt, mute, cut, oneway };
+	Kind kind = kill;
+	Whom a, b;		// (a cut: its two sides, b none: a from everything else)
+	When when;
+	bool sparing = false;	// NODES/feasible
+	// what a node of it loses (as can_lose asks): itself; or, back, its storage or what it has not written
+	SimulatedCluster::Loss loss() const
+	{
+		using Loss = SimulatedCluster::Loss;
+		return kind == wipe ? Loss::storage : kind == restart ? Loss::memory : Loss::node;
+	}
+};
 
-// In a counterfactual (World::frozen) nothing more happens.
-bool schedule(SimulatedCluster *sim, const std::string &f)
+// f read (false: it does not parse, or says what no such fault can be)
+bool parse_fault(const SimulatedCluster &sim, const std::string &f, Fault &out)
 {
 	const size_t at = f.rfind('@');
 	const size_t colon = f.find(':');
-	When when;
+	When &when = out.when;
 	if (at == std::string::npos || !parse_when(f.substr(at + 1), when))
 		return false;
 	const std::string kind = f.substr(0, std::min(colon, at));
 	std::string arg = colon < at ? f.substr(colon + 1, at - colon - 1) : "";
-	const bool aimed = when.moment.has_value(), sparing = arg.ends_with("/feasible");
-	if (sparing)
+	const bool aimed = when.moment.has_value();
+	out.sparing = arg.ends_with("/feasible");
+	if (out.sparing)
 		arg.erase(arg.rfind('/'));
-	using Loss = SimulatedCluster::Loss;
-	Loss loss = Loss::node;
-	Whom a, b;
+	static const std::map<std::string, Fault::Kind> kinds = { { "killrand", Fault::killrand }, { "kill", Fault::kill }, { "restart", Fault::restart },
+								   { "wipe", Fault::wipe }, { "stop", Fault::stop }, { "freeze", Fault::freeze },
+								   { "corrupt", Fault::corrupt }, { "mute", Fault::mute }, { "cut", Fault::cut },
+								   { "oneway", Fault::oneway } };
+	const auto k = kinds.find(kind);
+	if (k == kinds.end())
+		return false;
+	out.kind = k->second;
+	Whom &a = out.a, &b = out.b;
+	if (out.kind == Fault::killrand)
+		a.drawn = (int)(atof(arg.c_str()) * sim.env.layout.N + 0.5);
+	else if (out.kind == Fault::cut || out.kind == Fault::oneway) {
+		const size_t bar = arg.find('|');
+		if (!parse_whom(sim, arg.substr(0, bar), aimed, a) || (bar != std::string::npos && !parse_whom(sim, arg.substr(bar + 1), aimed, b)) ||
+		    (out.kind == Fault::oneway && b.none()))
+			return false;
+	} else {
+		// a node fault takes a set of nodes, each the same at once (kill:0-3,7@60); one that does not parse, or names a
+		// requester where a requester has no such fault, is refused rather than read as its first number
+		if (!parse_whom(sim, arg, aimed, a) ||
+		    (out.kind != Fault::kill && out.kind != Fault::stop && !a.named.empty() && *a.named.rbegin() >= sim.env.layout.N))
+			return false;
+		const bool ends = out.kind == Fault::restart || out.kind == Fault::wipe || out.kind == Fault::stop || out.kind == Fault::freeze;
+		if (ends && !when.span)
+			return false;
+	}
+	return true;
+}
+
+// fault put on sim's queue, or waiting for its moment
+void arrange(SimulatedCluster *sim, const Fault &fault)
+{
+	const When when = fault.when;
+	const Whom a = fault.a, b = fault.b;
+	const bool sparing = fault.sparing, aimed = when.moment.has_value();
 	std::function<void(const std::set<int> &, const std::set<int> &)> begins, ends;
-	if (kind == "killrand") {
-		a.drawn = (int)(atof(arg.c_str()) * sim->world.layout.N + 0.5);
+	const auto each = [](auto fn) {
+		return [fn](const std::set<int> &xs, const std::set<int> &) {
+			for (int x : xs)
+				fn(x);
+		};
+	};
+	switch (fault.kind) {
+	case Fault::killrand:
 		begins = [sim](const std::set<int> &xs, const std::set<int> &) {
 			for (int x : xs)
 				sim->power_off(x);
 			sim->net_changed();
 		};
-	} else if (kind == "kill" || kind == "restart" || kind == "wipe" || kind == "stop" || kind == "freeze" || kind == "corrupt" || kind == "mute") {
-		// a node fault takes a set of nodes, each the same at once (kill:0-3,7@60); one that does not parse, or names a
-		// requester where a requester has no such fault, is refused rather than read as its first number
-		if (!parse_whom(*sim, arg, aimed, a) || (kind != "kill" && kind != "stop" && !a.named.empty() && *a.named.rbegin() >= sim->world.layout.N))
-			return false;
-		const auto each = [](auto fn) {
-			return [fn](const std::set<int> &xs, const std::set<int> &) {
-				for (int x : xs)
-					fn(x);
-			};
+		break;
+	case Fault::kill:
+	case Fault::restart:
+	case Fault::wipe: {
+		const bool back = fault.kind != Fault::kill, wiped = fault.kind == Fault::wipe;
+		begins = [sim, back, wiped](const std::set<int> &xs, const std::set<int> &) {
+			for (int x : xs) {
+				sim->power_off(x, back);
+				if (wiped)
+					sim->wipe(x);
+			}
+			sim->net_changed();
 		};
-		if (kind == "kill" || kind == "restart" || kind == "wipe") {
-			const bool back = kind != "kill", wiped = kind == "wipe";
-			loss = !back ? Loss::node : wiped ? Loss::storage : Loss::memory;
-			begins = [sim, back, wiped](const std::set<int> &xs, const std::set<int> &) {
-				for (int x : xs) {
-					sim->power_off(x);
-					if (back)
-						sim->nodes[(size_t)x].machine.back = true;
-					if (wiped)
-						sim->wipe(x);
-				}
-				sim->net_changed();
-			};
-			if (back)
-				ends = each([sim, wiped](int x) { sim->restart(x, wiped); });
-		} else if (kind == "stop" || kind == "freeze") {
-			begins = each([sim, frozen = kind == "freeze"](int x) { sim->stop(x, frozen); });
-			ends = each([sim](int x) { sim->resume(x); });
-		} else if (kind == "corrupt")	// a broken node, to check the checks: its KV caches are no longer what they were
-			begins = each([sim](int x) {
-				sim->nodes[(size_t)x].compute.corrupt();
-				sim->log("simulation: node " + std::to_string(x) + "'s KV caches corrupted");
-			});
-		else	// a broken node, to check the checks: it copies its KV cache when asked and never gives the copy
-			begins = each([sim](int x) {
-				sim->nodes[(size_t)x].compute.mute = true;
-				sim->log("simulation: node " + std::to_string(x) + "'s compute side gives no snapshot from now on");
-			});
-		if (ends && !when.span)
-			return false;
-	} else if (kind == "cut" || kind == "oneway") {
-		const size_t bar = arg.find('|');
-		const bool one = kind == "oneway";
-		if (!parse_whom(*sim, arg.substr(0, bar), aimed, a) || (bar != std::string::npos && !parse_whom(*sim, arg.substr(bar + 1), aimed, b)) ||
-		    (one && b.none()))
-			return false;
+		if (back)
+			ends = each([sim, wiped](int x) { sim->restart(x, wiped); });
+		break;
+	}
+	case Fault::stop:
+	case Fault::freeze:
+		begins = each([sim, frozen = fault.kind == Fault::freeze](int x) { sim->stop(x, frozen); });
+		ends = each([sim](int x) { sim->resume(x); });
+		break;
+	case Fault::corrupt:	// a broken node, to check the checks: its KV caches are no longer what they were
+		begins = each([sim](int x) { sim->corrupt(x); });
+		break;
+	case Fault::mute:	// a broken node, to check the checks: it copies its KV cache when asked and never gives the copy
+		begins = each([sim](int x) { sim->mute(x); });
+		break;
+	case Fault::cut:
+	case Fault::oneway: {
+		const bool one = fault.kind == Fault::oneway;
 		auto id = std::make_shared<int>(-1);
 		const bool rest = b.none(), for_good = !when.span, known = a.known() && b.known();
 		begins = [=](const std::set<int> &xs, const std::set<int> &of) {
@@ -240,16 +277,18 @@ bool schedule(SimulatedCluster *sim, const std::string &f)
 				if (*id >= 0)
 					sim->remove_cut(*id);
 			};
-	} else
-		return false;
+		break;
+	}
+	}
+	const SimulatedCluster::Loss loss = fault.loss();
 	const std::function<bool(const std::set<int> &)> may = [=](const std::set<int> &xs) { return sim->can_lose(xs, loss); };
 	// it begins and ends; whom it is of settled as it begins
 	const auto falls = [=](uint64_t from, const Moment &m) {
 		auto of = std::make_shared<std::pair<std::set<int>, std::set<int>>>();
 		const auto on = [&](double t, std::function<void()> fn) {
 			sim->faults_until = std::max(sim->faults_until, from + s_ns(t));
-			sim->world.queue.at(from + s_ns(t), [sim, fn = std::move(fn)] {
-				if (!sim->world.frozen)
+			sim->env.queue.at(from + s_ns(t), [sim, fn = std::move(fn)] {
+				if (!sim->counterfactual)
 					fn();
 			});
 		};
@@ -261,9 +300,20 @@ bool schedule(SimulatedCluster *sim, const std::string &f)
 			on(when.t2, [=] { ends(of->first, of->second); });
 	};
 	if (aimed)
-		sim->moments.at(when.moment->first, when.moment->second, when.k, [=](const Moment &m) { falls(sim->world.queue.now, m); });
+		sim->moments.at(when.moment->first, when.moment->second, when.k, [=](const Moment &m) { falls(sim->env.queue.now, m); });
 	else
 		falls(0, Moment{});
+}
+
+}	// namespace
+
+// In a counterfactual (SimulatedCluster::counterfactual) nothing more happens.
+bool schedule(SimulatedCluster *sim, const std::string &f)
+{
+	Fault fault;
+	if (!parse_fault(*sim, f, fault))
+		return false;
+	arrange(sim, fault);
 	return true;
 }
 

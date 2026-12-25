@@ -9,7 +9,8 @@
 #include <vector>
 
 #include "simulator/cluster/faults.h"
-#include "simulator/run.h"
+#include "simulator/run/build.h"
+#include "simulator/run/run.h"
 #include "simulator/scenarios/random.h"
 #include "tests/simulator/harness.h"
 

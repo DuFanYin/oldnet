@@ -1,6 +1,6 @@
 // Runs with faults drawn at random from a seed (--random).
 #pragma once
-#include "simulator/options.h"
+#include "simulator/run/options.h"
 
 namespace simulator {
 

@@ -1,9 +1,11 @@
 # simulator/: the protocol in one process, with a made-up network and compute and virtual time, in layers: the cluster
-# (cluster/), the oracle of a run (oracle/), building runs and judging them (here), and what it runs (scenarios/):
+# (cluster/), the oracle of a run (oracle/), building runs and judging them (run/), and what it runs (scenarios/):
 # library simulator; the program, main.cpp, on all of it
-add_library(simulator STATIC cluster/world.cpp cluster/reference.cpp cluster/network.cpp cluster/machine.cpp
-            cluster/storage.cpp cluster/compute.cpp cluster/moments.cpp cluster/simulated_cluster.cpp cluster/faults.cpp
-            oracle/ground_truth.cpp oracle/oracle.cpp options.cpp run.cpp report.cpp scenarios/suite.cpp scenarios/random.cpp)
+add_library(simulator STATIC model/fake_model.cpp model/model_on_layout.cpp model/reference.cpp network/network.cpp node/environment.cpp
+            node/work_meter.cpp node/machine.cpp node/storage.cpp node/compute.cpp node/node.cpp cluster/moments.cpp cluster/simulated_cluster.cpp
+            cluster/faults.cpp oracle/ground_truth.cpp oracle/oracle.cpp run/options.cpp run/build.cpp run/report.cpp run/account.cpp
+            run/protocol_cost.cpp run/run.cpp
+            scenarios/suite.cpp scenarios/random.cpp)
 target_link_libraries(simulator PUBLIC planning protocol)
 add_executable(simulate main.cpp)
 target_link_libraries(simulate PRIVATE simulator)

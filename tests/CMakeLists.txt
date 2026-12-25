@@ -35,8 +35,9 @@ add_test(NAME runtime-tests COMMAND runtime-tests)
 
 # simulator-tests: the simulator's parts on runs built by hand: the simulated network, the made-up model, the moments a
 # fault is aimed at, what the oracle takes for true and what it says, a run's settings by its plan, the faults a seed draws
-add_executable(simulator-tests main.cpp simulator/cluster/network_test.cpp simulator/cluster/fake_model_test.cpp
-               simulator/cluster/moments_test.cpp simulator/cluster/requester_test.cpp simulator/oracle/ground_truth_test.cpp
-               simulator/oracle/oracle_test.cpp simulator/run_test.cpp simulator/scenarios/random_test.cpp)
+add_executable(simulator-tests main.cpp simulator/model/fake_model_test.cpp simulator/model/model_on_layout_test.cpp
+               simulator/network/network_test.cpp simulator/node/compute_test.cpp simulator/cluster/moments_test.cpp
+               simulator/cluster/faults_test.cpp simulator/cluster/simulated_cluster_test.cpp simulator/oracle/ground_truth_test.cpp
+               simulator/oracle/oracle_test.cpp simulator/run/build_test.cpp simulator/scenarios/random_test.cpp)
 target_link_libraries(simulator-tests PRIVATE simulator)
 add_test(NAME simulator-tests COMMAND simulator-tests)

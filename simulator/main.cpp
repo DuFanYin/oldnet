@@ -11,8 +11,8 @@
 #include <print>
 #include <stdexcept>
 
-#include "simulator/options.h"
-#include "simulator/run.h"
+#include "simulator/run/options.h"
+#include "simulator/run/run.h"
 #include "simulator/scenarios/random.h"
 #include "simulator/scenarios/suite.h"
 

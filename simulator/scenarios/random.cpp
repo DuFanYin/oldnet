@@ -19,7 +19,7 @@
 #include <format>
 #include <print>
 
-#include "simulator/run.h"
+#include "simulator/run/run.h"
 #include "simulator/scenarios/random.h"
 
 using namespace protocol;
@@ -276,13 +276,13 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 		o.net.late = p_late < 0.3 ? late : 0;
 	const double p_lcb = sw.uniform(), lcb = uni(sw, 0.2, 1);
 	if (!given("late-cb"))
-		o.host.bugs.forgotten_answer = p_lcb < 0.5 ? lcb : 0;
+		o.config.bugs.forgotten_answer = p_lcb < 0.5 ? lcb : 0;
 	const double cb = uni(sw, 0, 5);
 	if (!given("cb-ms"))
-		o.host.model.cb_ms = cb;
+		o.config.model.cb_ms = cb;
 	const double p_mem = sw.uniform();	// the node's 200 MiB: not with chunks of 64 (a step of 64 tokens takes more)
 	if (!given("mem-mb"))
-		o.host.device.memory = p_mem < 0.5 && !base.chunks ? 200u << 20 : 0;
+		o.config.device.memory = p_mem < 0.5 && !base.chunks ? 200u << 20 : 0;
 	// the packets lost, when they are, in stretches of time (the sender's link up: NetConfig::burst_ms), of 20 to 300 ms on
 	// average, as a queue full on the way or a signal faded lasts (longer is a cut), a third of the seeds
 	const double p_burst = sw.uniform(), burst = uni(sw, 20, 300);
@@ -293,7 +293,7 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 	Rng st(mix64((uint64_t)seed, 0x7374));
 	const double p_st = st.uniform(), mbs = uni(st, 0.2, 5);
 	if (!given("storage-mbs") && p_st < 0.3)
-		o.host.device.storage.mbs = mbs;
+		o.config.device.storage.mbs = mbs;
 	// --chunks: half the seeds with datagrams lost, 0.5 to 3% of IP packets (drawn apart, as the storage)
 	Rng ls(mix64((uint64_t)seed, 0x6c73));
 	const double p_ls = ls.uniform(), loss = uni(ls, 0.005, 0.03);
@@ -304,7 +304,7 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 	// together of them, meet the faults too (drawn apart, as the storage)
 	Rng ow(mix64((uint64_t)seed, 0x6f77));
 	if (!given("own-bytes") && ow.uniform() < 0.5)
-		o.host.model.own_bytes = 512;
+		o.config.model.own_bytes = 512;
 
 	FaultDraw(o, (uint64_t)seed).all();
 	return o;
@@ -332,12 +332,12 @@ int random_runs(const SimulateOptions &base)
 		on["two requests"] += o.requests > 1;
 		on["dup"] += o.net.dup > 0;
 		on["late"] += o.net.late > 0;
-		on["late-cb"] += o.host.bugs.forgotten_answer > 0;
-		on["mem-mb"] += o.host.device.memory > 0;
+		on["late-cb"] += o.config.bugs.forgotten_answer > 0;
+		on["mem-mb"] += o.config.device.memory > 0;
 		on["burst"] += o.net.loss > 0 && o.net.burst_ms > 0;
-		on["storage-mbs"] += o.host.device.storage.mbs != base.host.device.storage.mbs;
+		on["storage-mbs"] += o.config.device.storage.mbs != base.config.device.storage.mbs;
 		on["loss"] += o.net.loss > 0;
-		on["own-bytes"] += o.host.model.own_bytes > 0;
+		on["own-bytes"] += o.config.model.own_bytes > 0;
 		const RunResult r = run(o, o.seed, base.random == 1);	// one seed: shown in full
 		total++;
 		recomputations += r.recomputations;

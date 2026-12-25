@@ -17,17 +17,6 @@ struct GroundTruth {
 	explicit GroundTruth(const SimulatedCluster &sim) : sim(sim) {}
 	const SimulatedCluster &sim;
 
-	// the nodes there are: on, though it be stopped for a while, and not cut off from every other endpoint
-	std::set<int> there() const;
-	// the shards whose weights no storage of these nodes holds: as the storages are now, not as the layout filled them at
-	// the start (one wiped holds what its node has pulled since; a node keeps what it pulled for a shard it has left)
-	int unstored(const std::set<int> &nodes) const;
-	// Can a request be computed by these nodes alone, with no fault more? There is one for each shard and one for the
-	// coordinator's role, and the weights of every shard and the tables of every stage that reads some are in a storage
-	// of theirs, as unstored has it. The one definition of it here; the coordinator's own (Coordinator::feasible) is of
-	// what it has heard, and stays apart
-	bool feasible(const std::set<int> &nodes) const;
-
 	// the shard a node computes on: it runs, its compute side has the shard and it is not on its way to another (its
 	// weights still pulled), and it does not hold the coordinator's role (-1: none)
 	int on_shard(int x) const;

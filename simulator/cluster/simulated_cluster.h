@@ -5,15 +5,18 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "protocol/requester/requester.h"
-#include "simulator/cluster/compute.h"
+#include "simulator/node/node.h"
 #include "simulator/cluster/moments.h"
+#include "simulator/network/network.h"
 
 namespace simulator {
 
@@ -27,25 +30,12 @@ protected:
 };
 
 struct SimulatedCluster final : EndpointProcesses {
-	struct NodeIo : protocol::NodeNetwork {
-		SimulatedCluster &sim;
-		int id;
-		NodeIo(SimulatedCluster &s, int i) : sim(s), id(i) {}
-		void send(int to, std::vector<char> &&d) override;
-		void log(const std::string &line) override;
-	};
 	struct RequesterIo : protocol::NodeNetwork {	// a device of its own
 		SimulatedCluster &sim;
 		int endpoint;
 		RequesterIo(SimulatedCluster &s, int e) : sim(s), endpoint(e) {}
 		void send(int to, std::vector<char> &&d) override { sim.net.send(endpoint, to, std::move(d)); }
 		void log(const std::string &line) override { sim.log(line); }
-	};
-	struct SimulatedNode {
-		Machine machine;
-		FakeStorage store;
-		FakeCompute compute;
-		SimulatedNode(SimulatedCluster &c, int i);
 	};
 	struct SimulatedRequester {
 		std::unique_ptr<RequesterIo> io;
@@ -55,22 +45,37 @@ struct SimulatedCluster final : EndpointProcesses {
 		bool started = false;
 		Power power = Power::up;	// (off: it went away, for good)
 		std::deque<std::pair<int, std::vector<char>>> held;	// came while stopped: from, the datagram
+		int endpoint = -1;
+		void power_off()
+		{
+			power = Power::off;
+			held.clear();
+		}
+		void stop() { power = Power::stopped; }
+		void resume(EndpointProcesses &hosts)	// ... runs again: what came meanwhile taken again, through hosts
+		{
+			power = Power::up;
+			for (auto &[from, d] : std::exchange(held, {}))
+				hosts.take(endpoint, from, std::move(d));
+		}
 	};
 
-	World world;
+	SimulationEnvironment env;
 	Network net;
 	Rng rng_start, rng_fault;
 	std::vector<SimulatedNode> nodes;		// made at once, never added to
 	std::vector<SimulatedRequester> requesters;	// requester i is endpoint N + i, and asks request i + 1
-	uint64_t delivered = 0, bytes = 0, checkpoints_lost = 0, storages_wiped = 0;
+	uint64_t delivered = 0, bytes = 0, storages_wiped = 0;
+	bool counterfactual = false;	// no more faults, no requester starts
 	struct WorkAt {	// the protocol's work so far, every device's, by its kind, and the tokens the requesters had then (every second)
 		size_t tokens = 0;
-		Machine::Work by_input[Machine::inputs];	// by Machine::Input
+		WorkMeter::Work by_input[WorkMeter::inputs];	// by WorkMeter::Input
 	};
-	std::vector<WorkAt> work_by_second;	// when World::counters counts it
+	std::vector<WorkAt> work_by_second;	// when SimulationEnvironment::counters counts it
 	Moments moments;				// what a fault can be aimed at, as it comes
 	uint64_t faults_until = 0;			// when the last of the faults given is due, of those that wait for no moment still
 	uint64_t last_fault = 0;			// when the last fault began or ended
+	void fault_now() { last_fault = env.queue.now; }	// a fault begins or ends
 	uint64_t last_wipe = 0;				// ... when a storage was last wiped (0: none)
 
 	SimulatedCluster(const protocol::Layout &l, const protocol::Settings &s, const NetConfig &n, const SimulationConfig &h, uint64_t seed);
@@ -83,17 +88,16 @@ struct SimulatedCluster final : EndpointProcesses {
 	std::vector<int> coordinators() const;		// the nodes that hold the role, of those not off
 
 	// the hosts, as the network asks
-	SimulatedRequester &requester(int x) { return requesters[(size_t)(x - world.layout.N)]; }
-	const SimulatedRequester &requester(int x) const { return requesters[(size_t)(x - world.layout.N)]; }
+	SimulatedRequester &requester(int x) { return requesters[(size_t)(x - env.layout.N)]; }
+	const SimulatedRequester &requester(int x) const { return requesters[(size_t)(x - env.layout.N)]; }
 	bool alive(int x) const override { return !net.is_node(x) ? requester(x).power != Power::off : nodes[x].machine.incarnation && nodes[x].machine.power != Power::off; }
 	bool running(int x) const override { return !net.is_node(x) ? requester(x).power == Power::up : nodes[x].machine.incarnation && nodes[x].machine.power == Power::up; }
 	bool takes_part(int x) const { return alive(x) && !net.cut_off(x); }	// at the end: on, not cut off for good
-	bool started(int x) const override { return net.is_node(x) ? nodes[x].machine.incarnation > 0 : requesters[x - world.layout.N].started; }
+	bool started(int x) const override { return net.is_node(x) ? nodes[x].machine.incarnation > 0 : requesters[x - env.layout.N].started; }
 	bool knows(int node, int x) const override { return nodes[node].machine.knows(x); }
 	void learn(int node, int requester) override;
 	void take(int to, int from, std::vector<char> &&d) override;
-	void log(const std::string &line) override { world.log(line); }
-	void takes_now(int to, int from, std::vector<char> &&d);
+	void log(const std::string &line) override { env.record.log(line); }
 
 	void after_event(Machine &m);
 	void net_changed(bool heal = true);	// after faults: the network follows
@@ -105,20 +109,36 @@ struct SimulatedCluster final : EndpointProcesses {
 	// faults, of an endpoint: a node or a requester (wipe, restart, a frozen stop: a node); power_off leaves net_changed to
 	// its caller, once for a batch
 	void start_node(int n);
-	void power_off(int x);
+	void power_off(int x, bool back = false);	// (back: a node, to start again)
 	void wipe(int n);			// one that is off: its storage emptied
 	void restart(int n, bool wiped = false);	// (wiped: said on its line)
 	void stop(int x, bool frozen = false);
 	void resume(int x);
+	void corrupt(int n);			// its KV caches changed (the checks must say so)
+	void mute(int n);			// its compute side gives no snapshot from now on (the same)
 	int add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway = false, bool for_good = false);
 	void remove_cut(int id);
+	// the nodes there are: on, though it be stopped for a while, and not cut off from every other endpoint
+	std::set<int> there() const;
+	// the shards whose weights no storage of these nodes holds: as the storages are now, not as the layout filled them at
+	// the start (one wiped holds what its node has pulled since; a node keeps what it pulled for a shard it has left)
+	// (instead: of some of them, what their storages are taken to hold in place of what they do)
+	struct Held {
+		std::set<int> shards, tables;
+	};
+	int unstored(const std::set<int> &nodes, const std::map<int, Held> &instead = {}) const;
+	// Can a request be computed by these nodes alone, with no fault more? There is one for each shard and one for the
+	// coordinator's role, and the weights of every shard and the tables of every stage that reads some are in a storage
+	// of theirs, as unstored has it. The one definition of it here; the coordinator's own (Coordinator::feasible) is of
+	// what it has heard, and stays apart (the oracle and the faults both go by this one)
+	bool feasible(const std::set<int> &nodes, const std::map<int, Held> &instead = {}) const;
+
 	// Once every fault that ends has ended, is node x there? And with these nodes lost besides (gone for good; back with an
 	// empty storage; back with what is written in it), could a request still be computed? As `feasible` says of a set of
-	// nodes, by what their storages hold now (GroundTruth::feasible, given by who builds the run)
+	// nodes, by what their storages hold now
 	bool comes_back(int x) const { return !net.cut_off(x, true) && (nodes[(size_t)x].machine.power != Power::off || nodes[(size_t)x].machine.back); }
 	enum class Loss { node, storage, memory };
-	bool can_lose(const std::set<int> &xs, Loss loss);
-	std::function<bool(const std::set<int> &)> feasible;
+	bool can_lose(const std::set<int> &xs, Loss loss) const;
 	std::vector<uint64_t> deaths_at;
 	std::vector<int> shard_at_death;
 	std::vector<uint64_t> stopped_at;

@@ -11,37 +11,9 @@ using namespace protocol;
 
 namespace simulator {
 
-std::set<int> GroundTruth::there() const
-{
-	std::set<int> out;
-	for (int x = 0; x < sim.world.layout.N; x++)
-		if (sim.takes_part(x))
-			out.insert(x);
-	return out;
-}
-
-int GroundTruth::unstored(const std::set<int> &nodes) const
-{
-	std::set<int> held;
-	for (int x : nodes) {
-		const std::set<int> &shards = sim.nodes[(size_t)x].store.shards;
-		held.insert(shards.begin(), shards.end());
-	}
-	return sim.world.layout.S - (int)held.size();
-}
-
-bool GroundTruth::feasible(const std::set<int> &nodes) const
-{
-	const Layout &l = sim.world.layout;
-	auto tables = [&](int g) {
-		return std::any_of(nodes.begin(), nodes.end(), [&](int x) { return sim.nodes[(size_t)x].store.tables.count(g) > 0; });
-	};
-	return (int)nodes.size() >= l.S + 1 && unstored(nodes) == 0 && std::all_of(l.table_stages.begin(), l.table_stages.end(), tables);
-}
-
 int GroundTruth::on_shard(int x) const
 {
-	const SimulatedCluster::SimulatedNode &nd = sim.nodes[(size_t)x];
+	const SimulatedNode &nd = sim.nodes[(size_t)x];
 	const bool has = sim.running(x) && nd.compute.ok && !nd.compute.loading && !nd.machine.node->role();
 	return has && nd.machine.node->self().shard == nd.compute.shard ? nd.compute.shard : -1;
 }
@@ -49,13 +21,13 @@ int GroundTruth::on_shard(int x) const
 GroundTruth::Where GroundTruth::where(uint32_t request) const
 {
 	Where w;
-	for (int x = 0; x < sim.world.layout.N; x++) {
+	for (int x = 0; x < sim.env.layout.N; x++) {
 		if (!sim.running(x) || sim.net.cut_off(x))	// (one cut off from every other tells none: what it decides alone is
 			continue;				// the request's once another hears it)
 		const Node &k = *sim.nodes[(size_t)x].machine.node;
 		for (int l = 0; l < k.lanes(); l++) {
 			const Told &t = k.told(l);
-			if (t.admission.epoch == 0 || sim.world.request_no(t.request()) != request || t.admission < w.admission)
+			if (t.admission.epoch == 0 || sim.env.request_no(t.request()) != request || t.admission < w.admission)
 				continue;
 			if (t.admission > w.admission)
 				w = Where{ l, t.admission, t.attempt, t.done };
@@ -69,7 +41,7 @@ GroundTruth::Where GroundTruth::where(uint32_t request) const
 GroundTruth::Where GroundTruth::held(int lane) const
 {
 	Where w;
-	for (int x = 0; x < sim.world.layout.N; x++) {
+	for (int x = 0; x < sim.env.layout.N; x++) {
 		if (!sim.running(x) || sim.net.cut_off(x))	// (as in where)
 			continue;
 		const Node &k = *sim.nodes[(size_t)x].machine.node;
@@ -88,7 +60,7 @@ GroundTruth::Where GroundTruth::held(int lane) const
 
 int32_t GroundTruth::cached(int x, const Where &w) const
 {
-	const SimulatedCluster::SimulatedNode &nd = sim.nodes[(size_t)x];
+	const SimulatedNode &nd = sim.nodes[(size_t)x];
 	if (w.lane < 0)
 		return -1;
 	const Node &k = *nd.machine.node;
@@ -101,7 +73,7 @@ int32_t GroundTruth::cached(int x, const Where &w) const
 GroundTruth::Look GroundTruth::look(uint32_t request) const
 {
 	Look l{ where(request), {} };
-	for (int x = 0; x < sim.world.layout.N; x++) {
+	for (int x = 0; x < sim.env.layout.N; x++) {
 		const int q = on_shard(x);
 		l.nodes.emplace_back(q, q >= 0 ? cached(x, l.where) : -1);
 	}
@@ -115,11 +87,11 @@ struct Closure {
 	const GroundTruth &truth;
 	const GroundTruth::Where &w;
 	const SimulatedCluster &sim;
-	const World &world;
+	const SimulationEnvironment &env;
 	const Layout &layout;
 	const Reference &ref;
 	const RequestId id;
-	const Graph graph;
+	const Graph &graph;
 	const int S, P, last_stage;
 	const Requester *requester;
 	std::vector<int> up;				// the nodes that run
@@ -129,8 +101,8 @@ struct Closure {
 	std::map<Name, std::vector<int>> held;		// by value: the nodes that hold it, as asked of them; and as made
 
 	Closure(const GroundTruth &t, uint32_t request, const GroundTruth::Where &where)
-		: truth(t), w(where), sim(t.sim), world(sim.world), layout(world.layout), ref(world.refs.at(request)), id(w.admission.request),
-		  graph(layout, protocol::terms_of(world.set, world.shape)), S(layout.S), P(layout.P), last_stage(layout.G - 1), requester(sim.requester_of(request))
+		: truth(t), w(where), sim(t.sim), env(sim.env), layout(env.layout), ref(env.refs.at(request)), id(w.admission.request),
+		  graph(env.graph), S(layout.S), P(layout.P), last_stage(layout.G - 1), requester(sim.requester_of(request))
 	{
 		const int N = layout.N, E = sim.net.endpoints();
 		near.assign((size_t)N, std::vector<char>((size_t)E));
@@ -234,8 +206,10 @@ struct Closure {
 	// ... as its own steps go by it: the tables as they were when its weights were loaded (Residence::as_loaded)
 	OffLayout as_loaded(int x) const
 	{
-		OffLayout o = storage(x);
-		o.no_tables = x >= layout.N || !sim.nodes[(size_t)x].compute.tables_loaded;
+		if (x < layout.N)
+			return sim.nodes[(size_t)x].as_loaded();
+		OffLayout o;
+		o.no_tables = true;
 		return o;
 	}
 
@@ -359,7 +333,7 @@ GroundTruth::Reach GroundTruth::reach(uint32_t request, const Where &w, bool fil
 	Closure c(*this, request, w);
 	if (filled)
 		c.fill();
-	const World &world = sim.world;
+	const SimulationEnvironment &env = sim.env;
 	const int S = c.S;
 	Reach r;
 	r.last = c.ref.last();
@@ -386,7 +360,7 @@ GroundTruth::Reach GroundTruth::reach(uint32_t request, const Where &w, bool fil
 		for (int32_t i = first; i <= r.last; i++) {
 			before = std::move(did);
 			did.clear();
-			for (int g = 0; g < world.layout.G; g++)	// each stage takes what the one before gave of the step
+			for (int g = 0; g < env.layout.G; g++)	// each stage takes what the one before gave of the step
 				for (int x : c.can(g, i)) {
 					if (r.next < 0) {
 						r.next = x;
@@ -421,7 +395,7 @@ GroundTruth::Reach GroundTruth::reach(uint32_t request, const Where &w, bool fil
 			if (!n) {
 				std::vector<int> with;
 				for (int y : c.up)
-					if (c.on[(size_t)y] >= 0 && world.layout.stage(c.on[(size_t)y]) == world.layout.stage(q) && c.at[(size_t)y] == i - 1)
+					if (c.on[(size_t)y] >= 0 && env.layout.stage(c.on[(size_t)y]) == env.layout.stage(q) && c.at[(size_t)y] == i - 1)
 						with.push_back(y);
 				n = c.sums_lack(x, i, with);
 			}
@@ -436,31 +410,31 @@ GroundTruth::Reach GroundTruth::reach(uint32_t request, const Where &w, bool fil
 // slowest node of the slowest stage
 uint64_t GroundTruth::going_by() const
 {
-	const World &w = sim.world;
+	const SimulationEnvironment &w = sim.env;
 	const Settings &s = w.set;
 	const NetConfig &net = sim.net.cfg;
 	const double trip = net.delay_ms + 2 * net.jitter_ms + s.ask_again_ms + 2 * s.tick_ms;
 	double step = 0, slow = 1;
 	for (int g = 0; g < w.layout.G; g++)
-		step = std::max(step, w.host.model.ms_of(g) * 2 + (w.n_allreduces(g * w.layout.P, true) + 2) * trip);
+		step = std::max(step, w.config.model.ms_of(g) * 2 + (w.model.n_allreduces(g * w.layout.P, true) + 2) * trip);
 	for (double x : w.slow)
 		slow = std::max(slow, x);
 	size_t kv = 0;
 	int T = 1;
 	for (const auto &[k, ref] : w.refs) {
-		kv = std::max(kv, w.kv_cache_most(ref.steps.end(ref.last())));
+		kv = std::max(kv, w.model.kv_cache_most(ref.steps.end(ref.last())));
 		T = std::max(T, ref.steps.T(0));
 	}
 	const double shared = (w.layout.N + w.layout.S - 1) / w.layout.S;
 	return ms_ns(s.failure_timeout_ms + 2 * s.poll_ms + 64 * s.ask_again_ms + (double)kv * 8 / (net.up_mbit * 1e3) * shared +
-		     step * slow * s.requests_at_once + w.host.model.head_ms + T * 8.0 * (double)w.handed_bytes() / (net.up_mbit * 1e3) * shared);
+		     step * slow * s.requests_at_once + w.config.model.head_ms + T * 8.0 * (double)w.model.handed_bytes() / (net.up_mbit * 1e3) * shared);
 }
 
 // ... and the shard's weights pulled and loaded
 uint64_t GroundTruth::repaired_by() const
 {
-	const World &w = sim.world;
-	return going_by() + ms_ns(w.host.model.shard_mb * 8 / sim.net.cfg.up_mbit * 1e3 * 2 + w.host.model.load_ms);
+	const SimulationEnvironment &w = sim.env;
+	return going_by() + ms_ns(w.config.model.shard_mb * 8 / sim.net.cfg.up_mbit * 1e3 * 2 + w.config.model.load_ms);
 }
 
 }	// namespace simulator

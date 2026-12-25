@@ -4,7 +4,7 @@
 #include <print>
 
 #include "protocol/base/names.h"
-#include "simulator/run.h"
+#include "simulator/run/run.h"
 #include "simulator/scenarios/suite.h"
 
 using namespace protocol;

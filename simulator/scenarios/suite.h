@@ -1,6 +1,6 @@
 // The hand-written scenarios, each with its prediction, and the checks broken on purpose (--suite).
 #pragma once
-#include "simulator/options.h"
+#include "simulator/run/options.h"
 
 namespace simulator {
 

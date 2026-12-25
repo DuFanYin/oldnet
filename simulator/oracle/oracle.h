@@ -2,11 +2,11 @@
 // a node's process) and checks what the run left at its end, reading the cluster and never writing it. It judges three
 // things:
 // - right, in any world: each token a requester or a node has is that of the request computed in one place (the
-//   reference), and so is each step's KV cache (World::wrong); and what the nodes go by is so: a node has what its
+//   reference), and so is each step's KV cache (Record::wrong); and what the nodes go by is so: a node has what its
 //   record says it has (untrue), told of a lane it never goes back to an earlier admission, and its compute side holds
 //   one KV cache a lane at most (wrong);
 // - complete: every request done at the run's end; and every second, while a request can be computed by the nodes there
-//   are (GroundTruth::feasible; else nothing is asked), one that cannot go on is repaired in time, one that can goes on
+//   are (SimulatedCluster::feasible; else nothing is asked), one that cannot go on is repaired in time, one that can goes on
 //   (stuck), and a node with all it takes for its next step computes it (idle);
 // - sparing, by three of the integrated model's properties: AtMostOneRecomputeAfterLastFault (again), NoMove (moved),
 //   NothingLeft (let_go).
@@ -32,10 +32,10 @@ struct Oracle final : Watcher {
 	// with its requests computed again `attempts` times at most. Each recomputation counted needless or not is judged a
 	// second time by such a run, at the cost of that run
 	using RunAgain = std::function<std::unique_ptr<SimulatedCluster>(int attempts)>;
-	explicit Oracle(const SimulatedCluster &sim, RunAgain run_again = nullptr) : sim(sim), truth(sim), graph(sim.world.layout, protocol::terms_of(sim.world.set, sim.world.shape)), run_again(std::move(run_again)) {}
+	explicit Oracle(const SimulatedCluster &sim, RunAgain run_again = nullptr) : sim(sim), truth(sim), graph(sim.env.graph), run_again(std::move(run_again)) {}
 	const SimulatedCluster &sim;
 	const GroundTruth truth;
-	const protocol::Graph graph;	// the layout's: every node on its home
+	const protocol::Graph &graph;	// the layout's: every node on its home
 	const RunAgain run_again;
 
 	void after(int n, const NodeSays &before) override;

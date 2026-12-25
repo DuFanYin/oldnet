@@ -5,7 +5,8 @@
 #include <memory>
 
 #include "simulator/oracle/oracle.h"
-#include "simulator/run.h"
+#include "simulator/run/build.h"
+#include "simulator/run/run.h"
 #include "tests/simulator/harness.h"
 
 using namespace protocol;
