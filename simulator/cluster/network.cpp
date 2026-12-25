@@ -1,6 +1,7 @@
 #include "simulator/cluster/network.h"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <utility>
 
@@ -35,21 +36,34 @@ Rng &Network::stream(std::vector<Rng> &v, uint64_t salt, int e)
 	return v[(size_t)e];
 }
 
-// Gilbert's model: the bad state loses every packet, the good one none; left after a packet at 1 / burst, entered at
-// loss / (1 - loss) of that
-bool Network::lost(int from)
+// Is a packet that leaves the link up at time `at` lost? With burst_ms, by the link's state then (Gilbert's model): the bad
+// one loses every packet, the good one none; each lasts a time drawn (exponential), the bad burst_ms on average, the good as
+// long as makes the bad `loss` of the time
+bool Network::lost(int from, uint64_t at)
 {
 	if (cfg.loss <= 0)
 		return false;
 	Rng &r = stream(rng_loss, 0x6c6f730000ULL, from);
-	if (cfg.burst <= 1)
+	if (cfg.burst_ms <= 0)
 		return r.uniform() < cfg.loss;
-	if ((int)bad.size() <= from)
-		bad.resize((size_t)from + 1, 0);
-	const bool was = bad[(size_t)from] != 0;
-	const double leave = 1 / cfg.burst, enter = std::min(1.0, cfg.loss / (1 - cfg.loss) * leave);
-	bad[(size_t)from] = r.uniform() < (was ? 1 - leave : enter);
-	return was;
+	if (cfg.loss >= 1)
+		return true;
+	if ((int)link_state.size() <= from)
+		link_state.resize((size_t)from + 1);
+	LinkState &s = link_state[(size_t)from];
+	auto lasts = [&] {
+		const double ms = s.bad ? cfg.burst_ms : cfg.burst_ms * (1 - cfg.loss) / cfg.loss;
+		return 1 + (uint64_t)(-std::log(1 - r.uniform()) * ms * 1e6);
+	};
+	if (s.until == 0) {	// as it is found
+		s.bad = r.uniform() < cfg.loss;
+		s.until = lasts();
+	}
+	while (s.until <= at) {
+		s.bad = !s.bad;
+		s.until += lasts();
+	}
+	return s.bad;
 }
 
 // ---- who reaches whom
@@ -147,8 +161,8 @@ void Network::send(int from, int to, std::vector<char> &&d)
 	const size_t packets = (8 + d.size() + cfg.mtu - 21) / (size_t)(cfg.mtu - 20);
 	const bool path_ok = reachable(from, to);
 	bool gone = !path_ok;
-	for (size_t i = 0; i < packets && path_ok; i++)	// each packet sent moves the loss on
-		gone = lost(from) || gone;
+	for (size_t i = 0; i < packets && path_ok; i++)
+		gone = lost(from, up) || gone;
 	if (gone) {
 		dropped++;
 		return;

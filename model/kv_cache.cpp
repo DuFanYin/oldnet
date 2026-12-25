@@ -102,13 +102,26 @@ template <class F> static void each_used(const KvCache &s, int n_past, F f)
 }
 
 static constexpr int32_t kv_cache_magic = 0x54534e4f;	// "ONST"
+static constexpr int head_ints = 8;
+
+// the bytes save() writes of n_past positions and so many tokens
+static size_t bytes_of(const KvCache &s, int n_past, size_t tokens)
+{
+	size_t total = (head_ints + tokens) * sizeof(int32_t);
+	each_used(s, n_past, [&](ggml_tensor *, size_t n) { total += n; });
+	return total;
+}
+
+size_t KvCache::saved_bytes(int n) const
+{
+	return bytes_of(*this, n, (size_t)n);
+}
 
 void KvCache::save(std::vector<char> &out) const
 {
-	const int32_t head[8] = { kv_cache_magic, n_past, (int32_t)tokens.size(), of.first, of.last, of.P, of.rank, n_ctx };
-	size_t at = sizeof(head) + tokens.size() * sizeof(int32_t), total = at;
-	each_used(*this, n_past, [&](ggml_tensor *, size_t n) { total += n; });
-	out.resize(total);
+	const int32_t head[head_ints] = { kv_cache_magic, n_past, (int32_t)tokens.size(), of.first, of.last, of.P, of.rank, n_ctx };
+	size_t at = sizeof(head) + tokens.size() * sizeof(int32_t);
+	out.resize(bytes_of(*this, n_past, tokens.size()));
 	memcpy(out.data(), head, sizeof(head));
 	if (!tokens.empty())
 		memcpy(out.data() + sizeof(head), tokens.data(), tokens.size() * sizeof(int32_t));
@@ -136,9 +149,7 @@ bool KvCache::fits(const char *data, size_t n) const
 	if (head[0] != kv_cache_magic || head[1] < 0 || head[1] > n_ctx || head[2] < 0 || !(ShardKey{ head[3], head[4], head[5], head[6] } == of) ||
 	    head[7] != n_ctx)
 		return false;
-	size_t want = sizeof(head) + (size_t)head[2] * sizeof(int32_t);
-	each_used(*this, head[1], [&](ggml_tensor *, size_t b) { want += b; });
-	return n == want;
+	return n == bytes_of(*this, head[1], (size_t)head[2]);
 }
 
 void KvCache::load(const char *data, size_t n)

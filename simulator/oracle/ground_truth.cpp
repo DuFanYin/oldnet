@@ -384,7 +384,7 @@ uint64_t GroundTruth::going_by() const
 	size_t kv = 0;
 	int T = 1;
 	for (const auto &[k, ref] : w.refs) {
-		kv = std::max(kv, w.kv_cache_bytes(ref.steps.end(ref.last())));
+		kv = std::max(kv, w.kv_cache_most(ref.steps.end(ref.last())));
 		T = std::max(T, ref.steps.T(0));
 	}
 	const double shared = (w.layout.N + w.layout.S - 1) / w.layout.S;

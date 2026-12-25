@@ -223,16 +223,18 @@ void SimulatedCluster::take(int to, int from, std::vector<char> &&d)
 			nd.machine.held.emplace_back(from, std::move(d));
 		return;
 	}
-	nd.machine.to_protocol(Machine::Pending{ Machine::Input::message, from, std::move(d), {} });
+	const Machine::Input kind = world.bulk(d) ? Machine::Input::bulk : Machine::Input::message;
+	nd.machine.to_protocol(Machine::Pending{ kind, from, std::move(d), {} });
 }
 
 void SimulatedCluster::takes_now(int to, int from, std::vector<char> &&d)
 {
 	SimulatedNode &nd = nodes[(size_t)to];
 	nd.machine.charge(world.host.device.core.in);
-	nd.machine.charge_work(world.host.model.work.message);
+	const bool bulk = world.bulk(d);
+	nd.machine.charge_work(bulk ? world.host.model.work.bulk_in : world.host.model.work.message);
 	world.mix((uint64_t)to << 32 ^ (uint64_t)(uint32_t)from << 8 ^ d.size());
-	Machine::InProtocol in(nd.machine, Machine::Input::message);
+	Machine::InProtocol in(nd.machine, bulk ? Machine::Input::bulk : Machine::Input::message);
 	nd.machine.node->input(nd.machine.clock(), Arrived{ from, std::move(d) });
 }
 
@@ -247,7 +249,7 @@ void SimulatedCluster::NodeIo::send(int to, std::vector<char> &&d)
 {
 	Machine &m = sim.nodes[(size_t)id].machine;
 	Machine::Outside o(m);
-	const uint64_t t = m.sends(1);
+	const uint64_t t = m.sends(sim.world.bulk(d));
 	if (t <= sim.world.queue.now)
 		sim.net.send(id, to, std::move(d));
 	else

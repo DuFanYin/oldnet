@@ -166,6 +166,7 @@ void Machine::run(Pending &&p)
 {
 	switch (p.kind) {
 	case Input::message:
+	case Input::bulk:
 		take_message(p.from, std::move(p.d));
 		break;
 	case Input::tick: {
@@ -181,9 +182,8 @@ void Machine::run(Pending &&p)
 		p.fn();
 		break;
 	}
-	case Input::link: {
+	case Input::link: {	// its work is that of the pieces it gives (sends)
 		link_call = 0;	// asked anew from here on (link_wanted)
-		charge_work(w.host.model.work.link);
 		InProtocol in(*this, Input::link);
 		node->input(clock(), Due{ Due::Of::link });
 		break;
@@ -250,15 +250,14 @@ Machine::Outside::~Outside()
 		m.mark = m.w.counters->read();
 }
 
-uint64_t Machine::sends(size_t n)
+uint64_t Machine::sends(bool bulk)
 {
-	uint64_t first = w.queue.now;
-	for (size_t k = 0; k < n; k++) {
-		const uint64_t e = charge(w.host.device.core.out);
-		if (k == 0)
-			first = e;
+	if (bulk) {
+		charge_work(w.host.model.work.bulk_out);
+		if (inside > 0)
+			work[(size_t)counting].given++;
 	}
-	return first;
+	return charge(w.host.device.core.out);
 }
 
 void Machine::core_anew()

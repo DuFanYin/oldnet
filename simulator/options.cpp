@@ -15,8 +15,9 @@ using namespace protocol;
 
 namespace simulator {
 
-// A model's profile on a layout (model-info --sim-profile): "key value" lines of FakeModel's fields, # comments; stage_ms a list, by stage; "stages N",
-// then "allreduce G OWN ADDED" for each all-reduce a step of stage G waits at, in order (bytes a token)
+// A model's profile on a layout (model-info --sim-profile): "key value" lines of FakeModel's fields, # comments; a
+// step's times and a checkpoint's bytes lists, by stage; "stages N", then "allreduce G OWN ADDED" for each all-reduce a
+// step of stage G waits at, in order (bytes a token)
 static bool read_profile(FakeModel &m, const std::string &path)
 {
 	std::ifstream in(path);
@@ -31,7 +32,12 @@ static bool read_profile(FakeModel &m, const std::string &path)
 		{ "row_embd_bytes", &m.row_embd_bytes }, { "row_ple_bytes", &m.row_ple_bytes } };
 	const std::map<std::string, size_t *> sizes = { { "hidden_bytes", &m.hidden_bytes }, { "handed_bytes", &m.handed_bytes },
 		{ "partial_bytes", &m.partial_bytes }, { "own_bytes", &m.own_bytes }, { "head_in_bytes", &m.head_in_bytes },
-		{ "work_message", &m.work.message }, { "work_tick", &m.work.tick }, { "work_call", &m.work.call }, { "work_link", &m.work.link } };
+		{ "work_message", &m.work.message }, { "work_tick", &m.work.tick }, { "work_call", &m.work.call }, { "work_bulk_in", &m.work.bulk_in },
+		{ "work_bulk_out", &m.work.bulk_out } };
+	const std::map<std::string, std::vector<double> *> times = { { "stage_ms", &m.stage_ms },
+		{ "stage_ops_ms", &m.stage_ops_ms }, { "stage_token_ms", &m.stage_token_ms } };	// by stage
+	const std::map<std::string, std::vector<size_t> *> lists = { { "checkpoint_bytes", &m.checkpoint_bytes },
+		{ "checkpoint_position_bytes", &m.checkpoint_position_bytes } };	// by stage
 	const std::map<std::string, int *> ints = { { "allreduces", &m.allreduces }, { "vocab", &m.vocab },
 		{ "rows_embd", &m.rows_embd }, { "rows_ple", &m.rows_ple }, { "rows_history", &m.rows_history } };
 	std::string line;
@@ -51,12 +57,18 @@ static bool read_profile(FakeModel &m, const std::string &path)
 				m.stage_allreduces[(size_t)g].push_back({ (size_t)atoll(v[1].c_str()), (size_t)atoll(v[2].c_str()) });
 		} else if (ok && key == "stages")
 			m.stage_allreduces.assign((size_t)std::max(0, atoi(v[0].c_str())), {});
-		else if (ok && key == "stage_ms") {
-			m.stage_ms.clear();
+		else if (ok && (times.count(key) || lists.count(key))) {
+			if (times.count(key))
+				times.at(key)->clear();
+			else
+				lists.at(key)->clear();
 			std::istringstream vs(v[0]);
 			for (std::string x; std::getline(vs, x, ',');) {
 				ok = ok && !x.empty();
-				m.stage_ms.push_back(atof(x.c_str()));
+				if (times.count(key))
+					times.at(key)->push_back(atof(x.c_str()));
+				else
+					lists.at(key)->push_back((size_t)atoll(x.c_str()));
 			}
 		} else if (ok && reals.count(key))
 			*reals.at(key) = atof(v[0].c_str());
@@ -113,7 +125,7 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		}
 		// the network
 		else if (a == "--loss") o.net.loss = num();
-		else if (a == "--burst") o.net.burst = num();
+		else if (a == "--burst-ms") o.net.burst_ms = num();
 		else if (a == "--jitter-ms") o.net.jitter_ms = num();
 		else if (a == "--delay-ms") o.net.delay_ms = num();
 		else if (a == "--dup") o.net.dup = num();
@@ -208,7 +220,6 @@ std::string describe(const SimulateOptions &o)
 	std::string net;
 	if (o.net.delay_ms != dn.delay_ms || o.net.up_mbit != dn.up_mbit || o.net.down_mbit != dn.down_mbit)
 		net = std::format(" delay-ms {:g} up-mbit {:g} down-mbit {:g}", o.net.delay_ms, o.net.up_mbit, o.net.down_mbit);
-		 o.G, o.P, o.replication, o.spares, o.store, o.n_gen, o.net.loss, o.net.burst > 1 ? std::format(" burst {:g}", o.net.burst) : "",
 	std::string more;
 	if (o.requests > 1)
 		more = std::format(" requests {}{} lanes {}", o.requests, o.every >= 0 ? std::format(" every {:g}", o.every) : "", o.set.requests_at_once);

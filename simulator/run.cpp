@@ -178,8 +178,8 @@ static uint64_t longest(const SimulateOptions &o, const SimulatedCluster &sim)
 
 // The protocol's own work (Machine::Work), on its line: of each device, its cycles on its core (a host core at the
 // device's clock) over the run, the most and the mean; its instructions a second at the most, a step's on average (every
-// device's, over the requests' steps), the cycles an instruction; an input's instructions by its kind, on average and at
-// the most. Not in the run's record: it is the host's, not the run's. Past the limit (above 0), a problem; and in a run
+// device's, over the requests' steps), the cycles an instruction; the instructions on average, as a profile gives them
+// (ProtocolWork), and an input's at the most by its kind. Not in the run's record: it is the host's, not the run's. Past the limit (above 0), a problem; and in a run
 // with no faults, an input of a kind that takes a quarter more in the last eighth of the tokens than in the first
 static void protocol_cost(const SimulatedCluster &sim, double limit, bool steady, RunResult &r, bool print)
 {
@@ -190,13 +190,13 @@ static void protocol_cost(const SimulatedCluster &sim, double limit, bool steady
 	}
 	using In = Machine::Input;
 	constexpr int K = Machine::inputs;
-	static const char *inputs[K] = { "message", "tick", "call", "link call" };
+	static const char *inputs[K] = { "message", "piece alone", "tick", "call", "link call" };
 	const double t = (double)sim.world.queue.now, ps = (double)sim.world.host.device.core.instruction_ps;
 	double most = 0, sum = 0, ips = 0, instr = 0, cycles = 0, charged = 0;
 	int top = -1;
-	double by[K][2] = {};	// instructions, inputs: by Machine::Input
+	double by[K][3] = {};	// instructions, inputs, the pieces given alone in them: by Machine::Input
 	double most_by[K] = {};
-	int most_at[K] = { -1, -1, -1, -1 };
+	int most_at[K] = { -1, -1, -1, -1, -1 };
 	for (const SimulatedCluster::SimulatedNode &nd : sim.nodes) {
 		double i = 0, c = 0;
 		for (int k = 0; k < K; k++) {
@@ -205,6 +205,7 @@ static void protocol_cost(const SimulatedCluster &sim, double limit, bool steady
 			c += (double)wk.cycles;
 			by[k][0] += (double)wk.instructions;
 			by[k][1] += (double)wk.inputs;
+			by[k][2] += (double)wk.given;
 			if ((double)wk.most > most_by[k]) {
 				most_by[k] = (double)wk.most;
 				most_at[k] = nd.machine.id;
@@ -225,19 +226,23 @@ static void protocol_cost(const SimulatedCluster &sim, double limit, bool steady
 	for (const auto &[k, ref] : sim.world.refs)
 		steps += ref.last() + 1;
 	const double devs = (double)sim.nodes.size();
-	auto mean = [&](In k) { return by[(int)k][1] > 0 ? by[(int)k][0] / by[(int)k][1] : 0; };
+	// a piece given alone, by the calls for the link up, which do nothing else; and an input, less the pieces it gave so
+	const double *link = by[(int)In::link];
+	const double given = link[2] > 0 ? link[0] / link[2] : 0;
+	auto mean = [&](In k) { return by[(int)k][1] > 0 ? (by[(int)k][0] - by[(int)k][2] * given) / by[(int)k][1] : 0; };
 	auto rate = [&](In k) { return t > 0 ? by[(int)k][1] / devs / (t / 1e9) : 0; };	// a device's, a second
 	if (print) {
 		std::println("protocol-cost: a device's core {:.2f}% at most (device {}), {:.2f}% on average (charged {:.2f}%); {:.2f} M "
-			     "instructions a second at most, {:.0f} k a step on average, {:.2f} cycles an instruction; an input's instructions "
-			     "on average: a message {:.0f}, a tick {:.0f}, a call {:.0f}, a link call {:.0f}; a device's inputs a second on "
-			     "average: messages {:.0f}, ticks {:.1f}, calls {:.1f}, link calls {:.1f}",
+			     "instructions a second at most, {:.0f} k a step on average, {:.2f} cycles an instruction; the instructions on "
+			     "average (ProtocolWork): message {:.0f}, tick {:.0f}, call {:.0f}, bulk_in {:.0f}, bulk_out {:.0f}; a device's "
+			     "inputs a second on average: messages {:.0f}, pieces alone {:.0f}, ticks {:.1f}, calls {:.1f}, link calls {:.1f}",
 			     100 * most, top, 100 * sum / devs, 100 * charged / devs, ips / 1e6, steps > 0 ? instr / devs / steps / 1e3 : 0,
-			     instr > 0 ? cycles / instr : 0, mean(In::message), mean(In::tick), mean(In::call), mean(In::link), rate(In::message),
-			     rate(In::tick), rate(In::call), rate(In::link));
-		std::println("protocol-cost at the most: an input's instructions, a message {:.0f} (device {}), a tick {:.0f} (device {}), a call "
-			     "{:.0f} (device {}), a link call {:.0f} (device {}); on a device's core {:.2f} ms at the most",
-			     most_by[0], most_at[0], most_by[1], most_at[1], most_by[2], most_at[2], most_by[3], most_at[3],
+			     instr > 0 ? cycles / instr : 0, mean(In::message), mean(In::tick), mean(In::call), mean(In::bulk), given, rate(In::message),
+			     rate(In::bulk), rate(In::tick), rate(In::call), rate(In::link));
+		std::string at_most;
+		for (int k = 0; k < K; k++)
+			at_most += std::format(" a {} {:.0f} (device {}){}", inputs[k], most_by[k], most_at[k], k + 1 < K ? "," : ";");
+		std::println("protocol-cost at the most: an input's instructions,{} on a device's core {:.2f} ms at the most", at_most,
 			     *std::max_element(most_by, most_by + K) * ps / 1e9);
 		// how a kind's inputs spread (Machine::spread): by the octave of an input's instructions, from 2^b (in 1024s), the
 		// share of the inputs and the share of the kind's instructions. A kind of two sorts shows two humps
@@ -264,13 +269,14 @@ static void protocol_cost(const SimulatedCluster &sim, double limit, bool steady
 	// second by second: a device's core the protocol took (the instructions counted, not what was charged), its messages,
 	// and the tokens the requesters had: where in a request the work falls (a prompt's steps carry several tokens each)
 	if (print && ws.size() > 1) {
+		auto messages = [](const SimulatedCluster::WorkAt &w) { return w.by_input[(int)In::message].inputs + w.by_input[(int)In::bulk].inputs; };
 		std::string line = "protocol-cost by the second, a device's core % and messages on average, the tokens so far:";
 		for (size_t s = 1; s < ws.size(); s++) {
 			double i = 0;
 			for (int k = 0; k < K; k++)
 				i += (double)(ws[s].by_input[k].instructions - ws[s - 1].by_input[k].instructions);
 			line += std::format(" {:.1f} {:.0f} {};", 100 * i / devs * ps / 1e12,
-					    (double)(ws[s].by_input[0].inputs - ws[s - 1].by_input[0].inputs) / devs, ws[s].tokens);
+					    (double)(messages(ws[s]) - messages(ws[s - 1])) / devs, ws[s].tokens);
 		}
 		std::println("{}", line);
 	}
@@ -392,7 +398,7 @@ static void account(const SimulatedCluster &sim, const Sent &sent)
 				model += model_ms / 1e3;
 			}
 		};
-		auto model_ms = [&](size_t g, int32_t i) { return w.host.model.ms_of((int)g) * (ref.steps.T(i) == 1 ? 1 : 1 + 0.05 * ref.steps.T(i)); };
+		auto model_ms = [&](size_t g, int32_t i) { return w.host.model.ms_of((int)g, ref.steps.T(i)); };
 		Sum d;
 		double tokens = 0, period = 0, longest = 0;
 		int32_t longest_at = -1;

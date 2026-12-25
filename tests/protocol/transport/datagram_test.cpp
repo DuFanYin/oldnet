@@ -314,12 +314,12 @@ TEST(datagram_of_a_piece_alone)
 	for (const Piece &p : { piece_at(snap, value, 0), piece_at(snap, value, 4480), parity_at(snap, value, 0, 4), piece_at(weights_name(3, 9), std::vector<char>{}, 0) }) {
 		const std::vector<char> b = encode_bulk(p, group);
 		CHECK(b.size() == bulk_head_bytes + p.bytes.size() && b.size() <= datagram_bytes);
-		CHECK(decode_bulk(b, group, back) && back == p);
+		CHECK(decode_bulk(b, group, back) && back == p && begins_bulk(b, group));
 		Datagram d;
 		CHECK(!decode(b, group, d) && !decode_bulk(b, group + 1, back));
 	}
 	Datagram d = full();
-	CHECK(!decode_bulk(encode(d, group), group, back));
+	CHECK(!decode_bulk(encode(d, group), group, back) && !begins_bulk(encode(d, group), group) && !begins_bulk({}, group));
 	std::vector<char> b = encode_bulk(piece_at(snap, value, 4480), group);
 	for (size_t n : { (size_t)0, (size_t)3, bulk_head_bytes - 1 }) {
 		std::vector<char> cut(b.begin(), b.begin() + (long)n);

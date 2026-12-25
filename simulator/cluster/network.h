@@ -73,9 +73,13 @@ private:
 
 	// a stream of draws for each sending endpoint and use: one more of one does not move the others
 	std::vector<Rng> rng_net, rng_loss;
-	std::vector<char> bad;		// by endpoint: its link up in the bad state (Gilbert)
+	struct LinkState {
+		uint64_t until = 0;	// it lasts to then (0: none drawn yet)
+		bool bad = false;
+	};
+	std::vector<LinkState> link_state;	// by endpoint: its link up's (NetConfig::burst_ms)
 	Rng &stream(std::vector<Rng> &v, uint64_t salt, int e);
-	bool lost(int from);
+	bool lost(int from, uint64_t at);	// (asked of one sender's times as they go on)
 
 	struct Cut {
 		std::vector<char> a, b;	// by endpoint

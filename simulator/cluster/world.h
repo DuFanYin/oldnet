@@ -13,6 +13,7 @@
 #include "protocol/io/network.h"
 #include "protocol/io/storage.h"
 #include "protocol/base/settings.h"
+#include "protocol/transport/datagram.h"
 #include "simulator/cluster/config.h"
 #include "simulator/cluster/event_queue.h"
 
@@ -68,13 +69,16 @@ struct World {
 	// ... as its nodes and its requesters are given it: by stage, the all-reduces a step waits at and the handoff's, the
 	// tokens before a step's its rows are of, a shard's weights
 	protocol::ModelShape shape;
+	uint32_t group = 0;	// the group's identity, what its datagrams begin with
 	int own_allreduces(int g) const { return (int)shape.stages[(size_t)g].allreduces.size(); }
 	size_t handed_bytes() const { return tensor_parallel() ? host.model.handed_bytes : host.model.hidden_bytes; }
 	int n_allreduces(int shard, bool final) const;		// its own, the head's included
 	double stretch_ns(int g, int T) const;			// a stretch of compute of a step of T tokens on stage g
 	double slowest_stretch_ns(int T) const;
-	size_t kv_cache_bytes(int32_t n_past) const;
-	size_t checkpoint_most() const { return kv_cache_bytes(set.n_ctx); }	// a KV cache of every position (Settings::n_ctx)
+	bool bulk(const std::vector<char> &datagram) const { return protocol::begins_bulk(datagram, group); }
+	size_t kv_cache_bytes(int g, int32_t n_past) const;	// of a shard of stage g
+	size_t kv_cache_most(int32_t n_past) const;		// ... of the heaviest stage's
+	size_t checkpoint_most() const { return kv_cache_most(set.n_ctx); }	// a KV cache of every position (Settings::n_ctx)
 
 	World(const protocol::Layout &l, const protocol::Settings &s, const SimulationConfig &h, uint64_t seed);
 	std::function<void(Machine &)> after_event;	// after each input of a node's process: the cluster checks it (none: nothing)

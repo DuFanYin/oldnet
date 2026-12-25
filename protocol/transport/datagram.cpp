@@ -311,6 +311,11 @@ std::vector<char> encode_bulk(const Piece &p, uint32_t group)
 	return std::move(w.out);
 }
 
+bool begins_bulk(const std::vector<char> &bytes, uint32_t group)
+{
+	return Reader{ bytes }.get<uint32_t>() == bulk_identity(group);
+}
+
 bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p)
 {
 	Reader r{ bytes };

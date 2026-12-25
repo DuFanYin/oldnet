@@ -283,11 +283,11 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 	const double p_mem = sw.uniform();	// the node's 200 MiB: not with chunks of 64 (a step of 64 tokens takes more)
 	if (!given("mem-mb"))
 		o.host.device.memory = p_mem < 0.5 && !base.chunks ? 200u << 20 : 0;
-	// the packets lost, when they are, in runs (the sender's link up: Gilbert's model), of 2 to 15 on average, a third of
-	// the seeds
-	const double p_burst = sw.uniform(), burst = uni(sw, 2, 15);
-	if (!given("burst"))
-		o.net.burst = p_burst < 0.3 ? burst : 1;
+	// the packets lost, when they are, in stretches of time (the sender's link up: NetConfig::burst_ms), of 20 to 300 ms on
+	// average, as a queue full on the way or a signal faded lasts (longer is a cut), a third of the seeds
+	const double p_burst = sw.uniform(), burst = uni(sw, 20, 300);
+	if (!given("burst-ms"))
+		o.net.burst_ms = p_burst < 0.3 ? burst : 0;
 	// now and then a slow storage (its checkpoints written seconds late, lost with their process, or
 	// refused), else the given one (the device's); drawn apart, so that the draws above do not depend on it
 	Rng st(mix64((uint64_t)seed, 0x7374));
@@ -333,7 +333,7 @@ int random_runs(const SimulateOptions &base)
 		on["late"] += o.net.late > 0;
 		on["late-cb"] += o.host.bugs.forgotten_answer > 0;
 		on["mem-mb"] += o.host.device.memory > 0;
-		on["burst"] += o.net.loss > 0 && o.net.burst > 1;
+		on["burst"] += o.net.loss > 0 && o.net.burst_ms > 0;
 		on["storage-mbs"] += o.host.device.storage.mbs != base.host.device.storage.mbs;
 		on["loss"] += o.net.loss > 0;
 		on["own-bytes"] += o.host.model.own_bytes > 0;

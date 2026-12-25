@@ -1,7 +1,7 @@
 // Tests of the simulated network (simulator/cluster/network.h): the links, which queue, on datagrams sent by hand, no protocol
 // running: a receiver's link down serves datagrams in the order they reach it, not in the order they were sent; a value's
-// pieces each at their own time, each lost on its own, at random or in runs; cuts, one way or both, and who reaches whom
-// following them.
+// pieces each at their own time, each lost on its own; packets lost in stretches of time, as long for a node that seldom
+// sends as for one that always does; cuts, one way or both, and who reaches whom following them.
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -28,7 +28,7 @@ struct NetBench : EndpointProcesses {
 	EventQueue events;
 	Network net;
 	std::vector<Got> got;
-	NetBench(double jitter_ms, double loss = 0, double burst = 1) : net(layout, config(jitter_ms, loss, burst), events, *this, 1) {}
+	NetBench(double jitter_ms, double loss = 0, double burst_ms = 0) : net(layout, config(jitter_ms, loss, burst_ms), events, *this, 1) {}
 	// every node's process there and running; what comes is taken, by the tag in its first bytes
 	bool alive(int) const override { return true; }
 	bool running(int) const override { return true; }
@@ -47,12 +47,12 @@ struct NetBench : EndpointProcesses {
 				net.handle(e);
 		events.now = t;
 	}
-	static NetConfig config(double jitter_ms, double loss, double burst)
+	static NetConfig config(double jitter_ms, double loss, double burst_ms)
 	{
 		NetConfig n;
 		n.jitter_ms = jitter_ms;
 		n.loss = loss;
-		n.burst = burst;
+		n.burst_ms = burst_ms;
 		return n;
 	}
 	static std::vector<char> tagged(uint32_t tag, size_t bytes)
@@ -89,6 +89,25 @@ struct NetBench : EndpointProcesses {
 			*times += !i || got[i].t != got[i - 1].t;
 		}
 		return true;
+	}
+	// of the datagrams tagged first, first + 1, ...: those lost, and in how many runs, one after another
+	struct Lost {
+		int lost = 0, runs = 0, longest = 0;
+	};
+	Lost lost(uint32_t first, uint32_t count) const
+	{
+		std::vector<bool> came(count);
+		for (const Got &g : got)
+			if (g.tag >= first && g.tag - first < count)
+				came[g.tag - first] = true;
+		Lost l;
+		for (int run = 0; const bool c : came) {
+			run = c ? 0 : run + 1;
+			l.lost += !c;
+			l.runs += run == 1;
+			l.longest = std::max(l.longest, run);
+		}
+		return l;
 	}
 	const Got *of(uint32_t tag) const
 	{
@@ -134,28 +153,33 @@ TEST(network)
 			 "({} delivered, {}, at {} times, first {:.3f} ms, last {:.3f} ms)", want_first, want_last, n.got.size(),
 			 order ? "in order" : "NOT in order", times, first, last));
 	}
-	// 2000 pieces with 5% of IP packets lost: each piece (one packet) lost on its own; in runs of 8 on average (Gilbert's
-	// model), as many lost, but together
-	for (const double burst : { 1.0, 8.0 }) {
-		NetBench n(0, 0.05, burst);
+	// 2000 pieces with 5% of IP packets lost: each piece (one packet) lost on its own
+	{
+		NetBench n(0, 0.05);
 		n.pieces(0, 0, 1, 1, 2000, 1200);
 		n.run_until(10000000000ULL);
 		size_t times = 0;
 		const bool order = n.in_order(&times);
-		std::vector<bool> came(2001);
-		for (const Got &g : n.got)
-			came[g.tag] = true;
-		int runs = 0, lost = 0;		// the runs of pieces lost one after another, and the pieces
-		for (int i = 1; i <= 2000; i++) {
-			lost += !came[i];
-			runs += !came[i] && (i == 1 || came[i - 1]);
-		}
-		const double run = runs ? (double)lost / runs : 0;
-		const bool many = burst > 1 ? n.got.size() >= 1750 && n.got.size() <= 1990 && run > 4 : n.got.size() >= 1860 && n.got.size() <= 1940 && run < 1.5;
-		CHECK(many && order && times == n.got.size(), std::format("2000 pieces, 5% of packets lost in runs of {}: {} delivered, in order, each at its own time, lost "
-			 "runs of {} on average ({} delivered, {}, at {} times, runs of {:.2f})", burst,
-			 burst > 1 ? "1750 - 1990" : "1860 - 1940", burst > 1 ? "more than 4" : "less than 1.5", n.got.size(),
-			 order ? "in order" : "NOT in order", times, run));
+		const NetBench::Lost l = n.lost(1, 2000);
+		const double run = l.runs ? (double)l.lost / l.runs : 0;
+		CHECK(l.lost >= 60 && l.lost <= 140 && run < 1.5 && order && times == n.got.size(),
+		      std::format("2000 pieces, 5% of packets lost, each alone: 60 - 140 lost, in runs of less than 1.5 on average, the rest in order, each "
+				  "at its own time ({} lost, in runs of {:.2f}, {}, at {} times)", l.lost, run, order ? "in order" : "NOT in order", times));
+	}
+	// 5% lost in stretches of 100 ms on average. Node 0 sends every 2 ms for 600 s: as many lost, in runs of 50. Node 2 sends
+	// once a second: as many lost too, each alone, a stretch over before it sends again
+	{
+		NetBench n(0, 0.05, 100);
+		for (uint32_t i = 0; i < 300000; i++)
+			n.send(i * 2000000ULL, 0, 1, 1 + i, 100);
+		for (uint32_t i = 0; i < 6000; i++)
+			n.send(i * 1000000000ULL, 2, 3, 1000001 + i, 100);
+		n.run_until(6001000000000ULL);
+		const NetBench::Lost busy = n.lost(1, 300000), seldom = n.lost(1000001, 6000);
+		const double share = busy.lost / 300000.0, ms = busy.runs ? 2.0 * busy.lost / busy.runs : 0, alone = seldom.lost / 6000.0;
+		CHECK(share > 0.038 && share < 0.062 && ms > 80 && ms < 120, std::format("a node that always sends: {:.3f} lost, {:.0f} ms at a time", share, ms));
+		CHECK(alone > 0.038 && alone < 0.062 && seldom.longest <= 3,
+		      std::format("a node that sends once a second: {:.3f} lost, {} one after another at the most", alone, seldom.longest));
 	}
 	// Cuts: node 0 cut from node 1 one way, a datagram each way: 1 to 0 comes, 0 to 1 does not. Node 0 cut from the rest:
 	// it reaches nobody, and who reaches whom follows (the sets kept are made again); healed, it reaches all again

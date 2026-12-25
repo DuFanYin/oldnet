@@ -14,9 +14,11 @@ World::World(const Layout &l, const Settings &s, const SimulationConfig &h, uint
 	: layout(l), set(s), host(h), seed(seed_)
 {
 	const FakeModel &m = host.model;
-	if ((!m.stage_allreduces.empty() && (int)m.stage_allreduces.size() != layout.G) || (!m.stage_ms.empty() && (int)m.stage_ms.size() != layout.G))
-		throw std::invalid_argument(std::format("the model's profile is of {} stages, the layout has {}",
-							std::max(m.stage_allreduces.size(), m.stage_ms.size()), layout.G));
+	for (const size_t n : { m.stage_allreduces.size(), m.stage_ms.size(), m.checkpoint_bytes.size(), m.checkpoint_position_bytes.size() })
+		if (n != 0 && (int)n != layout.G)
+			throw std::invalid_argument(std::format("the model's profile is of {} stages, the layout has {}", n, layout.G));
+	if (m.checkpoint_bytes.size() != m.checkpoint_position_bytes.size())
+		throw std::invalid_argument("the model's profile: checkpoint_bytes and checkpoint_position_bytes go together");
 	const size_t own = std::min(m.own_bytes, m.partial_bytes);
 	shape = protocol::ModelShape(layout.G);
 	for (int g = 0; g < layout.G; g++) {
@@ -31,6 +33,7 @@ World::World(const Layout &l, const Settings &s, const SimulationConfig &h, uint
 		s.shard_bytes = (uint64_t)(m.shard_mb * 1e6);
 		s.tables_bytes = layout.reads_tables(g) ? (uint64_t)(m.tables_mb * 1e6) : 0;
 	}
+	group = group_identity(layout, terms_of(set, shape), timing_of(set));
 }
 
 void World::log(const std::string &line)
@@ -53,11 +56,11 @@ int World::n_allreduces(int shard, bool final) const
 }
 
 // a step is a stretch of compute before each of its all-reduces (the handoff's too) and one more, together the stage's time
-// a token, 5% longer a token for more (the test constants: allreduces + 1 stretches, whatever the layout)
+// for its tokens (the test constants: allreduces + 1 stretches, whatever the layout)
 double World::stretch_ns(int g, int T) const
 {
 	const int n = host.model.stage_allreduces.empty() ? host.model.allreduces : own_allreduces(g) + (hands_off(g) ? 1 : 0);
-	return host.model.ms_of(g) * 1e6 / (n + 1) * (T == 1 ? 1 : 1 + 0.05 * T);
+	return host.model.ms_of(g, T) * 1e6 / (n + 1);
 }
 
 double World::slowest_stretch_ns(int T) const
@@ -68,10 +71,20 @@ double World::slowest_stretch_ns(int T) const
 	return s;
 }
 
-size_t World::kv_cache_bytes(int32_t n_past) const
+size_t World::kv_cache_bytes(int g, int32_t n_past) const
 {
 	const FakeModel &m = host.model;
+	if (!m.tiny && !m.checkpoint_bytes.empty())
+		return m.checkpoint_bytes[(size_t)g] + m.checkpoint_position_bytes[(size_t)g] * (size_t)n_past;
 	return 16 + (m.tiny ? 0 : (size_t)((m.kv_cache_mb + m.kv_cache_attn_mb * n_past / m.kv_cache_pos) * 1e6));
+}
+
+size_t World::kv_cache_most(int32_t n_past) const
+{
+	size_t most = 0;
+	for (int g = 0; g < layout.G; g++)
+		most = std::max(most, kv_cache_bytes(g, n_past));
+	return most;
 }
 
 }	// namespace simulator

@@ -65,6 +65,7 @@ struct KvCache {
 	// state has used it: of the tensors with a cell a row, the first n_past cells (kv_cache.cpp). A
 	// node of 224 shards with an attention layer: 268 KiB and 1344 bytes a position used, not 2.95 MiB.
 	void save(std::vector<char> &out) const;
+	size_t saved_bytes(int n_past) const;	// ... how many they are of n_past positions, a token each (its data need not be there)
 	bool fits(const char *data, size_t n) const;	// bytes save() made of a KV cache like this one
 	void load(const char *data, size_t n);		// dies unless they fit
 	static int32_t n_past_of(const char *data, size_t n);	// -1: not a KV cache's bytes

@@ -19,12 +19,12 @@ ROOT = Path(__file__).resolve().parent.parent
 COPIES = (1, 3, 5)
 GROWTH_MOST = 1.5	# from the fewest nodes to the most
 POLL_MS = 1000
-# protocol-cost at the most: an input's instructions, a message M (device D), a tick T (device D), a call C
-# (device D), a link call L (device D); on a device's core X ms at the most
+# protocol-cost at the most: an input's instructions, a message M (device D), a piece alone P (device D),
+# a tick T (device D), a call C (device D), a link call L (device D); on a device's core X ms at the most
 ONE = r"(\d+) \(device (-?\d+)\)"
-MOST = re.compile(rf"^protocol-cost at the most: an input's instructions, a message {ONE}, a tick {ONE}, a call {ONE}, "
-                  rf"a link call {ONE}; on a device's core ([\d.]+) ms at the most", re.M)
-KINDS = ("message", "tick", "call", "link call")
+MOST = re.compile(rf"^protocol-cost at the most: an input's instructions, a message {ONE}, a piece alone {ONE}, "
+                  rf"a tick {ONE}, a call {ONE}, a link call {ONE}; on a device's core ([\d.]+) ms at the most", re.M)
+KINDS = ("message", "piece alone", "tick", "call", "link call")
 
 
 def run(simulate, out, k):
@@ -38,7 +38,7 @@ def run(simulate, out, k):
     if not m:
         return nodes, None
     g = m.groups()
-    return nodes, ({k: (int(g[2 * i]), int(g[2 * i + 1])) for i, k in enumerate(KINDS)}, float(g[8]))
+    return nodes, ({k: (int(g[2 * i]), int(g[2 * i + 1])) for i, k in enumerate(KINDS)}, float(g[2 * len(KINDS)]))
 
 
 def main(simulate, out):

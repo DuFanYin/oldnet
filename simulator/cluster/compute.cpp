@@ -20,10 +20,10 @@ using namespace protocol;
 namespace simulator {
 
 // A KV cache's bytes, as a snapshot or a checkpoint carries them: its hash, its shard and position, then its
-// real size (FakeModel::kv_cache_mb); 16 bytes with tiny
+// real size (World::kv_cache_bytes); 16 bytes with tiny
 std::vector<char> FakeCompute::kv_cache_blob(int q, const FakeKvCache &kv) const
 {
-	std::vector<char> blob(w.kv_cache_bytes(kv.n_past), 0);
+	std::vector<char> blob(w.kv_cache_bytes(w.layout.stage(q), kv.n_past), 0);
 	const int32_t s = q, n = kv.n_past;
 	memcpy(blob.data(), &kv.hash, 8);
 	memcpy(blob.data() + 8, &s, 4);
@@ -165,7 +165,7 @@ void FakeCompute::schedule()
 	// a copy: its bytes read and written at the device's memory bandwidth, as the runtime charges it (device/memory.h)
 	const uint64_t dt = r.cut ? r.left
 			    : r.copy ? device::roofline(0, 0, device::copied(r.copy_bytes), w.host.device.gbs)
-				     : (uint64_t)((r.head ? w.host.model.head_ms * 1e6 : stretches * w.stretch_ns(g, r.job.T)) * (w.slow.empty() ? 1.0 : w.slow[m.id]));
+				     : (uint64_t)((r.head || r.head_rows ? w.host.model.head_ms * 1e6 : stretches * w.stretch_ns(g, r.job.T)) * (w.slow.empty() ? 1.0 : w.slow[m.id]));
 	r.cut = false;
 	m.core.low_from(w.queue.now);
 	piece_start = w.queue.now;
@@ -216,33 +216,44 @@ void FakeCompute::stretch_done(uint32_t run_no, uint64_t step_no, uint64_t stret
 		return;
 	}
 	FakeStep &r = it->second;
+	const uint32_t kv_cache_version = r.job.kv_cache_version, epoch = load_epoch;
+	const int32_t step = r.job.step;
+	const bool own_done = r.allreduces_done >= w.own_allreduces(w.layout.stage(shard));
+	if (own_done && w.layout.last_stage(shard) && r.job.final && !r.head_rows) {
+		// the last stage's layers done: the head's input to the protocol at once (every other shard's rows take it), then
+		// this shard's rows of it, as the runtime's compute goes on
+		r.head_rows = r.ready = true;
+		if (w.layout.S > 1)
+			m.answer([this, epoch, run_no, kv_cache_version, step,
+				  input = simulator::bytes(simulator::head_input(r.acc), w.host.model.head_in_bytes)](Node &k) mutable {
+				k.input(m.clock(), Computed::hidden({ epoch, run_no, kv_cache_version, step }, std::move(input)));
+			});
+		schedule();
+		return;
+	}
 	if (r.allreduces_done >= w.n_allreduces(shard, r.job.final)) {
 		finish(run_no);
 		schedule();
 		return;
 	}
-	std::vector<char> partial, input;
-	if (r.allreduces_done < w.own_allreduces(w.layout.stage(shard))) {	// this shard's partial sum: what any node of the shard would give
+	std::vector<char> partial;
+	if (!own_done) {	// this shard's partial sum: what any node of the shard would give
 		const AllreduceBytes &b = w.shape.stages[(size_t)w.layout.stage(shard)].allreduces[(size_t)r.allreduces_done];
 		r.own = b.own * r.job.T;
 		partial = simulator::partial_value(simulator::partial(kv_caches[run_no].hash, r.acc, r.allreduces_done), (b.own + b.added) * r.job.T,
 					       r.own, w.layout.P);
 		r.allreduce = (uint32_t)r.allreduces_done;
-	} else {		// the head: its input, then the best token of this shard's rows of it, all its own
+	} else {		// the head: the best token of this shard's rows of it, all its own
 		r.own = 8;
-		input = simulator::bytes(simulator::head_input(r.acc), w.host.model.head_in_bytes);
-		partial = argmax_bytes(simulator::head(simulator::digest(input), shard, w.layout.S, w.host.model.vocab));
+		partial = argmax_bytes(simulator::head(simulator::digest_of_bytes(simulator::head_input(r.acc), w.host.model.head_in_bytes), shard,
+						       w.layout.S, w.host.model.vocab));
 		r.allreduce = head_round;
 	}
 	r.allreduces_done++;
-	const uint32_t allreduce = r.allreduce, kv_cache_version = r.job.kv_cache_version, epoch = load_epoch;
-	const int32_t step = r.job.step;
+	const uint32_t allreduce = r.allreduce;
 	r.waiting = true;
 	r.wait_from = w.queue.now;
-	m.answer([this, epoch, run_no, kv_cache_version, step, allreduce, own = r.own, partial = std::move(partial),
-		  input = std::move(input)](Node &k) mutable {
-		if (allreduce == head_round)
-			k.input(m.clock(), Computed::hidden({ epoch, run_no, kv_cache_version, step }, std::move(input)));
+	m.answer([this, epoch, run_no, kv_cache_version, step, allreduce, own = r.own, partial = std::move(partial)](Node &k) mutable {
 		k.input(m.clock(), Computed::partial({ epoch, run_no, kv_cache_version, step }, allreduce, std::move(partial), own));
 	});
 	schedule();
@@ -486,7 +497,7 @@ void FakeCompute::snapshot(const RunId &run, uint32_t kv_cache_version)
 			 steps.count(run_no) ? "while a step of it is being computed" : "without its shard loaded"));
 	}
 	auto at = kv_caches.find(run_no);
-	copy(run, kv_cache_version, 1, w.kv_cache_bytes(at == kv_caches.end() ? 0 : at->second.n_past));
+	copy(run, kv_cache_version, 1, w.kv_cache_bytes(w.layout.stage(shard), at == kv_caches.end() ? 0 : at->second.n_past));
 }
 
 // a KV cache put in place, the CPU taken to copy it in before the request's next step: bytes that are not a KV cache of

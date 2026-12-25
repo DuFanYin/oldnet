@@ -141,6 +141,7 @@ constexpr uint32_t bulk_identity(uint32_t group) { return group ^ 0x6b6c7562; }
 constexpr size_t bulk_head_bytes = 4 + name_bytes + 9;
 std::vector<char> encode_bulk(const Piece &p, uint32_t group);
 bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p);	// false: no such datagram of the group's
+bool begins_bulk(const std::vector<char> &bytes, uint32_t group);	// begins as one: what a simulation charges it by
 
 // ... of a datagram with no section, no ask and no node told of (the group, from, the stamps, self, wish, the counts;
 // a piece's own: its name, offset, total and size); of what a node tells of a storage that is not as the layout has it

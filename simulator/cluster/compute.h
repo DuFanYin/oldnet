@@ -34,6 +34,7 @@ struct FakeComputeData {
 		bool ready = false;	// wants the CPU
 		bool waiting = false;	// at an all-reduce
 		bool begun = false;
+		bool head_rows = false;	// the last stage's final step: its layers done and the head's input given, its rows of it next
 		bool cut = false;	// its stretch cut short by a step to go first: left ns of it to compute
 		uint64_t left = 0;
 		int32_t token = protocol::no_token;

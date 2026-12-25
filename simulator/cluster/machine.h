@@ -42,8 +42,9 @@ struct Machine {
 
 	// its one core (device/core.h): the protocol's and the kernel's work charged first, the compute after; each input of
 	// its protocol begins once the work before it is done, in the order they came
-	enum class Input : uint8_t { message, tick, call, link };	// (link: the call its node asks for its link up, link_wanted)
-	static constexpr int inputs = 4;
+	// (bulk: a message that is a piece alone, World::bulk; link: the call its node asks for its link up, link_wanted)
+	enum class Input : uint8_t { message, bulk, tick, call, link };
+	static constexpr int inputs = 5;
 	struct Pending {
 		Input kind;
 		int from = 0;			// a datagram's sender
@@ -80,16 +81,17 @@ struct Machine {
 	}
 	// its core's high work over its lives, ns; and the inputs that waited for the core: how many, how long in all and at the most
 	uint64_t core_charged = 0, waited_n = 0, waited_ns = 0, waited_most = 0;
-	uint64_t sends(size_t n);	// n datagrams' work: when the first has left
+	uint64_t sends(bool bulk);	// a datagram's work (bulk: World::bulk): when it has left
 	void core_anew();
 	void drain_core();
 
 	// The protocol's own work on this device when World::counters counts it: from each input to the protocol until it
-	// returns, by its kind (a message, a tick, a call: the compute's and the storage's answers), but what the protocol asks
+	// returns, by its kind (Input; a call: the compute's and the storage's answers), but what the protocol asks
 	// of the simulation meanwhile (sending, the compute side, the storage, the log), which is charged its own way.
 	// InProtocol around the protocol's code, Outside around the simulation's it calls.
 	struct Work {
 		uint64_t instructions = 0, cycles = 0, inputs = 0;
+		uint64_t given = 0;	// the bulk datagrams sent in them
 		uint64_t most = 0;	// one input's instructions at the most
 	};
 	Work work[inputs];	// by Input

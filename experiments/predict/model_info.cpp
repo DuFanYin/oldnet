@@ -17,11 +17,12 @@
 //                                                   stage's first layer but the first's)
 //   model-info --sim-profile <model.gguf> G P [--division F1,F2,..] [--n-ctx N] [--store C]
 //                                                   the model on that layout as the simulator takes it (simulate
-//                                                   --profile): by stage a decode step's time and its all-reduces;
-//                                                   what a stage hands on, the handoff, the head, a KV cache, a shard's
-//                                                   load and its bytes, the tables' rows (not the protocol's work an input,
-//                                                   work_*: the simulation counts that on the layout, simulate
-//                                                   --protocol-cost, and its profile takes it too)
+//                                                   --profile): by stage what a step of one token reads of its
+//                                                   weights and its all-reduces; what a stage hands on, the handoff, the head,
+//                                                   a checkpoint by stage, a shard's load and its bytes, the tables' rows. Its
+//                                                   profile takes what is measured too: what a step's ops take beyond the
+//                                                   reading and each token more of it (stage_ops_ms, stage_token_ms: pad-bench);
+//                                                   the protocol's work an input (work_*: simulate --protocol-cost)
 //   model-info --model-data <model.gguf> G P [--n-ctx N] [--set chunk_len=N]
 //                                                   the planning's data of the model on that layout (planning/model_data.h),
 //                                                   as a simulation reads it (simulate --model-data)
@@ -52,6 +53,7 @@
 #include "model/costs/layer_costs.h"
 #include "model/costs/splits.h"
 #include "model/gguf_model.h"
+#include "model/kv_cache.h"
 #include "model/model.h"
 #include "model/run/runner.h"
 #include "runtime/node/budget.h"
@@ -110,12 +112,13 @@ static double token_ms(const Hparams &hp, const ModelBudget &b, int P, const Spe
 }
 
 // A layout's model for the simulator (simulate --profile, simulator/cluster/config.h's FakeModel), as the network's cost rule
-// reckons it: by stage, a decode step's time, its memory reading what a token reads of it but its rows of the head, which a
-// node of a stage before the last computes apart (head_ms), and the all-reduces it waits at (StagePlan::allreduces: their
-// own bytes and those added, a token); what a stage hands on (with several nodes a layer, but the handoff's sum), a
-// partial sum of the handoff, the head's input; a KV cache at the longest context, the heaviest stage's, all of it taken to
-// grow with the positions; a shard's load from the device's storage and its bytes there (what a node pulls of the nodes
-// that hold it), the heaviest stage's weights; the tables' rows a token. The process's memory is not modelled: a run of it watches none
+// reckons it: by stage, a step of one token's time, its memory reading what a token reads of it but its rows of the head, which
+// every node computes apart (head_ms), and the all-reduces it waits at (StagePlan::allreduces: their own bytes and those
+// added, a token); what a stage hands on (with several nodes a layer, but the handoff's sum), a partial sum of the
+// handoff, the head's input; by stage, a checkpoint's bytes whatever its positions (the recurrent layers' state, the PLE
+// history, the head) and those each position adds (KvCache::saved_bytes); a shard's load from the device's storage and
+// its bytes there (what a node pulls of the nodes that hold it), the heaviest stage's weights; the tables' rows a token.
+// The process's memory is not modelled: a run of it watches none
 static void sim_profile(const GgufModel &g, const Hparams &hp, const ModelBudget &b, const Layout &l, const device::NetworkSpec &net,
 			const Settings &set, const device::DeviceSpec &dev)
 {
@@ -126,14 +129,21 @@ static void sim_profile(const GgufModel &g, const Hparams &hp, const ModelBudget
 	std::println("stages {}", l.G);
 	std::string ms;
 	double most = 0;
-	uint64_t kv = 0, held = 0;
+	uint64_t held = 0;
+	std::string fixed, position;
 	for (const NodeBudget &n : b.node) {
-		const double t = read_ms(v, n.stage.read - (n.last < hp.n_layer - 1 ? c.head_rows.read : 0));
+		const double t = read_ms(v, n.stage.read - c.head_rows.read);
 		ms += std::format("{}{:.3f}", ms.empty() ? "" : ",", t);
 		most = std::max(most, t);
 		for (const AllreduceSpec &a : stage_plan(hp, l.P, b.splits, n.first, n.last, true).allreduces)
 			std::println("allreduce {} {} {}", n.g, a.own * sizeof(float), a.added * sizeof(float));
-		kv = std::max(kv, n.stage.kv_cache);
+		Model m;
+		m.describe(g, ShardSpec{ n.first, n.last, 0, 0, l.P, 0, b.splits });
+		KvCache kv;
+		kv.init(m, nullptr, n_ctx);
+		const size_t none = kv.saved_bytes(0);
+		fixed += std::format("{}{}", fixed.empty() ? "" : ",", none);
+		position += std::format("{}{}", position.empty() ? "" : ",", (kv.saved_bytes(n_ctx) - none) / (size_t)n_ctx);
 		held = std::max(held, n.stage.held);
 	}
 	std::println("stage_ms {}", ms);
@@ -141,7 +151,7 @@ static void sim_profile(const GgufModel &g, const Hparams &hp, const ModelBudget
 	std::println("head_ms {:.3f}", read_ms(v, c.head_rows.read));
 	std::println("hidden_bytes {}\nhanded_bytes {}\npartial_bytes {}\nhead_in_bytes {}\nvocab {}", c.hand_token, c.hand_token,
 		     c.handoff_token, c.embd_token, hp.n_vocab);
-	std::println("kv_cache_mb 0\nkv_cache_attn_mb {:.3f}\nkv_cache_pos {}", kv / 1e6, n_ctx);
+	std::println("checkpoint_bytes {}\ncheckpoint_position_bytes {}", fixed, position);
 	std::println("load_ms {:.0f}\nshard_mb {:.3f}", dev.storage.ns(1, held) / 1e6, held / 1e6);
 	// a token's rows of each table, a read a row (the PLE table's ple_heads), and the tokens before a step's its PLE rows are of
 	std::println("rows_embd 1\nrow_embd_bytes {}\nrows_ple {}\nrow_ple_bytes {}\nrows_history {}", c.rows_raw_embd,
