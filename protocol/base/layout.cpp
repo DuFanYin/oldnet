@@ -64,13 +64,14 @@ Layout block_layout(int G, int P, int N, int c)
 {
 	if (c > 32)	// (a node tells which of them its storage lacks in as many bits: OffLayout)
 		throw std::invalid_argument(std::format("a storage of {} shards: 32 at most", c));
+	if (G * P > shards_most)
+		throw std::invalid_argument(std::format("{} shards: {} at most", G * P, shards_most));
 	Layout layout;
 	layout.G = G;
 	layout.P = P;
 	layout.S = G * P;
 	layout.N = N;
 	layout.store = c;
-	layout.store_cap = c + 2;
 	const std::vector<int> starts = block_starts(layout.S, c);
 	std::vector<int> block_of(layout.S);
 	for (size_t b = 0; b + 1 < starts.size(); b++)

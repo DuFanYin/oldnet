@@ -163,7 +163,7 @@ struct Closure {
 	}
 
 	// what node x's storage holds, where that is not as the layout has it (one fill() put there: no storage's)
-	OffLayout storage(int x) const { return x < layout.N ? sim.nodes[(size_t)x].store.said(layout, x, on[(size_t)x]) : OffLayout{}; }
+	OffLayout storage(int x) const { return x < layout.N ? sim.nodes[(size_t)x].store.said(layout, x) : OffLayout{}; }
 	// ... as its own steps go by it: the tables as they were when its weights were loaded (Residence::as_loaded)
 	OffLayout as_loaded(int x) const
 	{

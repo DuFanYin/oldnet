@@ -38,8 +38,9 @@ struct Oracle final : Watcher {
 	void second() override;
 
 	// A recomputation of a request that could have gone on: the attempt it ended gets to the last step with what there
-	// was (GroundTruth::reach). just: a fault began or ended so lately (a timeout and two poll periods) that what the
-	// coordinator had heard may be of before it; else a problem
+	// was (GroundTruth::reach). just: a fault is in effect still (a cut not healed, a node stopped: what there is
+	// counts nodes the coordinator cannot reach), or one began or ended so lately (a timeout and three poll periods)
+	// that what the coordinator had heard may be of before it; else a problem
 	struct Needless {
 		uint64_t t;
 		uint32_t request, attempt;	// the one begun
@@ -65,7 +66,8 @@ struct Oracle final : Watcher {
 	// (SimulatedCluster::last_fault: one began or ended) and the judgements the model counts as faults, as the
 	// coordinator that begins an attempt makes them: a node it takes as absent (DeclareFailed; Misjudge, when the node is
 	// up), and a node taking the role over while another holds it (EarlyTakeOver). An attempt begun is one recomputation,
-	// whichever coordinator begins it first
+	// whichever coordinator begins it first. A storage emptied after it was asked what it holds, and before the attempt
+	// that starts by its answer begins, counts as emptied after that attempt (StartGone: start_gone)
 	struct Again {
 		uint64_t t, fault;	// when, and the last fault before it
 		uint32_t request;
@@ -96,7 +98,8 @@ private:
 	std::map<uint32_t, std::pair<uint64_t, std::set<uint32_t>>> since_fault;	// by request: the last fault, the attempts since
 	std::map<int, uint64_t> role_since;	// the nodes that hold a coordinator's role: since when
 	uint64_t fault_of(int c) const;	// the last fault, as coordinator c begins an attempt
-	void attempt_begun(int c, uint32_t request, uint32_t attempt);
+	void attempt_begun(int c, uint32_t request, uint32_t attempt, bool gone);
+	bool start_gone(int c, const protocol::Told &told, uint64_t asking_since) const;
 	void left(int n, const NodeSays &before, int lane);	// a node left its shard, or dropped a lane's KV cache of it: NoMove
 };
 

@@ -37,9 +37,6 @@ public:
 
 	int32_t works_from(const LaneRecord &r) const { return protocol::works_from(r, told); }	// WorksFrom (graph.h)
 	int32_t progress(int32_t q) const;		// ShardProgress
-	bool to_come(int32_t q, int32_t i) const { return progress(q) < i; }	// ToCome
-	bool goes_on(int32_t q, const LaneRecord &r) const { return graph.goes_on(q, r.attempt, r.cache, told, K); }	// GoesOn, of a node on shard q
-	bool will_make(int32_t q, int32_t i) const;	// WillMake
 	int32_t lowest() const;				// LowestProgress
 	bool stalled(int32_t q) const;			// Stalled
 	// Advance: what the believed nodes' storages hold of the request's checkpoints after the completed one, their tokens
@@ -68,20 +65,7 @@ public:
 
 private:
 	std::vector<std::vector<Believed>> serving_;	// by shard: the believed nodes on it
-	// the believed nodes that hold what they made with a KV cache they let go of (LaneRecord::made): wherever they are
-	// now, what they made counts as held (HeldBelieved; the spec's Assign leaves a node its values)
-	std::vector<Believed> made_before_;
-	bool stage_made(int g, int32_t i) const;	// a believed node made step i of stage g and keeps its values
-	bool handoff_part_held(int32_t q, int32_t i) const;
-	bool token_held(int32_t i) const;
-	bool handed_lost(int g, int32_t i) const;	// HandedLost
-	bool handoff_lost(int g, int32_t i) const;	// SumLost of the handoff
-	bool input_lost(int g, int32_t i) const;	// InputLost
-	bool can_progress_from(int32_t q, int32_t j) const;	// CanProgressFrom
 	bool stored_believed(int32_t q, int32_t k) const;	// StoredBelieved
-	bool can_progress(const Believed &n, int32_t i0) const;	// NodeCanProgress
-	bool output_used(int g, int32_t i) const;	// OutputUsed
-	bool must_make(int32_t q, int32_t i) const;	// MustMake
 };
 
 }	// namespace protocol

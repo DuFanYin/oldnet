@@ -61,85 +61,31 @@ struct World {
 
 }	// namespace
 
-// a shard is stalled only when none of its nodes can progress toward the first step it must make
+// a shard is stalled once every node believed on it follows the attempt and says itself that it is stuck
 TEST(rules_stalled)
 {
 	const World w;
-	CHECK(w.steps.M() == 1 && w.steps.L() == 5);
-	// node 3 is two steps behind node 1, its next step's input gone (one step kept): node 1 goes on, nothing stalls
-	const View all = w.view({ w.on(0, 0, 3), w.on(2, 0, 3), w.on(1, 1, 2), w.on(3, 1, 0) });
-	CHECK(all.progress(0) == 3 && all.progress(1) == 2 && all.lowest() == 2);
-	CHECK(!all.stalled(0) && !all.stalled(1));
-	// node 1 gone: the requester has the tokens of steps 0 to 2, so shard 1 must make step 3, past its progress (0);
-	// node 3 cannot, the step after its KV cache's input lost: stalled. So is shard 0: what shard 1 takes of it next,
-	// step 1's, is out of its retention and behind its nodes' KV caches
-	const View left = w.view({ w.on(0, 0, 3), w.on(2, 0, 3), w.on(3, 1, 0) });
-	CHECK(left.progress(1) == 0 && left.stalled(1) && left.stalled(0));
+	auto a = w.on(1, 1, 2), b = w.on(3, 1, 0);
+	// one of the shard's two says so: the other goes on, nothing stalls
+	b.lane.stuck = true;
+	CHECK(!w.view({ w.on(0, 0, 3), a, b }).stalled(1));
+	// both: stalled, and that shard alone
+	a.lane.stuck = true;
+	CHECK(w.view({ w.on(0, 0, 3), a, b }).stalled(1) && !w.view({ w.on(0, 0, 3), a, b }).stalled(0));
 	// ... not while a node of the shard follows another attempt (it is told the attempt first)
-	auto behind = w.on(3, 1, 0);
+	auto behind = b;
 	behind.lane.attempt = Attempt{ 0, EMPTY };
-	CHECK(!w.view({ w.on(0, 0, 3), w.on(2, 0, 3), behind }).stalled(1));
+	CHECK(!w.view({ a, behind }).stalled(1));
 	// ... nor once the request is done, nor of a shard no node serves (Assign's)
 	World done;
 	done.told.done = true;
-	CHECK(!done.view({ w.on(0, 0, 3), w.on(2, 0, 3), w.on(3, 1, 0) }).stalled(1));
-	CHECK(!w.view({ w.on(0, 0, 3), w.on(2, 0, 3) }).stalled(1));
+	CHECK(!done.view({ a, b }).stalled(1));
+	CHECK(!w.view({ w.on(0, 0, 3) }).stalled(1));
 	// a node holding the coordinator's role serves no shard
-	auto role = w.on(1, 1, 2);
+	auto role = a;
+	role.lane.stuck = false;
 	role.self.role = true;
-	CHECK(w.view({ w.on(0, 0, 3), w.on(2, 0, 3), role, w.on(3, 1, 0) }).stalled(1));
-}
-
-// Whether a value will be made is asked of each node's record by itself. Node 0 took node 2's KV cache after step 3 and
-// made none of the steps up to it; node 2's record is the older, and says step 2. Step 3 of stage 0, which node 1 takes
-// next, is not lost: by its own record node 2 is still to make it. (By the shard's progress alone, 3, it would be lost,
-// and shard 1 stalled.) Lost once every node of the shard is past it holding nothing of it, or the only one before it
-// is left behind by the low watermark
-TEST(rules_will_make_by_node)
-{
-	const World w;
-	auto took = w.on(0, 0, 3);
-	took.lane.since = 3;
-	const View v = w.view({ took, w.on(2, 0, 2), w.on(1, 1, 2) });
-	CHECK(v.progress(0) == 3 && !v.to_come(0, 3) && v.to_come(1, 3) && v.will_make(0, 3));
-	CHECK(!v.stalled(0) && !v.stalled(1));
-	const View made = w.view({ took, w.on(2, 0, 3), w.on(1, 1, 2) });	// node 2 heard at step 3, which it made: it holds it
-	CHECK(!made.will_make(0, 3) && !made.stalled(1));
-	auto took_too = w.on(2, 0, 3);
-	took_too.lane.since = 3;
-	const View none = w.view({ took, took_too, w.on(1, 1, 2) });
-	CHECK(!none.will_make(0, 3) && none.stalled(1));
-	// node 2 two steps behind the low watermark, one kept: on stage 0, of one shard, its step takes tokens alone, which
-	// are kept for good; it goes on, and what it is to make is not lost
-	const View behind = w.view({ took, w.on(2, 0, 0), w.on(1, 1, 2) });
-	CHECK(behind.goes_on(0, w.on(2, 0, 0).lane) && behind.will_make(0, 3) && !behind.stalled(1));
-	// a node of the next stage as far behind takes what stage 0 hands on, which is kept no more: it does not go on
-	CHECK(!behind.goes_on(1, w.on(3, 1, 0).lane) && behind.goes_on(1, w.on(3, 1, 1).lane));
-	// a shard no node serves: the node assigned to it works from the attempt's start
-	CHECK(w.view({ w.on(1, 1, 2) }).will_make(0, 0) && w.view({ w.on(1, 1, 2) }).will_make(0, 3));
-}
-
-// What a node made stays with it when it lets go of its KV cache (the spec's Assign leaves a node its values), and is
-// held wherever the node is now. Node 2 made steps 2 and 3 on shard 0 and was put on shard 1; node 0 took a KV cache
-// after step 3 and made neither. Step 3 of stage 0, which node 1 takes next, is held, by node 2: nothing stalls. Had
-// node 2 brought nothing, it would be lost, and shard 1 stalled: one recomputation more
-TEST(rules_made_before_is_held)
-{
-	const World w;
-	auto took = w.on(0, 0, 3);
-	took.lane.since = 3;
-	auto moved = w.on(2, 1, NONE);
-	CHECK(w.view({ took, moved, w.on(1, 1, 2) }).stalled(1));
-	moved.lane.made = { Made{ 0, 1, 3 } };
-	const View v = w.view({ took, moved, w.on(1, 1, 2) });
-	CHECK(!v.stalled(1) && !v.stalled(0));
-	// ... holding the coordinator's role as well
-	moved.self.role = true;
-	CHECK(!w.view({ took, moved, w.on(1, 1, 2) }).stalled(1));
-	// ... but a step the low watermark has left the retention behind
-	World later;
-	later.told.watermark = 4;
-	CHECK(later.view({ took, moved, w.on(1, 1, 2) }).stalled(1));
+	CHECK(w.view({ role, b }).stalled(1));
 }
 
 // the checkpoint the coordinator names to be completed next: the latest every shard's storage holds, after the completed

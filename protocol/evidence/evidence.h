@@ -82,14 +82,16 @@ public:
 	// What a node keeps here at most, as its budget counts it (Node::held_most): of each endpoint it heard of, its entry
 	// in the map and its place among the times at which what is believed of one is looked at again (a set's: turned);
 	// of each lane of it, what it is told and its record (Heard) and, a node's, the checkpoints the record tells of
-	// (stored_most of them at most) and what it made before it let go of a KV cache (made_most at most). Of every
-	// node, and of the requesters it keeps the word of (Terms::requesters_heard), each of one request
-	static constexpr uint64_t entry_held = 192 + 8 + 48, heard_held = 184, stored_held = 8, made_held = 12;
-	static_assert(sizeof(Heard) <= heard_held);
+	// (stored_most of them at most) and what it made before it let go of a KV cache (made_most at most); of the
+	// weights its storage holds besides the layout's, a bit a shard. Of every node, and of the requesters it keeps the
+	// word of (Terms::requesters_heard), each of one request
+	static constexpr uint64_t entry_held = 208 + 8 + 48, heard_held = 184, stored_held = 8, made_held = 12;
+	static_assert(sizeof(Entry) <= 208 && sizeof(Heard) <= heard_held);
 	static uint64_t held_most(const Layout &layout, const Terms &t)
 	{
 		const uint64_t heard_node = heard_held + stored_held * stored_most(layout, t.request) + made_held * made_most;
-		return (uint64_t)layout.N * (entry_held + (uint64_t)t.lanes * heard_node) + (uint64_t)t.requesters_heard * (entry_held + heard_held);
+		const uint64_t weights = ((uint64_t)layout.S + 7) / 8;
+		return (uint64_t)layout.N * (entry_held + weights + (uint64_t)t.lanes * heard_node) + (uint64_t)t.requesters_heard * (entry_held + heard_held);
 	}
 
 	// d's echo as this endpoint takes it: of its life, else none (of an earlier life, it was on its way since the process
@@ -140,6 +142,25 @@ public:
 		const Heard *h = fresh_said(x, lane, now);
 		return !h ? nullptr : h->told.admission == a ? &h->rec : &at_start;
 	}
+	// the life node x was last heard in: what it said or gave in one before says nothing of what it has in this one
+	Life life_heard(int32_t x) const
+	{
+		auto it = seen.find(x);
+		return it == seen.end() ? Life{} : it->second.theirs.life;
+	}
+	// what node x answered of a lane to what was asked of it after `since` (none: nothing yet). An answer stands however
+	// long ago it was heard, until the node is heard to have started again: what it said then was of its life before.
+	// So whoever waits for the answers of many nodes, asked one after the other, has them all in the end; that they
+	// are all fresh at one time it might never have
+	const Heard *answered(int32_t x, int lane, uint64_t since) const
+	{
+		auto it = seen.find(x);
+		if (it == seen.end())
+			return nullptr;
+		const Entry &e = it->second;
+		const size_t k = x < nodes ? (size_t)lane : 0;
+		return k < e.said.size() && e.said[k].echo > since && e.said[k].stamp.life == e.theirs.life ? &e.said[k] : nullptr;
+	}
 	// every node but `but` is absent or fresh: asked, each has given its answer (settled), and of the lane (settled_on)
 	bool settled(int32_t but, uint64_t now) const
 	{
@@ -148,6 +169,15 @@ public:
 	bool settled_on(int lane, int32_t but, uint64_t now) const
 	{
 		return all_nodes(but, now, [&](int32_t x, const Entry &e) { return fresh_said(x, e, lane, now) != nullptr; });
+	}
+	// ... each having said of the lane after it heard a datagram of this node's later than `stamp`: its answer to what
+	// was asked since (settled_since)
+	bool settled_since(int lane, int32_t but, uint64_t now, uint64_t stamp) const
+	{
+		return all_nodes(but, now, [&](int32_t x, const Entry &e) {
+			const Heard *h = fresh_said(x, e, lane, now);
+			return h && h->echo > stamp;
+		});
 	}
 
 	// An echo of another process's stamp, of this one's incarnation or a later one: its storage was wiped (it gave the

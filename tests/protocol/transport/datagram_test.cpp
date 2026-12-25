@@ -15,13 +15,21 @@ namespace {
 
 const RequestId r1{ 641, 7 };
 
+OffLayout besides(uint32_t lacks, const std::vector<int32_t> &shards, bool no_tables = false)
+{
+	OffLayout o{ lacks, no_tables, {} };
+	for (int32_t q : shards)
+		o.hold_besides(q);
+	return o;
+}
+
 Datagram full()
 {
 	Datagram d;
 	d.from = 37;
 	d.stamp = Stamp{ Life{ 3, 0xdeadbeef }, 123456789012ULL };
 	d.echo = Stamp{ Life{ 2, 0x01234567 }, 98765432101ULL };
-	d.self = Self{ 300, true, false, true, 5, 4000000, OffLayout{ 5, { 301, 7 }, true } };	// (its storage not as the layout has it)
+	d.self = Self{ 300, true, false, true, 5, 4000000, besides(5, { 301, 7 }, true) };	// (its storage not as the layout has it)
 	Section s;
 	s.lane = 1;
 	s.told = Told{ Admission{ 4, r1 }, true, 12, 8, 16, Attempt{ 3, 8 }, 10 };
@@ -42,6 +50,7 @@ Datagram full()
 	d.wish = 17;
 	d.guests = { Guest{ 640, 3 }, Guest{ 2, 319 } };
 	d.holders = { Guest{ 37, 299 } };
+	d.storing = { Guest{ 12, 300 }, Guest{ 640, 300 } };
 	d.asking = true;
 	d.asks = { Ask{ part_name(r1, 300, 41, 12), 896, 65536 }, Ask{ slice_name(sum_name(r1, 18, 7, 12), 15), 0, 0 },
 		   Ask{ snapshot_name(r1, 300, 8), 1792, 0 }, Ask{ handed_name(r1, 2, 12), 0, 262144, true } };
@@ -56,6 +65,8 @@ const uint32_t group = group_identity(layout, Terms{}, Timing{});
 TEST(datagram_round_trip)
 {
 	Datagram d = full(), back;
+	CHECK(decode(encode(d, group), group, back) && back == d);
+	d.asking = false;	// (that it asks and that it tells of who stores the shard are said in one byte)
 	CHECK(decode(encode(d, group), group, back) && back == d);
 	// a piece: its bytes after the head
 	d.asks.clear();
@@ -73,6 +84,8 @@ TEST(datagram_round_trip)
 	// is as reckoned
 	d.guests.clear();
 	d.holders.clear();
+	d.storing.clear();
+	d.self.storage = OffLayout{};
 	d.sections.resize(1);
 	d.sections[0].rec.made.assign(made_most, Made{ 299, 8, 9 });
 	stored.clear();
@@ -90,7 +103,7 @@ TEST(datagram_round_trip)
 	CHECK(header_size(head) <= header_most && header_size(head) == encode(d, group).size() - piece_bytes);
 	// ... whatever the terms: checkpoints a step apart with many steps in flight, a record tells of as many as fit
 	const RequestTerms close{ 16, 32, 1 };
-	CHECK(stored_steps_most(layout, close) == 15 && stored_bytes_of((size_t)layout.store + 1, 15) <= stored_room);
+	CHECK(stored_steps_most(layout, close) == 18 && stored_bytes_of((size_t)layout.store + 1, 18) <= stored_room);
 	stored.clear();
 	for (int c = stored_steps_most(layout, close); c > 0; c--)
 		for (int32_t q = 300; q <= 300 + layout.store; q++)
@@ -98,6 +111,15 @@ TEST(datagram_round_trip)
 	head = d;
 	head.piece.reset();
 	CHECK(stored.size() == stored_most(layout, close) && header_size(head) <= header_most && encode(d, group).size() <= datagram_bytes);
+	CHECK(decode(encode(d, group), group, back) && back == d);
+	// ... and whatever its storage holds besides the layout's, every shard there may be: the checkpoints told are fewer
+	d.self.storage = besides(31, { 0, shards_most - 1 }, true);
+	CHECK(storage_bytes(d.self.storage) == off_layout_bytes + shards_most / 8);
+	while (section_size(d.sections[0]) + storage_bytes(d.self.storage) > header_most - head_bytes)
+		stored.resize(stored.size() - 6);
+	head = d;
+	head.piece.reset();
+	CHECK(stored.size() >= 3 * 6 && header_size(head) <= header_most && encode(d, group).size() <= datagram_bytes);
 	CHECK(decode(encode(d, group), group, back) && back == d);
 	const Datagram f = full();
 	CHECK(header_size(f) == encode(f, group).size() + name_bytes + 12);	// room for a piece's header

@@ -27,6 +27,7 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now)
 	for (size_t k = 0; k < lanes.size(); k++)
 		before.push_back(believed(k));
 	const Change c = ev.heard(d, now);
+	spoke.push_back(d.from);
 	if (node && (c.self || c.answers || c.life || (c.lanes && lanes.size() > 64)))
 		changed.push_back(Changed{ d.from });
 	else if (node && c.lanes)
@@ -38,7 +39,7 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now)
 			}
 	if (c && node) {
 		on_shard(d.from, d.self.shard, d.self.role);
-		note_made(d.from, now);
+		note_held(d.from, ev.seen.at(d.from).self.storage, now);
 	}
 	// one taken as absent answers, its process the same: the network was cut, and those judged absent meanwhile may
 	// be there too (one whose timeout had run out while that node still answered was not judged by the cut, and
@@ -56,6 +57,8 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now)
 				on_shard(g.node, g.shard, false);
 			for (const Guest &g : d.holders)
 				holds_on(g.node, g.shard);
+			for (const Guest &g : d.storing)
+				stores_on(g.node, g.shard);
 		} else
 			coordinators.erase(d.from);
 	}
@@ -64,19 +67,26 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now)
 	return released;
 }
 
-// the shards it is asked for their values of from here on, with the nodes on them (Graph::holders); those and no other,
-// by what it says itself (this node: by its own records, which the coordinator tells the others of as it does of any
-// node's)
-void Peers::note_made(int32_t x, uint64_t now)
+// the shards it is asked for their values of from here on, with the nodes on them (Graph::holders), and those it is asked
+// for the weights and the checkpoints of (Graph::stores); those and no other, by what it says itself (this node: by its
+// own records, which the coordinator tells the others of as it does of any node's)
+void Peers::note_held(int32_t x, const OffLayout &storage, uint64_t now)
 {
 	if (!layout.is_node(x))
 		return;
 	std::vector<int32_t> shards;
+	OffLayout besides;
+	besides.more = storage.more;
 	for (size_t k = 0; k < lanes.size(); k++)
-		if (const LaneRecord *r = x == id ? lanes[k].rec : fresh_record(x, (int)k, now))
+		if (const LaneRecord *r = x == id ? lanes[k].rec : fresh_record(x, (int)k, now)) {
 			for (const Made &m : r->made)
 				shards.push_back(m.shard);
+			for (const auto &[q, c] : r->stored)
+				if (!layout.stores_weights(x, OffLayout{}, q))
+					besides.hold_besides(q);
+		}
 	holds_of(x, shards);
+	stores_of(x, besides);
 }
 
 std::vector<int32_t> Peers::forget_absences(uint64_t now)
@@ -88,13 +98,17 @@ std::vector<int32_t> Peers::forget_absences(uint64_t now)
 }
 
 // whether a node it hears believes a coordinator, and whether it has listened a timeout; a requester not heard for a
-// timeout is forgotten, but one whose request is in a lane: whether it is there decides whether the lane is free
+// timeout is forgotten, but one whose request is in a lane: whether it is there decides whether the lane is free. One
+// forgotten is noted as changed (what turned by time says nothing of it once it is gone)
 void Peers::period(uint64_t now)
 {
 	heard_by_others = others_hear(now);
 	listened = listened || now - born > ev.timeout;
 	ev.forget_absent_requesters(now, [&](int32_t x) {
-		return std::any_of(lanes.begin(), lanes.end(), [&](const Lane &l) { return l.told->live() && l.told->request().requester == x; });
+		const bool kept = std::any_of(lanes.begin(), lanes.end(), [&](const Lane &l) { return l.told->live() && l.told->request().requester == x; });
+		if (!kept)
+			changed.push_back(Changed{ x });
+		return kept;
 	});
 }
 

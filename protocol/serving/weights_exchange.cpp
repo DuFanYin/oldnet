@@ -31,14 +31,14 @@ void WeightsExchange::make(uint64_t now)
 	}
 }
 
-const std::vector<Want> &WeightsExchange::wants(const Sources &src, const std::vector<Peers::Changed> &, bool &same)
+const std::vector<Want> &WeightsExchange::wants(const Sources &src, const std::vector<Peers::Changed> &, const std::vector<int32_t> &, bool &same)
 {
 	ranges.clear();
 	if (res.pulled) {
 		int storing = 0;
 		const Name &any = res.pulled->unit;
-		for (int32_t x : graph.candidates(any))
-			if (const Entry *e = x == src.id ? nullptr : src.peers.ev.answering_entry(x, src.now); e && src.makes(x, *e, any, reading()))
+		for (int32_t x : src.candidates(Want{ any }, reading()))
+			if (const Entry *e = src.peers.ev.answering_entry(x, src.now); e && src.makes(x, *e, any, reading()))
 				storing++;
 		for (const Name &n : res.lacked(std::clamp(storing, 2, terms.link.givers_at_once())))
 			ranges.push_back(Want{ n });

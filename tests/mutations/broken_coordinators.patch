@@ -1,18 +1,18 @@
-# Coordinators broken on purpose: a shard is taken for stalled as soon as one node of it cannot progress, whatever the
-# others can. tests/check.sh builds the simulator with it; with one step kept, a node a step behind its shard's other
+# Coordinators broken on purpose: a shard is taken for stalled as soon as one node of it says it is stuck, whatever the
+# others say. tests/check.sh builds the simulator with it; with one step kept, a node a step behind its shard's other
 # stalls it again and again, and the oracle must report a recomputation that is not the first since the last fault.
 --- a/protocol/coordinator/rules.cpp
 +++ b/protocol/coordinator/rules.cpp
-@@ -169,9 +169,9 @@
- 	if (!i0)
+@@ -155,9 +155,9 @@
+ 	if (told.done || serving(q).empty())
  		return false;
  	for (const Believed &n : serving(q))
--		if (can_progress(n, *i0))
+-		if (n.rec->attempt != told.attempt || !n.rec->stuck)
 -			return false;
 -	return true;
-+		if (!can_progress(n, *i0))	// broken: one node that cannot progress, whatever the others
++		if (n.rec->attempt == told.attempt && n.rec->stuck)	// broken: one node that says it is stuck, whatever the others
 +			return true;
 +	return false;
  }
- 
+
  View::Checkpoints View::checkpoints(bool copies) const

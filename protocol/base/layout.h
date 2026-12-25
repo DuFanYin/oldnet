@@ -5,7 +5,6 @@
 // holds a request's coordinator role (protocol/node.h); with its memory empty it loads its home shard, n mod S.
 #pragma once
 #include <algorithm>
-#include <array>
 #include <cstdint>
 #include <set>
 #include <vector>
@@ -15,20 +14,29 @@ namespace protocol {
 // What a node's storage holds where that is not what the layout has it hold: the layout tells what each storage held at
 // the start, the node what its own holds now (a storage emptied holds nothing until the node has pulled it again; a
 // node moved holds the shard it pulled).
-// Nothing in it: as the layout. A node says less at most, never more: of the shards it holds besides the layout's it
-// tells two (Layout::store_cap is that many more than the layout's), and is asked for the others less
+// Nothing in it: as the layout. Of the weights it says all, neither more nor less: a shard's have no other source than
+// the storages that hold them, and of one no node says it holds nothing is asked and nothing decided
 struct OffLayout {
-	uint32_t lacks = 0;				// the layout's shards whose weights it does not hold: a bit each, in their order
-	std::array<int32_t, 2> more = { -1, -1 };	// shards whose weights it holds besides
-	bool no_tables = false;				// of the tables the layout has it hold some are not there: it gives no stage's rows
+	uint32_t lacks = 0;		// the layout's shards whose weights it does not hold: a bit each, in their order
+	bool no_tables = false;		// of the tables the layout has it hold some are not there: it gives no stage's rows
+	std::vector<uint8_t> more;	// the shards whose weights it holds besides: a bit each of all the shards, up to the last held
+	bool holds_besides(int32_t q) const { return q >= 0 && (size_t)q / 8 < more.size() && (more[(size_t)q / 8] >> (q % 8) & 1); }
+	void hold_besides(int32_t q)
+	{
+		more.resize(std::max(more.size(), (size_t)q / 8 + 1));
+		more[(size_t)q / 8] |= (uint8_t)(1u << (q % 8));
+	}
 	bool operator==(const OffLayout &) const = default;
 };
+// the shards of a layout at most: what a node says of its storage goes in every datagram it sends, a bit a shard, and
+// leaves room there for what else a datagram says (protocol/transport/datagram.h)
+constexpr int shards_most = 512;
 
 struct Layout {
 	int G = 1, P = 1, S = 1, N = 1;
 	std::vector<std::set<int>> stores;	// by node: the shards its storage holds at the start
 	std::vector<std::vector<int>> storers;	// by shard: the nodes whose storage holds it at the start (stores turned round)
-	int store = 1, store_cap = 1;		// shards stored at the start, at most
+	int store = 1;		// shards stored at the start
 	// The stages whose layers read a table (model/tables.h, a few rows of it a token): layer 0's the token embeddings,
 	// the PLE layer's the n-gram table. They follow the division of the layers, which the model's budget makes: the
 	// runtime sets them from its plan's (read_plan); stage 0 alone unless set (the simulation's model reads no tables,
@@ -85,7 +93,7 @@ struct Layout {
 		if (n >= 0 && n < (int)stores.size())
 			if (auto it = stores[(size_t)n].find(q); it != stores[(size_t)n].end())
 				return !(o.lacks >> std::distance(stores[(size_t)n].begin(), it) & 1);
-		return std::find(o.more.begin(), o.more.end(), q) != o.more.end();
+		return o.holds_besides(q);
 	}
 	// the shards node n's storage holds the weights of, as it says of it
 	std::set<int> stored(int n, const OffLayout &o) const
@@ -95,30 +103,24 @@ struct Layout {
 			for (int q : stores[(size_t)n])
 				if (stores_weights(n, o, q))
 					out.insert(q);
-		for (int32_t q : o.more)
-			if (q >= 0)
+		for (int32_t q = 0; q < (int32_t)(8 * o.more.size()); q++)
+			if (o.holds_besides(q))
 				out.insert(q);
 		return out;
 	}
-	// what node n says of a storage that holds the weights of `held` (first of those besides the layout's, the shard it is
-	// on) and the tables of the stages `tables`
-	OffLayout off_layout(int n, const std::set<int32_t> &held, const std::set<int32_t> &tables, int32_t on) const
+	// what node n says of a storage that holds the weights of `held` and the tables of the stages `tables`
+	OffLayout off_layout(int n, const std::set<int32_t> &held, const std::set<int32_t> &tables) const
 	{
 		OffLayout o;
 		for (int g : tables_held(n))
 			o.no_tables = o.no_tables || !tables.count(g);
-		size_t k = 0, m = 0;
+		size_t k = 0;
 		if (n >= 0 && n < (int)stores.size())
 			for (int q : stores[(size_t)n])
 				o.lacks |= (uint32_t)!held.count(q) << k++;
-		auto besides = [&](int32_t q) {
-			return held.count(q) && !(n >= 0 && n < (int)stores.size() && stores[(size_t)n].count(q));
-		};
-		if (on >= 0 && besides(on))
-			o.more[m++] = on;
 		for (int32_t q : held)
-			if (m < o.more.size() && q != on && besides(q))
-				o.more[m++] = q;
+			if (!(n >= 0 && n < (int)stores.size() && stores[(size_t)n].count(q)))
+				o.hold_besides(q);
 		return o;
 	}
 	int stage(int q) const { return q / P; }

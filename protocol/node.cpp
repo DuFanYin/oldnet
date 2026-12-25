@@ -126,7 +126,7 @@ void Node::message(int from, std::vector<char> &&bytes)
 		if (!layout.is_node(from) || from == id || !graph.of_layout(p.name))
 			return;
 		counts_.datagrams_in++;
-		if (take(p, from))
+		if (take(p, from, peers.ev.life_heard(from)))	// (no stamp in it: the life it was heard in last)
 			settle();
 		return;
 	}
@@ -190,7 +190,7 @@ void Node::hear(Datagram &&d)
 		if (coordinator_)
 			coordinator_->poll_now.insert(x);
 	if (d.piece)
-		take(*d.piece, d.from);
+		take(*d.piece, d.from, d.stamp.life);
 	if (d.asking || !d.asks.empty())
 		answer(d);
 }
@@ -258,28 +258,30 @@ void Node::ask()
 {
 	const Sources src = sources();
 	Asking asking(src, sender, peers.ev);
-	const auto ask_of = [&](Owner &o, const std::vector<Peers::Changed> &heard) {
+	const auto ask_of = [&](Owner &o, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke) {
 		if (!o.asks())
 			return;
 		bool same = false;
-		const std::vector<Want> &ws = o.wants(src, heard, same);
+		const std::vector<Want> &ws = o.wants(src, heard, spoke, same);
 		asking.ask(o, ws, same);
 	};
-	ask_of(weights, {});	// (what it asks goes by no node's word kept)
-	// the nodes of which what is heard is other than when it last settled: as they said, or by time alone
+	ask_of(weights, {}, {});	// (what it asks goes by no node's word kept)
+	// the nodes of which what is heard is other than when it last settled: as they said, or by time alone; and the
+	// endpoints heard since
 	const std::vector<Peers::Changed> heard = peers.take_changed(now);
-	request_owners([&](Owner &o) { ask_of(o, heard); });
+	const std::vector<int32_t> spoke = peers.take_spoke();
+	request_owners([&](Owner &o) { ask_of(o, heard, spoke); });
 	asking.send();
 }
 
 // A piece goes to who lacks its value, by its name: each owner that takes it (Owner::takes); one of a request in no
 // lane here goes nowhere. Whether there is anything to settle for (take_piece)
-bool Node::take(const Piece &p, int32_t from)
+bool Node::take(const Piece &p, int32_t from, const Life &life)
 {
 	counts_.pieces_in++;
 	bool taken = false, settles = false;
 	owners([&](Owner &o) {
-		if (o.takes(p.name) && take_piece(o, p, from, now, switches.last_window_once, settles))
+		if (o.takes(p.name) && take_piece(o, p, from, life, now, switches.last_window_once, settles))
 			taken = true;
 	});
 	counts_.pieces_unused += !taken;
@@ -342,6 +344,14 @@ void Node::drain()
 
 void Node::settle()
 {
+	if (const bool would_go = res.shard >= 0 && keeps_kv_cache() && (coordinator_ || leaving()); !would_go)
+		leave_asked = 0;
+	else if (leave_asked == 0) {
+		leave_asked = sender.stamp();
+		for (int32_t x : graph.nodes_on(res.shard))
+			if (x != id)
+				ask_about_itself(x);
+	}
 	while (next()) {
 	}
 	for (Lane &l : lanes_)
@@ -355,9 +365,11 @@ void Node::settle()
 			exchange(l).make();
 	weights.make(now);
 	self_ = make_self();
-	for (Lane &l : lanes_)
+	for (Lane &l : lanes_) {
 		l.rec = l.record();
-	peers.note_made(id, now);
+		l.rec.stuck = l.run && exchange(l).says_stuck();
+	}
+	peers.note_held(id, self_.storage, now);
 	if (coordinator_) {			// what it just decided, told at once
 		const std::set<int32_t> now_ = std::move(coordinator_->poll_now);
 		coordinator_->poll_now.clear();
@@ -499,12 +511,17 @@ bool Node::spare() const
 	return std::all_of(lanes_.begin(), lanes_.end(), [&](const Lane &l) { return !l.run || l.spared(peers.records_on(res.shard, l.k, now)); });
 }
 
-// LeaveOK, of every lane: it holds no KV cache of it, or a node of its shard ranks before it in it (Lane::outranked)
+// LeaveOK, of every lane: it holds no KV cache of it, or a node of its shard ranks before it in it (Lane::outranked):
+// by its own KV cache as it is now, and by what that node answered after this one began to want to go (leave_asked).
+// What a node said before is no ground to go on: it may have restarted since
 bool Node::leave_ok() const
 {
 	if (!keeps_kv_cache())
 		return true;
-	return std::all_of(lanes_.begin(), lanes_.end(), [&](const Lane &l) { return !l.keeps_kv_cache() || l.outranked(peers.records_on(res.shard, l.k, now)); });
+	if (leave_asked == 0)
+		return false;
+	return std::all_of(lanes_.begin(), lanes_.end(),
+			   [&](const Lane &l) { return !l.keeps_kv_cache() || l.outranked(peers.records_on(res.shard, l.k, now, leave_asked)); });
 }
 
 int32_t Node::wished() const
@@ -523,7 +540,7 @@ void Node::decide()
 	for (Lane &l : lanes_) {
 		if (l.run && l.run->req) {
 			Told told = l.told;
-			const Coordinator::Decided d = coordinator_->decide_on(l.k, told, l.rec, l.run->steps, l.terms.retention_steps, now);
+			const Coordinator::Decided d = coordinator_->decide_on(l.k, told, l.rec, l.run->steps, l.terms.retention_steps, now, sender.stamp());
 			counts_.checkpoints_completed += d.checkpoints_completed;
 			counts_.recomputations += d.recomputations;
 			tell(l, told);

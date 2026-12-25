@@ -34,7 +34,7 @@ public:
 	// its storage holds what a range is of: the shard's weights, the stage's tables
 	bool holds(const Name &range) const { return (range.kind == Kind::weights ? stored : tables).count(range.at) > 0; }
 	// what it says of its storage, where that is not as the layout has it
-	OffLayout said() const { return layout.off_layout(id, stored, tables, shard); }
+	OffLayout said() const { return layout.off_layout(id, stored, tables); }
 	// ... and what its own steps go by: the same, but the tables as they were when its weights were loaded
 	OffLayout as_loaded() const
 	{

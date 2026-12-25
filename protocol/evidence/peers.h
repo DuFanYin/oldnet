@@ -39,8 +39,10 @@ public:
 	// (Evidence::heard), who is where follows, and of which nodes what is heard changed is noted (changed). The nodes
 	// that were taken as absent by a silence the network's cut had a part in, and are as ones never asked from here
 	std::vector<int32_t> hear(const Datagram &d, uint64_t now);
-	// what node x says, lane by lane, that it made with KV caches it let go of and holds (x itself: by its own records)
-	void note_made(int32_t x, uint64_t now);
+	// what node x says it holds of the shards, wherever it is: lane by lane what it made with KV caches it let go of; and
+	// in its storage, besides what the layout has it hold, weights and checkpoints (storage: what it says of its
+	// weights; x itself: by its own records)
+	void note_held(int32_t x, const OffLayout &storage, uint64_t now);
 	// every node taken as absent is as one never asked (Evidence::forget_absences): them, noted as changed
 	std::vector<int32_t> forget_absences(uint64_t now);
 	void period(uint64_t now);	// a poll period's: what walks the nodes heard
@@ -84,6 +86,18 @@ public:
 	void holds_on(int32_t x, int32_t q)
 	{
 		if (x != id && graph.holder(x, q))
+			placed++;
+	}
+	// node x's storage holds something of these shards besides what the layout has it hold, and of no other: as it says
+	void stores_of(int32_t x, const OffLayout &besides)
+	{
+		if (graph.stores(x, besides))
+			placed++;
+	}
+	// ... or of this one too, as the coordinator tells
+	void stores_on(int32_t x, int32_t q)
+	{
+		if (x != id && graph.stores(x, q))
 			placed++;
 	}
 	uint64_t placed = 0;	// counts the changes of who is on which shard and who holds what, as the graph has them
@@ -170,13 +184,17 @@ public:
 		return out;
 	}
 
-	// ... each with its record of lane k's request, those that said one
-	std::vector<std::pair<int32_t, const LaneRecord *>> records_on(int32_t q, int k, uint64_t now) const
+	// ... each with its record of lane k's request, those that said one; since: only those that said it after they
+	// heard a datagram of this node's later than that stamp (0: whenever): their answers to what it asked since
+	std::vector<std::pair<int32_t, const LaneRecord *>> records_on(int32_t q, int k, uint64_t now, uint64_t since = 0) const
 	{
 		std::vector<std::pair<int32_t, const LaneRecord *>> out;
 		for (int32_t x : mates(q, now))
-			if (const LaneRecord *r = fresh_record(x, k, now))
+			if (const LaneRecord *r = fresh_record(x, k, now)) {
+				if (const Heard *h = since ? ev.fresh_said(x, k, now) : nullptr; since && (!h || h->echo <= since))
+					continue;
 				out.emplace_back(x, r);
+			}
 		return out;
 	}
 	bool lower_on(int32_t q, uint64_t now) const	// ... one of them has a lower id
@@ -207,6 +225,10 @@ public:
 		return heard;
 	}
 	std::vector<uint32_t> serial;	// by node: counts those changes, as the node settles (what is kept of a node's word is made anew past it)
+	// The endpoints heard since the node last settled, whether what they said changed anything or not (hear): what
+	// one answered to an ask of a given time (Evidence::answered) turns by its next word, the same as before or not
+	std::vector<int32_t> spoke;
+	std::vector<int32_t> take_spoke() { return std::exchange(spoke, {}); }
 	uint32_t probe_turn = 0;	// its turn through the nodes of its shard, one asked about itself a poll period
 
 private:

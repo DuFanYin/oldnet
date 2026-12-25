@@ -1,14 +1,16 @@
 #include "protocol/base/graph.h"
 
 #include <algorithm>
+#include <bit>
 #include <format>
+#include <set>
 #include <stdexcept>
 
 namespace protocol {
 
 Graph::Graph(const Layout &l, const Terms &t)
 	: layout(l), terms(t), guest_on_((size_t)l.N, -1), on_((size_t)l.S), with_weights_((size_t)l.S), of_stage_((size_t)l.G), with_tables_((size_t)l.G),
-	  holds_of_((size_t)l.N), asked_on_((size_t)l.S), asked_of_stage_((size_t)l.G), asked_handed_((size_t)l.G)
+	  holds_of_((size_t)l.N), besides_((size_t)l.S), asked_on_((size_t)l.S), asked_of_stage_((size_t)l.G), asked_handed_((size_t)l.G)
 {
 	if ((int)terms.model.stages.size() != layout.G)
 		throw std::invalid_argument(std::format("the model's shape is of {} stages, the layout has {}", terms.model.stages.size(), layout.G));
@@ -47,20 +49,29 @@ void Graph::list(int32_t q)
 		for (int32_t n : it->second)
 			if (std::find(on.begin(), on.end(), n) == on.end())
 				asked.push_back(n);
+	// A list a candidates' table is made of has each node once, where it first comes: a guest of a shard, or a holder of
+	// what was made on it, is on its home's list too, which may be of the same stage (a stage's nodes, nodes_of_stage,
+	// keep it twice: a node's place among them is by where it first comes)
+	std::set<int32_t> listed;
+	auto add = [&](std::vector<int32_t> &out, const std::vector<int32_t> &xs) {
+		for (int32_t n : xs)
+			if (listed.insert(n).second)
+				out.push_back(n);
+	};
 	std::vector<int32_t> &stage = of_stage_[(size_t)layout.stage(q)], &asked_stage = asked_of_stage_[(size_t)layout.stage(q)];
 	stage.clear();
 	asked_stage.clear();
 	for (int32_t p : shards_of(layout.stage(q))) {
 		stage.insert(stage.end(), on_[(size_t)p].begin(), on_[(size_t)p].end());
-		asked_stage.insert(asked_stage.end(), asked_on_[(size_t)p].begin(), asked_on_[(size_t)p].end());
+		add(asked_stage, asked_on_[(size_t)p]);
 	}
 	// those that make a value, then those that take it: the tokens' (of the last stage, taken by stage 0), and what
 	// each stage hands on (taken by the next)
 	auto then = [&](const std::vector<int32_t> &made, const std::vector<int32_t> &taken) {
-		std::vector<int32_t> out = made;
-		for (int32_t n : taken)
-			if (std::find(made.begin(), made.end(), n) == made.end())
-				out.push_back(n);
+		listed.clear();
+		std::vector<int32_t> out;
+		add(out, made);
+		add(out, taken);
 		return out;
 	};
 	asked_token_ = then(asked_of_stage_[(size_t)LAST()], of_stage_[0]);
@@ -119,9 +130,51 @@ bool Graph::place(int32_t x, int32_t q)
 	return true;
 }
 
+bool Graph::stores(int32_t x, const OffLayout &besides)
+{
+	if (!layout.is_node(x))
+		return false;
+	const size_t w = (size_t)x / 64;
+	const uint64_t bit = uint64_t{ 1 } << (x % 64);
+	bool changed = false;
+	for (int32_t q = 0; q < layout.S; q++) {
+		std::vector<uint64_t> &of = besides_[(size_t)q];
+		if (besides.holds_besides(q))
+			changed = stores(x, q) || changed;
+		else if (w < of.size() && (of[w] & bit)) {
+			of[w] &= ~bit;
+			changed = true;
+		}
+	}
+	return changed;
+}
+
+bool Graph::stores(int32_t x, int32_t q)
+{
+	if (!layout.is_node(x) || q < 0 || q >= layout.S)
+		return false;
+	std::vector<uint64_t> &of = besides_[(size_t)q];
+	const size_t w = (size_t)x / 64;
+	const uint64_t bit = uint64_t{ 1 } << (x % 64);
+	of.resize(std::max(of.size(), w + 1));
+	const bool was = of[w] & bit;
+	of[w] |= bit;
+	return !was;
+}
+
+std::vector<int32_t> Graph::storing_besides(int32_t q) const
+{
+	std::vector<int32_t> out;
+	if (q >= 0 && q < layout.S)
+		for (size_t w = 0; w < besides_[(size_t)q].size(); w++)
+			for (uint64_t bits = besides_[(size_t)q][w]; bits; bits &= bits - 1)
+				out.push_back((int32_t)(64 * w) + std::countr_zero(bits));
+	return out;
+}
+
 uint64_t Graph::held_most(const Layout &l)
 {
-	return (uint64_t)l.N * node_held;
+	return (uint64_t)l.N * node_held + (uint64_t)l.S * (24 + 8 * (((uint64_t)l.N + 63) / 64));
 }
 
 Recipe Graph::recipe(const RequestId &request, const RequestSteps &steps, int32_t q, int32_t node, const OffLayout &storage, int32_t i) const
@@ -247,7 +300,8 @@ Candidates Graph::candidates(const Name &n) const
 		return { xs, -1 };
 	}
 	case Kind::snapshot: return { &none_, -1 };	// (of the nodes on its shard, and of those whose storage holds it: Sources::candidates)
-	case Kind::weights: return { n.at >= 0 && n.at < layout.S ? &with_weights_[(size_t)n.at] : &none_, -1 };
+	case Kind::weights:	// (and of those that store them besides the layout's: storing_besides, Sources::candidates)
+		return { n.at >= 0 && n.at < layout.S ? &with_weights_[(size_t)n.at] : &none_, -1 };
 	case Kind::rows:
 	case Kind::tables: return { n.at >= 0 && n.at < layout.G ? &with_tables_[(size_t)n.at] : &none_, -1 };
 	}
@@ -330,6 +384,23 @@ bool Graph::makes(int32_t from, const Self &s, const LaneRecord &r, const Told &
 		return s.shard == n.at && r.attempt == told.attempt && r.cache != NONE && (r.step != NONE ? r.step : r.cache) == n.step &&
 		       (r.packed == NONE || r.packed == n.step);
 	return makes_on(made_on(n), s.shard) && n.step > works_from(r, told);
+}
+
+bool Graph::to_make(int32_t from, const Self &s, const LaneRecord &r, const Told &told, const Name &n) const
+{
+	switch (n.kind) {
+	case Kind::rows:
+	case Kind::tables: return layout.holds_tables(from, s.storage, n.at);
+	case Kind::weights: return layout.stores_weights(from, s.storage, n.at);
+	case Kind::part:
+		if (n.round == head_round && layout.stage(n.at) != LAST())
+			return !s.role && s.shard == n.at;
+		break;
+	case Kind::snapshot: return !s.role && s.shard == n.at && r.attempt == told.attempt && r.cache != NONE && (r.step != NONE ? r.step : r.cache) == n.step;
+	default: break;
+	}
+	const bool stuck = r.stuck && r.attempt == told.attempt;
+	return !s.role && !stuck && makes_on(made_on(n), s.shard) && n.step > works_from(r, told);
 }
 
 bool Graph::makes_soon(int32_t from, const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const

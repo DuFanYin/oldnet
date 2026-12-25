@@ -51,7 +51,7 @@ struct RunExchange final : Owner {
 	// ---- what is kept of its asks
 	// What the run wants (Sources::wants_kept), its needs laid out anew when the lane's own state or the process's is
 	// other than they were laid out by (Key)
-	const std::vector<Want> &wants(const Sources &src, const std::vector<Peers::Changed> &heard, bool &same) override;
+	const std::vector<Want> &wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke, bool &same) override;
 	uint64_t stopped_at() const override { return lane.run->work.kv.stopped_at; }
 	// a piece of one of its request's values it does not hold; of a snapshot of its shard: how many bytes one is
 	bool takes(const Name &n) const override { return n.request && lane.run && lane.told.request() == n.request && !lane.held(n); }
@@ -66,6 +66,7 @@ struct RunExchange final : Owner {
 		int waiting = -1;			// ... the all-reduce that step waits at (-1: none)
 		bool too_late = false;			// KvCache::too_late
 		uint64_t jobs = 0, stored = 0, placed = 0;	// Give::jobs_changed, Checkpoints::changes, Peers::placed
+		uint64_t storage = 0;	// Residence::stored_changes: the stages whose tables its storage holds, whose rows it reads when asked (makes_on_demand)
 		bool operator==(const Key &) const = default;
 	};
 	std::optional<Key> key;		// what the needs are laid out by (none: not yet)
@@ -79,6 +80,19 @@ struct RunExchange final : Owner {
 		bool operator==(const AskedBy &) const = default;
 	};
 	std::optional<AskedBy> asked_by;	// (Owner::asked_serial counts its changes)
+
+	// It is stuck (LaneRecord::stuck), as of when it last said what it wants: on a shard, it follows the attempt it is
+	// told, and it does not go on (Lane::goes_on: what its next step takes is kept no more, by the low watermark it is
+	// told), or of what holds its computation up something is gone (Sources::gone): what its next step begins with;
+	// the sum its step waits at, and a part of it; or, with no KV cache, the attempt's start. What is gone is judged by
+	// group, kept with the group (Wanted::Routed::gone), and judged again only when what it was judged by changed
+	bool stuck(const Sources &src);
+	bool stuck_anew(const Sources &src) const;
+	bool holds_up(const Need &g) const;
+	void judge(const Sources &src, Wanted::Routed &g) const;
+	void judge_again(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke, const std::vector<Name> &lacked);
+	std::optional<Attempt> stuck_in;	// ... the attempt it found itself stuck in (none: it is not)
+	bool says_stuck() const { return stuck_in && *stuck_in == lane.run->work.attempt; }
 
 	// The head's part being made for others: the step, and the load epoch it was asked in. Of no KV cache and of no
 	// attempt (its input is named by the request and the step alone), so letting go of a KV cache leaves it; of the

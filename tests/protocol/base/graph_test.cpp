@@ -112,6 +112,12 @@ TEST(graph_candidates)
 	CHECK(held.candidates(part_name(r1, 0, 3, 5)).list() == (std::vector<int32_t>{ 0, 4, 8, 6 }));
 	CHECK(held.holders(6, {}) && held.holders().empty() && held.candidates(handed_name(r1, 0, 5)).list() == handed && !held.holder(layout.N, 0));
 	CHECK(held.holder(5, 1) && held.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5 }));	// one on the shard: there already
+	// the nodes whose storage holds a shard's weights besides the layout's: as a node says itself, these shards' and no
+	// other; as the coordinator tells, this one's too
+	CHECK(held.stores(6, 1) && !held.stores(6, 1) && held.stores(0, 1) && held.storing_besides(1) == (std::vector<int32_t>{ 0, 6 }));
+	CHECK(held.stores(6, layout.off_layout(6, { 0, 2, 3 }, {})) && held.storing_besides(1) == (std::vector<int32_t>{ 0 }) &&
+	      held.storing_besides(0) == (std::vector<int32_t>{ 6 }) && held.storing_besides(3) == (std::vector<int32_t>{ 6 }) && held.storing_besides(2).empty());
+	CHECK(!held.stores(6, layout.off_layout(6, { 0, 3 }, {})) && held.stores(6, OffLayout{}) && held.storing_besides(0).empty() && !held.stores(layout.N, 0));
 }
 
 // a step's recipe: what it begins with, the all-reduces it waits at in their order, what it gives; and where each value
@@ -309,6 +315,38 @@ TEST(graph_holds)
 // low watermark, its shard's weights loaded) makes the values of the steps after the one it works from, of its shard or
 // stage; a sum's slice only of its rank; its shard's KV cache as it has it next between two steps. On demand, whatever it works
 // from: the head's part of a stage before the last, the tables' rows, a shard's weights
+// What a node is yet to make, by what it says alone: it is where the value is made and has not come to its step.
+// Whether it can go on is not looked at (its own to say): one left behind by the low watermark, or with its weights
+// not loaded, is yet to make what is after its KV cache all the same; one past the step is not, nor one elsewhere, nor
+// one holding the coordinator's role
+TEST(graph_to_make)
+{
+	const Graph g(layout, terms_on(layout));
+	const Told t = told_of();	// the low watermark 4
+	auto to_make = [&](int32_t x, const Says &s, const Name &n) { return g.to_make(x, s.self, s.lane, t, n); };
+	const Says r = on(1, 4);
+	CHECK(to_make(1, r, part_name(r1, 1, 3, 5)) && !to_make(1, r, part_name(r1, 1, 3, 4)) && !to_make(1, r, part_name(r1, 0, 3, 5)));
+	CHECK(to_make(1, r, handed_name(r1, 0, 5)) && !to_make(1, r, handed_name(r1, 0, 4)) && !to_make(1, r, token_name(r1, 5)));
+	CHECK(to_make(3, on(3, 4), token_name(r1, 5)));
+	Says behind = on(1, 1), unloaded = r, role = r;
+	unloaded.self.loaded = false;
+	role.self.role = true;
+	CHECK(!g.can_progress(behind.self, behind.lane, t, 2) && to_make(1, behind, part_name(r1, 1, 3, 5)) && to_make(1, behind, handed_name(r1, 0, 2)));
+	CHECK(to_make(1, unloaded, part_name(r1, 1, 3, 5)) && !to_make(1, role, part_name(r1, 1, 3, 5)));
+	// one that follows another attempt works from this one's start: yet to make every step after it
+	Says other = r;
+	other.lane.attempt = Attempt{ 0, EMPTY };
+	CHECK(to_make(1, other, part_name(r1, 1, 3, 4)));
+	// one that says it is stuck in the attempt comes to no step more; what is made when asked it makes all the same. That
+	// it was stuck in an attempt before is no matter
+	Says stuck = r;
+	stuck.lane.stuck = true;
+	CHECK(!to_make(1, stuck, part_name(r1, 1, 3, 5)) && !to_make(1, stuck, handed_name(r1, 0, 5)));
+	CHECK(to_make(1, stuck, part_name(r1, 1, head_round, 5)) && to_make(1, stuck, weights_name(1, 0)) && to_make(1, stuck, snapshot_name(r1, 1, 4)));
+	other.lane.stuck = true;
+	CHECK(to_make(1, other, part_name(r1, 1, 3, 4)));
+}
+
 TEST(graph_makes)
 {
 	const Graph g(layout, terms_on(layout));
@@ -357,14 +395,14 @@ TEST(graph_makes)
 	// stage's tables, unless it says they are gone
 	// (each node's storage holds its home shard: node 5 shard 1's, node 6 shard 2's, node 0 shard 0's and stage 0's tables)
 	Says moved = on(2, 4), emptied = on(2, 4);
-	moved.self.storage = layout.off_layout(5, { 1, 2 }, layout.tables_held(5), 2);
-	emptied.self.storage = layout.off_layout(6, {}, {}, 2);
-	CHECK(moved.self.storage.more[0] == 2 && moved.self.storage.lacks == 0 && emptied.self.storage.lacks == 1 && !emptied.self.storage.no_tables);
+	moved.self.storage = layout.off_layout(5, { 1, 2 }, layout.tables_held(5));
+	emptied.self.storage = layout.off_layout(6, {}, {});
+	CHECK(moved.self.storage.holds_besides(2) && !moved.self.storage.holds_besides(1) && moved.self.storage.lacks == 0 && emptied.self.storage.lacks == 1 && !emptied.self.storage.no_tables);
 	CHECK(makes(5, on(2, 4), weights_name(1, 0), t) && makes(6, on(2, 4), weights_name(2, 0), t) && !makes(6, on(1, 4), weights_name(3, 0), t));
 	CHECK(!makes(5, on(2, 4), weights_name(2, 0), t) && makes(5, moved, weights_name(2, 0), t) && makes(5, moved, weights_name(1, 0), t) &&
 	      !makes(6, emptied, weights_name(2, 0), t));
 	Says no_tables = r;
-	no_tables.self.storage = layout.off_layout(0, { 0 }, {}, 0);
+	no_tables.self.storage = layout.off_layout(0, { 0 }, {});
 	CHECK(no_tables.self.storage.no_tables && no_tables.self.storage.lacks == 0);
 	CHECK(makes(0, r, rows_name(r1, 0, 5), t) && !makes(2, r, rows_name(r1, 0, 5), t) && !makes(0, r, rows_name(r1, 1, 5), t) &&
 	      !makes(0, no_tables, rows_name(r1, 0, 5), t));

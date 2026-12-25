@@ -53,7 +53,7 @@ Nine models:
 
 Around a model, by kind:
 
-- `<layer>/<model>/worlds/`: the configurations the model must pass, one world each. A world is named for its shape (`g2n3`: two stages, three nodes; `g1p2n3`: one stage of two shards) and for what it changes (`g2n3-wipe`: one storage wipe); `-live` checks liveness in the same world.
+- `<layer>/<model>/worlds/`: the configurations the model must pass, one world each. A world is named for its shape (`g2n3`: two stages, three nodes; `g1p2n3`: one stage of two shards) and for what it changes (`g2n2-restart`: one restart); `-live` checks liveness in the same world.
 - `<layer>/<model>/broken/`: the model's broken variants, in one module that extends it (`IntegratedBroken.tla`, `SuccessionBroken.tla`, `LanesBroken.tla`, `TakingBroken.tla`, `SidesBroken.tla`, `TurnsBroken.tla`, `AwaitingBroken.tla`, `EvidenceBroken.tla`), and a configuration for each, named for the variant it swaps in (`Op <- Other`) on a world. Each must be caught.
 
 What checks the code against `Integrated`, in `conformance/` ([conformance/README.md](conformance/README.md)):
@@ -71,7 +71,7 @@ The tools run on the JVM inside the `oldnet` container (installed by hand, not i
 `run.sh` runs TLC on one configuration, at low priority on pinned cores, so that it does not disturb timing runs:
 
 ```
-docker exec -w $PWD oldnet spec/run.sh 2-decisions/integrated/worlds/g2n3
+docker exec -w $PWD oldnet spec/run.sh 2-decisions/integrated/worlds/g2n2
 ```
 
 It takes the configuration's path from this directory, checks a world on the model and a broken one on the model's broken variants, and pins TLC to the CPUs in `TLC_CPUS` (a `taskset` list; default `8-15,40-47`, one whole CCD; the container must have them), with one worker a CPU. Deadlock checking is off: a state where nothing more happens is legitimate (a finished request, a held role with the faults spent).

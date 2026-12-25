@@ -244,6 +244,10 @@ struct LaneRecord {
 					// it holds it, and the sum of every all-reduce of its stage
 	int32_t tokens = 0;		// the tokens it has, from the first, one after another
 	bool prompt = false;		// it has the request
+	// It is stuck, in the attempt it follows: of what its computation waits for something is gone, by the answers of
+	// every node it believes that could give it (each said after it began to ask, in this attempt: it holds it not,
+	// and is not to make it). Its own to say: no one works it out of its record
+	bool stuck = false;
 	// the request's checkpoints its storage holds: (shard, step). A step whole or not at all: who reads it takes a
 	// shard it does not name as not stored. A step's are together, its shards ascending (Node::make_record; of how
 	// many: stored_most, datagram.h)

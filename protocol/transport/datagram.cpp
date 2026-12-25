@@ -28,7 +28,7 @@ std::string Name::str() const
 
 namespace {
 
-constexpr uint32_t form = 15;	// the datagram's form: what it carries and how (of the group's identity)
+constexpr uint32_t form = 17;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
 	std::vector<char> out;
@@ -186,12 +186,10 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 	w.put(self.coordinator);
 	w.put(self.coordinator_age);
 	if (!as_layout) {	// its storage is not as the layout has it: what it lacks, what it holds besides
-		const size_t more = (size_t)std::count_if(off.more.begin(), off.more.end(), [](int32_t q) { return q >= 0; });
 		w.put(off.lacks);
-		w.put((uint8_t)(more | off.no_tables << 7));
-		for (int32_t q : off.more)
-			if (q >= 0)
-				w.put(q);
+		w.put((uint8_t)(off.more.size() | off.no_tables << 7));
+		for (uint8_t b : off.more)
+			w.put(b);
 	}
 	w.put((uint8_t)d.sections.size());
 	for (const Section &s : d.sections) {
@@ -206,7 +204,7 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 		w.put_attempt(t.attempt);
 		w.put(t.watermark);
 		const LaneRecord &r = s.rec;
-		w.put((uint8_t)((r.prompt ? 1 : 0) | (r.handed ? 2 : 0) | (r.packed != NONE ? 4 : 0)));
+		w.put((uint8_t)((r.prompt ? 1 : 0) | (r.handed ? 2 : 0) | (r.packed != NONE ? 4 : 0) | (r.stuck ? 8 : 0)));
 		w.put_attempt(r.attempt);
 		w.put(r.cache);
 		w.put(r.since);
@@ -224,14 +222,18 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 		}
 	}
 	w.put(d.wish);
-	for (const std::vector<Guest> *gs : { &d.guests, &d.holders }) {
-		w.put((uint8_t)gs->size());
-		for (const Guest &g : *gs) {
+	auto put_guests = [&](const std::vector<Guest> &gs) {
+		w.put((uint8_t)gs.size());
+		for (const Guest &g : gs) {
 			w.put(g.node);
 			w.put(g.shard);
 		}
-	}
-	w.put((uint8_t)d.asking);
+	};
+	put_guests(d.guests);
+	put_guests(d.holders);
+	w.put((uint8_t)(d.asking | !d.storing.empty() << 1));
+	if (!d.storing.empty())
+		put_guests(d.storing);
 	w.put((uint8_t)d.asks.size());
 	for (const Ask &a : d.asks) {
 		w.put_name(a.name);
@@ -341,12 +343,8 @@ size_t section_size(const Section &s)
 
 size_t header_size(const Datagram &d)
 {
-	// the group, from, the stamps, self (of a storage not as the layout has it: what it lacks, how many it holds
-	// besides, and each), wish, the counts
-	const OffLayout &off = d.self.storage;
-	const size_t more = (size_t)std::count_if(off.more.begin(), off.more.end(), [](int32_t q) { return q >= 0; });
-	size_t n = head_bytes - (off == OffLayout{} ? off_layout_bytes : 4 * (off.more.size() - more)) + 8 * (d.guests.size() + d.holders.size()) +
-		   ask_bytes * d.asks.size();	// (room for a piece's own)
+	// the group, from, the stamps, self, wish, the counts (and room for a piece's own)
+	size_t n = head_bytes + storage_bytes(d.self.storage) + told_bytes(d.guests, d.holders, d.storing) + ask_bytes * d.asks.size();
 	for (const Section &s : d.sections)
 		n += section_size(s);
 	return n;
@@ -377,10 +375,8 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 		off.lacks = r.get<uint32_t>();
 		const uint8_t more = r.get<uint8_t>();
 		off.no_tables = more & 0x80;
-		if ((more & 0x7f) > off.more.size())
-			r.ok = false;
-		for (size_t k = 0; r.ok && k < (size_t)(more & 0x7f); k++)
-			off.more[k] = r.get<int32_t>();
+		for (int n = more & 0x7f; n > 0 && r.ok; n--)
+			off.more.push_back(r.get<uint8_t>());
 	}
 	for (int k = r.get<uint8_t>(); k > 0 && r.ok; k--) {
 		Section s;
@@ -398,6 +394,7 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 		const uint8_t has = r.get<uint8_t>();
 		c.prompt = (has & 1) != 0;
 		c.handed = (has & 2) != 0;
+		c.stuck = (has & 8) != 0;
 		c.attempt = r.attempt();
 		c.cache = r.get<int32_t>();
 		c.since = r.get<int32_t>();
@@ -417,14 +414,20 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 		d.sections.push_back(std::move(s));
 	}
 	d.wish = r.get<int32_t>();
-	for (std::vector<Guest> *gs : { &d.guests, &d.holders })
+	auto get_guests = [&](std::vector<Guest> &gs) {
 		for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
 			Guest g;
 			g.node = r.get<int32_t>();
 			g.shard = r.get<int32_t>();
-			gs->push_back(g);
+			gs.push_back(g);
 		}
-	d.asking = r.get<uint8_t>() != 0;
+	};
+	get_guests(d.guests);
+	get_guests(d.holders);
+	const uint8_t asking = r.get<uint8_t>();
+	d.asking = asking & 1;
+	if (asking & 2)
+		get_guests(d.storing);
 	for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
 		Ask a;
 		a.name = r.name();

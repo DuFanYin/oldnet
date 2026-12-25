@@ -39,6 +39,7 @@ public:
 	// its stamp's clock: the time, each datagram's later than the one before
 	uint64_t send(int32_t to, Datagram &&d);
 	void send_bulk(int32_t to, const Piece &piece);
+	uint64_t stamp() const { return stamped; }	// its last stamp: every datagram it sends from here has a later one
 
 private:
 	const int32_t id;

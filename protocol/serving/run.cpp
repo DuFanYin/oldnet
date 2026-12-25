@@ -90,10 +90,11 @@ LaneRecord Lane::work_record() const
 
 // What a lane's run needs, in the order it asks for it, by the lane's own state and the node's (the node keeps what is
 // asked by them, by all of it that is read here: RunExchange::Key)
-// node x of its shard, by its record r of the lane, ranks before its node there: a farther KV cache, then a lower id
+// node x of its shard, by its record r of the lane, ranks before its node there: in the attempt it follows itself (a
+// record of another says nothing of this one), a farther KV cache, then a lower id
 bool Lane::ranks_before(int32_t x, const LaneRecord &r) const
 {
-	return r.cache > run->work.kv.cache || (r.cache == run->work.kv.cache && x < host.id);
+	return r.attempt == run->work.attempt && (r.cache > run->work.kv.cache || (r.cache == run->work.kv.cache && x < host.id));
 }
 
 bool Lane::outranked(const OnShard &on) const

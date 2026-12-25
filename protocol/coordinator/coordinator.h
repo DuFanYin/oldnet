@@ -55,7 +55,7 @@ public:
 		uint64_t held_bytes() const override { return in.held_bytes() + values.bytes(); }
 		bool holds(const Name &n) const override { return values.get(n) != nullptr; }
 		bool asks() const override { return !values.get(request_name(request)); }
-		const std::vector<Want> &wants(const Sources &, const std::vector<Peers::Changed> &, bool &same) override
+		const std::vector<Want> &wants(const Sources &, const std::vector<Peers::Changed> &, const std::vector<int32_t> &, bool &same) override
 		{
 			wanted = { Want{ request_name(request) } };
 			same = listed(in, wanted);
@@ -95,21 +95,32 @@ public:
 	std::vector<Guest> guests_for(int32_t x, uint64_t now) const { return near(x, graph.guests(), now); }
 	// What it tells an endpoint of the others, with what every datagram of its node carries (first: the lane said first;
 	// -1: a requester's own, else in turn): the nodes not on their home, and those that hold what they made on a shard
-	// they left, a few at a time. A node and a requester alike: either asks them for what it lacks
+	// they left, a few at a time. A node and a requester alike: either asks them for what it lacks. And a
+	// node, who stores something of its shard besides those the layout has store it (storing_for)
 	Datagram tells(Sender &sender, int32_t x, int first, uint64_t now) const;
 	void poll(Sender &sender, int32_t x, uint64_t now) const;	// ... and x is asked about itself
 	// ... and those that hold what they made on a shard with a KV cache they let go of, as their records say: who lacks
 	// a value made there asks them too. The coordinator counts such a value as held (View::stage_made), so it starts no
 	// attempt for it: whoever is to take the value must come to know of whom
 	std::vector<Guest> holders_for(int32_t x, uint64_t now) const { return near(x, graph.holders(), now); }
+	// ... and, a few at a time, those whose storage holds weights or checkpoints of its shard (the one it is wished onto,
+	// if it is onto one) that the layout does not have them hold, and that are not on it: they were once, and left. The
+	// coordinator counts such copies (feasible, View::new_start), and who is to take them hears of itself its shard's
+	// nodes and its neighbours' alone
+	std::vector<Guest> storing_for(int32_t x, uint64_t now) const;
 
 	// What it decides of a lane's request, written into `told` (the lane's, as it is told): Advance, the low watermark;
 	// and, settled (every node heard of the lane, or absent) and its reach feasible, Recompute. It goes by every fresh
-	// node's word of the lane, its own node's among them (own: its record of the lane). steps, K: the request's
+	// node's word of the lane, its own node's among them (own: its record of the lane). steps, K: the request's.
+	// stamp: its node's last stamp. The attempt's start is chosen by answers alone: the stall seen, every node is asked
+	// at once, and the attempt begins once each node believed has said of the lane after that (a storage may have been
+	// wiped since what its node said before: a start it holds no more would be taken by no node)
 	struct Decided {
 		uint64_t checkpoints_completed = 0, recomputations = 0;
 	};
-	Decided decide_on(int lane, Told &told, const LaneRecord &own, const RequestSteps &steps, int K, uint64_t now);
+	Decided decide_on(int lane, Told &told, const LaneRecord &own, const RequestSteps &steps, int K, uint64_t now, uint64_t stamp);
+	// since when, of its node's clock, it asks every node what its storage holds, to begin an attempt (0: it does not)
+	uint64_t asking_since(int lane) const { return stall[(size_t)lane].stamp; }
 	// Assign, whatever the requests: a shard no node serves is given one that can be spared, of a shard served by two,
 	// the storage of which holds it if one does; by what the nodes say now alone, once each is heard or absent and its
 	// reach is feasible
@@ -131,6 +142,13 @@ private:
 	const Evidence &ev;
 	const Graph &graph;
 	NodeNetwork &net;	// (its log)
+	void tell_all();	// every node is told at once what it just decided, and asked
+	// a lane's stall as it was first seen: the attempt it is of, and the node's last stamp then (0: none seen)
+	struct Seen {
+		Attempt in;
+		uint64_t stamp = 0;
+	};
+	std::vector<Seen> stall;	// by lane
 	uint32_t poll_at = 0;	// its turn through the nodes
 	uint64_t poll_time = 0;	// ... the time its polls have reached
 	int32_t turn = -1;	// the requester whose request it took in last: of several that wait, the next

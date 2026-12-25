@@ -1,6 +1,7 @@
 #include "protocol/serving/run_exchange.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <format>
 #include <memory>
 #include <utility>
@@ -210,7 +211,7 @@ void RunExchange::piece_came(const Piece &p)
 	}
 }
 
-const std::vector<Want> &RunExchange::wants(const Sources &src, const std::vector<Peers::Changed> &heard, bool &same)
+const std::vector<Want> &RunExchange::wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke, bool &same)
 {
 	for (const Name &n : std::exchange(lane.run->step_values_put, {}))
 		src.expect_made_with(in, n);
@@ -221,12 +222,122 @@ const std::vector<Want> &RunExchange::wants(const Sources &src, const std::vecto
 	}
 	Run &run = *lane.run;
 	const Key k{ run.req.has_value(), h.shard, lane.host.res.loaded, h.role, lane.told, run.work.kv.cache, run.work.kv.step ? run.work.kv.step->i : NONE,
-		     run.work.kv.step ? run.work.kv.step->waiting : -1, run.work.kv.too_late, out.jobs_changed, run.cps.changes(), peers.placed };
+		     run.work.kv.step ? run.work.kv.step->waiting : -1, run.work.kv.too_late, out.jobs_changed, run.cps.changes(), peers.placed,
+		     lane.host.res.stored_changes };
 	const bool anew = !key || *key != k;
 	key = k;
 	const std::vector<Want> &ws = src.wants_kept(*this, wanted, anew, run.held_changed, std::exchange(in.noted, {}), heard);
 	same = wanted.same;
+	judge_again(src, heard, spoke, std::exchange(in.lacked, {}));
+	const bool is = stuck(src);
+	if (src.verify && is != stuck_anew(src)) {
+		src.net.log(std::format("node {}: lane {}: what it kept of whether it is stuck is other than it is", src.id, lane.k));
+		std::abort();
+	}
+	stuck_in = is ? std::optional<Attempt>(run.work.attempt) : std::nullopt;
 	return ws;
+}
+
+// Of a group of what the run wants, what holds the run up: with no KV cache, the KV cache to take; while its next step
+// is stopped for it, what that step begins with; the sum the step waits at, and a part of it. (Which needs there are,
+// and whether one holds the run up so, is laid out anew when the KV cache, the step or its all-reduce is other: Key)
+bool RunExchange::holds_up(const Need &g) const
+{
+	switch (g.of) {
+	case Need::Of::kv_cache: return lane.run->work.kv.cache == NONE;
+	case Need::Of::value:
+	case Need::Of::round: return g.holds_up == HoldsUp::stopped;
+	default: return false;
+	}
+}
+
+// Whether what holds the run up by group g is gone: a want of it is (Sources::gone: every candidate believed answered
+// since it was lacked that it holds it not and is not to make it); of the all-reduce, the sum and a part, so that it
+// comes of no node and cannot be added here; or of it a slice of the sum that another shard's nodes add
+// (Sources::want_slices). Kept with the group, of each want with the nodes it was judged by (Wanted::Routed::Judged):
+// only the wants not as last judged are judged again
+void RunExchange::judge(const Sources &src, Wanted::Routed &g) const
+{
+	g.judged = true;
+	g.gone = false;
+	g.of.resize(g.wants.size());
+	const bool up = holds_up(g.need);
+	const Reading rd = reading();
+	const int32_t rank = lane.host.layout.rank(src.here.shard);
+	bool sum = false, part = false, slice = false;
+	for (size_t i = 0; i < g.wants.size(); i++) {
+		const Name &n = g.wants[i].name;
+		Wanted::Routed::Judged &j = g.of[i];
+		if (!j.fresh) {
+			j = Wanted::Routed::Judged{ true, false, Wanted::Routed::none };
+			if (const auto a = in.asked.find(n); up && a != in.asked.end() && a->second.lacked_since != 0)
+				j.gone = src.gone(g.wants[i], rd, a->second.lacked_stamp, &j.by);
+		}
+		(n.kind == Kind::sum ? sum : part) |= j.gone;
+		slice = slice || (j.gone && n.kind == Kind::sum && n.slice >= 0 && n.slice != rank);
+		g.gone = g.gone || j.gone;
+	}
+	if (g.need.of == Need::Of::round)
+		g.gone = slice || (sum && part);
+}
+
+// What was judged of a want is judged anew: its ask began or is no more (lacked); a node it was judged by is heard, or
+// what is heard of it turned (as it said, by time alone, or forgotten: heard)
+void RunExchange::judge_again(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke, const std::vector<Name> &lacked)
+{
+	if (heard.empty() && spoke.empty() && lacked.empty())
+		return;
+	const Reading rd = reading();
+	for (Wanted::Routed &g : wanted.needs) {
+		if (!holds_up(g.need))	// (what it judges of each want stays: none of it is gone)
+			continue;
+		for (size_t i = 0; i < g.wants.size() && i < g.of.size(); i++) {
+			Wanted::Routed::Judged &j = g.of[i];
+			if (!j.fresh)
+				continue;
+			const auto by = [&](int32_t x) { return j.by == x || (j.by == Wanted::Routed::any && src.is_candidate(g.wants[i], rd, x)); };
+			if (std::find(lacked.begin(), lacked.end(), g.wants[i].name) != lacked.end() || std::any_of(spoke.begin(), spoke.end(), by) ||
+			    std::any_of(heard.begin(), heard.end(), [&](const Peers::Changed &h) { return by(h.x); })) {
+				j.fresh = false;
+				g.judged = false;
+			}
+		}
+	}
+}
+
+bool RunExchange::stuck(const Sources &src)
+{
+	const Run &run = *lane.run;
+	if (!src.here.on_shard() || run.work.attempt != lane.told.attempt)
+		return false;
+	if (!lane.goes_on())	// what its next step takes is kept no more, by the low watermark it is told: no one need be asked
+		return true;
+		case Need::Of::round: {	// the sum is gone, and of its parts one: it comes of no node and cannot be added here
+			for (const Want &w : g.wants)
+	for (Wanted::Routed &g : wanted.needs) {
+		if (!g.judged)
+			judge(src, g);
+		if (g.gone)
+			return true;
+	}
+	return false;
+}
+
+// ... judged as things are, nothing kept (Settings::verify)
+bool RunExchange::stuck_anew(const Sources &src) const
+{
+	const Run &run = *lane.run;
+	if (!src.here.on_shard() || run.work.attempt != lane.told.attempt)
+		return false;
+	if (!lane.goes_on())
+		return true;
+	return std::any_of(wanted.needs.begin(), wanted.needs.end(), [&](const Wanted::Routed &r) {
+		Wanted::Routed g;
+		g.need = r.need;
+		g.wants = r.wants;
+		judge(src, g);
+		return g.gone;
+	});
 }
 
 }	// namespace protocol

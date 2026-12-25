@@ -26,30 +26,39 @@ Believed	definition	protocol/evidence/evidence.h:fresh	-	-
 IsUp	world	simulator/cluster/simulated_cluster.h:takes_part	-	-
 Serves	definition	protocol/node.h:on_shard	-	-
 Ended	definition	protocol/requester/requester.cpp:Requester::collect	-	-
-TokenCollected	definition	protocol/coordinator/rules.cpp:View::token_held	-	-
+TokenCollected	definition	protocol/exchange/sources.cpp:Sources::holds	-	-
 HeldUp	world	-	-	-
 HeldBelieved	definition	protocol/base/graph.cpp:Graph::holds	-	-
 CacheAvailable	definition	protocol/serving/run_checkpoints.cpp:Lane::kv_cache_to_take	-	-
 StoredBelieved	definition	protocol/coordinator/rules.cpp:View::stored_believed	-	-
 WorksFrom	definition	protocol/base/graph.h:works_from	-	-
 ShardProgress	definition	protocol/coordinator/rules.cpp:View::progress	-	-
-ToCome	definition	protocol/coordinator/rules.h:to_come	-	-
 Input	spec	-	-	-
 GoesOn	definition	protocol/base/graph.h:goes_on	-	-
 Tells	spec	-	-	-
-WillMake	definition	protocol/coordinator/rules.cpp:View::will_make	-	-
-PartLost	definition	protocol/coordinator/rules.cpp:View::can_progress_from ; protocol/coordinator/rules.cpp:View::handoff_lost	-	-
-HandedLost	definition	protocol/coordinator/rules.cpp:View::handed_lost	-	-
-SumLost	definition	protocol/coordinator/rules.cpp:View::handoff_lost	-	-
-InputLost	definition	protocol/coordinator/rules.cpp:View::input_lost	-	-
-CanProgressFrom	definition	protocol/coordinator/rules.cpp:View::can_progress_from	-	-
-OutputUsed	definition	protocol/coordinator/rules.cpp:View::output_used	-	-
-HandsOn	definition	protocol/coordinator/rules.cpp:View::must_make	-	-
-MustMake	definition	protocol/coordinator/rules.cpp:View::must_make	-	-
+WillMake	definition	protocol/base/graph.cpp:Graph::to_make ; protocol/exchange/sources.cpp:Sources::gone	-	-
+PartLost	definition	protocol/exchange/sources.cpp:Sources::gone ; protocol/serving/run_exchange.cpp:RunExchange::stuck	-	-
+HandedLost	definition	protocol/exchange/sources.cpp:Sources::gone	-	-
+SumLost	definition	protocol/serving/run_exchange.cpp:RunExchange::stuck	-	-
+InputLost	definition	protocol/exchange/sources.cpp:Sources::gone	-	-
+CanProgressFrom	definition	protocol/serving/run_exchange.cpp:RunExchange::stuck	-	-
+Stuck	definition	protocol/serving/run_exchange.cpp:RunExchange::stuck	-	-
+ShardStalled	definition	protocol/coordinator/rules.cpp:View::stalled	-	-
+RecomputeWanted	definition	protocol/coordinator/coordinator.cpp:Coordinator::decide_on	-	-
+StorageAnswered	definition	protocol/evidence/evidence.h:settled_since	-	-
+AnswerOf	definition	protocol/exchange/owner.h:held_by	-	-
+CAnswerOf	definition	protocol/exchange/sources.cpp:Sources::holds	-	-
+AnsOK	definition	protocol/exchange/sources.cpp:Sources::gone	-	-
+CansOK	definition	protocol/exchange/sources.cpp:Sources::gone	-	-
+AllAnswered	definition	protocol/exchange/sources.cpp:Sources::gone	-	-
+AView	definition	protocol/exchange/sources.cpp:Sources::gone	-	-
+LaterLife	definition	protocol/evidence/evidence.h:heard	-	-
+Answer	action	protocol/node.cpp:Node::answer	-	a node that is asked answers with what it says of itself, said after it heard the ask: who asked goes by that, and by nothing it said before
+SAnswer	action	protocol/node.cpp:Node::answer	-	a node the coordinator asked as it saw a stall answers what its storage holds: the new attempt's start is chosen by that
+HearLife	action	protocol/evidence/evidence.h:heard	-	a node hears another's later life: what that one said in a life before stands no longer
+HandsOn	definition	protocol/base/graph.h:hands_off	-	-
 LowestProgress	definition	protocol/coordinator/rules.cpp:View::lowest	-	-
 LowWatermark	definition	protocol/coordinator/coordinator.cpp:Coordinator::decide_on	-	-
-NodeCanProgress	definition	protocol/coordinator/rules.cpp:View::can_progress	-	-
-Stalled	definition	protocol/coordinator/rules.cpp:View::stalled	-	-
 InRetention	definition	protocol/base/graph.cpp:Graph::made ; protocol/serving/run.cpp:Lane::retain	-	-
 Retains	definition	protocol/serving/run.cpp:Lane::retain	-	-
 DropValues	definition	protocol/serving/run.cpp:Lane::retain	-	-
@@ -78,6 +87,7 @@ CoordinatorThere	spec	-	-	-
 CollectToken	action	protocol/requester/requester.cpp:Requester::collect	-	the requester collects a step's token, and every node is told how many it has
 Advance	action	protocol/coordinator/coordinator.cpp:Coordinator::decide_on	-	the coordinator raises the completed checkpoint: every shard's is in storage, and its step's token collected
 NewStart	definition	protocol/coordinator/rules.cpp:View::new_start	-	-
+StartGone	spec	-	-	-
 Recompute	action	protocol/coordinator/coordinator.cpp:Coordinator::decide_on	-	a shard is stalled: the coordinator starts a new attempt, from the completed checkpoint or the empty KV cache
 Rank	definition	protocol/serving/run.cpp:Lane::ranks_before	-	-
 Before	definition	protocol/serving/run.cpp:Lane::ranks_before	-	-
@@ -115,3 +125,19 @@ NothingLeft	spec	-	-	-
 I	spec	-	-	-
 IdealSafe	spec	-	-	-
 IdealLive	spec	-	-	-
+Key	spec	-	-	-
+Question	spec	-	-	-
+SameQuestion	spec	-	-	-
+AnsAttempt	spec	-	-	-
+Clamp	spec	-	-	-
+NOANS	spec	-	-	-
+NOCANS	spec	-	-	-
+NOSANS	spec	-	-	-
+REQ	spec	-	-	-
+Asking	spec	-	-	-
+FairAsking	spec	-	-	-
+GoesBy	spec	-	-	-
+LaterFault	spec	-	-	-
+LastStagePastHoldsToken	spec	-	-	-
+NoRecomputeWithoutAFault	spec	-	-	-
+RecomputeOnlyWhenServed	spec	-	-	-

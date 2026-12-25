@@ -30,6 +30,22 @@ struct Wanted {
 		Need need;
 		std::vector<Want> wants;	// as last made
 		bool stale = true;		// ... to be made anew
+		// Whether what holds the owner up by this need is gone (Sources::gone, as the owner reads it: RunExchange::stuck),
+		// as last judged, of the wants each (Judged): a want is judged anew when the ask of it began or is no more
+		// (Fetch::lacked), or when one of the nodes it was judged by is heard or turns (Judged::by); one that stays
+		// when the wants are made anew keeps what was judged of it (wants_kept)
+		bool judged = false;	// ... every want is as last judged, and gone is of them
+		bool gone = false;
+		static constexpr int32_t any = -1, none = -2;
+		struct Judged {
+			bool fresh = false;	// it is as last judged
+			bool gone = false;
+			// the candidate whose word kept it from being gone (any other's cannot make it gone while that one's
+			// stands); any, every candidate's (it was gone, or it is not by all they said together); none, no node's
+			// (it is not lacked yet, or holds nothing up)
+			int32_t by = none;
+		};
+		std::vector<Judged> of;		// by want
 	};
 	std::vector<Routed> needs;
 	std::vector<Want> all;		// the needs' wants one after another, each name once
@@ -82,10 +98,26 @@ struct Sources {
 	bool makes(int32_t x, const Entry &e, const Name &n, const Reading &rd, bool soon = false) const;
 	int maker(int32_t x, const Entry &e, const Name &n, const Reading &rd) const;
 	bool giver_known(const Reading &rd, const Name &n) const;
-	bool maker_known(const Reading &rd, const Name &n, bool soon = false) const;
+	int maker_most(const Reading &rd, const Name &n, int enough = 2) const;
+	// A name wanted is gone: every candidate of it that is believed (not taken as absent) answered since the node's
+	// stamp `since` (Asked::lacked_stamp: it said so after it heard a datagram sent after the name was lacked), of the
+	// lane's admission and in the attempt the lane is told, that it holds it not and is not yet to make it
+	// (Graph::to_make: by what it says alone). Not gone while the shard that makes it
+	// has no believed node on it and the attempt starts before its step: a node sent there makes it from the start
+	// has no believed node on it and the start gives it again (Graph::after_start): a node sent there does.
+	// by: the candidate that says it is not gone, the first of them (Wanted::Routed::any: it turns on every candidate)
+	bool gone(const Want &w, const Reading &rd, uint64_t since, int32_t *by = nullptr) const;
 
 	// ---- of whom
 	std::vector<int32_t> candidates(const Want &w, const Reading &rd) const;
+	// The candidates are the name's table in the graph (and a token's requester, which is on no table): no node is
+	// added to it, so each comes once and in its order (Graph::candidates). A node of the table is one: not itself, and
+	// a requester once heard
+	bool of_table(const Want &w, const Reading &rd) const;
+	bool candidate(int32_t x) const { return x >= 0 && x != id && (layout.is_node(x) || peers.ev.heard_of(x)); }
+	// some candidate is one f says true of, each looked at in candidates' order (of the table itself, none copied)
+	template <class F> bool any_candidate(const Want &w, const Reading &rd, F &&f) const;
+	bool is_candidate(const Want &w, const Reading &rd, int32_t x) const;	// x is one of them
 	int32_t giver(const Want &w, const std::vector<int32_t> &xs, int32_t last, const Reading &rd, int32_t own) const;
 	int32_t maker_to_ask(const Want &w, const std::vector<int32_t> &xs, int32_t last, const Reading &rd, int32_t own, uint64_t since) const;
 	bool own_makes_soon(const Want &w, const Asked &a, const Reading &rd) const;

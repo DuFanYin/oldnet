@@ -95,6 +95,15 @@ int suite(const SimulateOptions &base)
 		  { "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--n-gen", "200", "--set", "catch_up=0",
 		    "--fault", "restart:4@8-9", "--fault", "kill:0@26" },
 		  { 0 }, 0, 1, 0, "no recomputation, no move: node 4 comes up by computing, and stage 1 waits for it" },
+		// ... and one whose shard no node can bring farther. Nodes 5 (shard 1) and 6 (shard 2) start again and take their
+		// shards' KV caches after step 18, whose values they did not make; the nodes that did are killed. Node 10 (shard
+		// 2), stopped a step behind, lacks what stage 1 handed on of it: stuck. Shard 3, cut off from shard 2 meanwhile,
+		// lacks what stage 2 is to hand on of it: node 6 is past the step and node 10 comes to it no more
+		// (Graph::to_make), so it is stuck as well, all of the shard
+		{ "b8 a shard's one node past a step without its values, the other stuck before it",
+		  { "--stages", "4", "--P", "1", "--replication", "3", "--spares", "0", "--store", "1", "--n-gen", "40", "--fault", "stop:10@10.4-60", "--fault",
+		    "cut:3,7|2,6,10@11.45-65", "--fault", "restart:5@17-18", "--fault", "restart:6@17-18", "--fault", "kill:1,9,2@50" },
+		  { 1 }, 0, 1, 1, "one recomputation: shard 3 says it is stuck once node 10 does" },
 		{ "c  both nodes of a shard killed", { "--fault", "kill:4@10", "--fault", "kill:13@10" }, { 0 }, 1, 1, 0,
 		  "one move onto shard 4 (a node that stores it: 3, 12, 5 or 14); it takes the empty KV cache and computes from the "
 		  "values kept: no recomputation" },
@@ -264,7 +273,36 @@ int suite(const SimulateOptions &base)
 		// attempt, from step 2, a poll period after it asked: so late that its polls, which go round the nodes meanwhile, do
 		// not come to them again. Nobody can start there: a second attempt, from the start. The wipe counts as after the
 		// first (Oracle::start_gone)
+		{ "w4 a stalled shard's storages wiped as the coordinator asks what they hold",
+		  { "--store", "5", "--set", "checkpoint_copies=0", "--set", "retention_steps=2", "--fault", "restart:4@12-12.1", "--fault", "restart:13@12-12.1",
 		    "--fault", "wipe:mates@before-recompute+0.9-0.92" }, { 2 }, 0, 1, 0,
+		  "two recomputations: from step 2, which is gone, then from the start" },
+		// What the coordinator counts as held is held for whoever is to take it, wherever that is: a node that was sent to
+		// shard 3, stored it and went home again is no node the next one sent there hears of itself (eight stages, a
+		// shard each, two nodes a shard and four more; Coordinator::storing_for).
+		// The shard's last weights: node 8 pulled them of node 19, which is gone; the coordinator since, node 17, is at
+		// stage 1, and never heard that node 8 was on shard 3
+		{ "w5 a shard's last weights with a node that pulled them and left, unheard of",
+		  { "--stages", "8", "--P", "1", "--replication", "2", "--spares", "4", "--store", "1", "--start", "160", "--fault", "kill:3,9,10,11,12,18@10",
+		    "--fault", "kill:0,16,19@60", "--fault", "restart:8@60-60.5" }, { 0 }, 2, 2, 0, "node 13 pulls shard 3 of node 8; no recomputation" },
+		// ... of a node that stores three shards besides its own: it says all of them (OffLayout)
+		{ "w6 a shard's last weights with a node that pulled two shards more since",
+		  { "--stages", "8", "--P", "1", "--replication", "2", "--spares", "4", "--store", "1", "--start", "210", "--fault", "kill:11@10",
+		    "--fault", "restart:3@10-60", "--fault", "kill:19@65", "--fault", "kill:10@80", "--fault", "restart:2@80-130", "--fault", "kill:18@135",
+		    "--fault", "kill:1,9@150", "--fault", "kill:3@200" }, { 0 }, 4, 3, 0, "a node pulls shard 3 of node 8; no recomputation" },
+		// ... the attempt's start: node 8 alone holds shard 3's checkpoint of it. Node 9, sent there, has the weights of
+		// others and takes the start of node 8, and the attempt that begins with it is the only one
+		{ "w7 a shard's start with a node that left it, unheard of",
+		  { "--stages", "8", "--P", "1", "--replication", "2", "--spares", "4", "--store", "2", "--start", "60", "--n-gen", "100", "--set", "checkpoint_copies=0",
+		    "--set", "retention_steps=2", "--set", "checkpoint_every=500", "--fault", "kill:3,10,11,18@5", "--fault", "kill:0@100", "--fault",
+		    "restart:8@100-100.5" }, { 1 }, 2, 1, 0, "one recomputation, from step 2, which node 9 takes of node 8" },
+		// Node 0, its storage wiped, pulls shard 0 of node 1, which is wiped halfway and back in 0.1 s, before it is quiet.
+		// Nodes 4 and 8, the shard's others, are killed: the request waits for node 0, and the rest of the weights are
+		// with nodes 5 and 9 (Sources::of_its_pieces)
+		{ "w8 a node wiped as it gives a shard's weights, and back at once",
+		  { "--stages", "4", "--P", "1", "--replication", "2", "--spares", "2", "--store", "2", "--fault", "wipe:0@6-7", "--fault", "wipe:1@8.6-8.7",
+		    "--fault", "kill:4,8@9" }, { 0 }, 0, 1, 1, "no recomputation: node 0 pulls the rest of the others that hold it, and its first steps "
+		    "take their rows of another node", nullptr, true },
 	};
 	// The real number of shards, 5% of datagrams lost, a hundred shards down to one node and shard 5 lost: the
 	// coordinator wishes a node onto it; 8 steps, every value kept: no recomputation. (The coordinator's node, the first

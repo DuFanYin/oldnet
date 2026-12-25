@@ -21,9 +21,11 @@ struct Fetch;
 struct Asked {
 	int32_t to = -1;	// the node it asks
 	uint64_t lacked_since = 0;	// when it began to lack it
+	uint64_t lacked_stamp = 0;	// ... the node's last stamp then: what a node says after it heard a later one, it says after the name was lacked
 	uint64_t probed_at = 0;	// ... last looked for it of other candidates, the ask waiting at a node that is to make it
 	int32_t looked = -1;	// ... the last of them, of those asked in the value's turn
-	int32_t from = -1;	// the node a piece of it last came of: it holds the value, whatever its record says
+	int32_t from = -1;	// the node a piece of it last came of: it holds the value, whatever its record says ...
+	Life from_life;		// ... in that life: started again since, it may hold nothing (its storage emptied)
 	uint64_t said = 0;	// its ask waits at the node that is to make it (to): the stamp of the first datagram that named to that node every ask waiting at it, this one among them (0: none has)
 	uint64_t late_at = 0;	// when it is late, waiting on what is to make it: a value made with it came, an answer's time before; a node that holds it was first seen, a poll period before (0: neither)
 	uint32_t off = 0, len = 0;	// the window asked
@@ -66,6 +68,15 @@ struct Fetch {
 	Fetch &operator=(Fetch &&) = default;
 	bool notes;
 	std::vector<Name> noted;
+	// ... and of which names the ask began (Asked::lacked_since: Asking::ask) or is no more, whole or wanted no more
+	std::vector<Name> lacked;
+	void begins_lacking(Asked &a, const Name &n, uint64_t now, uint64_t stamp)
+	{
+		a.lacked_since = now;
+		a.lacked_stamp = stamp;
+		if (notes)
+			lacked.push_back(n);
+	}
 	// What is wanted is these names: one wanted no more is asked no more, and its pieces go; one wanted anew is to be
 	// asked now. Called when they are other than listed, or relist says so
 	void list(std::vector<Name> names);
@@ -98,12 +109,12 @@ public:
 			return goes;
 		});
 	}
-	// a piece of a value it asked for, come of node `of`: false, not one, or it came before; whole: the value, once every piece came.
+	// a piece of a value it asked for, come of node `of` in that life of its: false, not one, or it came before; whole: the value, once every piece came.
 	// A parity (Piece::parity) is the one piece missing of its run, as if that piece came; with none missing it is
 	// nothing (false), with several it is kept (Assembly::parity). A window half come is asked on at once, the rest and
 	// as much again; last_once: but not a value's last window, which has nothing past it to ask for
 	// (Settings::last_window_once)
-	bool take(const Piece &p, int32_t of, uint64_t now, std::optional<std::vector<char>> &whole, bool last_once);
+	bool take(const Piece &p, int32_t of, const Life &life, uint64_t now, std::optional<std::vector<char>> &whole, bool last_once);
 	uint64_t held_bytes() const;
 	std::string waits(uint64_t now) const;	// what it asks and of whom, and the pieces missing of what comes: on a line
 };

@@ -19,10 +19,19 @@
 (* and it will not be made again, by how it is made: a shard's part, when  *)
 (* no node of its shard will make the step; what every node of a stage     *)
 (* makes, when no shard of the stage will; a sum, when one of its parts is *)
-(* lost. A node whose next step needs a lost value cannot progress. A      *)
-(* shard none of whose nodes can progress, nor could from the attempt's    *)
-(* start, is stalled, and a stalled shard makes the coordinator recompute. *)
-(* The coordinator sees it: it hears every node. Everything else           *)
+(* lost. Who lacks a value says it is lost, by answers: it asks the other  *)
+(* nodes, each answers with what it says of itself when it answers, and    *)
+(* the value is lost when every believed node has answered and no answer   *)
+(* holds it or will make it. An answer stands for the question it answers, *)
+(* in its attempt, until the answerer is declared failed or a later life   *)
+(* of it is heard. A node that does not go on (by its own position and the *)
+(* low watermark it is told), or whose next step needs a lost value, says  *)
+(* it is stuck; a shard all of whose believed nodes follow the attempt and *)
+(* say so is stalled, and the coordinator recomputes, from a start it     *)
+(* takes by the storage the nodes answer it. A node of the last stage      *)
+(* past a step holds that step's token until it is collected (it catches  *)
+(* up no farther than the tokens collected): a token held by nobody will   *)
+(* be made, or a node lacks something itself and says so. Everything else  *)
 (* (retention, catching up from a node of the same shard, checkpoints)     *)
 (* makes recomputing rarer or shorter. A node that follows a new attempt   *)
 (* drops its values but the tokens: every shard's progress is at the start *)
@@ -105,10 +114,16 @@ VARIABLES
     role,   \* the nodes that hold the coordinator's role
     requestLocations, \* the nodes that hold the request and its tokens
     stops, restarts, wipes, misjudgements, misjudgedTakeOvers, \* stops, restarts, wipes, misjudgements and misjudged take-overs so far
-    since,  \* ghost: attempts started since the last fault
-    moved   \* ghost: a node left a shard whose believed nodes are all up and moved its farthest KV cache
+    life,   \* life[n]: how many times node n has started again
+    hl,     \* hl[j][x]: the latest life of x that j has heard (j: a node, or REQ: the coordinator)
+    ans,    \* ans[j][x]: x's answer to j's question (NOANS: none)
+    cans,   \* cans[j]: the collector's answer to j: how many tokens it has collected
+    sans,   \* sans[x]: x's answer to the coordinator's question, what it stores
+    since,  \* ghost: attempts started since the last fault (see StartGone)
+    moved   \* ghost: a node left a shard whose believed nodes are all up and moved its farthest KV cache, by no later fault
 
-vars == <<status, shard, cache, attempt, values, storage, collected, completed, current, start, told, role, requestLocations, stops, restarts, wipes, misjudgements, misjudgedTakeOvers, since, moved>>
+vars == <<status, shard, cache, attempt, values, storage, collected, completed, current, start, told, role, requestLocations, stops, restarts, wipes, misjudgements, misjudgedTakeOvers,
+          life, hl, ans, cans, sans, since, moved>>
 
 NONE == -2
 Nodes == 0 .. N - 1
@@ -176,11 +191,6 @@ Tells(w) == ~ROLE \/ \E c \in w.role : IsUp(w, c)
 \* coordinator is up to tell it, it stays where it was told last
 LowWatermark(w) == IF Tells(w) THEN MaxOf({w.told, LowestProgress(w)}) ELSE w.told
 
-\* shard q is still to come to step i in the attempt: its progress is before it. What a stage still needs of the
-\* stage before is told by how far its shards have come: a node behind its shard's progress may take the KV cache
-\* there.
-ToCome(w, q, i) == ShardProgress(w, q) < i
-
 \* in retention: a value of step i is kept until the low watermark has been K steps past it in the attempt. Only a
 \* shard that has not passed step i can use it; a node behind its shard's progress takes the KV cache there.
 \* lw: the low watermark (LowWatermark), computed once by whoever asks for many values
@@ -206,13 +216,13 @@ GoesOn(w, n) ==
            IsToken(v) \/ InRetention(lw, v[3])
 
 \* shard q will make its part (or, with one shard a stage, the sum) of step i in the attempt: a believed node of
-\* it that goes on works from before step i; or no believed node serves it and the attempt's start is before step i
-\* (the node assigned to it will work from there). Node by node: how far one node has come says nothing of what
-\* another holds or is still to make. (The evidence of each node is of its own age: a node that took a KV cache is
-\* heard at its new step before the node that made the steps up to it is.)
+\* it works from before step i; or no believed node serves it and the attempt's start is before step i (the node
+\* assigned to it will work from there). Node by node: how far one node has come says nothing of what another holds
+\* or is still to make. Whether a node before step i can go on is not worked out for it: if it cannot, it lacks a
+\* value itself and says so
 WillMake(w, q, i) ==
     LET Q == {n \in Nodes : Believed(w, n) /\ Serves(w, n, q)}
-    IN IF Q = {} THEN w.start < i ELSE \E n \in Q : WorksFrom(w, n) < i /\ GoesOn(w, n)
+    IN IF Q = {} THEN w.start < i ELSE \E n \in Q : WorksFrom(w, n) < i
 
 \* a value is lost when no believed node holds it and it will not be made again, by how it is made: a shard's part,
 \* by the shard at the step; what every node of a stage makes, by any shard of the stage at the step; a sum, of its
@@ -234,34 +244,86 @@ CanProgressFrom(w, q, j) ==
     /\ \/ HeldBelieved(w, Sum(StageOf(q), j + 1, 0))
        \/ \A q2 \in ShardsOf(StageOf(q)) \ {q} : ~PartLost(w, q2, j + 1, 0)
 
-\* what stage g hands on after step i is still to be used: on the last stage, a token not yet collected;
-\* otherwise a shard of the next stage is still to come to step i
-OutputUsed(w, g, i) == IF g = LAST THEN i >= w.collected ELSE \E q \in ShardsOf(g + 1) : ToCome(w, q, i)
+-----------------------------------------------------------------------------
+(* Questions and answers. A node j asks the others about what it lacks    *)
+(* now: its question is its key (its attempt, its shard, how far it is).   *)
+(* An answer is what the answerer says of itself when it answers: the      *)
+(* shard it serves, how far it is, its attempt, which of the values of the *)
+(* question it holds, which of the checkpoints of j's shard it stores, and *)
+(* its life. An answer stands for its question in its attempt; it is void *)
+(* once j's key changes, once the answerer is declared failed, or once j   *)
+(* hears a later life of it. Who collects the tokens answers the nodes    *)
+(* how many it has collected; the coordinator (REQ) asks the nodes what    *)
+(* they store. What happens after an answer and is not yet heard is a      *)
+(* later fault's.                                                          *)
 
-\* shard q must make step i: what its stage hands on of step i is still to be used, and no believed node holds some
-\* of it, nor, of a sum, the shard's part of it
-MustMake(w, q, i) ==
-    /\ OutputUsed(w, StageOf(q), i)
-    /\ \E v \in HandsOn(StageOf(q), i) : ~HeldBelieved(w, v) /\ (v[1] = "sum" => ~HeldBelieved(w, Part(q, i, v[4])))
+REQ == N
+NOANS == [key |-> <<>>, srv |-> NONE, cache |-> NONE, att |-> NONE, held |-> {}, sto |-> {}, life |-> NONE]
+NOCANS == [key |-> <<>>, col |-> NONE]
+NOSANS == [key |-> NONE, sto |-> {}, life |-> NONE]
 
-\* node n of shard q can progress toward step i0: it works from before step i0 (its KV cache, or with none the
-\* attempt's start, which it can have), and neither the next step's input nor its sum is lost
-NodeCanProgress(w, n, q, i0) ==
-    /\ WorksFrom(w, n) < i0
-    /\ w.cache[n] # NONE \/ StoredBelieved(w, q, w.start)
-    /\ CanProgressFrom(w, q, WorksFrom(w, n))
+\* j's question: its attempt, its shard and how far it is (none while it is not up or the request has ended)
+Key(w, j) == IF IsUp(w, j) /\ ~Ended(w) THEN <<w.attempt[j], w.shard[j], w.cache[j]>> ELSE <<>>
 
-\* shard q is stalled: it must make a step, believed nodes serve it and all of them follow the attempt, and none
-\* of them can progress toward the earliest step it must make (a shard no believed node serves is Assign's)
-Stalled(w, q) ==
-    LET W == {i \in Steps : MustMake(w, q, i)}
-        i0 == CHOOSE i \in W : \A j \in W : i <= j
-        Q == {n \in Nodes : Believed(w, n) /\ Serves(w, n, q)}
-    IN /\ ~Ended(w)
-       /\ W # {}
-       /\ Q # {}
-       /\ \A n \in Q : w.attempt[n] = w.current
-       /\ ~\E n \in Q : NodeCanProgress(w, n, q, i0)
+\* what voids j's answers when it changes: its question
+Question(w, j) == Key(w, j)
+\* an answer to the question k still stands for j's question: it is the same question
+SameQuestion(w, j, k) == k = Key(w, j)
+
+\* how far the answerer is, as the question needs it: it is only compared with the asker's step c (before it,
+\* at it, past it)
+Clamp(a, c) == IF a = NONE \/ c = NONE THEN a
+               ELSE IF a > c THEN c + 1 ELSE IF a < c THEN (IF c - 1 < -1 THEN -1 ELSE c - 1) ELSE c
+
+\* x's answer to the question k: what x says of itself now
+AnswerOf(w, x, k) ==
+    [key |-> k, srv |-> IF x \in w.role THEN NONE ELSE w.shard[x],
+     cache |-> IF k = <<>> THEN w.cache[x] ELSE Clamp(w.cache[x], k[3]), att |-> w.attempt[x],
+     held |-> IF k = <<>> \/ k[3] = NONE THEN {} ELSE {v \in w.values[x] : v[3] \in {k[3], k[3] + 1}},
+     sto |-> IF k # <<>> /\ k[3] = NONE THEN {c \in CP : <<k[2], c>> \in w.storage[x]} ELSE {},
+     life |-> w.life[x]]
+CAnswerOf(w, j) == [key |-> Key(w, j), col |-> w.collected]
+
+\* the attempt an answer is of, as j takes it
+AnsAttempt(w, j, a) == a.att
+\* j's answer from x is one it may use: to its present question, of its own attempt
+AnsOK(w, j, x) ==
+    LET a == w.ans[j][x] IN a.key # <<>> /\ SameQuestion(w, j, a.key) /\ AnsAttempt(w, j, a) = w.attempt[j]
+CansOK(w, j) == w.cans[j].key # <<>> /\ SameQuestion(w, j, w.cans[j].key)
+
+\* j has heard a later life of x than the life l an answer was said in
+LaterLife(w, j, x, l) == l # NONE /\ l < w.hl[j][x]
+
+\* the world as node j has it: its own as it is; of each other believed node what that one answered (one with no
+\* answer j may use counted absent); who holds the coordinator's role only as answered; the tokens collected as the
+\* collector answered
+AView(w, j) ==
+    LET A == w.ans[j]
+        own(x) == x = j \/ ~Believed(w, x)
+    IN [w EXCEPT !.status = [x \in Nodes |-> IF own(x) THEN w.status[x] ELSE IF AnsOK(w, j, x) THEN "up" ELSE "failed"],
+                 !.shard = [x \in Nodes |-> IF own(x) THEN w.shard[x] ELSE A[x].srv],
+                 !.cache = [x \in Nodes |-> IF own(x) THEN w.cache[x] ELSE A[x].cache],
+                 !.attempt = [x \in Nodes |-> IF own(x) THEN w.attempt[x] ELSE AnsAttempt(w, j, A[x])],
+                 !.values = [x \in Nodes |-> IF own(x) THEN w.values[x] ELSE A[x].held],
+                 !.storage = [x \in Nodes |-> IF own(x) THEN w.storage[x] ELSE {<<w.shard[j], c>> : c \in A[x].sto}],
+                 !.role = {},
+                 !.collected = IF CansOK(w, j) THEN w.cans[j].col ELSE 0]
+
+\* every believed node and the collector have answered j's present question, in its attempt
+AllAnswered(w, n) == (\A x \in Nodes \ {n} : Believed(w, x) => AnsOK(w, n, x)) /\ CansOK(w, n)
+
+\* Node n is stuck: it follows the attempt, and either it does not go on (by its own position and the low watermark
+\* it is told: no answers), or, by its own state as it is and its answers, what it does next it cannot do: with no
+\* KV cache, the attempt's start is nowhere to be had; with one, the input of its next step is lost or the step's sum
+\* cannot be had. A node at the request's last step is not stuck by answers
+Stuck(w, n) ==
+    LET q == w.shard[n]
+        V == AView(w, n)
+    IN /\ IsUp(w, n) /\ n \notin w.role /\ ~Ended(w) /\ w.attempt[n] = w.current
+       /\ \/ ~GoesOn(w, n)
+          \/ /\ AllAnswered(w, n)
+             /\ IF w.cache[n] = NONE THEN ~StoredBelieved(V, q, w.start)
+                ELSE w.cache[n] < L - 1 /\ ~CanProgressFrom(V, q, w.cache[n])
 
 -----------------------------------------------------------------------------
 (* What a node keeps, applied at once after every action. A node that is   *)
@@ -272,6 +334,11 @@ Stalled(w, q) ==
 (* ones, and the attempt's start. A stopped or misjudged node's memory is  *)
 (* not touched: it stands for what the others still believe it holds. The  *)
 (* coordinator's role outlives the request.                                *)
+
+W0 == [status |-> status, shard |-> shard, cache |-> cache, attempt |-> attempt, values |-> values, storage |-> storage, collected |-> collected,
+       completed |-> completed, current |-> current, start |-> start, told |-> told, role |-> role, requestLocations |-> requestLocations,
+       stops |-> stops, restarts |-> restarts, wipes |-> wipes, misjudgements |-> misjudgements, misjudgedTakeOvers |-> misjudgedTakeOvers,
+       life |-> life, hl |-> hl, ans |-> ans, cans |-> cans, sans |-> sans]
 
 Retains(w, lw, n, v) ==
     /\ ~Ended(w)
@@ -290,15 +357,23 @@ DropValues(w) == LET lw == LowWatermark(w) IN
     /\ storage' = [n \in Nodes |-> IF ~IsUp(w, n) THEN w.storage[n]
                               ELSE IF Ended(w) THEN {}
                               ELSE {qc \in w.storage[n] : qc[2] >= w.completed \/ qc[2] = w.start}]
+    \* answers go void: j's once its question changes (W0 is the state before the action); x's once x is believed no
+    \* more or a later life of it is heard; the coordinator's once the attempt changes
+    /\ life' = w.life /\ hl' = w.hl
+    /\ ans' = [j \in Nodes |-> [x \in Nodes |->
+                IF Question(w, j) # Question(W0, j) \/ ~Believed(w, x) \/ LaterLife(w, j, x, w.ans[j][x].life)
+                THEN NOANS ELSE w.ans[j][x]]]
+    /\ cans' = [j \in Nodes |-> IF Question(w, j) # Question(W0, j) THEN NOCANS ELSE w.cans[j]]
+    /\ sans' = [x \in Nodes |-> IF w.current # current \/ ~Believed(w, x) \/ LaterLife(w, REQ, x, w.sans[x].life)
+                               THEN NOSANS ELSE w.sans[x]]
 
-W0 == [status |-> status, shard |-> shard, cache |-> cache, attempt |-> attempt, values |-> values, storage |-> storage, collected |-> collected,
-       completed |-> completed, current |-> current, start |-> start, told |-> told, role |-> role, requestLocations |-> requestLocations,
-       stops |-> stops, restarts |-> restarts, wipes |-> wipes, misjudgements |-> misjudgements, misjudgedTakeOvers |-> misjudgedTakeOvers]
 
-\* the farthest KV cache of shard q among the nodes that are really up (memory or storage; a node that took the
-\* coordinator's role over keeps its KV cache until it may leave)
+
+\* the farthest KV cache of shard q of the attempt among the nodes that are really up (memory, of a node that
+\* follows the attempt, or storage; a node that took the coordinator's role over keeps its KV cache until it may
+\* leave). A KV cache of an earlier attempt is dropped as its node follows
 ActualProgress(w, q) ==
-    MaxOf({-1} \cup {w.cache[n] : n \in {m \in Nodes : IsUp(w, m) /\ w.shard[m] = q}}
+    MaxOf({-1} \cup {w.cache[n] : n \in {m \in Nodes : IsUp(w, m) /\ w.shard[m] = q /\ w.attempt[m] = w.current}}
                \cup {c \in CP : \E n \in Nodes : IsUp(w, n) /\ <<q, c>> \in w.storage[n]})
 
 -----------------------------------------------------------------------------
@@ -314,6 +389,9 @@ Init ==
     /\ storage = [n \in Nodes |-> {}]
     /\ collected = 0 /\ completed = -1 /\ current = 0 /\ start = -1 /\ told = -1 /\ requestLocations = Nodes
     /\ stops = 0 /\ restarts = 0 /\ wipes = 0 /\ misjudgements = 0 /\ misjudgedTakeOvers = 0
+    /\ life = [n \in Nodes |-> 0] /\ hl = [j \in Nodes \cup {REQ} |-> [x \in Nodes |-> 0]]
+    /\ ans = [j \in Nodes |-> [x \in Nodes |-> NOANS]] /\ cans = [j \in Nodes |-> NOCANS]
+    /\ sans = [x \in Nodes |-> NOSANS]
     /\ since = 0 /\ moved = FALSE
 
 NoGhost == UNCHANGED <<since, moved>>
@@ -397,11 +475,13 @@ TakeStart(n) ==
     /\ NoGhost
 
 \* a node of the attempt with no KV cache, or more than a step behind node m of its shard in the attempt,
-\* takes m's KV cache
+\* takes m's KV cache; on the last stage no farther than the tokens collected (the token of each step it skips is
+\* the collector's already)
 CatchUp(n, m) ==
     /\ OnShard(n) /\ OnShard(m) /\ m # n /\ shard[m] = shard[n]
     /\ attempt[n] = current /\ attempt[m] = current
     /\ cache[m] # NONE /\ (cache[n] = NONE \/ cache[m] > cache[n] + 1)
+    /\ StageOf(shard[n]) = LAST => cache[m] < collected
     /\ DropValues([W0 EXCEPT !.cache[n] = cache[m]])
     /\ NoGhost
 
@@ -442,23 +522,49 @@ Advance(c) ==
     /\ DropValues([W0 EXCEPT !.completed = c])
     /\ NoGhost
 
-\* the start of a new attempt: the completed checkpoint if every shard's is in storage, else the empty KV cache
-NewStart == IF \A q \in Shards : StoredBelieved(W0, q, completed) THEN completed ELSE -1
+\* a shard is stalled: believed nodes serve it, each follows the attempt, and each says itself that it is stuck. The
+\* coordinator concludes nothing of what is lost: it hears the nodes that lack it
+ShardStalled(q) ==
+    LET Q == {n \in Nodes : Believed(W0, n) /\ Serves(W0, n, q)}
+    IN ~Ended(W0) /\ Q # {} /\ \A n \in Q : attempt[n] = current /\ Stuck(W0, n)
 
-\* a shard is stalled: a new attempt, from its start; the low watermark told starts there
+\* the coordinator wants a new attempt
+RecomputeWanted == CoordinatorThere /\ \E q \in Shards : ShardStalled(q)
+
+\* every believed node has answered the coordinator what it stores, in the attempt
+StorageAnswered == \A x \in Nodes : Believed(W0, x) => sans[x].key = current
+
+\* the start of a new attempt: the completed checkpoint if, by the answers, every shard's is in storage, else the
+\* empty KV cache
+NewStart == IF \A q \in Shards : completed = -1 \/ \E x \in Nodes : Believed(W0, x) /\ sans[x].key = current /\ <<q, completed>> \in sans[x].sto
+            THEN completed ELSE -1
+
+\* the start chosen is in no storage any more: one that answered that it holds it was emptied after it answered. The
+\* coordinator cannot know it, as it decides by what it was answered
+StartGone == NewStart # -1 /\ \E q \in Shards : \A x \in Nodes : Believed(W0, x) => <<q, completed>> \notin storage[x]
+
+\* a shard is stalled: a new attempt, from its start; the low watermark told starts there. A fault that took the start
+\* away after the answer is a later fault than this attempt, though it came before it in time
 Recompute ==
-    /\ CoordinatorThere
-    /\ \E q \in Shards : Stalled(W0, q)
+    /\ RecomputeWanted /\ StorageAnswered
     /\ DropValues([W0 EXCEPT !.current = current + 1, !.start = NewStart, !.told = NewStart])
-    /\ since' = since + 1 /\ UNCHANGED moved
+    /\ since' = (IF StartGone THEN 0 ELSE since + 1) /\ UNCHANGED moved
 
-\* leaving a shard (the guard): the node holds no KV cache, or a believed node of the same shard ranks
-\* before it (a farther KV cache, then a lower id)
+\* leaving a shard (the guard): the node holds no KV cache, or a believed node ranks before it (a farther KV cache,
+\* then a lower id) by its answer to the node's present question, of the node's attempt, against the node's own
+\* position as it is
 Rank(w, n) == <<w.cache[n], -n>>
 Before(a, b) == a[1] > b[1] \/ (a[1] = b[1] /\ a[2] > b[2])
-LeaveOK(n) ==
-    \/ cache[n] = NONE
-    \/ \E m \in Nodes \ {n} : Believed(W0, m) /\ Serves(W0, m, shard[n]) /\ Before(Rank(W0, m), Rank(W0, n))
+\* the nodes n's leave goes by
+GoesBy(n) == {m \in Nodes \ {n} : Believed(W0, m) /\ AnsOK(W0, n, m) /\ ans[n][m].srv = shard[n]
+                                  /\ Before(<<ans[n][m].cache, -m>>, Rank(W0, n))}
+LeaveOK(n) == cache[n] = NONE \/ GoesBy(n) # {}
+
+\* n's leave is a later fault's: every node it goes by has stopped since it answered, or started again since and
+\* n has not heard that later life
+LaterFault(n) ==
+    /\ cache[n] # NONE /\ GoesBy(n) # {}
+    /\ \A m \in GoesBy(n) : ~IsUp(W0, m) \/ (life[m] # ans[n][m].life /\ hl[n][m] < life[m])
 
 \* leaving shard q moved its farthest KV cache though every believed node of q is up (w2: after)
 Moves(q, w2) == /\ \A m \in Nodes : (Believed(W0, m) /\ Serves(W0, m, q)) => IsUp(W0, m)
@@ -473,7 +579,7 @@ Assign(n, p) ==
        /\ ~\E m \in Nodes : Believed(W0, m) /\ Serves(W0, m, p)
        /\ CoordinatorUp /\ LeaveOK(n)
        /\ DropValues(w2)
-       /\ moved' = (moved \/ Moves(q, w2))
+       /\ moved' = (moved \/ (Moves(q, w2) /\ ~LaterFault(n)))
        /\ UNCHANGED since
 
 -----------------------------------------------------------------------------
@@ -520,7 +626,7 @@ LeaveKept(c) ==
     LET w2 == [W0 EXCEPT !.cache[c] = NONE] IN
     /\ c \in role /\ IsUp(W0, c) /\ cache[c] # NONE /\ LeaveOK(c)
     /\ DropValues(w2)
-    /\ moved' = (moved \/ Moves(shard[c], w2))
+    /\ moved' = (moved \/ (Moves(shard[c], w2) /\ ~LaterFault(c)))
     /\ UNCHANGED since
 
 StepDown(c) ==
@@ -548,11 +654,12 @@ DeclareFailed(n) ==
     /\ DropValues([W0 EXCEPT !.status[n] = "failed", !.cache[n] = NONE, !.values[n] = {}])
     /\ Fault
 
-\* a node's process starts again on its home shard with an empty memory; it knows no attempt yet
+\* a node's process starts again on its home shard with an empty memory, in a new life; it knows no attempt yet
 Restart(n) ==
     /\ status[n] # "up" /\ restarts < RS
     /\ DropValues([W0 EXCEPT !.status[n] = "up", !.shard[n] = Home(n), !.cache[n] = NONE, !.values[n] = {},
-                         !.attempt[n] = 0, !.role = @ \ {n}, !.requestLocations = IF ROLE THEN @ \ {n} ELSE @, !.restarts = restarts + 1])
+                         !.attempt[n] = 0, !.role = @ \ {n}, !.requestLocations = IF ROLE THEN @ \ {n} ELSE @, !.restarts = restarts + 1,
+                         !.life[n] = @ + 1])
     /\ Fault
 
 \* a node's storage is emptied (a disk lost)
@@ -575,6 +682,39 @@ HeardAgain(n) ==
     /\ NoGhost
 
 -----------------------------------------------------------------------------
+(* Questions and answers. An ask carries only its question and goes void  *)
+(* with it, so an ask and its later answer are one action: x answers j's   *)
+(* question at some moment while it stands, and j keeps the answer. j      *)
+(* hears x's life with it.                                                 *)
+
+\* x answers j's present question (x = REQ: the collector answers how many tokens it has); asked again only when the
+\* answer would differ
+Answer(x, j) ==
+    /\ IsUp(W0, j) /\ Key(W0, j) # <<>>
+    /\ IF x = REQ THEN cans[j] # CAnswerOf(W0, j) /\ DropValues([W0 EXCEPT !.cans[j] = CAnswerOf(W0, j)])
+       ELSE /\ x # j /\ Believed(W0, x) /\ IsUp(W0, x) /\ ans[j][x] # AnswerOf(W0, x, Key(W0, j))
+            /\ DropValues([W0 EXCEPT !.ans[j][x] = AnswerOf(W0, x, Key(W0, j)), !.hl[j][x] = life[x]])
+    /\ NoGhost
+
+\* x answers the coordinator, which wants a new attempt, what it stores
+SAnswer(x) ==
+    /\ RecomputeWanted /\ Believed(W0, x) /\ IsUp(W0, x)
+    /\ sans[x] # [key |-> current, sto |-> storage[x], life |-> life[x]]
+    /\ DropValues([W0 EXCEPT !.sans[x] = [key |-> current, sto |-> storage[x], life |-> life[x]], !.hl[REQ][x] = life[x]])
+    /\ NoGhost
+
+\* the first word of x's later life reaches j (or the coordinator)
+HearLife(j, x) ==
+    /\ (IF j = REQ THEN TRUE ELSE IsUp(W0, j)) /\ IsUp(W0, x) /\ hl[j][x] < life[x]
+    /\ DropValues([W0 EXCEPT !.hl[j][x] = life[x]])
+    /\ NoGhost
+
+Asking ==
+    \/ \E j \in Nodes : \E x \in Nodes \cup {REQ} : Answer(x, j)
+    \/ \E x \in Nodes : SAnswer(x)
+    \/ \E j \in Nodes \cup {REQ} : \E x \in Nodes : HearLife(j, x)
+
+-----------------------------------------------------------------------------
 Progress ==
     \/ \E n \in Nodes : \/ \E i \in Steps : MakePart(n, i) \/ Finish(n, i)
                         \/ Follow(n) \/ TakeStart(n)
@@ -583,6 +723,7 @@ Progress ==
                         \/ \E p \in Shards : Assign(n, p)
                         \/ TakeOver(n) \/ LeaveKept(n) \/ StepDown(n) \/ PullRequest(n)
     \/ CollectToken \/ Recompute \/ \E c \in CP : Advance(c)
+    \/ Asking
 
 Next == \/ Progress
         \/ \E n \in Nodes : Stop(n) \/ Restart(n) \/ Wipe(n) \/ Misjudge(n) \/ HeardAgain(n) \/ EarlyTakeOver(n)
@@ -596,10 +737,13 @@ FairNode(n) ==
     /\ \A p \in Shards : WF_vars(Assign(n, p))
     /\ WF_vars(TakeOver(n)) /\ WF_vars(LeaveKept(n)) /\ WF_vars(StepDown(n)) /\ WF_vars(PullRequest(n))
 FairCoordinator == WF_vars(CollectToken) /\ WF_vars(Recompute) /\ \A c \in CP : WF_vars(Advance(c))
+FairAsking == /\ \A j \in Nodes : \A x \in Nodes \cup {REQ} : WF_vars(Answer(x, j))
+              /\ \A x \in Nodes : WF_vars(SAnswer(x))
+              /\ \A j \in Nodes \cup {REQ} : \A x \in Nodes : WF_vars(HearLife(j, x))
 
 \* the protocol's acts are taken when they can be, and the only timeout fires: a stopped node is declared
 \* failed in the end
-Fairness == FairCoordinator /\ \A n \in Nodes : FairNode(n) /\ WF_vars(DeclareFailed(n))
+Fairness == FairCoordinator /\ FairAsking /\ \A n \in Nodes : FairNode(n) /\ WF_vars(DeclareFailed(n))
 
 FairSpec == Spec /\ Fairness
 
@@ -617,11 +761,25 @@ NoStall == Finished \/ ~Feasible \/ ENABLED Progress
 Live == <>[]Feasible => <>Finished
 
 \* after the last fault (a misjudgement and a misjudged take-over among them), at most one attempt
-\* starts: a fault costs at most one recomputation from the completed checkpoint
+\* starts: a fault costs at most one recomputation from the completed checkpoint. A storage emptied between its answer
+\* and the attempt that starts by it counts as after that attempt (StartGone)
 AtMostOneRecomputeAfterLastFault == since <= 1
 
-\* leaving a shard never moves the farthest KV cache of a shard whose believed nodes are all up
+\* with no fault, nothing is computed again: no attempt but the first
+NoRecomputeWithoutAFault == stops + restarts + wipes + misjudgements + misjudgedTakeOvers = 0 => current = 0
+
+\* leaving a shard never moves the farthest KV cache of the attempt of a shard whose believed nodes are all up, but
+\* by a later fault (LaterFault)
 NoMove == ~moved
+
+\* a node of the last stage that is up and past a step holds that step's token until it is collected: a token held by
+\* nobody is one no node of the last stage is past
+LastStagePastHoldsToken ==
+    \A n \in Nodes : (IsUp(W0, n) /\ n \notin role /\ StageOf(shard[n]) = LAST /\ cache[n] # NONE) =>
+        \A i \in collected .. cache[n] : Sum(LAST, i, 0) \in values[n]
+
+\* a new attempt starts only while every shard has a believed node on it (a shard with none is Assign's)
+RecomputeOnlyWhenServed == [][current' # current => \A q \in Shards : \E n \in Nodes : Believed(W0, n) /\ Serves(W0, n, q)]_vars
 
 \* once every token is collected, no node that is up keeps anything of the request but the request
 NothingLeft == Finished => \A n \in Nodes : IsUp(W0, n) => cache[n] = NONE /\ values[n] = {} /\ storage[n] = {}

@@ -19,11 +19,11 @@
 
 namespace protocol {
 
-// A piece of a value owner o asked for, come of node `from`: false, not one, or it came before. Its value whole, it is
+// A piece of a value owner o asked for, come of node `from` in that life of its: false, not one, or it came before. Its value whole, it is
 // the owner's (Owner::put). settles: set if there is anything to settle for: the value came whole, or the window
 // asked of it came half and is to be asked on now; a piece more of a value not whole is nothing else the node decides
 // by. last_window_once: Settings::last_window_once
-bool take_piece(Owner &o, const Piece &p, int32_t from, uint64_t now, bool last_window_once, bool &settles);
+bool take_piece(Owner &o, const Piece &p, int32_t from, const Life &life, uint64_t now, bool last_window_once, bool &settles);
 
 // What one settling asks: the datagrams, by the node asked. And of the asks that wait at a node that is to make the
 // value (Settings::asked_once): those said to it now; those that wait there with nothing new to say, which go with

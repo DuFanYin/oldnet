@@ -25,10 +25,10 @@ struct FakeStorage : protocol::NodeStorage {
 	std::set<int> shards, tables;				// the shards, and the stages' tables, held, as the process has them
 	std::set<int> shards_unwritten, tables_unwritten;	// ... of them, those the storage has not written are held
 	bool holds(const protocol::Name &range) const { return (range.kind == protocol::Kind::weights ? shards : tables).count(range.at) > 0; }
-	// what node `id`, on shard `on`, says of this storage where it is not as the layout has it
-	protocol::OffLayout said(const protocol::Layout &layout, int id, int on) const
+	// what node `id` says of this storage where it is not as the layout has it
+	protocol::OffLayout said(const protocol::Layout &layout, int id) const
 	{
-		return layout.off_layout(id, std::set<int32_t>(shards.begin(), shards.end()), std::set<int32_t>(tables.begin(), tables.end()), on);
+		return layout.off_layout(id, std::set<int32_t>(shards.begin(), shards.end()), std::set<int32_t>(tables.begin(), tables.end()));
 	}
 	std::map<protocol::CheckpointId, std::pair<std::vector<char>, uint64_t>> flash;	// written: bytes, when put
 	std::map<protocol::CheckpointId, Unwritten> unwritten;

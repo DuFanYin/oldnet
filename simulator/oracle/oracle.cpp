@@ -41,7 +41,24 @@ uint64_t Oracle::fault_of(int c) const
 	return f;
 }
 
-void Oracle::attempt_begun(int c, uint32_t request, uint32_t attempt)
+// The start of the attempt coordinator c begins is in no storage of a node it believes, one having been wiped since it
+// asked them all (asking_since, of its clock)
+bool Oracle::start_gone(int c, const Told &told, uint64_t asking_since) const
+{
+	const Machine &m = sim.nodes[(size_t)c].machine;
+	if (told.attempt.start == EMPTY || asking_since == 0 || sim.last_wipe < m.world_time(asking_since))
+		return false;
+	std::set<int32_t> held;	// the shards whose checkpoint of that step is in a storage
+	for (const SimulatedCluster::SimulatedNode &nd : sim.nodes)
+		if (nd.machine.id == c || !m.node->evidence().absent(nd.machine.id, m.clock()))
+			for (const auto &[k, v] : nd.store.flash)
+				if (k.admission == told.admission && k.step == told.attempt.start)
+					held.insert(k.shard);
+	return held.size() < (size_t)sim.world.layout.S;
+}
+
+// gone: its start is (start_gone), by a fault that counts as after it
+void Oracle::attempt_begun(int c, uint32_t request, uint32_t attempt, bool gone)
 {
 	uint32_t &b = begun[request];
 	if (attempt <= b)
@@ -58,6 +75,8 @@ void Oracle::attempt_begun(int c, uint32_t request, uint32_t attempt)
 		again.push_back(Again{ sim.world.queue.now, fault, request, b });
 		sim.world.note("the recomputation is not the first since the last fault");
 	}
+	if (gone)
+		attempts.clear();
 }
 
 void Oracle::after(int n, const NodeSays &before)
@@ -82,7 +101,7 @@ void Oracle::after(int n, const NodeSays &before)
 			const uint32_t request = sim.world.request_no(t.request());
 			if (auto b = begun.find(request); b == begun.end() || t.attempt.number > b->second)
 				judge(request, t0.attempt);
-			attempt_begun(n, request, t.attempt.number);
+			attempt_begun(n, request, t.attempt.number, start_gone(n, t, before.asking_since[(size_t)l]));
 		}
 		if (!(r == r0) || t.watermark != t0.watermark || t.admission != t0.admission)
 			says_true(n, l);
@@ -140,9 +159,12 @@ void Oracle::judge(uint32_t request, const Attempt &ended)
 	const GroundTruth::Reach reach = truth.reach(request, w, true);
 	const uint64_t now = sim.world.queue.now;
 	if (reach.whole) {
-		const bool just = now - sim.last_fault < ms_ns(sim.world.set.failure_timeout_ms + 2 * sim.world.set.poll_ms);
+		// (three poll periods: the coordinator decides once a period, and begins the attempt a period after it saw the
+		// stall, once the nodes answered what it asked then)
+		const bool in_effect = sim.net.cut_now() || std::any_of(sim.nodes.begin(), sim.nodes.end(), [](const auto &n) { return n.machine.power == Power::stopped; });
+		const bool just = in_effect || now - sim.last_fault < ms_ns(sim.world.set.failure_timeout_ms + 3 * sim.world.set.poll_ms);
 		needless.push_back(Needless{ now, request, ended.number + 1, just });
-		sim.world.note(std::format("the recomputation of request {} was not needed{}", request, just ? " (a fault just before)" : ""));
+		sim.world.note(std::format("the recomputation of request {} was not needed{}", request, in_effect ? " (a fault in effect)" : just ? " (a fault just before)" : ""));
 	} else
 		sim.world.note(std::format("the recomputation of request {} was needed: {}", request, reach.lacks));
 	if (!run_again || sim.world.refs.size() != 1 || !sim.running(sim.requester_of(request)->id))	// (no one there to end it)
@@ -238,7 +260,7 @@ void Oracle::idling(int n)
 		const int32_t i = r.cache + 1;
 		if (i >= steps.L() || i > t.watermark + sim.world.set.steps_in_flight)
 			continue;
-		OffLayout loaded = nd.store.said(sim.world.layout, n, q);	// (as its own steps go by it: Residence::as_loaded)
+		OffLayout loaded = nd.store.said(sim.world.layout, n);	// (as its own steps go by it: Residence::as_loaded)
 		loaded.no_tables = !nd.compute.tables_loaded;
 		const Recipe rc = graph.recipe(t.request(), steps, q, n, loaded, i);
 		const bool input = !rc.input || k.has(l, *rc.input), rows = !rc.rows || k.has(l, *rc.rows);

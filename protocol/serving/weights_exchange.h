@@ -50,7 +50,7 @@ struct WeightsExchange final : Owner {
 	}
 	// its shard's weights, or a stage's tables, pulled into its storage: as many ranges at once as nodes that answer say
 	// their storage holds them, and as its link down takes (Link::givers_at_once)
-	const std::vector<Want> &wants(const Sources &src, const std::vector<Peers::Changed> &heard, bool &same) override;
+	const std::vector<Want> &wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke, bool &same) override;
 	bool takes(const Name &n) const override { return !n.request; }
 	void put(const Name &n, std::vector<char> &&bytes) override { res.put(n, std::move(bytes), store); }
 

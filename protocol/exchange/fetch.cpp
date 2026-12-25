@@ -7,7 +7,7 @@ namespace protocol {
 
 // a piece of a value asked for, of whichever node it came (a name's bytes are the same on each): the whole value, once
 // every piece came
-bool Fetch::take(const Piece &p, int32_t of, uint64_t now, std::optional<std::vector<char>> &whole, bool last_once)
+bool Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t now, std::optional<std::vector<char>> &whole, bool last_once)
 {
 	auto a = asked.find(p.name);
 	if (a == asked.end() || !Assembly::fits(p))
@@ -20,11 +20,14 @@ bool Fetch::take(const Piece &p, int32_t of, uint64_t now, std::optional<std::ve
 	}
 	a->second.said = 0;	// the value is there: its ask waits no more for it to be made (what is missing of it is asked for)
 	a->second.from = of;
+	a->second.from_life = life;
 	if (s.missing == 0) {
 		whole = std::move(s.bytes);
 		coming.erase(p.name);
-		if (notes)
+		if (notes) {
 			noted.push_back(p.name);
+			lacked.push_back(p.name);
+		}
 		by_when.erase(a->second.turn);
 		asked.erase(a);
 		relist = true;
@@ -44,8 +47,11 @@ void Fetch::list(std::vector<Name> names)
 	std::sort(wanted.begin(), wanted.end());
 	std::erase_if(asked, [&](auto &kv) {
 		const bool goes = !std::binary_search(wanted.begin(), wanted.end(), kv.first);
-		if (goes)
+		if (goes) {
 			by_when.erase(kv.second.turn);
+			if (notes)
+				lacked.push_back(kv.first);
+		}
 		return goes;
 	});
 	comes_no_more([&](const auto &kv) { return !asked.count(kv.first); });

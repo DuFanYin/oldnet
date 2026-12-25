@@ -111,7 +111,7 @@ const std::vector<Want> &Sources::wants_kept(const Owner &o, Wanted &w, bool ane
 	if (anew) {
 		w.needs.clear();
 		for (Need &n : o.needs(here))
-			w.needs.push_back(Wanted::Routed{ std::move(n), {}, true });
+			w.needs.emplace_back().need = std::move(n);
 		other = true;
 	} else
 		for (Wanted::Routed &g : w.needs) {
@@ -129,7 +129,20 @@ const std::vector<Want> &Sources::wants_kept(const Owner &o, Wanted &w, bool ane
 			std::vector<Want> ws = routes(o, g.need);
 			g.stale = false;
 			if (ws != g.wants) {
+				// what was judged of a want that stays stays with it (the wants keep their order: each looked for
+				// past the last found)
+				std::vector<Wanted::Routed::Judged> of(ws.size());
+				size_t j = 0;
+				for (size_t i = 0; i < ws.size() && j < g.wants.size(); i++)
+					if (const size_t k = (size_t)(std::find(g.wants.begin() + (long)j, g.wants.end(), ws[i]) - g.wants.begin());
+					    k < g.wants.size()) {
+						if (k < g.of.size())
+							of[i] = g.of[k];
+						j = k + 1;
+					}
 				g.wants = std::move(ws);
+				g.of = std::move(of);
+				g.judged = false;
 				other = true;
 			}
 		}
@@ -186,9 +199,11 @@ void Sources::want_sum(const Owner &o, std::vector<Want> &out, const Name &sum, 
 	for (const Name &n : parts)
 		if (!o.holds(n)) {
 			const bool g = giver_known(rd, n);
+			// (one that gives it is as one to make it soon; with a part neither, what the rest are is never read)
+			const int m = g ? 2 : promised_all ? maker_most(rd, n, soon_all ? 2 : 1) : 0;
 			held_all = held_all && g;
-			promised_all = promised_all && (g || maker_known(rd, n));
-			soon_all = soon_all && (g || maker_known(rd, n, true));
+			promised_all = promised_all && m >= 1;
+			soon_all = soon_all && m >= 2;
 		}
 	const bool sum_held = giver_known(rd, sum);
 	if (sum_held && (!soon_all || o.in.coming.count(sum))) {
@@ -226,21 +241,25 @@ void Sources::want_round(const Owner &o, std::vector<Want> &out, const Round &a)
 
 // ---- of whom
 
-// The nodes a value is asked of: its candidates by the layout; of a snapshot, the nodes on its shard, those whose
-// record says their storage holds it, and those the layout has store its shard's weights (which keep the shard's
-// checkpoints off it: Lane::copy_wanted); of the request, any node that said it has it (once had, it has it: what it said
-// first will do); and the hint. But itself, and a requester not heard yet (its address comes with what it sends)
+// The nodes a value is asked of: its candidates by the layout; of a snapshot, the nodes on its shard and those the layout
+// has store its shard's weights (which keep the shard's checkpoints off it: Lane::copy_wanted); of a snapshot and of a
+// shard's weights, those whose storage holds something of the shard besides, wherever they are, as they say or the
+// coordinator tells (Graph::storing_besides: such a node may hold the last copy); of the request, any node that said it
+// has it (once had, it has it: what it said first will do); and the hint. But itself, and a requester not heard yet (its
+// address comes with what it sends)
 std::vector<int32_t> Sources::candidates(const Want &w, const Reading &rd) const
 {
 	const Name &n = w.name;
+	if (of_table(w, rd)) {
+		std::vector<int32_t> out;
+		for (int32_t x : graph.candidates(n))
+			if (candidate(x))
+				out.push_back(x);
+		return out;
+	}
 	std::vector<int32_t> xs;
 	if (n.kind == Kind::snapshot) {
 		xs = graph.nodes_on(n.at);
-		if (rd.lane >= 0)
-			for (const auto &[x, e] : peers.ev.seen)
-				if (const LaneRecord *r = layout.is_node(x) ? rd.made_by(peers.ev, x, now) : nullptr;
-				    r && std::find(r->stored.begin(), r->stored.end(), std::pair<int32_t, int32_t>{ n.at, n.step }) != r->stored.end())
-					xs.push_back(x);
 		for (int32_t x : graph.candidates(weights_name(n.at, 0)))
 			xs.push_back(x);
 	} else {
@@ -250,13 +269,37 @@ std::vector<int32_t> Sources::candidates(const Want &w, const Reading &rd) const
 				if (layout.is_node(x) && (int)e.said.size() > rd.lane && e.said[(size_t)rd.lane].told.admission == rd.told->admission && e.said[(size_t)rd.lane].rec.prompt)
 					xs.push_back(x);
 	}
+	if (n.kind == Kind::snapshot || n.kind == Kind::weights)
+		for (int32_t x : graph.storing_besides(n.at))
+			xs.push_back(x);
 	if (w.hint >= 0)
 		xs.push_back(w.hint);
 	std::vector<int32_t> out;
 	for (int32_t x : xs)
-		if (x >= 0 && x != id && (layout.is_node(x) || peers.ev.heard_of(x)) && std::find(out.begin(), out.end(), x) == out.end())
+		if (candidate(x) && std::find(out.begin(), out.end(), x) == out.end())
 			out.push_back(x);
 	return out;
+}
+
+bool Sources::of_table(const Want &w, const Reading &rd) const
+{
+	const Kind k = w.name.kind;
+	return w.hint < 0 && k != Kind::snapshot && k != Kind::weights && !(k == Kind::request && rd.lane >= 0);
+}
+
+template <class F> bool Sources::any_candidate(const Want &w, const Reading &rd, F &&f) const
+{
+	if (!of_table(w, rd))
+		return std::ranges::any_of(candidates(w, rd), f);
+	for (int32_t x : graph.candidates(w.name))
+		if (candidate(x) && f(x))
+			return true;
+	return false;
+}
+
+bool Sources::is_candidate(const Want &w, const Reading &rd, int32_t x) const
+{
+	return any_candidate(w, rd, [x](int32_t y) { return y == x; });
 }
 
 // The node a value is taken of: one of its candidates xs that gives it by what it said of itself, a fact (gives). No
@@ -315,10 +358,11 @@ Whom Sources::whom_anew(const Want &w, Asked &a, const Reading &rd, uint32_t tur
 }
 
 // A piece of the value came of a node: it holds the value, a fact, whatever its record says, and what is missing of
-// the value is asked of it while it answers, and no node is taken to give it by its record
+// the value is asked of it while it answers, and no node is taken to give it by its record. A fact of the life it gave
+// it in, as an answer of its is (Evidence::answered): heard in a later one, it is a candidate as any other
 Whom Sources::of_its_pieces(Whom d, const Asked &a) const
 {
-	if (!d.taken && a.from >= 0 && a.from != id && peers.ev.answering_entry(a.from, now))
+	if (!d.taken && a.from >= 0 && a.from != id && peers.ev.answering_entry(a.from, now) && peers.ev.life_heard(a.from) == a.from_life)
 		d = Whom{ a.from, true, false };
 	return d;
 }
@@ -446,15 +490,18 @@ int32_t Sources::maker_to_ask(const Want &w, const std::vector<int32_t> &xs, int
 		.node;
 }
 
-// a node that answers is to make n, by its record: its ask can wait there (soon: is to make it soon)
-bool Sources::maker_known(const Reading &rd, const Name &n, bool soon) const
+// What the nodes that answer are to n at most, by their records (maker): to make it soon (2), later (1), neither (0).
+// An ask can wait at such a node. Looked at until one is `enough`; asks not kept, none (0)
+int Sources::maker_most(const Reading &rd, const Name &n, int enough) const
 {
 	if (!switches.asks_kept)
-		return false;
+		return 0;
+	int most = 0;
 	for (int32_t x : graph.candidates(n))
-		if (const Entry *e = x == id ? nullptr : peers.ev.answering_entry(x, now); e && maker(x, *e, n, rd) > (soon ? 1 : 0))
-			return true;
-	return false;
+		if (const Entry *e = x == id ? nullptr : peers.ev.answering_entry(x, now))
+			if ((most = std::max(most, maker(x, *e, n, rd))) >= enough)
+				break;
+	return most;
 }
 
 // The asker's counterpart by the layout is there and is to make the value soon, by what it said (as maker_to_ask takes
@@ -485,6 +532,43 @@ void Sources::expect_made_with(Fetch &in, const Name &n) const
 	for (auto &[m, a] : in.asked)
 		if ((a.late_at == 0 || a.late_at > late) && graph.made_together(n, m))
 			a.late_at = late;
+}
+
+bool Sources::gone(const Want &w, const Reading &rd, uint64_t since, int32_t *by) const
+{
+	if (by)
+		*by = Wanted::Routed::any;
+	const Name &n = w.name;
+	const bool made_by_step = n.kind != Kind::snapshot && n.kind != Kind::rows && n.kind != Kind::request && !in_storage(n);
+	bool maker_there = false;	// a believed node is on a shard that makes it
+	// x says it is not gone
+	const auto not_gone = [&](int32_t x) {
+		if (peers.ev.absent(x, now))
+			return false;
+		const Heard *h = peers.ev.answered(x, rd.lane, since);
+		if (!h || h->told.admission != rd.told->admission)
+			return true;	// it has not answered
+		const Entry &e = peers.ev.seen.at(x);
+		if (layout.is_requester(x))
+			return holds(x, e, n, rd);
+		if (graph.holds(e.self, h->rec, *rd.told, rd.retention, n))	// (by its answer, fresh or not)
+			return true;
+		if (h->rec.attempt != rd.told->attempt)
+			return true;	// (it says nothing of this attempt yet)
+		if (graph.to_make(x, e.self, h->rec, *rd.told, n))
+			return true;
+		maker_there = maker_there || (made_by_step && !e.self.role && graph.makes_on(graph.made_on(n), e.self.shard));
+		return false;
+	};
+	if (any_candidate(w, rd, [&](int32_t x) {
+		    if (!not_gone(x))
+			    return false;
+		    if (by)
+			    *by = x;
+		    return true;
+	    }))
+		return false;
+	return !made_by_step || maker_there || rd.told->attempt.start >= n.step;
 }
 
 // ---- all-reduces in slices

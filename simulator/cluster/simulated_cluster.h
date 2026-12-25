@@ -71,6 +71,7 @@ struct SimulatedCluster final : EndpointProcesses {
 	Moments moments;				// what a fault can be aimed at, as it comes
 	uint64_t faults_until = 0;			// when the last of the faults given is due, of those that wait for no moment still
 	uint64_t last_fault = 0;			// when the last fault began or ended
+	uint64_t last_wipe = 0;				// ... when a storage was last wiped (0: none)
 
 	SimulatedCluster(const protocol::Layout &l, const protocol::Settings &s, const NetConfig &n, const SimulationConfig &h, uint64_t seed);
 	// a requester of the next request, which starts at t_start_s, or, gap_s of 0 or more, that long after the one before it

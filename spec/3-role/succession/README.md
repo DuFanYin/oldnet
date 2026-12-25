@@ -4,7 +4,7 @@
 
 The coordinator is a role that a node takes on. It is not a program outside the network. Taking it needs no request, so any node can become the coordinator. The nodes are in one order, the greatest id first. A node takes the role over when two things hold: it can be spared from its shard, and it hears no coordinator. A coordinator that hears another coordinator earlier in the order steps down: it stops and goes back to being a node. Taking the role gives nothing up, so it is decided by silence alone. A wrong judgement makes a second coordinator for a while, and two coordinators are safe (the guard keeps the farthest node of a shard where it is, and a coordinator follows the greatest attempt it sees).
 
-This module checks only that the role settles, from any holders. What the protocol does while one coordinator stops and another takes over is checked in `../../2-decisions/integrated` (its `TakeOver`, `EarlyTakeOver` and `StepDown` actions, in the world `g2n4-coordinator-role`).
+This module checks only that the role settles, from any holders. What the protocol does while one coordinator stops and another takes over is in `../../2-decisions/integrated` (its `TakeOver`, `EarlyTakeOver` and `StepDown` actions); none of the worlds kept there has the role on: one that has does not finish in minutes.
 
 ## The model
 

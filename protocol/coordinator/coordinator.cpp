@@ -8,7 +8,12 @@ namespace protocol {
 
 Coordinator::Coordinator(int32_t id, const Self &self, const Layout &layout, const Terms &terms, const Evidence &ev, const Graph &graph, NodeNetwork &net,
 	   uint64_t now)
-	: id(id), self(self), layout(layout), terms(terms), ev(ev), graph(graph), net(net), poll_at((uint32_t)id), poll_time(now)
+	: id(id), self(self), layout(layout), terms(terms), ev(ev), graph(graph), net(net), stall((size_t)terms.lanes), poll_at((uint32_t)id), poll_time(now)
+{
+	tell_all();
+}
+
+void Coordinator::tell_all()
 {
 	for (int32_t x = 0; x < layout.N; x++)
 		if (x != id)
@@ -28,6 +33,20 @@ std::vector<Guest> Coordinator::near(int32_t x, const std::map<int32_t, std::set
 				all.push_back(Guest{ y, q });
 	}
 	std::vector<Guest> out;
+	for (size_t k = 0; k < all.size() && out.size() < 8; k++)
+		out.push_back(all[(k + poll_at / (uint32_t)layout.N) % all.size()]);
+	return out;
+}
+
+std::vector<Guest> Coordinator::storing_for(int32_t x, uint64_t now) const
+{
+	const auto w = wishes.find(x);
+	const Entry *e = ev.fresh_entry(x, now);
+	const int32_t q = w != wishes.end() ? w->second : e ? e->self.shard : -1;
+	std::vector<Guest> all, out;
+	for (int32_t y : graph.storing_besides(q))
+		if (y != x && !graph.listed_on(y, q))
+			all.push_back(Guest{ y, q });
 	for (size_t k = 0; k < all.size() && out.size() < 8; k++)
 		out.push_back(all[(k + poll_at / (uint32_t)layout.N) % all.size()]);
 	return out;
@@ -59,7 +78,7 @@ bool Coordinator::feasible(uint64_t now) const
 // a shard, such a storage too (View::Checkpoints). With none being completed, or one some shard's storage holds no more,
 // the latest that every shard's storage holds is the one: no earlier than the one before, and completed at once where no
 // copies are kept of it. So the copies are all of one checkpoint, however long one takes
-Coordinator::Decided Coordinator::decide_on(int lane, Told &told, const LaneRecord &own, const RequestSteps &steps, int K, uint64_t now)
+Coordinator::Decided Coordinator::decide_on(int lane, Told &told, const LaneRecord &own, const RequestSteps &steps, int K, uint64_t now, uint64_t stamp)
 {
 	Decided d;
 	std::vector<Believed> believed;
@@ -86,18 +105,30 @@ Coordinator::Decided Coordinator::decide_on(int lane, Told &told, const LaneReco
 	told.watermark = std::max(told.watermark, v.lowest());
 	if (!settled || !feasible(now) || (terms.attempts_most >= 0 && (int64_t)told.attempt.number >= terms.attempts_most))
 		return d;
-	for (int32_t q = 0; q < layout.S; q++)
-		if (v.stalled(q)) {
-			const Attempt a{ told.attempt.number + 1, v.new_start() };
-			net.log(std::format("node {}: request {}: shard {} stalled: attempt {} from {}", id, told.request().str(), q, a.number, a.start));
-			told.attempt = a;
-			told.watermark = a.start;
-			d.recomputations++;
-			for (int32_t x = 0; x < layout.N; x++)	// told at once
-				if (x != id)
-					poll_now.insert(x);
-			return d;
-		}
+	// Recompute: a shard is stalled, every node believed on it saying itself that it is stuck in this attempt
+	int32_t stalled = -1;
+	for (int32_t q = 0; q < layout.S && stalled < 0; q++)
+		if (v.stalled(q))
+			stalled = q;
+	Seen &seen = stall[(size_t)lane];
+	if (stalled < 0) {
+		seen = Seen{};
+		return d;
+	}
+	if (seen.stamp == 0 || seen.in != told.attempt) {	// seen now: every node is asked what its storage holds
+		seen = Seen{ told.attempt, stamp };
+		tell_all();
+		return d;
+	}
+	if (!ev.settled_since(lane, id, now, seen.stamp))
+		return d;
+	seen = Seen{};
+	const Attempt a{ told.attempt.number + 1, v.new_start() };
+	net.log(std::format("node {}: request {}: shard {} stalled: attempt {} from {}", id, told.request().str(), stalled, a.number, a.start));
+	told.attempt = a;
+	told.watermark = a.start;
+	d.recomputations++;
+	tell_all();
 	return d;
 }
 
@@ -210,9 +241,7 @@ bool Coordinator::admit(const std::vector<const Told *> &lanes, uint64_t now, st
 	a.request = *whole;
 	in.reset();
 	net.log(std::format("node {}: request {} into lane {} (epoch {})", id, a.told.request().str(), a.lane, epoch + 1));
-	for (int32_t x = 0; x < layout.N; x++)
-		if (x != id)
-			poll_now.insert(x);
+	tell_all();
 	poll_now.insert(a.told.request().requester);
 	admitted = std::move(a);
 	return true;
@@ -220,13 +249,14 @@ bool Coordinator::admit(const std::vector<const Told *> &lanes, uint64_t now, st
 
 Datagram Coordinator::tells(Sender &sender, int32_t x, int first, uint64_t now) const
 {
-	std::vector<Guest> gs = guests_for(x, now), hs = holders_for(x, now);
+	std::vector<Guest> gs = guests_for(x, now), hs = holders_for(x, now), ss = layout.is_node(x) ? storing_for(x, now) : std::vector<Guest>{};
 	for (size_t k = 0; k < sender.lanes.size(); k++)	// a requester's: the lane its request is in
 		if (first < 0 && sender.lanes[k].told->request().requester == x)
 			first = (int)k;
-	Datagram d = sender.head(x, first, datagram_bytes - 8 * (gs.size() + hs.size()));
+	Datagram d = sender.head(x, first, datagram_bytes - told_bytes(gs, hs, ss));
 	d.guests = std::move(gs);
 	d.holders = std::move(hs);
+	d.storing = std::move(ss);
 	return d;
 }
 

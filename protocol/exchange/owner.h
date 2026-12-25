@@ -99,8 +99,9 @@ struct Owner {
 	// ---- what it asks for
 	virtual bool asks() const { return true; }	// it lacks something still
 	// What it wants, in the order it asks for it (src: where a value comes from, as things are; heard: the nodes of
-	// which what is heard changed since it was last asked this). same: it is what it last asked for (Fetch::listed)
-	virtual const std::vector<Want> &wants(const Sources &src, const std::vector<Peers::Changed> &heard, bool &same) = 0;
+	// which what is heard changed since it was last asked this; spoke: the endpoints heard since, Peers::spoke). same:
+	// it is what it last asked for (Fetch::listed)
+	virtual const std::vector<Want> &wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke, bool &same) = 0;
 	// since when no step of its runs, a value lacked holding it up from then (HoldsUp::stopped; 0: none does)
 	virtual uint64_t stopped_at() const { return 0; }
 	virtual bool takes(const Name &n) const = 0;	// a piece of n is its to take

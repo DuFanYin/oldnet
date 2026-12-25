@@ -6,6 +6,9 @@ Each action of `../2-decisions/integrated/Integrated.tla` is one function of eac
 <!-- the spec's actions, made of spec/conformance/code.tsv: tests/spec_names.py --table -->
 | action | what it does | where |
 |---|---|---|
+| `Answer` | a node that is asked answers with what it says of itself, said after it heard the ask: who asked goes by that, and by nothing it said before | `Node::answer` (`protocol/node.cpp`) |
+| `SAnswer` | a node the coordinator asked as it saw a stall answers what its storage holds: the new attempt's start is chosen by that | `Node::answer` (`protocol/node.cpp`) |
+| `HearLife` | a node hears another's later life: what that one said in a life before stands no longer | `heard` (`protocol/evidence/evidence.h`) |
 | `MakePart` | a node makes its part of an all-reduce of a step: of its input and the sums before it | `Lane::partial_out` (`protocol/serving/run.cpp`) |
 | `Finish` | a node finishes a step: its own parts and each all-reduce's sum (held, or added up of the other shards' parts) | `Lane::done` (`protocol/serving/run.cpp`) |
 | `Follow` | a node hears of a greater attempt and follows it: it drops its KV cache and its values but the tokens | `Lane::follow` (`protocol/serving/run.cpp`) |

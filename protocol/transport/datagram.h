@@ -45,8 +45,9 @@ struct Piece {
 // a requester's section, its request not heard to be in a lane
 constexpr uint8_t no_lane = 255;
 
-// a node on a shard other than its home: the coordinator tells (Datagram::guests); and a node that holds values it
-// made on a shard it is on no more (Datagram::holders)
+// a node on a shard other than its home: the coordinator tells (Datagram::guests); a node that holds values it made on
+// a shard it is on no more (Datagram::holders); and one whose storage holds something of a shard that neither the layout
+// has it store nor it is on (Datagram::storing)
 struct Guest {
 	int32_t node = -1, shard = -1;
 	bool operator==(const Guest &) const = default;
@@ -85,6 +86,7 @@ struct Datagram {
 	int32_t wish = -1;		// a coordinator's: the shard it would have the receiver on (-1: none)
 	std::vector<Guest> guests;	// a coordinator's
 	std::vector<Guest> holders;	// a coordinator's: who holds a shard's values off it, by the records it believes
+	std::vector<Guest> storing;	// ... and who stores something of the receiver's shard besides the layout's storers
 	bool asking = false;		// an ask: answered at least with a datagram back
 	std::vector<Ask> asks;
 	std::optional<Piece> piece;
@@ -144,11 +146,17 @@ bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p);	// f
 bool begins_bulk(const std::vector<char> &bytes, uint32_t group);	// begins as one: what a simulation charges it by
 
 // ... of a datagram with no section, no ask and no node told of (the group, from, the stamps, self, wish, the counts;
-// a piece's own: its name, offset, total and size); of what a node tells of a storage that is not as the layout has it
-// (Self::storage: nothing of one that is) at most; of a section whose record tells of no checkpoint and of nothing made
+// a piece's own: its name, offset, total and size); of a section whose record tells of no checkpoint and of nothing made
 // before (the lane, what it is told, the record); of each thing a record tells it made before
-constexpr size_t off_layout_bytes = 4 + 1 + 4 * 2;
-constexpr size_t head_bytes = 67 + off_layout_bytes + name_bytes + 12, section_bytes = 72, made_bytes = 12;
+constexpr size_t head_bytes = 67 + name_bytes + 12, section_bytes = 72, made_bytes = 12;
+// ... of what a node tells of its storage (Self::storage), nothing of one that is as the layout has it: what it lacks,
+// how many bytes follow, and those, a bit a shard; and of the nodes a coordinator tells of
+constexpr size_t off_layout_bytes = 4 + 1;
+inline size_t storage_bytes(const OffLayout &o) { return o == OffLayout{} ? 0 : off_layout_bytes + o.more.size(); }
+inline size_t told_bytes(const std::vector<Guest> &guests, const std::vector<Guest> &holders, const std::vector<Guest> &storing)
+{
+	return 8 * (guests.size() + holders.size()) + (storing.empty() ? 0 : 1 + 8 * storing.size());
+}
 
 // What a record tells it made before it let go of a KV cache (LaneRecord::made) at most, the latest: a node let go of
 // more of them in an attempt, within the steps kept, when it was moved again and again; what it says less of it is
@@ -157,8 +165,11 @@ constexpr size_t made_most = 4;
 // The bytes the checkpoints a record tells of (LaneRecord::stored) take, of `steps` steps of `shards` shards each (as
 // put_stored writes them: a count, the shards, a count, and each step with a bit a shard)
 constexpr size_t stored_bytes_of(size_t shards, size_t steps) { return 1 + (shards && steps ? 4 * shards + 1 + steps * (4 + (shards + 7) / 8) : 0); }
-// ... at most: what a lane's section leaves them beside a whole piece, a record telling the most it made before
+// ... at most: what a lane's section leaves them beside a whole piece, a record telling the most it made before, less
+// what the node tells of its storage (storage_bytes): that is told whole, for there is nothing in its place, and of the
+// checkpoints fewer, for an earlier start is there always
 constexpr size_t stored_room = header_most - head_bytes - section_bytes - made_bytes * made_most;
+static_assert(off_layout_bytes + shards_most / 8 + stored_bytes_of(6, 3) <= stored_room);
 // The checkpoints a record tells of at most. Their steps: the completed one, the attempt's start, and those after the
 // completed one that a storage holds while a checkpoint is completed within a checkpoint interval of the low
 // watermark's passing it: the one being completed, the one before it, and those its node made ahead of the low

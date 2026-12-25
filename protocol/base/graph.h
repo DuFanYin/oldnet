@@ -188,6 +188,13 @@ public:
 	bool holders(int32_t x, const std::vector<int32_t> &shards);
 	bool holder(int32_t x, int32_t q);
 	const std::map<int32_t, std::set<int32_t>> &holders() const { return holders_; }	// by shard
+	// Node x's storage holds something of these shards, the weights or a checkpoint, that the layout does not have it
+	// hold, and of no other (a bit a shard, as OffLayout::more), as it says itself; or of this one too, as the
+	// coordinator tells. It was on the shard once and stored them there, wherever it is since, and may hold the last
+	// copy. The return: whether that is new
+	bool stores(int32_t x, const OffLayout &besides);
+	bool stores(int32_t x, int32_t q);
+	std::vector<int32_t> storing_besides(int32_t q) const;	// the nodes whose storage does, of shard q
 	// n is a name of this layout's values: its stage, shard, slice and node the layout's, its all-reduce one the model
 	// has on that stage and its range one of that shard's weights (the model's shape), its step none before the first
 	// (a snapshot packed, asked as it is: none), and what a name of its kind has none of as in every such name, so that a
@@ -199,7 +206,7 @@ public:
 	// holds it; the requester of a request and its tokens. (A part is taken to be added: who took it holds the sum,
 	// which is asked of the nodes of the stage that adds it.) A node of a shard comes level with another of it by what
 	// that one took for the step: when those that made a step's input are gone, the nodes that took it are all that
-	// hold it
+	// hold it. Each node once on a table
 	Candidates candidates(const Name &n) const;
 	const std::vector<int32_t> &nodes_on(int32_t q) const { return q >= 0 && q < layout.S ? on_[(size_t)q] : none_; }
 	const std::vector<int32_t> &nodes_of_stage(int g) const { return g >= 0 && g < layout.G ? of_stage_[(size_t)g] : none_; }
@@ -225,6 +232,14 @@ public:
 	// has it next between two steps; what it makes on demand: the head's part of its shard, the tables' rows, a shard's weights.
 	// Neither holding nor making it, it has nothing to give of it as it stands
 	bool makes(int32_t from, const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const;
+	// Node `from` is yet to make n, by what it says and by that alone: it is where n is made, has not come to n's step
+	// and does not say that it is stuck in the attempt (what is made or read when asked, stuck or not: it is where that
+	// is done; a snapshot: its KV cache stands at that step). Whether it can go on is not worked out: that is its own
+	// to say (LaneRecord::stuck). One stuck comes to no step more in the attempt, and nobody waits for it: another of
+	// its shard may be past n's step and never have made n (it took the KV cache of a later one), so that the shard is
+	// not stalled. One that is not stuck waits for what a node earlier in the step's order is to make, and so on to one
+	// that can go on
+	bool to_make(int32_t from, const Self &s, const LaneRecord &r, const Told &told, const Name &n) const;
 	// ... and soon: on demand; or of a step no more than steps_asked_ahead past the one it works from, the steps whose
 	// inputs the node that takes it asks for, so that in a pipeline that flows what is asked of its maker is made soon.
 	// One far from the value's step (it starts again from a checkpoint, or lags) makes it, but later
@@ -298,7 +313,8 @@ public:
 	// What its tables keep at most, as a node's budget counts it (Node::held_most). Of each node: the shard it is a
 	// guest of (place), its place on its shard's list, its stage's and those with its shard's weights, each list and
 	// that with its holders after it (six numbers), and the lists' heads, a shard's two for a node at least; its entry
-	// among the guests of a shard, off its home; and the shards it holds what it made on (holders), a set's head
+	// among the guests of a shard, off its home; and the shards it holds what it made on (holders), a set's head. Of
+	// each shard: a bit a node, whether its storage holds something of the shard besides the layout's, and their head
 	static constexpr uint64_t node_held = 2 * 48 + 6 * 4 + 2 * 24;
 	static uint64_t held_most(const Layout &l);
 
@@ -309,6 +325,7 @@ private:
 	std::vector<std::vector<int32_t>> of_stage_, with_tables_;	// by stage: the nodes on its shards; those holding its tables
 	std::map<int32_t, std::set<int32_t>> holders_;		// by shard: the nodes that hold what they made on it (holders)
 	std::vector<std::set<int32_t>> holds_of_;		// by node: the shards it does of
+	std::vector<std::vector<uint64_t>> besides_;	// by shard: a bit a node, up to the last (storing_besides)
 	std::vector<std::vector<int32_t>> asked_on_, asked_of_stage_;	// the nodes on a shard, on a stage's, and after them its holders
 	std::vector<int32_t> asked_token_;	// the last stage's, as asked_of_stage_ has them, then stage 0's
 	std::vector<std::vector<int32_t>> asked_handed_;	// by stage: its own, as asked_of_stage_ has them, then the next stage's

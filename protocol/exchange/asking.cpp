@@ -8,10 +8,10 @@
 
 namespace protocol {
 
-bool take_piece(Owner &o, const Piece &p, int32_t from, uint64_t now, bool last_window_once, bool &settles)
+bool take_piece(Owner &o, const Piece &p, int32_t from, const Life &life, uint64_t now, bool last_window_once, bool &settles)
 {
 	std::optional<std::vector<char>> whole;
-	if (!o.in.take(p, from, now, whole, last_window_once))
+	if (!o.in.take(p, from, life, now, whole, last_window_once))
 		return false;
 	const auto a = o.in.asked.find(p.name);
 	settles = settles || whole || (a != o.in.asked.end() && a->second.at() == 0);
@@ -85,7 +85,7 @@ void Asking::ask(Owner &owner, const std::vector<Want> &ws, bool same)
 		Asked &a = *due_now;
 		const Want &w = ws[a.place()];
 		if (a.lacked_since == 0)
-			a.lacked_since = now;
+			f.begins_lacking(a, w.name, now, sender.stamp());
 		Whom d = src.whom(w, a, rd, turn, owner.asked_serial);
 		// The value waits on a forecast: what makes it for this node is there and makes it soon, its counterpart
 		// (own_makes_soon) or this node of parts to come (lazy). A node that holds it is seen: a fact, that the value

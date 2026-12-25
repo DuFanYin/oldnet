@@ -102,6 +102,7 @@ public:
 	int32_t shard() const { return res.shard; }
 	bool shard_loaded() const { return res.ready(); }
 	int lanes() const { return (int)lanes_.size(); }
+	uint64_t asking_since(int k) const { return coordinator_ ? coordinator_->asking_since(k) : 0; }	// (the coordinator's)
 	const Told &told(int k) const { return lanes_[(size_t)k].told; }
 	const LaneRecord &record(int k) const { return lanes_[(size_t)k].rec; }
 	uint32_t run_no(int k) const { return lanes_[(size_t)k].run ? lanes_[(size_t)k].run->id.no : 0; }	// 0: none
@@ -224,6 +225,9 @@ private:
 	bool on_shard() const { return !coordinator_ && res.shard >= 0; }
 	int stage() const { return layout.stage(res.shard); }
 	uint64_t period_at = 0;
+	// It would leave its shard (wished onto another, or holding the role with a KV cache kept): its last stamp as it
+	// began to (0: it would not). It goes by what the shard's other nodes answer after that, each asked at once
+	uint64_t leave_asked = 0;
 
 	// ---- a request's run in a lane (protocol/serving/run.h), where it meets what is the node's
 	Here here() const { return Here{ now, res.shard, role(), leaving() }; }	// the node's own place, as it is now
@@ -251,7 +255,7 @@ private:
 		self.request_owners(f);
 	}
 	void ask();
-	bool take(const Piece &p, int32_t from);	// whether it is to settle for it
+	bool take(const Piece &p, int32_t from, const Life &life);	// whether it is to settle for it (life: the sender's then)
 	Giving giving() { return Giving{ id, layout, switches, times, verify, peers.ev, up, net, now }; }
 	void answer(const Datagram &d);
 	Owner *asked_of(const Name &n);	// the owner a name is asked of (none: none here)

@@ -68,6 +68,7 @@ void Lane::told_stored(LaneRecord &r) const
 		return first(a) != first(b) ? first(a) : a.second != b.second ? a.second > b.second : a.first < b.first;
 	});
 	const size_t steps_most = (size_t)stored_steps_most(host.layout, terms), most = stored_most(host.layout, terms);
+	const size_t room = stored_room - storage_bytes(host.res.said());
 	size_t told = 0, steps = 0;	// of the first `steps` steps
 	std::vector<int32_t> shards;	// ... the shards they name
 	while (told < r.stored.size() && steps < steps_most) {
@@ -75,7 +76,7 @@ void Lane::told_stored(LaneRecord &r) const
 		for (; end < r.stored.size() && r.stored[end].second == r.stored[told].second; end++)
 			if (std::find(shards.begin(), shards.end(), r.stored[end].first) == shards.end())
 				shards.push_back(r.stored[end].first);
-		if (end > most || stored_bytes_of(shards.size(), steps + 1) > stored_room)
+		if (end > most || stored_bytes_of(shards.size(), steps + 1) > room)
 			break;
 		told = end;
 		steps++;
@@ -314,7 +315,8 @@ std::optional<Name> Lane::copy_wanted(const Outside &o) const
 // who asks whatever its own.
 
 // What it takes, of the snapshots of its shard from which it can go on by computing: of a step kept (the next step's
-// values are), past the attempt's start and more than a step past its own KV cache, of the request's steps. The first
+// values are), past the attempt's start and more than a step past its own KV cache, of the request's steps; at the last
+// stage, of a step whose token the requester has collected. The first
 // of these that there is, each read of its state alone:
 //   1. one it has: whole in its memory, or a checkpoint in its storage; the farthest
 //   2. one of which a piece came: that one, so that what came of it is not for nothing as the nodes ahead move on
@@ -332,8 +334,12 @@ int32_t Lane::kv_cache_to_catch_up(const Outside &o) const
 	const Work &work = run.work;
 	const int K = terms.retention_steps;
 	const int32_t lo = kept_after(told, K), q = host.res.shard;
+	// (of the last stage: of a step whose token the requester has collected. A node past a step it did not compute has
+	// not that step's token; so no node of the last stage is past a step whose token is nowhere but with nodes ahead
+	// of it, as none is that starts from a checkpoint: a completed one's token is collected too)
+	const bool last = host.layout.stage(q) == host.graph.LAST();
 	const auto within = [&](int32_t j) {
-		return j >= lo && j > told.attempt.start && (work.kv.cache == NONE || j > work.kv.cache + 1) && j < run.steps.L();
+		return j >= lo && j > told.attempt.start && (work.kv.cache == NONE || j > work.kv.cache + 1) && j < run.steps.L() && (!last || j < told.collected);
 	};
 	// the nodes of its shard in the attempt, as each said (Outside::mates: of those, the ones on the shard, without the
 	// role); and how far one of them has come in it
