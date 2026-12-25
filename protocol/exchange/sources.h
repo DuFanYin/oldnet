@@ -103,7 +103,6 @@ struct Sources {
 	// stamp `since` (Asked::lacked_stamp: it said so after it heard a datagram sent after the name was lacked), of the
 	// lane's admission and in the attempt the lane is told, that it holds it not and is not yet to make it
 	// (Graph::to_make: by what it says alone). Not gone while the shard that makes it
-	// has no believed node on it and the attempt starts before its step: a node sent there makes it from the start
 	// has no believed node on it and the start gives it again (Graph::after_start): a node sent there does.
 	// by: the candidate that says it is not gone, the first of them (Wanted::Routed::any: it turns on every candidate)
 	bool gone(const Want &w, const Reading &rd, uint64_t since, int32_t *by = nullptr) const;

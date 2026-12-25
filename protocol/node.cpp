@@ -156,9 +156,6 @@ void Node::tick()
 		period_at = now;
 		up.forget(now, peers.ev.timeout);
 		peers.period(now);
-		for (Lane &l : lanes_)
-			if (l.run)
-				l.pace();
 		if (coordinator_)
 			decide();
 		else

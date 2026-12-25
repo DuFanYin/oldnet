@@ -30,10 +30,11 @@ Settings with_kept(const Settings &set, int n)
 	return s;
 }
 
-// a checkpoint's bytes of a node of stage cost s: its head (eight numbers), the tokens, the KV cache
+// a checkpoint's bytes of a node of stage cost s: its head (eight numbers), the tokens, the KV cache; and the tokens its
+// steps gave, the last stage's (Lane::tokens_with)
 uint64_t checkpoint_of(const StageCost &s, int n_ctx)
 {
-	return s.kv_cache + 8 * sizeof(int32_t) + (uint64_t)n_ctx * sizeof(int32_t);
+	return s.kv_cache + 8 * sizeof(int32_t) + 2 * (uint64_t)n_ctx * sizeof(int32_t);
 }
 
 // a token's values of a node of a stage that reads the tables of `rows` bytes a token (none: it reads none, or holds

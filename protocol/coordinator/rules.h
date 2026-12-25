@@ -39,8 +39,8 @@ public:
 	int32_t progress(int32_t q) const;		// ShardProgress
 	int32_t lowest() const;				// LowestProgress
 	bool stalled(int32_t q) const;			// Stalled
-	// Advance: what the believed nodes' storages hold of the request's checkpoints after the completed one, their tokens
-	// collected. The spec completes any checkpoint every shard's storage holds; the coordinator names one first
+	// Advance: what the believed nodes' storages hold of the request's checkpoints after the completed one (the last
+	// stage's carries the tokens: whether the requester has them is no matter). The spec completes any checkpoint every shard's storage holds; the coordinator names one first
 	// (Told::completing), so that the copies kept off the shards are all of that one, and completes that one
 	struct Checkpoints {
 		// by step: the shards a believed node stores it of; of them those a node off the shard does (a copy)

@@ -44,8 +44,7 @@ struct RunExchange final : Owner {
 	std::string waits(uint64_t now) const override;	// its KV cache and step, what it asks and of whom
 
 	// What the lane is given of the node, as things are now: the time, the role, whether the node is to leave its
-	// shard; of what others ask of the run, what the run itself goes by; and, for a lane left behind alone (one that
-	// goes on by computing reads none of it, nor does a node that does not catch up), what it catches up by
+	// shard; of what others ask of the run, what the run itself goes by
 	Outside outside(const Here &h) const;
 
 	// ---- what is kept of its asks
@@ -55,7 +54,6 @@ struct RunExchange final : Owner {
 	uint64_t stopped_at() const override { return lane.run->work.kv.stopped_at; }
 	// a piece of one of its request's values it does not hold; of a snapshot of its shard: how many bytes one is
 	bool takes(const Name &n) const override { return n.request && lane.run && lane.told.request() == n.request && !lane.held(n); }
-	void piece_came(const Piece &p) override;
 	void put(const Name &n, std::vector<char> &&bytes) override { lane.put(n, std::move(bytes)); }
 	struct Key {
 		bool request = false;		// it has the request
@@ -64,7 +62,6 @@ struct RunExchange final : Owner {
 		Told told;
 		int32_t cache = NONE, step = NONE;	// its KV cache; the step it computes (NONE: none)
 		int waiting = -1;			// ... the all-reduce that step waits at (-1: none)
-		bool too_late = false;			// KvCache::too_late
 		uint64_t jobs = 0, stored = 0, placed = 0;	// Give::jobs_changed, Checkpoints::changes, Peers::placed
 		uint64_t storage = 0;	// Residence::stored_changes: the stages whose tables its storage holds, whose rows it reads when asked (makes_on_demand)
 		bool operator==(const Key &) const = default;

@@ -274,10 +274,6 @@ void Lane::put(const Name &n, std::vector<char> &&bytes)
 			run.tokens_to++;
 		return;
 	case Kind::snapshot:
-		if (n.at == host.res.shard) {
-			run.snapshot_of = host.res.shard;
-			run.snapshot_bytes = (uint32_t)bytes.size();
-		}
 		run.snapshots.put(n, std::move(bytes), Values::Kept::asked);
 		return;
 	case Kind::handed:	// the step's tokens first: how many, then each (they are read wherever it is used)

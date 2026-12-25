@@ -80,7 +80,7 @@ Finish	action	protocol/serving/run.cpp:Lane::done	-	a node finishes a step: its 
 ValuesFollowing	definition	protocol/serving/run.cpp:Lane::follow	-	-
 Follow	action	protocol/serving/run.cpp:Lane::follow	-	a node hears of a greater attempt and follows it: it drops its KV cache and its values but the tokens
 TakeStart	action	protocol/serving/run_checkpoints.cpp:Lane::take_kv_cache	-	a node of the attempt with no KV cache takes the attempt's start (from storage, another node, or the empty KV cache)
-CatchUp	action	protocol/serving/run_checkpoints.cpp:Lane::take_kv_cache	-	a node the low watermark left behind takes its shard's KV cache farther on: a checkpoint in its storage, else the KV cache of a node of its shard as that one has it
+CatchUp	spec	-	-	-
 Save	action	protocol/serving/run_checkpoints.cpp:Lane::save	-	a checkpoint is written to a node's storage
 CoordinatorUp	spec	-	-	-
 InFlight	definition	protocol/serving/run.cpp:Lane::compute_step	-	-

@@ -67,23 +67,13 @@ int suite(const SimulateOptions &base)
 		  "done, no recomputation, no move; the checkpoints of steps 2, 18, 34 and 50 completed", nullptr, false, -1, 4 },
 		{ "b1 a node of shard 4 killed", { "--fault", "kill:4@10" }, { 0 }, 0, 1, 0, "nothing recomputed, nothing moved: node 13 goes on" },
 		{ "b3 a node of shard 0 killed", { "--fault", "kill:0@10" }, { 0 }, 0, 1, 0, "the same: shard 0 is not special" },
-		// node 4 restarts at 10 s (its process new, its storage kept; loads of 0.2 s), takes node 13's KV cache (a
-		// snapshot of it, packed by node 13), and has it before node 13 is killed at 13 s
-		{ "b4 a node restarted takes its shard's KV cache, then the shard's other node killed",
-		  { "--load-ms", "200", "--fault", "restart:4@10-10.5", "--fault", "kill:13@13" }, { 0 }, 0, 1, 0,
-		  "nothing recomputed: node 4 caught up from node 13 before node 13 was killed" },
 		// the fewest nodes a request can do with, one of them left behind. 19 nodes: two a shard and one more, which
 		// holds the role. One step's values kept and no checkpoint: node 4, restarted at 10 s, is left behind, past the
 		// retention. At 30 s one node of every other shard is killed, at 45 s the coordinator: ten nodes left, one a
 		// shard and shard 4's second. One of shard 4's two takes the role over: the one that can be spared (Node::spare)
-		{ "b5 ten nodes left, the coordinator killed: the role taken over by one of shard 4's two",
-		  { "--spares", "1", "--n-gen", "60", "--set", "retention_steps=1", "--set", "checkpoint_every=0", "--fault", "restart:4@10-11",
-		    "--fault", "kill:9@30", "--fault", "kill:10@30", "--fault", "kill:11@30", "--fault", "kill:12@30", "--fault", "kill:14@30",
-		    "--fault", "kill:15@30", "--fault", "kill:16@30", "--fault", "kill:17@30", "--fault", "kill:c@45" },
-		  { 0 }, 0, 2, 1, "no recomputation, no move; node 4 took node 13's KV cache, keeps up, and node 13 takes the role over" },
 		// node 4 stays behind and computes no more: it is the one that can be spared, any node that ranks before it there
-		{ "b6 the same, without catching up",
-		  { "--spares", "1", "--n-gen", "60", "--set", "retention_steps=1", "--set", "checkpoint_every=0", "--set", "catch_up=0",
+		{ "b6 ten nodes left, the coordinator killed: the role taken over by the node left behind",
+		  { "--spares", "1", "--n-gen", "60", "--set", "retention_steps=1", "--set", "checkpoint_every=0",
 		    "--fault", "restart:4@10-11", "--fault", "kill:9@30", "--fault", "kill:10@30", "--fault", "kill:11@30", "--fault", "kill:12@30",
 		    "--fault", "kill:14@30", "--fault", "kill:15@30", "--fault", "kill:16@30", "--fault", "kill:17@30", "--fault", "kill:c@45" },
 		  { 0 }, 0, 2, 1, "no recomputation, no move; node 4, left behind, takes the role over" },
@@ -92,18 +82,9 @@ int suite(const SimulateOptions &base)
 		// killed while node 4 is far behind the low watermark, past the retention. It goes on all the same
 		// (Graph::goes_on): what it takes is there, and what stage 1 waits for it makes
 		{ "b7 one shard a stage: a node of stage 0, left behind, is all its shard keeps",
-		  { "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--n-gen", "200", "--set", "catch_up=0",
+		  { "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--n-gen", "200",
 		    "--fault", "restart:4@8-9", "--fault", "kill:0@26" },
 		  { 0 }, 0, 1, 0, "no recomputation, no move: node 4 comes up by computing, and stage 1 waits for it" },
-		// ... and one whose shard no node can bring farther. Nodes 5 (shard 1) and 6 (shard 2) start again and take their
-		// shards' KV caches after step 18, whose values they did not make; the nodes that did are killed. Node 10 (shard
-		// 2), stopped a step behind, lacks what stage 1 handed on of it: stuck. Shard 3, cut off from shard 2 meanwhile,
-		// lacks what stage 2 is to hand on of it: node 6 is past the step and node 10 comes to it no more
-		// (Graph::to_make), so it is stuck as well, all of the shard
-		{ "b8 a shard's one node past a step without its values, the other stuck before it",
-		  { "--stages", "4", "--P", "1", "--replication", "3", "--spares", "0", "--store", "1", "--n-gen", "40", "--fault", "stop:10@11.31-60.91", "--fault",
-		    "cut:3,7|2,6,10@12.36-65.91", "--fault", "restart:5@17.91-18.91", "--fault", "restart:6@17.91-18.91", "--fault", "kill:1,9,2@50.91" },
-		  { 1 }, 0, 1, 1, "one recomputation: shard 3 says it is stuck once node 10 does" },
 		{ "c  both nodes of a shard killed", { "--fault", "kill:4@10", "--fault", "kill:13@10" }, { 0 }, 1, 1, 0,
 		  "one move onto shard 4 (a node that stores it: 3, 12, 5 or 14); it takes the empty KV cache and computes from the "
 		  "values kept: no recomputation" },
@@ -262,12 +243,6 @@ int suite(const SimulateOptions &base)
 		// hold. Node 4, back at 12 s, pulls shard 4 while node 13 goes on
 		{ "w1 a node's storage wiped: it pulls its shard again", { "--fault", "wipe:4@10-12" }, { 0 }, 0, 1, 0,
 		  "nothing recomputed, nothing moved: node 13 goes on while node 4 pulls shard 4" },
-		// ... a node of stage 0, which reads the tables: back, it holds none, and takes each step's rows of a node that
-		// does until it has pulled the tables too; from then it reads its rows of its own storage (200 tokens: the request
-		// goes on until it computes again)
-		{ "w2 a node of stage 0 wiped: its rows of another node until its tables are back",
-		  { "--n-gen", "200", "--fault", "wipe:0@10-12" }, { 0 }, 0, 1, 0, "nothing recomputed; node 0's first steps take their rows of another node",
-		  nullptr, true },
 		// five of the six nodes whose storage holds shards 6 to 8, both nodes of shards 6 and 7 among them: node 17 alone
 		// holds those weights, and all five pull theirs of it (every value kept: they compute up from the start)
 		{ "w3 five of a block's six storages wiped: all pull of the one left",

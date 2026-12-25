@@ -19,7 +19,7 @@ TEST(settings)
 	CHECK(!set_setting(s, "no_such", "1"));
 	for (const char *n : { "tick_ms", "poll_ms", "failure_timeout_ms", "ask_again_ms", "up_mbit", "loss", "retention_steps", "steps_in_flight",
 			       "chunk_len", "n_ctx", "checkpoint_every", "attempts_most", "order_asked", "requests_at_once", "requesters_heard", "range_kb",
-			       "catch_up", "checkpoint_copies", "asks_kept", "allreduce_slices", "parity", "asked_once", "last_window_once" })
+			       "checkpoint_copies", "asks_kept", "allreduce_slices", "parity", "asked_once", "last_window_once" })
 		CHECK(set_setting(s, n, "3"), n);
 }
 
@@ -67,7 +67,7 @@ TEST(settings_parts)
 	whole.allreduce_slices = whole.checkpoint_copies = 0;
 	CHECK(!terms_of(whole, {}).allreduce_slices && !terms_of(whole, {}).checkpoint_copies);
 	const Switches w = switches_of(s);
-	CHECK(w.catch_up && !w.asks_kept && w.parity && w.asked_once && w.last_window_once);
+	CHECK(!w.asks_kept && w.parity && w.asked_once && w.last_window_once);
 	const Timing times = timing_of(s);
 	CHECK(times.tick == ms_ns(s.tick_ms) && times.poll == ms_ns(s.poll_ms) && times.timeout == ms_ns(s.failure_timeout_ms));
 	CHECK(times.ask_again(t.link) == ms_ns(s.ask_again_ms) && times.quiet_after(t.link) == 4 * ms_ns(s.ask_again_ms) && times.crossing(t.link) == ms_ns(48));

@@ -13,8 +13,6 @@
 // once. Such a node asks for them itself, one at a time; the coordinator names the checkpoint being completed and
 // completes it only once such a copy of every shard is stored (View::checkpoints, Coordinator::decide_on).
 //
-// CatchUp (Settings::catch_up), at the end: a node the low watermark has left behind takes its shard's KV cache farther on.
-//
 // The other file of a lane's run (protocol/serving/run.h): the same state, the half that says how its KV cache comes
 // and goes.
 #include "protocol/serving/run.h"
@@ -23,6 +21,7 @@
 #include <cmath>
 #include <format>
 
+#include "protocol/base/bytes.h"
 #include "protocol/transport/datagram.h"
 
 namespace protocol {
@@ -89,8 +88,8 @@ void Lane::told_stored(LaneRecord &r) const
 // The KV cache it is to take, on its shard: a node that holds the coordinator's role computes no step, so it has no
 // place in the attempt and none to take (a checkpoint its storage holds it reads for who asks, and keeps none back as
 // its own start). While it goes on by computing (Graph::goes_on: what its next step takes of the others is kept) it
-// takes none: with a KV cache it computes from it, and with none it takes the attempt's start (TakeStart). Left behind,
-// its shard's KV cache farther on (CatchUp); with none to have, the start all the same
+// takes none: with a KV cache it computes from it, and with none it takes the attempt's start (TakeStart). Left behind
+// with a KV cache it takes none; with none, the start all the same
 Lane::KvCacheChoice Lane::kv_cache_to_take(const Outside &o) const
 {
 	if (!on_shard(o))
@@ -99,15 +98,12 @@ Lane::KvCacheChoice Lane::kv_cache_to_take(const Outside &o) const
 	const int32_t start = told.attempt.start;
 	if (goes_on())
 		return { work.kv.cache != NONE ? NONE : start };
-	if (const int32_t c = kv_cache_to_catch_up(o); c != NONE)
-		return { c, true };
 	return { work.kv.cache == NONE ? start : NONE };
 }
 
-// TakeStart, CatchUp: a step under way too (its values may be gone with the steps the low watermark is past); the compute
+// TakeStart: a step under way too (its values may be gone with the steps the low watermark is past); the compute
 // side leaves it as it restores (ComputeSide::restore), and its answers are of the KV cache version before. One it
-// lacks is read of its storage, or asked of the nodes that hold it or are to pack it (wants): but to catch up, only
-// while it would come soon enough to go on from (worth_taking), which is judged here, once, of what is known by now
+// lacks is read of its storage, or asked of the nodes that hold it or are to pack it (wants)
 bool Lane::take_kv_cache(const Outside &o)
 {
 	Work &work = run->work;
@@ -127,17 +123,33 @@ bool Lane::take_kv_cache(const Outside &o)
 			host.store.checkpoint_read(CheckpointId{ k, told.admission, host.res.shard, t.step }, true);
 			return true;
 		}
-		if (t.behind && !worth_taking(o, t.step)) {
-			work.kv.too_late = true;
-			return true;
-		}
 		return false;
 	}
-	const bool starts = work.kv.cache == NONE && t.step == told.attempt.start;
+	std::vector<char> bytes(*blob);
+	take_tokens(t.step, bytes);
 	work.kv = KvCache(++host.version_counter, t.step);
-	host.cmp.restore(run->id, work.kv.version, run->steps.end(t.step), std::vector<char>(*blob));
-	host.net.log(std::format("node {}: takes X({}, {}) {}", host.id, host.res.shard, t.step, starts ? "to start" : "to catch up"));
+	host.cmp.restore(run->id, work.kv.version, run->steps.end(t.step), std::move(bytes));
+	host.net.log(std::format("node {}: takes X({}, {}) {}", host.id, host.res.shard, t.step, "to start"));
 	return true;
+}
+
+// The last stage's snapshot after step c carries, after the KV cache's bytes, the token of every step from the prompt's
+// last to c: that stage has made the step's token when its KV cache is after the step. So a node of the last stage holds
+// the token of every step its KV cache is after, whether it computed the step or took the KV cache, and an attempt that
+// starts from a checkpoint finds with it the tokens its first steps take (stage 0's input, the rows of the tables): no
+// one who was there before is needed for them, nor the requester
+size_t Lane::tokens_with(int32_t c) const
+{
+	return stage() == host.graph.LAST() ? (size_t)std::max(0, c - (run->steps.M() - 1) + 1) : 0;
+}
+
+void Lane::take_tokens(int32_t c, std::vector<char> &bytes)
+{
+	const size_t n = std::min(tokens_with(c), bytes.size() / 4), kv = bytes.size() - 4 * n;
+	for (size_t k = 0; k < n; k++)
+		if (const int32_t i = run->steps.M() - 1 + (int32_t)k; !run->tokens.count(i))
+			put(token_name(told.request(), i), std::vector<char>(bytes.begin() + (long)(kv + 4 * k), bytes.begin() + (long)(kv + 4 * k + 4)));
+	bytes.resize(kv);
 }
 
 // ---- packed, and put to its storage
@@ -184,8 +196,8 @@ bool Lane::snapshot_ready(const Outside &o, std::vector<char> &&blob)
 		return false;
 	run.work.kv.snapshotting = false;
 	const Name n = snapshot_name(told.request(), host.res.shard, run.work.kv.cache);
-	run.snapshot_of = host.res.shard;
-	run.snapshot_bytes = (uint32_t)blob.size();
+	for (size_t k = 0; k < tokens_with(n.step); k++)	// (take_tokens)
+		put_int(blob, run.tokens.at(run.steps.M() - 1 + (int32_t)k));
 	run.snapshots.put(n, std::move(blob), Values::Kept::asked, o.kv_cache_asked ? o.now : 0);	// (0: no one asked for it)
 	return true;
 }
@@ -203,7 +215,7 @@ bool Lane::checkpoint_to_store(const Outside &o, int32_t q, int32_t c) const
 }
 
 // The one way a checkpoint comes into its storage: whatever snapshot it holds whole (packed of its own KV cache, taken to
-// start or to catch up, or a copy asked for) that is to be stored, once the storage has room for it
+// start, or a copy asked for) that is to be stored, once the storage has room for it
 void Lane::store_snapshots(const Outside &o)
 {
 	Checkpoints &cps = run->cps;
@@ -248,22 +260,6 @@ bool Lane::snapshot_needed(const Outside &o, const Name &n, const Values::Held &
 	return o.now - s.used <= (o.checkpoint_waits ? host.times.quiet_after(host.terms.link) : host.times.timeout);
 }
 
-// How fast the low watermark moves, as the lane is told it: at each poll period; of the attempt it is told, anew from
-// the next
-void Lane::pace()
-{
-	Run::Pace &p = run->pace;
-	if (p.from == NONE || p.attempt != told.attempt) {
-		p = Run::Pace{ told.attempt, told.watermark, 0, -1 };
-		return;
-	}
-	if (++p.periods < Timing::pace_periods)
-		return;
-	p.steps = told.watermark - p.from;
-	p.from = told.watermark;
-	p.periods = 0;
-}
-
 // ---- a shard's checkpoints kept off it
 
 bool Lane::keeps_copies_of(const Outside &o, int32_t q) const
@@ -302,108 +298,6 @@ std::optional<Name> Lane::copy_wanted(const Outside &o) const
 				return std::nullopt;
 			}
 	return std::nullopt;
-}
-
-// ---- CatchUp
-
-// CatchUp (Settings::catch_up): a node the low watermark has left behind takes its shard's KV cache farther on, no
-// farther than a node of its shard has come in the attempt. The KV cache after a step is a value, X(q, j), the same
-// bytes whichever node of the shard packs them, so catching up is taking a value: the node says which one (here), asks
-// for it by its name as for any other, and a node of its shard that comes to that step packs it between two steps
-// (Lane::save). Without it such a node waits for the next attempt; one within the retention comes up by computing,
-// which costs the nodes ahead of it nothing. The switch is the taking side's: a node gives what it holds or makes to
-// who asks whatever its own.
-
-// What it takes, of the snapshots of its shard from which it can go on by computing: of a step kept (the next step's
-// values are), past the attempt's start and more than a step past its own KV cache, of the request's steps; at the last
-// stage, of a step whose token the requester has collected. The first
-// of these that there is, each read of its state alone:
-//   1. one it has: whole in its memory, or a checkpoint in its storage; the farthest
-//   2. one of which a piece came: that one, so that what came of it is not for nothing as the nodes ahead move on
-//   3. one a node of its shard holds, by its record: whole in its memory, or in its storage; the farthest
-//   4. one a node of its shard is to pack: the KV cache that node has next between two steps, after the step it
-//      computes, or the one it has with no step begun. Of the first such node after its own place among the shard's
-//      nodes, by the layout's order: not the one farthest on, which another's record may say for a moment only
-// One it lacks is asked for (2 to 4) only while it would come soon enough (KvCache::too_late). When the node asked is
-// past the step and packed nothing, it keeps no ask and answers with its record, and this gives the next step
-int32_t Lane::kv_cache_to_catch_up(const Outside &o) const
-{
-	if (!host.switches.catch_up)
-		return NONE;
-	const Run &run = *this->run;
-	const Work &work = run.work;
-	const int K = terms.retention_steps;
-	const int32_t lo = kept_after(told, K), q = host.res.shard;
-	// (of the last stage: of a step whose token the requester has collected. A node past a step it did not compute has
-	// not that step's token; so no node of the last stage is past a step whose token is nowhere but with nodes ahead
-	// of it, as none is that starts from a checkpoint: a completed one's token is collected too)
-	const bool last = host.layout.stage(q) == host.graph.LAST();
-	const auto within = [&](int32_t j) {
-		return j >= lo && j > told.attempt.start && (work.kv.cache == NONE || j > work.kv.cache + 1) && j < run.steps.L() && (!last || j < told.collected);
-	};
-	// the nodes of its shard in the attempt, as each said (Outside::mates: of those, the ones on the shard, without the
-	// role); and how far one of them has come in it
-	const std::vector<int32_t> &on = host.graph.nodes_on(q);
-	std::vector<Mate> mates;
-	int32_t reach = NONE;
-	const size_t mine = (size_t)(std::find(on.begin(), on.end(), host.id) - on.begin());
-	for (size_t k = 1; k <= on.size(); k++) {	// from the one after its own place
-		const int32_t x = on[(mine + k) % on.size()];
-		const auto m = std::find_if(o.mates.begin(), o.mates.end(), [&](const Mate &m) { return m.x == x; });
-		if (m != o.mates.end() && m->self->shard == q && !m->self->role && m->rec->attempt == told.attempt) {
-			mates.push_back(*m);
-			reach = std::max(reach, m->rec->cache);
-		}
-	}
-	int32_t best = NONE;
-	const auto consider = [&](int32_t j) {
-		if (within(j) && j <= reach)
-			best = std::max(best, j);
-	};
-	const std::set<CheckpointId> &written = run.cps.written();
-	for (auto c = written.lower_bound(run.cps.id(q, 0)); c != written.end() && c->shard == q; ++c)
-		consider(c->step);
-	for (const auto &[n, h] : run.snapshots.that_go())
-		if (n.at == q)
-			consider(n.step);
-	if (best != NONE || work.kv.too_late)
-		return best;
-	for (const auto &[step, bytes] : o.coming)
-		if (within(step))
-			best = std::max(best, step);
-	if (best != NONE)
-		return best;
-	for (const Mate &m : mates) {
-		if (m.rec->packed != NONE)
-			consider(m.rec->packed);
-		for (const auto &[shard, step] : m.rec->stored)
-			if (shard == q)
-				consider(step);
-	}
-	if (best != NONE)
-		return best;
-	for (const Mate &m : mates)
-		if (const int32_t j = m.rec->step != NONE ? m.rec->step : m.rec->cache; j >= 0 && within(j) && host.graph.makes(m.x, *m.self, *m.rec, told, K, snapshot_name(told.request(), q, j)))
-			return j;
-	return NONE;
-}
-
-// X(q, j), which it lacks, is worth taking: whole here it is of a step still kept, so that the node goes on from it.
-// Its bytes take the giver's link up for a time, and the low watermark moves on meanwhile: by as many steps as it moved
-// in as long of late (Run::pace), a step more or less, the more taken. How many bytes are left to come: of what came of
-// it; with none come yet, as many as a snapshot of the shard last was (Run::snapshot_bytes). While either is not known
-// it is asked for, and the first piece of it says how many bytes it is
-bool Lane::worth_taking(const Outside &o, int32_t j) const
-{
-	const Run &run = *this->run;
-	uint64_t bytes = run.snapshot_of == host.res.shard ? run.snapshot_bytes : 0;
-	if (const auto c = std::find_if(o.coming.begin(), o.coming.end(), [&](const auto &s) { return s.first == j; }); c != o.coming.end())
-		bytes = c->second;
-	if (bytes == 0 || run.pace.steps < 0 || run.pace.attempt != told.attempt)
-		return true;
-	const double on_link_ns = (double)bytes * 8e3 / host.terms.link.up_mbit;
-	const double moves = (double)run.pace.steps * on_link_ns / ((double)Timing::pace_periods * (double)host.times.poll);
-	return j >= kept_after(told, terms.retention_steps) + (int32_t)std::ceil(moves);
 }
 
 }	// namespace protocol

@@ -14,7 +14,7 @@
 #
 # In each the oracle checks itself too (--self-check): these runs are small, and few recompute.
 #
-# The options after <out dir> go to every run (--set catch_up=0: the runs with an optimization switched off).
+# The options after <out dir> go to every run (--set asks_kept=0: the runs with an optimization switched off).
 # --switches runs it all with the defaults, with each optimization switched off alone, and with all of them off: the
 # protocol's core must end every request with the reference's tokens whatever is switched off, only later.
 #
@@ -24,7 +24,7 @@ ulimit -c 0
 set -u
 
 # the optimizations' switches (protocol/base/settings.h: each 1 by default, 0 switches it off)
-SWITCHES="catch_up asks_kept allreduce_slices parity asked_once last_window_once checkpoint_copies"
+SWITCHES="asks_kept allreduce_slices parity asked_once last_window_once checkpoint_copies"
 
 OFF=
 for s in $SWITCHES; do OFF="$OFF --set $s=0"; done

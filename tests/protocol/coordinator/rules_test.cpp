@@ -89,7 +89,7 @@ TEST(rules_stalled)
 }
 
 // the checkpoint the coordinator names to be completed next: the latest every shard's storage holds, after the completed
-// one and before the tokens collected; with no copies kept, one every shard's storage holds is complete. An attempt's
+// one, whatever tokens the requester has; with no copies kept, one every shard's storage holds is complete. An attempt's
 // start: the completed checkpoint if every shard's is held
 TEST(rules_checkpoints)
 {
@@ -101,10 +101,10 @@ TEST(rules_checkpoints)
 	CHECK(stored().latest(EMPTY) == 0 && stored().of_every_shard(0) && stored().complete(0) && !stored().of_every_shard(2) && !stored().complete(2));
 	b.lane.stored.push_back({ 1, 2 });
 	CHECK(stored().latest(EMPTY) == 2 && stored().latest(0) == 2 && !stored().latest(2) && stored().complete(2) && stored().complete(0));
-	w.told.collected = 2;	// the token of step 2 not collected yet: a checkpoint after it waits
-	CHECK(stored().latest(EMPTY) == 0 && !stored().of_every_shard(2));
+	w.told.collected = 2;	// the token of step 2 not collected yet: the last stage's checkpoint carries it, nothing waits
+	CHECK(stored().latest(EMPTY) == 2 && stored().complete(2));
 	w.told.completed = 0;
-	CHECK(!stored().latest(EMPTY) && !stored().of_every_shard(0));
+	CHECK(stored().latest(EMPTY) == 2 && !stored().of_every_shard(0));
 	CHECK(w.view({ a, b }).new_start() == 0);
 	b.lane.stored = { { 1, 2 } };	// shard 1's checkpoint of step 0 gone: the attempt starts from the empty KV cache
 	CHECK(w.view({ a, b }).new_start() == EMPTY);

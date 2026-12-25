@@ -400,7 +400,8 @@ bool Graph::to_make(int32_t from, const Self &s, const LaneRecord &r, const Told
 	default: break;
 	}
 	const bool stuck = r.stuck && r.attempt == told.attempt;
-	return !s.role && !stuck && makes_on(made_on(n), s.shard) && n.step > works_from(r, told);
+	const bool starts = r.attempt != told.attempt || r.cache == NONE;
+	return !s.role && !stuck && makes_on(made_on(n), s.shard) && (n.step > works_from(r, told) || (starts && after_start(n, told)));
 }
 
 bool Graph::makes_soon(int32_t from, const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const

@@ -64,7 +64,6 @@ struct Settings {
 	int n_ctx = 2048;		// positions a node's KV cache holds: a longer request is not taken
 	int checkpoint_every = chosen::checkpoint_every;	// checkpoints at the prompt's last step and every this many steps after (0: none)
 	int attempts_most = -1;		// a request is computed again this many times at most (below 0: as often as it takes)
-	int catch_up = 1;		// a node the low watermark left behind takes its shard's KV cache farther on (0: it waits for the next attempt)
 	int asks_kept = 1;		// an ask for a value is kept by the node that is to make it, and answered once it has it (0: every ask is of a node that may hold it now)
 	int allreduce_slices = 1;	// an all-reduce goes in slices where they end it sooner on a link up (0: every one whole)
 	double loss = 0.001;		// of the datagrams on a link, lost: what a node reckons with (how many pieces a parity is of: Timing::run)
@@ -178,7 +177,7 @@ struct Terms {
 // The switches: one an optimization, a node's own (another's may be otherwise), each off leaves a request as right and
 // only slower
 struct Switches {
-	bool catch_up = true, asks_kept = true, parity = true, asked_once = true, last_window_once = true;
+	bool asks_kept = true, parity = true, asked_once = true, last_window_once = true;
 };
 
 // The timetable: every "how long" and "how fast" of the protocol, and nothing of its state. The group's numbers are
@@ -194,9 +193,6 @@ struct Timing {
 	// said: three of the periods at which its asker says it again, which is the group's poll period on either side. So
 	// the two ends go by one number, and two sayings lost in a row leave the ask where it is, whatever the timeout
 	uint64_t asks_kept_for() const { return 3 * poll; }
-	// How fast the low watermark moves is counted over this many poll periods (Node::pace): whole steps, so off by a
-	// step at most, over a time in which several go by
-	static constexpr int pace_periods = 4;
 	// ---- the device's
 	uint64_t late = ms_ns(1);	// a call the node asks for at a time (Node::link_free_at) comes this long after it at most
 	// ---- by the peer

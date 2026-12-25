@@ -84,7 +84,7 @@ bool Sources::reads_value(const Need &g, const Name &n) const
 	return true;
 }
 
-// ... and at what is heard of node x: of its shard's nodes, to catch up; of the nodes that may give a part of its
+// ... and at what is heard of node x: of its shard's nodes, for the KV cache to take; of the nodes that may give a part of its
 // all-reduce or the sum (Graph::candidates: those of the stage whose parts they are, and of the stage that adds them;
 // at the head's, those on the shards whose parts it gathers)
 bool Sources::reads_node(const Need &g, int32_t x) const
@@ -568,7 +568,7 @@ bool Sources::gone(const Want &w, const Reading &rd, uint64_t since, int32_t *by
 		    return true;
 	    }))
 		return false;
-	return !made_by_step || maker_there || rd.told->attempt.start >= n.step;
+	return !made_by_step || maker_there || !graph.after_start(n, *rd.told);
 }
 
 // ---- all-reduces in slices

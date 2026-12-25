@@ -32,7 +32,7 @@ Terms terms_of(const Settings &s, const ModelShape &model)
 
 Switches switches_of(const Settings &s)
 {
-	return Switches{ s.catch_up != 0, s.asks_kept != 0, s.parity != 0, s.asked_once != 0, s.last_window_once != 0 };
+	return Switches{ s.asks_kept != 0, s.parity != 0, s.asked_once != 0, s.last_window_once != 0 };
 }
 
 Timing timing_of(const Settings &s)
@@ -62,7 +62,7 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 		}
 	for (const I &i : { I{ "retention_steps", &s.retention_steps }, I{ "steps_in_flight", &s.steps_in_flight },
 			    I{ "chunk_len", &s.chunk_len }, I{ "n_ctx", &s.n_ctx }, I{ "checkpoint_every", &s.checkpoint_every },
-			    I{ "attempts_most", &s.attempts_most }, I{ "catch_up", &s.catch_up }, I{ "asks_kept", &s.asks_kept }, I{ "allreduce_slices", &s.allreduce_slices }, I{ "parity", &s.parity }, I{ "asked_once", &s.asked_once }, I{ "last_window_once", &s.last_window_once },
+			    I{ "attempts_most", &s.attempts_most }, I{ "asks_kept", &s.asks_kept }, I{ "allreduce_slices", &s.allreduce_slices }, I{ "parity", &s.parity }, I{ "asked_once", &s.asked_once }, I{ "last_window_once", &s.last_window_once },
 			    I{ "checkpoint_copies", &s.checkpoint_copies }, I{ "order_asked", &s.order_asked },
 			    I{ "requests_at_once", &s.requests_at_once },
 			    I{ "requesters_heard", &s.requesters_heard }, I{ "range_kb", &s.range_kb }, I{ "verify", &s.verify } })

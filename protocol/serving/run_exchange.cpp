@@ -20,15 +20,6 @@ Outside RunExchange::outside(const Here &h) const
 	const int32_t cache = lane.run->work.kv.cache;
 	o.kv_cache_asked = cache >= 0 && out.awaited.count(snapshot_name(lane.told.request(), host.res.shard, cache)) > 0;
 	o.checkpoint_waits = std::any_of(out.jobs.begin(), out.jobs.end(), [](const auto &kv) { return kv.first.kind == Kind::snapshot && !kv.second.making; });
-	if (host.switches.catch_up && h.on_shard() && !lane.goes_on()) {
-		for (int32_t y : host.graph.nodes_on(host.res.shard))
-			if (const Entry *e = y == host.id ? nullptr : peers.ev.fresh_entry(y, h.now))
-				if (const LaneRecord *r = peers.ev.fresh_record(y, lane.k, lane.told.admission, h.now))
-					o.mates.push_back(Mate{ y, &e->self, r });
-		for (const auto &[n, s] : in.coming)
-			if (n.kind == Kind::snapshot && n.at == host.res.shard)
-				o.coming.emplace_back(n.step, (uint64_t)s.missing * piece_bytes);
-	}
 	return o;
 }
 
@@ -203,14 +194,6 @@ std::string RunExchange::waits(uint64_t now) const
 	return s + in.waits(now);
 }
 
-void RunExchange::piece_came(const Piece &p)
-{
-	if (p.name.kind == Kind::snapshot && p.name.at == lane.host.res.shard) {
-		lane.run->snapshot_of = lane.host.res.shard;
-		lane.run->snapshot_bytes = p.total;
-	}
-}
-
 const std::vector<Want> &RunExchange::wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke, bool &same)
 {
 	for (const Name &n : std::exchange(lane.run->step_values_put, {}))
@@ -222,7 +205,7 @@ const std::vector<Want> &RunExchange::wants(const Sources &src, const std::vecto
 	}
 	Run &run = *lane.run;
 	const Key k{ run.req.has_value(), h.shard, lane.host.res.loaded, h.role, lane.told, run.work.kv.cache, run.work.kv.step ? run.work.kv.step->i : NONE,
-		     run.work.kv.step ? run.work.kv.step->waiting : -1, run.work.kv.too_late, out.jobs_changed, run.cps.changes(), peers.placed,
+		     run.work.kv.step ? run.work.kv.step->waiting : -1, out.jobs_changed, run.cps.changes(), peers.placed,
 		     lane.host.res.stored_changes };
 	const bool anew = !key || *key != k;
 	key = k;
@@ -312,8 +295,6 @@ bool RunExchange::stuck(const Sources &src)
 		return false;
 	if (!lane.goes_on())	// what its next step takes is kept no more, by the low watermark it is told: no one need be asked
 		return true;
-		case Need::Of::round: {	// the sum is gone, and of its parts one: it comes of no node and cannot be added here
-			for (const Want &w : g.wants)
 	for (Wanted::Routed &g : wanted.needs) {
 		if (!g.judged)
 			judge(src, g);

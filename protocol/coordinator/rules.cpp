@@ -57,7 +57,7 @@ View::Checkpoints View::checkpoints(bool copies) const
 	const std::vector<std::set<int>> &stores = graph.layout.stores;
 	for (const Believed &n : believed) {
 		for (const auto &[q, c] : n.rec->stored)
-			if (c > told.completed && c < told.collected) {
+			if (c > told.completed) {
 				cp.at[c].shards.insert(q);
 				if (n.self->role || n.self->shard != q)
 					cp.at[c].copied.insert(q);

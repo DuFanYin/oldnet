@@ -232,6 +232,9 @@ public:
 	// has it next between two steps; what it makes on demand: the head's part of its shard, the tables' rows, a shard's weights.
 	// Neither holding nor making it, it has nothing to give of it as it stands
 	bool makes(int32_t from, const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const;
+	// A step's value there is again once the shards have the attempt's start, whatever is left of it now: one of a step
+	// after the start; a token of any step, for those up to the start come with the last stage's (Lane::take_tokens)
+	bool after_start(const Name &n, const Told &told) const { return n.kind == Kind::token || n.step > told.attempt.start; }
 	// Node `from` is yet to make n, by what it says and by that alone: it is where n is made, has not come to n's step
 	// and does not say that it is stuck in the attempt (what is made or read when asked, stuck or not: it is where that
 	// is done; a snapshot: its KV cache stands at that step). Whether it can go on is not worked out: that is its own

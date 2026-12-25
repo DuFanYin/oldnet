@@ -48,12 +48,6 @@ struct Host {
 	CheckpointsFound &checkpoints_found;
 };
 
-// a node of the lane's shard, as it last said of itself and of the lane's request
-struct Mate {
-	int32_t x;
-	const Self *self;
-	const LaneRecord *rec;
-};
 // What a lane is given of its node each time it is called, besides: what is neither the lane's own nor where the node
 // serves. Read then, none of it kept
 struct Outside {
@@ -66,10 +60,6 @@ struct Outside {
 	// What others ask of the lane's run and it does not hold: a node waits for its KV cache as it is, packed (X(q, i):
 	// q its shard, i the step its KV cache is after); a checkpoint of its storage waits to be read for one that asked
 	bool kv_cache_asked = false, checkpoint_waits = false;
-	// What a lane left behind reads to catch up (given to no other): the other nodes of its shard that are heard, each
-	// as it last said; and the snapshots of its shard of which pieces came, by step, with the bytes still to come
-	std::vector<Mate> mates;
-	std::vector<std::pair<int32_t, uint64_t>> coming;
 };
 
 // ---- the attempt's
@@ -97,9 +87,6 @@ struct KvCache {
 	uint64_t stopped_at = 0;
 	bool snapshotting = false;
 	int32_t reading = NONE;		// the step of a checkpoint read of its storage, to take
-	// its shard's KV cache farther on would come too late to go on from (Node::worth_taking), so none is asked for:
-	// judged of this KV cache once, and of the next anew
-	bool too_late = false;
 };
 // What the run has of one attempt: made anew, whole, when it comes to another (follow)
 struct Work {
@@ -132,18 +119,6 @@ struct Run {
 	// the step's values put (Lane::put), each time one was, until who takes the values of others has seen them: what
 	// was made with one and is lacked still is late from then (Sources::expect_made_with)
 	std::vector<Name> step_values_put;
-	// how many bytes a snapshot of the shard is, as one last came or was packed (0: none seen): what taking one
-	// costs is known before it is asked for
-	int32_t snapshot_of = -1;
-	uint32_t snapshot_bytes = 0;
-	// How fast the low watermark moves, as it is told: the steps it moved in the last Timing::pace_periods poll
-	// periods, counted at the node's poll period (-1: not yet known, of this attempt)
-	struct Pace {
-		Attempt attempt;
-		int32_t from = NONE;	// the low watermark as the count began
-		int periods = 0;	// ... the poll periods since
-		int32_t steps = -1;
-	} pace;
 	// what the step's values were last gone through by, for those kept no more (retain)
 	struct Retained {
 		int32_t lo, shard, since, cache;
@@ -214,20 +189,18 @@ struct Lane {
 	std::optional<std::vector<char>> slice_held(const Name &n) const;	// a slice it holds, or cuts of what it holds
 
 	// ---- run_checkpoints.cpp: the run's snapshots, from when one is packed, read or taken until it is for nothing: the
-	// KV cache it starts from or catches up with, the checkpoints in its storage, and those of other shards it keeps
+	// KV cache it starts from, the checkpoints in its storage, and those of other shards it keeps
 	const std::vector<char> *snapshot_held(int32_t q, int32_t c) const;	// whole, in its memory
 	bool stores(int32_t q, int32_t step) const;	// its storage, the request's checkpoint of shard q
 	bool read_back(const Name &n) const;	// ... holds it, or is writing it: it is read again when asked for
-	// the KV cache it is to take: after this step (NONE: none, it goes on by computing or waits); behind: to catch up
+	// the KV cache it is to take: after this step (NONE: none, it goes on by computing or waits)
 	struct KvCacheChoice {
 		int32_t step = NONE;
-		bool behind = false;
 	};
 	KvCacheChoice kv_cache_to_take(const Outside &o) const;
 	bool snapshot_ready(const Outside &o, std::vector<char> &&blob);	// whether it took it: it packs still
 	void store_snapshots(const Outside &o);
 	void checkpoint_read_done(const CheckpointId &c, bool ok);
-	void pace();	// Run::pace, at a poll period
 	// A shard's checkpoints kept off it, by the nodes whose storage holds its weights (Terms::checkpoint_copies): the
 	// one it is to have next and does not hold, the first its storage has not been given (none: none, or it holds one
 	// that waits for its storage: one at a time, in its memory too)
@@ -245,14 +218,13 @@ private:
 	int32_t packed() const;	// LaneRecord::packed
 	void told_stored(LaneRecord &r) const;	// LaneRecord::stored
 	bool take_kv_cache(const Outside &o);
+	size_t tokens_with(int32_t c) const;	// how many tokens its shard's snapshot after step c carries (the last stage's)
+	void take_tokens(int32_t c, std::vector<char> &bytes);	// ... taken off its bytes, and put: the KV cache's stay
 	bool save(const Outside &o);
 	bool checkpoint_to_store(const Outside &o, int32_t q, int32_t c) const;
 	bool snapshot_needed(const Outside &o, const Name &n, const Values::Held &s) const;
 	bool keeps_copies_of(const Outside &o, int32_t q) const;	// of shard q's checkpoints
 	std::vector<int32_t> copied_steps() const;	// ... those of these steps
-	// CatchUp, a lane left behind takes its shard's KV cache farther on (Settings::catch_up)
-	int32_t kv_cache_to_catch_up(const Outside &o) const;	// the one it takes to catch up: after this step (NONE: none)
-	bool worth_taking(const Outside &o, int32_t j) const;	// ... one it lacks: whole here, it is still to go on from
 };
 
 // ---- what the runs hold at most, as a node's budget counts it (Node::held_most)

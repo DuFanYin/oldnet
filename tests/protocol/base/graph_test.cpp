@@ -345,6 +345,20 @@ TEST(graph_to_make)
 	CHECK(to_make(1, stuck, part_name(r1, 1, head_round, 5)) && to_make(1, stuck, weights_name(1, 0)) && to_make(1, stuck, snapshot_name(r1, 1, 4)));
 	other.lane.stuck = true;
 	CHECK(to_make(1, other, part_name(r1, 1, 3, 4)));
+	// the tokens up to the start come with the last stage's: a node there with no KV cache in the attempt yet is to have
+	// them, one with the start has them (it says so), and no node of another stage; no other value of those steps comes
+	Told from2 = t;
+	from2.attempt = Attempt{ 3, 2 };
+	Says last = on(3, NONE), first = on(1, NONE);
+	last.lane.attempt = first.lane.attempt = from2.attempt;
+	const auto comes = [&](int32_t x, const Says &s, const Name &n) { return g.to_make(x, s.self, s.lane, from2, n); };
+	CHECK(comes(3, last, token_name(r1, 2)) && comes(3, last, token_name(r1, 1)) && comes(3, last, token_name(r1, 3)));
+	CHECK(!comes(1, first, token_name(r1, 2)) && !comes(1, first, handed_name(r1, 0, 2)) && comes(1, first, handed_name(r1, 0, 3)));
+	last.lane.cache = 2;
+	CHECK(!comes(3, last, token_name(r1, 2)) && comes(3, last, token_name(r1, 3)));
+	last.lane.cache = NONE;
+	last.lane.stuck = true;		// the start is gone: neither they nor anything after it comes in the attempt
+	CHECK(!comes(3, last, token_name(r1, 2)));
 }
 
 TEST(graph_makes)
