@@ -9,8 +9,8 @@
 namespace protocol {
 
 Graph::Graph(const Layout &l, const Terms &t)
-	: layout(l), terms(t), guest_on_((size_t)l.N, -1), on_((size_t)l.S), with_weights_((size_t)l.S), of_stage_((size_t)l.G), with_tables_((size_t)l.G),
-	  holds_of_((size_t)l.N), besides_((size_t)l.S), asked_on_((size_t)l.S), asked_of_stage_((size_t)l.G), asked_handed_((size_t)l.G)
+	: layout(l), terms(t), guest_on_((size_t)l.N, -1), left_of_((size_t)l.N), stored_of_((size_t)l.N), on_((size_t)l.S), with_weights_((size_t)l.S),
+	  asked_snapshot_((size_t)l.S), of_stage_((size_t)l.G), with_tables_((size_t)l.G), asked_on_((size_t)l.S), asked_of_stage_((size_t)l.G), asked_handed_((size_t)l.G)
 {
 	if ((int)terms.model.stages.size() != layout.G)
 		throw std::invalid_argument(std::format("the model's shape is of {} stages, the layout has {}", terms.model.stages.size(), layout.G));
@@ -40,15 +40,23 @@ void Graph::list(int32_t q)
 	w.clear();
 	if (q < (int32_t)layout.storers.size())
 		w.assign(layout.storers[(size_t)q].begin(), layout.storers[(size_t)q].end());
-	for (int32_t n : on)
-		if (std::find(w.begin(), w.end(), n) == w.end())
-			w.push_back(n);
+	// (each list a shard's replicas, and the few that said otherwise: a node is looked for among them as it is added)
+	const auto with = [](std::vector<int32_t> &out, const auto &xs) {
+		for (int32_t n : xs)
+			if (std::find(out.begin(), out.end(), n) == out.end())
+				out.push_back(n);
+	};
+	with(w, on);
+	if (auto it = stored_.find(q); it != stored_.end())
+		with(w, it->second);
 	std::vector<int32_t> &asked = asked_on_[(size_t)q];
 	asked = on;
-	if (auto it = holders_.find(q); it != holders_.end())
-		for (int32_t n : it->second)
-			if (std::find(on.begin(), on.end(), n) == on.end())
-				asked.push_back(n);
+	if (auto it = left_.find(q); it != left_.end())
+		with(asked, it->second);
+	std::vector<int32_t> &snapshot = asked_snapshot_[(size_t)q];
+	snapshot = on;
+	with(snapshot, w);
+	with(snapshot, asked);
 	// A list a candidates' table is made of has each node once, where it first comes: a guest of a shard, or a holder of
 	// what was made on it, is on its home's list too, which may be of the same stage (a stage's nodes, nodes_of_stage,
 	// keep it twice: a node's place among them is by where it first comes)
@@ -58,15 +66,16 @@ void Graph::list(int32_t q)
 			if (listed.insert(n).second)
 				out.push_back(n);
 	};
-	std::vector<int32_t> &stage = of_stage_[(size_t)layout.stage(q)], &asked_stage = asked_of_stage_[(size_t)layout.stage(q)];
+	const int g = layout.stage(q);
+	std::vector<int32_t> &stage = of_stage_[(size_t)g], &asked_stage = asked_of_stage_[(size_t)g];
 	stage.clear();
 	asked_stage.clear();
-	for (int32_t p : shards_of(layout.stage(q))) {
+	for (int32_t p : shards_of(g)) {
 		stage.insert(stage.end(), on_[(size_t)p].begin(), on_[(size_t)p].end());
 		add(asked_stage, asked_on_[(size_t)p]);
 	}
 	// those that make a value, then those that take it: the tokens' (of the last stage, taken by stage 0), and what
-	// each stage hands on (taken by the next)
+	// each stage hands on (taken by the next). Those the stage's lists are part of, and no other
 	auto then = [&](const std::vector<int32_t> &made, const std::vector<int32_t> &taken) {
 		listed.clear();
 		std::vector<int32_t> out;
@@ -74,107 +83,55 @@ void Graph::list(int32_t q)
 		add(out, taken);
 		return out;
 	};
-	asked_token_ = then(asked_of_stage_[(size_t)LAST()], of_stage_[0]);
-	for (int g = 0; g < layout.G; g++)
-		asked_handed_[(size_t)g] = then(asked_of_stage_[(size_t)g], g < LAST() ? of_stage_[(size_t)g + 1] : none_);
+	if (g == 0 || g == LAST())
+		asked_token_ = then(asked_of_stage_[(size_t)LAST()], of_stage_[0]);
+	asked_handed_[(size_t)g] = then(asked_stage, g < LAST() ? of_stage_[(size_t)g + 1] : none_);
+	if (g > 0)
+		asked_handed_[(size_t)g - 1] = then(asked_of_stage_[(size_t)g - 1], stage);
 }
 
-bool Graph::holder(int32_t x, int32_t q)
-{
-	if (!layout.is_node(x) || q < 0 || q >= layout.S || !holds_of_[(size_t)x].insert(q).second)
-		return false;
-	holders_[q].insert(x);
-	list(q);
-	return true;
-}
-
-bool Graph::holders(int32_t x, const std::vector<int32_t> &shards)
+bool Graph::said(int32_t x, int32_t shard, const std::vector<int32_t> &left, const std::vector<int32_t> &stored)
 {
 	if (!layout.is_node(x))
 		return false;
-	std::set<int32_t> &of = holds_of_[(size_t)x];
-	bool changed = false;
-	for (auto it = of.begin(); it != of.end();) {
-		const int32_t q = *it;
-		if (std::find(shards.begin(), shards.end(), q) != shards.end()) {
-			++it;
-			continue;
-		}
-		it = of.erase(it);
-		if (auto h = holders_.find(q); h != holders_.end() && h->second.erase(x) && h->second.empty())
-			holders_.erase(h);
+	std::set<int32_t> other;	// the shards whose lists are other for it
+	const int32_t to = shard >= 0 && shard < layout.S && shard != layout.home(x) ? shard : -1, was = guest_on_[(size_t)x];
+	// x is among the nodes `by` has of shard q, or is no more
+	const auto put = [&](std::map<int32_t, std::set<int32_t>> &by, int32_t q, bool in) {
+		if (in)
+			by[q].insert(x);
+		else if (auto it = by.find(q); it != by.end() && it->second.erase(x) && it->second.empty())
+			by.erase(it);
+		other.insert(q);
+	};
+	if (to != was) {
+		if (was >= 0)
+			put(guests_, was, false);
+		if (to >= 0)
+			put(guests_, to, true);
+		guest_on_[(size_t)x] = to;
+	}
+	// the shards it says now in place of those it said (`of`): of the layout's, each once, ascending
+	const auto follow = [&](std::map<int32_t, std::set<int32_t>> &by, std::vector<int32_t> &of, const std::vector<int32_t> &says) {
+		std::vector<int32_t> now;
+		for (int32_t q : says)
+			if (q >= 0 && q < layout.S)
+				now.push_back(q);
+		std::sort(now.begin(), now.end());
+		now.erase(std::unique(now.begin(), now.end()), now.end());
+		for (int32_t q : of)
+			if (!std::binary_search(now.begin(), now.end(), q))
+				put(by, q, false);
+		for (int32_t q : now)
+			if (!std::binary_search(of.begin(), of.end(), q))
+				put(by, q, true);
+		of = std::move(now);
+	};
+	follow(left_, left_of_[(size_t)x], left);
+	follow(stored_, stored_of_[(size_t)x], stored);
+	for (int32_t q : other)
 		list(q);
-		changed = true;
-	}
-	for (int32_t q : shards)
-		changed = holder(x, q) || changed;
-	return changed;
-}
-
-bool Graph::place(int32_t x, int32_t q)
-{
-	if (!layout.is_node(x))
-		return false;
-	const int32_t to = q >= 0 && q < layout.S && q != layout.home(x) ? q : -1, was = guest_on_[(size_t)x];
-	if (to == was)
-		return false;
-	if (was >= 0)
-		if (auto it = guests_.find(was); it != guests_.end() && it->second.erase(x) && it->second.empty())
-			guests_.erase(it);
-	if (to >= 0)
-		guests_[to].insert(x);
-	guest_on_[(size_t)x] = to;
-	for (int32_t p : { was, to })
-		if (p >= 0)
-			list(p);
-	return true;
-}
-
-bool Graph::stores(int32_t x, const OffLayout &besides)
-{
-	if (!layout.is_node(x))
-		return false;
-	const size_t w = (size_t)x / 64;
-	const uint64_t bit = uint64_t{ 1 } << (x % 64);
-	bool changed = false;
-	for (int32_t q = 0; q < layout.S; q++) {
-		std::vector<uint64_t> &of = besides_[(size_t)q];
-		if (besides.holds_besides(q))
-			changed = stores(x, q) || changed;
-		else if (w < of.size() && (of[w] & bit)) {
-			of[w] &= ~bit;
-			changed = true;
-		}
-	}
-	return changed;
-}
-
-bool Graph::stores(int32_t x, int32_t q)
-{
-	if (!layout.is_node(x) || q < 0 || q >= layout.S)
-		return false;
-	std::vector<uint64_t> &of = besides_[(size_t)q];
-	const size_t w = (size_t)x / 64;
-	const uint64_t bit = uint64_t{ 1 } << (x % 64);
-	of.resize(std::max(of.size(), w + 1));
-	const bool was = of[w] & bit;
-	of[w] |= bit;
-	return !was;
-}
-
-std::vector<int32_t> Graph::storing_besides(int32_t q) const
-{
-	std::vector<int32_t> out;
-	if (q >= 0 && q < layout.S)
-		for (size_t w = 0; w < besides_[(size_t)q].size(); w++)
-			for (uint64_t bits = besides_[(size_t)q][w]; bits; bits &= bits - 1)
-				out.push_back((int32_t)(64 * w) + std::countr_zero(bits));
-	return out;
-}
-
-uint64_t Graph::held_most(const Layout &l)
-{
-	return (uint64_t)l.N * node_held + (uint64_t)l.S * (24 + 8 * (((uint64_t)l.N + 63) / 64));
+	return !other.empty();
 }
 
 Recipe Graph::recipe(const RequestId &request, const RequestSteps &steps, int32_t q, int32_t node, const OffLayout &storage, int32_t i) const
@@ -299,9 +256,8 @@ Candidates Graph::candidates(const Name &n) const
 			xs = &asked_of_stage_[(size_t)m.stage];
 		return { xs, -1 };
 	}
-	case Kind::snapshot: return { &none_, -1 };	// (of the nodes on its shard, and of those whose storage holds it: Sources::candidates)
-	case Kind::weights:	// (and of those that store them besides the layout's: storing_besides, Sources::candidates)
-		return { n.at >= 0 && n.at < layout.S ? &with_weights_[(size_t)n.at] : &none_, -1 };
+	case Kind::snapshot: return { n.at >= 0 && n.at < layout.S ? &asked_snapshot_[(size_t)n.at] : &none_, -1 };
+	case Kind::weights: return { n.at >= 0 && n.at < layout.S ? &with_weights_[(size_t)n.at] : &none_, -1 };
 	case Kind::rows:
 	case Kind::tables: return { n.at >= 0 && n.at < layout.G ? &with_tables_[(size_t)n.at] : &none_, -1 };
 	}

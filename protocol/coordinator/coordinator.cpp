@@ -20,38 +20,6 @@ void Coordinator::tell_all()
 			poll_now.insert(x);
 }
 
-// of the nodes by shard that `by_shard` lists, those of the stages node x is near: a few at a time, in turn
-std::vector<Guest> Coordinator::near(int32_t x, const std::map<int32_t, std::set<int32_t>> &by_shard, uint64_t now) const
-{
-	const Entry *e = ev.fresh_entry(x, now);
-	const int gx = e && e->self.shard >= 0 ? layout.stage(e->self.shard) : -1;
-	std::vector<Guest> all;
-	for (const auto &[q, xs] : by_shard) {
-		const int g = layout.stage(q);
-		if (gx < 0 || std::abs(g - gx) <= 1 || g == graph.LAST() || gx == graph.LAST())
-			for (int32_t y : xs)
-				all.push_back(Guest{ y, q });
-	}
-	std::vector<Guest> out;
-	for (size_t k = 0; k < all.size() && out.size() < 8; k++)
-		out.push_back(all[(k + poll_at / (uint32_t)layout.N) % all.size()]);
-	return out;
-}
-
-std::vector<Guest> Coordinator::storing_for(int32_t x, uint64_t now) const
-{
-	const auto w = wishes.find(x);
-	const Entry *e = ev.fresh_entry(x, now);
-	const int32_t q = w != wishes.end() ? w->second : e ? e->self.shard : -1;
-	std::vector<Guest> all, out;
-	for (int32_t y : graph.storing_besides(q))
-		if (y != x && !graph.listed_on(y, q))
-			all.push_back(Guest{ y, q });
-	for (size_t k = 0; k < all.size() && out.size() < 8; k++)
-		out.push_back(all[(k + poll_at / (uint32_t)layout.N) % all.size()]);
-	return out;
-}
-
 bool Coordinator::feasible(uint64_t now) const
 {
 	size_t nodes = 0;
@@ -271,14 +239,10 @@ void Coordinator::find_over(const std::vector<const Told *> &lanes, uint64_t now
 
 Datagram Coordinator::tells(Sender &sender, int32_t x, int first, uint64_t now) const
 {
-	std::vector<Guest> gs = guests_for(x, now), hs = holders_for(x, now), ss = layout.is_node(x) ? storing_for(x, now) : std::vector<Guest>{};
 	for (size_t k = 0; k < sender.lanes.size(); k++)	// a requester's: the lane its request is in
 		if (first < 0 && sender.lanes[k].told->request().requester == x)
 			first = (int)k;
-	Datagram d = sender.head(x, first, datagram_bytes - told_bytes(gs, hs, ss));
-	d.guests = std::move(gs);
-	d.holders = std::move(hs);
-	d.storing = std::move(ss);
+	Datagram d = sender.head(x, first, datagram_bytes);
 	if (const Heard *h = layout.is_node(x) ? nullptr : ev.fresh_said(x, 0, now))
 		d.over = over.count(h->told.request()) > 0;
 	return d;

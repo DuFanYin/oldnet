@@ -11,6 +11,7 @@ Datagram Sender::head(int32_t to, int first, size_t most)
 	d.from = id;
 	d.echo = ev.echo_for(to);
 	d.self = self;
+	d.roster = roster.digest();
 	if (wishes)
 		if (auto w = wishes->find(to); w != wishes->end())
 			d.wish = w->second;
@@ -29,6 +30,7 @@ Datagram Sender::head(int32_t to, int first, size_t most)
 	for (uint32_t i = 0; i < C; i++)
 		if (const uint32_t k = (turn + i) % C; (int)k != first && !add(k))
 			break;
+	d.entries = roster.tell(to, most > size ? most - size : 0, now, ev.answering_entry(to, now) != nullptr);
 	return d;
 }
 
@@ -38,6 +40,8 @@ uint64_t Sender::send(int32_t to, Datagram &&d)
 	d.stamp = Stamp{ ev.life, stamped };
 	if (d.asking)
 		ev.asking(to, stamped);
+	if (!d.entries.empty())
+		roster.told(to, stamped, now);
 	std::vector<char> b = encode(d, group);
 	datagrams_out++;
 	bytes_out += b.size();

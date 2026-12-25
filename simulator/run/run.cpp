@@ -20,6 +20,63 @@ using namespace protocol;
 
 namespace simulator {
 
+namespace {
+
+// --whereabouts: how long the nodes take to know where each other is. Looked at every tick, of the nodes that run and
+// are not cut off: whether each takes every other to be on the shard it is on (its tables, which say whom it asks);
+// and whether their rosters are all the same. The spans of the run in which they did not, said at its end
+struct Whereabouts {
+	struct Spans {
+		std::vector<std::pair<uint64_t, uint64_t>> spans;	// from when, for how long
+		bool open = false;
+		void look(bool holds, uint64_t now)
+		{
+			if (!holds && !open)
+				spans.emplace_back(now, 0);
+			if (open)
+				spans.back().second = now - spans.back().first;
+			open = !holds;
+		}
+		std::string str() const
+		{
+			uint64_t longest = 0;
+			std::string each;
+			for (const auto &[from, lasted] : spans) {
+				longest = std::max(longest, lasted);
+				each += std::format(" {:.3f}+{:.3f}", from / 1e9, lasted / 1e9);
+			}
+			return std::format("{} spans, the longest {:.3f} s; each from when, for how long (s):{}{}", spans.size(), longest / 1e9, each,
+					   open ? " (the last not over)" : "");
+		}
+	};
+	Spans places, rosters;
+	void look(const SimulatedCluster &sim)
+	{
+		const Layout &l = sim.env.layout;
+		std::vector<int> there;
+		for (int x = 0; x < l.N; x++)
+			if (sim.running(x) && !sim.net.cut_off(x))
+				there.push_back(x);
+		bool known = true, same = true;
+		for (int x : there) {
+			const Node &nx = *sim.nodes[(size_t)x].machine.node;
+			const int32_t q = nx.role() || nx.self().shard == l.home(x) ? -1 : nx.self().shard;
+			for (int y : there)
+				known = known && (y == x || sim.nodes[(size_t)y].machine.node->guest_on(x) == q);
+			same = same && nx.roster().digest() == sim.nodes[(size_t)there.front()].machine.node->roster().digest();
+		}
+		places.look(known, sim.env.queue.now);
+		rosters.look(same, sim.env.queue.now);
+	}
+	void print() const
+	{
+		std::println("whereabouts: a node not taken to be where it is by every other, {}", places.str());
+		std::println("whereabouts: the rosters not all the same, {}", rosters.str());
+	}
+};
+
+}	// namespace
+
 RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 {
 	RunResult r;
@@ -79,6 +136,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	// it ends once every request is done, or its requester gone, looked at every tick
 	const uint64_t tick = ms_ns(sim.env.set.tick_ms);
 	uint64_t next = 0;
+	Whereabouts whereabouts;
 	auto all_done = [&] {
 		for (const auto &[k, ref] : sim.env.refs)
 			if (const Requester *q = sim.requester_of(k); !q || (!q->done() && sim.alive(q->id)))
@@ -90,6 +148,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 			if (sim.env.queue.now < next)
 				return false;
 			next = sim.env.queue.now + tick;
+			if (o.whereabouts)
+				whereabouts.look(sim);
 			return all_done();
 		});
 	} while (!all_done() && sim.env.queue.now < limit());
@@ -135,6 +195,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		account.print(sim);
 	if (o.protocol_cost >= 0)
 		protocol_cost(sim, o.protocol_cost, o.faults.empty(), r, print);
+	if (o.whereabouts && print)
+		whereabouts.print();
 	// two failure timeouts and four polls on from its end (the coordinator tells every node it reaches that the request is
 	// done: one still cut off or stopped is told once it is reached again), every node that takes part has let every
 	// request done go; and as long on from the last fault, once another has the role if that took the coordinator: a

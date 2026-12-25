@@ -6,7 +6,7 @@
 add_library(protocol STATIC
             base/layout.cpp base/settings.cpp base/request_steps.cpp base/graph.cpp
             transport/datagram.cpp transport/uplink.cpp
-            evidence/peers.cpp evidence/sender.cpp
+            evidence/roster.cpp evidence/peers.cpp evidence/sender.cpp
             exchange/fetch.cpp exchange/sources.cpp exchange/giving.cpp exchange/asking.cpp
             serving/residence.cpp serving/run.cpp serving/run_checkpoints.cpp serving/run_exchange.cpp serving/weights_exchange.cpp
             coordinator/rules.cpp coordinator/coordinator.cpp

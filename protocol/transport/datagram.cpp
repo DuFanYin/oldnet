@@ -28,7 +28,7 @@ std::string Name::str() const
 
 namespace {
 
-constexpr uint32_t form = 19;	// the datagram's form: what it carries and how (of the group's identity)
+constexpr uint32_t form = 20;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
 	std::vector<char> out;
@@ -56,6 +56,30 @@ struct Writer {
 	{
 		put(a.number);
 		put(a.start);
+	}
+	// A roster's entry: the node, its life and its count; the shard it is on; of its storage, the layout's shards it
+	// lacks and the stages it lacks the tables of, each if any (a byte says which), and the shards it holds besides,
+	// one by one; the shards it left
+	void put_listing(const Listing &e)
+	{
+		put(e.node);
+		put(e.life.incarnation);
+		put(e.life.draw);
+		put(e.seq);
+		put((int16_t)e.shard);
+		const OffLayout &o = e.storage;
+		put((uint8_t)((o.lacks != 0) | (o.no_tables != 0) << 1));
+		if (o.lacks)
+			put(o.lacks);
+		if (o.no_tables)
+			put(o.no_tables);
+		const std::vector<int32_t> more = o.besides();
+		put((uint16_t)more.size());
+		for (int32_t q : more)
+			put((uint16_t)q);
+		put((uint8_t)e.left.size());
+		for (int32_t q : e.left)
+			put((uint16_t)q);
 	}
 };
 
@@ -100,6 +124,38 @@ struct Reader {
 		a.number = get<uint32_t>();
 		a.start = get<int32_t>();
 		return a;
+	}
+	// (as put_listing writes it, and no other way: the shards it names ascending, none past the most a layout has)
+	Listing listing()
+	{
+		Listing e;
+		e.node = get<int32_t>();
+		e.life.incarnation = get<uint32_t>();
+		e.life.draw = get<uint32_t>();
+		e.seq = get<uint32_t>();
+		e.shard = get<int16_t>();
+		const uint8_t has = get<uint8_t>();
+		if (has & 1)
+			e.storage.lacks = get<uint32_t>();
+		if (has & 2)
+			e.storage.no_tables = get<uint32_t>();
+		int32_t last = -1;
+		const auto shard = [&] {
+			const int32_t q = get<uint16_t>();
+			if (q <= last || q >= shards_most)
+				ok = false;
+			return last = q;
+		};
+		for (int n = get<uint16_t>(); n > 0 && ok; n--)
+			if (const int32_t q = shard(); ok)
+				e.storage.hold_besides(q);
+		last = -1;
+		for (int n = get<uint8_t>(); n > 0 && ok; n--)
+			if (const int32_t q = shard(); ok)
+				e.left.push_back(q);
+		if (e.shard < -1 || e.shard >= shards_most || has > 3 || ((has & 1) && !e.storage.lacks) || ((has & 2) && !e.storage.no_tables))
+			ok = false;
+		return e;
 	}
 };
 
@@ -224,18 +280,13 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 		}
 	}
 	w.put(d.wish);
-	auto put_guests = [&](const std::vector<Guest> &gs) {
-		w.put((uint8_t)gs.size());
-		for (const Guest &g : gs) {
-			w.put(g.node);
-			w.put(g.shard);
-		}
-	};
-	put_guests(d.guests);
-	put_guests(d.holders);
-	w.put((uint8_t)(d.asking | !d.storing.empty() << 1));
-	if (!d.storing.empty())
-		put_guests(d.storing);
+	w.put(d.roster);
+	w.put((uint8_t)(d.asking | !d.entries.empty() << 1));
+	if (!d.entries.empty()) {
+		w.put((uint8_t)d.entries.size());
+		for (const Listing &e : d.entries)
+			w.put_listing(e);
+	}
 	w.put((uint8_t)d.asks.size());
 	for (const Ask &a : d.asks) {
 		w.put_name(a.name);
@@ -252,6 +303,28 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 }
 
 }	// namespace
+
+size_t listing_bytes(const Listing &e)
+{
+	// the node, its life, its count, the shard, which of the two it lacks; the counts of the shards held besides and left
+	return 19 + (e.storage.lacks ? 4 : 0) + (e.storage.no_tables ? 4 : 0) + 2 + 2 * e.storage.besides().size() + 1 + 2 * e.left.size();
+}
+
+uint64_t listing_digest(const Listing &e)
+{
+	Writer w;
+	w.put_listing(e);
+	uint64_t h = 14695981039346656037ull;	// FNV-1a of its bytes, then mixed, so that the xor of many is as good as each
+	for (char c : w.out) {
+		h ^= (uint8_t)c;
+		h *= 1099511628211ull;
+	}
+	h ^= h >> 30;
+	h *= 0xbf58476d1ce4e5b9ull;
+	h ^= h >> 27;
+	h *= 0x94d049bb133111ebull;
+	return h ^ (h >> 31);
+}
 
 uint32_t group_identity(const Layout &l, const Terms &t, const Timing &times)
 {
@@ -346,7 +419,7 @@ size_t section_size(const Section &s)
 size_t header_size(const Datagram &d)
 {
 	// the group, from, the stamps, self, wish, the counts (and room for a piece's own)
-	size_t n = head_bytes + storage_bytes(d.self.storage) + told_bytes(d.guests, d.holders, d.storing) + ask_bytes * d.asks.size();
+	size_t n = head_bytes + storage_bytes(d.self.storage) + listings_bytes(d.entries) + ask_bytes * d.asks.size();
 	for (const Section &s : d.sections)
 		n += section_size(s);
 	return n;
@@ -418,20 +491,12 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 		d.sections.push_back(std::move(s));
 	}
 	d.wish = r.get<int32_t>();
-	auto get_guests = [&](std::vector<Guest> &gs) {
-		for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
-			Guest g;
-			g.node = r.get<int32_t>();
-			g.shard = r.get<int32_t>();
-			gs.push_back(g);
-		}
-	};
-	get_guests(d.guests);
-	get_guests(d.holders);
+	d.roster = r.get<uint64_t>();
 	const uint8_t asking = r.get<uint8_t>();
 	d.asking = asking & 1;
 	if (asking & 2)
-		get_guests(d.storing);
+		for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--)
+			d.entries.push_back(r.listing());
 	for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
 		Ask a;
 		a.name = r.name();

@@ -8,7 +8,7 @@ namespace protocol {
 
 Requester::Requester(const Layout &l, const ModelShape &m, const Settings &s, NodeNetwork &n, int id, uint32_t number, std::vector<int32_t> prompt, int n_gen)
 	: layout(l), terms(terms_of(s, m)), switches(switches_of(s)), times(timing_of(s)), group(group_identity(l, terms, times)), id(id), request_id{ id, number }, net(n), graph(l, terms),
-	  ev(times, terms.link, l.N, terms.lanes)
+	  ev(times, terms.link, l.N, terms.lanes), roster(id, l, times, terms.link, graph)
 {
 	req.id = request_id;
 	req.n_gen = n_gen;
@@ -54,14 +54,8 @@ void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 	for (const Section &s : d.sections)
 		hear(s);
 	over_ = over_ || (d.self.role && d.over && told_.done);
-	if (ev.heard(d, now))
-		graph.place(from, d.self.role ? -1 : d.self.shard);
-	if (d.self.role) {	// what the coordinator tells of the others: who is not on its home, who holds what it made on a shard it left
-		for (const Guest &g : d.guests)
-			graph.place(g.node, g.shard);
-		for (const Guest &g : d.holders)
-			graph.holder(g.node, g.shard);
-	}
+	ev.heard(d, now);
+	const bool back = roster.heard(d, ev.life, now);	// who is where: its roster and the node's made the same
 	if (d.piece && d.piece->name.request == request_id && d.piece->name.kind == Kind::token && d.piece->off == 0 && d.piece->total == 4 && d.piece->bytes.size() == 4) {
 		int32_t token = no_token;
 		memcpy(&token, d.piece->bytes.data(), 4);
@@ -91,6 +85,8 @@ void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 	if (!gave && d.asking)
 		send(from, head_to(from));
 	talk();
+	if (back && roster.due(from))	// (none went to it since)
+		send(from, head_to(from));
 }
 
 // what a node says of a lane: its request admitted into it (of two admissions the later), what is told of it; or another's
@@ -254,7 +250,7 @@ void Requester::talk()
 		send(x, std::move(d));
 }
 
-Datagram Requester::head_to(int32_t to) const
+Datagram Requester::head_to(int32_t to)
 {
 	Datagram d;
 	d.from = id;
@@ -262,6 +258,9 @@ Datagram Requester::head_to(int32_t to) const
 	d.echo = ev.echo_for(to);
 	d.self.coordinator = told_to;
 	d.sections.push_back(Section{ lane, told_, {} });
+	d.roster = roster.digest();
+	const size_t size = header_size(d);
+	d.entries = roster.tell(to, header_most > size ? header_most - size : 0, now, ev.answering_entry(to, now) != nullptr);
 	return d;
 }
 
@@ -269,6 +268,8 @@ void Requester::send(int32_t to, Datagram &&d)
 {
 	if (d.asking)
 		ev.asking(to, now);
+	if (!d.entries.empty())
+		roster.told(to, d.stamp.t, now);
 	net.send(to, encode(d, group));
 }
 

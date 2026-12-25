@@ -4,7 +4,7 @@
 // make the value each keeps it from gone; a node taken as absent is not waited for; and a value whose shard has no
 // believed node on it is not gone while the attempt starts before its step: a node sent there makes it. And of whom a
 // shard's weights and its checkpoints are asked (Sources::candidates): of a node whose storage holds them besides the
-// layout's, too, wherever it is, as it says or as the coordinator tells of one this node never heard.
+// layout's, too, wherever it is, as its entry in the roster says, told by itself or by another of one this node never heard.
 #include "protocol/evidence/peers.h"
 #include "protocol/exchange/sources.h"
 #include "tests/check.h"
@@ -70,8 +70,20 @@ struct World {
 		s.rec.since = cache;
 		s.rec.stored = stored;
 		d.sections = { s };
+		// its entry in the roster, as its node writes it of that: where it is, what its storage holds, the shards it
+		// holds a checkpoint of off the layout
+		Listing e{ x, d.stamp.life, (uint32_t)now, q, d.self.storage, {} };
+		for (const auto &[p, c] : stored)
+			if (!layout.stores_weights(x, OffLayout{}, p))
+				e.left.push_back(p);
+		d.entries = { e };
 		peers.ev.own_echo(d);
-		peers.hear(d, now);
+		hear(d, now);
+	}
+	void hear(const Datagram &d, uint64_t now)
+	{
+		bool back = false;
+		peers.hear(d, now, back);
 	}
 	bool gone(const Name &n, uint64_t since, uint64_t now) const
 	{
@@ -154,7 +166,7 @@ TEST(sources_gone_by_answers_farther_apart_than_a_timeout)
 	d.from = 4;
 	d.stamp = Stamp{ Life{ 2, 3 }, 7 };
 	d.self.shard = 0;
-	w.peers.hear(d, now + 1);
+	w.hear(d, now + 1);
 	CHECK(!w.gone(n, asked, now + 1));
 	d.stamp.t = 8;
 	d.echo = Stamp{ w.peers.ev.life, now };
@@ -164,7 +176,7 @@ TEST(sources_gone_by_answers_farther_apart_than_a_timeout)
 	s.rec.attempt = w.told.attempt;
 	s.rec.cache = s.rec.since = 3;
 	d.sections = { s };
-	w.peers.hear(d, now + 2);
+	w.hear(d, now + 2);
 	CHECK(w.gone(n, asked, now + 2));
 }
 
@@ -205,8 +217,8 @@ TEST(sources_weights_of_who_holds_them)
 	CHECK(w.candidates(n, 10500) == (std::vector<int32_t>{ 3 }));
 }
 
-// ... and as the coordinator, node 0, tells of it, this node never having heard it: for the weights, and for the
-// checkpoints of the shard, which are not gone until it has answered, or is taken as absent
+// ... and as another node, node 0, tells of it by its entry in the roster, this node never having heard it: for the
+// weights, and for the checkpoints of the shard, which are not gone until it has answered, or is taken as absent
 TEST(sources_who_stores_a_shard_is_told)
 {
 	const uint64_t asked = 100;
@@ -217,20 +229,22 @@ TEST(sources_who_stores_a_shard_is_told)
 		d.stamp = Stamp{ Life{ 1, 5 }, now };
 		d.echo = Stamp{ w.peers.ev.life, now - 50 };
 		d.self.role = true;
-		d.storing = { Guest{ 2, 1 } };
-		w.peers.hear(d, now);
+		Listing e{ 2, Life{ 1, 7 }, 1, 0, {}, {} };
+		e.storage.hold_besides(1);
+		d.entries = { e };
+		w.hear(d, now);
 	};
 	World w;
 	w.says(3, 1, 2, 150, 200);
 	CHECK(w.candidates(weights, 300) == (std::vector<int32_t>{ 3 }) && w.candidates(start, 300) == (std::vector<int32_t>{ 3 }) && w.gone(start, asked, 300));
-	const uint64_t placed = w.peers.placed;
+	const uint64_t changes = w.peers.roster.changes();
 	tells(w, 300);
-	CHECK(w.candidates(weights, 300) == (std::vector<int32_t>{ 3, 2 }) && w.candidates(start, 300) == (std::vector<int32_t>{ 3, 2 }) && w.peers.placed > placed);
+	CHECK(w.candidates(weights, 300) == (std::vector<int32_t>{ 3, 2 }) && w.candidates(start, 300) == (std::vector<int32_t>{ 3, 2 }) && w.peers.roster.changes() > changes);
 	CHECK(!w.gone(start, asked, 300));	// node 2 has not answered
 	w.says(2, 0, 2, 350, 400);	// it holds them no more
 	CHECK(w.candidates(weights, 400) == (std::vector<int32_t>{ 3 }) && w.gone(start, asked, 400));
-	tells(w, 450);			// (the coordinator has yet to hear it: it is asked once more, and keeps nothing waiting)
-	CHECK(w.gone(start, asked, 450));
+	tells(w, 450);			// (its entry before, told again: the later one stands)
+	CHECK(w.candidates(weights, 450) == (std::vector<int32_t>{ 3 }) && w.gone(start, asked, 450));
 }
 
 // a node sent to a shard may have its checkpoint before its weights: gone from there again, it is asked for the one all
@@ -268,6 +282,6 @@ TEST(sources_who_gave_a_piece_and_started_again)
 	d.echo = Stamp{ w.peers.ev.life, 215 };
 	d.self.shard = 1;
 	d.self.storage = w.layout.off_layout(5, {}, {});
-	w.peers.hear(d, 230);
+	w.hear(d, 230);
 	CHECK(w.peers.ev.answering_entry(5, 240) && whom(240) == 3);
 }

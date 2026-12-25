@@ -194,11 +194,13 @@ public:
 	// An echo of another process's stamp, of this one's incarnation or a later one: its storage was wiped (it gave the
 	// incarnation again), and the others heard a process before it. It takes the incarnation after, which its storage
 	// is to keep for its next start: whether it did
-	bool wiped(const Datagram &d)
+	bool wiped(const Datagram &d) { return d.echo.t != 0 && outlived(d.echo.life); }
+	// ... or another keeps an entry of this node, of such a life (Roster::other_life): the same
+	bool outlived(const Life &other)
 	{
-		if (d.echo.t == 0 || d.echo.life == life || d.echo.life.incarnation < life.incarnation)
+		if (other == life || other.incarnation < life.incarnation)
 			return false;
-		life.incarnation = d.echo.life.incarnation + 1;
+		life.incarnation = other.incarnation + 1;
 		return true;
 	}
 	// x is asked, by the datagram of this stamp: it may be judged absent from then, until it answers

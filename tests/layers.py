@@ -85,7 +85,7 @@ ORDER = {
     # node is, the checkpoints it keeps; the coordinator's judgements and its role
     "protocol/base": ("layout", "names", "request_steps", "bytes", "reduce", "settings", "graph"),
     "protocol/transport": ("datagram", "pieces", "uplink"),
-    "protocol/evidence": ("evidence", "peers", "sender"),
+    "protocol/evidence": ("evidence", "roster", "peers", "sender"),
     "protocol/exchange": ("values", "fetch", "give", "owner", "sources", "giving", "asking"),
     "protocol/serving": ("residence", "checkpoints", "run", "run_checkpoints", "run_exchange", "weights_exchange"),
     "protocol/coordinator": ("rules", "coordinator"),

@@ -91,23 +91,12 @@ public:
 		if (k == layout.N)
 			poll_time = now;
 	}
-	// what a poll of node x tells it besides: the nodes not on their home ...
-	std::vector<Guest> guests_for(int32_t x, uint64_t now) const { return near(x, graph.guests(), now); }
-	// What it tells an endpoint of the others, with what every datagram of its node carries (first: the lane said first;
-	// -1: a requester's own, else in turn): the nodes not on their home, and those that hold what they made on a shard
-	// they left, a few at a time. A node and a requester alike: either asks them for what it lacks. And a
-	// node, who stores something of its shard besides those the layout has store it (storing_for)
+	// What it tells an endpoint, with what every datagram of its node carries (first: the lane said first; -1: a
+	// requester's own, else in turn): to a requester, that its request is done and every node there knows (over). Who
+	// is where it tells as any node does, by its roster: what it counts on of a node (a value held off its shard, a
+	// copy in a storage: View) the one that is to take it comes to know of whom
 	Datagram tells(Sender &sender, int32_t x, int first, uint64_t now) const;
 	void poll(Sender &sender, int32_t x, uint64_t now) const;	// ... and x is asked about itself
-	// ... and those that hold what they made on a shard with a KV cache they let go of, as their records say: who lacks
-	// a value made there asks them too. The coordinator counts such a value as held (View::stage_made), so it starts no
-	// attempt for it: whoever is to take the value must come to know of whom
-	std::vector<Guest> holders_for(int32_t x, uint64_t now) const { return near(x, graph.holders(), now); }
-	// ... and, a few at a time, those whose storage holds weights or checkpoints of its shard (the one it is wished onto,
-	// if it is onto one) that the layout does not have them hold, and that are not on it: they were once, and left. The
-	// coordinator counts such copies (feasible, View::new_start), and who is to take them hears of itself its shard's
-	// nodes and its neighbours' alone
-	std::vector<Guest> storing_for(int32_t x, uint64_t now) const;
 
 	// What it decides of a lane's request, written into `told` (the lane's, as it is told): Advance, the low watermark;
 	// and, settled (every node heard of the lane, or absent) and its reach feasible, Recompute. It goes by every fresh
@@ -171,7 +160,6 @@ private:
 	// only of a feasible reach: where a shard cannot be served the request is not answered whatever it decides, and
 	// what it decided there would only take the nodes on the other side of the cut back
 	bool feasible(uint64_t now) const;
-	std::vector<Guest> near(int32_t x, const std::map<int32_t, std::set<int32_t>> &by_shard, uint64_t now) const;
 	const Told *waiting(int32_t x, const std::vector<const Told *> &lanes, uint64_t now) const;	// requester x's request, if it waits for a lane
 	int free_lane(const std::vector<const Told *> &lanes, uint64_t now) const;	// a lane a request that waits may go into
 };

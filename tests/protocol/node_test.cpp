@@ -424,6 +424,7 @@ TEST(coordinator_holds_the_last_tables_of_a_stage)
 			if (from == 2)
 				d.self.storage = o.layout.off_layout(2, { 0 }, {});
 		}
+		d.roster = o.node.roster().digest();	// (its roster the same as the node: nothing goes back for it)
 		d.sections.push_back(Section{ from < o.layout.N ? (uint8_t)0 : no_lane, told, {} });
 		d.piece = std::move(piece);
 		o.node.input(o.t, Arrived{ from, encode(d, o.node.group) });
@@ -1172,7 +1173,7 @@ TEST(memory_bounds)
 	fast.up_mbit = 100;
 	CHECK(tables(l, fast) > tables(l, s));
 	// of each node, what the graph's tables, the coordinator's wishes and the coordinators heard keep: each says its own
-	CHECK(Graph::node_held + Coordinator::wish_held + Peers::coordinator_held == 4 * 48 + 6 * 4 + 2 * 24);
+	CHECK(Graph::node_held + Coordinator::wish_held + Peers::coordinator_held == 5 * 48 + 7 * 4 + 2 * 24 + 2 * 28);
 }
 
 // A coordinator takes in a request that waits as it hears of it, and admits it with what else it decides, once a poll
@@ -1226,4 +1227,44 @@ TEST(node_admits_once_a_poll_period)
 		CHECK(o.node.counts().admissions == (period ? 1u : 0u));
 	}
 	CHECK(period && o.node.told(0).live() && o.node.told(0).request() == a && o.node.record(0).prompt);
+}
+
+// A node's entry in the roster is what it says of itself: none while it is as the layout has it; sent to another shard,
+// one that says so, told to whoever answers it. It meets every other node in its turn, a poll period each: those of the
+// other stage too, which nothing else has it ask. And an entry of itself that another keeps, of a life not earlier than
+// its own: its storage was wiped, and it takes the incarnation after. Node 1 of five, on shard 1 with node 3
+TEST(node_keeps_its_entry_and_meets_the_others)
+{
+	OneNode o;
+	const auto hears = [&](bool asking) {	// the coordinator, which heard the node's last datagram to it
+		if (auto it = o.net.last.find(o.coordinator); it != o.net.last.end())
+			o.said.echo = it->second;
+		o.said.asking = asking;
+		o.hears();
+	};
+	hears(true);
+	CHECK(!o.node.roster().listed() && o.node.roster().digest() == 0 && o.net.sent.back().first == o.coordinator && o.net.sent.back().second.roster == 0);
+	std::set<int> asked;
+	for (int k = 0; k < 5 * 40; k++) {	// five poll periods of ticks, the coordinator heard in each
+		o.net.sent.clear();
+		o.node.input(o.t += o.node.tick_ns(), Due{});
+		for (const auto &[to, d] : o.net.sent)
+			if (d.asking && d.asks.empty())
+				asked.insert(to);
+		if (k % 40 == 0)
+			hears(false);
+	}
+	CHECK(asked.count(0) && asked.count(2) && asked.count(3) && !asked.count(1));
+	// sent to shard 0: its entry says so, and goes with its answer
+	o.said.wish = 0;
+	hears(true);
+	const Listing *own = o.node.roster().entry(1);
+	CHECK(o.node.shard() == 0 && o.node.roster().listed() && own && own->shard == 0 && own->seq == 1 && own->life == (Life{ 1, 1 }));
+	const Datagram &answer = o.net.sent.back().second;
+	CHECK(o.net.sent.back().first == o.coordinator && answer.roster == o.node.roster().digest() && answer.entries == (std::vector<Listing>{ *own }));
+	// the coordinator keeps an entry of the node of incarnation 5: the node's storage was wiped since
+	o.said.wish = -1;
+	o.said.entries = { Listing{ 1, Life{ 5, 9 }, 3, 1, {}, {} } };
+	hears(false);
+	CHECK(o.node.evidence().life == (Life{ 6, 1 }) && o.node.roster().entry(1)->life == (Life{ 6, 1 }) && o.node.roster().entry(1)->shard == 0);
 }

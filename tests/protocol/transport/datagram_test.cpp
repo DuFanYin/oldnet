@@ -48,9 +48,8 @@ Datagram full()
 	other.lane = 0;
 	d.sections = { s, other };
 	d.wish = 17;
-	d.guests = { Guest{ 640, 3 }, Guest{ 2, 319 } };
-	d.holders = { Guest{ 37, 299 } };
-	d.storing = { Guest{ 12, 300 }, Guest{ 640, 300 } };
+	d.roster = 0x0123456789abcdefull;
+	d.entries = { Listing{ 640, Life{ 3, 77 }, 9, 3, {}, {} }, Listing{ 2, Life{ 0, 5 }, 0, -1, besides(5, { 12, 300 }, 1), { 299, 300 } } };
 	d.over = true;
 	d.asking = true;
 	d.asks = { Ask{ part_name(r1, 300, 41, 12), 896, 65536 }, Ask{ slice_name(sum_name(r1, 18, 7, 12), 15), 0, 0 },
@@ -74,7 +73,7 @@ TEST(datagram_round_trip)
 	t.self.storage = two.off_layout(4, { 0, 1 }, { 0 });
 	CHECK(decode(encode(t, group), group, back) && back == t && two.holds_tables(4, back.self.storage, 0) && !two.holds_tables(4, back.self.storage, 1));
 	CHECK(header_size(t) == encode(t, group).size() + name_bytes + 12);
-	d.asking = false;	// (that it asks and that it tells of who stores the shard are said in one byte)
+	d.asking = false;	// (that it asks and that it tells entries of the roster are said in one byte)
 	CHECK(decode(encode(d, group), group, back) && back == d);
 	// a piece: its bytes after the head
 	d.asks.clear();
@@ -90,9 +89,7 @@ TEST(datagram_round_trip)
 	// with a lane whose record tells of the most checkpoints it may (stored_most: of each step, every shard its
 	// storage holds) and of the most it made before (made_most), a whole piece fits a datagram; what its header takes
 	// is as reckoned
-	d.guests.clear();
-	d.holders.clear();
-	d.storing.clear();
+	d.entries.clear();
 	d.self.storage = OffLayout{};
 	d.sections.resize(1);
 	d.sections[0].rec.made.assign(made_most, Made{ 299, 8, 9 });
@@ -111,7 +108,7 @@ TEST(datagram_round_trip)
 	CHECK(header_size(head) <= header_most && header_size(head) == encode(d, group).size() - piece_bytes);
 	// ... whatever the terms: checkpoints a step apart with many steps in flight, a record tells of as many as fit
 	const RequestTerms close{ 16, 32, 1 };
-	CHECK(stored_steps_most(layout, close) == 18 && stored_bytes_of((size_t)layout.store + 1, 18) <= stored_room);
+	CHECK(stored_steps_most(layout, close) == 17 && stored_bytes_of((size_t)layout.store + 1, 17) <= stored_room);
 	stored.clear();
 	for (int c = stored_steps_most(layout, close); c > 0; c--)
 		for (int32_t q = 300; q <= 300 + layout.store; q++)
@@ -128,7 +125,7 @@ TEST(datagram_round_trip)
 		stored.resize(stored.size() - 6);
 	head = d;
 	head.piece.reset();
-	CHECK(stored.size() >= 3 * 6 && header_size(head) <= header_most && encode(d, group).size() <= datagram_bytes);
+	CHECK(stored.size() >= 2 * 6 && header_size(head) <= header_most && encode(d, group).size() <= datagram_bytes);
 	CHECK(decode(encode(d, group), group, back) && back == d);
 	const Datagram f = full();
 	CHECK(header_size(f) == encode(f, group).size() + name_bytes + 12);	// room for a piece's header

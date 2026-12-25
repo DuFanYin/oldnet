@@ -121,6 +121,7 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 			o.account_to = std::stod(args[++i]);
 		}
 		else if (a == "--self-check") o.self_check = true;
+		else if (a == "--whereabouts") o.whereabouts = true;
 		else if (a == "--protocol-cost") o.protocol_cost = num();
 		else if (a == "--twice") o.twice = true;
 		else if (a == "--suite") o.suite = true;

@@ -234,10 +234,12 @@ int suite(const SimulateOptions &base)
 		  { "--n-gen", "16", "--set", "retention_steps=2", "--fault", "stop:r0@6-50", "--fault", "kill:4,13@8" }, { 1 }, 1, 1, 0,
 		  "one recomputation, one move, and the last token made before the requester runs again at 50 s", nullptr, false, -1, -1, 50 },
 		// ... done: it says so until the coordinator says that every node knows. This one is gone 0.1 s after it heard, before
-		// it told a node: the requester tells the next, and nothing is left of the request (Oracle::let_go)
+		// it told a node: the requester tells the next, and nothing is left of the request (Oracle::let_go). (The role is
+		// taken over as the run begins, by one node or by two of which one steps down for the other, and again after
+		// its requests are done, which the run's count has not)
 		{ "v5 the coordinator gone as it hears that the request is done",
 		  { "--stages", "4", "--P", "1", "--replication", "2", "--spares", "4", "--requests", "2", "--every", "5", "--fault", "kill:self@after-done#2+0.1" },
-		  { 0 }, 0, 2, 0, "both done, nothing recomputed, the role taken over once more, nothing left of either" },
+		  { 0 }, 0, 1, 1, "both done, nothing recomputed, nothing left of either; the role is taken over again once they are done" },
 		// A storage wiped holds nothing: no checkpoint, no shard's weights, no tables. Its node says so of it (Self::storage)
 		// and pulls its shard's weights again of a node whose storage holds them, then the tables the layout has it
 		// hold. Node 4, back at 12 s, pulls shard 4 while node 13 goes on
@@ -259,7 +261,7 @@ int suite(const SimulateOptions &base)
 		  "two recomputations: from step 2, which is gone, then from the start" },
 		// What the coordinator counts as held is held for whoever is to take it, wherever that is: a node that was sent to
 		// shard 3, stored it and went home again is no node the next one sent there hears of itself (eight stages, a
-		// shard each, two nodes a shard and four more; Coordinator::storing_for).
+		// shard each, two nodes a shard and four more; its entry in the roster says what its storage holds).
 		// The shard's last weights: node 8 pulled them of node 19, which is gone; the coordinator since, node 17, is at
 		// stage 1, and never heard that node 8 was on shard 3
 		{ "w5 a shard's last weights with a node that pulled them and left, unheard of",
@@ -286,12 +288,13 @@ int suite(const SimulateOptions &base)
 	};
 	// The real number of shards, 5% of datagrams lost, a hundred shards down to one node and shard 5 lost: the
 	// coordinator wishes a node onto it; 8 steps, every value kept: no recomputation. (The coordinator's node, the first
-	// of the order, is not among those killed)
+	// of the order, is not among those killed. As the run begins a node after it in the order may take the role too, by
+	// what those before it said before they could be spared, and steps down for it)
 	{
 		Scenario q{ "q  320 shards, 5% loss, 100 shards down to one node, a shard lost",
 			    { "--stages", "20", "--P", "16", "--replication", "2", "--spares", "0", "--store", "5", "--loss", "0.05", "--n-gen", "6",
 			      "--seconds", "300", "--fault", "kill:5@36", "--fault", "kill:325@36" },
-			    { 0 }, 1, 1, 0, "one move onto shard 5, no recomputation" };
+			    { 0 }, 1, 1, 1, "one move onto shard 5, no recomputation" };
 		const int cl = at_order(0, 640);
 		for (int n = 420; n < 520; n++)
 			if (n != cl) {

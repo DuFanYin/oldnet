@@ -63,14 +63,14 @@ TEST(graph_candidates)
 	const Graph g(layout, terms_on(layout));
 	CHECK(g.nodes_on(0) == (std::vector<int32_t>{ 0, 4, 8 }) && g.nodes_on(1) == (std::vector<int32_t>{ 1, 5 }));
 	CHECK(g.nodes_of_stage(0) == (std::vector<int32_t>{ 0, 4, 8, 1, 5 }));
-	// a node off its home, as the coordinator tells: on the shard's list after its own, and on its home's all the same;
-	// the tables change when where it is does, and only then
+	// a node off its home, as it said: on the shard's list after its own, and on its home's all the same; the tables
+	// change when where it is does, and only then
 	Graph moved(layout, terms_on(layout));
-	CHECK(moved.place(6, 1) && !moved.place(6, 1) && moved.nodes_on(1) == (std::vector<int32_t>{ 1, 5, 6 }) && moved.nodes_on(2) == g.nodes_on(2));
+	CHECK(moved.said(6, 1, {}, {}) && !moved.said(6, 1, {}, {}) && moved.nodes_on(1) == (std::vector<int32_t>{ 1, 5, 6 }) && moved.nodes_on(2) == g.nodes_on(2));
 	CHECK(moved.nodes_of_stage(0) == (std::vector<int32_t>{ 0, 4, 8, 1, 5, 6 }) && moved.candidates(weights_name(1, 0)).list() == (std::vector<int32_t>{ 1, 5, 6 }));
-	CHECK(moved.guests() == (std::map<int32_t, std::set<int32_t>>{ { 1, { 6 } } }));
-	CHECK(moved.place(6, 3) && moved.nodes_on(1) == g.nodes_on(1) && moved.nodes_on(3).back() == 6 && moved.place(6, 2) && !moved.place(6, -1));
-	CHECK(moved.guests().empty() && moved.nodes_on(3) == g.nodes_on(3) && moved.nodes_of_stage(1) == g.nodes_of_stage(1) && !moved.place(layout.N, 0));
+	CHECK(moved.guest_on(6) == 1 && moved.listed_on(6, 1) && moved.listed_on(6, 2) && !moved.listed_on(6, 3));
+	CHECK(moved.said(6, 3, {}, {}) && moved.nodes_on(1) == g.nodes_on(1) && moved.nodes_on(3).back() == 6 && moved.said(6, 2, {}, {}) && !moved.said(6, -1, {}, {}));
+	CHECK(moved.guest_on(6) == -1 && moved.nodes_on(3) == g.nodes_on(3) && moved.nodes_of_stage(1) == g.nodes_of_stage(1) && !moved.said(layout.N, 0, {}, {}));
 	CHECK(g.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5 }));
 	CHECK(g.candidates(sum_name(r1, 0, 3, 5)).list() == g.nodes_of_stage(0));
 	CHECK(g.candidates(sum_name(r1, 0, handoff_round, 5)).list() == g.nodes_of_stage(1));	// added by the next stage
@@ -86,8 +86,8 @@ TEST(graph_candidates)
 		tokens.push_back(x);
 	tokens.push_back(9);
 	CHECK(g.candidates(token_name(r1, 5)).list() == tokens && g.candidates(request_name(r1)).list() == (std::vector<int32_t>{ 9 }));
-	// a snapshot: none by the graph alone (the nodes on its shard, and those that say their storage holds it: Sources::candidates)
-	CHECK(g.candidates(snapshot_name(r1, 2, 7)).list().empty());
+	// a snapshot: the nodes on its shard, and those whose storage holds its shard's weights
+	CHECK(g.candidates(snapshot_name(r1, 2, 7)).list() == g.nodes_on(2));
 	// a shard's weights: the nodes whose storage holds it, then those on it
 	CHECK(g.candidates(weights_name(1, 0)).list() == (std::vector<int32_t>{ 1, 5 }));
 	// a stage's tables: the nodes whose storage holds them by the layout, as its rows'
@@ -97,27 +97,36 @@ TEST(graph_candidates)
 	CHECK(g.counterpart(weights_name(1, 0), 1, 1) == 5 && g.counterpart(weights_name(1, 1), 1, 1) == 5);
 	CHECK(g.hands_off(0) && !g.hands_off(1) && g.adding_stage(0, handoff_round) == 1 && g.adding_stage(0, 3) == 0);
 	// a node that holds what it made on a shard it is on no more: asked for what is made there after the nodes on it,
-	// and on no list of the shard's; as the coordinator tells (this one too), or as it says itself (these and no other)
+	// and on no list of the shard's; as it says itself, these shards and no other
 	Graph held(layout, terms_on(layout));
-	CHECK(held.holder(6, 1) && !held.holder(6, 1) && held.nodes_on(1) == g.nodes_on(1) && held.nodes_of_stage(0) == g.nodes_of_stage(0));
-	CHECK(held.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5, 6 }));
+	CHECK(held.said(6, 2, { 1 }, {}) && !held.said(6, 2, { 1 }, {}) && held.nodes_on(1) == g.nodes_on(1) && held.nodes_of_stage(0) == g.nodes_of_stage(0));
+	CHECK(held.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5, 6 }) && held.candidates(snapshot_name(r1, 1, 7)).list() == (std::vector<int32_t>{ 1, 5, 6 }));
 	// (what stage 0 hands on: its nodes and that one, then stage 1's others, which take it)
 	std::vector<int32_t> handed_held{ 0, 4, 8, 1, 5, 6 };
 	for (int32_t x : g.nodes_of_stage(1))
 		if (x != 6)
 			handed_held.push_back(x);
 	CHECK(held.candidates(handed_name(r1, 0, 5)).list() == handed_held && held.candidates(weights_name(1, 0)).list() == (std::vector<int32_t>{ 1, 5 }));
-	CHECK(held.holders() == (std::map<int32_t, std::set<int32_t>>{ { 1, { 6 } } }));
-	CHECK(held.holders(6, { 0 }) && !held.holders(6, { 0 }) && held.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5 }));
+	CHECK(held.said(6, 2, { 0 }, {}) && !held.said(6, 2, { 0, 0 }, {}) && held.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5 }));
 	CHECK(held.candidates(part_name(r1, 0, 3, 5)).list() == (std::vector<int32_t>{ 0, 4, 8, 6 }));
-	CHECK(held.holders(6, {}) && held.holders().empty() && held.candidates(handed_name(r1, 0, 5)).list() == handed && !held.holder(layout.N, 0));
-	CHECK(held.holder(5, 1) && held.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5 }));	// one on the shard: there already
-	// the nodes whose storage holds a shard's weights besides the layout's: as a node says itself, these shards' and no
-	// other; as the coordinator tells, this one's too
-	CHECK(held.stores(6, 1) && !held.stores(6, 1) && held.stores(0, 1) && held.storing_besides(1) == (std::vector<int32_t>{ 0, 6 }));
-	CHECK(held.stores(6, layout.off_layout(6, { 0, 2, 3 }, {})) && held.storing_besides(1) == (std::vector<int32_t>{ 0 }) &&
-	      held.storing_besides(0) == (std::vector<int32_t>{ 6 }) && held.storing_besides(3) == (std::vector<int32_t>{ 6 }) && held.storing_besides(2).empty());
-	CHECK(!held.stores(6, layout.off_layout(6, { 0, 3 }, {})) && held.stores(6, OffLayout{}) && held.storing_besides(0).empty() && !held.stores(layout.N, 0));
+	CHECK(held.said(6, 2, {}, {}) && held.candidates(handed_name(r1, 0, 5)).list() == handed && !held.said(layout.N, 0, { 1 }, {}));
+	CHECK(held.said(5, 1, { 1 }, {}) && held.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5 }));	// one on the shard: there already
+	// the nodes whose storage holds a shard's weights besides the layout's, as each says itself, these shards' and no
+	// other: asked for the weights after the layout's and those on the shard, and for its snapshots
+	const auto weights = [&](int32_t q) { return held.candidates(weights_name(q, 0)).list(); };
+	CHECK(held.said(6, 2, {}, { 1 }) && !held.said(6, 2, {}, { 1 }) && held.said(0, 0, {}, { 1 }) && weights(1) == (std::vector<int32_t>{ 1, 5, 0, 6 }));
+	CHECK(held.candidates(snapshot_name(r1, 1, 7)).list() == (std::vector<int32_t>{ 1, 5, 0, 6 }) && held.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5 }));
+	CHECK(held.said(6, 2, {}, { 3, 0 }) && weights(1) == (std::vector<int32_t>{ 1, 5, 0 }) && weights(0) == (std::vector<int32_t>{ 0, 4, 8, 6 }) &&
+	      weights(3) == (std::vector<int32_t>{ 3, 7, 6 }) && weights(2) == g.candidates(weights_name(2, 0)).list());
+	CHECK(!held.said(6, 2, {}, { 0, 3, 3 }) && held.said(6, 2, {}, {}) && weights(0) == g.candidates(weights_name(0, 0)).list() && !held.said(layout.N, 0, {}, { 0 }));
+	// every list a node's saying changes, and no other: the stage's of the shard, and what the stage before hands on
+	const Layout three = block_layout(3, 3, 22, 3);
+	Graph far(three, terms_on(three));
+	const Graph plain(three, terms_on(three));
+	CHECK(far.said(20, 7, { 0 }, { 3 }) && far.said(20, three.home(20), {}, {}));
+	for (int g2 = 0; g2 < three.G; g2++)
+		CHECK(far.nodes_of_stage(g2) == plain.nodes_of_stage(g2) && far.candidates(handed_name(r1, g2, 5)).list() == plain.candidates(handed_name(r1, g2, 5)).list());
+	CHECK(far.candidates(token_name(r1, 5)).list() == plain.candidates(token_name(r1, 5)).list());
 }
 
 // a step's recipe: what it begins with, the all-reduces it waits at in their order, what it gives; and where each value
@@ -231,7 +240,7 @@ TEST(graph_counterpart)
 	// more askers on a shard than makers: in turn (a guest on shard 7 is its third node). None of what it makes itself,
 	// of a sum whole (any node that added it holds it), of a value one node holds
 	Graph with_guest(three, terms_on(three));
-	with_guest.place(20, 7);
+	with_guest.said(20, 7, {}, {});
 	CHECK(with_guest.counterpart(handed_name(r1, 1, 5), 7, 20) == 4 && with_guest.counterpart(handed_name(r1, 1, 5), 7, 16) == 13);
 	CHECK(g.counterpart(part_name(r1, 4, 0, 5), 4, 4) == -1 && g.counterpart(slice_name(sum_name(r1, 1, 0, 5), 1), 4, 13) == -1);
 	CHECK(g.counterpart(sum_name(r1, 1, 0, 5), 3, 3) == -1 && g.counterpart(snapshot_name(r1, 4, 5), 4, 4) == -1 &&

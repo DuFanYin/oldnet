@@ -1,6 +1,6 @@
 // A request's values as a graph (the world's facts: the layout, the request's steps, and who is on which shard as far
-// as its owner was told; no settings, no time, nothing heard of what a node holds): who makes a value, who may hold
-// it, what a step takes, and what a node holds or makes by its record.
+// as its owner's roster has it; no settings, no time, nothing heard of what a node holds): who makes a value, who may
+// hold it, what a step takes, and what a node holds or makes by its record.
 //
 // A node on shard q, stage g, makes step i from the KV cache after step i - 1 and the step's input: at stage 0 its
 // tokens (the prompt's chunk, or the token of the step before), else what stage g - 1 hands on, H(g - 1, i), and with
@@ -168,11 +168,15 @@ public:
 	// it reads its own, or none)
 	bool takes_rows(int node, const OffLayout &storage, int g) const { return layout.reads_tables(g) && !layout.holds_tables(node, storage, g); }
 
-	// Node x is on shard q, as the coordinator or the node itself tells (-1, or its home: on no other). A node on a
-	// shard not its home is a guest of it: on the shard's list after those whose home it is, and on its home's all the
-	// same. The tables below are made of the layout and of this, again when it changes (and only then: the return)
-	bool place(int32_t x, int32_t q);
-	const std::map<int32_t, std::set<int32_t>> &guests() const { return guests_; }	// by shard: the nodes on it not by their home
+	// Where node x is and what it holds that the layout does not tell, as it said itself (its entry in a roster,
+	// protocol/evidence/roster.h), in place of what it said before. The shard it is on (-1, or its home: on no other):
+	// a node on a shard not its home is a guest of it, on the shard's list after those whose home it is, and on its
+	// home's all the same. The shards it left and holds a request's values of: what is made on one is asked of it
+	// after the nodes on it (candidates), for one that left a shard has no place on its list. The shards whose weights
+	// its storage holds besides those the layout has it hold: asked for them with the layout's storers, wherever it is
+	// since; it may hold the last copy. The tables below are made of the layout and of this: those of the shards it
+	// says otherwise of than before, as it says so, and no other (the return: whether any)
+	bool said(int32_t x, int32_t shard, const std::vector<int32_t> &left, const std::vector<int32_t> &stored);
 	// the shard node x is a guest of (-1: none); and whether shard q's list (nodes_on) has it: by its home, or as a guest
 	int32_t guest_on(int32_t x) const { return layout.is_node(x) ? guest_on_[(size_t)x] : -1; }
 	bool listed_on(int32_t x, int32_t q) const { return layout.is_node(x) && q >= 0 && (layout.home(x) == q || guest_on_[(size_t)x] == q); }
@@ -181,29 +185,17 @@ public:
 	{
 		return layout.is_node(x) && g >= 0 && (layout.stage(layout.home(x)) == g || (guest_on_[(size_t)x] >= 0 && layout.stage(guest_on_[(size_t)x]) == g));
 	}
-	// Node x holds values it made on these shards and on no other, off its KV cache (LaneRecord::made), as its records
-	// say; or on this one too, as the coordinator tells. A value made on a shard is asked of them after the nodes on it
-	// (candidates): one that left the shard has no place on its list. The tables are made again when it changes (the
-	// return)
-	bool holders(int32_t x, const std::vector<int32_t> &shards);
-	bool holder(int32_t x, int32_t q);
-	const std::map<int32_t, std::set<int32_t>> &holders() const { return holders_; }	// by shard
-	// Node x's storage holds something of these shards, the weights or a checkpoint, that the layout does not have it
-	// hold, and of no other (a bit a shard, as OffLayout::more), as it says itself; or of this one too, as the
-	// coordinator tells. It was on the shard once and stored them there, wherever it is since, and may hold the last
-	// copy. The return: whether that is new
-	bool stores(int32_t x, const OffLayout &besides);
-	bool stores(int32_t x, int32_t q);
-	std::vector<int32_t> storing_besides(int32_t q) const;	// the nodes whose storage does, of shard q
 	// n is a name of this layout's values: its stage, shard, slice and node the layout's, its all-reduce one the model
 	// has on that stage and its range one of that shard's weights (the model's shape), its step none before the first
 	// (a snapshot packed, asked as it is: none), and what a name of its kind has none of as in every such name, so that a
 	// value has one name. What a datagram names otherwise no node of the group says (Node::message)
 	bool of_layout(const Name &n) const;
-	// The nodes that may hold a value by the layout: those on the shard, or the stage, that makes it, and those that hold
-	// what they made there (holders); after them those that take it as it is for their own steps, and hold it while
-	// they keep the step (of what a stage hands on, the next stage's nodes; of a token, stage 0's); those whose storage
-	// holds it; the requester of a request and its tokens. (A part is taken to be added: who took it holds the sum,
+	// The nodes that may hold a value by the layout and by what each said of where it is (said): those on the shard, or
+	// the stage, that makes it, and those that left it and hold what they made there; after them those that take it as
+	// it is for their own steps, and hold it while they keep the step (of what a stage hands on, the next stage's
+	// nodes; of a token, stage 0's); of a shard's weights, those whose storage holds them and those on the shard; of a
+	// snapshot, those on its shard or that left it, and those with its shard's weights (which keep the shard's
+	// checkpoints off it: Lane::copy_wanted); the requester of a request and its tokens. (A part is taken to be added: who took it holds the sum,
 	// which is asked of the nodes of the stage that adds it.) A node of a shard comes level with another of it by what
 	// that one took for the step: when those that made a step's input are gone, the nodes that took it are all that
 	// hold it. Each node once on a table
@@ -314,22 +306,24 @@ public:
 	}
 
 	// What its tables keep at most, as a node's budget counts it (Node::held_most). Of each node: the shard it is a
-	// guest of (place), its place on its shard's list, its stage's and those with its shard's weights, each list and
-	// that with its holders after it (six numbers), and the lists' heads, a shard's two for a node at least; its entry
-	// among the guests of a shard, off its home; and the shards it holds what it made on (holders), a set's head. Of
-	// each shard: a bit a node, whether its storage holds something of the shard besides the layout's, and their head
-	static constexpr uint64_t node_held = 2 * 48 + 6 * 4 + 2 * 24;
-	static uint64_t held_most(const Layout &l);
+	// guest of (said), its place on its shard's list, its stage's, those with its shard's weights and those its
+	// shard's snapshots are asked of, each list and that with those that left after it (seven numbers), and the lists'
+	// heads, a shard's two for a node at least; its entry among the guests of a shard, off its home; and the shards it
+	// left and those it stores besides, a list's head each, and one shard of each, with its entry among those of the
+	// shard. (A node that says more of them than one keeps more: the budget counts what a node moved once says)
+	static constexpr uint64_t node_held = 3 * 48 + 7 * 4 + 2 * 24 + 2 * (24 + 4);
+	static uint64_t held_most(const Layout &l) { return (uint64_t)l.N * node_held; }
 
 private:
-	std::map<int32_t, std::set<int32_t>> guests_;
+	// by shard: the nodes on it not by their home; those that left it and hold what they made there; those whose
+	// storage holds its weights besides the layout's
+	std::map<int32_t, std::set<int32_t>> guests_, left_, stored_;
 	std::vector<int32_t> guest_on_;				// by node: the shard it is a guest of (-1: none)
-	std::vector<std::vector<int32_t>> on_, with_weights_;	// by shard: the nodes on it; ... and before them those storing it
+	std::vector<std::vector<int32_t>> left_of_, stored_of_;	// by node: the shards it left; those it stores besides (ascending)
+	// by shard: the nodes on it; those storing it, by the layout, on it, or besides; those its snapshots are asked of
+	std::vector<std::vector<int32_t>> on_, with_weights_, asked_snapshot_;
 	std::vector<std::vector<int32_t>> of_stage_, with_tables_;	// by stage: the nodes on its shards; those holding its tables
-	std::map<int32_t, std::set<int32_t>> holders_;		// by shard: the nodes that hold what they made on it (holders)
-	std::vector<std::set<int32_t>> holds_of_;		// by node: the shards it does of
-	std::vector<std::vector<uint64_t>> besides_;	// by shard: a bit a node, up to the last (storing_besides)
-	std::vector<std::vector<int32_t>> asked_on_, asked_of_stage_;	// the nodes on a shard, on a stage's, and after them its holders
+	std::vector<std::vector<int32_t>> asked_on_, asked_of_stage_;	// the nodes on a shard, on a stage's, and after them those that left it
 	std::vector<int32_t> asked_token_;	// the last stage's, as asked_of_stage_ has them, then stage 0's
 	std::vector<std::vector<int32_t>> asked_handed_;	// by stage: its own, as asked_of_stage_ has them, then the next stage's
 	const std::vector<int32_t> none_;

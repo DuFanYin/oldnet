@@ -140,6 +140,8 @@ public:
 	};
 	const Counts &counts() const { return counts_; }
 	const Evidence &evidence() const { return peers.ev; }
+	const Roster &roster() const { return peers.roster; }	// who is where, as it has it
+	int32_t guest_on(int32_t x) const { return graph.guest_on(x); }	// ... the shard it takes node x to be on, off its home (-1: none)
 	uint64_t held_bytes() const;	// of the values it holds whole and of what comes in pieces
 	// What a node holds of the protocol's at most, item by item, as a node's budget counts it (planning/budget.h), of
 	// all its lanes (Terms::lanes), each with room of its own, so that no request drops a value or waits for another's.
@@ -196,9 +198,10 @@ private:
 	const RunExchange &exchange(const Lane &l) const { return *exchanges_[(size_t)l.k]; }
 
 	// ---- the process
-	void hear(Datagram &&d);
+	bool hear(Datagram &&d);	// (whether a datagram is to go back for the roster: Roster::heard)
 	void hear_requester(const Section &s);	// what a requester says of its request, whatever lane it is in
 	void ask_about_itself(int32_t x);		// x asked of itself: what it says comes back (the coordinator's: its poll)
+	void meet(bool period);
 	Self make_self() const;
 	void settle();
 	bool next();			// one action taken: the process's, then each lane's

@@ -1,6 +1,7 @@
-// What a node knows of the others: what it heard of each (Evidence); who is on which shard, and who holds what it made
-// on a shard it left (written into the graph's tables here, and nowhere else); the coordinators heard, and the one it
-// follows; and of which nodes what is heard changed since it was last gone through. It knows nothing of the values nor
+// What a node knows of the others: what it heard of each (Evidence); who is where, and what each storage holds (its
+// roster, which says whom to ask), with the turn in which it meets every other node, so that the rosters come to be the
+// same; the coordinators heard, and the one it follows; and of which nodes what is heard changed since it was last
+// gone through. It knows nothing of the values nor
 // of a request's run: what a node said of a lane it keeps as it was said.
 #pragma once
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <vector>
 
 #include "protocol/evidence/evidence.h"
+#include "protocol/evidence/roster.h"
 #include "protocol/base/graph.h"
 #include "protocol/base/layout.h"
 #include "protocol/base/settings.h"
@@ -20,10 +22,12 @@ namespace protocol {
 class Peers {
 public:
 	Peers(int32_t id, const Layout &layout, const Terms &terms, const Timing &times, Graph &graph)
-		: ev(times, terms.link, layout.N, terms.lanes), serial((size_t)layout.N), id(id), layout(layout), order_asked(terms.order_asked), requesters_heard(terms.requesters_heard), graph(graph)
+		: ev(times, terms.link, layout.N, terms.lanes), roster(id, layout, times, terms.link, graph), serial((size_t)layout.N), id(id), layout(layout), order_asked(terms.order_asked), requesters_heard(terms.requesters_heard), graph(graph),
+		  again(times.ask_again(terms.link)), stride(stride_of(id, layout.N))
 	{
 	}
 	Evidence ev;
+	Roster roster;		// who is where: whom to ask, and no evidence of anything
 	// the node's own lanes, as what is heard is read by them: what each is told, its own record, its request's terms
 	struct Lane {
 		const Told *told;
@@ -36,13 +40,10 @@ public:
 
 	// ---- what comes in (peers.cpp)
 	// A datagram of another endpoint is heard: what it says of itself and of the lanes replaces what it said before
-	// (Evidence::heard), who is where follows, and of which nodes what is heard changed is noted (changed). The nodes
-	// that were taken as absent by a silence the network's cut had a part in, and are as ones never asked from here
-	std::vector<int32_t> hear(const Datagram &d, uint64_t now);
-	// what node x says it holds of the shards, wherever it is: lane by lane what it made with KV caches it let go of; and
-	// in its storage, besides what the layout has it hold, weights and checkpoints (storage: what it says of its
-	// weights; x itself: by its own records)
-	void note_held(int32_t x, const OffLayout &storage, uint64_t now);
+	// (Evidence::heard), what it tells of the roster is taken (back: a datagram is to go back to it now for that,
+	// Roster::heard), and of which nodes what is heard changed is noted (changed). The nodes that were taken as
+	// absent by a silence the network's cut had a part in, and are as ones never asked from here
+	std::vector<int32_t> hear(const Datagram &d, uint64_t now, bool &back);
 	// every node taken as absent is as one never asked (Evidence::forget_absences): them, noted as changed
 	std::vector<int32_t> forget_absences(uint64_t now);
 	void period(uint64_t now);	// a poll period's: what walks the nodes heard
@@ -68,47 +69,26 @@ public:
 	}
 	// the requester of a lane's request is not heard: whether it is to be asked now (never heard, it is judged from now)
 	bool requester_due(const Told &t, uint64_t now);
-
-	// ---- who is where. Node x is on shard q (-1, or holding the coordinator's role: on none); a node not on its home is
-	// a guest of its shard
-	void on_shard(int32_t x, int32_t q, bool role)
-	{
-		if (layout.is_node(x) && x != id && graph.place(x, role ? -1 : q))
-			placed++;
-	}
-	// node x holds values it made on these shards, with KV caches it let go of, and on no other: as its records say
-	void holds_of(int32_t x, const std::vector<int32_t> &shards)
-	{
-		if (layout.is_node(x) && graph.holders(x, shards))
-			placed++;
-	}
-	// ... or on this one too, as the coordinator tells
-	void holds_on(int32_t x, int32_t q)
-	{
-		if (x != id && graph.holder(x, q))
-			placed++;
-	}
-	// node x's storage holds something of these shards besides what the layout has it hold, and of no other: as it says
-	void stores_of(int32_t x, const OffLayout &besides)
-	{
-		if (graph.stores(x, besides))
-			placed++;
-	}
-	// ... or of this one too, as the coordinator tells
-	void stores_on(int32_t x, int32_t q)
-	{
-		if (x != id && graph.stores(x, q))
-			placed++;
-	}
-	uint64_t placed = 0;	// counts the changes of who is on which shard and who holds what, as the graph has them
+	// ---- every other node met in turn. A change of the roster comes to whoever speaks with one that has it
+	// (roster.h); so that it comes to every node, whoever holds the coordinator's role, or no one, a node asks another
+	// about itself once a poll period, in an order of its own that has every other node: those taken as absent too, for
+	// one of them that is there again, or was never away but for the network's cut, is found by being asked and by
+	// nothing else. While the node asked last has not answered for as long as an answer takes, the next is asked at
+	// once, not a period on.
+	// The node to ask now (-1: none), a poll period begun or not; and the stamp of the datagram that asked it
+	int32_t meet(uint64_t now, bool period);
+	void met_by(uint64_t stamp) { met_stamp = stamp; }
 
 	// ---- the coordinators. The nodes heard holding the role, until heard without it (believed until taken as absent):
 	// the shard each would have this node on (-1: none)
 	std::map<int32_t, int32_t> coordinators;
 	// What a node keeps of the others at most, as its budget counts it (Node::held_most): what it heard of each
-	// (Evidence), and of each node its entry among the coordinators heard
+	// (Evidence), its roster, and of each node its entry among the coordinators heard
 	static constexpr uint64_t coordinator_held = 48;
-	static uint64_t held_most(const Layout &layout, const Terms &t) { return Evidence::held_most(layout, t) + (uint64_t)layout.N * coordinator_held; }
+	static uint64_t held_most(const Layout &layout, const Terms &t)
+	{
+		return Evidence::held_most(layout, t) + Roster::held_most(layout, t) + (uint64_t)layout.N * coordinator_held;
+	}
 	bool heard_by_others = false;	// a node it hears believes a coordinator (others_hear: a poll period's)
 	uint64_t born = 0;
 	bool listened = false;		// it has had a timeout since it began to hear a coordinator in, or a requester, having
@@ -237,6 +217,17 @@ private:
 	const int32_t order_asked;
 	const int requesters_heard;
 	Graph &graph;
+	// Its order through the other nodes: from the one after it, by a stride of its own that has no divisor in common
+	// with their number, so that as many poll periods take it to each of them once. Another node's stride is another:
+	// who meets whom is as good as drawn, and what one node has comes to all in a few times the logarithm of their
+	// number of periods, not in its square root (the nodes all a step on each period would carry it a period's step
+	// farther each time)
+	static uint32_t stride_of(int32_t id, int32_t nodes);
+	const uint64_t again;		// what an answer takes
+	const uint32_t stride;
+	uint32_t meet_turn = 0;
+	int32_t met = -1;		// the node asked last in that turn (-1: none, or it answered)
+	uint64_t met_at = 0, met_stamp = 0;	// ... when, and by the datagram of which stamp
 };
 
 }	// namespace protocol

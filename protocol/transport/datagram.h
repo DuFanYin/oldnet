@@ -2,10 +2,11 @@
 // and nothing else (encode_bulk). Every one of the first carries
 // the sender's evidence: its stamp, the last stamp of the receiver's it heard (its echo: the receiver knows how old what
 // follows is), what it tells of itself, and a section a lane: what it is told of the lane and its record in it. A
-// requester's has one section, its request's. Besides, a coordinator's carries what it would have the receiver do (its
-// wish: a shard) and the nodes on shards not their home; an ask carries the names asked (none: tell me of yourself); an
-// answer one piece of a value. Nothing is a session: no sequence numbers, no acknowledgements. A value still missing is
-// asked again; a value that came twice is put once.
+// requester's has one section, its request's. And the digest of its roster (who is where: protocol/evidence/roster.h),
+// with the entries of it the receiver may lack. Besides, a coordinator's carries what it would have the receiver do
+// (its wish: a shard); an ask carries the names asked (none: tell me of yourself); an answer one piece of a value.
+// Nothing is a session: no sequence numbers, no acknowledgements. A value still missing is asked again; a value that
+// came twice is put once.
 #pragma once
 #include <algorithm>
 #include <cstddef>
@@ -45,14 +46,6 @@ struct Piece {
 // a requester's section, its request not heard to be in a lane
 constexpr uint8_t no_lane = 255;
 
-// a node on a shard other than its home: the coordinator tells (Datagram::guests); a node that holds values it made on
-// a shard it is on no more (Datagram::holders); and one whose storage holds something of a shard that neither the layout
-// has it store nor it is on (Datagram::storing)
-struct Guest {
-	int32_t node = -1, shard = -1;
-	bool operator==(const Guest &) const = default;
-};
-
 // A process's life: its incarnation (a node's one more each time its process starts, which its storage keeps; a
 // requester's 0) and a draw of its own, so that no two processes have the same, though a storage wiped gives an
 // incarnation again
@@ -69,6 +62,28 @@ struct Stamp {
 	auto operator<=>(const Stamp &) const = default;
 };
 
+// A node's entry in the roster (protocol/evidence/roster.h): where it is and what it holds, as it said itself, by
+// its own count of what it said in its life. Of a node's two the later stands: by the life, then by the count. Of its
+// storage it says all, a shard's weights and a stage's tables each by itself (OffLayout); of the values it holds of
+// shards it left it may say less
+struct Listing {
+	int32_t node = -1;
+	Life life;
+	uint32_t seq = 0;		// its count of its entries in that life: one more each time what follows is other
+	int32_t shard = -1;		// the shard it is on (-1: none: it holds the coordinator's role)
+	OffLayout storage;		// what its storage holds of the shards' weights and of the tables, where not as the layout
+	// the shards it is on no more and holds a request's values of, ascending: what it made there with a KV cache it
+	// let go of since, checkpoints in its storage that the layout does not have it hold
+	std::vector<int32_t> left;
+	bool later_than(const Listing &o) const { return life != o.life ? life > o.life : seq > o.seq; }
+	bool operator==(const Listing &) const = default;
+};
+// the bytes an entry takes in a datagram, and at most as many entries as a datagram's one byte counts
+size_t listing_bytes(const Listing &e);
+constexpr size_t listings_most = 255;
+// an entry's digest: of its bytes as a datagram carries them. A roster's is the xor of its entries'
+uint64_t listing_digest(const Listing &e);
+
 // what the sender says of a lane
 struct Section {
 	uint8_t lane = no_lane;
@@ -84,9 +99,8 @@ struct Datagram {
 	Self self;			// a node's; a requester's: the coordinator it takes, and nothing else
 	std::vector<Section> sections;	// a node's lanes, as many as fit; a requester's request, in the lane it heard it is in
 	int32_t wish = -1;		// a coordinator's: the shard it would have the receiver on (-1: none)
-	std::vector<Guest> guests;	// a coordinator's
-	std::vector<Guest> holders;	// a coordinator's: who holds a shard's values off it, by the records it believes
-	std::vector<Guest> storing;	// ... and who stores something of the receiver's shard besides the layout's storers
+	uint64_t roster = 0;		// the digest of the sender's roster
+	std::vector<Listing> entries;	// entries of its roster, the latest changed first: those the receiver may lack
 	bool over = false;		// ... to a requester: its request is done, and no node there still takes it as not done
 	bool asking = false;		// an ask: answered at least with a datagram back
 	std::vector<Ask> asks;
@@ -146,21 +160,25 @@ std::vector<char> encode_bulk(const Piece &p, uint32_t group);
 bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p);	// false: no such datagram of the group's
 bool begins_bulk(const std::vector<char> &bytes, uint32_t group);	// begins as one: what a simulation charges it by
 
-// ... of a datagram with no section, no ask and no node told of (the group, from, the stamps, self, wish, the counts;
-// a piece's own: its name, offset, total and size); of a section whose record tells of no checkpoint and of nothing made
-// before (the lane, what it is told, the record); of each thing a record tells it made before
-constexpr size_t head_bytes = 67 + name_bytes + 12, section_bytes = 72, made_bytes = 12;
+// ... of a datagram with no section, no ask and no entry of the roster (the group, from, the stamps, self, wish, the
+// roster's digest, the counts; a piece's own: its name, offset, total and size); of a section whose record tells of no
+// checkpoint and of nothing made before (the lane, what it is told, the record); of each thing a record tells it made
+// before
+constexpr size_t head_bytes = 73 + name_bytes + 12, section_bytes = 72, made_bytes = 12;
 // ... of what a node tells of its storage (Self::storage), nothing of one that is as the layout has it: the shards it
 // lacks, how many bytes follow of those it holds besides, and those, a bit a shard; before them, of one that lacks
-// tables, the stages it lacks them of; and of the nodes a coordinator tells of
+// tables, the stages it lacks them of; and of the roster's entries it carries (their count, and each)
 constexpr size_t off_layout_bytes = 4 + 1, tables_lacked_bytes = 4;
 inline size_t storage_bytes(const OffLayout &o)
 {
 	return o == OffLayout{} ? 0 : off_layout_bytes + (o.no_tables ? tables_lacked_bytes : 0) + o.more.size();
 }
-inline size_t told_bytes(const std::vector<Guest> &guests, const std::vector<Guest> &holders, const std::vector<Guest> &storing)
+inline size_t listings_bytes(const std::vector<Listing> &entries)
 {
-	return 8 * (guests.size() + holders.size()) + (storing.empty() ? 0 : 1 + 8 * storing.size());
+	size_t n = entries.empty() ? 0 : 1;
+	for (const Listing &e : entries)
+		n += listing_bytes(e);
+	return n;
 }
 
 // What a record tells it made before it let go of a KV cache (LaneRecord::made) at most, the latest: a node let go of
@@ -174,7 +192,9 @@ constexpr size_t stored_bytes_of(size_t shards, size_t steps) { return 1 + (shar
 // what the node tells of its storage (storage_bytes): that is told whole, for there is nothing in its place, and of the
 // checkpoints fewer, for an earlier start is there always
 constexpr size_t stored_room = header_most - head_bytes - section_bytes - made_bytes * made_most;
-static_assert(off_layout_bytes + tables_lacked_bytes + shards_most / 8 + stored_bytes_of(6, 3) <= stored_room);
+// (of the most shards a layout has, with a storage that says the most: two steps of six shards, the completed checkpoint
+// and the one being completed; three with a storage that holds nothing past shard 487)
+static_assert(off_layout_bytes + tables_lacked_bytes + shards_most / 8 + stored_bytes_of(6, 2) <= stored_room);
 // The checkpoints a record tells of at most. Their steps: the completed one, the attempt's start, and those after the
 // completed one that a storage holds while a checkpoint is completed within a checkpoint interval of the low
 // watermark's passing it: the one being completed, the one before it, and those its node made ahead of the low

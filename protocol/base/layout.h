@@ -29,6 +29,15 @@ struct OffLayout {
 		more.resize(std::max(more.size(), (size_t)q / 8 + 1));
 		more[(size_t)q / 8] |= (uint8_t)(1u << (q % 8));
 	}
+	std::vector<int32_t> besides() const	// those shards, ascending
+	{
+		std::vector<int32_t> out;
+		for (size_t b = 0; b < more.size(); b++)
+			for (int k = 0; k < 8; k++)
+				if (more[b] >> k & 1)
+					out.push_back((int32_t)(8 * b) + k);
+		return out;
+	}
 	bool operator==(const OffLayout &) const = default;
 };
 // the shards of a layout at most: what a node says of its storage goes in every datagram it sends, a bit a shard, and

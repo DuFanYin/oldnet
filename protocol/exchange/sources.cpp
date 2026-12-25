@@ -241,12 +241,9 @@ void Sources::want_round(const Owner &o, std::vector<Want> &out, const Round &a)
 
 // ---- of whom
 
-// The nodes a value is asked of: its candidates by the layout; of a snapshot, the nodes on its shard and those the layout
-// has store its shard's weights (which keep the shard's checkpoints off it: Lane::copy_wanted); of a snapshot and of a
-// shard's weights, those whose storage holds something of the shard besides, wherever they are, as they say or the
-// coordinator tells (Graph::storing_besides: such a node may hold the last copy); of the request, any node that said it
-// has it (once had, it has it: what it said first will do); and the hint. But itself, and a requester not heard yet (its
-// address comes with what it sends)
+// The nodes a value is asked of: its candidates by the graph (the layout, and where each node said it is and what it
+// holds: Graph::candidates); of the request, any node that said it has it (once had, it has it: what it said first will
+// do); and the hint. But itself, and a requester not heard yet (its address comes with what it sends)
 std::vector<int32_t> Sources::candidates(const Want &w, const Reading &rd) const
 {
 	const Name &n = w.name;
@@ -257,21 +254,11 @@ std::vector<int32_t> Sources::candidates(const Want &w, const Reading &rd) const
 				out.push_back(x);
 		return out;
 	}
-	std::vector<int32_t> xs;
-	if (n.kind == Kind::snapshot) {
-		xs = graph.nodes_on(n.at);
-		for (int32_t x : graph.candidates(weights_name(n.at, 0)))
-			xs.push_back(x);
-	} else {
-		xs = graph.candidates(n).list();
-		if (n.kind == Kind::request && rd.lane >= 0)
-			for (const auto &[x, e] : peers.ev.seen)
-				if (layout.is_node(x) && (int)e.said.size() > rd.lane && e.said[(size_t)rd.lane].told.admission == rd.told->admission && e.said[(size_t)rd.lane].rec.prompt)
-					xs.push_back(x);
-	}
-	if (n.kind == Kind::snapshot || n.kind == Kind::weights)
-		for (int32_t x : graph.storing_besides(n.at))
-			xs.push_back(x);
+	std::vector<int32_t> xs = graph.candidates(n).list();
+	if (n.kind == Kind::request && rd.lane >= 0)
+		for (const auto &[x, e] : peers.ev.seen)
+			if (layout.is_node(x) && (int)e.said.size() > rd.lane && e.said[(size_t)rd.lane].told.admission == rd.told->admission && e.said[(size_t)rd.lane].rec.prompt)
+				xs.push_back(x);
 	if (w.hint >= 0)
 		xs.push_back(w.hint);
 	std::vector<int32_t> out;
@@ -284,7 +271,7 @@ std::vector<int32_t> Sources::candidates(const Want &w, const Reading &rd) const
 bool Sources::of_table(const Want &w, const Reading &rd) const
 {
 	const Kind k = w.name.kind;
-	return w.hint < 0 && k != Kind::snapshot && k != Kind::weights && !(k == Kind::request && rd.lane >= 0);
+	return w.hint < 0 && !(k == Kind::request && rd.lane >= 0);
 }
 
 template <class F> bool Sources::any_candidate(const Want &w, const Reading &rd, F &&f) const

@@ -75,7 +75,7 @@ bool RunExchange::will_have(const Name &n) const
 
 Give::WillHave RunExchange::will_have_by() const
 {
-	return Give::WillHave{ self.shard, self.loaded, self.role, lane.run->req.has_value(), lane.rec, lane.told, lane.run->cps.changes(), peers.placed };
+	return Give::WillHave{ self.shard, self.loaded, self.role, lane.run->req.has_value(), lane.rec, lane.told, lane.run->cps.changes(), peers.roster.changes() };
 }
 
 // a value's bytes to give, shared with the pieces of it that wait for the link up (Values::share: none copied); of a
@@ -199,13 +199,13 @@ const std::vector<Want> &RunExchange::wants(const Sources &src, const std::vecto
 	for (const Name &n : std::exchange(lane.run->step_values_put, {}))
 		src.expect_made_with(in, n);
 	const Here &h = src.here;
-	if (const AskedBy by{ lane.told, h.shard, h.role, peers.placed }; asked_by != by) {
+	if (const AskedBy by{ lane.told, h.shard, h.role, peers.roster.changes() }; asked_by != by) {
 		asked_by = by;
 		asked_serial++;
 	}
 	Run &run = *lane.run;
 	const Key k{ run.req.has_value(), h.shard, lane.host.res.loaded, h.role, lane.told, run.work.kv.cache, run.work.kv.step ? run.work.kv.step->i : NONE,
-		     run.work.kv.step ? run.work.kv.step->waiting : -1, out.jobs_changed, run.cps.changes(), peers.placed,
+		     run.work.kv.step ? run.work.kv.step->waiting : -1, out.jobs_changed, run.cps.changes(), peers.roster.changes(),
 		     lane.host.res.stored_changes };
 	const bool anew = !key || *key != k;
 	key = k;

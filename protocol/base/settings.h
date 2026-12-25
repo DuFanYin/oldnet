@@ -53,7 +53,7 @@ inline constexpr int checkpoint_every = 16;
 
 struct Settings {
 	double tick_ms = 25;		// the protocol is ticked at least this often
-	double poll_ms = chosen::poll_ms;	// a node asks a node of its shard, and the node before it in the order, once this long
+	double poll_ms = chosen::poll_ms;	// a node asks a node of its shard, the node before it in the order, and the next of all the others in its turn, once this long
 	double failure_timeout_ms = chosen::failure_timeout_ms;	// asked and not heard of this long: absent. The one time that judges a fault
 	double ask_again_ms = 50;	// a value still missing is asked of another node after this long (derive_times)
 	double up_mbit = 20;		// the node's link up, Mbit/s: what it gives leaves no faster (derive_times: the network's)
@@ -186,7 +186,7 @@ struct Switches {
 struct Timing {
 	// ---- the group's (ns)
 	uint64_t tick = ms_ns(25);	// the protocol is ticked at least this often
-	uint64_t poll = ms_ns(chosen::poll_ms);	// a node asks a node of its shard, and the node before it in the order, once this long
+	uint64_t poll = ms_ns(chosen::poll_ms);	// a node asks a node of its shard, the node before it in the order, and the next of all the others in its turn, once this long
 	uint64_t timeout = ms_ns(chosen::failure_timeout_ms);	// asked and not heard of this long: absent. The one time that judges a fault; and how
 					// long what is made for another is kept
 	// An ask kept by the node that is to make what is asked (Giving::kept) is kept this long after it was last

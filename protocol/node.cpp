@@ -15,7 +15,7 @@ namespace protocol {
 
 Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
 	: layout(l), terms(terms_of(s, m)), switches(switches_of(s)), times(timing_of(s)), group(group_identity(l, terms, times)), verify(s.verify != 0), id(id), net(n), cmp(c), store(st), graph(l, terms),
-	  peers(id, l, terms, times, graph), up(times, terms.link, switches.parity), sender(id, group, peers.ev, up, net, self_, now, counts_.datagrams_out, counts_.bytes_out), res(l, terms, id), weights(res, graph, terms, times, store),
+	  peers(id, l, terms, times, graph), up(times, terms.link, switches.parity), sender(id, group, peers.ev, peers.roster, up, net, self_, now, counts_.datagrams_out, counts_.bytes_out), res(l, terms, id), weights(res, graph, terms, times, store),
 	  host_{ id, layout, terms, switches, times, verify, graph, res, cmp, store, net, run_counter, version_counter, checkpoints_found }, exchanges_((size_t)terms.lanes)
 {
 	lanes_.reserve((size_t)terms.lanes);
@@ -144,8 +144,12 @@ void Node::message(int from, std::vector<char> &&bytes)
 	if (peers.ev.wiped(d))
 		store.incarnation_put(peers.ev.life.incarnation);
 	peers.ev.own_echo(d);
-	hear(std::move(d));
+	const bool back = hear(std::move(d));
 	settle();
+	// its roster and this one's differ, and no datagram went to it for what it sent: one goes, with this one's digest
+	// and the entries it lacks (Roster::heard)
+	if (back && peers.roster.due(from))
+		sender.send(from, sender.head(from, -1, datagram_bytes));
 }
 
 void Node::tick()
@@ -158,8 +162,10 @@ void Node::tick()
 		peers.period(now);
 		if (coordinator_)
 			decide();
-		else
+		else {
 			peers.probe(res.shard, now, [&](int32_t x) { ask_about_itself(x); });
+			meet(true);
+		}
 	}
 	if (coordinator_)
 		coordinator_->polls_due(now, [&](int32_t x) { coordinator_->poll(sender, x, now); });
@@ -167,29 +173,47 @@ void Node::tick()
 	// who was asked and did not answer: again. After what it lacks was asked for (settle): of them, the one a value is
 	// asked of was asked with it
 	peers.ev.repeat_unanswered_asks(now, [&](int32_t x) { ask_about_itself(x); });
+	if (!coordinator_)
+		meet(false);
+}
+
+// The next node of its turn through all the others is asked about itself (Peers::meet): its roster and this one's are
+// made the same by the ask and its answer. Not by one that holds the coordinator's role: it polls every node
+void Node::meet(bool period)
+{
+	if (const int32_t x = peers.meet(now, period); x >= 0) {
+		ask_about_itself(x);
+		peers.met_by(sender.stamp());
+	}
 }
 
 // ---- what it hears
 
-void Node::hear(Datagram &&d)
+bool Node::hear(Datagram &&d)
 {
 	const bool node = layout.is_node(d.from);
 	if (d.from == id || (!node && !layout.is_requester(d.from)))
-		return;
+		return false;
 	for (const Section &s : d.sections)
 		if (!node)
 			hear_requester(s);
 		else if (s.lane < lanes_.size())
 			hear_told(lanes_[s.lane], s.told);
-	// what it says of itself and of the lanes (Peers::hear); the nodes no longer taken as absent by it, a coordinator
-	// asks at once
-	for (int32_t x : peers.hear(d, now))
+	// what it says of itself and of the lanes, and what it tells of the roster (Peers::hear); the nodes no longer taken
+	// as absent by it, a coordinator asks at once
+	bool back = false;
+	for (int32_t x : peers.hear(d, now, back))
 		if (coordinator_)
 			coordinator_->poll_now.insert(x);
+	// another keeps an entry of this node of a life not earlier than its own: its storage was wiped, as by such an echo
+	// (message)
+	if (const std::optional<Life> &other = peers.roster.other_life(); other && peers.ev.outlived(*other))
+		store.incarnation_put(peers.ev.life.incarnation);
 	if (d.piece)
 		take(*d.piece, d.from, d.stamp.life);
 	if (d.asking || !d.asks.empty())
 		answer(d);
+	return back;
 }
 
 // what it has and whether it has all, wherever its request is; and what it heard of the lane it is in
@@ -366,7 +390,17 @@ void Node::settle()
 		l.rec = l.record();
 		l.rec.stuck = l.run && exchange(l).says_stuck();
 	}
-	peers.note_held(id, self_.storage, now);
+	// its entry in the roster: where it is, what its storage holds, and the shards whose values it holds, by its
+	// records (what it made with KV caches it let go of; checkpoints the layout does not have its storage hold)
+	std::vector<int32_t> holds;
+	for (const Lane &l : lanes_) {
+		for (const Made &m : l.rec.made)
+			holds.push_back(m.shard);
+		for (const auto &[q, c] : l.rec.stored)
+			if (!layout.stores_weights(id, OffLayout{}, q))
+				holds.push_back(q);
+	}
+	peers.roster.own(peers.ev.life, role() ? -1 : res.shard, self_.storage, std::move(holds));
 	if (coordinator_) {			// what it just decided, told at once
 		const std::set<int32_t> now_ = std::move(coordinator_->poll_now);
 		coordinator_->poll_now.clear();

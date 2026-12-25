@@ -14,6 +14,7 @@
 
 #include "protocol/transport/datagram.h"
 #include "protocol/evidence/evidence.h"
+#include "protocol/evidence/roster.h"
 #include "protocol/base/graph.h"
 #include "protocol/io/network.h"
 #include "protocol/base/layout.h"
@@ -62,6 +63,7 @@ private:
 	NodeNetwork &net;
 	Graph graph;
 	Evidence ev;
+	Roster roster;				// who is where, as the nodes' own: whom a token is asked of
 	Request req;
 	std::vector<char> req_bytes;
 	RequestSteps steps;
@@ -81,7 +83,7 @@ private:
 	std::vector<int32_t> first_nodes() const;	// ... none: whom it tells instead, the one it takes as it first
 	int32_t token_target(int32_t i, int32_t last, bool any) const;
 	bool holds(int32_t x, const Entry &e, const Name &n) const;
-	Datagram head_to(int32_t to) const;
+	Datagram head_to(int32_t to);
 	void send(int32_t to, Datagram &&d);
 };
 
