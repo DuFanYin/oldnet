@@ -121,7 +121,9 @@ struct Owner {
 	virtual bool sliced(int, uint8_t, int32_t) const { return false; }	// an all-reduce of a stage, of a step: it goes in slices
 	// ---- what it gives
 	virtual Values::Bytes to_give(const Name &) const { return nullptr; }	// a value's bytes, shared (none: it does not hold it)
-	virtual void asked(const Name &, uint64_t) {}	// what it holds was asked for, at this time: kept while it is
+	// what it holds was asked for, at this time: kept while it is; spare: by those for whom it is only one more copy
+	// (Giving::spare)
+	virtual void asked(const Name &, uint64_t, bool /*spare*/) {}
 	virtual bool makes_on_demand(const Name &) const { return false; }	// asked of it and not held, it makes or reads it for who asks
 	virtual bool will_have(const Name &) const { return false; }	// it is to have a value it lacks
 	virtual Give::WillHave will_have_by() const { return {}; }	// ... what says so, all of it

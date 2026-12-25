@@ -2,8 +2,9 @@
 
 namespace protocol {
 
-void Uplink::give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t echo, uint64_t now, const Link &asker)
+void Uplink::give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t echo, uint64_t now, const Link &asker, bool spare)
 {
+	std::deque<Queued> &box = !of_no_step(a.name) ? outbox : spare ? spare_outbox : bulk_outbox;
 	const auto g = gave.find({ to, a.name });
 	const uint64_t crossing = times.crossing(asker);
 	for (uint32_t off : pieces_asked(a, (uint32_t)bytes->size(), times.window(asker))) {
@@ -11,7 +12,7 @@ void Uplink::give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t echo, u
 			if (auto s = g->second.find(off); s != g->second.end() && (s->second.stamp == 0 || s->second.stamp > echo) && now < s->second.left + crossing)
 				continue;
 		if (queued.insert({ to, a.name, off }).second)
-			(of_no_step(a.name) ? bulk_outbox : outbox).push_back(Queued{ to, a.name, off, bytes, 0 });
+			box.push_back(Queued{ to, a.name, off, bytes, 0 });
 	}
 }
 

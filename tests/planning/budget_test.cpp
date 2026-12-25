@@ -1,5 +1,6 @@
 // Tests of a layout's budget (planning/budget.h) on made-up data: what fits a node's memory in flight and kept, the
-// settings it decides, and that a data read of its text plans the same.
+// settings it decides, the fullest storage against the device's, and that a data read of its text plans the same.
+#include <algorithm>
 #include <vector>
 
 #include "planning/budget.h"
@@ -97,6 +98,37 @@ TEST(layout_budget)
 	CHECK(alike(layout_budget(read, l, net, set, UINT64_MAX, dev), all));
 	dev.memory = all.heaviest().peak() - 1;
 	CHECK(alike(layout_budget(read, l, net, set, UINT64_MAX, dev), less) && !alike(less, all));
+}
+
+// The fullest storage (Budget::stored): the shards the layout has a node hold and their stages' tables, each as a node
+// of its stage holds them, and of each lane a longest request's log; a device whose storage holds less refuses the plan
+TEST(layout_budget_storage)
+{
+	const Layout l = block_layout(2, 2, 8, 2);	// two blocks of two shards: stage 0's, stage 1's
+	Settings set;
+	const ModelData m = data_of(set);
+	const device::NetworkSpec net;
+	device::DeviceSpec dev;	// no storage said: nothing is refused for it
+	const Budget b = layout_budget(m, l, net, set, UINT64_MAX, dev);
+	const NodeStored &s = b.stored;
+	const uint64_t block0 = 2 * b.node[0].stage.held + b.node[0].stage.tables, block1 = 2 * b.node[1].stage.held + b.node[1].stage.tables;
+	CHECK(b.fits() && b.storage == 0 && s.shards == 2 && s.logs > 0 && b.node[0].stage.tables > 0);
+	CHECK(s.weights + s.tables == std::max(block0, block1) && s.node == (block0 >= block1 ? 0 : 2));	// node 0 is home 0's, node 2 home 2's
+	// every shard in one block: its weights and every stage's tables
+	const NodeStored all = layout_budget(m, block_layout(2, 2, 8, 4), net, set, UINT64_MAX, dev).stored;
+	CHECK(all.shards == 4 && all.weights == 2 * (b.node[0].stage.held + b.node[1].stage.held) &&
+	      all.tables == b.node[0].stage.tables + b.node[1].stage.tables && all.logs == s.logs);
+	// a log each lane
+	Settings two = set;
+	two.requests_at_once = 2;
+	CHECK(layout_budget(m, l, net, two, UINT64_MAX, dev).stored.logs == 2 * s.logs);
+	// a storage that holds it fits; one that holds less refuses the plan, and says why
+	dev.storage.gb = (double)s.all() * 1.001 / 1e9;
+	const Budget in = layout_budget(m, l, net, set, UINT64_MAX, dev);
+	CHECK(in.fits() && in.storage == dev.storage.bytes());
+	dev.storage.gb = (double)s.all() * 0.999 / 1e9;
+	const Budget out = layout_budget(m, l, net, set, UINT64_MAX, dev);
+	CHECK(!out.fits() && out.refusal().find("storage") != std::string::npos && out.stored.all() == s.all());
 }
 
 // the copies of a checkpoint a giver gives: the storages that hold its shard and are not on it, shared among its nodes

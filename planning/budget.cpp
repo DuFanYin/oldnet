@@ -44,6 +44,44 @@ ValueBytes value_bytes(const ModelData &c, uint64_t rows, uint64_t rows_most)
 	return ValueBytes{ c.sums_token, c.allreduces_layer, c.ple_sum_token, c.partial_most_token, c.hand_token, c.handoff_token, rows, rows_most };
 }
 
+// the rows a token of the tables a node of stage n reads, by the layout's stages that read them (tl): layer 0's, the
+// PLE layer's
+uint64_t rows_read(const ModelData &c, const Layout &tl, const NodeBudget &n)
+{
+	return tl.reads_tables(n.g) ? (n.first == 0 ? c.rows_raw_embd : 0) + (n.stage.ple ? c.rows_raw_ple : 0) : 0;
+}
+
+// The node whose storage holds the most by the layout (NodeStored), of budget b's division, its stages that read
+// tables and its items
+NodeStored stored_most(const ModelData &c, const Layout &layout, const Settings &set, const Budget &b)
+{
+	Layout tl = layout;
+	tl.table_stages = b.table_stages;
+	// a step of one token's values, as a step keeps them: one step kept, none in flight
+	Terms one = terms_of(set, ModelShape{});
+	one.request.retention_steps = 1;
+	one.request.steps_in_flight = 0;
+	NodeStored most;
+	for (const NodeBudget &n : b.node) {
+		const RequestValues v = request_values_most(tl, one, 1, value_bytes(c, rows_read(c, tl, n), c.rows_raw_embd + c.rows_raw_ple));
+		const uint64_t step = (uint64_t)n.stage.layers * v.kept_layer + (n.stage.ple ? v.kept_ple : 0) + v.kept;
+		most.logs = std::max(most.logs, (uint64_t)set.n_ctx * step);
+	}
+	for (int x = 0; x < (int)layout.stores.size(); x++) {
+		NodeStored s;
+		s.node = x;
+		s.shards = (int)layout.stores[(size_t)x].size();
+		for (int q : layout.stores[(size_t)x])
+			s.weights += b.node.at((size_t)layout.stage(q)).stage.held;
+		for (int g : tl.tables_held(x))
+			s.tables += b.node.at((size_t)g).stage.tables;
+		s.logs = most.logs;
+		if (s.all() > most.all() || most.node < 0)
+			most = s;
+	}
+	return most;
+}
+
 // what the budget takes besides the model's data, the layout and the settings: the network, the device's memory, its
 // memory's bandwidth and its sockets' limits, the caches a node keeps
 struct World {
@@ -57,7 +95,9 @@ struct World {
 // the budget of the layout and set on data c, as they are set
 Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &set, const World &w, const std::vector<int> *given)
 {
-	const Terms terms = terms_of(set, ModelShape{});	// (the memory's bounds read nothing of the model's shape)
+	// the division not made yet, of no shape: the memory's bounds read nothing of it but the bits by which what a node
+	// pulls is marked written, a few KiB at most
+	const Terms terms = terms_of(set, ModelShape{});
 	const Timing times = timing_of(set);
 	const int tokens = set.chunk_len, n_ctx = set.n_ctx;
 	auto cost = [&](int a, int e) { return stage_cost(c, a, e, w.caches); };
@@ -66,7 +106,7 @@ Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &s
 	b.steps_in_flight = set.steps_in_flight;
 	b.retention_steps = set.retention_steps;
 	b.udp = udp_room(w.net, set, layout.N, w.sock);
-	const uint64_t net_bytes = network_bound(b.udp, set);
+	const uint64_t net_bytes = network_bound(b.udp);
 	// a token's rows of the tables, the most of a stage's: both tables are read on one stage at most
 	const uint64_t rows_most = c.rows_raw_embd + c.rows_raw_ple;
 	// What depends on the largest checkpoint (the checkpoints held, what is made for others) is taken from the division
@@ -84,8 +124,8 @@ Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &s
 		MemoryOverhead bs;
 		bs.per_layer = v.kept_layer + v.flight_layer;
 		bs.ple = v.kept_ple + v.flight_ple;
-		bs.running = v.kept + v.flight + net_bytes + h.checkpoints + h.serving + h.tables + fixed_running;
-		bs.loading = net_bytes + h.tables + fixed_loading;
+		bs.running = v.kept + v.flight + net_bytes + h.checkpoints + h.serving + h.tables + h.pulled + fixed_running;
+		bs.loading = net_bytes + h.tables + h.pulled + fixed_loading;
 		const std::vector<int> first = given ? *given : divide_layers(c, layout.G, bs, w.speeds, w.caches, w.memory);
 		uint64_t m = 0;
 		for (size_t gi = 0; gi + 1 < first.size(); gi++)
@@ -104,14 +144,22 @@ Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &s
 		if (cost(b.first[gi], b.first[gi + 1]).tables > 0)
 			b.table_stages.push_back(gi);
 	tl.table_stages = b.table_stages;
+	// the division's shape, as a node is told it (each stage's weights and tables in its storage): what a node pulls
+	// marks its ranges written by it
+	ModelShape shape(G);
+	for (int gi = 0; gi < G; gi++) {
+		const StageCost s = cost(b.first[gi], b.first[gi + 1]);
+		shape.stages[(size_t)gi].shard_bytes = s.held;
+		shape.stages[(size_t)gi].tables_bytes = s.tables;
+	}
+	const Terms shaped = terms_of(set, shape);
 	for (int gi = 0; gi < layout.G; gi++) {
 		NodeBudget n;
 		n.g = gi;
 		n.first = b.first[gi];
 		n.last = b.first[gi + 1] - 1;
 		n.stage = cost(n.first, n.last + 1);
-		const uint64_t rows = tl.reads_tables(gi) ? (n.first == 0 ? c.rows_raw_embd : 0) + (n.stage.ple ? c.rows_raw_ple : 0) : 0;
-		const Node::HeldMost h = Node::held_most(tl, terms, times, tokens, value_bytes(c, rows, rows_most), b.checkpoint_most);
+		const Node::HeldMost h = Node::held_most(tl, shaped, times, tokens, value_bytes(c, rows_read(c, tl, n), rows_most), b.checkpoint_most);
 		const RequestValues &sv = h.values;
 		n.values_kept = (uint64_t)n.stage.layers * sv.kept_layer + (n.stage.ple ? sv.kept_ple : 0) + sv.kept;
 		n.values_in_flight = (uint64_t)n.stage.layers * sv.flight_layer + (n.stage.ple ? sv.flight_ple : 0) + sv.flight;
@@ -120,6 +168,7 @@ Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &s
 		n.checkpoints = h.checkpoints;
 		n.serving = h.serving;
 		n.tables = h.tables;
+		n.pulled = h.pulled;
 		b.node.push_back(n);
 	}
 	return b;
@@ -163,6 +212,8 @@ Budget layout_budget(const ModelData &c, const Layout &layout, const device::Net
 	b.kept_wanted = set.retention_steps;
 	b.chosen = Chosen{ set.failure_timeout_ms / 1e3, set.poll_ms / 1e3, set.checkpoint_every, b.steps_in_flight, b.retention_steps };
 	b.numbers = numbers(conditions(c, layout, net, set, dev, b.first), b.chosen);
+	b.storage = dev.storage.bytes();
+	b.stored = stored_most(c, layout, set, b);
 	return b;
 }
 
@@ -248,6 +299,10 @@ std::string Budget::refusal() const
 	if (memory && heaviest().peak() > memory)
 		return std::format("the plan's heaviest node takes {:.2f} MiB, more than its memory, {:.2f} MiB", heaviest().peak() / 1048576.0,
 			    memory / 1048576.0);
+	if (storage && stored.all() > storage)
+		return std::format("node {}'s storage holds {:.2f} GB by the layout (the weights of its {} shards {:.2f}, tables {:.2f}, a longest "
+				   "request's logs {:.2f}), more than the device's storage, {:.2f} GB",
+				   stored.node, stored.all() / 1e9, stored.shards, stored.weights / 1e9, stored.tables / 1e9, stored.logs / 1e9, storage / 1e9);
 	if (checkpoint_most > UINT32_MAX)
 		return std::format("its largest checkpoint, {} bytes, is larger than a value may be ({})", checkpoint_most, UINT32_MAX);
 	if (!numbers.fails.empty())
@@ -258,13 +313,13 @@ std::string Budget::refusal() const
 void Budget::print(FILE *f) const
 {
 	auto mib = [](uint64_t b) { return b / 1048576.0; };
-	std::println(f, "# stage layers  weights kv_cache kept flight graphs network checkpoints serving nodes scratch fixed pages  running  "
+	std::println(f, "# stage layers  weights kv_cache kept flight graphs network checkpoints serving nodes pulled scratch fixed pages  running  "
 		   "loading(+buffers +fixed)  peak  (MiB); read a token (MiB); tables stored (GiB)");
 	for (const NodeBudget &n : node)
-		std::println(f, "stage {} {}-{}  {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}  {:.2f}  {:.2f} ({:.2f} {:.2f})  "
+		std::println(f, "stage {} {}-{}  {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}  {:.2f}  {:.2f} ({:.2f} {:.2f})  "
 			   "{:.2f}  read {:.2f}  tables {:.2f}",
 			n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_caches), mib(n.values_kept), mib(n.values_in_flight),
-			mib(n.graphs), mib(n.network), mib(n.checkpoints), mib(n.serving), mib(n.tables), mib(n.stage.scratch), mib(fixed_running),
+			mib(n.graphs), mib(n.network), mib(n.checkpoints), mib(n.serving), mib(n.tables), mib(n.pulled), mib(n.stage.scratch), mib(fixed_running),
 			mib(n.pages()), mib(n.running()), mib(n.loading()), mib(n.stage.load_bytes()), mib(fixed_loading), mib(n.peak()),
 			mib(n.stage.read), n.stage.tables / 1073741824.0);
 	if (steps_in_flight != steps_wanted)
@@ -294,6 +349,14 @@ void Budget::print(FILE *f) const
 			in ? "fits" : "DOES NOT FIT", in ? mib(memory - h.peak()) : mib(h.peak() - memory));
 	} else
 		std::println(f, "heaviest stage {}: {:.2f} MiB", h.g, mib(h.peak()));
+	// the fullest storage, against the device's
+	const NodeStored &s = stored;
+	const bool in = s.all() <= storage;
+	std::println(f, "storage: node {} holds the most, {:.2f} GB: the weights of its {} shards {:.2f}, tables {:.2f}, a longest request's logs {:.2f}{}",
+		     s.node, s.all() / 1e9, s.shards, s.weights / 1e9, s.tables / 1e9, s.logs / 1e9,
+		     !storage ? std::string()
+			      : std::format("; of the device's {:.2f} GB: {} by {:.2f} GB", storage / 1e9, in ? "fits" : "DOES NOT FIT",
+					    (in ? storage - s.all() : s.all() - storage) / 1e9));
 	numbers.print(f, chosen);
 }
 

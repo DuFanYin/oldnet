@@ -32,7 +32,7 @@ struct RunExchange final : Owner {
 	bool sliced(int sg, uint8_t j, int32_t i) const override { return lane.sliced(sg, j, i); }
 	bool makes_on_demand(const Name &n) const override;
 	Values::Bytes to_give(const Name &n) const override;	// its bytes, shared; a slice it does not hold, cut of the whole
-	void asked(const Name &n, uint64_t now) override { lane.run->holding(n).asked(n, now); }
+	void asked(const Name &n, uint64_t now, bool) override { lane.run->holding(n).asked(n, now); }
 	bool will_have(const Name &n) const override;
 	Give::WillHave will_have_by() const override;
 	void make();	// what it was asked to make for others and can: begun

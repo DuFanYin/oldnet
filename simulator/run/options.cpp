@@ -92,6 +92,7 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--cb-ms") o.config.model.cb_ms = num();
 		else if (a == "--storage-mbs") o.config.device.storage.mbs = num();
 		else if (a == "--storage-ms") o.config.device.storage.ms = num();
+		else if (a == "--storage-gb") o.config.device.storage.gb = num();
 		else if (a == "--late-cb") o.config.bugs.forgotten_answer = num();
 		else if (a == "--mem-mb") o.config.device.memory = (uint64_t)(num() * 1048576);
 		else if (a == "--mem-gbs") o.config.device.gbs = num();
@@ -160,13 +161,14 @@ std::string describe(const SimulateOptions &o)
 		more = std::format(" requests {}{} lanes {}", o.requests, o.every >= 0 ? std::format(" every {:g}", o.every) : "", o.set.requests_at_once);
 	if (o.set.retention_steps != Settings{}.retention_steps)
 		more += std::format(" retention {}", o.set.retention_steps);
-	return std::format("{}x{} replication {} spares {} store {}, n-gen {}{}, loss {:g}{} jitter-ms {:g} dup {:g} late {:g}{}, cb-ms {:g} late-cb {:g}{}{}{}{}{}",
+	return std::format("{}x{} replication {} spares {} store {}, n-gen {}{}, loss {:g}{} jitter-ms {:g} dup {:g} late {:g}{}, cb-ms {:g} late-cb {:g}{}{}{}{}{}{}",
 		 o.G, o.P, o.replication, o.spares, o.store, o.n_gen, more, o.net.loss, o.net.burst_ms > 0 ? std::format(" burst-ms {:g}", o.net.burst_ms) : "",
 		 o.net.jitter_ms, o.net.dup, o.net.late, net,
 		 o.config.model.cb_ms, o.config.bugs.forgotten_answer,
 		 o.config.device.memory > 0 ? " mem-mb " + std::to_string((int)(o.config.device.memory / 1048576)) : "",
 		 o.config.device.storage.mbs != d.device.storage.mbs ? " storage-mbs " + std::to_string(o.config.device.storage.mbs) : "",
 		 o.config.device.storage.ms != d.device.storage.ms ? " storage-ms " + std::to_string(o.config.device.storage.ms) : "",
+		 o.config.device.storage.gb != d.device.storage.gb ? " storage-gb " + std::to_string(o.config.device.storage.gb) : "",
 		 o.config.device.gbs != d.device.gbs ? " mem-gbs " + std::to_string(o.config.device.gbs) : "", core);
 }
 

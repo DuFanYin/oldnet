@@ -8,6 +8,8 @@
 // rest of the process, and their page tables (Node::held_most says the protocol's). Loading, it holds its weights, the
 // loader's buffers, its network, its tables and a loading process's rest instead. Its budget is the larger of the two.
 // Holding a request's coordinator role, a node keeps what it held on its shard until it may leave it, and then less.
+// Its storage holds what the layout has it hold, which it pulls back once that is gone, and a request's logs: a plan
+// whose fullest storage does not fit the device's is refused before anything starts as well.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -34,21 +36,32 @@ struct NodeBudget {
 	StageCost stage;		// weights, KV cache, scratch, what a token reads, the tables stored, the loader's buffers
 	uint64_t values_kept = 0, values_in_flight = 0, graphs = 0, network = 0, checkpoints = 0;
 	// what it makes for others and what waits for its link up (Node::HeldMost::serving); its tables that grow with the
-	// nodes (Node::HeldMost::tables)
-	uint64_t serving = 0, tables = 0;
+	// nodes (Node::HeldMost::tables); what it pulls into its storage, running or loading (Node::HeldMost::pulled)
+	uint64_t serving = 0, tables = 0, pulled = 0;
 	uint64_t mapped() const	// running, but the page tables
 	{
 		return stage.held + stage.kv_caches + values_kept + values_in_flight + graphs + network + checkpoints + serving + tables +
-		       stage.scratch + fixed_running;
+		       pulled + stage.scratch + fixed_running;
 	}
 	uint64_t pages() const { return page_tables(mapped()); }
 	uint64_t running() const { return mapped() + pages(); }
 	uint64_t loading() const
 	{
-		const uint64_t m = stage.held + stage.load_bytes() + network + tables + fixed_loading;
+		const uint64_t m = stage.held + stage.load_bytes() + network + tables + pulled + fixed_loading;
 		return m + page_tables(m);
 	}
 	uint64_t peak() const { return std::max(running(), loading()); }
+};
+
+// What a node's storage holds at most: the weights of the shards the layout has it hold and the tables of their stages
+// that read one (Layout::stores, tables_held), each as a node of its stage holds them (StageCost: held, tables), and of
+// each lane a longest request's log at the stage whose log is the largest: n_ctx steps of a token, the most a request
+// of n_ctx tokens has, each step's values as a step keeps them (protocol's request_values_most)
+struct NodeStored {
+	int node = -1;		// the node (the first of those whose storage holds the most)
+	int shards = 0;		// the shards the layout has it hold
+	uint64_t weights = 0, tables = 0, logs = 0;
+	uint64_t all() const { return weights + tables + logs; }
 };
 
 struct Budget {
@@ -63,6 +76,8 @@ struct Budget {
 	std::vector<NodeBudget> node;	// by stage: every node of it (the most of its ranks)
 	std::vector<int> table_stages;	// the stages whose layers read a table, by the division (Layout::table_stages)
 	uint64_t memory = 0;		// a node's, the plan's (0: not said: nothing is refused)
+	uint64_t storage = 0;		// a node's storage, the device's (0: not said: nothing is refused for it)
+	NodeStored stored;		// the node whose storage holds the most
 	uint64_t checkpoint_most = 0;	// the largest checkpoint of the layout's shards
 	uint64_t graph_cap = 0;		// the graph cache's cap (UINT64_MAX: none)
 	// the numbers chosen (the settings', the steps as they fit) against the plan's conditions: their ranges, what
@@ -70,9 +85,9 @@ struct Budget {
 	Chosen chosen;
 	Numbers numbers;
 	const NodeBudget &heaviest() const;
-	// "" if the heaviest node fits the memory (if said), the sockets' buffers the device's limits (if said: udp.max,
-	// bufs_over), the largest checkpoint a value's size, and no number chosen fails a premise of the rules in the
-	// plan's conditions (Numbers::fails), else why not
+	// "" if the heaviest node fits the memory (if said), the fullest storage the device's (if said), the sockets'
+	// buffers the device's limits (if said: udp.max, bufs_over), the largest checkpoint a value's size, and no number
+	// chosen fails a premise of the rules in the plan's conditions (Numbers::fails), else why not
 	std::string refusal() const;
 	bool fits() const { return refusal().empty(); }
 	// The settings as the budget decides them: set with the steps that fit in flight and kept, which the protocol keeps
@@ -84,11 +99,12 @@ struct Budget {
 
 // The budget of the layout and the settings set on the model of data m (made for the layout's P and S, the settings'
 // n_ctx and chunk_len: else it throws), network net, with the graph cache's cap graph_cap (bytes; UINT64_MAX: none),
-// nodes of device dev (its memory, bytes, 0: not said; its socket limits; its memory's bandwidth, which with the network
-// reckons the layout's times); the layers divided by it (divide_layers) with one step kept, or as given (each stage's
-// first layer, then the number of layers). Then the steps in flight (Budget::steps_in_flight), then the steps kept
-// (Budget::retention_steps), each the most up to the settings' that fits. A plan that does not fit even with one step
-// in flight is refused (Budget::refusal).
+// nodes of device dev (its memory, bytes, 0: not said; its storage's size; its socket limits; its memory's bandwidth,
+// which with the network reckons the layout's times); the layers divided by it (divide_layers) with one step kept, or as
+// given (each stage's first layer, then the number of layers). Then the steps in flight (Budget::steps_in_flight), then
+// the steps kept (Budget::retention_steps), each the most up to the settings' that fits; then the fullest storage
+// (Budget::stored). A plan that does not fit even with one step in flight, or whose fullest storage does not, is
+// refused (Budget::refusal).
 Budget layout_budget(const ModelData &m, const protocol::Layout &layout, const device::NetworkSpec &net, const protocol::Settings &set,
 		     uint64_t graph_cap, const device::DeviceSpec &dev, const std::vector<int> *given = nullptr);
 

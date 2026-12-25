@@ -108,40 +108,25 @@ def core_ms(instructions):
 
 
 class Plan:
-    """What plan prints, parsed: settings, format, conditions (dicts of numbers); stages (a dict of items, MiB, a
-    stage); in_flight, kept (the steps that fit); numbers (the lines' numbers by what they are)."""
-
-    ITEMS = (
-        "weights",
-        "kv_cache",
-        "kept",
-        "flight",
-        "graphs",
-        "network",
-        "checkpoints",
-        "serving",
-        "nodes",
-        "scratch",
-        "fixed",
-        "pages",
-        "running",
-        "loading",
-        "buffers",
-        "fixed_loading",
-        "peak",
-    )
+    """What plan prints, parsed: settings, format, conditions (dicts of numbers); stages (a stage's items, MiB, each by
+    the name the header gives its column: weights, kv_cache, ... running, loading, peak; the parts in brackets aside);
+    in_flight, kept (the steps that fit); numbers (the lines' numbers by what they are)."""
 
     def __init__(self, text):
         self.text = text
         self.stages = []
         self.numbers = {}
+        names = None
         for line in text.splitlines():
             words = line.split()
-            if words[0] in ("settings:", "format:", "conditions:"):
+            if line.startswith("# stage "):
+                names = [w.split("(")[0] for w in line[2:].split(";")[0].split() if not w.startswith(("(", "+"))]
+            elif words[0] in ("settings:", "format:", "conditions:"):
                 setattr(self, words[0][:-1], {k: float(v) for k, v in zip(words[1::2], words[2::2], strict=True)})
             elif words[0] == "stage":
-                v = [float(x) for x in re.findall(r"[\d.]+", line.split(None, 3)[3])]
-                self.stages.append(dict(zip(self.ITEMS, v, strict=False)))
+                v = [w for w in words if not (w.startswith("(") or w.endswith(")"))]
+                s = dict(zip(names, v[1:], strict=False))
+                self.stages.append({k: float(x) for k, x in s.items() if k not in ("stage", "layers")})
             elif words[0] == "in" and words[1] == "flight:":
                 self.in_flight = int(words[3].rstrip(":"))
             elif words[0] == "kept:":

@@ -56,6 +56,7 @@ TEST(plan_pad)
 	CHECK(plan_refused(plan_with("pad 21.4 21.4 0\n" + dev)));		// no bandwidth
 	CHECK(plan_refused(plan_with("pad 21.4 21.4 0.4\n" + dev + "host_gbs 40\n")));	// not a line
 	CHECK(plan_refused(plan_with("storage_ms -1\n")));
+	CHECK(plan_refused(plan_with("storage_gb -1\n")));
 	CHECK(!plan_refused(plan_with("threads 2\n")));
 	CHECK(!plan_refused(plan_with("storage_mbs 20\nstorage_ms 0.5\n")));		// storage without padding
 	// the device's core, wall ns: with a pad line only
@@ -85,7 +86,7 @@ TEST(device_lines)
 	const device::DeviceFacts &duo = *device::device_named("duo256m");
 	const std::vector<std::string> net = { "link_up_mbit 20", "link_down_mbit 100", "link_delay_ms 20", "link_jitter_ms 2", "link_loss 0.001" };
 	std::vector<std::string> want = { "pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 23926 10536 3200 10100", "storage_mbs 20",
-					  "storage_ms 0.5", "socket_max 4194304 4194304", "memory 200", "graph_cap 16" };
+					  "storage_ms 0.5", "storage_gb 32", "socket_max 4194304 4194304", "memory 200", "graph_cap 16" };
 	want.insert(want.end(), net.begin(), net.end());
 	CHECK(device_lines(duo, 0, true) == want);
 	std::vector<std::string> at45 = want;
@@ -95,8 +96,8 @@ TEST(device_lines)
 	no_core.erase(no_core.begin() + 2);
 	CHECK(device_lines(duo, 0, false) == no_core);
 	const std::vector<std::string> host = device_lines(*device::device_named("host"), 0, true);
-	CHECK(host.size() == 5 + net.size() && host[0] == "storage_mbs 0" && host[3] == "memory 4096" && host[4] == "graph_cap none" &&
-	      host[2].starts_with("socket_max "));
+	CHECK(host.size() == 6 + net.size() && host[0] == "storage_mbs 0" && host[2] == "storage_gb 0" && host[4] == "memory 4096" &&
+	      host[5] == "graph_cap none" && host[3].starts_with("socket_max "));
 	CHECK(!device::device_named("pi5"));
 	std::string lines;
 	for (const std::string &l : want)
@@ -106,7 +107,7 @@ TEST(device_lines)
 	unlink(pp.c_str());
 	const device::DeviceSpec d = device::duo256m();
 	CHECK(p.dev.gbs == d.gbs && p.dev.cache == d.cache && p.dev.storage.mbs == d.storage.mbs && p.dev.storage.ms == d.storage.ms &&
-	      p.dev.core.in == d.core.in && p.dev.core.out == d.core.out && p.dev.core.instruction_ps == d.core.instruction_ps &&
+	      p.dev.storage.gb == d.storage.gb && p.dev.storage.bytes() == 32000000000ull && p.dev.core.in == d.core.in && p.dev.core.out == d.core.out && p.dev.core.instruction_ps == d.core.instruction_ps &&
 	      p.dev.core.message_instructions == d.core.message_instructions && p.dev.memory == 200ull << 20 && p.graph_cap == 16ll << 20 &&
 	      p.dev.sock.rmem == 4194304 && p.net.loss == 0.001);
 }

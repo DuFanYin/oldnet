@@ -15,7 +15,9 @@
 //
 // The pieces a step waits for go first, so that no step waits behind a snapshot or a shard's weights on their way to a
 // node (a checkpoint's copy, a KV cache taken): those go when none waits, and are handed to the link only as it comes
-// free, so that a step's piece given a moment later has next to none of them before it (drain, wanted_at).
+// free, so that a step's piece given a moment later has next to none of them before it (drain, wanted_at). Last, when
+// nothing else waits and as the link comes free all the same, what is only one more copy for its asker: a shard's
+// weights it is not on, a stage's tables (Giving::spare). Its steps need none of it, and those that need the shard do.
 //
 // It knows the pieces and their names' kinds, nothing of the requests: whom a piece is not sent to (one absent) and what
 // a datagram carries beside it are the node's (drain's absent and send).
@@ -52,22 +54,23 @@ public:
 	// before: but those waiting already, and those that may be on their way, sent after the latest the asker heard
 	// (echo) and less than two trips after they left (the ask crossed them; one asked later than that was lost). A
 	// piece that left in a datagram with no stamp (a snapshot's, a shard's weights') may be on its way for as long,
-	// whatever the asker heard since. asker: the condition of the link to it
-	void give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t echo, uint64_t now, const Link &asker);
+	// whatever the asker heard since. asker: the condition of the link to it; spare: what is asked is only one more copy
+	// for it, given when nothing else waits
+	void give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t echo, uint64_t now, const Link &asker, bool spare);
 
 	// The pieces that wait. Those a step waits for, as many as the link takes by the next tick (a datagram's worth
-	// ahead): the node is called again by then. A snapshot's or a shard's weights', when none of those waits, only as far
-	// ahead of the link as the call asked for them may come late twice over (wanted_at): what was handed to the link is
-	// not taken back, and a step's piece given next leaves behind all of it. absent(to): the piece is dropped; send(to,
-	// piece, bulk): the node sends it in a datagram (sent) and gives that one's stamp (0: it carries none), bulk
-	// saying it is of those that go when none a step waits for does
+	// ahead): the node is called again by then. A snapshot's or a shard's weights', when none of those waits, and then
+	// one more copy's, only as far ahead of the link as the call asked for them may come late twice over (wanted_at):
+	// what was handed to the link is not taken back, and a step's piece given next leaves behind all of it. absent(to):
+	// the piece is dropped; send(to, piece, bulk): the node sends it in a datagram (sent) and gives that one's stamp (0:
+	// it carries none), bulk saying it is of those that go when none a step waits for does
 	template <class Absent, class Send> void drain(uint64_t now, uint64_t tick, Absent absent, Send send)
 	{
 		for (;;) {
 			const bool bulk = outbox.empty();
-			if ((bulk && bulk_outbox.empty()) || free_at_ >= now + (bulk ? 2 * times.late : tick))
+			std::deque<Queued> &first = !bulk ? outbox : !bulk_outbox.empty() ? bulk_outbox : spare_outbox;
+			if (first.empty() || free_at_ >= now + (bulk ? 2 * times.late : tick))
 				break;
-			std::deque<Queued> &first = bulk ? bulk_outbox : outbox;
 			Queued q = std::move(first.front());
 			first.pop_front();
 			if (!q.parity)
@@ -85,10 +88,13 @@ public:
 	}
 
 	// When the node is to be called next for what waits here (drain): with a snapshot's or a shard's weights' pieces
-	// waiting and none a step waits for, as late (Timing::late) before the link has sent what it was given, so that it
-	// is given more before it stands still though the call comes that late. 0: not before the node's next tick (nothing
-	// waits; or a step's pieces do, which went as far ahead as that)
-	uint64_t wanted_at() const { return outbox.empty() && !bulk_outbox.empty() ? std::max(free_at_, times.late + 1) - times.late : 0; }
+	// waiting (or one more copy's) and none a step waits for, as late (Timing::late) before the link has sent what it was
+	// given, so that it is given more before it stands still though the call comes that late. 0: not before the node's
+	// next tick (nothing waits; or a step's pieces do, which went as far ahead as that)
+	uint64_t wanted_at() const
+	{
+		return outbox.empty() && !(bulk_outbox.empty() && spare_outbox.empty()) ? std::max(free_at_, times.late + 1) - times.late : 0;
+	}
 
 	// what left this long ago is forgotten: asked again, it was lost
 	void forget(uint64_t now, uint64_t after);
@@ -129,6 +135,7 @@ private:
 	};
 	std::deque<Queued> outbox;		// of the values a step waits for
 	std::deque<Queued> bulk_outbox;		// of a snapshot or a shard's weights: sent when none of those waits
+	std::deque<Queued> spare_outbox;	// of one more copy: sent when none of either waits
 	std::set<std::tuple<int32_t, Name, uint32_t>> queued;	// the pieces that wait (no parity)
 	// The run under way of a value's pieces leaving for a node: from its first piece, so many left. A piece that leaves
 	// while the one after it in the value waits is followed by that one in its run

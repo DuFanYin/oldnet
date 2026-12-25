@@ -32,9 +32,14 @@ struct Giving {
 	NodeNetwork &net;	// (its log)
 	const uint64_t now;
 
-	// an ask of `from`, in a datagram of this echo
-	void answer(Owner &o, const Ask &a, int32_t from, uint64_t echo) const;
-	void make_for(Owner &o, const Name &n, int32_t from) const;
+	// an ask of `from`, in a datagram of this echo, in which it says it is on this shard (Self::shard)
+	void answer(Owner &o, const Ask &a, int32_t from, uint64_t echo, int32_t shard) const;
+	void make_for(Owner &o, const Name &n, int32_t from, bool spare) const;
+	// What is asked is only one more copy for an asker on this shard: what a storage holds, but that shard's weights (its
+	// storage holds the rest only to hold it: Residence::pull). By what the asker says with its ask, whatever else is
+	// believed of it (one stale costs only time). Given and read when nothing else waits (Uplink::give;
+	// WeightsExchange::make)
+	static bool spare(const Name &n, int32_t shard) { return in_storage(n) && !(n.kind == Kind::weights && n.at == shard); }
 	// The asks kept (Settings::asks_kept), looked at: held_changed, the names whose being held changed since the owner
 	// last settled. The askers of those dropped as what the owner makes no more: each is to be told so at once, by
 	// what the node says of itself

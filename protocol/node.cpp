@@ -316,7 +316,7 @@ void Node::answer(const Datagram &d)
 	const Giving g = giving();
 	for (const Ask &a : d.asks)
 		if (Owner *o = asked_of(a.name))
-			g.answer(*o, a, d.from, d.echo.t);
+			g.answer(*o, a, d.from, d.echo.t, d.self.shard);
 	if (d.asking) {
 		const int first = d.asks.empty() ? -1 : lane_of(d.asks.front().name.request);
 		sender.send(d.from, coordinator_ ? coordinator_->tells(sender, d.from, first, now) : sender.head(d.from, first, datagram_bytes));
@@ -462,7 +462,7 @@ bool Node::next()
 			// its rows, which its own storage holds though its weights were loaded with no tables there: read as for
 			// any node that asks them (make_for), no node asked
 			if (rows && exchange(l).makes_on_demand(*rows) && !exchange(l).out.jobs.count(*rows)) {
-				giving().make_for(exchange(l), *rows, id);
+				giving().make_for(exchange(l), *rows, id, false);
 				return true;
 			}
 		}
@@ -623,6 +623,7 @@ Node::HeldMost Node::held_most(const Layout &layout, const Terms &t, const Timin
 	h.checkpoints = checkpoints_held_most(layout, t, checkpoint);
 	h.serving = lanes * (Give::made_most(layout, t.request, tokens, b, checkpoint) + askers * Uplink::outbox_most(times, t.link, Give::awaited_names)) + Give::ranges_most(t);
 	h.tables = Peers::held_most(layout, t) + Graph::held_most(layout) + Coordinator::held_most(layout) + Give::awaited_most(N * lanes) + Uplink::gave_most(times, t.link);
+	h.pulled = Residence::held_most(t);
 	return h;
 }
 

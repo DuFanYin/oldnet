@@ -11,11 +11,14 @@
 
 namespace device {
 
-// A read or a write of the device's storage waits its latency, then its bytes at the storage's rate.
+// A read or a write of the device's storage waits its latency, then its bytes at the storage's rate. Its size bounds what
+// a node's storage holds by the layout, which a plan's budget checks before anything starts (planning/budget.h)
 struct StorageSpec {
 	double mbs = 0;		// MB/s; 0: no limit
 	double ms = 0;		// latency of one read or write
+	double gb = 0;		// its size, GB (10^9 bytes, as a card's is said); 0: not said
 	bool on() const { return mbs > 0 || ms > 0; }
+	uint64_t bytes() const { return (uint64_t)(gb * 1e9); }
 	// ns that ops reads or writes of bytes in all take
 	uint64_t ns(uint64_t ops, uint64_t bytes) const
 	{
@@ -69,13 +72,13 @@ struct DeviceFacts {
 };
 
 // duo256m: the compute node the system is sized for (one Cortex-A53 at 1 GHz with 256 MB in the package, a Milk-V Duo
-// 256M's class), in absolute numbers: a host core at 0.25 GHz, 0.5 GB/s, a microSD card at 20 MB/s and 0.5 ms an access,
-// an OS image's socket limits of 4 MiB (what a node's sockets ask is two of the protocol's ticks of its link each way,
-// and a datagram from each node and to each: planning/sockets.h, udp_room). host: the host's own CPU, not emulated (a run of
-// the network alone).
+// 256M's class), in absolute numbers: a host core at 0.25 GHz, 0.5 GB/s, a microSD card of 32 GB (such a board's usual
+// card) at 20 MB/s and 0.5 ms an access, an OS image's socket limits of 4 MiB (what a node's sockets ask is two of the
+// protocol's ticks of its link each way, and a datagram from each node and to each: planning/sockets.h, udp_room). host:
+// the host's own CPU, not emulated (a run of the network alone).
 inline constexpr DeviceFacts devices[] = {
 	{ .name = "duo256m", .ops_ghz = 0.25, .sw_ghz = 0.25, .gbs = 0.5, .cache_kib = 2048, .memory_mib = 200, .graph_cap_mib = 16,
-	  .storage = { 20, 0.5 }, .sock = { 4194304, 4194304 } },
+	  .storage = { 20, 0.5, 32 }, .sock = { 4194304, 4194304 } },
 	{ .name = "host", .gbs = 10, .memory_mib = 4096, .storage = {}, .sock = {} },
 };
 inline constexpr const DeviceFacts &compute_node = devices[0];

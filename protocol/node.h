@@ -164,6 +164,9 @@ public:
 		// graph's tables, the coordinator's wishes, what others asked it and wait for (Give::awaited_most), and the
 		// pieces it gave in a timeout (Uplink::gave_most)
 		uint64_t tables = 0;
+		// What it pulls into its storage: the ranges on their way and not yet written (Residence::held_most). As much
+		// while its shard's weights load as while it runs: a load takes the storage, and what comes waits then
+		uint64_t pulled = 0;
 	};
 	static HeldMost held_most(const Layout &layout, const Terms &t, const Timing &times, int tokens, const ValueBytes &b, uint64_t checkpoint);
 	std::string waits() const;	// what it waits for, on a line: by lane, its KV cache and step, what it asks and of whom it asked

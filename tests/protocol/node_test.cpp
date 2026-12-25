@@ -62,8 +62,9 @@ struct Compute : ComputeSide {
 
 // what a node asked of its storage
 struct Store : NodeStorage {
-	std::vector<Name> written, held;	// the ranges it wrote; what it holds whole since
+	std::vector<Name> written, held, reads;	// the ranges it wrote; what it holds whole since; the ranges it was to read
 	std::vector<std::pair<int, int32_t>> rows;	// the rows it was to read: the stage, the step
+	void range_read(const Name &range, uint64_t, size_t) override { reads.push_back(range); }
 	void range_write(const Name &range, uint64_t, std::vector<char> &&) override { written.push_back(range); }
 	void stored(const Name &whole) override { held.push_back(whole); }
 	void rows_read(uint32_t, int g, int32_t step, int, std::vector<int32_t> &&) override { rows.emplace_back(g, step); }
@@ -487,11 +488,11 @@ TEST(node_pulls_its_tables_again)
 
 // The last tables of a stage in the storage of the node that holds the coordinator's role. Two stages of a shard, each
 // reading tables, five nodes; node 4's storage is to hold both stages' tables, the others' their own stage's. Emptied,
-// it pulls its shard's weights and begins on stage 0's tables, takes the role over, and has those tables of node 0,
-// which is gone after; node 2's storage, emptied before, holds its weights again and no tables. So stage 0's tables are
-// in node 4's storage alone and stage 1's in those of nodes 1 and 3: every shard can be served with a node over, and
-// the coordinator, which says and counts each stage's tables by themselves, admits a request that waits. What its
-// storage is still to hold, stage 1's tables, it pulls as any node does, the role or not
+// it pulls its shard's weights and the other shard's, begins on stage 0's tables, takes the role over, and has those
+// tables of node 0, which is gone after; node 2's storage, emptied before, holds its weights again and no tables. So
+// stage 0's tables are in node 4's storage alone and stage 1's in those of nodes 1 and 3: every shard can be served
+// with a node over, and the coordinator, which says and counts each stage's tables by themselves, admits a request
+// that waits. What its storage is still to hold, stage 1's tables, it pulls as any node does, the role or not
 TEST(coordinator_holds_the_last_tables_of_a_stage)
 {
 	Layout layout = block_layout(2, 1, 5, 1);
@@ -537,21 +538,25 @@ TEST(coordinator_holds_the_last_tables_of_a_stage)
 					return true;
 		return false;
 	};
-	// its shard's weights, of node 0; loaded, it begins on stage 0's tables
+	// its shard's weights, of node 0; loaded, the other shard's, of node 1; then it begins on stage 0's tables
 	tick();
 	CHECK(asked(weights_name(0, 0)) && !asked(tables_name(0, 0)));
 	says(0, Told{}, piece_at(weights_name(0, 0), std::vector<char>(1, 'w'), 0));
 	o.node.input(o.t, Stored::range_written(weights_name(0, 0)));
 	o.node.input(o.t, Computed::loaded(o.compute.epoch, true));
 	tick();
-	CHECK(o.node.shard_loaded() && asked(tables_name(0, 0)) && !asked(tables_name(1, 0)) && !o.node.role());
+	CHECK(o.node.shard_loaded() && asked(weights_name(1, 0)) && !asked(tables_name(0, 0)) && !o.node.role());
+	says(1, Told{}, piece_at(weights_name(1, 0), std::vector<char>(1, 'v'), 0));
+	o.node.input(o.t, Stored::range_written(weights_name(1, 0)));
+	tick();
+	CHECK(asked(tables_name(0, 0)) && !asked(tables_name(1, 0)) && !o.node.role());
 	// no coordinator heard for a timeout: it takes the role over (nodes 0 and 2 are on its shard), the tables still to come
 	for (int k = 0; k < 1000 && !(o.node.role() && ev.settled_on(0, 4, o.t)); k++)
 		tick();
 	CHECK(o.node.role() && ev.settled_on(0, 4, o.t));
 	says(0, Told{}, piece_at(tables_name(0, 0), std::vector<char>(1, 't'), 0));
 	o.node.input(o.t, Stored::range_written(tables_name(0, 0)));
-	CHECK(o.storage.held == (std::vector<Name>{ weights_name(0, 0), tables_name(0, 0) }));
+	CHECK(o.storage.held == (std::vector<Name>{ weights_name(0, 0), weights_name(1, 0), tables_name(0, 0) }));
 	// node 0 is gone: taken as absent, and every other node heard
 	gone.insert(0);
 	for (int k = 0; k < 1000 && !(ev.absent(0, o.t) && ev.settled_on(0, 4, o.t)); k++)
@@ -562,22 +567,129 @@ TEST(coordinator_holds_the_last_tables_of_a_stage)
 	Told waits;
 	waits.admission.request = a;
 	says(5, waits);
+	// (its next comes a link's latency after: the answer it echoes may be stamped a little past this clock, when the
+	// node said something else at this very time)
+	o.t += 1000;
 	says(5, waits, piece_at(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }), 0));
 	CHECK(ev.settled_on(0, 4, o.t) && ev.fresh(5, o.t) && o.node.counts().admissions == 0);
 	for (int k = 0, periods = 0; k < 1000 && periods < 3 && o.node.counts().admissions == 0; k++)
 		periods += tick();
 	CHECK(ev.fresh(5, o.t));	// (three poll periods at most: its requester is heard still)
 	CHECK(o.node.counts().admissions == 1 && o.node.told(0).live() && o.node.told(0).request() == a);
-	// what it says of its storage: its shard's weights and stage 0's tables there, the other shard's and stage 1's not
+	// what it says of its storage: both shards' weights and stage 0's tables there, stage 1's not
 	const OffLayout &said = o.node.self().storage;
-	CHECK(o.layout.stored(4, said) == (std::set<int>{ 0 }) && o.layout.holds_tables(4, said, 0) && !o.layout.holds_tables(4, said, 1));
+	CHECK(o.layout.stored(4, said) == (std::set<int>{ 0, 1 }) && o.layout.holds_tables(4, said, 0) && !o.layout.holds_tables(4, said, 1));
 	// stage 1's tables it asked for once stage 0's were in its storage, holding the role; they come, and it lacks none
 	CHECK(asked(tables_name(1, 0)));
 	says(1, Told{}, piece_at(tables_name(1, 0), std::vector<char>(1, 'u'), 0));
 	o.node.input(o.t, Stored::range_written(tables_name(1, 0)));
 	tick();
-	CHECK(o.storage.held == (std::vector<Name>{ weights_name(0, 0), tables_name(0, 0), tables_name(1, 0) }));
-	CHECK(o.layout.holds_tables(4, o.node.self().storage, 0) && o.layout.holds_tables(4, o.node.self().storage, 1) && o.node.role());
+	CHECK(o.storage.held == (std::vector<Name>{ weights_name(0, 0), weights_name(1, 0), tables_name(0, 0), tables_name(1, 0) }));
+	CHECK(o.layout.stored(4, o.node.self().storage) == (std::set<int>{ 0, 1 }) && o.layout.holds_tables(4, o.node.self().storage, 0) &&
+	      o.layout.holds_tables(4, o.node.self().storage, 1) && o.node.role());
+}
+
+namespace {
+
+// Three stages of a shard each, each reading tables, seven nodes, a block of all three: node 2's storage holds its
+// shard's weights and every stage's tables (and pulls the other shards'). Nodes 0 and 5 ask it, on shards 0 and 2 as
+// they say: what node 0 asks of shard 2's weights or of any tables is only one more copy, what node 5 asks of shard 2's
+// weights its steps need
+struct AskedNode {
+	static Layout reading_tables()
+	{
+		Layout l = block_layout(3, 1, 7, 3);
+		l.table_stages = { 0, 1, 2 };
+		return l;
+	}
+	OneNode o{ reading_tables(), 2 };
+
+	// what node x says, of its home shard and loaded, and its asks: echoing what it was sent last
+	void says(int x, std::vector<Ask> asks = {})
+	{
+		Datagram d;
+		d.from = x;
+		d.stamp = Stamp{ Life{ 1, (uint32_t)x + 1 }, o.t };
+		if (auto it = o.net.last.find(x); it != o.net.last.end())
+			d.echo = it->second;
+		d.self.shard = x % o.layout.S;
+		d.self.loaded = true;
+		d.sections.push_back(Section{ 0, Told{}, {} });
+		d.asks = std::move(asks);
+		o.node.input(o.t, Arrived{ x, encode(d, o.node.group) });
+	}
+	// every other node says, and answers each tick what it was sent (a link's latency later), until nodes 0 and 5 are
+	// believed
+	bool believes_both()
+	{
+		for (int x = 0; x < o.layout.N; x++)
+			if (x != 2)
+				says(x);
+		for (int k = 0; k < 1000; k++) {
+			o.node.input(o.t += o.node.tick_ns(), Due{});
+			o.t += 1000;
+			for (int x = 0; x < o.layout.N; x++)
+				if (x != 2 && o.net.last.count(x))
+					says(x);
+			if (o.node.evidence().fresh(0, o.t) && o.node.evidence().fresh(5, o.t))
+				return true;
+		}
+		return false;
+	}
+};
+
+}	// namespace
+
+// What its storage holds it gives to who is on that shard before one who asks for one more copy: nodes 0 and 5 both ask
+// for shard 2's weights, read for both at once, and those for node 5 leave first
+TEST(node_gives_a_shard_to_those_on_it_first)
+{
+	AskedNode a;
+	CHECK(a.believes_both());
+	const Name w = weights_name(2, 0);
+	a.says(0, { Ask{ w, 0, 1 } });
+	a.says(5, { Ask{ w, 0, 1 } });
+	CHECK(a.o.storage.reads == (std::vector<Name>{ w }));
+	const size_t before = a.o.net.sent.size();
+	a.o.node.input(a.o.t, Stored::range_read(w, true, std::vector<char>(1, 'w')));
+	for (int k = 0; k < 10; k++)
+		a.o.node.input(a.o.t += a.o.node.tick_ns(), Due{});
+	std::vector<int> to;	// whom its pieces went to, in turn
+	for (size_t i = before; i < a.o.net.sent.size(); i++)
+		if (a.o.net.sent[i].second.piece && a.o.net.sent[i].second.piece->name == w)
+			to.push_back(a.o.net.sent[i].first);
+	CHECK(std::count(to.begin(), to.end(), 0) > 0 && std::count(to.begin(), to.end(), 5) > 0);
+	CHECK(to.front() == 5);
+}
+
+// ... and reads it for them, though it holds as many ranges read as it holds at once: those it read for one more copy
+// do not count. Node 0 asks for two stages' tables, then node 5 for shard 2's weights
+TEST(node_reads_a_shard_for_those_on_it_first)
+{
+	AskedNode a;
+	CHECK(a.believes_both());
+	const Name w = weights_name(2, 0);
+	a.says(0, { Ask{ tables_name(0, 0), 0, 1 }, Ask{ tables_name(1, 0), 0, 1 } });
+	for (const Name n : a.o.storage.reads)
+		a.o.node.input(a.o.t, Stored::range_read(n, true, std::vector<char>(1, 't')));
+	a.says(5, { Ask{ w, 0, 1 } });
+	CHECK(std::count(a.o.storage.reads.begin(), a.o.storage.reads.end(), w) == 1);
+}
+
+// ... and what waited to be read as one more copy is read at once when one on that shard asks for it too: node 0 asks
+// for a stage's tables (read, the one more copy read at a time), then for shard 2's weights as well (waiting behind it);
+// node 5 asks for them
+TEST(node_reads_at_once_what_those_on_its_shard_ask_for_as_well)
+{
+	AskedNode a;
+	CHECK(a.believes_both());
+	const Name w = weights_name(2, 0), t = tables_name(0, 0);
+	a.says(0, { Ask{ t, 0, 1 } });
+	CHECK(a.o.storage.reads == (std::vector<Name>{ t }));
+	a.says(0, { Ask{ t, 0, 1 }, Ask{ w, 0, 1 } });
+	CHECK(a.o.storage.reads == (std::vector<Name>{ t }));
+	a.says(5, { Ask{ w, 0, 1 } });
+	CHECK(a.o.storage.reads == (std::vector<Name>{ t, w }));
 }
 
 // A node whose storage holds a shard's weights, not on that shard, copies the shard's checkpoint the coordinator names as
@@ -1242,19 +1354,30 @@ TEST(memory_bounds)
 	CHECK(values(l, more).kept > v.kept && values(l, more).flight == v.flight);
 	const RequestValues one = values(block_layout(2, 1, 4, 1), s);
 	CHECK(one.flight == 2 * 2 * 8 + 2 * (value_held + piece_bytes) && one.kept == 32 * (8 * 2 * 200 + 4 + 6 * value_held));
-	// what it serves: a checkpoint, two ranges, the outbox's windows (its stage's others and the next stage's, a puller)
+	// what it serves: a checkpoint, three ranges (two, and one read as one more copy), the outbox's windows (its stage's
+	// others and the next stage's, a puller)
 	const uint64_t serving = serves(s, 1000);
-	CHECK(serves(s, 2000) == serving + 1000 && serving > 2 * 1024 * 1024 + 5 * 64 * 1024);
+	CHECK(serves(s, 2000) == serving + 1000 && serving > 3 * 1024 * 1024 + 5 * 64 * 1024);
 	Settings wide = s;
 	wide.up_mbit = 40;	// twice the link up: twice the window
 	CHECK(serves(wide, 1000) > serving + 5 * 64 * 1024);
+	// what it pulls: the ranges of five givers on their way (a link down five times the link up) and one more waiting
+	// to be written while one is (Residence::unwritten_most); a link down ten times the link up, five more
+	CHECK(held(l, s, 1000).pulled == 6 * (1024 * 1024 + value_held));
+	Settings wider = s;
+	wider.down_mbit = 200;
+	CHECK(held(l, wider, 1000).pulled == 11 * (1024 * 1024 + value_held));
+	// ... and which of them are written, a bit a range of the largest whole: a stage's tables of 3 GiB, 3072 ranges
+	ModelShape big(1);
+	big.stages[0].tables_bytes = 3ull << 30;
+	CHECK(Residence::held_most(terms_of(s, big)) == 6 * (1024 * 1024 + value_held) + 3072 / 8);
 	CHECK(checkpoints(l, s) == 4000 && checkpoints(block_layout(2, 2, 8, 2), s) == 5000);
-	// two requests at once: each its values, what it serves and its checkpoints; one shard's two ranges for both
+	// two requests at once: each its values, what it serves and its checkpoints; the process's three ranges for both
 	Settings two = s;
 	two.requests_at_once = 2;
 	const RequestValues v2 = values(l, two);
 	CHECK(v2.kept == 2 * v.kept && v2.flight_layer == 2 * v.flight_layer && v2.of_stage(10, true) == 2 * v.of_stage(10, true));
-	CHECK(serves(two, 1000) == 2 * serving - 2 * (1024 * 1024 + value_held) && checkpoints(l, two) == 8000);
+	CHECK(serves(two, 1000) == 2 * serving - 3 * (1024 * 1024 + value_held) && checkpoints(l, two) == 8000);
 	CHECK(tables(l, two) > tables(l, s));
 	// its tables: with the nodes, and with its link up (the pieces it gave in a timeout)
 	CHECK(tables(block_layout(2, 2, 16, 1), s) > tables(l, s));

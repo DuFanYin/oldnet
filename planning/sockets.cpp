@@ -23,12 +23,10 @@ std::string bufs_over(const UdpBuffers &b)
 	return "";
 }
 
-uint64_t network_bound(const UdpBuffers &udp, const protocol::Settings &set)
+uint64_t network_bound(const UdpBuffers &udp)
 {
 	uint64_t b = (uint64_t)(udp.in + udp.out);	// the UDP socket's, as the kernel counts them
 	b += (uint64_t)udp.out;	// the datagrams held until the core has sent them (the runtime's endpoint): what goes at once, at most
-	// a shard's ranges pulled: as many coming as the link down takes at once, and as many waiting to be written
-	b += 2 * (uint64_t)protocol::terms_of(set, protocol::ModelShape{}).link.givers_at_once() * (uint64_t)set.range_kb * 1024;
 	return b;
 }
 

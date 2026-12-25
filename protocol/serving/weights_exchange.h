@@ -4,6 +4,7 @@
 // itself alone.
 #pragma once
 #include <cstdint>
+#include <optional>
 
 #include "protocol/base/graph.h"
 #include "protocol/base/settings.h"
@@ -31,7 +32,13 @@ struct WeightsExchange final : Owner {
 	uint64_t held_bytes() const override { return in.held_bytes() + read.bytes(); }
 	bool holds(const Name &n) const override { return res.holds(n); }	// (its storage)
 	Values::Bytes to_give(const Name &n) const override { return read.share(n); }
-	void asked(const Name &n, uint64_t now) override { read.asked(n, now); }
+	// a range read is kept while it is asked for: by one for whom it is only one more copy, only the one read as that
+	// (make), so that no such asker keeps another from being read for those on its shard
+	void asked(const Name &n, uint64_t now, bool spare) override
+	{
+		if (!spare || spare_read == n)
+			read.asked(n, now);
+	}
 	bool makes_on_demand(const Name &n) const override { return res.holds(n); }	// a range its storage holds: read
 	bool will_have(const Name &n) const override { return res.holds(n); }		// ... until it is read
 	Give::WillHave will_have_by() const override
@@ -48,7 +55,7 @@ struct WeightsExchange final : Owner {
 		else
 			out.not_made(read, range, &now);
 	}
-	// its shard's weights, or a stage's tables, pulled into its storage: as many ranges at once as nodes that answer say
+	// a shard's weights, or a stage's tables, pulled into its storage: as many ranges at once as nodes that answer say
 	// their storage holds them, and as its link down takes (Link::givers_at_once)
 	const std::vector<Want> &wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke, bool &same) override;
 	bool takes(const Name &n) const override { return !n.request; }
@@ -56,6 +63,7 @@ struct WeightsExchange final : Owner {
 
 private:
 	std::vector<Want> ranges;	// what it wants, as it last said
+	std::optional<Name> spare_read;	// the range read or being read as one more copy (make)
 };
 
 }	// namespace protocol

@@ -147,6 +147,8 @@ RunPlan read_plan(const std::string &path)
 			in >> p.dev.storage.mbs;
 		else if (k == "storage_ms")
 			in >> p.dev.storage.ms;
+		else if (k == "storage_gb")
+			in >> p.dev.storage.gb;
 		else if (k == "log_t0")
 			in >> p.log_t0;
 		else if (k == "dilation")
@@ -185,8 +187,8 @@ RunPlan read_plan(const std::string &path)
 		throw std::runtime_error(std::format("plan {}: a pad line needs the device's bandwidth and cache_kib (each above 0)", path));
 	if (p.dev.core.on() && !p.dev.padded())
 		throw std::runtime_error(std::format("plan {}: a core line needs a pad line (the device's compute waits behind its core's high work)", path));
-	if (p.dev.storage.mbs < 0 || p.dev.storage.ms < 0)
-		throw std::runtime_error(std::format("plan {}: storage_mbs and storage_ms 0 or more", path));
+	if (p.dev.storage.mbs < 0 || p.dev.storage.ms < 0 || p.dev.storage.gb < 0)
+		throw std::runtime_error(std::format("plan {}: storage_mbs, storage_ms and storage_gb 0 or more", path));
 	if (!(p.dilation >= 1) || (p.dilation != 1 && !p.log_t0))
 		throw std::runtime_error(std::format("plan {}: a dilation of 1 or more, and with log_t0 (the device's clock is the host's from then)", path));
 	p.layout = block_layout(G, P, N, store);
@@ -228,6 +230,7 @@ std::vector<std::string> device_lines(const device::DeviceFacts &d, double host_
 	}
 	out.push_back(std::format("storage_mbs {:g}", d.storage.mbs));
 	out.push_back(std::format("storage_ms {:g}", d.storage.ms));
+	out.push_back(std::format("storage_gb {:g}", d.storage.gb));
 	device::SocketLimits sock = d.sock;
 	if (!sock.said()) {	// the machine's own
 		auto limit = [](const char *k) {

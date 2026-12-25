@@ -3,8 +3,9 @@
 The items are the planning's (planning/budget.h; the protocol's own in protocol/memory.cpp, an item a function): the
 weights, the KV cache, the values kept and in flight (K + J steps of them), the graphs, the network, the checkpoints in
 memory (L (C + 3) B), what a node makes for others and what waits for its link up, its tables that grow with the nodes,
-the scratch, the rest of the process, the page tables. The plan takes the steps in flight that fit with one kept, then
-the steps kept that fit. Here, the plan's numbers of the profile's layout: a node of the heaviest stage.
+the ranges it pulls into its storage, the scratch, the rest of the process, the page tables. The plan takes the steps in
+flight that fit with one kept, then the steps kept that fit. Here, the plan's numbers of the profile's layout: a node of
+the heaviest stage.
 """
 
 from . import facts
@@ -31,8 +32,9 @@ def main():
         facts.say(f"in_flight_kept_{N}", f"{p.in_flight}/{p.kept}", "what the plan gives of J 24, K 7")
         h = p.heaviest()
         facts.say(f"tables_{N}_mib", f"{h['nodes']:.2f}", "the tables that grow with the nodes")
-        facts.say(f"network_{N}_mib", f"{h['network']:.2f}", "the network: the sockets' buffers and the weights pulled")
+        facts.say(f"network_{N}_mib", f"{h['network']:.2f}", "the network: the sockets' buffers")
     h = facts.plan().heaviest()
+    facts.say("pulled_mib", f"{h['pulled']:.2f}", "the ranges pulled into the storage, on their way and to be written")
     facts.say("checkpoints_mib", f"{h['checkpoints']:.2f}", "the checkpoints in memory")
     facts.say("serving_mib", f"{h['serving']:.2f}", "what a node makes for others and what waits for its link up")
     old = facts.plan(sets=("steps_in_flight=24", "retention_steps=7"), mem_mb=BIG).heaviest()

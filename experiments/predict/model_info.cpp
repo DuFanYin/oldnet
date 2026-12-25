@@ -117,8 +117,9 @@ static double token_ms(const Hparams &hp, const ModelBudget &b, int P, const Spe
 // added, a token); what a stage hands on (with several nodes a layer, but the handoff's sum), a partial sum of the
 // handoff, the head's input; by stage, a checkpoint's bytes whatever its positions (the recurrent layers' state, the PLE
 // history, the head) and those each position adds (KvCache::saved_bytes); a shard's load from the device's storage and
-// its bytes there (what a node pulls of the nodes that hold it), the heaviest stage's weights; the tables' rows a token.
-// The process's memory is not modelled: a run of it watches none
+// its bytes there (what a node pulls of the nodes that hold it), the heaviest stage's weights; the tables a stage reads
+// as a storage holds them, pulled alike, the most of a stage's; the tables' rows a token. The process's memory is not
+// modelled: a run of it watches none
 static void sim_profile(const GgufModel &g, const Hparams &hp, const ModelBudget &b, const Layout &l, const device::NetworkSpec &net,
 			const Settings &set, const device::DeviceSpec &dev)
 {
@@ -129,7 +130,7 @@ static void sim_profile(const GgufModel &g, const Hparams &hp, const ModelBudget
 	std::println("stages {}", l.G);
 	std::string ms;
 	double most = 0;
-	uint64_t held = 0;
+	uint64_t held = 0, tables = 0;
 	std::string fixed, position;
 	for (const NodeBudget &n : b.node) {
 		const double t = read_ms(v, n.stage.read - c.head_rows.read);
@@ -145,6 +146,7 @@ static void sim_profile(const GgufModel &g, const Hparams &hp, const ModelBudget
 		fixed += std::format("{}{}", fixed.empty() ? "" : ",", none);
 		position += std::format("{}{}", position.empty() ? "" : ",", (kv.saved_bytes(n_ctx) - none) / (size_t)n_ctx);
 		held = std::max(held, n.stage.held);
+		tables = std::max(tables, n.stage.tables);
 	}
 	std::println("stage_ms {}", ms);
 	std::println("step_ms {:.3f}", most);
@@ -152,7 +154,7 @@ static void sim_profile(const GgufModel &g, const Hparams &hp, const ModelBudget
 	std::println("hidden_bytes {}\nhanded_bytes {}\npartial_bytes {}\nhead_in_bytes {}\nvocab {}", c.hand_token, c.hand_token,
 		     c.handoff_token, c.embd_token, hp.n_vocab);
 	std::println("checkpoint_bytes {}\ncheckpoint_position_bytes {}", fixed, position);
-	std::println("load_ms {:.0f}\nshard_mb {:.3f}", dev.storage.ns(1, held) / 1e6, held / 1e6);
+	std::println("load_ms {:.0f}\nshard_mb {:.3f}\ntables_mb {:.3f}", dev.storage.ns(1, held) / 1e6, held / 1e6, tables / 1e6);
 	// a token's rows of each table, a read a row (the PLE table's ple_heads), and the tokens before a step's its PLE rows are of
 	std::println("rows_embd 1\nrow_embd_bytes {}\nrows_ple {}\nrow_ple_bytes {}\nrows_history {}", c.rows_raw_embd,
 		     c.rows_raw_ple ? hp.ple_heads : 0, c.rows_raw_ple ? c.rows_raw_ple / (uint64_t)hp.ple_heads : 0, hp.ple_ngram - 1);
@@ -160,16 +162,17 @@ static void sim_profile(const GgufModel &g, const Hparams &hp, const ModelBudget
 
 // one line a stage of a layout's budget: G P g first last, then in bytes its weights, the routed experts of them,
 // KV cache, values kept, in flight, graphs, network, checkpoints, what it makes for others and what waits for its link
-// up, the tables that grow with the nodes, scratch, fixed, page tables, the load's buffers, fixed loading, the page
+// up, the tables that grow with the nodes, what it pulls into its storage, scratch, fixed, page tables, the load's
+// buffers, fixed loading, the page
 // tables loading, running, loading, peak, what a token reads, the tables stored; and the steps in flight and kept the
 // layout's budget is for (with --memory: what fits)
 static void stage_lines(const ModelBudget &b, int G, int P)
 {
 	for (const NodeBudget &n : b.node) {
-		const uint64_t load_pages = n.loading() - n.stage.held - n.stage.load_bytes() - n.network - n.tables - fixed_loading;
+		const uint64_t load_pages = n.loading() - n.stage.held - n.stage.load_bytes() - n.network - n.tables - n.pulled - fixed_loading;
 		std::print("stage {} {} {} {} {}", G, P, n.g, n.first, n.last);
 		for (uint64_t x : { n.stage.held, n.stage.experts, n.stage.kv_cache, n.values_kept, n.values_in_flight, n.graphs,
-				    n.network, n.checkpoints, n.serving, n.tables, n.stage.scratch, fixed_running, n.pages(), n.stage.load_bytes(),
+				    n.network, n.checkpoints, n.serving, n.tables, n.pulled, n.stage.scratch, fixed_running, n.pages(), n.stage.load_bytes(),
 				    fixed_loading, load_pages, n.running(), n.loading(), n.peak(), n.stage.read, n.stage.tables,
 				    (uint64_t)b.steps_in_flight, (uint64_t)b.retention_steps })
 			std::print(" {}", x);

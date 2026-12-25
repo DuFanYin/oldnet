@@ -40,9 +40,8 @@ std::string buf_over(const char *what, int64_t asked, int64_t limit, const char 
 std::string bufs_over(const UdpBuffers &b);
 
 // What the network takes at most on a node whose UDP sockets ask udp: the sockets' buffers as the kernel counts
-// them (twice what is asked of it), the datagrams held until the core has sent them, and a shard's weights it pulls into
-// its storage, as many ranges coming as its link down takes at once (Link::givers_at_once) and as many waiting to be
-// written (Settings::range_kb). Each is the same at any scale
-uint64_t network_bound(const UdpBuffers &udp, const protocol::Settings &set);
+// them (twice what is asked of it) and the datagrams held until the core has sent them. The ranges a node pulls into its
+// storage are not the network's: the node's residence says them (Residence::held_most)
+uint64_t network_bound(const UdpBuffers &udp);
 
 }	// namespace planning

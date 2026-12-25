@@ -278,7 +278,7 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
              f"threads {a.threads}", f"storage_mbs {a.storage_mbs:g}",
              f"storage_ms {a.storage_ms:g}", f"set chunk_len {a.chunk_len}",
              f"log_t0 {log_t0}", f"graph_cap {a.graph_cap or 'none'}",
-             a.device["socket_max"],
+             a.device["socket_max"], a.device["storage_gb"],
              f"link_up_mbit {a.up_mbit:g}", f"link_down_mbit {a.down_mbit:g}",
              f"link_delay_ms {a.delay_ms if a.emulate else 0:g}",     # on the host, none
              f"link_jitter_ms {a.jitter_ms if a.emulate else 0:g}",

@@ -15,8 +15,8 @@
 
 namespace protocol {
 
-// the ranges of shards' weights a node holds read for others at once (Give::ranges_most reckons them): the others asked
-// wait, each read as one of these is asked for no more
+// the ranges of shards' weights a node holds read for others at once (Give::ranges_most reckons them, and one more read
+// as only one more copy: WeightsExchange::make): the others asked wait, each read as one of these is asked for no more
 constexpr size_t ranges_read_most = 2;
 
 // What it is to make or read for others, by name: the head's part of a stage before the last, the tables' rows, a
@@ -26,6 +26,7 @@ struct Job {
 	bool making = false;	// it is being read of its storage
 	uint64_t used = 0;	// when it was last asked for
 	int32_t from = -1;	// who asked, who holds what it is made of
+	bool spare = false;	// only one more copy for all who asked (Giving::spare): read when no other waits
 };
 // an ask for what it lacks and makes (will_have), answered once it holds it (made or read), or dropped three poll
 // periods after it was last said (Timing::asks_kept_for) or once it makes it no more: the window asked and when
@@ -33,6 +34,7 @@ struct Awaited {
 	uint32_t off = 0, len = 0;
 	uint64_t at = 0;
 	uint64_t echo = 0;	// the asker's echo in the ask
+	bool spare = false;	// what it asks is only one more copy for it (Giving::spare)
 };
 // What others ask of it. What goes of it by time alone (a job or a value made, a timeout after it was last
 // asked for; an ask kept, three poll periods after it was last said) is looked for when the earliest of them may have gone, not each time: by a time none was used
@@ -102,8 +104,8 @@ struct Give {
 		const uint64_t C = (uint64_t)std::max(tokens, 1), steps = (uint64_t)std::max(t.retention_steps + t.steps_in_flight, 1);
 		return steps * (8 + value_held) + (uint64_t)layout.table_stages.size() * steps * (C * b.rows_for_others + value_held) + checkpoint + value_held;
 	}
-	// ... and of the process: the ranges of shards' weights read for others
-	static uint64_t ranges_most(const Terms &t) { return ranges_read_most * (t.range_bytes + value_held); }
+	// ... and of the process: the ranges of shards' weights read for others, and the one read as one more copy
+	static uint64_t ranges_most(const Terms &t) { return (ranges_read_most + 1) * (t.range_bytes + value_held); }
 };
 
 }	// namespace protocol

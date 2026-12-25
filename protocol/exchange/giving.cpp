@@ -11,29 +11,35 @@ namespace protocol {
 // An ask: given, if the owner holds what is asked; else what it makes or reads for who asks is begun (make_for), and
 // the ask is kept where asks are (Switches::asks_kept) if the owner is to have what is asked. Asked only if it holds it
 // (Ask::ready): nothing kept of the ask, nothing made for it
-void Giving::answer(Owner &o, const Ask &a, int32_t from, uint64_t echo) const
+void Giving::answer(Owner &o, const Ask &a, int32_t from, uint64_t echo, int32_t shard) const
 {
+	const bool more = spare(a.name, shard);
 	const Values::Bytes b = o.to_give(a.name);
 	if (!b && a.ready)
 		return;
 	if (!b) {
-		make_for(o, a.name, from);
+		make_for(o, a.name, from, more);
 		if (switches.asks_kept && o.will_have(a.name))
-			o.out.keep(a.name, from, Awaited{ a.off, a.len, now, echo });
+			o.out.keep(a.name, from, Awaited{ a.off, a.len, now, echo, more });
 		return;
 	}
-	o.asked(a.name, now);
-	up.give(from, a, b, echo, now, ev.link(from));
+	o.asked(a.name, now, more);
+	up.give(from, a, b, echo, now, ev.link(from), more);
 }
 
-// what the owner makes or reads for who asks is a job of its: asked again, it is asked for still
-void Giving::make_for(Owner &o, const Name &n, int32_t from) const
+// what the owner makes or reads for who asks is a job of its: asked again, it is asked for still, and only one more
+// copy while it is that for all who asked
+void Giving::make_for(Owner &o, const Name &n, int32_t from, bool spare) const
 {
 	Give &g = o.out;
-	if (auto it = g.jobs.find(n); it != g.jobs.end())
+	if (auto it = g.jobs.find(n); it != g.jobs.end()) {
 		it->second.used = now;
-	else if (o.makes_on_demand(n)) {
-		g.jobs[n] = Job{ false, now, from };
+		if (it->second.spare && !spare) {
+			it->second.spare = false;
+			g.jobs_changed++;
+		}
+	} else if (o.makes_on_demand(n)) {
+		g.jobs[n] = Job{ false, now, from, spare };
 		g.jobs_changed++;
 		g.used(now);
 	}
@@ -86,7 +92,7 @@ std::set<int32_t> Giving::kept(Owner &o, const std::vector<Name> &held_changed) 
 		const Values::Bytes b = o.to_give(n);
 		const bool keep = b || o.will_have(n);
 		if (b && !dry)
-			o.asked(n, now);
+			o.asked(n, now, std::all_of(it->second.begin(), it->second.end(), [](const auto &a) { return a.second.spare; }));
 		bool any = false;
 		for (auto a = it->second.begin(); a != it->second.end();)
 			if (b || !keep || now - a->second.at > times.asks_kept_for()) {
@@ -94,7 +100,7 @@ std::set<int32_t> Giving::kept(Owner &o, const std::vector<Name> &held_changed) 
 				if (dry)
 					break;
 				if (b)
-					up.give(a->first, Ask{ n, a->second.off, a->second.len }, b, a->second.echo, now, ev.link(a->first));
+					up.give(a->first, Ask{ n, a->second.off, a->second.len }, b, a->second.echo, now, ev.link(a->first), a->second.spare);
 				else if (!keep)
 					no_more.insert(a->first);
 				a = it->second.erase(a);
