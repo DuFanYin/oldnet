@@ -3,7 +3,7 @@
 //
 //   simulate [options] [--fault SPEC]...   one run; a line of key=value pairs, "simulation-result: ..."
 //   simulate --suite                       the scenarios, each with its prediction, and the checks broken on purpose
-//   simulate --random N [--first SEED] [--hard] [--long] [--csever] [--deleg] [--prefill] [--oneway] [--wipes] [--each]
+//   simulate --random N [--first SEED] [--hard] [--long] [--prefill] [--chunks] [--each]
 //                                          N runs with faults drawn from the seeds
 //
 // docs/simulation/running.md lists the options; faults.cpp the faults; oracle/oracle.cpp (Oracle::verify) the checks.

@@ -47,6 +47,7 @@ struct Scenario {
 	bool rows_remote = false;	// a node of stage 0 has a step's rows from another node (it does not hold the tables)
 	int admissions = -1;		// requests admitted into a lane (-1: each once; -2: not predicted)
 	int completed = -1;		// checkpoints completed, of every request (-1: not predicted)
+	double made_by = 0;		// the last token made by then, whoever is there to take it; s of the run (0: not predicted)
 };
 
 int suite(const SimulateOptions &base)
@@ -225,6 +226,23 @@ int suite(const SimulateOptions &base)
 		// the third
 		{ "u9 a node cut off while its lane goes to the next request but one",
 		  { "--requests", "3", "--fault", "cut:4@40-125" }, { 0 }, 0, 1, 0, "all done, nothing recomputed, nothing left on node 4" },
+		// the first request's requester goes away in its midst, for good: taken as absent, its lane goes to the second, and
+		// what the nodes kept of the first goes as they are told of the second (Oracle::let_go)
+		{ "v1 a requester gone, another waiting for its lane",
+		  { "--requests", "2", "--every", "5", "--fault", "kill:r0@10" }, { 0 }, 0, 1, 0,
+		  "the second request into the first one's lane, and done; nothing left of the first", nullptr, false, 2 },
+		// ... stopped for longer than a timeout, it finds another in its lane as it runs again, and waits
+		{ "v2 a requester stopped for 10 s, another waiting for its lane",
+		  { "--requests", "2", "--every", "5", "--fault", "stop:r0@10-20" }, { 0 }, 0, 1, 0,
+		  "both done: the first admitted again with the tokens it had, three admissions", nullptr, false, 3 },
+		{ "v3 the same, two lanes",
+		  { "--requests", "2", "--every", "5", "--set", "requests_at_once=2", "--fault", "stop:r0@10-20" }, { 0 }, 0, 1, 0,
+		  "both done, each admitted once: the first takes the tokens made meanwhile as it runs again" },
+		// ... the only one, stopped while a shard is lost: the nodes wait for it in nothing. They find the shard lost, send
+		// a node there, begin the attempt and make every token, to the last; it takes them as it runs again
+		{ "v4 the requester stopped while a shard is lost and the rest computed",
+		  { "--n-gen", "16", "--set", "retention_steps=2", "--fault", "stop:r0@6-50", "--fault", "kill:4,13@8" }, { 1 }, 1, 1, 0,
+		  "one recomputation, one move, and the last token made before the requester runs again at 50 s", nullptr, false, -1, -1, 50 },
 		// A storage wiped holds nothing: no checkpoint, no shard's weights, no tables. Its node says so of it (Self::storage)
 		// and pulls its shard's weights again of a node whose storage holds them, then the tables the layout has it
 		// hold. Node 4, back at 12 s, pulls shard 4 while node 13 goes on
@@ -241,6 +259,12 @@ int suite(const SimulateOptions &base)
 		{ "w3 five of a block's six storages wiped: all pull of the one left",
 		  { "--set", "retention_steps=64", "--fault", "wipe:6,7,8,15,16@5-8" }, { 0 }, 0, 1, 0,
 		  "done, nothing recomputed: the weights of shards 6 to 8 come of node 17" },
+		// both nodes of shard 4 lose their KV caches; the coordinator sees the shard stalled and asks what each storage
+		// holds, and both storages, which said they hold step 2's checkpoint of it, are wiped before it begins the
+		// attempt, from step 2, a poll period after it asked: so late that its polls, which go round the nodes meanwhile, do
+		// not come to them again. Nobody can start there: a second attempt, from the start. The wipe counts as after the
+		// first (Oracle::start_gone)
+		    "--fault", "wipe:mates@before-recompute+0.9-0.92" }, { 2 }, 0, 1, 0,
 	};
 	// The real number of shards, 5% of datagrams lost, a hundred shards down to one node and shard 5 lost: the
 	// coordinator wishes a node onto it; 8 steps, every value kept: no recomputation. (The coordinator's node, the first
@@ -307,15 +331,18 @@ int suite(const SimulateOptions &base)
 			miss += std::format(" admissions {} (predicted {})", r.admissions, want);
 		if (s.completed >= 0 && r.checkpoints_completed != (uint64_t)s.completed)
 			miss += std::format(" checkpoints completed {} (predicted {})", r.checkpoints_completed, s.completed);
+		if (s.made_by > 0 && !(r.made > 0 && r.made < s.made_by))
+			miss += std::format(" the last token made at {:.1f} s (predicted before {:.1f})", r.made, s.made_by);
 		if (!r.done)
 			miss += " not done";
 		if (!r.ok)
 			miss += " problems";
 		std::println("{:<62} {}", s.name, miss.empty() ? "as predicted" : "MISSED:" + miss);
 		std::println("      measured: done {:d}, pause {:.2f} s, first {:.2f} s, total {:.2f} s, recomputations {}, moves {}, take-overs {}, "
-			     "checkpoints completed {}{}",
+			     "checkpoints completed {}{}{}",
 			     r.done, r.pause, r.first, r.total, r.recomputations, r.moves, r.take_overs, r.checkpoints_completed,
-			     r.rows_remote ? std::format(", rows from another node in {} steps", r.rows_remote) : "");
+			     r.rows_remote ? std::format(", rows from another node in {} steps", r.rows_remote) : "",
+			     s.made_by > 0 ? std::format(", the last token made at {:.2f} s", r.made) : "");
 		std::println("      predicted: {}", s.says);
 		for (const std::string &p : r.problems)
 			std::println("      PROBLEM: {}", p);

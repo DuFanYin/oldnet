@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <format>
+#include <tuple>
 #include <utility>
 
 #include "simulator/cluster/fake_model.h"
@@ -101,10 +102,24 @@ void SimulatedCluster::start_requester(int i)
 	SimulatedRequester &q = requesters[(size_t)i];
 	if (world.frozen || q.started)
 		return;
+	if (q.power == Power::off) {
+		requester_ends(i);
+		return;
+	}
 	q.started = true;
 	log(std::format("simulation: requester {} starts request {}", world.layout.N + i, i + 1));
 	q.r->start(world.queue.now);
+	moments.asks();
 	world.queue.push(world.queue.now, EventKind::requester_tick, i);
+}
+
+void SimulatedCluster::requester_ends(int i)
+{
+	if ((size_t)i + 1 >= requesters.size())
+		return;
+	const SimulatedRequester &next = requesters[(size_t)i + 1];
+	if (!next.started && next.gap)
+		world.queue.at(std::max(next.t_start, world.queue.now + *next.gap), [this, k = i + 1] { start_requester(k); });
 }
 
 void SimulatedCluster::dispatch(Event &e)
@@ -123,15 +138,15 @@ void SimulatedCluster::dispatch(Event &e)
 		nodes[(size_t)e.a].machine.on_core_turn(e.b);
 		break;
 	case EventKind::requester_tick: {
-		Requester &r = *requesters[(size_t)e.a].r;
+		SimulatedRequester &q = requesters[(size_t)e.a];
+		if (q.power == Power::off)
+			break;
 		world.mix(0xc1 ^ (uint64_t)e.a);
-		r.tick(world.queue.now);
-		if (r.done() && (size_t)e.a + 1 < requesters.size()) {	// the next request, in its turn
-			const SimulatedRequester &next = requesters[(size_t)e.a + 1];
-			if (!next.started && next.gap)
-				world.queue.at(std::max(next.t_start, world.queue.now + *next.gap), [this, k = e.a + 1] { start_requester(k); });
-		}
-		world.queue.push(world.queue.now + r.tick_ns(), EventKind::requester_tick, e.a);
+		if (q.power == Power::up)
+			q.r->tick(world.queue.now);
+		if (q.r->done())
+			requester_ends(e.a);
+		world.queue.push(world.queue.now + q.r->tick_ns(), EventKind::requester_tick, e.a);
 		break;
 	}
 	default:
@@ -184,19 +199,28 @@ void SimulatedCluster::learn(int node, int requester)
 }
 
 // the one way into a process: a requester's at once; a node's in its turn of the device's core; a stopped node's kernel
-// holds it until the node runs again
+// holds it until the node runs again, unless that is frozen too
 void SimulatedCluster::take(int to, int from, std::vector<char> &&d)
 {
 	delivered++;
 	bytes += d.size();
 	if (!net.is_node(to)) {
 		world.mix((uint64_t)to << 32 ^ (uint64_t)(uint32_t)from << 8 ^ d.size());
-		requesters[(size_t)(to - world.layout.N)].r->message(world.queue.now, from, std::move(d));
+		SimulatedRequester &q = requester(to);
+		if (q.power == Power::stopped) {
+			q.held.emplace_back(from, std::move(d));
+			return;
+		}
+		Requester &r = *q.r;
+		const size_t had = r.tokens().out().size();
+		r.message(world.queue.now, from, std::move(d));
+		moments.tokens(had, r.tokens().out().size(), (size_t)r.request().n_gen);
 		return;
 	}
 	SimulatedNode &nd = nodes[(size_t)to];
 	if (nd.machine.power == Power::stopped) {
-		nd.machine.held.emplace_back(from, std::move(d));
+		if (!nd.machine.frozen)
+			nd.machine.held.emplace_back(from, std::move(d));
 		return;
 	}
 	nd.machine.to_protocol(Machine::Pending{ Machine::Input::message, from, std::move(d), {} });
@@ -265,6 +289,18 @@ void SimulatedCluster::mem_tick()
 
 void SimulatedCluster::power_off(int n)
 {
+	if (!net.is_node(n)) {
+		SimulatedRequester &q = requester(n);
+		if (q.power == Power::off)
+			return;
+		q.power = Power::off;
+		q.held.clear();
+		last_fault = world.queue.now;
+		log(std::format("simulation: requester {} gone", n));
+		if (q.started)
+			requester_ends(n - world.layout.N);
+		return;
+	}
 	SimulatedNode &nd = nodes[(size_t)n];
 	if (nd.machine.power == Power::off)
 		return;
@@ -286,31 +322,76 @@ void SimulatedCluster::restart(int n, bool wiped)
 {
 	if (nodes[(size_t)n].machine.power != Power::off)
 		return;
+	nodes[(size_t)n].machine.back = false;
 	last_fault = world.queue.now;
 	log(std::format("simulation: node {} restarts{}", n, wiped ? ", its storage wiped" : ""));
-	if (wiped) {
-		storages_wiped++;
-		nodes[(size_t)n].machine.incarnation = 0;
-		nodes[(size_t)n].store.flash.clear();
-		nodes[(size_t)n].store.shards.clear();
-		nodes[(size_t)n].store.tables.clear();
-	}
 	start_node(n);
 }
 
-void SimulatedCluster::stop(int n)
+void SimulatedCluster::wipe(int n)
 {
-	if (nodes[(size_t)n].machine.power != Power::up)
+	SimulatedNode &nd = nodes[(size_t)n];
+	storages_wiped++;
+	last_wipe = world.queue.now;
+	nd.machine.incarnation = 0;
+	nd.store.flash.clear();
+	nd.store.shards.clear();
+	nd.store.tables.clear();
+}
+
+bool SimulatedCluster::can_lose(const std::set<int> &xs, Loss loss)
+{
+	std::set<int> there;
+	for (int x = 0; x < world.layout.N; x++)
+		if (comes_back(x) && !(loss == Loss::node && xs.count(x)))
+			there.insert(x);
+	if (loss == Loss::node)
+		return feasible(there);
+	std::vector<std::pair<int, std::pair<std::set<int>, std::set<int>>>> held;	// what the storages have now: put back
+	for (int x : xs)
+		if (net.is_node(x)) {
+			FakeStorage &s = nodes[(size_t)x].store;
+			held.push_back({ x, { s.shards, s.tables } });
+			for (int q : loss == Loss::storage ? held.back().second.first : s.shards_unwritten)
+				s.shards.erase(q);
+			for (int g : loss == Loss::storage ? held.back().second.second : s.tables_unwritten)
+				s.tables.erase(g);
+		}
+	const bool ok = feasible(there);
+	for (auto &[x, had] : held)
+		std::tie(nodes[(size_t)x].store.shards, nodes[(size_t)x].store.tables) = std::move(had);
+	return ok;
+}
+
+void SimulatedCluster::stop(int n, bool frozen)
+{
+	Power &power = net.is_node(n) ? nodes[(size_t)n].machine.power : requester(n).power;
+	if (power != Power::up)
 		return;
-	nodes[(size_t)n].machine.power = Power::stopped;
-	stopped_at[(size_t)n] = world.queue.now;
+	power = Power::stopped;
+	if (net.is_node(n)) {
+		nodes[(size_t)n].machine.frozen = frozen;
+		stopped_at[(size_t)n] = world.queue.now;
+	}
 	last_fault = world.queue.now;
-	log("simulation: node " + std::to_string(n) + " stopped");
+	log(std::format("simulation: {} {} stopped{}", net.is_node(n) ? "node" : "requester", n, frozen ? ", its kernel too" : ""));
 	net_changed();
 }
 
 void SimulatedCluster::resume(int n)
 {
+	if (!net.is_node(n)) {
+		SimulatedRequester &q = requester(n);
+		if (q.power != Power::stopped)
+			return;
+		q.power = Power::up;
+		last_fault = world.queue.now;
+		log(std::format("simulation: requester {} runs again", n));
+		for (auto &[from, d] : std::exchange(q.held, {}))
+			take(n, from, std::move(d));
+		net_changed();
+		return;
+	}
 	SimulatedNode &nd = nodes[(size_t)n];
 	if (nd.machine.power != Power::stopped)
 		return;
@@ -329,9 +410,9 @@ void SimulatedCluster::resume(int n)
 	net_changed();
 }
 
-int SimulatedCluster::add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway)
+int SimulatedCluster::add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway, bool for_good)
 {
-	const int id = net.add_cut(a, b, oneway);
+	const int id = net.add_cut(a, b, oneway, for_good);
 	last_fault = world.queue.now;
 	net_changed();
 	return id;
@@ -363,7 +444,7 @@ void SimulatedCluster::second()
 	}
 }
 
-// after each input of node n's process: the watcher told what it was before it
+// after each input of node n's process: what it was before it told to the watcher, and to who sees the moments in it
 void SimulatedCluster::after_event(Machine &m)
 {
 	if (!m.node)
@@ -373,7 +454,9 @@ void SimulatedCluster::after_event(Machine &m)
 		Machine::Outside o(m);
 		watcher->after(m.id, before[n]);
 	}
-	before[n] = NodeSays(*m.node);
+	NodeSays now(*m.node);
+	moments.node(m.id, before[n], now);
+	before[n] = std::move(now);
 }
 
 }	// namespace simulator

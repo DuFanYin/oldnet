@@ -126,7 +126,7 @@ planning::Conditions conditions_of(const SimulateOptions &o, const Layout &layou
 
 // The simulation of a run: its nodes, its requesters, its faults on the queue (run attaches the oracle). All of it here:
 // the same seed, the same run.
-std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed, double *last_fault, bool *bad)
+std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed, bool *bad)
 {
 	const Layout layout = layout_of(o);
 	const Settings set = settings_of(o, layout);
@@ -144,20 +144,19 @@ std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed,
 			prompt[(size_t)i] = (int32_t)(mix64(1000 + (uint64_t)k, (uint64_t)i) % (uint64_t)o.host.model.vocab);
 		sim->add_requester(prompt, o.n_gen, o.start + (o.every >= 0 ? k * o.every : 0), o.every >= 0 ? -1 : o.stagger);
 	}
-	double last = 0;
+	sim->feasible = [truth = GroundTruth(*sim)](const std::set<int> &nodes) { return truth.feasible(nodes); };
 	for (const std::string &f : o.faults)
-		if (!schedule(sim.get(), f, last) && bad)
+		if (!schedule(sim.get(), f) && bad)
 			*bad = true;
-	if (last_fault)
-		*last_fault = last;
 	return sim;
 }
 
 // The longest a run may take: generous, from the run's facts. Each request's steps six times over, a step through every
 // stage (its compute, a trip for each all-reduce it waits at and one for its hand-on: the link's delay, its jitter
 // twice, an ask again and two ticks) and the head's; the gap before it. Each fault: two failure timeouts, a shard
-// loaded (read, and pulled at a fifth of the slower link) and a checkpoint's steps again. From the last fault's time
-static uint64_t longest(const SimulateOptions &o, const SimulatedCluster &sim, double last)
+// loaded (read, and pulled at a fifth of the slower link) and a checkpoint's steps again. From the last fault's time (later
+// as one aimed at a moment comes to be due)
+static uint64_t longest(const SimulateOptions &o, const SimulatedCluster &sim)
 {
 	const World &w = sim.world;
 	const double trip = (o.net.delay_ms + 2 * o.net.jitter_ms + w.set.ask_again_ms + 2 * w.set.tick_ms) / 1e3;
@@ -174,7 +173,7 @@ static uint64_t longest(const SimulateOptions &o, const SimulatedCluster &sim, d
 	}
 	const int32_t again = w.set.checkpoint_every > 0 ? std::min(steps, w.set.checkpoint_every) : steps;
 	s += (double)o.faults.size() * (2 * w.set.failure_timeout_ms / 1e3 + load + again * step);
-	return s_ns(last + s);
+	return sim.faults_until + s_ns(s);
 }
 
 // The protocol's own work (Machine::Work), on its line: of each device, its cycles on its core (a host core at the
@@ -579,7 +578,6 @@ static void account(const SimulatedCluster &sim, const Sent &sent)
 RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 {
 	RunResult r;
-	double last = 0;
 	bool bad = false;
 	if (print && o.data) {	// what the plan decides, before anything runs (one that does not fit: build says why)
 		const Settings set = wanted(o);
@@ -591,13 +589,15 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 				     fit.steps_in_flight, set.steps_in_flight, fit.retention_steps, set.retention_steps, fit.checkpoint_every,
 				     set.checkpoint_every, b.memory / 1048576.0, b.heaviest().g, b.heaviest().peak() / 1048576.0);
 	}
-	std::unique_ptr<SimulatedCluster> built = build(o, seed, &last, &bad);
+	std::unique_ptr<SimulatedCluster> built = build(o, seed, &bad);
 	SimulatedCluster &sim = *built;
 	if (bad) {
 		r.problems.push_back("bad fault spec");
 		return r;
 	}
 	sim.world.verbose = o.verbose && print;
+	if (o.moments)
+		sim.moments.each = [&sim](const Moment &m) { sim.world.note(m.str()); };
 	sim.world.account = o.account && print;
 	Sent sent;
 	const protocol::Graph graph(sim.world.layout, protocol::terms_of(sim.world.set, sim.world.shape));
@@ -686,23 +686,26 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		other.set.attempts_most = attempts;
 		return build(other, seed, nullptr, nullptr);
 	});
+			return build(other, seed);
 	sim.watcher = &oracle;
-	const uint64_t limit = o.seconds > 0 ? s_ns(o.seconds) : longest(o, sim, last);
-	// it ends once every request is done, looked at every tick
+	const auto limit = [&] { return o.seconds > 0 ? s_ns(o.seconds) : longest(o, sim); };
+	// it ends once every request is done, or its requester gone, looked at every tick
 	const uint64_t tick = ms_ns(sim.world.set.tick_ms);
 	uint64_t next = 0;
 	auto all_done = [&] {
 		for (const auto &[k, ref] : sim.world.refs)
-			if (const Requester *q = sim.requester_of(k); !q || !q->done())
+			if (const Requester *q = sim.requester_of(k); !q || (!q->done() && sim.alive(q->id)))
 				return false;
 		return true;
 	};
-	sim.run_until(limit, [&] {
-		if (sim.world.queue.now < next)
-			return false;
-		next = sim.world.queue.now + tick;
-		return all_done();
-	});
+	do {
+		sim.run_until(limit(), [&] {
+			if (sim.world.queue.now < next)
+				return false;
+			next = sim.world.queue.now + tick;
+			return all_done();
+		});
+	} while (!all_done() && sim.world.queue.now < limit());
 	r.done = all_done();
 	r.problems = oracle.verify();
 	r.ok = r.problems.empty();
@@ -714,6 +717,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	r.moves = c.moves;
 	r.take_overs = c.take_overs;
 	r.needless = oracle.needless.size();
+	for (const auto &[k, at] : oracle.made)
+		r.made = std::max(r.made, at / 1e9);
 	r.admissions = c.admissions;
 	r.checkpoints_completed = c.checkpoints_completed;
 	r.rows_remote = sim.world.rows_remote;
@@ -741,11 +746,16 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		account(sim, sent);
 	if (o.protocol_cost >= 0)
 		protocol_cost(sim, o.protocol_cost, o.faults.empty(), r, print);
-	// two failure timeouts and four polls on from the later of its end and the last fault's (the coordinator tells every
-	// node it reaches that the request is done: one still cut off or stopped is told once it is reached again), every node
-	// that takes part has let every request done go
+	// two failure timeouts and four polls on from its end (the coordinator tells every node it reaches that the request is
+	// done: one still cut off or stopped is told once it is reached again), every node that takes part has let every
+	// request done go; and as long on from the last fault, once another has the role if that took the coordinator: a
+	// timeout to miss it, and one more for the one next in the order, gone with it
 	if (r.done) {
-		sim.run_until(std::max(sim.world.queue.now, s_ns(last)) + 2 * ms_ns(sim.world.set.failure_timeout_ms) + 4 * ms_ns(sim.world.set.poll_ms));
+		const uint64_t timeout = ms_ns(sim.world.set.failure_timeout_ms), poll = ms_ns(sim.world.set.poll_ms), told = 2 * timeout + 4 * poll;
+		const uint64_t end = sim.world.queue.now;
+		const auto until = [&] { return std::max(end + told, sim.faults_until + 2 * (timeout + poll) + told); };
+		while (sim.world.queue.now < until())
+			sim.run_until(until());
 		for (const std::string &s : oracle.let_go()) {
 			r.problems.push_back(s);
 			r.ok = false;
@@ -753,6 +763,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 				std::println("  PROBLEM: {}", s);
 		}
 	}
+	r.feasible = oracle.truth.feasible(oracle.truth.there());	// (every fault that ends has)
+	r.spare = (int)oracle.truth.there().size() - (sim.world.layout.S + 1);
 	return r;
 }
 

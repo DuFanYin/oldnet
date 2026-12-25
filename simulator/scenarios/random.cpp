@@ -1,23 +1,238 @@
-// Runs with faults drawn from the seed (--random N; docs/simulation/scenarios.md). Predicted before any run: every
-// request done with the reference's tokens; after the last fault a request recomputed once at most; no node leaving
-// its shard while what it leaves behind is behind its KV cache, every node of the shard up; nothing of a request kept
-// once it is done (the oracle's checks, oracle.h).
+// Runs with faults drawn from the seed (--random N). Predicted before any run: every request done with the reference's
+// tokens; after the last fault a request recomputed once at most; no node leaving its shard while what it leaves behind
+// is behind its KV cache, every node of the shard up; nothing of a request kept once it is over (the oracle's checks,
+// oracle.h).
 //
-// Each seed also draws the run's switches (datagrams doubled and late, the compute side's answers
-// late and stale ones coming back, a memory bound, packets lost in runs) and the two more kinds of fault
-// (nodes stopped, nodes killed at random), unless the option is given: then it holds for every seed.
+// Each seed draws the run's switches (datagrams doubled and late, the compute side's answers late and stale ones coming
+// back, a memory bound, packets lost for a time, a slow storage, one request or two), unless the option is given: then it
+// holds for every seed. And it draws a few faults, half of them of these two kinds each:
+//   - anywhere: as the requester has its k-th token, k even over the run, its start and what comes after its end, so
+//     that they are as thick at the end of a request as at its start, however long the repairs between take;
+//   - aimed: a decision is drawn, of those that nothing takes back (cluster/moments.h), each as likely; what brings it
+//     about, if nothing does of itself (a shard set back, the coordinator gone ...), anywhere; and a fault in the gap
+//     before it or after it, from a millisecond to a failure timeout, on who decides, on its shard's others, on who
+//     stores what it needs, or on any.
+// What a fault takes away is asked for as it falls: a request can still be computed without it (NODES/feasible, faults.h).
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <format>
 #include <print>
 
-#include "protocol/base/names.h"
 #include "simulator/run.h"
 #include "simulator/scenarios/random.h"
 
 using namespace protocol;
 
 namespace simulator {
+
+namespace {
+
+// what brings a decision about that nothing brings about of itself
+enum class Cause {
+	none,
+	shard_back,		// every node of a shard started again, or gone: its KV caches lost, few values kept
+	shard_gone,		// ... gone
+	coordinator_gone,
+	coordinator_away,	// for longer than a timeout
+	requester_away,		// ... another waiting for its lane
+};
+struct Aim {
+	const char *moment;
+	int most;		// which of them: up to so many
+	Cause cause = Cause::none;
+};
+// (some come once for each node: twenty follow an attempt)
+constexpr Aim aims[] = {
+	{ "before-admit", 2 },
+	{ "after-admit", 2 },
+	{ "before-admit", 2, Cause::requester_away },	// (a lane to be taken back: one waits for it, and who has it is away)
+	{ "after-evict", 1, Cause::requester_away },
+	{ "before-recompute", 2, Cause::shard_back },
+	{ "after-recompute", 2, Cause::shard_back },
+	{ "after-stuck", 3, Cause::shard_back },
+	{ "after-follow", 20, Cause::shard_back },
+	{ "before-leave", 2, Cause::shard_gone },
+	{ "after-leave", 2, Cause::shard_gone },
+	{ "before-take-over", 20, Cause::coordinator_gone },
+	{ "after-take-over", 3, Cause::coordinator_gone },
+	{ "after-step-down", 1, Cause::coordinator_away },
+	{ "after-watermark", 40 },
+	{ "before-checkpoint", 3 },
+	{ "after-checkpoint", 3 },
+	{ "after-drop", 40 },
+	{ "before-done", 2 },
+	{ "after-done", 2 },
+};
+
+struct FaultDraw {
+	SimulateOptions &o;
+	const int S, N;
+	const double timeout;
+	Rng rng;
+
+	FaultDraw(SimulateOptions &o_, uint64_t seed)
+		: o(o_), S(o.G * o.P), N(S * o.replication + o.spares), timeout(o.set.failure_timeout_ms / 1e3), rng(mix64(seed, 0x666c7473))
+	{
+	}
+	int pick(int n) { return (int)(rng.next() % (uint64_t)n); }
+	bool one_in(double n) { return rng.uniform() * n < 1; }
+	double uni(double a, double b) { return a + (b - a) * rng.uniform(); }
+	double octave(double a, double b) { return a * std::pow(b / a, rng.uniform()); }	// each octave as likely
+	int tokens() const { return o.requests * o.n_gen; }
+
+	struct At {
+		std::string moment;
+		double t;
+	};
+	// up to `share` of the run's tokens; past its last, what is after its end
+	At anywhere(double share = 1.1)
+	{
+		const int k = pick(std::max(2, (int)(share * tokens())) + 1);
+		if (k == 0)
+			return { "before-admit", uni(0, 1) };
+		if (k <= tokens())
+			return { std::format("after-token#{}", k), uni(0, 1) };
+		return { std::format("after-done#{}", o.requests), uni(0, 8) };
+	}
+	void fault(const std::string &what, const At &at, double lasts = 0)
+	{
+		o.faults.push_back(lasts > 0 ? std::format("{}@{}+{:.3f}-{:.3f}", what, at.moment, at.t, at.t + lasts)
+					     : std::format("{}@{}+{:.3f}", what, at.moment, at.t));
+	}
+	std::string some(int most) { return std::format("~{}", 1 + pick(std::max(1, most))); }
+	std::string requester() { return std::format("r{}", pick(o.requests)); }
+
+	// one fault on `whom`, of any kind that a node can have
+	void strike(const std::string &whom, const At &at)
+	{
+		const double kind = rng.uniform();
+		if (kind < 0.25)
+			fault("kill:" + whom + "/feasible", at);
+		else if (kind < 0.5)
+			fault("restart:" + whom + "/feasible", at, octave(0.1, 20));
+		else if (kind < 0.65)
+			fault("wipe:" + whom + "/feasible", at, octave(0.1, 20));
+		else if (kind < 0.75)
+			fault("stop:" + whom, at, octave(0.5, 20));
+		else if (kind < 0.8)
+			fault("freeze:" + whom, at, octave(0.5, 20));
+		else
+			cut(whom, at);
+	}
+	// ... or a cut: from everything, or from some others; both ways or one; a requester falls on either side
+	void cut(const std::string &whom, const At &at)
+	{
+		std::string a = whom[0] == '~' ? std::format("~{}", 1 + pick(N / 2)) : whom, b = some(6);
+		if (const bool single = whom == "self" || whom == "mate" || whom == "holder"; single && one_in(8)) {
+			fault("cut:" + a + "/feasible", at);	// for good
+			return;
+		}
+		for (int r = 0; r < o.requests; r++)
+			if (one_in(2))
+				(one_in(2) ? a : b) += std::format(",r{}", r);
+		const double lasts = octave(0.5, 25);
+		if (one_in(2))
+			fault("cut:" + a, at, lasts);
+		else if (one_in(2))
+			fault("cut:" + a + "|" + b, at, lasts);
+		else
+			fault("oneway:" + (one_in(2) ? a + "|" + b : b + "|" + a), at, lasts);
+	}
+	// (it may be away for a while, and comes back: it is none of the nodes that may go for good)
+	void strike_requester(const std::string &r, const At &at, double at_least = 0)
+	{
+		const double lasts = at_least > 0 ? at_least + uni(1, 15) : octave(0.5, 25);
+		if (one_in(2))
+			fault("stop:" + r, at, lasts);
+		else
+			fault("cut:" + r, at, lasts);
+	}
+
+	void somewhere()
+	{
+		const At at = anywhere();
+		const double what = rng.uniform();
+		if (what < 0.15)	// a large part of the nodes at once, down to the fewest that can do
+			fault(std::format("killrand:{:.3f}/feasible", uni(0.3, 1)), at);
+		else if (what < 0.25)
+			strike_requester(requester(), at);
+		else if (what < 0.4)
+			strike("self", at);	// (at a requester's moment: who holds the coordinator's role)
+		else if (what < 0.6)
+			strike(std::format("s{}", pick(S)), at);
+		else
+			strike(some(N / 3), at);
+	}
+	void bring_about(Cause c)
+	{
+		const std::string shard = std::format("s{}", pick(S));
+		const At at = anywhere(0.8);
+		const double away = timeout + uni(1, 10);
+		switch (c) {
+		case Cause::none: break;
+		case Cause::shard_back:
+			if (one_in(2)) {
+				fault("restart:" + shard + "/feasible", at, octave(0.1, 20));
+				break;
+			}
+			[[fallthrough]];
+		case Cause::shard_gone: fault("kill:" + shard + "/feasible", at); break;
+		case Cause::coordinator_gone:
+			if (one_in(2)) {
+				fault("kill:self/feasible", at);
+				break;
+			}
+			[[fallthrough]];
+		case Cause::coordinator_away: fault((one_in(3) ? "stop:self" : one_in(2) ? "freeze:self" : "cut:self"), at, away); break;
+		case Cause::requester_away: strike_requester("r0", anywhere(0.4), timeout); break;
+		}
+	}
+	void aimed(const Aim &a)
+	{
+		bring_about(a.cause);
+		const At at{ std::format("{}#{}", a.moment, 1 + pick(a.most)), octave(0.001, timeout) };
+		const std::string name = a.moment;
+		if ((name.ends_with("admit") || name.ends_with("evict") || name.ends_with("done")) && one_in(4)) {
+			strike_requester(requester(), at);
+			return;
+		}
+		const double who = rng.uniform();
+		strike(who < 0.5 ? "self" : who < 0.6 ? "mates" : who < 0.7 ? "mate" : who < 0.8 ? "holders" : who < 0.9 ? "holder" : some(N / 3), at);
+	}
+
+	void all()
+	{
+		std::vector<const Aim *> which;		// (none: anywhere)
+		const int n = o.longer ? 4 + pick(5) : 2 + pick(3);
+		for (int i = 0; i < n; i++)
+			which.push_back(one_in(2) ? &aims[pick(std::size(aims))] : nullptr);
+		auto wants = [&](Cause c) { return std::any_of(which.begin(), which.end(), [&](const Aim *a) { return a && a->cause == c; }); };
+		// two requests in two seeds of five, one after the other, or the second while the first goes on: into a lane of
+		// its own, or to wait for the one there is
+		const bool two = one_in(2.5), at_once = one_in(2), lanes = one_in(3), waits = wants(Cause::requester_away);
+		if (!o.given.count("requests") && (two || waits)) {
+			o.requests = 2;
+			if (!o.given.count("n-gen"))
+				o.n_gen = o.n_gen * 3 / 5;
+			if (const double every = uni(0, 15); !o.given.count("every") && (at_once || waits))
+				o.every = every;
+			if (!o.given.count("set requests_at_once") && lanes && !waits)
+				o.set.requests_at_once = 2;
+		}
+		// few values kept, in half the seeds: with many, a node sent to a shard that lost its KV caches computes them again
+		// by the values, and no attempt is ever begun
+		if (const bool few = one_in(2); !o.given.count("set retention_steps") && (few || wants(Cause::shard_back)))
+			o.set.retention_steps = 2;
+		for (const Aim *a : which)
+			if (a)
+				aimed(*a);
+			else
+				somewhere();
+	}
+};
+
+}	// namespace
 
 SimulateOptions drawn(const SimulateOptions &base, int seed)
 {
@@ -40,39 +255,17 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 		o.prompt = 256;
 	if (base.chunks && !given("set chunk_len"))	// a value of a chunk: tens of pieces (hidden of 64 tokens)
 		o.set.chunk_len = 64;
-	const int S = o.G * o.P, N = S * o.replication + o.spares;
-	Rng rng((uint64_t)seed + 7777);		// the faults: kills, restarts, cuts
-	Rng sw(mix64((uint64_t)seed, 0x7377));	// the switches and the two more kinds of fault
+	const int N = o.G * o.P * o.replication + o.spares;
+	Rng sw(mix64((uint64_t)seed, 0x7377)), sl(mix64((uint64_t)seed, 0x736c));
 	auto uni = [](Rng &r, double a, double b) { return a + (b - a) * r.uniform(); };
-	auto pick = [&](int n) { return (int)(rng.next() % (uint64_t)n); };
-	auto sample = [&](std::vector<int> from, int k) {
-		std::vector<int> out;
-		while (k-- > 0 && !from.empty()) {
-			const int i = pick((int)from.size());
-			out.push_back(from[i]);
-			from.erase(from.begin() + i);
-		}
-		return out;
-	};
-	auto list = [](const std::vector<int> &v) {
-		std::string s;
-		for (int x : v)
-			s += (s.empty() ? "" : ",") + std::to_string(x);
-		return s;
-	};
-	auto span = [](double a, double b) {
-		return std::format("@{:.3f}-{:.3f}", a, b);
-	};
-	std::vector<int> every(N);
-	for (int i = 0; i < N; i++)
-		every[i] = i;
 	if (base.hard) {
 		if (!given("loss"))
 			o.net.loss = 0.05;
 		if (!given("jitter-ms"))
 			o.net.jitter_ms = 10;
 		if (!given("slow"))
-			o.slow = sample(every, 2);
+			for (int k = 0; k < 2; k++)
+				o.slow.push_back((int)(sl.next() % (uint64_t)N));
 	}
 	// the switches
 	const double p_dup = sw.uniform(), dup = uni(sw, 0.01, 0.1);
@@ -113,112 +306,7 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 	if (!given("own-bytes") && ow.uniform() < 0.5)
 		o.host.model.own_bytes = 512;
 
-	// every shard has a node and a node for the coordinator's role, and every shard a node that stores it, and every
-	// stage's tables one that holds them, whichever `unknown` more nodes go. A node whose storage was wiped stores
-	// nothing (what it pulls again it pulls of one that does)
-	const Layout layout = block_layout(o.G, o.P, N, o.store);
-	std::set<int> dead, wiped;
-	int unknown = 0;		// nodes killed at random: which, not known here
-	auto viable = [&](const std::set<int> &d, int more) {
-		if (N - (int)d.size() - more < S + 1)
-			return false;
-		auto holds = [&](int n) { return !d.count(n) && !wiped.count(n); };
-		for (int q = 0; q < S; q++) {
-			int stored = 0;
-			for (int n = 0; n < N; n++)
-				stored += holds(n) && layout.stores[n].count(q);
-			if (stored <= more)
-				return false;
-		}
-		for (int g : layout.table_stages) {
-			int held = 0;
-			for (int n = 0; n < N; n++)
-				held += holds(n) && layout.holds_tables(n, g);
-			if (held <= more)
-				return false;
-		}
-		return true;
-	};
-	// --deleg: the node that holds the coordinator's role first (the first in the order, told by the requester) cut off
-	// from everything for a while or for good; another takes its role over
-	if (base.deleg && N > S + 1) {
-		const int first = at_order(0, N);
-		const double t1 = uni(rng, 2, 25);
-		std::set<int> d = dead;
-		d.insert(first);
-		if (rng.uniform() < 0.5 || !viable(d, 0))
-			o.faults.push_back(std::format("cut:{}@{:.3f}-{:.3f}", first, t1, t1 + uni(rng, 1, 30)));
-		else {
-			o.faults.push_back(std::format("cut:{}@{:.3f}", first, t1));
-			dead = d;
-		}
-	}
-	double t = base.prefill || base.chunks ? 0.5 : 3.0;
-	const double t0 = t;
-	// nodes killed at random, as many as cannot leave a shard without a node, or without a node that stores it, whichever they
-	// are (drawn first: the kills drawn after are restarts)
-	const bool p_rand = sw.uniform() < 0.2;
-	int k_rand = 1 + (int)(sw.next() % 2);
-	while (k_rand > 0 && !viable(dead, k_rand))
-		k_rand--;
-	if (p_rand && k_rand > 0)
-		unknown = k_rand;
-	const int n_faults = base.longer ? 3 + pick(7) : 1 + pick(3);
-	for (int f = 0; f < n_faults; f++) {
-		t += uni(rng, 0, base.longer ? 15 : 8);
-		const int kind = pick(base.csever ? 6 : 4);	// 0, 1: kill; 2: partition; 3: severing; 4, 5: a requester's
-		if (kind <= 1) {
-			const std::vector<int> ks = sample(every, 1 + pick(N / 3));
-			std::set<int> d = dead;
-			d.insert(ks.begin(), ks.end());
-			if (!viable(d, unknown))
-				continue;
-			const bool back = (base.hard && rng.uniform() < 0.5) || unknown > 0;
-			const double t2 = t + uni(rng, 3, 20);
-			for (int n : ks) {
-				if (dead.count(n))
-					continue;
-				o.faults.push_back(back ? std::format("{}:{}@{:.3f}-{:.3f}", base.wipes ? "wipe" : "restart", n, t, t2)
-							   : std::format("kill:{}@{:.3f}", n, t));
-			}
-			if (!back)
-				dead = d;
-			else if (base.wipes)	// (back with nothing in its storage: as viable as with them gone, which d was)
-				wiped.insert(ks.begin(), ks.end());
-		} else if (kind == 2) {
-			std::string a = list(sample(every, 2 + pick(N / 2 - 1)));
-			if (o.requests > 1)	// several requesters can fall on either side
-				for (int c = 0; c < o.requests; c++)
-					if (rng.uniform() < 0.5)
-						a += ",r" + std::to_string(c);
-			o.faults.push_back("cut:" + a + span(t, t + uni(rng, 0.5, 25)));
-		} else if (kind == 3) {
-			const std::vector<int> a = sample(every, 1 + pick(4));
-			std::vector<int> rest;
-			for (int n : every)
-				if (std::find(a.begin(), a.end(), n) == a.end())
-					rest.push_back(n);
-			const char *k = base.oneway && rng.uniform() < 0.5 ? "oneway:" : "cut:";
-			o.faults.push_back(k + list(a) + "|" + list(sample(rest, 1 + pick(6))) + span(t, t + uni(rng, 0.5, 25)));
-		} else {
-			const std::string nodes_ = list(sample(every, 1 + pick(6))), cl = "r" + std::to_string(pick(o.requests));
-			const int way = base.oneway ? pick(3) : 0;	// both ways; nodes to the requester; the requester to nodes
-			o.faults.push_back((way == 0 ? "cut:" + nodes_ + "|" + cl : way == 1 ? "oneway:" + nodes_ + "|" + cl : "oneway:" + cl + "|" + nodes_) +
-					   span(t, t + uni(rng, 0.5, 25)));
-		}
-	}
-	// the two more kinds of fault, in the same span of time
-	const double t_end = std::max(t, t0 + 5);
-	if (sw.uniform() < 0.4) {		// nodes stopped (a process that does not run: its kernel takes its messages)
-		const int k = 1 + (int)(sw.next() % 3);
-		const double t1 = uni(sw, t0, t_end), t2 = t1 + uni(sw, 0.5, 20);
-		for (int i = 0; i < k; i++) {
-			o.faults.push_back(std::format("stop:{}@{:.3f}-{:.3f}", (int)(sw.next() % (uint64_t)N), t1, t2));
-		}
-	}
-	if (unknown > 0) {
-		o.faults.push_back(std::format("killrand:{:.6f}@{:.3f}", (unknown - 0.25) / N, uni(sw, t0, t_end)));
-	}
+	FaultDraw(o, (uint64_t)seed).all();
 	return o;
 }
 
@@ -228,15 +316,19 @@ int random_runs(const SimulateOptions &base)
 		std::println(stderr, "--random draws the faults itself, seed by seed");
 		return 2;
 	}
-	int bad = 0, total = 0;
+	int bad = 0, total = 0, fewest = 0, too_few = 0;
 	uint64_t recomputations = 0, take_overs = 0, delivered = 0, moves = 0;
 	double bytes = 0;
 	std::map<std::string, int> on;
 	std::vector<double> pauses, firsts;
 	for (int seed = base.first; seed < base.first + base.random; seed++) {
 		SimulateOptions o = drawn(base, seed);
+		std::set<std::string> kinds;
 		for (const std::string &f : o.faults)
-			on[f.substr(0, f.find_first_of(":@"))]++;
+			kinds.insert(f.substr(0, f.find_first_of(":@")));
+		for (const std::string &k : kinds)
+			on[k]++;
+		on["two requests"] += o.requests > 1;
 		on["dup"] += o.net.dup > 0;
 		on["late"] += o.net.late > 0;
 		on["late-cb"] += o.host.bugs.forgotten_answer > 0;
@@ -250,6 +342,8 @@ int random_runs(const SimulateOptions &base)
 		recomputations += r.recomputations;
 		take_overs += r.take_overs;
 		moves = std::max(moves, r.moves);
+		fewest += r.feasible && r.spare == 0;
+		too_few += !r.feasible;
 		delivered += r.delivered;
 		bytes += r.bytes;
 		if (r.done) {
@@ -290,6 +384,7 @@ int random_runs(const SimulateOptions &base)
 	}
 	std::println("  datagrams a run {:.0f} thousand, {:.0f} MB; most moves in a run {}", delivered / 1e3 / std::max(1, total),
 		     bytes / 1e6 / std::max(1, total), moves);
+	std::println("  nodes left at the end: as few as a request takes in {} runs, too few in {}", fewest, too_few);
 	std::println("  runs with each fault and switch:{}", sws);
 	return bad ? 1 : 0;
 }

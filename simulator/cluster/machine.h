@@ -24,6 +24,8 @@ struct Machine {
 	std::unique_ptr<protocol::NodeNetwork> io;		// its node's way out
 	std::unique_ptr<protocol::Node> node;		// its protocol: made anew at each start, kept once stopped (read)
 	Power power = Power::up;
+	bool frozen = false;		// stopped, and its kernel with it: what comes is lost
+	bool back = false;		// off, and to start again
 	uint32_t incarnation = 0;	// 0: not started
 	uint64_t life = 0;		// bumped at power off and at start
 	// its clock, as its kernel's (CLOCK_MONOTONIC): from its device's boot, a few seconds at its process's start, so it

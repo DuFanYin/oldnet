@@ -28,13 +28,13 @@ rm -rf "${O:?}"
 mkdir -p "$O"
 cat > "$O/jobs" <<JOBS
 $B --suite > $O/suite.txt 2>&1
-$B --random 100 --first 1 --hard --oneway --each > $O/hard.txt 2>&1
-$B --random 50 --first 1000 --long --oneway --set checkpoint_every=8 --each > $O/long.txt 2>&1
-$B --random 50 --first 3000 --deleg --oneway --each > $O/deleg.txt 2>&1
-$B --random 50 --first 4000 --csever --oneway --each > $O/csever.txt 2>&1
-$B --random 50 --first 2000 --prefill --requests 3 --oneway --each > $O/prefill.txt 2>&1
-$B --random 50 --first 1 --hard --oneway --allreduces 6 --each > $O/ar6.txt 2>&1
-$B --random 50 --first 5000 --chunks --oneway --allreduces 6 --each > $O/chunks.txt 2>&1
+$B --random 100 --first 1 --hard --each > $O/hard.txt 2>&1
+$B --random 50 --first 1000 --long --set checkpoint_every=8 --each > $O/long.txt 2>&1
+$B --random 50 --first 3000 --each > $O/plain.txt 2>&1
+$B --random 50 --first 4000 --requests 2 --each > $O/two.txt 2>&1
+$B --random 50 --first 2000 --prefill --requests 3 --each > $O/prefill.txt 2>&1
+$B --random 50 --first 1 --hard --allreduces 6 --each > $O/ar6.txt 2>&1
+$B --random 50 --first 5000 --chunks --allreduces 6 --each > $O/chunks.txt 2>&1
 $B --stages 3 --P 3 --replication 2 --spares 4 --n-gen 40 --fault kill:4@10 --fault kill:13@10 --verbose > $O/v1.txt 2>&1
 $B --stages 3 --P 3 --replication 2 --spares 4 --prompt 64 --n-gen 24 --requests 2 --loss 0.02 --fault restart:5@3-8 --fault cut:0-2@4-6 --set checkpoint_every=8 --verbose > $O/v2.txt 2>&1
 $B --stages 3 --P 3 --replication 2 --spares 4 --n-gen 40 --fault cut:c@4 --fault stop:7@6-9 --verbose > $O/v3.txt 2>&1

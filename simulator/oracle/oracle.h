@@ -74,6 +74,8 @@ struct Oracle final : Watcher {
 	std::vector<Again> again;
 	std::map<uint32_t, uint32_t> begun;	// by request: the greatest attempt begun (0: computed once; each more, a recomputation)
 
+	std::map<uint32_t, uint64_t> made;	// by request: when its last token was, whether or not its requester was there to take it
+
 	std::vector<std::string> wrong;		// what the lanes add, broken
 
 	std::vector<std::string> verify() const;	// after the run, the problems found

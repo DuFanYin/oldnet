@@ -3,9 +3,10 @@
 #
 # The simulation's runs on small layouts, each judged by what it wrote: one to three minutes. On three stages of three
 # shards (22 nodes): requests without a fault, four with known faults and every node's log (one of them on 19 nodes,
-# down to the fewest a request can end with), random faults from 110 seeds, and the scenarios with their predictions
-# (all but the one on the target layout, which tests/sim_outputs.sh runs). On two and three stages of one shard: a
-# request each.
+# down to the fewest a request can end with), random faults from 240 seeds, twenty of them with every optimization off,
+# and the scenarios with their predictions (all but the one on the target layout, which tests/sim_outputs.sh runs). On two
+# and three stages of one shard: a request each. Random faults from twenty seeds each on four stages of one shard, two of
+# four, and two of two with five nodes a shard.
 #
 #   a request       its program ends with 0, its last line says ok=1, and no line says PROBLEM
 #   random faults   0 of the seeds with a problem
@@ -22,6 +23,9 @@ set -u
 
 # the optimizations' switches (protocol/base/settings.h: each 1 by default, 0 switches it off)
 SWITCHES="catch_up asks_kept allreduce_slices parity asked_once last_window_once checkpoint_copies"
+
+OFF=
+for s in $SWITCHES; do OFF="$OFF --set $s=0"; done
 
 P=6
 switches=0
@@ -60,8 +64,18 @@ batch() {
 		echo "$B $3 $opts > $o/$1.txt 2>&1; echo \$? > $o/$1.rc" >> "$o/jobs"
 	}
 	# the longest first
-	job hard random "--random 60 --first 1 --hard --oneway --each"
-	job deleg random "--random 50 --first 3000 --deleg --oneway --each"
+	for f in $(seq 1 20 101); do
+		job "hard-$f" random "--random 20 --first $f --hard --each"
+	done
+	for f in $(seq 3000 20 3080); do
+		job "plain-$f" random "--random 20 --first $f --each"
+	done
+	# ... on other layouts: two requests through a chain of four shards, four shards summing at once, five nodes a shard;
+	# and with every optimization off
+	job four-stages random "--random 20 --first 4000 --stages 4 --P 1 --requests 2 --every 5 --each"
+	job four-shards random "--random 20 --first 5000 --stages 2 --P 4 --each"
+	job five-nodes random "--random 20 --first 6000 --stages 2 --P 2 --replication 5 --spares 2 --each"
+	job all-off random "--random 20 --first 7000 --hard --each$OFF"
 	for g in $GROUPS_; do
 		job "scenarios-$g" scenarios "--suite --only $g"
 	done
@@ -132,13 +146,11 @@ failed=0
 label() { echo "== $1"; }
 label "the defaults"
 batch "$O/default" "$EXTRA" || failed=1
-all=
 for s in $SWITCHES; do
 	label "$s off"
 	batch "$O/$s" "--set $s=0 $EXTRA" || failed=1
-	all="$all --set $s=0"
 done
 label "all off"
-batch "$O/all" "${all# } $EXTRA" || failed=1
+batch "$O/all" "${OFF# } $EXTRA" || failed=1
 [ $failed = 0 ] && echo "every setting: nothing failed" || echo "FAILED: see above"
 exit $failed

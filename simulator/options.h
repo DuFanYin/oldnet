@@ -33,6 +33,7 @@ struct SimulateOptions {
 	std::vector<std::string> faults;
 	std::vector<int> slow;
 	bool verbose = false, twice = false, suite = false, each = false;
+	bool moments = false;		// --moments: with --verbose, the moments a fault can be aimed at, as they come (cluster/moments.h)
 	bool account = false;		// --account: where a step's time goes, on its lines (run.cpp)
 	int account_node = -1;		// --account-node N FROM TO: with --account, node N's datagrams from FROM to TO s, a line
 	double account_from = 0, account_to = 0;	// each: an ask as it is; a value's pieces to or from one peer as one line
@@ -40,10 +41,8 @@ struct SimulateOptions {
 	double protocol_cost = -1;	// --protocol-cost PCT: the protocol's own work counted, said, and a problem past PCT% of
 					// a device's core on average (0: said only; below 0: not counted)
 	int random = 0, first = 0;
-	bool hard = false, longer = false, csever = false, deleg = false, prefill = false;
+	bool hard = false, longer = false, prefill = false;
 	bool chunks = false;		// a prompt in chunks of 64 (values of many pieces), half the seeds with datagrams lost
-	bool oneway = false;		// half the cuts between two sets drawn are one way
-	bool wipes = false;		// the restarts drawn wipe the node's storage
 	std::set<std::string> given;	// the options given (a mode does not change them behind one's back)
 };
 

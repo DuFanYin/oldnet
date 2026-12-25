@@ -21,7 +21,7 @@ namespace simulator {
 
 // what the network asks of the hosts
 struct EndpointProcesses {
-	virtual bool alive(int x) const = 0;		// its process is (a requester's: always)
+	virtual bool alive(int x) const = 0;		// its process is
 	virtual bool running(int x) const = 0;		// ... and runs
 	virtual bool started(int x) const = 0;		// a process to take a datagram
 	virtual bool knows(int node, int x) const = 0;	// a node's process has endpoint x's address
@@ -48,13 +48,14 @@ public:
 	void handle(const Event &e);	// its events
 
 	// faults, and after any change in who reaches whom paths_changed (true: a heal, two that could not talk can)
-	int add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway = false);	// b empty: a from the rest
+	int add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway = false, bool for_good = false);	// b empty: a from the rest
 	void remove_cut(int id);
 	bool paths_changed(bool heal = true);
 	void init_talk();			// who talks to whom once every node has started
 
 	bool reachable(int a, int b) const;	// a's packets reach b: both on, a path from a to b
-	bool cut_off(int e) const;		// no path from e to any other, nor from any to it
+	// no path from e to any other, nor from any to it (for_good: nor will there be, once the cuts that heal have)
+	bool cut_off(int e, bool for_good = false) const;
 	bool reach(int a, int b) const;		// a question from a and its answer get between them
 	uint64_t latency(size_t bytes) const;	// with nothing else on the links, no jitter
 	std::vector<uint64_t> heals;
@@ -79,10 +80,11 @@ private:
 	struct Cut {
 		std::vector<char> a, b;	// by endpoint
 		bool oneway = false, rest = false;	// rest: a from everything else
+		bool for_good = false;
 	};
 	std::map<int, Cut> cuts;
 	int cut_no = 0;
-	bool path(int a, int b) const;
+	bool path(int a, int b, bool for_good = false) const;	// (for_good: by the cuts for good alone)
 	bool datagram(int a, int b) const;	// both on, a path, and a node knows a requester it sends to
 
 	std::vector<uint64_t> up_free, down_free;	// by endpoint

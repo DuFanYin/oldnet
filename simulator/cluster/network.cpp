@@ -59,19 +59,21 @@ bool Network::reachable(int a, int b) const
 	return hosts.alive(a) && hosts.alive(b) && path(a, b);
 }
 
-bool Network::cut_off(int e) const
+bool Network::cut_off(int e, bool for_good) const
 {
 	for (int x = 0; x < endpoints(); x++)
-		if (x != e && (path(e, x) || path(x, e)))
+		if (x != e && (path(e, x, for_good) || path(x, e, for_good)))
 			return false;
 	return true;
 }
 
-bool Network::path(int a, int b) const
+bool Network::path(int a, int b, bool for_good) const
 {
 	if (a == b)
 		return true;
 	for (const auto &[k, c] : cuts) {
+		if (for_good && !c.for_good)
+			continue;
 		const bool aa = c.a[(size_t)a], ab = c.a[(size_t)b];
 		if (c.rest ? aa != ab : c.oneway ? aa && c.b[(size_t)b] : (aa && c.b[(size_t)b]) || (ab && c.b[(size_t)a]))
 			return false;
@@ -260,7 +262,7 @@ bool Network::paths_changed(bool heal)
 	return true;
 }
 
-int Network::add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway)
+int Network::add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway, bool for_good)
 {
 	const int id = cut_no++;
 	Cut c;
@@ -272,6 +274,7 @@ int Network::add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway
 		c.b[(size_t)x] = 1;
 	c.rest = b.empty();
 	c.oneway = oneway && !b.empty();
+	c.for_good = for_good;
 	cuts[id] = std::move(c);
 	hosts.log("simulation: cut " + std::to_string(id) + ": " + std::to_string(a.size()) + " endpoints " + (oneway ? "to " : "from ") +
 		  (b.empty() ? "the rest" : std::to_string(b.size()) + " others") + (oneway && !b.empty() ? ", one way" : ""));

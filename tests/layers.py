@@ -87,7 +87,7 @@ ORDER = {
     "protocol": ("node",),
     "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "budget"),
     "simulator/cluster": ("event_queue", "rng", "config", "fake_model", "world", "reference", "network", "machine",
-                          "storage", "compute", "simulated_cluster", "faults"),
+                          "storage", "compute", "moments", "simulated_cluster", "faults"),
     "simulator/oracle": ("ground_truth", "oracle"),
     "simulator": ("options", "report", "run"),
     "simulator/scenarios": ("suite", "random"),

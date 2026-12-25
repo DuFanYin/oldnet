@@ -168,6 +168,7 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--fault" && i + 1 < args.size()) o.faults.push_back(args[++i]);
 		else if (a == "--only") o.only = i + 1 < args.size() ? args[++i] : "";
 		else if (a == "--verbose") o.verbose = true;
+		else if (a == "--moments") o.moments = true;
 		else if (a == "--account") o.account = true;
 		else if (a == "--account-node" && i + 3 < args.size()) {
 			o.account_node = std::stoi(args[++i]);
@@ -182,12 +183,8 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--each") o.each = true;
 		else if (a == "--hard") o.hard = true;
 		else if (a == "--long") o.longer = true;
-		else if (a == "--csever") o.csever = true;
-		else if (a == "--wipes") o.wipes = true;
-		else if (a == "--deleg") o.deleg = true;
 		else if (a == "--prefill") o.prefill = true;
 		else if (a == "--chunks") o.chunks = true;
-		else if (a == "--oneway") o.oneway = true;
 		else {
 			std::println(stderr, "unknown option {}", a);
 			return false;
@@ -211,8 +208,14 @@ std::string describe(const SimulateOptions &o)
 	std::string net;
 	if (o.net.delay_ms != dn.delay_ms || o.net.up_mbit != dn.up_mbit || o.net.down_mbit != dn.down_mbit)
 		net = std::format(" delay-ms {:g} up-mbit {:g} down-mbit {:g}", o.net.delay_ms, o.net.up_mbit, o.net.down_mbit);
-	return std::format("{}x{} replication {} spares {} store {}, n-gen {}, loss {:g}{} jitter-ms {:g} dup {:g} late {:g}{}, cb-ms {:g} late-cb {:g}{}{}{}{}{}",
 		 o.G, o.P, o.replication, o.spares, o.store, o.n_gen, o.net.loss, o.net.burst > 1 ? std::format(" burst {:g}", o.net.burst) : "",
+	std::string more;
+	if (o.requests > 1)
+		more = std::format(" requests {}{} lanes {}", o.requests, o.every >= 0 ? std::format(" every {:g}", o.every) : "", o.set.requests_at_once);
+	if (o.set.retention_steps != Settings{}.retention_steps)
+		more += std::format(" retention {}", o.set.retention_steps);
+	return std::format("{}x{} replication {} spares {} store {}, n-gen {}{}, loss {:g}{} jitter-ms {:g} dup {:g} late {:g}{}, cb-ms {:g} late-cb {:g}{}{}{}{}{}",
+		 o.G, o.P, o.replication, o.spares, o.store, o.n_gen, more, o.net.loss, o.net.burst_ms > 0 ? std::format(" burst-ms {:g}", o.net.burst_ms) : "",
 		 o.net.jitter_ms, o.net.dup, o.net.late, net,
 		 o.host.model.cb_ms, o.host.bugs.forgotten_answer,
 		 o.host.device.memory > 0 ? " mem-mb " + std::to_string((int)(o.host.device.memory / 1048576)) : "",

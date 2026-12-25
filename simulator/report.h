@@ -16,12 +16,15 @@ struct RunResult {
 	std::map<uint32_t, uint32_t> attempts;			// by request: the greatest attempt begun (0: computed once)
 	// of the requests, at the most: from its start to its first token, to its last, the longest between two tokens; s
 	double first = 0, total = 0, pause = 0, t_end = 0;
+	double made = 0;					// when the last token of the last request was made; s of the run
 	uint32_t recomputations = 0;				// attempts begun after the first, of every request
 	uint64_t needless = 0;					// ... that were not needed (Oracle::needless)
 	uint64_t moves = 0, take_overs = 0, admissions = 0, delivered = 0, hash = 0;
 	uint64_t checkpoints_completed = 0;			// of every request (Node::Counts)
 	uint64_t rows_remote = 0;				// steps whose rows of the tables came from another node
 	double bytes = 0;					// delivered
+	bool feasible = false;					// a request can be computed by the nodes left (GroundTruth::feasible) ...
+	int spare = 0;						// ... how many more than the fewest it takes
 };
 
 // the run's counts and its line of results (simulation-result: ...), on stdout

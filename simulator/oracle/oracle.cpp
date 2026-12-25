@@ -86,6 +86,9 @@ void Oracle::after(int n, const NodeSays &before)
 		}
 		if (!(r == r0) || t.watermark != t0.watermark || t.admission != t0.admission)
 			says_true(n, l);
+		if (r.cache > r0.cache && t.live() && sim.world.layout.last_stage(self.shard))
+			if (const uint32_t request = sim.world.request_no(t.request()); r.cache == sim.world.refs.at(request).steps.L() - 1)
+				made.emplace(request, sim.world.queue.now);
 		// a node left its shard holding a KV cache (a coordinator keeps the one it had, until it drops it)
 		if (t0.live() && r0.cache != NONE && t.admission == t0.admission && !t.done && r.attempt == r0.attempt &&
 		    (self.shard != before.self.shard || (self.role && r.cache == NONE)))
@@ -142,7 +145,7 @@ void Oracle::judge(uint32_t request, const Attempt &ended)
 		sim.world.note(std::format("the recomputation of request {} was not needed{}", request, just ? " (a fault just before)" : ""));
 	} else
 		sim.world.note(std::format("the recomputation of request {} was needed: {}", request, reach.lacks));
-	if (!run_again || sim.world.refs.size() != 1)
+	if (!run_again || sim.world.refs.size() != 1 || !sim.running(sim.requester_of(request)->id))	// (no one there to end it)
 		return;
 	std::unique_ptr<SimulatedCluster> other = run_again((int)ended.number);
 	const Requester *q = other->requester_of(request);
@@ -265,7 +268,7 @@ void Oracle::second()
 	for (const auto &[k, ref] : sim.world.refs) {
 		Progress &p = watched[k];
 		const Requester *q = sim.requester_of(k);
-		if (!q || !q->on() || q->done() || !coordinated) {
+		if (!q || !q->on() || q->done() || !sim.running(q->id) || sim.net.cut_off(q->id) || !coordinated) {
 			p = Progress{};
 			continue;
 		}
@@ -349,10 +352,11 @@ std::vector<std::string> Oracle::verify() const
 	for (const auto &[k, ref] : sim.world.refs) {
 		const Requester *q = sim.requester_of(k);
 		if (!q || !q->on()) {
-			bad.push_back(std::format("request {}: no requester started", k));
+			if (!q || sim.alive(q->id))	// (one gone before it asked is not asked for)
+				bad.push_back(std::format("request {}: no requester started", k));
 			continue;
 		}
-		if (!q->done())
+		if (!q->done() && sim.alive(q->id))	// (of one that went away no more is asked)
 			bad.push_back(std::format("request {}: no progress to its end: {} of {} tokens", k, q->tokens().out().size(), ref.n_gen));
 		const std::vector<int32_t> &out = q->tokens().out();
 		for (size_t i = 0; i < out.size(); i++)
@@ -377,14 +381,19 @@ std::vector<std::string> Oracle::verify() const
 	return bad;
 }
 
-// NothingLeft: every node that takes part keeps nothing of a request done: not its run, not its KV cache, not its
-// checkpoints
+// NothingLeft: every node that takes part keeps nothing of a request that is over: not its run, not its KV cache, not its
+// checkpoints. Over: done; or its requester gone and its lane another's
 std::vector<std::string> Oracle::let_go() const
 {
 	std::vector<std::string> bad;
+	std::vector<Admission> last((size_t)sim.world.set.requests_at_once);	// by lane: the latest a node is told of
+	for (int n = 0; n < sim.world.layout.N; n++)
+		for (int l = 0; sim.takes_part(n) && l < sim.nodes[(size_t)n].machine.node->lanes(); l++)
+			last[(size_t)l] = std::max(last[(size_t)l], sim.nodes[(size_t)n].machine.node->told(l).admission);
 	for (const auto &[k, ref] : sim.world.refs) {
 		const Requester *q = sim.requester_of(k);
-		if (!q || !q->done())
+		const bool in_lane = std::any_of(last.begin(), last.end(), [&](const Admission &a) { return a.epoch != 0 && sim.world.request_no(a.request) == k; });
+		if (!q || !(q->done() || (!sim.alive(q->id) && !in_lane)))
 			continue;
 		for (int n = 0; n < sim.world.layout.N; n++) {
 			if (!sim.takes_part(n))
