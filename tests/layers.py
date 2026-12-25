@@ -93,7 +93,8 @@ ORDER = {
     # the node (its process and where its parts meet, what it holds at most; what it takes of others and gives
     # them)
     "protocol": ("node",),
-    "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "budget"),
+    # the planning, and its program that prints a plan (main)
+    "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "budget", "main"),
     "simulator/base": ("rng", "event_queue", "record"),
     "simulator/model": ("fake_model", "model_on_layout", "reference"),
     "simulator/network": ("network",),

@@ -5,8 +5,8 @@
 #   --quick:  a change's check in a few minutes, between whole ones: build/ built on as it is (not from empty), ctest,
 #             the simulation's small runs in place of its standard outputs (small: tests/sim_small.sh into
 #             runs/check/<name>/small/, each run meeting its own verdict; with <base dir>, another quick check's
-#             small/ or sim_small.sh's out dir, each output the same as the base's, byte for byte), layers, scale and
-#             specnames. No mutants, no Python's checks, no emulator's
+#             small/ or sim_small.sh's out dir, each output the same as the base's, byte for byte), layers, scale,
+#             specnames and numbers. No mutants, no Python's checks, no emulator's
 #   build     build/ made again from empty: it must build with no warning
 #   ctest     the unit tests and the simulation's scenarios
 #   sims      the simulation's 14 standard outputs (tests/sim_outputs.sh, N at once, 6 unless given), into
@@ -23,6 +23,8 @@
 #   specnames the spec's names and the code's: spec/conformance/code.tsv says where each name of Integrated.tla is in
 #             the code, each symbol it gives is defined there, the protocol writes each transition log action it
 #             gives, and a spec action's line only in the functions it gives for it (tests/spec_names.py --logs)
+#   numbers   the model's code: every module of it runs and prints each number its write-up cites as cited
+#             (tests/cited_numbers.py; a few seconds, on build/'s programs)
 #   ruff      the Python's lint
 #   pytests   the Python's unit tests
 #   emucheck  the emulator's check of its reference config (emulator/config.py, wan32())
@@ -227,6 +229,18 @@ fi
 uv run python tests/spec_names.py --logs > "$O/specnames.out" 2>&1
 rc=$?
 by_rc specnames $rc "$O/specnames.out"
+
+if [ $built -eq 1 ]; then
+	uv run python tests/cited_numbers.py > "$O/numbers.out" 2>&1
+	rc=$?
+	if [ $rc -eq 0 ]; then
+		say numbers PASS "$(tail -1 "$O/numbers.out" | sed 's/^cited_numbers: //')"
+	else
+		say numbers FAIL "exit $rc ($O/numbers.out)"
+	fi
+else
+	say numbers FAIL "not built"
+fi
 
 if [ $quick -eq 0 ]; then
 uv run --group lint ruff check > "$O/ruff.out" 2>&1
