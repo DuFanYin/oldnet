@@ -521,7 +521,7 @@ Whom Sources::pick(const Want &w, const Asked &a, const std::vector<Asked::Known
 {
 	const bool word = a.from >= 0 && a.from != id && !a.is_passed(a.from) && peers.ev.answering_entry(a.from, now) && peers.ev.life_heard(a.from) == a.from_life;
 	if (word && a.from == a.to)
-		return Whom{ a.from, true, false };
+		return Whom{ a.from, true };
 	Choice givers(a.to, a.own), makers(a.to, a.own);
 	NextInTurn next(a.to, w.hint, turn, known.size());
 	for (const Asked::Known &k : known) {
@@ -547,13 +547,12 @@ Whom Sources::pick(const Want &w, const Asked &a, const std::vector<Asked::Known
 		});
 	};
 	if (const int32_t x = take(givers).node; x >= 0)
-		return Whom{ x, true, false };
+		return Whom{ x, true };
 	if (word)
-		return Whom{ a.from, true, false };
-	if (const int32_t x = makers.take(turn).node; x >= 0)
-		return Whom{ x, false, true };
-	return Whom{ next.take(), false, false };
+		return Whom{ a.from, true };
 	if (const Classified c = take(makers); c.node >= 0)
+		return Whom{ c.node, false, (Maker)c.kind };
+	return Whom{ next.take() };
 }
 
 Whom Sources::whom_anew(const Want &w, Asked &a, const Reading &rd, uint32_t turn) const
@@ -620,9 +619,9 @@ Whom Sources::whom(const Want &w, Asked &a, const Reading &rd, uint32_t turn, ui
 //
 // That a node will make a value is a forecast: its record says where it stands, not that what it waits for will come.
 // So it decides nothing but where an ask waits. A node that holds the value is asked before any that is to make it
-// (pick), and while an ask waits here the asker goes on looking for a holder, a candidate
-// a poll period (Asking::ask). Without asks kept every ask is of a node that may hold the value now, each candidate in
-// its turn, and a request is as right and only slower.
+// (pick), and while an ask waits here the asker goes on looking for a holder, as fast as without asks kept if this node is
+// behind others of its stage (Asking::ask). Without them every ask is of a node that may hold the value now, each candidate
+// in its turn, and a request is as right and only slower.
 
 // node x makes a value, by its record (Graph::makes; soon: Graph::makes_soon)
 // (one not told of the lane's admission yet works from the request's start: the ask tells it)
@@ -689,8 +688,10 @@ void Sources::expect_made_with(Fetch &in, const Name &n) const
 		return;
 	const uint64_t late = now + times.ask_again(terms.link);
 	for (auto &[m, a] : in.asked)
-		if ((a.late_at == 0 || a.late_at > late) && graph.made_together(n, m))
+		if ((a.late_at == 0 || a.late_at > late) && graph.made_together(n, m)) {
 			a.late_at = late;
+			in.looked_by(a, late);
+		}
 }
 
 }	// namespace protocol

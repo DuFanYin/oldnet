@@ -26,7 +26,8 @@ bool take_piece(Owner &o, const Piece &p, int32_t from, const Life &life, uint64
 class Asking {
 public:
 	Asking(const Sources &src, Sender &sender) : src(src), sender(sender) {}
-	void ask(Owner &owner);	// for what it said it wants (Owner::say_wants)
+	// for what it said it wants (Owner::say_wants); heard: the nodes of which what is heard is other than when it last asked
+	void ask(Owner &owner, const std::vector<int32_t> &heard);
 	// the place of which of several alike `w` is asked: the asker's (Sources::place), and for what is asked several at
 	// once of the same nodes, a value of each step or each range of one whole, that one's number on from it
 	static uint32_t turn_of(const Want &w, uint32_t place) { return w.peer || in_storage(w.name) ? place + (uint32_t)w.name.step : place; }

@@ -229,6 +229,9 @@ bool Graph::made_together(const Name &a, const Name &b) const
 		return false;
 	if (a.kind == Kind::sum || b.kind == Kind::sum)
 		return a.kind == b.kind && a.slice >= 0 && b.slice >= 0 && a.at == b.at && a.round == b.round;
+	// the head's parts, of whichever stages' shards: each is made as it is asked for, of the one input
+	if (a.kind == Kind::part && b.kind == Kind::part && a.round == head_round && b.round == head_round)
+		return true;
 	// the stage and the all-reduce a part is of; what a stage hands on: with its parts of the handoff
 	auto of = [&](const Name &n) {
 		if (n.kind == Kind::part)

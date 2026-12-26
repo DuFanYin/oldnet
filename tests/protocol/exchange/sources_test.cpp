@@ -334,6 +334,57 @@ TEST(fetch_asks_at_once_as_of_a_class_before)
 	      f.due(160, 50).size() == 2);
 }
 
+// An ask that stands (Fetch::stands) is not among those to ask, however long ago it was asked, until the time it stands
+// to, the earliest it was given. Sooner only as something of it is other: what is heard of the node it stands at, what
+// it is wanted as, or that it is asked or a piece of it came. One asked for no more stands nowhere
+TEST(fetch_looks_at_an_ask_that_stands_when_it_is_to_be_said_again)
+{
+	const RequestId r{ 9, 1 };
+	const Name n = sum_name(r, 1, 0, 3), m = sum_name(r, 1, 1, 3), k = sum_name(r, 1, 2, 3);
+	Fetch f;
+	f.groups_are(1);
+	f.want(0, { Want{ n }, Want{ m }, Want{ k } });
+	f.said();
+	Asked &an = f.asked.at(n), &am = f.asked.at(m), &ak = f.asked.at(k);
+	f.asks(an, 3, Class::step);
+	f.asks(am, 4, Class::step);
+	f.asks(ak, 3, Class::step);
+	for (Asked *a : { &an, &am, &ak })
+		f.asked_at(*a, 100);
+	f.stands(an, 1000);
+	f.stands(am, 1000);
+	CHECK(f.due(150, 50) == std::vector<Asked *>{ &ak } && an.until() == 1000);
+	// what is heard of node 3 is other: of those that stand, the one at it
+	f.heard(3);
+	CHECK(f.due(151, 50) == (std::vector<Asked *>{ &an, &ak }) && an.until() == 0 && am.until() == 1000);
+	f.asked_at(an, 151);
+	f.asked_at(ak, 151);
+	// the earliest time stands
+	f.stands(an, 900);
+	f.stands(an, 950);
+	f.looked_by(an, 500);
+	f.looked_by(am, 2000);
+	f.looked_by(ak, 300);
+	CHECK(an.until() == 500 && am.until() == 1000 && ak.until() == 0);
+	CHECK(f.due(499, 1000).empty() && f.due(500, 1000) == std::vector<Asked *>{ &an });
+	f.asked_at(an, 500);
+	// wanted as it was: it stands; wanted otherwise (a step waits for it now): looked at now
+	f.want(0, { Want{ n }, Want{ m }, Want{ k } });
+	f.said();
+	CHECK(f.due(501, 1000).empty() && f.stand_now() == 1);
+	Want now{ m };
+	now.holds_up = HoldsUp::stopped;
+	f.want(0, 1, now);
+	f.said();
+	CHECK(f.due(501, 1000) == std::vector<Asked *>{ &am } && f.stand_now() == 0);
+	// asked for no more
+	f.asked_at(am, 501);
+	f.stands(am, 3000);
+	f.want(0, 1, std::nullopt);
+	f.said();
+	CHECK(!f.asked.count(m) && f.stand_now() == 0 && f.due(3000, 5000).empty());
+}
+
 // Of whom a value is asked that no node is known to hold: its counterpart, though it was never heard and another answers.
 // Once that one is taken as absent, the one that stands in for it, never heard either, is there by the roster alone: one
 // that answers and is to make the value is asked before it, be it later. Once it answers it is one of those that are to
@@ -350,15 +401,14 @@ TEST(sources_one_that_stands_in_is_asked_once_it_answers)
 			const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false }, now };
 			return src.whom(Want{ n }, a, Reading{ &w.told }, 0, 1);
 		};
-		CHECK(whom(210) == (Whom{ 0, false, true }));
+		CHECK(whom(210) == (Whom{ 0, false, Maker::soon }));
 		w.says(4, 0, cache, 160, 215);
-		CHECK(whom(220) == (Whom{ 0, false, true }));	// (the layout's own)
+		CHECK(whom(220) == (Whom{ 0, false, Maker::soon }));	// (the layout's own)
 		// node 0 is gone, no word of it for a timeout: node 2, which node 4 tells was alive, stands in for it
 		const uint64_t gone = 220 + T + 100;
 		for (uint64_t t = 215 + T / 8; t < gone - 60; t += T / 8)
 			w.says(4, 0, cache, t - 50, t, -1, 2);
 		w.peers.ev.asking(4, gone - 60);
-		CHECK(w.peers.ev.absent(0, gone) && whom(gone) == (Whom{ 4, false, true }) && a.own == 2 && a.stands_in);
 		w.says(4, 0, cache, gone - 50, gone, -1, 2);
 		CHECK(w.peers.ev.gone(0, gone) && whom(gone) == (Whom{ 4, false, cache == 2 ? Maker::soon : Maker::later }) && a.own == 2 && a.stands_in);
 		Datagram d;	// (told of no request yet: it is to begin)
@@ -368,10 +418,9 @@ TEST(sources_one_that_stands_in_is_asked_once_it_answers)
 		d.self.shard = 0;
 		d.self.loaded = true;
 		w.hear(d, gone + 10);
-		CHECK(whom(gone + 20) == (Whom{ 2, false, true }) && !a.stands_in);
 		CHECK(whom(gone + 20) == (cache == 2 ? Whom{ 4, false, Maker::soon } : Whom{ 2, false, Maker::later }) && !a.stands_in);
 		w.says(2, 0, -1, gone + 25, gone + 30);	// it says where it is: far behind
-		CHECK(whom(gone + 40).x == (cache == 2 ? 4 : 2) && whom(gone + 40).with_maker);
+		CHECK(whom(gone + 40) == (cache == 2 ? Whom{ 4, false, Maker::soon } : Whom{ 2, false, Maker::later }));
 	}
 }
 
@@ -574,7 +623,7 @@ TEST(sources_asks_the_next_once_a_node_is_passed)
 		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, true, w.graph, w.peers, w.net, Here{ 210, 1, false }, 210 };
 		return src.whom(Want{ n }, a, Reading{ &w.told }, 0, 1);
 	};
-	CHECK(whom() == (Whom{ 0, true, false }));
+	CHECK(whom() == (Whom{ 0, true }));
 	a.to = 0;
 	a.passed = { 0 };
 	const Whom next = whom();
@@ -582,20 +631,20 @@ TEST(sources_asks_the_next_once_a_node_is_passed)
 	a.to = next.x;
 	CHECK(whom() == next);	// it stays with the node it asks
 	a.passed = { 0, next.x };
-	CHECK(whom() == (Whom{ 6 - next.x, true, false }));
+	CHECK(whom() == (Whom{ 6 - next.x, true }));
 	a.from = 5;
 	a.from_life = Life{ 1, 10 };
-	CHECK(whom() == (Whom{ 6 - next.x, true, false }));
+	CHECK(whom() == (Whom{ 6 - next.x, true }));
 	a.passed = { 0, 2, 4 };
-	CHECK(whom() == (Whom{ 5, true, false }));
+	CHECK(whom() == (Whom{ 5, true }));
 	a.passed = { 0, 2, 4, 5 };
-	CHECK(whom() == (Whom{ 3, false, false }));	// (the last of its candidates: it may hold it and its record not say so)
+	CHECK(whom() == (Whom{ 3 }));	// (the last of its candidates: it may hold it and its record not say so)
 	a.passed = { 0, 2, 3, 4, 5 };
 	CHECK(whom() == Whom{});
 	// the one asked holds it, by its word: it is stayed with, whatever another's record says
 	a.passed = {};
 	a.to = 5;
-	CHECK(whom() == (Whom{ 5, true, false }));
+	CHECK(whom() == (Whom{ 5, true }));
 }
 
 // The ranges a node pulls at once are each asked of another of the nodes that hold them: of 25 nodes the layout has hold
@@ -621,7 +670,7 @@ TEST(sources_ranges_are_spread_over_those_that_hold_them)
 		Asked a;
 		const Want range{ weights_name(1, r) };
 		const Whom d = src.whom(range, a, Reading{}, Asking::turn_of(range, src.place()), 0);
-		CHECK(d.with_maker && a.xs.size() == 24);
+		CHECK(d.maker == Maker::soon && a.xs.size() == 24);
 		of[d.x]++;
 	}
 	CHECK(of == (std::map<int32_t, int>{ { 7, 2 }, { 23, 2 }, { 25, 2 }, { 41, 2 } }));

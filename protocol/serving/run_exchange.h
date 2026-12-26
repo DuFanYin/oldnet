@@ -20,7 +20,7 @@ struct RunExchange final : Owner {
 	// self: what the node says of itself, as of its last settle
 	RunExchange(Lane &lane, const Peers &peers, const Self &self)
 		: Owner(Give::Most{ Give::stored_most(lane.host.terms, lane.host.times), Give::to_make_most(lane.host.layout, lane.host.terms) }, true),
-		  lane(lane), peers(peers), self(self)
+		  lane(lane), peers(peers), self(self), said_made((size_t)lane.host.layout.G, EMPTY)
 	{
 	}
 	Lane &lane;
@@ -59,6 +59,17 @@ struct RunExchange final : Owner {
 	// than they were laid out by (Key)
 	void say_wants(const Sources &src, const std::vector<Peers::Changed> &heard) override;
 	uint64_t stopped_at() const override { return lane.run->kv.stopped_at; }
+	// The farthest step that is known to be made on this stage: that of the last token made (each stage made every step
+	// through it; the prompt's tokens, had from the start, say nothing); or the farthest a node of it, or of a stage after
+	// it, has said its KV cache was after. What was made was made, however long ago it was said and whatever became of
+	// that node since
+	int32_t made_to(int stage) const override;
+	std::vector<int32_t> said_made;		// ... that, by stage, of all the nodes said while the run lasts
+	void says_made(int32_t shard, int32_t step)	// a node on this shard has made this step (each stage's number goes up once a step)
+	{
+		for (int g = shard < 0 ? -1 : lane.host.layout.stage(shard); g >= 0 && said_made[(size_t)g] < step; g--)
+			said_made[(size_t)g] = step;
+	}
 	// a piece of one of its request's values it does not hold
 	bool takes(const Name &n) const override { return n.request && lane.run && lane.told.request() == n.request && !lane.held(n) && !lane.host.headers.holds(n); }
 	void put(const Name &n, std::vector<char> &&bytes) override { lane.put(n, std::move(bytes)); }
@@ -69,6 +80,7 @@ struct RunExchange final : Owner {
 		Told told;
 		int32_t cache = NONE, step = NONE;	// its KV cache; the step it computes (NONE: none)
 		int waiting = -1;			// ... the all-reduce that step waits at (-1: none)
+		bool summed = false;			// ... it has the sums of its own stage's all-reduces (Lane::summed)
 		uint64_t jobs = 0, placed = 0;	// Give::jobs_changed, Graph::changes
 		uint64_t storage = 0;	// Residence::stored_changes: the stages whose tables its storage holds, whose rows it reads when asked (makes_on_demand)
 		std::vector<Name> fill;	// Lane::fill: what its stage's log lacks and it asks for

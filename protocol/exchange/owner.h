@@ -72,6 +72,8 @@ struct Owner {
 	virtual void say_wants(const Sources &src, const std::vector<Peers::Changed> &heard) = 0;
 	// since when no step of its runs, a value lacked holding it up from then (HoldsUp::stopped; 0: none does)
 	virtual uint64_t stopped_at() const { return 0; }
+	// the farthest step of its request that a node of this stage has made, as far as is known here (EMPTY: none is)
+	virtual int32_t made_to(int /*stage*/) const { return EMPTY; }
 	virtual bool takes(const Name &n) const = 0;	// a piece of n is its to take
 	virtual void piece_came(const Piece &) {}	// ... one came, of a value it asked for
 	virtual void put(const Name &n, std::vector<char> &&bytes) = 0;	// ... and the value is whole

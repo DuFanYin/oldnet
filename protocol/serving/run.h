@@ -189,6 +189,8 @@ struct Lane {
 	const std::vector<Name> &take_held_changed();
 	LaneRecord record() const;	// what it says of the lane, as it is now
 	std::vector<Need> needs(const Outside &o) const;
+	// the step it computes has the sum of each all-reduce of its own stage (the head's apart): the next step's are asked for
+	bool summed() const;
 	// its values
 	const std::vector<char> *held(const Name &n) const;	// a step's value
 	bool has(const Name &n) const;	// ... or the request itself or a token

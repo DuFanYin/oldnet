@@ -25,10 +25,11 @@ bool take_piece(Owner &o, const Piece &p, int32_t from, const Life &life, uint64
 // time, as long as that one goes on giving it: what it gives lost is given again. With none known it is looked for: each
 // time the candidate after the one it was asked of last (the turn is the value's, whatever else its candidates are asked
 // meanwhile), which gives it if it holds it. Where asks are kept (Giving::kept) the ask goes first to a node that is to
-// make the value and answers once it has it; the looking goes on all the same, slower: the value holding the node up for
-// a poll period, each period it is looked for by name of nodes that may hold it by now, which give it if they do and keep
-// nothing of the ask if they do not (look_on). So a node that holds the value is asked within a bound whatever is
-// expected of the others, and one found is asked from then on. What comes in pieces is kept only of a value still asked.
+// make the value and answers once it has it; the looking goes on all the same, for the value holding the node up: by name,
+// of nodes that may hold it by now, which give it if they do and keep nothing of the ask if they do not (look_on); as fast
+// if the node the ask is left with is behind others of its stage, a candidate a poll period if it is not. So a node that
+// holds the value is asked within a bound whatever is expected of the others, and one found is asked from then on. What
+// comes in pieces is kept only of a value still asked.
 //
 // The candidates are asked in a turn, and a node the turn is through with is asked no more in it (Asked::passed): one
 // that said it holds the value not though it was taken to; one that holds it and gave nothing from one answer to the
@@ -44,15 +45,20 @@ bool take_piece(Owner &o, const Piece &p, int32_t from, const Life &life, uint64
 // had room for it. And it goes by that word as long as the word can be so still: while the node is in the life it said
 // it in and, by its record, is to make the value (one that made it gave it, and keeps the ask no more: what was lost of
 // it is asked for as of any that holds it); and for a poll period, after which it is said again (an ask is kept a few
-// of them, and a node gone is found); each time once the value is late (expect_made_with), is wanted for more than
-// it was asked for as, is wanted now, made when asked for, or is wanted to make what another asked for. Another node
-// chosen, or the same in another life, it is said to that one. An ask of a node that holds the value, a fact, is said
-// each time; so is one for a value of which a piece came
+// of them, and a node gone is found); each time once the value is late (expect_made_with), or is wanted for more than
+// it was asked for as. Another node chosen, or the same in another life, it is said to that one. An ask of a node that
+// holds the value, a fact, is said each time; so is one for a value of which a piece came. What a node makes when
+// asked, and what is wanted to make that, wait so too: the node keeps the ask as it keeps any, and gives what it made.
 //
-// A name is looked at when it is to be asked (Fetch::due), not each time: between, its ask stands as it was left
-void Asking::ask(Owner &owner)
+// A name is looked at when it is to be asked (Fetch::due), not each time: between, its ask stands as it was left. And
+// an ask that waits so for a value that holds nothing up yet is not looked at until it is to be said again: of whom it
+// is asked is found once for each time it is said, not once an answer's time (Fetch::stands). That a node keeps an ask
+// is so as it last said: what is heard of it other than it was, the asks that stand at it are looked at now
+void Asking::ask(Owner &owner, const std::vector<int32_t> &heard)
 {
 	Fetch &f = owner.in;
+	for (int32_t x : heard)
+		f.heard(x);
 	const Reading rd = owner.reading();
 	const uint64_t now = src.now;
 	const Timing &times = src.times;
@@ -68,16 +74,19 @@ void Asking::ask(Owner &owner)
 		std::vector<Asked *> all;
 		std::set<Name> names;
 		bool listed = true;
+		size_t stand = 0;
 		for (uint32_t g = 0; g < f.groups.size(); g++)
 			for (uint32_t i = 0; i < f.groups[g].size(); i++) {
 				if (!f.groups[g][i] || !names.insert(f.groups[g][i]->name).second)
 					continue;
 				const auto a = f.asked.find(f.groups[g][i]->name);
 				listed = listed && a != f.asked.end() && a->second.place() == Asked::Place{ g, i };
-				if (listed && (a->second.at() == 0 || now - a->second.at() >= again))
+				if (listed && a->second.until() == 0 && (a->second.at() == 0 || now - a->second.at() >= again))
 					all.push_back(&a->second);
+				stand += listed && a->second.until() != 0;	// (after now: one whose time came is to be asked now)
+				listed = listed && (a->second.until() == 0 || a->second.until() > now);
 			}
-		if (!listed || names.size() != f.asked.size() || all != due) {
+		if (!listed || names.size() != f.asked.size() || all != due || stand != f.stand_now()) {
 			src.net.log(std::format("node {}: what it kept of what it asks for is other than what it wants", src.id));
 			std::abort();
 		}
@@ -121,7 +130,7 @@ void Asking::ask(Owner &owner)
 			if (a.late_at == 0)
 				a.late_at = now + times.poll;
 			if (now < a.late_at)
-				d = w.lazy ? Whom{} : Whom{ a.own, false, true };
+				d = w.lazy ? Whom{} : Whom{ a.own, false, Maker::soon };
 		}
 		if (w.lazy && !d.taken) {	// it waits here: no one to ask
 			f.asked_at(a, now);
@@ -130,7 +139,7 @@ void Asking::ask(Owner &owner)
 		const int32_t own = a.own, x = d.x;
 		const std::vector<int32_t> &xs = a.xs;
 		const bool taken = d.taken;	// of a node that gives it
-		const bool with_maker = d.with_maker;	// its ask is left with a node that is to make it
+		const bool with_maker = d.maker != Maker::no;	// its ask is left with a node that is to make it
 		f.asked_at(a, now);	// asked; or no one to ask now: looked at again a while after
 		if (!with_maker || x != a.to)
 			a.kept = {};	// it waits at that node no more
@@ -152,20 +161,35 @@ void Asking::ask(Owner &owner)
 		// itself when it is time, so that once it is heard again the next value is asked of it
 		if (own >= 0 && own != x && peers.ev.ask_due(own, now) && !peers.ev.answering_entry(own, now))
 			datagram_to(own);
-		// The value not taken of a holder, and holding the node up for a poll period (Want::holds_up: one asked ahead
-		// of its step holds nothing up, and the nodes that take it too hold it a moment before it comes here; the
-		// time is its computation's, not the ask's, which may be listed anew): it is looked for by name, of who holds it now
-		// (Ask::ready: given if held, else nothing kept of the ask nor made for it). Each period of its counterpart and
-		// the nodes of its own shard, which take what it takes and are the likeliest to hold it, and of one more of its
-		// other candidates, in the value's turn. So a node that holds the value and whose record does not say so is
-		// found, as it is by the search when no ask is kept
+		// The value not taken of a holder, and holding the node up (Want::holds_up: one asked ahead of its step holds
+		// nothing up; from when is its computation's, not the ask's, which may be listed anew): it is looked for by
+		// name, of who holds it now (Ask::ready: given if held, else nothing kept of the ask nor made for it). Of its
+		// counterpart and the nodes of its own shard, which take what it takes and are the likeliest to hold it, each
+		// poll period. Of its other candidates one after another, in the value's turn, one a poll period from a poll
+		// period on: where the node the ask is left with is as far as any of its stage, no one has the value yet, and
+		// each other that is to make it does so a moment before or after that one. Asked just then it would give all of
+		// it besides, and its link up is taken from who it is to give it to.
+		//
+		// But if that node is behind, or nothing fresh is heard of it, the value is likely with others already, whose
+		// records do not say so: it is looked for at once (with no word of it, from when its answer would have come), and
+		// of one an answer's time after another, as the ask itself goes from one to the next when it is left with none, so
+		// that who holds it is found as soon as when no ask is kept. Behind: by its record it is more than a step before
+		// the farthest that a node of its stage has made, as far as is known here (Owner::made_to; one step before, its
+		// word may be older than the other's)
+		const LaneRecord *maker = with_maker ? rd.made_by(peers.ev, x, now) : nullptr;
+		const bool behind = with_maker && (!maker || works_from(*maker) + 1 < owner.made_to(graph.made_on(w.name).stage));
 		auto look_on = [&](uint32_t off, uint32_t len) {
 			if (taken || w.holds_up == HoldsUp::not_yet)
 				return;
 			const uint64_t since = w.holds_up == HoldsUp::stopped ? std::max(a.lacked_since, owner.stopped_at()) : a.lacked_since;
-			if (now - std::max(since, a.probed_at) < times.poll)
+			if (now - since < (!behind ? times.poll : maker ? 0 : again))
 				return;
-			a.probed_at = now;
+			const auto due = [&](uint64_t looked_at, uint64_t each) { return looked_at < since || now - looked_at >= each; };
+			const bool shard = due(a.shard_looked_at, times.poll), next = due(a.next_looked_at, behind ? again : times.poll);
+			if (shard)
+				a.shard_looked_at = now;
+			if (next)
+				a.next_looked_at = now;
 			auto look = [&](int32_t o) { datagram_to(o).asks.push_back(Ask{ w.name, off, len, true, w.of }); };
 			std::vector<int32_t> rest;
 			for (int32_t o : xs)
@@ -173,9 +197,9 @@ void Asking::ask(Owner &owner)
 					continue;
 				else if (o != own && !graph.listed_on(o, src.here.shard))
 					rest.push_back(o);
-				else if (!peers.ev.quiet(o, now) || peers.ev.ask_due(o, now))
+				else if (shard && (!peers.ev.quiet(o, now) || peers.ev.ask_due(o, now)))
 					look(o);
-			if (const int32_t o = peers.ev.next_in_turn(rest, now, turn, a.looked, -1); o >= 0) {
+			if (const int32_t o = next ? peers.ev.next_in_turn(rest, now, turn, a.looked, -1) : -1; o >= 0) {
 				a.looked = o;
 				look(o);
 			}
@@ -186,8 +210,10 @@ void Asking::ask(Owner &owner)
 		// asked for, by its pieces, once none came for a while: Fetch::take), x keeps it, by its word of no longer than a
 		// poll period ago; and it has nothing new to say
 		if (switches.asked_once && a.kept.at != 0 && a.kept.life == peers.ev.life_heard(x) && a.kept.at + times.poll > now && a.of == w.of &&
-		    slot == f.coming.end() && !(a.late_at != 0 && now >= a.late_at) && w.hint < 0 && !graph.made_when_asked(name)) {
+		    slot == f.coming.end() && !(a.late_at != 0 && now >= a.late_at)) {
 			look_on(0, times.window(peers.ev.link(x)));
+			if (w.holds_up == HoldsUp::not_yet)	// (nothing waits for it: looked at again as it is to be said again, or is late)
+				f.stands(a, a.late_at != 0 ? std::min(a.kept.at + times.poll, a.late_at) : a.kept.at + times.poll);
 			continue;
 		}
 		f.asks(a, x, w.of);
@@ -204,6 +230,15 @@ void Asking::ask(Owner &owner)
 		a.len = window;
 		for (const Ask &g : gaps)
 			datagram_to(x).asks.push_back(g);
+		// said again as its poll period at x is over: so are the others that wait there, and their periods begin again with
+		// its own, so that all go in one datagram from then on, and their answers in one. (Its own does as x answers: until
+		// then it is said again each time, and they with it)
+		if (a.kept.at != 0 && a.kept.at + times.poll <= now)
+			for (auto &[other, o] : f.asked)
+				if (&o != &a && o.to == x && o.kept.at != 0 && !f.coming.count(other)) {
+					datagram_to(x).asks.push_back(Ask{ other, o.off, o.len, false, o.of });
+					o.kept.at = now;
+				}
 		look_on(off, window);
 	}
 }

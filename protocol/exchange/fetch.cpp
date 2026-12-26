@@ -85,9 +85,10 @@ void Fetch::want(size_t group, size_t at, const std::optional<Want> &w)
 	is = w;
 	if (w && !one)
 		wanted_at(w->name, p);
-	// wanted for more than it was asked for as: said at once, so that who gives it gives it as that
+	// wanted for more than it was asked for as: said at once, so that who gives it gives it as that. And one whose ask
+	// stands is looked at now: what is wanted of it is other than as it was left
 	if (w)
-		if (const auto a = asked.find(w->name); a != asked.end() && a->second.place() == p && w->of < a->second.of)
+		if (const auto a = asked.find(w->name); a != asked.end() && ((a->second.place() == p && w->of < a->second.of) || a->second.until_ != 0))
 			asked_at(a->second, 0);
 }
 
@@ -109,6 +110,8 @@ void Fetch::wanted_no_more_at(const Name &n, const Asked::Place &p)
 	std::erase(it->second.places_, p);
 	if (it->second.places_.empty())
 		left.push_back(n);
+	else if (it->second.until_ != 0)	// (wanted as another place has it)
+		asked_at(it->second, 0);
 }
 
 void Fetch::said()
@@ -139,11 +142,16 @@ void Fetch::answered(const Answer &s, int32_t of, const Stamp &at, uint64_t echo
 		if (a.to == of && (a.taken || (a.left && in_storage(s.name)))) {
 			pass(a, of);
 			asked_at(a, 0);
-		} else if (a.to == of)
+		} else if (a.to == of) {
 			a.kept = s.kept ? Asked::Kept{ at.life, echo } : Asked::Kept{};
+			if (!s.kept && a.until_ != 0)	// it keeps the ask no more
+				asked_at(a, 0);
+		}
 		return;
 	}
 	holds(a, of, at.life);
+	if (a.until_ != 0)	// (it is asked as of one that holds it)
+		asked_at(a, 0);
 	if (a.from != of)	// (another is asked, and gives)
 		return;
 	Asked::Word &w = a.word;
@@ -159,8 +167,10 @@ void Fetch::answered(const Answer &s, int32_t of, const Stamp &at, uint64_t echo
 	w = Asked::Word{ of, at, a.of, s.ahead, false };
 }
 
-std::vector<Asked *> Fetch::due(uint64_t now, uint64_t again) const
+std::vector<Asked *> Fetch::due(uint64_t now, uint64_t again)
 {
+	while (!standing.empty() && standing.begin()->first <= now)
+		asked_at(*standing.begin()->second, 0);
 	std::vector<Asked *> as;
 	for (Asked *a : by_when) {
 		if (a->at_ != 0 && now - a->at_ < again)

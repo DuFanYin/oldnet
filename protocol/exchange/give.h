@@ -56,17 +56,19 @@ struct Give {
 	{
 		return std::max<size_t>(1, (size_t)(t.link.up_mbit * 1e6 / 8 * (double)times.ask_again(t.link) / 1e9 / piece_bytes));
 	}
-	// For what it is to make, twice what those who take its values by the layout ask for at once, for it may stand in for
-	// another of its shard that is gone. The stage's other shards ask for its part of each all-reduce of a step, or a
-	// slice of it, and for the slice of the sum it adds; the next stage's, for what it hands on and its part of the
-	// handoff, of the step they compute and of those they ask ahead
+	// For what it is to make, what those who take its values ask for at once, were it the one node of its shard left:
+	// the nodes of each other shard all pair with it then (Graph::counterpart), as many as a shard has (two at the
+	// least: it may stand in for one). The stage's other shards ask for its part of each all-reduce of a step, or a
+	// slice of it, and for the slice of the sum it adds, of the step they compute and of the next (Lane::needs); the
+	// next stage's, for what it hands on and its part of the handoff, of the step they compute and of those they ask
+	// ahead
 	static size_t to_make_most(const Layout &layout, const Terms &t)
 	{
 		size_t rounds = 1;	// (the handoff's own, or the head's)
 		for (const ModelShape::Stage &s : t.model.stages)
 			rounds = std::max(rounds, s.allreduces.size() + 1);
-		const size_t P = (size_t)layout.P;
-		return 2 * ((P - 1) * 2 * rounds + P * 2 * (1 + (size_t)steps_asked_ahead));
+		const size_t P = (size_t)layout.P, k = std::max<size_t>(2, ((size_t)layout.N + (size_t)layout.S - 1) / (size_t)std::max(layout.S, 1));
+		return k * ((P - 1) * 2 * rounds * 2 + P * 2 * (1 + (size_t)steps_asked_ahead));
 	}
 	struct Most {
 		size_t stored = 0, to_make = 0;

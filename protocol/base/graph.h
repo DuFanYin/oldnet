@@ -148,7 +148,8 @@ public:
 		return n.kind == Kind::rows || in_storage(n) || (n.kind == Kind::part && n.round == head_round && layout.stage(n.at) != LAST());
 	}
 	// Two values are made at one point of a step by the nodes of one stage: parts (or their slices) of one all-reduce;
-	// a part of the handoff and what the stage hands on; slices of one sum. One of them come, the others were made too
+	// a part of the handoff and what the stage hands on; slices of one sum. Or they are the head's parts of a step, of
+	// whichever stages: each made as it is asked for, of the one input. One of them come, the others were made too
 	bool made_together(const Name &a, const Name &b) const;
 	// a node on shard q makes what is made there
 	bool makes_on(const MadeOn &m, int32_t q) const

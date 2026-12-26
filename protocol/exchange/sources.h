@@ -75,7 +75,7 @@ struct Wanted {
 struct Whom {
 	int32_t x = -1;		// the node (-1: none to ask now, or in this turn any more)
 	bool taken = false;	// ... gives it: it holds it
-	bool with_maker = false;	// ... is to make it: the ask is left with it
+	Maker maker = Maker::no;	// ... is to make it, and the ask is left with it: what it is to the value (no: it is not)
 	bool operator==(const Whom &) const = default;
 };
 

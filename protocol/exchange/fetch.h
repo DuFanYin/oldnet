@@ -46,8 +46,10 @@ enum class Maker : uint8_t { no, unheard, later, soon };
 struct Asked {
 	int32_t to = -1;	// the node it asks
 	uint64_t lacked_since = 0;	// when it began to lack it
-	uint64_t probed_at = 0;	// ... last looked for it of other candidates, the ask waiting at a node that is to make it
-	int32_t looked = -1;	// ... the last of them, of those asked in the value's turn
+	// ... last looked for it by name, asked of another meanwhile (Asking::ask): of its counterpart and its own shard's
+	// nodes; of the next of its other candidates, and of which
+	uint64_t shard_looked_at = 0, next_looked_at = 0;
+	int32_t looked = -1;
 	// A node that holds the value by what came of it, whatever its record says: a piece of the value, or its word that it
 	// holds it (Answer). The node asked, once it is one; else the last that is ...
 	int32_t from = -1;
@@ -93,6 +95,7 @@ struct Asked {
 	bool peer = false;		// ... and whether it was asked of its stage's nodes alone (Want::peer)
 	uint64_t known_by = 0;		// the lane's asked_serial then (0: none kept)
 	uint64_t at() const { return at_; }	// when last asked, or a piece last came (0: to be asked now)
+	uint64_t until() const { return until_; }	// its ask stands as it was left until then (Fetch::stands; 0: it does not)
 	// A place in what is wanted (Fetch::groups): of a group, and in the group
 	struct Place {
 		uint32_t group = 0, at = 0;
@@ -104,14 +107,17 @@ struct Asked {
 
 private:
 	friend struct Fetch;	// which keeps those asked by when, and each at its name's places
-	uint64_t at_ = 0;
+	uint64_t at_ = 0, until_ = 0;
+	std::multimap<uint64_t, Asked *>::iterator stands_until;	// while it stands: its places in Fetch::standing and standing_at
+	std::multimap<int32_t, Asked *>::iterator stands_at;
 	std::vector<Place> places_;		// where its name is wanted, in their order
 	std::list<Asked *>::iterator turn;	// its place in Fetch::by_when
 };
 // What it lacks: what it wants, each name asked for, and of that what is coming in pieces. What is wanted is said place by
 // place, as it is other than it was there (want): what changes at one place is the work of that place's names, however
 // many are wanted. A name is looked at when it is to be asked: at once, and again a while after it was last asked or a
-// piece of it last came (due)
+// piece of it last came (due); or, its ask standing where it was left with nothing new to say, when it is to be said
+// again and no sooner (stands)
 struct Fetch {
 	std::map<Name, Assembly> coming;	// each of a name asked
 	std::map<Name, Asked> asked;	// of each name wanted (but one whose value came whole since what is wanted was last said)
@@ -145,11 +151,41 @@ struct Fetch {
 	// a is asked, or a piece of it came, at `at`, never earlier than any before (0: it is to be asked now)
 	void asked_at(Asked &a, uint64_t at)
 	{
+		std::list<Asked *> &of = stood(a);
 		a.at_ = at;
-		by_when.splice(at != 0 ? by_when.end() : by_when.begin(), by_when, a.turn);
+		by_when.splice(at != 0 ? by_when.end() : by_when.begin(), of, a.turn);
 	}
-	// those to ask now, in the list's order: to be asked now, or last asked so long ago (again)
-	std::vector<Asked *> due(uint64_t now, uint64_t again) const;
+	// a's ask stands as it was left until `until` (after now), whatever time goes by meanwhile: the node it is left with
+	// keeps it, and it has nothing new to say. It is looked at then; or sooner, once it is asked or a piece of it comes
+	// (asked_at), what is wanted of it is other (want), the node it waits at says otherwise of it (answered), or what is
+	// heard of that node is other than it was (heard). Called again, the earlier time stands
+	void stands(Asked &a, uint64_t until)
+	{
+		if (a.until_ != 0 && a.until_ <= until)
+			return;
+		std::list<Asked *> &of = stood(a);
+		a.until_ = until;
+		a.stands_until = standing.emplace(until, &a);
+		a.stands_at = standing_at.emplace(a.to, &a);
+		stand.splice(stand.end(), of, a.turn);
+	}
+	// What is heard of node x is other than it was (what it says of itself or of its lane, whether it answers, its
+	// life): the asks that stand at it are looked at now, as the latest it said has them
+	void heard(int32_t x)
+	{
+		for (auto s = standing_at.find(x); s != standing_at.end(); s = standing_at.find(x))
+			asked_at(*s->second, 0);
+	}
+	size_t stand_now() const { return stand.size(); }	// how many stand
+	// ... no later than `by`, if it stands
+	void looked_by(Asked &a, uint64_t by)
+	{
+		if (a.until_ > by)
+			stands(a, by);
+	}
+	// those to ask now, in the list's order: to be asked now (one whose ask stood until now among them), or last asked
+	// so long ago (again)
+	std::vector<Asked *> due(uint64_t now, uint64_t again);
 	bool asks_as(Class of) const	// something is asked for as of this class
 	{
 		return std::any_of(asked.begin(), asked.end(), [&](const auto &kv) { return kv.second.to >= 0 && kv.second.of == of; });
@@ -205,10 +241,25 @@ private:
 	void goes(std::map<Name, Asked>::iterator a)	// it is asked for no more
 	{
 		counted(a->second, -1);
-		by_when.erase(a->second.turn);
+		stood(a->second).erase(a->second.turn);
 		asked.erase(a);
 	}
 	std::list<Asked *> by_when;	// those asked: first those to be asked now, then by when each was last asked, the earliest first
+	// ... but those whose asks stand (stands), which are in a list of their own: by until when, and by the node each
+	// stands at (those of one time or one node in the order they came to stand)
+	std::list<Asked *> stand;
+	std::multimap<uint64_t, Asked *> standing;
+	std::multimap<int32_t, Asked *> standing_at;
+	// the list a is in: its ask stands no more, if it did
+	std::list<Asked *> &stood(Asked &a)
+	{
+		if (a.until_ == 0)
+			return by_when;
+		standing.erase(a.stands_until);
+		standing_at.erase(a.stands_at);
+		a.until_ = 0;
+		return stand;
+	}
 	// ... and gives it: a piece of the value came of it
 	static void gives(Asked &a, int32_t of)
 	{

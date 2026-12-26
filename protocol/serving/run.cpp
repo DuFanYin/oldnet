@@ -114,6 +114,12 @@ std::vector<Need> Lane::needs(const Outside &o) const
 	if (kv.step)
 		for (const Round &a : kv.step->recipe.rounds)
 			round(kv.step->i, a, kv.step->waiting == (int)a.round ? HoldsUp::stopped : HoldsUp::not_yet);
+	// The all-reduces of its own stage are asked for from the first step that lacks a sum of one, a step at a time: the
+	// step it computes has them all, or it computes none, and the next step's are asked for. Asked only as a step begins,
+	// the sum of its first is waited for a few tens of milliseconds after, and one ask lost holds the step up; asked a
+	// step before, several may be lost and it comes in time. But the head's: its parts are made of the step's end, by
+	// nodes that make them when asked
+	const int32_t early = !kv.step ? kv.cache + 1 : summed() ? kv.step->i + 1 : NONE;
 	// what its next steps take of the stage before: what each begins with, the handoff that stage ends it with, its
 	// rows. With no step computed, it is stopped for what the next one begins with
 	for (int32_t i = kv.cache + 1; i <= kv.cache + steps_asked_ahead && i < h->steps.L(); i++) {
@@ -127,7 +133,7 @@ std::vector<Need> Lane::needs(const Outside &o) const
 			v.holds_up = begins;
 		}
 		for (const Round &a : r.rounds)
-			if (a.stage != g)
+			if (a.stage != g || (i == early && a.round != head_round))
 				round(i, a, HoldsUp::not_yet);
 		if (r.rows) {
 			Need &v = group(Of::value);
@@ -137,6 +143,18 @@ std::vector<Need> Lane::needs(const Outside &o) const
 	}
 	filling();
 	return out;
+}
+
+bool Lane::summed() const
+{
+	const KvCache &kv = run->kv;
+	if (!kv.step)
+		return false;
+	const int g = stage();
+	for (const Round &a : kv.step->recipe.rounds)
+		if (a.stage == g && a.round != head_round && !held(a.sum))
+			return false;
+	return true;
 }
 
 // ---- replay: a step of its own log

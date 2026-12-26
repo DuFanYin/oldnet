@@ -403,7 +403,7 @@ void Node::ask()
 		if (!o.asks())
 			return;
 		o.say_wants(src, heard);
-		asking.ask(o);
+		asking.ask(o, heard);
 	};
 	weights.first = mates.first_copy();
 	weights.pressed = false;

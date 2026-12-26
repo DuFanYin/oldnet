@@ -156,9 +156,13 @@ std::string RunExchange::waits(uint64_t now) const
 	return s + in.waits(now);
 }
 
+int32_t RunExchange::made_to(int stage) const
+{
 	const Headers::Held *h = lane.head();
 	const int32_t tokens = std::max(lane.host.headers.lacks_from(lane.told.request()), lane.told.collected);	// (the first it lacks; the first no one said the requester has)
 	return stage < 0 ? EMPTY : std::max(said_made[(size_t)stage], h && tokens >= h->steps.M() ? tokens - 1 : EMPTY);
+}
+
 void RunExchange::say_wants(const Sources &src, const std::vector<Peers::Changed> &heard)
 {
 	for (const Name &n : std::exchange(lane.run->step_values_put, {}))
@@ -169,6 +173,10 @@ void RunExchange::say_wants(const Sources &src, const std::vector<Peers::Changed
 		asked_serial++;
 	}
 	Run &run = *lane.run;
+	says_made(h.shard, run.kv.cache);
+	for (const Peers::Changed &c : heard)
+		if (const auto x = peers.ev.seen.find(c.x); x != peers.ev.seen.end() && x->second.said.told.admission == lane.told.admission)
+			says_made(x->second.self.shard, x->second.said.rec.cache);
 	// how far its stage's nodes say their logs are put, and what its own is filled with of them (Lane::fill)
 	if (!key || key->shard != h.shard || key->role != h.role || key->told.admission != lane.told.admission)
 		log_heard = src.log_heard(reading());
@@ -181,7 +189,7 @@ void RunExchange::say_wants(const Sources &src, const std::vector<Peers::Changed
 	}
 	lane.fill_on(outside(h));
 	const Key k{ lane.head() != nullptr, h.shard, lane.host.res.loaded, h.role, lane.told, run.kv.cache, run.kv.step ? run.kv.step->i : NONE,
-		     run.kv.step ? run.kv.step->waiting : -1, out.jobs_changed, lane.host.graph.changes(),
+		     run.kv.step ? run.kv.step->waiting : -1, lane.summed(), out.jobs_changed, lane.host.graph.changes(),
 		     lane.host.res.stored_changes, lane.fill(outside(h)) };
 	const bool anew = !key || *key != k;
 	key = k;
