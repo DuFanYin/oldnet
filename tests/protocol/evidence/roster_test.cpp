@@ -127,7 +127,7 @@ TEST(roster_as_the_layout_is_not_kept)
 	CHECK(a.roster.entry(1)->seq == 2 && a.roster.entry(1)->left == (std::vector<int32_t>{ 0 }));
 	a.own(1);
 	CHECK(a.roster.size() == 1 && a.roster.entry(1)->seq == 3 && a.roster.entry(1)->shard == 1 && a.graph.guest_on(1) == -1 && a.roster.digest() != 0);
-	// one that holds the coordinator's role is on no shard
+	// one on no shard
 	End c(4, Life{ 1, 7 });
 	c.own(-1);
 	CHECK(c.roster.listed() && c.roster.entry(4)->shard == -1 && c.graph.guest_on(4) == -1);

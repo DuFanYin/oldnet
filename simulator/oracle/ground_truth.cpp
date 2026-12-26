@@ -50,8 +50,7 @@ bool GroundTruth::joined(int x, const std::vector<int> &nodes) const
 
 int GroundTruth::serves(int x) const
 {
-	const Node &k = *sim.nodes[(size_t)x].machine.node;
-	return k.role() ? -1 : k.shard();
+	return sim.nodes[(size_t)x].machine.node->shard();
 }
 
 int GroundTruth::on_shard(int x) const

@@ -31,7 +31,7 @@ void Account::attach(SimulatedCluster &sim, const SimulateOptions &o)
 	sim.net.on_send = [&sent = sent, &sim = sim, group](int from, int to, const std::vector<char> &bytes) {
 		const auto node = [&](int32_t x) { return sim.env.layout.is_node(x) && sim.alive(x) ? sim.nodes[(size_t)x].machine.node.get() : nullptr; };
 		if (const protocol::Node *f = node(from))
-			if (const int32_t q = f->role() ? -1 : f->shard(); q != sent.on[(size_t)from]) {
+			if (const int32_t q = f->shard(); q != sent.on[(size_t)from]) {
 				sent.on[(size_t)from] = q;
 				sent.where->said(from, q, {}, {});
 			}
@@ -84,7 +84,7 @@ void Account::attach(SimulatedCluster &sim, const SimulateOptions &o)
 			for (const int32_t q : { t->shard(), sent.where->made_for(n, t->shard()) })
 				for (const int32_t x : sent.where->nodes_on(q))
 					sent.where->gone(x, !node(x));
-		const bool paired = t && !t->role() && t->shard() >= 0 && sent.where->counterpart(n, t->shard(), to) == from;
+		const bool paired = t && t->shard() >= 0 && sent.where->counterpart(n, t->shard(), to) == from;
 		using protocol::Kind;
 		const Sent::Class c = n.kind == Kind::part ? (paired ? Sent::part_paired : Sent::part_other)
 				      : n.kind == Kind::sum ? (n.slice < 0 ? Sent::sum_whole : paired ? Sent::slice_paired : Sent::slice_other)
@@ -221,7 +221,7 @@ void Account::print(const SimulatedCluster &sim) const
 	auto busy = [&](int x) { return (size_t)x < sim.net.up_busy.size() ? (double)sim.net.up_busy[(size_t)x] / run_ns : 0; };
 	auto stage_of = [&](int x) {
 		const protocol::Node *n = sim.nodes[(size_t)x].machine.node.get();
-		return n && !n->role() && n->shard() >= 0 ? w.layout.stage(n->shard()) : -1;
+		return n && n->shard() >= 0 ? w.layout.stage(n->shard()) : -1;
 	};
 	std::string links;
 	for (int g = -1; g < (int)G; g++) {
@@ -264,7 +264,7 @@ void Account::print(const SimulatedCluster &sim) const
 		std::println("account: the pieces the nodes sent, MiB: {} ({} datagrams not read); of another than the counterpart or a sum whole, by the "
 			     "sender's stage{}", by, sent.unread, stages);
 	}
-	// ... the three busiest, and those on no shard (a coordinator): whom each sent to, and what
+	// ... the three busiest, and those on no shard: whom each sent to, and what
 	std::vector<int> by_busy((size_t)w.layout.N);
 	for (int x = 0; x < w.layout.N; x++)
 		by_busy[(size_t)x] = x;

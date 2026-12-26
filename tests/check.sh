@@ -37,8 +37,7 @@
 #             reference's tokens; local-a's nodes with the least memory the plan fits (--node-mem fits); in local-d
 #             shard 0's nodes die and so do those that would go to it holding the tables, so a node without them goes, and a
 #             node's log must say it read the tables' rows from the nodes that hold them (11 nodes, 6 killed: the
-#             five that live on are one a shard and one more, which can be spared and takes the coordinator's role; one
-#             request);
+#             five that live on are one a shard and one more; one request);
 #             and local-wrong: the nodes built with broken_sums.patch, and that run must fail, its tokens not the
 #             reference's
 ulimit -c 0

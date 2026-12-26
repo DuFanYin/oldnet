@@ -59,7 +59,7 @@ The first run of the model found one thing in the rule itself: an ask by name th
 
 ## Not in this cut
 
-- a node refuted by where it is (on another shard, holding the coordinator's role) or by being past the step: said once, that does not grow old;
+- a node refuted by where it is (on another shard) or by being past the step: said once, that does not grow old;
 - a planned node that is to make the value later than the taker needs it;
 - the wait before a node that holds the value is taken over a slow source;
 - values made when asked for, and several values of one pair;

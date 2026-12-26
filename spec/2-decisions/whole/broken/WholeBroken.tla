@@ -26,7 +26,7 @@ GiveUpForGood(m, x) == gaveup[m] \cup {x}
 \* a log is the shard's: a node that leaves its shard lets go of its log of the stage, its parts with it; or the lane's:
 \* a node that turns to a request before this one does
 WithoutLog(n) == <<[lg[n] EXCEPT ![Stage(n)] = {}], {x \in hp[n] : x[1] \notin ShardsOf(Stage(n))}>>
-KeptLeavingNone(n) == IF at[n] = CO THEN <<lg[n], hp[n]>> ELSE WithoutLog(n)
+KeptLeavingNone(n) == WithoutLog(n)
 KeptAsideNone(n) == WithoutLog(n)
 
 \* the roster says nothing of the logs a node keeps away from its place
@@ -35,8 +35,8 @@ AwayNotListed(m, n, g) == FALSE
 \* a node leaves on the answer of any node of its shard, of a lower id or not
 LowerAny(m, n) == m # n
 
-\* the coordinator takes a shard as having a node if its roster says one is on it
-OccupiedByRoster(c, q) == \E m \in Nodes \ {c} : ros[c][m][1] = q
+\* a node takes a shard as having a node if its roster has one there, up or not
+OccupiedByRoster(n, q) == at[n] = q \/ \E m \in Nodes \ {n} : ros[n][m][1] = q
 
 \* a node that finds a step of its log it cannot read takes that step out of its log and runs on: its KV cache is past
 \* the hole, and its record says its log is whole only up to the step before

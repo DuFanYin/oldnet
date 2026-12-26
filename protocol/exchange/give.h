@@ -114,7 +114,7 @@ struct Give {
 	// (will_have)
 	struct WillHave {
 		int32_t shard;
-		bool loaded, role, request;
+		bool loaded, request;
 		LaneRecord rec;
 		uint64_t stored, placed;
 		bool operator==(const WillHave &) const = default;

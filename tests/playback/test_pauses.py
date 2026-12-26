@@ -6,7 +6,7 @@ from playback import pauses
 
 EVENTS = ([{"t": float(n), "e": "token", "n": n} for n in (1, 2, 3)]
           + [{"t": 3.5, "e": "off", "node": 4}, {"t": 3.5, "e": "off", "node": 5},
-             {"t": 5.0, "e": "coordinator", "node": 1},
+             {"t": 5.0, "e": "on", "node": 1},
              {"t": 6.0, "e": "assigned", "node": 2, "shard": 1, "was": 0},
              {"t": 6.2, "e": "assigned", "node": 3, "shard": 2, "was": 0}]
           + [{"t": 10.0, "e": "token", "n": 4}, {"t": 11.0, "e": "token", "n": 5}])
@@ -21,7 +21,7 @@ class Pauses(unittest.TestCase):
     def test_its_marks_are_what_happened_within_it_each_kind_once_in_the_order_of_time(self):
         _, (p,) = pauses.pauses(EVENTS)
         self.assertEqual([(m["kind"], m["t"], m["until"], m["count"]) for m in p["marks"]],
-                         [("off", 3.5, 3.5, 2), ("coordinator", 5.0, 5.0, 1), ("assigned", 6.0, 6.2, 2)])
+                         [("off", 3.5, 3.5, 2), ("on", 5.0, 5.0, 1), ("assigned", 6.0, 6.2, 2)])
 
     def test_the_lines_times_since_the_line_before_add_up_to_the_pause(self):
         out = io.StringIO()

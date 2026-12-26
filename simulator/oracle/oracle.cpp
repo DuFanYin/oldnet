@@ -39,11 +39,12 @@ void Oracle::after(int n, const NodeSays &before)
 	// (while it computes the request: with every token of it in its storage it keeps no KV cache)
 	if (!again && k.run_no() && t0.live() && t.admission == t0.admission && r0.cache >= 0 && r.cache < r0.cache) {
 		taken_back++;
-		if (self.shard == before.self.shard && self.role == before.self.role)
+		if (self.shard == before.self.shard)
 			taken_back_for_others.push_back(std::format("at {:.3f} node {} (shard {}, request {}) gave up its KV cache of step {} for step {}, and it neither failed nor moved",
 								    sim.env.queue.now / 1e9, n, self.shard, sim.env.request_no(t.request()), r0.cache, r.cache));
 	}
 	if (r.step != NONE && r.step != r0.step && self.shard >= 0 && !self.role && t.live())
+	if (of && r.step != NONE && (r.step != r0.step || !same) && self.shard >= 0) {
 		replayed += begun_of_log(n);
 	if (t.admission < t0.admission)
 		wrong.push_back(std::format("at {:.3f} node {}: went back from epoch {} to {}", sim.env.queue.now / 1e9, n, t0.admission.epoch, t.admission.epoch));
@@ -55,7 +56,7 @@ void Oracle::after(int n, const NodeSays &before)
 		if (const uint32_t request = sim.env.request_no(t.request()); r.cache == sim.env.refs.at(request).steps.L() - 1)
 			made.emplace(request, sim.env.queue.now);
 	// a node left its shard, by its own move (one started again is at home by a fault, with no word)
-	if (!again && !before.self.role && before.self.shard >= 0 && (self.role || self.shard != before.self.shard))
+	if (!again && before.self.shard >= 0 && self.shard != before.self.shard)
 		left(n, before.self.shard);
 	pace.after(n, r.cache != r0.cache);
 }
@@ -99,7 +100,7 @@ void Oracle::left(int n, int from)
 		mine.word = e->second.stamp.life;
 	leaves[{ n, from }] = mine;
 	for (const SimulatedNode &o : sim.nodes)
-		if (o.machine.id != n && o.machine.node && o.machine.incarnation > 0 && o.machine.power == Power::up && !o.machine.node->role() &&
+		if (o.machine.id != n && o.machine.node && o.machine.incarnation > 0 && o.machine.power == Power::up &&
 		    o.machine.node->shard() == from)
 			return;
 	const Leave *l = &mine;
@@ -113,7 +114,7 @@ void Oracle::left(int n, int from)
 	emptied.push_back(Emptied{ sim.env.queue.now, n, from, mine.on });
 }
 
-// Node n says it holds v, of its lane's request (Graph::holds, which every node and the coordinator go by), and has it
+// Node n says it holds v, of its lane's request (Graph::holds, which every node goes by), and has it
 // neither in its memory nor in a log of the request in its storage, of whatever stage, or its header (written or not):
 // what it gives
 // (Node::asked_of)
@@ -260,8 +261,7 @@ std::vector<Oracle::Stand> Oracle::stand(uint32_t request, const std::vector<int
 }
 
 // Something the request stood on is lost: a node failed, or is not of the world any more, and none on its shard is as far
-// as it was, a step less at the most; or a shard has no node any more. (The nodes that serve no shard, for the
-// coordinator's role, are as those of one more)
+// as it was, a step less at the most; or a shard has no node any more
 bool Oracle::lost(const std::vector<Stand> &before, const std::vector<Stand> &now) const
 {
 	for (size_t x = 0; x < before.size(); x++) {

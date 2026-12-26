@@ -152,7 +152,7 @@ NUMBERS = re.compile(r"^numbers: (failure_timeout_ms|poll_ms) (\d+)", re.M)
 def let_go_in(text):
     """by model-info --budget's lines, the device's seconds from a request's end, or the last fault's, in which every
     node lets go of it, as the simulation's oracle has it (simulator/run.cpp): two failure timeouts and four polls (the
-    coordinator tells every node it reaches; one stopped or cut off, once it is reached again). None if they do not
+    nodes tell each other; one stopped or cut off, once it is reached again). None if they do not
     say"""
     n = {name: float(v) / 1e3 for name, v in NUMBERS.findall(text)}
     return 2 * n["failure_timeout_ms"] + 4 * n["poll_ms"] if len(n) == 2 else None

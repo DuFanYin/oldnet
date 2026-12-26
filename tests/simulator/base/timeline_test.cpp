@@ -90,6 +90,7 @@ TEST(timeline_of_a_run)
 	CHECK(count(lines, "assigned") == r.moves && count(lines, "coordinator") == r.take_overs && count(lines, "admitted") == r.admissions);
 	// the request goes by one name, the requester's and the coordinator's
 	CHECK(count(lines, "request\",\"requester\":22,\"request\":\"22/1") == 1 && count(lines, "admitted\",\"by\":21,\"request\":\"22/1") == 1);
+	CHECK(count(lines, "assigned") == r.moves);
 	// every node of a shard loads it at the start, and the one moved loads another
 	CHECK(count(lines, "ready") >= 18 + r.moves && count(lines, "wrong") == 0);
 }

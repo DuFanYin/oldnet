@@ -47,8 +47,8 @@ struct Entry {
 // the same words or not. Never less than changed (more, where telling would cost what it saves)
 struct Change {
 	bool stands = false;	// what it says of itself is later than what stood, and has an echo
-	bool self = false;	// ... and is other than what was believed of it: its shard, what it loaded, the role, whether it
-				// can be spared, the coordinator it follows
+	bool self = false;	// ... and is other than what was believed of it: its shard, what it loaded, what its storage
+				// holds
 	bool lane = false;	// what it says of its lane, told or record, is other than was believed
 	bool answers = false;	// whether it answers (fresh, and not quiet) is other than it was
 	bool life = false;	// it is in a later life: nothing left with it waits there
@@ -402,8 +402,7 @@ public:
 		if (d.echo.t == 0 ? e.echo == 0 && d.stamp > e.stamp : d.echo.t > e.echo || (d.echo.t == e.echo && d.stamp > e.stamp)) {
 			const Self &was = e.self, &is = d.self;
 			c.lane = !within(e.echo, now) || e.said != d.section;
-			c.self = !within(e.echo, now) || was.shard != is.shard || was.loaded != is.loaded || was.role != is.role ||
-				 was.spare != is.spare || was.coordinator != is.coordinator || was.storage != is.storage;
+			c.self = !within(e.echo, now) || was.shard != is.shard || was.loaded != is.loaded || was.storage != is.storage;
 			e.echo = d.echo.t;
 			e.stamp = d.stamp;
 			e.self = d.self;
@@ -489,13 +488,6 @@ public:
 			return 0;
 		const Entry &e = it->second;
 		return e.asked != 0 ? asked_again_at(x, e) : e.last_ask + poll;
-	}
-	// the coordinator a node heard (its entry e) follows is there, as far as this one can tell: it does not take it as
-	// absent, or the node heard it later than it took it so (one cut off hears of it by those that are not)
-	bool follows_one_there(const Entry &e, uint64_t now) const
-	{
-		const int32_t c = e.self.coordinator;
-		return c >= 0 && (!absent(c, now) || now - e.self.coordinator_age > seen.at(c).asked + timeout);
 	}
 	// it heard x: x sent it something (a requester's address comes with it)
 	bool heard_of(int32_t x) const

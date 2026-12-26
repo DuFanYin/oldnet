@@ -1,8 +1,8 @@
 # spec/4-exchange/roster/
 
-`Roster.tla` checks the roster, by datagrams: how a node comes to know whom to ask. A node that is to take a value, pull a shard's weights, find out who else is on its shard, or count which shards have a node, first has to know whom to ask; with no recomputation to fall back on, a node that never learns whom to ask waits for good. The roster is how it learns, with no coordinator in it.
+`Roster.tla` checks the roster, by datagrams: how a node comes to know whom to ask. A node that is to take a value, pull a shard's weights, find out who else is on its shard, or count which shards have a node, first has to know whom to ask; with no recomputation to fall back on, a node that never learns whom to ask waits for good. The roster is how it learns, with no node in a place of its own.
 
-It is in the exchange layer: what it brings about is who a taker's candidates are (`../taking` has them told by a coordinator; the roster takes that place), and it stands, like the other models of the layer, on datagrams that are lost, repeated, late and out of order, and on a node taking another as absent by asking it (`../../5-evidence`).
+It is in the exchange layer: what it brings about is who a taker's candidates are (`../taking` takes them as told), and it stands, like the other models of the layer, on datagrams that are lost, repeated, late and out of order, and on a node taking another as absent by asking it (`../../5-evidence`).
 
 ## The model
 
@@ -53,7 +53,7 @@ TLC with 4 workers. Every world has three nodes on two shards (node 0 and node 2
 | `worlds/n3-emptied` | a node stops and starts again, its storage emptied; a move | 249,857 | 7 min 17 s |
 | `worlds/n4-stops` | four nodes, two stop for good; a move. One datagram on its way at a time (`MSGS = 1`), and only `NoOldOverNew` and `Reaches` checked, with `-lncheck final`: the world of `broken/one-partner`, for the property that fails there (with two datagrams, or all the properties, it is not through in ten minutes) | 302,457 | 6 min 0 s |
 
-Each broken variant, in `broken/RosterBroken.tla` (which extends `Roster`), swapped in by a configuration in `broken/` named for it, fails the property its configuration names. The variants take one constant more, `COORD`: the node that holds the coordinator's role (`relay-only`'s alone).
+Each broken variant, in `broken/RosterBroken.tla` (which extends `Roster`), swapped in by a configuration in `broken/` named for it, fails the property its configuration names. The variants take one constant more, `RELAY`: the one node the others exchange with (`relay-only`'s alone).
 
 | configuration | swapped in | result |
 |---|---|---|
@@ -63,7 +63,7 @@ Each broken variant, in `broken/RosterBroken.tla` (which extends `Roster`), swap
 | `by-number` | `Takes <- TakesByNumber`: entries ordered by the number alone, which begins again at a start | `Reaches` violated: node 1 moves, its roster is on its way, it stops and starts again at home; the old datagram comes to node 2, which keeps "moved" for good |
 | `takes-itself-back` | `TakesItself <- TakesItselfBack`, `Learns <- LearnsNever`: a node takes an entry of itself it hears like any other | `SaysNoMore` violated: node 1 moves, stops, starts again with its storage emptied, hears its old entry and takes it: it says it is on the shard it moved to, and holds weights it has lost |
 | `never-learns` | `Learns <- LearnsNever`: a node whose storage was emptied never says itself again above what it hears of itself | `Reaches` violated: node 1 starts again emptied under start number 0, number 0, as the layout's entry is; neither is later, and the others go on saying it holds its home's weights |
-| `relay-only` | `Targets <- TargetsCoordinator`: a node exchanges only with the coordinator (node 0), which goes round all | `SameShard` violated: node 1 moves to node 2's shard, the coordinator stops before it tells anyone, and node 2 never learns that node 1 is on its shard. With no coordinator, none can take the role over by this (the leaver's question has no answer): the circle the roster is there to break |
+| `relay-only` | `Targets <- TargetsRelay`: a node exchanges only with one node (node 0), which goes round all | `SameShard` violated: node 1 moves to node 2's shard, node 0 stops before it tells anyone, and node 2 never learns that node 1 is on its shard: neither can be told that it may leave |
 | `one-partner` | `Targets <- TargetsOne`: a node exchanges always with the next after it (on the world of `n4-stops`: four nodes, a ring) | `Reaches` violated: nodes 1 and 3 stop, node 2 moves, and nodes 0 and 2 never speak again |
 | `skips-absent` | `Targets <- TargetsNotAbsent`: the round leaves out the nodes the node takes as absent | `Reaches` violated: node 0 is cut off, the two sides take each other as absent, and once joined again no one asks across |
 | `layout-not-sent` | `Carried <- CarriedNotLayout`: an entry that says what the layout says is not sent | `Reaches` violated: node 1 moves, the others hear it, it stops and starts again at home; its entry now says the layout's and is never sent, and the others keep "moved" for good |

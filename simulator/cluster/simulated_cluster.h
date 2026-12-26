@@ -91,7 +91,6 @@ struct SimulatedCluster final : EndpointProcesses {
 	bool given_up(uint32_t request) const;
 	void run_until(uint64_t t, const std::function<bool()> &stop = nullptr);
 	protocol::Node::Counts counts() const;			// every node's, over its lives
-	std::vector<int> coordinators() const;		// the nodes that hold the role, of those not off
 
 	// the hosts, as the network asks
 	SimulatedRequester &requester(int x) { return requesters[(size_t)(x - env.layout.N)]; }
@@ -132,10 +131,9 @@ struct SimulatedCluster final : EndpointProcesses {
 		std::set<int> shards, tables;
 	};
 	int unstored(const std::set<int> &nodes, const std::map<int, Held> &instead = {}) const;
-	// Can a request be computed by these nodes alone, with no fault more? There is one for each shard and one for the
-	// coordinator's role, and the weights of every shard and the tables of every stage that reads some are in a storage
-	// of theirs, as unstored has it. The one definition of it here; the coordinator's own (Coordinator::feasible) is of
-	// what it has heard, and stays apart (the oracle and the faults both go by this one)
+	// Can a request be computed by these nodes alone, with no fault more? There is one for each shard, and the weights
+	// of every shard and the tables of every stage that reads some are in a storage of theirs, as unstored has it. The
+	// one definition of it here (the oracle and the faults both go by this one)
 	bool feasible(const std::set<int> &nodes, const std::map<int, Held> &instead = {}) const;
 
 	// Once every fault that ends has ended, is node x there? And with these nodes lost besides (gone for good; back with an

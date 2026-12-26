@@ -64,7 +64,7 @@ struct Whereabouts {
 		bool known = true, same = true;
 		for (int x : there) {
 			const Node &nx = *sim.nodes[(size_t)x].machine.node;
-			const int32_t q = nx.role() || nx.self().shard == l.home(x) ? -1 : nx.self().shard;
+			const int32_t q = nx.self().shard == l.home(x) ? -1 : nx.self().shard;
 			for (int y : there)
 				known = known && (y == x || sim.nodes[(size_t)y].machine.node->guest_on(x) == q);
 			same = same && nx.roster().digest() == sim.nodes[(size_t)there.front()].machine.node->roster().digest();
@@ -287,7 +287,6 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	r.moves = c.moves;
 	r.steps_held_back = c.steps_held_back;
 	r.steps_unwritten = sim.steps_unwritten_most;
-	r.take_overs = c.take_overs;
 	for (const auto &[k, at] : oracle.made)
 		r.made = std::max(r.made, at / 1e9);
 	r.admissions = c.admissions;
@@ -327,7 +326,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	// two failure timeouts and four polls on from its end (the coordinator tells every node it reaches that the request is
 	// done: one still cut off or stopped is told once it is reached again), every node that takes part has let every
 	// request done go; and as long on from the last fault, once another has the role if that took the coordinator: a
-	// timeout to miss it, and one more for the one next in the order, gone with it
+	// every request that ended go; and as long on from the last fault
 	if (r.done) {
 		const uint64_t timeout = ms_ns(sim.env.set.failure_timeout_ms), poll = ms_ns(sim.env.set.poll_ms), told = 2 * timeout + 4 * poll;
 		const uint64_t end = sim.env.queue.now;
@@ -344,7 +343,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	if (timeline)
 		std::println(stderr, "timeline: {} events in {}", timeline->events(), o.timeline);
 	r.feasible = sim.feasible(sim.there());	// (every fault that ends has)
-	r.spare = (int)sim.there().size() - (sim.env.layout.S + 1);
+	r.spare = (int)sim.there().size() - sim.env.layout.S;
 	return r;
 }
 

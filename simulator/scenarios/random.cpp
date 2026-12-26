@@ -8,7 +8,7 @@
 //   - anywhere: as the requester has its k-th token, k even over the run, its start and what comes after its end, so
 //     that they are as thick at the end of a request as at its start, however long the repairs between take;
 //   - aimed: a decision is drawn, of those that nothing takes back (cluster/moments.h), each as likely; what brings it
-//     about, if nothing does of itself (a shard set back, the coordinator gone ...), anywhere; and a fault in the gap
+//     about, if nothing does of itself (a shard set back, a request come to each of two parts ...), anywhere; and a fault in the gap
 //     before it or after it, from a millisecond to a failure timeout, on who decides, on its shard's others, on who
 //     stores what it needs, or on any.
 // What a fault takes away is asked for as it falls: a request can still be computed without it (NODES/feasible, faults.h).
@@ -32,8 +32,6 @@ enum class Cause {
 	none,
 	shard_back,		// every node of a shard started again, or gone: its KV caches lost
 	shard_gone,		// ... gone
-	coordinator_gone,
-	coordinator_away,	// for longer than a timeout
 	requester_away,		// ... another waiting for the lane
 };
 struct Aim {
@@ -41,7 +39,6 @@ struct Aim {
 	int most;		// which of them: up to so many
 	Cause cause = Cause::none;
 };
-// (some come once for each node: each hears no coordinator any more)
 constexpr Aim aims[] = {
 	{ "before-admit", 2 },
 	{ "after-admit", 2 },
@@ -49,11 +46,7 @@ constexpr Aim aims[] = {
 	{ "after-evict", 1, Cause::requester_away },
 	{ "after-replay", 3, Cause::shard_back },
 	{ "after-replay", 3, Cause::shard_gone },
-	{ "after-leave", 2, Cause::coordinator_gone },	// (with the role)
 	{ "after-leave", 2, Cause::shard_gone },
-	{ "before-take-over", 20, Cause::coordinator_gone },
-	{ "after-take-over", 3, Cause::coordinator_gone },
-	{ "after-step-down", 1, Cause::coordinator_away },
 	{ "before-done", 2 },
 	{ "after-done", 2 },
 };
@@ -151,7 +144,7 @@ struct FaultDraw {
 		else if (what < 0.25)
 			strike_requester(requester(), at);
 		else if (what < 0.4)
-			strike("self", at);	// (at a requester's moment: who holds the coordinator's role)
+			strike("self", at);	// (at a requester's moment: none)
 		else if (what < 0.6)
 			strike(std::format("s{}", pick(S)), at);
 		else
@@ -161,7 +154,6 @@ struct FaultDraw {
 	{
 		const std::string shard = std::format("s{}", pick(S));
 		const At at = anywhere(0.8);
-		const double away = timeout + uni(1, 10);
 		switch (c) {
 		case Cause::none: break;
 		case Cause::shard_back:
@@ -171,13 +163,6 @@ struct FaultDraw {
 			}
 			[[fallthrough]];
 		case Cause::shard_gone: fault("kill:" + shard + "/feasible", at); break;
-		case Cause::coordinator_gone:
-			if (one_in(2)) {
-				fault("kill:self/feasible", at);
-				break;
-			}
-			[[fallthrough]];
-		case Cause::coordinator_away: fault((one_in(3) ? "stop:self" : one_in(2) ? "freeze:self" : "cut:self"), at, away); break;
 		case Cause::requester_away: strike_requester("r0", anywhere(0.4), timeout); break;
 		}
 	}
@@ -304,7 +289,7 @@ int random_runs(const SimulateOptions &base)
 		return 2;
 	}
 	int bad = 0, total = 0, fewest = 0, too_few = 0;
-	uint64_t take_overs = 0, delivered = 0, moves = 0;
+	uint64_t delivered = 0, moves = 0;
 	double bytes = 0;
 	std::map<std::string, int> on;
 	std::vector<double> pauses, firsts;
@@ -326,7 +311,6 @@ int random_runs(const SimulateOptions &base)
 		on["own-bytes"] += o.config.model.own_bytes > 0;
 		const RunResult r = run(o, o.seed, base.random == 1);	// one seed: shown in full
 		total++;
-		take_overs += r.take_overs;
 		moves = std::max(moves, r.moves);
 		fewest += r.feasible && r.spare == 0;
 		too_few += !r.feasible;
@@ -337,7 +321,7 @@ int random_runs(const SimulateOptions &base)
 			firsts.push_back(r.first);
 		}
 		if (base.each && r.pause >= 10)	// which seeds have long pauses
-			std::println("  seed {}: pause {:.1f} s, moves {}, take-overs {}", seed, r.pause, r.moves, r.take_overs);
+			std::println("  seed {}: pause {:.1f} s, moves {}", seed, r.pause, r.moves);
 		if (!r.ok) {
 			bad++;
 			if (bad <= 12) {
@@ -360,7 +344,6 @@ int random_runs(const SimulateOptions &base)
 	std::println("random faults, seeds {} - {}: {} of {} with a problem (not done, a token not the reference's, a shard "
 		     "left with no node with no fault to excuse it, something kept of a request done)",
 		     base.first, base.first + base.random - 1, bad, total);
-	std::println("  take-overs {}", take_overs);
 	if (!pauses.empty()) {
 		std::println("  longest pause: median {:.1f} s, nine in ten under {:.1f} s, the most {:.1f} s", pauses[pauses.size() / 2],
 		       pauses[pauses.size() * 9 / 10], pauses.back());

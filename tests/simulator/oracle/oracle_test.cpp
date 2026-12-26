@@ -61,12 +61,15 @@ TEST(oracle_finds_nothing_where_the_logs_hold_the_values)
 
 // What it counts and judges nothing by. With no fault no node begins a step its log held already, and no KV cache is
 // taken back. A shard lost: the node sent to it lets its KV cache go as it leaves its own shard, the one KV cache
+// taken back. A shard lost: the node sent to it lets its KV cache go as it leaves its own shard, the one KV cache
 // taken back, and begins again the steps its stage's log holds
 TEST(oracle_counts_steps_of_a_log_and_kv_caches_taken_back)
 {
 	Watched quiet(with({}));
+	Watched quiet(with({}));
 	quiet.until(80, true);
 	CHECK(quiet.done() && quiet.oracle.replayed == 0 && quiet.oracle.taken_back == 0);
+	Watched lost(with({ "kill:4,13@10" }));
 	Watched lost(with({ "kill:4,13@10" }));
 	lost.until(80, true);
 	CHECK(lost.done() && lost.oracle.replayed >= 5 && lost.oracle.taken_back == 1,
@@ -148,6 +151,7 @@ TEST(oracle_says_a_log_lost)
 // went to another shard, given up for another's sake where it was
 TEST(oracle_says_a_kv_cache_given_up)
 {
+	Watched w(with({}));
 	Watched w(with({}));
 	w.until(20);
 	NodeSays before(*w.sim->nodes[4].machine.node);

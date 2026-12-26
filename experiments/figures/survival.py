@@ -9,7 +9,7 @@ from experiments import BUILD
 from experiments.figures.style import INK2, MARK, S, end_labels, footer, save
 
 STAGES, P = 20, 16      # the target layout (protocol/base/layout.h, TargetLayout): 320 shards
-COPIES = (2, 3, 4, 5)   # nodes: S k + 1, k copies of the model and the client's node
+COPIES = (2, 3, 4, 5)   # nodes: S k, k copies of the model
 STORES = (3, 5, 8)      # shards a node stores
 
 
@@ -24,7 +24,7 @@ def fig_survival_odds():
     S_ = STAGES * P
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.2))
     ax = axes[0]
-    for i, (color, N) in enumerate(zip(S, [S_ * k + 1 for k in COPIES], strict=True)):
+    for i, (color, N) in enumerate(zip(S, [S_ * k for k in COPIES], strict=True)):
         ks = sorted({round(N * i / 100) for i in range(0, 100)})
         odds = numbers("--odds", N, 5, ks)
         ax.plot([100 * k / N for k in ks], [odds[k] for k in ks], color=color)
@@ -34,9 +34,9 @@ def fig_survival_odds():
     ax.set_ylim(-0.02, 1.02)
     ax.set_xlabel("% of the nodes killed at once")
     ax.set_ylabel("probability the request finishes")
-    ax.set_title(f"Each node storing 5 shards: {', '.join(str(S_ * k + 1) for k in COPIES)} nodes")
+    ax.set_title(f"Each node storing 5 shards: {', '.join(str(S_ * k) for k in COPIES)} nodes")
     ax = axes[1]
-    Ns = [S_ * k // 2 + 1 for k in range(3, 21)]   # S + 1 and a half to 10 S + 1
+    Ns = [S_ * k // 2 for k in range(3, 21)]   # S and a half to 10 S
     ax.plot(Ns, [100 * (1 - S_ / N) for N in Ns], color=INK2, lw=1.2, ls="--")
     items = [(Ns[-1], 100 * (1 - S_ / Ns[-1]), "every node left is needed")]
     for color, c in zip(S, STORES, strict=False):
@@ -44,7 +44,7 @@ def fig_survival_odds():
         ax.plot(Ns, ys, color=color, **MARK)
         items.append((Ns[-1], ys[-1], f"{c} shards a node"))
     ax.set_xscale("log", base=2)
-    ticks = [S_ * k + 1 for k in (2, 3, 5, 10)]
+    ticks = [S_ * k for k in (2, 3, 5, 10)]
     ax.set_xticks(ticks)
     ax.set_xticklabels([str(t) for t in ticks])
     ax.minorticks_off()

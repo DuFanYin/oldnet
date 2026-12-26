@@ -72,8 +72,8 @@ public:
 	void load(ComputeSide &cmp);
 	// What its storage is to hold and does not is pulled into it, in the ranges the model's shape has of it
 	// (Graph::ranges), one whole at a time: its shard's weights first, whatever else was being pulled (which begins
-	// again later); then what the layout has its storage hold, which it pulls back once that is gone (a wipe), whether
-	// it is on a shard or holds the coordinator's role: the rest of the shards in their order, then the tables, its
+	// again later); then what the layout has its storage hold, which it pulls back once that is gone (a wipe), whatever
+	// it is on: the rest of the shards in their order, then the tables, its
 	// shard's stage's first: a shard's weights are in fewer storages than a stage's tables, and far smaller. All these
 	// are only more copies: its steps have their rows of others meanwhile. Whether that began now
 	bool pull();

@@ -258,7 +258,7 @@ NotEarlier == (said # NONE /\ said.echo # 0 /\ snap[said.echo].life = said.life)
 \* ... and a later statement stands, never an earlier one again
 LaterStands == [][said' = said \/ Later(said', said)]_vars
 
-\* AbsentByAsking, in three parts.
+\* Absent, by its own asking alone, in three parts.
 \* The peer is taken as absent only when something befell it or the path since the observer asked: it was down or in
 \* another life, a path was cut, a datagram was late. Datagrams lost, as many as LOSSES, do not make it absent: the ask
 \* is said again in time

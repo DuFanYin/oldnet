@@ -190,7 +190,7 @@ public:
 
 	// Where node x is and what it holds that the layout does not tell, as it said itself (its entry in a roster,
 	// protocol/evidence/roster.h), in place of what it said before. The shard it is on (its home: on no other; -1: on
-	// none, it holds the coordinator's role): a node on a shard not its home is a guest of it, on the shard's list
+	// none): a node on a shard not its home is a guest of it, on the shard's list
 	// after those whose home it is, and on its home's all the same (on says which of the two it is on). The shards it left and holds a request's values of: what is made on one is asked of it
 	// after the nodes on it (candidates), for one that left a shard has no place on its list. The shards whose weights
 	// its storage holds besides those the layout has it hold: asked for them with the layout's storers, wherever it is
@@ -260,8 +260,8 @@ public:
 	// ranges are asked each of another of those that hold it and answer, in turn (Sources::pick, Asking::ask).
 	//
 	// The pairing is among the nodes that are there: on the shard now by what each said (on), and not taken to be gone
-	// (gone). A node gone, moved to another shard or holding the role has no place in it, so that those left are paired
-	// one to one again, and not each with whichever it finds while another's link up carries nothing. A shard's order is
+	// (gone). A node gone or moved to another shard has no place in it, so that those left are paired one to one
+	// again, and not each with whichever it finds while another's link up carries nothing. A shard's order is
 	// its list's: those whose home it is by their ids, then its guests by theirs (the asker's place is the one that
 	// order gives it, whether its own tables list it there or not: Roster::put; and it is no maker for itself). Every
 	// asker that takes the same nodes to be there works out the same pairing with no word between them; where they
@@ -317,7 +317,7 @@ public:
 	}
 	// A node can go on by computing: it is on a shard whose weights it has loaded. However far behind the others it is:
 	// what its next steps take is in its own log or in theirs. Of one that cannot no value is counted on
-	bool can_progress(const Self &s) const { return !s.role && s.shard >= 0 && s.loaded; }
+	bool can_progress(const Self &s) const { return s.shard >= 0 && s.loaded; }
 
 	// What its tables keep at most, as a node's budget counts it (Node::held_most). Of each node: the shard it is a
 	// guest of (said), whether it is gone, its place among those on its shard, all of them and those there, and its

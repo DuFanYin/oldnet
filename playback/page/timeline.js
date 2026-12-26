@@ -18,12 +18,6 @@ const Timeline = (() => {
 
   function prepare(run, events) {
     const G = run.stages, P = run.shards_per_stage, S = G * P, N = run.nodes;
-    // a node's place, for good: with the nodes that started on the same shard as it (its home), in their order. The
-    // first coordinator is a node over the shards' own, and has none
-    const first = events.find(e => e.e === 'coordinator')?.node ?? -1;
-    if (first >= 0 && first < N && home[first] >= 0 && housed[home[first]].length > Math.floor(N / S)) {
-      housed[home[first]] = housed[home[first]].filter(n => n !== first);
-    }
     // a node's place, for good: with the nodes of its home, the shard it starts on each time it is started (the layout's)
     const home = Int32Array.from({length: N}, (_, n) => n % S), housed = Array.from({length: S}, () => []);
     for (let n = 0; n < N; n++) housed[home[n]].push(n);
@@ -216,8 +210,7 @@ const Timeline = (() => {
       // a shard's cell, by room: the node there, dark once destroyed, until another takes the room; -1: it went to another shard
       this.rooms = housed.map(nodes => [...nodes]);
       this.room = Int32Array.from(place);
-      this.count = new Int32Array(S);            // a shard's nodes: on, ready, and not the coordinator
-      this.coordinator = -1;
+      this.count = new Int32Array(S);            // a shard's nodes: on and ready
       this.requested = false; this.admitted = false; this.done = false;
       this.coming = Int32Array.from(housed, nodes => nodes.length);     // ... on, and not ready yet
       this.lacks = new Int32Array(G).fill(P);    // a stage's shards with no node ready
@@ -280,7 +273,6 @@ const Timeline = (() => {
       return copies;
     }
 
-    counted(n) { return this.on[n] && this.ready[n] && this.shard[n] >= 0 && n !== this.coordinator; }
     // f changes node n: what is counted of the shard it is on, before and after
     change(n, f) { this.tally(n, -1); f(); this.tally(n, 1); }
     tally(n, by) {
@@ -303,15 +295,6 @@ const Timeline = (() => {
       let i = q === home[n] && free(to[place[n]]) ? place[n] : to.findIndex(free);
       if (i < 0) i = to.length;
       to[i] = n; this.room[n] = i; this.shard[n] = q;
-    }
-
-    // the coordinator is not one of its shard's nodes: the counts of the old holder's shard and of the new one's
-    // are taken with the old holder and put back with the new one
-    coordinatorIs(n) {
-      const touched = [...new Set([this.coordinator, n])].filter(x => x >= 0);
-      for (const x of touched) if (this.counted(x) && --this.count[this.shard[x]] === 0) { this.empty++; this.lost(this.shard[x]); }
-      this.coordinator = n;
-      for (const x of touched) if (this.counted(x) && this.count[this.shard[x]]++ === 0 && --this.empty === 0) { this.resumed = this.stop; this.stop = -1; }
     }
 
     apply(e) {
@@ -340,8 +323,6 @@ const Timeline = (() => {
           this.change(n, () => { this.go(n, e.shard); this.ready[n] = 0; });
           this.replaying[n] = 0;
           break;
-        case 'coordinator': if (n < N) this.coordinatorIs(n); break;
-        case 'steps_down': if (n === this.coordinator) this.coordinatorIs(-1); break;
         case 'request': if (!this.requested) this.requestedAt = e.t; this.requested = true; break;
         case 'admitted': this.admitted = true; break;
         case 'token':

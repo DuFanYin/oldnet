@@ -8,8 +8,6 @@ REQUEST = r"(\d+/\d+)"
 LINES = [
     (rf"node {N}: ready on shard {N}", "ready", ("node", "shard")),
     (rf"node {N}: assigned shard {N} \(was {N}\)", "assigned", ("node", "shard", "was")),
-    (rf"node {N}: takes the coordinator's role over", "coordinator", ("node",)),
-    (rf"node {N}: steps down for {N}", "steps_down", ("node", "for")),
     (rf"node {N}: request {REQUEST} into lane {N} \(epoch \d+\)", "admitted", ("by", "request", "lane")),
 ]
 LINES = [(re.compile(p + "$"), kind, keys) for p, kind, keys in LINES]

@@ -50,7 +50,7 @@ struct RunExchange final : Owner {
 	void rows_read(int g, int32_t step, bool ok, std::vector<char> &&data, uint64_t now);
 	std::string waits(uint64_t now) const override;	// its KV cache and step, what it asks and of whom
 
-	// What the lane is given of the node, as things are now: the time, the role, whether the node is to leave its
+	// What the lane is given of the node, as things are now: the time, whether the node is to leave its
 	// shard; of what others ask of the run, what the run itself goes by
 	Outside outside(const Here &h) const;
 
@@ -77,7 +77,6 @@ struct RunExchange final : Owner {
 		bool request = false;		// it has the request
 		int32_t said = -1;		// ... or not yet: the node it asks for it (request_said)
 		int32_t shard = -1, loaded = -1;
-		bool role = false;
 		Told told;
 		int32_t cache = NONE, step = NONE;	// its KV cache; the step it computes (NONE: none)
 		int waiting = -1;			// ... the all-reduce that step waits at (-1: none)

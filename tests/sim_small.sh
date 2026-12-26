@@ -86,7 +86,7 @@ batch() {
 	# a node restarted: left behind its shard's other node
 	job behind request "$S --n-gen 40 --fault restart:4@10-11 --seconds 300 --verbose"
 	# ... and then the fewest nodes a request can end with (19 nodes: two a shard and one more): a node of every other
-	# shard killed, then the coordinator's; ten are left, one a shard and the node left behind beside its shard's other
+	# shard killed, then node 18; ten are left, one a shard and the node left behind beside its shard's other
 	job edge request "--stages 3 --P 3 --replication 2 --spares 1 --store 3 --n-gen 60 --fault restart:4@10-11 --fault kill:9-12,14-17@30 --fault kill:18@45 --seconds 300 --verbose"
 	job shard-lost request "$S --n-gen 40 --fault kill:4@10 --fault kill:13@10 --verbose"
 	job cut request "$S --n-gen 40 --fault cut:0-8,13@10-36 --verbose"

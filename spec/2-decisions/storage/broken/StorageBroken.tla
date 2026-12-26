@@ -10,12 +10,13 @@ EXTENDS Storage
 SaysOneBesides(n) ==
     LET more == store[n] \ {Home(n)}
     IN (store[n] \cap {Home(n)}) \cup
-       (IF more = {} THEN {} ELSE IF On(n) \in more THEN {On(n)} ELSE {CHOOSE q \in more : \A p \in more : q <= p})
+       (IF more = {} THEN {} ELSE IF shard[n] \in more THEN {shard[n]}
+        ELSE {CHOOSE q \in more : \A p \in more : q <= p})
 
 \* a node's storage is taken to hold what the layout has it hold, whatever the node says
 StoreByLayout(n) == IF Believed(n) THEN {Home(n)} ELSE {}
 
-\* a node leaves its shard, for another or for the role, whether or not one stays there
+\* a node leaves its shard for another whether or not one stays there
 SparedAlways(n, q) == TRUE
 
 =============================================================================

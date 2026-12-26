@@ -45,7 +45,7 @@ class Parse(unittest.TestCase):
         with self.assertRaises(SystemExit):
             cli.options(args, checking=False)
         a = cli.options([*args, "--emulate", "host"], checking=False)
-        self.assertEqual((len(a.faults), a.cuts[0].b), (2, (0, 2, 3, 4, 5)))      # five nodes and a requester
+        self.assertEqual((len(a.faults), a.cuts[0].b), (2, (0, 2, 3, 4)))      # four nodes and a requester
 
     def test_line(self):
         cuts = faults.parse(["cut:1,5@2-12"], 6)[1]

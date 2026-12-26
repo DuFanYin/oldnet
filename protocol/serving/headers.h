@@ -17,6 +17,7 @@
 //
 // Of a request ended, the header and the logs (Logs) go; of one whose every token is written here, the logs. Nothing
 // here knows of a lane, a run or the coordinator's role, nor who gives the rows.
+// Of a request whose every token is written here the logs (Logs) go. Nothing here knows of a lane or a run.
 #pragma once
 #include <cstdint>
 #include <deque>

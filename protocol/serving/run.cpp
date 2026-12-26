@@ -283,7 +283,7 @@ bool Lane::read_log()
 	return !reads.empty();
 }
 
-// Its KV cache goes (it leaves the shard, takes the coordinator's role, or the compute side lost it). What it made with it stays, in its log of the stage
+// Its KV cache goes (it leaves the shard, or the compute side lost it). What it made with it stays, in its log of the stage
 void Lane::drop_kv_cache()
 {
 	host.cmp.drop_kv_cache(run->id.no);

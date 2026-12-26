@@ -114,21 +114,20 @@ TEST(peers_meets_the_next_while_one_does_not_answer)
 }
 
 // Node 3 of six, all on shard 0: it may leave on the word of a node of a lower id that it is on shard 0, however long ago
-// it said so, while anyone knows it alive; not on one that said otherwise since, holds the role, was heard in a later life
+// it said so, while anyone knows it alive; not on one that said otherwise since, was heard in a later life
 // without an answer, or is elsewhere by the roster; nor on what the roster says of one that said nothing
 TEST(peers_leaves_on_a_lower_nodes_word)
 {
 	World w(6, 3);
 	uint64_t now = 10 * times.poll;
-	// node x says it is on shard q (holding the role, or not), in its life of that incarnation, echoing a datagram of
+	// node x says it is on shard q, in its life of that incarnation, echoing a datagram of
 	// this node's of that stamp (0: none); with the column of how long ago each was alive, if any, and an entry
-	const auto says = [&](int32_t x, uint32_t incarnation, int32_t q, bool role, uint64_t echo, std::vector<uint8_t> ago = {}, std::vector<Listing> entries = {}) {
+	const auto says = [&](int32_t x, uint32_t incarnation, int32_t q, uint64_t echo, std::vector<uint8_t> ago = {}, std::vector<Listing> entries = {}) {
 		Datagram d;
 		d.from = x;
 		d.stamp = Stamp{ Life{ incarnation, (uint32_t)x + 1 }, now += 1000 };
 		d.echo = Stamp{ w.peers.ev.life, echo };
 		d.self.shard = q;
-		d.self.role = role;
 		d.ago = std::move(ago);
 		d.entries = std::move(entries);
 		bool back = false;
@@ -137,7 +136,7 @@ TEST(peers_leaves_on_a_lower_nodes_word)
 	const auto hears_for = [&](uint64_t time, const std::vector<uint8_t> &ago) {	// (node 5, a word each poll period)
 		for (const uint64_t until = now + time; now < until;) {
 			now += times.poll;
-			says(5, 1, 0, false, now, ago);
+			says(5, 1, 0, now, ago);
 		}
 	};
 	const auto lowest = [&] { return w.peers.mates(0, now).lowest; };
@@ -145,12 +144,12 @@ TEST(peers_leaves_on_a_lower_nodes_word)
 	// the roster has them all on shard 0, and none of them is gone to one that heard no one yet: node 0 is the lowest, and none
 	// said a word. A node of a higher id says it is there; node 1 says it with no echo (a hint, not an answer)
 	CHECK(lowest() == 0 && said() == -1 && w.peers.mates(0, now).stored);
-	says(5, 1, 0, false, now);
-	says(1, 1, 0, false, 0);
+	says(5, 1, 0, now);
+	says(1, 1, 0, 0);
 	CHECK(lowest() == 0 && said() == -1);
-	says(1, 1, 0, false, now);
+	says(1, 1, 0, now);
 	CHECK(lowest() == 0 && said() == 1);
-	says(2, 1, 0, false, now);
+	says(2, 1, 0, now);
 	CHECK(said() == 1);
 	// a timeout with node 5 alone heard, which knows node 1 alive of late, and neither 0 nor 2: node 1 is the lowest there,
 	// and its word stands. The same with nobody that knows it alive: the lowest of a lower id is none
@@ -159,29 +158,27 @@ TEST(peers_leaves_on_a_lower_nodes_word)
 	hears_for(times.timeout, { ago_unknown, ago_unknown, ago_unknown, 0, 0, 0 });
 	CHECK(lowest() == -1 && said() == -1 && w.peers.mates(0, now).stored);	// (nodes 4 and 5 are there, and store it)
 	// known alive again by another, it is there again, and what it said last with it
-	says(5, 1, 0, false, now, { ago_unknown, 0, ago_unknown, 0, 0, 0 });
+	says(5, 1, 0, now, { ago_unknown, 0, ago_unknown, 0, 0, 0 });
 	CHECK(lowest() == 1 && said() == 1);
-	// it says it is on another shard, though the roster has it here still; back on it; and holding the role
-	says(1, 1, 1, false, now);
+	// it says it is on another shard, though the roster has it here still; back on it
+	says(1, 1, 1, now);
 	CHECK(lowest() == 1 && said() == -1);
-	says(1, 1, 0, false, now);
+	says(1, 1, 0, now);
 	CHECK(said() == 1);
-	says(1, 1, 0, true, now);
-	CHECK(said() == -1);
 	// heard in a later life, before it echoes anything; then it answers in that life
-	says(1, 1, 0, false, now);
-	says(1, 2, 0, false, 0);
+	says(1, 1, 0, now);
+	says(1, 2, 0, 0);
 	CHECK(lowest() == 1 && said() == -1);
-	says(1, 2, 0, false, now);
+	says(1, 2, 0, now);
 	CHECK(said() == 1);
 	// its entry in the roster has it on no shard: whatever it said, it is not here
-	says(5, 1, 0, false, now, {}, { Listing{ 1, Life{ 2, 2 }, 1, -1, {}, {} } });
+	says(5, 1, 0, now, {}, { Listing{ 1, Life{ 2, 2 }, 1, -1, {}, {} } });
 	CHECK(lowest() == -1 && said() == -1);
 	// the storages of 4 and 5 emptied: the first copy is its own to pull
 	OffLayout none;
 	none.lacks = 1;
 	CHECK(!w.peers.mates(0, now).first_copy());
-	says(5, 1, 0, false, now, {}, { Listing{ 4, Life{ 2, 5 }, 1, 0, none, {} }, Listing{ 5, Life{ 2, 6 }, 1, 0, none, {} } });
+	says(5, 1, 0, now, {}, { Listing{ 4, Life{ 2, 5 }, 1, 0, none, {} }, Listing{ 5, Life{ 2, 6 }, 1, 0, none, {} } });
 	CHECK(!w.peers.mates(0, now).stored && w.peers.mates(0, now).first_copy());
 }
 

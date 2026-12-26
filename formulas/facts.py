@@ -140,8 +140,8 @@ class Plan:
             )
             n["asks_least"] = f(r"(\d+) asks unanswered")[0]
         elif "a node cut off" in line:
-            n["outage_s"], n["told_s"], n["absent_odds"], n["polls_pct"] = f(
-                r"stopped for ([\d.]+) s .* there is ([\d.]+) s old\); .* with ([\d.e+-]+) an ask .* take ([\d.]+)% of"
+            n["outage_s"], n["told_s"], n["absent_odds"] = f(
+                r"stopped for ([\d.]+) s .* there is ([\d.]+) s old\); .* with ([\d.e+-]+) an ask"
             )
         elif "poll_ms" in line:
             n["T_ms"], n["T_least_ms"], n["T_most_ms"] = f(r"poll_ms (\d+), of (\d+) to (\d+)")
@@ -162,7 +162,7 @@ class Plan:
 
 
 @functools.cache
-def plan(k=1, spares=1, store=STORE, sets=(), core=None, mem_mb=None):
+def plan(k=1, spares=0, store=STORE, sets=(), core=None, mem_mb=None):
     """The plan of the profile's layout, k nodes a shard and `spares` besides, each storing `store` shards; the
     settings' defaults but `sets` (NAME=VALUE); the device's core, a message charged the protocol's work as the profile
     counts it (protocol_core), or `core` (in, out, ps, instructions); its memory, or mem_mb."""

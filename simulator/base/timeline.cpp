@@ -54,7 +54,7 @@ std::string time_of(uint64_t ns)
 	return s;
 }
 
-// The protocol's lines that are events (protocol/node.cpp, protocol/coordinator/coordinator.cpp say them): each a
+// The protocol's lines that are events (protocol/node.cpp says them): each a
 // pattern, the event's kind and its keys, in the order of the pattern's groups. A key of a request is its name, as the
 // protocol's lines say it (requester/number); every other is a number
 struct Line {
@@ -63,13 +63,11 @@ struct Line {
 	std::array<const char *, 3> keys;
 };
 const std::string N = R"((-?\d+))", REQUEST = R"((\d+/\d+))";
-const std::array<Line, 7> &lines()
+const std::array<Line, 5> &lines()
 {
-	static const std::array<Line, 7> all = { {
+	static const std::array<Line, 5> all = { {
 		{ std::regex("node " + N + ": ready on shard " + N), "ready", { "node", "shard" } },
 		{ std::regex("node " + N + ": assigned shard " + N + R"( \(was )" + N + R"(\))"), "assigned", { "node", "shard", "was" } },
-		{ std::regex("node " + N + ": takes the coordinator's role over"), "coordinator", { "node" } },
-		{ std::regex("node " + N + ": steps down for " + N), "steps_down", { "node", "for" } },
 		{ std::regex("node " + N + ": request " + REQUEST + " into lane " + N + R"( \(epoch \d+\))"), "admitted", { "by", "request", "lane" } },
 	} };
 	return all;

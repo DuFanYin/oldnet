@@ -37,8 +37,7 @@ struct Need {
 struct Here {
 	uint64_t now = 0;
 	int32_t shard = -1;	// the shard it is on (-1: none)
-	bool role = false;	// it holds the coordinator's role: it serves no shard, whatever shard it is on
-	bool on_shard() const { return !role && shard >= 0; }
+	bool on_shard() const { return shard >= 0; }
 };
 
 // How the others' records say of an owner's values: of a run's, by what each node says of its lane, of the request this

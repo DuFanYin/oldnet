@@ -28,6 +28,7 @@ std::string Name::str() const
 namespace {
 
 constexpr uint32_t form = 28;	// the datagram's form: what it carries and how (of the group's identity)
+constexpr uint32_t form = 31;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
 	std::vector<char> out;
@@ -166,8 +167,7 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 	const OffLayout &off = self.storage;
 	const bool as_layout = off == OffLayout{};
 	w.put((uint8_t)(self.role | self.loaded << 1 | self.spare << 2 | !as_layout << 3 | d.over << 4));
-	w.put(self.coordinator);
-	w.put(self.coordinator_age);
+	w.put((uint8_t)(self.loaded << 1 | !as_layout << 3));
 	if (!as_layout) {	// its storage is not as the layout has it: what it lacks, what it holds besides
 		w.put(off.lacks);
 		w.put((uint8_t)(off.more.size() | (off.no_tables != 0) << 7));
@@ -280,7 +280,7 @@ uint32_t group_identity(const Layout &l, const Terms &t, const Timing &times)
 	uint64_t up = 0, down = 0;
 	memcpy(&up, &t.link.up_mbit, sizeof up);
 	memcpy(&down, &t.link.down_mbit, sizeof down);
-	for (uint64_t v : { (uint64_t)t.n_ctx, t.range_bytes, (uint64_t)t.order_asked, (uint64_t)t.requesters_heard, t.link.trip_ns, up, down,
+	for (uint64_t v : { (uint64_t)t.n_ctx, t.range_bytes, (uint64_t)t.requesters_heard, t.link.trip_ns, up, down,
 			    (uint64_t)t.allreduce_slices, times.poll, times.timeout, times.meet })
 		mix(v);
 	// the model's shape: which values there are, and how many bytes each all-reduce, what is handed on and each shard's weights are
@@ -360,12 +360,8 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 	Self &self = d.self;
 	self.shard = r.get<int32_t>();
 	const uint8_t flags = r.get<uint8_t>();
-	self.role = flags & 1;
 	self.loaded = flags & 2;
-	self.spare = flags & 4;
 	d.over = flags & 16;
-	self.coordinator = r.get<int32_t>();
-	self.coordinator_age = r.get<uint64_t>();
 	if (flags & 8) {
 		OffLayout &off = self.storage;
 		off.lacks = r.get<uint32_t>();

@@ -465,7 +465,7 @@
     } else {
       const q = c.shard[n], kept = c.on[n] && c.kept[n] ? p.stores(n) : null, has = c.has(n, q);
       const more = [...(c.on[n] ? c.more.get(n) ?? [] : [])].sort((a, b) => a - b);
-      const state = !c.on[n] ? `destroyed at ${c.offAt[n].toFixed(1)} s` : n === c.coordinator ? 'the coordinator'
+      const state = !c.on[n] ? `destroyed at ${c.offAt[n].toFixed(1)} s`
         : c.ready[n] ? `serves shard ${q}, stage ${Math.floor(q / p.P)}`
         : `${has ? 'loads' : has === false ? 'pulls, then loads,' : 'gets'} the weights of shard ${q}, stage ${Math.floor(q / p.P)}`;
       tip.innerHTML = [line('NODE', n), line('NOW', state),

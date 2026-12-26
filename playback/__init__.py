@@ -43,7 +43,6 @@ def fold(run, events):
     return {
         "alive": sum(on),
         "moves": counts.get("assigned", 0),
-        "take_overs": counts.get("coordinator", 0),
         "admissions": counts.get("admitted", 0),
         "done": counts.get("done", 0),
         "tokens": tokens,

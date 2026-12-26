@@ -175,14 +175,6 @@ Node::Counts SimulatedCluster::counts() const
 	return t;
 }
 
-std::vector<int> SimulatedCluster::coordinators() const
-{
-	std::vector<int> out;
-	for (const SimulatedNode &nd : nodes)
-		if (nd.machine.node && nd.machine.power != Power::off && nd.machine.node->role())
-			out.push_back(nd.machine.id);
-	return out;
-}
 
 void SimulatedCluster::learn(int node, int requester)
 {
@@ -307,7 +299,7 @@ bool SimulatedCluster::feasible(const std::set<int> &nodes, const std::map<int, 
 			return (i != instead.end() ? i->second.tables : this->nodes[(size_t)x].store.tables).count(g) > 0;
 		});
 	};
-	return (int)nodes.size() >= l.S + 1 && unstored(nodes, instead) == 0 && std::all_of(l.table_stages.begin(), l.table_stages.end(), tables);
+	return (int)nodes.size() >= l.S && unstored(nodes, instead) == 0 && std::all_of(l.table_stages.begin(), l.table_stages.end(), tables);
 }
 
 bool SimulatedCluster::can_lose(const std::set<int> &xs, Loss loss) const

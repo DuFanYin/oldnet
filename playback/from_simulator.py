@@ -132,6 +132,7 @@ def differences(run, events):
         return None
     mine, its = playback.fold(run, events), end["result"]
     names = ["alive", "moves", "take_overs", "admissions", "done"]
+    names = ["alive", "moves", "done"]
     rows = [(n, mine[n], int(its[n])) for n in names if n in its]
     if int(its.get("requests", 1)) == 1 and "tokens" in run and int(its.get("done", 0)) == 1:
         rows.append(("tokens", mine["tokens"], run["tokens"]))

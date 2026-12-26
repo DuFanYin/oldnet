@@ -4,7 +4,7 @@
 # order listed here. A part's harness.h holds the fixtures of several files' tests. tests/layers.py checks that no test
 # is anywhere else.
 
-# protocol-tests: the layout, the names and the datagram, the value graph, the coordinator's judgements on records
+# protocol-tests: the layout, the names and the datagram, the value graph, the judgements on records
 # built by hand, what a node hears and holds at most, whose values it takes (the rest of a node's behaviour: the
 # simulator's runs, tests/check.sh)
 add_executable(protocol-tests main.cpp protocol/base/layout_test.cpp protocol/base/request_steps_test.cpp protocol/base/reduce_test.cpp

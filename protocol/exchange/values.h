@@ -1,5 +1,5 @@
 // The values a node holds whole: of a request's run, each of the request's values it made, took of another or read of
-// its storage; of the process, the ranges of weights it read for others; of a coordinator, the request it takes in.
+// its storage; of the process, the ranges of weights it read for others.
 // One way in (put) and one way out (drop): whatever comes to be held comes by the one, and nothing goes but by the
 // other. It knows neither who wants a value nor who asked for one.
 //

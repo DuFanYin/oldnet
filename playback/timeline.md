@@ -12,8 +12,7 @@ What only an observer of the whole run knows (a value no node holds any more, wh
 answer) is not in it. And what follows from these is not said either: that a shard has no node is the page's to
 work out from the nodes' events, so the two sources cannot differ in it.
 
-The quantities are the protocol's own (a node runs or not, the shard it is on, who holds the coordinator's role,
-a request's lane, its tokens), not the code's variables: a change of how the protocol recovers changes the events
+The quantities are the protocol's own (a node runs or not, the shard it is on, a request's lane, its
 tokens), not the code's variables.
 
 ## The file
@@ -44,8 +43,6 @@ in seconds since the run's origin, and `e`, its kind; the times do not go down.
 | `on` | `node`, `wiped` | it starts again on its home shard (node n's is n mod the shards), nothing in memory; `wiped`: nothing in its storage either | the experiment's |
 | `ready` | `node`, `shard` | the node has the shard's weights loaded and computes on it | the node's |
 | `assigned` | `node`, `shard`, `was` | the node leaves its shard, `was`, for one that no node is on, and is on that one from then; it loads the weights, and first pulls them of other nodes when its storage lacks them | the node's |
-| `coordinator` | `node` | the node takes the coordinator's role over | the node's |
-| `steps_down` | `node`, `for` | it gives the role up for another | the node's |
 | `request` | `requester`, `request` | the requester sends a request | the experiment's |
 | `admitted` | `by`, `request`, `lane` | the request goes into a lane | the coordinator's |
 | `token` | `n` | the requester has `n` tokens of its request | the requester's |
@@ -97,12 +94,13 @@ the events after `end` are of the while the run goes on to see that the nodes le
 (`--version`, `--title`, `--said`, `--most`), and of the run only what its `--command` says.
 `--check` folds the timeline and compares what it comes to with the run's own summary (the nodes that run, the
 moves, the take-overs, the admissions, the tokens); a difference is an error.
+moves, the tokens); a difference is an error.
 `from_run` reads a real run's directory: the nodes' logs (the protocol's lines, read by the same patterns,
 `protocol_lines`), its plan, what the run did to the nodes, and when the requester had each token; `--check` compares what each
 node that ran to the end counted of its own events with the timeline's.
 `said` writes a request's text from a reference run of the real model: the prompt, and the answer a piece a
 token, turned back into text with the model's vocabulary; `from_simulator --said` gives it to a run of a prompt
-as long. `made_up` writes a timeline of no run, with the `stage` events no run says yet and no coordinator; the
+as long. `made_up` writes a timeline of no run, with the `stage` events no run says yet; the
 page's top line says where a timeline is from when it is pointed at. `pack` writes the page and a timeline as one
 HTML file that opens with no server and no network.
 `site` writes a directory for a file server: the page, the timelines given, and the list of them the page's

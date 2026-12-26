@@ -6,11 +6,14 @@
 (* number it was admitted under), the tokens made of it, and which         *)
 (* requests ended. A request a node holds the request itself and a row     *)
 (* of, neither computed to its last token nor ended, is queued at that     *)
-(* node. The node computes the one of its queue whose row comes first      *)
-(* (the least number, of the same number the least name); the others      *)
-(* wait, their heads kept, and to change what it computes a node lets go   *)
-(* of its run (the KV cache) alone. Two rows of one request join to the    *)
-(* one that comes first; rows of different requests each stand.            *)
+(* node. Of its queue a node computes the one whose row comes first (the   *)
+(* least number, of the same number the least name), but for those a node  *)
+(* that is up says it holds every token of: of such a one it takes the     *)
+(* tokens, and does not compute it, unless the node that said so stops, is *)
+(* emptied or is cut off. The others wait, their heads kept, and to change *)
+(* what it computes a node lets go of its run (the KV cache) alone. With   *)
+(* none to compute it keeps the run it holds. Two rows of one request join *)
+(* to the one that comes first; rows of different requests each stand.     *)
 (*                                                                         *)
 (* A row of a request not ended counts only with the request itself: a     *)
 (* node takes a row it hears together with the request itself, of the node *)
@@ -18,27 +21,31 @@
 (* later: it says, gives and is counted for only what is written, and a    *)
 (* stop loses what was put and not written.                                *)
 (*                                                                         *)
-(* Who admits is a switch (ANY). Off: a coordinator, settled, admits a     *)
-(* request into the lane when nothing is queued in its own head, and says  *)
-(* "accepted" once every node it takes as up wrote the request and its     *)
-(* row. On: there is no role; a node that hears a requester gives its      *)
-(* request a row, one greater than any it saw, once it heard one other     *)
-(* node; the node the requester talks to says "accepted" once M other      *)
-(* nodes it hears wrote the request and its row.                           *)
+(* Nobody's place it is to admit: any node that hears a requester gives    *)
+(* its request a row, one greater than any it saw, once it heard one other *)
+(* node; two nodes that hear it, or a cut's two sides, may each give one.  *)
+(* The node the requester talks to says "accepted" once it wrote the       *)
+(* request and its row itself and M other nodes it hears did (all it       *)
+(* hears, when they are fewer).                                            *)
 (*                                                                         *)
-(* No time and no messages, only the order of events. To hear is an act:   *)
-(* a node joins into its head what another that is up, on the same side    *)
-(* of a cut, says: the row of the request that one computes (with the      *)
-(* request itself), the tokens of the requests the hearer holds a row of   *)
-(* (asked for by name, Taken), which requests ended (relayed) and the      *)
-(* greatest number. A token is made by S nodes at once (one a shard), up,  *)
-(* on one side, on no role, each computing the request. With S = 1 a node  *)
-(* computes what its queue puts first at each step; with S > 1 each node   *)
-(* holds a run of its own and takes up another as a step of its own, so    *)
-(* the nodes that are to make a token together may hold different runs.    *)
+(* No time and no messages, only the order of events. To hear is an act: a *)
+(* node joins into its head what another that is up, on the same side of a *)
+(* cut, says: the row of one request that one holds (with the request      *)
+(* itself), any of them, each in its turn, computed to its last token or   *)
+(* not, or no row, as the request itself has not come; which requests      *)
+(* ended (relayed); and the greatest number. The tokens of a request it    *)
+(* holds a row of a node asks for by name (Taken), an act of its own. How  *)
+(* many tokens a node holds of a request goes with what it says, and is    *)
+(* taken as known at once to all that hear it: a word on its way is late,  *)
+(* and at rest every word is heard. A token is made by S nodes at once     *)
+(* (one a shard), up, on one side, each computing the request. With S = 1  *)
+(* a node computes at each step what it is to compute then; with S > 1     *)
+(* each node holds a run of its own and takes up another as a step of its  *)
+(* own, so the nodes that are to make a token together may hold different  *)
+(* runs.                                                                   *)
 (*                                                                         *)
-(* One lane, one stage of S shards, any node on any shard: what lanes      *)
-(* share and where nodes are is other models'.                             *)
+(* One stage of S shards, any node on any shard: where nodes are is other  *)
+(* models'.                                                                *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
@@ -48,16 +55,15 @@ CONSTANTS
     Q,       \* a requester numbers its requests 1 .. Q
     T,       \* the tokens of a request
     K,       \* row numbers go up to K
-    S,       \* the nodes a token takes: S up nodes of one side, on no role, each computing the request
-    ANY,     \* TRUE: any node that hears a requester gives its request a row; FALSE: a coordinator admits
-    M,       \* with ANY: the other nodes that must have written a request and its row before "accepted"
-    QC,      \* with ANY: a node gives no row while QC requests are queued at it
-    TALKALL, \* with ANY: TRUE, a requester talks to every node; FALSE, requester q to node q % N alone
+    S,       \* the nodes a token takes: S up nodes of one side, each computing the request
+    M,       \* the other nodes that must have written a request and its row before "accepted" (all heard, if fewer)
+    TALKALL, \* TRUE: a requester talks to any node, now one, now another; FALSE: requester q to node q % N alone
     LATE,    \* TRUE: what a node puts is written later; FALSE: at once (for a world with no stop, where it is the same)
     ENDS,    \* TRUE: a requester takes its tokens and says what it ended; FALSE: never (every request is wanted)
     KEPT,    \* of how many requesters a node remembers what they ended (R: of every one, which is the rule)
     TOLD,    \* of how many requesters a node says at once what they ended (R: of every one)
     F,       \* at most F stops
+    BACK,    \* TRUE: a node that stopped starts again, with what its storage holds; FALSE: it stays down for good
     MORTAL,  \* the nodes that may stop
     CUTS,    \* at most CUTS times the nodes are parted into two sides
     WP       \* at most WP storages emptied
@@ -68,21 +74,21 @@ ASSUME KEPT \in 1 .. R /\ TOLD \in 1 .. R
 VARIABLES
     up,        \* up[n]: n runs
     side,      \* side[n]: the side of a cut n is on (0 or 1); all on 0 when there is no cut
-    role,      \* the nodes that hold the coordinator's role (none with ANY)
     mem,       \* mem[n]: n's head as n holds it: what it put in its storage, written or not; n acts on it
     disk,      \* disk[n]: n's head as written in its storage: what n says, gives and is counted for
     run,       \* run[n]: with S > 1, the request whose run (KV cache) n holds
-    heard,     \* heard[n]: n heard another node since its storage was last emptied (kept in its storage)
+    heard,     \* heard[n]: n heard another node since it last started, or since its storage was last emptied
     gone,      \* gone[n] (a record): the requests n let go of as ended, or wrote that they ended, since its storage was
                \* last emptied
     want,      \* want[q]: the number of requester q's request (0: none yet)
     saying,    \* saying[q]: q is talking, saying it wants its request
     took,      \* took[r]: the tokens of request r its requester took, from the first on
     accepted,  \* (a record) the requests whose requesters were told "accepted"
+    known,     \* (a record) the greatest number that was written at every node when a storage was emptied
     stops, cuts, wipes
 
-vars == <<up, side, role, mem, disk, run, heard, gone, want, saying, took, accepted, stops, cuts, wipes>>
-world == <<up, side, role, stops, cuts, wipes>>
+vars == <<up, side, mem, disk, run, heard, gone, want, saying, took, accepted, known, stops, cuts, wipes>>
+world == <<up, side, known, stops, cuts, wipes>>
 requester == <<want, saying, took>>
 node == <<mem, disk, run, heard, gone>>
 
@@ -93,6 +99,7 @@ Requests == Requesters \X (1 .. Q)
 Max(a, b) == IF a < b THEN b ELSE a
 Min(a, b) == IF a < b THEN a ELSE b
 MaxOf(X) == CHOOSE x \in X : \A y \in X : y <= x
+MinOf(X) == CHOOSE x \in X : \A y \in X : x <= y
 \* the sets of nodes that make a token together
 Groups == {G \in SUBSET Nodes : Cardinality(G) = S}
 
@@ -125,12 +132,22 @@ WithBody == TRUE
 \* r is queued in h: a row, the request itself, its last token not made, not ended
 Queued(h, r) == h.adm[r] > 0 /\ (WithBody => r \in h.body) /\ h.tok[r] < T /\ ~IsEnded(h, r)
 Queue(h) == {r \in Requests : Queued(h, r)}
-\* the request of h's queue whose row comes first
-First(h) ==
-    IF Queue(h) = {} THEN NoRequest
-    ELSE CHOOSE r \in Queue(h) : \A x \in Queue(h) : x = r \/ RowLess(RowOf(h, r), RowOf(h, x))
-\* the request node n is to compute, as head h has it: the first of its queue
-LaneOf(n, h) == First(h)
+\* the request of X whose row comes first in h
+FirstOf(h, X) ==
+    IF X = {} THEN NoRequest
+    ELSE CHOOSE r \in X : \A x \in X : x = r \/ RowLess(RowOf(h, r), RowOf(h, x))
+
+\* n and m hear one another: both up, on the same side
+Hears(n, m) == up[n] /\ up[m] /\ side[n] = side[m]
+\* what node m says, as written
+Said(m) == disk[m]
+
+\* the requests a node that n hears says it holds every token of
+WholeElsewhere(n) == {r \in Requests : \E m \in Nodes \ {n} : Hears(n, m) /\ Said(m).tok[r] = T}
+\* what n is to compute, as head h has it: what is queued, but for those: their tokens are there to be taken
+ToCompute(n, h) == Queue(h) \ WholeElsewhere(n)
+\* the request node n is to compute: of those the first
+LaneOf(n, h) == FirstOf(h, ToCompute(n, h))
 
 \* what h says ended: what it was told, and, since a requester has one request at a time and numbers them upwards, a
 \* row or the request itself of q's request numbered i says that q's requests below i ended
@@ -163,9 +180,13 @@ Remember(h, g) ==
 RowJoin(a, b) == IF a = 0 THEN b ELSE IF b = 0 THEN a ELSE Min(a, b)
 \* ended is ended, relayed
 JoinEnded(a, b) == [q \in Requesters |-> Max(a[q], b[q])]
+\* the more tokens
+TokJoin(a, b) == Max(a, b)
 
-\* what node m says, as written
-Said(m) == disk[m]
+\* the requests a node says the row of, one at a time and each in its turn, any of them now: every one it holds, those
+\* computed to their last token too (a node that never held one hears of it from those that did). Or none: the hearer has
+\* the rest of the word, the greatest number with it, while the request itself has not come and the row does not count
+Saying(s) == {NoRequest} \cup {r \in Requests : s.adm[r] > 0 /\ (WithBody => r \in s.body)}
 
 \* the requesters of which a node, s, says at once what they ended to another, h: any TOLD of them, so that each has its
 \* turn
@@ -174,17 +195,14 @@ Telling(h, s) == IF TOLD >= R THEN {Requesters} ELSE {X \in SUBSET Requesters : 
 \* request may never learn that it ended (ToldAll does not hold, and is not needed: LetGoAtRest)
 TellingHeld(h, s) == {{q \in Requesters : \E r \in Requests : r[1] = q /\ h.adm[r] > 0}}
 
-\* h, the head of a node, once it hears s, what node m says: the row of the request m is to compute and (as it is
-\* written, m has it) the request itself; the tokens of the requests the hearer holds a row of; what the requesters of X
-\* ended; the greatest number
-Hearing(h, m, s, X) ==
-    LET r == LaneOf(m, s)
-        e == JoinEnded(h.ended, [q \in Requesters |-> IF q \in X THEN s.ended[q] ELSE 0])
+\* h, the head of a node, once it hears s, what another says: the row of r and (as it is written, that one has it) the
+\* request itself; what the requesters of X ended; the greatest number
+Hearing(h, s, r, X) ==
+    LET e == JoinEnded(h.ended, [q \in Requesters |-> IF q \in X THEN s.ended[q] ELSE 0])
         take == r # NoRequest /\ r[2] > e[r[1]]
         adm == IF take THEN [h.adm EXCEPT ![r] = RowJoin(@, s.adm[r])] ELSE h.adm
         body == IF take /\ WithBody THEN h.body \cup {r} ELSE h.body
-        heeded == Normalize([adm |-> adm, body |-> body,
-                             tok |-> [x \in Requests |-> IF adm[x] > 0 THEN Max(h.tok[x], s.tok[x]) ELSE h.tok[x]],
+        heeded == Normalize([adm |-> adm, body |-> body, tok |-> h.tok,
                              ended |-> e, top |-> Max(h.top, s.top), low |-> RowMax(h.low, s.low)])
     IN Remember(h, heeded)
 
@@ -192,8 +210,8 @@ Hearing(h, m, s, X) ==
 \* run, the KV cache, goes by itself)
 Displace(h, r) == h
 
-\* n computes r: with S = 1, r is first in its queue; with S > 1, it holds r's run
-Computes(n, r) == IF S = 1 THEN LaneOf(n, mem[n]) = r ELSE run[n] = r
+\* what n computes: with S = 1, what it is to compute; with S > 1, the request whose run it holds
+Computing(n) == IF S = 1 THEN LaneOf(n, mem[n]) ELSE run[n]
 
 \* q took all the tokens of its request
 Finished(q) == want[q] > 0 /\ took[<<q, want[q]>>] = T
@@ -201,6 +219,9 @@ Finished(q) == want[q] > 0 /\ took[<<q, want[q]>>] = T
 Ended(r) == r[2] < want[r[1]] \/ (r[2] = want[r[1]] /\ Finished(r[1]))
 \* what n let go of as ended, once d is what it has written
 GoneBy(n, d) == gone[n] \cup {r \in Requests : IsEnded(d, r) \/ (Ended(r) /\ disk[n].adm[r] > 0 /\ d.adm[r] = 0)}
+
+\* what a node that stopped has of its head when it starts again: all that is written
+Recover(d) == d
 
 \* the nodes' heads become X: what is put, written later or at once
 Put(X) ==
@@ -211,7 +232,6 @@ Put(X) ==
 Init ==
     /\ up = [n \in Nodes |-> TRUE]
     /\ side = [n \in Nodes |-> 0]
-    /\ role = IF ANY THEN {} ELSE {N - 1}
     /\ mem = [n \in Nodes |-> Empty]
     /\ disk = [n \in Nodes |-> Empty]
     /\ run = [n \in Nodes |-> NoRequest]
@@ -221,19 +241,25 @@ Init ==
     /\ saying = [q \in Requesters |-> FALSE]
     /\ took = [r \in Requests |-> 0]
     /\ accepted = {}
+    /\ known = 0
     /\ stops = 0 /\ cuts = 0 /\ wipes = 0
-
-\* n and m hear one another: both up, on the same side
-Hears(n, m) == up[n] /\ up[m] /\ side[n] = side[m]
 
 \* n hears m
 Hear(n, m) ==
     /\ n # m /\ Hears(n, m)
-    /\ \E X \in Telling(mem[n], Said(m)) : LET h == Hearing(mem[n], m, Said(m), X) IN
-       /\ h # mem[n] \/ (ANY /\ ~heard[n])
+    /\ \E r \in Saying(Said(m)), X \in Telling(mem[n], Said(m)) : LET h == Hearing(mem[n], Said(m), r, X) IN
+       /\ h # mem[n] \/ ~heard[n]
        /\ Put([mem EXCEPT ![n] = h])
-    /\ heard' = IF ANY THEN [heard EXCEPT ![n] = TRUE] ELSE heard
+    /\ heard' = [heard EXCEPT ![n] = TRUE]
     /\ UNCHANGED <<world, run, requester, accepted>>
+
+\* n, which holds a row of r, takes the tokens of r that m has: asked for by name
+TakeTokens(n, m, r) ==
+    /\ n # m /\ Hears(n, m) /\ mem[n].adm[r] > 0 /\ ~IsEnded(mem[n], r) /\ Has(Said(m), r)
+    /\ LET k == TokJoin(mem[n].tok[r], Said(m).tok[r]) IN
+       /\ k # mem[n].tok[r]
+       /\ Put([mem EXCEPT ![n].tok[r] = k])
+    /\ UNCHANGED <<world, run, heard, requester, accepted>>
 
 \* what n put is written: its storage answers
 Write(n) ==
@@ -242,16 +268,17 @@ Write(n) ==
     /\ gone' = [gone EXCEPT ![n] = GoneBy(n, mem[n])]
     /\ UNCHANGED <<world, mem, run, heard, requester, accepted>>
 
-\* with S > 1: n, on no role, takes up the run of the request it is to compute, letting go of the run it held
+\* with S > 1: n takes up the run of the request it is to compute, letting go of the run it held; with none to compute it
+\* keeps that
 Switch(n) ==
-    /\ S > 1 /\ up[n] /\ n \notin role /\ run[n] # LaneOf(n, mem[n])
+    /\ S > 1 /\ up[n] /\ LaneOf(n, mem[n]) \notin {NoRequest, run[n]}
     /\ run' = [run EXCEPT ![n] = LaneOf(n, mem[n])]
     /\ Put([mem EXCEPT ![n] = IF run[n] # NoRequest /\ Queued(@, run[n]) THEN Displace(@, run[n]) ELSE @])
     /\ UNCHANGED <<world, heard, requester, accepted>>
 
-\* the nodes of G, up, on one side, on no role, each computing r, make r's next token, into their heads
+\* the nodes of G, up, on one side, each computing r, make r's next token, into their heads
 Make(G, r) ==
-    /\ \A g \in G : up[g] /\ g \notin role /\ Computes(g, r) /\ Queued(mem[g], r) /\ r \in mem[g].body
+    /\ \A g \in G : up[g] /\ Computing(g) = r /\ Queued(mem[g], r) /\ r \in mem[g].body
     /\ \A g, x \in G : side[g] = side[x] /\ mem[g].tok[r] = mem[x].tok[r]
     /\ Put([n \in Nodes |-> IF n \in G THEN Normalize([mem[n] EXCEPT !.tok[r] = @ + 1]) ELSE mem[n]])
     /\ UNCHANGED <<world, run, heard, requester, accepted>>
@@ -266,41 +293,24 @@ Admissible(h, r) == h.adm[r] = 0 /\ ~IsEnded(h, r) /\ h.tok[r] < T
 \* the row is given: the request itself (the requester's) and the row, put in the storage together
 Admitted(h, r) == Normalize([h EXCEPT !.adm[r] = Number(h), !.body = @ \cup {r}, !.top = Max(@, Number(h))])
 
-\* the coordinator's: c has heard every node it takes as up: it knows no greater number, nothing more ended
-Settled(c) ==
-    \A m \in Nodes : Hears(c, m) =>
-        Said(m).top <= mem[c].top /\ \A q \in Requesters : Said(m).ended[q] <= mem[c].ended[q]
-\* or of the numbers alone, where a node is told what ended only of the requests it holds
-SettledOfNumbers(c) == \A m \in Nodes : Hears(c, m) => Said(m).top <= mem[c].top
-\* the coordinator's: nothing is queued in its head
-Free(c) == LaneOf(c, mem[c]) = NoRequest
-
-\* coordinator c, settled, with nothing queued in its head, admits r, whose requester says it wants it
-Admit(c, r) ==
-    /\ ~ANY /\ c \in role /\ up[c] /\ Settled(c) /\ Free(c)
-    /\ saying[r[1]] /\ want[r[1]] = r[2]
-    /\ Admissible(mem[c], r) /\ Number(mem[c]) <= K
-    /\ Put([mem EXCEPT ![c] = Admitted(@, r)])
-    /\ UNCHANGED <<world, run, heard, requester, accepted>>
-
-\* any node's: n may give a row once it heard one other node (and learnt the numbers it saw)
+\* n may give a row once it heard one other node (and learnt the greatest number that one saw)
 MayGive(n) == heard[n]
 
-\* requester q talks to node n: with ANY, every node or one; else the coordinator
-Talks(q, n) == IF ANY THEN TALKALL \/ n = q % N ELSE n \in role
+\* requester q talks to node n
+Talks(q, n) == TALKALL \/ n = q % N
 
 \* n hears requester q say it wants r, and gives r a row
 Give(n, r) ==
-    /\ ANY /\ up[n] /\ MayGive(n) /\ Talks(r[1], n)
+    /\ up[n] /\ MayGive(n) /\ Talks(r[1], n)
     /\ saying[r[1]] /\ want[r[1]] = r[2]
-    /\ Admissible(mem[n], r) /\ Cardinality(Queue(mem[n])) < QC /\ Number(mem[n]) <= K
+    /\ Admissible(mem[n], r) /\ Number(mem[n]) <= K
     /\ Put([mem EXCEPT ![n] = Admitted(@, r)])
     /\ UNCHANGED <<world, run, heard, requester, accepted>>
 
-\* "written": with ANY, M other nodes n hears wrote r and its row; else every node n takes as up did
+\* M other nodes n hears wrote r and its row; every one it hears, when they are fewer
 Wrote(n, r) ==
-    IF ANY THEN Cardinality({m \in Nodes \ {n} : Hears(n, m) /\ Has(Said(m), r)}) >= M
-    ELSE \A m \in Nodes : Hears(n, m) => Has(Said(m), r)
+    LET others == {m \in Nodes \ {n} : Hears(n, m)}
+    IN Cardinality({m \in others : Has(Said(m), r)}) >= MinOf({M, Cardinality(others)})
 
 \* n, which wrote r and its row, tells r's requester, talking to it, that r is accepted: from here on the network does
 \* not rely on the requester, which falls silent
@@ -311,19 +321,6 @@ Accept(n, r) ==
     /\ accepted' = accepted \cup {r}
     /\ saying' = [saying EXCEPT ![r[1]] = FALSE]
     /\ UNCHANGED <<world, node, want, took>>
-
-\* no coordinator is heard: n takes the role (and lets go of its run)
-TakeOver(n) ==
-    /\ ~ANY /\ up[n] /\ n \notin role /\ \A c \in role : ~Hears(n, c)
-    /\ role' = role \cup {n}
-    /\ run' = [run EXCEPT ![n] = NoRequest]
-    /\ UNCHANGED <<up, side, stops, cuts, wipes, mem, disk, heard, gone, requester, accepted>>
-
-\* c hears a coordinator of a greater id: it steps down
-StepDown(c) ==
-    /\ c \in role /\ \E d \in role : d > c /\ Hears(c, d)
-    /\ role' = role \ {c}
-    /\ UNCHANGED <<up, side, stops, cuts, wipes, node, requester, accepted>>
 
 -----------------------------------------------------------------------------
 (* The requester: nothing it does is taken to happen                        *)
@@ -375,17 +372,20 @@ SayEnded(q, n) ==
 Stop(n) ==
     /\ n \in MORTAL /\ up[n] /\ stops < F
     /\ up' = [up EXCEPT ![n] = FALSE]
-    /\ role' = role \ {n}
     /\ stops' = stops + 1
-    /\ mem' = [mem EXCEPT ![n] = disk[n]]
+    /\ mem' = [mem EXCEPT ![n] = Recover(disk[n])] /\ disk' = [disk EXCEPT ![n] = Recover(disk[n])]
     /\ run' = [run EXCEPT ![n] = NoRequest]
-    /\ UNCHANGED <<side, cuts, wipes, disk, heard, gone, requester, accepted>>
+    /\ heard' = [heard EXCEPT ![n] = FALSE]
+    /\ UNCHANGED <<side, known, cuts, wipes, gone, requester, accepted>>
 
-\* n starts again, on no role, with what its storage holds
+\* n starts again, with what its storage holds
 Restart(n) ==
-    /\ ~up[n]
+    /\ BACK /\ ~up[n]
     /\ up' = [up EXCEPT ![n] = TRUE]
-    /\ UNCHANGED <<side, role, stops, cuts, wipes, node, requester, accepted>>
+    /\ UNCHANGED <<side, known, stops, cuts, wipes, node, requester, accepted>>
+
+\* the greatest number written at every node, now or as a storage was emptied before
+Everywhere == Max(known, MinOf({disk[n].top : n \in Nodes}))
 
 \* n's storage is emptied, n up or down: n has nothing of any head
 Wipe(n) ==
@@ -395,20 +395,20 @@ Wipe(n) ==
     /\ run' = [run EXCEPT ![n] = NoRequest]
     /\ heard' = [heard EXCEPT ![n] = FALSE]
     /\ gone' = [gone EXCEPT ![n] = {}]
-    /\ wipes' = wipes + 1
-    /\ UNCHANGED <<up, side, role, stops, cuts, requester, accepted>>
+    /\ wipes' = wipes + 1 /\ known' = Everywhere
+    /\ UNCHANGED <<up, side, stops, cuts, requester, accepted>>
 
 \* the nodes of X are cut off from the others
 Cut(X) ==
     /\ cuts < CUTS /\ \A n \in Nodes : side[n] = 0
     /\ side' = [n \in Nodes |-> IF n \in X THEN 1 ELSE 0]
     /\ cuts' = cuts + 1
-    /\ UNCHANGED <<up, role, stops, wipes, node, requester, accepted>>
+    /\ UNCHANGED <<up, known, stops, wipes, node, requester, accepted>>
 
 Heal ==
     /\ \E n \in Nodes : side[n] # 0
     /\ side' = [n \in Nodes |-> 0]
-    /\ UNCHANGED <<up, role, stops, cuts, wipes, node, requester, accepted>>
+    /\ UNCHANGED <<up, known, stops, cuts, wipes, node, requester, accepted>>
 
 \* n holds a row of r and not the request itself: it takes the request itself of a node that holds it. The rule never
 \* comes to this (a row comes with the request itself, and so is never held without it); the broken variant row-alone
@@ -419,13 +419,13 @@ Fetch(n, m, r) ==
     /\ UNCHANGED <<world, run, heard, requester, accepted>>
 
 -----------------------------------------------------------------------------
-\* what the network does by itself, including that a node that stopped starts again and a cut heals
+\* what the network does by itself, including that a node that stopped starts again (BACK) and a cut heals
 Network ==
     \/ \E n, m \in Nodes : Hear(n, m)
-    \/ \E n, m \in Nodes, r \in Requests : Fetch(n, m, r)
-    \/ \E n \in Nodes : Write(n) \/ Switch(n) \/ TakeOver(n) \/ StepDown(n) \/ Restart(n)
+    \/ \E n, m \in Nodes, r \in Requests : TakeTokens(n, m, r) \/ Fetch(n, m, r)
+    \/ \E n \in Nodes : Write(n) \/ Switch(n) \/ Restart(n)
     \/ \E G \in Groups, r \in Requests : Make(G, r)
-    \/ \E n \in Nodes, r \in Requests : Admit(n, r) \/ Give(n, r) \/ Accept(n, r)
+    \/ \E n \in Nodes, r \in Requests : Give(n, r) \/ Accept(n, r)
     \/ \E n \in Nodes, q \in Requesters : HearRequester(n, q)
     \/ Heal
 
@@ -441,7 +441,7 @@ Next ==
 \*
 \* Every behavior has finitely many steps that are not stutters: what a node holds only grows, to a bound (a row comes
 \* or goes to a smaller number, the request itself and tokens come, what ended grows and lets the rest go, the greatest
-\* number grows), a node's run and the role follow from it, the faults are bounded, and a requester has at most Q
+\* number grows), a node's run follows from what the nodes hold, the faults are bounded, and a requester has at most Q
 \* requests, says each again at most once after "accepted" and ends each once. So one weak fairness for all the
 \* network's acts is the same as one for each act (an act that went on being possible and was never taken would have
 \* the network go on acting for ever), and a behavior comes to rest: a state in which the network can do nothing more,
@@ -460,15 +460,15 @@ Heads == [adm : [Requests -> 0 .. K], body : SUBSET Requests, tok : [Requests ->
           ended : [Requesters -> 0 .. Q], top : 0 .. K, low : Rows]
 
 TypeOK ==
-    /\ up \in [Nodes -> BOOLEAN] /\ side \in [Nodes -> {0, 1}] /\ role \subseteq Nodes
+    /\ up \in [Nodes -> BOOLEAN] /\ side \in [Nodes -> {0, 1}] /\ known \in 0 .. K
     /\ mem \in [Nodes -> Heads] /\ disk \in [Nodes -> Heads]
     /\ run \in [Nodes -> Requests \cup {NoRequest}] /\ heard \in [Nodes -> BOOLEAN]
     /\ gone \in [Nodes -> SUBSET Requests]
     /\ want \in [Requesters -> 0 .. Q] /\ saying \in [Requesters -> BOOLEAN] /\ took \in [Requests -> 0 .. T]
     /\ accepted \subseteq Requests
 
-\* r is computed to its last token, which is written in a node's storage
-Done(r) == \E n \in Nodes : disk[n].tok[r] = T
+\* r is computed to its last token, which is written in the storage of a node that is up
+Done(r) == \E n \in Nodes : up[n] /\ disk[n].tok[r] = T
 
 \* an accepted request is computed to its last token, or its requester ends it: whether the requester speaks or not
 Live == \A r \in Requests : r \in accepted ~> (Done(r) \/ Ended(r))
@@ -497,21 +497,34 @@ EndedStays == [][\A n \in Nodes, q \in Requesters : wipes' = wipes => disk[n].en
 \* ended would take it up again of one that comes back holding it, and compute it once more)
 NoneRevived == \A n \in Nodes : \A r \in gone[n] : mem[n].adm[r] = 0
 
+\* a request keeps its place: once a number is written at every node, no row given later is of that number or a smaller
+\* one. So of a request whose number came to all, what is queued before it only grows less, whatever requests come after
+KeepsPlace == \A n \in Nodes : up[n] /\ MayGive(n) => Number(mem[n]) > Everywhere
+
+\* a node is taken off a request it is still to compute for another it is to compute, never for one a node it hears says
+\* it holds every token of: it would let go of its run, and take up in its place one of which it only wants the tokens
+NoNeedlessSwitch ==
+    [][\A n \in Nodes :
+         (/\ up[n] /\ up'[n] /\ Computing(n)' \notin {NoRequest, Computing(n)}
+          /\ Computing(n) \in ToCompute(n, mem[n])')
+         => Computing(n)' \notin WholeElsewhere(n)']_vars
+
 \* that a request ended comes to every node that is up
 ToldAll == \A r \in Requests : (\E n \in Nodes : IsEnded(disk[n], r)) ~> (\A n \in Nodes : up[n] => IsEnded(disk[n], r))
 
 \* The same four at rest. As every behavior comes to rest and may stay there for good (the requester silent, no more
 \* faults), each of the four holds if and only if what it asks for holds in every state at rest (Live: given that what
 \* is written of an accepted request's tokens is not emptied after it is done, else LiveAtRest asks more). These are
-\* invariants, and are checked far faster than the four
-LiveAtRest == AtRest => \A r \in accepted : Done(r) \/ Ended(r)
-HeardAtRest == AtRest => \A q \in Requesters : saying[q] => Done(<<q, want[q]>>)
-DrainsAtRest == AtRest => \A n \in Nodes : Queue(mem[n]) = {}
-ToldAllAtRest ==
-    AtRest => \A r \in Requests : (\E n \in Nodes : IsEnded(disk[n], r)) => \A n \in Nodes : IsEnded(disk[n], r)
+\* invariants, and are checked far faster than the four (what each asks for is looked at first: whether a state is at
+\* rest takes longest to tell)
+LiveAtRest == (\A r \in accepted : Done(r) \/ Ended(r)) \/ ~AtRest
+HeardAtRest == (\A q \in Requesters : saying[q] => Done(<<q, want[q]>>)) \/ ~AtRest
+DrainsAtRest == (\A n \in Nodes : up[n] => Queue(mem[n]) = {}) \/ ~AtRest
+\* at rest a node that is up knows that r ended
+KnownEnded(r) == \E n \in Nodes : up[n] /\ IsEnded(disk[n], r)
+ToldAllAtRest == (\A r \in Requests, n \in Nodes : KnownEnded(r) /\ up[n] => IsEnded(disk[n], r)) \/ ~AtRest
 \* what that is for: at rest no node holds a request that a node knows to have ended
-LetGoAtRest ==
-    AtRest => \A r \in Requests : (\E n \in Nodes : IsEnded(disk[n], r)) => \A n \in Nodes : disk[n].adm[r] = 0
+LetGoAtRest == (\A r \in Requests, n \in Nodes : KnownEnded(r) /\ up[n] => disk[n].adm[r] = 0) \/ ~AtRest
 
 \* a behavior comes to rest and stays there (what the invariants above stand on; checked where the worlds are small)
 Rests == <>[]AtRest

@@ -2,10 +2,6 @@
 #include <cstdlib>
 #include <format>
 
-#include "protocol/coordinator/coordinator.h"
-
-namespace protocol {
-
 Coordinator::Coordinator(int32_t id, const Layout &layout, const Evidence &ev, NodeNetwork &net, uint64_t now)
 	: id(id), layout(layout), ev(ev), net(net), poll_at((uint32_t)id), poll_time(now)
 {
@@ -13,14 +9,7 @@ Coordinator::Coordinator(int32_t id, const Layout &layout, const Evidence &ev, N
 }
 
 void Coordinator::tell_all()
-{
-	for (int32_t x = 0; x < layout.N; x++)
-		if (x != id)
-			poll_now.insert(x);
-}
-
 const Told *Coordinator::waiting(int32_t x, const Told &lane, uint64_t now) const
-{
 	const auto e = ev.seen.find(x);
 	const Told *t = e == ev.seen.end() || ev.absent(x, now) ? nullptr : &e->second.said.told;
 	if (!t || t->request().requester != x || t->done)
@@ -100,8 +89,3 @@ Datagram Coordinator::tells(Sender &sender, int32_t x, uint64_t now, size_t most
 void Coordinator::poll(Sender &sender, int32_t x, uint64_t now) const
 {
 	Datagram d = tells(sender, x, now);
-	d.asking = true;
-	sender.send(x, std::move(d));
-}
-
-}	// namespace protocol

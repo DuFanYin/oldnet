@@ -71,7 +71,7 @@ Writing the model found two things:
 
 ## Not in this cut
 
-- who goes round: here the one observer does. That every node is asked by someone (a coordinator asks them all; there may be none for a while) no model says yet;
+- who goes round: here the one observer does. That what one node hears comes to all is `../hearsay/`'s;
 - the last two properties with a datagram late, or from a moment later than the clock leaves room for;
 - a datagram that carries only part of what a node says (each part stands with the echo of the datagram that carried it);
 - losses in a row: `LOSSES` bounds the datagrams lost in the whole behaviour, and once something befell the peer or the path (`hard`) any absence in that asking counts as founded;

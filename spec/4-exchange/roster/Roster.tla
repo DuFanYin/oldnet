@@ -10,9 +10,9 @@
 (* then by the number it gives its entries within that start. Every node,  *)
 (* once a period, exchanges rosters with one other node, the next in a     *)
 (* fixed order, nodes taken as absent included: it sends its roster, and   *)
-(* the other takes what is later and answers with what it has later. No    *)
-(* coordinator is in it. The roster only says whom to ask; what is         *)
-(* concluded is concluded on the node's own answer, which is not here.     *)
+(* the other takes what is later and answers with what it has later. The   *)
+(* roster only says whom to ask; what is concluded is concluded on the     *)
+(* node's own answer, which is not here.                                   *)
 (*                                                                         *)
 (* A node that starts again derives its own entry anew (it is back on its  *)
 (* home shard, its storage as it was) under a start number one greater,    *)
@@ -24,7 +24,7 @@
 (*                                                                         *)
 (* Datagrams are lost, repeated, late and out of order; a node is cut off  *)
 (* for a while; nodes stop and start again, storages emptied or not. What  *)
-(* each node said, and in which order, is a ghost (`log`): an entry is    *)
+(* each node said, and in which order, is a ghost (`log`): an entry is     *)
 (* the place of the saying it carries in its node's log, and a later       *)
 (* saying has a later place. The rule reads only what the entry carries    *)
 (* (start, number, what it says), never the place.                         *)
@@ -288,7 +288,7 @@ Reaches == \A x, y \in Nodes : <>[](up[x] /\ up[y]) => <>[](Says(x, ros[y][x]) =
 \* while two nodes stay up, they come to hold the same entry of every node, of one that stopped too: what reached
 \* one of them reaches the other, with no third node up for it
 Agree == \A x, y, z \in Nodes : <>[](up[y] /\ up[z]) => <>[](ros[y][x] = ros[z][x])
-\* two nodes on the same shard come to know each other there (whoever moved there, coordinator or none)
+\* two nodes on the same shard come to know each other there (whoever moved there)
 SameShard == \A y, z \in Nodes :
     y # z => (<>[](up[y] /\ up[z] /\ shard[y] = shard[z]) => <>[](Entry(z, ros[y][z]).sh = shard[z]))
 \* while some up node's storage holds a shard's weights, every up node comes to know one that does

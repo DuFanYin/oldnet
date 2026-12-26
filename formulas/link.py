@@ -1,5 +1,5 @@
-"""The link: how long a value is on its way, what a node's link up carries, a shard's weights pulled, the coordinator's
-round of polls, and what the nodes tell each other as they meet.
+"""The link: how long a value is on its way, what a node's link up carries, a shard's weights pulled, and what the nodes
+tell each other as they meet.
 
   A         an answer has come by then: two trips and a tick (Timing::ask_again)
   a         asked again as it goes: the first tick after A
@@ -19,8 +19,6 @@ round of polls, and what the nodes tell each other as they meet.
             What one says has come to all in log3 N + ln ln N meetings one after another, each C and a trip: told(N).
             With a share f of the nodes gone, a meeting of one gone is followed by the next a later: C / (1 - f^n)
             between two that are answered, n the meetings that fit in C
-  polls     the coordinator asks every node and hears it each half timeout: 2 (N - 1) datagrams, on its link up and on
-            its core
 """
 
 import math
@@ -125,17 +123,6 @@ def parity_run():
     return int(min(254.0, max(1.0, math.sqrt(2 * piece / (p * p * repair)))))
 
 
-def polls_link_share(N, F):
-    return 2 * (N - 1) * (fmt()["header_most"] + fmt()["ip_udp_header_bytes"]) * 8 / (F * up_bps())
-
-
-def polls_core_share(N, F):
-    """A poll and its answer on the coordinator's core: one taken in, one sent, a message charged the protocol's work as
-    the profile counts it."""
-    i, o, ps, msg = facts.protocol_core()
-    return 2 * (N - 1) * (i + msg * ps / 1e3 + o) / 1e9 / F
-
-
 def meet_s():
     return settings()["meet_ms"] / 1e3
 
@@ -198,15 +185,13 @@ def main():
     facts.say("read_shard_s", f"{load_s():.2f}", "a shard read of the storage")
     facts.say("parity_run_stream", parity_run(), "a parity every so many pieces (the protocol's rule)")
     assert parity_run() == facts.plan().numbers["parity_run"], "the parity's run: the plan says otherwise"
-    for N in (S * 5 + 1, S * 2 + 1, S + 1):
-        facts.say(f"polls_link_{N}", f"{polls_link_share(N, F) * 100:.1f}%", "the coordinator's round on its link up")
-        facts.say(f"polls_core_{N}", f"{polls_core_share(N, F) * 100:.1f}%", "... on its core")
+    for N in (S * 5, S * 2, S):
         facts.say(f"told_{N}_s", f"{told_s(N):.2f}", "what one node says has come to all")
         facts.say(
             f"meetings_link_{N}", f"{meetings(N)[1] * 8 / meet_s() / up_bps() * 100:.2f}%", "of each node's link up"
         )
         facts.say(f"meetings_core_{N}", f"{meetings_core_share(N) * 100:.2f}%", "... and core")
-    N, X = S * 5 + 1, 1131
+    N, X = S * 5, 1131
     facts.say(f"told_{N}_killed_{X}_s", f"{told_s(N - X, X / N):.2f}", "... of those left, 1131 destroyed at once")
 
 

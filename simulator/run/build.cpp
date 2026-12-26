@@ -95,11 +95,10 @@ planning::Conditions conditions_of(const SimulateOptions &o, const Layout &layou
 }
 
 // The longest a recovery takes (Recovery), of the run's facts:
-// - what is lost is found, and nodes are where it was: the coordinator lost too, another takes its role over (two failure
-//   timeouts and two polls); it hears of every node, and sends one (a timeout and a half, and a poll); that one goes by
-//   what it last heard, and leaves its own shard with no node, and another is sent there (a poll); and a node that has
-//   nothing to do with it is lost meanwhile, and every node is to be heard of again (a timeout and a half): five timeouts
-//   and four polls;
+// - what is lost is found, and nodes are where it was: every node finds a shard lost a timeout after any heard of its
+//   nodes, and the one to go goes at a meeting period on its shard's lowest's word; it may leave its own shard with no
+//   node, and another goes there; and a node that has nothing to do with it is lost meanwhile, and every node is to be
+//   heard of again. Five timeouts and four polls, a bound wider than these;
 // - a shard is pulled of the one node left whose storage holds it, which gives it to each of the others that are to
 //   (Layout::store shards' nodes, but itself), and written; and read, once the read its storage is at is over (the shard
 //   it was on, or what others asked of it);

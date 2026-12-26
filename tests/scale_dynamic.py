@@ -1,10 +1,10 @@
 """What one event costs a device's core as the network grows, run: the target layout (20 x 16) with one, three and five
-copies of the model (321, 961, 1601 nodes), three quarters of the nodes killed at random at 30 s, 120 s simulated, the
+copies of the model (320, 960, 1600 nodes), three quarters of the nodes killed at random at 30 s, 120 s simulated, the
 protocol's own work counted on the host (simulate --protocol-cost). tests/scale_bounds.py checks the code for what
-walks the nodes; this, what runs: the coordinator's period and the decisions after a mass kill included.
+walks the nodes; this, what runs: the periods and the decisions after a mass kill included.
 
   tests/scale_dynamic.py <simulate> <out dir>   exit 0 if one input's instructions at the most (any device, by the
-                                                input's kind) grow less than half from 321 nodes to 1601, and the most
+                                                input's kind) grow less than half from 320 nodes to 1600, and the most
                                                 one input costs a device's core is under a tenth of a poll period;
                                                 else each that does not hold, and exit 1. <out dir>/<nodes>.txt: each
                                                 run's output
@@ -30,8 +30,8 @@ KINDS = ("message", "piece alone", "tick", "call", "link call", "note")
 
 
 def run(simulate, out, k):
-    nodes = 320 * k + 1
-    args = [simulate, "--stages", "20", "--P", "16", "--replication", str(k), "--spares", "1", "--store", "5",
+    nodes = 320 * k
+    args = [simulate, "--stages", "20", "--P", "16", "--replication", str(k), "--spares", "0", "--store", "5",
             "--profile", str(ROOT / "simulator/profiles/qwen4-20x16.txt"), "--n-gen", "64", "--prompt", "7",
             "--loss", "0.001", "--fault", "killrand:0.75@30", "--seconds", "120", "--seed", "1", "--protocol-cost", "0"]
     text = subprocess.run(args, capture_output=True, text=True, cwd=ROOT).stdout

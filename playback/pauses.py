@@ -1,5 +1,5 @@
 """Where the time of a run's pauses went: of a timeline, each wait between two tokens that is longer than usual, and
-within it what happened when (nodes stopped, the coordinator's role taken, nodes assigned to other shards), so that a
+within it what happened when (nodes stopped, nodes assigned to other shards), so that a
 pause is read of the run and not guessed.
 
   uv run -m playback.pauses a.timeline [--over 1.5]
@@ -11,8 +11,7 @@ import sys
 
 import playback
 
-WHAT = {"off": "nodes stopped", "on": "nodes started again", "coordinator": "the coordinator's role taken",
-        "steps_down": "a coordinator stepped down", "assigned": "nodes assigned to another shard",
+WHAT = {"off": "nodes stopped", "on": "nodes started again", "assigned": "nodes assigned to another shard",
         "ready": "nodes ready"}
 
 

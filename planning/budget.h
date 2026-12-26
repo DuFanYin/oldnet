@@ -6,7 +6,6 @@
 // the graphs kept on it and the request's values kept and in flight; the network's buffers, what it makes for others and
 // what waits for its link up, its tables that grow with the nodes, a step's scratch, the rest of the process, and their
 // page tables (Node::held_most says the protocol's). Loading, it holds its weights, the loader's buffers, its network, its tables and a loading process's rest instead. Its budget is the larger of the two.
-// Holding a request's coordinator role, a node keeps what it held on its shard until it may leave it, and then less.
 // Its storage holds what the layout has it hold, which it pulls back once that is gone, and a request's logs: a plan
 // whose fullest storage does not fit the device's is refused before anything starts as well.
 #pragma once

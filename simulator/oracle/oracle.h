@@ -72,7 +72,7 @@ struct Oracle final : Watcher {
 	uint64_t replayed = 0, taken_back = 0;
 	std::vector<std::string> taken_back_for_others;
 
-	// NoneEmptied: a node left its shard (for another, or for the coordinator's role) and no node up is on it, though
+	// NoneEmptied: a node left its shard for another and no node up is on it, though
 	// no node failed of those whose words it went by: the node whose word it went on (Node::spared_by), the node that
 	// one had gone on as it left the shard itself, and so on (left). A fault of any other node excuses nothing
 	struct Emptied {

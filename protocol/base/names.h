@@ -172,20 +172,10 @@ struct RequestSaid {
 	bool operator==(const RequestSaid &) const = default;
 };
 
-// the nodes in the order of the coordinator's role, the greatest id first: the first that can holds it (TakeOver). Of a
-// shard's nodes the one of the lowest id is never spared, so the first is the likeliest of its shard to be
-inline int32_t order_of(int32_t x, int32_t N) { return N - 1 - x; }	// node x's place
-inline int32_t at_order(int32_t k, int32_t N) { return N - 1 - k; }	// the node in place k
-
-// What a node tells of itself in every datagram, whatever the requests: where it is, what its storage holds, and whom
-// it follows
+// What a node tells of itself in every datagram, whatever the requests: where it is, and what its storage holds
 struct Self {
 	int32_t shard = -1;		// the shard it is on
 	bool loaded = false;		// ... its weights loaded: it computes on it
-	bool role = false;		// it holds the coordinator's role
-	bool spare = false;		// it can be spared (Node::spare): a node of its shard with a lower id answered that it is on it
-	int32_t coordinator = -1;	// the coordinator it heard (itself, holding the role): the first in the order not absent
-	uint64_t coordinator_age = 0;	// ... how long ago it last echoed it (ns)
 	OffLayout storage;		// what its storage holds of the shards' weights and of the tables, where not as the layout
 	bool operator==(const Self &) const = default;
 };

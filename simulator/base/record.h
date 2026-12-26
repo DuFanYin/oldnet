@@ -24,7 +24,7 @@ struct Record {
 			hash *= 1099511628211ULL;
 		}
 	}
-	// a protocol's, a coordinator's or the simulation's line
+	// a protocol's or the simulation's line
 	void log(const std::string &line)
 	{
 		const bool failed = line.find("WRONG") != std::string::npos;

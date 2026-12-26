@@ -1,11 +1,11 @@
 """What the protocol builds and walks by the size of the layout: every container sized by the number of nodes and every
 loop over it; every loop over the layout's other counts (its shards, its stages, a stage's shards); and every walk of a
 table that has an entry a node (tests/scale_tables.tsv: the endpoints heard of, those asked and not answered, the nodes
-away from their shards, what a coordinator would have of each) or an entry a node of one shard or of one stage (a
+away from their shards) or an entry a node of one shard or of one stage (a
 shard's nodes, a stage's, those a value is asked of), each listed in tests/scale_bounds.tsv with when it runs and why
 its bound holds. None in what a message, a question or a tick does (WHEN_NOT): a node's work and its memory for an
 event are the same at any number of nodes, of nodes a shard and of shards a stage; what grows with them is built at the
-start, or done once a request, once a poll period or in a coordinator's decision, and the budget counts what is kept
+start, or done once a request, once a poll period, and the budget counts what is kept
 (Node::held_most). One that is in such work, known and not yet taken out of it, is listed as owed (owed-message,
 owed-question, owed-tick) and said each time.
 
@@ -39,7 +39,7 @@ COUNT = re.compile(r"\b(?:for|while)\s*\(.*\b[a-z_]+\.[SGP]\b")
 ARGS = r"\((?:[^()]|\([^()]*\))+\)"  # a call's arguments, a call among them
 HEAD = re.compile(r"([A-Za-z_]\w*(?:::~?\w+)*)\s*\(")
 POINT = r"\s*(?:(?:\.|->)\s*(?:find|at|count|contains|insert|emplace|try_emplace|erase|end|cend|size|empty|has|before|put|take)\s*\(|\[)"
-WHEN = {"start", "request", "step", "move", "period", "meeting", "decision", "poll", "due", "number", "budget", "requester",
+WHEN = {"start", "request", "step", "move", "period", "meeting", "due", "number", "budget", "requester",
         "check"}
 WHEN_NOT = {"message", "question", "tick"}
 OWED = {"owed-" + w for w in WHEN_NOT}

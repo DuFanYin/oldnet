@@ -1,8 +1,7 @@
 // The layout of a run: the shards, the nodes and what each stores. No model, no addresses; the settings are Settings'
 // (settings.h).
 //
-// A shard is (g, k): stage g of G, rank k of P; shard number q = g * P + k. A node is on a shard, or on none while it
-// holds a request's coordinator role (protocol/node.h); with its memory empty it loads its home shard, n mod S.
+// A shard is (g, k): stage g of G, rank k of P; shard number q = g * P + k. A node is on a shard; with its memory empty it loads its home shard, n mod S.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -56,8 +55,7 @@ struct Layout {
 	std::vector<int> table_stages{ 0 };
 	bool reads_tables(int g) const { return std::find(table_stages.begin(), table_stages.end(), g) != table_stages.end(); }
 
-	// The endpoints of a run, the one place that says what a number stands for: the nodes are 0 .. N - 1 (a request's
-	// coordinator is a role one of them holds); a requester (who asks a request and takes its tokens, outside the nodes)
+	// The endpoints of a run, the one place that says what a number stands for: the nodes are 0 .. N - 1; a requester (who asks a request and takes its tokens, outside the nodes)
 	// is any number from N on
 	bool is_node(int e) const { return e >= 0 && e < N; }
 	bool is_requester(int e) const { return e >= N; }
@@ -170,10 +168,10 @@ struct Layout {
 	bool neighbours(int a, int b) const;	// b is one of neighbour_shards(a) (and a of b's)
 };
 
-// The target layout: the model in 20 stages of 16 shards (320), each shard on two nodes and one node more for the
-// coordinator's role (641 nodes), each node storing five shards; a simulation and the odds take it unless told otherwise
+// The target layout: the model in 20 stages of 16 shards (320), each shard on two nodes (640 nodes), each node storing
+// five shards; a simulation and the odds take it unless told otherwise
 struct TargetLayout {
-	static constexpr int G = 20, P = 16, replication = 2, spares = 1, store = 5;
+	static constexpr int G = 20, P = 16, replication = 2, spares = 0, store = 5;
 };
 
 // The blocks of homes the nodes' storage holds: the S homes in ceil(S / c) blocks of consecutive homes, as even as can be,

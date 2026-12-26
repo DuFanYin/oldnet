@@ -1,7 +1,8 @@
 --------------------------- MODULE AwaitingBroken ---------------------------
 (***************************************************************************)
 (* Awaiting's broken variants: a configuration of this directory swaps one *)
-(* in ("Op <- Other"). Each must fail the property its configuration names. *)
+(* in ("Op <- Other"). Each must fail the property its configuration       *)
+(* names.                                                                  *)
 (***************************************************************************)
 EXTENDS Awaiting
 

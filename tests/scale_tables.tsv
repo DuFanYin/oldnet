@@ -13,7 +13,6 @@ protocol/base/graph.h	left_	by shard, the nodes that left it and hold what they 
 protocol/base/graph.h	left_of_	every node: the shards it left and holds something of
 protocol/base/graph.h	stored_	by shard, the nodes whose storage holds its weights besides the layout's
 protocol/base/graph.h	stored_of_	every node: the shards its storage holds besides the layout's
-protocol/coordinator/coordinator.h	poll_now	the nodes a coordinator is to tell at once what it decided
 protocol/base/graph.h	nodes_on(q)	a shard's nodes: its replicas and its guests
 protocol/base/graph.h	nodes_of_stage(g)	a stage's nodes: those of each of its shards
 protocol/base/graph.h	shards_of(g)	a stage's shards

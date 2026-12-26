@@ -14,7 +14,7 @@ from experiments.run.report import step_times, summary_of
 
 NET = ("   227.991 node 0: counts net in_udp=9578 in_bytes=46398024 out_udp=9831 out_bytes=15074956 lost=0 "
        "lost_at_buffer=0")
-PROTOCOL = ("   227.991 node 0: counts protocol moves=0 take_overs=0 datagrams_in=9578 "
+PROTOCOL = ("   227.991 node 0: counts protocol moves=0 datagrams_in=9578 "
             "datagrams_out=9831 bytes_out=15074956 pieces_in=8211 pieces_unused=40")
 # an older protocol's, as its runs' logs have it
 OLD_PROTOCOL = ("   227.991 node 0: counts protocol pushed=384 pushed_bytes=4588568 pulls=1083 pulled_tokens=1083 "
@@ -116,7 +116,7 @@ class Memory(unittest.TestCase):
 
 class Requesters(unittest.TestCase):
     def test_summary_of(self):
-        """a requester's out file has its tokens and their times; what the coordinators did is in the nodes' logs"""
+        """a requester's out file has its tokens and their times; what the nodes did is in their logs"""
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "requester0.out"
             out.write_text("tokens 5 6 7 8\nms 100.0 200.0 500.0 600.0\n")

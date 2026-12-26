@@ -460,9 +460,8 @@ TEST(evidence_change)
 	Datagram d = on_3(500, 480);
 	c = ev.heard(d, 520);
 	CHECK(c && c.self && !c.lane);
-	// how long ago it heard its coordinator is a clock's reading, no change; one older than what stands changes nothing
+	// the same again, later: no change; one older than what stands changes nothing
 	d = on_3(600, 580);
-	d.self.coordinator_age = 77;
 	c = ev.heard(d, 620);
 	CHECK(c && !c.self && !c.lane);
 	c = ev.heard(from(5, 550, 500, 9), 630);

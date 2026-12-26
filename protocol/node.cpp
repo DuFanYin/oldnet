@@ -1,9 +1,9 @@
 // A node's process: its loop (what comes in is joined, replaced or put; then what it can do now, one action at a time),
-// what it hears and says, what moves it (its shard, the coordinator's role), and where a
-// request's run in its lane begins and ends. And where the coordinator's role (protocol/coordinator/coordinator.h) meets
 // the node while it holds it: its polls go out as datagrams, what it decides is joined into what the lane is
 // told, and a request it admits has a run. And where the owners of values (its weights, the lane's run, the request
 // a coordinator takes in) meet the exchange (protocol/exchange/): it asks owner by owner, and a piece or an ask that
+// what it hears and says, what moves it to another shard, and where a
+// request's run in its lane begins and ends. And where the owners of values (its weights, its logs and
 // comes goes to the owner it is of.
 #include <algorithm>
 #include <array>
@@ -180,11 +180,8 @@ void Node::tick()
 		if (coordinator_)
 			decide();
 		else
-			peers.probe(res.shard, now, [&](int32_t x) { ask_about_itself(x); });
 	}
-	if (coordinator_)
 		coordinator_->polls_due(now, [&](int32_t x) { coordinator_->poll(sender, x, now); });
-	// (before it settles, where it may take the coordinator's role over: a node that can do either fills the shard)
 	const bool period = now - meet_at >= times.meet;
 	if (period) {
 		meet_at = now;
@@ -259,12 +256,9 @@ bool Node::hear(Datagram &&d)
 		hear_told(d.section.told);
 	} else
 		hear_requester(d.section.told);
-	// what it says of itself and of its lane, and what it tells of the roster (Peers::hear); the nodes no longer taken
-	// as absent by it, a coordinator asks at once
+	// what it says of itself and of its lane, and what it tells of the roster (Peers::hear)
 	bool back = false;
-	for (int32_t x : peers.hear(d, now, back))
-		if (coordinator_)
-			coordinator_->poll_now.insert(x);
+	peers.hear(d, now, back);
 	if (node)
 		for (const RequestSaid &s : d.requests)
 			logs_exchange.heard(d.from, s);
@@ -325,6 +319,9 @@ void Node::ask_about_itself(int32_t x)
 	Datagram d = sender.head(x, datagram_bytes);
 	d.asking = true;
 	sender.send(x, std::move(d));
+	Datagram d = sender.head(x, datagram_bytes);
+	d.asking = true;
+	sender.send(x, std::move(d));
 }
 
 // ---- what it says
@@ -334,12 +331,7 @@ Self Node::make_self() const
 	Self s;
 	s.shard = res.shard;
 	s.loaded = shard_loaded();
-	s.role = role();
-	s.spare = spare();
 	s.storage = peers.roster.mine().storage;
-	s.coordinator = coordinator_ ? id : peers.coordinator(now);
-	if (s.coordinator >= 0 && s.coordinator != id)
-		s.coordinator_age = peers.heard_ago(s.coordinator, now);
 	return s;
 }
 
@@ -533,7 +525,7 @@ void Node::settle()
 // is (Listed)
 void Node::list_itself()
 {
-	const Listed by{ peers.ev.life, role(), res.shard, res.stored_changes, logs.changes() };
+	const Listed by{ peers.ev.life, res.shard, res.stored_changes, logs.changes() };
 	const bool same = listed_ == by;
 	if (same && !verify)
 		return;
@@ -545,7 +537,7 @@ void Node::list_itself()
 		if (made.empty() && !l->empty() && !of_its_own(l->id().stage))
 			holds.push_back(layout.shard(l->id().stage, 0));
 	}
-	if (peers.roster.own(peers.ev.life, role() ? -1 : res.shard, res.said(), holds) && same) {
+	if (peers.roster.own(peers.ev.life, res.shard, res.said(), holds) && same) {
 		net.log(std::format("node {}: its entry in the roster was to be other", id));
 		std::abort();
 	}
@@ -554,33 +546,18 @@ void Node::list_itself()
 
 bool Node::next()
 {
-	if (coordinator_) {
-		// StepDown: a coordinator before it in the order is heard. It is on its home shard again (TakeOver)
-		if (const int32_t c = peers.coordinator_before(now); c >= 0) {
-			net.log(std::format("node {}: steps down for {}", id, c));
-			coordinator_.reset();
-			return true;
-		}
 		if (coordinator_->take_in(lane_.told, now))
 			return true;
-	} else if (peers.take_over_ok(now) && spare()) {
-		// TakeOver: no coordinator believed, and it can be spared: it leaves its shard at once. Under the role it
-		// serves none; the shard it is on once it steps down is its home, as of a process that starts
-		net.log(std::format("node {}: takes the coordinator's role over", id));
-		leave(layout.home(id));
 		coordinator_.emplace(id, layout, peers.ev, net, now);
-		counts_.take_overs++;
-		return true;
-	} else if (res.to_load()) {				// its shard's weights, which its storage holds
+	if (res.to_load()) {				// its shard's weights, which its storage holds
 		drop_kv_cache();
 		res.load(cmp);
 		return true;
 	}
-	// What its storage is to hold and does not (Residence::pull), whatever its node does: the storage is the device's, and
-	// under the coordinator's role it is counted, asked and given of as any other
+	// What its storage is to hold and does not (Residence::pull), whatever its node does: the storage is the device's
 	if (res.pull())
 		return true;
-	if (coordinator_ || res.loaded != res.shard)		// a step is computed on a shard, with its weights loaded
+	if (res.loaded != res.shard)		// a step is computed on a shard, with its weights loaded
 		return false;
 	if (!lane_.head())
 		return false;
@@ -709,8 +686,6 @@ Node::HeldMost Node::held_most(const Layout &layout, const Terms &t, const Timin
 std::string Node::waits() const
 {
 	std::string s = std::format("node {}: shard {}{}", id, res.shard, res.loaded == res.shard ? "" : " (not loaded)");
-	if (coordinator_)
-		s += " (the coordinator)";
 	s += weights.waits(now);
 	if (coordinator_ && coordinator_->intake)
 		s += coordinator_->intake->waits(now);

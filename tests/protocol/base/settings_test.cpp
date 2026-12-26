@@ -17,7 +17,7 @@ TEST(settings)
 	// the network's facts are no settings (device::NetworkSpec), nor are the old protocol's
 	CHECK(!set_setting(s, "datagram_max", "1200") && !set_setting(s, "link_up_mbit", "20") && !set_setting(s, "relay", "1"));
 	CHECK(!set_setting(s, "no_such", "1"));
-	for (const char *n : { "tick_ms", "poll_ms", "failure_timeout_ms", "ask_again_ms", "up_mbit", "loss", "chunk_len", "n_ctx", "order_asked", "requesters_heard", "range_kb",
+	for (const char *n : { "tick_ms", "poll_ms", "failure_timeout_ms", "ask_again_ms", "up_mbit", "loss", "chunk_len", "n_ctx", "requesters_heard", "range_kb",
 			       "asks_kept", "allreduce_slices", "parity", "asked_once", "last_window_once" })
 		CHECK(set_setting(s, n, "3"), n);
 }
@@ -53,7 +53,7 @@ TEST(settings_parts)
 	s.range_kb = 2;
 	s.asks_kept = 0;
 	const Terms t = terms_of(s, {});
-	CHECK(t.n_ctx == s.n_ctx && t.range_bytes == 2048 && t.order_asked == s.order_asked && t.requesters_heard == s.requesters_heard);
+	CHECK(t.n_ctx == s.n_ctx && t.range_bytes == 2048 && t.requesters_heard == s.requesters_heard);
 	CHECK(t.link.trip_ns == ms_ns(24) && t.link.up_mbit == 20);
 	// the optimization every node judges alike is the group's; the others a node's own
 	Settings whole = s;

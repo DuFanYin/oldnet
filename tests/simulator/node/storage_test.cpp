@@ -233,13 +233,11 @@ TEST(storage_holds_a_requests_logs_until_its_tokens_are_there)
 		CHECK(n.store.log_value(header_log(r), request_name(r), false) && n.store.log_value(header_log(r), token_name(r, M - 1), false) &&
 			      node->record().prompt && node->record().tokens >= step - 1,
 		      std::format("node {}: tokens to step {}", n.machine.id, node->record().tokens));
-		if (node->role())
-			continue;
 		on++;
 		CHECK(node->run_no() && node->log_to().shared >= step - 2, std::format("node {}: put through {}", n.machine.id, node->log_to().shared));
 		CHECK(n.store.logs_held().size() == 2);
 	}
-	CHECK(on == (int)sim->nodes.size() - 1, std::format("{} nodes", on));	// all but the coordinator: a spare's home is a shard too
+	CHECK(on == (int)sim->nodes.size(), std::format("{} nodes", on));	// (a spare's home is a shard too)
 	const auto every = [&](auto &&is) { return std::all_of(sim->nodes.begin(), sim->nodes.end(), is); };
 	const auto no_step = [](const SimulatedNode &n) {
 		const auto header = [](const auto &l) { return of_header(l.first); };

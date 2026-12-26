@@ -42,13 +42,11 @@ bool parse_whom(const SimulatedCluster &sim, const std::string &s, bool aimed, W
 			out.shards.insert(a);
 		else if (item[0] == '~' && sscanf(item.c_str() + 1, "%d%n", &a, &k) == 1 && k + 1 == len && a > 0)
 			out.drawn = a;
-		else if (item == "c")
-			out.named.insert(at_order(0, sim.env.layout.N));
 		else if (item == "r")
 			for (size_t c = 0; c < sim.requesters.size(); c++)
 				out.named.insert(sim.env.layout.N + (int)c);
-		else if ((item[0] == 'c' || item[0] == 'r') && sscanf(item.c_str() + 1, "%d%n", &a, &k) == 1 && k + 1 == len)
-			out.named.insert(item[0] == 'r' ? sim.env.layout.N + a : at_order(a, sim.env.layout.N));
+		else if (item[0] == 'r' && sscanf(item.c_str() + 1, "%d%n", &a, &k) == 1 && k + 1 == len)
+			out.named.insert(sim.env.layout.N + a);
 		else if (k = -1, sscanf(item.c_str(), "%d-%d%n", &a, &b, &k) == 2 && k == len && a <= b)
 			for (int x = a; x <= b; x++)
 				out.named.insert(x);
@@ -81,14 +79,12 @@ std::set<int> resolve(SimulatedCluster &sim, const Whom &w, const Moment &m, con
 				v.push_back(nd.machine.id);
 		return v;
 	};
-	const auto on = [](const SimulatedNode &nd, int q) { return !nd.machine.node->role() && nd.machine.node->shard() == q; };
+	const auto on = [](const SimulatedNode &nd, int q) { return nd.machine.node->shard() == q; };
 	for (int q : w.shards)
 		for (int x : those([&](const auto &nd) { return on(nd, q); }))
 			put(x);
 	if (!w.aimed.empty()) {
-		int self = m.node;
-		if (const std::vector<int> cs = sim.coordinators(); self < 0 && !cs.empty())
-			self = cs.front();
+		const int self = m.node;
 		const int any = m.shard < 0 ? (int)(sim.rng_fault.next() % (uint64_t)sim.env.layout.S) : -1;
 		const int of = m.shard < 0 ? any : m.shard, needs = m.needs < 0 ? any : m.needs;
 		for (const std::string &a : w.aimed) {

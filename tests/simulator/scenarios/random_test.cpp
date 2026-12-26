@@ -47,12 +47,12 @@ TEST(random_faults_drawn)
 	for (int q = 0; q < 4; q++)
 		CHECK(std::abs(quarter[q] - mean) < mean / 2, std::format("{} of {} in quarter {}", quarter[q], when.size(), q));
 	// every moment there is but a token's, which is the run's clock
-	CHECK(aimed.size() == 10, std::format("{} moments", aimed.size()));
+	CHECK(aimed.size() == 7, std::format("{} moments", aimed.size()));
 	for (const auto &[m, n] : aimed)
 		CHECK(n >= 10, std::format("{}: {} times", m, n));
 	for (const char *k : { "kill", "restart", "wipe", "stop", "freeze", "cut", "oneway", "killrand" })
 		CHECK(kinds[k] >= 10, std::format("{}: {} times", k, kinds[k]));
-	CHECK(two > 120 && two < 240 && wait > 40, std::format("two requests {}, one waiting for the other's lane {}", two, wait));
+	CHECK(two > 160 && two < 290 && wait > 40, std::format("two requests {}, one waiting for the other's lane {}", two, wait));
 }
 
 TEST(random_faults_leave_a_request_possible)

@@ -71,7 +71,7 @@ struct Whom {
 	bool operator==(const Whom &) const = default;
 };
 
-// Made as it is used, of the node as it is then (here: its time, its shard, whether it holds the coordinator's role;
+// Made as it is used, of the node as it is then (here: its time and its shard;
 // asks: what it asks for, an owner of its each)
 struct Sources {
 	const int id;

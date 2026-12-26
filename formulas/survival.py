@@ -1,6 +1,6 @@
 """Survival: nodes drawn at random and killed at once, the odds the request is still answered bit for bit.
 
-The request finishes if and only if at least S + 1 nodes are left and every shard is stored by a node left. The storage
+The request finishes if and only if at least S nodes are left and every shard is stored by a node left. The storage
 is block_layout's: node n's home shard is n mod S, the S homes cut into blocks of at most C consecutive ones, as even as
 can be, a node storing its home's whole block; so every shard stored is every block keeping a node. The odds of that,
 and the most that may be killed for them, are survival-odds' (exact). Here, by the same counting (a polynomial of the
@@ -13,7 +13,7 @@ from math import comb
 from . import facts
 
 G, P, S = facts.layout()
-N_LARGE, N_641 = S * 5 + 1, S * 2 + 1
+N_LARGE, N_640 = S * 5, S * 2
 
 
 def block_starts(S, c):
@@ -59,9 +59,9 @@ def main():
     facts.head(f"{S} shards, each node storing {C}; nodes drawn at random and killed at once")
     X = N_LARGE * 3 // 4  # three quarters
     facts.say(
-        "finish_1601_kill_1200", f"{facts.odds(N_LARGE, C, X) * 100:.2f}%", "the request finishes (survival-odds)"
+        "finish_1600_kill_1200", f"{facts.odds(N_LARGE, C, X) * 100:.2f}%", "the request finishes (survival-odds)"
     )
-    for N in (N_LARGE, N_641):
+    for N in (N_LARGE, N_640):
         m = facts.most(N, C, 0.99)
         facts.say(f"most_killed_99_{N}", m, f"the most of {N} killed for 99% to finish (survival-odds)")
         facts.say(f"most_killed_99_{N}_share", f"{m / N * 100:.1f}%")
@@ -69,14 +69,14 @@ def main():
     # a node storing its own shard alone: every block one shard, so survival-odds of C = 1 counts the same
     assert f"{kept:.6e}" == f"{facts.odds(N_LARGE, 1, X):.6e}", "survival-odds says otherwise"
     facts.say(
-        "none_emptied_1601_kill_1200",
+        "none_emptied_1600_kill_1200",
         f"{kept:.1e}",
         "every shard keeps a node of its own: none has to move",
     )
     w = worst_block(N_LARGE, C, X)
     for j in (1, 2, 3):
         facts.say(
-            f"worst_block_left_{j}_1601_kill_1200",
+            f"worst_block_left_{j}_1600_kill_1200",
             f"{w[j - 1] * 100:.0f}%",
             f"of those that finish, the worst block left with {j}",
         )

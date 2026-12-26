@@ -1,5 +1,5 @@
 // compute-node --plan <file> --id <n>: node n of a run (run_plan.h), one device. Its protocol (protocol/node.h: the
-// node, which holds a request's coordinator role itself when it takes it over) on a real network (endpoint.h: its
+// node) on a real network (endpoint.h: its
 // endpoint, on one core and one link up), the model (compute.h) and a storage that outlives the process
 // (disk_storage.h). It runs until it is killed, or asked to end (SIGINT, SIGTERM,
 // SIGHUP: it then writes its counts, ends its threads and what its storage still had to write, and exits 0). SIGUSR1:
@@ -57,35 +57,11 @@ struct StallReport {
 	{
 		const LaneRecord &r = protocol.record();
 		const At at{ protocol.run_no(), r.cache, r.step };
-		if (at != was || at.run == 0 || protocol.role()) {
+		if (at != was || at.run == 0) {
 			was = at;
 			since = t;
 		} else if (t - since >= 1000000000ULL)
 			log_own(std::format("request {} still for {:.1f} s: {}", protocol.told().request().str(), (t - since) / 1e9, protocol.waits()));
-	}
-};
-
-// Whom the coordinator takes as absent, looked at once a second: a line as it does (for how long already) and as the node
-// is heard again. What it decides goes by them
-struct AbsentReport {
-	std::set<int> told;
-
-	void check(const Node &protocol, uint64_t t)
-	{
-		if (!protocol.role()) {
-			told.clear();
-			return;
-		}
-		const Evidence &ev = protocol.evidence();
-		for (const auto &[x, e] : ev.seen) {
-			if (!protocol.layout.is_node(x))
-				continue;
-			if (!ev.absent(x, t)) {
-				if (told.erase(x))
-					log_own(std::format("hears node {} again", x));
-			} else if (told.insert(x).second)
-				log_own(std::format("takes node {} as absent, for {:.3f} s now", x, (t - e.asked - ev.timeout) / 1e9));
-		}
 	}
 };
 
@@ -288,7 +264,6 @@ try {
 		log_own(cmp.counts_line());
 	};
 	StallReport stalls;
-	AbsentReport absent;
 	MemoryHigh memory;
 	bool tick_waits = false;	// a tick waits for the core: the next is not asked for meanwhile
 	loop.run(node.tick_ns(), [&] {
@@ -306,7 +281,6 @@ try {
 		if (device_ns() - last_stalls >= 1000000000ULL) {
 			last_stalls = device_ns();
 			stalls.check(node, last_stalls);
-			absent.check(node, last_stalls);
 		}
 		memory.check(node, cmp, net);
 	});

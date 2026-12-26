@@ -209,7 +209,7 @@ TEST(graph_makes_soon)
 
 // the node an asker takes a value of: the one at its own place on the shard that makes it for it, so that the askers
 // of a value are one to a maker. Three stages of three shards, two nodes a shard and a third on shard 3 (node 21, as the
-// standard layout of a simulated run has its coordinator)
+// scenarios' layout has)
 TEST(graph_counterpart)
 {
 	const Layout three = block_layout(3, 3, 22, 3);
@@ -254,10 +254,9 @@ TEST(graph_holds)
 	// weights: none (a range is read of a storage when asked for: makes)
 	const Says st = on(0, 4);
 	CHECK(!g.holds(st.self, st.lane, weights_name(0, 7)) && !g.holds(st.self, st.lane, weights_name(1, 7)));
-	// the coordinator's role: no shard, nothing of it
-	Says role = on(-1, NONE);
-	role.self.role = true;
-	CHECK(!g.holds(role.self, role.lane, handed_name(r1, 1, 4)) && !g.holds(role.self, role.lane, part_name(r1, 3, 0, 5)));
+	// on no shard: nothing of it
+	Says none = on(-1, NONE);
+	CHECK(!g.holds(none.self, none.lane, handed_name(r1, 1, 4)) && !g.holds(none.self, none.lane, part_name(r1, 3, 0, 5)));
 }
 
 // what a node makes, by its record: one that can go on by computing (it is on a shard, its weights loaded, however far
@@ -274,15 +273,14 @@ TEST(graph_makes)
 	CHECK(!makes(1, r, sum_name(r1, 0, handoff_round, 5)) && makes(2, on(2, 4), sum_name(r1, 0, handoff_round, 5)));
 	CHECK(makes(1, r, handed_name(r1, 0, 5)) && !makes(1, r, handed_name(r1, 1, 5)) && !makes(1, r, token_name(r1, 5)));
 	CHECK(makes(3, last, token_name(r1, 5)));
-	// one that can go on: its weights loaded, not the coordinator's role; one far behind as any other, for what its next
+	// one that can go on: its weights loaded; one far behind as any other, for what its next
 	// steps take is in the logs
-	Says behind = on(1, 1), unloaded = r, role = r;
+	Says behind = on(1, 1), unloaded = r;
 	unloaded.self.loaded = false;
-	role.self.role = true;
-	CHECK(g.can_progress(r.self) && g.can_progress(behind.self) && !g.can_progress(unloaded.self) && !g.can_progress(role.self));
+	CHECK(g.can_progress(r.self) && g.can_progress(behind.self) && !g.can_progress(unloaded.self));
 	CHECK(makes(1, behind, part_name(r1, 1, 3, 5)) && makes(1, behind, handed_name(r1, 0, 5)) && !makes(1, behind, handed_name(r1, 0, 1)));
 	// ... one that cannot makes no step's value, though the step is after its KV cache: nothing is counted on from it
-	CHECK(!makes(1, unloaded, part_name(r1, 1, 3, 5)) && !makes(1, role, part_name(r1, 1, 3, 5)));
+	CHECK(!makes(1, unloaded, part_name(r1, 1, 3, 5)));
 	// one that has no KV cache works from the empty one
 	const Says none_yet = on(1, NONE);
 	CHECK(works_from(r.lane) == 4 && works_from(none_yet.lane) == EMPTY && makes(1, none_yet, part_name(r1, 1, 3, 0)) && makes(1, none_yet, part_name(r1, 1, 3, 5)));

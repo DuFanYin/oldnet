@@ -21,7 +21,7 @@ struct GroundTruth {
 	// endpoint x runs, and it and each of these nodes reach each other
 	bool joined(int x, const std::vector<int> &nodes) const;
 
-	// the shard a node serves or is on its way to serve (-1: none; the coordinator's role is served off the shards)
+	// the shard a node serves or is on its way to serve (-1: none)
 	int serves(int x) const;
 	// ... and computes on: its compute side has loaded that shard's weights (-1: none)
 	int on_shard(int x) const;

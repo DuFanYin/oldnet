@@ -83,9 +83,8 @@ def parser():
     ap = argparse.ArgumentParser(prog=PROG, description=package.__doc__.split("\n")[0])
     ap.add_argument("--stages", "-G", type=int, default=1)
     ap.add_argument("--P", type=int, default=1, help="shards a stage")
-    ap.add_argument("--replication", type=int, default=1, help="nodes of each shard (N = replication * G * P + 1: "
-                    "one more for the coordinator's role)")
-    ap.add_argument("--nodes", type=int, default=0, help="N, instead of --replication (at least G * P + 1)")
+    ap.add_argument("--replication", type=int, default=1, help="nodes of each shard (N = replication * G * P)")
+    ap.add_argument("--nodes", type=int, default=0, help="N, instead of --replication (at least G * P)")
     ap.add_argument("--store", type=int, default=1, help="shards a node stores at first")
     ap.add_argument("--division", default=None, metavar="F1,..", help="the layers divided so: stages 1 to G - 1's "
                     "first layers (default: the budget's division)")
@@ -165,7 +164,7 @@ def options(argv=None, checking=True):
     if any(not 0 <= k < len(a.prompt) for k in a.start):
         sys.exit(f"{PROG}: --start: no such request")
     S = a.stages * a.P
-    a.N = a.nodes or a.replication * S + 1
+    a.N = a.nodes or a.replication * S
     a.slept = True              # the padding (report_dir: a past run's, as it recorded it)
     a.cpus_why = "given"
     if any(s.split("=")[0] == "chunk_len" for s in a.set):
@@ -175,8 +174,8 @@ def options(argv=None, checking=True):
                  f"beyond the largest run planned")
     if not a.emulate and a.N > MAX_NODES:
         sys.exit(f"{PROG}: {a.N} node processes: more than {MAX_NODES}, beyond the largest run planned on the host")
-    if a.N < S + 1:
-        sys.exit(f"{PROG}: {a.N} nodes for {S} shards: {S + 1} at least, one for the coordinator's role")
+    if a.N < S:
+        sys.exit(f"{PROG}: {a.N} nodes for {S} shards: {S} at least, one a shard")
     try:
         a.faults, a.cuts = faults.parse(a.fault, a.N, len(a.prompt))
     except ValueError as e:

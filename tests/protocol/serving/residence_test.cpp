@@ -67,7 +67,7 @@ TEST(residence_pulls_its_block)
 }
 
 // A block over two stages that both read tables: the other shards in their order before any tables, its stage's tables
-// before the other stage's; holding the coordinator's role, on no shard, the shards and then the tables in their order;
+// before the other stage's; on no shard, the shards and then the tables in their order;
 // a shard it is sent to goes first, and the one it was pulling begins again
 TEST(residence_pull_order)
 {
@@ -80,8 +80,8 @@ TEST(residence_pull_order)
 	CHECK(pulls(on, st) ==
 	      (std::vector<Name>{ weights_name(2, 0), weights_name(0, 0), weights_name(1, 0), tables_name(1, 0), tables_name(0, 0) }));
 	CHECK(on.said() == OffLayout{});
-	Residence role(l, t, 2);	// the coordinator's
-	CHECK(pulls(role, st) ==
+	Residence none(l, t, 2);	// (on no shard)
+	CHECK(pulls(none, st) ==
 	      (std::vector<Name>{ weights_name(0, 0), weights_name(1, 0), weights_name(2, 0), tables_name(0, 0), tables_name(1, 0) }));
 	// sent to shard 1 as it pulls shard 0: shard 1 first, then shard 0 again from its start, shard 2, and the tables,
 	// shard 1's stage's first

@@ -31,19 +31,20 @@ SimulateOptions asked(const char *fault, bool two)
 
 }	// namespace
 
-// Two stages of one shard, three nodes each (0, 2, 4 and 1, 3, 5), each storage its node's own shard; node 5 is the
-// coordinator, the first of the order. A request takes three nodes. Nodes 1 and 3 killed, one of shard 0's goes to shard
-// 1 and pulls its weights of node 5, whose storage alone has them
+// Two stages of one shard, three nodes each (0, 2, 4 and 1, 3, 5), each storage its node's own shard. A request takes
+// two nodes, one a shard. Nodes 1 and 3 killed and node 5 stopped meanwhile, one of shard 0's goes to shard 1 and pulls
+// its weights of node 5, back, whose storage alone has them
 TEST(feasible_by_what_the_storages_hold)
 {
 	SimulateOptions o;
 	o.G = 2, o.P = 1, o.replication = 3, o.spares = 0, o.store = 1, o.n_gen = 60;
+	o.faults = { "stop:5@10-30" };
 	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
 	const GroundTruth truth(*sim);
 	sim->run_until(10000000000ULL);
 	CHECK(sim->there() == (std::set<int>{ 0, 1, 2, 3, 4, 5 }) && sim->feasible(sim->there()));
-	CHECK(sim->feasible({ 0, 2, 5 }));				// as few as can do
-	CHECK(!sim->feasible({ 0, 5 }));				// one fewer: every shard is stored, none is left for the role
+	CHECK(sim->feasible({ 0, 5 }));					// as few as can do
+	CHECK(!sim->feasible({ 0, 2 }));				// as many, and shard 1 on none of them
 	CHECK(!sim->feasible({ 0, 2, 4 }) && sim->unstored({ 0, 2, 4 }) == 1);	// enough of them, and shard 1 in no storage
 	sim->power_off(1);
 	sim->power_off(3);

@@ -4,8 +4,8 @@
 // node's storage, or it is told the request is done, or of its next; the KV cache; the step. When an outer one changes
 // the inner is made anew, whole, not emptied piece by piece.
 //
-// It knows nothing of datagrams, of the node's link up, of whom a value is asked or who asks one of it, nor of what the
-// coordinator's role is: what it lacks it says by name (Need), and what comes is put. Of its node it reads where the
+// It knows nothing of datagrams, of the node's link up, of whom a value is asked or who asks one of it, and of nothing
+// else of the node's: what it lacks it says by name (Need), and what comes is put. Of its node it reads where the
 // node serves and calls the compute side and the storage (Host); what else is the node's it is given each time, as
 // data (Outside).
 #pragma once
@@ -55,8 +55,6 @@ struct Host {
 // serves. Read then, none of it kept
 struct Outside {
 	uint64_t now = 0;
-	// the node holds the coordinator's role: it serves no shard, whatever shard it is on
-	bool role = false;
 	// What others ask of the lane's run and it does not hold: the steps whose head's part it is to make for one that asked (what the last stage hands on of such a step is
 	// what the part is made of: held until the part is made, Lane::memory_goes); asked_changed: counts the changes of
 	// what it is to make (Give::jobs_changed)
@@ -224,8 +222,8 @@ struct Lane {
 	bool sliced(int sg, uint8_t j, int32_t i) const;
 	std::optional<std::vector<char>> slice_held(const Name &n) const;	// a slice it holds, or cuts of what it holds
 
-	// it serves its shard: on one, and without the coordinator's role
-	bool on_shard(const Outside &o) const { return !o.role && host.res.shard >= 0; }
+	// it serves its shard: it is on one
+	bool on_shard(const Outside &) const { return host.res.shard >= 0; }
 	int stage() const { return host.layout.stage(host.res.shard); }
 
 private:

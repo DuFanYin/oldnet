@@ -14,7 +14,6 @@ Outside RunExchange::outside(const Here &h) const
 {
 	Outside o;
 	o.now = h.now;
-	o.role = h.role;
 	for (const auto &[n, job] : out.jobs)
 		if (n.kind == Kind::part)
 			o.heads_asked.push_back(n.step);
@@ -59,7 +58,6 @@ bool RunExchange::will_have(const Name &n) const
 
 Give::WillHave RunExchange::will_have_by() const
 {
-	return Give::WillHave{ self.shard, self.loaded, self.role, lane.head() != nullptr, lane.rec, 0, peers.roster.changes() };
 	return Give::WillHave{ self.shard, self.loaded, lane.head() != nullptr, lane.rec, 0, lane.host.graph.changes() };
 }
 

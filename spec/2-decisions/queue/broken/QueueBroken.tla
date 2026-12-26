@@ -1,9 +1,9 @@
 ----------------------------- MODULE QueueBroken -----------------------------
 (***************************************************************************)
-(* Queue's broken variants: each breaks one rule, or loosens it, and a      *)
-(* configuration swaps it in ("Op <- Other") on a world. The ones with a    *)
+(* Queue's broken variants: each breaks one rule, or loosens it, and a     *)
+(* configuration swaps it in ("Op <- Other") on a world. The ones with a   *)
 (* configuration in this directory must fail the property it names; the    *)
-(* ones the README lists as not caught were checked and fail nothing here.  *)
+(* ones the README lists as not caught were checked and fail nothing here. *)
 (***************************************************************************)
 EXTENDS Queue
 
@@ -16,7 +16,7 @@ LaneOfGreatest(n, h) ==
     LET held == {r \in Requests : h.adm[r] > 0}
         g == CHOOSE r \in held : \A x \in held : x = r \/ RowLess(RowOf(h, x), RowOf(h, r))
     IN IF held = {} THEN NoRequest ELSE IF Queued(h, g) THEN g ELSE NoRequest
-\* with it, as one carries a coordinator's admission over to any node: a node gives a row only while its lane is empty
+\* with it, a node gives a row only while its lane is empty
 MayGiveIfFree(n) == heard[n] /\ LaneOf(n, mem[n]) = NoRequest
 
 \* a floor: the row of the last request a node holds computed is taken as one below which every row has passed; a
@@ -35,15 +35,46 @@ NormalizeFloor(h) ==
 
 \* the run a node holds is computed to its last token first: a request that comes first in the queue later does not
 \* take the node off it
-LaneOfHolding(n, h) == IF run[n] # NoRequest /\ Queued(h, run[n]) THEN run[n] ELSE First(h)
+LaneOfHolding(n, h) == IF run[n] # NoRequest /\ Queued(h, run[n]) THEN run[n] ELSE FirstOf(h, ToCompute(n, h))
+
+\* a node looks at its queue alone, not at who says it holds every token of a request
+LaneOfQueued(n, h) == FirstOf(h, Queue(h))
 
 -----------------------------------------------------------------------------
 (* Rules broken or loosened                                                *)
 
+\* a request is computed only while its requester talks: one that is silent is taken as one that wants it no more
+LaneOfTalking(n, h) ==
+    LET talking == {r \in ToCompute(n, h) : saying[r[1]] /\ want[r[1]] = r[2]}
+    IN FirstOf(h, talking)
+
+\* a node that hears another takes what that one says in the place of its own
+RowJoinOverwrites(a, b) == b
+JoinEndedOverwrites(a, b) == b
+TokJoinOverwrites(a, b) == b
+
+\* two rows of one request join to the greater number
+RowJoinGreater(a, b) == Max(a, b)
+
+\* the head is in memory alone: a node that starts again has none of it
+RecoverNone(d) == Empty
+\* that a request ended is in memory alone: a node that starts again has the rest of its head
+RecoverEndedNot(d) == [d EXCEPT !.ended = [q \in Requesters |-> 0]]
+
+\* a new row takes the greatest number the node saw, not one greater
+NumberSame(h) == Max(h.top, 1)
+\* the greatest number is not kept by itself: a new row takes one greater than those of the rows the node holds
+NumberFromRows(h) == MaxOf({h.adm[r] : r \in Requests}) + 1
+\* a node gives a row with no other node heard: one whose storage was emptied numbers from nothing
+MayGiveAlways(n) == TRUE
+
+\* a request once accepted is given no row again, though no node remembers it and its requester asks anew
+AdmissibleOnce(h, r) == h.adm[r] = 0 /\ ~IsEnded(h, r) /\ h.tok[r] < T /\ r \notin accepted
+
 \* of the same number the nodes do not take the same request first: a node of an odd id takes the greater name
 LaneOfTies(n, h) ==
-    IF Queue(h) = {} THEN NoRequest
-    ELSE CHOOSE r \in Queue(h) : \A x \in Queue(h) :
+    IF ToCompute(n, h) = {} THEN NoRequest
+    ELSE CHOOSE r \in ToCompute(n, h) : \A x \in ToCompute(n, h) :
              \/ x = r
              \/ h.adm[r] < h.adm[x]
              \/ h.adm[r] = h.adm[x] /\ IF n % 2 = 0 THEN NameLess(r, x) ELSE NameLess(x, r)
@@ -64,32 +95,17 @@ DisplaceDrop(h, r) == [h EXCEPT !.adm[r] = 0, !.body = @ \ {r}]
 \* what a node hears of what ended is not joined: it knows what its requester told it, and what its rows say
 JoinEndedNot(a, b) == a
 
-\* a node says nothing of what ended but to a node that says the row of an ended request: one that holds it computed and
-\* waits for nothing is not told
-TellingRow(h, s) == {{q \in Requesters : First(h) # NoRequest /\ First(h)[1] = q}}
+\* a node says what a requester ended only to a node whose queue puts a request of its first: one that holds it computed is
+\* not told
+TellingRow(h, s) == {{q \in Requesters : Queue(h) # {} /\ FirstOf(h, Queue(h))[1] = q}}
 
 \* a node says what the first TOLD requesters ended of those it remembers, always the same ones
 TellingTheSame(h, s) ==
-    LET known == {q \in Requesters : s.ended[q] > 0}
-    IN {{q \in known : Cardinality({p \in known : p < q}) < TOLD}}
+    LET told == {q \in Requesters : s.ended[q] > 0}
+    IN {{q \in told : Cardinality({p \in told : p < q}) < TOLD}}
 
 -----------------------------------------------------------------------------
 (* Loosened, and not caught (see the README)                               *)
-
-\* a new row takes the greatest number the node saw, not one greater
-NumberSame(h) == Max(h.top, 1)
-
-\* the coordinator admits whatever is queued in its head
-FreeAlways(c) == TRUE
-
-\* the coordinator admits with no regard to what the nodes it takes as up saw
-SettledAlways(c) == TRUE
-
-\* a node gives a row with no other node heard (a node whose storage was emptied numbers from nothing)
-MayGiveAlways(n) == TRUE
-
-\* two rows of one request join to the greater number
-RowJoinGreater(a, b) == Max(a, b)
 
 \* a row of a requester's request says nothing of its requests before it: a node knows only what it was told ended
 EndedTold(h) == h.ended

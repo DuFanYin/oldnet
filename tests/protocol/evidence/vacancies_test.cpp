@@ -144,11 +144,11 @@ TEST(vacancies_change_little_with_a_node)
 	}
 }
 
-// a layout of 320 shards and 1601 nodes, three quarters of them gone at once: the shards vacant are all filled, and two
+// a layout of 320 shards and 1600 nodes, three quarters of them gone at once: the shards vacant are all filled, and two
 // nodes that differ in whether one node is there agree in nearly all
 TEST(vacancies_at_scale)
 {
-	const Layout l = block_layout(20, 16, 1601, 5);
+	const Layout l = block_layout(20, 16, 1600, 5);
 	Rng r{ 3 };
 	std::vector<Placed> p = homes(l, r, 25);
 	const Counts c = counts(l, p);

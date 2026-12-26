@@ -35,18 +35,6 @@ def out_of(d, k):
 
 
 ASSIGNED = re.compile(r"node \d+: assigned shard")
-BEGINS = re.compile(r"^\s*([\d.]+) node (\d+): takes the coordinator's role (?:of request \d+ )?over", re.M)
-
-
-def coordinators_did(logs):
-    """what the coordinators did, from the nodes' logs (a node that holds the role logs what it decides:
-    protocol/node.h): {"assigns": the nodes that went to another shard, "on": the nodes that took the role, in the
-    order they took it}"""
-    assigns, began = 0, []
-    for text in logs.values():
-        assigns += len(ASSIGNED.findall(text))
-        began += [(float(m.group(1)), int(m.group(2))) for m in BEGINS.finditer(text)]
-    return {"assigns": assigns, "on": [n for _, n in sorted(began)]}
 
 
 def summary_of(out_path, want):
@@ -253,7 +241,7 @@ def report(a, d, prompts, want, seen):
     pending = [tuple(f) for f in seen.get("pending") or []]
     ok = not wrong and not crashed
     lines = []
-    did = coordinators_did(logs)
+    assigns = sum(len(ASSIGNED.findall(text)) for text in logs.values())
     start, came = faults.requests_start(seen.get("events") or []), []
     for k in range(len(prompts)):
         s = summary_of(out_of(d, k), want[k])
@@ -277,9 +265,8 @@ def report(a, d, prompts, want, seen):
         gone, line = let_go(seen["left"])
         ok = ok and gone
         lines.append(line)
-    if did["on"]:
-        lines.append(f"  the coordinator's role: taken by node{'s' * (len(did['on']) > 1)} "
-                     f"{', '.join(map(str, did['on']))}; shards assigned {did['assigns']}")
+    if assigns:
+        lines.append(f"  shards assigned {assigns}")
     lines.append(f"  nodes' WRONG lines: {len(wrong)}" + (f" (first: {wrong[0]})" if wrong else ""))
     if crashed:
         lines.append(f"  nodes that ended by themselves: {crashed} (see their logs)")

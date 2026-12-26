@@ -38,8 +38,8 @@ TEST(made_of_a_run_midway)
 	CHECK(sim->nodes[6].machine.node->record().prompt && truth.step(6, 1) == EMPTY && truth.made(1, truth.world(), true) == EMPTY,
 	sim->run_until(12000000000ULL);
 	const std::vector<int> all = truth.world();
-	// node 21 holds the coordinator's role: on no shard, its shard's others are
-	CHECK(truth.on_shard(21) == -1 && truth.serves(21) == -1 && truth.step(21, 1) == NONE && truth.on_shard(3) == 3 && truth.on_shard(12) == 3 &&
+	// node 21 is shard 3's third, as its others are on it
+	CHECK(truth.on_shard(21) == 3 && truth.serves(21) == 3 && truth.on_shard(3) == 3 && truth.on_shard(12) == 3 &&
 	      truth.on_shard(13) == 4 && truth.serves(13) == 4);
 	const int32_t had = (int32_t)sim->requester_of(1)->tokens().out().size(), made = truth.made(1, all, false);
 	CHECK(all.size() == 22 && truth.known(1, all) && had > 3 && made >= had + 1 && made <= had + 3, std::format("step {}, {} tokens", made, had));

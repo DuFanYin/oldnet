@@ -1,7 +1,7 @@
 """Churn: nodes that keep leaving and coming back (each up for A on average, off for B, its storage kept): how fast a
 request goes, and when it cannot.
 
-Two conditions. The static one: enough nodes there at once (at least S + 1 of the M left, u = B / (A + B) of them off,
+Two conditions. The static one: enough nodes there at once (at least S of the M left, u = B / (A + B) of them off,
 binomially). The dynamic one: a request goes when every shard has a node whose KV cache is where the request is. The
 shards emptied come about as a Poisson stream of rate L, each stopping the request for D on average, so it goes
 e^(-L D) of the time (an infinite-server queue's chance of none in service). D grows with the request: whoever comes on
@@ -17,7 +17,7 @@ the shard computes every step again of its log.
                          p steps replayed at t_r, less half a token
 
 drawn: the same rules one leaving after another (run), for what the closed form takes apart: the pulls, nodes back
-before their shard is filled by another, a coordinator lost (a node to spare takes the role), too few nodes for a while.
+before their shard is filled by another, too few nodes for a while.
 """
 
 import heapq
@@ -49,13 +49,15 @@ def binom_least(n, p, m):
     )
 
 
+    """what a token takes more, `there` of the S k nodes there and every shard filled"""
+    M, u = facts.layout()[2] * k - X, B / (A + B)
 def closed(k, X, A, B, token_s, n=TOKENS, snapshot=0):
-    """Of S k + 1 nodes, X destroyed: u; the odds of enough nodes; shards emptied a second; a stop's length at the
+    """Of S k nodes, X destroyed: u; the odds of enough nodes; shards emptied a second; a stop's length at the
     request's first step; the pace over n tokens. snapshot: had whoever comes on a shard a snapshot of its KV cache
     every so many steps, it would replay half as many on average, however long the request"""
     G, P, S = facts.layout()
-    N, M, u = S * k + 1, S * k + 1 - X, B / (A + B)
-    enough = binom_least(M, 1 - u, S + 1)
+    N, M, u = S * k, S * k - X, B / (A + B)
+    enough = binom_least(M, 1 - u, S)
     left = [math.comb(k, j) * math.comb(N - k, M - j) / math.comb(N, M) for j in range(k + 1)]
     rate = S * (left[0] + sum(left[j] * j * (1 - u) * u ** (j - 1) for j in range(1, k + 1))) / A
     spare = M * (1 - u) - 1 - S
@@ -85,6 +87,7 @@ def target(k, token=token_time.MEASURED_DEFAULT_S):
     s = link.settings()
     F, T = s["failure_timeout_ms"] / 1e3, s["poll_ms"] / 1e3
     return World(facts.layout()[2], k, 1, token, link.load_s(), replay.mean_step_s(), link.pull_s, F, T, link.meet_s())
+    return World(G, P, S * k, token, link.load_s(), replay.mean_step_s(), link.pull_s, F, T, link.meet_s())
 
 
 def schedule(nodes, A, B, horizon, rng, start=0.0, steady=False):
@@ -122,10 +125,8 @@ class Run:
         s.pull_s = 0.0
         s.stopped = s.longest = 0.0
         s.since = None
-        s.role = max(nodes)
         for n in nodes:
-            if n != s.role:
-                s.place(n, n % w.S, True)
+            s.place(n, n % w.S, True)
         for x in range(w.S):  # what the destruction emptied, filled before the request
             if not s.on[x]:
                 n = s.pick(x)
@@ -245,10 +246,6 @@ class Run:
         if n not in s.up:
             return
         s.up.discard(n)
-        if n == s.role:
-            s.role = None
-            s.push(s.now + s.w.F + 2 * s.w.T * s.rng.random(), s.take)
-            return
         x = s.leave(n)
         if x is None:
             return
@@ -272,15 +269,9 @@ class Run:
             s.push(s.now + s.rng.random() * s.w.C, s.fill, y)
         s.short.clear()
 
-    def take(s):
         can = [n for y in s.on if len(y) > 1 for n in sorted(y)[1:]]
-        if s.role is None and can:
-            s.role = max(can)
             x = s.leave(s.role)
             s.look(x)
-        elif s.role is None:
-            s.push(s.now + s.w.T, s.take)
-
     def fill(s, x):
         if s.on[x]:
             return
@@ -344,7 +335,7 @@ VOLUNTEERS = [
 
 def cell(a):
     what, (k, X, up, off), token, seed = a
-    M, u = facts.layout()[2] * k + 1 - X, off / (up + off)
+    M, u = facts.layout()[2] * k - X, off / (up + off)
     if binom_least(M, 1 - u, facts.layout()[2] + 1) < 0.5:
         return what, (k, X, up, off), None
     return what, (k, X, up, off), drawn(k, X, up * HOUR, off * HOUR, token, seed)
@@ -359,7 +350,7 @@ def tables(draws=16, jobs=8):
             got.setdefault((what, c), []).append(r)
     for what, c, token in work:
         (k, X, up, off), rs = c, got[what, c]
-        key = f"drawn_{what}_{facts.layout()[2] * k + 1 - X}{'_left' if X else ''}_up{up:.3g}h_off{off * 60:.0f}m"
+        key = f"drawn_{what}_{facts.layout()[2] * k - X}{'_left' if X else ''}_up{up:.3g}h_off{off * 60:.0f}m"
         if None in rs:
             facts.say(key, "too_few")
             continue
@@ -379,11 +370,11 @@ def main():
     G, P, S = facts.layout()
     t = token_time.MEASURED_DEFAULT_S
     facts.head(f"{S} shards, each node storing {facts.STORE}; a token {t} s (measured)")
-    for M in (S * 5 // 4 + 1, S * 2 + 1, S * 5 // 2 + 1, S * 3 + 1, S * 5 + 1):
+    for M in (S * 5 // 4, S * 2, S * 5 // 2, S * 3, S * 5):
         u = 0.0
-        while u < 0.95 and binom_least(M, 1 - u - 0.001, S + 1) >= 0.99:
+        while u < 0.95 and binom_least(M, 1 - u - 0.001, S) >= 0.99:
             u += 0.001
-        facts.say(f"off_most_99_{M}", f"{100 * u:.1f}%", f"of {M} left, off at once with {S + 1} there 99% of the time")
+        facts.say(f"off_most_99_{M}", f"{100 * u:.1f}%", f"of {M} left, off at once with {S} there 99% of the time")
     for X in (S * 5 // 2, S * 15 // 4):
         out = []
         for want in (0.5, 0.1, 0.01):
@@ -392,11 +383,12 @@ def main():
                 mid = math.sqrt(lo * hi)
                 lo, hi = (mid, hi) if closed(5, X, mid * HOUR, 5 * MINUTE, t)[4] < want else (lo, mid)
             out.append(f"{hi:.2f}")
-        facts.say(f"pace_half_tenth_hundredth_{S * 5 + 1 - X}_h", ",".join(out), "the mean time up, off 5 minutes")
+        facts.say(f"pace_half_tenth_hundredth_{S * 5 - X}_h", ",".join(out), "the mean time up, off 5 minutes")
     for k, X, up in ((5, S * 15 // 4, 10), (5, S * 15 // 4, 24), (5, S * 5 // 2, 5)):
         now, cut = (closed(k, X, up * HOUR, (HOUR if up == 24 else HOUR / 2), t, snapshot=e)[4] for e in (0, 128))
         key = f"snapshot_128_{S * k + 1 - X}_left_up{up}h"
         facts.say(key, f"{now:.2f},{cut:.2f}", "the pace as it is; with a snapshot every 128 steps")
+            key = f"snapshot_128_{S * k - X}{'_left' if X else ''}_up{up}h_off{off * 60:.0f}m_n{n}"
     tables()
 
 

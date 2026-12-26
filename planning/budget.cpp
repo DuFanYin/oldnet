@@ -214,8 +214,6 @@ Conditions conditions(const Demands &m, const Layout &layout, const device::Netw
 	c.tick_s = set.tick_ms / 1e3;
 	c.up_mbit = net.up_mbit;
 	c.loss = set.loss;
-	c.poll_s = std::max((double)(header_most + device::ip_udp_header_bytes) * 8 / (net.up_mbit * 1e6),
-			    (double)(net.core.message_in() + net.core.out) / 1e9);
 	for (int g = 0; g < layout.G; g++) {
 		const ModelShape::Stage &stage = m.shape.stages[(size_t)g];
 		const StageStep x = stage_step(m.shape, g, m.compute_s[(size_t)g], 1, layout.P, net, set);

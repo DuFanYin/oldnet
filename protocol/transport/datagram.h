@@ -87,7 +87,7 @@ struct Listing {
 	int32_t node = -1;
 	Life life;
 	uint32_t seq = 0;		// its count of its entries in that life: one more each time what follows is other
-	int32_t shard = -1;		// the shard it is on (-1: none: it holds the coordinator's role)
+	int32_t shard = -1;		// the shard it is on (-1: none)
 	OffLayout storage;		// what its storage holds of the shards' weights and of the tables, where not as the layout
 	// the shards it is on no more and holds a request's values of, ascending: what it made there with a KV cache it
 	// let go of since. The last it left, left_most at most: of those before them it says nothing, so what it alone holds
@@ -200,6 +200,7 @@ bool begins_bulk(const std::vector<char> &bytes, uint32_t group);	// begins as o
 constexpr size_t head_bytes = 69 + name_bytes + 12, section_bytes = 39;
 // ... of the requests it speaks of: their count, the epoch, and each
 inline size_t requests_bytes(size_t n) { return n == 0 ? 0 : 5 + 16 * n; }
+constexpr size_t head_bytes = 57 + name_bytes + 12, section_bytes = 30;
 // ... of what a node tells of its storage (Self::storage), nothing of one that is as the layout has it: the shards it
 // lacks, how many bytes follow of those it holds besides, and those, a bit a shard; before them, of one that lacks
 // tables, the stages it lacks them of; and of the roster's entries it carries (their count, and each)

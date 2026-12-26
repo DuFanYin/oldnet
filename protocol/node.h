@@ -10,17 +10,20 @@
 // of the others, the requests' headers and logs, the coordinator's role); its lane, told of one request at a time; a
 // request's run in it (its values, what it asks and gives of it), from its admission until its every token is in the
 // storage; the KV
+// of the others, the requests' headers and logs); its lane, in which it computes one request at a
 // cache and the step computed from it. When an outer one changes, the inner is made anew, not emptied
 // piece by piece. The compute side's answers carry the load epoch, the run and the KV cache's version they were asked in:
 // one of an earlier is not taken, so whatever lets a KV cache go may cut a step short at any time.
 //
-// What moves the node (another shard, the coordinator's role) is of the process, by what a node of its shard answered and
+// What moves the node to another shard is of the process, by what a node of its shard answered and
 // nothing of the lane's (spare), and lets the lane's KV cache go at once.
 //
 // It holds the coordinator's role itself (TakeOver, StepDown), for every request and between them: then it serves no
 // shard, asks every node in turn and admits requests into the lane; everything the coordinator keeps
 // is in what every node is told, so the next one in the order takes over with no handover. Its storage is the device's
 // all the while: what it holds is given to who asks, and what it is to hold and does not is pulled, as under no role.
+// Its storage is the device's, whatever the node does: what it holds is given to who asks, and what it is to hold and
+// does not is pulled.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -53,7 +56,6 @@
 #include "protocol/serving/run.h"
 #include "protocol/serving/run_exchange.h"
 #include "protocol/serving/weights_exchange.h"
-#include "protocol/coordinator/coordinator.h"
 #include "protocol/base/settings.h"
 #include "protocol/transport/uplink.h"
 #include "protocol/exchange/values.h"
@@ -99,7 +101,6 @@ public:
 
 	// ---- what it is, as the simulation reads it: of itself; and of its lane
 	const Self &self() const { return self_; }
-	bool role() const { return coordinator_.has_value(); }
 	int32_t shard() const { return res.shard; }
 	bool shard_loaded() const { return res.ready(); }
 	const Told &told() const { return lane_.told; }
@@ -114,10 +115,12 @@ public:
 	int32_t spared_by() const { return left_on; }
 	// What it did: the steps its storage held back (steps_unwritten_most), the requests it admitted, the
 	// shards it left for another, the coordinator's role taken over; datagrams in and out, the bytes out; the pieces that
+	// What it did: the steps its storage held back (steps_unwritten_most), the shards it left for another; datagrams in and out, the bytes out; the pieces that
 	// came, and of them those of what it held or no longer asked. Each named once, in NODE_COUNTS; each() gives every one
 	// with its name
 #define NODE_COUNTS(X) \
 	X(steps_held_back) X(admissions) X(moves) X(take_overs) X(datagrams_in) X(datagrams_out) X(bytes_out) X(pieces_in) X(pieces_unused)
+	X(steps_held_back) X(moves) X(datagrams_in) X(datagrams_out) X(bytes_out) X(pieces_in) X(pieces_unused)
 	struct Counts {
 #define X(n) uint64_t n = 0;
 		NODE_COUNTS(X)
@@ -170,7 +173,7 @@ public:
 		// bytes: the window's bytes are reckoned for the values no longer held otherwise, which stay until their
 		// last piece left)
 		uint64_t serving = 0;
-		// Its tables. Those that grow with the nodes: what it heard of each and the coordinators among them (Peers), the
+		// Its tables. Those that grow with the nodes: what it heard of each (Peers), the
 		// graph's. And what others asked it and wait for (Give::awaited_most), the pieces it gave in a timeout
 		// (Uplink::gave_most), and the requests' headers (Headers::held_most: of the requesters it hears)
 		uint64_t tables = 0;
@@ -205,8 +208,6 @@ private:
 	WeightsExchange weights;
 	LogsExchange logs_exchange;	// the values of its logs and headers, read for others; the tokens its headers lack
 	uint32_t run_counter = 0, version_counter = 0;
-	// the coordinator's role, while it holds it
-	std::optional<Coordinator> coordinator_;
 
 	// ---- its lane (protocol/serving/run.h), and what it takes and gives of the lane's run
 	// (protocol/serving/run_exchange.h)
@@ -217,7 +218,7 @@ private:
 	// ---- the process
 	bool hear(Datagram &&d);	// (whether a datagram is to go back for the roster: Roster::heard)
 	void hear_requester(const Told &t);	// what a requester says of its request, in the lane or not
-	void ask_about_itself(int32_t x);		// x asked of itself: what it says comes back (the coordinator's: its poll)
+	void ask_about_itself(int32_t x);		// x asked of itself: what it says comes back
 	void meet(bool period);
 	void tell_ago(int32_t x);	// how long ago each node was alive, told to the node being met or that meets this one
 	Self make_self() const;
@@ -225,7 +226,6 @@ private:
 	void list_itself();
 	struct Listed {			// what its entry in the roster follows from
 		Life life;
-		bool role;
 		int32_t shard;
 		uint64_t stored, logs;	// Residence::stored_changes, Logs::changes
 		bool operator==(const Listed &) const = default;
@@ -248,7 +248,7 @@ private:
 	void message(int from, std::vector<char> &&bytes);
 	void tick();
 	void loaded(uint32_t load_epoch, bool ok);
-	bool on_shard() const { return !coordinator_ && res.shard >= 0; }
+	bool on_shard() const { return res.shard >= 0; }
 	int stage() const { return layout.stage(res.shard); }
 	uint64_t period_at = 0, meet_at = 0;	// since when its poll period runs, and its meeting period
 	void fill_vacancy();		// a meeting period's: it goes to a shard with no node on it, if it is the one to go
@@ -257,7 +257,7 @@ private:
 	void leave(int32_t to);		// its shard, for another
 
 	// ---- the lane's run (protocol/serving/run.h), where it meets what is the node's
-	Here here() const { return Here{ now, res.shard, role() }; }	// the node's own place, as it is now
+	Here here() const { return Here{ now, res.shard }; }	// the node's own place, as it is now
 	Sources sources() const
 	{
 		const Here h = here();

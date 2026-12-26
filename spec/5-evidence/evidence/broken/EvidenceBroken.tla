@@ -1,7 +1,8 @@
 --------------------------- MODULE EvidenceBroken ---------------------------
 (***************************************************************************)
 (* Evidence's broken variants: a configuration of this directory swaps one *)
-(* in ("Op <- Other"). Each must fail the property its configuration names. *)
+(* in ("Op <- Other"). Each must fail the property its configuration       *)
+(* names.                                                                  *)
 (***************************************************************************)
 EXTENDS Evidence
 

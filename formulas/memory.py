@@ -16,7 +16,7 @@ def main():
     G, P, S = facts.layout()
     facts.head(f"{G} x {P}, each node storing {facts.STORE} shards, one lane; MiB")
     for k in (1, 2, 3, 4, 5):
-        N = S * k + 1
+        N = S * k
         h = facts.plan(k=k).heaviest()
         facts.say(f"peak_{N}_mib", f"{h['peak']:.2f}", "the heaviest node")
         facts.say(f"tables_{N}_mib", f"{h['nodes']:.2f}", "the tables that grow with the nodes")

@@ -1,7 +1,7 @@
 # runtime/: the protocol on real nodes and requesters, two kinds of process. Here is what both need (sockets, the log,
 # the loop, the process, the plan, the endpoint and the device it is on): library runtime. node/ is a node's own
-# (the compute side on the model, its shard, its CPU's turns, its storage, the plan's budget on its model): library node and program compute-node, which holds
-# the coordinators its device takes the role of too. requester/ is program requester, which has no model and links no ggml
+# (the compute side on the model, its shard, its CPU's turns, its storage, the plan's budget on its model): library node and program compute-node.
+# requester/ is program requester, which has no model and links no ggml
 # (tests/layers.py: it includes nothing of node/).
 add_library(runtime STATIC net.cpp log.cpp loop.cpp process.cpp run_plan.cpp endpoint.cpp device.cpp)
 target_link_libraries(runtime PUBLIC planning protocol pthread)

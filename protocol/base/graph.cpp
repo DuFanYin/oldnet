@@ -584,7 +584,7 @@ bool Graph::makes(int32_t from, const Self &s, const LaneRecord &r, const Name &
 		return layout.stores_weights(from, s.storage, n.at);
 	case Kind::part:	// the head's part of a stage before the last: of the head's input, with no KV cache
 		if (n.round == head_round && layout.stage(n.at) != LAST())
-			return !s.role && s.shard == n.at && s.loaded;
+			return s.shard == n.at && s.loaded;
 		break;
 	default: break;
 	}

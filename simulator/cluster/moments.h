@@ -28,15 +28,13 @@ struct NodeSays {
 };
 
 // The decisions, by the name a fault is given them by. What a node judges of another, that it is absent, no one says:
-// it is seen in what follows from it (a role taken over, a node gone to another shard)
+// it is seen in what follows from it (a node gone to another shard)
 enum class Decision {
 	admit,		// a request into the lane; before: its requester starts to ask
 	evict,		// ... into the lane of one not done
 	replay,		// a node begins to compute its shard's steps from the first, some of them in its log: it was started
 			// again, or went there, its weights loaded
-	leave,		// a node leaves its shard, for another or with the role
-	take_over,	// a node takes the coordinator's role; before: it hears no coordinator any more
-	step_down,	// ... gives it up
+	leave,		// a node leaves its shard, for another
 	done,		// a requester has its last token; before: all but the last
 	token,		// a requester has one more token: the run's own clock
 };
@@ -44,7 +42,7 @@ enum class Decision {
 struct Moment {
 	Decision of = Decision::token;
 	bool made = true;	// (false: before)
-	int node = -1;		// the node that decides or goes (-1: a requester's: whoever holds the role)
+	int node = -1;		// the node that decides or goes (-1: a requester's)
 	int shard = -1;		// the shard it is of: whose nodes it was decided by, or that is left (-1: none more than another)
 	int needs = -1;		// ... and the shard of which something stored is needed next
 	bool operator==(const Moment &) const = default;

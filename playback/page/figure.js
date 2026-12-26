@@ -132,17 +132,13 @@ const Figure = (() => {
       } else if (!c.ready[n]) {
         fill(k.ground, 1); fill(k.mint, 0.3);
         g.path(ctx, box, way.get(n) ?? 0); fill(k.mint, 1);
-      } else if (c.ready[n] && n !== c.coordinator) {
       } else {
         const bright = c.replaying[n] || again(n) ? 1 : lit(c.shard[n]);
         fill(k.lit, REST);
         if (bright > 0) fill(k.mint, bright);
-      } else edge(k.dim);                     // there, and serving no shard: it starts, or it coordinates
       }
     };
 
-      if (p.place[n] >= 0 && q === p.home[n]) { if (n !== c.coordinator) rooms[q][p.place[n]] = n; }
-      else if (c.on[n] && q >= 0 && n !== c.coordinator) guests.push(n);
     // where a node is in the inner ring: in its room in its shard's cell (Cursor.rooms)
     const inner = n => {
       const q = c.shard[n], rooms = c.rooms[q];
@@ -155,7 +151,6 @@ const Figure = (() => {
     const lines = pointed => {
       for (let n = 0; n < p.N; n++) {
         const q = c.shard[n];
-        if (!c.on[n] || q < 0 || q === p.home[n] || p.place[n] < 0 || n === c.coordinator) continue;
         if (!c.on[n] || q === p.home[n]) continue;
         const [x0, y0] = g.centre(g.node(n)), [x1, y1] = g.centre(inner(n)), going = !c.ready[n];
         const bx = g.cx + ((x0 + x1) / 2 - g.cx) * 0.18, by = g.cy + ((y0 + y1) / 2 - g.cy) * 0.18;
@@ -200,7 +195,6 @@ const Figure = (() => {
       const q = hover.shard;
       shard(q); outline(g.shard(q));
       for (let n = 0; n < p.N; n++) {
-        const kept = p.stores(n), serves = c.shard[n] === q && n !== c.coordinator;
         if (!c.on[n]) continue;
         const serves = c.shard[n] === q;
         if (serves || c.has(n, q)) mark(g.node(n), n);

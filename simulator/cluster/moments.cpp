@@ -15,11 +15,10 @@ struct Named {
 	bool before;	// it has a before that can be seen
 };
 constexpr std::array<Named, 8> names = { { { "admit", true },
+constexpr std::array<Named, 6> names = { { { "begin", true },
 					    { "evict", false },
 					    { "replay", false },
 					    { "leave", false },
-					    { "take-over", true },
-					    { "step-down", false },
 					    { "done", true },
 					    { "token", false } } };
 
@@ -77,14 +76,9 @@ void Moments::node(int n, const NodeSays &before, const NodeSays &now)
 	furthest.join(t);
 	if (r.cache != NONE && r0.cache == NONE && r.log_to.shared > r.cache)
 		comes({ Decision::replay, true, n, now.self.shard, now.self.shard });
-	// (it holds the role, and lets go of the KV cache it had of its shard)
 	gone = gone || (t.admission == t0.admission && now.self.role && r0.cache != NONE && r.cache == NONE && !t.done);
 	if (gone)
-		comes({ Decision::leave, true, n, q, now.self.role ? q : now.self.shard });	// (under the role it is on none)
-	if (now.self.coordinator < 0 && before.self.coordinator >= 0)
-		comes({ Decision::take_over, false, n, q, q });
-	if (now.self.role != before.self.role)
-		comes({ now.self.role ? Decision::take_over : Decision::step_down, true, n, q, q });
+		comes({ Decision::leave, true, n, q, now.self.shard });
 }
 
 }	// namespace simulator

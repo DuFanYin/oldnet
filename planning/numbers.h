@@ -25,8 +25,6 @@ struct Conditions {
 	double tick_s = 0.025;		// the protocol is called at least this often
 	double up_mbit = 20;
 	double loss = 0.001;		// of the datagrams, lost
-	double poll_s = 0;		// what a poll takes of the coordinator's device: the larger of its link up's time for the
-					// ask and its core's for the ask and the answer
 	// ---- the model on the layout
 	double load_s = 0;		// a shard's weights read from storage
 	double pull_s = 0;		// ... pulled first of a node that stores them, by a node whose storage does not (pull_s)
@@ -50,19 +48,17 @@ struct Numbers {
 	int run = 0;			// the pieces a parity is of at most
 	double parity_from = 0;		// a run of fewer pieces than this saves less than its parity costs
 	// ---- the ranges of the numbers chosen (each of the conditions and of the other numbers chosen)
-	Range timeout_s;		// least: the most of the three after; most: what replacing a node takes (no less than the least)
+	Range timeout_s;		// least: the more of the two after; most: what replacing a node takes (no less than the least)
 	double by_asks_s = 0;		// ... the asks_least-th ask's answer is back
-	double by_round_s = 0;		// ... the coordinator's device carries its round with every ask taken (no less than by_asks_s)
 	double by_told_s = 0;		// ... and the oldest word of a node that is there is within it: by a half again, and by as long
 					// as a node may hear nothing before it judges anew (Evidence::silence): cut off for less, it
 					// has every word so much older
-	Range poll_s;			// least: an answer's time; most: two of them are over in the timeout a node listens through before
-					// it may take the coordinator's role
+	Range poll_s;			// least: an answer's time; most: as long as a node may hear nothing before it judges anew
+					// (by_told_s) leaves the oldest word of one that is there within the timeout
 	// ---- what follows of the numbers chosen
 	double absent_odds = 0;		// a node alive is taken as absent, an ask of a round, by loss alone
 	double told_s = 0;		// the oldest word any node has of one that is there (told_s, of all the nodes)
 	double outage_s = 0;		// a node cut off, or its process stopped, this long is taken as gone by none
-	double polls_share = 0;		// of the coordinator's device, its polls with every ask answered at once
 	double last_word_s = 0;		// how old the last word of a node is as it goes, with those that judge it by it, on average
 	double find_s = 0;		// from a shard's last node lost to another's going there, on average
 	double pause_least_s = 0;	// the pause after a shard is lost, from the fault to the next token, its replacement's storage

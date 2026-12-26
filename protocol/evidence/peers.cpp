@@ -31,14 +31,13 @@ int32_t Peers::meet(uint64_t now, bool period)
 	return met;
 }
 
-std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back)
+void Peers::hear(const Datagram &d, uint64_t now, bool &back)
 {
-	std::vector<int32_t> released;
 	const bool node = layout.is_node(d.from);
 	// a requester more than it keeps what they said of: it is heard again once another is forgotten
 	const auto first = ev.seen.lower_bound(layout.N);
 	if (!(node || ev.seen.count(d.from) || std::distance(first, ev.seen.end()) < requesters_heard))
-		return released;
+		return;
 	const std::optional<uint64_t> cut_off = node ? ev.refutes_absence(d, now) : std::nullopt;	// the network not cut until then
 	const Change c = ev.heard(d, now);
 	back = roster.heard(d, ev.life, now);
@@ -46,22 +45,12 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back)
 		changed.push_back(d.from);
 	// one taken as absent answers, its process the same: the network was cut, and those judged absent meanwhile may
 	// be there too (one whose timeout had run out while that node still answered was not judged by the cut, and
-	// stays). Each is as one never asked: the coordinator asks it at once, and what it decides waits for its
-	// answer, or a timeout again (Evidence::settled_on)
+	// stays). Each is as one never asked
 	if (cut_off)
-		for (int32_t x : ev.forget_absences(now, *cut_off)) {
+		for (int32_t x : ev.forget_absences(now, *cut_off))
 			changed.push_back(x);
-			released.push_back(x);
-		}
-	if (node && d.stamp == ev.seen.at(d.from).theirs) {	// the latest it said
-		if (d.self.role)
-			coordinators.insert(d.from);
-		else
-			coordinators.erase(d.from);
-	}
 	// a requester that heard of no coordinator takes it as the one
 	listened = listened || (!node && d.self.coordinator == id);
-	return released;
 }
 
 std::vector<int32_t> Peers::forget_absences(uint64_t now)
@@ -84,7 +73,7 @@ Peers::Mates Peers::mates(int32_t q, uint64_t now) const
 			continue;
 		if (m.lowest < 0 || x < m.lowest)
 			m.lowest = x;
-		if (const Entry *e = ev.answered(x); e && !e->self.role && e->self.shard == q && (m.said < 0 || x < m.said))
+		if (const Entry *e = ev.answered(x); e && e->self.shard == q && (m.said < 0 || x < m.said))
 			m.said = x;
 	}
 	return m;
@@ -103,13 +92,12 @@ int32_t Peers::vacancy(uint64_t now) const
 	return mine == to.end() ? -1 : (int32_t)(mine - to.begin());
 }
 
-// whether a node it hears believes a coordinator, and whether it has listened a timeout; a requester not heard for a
 // timeout is forgotten, but the one whose request is in the lane: whether it is there decides whether the lane is free. One
 // forgotten is noted as changed (what turned by time says nothing of it once it is gone)
+// A requester not heard for a timeout is forgotten: whether it is there decides nothing. One forgotten is noted as changed
+// (what turned by time says nothing of it once it is gone)
 void Peers::period(uint64_t now)
 {
-	heard_by_others = others_hear(now);
-	listened = listened || now - ev.born > ev.timeout;
 	ev.forget_absent_requesters(now, [&](int32_t x) {
 		const bool kept = told.live() && told.request().requester == x;
 		if (!kept) {

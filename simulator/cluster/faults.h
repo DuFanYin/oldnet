@@ -10,9 +10,8 @@
 //   the logs they were given, the nodes not told: the checks must say so), unread:NODES@T (a read of the nodes' storages
 //   fails: the step of the first value of a log read of each from T on is read no more, its node told so by the read),
 //   wipe:NODES@T1-T2 (as restart, its storage wiped: its incarnation, its logs, its shards and its tables gone)
-//   SET: nodes and ranges of nodes, "c" for the node of each request's first coordinator (the first in the request's
-//   order: protocol/base/names.h, at_order), "cI" for request I + 1's, "r" for every requester, "rI" for requester I:
-//   0-15,40,c. NODES: a SET of nodes only, "c" and "cI" among them (each one the same at once: kill:0-3,7@60); of kill and
+//   SET: nodes and ranges of nodes, "r" for every requester, "rI" for requester I: 0-15,40,r0. NODES: a SET of nodes
+//   only (each one the same at once: kill:0-3,7@60); of kill and
 //   stop, requesters too (kill:r0@60: it goes away in the midst of its request, and does not come back). A SPEC whose
 //   nodes or set do not parse is refused, not cut short. Of either, as the fault falls: "sQ", the nodes on shard Q then;
 //   "~K", K nodes more, drawn of those not off. Whom such a one came to is said on the log's lines.

@@ -17,7 +17,7 @@ struct Seen {
 	Moment m;
 };
 
-// the scenarios' cluster (simulator/scenarios/suite.cpp): 3 stages of 3 shards, 22 nodes, node 21 the coordinator, shard 4's
+// the scenarios' cluster (simulator/scenarios/suite.cpp): 3 stages of 3 shards, 22 nodes, node 21 shard 3's third, shard 4's
 // nodes 4 and 13; a request of 20 tokens; what comes seen
 struct Run {
 	std::unique_ptr<SimulatedCluster> sim;
@@ -47,9 +47,9 @@ struct Run {
 // worlds in which each decision is made: a shard lost; the coordinator stopped, then going on; a
 // requester cut off while another waits for its lane
 inline const std::vector<std::string> shard_lost = { "--fault", "kill:4,13@10" };
-inline const std::vector<std::string> coordinator_stopped = { "--fault", "stop:c@10-20" };
+// worlds in which each decision is made: a shard lost; two requests, each come to one half of the nodes while they are
+// cut in halves
+inline const std::vector<std::string> shard_lost = { "--fault", "kill:4,13@10" };
 inline const std::vector<std::string> lane_wanted = { "--requests", "2", "--every", "5", "--fault", "cut:r0@10-60" };
-// ... and a request that comes once the nodes have a coordinator
-inline const std::vector<std::string> asked_late = { "--start", "8" };
 
 }	// namespace simulator

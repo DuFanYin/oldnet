@@ -18,13 +18,17 @@ LowerAny(m, n) == m # n
 \* a node lets the request go once it is told the last token was made, whether its own head has every token or not
 LetsGoWhenTold(n) == made \/ te[n]
 
-\* the end is told to the coordinator alone
-EndHeardByCoordinator(n) == ended /\ at[n] = CO
+\* the end is told to one node alone, the one the requester spoke to
+EndHeardByOne(n) == ended /\ n = 0
 
 \* with no room in its storage a node lets go of any log, of the stage it is on too
 MayLetGoAnyLog(n, g) == TRUE
 
 \* a node replays a step of its log with what another node that holds the step gives it
 MayReplayOfOthers(n) == \E m \in Up \ {n} : p[n] + 1 \in lg[m][Stage(n)]
+
+\* (no broken rule: what not waiting is for) a node leaves only once a node of its shard with a lower id has its log as
+\* far as its own
+ReadyBehindNone(n) == \E m \in Up : at[m] = at[n] /\ m < n /\ Lat(m) >= Lat(n)
 
 =============================================================================

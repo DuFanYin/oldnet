@@ -89,7 +89,7 @@ struct World {
 	// how far each node's log is of the lane's request, as they say now (Sources::log_says, as a run keeps it)
 	Far far(uint64_t now) const
 	{
-		const Sources src{ 1, layout, terms, switches, times, false, graph, peers, const_cast<Net &>(net), Here{ now, 1, false }, now };
+		const Sources src{ 1, layout, terms, switches, times, false, graph, peers, const_cast<Net &>(net), Here{ now, 1 }, now };
 		Far f(layout.G, layout.N);
 		for (const auto &[x, e] : peers.ev.seen)
 			src.log_says(f, x, Reading{ &told });
@@ -97,7 +97,7 @@ struct World {
 	}
 	std::vector<int32_t> candidates(const Name &n, uint64_t now) const
 	{
-		const Sources src{ 1, layout, terms, switches, times, false, graph, peers, const_cast<Net &>(net), Here{ now, 1, false }, now };
+		const Sources src{ 1, layout, terms, switches, times, false, graph, peers, const_cast<Net &>(net), Here{ now, 1 }, now };
 		return src.candidates(Want{ n }, Reading{});
 	}
 };
@@ -126,7 +126,6 @@ TEST(sources_who_stores_a_shard_is_told)
 		d.from = 0;
 		d.stamp = Stamp{ Life{ 1, 5 }, now };
 		d.echo = Stamp{ w.peers.ev.life, now - 50 };
-		d.self.role = true;
 		Listing e{ 2, Life{ 1, 7 }, 1, 0, {}, {} };
 		e.storage.hold_besides(1);
 		d.entries = { e };
@@ -156,7 +155,7 @@ TEST(sources_who_gave_a_piece_and_started_again)
 	a.from = 5;
 	a.from_life = Life{ 1, 10 };
 	auto whom = [&](uint64_t now) {
-		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false }, now };
+		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1 }, now };
 		return src.whom(Want{ n }, a, Reading{}, 0, nullptr).x;
 	};
 	CHECK(whom(210) == 5 && whom(220) == 5);
@@ -180,7 +179,7 @@ TEST(sources_counterpart_of_those_there)
 	const Name n = handed_name(w.request, 0, 3);
 	const auto own = [&](uint64_t now) {
 		w.peers.take_changed(now);	// (who is gone is brought up as a node settles: Node::ask)
-		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false }, now };
+		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1 }, now };
 		return src.counterpart(n);
 	};
 	CHECK(own(100) == 0);
@@ -193,7 +192,7 @@ TEST(sources_counterpart_of_those_there)
 	w.says(2, 1, 3, T + 250, T + 300);
 	CHECK(w.graph.on(2, 1) && own(T + 400) == 4);
 	// on no shard, it has none
-	const Sources off{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ T + 400, 1, true }, T + 400 };
+	const Sources off{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ T + 400, -1 }, T + 400 };
 	CHECK(off.counterpart(n) == -1);
 }
 
@@ -207,7 +206,7 @@ TEST(sources_a_logs_value_is_of_the_stages_nodes)
 	const Name n = handed_name(w.request, 0, 3);
 	const Reading rd{ &w.told };
 	const auto src = [&](uint64_t now) {
-		return Sources{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false }, now };
+		return Sources{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1 }, now };
 	};
 	Want fill{ n };
 	fill.peer = true;
@@ -405,7 +404,7 @@ TEST(sources_one_that_stands_in_is_asked_once_it_answers)
 		Asked a;
 		const auto whom = [&](uint64_t now) {
 			w.peers.take_changed(now);
-			const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false }, now };
+			const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1 }, now };
 			const Far far = w.far(now);
 			return src.whom(Want{ n }, a, Reading{ &w.told }, 0, &far);
 		};
@@ -523,7 +522,7 @@ TEST(sources_an_all_reduce_is_kept_as_it_would_be_laid_out)
 				o.have.insert(m);
 			for (Need &g : o.need)
 				g.holds_up = anew && one_of(2) ? HoldsUp::stopped : g.holds_up;
-			const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false }, now };
+			const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1 }, now };
 			src.say_wants(o, kept, anew, { m }, {});
 			if (o.in.wants() != src.wants(o)) {
 				CHECK(false, std::format("after {} changes, in slices {}", k, slices));
@@ -626,7 +625,7 @@ TEST(sources_asks_the_next_once_a_node_is_passed)
 	w.says(3, 1, 2, 150, 200);
 	Asked a;
 	const auto whom = [&] {
-		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, true, w.graph, w.peers, w.net, Here{ 210, 1, false }, 210 };
+		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, true, w.graph, w.peers, w.net, Here{ 210, 1 }, 210 };
 		const Far far = w.far(210);
 		return src.whom(Want{ n }, a, Reading{ &w.told }, 0, &far);
 	};
@@ -660,36 +659,35 @@ TEST(sources_asks_the_next_once_a_node_is_passed)
 
 // Who says it holds a value is found, whatever else it says of itself and wherever its log is (Sources::giver): with
 // Settings::verify a node that finds none, while one of its candidates says it does, stops. Node 1, on stage 1, lacks what
-// stage 0 hands on of step 3. Node 2 holds the coordinator's role and says its log of stage 0, its home's, is put through
+// stage 0 hands on of step 3. Node 2 has no weights loaded and says its log of stage 0, its home's, is put through
 // the step: it is the one asked. To fill its log node 1 takes the value of its own stage's node 3 first, whose log holds it
 // as taken; that one passed, or asked for another of its log's values already while fewer give than may, of node 2
 TEST(sources_who_says_it_holds_is_found)
 {
 	World w(8);	// shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
 	const Name n = handed_name(w.request, 0, 3);
-	const auto says = [&](int32_t x, int32_t q, bool role) {
+	const auto says = [&](int32_t x, int32_t q, bool loaded) {
 		Datagram d;
 		d.from = x;
 		d.stamp = Stamp{ Life{ 1, (uint32_t)x + 5 }, 200 };
 		d.echo = Stamp{ w.peers.ev.life, 150 };
 		d.self.shard = q;
-		d.self.role = role;
-		d.self.loaded = !role;
+		d.self.loaded = loaded;
 		d.section.told = w.told;
 		d.section.rec.log_to = LogTo{ 3, EMPTY };
 		w.peers.ev.own_echo(d);
 		w.hear(d, 200);
 	};
-	says(2, 0, true);
+	says(2, 0, false);
 	Asked a;
 	Fetch others;
 	const auto whom = [&](const Want &want) {
-		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, true, w.graph, w.peers, w.net, Here{ 210, 1, false }, 210, { &others } };
+		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, true, w.graph, w.peers, w.net, Here{ 210, 1 }, 210, { &others } };
 		const Far far = w.far(210);
 		return src.whom(want, a, Reading{ &w.told }, 0, &far);
 	};
 	CHECK(whom(Want{ n }) == (Whom{ 2, true }));
-	says(3, 1, false);
+	says(3, 1, true);
 	Want fill{ n };
 	fill.peer = true;
 	fill.of = Class::bulk;
@@ -723,7 +721,7 @@ TEST(sources_ranges_are_spread_over_those_that_hold_them)
 	emptied.self.storage = w.layout.off_layout(9, {}, {});
 	w.peers.ev.own_echo(emptied);
 	w.hear(emptied, 200);
-	const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ 210, 1, false }, 210 };
+	const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ 210, 1 }, 210 };
 	std::map<int32_t, int> of;
 	for (int32_t r = 3; r < 11; r++) {
 		Asked a;
@@ -746,7 +744,7 @@ TEST(sources_the_next_range_is_of_who_gives_the_least)
 	for (int32_t x : there)
 		w.says(x, 1, 2, 150, 200);
 	Fetch weights, log;
-	const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ 210, 1, false }, 210, { &weights, &log } };
+	const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ 210, 1 }, 210, { &weights, &log } };
 	const auto range = [&](int32_t r) {
 		Want n{ weights_name(1, r) };
 		n.of = Class::bulk;
@@ -794,7 +792,7 @@ TEST(sources_ranges_are_asked_of_as_many_as_the_link_down_takes)
 	for (int32_t x = 3; x < 21; x += 2)
 		w.says(x, 1, 2, 150, 200);
 	Fetch weights, log;
-	const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ 210, 1, false }, 210, { &weights, &log } };
+	const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ 210, 1 }, 210, { &weights, &log } };
 	const auto pulls = [&](int32_t from) {
 		std::vector<Want> ws;
 		for (int32_t r = from; r < from + 10; r++) {

@@ -12,18 +12,15 @@ using namespace protocol;
 
 namespace simulator {
 
-// a fault aimed at each kind of moment, 10 ms after it, on the node that decides or goes
+// a fault aimed at each kind of moment a node decides, 10 ms after it, on the node that decides or goes
 TEST(faults_aimed_at_each_moment)
 {
 	const std::vector<std::pair<const char *, const std::vector<std::string> *>> all = {
 		{ "before-admit", &asked_late }, { "after-admit", &shard_lost }, { "after-evict", &lane_wanted },
-		{ "after-replay", &shard_lost }, { "after-leave", &shard_lost }, { "before-take-over", &coordinator_stopped },
-		{ "after-take-over", &coordinator_stopped },
-		{ "after-step-down", &coordinator_stopped }, { "before-done", &shard_lost }, { "after-done", &shard_lost },
-		{ "after-token", &shard_lost } };
+		{ "after-begin", &shard_lost }, { "after-evict", &two_halves }, { "after-replay", &shard_lost }, { "after-leave", &shard_lost } };
 	for (const auto &[name, world] : all) {
 		std::vector<std::string> args = *world;
-		const int k = std::string(name) == "before-take-over" || std::string(name) == "after-token" ? 2 : 1;
+		const int k = 1;
 		args.insert(args.end(), { "--fault", std::format("stop:self@{}#{}+0.01-0.02", name, k) });
 		Run r(args);
 		for (double t = 1; r.of(name).size() < (size_t)k && t < 90; t++)
@@ -32,7 +29,7 @@ TEST(faults_aimed_at_each_moment)
 		CHECK(s.size() >= (size_t)k, name);
 		const Seen at = s[(size_t)k - 1];
 		r.until((double)at.t / 1e9 + 0.05);
-		const int self = at.m.node >= 0 ? at.m.node : r.sim->coordinators().front();
+		const int self = at.m.node;
 		CHECK(r.sim->stopped_at[(size_t)self] == at.t + 10000000, std::format("{}: node {} stopped at {:.3f} s, the moment at {:.3f} s", name, self,
 										     (double)r.sim->stopped_at[(size_t)self] / 1e9, (double)at.t / 1e9));
 		CHECK(r.sim->running(self) && r.sim->faults_until >= at.t + 20000000, name);	// (and runs again)
@@ -72,7 +69,7 @@ TEST(faults_only_while_feasible)
 	const auto empty = [](const auto &nd) { return nd.store.shards.empty(); };
 	for (const char *f : { "kill:~6/feasible@10", "killrand:1/feasible@10", "kill:0-5/feasible@10" }) {	// the fewest that can do
 		const auto r = after({ "--fault", f });
-		CHECK(count(*r, off) == 3 && r->sim->can_lose({}, SimulatedCluster::Loss::node), f);
+		CHECK(count(*r, off) == 4 && r->sim->can_lose({}, SimulatedCluster::Loss::node), f);
 	}
 	CHECK(count(*after({ "--fault", "kill:~2@10" }), off) == 2 && count(*after({ "--fault", "kill:~6@10" }), off) == 6);
 	// wiped, all of them are back: one storage of each shard is left as it was; started again, none has lost anything
@@ -82,7 +79,7 @@ TEST(faults_only_while_feasible)
 	// one that is to come back counts, and one cut off for a while; one cut off for good does not: no other can be killed
 	CHECK(count(*after({ "--fault", "restart:0,2@9-20", "--fault", "cut:4@9-20", "--fault", "kill:~6/feasible@10" }), off) >= 3);
 	const auto cut = after({ "--fault", "cut:0@8", "--fault", "cut:1@8", "--fault", "cut:2@8", "--fault", "kill:~6/feasible@10" });
-	CHECK(count(*cut, off) == 3 && std::all_of(cut->sim->nodes.begin(), cut->sim->nodes.begin() + 3, off), "those cut off for good are no loss");
+	CHECK(count(*cut, off) == 4 && std::all_of(cut->sim->nodes.begin(), cut->sim->nodes.begin() + 3, off), "those cut off for good are no loss");
 	CHECK(count(*after({ "--fault", "kill:s1/feasible@10" }), off) == 2 && count(*after({ "--fault", "kill:s0@10" }), off) == 3);
 }
 
@@ -128,11 +125,11 @@ TEST(faults_that_do_not_parse)
 	SimulateOptions o;
 	o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3;
 	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
-	for (const char *f : { "kill:self@10", "kill:3@before-leave", "kill:3@before-step-down", "kill:3@after-nothing", "kill:3@after-leave#0", "kill:3@after-leave#1x+1",
+	for (const char *f : { "kill:self@10", "kill:3@before-leave", "kill:3@before-take-over", "kill:3@after-nothing", "kill:3@after-leave#0", "kill:3@after-leave#1x+1",
 			       "restart:self@after-leave+1", "kill:selves@after-leave", "kill:23@after-leave", "restart:r0@1-2", "stop:3x@1-2", "kill:3", "kill:s9@10", "kill:~0@10", "freeze:3@10", "kill:3/possible@10", "unread:r0@10" })
 		CHECK(!schedule(sim.get(), f), f);
-	for (const char *f : { "kill:self,3@after-leave", "kill:3@after-leave+1", "restart:mate@after-leave#3+0.5-1", "cut:self|holders@after-take-over#2+1-9",
-			       "cut:self@after-take-over#2+1", "kill:0-3,c@7", "stop:r0@1-2", "kill:r@after-token#3", "cut:~4,r0|s2@after-token#3+0-5", "wipe:holders/feasible@after-leave+1-2", "unread:4@10", "unread:s2/feasible@after-replay+0.1", "hang:s2@after-token#3" })
+	for (const char *f : { "kill:self,3@after-leave", "kill:3@after-leave+1", "restart:mate@after-leave#3+0.5-1", "cut:self|holders@after-replay#2+1-9",
+			       "cut:self@after-replay#2+1", "kill:0-3,21@7", "stop:r0@1-2", "kill:r@after-token#3", "cut:~4,r0|s2@after-token#3+0-5", "wipe:holders/feasible@after-leave+1-2", "unread:4@10", "unread:s2/feasible@after-replay+0.1", "hang:s2@after-token#3" })
 		CHECK(schedule(sim.get(), f), f);
 }
 

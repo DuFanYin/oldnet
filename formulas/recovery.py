@@ -11,8 +11,7 @@
   5   the token under way: past the stage of the last shard to be ready, that shard's rows of the head are all it waits
       for; not there yet, that shard's replay and the stages from there on (shard_lost.later_s)
 
-The kill sets and who goes where are drawn (draw); a block's nodes left are exact (survival.py). The coordinator is on
-no shard: gone, a node to spare takes the role, once the shards are filled.
+The kill sets and who goes where are drawn (draw); a block's nodes left are exact (survival.py).
 """
 
 import random
@@ -32,8 +31,7 @@ CELLS = {
 class World:
     def __init__(s, k, c=facts.STORE):
         s.G, s.P, s.S = facts.layout()
-        s.N = s.S * k + 1
-        s.c0 = s.N - 1  # the coordinator at the start: the last node
+        s.N = s.S * k
         starts = survival.block_starts(s.S, c)
         s.block = [b for b in range(len(starts) - 1) for _ in range(starts[b], starts[b + 1])]
         s.F, s.C, s.R = link.settings()["failure_timeout_ms"] / 1e3, link.meet_s(), link.load_s()
@@ -48,13 +46,12 @@ def draw(w, f, rng):
     left = [0] * (w.block[-1] + 1)  # by block, the nodes that store it
     for n in alive:
         left[w.block[n % S]] += 1
-    out = {"feasible": len(alive) >= S + 1 and min(left) >= 1}
+    out = {"feasible": len(alive) >= S and min(left) >= 1}
     if not out["feasible"]:
         return out
     on = [[] for _ in range(S)]
     for n in alive:
-        if n != w.c0:
-            on[n % S].append(n)
+        on[n % S].append(n)
     vacant = [q for q in range(S) if not on[q]]
     # each shard's lowest node stays. The matching takes the pairs in one order, those first whose node stores the
     # shard, by a hash among them: at random here
@@ -71,8 +68,6 @@ def draw(w, f, rng):
     for q, n in goes.items():
         count[n % S] -= 1
         count[q] += 1
-    if w.c0 in dead and len(others) > len(pulls):
-        count[others[len(pulls)] % S] -= 1  # takes the coordinator's role
     slowest = (0.0, None)
     for b in {w.block[q] for q in pulls}:
         m, j = left[b], sum(w.block[q] == b for q in pulls)
@@ -99,11 +94,11 @@ def cell(w, f, n=DRAWS, seed=7):
 
 
 def pulls_storing(k, f, c, n=DRAWS, seed=1):
-    """Each node storing c shards, a share f of S k + 1 destroyed at random: of the feasible kill sets, the weights
+    """Each node storing c shards, a share f of S k destroyed at random: of the feasible kill sets, the weights
     pulled (a block of m nodes left covers min(m, c) of its empty shards; the rest come from outside and pull) and the
     slowest block's pull: the mean of the first, the median and nine in ten of the second."""
     G, P, S = facts.layout()
-    N = S * k + 1
+    N = S * k
     X = round(f * N)
     starts = survival.block_starts(S, c)
     B = len(starts) - 1
@@ -117,7 +112,7 @@ def pulls_storing(k, f, c, n=DRAWS, seed=1):
         for x in range(N):
             if x not in dead:
                 m[block_of[x % S]] += 1
-        if min(m) == 0 or N - X < S + 1:
+        if min(m) == 0 or N - X < S:
             continue
         p = [max(0, size[b] - m[b]) for b in range(B)]
         pulls.append(sum(p))
@@ -148,11 +143,11 @@ def main():
         facts.say(f"{key}_worst_block", "/".join(f"{x:.2f}" for x in survival.worst_block(w.N, facts.STORE, X)))
         ready = [r["t_filled"] + r["weights"] if r["moves"] else 0 for r in rs]
         facts.say(f"{key}_ready_s", m(ready), "all ready")
-    facts.head(f"{S * 5 + 1} nodes, three quarters destroyed, each storing c shards")
+    facts.head(f"{S * 5} nodes, three quarters destroyed, each storing c shards")
     for c in (5, 8, 16, 32):
-        most = facts.most(S * 5 + 1, c, 0.99)
+        most = facts.most(S * 5, c, 0.99)
         mean, med, p90 = pulls_storing(5, 0.75, c)
-        facts.say(f"c{c}_most_killed_99", f"{most / (S * 5 + 1) * 100:.1f}%")
+        facts.say(f"c{c}_most_killed_99", f"{most / (S * 5) * 100:.1f}%")
         facts.say(f"c{c}_pulls_mean", f"{mean:.1f}")
         facts.say(f"c{c}_pull_s", f"{med:.0f},{p90:.0f}", "the slowest block's pull: median, nine in ten")
 

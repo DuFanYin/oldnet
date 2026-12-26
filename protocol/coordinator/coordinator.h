@@ -1,32 +1,17 @@
-// The coordinator's role, on the node that holds it, from the moment it takes it over until it steps down: whom it
 // polls and when, and the request it takes in to admit. It decides nothing of a request under way: how its steps come is
 // the nodes' own to do, each by its log and the others'. It reads what the node heard of the others (Evidence) and the
 // lane as it is told, and changes nothing of the node's: what it admits, who holds the lane joins (Node::tell), as it
 // would what another coordinator decided.
-#pragma once
-#include <cstdint>
 #include <format>
 #include <optional>
-#include <set>
 #include <string>
 #include <vector>
-
-#include "protocol/evidence/evidence.h"
-#include "protocol/evidence/sender.h"
 #include "protocol/exchange/fetch.h"
 #include "protocol/exchange/owner.h"
 #include "protocol/io/network.h"
 #include "protocol/base/settings.h"
 #include "protocol/exchange/values.h"
-
-namespace protocol {
-
-class Coordinator {
-public:
-	// node `id` takes the role over at `now`: every node is told at once, so that it is heard before another would take
-	// the role over
 	Coordinator(int32_t id, const Layout &layout, const Evidence &ev, NodeNetwork &net, uint64_t now);
-
 	// The lane is told what a coordinator decides, and this one did not decide it: another holds the role too, or held
 	// it since, and decided it by nodes this one may take as absent (a cut healed, and what is told came across it
 	// before they were heard)
@@ -51,24 +36,8 @@ public:
 		}
 	};
 	std::optional<Intake> intake;
-
-	// The polls due at `now`: every node once each half timeout, a few at a time, a tick's share of a period's polls.
-	// poll(x): node x is polled. One that does not answer is asked again as any node asked is
 	// (Evidence::repeat_unanswered_asks), until heard or taken as absent: what it decides waits for them
 	// (Evidence::settled_on)
-	template <class Poll> void polls_due(uint64_t now, Poll poll)
-	{
-		const uint64_t every = std::max<uint64_t>(1, ev.timeout / 2 / (uint64_t)layout.N);
-		int k = 0;
-		for (; poll_time + every <= now && k < layout.N; k++) {
-			poll_time += every;
-			const int32_t x = (int32_t)(poll_at++ % (uint32_t)layout.N);
-			if (x != id)
-				poll(x);
-		}
-		if (k == layout.N)
-			poll_time = now;
-	}
 	// What it tells an endpoint, with what every datagram of its node carries: to a requester, that its request is done and every node there knows (over). Who
 	// is where it tells as any node does, by its roster
 	// (most: the bytes its header may take)
@@ -91,20 +60,10 @@ public:
 	// is told). The requester says its request is done until it is told so (tells): from then on whoever takes the role
 	// over knows it, and without it no other may be left who does
 	void find_over(const Told &lane, uint64_t now);
-
-private:
 	std::set<RequestId> over;
-	const int32_t id;
-	const Layout &layout;
-	const Evidence &ev;
 	NodeNetwork &net;	// (its log)
 	void tell_all();	// every node is told at once what it just decided, and asked
-	uint32_t poll_at = 0;	// its turn through the nodes
-	uint64_t poll_time = 0;	// ... the time its polls have reached
 	int32_t turn = -1;	// the requester whose request it took in last: of several that wait, the next
 
 	const Told *waiting(int32_t x, const Told &lane, uint64_t now) const;	// requester x's request, if it waits for the lane
 	bool free(const Told &lane, uint64_t now) const;	// a request that waits may go into the lane
-};
-
-}	// namespace protocol

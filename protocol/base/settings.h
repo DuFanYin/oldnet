@@ -19,13 +19,13 @@ inline uint64_t s_ns(double s) { return (uint64_t)(s * 1e9); }
 
 // The numbers a person chose, each here alone: what Settings and the timetable start from. A number
 // is chosen within the range its conditions leave it (planning/numbers.h reckons the range in any conditions, what
-// follows of the number chosen, and whether it is within), for the study's layouts: 20 stages of 16 shards, 321 to 1601
+// follows of the number chosen, and whether it is within), for the study's layouts: 20 stages of 16 shards, 320 to 1600
 // nodes, five shards stored; a trip of 24 ms, 20 Mbit/s up, a datagram in a thousand lost; a shard loaded in 5.3 s.
 // A group in other conditions sets its own (its plan's set lines).
 namespace chosen {
 // The failure timeout. From the oldest word a node has of one that is there and a half again, or as long as it may hear
-// nothing before it judges anew (3.2 s at 321 nodes, 3.7 s at 1601), to 5.3 s, what a node's replacement takes. 4 s:
-// with it a node cut off or stopped for 2.1 s, 1.6 s at 1601 nodes, is taken as gone by none. A layout whose least is
+// nothing before it judges anew (3.2 s at 320 nodes, 3.7 s at 1600), to 5.3 s, what a node's replacement takes. 4 s:
+// with it a node cut off or stopped for 2.1 s, 1.6 s at 1600 nodes, is taken as gone by none. A layout whose least is
 // above it goes by that least where it sets none (planning::failure_timeout_ms): the least is a premise of the rules,
 // the most only a cost
 inline constexpr double failure_timeout_ms = 4000;
@@ -54,7 +54,6 @@ struct Settings {
 	int parity = 1;			// the pieces given are followed by their parity, a run at a time (of one piece: the piece again): a piece lost is made of the others, not asked for again (0: none)
 	int asked_once = 1;		// an ask that waits at the node that is to make the value is said until that node says it keeps it: then once a poll period, and each ask_again once the value is late (0: each ask_again)
 	int last_window_once = 1;	// a value's last window is asked for once: not again when half of it came, as a window with more to come past it is (0: every window)
-	int order_asked = 4;		// a node takes the coordinator's role over once it heard this many before it in the order
 	int requesters_heard = 16;	// a node keeps what this many requesters said at most: one more is heard again later
 	int range_kb = 512;		// a shard's weights go in ranges of this many KiB: what a storage does at once for one that asks
 	int verify = 0;			// a node makes all it keeps from one settling to the next anew each time, and stops the process if what it kept is other: for the checks, at the cost of the work kept things save (0: it does not)
@@ -130,7 +129,6 @@ struct ModelShape {
 struct Terms {
 	int n_ctx = 2048;		// positions a node's KV cache holds: a longer request is not taken
 	uint64_t range_bytes = 512 * 1024;	// a shard's weights go in ranges of this many bytes
-	int order_asked = 4;		// a node takes the coordinator's role over once it heard this many before it in the order
 	int requesters_heard = 16;	// a node keeps what this many requesters said at most
 	Link link;			// the link's profile: what all go by where all must judge alike (whether an all-reduce
 					// goes in slices), whatever each measures of its own

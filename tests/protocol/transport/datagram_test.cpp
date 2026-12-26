@@ -14,7 +14,7 @@ using namespace protocol;
 
 namespace {
 
-const RequestId r1{ 641, 7 };
+const RequestId r1{ 640, 7 };
 
 OffLayout besides(uint32_t lacks, const std::vector<int32_t> &shards, uint32_t no_tables = 0)
 {
@@ -30,7 +30,7 @@ Datagram full()
 	d.from = 37;
 	d.stamp = Stamp{ Life{ 3, 0xdeadbeef }, 123456789012ULL };
 	d.echo = Stamp{ Life{ 2, 0x01234567 }, 98765432101ULL };
-	d.self = Self{ 300, true, false, true, 5, 4000000, besides(5, { 301, 7 }, 2) };	// (its storage not as the layout has it)
+	d.self = Self{ 300, true, besides(5, { 301, 7 }, 2) };	// (its storage not as the layout has it)
 	Section &s = d.section;
 	s.told = Told{ Admission{ 4, r1 }, true, 12 };
 	LaneRecord &r = s.rec;
@@ -53,7 +53,7 @@ Datagram full()
 	return d;
 }
 
-const Layout layout = block_layout(20, 16, 641, 5);
+const Layout layout = block_layout(20, 16, 640, 5);
 const uint32_t group = group_identity(layout, Terms{}, Timing{});
 
 }	// namespace
@@ -277,28 +277,28 @@ TEST(datagram_group)
 	const Terms terms;
 	const Timing times;
 	Datagram d = full(), back;
-	CHECK(group == group_identity(block_layout(20, 16, 641, 5), terms, times));
+	CHECK(group == group_identity(block_layout(20, 16, 640, 5), terms, times));
 	std::set<uint32_t> others{ group };
 	auto other = [&](const Layout &l, const Terms &t, const Timing &m) {
 		const uint32_t g = group_identity(l, t, m);
 		CHECK(others.insert(g).second && !decode(encode(d, group), g, back) && decode(encode(d, g), g, back) && back == d);
 	};
 	other(block_layout(20, 16, 642, 5), terms, times);	// a node more
-	other(block_layout(20, 16, 641, 4), terms, times);	// what the storages hold
-	other(block_layout(16, 20, 641, 5), terms, times);
+	other(block_layout(20, 16, 640, 4), terms, times);	// what the storages hold
+	other(block_layout(16, 20, 640, 5), terms, times);
 	Layout tables = layout;
 	tables.table_stages = { 0, 7 };
 	other(tables, terms, times);
-	for (int k = 0; k < 7; k++) {
+	for (int k = 0; k < 6; k++) {
 		Terms t = terms;
-		int *of[] = { &t.n_ctx, &t.order_asked, &t.requesters_heard };
-		if (k < 3)
+		int *of[] = { &t.n_ctx, &t.requesters_heard };
+		if (k < 2)
 			*of[k] += 1;
-		else if (k == 3)
+		else if (k == 2)
 			t.range_bytes *= 2;
-		else if (k == 4)
+		else if (k == 3)
 			t.link.trip_ns += 1;
-		else if (k == 5)
+		else if (k == 4)
 			t.link.up_mbit = 20.5;
 		else
 			t.allreduce_slices = false;	// the optimization every node judges alike

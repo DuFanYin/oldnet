@@ -9,7 +9,10 @@
 (*                                                                         *)
 (* There are no messages and no time, only the order of events. That a     *)
 (* value an up node holds comes to whoever asks for it is taken as given   *)
-(* (Taken, ../../4-exchange/taking/), and so is who is where.              *)
+(* (Taken, ../../4-exchange/taking/), and so is who is where. A shard with *)
+(* no node is filled by a node that may leave its own, which goes there by *)
+(* itself; which of them, where there are several, is left open here       *)
+(* (../filling/).                                                          *)
 (*                                                                         *)
 (* A step t of stage g: the input (stage 0: a chunk of the prompt, t < PR, *)
 (* or token t - 1; else what stage g - 1 handed on at t and, with more     *)
@@ -46,7 +49,7 @@ CONSTANTS G, P, N, T,  \* stages, shards a stage, nodes, steps
 ASSUME HEAD \in BOOLEAN /\ ENDS \in 0 .. 1 /\ (ENDS > 0 => HEAD) /\ ROOM \in BOOLEAN
 
 VARIABLES st,  \* "up"; "off": down, may come back; "gone"
-    at,      \* the shard it is on; CO: it is the coordinator
+    at,      \* the shard it is on
     w,       \* the weights of its shard are loaded
     p,       \* its KV cache: the step it has done (-1: the empty one)
     in,      \* "none"; else it has the input of step p + 1 in hand, has made its part of that step's all-reduce,
@@ -68,7 +71,6 @@ req == <<hd, te, ended, made>>
 
 Is(x) == x = TRUE         \* a condition taken as one value: TLC would make a successor for each witness of its \E
 S == G * P
-CO == S
 Nodes == 0 .. N - 1
 Shards == 0 .. S - 1
 Stages == 0 .. G - 1
@@ -77,9 +79,8 @@ Tokens == {t \in Steps : t >= PR - 1}  \* the steps that give a token
 Home(n) == n % S
 ShardsOf(g) == {q \in Shards : q \div P = g}
 Up == {n \in Nodes : st[n] = "up"}
-On == {n \in Up : at[n] # CO}
 Stage(n) == at[n] \div P
-Of(g) == {n \in On : Stage(n) = g}
+Of(g) == {n \in Up : Stage(n) = g}
 \* how far the log is whole from the start (-1: not at all)
 L(n, g) == LET X == {t \in -1 .. T - 1 : \A u \in 0 .. t : u \in lg[n][g]} IN CHOOSE t \in X : \A u \in X : u <= t
 Lat(n) == L(n, Stage(n))
@@ -128,8 +129,8 @@ EndHeard(n) == ended
 -----------------------------------------------------------------------------
 Init ==
     /\ st = [n \in Nodes |-> "up"]
-    /\ at = [n \in Nodes |-> IF n = N - 1 THEN CO ELSE Home(n)]
-    /\ w = [n \in Nodes |-> n # N - 1]
+    /\ at = [n \in Nodes |-> Home(n)]
+    /\ w = [n \in Nodes |-> TRUE]
     /\ p = [n \in Nodes |-> -1] /\ in = [n \in Nodes |-> "none"]
     /\ lg = [n \in Nodes |-> [g \in Stages |-> {}]] /\ hp = [n \in Nodes |-> {}]
     /\ wt = [n \in Nodes |-> Shards]
@@ -140,7 +141,7 @@ Init ==
 
 \* a node on a shard loads its weights: its own, or pulled of a node that stores them (and then stored)
 Load(n) ==
-    /\ n \in On /\ ~w[n] /\ Is(\E m \in Up : at[n] \in wt[m])
+    /\ n \in Up /\ ~w[n] /\ Is(\E m \in Up : at[n] \in wt[m])
     /\ w' = [w EXCEPT ![n] = TRUE] /\ wt' = [wt EXCEPT ![n] = @ \cup {at[n]}]
     /\ UNCHANGED <<st, at, p, in, lg, hp, pr, said, ok, req, spent>>
 
@@ -151,7 +152,7 @@ Head(n, g, t) == /\ hd' = IF HEAD /\ g = G - 1 /\ t \in Tokens THEN [hd EXCEPT !
 
 \* the log's next step, of any other node that holds that step of the stage's log
 FillLog(n) ==
-    /\ n \in On /\ Lat(n) < T - 1 /\ Is(MayFill(n)) /\ ~LetsGo(n)
+    /\ n \in Up /\ Lat(n) < T - 1 /\ Is(MayFill(n)) /\ ~LetsGo(n)
     /\ LET g == Stage(n)  t == Lat(n) + 1 IN
         /\ Is(\E m \in Up \ {n} : t \in lg[m][g])
         /\ lg' = [lg EXCEPT ![n][g] = @ \cup {t}]
@@ -160,20 +161,20 @@ FillLog(n) ==
 
 \* a step that is in its log, on its own KV cache: nothing asked of anyone. Its part of the handoff is made again
 Replay(n) ==
-    /\ n \in On /\ w[n] /\ p[n] < Lat(n) /\ Is(MayReplay(n)) /\ ~LetsGo(n)
+    /\ n \in Up /\ w[n] /\ p[n] < Lat(n) /\ Is(MayReplay(n)) /\ ~LetsGo(n)
     /\ p' = [p EXCEPT ![n] = @ + 1] /\ in' = [in EXCEPT ![n] = "none"]
     /\ hp' = [hp EXCEPT ![n] = Parts(n, p[n] + 1)]
     /\ UNCHANGED <<st, at, w, lg, wt, pr, said, ok, req, spent>>
 
 \* a step not yet in its log: the input, of who has it, and its part of the all-reduce made; then the sum
 TakeInput(n) ==
-    /\ n \in On /\ w[n] /\ p[n] = Lat(n) /\ p[n] < T - 1 /\ in[n] = "none" /\ ~LetsGo(n)
+    /\ n \in Up /\ w[n] /\ p[n] = Lat(n) /\ p[n] < T - 1 /\ in[n] = "none" /\ ~LetsGo(n)
     /\ Is(InputThere(Stage(n), p[n] + 1))
     /\ in' = [in EXCEPT ![n] = Waits(n)]
     /\ UNCHANGED <<st, at, w, p, lg, hp, wt, pr, said, ok, req, spent>>
-AllParts(n) == \A k \in ShardsOf(Stage(n)) : \E m \in On : at[m] = k /\ in[m] # "none" /\ p[m] = p[n]
+AllParts(n) == \A k \in ShardsOf(Stage(n)) : \E m \in Up : at[m] = k /\ in[m] # "none" /\ p[m] = p[n]
 Finish(n) ==
-    /\ n \in On /\ w[n] /\ in[n] # "none" /\ ~LetsGo(n)
+    /\ n \in Up /\ w[n] /\ in[n] # "none" /\ ~LetsGo(n)
     /\ LET g == Stage(n)  t == p[n] + 1 IN
         /\ Is((in[n] = "any" /\ Logged(g, t)) \/ AllParts(n))
         /\ lg' = [lg EXCEPT ![n][g] = Logs(n, g, t)]
@@ -184,26 +185,22 @@ Finish(n) ==
 
 \* who may leave its shard: one that has the word of a node of its shard with a lower id. Nothing of how far
 \* either is
-Stays(m, n) == m \in On /\ at[m] = at[n] /\ Lower(m, n)
-Hear(n, m) == /\ n \in On /\ Is(Stays(m, n)) /\ m \notin said[n]
+Stays(m, n) == m \in Up /\ at[m] = at[n] /\ Lower(m, n)
+Hear(n, m) == /\ n \in Up /\ Is(Stays(m, n)) /\ m \notin said[n]
               /\ said' = [said EXCEPT ![n] = @ \cup {m}]
               /\ ok' = [ok EXCEPT ![n] = IF said[n] = {} THEN ok[m] ELSE @ /\ ok[m]]
               /\ UNCHANGED <<st, at, w, p, in, lg, hp, wt, pr, req, spent>>
-MayLeave(n) == Is(n \in On /\ said[n] # {} /\ Ready(n))
+MayLeave(n) == Is(n \in Up /\ said[n] # {} /\ Ready(n))
 Go(n, q) == /\ at' = [at EXCEPT ![n] = q]
             /\ w' = [w EXCEPT ![n] = FALSE] /\ p' = [p EXCEPT ![n] = -1] /\ in' = [in EXCEPT ![n] = "none"]
             /\ said' = [said EXCEPT ![n] = {}] /\ ok' = [ok EXCEPT ![n] = TRUE]
             /\ UNCHANGED <<st, lg, hp, wt, pr, req>>
-Coordinators == {n \in Up : at[n] = CO}
-Empty(q) == Is(\A m \in On : at[m] # q)
-\* a node that may leave is sent to a shard with no node, or takes the role over; of two coordinators the lower
-\* steps down, to its home
-Assign(n, q) == Coordinators # {} /\ Empty(q) /\ MayLeave(n) /\ Go(n, q) /\ UNCHANGED spent
-TakeOver(n) == Coordinators = {} /\ MayLeave(n) /\ Go(n, CO) /\ UNCHANGED spent
-StepDown(n) == /\ n \in Coordinators /\ Is(\E m \in Coordinators : m > n) /\ Go(n, Home(n)) /\ UNCHANGED spent
-\* "this shard has no node", "there is no coordinator", said wrongly
-Misjudged(n) == /\ mis < MIS /\ mis' = mis + 1 /\ MayLeave(n) /\ Coordinators # {}
-                /\ \E q \in (Shards \ {at[n]}) \cup {CO} : Is(q = CO \/ ~Empty(q)) /\ Go(n, q)
+Empty(q) == Is(\A m \in Up : at[m] # q)
+\* a node that may leave goes to a shard with no node
+Fill(n, q) == Empty(q) /\ MayLeave(n) /\ Go(n, q) /\ UNCHANGED spent
+\* "this shard has no node", taken so wrongly
+Misjudged(n) == /\ mis < MIS /\ mis' = mis + 1 /\ MayLeave(n)
+                /\ \E q \in Shards \ {at[n]} : ~Empty(q) /\ Go(n, q)
                 /\ UNCHANGED <<dn, rs, wp>>
 
 -----------------------------------------------------------------------------
@@ -222,7 +219,7 @@ Fail(n, to, ks, wiped) ==
     /\ hd' = [hd EXCEPT ![n] = IF wiped THEN {} ELSE {t \in @ : t < ks \/ t \notin lg[n][G - 1]}]
     /\ te' = IF wiped THEN [te EXCEPT ![n] = FALSE] ELSE te
     /\ UNCHANGED <<ended, made, mis>>
-Hope(X) == Is(Cardinality(X) >= S + 1 /\ (\A q \in Shards : \E n \in X : q \in wt[n]) /\ \E n \in X : pr[n])
+Hope(X) == Is(Cardinality(X) >= S /\ (\A q \in Shards : \E n \in X : q \in wt[n]) /\ \E n \in X : pr[n])
 Alive == {n \in Nodes : st[n] # "gone"}
 StoredBy(X) == Is((\A q \in Shards : \E m \in X : q \in wt[m]) /\ \E m \in X : pr[m])
 Stop(n) == dn < DN /\ dn' = dn + 1 /\ Fail(n, "gone", 0, TRUE) /\ Hope(Alive \ {n}) /\ UNCHANGED <<rs, wp>>
@@ -270,8 +267,7 @@ Drop(n) ==
     /\ UNCHANGED <<st, at, w, wt, said, ok, te, ended, made, spent>>
 
 Own(n) == \/ Load(n) \/ FillLog(n) \/ Replay(n) \/ TakeInput(n) \/ Finish(n)
-          \/ StepDown(n) \/ TakeOver(n)
-          \/ (\E q \in Shards : Assign(n, q)) \/ (\E m \in Nodes : Hear(n, m))
+          \/ (\E q \in Shards : Fill(n, q)) \/ (\E m \in Nodes : Hear(n, m))
           \/ TakeTokens(n) \/ HearEnd(n) \/ Drop(n)
 Progress == \E n \in Nodes : Own(n)
 World == \/ \E n \in Nodes : Stop(n) \/ Restart(n) \/ Wipe(n) \/ Back(n) \/ Misjudged(n)
@@ -283,8 +279,8 @@ Spec == Init /\ [][Next]_vars
 -----------------------------------------------------------------------------
 \* Properties
 
-\* feasible: one node more than there are shards is up, and each shard's weights and the request are in the storage
-\* of one of them
+\* feasible: as many nodes as there are shards are up, and each shard's weights and the request are in the storage of
+\* one of them
 Feasible == Hope(Up)
 \* done: every token is in the last stage's log or the head of a node that is up; or the requester ended the request
 Done == ended \/ \A t \in Tokens : \E m \in Up : t \in lg[m][G - 1] \/ t \in hd[m]
@@ -292,14 +288,14 @@ Done == ended \/ \A t \in Tokens : \E m \in Up : t \in lg[m][G - 1] \/ t \in hd[
 NoStall == Feasible /\ ~Done => ENABLED Progress
 
 \* a node that has passed a step holds that step: done no further than its log is whole
-Kept == \A n \in On : p[n] <= Lat(n)
+Kept == \A n \in Up : p[n] <= Lat(n)
 \* a move by itself leaves no shard without a node, unless a fault came after a word of the chain it went on: the
 \* word it had, the word the one it heard had had, and so on. So a fault before its own word is one too, for it may
 \* empty the shard: m has the word of a lower k, k stops, n hears m, and m and then n leave
-NoneEmptied == [][st' = st => \A n \in Nodes : at'[n] # at[n] /\ at[n] # CO /\ ok[n]
+NoneEmptied == [][st' = st => \A n \in Nodes : at'[n] # at[n] /\ ok[n]
                                   => \E m \in Up : at'[m] = at[n]]_vars
 \* the same with no exception: holds in a world with no fault
-NoneEmptiedEver == [][st' = st => \A n \in Nodes : at'[n] # at[n] /\ at[n] # CO
+NoneEmptiedEver == [][st' = st => \A n \in Nodes : at'[n] # at[n]
                                       => \E m \in Up : at'[m] = at[n]]_vars
 \* the request is over for n: its own head has every token, or it was told the request ended
 Over(n) == Tokens \subseteq hd[n] \/ te[n]
@@ -324,7 +320,7 @@ LetGo == Done /\ (\E n \in Up : Left(n)) => ENABLED Progress
 \* move raises Rank; letting go of the log of a stage a node is not on too
 RECURSIVE Sum(_, _)
 Sum(f, X) == IF X = {} THEN 0 ELSE LET x == CHOOSE y \in X : TRUE IN f[x] + Sum(f, X \ {x})
-Covered == Cardinality({q \in Shards : ~Empty(q)}) + (IF Coordinators = {} THEN 0 ELSE 1)
+Covered == Cardinality({q \in Shards : ~Empty(q)})
 Work(n) == 20 * p[n] + (IF in[n] # "none" THEN 1 ELSE 0) + (IF w[n] THEN 1 ELSE 0) + Cardinality(wt[n])
            + Cardinality(said[n])
            + Sum([g \in Stages |-> IF g = Stage(n) THEN 10 * Cardinality(lg[n][g])
@@ -335,7 +331,7 @@ Clear(n) == ~(p[n] >= 0 \/ in[n] # "none" \/ (\E g \in Stages : lg[n][g] # {}) \
 Gone(n) == IF ~Over(n) THEN 0 ELSE IF ~Clear(n) THEN 1 ELSE IF hd[n] # {} \/ pr[n] THEN 2 ELSE 3
 Let == 1000000 * Sum([n \in Nodes |-> Gone(n)], Nodes) + 1000 * Cardinality({n \in Nodes : te[n]})
        + Sum([n \in Nodes |-> Cardinality(hd[n])], Nodes)
-Rank == 100000 * Covered - 10000 * Cardinality(Coordinators) + Sum([n \in Nodes |-> Work(n)], Nodes) + Let
+Rank == 100000 * Covered + Sum([n \in Nodes |-> Work(n)], Nodes) + Let
 Onward == [][spent' = spent /\ st' = st /\ ended' = ended /\ (\A n \in Nodes : at'[n] # at[n] => ok[n])
              => Rank' > Rank]_vars
 =============================================================================

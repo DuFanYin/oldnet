@@ -1,7 +1,7 @@
 // survival-odds: the odds that the requests can still be completed when nodes of a layout, drawn at random, are
 // killed at once (exact); and a kill set for a run, as JSON. No protocol is run.
 //
-//   survival-odds [--stages G] [--P P]               the tables: nodes storing 3, 5 or 8 shards, S k + 1 nodes (k = 2 to 5)
+//   survival-odds [--stages G] [--P P]               the tables: nodes storing 3, 5 or 8 shards, S k nodes (k = 2 to 5)
 //   survival-odds ... --odds N C K...                the probability that the requests finish with K of N nodes killed,
 //                                                    each node storing C shards
 //   survival-odds ... --most N C ODDS...             the most of N nodes that may be killed for the requests to finish
@@ -15,7 +15,7 @@
 //
 // The layout is block_layout's: G x P shards (the target layout's 20 x 16 unless given), node n's home shard n mod S, each node storing the
 // shards of its home's block (the S homes in blocks of at most C consecutive homes, as even as can be). The requests
-// can be completed if and only if at least S + 1 nodes are left (nodes_needed) and
+// can be completed if and only if at least S nodes are left (nodes_needed) and
 // every shard is stored by a node left: any node left can take any shard, loading it from its storage or fetching it
 // from a node that stores it.
 #include <algorithm>
@@ -43,7 +43,7 @@ using protocol::block_starts;
 namespace {
 
 const int table_stores[] = { 3, 5, 8 };
-const int table_copies[] = { 2, 3, 4, 5 };	// the tables' nodes: S k + 1, k copies of the model and the client's node
+const int table_copies[] = { 2, 3, 4, 5 };	// the tables' nodes: S k, k copies of the model
 const double table_fractions[] = { 0.25, 0.50, 0.75 };
 
 using Poly = std::vector<double>;	// coefficients of x^0 .. x^k
@@ -113,11 +113,10 @@ double odds_stored(int N, int c, int k, int S, bool even = true)
 	return std::clamp(f[k] / std::exp(log_pmf), 0.0, 1.0);
 }
 
-// the nodes the requests need left: one a shard, and one for the coordinator's role, which a node takes on without a
-// shard (it leaves its own)
+// the nodes the requests need left: one a shard
 int nodes_needed(int S)
 {
-	return S + 1;
+	return S;
 }
 
 double odds_completed(int N, int c, int k, int S, bool even = true)
@@ -265,14 +264,14 @@ void tables(int S)
 {
 	std::println("The probability that the requests still finish when a fraction of the N nodes, drawn at random, is killed "
 		     "at once; and the most that may be killed for them to finish with probability 99% (and 90%), against all "
-		     "that the count of nodes allows, 1 - (S + 1)/N. S = {} shards, each node storing c\n", S);
+		     "that the count of nodes allows, 1 - S/N. S = {} shards, each node storing c\n", S);
 	std::string head;
 	for (double f : table_fractions)
 		head += std::format("{}{:>8.0f}%", head.empty() ? "" : " ", f * 100);
-	std::println(" c     N  {}   for 99%  for 90%  1 - (S+1)/N", head);
+	std::println(" c     N  {}   for 99%  for 90%    1 - S/N", head);
 	for (int c : table_stores) {
 		for (int k : table_copies) {
-			const int N = S * k + 1;
+			const int N = S * k;
 			std::string cells;
 			for (double f : table_fractions)
 				cells += std::format("{}{:>8.4f}%", cells.empty() ? "" : " ",
@@ -311,7 +310,7 @@ bool check(int G, int P, bool even)
 					ok = ok && d <= 1e-9;
 				}
 			}
-	std::println("check, every kill set of S = 4, 5 (N up to 3S) and 7 (up to 2S + 1), c 1-3, every k: largest "
+	std::println("check, every kill set of S = 4, 5 (N up to 3S) and 7 (up to 2S), c 1-3, every k: largest "
 		     "difference {:.1e}", worst);
 	const int T = 20000;
 	const struct { int N, c; double f; } large[] = { { 256, 3, 0.25 }, { 512, 3, 0.25 }, { 512, 5, 0.5 },
@@ -408,7 +407,7 @@ try {
 		throw usage(std::format("{} N C ...", mode));
 	const int N = number<int>(args[0]), c = number<int>(args[1]);
 	if (N < nodes_needed(S) || c < 1)
-		throw usage(std::format("N at least S + 1 = {}, C at least 1", nodes_needed(S)));
+		throw usage(std::format("N at least S = {}, C at least 1", nodes_needed(S)));
 	const std::vector<const char *> rest(args.begin() + 2, args.end());
 	if (mode == "--odds" || mode == "--most") {
 		if (rest.empty())

@@ -1,11 +1,12 @@
 ---------------------------- MODULE RosterBroken ----------------------------
 (***************************************************************************)
 (* Roster's broken variants: a configuration of this directory swaps one   *)
-(* in ("Op <- Other"). Each must fail the property its configuration names. *)
+(* in ("Op <- Other"). Each must fail the property its configuration       *)
+(* names.                                                                  *)
 (***************************************************************************)
 EXTENDS Roster
 
-CONSTANT COORD \* the node that holds the coordinator's role (relay-only's alone)
+CONSTANT RELAY \* the one node the others exchange with (relay-only's alone)
 
 \* rule 2, says no more: a node's entry says the shards the layout places in its storage, not what it holds
 ToldByLayout(x, sh, st) == [sh |-> sh, st |-> {Home(x)}]
@@ -22,8 +23,8 @@ TakesItselfBack == TRUE
 \* ... and one whose storage was emptied never says itself again above what it hears of itself
 LearnsNever(x, h) == FALSE
 
-\* the round: a node exchanges only with the coordinator, which goes round all (the roster told by the coordinator)
-TargetsCoordinator(a) == IF a = COORD THEN {turn[a]} ELSE {COORD}
+\* the round: a node exchanges only with one node, which goes round all (the roster told by that one)
+TargetsRelay(a) == IF a = RELAY THEN {turn[a]} ELSE {RELAY}
 \* the round: a node exchanges always with the same one, the next after it
 TargetsOne(a) == {(a + 1) % N}
 \* the round: it leaves out the nodes the node takes as absent
