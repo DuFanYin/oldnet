@@ -91,6 +91,7 @@ class ExperimentTest(ExperimentRecord):
     def __init__(self, name, base, quick=False):
         super().__init__(new_run_dir(ROOT / "runs" / base, name.replace("%", "%%") + "-%Y%m%d-%H%M%S"))
         self.name, self.quick = name, quick
+        self.cpus = None                    # a check's nodes on other CPUs than its own (--cpus)
         self.git = git_version(ROOT)        # the code this run used, recorded in summary.json
 
     def dur(self, normal, quick):

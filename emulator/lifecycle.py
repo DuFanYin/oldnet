@@ -2,13 +2,13 @@
 the experiments, which bring a config up for a block and run programs in its nodes (emulated(); run as root).
 
 up() takes a cluster laid out from its config (emulator/config.py, build) and makes it on the host: the namespaces
-and links (emulator/netns.py), their shaping, the nodes' cgroups (emulator/cgroup.py), the burners
-(emulator/launch.py), the resctrl groups (emulator/rdt.py), and the state files; it returns the bring-up (Emulation),
-which runs programs in its nodes. Neither up nor down is cut short by Ctrl-C, SIGTERM or SIGHUP: they are held back
-until it is over (emulator/signals.py), and then act. A bring-up that fails, whatever the error, is taken down again
-before the error goes on. `down` goes on past what it cannot remove (a node cgroup whose processes do not die),
-removes everything else, and says what is left (NotDownError); active.json stays until everything is gone, so that a
-later `down` finds the rest.
+and links (emulator/netns.py), their shaping, the nodes' cgroups (emulator/cgroup.py) and storage
+(emulator/storage.py), the burners (emulator/launch.py), the resctrl groups (emulator/rdt.py), and the state files;
+it returns the bring-up (Emulation), which runs programs in its nodes. Neither up nor down is cut short by Ctrl-C,
+SIGTERM or SIGHUP: they are held back until it is over (emulator/signals.py), and then act. A bring-up that fails,
+whatever the error, is taken down again before the error goes on. `down` goes on past what it cannot remove (a node
+cgroup whose processes do not die), removes everything else, and says what is left (NotDownError); active.json stays
+until everything is gone, so that a later `down` finds the rest.
 """
 import json
 import os
@@ -19,11 +19,12 @@ import tomllib
 from contextlib import contextmanager
 from pathlib import Path
 
-from emulator import ACTIVE, STATE, cgroup, host, launch, need_root, netns, rdt, system_link
+from emulator import ACTIVE, ROOT, STATE, cgroup, host, launch, need_root, netns, rdt, storage, system_link
 from emulator import config as configmod
 from emulator.noise import HostNoise
 from emulator.record import give_back, runs_dir
 from emulator.signals import held
+from emulator.watch import why_of
 
 
 class RefusedError(RuntimeError):
@@ -99,10 +100,10 @@ def up(cluster, config, log=print):
         raise RefusedError("needs root: run it with docker exec -u root oldnet ...")
     if not cgroup.is_ready():
         raise RefusedError("cgroup controllers are not delegated: run cginit --test 30 first")
-    names = netns.existing()
-    if names or ACTIVE.exists():
-        raise RefusedError(f"already up ({len(names)} namespaces{', ' + str(ACTIVE) if ACTIVE.exists() else ''}): "
-                           f"run down first")
+    names, stored = netns.existing(), storage.mounted()
+    if names or stored or ACTIVE.exists():
+        raise RefusedError(f"already up ({len(names)} namespaces{f', {len(stored)} storages' if stored else ''}"
+                           f"{', ' + str(ACTIVE) if ACTIVE.exists() else ''}): run down first")
     taken = rdt.existing([g["name"] for g in cluster["rdt"]["groups"]]) if cluster.get("rdt") else []
     if taken:
         raise RefusedError(f"resctrl groups {', '.join(taken)} exist (left over, or another OldNet's on this host): "
@@ -119,6 +120,7 @@ def up(cluster, config, log=print):
             netns.shape(cluster)
             t2 = time.monotonic()
             cgroup.create(cluster)
+            storage.mount(cluster)
             if cluster.get("burn"):
                 burners += launch.burners_on(cluster["burn"])
             if cluster.get("rdt"):
@@ -141,6 +143,9 @@ def up(cluster, config, log=print):
             raise
     give_back(run_dir, ACTIVE)
     burn = f", a burner on each of {len(cluster['burn'])} CPUs" if cluster.get("burn") else ""
+    if cluster.get("storage"):
+        burn += (f", a storage each in memory ({cluster['storage']['each'] / 2**20:g} MiB at most, counted in the "
+                 f"node's cgroup beside its memory)")
     log(f"{cluster['name']}: {len(cluster['nodes'])} nodes up in {t3 - t0:.2f} s "
         f"(namespaces {t1 - t0:.2f} s, shaping {t2 - t1:.2f} s, cgroups {t3 - t2:.2f} s){burn}; "
         f"addresses in {run_dir}/hosts.tsv")
@@ -148,7 +153,8 @@ def up(cluster, config, log=print):
 
 
 def down(log=print, burners=()):
-    """Kill what runs in the nodes and the burners, remove the node cgroups, the resctrl groups the state names
+    """Kill what runs in the nodes and the burners, remove the node cgroups, the nodes' storages, the resctrl groups
+    the state names
     (every oldnet-g<k> when there is no state, and it says so) and the namespaces, by name; active.json once
     nothing is left. burners: the burners this process started, reaped. Returns {what: how many removed};
     NotDownError, after all of that, if something is left."""
@@ -175,11 +181,18 @@ def down(log=print, burners=()):
 
 def _take_down(groups, burners):
     """everything of the emulator's, each step whatever the others left: what runs in the nodes and the burners
-    (killed) and their cgroups, the resctrl groups named (None: all of OldNet's name), the namespaces; the burners
-    this process started reaped"""
+    (killed) and their cgroups, the nodes' storages, the resctrl groups named (None: all of OldNet's name), the
+    namespaces; the burners this process started reaped"""
     gone, left = {}, []
     gone["node cgroups"], more = cgroup.destroy()
     left += more
+    try:
+        stored, more = storage.unmount()
+        if stored:
+            gone["storages"] = stored
+        left += more
+    except OSError as e:
+        left.append(f"storages ({e})")
     while burners:                  # killed with their cgroups: reaped
         p = burners.pop()
         if p.poll() is None:
@@ -204,12 +217,44 @@ def _removed(gone):
     return "removed " + ", ".join(f"{n} {what}" for what, n in gone.items())
 
 
+class Watch:
+    """The watchdog of a bring-up (emulator/watch.py): a process of its own, started before anything is made, that
+    takes down what the emulator made when the host is in trouble, and when this process is gone however it went.
+    RefusedError unless it says it is ready."""
+
+    def __init__(self):
+        self.p = subprocess.Popen([sys.executable, "-m", "emulator.watch"], cwd=ROOT, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, process_group=0)
+        said = self.p.stdout.readline().decode().strip()
+        if said != "ready":
+            self.end()
+            raise RefusedError(f"the emulator's watchdog is not ready: {said or 'it ended'}")
+
+    def why(self):
+        """why it ended this process's run, if it did"""
+        try:
+            return why_of(os.getpid()).read_text().strip() or None
+        except OSError:
+            return None
+
+    def end(self):
+        """its end, waited for: it first removes what is left of the emulator's, which must not meet the next
+        bring-up's"""
+        self.p.stdin.close()
+        try:
+            self.p.wait(timeout=300)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            self.p.wait()
+
+
 @contextmanager
 def emulated(t, cfg, log=None):
     """Bring up cfg (a dict, recorded next to the results as TOML, or a config path) in this process for the block,
-    and bring it down however the block ends; neither is cut short by a signal. Yields the bring-up (Emulation). log:
-    where the emulator's lines go (none by default). Something the teardown could not remove is printed, and raised
-    (NotDownError) unless the block is already ending on an error."""
+    its watchdog first (Watch), and bring it down however the block ends; neither is cut short by a signal. Yields
+    the bring-up (Emulation). log: where the emulator's lines go (none by default). Something the teardown could not
+    remove is printed, and raised (NotDownError) unless the block is already ending on an error; a block the watchdog
+    ended (it sends SIGTERM, having taken the emulator down) says why, there and on stderr."""
     if isinstance(cfg, dict):
         path = t.out / f"{cfg['name']}.toml"
         path.write_text(configmod.to_toml(cfg))
@@ -217,17 +262,25 @@ def emulated(t, cfg, log=None):
         path = Path(cfg)
         cfg = read_config(path)
     say = log or (lambda s: None)
-    emu = None
+    cluster = layout(cfg, path)
+    watch, emu = Watch(), None
     try:
-        with held():
-            emu = up(layout(cfg, path), path, say)
-        yield emu
-    except BaseException:
+        try:
+            with held():
+                emu = up(cluster, path, say)
+            yield emu
+        except BaseException:
+            why = watch.why()
+            if why:
+                say(f"ended by the watchdog: {why}")
+                print(f"emulator: ended by its watchdog: {why}", file=sys.stderr, flush=True)
+            if emu is not None:
+                _down(say, emu, raising=False)
+            raise
         if emu is not None:
-            _down(say, emu, raising=False)
-        raise
-    if emu is not None:
-        _down(say, emu, raising=True)
+            _down(say, emu, raising=True)
+    finally:
+        watch.end()
 
 
 def _down(log, emu, raising):

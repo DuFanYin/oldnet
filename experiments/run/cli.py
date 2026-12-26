@@ -3,6 +3,7 @@ the run, report_dir() writes the report again from a run directory (--report).""
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -16,7 +17,7 @@ from emulator import device_lines
 from emulator.host import parse_list
 from emulator.network import BURST
 from emulator.record import give_back, runs_dir
-from experiments import BUILD, MODEL, ROOT, model_tag
+from experiments import BUILD, MODEL, MODEL_FILE, MODELS_RAM, ROOT, model_tag
 from experiments.llama.model_check import ref_dir, ref_dir_long
 from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, PROG, RUN_REF, faults
 from experiments.run.measure import budget_of
@@ -128,6 +129,9 @@ def parser():
     ap.add_argument("--node-mem", default=None, metavar="MIB", help="a node's memory, for its budget (emulated, "
                     "its cgroup's too; default the device's, none on the host), or fits, the least the "
                     "plan's heaviest node fits")
+    ap.add_argument("--node-storage", type=float, default=None, metavar="MIB", help="emulated: a node's storage, a "
+                    "memory file system of this size at most (default: twice what its requests' logs can come to, "
+                    "storage_each())")
     ap.add_argument("--loss", default=None, help="emulated: the packets every node's link up loses, e.g. 1%% (default "
                     "0.1%%, the network's)")
     ap.add_argument("--burst", type=float, default=None, metavar="B", help="emulated: the loss in runs of B packets on "
@@ -202,6 +206,8 @@ def options(argv=None, checking=True):
         a.graph_cap = fact["graph_cap"] if a.graph_cap is None else a.graph_cap
         a.storage_mbs = float(fact["storage_mbs"]) if a.storage_mbs is None else a.storage_mbs
         a.storage_ms = float(fact["storage_ms"]) if a.storage_ms is None else a.storage_ms
+        if a.model == MODEL:    # the nodes read the model's file from memory, never from a disk shared with others
+            a.model = MODELS_RAM / MODEL_FILE
         if checking:
             if os.geteuid() != 0:
                 sys.exit(f"{PROG}: --emulate needs root: docker exec -u root oldnet uv run -m experiments.run ...")
@@ -226,6 +232,15 @@ def options(argv=None, checking=True):
     if a.storage_mbs < 0 or a.storage_ms < 0:
         sys.exit(f"{PROG}: --storage-mbs and --storage-ms: 0 or more")
     return a
+
+
+STEP_STORED_KIB = 96    # what a node's storage takes of one step of a request, at most (its stage's values, logged)
+
+
+def storage_each(steps):
+    """an emulated node's storage, MiB: twice what the logs of requests of so many steps in all can come to, 8 MiB at
+    least (its stores, tables and marks are a few KiB)"""
+    return max(8, math.ceil(2 * steps * STEP_STORED_KIB / 1024))
 
 
 def device_of(a, host_ghz=None):
@@ -386,6 +401,8 @@ def main(argv=None):
     r = Run(a)
     splits = check_budget(a, r.dir)
     prompts = [prompt_tokens(s, a.model) for s in a.prompt]
+    if a.emulate and a.node_storage is None:
+        a.node_storage = storage_each(sum(len(p) + a.n_gen for p in prompts))
     want = references(a.model, a.P, a.chunk_len, a.n_gen, prompts, a.threads, a.bin, splits=splits)
     for k, w in enumerate(want):     # what --report checks the run against
         (r.dir / f"reference{k}.txt").write_text(" ".join(map(str, w)) + "\n")

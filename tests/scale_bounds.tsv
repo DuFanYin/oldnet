@@ -73,3 +73,12 @@ protocol/base/graph.cpp	Candidates::from	return on == by_home ? of_home(q, x) : 
 protocol/base/graph.cpp	Candidates::spread	const uint32_t homes = (uint32_t)std::max(l.N / l.S, 1);	number	how many nodes a shard is the home of: an asker's turn put to one of them
 protocol/exchange/sources.cpp	Sources::of	Candidates c = graph.candidates(n);	number	which lists a name's candidates are on (Candidates): no list of them made
 protocol/exchange/sources.cpp	Sources::candidates	for (int32_t x : of(w).list())	check	the check mode's (Settings::verify, Sources::whom) and the tests': a want's candidates listed
+protocol/evidence/evidence.h	-	for (int32_t x : std::exchange(went_, {}))	due	as it hears others again after a silence: the nodes it took as gone, each put there by its own timeout, are taken so no more
+protocol/evidence/evidence.h	-	for (int32_t x : std::exchange(back_, {}))	due	the nodes taken as gone that were known alive since the last look: as many as the words that said so
+protocol/evidence/evidence.h	-	while (!stays_.empty() && stays_.begin()->first <= now) {	due	the nodes whose timeout would have run out by now, by what was known of each as it was put there: each once a timeout at the most, and no other looked at
+protocol/evidence/evidence.h	-	const int32_t x = stays_.begin()->second;	due	... the first of them
+protocol/evidence/evidence.h	-	stays_.erase(stays_.begin());	due	... taken off, and put on again or with those gone
+protocol/evidence/evidence.h	-	back_.push_back(x);	due	a node taken as gone and known alive later than it was: put down for the next look, once a word that says so
+protocol/exchange/give.h	-	const size_t P = (size_t)layout.P, k = std::max<size_t>(2, ((size_t)layout.N + (size_t)layout.S - 1) / (size_t)std::max(layout.S, 1));	budget	how many nodes a shard has: the asks a node keeps at most for what it is to make, reckoned once
+protocol/exchange/asking.cpp	Asking::ask	for (int32_t o : graph.nodes_on(shard))	period	while an ask is left with a node that is to make the value: the nodes of the asker's own shard, each asked whether it holds it, once a poll period for each such ask
+protocol/node.cpp	Node::held_most	h.tables = Peers::held_most(layout, t) + Graph::held_most(layout) + Far::held_most(layout.N) + 2 * Give::awaited_most({ stored, 0 }) +	budget	the budget's sums: what a run keeps of how far each node's log is (Far), an entry a node

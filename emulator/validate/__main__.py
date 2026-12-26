@@ -14,12 +14,14 @@ from emulator.lifecycle import needs_root_and_nothing_up
 from emulator.noise import log_noise
 from emulator.record import ExperimentTest
 from emulator.signals import end_on
-from emulator.validate import cpu, cuts, isolation, memory, network, scheduling
+from emulator.validate import cpu, cuts, isolation, memory, network, scheduling, stored
 from emulator.validate.common import need_probes
 
 CHECKS = {
     "isolation": (isolation.isolation, "every node in its own cgroup and on its CPUs; a node over memory.max "
                   "is OOM-killed and no other; the slice launch sets is the one in use"),
+    "storage": (stored.storage, "every node's storage its own, in memory: kept past a process, full for its node "
+                "alone, counted in its node's cgroup; nothing left mounted once down"),
     "cpu": (cpu.cpu, "CPU share accuracy with 1-8 nodes per CPU, pin and quota mode; one node per core "
             "against both SMT threads"),
     "scheduling": (scheduling.scheduling, "pauses of a busy node and wake-up delay of a sleeping one, over "
@@ -45,12 +47,15 @@ def main():
                                  epilog="checks: " + "; ".join(f"{k}: {v[1]}" for k, v in CHECKS.items()))
     ap.add_argument("checks", nargs="+", choices=[*CHECKS, "all"])
     ap.add_argument("--quick", action="store_true", help="short runs, to try the driver out")
+    ap.add_argument("--cpus", help="isolation, network, dilation, cuts, storage: the nodes on these CPUs, not the "
+                    "check's own (the memory checks measure a CCD: theirs stay)")
     a = ap.parse_args()
     needs_root_and_nothing_up("emulator.validate")
     end_on("emulator.validate")
     need_probes()
     for name in list(CHECKS) if "all" in a.checks else a.checks:
         t = ExperimentTest(name, "emulator", a.quick)
+        t.cpus = a.cpus
         t.log(f"### {name}{' (quick)' if a.quick else ''}: {time.strftime('%Y-%m-%d %H:%M:%S')}")
         try:
             CHECKS[name][0](t)

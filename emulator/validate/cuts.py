@@ -44,7 +44,7 @@ def talk(me, ips, start, seconds):
 
 def cuts(t):
     """each phase's pairs heard against those its cuts leave; RuntimeError if any is another"""
-    with emulated(t, lossless(nodes_config("cuts5", 5, "pi5", "1-5"))) as emu:
+    with emulated(t, lossless(nodes_config("cuts5", 5, "pi5", t.cpus or "1-5"))) as emu:
         nodes = emu.cluster["nodes"]
         ips, start = [n["ip"] for n in nodes], start_at()
         ps = {n["id"]: emu.spawn(t, n["id"], [sys.executable, __file__, n["id"], ",".join(ips), start,

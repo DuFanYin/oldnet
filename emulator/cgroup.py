@@ -93,16 +93,19 @@ def init_test(marker, wait_s):
 
 def settings(cluster):
     """[(cgroup, [(file, value)])]: each node's cgroup under nodes/ and what is written to it, in order: its CPUs (and
-    its share of them in quota mode), its memory, no swap, its processes at most. No memory.high: with no swap a node
+    its share of them in quota mode), its memory (and its storage's, whose pages are the cgroup's:
+    emulator/storage.py), no swap, its processes at most. No memory.high: with no swap a node
     over memory.high cannot reclaim its anonymous memory and is throttled in mem_cgroup_handle_over_high for good
     instead of reaching memory.max. A swapless small machine gets OOM-killed, so only memory.max is set."""
     c = cluster["cpu"]
+    stored = (cluster.get("storage") or {}).get("each", 0)
     out = []
     for n in cluster["nodes"]:
         values = [("cpuset.cpus", n["cpus"])]
         if c["mode"] == "quota":
             values.append(("cpu.max", f"{int(n['share'] * c['period_us'])} {c['period_us']}"))
-        out.append((n["ns"], values + [("memory.max", n["memory"]), ("memory.swap.max", 0), ("pids.max", 4096)]))
+        out.append((n["ns"], values + [("memory.max", n["memory"] + stored), ("memory.swap.max", 0),
+                                       ("pids.max", 4096)]))
     return out
 
 

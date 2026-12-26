@@ -1,7 +1,9 @@
 // launch: start a program inside an emulated node.
 //   joins the node's network namespace (/run/netns/<ns>), moves itself into the
 //   node's cgroup and its resctrl group (memory bandwidth and L3 limits),
-//   optionally sets its scheduler slice, then execs the program.
+//   optionally sets its scheduler slice, then execs the program. In a cgroup it is also the first the kernel
+//   kills when the container, not the cgroup, is out of memory (oom_score_adj 1000): what the emulator starts
+//   goes before anything else that runs in the container.
 //   Children inherit all of them.
 // usage: launch [-n <netns>] [-c <cgroup dir>] [-r <resctrl group dir>] [-s <slice in us>] -- <program> [args...]
 #define _GNU_SOURCE
@@ -65,6 +67,10 @@ int main(int argc, char **argv)
 		fd = open(path, O_WRONLY);
 		if (fd < 0 || write(fd, "0\n", 2) != 2)	// "0" moves the writing process
 			die(path);
+		close(fd);
+		fd = open("/proc/self/oom_score_adj", O_WRONLY);
+		if (fd < 0 || write(fd, "1000\n", 5) != 5)
+			die("/proc/self/oom_score_adj");
 		close(fd);
 	}
 	if (ns) {

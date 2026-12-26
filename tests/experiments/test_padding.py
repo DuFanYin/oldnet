@@ -191,11 +191,13 @@ class DeviceSpec(unittest.TestCase):
 
     def test_no_bandwidth_groups(self):
         """the emulator caps no padded node's memory (the padding charges the device's): experiments.run brings it
-        up with no resctrl group and a burner on each thread (resctrl must_stay for nodes not padded, the baseline)"""
+        up with no resctrl group and a burner on each thread (resctrl must_stay for nodes not padded, the baseline),
+        and with a storage each in memory, under the run's directory"""
         from emulator import config
         from experiments.run import procs
         a = cli.options(self.ARGS, checking=False)
         a.cpus = "1-23"
+        a.node_storage = 8      # MiB: main()'s, of the prompts' tokens
         seen = []
 
         def build(cfg, limits, cpu_info, link):
@@ -203,9 +205,10 @@ class DeviceSpec(unittest.TestCase):
             raise config.ConfigError("enough")
 
         with mock.patch("emulator.config.build", side_effect=build), self.assertRaises(SystemExit):
-            with procs.place_of(a, None, None, []):
+            with procs.place_of(a, "/runs/a-run", None, []):
                 pass
         self.assertEqual(seen[0]["emulation"], {"dilation": 1, "rdt": False, "burn": True})
+        self.assertEqual(seen[0]["storage"], {"dir": "/runs/a-run", "each": "8192K"})
 
 if __name__ == "__main__":
     unittest.main()

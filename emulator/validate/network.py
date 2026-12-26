@@ -1,12 +1,13 @@
 """The network: ping between neighbours, one-way delays of 4 KB messages between all nodes at three loads of the links
 up with the host CPU they cost, iperf3 with 16 flows (python -m emulator.validate network, dilation)."""
 import json
+import math
 import statistics
 import time
 
 from emulator import host
 from emulator import network as networkmod
-from emulator.config import wan32
+from emulator.config import CCD0, wan32
 from emulator.lifecycle import collect, emulated
 from emulator.noise import node_usage
 from emulator.validate.common import PROBE, fmt_stats, hist_merge, hist_stats, late, start_at
@@ -23,26 +24,36 @@ def frames(udp_payload, mtu=1500):
 
 
 def expected_oneway_us(cluster, payload):
-    """Wall-clock one-way time from a node to another on their shaped links: the sender's link up's delay (netem's, the
-    jitter's mean in it), and serialization: the whole datagram on the link up, then one full frame on the link down
-    (fragments pipeline)."""
+    """Wall-clock one-way time, on average, of a datagram from a node to another on their shaped links, quiet
+    otherwise: the link up's delay (netem's: the jitter's mean in it), and that with the datagram's frames across
+    the link up as netem takes them (emulator/network.py, netem_mean_crossed: each frame draws its delay, and none
+    leaves before the one before it) and the last of them across the link down (the faster one: the frames before it
+    are through it by then)."""
     sh = cluster["shaping"]
     f = frames(payload)
-    delay = networkmod.time_us(sh["up"]["delay"])
-    ser = (sum(f) * 8 / networkmod.rate_bps(sh["up"]["rate"]) * 1e6 +
-           max(f) * 8 / networkmod.rate_bps(sh["down"]["rate"]) * 1e6)
-    return delay, delay + ser
+    delay, spread = networkmod.time_us(sh["up"]["delay"]), networkmod.time_us(sh["up"]["jitter"])
+    crossed = networkmod.netem_mean_crossed(f, delay / 1e6, spread / 1e6, networkmod.rate_bps(sh["up"]["rate"])) * 1e6
+    return delay, crossed + f[-1] * 8 / networkmod.rate_bps(sh["down"]["rate"]) * 1e6
 
 
 def scaled(stats, f):
     """Histogram stats in emulated time (wall / dilation)."""
-    return {k: (v if k == "count" else round(v / f, 1)) for k, v in host.items()}
+    return {k: (v if k == "count" else round(v / f, 1)) for k, v in stats.items()}
+
+
+DELAY_WITHIN, RATE_WITHIN = 0.02, 0.05     # of what the links are shaped to: a delay measured, a rate
+PINGS = 50
 
 
 def net_checks(t, cfg):
     """ping, all-to-all one-way delays at three loads of the links up, iperf3. Everything reported in emulated time
-    (wall clock / dilation); with dilation 1 the two are the same."""
+    (wall clock / dilation); with dilation 1 the two are the same. RuntimeError unless the pings (a pair's mean, with
+    what PINGS draws of the jitter leave of it) and the lightest load's delays are within DELAY_WITHIN of what the
+    shaping gives, nothing is lost, and no iperf3 flow is over the link's rate by RATE_WITHIN, nor, with no dilation,
+    under it by that: TCP's own clocks (its timeouts, when it leaves slow start) are the host's, not dilated, so a
+    dilated flow's rate from below is a reading."""
     d = t.dur(10, 2)
+    bad = []
     with emulated(t, cfg) as emu:
         cluster, nodes = emu.cluster, emu.cluster["nodes"]
         f = cluster["dilation"]
@@ -56,12 +67,14 @@ def net_checks(t, cfg):
             t.log(f"   all times below are wall clock / {f:g}")
         t.data["dilation"] = f
 
-        t.log("== ping: node i -> i+1, 50 pings, one pair at a time (ms, emulated)")
-        exp = 2 * expected_oneway_us(cluster, 56)[0] / 1000 / f
+        t.log(f"== ping: node i -> i+1, {PINGS} pings, one pair at a time (ms, emulated)")
+        exp = 2 * expected_oneway_us(cluster, 56)[1] / 1000 / f
+        # a pair's mean is of PINGS round trips, each two delays drawn evenly within the jitter of the mean
+        drawn = 4 * networkmod.time_us(cluster["shaping"]["up"]["jitter"]) / 1000 / f * math.sqrt(2 / 3 / PINGS)
         pings = []
         for n in nodes:
             m = nodes[(n["id"] + 1) % len(nodes)]
-            out = emu.run_nodes(t, {n["id"]: ["ping", "-q", "-n", "-c", 50, "-i", round(0.05 * f, 3), m["ip"]]},
+            out = emu.run_nodes(t, {n["id"]: ["ping", "-q", "-n", "-c", PINGS, "-i", round(0.05 * f, 3), m["ip"]]},
                             f"ping-{n['id']}", parse=False)[n["id"]]
             line = next(x for x in out.splitlines() if x.startswith("rtt"))
             mn, avg, mx, mdev = (float(x) / f for x in line.split("=")[1].split()[0].split("/"))
@@ -73,6 +86,12 @@ def net_checks(t, cfg):
               f"max {max(p['max'] for p in pings):.3f}, mdev up to {max(p['mdev'] for p in pings):.3f}, "
               f"loss {sorted({p['loss'] for p in pings})}")
         t.data["ping"] = pings
+        off = [p for p in pings if abs(p["avg"] - exp) > DELAY_WITHIN * exp + drawn or p["loss"] != "0%"]
+        bad += [f"ping: {len(off)} pairs off {exp:.3f} ms by more than {DELAY_WITHIN:.0%} and {drawn:.3f} ms, or "
+                f"losing"] * bool(off)
+        all_avg = statistics.mean(p["avg"] for p in pings)
+        if abs(all_avg - exp) > DELAY_WITHIN * exp:
+            bad.append(f"ping: {all_avg:.3f} ms over all pairs, expected {exp:.3f} within {DELAY_WITHIN:.0%}")
 
         size = 4096
         e = [x / f for x in expected_oneway_us(cluster, size)]
@@ -84,11 +103,14 @@ def net_checks(t, cfg):
         for load in (0.05, 0.25, 0.65):         # of each node's link up
             period_us = round((len(nodes) - 1) * sum(frames(size)) * 8 / (load * up_bps) * 1e6)    # emulated time
             s = start_at()
-            ps0, (nu0, _) = host.cpu_sum(host.proc_stat(), cpus), node_usage(cluster)
+            st0 = host.proc_stat()
+            ps0, (nu0, _) = host.cpu_sum(st0, cpus), node_usage(cluster)
             r = emu.run_nodes(t, {n["id"]: [PROBE / "latency", "--hosts", hosts, "--self", n["id"], "--size", size,
-                                            "--period-us", round(period_us * f), "--start", s,
-                                            "--dur", d * f] for n in nodes}, f"mesh-{round(100 * load)}")
-            ps1, (nu1, _) = host.cpu_sum(host.proc_stat(), cpus), node_usage(cluster)
+                                            "--period-us", round(period_us * f), "--start", s, "--dur", d * f,
+                                            "--linger-us", round(4 * e[1] * f)]
+                                  for n in nodes}, f"mesh-{round(100 * load)}")
+            st1 = host.proc_stat()
+            ps1, (nu1, _) = host.cpu_sum(st1, cpus), node_usage(cluster)
             sent = sum(x["sent"] for x in r.values())
             recv = sum(x["recv"] for x in r.values())
             row = {"load": load, "period_us": period_us, "msgs_per_s": round(sent / d),
@@ -100,6 +122,9 @@ def net_checks(t, cfg):
             total = sum(dt.values())
             row["host_cpu"] = {k: round(v / total, 4) for k, v in dt.items()}
             row["node_cpu_s"] = {k: round((nu1[k] - nu0[k]) / 1e6, 2) for k in nu0}
+            if load == 0.05 and (recv != sent or abs(row["kernel"]["mean"] - e[1]) > DELAY_WITHIN * e[1]):
+                bad.append(f"at {load:.0%}: sent {sent}, received {recv}, kernel mean {row['kernel']['mean']} us, "
+                           f"expected {e[1]:.0f} within {DELAY_WITHIN:.0%}")
             mesh.append(row)
             t.log(f"{100 * load:.0f}% of a link up (a period of {period_us / 1000:g} ms): {row['msgs_per_s']} msg/s in "
                   f"all (wall {row['wall_msgs_per_s']} msg/s), sent {sent}, received {recv}, "
@@ -115,9 +140,10 @@ def net_checks(t, cfg):
 
         di = t.dur(5, 2)
         limit = min(up_bps, networkmod.rate_bps(link["down"])) / 1e6 * 1448 / 1514
-        t.log(f"== iperf3: 16 flows at once, node i to node i + 16, {di * f:g} s wall; receiver Mbit/s per flow "
-              f"(emulated)")
-        pairs = [(i, i + 16) for i in range(16)]
+        half = len(nodes) // 2
+        t.log(f"== iperf3: {half} flows at once, node i to node i + {half}, {di * f:g} s wall; receiver Mbit/s per "
+              f"flow (emulated)")
+        pairs = [(i, i + half) for i in range(half)]
         srv = {b: emu.spawn(t, b, ["iperf3", "-s", "-1", "-J"], "iperf-srv") for _, b in pairs}
         time.sleep(1)
         cli = {a: emu.spawn(t, a, ["iperf3", "-c", nodes[b]["ip"], "-t", round(di * f), "-J"], "iperf-cli")
@@ -127,6 +153,13 @@ def net_checks(t, cfg):
         mb = [json.loads(res[a])["end"]["sum_received"]["bits_per_second"] / 1e6 * f for a, _ in pairs]
         t.log(f"mean {statistics.mean(mb):.1f}, min {min(mb):.1f}, max {max(mb):.1f} (link limit ~{limit:.1f} for TCP)")
         t.data["iperf3"] = {"pairs": pairs, "mbit": [round(x, 1) for x in mb]}
+        if max(mb) > (1 + RATE_WITHIN) * limit or (f == 1 and min(mb) < (1 - RATE_WITHIN) * limit):
+            bad.append(f"iperf3: flows of {min(mb):.1f} to {max(mb):.1f} Mbit/s, the link's {limit:.1f} within "
+                       f"{RATE_WITHIN:.0%}")
+    t.data["failed"] = bad
+    t.log(f"== {t.name}: " + ("PASS" if not bad else "FAIL: " + "; ".join(bad)))
+    if bad:
+        raise RuntimeError(f"{t.name}: {len(bad)} wrong")
 
 
 def lossless(cfg):
@@ -136,9 +169,9 @@ def lossless(cfg):
 
 def network(t):
     """the network checks on the reference config (emulator/config.py, wan32()) without time dilation, no loss"""
-    net_checks(t, lossless(wan32(dilation=1)))
+    net_checks(t, lossless(wan32(1, t.cpus or CCD0)))
 
 
 def dilation(t):
     """the network checks on the reference config with its time dilation, in emulated time, no loss"""
-    net_checks(t, lossless(wan32()))
+    net_checks(t, lossless(wan32(cpus=t.cpus or CCD0)))

@@ -2,15 +2,15 @@
 import subprocess
 
 from emulator import cgroup, launch
-from emulator.config import wan32
+from emulator.config import CCD0, wan32
 from emulator.host import keyed, parse_list
 from emulator.lifecycle import emulated
 
 
 def isolation(t):
     """every node in its own cgroup and on its CPUs; a node over memory.max is OOM-killed and no
-    other node is; the slice launch sets is the one the process runs with"""
-    with emulated(t, wan32()) as emu:
+    other node is; the slice launch sets is the one the process runs with; RuntimeError if any is not so"""
+    with emulated(t, wan32(cpus=t.cpus or CCD0)) as emu:
         cluster = emu.cluster
         nodes = cluster["nodes"]
         res = emu.run_nodes(t, {n["id"]: ["sh", "-c", "cat /proc/self/cgroup; nproc; "
@@ -55,3 +55,8 @@ def isolation(t):
         t.log("== slice: launch -s -> se.slice: " +
               ", ".join(f"{'default' if s == 0 else f'{s} us'} -> {v} us" for s, v in got.items()))
         t.data["slice_us"] = got
+    wrong = (bad + [f"memory: {t.data['memory']}"] * (rc != 137 or killed != {victim: 1} or alive != 0) +
+             [f"slice: {got}"] * (got[300] != 300 or got[1000] != 1000))
+    t.log("== isolation: " + ("PASS" if not wrong else "FAIL: " + "; ".join(wrong)))
+    if wrong:
+        raise RuntimeError(f"isolation: {len(wrong)} wrong")

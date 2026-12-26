@@ -228,6 +228,24 @@ def write_counts(d, counts):
             f.write(f"{i}\t" + "\t".join(str(c.get(n, "")) for n in names) + "\n")
 
 
+def network_lines(n):
+    """what the run's probe ends saw of the emulated network (experiments/run/readings.py; n: its summary)"""
+    if not n:
+        return []
+    if not n["received"]:
+        return [f"  network readings: {n['ends']} probe ends received nothing"]
+    late, slow = n["oneway_most"], n["wait_most"]
+    return [f"  network readings: {n['ends']} probe ends, one on each thread with nodes, on links like the nodes', a "
+            f"datagram each {n['every_s']:g} s of the host's clock; {n['received']} received, in {n['silent']} of "
+            f"{n['seconds']} of an end's seconds none",
+            f"    one way to the kernel's receive: {n['oneway_ms']:.3f} ms on average (the link gives "
+            f"{n['expected_ms']:.3f}), at most {late['ms']:.3f} ms (at {late['at']:.1f} s in the logs, to CPU "
+            f"{late['cpu']})",
+            f"    from there to the probe's own receive (its wait for its thread, the host's clock): "
+            f"{n['wait_us']:.0f} us on average, at most {slow['ms']:.3f} ms (at {slow['at']:.1f} s, CPU {slow['cpu']})",
+            "    a second at a time in probe<k>.log and softirqs.tsv (probes.tsv: the ends)"]
+
+
 def report(a, d, prompts, want, seen):
     """The summary's report lines and the verdict: every request's tokens against the reference, no node
     WRONG, none ended by itself, every fault happened, nothing held of the requests once they are done (let_go()); then
@@ -272,6 +290,14 @@ def report(a, d, prompts, want, seen):
         lines.append(f"  nodes that ended by themselves: {crashed} (see their logs)")
     if seen.get("oom"):
         lines.append(f"  nodes killed for memory (their cgroup's oom_kill): {seen['oom']}")
+    if seen.get("container_oom"):
+        ok = False
+        lines.append(f"  the container itself was out of memory {seen['container_oom']} time(s) while the run went "
+                     f"(its own limit, shared with what else runs in it): the kernel kills the run's processes "
+                     f"first, and what the run measured does not count")
+    if seen.get("tasks"):
+        lines.append(f"  a node's processes and threads at once: at most {seen['tasks']} (its cgroup's pids.peak)")
+    lines += network_lines(seen.get("network"))
     if seen.get("unanswered"):
         lines.append(f"  nodes that did not write their counts when asked at the end (theirs below are older): "
                      f"{fmt_list(seen['unanswered'])}")

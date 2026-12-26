@@ -9,7 +9,13 @@ simulator's network (simulator/cluster/fake_network.h).
 Each end of a pair has one netem qdisc. The link's "shaping" is the configured link dilated (dilate()): its delay there
 is netem's, the configured delay and the jitter's mean, and its jitter netem's spread about it (netem draws a delay
 uniformly from delay - jitter to delay + jitter: the configured delay plus 0 to twice the mean, the simulator's draw).
-With a rate netem sends a link's packets in order, jitter and all: a packet does not leave before the one ahead of it.
+With a rate netem sends a link's packets in order, jitter and all: it draws a packet's delay first, and the packet does
+not leave before the one queued ahead of it has, whoever each is for (netem_times()). The simulator's network sends
+them the other way round: a packet leaves the link up after the one before it, then crosses on its own, kept behind
+only those of its own path (model_times()). Packets that never wait cross alike under both. Of a burst a node sends at
+once, the time until all of it is across has the same distribution under both (netem's with the draws in one order is
+the simulator's with them reversed); one packet of it crosses, under netem, up to the jitter's range (twice its mean)
+later than under the simulator, and never outside the range either gives it.
 Loss in runs (burst over 1) is netem's Gilbert model (gemodel): from the good state, which loses none, into the bad,
 which loses all, at loss / (1 - loss) / burst a packet, back at 1 / burst, as the simulator draws it.
 
@@ -83,6 +89,46 @@ def dilate(link, f):
                    "jitter": f"{jitter * f:.1f}us",
                    "loss": link["loss"], "burst": link["burst"]},
             "down": {"rate": f"{rate_bps(link['down']) / f:.0f}bit"}}
+
+
+def netem_times(packets, rate_bps):
+    """When each packet has crossed a link up as netem shapes it with a rate (sch_netem.c, netem_enqueue).
+    packets: [(sent, the delay drawn, bytes, to)] in the order sent, times in seconds."""
+    out, last = [], 0.0
+    for sent, delay, size, _ in packets:
+        last = max(sent + delay, last) + size * 8 / rate_bps
+        out.append(last)
+    return out
+
+
+def netem_mean_crossed(sizes, delay, spread, rate_bps, steps=4000):
+    """The mean time (s) after which the last of the packets handed to a quiet link up at once (a datagram's frames)
+    has crossed it, as netem_times() gives it, a delay drawn for each evenly within spread of delay: the last has
+    crossed at the latest, over the packets, of a packet's delay and the bytes from it on going out one after
+    another. So a datagram of several frames takes longer than one delay and its bytes: it waits for the latest of
+    its frames' delays."""
+    after = [sum(sizes[j:]) * 8 / rate_bps for j in range(len(sizes))]
+    lo, hi = delay - spread, delay + spread
+    least = lo + after[0]
+    if hi <= lo:
+        return least
+    h, over = (hi - lo) / steps, 0.0
+    for k in range(steps):                  # the integral of the chance that it has not crossed yet
+        x, under = least + (k + 0.5) * h, 1.0
+        for a in after:
+            under *= min(1.0, (x - a - lo) / (hi - lo))
+        over += 1 - under
+    return least + over * h
+
+
+def model_times(packets, rate_bps):
+    """The same packets as the simulator's network sends them (simulator/network/network.cpp, send)."""
+    out, up, path = [], 0.0, {}
+    for sent, delay, size, to in packets:
+        up = max(up, sent) + size * 8 / rate_bps
+        path[to] = max(up + delay, path.get(to, 0.0))
+        out.append(path[to])
+    return out
 
 
 def loss_args(up):

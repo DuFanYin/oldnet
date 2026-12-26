@@ -2,13 +2,14 @@
 leave as they are, byte for byte (tests/check.sh's emu step compares them with a base): what it lays out for the
 configs the code makes, on two made-up hosts; what it does to the kernel bringing some of them up and down (every ip
 and tc batch, every write under /sys, the other commands, the burners' command lines, the state files) and taking a
-bring-up that fails back down; each node's launch command line; the configs' TOML; what its command line prints;
-experiments.run's placement and plan files; the noise lines.
+bring-up that fails back down; each node's launch command line; the configs' TOML; a cut's lines; what its command
+line prints; experiments.run's placement and plan files; the noise lines.
 
 Needs no root and touches nothing of the system: the kernel is a recorder at the boundary of processes and files
-(subprocess, and pathlib's paths under /sys/fs/cgroup, /sys/fs/resctrl, /sys/devices/system/cpu, runs/emulator-up and
-build/, which go to a directory of its own). Nothing in the emulator's code is there for it. The emulator's names it
-calls are in one place below (EMULATOR), so that the same program runs on the code before a rewrite and after it.
+(subprocess, and pathlib's paths under /sys/fs/cgroup, /sys/fs/resctrl, /sys/devices/system/cpu, runs/emulator-up,
+build/ and the nodes' storages' directory, which go to a directory of its own). Nothing in the emulator's code is
+there for it. The emulator's names it calls are in one place below (EMULATOR), so that the same program runs on the
+code before a rewrite and after it.
 """
 import contextlib
 import io
@@ -32,7 +33,7 @@ sys.path.insert(0, str(ROOT))
 
 def EMULATOR():
     from emulator import __main__ as cli_main
-    from emulator import config, launch, lifecycle, noise, record, signals
+    from emulator import config, launch, lifecycle, network, noise, record, signals
     from emulator.host import parse_list
     from emulator.validate import scale
     return {
@@ -46,6 +47,7 @@ def EMULATOR():
         "refused": lifecycle.RefusedError,
         "up": lambda out, cfg, say: lifecycle.emulated(record.ExperimentRecord(out), cfg, log=say),
         "argv": launch.argv,
+        "cut_lines": network.cut_lines,
         "main": cli_main.main,
         "select": cli_main.select,
         "noise_lines": noise.noise_lines,
@@ -59,6 +61,7 @@ def EMULATOR():
 HOSTS = {"ccd0": ("0-7,32-39", 128 << 30), "all": ("0-63", None)}
 CG, RESCTRL, CPU_SYS = Path("/sys/fs/cgroup"), Path("/sys/fs/resctrl"), Path("/sys/devices/system/cpu")
 KERNEL = (CG, RESCTRL)
+STORAGES = Path("/run/oldnet-storages")      # where the made-up runs' nodes' storages are mounted
 REAL_RUN, REAL_POPEN = subprocess.run, subprocess.Popen     # model-info --device (the device's and the network's
                                                             # numbers) runs as it is
 
@@ -70,7 +73,8 @@ class Kernel:
     def __init__(self, tmp, host):
         self.tmp = Path(tmp)
         self.roots = {CG: self.tmp / "cg", RESCTRL: self.tmp / "resctrl", CPU_SYS: self.tmp / "cpu",
-                      ROOT / "runs" / "emulator-up": self.tmp / "state", ROOT / "build": self.tmp / "build"}
+                      ROOT / "runs" / "emulator-up": self.tmp / "state", ROOT / "build": self.tmp / "build",
+                      STORAGES: self.tmp / "storages"}
         cpus, mem = HOSTS[host]
         for c in range(64):
             d = self.roots[CPU_SYS] / f"cpu{c}"
@@ -92,7 +96,7 @@ class Kernel:
         (self.roots[ROOT / "runs" / "emulator-up"]).mkdir()
         self.lock = threading.Lock()
         self.sys, self.calls, self.batches = [], [], {}
-        self.ns, self.devs = set(), {}
+        self.ns, self.devs, self.mounts = set(), {}, set()
         self.fail_ns, self.pid = None, 1000
 
     # paths
@@ -138,10 +142,17 @@ class Kernel:
             elif cmd[:3] == ["ip", "netns", "exec"] and cmd[4] == "cat":
                 self.calls.append(" ".join(cmd))
                 out = "0\n" if cmd[5].endswith("/rp_filter") else "1\n"     # as netns.ROUTER_SYSCTL sets them
+            elif cmd[0] == "findmnt":
+                out = "".join(t + "\n" for t in sorted(self.mounts))
+            elif cmd[0] == "umount":
+                self.calls.append(" ".join(cmd))
+                self.mounts.discard(cmd[-1])
             elif cmd[:3] == ["ip", "netns", "exec"] or cmd[0] == "mount":
                 self.calls.append(" ".join(cmd))
                 if cmd[0] == "mount" and "resctrl" in cmd:
                     (self.roots[RESCTRL] / "info").mkdir(exist_ok=True)
+                if cmd[0] == "mount" and "tmpfs" in cmd:
+                    self.mounts.add(cmd[-1])
             elif cmd[0] == "git":
                 out = "abcdef0\n"
             else:
@@ -168,6 +179,9 @@ class Kernel:
         with self.lock:
             self.pid += 1
             self.calls.append("popen " + " ".join(cmd))
+            if "emulator.watch" in cmd:     # the watchdog: ready at once, and gone when its stdin is closed
+                return mock.Mock(pid=self.pid, stdout=io.BytesIO(b"ready\n"), stdin=mock.Mock(),
+                                 wait=lambda timeout=None: 0)
             if "-c" in cmd:
                 procs = self.roots[CG] / Path(cmd[cmd.index("-c") + 1]).relative_to(CG) / "cgroup.procs"
                 procs.write_text(procs.read_text() + f"{self.pid}\n")
@@ -219,7 +233,7 @@ class Kernel:
         """s with the made-up directories named as the paths they stand for, and the times taken out"""
         for k, v in self.roots.items():
             s = s.replace(str(v), str(k))
-        s = s.replace(str(self.tmp), "<tmp>").replace(str(ROOT), "<root>")
+        s = s.replace(sys.executable, "<python>").replace(str(self.tmp), "<tmp>").replace(str(ROOT), "<root>")
         return re.sub(r"\d+\.\d\d s", "T s", s)
 
 
@@ -255,6 +269,8 @@ def configs(E):
     out["burn14"] = nc("burn14", 14, {"cpu": 1, "memory": "200M"}, "1-7,33-39", "spread", burn=True)
     out["lossy"] = nc("lossy", 4, {"cpu": 1, "memory": "200M"}, dilation=2,
                       network={"loss": "1%", "burst": 4, "up": "10mbit"})
+    out["stored"] = nc("stored", 6, {"cpu": 1, "memory": "200M"}, "1-3,33-35", "spread", burn=True,
+                       storage={"dir": str(STORAGES / "run"), "each": "8M"})
     return out
 
 
@@ -328,7 +344,7 @@ def updown(E, out):
     n3 fails, taken down again"""
     cfgs = configs(E)
     for name, fail in (("wan32", None), ("resctrl30", None), ("cpu-quota-2", None), ("burn14", None),
-                       ("lossy", None), ("wan32", "n3")):
+                       ("lossy", None), ("stored", None), ("wan32", "n3")):
         d = out / "updown" / (name + (f"-fails-in-{fail}" if fail else ""))
         d.mkdir(parents=True)
         with tempfile.TemporaryDirectory() as tmp:
@@ -367,6 +383,20 @@ def updown(E, out):
                         st.pop(key, None)
                     text = dump(st)
                 (d / f).write_text(k.text(text))
+
+
+def cuts(E, out):
+    """the lines that begin and end a cut, in the router's namespace: two sides, one way, and two cuts at once"""
+    with tempfile.TemporaryDirectory() as tmp:
+        k = Kernel(tmp, "ccd0")
+        with k.patched():
+            cluster = E["layout"](configs(E)["wan32"])
+    text = []
+    for no, a, b, oneway in ((0, [0, 1], [2, 3], False), (1, [5], [6, 7, 8], True),
+                             (2, [0], list(range(1, 32)), False)):
+        begin, end = E["cut_lines"](cluster, no, a, b, oneway)
+        text += [f"== cut {no}: {a} {'to' if oneway else 'from'} {b}", *begin, "-- ends", *end]
+    (out / "cuts.txt").write_text("\n".join(text) + "\n")
 
 
 def command_line(E, out):
@@ -437,12 +467,13 @@ def experiments_run(E, out):
             for name, args in runs.items():
                 a = cli.options(args, checking=False)
                 if a.emulate and a.cpus:
-                    cfg, most = emulation_config(a, ccd_and_core_of(E["parse_list"](a.cpus)))
+                    cfg, most, ends = emulation_config(a, ccd_and_core_of(E["parse_list"](a.cpus)))
                     (d / f"{name}.toml").write_text(E["to_toml"](cfg))
                     cluster = E["layout"](cfg)
                     (d / f"{name}.json").write_text(dump(cluster))
                     text = [f"most on a thread {most}"]
                     text += [f"process {p} node {p} thread {x['cpus']}" for p, x in enumerate(cluster["nodes"][:a.N])]
+                    text += [f"probe end {k} node {p} thread {cluster['nodes'][p]['cpus']}" for k, p in enumerate(ends)]
                     (d / f"{name}.placed").write_text("\n".join(text) + "\n")
                 place_ = mock.Mock(pad=cli.cpu_lines(a.device) if a.emulate else [],
                                    ip=lambda i: f"10.1.{i // 128}.{2 * (i % 128) + 1}")
@@ -470,7 +501,7 @@ def main():
         shutil.rmtree(out)
     out.mkdir(parents=True)
     E = EMULATOR()
-    for step in (layouts, updown, command_line, experiments_run, noise):
+    for step in (layouts, updown, cuts, command_line, experiments_run, noise):
         step(E, out)
     print(f"{sum(1 for p in out.rglob('*') if p.is_file())} files in {out}")
 

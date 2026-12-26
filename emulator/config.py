@@ -1,6 +1,7 @@
 """Configs and the layout they make, pure: a config (a dict, the TOML's shape) and the host's facts (emulator/host.py)
 make the emulated cluster (build()): every node's name, CPUs, memory, address and resctrl group, every link's ends and
-shaping (emulator/network.py), the resctrl groups, the burners' CPUs. The one place that says how nodes are laid onto
+shaping (emulator/network.py), the resctrl groups, the burners' CPUs, the nodes' storage (emulator/storage.py). The
+one place that says how nodes are laid onto
 CPUs, what the emulator's cgroups and resctrl groups are named and how they are told from others', and the configs the
 code makes (nodes_config(); wan32(), the reference config), with the TOML that records one next to its results.
 
@@ -158,7 +159,7 @@ def rdt_groups(nodes, cpu_info, profile, dilation):
 def build(cfg, limits, cpu_info, link):
     """limits: {"cpus": [allowed logical CPUs], "memory": bytes or None}; cpu_info: emulator.host.ccd_and_core_of() for
     those CPUs; link: the system's (emulator.system_link()), a node's unless the config gives its own."""
-    unknown = set(cfg) - {"name", "nodes", "profiles", "network", "cpu", "emulation"}
+    unknown = set(cfg) - {"name", "nodes", "profiles", "network", "cpu", "emulation", "storage"}
     if unknown:
         raise ConfigError(f"unknown sections {sorted(unknown)}")
     name = cfg.get("name")
@@ -199,7 +200,15 @@ def build(cfg, limits, cpu_info, link):
     if each is None and count * share > len(want):
         raise ConfigError(f"{count} nodes need {float(count * share):g} CPUs, but only "
                           f"{len(want)} are available ({fmt_list(want)})")
-    total_mem = count * mem
+    # storage (emulator/storage.py): a memory file system a node, its pages the node's cgroup's
+    storage = cfg.get("storage")
+    if storage is not None:
+        if not isinstance(storage, dict) or set(storage) != {"dir", "each"}:
+            raise ConfigError("storage: dir, where the nodes' storages are mounted, and each, the size of one")
+        if not isinstance(storage["dir"], str) or not storage["dir"].startswith("/"):
+            raise ConfigError(f"storage.dir: {storage['dir']!r}, expected an absolute path")
+        storage = {"dir": storage["dir"].rstrip("/"), "each": _size(storage["each"], "storage.each")}
+    total_mem = count * (mem + (storage["each"] if storage else 0))
     if limits.get("memory") and total_mem > limits["memory"]:
         raise ConfigError(f"{count} nodes need {total_mem >> 20} MiB, more than the "
                           f"container's {limits['memory'] >> 20} MiB")
@@ -271,7 +280,7 @@ def build(cfg, limits, cpu_info, link):
             "cpus": fmt_list(placed[i]),
             "share": float(shares[i]),
             "memory": mem,
-        })
+        } | ({"storage": f"{storage['dir']}/{node_name(i)}"} if storage else {}))
 
     try:
         graph = network.build(nodes)
@@ -293,7 +302,7 @@ def build(cfg, limits, cpu_info, link):
         "cpu": {"mode": mode, "placement": placement, "cpus": fmt_list(want),
                 "slice_us": slice_us, "period_us": period_us},
         "nodes": nodes,
-    }
+    } | ({"storage": storage} if storage else {})
 
 
 # ---- the configs the code makes, and the TOML that records one
@@ -329,12 +338,13 @@ def to_toml(cfg):
 
 
 def nodes_config(name, count, profile, cpus=CCD0, placement="ccd", mode="pin", slice=None, dilation=1, rdt=False,
-                 burn=False, network=None, cpus_each=None):
+                 burn=False, network=None, cpus_each=None, storage=None):
     """A config of count nodes of profile (a built-in one's name, or its own: {"cpu": a share of a CPU, "memory": e.g.
     "512M", "mem_bw": GB/s}) on cpus, laid out by placement (or node i on the CPUs cpus_each[i]); CPUs pinned or shared
     by quota (mode), the scheduler's slice (None: DEFAULT_SLICE), the time dilated, the memory bandwidth capped by
     resctrl at the profile's / dilation (rdt), a burner on each node's CPU (burn); the system's network, with what
-    network gives instead ({"delay": "0ms", "loss": "1%"}, ...)."""
+    network gives instead ({"delay": "0ms", "loss": "1%"}, ...); a storage each with storage ({"dir": where they are
+    mounted, "each": the size of one, e.g. "16M"}: a memory file system, emulator/storage.py)."""
     nodes = {"count": count, "profile": profile if isinstance(profile, str) else "node", "cpus": cpus}
     nodes |= {"placement": placement} if cpus_each is None else {"cpus_each": list(cpus_each)}
     cfg = {"name": name, "nodes": nodes}
@@ -344,12 +354,14 @@ def nodes_config(name, count, profile, cpus=CCD0, placement="ccd", mode="pin", s
     cfg["emulation"] = {"dilation": dilation, "rdt": rdt, "burn": burn}
     if network:
         cfg["network"] = dict(network)
+    if storage:
+        cfg["storage"] = dict(storage)
     return cfg
 
 
-def wan32(dilation=WAN32_DILATION):
+def wan32(dilation=WAN32_DILATION, cpus=CCD0):
     """The emulator's reference config: 32 pi5 nodes (half a CPU each, two per thread) on CCD 0, on the system's
     network, at its time dilation unless another is given (named for it then). What `emulator check` and `up` take
-    without a config, and the emulator's own checks (emulator.validate)."""
+    without a config, and the emulator's own checks (emulator.validate), which may put it on other CPUs."""
     return nodes_config("wan32" if dilation == WAN32_DILATION else f"wan32-d{dilation:g}".replace(".", "p"), 32, "pi5",
-                        dilation=dilation)
+                        cpus, dilation=dilation)

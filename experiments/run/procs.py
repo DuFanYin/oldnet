@@ -13,7 +13,7 @@ import threading
 import time
 from contextlib import contextmanager, nullcontext
 
-from emulator.host import fmt_list, keyed, parse_list
+from emulator.host import CG, fmt_list, keyed, parse_list
 from emulator.signals import held
 from experiments import no_core
 from experiments.run import BASE_PORT, MIB, REQUESTER_PORT_OFFSET, RUNS, faults
@@ -218,9 +218,10 @@ class LocalLauncher:
 class EmulatedLauncher:
     """the emulator: process i (the requesters after the nodes) in the namespace and cgroup of the emulator's node i"""
 
-    def __init__(self, emu, pad):
+    def __init__(self, emu, pad, probes):
         from emulator import cgroup
         self.emu, self.cluster, self.pad = emu, emu.cluster, pad
+        self.probes = probes    # the emulator's nodes that are the readings' probe ends (emulation_config())
         self.cg = cgroup.NODES
 
     def at(self, i):
@@ -245,15 +246,20 @@ class EmulatedLauncher:
 def emulation_config(a, core_of):
     """The emulator's config for the run's processes (the nodes, then the requesters), each an emulator node on the
     thread place() gives it, of a.cpus (core_of: their {cpu: (ccd, core)}), its memory the node's, the run's network,
-    the time dilated, a burner on each thread, no resctrl group (the padding charges the device's memory); and the most
-    nodes of one stage on a thread"""
+    the time dilated, a burner on each thread, no resctrl group (the padding charges the device's memory); after them
+    one more emulator node on each thread that has nodes, a probe end of the run's network readings
+    (experiments/run/readings.py), on a link like theirs. Returns it, the most nodes of one stage on a thread, and
+    the probe ends (the emulator's nodes' numbers). Their storage is place_of()'s to add: it is the run's
+    directory's."""
     from emulator import config as configmod
     from experiments.run.cli import node_memory
     thread, most = place(configmod.order(parse_list(a.cpus), core_of, "spread"), a.N, a.stages * a.P, a.P,
                          len(a.prompt))
-    cfg = configmod.nodes_config(f"run{a.N}", len(thread), {"memory": f"{math.ceil(node_memory(a))}M"}, a.cpus,
-                                 dilation=a.dilation, burn=True, network=network_of(a), cpus_each=map(str, thread))
-    return cfg, most
+    ends = list(dict.fromkeys(thread[:a.N]))
+    cfg = configmod.nodes_config(f"run{a.N}", len(thread) + len(ends), {"memory": f"{math.ceil(node_memory(a))}M"},
+                                 a.cpus, dilation=a.dilation, burn=True, network=network_of(a),
+                                 cpus_each=map(str, [*thread, *ends]))
+    return cfg, most, list(range(len(thread), len(thread) + len(ends)))
 
 
 @contextmanager
@@ -264,12 +270,16 @@ def place_of(a, d, rec, plan):
         yield LocalLauncher()
         return
     from emulator import host, lifecycle
+    from emulator.validate.common import need_probes
     from experiments.run.cli import cpu_lines, device_of
-    cfg, most = emulation_config(a, host.ccd_and_core_of(parse_list(a.cpus)))
+    cfg, most, probes = emulation_config(a, host.ccd_and_core_of(parse_list(a.cpus)))
+    # a node's storage, <the plan's dir>/n<i> (DiskStorage), is a memory file system of the emulator's there
+    cfg["storage"] = {"dir": str(d), "each": f"{math.ceil(a.node_storage * 1024)}K"}
     try:        # laid out before the calibration, which takes a while
         lifecycle.layout(cfg, f"experiments.run: the emulator: {cfg['name']}")
     except lifecycle.RefusedError as e:
         raise SystemExit(str(e)) from e
+    need_probes()       # the readings' probe
     threads = len(set(cfg["nodes"]["cpus_each"]))
     lines = [f"  placement: a stage's nodes spread over the threads, at most {most} on one; a burner on each of "
              f"{threads} threads"]
@@ -286,7 +296,7 @@ def place_of(a, d, rec, plan):
             {"link": cluster["link"],
              "nodes": [{k: x[k] for k in ("id", "ns", "ip", "cpus")} for x in cluster["nodes"]]},
             indent=1))
-        yield EmulatedLauncher(emu, pad + costs)
+        yield EmulatedLauncher(emu, pad + costs, probes)
 
 
 def work_said(a):
@@ -479,12 +489,31 @@ class Run:
         return [i for i, cg in cgs.items() if cg and keyed(cg / "memory.events").get("oom_kill")]
 
 
+def most_tasks(r):
+    """the most processes and threads a node's cgroup had at once since it was made (pids.peak), over the nodes"""
+    most = 0
+    for i in r.nodes:
+        try:
+            most = max(most, int((r.place.cgroup(i) / "pids.peak").read_text()))
+        except (OSError, ValueError):
+            pass
+    return most
+
+
+def container_out_of_memory():
+    """how often the container, at its own limit, was about to fail an allocation (its cgroup's memory.events.local:
+    not a node's cgroup at the node's limit). The kernel then kills what the emulator started before anything else in
+    the container (launch.c)"""
+    return keyed(CG / "memory.events.local").get("oom", 0)
+
+
 def run(a, r, prompts, rec):
     """The run: the nodes started, the requesters once every node is ready (those of --start at their time), the
     faults when due; every process killed at the end however it ends. What it saw, for report() (as seen.json
     keeps it); its lines go to rec."""
     where = f"emulated {a.emulate}" if a.emulate else "on this host"
     rec.log(f"experiments.run: {a.stages} x {a.P} shards, {a.N} nodes {where}, {len(prompts)} request(s): {r.dir}")
+    out_of_memory = container_out_of_memory() if a.emulate else 0
     for i in range(a.N):
         r.start_node(i)
     try:
@@ -492,10 +521,12 @@ def run(a, r, prompts, rec):
         rec.log(f"  every node ready after {took:.1f} s")
         if a.emulate:
             from emulator.noise import HostNoise
+            from experiments.run.readings import NetworkReadings
             noise = HostNoise(rec.noise, r.place.emu.cluster, "requests")
+            readings = NetworkReadings(r)
         else:
-            noise = nullcontext()
-        with MemoryWatch(r) as mem, noise:
+            noise, readings = nullcontext(), nullcontext()
+        with MemoryWatch(r) as mem, noise, readings:
             def start_requester(k):
                 """request k's requester: process N + k (the emulator's node it runs in), its protocol's endpoint N + k
                 (protocol/base/layout.h)"""
@@ -537,9 +568,12 @@ def run(a, r, prompts, rec):
         left, unanswered = r.let_go(wait or 0, but=for_good)
         crashed = r.ended_by_themselves()
         oom = r.oom_killed() if a.emulate else []
+        out_of_memory = container_out_of_memory() - out_of_memory if a.emulate else 0
+        tasks = most_tasks(r) if a.emulate else 0
     finally:
         r.stop_all()
     return {"took": took, "pending": [list(f) for f in pending], "crashed": crashed, "oom": oom,
-            "unanswered": unanswered, "left": left, "started": [[i, k] for i, k in sorted(r.started.items())],
-            "memory": mem.state()}
+            "container_oom": out_of_memory, "tasks": tasks, "unanswered": unanswered, "left": left,
+            "started": [[i, k] for i, k in sorted(r.started.items())], "memory": mem.state(),
+            "network": readings.summary() if a.emulate else None}
 

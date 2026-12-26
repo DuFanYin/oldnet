@@ -9,10 +9,13 @@
 //   kernel: kernel receive timestamp (SO_TIMESTAMPNS, realtime) - send realtime
 //   app:    monotonic time when recvmsg returned           - send monotonic
 // so app - kernel is how long the receiving node waited for the CPU.
-// Prints one JSON line.
+// After its last message it goes on receiving for --linger-us (the others' last are on their way), and prints one
+// JSON line. With --series-ms it also prints a line each so many ms of what came since the last: the mark on
+// CLOCK_MONOTONIC (ns), the messages, the mean and the greatest of kernel (us), the mean and the greatest of
+// app - kernel (us).
 //
 // usage: latency --hosts <hosts.tsv> --self <id> [--size 4096] [--period-us 10000]
-//               [--port 9000] [--start <ns>] [--dur <s>]
+//               [--port 9000] [--start <ns>] [--dur <s>] [--linger-us 300000] [--series-ms 0]
 #include "common.h"
 #include <arpa/inet.h>
 #include <poll.h>
@@ -56,7 +59,23 @@ static void read_hosts(const char *path, int port)
 struct stats {
 	uint64_t recv, bad;
 	struct hist kernel, app;
+	uint64_t every, next, n;		// --series-ms (ns; 0: none), the next mark, what came since the last
+	int64_t k_sum, k_max, w_sum, w_max;	// of those: kernel, and app - kernel (the wait for the CPU), ns
 };
+
+// the series' lines for the marks that are past
+static void series(struct stats *st, uint64_t now)
+{
+	while (st->every && now >= st->next) {
+		printf("%llu %llu %.1f %.1f %.1f %.1f\n", (unsigned long long)st->next, (unsigned long long)st->n,
+		       st->n ? st->k_sum / 1e3 / st->n : 0.0, st->n ? st->k_max / 1e3 : 0.0,
+		       st->n ? st->w_sum / 1e3 / st->n : 0.0, st->n ? st->w_max / 1e3 : 0.0);
+		st->n = 0;
+		st->k_sum = st->w_sum = 0;
+		st->k_max = st->w_max = INT64_MIN;
+		st->next += st->every;
+	}
+}
 
 static void drain(int fd, struct stats *st, char *buf, size_t size)
 {
@@ -90,6 +109,17 @@ static void drain(int fd, struct stats *st, char *buf, size_t size)
 		hist_add(&st->app, (int64_t)(mono - m->mono));
 		if (kreal)
 			hist_add(&st->kernel, (int64_t)(kreal - m->real));
+		if (kreal && st->every) {
+			int64_t k = (int64_t)(kreal - m->real), w = (int64_t)(mono - m->mono) - k;
+
+			st->n++;
+			st->k_sum += k;
+			st->w_sum += w;
+			if (k > st->k_max)
+				st->k_max = k;
+			if (w > st->w_max)
+				st->w_max = w;
+		}
 	}
 }
 
@@ -101,9 +131,11 @@ static void serve_until(int fd, uint64_t t, struct stats *st, char *buf, size_t 
 	for (;;) {
 		uint64_t now = mono_ns();
 
+		series(st, now);
 		if (now >= t)
 			return;
-		struct timespec to = { .tv_sec = (t - now) / 1000000000ull, .tv_nsec = (t - now) % 1000000000ull };
+		uint64_t till = st->every && st->next < t ? st->next : t;
+		struct timespec to = { .tv_sec = (till - now) / 1000000000ull, .tv_nsec = (till - now) % 1000000000ull };
 		if (ppoll(&p, 1, &to, NULL) > 0)
 			drain(fd, st, buf, size);
 	}
@@ -114,11 +146,12 @@ int main(int argc, char **argv)
 	static const struct option opts[] = {
 		{ "hosts", required_argument, 0, 'h' }, { "self", required_argument, 0, 'i' },
 		{ "size", required_argument, 0, 'z' }, { "period-us", required_argument, 0, 'p' },
-		{ "port", required_argument, 0, 'P' }, TIMING_OPTS, { 0 }
+		{ "port", required_argument, 0, 'P' }, { "linger-us", required_argument, 0, 'l' },
+		{ "series-ms", required_argument, 0, 's' }, TIMING_OPTS, { 0 }
 	};
 	struct timing t = { .dur = 10000000000ull };
 	const char *hosts = NULL;
-	long self = -1, size = 4096, period_us = 10000, port = 9000;
+	long self = -1, size = 4096, period_us = 10000, port = 9000, linger_us = 300000, series_ms = 0;
 	int c;
 
 	while ((c = getopt_long(argc, argv, "", opts, NULL)) != -1) {
@@ -130,13 +163,16 @@ int main(int argc, char **argv)
 		case 'z': size = strtol(optarg, NULL, 10); break;
 		case 'p': period_us = strtol(optarg, NULL, 10); break;
 		case 'P': port = strtol(optarg, NULL, 10); break;
+		case 'l': linger_us = strtol(optarg, NULL, 10); break;
+		case 's': series_ms = strtol(optarg, NULL, 10); break;
 		default:
 			fprintf(stderr, "usage: latency --hosts FILE --self ID [--size B] [--period-us N] [--port N] "
-				"[--start NS] [--dur S]\n");
+				"[--start NS] [--dur S] [--linger-us N] [--series-ms N]\n");
 			return 2;
 		}
 	}
-	if (!hosts || self < 0 || size < (long)sizeof(struct msg) || size > 65000 || period_us < 1) {
+	if (!hosts || self < 0 || size < (long)sizeof(struct msg) || size > 65000 || period_us < 1 || linger_us < 0 ||
+	    series_ms < 0) {
 		fprintf(stderr, "latency: need --hosts and --self; --size from %zu to 65000\n", sizeof(struct msg));
 		return 2;
 	}
@@ -165,6 +201,12 @@ int main(int argc, char **argv)
 	uint64_t sent = 0, send_err = 0, slot = period_us * 1000 / (n_nodes - 1);
 
 	timing_wait(&t);
+	if (series_ms) {
+		st.every = series_ms * 1000000ull;
+		st.next = t.start + st.every;
+		st.k_max = st.w_max = INT64_MIN;
+		setvbuf(stdout, NULL, _IOLBF, 0);
+	}
 	uint64_t end = t.start + t.dur;
 	for (uint64_t r = 0;; r++) {
 		uint64_t base = t.start + r * period_us * 1000;
@@ -185,7 +227,8 @@ int main(int argc, char **argv)
 				send_err++;
 		}
 	}
-	serve_until(fd, end + 300000000ull, &st, buf, 65536);	// let the last messages arrive
+	// the others' last messages: a round begun before the end goes on past it, so from now, not from the end
+	serve_until(fd, mono_ns() + linger_us * 1000ull, &st, buf, 65536);
 
 	printf("{\"self\": %ld, \"nodes\": %d, \"size\": %ld, \"period_us\": %ld, \"sent\": %llu, "
 	       "\"send_err\": %llu, \"recv\": %llu, \"bad\": %llu, \"late_us\": %ld, ",
