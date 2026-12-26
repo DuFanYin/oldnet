@@ -128,6 +128,16 @@ struct Run {
 		int stage = -1;
 		int32_t from = 0;
 	} filled;
+	// The recipes of the steps it asks for next and of those it fills its log with (Lane::recipe), each worked out once
+	// of the shard it is on, what is loaded there and what its storage holds: as one of these is other, again. A step
+	// takes its own as it begins
+	struct Recipes {
+		int32_t shard = -1;
+		uint32_t epoch = 0;	// Residence::epoch
+		uint64_t stored = 0;	// Residence::stored_changes
+		std::map<int32_t, Recipe> of;	// by step
+	};
+	mutable Recipes recipes;
 	KvCache kv;
 	Run(const RunId &id, uint32_t version) : id(id), kv(version) {}
 };
@@ -199,7 +209,8 @@ struct Lane {
 	// the log's reaches are moved on to it (Log::to): the lane's own state is as it was
 	LogTo log_to() const;
 	AllreduceBytes round_bytes(int sg, uint8_t j, int32_t i) const;	// stage sg's partial sums of all-reduce j of step i
-	Recipe recipe(int32_t i) const;	// of step i of the lane's request on its shard (Graph::recipe)
+	int32_t filled_from() const { return run->filled.stage == stage() ? run->filled.from : 0; }
+	const Recipe &recipe(int32_t i) const;	// of step i of the lane's request on its shard (Graph::recipe), kept (Run::Recipes)
 	std::vector<int32_t> step_tokens(int32_t i) const;
 	bool rows_tokens(int g, int32_t i, std::vector<int32_t> &out, std::vector<int32_t> *missing) const;
 	// the compute side's answers, each of the lane's run as it is still (who gives them judges that by what they

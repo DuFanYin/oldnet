@@ -77,6 +77,7 @@ struct Owner {
 	virtual void put(const Name &n, std::vector<char> &&bytes) = 0;	// ... and the value is whole
 	virtual Reading reading() const = 0;
 	virtual const Far *far() const { return nullptr; }	// of its request: how far each node's log is (none: of no request)
+	virtual int32_t request_said() const { return -1; }	// a node heard to say it has the owner's request (-1: none)
 	// the bytes of the values it holds whole and of what comes of them in pieces
 	virtual uint64_t held_bytes() const { return in.held_bytes(); }
 	virtual std::string waits(uint64_t now) const { return in.waits(now); }	// what it waits for, on a line

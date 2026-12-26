@@ -93,6 +93,12 @@ void Log::put(const Name &n, std::shared_ptr<const std::vector<char>> bytes, Nod
 	reach(n).put(n);
 }
 
+bool Log::first_of(const Name &n) const
+{
+	const Reach *r = reach(n);
+	return !r || r->empty();
+}
+
 void Log::wrote(const Name &n)
 {
 	const auto it = putting_.find(n);
@@ -159,8 +165,16 @@ void Logs::found(const std::vector<StoredLog> &stored)
 Log &Logs::of(const LogId &id)
 {
 	Log &log = logs_.try_emplace(id, id).first->second;
+	changes_ += log.last_used != uses_ || uses_ == 0;
 	log.last_used = ++uses_;
 	return log;
+}
+
+void Logs::put(const LogId &id, const Name &n, std::shared_ptr<const std::vector<char>> bytes, NodeStorage &store)
+{
+	Log &log = of(id);
+	changes_ += log.first_of(n);
+	log.put(n, std::move(bytes), store);
 }
 
 std::vector<const Log *> Logs::latest() const
@@ -186,6 +200,7 @@ void Logs::over(const RequestId &r, NodeStorage &store)
 		it->second.drop(store);
 		it = logs_.erase(it);
 		losses_++;
+		changes_++;
 	}
 }
 

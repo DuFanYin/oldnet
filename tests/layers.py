@@ -37,11 +37,11 @@ MAY = {
     # the model's costs are the planning's data of it (planning/model_data.h), its times by the planning's speeds
     "model/costs": ("device",) + MODEL + ("planning/model_data", "planning/speeds"),
     # the protocol, a directory a part: the world's facts (base); what it asks of the network, the compute side and the
-    # storage, and what they answer (io); the datagram and a node's link up (transport); what a node heard (evidence); the values a node holds,
-    # takes and gives (exchange); where a node serves and the checkpoints it keeps (serving); the coordinator's judgements
-    # and its role (coordinator); the requester; and over them all the node and what it holds at most (protocol/'s
-    # own files). It takes of the device the network's facts (device/network.h): its datagram, the link's rate
+    # storage, and what they answer (io); the datagram and a node's link up (transport); what a node heard (evidence);
     # the values a node holds, takes and gives (exchange); where a node serves and the logs it keeps (serving);
+    # the coordinator's judgements and its role (coordinator); the requester; and over them all the node and what it
+    # holds at most (protocol/'s own files). It takes of the device the network's facts (device/network.h): its
+    # datagram, the link's rate
     "protocol/base": ("device/network",),
     "protocol/io": PROTOCOL[:1],
     "protocol/transport": ("device/network",) + PROTOCOL[:2],
@@ -55,7 +55,8 @@ MAY = {
     "planning": ("device",) + PROTOCOL,
     # the simulator, a directory a part, each on those below it: virtual time and the run's record (base); the made-up
     # model (model) and the network (network), neither on the other; a node (node); the cluster and its faults
-    # (cluster); the oracle; a run built, run and reported (run), which alone takes the planning; what is run (scenarios)
+    # (cluster); the oracle; a run built, run and reported (run), which alone takes the planning; what is run
+    # (scenarios)
     "simulator/base": (),
     "simulator/model": ("simulator/base",) + PROTOCOL[:3],
     "simulator/network": ("device/network", "simulator/base") + PROTOCOL[:1],
@@ -88,7 +89,6 @@ ORDER = {
     "protocol/transport": ("datagram", "pieces", "uplink"),
     "protocol/evidence": ("evidence", "roster", "vacancies", "peers", "sender"),
     "protocol/exchange": ("values", "reads", "fetch", "give", "far", "owner", "sources", "giving", "asking"),
-    "protocol/serving": ("residence", "checkpoints", "log", "run", "run_checkpoints", "run_exchange", "weights_exchange"),
     "protocol/serving": ("residence", "log", "headers", "logs_exchange", "run", "run_exchange", "weights_exchange"),
     "protocol/coordinator": ("rules", "coordinator"),
     "protocol/requester": ("requester",),

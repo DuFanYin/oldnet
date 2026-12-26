@@ -21,22 +21,24 @@ bool take_piece(Owner &o, const Piece &p, int32_t from, const Life &life, uint64
 	return true;
 }
 
-// Each value it lacks and has not asked for lately, of one node (Sources::pick). Taken: of a node that holds it, each
+// Each value it lacks and has not asked for lately, of one node (Sources::whom). Taken: of a node that holds it, each
 // time, as long as that one goes on giving it: what it gives lost is given again. With none known it is looked for: each
-// time the candidate after the one it was asked of last (the turn is the value's, whatever else its candidates are asked
-// meanwhile), which gives it if it holds it. Where asks are kept (Giving::kept) the ask goes first to a node that is to
-// make the value and answers once it has it; the looking goes on all the same, for the value holding the node up: by name,
-// of nodes that may hold it by now, which give it if they do and keep nothing of the ask if they do not (look_on); as fast
-// if the node the ask is left with is behind others of its stage, a candidate a poll period if it is not. So a node that
-// holds the value is asked within a bound whatever is expected of the others, and one found is asked from then on. What
-// comes in pieces is kept only of a value still asked.
+// time the candidate after the one it was asked of by name last (the turn is the value's, whatever else its candidates are
+// asked meanwhile: Sources::by_name), which gives it if it holds it. Where asks are kept (Giving::kept) the ask goes first
+// to a node that is to make the value and answers once it has it; the looking goes on all the same, for the value holding
+// the node up: by name, on in the same turn, of nodes that may hold it by now, which give it if they do and keep nothing of
+// the ask if they do not (look_on); as fast if the node the ask is left with is behind others of its stage, a candidate a
+// poll period if it is not. So a node that holds the value is asked within a bound whatever is expected of the others, and
+// one found is asked from then on. What comes in pieces is kept only of a value still asked.
 //
-// The candidates are asked in a turn, and a node the turn is through with is asked no more in it (Asked::passed): one
-// that said it holds the value not though it was taken to; one that holds it and gave nothing from one answer to the
-// next, nor came nearer to it (Fetch::answered); one it was looked for of. So none is settled on whatever it says, and
-// none is judged: it is asked in the next turn as any other. Once no candidate is left the turn is over, and the next
-// begins once an ask's time has gone by since a node was last asked. That a turn went by with the value given by none
-// says nothing, and nothing goes by it: the value is asked for as long as it is lacked.
+// The candidates are asked in a turn. One asked by name is asked so no more in it, and that is all: it said of the value
+// what was so then, and once it says that it holds it, or is to make it, it is asked as any that does, wherever the turn
+// is. A node the turn is through with is asked no more in it whatever its record says (Asked::passed): one that said it
+// holds the value not though it was taken to; one that holds it and gave nothing from one answer to the next, nor came
+// nearer to it (Fetch::answered). So none is settled on whatever it says, and none is judged: it is asked in the next
+// turn as any other. Once none is left by name the turn is over, and the next begins once an ask's time has gone by
+// since a node was last asked. That a turn went by with the value given by none says nothing, and nothing goes by it:
+// the value is asked for as long as it is lacked.
 //
 // Asked once (Settings::asked_once): an ask that waits at a node that is to make the value is state that node keeps,
 // and said again it tells the node what it was told: who wants what follows from the asker's step, which moves once a
@@ -98,26 +100,28 @@ void Asking::ask(Owner &owner, const std::vector<int32_t> &heard)
 		const Want &w = f.want(a);
 		if (a.lacked_since == 0)
 			a.lacked_since = now;
-		// The node asked last that is passed: it gives nothing (Asked::still); or it was only the next in turn, and has not
-		// said since that it holds the value
+		// The node asked last that is passed: it gives nothing (Asked::still). One that was only the next by name is not:
+		// the turn is past it
 		if (a.still)
 			Fetch::pass(a, a.word.of);
-		if (a.to >= 0 && !a.taken && !a.left && a.from != a.to)
-			Fetch::pass(a, a.to);
-		// ... nor does one it was left with that never answered (its counterpart: Sources::to_make), and did not since it
-		// was asked
-		if (a.left && !peers.ev.answering_entry(a.to, now) && !peers.ev.quiet(a.to, now))
-			Fetch::pass(a, a.to);
+		// its counterpart, which the ask was left with on no word of it (Sources::to_make), has not answered since
+		if (a.left && a.to == a.own && !peers.ev.answering_entry(a.to, now) && !peers.ev.quiet(a.to, now))
+			a.own_silent = true;
 		a.still = false;
 		// (what is asked several at once of the same nodes, a value of each step to fill a log or each range of one whole, is
 		// asked each of another of those that hold it, so that they come over as many links up)
 		const uint32_t turn = turn_of(w, place);
 		Whom d = src.whom(w, a, rd, turn, owner.far());
-		if (d.x < 0 && !a.passed.empty()) {	// the turn is over
+		if (d.over) {	// the turn is over
 			a.passed.clear();
-			if (now - a.last >= again)
-				d = src.whom(w, a, rd, turn, owner.far());
+			a.named = {};
+			a.own_silent = false;
+			d = now - a.last >= again ? src.whom(w, a, rd, turn, owner.far()) : Whom{};
 		}
+		if (d.over)
+			a.named = {};
+		else if (d.named)
+			a.named = *d.named;
 		// The value waits on a forecast: what makes it for this node is there and makes it soon, its counterpart
 		// (own_makes_soon) or this node of parts to come (lazy). A node that holds it is seen: a fact, that the value
 		// is made elsewhere, and it stays one whether that node answers on or not. It is not asked at once. A stage's
@@ -149,7 +153,7 @@ void Asking::ask(Owner &owner, const std::vector<int32_t> &heard)
 		// (WeightsExchange::say_wants), so each that may is asked about itself when it is time, and is known an answer's
 		// time after, not once it happens to speak to this one
 		if (in_storage(w.name))
-			for (int32_t o : src.candidates(w, rd))
+			for (int32_t o : src.near(w, turn))
 				if (o != x && !peers.ev.answering_entry(o, now) && peers.ev.ask_due(o, now))
 					datagram_to(o);
 		if (x < 0)
@@ -166,10 +170,10 @@ void Asking::ask(Owner &owner, const std::vector<int32_t> &heard)
 		// nothing up; from when is its computation's, not the ask's, which may be listed anew): it is looked for by
 		// name, of who holds it now (Ask::ready: given if held, else nothing kept of the ask nor made for it). Of its
 		// counterpart and the nodes of its own shard, which take what it takes and are the likeliest to hold it, each
-		// poll period. Of its other candidates one after another, in the value's turn, one a poll period from a poll
-		// period on: where the node the ask is left with is as far as any of its stage, no one has the value yet, and
-		// each other that is to make it does so a moment before or after that one. Asked just then it would give all of
-		// it besides, and its link up is taken from who it is to give it to.
+		// poll period. Of its other candidates one after another, on in the value's turn by name (Sources::by_name), one
+		// a poll period from a poll period on: where the node the ask is left with is as far as any of its stage, no one
+		// has the value yet, and each other that is to make it does so a moment before or after that one. Asked just
+		// then it would give all of it besides, and its link up is taken from who it is to give it to.
 		//
 		// But if that node is behind, or nothing fresh is heard of it, the value is likely with others already, whose
 		// records do not say so: it is looked for at once (with no word of it, from when its answer would have come), and
@@ -186,23 +190,29 @@ void Asking::ask(Owner &owner, const std::vector<int32_t> &heard)
 			if (now - since < (!behind ? times.poll : maker ? 0 : again))
 				return;
 			const auto due = [&](uint64_t looked_at, uint64_t each) { return looked_at < since || now - looked_at >= each; };
-			const bool shard = due(a.shard_looked_at, times.poll), next = due(a.next_looked_at, behind ? again : times.poll);
-			if (shard)
-				a.shard_looked_at = now;
-			if (next)
-				a.next_looked_at = now;
 			auto look = [&](int32_t o) { datagram_to(o).asks.push_back(Ask{ w.name, off, len, true, w.of }); };
-			std::vector<int32_t> rest;
-			for (int32_t o : src.candidates(w, rd))
-				if (o == x)
-					continue;
-				else if (o != own && !graph.listed_on(o, src.here.shard))
-					rest.push_back(o);
-				else if (shard && (!peers.ev.quiet(o, now) || peers.ev.ask_due(o, now)))
-					look(o);
-			if (const int32_t o = next ? peers.ev.next_in_turn(rest, now, turn, a.looked, -1) : -1; o >= 0) {
-				a.looked = o;
-				look(o);
+			const int32_t shard = src.here.shard;
+			if (due(a.shard_looked_at, times.poll)) {
+				a.shard_looked_at = now;
+				const Candidates of = src.of(w);
+				const auto may = [&](int32_t o) { return o != x && src.candidate(o) && of.place(o) && (!peers.ev.quiet(o, now) || peers.ev.ask_due(o, now)); };
+				if (may(own))
+					look(own);
+				if (shard >= 0)
+					for (int32_t o : graph.nodes_on(shard))
+						if (o != own && may(o))
+							look(o);
+			}
+			if (due(a.next_looked_at, behind ? again : times.poll)) {
+				a.next_looked_at = now;
+				for (int k = 0; k < 3; k++) {	// (past its counterpart, looked at above, and round by the first)
+					const Whom next = src.by_name(w, a, turn, x, shard);
+					a.named = next.over ? Candidates::Turn{} : *next.named;
+					if (next.x >= 0 && next.x != own) {
+						look(next.x);
+						break;
+					}
+				}
 			}
 		};
 		const Name &name = w.name;

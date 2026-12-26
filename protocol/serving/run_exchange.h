@@ -75,6 +75,7 @@ struct RunExchange final : Owner {
 	void put(const Name &n, std::vector<char> &&bytes) override { lane.put(n, std::move(bytes)); }
 	struct Key {
 		bool request = false;		// it has the request
+		int32_t said = -1;		// ... or not yet: the node it asks for it (request_said)
 		int32_t shard = -1, loaded = -1;
 		bool role = false;
 		Told told;
@@ -89,6 +90,10 @@ struct RunExchange final : Owner {
 	std::optional<Key> key;		// what the needs are laid out by (none: not yet)
 	Far far_;			// how far each node's log of the request is, as each is heard to say it now (Sources::log_says)
 	const Far *far() const override { return &far_; }
+	// The node heard last to say it has the request: the request itself is asked of it, by its word as it came, with no
+	// walk through the nodes heard for those that say so
+	int32_t request_said_ = -1;
+	int32_t request_said() const override { return request_said_; }
 	int32_t log_heard = NONE;	// ... the farthest of its stage's, as the lane fills its own by it
 	Wanted wanted;
 	// The head's part being made for others: the step, and the load epoch it was asked in. Of no KV cache (its input is

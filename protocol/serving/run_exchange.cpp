@@ -173,7 +173,11 @@ void RunExchange::say_wants(const Sources &src, const std::vector<int32_t> &hear
 	const auto hear = [&](int32_t x) {	// what is heard of node x is other
 		src.log_says(far_, x, reading());
 		if (const auto s = peers.ev.seen.find(x); s != peers.ev.seen.end() && s->second.said.told.request() == lane.told.request())
+		if (const auto s = peers.ev.seen.find(x); s != peers.ev.seen.end() && s->second.said.request == lane.request) {
 			says_made(s->second.self.shard, s->second.said.rec.cache);
+			if (s->second.said.rec.prompt && lane.host.layout.is_node(x) && x != src.id)
+				request_said_ = x;
+		}
 	};
 	if (!key)	// it begins: what each says of its request
 		for (const auto &[x, e] : peers.ev.seen)
@@ -193,6 +197,7 @@ void RunExchange::say_wants(const Sources &src, const std::vector<int32_t> &hear
 	log_heard = h.on_shard() ? far_.most(lane.host.layout.stage(h.shard)) : NONE;
 	lane.fill_on(outside(h));
 	const Key k{ lane.head() != nullptr, h.shard, lane.host.res.loaded, h.role, lane.told, run.kv.cache, run.kv.step ? run.kv.step->i : NONE,
+	const Key k{ lane.head() != nullptr, lane.head() ? -1 : request_said_, h.shard, lane.host.res.loaded, lane.request, run.kv.cache, run.kv.step ? run.kv.step->i : NONE,
 		     run.kv.step ? run.kv.step->waiting : -1, lane.summed(), out.jobs_changed, lane.host.graph.changes(),
 		     lane.host.res.stored_changes, lane.fill(outside(h)) };
 	const bool anew = !key || *key != k;

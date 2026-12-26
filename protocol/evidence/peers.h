@@ -172,7 +172,6 @@ public:
 	// (Evidence::heard) or as the absences were forgotten; those that turned by time alone come with them as it settles
 	// (Evidence::turned)
 	std::vector<int32_t> changed;
-	// ... taken, with those that turned by time alone
 	// ... taken, with those that turned by time alone, and those that are gone or gone no more since: the pairing goes
 	// by these (Graph::gone: a node not known alive for a timeout is not there, whoever heard it last)
 	std::vector<int32_t> take_changed(uint64_t now)

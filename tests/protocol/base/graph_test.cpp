@@ -1,6 +1,7 @@
 // Tests of the value graph (protocol/base/graph.h): who may hold a value, who makes it, what a node holds by its record. Two
 // stages of two shards, nine nodes (node n's home is n mod 4: shard 0 has three), as a local run has them.
 #include <algorithm>
+#include <format>
 #include <map>
 #include <set>
 #include <vector>
@@ -356,34 +357,140 @@ TEST(graph_counterpart_of_those_there)
 	const Layout three = block_layout(3, 3, 22, 3);	// shard 3 (stage 1, rank 0): nodes 3, 12, 21; shard 0: 0, 9, 18
 	Graph g(three, terms_on(three));
 	const Name h = handed_name(r1, 0, 5);
-	std::set<int32_t> gone;
-	const auto there = [&](int32_t x, int32_t) { return !gone.count(x); };
-	const auto own = [&](int32_t asker) { return g.counterpart(h, 3, asker, there); };
+	const auto gone = [&](const std::set<int32_t> &xs) {
+		for (int32_t x = 0; x < three.N; x++)
+			g.gone(x, xs.count(x) > 0);
+	};
+	const auto own = [&](int32_t asker) { return g.counterpart(h, 3, asker); };
 	CHECK(own(3) == 0 && own(12) == 9 && own(21) == 18);
-	gone = { 9 };
-	CHECK(own(3) == 0 && own(12) == 18 && own(21) == 0);
-	gone = { 9, 12 };
+	gone({ 9 });
+	CHECK(own(3) == 0 && own(12) == 18 && own(21) == 0 && g.counterpart(h, 3, 12, true) == 9);
+	gone({ 9, 12 });
 	CHECK(own(3) == 0 && own(21) == 18);
-	gone = { 0, 9, 18 };
+	gone({ 0, 9, 18 });
 	CHECK(own(3) == -1);
+	gone({});
 	// node 9 on shard 4, node 18 on none
-	const auto on = [&](int32_t x, int32_t q) { return g.on(x, q); };
 	CHECK(g.on(9, 0) && !g.on(9, 4));
 	g.said(9, 4, {}, {});
-	CHECK(g.on(9, 4) && !g.on(9, 0) && g.on(0, 0) && g.counterpart(h, 3, 12, on) == 18 && g.counterpart(h, 3, 12) == 9);
+	CHECK(g.on(9, 4) && !g.on(9, 0) && g.on(0, 0) && own(12) == 18 && g.counterpart(h, 3, 12, true) == 18);
 	g.said(18, -1, {}, {});
 	CHECK(!g.on(18, 0) && g.guest_on(18) == -1 && g.nodes_on(0) == (std::vector<int32_t>{ 0, 9, 18 }));
-	CHECK(g.counterpart(h, 3, 3, on) == 0 && g.counterpart(h, 3, 12, on) == 0 && g.counterpart(h, 3, 12) == 9);
+	CHECK(own(3) == 0 && own(12) == 0);
 	g.said(18, 0, {}, {});
 	g.said(9, 0, {}, {});
-	CHECK(g.on(18, 0) && g.on(9, 0) && !g.on(9, 4) && g.counterpart(h, 3, 12, on) == 9);
+	CHECK(g.on(18, 0) && g.on(9, 0) && !g.on(9, 4) && own(12) == 9);
 	// nodes 4 and 13, of shard 4, guests of shard 3: the fourth and the fifth on it
 	g.said(4, 3, {}, {});
 	g.said(13, 3, {}, {});
-	CHECK(g.counterpart(h, 3, 4, on) == 0 && g.counterpart(h, 3, 13, on) == 9 && g.counterpart(h, 3, 21, on) == 18);
+	CHECK(own(4) == 0 && own(13) == 9 && own(21) == 18);
 	Graph of_13(three, terms_on(three));	// node 13's own: it has node 4 a guest of shard 3, and itself on no list but its home's
 	of_13.said(4, 3, {}, {});
-	CHECK(of_13.counterpart(h, 3, 13, [&](int32_t x, int32_t q) { return of_13.on(x, q); }) == 9);
+	CHECK(of_13.counterpart(h, 3, 13) == 9);
+}
+
+// Whatever the nodes say of where they are and what they hold, and whichever are gone: the candidates of a name are those
+// on the lists it is asked of, each once, where it first comes (put together here list by list), the place of each by
+// itself in that order; the pairing is of those there, counted off here; and so many of a stage's list come before a shard
+TEST(graph_places_as_the_lists_have_them)
+{
+	const Layout l = block_layout(3, 2, 32, 2);
+	Graph g(l, terms_on(l));
+	struct Where {
+		int32_t on;
+		std::vector<int32_t> left, stored;
+		bool gone = false;
+	};
+	std::vector<Where> at((size_t)l.N);
+	for (int32_t x = 0; x < l.N; x++)
+		at[(size_t)x].on = l.home(x);
+	uint32_t draw = 7;
+	const auto one_of = [&](int n) { return (int32_t)((draw = draw * 1103515245u + 12345u) / 65536u % (uint32_t)n); };
+	const auto has = [](const std::vector<int32_t> &of, int32_t q) { return std::find(of.begin(), of.end(), q) != of.end(); };
+	for (int k = 0; k < 3000; k++) {
+		const int32_t x = one_of(l.N);
+		Where &w = at[(size_t)x];
+		if (one_of(4) == 0)
+			g.gone(x, w.gone = !w.gone);
+		else {
+			w.on = one_of(3) ? l.home(x) : one_of(l.S + 1) - 1;
+			w.left.clear(), w.stored.clear();
+			for (int32_t q = 0; q < l.S; q++) {
+				if (one_of(8) == 0)
+					w.left.push_back(q);
+				if (one_of(8) == 0)
+					w.stored.push_back(q);
+			}
+			g.said(x, w.on, w.left, w.stored);
+		}
+		// those that `is` takes, by their ids
+		std::vector<int32_t> out;
+		const auto add = [&](auto &&is) {
+			for (int32_t y = 0; y < l.N; y++)
+				if (is(y, at[(size_t)y]) && !has(out, y))
+					out.push_back(y);
+		};
+		const auto on = [&](int32_t q) {
+			add([&](int32_t y, const Where &) { return l.home(y) == q; });
+			add([&](int32_t y, const Where &v) { return l.home(y) != q && v.on == q; });
+		};
+		const auto left = [&](int32_t q) { add([&](int32_t, const Where &v) { return has(v.left, q); }); };
+		const auto is = [&](const Name &n) {
+			const std::vector<int32_t> got = g.candidates(n).list();
+			std::vector<uint64_t> places;
+			for (int32_t y : got)
+				places.push_back(*g.candidates(n).place(y));
+			bool others = true;
+			for (int32_t y = 0; y < l.N; y++)
+				others = others && (has(got, y) || !g.candidates(n).place(y));
+			CHECK(got == out && std::is_sorted(places.begin(), places.end()) && others, std::format("{} after {}", n.str(), k));
+			// gone through a place at a time they are the same, with no list made; and a turn from any place on comes to
+			// each once
+			const Candidates c = g.candidates(n);
+			std::vector<uint64_t> one_by_one;
+			for (std::optional<uint64_t> p = c.from(0); p && one_by_one.size() <= got.size(); p = c.from(*p + 1))
+				one_by_one.push_back(*p);
+			const uint64_t begin = one_of(2) ? c.spread((uint32_t)one_of(1000)) : places.empty() ? 0 : places[(size_t)one_of((int)places.size())] + (uint64_t)one_of(2);
+			Candidates::Turn turn;
+			std::vector<int32_t> round;
+			for (std::optional<int32_t> y = c.next(turn, begin); y && round.size() <= got.size(); y = c.next(turn, begin))
+				round.push_back(*y);
+			const auto at_begin = std::find_if(got.begin(), got.end(), [&](int32_t y) { return *c.place(y) >= begin; });
+			std::vector<int32_t> from_begin(at_begin, got.end());
+			from_begin.insert(from_begin.end(), got.begin(), at_begin);
+			CHECK(one_by_one == places && round == from_begin, std::format("{} after {}: one by one", n.str(), k));
+			out.clear();
+		};
+		const int s = one_of(l.G);
+		for (int p = 0; p < 2; p++)
+			on(l.shard(s, p)), left(l.shard(s, p));
+		is(sum_name(r1, s, 0, 5));
+		for (int p = 0; p < 2; p++)
+			on(l.shard(s, p)), left(l.shard(s, p));
+		for (int p = 0; p < 2 && s + 1 < l.G; p++)
+			on(l.shard(s + 1, p));
+		is(handed_name(r1, s, 5));
+		const int32_t q = one_of(l.S), to = (q + 1 + one_of(l.S - 1)) % l.S;
+		on(q), left(q);
+		is(part_name(r1, q, 0, 5));
+		add([&](int32_t y, const Where &) { return l.stores[(size_t)y].count(q) > 0; });
+		on(q);
+		add([&](int32_t, const Where &v) { return has(v.stored, q); });
+		is(weights_name(q, 0));
+		// the askers on shard `to`, a guest of it not listed there by itself among them
+		std::vector<int32_t> askers, makers;
+		for (const auto &[of, shard] : { std::pair{ &askers, to }, std::pair{ &makers, q } })
+			for (bool guests : { false, true })
+				for (int32_t y = 0; y < l.N; y++)
+					if (at[(size_t)y].on == shard && (l.home(y) != shard) == guests && !at[(size_t)y].gone)
+						of->push_back(y);
+		for (size_t i = 0; i < askers.size(); i++)
+			CHECK(g.counterpart(part_name(r1, q, 0, 5), to, askers[i]) == (makers.empty() ? -1 : makers[i % makers.size()]), std::format("after {}", k));
+		size_t before = 0;
+		for (int p = 0; p < 2; before += g.nodes_on(l.shard(s, p++)).size())
+			CHECK(g.listed_before(s, l.shard(s, p)) == before);
+		CHECK(g.listed_before(s, l.shard(s, 1) + 1) == before && g.nodes_of_stage(s).size() == before);
+	}
 }
 
 // What a node holds by its log, as its record says how far the log is put: each value the log of its stage holds of a

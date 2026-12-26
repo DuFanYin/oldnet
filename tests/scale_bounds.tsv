@@ -1,13 +1,14 @@
-# Every use of the number of nodes in protocol/ (tests/scale_bounds.py): file, function, code, when, why, tab-separated.
-# when: start (built once: a node's, a coordinator's), request (once a request), period (once a poll period), decision
-# (a coordinator's period, deciding), poll (a coordinator's poll), number (the number used, nothing walked or kept),
-# budget (the budget's sums), requester (the requester's, one in a run). Never message, question nor tick.
+# Every use of the layout's counts in protocol/ (the number of nodes anywhere; its shards, its stages, a stage's shards
+# as a loop's bound), and of a table with an entry a node, or a node of one shard or of one stage (scale_tables.tsv), as
+# tests/scale_bounds.py finds them: file, function, code, when, why, tab-separated.
+# when: start (built once: a node's, a coordinator's), request (once a request), step (once a step of a request, or as
+# its needs are laid out: what the model has a step do, an all-reduce of a stage's shards), move (once as the node
 # itself leaves a shard), period (once a poll period), meeting (once a meeting period), decision (a coordinator's period, deciding), poll (a
+# coordinator's poll), due (the entries due and no other: as many as the events that made them so), number (the number
+# or the table named, nothing walked or kept), budget (the budget's sums), requester (the requester's, one in a run),
+# check (the check mode's, Settings::verify: off but in tests). Never message, question nor tick; one that is in such
+# work, known and not yet taken out of it: owed-message, owed-question, owed-tick, said each time the check runs.
 protocol/transport/datagram.cpp	group_identity	for (int v : { l.G, l.P, l.S, l.N, (int)l.stores.size(), (int)l.table_stages.size() })	start	the group's identity, a digest of the layout among the rest: made once, as a node or a requester is
-protocol/base/graph.cpp	Graph::Graph	: layout(l), terms(t), guest_on_((size_t)l.N, -1), left_of_((size_t)l.N), stored_of_((size_t)l.N), on_((size_t)l.S), with_weights_((size_t)l.S),	start	the graph's tables, made once: each node on its shard's list and its stage's, and of each node the shards it left and those it stores besides (none, as a rule) (the budget's node_held)
-protocol/base/graph.cpp	Graph::list	for (int32_t n = q; n < layout.N; n += layout.S)	number	a shard's nodes by their home, one each S nodes: N / S of them, as many as a shard's replicas, not the nodes
-protocol/base/graph.cpp	Graph::said	put(guests_, was, false);	number	the table handed to the lines that take the one node out of a shard's entry of it, or put it in: nothing walked
-protocol/base/graph.cpp	Graph::said	put(guests_, to, true);	number	... the same
 protocol/base/graph.cpp	Graph::said	follow(left_, left_of_[(size_t)x], left);	number	... and of the shards the node said it left, each such shard's entry: as many as it said
 protocol/base/graph.cpp	Graph::said	follow(stored_, stored_of_[(size_t)x], stored);	number	... and of those its storage holds besides
 protocol/base/graph.h	works_from	static uint64_t held_most(const Layout &l) { return (uint64_t)l.N * node_held; }	budget	the budget's item: what the graph's tables keep of each node
@@ -40,29 +41,57 @@ protocol/requester/requester.cpp	Requester::first_nodes	for (int32_t k = 0; k < 
 protocol/requester/requester.cpp	Requester::first_nodes	if (const int32_t x = at_order(k, layout.N); !ev.absent(x, now))	requester	... the node in place k
 protocol/requester/requester.cpp	Requester::first_nodes	if (const int32_t x = (int32_t)((period * (uint32_t)most + (uint32_t)k) % (uint32_t)layout.N); ev.absent(x, now))	requester	... the absent ones, others each time
 protocol/requester/requester.cpp	Requester::Requester	ev(times, terms.link, l.N), enough_((size_t)std::min(s.nodes_said, l.S))	number	an endpoint from there on is a requester (Evidence); the nodes it counts on, as many as nodes_said at most
+protocol/evidence/evidence.h	-	for (auto it = seen.lower_bound(nodes); it != seen.end();) {	period	forget_absent_requesters: the requesters heard, past the nodes (Peers::period)
+protocol/evidence/evidence.h	-	while (!turns.empty() && turns.begin()->first <= now) {	due	turned: the endpoints whose turn is due, the earliest first, and no other
+protocol/evidence/evidence.h	-	const int32_t x = turns.begin()->second;	due	turned: the earliest
+protocol/evidence/evidence.h	-	turns.erase(turns.begin());	due	turned: the earliest, taken out
 protocol/evidence/evidence.h	-	auto it = seen.begin();	decision	all_nodes (settled_on, settled_since, settled_over): whether every node has answered, asked as the coordinator decides
+protocol/evidence/evidence.h	-	for (auto a = absent_.lower_bound({ since, 0 }); a != absent_.end(); ++a)	due	forget_absences: those taken as absent that were first asked since then, each made as one never asked: as many as became absent, each once
+protocol/evidence/evidence.h	-	for (auto t = turns.begin(); t != turns.end() && t->first <= now; ++t)	due	... and of the endpoints whose turn is due those absent
+protocol/evidence/evidence.h	-	for (auto r = repeats.begin(); r != repeats.end() && r->first <= now; ++r)	due	repeat_unanswered_asks: the asks not answered whose next is due, the earliest first, and no other
+protocol/evidence/peers.h	-	return std::any_of(ev.seen.begin(), ev.seen.end(), [&](const auto &s) {	period	others_hear: whether a node heard believes a coordinator (Peers::period)
 protocol/node.cpp	Node::settle	const std::set<int32_t> now_ = std::move(coordinator_->poll_now);	decision	the nodes a decision is to be told at once: empty but after one (tell_all, absences forgotten)
-protocol/base/graph.cpp	Graph::list	for (int32_t p : shards_of(g)) {	owed-message	list(q) puts the stage's two lists together again of its shards' (a stage's nodes copied), and with them the lists of whom what the stage and the one before it hand on is asked of, each time a node is heard on another shard than before, or to hold what it made on one, in the work of the datagram that says so; and once a shard at the start
-protocol/base/graph.h	Graph::counterpart	for (int32_t x : nodes_on(shard))	owed-question	the asker's place among the nodes there on its shard, counted each time whom an ask goes to is decided (Sources::whom, whom_anew): a shard's nodes
-protocol/base/graph.h	Graph::counterpart	for (int32_t x : nodes_on(q))	owed-question	... and the node at that place among those there on the shard that makes the value: that shard's nodes
+protocol/node.cpp	Node::settle	coordinator_->poll_now.clear();	decision	... and emptied
+protocol/requester/requester.cpp	Requester::coordinator	for (const auto &[x, e] : ev.seen) {	requester	the endpoints it has heard, for one holding the role: each time it talks (a tick, a datagram)
+protocol/requester/requester.cpp	Requester::token_target	for (const auto &[x, e] : ev.seen)	requester	the endpoints it has heard, for those holding the token: each token asked for
+protocol/requester/requester.cpp	Requester::token_target	for (int32_t x : graph.candidates(n).list())	requester	the token's candidates (the last stage's nodes, then stage 0's), for each token asked for of any node
+protocol/base/graph.cpp	Graph::Graph	for (int g = 0; g < layout.G; g++) {	start	each stage's list of the nodes that hold its tables, made once
+protocol/base/graph.cpp	Graph::Graph	for (int32_t q : shards_of(g))	start	... of the storers of each of the stage's shards
+protocol/base/graph.cpp	Graph::recipe	for (int32_t p : shards_of(sg))	step	an all-reduce's parts, one of each of the stage's shards, as the model has the step: named as the lane's needs are laid out and as the step is computed
+protocol/base/graph.cpp	Graph::Graph	: layout(l), terms(t), guest_on_((size_t)l.N, -1), gone_((size_t)l.N), left_of_((size_t)l.N), stored_of_((size_t)l.N), on_((size_t)l.S), there_((size_t)l.S),	start	the graph's tables, made once: each node on its shard's list, and of each node the shards it left, those it stores besides (none, as a rule) and whether it is gone (the budget's node_held)
+protocol/base/graph.cpp	Graph::Graph	for (int32_t n = 0; n < layout.N; n++)	start	each node on its home's list, made once
+protocol/base/graph.cpp	Graph::Graph	there_ = on_;	start	... and every one there, until it is heard to be gone
+protocol/base/graph.cpp	Candidates::places	for (int32_t n = q; n < g.layout.N; n += g.layout.S)	number	a name's candidates listed for the call, each at its place, of the shards' nodes by their homes: who asks for the list is listed where it does (Sources::places, read; Candidates::list)
+protocol/base/graph.cpp	Candidates::places	among(g.guests_, q);	number	... and the shard's guests
+protocol/base/graph.cpp	Candidates::places	among(g.left_, q);	number	... and those that left it
+protocol/base/graph.cpp	Candidates::places	among(g.stored_, weights);	number	... and those whose storage holds it
+protocol/base/graph.cpp	Graph::nodes_on	for (int32_t n = q; n < layout.N; n += layout.S)	number	nodes_on: a shard's nodes handed out as a list made for the call; who walks it is listed where it does
+protocol/base/graph.cpp	Graph::nodes_of_stage	for (int32_t q : shards_of(g)) {	number	nodes_of_stage: a stage's nodes handed out as a list made for the call; who walks it is listed where it does
+protocol/base/graph.cpp	Graph::nodes_of_stage	const std::vector<int32_t> on = nodes_on(q);	number	... of each of its shards
+protocol/base/graph.cpp	Graph::listed_before	const int32_t from = g * layout.P, shards = q - from, more = layout.N % layout.S;	number	the nodes home to a shard, reckoned of their number
+protocol/base/graph.cpp	Graph::listed_before	return (uint32_t)(shards * (layout.N / layout.S) + std::clamp(more - from, 0, shards) + (std::lower_bound(guests.begin(), guests.end(), q) - guests.begin()));	number	how many of a stage's nodes are listed before a shard's, reckoned: those by their homes of the layout's numbers, the guests found by halving
+protocol/base/graph.cpp	Graph::counterpart	const std::vector<std::vector<int32_t>> &there = whoever ? on_ : there_;	number	the table of the two named: of a shard's list one place is found by halving, and one node taken
+protocol/base/graph.cpp	Graph::said	put(guests_, q, in);	number	the table handed to the lines that take the one node out of a shard's entry of it, or put it in: nothing walked
 protocol/base/graph.h	works_from	for (int k = 0; k < layout.P; k++)	number	shards_of: a stage's shards handed out as a list made for the call; who walks it is listed where it does
+protocol/base/graph.h	works_from	for (uint64_t p : places())	number	list: a name's candidates handed out as a list made for the call; who walks it is listed where it does
 protocol/evidence/peers.h	-	for (int32_t x : graph.nodes_on(q))	period	a shard's nodes: probe, one of them asked in turn, a poll period's
 protocol/evidence/peers.h	-	: ev(times, terms.link, layout.N), roster(id, layout, times, terms.link, graph), id(id), layout(layout), order_asked(terms.order_asked), requesters_heard(terms.requesters_heard), graph(graph), told(told),	start	an endpoint from there on is a requester (Evidence)
-protocol/exchange/sources.cpp	Sources::candidates	std::vector<int32_t> xs = graph.candidates(n).list();	owed-question	whom a want is asked of, put together anew each time it is asked for: the graph's list copied (a shard's nodes, a stage's, two stages'), and each looked for among those before it: its length squared
+protocol/serving/run.cpp	Lane::resume_sliced	for (int k = 0; k < host.layout.P; k++)	step	an all-reduce in slices: the sum's slices it holds, one a shard of the stage, as the step is taken up at it
 protocol/serving/run.cpp	Lane::resume_sliced	while ((int)s.held_slices < host.layout.P && held(slice_name(a.sum, (int)s.held_slices)))	step	the sum's slices held, counted on from the first it lacked when it last looked: each once a step's all-reduce, and one more look an input
-protocol/serving/weights_exchange.cpp	WeightsExchange::say_wants	for (int32_t x : src.candidates(Want{ any }, reading()))	owed-message	while it pulls a shard's weights or a stage's tables: how many of those that store them answer, counted each time the node settles
-protocol/exchange/sources.cpp	Sources::candidates	for (int32_t x : graph.asked_of_stage(layout.stage(here.shard)))	owed-question	whom a value wanted to fill its stage's log is asked of, the stage's list copied but for the node itself, as whom an ask goes to is made anew: as the graph's list of any other want is
 protocol/exchange/sources.cpp	Sources::giver	const int32_t from = (int32_t)(turn * (uint32_t)layout.P % (uint32_t)layout.N);	number	the asker's place put to a node's id
-protocol/exchange/sources.cpp	Sources::whom	std::vector<int32_t> xs = candidates(w, rd);	owed-question	none is known to hold the value nor to make it: its candidates listed for the next in turn (a shard's nodes, a stage's, two stages')
 protocol/exchange/sources.cpp	Sources::whom	if (const std::vector<int32_t> xs = candidates(w, rd); std::any_of(xs.begin(), xs.end(), gives)) {	check	the check mode's (Settings::verify): none of the candidates says it holds what none was found to
-protocol/exchange/sources.cpp	Sources::giver	for (int32_t x : candidates(w, rd))	owed-question	of a value that is not of a stage's log alike (a part, the tables' rows, a range of a storage; the request, a token): each of its candidates by what it said, which gives it or is to make it
-protocol/exchange/sources.cpp	Sources::left_with	for (int32_t x : candidates(w, rd))	owed-question	of a value that is not of a stage's log alike (a part, the tables' rows, a range of a storage; the request, a token): each of its candidates by what it said, which gives it or is to make it
 protocol/evidence/peers.cpp	Peers::mates	for (int32_t x : graph.nodes_on(q)) {	meeting	a node's own shard: the others there with a lower id
 protocol/evidence/peers.cpp	Peers::vacancy	std::vector<Placed> placed((size_t)layout.N);	meeting	where each node there is, for the matching: made by a node that has a lower one on its shard, by no other
 protocol/evidence/peers.cpp	Peers::vacancy	for (int32_t x = 0; x < layout.N; x++)	meeting	... each looked at
 protocol/evidence/vacancies.cpp	to_vacant_shards	for (int32_t q = 0; q < layout.S; q++)	meeting	the shards with no node on them (Peers::vacancy)
 protocol/node.cpp	Node::tell_ago	for (size_t from = 0; from < (size_t)layout.N; from += ago_most) {	meeting	how long ago each node was known alive, a byte each, told in a meeting: one a period of its own, and one of each that meets it, one a period too of all of them
+protocol/node.cpp	Node::ask	for (int32_t x = 0; x < layout.N; x++)	check	the check mode's (Settings::verify): which nodes are gone, as its graph has it, against what is heard of each
 protocol/serving/run_exchange.h	-	lane(lane), peers(peers), self(self), said_made((size_t)lane.host.layout.G, EMPTY), far_(lane.host.layout.G, lane.host.layout.N)	request	how far each node's log of the request is (Far): a run's, none known as it begins
 protocol/serving/run_exchange.cpp	RunExchange::say_wants	for (const auto &[x, e] : peers.ev.seen)	request	how far each node's log is, as it said, read once as a run begins (from then on of the one node heard); and in the check mode (Settings::verify), each time
 protocol/serving/run_exchange.cpp	RunExchange::say_wants	Far anew(lane.host.layout.G, lane.host.layout.N);	check	the check mode's (Settings::verify): how far each node's log is, made anew and compared
-protocol/exchange/asking.cpp	Asking::ask	for (int32_t o : src.candidates(w, rd))	owed-question	with none known to give the value, every one of its candidates once a poll period for each such ask (a stage's nodes, or two stages'); and for a range of a storage each that may hold it, as it is asked for
+protocol/base/graph.cpp	Candidates::from	return n < l.N ? n : -1;	number	the next node a shard is the home of, reckoned of the one before: whether there is one
+protocol/base/graph.cpp	Candidates::from	return run == 2 ? of_set(g.stored_, weights, x) : on == by_home ? of_home(weights, x) : of_set(g.guests_, weights, x);	number	the one node after another on one shard's list, looked up there: nothing walked
+protocol/base/graph.cpp	Candidates::from	return on == by_home ? of_home(q, x) : on == as_guest ? of_set(g.guests_, q, x) : of_set(g.left_, q, x);	number	... of a shard a value is made or taken on
+protocol/base/graph.cpp	Candidates::spread	const uint32_t homes = (uint32_t)std::max(l.N / l.S, 1);	number	how many nodes a shard is the home of: an asker's turn put to one of them
+protocol/exchange/sources.cpp	Sources::of	Candidates c = graph.candidates(n);	number	which lists a name's candidates are on (Candidates): no list of them made
+protocol/exchange/sources.cpp	Sources::candidates	for (int32_t x : of(w).list())	check	the check mode's (Settings::verify, Sources::whom) and the tests': a want's candidates listed

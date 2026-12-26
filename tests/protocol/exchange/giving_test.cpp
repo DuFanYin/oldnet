@@ -58,7 +58,6 @@ struct Giver : Owner {
 
 // the owner's node, 0 of fifty: what it is asked, and what leaves its link up
 struct OneOwner {
-	const Layout layout = block_layout(1, 1, 50, 1);
 	const Switches switches;
 	const Timing times;
 	const Link link;
@@ -68,7 +67,7 @@ struct OneOwner {
 	Giver o;
 	uint64_t now = s_ns(1);
 	explicit OneOwner(const Give::Most &most, size_t longest = 100 * P) : ev(times, link, 50), up(times, link, false, longest), o(most, longest) {}
-	Giving giving() { return Giving{ 0, layout, switches, times, true, ev, up, net, now }; }
+	Giving giving() { return Giving{ 0, switches, times, true, ev, up, net, now }; }
 	Answer asks(int32_t x, const Name &n, Class of = Class::step) { return giving().answer(o, Ask{ n, 0, 0, false, of }, x, 0); }
 	// what was to be read is, what is held is given, and what the link takes by the next tick leaves: whom each piece of
 	// went to

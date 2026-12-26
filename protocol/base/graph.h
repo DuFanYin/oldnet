@@ -35,6 +35,7 @@ struct Round {
 	std::vector<Name> parts;	// every shard's, in shard order
 	std::vector<Name> gathered;	// the head's: the parts of the shards its shard is the partner of (Layout::head_served),
 					// which with its own best make its part
+	bool operator==(const Round &) const = default;
 };
 
 // A step's recipe: what a node on a shard takes for a step of a request, and what the step gives. Written here once: a
@@ -45,6 +46,7 @@ struct Recipe {
 	std::optional<Name> rows;	// its rows of the tables, of a node that holds them (none: it reads its own, or none)
 	std::vector<Round> rounds;	// in the order it waits at them: the handoff's of the stage before, its own, the head's
 	std::vector<Name> gives;	// besides its parts and the sums: what its stage hands on, its part of the handoff, the token
+	bool operator==(const Recipe &) const = default;
 };
 
 // Whether the log of the stage of shard q, a node's on q, holds a value of this name: of a step of the stage, what it
@@ -68,31 +70,55 @@ struct MadeOn {
 // The step a node works from: its KV cache's, if it holds one; else the empty one's, which it will begin with
 inline int32_t works_from(const LaneRecord &r) { return r.cache != NONE ? r.cache : EMPTY; }
 
-// A name's candidates: one of the graph's tables, and at most one node besides (a token's requester, after the table's)
+class Graph;
+// A name's candidates (Graph::candidates): which nodes they are, and in what order. No list is kept of them: whether a
+// node is one, and its place among them, follow from what that node said alone (place); and they are listed, each once,
+// where the first place it has among them is, for whoever is to look at each (places)
 struct Candidates {
-	const std::vector<int32_t> *table = nullptr;
-	int32_t also = -1;
-
-	size_t size() const { return (table ? table->size() : 0) + (also >= 0 ? 1 : 0); }
-	int32_t operator[](size_t k) const { return table && k < table->size() ? (*table)[k] : also; }
-	struct Iterator {
-		const Candidates *of;
-		size_t k;
-		int32_t operator*() const { return (*of)[k]; }
-		Iterator &operator++()
-		{
-			k++;
-			return *this;
-		}
-		bool operator!=(const Iterator &o) const { return k != o.k; }
+	const Graph *graph = nullptr;
+	// The nodes on these shards, one shard after another, on each those whose home it is, then its guests; and with
+	// `left`, after those on a shard, those that left it and hold what they made there. Then those on `taken` alike
+	struct Shards {
+		int32_t from = 0, to = 0;	// (to: past the last)
+		bool left = false;
+		bool has(int32_t q) const { return q >= from && q < to; }
+		bool operator==(const Shards &) const = default;
 	};
-	Iterator begin() const { return { this, 0 }; }
-	Iterator end() const { return { this, size() }; }
+	Shards made = {}, taken = {};
+	int32_t weights = -1;	// a shard whose weights they store: by the layout, then on it, then besides
+	int32_t tables = -1;	// a stage whose tables they store, by the layout
+	int32_t also = -1;	// one more, after them: a requester
+	bool operator==(const Candidates &) const = default;
+
+	int32_t of_shard() const { return made.to - made.from == 1 && taken.from >= taken.to && weights < 0 && tables < 0 && also < 0 ? made.from : -1; }	// the shard whose nodes they are, and no other (-1: of no one shard)
+	bool on(int32_t q) const { return made.has(q) || taken.has(q) || (q >= 0 && q == weights); }	// those on this shard's list are among them
+	std::optional<uint64_t> place(int32_t x) const;		// (none: x is not one)
+	std::vector<uint64_t> places() const;			// ascending
+	static int32_t at(uint64_t place) { return (int32_t)(uint32_t)place; }	// the node whose place it is
+	// The first of their places not before `start` (none: there is none): the one after a place p is from(p + 1), the
+	// first of all from(0). So they are gone through one at a time by whoever keeps the place it came to, and no list
+	// of them is made: the work is that of the one found, whatever their number
+	std::optional<uint64_t> from(uint64_t start) const;
+	// A turn through them, a node at a time: from a place on, round by the first to the last before that place. All that
+	// is kept of it is where it began and where the next is looked for
+	struct Turn {
+		bool begun = false, round = false;	// (round: it went on from the last to the first)
+		uint64_t from = 0, next = 0;
+		bool operator==(const Turn &) const = default;
+	};
+	// the next of a turn, which moves on past it (one not begun begins at `begin`); none: the turn is over
+	std::optional<int32_t> next(Turn &t, uint64_t begin) const;
+	// Where the turn of the asker at `turn` among those alike begins, so that many askers begin at many of them: on the
+	// shards, the one that many nodes on, counted by those a shard is the home of; of those that store something, the
+	// one at `turn` by the layout. (No place of theirs, perhaps: the first from it on is the first asked)
+	uint64_t spread(uint32_t turn) const;
+	// a place after all of those, of node x: what is asked besides, in this order
+	static uint64_t past(int32_t x, uint32_t k = 0) { return (uint64_t)((1u << 30) + k) << 32 | (uint32_t)x; }
 	std::vector<int32_t> list() const
 	{
 		std::vector<int32_t> out;
-		for (int32_t x : *this)
-			out.push_back(x);
+		for (uint64_t p : places())
+			out.push_back(at(p));
 		return out;
 	}
 };
@@ -168,13 +194,14 @@ public:
 	// after those whose home it is, and on its home's all the same (on says which of the two it is on). The shards it left and holds a request's values of: what is made on one is asked of it
 	// after the nodes on it (candidates), for one that left a shard has no place on its list. The shards whose weights
 	// its storage holds besides those the layout has it hold: asked for them with the layout's storers, wherever it is
-	// since; it may hold the last copy. The tables below are made of the layout and of this: those of the shards it
-	// says otherwise of than before, as it says so, and no other (the return: whether any)
 	// since; it may hold the last copy. The return: whether its tables are other for it than before
 	bool said(int32_t x, int32_t shard, const std::vector<int32_t> &left, const std::vector<int32_t> &stored);
 	// counts the times its tables of who is where and what they hold came to be other: what is made of them (whom a
 	// value is asked of) is made anew past it, and not as an entry changes and they do not
 	uint64_t changes() const { return changes_; }
+	// The graph's owner takes node x to be gone, or not any more: it has no place in the pairing meanwhile (counterpart)
+	void gone(int32_t x, bool is);
+	bool is_gone(int32_t x) const { return gone_[(size_t)x]; }
 	// the shard node x is a guest of (-1: none); and whether shard q's list (nodes_on) has it: by its home, or as a guest
 	int32_t guest_on(int32_t x) const { return layout.is_node(x) ? std::max(guest_on_[(size_t)x], -1) : -1; }
 	// ... and whether q is the shard it is on, by what it said: the one it is a guest of, or its home while it said
@@ -217,11 +244,13 @@ public:
 	// that one took for the step: when those that made a step's input are gone, the nodes that took it are all that
 	// hold it. Each node once on a table
 	Candidates candidates(const Name &n) const;
-	const std::vector<int32_t> &nodes_on(int32_t q) const { return q >= 0 && q < layout.S ? on_[(size_t)q] : none_; }
-	const std::vector<int32_t> &nodes_of_stage(int g) const { return g >= 0 && g < layout.G ? of_stage_[(size_t)g] : none_; }
+	std::vector<int32_t> nodes_on(int32_t q) const;
+	std::vector<int32_t> nodes_of_stage(int g) const;	// (one whose home is on it, a guest of another of its shards, twice)
+	// how many nodes_of_stage(g) has before those on shard q (q: past its last shard, all)
+	uint32_t listed_before(int g, int32_t q) const;
 	// ... and after them those that left a shard of the stage and hold what they made there: the nodes whose storage
 	// may hold the stage's log, each once
-	const std::vector<int32_t> &asked_of_stage(int g) const { return g >= 0 && g < layout.G ? asked_of_stage_[(size_t)g] : none_; }
+	Candidates asked_of_stage(int g) const { return of_shards(g * layout.P, (g + 1) * layout.P); }
 	// The node an asker takes a value of, of the nodes that make it alike: the one at its own place among them. What a
 	// stage hands on every node of it makes and every node of the next takes; a part, every node of its shard, for the
 	// nodes of the other shards (a slice: of the shard of its rank); a sum's slice, every node of the shard of its rank,
@@ -230,20 +259,15 @@ public:
 	// (what a stage hands on, a token: the shard of the asker's own rank). What a storage holds is of no such node: its
 	// ranges are asked each of another of those that hold it and answer, in turn (Sources::pick, Asking::ask).
 	//
-	// The pairing is among the nodes that are there, as the asker takes them to be: there(x, q) says whether node x on
-	// the list of shard q is on it now. A node
-	// gone, moved to another shard or holding the role has no place in it, so that those left are paired one to one
-	// again, and not each with whichever it finds while another's link up carries nothing. A shard's order is its
-	// list's: those whose home it is by their ids, then its guests by theirs (the asker's place is the one that order
-	// gives it, whether its own tables list it there or not: Roster::put). Every asker that takes the same nodes to be
-	// there works out the same pairing with no word between them; where they differ a value is asked of another node
-	// than the best, and comes all the same. -1: none (a value any one node holds, or one it makes itself)
-	template <class There> int32_t counterpart(const Name &n, int32_t shard, int32_t asker, There &&there) const;
-	// ... every node on a shard's list taken to be there: the pairing the layout gives while no node said otherwise
-	int32_t counterpart(const Name &n, int32_t shard, int32_t asker) const
-	{
-		return counterpart(n, shard, asker, [](int32_t, int32_t) { return true; });
-	}
+	// The pairing is among the nodes that are there: on the shard now by what each said (on), and not taken to be gone
+	// (gone). A node gone, moved to another shard or holding the role has no place in it, so that those left are paired
+	// one to one again, and not each with whichever it finds while another's link up carries nothing. A shard's order is
+	// its list's: those whose home it is by their ids, then its guests by theirs (the asker's place is the one that
+	// order gives it, whether its own tables list it there or not: Roster::put; and it is no maker for itself). Every
+	// asker that takes the same nodes to be there works out the same pairing with no word between them; where they
+	// differ a value is asked of another node than the best, and comes all the same. -1: none (a value any one node
+	// holds, or one it makes itself). whoever: the gone among them
+	int32_t counterpart(const Name &n, int32_t shard, int32_t asker, bool whoever = false) const;
 	// the shard whose nodes make n for an asker on `shard`, each node of it alike (-1: none: a value in a storage; a sum
 	// whole, which any node of the stage that holds it gives)
 	int32_t made_for(const Name &n, int32_t shard) const;
@@ -296,53 +320,35 @@ public:
 	bool can_progress(const Self &s) const { return !s.role && s.shard >= 0 && s.loaded; }
 
 	// What its tables keep at most, as a node's budget counts it (Node::held_most). Of each node: the shard it is a
-	// guest of (said), its place on its shard's list, its stage's and those with its shard's weights, each list and that
-	// with those that left after it (six numbers), and the lists'
-	// heads, a shard's two for a node at least; its entry among the guests of a shard, off its home; and the shards it
-	// left and those it stores besides, a list's head each, and one shard of each, with its entry among those of the
-	// shard. (A node that says more of them than one keeps more: the budget counts what a node moved once says)
-	static constexpr uint64_t node_held = 3 * 48 + 6 * 4 + 2 * 24 + 2 * (24 + 4);
+	// guest of (said), whether it is gone, its place among those on its shard, all of them and those there, and its
+	// shard's among the guests' of the stage (five numbers), and those lists' heads, a shard's two for a node at least; its
+	// entry among the guests of a shard, off its home; and the shards it left and those it stores besides, a list's head
+	// each, and one shard of each, with its entry among those of the shard. (A node that says more of them than one
+	// keeps more: the budget counts what a node moved once says)
+	static constexpr uint64_t node_held = 3 * 48 + 5 * 4 + 2 * 24 + 2 * (24 + 4);
 	static uint64_t held_most(const Layout &l) { return (uint64_t)l.N * node_held; }
 
 private:
+	friend struct Candidates;
 	// by shard: the nodes on it not by their home; those that left it and hold what they made there; those whose
 	// storage holds its weights besides the layout's
 	std::map<int32_t, std::set<int32_t>> guests_, left_, stored_;
 	std::vector<int32_t> guest_on_;				// by node: the shard it is a guest of (-1: none, it is on its home; -2: none, it is on no shard)
+	std::vector<char> gone_;				// by node
 	std::vector<std::vector<int32_t>> left_of_, stored_of_;	// by node: the shards it left; those it stores besides (ascending)
 	uint64_t changes_ = 0;
-	// by shard: the nodes on it; those storing it, by the layout, on it, or besides
-	std::vector<std::vector<int32_t>> on_, with_weights_;
-	std::vector<std::vector<int32_t>> of_stage_, with_tables_;	// by stage: the nodes on its shards; those holding its tables
-	std::vector<std::vector<int32_t>> asked_on_, asked_of_stage_;	// the nodes on a shard, on a stage's, and after them those that left it
-	std::vector<int32_t> asked_token_;	// the last stage's, as asked_of_stage_ has them, then stage 0's
-	std::vector<std::vector<int32_t>> asked_handed_;	// by stage: its own, as asked_of_stage_ has them, then the next stage's
-	const std::vector<int32_t> none_;
-	void list(int32_t q);	// shard q's tables, and its stage's, anew
+	// by shard, in its order: the nodes on it now by what they said; and those of them that are not gone
+	std::vector<std::vector<int32_t>> on_, there_;
+	std::vector<std::vector<int32_t>> guests_of_stage_;	// by stage: the shard of each guest of one of its shards, ascending
+	std::vector<std::vector<int32_t>> with_tables_;		// by stage: the nodes holding its tables, by the layout
+	Candidates of_shards(int32_t from, int32_t to) const	// (none of a shard or a stage that is none)
+	{
+		return from >= 0 && from < layout.S ? Candidates{ .graph = this, .made = { from, to, true } } : Candidates{ .graph = this };
+	}
+	// node x's place on shard q's list; and x put on that list or taken off it
+	std::vector<int32_t>::const_iterator place_on(const std::vector<int32_t> &of, int32_t q, int32_t x) const;
+	void list(std::vector<int32_t> &of, int32_t q, int32_t x, bool in);
+	int32_t shard_of(int32_t x) const { return guest_on_[(size_t)x] == -1 ? layout.home(x) : guest_on_[(size_t)x]; }	// (< 0: on none)
 };
-
-template <class There> int32_t Graph::counterpart(const Name &n, int32_t shard, int32_t asker, There &&there) const
-{
-	const int32_t q = made_for(n, shard);
-	if (q < 0 || q == shard)
-		return -1;
-	// the asker's place among those there on its shard: a guest's after each whose home the shard is; among those
-	// whose home it is, and among the guests, by its id
-	const bool guest = layout.home(asker) != shard;
-	size_t place = 0, makers = 0;
-	for (int32_t x : nodes_on(shard))
-		if (x != asker && (layout.home(x) == shard ? guest || x < asker : guest && x < asker) && there(x, shard))
-			place++;
-	for (int32_t x : nodes_on(q))
-		if (there(x, q))
-			makers++;
-	if (makers == 0)
-		return -1;
-	place %= makers;
-	for (int32_t x : nodes_on(q))
-		if (there(x, q) && place-- == 0)
-			return x == asker ? -1 : x;	// (its home's list has it while it is on another shard)
-	return -1;
-}
 
 }	// namespace protocol

@@ -159,19 +159,24 @@ std::set<int32_t> Giving::kept(Owner &o, const std::vector<Name> &held_changed) 
 	}
 	if (g.awaited.empty())
 		return no_more;
-	std::set<Name> names;	// in the order of the names, as all of them are looked at
+	std::set<Name> names;	// those asked for, in the order of the names, as all of them are looked at
 	for (const Name &n : held_changed) {
-		names.insert(n);
-		if (n.slice < 0 && (n.kind == Kind::part || n.kind == Kind::sum))
-			for (int k = 0; k < layout.P; k++)
-				names.insert(slice_name(n, k));
+		if (g.awaited.count(n))
+			names.insert(n);
+		if (n.slice < 0 && (n.kind == Kind::part || n.kind == Kind::sum))	// (and its slices that are: Name's order has them by the slice)
+			for (auto it = g.awaited.lower_bound(slice_name(n, 0)); it != g.awaited.end() && it->first.at == n.at && it->first.slice >= 0;) {
+				const Name one = slice_name(n, it->first.slice);
+				if (it->first == one)
+					names.insert(one);
+				it = g.awaited.lower_bound(it->first < one ? one : slice_name(n, one.slice + 1));
+			}
 	}
-	for (const Name &n : names)
-		if (auto it = g.awaited.find(n); it != g.awaited.end()) {
-			look(it, false);
-			if (it->second.empty())
-				g.awaited.erase(it);
-		}
+	for (const Name &n : names) {
+		const auto it = g.awaited.find(n);
+		look(it, false);
+		if (it->second.empty())
+			g.awaited.erase(it);
+	}
 	if (verify)
 		for (auto it = g.awaited.begin(); it != g.awaited.end(); ++it)
 			if (look(it, true)) {

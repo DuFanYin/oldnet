@@ -20,8 +20,9 @@
 #             down is asked for at once, and the one of what a datagram has room for, must fail
 #   layers    each #include along the C++'s layers: the model and the protocol apart, the model's, the protocol's
 #             and the simulator's files each on those below it (tests/layers.py)
-#   scale     each use of the number of nodes in the protocol listed with when it runs, none in a message's, a
-#             question's or a tick's work (tests/scale_bounds.py, tests/scale_bounds.tsv)
+#   scale     each use of the number of nodes in the protocol, and each walk of a table with an entry a node, listed
+#             with when it runs, none in a message's, a question's or a tick's work but those listed as owed
+#             (tests/scale_bounds.py, tests/scale_bounds.tsv, tests/scale_tables.tsv)
 #   numbers   the model's code: every module of it runs and prints each number its write-up cites as cited
 #             (tests/cited_numbers.py; a few seconds, on build/'s programs)
 #   ruff      the Python's lint

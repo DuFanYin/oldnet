@@ -185,7 +185,7 @@ int32_t Requester::token_target(int32_t i, int32_t last, bool any) const
 			xs.push_back(x);
 	if (const int32_t x = ev.next_in_turn(xs, now, (uint32_t)id, last, -1); x >= 0 || !any)
 		return x;
-	for (int32_t x : graph.candidates(n))
+	for (int32_t x : graph.candidates(n).list())
 		if (x != id && std::find(xs.begin(), xs.end(), x) == xs.end())
 			xs.push_back(x);
 	const auto makes = [&](int32_t x, const Entry &e) {

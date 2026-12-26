@@ -336,7 +336,7 @@ Self Node::make_self() const
 	s.loaded = shard_loaded();
 	s.role = role();
 	s.spare = spare();
-	s.storage = res.said();
+	s.storage = peers.roster.mine().storage;
 	s.coordinator = coordinator_ ? id : peers.coordinator(now);
 	if (s.coordinator >= 0 && s.coordinator != id)
 		s.coordinator_age = peers.heard_ago(s.coordinator, now);
@@ -384,11 +384,17 @@ void Node::speak_of(int32_t to, Datagram &d)
 // What it lacks is asked for, owner by owner; the asks to a node go together (Asking)
 void Node::ask()
 {
+	// the nodes of which what is heard is other than when it last settled: as they said, or by time alone
+	const std::vector<int32_t> heard = peers.take_changed(now);
 	if (verify && peers.ev.hears(now))
+		for (int32_t x = 0; x < layout.N; x++)
 			if (x != id && graph.is_gone(x) != peers.ev.gone(x, now)) {
+				net.log(std::format("node {}: whether node {} is there is other in its graph than as it is heard", id, x));
+				std::abort();
+			}
 	const Sources src = sources();
 	Asking asking(src, sender);
-	const auto ask_of = [&](Owner &o, const std::vector<int32_t> &heard) {
+	const auto ask_of = [&](Owner &o) {
 		if (!o.asks())
 			return;
 		o.say_wants(src, heard);
@@ -398,12 +404,10 @@ void Node::ask()
 	weights.pressed = false;
 	if (weights.one_more_copy())
 		request_owners([&](Owner &o) { weights.pressed = weights.pressed || o.in.asks_as(Class::bulk); });
-	ask_of(weights, {});	// (what it asks goes by no node's word kept)
-	// the nodes of which what is heard is other than when it last settled: as they said, or by time alone
-	const std::vector<int32_t> heard = peers.take_changed(now);
-	request_owners([&](Owner &o) { ask_of(o, heard); });
+	ask_of(weights);
+	request_owners(ask_of);
 	logs_exchange.lane = exchange_ ? &exchange_->in : nullptr;
-	ask_of(logs_exchange, heard);
+	ask_of(logs_exchange);
 	asking.send();
 }
 
@@ -503,22 +507,9 @@ void Node::settle()
 		retain();
 		exchange_->make();
 	}
+	list_itself();
 	self_ = make_self();
 	lane_.rec = lane_.record();
-	// its entry in the roster: where it is, what its storage holds, and the shards it is to be asked for what is made
-	// there though it is on them no more. Those of the stages it has a log of, by the logs its storage holds, a process
-	// started again having them as the one before: each shard whose parts of the handoff one has, and of one with none
-	// (the last stage's, or one filled alone) the stage's first, for the stage is what is asked for what its nodes log
-	// alike. Those it held values of last first: an entry says no more than a few (Listing::left)
-	std::vector<int32_t> holds;
-	const auto of_its_own = [&](int g) { return layout.stage(layout.home(id)) == g || (res.shard >= 0 && layout.stage(res.shard) == g); };
-	for (const Log *l : logs.latest()) {
-		const std::vector<int32_t> made = l->shards();
-		holds.insert(holds.end(), made.begin(), made.end());
-		if (made.empty() && !l->empty() && !of_its_own(l->id().stage))
-			holds.push_back(layout.shard(l->id().stage, 0));
-	}
-	peers.roster.own(peers.ev.life, role() ? -1 : res.shard, self_.storage, holds);
 	if (coordinator_) {			// what it just decided, told at once
 		const std::set<int32_t> now_ = std::move(coordinator_->poll_now);
 		coordinator_->poll_now.clear();
@@ -532,6 +523,33 @@ void Node::settle()
 	tell_no_more(g.kept(logs_exchange, logs_exchange.reads.take_came()));
 	ask();
 	drain();
+}
+
+// Its entry in the roster: where it is, what its storage holds, and the shards it is to be asked for what is made there
+// though it is on them no more. Those of the stages it has a log of, by the logs its storage holds, a process started
+// again having them as the one before: each shard whose parts of the handoff one has, and of one with none (the last
+// stage's, or one filled alone) the stage's first, for the stage is what is asked for what its nodes log alike. Those it
+// held values of last first: an entry says no more than a few (Listing::left). It is as it was while what it follows from
+// is (Listed)
+void Node::list_itself()
+{
+	const Listed by{ peers.ev.life, role(), res.shard, res.stored_changes, logs.changes() };
+	const bool same = listed_ == by;
+	if (same && !verify)
+		return;
+	std::vector<int32_t> holds;
+	const auto of_its_own = [&](int g) { return layout.stage(layout.home(id)) == g || (res.shard >= 0 && layout.stage(res.shard) == g); };
+	for (const Log *l : logs.latest()) {
+		const std::vector<int32_t> made = l->shards();
+		holds.insert(holds.end(), made.begin(), made.end());
+		if (made.empty() && !l->empty() && !of_its_own(l->id().stage))
+			holds.push_back(layout.shard(l->id().stage, 0));
+	}
+	if (peers.roster.own(peers.ev.life, role() ? -1 : res.shard, res.said(), holds) && same) {
+		net.log(std::format("node {}: its entry in the roster was to be other", id));
+		std::abort();
+	}
+	listed_ = by;
 }
 
 bool Node::next()

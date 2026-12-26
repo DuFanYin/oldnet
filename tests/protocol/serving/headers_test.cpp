@@ -141,7 +141,7 @@ struct Node {
 	void make(const RequestId &r)	// a value of its log of stage 1, and its next token
 	{
 		const int32_t step = headers->tokens(r);
-		logs->of({ r, 1 }).put(sum_name(r, 1, 0, step), std::make_shared<const std::vector<char>>(4), store);
+		logs->put({ r, 1 }, sum_name(r, 1, 0, step), std::make_shared<const std::vector<char>>(4), store);
 		token(r, step);
 	}
 	bool has_log(const RequestId &r) const { return logs->find({ r, 1 }) != nullptr; }

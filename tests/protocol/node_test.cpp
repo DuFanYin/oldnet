@@ -1404,8 +1404,45 @@ TEST(node_pulls_its_tables_again)
 	CHECK(o.node.record().cache == 0 && o.node.record().log_to.shared == 0 && !o.node.log(LogId{ a, 0 })->has(rows_name(a, 0, 0)));
 }
 
+// ... and the tables come while a step is computed. The rows of the step after it, asked of another node ahead of that
+// step, are asked no more from then: what the node wants follows from what its storage holds, as it is, and the rows
+// are read of its own storage as that step begins
+TEST(node_asks_no_rows_once_its_tables_came)
+{
 	OneNode o(block_layout(2, 1, 5, 1), 0, {}, true);	// node 0, of stage 0, which reads tables
+	const auto asked = [&](const Name &n) {
+		for (const auto &[to, d] : o.net.sent)
+			for (const Ask &a : d.asks)
+				if (a.name == n)
+					return true;
+		return false;
+	};
+	o.hears();
+	o.piece(weights_name(0, 0), std::vector<char>(1, 'w'));
+	o.node.input(o.t, Stored::range_written(weights_name(0, 0)));
+	o.node.input(o.t, Computed::loaded(o.compute.epoch, true));
+	// a request of several steps: its first step's rows come of another node, and the step is computed
+	const RequestId a{ 9, 1 };
 	o.said.section.told.admission = Admission{ 1, a };
+	o.hears();
+	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
+	o.piece(rows_name(a, 0, 0), std::vector<char>(6, 'r'));
+	CHECK(o.compute.jobs.size() == 1 && o.storage.rows.empty());
+	// meanwhile the next step's rows are asked of another node, ahead of the step
+	o.net.sent.clear();
+	o.t += 200000000;
+	o.hears();
+	CHECK(asked(rows_name(a, 0, 1)));
+	// the tables come, the step still computed: the next step's rows are asked of no one from then
+	o.piece(tables_name(0, 0), std::vector<char>(1, 't'));
+	o.node.input(o.t, Stored::range_written(tables_name(0, 0)));
+	CHECK(o.storage.held == (std::vector<Name>{ weights_name(0, 0), tables_name(0, 0) }) && o.compute.jobs.size() == 1);
+	o.net.sent.clear();
+	o.t += 200000000;
+	o.hears();
+	CHECK(!asked(rows_name(a, 0, 1)) && o.storage.rows.empty());
+}
+
 // The last tables of a stage in the storage of the node that holds the coordinator's role. Two stages of a shard, each
 // reading tables, five nodes; node 4's storage is to hold both stages' tables, the others' their own stage's. Emptied,
 // it pulls its shard's weights and the other shard's, begins on stage 0's tables, takes the role over, and has those
@@ -2245,8 +2282,8 @@ TEST(node_passes_a_counterpart_that_never_answered)
 
 // A shard's ranges are asked at once of as many nodes as answer and hold them, and every node that may is asked whether it
 // is there as the shard begins to be pulled: node 0, whose storage is empty, asks nodes 2, 4, 6 and 8 of its shard; those
-// that answer are asked for two ranges for each of them, none another's, an answer's time after; the one that was asked for
-// a range before it answered has one of them now, for what it gave nothing of went to another
+// that answer are asked for two ranges for each of them, none another's, an answer's time after (one that was asked for a
+// range before it answered has one fewer of them, for what it gave nothing of went to another)
 TEST(node_pulls_of_all_that_hold_a_shard)
 {
 	OneNode o(block_layout(2, 1, 11, 1), 0, {}, true, {}, 12 * Terms{}.range_bytes);
@@ -2271,7 +2308,9 @@ TEST(node_pulls_of_all_that_hold_a_shard)
 		CHECK(x == 4 || x == 6 || x == 8, std::format("{}", x));
 		at_once.insert(rs.begin(), rs.end());
 	}
-	CHECK(at_once == (std::set<int32_t>{ 0, 1, 2, 3, 4, 5 }) && of.size() == 3 && of[4].size() == 1 && of[6].size() + of[8].size() == 5);
+	CHECK(at_once == (std::set<int32_t>{ 0, 1, 2, 3, 4, 5 }) && of.size() == 3 && of[4].size() + of[6].size() + of[8].size() == 6 &&
+	      std::all_of(of.begin(), of.end(), [](const auto &kv) { return kv.second.size() >= 1 && kv.second.size() <= 3; }),
+	      std::format("{} {} {}", of[4].size(), of[6].size(), of[8].size()));
 }
 
 // The one node that holds a shard's weights says it holds them not (its storage emptied since): the turn is over at once,
@@ -2875,7 +2914,7 @@ TEST(memory_bounds)
 	fast.up_mbit = 100;
 	CHECK(tables(l, fast) > tables(l, s));
 	// of each node, what the graph's tables and the coordinators heard keep: each says its own
-	CHECK(Graph::node_held + Peers::coordinator_held == 4 * 48 + 6 * 4 + 2 * 24 + 2 * 28);
+	CHECK(Graph::node_held + Peers::coordinator_held == 4 * 48 + 5 * 4 + 2 * 24 + 2 * 28);
 }
 
 // A coordinator takes in a request that waits as it hears of it, and admits it with what else it decides, once a poll

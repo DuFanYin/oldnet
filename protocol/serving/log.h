@@ -78,6 +78,7 @@ public:
 	void found(const std::vector<Name> &names);	// the storage held them as the process started
 	// a value comes to be held: put to the storage, unless it is written or being written (its bytes the same: its name's)
 	void put(const Name &n, std::shared_ptr<const std::vector<char>> bytes, NodeStorage &store);
+	bool first_of(const Name &n) const;	// it holds none yet of those it is among: of what the stage logs alike, or of a shard's parts
 	void wrote(const Name &n);			// ... is written
 	void drop(NodeStorage &store);			// the request is over: all of it, written or not
 
@@ -104,7 +105,11 @@ private:
 class Logs {
 public:
 	void found(const std::vector<StoredLog> &stored);	// as the process starts (but the headers: Headers::found)
-	Log &of(const LogId &id);			// made, if none: a value of it comes to be held
+	// a value of the log comes to be held (Log::put), which is made, if none
+	void put(const LogId &id, const Name &n, std::shared_ptr<const std::vector<char>> bytes, NodeStorage &store);
+	// counts the changes of which they are, the last used first, and of which shards' parts each holds: what is made of
+	// these is made again past it
+	uint64_t changes() const { return changes_; }
 	std::vector<const Log *> latest() const;	// every one, that of which a value came to be held last first
 	const Log *find(const LogId &id) const;		// (null: none)
 	Log *find(const LogId &id);
@@ -125,9 +130,10 @@ public:
 	const std::map<LogId, Log> &all() const { return logs_; }
 
 private:
+	Log &of(const LogId &id);	// made, if none, and the last used
 	std::map<LogId, Log> logs_;
 	std::set<Name> reading_;	// what is being read
-	uint64_t losses_ = 0, uses_ = 0;
+	uint64_t losses_ = 0, uses_ = 0, changes_ = 0;
 };
 
 }	// namespace protocol

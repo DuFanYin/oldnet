@@ -179,6 +179,7 @@ TEST(sources_counterpart_of_those_there)
 	World w(8);	// shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
 	const Name n = handed_name(w.request, 0, 3);
 	const auto own = [&](uint64_t now) {
+		w.peers.take_changed(now);	// (who is gone is brought up as a node settles: Node::ask)
 		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false }, now };
 		return src.counterpart(n);
 	};
@@ -644,9 +645,13 @@ TEST(sources_asks_the_next_once_a_node_is_passed)
 	a.passed = { 0, 2, 4 };
 	CHECK(whom() == (Whom{ 5, true }));
 	a.passed = { 0, 2, 4, 5 };
-	CHECK(whom() == (Whom{ 3 }));	// (the last of its candidates: it may hold it and its record not say so)
+	const Whom by_name = whom();	// (the last of its candidates: it may hold it and its record not say so)
+	CHECK(by_name.x == 3 && !by_name.taken && by_name.named && !by_name.over);
+	a.named = *by_name.named;	// asked by name, it is asked so no more in this turn: the turn is over
+	CHECK(whom().x == -1 && whom().over);
+	a.named = {};
 	a.passed = { 0, 2, 3, 4, 5 };
-	CHECK(whom() == Whom{});
+	CHECK(whom().x == -1 && whom().over);
 	// the one asked holds it, by its word: it is stayed with, whatever another's record says
 	a.passed = {};
 	a.to = 5;

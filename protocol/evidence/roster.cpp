@@ -5,7 +5,7 @@
 
 namespace protocol {
 
-void Roster::own(const Life &life, int32_t shard, const OffLayout &storage, const std::vector<int32_t> &holds)
+bool Roster::own(const Life &life, int32_t shard, const OffLayout &storage, const std::vector<int32_t> &holds)
 {
 	std::vector<int32_t> left;
 	for (int32_t q : holds)
@@ -17,11 +17,12 @@ void Roster::own(const Life &life, int32_t shard, const OffLayout &storage, cons
 	if (!first && (e.shard != own_.shard || e.storage != own_.storage || e.left != own_.left))
 		e.seq++;
 	if (!first && e == own_)
-		return;
+		return false;
 	own_ = std::move(e);
 	kept_ = kept_ || !as_layout(own_);
 	if (kept_)
 		put(own_);
+	return true;
 }
 
 void Roster::put(const Listing &e)

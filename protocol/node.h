@@ -222,6 +222,15 @@ private:
 	void tell_ago(int32_t x);	// how long ago each node was alive, told to the node being met or that meets this one
 	Self make_self() const;
 	void speak_of(int32_t to, Datagram &d);		// the requests
+	void list_itself();
+	struct Listed {			// what its entry in the roster follows from
+		Life life;
+		bool role;
+		int32_t shard;
+		uint64_t stored, logs;	// Residence::stored_changes, Logs::changes
+		bool operator==(const Listed &) const = default;
+	};
+	std::optional<Listed> listed_;	// ... as it is written (none: not yet)
 	void settle();
 	bool next();			// one action taken: the process's, then the lane's
 	void tell(const Told &t);	// joined, by its headers and its lane: a run ends, and one begins
@@ -275,7 +284,7 @@ private:
 	}
 	void ask();
 	bool take(const Piece &p, int32_t from, const Life &life);	// whether it is to settle for it (life: the sender's then)
-	Giving giving() { return Giving{ id, layout, switches, times, verify, peers.ev, up, net, now }; }
+	Giving giving() { return Giving{ id, switches, times, verify, peers.ev, up, net, now }; }
 	void answer(const Datagram &d);
 	Owner *asked_of(const Name &n, Class of);	// the owner a name is asked of, wanted for that (none: none here)
 	void tell_no_more(const std::set<int32_t> &askers);

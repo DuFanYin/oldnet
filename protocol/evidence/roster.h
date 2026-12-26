@@ -57,7 +57,9 @@ public:
 	// it holds a request's values of, the last it held any of first (those it is on no more are its entry's, the first
 	// left_most of them: its own and its home are asked of it anyway). Other than it last said, its count goes up. Kept
 	// once it is not as the layout has it, and from then on
-	void own(const Life &life, int32_t shard, const OffLayout &storage, const std::vector<int32_t> &holds);
+	// Whether it is other than it was
+	bool own(const Life &life, int32_t shard, const OffLayout &storage, const std::vector<int32_t> &holds);
+	const Listing &mine() const { return own_; }
 	bool listed() const { return kept_; }	// it keeps its own
 	// the latest life, not this node's own, that an entry of it another told was of (none: none told)
 	const std::optional<Life> &other_life() const { return other_; }

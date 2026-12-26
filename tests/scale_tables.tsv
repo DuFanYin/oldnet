@@ -1,14 +1,32 @@
+# The tables in protocol/ that have an entry a node, or an entry a node of one shard or of one stage
+# (tests/scale_bounds.py): file that declares it, name (a function that hands one out: with its (), and what it is
+# called with if anything), what its entries are of, tab-separated. Every walk of one is listed in scale_bounds.tsv.
+protocol/evidence/evidence.h	seen	the endpoints heard of: every node, and the requesters heard (Terms::requesters_heard at most)
 protocol/evidence/evidence.h	alive_	every node: when it was last known alive
+protocol/evidence/evidence.h	turns	the endpoints heard of, by when each is next looked at
 protocol/evidence/roster.h	entries_	the roster: the entry of each node that said it is not as the layout has it
 protocol/evidence/roster.h	latest_	the nodes of the roster's entries, by when each changed
 protocol/evidence/roster.h	nodes_	every node: what of the roster it was told
+protocol/base/graph.h	guests_	by shard, the nodes on it that the layout has elsewhere
+protocol/base/graph.h	guest_on_	every node: the shard it is a guest of
 protocol/base/graph.h	left_	by shard, the nodes that left it and hold what they made on it
 protocol/base/graph.h	left_of_	every node: the shards it left and holds something of
 protocol/base/graph.h	stored_	by shard, the nodes whose storage holds its weights besides the layout's
 protocol/base/graph.h	stored_of_	every node: the shards its storage holds besides the layout's
-protocol/base/graph.h	asked_of_stage(g)	a stage's nodes, and those that left it and hold what they made there
-protocol/base/graph.h	candidates(n)	the nodes a value is asked of: a shard's, a stage's or two stages', those that left and hold what they made there, those whose storage holds it
-protocol/exchange/sources.h	candidates(w, rd)	the nodes a want is asked of, as the node has them now: the graph's, and those that said they have its request
+protocol/coordinator/coordinator.h	poll_now	the nodes a coordinator is to tell at once what it decided
+protocol/base/graph.h	nodes_on(q)	a shard's nodes: its replicas and its guests
+protocol/base/graph.h	nodes_of_stage(g)	a stage's nodes: those of each of its shards
+protocol/base/graph.h	shards_of(g)	a stage's shards
+protocol/exchange/sources.h	candidates(w, rd)	the nodes a want is asked of, as the node has them now, listed: the check mode's
+protocol/evidence/evidence.h	repeats	the endpoints asked by a datagram and not answered, by when each is asked again
+protocol/evidence/evidence.h	absent_	the nodes taken as absent, by when each was first asked and has not answered since
+protocol/base/graph.h	gone_	every node: whether it is taken to be gone
+protocol/base/graph.h	on_	by shard, the nodes on it by what each said
+protocol/base/graph.h	there_	by shard, those of them not taken to be gone
+protocol/base/graph.h	guests_of_stage_	by stage, the shard of each guest of one of its shards
+protocol/base/graph.h	with_tables_	by stage, the nodes holding its tables by the layout
+protocol/base/graph.h	places()	the nodes a value is asked of, by their places among them: a shard's, a stage's or two stages', those that left and hold what they made there, those whose storage holds it
+protocol/base/graph.h	list()	... the nodes
 protocol/evidence/evidence.h	stays_	every node not taken as gone, by when it is next looked at
 protocol/evidence/evidence.h	went_	the nodes taken as gone
 protocol/evidence/evidence.h	back_	the nodes taken as gone that were known alive since, to be looked at

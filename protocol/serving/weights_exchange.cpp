@@ -24,7 +24,7 @@ void WeightsExchange::say_wants(const Sources &src, const std::vector<int32_t> &
 	if (res.pulled) {
 		int storing = 0;
 		const Name &any = res.pulled->unit;
-		for (int32_t x : src.candidates(Want{ any }, reading()))
+		for (int32_t x : src.near(Want{ any }, 0))
 			if (const Entry *e = src.peers.ev.answering_entry(x, src.now))
 				storing += src.maker(x, *e, any, reading()) != Maker::no;
 		const bool copy = one_more_copy();

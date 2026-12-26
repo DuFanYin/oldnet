@@ -163,9 +163,9 @@ public:
 	uint64_t hears_since = 0;	// ... since when it hears others: the first word with an echo, of all or after a silence
 
 	// What a node keeps here at most, as its budget counts it (Node::held_most): of each endpoint it heard of, its entry
-	// in the map and its place among the times at which what is believed of one is looked at again (a set's: turned);
+	// in the map, its place among the times at which what is believed of one is looked at again (a set's: turned), and
+	// among those asked and not answered, or those taken as absent (a set's: repeats, absent_);
 	// of the weights its storage holds besides the layout's, a bit a shard. Of every node, and of the requesters it
-	static constexpr uint64_t entry_held = 216 + 8 + 48, alive_held = 8;
 	// keeps the word of (Terms::requesters_heard), each of one request. Of every node besides, when it was last known
 	// alive, whether it was taken as gone at the last look, and its place among those that were or those that were not
 	// (a set's: went)
@@ -318,15 +318,15 @@ public:
 	void asking(int32_t x, uint64_t stamp)
 	{
 		Entry &e = seen[x];
+		const bool first = e.asked == 0, repeated = repeats.erase({ asked_again_at(x, e), x }) > 0;
 		e.last_ask = stamp;
-		if (e.asked != 0) {
-			e.asks_since++;
-			return;
-		}
-		e.asked = stamp;
-		e.asks_since = 0;
-		unanswered_endpoints.insert(x);
-		turns_next(x, e);
+		e.asks_since = first ? 0 : e.asks_since + 1;
+		if (first)
+			e.asked = stamp;
+		if (first || repeated)
+			repeats.insert({ asked_again_at(x, e), x });
+		if (first)
+			turns_next(x, e);
 	}
 	// a requester is not asked (it speaks while it is there): one not heard lately is judged from now on by whether it
 	// speaks again
@@ -346,7 +346,7 @@ public:
 			const int32_t x = it->first;
 			judge_from(x, now);
 			if (absent(x, now) && !keep(x)) {
-				unanswered_endpoints.erase(x);
+				repeats.erase({ asked_again_at(x, it->second), x });
 				it = seen.erase(it);
 			} else
 				++it;
@@ -391,13 +391,12 @@ public:
 			// an ask sent after the one echoed has no answer yet: it is the earliest unanswered, and the next comes as
 			// long after it as it would have with no answer at all (a node that answers later than an answer takes
 			// would else be asked again at the shortest interval for ever, by every node that asks it)
+			answered_ask(d.from, e);
 			e.asked = e.last_ask > d.echo.t ? e.last_ask : 0;
 			if (e.asked != 0)
-				unanswered_endpoints.insert(d.from);
-			else {
+				repeats.insert({ asked_again_at(d.from, e), d.from });
+			else
 				e.asks_since = 0;
-				unanswered_endpoints.erase(d.from);
-			}
 		}
 		// (with no echo, a hint: until one comes with one)
 		if (d.echo.t == 0 ? e.echo == 0 && d.stamp > e.stamp : d.echo.t > e.echo || (d.echo.t == e.echo && d.stamp > e.stamp)) {
@@ -434,6 +433,10 @@ public:
 				continue;	// (a requester forgotten)
 			it->second.turns_at = 0;
 			turns_next(x, it->second);
+			if (x < nodes && time_unanswered(it->second, now) > timeout) {
+				repeats.erase({ asked_again_at(x, it->second), x });
+				absent_.insert({ it->second.asked, x });
+			}
 			out.push_back(x);
 		}
 		return out;
@@ -444,42 +447,48 @@ public:
 	// when, and every one is void (a coordinator told what another decided: Node::hear_told). Them
 	std::vector<int32_t> forget_absences(uint64_t now, uint64_t connected_until = 0)
 	{
-		std::vector<int32_t> out;
-		for (auto &[x, e] : seen)
-			if (x < nodes && time_unanswered(e, now) > timeout && e.asked + timeout >= connected_until) {
-				e.asked = e.last_ask = 0;
-				e.asks_since = 0;
-				unanswered_endpoints.erase(x);
-				out.push_back(x);
-			}
-		return out;
+		const uint64_t since = connected_until > timeout ? connected_until - timeout : 0;	// (asked from then on, and not answered)
+		std::set<int32_t> silent;
+		for (auto a = absent_.lower_bound({ since, 0 }); a != absent_.end(); ++a)
+			silent.insert(a->second);
+		for (auto t = turns.begin(); t != turns.end() && t->first <= now; ++t)	// ... and that came to be since they were last looked at (turned)
+			if (t->second < nodes && absent(t->second, now) && seen.at(t->second).asked >= since)
+				silent.insert(t->second);
+		for (int32_t x : silent) {
+			Entry &e = seen.at(x);
+			answered_ask(x, e);
+			e.asked = e.last_ask = 0;
+			e.asks_since = 0;
+		}
+		return { silent.begin(), silent.end() };
 	}
 	// The asks not answered whose next is due, each twice as long after the one before; one taken as absent is asked no
 	// more by itself (a value asked of it, or its turn, asks it). ask(x): x is asked about itself by a datagram (asking)
 	template <class Ask> void repeat_unanswered_asks(uint64_t now, Ask ask)
 	{
-		for (auto it = unanswered_endpoints.begin(); it != unanswered_endpoints.end();) {
-			const int32_t x = *it;
-			const Entry &e = seen.at(x);
-			if (e.asked == 0 || time_unanswered(e, now) > timeout) {
-				it = unanswered_endpoints.erase(it);
-				continue;
-			}
-			++it;
-			if (now >= e.last_ask && now - e.last_ask >= ask_interval(x, e))
+		std::set<int32_t> due;
+		for (auto r = repeats.begin(); r != repeats.end() && r->first <= now; ++r)
+			due.insert(r->second);
+		for (int32_t x : due)
+			if (const Entry &e = seen.at(x); time_unanswered(e, now) <= timeout)
 				ask(x);
-		}
+			else {	// (a requester: a node taken as absent went as that was seen, turned)
+				repeats.erase({ asked_again_at(x, e), x });
+				if (x < nodes)
+					absent_.insert({ e.asked, x });
+			}
 	}
 	// it is time to ask x about itself: it was never asked; or asked and not answered, twice as long after each ask (a
 	// timeout at most: so one taken as absent is asked, and heard again); or it answered, a poll period ago (what it says
 	// may have changed)
-	bool ask_due(int32_t x, uint64_t now) const
+	bool ask_due(int32_t x, uint64_t now) const { return ask_due_at(x) <= now; }
+	uint64_t ask_due_at(int32_t x) const	// ... from when on, as it stands (0: it was never asked)
 	{
 		auto it = seen.find(x);
 		if (it == seen.end() || it->second.last_ask == 0)
-			return true;
+			return 0;
 		const Entry &e = it->second;
-		return now >= e.last_ask && now - e.last_ask >= (e.asked != 0 ? ask_interval(x, e) : poll);
+		return e.asked != 0 ? asked_again_at(x, e) : e.last_ask + poll;
 	}
 	// the coordinator a node heard (its entry e) follows is there, as far as this one can tell: it does not take it as
 	// absent, or the node heard it later than it took it so (one cut off hears of it by those that are not)
@@ -553,7 +562,16 @@ private:
 	std::vector<int32_t> back_;
 	uint64_t judged_since_ = 0;
 	const Link nominal;
-	std::set<int32_t> unanswered_endpoints;	// those asked by a datagram and not answered, until taken as absent
+	// The endpoints asked by a datagram and not answered: by when each is asked again, until it is taken as absent; and
+	// the nodes taken as absent, as of the last look (turned)
+	std::set<std::pair<uint64_t, int32_t>> repeats;
+	std::set<std::pair<uint64_t, int32_t>> absent_;
+	uint64_t asked_again_at(int32_t x, const Entry &e) const { return e.last_ask + ask_interval(x, e); }
+	void answered_ask(int32_t x, const Entry &e)	// e is about to be other: its place among them goes
+	{
+		if (!repeats.erase({ asked_again_at(x, e), x }))
+			absent_.erase({ e.asked, x });
+	}
 	// when each endpoint is next looked at for time alone (Entry::turns_at), the earliest first; and the time of the
 	// last look (turned)
 	std::set<std::pair<uint64_t, int32_t>> turns;
@@ -580,8 +598,9 @@ private:
 		turns.insert({ t, x });
 	}
 
-	// an echo is within the timeout: what came with it is believed
-	bool within(uint64_t echo, uint64_t now) const { return echo != 0 && now - echo <= timeout; }
+	// an echo is within the timeout: what came with it is believed (one of a stamp given at this very time may be a little
+	// past it: no two are the same)
+	bool within(uint64_t echo, uint64_t now) const { return echo != 0 && now <= echo + timeout; }
 	// how long e's earliest ask has had no answer (0: none has none)
 	uint64_t time_unanswered(const Entry &e, uint64_t now) const { return e.asked != 0 && now > e.asked ? now - e.asked : 0; }
 	// from its latest ask to the next: what an answer takes, twice as long after each, a timeout at most

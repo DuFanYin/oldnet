@@ -125,7 +125,7 @@ std::vector<Need> Lane::needs(const Outside &o) const
 	for (int32_t i = kv.cache + 1; i <= kv.cache + steps_asked_ahead && i < h->steps.L(); i++) {
 		if (kv.step && kv.step->i >= i)
 			continue;
-		const Recipe r = recipe(i);
+		const Recipe &r = recipe(i);
 		const HoldsUp begins = !kv.step && i == kv.cache + 1 ? HoldsUp::stopped : HoldsUp::not_yet;
 		if (r.input) {
 			Need &v = group(Of::value);
@@ -211,7 +211,7 @@ std::vector<Name> Lane::fill(const Outside &o) const
 	const int32_t q = host.res.shard, cache = run->kv.cache;
 	// the steps its own next steps ask for (needs): none while it computes none
 	const int32_t asked_to = host.res.loaded == q && cache != NONE ? cache + steps_asked_ahead : EMPTY;
-	const int32_t from = run->filled.stage == stage() ? run->filled.from : 0;
+	const int32_t from = filled_from();
 	const int at_once = host.terms.link.givers_at_once() - host.res.its_shards_places() - steps_unwritten(0);
 	const int32_t to = std::min({ o.log_heard, h->steps.L() - 1, from + at_once - 1 });
 	for (int32_t i = std::max(from, asked_to + 1); i <= to; i++)
@@ -253,7 +253,7 @@ std::vector<Name> Lane::log_reads() const
 			out.push_back(n);
 	};
 	for (int32_t i = run->kv.cache + 1; i <= run->kv.cache + steps_asked_ahead && i < head()->steps.L(); i++) {
-		const Recipe r = recipe(i);
+		const Recipe &r = recipe(i);
 		for (const std::optional<Name> &n : { r.input, r.rows })
 			if (n)
 				read(*n);
@@ -311,9 +311,23 @@ AllreduceBytes Lane::round_bytes(int sg, uint8_t j, int32_t i) const
 	return AllreduceBytes{ a.own * T, a.added * T };
 }
 
-Recipe Lane::recipe(int32_t i) const
+const Recipe &Lane::recipe(int32_t i) const
 {
-	return host.graph.recipe(told.request(), head()->steps, host.res.shard, host.id, host.res.as_loaded(), i);
+	Run::Recipes &kept = run->recipes;
+	const Residence &res = host.res;
+	if (kept.shard != res.shard || kept.epoch != res.epoch || kept.stored != res.stored_changes)
+		kept = Run::Recipes{ res.shard, res.epoch, res.stored_changes, {} };
+	const auto now = [&] { return host.graph.recipe(told.request(), head()->steps, res.shard, host.id, res.as_loaded(), i); };
+	auto it = kept.of.find(i);
+	if (it == kept.of.end()) {
+		const int32_t cache = run->kv.cache;
+		std::erase_if(kept.of, [&](const auto &x) { return x.first < filled_from() && (x.first <= cache || x.first > cache + steps_asked_ahead); });
+		it = kept.of.emplace(i, now()).first;
+	} else if (host.verify && it->second != now()) {
+		host.net.log(std::format("node {}: the recipe it kept of step {} is not the step's", host.id, i));
+		std::abort();
+	}
+	return it->second;
 }
 
 // A value of the lane's request comes to be held: made, or taken of another whole. The request itself and a token go to
@@ -342,7 +356,7 @@ void Lane::log(const Name &n)
 	const int32_t q = host.res.shard;
 	if (q < 0 || !logged(host.layout, q, n))
 		return;
-	host.logs.of(LogId{ run->id.request, host.layout.stage(q) }).put(n, run->values.share(n), host.store);
+	host.logs.put(LogId{ run->id.request, host.layout.stage(q) }, n, run->values.share(n), host.store);
 }
 
 LogTo Lane::log_to() const
@@ -515,7 +529,7 @@ bool Lane::compute_step(std::optional<Name> &rows_lacked)
 	if (i >= head()->steps.L())
 		return false;
 	StepJob job;
-	Recipe r = recipe(i);
+	const Recipe &r = recipe(i);
 	if (!has_input(i, r, job)) {
 		if (r.rows && !held(*r.rows))
 			rows_lacked = r.rows;
@@ -531,7 +545,7 @@ bool Lane::compute_step(std::optional<Name> &rows_lacked)
 	kv.held_back = NONE;
 	kv.step.emplace();
 	kv.step->i = i;
-	kv.step->recipe = std::move(r);
+	kv.step->recipe = std::move(run->recipes.of.extract(i).mapped());
 	host.cmp.compute(std::move(job));
 	return true;
 }

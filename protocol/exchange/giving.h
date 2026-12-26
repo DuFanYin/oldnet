@@ -9,7 +9,6 @@
 #include <set>
 #include <vector>
 
-#include "protocol/base/layout.h"
 #include "protocol/base/names.h"
 #include "protocol/base/settings.h"
 #include "protocol/evidence/evidence.h"
@@ -24,7 +23,6 @@ namespace protocol {
 // Made as it is used, of the node as it is then
 struct Giving {
 	const int id;
-	const Layout &layout;
 	const Switches &switches;
 	const Timing &times;
 	const bool verify;

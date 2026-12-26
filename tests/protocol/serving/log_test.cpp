@@ -252,12 +252,12 @@ TEST(logs_of_a_node)
 	logs.found({ StoredLog{ LogId{ r1, 0 }, { handed_name(r1, 0, 0) } }, StoredLog{ LogId{ r1, 2 }, {} }, StoredLog{ LogId{ r2, 1 }, {} } });
 	CHECK(logs.all().size() == 3 && logs.find(LogId{ r1, 0 }) && logs.find(LogId{ r1, 0 })->has(handed_name(r1, 0, 0)) && !logs.find(LogId{ r1, 1 }));
 	CHECK(!logs.find(LogId{ r1, 0 })->empty() && logs.find(LogId{ r1, 0 })->shards().empty() && logs.find(LogId{ r1, 2 })->empty());
-	logs.of(LogId{ r1, 1 }).put(handed_name(r1, 0, 1), bytes('x'), store);
-	logs.of(LogId{ r2, 1 }).put(handed_name(r2, 0, 1), bytes('y'), store);
+	logs.put(LogId{ r1, 1 }, handed_name(r1, 0, 1), bytes('x'), store);
+	logs.put(LogId{ r2, 1 }, handed_name(r2, 0, 1), bytes('y'), store);
 	CHECK(logs.all().size() == 4 && logs.putting_bytes() == 8);
 	// the one a value came to last first; one that comes again to an earlier one makes it the first
 	CHECK(logs.latest().size() == 4 && logs.latest()[0] == logs.find(LogId{ r2, 1 }) && logs.latest()[1] == logs.find(LogId{ r1, 1 }));
-	logs.of(LogId{ r1, 0 }).put(handed_name(r1, 0, 0), bytes('z'), store);
+	logs.put(LogId{ r1, 0 }, handed_name(r1, 0, 0), bytes('z'), store);
 	CHECK(logs.latest()[0] == logs.find(LogId{ r1, 0 }) && logs.latest()[1] == logs.find(LogId{ r2, 1 }) && logs.putting_bytes() == 8);
 	CHECK(logs.holder(handed_name(r1, 0, 0)) == logs.find(LogId{ r1, 0 }) && logs.holder(handed_name(r1, 0, 1)) == logs.find(LogId{ r1, 1 }));
 	CHECK(!logs.holder(handed_name(r1, 0, 2)) && !logs.holder(handed_name(r2, 0, 0)));
@@ -294,7 +294,7 @@ TEST(logs_give_a_slice_of_the_whole)
 	Logs logs;
 	const Name whole = sum_name(r1, 0, 0, 1);
 	const std::vector<char> sum{ 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h' };
-	logs.of(LogId{ r1, 0 }).put(whole, std::make_shared<const std::vector<char>>(sum), store);
+	logs.put(LogId{ r1, 0 }, whole, std::make_shared<const std::vector<char>>(sum), store);
 	Headers headers(logs, store, 2048);
 	LogsExchange x(logs, headers, g, t, times, store);
 	CHECK(x.stores(slice_name(whole, 1)) && x.will_have(slice_name(whole, 0)) && x.stores(whole) && !x.holds(whole));
@@ -335,7 +335,7 @@ TEST(log_counts_the_steps_not_written)
 {
 	Store store;
 	Logs logs;
-	Log &log = logs.of(LogId{ r1, 1 });
+	Log log(LogId{ r1, 1 });
 	CHECK(log.steps_unwritten(9) == 0);
 	log.put(handed_name(r1, 0, 0), bytes('a'), store);
 	log.put(sum_name(r1, 1, 0, 0), bytes('b'), store);
@@ -361,7 +361,7 @@ TEST(logs_read_for_others_within_a_bound)
 	const auto name = [](int32_t i) { return handed_name(r1, 0, i); };
 	const size_t large = times.window(t.link);		// as large as a window of a value
 	for (int32_t i = 0; i < 12; i++)
-		logs.of(LogId{ r1, 0 }).put(name(i), std::make_shared<const std::vector<char>>(large, 'x'), store);
+		logs.put(LogId{ r1, 0 }, name(i), std::make_shared<const std::vector<char>>(large, 'x'), store);
 	Headers headers(logs, store, 2048);
 	LogsExchange x(logs, headers, g, t, times, store);
 	const std::vector<int32_t> asked{ 9, 2, 11, 5, 0, 8, 1, 3, 10, 4 };

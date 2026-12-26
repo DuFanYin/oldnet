@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "protocol/transport/datagram.h"
+#include "protocol/base/graph.h"
 #include "protocol/base/names.h"
 #include "protocol/transport/pieces.h"
 
@@ -47,9 +48,15 @@ struct Asked {
 	int32_t to = -1;	// the node it asks
 	uint64_t lacked_since = 0;	// when it began to lack it
 	// ... last looked for it by name, asked of another meanwhile (Asking::ask): of its counterpart and its own shard's
-	// nodes; of the next of its other candidates, and of which
+	// nodes; of the next of its other candidates
 	uint64_t shard_looked_at = 0, next_looked_at = 0;
-	int32_t looked = -1;
+	// Its turn through its candidates by name (Sources::by_name): where it began and how far it came. One asked by name
+	// is asked so no more until the turn is over, and nothing else is held against it: what it says of the value since,
+	// that it holds it or is to make it, is gone by at once
+	Candidates::Turn named;
+	// its counterpart had said nothing as the ask was left with it, and did not answer it: it is taken to make the value
+	// no more in this turn, until it says so
+	bool own_silent = false;
 	// A node that holds the value by what came of it, whatever its record says: a piece of the value, or its word that it
 	// holds it (Answer). The node asked, once it is one; else the last that is ...
 	int32_t from = -1;
@@ -68,7 +75,9 @@ struct Asked {
 	Maker maker = Maker::no;	// ... to make it as its record says
 	bool on_its_way() const { return to >= 0 && (taken || (left && maker == Maker::soon)); }
 	bool taken = false, left = false;	// how it was asked last (Whom): of a node taken to hold it; left with one that is to make it
-	std::vector<int32_t> passed;	// the nodes this turn through its candidates is through with, in the order of their ids
+	// The nodes this turn through its candidates is through with, in the order of their ids: one that said it holds the
+	// value and gave nothing of it (still), one taken to hold it that said it does not
+	std::vector<int32_t> passed;
 	uint64_t last = 0;	// when a node was last asked for it
 	Class of = Class::step;	// what it was asked for as last
 	// Its ask is kept by the node asked (to), which is to make the value: that one said so (Answer::kept) in this life of

@@ -80,8 +80,11 @@ void Account::attach(SimulatedCluster &sim, const SimulateOptions &o)
 		a.with_piece++;
 		const protocol::Name &n = d.piece->name;
 		const protocol::Node *t = node(to);
-		const auto there = [&](int32_t x, int32_t q) { return node(x) && (q < 0 || sent.where->on(x, q)); };
-		const bool paired = t && !t->role() && t->shard() >= 0 && sent.where->counterpart(n, t->shard(), to, there) == from;
+		if (t)
+			for (const int32_t q : { t->shard(), sent.where->made_for(n, t->shard()) })
+				for (const int32_t x : sent.where->nodes_on(q))
+					sent.where->gone(x, !node(x));
+		const bool paired = t && !t->role() && t->shard() >= 0 && sent.where->counterpart(n, t->shard(), to) == from;
 		using protocol::Kind;
 		const Sent::Class c = n.kind == Kind::part ? (paired ? Sent::part_paired : Sent::part_other)
 				      : n.kind == Kind::sum ? (n.slice < 0 ? Sent::sum_whole : paired ? Sent::slice_paired : Sent::slice_other)
