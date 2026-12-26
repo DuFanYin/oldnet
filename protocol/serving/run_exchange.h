@@ -37,11 +37,11 @@ struct RunExchange final : Owner {
 	std::vector<Name> made_of(const Name &job) const override;
 	bool sliced(int sg, uint8_t j, int32_t i) const override { return lane.sliced(sg, j, i); }
 	bool makes_on_demand(const Name &n) const override;
-	Values::Bytes to_give(const Name &n) const override;	// its bytes, shared; a slice it does not hold, cut of the whole
-	void gave(const Name &n, uint64_t now) override
+	Values::Bytes to_give(const Name &n, Class of) const override;	// its bytes, shared; a slice it does not hold, cut of the whole
+	void gave(const Name &n, Class of, uint64_t now) override
 	{
 		lane.run->holding(n).asked(n, now);	// (it was asked for now: kept while it is)
-		reads.gave(n, now);
+		reads.gave(n, of, now);
 	}
 	bool read_for(const Name &n, Class of, uint64_t now) override
 	{

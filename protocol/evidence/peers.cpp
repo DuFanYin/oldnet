@@ -97,7 +97,11 @@ Peers::Mates Peers::mates(int32_t q, uint64_t now) const
 {
 	Mates m;
 	for (int32_t x : graph.nodes_on(q)) {
-		if (x >= id || !graph.on(x, q) || ev.gone(x, now))	// (its home's list has a node that is elsewhere)
+		if (x == id || !graph.on(x, q) || ev.gone(x, now))	// (its home's list has a node that is elsewhere)
+			continue;
+		const Listing *of = roster.entry(x);
+		m.stored = m.stored || layout.stores_weights(x, of ? of->storage : OffLayout{}, q);
+		if (x > id)
 			continue;
 		if (m.lowest < 0 || x < m.lowest)
 			m.lowest = x;

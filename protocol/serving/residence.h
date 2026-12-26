@@ -52,9 +52,17 @@ public:
 		std::vector<bool> written;	// by range, a bit each
 		int32_t done = 0;		// ... how many are
 		std::set<int32_t> writing;	// handed to the storage: at most those of lacked
+		int places = 0;			// how many places on the link down it takes, but as one more copy (WeightsExchange::say_wants)
+		int32_t to_come() const { return ranges - done - (int32_t)writing.size(); }
 		bool has(int32_t r) const { return r >= 0 && r < ranges && written[(size_t)r]; }
 	};
 	std::optional<Pulled> pulled;
+	// The places on its link down that its shard's weights take (none: it holds them, or what it pulls is one more copy).
+	// They come before the log it fills, and what is one more copy after (Lane::fill, WeightsExchange::wants). A place is
+	// theirs while a range is to come for it, asked for at the moment or not (none is while the storage is behind): the log,
+	// given one for that moment, would begin a step and drop what came of it a moment later, over and over
+	bool pulls_its_shard() const { return pulled && shard >= 0 && pulled->unit == weights_name(shard, 0); }
+	int its_shards_places() const { return pulls_its_shard() ? pulled->places : 0; }
 
 	// the compute side has its shard's weights
 	bool ready() const { return loaded == shard && shard >= 0; }

@@ -6,9 +6,9 @@
 
 namespace protocol {
 
-Values::Bytes LogsExchange::to_give(const Name &n) const
+Values::Bytes LogsExchange::to_give(const Name &n, Class of) const
 {
-	const Values::Bytes whole = reads.held(unsliced(n));
+	const Values::Bytes whole = reads.held(unsliced(n), of);
 	if (!whole || n.slice < 0)
 		return whole;
 	std::optional<std::vector<char>> cut = graph.cut(n, *whole);

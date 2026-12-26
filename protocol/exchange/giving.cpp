@@ -2,9 +2,11 @@
 #include "protocol/exchange/giving.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <format>
 #include <map>
+#include <optional>
 
 namespace protocol {
 
@@ -20,7 +22,7 @@ namespace protocol {
 // place want only so much, so one has room in the end. Of what the owner is to make, it is not said to be kept
 Answer Giving::answer(Owner &o, const Ask &a, int32_t from, uint64_t echo) const
 {
-	if (const Values::Bytes b = o.to_give(a.name)) {
+	if (const Values::Bytes b = o.to_give(a.name, a.of)) {
 		const uint32_t ahead = give(o, from, a, b, echo, now, a.of, nullptr);
 		return ahead > 0 && up.reads_next(a.of) ? Answer{ a.name, true, 0, true } : Answer{ a.name, true, ahead };
 	}
@@ -37,7 +39,7 @@ Answer Giving::answer(Owner &o, const Ask &a, int32_t from, uint64_t echo) const
 	if (!w)
 		return Answer{ a.name, true, std::max(up.waiting(a.of), 1u) };	// (to be gone from, if that goes down no more)
 	make_for(o, a.name, from, a.of);
-	if (w->place && w->place->of > a.of)
+	if (w->place && w->place->of != a.of)	// (wanted for another thing now: at the end of that class's line)
 		let_go(*w);
 	if (!w->place)	// (said again, it keeps its place)
 		w->place = up.keep(a.of, ev.link(from));
@@ -46,7 +48,7 @@ Answer Giving::answer(Owner &o, const Ask &a, int32_t from, uint64_t echo) const
 
 uint32_t Giving::give(Owner &o, int32_t to, const Ask &a, const Values::Bytes &b, uint64_t echo, uint64_t at, Class of, Uplink::Place *place) const
 {
-	o.gave(a.name, now);
+	o.gave(a.name, of, now);
 	return up.give(to, a, b, echo, at, ev.link(to), of, place);
 }
 
@@ -124,10 +126,15 @@ std::set<int32_t> Giving::kept(Owner &o, const std::vector<Name> &held_changed) 
 	// the asks for a name: given, dropped, or left; dry: only whether any would be given or dropped
 	auto look = [&](std::map<Name, std::map<int32_t, Awaited>>::iterator it, bool dry) {
 		const Name &n = it->first;
-		const Values::Bytes b = o.to_give(n);
-		const bool keep = b || o.will_have(n);
+		const bool will = o.will_have(n);
+		std::array<std::optional<Values::Bytes>, classes> of;	// by class, what it holds for its askers, once looked for
 		bool any = false;
-		for (auto a = it->second.begin(); a != it->second.end();)
+		for (auto a = it->second.begin(); a != it->second.end();) {
+			std::optional<Values::Bytes> &held = of[(size_t)a->second.of];
+			if (!held)
+				held = o.to_give(n, a->second.of);
+			const Values::Bytes &b = *held;
+			const bool keep = b || will;
 			if (b || !keep || now - a->second.at > times.asks_kept_for()) {
 				any = true;
 				if (dry)
@@ -135,7 +142,7 @@ std::set<int32_t> Giving::kept(Owner &o, const std::vector<Name> &held_changed) 
 				Awaited &w = a->second;
 				if (b && !(w.place && now - w.at > times.said_still(ev.link(a->first))))
 					for (const Awaited::Run &r : w.runs)	// (its place with it; judged by when it came, however late it is given)
-						give(o, a->first, Ask{ n, r.off, r.len }, b, w.echo, w.at, w.place ? w.place->of : w.of, w.place ? &*w.place : nullptr);
+						give(o, a->first, Ask{ n, r.off, r.len }, b, w.echo, w.at, w.of, w.place ? &*w.place : nullptr);
 				else if (!keep)
 					no_more.insert(a->first);
 				let_go(w);
@@ -143,6 +150,7 @@ std::set<int32_t> Giving::kept(Owner &o, const std::vector<Name> &held_changed) 
 				a = it->second.erase(a);
 			} else
 				++a;
+		}
 		return any;
 	};
 	const Give::WillHave will = o.will_have_by();

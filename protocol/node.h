@@ -291,7 +291,7 @@ private:
 	bool take(const Piece &p, int32_t from, const Life &life);	// whether it is to settle for it (life: the sender's then)
 	Giving giving() { return Giving{ id, layout, switches, times, verify, peers.ev, up, net, now }; }
 	void answer(const Datagram &d);
-	Owner *asked_of(const Name &n);	// the owner a name is asked of (none: none here)
+	Owner *asked_of(const Name &n, Class of);	// the owner a name is asked of, wanted for that (none: none here)
 	void tell_no_more(const std::set<int32_t> &askers, int lane);
 	void drain();			// what waits for its link up: as much as it takes by the next tick
 

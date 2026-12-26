@@ -2,8 +2,9 @@
 // shards' weights and of stages' tables): so many bytes at once for each class it is asked for as, the first asked first,
 // whoever and however many ask; the others' askers are told that theirs waits (Giving::answer). So what a node holds in
 // memory for others does not grow with the nodes that ask at once (a batch gone, one node left holding a log many go
-// by). Each class has a room of its own: what is read for a lower one leaves only when nothing of a higher waits, and
-// in one room it would keep a higher's from being read.
+// by). Each class has a room of its own, and what is read for it is given to its askers alone: what a lower one is given
+// leaves only when nothing of a higher waits, and in one room, or given of one copy, it would keep a higher's from being
+// read. A value asked for as of two classes is read for each: a read takes a small part of the time to leave.
 //
 // A value read is held while a piece of it waits for the link up, and a while after the last left (Timing::read_kept):
 // one of them lost is asked for again by then, and given with nothing read again. Longer it would keep another from
@@ -36,22 +37,15 @@ public:
 	explicit Reads(uint64_t longest, uint64_t at_once = two) : longest(longest + value_held), at_once(at_once) {}
 	uint64_t most(Class c) const { return (c == Class::spare ? 1 : at_once) * longest; }
 
-	// n is asked for, and not held: to be read in its turn, if it is not. Waiting as of a lower class, it goes to the end
-	// of this one's
+	// n is asked for as of this class, and not held for it: to be read in its turn, if it is not
 	void ask(const Name &n, Class of, uint64_t now)
 	{
-		if (begun.count(n))
+		if (begun.count({ of, n }))
 			return;
-		const auto [it, anew] = waiting.try_emplace(n);
-		Waits &w = it->second;
-		w.asked = now;
-		if (!anew && w.of <= of)
-			return;
-		if (!anew)
-			turns.erase({ w.of, w.turn });
-		w.of = of;
-		w.turn = asks++;
-		turns.emplace(std::pair{ w.of, w.turn }, n);
+		const auto [it, anew] = waiting.try_emplace({ of, n });
+		it->second.asked = now;
+		if (anew)
+			turns.emplace(std::pair{ of, it->second.turn = asks++ }, n);
 	}
 	// What is over goes, and what may be read then is put to the storage by read(n, of): what is asked for still, and the
 	// storage has (false: it has it no more). An ask not said again for a while is no one's any longer (said_still)
@@ -70,43 +64,52 @@ public:
 			if (taken[(size_t)of] + longest > most(of))
 				return;
 			const Name n = turns.begin()->second;
-			const uint64_t asked = waiting.at(n).asked;
+			const uint64_t asked = waiting.at({ of, n }).asked;
 			turns.erase(turns.begin());
-			waiting.erase(n);
-			if (!read(n, of, asked))
+			waiting.erase({ of, n });
+			bool on_its_way = false;	// (for another class: it comes for both)
+			being_read(n, [&](auto) { on_its_way = true; });
+			if (!on_its_way && !read(n, of, asked))
 				continue;
-			begun[n].of = of;
+			begun[{ of, n }];
 			taken[(size_t)of] += longest;
 		}
 	}
-	// the storage answered: it is held, and its askers are to be given it (came); or it could not be read. (One that is
-	// not of these was read for another: nothing)
-	void came(const Name &n, Bytes bytes, uint64_t now)
+	// the storage answered: it is held for each class it was being read for, and its askers are to be given it (came); or
+	// it could not be read. (One that is not of these was read for another: nothing)
+	void came(const Name &n, const Bytes &bytes, uint64_t now)
 	{
-		if (const auto it = begun.find(n); it != begun.end() && !it->second.bytes) {
-			uint64_t &room = taken[(size_t)it->second.of];
+		bool any = false;
+		being_read(n, [&](auto it) {
+			uint64_t &room = taken[(size_t)it->first.first];
 			room = room - longest + bytes->size() + value_held;
-			it->second.bytes = std::move(bytes);
+			it->second.bytes = Bytes(bytes.get(), [bytes](const std::vector<char> *) {});	// (its own count of who holds it)
 			it->second.used = now;
+			any = true;
+		});
+		if (any)
 			came_.push_back(n);
-		}
 	}
 	void failed(const Name &n)
 	{
-		if (const auto it = begun.find(n); it != begun.end() && !it->second.bytes) {
-			taken[(size_t)it->second.of] -= longest;
+		being_read(n, [&](auto it) {
+			taken[(size_t)it->first.first] -= longest;
 			begun.erase(it);
-		}
+		});
 	}
 	std::vector<Name> take_came() { return std::exchange(came_, {}); }	// those that came since the last call
-	Bytes held(const Name &n) const
+	Bytes held(const Name &n, Class of) const	// for askers of this class
 	{
-		const auto it = begun.find(n);
+		const auto it = begun.find({ of, n });
 		return it == begun.end() ? nullptr : it->second.bytes;
 	}
-	void gave(const Name &n, uint64_t now)	// pieces of one held are given
+	bool held(const Name &n) const	// ... of any
 	{
-		if (const auto it = begun.find(n); it != begun.end()) {
+		return held(n, Class::step) || held(n, Class::bulk) || held(n, Class::spare);
+	}
+	void gave(const Name &n, Class of, uint64_t now)	// pieces of one held are given
+	{
+		if (const auto it = begun.find({ of, n }); it != begun.end()) {
 			it->second.given = true;
 			it->second.used = now;
 		}
@@ -125,7 +128,7 @@ public:
 				r.used = now;
 			const bool goes = r.bytes && r.bytes.use_count() == 1 && (!r.given || now - r.used > kept + every);
 			if (goes)
-				taken[(size_t)r.of] -= r.bytes->size() + value_held;
+				taken[(size_t)kv.first.first] -= r.bytes->size() + value_held;
 			return goes;
 		});
 	}
@@ -139,19 +142,24 @@ public:
 
 private:
 	const uint64_t longest, at_once;	// (longest: with what a value held costs besides its bytes)
+	using Of = std::pair<Class, Name>;
 	struct Waits {
-		Class of = Class::step;
 		uint64_t turn = 0, asked = 0;
 	};
-	std::map<Name, Waits> waiting;
+	std::map<Of, Waits> waiting;
 	std::map<std::pair<Class, uint64_t>, Name> turns;	// of those: by class, the first asked first
 	struct Read {
-		Class of = Class::step;	// (as it was when its reading began)
 		Bytes bytes;		// none: it is being read
 		uint64_t used = 0;	// it came, or a piece of it was given or found waiting for the link up last
 		bool given = false;	// a piece of it was given
 	};
-	std::map<Name, Read> begun;
+	std::map<Of, Read> begun;
+	template <class F> void being_read(const Name &n, F &&f)
+	{
+		for (Class of : { Class::step, Class::bulk, Class::spare })
+			if (const auto it = begun.find({ of, n }); it != begun.end() && !it->second.bytes)
+				f(it);
+	}
 	std::array<uint64_t, classes> taken = {};	// the room those of `begun` take, by class
 	uint64_t looked = 0;	// when let_go last looked at them
 	uint64_t asks = 0;

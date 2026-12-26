@@ -96,9 +96,13 @@ public:
 	// Of the nodes there on shard q with a lower id than its own, the lowest (-1: none: it is the lowest there, and does
 	// not leave); and the lowest that said itself, last it answered, that it is on q: on its word it may leave. So each
 	// shard's lowest node stays, and one that leaves went on a lower one's word, that one on a lower one's still if it
-	// left too: no move empties a shard, however old the words, but by a fault of one of those nodes after its word
+	// left too: no move empties a shard, however old the words, but by a fault of one of those nodes after its word. And
+	// whether another there on q has q's weights in its storage, whatever its id
 	struct Mates {
 		int32_t lowest = -1, said = -1;
+		bool stored = false;
+		// The first copy of its shard's weights is this node's to pull: what waits for the shard waits for that one
+		bool first_copy() const { return !stored && lowest < 0; }
 	};
 	Mates mates(int32_t q, uint64_t now) const;
 	// the shard with no node there on it that this node is matched to (to_vacant_shards; -1: none)

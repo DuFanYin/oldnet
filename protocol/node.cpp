@@ -385,6 +385,7 @@ void Node::ask()
 		o.say_wants(src, heard, spoke);
 		asking.ask(o);
 	};
+	weights.first = mates.first_copy();
 	weights.pressed = false;
 	if (weights.one_more_copy())
 		request_owners([&](Owner &o) { weights.pressed = weights.pressed || o.in.asks_as(Class::bulk); });
@@ -420,7 +421,7 @@ void Node::answer(const Datagram &d)
 	std::vector<Answer> said;	// of each value once: its asks, one a run of pieces missing, come one after another
 	for (const Ask &a : d.asks) {
 		Answer s{ a.name };
-		if (Owner *o = asked_of(a.name))
+		if (Owner *o = asked_of(a.name, a.of))
 			s = g.answer(*o, a, d.from, d.echo.t);
 		if (said.empty() || said.back().name != a.name)
 			said.push_back(s);
@@ -446,15 +447,15 @@ void Node::answer(const Datagram &d)
 // a lane it is in that holds it in memory; else its logs, if one holds it (written or being written; a slice: the
 // whole it is cut of), whatever lane its request is in or none; else a lane its request is in. What is of a request in no lane here and in no log it does
 // not have, and will not
-Owner *Node::asked_of(const Name &n)
+Owner *Node::asked_of(const Name &n, Class of_class)
 {
 	if (!n.request)
 		return in_storage(n) ? &weights : nullptr;
 	RunExchange *of = nullptr;
 	for (Lane &l : lanes_)
-		if (l.run && l.told.request() == n.request && (!of || !of->to_give(n)))
+		if (l.run && l.told.request() == n.request && (!of || !of->to_give(n, of_class)))
 			of = &exchange(l);
-	if ((!of || !of->to_give(n)) && (logs_exchange.holds(n) || logs_exchange.stores(n)))
+	if ((!of || !of->to_give(n, of_class)) && (logs_exchange.holds(n) || logs_exchange.stores(n)))
 		return &logs_exchange;
 	return of;
 }

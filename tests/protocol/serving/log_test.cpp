@@ -304,9 +304,9 @@ TEST(logs_give_a_slice_of_the_whole)
 	{
 		std::vector<Values::Bytes> cut;
 		for (int k = 0; k < 3; k++) {
-			cut.push_back(x.to_give(slice_name(whole, k)));
+			cut.push_back(x.to_give(slice_name(whole, k), Class::step));
 			CHECK(cut.back() && *cut.back() == *g.cut(slice_name(whole, k), sum));
-			x.gave(slice_name(whole, k), 0);
+			x.gave(slice_name(whole, k), Class::step, 0);
 		}
 		CHECK(join_slices({ cut[0].get(), cut[1].get(), cut[2].get() }, 0) == sum);
 		cut.resize(1);
@@ -322,7 +322,7 @@ TEST(logs_give_a_slice_of_the_whole)
 	x.read(s_ns(2));
 	CHECK(store.read.size() == 2 && !logs.read_done(LogId{ r1, 0 }, whole, false));
 	x.read_done(whole, false, {}, s_ns(2));
-	CHECK(!x.to_give(slice_name(whole, 2)) && !x.to_give(whole));
+	CHECK(!x.to_give(slice_name(whole, 2), Class::step) && !x.to_give(whole, Class::step));
 }
 
 // The steps of a log of which a value is not written yet, those before one: a step goes once each of its values is
@@ -371,7 +371,7 @@ TEST(logs_read_for_others_within_a_bound)
 			CHECK(n == name(asked[came]));
 			logs.read_done(LogId{ r1, 0 }, n, true);
 			x.read_done(n, true, std::vector<char>(large, 'x'), now);
-			x.gave(n, now);
+			x.gave(n, Class::bulk, now);
 		}
 		most = std::max(most, x.held_bytes());
 	}

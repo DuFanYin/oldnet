@@ -138,7 +138,7 @@ TEST(peers_leaves_on_a_lower_nodes_word)
 	const auto said = [&] { return w.peers.mates(0, now).said; };
 	// the roster has them all on shard 0, and none of them was gone yet as this node began: node 0 is the lowest, and none
 	// said a word. A node of a higher id says it is there; node 1 says it with no echo (a hint, not an answer)
-	CHECK(lowest() == 0 && said() == -1);
+	CHECK(lowest() == 0 && said() == -1 && w.peers.mates(0, now).stored);
 	says(5, 1, 0, false, now);
 	says(1, 1, 0, false, 0);
 	CHECK(lowest() == 0 && said() == -1);
@@ -153,7 +153,7 @@ TEST(peers_leaves_on_a_lower_nodes_word)
 	CHECK(lowest() == 1 && said() == 1);
 	now += times.timeout;
 	says(5, 1, 0, false, now, { ago_unknown, ago_unknown, ago_unknown, 0, 0, 0 });
-	CHECK(lowest() == -1 && said() == -1);
+	CHECK(lowest() == -1 && said() == -1 && w.peers.mates(0, now).stored);	// (nodes 4 and 5 are there, and store it)
 	// known alive again by another, it is there again, and what it said last with it
 	says(5, 1, 0, false, now, { ago_unknown, 0, ago_unknown, 0, 0, 0 });
 	CHECK(lowest() == 1 && said() == 1);
@@ -173,6 +173,12 @@ TEST(peers_leaves_on_a_lower_nodes_word)
 	// its entry in the roster has it on no shard: whatever it said, it is not here
 	says(5, 1, 0, false, now, {}, { Listing{ 1, Life{ 2, 2 }, 1, -1, {}, {} } });
 	CHECK(lowest() == -1 && said() == -1);
+	// the storages of 4 and 5 emptied: the first copy is its own to pull
+	OffLayout none;
+	none.lacks = 1;
+	CHECK(!w.peers.mates(0, now).first_copy());
+	says(5, 1, 0, false, now, {}, { Listing{ 4, Life{ 2, 5 }, 1, 0, none, {} }, Listing{ 5, Life{ 2, 6 }, 1, 0, none, {} } });
+	CHECK(!w.peers.mates(0, now).stored && w.peers.mates(0, now).first_copy());
 }
 
 // Five nodes on two shards (0, 2 and 4; 1 and 3), node 2: while each shard has a node there it is to go nowhere. With nodes

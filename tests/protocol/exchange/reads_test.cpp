@@ -87,7 +87,7 @@ TEST(reads_short_values_as_many_as_take_the_room)
 			CHECK(reads.names.size() <= 2);
 			for (const Name &n : reads.names) {
 				r.came(n, bytes(size), now);
-				r.gave(n, now);
+				r.gave(n, Class::bulk, now);
 				all.push_back(n);
 			}
 			most = std::max(most, r.bytes());
@@ -104,7 +104,7 @@ TEST(reads_short_values_as_many_as_take_the_room)
 }
 
 // What is only one more copy has a place of its own, for one of the longest, and is read when no other waits to be; asked
-// for as of a class before since, it waits with that one's, at the end
+// for as of a class before too, it is read for each
 TEST(reads_one_more_copy_when_no_other_waits)
 {
 	Reads r(longest);
@@ -127,7 +127,9 @@ TEST(reads_one_more_copy_when_no_other_waits)
 		r.came(range(k), bytes(longest), 40);
 	r.let_go(40, kept, 0);
 	reads.of(r);
-	CHECK(reads.names == (std::vector<Name>{ range(3), range(8), range(9) }));
+	CHECK(reads.names == (std::vector<Name>{ range(3), range(8) }));
+	r.came(range(8), bytes(longest), 50);	// (read once, for both)
+	CHECK(r.held(range(8), Class::bulk) && r.held(range(8), Class::spare) && r.take_came().back() == range(8));
 }
 
 // Each class has a room of its own: what fills one keeps nothing of another from being read
@@ -145,6 +147,45 @@ TEST(reads_of_each_class_apart)
 	CHECK(reads.names == (std::vector<Name>{ value(0), value(1) }));
 }
 
+// What is read for a class is given to its askers alone, and is held as long as something of it is given to them: the
+// pieces of a value on their way to one that wants it as one more copy, behind all else on the link up, do not hold the
+// room of what is read of the same value for a node that waits for it
+TEST(reads_of_a_value_for_each_class_go_apart)
+{
+	Reads r(longest);
+	Asked reads;
+	for (int32_t k : { 0, 1, 2 })
+		r.ask(range(k), Class::bulk, 10);
+	r.ask(range(0), Class::spare, 10);
+	reads.of(r);
+	CHECK(reads.names == (std::vector<Name>{ range(0), range(1) }));
+	for (int32_t k : { 0, 1 }) {
+		r.came(range(k), bytes(longest), 20);
+		r.gave(range(k), Class::bulk, 20);
+	}
+	CHECK(r.held(range(0), Class::bulk) && !r.held(range(0), Class::spare));
+	r.let_go(21 + kept, kept, 0);
+	reads.of(r);	// (both went: the third, and then the one more copy)
+	CHECK(reads.names == (std::vector<Name>{ range(2), range(0) }));
+	r.came(range(0), bytes(longest), 200);
+	const Reads::Bytes waits = r.held(range(0), Class::spare);
+	r.gave(range(0), Class::spare, 200);
+	r.ask(range(0), Class::bulk, 200);
+	reads.of(r);
+	CHECK(waits && reads.names == (std::vector<Name>{ range(0) }) && !r.held(range(0), Class::bulk));
+	// ... one read once for both no less: the one more copy's pieces wait for the link up, and are given still
+	Reads both(longest);
+	for (Class c : { Class::bulk, Class::spare })
+		both.ask(range(8), c, 0);
+	reads.of(both);
+	both.came(range(8), bytes(longest), 10);
+	both.gave(range(8), Class::bulk, 10);
+	const Reads::Bytes leaves = both.held(range(8), Class::spare);
+	both.gave(range(8), Class::spare, 50);
+	both.let_go(11 + kept, kept, 0);
+	CHECK(reads.names == (std::vector<Name>{ range(8) }) && leaves && !both.held(range(8), Class::bulk) && both.held(range(8), Class::spare));
+}
+
 // Values longer than the longest (checkpoints) one at a time
 TEST(reads_one_at_a_time)
 {
@@ -155,7 +196,7 @@ TEST(reads_one_at_a_time)
 	reads.of(r);
 	CHECK(reads.names == (std::vector<Name>{ range(0) }));
 	r.came(range(0), bytes(5 * longest), 10);
-	r.gave(range(0), 10);
+	r.gave(range(0), Class::bulk, 10);
 	reads.of(r);
 	CHECK(reads.names.empty());
 	r.let_go(10 + kept + 1, kept, 0);
@@ -175,28 +216,28 @@ TEST(reads_are_held_a_while_after_the_last_piece_left)
 	r.came(range(0), bytes(100), 10);
 	CHECK(r.take_came() == (std::vector<Name>{ range(0) }) && r.take_came().empty() && r.bytes() == 100);
 	{
-		const Reads::Bytes waits = r.held(range(0));
-		r.gave(range(0), 20);
+		const Reads::Bytes waits = r.held(range(0), Class::bulk);
+		r.gave(range(0), Class::bulk, 20);
 		r.let_go(1000, kept, 0);
-		CHECK(r.held(range(0)) != nullptr);
+		CHECK(r.held(range(0), Class::bulk));
 	}
 	r.let_go(1000 + kept, kept, 0);
-	CHECK(r.held(range(0)) != nullptr);
-	r.gave(range(0), 1050);	// (asked for again)
+	CHECK(r.held(range(0), Class::bulk));
+	r.gave(range(0), Class::bulk, 1050);	// (asked for again)
 	r.let_go(1050 + kept, kept, 0);
-	CHECK(r.held(range(0)) != nullptr);
+	CHECK(r.held(range(0), Class::bulk));
 	r.let_go(1051 + kept, kept, 0);
-	CHECK(!r.held(range(0)) && r.bytes() == 0);
+	CHECK(!r.held(range(0), Class::bulk) && r.bytes() == 0);
 	// looked at every 25: what a look found waiting may have left just after
 	r.ask(range(0), Class::bulk, 2000);
 	reads.of(r);
 	CHECK(reads.names.size() == 1);
 	r.came(range(0), bytes(100), 2000);
-	r.gave(range(0), 2000);
+	r.gave(range(0), Class::bulk, 2000);
 	r.let_go(2000 + kept + 25, kept, 25);
-	CHECK(r.held(range(0)) != nullptr);
+	CHECK(r.held(range(0), Class::bulk));
 	r.let_go(2000 + kept + 49, kept, 25);	// (looked at less than 25 ago)
-	CHECK(r.held(range(0)) != nullptr);
+	CHECK(r.held(range(0), Class::bulk));
 	r.let_go(2000 + kept + 50, kept, 25);
-	CHECK(!r.held(range(0)));
+	CHECK(!r.held(range(0), Class::bulk));
 }

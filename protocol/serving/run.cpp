@@ -228,7 +228,7 @@ std::vector<Name> Lane::fill(const Outside &o) const
 	// the steps its own next steps ask for (needs): none while it computes none
 	const int32_t asked_to = host.res.loaded == q && cache != NONE ? cache + steps_asked_ahead : EMPTY;
 	const int32_t from = run->filled.stage == stage() ? run->filled.from : 0;
-	const int at_once = host.terms.link.givers_at_once() - steps_unwritten(0);
+	const int at_once = host.terms.link.givers_at_once() - host.res.its_shards_places() - steps_unwritten(0);
 	const int32_t to = std::min({ o.log_heard, run->steps.L() - 1, from + at_once - 1 });
 	for (int32_t i = std::max(from, asked_to + 1); i <= to; i++)
 		for (const Name &n : log_takes(recipe(i)))

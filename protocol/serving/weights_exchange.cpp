@@ -20,7 +20,6 @@ void WeightsExchange::read(uint64_t now)
 
 void WeightsExchange::say_wants(const Sources &src, const std::vector<Peers::Changed> &, const std::vector<int32_t> &)
 {
-	ranges.clear();
 	std::vector<Want> ranges;
 	if (res.pulled) {
 		int storing = 0;
@@ -28,11 +27,13 @@ void WeightsExchange::say_wants(const Sources &src, const std::vector<Peers::Cha
 		for (int32_t x : src.candidates(Want{ any }, reading()))
 			storing += src.known(x, any, reading()).maker != Maker::no;
 		const bool copy = one_more_copy();
-		for (const Name &n : res.lacked(std::clamp(storing, 2, terms.link.givers_at_once())))
-			ranges.push_back(Want{ n });
+		const int at_once = std::clamp(storing, 2, terms.link.givers_at_once());
+		for (const Name &n : res.lacked(at_once))
 			if (!copy || !pressed || in.asked.count(n)) {
+				ranges.push_back(Want{ n });
 				ranges.back().of = copy ? Class::spare : Class::bulk;
 			}
+		res.pulled->places = copy ? 0 : std::min(at_once, res.pulled->to_come());
 	}
 	in.say(ranges);
 }

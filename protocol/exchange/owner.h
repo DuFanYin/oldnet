@@ -99,8 +99,9 @@ struct Owner {
 	virtual std::vector<Name> made_of(const Name &) const { return {}; }
 	virtual bool sliced(int, uint8_t, int32_t) const { return false; }	// an all-reduce of a stage, of a step: it goes in slices
 	// ---- what it gives
-	virtual Values::Bytes to_give(const Name &) const { return nullptr; }	// a value's bytes, shared (none: it does not hold it)
-	virtual void gave(const Name &, uint64_t /*now*/) {}	// a window of what it holds is given
+	// a value's bytes, shared, for an ask of this class (none: it does not hold it, or not for that class yet: Reads)
+	virtual Values::Bytes to_give(const Name &, Class) const { return nullptr; }
+	virtual void gave(const Name &, Class, uint64_t /*now*/) {}	// a window of what it holds is given
 	virtual bool makes_on_demand(const Name &) const { return false; }	// asked of it and not held, it makes it for who asks
 	// Not in its memory, it is in its storage, where it is as held (what a node says it holds is so, there or in memory;
 	// an ask of a value held, Ask::ready, is one of it): it can be read for who asks with nothing taken of others

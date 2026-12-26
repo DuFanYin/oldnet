@@ -32,8 +32,8 @@ struct WeightsExchange final : Owner {
 	Reading reading() const override { return Reading{ -1, &no_told }; }
 	uint64_t held_bytes() const override { return in.held_bytes() + reads.bytes(); }
 	bool holds(const Name &n) const override { return res.holds(n); }	// (its storage)
-	Values::Bytes to_give(const Name &n) const override { return reads.held(n); }
-	void gave(const Name &n, uint64_t now) override { reads.gave(n, now); }
+	Values::Bytes to_give(const Name &n, Class of) const override { return reads.held(n, of); }
+	void gave(const Name &n, Class of, uint64_t now) override { reads.gave(n, of, now); }
 	bool stores(const Name &n) const override { return res.holds(n); }	// a range its storage holds: read when asked for
 	bool will_have(const Name &n) const override { return res.holds(n); }
 	bool read_for(const Name &n, Class of, uint64_t now) override
@@ -58,12 +58,13 @@ struct WeightsExchange final : Owner {
 	// what it holds read for others at most, as a node's budget counts it (Node::held_most)
 	static uint64_t read_most(const Terms &t) { return (Reads::two + 1) * (t.range_bytes + value_held); }
 	// a shard's weights, or a stage's tables, pulled into its storage: as many ranges at once as nodes that answer say
-	// their storage holds them, and as its link down takes (Link::givers_at_once)
-	// their storage holds them, and as its link down takes (Link::givers_at_once). What is only one more copy begins no
-	// new range while something more pressing is on its way to the node (pressed: a log's values, a snapshot): who gives
-	// it cannot put the one before the other on this node's link down
-	bool pressed = false;
-	bool one_more_copy() const { return res.pulled && !res.pulls_its_shard(); }
+	// their storage holds them, and as its link down takes (Link::givers_at_once). All is one more copy but the first of
+	// its own shard's weights (first: Peers::Mates::first_copy): with a shard's nodes wiped together and one node left that
+	// holds its weights, the first has them in the time of one, and they are two then to give the rest. What is only one
+	// more copy begins no new range while something more pressing is on its way to the node (pressed: a log's values, a
+	// snapshot): who gives it cannot put the one before the other on this node's link down
+	bool first = true, pressed = false;
+	bool one_more_copy() const { return res.pulled && !(first && res.pulls_its_shard()); }
 	void say_wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke) override;
 	bool takes(const Name &n) const override { return !n.request; }
 	void put(const Name &n, std::vector<char> &&bytes) override { res.put(n, std::move(bytes), store); }

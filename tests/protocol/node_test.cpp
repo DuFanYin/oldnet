@@ -7,7 +7,9 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -84,11 +86,11 @@ struct Store : NodeStorage {
 // the model's shape the tests' nodes are given: a step waits at no all-reduce but the handoff's and the head's, whose
 // partial sums are of no bytes a token; no rows' history; a shard's weights one byte, one range (or so many bytes), and a
 // stage's tables one byte
-ModelShape shape_of(const Layout &l)
+ModelShape shape_of(const Layout &l, uint64_t shard_bytes = 1)
 {
 	ModelShape m(l.G);
 	for (int g = 0; g < l.G; g++) {
-		m.stages[(size_t)g].shard_bytes = 1;
+		m.stages[(size_t)g].shard_bytes = shard_bytes;
 		m.stages[(size_t)g].tables_bytes = l.reads_tables(g) ? 1 : 0;
 	}
 	return m;
@@ -124,8 +126,8 @@ struct OneNode {
 
 	// emptied: its storage holds nothing (else its home shard's weights and the tables the layout has it hold, loaded)
 	explicit OneNode(const Layout &of = block_layout(2, 1, 5, 1), int id = 1, const Settings &s = {}, const std::vector<StoredCheckpoint> &checkpointed = {},
-			 bool emptied = false, const std::vector<StoredLog> &logs = {})
-		: layout(of), coordinator(of.N - 1), set(verified(s)), node{ layout, shape_of(layout), set, id, net, compute, storage }
+			 bool emptied = false, const std::vector<StoredLog> &logs = {}, uint64_t shard_bytes = 1)
+		: layout(of), coordinator(of.N - 1), set(verified(s)), node{ layout, shape_of(layout, shard_bytes), set, id, net, compute, storage }
 	{
 		net.group = node.group;
 		storage.found = logs;
@@ -192,6 +194,12 @@ struct OneNode {
 			node.input(t, Stored::log_written(storage.logged[written].first, storage.logged[written].second));
 	}
 	size_t written = 0;
+	// the one range of its shard's weights comes, and is in its storage: to be loaded
+	void weights_come(const Name &range)
+	{
+		piece(range, std::vector<char>(1, 'w'));
+		node.input(t, Stored::range_written(range));
+	}
 };
 
 // H(0, i) of a step of one token: its token, then what the stage hands on
@@ -388,6 +396,7 @@ TEST(node_fills_its_log_of_its_stage)
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 12, 8, { 11 } }));
 	CHECK(o.node.shard() == 2 && o.node.record(0).prompt && o.node.record(0).cache == NONE);
+	o.weights_come(weights_name(2, 0));
 	const auto says = [&](int x, int32_t to = 9) {	// node x, on shard 3: its log is put through step `to`
 		Datagram d;
 		d.from = x;
@@ -456,6 +465,7 @@ TEST(node_fills_its_log_of_its_stage)
 TEST(node_fills_no_more_than_its_storage_takes)
 {
 	OneNode o(block_layout(2, 2, 9, 1), 2, Settings{}, {}, true);
+	o.weights_come(weights_name(2, 0));
 	const RequestId a{ 9, 1 }, b{ 9, 2 };
 	const auto takes = [&](const RequestId &r, int32_t i) { return std::vector<Name>{ handed_name(r, 0, i), sum_name(r, 0, handoff_round, i), sum_name(r, 1, head_round, i) }; };
 	const auto begins = [&](uint32_t no, const RequestId &r) {	// the lane is told r, and node 7, on shard 3, says its log of it is put through step 9
@@ -501,6 +511,83 @@ TEST(node_fills_no_more_than_its_storage_takes)
 	for (int32_t i = 1; i < 5; i++)
 		written(i);
 	CHECK(asked(b) == 5 && o.node.steps_unwritten() == 0, std::format("{} steps", asked(b)));
+}
+
+// What comes by its link down for no step that waits takes five places in all: its shard's weights first, then its log,
+// then what is one more copy. Node 2, alone on its shard (node 6 is gone), whose storage holds nothing; its shard's weights are four ranges, two on their way (two
+// nodes at least are asked), and it asks for three steps of its log: the same three while two ranges have come and its
+// storage has written neither, though it asks for one of the two left only. Its weights in its storage, it is to pull the other
+// shard the layout has it hold: it fills five steps, and asks for no range of that shard until its log is filled
+TEST(node_fills_its_log_with_what_its_weights_leave_of_its_link)
+{
+	Settings set;
+	set.range_kb = 1;
+	OneNode o(block_layout(2, 2, 9, 2), 2, set, {}, true, {}, 4 * 1024);
+	const RequestId a{ 9, 1 };
+	const int other = o.layout.stores[2] == std::set<int>{ 2, 3 } ? 3 : -1;
+	CHECK(other == 3);
+	o.lose({ 6 });
+	const auto takes = [&](int32_t i) { return std::vector<Name>{ handed_name(a, 0, i), sum_name(a, 0, handoff_round, i), sum_name(a, 1, head_round, i) }; };
+	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.hears();
+	o.piece(request_name(a), encode_request(Request{ a, 12, 8, { 11 } }));
+	const auto says = [&](int32_t to) {	// node 7, on shard 3 with its weights and shard 2's, says its log is put through step `to`
+		Datagram d;
+		d.from = 7;
+		d.stamp = Stamp{ Life{ 1, 17 }, o.t += 1000000 };
+		d.echo = Stamp{ o.node.evidence().life, o.t - 1 };
+		d.self.shard = 3;
+		d.self.loaded = true;
+		d.self.coordinator = o.coordinator;
+		d.sections.resize(1);
+		d.sections[0].lane = 0;
+		d.sections[0].told.admission = Admission{ 1, a };
+		d.sections[0].rec.prompt = true;
+		d.sections[0].rec.cache = to;
+		d.sections[0].rec.log_to = LogTo{ to, to };
+		o.node.input(o.t, Arrived{ 7, encode(d, o.node.group) });
+	};
+	const auto asked = [&](const std::function<bool(const Name &)> &of) {	// the names asked now, of anyone
+		o.net.sent.clear();
+		for (int k = 0; k < 8; k++) {
+			o.node.input(o.t += o.node.tick_ns(), Due{});
+			says(9);
+		}
+		std::set<Name> names;
+		for (const auto &[to, d] : o.net.sent)
+			for (const Ask &x : d.asks)
+				if (of(x.name))
+					names.insert(x.name);
+		return names;
+	};
+	const auto steps = [&] { return asked([](const Name &n) { return n.kind == Kind::handed; }).size(); };
+	const auto ranges = [&](int q) { return asked([&](const Name &n) { return n.kind == Kind::weights && n.at == q; }).size(); };
+	says(9);
+	CHECK(ranges(2) == 2 && steps() == 3, std::format("{} ranges, {} steps", ranges(2), steps()));
+	const auto comes = [&](int32_t r) {	// a range of its shard's weights, in its two pieces
+		const std::vector<char> bytes(1024, 'w');
+		for (uint32_t off : { 0u, piece_bytes }) {
+			o.said.piece = piece_at(weights_name(2, r), bytes, off);
+			o.hears();
+		}
+		o.said.piece.reset();
+	};
+	comes(0);
+	comes(1);
+	CHECK(ranges(2) == 1 && steps() == 3, std::format("{} ranges, {} steps", ranges(2), steps()));
+	for (int32_t r = 0; r < 4; r++) {
+		comes(r);
+		o.node.input(o.t, Stored::range_written(weights_name(2, r)));
+	}
+	o.node.input(o.t, Computed::loaded(o.compute.epoch, true));
+	CHECK(o.node.self().loaded && steps() == 5 && ranges(2) == 0 && ranges(other) == 0, std::format("{} steps, {} ranges", steps(), ranges(other)));
+	for (int32_t i = 0; i < 10; i++) {
+		for (const Name &n : takes(i))
+			o.piece(n, n.kind == Kind::handed ? handed(11 + i, 'a') : std::vector<char>(4, 's'));
+		o.writes();
+		o.node.input(o.t += o.node.tick_ns(), Due{});
+	}
+	CHECK(steps() == 0 && ranges(other) == 2, std::format("{} steps, {} ranges", steps(), ranges(other)));
 }
 
 // A value let go of in memory and held in its log is given of the storage to whoever asks it: node 1 ran a's step 0 and
@@ -2064,6 +2151,41 @@ TEST(node_asks_for_one_more_copy_when_nothing_else_comes)
 	CHECK(ranges() == (std::map<int32_t, Class>{ { 2, Class::spare } }));
 	o.piece(snapshot_name(a, q, 0), std::vector<char>(4, 'k'));
 	CHECK(ranges() == third);
+}
+
+// The first copy of a shard's weights goes before the others: node 4, its storage emptied, on shard 0 with nodes 0, 2, 6 and
+// 8; node 1 has shard 0's weights besides its own shard's and gives them. Others of its shard have them: what it pulls is
+// one more copy. None of them has, but nodes 0 and 2 are to pull them as well: one more copy. Those two gone, its is the
+// first
+TEST(node_pulls_the_first_copy_before_others)
+{
+	OneNode o(block_layout(2, 1, 11, 1), 4, {}, {}, true, {}, 12 * Terms{}.range_bytes);
+	const auto pulls_as = [&] {	// the class of the ranges it asks for, a meeting period on
+		o.answers(1, 1);
+		o.meets();
+		o.answers(1, 1);
+		o.net.sent.clear();
+		o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
+		std::set<Class> out;
+		for (const auto &[to, d] : o.net.sent)
+			for (const Ask &k : d.asks)
+				if (k.name.kind == Kind::weights)
+					out.insert(k.of);
+		return out;
+	};
+	OffLayout besides, none;
+	besides.more = { 1 };
+	none.lacks = 1;
+	o.said.entries = { Listing{ 1, Life{ 1, 11 }, 1, 1, besides, {} } };
+	o.hears();
+	CHECK(pulls_as() == (std::set<Class>{ Class::spare }));
+	o.said.entries.clear();
+	for (int x : { 0, 2, 6, 8 })
+		o.said.entries.push_back(Listing{ x, Life{ 1, (uint32_t)x + 10 }, 1, 0, none, {} });
+	o.hears();
+	CHECK(pulls_as() == (std::set<Class>{ Class::spare }));
+	o.lose({ 0, 2 });
+	CHECK(pulls_as() == (std::set<Class>{ Class::bulk }));
 }
 
 // A value's last window (Settings::last_window_once): what stage 0 hands on of step 0, four pieces, is asked for whole,

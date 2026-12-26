@@ -83,13 +83,13 @@ Give::WillHave RunExchange::will_have_by() const
 
 // a value's bytes to give, shared with the pieces of it that wait for the link up (Values::share: none copied); of a
 // checkpoint, as it is read of its storage; of a slice it does not hold, cut of the whole it holds (Lane::slice_held)
-Values::Bytes RunExchange::to_give(const Name &n) const
+Values::Bytes RunExchange::to_give(const Name &n, Class of) const
 {
 	if (!lane.run)
 		return nullptr;
 	if (Values::Bytes b = lane.run->holding(n).share(lane.name_held(n)))
 		return b;
-	if (Values::Bytes b = reads.held(n))
+	if (Values::Bytes b = reads.held(n, of))
 		return b;
 	if (std::optional<std::vector<char>> cut = lane.slice_held(n))
 		return std::make_shared<const std::vector<char>>(std::move(*cut));

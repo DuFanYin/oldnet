@@ -36,11 +36,11 @@ struct LogsExchange final : Owner {
 
 	Reading reading() const override { return Reading{ -1, &no_told }; }
 	uint64_t held_bytes() const override { return reads.bytes(); }
-	bool holds(const Name &n) const override { return reads.held(unsliced(n)) != nullptr; }
+	bool holds(const Name &n) const override { return reads.held(unsliced(n)); }
 	// (a slice: cut of the whole, which stays as long as pieces of the slice wait: what is held for others is so many
 	// wholes and what is cut of them)
-	Values::Bytes to_give(const Name &n) const override;
-	void gave(const Name &n, uint64_t now) override { reads.gave(unsliced(n), now); }
+	Values::Bytes to_give(const Name &n, Class of) const override;
+	void gave(const Name &n, Class of, uint64_t now) override { reads.gave(unsliced(n), of, now); }
 	// a log holds it, or the whole it is a slice of: read when asked for
 	bool stores(const Name &n) const override { return logs.holder(unsliced(n)) != nullptr; }
 	bool will_have(const Name &n) const override { return stores(n); }

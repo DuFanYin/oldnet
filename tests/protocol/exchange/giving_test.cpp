@@ -39,13 +39,13 @@ struct Giver : Owner {
 	bool takes(const Name &) const override { return false; }
 	void put(const Name &, std::vector<char> &&) override {}
 	Reading reading() const override { return Reading{ -1, &no_told }; }
-	bool holds(const Name &n) const override { return to_give(n) != nullptr; }
-	Values::Bytes to_give(const Name &n) const override
+	bool holds(const Name &n) const override { return made.count(n) > 0 || reads.held(n); }
+	Values::Bytes to_give(const Name &n, Class of) const override
 	{
 		const auto it = made.find(n);
-		return it != made.end() ? it->second : reads.held(n);
+		return it != made.end() ? it->second : reads.held(n, of);
 	}
-	void gave(const Name &n, uint64_t now) override { reads.gave(n, now); }
+	void gave(const Name &n, Class of, uint64_t now) override { reads.gave(n, of, now); }
 	bool stores(const Name &n) const override { return in_storage.count(n) > 0; }
 	bool will_have(const Name &n) const override { return stores(n) || to_make.count(n) > 0; }
 	bool read_for(const Name &n, Class of, uint64_t now) override
@@ -126,7 +126,7 @@ TEST(giving_keeps_so_many_asks_and_every_asker_is_given)
 					const Answer s = a.asks(x, n);
 					CHECK(s.held && !s.kept);
 					const auto by = a.o.out.awaited.find(n);
-					if (!a.o.to_give(n) && (by == a.o.out.awaited.end() || !by->second.count(x))) {
+					if (!a.o.to_give(n, Class::step) && (by == a.o.out.awaited.end() || !by->second.count(x))) {
 						turned_away++;
 						CHECK(before == most.stored && !s.reading && s.ahead > 0);
 					}
