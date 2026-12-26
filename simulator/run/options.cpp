@@ -37,6 +37,7 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--start") o.start = num();
 		else if (a == "--stagger") o.stagger = num();
 		else if (a == "--every") o.every = num();
+		else if (a == "--one-requester") o.one_requester = true;
 		else if (a == "--n-gen") o.n_gen = (int)num();
 		else if (a == "--prompt") o.prompt = (int)num();
 		else if (a == "--seconds") o.seconds = num();
@@ -158,7 +159,8 @@ std::string describe(const SimulateOptions &o)
 		net = std::format(" delay-ms {:g} up-mbit {:g} down-mbit {:g}", o.net.delay_ms, o.net.up_mbit, o.net.down_mbit);
 	std::string more;
 	if (o.requests > 1)
-		more = std::format(" requests {}{} lanes {}", o.requests, o.every >= 0 ? std::format(" every {:g}", o.every) : "", o.set.requests_at_once);
+		more = std::format(" requests {}{}{} lanes {}", o.requests, o.one_requester ? " of one requester" : "",
+				   o.every >= 0 ? std::format(" every {:g}", o.every) : "", o.set.requests_at_once);
 	if (o.set.retention_steps != Settings{}.retention_steps)
 		more += std::format(" retention {}", o.set.retention_steps);
 	return std::format("{}x{} replication {} spares {} store {}, n-gen {}{}, loss {:g}{} jitter-ms {:g} dup {:g} late {:g}{}, cb-ms {:g} late-cb {:g}{}{}{}{}{}{}",

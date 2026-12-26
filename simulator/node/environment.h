@@ -46,8 +46,13 @@ struct SimulationEnvironment {
 	SimulationConfig config;
 	uint64_t seed;
 	std::vector<double> slow;	// by node: its compute this many times slower (empty: none)
-	std::map<uint32_t, Reference> refs;	// by request, numbered from 1 as their requesters were made
-	uint32_t request_no(const protocol::RequestId &r) const { return (uint32_t)(r.requester - layout.N) + 1; }	// each asks one
+	std::map<uint32_t, Reference> refs;	// by request, numbered from 1 as they were given to their requesters
+	std::map<protocol::RequestId, uint32_t> requests;	// ... a request's number here, by its name
+	uint32_t request_no(const protocol::RequestId &r) const	// (0: none asked by that name)
+	{
+		const auto i = requests.find(r);
+		return i != requests.end() ? i->second : 0;
+	}
 	const device::ThreadCounters *counters = nullptr;	// the protocol's own work is counted with them (none: not counted)
 	StepAccount *step_account = nullptr;			// each step's times are kept in it (none: not kept)
 

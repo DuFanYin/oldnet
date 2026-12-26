@@ -12,7 +12,7 @@ enum class EventKind : uint8_t {
 	call,		// slot: a call
 	device_call,	// a: device, b: its life, slot: a call (dropped once the life is over, held while stopped)
 	tick,		// a: device, b: life
-	requester_tick,	// a: requester
+	requester_tick,	// a: the request it asks, from 0
 	core_turn,	// a: device, b: life
 	datagram_down,	// a: a datagram in flight: at the receiver's link down
 	datagram_in,	// a: a datagram in flight: handed to the receiver

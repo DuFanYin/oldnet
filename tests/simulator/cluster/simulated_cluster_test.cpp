@@ -2,6 +2,7 @@
 // as their storages hold the weights and tables. A requester that stops or goes away, and what the oracle asks
 // then: one stopped takes nothing until it runs again, and then all that came; of one gone no end is asked, but that once
 // its lane is another's the nodes keep nothing of its request.
+#include <format>
 #include <memory>
 #include <set>
 
@@ -78,6 +79,39 @@ TEST(requester_stopped)
 	CHECK(q.tokens().out().size() == had && !sim->requester(22).held.empty());
 	sim->run_until(s_ns(16));	// (shorter than a timeout: its request goes on)
 	CHECK(sim->running(22) && sim->requester(22).held.empty() && q.tokens().out().size() > had + 1 && sim->counts().admissions == 1);
+}
+
+// One requester asks a second request once it has every token of the first: at the same endpoint, by its next number
+TEST(requester_asks_another)
+{
+	SimulateOptions o;
+	o.G = 2, o.P = 1, o.replication = 2, o.spares = 1, o.store = 2, o.n_gen = 4;
+	o.requests = 2, o.one_requester = true;
+	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
+	const int x = sim->env.layout.N;
+	CHECK(sim->requesters.size() == 1 && sim->net.endpoints() == x + 1);
+	CHECK(sim->requester_of(1)->request_id == (RequestId{ x, 1 }) && sim->requester_of(2)->request_id == (RequestId{ x, 2 }));
+	CHECK(sim->env.request_no({ x, 2 }) == 2 && sim->env.request_no({ x, 3 }) == 0);
+	sim->run_until(s_ns(120), [&] { return sim->requester_of(2)->done(); });
+	for (const uint32_t k : { 1u, 2u })
+		CHECK(sim->requester_of(k)->tokens().out() == sim->env.refs.at(k).tokens && !sim->given_up(k), std::format("request {}", k));
+	CHECK(sim->requester_of(2)->started() >= sim->requester_of(1)->tokens().came_at().back() + s_ns(o.stagger) && sim->counts().admissions == 2);
+}
+
+// ... or before: the first is given up. No token of it comes to anyone from then on, and what is sent goes to the
+// process that asks the second
+TEST(requester_gives_one_up_for_another)
+{
+	SimulateOptions o;
+	o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3, o.n_gen = 20;
+	o.requests = 2, o.one_requester = true, o.every = 8;
+	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
+	sim->run_until(s_ns(8.9));
+	const size_t had = sim->requester_of(1)->tokens().out().size();
+	CHECK(had > 0 && had < 20 && !sim->given_up(1) && !sim->requester_of(2)->on());
+	sim->run_until(s_ns(30));
+	CHECK(sim->given_up(1) && !sim->given_up(2) && sim->requester_of(2)->on() && sim->requester(22).asks == 1);
+	CHECK(sim->requester_of(1)->tokens().out().size() <= had + 1);
 }
 
 TEST(requester_gone)

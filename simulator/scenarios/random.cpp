@@ -100,7 +100,7 @@ struct FaultDraw {
 					     : std::format("{}@{}+{:.3f}", what, at.moment, at.t));
 	}
 	std::string some(int most) { return std::format("~{}", 1 + pick(std::max(1, most))); }
-	std::string requester() { return std::format("r{}", pick(o.requests)); }
+	std::string requester() { return std::format("r{}", pick(o.requesters())); }
 
 	// one fault on `whom`, of any kind that a node can have
 	void strike(const std::string &whom, const At &at)
@@ -127,7 +127,7 @@ struct FaultDraw {
 			fault("cut:" + a + "/feasible", at);	// for good
 			return;
 		}
-		for (int r = 0; r < o.requests; r++)
+		for (int r = 0; r < o.requesters(); r++)
 			if (one_in(2))
 				(one_in(2) ? a : b) += std::format(",r{}", r);
 		const double lasts = octave(0.5, 25);

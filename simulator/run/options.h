@@ -1,6 +1,7 @@
 // simulate's options: a run's layout, network, device, made-up model, faults and checks, and the modes that run
 // many (--suite, --random).
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <set>
@@ -22,6 +23,8 @@ struct SimulateOptions {
 	double start = 1;		// the first request starts then
 	double stagger = 2;		// ... each next this long after the one before it is done
 	double every = -1;		// ... or, 0 or more, this long after the one before it started, done or not
+	bool one_requester = false;	// all of them asked by one requester, which gives up the one before if it is not done
+	int requesters() const { return one_requester ? std::min(requests, 1) : requests; }
 	double seconds = 0;		// the longest a run may take (0: from the run's facts, run.cpp)
 	protocol::Settings set;
 	NetConfig net;

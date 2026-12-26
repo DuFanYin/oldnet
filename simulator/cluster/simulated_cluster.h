@@ -37,12 +37,18 @@ struct SimulatedCluster final : EndpointProcesses {
 		void send(int to, std::vector<char> &&d) override { sim.net.send(endpoint, to, std::move(d)); }
 		void log(const std::string &line) override { sim.log(line); }
 	};
-	struct SimulatedRequester {
-		std::unique_ptr<RequesterIo> io;
+	// What is asked: the process that asks it. A requester asks its next request as a process started anew, the one before
+	// gone, whether it had every token or not
+	struct SimulatedRequest {
 		std::unique_ptr<protocol::Requester> r;
-		uint64_t t_start = 0;	// it starts then; or, a gap given, that long after the requester before it is done
+		int by = 0;		// its requester
+		uint64_t t_start = 0;	// it starts then; or, a gap given, that long after the request before it is done
 		std::optional<uint64_t> gap;
 		bool started = false;
+	};
+	struct SimulatedRequester {
+		std::unique_ptr<RequesterIo> io;
+		int asks = -1;		// the request it asks, the last it started (-1: none yet)
 		Power power = Power::up;	// (off: it went away, for good)
 		std::deque<std::pair<int, std::vector<char>>> held;	// came while stopped: from, the datagram
 		int endpoint = -1;
@@ -64,7 +70,8 @@ struct SimulatedCluster final : EndpointProcesses {
 	Network net;
 	Rng rng_start, rng_fault;
 	std::vector<SimulatedNode> nodes;		// made at once, never added to
-	std::vector<SimulatedRequester> requesters;	// requester i is endpoint N + i, and asks request i + 1
+	std::vector<SimulatedRequester> requesters;	// requester i is endpoint N + i
+	std::vector<SimulatedRequest> requests;		// request k is requests[k - 1]
 	uint64_t delivered = 0, bytes = 0, storages_wiped = 0;
 	bool counterfactual = false;	// no more faults, no requester starts
 	struct WorkAt {	// the protocol's work so far, every device's, by its kind, and the tokens the requesters had then (every second)
@@ -79,10 +86,12 @@ struct SimulatedCluster final : EndpointProcesses {
 	uint64_t last_wipe = 0;				// ... when a storage was last wiped (0: none)
 
 	SimulatedCluster(const protocol::Layout &l, const protocol::Settings &s, const NetConfig &n, const SimulationConfig &h, uint64_t seed);
-	// a requester of the next request, which starts at t_start_s, or, gap_s of 0 or more, that long after the one before it
-	// is done (the first at t_start_s)
-	int add_requester(std::vector<int32_t> prompt, int n_gen, double t_start_s, double gap_s = -1);
-	const protocol::Requester *requester_of(uint32_t request) const;
+	// the next request, which starts at t_start_s, or, gap_s of 0 or more, that long after the one before it is done (the
+	// first at t_start_s); by: the requester that asks it, of those there are (-1: one of its own)
+	void add_request(std::vector<int32_t> prompt, int n_gen, double t_start_s, double gap_s = -1, int by = -1);
+	const protocol::Requester *requester_of(uint32_t request) const;	// the process that asks it, or did
+	// not done, and its requester asks another since: nobody waits for it any more
+	bool given_up(uint32_t request) const;
 	void run_until(uint64_t t, const std::function<bool()> &stop = nullptr);
 	protocol::Node::Counts counts() const;			// every node's, over its lives
 	std::vector<int> coordinators() const;		// the nodes that hold the role, of those not off
@@ -93,7 +102,7 @@ struct SimulatedCluster final : EndpointProcesses {
 	bool alive(int x) const override { return !net.is_node(x) ? requester(x).power != Power::off : nodes[x].machine.incarnation && nodes[x].machine.power != Power::off; }
 	bool running(int x) const override { return !net.is_node(x) ? requester(x).power == Power::up : nodes[x].machine.incarnation && nodes[x].machine.power == Power::up; }
 	bool takes_part(int x) const { return alive(x) && !net.cut_off(x); }	// at the end: on, not cut off for good
-	bool started(int x) const override { return net.is_node(x) ? nodes[x].machine.incarnation > 0 : requesters[x - env.layout.N].started; }
+	bool started(int x) const override { return net.is_node(x) ? nodes[x].machine.incarnation > 0 : requester(x).asks >= 0; }
 	bool knows(int node, int x) const override { return nodes[node].machine.knows(x); }
 	void learn(int node, int requester) override;
 	void take(int to, int from, std::vector<char> &&d) override;
@@ -149,8 +158,8 @@ private:
 	std::vector<NodeSays> before;	// by node: what it said before the input being handled
 	void dispatch(Event &e);
 	void second();
-	void start_requester(int i);
-	void requester_ends(int i);	// done, or gone: the next request, in its turn
+	void start_request(int i);
+	void request_ends(int i);	// done, or its requester gone: the next request, in its turn
 };
 
 }	// namespace simulator

@@ -124,12 +124,13 @@ std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed,
 			if (n >= 0 && n < layout.N)
 				sim->env.slow[(size_t)n] = 3.0;
 	}
-	// the requests: the first at `start`; each next `stagger` after the one before is done, or `every` after it started
+	// the requests: the first at `start`; each next `stagger` after the one before is done, or `every` after it started;
+	// each of a requester of its own, or all of one
 	for (int k = 0; k < o.requests; k++) {
 		std::vector<int32_t> prompt((size_t)o.prompt);
 		for (int i = 0; i < o.prompt; i++)
 			prompt[(size_t)i] = (int32_t)(mix64(1000 + (uint64_t)k, (uint64_t)i) % (uint64_t)o.config.model.vocab);
-		sim->add_requester(prompt, o.n_gen, o.start + (o.every >= 0 ? k * o.every : 0), o.every >= 0 ? -1 : o.stagger);
+		sim->add_request(prompt, o.n_gen, o.start + (o.every >= 0 ? k * o.every : 0), o.every >= 0 ? -1 : o.stagger, o.one_requester && k > 0 ? 0 : -1);
 	}
 	for (const std::string &f : o.faults)
 		if (!schedule(sim.get(), f) && bad)

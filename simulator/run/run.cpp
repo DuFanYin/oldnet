@@ -133,13 +133,13 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	Oracle oracle(sim, run_again);
 	sim.watcher = &oracle;
 	const auto limit = [&] { return o.seconds > 0 ? s_ns(o.seconds) : longest(o, sim); };
-	// it ends once every request is done, or its requester gone, looked at every tick
+	// it ends once every request is done, or given up, or its requester gone, looked at every tick
 	const uint64_t tick = ms_ns(sim.env.set.tick_ms);
 	uint64_t next = 0;
 	Whereabouts whereabouts;
 	auto all_done = [&] {
 		for (const auto &[k, ref] : sim.env.refs)
-			if (const Requester *q = sim.requester_of(k); !q || (!q->done() && sim.alive(q->id)))
+			if (const Requester *q = sim.requester_of(k); !q || (!q->done() && sim.alive(q->id) && !sim.given_up(k)))
 				return false;
 		return true;
 	};
