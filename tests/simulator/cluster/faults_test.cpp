@@ -99,16 +99,35 @@ TEST(faults_a_device_frozen)
 	CHECK(frozen.sim->running(4) && frozen.sim->requester_of(1)->done());
 }
 
+// A read of a node's storage that fails (unread). Two stages of one shard, two nodes each (0, 4 and 1, 3), a step's
+// values kept: stage 1's nodes start again at 8 s, the request is computed again from 11 s, and stage 0's nodes read
+// their logs for them. Node 0's first read fails: its storage is emptied and its process started again at once, as
+// after a wipe, and it pulls its shard of node 4; the request is done all the same. Until a log is read nothing comes of
+// the fault
+TEST(faults_a_read_that_fails)
+{
+	Run r({ "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--load-ms", "200", "--n-gen", "40", "--set", "retention_steps=1",
+		"--set", "checkpoint_every=0", "--fault", "restart:1,3@8-8.5", "--fault", "unread:0@8" });
+	const SimulatedNode &node = r.sim->nodes[0];
+	r.until(10.9);
+	CHECK(r.sim->storages_wiped == 0 && node.machine.life == 1 && !node.store.logs.empty());
+	r.until(11.5);
+	CHECK(r.sim->storages_wiped == 1 && r.sim->last_wipe > s_ns(11) && r.sim->last_fault >= r.sim->last_wipe);
+	CHECK(node.machine.life == 3 && node.machine.power == Power::up && node.store.shards.empty() && node.store.logs.empty());
+	r.until(60);
+	CHECK(node.store.shards == std::set<int>{ 0 } && r.sim->requester_of(1)->done() && r.sim->storages_wiped == 1);
+}
+
 TEST(faults_that_do_not_parse)
 {
 	SimulateOptions o;
 	o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3;
 	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
 	for (const char *f : { "kill:self@10", "kill:3@before-step-down", "kill:3@after-nothing", "kill:3@recompute", "kill:3@after-leave#0", "kill:3@after-leave#1x+1",
-			       "restart:self@after-leave+1", "kill:selves@after-leave", "kill:23@after-leave", "restart:r0@1-2", "stop:3x@1-2", "kill:3", "kill:s9@10", "kill:~0@10", "freeze:3@10", "kill:3/possible@10" })
+			       "restart:self@after-leave+1", "kill:selves@after-leave", "kill:23@after-leave", "restart:r0@1-2", "stop:3x@1-2", "kill:3", "kill:s9@10", "kill:~0@10", "freeze:3@10", "kill:3/possible@10", "unread:r0@10" })
 		CHECK(!schedule(sim.get(), f), f);
 	for (const char *f : { "kill:self,3@after-leave", "kill:3@after-leave+1", "restart:mate@before-leave#3+0.5-1", "cut:self|holders@after-take-over#2+1-9",
-			       "cut:self@after-take-over#2+1", "kill:0-3,c@7", "stop:r0@1-2", "kill:r@after-token#3", "cut:~4,r0|s2@after-token#3+0-5", "wipe:holders/feasible@before-leave+1-2" })
+			       "cut:self@after-take-over#2+1", "kill:0-3,c@7", "stop:r0@1-2", "kill:r@after-token#3", "cut:~4,r0|s2@after-token#3+0-5", "wipe:holders/feasible@before-leave+1-2", "unread:4@10", "unread:s2/feasible@after-recompute+0.1" })
 		CHECK(schedule(sim.get(), f), f);
 }
 

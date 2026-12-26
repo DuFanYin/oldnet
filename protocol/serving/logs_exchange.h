@@ -3,8 +3,9 @@
 // holds it in memory (Node::asked_of), whatever stage the log is of and whether a lane runs its request or not: read
 // once at a time (Logs::read), held while it is asked for. A slice of a part or of a sum the log holds whole is held as
 // the whole is: asked for, the whole is read and the slice cut of it (Graph::cut), so that what a record says its log
-// holds is given by whichever name it is asked. A value that could not be read is the log's no more (only fewer are
-// said held). It asks for nothing: what a log lacks is for a lane to take.
+// holds is given by whichever name it is asked. A value that could not be read is made for no one; what becomes of a
+// storage that cannot read what its log holds is the node's to say (Node::input). It asks for nothing: what a log lacks
+// is for a lane to take.
 #pragma once
 #include <cstdint>
 #include <map>

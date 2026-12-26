@@ -149,7 +149,7 @@ bool parse_when(const std::string &s, When &w)
 
 // a fault as its spec has it: what it does, to whom, when
 struct Fault {
-	enum Kind { killrand, kill, restart, wipe, stop, freeze, corrupt, mute, forget, cut, oneway };
+	enum Kind { killrand, kill, restart, wipe, stop, freeze, corrupt, mute, forget, unread, cut, oneway };
 	Kind kind = kill;
 	Whom a, b;		// (a cut: its two sides, b none: a from everything else)
 	When when;
@@ -158,7 +158,7 @@ struct Fault {
 	SimulatedCluster::Loss loss() const
 	{
 		using Loss = SimulatedCluster::Loss;
-		return kind == wipe ? Loss::storage : kind == restart ? Loss::memory : Loss::node;
+		return kind == wipe || kind == unread ? Loss::storage : kind == restart ? Loss::memory : Loss::node;
 	}
 };
 
@@ -178,7 +178,8 @@ bool parse_fault(const SimulatedCluster &sim, const std::string &f, Fault &out)
 		arg.erase(arg.rfind('/'));
 	static const std::map<std::string, Fault::Kind> kinds = { { "killrand", Fault::killrand }, { "kill", Fault::kill }, { "restart", Fault::restart },
 								   { "wipe", Fault::wipe }, { "stop", Fault::stop }, { "freeze", Fault::freeze },
-								   { "corrupt", Fault::corrupt }, { "mute", Fault::mute }, { "forget", Fault::forget }, { "cut", Fault::cut },
+								   { "corrupt", Fault::corrupt }, { "mute", Fault::mute }, { "forget", Fault::forget }, { "unread", Fault::unread },
+								   { "cut", Fault::cut },
 								   { "oneway", Fault::oneway } };
 	const auto k = kinds.find(kind);
 	if (k == kinds.end())
@@ -258,6 +259,9 @@ void arrange(SimulatedCluster *sim, const Fault &fault)
 			sim->nodes[(size_t)x].store.forget_logs();
 			sim->log("simulation: node " + std::to_string(x) + "'s storage loses the logs it was given");
 		});
+		break;
+	case Fault::unread:	// a storage's own fault: a read of a log it holds fails (FakeStorage::unread_next)
+		begins = each([sim](int x) { sim->nodes[(size_t)x].store.unread_next(); });
 		break;
 	case Fault::cut:
 	case Fault::oneway: {

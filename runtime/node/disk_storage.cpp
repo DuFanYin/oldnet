@@ -10,6 +10,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
 #include <format>
 #include <fstream>
@@ -101,6 +102,8 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 	mkdir(dir.c_str(), 0755);
 	mkdir((dir + "/checkpoints").c_str(), 0755);
 	mkdir((dir + "/logs").c_str(), 0755);
+	if (access((dir + "/emptied").c_str(), F_OK) == 0 && !empty())
+		throw std::runtime_error(std::format("cannot empty {}", dir));
 	{
 		std::ifstream f(dir + "/incarnation");
 		f >> incarnation;
@@ -149,6 +152,42 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 		closedir(d);
 	}
 	logs_read();
+}
+
+// As a storage wiped: no checkpoint, no log, no incarnation, no tables, and a stores file with no shard in it (one
+// missing would be written anew as the layout's). The mark goes last: a start cut short empties again
+bool DiskStorage::empty()
+{
+	for (const char *sub : { "/checkpoints/", "/logs/" })
+		if (DIR *d = opendir((dir + sub).c_str())) {
+			while (dirent *e = readdir(d))
+				if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0)
+					unlink((dir + sub + e->d_name).c_str());
+			closedir(d);
+		}
+	unlink((dir + "/incarnation").c_str());
+	unlink((dir + "/tables").c_str());
+	return set_stores({}) && unlink((dir + "/emptied").c_str()) == 0;
+}
+
+// The mark first, whole and synced: whatever becomes of the process from here, the next one empties the storage
+void DiskStorage::restart_emptied()
+{
+	if (to_empty.exchange(true))
+		return;
+	log_own("its storage is to be emptied, and its process started again");
+	if (!write_whole(dir + "/emptied", "", 0))
+		throw std::runtime_error(std::format("cannot write {}/emptied", dir));
+	if (done.restart)
+		done.restart();
+}
+
+// What is said to be held and cannot be written is held nowhere: whatever else is in the storage, the node cannot say
+// what of it is so
+void DiskStorage::cannot_write(const std::string &what)
+{
+	log_own("cannot write " + what);
+	restart_emptied();
 }
 
 // ---- the logs
@@ -220,8 +259,8 @@ void DiskStorage::log_put(const LogId &log, const Name &n, std::shared_ptr<const
 		return;
 	if (const auto u = log_unwritten.find(log); u != log_unwritten.end() && u->second.count(n))
 		return;
-	auto ok = std::make_shared<bool>(false);
 	const uint64_t id = ask(StorageTier::write, [this, log, n, bytes, ok] {
+	const uint64_t id = ask(StorageTier::log, [this, log, n, bytes] {
 		std::vector<char> h;
 		put_le(h, bytes->size(), 4);
 		h.push_back((char)n.kind);
@@ -255,13 +294,15 @@ void DiskStorage::log_put(const LogId &log, const Name &n, std::shared_ptr<const
 			posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
 			close(fd);
 		}
-		if (*ok) {
+		if (!at)
+			cannot_write(std::format("{} of log {} ({} bytes)", n.str(), log_path(log), bytes->size()));
+		else {
 			std::lock_guard<std::mutex> l(wmu);
 			log_index[log][n] = Extent{ at + log_header, (uint32_t)bytes->size() };
 		} else if (fd >= 0 && truncate(p.c_str(), (off_t)at) != 0)	// none of it, or the next would follow a value not whole
 			log_own(std::format("cannot cut {} short", p));
-		return std::pair<uint64_t, uint64_t>{ *ok ? 1 : 0, *ok ? log_header + bytes->size() : 0 };
-	}, [this, log, n, bytes, ok] {
+		return std::pair<uint64_t, uint64_t>{ 1, log_header + bytes->size() };
+	}, [this, log, n, bytes] {
 		bool still = false;	// its log not dropped meanwhile
 		{
 			std::lock_guard<std::mutex> l(wmu);
@@ -272,9 +313,7 @@ void DiskStorage::log_put(const LogId &log, const Name &n, std::shared_ptr<const
 				still = true;
 			}
 		}
-		if (!*ok)
-			log_own(std::format("log {}: {} ({} bytes) could not be written", log_path(log), n.str(), bytes->size()));
-		else if (still && done.log_written)
+		if (still && done.log_written)
 			done.log_written(log, n);
 	});
 	log_unwritten[log][n] = { std::move(bytes), id };
@@ -348,6 +387,16 @@ void DiskStorage::log_drop(const LogId &log)
 	}, [] {});
 }
 
+// Appended in its turn and synced; or the file written again, whole or not at all, each requester's last alone
+	ask(StorageTier::log, [this, mark] {
+		bool ok = false;
+			ok = write_whole(p, lines.data(), lines.size());
+			ok = append_whole(p, { &lines }).has_value();
+		if (!ok)
+			cannot_write(p);
+		return std::pair<uint64_t, uint64_t>{ 1, lines.size() };
+	}, [this, mark] {
+		if (done.mark_written)
 bool DiskStorage::set_stores(const std::set<int> &s)
 {
 	{
@@ -398,13 +447,17 @@ bool DiskStorage::holds_tables(int stage) const
 
 // A request of its own in the device's storage's queue: start runs on the storage's thread when the request has the
 // storage, and says how many reads or writes of how many bytes the device does for it (the host's own time in it is
-// within the device's: its pieces start before it). done runs on that thread once the device has done it
+// within the device's: its pieces start before it). done runs on that thread once the device has done it. Neither once
+// the storage is to be emptied
 uint64_t DiskStorage::ask(StorageTier tier, std::function<std::pair<uint64_t, uint64_t>()> start, std::function<void()> done)
 {
 	return shared.storage_ask(tier, device_ns(), [this, start = std::move(start)] {
-		const auto [ops, bytes] = start();
+		const auto [ops, bytes] = to_empty ? std::pair<uint64_t, uint64_t>{} : start();
 		return shared.storage.ns(ops, bytes);
-	}, [done = std::move(done)](uint64_t) { done(); }, this);
+	}, [this, done = std::move(done)](uint64_t) {
+		if (!to_empty)
+			done();
+	}, this);
 }
 
 // a range of a shard's weights or of a stage's tables: its bytes stand for theirs (the model file has them)
@@ -458,7 +511,7 @@ void DiskStorage::stored(const Name &whole)
 	}
 	ask(StorageTier::write, [this, weights, whole] {
 		if (!(weights ? set_stores(shards()) : set_tables(tables())))
-			log_own(std::format("cannot write {}/{} ({} stored)", dir, weights ? "stores" : "tables", whole.str()));
+			cannot_write(std::format("{}/{} ({} stored)", dir, weights ? "stores" : "tables", whole.str()));
 		return std::pair<uint64_t, uint64_t>{ 1, 0 };
 	}, [] {});
 }
@@ -577,7 +630,7 @@ void DiskStorage::incarnation_put(uint32_t v)
 	ask(StorageTier::write, [this, v] {
 		const std::string s = std::to_string(v) + "\n";
 		if (!write_whole(dir + "/incarnation", s.data(), s.size()))
-			log_own("cannot write " + dir + "/incarnation");
+			cannot_write(dir + "/incarnation");
 		return std::pair<uint64_t, uint64_t>{ 1, 0 };
 	}, [] {});
 }

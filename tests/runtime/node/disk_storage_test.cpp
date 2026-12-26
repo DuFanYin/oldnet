@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -441,6 +442,100 @@ TEST(log_dropped)
 	CHECK(told.written == (std::vector<Name>{ handed_name(r, 0, 0), handed_name(other.request, 0, 0), handed_name(other.request, 0, 1) }));
 	CHECK(gone(d + "/n0/logs/9_2_0") && !gone(d + "/n0/logs/9_3_0"));
 	CHECK(!told.get(s, log, handed_name(r, 0, 0), got));
+}
+
+// A storage that is to be emptied (it could not read what a log of it holds): the process is started again once it is
+// marked, and the storage the next process finds is one wiped: no log, no checkpoint, no shard nor tables held, the
+// first incarnation; and so again of a process that finds the mark and is cut short. The one after is as any
+TEST(storage_emptied_as_the_process_starts_again)
+{
+	const RunDir rd;
+	const std::string &d = rd.d;
+	CHECK(!d.empty());
+	const RequestId r{ 9, 2 };
+	const LogId log{ r, 1 };
+	int restarts = 0;
+	{
+		DiskStorage first(d, 0, { 1 }, { 0 }, none);
+	}
+	{
+		LogTold told;
+		DiskStorage s(d, 0, { 1 }, { 0 }, none);
+		DiskStorage::Done done = told.done();
+		done.restart = [&] { restarts++; };
+		s.start(std::move(done));
+		CHECK(s.incarnation == 2 && s.shards() == std::set<int>{ 1 } && s.tables() == std::set<int>{ 0 });
+		s.log_put(log, handed_name(r, 0, 0), shared(bytes(100, 'a')));
+		CHECK(s.checkpoint_put(at(1, 2), bytes(100, 'c')));
+		told.wait(1);
+		s.restart_emptied();
+		CHECK(restarts == 1 && !gone(d + "/n0/emptied"));
+		s.log_put(log, handed_name(r, 0, 1), shared(bytes(100, 'b')));	// (what it still writes goes with the rest)
+	}
+	CHECK(!gone(d + "/n0/emptied") && !gone(d + "/n0/logs/9_2_1"));
+	{
+		DiskStorage s(d, 0, { 1 }, { 0 }, none);
+		CHECK(s.incarnation == 1 && s.shards().empty() && s.tables().empty() && s.held.empty() && s.logs_held().empty());
+		CHECK(gone(d + "/n0/emptied") && gone(d + "/n0/logs/9_2_1") && restarts == 1);
+	}
+	DiskStorage after(d, 0, { 1 }, { 0 }, none);
+	CHECK(after.incarnation == 2 && after.shards().empty());
+}
+
+// A write that fails, of a log's value, a mark, the shards or the tables held, the incarnation (a file of another kind is
+// in the way of it): the storage is to be emptied and the process started again, once, from the storage's own thread.
+// The node is told of nothing written from then on, and nothing more is; the storage the next process finds is empty
+TEST(storage_emptied_as_it_cannot_write)
+{
+	const RequestId r{ 9, 2 };
+	const LogId log{ r, 1 };
+	const Name a = handed_name(r, 0, 0), b = handed_name(r, 0, 1);
+	const std::vector<std::pair<const char *, std::function<void(DiskStorage &)>>> writes = {
+		{ "logs", [&](DiskStorage &s) { s.log_put(log, b, shared(bytes(100, 'b'))); } },
+		{ "requests", [&](DiskStorage &s) { s.mark_put({ r, 1, false, 1 }); } },
+		{ "stores", [&](DiskStorage &s) { s.stored(weights_name(2, 0)); } },
+		{ "tables", [&](DiskStorage &s) { s.stored(tables_name(1, 0)); } },
+		{ "incarnation", [&](DiskStorage &s) { s.incarnation_put(7); } },
+	};
+	for (const auto &[file, write] : writes) {
+		const RunDir rd;
+		const std::string path = rd.d + "/n0/" + file, aside = path + ".aside";
+		LogTold told;
+		std::atomic<int> restarts{ 0 };
+		std::atomic<std::thread::id> by;
+		{
+			DiskStorage s(rd.d, 0, { 1 }, { 0 }, none);
+			DiskStorage::Done done = told.done();
+			done.restart = [&] {
+				by = std::this_thread::get_id();
+				restarts++;
+			};
+			s.start(std::move(done));
+			s.log_put(log, a, shared(bytes(100, 'a')));
+			told.wait(1);
+			const bool there = rename(path.c_str(), aside.c_str()) == 0;
+			CHECK(there == (std::string(file) != "requests"));
+			if (std::string(file) == "logs")	// (a file in the directory's place)
+				close(open(path.c_str(), O_WRONLY | O_CREAT, 0644));
+			else					// (a directory in the file's)
+				CHECK(mkdir(path.c_str(), 0755) == 0 && mkdir((path + "/x").c_str(), 0755) == 0);
+			write(s);
+			for (int i = 0; i < 1000 && !restarts; i++)
+				sleep_ns(1000000);
+			CHECK(restarts == 1 && by.load() != std::this_thread::get_id() && !gone(rd.d + "/n0/emptied"), file);
+			if (std::string(file) == "logs")
+				unlink(path.c_str());
+			else
+				CHECK(rmdir((path + "/x").c_str()) == 0 && rmdir(path.c_str()) == 0);
+			if (there)
+				CHECK(rename(aside.c_str(), path.c_str()) == 0);
+			s.log_put(log, b, shared(bytes(100, 'c')));	// (it could be written now)
+			s.mark_put({ r, 2, false, 2 });
+		}
+		CHECK(told.written == std::vector<Name>{ a } && told.marks.empty() && restarts == 1, file);
+		DiskStorage s(rd.d, 0, { 1 }, { 0 }, none);
+		CHECK(s.incarnation == 1 && s.shards().empty() && s.tables().empty() && s.logs_held().empty() && s.marks_held().empty(), file);
+	}
 }
 
 // A store that goes writes what was put first; the next incarnation finds each log with the names written in it, and

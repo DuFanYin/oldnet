@@ -121,8 +121,14 @@ void Node::input(uint64_t t, Stored &&in)
 		if (Log *l = logs.find(in.log))
 			l->wrote(in.value);
 		break;
-	case Stored::What::log_read:	// read for who asked it; one not read is the log's no more
-		logs.read_done(in.log, in.value, in.ok);
+	// Read for who asked it. One its log holds that could not be read: what the node says it holds it cannot give, and a
+	// log with a step missing is no log a KV cache past that step can be made again from. The storage is taken as
+	// emptied, whole, and the process starts again as a node wiped comes back (spec/2-decisions/whole: Unreadable)
+	case Stored::What::log_read:
+		if (!logs.read_done(in.log, in.value, in.ok)) {
+			net.log(std::format("node {}: its storage could not read {} of a log it holds: to be emptied, and the process started again", id, in.value.str()));
+			store.restart_emptied();
+		}
 		logs_exchange.read_done(in.value, in.ok, std::move(in.data), now);
 		tell_no_more(giving().kept(logs_exchange, logs_exchange.read.changed()), -1);
 		settle();

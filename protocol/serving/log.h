@@ -23,14 +23,13 @@ namespace protocol {
 using Cell = std::function<std::optional<std::vector<Name>>(int32_t)>;
 
 // Which values of a log are put, with no name kept of a step it is past: through `to`, every step's, as its cell had
-// them then (the cells of the steps a span apart are alike but for the step: spans); then, through `hi` (past `to`
-// once a value it was past could not be read), every step's but those lost (holes); and the names put besides (ahead).
-// It is moved on a step at a time as it is asked how far it is, so each time is the work of the steps it moves
+// them then (the cells of the steps a span apart are alike but for the step: spans); and the names put besides (ahead).
+// It is moved on a step at a time as it is asked how far it is, so each time is the work of the steps it moves. What
+// is put stays put: a log goes whole or not at all
 class Reach {
 public:
 	bool has(const Name &n) const;
 	void put(const Name &n);
-	void lost(const Name &n);		// it was put, and is lost: the steps from its own on are not whole
 	int32_t to(const Cell &cell, int32_t most);	// how far it is, moved on through step `most` at most
 	void clear() { *this = Reach{}; }
 
@@ -39,11 +38,10 @@ private:
 		int32_t from;
 		std::vector<Name> names;	// a step's, as of step 0, sorted
 	};
-	int32_t to_ = EMPTY, hi_ = EMPTY;
-	std::vector<Span> spans_;		// of the steps through hi_, the first from step 0
-	std::map<int32_t, std::set<Name>> holes_;	// by step, of the steps through hi_
+	int32_t to_ = EMPTY;
+	std::vector<Span> spans_;		// of the steps through to_, the first from step 0
 	std::set<Name> ahead_;
-	bool spanned(const Name &n) const;	// of a step through hi_, its cell had n
+	bool spanned(const Name &n) const;	// of a step through to_, its cell had n
 };
 
 // One log: which values are put, written or not (Reach); and those put and not written yet. It is the one list of them:
@@ -63,7 +61,6 @@ public:
 	// a value comes to be held: put to the storage, unless it is written or being written (its bytes the same: its name's)
 	void put(const Name &n, std::shared_ptr<const std::vector<char>> bytes, NodeStorage &store);
 	void wrote(const Name &n);			// ... is written
-	void unreadable(const Name &n);			// ... could not be read: the log holds it no more
 	void drop(NodeStorage &store);			// the request is over: all of it, written or not
 
 	// Of a node on shard q, of the log's stage: the last step from the first on through which every step's values are
@@ -95,13 +92,14 @@ public:
 	const Log *holder(const Name &n) const;
 	uint64_t putting_bytes() const;			// of every log: put, not yet written
 	// A value of a log read off the storage (step: a step of the node waits for it), unless one is being read: whether
-	// one is, now (none, if no log holds it). read_done: the storage answered, of log id; a value it could not read
-	// the log holds no more
+	// one is, now (none, if no log holds it). read_done: the storage answered, of log id. False: it could not read a
+	// value the log holds still, and so is a storage to be trusted no more (NodeStorage::restart_emptied); one of a log
+	// dropped meanwhile is of a request over, and nothing
 	bool read(const Name &n, bool step, NodeStorage &store);
 	bool reads(const Name &n) const { return reading_.count(n) > 0; }
-	void read_done(const LogId &id, const Name &n, bool ok);
-	// counts the times a value a log held was let go of (dropped with its log, or not read): what says a value held
-	// may be held no more
+	bool read_done(const LogId &id, const Name &n, bool ok);
+	// counts the times a value a log held was let go of, dropped with its log: what says a value held may be held no
+	// more
 	uint64_t losses() const { return losses_; }
 	const std::map<LogId, Log> &all() const { return logs_; }
 

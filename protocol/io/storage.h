@@ -69,6 +69,11 @@ struct NodeStorage {
 	// node does)
 	virtual void log_read(const LogId &, const Name &, bool /*step*/) {}
 	virtual void log_drop(const LogId &) {}	// the whole log, written or not
+	// A value a log holds could not be read: the storage is no longer what it was given to keep, and nothing in it is
+	// trusted. (One that cannot write what it is given is no better, and does this of itself.) The host is to empty it
+	// whole and start the process again, as a node whose storage was wiped comes back. At once, never coming back from
+	// this call, or later: nothing the process does from here on is counted on
+	virtual void restart_emptied() {}
 	virtual std::vector<StoredLog> logs_held() const { return {}; }	// as the process started
 };
 

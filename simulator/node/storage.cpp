@@ -1,5 +1,6 @@
 #include "simulator/node/storage.h"
 
+#include <format>
 #include <memory>
 
 using namespace device;
@@ -33,6 +34,8 @@ void FakeStorage::wipe()
 	logs.clear();
 	shards.clear();
 	tables.clear();
+	unreads = false;
+	unread.reset();
 }
 
 void FakeStorage::forget_logs()
@@ -103,7 +106,31 @@ void FakeStorage::log_read(const LogId &id, const Name &n, bool step)
 	m.storage_ask(step ? device::StorageTier::step : device::StorageTier::others, [this, id, n] {
 		const Bytes b = log_value(id, n, false);	// as the storage has it now
 		return env.config.device.storage.ns(1, b ? b->size() : 0);
-	}, [this, id, n] { log_read_done(id, n, log_value(id, n, false)); });
+	}, [this, id, n] {
+		const Bytes b = log_value(id, n, false);
+		log_read_done(id, n, b && reads_no_more(id, n) ? nullptr : b);
+	});
+}
+
+// whether a value it holds, read now, is of the step read no more: the first read once the fault fell says which
+bool FakeStorage::reads_no_more(const LogId &id, const Name &n)
+{
+	if (unreads) {
+		unreads = false;
+		unread.emplace(id, n.step);
+		env.record.log(std::format("simulation: node {}'s storage reads step {} of request {}'s log of stage {} no more", m.id, n.step, id.request.str(), id.stage));
+	}
+	return unread && unread->first == id && unread->second == n.step;
+}
+
+// off the node's loop, as the storage's answers: by whoever holds the node's lives
+void FakeStorage::restart_emptied()
+{
+	WorkMeter::Outside o(m.meter);
+	m.later_for(0, [this] {
+		if (m.restarts_emptied)
+			m.restarts_emptied();
+	});
 }
 
 // gone from the process at once; from the storage once deleted, in its turn

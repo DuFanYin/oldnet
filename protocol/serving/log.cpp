@@ -17,51 +17,26 @@ Name of_step_0(Name n)
 
 bool Reach::spanned(const Name &n) const
 {
-	if (n.step < 0 || n.step > hi_)
+	if (n.step < 0 || n.step > to_)
 		return false;
 	const auto s = std::upper_bound(spans_.begin(), spans_.end(), n.step, [](int32_t i, const Span &x) { return i < x.from; });
 	return s != spans_.begin() && std::binary_search(std::prev(s)->names.begin(), std::prev(s)->names.end(), of_step_0(n));
 }
 
-bool Reach::has(const Name &n) const
-{
-	if (spanned(n)) {
-		const auto h = holes_.find(n.step);
-		return h == holes_.end() || !h->second.count(n);
-	}
-	return ahead_.count(n) > 0;
-}
+bool Reach::has(const Name &n) const { return spanned(n) || ahead_.count(n) > 0; }
 
 void Reach::put(const Name &n)
 {
-	if (spanned(n)) {
-		if (const auto h = holes_.find(n.step); h != holes_.end() && h->second.erase(n) && h->second.empty())
-			holes_.erase(h);
-	} else
+	if (!spanned(n))
 		ahead_.insert(n);
 }
 
-void Reach::lost(const Name &n)
-{
-	if (spanned(n)) {
-		holes_[n.step].insert(n);
-		to_ = std::min(to_, n.step - 1);
-	} else
-		ahead_.erase(n);
-}
-
-// Each step past `to`, through `most`: one through hi_ is whole once it has no hole; one past it, once every name of
-// its cell is put, which are then taken out of ahead_ into the spans
+// Each step past `to`, through `most`, once every name of its cell is put: they are then taken out of ahead_ into the
+// spans
 int32_t Reach::to(const Cell &cell, int32_t most)
 {
 	while (to_ < most) {
 		const int32_t i = to_ + 1;
-		if (i <= hi_) {
-			if (holes_.count(i))
-				return to_;
-			to_ = i;
-			continue;
-		}
 		const std::optional<std::vector<Name>> names = cell(i);
 		if (!names || !std::all_of(names->begin(), names->end(), [&](const Name &n) { return ahead_.count(n) > 0; }))
 			return to_;
@@ -74,7 +49,7 @@ int32_t Reach::to(const Cell &cell, int32_t most)
 		shape.erase(std::unique(shape.begin(), shape.end()), shape.end());
 		if (spans_.empty() || spans_.back().names != shape)
 			spans_.push_back(Span{ i, std::move(shape) });
-		to_ = hi_ = i;
+		to_ = i;
 	}
 	return to_;
 }
@@ -121,16 +96,6 @@ void Log::wrote(const Name &n)
 	putting_.erase(it);
 }
 
-void Log::unreadable(const Name &n)
-{
-	if (const auto it = putting_.find(n); it != putting_.end()) {
-		putting_bytes_ -= it->second;
-		putting_.erase(it);
-	}
-	if (has(n))
-		reach(n).lost(n);
-}
-
 void Log::drop(NodeStorage &store)
 {
 	store.log_drop(id_);
@@ -162,8 +127,7 @@ int32_t Log::to(int32_t q, const Cell &cell)
 			return out;
 		};
 	};
-	const int32_t shared = shared_.to(of(false), INT32_MAX);
-	return std::min(shared, parts_[q].to(of(true), shared));	// (the parts' may be past it: a value alike was lost)
+	return parts_[q].to(of(true), shared_.to(of(false), INT32_MAX));
 }
 
 void Logs::found(const std::vector<StoredLog> &stored)
@@ -221,13 +185,11 @@ bool Logs::read(const Name &n, bool step, NodeStorage &store)
 	return true;
 }
 
-void Logs::read_done(const LogId &id, const Name &n, bool ok)
+bool Logs::read_done(const LogId &id, const Name &n, bool ok)
 {
 	reading_.erase(n);
-	if (Log *l = find(id); l && !ok) {
-		l->unreadable(n);
-		losses_++;
-	}
+	const Log *l = find(id);
+	return ok || !l || !l->has(n);
 }
 
 }	// namespace protocol

@@ -8,11 +8,14 @@
 //                   another, each appended and synced; a value is a header (its bytes' length, 4; its name's kind, round,
 //                   slice, stage or shard and step, 12; its bytes' digest, 8; little-endian) and its bytes. Read through
 //                   as it starts, which makes the index: from the first value not whole on, a kill cut it short, and it goes
+//   emptied         a mark: the storage is to be emptied before the process that finds it reads anything of it (restart_emptied)
 // The tables' rows it holds are the model file's, read for the nodes that ask them (rows_read) a read a row.
 // Each read and write is a request in the device's storage's queue (device/shared_device.h), of the tier of what waits
 // for it, done on the storage's thread, so the loop's thread never waits on the storage; a checkpoint that cannot be
-// written, or comes while max_unwritten bytes wait, is a copy less and a line in the log.
+// written, or comes while max_unwritten bytes wait, is a copy less and a line in the log. Anything else that cannot be
+// written is what a value that cannot be read is: the storage is emptied and the process starts again (cannot_write).
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -53,6 +56,8 @@ struct DiskStorage : protocol::NodeStorage {
 		// before is not told of)
 		std::function<void(const protocol::LogId &log, const protocol::Name &n, bool ok, std::vector<char> &&data)> log_read = {};
 		std::function<void(const protocol::LogId &log, const protocol::Name &n)> log_written = {};
+		// how the process starts again (restart_emptied), the host's: it does not come back from it
+		std::function<void()> restart = {};
 	};
 	void start(Done d);
 
@@ -72,6 +77,10 @@ struct DiskStorage : protocol::NodeStorage {
 	void log_put(const protocol::LogId &log, const protocol::Name &n, std::shared_ptr<const std::vector<char>> bytes) override;
 	void log_read(const protocol::LogId &log, const protocol::Name &n, bool step) override;
 	void log_drop(const protocol::LogId &log) override;
+	// Marked to be emptied, then the process started again (Done::restart): the process that starts next, this way or
+	// after a kill, empties it before it reads it, with no thread of the one before left to write into it. From any
+	// thread, once: from then on nothing more is written, and nothing told
+	void restart_emptied() override;
 	std::vector<protocol::StoredLog> logs_held() const override { return logs_found; }
 
 private:
@@ -87,6 +96,9 @@ private:
 	std::map<protocol::LogId, std::map<protocol::Name, std::pair<std::shared_ptr<const std::vector<char>>, uint64_t>>> log_unwritten;
 	std::string log_path(const protocol::LogId &log) const;
 	void logs_read();	// the logs the storage holds, as it starts: the index, and logs_found
+	bool empty();		// nothing left, as a storage wiped; false: its files could not be written
+	void cannot_write(const std::string &what);	// it could not be: as one that cannot be read (restart_emptied)
+	std::atomic<bool> to_empty = false;		// ... it is to be emptied
 	Done done;
 	const size_t max_unwritten;
 	std::string dir;

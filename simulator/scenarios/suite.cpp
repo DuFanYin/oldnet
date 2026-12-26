@@ -284,6 +284,16 @@ int suite(const SimulateOptions &base)
 		  { "--stages", "4", "--P", "1", "--replication", "2", "--spares", "2", "--store", "2", "--fault", "wipe:0@6-7", "--fault", "wipe:1@8.6-8.7",
 		    "--fault", "kill:4,8@9" }, { 0 }, 0, 1, 1, "no recomputation: node 0 pulls the rest of the others that hold it, and its first steps "
 		    "take their rows of another node", nullptr, true },
+		// A read of a log that fails while the process runs. Two stages of one shard, two nodes each (0, 4 and 1, 3), node 2
+		// with the role; a step's values kept and no checkpoint. Stage 1's nodes, started again at 8.5 s with no KV cache,
+		// are past the retention: the request is computed again from the start, and stage 0's nodes, their memory let go
+		// of, read what their logs hold for them. Node 0's first read fails: its storage is no storage to go on with, so it
+		// is emptied whole and the process starts again at once, as a node wiped comes back, and pulls shard 0 of node 4,
+		// which goes on meanwhile
+		{ "w9 a read of a log fails: the storage emptied, the process started again",
+		  { "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--load-ms", "200", "--set", "retention_steps=1",
+		    "--set", "checkpoint_every=0", "--fault", "restart:1,3@8-8.5", "--fault", "unread:0@8" },
+		  { 1 }, 0, 1, 0, "one recomputation, for stage 1's nodes; node 0 comes back with an empty storage and pulls shard 0, node 4 goes on" },
 	};
 	// The real number of shards, 5% of datagrams lost, a hundred shards down to one node and shard 5 lost: the
 	// coordinator wishes a node onto it; 8 steps, every value kept: no recomputation. (The coordinator's node, the first

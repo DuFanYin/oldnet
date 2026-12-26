@@ -143,10 +143,9 @@ TEST(log_lists_what_is_put)
 }
 
 // What the log is past it holds by the steps' cells as they were: a name a step's cell had not is not held, whatever
-// step comes after. A value it was past that could not be read takes it back to the step before, and it moves on as
-// the value comes again. A shard's own part of the handoff is held of that shard alone: a node on another shard of the
+// step comes after. A shard's own part of the handoff is held of that shard alone: a node on another shard of the
 // stage since holds none of its own of the steps before
-TEST(log_goes_back_to_what_it_lost)
+TEST(log_holds_by_the_cells_as_they_were)
 {
 	Store store;
 	Log log(LogId{ r1, 0 });
@@ -172,12 +171,7 @@ TEST(log_goes_back_to_what_it_lost)
 	q = 2;	// on shard 2: none of shard 2's parts
 	CHECK(log.to(2, cell) == EMPTY && !log.has(part_name(r1, 2, handoff_round, 0)) && log.has(part_name(r1, 1, handoff_round, 0)));
 	q = 1;
-	log.unreadable(handed_name(r1, 0, 1));
-	CHECK(log.to(1, cell) == 0 && !log.has(handed_name(r1, 0, 1)) && log.has(handed_name(r1, 0, 2)));
-	log.put(handed_name(r1, 0, 1), bytes('a'), store);
-	CHECK(log.to(1, cell) == 3 && log.has(handed_name(r1, 0, 1)));
-	log.unreadable(part_name(r1, 1, handoff_round, 3));
-	CHECK(log.to(1, cell) == 2);
+	CHECK(log.to(1, cell) == 3);
 }
 
 // How far a log is put is asked at the cost of the steps it moves on, however long the request: of a stage that hands
@@ -202,8 +196,9 @@ TEST(log_moves_on_a_step_at_a_time)
 
 // A node's logs: found as the process starts, or begun as a value comes to be held; a lane told their request is over
 // drops each of its stages' and no other request's. The log a value is in, written or being written, of any stage; the
-// bytes put and not written, of all of them. A value read off the storage once at a time, and none that no log holds;
-// one that could not be read the log holds no more
+// bytes put and not written, of all of them. A value read off the storage once at a time, and none that no log holds.
+// One its log holds that could not be read is said so, and the log is as it was (what becomes of the storage is the
+// node's to say); one not read of a log dropped meanwhile is nothing
 TEST(logs_of_a_node)
 {
 	Store store;
@@ -221,18 +216,21 @@ TEST(logs_of_a_node)
 	CHECK(logs.read(handed_name(r1, 0, 0), false, store) && logs.read(handed_name(r1, 0, 0), true, store) && logs.reads(handed_name(r1, 0, 0)));
 	CHECK(!logs.read(handed_name(r1, 0, 2), false, store) && !logs.reads(handed_name(r1, 0, 2)));
 	CHECK(store.read == (std::vector<std::pair<LogId, Name>>{ { LogId{ r1, 0 }, handed_name(r1, 0, 0) } }));
-	logs.read_done(LogId{ r1, 0 }, handed_name(r1, 0, 0), true);
+	CHECK(logs.read_done(LogId{ r1, 0 }, handed_name(r1, 0, 0), true));
 	CHECK(!logs.reads(handed_name(r1, 0, 0)) && logs.read(handed_name(r1, 0, 0), false, store) && store.read.size() == 2 && logs.losses() == 0);
-	// not read: the log holds it no more, and it is read no more
-	logs.read_done(LogId{ r1, 0 }, handed_name(r1, 0, 0), false);
-	CHECK(!logs.holder(handed_name(r1, 0, 0)) && !logs.read(handed_name(r1, 0, 0), false, store) && store.read.size() == 2 && logs.losses() == 1);
+	// not read, of what its log holds: said so, the log as it was
+	CHECK(!logs.read_done(LogId{ r1, 0 }, handed_name(r1, 0, 0), false));
+	CHECK(!logs.reads(handed_name(r1, 0, 0)) && logs.holder(handed_name(r1, 0, 0)) && logs.losses() == 0);
+	CHECK(logs.read(handed_name(r1, 0, 0), false, store) && store.read.size() == 3);
 	logs.over(r1, store);
-	CHECK(logs.all().size() == 1 && logs.find(LogId{ r2, 1 }) && store.dropped == (std::vector<LogId>{ LogId{ r1, 0 }, LogId{ r1, 1 }, LogId{ r1, 2 } }) && logs.losses() == 4);
+	CHECK(logs.all().size() == 1 && logs.find(LogId{ r2, 1 }) && store.dropped == (std::vector<LogId>{ LogId{ r1, 0 }, LogId{ r1, 1 }, LogId{ r1, 2 } }) && logs.losses() == 3);
+	// ... of a log dropped while it was read: nothing
+	CHECK(logs.read_done(LogId{ r1, 0 }, handed_name(r1, 0, 0), false));
 }
 
 // A slice asked of a node's logs is given of the whole its log holds: held as the whole is, the whole read once for
 // every slice asked, and each cut of it (Graph::cut), the slices together the whole. What no one asked is not held:
-// the whole itself, a slice not asked. A whole not read: its slices are made no more. Stage 0 of three shards, an
+// the whole itself, a slice not asked. A whole not read: no slice is made of it. Stage 0 of three shards, an
 // all-reduce that adds 8 bytes a token
 TEST(logs_give_a_slice_of_the_whole)
 {
@@ -259,11 +257,10 @@ TEST(logs_give_a_slice_of_the_whole)
 	CHECK(!x.read.get(slice_name(whole, 2)) && !x.read.get(whole) && x.out.jobs.empty());
 	const std::vector<char> s2 = *g.cut(slice_name(whole, 2), sum);
 	CHECK(join_slices({ s0, s1, &s2 }, 0) == sum);
-	// the whole not read: the log holds it no more, and neither a slice of it
+	// the whole not read: no slice is made of it
 	x.out.jobs[slice_name(whole, 2)] = Job{ false, 0, 7, false };
 	x.make();
-	logs.read_done(LogId{ r1, 0 }, whole, false);
+	CHECK(!logs.read_done(LogId{ r1, 0 }, whole, false));
 	x.read_done(whole, false, {}, 0);
-	x.make();
-	CHECK(!x.read.get(slice_name(whole, 2)) && x.out.jobs.empty() && !x.makes_on_demand(slice_name(whole, 2)) && !x.makes_on_demand(whole));
+	CHECK(!x.read.get(slice_name(whole, 2)) && !x.read.get(whole));
 }

@@ -10,7 +10,9 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
+#include <utility>
 #include <vector>
 
 #include "simulator/node/machine.h"
@@ -56,6 +58,9 @@ struct FakeStorage : protocol::NodeStorage {
 	void lose_unwritten();		// the process goes: what was not written, and what it asked of the storage
 	void wipe();			// nothing left: the checkpoints written, the shards and the tables
 	void forget_logs();		// broken on purpose: the logs it was given gone, written or not, the process not told
+	// A read that fails (the fault `unread`): the step of the first value of a log read of it from now on is read no
+	// more, its bytes there still, until the storage is wiped
+	void unread_next() { unreads = true; }
 	// counted for the report: the checkpoints lost so, those refused past the storage's cap, the time reading them back,
 	// the incarnations written
 	struct Counts {
@@ -75,6 +80,7 @@ struct FakeStorage : protocol::NodeStorage {
 	void log_put(const protocol::LogId &id, const protocol::Name &n, Bytes bytes) override;
 	void log_read(const protocol::LogId &id, const protocol::Name &n, bool step) override;
 	void log_drop(const protocol::LogId &id) override;
+	void restart_emptied() override;
 	std::vector<protocol::StoredLog> logs_held() const override;
 
 private:
@@ -82,6 +88,9 @@ private:
 	Machine &m;
 	void read_done(const protocol::CheckpointId &k, bool ok, std::vector<char> &&data);
 	void log_read_done(const protocol::LogId &id, const protocol::Name &n, const Bytes &bytes);
+	bool unreads = false;		// the next value read says which step is read no more
+	std::optional<std::pair<protocol::LogId, int32_t>> unread;	// ... that step, of that log
+	bool reads_no_more(const protocol::LogId &id, const protocol::Name &n);
 };
 
 }	// namespace simulator

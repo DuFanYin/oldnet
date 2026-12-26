@@ -56,6 +56,9 @@ struct Machine {
 	std::deque<Pending> for_core;
 	bool core_turn = false;
 	std::function<void()> after_input;	// after each input of its process: the cluster checks it (none: nothing)
+	// its storage is to be emptied and its process started again (NodeStorage::restart_emptied): whoever holds its lives
+	// does it, as a wipe's fault with no time between (none: nothing)
+	std::function<void()> restarts_emptied;
 	// Its storage (device/storage.h): one queue, whoever asks, run here a piece at a time. start, when the request first
 	// has the storage: the ns it takes (what it reads as the storage has it then); done, once its last piece has ended.
 	// Not modelled (no storage time), at once off the protocol's turn. A piece under way when the process goes still

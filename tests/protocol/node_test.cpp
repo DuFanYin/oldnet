@@ -73,6 +73,8 @@ struct Store : NodeStorage {
 	void log_put(const LogId &id, const Name &n, std::shared_ptr<const std::vector<char>>) override { logged.emplace_back(id, n); }
 	void log_read(const LogId &id, const Name &n, bool) override { log_reads.emplace_back(id, n); }
 	void log_drop(const LogId &id) override { logs_dropped.push_back(id); }
+	int restarts = 0;	// the times it was to be emptied, and the process started again
+	void restart_emptied() override { restarts++; }
 };
 
 // the model's shape the tests' nodes are given: a step waits at no all-reduce but the handoff's and the head's, whose
@@ -286,8 +288,9 @@ TEST(node_logs_a_steps_values)
 // A value let go of in memory and held in its log is given of the storage to whoever asks it: node 1 ran a's step 0 and
 // its lane runs b now. Asked while its lane held it, the lane gives it, and nothing is read; asked once the lane holds
 // it no more, it is read of the storage once (asked twice meanwhile), and given as it comes (the ask kept). Looked for
-// by one that asks only who holds it (Ask::ready), it is held all the same: read and given. A value that could not be
-// read the log holds no more: asked again, it is read no more, and nothing more is given
+// by one that asks only who holds it (Ask::ready), it is held all the same: read and given. A value its log holds that
+// could not be read: nothing is given, and its storage is to be emptied and its process started again, said once for
+// the read. A read that fails once the log is dropped, its request over, is nothing of the storage's
 TEST(node_gives_of_its_logs)
 {
 	OneNode o;
@@ -334,13 +337,23 @@ TEST(node_gives_of_its_logs)
 	CHECK(o.storage.log_reads.size() == 2 && o.storage.log_reads.back().second == head && given(head) == 0);
 	o.node.input(o.t, Stored::log_read(log, head, true, std::vector<char>(4, 's')));
 	CHECK(given(head) == 1);
-	// not read: the log holds it no more
+	// not read, of what the log holds
 	ask(out);
-	CHECK(o.storage.log_reads.size() == 3 && o.storage.log_reads.back().second == out);
+	CHECK(o.storage.log_reads.size() == 3 && o.storage.log_reads.back().second == out && o.storage.restarts == 0);
 	o.node.input(o.t, Stored::log_read(log, out, false, {}));
-	CHECK(given(out) == 1 && !o.node.log(log)->has(out) && o.node.log(log)->has(in));
+	CHECK(given(out) == 1);
+	CHECK(o.storage.restarts == 1);
+	// a's lane again, and a done while a value of its log is read: the read finds no log, and that is no fault
+	o.said.sections[0].told = Told{};
+	o.said.sections[0].told.admission = Admission{ 3, a };
+	o.hears();
 	ask(out);
-	CHECK(given(out) == 1 && o.storage.log_reads.size() == 3);
+	CHECK(o.storage.log_reads.size() == 4 && o.storage.log_reads.back().second == out);
+	o.said.sections[0].told.done = true;
+	o.hears();
+	CHECK(!o.node.log(log));
+	o.node.input(o.t, Stored::log_read(log, out, false, {}));
+	CHECK(o.storage.restarts == 1);
 }
 
 // What a step's job says of the step after, for the compute side (StepJob::again, next): whether it is of as many tokens,

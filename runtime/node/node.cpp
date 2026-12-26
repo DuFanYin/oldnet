@@ -3,12 +3,14 @@
 // endpoint, on one core and one link up), the model (compute.h) and a storage that outlives the process
 // (disk_storage.h). It runs until it is killed, or asked to end (SIGINT, SIGTERM,
 // SIGHUP: it then writes its counts, ends its threads and what its storage still had to write, and exits 0). SIGUSR1:
-// its counts, now.
+// its counts, now. A storage it could not read a log of it has emptied, and starts again in its own place
+// (NodeStorage::restart_emptied).
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -216,7 +218,15 @@ try {
 		     [&dev, &node](const LogId &log, const protocol::Name &n, bool ok, std::vector<char> &&data) {
 			     dev.post([&node, log, n, ok, data = std::move(data)]() mutable { node.input(device_ns(), Stored::log_read(log, n, ok, std::move(data))); });
 		     },
-		     [&dev, &node](const LogId &log, const protocol::Name &n) { dev.post([&node, log, n] { node.input(device_ns(), Stored::log_written(log, n)); }); } });
+		     [&dev, &node](const LogId &log, const protocol::Name &n) { dev.post([&node, log, n] { node.input(device_ns(), Stored::log_written(log, n)); }); },
+		     // the process again, from its first line: the same program with what it was given, in this process's place (its
+		     // threads end with it, and nothing it had open goes over)
+		     [argv] {
+			     close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);	// (as it goes: a thread at work until then finds its files open)
+			     execv("/proc/self/exe", argv);
+			     std::println(stderr, "cannot start again: {}", strerror(errno));
+			     _exit(1);
+		     } });
 	net.start([&node](int from, std::vector<char> &&d) { node.input(device_ns(), Arrived{ from, std::move(d) }); });
 	// Its link up asks to be called at a time, between its ticks (Node::link_free_at): asked after each event, the call
 	// an event of its own then, in the core's turn; set once for a time, and again when the node says an earlier one

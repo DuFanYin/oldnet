@@ -28,6 +28,14 @@ SimulatedCluster::SimulatedCluster(const Layout &l, const Settings &s, const Net
 	for (int i = 0; i < N; i++) {
 		SimulatedNode &nd = nodes[(size_t)i];
 		nd.machine.after_input = [this, &m = nd.machine] { after_event(m); };
+		// its storage emptied and its process started again, as it asked (NodeStorage::restart_emptied): a wipe's fault,
+		// off and back at once
+		nd.machine.restarts_emptied = [this, i] {
+			power_off(i, true);
+			wipe(i);
+			net_changed();
+			restart(i, true);
+		};
 	}
 	for (int i = 0; i < N; i++)	// each node starts at a time of its own within 100 ms
 		env.queue.at(rng_start.next() % 100000000ULL, [this, i] { start_node(i); });
