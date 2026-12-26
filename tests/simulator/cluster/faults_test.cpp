@@ -106,7 +106,7 @@ TEST(faults_a_device_frozen)
 // make it. Until a log is read for another nothing comes of the fault
 TEST(faults_a_read_that_fails)
 {
-	Run r({ "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--load-ms", "200", "--n-gen", "40",
+	Run r({ "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--n-gen", "40",
 		"--set", "checkpoint_every=0", "--fault", "restart:3@8-12", "--fault", "unread:1@8" });
 	const SimulatedNode &node = r.sim->nodes[1];
 	const auto logged = [&](int stage) {	// the values its log holds that this stage hands on

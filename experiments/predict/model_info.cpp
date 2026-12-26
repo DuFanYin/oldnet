@@ -21,7 +21,8 @@
 //                                                   weights and its all-reduces; what a stage hands on, the handoff, the head,
 //                                                   a checkpoint by stage, a shard's load and its bytes, the tables' rows. Its
 //                                                   profile takes what is measured too: what a step's ops take beyond the
-//                                                   reading and each token more of it (stage_ops_ms, stage_token_ms: pad-bench);
+//                                                   reading, each token more of it and what comes after what it hands on
+//                                                   (stage_ops_ms, stage_token_ms, stage_tail_ms: pad-bench);
 //                                                   the protocol's work an input (work_*: simulate --protocol-cost)
 //   model-info --model-data <model.gguf> G P [--n-ctx N] [--set chunk_len=N]
 //                                                   the planning's data of the model on that layout (planning/model_data.h),
@@ -153,7 +154,7 @@ static void sim_profile(const GgufModel &g, const Hparams &hp, const ModelBudget
 	std::println("hidden_bytes {}\nhanded_bytes {}\npartial_bytes {}\nhead_in_bytes {}\nvocab {}", c.hand_token, c.hand_token,
 		     c.handoff_token, c.embd_token, hp.n_vocab);
 	std::println("checkpoint_bytes {}\ncheckpoint_position_bytes {}", fixed, position);
-	std::println("load_ms {:.0f}\nshard_mb {:.3f}\ntables_mb {:.3f}", dev.storage.ns(1, held) / 1e6, held / 1e6, tables / 1e6);
+	std::println("shard_mb {:.3f}\ntables_mb {:.3f}", held / 1e6, tables / 1e6);
 	// a token's rows of each table, a read a row (the PLE table's ple_heads), and the tokens before a step's its PLE rows are of
 	std::println("rows_embd 1\nrow_embd_bytes {}\nrows_ple {}\nrow_ple_bytes {}\nrows_history {}", c.rows_raw_embd,
 		     c.rows_raw_ple ? hp.ple_heads : 0, c.rows_raw_ple ? c.rows_raw_ple / (uint64_t)hp.ple_heads : 0, hp.ple_ngram - 1);

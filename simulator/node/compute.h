@@ -45,6 +45,7 @@ struct FakeComputeData {
 		bool waiting = false;	// at an all-reduce
 		bool begun = false;
 		bool head_rows = false;	// the last stage's final step: its layers done and the head's input given, its rows of it next
+		bool handed = false;	// what its stage hands on is made and given, its partial sum of the handoff next
 		bool cut = false;	// its stretch cut short by a step to go first: left ns of it to compute
 		uint64_t left = 0;
 		int32_t token = protocol::no_token;
@@ -86,7 +87,7 @@ class FakeCompute : public FakeComputeData, public protocol::ComputeSide {
 public:
 	FakeCompute(SimulationEnvironment &env, Machine &m, FakeStorage &store) : env(env), m(m), store(store) {}
 	// what the protocol asks (protocol/io/compute.h, ComputeSide). load: a shard the storage holds (the protocol pulls one it does
-	// not into it first), read in the model's load_ms
+	// not into it first), read at the storage's rate
 	void compute(protocol::StepJob &&j) override;
 	void head(const protocol::RunId &run, int32_t step, std::vector<char> &&input) override;
 	void allreduce_in(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, protocol::AllreduceInput &&in) override;
@@ -119,6 +120,9 @@ private:
 		       std::vector<std::vector<char>> &&slices);
 	// the run's step waiting at this all-reduce, of that KV cache and step (nullptr: none)
 	FakeStep *waiting_at(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce);
+	// f once the core has no high work: a slice's addition takes the CPU some tens of us, which are not charged, but it is
+	// low work, as a stretch is, and waits for what the core has yet to do of the protocol's and the kernel's
+	void when_free(std::function<void()> &&f);
 	void begin(FakeStep &r);	// the step's start: its KV cache's place checked, what it computes from
 	void schedule();
 	void stretch_done(uint32_t run_no, uint64_t step_no, uint64_t stretch_no);	// a stretch of a step computed

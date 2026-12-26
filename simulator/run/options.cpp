@@ -86,7 +86,6 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 				}
 		}
 		else if (a == "--step-ms") o.config.model.step_ms = num();
-		else if (a == "--load-ms") o.config.model.load_ms = num();
 		else if (a == "--shard-mb") o.config.model.shard_mb = num();
 		else if (a == "--allreduces") o.config.model.allreduces = (int)num();
 		else if (a == "--own-bytes") o.config.model.own_bytes = (size_t)num();

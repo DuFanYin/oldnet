@@ -74,7 +74,6 @@ head_in_bytes 8192
 vocab 248320
 checkpoint_bytes 569376,137248,274464,137248,274464,137248,274464,137248,274464,137248,274464,137248,274464,137248,274464,137248,274464,137248,274464,137248
 checkpoint_position_bytes 4,1348,4,1348,4,1348,4,1348,4,1348,4,1348,4,1348,4,1348,4,1348,4,1348
-load_ms 5253
 shard_mb 105.047
 tables_mb 12060.602
 rows_embd 1
@@ -84,20 +83,23 @@ row_ple_bytes 72
 rows_history 2
 # what a step's ops take beyond the reading of its weights (stage_ms), and each token more of a step (a prompt's), ms by
 # stage: measured (not the model's rule: pad-bench on the emulated device, duo256m, its costs a real run's of 321 nodes: a
-# shard alone, steps of 1 to 8 tokens, no protocol beside it), the mean of four ranks of stages 0, 1, 2 and 19; of
-# the others, whose layers are those of 1 or of 2, theirs. A step is a line in its tokens: at 8 within 2% of what was
-# measured, at 2 tokens within 7%. A stage waits for the slowest of its ranks, up to 6% over the mean, which this leaves out
-stage_ops_ms 10.1,13.3,5.7,13.3,5.7,13.3,5.7,13.3,5.7,13.3,5.7,13.3,5.7,13.3,5.7,13.3,5.7,13.3,5.7,12.8
-stage_token_ms 8.9,7.5,7.7,7.5,7.7,7.5,7.7,7.5,7.7,7.5,7.7,7.5,7.7,7.5,7.7,7.5,7.7,7.5,7.7,8.9
-# the protocol's work on this layout, instructions (not the model's: simulate --protocol-cost counted them on this profile
-# with one node a shard, 321 nodes, a prompt of 7 tokens, 4 to generate and no fault). With two a shard, 641 nodes, it
-# was counted only with an earlier program, whose message took more. A piece alone in its datagram costs about the same on any layout: on 9
-# real nodes, 2 stages of 2, one that did nothing but take a shard's weights in spent 3100 a datagram, its ticks with it,
-# and one that did little but give them 12600, by their processes' counters. A note (a log's value written, which the
-# node only notes) was counted later, the same way, with the others as above
-work_message 62100
-work_tick 66100
-work_call 453300
-work_bulk_in 2600
-work_bulk_out 10300
-work_noted 671
+# shard alone, steps of 1 to 8 tokens, no protocol beside it), the mean of the sixteen ranks of stages 0, 1, 2, 3 and 19;
+# of the others, whose layers are those of 1 and 3 or of 2, theirs. A rank is up to twice another of its stage (a stage waits
+# for the slowest of its ranks, which this leaves out)
+stage_ops_ms 10.1,11.5,7.8,11.5,7.8,11.5,7.8,11.5,7.8,11.5,7.8,11.5,7.8,11.5,7.8,11.5,7.8,11.5,7.8,12.7
+stage_token_ms 7.2,7.9,7.6,7.9,7.6,7.9,7.6,7.9,7.6,7.9,7.6,7.9,7.6,7.9,7.6,7.9,7.6,7.9,7.6,7.5
+# ... and of it, what a step still computes once it has handed on (its experts, whose sum is the handoff's), a step of one
+# token: measured the same way (pad-bench's handed_ns). A step of 8 tokens has 16 to 18 ms of it, which this leaves out
+stage_tail_ms 2.8,2.6,3.2,2.6,3.2,2.6,3.2,2.6,3.2,2.6,3.2,2.6,3.2,2.6,3.2,2.6,3.2,2.6,3.2,0
+# the protocol's work on this layout, instructions (not the model's: counted of the program by
+#   simulate --stages 20 --P 16 --spares 1 --store 5 --prompt 18 --n-gen 20 --profile <this file> --protocol-cost 0
+# one node a shard, 321 nodes, no fault; to be counted again when what the protocol does on an input changes). A piece
+# alone in its datagram costs about the same on any layout: on 9 real nodes, 2 stages of 2, one that did nothing but take a
+# shard's weights in spent 3100 a datagram, its ticks with it, and one that did little but give them 12600, by their
+# processes' counters
+work_message 36300
+work_tick 96400
+work_call 474800
+work_bulk_in 2200
+work_bulk_out 10600
+work_noted 435

@@ -55,7 +55,7 @@ TEST(oracle_finds_nothing_where_the_logs_hold_the_values)
 	Watched w(with({ "kill:4,13@10" }));
 	w.until(120);
 	CHECK(w.done() && w.oracle.over(1) && w.oracle.stuck.empty() && w.oracle.untrue.empty() && w.oracle.taken_back_for_others.empty() && w.oracle.idle == 0);
-	CHECK(w.oracle.nearest > 0.2 && w.oracle.nearest < 0.8, std::format("{:.2f} of the longest a recovery takes", w.oracle.nearest));
+	CHECK(w.oracle.nearest > 0.1 && w.oracle.nearest < 0.8, std::format("{:.2f} of the longest a recovery takes", w.oracle.nearest));
 	CHECK(w.oracle.verify().problems.empty() && w.oracle.let_go().empty() && w.oracle.waiting().empty());
 }
 

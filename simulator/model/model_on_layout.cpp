@@ -11,7 +11,8 @@ namespace simulator {
 ModelOnLayout::ModelOnLayout(const Layout &l, const Settings &s, const FakeModel &f) : layout(l), set(s), fake(f)
 {
 	const FakeModel &m = fake;
-	for (const size_t n : { m.stage_allreduces.size(), m.stage_ms.size(), m.checkpoint_bytes.size(), m.checkpoint_position_bytes.size() })
+	for (const size_t n : { m.stage_allreduces.size(), m.stage_ms.size(), m.stage_tail_ms.size(), m.checkpoint_bytes.size(),
+			       m.checkpoint_position_bytes.size() })
 		if (n != 0 && (int)n != layout.G)
 			throw std::invalid_argument(std::format("the model's profile is of {} stages, the layout has {}", n, layout.G));
 	if (m.checkpoint_bytes.size() != m.checkpoint_position_bytes.size())
@@ -44,6 +45,11 @@ double ModelOnLayout::stretch_ns(int g, int T) const
 {
 	const int n = fake.stage_allreduces.empty() ? fake.allreduces : own_allreduces(g) + (hands_off(g) ? 1 : 0);
 	return fake.ms_of(g, T) * 1e6 / (n + 1);
+}
+
+double ModelOnLayout::tail_ns(int g, int T) const
+{
+	return hands_off(g) && !fake.stage_tail_ms.empty() ? std::min(fake.stage_tail_ms[(size_t)g] * 1e6, 2 * stretch_ns(g, T)) : 0;
 }
 
 size_t ModelOnLayout::kv_cache_bytes(int g, int32_t n_past) const

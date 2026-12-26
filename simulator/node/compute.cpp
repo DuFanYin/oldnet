@@ -2,7 +2,7 @@
 // being computed, all-reduces + 1 stretches of compute, waiting at each all-reduce for the stage's partial sums
 // (allreduce_in) while the CPU goes to another run's step in the runtime's order (step_claim). With a handoff
 // (ModelOnLayout::hands_off) a step waits for the stage before's sum before it computes, and a stage that hands
-// one off gives what it hands on and its partial sum of it at its end. It holds the
+// one off gives what it hands on as that is made (ModelOnLayout::tail_ns), and its partial sum of it at its end. It holds the
 // protocol to the contract of ComputeSide and writes WRONG where the protocol breaks it. Its answers reach the
 // protocol a little later, as the runtime's do (FakeModel::cb_ms).
 #include "simulator/node/compute.h"
@@ -161,11 +161,14 @@ void FakeCompute::schedule()
 	const uint64_t stretch_no = stretch = ++serial, step_no = r.no;
 	r.begun = true;
 	const int g = env.layout.stage(shard);
-	const double stretches = !r.head && env.model.hands_off(g) && r.allreduces_done == env.model.own_allreduces(g) ? 2 : 1;	// the last, about the handoff
+	// the last two, about the handoff: up to what the stage hands on, then the rest of them (stretch_done)
+	const bool last_two = !r.head && env.model.hands_off(g) && r.allreduces_done == env.model.own_allreduces(g);
+	const double tail = last_two ? env.model.tail_ns(g, r.job.T) : 0;
+	const double compute_ns = r.handed ? tail : (last_two ? 2 : 1) * env.model.stretch_ns(g, r.job.T) - tail;
 	// a copy: its bytes read and written at the device's memory bandwidth, as the runtime charges it (device/memory.h)
 	const uint64_t dt = r.cut ? r.left
 			    : r.copy ? device::roofline(0, 0, device::copied(r.copy_bytes), env.config.device.gbs)
-				     : (uint64_t)((r.head || r.head_rows ? env.config.model.head_ms * 1e6 : stretches * env.model.stretch_ns(g, r.job.T)) * (env.slow.empty() ? 1.0 : env.slow[m.id]));
+				     : (uint64_t)((r.head || r.head_rows ? env.config.model.head_ms * 1e6 : compute_ns) * (env.slow.empty() ? 1.0 : env.slow[m.id]));
 	r.cut = false;
 	m.core.low_from(env.queue.now);
 	piece_start = env.queue.now;
@@ -228,6 +231,15 @@ void FakeCompute::stretch_done(uint32_t run_no, uint64_t step_no, uint64_t stret
 				  input = simulator::bytes(simulator::head_input(r.acc), env.config.model.head_in_bytes)](Node &k) mutable {
 				k.input(m.clock(), Computed::hidden({ epoch, run_no, kv_cache_version, step }, std::move(input)));
 			});
+		schedule();
+		return;
+	}
+	if (own_done && !r.handed && env.model.tail_ns(env.layout.stage(shard), r.job.T) > 0) {
+		// what the stage hands on is made, and given at once; its partial sum of the handoff is computed yet
+		r.handed = r.ready = true;
+		m.answer([this, epoch, run_no, kv_cache_version, step, handed = simulator::bytes(simulator::hidden(r.acc), env.model.handed_bytes() * r.job.T)](Node &k) mutable {
+			k.input(m.clock(), Computed::hidden({ epoch, run_no, kv_cache_version, step }, std::move(handed)));
+		});
 		schedule();
 		return;
 	}
@@ -334,11 +346,21 @@ void FakeCompute::add_slice(uint32_t run_no, uint32_t kv_cache_version, int32_t 
 		simulator::add_range(o, in, 0, added);
 	}, why);
 	const uint32_t epoch = load_epoch;
-	m.later_for(0, [this, epoch, run_no, kv_cache_version, step, allreduce, s = std::move(out)]() mutable {
-		m.protocol_call([this, epoch, run_no, kv_cache_version, step, allreduce, s = std::move(s)]() mutable {
+	when_free([this, epoch, run_no, kv_cache_version, step, allreduce, s = std::move(out)] {
+		m.protocol_call([this, epoch, run_no, kv_cache_version, step, allreduce, s]() mutable {
 			m.node->input(m.clock(), Computed::sum({ epoch, run_no, kv_cache_version, step }, allreduce, std::move(s)));
 		});
 	});
+}
+
+void FakeCompute::when_free(std::function<void()> &&f)
+{
+	if (m.core_free()) {
+		m.later_for(0, std::move(f));
+		return;
+	}
+	const uint64_t now = env.queue.now, at = m.core.free_at();
+	m.later_for(at > now ? at - now : 1000, [this, f = std::move(f)]() mutable { when_free(std::move(f)); });
 }
 
 FakeCompute::FakeStep *FakeCompute::waiting_at(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce)
@@ -378,8 +400,8 @@ void FakeCompute::sum_in(uint32_t run_no, uint32_t kv_cache_version, int32_t ste
 	});
 }
 
-// the step's end: the KV cache takes it in; what the stage hands on (and its partial sum of the handoff, if it hands one
-// off, after it), or the step's token
+// the step's end: the KV cache takes it in; what the stage hands on, unless it was given already (and its partial sum of
+// the handoff, if it hands one off, after it), or the step's token
 void FakeCompute::finish(uint32_t run_no)
 {
 	FakeStep r = std::move(steps[run_no]);
@@ -387,7 +409,8 @@ void FakeCompute::finish(uint32_t run_no)
 	FakeKvCache &kv = kv_caches[run_no];
 	std::vector<char> handed, handoff;	// of the KV cache the step began with, as its other partial sums
 	if (!env.layout.last_stage(shard)) {
-		handed = simulator::bytes(simulator::hidden(r.acc), env.model.handed_bytes() * r.job.T);
+		if (!r.handed)
+			handed = simulator::bytes(simulator::hidden(r.acc), env.model.handed_bytes() * r.job.T);
 		if (env.model.hands_off(env.layout.stage(shard)))
 			handoff = simulator::partial_value(simulator::partial(kv.hash, r.acc, handoff_round),
 							   env.model.shape.stages[(size_t)env.layout.stage(shard)].handoff.added * r.job.T, 0, env.layout.P);
@@ -557,7 +580,7 @@ void FakeCompute::copy_done(uint32_t run_no)
 	});
 }
 
-// A shard load: every KV cache goes. Read from storage (load_ms): a shard the storage does not hold (the protocol pulls
+// A shard load: every KV cache goes. Read from storage, at its rate: a shard the storage does not hold (the protocol pulls
 // one into it first) is no read, and fails. A read that a later one replaced still ends, and says so with its load
 // epoch. The shard goes, every KV cache and step with it; a load being read comes to nothing (load_no moves on)
 void FakeCompute::load(int q, uint32_t epoch)
@@ -577,7 +600,8 @@ void FakeCompute::load(int q, uint32_t epoch)
 	const uint64_t no = load_no = ++serial;
 	const bool warm = env.config.model.warm && m.incarnation == 1 && env.queue.now < 1000000000ULL;
 	const bool stored = store.shards.count(q) > 0;
-	const uint64_t read_ns = stored && !warm ? (uint64_t)(env.config.model.load_ms * 1e6) : 0;
+	const uint64_t bytes = env.model.shape.stages[(size_t)env.layout.stage(q)].shard_bytes;
+	const uint64_t read_ns = stored && !warm ? env.config.device.storage.ns(1, bytes) : 0;
 	auto loaded = [this, no, q, epoch] {
 		const bool read_ok = store.shards.count(q) > 0;	// as the storage holds it now
 		if (load_no == no) {

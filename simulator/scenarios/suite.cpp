@@ -106,14 +106,14 @@ int suite(const SimulateOptions &base)
 		// log holds took (the sums; what stage 0 handed on is in its own log of stage 0), and then replays those steps
 		// from its own storage, asking no one
 		{ "b10 a shard's only node killed, a node of another stage goes to it: it fills its log of its stage's other shard",
-		  { "--stages", "2", "--P", "2", "--replication", "1", "--spares", "2", "--store", "2", "--n-gen", "40", "--load-ms", "200",
+		  { "--stages", "2", "--P", "2", "--replication", "1", "--spares", "2", "--store", "2", "--n-gen", "40",
 		    "--set", "verify=1", "--fault", "kill:3@8" },
 		  { 0 }, 1, 1, 0, "no recomputation, one move: node 4 replays the steps node 2's log holds; no KV cache goes back but its own of shard 0", nullptr,
 		  false, -1, -1, 0, 5, 1 },
 		// ... and a node back late: node 13 is off from 10 s to 20 s, and its log ends ten seconds of steps before those of
 		// its stage's nodes. It replays its own log and fills the rest of theirs meanwhile
 		{ "b11 a node of shard 4 started again late: it fills its log of its stage's nodes",
-		  { "--load-ms", "200", "--set", "checkpoint_every=0", "--fault", "restart:13@10-20" }, { 0 }, 0, 1, 0,
+		  { "--set", "checkpoint_every=0", "--fault", "restart:13@10-20" }, { 0 }, 0, 1, 0,
 		  "no recomputation, no move: node 13 replays its own log and what it filled of the others'; no other node's KV cache goes back", nullptr,
 		  false, -1, -1, 0, 12, 0 },
 		// A storage slower than the steps' values come: 0.5 MB/s, and a prompt of 64 chunks, which stage 0 has whole from
@@ -325,7 +325,7 @@ int suite(const SimulateOptions &base)
 		// it is emptied whole and the process starts again at once, as a node wiped comes back, and pulls shard 1 of
 		// node 3, which replays its log and takes of stage 0's nodes what the steps past it take
 		{ "w9 a read of a log fails: the storage emptied, the process started again",
-		  { "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--load-ms", "200", "--set", "checkpoint_every=0", "--fault", "restart:3@8-12", "--fault", "unread:1@8" },
+		  { "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--set", "checkpoint_every=0", "--fault", "restart:3@8-12", "--fault", "unread:1@8" },
 		  { 0 }, 0, 1, 0, "no recomputation; node 1 comes back with an empty storage and pulls shard 1, node 3 goes on",
 		  nullptr, false, -1, -1, 0, -1, -1, 1 },
 	};

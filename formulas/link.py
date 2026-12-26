@@ -112,7 +112,8 @@ def shard_bytes():
 
 
 def load_s():
-    return facts.profile()["load_ms"] / 1e3
+    d = facts.device()
+    return d["storage_ms"] / 1e3 + shard_bytes() / (d["storage_mbs"] * 1e6)
 
 
 def parity_run(P=1):
@@ -160,7 +161,7 @@ def main():
     facts.say("range_s", f"{alone:.2f}", f"a range pulled alone, {range_gap_s():.2f} of it g")
     for m, j in ((2, 1), (3, 1), (4, 1), (5, 1), (2, 3), (3, 2)):
         facts.say(f"pull_m{m}_j{j}_s", f"{pull_s(m, j):.0f}", f"{m} storers left, {j} pulling")
-    facts.say("read_shard_s", f"{load_s():.2f}", "a shard read of the storage (the profile's)")
+    facts.say("read_shard_s", f"{load_s():.2f}", "a shard read of the storage")
     facts.say("parity_run_stream", parity_run(1), "a parity every so many pieces: one stream (the protocol's rule)")
     plan_run = facts.plan().numbers["parity_run"]
     facts.say("parity_run_stage", parity_run(P), "... a stage of P waiting for the slowest (the plan's)")

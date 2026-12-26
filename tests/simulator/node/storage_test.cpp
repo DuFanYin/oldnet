@@ -100,7 +100,26 @@ TEST(storage_writes_a_log_before_weights)
 	CHECK(s.marks.lines() == 1);	// (a range takes 52 ms: none is written yet)
 }
 
-// A range asked of a node that loads its shard (15 s) is read beside it, a piece of each in turn (1 MB: two pieces of 26 ms
+// What a node asks of its storage goes on while the node is stopped, and is done as it runs again: no piece of it before
+TEST(storage_goes_on_while_its_node_is_stopped)
+{
+	SimulateOptions o;
+	o.G = 2;
+	o.P = 1;
+	const auto sim = build(o, 1);
+	sim->run_until(s_ns(1));
+	uint64_t done = 0;
+	sim->nodes[0].machine.storage_ask(device::StorageTier::others, [] { return ms_ns(200); }, [&] { done = sim->env.queue.now; });
+	sim->run_until(s_ns(1.05));
+	sim->stop(0, false);
+	sim->run_until(s_ns(2));
+	CHECK(done == 0);
+	sim->resume(0);
+	sim->run_until(s_ns(3));
+	CHECK(done == s_ns(2), std::format("{:.3f} s", done / 1e9));
+}
+
+// A range asked of a node that loads its shard (30 MB: 1.5 s) is read beside it, a piece of each in turn (1 MB: two pieces of 26 ms
 // and what the access takes, the load's before each), and the load takes as much longer as that read took
 TEST(storage_reads_for_others_beside_a_load)
 {
@@ -113,14 +132,14 @@ TEST(storage_reads_for_others_beside_a_load)
 	node.power_off();
 	node.start();
 	const uint64_t t = sim->env.queue.now;
-	sim->run_until(t + s_ns(1));
+	sim->run_until(t + s_ns(0.5));
 	CHECK(node.compute.loading);
 	uint64_t read = 0;
 	const uint64_t asked = sim->env.queue.now;
 	node.machine.storage_ask(device::StorageTier::others, [&] { return o.config.device.storage.ns(1, 1 << 20); }, [&] { read = sim->env.queue.now; });
 	sim->run_until(t + s_ns(30), [&] { return !node.compute.loading; });
 	CHECK(read > asked + ms_ns(52) && read < asked + ms_ns(160), std::format("{:.1f} ms", (read - asked) / 1e6));
-	CHECK(sim->env.queue.now - t > s_ns(15.05) && sim->env.queue.now - t < s_ns(15.2), std::format("{:.3f} s", (sim->env.queue.now - t) / 1e9));
+	CHECK(sim->env.queue.now - t > s_ns(1.55) && sim->env.queue.now - t < s_ns(1.7), std::format("{:.3f} s", (sim->env.queue.now - t) / 1e9));
 }
 
 // A node wiped has loaded its shard, and computes while it pulls the other shard its storage is to hold: no value of its
@@ -129,7 +148,6 @@ TEST(storage_keeps_up_with_logs_while_weights_come)
 {
 	SimulateOptions o;
 	o.G = 2, o.P = 1, o.replication = 2, o.spares = 1, o.store = 2, o.n_gen = 200;
-	o.config.model.load_ms = 200;
 	o.faults = { "wipe:0@5-5.1" };
 	const auto sim = build(o, 1);
 	const FakeStorage &s = sim->nodes[0].store;

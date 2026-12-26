@@ -124,6 +124,7 @@ void measured_graphs(FILE *f, const std::string &path, const ShardSpec &spec, co
 struct Wait : Communicator {
 	int P = 1;
 	uint64_t ar_ns = 0;
+	uint64_t handed_at = 0;	// when the step handed on (0: it did not: the last stage, one node a layer)
 	std::vector<float> p;
 	bool sum(uint32_t, std::vector<float> &v, size_t own) override
 	{
@@ -139,7 +140,7 @@ struct Wait : Communicator {
 		return true;
 	}
 	// the handoff: given and not waited for; the stage before's sum, an all-reduce's time (its value as given: 0s)
-	void hand_on(const std::vector<float> &) override {}
+	void hand_on(const std::vector<float> &) override { handed_at = device_ns(); }
 	void give(std::vector<float> &&) override {}
 	bool handed_sum(std::vector<float> &) override
 	{
@@ -366,7 +367,7 @@ try {
 	std::println("step\tT\twall_ns\tthread_cpu_ns\tprocess_cpu_ns\tcompute_ns\tbuild_ns\tgraphs\tmem_ns\tpad_ns\tmm_bytes\t"
 	       "slept_ns\tlate_ns\tcold_ops\tcold_bytes\tpad_ops_ns\thash\tkept\tkept_bytes\tbuilt\tagain\tevicted\theap_bytes\t"
 	       "storage_ops\tstorage_bytes\tstorage_ns\tstorage_cpu_ns\tbound_ns\tscratch_most\trefused_most\twork_most\thead_ns\t"
-	       "ahead_ops\tstorage_wait_ns");
+	       "ahead_ops\tstorage_wait_ns\thanded_ns");
 	StepOutput out;
 	std::vector<float> logits;
 	int done = 0;
@@ -385,6 +386,7 @@ try {
 			in.next = tokens.data() + done + T;
 			in.next_T = len(done + T);
 		}
+		ex.handed_at = 0;
 		const uint64_t w0 = device_ns(), c0 = thread_cpu_ns(), p0 = process_cpu_ns();
 		r.step(kv, in, out, spec.P > 1 ? &ex : nullptr);
 		const uint64_t wall = device_ns() - w0, cpu = thread_cpu_ns() - c0, pcpu = process_cpu_ns() - p0;
@@ -398,7 +400,7 @@ try {
 		}
 		const struct mallinfo2 mi = mallinfo2();
 		std::println("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:016x}\t{}\t{}\t{}\t{}\t"
-		       "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", s, T,
+		       "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", s, T,
 		       wall, cpu, pcpu,
 		       out.times.compute, out.times.build, out.times.graphs,
 		       n.mem_ns, n.pad_ns, n.mm_bytes,
@@ -408,7 +410,7 @@ try {
 		       mi.uordblks + mi.hblkhd, n.storage_ops, n.storage_bytes,
 		       n.storage_ns, n.storage_cpu_ns, n.bound_ns,
 		       gs.scratch_most, gs.refused_most, gs.work_most, head_ns, n.ahead_ops,
-		       n.storage_wait_ns);
+		       n.storage_wait_ns, ex.handed_at ? ex.handed_at - w0 : 0);
 		fflush(stdout);
 		for (size_t i = 0; ops && i < trace.size(); i++) {
 			const OpTrace &o = trace[i];

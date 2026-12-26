@@ -19,7 +19,7 @@ void read_profile(FakeModel &m, const std::string &path)
 	if (!in)
 		throw std::invalid_argument(std::format("--profile {}: cannot read it", path));
 	const std::map<std::string, double *> reals = { { "step_ms", &m.step_ms }, { "head_ms", &m.head_ms },
-		{ "load_ms", &m.load_ms }, { "shard_mb", &m.shard_mb }, { "tables_mb", &m.tables_mb }, { "mem_base", &m.mem_base }, { "mem_tok_kb", &m.mem_tok_kb },
+		{ "shard_mb", &m.shard_mb }, { "tables_mb", &m.tables_mb }, { "mem_base", &m.mem_base }, { "mem_tok_kb", &m.mem_tok_kb },
 		{ "graph_mb", &m.graph_mb }, { "kv_cache_kb", &m.kv_cache_kb }, { "kv_cache_mb", &m.kv_cache_mb },
 		{ "kv_cache_attn_mb", &m.kv_cache_attn_mb }, { "kv_cache_pos", &m.kv_cache_pos },
 		{ "row_embd_bytes", &m.row_embd_bytes }, { "row_ple_bytes", &m.row_ple_bytes } };
@@ -28,7 +28,8 @@ void read_profile(FakeModel &m, const std::string &path)
 		{ "work_message", &m.work.message }, { "work_tick", &m.work.tick }, { "work_call", &m.work.call }, { "work_bulk_in", &m.work.bulk_in },
 		{ "work_bulk_out", &m.work.bulk_out }, { "work_noted", &m.work.noted } };
 	const std::map<std::string, std::vector<double> *> times = { { "stage_ms", &m.stage_ms },
-		{ "stage_ops_ms", &m.stage_ops_ms }, { "stage_token_ms", &m.stage_token_ms } };	// by stage
+		{ "stage_ops_ms", &m.stage_ops_ms }, { "stage_token_ms", &m.stage_token_ms },
+		{ "stage_tail_ms", &m.stage_tail_ms } };	// by stage
 	const std::map<std::string, std::vector<size_t> *> lists = { { "checkpoint_bytes", &m.checkpoint_bytes },
 		{ "checkpoint_position_bytes", &m.checkpoint_position_bytes } };	// by stage
 	const std::map<std::string, int *> ints = { { "allreduces", &m.allreduces }, { "vocab", &m.vocab },

@@ -111,7 +111,7 @@ planning::Conditions conditions_of(const SimulateOptions &o, const Layout &layou
 	c.poll_s = std::max((double)(header_most + device::ip_udp_header_bytes) * 8 / (o.net.up_mbit * 1e6),
 			    (double)(o.config.message_in_ns() + o.config.device.core.out) / 1e9);
 	c.storage_mbs = o.config.device.storage.mbs;
-	c.load_s = m.load_ms / 1e3;
+	c.load_s = o.config.device.storage.ns(1, w.shape.stages[0].shard_bytes) / 1e9;
 	c.pull_s = device::wire_bytes((size_t)(m.shard_mb * 1e6)) * 8 / (o.net.up_mbit * 1e6);
 	c.checkpoint_bytes = w.checkpoint_most();
 	const double ask = c.trip_s + c.tick_s;
@@ -135,7 +135,8 @@ planning::Conditions conditions_of(const SimulateOptions &o, const Layout &layou
 //   nothing to do with it is lost meanwhile, and every node is to be heard of again (a timeout and a half): five timeouts
 //   and four polls;
 // - a shard is pulled of the one node left whose storage holds it, which gives it to each of the others that are to
-//   (Layout::store shards' nodes, but itself), and written; and read;
+//   (Layout::store shards' nodes, but itself), and written; and read, once the read its storage is at is over (the shard
+//   it was on, or what others asked of it);
 // - a step on the slowest stage, on a slow node, for every lane: its compute and its waits, what it gives, to each node of
 //   the shard that takes it, its values written and read, and what is lost on the way asked again: of the pieces that
 //   come to it at each wait, until the last has come
@@ -146,13 +147,12 @@ Recovery recovery_of(const SimulateOptions &o, const Layout &layout, const Setti
 	device::NetworkSpec net = o.net;
 	net.core = o.config.core();
 	const double timeout = set.failure_timeout_ms / 1e3, poll = set.poll_ms / 1e3;
-	const double shard_s = o.config.device.storage.on() ? o.config.device.storage.ns(1, (size_t)(o.config.model.shard_mb * 1e6)) / 1e9 : 0;
 	const int each = (layout.N + layout.S - 1) / layout.S;	// a shard's nodes
 	Recovery r;
 	r.found_s = 5 * timeout + 4 * poll;
-	r.pull_s = c.pull_s + shard_s;
+	r.pull_s = c.pull_s + c.load_s;	// (written as fast as it is read)
 	r.pulls_most = each * layout.store - 1;
-	r.load_s = c.load_s + shard_s;
+	r.load_s = 2 * c.load_s;
 	r.stages = layout.G;
 	const double gone = 1 - std::pow(1 - std::min(0.9, o.net.loss + o.net.late), 2);	// an ask, or its answer
 	auto step = [&](int T) {
@@ -176,6 +176,7 @@ Recovery recovery_of(const SimulateOptions &o, const Layout &layout, const Setti
 	return r;
 }
 
+	r.load_s = c.load_s;
 // The simulation of a run: its nodes, its requesters, its faults on the queue (run attaches the oracle). All of it here:
 // the same seed, the same run.
 std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed, bool *bad)
@@ -216,7 +217,7 @@ uint64_t longest(const SimulateOptions &o, const SimulatedCluster &sim)
 	for (int g = 0; g < w.layout.G; g++)
 		step += o.config.model.ms_of(g) / 1e3 + (w.model.n_allreduces(g * w.layout.P, false) + 1) * trip;
 	const double link = std::max(1.0, std::min(o.net.up_mbit, o.net.down_mbit));
-	const double load = o.config.model.load_ms / 1e3 + o.config.model.shard_mb * 8 / link * 5;
+	const double load = conditions_of(o, w.layout, w.set).load_s + o.config.model.shard_mb * 8 / link * 5;
 	double s = o.start + load;
 	int32_t steps = 0;
 	for (const auto &[k, ref] : w.refs) {

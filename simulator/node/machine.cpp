@@ -97,7 +97,8 @@ void Machine::storage_next()
 		storage_calls.erase(n->id);
 	}
 	storage_running = true;
-	later_for(p.end - env.queue.now, [this, done = std::move(done)] {
+	// (the storage goes on while the process is stopped: a piece that ended meanwhile is done at once)
+	later_for(p.end > env.queue.now ? p.end - env.queue.now : 0, [this, done = std::move(done)] {
 		storage_running = false;
 		if (done)
 			done();

@@ -34,6 +34,7 @@ struct ModelOnLayout {
 	size_t handed_bytes() const { return tensor_parallel() ? fake.handed_bytes : fake.hidden_bytes; }
 	int n_allreduces(int shard, bool final) const;		// its own, the head's included
 	double stretch_ns(int g, int T) const;			// a stretch of compute of a step of T tokens on stage g
+	double tail_ns(int g, int T) const;			// ... of its last two, about the handoff, what comes after what it hands on
 	bool bulk(const std::vector<char> &datagram) const { return protocol::begins_bulk(datagram, group); }
 	size_t kv_cache_bytes(int g, int32_t n_past) const;	// of a shard of stage g
 	size_t kv_cache_most(int32_t n_past) const;		// ... of the heaviest stage's
