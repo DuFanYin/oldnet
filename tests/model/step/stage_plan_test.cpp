@@ -29,14 +29,14 @@ using namespace model;
 // A stage's plan (stage_plan.h), for every range of a model's 40 layers, the PLE layer at 1, P 1 to 16 and each way of
 // splitting a layer (none with P = 1): each layer's subgraphs in a step's order (the PLE layer's share on the PLE layer
 // with its products split, then with the mixes split the attention's mix, its input, the mixer, the FFN's mix, its
-// input, else the attention's input, the mixer, the FFN's input; then the router, the experts) and the last subgraph
-// after them; each at its place, rising; the first of a layer opens it; the PLE layer whole in the subgraph that opens
-// it if its products are whole; an all-reduce after each but the router, the last and the mixes' inputs whole,
-// numbered from 0 in order, a subgraph without one numbered as the next; a subgraph that reads the all-reduce before
+// input, else the attention's input, the mixer, the FFN's input, after its mix in the last layer of a stage that hands
+// on; then the router, the experts) and the last subgraph after them; each at its place, rising; the first of a layer opens it; the PLE layer whole in the subgraph that opens
+// it if its products are whole; an all-reduce after each but the router, the last and the mixes' projections and inputs
+// whole, numbered from 0 in order, a subgraph without one numbered as the next; a subgraph that reads the all-reduce before
 // it (the PLE layer's rest after its share, the mix's inputs split) follows one, numbered one less than its own
 // (build_subgraph, model/step/subgraph.h). With the handoff and P > 1, a stage before the last has no last subgraph: its
-// last layer's experts hand their all-reduce on (StagePlan::handoff, not among the step's), and that layer's FFN input
-// gives what the stage hands on besides; a stage after the first waits for the stage before's first (handed_in), the
+// last layer's experts hand their all-reduce on (StagePlan::handoff, not among the step's), and that layer's FFN mix,
+// or its input with the mixes split, gives what the stage hands on besides, before them; a stage after the first waits for the stage before's first (handed_in), the
 // experts' all-reduce of its last layer
 TEST(stage_plan)
 {
@@ -69,6 +69,8 @@ TEST(stage_plan)
 							ks.push_back(K::ple);
 						if (on.mixes)
 							ks.insert(ks.end(), { K::attn_mix, K::attn_in, K::mixer, K::ffn_mix, K::ffn_in });
+						else if (hands_on && il == last)
+							ks.insert(ks.end(), { K::attn_in, K::mixer, K::ffn_mix, K::ffn_in });
 						else
 							ks.insert(ks.end(), { K::attn_in, K::mixer, K::ffn_in });
 						ks.insert(ks.end(), { K::router, K::experts });
@@ -91,9 +93,13 @@ TEST(stage_plan)
 						CHECK(p.opens == (p.kind != K::last && (i == 0 || plan.subgraphs[i - 1].il != p.il)));
 						CHECK(p.ple_inline == (p.opens && p.kind != K::ple && hp.is_ple(p.il)));
 						const bool mix_in = p.kind == K::attn_in || p.kind == K::ffn_in;
+						const bool mix = p.kind == K::attn_mix || p.kind == K::ffn_mix;
 						CHECK(p.hands_on == (hands_on && p.kind == K::experts && p.il == last));
-						CHECK(p.gives_handed == (hands_on && p.kind == K::ffn_in && p.il == last));
-						CHECK(p.ar.has_value() == (p.kind != K::router && p.kind != K::last && !p.hands_on && (on.mixes || !mix_in)));
+						CHECK(p.gives_handed == (hands_on && p.kind == (on.mixes ? K::ffn_in : K::ffn_mix) && p.il == last));
+						CHECK(p.projected == (mix_in && i > 0 &&
+								      plan.subgraphs[i - 1].kind == (p.kind == K::attn_in ? K::attn_mix : K::ffn_mix)));
+						CHECK(!on.mixes || !mix_in || p.projected);
+						CHECK(p.ar.has_value() == (p.kind != K::router && p.kind != K::last && !p.hands_on && (on.mixes || (!mix_in && !mix))));
 						CHECK(p.ar_number == number);
 						if (p.ar) {
 							CHECK(alike(plan.allreduces.at(number), *p.ar));

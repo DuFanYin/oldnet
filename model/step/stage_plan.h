@@ -22,14 +22,17 @@ namespace model {
 // LAST: the FFN's combine of the last layer, and the head's input. With the mixes whole (Splits::mixes not, and
 // with one node a layer) a layer has no ATTN_MIX and FFN_MIX: ATTN_IN takes the residual streams (as ATTN_MIX would)
 // and mixes them whole, FFN_IN the residual combine, and mixes it and takes the router's logits whole; neither has an
-// all-reduce after it.
+// all-reduce after it. But the last layer of a stage that hands on has its FFN_MIX, the projection down whole, with no
+// all-reduce after it either: what the stage hands on is made there.
 //
 // With several nodes a layer, a stage before the last hands on its last all-reduce, the experts' of its last layer
 // (StagePlan::handoff): the stage needs not its sum (its KV cache is written by then), so its partial sums go to the
 // next stage, which adds them and makes the FFN's combine of that layer as its first layer opens (handed_in). The
-// stage hands on the rest of what the combine takes, the residual streams and the FFN's inject of its last layer,
-// from that layer's FFN_IN (gives_handed), before its experts: it has no LAST. The sum is the same bits wherever it is
-// added (the same partial sums, in rank order), and so is the combine.
+// stage hands on the rest of what the combine takes, the residual streams and the FFN's inject of its last layer, as
+// soon as it has them (gives_handed): the inject is of the projection down, so from that layer's FFN_MIX, or with the
+// mixes split from its FFN_IN, after the projection's all-reduce. The rest of the layer is computed while they go out;
+// the stage has no LAST. The sum is the same bits wherever it is added (the same partial sums, in rank order), and so
+// is the combine.
 enum class SubgraphKind : uint8_t { ple, attn_mix, attn_in, mixer, ffn_mix, ffn_in, router, experts, last };
 // A layer's kinds of subgraphs: a subgraph's graphs are kept at place layer_graphs * il + its kind (graph_cache.h), the
 // last subgraph's at layer_graphs * n_layer
@@ -62,7 +65,9 @@ struct Subgraph {
 	bool hands_on = false;			// its partial sum goes to the next stage, which adds it (StagePlan::handoff):
 						// not waited for, and the step ends with it
 	bool gives_handed = false;		// it gives what the stage hands on but that sum: the residual streams
-						// [n_embd, hc, T], then the FFN's inject [hc, T]
+						// [n_embd, hc, T], then the FFN's inject [hc, T], its graph's last two outputs
+	bool projected = false;			// ATTN_IN, FFN_IN: the mix's projection down is made before it (its layer's
+						// ATTN_MIX, FFN_MIX), and it reads it
 };
 
 struct StagePlan {

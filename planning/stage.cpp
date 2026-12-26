@@ -47,7 +47,9 @@ GraphTotals stage_graphs(const ModelData &c, int k, const StepGraphs &sg, int a,
 		g.add(il == a ? sg.layer[il].open_first : sg.layer[il].open_inner);
 		g.add(sg.layer[il].rest);
 	}
-	if (b < c.n_layer() || k == 0)	// the last graph without the head: a stage's but the last's, and a chunk's
+	// the last graph without the head: a stage's but the last's, and a chunk's (a stage that hands on its last all-reduce has
+	// none, and one more in its last layer, FFN_MIX, which takes less: model/step/stage_plan.h)
+	if (b < c.n_layer() || k == 0)
 		g.add(sg.last[0]);
 	if (b == c.n_layer())		// ... with it: the last stage's
 		g.add(sg.last[1]);

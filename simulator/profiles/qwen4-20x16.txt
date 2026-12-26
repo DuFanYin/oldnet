@@ -84,11 +84,12 @@ rows_history 2
 # shard alone, steps of 1 to 8 tokens, no protocol beside it), the mean of the sixteen ranks of stages 0, 1, 2, 3 and 19;
 # of the others, whose layers are those of 1 and 3 or of 2, theirs. A rank is up to twice another of its stage (a stage waits
 # for the slowest of its ranks, which this leaves out)
-stage_ops_ms 10.1,11.5,7.8,11.5,7.8,11.5,7.8,11.5,7.8,11.5,7.8,11.5,7.8,11.5,7.8,11.5,7.8,11.5,7.8,12.7
-stage_token_ms 7.2,7.9,7.6,7.9,7.6,7.9,7.6,7.9,7.6,7.9,7.6,7.9,7.6,7.9,7.6,7.9,7.6,7.9,7.6,7.5
-# ... and of it, what a step still computes once it has handed on (its experts, whose sum is the handoff's), a step of one
-# token: measured the same way (pad-bench's handed_ns). A step of 8 tokens has 16 to 18 ms of it, which this leaves out
-stage_tail_ms 2.8,2.6,3.2,2.6,3.2,2.6,3.2,2.6,3.2,2.6,3.2,2.6,3.2,2.6,3.2,2.6,3.2,2.6,3.2,0
+stage_ops_ms 10.2,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,7.5
+stage_token_ms 7.2,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.5
+# ... and of it, what a step still computes once it has handed on (its last FFN mix from the projection up, the router and
+# its experts, whose sum is the handoff's), a step of one token: measured the same way (pad-bench's handed_ns). A step of 8
+# tokens has 34 to 35 ms of it, which this leaves out
+stage_tail_ms 16.0,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,0
 # the protocol's work on this layout, instructions (not the model's: counted of the program by
 #   simulate --stages 20 --P 16 --spares 1 --store 5 --prompt 18 --n-gen 20 --profile <this file> --protocol-cost 0
 # one node a shard, 321 nodes, no fault; to be counted again when what the protocol does on an input changes). A piece

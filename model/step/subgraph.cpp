@@ -91,8 +91,9 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 	const LayerWeights &l = s.m.L[p.il];
 	const int E = s.E, HC = s.HC, T = s.T;
 	const int64_t n_expert = s.hp.n_expert, embd_lo = s.m.shard.embd_lo;	// this node's share of n_embd
-	// floats a token of in_cur, the value of the all-reduce before it (a subgraph that calls it follows one)
-	auto before = [&] { return s.plan.allreduces.at(p.ar_number - 1).value(s.plan.P); };
+	const int64_t mix_lo = s.plan.splits.mixes ? embd_lo : 0;	// ... of the mixes', whole if they are not split
+	// the mix's projection down made before the subgraph (Subgraph::projected), the nodes' sum if the mixes are split
+	auto projected = [&] { return bd.in(in_cur, GGML_TYPE_F32, s.hp.hc_lr + HC, T); };
 	// the layer's residual streams its attention takes: as it opens (the PLE layer whole on them, if it is inline), or
 	// the PLE layer's rest on them, of its all-reduce's sum: the value [n_embd, T], then the key's sums [2 hc, T]
 	auto streams = [&] {
@@ -100,7 +101,7 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 			ggml_tensor *r = opening(bd, s, p.il);
 			return p.ple_inline ? ple(bd, s, l, r) : r;
 		}
-		ggml_tensor *in = bd.in(in_cur, GGML_TYPE_F32, before() * T);
+		ggml_tensor *in = bd.in(in_cur, GGML_TYPE_F32, s.plan.allreduces.at(p.ar_number - 1).value(s.plan.P) * T);
 		ggml_tensor *value = ggml_view_2d(bd.b.ctx, in, E, T, ggml_row_size(in->type, E), 0);
 		ggml_tensor *sums = ggml_view_2d(bd.b.ctx, in, 2 * HC, T, ggml_row_size(in->type, 2 * HC),
 						 ggml_row_size(in->type, (int64_t)E * T));
@@ -117,15 +118,14 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 	}
 	case SubgraphKind::attn_mix: {
 		ggml_tensor *r = streams();
-		bd.out(g.hc_down(g.hc_norm(r, l.hc_attn_norm), l.hc_attn_down_inject, embd_lo));
+		bd.out(g.hc_down(g.hc_norm(r, l.hc_attn_norm), l.hc_attn_down_inject, mix_lo));
 		bd.carry(c_res, r);
 		break;
 	}
 	case SubgraphKind::attn_in: {
 		ModelOps::Mix mix;
-		if (s.plan.splits.mixes)	// of this node's share, of the projection down's sum
-			mix = g.hc_up(g.hc_norm(bd.carried(c_res), l.hc_attn_norm), bd.in(in_cur, GGML_TYPE_F32, before(), T),
-				      l.hc_attn_up, true, true, -1, embd_lo);
+		if (p.projected)	// of this node's share
+			mix = g.hc_up(g.hc_norm(bd.carried(c_res), l.hc_attn_norm), projected(), l.hc_attn_up, true, true, -1, mix_lo);
 		else {
 			ggml_tensor *r = streams();
 			mix = g.hc_mix(r, l.hc_attn_norm, l.hc_attn_down_inject, l.hc_attn_up, true, true);
@@ -140,17 +140,20 @@ void build_subgraph(GraphBuilder &bd, const SubgraphStep &s, const Subgraph &p, 
 		break;
 	case SubgraphKind::ffn_mix: {
 		ggml_tensor *rb = g.hc_combine(bd.carried(c_res), bd.in(in_cur, GGML_TYPE_F32, E, T), bd.carried(c_inj));
-		bd.out(g.hc_down(g.hc_norm(rb, l.hc_ffn_norm, p.il), l.hc_ffn_down_inject, embd_lo));
+		ggml_tensor *li = bd.out(g.hc_down(g.hc_norm(rb, l.hc_ffn_norm, p.il), l.hc_ffn_down_inject, mix_lo));
 		bd.carry(c_res, rb);
+		if (p.gives_handed) {	// what the stage hands on but its last all-reduce's sum: the inject as hc_up takes it of li
+			bd.out(rb);
+			bd.out(ggml_view_2d(bd.b.ctx, li, HC, T, li->nb[1], ggml_row_size(li->type, s.hp.hc_lr)));
+		}
 		break;
 	}
 	case SubgraphKind::ffn_in: {
 		ModelOps::Mix fm;
 		ggml_tensor *rb;	// the layer's residual streams the FFN's combine takes
-		if (s.plan.splits.mixes) {	// as the attention's
+		if (p.projected) {	// as the attention's
 			rb = bd.carried(c_res);
-			fm = g.hc_up(g.hc_norm(rb, l.hc_ffn_norm), bd.in(in_cur, GGML_TYPE_F32, before(), T),
-				     l.hc_ffn_up, true, true, p.il, embd_lo);
+			fm = g.hc_up(g.hc_norm(rb, l.hc_ffn_norm), projected(), l.hc_ffn_up, true, true, p.il, mix_lo);
 		} else {
 			rb = g.hc_combine(bd.carried(c_res), bd.in(in_cur, GGML_TYPE_F32, E, T), bd.carried(c_inj));
 			fm = g.hc_mix(rb, l.hc_ffn_norm, l.hc_ffn_down_inject, l.hc_ffn_up, true, true, p.il);

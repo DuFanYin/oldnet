@@ -86,7 +86,11 @@ struct StepOutput {
 // order (protocol/base/reduce.h). number: which of the step's all-reduces (Subgraph::ar_number). sum returns false if the step is
 // to be left (the KV cache it was computed on is given up). A step may yield in sum: another thread may run another
 // state's step on the same Runner meanwhile (the caller's lock, given up in sum and taken again before it returns).
-// finish follows sum, the step's own again: work done there is padded as the rest of the step's.
+// finish follows sum, the step's own again: work done there is padded as the rest of the step's, and nothing made there
+// may go out of the node.
+// Nothing leaves the node before its device has made it, or it would come to the others sooner than from the device: what
+// the step did so far is settled (CpuPad::settle) before each of sum, hand_on and give is called, and before
+// Runner::step, head and outside return.
 // The handoff (StagePlan::handoff, handed_in) is an all-reduce across two stages. A stage before the last hands on what
 // the next stage's combine takes besides the sum as soon as it is made (hand_on: Subgraph::gives_handed), then gives
 // its partial sum and waits for nothing (give): the step ends. The next stage's step waits for its sum first, giving

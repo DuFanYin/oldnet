@@ -136,16 +136,10 @@ private:
 	bool compute_step(RequestThread &c, uint64_t no, const protocol::StepJob &j, ShardSlot::Held &h, uint32_t load_epoch_, model::StepInput &in,
 			  protocol::StepResult &d, StepTimeBreakdown &spent);
 	void hand_back(const RequestThread &c, const protocol::StepJob &j, uint32_t load_epoch_, protocol::StepResult &&d, const StepTimeBreakdown &spent);
-	// what a step waiting at an all-reduce is given: the sum, or the partial sums to add (added: the bytes of each
-	// that are added, after its own)
-	struct SizedAllreduceInput {
-		protocol::AllreduceInput in;
-		size_t added = 0;
-	};
 	bool wait_sum(RequestThread &c, uint64_t no, ShardSlot::Held &h, uint32_t load_epoch_, const protocol::StepJob &j, uint32_t allreduce, std::vector<char> &&partial_,
-		      size_t own, size_t added, SizedAllreduceInput &given, uint64_t &cpu_ns);
-	std::vector<char> sum_of(const RequestThread &c, uint32_t load_epoch_, const protocol::StepJob &j, uint32_t allreduce, bool head, SizedAllreduceInput &&given);
-	std::vector<char> slice_sum(const RequestThread &c, const protocol::StepJob &j, uint32_t allreduce, size_t added, std::vector<std::vector<char>> &&slices);
+		      size_t own, size_t added, std::vector<char> &sum, uint64_t &cpu_ns);
+	std::vector<char> add(const RequestThread &c, const ShardSlot::Held &h, uint32_t load_epoch_, const protocol::StepJob &j, uint32_t allreduce, size_t added,
+			      const std::vector<std::vector<char>> &parts);
 	template <class... A> void logf(std::format_string<A...> fmt, A &&...a)	// whole, however long (a shard's costs)
 	{
 		log_own(std::format(fmt, std::forward<A>(a)...));

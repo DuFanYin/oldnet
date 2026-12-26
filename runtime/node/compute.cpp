@@ -265,66 +265,47 @@ void RealCompute::run(std::shared_ptr<RequestThread> cp)
 
 // Wait at an all-reduce, the CPU held: the partial sum to the protocol (own: its first bytes that are its own, not
 // added; the head's best all of it; added, the bytes of each partial sum that are added: at the stage before's handoff
-// this node gives none of its own, and they are the handoff's), the CPU given up, the sum or the partial sums taken (or
-// the step left: false), the CPU taken again.
+// this node gives none of its own, and they are the handoff's), the CPU given up, the sum taken, or the partial sums and
+// added (add; empty: they cannot be) (or the step left: false), the CPU taken again.
 bool RealCompute::wait_sum(RequestThread &c, uint64_t no, ShardSlot::Held &h, uint32_t load_epoch_, const StepJob &j, uint32_t allreduce,
-			   std::vector<char> &&partial_, size_t own, size_t added, SizedAllreduceInput &out, uint64_t &cpu_ns)
+			   std::vector<char> &&partial_, size_t own, size_t added, std::vector<char> &sum, uint64_t &cpu_ns)
 {
 	own = std::min(own, partial_.size());
-	out.added = added;
 	if (!c.handoff.begin(no, AllreduceHandoff::For{ j.kv_cache_version, allreduce, j.step }))
 		return false;
 	later([load_epoch_, run_no = c.id.no, kv_cache_version = j.kv_cache_version, step = j.step, allreduce, own, p = std::move(partial_)](Node &k) mutable {
 		k.input(device_ns(), Computed::partial({ load_epoch_, run_no, kv_cache_version, step }, allreduce, std::move(p), own));
 	});
+	AllreduceInput in;
 	bool got = false;
 	h.without([&](auto back) {
 		for (;;) {
-			AllreduceInput in;
 			const AllreduceHandoff::Got g = c.handoff.wait(in);
 			if (g != AllreduceHandoff::Got::slice) {
 				got = g == AllreduceHandoff::Got::input;
-				if (got)
-					out.in = std::move(in);
 				return;
 			}
-			// a slice of the partial sums: added with the CPU, as the node's work, and given back; the step waits on
-			std::vector<char> s;
-			back([&] {
-				h.runner()->outside([&] {
-					s = slice_sum(c, j, allreduce, slice_of(out.added, (int)in.slice, plan.layout.P).size, std::move(in.parts));
-					return (uint64_t)(plan.layout.P + 1) * s.size();	// the slices read, the sum written
-				});
-			});
-			if (!s.empty())
-				later([load_epoch_, run_no = c.id.no, kv_cache_version = j.kv_cache_version, step = j.step, allreduce, s = std::move(s)](Node &k) mutable {
-					k.input(device_ns(), Computed::sum({ load_epoch_, run_no, kv_cache_version, step }, allreduce, std::move(s)));
-				});
+			// a slice of the partial sums, added; the step waits on
+			back([&] { add(c, h, load_epoch_, j, allreduce, slice_of(added, (int)in.slice, plan.layout.P).size, in.parts); });
 		}
 	}, cpu_ns);
+	if (got)
+		sum = in.what == AllreduceInput::Kind::sum ? std::move(in.sum) : add(c, h, load_epoch_, j, allreduce, added, in.parts);
 	return got;
 }
 
-// A slice of the partial sums added as sum_of adds them: that slice of the sum, its own rank's own bytes before it
-// (empty: they cannot be added, logged). added: the slice's bytes of what is added
-std::vector<char> RealCompute::slice_sum(const RequestThread &c, const StepJob &j, uint32_t allreduce, size_t added, std::vector<std::vector<char>> &&slices)
+// Partial sums of an all-reduce, or a slice of each, added with the CPU (reduce_floats, added the bytes of each that are
+// added; the head's argmax_of), as work of the node's outside its step's graphs: the sum, given back to the protocol
+// once the device has it (empty: they cannot be added, logged)
+std::vector<char> RealCompute::add(const RequestThread &c, const ShardSlot::Held &h, uint32_t load_epoch_, const StepJob &j, uint32_t allreduce, size_t added,
+				   const std::vector<std::vector<char>> &parts)
 {
 	std::string why;
-	std::vector<char> s = reduce_floats(slices, added, why);
-	if (s.empty())
-		logf("WRONG: request {} step {} all-reduce {}: a slice: {}", c.id.request.str(), j.step, allreduce, why);
-	return s;
-}
-
-// The all-reduce's sum: as given, or the partial sums given added (reduce_floats, the head's argmax_of), and then given back to the
-// protocol (empty: they cannot be added, logged)
-std::vector<char> RealCompute::sum_of(const RequestThread &c, uint32_t load_epoch_, const StepJob &j, uint32_t allreduce, bool head, SizedAllreduceInput &&given)
-{
-	if (given.in.what == AllreduceInput::Kind::sum)
-		return std::move(given.in.sum);
-	std::vector<std::vector<char>> &parts = given.in.parts;
-	std::string why;
-	std::vector<char> s = head ? argmax_of(parts, why) : reduce_floats(parts, given.added, why);
+	std::vector<char> s;
+	h.runner()->outside([&] {
+		s = allreduce == head_round ? argmax_of(parts, why) : reduce_floats(parts, added, why);
+		return (uint64_t)(parts.size() + 1) * s.size();	// the partial sums read, the sum written
+	});
 	if (s.empty()) {
 		logf("WRONG: request {} step {} all-reduce {}: {}", c.id.request.str(), j.step, allreduce, why);
 		return s;
@@ -400,7 +381,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 		const StepJob &j;
 		StepTimeBreakdown &spent;
 		bool bad = false;	// a sum not of this all-reduce: the step is left
-		SizedAllreduceInput given;
+		std::vector<char> given;	// the all-reduce's sum, as waited for
 		Ex(RealCompute &rc_, RequestThread &c_, ShardSlot::Held &h_, uint64_t no_, uint32_t load_epoch_, const StepJob &j_, StepTimeBreakdown &spent_)
 			: rc(rc_), c(c_), h(h_), no(no_), load_epoch(load_epoch_), j(j_), spent(spent_) {}
 		size_t own = 0;		// the partial sum's own floats
@@ -415,7 +396,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 			spent.waited += device_ns() - w0;
 			return ok;
 		}
-		// the stage before's handoff: nothing of its own, its partial sums of the value's size (finish adds them)
+		// the stage before's handoff: nothing of its own, its partial sums of the value's size
 		bool handed_sum(std::vector<float> &v) override
 		{
 			own = 0;
@@ -439,9 +420,9 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 				k.input(device_ns(), Computed::partial({ load_epoch, run_no, kv_cache_version, step }, handoff_round, std::move(b)));
 			});
 		}
-		bool finish(uint32_t number, std::vector<float> &v) override	// the CPU held, padded
+		bool finish(uint32_t, std::vector<float> &v) override	// the CPU held, padded
 		{
-			const std::vector<char> s = rc.sum_of(c, load_epoch, j, number, false, std::move(given));
+			const std::vector<char> s = std::move(given);
 			const size_t want = (v.size() + (size_t)(rc.plan.layout.P - 1) * own) * sizeof(float);	// every node's own
 			if (s.size() != want) {
 				if (!s.empty())
@@ -498,12 +479,11 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 		memcpy(&token, p.data(), 4);
 		if (plan.layout.S > 1) {	// every shard's best: one more all-reduce, the head's
 			const uint64_t w0 = device_ns();
-			SizedAllreduceInput given;
-			const bool ok = wait_sum(c, no, h, load_epoch_, j, head_round, std::move(p), 8, 0, given, spent.cpu_waited);
+			std::vector<char> s;
+			const bool ok = wait_sum(c, no, h, load_epoch_, j, head_round, std::move(p), 8, 0, s, spent.cpu_waited);
 			spent.waited += device_ns() - w0;
 			if (!ok)
 				return false;
-			const std::vector<char> s = sum_of(c, load_epoch_, j, head_round, true, std::move(given));
 			if (s.size() != 8) {
 				if (!s.empty())
 					logf("WRONG: request {} step {}: the head's sum of {} bytes", c.id.request.str(), j.step, s.size());

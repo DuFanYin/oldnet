@@ -10,27 +10,15 @@
  #include <cstdarg>
  #include <cstring>
  
-@@ -388,6 +389,11 @@
- {
- 	std::string why;
- 	std::vector<char> s = reduce_floats(slices, added, why);
-+	if (s.size() >= added) {	// broken: every word of the sum one unit in the last place up
-+		float *v = (float *)(s.data() + s.size() - added);
-+		for (size_t i = 0; i < added / sizeof(float); i++)
-+			v[i] = nextafterf(v[i], INFINITY);
-+	}
- 	if (s.empty())
- 		logf("WRONG: request {} step {} all-reduce {}: a slice: {}", c.id.request.str(), j.step, allreduce, why);
- 	return s;
-@@ -402,6 +408,11 @@
- 	std::vector<std::vector<char>> &parts = given.in.parts;
- 	std::string why;
- 	std::vector<char> s = head ? argmax_of(parts, why) : reduce_floats(parts, given.added, why);
-+	if (!head && s.size() >= given.added) {	// broken: every word of the sum one unit in the last place up
-+		float *v = (float *)(s.data() + s.size() - given.added);
-+		for (size_t i = 0; i < given.added / sizeof(float); i++)
-+			v[i] = nextafterf(v[i], INFINITY);
-+	}
+@@ -349,6 +350,11 @@
+ 	std::vector<char> s;
+ 	h.runner()->outside([&] {
+ 		s = allreduce == head_round ? argmax_of(parts, why) : reduce_floats(parts, added, why);
++		if (allreduce != head_round && s.size() >= added) {	// broken: every word of the sum one unit in the last place up
++			float *v = (float *)(s.data() + s.size() - added);
++			for (size_t i = 0; i < added / sizeof(float); i++)
++				v[i] = nextafterf(v[i], INFINITY);
++		}
+ 		return (uint64_t)(parts.size() + 1) * s.size();	// the partial sums read, the sum written
+ 	});
  	if (s.empty()) {
- 		logf("WRONG: request {} step {} all-reduce {}: {}", c.id.request.str(), j.step, allreduce, why);
- 		return s;

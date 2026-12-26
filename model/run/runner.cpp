@@ -137,17 +137,27 @@ struct Runner::StepClock {
 		Suspension(const Suspension &) = delete;
 		Suspension &operator=(const Suspension &) = delete;
 	};
-	// ... while wait() blocks (an all-reduce, rows from others): what it did so far padded and settled first (before
-	// what it made goes out). Returns what wait returns
-	bool let_go(const std::function<bool()> &wait)
+	// what the step did so far (building, reading results back) padded and settled: the device has made it
+	void settle()
 	{
 		const uint64_t t0 = device_ns();
 		pad.point();
 		const uint64_t slept = pad.settle();
 		t.build += device_ns() - t0 - slept;
 		t.compute += slept;
+	}
+	// ... while wait() blocks (an all-reduce), what it gives there made first. Returns what wait returns
+	bool let_go(const std::function<bool()> &wait)
+	{
+		settle();
 		Suspension a(*this);
 		return wait();
+	}
+	// ... and goes on: something it made goes out, and it waits for nothing
+	void goes_out()
+	{
+		settle();
+		pad.resume();
 	}
 	// ... mid-graph, between two ops (CpuTurn): what was computed so far settled first. The time it was away
 	uint64_t between(const std::function<void()> &give)
@@ -161,15 +171,10 @@ struct Runner::StepClock {
 		t.gave++;
 		return w;
 	}
-	// the step ends: what it did since its last graph (reading the results back) padded and settled, and what the
-	// device counted of it
+	// the step ends: what it did since its last graph settled, and what the device counted of it
 	void end()
 	{
-		const uint64_t tp = device_ns();
-		pad.point();
-		const uint64_t slept = pad.settle();
-		t.build += device_ns() - tp - slept;
-		t.compute += slept;
+		settle();
 		t.late_ns = pad.n.late_ns;
 		t.storage_ops = pad.n.storage_ops;
 		t.ahead_ops = pad.n.ahead_ops;
@@ -618,8 +623,16 @@ struct Runner::ComputingExecutor final : Runner::StepExecutor {
 		return true;
 	}
 
-	void hand_on(StepRun &s) override { s.ex->hand_on(s.out.hidden); }
-	void give(StepRun &s) override { s.ex->give(std::move(s.partial)); }
+	void hand_on(StepRun &s) override
+	{
+		r.clock->goes_out();
+		s.ex->hand_on(s.out.hidden);
+	}
+	void give(StepRun &s) override
+	{
+		r.clock->goes_out();
+		s.ex->give(std::move(s.partial));
+	}
 	// the CPU let go while it waits, then held for what the exchange does with it (finish), as at sum
 	bool handed_sum(StepRun &s) override
 	{
@@ -792,8 +805,8 @@ void Runner::step(KvCache &kv, const StepInput &in, StepOutput &out, Communicato
 // A step walks its plan (stage_plan.h), a graph a piece, cut at the all-reduces and at the router's choice
 // (docs/compute.md, Split layers). Between the graphs only the all-reduces' values and the router's choice go
 // through the host; the rest is carried in the node's memory (a kept graph's buffer, or a CarryBuffer). With a handoff
-// the step waits for the stage before's sum first, and a stage that hands one on gives what it hands on as its last
-// layer's FFN_IN makes it, and ends with its partial sum (Communicator). False: the exchange said to leave the step.
+// the step waits for the stage before's sum first, and a stage that hands one on gives what it hands on as soon as
+// it is made (Subgraph::gives_handed), and ends with its partial sum (Communicator). False: the exchange said to leave the step.
 bool Runner::walk(StepRun &s, StepExecutor &x, uint64_t t_start)
 {
 	s.own = x.carry(s);
@@ -826,12 +839,6 @@ bool Runner::walk(StepRun &s, StepExecutor &x, uint64_t t_start)
 				x.read(b, 0, s.partial);
 				x.read(b, 1, s.added);
 				s.partial.insert(s.partial.end(), s.added.begin(), s.added.end());
-				if (p.gives_handed) {	// what the stage hands on but the handoff's sum, given at once
-					x.read(b, 2, s.out.hidden);
-					x.read(b, 3, s.added);
-					s.out.hidden.insert(s.out.hidden.end(), s.added.begin(), s.added.end());
-					x.hand_on(s);
-				}
 				break;
 			case SubgraphKind::router:
 				x.read(b, 0, s.sel);
@@ -844,6 +851,13 @@ bool Runner::walk(StepRun &s, StepExecutor &x, uint64_t t_start)
 				break;
 			default:
 				x.read(b, 0, s.partial);
+			}
+			if (p.gives_handed) {	// what the stage hands on but the handoff's sum, given at once
+				const int at = (int)b.outs.size() - 2;
+				x.read(b, at, s.out.hidden);
+				x.read(b, at + 1, s.added);
+				s.out.hidden.insert(s.out.hidden.end(), s.added.begin(), s.added.end());
+				x.hand_on(s);
 			}
 		}
 		if (p.kind == SubgraphKind::router) {

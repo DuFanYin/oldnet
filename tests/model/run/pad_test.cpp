@@ -216,6 +216,44 @@ TEST(pad_cache_reuse)
 	ggml_free(ctx);
 }
 
+// Rows written into a cache (a step's keys and values): charged for the rows given, their places and the rows written,
+// however long the cache is
+TEST(pad_rows_written)
+{
+	for (int cells : { 64, 4096 }) {
+		ggml_init_params ip = { 4 << 20, nullptr, false };
+		ggml_context *ctx = ggml_init(ip);
+		ggml_tensor *into = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, 64, cells);
+		ggml_tensor *rows = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 64, 2);
+		ggml_tensor *at = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, 2);
+		ggml_set_zero(into);
+		ggml_set_f32(rows, 1);
+		((int64_t *)at->data)[0] = 3;
+		((int64_t *)at->data)[1] = 40;
+		ggml_cgraph *gf = ggml_new_graph(ctx);
+		ggml_build_forward_expand(gf, ggml_set_rows(ctx, into, rows, at));
+		ggml_backend_t be = ggml_backend_cpu_init();
+		ggml_backend_cpu_set_n_threads(be, 1);
+		Weights w;
+		CpuPad pad(w);
+		pad.dev = duo();
+		const bool used = pad.use(made_up_ops({ op_line("SET_ROWS:f16:f32", 1) }), 2).empty();
+		std::vector<OpTrace> trace;
+		pad.trace = &trace;
+		pad.resume();
+		pad.begin();
+		pad.compute(be, gf, 2);
+		pad.settle();
+		const uint64_t bytes = ggml_nbytes(rows) + ggml_nbytes(at) + 2 * ggml_row_size(into->type, 64);
+		const bool written = ggml_get_f32_nd(into, 5, 3, 0, 0) == 1 && ggml_get_f32_nd(into, 5, 40, 0, 0) == 1 &&
+				     ggml_get_f32_nd(into, 5, 0, 0, 0) == 0;
+		ggml_backend_free(be);
+		ggml_free(ctx);
+		CHECK(used && written && trace.size() == 1);
+		CHECK(trace[0].bytes == bytes && trace[0].cold == bytes && pad.n.cold_bytes == bytes);
+	}
+}
+
 // With the CPU emulated no graph may read weights in a file mapping (its page faults would be padded as
 // compute): a node computing on such weights throws; the same graph on weights of its own is computed
 TEST(pad_mapped)

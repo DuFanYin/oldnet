@@ -10,7 +10,7 @@
 // calibrate's lines. --layers: the shard's layers (default: its stage's); --start-at: CLOCK_MONOTONIC ns of the first
 // step, for several to step at once. --ops: each op as it was charged (OpTrace), with --meter the bytes a counter file
 // went up by; --graphs: each graph kept and the budget's size of it, to be the same. stdout: a line a step, a header
-// first. A host CPU must not idle while its node sleeps (it clocks down): run a burner on it at the lowest priority.
+// first (hash: of all the step gives, what the stage hands on and its partial sum of the handoff, or the head's input). A host CPU must not idle while its node sleeps (it clocks down): run a burner on it at the lowest priority.
 #include <fcntl.h>
 #include <malloc.h>
 #include <unistd.h>
@@ -125,6 +125,7 @@ struct Wait : Communicator {
 	int P = 1;
 	uint64_t ar_ns = 0;
 	uint64_t handed_at = 0;	// when the step handed on (0: it did not: the last stage, one node a layer)
+	std::vector<float> handoff;	// ... and its partial sum of the handoff
 	std::vector<float> p;
 	bool sum(uint32_t, std::vector<float> &v, size_t own) override
 	{
@@ -141,7 +142,7 @@ struct Wait : Communicator {
 	}
 	// the handoff: given and not waited for; the stage before's sum, an all-reduce's time (its value as given: 0s)
 	void hand_on(const std::vector<float> &) override { handed_at = device_ns(); }
-	void give(std::vector<float> &&) override {}
+	void give(std::vector<float> &&partial) override { handoff = std::move(partial); }
 	bool handed_sum(std::vector<float> &) override
 	{
 		if (ar_ns)
@@ -158,9 +159,8 @@ uint64_t process_cpu_ns()
 	       (uint64_t)(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) * 1000ull;
 }
 
-uint64_t fnv(const std::vector<float> &v)
+uint64_t fnv(const std::vector<float> &v, uint64_t h = 1469598103934665603ull)
 {
-	uint64_t h = 1469598103934665603ull;
 	for (float x : v) {
 		uint32_t w;
 		memcpy(&w, &x, sizeof(w));
@@ -405,7 +405,7 @@ try {
 		       out.times.compute, out.times.build, out.times.graphs,
 		       n.mem_ns, n.pad_ns, n.mm_bytes,
 		       n.slept_ns, n.late_ns, n.cold_ops,
-		       n.cold_bytes, n.pad_ops_ns, fnv(out.head_input.empty() ? out.hidden : out.head_input),
+		       n.cold_bytes, n.pad_ops_ns, fnv(ex.handoff, fnv(out.head_input.empty() ? out.hidden : out.head_input)),
 		       gs.kept, gs.bytes, gs.built, gs.again, gs.evicted,
 		       mi.uordblks + mi.hblkhd, n.storage_ops, n.storage_bytes,
 		       n.storage_ns, n.storage_cpu_ns, n.bound_ns,

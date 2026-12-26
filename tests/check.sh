@@ -309,10 +309,11 @@ if [ $local -eq 1 ]; then
 	local_run local-b "" "$two" --replication 2 --fault kill:1@2 --fault restart:1@6 --fault stop:5@3-5
 	local_run local-c "" "$two" --nodes 9 --fault kill:1@2 --storage-mbs 200
 	# local-d moves a node to shard 0, which it pulls of the one node left that holds it: a shard of 2 x 2 is 5 GB, which
-	# a device's 20 Mbit would take half an hour to bring; its links here take it in half a minute (the protocol paces
-	# them). 1500 Mbit up: a socket's send buffer then asks 3.9 MB, within the device's OS image's 4 MiB (2000: 5.1 MB)
+	# a device's 20 Mbit would take half an hour to bring. Its links here are nearly the fastest whose sockets' buffers
+	# fit the device's OS image's 4 MiB (what a link carries in two ticks, planning/sockets.h: 743 Mbit of 11 nodes);
+	# the weights come at some 16 MB/s, by what is asked at a time, and the run takes six minutes
 	local_run local-d "the tables' rows read from the nodes that hold them" "--prompt p0" --nodes 11 --store 2 \
-		--up-mbit 1500 --down-mbit 10000 \
+		--up-mbit 700 --down-mbit 700 \
 		--fault kill:0@2 --fault kill:4@2 --fault kill:8@2 --fault kill:5@2 --fault kill:9@2 --fault kill:7@2
 	if [ $built -ne 1 ]; then
 		say local-wrong FAIL "not built"

@@ -327,15 +327,15 @@ uint64_t CpuPad::cold_of(const ggml_tensor *t, uint64_t *bytes)
 		whole(t);
 		return cold;
 	}
-	if (t->op == GGML_OP_SET_ROWS) {
-		const ggml_tensor *src = t->src[1], *ids = t->src[2];
-		whole(src);
+	if (t->op == GGML_OP_SET_ROWS) {	// the rows, their places, the tensor they are written into
+		const ggml_tensor *ids = t->src[1], *into = t->src[2];
+		whole(a);
 		whole(ids);
-		for (int64_t i3 = 0; i3 < src->ne[3]; i3++)
-			for (int64_t i2 = 0; i2 < src->ne[2]; i2++)
-				for (int64_t i1 = 0; i1 < src->ne[1]; i1++)
-					touch((const char *)a->data + id_at(ids, i1, i2 % ids->ne[1], i3 % ids->ne[2]) * a->nb[1] +
-						      i2 * a->nb[2] + i3 * a->nb[3], ggml_row_size(a->type, a->ne[0]));
+		for (int64_t i3 = 0; i3 < a->ne[3]; i3++)
+			for (int64_t i2 = 0; i2 < a->ne[2]; i2++)
+				for (int64_t i1 = 0; i1 < a->ne[1]; i1++)
+					touch((const char *)into->data + id_at(ids, i1, i2 % ids->ne[1], i3 % ids->ne[2]) * into->nb[1] +
+						      i2 * into->nb[2] + i3 * into->nb[3], ggml_row_size(into->type, into->ne[0]));
 		return cold;
 	}
 	for (int k = 0; k < GGML_MAX_SRC && t->src[k]; k++) {
