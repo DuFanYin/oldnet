@@ -16,15 +16,15 @@ namespace protocol {
 Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
 	: layout(l), terms(terms_of(s, m)), switches(switches_of(s)), times(timing_of(s)), group(group_identity(l, terms, times)), verify(s.verify != 0), id(id), net(n), cmp(c), store(st), graph(l, terms),
 	  peers(id, l, terms, times, graph), up(times, terms.link, switches.parity), sender(id, group, peers.ev, peers.roster, up, net, self_, now, counts_.datagrams_out, counts_.bytes_out), res(l, terms, id), weights(res, graph, terms, times, store),
-	  logs_exchange(logs, graph, terms, store),
-	  host_{ id, layout, terms, switches, times, verify, graph, res, cmp, store, net, run_counter, version_counter, checkpoints_found, logs }, exchanges_((size_t)terms.lanes)
+	  logs_exchange(logs, graph, terms, times, store),
+	  host_{ id, layout, terms, switches, times, verify, graph, res, cmp, store, net, run_counter, version_counter, counts_.steps_held_back, checkpoints_found, logs, lanes_ }, exchanges_((size_t)terms.lanes)
 {
 	lanes_.reserve((size_t)terms.lanes);
 	for (int k = 0; k < terms.lanes; k++)
 		lanes_.emplace_back(host_, k);
 	for (const Lane &l : lanes_) {
 		sender.lanes.push_back(Sender::Lane{ &l.told, &l.rec });
-		peers.lanes.push_back(Peers::Lane{ &l.told, &l.rec, &l.terms });
+		peers.lanes.push_back(Peers::Lane{ &l.told, &l.rec });
 	}
 }
 
@@ -117,8 +117,8 @@ void Node::input(uint64_t t, Stored &&in)
 			settle();
 		}
 		break;
-	// (nothing it decides reads which are written yet, but how far its log is filled, Lane::fill_on, which its next
-	// settling sees: it does not settle for it)
+	// (what it decides by which are written yet, how far its log is filled, Lane::fill_on, and whether its storage holds a
+	// step back, Lane::compute_step, its next settling sees, a tick later at most: it does not settle for it)
 	case Stored::What::log_written:
 		if (Log *l = logs.find(in.log))
 			l->wrote(in.value);
@@ -429,16 +429,23 @@ void Node::settle()
 		l.rec = l.record();
 		l.rec.stuck = l.run && exchange(l).says_stuck();
 	}
-	// its entry in the roster: where it is, what its storage holds, and the shards whose values it holds, by its
-	// records (what it made with KV caches it let go of; checkpoints the layout does not have its storage hold)
+	// its entry in the roster: where it is, what its storage holds, and the shards it is to be asked for what is made
+	// there though it is on them no more. Those of the stages it has a log of, by the logs its storage holds, a process
+	// started again having them as the one before: each shard whose parts of the handoff one has, and of one with none
+	// (the last stage's, or one filled alone) the stage's first, for the stage is what is asked for what its nodes log
+	// alike; and those of the checkpoints the layout does not have its storage hold
 	std::vector<int32_t> holds;
-	for (const Lane &l : lanes_) {
-		for (const Made &m : l.rec.made)
-			holds.push_back(m.shard);
+	const auto of_its_own = [&](int g) { return layout.stage(layout.home(id)) == g || (res.shard >= 0 && layout.stage(res.shard) == g); };
+	for (const auto &[log, l] : logs.all()) {
+		const std::vector<int32_t> made = l.shards();
+		holds.insert(holds.end(), made.begin(), made.end());
+		if (made.empty() && !l.empty() && !of_its_own(log.stage))
+			holds.push_back(layout.shard(log.stage, 0));
+	}
+	for (const Lane &l : lanes_)
 		for (const auto &[q, c] : l.rec.stored)
 			if (!layout.stores_weights(id, OffLayout{}, q))
 				holds.push_back(q);
-	}
 	peers.roster.own(peers.ev.life, role() ? -1 : res.shard, self_.storage, std::move(holds));
 	if (coordinator_) {			// what it just decided, told at once
 		const std::set<int32_t> now_ = std::move(coordinator_->poll_now);
@@ -543,10 +550,10 @@ void Node::retain()
 	for (Lane &l : lanes_)
 		if (l.run) {
 			l.retain(outside(l));
-			giving().expire(exchange(l).out, l.run->values);
+			giving().expire(exchange(l).out, l.run->values, times.timeout);
 		}
-	giving().expire(weights.out, weights.read);
-	giving().expire(logs_exchange.out, logs_exchange.read);
+	giving().expire(weights.out, weights.read, times.timeout);
+	giving().expire(logs_exchange.out, logs_exchange.read, logs_exchange.held_for());
 	logs_exchange.make();
 }
 
@@ -586,7 +593,7 @@ void Node::decide()
 	for (Lane &l : lanes_) {
 		if (l.run && l.run->req) {
 			Told told = l.told;
-			const Coordinator::Decided d = coordinator_->decide_on(l.k, told, l.rec, l.run->steps, l.terms.retention_steps, now, sender.stamp());
+			const Coordinator::Decided d = coordinator_->decide_on(l.k, told, l.rec, l.run->steps, now, sender.stamp());
 			counts_.checkpoints_completed += d.checkpoints_completed;
 			counts_.recomputations += d.recomputations;
 			tell(l, told);
@@ -660,18 +667,22 @@ uint64_t Node::held_bytes() const
 {
 	uint64_t b = 0;
 	owners([&](const Owner &o) { b += o.held_bytes(); });
+	// ... and what its storage has not written yet, the bytes of which no lane's memory shares any more
+	for (const auto &[id, log] : logs.all())
+		for (const auto &[n, bytes] : log.putting())
+			if (std::none_of(lanes_.begin(), lanes_.end(), [&](const Lane &l) { return l.run && l.run->values.held(n); }))
+				b += bytes;
 	return b;
 }
 
 Node::HeldMost Node::held_most(const Layout &layout, const Terms &t, const Timing &times, int tokens, const ValueBytes &b, uint64_t checkpoint)
 {
-	const uint64_t N = (uint64_t)layout.N;
 	const uint64_t lanes = (uint64_t)t.lanes, askers = 2 * (uint64_t)layout.P + 1;
 	HeldMost h;
 	h.values = request_values_most(layout, t, tokens, b);
 	h.checkpoints = checkpoints_held_most(layout, t, checkpoint);
-	h.serving = lanes * (Give::made_most(layout, t.request, tokens, b, checkpoint) + askers * Uplink::outbox_most(times, t.link, Give::awaited_names)) + Give::ranges_most(t);
-	h.tables = Peers::held_most(layout, t) + Graph::held_most(layout) + Coordinator::held_most(layout) + Give::awaited_most(N * lanes) + Uplink::gave_most(times, t.link);
+	h.serving = lanes * (Give::made_most(layout, tokens, b, checkpoint) + askers * Uplink::outbox_most(times, t.link, Give::names_asked)) + Give::ranges_most(t) + LogsExchange::held_most(t, times, tokens, b);
+	h.tables = Peers::held_most(layout, t) + Graph::held_most(layout) + Coordinator::held_most(layout) + Give::awaited_most(layout, t) + Uplink::gave_most(times, t.link);
 	h.pulled = Residence::held_most(t);
 	return h;
 }

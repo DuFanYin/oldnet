@@ -8,8 +8,8 @@
 Faults (faults.py), in the device's seconds after the requesters start: a node killed, started again at once or later
 with its storage kept or emptied, stopped for a while; emulated, paths between nodes cut both ways or one way. Prompts:
 p0-p3, long0:M (the first M tokens of the first long one), or a file of token ids. A run passes when every request got
-the reference's tokens, no node logged WRONG or ended by itself, every fault happened and every node kept to its
-budget's steps in flight; with --stops (the faults leave a shard no node can serve: survival-odds --draw ... --want
+the reference's tokens, no node logged WRONG or ended by itself, every fault happened; with --stops (the faults
+leave a shard no node can serve: survival-odds --draw ... --want
 infeasible), when every request ends at --timeout with fewer tokens, each the reference's.
 
 The modules: cli (the options, the references, the plan; main), placement (where the processes run on the threads),

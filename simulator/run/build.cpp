@@ -49,17 +49,16 @@ planning::Budget planned(const SimulateOptions &o, const Layout &layout, const S
 	return planning::layout_budget(*o.data, layout, net, set, graph_cap, dev);
 }
 
-// A run's settings: those wanted, and with a model's data the steps in flight and kept that its plan decides. A plan
+// A run's settings: those wanted, and with a model's data its plan made and judged. A plan
 // whose heaviest node does not fit is refused, as a real node refuses it: nothing runs
 static Settings settings_of(const SimulateOptions &o, const Layout &layout)
 {
 	const Settings set = wanted(o);
 	if (!o.data)
 		return set;
-	const planning::Budget b = planned(o, layout, set);
-	if (const std::string why = b.refusal(); !why.empty())
+	if (const std::string why = planned(o, layout, set).refusal(); !why.empty())
 		throw std::invalid_argument(std::format("--model-data: {}", why));
-	return b.settings(set);
+	return set;
 }
 
 // The conditions of a run (planning/numbers.h), as its simulation has them: the layout, the network, the device, and the

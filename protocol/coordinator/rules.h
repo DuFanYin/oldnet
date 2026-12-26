@@ -28,11 +28,10 @@ struct Believed {
 class View {
 public:
 	// believed: every fresh node, this node among them; what they say is the caller's, and stays while the view does
-	View(const Graph &graph, const RequestSteps &steps, const Told &told, int K, std::vector<Believed> &&believed);
+	View(const Graph &graph, const RequestSteps &steps, const Told &told, std::vector<Believed> &&believed);
 	const Graph &graph;
 	const RequestSteps &steps;
 	const Told &told;
-	const int K;
 	const std::vector<Believed> believed;
 
 	int32_t works_from(const LaneRecord &r) const { return protocol::works_from(r, told); }	// WorksFrom (graph.h)

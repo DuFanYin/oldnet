@@ -219,10 +219,7 @@ struct FaultDraw {
 			if (!o.given.count("set requests_at_once") && lanes && !waits)
 				o.set.requests_at_once = 2;
 		}
-		// few values kept, in half the seeds: with many, a node sent to a shard that lost its KV caches computes them again
-		// by the values, and no attempt is ever begun
-		if (const bool few = one_in(2); !o.given.count("set retention_steps") && (few || wants(Cause::shard_back)))
-			o.set.retention_steps = 2;
+		one_in(2);	// (drawn and used for nothing: what is drawn after it, a seed's faults, stays what it was)
 		for (const Aim *a : which)
 			if (a)
 				aimed(*a);

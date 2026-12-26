@@ -110,7 +110,7 @@ def core_ms(instructions):
 class Plan:
     """What plan prints, parsed: settings, format, conditions (dicts of numbers); stages (a stage's items, MiB, each by
     the name the header gives its column: weights, kv_cache, ... running, loading, peak; the parts in brackets aside);
-    in_flight, kept (the steps that fit); numbers (the lines' numbers by what they are)."""
+    numbers (the lines' numbers by what they are)."""
 
     def __init__(self, text):
         self.text = text
@@ -127,10 +127,6 @@ class Plan:
                 v = [w for w in words if not (w.startswith("(") or w.endswith(")"))]
                 s = dict(zip(names, v[1:], strict=False))
                 self.stages.append({k: float(x) for k, x in s.items() if k not in ("stage", "layers")})
-            elif words[0] == "in" and words[1] == "flight:":
-                self.in_flight = int(words[3].rstrip(":"))
-            elif words[0] == "kept:":
-                self.kept = int(words[2].rstrip(":"))
             elif words[0] == "numbers:":
                 self.numbers.update(self._numbers(line))
 
@@ -152,13 +148,6 @@ class Plan:
             n["T_ms"], n["T_least_ms"], n["T_most_ms"], n["low_watermark_s"] = f(
                 r"poll_ms (\d+), of (\d+) to (\d+); the low watermark ([\d.]+) s"
             )
-        elif "steps_in_flight" in line:
-            n["J"], n["J_fill"], n["K"], n["K_least"] = f(
-                r"steps_in_flight (\d+), (\d+) fill .* retention_steps (\d+), "
-                r"of (\d+) to"
-            )
-            m = re.search(r"of \d+ to (\d+|any)$", line).group(1)
-            n["K_most"] = math.inf if m == "any" else float(m)
         elif "checkpoint_every" in line:
             n["E"], n["E_least"], n["E_most"], n["give_s"], n["complete_s"], n["recompute_step_s"] = f(
                 r"checkpoint_every (\d+), of (\d+) to (\d+) \(its copies take a giver's link up ([\d.]+) s, it is "

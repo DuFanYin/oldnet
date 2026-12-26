@@ -42,7 +42,7 @@ struct World {
 		told.collected = 2;
 		own.attempt = told.attempt;
 		own.cache = 2;
-		peers.lanes.push_back(Peers::Lane{ &told, &own, &terms.request });
+		peers.lanes.push_back(Peers::Lane{ &told, &own });
 	}
 	Terms terms_of_layout() const
 	{
@@ -90,12 +90,12 @@ struct World {
 	bool gone(const Name &n, uint64_t since, uint64_t now) const
 	{
 		const Sources src{ 1, layout, terms, switches, times, false, graph, peers, const_cast<Net &>(net), Here{ now, 1, false }, now };
-		return src.gone(Want{ n }, Reading{ 0, &told, 1 }, since);
+		return src.gone(Want{ n }, Reading{ 0, &told }, since);
 	}
 	std::vector<int32_t> candidates(const Name &n, uint64_t now) const
 	{
 		const Sources src{ 1, layout, terms, switches, times, false, graph, peers, const_cast<Net &>(net), Here{ now, 1, false }, now };
-		return src.candidates(Want{ n }, Reading{ -1, &told, 1 });
+		return src.candidates(Want{ n }, Reading{ -1, &told });
 	}
 };
 
@@ -296,7 +296,7 @@ TEST(sources_a_logs_value_is_of_the_stages_nodes)
 {
 	World w(8);	// shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
 	const Name n = handed_name(w.request, 0, 3);
-	const Reading rd{ 0, &w.told, 1 };
+	const Reading rd{ 0, &w.told };
 	const auto src = [&](uint64_t now) {
 		return Sources{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false }, now };
 	};

@@ -48,6 +48,11 @@ void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &
 	if (p.checkpoints_lost || p.checkpoints_refused || p.read_back_ns)
 		storage = std::format(" checkpoints_lost={} checkpoints_refused={} read_back_s={:.3f}", p.checkpoints_lost,
 				      p.checkpoints_refused, p.read_back_ns / 1e9);
+	// what else came up: said only when there was any
+	if (r.steps_held_back) {
+		out.emplace_back("steps_held_back", std::to_string(r.steps_held_back));
+		out.emplace_back("steps_unwritten", std::to_string(r.steps_unwritten));
+	}
 	if (p.storage_waited_ns)
 		storage += std::format(" storage_waited_s={:.3f}", p.storage_waited_ns / 1e9);
 	if (p.rows_remote)	// steps of a stage that reads the tables whose rows came from another node

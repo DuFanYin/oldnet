@@ -10,7 +10,7 @@ from pathlib import Path
 from emulator.noise import noise_lines
 from experiments.run import MIB
 from experiments.run.measure import budget_of, counts_of, counts_time, memory_from_tsv, memory_lines, shard_events
-from experiments.run.report import in_flight, step_times, summary_of
+from experiments.run.report import step_times, summary_of
 
 NET = ("   227.991 node 0: counts net in_udp=9578 in_bytes=46398024 out_udp=9831 out_bytes=15074956 lost=0 "
        "lost_at_buffer=0")
@@ -46,27 +46,6 @@ class Counts(unittest.TestCase):
         broken = PROTOCOL.replace("moves=0", "moves=x")     # cut or garbled: not a counts line
         self.assertEqual(counts_of("\n".join([coordinator, broken])), {})
         self.assertIsNone(counts_time(coordinator))
-
-    def test_in_flight(self):
-        budget = ("in flight: steps_in_flight 8: what fits (the settings' 16)\n"
-                  "kept: retention_steps 4: what fits (the settings' 16)\n")
-        line = ("   0.5 node {}: budget of stage 0 (layers 0-19): weights 1.00, KV cache 1.00, values kept 1.00, in "
-                "flight 1.00, graphs 1.00, network 1.00, checkpoints 1.00, serving 1.00, scratch 1.00, fixed 1.00, "
-                "page tables 0.10: running 10.10; loading 9.10 (load buffers 1.00); peak 10.10 MiB; steps_in_flight "
-                "{}, retention_steps {} of 10.20")
-        with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "budget.txt").write_text(budget)
-            logs = {0: line.format(0, 8, 4), 1: line.format(1, 8, 4)}
-            lines, ok = in_flight(d, logs, {})
-            self.assertTrue(ok)
-            self.assertEqual(lines, ["  in flight by the budget: steps_in_flight 8, retention_steps 4; nodes that "
-                                     "took otherwise: none"])
-            logs[1] += "\n" + line.format(1, 16, 16)        # its process again, the settings' taken
-            lines, ok = in_flight(d, logs, {})
-            self.assertFalse(ok)
-            self.assertIn("nodes that took otherwise: 1", lines[0])
-        with tempfile.TemporaryDirectory() as d:     # a run before the budget said
-            self.assertEqual(in_flight(d, logs, {}), ([], True))
 
     def test_the_last_lines(self):
         older = STEPS.replace("decode_steps=63", "decode_steps=10").replace("227.991", "100.000")

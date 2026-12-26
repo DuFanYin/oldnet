@@ -20,7 +20,7 @@ void Giving::answer(Owner &o, const Ask &a, int32_t from, uint64_t echo, int32_t
 	if (!b) {
 		make_for(o, a.name, from, more);
 		if (switches.asks_kept && o.will_have(a.name))
-			o.out.keep(a.name, from, Awaited{ a.off, a.len, now, echo, more });
+			o.out.keep(a.name, from, { a.off, a.len }, now, echo, more);
 		return;
 	}
 	o.asked(a.name, now, more);
@@ -45,14 +45,14 @@ void Giving::make_for(Owner &o, const Name &n, int32_t from, bool spare) const
 	}
 }
 
-// what it made for others, and what it was to, goes once no one asked for a timeout
+// what it made for others goes once no one asked for so long, and what it was to once no one did for a timeout
 //
 // Looked for when the earliest of them may have gone (Give::used_since), not each time
-void Giving::expire(Give &g, Values &v) const
+void Giving::expire(Give &g, Values &v, uint64_t value_after) const
 {
 	const auto job_goes = [&](const auto &kv) { return !kv.second.making && now - kv.second.used > ev.timeout; };
-	const auto value_goes = [&](const Name &, const Values::Held &h) { return h.kept == Values::Kept::asked && now - h.used > ev.timeout; };
-	if (!Give::gone_by(g.used_since, now, ev.timeout)) {
+	const auto value_goes = [&](const Name &, const Values::Held &h) { return h.kept == Values::Kept::asked && now - h.used > value_after; };
+	if (!Give::gone_by(g.used_since, now, std::min(value_after, ev.timeout))) {
 		if (verify && (std::any_of(g.jobs.begin(), g.jobs.end(), job_goes) ||
 			       std::any_of(v.that_go().begin(), v.that_go().end(), [&](const auto &kv) { return value_goes(kv.first, kv.second); }))) {
 			net.log(std::format("node {}: what it made for others was to be looked at", id));
@@ -99,10 +99,11 @@ std::set<int32_t> Giving::kept(Owner &o, const std::vector<Name> &held_changed) 
 				any = true;
 				if (dry)
 					break;
-				if (b)
-					up.give(a->first, Ask{ n, a->second.off, a->second.len }, b, a->second.echo, now, ev.link(a->first), a->second.spare);
-				else if (!keep)
+				if (!b && !keep)
 					no_more.insert(a->first);
+				for (const Awaited::Run &r : a->second.runs)
+					if (b)
+						up.give(a->first, Ask{ n, r.off, r.len }, b, a->second.echo, a->second.at, ev.link(a->first), a->second.spare);
 				a = it->second.erase(a);
 			} else
 				++a;

@@ -1,5 +1,5 @@
-// Tests of a layout's budget (planning/budget.h) on made-up data: what fits a node's memory in flight and kept, the
-// settings it decides, the fullest storage against the device's, and that a data read of its text plans the same.
+// Tests of a layout's budget (planning/budget.h) on made-up data: a node's memory against the
+// device's, the fullest storage against the device's, and that a data read of its text plans the same.
 #include <algorithm>
 #include <vector>
 
@@ -22,11 +22,10 @@ ModelData data_of(const Settings &set)
 	return m;
 }
 
-// two budgets alike: the division, the steps and every stage's items
+// two budgets alike: the division and every stage's items
 bool alike(const Budget &a, const Budget &b)
 {
-	bool same = a.first == b.first && a.steps_in_flight == b.steps_in_flight && a.retention_steps == b.retention_steps &&
-		    a.table_stages == b.table_stages && a.checkpoint_most == b.checkpoint_most && a.node.size() == b.node.size() &&
+	bool same = a.first == b.first && a.table_stages == b.table_stages && a.checkpoint_most == b.checkpoint_most && a.node.size() == b.node.size() &&
 		    a.udp.in == b.udp.in && a.udp.out == b.udp.out;
 	for (size_t i = 0; same && i < a.node.size(); i++)
 		same = a.node[i].first == b.node[i].first && a.node[i].last == b.node[i].last && a.node[i].running() == b.node[i].running() &&
@@ -40,38 +39,22 @@ bool alike(const Budget &a, const Budget &b)
 TEST(layout_budget)
 {
 	const Layout l = block_layout(2, 2, 8, 1);
-	Settings set;	// 16 steps in flight, 16 kept, a checkpoint every 16
-	set.steps_in_flight = set.retention_steps = set.checkpoint_every = 16;
+	const Settings set;
 	const ModelData m = data_of(set);
 	const device::NetworkSpec net;
-	device::DeviceSpec dev;	// no memory said: nothing is refused, the steps are the settings'
+	device::DeviceSpec dev;	// no memory said: nothing is refused
 	const Budget all = layout_budget(m, l, net, set, UINT64_MAX, dev);
-	CHECK(all.fits() && all.steps_in_flight == 16 && all.retention_steps == 16 && all.steps_wanted == 16 && all.kept_wanted == 16);
+	CHECK(all.fits());
 	CHECK(all.first.size() == 3 && all.first.front() == 0 && all.first.back() == 4 && all.node.size() == 2);
 	CHECK(all.node[0].first == 0 && all.node[0].last == all.first[1] - 1 && all.node[1].last == 3);
 	CHECK(all.table_stages == std::vector<int>{ 0 } || all.table_stages == (std::vector<int>{ 0, 1 }));	// layer 0's, the PLE layer 1's
-	const Settings as_set = all.settings(set);
-	CHECK(as_set.steps_in_flight == 16 && as_set.retention_steps == 16 && as_set.checkpoint_every == set.checkpoint_every);
-	// a byte less than all of it takes: fewer steps kept, those in flight still the settings' (a prompt's speed first)
-	dev.memory = all.heaviest().peak() - 1;
-	const Budget less = layout_budget(m, l, net, set, UINT64_MAX, dev);
-	CHECK(less.fits() && less.steps_in_flight == 16 && less.retention_steps < 16 && less.retention_steps >= 1);
-	CHECK(less.heaviest().peak() <= dev.memory && less.kept_wanted == 16);
-	// ... and the settings it decides keep to them, the rest as set
-	const Settings fit = less.settings(set);
-	CHECK(fit.steps_in_flight == 16 && fit.retention_steps == less.retention_steps && fit.checkpoint_every == set.checkpoint_every);
-	CHECK(fit.chunk_len == set.chunk_len && fit.failure_timeout_ms == set.failure_timeout_ms);
-	// a byte less than one step kept and all in flight take: fewer in flight, and one kept or two
-	Settings one = set;
-	one.retention_steps = 1;
-	dev.memory = 0;
-	dev.memory = layout_budget(m, l, net, one, UINT64_MAX, dev).heaviest().peak() - 1;
-	const Budget few = layout_budget(m, l, net, set, UINT64_MAX, dev);
-	CHECK(few.fits() && few.steps_in_flight < 16 && few.steps_in_flight >= 1 && few.retention_steps <= 2 && few.steps_wanted == 16);
-	// no memory to speak of: one in flight, one kept, refused
-	dev.memory = 1000;
-	const Budget none = layout_budget(m, l, net, set, UINT64_MAX, dev);
-	CHECK(!none.fits() && none.steps_in_flight == 1 && none.retention_steps == 1 && none.refusal().find("heaviest node") != std::string::npos);
+	// a memory all of it takes: the same plan; a byte less: refused, for nothing of it is less where there is less
+	dev.memory = all.heaviest().peak();
+	const Budget in = layout_budget(m, l, net, set, UINT64_MAX, dev, &all.first);
+	CHECK(in.fits() && alike(in, all));
+	dev.memory--;
+	const Budget over = layout_budget(m, l, net, set, UINT64_MAX, dev, &all.first);
+	CHECK(!over.fits() && alike(over, all) && over.refusal().find("heaviest node") != std::string::npos);
 	// the sockets' buffers against the device's limits, whatever the memory
 	dev.memory = 0;
 	dev.sock = { 1000, 1000 };
@@ -97,7 +80,7 @@ TEST(layout_budget)
 	const ModelData read = model_data_of(model_data_text(m));
 	CHECK(alike(layout_budget(read, l, net, set, UINT64_MAX, dev), all));
 	dev.memory = all.heaviest().peak() - 1;
-	CHECK(alike(layout_budget(read, l, net, set, UINT64_MAX, dev), less) && !alike(less, all));
+	CHECK(alike(layout_budget(read, l, net, set, UINT64_MAX, dev), layout_budget(m, l, net, set, UINT64_MAX, dev)));
 }
 
 // The fullest storage (Budget::stored): the shards the layout has a node hold and their stages' tables, each as a node

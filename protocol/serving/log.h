@@ -19,6 +19,13 @@
 
 namespace protocol {
 
+// A node begins a step while of the steps before it at most one is not written whole yet: with so many it waits for its
+// storage, whatever else is there for the step. So the steps it computed and its storage has not written are no more
+// than this (request_values_most), however slow the storage is, and a storage that keeps up never holds a step back: a
+// log's write waits for the reads of others under way and a piece of another write at most (device/storage.h,
+// StorageTier), less than a step takes on a stage
+constexpr int steps_unwritten_most = 2;
+
 // The names of step i's values in a log, as a lane's recipe has them (none: past the request's last step)
 using Cell = std::function<std::optional<std::vector<Name>>(int32_t)>;
 
@@ -31,6 +38,7 @@ public:
 	bool has(const Name &n) const;
 	void put(const Name &n);
 	int32_t to(const Cell &cell);	// how far it is, moved on
+	bool empty() const { return to_ == EMPTY && ahead_.empty(); }	// nothing is put
 	void clear() { *this = Reach{}; }
 
 private:
@@ -54,6 +62,7 @@ public:
 	const LogId &id() const { return id_; }
 	const std::map<Name, uint64_t> &putting() const { return putting_; }	// put, not yet written: with its bytes
 	uint64_t putting_bytes() const { return putting_bytes_; }
+	int steps_unwritten(int32_t before) const;	// ... the steps before `before` of which a value is so
 	bool has(const Name &n) const;			// put, written or not
 	bool puts(const Name &n) const { return putting_.count(n) > 0; }	// ... not written
 
@@ -65,6 +74,8 @@ public:
 
 	// Of a node on shard q, of the log's stage: how far it is put, as cell has each step's values
 	LogTo to(int32_t q, const Cell &cell);
+	bool empty() const;
+	std::vector<int32_t> shards() const;		// whose parts of the handoff it holds
 
 private:
 	LogId id_;

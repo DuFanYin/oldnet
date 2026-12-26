@@ -18,7 +18,7 @@ from emulator.record import give_back, runs_dir
 from experiments import BUILD, MODEL, model_tag
 from experiments.llama.model_check import ref_dir, ref_dir_long
 from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, PROG, RUN_REF, faults
-from experiments.run.measure import budget_of, in_flight_of
+from experiments.run.measure import budget_of
 from experiments.run.placement import default_cpus
 from experiments.run.procs import Run, child_setup, pin_runner, place_of, run
 from experiments.run.report import load_seen, report, seen_from_files, write_counts
@@ -126,8 +126,8 @@ def parser():
     ap.add_argument("--graph-cap", default=None, metavar="MIB", help="the most a node keeps of its steps' graphs, "
                     "MiB or none (default: the emulated device's, duo256m 16; none on the host)")
     ap.add_argument("--node-mem", default=None, metavar="MIB", help="a node's memory, for its budget (emulated, "
-                    "its cgroup's too; default the device's, none on the host), or fits:K, the least with which K "
-                    "steps in flight fit the plan's heaviest node (the nodes must take K)")
+                    "its cgroup's too; default the device's, none on the host), or fits, the least the "
+                    "plan's heaviest node fits")
     ap.add_argument("--loss", default=None, help="emulated: the packets every node's link up loses, e.g. 1%% (default "
                     "0.1%%, the network's)")
     ap.add_argument("--burst", type=float, default=None, metavar="B", help="emulated: the loss in runs of B packets on "
@@ -229,20 +229,15 @@ def options(argv=None, checking=True):
 
 
 def node_mem(a):
-    """--node-mem checked: a.node_mem MiB (0: not given, or fits:K until check_budget() finds it), a.node_fits K
-    (0: not fits:K)"""
-    v, a.node_fits = a.node_mem or "0", 0
+    """--node-mem checked: a.node_mem MiB (0: not given, or fits until check_budget() finds it), a.node_fits whether it
+    is fits"""
+    a.node_fits = a.node_mem == "fits"
     try:
-        if v.startswith("fits:"):
-            a.node_fits, a.node_mem = int(v[5:]), 0.0
-            if a.node_fits < 1:
-                raise ValueError
-        else:
-            a.node_mem = float(v)
-            if a.node_mem < 0 or a.node_mem > 1e9:
-                raise ValueError
+        a.node_mem = 0.0 if a.node_fits else float(a.node_mem or "0")
+        if a.node_mem < 0 or a.node_mem > 1e9:
+            raise ValueError
     except ValueError:
-        sys.exit(f"{PROG}: --node-mem MIB, or fits:K (K at least 1)")
+        sys.exit(f"{PROG}: --node-mem MIB, or fits")
 
 
 def cpus_of(a):
@@ -309,10 +304,10 @@ def write_plan(a, d, place, log_t0):
     return d / "plan.txt"
 
 
-def model_budget(a, d, extra=(), memory=True):
-    """model-info --budget on the plan's lines (and extra lines after them; memory False: none said)"""
+def model_budget(a, d, memory=True):
+    """model-info --budget on the plan's lines (memory False: none said)"""
     plan = d / "budget-plan.txt"
-    plan.write_text("\n".join([*plan_lines(a, d, memory=memory), *extra]) + "\n")
+    plan.write_text("\n".join(plan_lines(a, d, memory=memory)) + "\n")
     r = subprocess.run([str(a.bin / "model-info"), "--budget", str(plan)], capture_output=True, text=True,
                        preexec_fn=child_setup)
     plan.unlink()
@@ -320,13 +315,10 @@ def model_budget(a, d, extra=(), memory=True):
 
 
 def fitting_memory(a, d):
-    """--node-mem fits:K: the least memory, to 0.01 MiB, with which the plan's heaviest node fits with K steps in
-    flight: its budget with K steps in flight, one step kept (layout_budget chooses those in flight with one kept, then
-    keeps more where they fit: here none) and no memory said, its peak as printed (to 0.005 MiB) and 0.01 MiB more;
-    one step more in flight or kept takes at least a chunk's values, so K is the most that fits. Sockets over the
-    device's limits (exit 1 with no memory said) are check_budget()'s to refuse"""
-    K = a.node_fits
-    r = model_budget(a, d, [f"set steps_in_flight {K}", "set retention_steps 1"], memory=False)
+    """--node-mem fits: the least memory, to 0.01 MiB, the plan's heaviest node fits: the budget's with no memory said,
+    its peak as printed (to 0.005 MiB) and 0.01 MiB more. Sockets over the device's limits (exit 1 with no memory said)
+    are check_budget()'s to refuse"""
+    r = model_budget(a, d, memory=False)
     peaks = [p for _, _, p in budget_of(r.stdout).values()]
     if r.returncode not in (0, 1) or not peaks:
         sys.exit(f"{PROG}: model-info --budget failed:\n{(r.stdout + r.stderr)[-3000:]}")
@@ -336,15 +328,14 @@ def fitting_memory(a, d):
 def check_budget(a, d):
     """a node's memory and sockets by the plan (model-info --budget: planning/budget.h), to d/budget.txt: a layout
     whose heaviest node does not fit a node's memory, or whose sockets ask more than the device's limits
-    (net.core.rmem_max, wmem_max), is refused here, before anything starts; with --node-mem fits:K, the memory
-    found first (fitting_memory()), and the budget must take K steps in flight. The plan's lines from here on say what
-    the budget takes (its lines "plan: ...": the steps in flight and kept, the checkpoint interval, the tables' stages,
-    the model's shape a stage): every process runs by the plan as it reads it, and a node refuses one that says other
+    (net.core.rmem_max, wmem_max), is refused here, before anything starts; with --node-mem fits, the memory found
+    first (fitting_memory()). The plan's lines from here on say what the budget takes (its lines "plan: ...": the tables'
+    stages, the model's shape a stage): every process runs by the plan as it reads it, and a node refuses one that says other
     than its budget takes; the budget in d/budget.txt is that plan's. What of a layer the layout splits (its line
     "splits: S", as model-check --splits takes it)"""
     if a.node_fits:
         a.node_mem = fitting_memory(a, d)
-        print(f"{PROG}: --node-mem fits:{a.node_fits}: {a.node_mem:.2f} MiB", flush=True)
+        print(f"{PROG}: --node-mem fits: {a.node_mem:.2f} MiB", flush=True)
     r = model_budget(a, d)
     says = [ln[len("plan: "):] for ln in r.stdout.splitlines() if ln.startswith("plan: ")]
     if r.returncode in (0, 1) and says:
@@ -361,10 +352,6 @@ def check_budget(a, d):
                  f"({d / 'budget.txt'}):\n{r.stdout}")
     if r.returncode:
         sys.exit(f"{PROG}: model-info --budget failed:\n{(r.stdout + r.stderr)[-3000:]}")
-    taken = in_flight_of(r.stdout)
-    if a.node_fits and (not taken or taken[0] != a.node_fits):
-        sys.exit(f"{PROG}: --node-mem fits:{a.node_fits}: with {a.node_mem:.2f} MiB the budget takes "
-                 f"{taken[0] if taken else '?'} steps in flight ({d / 'budget.txt'})")
     splits = [ln.split()[1] for ln in r.stdout.splitlines() if ln.startswith("splits: ")]
     if len(splits) != 1:
         sys.exit(f"{PROG}: model-info --budget said no splits ({d / 'budget.txt'})")

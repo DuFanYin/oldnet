@@ -1,26 +1,56 @@
 #include "protocol/serving/logs_exchange.h"
 
+#include <algorithm>
 #include <optional>
+#include <set>
 
 namespace protocol {
 
 // Each value asked of it is read of its storage, unless it is being read (a slice: the whole it is cut of, read once
-// for all its slices asked); one no log holds any more goes
+// for all its slices asked) or as much is held as may be; one no log holds any more goes
 void LogsExchange::make()
 {
-	for (auto it = out.jobs.begin(); it != out.jobs.end();) {
-		Job &s = it->second;
-		bool keep = true;
-		if (!s.making) {
-			const Name whole = unsliced(it->first);
-			keep = logs.read(whole, false, store);
-			s.making = keep;
-			out.jobs_changed++;
-			if (keep)
-				made_of.emplace(whole, it->first);
-		}
-		it = keep ? std::next(it) : out.jobs.erase(it);
+	if (looked_at != out.jobs_changed) {
+		const auto waits = [&](const Name &n) {
+			const auto it = out.jobs.find(n);
+			return it != out.jobs.end() && !it->second.making;
+		};
+		std::erase_if(waiting, [&](const Name &n) { return !waits(n); });
+		const std::set<Name> listed(waiting.begin(), waiting.end());
+		for (const auto &[n, job] : out.jobs)
+			if (!job.making && !listed.count(n))
+				waiting.push_back(n);
 	}
+	const uint64_t most = windows_held * (uint64_t)times.window(terms.link);
+	size_t k = 0;
+	for (; k < waiting.size() && read.bytes() < most; k++) {
+		const Name n = waiting[k], whole = unsliced(n);
+		if (!made_of.count(whole) && wholes_read() >= reads_most)
+			break;
+		if (logs.read(whole, false, store)) {
+			out.jobs.at(n).making = true;
+			made_of.emplace(whole, n);
+		} else
+			out.jobs.erase(n);
+		out.jobs_changed++;
+	}
+	waiting.erase(waiting.begin(), waiting.begin() + (long)k);
+	looked_at = out.jobs_changed;
+}
+
+int LogsExchange::wholes_read() const
+{
+	int k = 0;
+	for (auto it = made_of.begin(); it != made_of.end(); it = made_of.upper_bound(it->first))
+		k++;
+	return k;
+}
+
+uint64_t LogsExchange::held_most(const Terms &t, const Timing &times, int tokens, const ValueBytes &b)
+{
+	const uint64_t C = (uint64_t)std::max(tokens, 1);
+	const uint64_t value = C * std::max({ b.sums, b.ple_sum, b.hand, b.handoff, b.rows }) + value_held;
+	return windows_held * (uint64_t)times.window(t.link) + reads_most * value;
 }
 
 // The whole read is made for who asked it, and each slice of it asked for, cut of it: what no one asked is not held.

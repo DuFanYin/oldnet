@@ -107,7 +107,7 @@ private:
 	void judge(uint32_t request, const protocol::Attempt &ended);
 	bool begun_of_log(int n, int lane) const;
 	void idling(int n);
-	void says_true(int n, int lane, int32_t log_from);
+	void says_true(int n, int lane, const protocol::LaneRecord &seen);
 	void said_held(int n, int lane, const protocol::Name &v);
 	void log_true(int n, int lane, bool parts, int32_t from, int32_t to);
 	static constexpr int32_t log_steps_a_second = 32;

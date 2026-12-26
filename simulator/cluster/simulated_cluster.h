@@ -115,6 +115,7 @@ struct SimulatedCluster final : EndpointProcesses {
 	void mem_tick();			// every 100 ms: a node over its device's memory goes off
 	std::vector<std::string> mem_over;
 	double mem_most = 0;
+	int steps_unwritten_most = 0;		// the most steps of values a node ever held for its storage to write
 
 	// faults, of an endpoint: a node or a requester (wipe, restart, a frozen stop: a node); power_off leaves net_changed to
 	// its caller, once for a batch

@@ -36,8 +36,7 @@
 //                                                   of a layer it splits, a decode step's time, its heaviest node,
 //                                                   whether that fits); last, the fastest that fits
 // The layouts are of the compute node the system is sized for (device/spec.h, duo256m: its memory's bandwidth and its
-// core) on the network's spec (device/network.h), which split and divide the layers (model/costs/splits.h). With a
-// memory, the steps in flight, then the steps kept, are what fits it (planning/budget.h, layout_budget); with the
+// core) on the network's spec (device/network.h), which split and divide the layers (model/costs/splits.h). With the
 // device's socket limits (--layout: net.core.rmem_max and wmem_max, bytes), a layout whose sockets ask more does not
 // fit at all.
 #include <algorithm>
@@ -163,9 +162,7 @@ static void sim_profile(const GgufModel &g, const Hparams &hp, const ModelBudget
 // one line a stage of a layout's budget: G P g first last, then in bytes its weights, the routed experts of them,
 // KV cache, values kept, in flight, graphs, network, checkpoints, what it makes for others and what waits for its link
 // up, the tables that grow with the nodes, what it pulls into its storage, scratch, fixed, page tables, the load's
-// buffers, fixed loading, the page
-// tables loading, running, loading, peak, what a token reads, the tables stored; and the steps in flight and kept the
-// layout's budget is for (with --memory: what fits)
+// buffers, fixed loading, the page tables loading, running, loading, peak, what a token reads, the tables stored
 static void stage_lines(const ModelBudget &b, int G, int P)
 {
 	for (const NodeBudget &n : b.node) {
@@ -173,8 +170,7 @@ static void stage_lines(const ModelBudget &b, int G, int P)
 		std::print("stage {} {} {} {} {}", G, P, n.g, n.first, n.last);
 		for (uint64_t x : { n.stage.held, n.stage.experts, n.stage.kv_cache, n.values_kept, n.values_in_flight, n.graphs,
 				    n.network, n.checkpoints, n.serving, n.tables, n.pulled, n.stage.scratch, fixed_running, n.pages(), n.stage.load_bytes(),
-				    fixed_loading, load_pages, n.running(), n.loading(), n.peak(), n.stage.read, n.stage.tables,
-				    (uint64_t)b.steps_in_flight, (uint64_t)b.retention_steps })
+				    fixed_loading, load_pages, n.running(), n.loading(), n.peak(), n.stage.read, n.stage.tables })
 			std::print(" {}", x);
 		std::println();
 	}
@@ -307,12 +303,11 @@ try {
 	else if (what == "--budget") {
 		const RunPlan p = read_plan(path);
 		const ModelBudget b = plan_budget(p);
-		// the steps in flight are the budget's line "in flight" alone: what fits, and the settings' most
 		std::println("layout {} x {}, n_ctx {}, chunk_len {}, graph cap {}", p.layout.G, p.layout.P, p.set.n_ctx, p.set.chunk_len,
 		       p.graph_cap == INT64_MAX ? "none" : std::format("{:.1f} MiB", (p.graph_cap < 0 ? default_graph_cap : (uint64_t)p.graph_cap) / 1048576.0));
 		b.print(stdout);
 		// what the plan is to say of it (budget_lines): the lines of a plan its nodes take
-		for (const std::string &line : budget_lines(p, b))
+		for (const std::string &line : budget_lines(b))
 			std::println("plan: {}", line);
 		return b.fits() ? 0 : 1;
 	} else if (what == "--data-layout") {

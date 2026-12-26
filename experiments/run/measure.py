@@ -146,17 +146,6 @@ def budget_of(text):
     return out
 
 
-IN_FLIGHT = re.compile(r"in flight: steps_in_flight (\d+)[^\n]*\nkept: retention_steps (\d+)")
-NODE_IN_FLIGHT = re.compile(r"node (\d+): budget of stage .*; steps_in_flight (\d+), retention_steps (\d+)")
-
-
-def in_flight_of(text):
-    """(steps_in_flight, retention_steps) that model-info --budget's lines say every node takes, None if they do
-    not say"""
-    m = IN_FLIGHT.search(text)
-    return (int(m.group(1)), int(m.group(2))) if m else None
-
-
 NUMBERS = re.compile(r"^numbers: (failure_timeout_ms|poll_ms) (\d+)", re.M)
 
 
@@ -167,11 +156,6 @@ def let_go_in(text):
     say"""
     n = {name: float(v) / 1e3 for name, v in NUMBERS.findall(text)}
     return 2 * n["failure_timeout_ms"] + 4 * n["poll_ms"] if len(n) == 2 else None
-
-
-def node_in_flight(log):
-    """[(steps_in_flight, retention_steps)] that a node's budget lines say it took, one a process it ran"""
-    return [(int(m.group(2)), int(m.group(3))) for m in NODE_IN_FLIGHT.finditer(log)]
 
 
 def memory_lines(state, stages, P, budget=None):

@@ -73,10 +73,6 @@ inline int32_t works_from(const Attempt &attempt, int32_t cache, const Told &tol
 }
 inline int32_t works_from(const LaneRecord &r, const Told &told) { return works_from(r.attempt, r.cache, told); }
 
-// The step whose values, and those of the steps before it, are kept no more: the retention (K steps) before the low
-// watermark. A value of step i is kept while i is past it
-inline int32_t kept_after(const Told &told, int K) { return told.watermark - K; }
-
 // some steps, one after another: from..to (none: to before from)
 struct Steps {
 	int32_t from = 0, to = -1;
@@ -232,19 +228,19 @@ public:
 	int32_t counterpart(const Name &n, int32_t shard, int32_t asker) const;
 
 	// what a node holds by its record r (s: what it says of itself; told: what it was told of the lane r is
-	// of; K: the retention): what the log of the stage it is on holds through r.log_to (logged), and each slice of that
-	// (cut of the whole when asked for: cut), but the tables' rows, which their storers read when asked; what it made of the steps after its KV cache's since, and with the KV caches it let go of
-	// (LaneRecord::made: the spec's HeldBelieved counts a value wherever its node is now), within retention, in the
-	// attempt it follows. Never more than it holds; less when it holds a value its record does not show (a part it took
-	// of another)
-	bool holds(const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const;
 	// of): what the log of the stage it is on holds through r.log_to (logged; its shard's parts of the
 	// handoff through the one of its two numbers, the rest through the other), and each slice of that
+	// (cut of the whole when asked for: cut), but the tables' rows, which their storers read when asked; what it made, in
+	// the attempt it follows, of the steps after its KV cache's since, and with the KV caches it let go of
+	// (LaneRecord::made: the spec's HeldBelieved counts a value wherever its node is now), all of it in its logs, however
+	// long ago; and what it made so far of the step it computes. Never more than it holds; less when it holds a value its
+	// record does not show (a part it took of another)
+	bool holds(const Self &s, const LaneRecord &r, const Told &told, const Name &n) const;
 	// ... or makes it, by its record: it can go on by computing (can_progress), and the value is of a step after the one
 	// it works from, of the stage or shard it is on (a sum's slice: of the shard of its rank); its shard's KV cache as it
 	// has it next between two steps; what it makes on demand: the head's part of its shard, the tables' rows, a shard's weights.
 	// Neither holding nor making it, it has nothing to give of it as it stands
-	bool makes(int32_t from, const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const;
+	bool makes(int32_t from, const Self &s, const LaneRecord &r, const Told &told, const Name &n) const;
 	// A step's value there is again once the shards have the attempt's start, whatever is left of it now: one of a step
 	// after the start; a token of any step, for those up to the start come with the last stage's (Lane::take_tokens)
 	bool after_start(const Name &n, const Told &told) const { return n.kind == Kind::token || n.step > told.attempt.start; }
@@ -259,77 +255,40 @@ public:
 	// ... and soon: on demand; or of a step no more than steps_asked_ahead past the one it works from, the steps whose
 	// inputs the node that takes it asks for, so that in a pipeline that flows what is asked of its maker is made soon.
 	// One far from the value's step (it starts again from a checkpoint, or lags) makes it, but later
-	bool makes_soon(int32_t from, const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const;
+	bool makes_soon(int32_t from, const Self &s, const LaneRecord &r, const Told &told, const Name &n) const;
 	// The steps whose parts and sums a node holds, makes or makes soon otherwise by record b than by record a, all else
 	// said of it the same (holds, makes, makes_soon, as they read a record): all of them when the attempt is another,
-	// when one has a KV cache and the other none, when one goes on and the other does not, or when what they made with
-	// KV caches let go of since is other; else those between the
-	// two logs' ends, between the two KV caches, between where each was taken, those past the step one works from and no more than
+	// when one has a KV cache and the other none, or when what they made with KV caches let go of since is other; else
+	// those between the two logs' ends, between the two KV caches, between where each was taken, those past the step one works from and no more than
 	// steps_asked_ahead past the other's, and the step each computes if it, its all-reduce or its handoff is another.
 	// Never fewer than differ
-	Steps steps_other(const LaneRecord &a, const LaneRecord &b, const Told &told, int K) const;
+	Steps steps_other(const LaneRecord &a, const LaneRecord &b, const Told &told) const;
 	// n is of a step on shard q, as its recipe has it: what the step begins with and what its stage hands on, its rows,
-	// the sums it adds and their parts, its own part of the handoff; and what the last stage hands on, which any node
-	// may be asked to make its part of the head's of. (q -1: on no shard: that last alone)
+	// the sums it adds and their parts, its own part of the handoff (q -1: on no shard: none)
 	bool of_step(const Name &n, int32_t q) const;
 	// ... and of those what the step gives: what its stage hands on, the sums it adds, its own part of the handoff
 	bool given_by_step(const Name &n, int32_t q) const;
-	// A step's value a node on `shard` holds is still kept, at its own place (lo: kept_after; cache: its KV cache's
-	// step; holds(name): whether it holds a value; says(name): by its own record as it is now it holds the value, the
-	// very judgment every other node reads that record by: holds, below). One of a step past lo, or of the steps its KV
-	// cache is next to pass (steps_asked_ahead: what those take a node behind reads of its log, Lane::read_log, however
-	// far the low watermark is past them, and it stays until the step has it). A sum's slice until it
-	// holds the sum (it cuts it of the sum). What its record says it holds: kept, so a record never says more than is
-	// there; that is what its step gives while the step goes on, and what a step gave that it made with the KV cache
-	// it has or with one it let go of since (a node holds of a step what one stage makes of it, so what it holds is
-	// as the budget has it wherever it was before). And what a step on its shard takes, which no record says
-	// (of_step), until the step has what it is taken for: another shard's part until it holds the sum, its own until
-	// it also finished the step (the sum is then what its record says it holds), its own of the handoff while it
-	// keeps the step's values (the sum is the next stage's)
-	template <class Holds, class Says>
-	bool kept(const Name &n, int32_t lo, int32_t shard, int32_t cache, Holds &&holds, Says &&says) const
+	// A step's value a node on `shard` holds stays in its memory (cache: its KV cache's step; holds(name): whether it
+	// holds a value): of the steps its KV cache is next to pass, the one it computes and those it asks others ahead for
+	// (steps_asked_ahead), what the step takes or makes there (of_step), until it is done. Memory is for those steps
+	// alone: what a step takes and makes that is asked for once it is done is in its stage's log from when it came to
+	// be held (logged), and is read of there, by the node itself (Lane::read_log) or for who asks (LogsExchange). Of
+	// those steps, a sum's slice stays until it holds the sum (it cuts it of the sum), and so does another shard's part
+	template <class Holds> bool kept(const Name &n, int32_t shard, int32_t cache, Holds &&holds) const
 	{
 		if (n.kind != Kind::handed && n.kind != Kind::rows && n.kind != Kind::sum && n.kind != Kind::part)
 			return true;
-		if (n.step <= lo && !(cache != NONE && n.step > cache && n.step <= cache + steps_asked_ahead))
+		if (cache == NONE || n.step <= cache || n.step > cache + steps_asked_ahead || !of_step(n, shard))
 			return false;
-		if (n.kind == Kind::sum && n.slice >= 0 && holds(sum_name(n.request, n.at, n.round, n.step)))
-			return false;
-		if (says(n))
-			return true;
-		if (!of_step(n, shard))
-			return false;
-		if (n.kind != Kind::part || (n.round == handoff_round && n.at == shard))
-			return true;
-		return !(holds(sum_name(n.request, layout.stage(n.at), n.round, n.step)) && (n.at != shard || cache >= n.step));
+		if (n.kind == Kind::sum && n.slice >= 0)
+			return !holds(sum_name(n.request, n.at, n.round, n.step));
+		if (n.kind == Kind::part && n.at != shard)
+			return !holds(sum_name(n.request, layout.stage(n.at), n.round, n.step));
+		return true;
 	}
-	// Each value step i of a node on shard q takes of another node is kept in memory, whoever holds it. A step takes
-	// its input, and the other shards' parts of its sums. A token is kept for good (a node holds it as long as the
-	// run, and its requester collects it); any other value while its step is past the retention before the low
-	// watermark. By memory alone, a step that takes tokens alone can be made whatever the low watermark, and any
-	// other only while it is past that step. What a node asks for does not go by this: what a step takes is asked for
-	// whatever the low watermark, of the logs that hold it (Lane::needs)
-	bool takes_kept(int32_t q, int32_t i, const Told &told, int K) const
-	{
-		const bool kept = i > kept_after(told, K);		// a step's value
-		const bool input = layout.stage(q) == 0 || kept;	// its input: a token; else what the stage before hands on
-		const bool parts = layout.P == 1 || kept;		// the other shards' parts: none with one shard a stage
-		return input && parts;
-	}
-	// A node on shard q goes on by what is kept in memory (the spec's GoesOn): what its next step takes of the others
-	// is kept. One that does not is not forecast to make a step (can_progress), and holds a snapshot it took no
-	// longer (Lane::snapshot_needed); it goes on all the same, by its own log and the others' (Lane::read_log, needs),
-	// and is not stuck for it
-	bool goes_on(int32_t q, const Attempt &attempt, int32_t cache, const Told &told, int K) const
-	{
-		return takes_kept(q, works_from(attempt, cache, told) + 1, told, K);
-	}
-	// A node can go on by computing: it is on a shard whose weights it has loaded, and goes on (goes_on). Of one that
-	// cannot no value is counted on
-	bool can_progress(const Self &s, const LaneRecord &r, const Told &told, int K) const
-	{
-		return !s.role && s.shard >= 0 && s.loaded && goes_on(s.shard, r.attempt, r.cache, told, K);
-	}
+	// A node can go on by computing: it is on a shard whose weights it has loaded. However far behind the others it is:
+	// what its next steps take is in its own log or in theirs. Of one that cannot no value is counted on
+	bool can_progress(const Self &s) const { return !s.role && s.shard >= 0 && s.loaded; }
 
 	// What its tables keep at most, as a node's budget counts it (Node::held_most). Of each node: the shard it is a
 	// guest of (said), its place on its shard's list, its stage's, those with its shard's weights and those its
@@ -355,12 +314,11 @@ private:
 	const std::vector<int32_t> none_;
 	void list(int32_t q);	// shard q's tables, and its stage's, anew
 
-	// r made step i of stage g (on shard q, if given) and keeps its values: it follows the attempt, and its KV cache
-	// went from before i to i or past, or one it let go of since did (LaneRecord::made)
-	bool made(const Self &s, const LaneRecord &r, const Told &told, int K, int g, int32_t i, int32_t q = -1) const;
-	// r computes step i in the attempt and keeps what it made of it so far: a step the low watermark is K past keeps
-	// nothing, under way or made (Node::retain)
-	bool under_way(const LaneRecord &r, const Told &told, int K, int32_t i) const;
+	// r made step i of stage g (on shard q, if given): it follows the attempt, and its KV cache went from before i to
+	// i or past, or one it let go of since did (LaneRecord::made)
+	bool made(const Self &s, const LaneRecord &r, const Told &told, int g, int32_t i, int32_t q = -1) const;
+	// r computes step i in the attempt, and has what it made of it so far
+	bool under_way(const LaneRecord &r, const Told &told, int32_t i) const { return r.attempt == told.attempt && r.step == i; }
 };
 
 }	// namespace protocol

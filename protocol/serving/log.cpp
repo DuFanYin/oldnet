@@ -130,6 +130,17 @@ LogTo Log::to(int32_t q, const Cell &cell)
 	return LogTo{ shared_.to(of(false)), parts == parts_.end() ? EMPTY : parts->second.to(of(true)) };
 }
 
+bool Log::empty() const { return shared_.empty() && shards().empty(); }
+
+std::vector<int32_t> Log::shards() const
+{
+	std::vector<int32_t> out;
+	for (const auto &[q, r] : parts_)
+		if (!r.empty())
+			out.push_back(q);
+	return out;
+}
+
 void Logs::found(const std::vector<StoredLog> &stored)
 {
 	for (const StoredLog &s : stored)
@@ -171,6 +182,15 @@ uint64_t Logs::putting_bytes() const
 	for (const auto &[id, log] : logs_)
 		b += log.putting_bytes();
 	return b;
+}
+
+int Log::steps_unwritten(int32_t before) const
+{
+	std::set<int32_t> steps;
+	for (const auto &[n, bytes] : putting_)
+		if (n.step < before)
+			steps.insert(n.step);
+	return (int)steps.size();
 }
 
 bool Logs::read(const Name &n, bool step, NodeStorage &store)

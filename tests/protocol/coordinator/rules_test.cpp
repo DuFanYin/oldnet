@@ -55,7 +55,7 @@ struct World {
 		std::vector<Believed> believed;
 		for (const Says &s : said.back())
 			believed.push_back(Believed{ s.node, &s.self, &s.lane });
-		return View(graph, steps, told, 1, std::move(believed));
+		return View(graph, steps, told, std::move(believed));
 	}
 };
 

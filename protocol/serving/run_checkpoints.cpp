@@ -87,22 +87,14 @@ void Lane::told_stored(LaneRecord &r) const
 
 // The KV cache it is to take, on its shard: a node that holds the coordinator's role computes no step, so it has no
 // place in the attempt and none to take (a checkpoint its storage holds it reads for who asks, and keeps none back as
-// its own start). While it goes on by computing (Graph::goes_on: what its next step takes of the others is kept) it
-// takes none: with a KV cache it computes from it, and with none it takes the attempt's start (TakeStart). Left behind
-// with a KV cache it takes none; with none, the start all the same
+// its own start). With a KV cache it computes from it, however far behind the others it is; with none it takes the
+// attempt's start (TakeStart)
 Lane::KvCacheChoice Lane::kv_cache_to_take(const Outside &o) const
 {
-	if (!on_shard(o))
-		return {};
-	const Work &work = run->work;
-	const int32_t start = told.attempt.start;
-	if (goes_on())
-		return { work.kv.cache != NONE ? NONE : start };
-	return { work.kv.cache == NONE ? start : NONE };
+	return { on_shard(o) && run->work.kv.cache == NONE ? told.attempt.start : NONE };
 }
 
-// TakeStart: a step under way too (its values may be gone with the steps the low watermark is past); the compute
-// side leaves it as it restores (ComputeSide::restore), and its answers are of the KV cache version before. One it
+// TakeStart: a step under way too; the compute side leaves it as it restores (ComputeSide::restore), and its answers are of the KV cache version before. One it
 // lacks is read of its storage, or asked of the nodes that hold it or are to pack it (wants)
 bool Lane::take_kv_cache(const Outside &o)
 {
@@ -179,7 +171,7 @@ bool Lane::save(const Outside &o)
 		self.loaded = host.res.ready();
 		LaneRecord rec = work_record();
 		rec.packed = packed();
-		pack = host.graph.makes(host.id, self, rec, told, terms.retention_steps, n);
+		pack = host.graph.makes(host.id, self, rec, told, n);
 	}
 	if (!pack)
 		return false;
@@ -240,9 +232,8 @@ void Lane::checkpoint_read_done(const CheckpointId &c, bool ok)
 // put to its storage, until it is put; the one it is to take, until it has; one others ask it for, a timeout after it
 // was last asked for. Of those, one its storage holds too (or is writing) is read again when asked for, so it reads one
 // for others at a time (RunExchange::make), and while another waits to be read the one held goes once no one has asked for
-// it for a few times what an answer takes. One its storage does not hold is its shard's KV cache as a node packed it for
-// one left behind: kept on to give while the node goes on itself (left behind too, it is about to take one, and makes
-// room for it)
+// it for a few times what an answer takes. One its storage does not hold is its shard's KV cache as the node packed it for
+// one that asked
 bool Lane::snapshot_needed(const Outside &o, const Name &n, const Values::Held &s) const
 {
 	const bool back = read_back(n);
@@ -254,8 +245,7 @@ bool Lane::snapshot_needed(const Outside &o, const Name &n, const Values::Held &
 		return false;
 	if (!back) {
 		const Work &work = run->work;
-		return on_shard(o) && n.at == host.res.shard && host.res.ready() && work.attempt == told.attempt &&
-		       goes_on() && o.now - s.used <= host.times.timeout;
+		return on_shard(o) && n.at == host.res.shard && host.res.ready() && work.attempt == told.attempt && o.now - s.used <= host.times.timeout;
 	}
 	return o.now - s.used <= (o.checkpoint_waits ? host.times.quiet_after(host.terms.link) : host.times.timeout);
 }

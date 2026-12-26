@@ -1,7 +1,6 @@
 // plan: a layout's plan by the planning, printed; nothing runs. The settings it is of and the datagram's sizes; what a
-// compute node's plan of that layout decides (a node's memory stage by stage and item by item, the steps in flight and
-// kept that fit it, the numbers chosen against their conditions: planning/budget.h, planning/numbers.h); and the
-// conditions those numbers follow from.
+// compute node's plan of that layout decides (a node's memory stage by stage and item by item, the numbers chosen
+// against their conditions: planning/budget.h, planning/numbers.h); and the conditions those numbers follow from.
 //
 //   plan <model data> [--replication k] [--spares s] [--store C] [--mem-mb M] [--core in,out,ps,instructions]
 //        [--set NAME=VALUE]..
@@ -38,13 +37,13 @@ namespace {
 						wrong));
 }
 
-// the settings a plan is of (those wanted, before the steps that fit), and the datagram's sizes the protocol's format
+// the settings a plan is of, and the datagram's sizes the protocol's format
 // gives (protocol/transport/datagram.h), a line each
 void print_settings(const protocol::Settings &s)
 {
-	std::println("settings: tick_ms {} poll_ms {} failure_timeout_ms {} ask_again_ms {} up_mbit {} down_mbit {} retention_steps {} "
-		     "steps_in_flight {} chunk_len {} n_ctx {} checkpoint_every {} loss {} order_asked {} requests_at_once {} range_kb {}",
-		     s.tick_ms, s.poll_ms, s.failure_timeout_ms, s.ask_again_ms, s.up_mbit, s.down_mbit, s.retention_steps, s.steps_in_flight,
+	std::println("settings: tick_ms {} poll_ms {} failure_timeout_ms {} ask_again_ms {} up_mbit {} down_mbit {} "
+		     "chunk_len {} n_ctx {} checkpoint_every {} loss {} order_asked {} requests_at_once {} range_kb {}",
+		     s.tick_ms, s.poll_ms, s.failure_timeout_ms, s.ask_again_ms, s.up_mbit, s.down_mbit,
 		     s.chunk_len, s.n_ctx, s.checkpoint_every, s.loss, s.order_asked, s.requests_at_once, s.range_kb);
 	std::println("format: min_mtu {} ip_udp_header_bytes {} piece_bytes {} header_most {} ask_bytes {} head_bytes {} section_bytes {} "
 		     "bulk_head_bytes {}",
@@ -117,11 +116,12 @@ try {
 	const int G = data.S / data.P;
 	const protocol::Layout layout = protocol::block_layout(G, data.P, G * data.P * k + spares, store);
 	const uint64_t graph_cap = node.graph_cap_mib < 0 ? UINT64_MAX : (uint64_t)(node.graph_cap_mib * 1048576);
+			planning::failure_timeout_ms(planning::conditions(data, layout, net, set, dev, first.first), set.failure_timeout_ms);
 	const planning::Budget b = planning::layout_budget(data, layout, net, set, graph_cap, dev);
 	std::println("plan: {} stages of {} shards, {} nodes, each storing {} shards", G, data.P, layout.N, store);
 	print_settings(set);
 	b.print(stdout);
-	print_conditions(planning::conditions(data, layout, net, b.settings(set), dev, b.first));
+	print_conditions(planning::conditions(data, layout, net, set, dev, b.first));
 	if (const std::string why = b.refusal(); !why.empty()) {
 		std::println("plan: refused: {}", why);
 		return 1;

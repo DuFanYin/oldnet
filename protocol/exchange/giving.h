@@ -44,7 +44,8 @@ struct Giving {
 	// last settled. The askers of those dropped as what the owner makes no more: each is to be told so at once, by
 	// what the node says of itself
 	std::set<int32_t> kept(Owner &o, const std::vector<Name> &held_changed) const;
-	void expire(Give &g, Values &v) const;
+	// (a value goes this long after it was last asked for; a job no one asks for, a timeout after)
+	void expire(Give &g, Values &v, uint64_t value_after) const;
 };
 
 }	// namespace protocol

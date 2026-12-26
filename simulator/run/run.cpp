@@ -81,15 +81,11 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 {
 	RunResult r;
 	bool bad = false;
-	if (print && o.data) {	// what the plan decides, before anything runs (one that does not fit: build says why)
-		const Settings set = wanted(o);
-		const planning::Budget b = planned(o, layout_of(o), set);
-		const Settings fit = b.settings(set);
+	if (print && o.data) {	// what the plan says, before anything runs (one that does not fit: build says why)
+		const planning::Budget b = planned(o, layout_of(o), wanted(o));
 		if (b.fits())
-			std::println("plan: steps_in_flight {} (wanted {}), retention_steps {} (wanted {}), checkpoint_every {} (wanted {}): what fits a "
-				     "node of {:.2f} MiB, its heaviest stage {} at {:.2f} MiB (planning/budget.h)",
-				     fit.steps_in_flight, set.steps_in_flight, fit.retention_steps, set.retention_steps, fit.checkpoint_every,
-				     set.checkpoint_every, b.memory / 1048576.0, b.heaviest().g, b.heaviest().peak() / 1048576.0);
+			std::println("plan: fits a node of {:.2f} MiB, its heaviest stage {} at {:.2f} MiB (planning/budget.h)",
+				     b.memory / 1048576.0, b.heaviest().g, b.heaviest().peak() / 1048576.0);
 	}
 	std::unique_ptr<SimulatedCluster> built = build(o, seed, &bad);
 	SimulatedCluster &sim = *built;
@@ -108,7 +104,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		// rules there, nothing runs, as a real node refuses such a plan; but one the options set, which is said and
 		// run (a run may be made to see what that does)
 		const Settings &set = sim.env.set;
-		const planning::Chosen chosen{ set.failure_timeout_ms / 1e3, set.poll_ms / 1e3, set.checkpoint_every, set.steps_in_flight, set.retention_steps };
+		const planning::Chosen chosen{ set.failure_timeout_ms / 1e3, set.poll_ms / 1e3, set.checkpoint_every };
 		const planning::Numbers n = planning::numbers(conditions_of(o, sim.env.layout, set), chosen);
 		if (o.account)
 			n.print(stdout, chosen);
@@ -165,6 +161,11 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	Oracle::Verdict verdict = oracle.verify();
 	r.problems = std::move(verdict.problems);
 	r.wrong = verdict.wrong;
+	// what its budget counts of the steps' values (request_values_most), held to over the whole run
+	const Terms terms = terms_of(sim.env.set, {});
+	if (const int most = terms.lanes * steps_held_most(terms.link); sim.steps_unwritten_most > most)
+		r.problems.push_back(std::format("a node held the values of {} steps its storage had not written, more than the {} its budget counts",
+						 sim.steps_unwritten_most, most));
 	r.ok = r.problems.empty();
 	r.hash = sim.env.record.hash;
 	r.t_end = sim.env.queue.now / 1e9;
@@ -172,6 +173,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	r.bytes = (double)sim.bytes;
 	const Node::Counts c = sim.counts();
 	r.moves = c.moves;
+	r.steps_held_back = c.steps_held_back;
+	r.steps_unwritten = sim.steps_unwritten_most;
 	r.take_overs = c.take_overs;
 	r.needless = oracle.needless.size();
 	for (const auto &[k, at] : oracle.made)

@@ -64,15 +64,9 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	// The low watermark a node goes by: the coordinator hears a node once a round, decides once a poll period and tells
 	const double age = F / 2 + T + c.trip_s;
 	n.low_watermark_age_s = age;
-	// A pipeline (a prompt's chunks, or steps computed again) is full with a step on every stage and those the low
-	// watermark is behind by, at the fastest the steps go
-	n.in_flight = { 1, (double)(c.G + std::max(steps(age, c.step_s), 1)) };
-	// A KV cache taken of another node must come while the values of the steps after it are kept
 	const double take = 2 * c.trip_s + (double)c.checkpoint_bytes / link;
-	n.kept.least = std::max(1, steps(take - age, c.step_s));
-	// A step computed again: the tokens known, the steps go as a pipeline, as fast as a stage and as the steps in
-	// flight let them
-	const double again = std::max(c.step_s, (c.G * c.step_s + age) / std::max(chosen.in_flight, 1));
+	// A step computed again: the tokens known, the steps go as a pipeline, a step on every stage
+	const double again = c.step_s;
 	n.recompute_step_s = again;
 	// A checkpoint's copies: a shard's node gives them one after another, behind the steps' values on its link up. One is completed once the low watermark is past it, the copies are given and stored, the
 	// coordinator has heard of them in a round and decided
@@ -93,7 +87,6 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	// coordinator goes on completing the one it is at, and those taken meanwhile are never completed). At the most: the steps it adds take no longer than the rest of the pause, so the pause is at
 	// most twice the least there can be
 	n.checkpoint_every = { (double)std::max(1, steps(F / 2 + n.give_s, c.token_s)), (double)std::max(1, steps(n.pause_least_s, again)) };
-	n.kept.most = E > 0 ? std::max(n.kept.least, (double)(E + behind)) : 1e9;
 	// A parity: a run of g pieces and their parity loses two with (g p)^2 / 2, and then every shard of the stage waits
 	// for the one that asks again; a piece more costs its own link its time alone. A run of fewer pieces than
 	// parity_from saves less than its parity costs
@@ -120,16 +113,6 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 		n.fails.push_back({ "poll_ms", std::format("a poll period of {:.0f} ms leaves fewer than two of them in the timeout a node listens through before it may take "
 							  "the coordinator's role ({:.0f} ms at most): several take it at once",
 							  T * 1e3, n.poll_s.most * 1e3) });
-	if (chosen.in_flight > n.in_flight.most)
-		n.costs.push_back({ "steps_in_flight", std::format("{} steps in flight are more than the {:.0f} a pipeline is full with", chosen.in_flight,
-								  n.in_flight.most) });
-	if (chosen.kept < n.kept.least)
-		n.costs.push_back({ "retention_steps", std::format("{} steps kept are fewer than the {:.0f} in which a KV cache of the longest context taken "
-								  "of another node comes: a node left behind there does not catch up",
-								  chosen.kept, n.kept.least) });
-	else if (chosen.kept > n.kept.most)
-		n.costs.push_back({ "retention_steps", std::format("{} steps kept are more than the {:.0f} back to the completed checkpoint", chosen.kept,
-								  n.kept.most) });
 	if (E > 0 && E < n.checkpoint_every.least)
 		n.costs.push_back({ "checkpoint_every", std::format("a checkpoint every {} steps is closer than the {:.0f} in which one is completed: those "
 								   "between are taken and never completed",
@@ -151,8 +134,6 @@ void Numbers::print(FILE *f, const Chosen &chosen) const
 		     outage_s, pause_s, absent_odds, polls_share * 100);
 	std::println(f, "numbers: poll_ms {:.0f}, of {:.0f} to {:.0f}; the low watermark {:.2f} s old at most", chosen.poll_s * 1e3, poll_s.least * 1e3,
 		     poll_s.most * 1e3, low_watermark_age_s);
-	std::println(f, "numbers: steps_in_flight {}, {:.0f} fill a pipeline; retention_steps {}, of {:.0f} to {}", chosen.in_flight, in_flight.most,
-		     chosen.kept, kept.least, kept.most >= 1e9 ? "any" : std::format("{:.0f}", kept.most));
 	std::println(f, "numbers: checkpoint_every {}, of {:.0f} to {:.0f} (its copies take a giver's link up {:.1f} s, it is completed within {:.1f} s; a "
 			"step computed again takes {:.2f} s)",
 		     chosen.checkpoint_every, checkpoint_every.least, checkpoint_every.most, give_s, complete_s, recompute_step_s);

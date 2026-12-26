@@ -6,8 +6,8 @@
 
 namespace protocol {
 
-View::View(const Graph &graph, const RequestSteps &steps, const Told &told, int K, std::vector<Believed> &&b)
-	: graph(graph), steps(steps), told(told), K(K), believed(std::move(b)), serving_((size_t)graph.layout.S)
+View::View(const Graph &graph, const RequestSteps &steps, const Told &told, std::vector<Believed> &&b)
+	: graph(graph), steps(steps), told(told), believed(std::move(b)), serving_((size_t)graph.layout.S)
 {
 	for (const Believed &n : believed)
 		if (!n.self->role && n.self->shard >= 0 && n.self->shard < graph.layout.S)

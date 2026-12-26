@@ -175,7 +175,7 @@ std::vector<int32_t> Requester::first_nodes() const
 bool Requester::holds(int32_t x, const Entry &e, const Name &n) const
 {
 	const Heard *h = ev.fresh_said(x, e, lane, now);
-	return h && h->told.admission == told_.admission && graph.holds(e.self, h->rec, told_, terms.request.retention_steps, n);
+	return h && h->told.admission == told_.admission && graph.holds(e.self, h->rec, told_, n);
 }
 
 // The node token i is asked of (last: the one asked last): one whose record says it holds it; else, if any will do, of
@@ -201,7 +201,7 @@ int32_t Requester::token_target(int32_t i, int32_t last, bool any) const
 	if (x < 0 && switches.asks_kept)
 		x = one([&](int32_t y, const Entry &e) {
 			const Heard *h = ev.fresh_said(y, e, lane, now);
-			return !holds(y, e, n) && h && h->told.admission == told_.admission && graph.makes(y, e.self, h->rec, told_, terms.request.retention_steps, n);
+			return !holds(y, e, n) && h && h->told.admission == told_.admission && graph.makes(y, e.self, h->rec, told_, n);
 		});
 	return x >= 0 ? x : ev.next_in_turn(xs, now, (uint32_t)id, last, -1);
 }

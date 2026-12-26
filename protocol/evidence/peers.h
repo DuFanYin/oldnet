@@ -28,11 +28,10 @@ public:
 	}
 	Evidence ev;
 	Roster roster;		// who is where: whom to ask, and no evidence of anything
-	// the node's own lanes, as what is heard is read by them: what each is told, its own record, its request's terms
+	// the node's own lanes, as what is heard is read by them: what each is told, its own record
 	struct Lane {
 		const Told *told;
 		const LaneRecord *rec;
-		const RequestTerms *terms;
 	};
 	std::vector<Lane> lanes;	// by lane
 	// node x's record of lane k's request (at_start: x is not told of it; none: it said nothing fresh of the lane)

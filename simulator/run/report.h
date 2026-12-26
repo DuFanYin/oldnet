@@ -25,6 +25,8 @@ struct RunResult {
 	uint64_t rows_remote = 0;				// steps whose rows of the tables came from another node
 	uint64_t replayed = 0, taken_back = 0;			// steps begun of a node's own log; KV caches taken back (Oracle)
 	uint64_t emptied = 0;					// storages emptied as their process asked (SimulatedCluster::storages_emptied)
+	uint64_t steps_held_back = 0;				// steps begun later for a node's storage (Node::Counts)
+	int steps_unwritten = 0;				// the most steps of values a node held for its storage to write
 	double bytes = 0;					// delivered
 	bool feasible = false;					// a request can be computed by the nodes left (SimulatedCluster::feasible) ...
 	int spare = 0;						// ... how many more than the fewest it takes

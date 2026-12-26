@@ -72,14 +72,12 @@ void ModelBudget::print(FILE *f) const
 	std::println(f, "splits: {}", splits.mixes ? (splits.ple ? "mixes,ple" : "mixes") : (splits.ple ? "ple" : "none"));
 }
 
-std::vector<std::string> budget_lines(const RunPlan &p, const ModelBudget &b)
+std::vector<std::string> budget_lines(const ModelBudget &b)
 {
-	const Settings s = b.settings(p.set);
 	std::string tables;
 	for (int g : b.table_stages)
 		tables += std::format("{}{}", tables.empty() ? "" : ",", g);
-	std::vector<std::string> lines{ std::format("set steps_in_flight {}", s.steps_in_flight), std::format("set retention_steps {}", s.retention_steps),
-					std::format("set checkpoint_every {}", s.checkpoint_every), std::format("tables {}", tables.empty() ? "none" : tables) };
+	std::vector<std::string> lines{ std::format("tables {}", tables.empty() ? "none" : tables) };
 	for (size_t g = 0; g < b.shape.stages.size(); g++) {
 		const ModelShape::Stage &of = b.shape.stages[g];
 		std::string line = std::format("stage {} weights {} tables {} history {} handoff {} {} allreduces", g, of.shard_bytes, of.tables_bytes, of.rows_history, of.handoff.own, of.handoff.added);
@@ -92,14 +90,12 @@ std::vector<std::string> budget_lines(const RunPlan &p, const ModelBudget &b)
 
 std::string plan_differs(const RunPlan &p, const ModelBudget &b)
 {
-	const Settings s = b.settings(p.set);
-	if (s.steps_in_flight == p.set.steps_in_flight && s.retention_steps == p.set.retention_steps && s.checkpoint_every == p.set.checkpoint_every &&
-	    b.table_stages == p.layout.table_stages && b.shape == p.shape)
+	if (b.table_stages == p.layout.table_stages && b.shape == p.shape)
 		return "";
 	std::string lines;
-	for (const std::string &l : budget_lines(p, b))
+	for (const std::string &l : budget_lines(b))
 		lines += std::format("{}{}", lines.empty() ? "" : "; ", l);
-	return std::format("the plan's budget takes other steps in flight or kept, checkpoint interval or tables' stages, or its model another shape, than the plan says: "
+	return std::format("the plan's budget takes other tables' stages, or its model another shape, than the plan says: "
 			   "the plan is to say: {}",
 			   lines);
 }

@@ -33,8 +33,8 @@ Conditions study()
 	return c;
 }
 
-// a timeout of 4 s, a poll period of 1 s, a checkpoint every 16 steps, 16 steps in flight and 15 kept
-const Chosen chosen{ 4, 1, 16, 16, 15 };
+// a timeout of 4 s, a poll period of 1 s, a checkpoint every 16 steps
+const Chosen chosen{ 4, 1, 16 };
 
 bool out(const std::vector<Numbers::Out> &v, const char *setting)
 {
@@ -96,30 +96,18 @@ TEST(numbers_timeout)
 	CHECK(!out(numbers(c, other).costs, "poll_ms") && numbers(c, other).fails.empty());
 }
 
-TEST(numbers_steps)
+// how old the low watermark a node goes by is: half a timeout, a poll period and a trip
+TEST(numbers_low_watermark)
 {
-	Conditions c = study();
-	Numbers n = numbers(c, chosen);
-	// the low watermark 2 + 1 + 0.024 s old: nine steps of a stage, besides the stages'
-	CHECK(near(n.low_watermark_age_s, 3.024) && n.in_flight.least == 1 && n.in_flight.most == 29);
 	// a KV cache of 3 MB takes 0.048 + 1.2 s, less than the low watermark is old: one step kept will do; at the most
-	// the interval and the two tokens a checkpoint takes to be completed
-	CHECK(n.kept.least == 1 && n.kept.most == 18);
+	CHECK(near(numbers(study(), chosen).low_watermark_age_s, 3.024));
 	Chosen other = chosen;
-	other.in_flight = 30;
-	other.kept = 19;
-	n = numbers(c, other);
-	CHECK(out(n.costs, "steps_in_flight") && out(n.costs, "retention_steps") && n.fails.empty());
 	// one of 20 MB takes 8.048 s: 5.024 s past the low watermark's age, 15 steps
-	c.checkpoint_bytes = 20000000;
-	other = chosen;
 	other.kept = 14;
 	CHECK(numbers(c, other).kept.least == 15 && out(numbers(c, other).costs, "retention_steps") && numbers(c, other).fails.empty());
-	// with a shorter timeout and poll period the low watermark is fresher, and fewer steps fill the pipeline
-	other = chosen;
 	other.timeout_s = 0.584;
 	other.poll_s = 0.146;
-	CHECK(near(numbers(study(), other).low_watermark_age_s, 0.462) && numbers(study(), other).in_flight.most == 22);
+	CHECK(near(numbers(study(), other).low_watermark_age_s, 0.462));
 }
 
 TEST(numbers_checkpoints)
@@ -131,16 +119,17 @@ TEST(numbers_checkpoints)
 	// poll period
 	CHECK(near(n.give_s, 4 * 1.2 / 0.98, 1e-9));
 	CHECK(near(n.complete_s, 3.024 + n.give_s + 0.06 + 2 + 1, 1e-9));
-	// 16 steps in flight of the 29: a step again takes (7 + 3.024) / 16 s. Found in 4 + 1 + 0.5 s; then the load and
-	// the step the fault met through the 20 stages: 5.5 + 5.3 + 7 = 17.8 s, 29 steps of 0.6265 s. At the most the 15
+	// a step again takes what one does on a stage. Found in 4 + 1 + 0.5 s; then the load and
+	// the step the fault met through the 20 stages: 5.5 + 5.3 + 7 = 17.8 s, 51 steps of 0.35 s. At the most the 15
 	// steps of an interval and the two tokens a checkpoint takes to complete before it; the weights pulled, as said
-	CHECK(near(n.recompute_step_s, 10.024 / 16) && near(n.find_s, 5.5));
-	CHECK(near(n.pause_least_s, 5.5 + 5.3 + 7, 1e-9) && near(n.pause_most_s, n.pause_least_s + 17 * 10.024 / 16, 1e-9));
 	CHECK(n.checkpoint_every.least == 1 && n.checkpoint_every.most == 29 && n.pull_s == 53.4);
+	CHECK(near(n.recompute_step_s, 0.35) && near(n.find_s, 5.5));
+	CHECK(near(n.pause_least_s, 5.5 + 5.3 + 7, 1e-9) && near(n.pause_most_s, n.pause_least_s + 17 * 0.35, 1e-9));
+	CHECK(n.checkpoint_every.least == 2 && n.checkpoint_every.most == 51 && n.pull_s == 53.4);
 	// the verdict: further apart than the most; closer than one is completed in, with tokens of half a second
 	// (2 + 4.8 s: 14 tokens), which only costs; none at all is no interval to judge
 	Chosen other = chosen;
-	other.checkpoint_every = 40;
+	other.checkpoint_every = 60;
 	CHECK(out(numbers(c, other).costs, "checkpoint_every"));
 	c.token_s = 0.5;
 	c.step_s = 0.025;

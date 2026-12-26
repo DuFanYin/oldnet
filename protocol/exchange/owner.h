@@ -66,7 +66,6 @@ inline const Told no_told;	// what is told of no lane
 struct Reading {
 	int lane = -1;			// (-1: of no lane)
 	const Told *told = &no_told;	// what the lane is told
-	int retention = 0;		// the steps whose values a node keeps
 	// node x's record that says whether it holds a value (none: it said nothing fresh of the lane, or of another
 	// admission)
 	const LaneRecord *held_by(const Evidence &ev, int32_t x, const Entry &e, uint64_t now) const

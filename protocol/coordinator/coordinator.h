@@ -45,13 +45,11 @@ public:
 	static uint64_t held_most(const Layout &layout) { return (uint64_t)layout.N * wish_held; }
 	std::set<int32_t> poll_now;		// told at once what it just decided: polled as the node settles
 	// A request it takes in, to admit it: until then it owns the request itself, asked of whoever has it (Owner), by no
-	// lane's section. retention: the steps whose values a node keeps (the group's)
+	// lane's section
 	struct Intake final : Owner {
-		explicit Intake(int retention) : retention(retention) {}
-		const int retention;
 		RequestId request;
 		Values values;			// the request itself, once it has come
-		Reading reading() const override { return Reading{ -1, &no_told, retention }; }
+		Reading reading() const override { return Reading{ -1, &no_told }; }
 		uint64_t held_bytes() const override { return in.held_bytes() + values.bytes(); }
 		bool holds(const Name &n) const override { return values.get(n) != nullptr; }
 		bool asks() const override { return !values.get(request_name(request)); }
@@ -100,14 +98,14 @@ public:
 
 	// What it decides of a lane's request, written into `told` (the lane's, as it is told): Advance, the low watermark;
 	// and, settled (every node heard of the lane, or absent) and its reach feasible, Recompute. It goes by every fresh
-	// node's word of the lane, its own node's among them (own: its record of the lane). steps, K: the request's.
+	// node's word of the lane, its own node's among them (own: its record of the lane). steps: the request's.
 	// stamp: its node's last stamp. The attempt's start is chosen by answers alone: the stall seen, every node is asked
 	// at once, and the attempt begins once each node believed has said of the lane after that (a storage may have been
 	// wiped since what its node said before: a start it holds no more would be taken by no node)
 	struct Decided {
 		uint64_t checkpoints_completed = 0, recomputations = 0;
 	};
-	Decided decide_on(int lane, Told &told, const LaneRecord &own, const RequestSteps &steps, int K, uint64_t now, uint64_t stamp);
+	Decided decide_on(int lane, Told &told, const LaneRecord &own, const RequestSteps &steps, uint64_t now, uint64_t stamp);
 	// since when, of its node's clock, it asks every node what its storage holds, to begin an attempt (0: it does not)
 	uint64_t asking_since(int lane) const { return stall[(size_t)lane].stamp; }
 	// Assign, whatever the requests: a shard no node serves is given one that can be spared, of a shard served by two,

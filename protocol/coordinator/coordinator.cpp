@@ -46,7 +46,7 @@ bool Coordinator::feasible(uint64_t now) const
 // a shard, such a storage too (View::Checkpoints). With none being completed, or one some shard's storage holds no more,
 // the latest that every shard's storage holds is the one: no earlier than the one before, and completed at once where no
 // copies are kept of it. So the copies are all of one checkpoint, however long one takes
-Coordinator::Decided Coordinator::decide_on(int lane, Told &told, const LaneRecord &own, const RequestSteps &steps, int K, uint64_t now, uint64_t stamp)
+Coordinator::Decided Coordinator::decide_on(int lane, Told &told, const LaneRecord &own, const RequestSteps &steps, uint64_t now, uint64_t stamp)
 {
 	Decided d;
 	std::vector<Believed> believed;
@@ -55,7 +55,7 @@ Coordinator::Decided Coordinator::decide_on(int lane, Told &told, const LaneReco
 		if (const LaneRecord *r = layout.is_node(x) && x != id && ev.fresh(x, now) ? ev.fresh_record(x, lane, told.admission, now) : nullptr)
 			believed.push_back(Believed{ x, &e.self, r });
 	const bool settled = ev.settled_on(lane, id, now);
-	View v(graph, steps, told, K, std::move(believed));
+	View v(graph, steps, told, std::move(believed));
 	const View::Checkpoints stored = v.checkpoints(terms.checkpoint_copies);
 	for (int k = 0; k < 2; k++) {
 		if (told.completing > told.completed && stored.complete(told.completing)) {
@@ -193,7 +193,7 @@ bool Coordinator::take_in(const std::vector<const Told *> &lanes, uint64_t now)
 	if (next < 0)
 		return false;
 	turn = next;
-	intake.emplace(terms.request.retention_steps).request = waiting(next, lanes, now)->request();
+	intake.emplace().request = waiting(next, lanes, now)->request();
 	return true;
 }
 

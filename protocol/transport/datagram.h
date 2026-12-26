@@ -182,7 +182,6 @@ inline size_t listings_bytes(const std::vector<Listing> &entries)
 }
 
 // What a record tells it made before it let go of a KV cache (LaneRecord::made) at most, the latest: a node let go of
-// more of them in an attempt, within the steps kept, when it was moved again and again; what it says less of it is
 // more of them in an attempt when it was moved again and again; what it says less of it is asked less for
 constexpr size_t made_most = 3;
 // The bytes the checkpoints a record tells of (LaneRecord::stored) take, of `steps` steps of `shards` shards each (as
@@ -198,7 +197,7 @@ static_assert(off_layout_bytes + tables_lacked_bytes + shards_most / 8 + stored_
 // The checkpoints a record tells of at most. Their steps: the completed one, the attempt's start, and those after the
 // completed one that a storage holds while a checkpoint is completed within a checkpoint interval of the low
 // watermark's passing it: the one being completed, the one before it, and those its node made ahead of the low
-// watermark (steps_in_flight); but as many as there is room for (stored_room), for a datagram that carries a piece
+// watermark, of which two are told of; but as many as there is room for (stored_room), for a datagram that carries a piece
 // carries a section whatever its size (Sender::head), and the steps a record says first are those a new attempt and
 // the checkpoint being completed go by (Node::make_record, which counts the room by the shards it names: a node moved
 // from shard to shard names more). Of a step: the shards the layout has a storage hold, and the node's own off them.
@@ -211,7 +210,7 @@ inline int stored_steps_most(const Layout &l, const RequestTerms &t)
 	size_t fit = 0;
 	while (stored_bytes_of(shards, fit + 1) <= stored_room)
 		fit++;
-	return (int)std::min<size_t>(4 + (size_t)(std::max(t.steps_in_flight, 0) + t.checkpoint_every - 1) / (size_t)t.checkpoint_every, fit);
+	return (int)std::min<size_t>(6, fit);
 }
 inline size_t stored_most(const Layout &l, const RequestTerms &t) { return (size_t)stored_steps_most(l, t) * (size_t)(l.store + 1); }
 

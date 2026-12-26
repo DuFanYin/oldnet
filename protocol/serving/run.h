@@ -30,9 +30,11 @@
 
 namespace protocol {
 
+struct Lane;
+
 // The node a lane is on, as the lane reads it and calls it; the same for every lane of the node. The node's own, none of
 // it a lane's: the group's layout and terms, the value graph, where the node serves, its compute side and its storage
-// with the requests' logs there, and the counts the runs and the KV caches of all its lanes are told apart by
+// with the requests' logs there, the counts the runs and the KV caches of all its lanes are told apart by, and the lanes
 struct Host {
 	const int id;
 	const Layout &layout;
@@ -46,8 +48,10 @@ struct Host {
 	NodeStorage &store;
 	NodeNetwork &net;	// (its log)
 	uint32_t &run_counter, &version_counter;
+	uint64_t &steps_held_back;	// Node::Counts::steps_held_back
 	CheckpointsFound &checkpoints_found;
 	Logs &logs;
+	const std::vector<Lane> &lanes;
 };
 
 // What a lane is given of its node each time it is called, besides: what is neither the lane's own nor where the node
@@ -95,13 +99,14 @@ struct KvCache {
 	bool snapshotting = false;
 	int32_t reading = NONE;		// the step of a checkpoint read of its storage, to take
 	int32_t log_read = NONE;	// the step it was after when what its next steps take was last read of its logs (read_log)
+	int32_t held_back = NONE;	// the step its storage holds back, all it takes there (NONE: none; compute_step)
 };
 // What the run has of one attempt: made anew, whole, when it comes to another (follow)
 struct Work {
 	Work(const Attempt &attempt, uint32_t version) : attempt(attempt), kv(version) {}
 	Attempt attempt;
-	// what it made in the attempt with the KV caches it let go of (drop_kv_cache), while any of it is kept: its
-	// record tells it (LaneRecord::made), and the values are held as those of its KV cache are
+	// what it made in the attempt with the KV caches it let go of (drop_kv_cache): its record tells it
+	// (LaneRecord::made), and the values are in its logs of the stages it made them on, as those of its KV cache are
 	std::vector<Made> made;
 	KvCache kv;
 };
@@ -129,7 +134,7 @@ struct Run {
 	std::vector<Name> step_values_put;
 	// what the step's values were last gone through by, for those kept no more (retain)
 	struct Retained {
-		int32_t lo, shard, since, cache, log_to;
+		int32_t shard, cache;
 		uint64_t values;	// Values::count
 		uint64_t asked;		// Outside::asked_changed
 		bool operator==(const Retained &) const = default;
@@ -175,6 +180,12 @@ struct Lane {
 	// (read_log; whether it asked for any) and is not asked of another (RunExchange::holds)
 	bool of_log(const Name &n) const;
 	bool read_log();
+	// What its storage has still to write, that the lane waits for: the steps of which a value is put to a log and not
+	// written, a log's step each. Of its request's log of the stage it is on, those before step `before` (those from it
+	// on are filled ahead, or are the step's own, taken before it begins); of its request's logs of the stages it left,
+	// and of a request no lane has any more, every one. Another lane's own it leaves to that lane, as if its request
+	// were alone: each lane holds as many (steps_held_most)
+	int steps_unwritten(int32_t before) const;
 	// FillLog: a node of its stage says its log is put further than this one's holds what a step takes. Of the steps
 	// through that one, what every node of the stage takes alike and logs (log_takes) is asked of the stage's nodes,
 	// so that the step is replayed and not made of what each all-reduce is asked for in its turn: at any time, on a
@@ -183,17 +194,18 @@ struct Lane {
 	// fill: the names to ask now. Of the cells from the first not written whole (Run::Filled), as many as the link
 	// down takes links up at once (Link::givers_at_once), those past the steps its own next steps ask for (needs), no
 	// further than the stage's nodes say: the values no log of its holds. A value filled and not yet written holds its
-	// cell among them, so what is asked and what waits for the storage are no more than those cells' together: while
-	// the storage is taken (its weights being loaded) nothing more is asked. fill_on moves the first cell on
+	// cell among them, and so does a step its other logs have not written yet (the last request's, the stage's it left),
+	// so what is asked and what waits for the storage are no more than those cells' together: while the storage is taken
+	// (its weights being loaded) nothing more is asked. fill_on moves the first cell on
 	std::vector<Name> log_takes(const Recipe &r) const;
 	std::vector<Name> fill(const Outside &o) const;
 	void fill_on(const Outside &o);
 	void drop_kv_cache();
 	void retain(const Outside &o);
-	// Of a step's value n: whether the lane's record as it is now (rec: work_record()) says it holds n, the judgment
-	// another node makes of that record (Graph::holds); and whether its memory's copy may go, held as h
-	bool says(const Outside &o, const LaneRecord &rec, const Name &n) const;
-	bool memory_goes(const Outside &o, const LaneRecord &rec, const Name &n, const Values::Held &h) const;
+	// Whether its memory's copy of a value n goes, held as h: memory holds what the lane's next steps take and make
+	// (Graph::kept), and what is made of for those that ask while it is made; the rest is its logs' (and what of them the
+	// storage has not written yet stays in memory with the storage: NodeStorage::log_put)
+	bool memory_goes(const Outside &o, const Name &n, const Values::Held &h) const;
 	// as its node settles: since when no step of its runs (KvCache::stopped_at); and the names whose being held
 	// changed since the last time, of its values and its snapshots, taken (Run::held_changed)
 	void note_stopped(uint64_t now);
@@ -201,7 +213,6 @@ struct Lane {
 	LaneRecord record() const;	// what it says of the lane, as it is now
 	LaneRecord work_record() const;	// ... the half that says of its work: what a step's value is held by
 	std::vector<Need> needs(const Outside &o) const;
-	bool goes_on() const;	// it goes on by computing: what its next step takes of the others is kept (Graph::goes_on)
 	// its values
 	Name name_held(const Name &n) const;	// the name the lane's run holds a value by
 	const std::vector<char> *held(const Name &n) const;
@@ -267,16 +278,26 @@ private:
 };
 
 // ---- what the runs hold at most, as a node's budget counts it (Node::held_most)
+constexpr uint64_t token_held = 48;	// a token read, in the run's list of them (Run::tokens)
 // The requests' values on a node of a stage of P shards, most bytes, of all its lanes: per layer of the stage, of the
-// PLE layer's own all-reduce, and besides; kept (the steps whose values it keeps) and in flight (the step it computes,
-// with what comes of it in pieces); a step of `tokens` tokens at most (a prompt's chunk)
+// PLE layer's own all-reduce, and besides; kept (whole: those of the steps its next steps take and make, those its
+// storage has not written yet, and those it fills its log with), in flight (the step it computes, with what comes of it
+// in pieces), and kept as long as the run (the request and its tokens); a step of `tokens` tokens at most (a prompt's
+// chunk)
 struct RequestValues {
-	uint64_t kept_layer = 0, kept_ple = 0, kept = 0, flight_layer = 0, flight_ple = 0, flight = 0;
+	uint64_t kept_layer = 0, kept_ple = 0, kept = 0, flight_layer = 0, flight_ple = 0, flight = 0, run = 0;
 	uint64_t of_stage(uint64_t layers, bool ple) const
 	{
-		return layers * (kept_layer + flight_layer) + (ple ? kept_ple + flight_ple : 0) + kept + flight;
+		return layers * (kept_layer + flight_layer) + (ple ? kept_ple + flight_ple : 0) + kept + flight + run;
 	}
 };
+// ... of one step whole, as its log has it (kept_layer, kept_ple, kept)
+RequestValues step_values(const Layout &layout, int tokens, const ValueBytes &b);
+// The steps whose values a node holds whole at most, of a lane: those its KV cache is next to pass, the one it computes
+// and those it asks others ahead for (Graph::kept); those it computed and its storage has not written yet
+// (steps_unwritten_most); and those it fills its log with, while they wait for the storage, less what its other logs
+// have waiting (Lane::fill): a lane's next request, or a node moved to another stage, finds the last one's there still
+inline int steps_held_most(const Link &l) { return steps_asked_ahead + steps_unwritten_most + l.givers_at_once(); }
 RequestValues request_values_most(const Layout &layout, const Terms &t, int tokens, const ValueBytes &b);
 
 }	// namespace protocol

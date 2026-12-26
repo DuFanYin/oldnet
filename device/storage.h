@@ -23,6 +23,10 @@ inline uint64_t storage_piece_ns(const StorageSpec &s) { return s.ns(0, storage_
 // another node or a load (a shard's range or a checkpoint read for another node; a shard loaded); nothing soon (a write:
 // a range pulled, a checkpoint, the shards held, a delete, the incarnation)
 enum class StorageTier : uint8_t { step = 0, others = 1, write = 2 };
+// another node or a load (a shard's range, a log's value or a checkpoint read for another node; a shard loaded); the
+// node's memory (a value of a request's log or header written, its mark, a log dropped: what is computed stays in memory
+// until it is written, and its node begins no step while its log's writes are behind, so they wait for no weights');
+// nothing soon (another write: a range pulled, a checkpoint, the shards held, a delete, the incarnation)
 
 class StorageQueue {
 public:

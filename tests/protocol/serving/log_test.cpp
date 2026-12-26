@@ -170,6 +170,7 @@ TEST(log_holds_by_the_cells_as_they_were)
 	CHECK(log.to(1, cell) == (LogTo{ 3, 3 }) && log.has(rows_name(r1, 0, 1)) && !log.has(rows_name(r1, 0, 2)) && !log.has(rows_name(r1, 0, 3)));
 	q = 2;	// on shard 2: none of shard 2's parts
 	CHECK(log.to(2, cell) == (LogTo{ 3, EMPTY }) && !log.has(part_name(r1, 2, handoff_round, 0)) && log.has(part_name(r1, 1, handoff_round, 0)));
+	CHECK(log.shards() == std::vector<int32_t>{ 1 });
 	q = 1;
 	CHECK(log.to(1, cell) == (LogTo{ 3, 3 }));
 }
@@ -227,6 +228,7 @@ TEST(logs_of_a_node)
 	Logs logs;
 	logs.found({ StoredLog{ LogId{ r1, 0 }, { handed_name(r1, 0, 0) } }, StoredLog{ LogId{ r1, 2 }, {} }, StoredLog{ LogId{ r2, 1 }, {} } });
 	CHECK(logs.all().size() == 3 && logs.find(LogId{ r1, 0 }) && logs.find(LogId{ r1, 0 })->has(handed_name(r1, 0, 0)) && !logs.find(LogId{ r1, 1 }));
+	CHECK(!logs.find(LogId{ r1, 0 })->empty() && logs.find(LogId{ r1, 0 })->shards().empty() && logs.find(LogId{ r1, 2 })->empty());
 	logs.of(LogId{ r1, 1 }).put(handed_name(r1, 0, 1), bytes('x'), store);
 	logs.of(LogId{ r2, 1 }).put(handed_name(r2, 0, 1), bytes('y'), store);
 	CHECK(logs.all().size() == 4 && logs.putting_bytes() == 8);
@@ -265,11 +267,13 @@ TEST(logs_give_a_slice_of_the_whole)
 	const Name whole = sum_name(r1, 0, 0, 1);
 	const std::vector<char> sum{ 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h' };
 	logs.of(LogId{ r1, 0 }).put(whole, std::make_shared<const std::vector<char>>(sum), store);
-	LogsExchange x(logs, g, t, store);
+	const Timing times;
+	LogsExchange x(logs, g, t, times, store);
 	CHECK(x.makes_on_demand(slice_name(whole, 1)) && x.stores(slice_name(whole, 2)) && x.will_have(slice_name(whole, 0)) && x.makes_on_demand(whole));
 	CHECK(!x.makes_on_demand(slice_name(sum_name(r1, 0, 0, 2), 1)) && !x.makes_on_demand(slice_name(sum_name(r1, 0, 1, 1), 1)));
 	for (int k = 0; k < 2; k++)
 		x.out.jobs[slice_name(whole, k)] = Job{ false, 0, 7, false };
+	x.out.jobs_changed++;
 	x.make();
 	x.make();
 	CHECK(store.read == (std::vector<std::pair<LogId, Name>>{ { LogId{ r1, 0 }, whole } }));
@@ -281,8 +285,77 @@ TEST(logs_give_a_slice_of_the_whole)
 	CHECK(join_slices({ s0, s1, &s2 }, 0) == sum);
 	// the whole not read: no slice is made of it
 	x.out.jobs[slice_name(whole, 2)] = Job{ false, 0, 7, false };
+	x.out.jobs_changed++;
 	x.make();
 	CHECK(!logs.read_done(LogId{ r1, 0 }, whole, false));
 	x.read_done(whole, false, {}, 0);
 	CHECK(!x.read.get(slice_name(whole, 2)) && !x.read.get(whole));
+}
+
+// The steps of a log of which a value is not written yet, those before one: a step goes once each of its values is
+TEST(log_counts_the_steps_not_written)
+{
+	Store store;
+	Logs logs;
+	Log &log = logs.of(LogId{ r1, 1 });
+	CHECK(log.steps_unwritten(9) == 0);
+	log.put(handed_name(r1, 0, 0), bytes('a'), store);
+	log.put(sum_name(r1, 1, 0, 0), bytes('b'), store);
+	log.put(handed_name(r1, 0, 1), bytes('c'), store);
+	log.put(handed_name(r1, 0, 5), bytes('d'), store);	// filled ahead
+	CHECK(log.steps_unwritten(2) == 2 && log.steps_unwritten(1) == 1 && log.steps_unwritten(0) == 0 && log.steps_unwritten(6) == 3);
+	log.wrote(handed_name(r1, 0, 0));
+	CHECK(log.steps_unwritten(2) == 2);
+	log.wrote(sum_name(r1, 1, 0, 0));
+	CHECK(log.steps_unwritten(2) == 1);
+}
+
+// What a node reads of its logs for others is bounded, however many ask: so many reads at once, and none more begun while
+// as much is held as the link up sends in as many trips. The rest wait, those asked first the first, whatever their names
+TEST(logs_read_for_others_within_a_bound)
+{
+	const Layout two = block_layout(2, 1, 5, 1);
+	const Terms t = terms_on(two);
+	const Graph g(two, t);
+	const Timing times;
+	Store store;
+	Logs logs;
+	const auto name = [](int32_t i) { return handed_name(r1, 0, i); };
+	const size_t large = times.window(t.link);		// as large as a window of a value
+	for (int32_t i = 0; i < 12; i++)
+		logs.of(LogId{ r1, 0 }).put(name(i), std::make_shared<const std::vector<char>>(large, 'x'), store);
+	LogsExchange x(logs, g, t, times, store);
+	const auto asks = [&](int32_t i) {
+		x.out.jobs[name(i)] = Job{ false, 0, 7, false };
+		x.out.jobs_changed++;
+		x.make();
+	};
+	const auto comes = [&](int32_t i) {
+		logs.read_done(LogId{ r1, 0 }, name(i), true);
+		x.read_done(name(i), true, std::vector<char>(large, 'x'), 0);
+		x.make();
+	};
+	const int32_t asked[] = { 9, 2, 11, 5, 0, 8, 1 };
+	for (int32_t i : asked)
+		asks(i);
+	const auto read = [&] {
+		std::vector<int32_t> steps;
+		for (const auto &[id, n] : store.read)
+			steps.push_back(n.step);
+		return steps;
+	};
+	CHECK(read() == (std::vector<int32_t>{ 9, 2, 11, 5 }));		// LogsExchange::reads_most
+	comes(9);
+	comes(11);
+	CHECK(read() == (std::vector<int32_t>{ 9, 2, 11, 5, 0, 8 }));	// the first asked of those that wait
+	comes(2);
+	comes(5);
+	CHECK(read().size() == 7);					// (the last, begun as the third came)
+	comes(0);
+	comes(8);
+	asks(3);
+	CHECK(x.read.bytes() >= LogsExchange::windows_held * large && read().size() == 7 && x.out.jobs.count(name(3)));
+	x.read.drop([](const Name &, const Values::Held &) { return true; });	// no one asks for them any more
+	x.make();
+	CHECK(read().size() == 8 && read().back() == 3);
 }

@@ -8,6 +8,8 @@
 # Trace.tla's events are the protocol's before this one, and a run's trace waits for a mapping of this one's.
 # Leaving a shard (Assign, TakeOver, StepDown in the code) follows spec/2-decisions/keep, its MayLeave: Integrated's
 # guards of it, LeaveOK and Spare, and its LeaveKept are in no code.
+# What a node holds stays in its logs until the request is over (spec/2-decisions/keep, its Log): Integrated's K and J,
+# by InRetention, InFlight and GoesOn, are in no code, and Retains and DropValues let go of a node's memory alone.
 NONE	spec	-	-	-
 Nodes	spec	-	-	-
 Stages	spec	-	-	-
@@ -36,7 +38,7 @@ StoredBelieved	definition	protocol/coordinator/rules.cpp:View::stored_believed	-
 WorksFrom	definition	protocol/base/graph.h:works_from	-	-
 ShardProgress	definition	protocol/coordinator/rules.cpp:View::progress	-	-
 Input	spec	-	-	-
-GoesOn	definition	protocol/base/graph.h:goes_on	-	-
+GoesOn	spec	-	-	-
 Tells	spec	-	-	-
 WillMake	definition	protocol/base/graph.cpp:Graph::to_make ; protocol/exchange/sources.cpp:Sources::gone	-	-
 PartLost	definition	protocol/exchange/sources.cpp:Sources::gone ; protocol/serving/run_exchange.cpp:RunExchange::stuck	-	-
@@ -61,7 +63,7 @@ HearLife	action	protocol/evidence/evidence.h:heard	-	a node hears another's late
 HandsOn	definition	protocol/base/graph.h:hands_off	-	-
 LowestProgress	definition	protocol/coordinator/rules.cpp:View::lowest	-	-
 LowWatermark	definition	protocol/coordinator/coordinator.cpp:Coordinator::decide_on	-	-
-InRetention	definition	protocol/base/graph.cpp:Graph::made ; protocol/serving/run.cpp:Lane::retain	-	-
+InRetention	spec	-	-	-
 Retains	definition	protocol/serving/run.cpp:Lane::retain	-	-
 DropValues	definition	protocol/serving/run.cpp:Lane::retain	-	-
 W0	spec	-	-	-
@@ -85,7 +87,7 @@ TakeStart	action	protocol/serving/run_checkpoints.cpp:Lane::take_kv_cache	-	a no
 CatchUp	spec	-	-	-
 Save	action	protocol/serving/run_checkpoints.cpp:Lane::save	-	a checkpoint is written to a node's storage
 CoordinatorUp	spec	-	-	-
-InFlight	definition	protocol/serving/run.cpp:Lane::compute_step	-	-
+InFlight	spec	-	-	-
 NoCatchUp	spec	-	-	-
 CoordinatorThere	spec	-	-	-
 CollectToken	action	protocol/requester/requester.cpp:Requester::collect	-	the requester collects a step's token, and every node is told how many it has

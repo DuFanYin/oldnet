@@ -30,7 +30,7 @@ struct SimulateOptions {
 	NetConfig net;
 	SimulationConfig config;
 	// --model-data FILE: the planning's data of the model on the run's layout (planning/model_data.h, model-info
-	// --model-data). With it the run's steps in flight and kept are the planning's, as a real node's plan has them
+	// --model-data). With it a run whose plan does not fit its nodes is refused, as a real node refuses it
 	// (run.cpp, planned); without, the settings'
 	std::shared_ptr<const planning::ModelData> data;
 	uint64_t seed = 1, other = 0;

@@ -121,12 +121,13 @@ public:
 	bool leaving() const { return wished() != res.shard; }
 	// the node whose answer it took last to leave its shard on, the one it left on if it just did (-1: none)
 	int32_t spared_by() const { return peers.lower_taken(); }
-	// What it did: the attempts it started as the coordinator, the requests it admitted, the checkpoints it completed, the
+	// What it did: the attempts it started as the coordinator, the steps its storage held
+	// back (steps_unwritten_most), the requests it admitted, the checkpoints it completed, the
 	// shards it left for another, the coordinator's role taken over; datagrams in and out, the bytes out; the pieces that
 	// came, and of them those of what it held or no longer asked. Each named once, in NODE_COUNTS; each() gives every one
 	// with its name
 #define NODE_COUNTS(X) \
-	X(recomputations) X(admissions) X(checkpoints_completed) X(moves) X(take_overs) X(datagrams_in) X(datagrams_out) X(bytes_out) X(pieces_in) X(pieces_unused)
+	X(recomputations) X(steps_held_back) X(admissions) X(checkpoints_completed) X(moves) X(take_overs) X(datagrams_in) X(datagrams_out) X(bytes_out) X(pieces_in) X(pieces_unused)
 	struct Counts {
 #define X(n) uint64_t n = 0;
 		NODE_COUNTS(X)
@@ -149,16 +150,32 @@ public:
 	const Evidence &evidence() const { return peers.ev; }
 	const Roster &roster() const { return peers.roster; }	// who is where, as it has it
 	int32_t guest_on(int32_t x) const { return graph.guest_on(x); }	// ... the shard it takes node x to be on, off its home (-1: none)
-	uint64_t held_bytes() const;	// of the values it holds whole and of what comes in pieces
+	// the bytes of the values it holds whole, of what comes in pieces, and of what waits to be written to its logs
+	uint64_t held_bytes() const;
+	// ... the steps of which a value waits to be written, of all its logs
+	int steps_unwritten() const
+	{
+		int out = 0;
+		for (const auto &[id, log] : logs.all())
+			out += log.steps_unwritten(INT32_MAX);
+		return out;
+	}
+	// ... whether a lane's next step waits for the storage alone
+	bool held_back(int k) const
+	{
+		const std::optional<Run> &run = lanes_[(size_t)k].run;
+		return run && run->work.kv.cache != NONE && !run->work.kv.step && run->work.kv.held_back == run->work.kv.cache + 1;
+	}
 	// What a node holds of the protocol's at most, item by item, as a node's budget counts it (planning/budget.h), of
 	// all its lanes (Terms::lanes), each with room of its own, so that no request drops a value or waits for another's.
 	// Each part says its own most, beside what it keeps; here they are added up. They follow from the layout, the
 	// group's terms, the timetable, a step's most tokens, the bytes a token of each kind of value is and the largest
 	// checkpoint's, not from a model: the planning gives the model's
 	struct HeldMost {
-		RequestValues values;		// the requests' values, kept and in flight (request_values_most)
+		RequestValues values;		// the requests' values, kept, in flight and not yet written (request_values_most)
 		uint64_t checkpoints = 0;	// the checkpoints in memory (checkpoints_held_most)
-		// What it makes for others (Give::made_most, of each lane; Give::ranges_most) and what waits for its link up
+		// What it makes for others (Give::made_most, of each lane; Give::ranges_most), what it read of its logs for them
+		// (LogsExchange::held_most), and what waits for its link up
 		// (Uplink::outbox_most), a window of each node that asks it a step's values at once: its stage's other P - 1
 		// and the next stage's P, and a puller of its weights or a checkpoint. (A piece that waits shares its value's
 		// bytes: the window's bytes are reckoned for the values no longer held otherwise, which stay until their

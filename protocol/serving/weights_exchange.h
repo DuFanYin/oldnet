@@ -28,7 +28,7 @@ struct WeightsExchange final : Owner {
 	NodeStorage &store;
 	Values read{ true };	// the ranges read of its storage for others, held while they are asked for
 
-	Reading reading() const override { return Reading{ -1, &no_told, terms.request.retention_steps }; }
+	Reading reading() const override { return Reading{ -1, &no_told }; }
 	uint64_t held_bytes() const override { return in.held_bytes() + read.bytes(); }
 	bool holds(const Name &n) const override { return res.holds(n); }	// (its storage)
 	Values::Bytes to_give(const Name &n) const override { return read.share(n); }

@@ -10,10 +10,8 @@ from experiments.run import faults, stage_of
 from experiments.run.measure import (
     budget_of,
     counts_of,
-    in_flight_of,
     memory_from_tsv,
     memory_lines,
-    node_in_flight,
     shard_events,
 )
 
@@ -191,20 +189,6 @@ def let_go(left):
                              for i, lanes, kv, written in left["held"]))
 
 
-def in_flight(d, logs, counts):
-    """what the nodes took in flight against the budget's (budget.txt, planning/budget.h): every node's budget
-    lines must say the budget's steps_in_flight and retention_steps (the protocol computes no step further ahead:
-    protocol/node.h); (lines, ok), nothing for a run whose files do not say"""
-    b = Path(d) / "budget.txt"
-    want = in_flight_of(b.read_text()) if b.exists() else None
-    if want is None:
-        return [], True
-    other = sorted(i for i, log in logs.items() if any(x != want for x in node_in_flight(log)))
-    line = (f"  in flight by the budget: steps_in_flight {want[0]}, retention_steps {want[1]}; nodes that took "
-            f"otherwise: {fmt_list(other) if other else 'none'}")
-    return [line], not other
-
-
 def write_counts(d, counts):
     """counts.tsv: every node's last counts, a column a name, in the order the nodes wrote them"""
     names = list(dict.fromkeys(n for c in counts.values() for n in c))
@@ -217,8 +201,7 @@ def write_counts(d, counts):
 def report(a, d, prompts, want, seen):
     """The summary's report lines and the verdict: every request's tokens against the reference, no node
     WRONG, none ended by itself, every fault happened, each recomputation the first of its request since a fault
-    (faults.judged()), nothing held of the requests once they are done (let_go()), every node in flight as the budget
-    says (in_flight()); then the memory, what the nodes sent and pulled, a token's time, the shards fetched and loaded,
+    (faults.judged()), nothing held of the requests once they are done (let_go()); then the memory, what the nodes sent and pulled, a token's time, the shards fetched and loaded,
     the noise. From the run directory d's files and seen (what run() saw, as seen.json keeps it). Returns ok, the lines
     and every node's counts."""
     from emulator.noise import noise_lines
@@ -289,9 +272,6 @@ def report(a, d, prompts, want, seen):
         # longer asked (a copy, or one that crossed a later answer)
         lines.append(f"  the protocol, all nodes: datagrams in {tot['datagrams_in']}, out {tot['datagrams_out']} "
                      f"({tot['bytes_out'] / 1e6:.1f} MB); pieces in {tot['pieces_in']}, unused {tot['pieces_unused']}")
-    flight, flight_ok = in_flight(d, logs, counts)
-    ok = ok and flight_ok
-    lines += flight
     lines += step_times(counts, a.stages, a.P, a.slept)
     lines += core_lines(counts, a.emulate)
     lines += device_time(counts, seen.get("took"), a.slept)

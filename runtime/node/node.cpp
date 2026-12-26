@@ -134,10 +134,10 @@ std::string budget_line(const planning::NodeBudget &n, const planning::Budget &b
 	auto mib = [](uint64_t x) { return x / 1048576.0; };
 	const std::string s = std::format("budget of stage {} (layers {}-{}): weights {:.2f}, KV cache {:.2f}, values kept {:.2f}, in flight {:.2f}, graphs {:.2f}, "
 		 "network {:.2f}, checkpoints {:.2f}, serving {:.2f}, pulled {:.2f}, scratch {:.2f}, fixed {:.2f}, page tables {:.2f}: running {:.2f}; "
-		 "loading {:.2f} (load buffers {:.2f}); peak {:.2f} MiB; steps_in_flight {}, retention_steps {}",
+		 "loading {:.2f} (load buffers {:.2f}); peak {:.2f} MiB",
 		 n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_caches), mib(n.values_kept), mib(n.values_in_flight),
 		 mib(n.graphs), mib(n.network), mib(n.checkpoints), mib(n.serving), mib(n.pulled), mib(n.stage.scratch), mib(planning::fixed_running), mib(n.pages()),
-		 mib(n.running()), mib(n.loading()), mib(n.stage.load_bytes()), mib(n.peak()), b.steps_in_flight, b.retention_steps);
+		 mib(n.running()), mib(n.loading()), mib(n.stage.load_bytes()), mib(n.peak()));
 	if (!b.memory)
 		return s + " (the plan says no memory: nothing refused)";
 	return s + std::format(" of {:.2f}", mib(b.memory));

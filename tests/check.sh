@@ -32,9 +32,8 @@
 #             it, byte for byte
 #   --model:  model_check, the model against llama.cpp's reference outputs, bit for bit (a few minutes)
 #   --local:  four runs of the runtime's processes on this host (local-a to -d), each giving the
-#             reference's tokens; local-a's nodes with the least memory one step in flight fits (--node-mem
-#             fits:1), each taking that from the plan and stage 0 keeping to it; in local-d shard 0's nodes
-#             die and so do those that would go to it holding the tables, so a node without them goes, and a
+#             reference's tokens; local-a's nodes with the least memory the plan fits (--node-mem fits); in local-d
+#             shard 0's nodes die and so do those that would go to it holding the tables, so a node without them goes, and a
 #             node's log must say it read the tables' rows from the nodes that hold them (11 nodes, 6 killed: the
 #             five that live on are one a shard and one more, which can be spared and takes the coordinator's role; one
 #             request);
@@ -302,7 +301,7 @@ local_run() {
 }
 if [ $local -eq 1 ]; then
 	two="--prompt p0 --prompt long0:150"
-	local_run local-a "" "$two" --replication 2 --node-mem fits:1
+	local_run local-a "" "$two" --replication 2 --node-mem fits
 	local_run local-b "" "$two" --replication 2 --fault kill:1@2 --fault restart:1@6 --fault stop:5@3-5
 	local_run local-c "" "$two" --nodes 9 --fault kill:1@2 --storage-mbs 200
 	# local-d moves a node to shard 0, which it pulls of the one node left that holds it: a shard of 2 x 2 is 5 GB, which

@@ -30,21 +30,9 @@ inline constexpr double failure_timeout_ms = 4000;
 // The poll period. From 73 ms, what an answer takes, to a quarter of the timeout, with which an ask kept is said again
 // three times before it goes. The most: the least work, and the three times are the margin against loss
 inline constexpr double poll_ms = 1000;
-// The steps in flight. A prompt's pipeline is full with a step on each of the 20 stages and those the low watermark is
-// behind by: 3 s at the most, of 0.72 s a chunk on a stage, 24. Measured there (321 nodes, a prompt of 30 chunks): the
-// first token after 35.5 s, 41.3 s with 16; 28 would gain 2% more and take four of the steps kept
-inline constexpr int steps_in_flight = 24;
-// The steps kept. From 1 to those back to the completed checkpoint (18). 7: a node paused as long as the timeout lets
-// it (3.95 s) comes up by computing, at the fastest the low watermark goes (0.57 s a step computed again, 0.72 s a
-// chunk), and a KV cache taken of another node has come (1.5 s at the longest context). With one node a shard there
-// is no other to take one of, and the 24 and the 7 are what a node of 200 MiB holds there; where it holds fewer the
-// plan gives the steps in flight first, and a node left behind takes a KV cache of the shard's other node. What fewer
-// kept cost: a shard lost past an attempt's first 7 steps is recomputed from the checkpoint by all, where the node
-// moved onto it would have computed alone up to the 16th (a pause 1 to 7 s longer, of 40-token requests on 22 nodes)
-inline constexpr int retention_steps = 7;
 // The checkpoint interval. A checkpoint adds 0.39 s to a request at a short context and 1.4 s at 1024 positions
 // (measured; by the two, 2.4 s at the longest), of a token's 7 s; a recomputation computes half an interval again on
-// average, 0.57 s a step (measured, with 16 steps in flight and with 24). From 2, with which one is completed before
+// average, 0.57 s a step (measured). From 2, with which one is completed before
 // the next, to 43, whose steps take as long again as the rest of the pause. 16: of the worlds from no fault at all
 // to a recomputation every 20 tokens, at any context, none has an interval that costs 0.15 s a token (2%) less; 32
 // costs 0.32 s more than the best with a recomputation every 20 tokens, 8 costs 0.29 s more with none
@@ -58,8 +46,6 @@ struct Settings {
 	double ask_again_ms = 50;	// a value still missing is asked of another node after this long (derive_times)
 	double up_mbit = 20;		// the node's link up, Mbit/s: what it gives leaves no faster (derive_times: the network's)
 	double down_mbit = 100;		// ... and down: what it takes of several nodes at once comes no faster (derive_times)
-	int retention_steps = chosen::retention_steps;	// K: a value of step i is kept while i > the low watermark - K
-	int steps_in_flight = chosen::steps_in_flight;	// a node computes step i only while i <= the low watermark + this
 	int chunk_len = 8;		// tokens in a chunk of a prompt
 	int n_ctx = 2048;		// positions a node's KV cache holds: a longer request is not taken
 	int checkpoint_every = chosen::checkpoint_every;	// checkpoints at the prompt's last step and every this many steps after (0: none)
@@ -93,12 +79,9 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 
 // ---- the four parts a node is given
 
-// A request's terms: how what a node says of the request is read (what it still holds, what it will make), so that
-// every node goes by the same for one request. A lane's: the group's, copied as a request is admitted into the lane,
-// and read of the lane alone
+// A request's terms: what is the same of one request on every node (where its checkpoints are). A lane's: the group's,
+// copied as a request is admitted into the lane, and read of the lane alone
 struct RequestTerms {
-	int retention_steps = chosen::retention_steps;	// K: a value of step i is kept while i > the low watermark - K
-	int steps_in_flight = chosen::steps_in_flight;	// J: a node computes step i only while i <= the low watermark + J
 	int checkpoint_every = chosen::checkpoint_every;	// E: checkpoints at the prompt's last step and every E steps after (0: none)
 };
 

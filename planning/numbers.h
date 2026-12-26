@@ -1,11 +1,11 @@
 // The numbers a group goes by that a person chooses (protocol/base/settings.h: the failure timeout, the poll period, the
-// checkpoint interval, the steps in flight and kept), against the conditions the group runs in (the layout, the link,
+// checkpoint interval), against the conditions the group runs in (the layout, the link,
 // the device, the model's times): the range the conditions leave each, what follows of the numbers chosen (the outage and
 // the pause that take no node as absent, the pause after a shard is lost), and whether each is within its range. Nothing
 // here chooses a number. A number out of its range either fails a premise of the rules with no fault at all (a timeout
 // so short that a node alive is taken as absent by loss alone; a poll period shorter than an answer takes), and a group
 // is not to run so; or it only costs (a timeout longer than a replacement takes, checkpoints closer than one is
-// completed in, fewer steps kept than a KV cache of the longest context takes to come).
+// completed in).
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -42,7 +42,6 @@ struct Conditions {
 struct Chosen {
 	double timeout_s = 0, poll_s = 0;
 	int checkpoint_every = 0;	// 0: no checkpoints
-	int in_flight = 0, kept = 0;
 };
 
 struct Range {
@@ -60,9 +59,6 @@ struct Numbers {
 					// round with every ask taken; most: what replacing a node takes (no less than the least)
 	Range poll_s;			// least: an answer's time; most: two of them are over in the timeout a node listens through before
 					// it may take the coordinator's role
-	Range in_flight;		// most: a pipeline is full
-	Range kept;			// least: a KV cache of the longest context taken of another node comes in time (fewer,
-					// a node left behind there does not catch up); most: back to the completed checkpoint
 	Range checkpoint_every;		// least: one is completed before the next is taken (closer, those between are taken and
 					// never completed); most: the steps since the completed one take no longer to compute
 					// again than the rest of the pause
@@ -75,7 +71,7 @@ struct Numbers {
 	double find_s = 0;		// from a shard's last node lost to the coordinator's decision, on average
 	double give_s = 0;		// a giver's link up busy with a checkpoint's copies, the steps' values first
 	double complete_s = 0;		// from a checkpoint step's end to the checkpoint completed, at most
-	double recompute_step_s = 0;	// a step computed again
+	double recompute_step_s = 0;	// a step computed again: the steps go as a pipeline, as fast as its slowest stage
 	double pause_least_s = 0;	// the pause after a shard is lost, from the fault to the next token, its replacement's storage
 					// holding the shard: with nothing since the completed checkpoint
 	double pause_most_s = 0;	// ... with a whole interval since it (no checkpoints: not said, 0)

@@ -95,29 +95,17 @@ TEST(datagram_round_trip)
 	d.sections.resize(1);
 	d.sections[0].rec.made.assign(made_most, Made{ 299, 8, 9 });
 	stored.clear();
-	RequestTerms terms;	// 16 steps in flight and a checkpoint every 16: 4 + 1 steps stored, of 6 shards each
-	terms.steps_in_flight = terms.checkpoint_every = 16;
+	RequestTerms terms;	// six steps stored, of 6 shards each
 	for (int c = stored_steps_most(layout, terms); c > 0; c--)
 		for (int32_t q = 300; q <= 300 + layout.store; q++)
 			stored.emplace_back(q, 8 * c);
-	CHECK(stored.size() == stored_most(layout, terms) && stored.size() == 30);
+	CHECK(stored.size() == stored_most(layout, terms) && stored.size() == 36);
 	d.piece = piece_at(part_name(r1, 300, 41, 12), std::vector<char>(5000, 'x'), 0);
 	CHECK(d.piece->bytes.size() == piece_bytes && encode(d, group).size() <= datagram_bytes);
 	CHECK(decode(encode(d, group), group, back) && back == d);
 	Datagram head = d;
 	head.piece.reset();
 	CHECK(header_size(head) <= header_most && header_size(head) == encode(d, group).size() - piece_bytes);
-	// ... whatever the terms: checkpoints a step apart with many steps in flight, a record tells of as many as fit
-	const RequestTerms close{ 16, 32, 1 };
-	CHECK(stored_steps_most(layout, close) == 16 && stored_bytes_of((size_t)layout.store + 1, 16) <= stored_room && stored_bytes_of((size_t)layout.store + 1, 17) > stored_room);
-	stored.clear();
-	for (int c = stored_steps_most(layout, close); c > 0; c--)
-		for (int32_t q = 300; q <= 300 + layout.store; q++)
-			stored.emplace_back(q, c);
-	head = d;
-	head.piece.reset();
-	CHECK(stored.size() == stored_most(layout, close) && header_size(head) <= header_most && encode(d, group).size() <= datagram_bytes);
-	CHECK(decode(encode(d, group), group, back) && back == d);
 	// ... and whatever its storage holds besides the layout's, every shard there may be, and lacks of its tables: the
 	// checkpoints told are fewer
 	d.self.storage = besides(31, { 0, shards_most - 1 }, 3);
@@ -286,19 +274,18 @@ TEST(datagram_group)
 	Layout tables = layout;
 	tables.table_stages = { 0, 7 };
 	other(tables, terms, times);
-	for (int k = 0; k < 13; k++) {
+	for (int k = 0; k < 11; k++) {
 		Terms t = terms;
-		int *of[] = { &t.lanes, &t.n_ctx, &t.order_asked, &t.requesters_heard, &t.attempts_most, &t.request.retention_steps, &t.request.steps_in_flight,
-			      &t.request.checkpoint_every };
-		if (k < 8)
+		int *of[] = { &t.lanes, &t.n_ctx, &t.order_asked, &t.requesters_heard, &t.attempts_most, &t.request.checkpoint_every };
+		if (k < 6)
 			*of[k] += 1;
-		else if (k == 8)
+		else if (k == 6)
 			t.range_bytes *= 2;
-		else if (k == 9)
+		else if (k == 7)
 			t.link.trip_ns += 1;
-		else if (k == 10)
+		else if (k == 8)
 			t.link.up_mbit = 20.5;
-		else if (k == 11)
+		else if (k == 9)
 			t.allreduce_slices = false;	// the two optimizations every node judges alike
 		else
 			t.checkpoint_copies = false;

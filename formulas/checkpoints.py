@@ -4,7 +4,7 @@ copies a step     n_c = sum over the shards of n_q, n_q the nodes of its home's 
 t_give            a giver's link up busy with its copies, the steps' values first (the plan's)
 t_complete        lambda + t_give + 2 B / R + F / 2 + T (the plan's)
 computed again    n <= E - 1 + ceil(t_complete / t_token)
-a step again      t_re = max(the slowest stage's step, (the stages' steps and lambda) / J) (the plan's)
+a step again      t_re = the slowest stage's step: the steps go as a pipeline (the plan's)
 the interval      at the least: given and heard of before the next; at the most: its steps again no longer than
                   the rest of the pause (the plan's)
 """
@@ -38,7 +38,7 @@ def main():
     facts.say("give_s", f"{n['give_s']:.1f}")
     facts.say("complete_s", f"{n['complete_s']:.1f}")
     facts.say("again_most_steps", f"{n['E'] - 1 + math.ceil(n['complete_s'] / c['token_s']):.0f}")
-    facts.say("recompute_step_s", f"{n['recompute_step_s']:.2f}", f"the plan's, J {p.in_flight}")
+    facts.say("recompute_step_s", f"{n['recompute_step_s']:.2f}", "the plan's")
     facts.say("E_range", f"{n['E_least']:.0f}-{n['E_most']:.0f}")
 
 

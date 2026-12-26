@@ -352,7 +352,7 @@ uint32_t group_identity(const Layout &l, const Terms &t, const Timing &times)
 	memcpy(&up, &t.link.up_mbit, sizeof up);
 	memcpy(&down, &t.link.down_mbit, sizeof down);
 	for (uint64_t v : { (uint64_t)t.lanes, (uint64_t)t.n_ctx, t.range_bytes, (uint64_t)t.order_asked, (uint64_t)t.requesters_heard, (uint64_t)t.attempts_most,
-			    t.link.trip_ns, up, down, (uint64_t)t.request.retention_steps, (uint64_t)t.request.steps_in_flight, (uint64_t)t.request.checkpoint_every,
+			    t.link.trip_ns, up, down, (uint64_t)t.request.checkpoint_every,
 			    (uint64_t)t.allreduce_slices, (uint64_t)t.checkpoint_copies, times.poll, times.timeout })
 		mix(v);
 	// the model's shape: which values there are, and how many bytes each all-reduce and each shard's weights are

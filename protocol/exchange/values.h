@@ -41,7 +41,7 @@ public:
 	// next (the tables' rows: taken to make a step, or read for who asked)
 	enum class Kept : uint8_t {
 		run,	// the request and its tokens: as long as the run
-		step,	// a step's, made or taken to make it: by the retention, on the node's own record
+		step,	// a step's, made or taken to make it: until the step is done (Lane::memory_goes)
 		asked,	// made or read for others, and a snapshot whole: while it is asked for, by the time
 	};
 	using Bytes = std::shared_ptr<const std::vector<char>>;
@@ -52,8 +52,8 @@ public:
 		const std::vector<char> &bytes() const { return *shared; }
 	};
 	// A run's values grow with the request, a token a step, and none goes while the run is; the others go in time, and
-	// are as many as the steps kept take. They are held apart, so that what may go is gone through without what stays
-	// (drop, that_go): by its name alone, a value is among the one or the others
+	// are as many as the steps under way take. They are held apart, so that what may go is gone through without what
+	// stays (drop, that_go): by its name alone, a value is among the one or the others
 	static bool of_run(const Name &n) { return n.kind == Kind::request || n.kind == Kind::token; }
 
 	// notes: it says which names it came to hold or dropped (changed), to an owner that takes the list each time

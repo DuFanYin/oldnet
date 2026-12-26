@@ -64,11 +64,6 @@ bool Lane::next(const Outside &o, std::optional<Name> &rows_lacked)
 	return compute_step(rows_lacked);		// MakePart, Finish
 }
 
-bool Lane::goes_on() const
-{
-	return host.graph.goes_on(host.res.shard, run->work.attempt, run->work.kv.cache, told, terms.retention_steps);
-}
-
 LaneRecord Lane::record() const
 {
 	if (!run)
@@ -82,8 +77,8 @@ LaneRecord Lane::record() const
 }
 
 // What the record says of its work in the lane: the attempt, its KV cache, the step it computes, how far its stage's log
-// is put, and what it made with the KV caches it let go of. By these alone a step's value is held by the record (Graph::holds), and by the same it
-// is kept (retain)
+// is put, and what it made with the KV caches it let go of. By these alone a step's value is held by the record
+// (Graph::holds): each is in one of its logs, or is of the step it computes
 LaneRecord Lane::work_record() const
 {
 	LaneRecord r;
@@ -92,9 +87,7 @@ LaneRecord Lane::work_record() const
 	r.cache = w.kv.cache;
 	r.since = w.kv.since;
 	r.log_to = log_to();
-	for (const Made &m : w.made)
-		if (m.upto > kept_after(told, terms.retention_steps))
-			r.made.push_back(m);
+	r.made = w.made;
 	if (w.kv.step) {
 		r.step = w.kv.step->i;
 		r.round = w.kv.step->round;
@@ -147,14 +140,14 @@ std::vector<Need> Lane::needs(const Outside &o) const
 	}
 	// the all-reduces of the step it computes (Graph::recipe), the one it waits at and those ahead of it: each part is
 	// given once it is made, and the handoff of the stage before was on its way before the step began. The step is
-	// stopped for the one it waits at; the others hold nothing up yet. However far the low watermark is past the step:
-	// what a step takes is in the logs of the nodes that made or took it, and is asked of them
+	// stopped for the one it waits at; the others hold nothing up yet. However far the others are past the step: what
+	// a step takes is in the logs of the nodes that made or took it, and is asked of them
 	if (work.kv.step)
 		for (const Round &a : work.kv.step->recipe.rounds)
 			round(work.kv.step->i, a, work.kv.step->waiting == (int)a.round ? HoldsUp::stopped : HoldsUp::not_yet);
 	// what its next steps take of the stage before: what each begins with, the handoff that stage ends it with, its
 	// rows. With no step computed, it is stopped for what the next one begins with
-	for (int32_t i = work.kv.cache + 1; i <= work.kv.cache + steps_asked_ahead && i < run.steps.L() && i <= told.watermark + terms.steps_in_flight; i++) {
+	for (int32_t i = work.kv.cache + 1; i <= work.kv.cache + steps_asked_ahead && i < run.steps.L(); i++) {
 		if (work.kv.step && work.kv.step->i >= i)
 			continue;
 		const Recipe r = recipe(i);
@@ -196,6 +189,20 @@ bool Lane::of_log(const Name &n) const
 	return takes && logged(host.layout, q, n) && host.logs.holder(n) != nullptr;
 }
 
+// ---- what its storage has not written yet
+
+int Lane::steps_unwritten(int32_t before) const
+{
+	const auto of_a_lane = [&](const RequestId &r) { return std::any_of(host.lanes.begin(), host.lanes.end(), [&](const Lane &l) { return l.run && l.run->id.request == r; }); };
+	int out = 0;
+	for (const auto &[id, log] : host.logs.all())
+		if (id == LogId{ run->id.request, stage() })
+			out += log.steps_unwritten(before);
+		else if (id.request == run->id.request || !of_a_lane(id.request))
+			out += log.steps_unwritten(INT32_MAX);
+	return out;
+}
+
 // ---- its log filled of its stage's nodes
 
 // (not its rows: no record says a log holds rows, Graph::holds, and they are asked of who reads the tables, step by
@@ -221,7 +228,8 @@ std::vector<Name> Lane::fill(const Outside &o) const
 	// the steps its own next steps ask for (needs): none while it computes none
 	const int32_t asked_to = host.res.loaded == q && cache != NONE ? cache + steps_asked_ahead : EMPTY;
 	const int32_t from = run->filled.stage == stage() ? run->filled.from : 0;
-	const int32_t to = std::min({ o.log_heard, run->steps.L() - 1, from + host.terms.link.givers_at_once() - 1 });
+	const int at_once = host.terms.link.givers_at_once() - steps_unwritten(0);
+	const int32_t to = std::min({ o.log_heard, run->steps.L() - 1, from + at_once - 1 });
 	for (int32_t i = std::max(from, asked_to + 1); i <= to; i++)
 		for (const Name &n : log_takes(recipe(i)))
 			if (!host.logs.holder(n))
@@ -306,14 +314,12 @@ bool Lane::follow()
 }
 
 // Its KV cache goes (it leaves the shard, takes the coordinator's role, follows an attempt, or the compute side lost
-// it). What it made with it stays (the spec's Assign leaves a node its values: ValuesFollowing), and from here its
-// record tells it apart (LaneRecord::made): the latest first, those wholly out of the retention gone, made_most at most
+// it). What it made with it stays, in its log of the stage (the spec's Assign leaves a node its values:
+// ValuesFollowing), and from here its record tells it apart (LaneRecord::made): the latest first, made_most at most
 void Lane::drop_kv_cache()
 {
 	Work &work = run->work;
 	if (work.kv.cache != NONE && work.kv.cache > work.kv.since) {
-		const int32_t lo = kept_after(told, terms.retention_steps);
-		std::erase_if(work.made, [&](const Made &m) { return m.upto <= lo; });
 		made_then(work.made, Made{ host.res.shard, work.kv.since, work.kv.cache });
 		if (work.made.size() > made_most)
 			work.made.resize(made_most);
@@ -414,10 +420,12 @@ LogTo Lane::log_to() const
 	Log *log = host.logs.find(LogId{ run->id.request, host.layout.stage(q) });
 	if (!log)
 		return {};
+	// (a step's rows by what the storage holds now, not as the weights were loaded: tables that came since are read
+	// there, and what the storage has is not logged besides)
 	return log->to(q, [&](int32_t i) -> std::optional<std::vector<Name>> {
 		if (i >= run->steps.L())
 			return std::nullopt;
-		return logged_of(host.layout, q, recipe(i));
+		return logged_of(host.layout, q, host.graph.recipe(run->id.request, run->steps, q, host.id, host.res.said(), i));
 	});
 }
 
@@ -465,55 +473,35 @@ bool Lane::rows_tokens(int g, int32_t i, std::vector<int32_t> &out, std::vector<
 	return ok;
 }
 
-// Retains: a step's values go once they are kept no more (Graph::kept, at its own place); a snapshot it holds whole,
-// once it is for nothing (snapshot_needed: by its state as it is, so each time); and of its checkpoints in the storage,
-// those before the completed one, but the attempt's start
+// Retains: a step's value goes from its memory once no step to come takes or makes it (memory_goes); a snapshot it
+// holds whole, once it is for nothing (snapshot_needed: by its state as it is, so each time); and of its checkpoints in
+// the storage, those before the completed one, but the attempt's start
 void Lane::retain(const Outside &o)
 {
-	// On another shard than its values were last gone through on: what it holds of them that the log of this shard's
-	// stage is to hold came to hand for that stage as the node came onto the shard, and is put to that log as a value
-	// that comes is (put), before any of it goes: else a step that takes one finds it in memory, and its log never has it
-	if (run->retained && run->retained->shard != host.res.shard && on_shard(o))
-		for (const auto &[n, h] : run->values.that_go())
-			if (h.kept == Values::Kept::step)
-				log(n);
-	const int32_t lo = kept_after(told, terms.retention_steps), since = run->work.kv.since, cache = run->work.kv.cache;
-	const LaneRecord rec = work_record();
 	Values &values = run->values;
 	// a step's: whether one goes follows from these and from which values are held, so they are gone through when one
 	// of those is other than the last time
-	const auto step_goes = [&](const Name &n, const Values::Held &h) { return memory_goes(o, rec, n, h); };
-	if (run->retained != Run::Retained{ lo, host.res.shard, since, cache, rec.log_to, values.count(), o.asked_changed })
+	const auto by = [&] { return Run::Retained{ host.res.shard, run->work.kv.cache, values.count(), o.asked_changed }; };
+	const auto step_goes = [&](const Name &n, const Values::Held &h) { return memory_goes(o, n, h); };
+	if (run->retained != by())
 		values.drop(step_goes);
 	else if (host.verify && std::any_of(values.that_go().begin(), values.that_go().end(), [&](const auto &kv) { return step_goes(kv.first, kv.second); })) {
 		host.net.log(std::format("node {}: lane {}: a step's value it holds was to go", host.id, k));
 		std::abort();
 	}
-	run->retained = Run::Retained{ lo, host.res.shard, since, cache, rec.log_to, values.count(), o.asked_changed };
+	run->retained = by();
 	run->snapshots.drop([&](const Name &n, const Values::Held &h) { return !snapshot_needed(o, n, h); });
 	run->cps.keep(told.completed, told.attempt.start, host.store);
 }
 
-// what its record says it holds, as it is now: the judgment another node makes of that record, not one of its own
-bool Lane::says(const Outside &o, const LaneRecord &rec, const Name &n) const
+bool Lane::memory_goes(const Outside &o, const Name &n, const Values::Held &h) const
 {
-	Self self;
-	self.shard = host.res.shard;
-	self.role = o.role;
-	return host.graph.holds(self, rec, told, terms.retention_steps, n);
-}
-
-bool Lane::memory_goes(const Outside &o, const LaneRecord &rec, const Name &n, const Values::Held &h) const
-{
-	const auto holds = [&](const Name &m) { return held(m) != nullptr; };
 	if (h.kept != Values::Kept::step)
 		return false;
-	// What it asks for now stays until it is used, however far the low watermark is past its step (a node asks for what
-	// it takes whatever the low watermark: needs). Of what a step of its own takes, Graph::kept says; and what a part
-	// it is to make for one that asked is made of, which it took of that one, until the part is made
+	// what a part of the head it is to make for one that asked is made of, which it took of that one, until it is made
 	if (n.kind == Kind::handed && n.at == host.graph.LAST() && std::find(o.heads_asked.begin(), o.heads_asked.end(), n.step) != o.heads_asked.end())
 		return false;
-	return !host.graph.kept(n, kept_after(told, terms.retention_steps), host.res.shard, run->work.kv.cache, holds, [&](const Name &m) { return says(o, rec, m); });
+	return !host.graph.kept(n, host.res.shard, run->work.kv.cache, [&](const Name &m) { return held(m) != nullptr; });
 }
 
 // (the compute side answers by an input of its own: no stop goes by between two settlings unseen)
@@ -594,7 +582,7 @@ bool Lane::compute_step(std::optional<Name> &rows_lacked)
 	if (work.kv.step || work.kv.snapshotting || host.res.loaded != host.res.shard || host.res.loading >= 0)
 		return false;
 	const int32_t i = work.kv.cache + 1;
-	if (i >= run->steps.L() || i > told.watermark + terms.steps_in_flight)
+	if (i >= run->steps.L())
 		return false;
 	StepJob job;
 	Recipe r = recipe(i);
@@ -603,6 +591,14 @@ bool Lane::compute_step(std::optional<Name> &rows_lacked)
 			rows_lacked = r.rows;
 		return false;
 	}
+	// its storage is behind: the step begins once what the steps before it gave is written but for the last one's
+	if (steps_unwritten(i) >= steps_unwritten_most) {
+		if (work.kv.held_back != i)
+			host.steps_held_back++;
+		work.kv.held_back = i;
+		return false;
+	}
+	work.kv.held_back = NONE;
 	work.kv.step.emplace();
 	work.kv.step->i = i;
 	work.kv.step->recipe = std::move(r);
@@ -784,19 +780,27 @@ bool Lane::resume_sliced(const Round &a)
 
 // ---- what the runs hold at most
 
+RequestValues step_values(const Layout &layout, int tokens, const ValueBytes &b)
+{
+	const uint64_t C = (uint64_t)std::max(tokens, 1), layer = (uint64_t)std::max(b.allreduces, 0);
+	const uint64_t handoff = layout.G > 1 && layout.P > 1 ? b.handoff : 0;
+	RequestValues v;
+	// its all-reduces' sums; its input from the stage before and what it hands on; the stage before's handoff sum and its
+	// own partial sum of its handoff, which the next stage sums; the rows it reads; the token
+	v.kept_layer = C * b.sums + layer * value_held;
+	v.kept_ple = C * b.ple_sum + value_held;
+	v.kept = C * (2 * b.hand + 2 * handoff + b.rows) + 4 + 6 * value_held;
+	return v;
+}
+
 RequestValues request_values_most(const Layout &layout, const Terms &t, int tokens, const ValueBytes &b)
 {
-	// the steps whose values it keeps: from the low watermark less retention_steps to steps_in_flight past it (Lane::retain,
-	// Lane::compute_step), each a chunk of C tokens at most
-	const uint64_t C = (uint64_t)std::max(tokens, 1), steps = (uint64_t)std::max(t.request.retention_steps + t.request.steps_in_flight, 1);
-	const uint64_t P = (uint64_t)layout.P, layer = (uint64_t)std::max(b.allreduces, 0);
+	const uint64_t steps = (uint64_t)steps_held_most(t.link);	// each a chunk of C tokens at most
+	const uint64_t C = (uint64_t)std::max(tokens, 1), P = (uint64_t)layout.P, layer = (uint64_t)std::max(b.allreduces, 0);
 	const uint64_t handoff = layout.G > 1 && P > 1 ? b.handoff : 0;
-	RequestValues v;
-	// kept, each step: its all-reduces' sums; its input from the stage before and what it hands on; the stage before's
-	// handoff sum and its own partial sum of its handoff, which the next stage sums; the rows it reads; the token
-	v.kept_layer = steps * (C * b.sums + layer * value_held);
-	v.kept_ple = steps * (C * b.ple_sum + value_held);
-	v.kept = steps * (C * (2 * b.hand + 2 * handoff + b.rows) + 4 + 6 * value_held);
+	RequestValues v = step_values(layout, tokens, b);
+	for (uint64_t *x : { &v.kept_layer, &v.kept_ple, &v.kept })
+		*x *= steps;
 	// in flight, the step it computes: its own partial sum of each all-reduce, kept until its KV cache is past the step
 	// (each no larger than its sum); of the all-reduce under way, the others' partial sums (or the stage before's P of
 	// its handoff) as they come, and in slices those of its slice and the others' slices of the sum; the head's bests.
@@ -806,7 +810,9 @@ RequestValues request_values_most(const Layout &layout, const Terms &t, int toke
 	if (P > 1)
 		v.flight += std::max((P - 1) * C * b.partial_most, P * C * handoff) + 2 * C * b.partial_most + 3 * P * (value_held + piece_bytes);
 	v.flight += 2 * (uint64_t)layout.S * 8 + 2 * (value_held + piece_bytes);
-	for (uint64_t *x : { &v.kept_layer, &v.kept_ple, &v.kept, &v.flight_layer, &v.flight_ple, &v.flight })
+	// as long as the run: the request, as it came and read; a token a position, as it came and read
+	v.run = (uint64_t)t.n_ctx * (2 * sizeof(int32_t) + sizeof(int32_t) + value_held + token_held) + 2 * value_held;
+	for (uint64_t *x : { &v.kept_layer, &v.kept_ple, &v.kept, &v.flight_layer, &v.flight_ple, &v.flight, &v.run })
 		*x *= (uint64_t)t.lanes;
 	return v;
 }

@@ -74,7 +74,7 @@ bool RunExchange::makes_on_demand(const Name &n) const
 // it is to have a value it lacks: it makes or reads it for who asks, or makes it as it goes on (by its own record)
 bool RunExchange::will_have(const Name &n) const
 {
-	return makes_on_demand(n) || lane.host.graph.makes(lane.host.id, self, lane.rec, lane.told, lane.terms.retention_steps, n);
+	return makes_on_demand(n) || lane.host.graph.makes(lane.host.id, self, lane.rec, lane.told, n);
 }
 
 Give::WillHave RunExchange::will_have_by() const

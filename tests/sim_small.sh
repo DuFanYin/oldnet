@@ -85,12 +85,12 @@ batch() {
 	job start10 request "$S --n-gen 6 --start 10"
 	job prompt40 request "$S --n-gen 4 --start 10 --prompt 40"
 	job nofault request "$S --n-gen 40 --verbose"
-	# a node restarted with one step's values kept and no checkpoint: left behind its shard's other node
-	job behind request "$S --n-gen 40 --set checkpoint_every=0 --set retention_steps=1 --fault restart:4@10-11 --seconds 300 --verbose"
+	# a node restarted, no checkpoint: left behind its shard's other node
+	job behind request "$S --n-gen 40 --set checkpoint_every=0 --fault restart:4@10-11 --seconds 300 --verbose"
 	# ... and then the fewest nodes a request can end with (19 nodes: two a shard and one more): a node of every other
 	# shard killed, then the coordinator's; ten are left, one a shard and the node left behind beside its shard's other
-	job edge request "--stages 3 --P 3 --replication 2 --spares 1 --store 3 --n-gen 60 --set checkpoint_every=0 --set retention_steps=1 --fault restart:4@10-11 --fault kill:9-12,14-17@30 --fault kill:18@45 --seconds 300 --verbose"
-	job shard-lost request "$S --n-gen 40 --set retention_steps=2 --fault kill:4@10 --fault kill:13@10 --verbose"
+	job edge request "--stages 3 --P 3 --replication 2 --spares 1 --store 3 --n-gen 60 --set checkpoint_every=0 --fault restart:4@10-11 --fault kill:9-12,14-17@30 --fault kill:18@45 --seconds 300 --verbose"
+	job shard-lost request "$S --n-gen 40 --fault kill:4@10 --fault kill:13@10 --verbose"
 	job cut request "$S --n-gen 40 --fault cut:0-8,13@10-36 --verbose"
 	job chain2 request "--stages 2 $C"
 	job chain3 request "--stages 3 $C"

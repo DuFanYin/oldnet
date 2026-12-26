@@ -44,7 +44,7 @@ TEST(faults_aimed_at_each_moment)
 // whom a fault is of, as it falls: the others on the moment's shard; who stores what the node that left goes to; one of them
 TEST(faults_aimed_at_mates_and_holders)
 {
-	Run r({ "--set", "retention_steps=2", "--fault", "kill:4,13@10", "--fault", "kill:mates@after-leave+0.2", "--fault", "restart:holder@after-leave+0.3-0.5" });
+	Run r({ "--fault", "kill:4,13@10", "--fault", "kill:mates@after-leave+0.2", "--fault", "restart:holder@after-leave+0.3-0.5" });
 	r.until(30);
 	const std::vector<Seen> left = r.of("after-leave");
 	CHECK(!left.empty());
@@ -99,15 +99,15 @@ TEST(faults_a_device_frozen)
 	CHECK(frozen.sim->running(4) && frozen.sim->requester_of(1)->done());
 }
 
-// A read of a node's storage that fails (unread). Two stages of one shard, two nodes each (0, 4 and 1, 3), a step's
-// values kept in memory: node 3, of stage 1, starts again at 12 s, its log shorter than node 1's, and asks node 1 for
+// A read of a node's storage that fails (unread). Two stages of one shard, two nodes each (0, 4 and 1, 3):
+// node 3, of stage 1, starts again at 12 s, its log shorter than node 1's, and asks node 1 for
 // what the steps past it take, which node 1 reads of its log for it. Node 1's first read fails: its storage is
 // emptied and its process started again at once, as after a wipe, and it pulls its shard of node 3; the request is
 // done all the same. Its log is filled of node 3's meanwhile: of what it made itself it holds none, with no weights to
 // make it. Until a log is read for another nothing comes of the fault
 TEST(faults_a_read_that_fails)
 {
-	Run r({ "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--load-ms", "200", "--n-gen", "40", "--set", "retention_steps=1",
+	Run r({ "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--load-ms", "200", "--n-gen", "40",
 		"--set", "checkpoint_every=0", "--fault", "restart:3@8-12", "--fault", "unread:1@8" });
 	const SimulatedNode &node = r.sim->nodes[1];
 	const auto logged = [&](int stage) {	// the values its log holds that this stage hands on

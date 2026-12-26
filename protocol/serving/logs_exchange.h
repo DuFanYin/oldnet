@@ -21,14 +21,15 @@
 namespace protocol {
 
 struct LogsExchange final : Owner {
-	LogsExchange(Logs &logs, const Graph &graph, const Terms &terms, NodeStorage &store) : logs(logs), graph(graph), terms(terms), store(store) {}
+	LogsExchange(Logs &logs, const Graph &graph, const Terms &terms, const Timing &times, NodeStorage &store) : logs(logs), graph(graph), terms(terms), times(times), store(store) {}
 	Logs &logs;
 	const Graph &graph;
 	const Terms &terms;
+	const Timing &times;
 	NodeStorage &store;
 	Values read{ true };	// the values read of its storage for others, held while they are asked for
 
-	Reading reading() const override { return Reading{ -1, &no_told, terms.request.retention_steps }; }
+	Reading reading() const override { return Reading{ -1, &no_told }; }
 	uint64_t held_bytes() const override { return read.bytes(); }
 	bool holds(const Name &n) const override { return read.held(n) != nullptr; }
 	Values::Bytes to_give(const Name &n) const override { return read.share(n); }
@@ -43,7 +44,17 @@ struct LogsExchange final : Owner {
 		w.stored = logs.losses();
 		return w;
 	}
-	void make();	// the values asked of it, read of its storage (a slice: the whole it is cut of)
+	// The values asked of it, read of its storage (a slice: the whole it is cut of), those asked first the first. As much
+	// is held for others at once as so many windows of a value (Timing::window), and one read more is begun while less
+	// is: what is asked besides waits, whoever asks and however many. A value goes held_for after it was last asked for
+	// (asked again, it is read again), which is several of its asker's asks; in that long a link up sends less than those
+	// windows, so it is never left idle for want of a value read
+	static constexpr int windows_held = 4, reads_most = 4;
+	uint64_t held_for() const { return times.quiet_after(terms.link); }
+	void make();
+	// ... the most held, as a node's budget counts it (Node::held_most): the windows, and the values read as less than
+	// that was held, each no larger than a step's largest (of `tokens` tokens)
+	static uint64_t held_most(const Terms &t, const Timing &times, int tokens, const ValueBytes &b);
 	// ... and one is read whole, or was not: it, and each slice of it asked for
 	void read_done(const Name &n, bool ok, std::vector<char> &&data, uint64_t now);
 
@@ -59,6 +70,9 @@ struct LogsExchange final : Owner {
 private:
 	const std::vector<Want> none;
 	std::multimap<Name, Name> made_of;	// by the value being read: what is made of it for who asked, itself or a slice of it
+	std::vector<Name> waiting;	// asked for and not being read, in the order they were asked first
+	int wholes_read() const;	// how many values are being read
+	uint64_t looked_at = 0;		// Give::jobs_changed as `waiting` was last made to be them
 };
 
 }	// namespace protocol

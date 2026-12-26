@@ -1,8 +1,8 @@
 #!/bin/bash
 # tests/sim_outputs.sh [-P N] <simulate> <out dir>: the simulation's 14 standard outputs, the runs whose output
 # must not change in a change that keeps the protocol's behaviour (byte for byte): the suite, seven random sets,
-# three runs with every node's log, a request to the end of the context (2048 positions, the checkpoints and the
-# values kept as by default), two on the target layout with the model's profile (641 nodes, a quarter of them killed at
+# three runs with every node's log, a request to the end of the context (2048 positions, the checkpoints as
+# by default), two on the target layout with the model's profile (641 nodes, a quarter of them killed at
 # random; 961, half). The last three also count the protocol's own work: past 10% of a device's core on average, or
 # an input's work grown a quarter from the first eighth of the tokens to the last, they fail (its lines, protocol-cost
 # ..., are the host's, not the run's: compared without them). N runs at once (6 unless given); the two large ones take

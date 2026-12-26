@@ -108,9 +108,10 @@ void Oracle::after(int n, const NodeSays &before)
 				judge(request, t0.attempt);
 			attempt_begun(n, request, t.attempt.number, start_gone(n, t, before.asking_since[(size_t)l]));
 		}
-		// (its log: the steps its record came past since the last time, all of them when it may be another log's)
-		if (!(r == r0) || t.watermark != t0.watermark || t.admission != t0.admission)
-			says_true(n, l, t.admission == t0.admission && self.shard == before.self.shard ? r0.log_to + 1 : 0);
+		// (of the steps its record says its log is put through and it made, those it came past since the last time, all
+		// of them when it may be of another log or KV cache)
+		if (!(r == r0) || t.admission != t0.admission)
+			says_true(n, l, t.admission == t0.admission && self.shard == before.self.shard ? r0 : LaneRecord{});
 		if (r.cache > r0.cache && t.live() && sim.env.layout.last_stage(self.shard))
 			if (const uint32_t request = sim.env.request_no(t.request()); r.cache == sim.env.refs.at(request).steps.L() - 1)
 				made.emplace(request, sim.env.queue.now);
@@ -209,16 +210,21 @@ void Oracle::judge(uint32_t request, const Attempt &ended)
 }
 
 // Node n says it holds v, of its lane's request (Graph::holds, which every node and the coordinator go by), and has it
-// neither in its memory nor, a value of its stage's log, put to its storage (written or not)
+// neither in its memory nor in a log of the request in its storage, of whatever stage (written or not): what it gives
+// (Node::asked_of)
 void Oracle::said_held(int n, int lane, const Name &v)
 {
 	const SimulatedNode &nd = sim.nodes[(size_t)n];
 	const Node &k = *nd.machine.node;
 	const Told &t = k.told(lane);
 	const Self &self = k.self();
-	const LogId log{ t.request(), self.shard >= 0 ? sim.env.layout.stage(self.shard) : -1 };
-	if (graph.holds(self, k.record(lane), t, sim.env.set.retention_steps, v) && !k.has(lane, v) &&
-	    !(self.shard >= 0 && logged(sim.env.layout, self.shard, v) && nd.store.log_value(log, v, true)))
+	const auto logs = [&] {
+		for (int g = 0; g < sim.env.layout.G; g++)
+			if (nd.store.log_value(LogId{ t.request(), g }, v, true))
+				return true;
+		return false;
+	};
+	if (graph.holds(self, k.record(lane), t, v) && !k.has(lane, v) && !logs())
 		untrue.push_back(std::format("at {:.3f} node {} (shard {}, request {}) says it has {}, and has not", sim.env.queue.now / 1e9, n, self.shard,
 					     sim.env.request_no(t.request()), v.str()));
 }
@@ -244,11 +250,12 @@ void Oracle::log_true(int n, int lane, bool parts, int32_t from, int32_t to)
 			if ((v.kind == Kind::part) == parts && !sim.nodes[(size_t)n].store.log_value(LogId{ t.request(), sim.env.layout.stage(self.shard) }, v, true))
 }
 
-// Does node n have what its record says? Of the values of the steps it says it made and of the step it computes (what
-// its stage hands on and its part of the head's all-reduce too), those there are, the tokens, the request, the
-// checkpoints its storage has written; and its stage's log from step log_from on (those before were looked at as its
-// record came past them, and are again in their turn: second)
-void Oracle::says_true(int n, int lane, int32_t log_from)
+// Does node n have what its record says? Of the values of the steps it says it made, with the KV cache it has and with
+// those it let go of, and of the step it computes (what its stage hands on and its part of the head's all-reduce too),
+// those there are, the tokens, the request, the checkpoints its storage has written; and its stage's log. Of the steps
+// made and logged, those past what its record said when this was last looked at (seen; none: a record of nothing): those
+// before were looked at as its record came past them, and a log only grows (it is looked at again in its turn: second)
+void Oracle::says_true(int n, int lane, const LaneRecord &seen)
 {
 	const SimulatedNode &nd = sim.nodes[(size_t)n];
 	const Node &k = *nd.machine.node;
@@ -258,7 +265,6 @@ void Oracle::says_true(int n, int lane, int32_t log_from)
 	if (!t.live() || untrue.size() > 20)
 		return;
 	const RequestId &id = t.request();
-	const int K = sim.env.set.retention_steps;
 	auto check = [&](const Name &v) { said_held(n, lane, v); };
 	check(request_name(id));
 	const int32_t first = sim.env.refs.at(sim.env.request_no(id)).steps.M() - 1;	// the prompt's steps before give none
@@ -270,7 +276,6 @@ void Oracle::says_true(int n, int lane, int32_t log_from)
 	if (self.shard < 0)
 		return;
 	const RequestSteps &steps = sim.env.refs.at(sim.env.request_no(id)).steps;
-	log_true(n, lane, log_from, r.log_to);
 	log_true(n, lane, false, seen.log_to.shared + 1, r.log_to.shared);
 	log_true(n, lane, true, seen.log_to.parts + 1, r.log_to.parts);
 	// what it says of its stage's log says nothing of another stage's: the values of that step there, on the shard of its rank
@@ -280,33 +285,39 @@ void Oracle::says_true(int n, int lane, int32_t log_from)
 			if (const int32_t q = g * layout.P + layout.rank(self.shard); g != layout.stage(self.shard))
 				for (const Name &v : logged_of(layout, q, graph.recipe(id, steps, q, n, self.storage, to)))
 					check(v);
-	if (r.cache == NONE)
-		return;
-	// of a step, by its recipe (Graph::recipe): the sums it waits at and its own parts of them, and what it gives besides
-	auto step = [&](int32_t i) {
-		const Recipe rc = graph.recipe(id, steps, self.shard, n, self.storage, i);
+	// of a step on shard q, by its recipe (Graph::recipe): the sums it waits at and its own parts of them, and what it
+	// gives besides
+	auto step = [&](int32_t q, int32_t i) {
+		const Recipe rc = graph.recipe(id, steps, q, n, self.storage, i);
 		for (const Round &a : rc.rounds) {
 			check(a.sum);
 			for (const Name &p : a.parts)
-				if (p.at == self.shard)
+				if (p.at == q)
 					check(p);
 		}
 		for (const Name &v : rc.gives)
 			check(v);
 	};
-	for (int32_t i = std::max({ r.since + 1, kept_after(t, K), 0 }); i <= r.cache; i++) {
-		step(i);
+	if (r.made != seen.made)
+		for (const Made &m : r.made)
+			for (int32_t i = std::max(m.since + 1, 0); i <= m.upto; i++)
+				step(m.shard, i);
+	if (r.cache == NONE)
+		return;
+	const bool same = seen.attempt == r.attempt && seen.since == r.since && seen.cache != NONE;
+	for (int32_t i = std::max((same ? seen.cache : r.since) + 1, 0); i <= r.cache; i++) {
+		step(self.shard, i);
 		if (i >= first)
 			check(token_name(id, i));
 	}
 	if (r.step != NONE)
-		step(r.step);
+		step(self.shard, r.step);
 }
 
 // Is node n idle with all it takes for a step of some request? It computes on its shard, begins no step, waits for
 // nothing it asked of its compute side between two steps (a KV cache being copied, or a snapshot copied and not yet
-// given to it: until it has the bytes it is still making the snapshot, and begins no step), may go so far
-// (steps_in_flight), stays on its shard, and its memory has the step's input
+// given to it: until it has the bytes it is still making the snapshot, and begins no step), stays on its shard, and its
+// memory has the step's input
 void Oracle::idling(int n)
 {
 	const SimulatedNode &nd = sim.nodes[(size_t)n];
@@ -323,7 +334,7 @@ void Oracle::idling(int n)
 			continue;
 		const RequestSteps &steps = sim.env.refs.at(request).steps;
 		const int32_t i = r.cache + 1;
-		if (i >= steps.L() || i > t.watermark + sim.env.set.steps_in_flight)
+		if (i >= steps.L() || k.held_back(l))	// (its storage is behind: the step waits for that alone)
 			continue;
 		const OffLayout loaded = nd.as_loaded();	// (as its own steps go by it: Residence::as_loaded)
 		const Recipe rc = graph.recipe(t.request(), steps, q, n, loaded, i);

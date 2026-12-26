@@ -362,7 +362,7 @@ bool Sources::holds(int32_t x, const Entry &e, const Name &n, const Reading &rd)
 		return t && t->request() == n.request && (n.kind == Kind::request || (n.kind == Kind::token && n.step < t->collected));
 	}
 	const LaneRecord *r = rd.held_by(peers.ev, x, e, now);
-	return r && graph.holds(e.self, *r, *rd.told, rd.retention, n);
+	return r && graph.holds(e.self, *r, *rd.told, n);
 }
 
 Whom Sources::whom_anew(const Want &w, Asked &a, const Reading &rd, uint32_t turn) const
@@ -477,8 +477,7 @@ bool Sources::makes(int32_t x, const Entry &e, const Name &n, const Reading &rd,
 {
 	if (!layout.is_node(x))
 		return false;
-	const int K = rd.retention;
-	auto by = [&](const LaneRecord &r, const Told &told) { return soon ? graph.makes_soon(x, e.self, r, told, K, n) : graph.makes(x, e.self, r, told, K, n); };
+	auto by = [&](const LaneRecord &r, const Told &told) { return soon ? graph.makes_soon(x, e.self, r, told, n) : graph.makes(x, e.self, r, told, n); };
 	if (n.kind == Kind::rows)	// made by the layout alone
 		return by(at_start, Told{});
 	const LaneRecord *r = rd.made_by(peers.ev, x, now);	// (of no lane: as one at a request's start)
@@ -578,7 +577,7 @@ bool Sources::gone(const Want &w, const Reading &rd, uint64_t since, int32_t *by
 		const Entry &e = peers.ev.seen.at(x);
 		if (layout.is_requester(x))
 			return holds(x, e, n, rd);
-		if (graph.holds(e.self, h->rec, *rd.told, rd.retention, n))	// (by its answer, fresh or not)
+		if (graph.holds(e.self, h->rec, *rd.told, n))	// (by its answer, fresh or not)
 			return true;
 		if (h->rec.attempt != rd.told->attempt)
 			return true;	// (it says nothing of this attempt yet)

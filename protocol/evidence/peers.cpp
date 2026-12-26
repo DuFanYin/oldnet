@@ -71,7 +71,7 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back, in
 			if (c.lanes >> k & 1) {
 				const std::optional<LaneRecord> after = believed(k);
 				const std::optional<LaneRecord> &was = before[k];
-				changed.push_back(Changed{ d.from, (int)k, was && after ? graph.steps_other(*was, *after, *lanes[k].told, lanes[k].terms->retention_steps) : Steps::all() });
+				changed.push_back(Changed{ d.from, (int)k, was && after ? graph.steps_other(*was, *after, *lanes[k].told) : Steps::all() });
 			}
 	// one taken as absent answers, its process the same: the network was cut, and those judged absent meanwhile may
 	// be there too (one whose timeout had run out while that node still answered was not judged by the cut, and

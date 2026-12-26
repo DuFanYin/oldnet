@@ -318,13 +318,13 @@ Candidates Graph::candidates(const Name &n) const
 	return { &none_, -1 };
 }
 
-bool Graph::made(const Self &s, const LaneRecord &r, const Told &told, int K, int g, int32_t i, int32_t q) const
+bool Graph::made(const Self &s, const LaneRecord &r, const Told &told, int g, int32_t i, int32_t q) const
 {
-	if (r.attempt != told.attempt || i <= kept_after(told, K))
+	if (r.attempt != told.attempt)
 		return false;
 	const auto on = [&](int32_t p) { return p >= 0 && p < layout.S && layout.stage(p) == g && (q < 0 || p == q); };
 	const bool again = r.cache != NONE && i > r.since && i <= r.cache;	// made with the KV cache it has
-	if (again)	// ... and what it made of the step before, on a shard of another stage, it keeps no more (kept)
+	if (again)	// (what it made of the step before, on a shard of another stage, its record says no more of)
 		return !s.role && on(s.shard);
 	const Made *m = made_with(r.made, i);
 	return m && on(m->shard);
@@ -332,8 +332,6 @@ bool Graph::made(const Self &s, const LaneRecord &r, const Told &told, int K, in
 
 bool Graph::of_step(const Name &n, int32_t q) const
 {
-	if (n.kind == Kind::handed && n.at == LAST())
-		return true;
 	if (q < 0 || q >= layout.S)
 		return false;
 	const int g = layout.stage(q);
@@ -364,12 +362,7 @@ bool Graph::given_by_step(const Name &n, int32_t q) const
 	}
 }
 
-bool Graph::under_way(const LaneRecord &r, const Told &told, int K, int32_t i) const
-{
-	return r.attempt == told.attempt && r.step == i && i > kept_after(told, K);
-}
-
-bool Graph::makes(int32_t from, const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const
+bool Graph::makes(int32_t from, const Self &s, const LaneRecord &r, const Told &told, const Name &n) const
 {
 	switch (n.kind) {
 	case Kind::rows:
@@ -382,7 +375,7 @@ bool Graph::makes(int32_t from, const Self &s, const LaneRecord &r, const Told &
 		break;
 	default: break;
 	}
-	if (!can_progress(s, r, told, K))
+	if (!can_progress(s))
 		return false;
 	// its shard's KV cache as it has it next between two steps, where it packs it for a node of its shard that asks:
 	// after the step it computes, or the one it has with no step begun (with the next one begun, that one is to be
@@ -414,17 +407,17 @@ bool Graph::to_make(int32_t from, const Self &s, const LaneRecord &r, const Told
 	return !s.role && !stuck && makes_on(made_on(n), s.shard) && (n.step > works_from(r, told) || (starts && after_start(n, told)));
 }
 
-bool Graph::makes_soon(int32_t from, const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const
+bool Graph::makes_soon(int32_t from, const Self &s, const LaneRecord &r, const Told &told, const Name &n) const
 {
-	if (!makes(from, s, r, told, K, n))
+	if (!makes(from, s, r, told, n))
 		return false;
 	return made_when_asked(n) || n.step <= works_from(r, told) + steps_asked_ahead;
 }
 
-Steps Graph::steps_other(const LaneRecord &a, const LaneRecord &b, const Told &told, int K) const
+Steps Graph::steps_other(const LaneRecord &a, const LaneRecord &b, const Told &told) const
 {
-	const int32_t wa = works_from(a, told), wb = works_from(b, told), lo = kept_after(told, K);
-	if (a.attempt != b.attempt || (a.cache == NONE) != (b.cache == NONE) || (wa >= lo) != (wb >= lo) || a.made != b.made || a.packed != b.packed)
+	const int32_t wa = works_from(a, told), wb = works_from(b, told);
+	if (a.attempt != b.attempt || (a.cache == NONE) != (b.cache == NONE) || a.made != b.made || a.packed != b.packed)
 		return Steps::all();
 	Steps s;
 	const auto moved = [&](int32_t x, int32_t y) { s.add(std::min(x, y) + 1, std::max(x, y)); };	// (none where they are the same)
@@ -443,25 +436,25 @@ Steps Graph::steps_other(const LaneRecord &a, const LaneRecord &b, const Told &t
 	return s;
 }
 
-bool Graph::holds(const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const
+bool Graph::holds(const Self &s, const LaneRecord &r, const Told &told, const Name &n) const
 {
 	if (s.shard >= 0 && s.shard < layout.S && n.kind != Kind::rows && n.step <= (n.kind == Kind::part ? r.log_to.parts : r.log_to.shared) &&
 	    logged(layout, s.shard, unsliced(n)))
 		return true;
 	switch (n.kind) {
 	case Kind::request: return r.prompt;
-	case Kind::token: return n.step < r.tokens || made(s, r, told, K, made_on(n).stage, n.step);
+	case Kind::token: return n.step < r.tokens || made(s, r, told, made_on(n).stage, n.step);
 	case Kind::handed:	// once the step is made; of the step it computes, once it is (the head waits for it while it goes on)
-		return made(s, r, told, K, made_on(n).stage, n.step) || (s.shard >= 0 && layout.stage(s.shard) == n.at && under_way(r, told, K, n.step) && r.handed);
+		return made(s, r, told, made_on(n).stage, n.step) || (s.shard >= 0 && layout.stage(s.shard) == n.at && under_way(r, told, n.step) && r.handed);
 	case Kind::part:	// the handoff's once the step is made; an all-reduce's while its step goes on (the head's: of a shard
 				// of the last stage; one of another stage is made when asked for, and no record says it)
 		if (n.round == handoff_round)
-			return made(s, r, told, K, made_on(n).stage, n.step, n.at);
-		return s.shard == n.at && under_way(r, told, K, n.step) && r.round >= n.round;
+			return made(s, r, told, made_on(n).stage, n.step, n.at);
+		return s.shard == n.at && under_way(r, told, n.step) && r.round >= n.round;
 	case Kind::sum:		// once the step is made; an all-reduce's of its own stage once its step is past it (past them all,
 				// once what the stage hands on is made)
-		return made(s, r, told, K, made_on(n).stage, n.step) ||
-		       (n.round < handoff_round && s.shard >= 0 && layout.stage(s.shard) == n.at && under_way(r, told, K, n.step) && (r.round > n.round || r.handed));
+		return made(s, r, told, made_on(n).stage, n.step) ||
+		       (n.round < handoff_round && s.shard >= 0 && layout.stage(s.shard) == n.at && under_way(r, told, n.step) && (r.round > n.round || r.handed));
 	case Kind::snapshot:	// in its storage, a checkpoint; or whole in its memory, its shard's
 		return std::find(r.stored.begin(), r.stored.end(), std::pair<int32_t, int32_t>{ n.at, n.step }) != r.stored.end() ||
 		       (s.shard == n.at && r.packed == n.step);

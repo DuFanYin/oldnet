@@ -207,13 +207,13 @@ TEST(graph_makes_soon)
 {
 	const Graph g(layout, terms_on(layout));
 	const Told told = told_of();
-	const Says near = on(0, 4), far = on(0, 1);	// (the low watermark is 4: one working from step 1 is within retention)
-	CHECK(g.makes(0, near.self, near.lane, told, 16, handed_name(r1, 0, 6)) && g.makes_soon(0, near.self, near.lane, told, 16, handed_name(r1, 0, 6)));
-	CHECK(g.makes(0, near.self, near.lane, told, 16, handed_name(r1, 0, 7)) && !g.makes_soon(0, near.self, near.lane, told, 16, handed_name(r1, 0, 7)));
-	CHECK(g.makes(0, far.self, far.lane, told, 16, handed_name(r1, 0, 6)) && !g.makes_soon(0, far.self, far.lane, told, 16, handed_name(r1, 0, 6)));
-	CHECK(g.makes_soon(0, far.self, far.lane, told, 16, handed_name(r1, 0, 3)) && !g.makes_soon(0, far.self, far.lane, told, 16, handed_name(r1, 1, 3)));
+	const Says near = on(0, 4), far = on(0, 1);
+	CHECK(g.makes(0, near.self, near.lane, told, handed_name(r1, 0, 6)) && g.makes_soon(0, near.self, near.lane, told, handed_name(r1, 0, 6)));
+	CHECK(g.makes(0, near.self, near.lane, told, handed_name(r1, 0, 7)) && !g.makes_soon(0, near.self, near.lane, told, handed_name(r1, 0, 7)));
+	CHECK(g.makes(0, far.self, far.lane, told, handed_name(r1, 0, 6)) && !g.makes_soon(0, far.self, far.lane, told, handed_name(r1, 0, 6)));
+	CHECK(g.makes_soon(0, far.self, far.lane, told, handed_name(r1, 0, 3)) && !g.makes_soon(0, far.self, far.lane, told, handed_name(r1, 1, 3)));
 	// what is made on demand: the head's part of a stage before the last, whatever step its maker works from
-	CHECK(g.makes_soon(0, far.self, far.lane, told, 16, part_name(r1, 0, head_round, 9)));
+	CHECK(g.makes_soon(0, far.self, far.lane, told, part_name(r1, 0, head_round, 9)));
 }
 
 // the node an asker takes a value of: the one at its own place on the shard that makes it for it, so that the askers
@@ -249,80 +249,79 @@ TEST(graph_counterpart)
 }
 
 // what a node holds by its record: of an all-reduce, its own part from when it made it until its step is done, the sum
-// once it is past it; what its step made, within retention
+// once it is past it; what its step made, however long ago: it is in its log
 TEST(graph_holds)
 {
 	const Graph g(layout, terms_on(layout));
 	const Told t = told_of();
 	const Says r = on(1, 4, 5, 3);	// shard 1, step 5 past all-reduce 3
-	CHECK(g.holds(r.self, r.lane, t, 2, part_name(r1, 1, 3, 5)) && g.holds(r.self, r.lane, t, 2, part_name(r1, 1, 2, 5)));
-	CHECK(!g.holds(r.self, r.lane, t, 2, part_name(r1, 1, 4, 5)) && !g.holds(r.self, r.lane, t, 2, part_name(r1, 1, 3, 6)) && !g.holds(r.self, r.lane, t, 2, part_name(r1, 0, 3, 5)));
-	CHECK(g.holds(r.self, r.lane, t, 2, slice_name(part_name(r1, 1, 3, 5), 0)));
-	CHECK(g.holds(r.self, r.lane, t, 2, sum_name(r1, 0, 2, 5)) && !g.holds(r.self, r.lane, t, 2, sum_name(r1, 0, 3, 5)));	// past 2, not 3
+	CHECK(g.holds(r.self, r.lane, t, part_name(r1, 1, 3, 5)) && g.holds(r.self, r.lane, t, part_name(r1, 1, 2, 5)));
+	CHECK(!g.holds(r.self, r.lane, t, part_name(r1, 1, 4, 5)) && !g.holds(r.self, r.lane, t, part_name(r1, 1, 3, 6)) && !g.holds(r.self, r.lane, t, part_name(r1, 0, 3, 5)));
+	CHECK(g.holds(r.self, r.lane, t, slice_name(part_name(r1, 1, 3, 5), 0)));
+	CHECK(g.holds(r.self, r.lane, t, sum_name(r1, 0, 2, 5)) && !g.holds(r.self, r.lane, t, sum_name(r1, 0, 3, 5)));	// past 2, not 3
 	// another attempt's: nothing
 	Told later = t;
 	later.attempt = Attempt{ 2, EMPTY };
-	CHECK(!g.holds(r.self, r.lane, later, 2, part_name(r1, 1, 3, 5)) && !g.holds(r.self, r.lane, later, 2, sum_name(r1, 0, 2, 5)));
-	// the steps it made: within retention (the low watermark 4, two kept: after step 2), from after its since
-	CHECK(g.holds(r.self, r.lane, t, 2, handed_name(r1, 0, 4)) && g.holds(r.self, r.lane, t, 2, handed_name(r1, 0, 3)) && !g.holds(r.self, r.lane, t, 2, handed_name(r1, 0, 2)));
-	CHECK(!g.holds(r.self, r.lane, t, 2, handed_name(r1, 0, 5)) && !g.holds(r.self, r.lane, t, 2, handed_name(r1, 1, 4)));
-	CHECK(g.holds(r.self, r.lane, t, 2, sum_name(r1, 0, 9, 4)) && g.holds(r.self, r.lane, t, 2, part_name(r1, 1, handoff_round, 4)));
-	CHECK(!g.holds(r.self, r.lane, t, 2, part_name(r1, 1, handoff_round, 5)) && !g.holds(r.self, r.lane, t, 2, part_name(r1, 0, handoff_round, 4)));
+	CHECK(!g.holds(r.self, r.lane, later, part_name(r1, 1, 3, 5)) && !g.holds(r.self, r.lane, later, sum_name(r1, 0, 2, 5)));
+	// the steps it made: from after its since
+	CHECK(g.holds(r.self, r.lane, t, handed_name(r1, 0, 4)) && g.holds(r.self, r.lane, t, handed_name(r1, 0, 0)));
+	CHECK(!g.holds(r.self, r.lane, t, handed_name(r1, 0, 5)) && !g.holds(r.self, r.lane, t, handed_name(r1, 1, 4)));
+	CHECK(g.holds(r.self, r.lane, t, sum_name(r1, 0, 9, 4)) && g.holds(r.self, r.lane, t, part_name(r1, 1, handoff_round, 4)));
+	CHECK(!g.holds(r.self, r.lane, t, part_name(r1, 1, handoff_round, 5)) && !g.holds(r.self, r.lane, t, part_name(r1, 0, handoff_round, 4)));
 	Says caught = r;
 	caught.lane.since = 3;	// its KV cache taken after step 3: it made step 4 alone
-	CHECK(g.holds(caught.self, caught.lane, t, 2, handed_name(r1, 0, 4)) && !g.holds(caught.self, caught.lane, t, 2, handed_name(r1, 0, 3)));
+	CHECK(g.holds(caught.self, caught.lane, t, handed_name(r1, 0, 4)) && !g.holds(caught.self, caught.lane, t, handed_name(r1, 0, 3)));
 	// of the step it computes: what its stage hands on, once its record says it is made; at the last stage its part of the
 	// head's all-reduce, once its record's last all-reduce is the head's
 	Says head = on(2, 4, 5, 3);
-	CHECK(!g.holds(head.self, head.lane, t, 2, handed_name(r1, 1, 5)) && !g.holds(head.self, head.lane, t, 2, part_name(r1, 2, head_round, 5)));
-	CHECK(!g.holds(head.self, head.lane, t, 2, sum_name(r1, 1, 3, 5)) && g.holds(head.self, head.lane, t, 2, sum_name(r1, 1, 2, 5)));
+	CHECK(!g.holds(head.self, head.lane, t, handed_name(r1, 1, 5)) && !g.holds(head.self, head.lane, t, part_name(r1, 2, head_round, 5)));
+	CHECK(!g.holds(head.self, head.lane, t, sum_name(r1, 1, 3, 5)) && g.holds(head.self, head.lane, t, sum_name(r1, 1, 2, 5)));
 	head.lane.handed = true;	// past every all-reduce of its stage: their sums too
-	CHECK(g.holds(head.self, head.lane, t, 2, sum_name(r1, 1, 3, 5)) && g.holds(head.self, head.lane, t, 2, sum_name(r1, 1, 9, 5)) && !g.holds(head.self, head.lane, t, 2, sum_name(r1, 1, 3, 6)));
-	CHECK(g.holds(head.self, head.lane, t, 2, handed_name(r1, 1, 5)) && !g.holds(head.self, head.lane, t, 2, handed_name(r1, 1, 6)) && !g.holds(head.self, head.lane, t, 2, handed_name(r1, 0, 5)));
-	CHECK(!g.holds(head.self, head.lane, t, 2, part_name(r1, 2, head_round, 5)) && !g.holds(head.self, head.lane, later, 2, handed_name(r1, 1, 5)));
+	CHECK(g.holds(head.self, head.lane, t, sum_name(r1, 1, 3, 5)) && g.holds(head.self, head.lane, t, sum_name(r1, 1, 9, 5)) && !g.holds(head.self, head.lane, t, sum_name(r1, 1, 3, 6)));
+	CHECK(g.holds(head.self, head.lane, t, handed_name(r1, 1, 5)) && !g.holds(head.self, head.lane, t, handed_name(r1, 1, 6)) && !g.holds(head.self, head.lane, t, handed_name(r1, 0, 5)));
+	CHECK(!g.holds(head.self, head.lane, t, part_name(r1, 2, head_round, 5)) && !g.holds(head.self, head.lane, later, handed_name(r1, 1, 5)));
 	head.lane.round = head_round;
-	CHECK(g.holds(head.self, head.lane, t, 2, part_name(r1, 2, head_round, 5)) && g.holds(head.self, head.lane, t, 2, part_name(r1, 2, 3, 5)) && g.holds(head.self, head.lane, t, 2, sum_name(r1, 1, 3, 5)));
-	CHECK(!g.holds(head.self, head.lane, t, 2, part_name(r1, 3, head_round, 5)) && !g.holds(head.self, head.lane, t, 2, part_name(r1, 2, handoff_round, 5)) && !g.holds(head.self, head.lane, t, 2, part_name(r1, 2, head_round, 6)));
+	CHECK(g.holds(head.self, head.lane, t, part_name(r1, 2, head_round, 5)) && g.holds(head.self, head.lane, t, part_name(r1, 2, 3, 5)) && g.holds(head.self, head.lane, t, sum_name(r1, 1, 3, 5)));
+	CHECK(!g.holds(head.self, head.lane, t, part_name(r1, 3, head_round, 5)) && !g.holds(head.self, head.lane, t, part_name(r1, 2, handoff_round, 5)) && !g.holds(head.self, head.lane, t, part_name(r1, 2, head_round, 6)));
 	// the handoff's sum: of the next stage, once it made the step
-	CHECK(g.holds(on(2, 4).self, on(2, 4).lane, t, 2, sum_name(r1, 0, handoff_round, 4)) && !g.holds(r.self, r.lane, t, 2, sum_name(r1, 0, handoff_round, 4)));
+	CHECK(g.holds(on(2, 4).self, on(2, 4).lane, t, sum_name(r1, 0, handoff_round, 4)) && !g.holds(r.self, r.lane, t, sum_name(r1, 0, handoff_round, 4)));
 	// tokens: those it has, and those its last stage's step made
 	Says tok = on(2, 4);
 	tok.lane.tokens = 2;
-	CHECK(g.holds(tok.self, tok.lane, t, 2, token_name(r1, 1)) && g.holds(tok.self, tok.lane, t, 2, token_name(r1, 4)) && !g.holds(tok.self, tok.lane, t, 2, token_name(r1, 5)));
+	CHECK(g.holds(tok.self, tok.lane, t, token_name(r1, 1)) && g.holds(tok.self, tok.lane, t, token_name(r1, 4)) && !g.holds(tok.self, tok.lane, t, token_name(r1, 5)));
 	// a snapshot: one its storage holds, a checkpoint, of whichever shard; one of its shard it holds whole in its memory;
 	// weights: none (a range is read of a storage when asked for: makes)
 	Says st = on(0, 4);
 	st.lane.stored = { { 0, 3 }, { 1, 3 } };
-	CHECK(g.holds(st.self, st.lane, t, 2, snapshot_name(r1, 0, 3)) && g.holds(st.self, st.lane, t, 2, snapshot_name(r1, 1, 3)) && !g.holds(st.self, st.lane, t, 2, snapshot_name(r1, 0, 4)));
+	CHECK(g.holds(st.self, st.lane, t, snapshot_name(r1, 0, 3)) && g.holds(st.self, st.lane, t, snapshot_name(r1, 1, 3)) && !g.holds(st.self, st.lane, t, snapshot_name(r1, 0, 4)));
 	st.lane.packed = 4;
-	CHECK(g.holds(st.self, st.lane, t, 2, snapshot_name(r1, 0, 4)) && !g.holds(st.self, st.lane, t, 2, snapshot_name(r1, 1, 4)) && !g.holds(st.self, st.lane, t, 2, snapshot_name(r1, 0, 5)));
-	CHECK(!g.holds(st.self, st.lane, t, 2, weights_name(0, 7)) && !g.holds(st.self, st.lane, t, 2, weights_name(1, 7)));
+	CHECK(g.holds(st.self, st.lane, t, snapshot_name(r1, 0, 4)) && !g.holds(st.self, st.lane, t, snapshot_name(r1, 1, 4)) && !g.holds(st.self, st.lane, t, snapshot_name(r1, 0, 5)));
+	CHECK(!g.holds(st.self, st.lane, t, weights_name(0, 7)) && !g.holds(st.self, st.lane, t, weights_name(1, 7)));
 	// the coordinator's role: no shard, nothing of it
 	Says role = on(-1, NONE);
 	role.self.role = true;
-	CHECK(!g.holds(role.self, role.lane, t, 2, handed_name(r1, 1, 4)) && !g.holds(role.self, role.lane, t, 2, part_name(r1, 3, 0, 5)));
+	CHECK(!g.holds(role.self, role.lane, t, handed_name(r1, 1, 4)) && !g.holds(role.self, role.lane, t, part_name(r1, 3, 0, 5)));
 	// What it made with a KV cache it let go of since, it holds still, wherever it is now: steps 2 to 4 on shard 1, and
-	// it is on shard 2 with no KV cache. Within retention, in the attempt; its part of the handoff, of the shard it made
-	// it on. Holding the coordinator's role, the same
+	// it is on shard 2 with no KV cache. In the attempt; its part of the handoff, of the shard it made it on. Holding the coordinator's role, the same
 	Says left = on(2, NONE);
 	left.lane.made = { Made{ 1, 1, 4 } };
-	CHECK(g.holds(left.self, left.lane, t, 2, handed_name(r1, 0, 4)) && g.holds(left.self, left.lane, t, 2, handed_name(r1, 0, 3)));
-	CHECK(!g.holds(left.self, left.lane, t, 2, handed_name(r1, 0, 2)) && !g.holds(left.self, left.lane, t, 2, handed_name(r1, 0, 5)) && !g.holds(left.self, left.lane, t, 2, handed_name(r1, 1, 4)));
-	CHECK(g.holds(left.self, left.lane, t, 2, part_name(r1, 1, handoff_round, 4)) && !g.holds(left.self, left.lane, t, 2, part_name(r1, 0, handoff_round, 4)));
-	CHECK(g.holds(left.self, left.lane, t, 2, sum_name(r1, 0, 9, 4)) && !g.holds(left.self, left.lane, later, 2, handed_name(r1, 0, 4)));
+	CHECK(g.holds(left.self, left.lane, t, handed_name(r1, 0, 4)) && g.holds(left.self, left.lane, t, handed_name(r1, 0, 2)));
+	CHECK(!g.holds(left.self, left.lane, t, handed_name(r1, 0, 1)) && !g.holds(left.self, left.lane, t, handed_name(r1, 0, 5)) && !g.holds(left.self, left.lane, t, handed_name(r1, 1, 4)));
+	CHECK(g.holds(left.self, left.lane, t, part_name(r1, 1, handoff_round, 4)) && !g.holds(left.self, left.lane, t, part_name(r1, 0, handoff_round, 4)));
+	CHECK(g.holds(left.self, left.lane, t, sum_name(r1, 0, 9, 4)) && !g.holds(left.self, left.lane, later, handed_name(r1, 0, 4)));
 	left.self.role = true;
-	CHECK(g.holds(left.self, left.lane, t, 2, handed_name(r1, 0, 4)) && !g.holds(left.self, left.lane, t, 2, handed_name(r1, 1, 4)));
-	// ... but of a step it has made again since, with the KV cache it has, on a shard of another stage: of a step a
-	// node keeps what one stage makes of it (Graph::kept)
+	CHECK(g.holds(left.self, left.lane, t, handed_name(r1, 0, 4)) && !g.holds(left.self, left.lane, t, handed_name(r1, 1, 4)));
+	// ... but of a step it has made again since, with the KV cache it has, on a shard of another stage: of a step its
+	// record says what one stage makes of it
 	Says again = on(2, 4);
 	again.lane.since = 3;
 	again.lane.made = { Made{ 1, 1, 4 } };
-	CHECK(g.holds(again.self, again.lane, t, 2, handed_name(r1, 0, 3)) && !g.holds(again.self, again.lane, t, 2, handed_name(r1, 0, 4)));
-	CHECK(g.holds(again.self, again.lane, t, 2, handed_name(r1, 1, 4)) && !g.holds(again.self, again.lane, t, 2, part_name(r1, 1, handoff_round, 4)));
+	CHECK(g.holds(again.self, again.lane, t, handed_name(r1, 0, 3)) && !g.holds(again.self, again.lane, t, handed_name(r1, 0, 4)));
+	CHECK(g.holds(again.self, again.lane, t, handed_name(r1, 1, 4)) && !g.holds(again.self, again.lane, t, part_name(r1, 1, handoff_round, 4)));
 }
 
-// what a node makes, by its record: one that can go on by computing (it works from no more than the retention before the
-// low watermark, its shard's weights loaded) makes the values of the steps after the one it works from, of its shard or
+// what a node makes, by its record: one that can go on by computing (it is on a shard, its weights loaded, however far
+// behind the others it is) makes the values of the steps after the one it works from, of its shard or
 // stage; a sum's slice only of its rank; its shard's KV cache as it has it next between two steps. On demand, whatever it works
 // from: the head's part of a stage before the last, the tables' rows, a shard's weights
 // What a node is yet to make, by what it says alone: it is where the value is made and has not come to its step.
@@ -341,7 +340,7 @@ TEST(graph_to_make)
 	Says behind = on(1, 1), unloaded = r, role = r;
 	unloaded.self.loaded = false;
 	role.self.role = true;
-	CHECK(!g.can_progress(behind.self, behind.lane, t, 2) && to_make(1, behind, part_name(r1, 1, 3, 5)) && to_make(1, behind, handed_name(r1, 0, 2)));
+	CHECK(!g.can_progress(unloaded.self) && to_make(1, behind, part_name(r1, 1, 3, 5)) && to_make(1, behind, handed_name(r1, 0, 2)));
 	CHECK(to_make(1, unloaded, part_name(r1, 1, 3, 5)) && !to_make(1, role, part_name(r1, 1, 3, 5)));
 	// one that follows another attempt works from this one's start: yet to make every step after it
 	Says other = r;
@@ -375,30 +374,27 @@ TEST(graph_makes)
 {
 	const Graph g(layout, terms_on(layout));
 	const Told t = told_of();	// the low watermark 4
-	const int K = 2;
-	auto makes = [&](int32_t x, const Says &s, const Name &n, const Told &told) { return g.makes(x, s.self, s.lane, told, K, n); };
+	auto makes = [&](int32_t x, const Says &s, const Name &n, const Told &told) { return g.makes(x, s.self, s.lane, told, n); };
 	const Says r = on(1, 4), last = on(3, 4);
 	CHECK(makes(1, r, part_name(r1, 1, 3, 5), t) && !makes(1, r, part_name(r1, 1, 3, 4), t) && !makes(1, r, part_name(r1, 0, 3, 5), t));
 	CHECK(makes(1, r, sum_name(r1, 0, 3, 5), t) && makes(1, r, slice_name(sum_name(r1, 0, 3, 5), 1), t) && !makes(1, r, slice_name(sum_name(r1, 0, 3, 5), 0), t));
 	CHECK(!makes(1, r, sum_name(r1, 0, handoff_round, 5), t) && makes(2, on(2, 4), sum_name(r1, 0, handoff_round, 5), t));
 	CHECK(makes(1, r, handed_name(r1, 0, 5), t) && !makes(1, r, handed_name(r1, 1, 5), t) && !makes(1, r, token_name(r1, 5), t));
 	CHECK(makes(3, last, token_name(r1, 5), t));
-	// one that can go on: within the retention of the low watermark, its weights loaded, not the coordinator's role
+	// one that can go on: its weights loaded, not the coordinator's role; one far behind the low watermark as any other,
+	// for what its next steps take is in the logs
 	Says behind = on(1, 1), unloaded = r, role = r;
 	unloaded.self.loaded = false;
 	role.self.role = true;
-	CHECK(g.can_progress(r.self, r.lane, t, K) && g.can_progress(on(1, 2).self, on(1, 2).lane, t, K));
-	CHECK(!g.can_progress(behind.self, behind.lane, t, K) && !g.can_progress(unloaded.self, unloaded.lane, t, K) && !g.can_progress(role.self, role.lane, t, K));
+	CHECK(g.can_progress(r.self) && g.can_progress(behind.self) && !g.can_progress(unloaded.self) && !g.can_progress(role.self));
+	CHECK(makes(1, behind, part_name(r1, 1, 3, 5), t) && makes(1, behind, handed_name(r1, 0, 5), t) && !makes(1, behind, handed_name(r1, 0, 1), t));
 	// ... one that cannot makes no step's value, though the step is after its KV cache: nothing is counted on from it
-	CHECK(!makes(1, behind, part_name(r1, 1, 3, 5), t) && !makes(1, behind, handed_name(r1, 0, 5), t) && !makes(1, unloaded, part_name(r1, 1, 3, 5), t));
+	CHECK(!makes(1, unloaded, part_name(r1, 1, 3, 5), t) && !makes(1, role, part_name(r1, 1, 3, 5), t));
 	// one that follows another attempt, or has no KV cache, works from the attempt's start, which it will take
 	Says other = r, none_yet = on(1, NONE);
 	other.lane.attempt = Attempt{ 0, EMPTY };
-	Told early = t;
-	early.watermark = 1;
 	CHECK(works_from(r.lane, t) == 4 && works_from(other.lane, t) == EMPTY && works_from(none_yet.lane, t) == EMPTY);
-	CHECK(!makes(1, other, part_name(r1, 1, 3, 5), t) && !makes(1, none_yet, part_name(r1, 1, 3, 5), t));	// the start, out of the retention
-	CHECK(makes(1, other, part_name(r1, 1, 3, 0), early) && makes(1, none_yet, part_name(r1, 1, 3, 5), early));
+	CHECK(makes(1, other, part_name(r1, 1, 3, 0), t) && makes(1, none_yet, part_name(r1, 1, 3, 5), t));
 	// the head's part of a stage before the last: of the head's input, with no KV cache, whatever the node works from
 	CHECK(makes(1, r, part_name(r1, 1, head_round, 2), t) && makes(1, behind, part_name(r1, 1, head_round, 2), t) && !makes(1, unloaded, part_name(r1, 1, head_round, 2), t));
 	CHECK(!makes(3, last, part_name(r1, 3, head_round, 2), t) && makes(3, last, part_name(r1, 3, head_round, 5), t));	// the last stage's: its step's
@@ -407,13 +403,14 @@ TEST(graph_makes)
 	CHECK(makes(1, r, snapshot_name(r1, 1, 4), t) && !makes(1, r, snapshot_name(r1, 1, 5), t) && !makes(1, r, snapshot_name(r1, 1, 3), t) && !makes(1, r, snapshot_name(r1, 0, 4), t));
 	const Says stepping = on(1, 4, 5);
 	CHECK(makes(1, stepping, snapshot_name(r1, 1, 5), t) && !makes(1, stepping, snapshot_name(r1, 1, 4), t) && !makes(1, stepping, snapshot_name(r1, 1, 6), t));
-	// ... while it holds none of another step whole; one that cannot go on, or follows another attempt, packs none
+	// ... while it holds none of another step whole; one far behind packs its own; one that cannot go on, or follows
+	// another attempt, packs none
 	Says holding = r;
 	holding.lane.packed = 2;
 	CHECK(!makes(1, holding, snapshot_name(r1, 1, 4), t));
 	holding.lane.packed = 4;
 	CHECK(makes(1, holding, snapshot_name(r1, 1, 4), t));
-	CHECK(!makes(1, behind, snapshot_name(r1, 1, 1), t) && !makes(1, unloaded, snapshot_name(r1, 1, 4), t) && !makes(1, other, snapshot_name(r1, 1, 4), t));
+	CHECK(makes(1, behind, snapshot_name(r1, 1, 1), t) && !makes(1, unloaded, snapshot_name(r1, 1, 4), t) && !makes(1, other, snapshot_name(r1, 1, 4), t));
 	// weights: of its storage, as the node says of it: the layout's unless it says other (a shard it holds besides, the
 	// one it was moved onto; one of the layout's it lacks, its storage emptied); rows: of a node whose storage holds the
 	// stage's tables, unless it says they are gone
@@ -436,58 +433,39 @@ TEST(graph_makes)
 	      layout.stored(6, {}) == (std::set<int>{ 2 }));
 }
 
-// a step's value a node holds is still kept, at its own place: a node on shard 1, its KV cache at step 5, the values of
-// steps up to 2 kept no more
+// a step's value a node holds stays in its memory: a node on shard 1, its KV cache after step 5
 TEST(graph_kept)
 {
 	const Graph g(layout, terms_on(layout));
-	std::set<Name> has, says;	// says: what its own record says it holds (Graph::holds of it)
-	auto kept = [&](const Name &n, int32_t cache = 5) {
-		return g.kept(n, 2, 1, cache, [&](const Name &s) { return has.count(s) > 0; }, [&](const Name &s) { return says.count(s) > 0; });
-	};
-	CHECK(!kept(handed_name(r1, 0, 2)) && kept(handed_name(r1, 0, 3)) && !kept(rows_name(r1, 0, 2)) && kept(rows_name(r1, 0, 3)));
-	CHECK(!kept(sum_name(r1, 0, 3, 2)) && !kept(part_name(r1, 0, 3, 2)) && !kept(part_name(r1, 1, handoff_round, 2)));
-	// ... but of the steps its KV cache is next to pass, however far the low watermark is past them: a node behind reads
-	// what they take of its log. Its KV cache after step 0: steps 1 and 2; the empty one: steps 0 and 1; none: no step
-	CHECK(kept(handed_name(r1, 0, 2), 0) && kept(rows_name(r1, 0, 1), 0) && kept(sum_name(r1, 0, 3, 2), 0) && !kept(handed_name(r1, 0, 0), 0));
+	std::set<Name> has;
+	auto kept = [&](const Name &n, int32_t cache = 5) { return g.kept(n, 1, cache, [&](const Name &s) { return has.count(s) > 0; }); };
+	// of the step it computes and of the one after, what they take and make; of a step done, of one farther on, none
+	for (int32_t i = 3; i < 10; i++)
+		for (const Name &n : { handed_name(r1, 0, i), rows_name(r1, 0, i), sum_name(r1, 0, 3, i), part_name(r1, 0, 3, i), part_name(r1, 1, handoff_round, i) })
+			CHECK(kept(n) == (i == 6 || i == 7), n.str());
+	// its KV cache the empty one: of steps 0 and 1; none: of no step
 	CHECK(kept(handed_name(r1, 0, 0), EMPTY) && kept(handed_name(r1, 0, 1), EMPTY) && !kept(handed_name(r1, 0, 2), EMPTY));
 	CHECK(!kept(handed_name(r1, 0, 0), NONE) && !kept(handed_name(r1, 0, 1), NONE));
-	// a sum's slice and another shard's part, until it holds the sum; its own part, until it also finished the step
-	const Name sum = sum_name(r1, 0, 3, 5), later = sum_name(r1, 0, 3, 6);
-	CHECK(kept(slice_name(sum, 1)) && kept(part_name(r1, 0, 3, 5)) && kept(part_name(r1, 1, 3, 5)) && kept(part_name(r1, 1, 3, 6)));
-	has = { sum, later };
-	CHECK(kept(sum) && !kept(slice_name(sum, 1)) && !kept(part_name(r1, 0, 3, 5)) && !kept(part_name(r1, 1, 3, 5)));
-	CHECK(!kept(part_name(r1, 0, 3, 6)) && kept(part_name(r1, 1, 3, 6)) && !kept(part_name(r1, 1, 3, 6), 6));
-	// its own part of the handoff: while it keeps the step's values, whatever sum it holds (that one is the next stage's)
-	has.insert(sum_name(r1, 0, handoff_round, 5));
-	CHECK(kept(part_name(r1, 1, handoff_round, 5)) && !kept(part_name(r1, 0, handoff_round, 5)));
-	// ... and its own of a shard it made the step on before it let go of that KV cache, while its record says it holds
-	// it (not once it made the step again with the KV cache it has: the record says so no more); of no step kept no more
-	says = { part_name(r1, 0, handoff_round, 5), part_name(r1, 0, handoff_round, 2) };
-	CHECK(kept(part_name(r1, 0, handoff_round, 5)) && !kept(part_name(r1, 0, handoff_round, 2)));
-	says.clear();
-	CHECK(!kept(part_name(r1, 0, handoff_round, 5)));
-	// what its record says it holds is kept whatever else: a record never says more than is there
-	says = { part_name(r1, 0, 3, 5) };
-	CHECK(kept(part_name(r1, 0, 3, 5)));
-	says.clear();
-	// Of a step, what one stage makes of it. Four stages of one shard, a node on shard 2: what its step begins with and
-	// hands on, the handoff it adds (none here: one shard a stage), and what the last stage hands on, of which the head's
-	// parts are made; nothing of another stage's steps, but what it made there before of a step it has not made since
+	// a sum's slice and another shard's part, until it holds the sum; its own part, until the step is done
+	const Name sum = sum_name(r1, 0, 3, 6);
+	CHECK(kept(slice_name(sum, 1)) && kept(part_name(r1, 0, 3, 6)) && kept(part_name(r1, 1, 3, 6)));
+	has = { sum };
+	CHECK(kept(sum) && !kept(slice_name(sum, 1)) && !kept(part_name(r1, 0, 3, 6)) && kept(part_name(r1, 0, 3, 7)));
+	CHECK(kept(part_name(r1, 1, 3, 6)) && !kept(part_name(r1, 1, 3, 6), 6));
+	// its own part of the handoff, whatever sum it holds (that one is the next stage's); another shard's of it is of no
+	// step of its
+	has.insert(sum_name(r1, 0, handoff_round, 6));
+	CHECK(kept(part_name(r1, 1, handoff_round, 6)) && !kept(part_name(r1, 0, handoff_round, 6)));
+	// Of a step, what its own stage takes and makes. Four stages of one shard, a node on shard 2: what its step begins
+	// with and hands on, its sums; nothing of another stage's steps
 	const Layout four = block_layout(4, 1, 9, 1);
 	const Graph g4(four, terms_on(four));
-	std::set<Name> before;
-	auto kept4 = [&](const Name &n) {
-		return g4.kept(n, 2, 2, 5, [](const Name &) { return false; }, [&](const Name &s) { return before.count(s) > 0; });
-	};
-	CHECK(kept4(handed_name(r1, 1, 4)) && kept4(handed_name(r1, 2, 4)) && kept4(handed_name(r1, 3, 4)) && !kept4(handed_name(r1, 0, 4)));
-	CHECK(kept4(sum_name(r1, 2, 0, 4)) && !kept4(sum_name(r1, 0, 0, 4)) && !kept4(rows_name(r1, 0, 4)) && !kept4(part_name(r1, 0, 0, 4)));
-	before = { handed_name(r1, 0, 3) };	// (step 4 made again since with the KV cache it has: its record says of its shard's)
-	CHECK(kept4(handed_name(r1, 0, 3)) && !kept4(handed_name(r1, 0, 4)) && !kept4(sum_name(r1, 0, 0, 4)));
-	before = { handed_name(r1, 0, 3), handed_name(r1, 0, 4), sum_name(r1, 0, 0, 4) };
-	CHECK(kept4(handed_name(r1, 0, 4)) && kept4(sum_name(r1, 0, 0, 4)));
-	CHECK(g4.of_step(handed_name(r1, 3, 4), -1) && !g4.of_step(handed_name(r1, 1, 4), -1) && g4.given_by_step(handed_name(r1, 0, 4), 0) && !g4.given_by_step(handed_name(r1, 0, 4), 1));
-	// what is of no step's retention is not this judgment's to let go
+	auto kept4 = [&](const Name &n) { return g4.kept(n, 2, 5, [](const Name &) { return false; }); };
+	CHECK(kept4(handed_name(r1, 1, 6)) && kept4(handed_name(r1, 2, 6)) && !kept4(handed_name(r1, 0, 6)) && !kept4(handed_name(r1, 3, 6)));
+	CHECK(kept4(sum_name(r1, 2, 0, 6)) && !kept4(sum_name(r1, 0, 0, 6)) && !kept4(rows_name(r1, 0, 6)) && !kept4(part_name(r1, 0, 0, 6)));
+	CHECK(!g4.of_step(handed_name(r1, 3, 4), -1) && !g4.of_step(handed_name(r1, 3, 4), 2) && g4.of_step(handed_name(r1, 3, 4), 3) &&
+	      g4.given_by_step(handed_name(r1, 0, 4), 0) && !g4.given_by_step(handed_name(r1, 0, 4), 1));
+	// the request and its tokens are not this judgment's to let go
 	CHECK(kept(token_name(r1, 1)) && kept(request_name(r1)));
 }
 
@@ -502,7 +480,7 @@ TEST(graph_holds_by_its_log)
 	t.attempt = Attempt{ 2, EMPTY };	// (its record is of the attempt before: it has no KV cache in this one)
 	Says r = on(1, NONE);
 	r.lane.log_to = LogTo{ 3, 3 };
-	const auto holds = [&](const Name &n) { return g.holds(r.self, r.lane, t, 2, n); };
+	const auto holds = [&](const Name &n) { return g.holds(r.self, r.lane, t, n); };
 	const Name handed = handed_name(r1, 0, 3), sum = sum_name(r1, 0, 0, 3), part = part_name(r1, 1, handoff_round, 3);
 	CHECK(holds(handed) && holds(sum) && holds(part) && holds(handed_name(r1, 0, 0)));
 	CHECK(holds(slice_name(sum, 0)) && holds(slice_name(sum, 1)) && holds(slice_name(part, 0)) && holds(slice_name(part, 1)));
