@@ -73,6 +73,8 @@ TEST(storage_keeps_a_log)
 	CHECK(holds(s, id, {}));
 }
 
+	CHECK(s.log_value(id, a, false) && s.marks.lines() == 0 && sim->env.queue.now - t < ms_ns(28));
+	CHECK(s.marks.lines() == 1);	// (a range takes 52 ms: none is written yet)
 // A request alone on the small layout, no fault: as its requester has every token, each node on a shard has its stage's
 // log written whole through the last step but one at least (the last step's values may wait to be written yet); once
 // every node is told the request is over and the storage has deleted them, no storage holds a log

@@ -12,8 +12,6 @@
 #   random faults   0 of the seeds with a problem
 #   scenarios       0 not as predicted; every scenario of simulator/scenarios/suite.cpp is in one of the groups run
 #
-# In each the oracle checks itself too (--self-check): these runs are small, and few recompute.
-#
 # The options after <out dir> go to every run (--set asks_kept=0: the runs with an optimization switched off).
 # --switches runs it all with the defaults, with each optimization switched off alone, and with all of them off: the
 # protocol's core must end every request with the reference's tokens whatever is switched off, only later.
@@ -63,7 +61,7 @@ batch() {
 	mkdir -p "$o"
 	job() {		# job <name> <kind> <arguments>: one program, its output and how it ended
 		echo "$1 $2" >> "$o/runs"
-		echo "$B $3 --self-check $opts > $o/$1.txt 2>&1; echo \$? > $o/$1.rc" >> "$o/jobs"
+		echo "$B $3 $opts > $o/$1.txt 2>&1; echo \$? > $o/$1.rc" >> "$o/jobs"
 	}
 	# the longest first
 	for f in $(seq 1 20 101); do

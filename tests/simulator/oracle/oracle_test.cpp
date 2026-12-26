@@ -1,13 +1,16 @@
-// Tests of what the oracle says of a run (simulator/oracle/oracle.h) in which a shard is lost with few steps' values kept
-// in memory: that the request goes on of the logs, no attempt begun; what it counts of it; that a request which can go
-// on and does not is said to stand still; and nothing, where no request can be computed.
+// Tests of what the oracle says of a run (simulator/oracle/oracle.h): nothing, of one in which a shard is lost and the
+// request goes on of the logs, and what it counts of it; and of runs broken on purpose, each what is broken in it: a
+// request that stands still, whatever happens beside it, and nothing where no request can be computed; a KV cache given
+// up for another node's sake; a log its storage has lost; what is kept of a request that is over.
+#include <algorithm>
 #include <format>
 #include <memory>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "simulator/oracle/oracle.h"
 #include "simulator/run/build.h"
-#include "simulator/run/run.h"
 #include "tests/simulator/harness.h"
 
 using namespace protocol;
@@ -17,35 +20,43 @@ namespace simulator {
 namespace {
 
 // the scenarios' cluster (simulator/scenarios/suite.cpp): 3 stages of 3 shards, 22 nodes, shard 4's nodes 4 and 13, each
-// storage the three shards of its node's stage. Two steps' values kept in memory: with both nodes of shard 4 gone at
-// 10 s, the node sent to it finds what its steps take in the logs alone
-SimulateOptions shard_lost(int attempts_most)
+// storage the three shards of its node's stage
+SimulateOptions with(std::vector<std::string> faults)
 {
 	SimulateOptions o;
 	o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3, o.n_gen = 40;
-	o.set.retention_steps = 2;
-	o.set.attempts_most = attempts_most;
-	o.faults = { "kill:4,13@10" };
+	o.faults = std::move(faults);
 	return o;
+}
+
+// a run watched
+struct Watched {
+	std::unique_ptr<SimulatedCluster> sim;
+	Oracle oracle;
+	explicit Watched(const SimulateOptions &o) : sim(build(o, 1)), oracle(*sim, recovery_of(o, sim->env.layout, sim->env.set)) { sim->watcher = &oracle; }
+	bool done() const { return sim->requester_of(1)->done(); }
+	void until(double s, bool to_its_end = false)
+	{
+		sim->run_until(s_ns(s), [&] { return to_its_end && done(); });
+	}
+};
+
+bool said(const std::vector<std::string> &lines, const std::string &what)
+{
+	return std::any_of(lines.begin(), lines.end(), [&](const std::string &s) { return s.find(what) != std::string::npos; });
 }
 
 }	// namespace
 
-// The node sent to the shard replays its stage's log and goes on: no attempt is begun, so the oracle has none to judge,
-// and makes no run again to check itself by
-TEST(oracle_sees_no_attempt_where_the_logs_hold_the_values)
+// A shard lost: the node sent to it replays its stage's log and goes on, in less than a recovery may take. The oracle
+// finds nothing wrong, then or once the nodes were told of the end
+TEST(oracle_finds_nothing_where_the_logs_hold_the_values)
 {
-	const SimulateOptions o = shard_lost(-1);
-	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
-	int runs = 0;
-	Oracle oracle(*sim, [&](int attempts) {
-		runs++;
-		return build(shard_lost(attempts), 1);
-	});
-	sim->watcher = &oracle;
-	sim->run_until(90000000000ULL);
-	CHECK(sim->requester_of(1)->done() && oracle.begun.empty() && runs == 0, std::format("{} attempts begun, {} runs", oracle.begun.size(), runs));
-	CHECK(oracle.needless.empty() && oracle.disagree.empty() && oracle.again.empty() && oracle.stuck.empty());
+	Watched w(with({ "kill:4,13@10" }));
+	w.until(120);
+	CHECK(w.done() && w.oracle.over(1) && w.oracle.stuck.empty() && w.oracle.untrue.empty() && w.oracle.taken_back_for_others.empty() && w.oracle.idle == 0);
+	CHECK(w.oracle.nearest > 0.2 && w.oracle.nearest < 0.8, std::format("{:.2f} of the longest a recovery takes", w.oracle.nearest));
+	CHECK(w.oracle.verify().problems.empty() && w.oracle.let_go().empty() && w.oracle.waiting().empty());
 }
 
 // What it counts and judges nothing by. With no fault no node begins a step its log held already, and no KV cache is
@@ -53,42 +64,116 @@ TEST(oracle_sees_no_attempt_where_the_logs_hold_the_values)
 // taken back, and begins again the steps its stage's log holds
 TEST(oracle_counts_steps_of_a_log_and_kv_caches_taken_back)
 {
-	const auto counted = [](SimulateOptions o) {
-		const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
-		Oracle oracle(*sim);
-		sim->watcher = &oracle;
-		sim->run_until(80000000000ULL, [&] { return sim->requester_of(1)->done(); });
-		CHECK(sim->requester_of(1)->done() && sim->storages_emptied == 0);
-		return std::pair{ oracle.replayed, oracle.taken_back };
-	};
-	SimulateOptions quiet = shard_lost(-1);
-	quiet.faults.clear();
-	CHECK(counted(quiet) == (std::pair<uint64_t, uint64_t>{ 0, 0 }));
-	const auto [replayed, taken_back] = counted(shard_lost(-1));
-	CHECK(replayed >= 5 && taken_back == 1, std::format("{} steps of a log, {} KV caches taken back", replayed, taken_back));
+	Watched quiet(with({}));
+	quiet.until(80, true);
+	CHECK(quiet.done() && quiet.oracle.replayed == 0 && quiet.oracle.taken_back == 0);
+	Watched lost(with({ "kill:4,13@10" }));
+	lost.until(80, true);
+	CHECK(lost.done() && lost.oracle.replayed >= 5 && lost.oracle.taken_back == 1,
+	      std::format("{} steps of a log, {} KV caches taken back", lost.oracle.replayed, lost.oracle.taken_back));
 }
 
-TEST(oracle_asks_progress_of_a_feasible_world_alone)
+// The longest a recovery takes, by what was lost: nothing; steps to make again, a prompt's chunks among them; weights to
+// pull, of no more nodes than one gives them to
+TEST(recovery_by_what_was_lost)
 {
-	// shard 4's one node left waits for a snapshot its compute side never gives (mute): the request stands still, and it
-	// need not
-	SimulateOptions o = shard_lost(-1);
-	o.faults = { "kill:13@5", "mute:4@10" };
-	const uint64_t by = 10000000000ULL + GroundTruth(*build(o, 1)).repaired_by();
-	auto stuck = [&] {
-		const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
-		Oracle oracle(*sim);
-		sim->watcher = &oracle;
-		sim->run_until(2 * by);
-		CHECK(oracle.begun.empty() && !sim->requester_of(1)->done());
-		return oracle.stuck;
-	};
-	const std::vector<std::string> said = stuck();
-	CHECK(said.size() == 1 && said[0].find("it can go on to its last step, and has not gone on") != std::string::npos, said.empty() ? "nothing said" : said[0]);
-	// every storage of shard 4's weights gone with them: nothing can be asked
-	o.faults = { "kill:3-5,12-14,21@10" };
-	CHECK(stuck().empty());
+	const Recovery r{ .found_s = 24, .pull_s = 17, .pulls_most = 5, .load_s = 15, .chunk_s = 3, .token_s = 2, .stages = 3 };
+	const RequestSteps steps(20, 8, 40);	// steps 0 - 2 the prompt's, to step 41
+	CHECK(r.s(steps, 10, 0, 0) == 24 + 15 + 2 + 2 * 2);
+	CHECK(r.s(steps, 10, 10, 0) == 24 + 15 + 3 * 3 + 8 * 2 + 2 * 2);
+	CHECK(r.s(steps, 10, 0, 2) == r.s(steps, 10, 0, 0) + 34 && r.s(steps, 10, 0, 9) == r.s(steps, 10, 0, 0) + 85);
+	CHECK(r.s(steps, 42, 0, 0) == r.s(steps, 41, 0, 0));	// (every step made: a token on its way)
+}
+
+// Shard 4's nodes compute nothing more from 10 s on and answer as ever: the request stands still, no fault to be found.
+// It is said once, in the time a recovery takes from its last step, and no later for what happens beside it: storages
+// emptied one after another, their nodes pulling and loading; a node of another shard gone for good; the requester stopped
+TEST(oracle_says_a_request_stands_still_whatever_happens_beside_it)
+{
+	std::vector<std::string> wipes;
+	for (int t = 15; t < 200; t += 15)
+		wipes.push_back(std::format("wipe:5@{}-{}", t, t + 2));
+	const std::vector<std::vector<std::string>> beside = { {}, wipes, { "kill:12@30", "kill:16@50" }, { "stop:r0@11-400" } };
+	for (const std::vector<std::string> &faults : beside) {
+		SimulateOptions o = with(faults);
+		o.faults.push_back("hang:4,13@10");
+		Watched w(o);
+		const std::string name = faults.empty() ? "alone" : faults[0];
+		w.until(11);
+		const Recovery r = recovery_of(o, w.sim->env.layout, w.sim->env.set);
+		// (at the most a few steps to make again, one storage to fill)
+		const double by = r.s(w.sim->env.refs.at(1).steps, 12, 12, 1);
+		w.until(20);
+		CHECK(w.oracle.stuck.empty(), name);
+		w.until(12 + by);
+		CHECK(w.oracle.stuck.size() == 1 && said(w.oracle.stuck, "stands still"),
+		      std::format("{}: {} said by {:.0f} s {}", name, w.oracle.stuck.size(), 12 + by, w.oracle.stuck.empty() ? "" : w.oracle.stuck[0]));
+		CHECK(!w.oracle.over(1) && said(w.oracle.verify().problems, "no progress to its end") && !w.oracle.waiting().empty());
+	}
+}
+
+// Of a world in which no request can be computed nothing is asked: every storage of shard 4's weights gone with its nodes;
+// nor of nodes that reach some of the others alone, till the cut heals
+TEST(oracle_asks_nothing_of_a_world_that_cannot)
+{
+	Watched gone(with({ "kill:3-5,12-14,21@10" }));
+	gone.until(300);
+	CHECK(gone.oracle.stuck.empty() && !gone.done());
+	SimulateOptions o = with({ "hang:4,13@10", "cut:0|1@11-300" });
+	Watched cut(o);
+	cut.until(299);
+	CHECK(cut.oracle.stuck.empty());
+	cut.until(450);
+	CHECK(cut.oracle.stuck.size() == 1);
+}
+
+// A log its storage lost, the node not told: said at the node's next input, whole or one step of many of it
+TEST(oracle_says_a_log_lost)
+{
+	Watched w(with({ "forget:13@41" }));
+	w.until(40);
 	CHECK(w.oracle.untrue.empty() && w.sim->nodes[4].machine.node->record(0).log_to.parts > 20);
+	FakeStorage &store = w.sim->nodes[4].store;
+	std::erase_if(store.logs.at(LogId{ RequestId{ 22, 1 }, 1 }), [](const auto &v) { return v.first.step == 5; });
+	store.logs_lost++;
+	w.until(40.1);
+	CHECK(!w.oracle.untrue.empty() && std::all_of(w.oracle.untrue.begin(), w.oracle.untrue.end(), [](const std::string &s) {
+		return s.find("node 4 (shard 4, request 1) says it has") != std::string::npos && (s.find(",5) ") != std::string::npos || s.find(",5), ") != std::string::npos || s.find("(5), ") != std::string::npos);
+	}), std::format("{} said", w.oracle.untrue.size()));
+	w.until(41.1);
+	CHECK(said(w.oracle.untrue, "node 13 (shard 4, request 1) says it has"));
+}
+
+// A KV cache of fewer steps than the one before it, in the same process, of the same admission: the node's own doing as it
+// went to another shard, given up for another's sake where it was
+TEST(oracle_says_a_kv_cache_given_up)
+{
+	Watched w(with({}));
+	w.until(20);
+	NodeSays before(*w.sim->nodes[4].machine.node);
+	w.oracle.after(4, before);
+	CHECK(w.oracle.taken_back == 0);
+	before.rec[0].cache += 2;
+	before.self.shard = 3;
+	w.oracle.after(4, before);
+	CHECK(w.oracle.taken_back == 1 && w.oracle.taken_back_for_others.empty());
+	before.self.shard = 4;
+	w.oracle.after(4, before);
+	CHECK(w.oracle.taken_back == 2 && said(w.oracle.verify().problems, "neither failed nor moved"));
+}
+
+// What is kept of a request that is over: a log left in the storage of a node that was told
+TEST(oracle_says_a_log_kept_of_a_request_that_is_over)
+{
+	Watched w(with({}));
+	const LogId log{ RequestId{ 22, 1 }, 1 };
+	w.until(20);
+	const auto kept = w.sim->nodes[4].store.logs.at(log);
+	w.until(100);
+	CHECK(w.done() && w.oracle.let_go().empty());
+	w.sim->nodes[4].store.logs[log] = kept;
+	const std::vector<std::string> bad = w.oracle.let_go();
+	CHECK(bad.size() == 1 && said(bad, "node 4's storage still holds request 1's log"));
 }
 
 }	// namespace simulator

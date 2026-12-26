@@ -1,5 +1,4 @@
-// A run's report: where it waits if it did not finish, its problems, its recomputations not needed, its counts and its
-// line of results.
+// A run's report: where it waits if it did not finish, its problems, its counts and its line of results.
 #include <algorithm>
 #include <format>
 #include <print>
@@ -48,6 +47,7 @@ void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &
 	if (p.checkpoints_lost || p.checkpoints_refused || p.read_back_ns)
 		storage = std::format(" checkpoints_lost={} checkpoints_refused={} read_back_s={:.3f}", p.checkpoints_lost,
 				      p.checkpoints_refused, p.read_back_ns / 1e9);
+		       { "needless", std::to_string(r.recomputations) },	// (every one: what a request takes is in the logs)
 	// what else came up: said only when there was any
 	if (r.steps_held_back) {
 		out.emplace_back("steps_held_back", std::to_string(r.steps_held_back));

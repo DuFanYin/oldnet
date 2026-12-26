@@ -38,8 +38,6 @@ struct FakeStorage : protocol::NodeStorage {
 	std::set<protocol::CheckpointId> dropping;		// written, and dropped by the process: deleted in the storage's turn
 	size_t unwritten_bytes = 0;
 	std::map<protocol::CheckpointId, uint64_t> reading;		// being read: its request
-	int written_shard = -1;		// the shard a range of whose weights it wrote last, pulled (-1: none), and when: a
-	uint64_t written_at = 0;	// shard coming to the node (the oracle's)
 	uint64_t puts = 0;
 	// The requests' logs: written, by name, their bytes (shared with the node's while it holds them); being written,
 	// each with its write's request; dropped by the process, deleted in the storage's turn
@@ -50,11 +48,11 @@ struct FakeStorage : protocol::NodeStorage {
 	};
 	std::map<protocol::LogId, std::map<protocol::Name, Bytes>> logs, logs_dropping;
 	std::map<protocol::LogId, std::map<protocol::Name, LogWrite>> logs_unwritten;
+	uint64_t logs_lost = 0;		// the times values of them were gone from it, whoever did it (the oracle's)
 	uint64_t log_bytes() const;	// written, and not dropped
 	// what a read of a log's value finds: written; or, unwritten too, being written (null: neither)
 	Bytes log_value(const protocol::LogId &id, const protocol::Name &n, bool unwritten) const;
 	// the last step a value of the request's logs is of, written or being written (NONE: it holds none)
-	int32_t log_steps_to(const protocol::RequestId &r) const;
 
 	FakeStorage(SimulationEnvironment &env, Machine &m) : env(env), m(m) {}
 	void lose_unwritten();		// the process goes: what was not written, and what it asked of the storage

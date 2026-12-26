@@ -95,14 +95,17 @@ bool Network::path(int a, int b, bool for_good) const
 	return true;
 }
 
-bool Network::datagram(int a, int b) const
+std::vector<int> Network::sides() const
 {
-	return reachable(a, b) && (!is_node(a) || is_node(b) || hosts.knows(a, b));
-}
-
-bool Network::reach(int a, int b) const
-{
-	return a == b || (datagram(a, b) && datagram(b, a));
+	std::map<std::vector<char>, int> of;
+	std::vector<int> out;
+	for (size_t e = 0; e < (size_t)endpoints(); e++) {
+		std::vector<char> in;	// by cut: on which of its sides
+		for (const auto &[k, c] : cuts)
+			in.push_back((char)(c.a[e] + 2 * c.b[e]));
+		out.push_back(of.emplace(std::move(in), (int)of.size()).first->second);
+	}
+	return out;
 }
 
 uint64_t Network::wire(size_t n) const
@@ -241,36 +244,6 @@ void Network::handle(const Event &e)
 }
 
 // ---- faults
-
-void Network::init_talk()
-{
-	const size_t E = (size_t)endpoints();
-	talk.assign(E * E, 0);
-	for (size_t a = 0; a < E; a++)
-		for (size_t b = 0; b < E; b++)
-			talk[a * E + b] = a != b && hosts.running((int)a) && hosts.running((int)b) && reach((int)a, (int)b);
-}
-
-bool Network::paths_changed(bool heal)
-{
-	if (talk.empty())
-		return false;
-	const size_t E = (size_t)endpoints();
-	if (talk.size() != E * E) {	// a requester joined
-		init_talk();
-		return false;
-	}
-	bool healed = false;
-	for (size_t a = 0; a < E; a++)
-		for (size_t b = a + 1; b < E; b++) {
-			const char t = hosts.running((int)a) && hosts.running((int)b) && reach((int)a, (int)b);
-			if (t != talk[a * E + b]) {
-				talk[a * E + b] = talk[b * E + a] = t;
-				healed = healed || t;
-			}
-		}
-	return healed && heal;
-}
 
 int Network::add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway, bool for_good)
 {

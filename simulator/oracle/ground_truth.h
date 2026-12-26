@@ -1,13 +1,9 @@
-// What is true of a request in a run, read off the cluster (simulated_cluster.h) and never written: which nodes run and
-// on which shard, how far their KV caches are, which values and checkpoints are held (a value in a node's memory, or in
-// a log in its storage: it replays the one and gives the other all the same), who reaches whom; and what follows from
-// it: how far its nodes can get (reach). It takes none of the protocol's judgments and shares no code with them.
-// Of any cluster: the run's own, or one built again (oracle.cpp, the counterfactual).
+// What is true of a run, read off the cluster (simulated_cluster.h) and never written: the nodes there are and where each
+// serves, how far their KV caches are, what their storages hold, who reaches whom, how far a request is made. It takes
+// none of the protocol's judgments and shares no code with them.
 #pragma once
 #include <cstdint>
-#include <set>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "simulator/cluster/simulated_cluster.h"
@@ -18,53 +14,35 @@ struct GroundTruth {
 	explicit GroundTruth(const SimulatedCluster &sim) : sim(sim) {}
 	const SimulatedCluster &sim;
 
-	// the shard a node computes on: it runs, its compute side has the shard and it is not on its way to another (its
-	// weights still pulled), and it does not hold the coordinator's role (-1: none)
+	// The nodes to be counted on now: the most that run, each reaching every other both ways, with no path either way
+	// to a node that runs beside them. To them the rest are as good as destroyed, so what the protocol is to do with
+	// the rest destroyed it is to do now. Nodes some of which reach others that some do not are none such (none: empty)
+	std::vector<int> world() const;
+	// endpoint x runs, and it and each of these nodes reach each other
+	bool joined(int x, const std::vector<int> &nodes) const;
+
+	// the shard a node serves or is on its way to serve (-1: none; the coordinator's role is served off the shards)
+	int serves(int x) const;
+	// ... and computes on: its compute side has loaded that shard's weights (-1: none)
 	int on_shard(int x) const;
+	// the step the node's KV cache of the request is after, on a shard it computes on (EMPTY: it has none, or an empty
+	// one; NONE: it computes on no shard)
+	int32_t step(int x, uint32_t request) const;
 
-	// where a request is: of its admissions the nodes that run are told of, the greatest, and its greatest attempt
-	struct Where {
-		int lane = -1;		// (-1: in none)
-		protocol::Admission admission;
-		protocol::Attempt attempt;
-		bool done = false;	// a node is told so
-		bool operator==(const Where &) const = default;
+	// what a lane holds: of the admissions these nodes are told of it, the greatest, done if one of them is told so (a
+	// node told of an earlier one, or not that it is done, has yet to hear)
+	struct Held {
+		uint32_t request = 0;	// (0: none)
+		bool done = false;
 	};
-	Where where(uint32_t request) const;
-	// what a lane holds: of the admissions the nodes that run are told of it, the greatest, with its greatest attempt, done
-	// if one of them is told so (lane -1: none). A node told of an earlier one, or not that it is done, has yet to hear
-	Where held(int lane) const;
-	// the tokens in node x's KV cache of the request in its attempt (-1: it has none)
-	int32_t cached(int x, const Where &w) const;
-	// What changes while a request goes on, read at little cost: where it is, and by node the shard it computes on and what
-	// it has cached of it. While two looks are alike no step was done and no node came to a shard, so that what the
-	// request can get to (reach) has only dwindled
-	struct Look {
-		Where where;
-		std::vector<std::pair<int, int32_t>> nodes;
-		bool operator==(const Look &) const = default;
-	};
-	Look look(uint32_t request) const;
-
-	// How far the nodes get with what there is, nothing failing and no node changing its shard (filled: but that a shard no
-	// node is on is given one, on the coordinator's side of the network, with no KV cache): from the KV caches they
-	// have (or the attempt's start) and the values and checkpoints held, a step is made by a node that has the KV cache
-	// before it and can have its input and, for each all-reduce, the sum or every shard's part, held by a node it reaches
-	// or made with it; what a step gives is there for the others from then on. Repeated until nothing is new
-	struct Reach {
-		std::vector<int32_t> from, to;	// by shard: the farthest its nodes are (NONE: no node on it), and get
-		int32_t last = 0;		// the request's last step
-		int next = -1;			// the first node that makes a step, and the step
-		int32_t next_step = 0;
-		std::string lacks;		// of the shard that stops first: at which step, and the value none of its nodes can have
-		bool whole = false;		// the last stage gets to the last step
-	};
-	Reach reach(uint32_t request, const Where &w, bool filled = false) const;
-
-	// by when what can go on has gone on a step (going), and a shard no node can go on from has been given one or computed
-	// again (repaired), from when the last fault began or ended, each at the longest: from the run's facts
-	uint64_t going_by() const;
-	uint64_t repaired_by() const;
+	Held held(int lane, const std::vector<int> &nodes) const;
+	// one of these nodes has the request itself, in memory, or was told of it and has a log of it in its storage since:
+	// the nodes need no requester for it
+	bool known(uint32_t request, const std::vector<int> &nodes) const;
+	// The last step of the request made, of what these nodes have of it: the farthest a KV cache of the last stage is
+	// after, or a token is of that a node has; with logs, the farthest step of a log of the last stage too, which is
+	// what is left of the steps made once those KV caches are gone (EMPTY: none, the request known; NONE: not known)
+	int32_t made(uint32_t request, const std::vector<int> &nodes, bool logs) const;
 };
 
 }	// namespace simulator

@@ -74,7 +74,6 @@ struct SimulatedCluster final : EndpointProcesses {
 	std::vector<SimulatedRequest> requests;		// request k is requests[k - 1]
 	uint64_t delivered = 0, bytes = 0, storages_wiped = 0;
 	uint64_t storages_emptied = 0;	// ... of them, those emptied as their own process asked (NodeStorage::restart_emptied), no fault's
-	bool counterfactual = false;	// no more faults, no requester starts
 	struct WorkAt {	// the protocol's work so far, every device's, by its kind, and the tokens the requesters had then (every second)
 		size_t tokens = 0;
 		WorkMeter::Work by_input[WorkMeter::inputs];	// by WorkMeter::Input
@@ -82,9 +81,6 @@ struct SimulatedCluster final : EndpointProcesses {
 	std::vector<WorkAt> work_by_second;	// when SimulationEnvironment::counters counts it
 	Moments moments;				// what a fault can be aimed at, as it comes
 	uint64_t faults_until = 0;			// when the last of the faults given is due, of those that wait for no moment still
-	uint64_t last_fault = 0;			// when the last fault began or ended
-	void fault_now() { last_fault = env.queue.now; }	// a fault begins or ends
-	uint64_t last_wipe = 0;				// ... when a storage was last wiped (0: none)
 
 	SimulatedCluster(const protocol::Layout &l, const protocol::Settings &s, const NetConfig &n, const SimulationConfig &h, uint64_t seed);
 	// the next request, which starts at t_start_s, or, gap_s of 0 or more, that long after the one before it is done (the
@@ -110,15 +106,13 @@ struct SimulatedCluster final : EndpointProcesses {
 	void log(const std::string &line) override { env.record.log(line); }
 
 	void after_event(Machine &m);
-	void net_changed(bool heal = true);	// after faults: the network follows
 
 	void mem_tick();			// every 100 ms: a node over its device's memory goes off
 	std::vector<std::string> mem_over;
 	double mem_most = 0;
 	int steps_unwritten_most = 0;		// the most steps of values a node ever held for its storage to write
 
-	// faults, of an endpoint: a node or a requester (wipe, restart, a frozen stop: a node); power_off leaves net_changed to
-	// its caller, once for a batch
+	// faults, of an endpoint: a node or a requester (wipe, restart, a frozen stop: a node)
 	void start_node(int n);
 	void power_off(int x, bool back = false);	// (back: a node, to start again)
 	void wipe(int n);			// one that is off: its storage emptied
@@ -127,6 +121,7 @@ struct SimulatedCluster final : EndpointProcesses {
 	void resume(int x);
 	void corrupt(int n);			// its KV caches changed (the checks must say so)
 	void mute(int n);			// its compute side gives no snapshot from now on (the same)
+	void hang(int n);			// its compute side computes nothing from now on (the same)
 	int add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway = false, bool for_good = false);
 	void remove_cut(int id);
 	// the nodes there are: on, though it be stopped for a while, and not cut off from every other endpoint

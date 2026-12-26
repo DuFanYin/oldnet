@@ -183,7 +183,7 @@ TEST(network)
 		      std::format("a node that sends once a second: {:.3f} lost, {} one after another at the most", alone, seldom.longest));
 	}
 	// Cuts: node 0 cut from node 1 one way, a datagram each way: 1 to 0 comes, 0 to 1 does not. Node 0 cut from the rest:
-	// it reaches nobody, and who reaches whom follows (the sets kept are made again); healed, it reaches all again
+	// it reaches nobody; healed, it reaches all again
 	{
 		NetBench n(0);
 		const int one = n.net.add_cut({ 0 }, { 1 }, true);
@@ -192,13 +192,13 @@ TEST(network)
 		n.run_until(1000000000ULL);
 		const bool oneway = !n.of(1) && n.of(2) && !n.net.reachable(0, 1) && n.net.reachable(1, 0);
 		n.net.remove_cut(one);
-		const bool before = n.net.reach(0, 5);
+		const bool before = n.net.reachable(0, 5) && n.net.reachable(5, 0);
 		const int all = n.net.add_cut({ 0 }, {});
 		bool none = true;
 		for (int x = 1; x < 8; x++)
-			none = none && !n.net.reach(0, x) && !n.net.reach(x, 0);
+			none = none && !n.net.reachable(0, x) && !n.net.reachable(x, 0);
 		n.net.remove_cut(all);
-		const bool after = n.net.reach(0, 5) && n.net.reach(5, 0);
+		const bool after = n.net.reachable(0, 5) && n.net.reachable(5, 0);
 		CHECK(oneway && before && none && after, std::format("cuts: one way, 1 to 0 comes and 0 to 1 does not ({}); cut from the rest, "
 			 "node 0 reaches nobody ({}), and all again once healed ({}, {})", oneway, none, before, after));
 	}

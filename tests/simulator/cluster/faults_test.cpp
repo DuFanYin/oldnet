@@ -37,7 +37,7 @@ TEST(faults_aimed_at_each_moment)
 		const int self = at.m.node >= 0 ? at.m.node : r.sim->coordinators().front();
 		CHECK(r.sim->stopped_at[(size_t)self] == at.t + 10000000, std::format("{}: node {} stopped at {:.3f} s, the moment at {:.3f} s", name, self,
 										     (double)r.sim->stopped_at[(size_t)self] / 1e9, (double)at.t / 1e9));
-		CHECK(r.sim->last_fault >= at.t + 20000000 && r.sim->faults_until >= at.t + 20000000);
+		CHECK(r.sim->running(self) && r.sim->faults_until >= at.t + 20000000, name);	// (and runs again)
 	}
 }
 
@@ -119,7 +119,7 @@ TEST(faults_a_read_that_fails)
 	r.until(12);
 	CHECK(r.sim->storages_wiped == 0 && node.machine.life == 1 && logged(0) > 5 && logged(1) > 5);
 	r.until(14);
-	CHECK(r.sim->storages_wiped == 1 && r.sim->storages_emptied == 1 && r.sim->last_wipe > s_ns(12) && r.sim->last_fault >= r.sim->last_wipe);
+	CHECK(r.sim->storages_wiped == 1 && r.sim->storages_emptied == 1);
 	CHECK(node.machine.life == 3 && node.machine.power == Power::up && node.store.shards.empty() && logged(0) > 5 && logged(1) == 0);
 	r.until(60);
 	CHECK(node.store.shards == std::set<int>{ 1 } && r.sim->requester_of(1)->done() && r.sim->storages_wiped == 1);
@@ -134,7 +134,7 @@ TEST(faults_that_do_not_parse)
 			       "restart:self@after-leave+1", "kill:selves@after-leave", "kill:23@after-leave", "restart:r0@1-2", "stop:3x@1-2", "kill:3", "kill:s9@10", "kill:~0@10", "freeze:3@10", "kill:3/possible@10", "unread:r0@10" })
 		CHECK(!schedule(sim.get(), f), f);
 	for (const char *f : { "kill:self,3@after-leave", "kill:3@after-leave+1", "restart:mate@before-leave#3+0.5-1", "cut:self|holders@after-take-over#2+1-9",
-			       "cut:self@after-take-over#2+1", "kill:0-3,c@7", "stop:r0@1-2", "kill:r@after-token#3", "cut:~4,r0|s2@after-token#3+0-5", "wipe:holders/feasible@before-leave+1-2", "unread:4@10", "unread:s2/feasible@after-recompute+0.1" })
+			       "cut:self@after-take-over#2+1", "kill:0-3,c@7", "stop:r0@1-2", "kill:r@after-token#3", "cut:~4,r0|s2@after-token#3+0-5", "wipe:holders/feasible@before-leave+1-2", "unread:4@10", "unread:s2/feasible@after-recompute+0.1", "hang:s2@after-token#3" })
 		CHECK(schedule(sim.get(), f), f);
 }
 

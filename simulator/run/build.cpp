@@ -1,6 +1,7 @@
 #include "simulator/run/build.h"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <stdexcept>
 #include <string>
@@ -61,9 +62,39 @@ static Settings settings_of(const SimulateOptions &o, const Layout &layout)
 	return set;
 }
 
+constexpr double slowed = 3.0;	// a slow node's compute takes this many times as long (SimulateOptions::slow)
+
+// A step of T tokens on stage g: its compute, each all-reduce's and the handoff's time on the link and its trips, and the
+// ask that starts it (a trip and a tick); and what it puts on a node's link up
+struct StageStep {
+	double s = 0, up_bytes = 0;
+};
+static StageStep stage_step(const ModelOnLayout &w, const device::NetworkSpec &net, int g, int T, double slow = 1)
+{
+	const int P = w.layout.P;
+	auto up = [&](const AllreduceBytes &a, bool handoff) {
+		const size_t own = a.own * (size_t)T, bytes = own + a.added * (size_t)T;
+		return device::allreduce_load(P, bytes, device::allreduce_in_slices(net.up_mbit, net.trip_ms(), P, bytes, own, handoff), own, handoff).up;
+	};
+	auto ms = [&](const AllreduceBytes &a, bool handoff) {
+		return device::allreduce_ms_as_sent(net, P, (a.own + a.added) * (size_t)T, a.own * (size_t)T, handoff);
+	};
+	StageStep x{ slow * w.stretch_ns(g, T) * (w.own_allreduces(g) + (w.hands_off(g) ? 1 : 0) + 1) / 1e9 + (net.trip_ms() / 1e3 + w.set.tick_ms / 1e3), 0 };
+	for (const AllreduceBytes &a : w.shape.stages[(size_t)g].allreduces) {
+		x.s += ms(a, false) / 1e3;
+		x.up_bytes += up(a, false);
+	}
+	if (w.hands_off(g)) {
+		const AllreduceBytes a = w.shape.stages[(size_t)g].handoff;
+		x.s += ms(a, true) / 1e3;
+		x.up_bytes += up(a, true);
+	} else
+		x.up_bytes += device::wire_bytes(w.handed_bytes() * (size_t)T);
+	return x;
+}
+
 // The conditions of a run (planning/numbers.h), as its simulation has them: the layout, the network, the device, and the
-// model's times on the layout by its profile. A step of a token on a stage: its compute, each all-reduce's and the
-// handoff's time on the link and its trips, and the ask that starts it (a trip and a tick)
+// model's times on the layout by its profile
 planning::Conditions conditions_of(const SimulateOptions &o, const Layout &layout, const Settings &set)
 {
 	const ModelOnLayout w(layout, set, o.config.model);
@@ -84,31 +115,66 @@ planning::Conditions conditions_of(const SimulateOptions &o, const Layout &layou
 	c.pull_s = device::wire_bytes((size_t)(m.shard_mb * 1e6)) * 8 / (o.net.up_mbit * 1e6);
 	c.checkpoint_bytes = w.checkpoint_most();
 	const double ask = c.trip_s + c.tick_s;
-	auto up = [&](const AllreduceBytes &a, bool handoff) {
-		const size_t bytes = a.own + a.added;
 		return device::allreduce_load(layout.P, bytes, device::allreduce_in_slices(o.net.up_mbit, o.net.trip_ms(), layout.P, bytes, a.own, handoff),
-					      a.own, handoff).up;
-	};
 	for (int g = 0; g < layout.G; g++) {
-		double step = w.stretch_ns(g, 1) * (w.own_allreduces(g) + (w.hands_off(g) ? 1 : 0) + 1) / 1e9 + ask, bytes = 0;
-		for (const AllreduceBytes &a : w.shape.stages[(size_t)g].allreduces) {
 			step += device::allreduce_ms_as_sent(o.net, layout.P, a.own + a.added, a.own) / 1e3;
-			bytes += up(a, false);
-		}
-		if (w.hands_off(g)) {
-			const AllreduceBytes a = w.shape.stages[(size_t)g].handoff;
 			step += device::allreduce_ms_as_sent(o.net, layout.P, a.own + a.added, a.own, true) / 1e3;
-			bytes += up(a, true);
-		} else
-			bytes += device::wire_bytes(w.handed_bytes());
-		c.step_s = std::max(c.step_s, step);
-		c.token_s += step;
-		c.step_up_bytes = std::max(c.step_up_bytes, bytes);
+		const StageStep x = stage_step(w, net, g, 1);
+		c.step_s = std::max(c.step_s, x.s);
+		c.token_s += x.s;
+		c.step_up_bytes = std::max(c.step_up_bytes, x.up_bytes);
 	}
 	c.token_s += m.head_ms / 1e3 + ask;
 	return c;
 }
 
+// The longest a recovery takes (Recovery), of the run's facts:
+// - what is lost is found, and nodes are where it was: the coordinator lost too, another takes its role over (two failure
+//   timeouts and two polls); it hears of every node, and sends one (a timeout and a half, and a poll); that one goes by
+//   what it last heard, and leaves its own shard with no node, and another is sent there (a poll); and a node that has
+//   nothing to do with it is lost meanwhile, and every node is to be heard of again (a timeout and a half): five timeouts
+//   and four polls;
+// - a shard is pulled of the one node left whose storage holds it, which gives it to each of the others that are to
+//   (Layout::store shards' nodes, but itself), and written; and read;
+// - a step on the slowest stage, on a slow node, for every lane: its compute and its waits, what it gives, to each node of
+//   the shard that takes it, its values written and read, and what is lost on the way asked again: of the pieces that
+//   come to it at each wait, until the last has come
+Recovery recovery_of(const SimulateOptions &o, const Layout &layout, const Settings &set)
+{
+	const planning::Conditions c = conditions_of(o, layout, set);
+	const ModelOnLayout w(layout, set, o.config.model);
+	device::NetworkSpec net = o.net;
+	net.core = o.config.core();
+	const double timeout = set.failure_timeout_ms / 1e3, poll = set.poll_ms / 1e3;
+	const double shard_s = o.config.device.storage.on() ? o.config.device.storage.ns(1, (size_t)(o.config.model.shard_mb * 1e6)) / 1e9 : 0;
+	const int each = (layout.N + layout.S - 1) / layout.S;	// a shard's nodes
+	Recovery r;
+	r.found_s = 5 * timeout + 4 * poll;
+	r.pull_s = c.pull_s + shard_s;
+	r.pulls_most = each * layout.store - 1;
+	r.load_s = c.load_s + shard_s;
+	r.stages = layout.G;
+	const double gone = 1 - std::pow(1 - std::min(0.9, o.net.loss + o.net.late), 2);	// an ask, or its answer
+	auto step = [&](int T) {
+		double most = 0;
+		for (int g = 0; g < layout.G; g++) {
+			const StageStep x = stage_step(w, net, g, T, o.slow.empty() ? 1 : slowed);
+			const double pieces = std::max(1.0, x.up_bytes / device::piece_bytes);
+			const double again = gone > 0 ? gone / (1 - gone) + std::log(pieces) / -std::log(gone) : 0;
+			const int waits = w.own_allreduces(g) + 2 + (g == layout.G - 1 ? 1 : 0);	// ... the step's input, its rows, the head
+			double s = x.s + (each - 1) * x.up_bytes * 8 / (net.up_mbit * 1e6) + waits * again * (set.ask_again_ms + o.net.burst_ms) / 1e3;
+			if (o.config.device.storage.on())
+				s += 2 * o.config.device.storage.ns(waits, (size_t)x.up_bytes) / 1e9;
+			if (g == layout.G - 1)
+				s += o.config.model.head_ms / 1e3 * (o.slow.empty() ? 1 : slowed) + c.trip_s + c.tick_s;
+			most = std::max(most, s);
+		}
+		return most * set.requests_at_once;
+	};
+	r.token_s = step(1);
+	r.chunk_s = step(set.chunk_len);
+	return r;
+}
 
 // The simulation of a run: its nodes, its requesters, its faults on the queue (run attaches the oracle). All of it here:
 // the same seed, the same run.
@@ -121,7 +187,7 @@ std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed,
 		sim->env.slow.assign((size_t)layout.N, 1.0);
 		for (int n : o.slow)
 			if (n >= 0 && n < layout.N)
-				sim->env.slow[(size_t)n] = 3.0;
+				sim->env.slow[(size_t)n] = slowed;
 	}
 	// the requests: the first at `start`; each next `stagger` after the one before is done, or `every` after it started;
 	// each of a requester of its own, or all of one

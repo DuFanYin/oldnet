@@ -61,16 +61,15 @@ public:
 	void send(int from, int to, std::vector<char> &&d);	// one datagram
 	void handle(const Event &e);	// its events
 
-	// faults, and after any change in who reaches whom paths_changed (true: a heal, two that could not talk can)
+	// faults
 	int add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway = false, bool for_good = false);	// b empty: a from the rest
 	void remove_cut(int id);
-	bool paths_changed(bool heal = true);
-	void init_talk();			// who talks to whom once every node has started
 
 	bool reachable(int a, int b) const;	// a's packets reach b: both on, a path from a to b
 	// no path from e to any other, nor from any to it (for_good: nor will there be, once the cuts that heal have)
 	bool cut_off(int e, bool for_good = false) const;
-	bool reach(int a, int b) const;		// a question from a and its answer get between them
+	// by endpoint, a number for where the cuts have it: two of one number reach, and are reached by, the same others
+	std::vector<int> sides() const;
 	uint64_t latency(size_t bytes) const;	// with nothing else on the links, no jitter
 
 	uint64_t dropped = 0, to_unknown = 0;
@@ -102,7 +101,6 @@ private:
 	std::map<int, Cut> cuts;
 	int cut_no = 0;
 	bool path(int a, int b, bool for_good = false) const;	// (for_good: by the cuts for good alone)
-	bool datagram(int a, int b) const;	// both on, a path, and a node knows a requester it sends to
 
 	std::vector<uint64_t> up_free, down_free;	// by endpoint
 	std::unordered_map<uint64_t, uint64_t> path_last;	// (from, to): when its last datagram reached the link down
@@ -121,8 +119,6 @@ private:
 	void flight_down(uint32_t f);
 	void flight_in(uint32_t f);
 	void datagram_in(int from, int to, std::vector<char> &&d);
-
-	std::vector<char> talk;		// endpoints x endpoints
 };
 
 }	// namespace simulator

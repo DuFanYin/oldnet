@@ -22,6 +22,7 @@ void FakeStorage::lose_unwritten()
 		tables.erase(g);
 	tables_unwritten.clear();
 	logs_unwritten.clear();
+	logs_lost++;
 	for (auto &[id, values] : logs_dropping)	// (as the checkpoints' deletes)
 		logs[id].merge(values);
 	logs_dropping.clear();
@@ -32,6 +33,7 @@ void FakeStorage::wipe()
 {
 	flash.clear();
 	logs.clear();
+	logs_lost++;
 	shards.clear();
 	tables.clear();
 	unreads = false;
@@ -42,6 +44,7 @@ void FakeStorage::forget_logs()
 {
 	logs.clear();
 	logs_unwritten.clear();	// (their writes find them gone: dropped)
+	logs_lost++;
 }
 
 uint64_t FakeStorage::log_bytes() const
@@ -53,18 +56,8 @@ uint64_t FakeStorage::log_bytes() const
 	return b;
 }
 
-int32_t FakeStorage::log_steps_to(const RequestId &r) const
-{
-	int32_t to = NONE;
 	for (auto it = logs.lower_bound(LogId{ r, -1 }); it != logs.end() && it->first.request == r; ++it)
-		for (const auto &[n, bytes] : it->second)
-			to = std::max(to, n.step);
 	for (auto it = logs_unwritten.lower_bound(LogId{ r, -1 }); it != logs_unwritten.end() && it->first.request == r; ++it)
-		for (const auto &[n, write] : it->second)
-			to = std::max(to, n.step);
-	return to;
-}
-
 // Written in its turn, or at once with no storage time; a name written or being written is not written again
 void FakeStorage::log_put(const LogId &id, const Name &n, Bytes bytes)
 {
@@ -149,6 +142,7 @@ void FakeStorage::restart_emptied()
 void FakeStorage::log_drop(const LogId &id)
 {
 	WorkMeter::Outside o(m.meter);
+	logs_lost++;
 	if (const auto u = logs_unwritten.find(id); u != logs_unwritten.end()) {
 		for (const auto &[n, w] : u->second)
 			m.storage_cancel(w.write);
@@ -287,10 +281,6 @@ void FakeStorage::range_write(const Name &range, uint64_t, std::vector<char> &&d
 	WorkMeter::Outside o(m.meter);
 	const size_t bytes = data.size();
 	m.storage_ask(device::StorageTier::write, [this, bytes] { return env.config.device.storage.ns(1, bytes); }, [this, range] {
-		if (range.kind == Kind::weights) {
-			written_shard = range.at;
-			written_at = env.queue.now;
-		}
 		m.protocol_call([this, range] { m.node->input(m.clock(), Stored::range_written(range)); });
 	});
 }

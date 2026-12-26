@@ -68,6 +68,7 @@ struct FakeComputeData {
 		return false;
 	}
 	bool mute = false;			// the mute fault: a snapshot copied is never given
+	bool hung = false;			// the hang fault: nothing more is computed
 	bool busy = false, loading = false;
 	bool ok = false;			// its shard loaded: it computes on its shard (the oracle's fact)
 	// ... with the tables its stage reads in the storage then: it reads a step's rows itself (else they come with the
@@ -95,7 +96,7 @@ public:
 	void restore(const protocol::RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) override;
 	void load(int shard, uint32_t load_epoch) override;
 	// the cluster's writes: the process goes or starts (what it held is gone), the corrupt fault (its KV caches
-	// changed: the checks must say so), the mute fault (FakeComputeData::mute)
+	// changed: the checks must say so), the mute and the hang fault (FakeComputeData)
 	void reset() { static_cast<FakeComputeData &>(*this) = FakeComputeData{}; }
 	void corrupt();
 	// counted for the report, over its processes: the steps whose rows of the tables came from another node, the

@@ -15,8 +15,8 @@
 #             scenario as predicted, a run ok with no problem); with <base dir> (another check's sim/, or
 #             sim_outputs.sh's out dir), each the same as the base's, byte for byte (jobs names the binary: not compared)
 #   mutants   the checks catch a protocol broken on purpose (tests/mutations/): the simulator built with
-#             broken_coordinators.patch, a scenario of the suite's, and the oracle must report a recomputation that
-#             is not the first since the last fault
+#             no_take_over.patch, its coordinator and a shard lost, and the oracle must say that the request stands
+#             still
 #   layers    each #include along the C++'s layers: the model and the protocol apart, the model's, the protocol's
 #             and the simulator's files each on those below it (tests/layers.py)
 #   scale     each use of the number of nodes in the protocol listed with when it runs, none in a message's, a
@@ -191,19 +191,17 @@ if [ $quick -eq 1 ]; then
 	:
 elif [ $built -ne 1 ]; then
 	say mutants FAIL "not built"
-elif ! mutant mutant-coordinators tests/mutations/broken_coordinators.patch simulate; then
-	say mutants FAIL "the mutant not built ($O/mutant-coordinators)"
+elif ! mutant mutant-take-over tests/mutations/no_take_over.patch simulate; then
+	say mutants FAIL "the mutant not built ($O/mutant-take-over)"
 else
-	# the suite's cluster (simulator/scenarios/suite.cpp): node 4 comes back ready at a lost value, node 13 goes on;
-	# one step kept, so a node a step behind its shard's other cannot progress
-	"$O/mutant-coordinators/bin/simulate" --stages 3 --P 3 --replication 2 --spares 4 --store 3 --n-gen 40 \
-		--set checkpoint_every=0 --set retention_steps=1 --fault restart:4@10-11 \
-		> "$O/mutant-coordinators.out" 2>&1
+	# the suite's cluster (simulator/scenarios/suite.cpp): node 21 leads, and shard 4 is nodes 4 and 13
+	"$O/mutant-take-over/bin/simulate" --stages 3 --P 3 --replication 2 --spares 4 --store 3 --n-gen 40 \
+		--fault kill:21@10 --fault kill:4,13@12 --seconds 200 > "$O/mutant-take-over.out" 2>&1
 	rc=$?
-	if [ $rc -ne 0 ] && grep -q "recomputed again" "$O/mutant-coordinators.out"; then
-		say mutants PASS "broken coordinators reported"
+	if [ $rc -ne 0 ] && grep -q "stands still" "$O/mutant-take-over.out"; then
+		say mutants PASS "a role nobody takes over reported"
 	else
-		say mutants FAIL "broken coordinators not reported (exit $rc, $O/mutant-coordinators.out)"
+		say mutants FAIL "a role nobody takes over not reported (exit $rc, $O/mutant-take-over.out)"
 	fi
 fi
 

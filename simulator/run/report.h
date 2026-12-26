@@ -13,12 +13,10 @@ struct RunResult {
 	bool ok = false, done = false;
 	std::vector<std::string> problems;
 	std::map<uint32_t, std::vector<int32_t>> tokens;	// by request: its requester's
-	std::map<uint32_t, uint32_t> attempts;			// by request: the greatest attempt begun (0: computed once)
 	// of the requests, at the most: from its start to its first token, to its last, the longest between two tokens; s
 	double first = 0, total = 0, pause = 0, t_end = 0;
 	double made = 0;					// when the last token of the last request was made; s of the run
-	uint32_t recomputations = 0;				// attempts begun after the first, of every request
-	uint64_t needless = 0;					// ... that were not needed (Oracle::needless): no problem, a cost
+	uint64_t recomputations = 0;				// attempts begun after the first, of every request (Node::Counts)
 	size_t wrong = 0;					// steps and tokens (Oracle::Verdict)
 	uint64_t moves = 0, take_overs = 0, admissions = 0, delivered = 0, hash = 0;
 	uint64_t checkpoints_completed = 0;			// of every request (Node::Counts)
@@ -41,5 +39,6 @@ PartCounts part_counts(const SimulatedCluster &sim);
 
 // the run's counts and its line of results (simulation-result: ...), on stdout
 void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &r, int requests, uint64_t seed);
+// where it waits if it did not finish, its problems, and its line of results
 
 }	// namespace simulator

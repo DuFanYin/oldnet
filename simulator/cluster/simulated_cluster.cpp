@@ -34,13 +34,11 @@ SimulatedCluster::SimulatedCluster(const Layout &l, const Settings &s, const Net
 			storages_emptied++;
 			power_off(i, true);
 			wipe(i);
-			net_changed();
 			restart(i, true);
 		};
 	}
 	for (int i = 0; i < N; i++)	// each node starts at a time of its own within 100 ms
 		env.queue.at(rng_start.next() % 100000000ULL, [this, i] { start_node(i); });
-	env.queue.at(200000000ULL, [this] { net.init_talk(); });
 	env.queue.at(1000000000ULL, [this] { second(); });
 	if (env.config.device.memory > 0)
 		env.queue.at(100000000ULL, [this] { mem_tick(); });
@@ -53,7 +51,6 @@ void SimulatedCluster::start_node(int n)
 	nd.start();
 	before[(size_t)n] = NodeSays(*nd.machine.node);
 	env.queue.push(env.queue.now + 1 + rng_start.next() % nd.machine.node->tick_ns(), EventKind::tick, n, nd.machine.life);
-	net_changed(nd.machine.life > 1);
 }
 
 void SimulatedCluster::add_request(std::vector<int32_t> prompt, int n_gen, double t_start_s, double gap_s, int by)
@@ -85,7 +82,7 @@ void SimulatedCluster::start_request(int i)
 {
 	SimulatedRequest &q = requests[(size_t)i];
 	SimulatedRequester &x = requesters[(size_t)q.by];
-	if (counterfactual || q.started)
+	if (q.started)
 		return;
 	if (x.power == Power::off) {
 		request_ends(i);
@@ -214,16 +211,9 @@ void SimulatedCluster::take(int to, int from, std::vector<char> &&d)
 	nodes[(size_t)to].take(from, std::move(d));
 }
 
-void SimulatedCluster::net_changed(bool heal)
-{
-	if (net.paths_changed(heal))
-		fault_now();
-}
-
 void SimulatedCluster::mem_tick()
 {
 	env.queue.at(env.queue.now + 100000000ULL, [this] { mem_tick(); });
-	bool off = false;
 	for (int n = 0; n < env.layout.N; n++) {
 		SimulatedNode &nd = nodes[(size_t)n];
 		if (!alive(n))
@@ -240,11 +230,8 @@ void SimulatedCluster::mem_tick()
 			mem_over.push_back(std::format("at {:.3f} node {}: out of memory ({:.1f} MiB, a step of {} tokens)", env.queue.now / 1e9, n, mb, T));
 			log("simulation: " + mem_over.back());
 			power_off(n);
-			off = true;
 		}
 	}
-	if (off)
-		net_changed();
 }
 
 void SimulatedCluster::power_off(int n, bool back)
@@ -254,7 +241,6 @@ void SimulatedCluster::power_off(int n, bool back)
 		if (q.power == Power::off)
 			return;
 		q.power_off();
-		fault_now();
 		log(std::format("simulation: requester {} gone", n));
 		if (q.asks >= 0)
 			request_ends(q.asks);
@@ -268,7 +254,6 @@ void SimulatedCluster::power_off(int n, bool back)
 	deaths_at[(size_t)n] = env.queue.now;
 	shard_at_death[(size_t)n] = nd.machine.node ? nd.machine.node->shard() : -1;
 	nd.power_off();
-	fault_now();
 	log(std::format("simulation: node {} off (was on shard {})", n, shard_at_death[(size_t)n]));
 }
 
@@ -277,7 +262,6 @@ void SimulatedCluster::restart(int n, bool wiped)
 	if (nodes[(size_t)n].machine.power != Power::off)
 		return;
 	nodes[(size_t)n].machine.back = false;
-	fault_now();
 	log(std::format("simulation: node {} restarts{}", n, wiped ? ", its storage wiped" : ""));
 	start_node(n);
 }
@@ -286,7 +270,6 @@ void SimulatedCluster::wipe(int n)
 {
 	SimulatedNode &nd = nodes[(size_t)n];
 	storages_wiped++;
-	last_wipe = env.queue.now;
 	nd.wipe();
 }
 
@@ -360,9 +343,7 @@ void SimulatedCluster::stop(int n, bool frozen)
 			return;
 		q.stop();
 	}
-	fault_now();
 	log(std::format("simulation: {} {} stopped{}", net.is_node(n) ? "node" : "requester", n, frozen ? ", its kernel too" : ""));
-	net_changed();
 }
 
 void SimulatedCluster::resume(int n)
@@ -371,19 +352,15 @@ void SimulatedCluster::resume(int n)
 		SimulatedRequester &q = requester(n);
 		if (q.power != Power::stopped)
 			return;
-		fault_now();
 		log(std::format("simulation: requester {} runs again", n));
 		q.resume(*this);	// (what came meanwhile taken again here: delivered and mixed once more)
-		net_changed();
 		return;
 	}
 	SimulatedNode &nd = nodes[(size_t)n];
 	if (nd.machine.power != Power::stopped)
 		return;
-	fault_now();
 	log("simulation: node " + std::to_string(n) + " runs again");
 	nd.resume(*this);	// (what its kernel took taken again here: delivered once more)
-	net_changed();
 }
 
 void SimulatedCluster::corrupt(int n)
@@ -398,19 +375,21 @@ void SimulatedCluster::mute(int n)
 	log("simulation: node " + std::to_string(n) + "'s compute side gives no snapshot from now on");
 }
 
+void SimulatedCluster::hang(int n)
+{
+	nodes[(size_t)n].compute.hung = true;
+	log("simulation: node " + std::to_string(n) + "'s compute side computes nothing from now on");
+}
+
 int SimulatedCluster::add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway, bool for_good)
 {
 	const int id = net.add_cut(a, b, oneway, for_good);
-	fault_now();
-	net_changed();
 	return id;
 }
 
 void SimulatedCluster::remove_cut(int id)
 {
 	net.remove_cut(id);
-	fault_now();
-	net_changed();
 }
 
 void SimulatedCluster::second()

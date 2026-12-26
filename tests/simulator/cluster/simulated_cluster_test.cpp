@@ -19,14 +19,14 @@ namespace simulator {
 namespace {
 
 // 3 stages of 3 shards, 22 nodes, one lane; a request at 1 s, and with `two` another at 6 s
-std::unique_ptr<SimulatedCluster> asked(const char *fault, bool two)
+SimulateOptions asked(const char *fault, bool two)
 {
 	SimulateOptions o;
 	o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3, o.n_gen = 20;
 	o.requests = two ? 2 : 1;
 	o.every = two ? 5 : -1;
 	o.faults = { fault };
-	return build(o, 1);
+	return o;
 }
 
 }	// namespace
@@ -47,7 +47,6 @@ TEST(feasible_by_what_the_storages_hold)
 	CHECK(!sim->feasible({ 0, 2, 4 }) && sim->unstored({ 0, 2, 4 }) == 1);	// enough of them, and shard 1 in no storage
 	sim->power_off(1);
 	sim->power_off(3);
-	sim->net_changed();
 	CHECK(sim->there() == (std::set<int>{ 0, 2, 4, 5 }));
 	sim->run_until(80000000000ULL);
 	int moved = -1;
@@ -57,7 +56,6 @@ TEST(feasible_by_what_the_storages_hold)
 	CHECK(moved >= 0, "no node went to shard 1");
 	// the last copy of shard 1 is one that was pulled, by a node the layout has on shard 0: three nodes can do
 	sim->power_off(5);
-	sim->net_changed();
 	CHECK(sim->there() == (std::set<int>{ 0, 2, 4 }) && sim->feasible(sim->there()));
 	// the last copy of shard 0 is with that node, which has left the shard: three nodes can do, node 3 back among them
 	sim->restart(3);
@@ -70,7 +68,7 @@ TEST(feasible_by_what_the_storages_hold)
 
 TEST(requester_stopped)
 {
-	const std::unique_ptr<SimulatedCluster> sim = asked("stop:r0@10-12", false);
+	const std::unique_ptr<SimulatedCluster> sim = build(asked("stop:r0@10-12", false), 1);
 	const Requester &q = *sim->requester_of(1);
 	sim->run_until(s_ns(10));
 	const size_t had = q.tokens().out().size();
@@ -116,10 +114,11 @@ TEST(requester_gives_one_up_for_another)
 
 TEST(requester_gone)
 {
-	const std::unique_ptr<SimulatedCluster> sim = asked("kill:r0@10", true);
+	const SimulateOptions o = asked("kill:r0@10", true);
+	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
 	uint64_t evicted = 0;
 	sim->moments.at(Decision::evict, true, 1, [&](const Moment &) { evicted = sim->env.queue.now; });
-	Oracle oracle(*sim);
+	Oracle oracle(*sim, recovery_of(o, sim->env.layout, sim->env.set));
 	sim->watcher = &oracle;
 	for (double t = 10; !evicted && t < 30; t += 0.01)
 		sim->run_until(s_ns(t));

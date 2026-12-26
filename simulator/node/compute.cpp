@@ -125,7 +125,7 @@ void FakeCompute::schedule()
 {
 	if (!busy)	// no low work on the core until a stretch begins
 		m.core.low_none();
-	if (loading || (steps.empty() && heads.empty() && copies.empty()))
+	if (loading || hung || (steps.empty() && heads.empty() && copies.empty()))
 		return;
 	auto before = [](const FakeStep &a, const FakeStep &b) {
 		return step_claim(a.job.T, a.job.run) < step_claim(b.job.T, b.job.run);

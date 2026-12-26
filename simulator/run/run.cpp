@@ -119,25 +119,15 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	}
 	if (o.protocol_cost >= 0 && device::thread_counters().on())
 		sim.env.counters = &device::thread_counters();
-	Oracle::RunAgain run_again;
-	if (o.self_check)
-		run_again = [&](int attempts) {
-			SimulateOptions other = o;
-			other.set.attempts_most = attempts;
-			return build(other, seed);
-		};
-	Oracle oracle(sim, run_again);
+	Oracle oracle(sim, recovery_of(o, sim.env.layout, sim.env.set));
 	sim.watcher = &oracle;
 	const auto limit = [&] { return o.seconds > 0 ? s_ns(o.seconds) : longest(o, sim); };
-	// it ends once every request is done, or given up, or its requester gone, looked at every tick
+	// it ends once every request is over, looked at every tick
 	const uint64_t tick = ms_ns(sim.env.set.tick_ms);
 	uint64_t next = 0;
 	Whereabouts whereabouts;
 	auto all_done = [&] {
-		for (const auto &[k, ref] : sim.env.refs)
-			if (const Requester *q = sim.requester_of(k); !q || (!q->done() && sim.alive(q->id) && !sim.given_up(k)))
-				return false;
-		return true;
+		return std::all_of(sim.env.refs.begin(), sim.env.refs.end(), [&](const auto &r) { return oracle.over(r.first); });
 	};
 	do {
 		sim.run_until(limit(), [&] {
@@ -176,7 +166,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	r.steps_held_back = c.steps_held_back;
 	r.steps_unwritten = sim.steps_unwritten_most;
 	r.take_overs = c.take_overs;
-	r.needless = oracle.needless.size();
+	r.recomputations = c.recomputations;
 	for (const auto &[k, at] : oracle.made)
 		r.made = std::max(r.made, at / 1e9);
 	r.admissions = c.admissions;
@@ -187,9 +177,6 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	r.emptied = sim.storages_emptied;
 	// what the user saw of each request: each token when its requester had it, from when it sent the request
 	for (const auto &[k, ref] : sim.env.refs) {
-		const auto b = oracle.begun.find(k);
-		r.attempts[k] = b != oracle.begun.end() ? b->second : 0;
-		r.recomputations += r.attempts[k];
 		const Requester *q = sim.requester_of(k);
 		if (!q || !q->on())
 			continue;

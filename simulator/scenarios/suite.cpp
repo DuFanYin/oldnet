@@ -37,7 +37,7 @@ namespace simulator {
 struct Scenario {
 	const char *name;
 	std::vector<std::string> args;
-	std::vector<uint32_t> attempts;	// the greatest attempt begun of each request at the end (one: of every request)
+	int recomputations;		// attempts begun after the first, of every request
 	int moves;			// nodes wished onto another shard that went (-1: not predicted)
 	int take_overs;			// the coordinator's role taken, the first time included (-1: not predicted)
 	int race;			// ... and up to this many more: nodes that can take the role over at the same time both
@@ -358,6 +358,13 @@ int suite(const SimulateOptions &base)
 		// through a step whose values are neither in its memory nor in its storage
 		{ "x6 a log lost by the storage", { "--fault", "forget:4@10" }, {}, -1, -1, 0, "node 4 says it has values of its log it has not",
 		  "says it has" },
+		// both nodes of shard 4 answer as ever and compute nothing from 10 s on: no fault for the protocol to find, and no
+		// step more. Beside them node 5 is started again with an empty storage every 20 s, and pulls and loads its shard;
+		// and the requester is stopped: none of it is why the request stands still
+		{ "x7 a shard that computes nothing more",
+		  { "--seconds", "400", "--fault", "hang:4,13@10", "--fault", "stop:r0@11-390", "--fault", "wipe:5@20-22", "--fault", "wipe:5@40-42", "--fault",
+		    "wipe:5@60-62", "--fault", "wipe:5@80-82", "--fault", "wipe:5@100-102", "--fault", "wipe:5@120-122" },
+		  {}, -1, -1, 0, "no step after shard 4's last: said in the time a recovery takes", "stands still" },
 	};
 	all.insert(all.end(), broken.begin(), broken.end());
 	int missed = 0;
@@ -380,11 +387,8 @@ int suite(const SimulateOptions &base)
 			missed += !seen;
 			continue;
 		}
-		for (const auto &[k, a] : r.attempts) {
-			const uint32_t want = s.attempts.size() == 1 ? s.attempts[0] : s.attempts.at(k - 1);
-			if (a != want)
-				miss += std::format(" request {} attempt {} (predicted {})", k, a, want);
-		}
+		if (r.recomputations != (uint64_t)s.recomputations)
+			miss += std::format(" recomputations {} (predicted {})", r.recomputations, s.recomputations);
 		if (s.moves >= 0 && (int)r.moves != s.moves)
 			miss += std::format(" moves {} (predicted {})", r.moves, s.moves);
 		if (s.take_overs >= 0 && ((int)r.take_overs < s.take_overs || (int)r.take_overs > s.take_overs + s.race))

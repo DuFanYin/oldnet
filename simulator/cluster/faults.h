@@ -6,7 +6,8 @@
 //   reach the rest; no T2: for good), oneway:SET|SET@T1-T2 (what the first set sends the second is
 //   lost: a shard's ranges or a step's rows asked one way do not come back), killrand:F@T (kill of ~F x N nodes),
 //   corrupt:NODES@T (the nodes' KV caches changed: the checks must say so), mute:NODES@T (the nodes' compute sides
-//   give no snapshot they are asked for from then on: the checks must say so), forget:NODES@T (the nodes' storages lose
+//   give no snapshot they are asked for from then on: the checks must say so), hang:NODES@T (the nodes' compute sides
+//   end no step from then on, their processes answering as ever: the same), forget:NODES@T (the nodes' storages lose
 //   the logs they were given, the nodes not told: the checks must say so), unread:NODES@T (a read of the nodes' storages
 //   fails: the step of the first value of a log read of each from T on is read no more, its node told so by the read),
 //   wipe:NODES@T1-T2 (as restart, its storage wiped: its incarnation, its checkpoints, its shards and its tables gone)

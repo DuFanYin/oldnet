@@ -1,0 +1,14 @@
+# Nodes broken on purpose: one that has heard a coordinator never takes the role over. tests/check.sh builds the simulator
+# with it; the coordinator lost, and then a shard, no node is ever sent to the shard, and the oracle must say that the
+# request stands still, with no coordinator there to go by.
+--- a/protocol/evidence/peers.h
++++ b/protocol/evidence/peers.h
+@@ -99,7 +99,7 @@
+ 	// nodes just before it in the order heard or absent, and unable to take the role itself
+ 	bool take_over_ok(uint64_t now) const
+ 	{
+-		if (!listened || heard_by_others || coordinator(now) >= 0)
++		if (!listened || heard_by_others || !coordinators.empty())	// broken: one it heard, be it absent
+ 			return false;
+ 		for (int32_t x : preds()) {
+ 			if (ev.absent(x, now))

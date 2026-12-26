@@ -149,7 +149,7 @@ bool parse_when(const std::string &s, When &w)
 
 // a fault as its spec has it: what it does, to whom, when
 struct Fault {
-	enum Kind { killrand, kill, restart, wipe, stop, freeze, corrupt, mute, forget, unread, cut, oneway };
+	enum Kind { killrand, kill, restart, wipe, stop, freeze, corrupt, mute, hang, forget, unread, cut, oneway };
 	Kind kind = kill;
 	Whom a, b;		// (a cut: its two sides, b none: a from everything else)
 	When when;
@@ -178,7 +178,7 @@ bool parse_fault(const SimulatedCluster &sim, const std::string &f, Fault &out)
 		arg.erase(arg.rfind('/'));
 	static const std::map<std::string, Fault::Kind> kinds = { { "killrand", Fault::killrand }, { "kill", Fault::kill }, { "restart", Fault::restart },
 								   { "wipe", Fault::wipe }, { "stop", Fault::stop }, { "freeze", Fault::freeze },
-								   { "corrupt", Fault::corrupt }, { "mute", Fault::mute }, { "forget", Fault::forget }, { "unread", Fault::unread },
+								   { "corrupt", Fault::corrupt }, { "mute", Fault::mute }, { "hang", Fault::hang }, { "forget", Fault::forget }, { "unread", Fault::unread },
 								   { "cut", Fault::cut },
 								   { "oneway", Fault::oneway } };
 	const auto k = kinds.find(kind);
@@ -221,24 +221,17 @@ void arrange(SimulatedCluster *sim, const Fault &fault)
 	};
 	switch (fault.kind) {
 	case Fault::killrand:
-		begins = [sim](const std::set<int> &xs, const std::set<int> &) {
-			for (int x : xs)
-				sim->power_off(x);
-			sim->net_changed();
-		};
+		begins = each([sim](int x) { sim->power_off(x); });
 		break;
 	case Fault::kill:
 	case Fault::restart:
 	case Fault::wipe: {
 		const bool back = fault.kind != Fault::kill, wiped = fault.kind == Fault::wipe;
-		begins = [sim, back, wiped](const std::set<int> &xs, const std::set<int> &) {
-			for (int x : xs) {
-				sim->power_off(x, back);
-				if (wiped)
-					sim->wipe(x);
-			}
-			sim->net_changed();
-		};
+		begins = each([sim, back, wiped](int x) {
+			sim->power_off(x, back);
+			if (wiped)
+				sim->wipe(x);
+		});
 		if (back)
 			ends = each([sim, wiped](int x) { sim->restart(x, wiped); });
 		break;
@@ -253,6 +246,9 @@ void arrange(SimulatedCluster *sim, const Fault &fault)
 		break;
 	case Fault::mute:	// a broken node, to check the checks: it copies its KV cache when asked and never gives the copy
 		begins = each([sim](int x) { sim->mute(x); });
+		break;
+	case Fault::hang:	// a broken node, to check the checks: it answers as ever, and its compute side ends no step more
+		begins = each([sim](int x) { sim->hang(x); });
 		break;
 	case Fault::forget:	// a broken storage, to check the checks: the logs it was given are gone, its node not told
 		begins = each([sim](int x) {
@@ -297,10 +293,7 @@ void arrange(SimulatedCluster *sim, const Fault &fault)
 		auto of = std::make_shared<std::pair<std::set<int>, std::set<int>>>();
 		const auto on = [&](double t, std::function<void()> fn) {
 			sim->faults_until = std::max(sim->faults_until, from + s_ns(t));
-			sim->env.queue.at(from + s_ns(t), [sim, fn = std::move(fn)] {
-				if (!sim->counterfactual)
-					fn();
-			});
+			sim->env.queue.at(from + s_ns(t), std::move(fn));
 		};
 		on(when.t1, [=] {
 			*of = { resolve(*sim, a, m, sparing ? may : nullptr), resolve(*sim, b, m, nullptr) };
@@ -317,7 +310,6 @@ void arrange(SimulatedCluster *sim, const Fault &fault)
 
 }	// namespace
 
-// In a counterfactual (SimulatedCluster::counterfactual) nothing more happens.
 bool schedule(SimulatedCluster *sim, const std::string &f)
 {
 	Fault fault;

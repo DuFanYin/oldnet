@@ -149,9 +149,8 @@ def judgements(logs):
 
 
 def recomputations(logs, faults):
-    """Every recomputation in the nodes' logs ({node: text}) with the last fault before it, as the simulation's oracle
-    counts them (simulator/oracle/oracle.cpp, fault_of): the run's own (happened()), one that begins or ends; a node the
-    coordinator that begins the attempt takes as absent, from when it took it so; and, with two coordinators, the
+    """Every recomputation in the nodes' logs ({node: text}) with the last fault before it: the run's own (happened()),
+    one that begins or ends; a node the coordinator that begins the attempt takes as absent, from when it took it so; and, with two coordinators, the
     later's taking the role over. An attempt two coordinators begin is one, whichever begins it first. A run whose nodes
     did not say whom they take as absent is judged by the rest."""
     absent, roles = judgements(logs)
