@@ -100,59 +100,6 @@ Coordinator::Decided Coordinator::decide_on(int lane, Told &told, const LaneReco
 	return d;
 }
 
-// The wishes follow from what the nodes say now, each time, and from nothing it wished before: a shard no fresh node
-// says it is on is given the first node, in the nodes' order, that says it can be spared and whose shard keeps
-// another (one whose storage holds the shard before one that would pull it). So a node wished onto a shard that has not
-// gone (it cannot be spared after all, or is heard no more) is wished there no longer, and the next is. A wish stands
-// with the node only as long as the coordinator says it again (every datagram of its says the wish, or none)
-void Coordinator::assign(uint64_t now)
-{
-	if (!ev.settled(id, now) || !feasible(now))
-		return;
-	std::map<int32_t, const Self *> on;	// the nodes on shards
-	std::vector<size_t> serving((size_t)layout.S);
-	for (const auto &[x, e] : ev.seen)
-		if (layout.is_node(x) && x != id && ev.fresh(x, now) && !e.self.role && e.self.shard >= 0 && e.self.shard < layout.S) {
-			on[x] = &e.self;
-			serving[(size_t)e.self.shard]++;
-		}
-	std::map<int32_t, int32_t> next;
-	auto wish = [&](int32_t x, int32_t q) {
-		next[x] = q;
-		serving[(size_t)on.at(x)->shard]--;
-		serving[(size_t)q]++;
-	};
-	for (int32_t q = 0; q < layout.S; q++) {
-		if (serving[(size_t)q] > 0)
-			continue;
-		int32_t best = -1;
-		bool best_stores = false;
-		for (const auto &[x, s] : on) {
-			if (!s->spare || serving[(size_t)s->shard] < 2 || next.count(x))
-				continue;
-			const bool stores = layout.stores_weights(x, s->storage, q);
-			if (best < 0 || (stores && !best_stores)) {
-				best = x;
-				best_stores = stores;
-			}
-		}
-		if (best >= 0)
-			wish(best, q);
-	}
-	const std::map<int32_t, int32_t> before = std::move(wishes);
-	wishes = std::move(next);
-	for (const auto &[x, q] : wishes)	// told at once
-		if (auto it = before.find(x); it == before.end() || it->second != q) {
-			net.log(std::format("node {}: node {} to shard {}", id, x, q));
-			poll_now.insert(x);
-		}
-	for (const auto &[x, q] : before)	// ... and so is a node it would have elsewhere no more: it does not go by what it was told before
-		if (!wishes.count(x)) {
-			net.log(std::format("node {}: node {} to stay", id, x));
-			poll_now.insert(x);
-		}
-}
-
 const Told *Coordinator::waiting(int32_t x, const std::vector<const Told *> &lanes, uint64_t now) const
 {
 	const auto e = ev.seen.find(x);

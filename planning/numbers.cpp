@@ -36,7 +36,7 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	n.ask_again_s = A;
 	// Absent: as many asks more as make a node alive taken as absent by loss cost no more than one taken as quiet. A
 	// node wrongly quiet costs the value asked of it 4 A, with the odds of three asks lost; one wrongly absent costs its
-	// replacement (the wish told and its shard loaded), with the odds of n
+	// replacement (another goes to its shard and loads it), with the odds of n
 	const double q = 1 - (1 - c.loss) * (1 - c.loss), replace = c.trip_s + c.tick_s + c.load_s;
 	n.asks_least = 3;
 	if (q > 0 && replace > 4 * A)

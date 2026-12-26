@@ -21,12 +21,11 @@ namespace simulator {
 // what a node says: of itself, and by lane what it is told and its record
 struct NodeSays {
 	protocol::Self self;
-	bool leaving = false;	// it is to go to another shard (Node::leaving)
 	std::vector<protocol::Told> told;
 	std::vector<protocol::LaneRecord> rec;
 	std::vector<uint64_t> asking_since;	// a coordinator's (Coordinator::asking_since)
 	NodeSays() = default;
-	explicit NodeSays(const protocol::Node &k) : self(k.self()), leaving(k.leaving())
+	explicit NodeSays(const protocol::Node &k) : self(k.self())
 	{
 		for (int l = 0; l < k.lanes(); l++) {
 			told.push_back(k.told(l));
@@ -37,7 +36,7 @@ struct NodeSays {
 };
 
 // The decisions, by the name a fault is given them by. What a node judges of another, that it is absent, no one says:
-// it is seen in what follows from it (a role taken over, a node sent to a shard, a recomputation)
+// it is seen in what follows from it (a role taken over, a node gone to another shard, a recomputation)
 enum class Decision {
 	admit,		// a request into a lane; before: its requester starts to ask
 	evict,		// ... into the lane of one not done
@@ -47,7 +46,7 @@ enum class Decision {
 	watermark,	// the low watermark raised
 	checkpoint,	// a checkpoint completed; before: one is chosen to be completed
 	drop,		// a node hears a later checkpoint is completed, and drops those before it
-	leave,		// a node leaves its shard, for another or with the role; before: it is told to go
+	leave,		// a node leaves its shard, for another or with the role
 	take_over,	// a node takes the coordinator's role; before: it hears no coordinator any more
 	step_down,	// ... gives it up
 	done,		// a requester has its last token; before: all but the last

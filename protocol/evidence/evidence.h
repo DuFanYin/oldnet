@@ -9,6 +9,11 @@
 // a datagram with an echo comes: a hint of whom to ask, never evidence. An echo is of this endpoint's clock only in its
 // life (Stamp): one of a stamp of another life is none. A datagram carries as many of the sender's lanes as fit, so what
 // it said of each lane has an echo of its own.
+// And of each node, how long ago it was last known alive (alive_at), whoever heard it: a node's own word that echoes this
+// one's stamp was said after it, so the node was there then; a word of another's that echoes a stamp and tells that a
+// node was alive so long before it was said (Datagram::ago), so was that node, so long before the stamp. Of all, the
+// latest. It is never later than the truth, however long a datagram was on its way: a node that stopped is known alive
+// by no one later than it was, and is gone to every one a timeout after (gone). A word with no echo says nothing of when.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -38,7 +43,6 @@ struct Entry {
 	Stamp stamp;		// ... its own stamp in that datagram
 	Stamp theirs;		// its latest stamp heard: echoed back to it
 	Self self;
-	int32_t wish = -1;
 	std::vector<Heard> said;	// by lane; a requester's: one, of its request
 	uint64_t turns_at = 0;	// when what is believed of it is next looked at for time alone (Evidence::turned; 0: not)
 };
@@ -49,7 +53,7 @@ struct Entry {
 struct Change {
 	bool stands = false;	// what it says of itself is later than what stood, and has an echo
 	bool self = false;	// ... and is other than what was believed of it: its shard, what it loaded, the role, whether it
-				// can be spared, the coordinator it follows, the shard that one would have it on
+				// can be spared, the coordinator it follows
 	uint64_t lanes = 0;	// by lane, a bit (the first 64): what it says of the lane, told or record, is other than was believed
 	bool answers = false;	// whether it answers (fresh, and not quiet) is other than it was
 	bool life = false;	// it is in a later life: nothing left with it waits there
@@ -140,7 +144,7 @@ public:
 	// times: the timetable; nominal: the condition of a link by its profile; nodes: how many, an endpoint from there on a
 	// requester; lanes: what a node says of
 	Evidence(const Timing &times, const Link &nominal, int32_t nodes, int lanes)
-		: times(times), timeout(times.timeout), poll(times.poll), nodes(nodes), lanes(lanes), nominal(nominal)
+		: times(times), timeout(times.timeout), poll(times.poll), nodes(nodes), lanes(lanes), alive_((size_t)nodes), nominal(nominal)
 	{
 	}
 	const Timing times;
@@ -149,6 +153,7 @@ public:
 	const int lanes;
 	std::map<int32_t, Entry> seen;
 	Life life;		// this endpoint's (a requester's: none)
+	uint64_t born = 0;	// ... when it began, of its clock
 
 	// What a node keeps here at most, as its budget counts it (Node::held_most): of each endpoint it heard of, its entry
 	// in the map and its place among the times at which what is believed of one is looked at again (a set's: turned);
@@ -156,13 +161,13 @@ public:
 	// (stored_most of them at most) and what it made before it let go of a KV cache (made_most at most); of the
 	// weights its storage holds besides the layout's, a bit a shard. Of every node, and of the requesters it keeps the
 	// word of (Terms::requesters_heard), each of one request
-	static constexpr uint64_t entry_held = 176 + 8 + 48, heard_held = 184, stored_held = 8, made_held = 12;
+	static constexpr uint64_t entry_held = 176 + 8 + 48, heard_held = 184, stored_held = 8, made_held = 12, alive_held = 8;
 	static_assert(sizeof(Entry) <= 176 && sizeof(Heard) <= heard_held);
 	static uint64_t held_most(const Layout &layout, const Terms &t)
 	{
 		const uint64_t heard_node = heard_held + stored_held * stored_most(layout, t.request) + made_held * made_most;
 		const uint64_t weights = ((uint64_t)layout.S + 7) / 8;
-		return (uint64_t)layout.N * (entry_held + weights + (uint64_t)t.lanes * heard_node) + (uint64_t)t.requesters_heard * (entry_held + heard_held);
+		return (uint64_t)layout.N * (alive_held + entry_held + weights + (uint64_t)t.lanes * heard_node) + (uint64_t)t.requesters_heard * (entry_held + heard_held);
 	}
 
 	// d's echo as this endpoint takes it: of its life, else none (of an earlier life, it was on its way since the process
@@ -172,6 +177,22 @@ public:
 	{
 		if (d.echo.life != life)
 			d.echo = Stamp{};
+	}
+
+	// ---- how long ago each node was last known alive
+	// node x was alive then or later, of this endpoint's clock (0: not known)
+	uint64_t alive_at(int32_t x) const { return alive_[(size_t)x]; }
+	// it was not known alive for a timeout; one never known, since this endpoint began
+	bool gone(int32_t x, uint64_t now) const { return now - std::min(now, std::max(alive_at(x), born)) >= timeout; }
+	// the column a datagram tells: of the nodes from `from` on, as many as one has room for (own: this node, alive now)
+	std::vector<uint8_t> ago(int32_t from, int32_t own, uint64_t now) const
+	{
+		std::vector<uint8_t> out;
+		for (int32_t x = from; x < nodes && out.size() < ago_most; x++) {
+			const uint64_t at = x == own ? now : alive_at(x), units = at ? (now - std::min(now, at) + ago_unit - 1) / ago_unit : ago_unknown;
+			out.push_back((uint8_t)std::min<uint64_t>(units, ago_unknown));
+		}
+		return out;
 	}
 
 	bool fresh(int32_t x, uint64_t now) const
@@ -241,11 +262,7 @@ public:
 		auto it = seen.find(x);
 		return it != seen.end() && answers(it->second, it->second.echo, it->second.stamp, 0) ? &it->second : nullptr;
 	}
-	// every node but `but` is absent or fresh: asked, each has given its answer (settled), and of the lane (settled_on)
-	bool settled(int32_t but, uint64_t now) const
-	{
-		return all_nodes(but, now, [](int32_t, const Entry &) { return true; });
-	}
+	// every node but `but` is absent, or fresh and said of the lane: asked, each has given its answer
 	bool settled_on(int lane, int32_t but, uint64_t now) const
 	{
 		return all_nodes(but, now, [&](int32_t x, const Entry &e) { return fresh_said(x, e, lane, now) != nullptr; });
@@ -347,6 +364,12 @@ public:
 		const bool answered = within(e.echo, now) && time_unanswered(e, now) <= times.quiet_after(link(d.from));
 		c.life = e.theirs.t != 0 && d.stamp.life != e.theirs.life && d.stamp > e.theirs;
 		e.theirs = std::max(e.theirs, d.stamp);
+		if (d.echo.t != 0 && node) {
+			known_alive(d.from, d.echo.t);
+			for (size_t k = 0; k < d.ago.size(); k++)
+				if (const uint64_t before = d.ago[k] * ago_unit; d.ago[k] != ago_unknown && before < d.echo.t)
+					known_alive(d.ago_from + (int32_t)k, d.echo.t - before);
+		}
 		if (e.asked != 0 && d.echo.t >= e.asked) {
 			// an ask sent after the one echoed has no answer yet: it is the earliest unanswered, and the next comes as
 			// long after it as it would have with no answer at all (a node that answers later than an answer takes
@@ -373,12 +396,11 @@ public:
 			}
 		if (newer(e.echo, e.stamp)) {
 			const Self &was = e.self, &is = d.self;
-			c.self = !within(e.echo, now) || e.wish != d.wish || was.shard != is.shard || was.loaded != is.loaded || was.role != is.role ||
+			c.self = !within(e.echo, now) || was.shard != is.shard || was.loaded != is.loaded || was.role != is.role ||
 				 was.spare != is.spare || was.coordinator != is.coordinator || was.storage != is.storage;
 			e.echo = d.echo.t;
 			e.stamp = d.stamp;
 			e.self = d.self;
-			e.wish = d.wish;
 			c.stands = d.echo.t != 0;
 		}
 		c.answers = answered != (within(e.echo, now) && time_unanswered(e, now) <= times.quiet_after(link(d.from)));
@@ -529,6 +551,12 @@ public:
 	}
 
 private:
+	std::vector<uint64_t> alive_;	// by node (alive_at)
+	void known_alive(int32_t x, uint64_t at)
+	{
+		if (x < nodes)
+			alive_[(size_t)x] = std::max(alive_[(size_t)x], at);
+	}
 	const Link nominal;
 	std::set<int32_t> unanswered_endpoints;	// those asked by a datagram and not answered, until taken as absent
 	// when each endpoint is next looked at for time alone (Entry::turns_at), the earliest first; and the time of the

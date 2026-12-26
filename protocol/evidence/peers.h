@@ -1,13 +1,13 @@
 // What a node knows of the others: what it heard of each (Evidence); who is where, and what each storage holds (its
 // roster, which says whom to ask), with the turn in which it meets every other node, so that the rosters come to be the
-// same; the coordinators heard, and the one it follows; and of which nodes what is heard changed since it was last
-// gone through. It knows nothing of the values nor
+// same; who is with it on its shard, and the shard with no node it is to go to; the coordinators heard, and the one it
+// follows; and of which nodes what is heard changed since it was last gone through. It knows nothing of the values nor
 // of a request's run: what a node said of a lane it keeps as it was said.
 #pragma once
 #include <algorithm>
 #include <cstdint>
-#include <map>
 #include <optional>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -41,10 +41,8 @@ public:
 	// A datagram of another endpoint is heard: what it says of itself and of the lanes replaces what it said before
 	// (Evidence::heard), what it tells of the roster is taken (back: a datagram is to go back to it now for that,
 	// Roster::heard), and of which nodes what is heard changed is noted (changed). The nodes that were taken as
-	// absent by a silence the network's cut had a part in, and are as ones never asked from here. q: the shard this
-	// node is on (-1: none, or it holds the coordinator's role), by which the node it may leave it on is kept
-	// (lower_answered)
-	std::vector<int32_t> hear(const Datagram &d, uint64_t now, bool &back, int32_t q);
+	// absent by a silence the network's cut had a part in, and are as ones never asked from here
+	std::vector<int32_t> hear(const Datagram &d, uint64_t now, bool &back);
 	// every node taken as absent is as one never asked (Evidence::forget_absences): them, noted as changed
 	std::vector<int32_t> forget_absences(uint64_t now);
 	void period(uint64_t now);	// a poll period's: what walks the nodes heard
@@ -61,7 +59,7 @@ public:
 					on.push_back(x);
 		if (!on.empty())
 			ask(on[probe_turn++ % on.size()]);
-		for (const auto &[x, w] : coordinators)
+		for (int32_t x : coordinators)
 			if (x != id && !ev.fresh(x, now) && ev.ask_due(x, now))
 				ask(x);
 		if (coordinator(now) < 0)
@@ -71,18 +69,43 @@ public:
 	// the requester of a lane's request is not heard: whether it is to be asked now (never heard, it is judged from now)
 	bool requester_due(const Told &t, uint64_t now);
 	// ---- every other node met in turn. A change of the roster comes to whoever speaks with one that has it
-	// (roster.h); so that it comes to every node, whoever holds the coordinator's role, or no one, a node asks another
-	// about itself once a poll period, in an order of its own that has every other node: those taken as absent too, for
-	// one of them that is there again, or was never away but for the network's cut, is found by being asked and by
-	// nothing else. While the node asked last has not answered for as long as an answer takes, the next is asked at
+	// (roster.h), and how long ago each node was alive to whoever is told it (Datagram::ago); so that both come to every
+	// node, whoever is there, a node meets another once a meeting period, in an order of its own that has every other
+	// node: those gone too, for one of them that is there again, or was never away but for the network's cut, is found
+	// by being asked and by nothing else. A meeting is three words: it asks; the other answers, with its column; it
+	// answers that with its own. So each column comes with an echo of what the one that hears it said a moment before,
+	// and serves both. While the node asked last has not answered for as long as an answer takes, the next is asked at
 	// once, not a period on.
-	// The node to ask now (-1: none), a poll period begun or not; and the stamp of the datagram that asked it
+	// The node to ask now (-1: none), a meeting period begun or not; and the stamp of the datagram that asked it
 	int32_t meet(uint64_t now, bool period);
 	void met_by(uint64_t stamp) { met_stamp = stamp; }
+	// a datagram heard is the answer of the node being met, the first of it: this node's column is to go back to it, and
+	// the meeting is over
+	bool met_answers(const Datagram &d)
+	{
+		if (met < 0 || d.from != met || d.ago.empty() || d.echo.t < met_stamp)
+			return false;
+		met = -1;
+		return true;
+	}
 
-	// ---- the coordinators. The nodes heard holding the role, until heard without it (believed until taken as absent):
-	// the shard each would have this node on (-1: none)
-	std::map<int32_t, int32_t> coordinators;
+	// ---- its place on its shard, and the shards with no node on them. Where the others are is as the roster has it, and
+	// whether they are there as whoever heard them last says (Evidence::gone): both come to every node alike, so that all
+	// of them work out the same without a word about it. That it may leave its own shard is not left to those: it goes on
+	// a word of the node that stays.
+	// Of the nodes there on shard q with a lower id than its own, the lowest (-1: none: it is the lowest there, and does
+	// not leave); and the lowest that said itself, last it answered, that it is on q: on its word it may leave. So each
+	// shard's lowest node stays, and one that leaves went on a lower one's word, that one on a lower one's still if it
+	// left too: no move empties a shard, however old the words, but by a fault of one of those nodes after its word
+	struct Mates {
+		int32_t lowest = -1, said = -1;
+	};
+	Mates mates(int32_t q, uint64_t now) const;
+	// the shard with no node there on it that this node is matched to (to_vacant_shards; -1: none)
+	int32_t vacancy(uint64_t now) const;
+
+	// ---- the coordinators. The nodes heard holding the role, until heard without it (believed until taken as absent)
+	std::set<int32_t> coordinators;
 	// What a node keeps of the others at most, as its budget counts it (Node::held_most): what it heard of each
 	// (Evidence), its roster, and of each node its entry among the coordinators heard
 	static constexpr uint64_t coordinator_held = 48;
@@ -91,7 +114,6 @@ public:
 		return Evidence::held_most(layout, t) + Roster::held_most(layout, t) + (uint64_t)layout.N * coordinator_held;
 	}
 	bool heard_by_others = false;	// a node it hears believes a coordinator (others_hear: a poll period's)
-	uint64_t born = 0;
 	bool listened = false;		// it has had a timeout since it began to hear a coordinator in, or a requester, having
 					// heard of none, takes it as the coordinator
 	// TakeOver, but that the node can be spared: no coordinator believed (none heard, or each taken as absent), by it or
@@ -126,16 +148,10 @@ public:
 	int32_t coordinator(uint64_t now) const
 	{
 		int32_t c = -1;
-		for (const auto &[x, w] : coordinators)
+		for (int32_t x : coordinators)
 			if (x != id && !ev.absent(x, now) && (c < 0 || order_of(x, layout.N) < order_of(c, layout.N)))
 				c = x;
 		return c;
-	}
-	// the shard that one would have this node on (-1: none, or no coordinator)
-	int32_t wish(uint64_t now) const
-	{
-		const int32_t c = coordinator(now);
-		return c >= 0 ? coordinators.at(c) : -1;
 	}
 	// A node it hears believes a coordinator: one cut off from the coordinator, or that has not heard it again since,
 	// hears those that have. It walks every node heard: once a poll period, a take-over waiting that much more at most
@@ -155,18 +171,6 @@ public:
 			out.push_back(at_order(k, layout.N));
 		return out;
 	}
-	// ---- whether it may leave its shard (Node::spare): a node of its shard with a lower id answered that it is on it.
-	// Then the shard's lowest node never leaves, and a node that leaves went on a lower one, which went on a lower one
-	// if it left too: no move empties a shard, however old the answers, but by a fault of one of those nodes after
-	// its answer. It goes on one such node at most: taken as that node answers (hear) while it goes on none, and let
-	// go of for good once the answer is void: the node is taken as absent (though that be undone later with no word
-	// of the node's: it is to answer again), is heard in a later life, or says it is on another shard or holds the
-	// role. Nothing of a lane's is looked at.
-	// The node of shard q whose answer it goes on (-1: none)
-	int32_t lower_answered(int32_t q, uint64_t now) const { return lower >= 0 && answers_on(lower, q, now) ? lower : -1; }
-	// ... the node it took last, as it was when this node last heard a datagram: the one it left on, if it just did
-	int32_t lower_taken() const { return lower; }
-
 	// ---- what changed. The nodes of which what is heard changed since the node last settled, as they said it
 	// (Evidence::heard) or as the absences were forgotten; those that turned by time alone come with them as it settles
 	// (Evidence::turned). Of what: of every lane (lane -1); or of one lane, and there the steps whose parts and sums it
@@ -202,7 +206,7 @@ private:
 	const int requesters_heard;
 	Graph &graph;
 	// Its order through the other nodes: from the one after it, by a stride of its own that has no divisor in common
-	// with their number, so that as many poll periods take it to each of them once. Another node's stride is another:
+	// with their number, so that as many meeting periods take it to each of them once. Another node's stride is another:
 	// who meets whom is as good as drawn, and what one node has comes to all in a few times the logarithm of their
 	// number of periods, not in its square root (the nodes all a step on each period would carry it a period's step
 	// farther each time)
@@ -212,20 +216,6 @@ private:
 	uint32_t meet_turn = 0;
 	int32_t met = -1;		// the node asked last in that turn (-1: none, or it answered)
 	uint64_t met_at = 0, met_stamp = 0;	// ... when, and by the datagram of which stamp
-	int32_t lower = -1;		// the node it goes on to leave its shard (lower_answered)
-	// Node x's word of itself, as it stands here, answers that x is on shard q (Evidence::answered: said with an echo,
-	// in the life x was last heard in), holding no role, and x is not taken as absent
-	bool answers_on(int32_t x, int32_t q, uint64_t now) const
-	{
-		const Entry *e = ev.answered(x);
-		return e && q >= 0 && !ev.absent(x, now) && !e->self.role && e->self.shard == q;
-	}
-	// the node it goes on is let go of, its answer void (q: the shard this node is on)
-	void keep_lower(int32_t q, uint64_t now)
-	{
-		if (lower >= 0 && !answers_on(lower, q, now))
-			lower = -1;
-	}
 };
 
 }	// namespace protocol

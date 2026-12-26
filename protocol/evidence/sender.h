@@ -1,5 +1,5 @@
 // What a node sends. Every datagram that tells begins the same (head): who the node is, as it last said of itself; its
-// echo of the endpoint the datagram goes to; the shard a coordinator would have that node on; its lanes' sections, as
+// echo of the endpoint the datagram goes to; its lanes' sections, as
 // many as fit, one first and the others in turn; and its roster's digest, with the entries that endpoint is to be told
 // (Roster::tell), in the room left. Sent, a datagram has the node's stamp, each later than the one
 // before, and one that asks is noted as asked (Evidence::asking). A piece of a value no step waits for goes
@@ -7,7 +7,6 @@
 // adds that to the header it is given.
 #pragma once
 #include <cstdint>
-#include <map>
 #include <vector>
 
 #include "protocol/evidence/evidence.h"
@@ -33,9 +32,6 @@ public:
 	{
 	}
 	std::vector<Lane> lanes;	// by lane
-	// while the node holds the coordinator's role: the shard it would have each node on, told to that node in every
-	// header (none: it does not hold the role)
-	const std::map<int32_t, int32_t> *wishes = nullptr;
 	// what every datagram to `to` carries: its lanes, `first` before the others (-1: in turn), as many as keep its header
 	// within `most` bytes
 	Datagram head(int32_t to, int first, size_t most);

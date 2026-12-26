@@ -12,9 +12,6 @@ Datagram Sender::head(int32_t to, int first, size_t most)
 	d.echo = ev.echo_for(to);
 	d.self = self;
 	d.roster = roster.digest();
-	if (wishes)
-		if (auto w = wishes->find(to); w != wishes->end())
-			d.wish = w->second;
 	size_t size = header_size(d);
 	auto add = [&](size_t k) {
 		Section s{ (uint8_t)k, *lanes[k].told, *lanes[k].rec };

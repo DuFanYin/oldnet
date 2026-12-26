@@ -1,12 +1,14 @@
 // Tests of the turn in which a node meets every other (protocol/evidence/peers.h, Peers::meet): one a poll period, each
 // once in as many periods as there are others, those taken as absent too; and the next at once while the one asked
-// last has not answered. Of the node of its shard a node may leave on (Peers::lower_answered): one of a lower id that
-// answered it is on the shard, however long ago, until it is taken as absent, heard in a later life, or says otherwise.
+// last has not answered. Of the nodes with it on its shard on whose word it may leave (Peers::mates): those of a lower id
+// that said they are on it, however long ago, while anyone knows them alive. And of the shard it is to go to
+// (Peers::vacancy).
 #include <cstdint>
 #include <set>
 #include <vector>
 
 #include "protocol/evidence/peers.h"
+#include "protocol/evidence/vacancies.h"
 #include "tests/check.h"
 
 using namespace protocol;
@@ -15,14 +17,14 @@ namespace {
 
 const Timing times;
 
-// node `id` of `nodes`, all on one shard
+// node `id` of `nodes`, all on one shard; or on the shards of so many stages, one each
 struct World {
 	const Layout layout;
 	const Terms terms = terms_of_layout();
 	Graph graph{ layout, terms };
 	Peers peers;
 	const uint64_t again = times.ask_again(terms.link);
-	World(int nodes, int32_t id) : layout(block_layout(1, 1, nodes, 1)), peers(id, layout, terms, times, graph) {}
+	World(int nodes, int32_t id, int stages = 1) : layout(block_layout(stages, 1, nodes, 1)), peers(id, layout, terms, times, graph) {}
 	Terms terms_of_layout() const
 	{
 		Terms t;
@@ -30,15 +32,17 @@ struct World {
 		return t;
 	}
 	// node x answers the datagram of this stamp
-	void answers(int32_t x, uint64_t stamp, uint64_t now)
+	bool answers(int32_t x, uint64_t stamp, uint64_t now)	// (whether it is the answer of the node being met)
 	{
 		Datagram d;
 		d.from = x;
 		d.stamp = Stamp{ Life{ 1, (uint32_t)x + 1 }, now };
 		d.echo = Stamp{ peers.ev.life, stamp };
 		d.self.shard = layout.home(x);
+		d.ago = peers.ev.ago(0, x, now);
 		bool back = false;
-		peers.hear(d, now, back, 0);	// (every node on shard 0)
+		peers.hear(d, now, back);
+		return peers.met_answers(d);
 	}
 };
 
@@ -96,88 +100,109 @@ TEST(peers_meets_the_next_while_one_does_not_answer)
 	const int32_t b = w.peers.meet(now, false);
 	w.peers.met_by(now);
 	CHECK(b >= 0 && b != a && w.peers.meet(now + 1, false) == -1);
-	// that one answers: no other until a period begins
-	w.answers(b, now, now + w.again / 2);
+	// that one answers: no other until a period begins; and its answer is the meeting's once
+	CHECK(!w.answers(a, now, now + 1) && w.answers(b, now, now + w.again / 2) && !w.answers(b, now, now + w.again / 2 + 1));
 	CHECK(w.peers.meet(now + w.again, false) == -1 && w.peers.meet(now + 3 * w.again, false) == -1);
 	const int32_t c = w.peers.meet(now + times.poll, true);
 	w.peers.met_by(now + times.poll);
 	CHECK(c >= 0 && c != b && c != a);
 	// an echo of a datagram before the one that asked it is no answer
-	w.answers(c, now, now + times.poll + 1);
+	CHECK(!w.answers(c, now, now + times.poll + 1));
 	const int32_t d = w.peers.meet(now + times.poll + w.again, false);
 	CHECK(d >= 0 && d != c);
 }
 
-// Node 3 of six, all on shard 0: it may leave on a node of a lower id that answered it is on shard 0, one at a time,
-// however long ago that was; the answer is void once the node is taken as absent, is heard in a later life, or says it
-// is on another shard or holds the role. Void, it is void for good: the node is to answer again
-TEST(peers_leaves_on_a_lower_node_that_answered)
+// Node 3 of six, all on shard 0: it may leave on the word of a node of a lower id that it is on shard 0, however long ago
+// it said so, while anyone knows it alive; not on one that said otherwise since, holds the role, was heard in a later life
+// without an answer, or is elsewhere by the roster; nor on what the roster says of one that said nothing
+TEST(peers_leaves_on_a_lower_nodes_word)
 {
 	World w(6, 3);
 	uint64_t now = 10 * times.poll;
+	w.peers.ev.born = now;
 	// node x says it is on shard q (holding the role, or not), in its life of that incarnation, echoing a datagram of
-	// this node's of that stamp (0: none)
-	const auto says = [&](int32_t x, uint32_t incarnation, int32_t q, bool role, uint64_t echo) {
+	// this node's of that stamp (0: none); with the column of how long ago each was alive, if any, and an entry
+	const auto says = [&](int32_t x, uint32_t incarnation, int32_t q, bool role, uint64_t echo, std::vector<uint8_t> ago = {}, std::vector<Listing> entries = {}) {
 		Datagram d;
 		d.from = x;
 		d.stamp = Stamp{ Life{ incarnation, (uint32_t)x + 1 }, now += 1000 };
 		d.echo = Stamp{ w.peers.ev.life, echo };
 		d.self.shard = q;
 		d.self.role = role;
+		d.ago = std::move(ago);
+		d.entries = std::move(entries);
 		bool back = false;
-		w.peers.hear(d, now, back, 0);
+		w.peers.hear(d, now, back);
 	};
-	CHECK(w.peers.lower_answered(0, now) == -1);
-	// a node of a higher id answers; node 1 says it with no echo (a hint, not an answer): no ground
+	const auto lowest = [&] { return w.peers.mates(0, now).lowest; };
+	const auto said = [&] { return w.peers.mates(0, now).said; };
+	// the roster has them all on shard 0, and none of them was gone yet as this node began: node 0 is the lowest, and none
+	// said a word. A node of a higher id says it is there; node 1 says it with no echo (a hint, not an answer)
+	CHECK(lowest() == 0 && said() == -1);
 	says(5, 1, 0, false, now);
 	says(1, 1, 0, false, 0);
-	CHECK(w.peers.lower_answered(0, now) == -1);
-	// node 1 answers: the node goes on it, of shard 0 alone, however long it is not heard again
+	CHECK(lowest() == 0 && said() == -1);
 	says(1, 1, 0, false, now);
-	CHECK(w.peers.lower_answered(0, now) == 1 && w.peers.lower_answered(0, now + 100 * times.timeout) == 1 && w.peers.lower_answered(2, now) == -1);
-	// node 2 answers too: one at a time, node 1 still
+	CHECK(lowest() == 0 && said() == 1);
 	says(2, 1, 0, false, now);
-	CHECK(w.peers.lower_answered(0, now) == 1);
-	// node 1 says it is on shard 1: void, and node 2 is taken as it is heard next
+	CHECK(said() == 1);
+	// a timeout with node 5 alone heard, which knows node 1 alive of late, and neither 0 nor 2: node 1 is the lowest there,
+	// and its word stands. The same with nobody that knows it alive: the lowest of a lower id is none
+	now += 3 * times.timeout;
+	says(5, 1, 0, false, now, { ago_unknown, 1, ago_unknown, 0, 0, 0 });
+	CHECK(lowest() == 1 && said() == 1);
+	now += times.timeout;
+	says(5, 1, 0, false, now, { ago_unknown, ago_unknown, ago_unknown, 0, 0, 0 });
+	CHECK(lowest() == -1 && said() == -1);
+	// known alive again by another, it is there again, and what it said last with it
+	says(5, 1, 0, false, now, { ago_unknown, 0, ago_unknown, 0, 0, 0 });
+	CHECK(lowest() == 1 && said() == 1);
+	// it says it is on another shard, though the roster has it here still; back on it; and holding the role
 	says(1, 1, 1, false, now);
-	CHECK(w.peers.lower_answered(0, now) == -1);
-	says(2, 1, 0, false, now);
-	CHECK(w.peers.lower_answered(0, now) == 2);
-	// node 2 heard in a later life, before it echoes anything: void; its answer in that life stands
-	says(2, 2, 0, false, 0);
-	CHECK(w.peers.lower_answered(0, now) == -1);
-	says(2, 2, 0, false, now);
-	CHECK(w.peers.lower_answered(0, now) == 2);
-	// node 2 takes the coordinator's role: void
-	says(2, 2, 0, true, now);
-	CHECK(w.peers.lower_answered(0, now) == -1);
-	// node 0 answers, then is asked and does not answer for a timeout: taken as absent, void
-	says(0, 1, 0, false, now);
-	CHECK(w.peers.lower_answered(0, now) == 0);
-	w.peers.ev.asking(0, now);
-	now += times.timeout + times.poll;
-	CHECK(w.peers.ev.absent(0, now) && w.peers.lower_answered(0, now) == -1);
-	// the absence is undone with no word of node 0's (the network was cut): what it answered before stays void, though
-	// it stands as it was; node 4, of a higher id, is heard meanwhile
-	w.peers.forget_absences(now);
-	says(4, 1, 0, false, now);
-	CHECK(!w.peers.ev.absent(0, now) && w.peers.ev.answered(0) && w.peers.lower_answered(0, now) == -1);
-	// ... until it answers again
-	says(0, 1, 0, false, now);
-	CHECK(w.peers.lower_answered(0, now) == 0);
-	// taken as absent again, and heard again by an echo of a datagram before the one it did not answer: absent still
-	w.peers.ev.asking(0, now);
-	const uint64_t before = now - 1;
-	now += times.timeout + times.poll;
-	says(0, 1, 0, false, before);
-	CHECK(w.peers.ev.absent(0, now) && w.peers.lower_answered(0, now) == -1);
-	// this node is on shard 2 now: an answer of shard 0 is none
+	CHECK(lowest() == 1 && said() == -1);
 	says(1, 1, 0, false, now);
-	CHECK(w.peers.lower_answered(0, now) == 1);
-	Datagram d;
-	d.from = 5;
-	d.stamp = Stamp{ Life{ 1, 6 }, now += 1000 };
-	bool back = false;
-	w.peers.hear(d, now, back, 2);
-	CHECK(w.peers.lower_answered(0, now) == -1 && w.peers.lower_answered(2, now) == -1);
+	CHECK(said() == 1);
+	says(1, 1, 0, true, now);
+	CHECK(said() == -1);
+	// heard in a later life, before it echoes anything; then it answers in that life
+	says(1, 1, 0, false, now);
+	says(1, 2, 0, false, 0);
+	CHECK(lowest() == 1 && said() == -1);
+	says(1, 2, 0, false, now);
+	CHECK(said() == 1);
+	// its entry in the roster has it on no shard: whatever it said, it is not here
+	says(5, 1, 0, false, now, {}, { Listing{ 1, Life{ 2, 2 }, 1, -1, {}, {} } });
+	CHECK(lowest() == -1 && said() == -1);
+}
+
+// Five nodes on two shards (0, 2 and 4; 1 and 3), node 2: while each shard has a node there it is to go nowhere. With nodes
+// 1 and 3 gone it is to go to shard 1 or node 4 is, as the matching has it of what the roster says; and node 4 on no shard,
+// it is node 2 alone
+TEST(peers_vacancy)
+{
+	World w(5, 2, 2);
+	uint64_t now = 10 * times.poll;
+	w.peers.ev.born = now;
+	const auto says = [&](std::vector<uint8_t> ago, std::vector<Listing> entries = {}) {	// (node 0)
+		Datagram d;
+		d.from = 0;
+		d.stamp = Stamp{ Life{ 1, 1 }, now += 1000 };
+		d.echo = Stamp{ w.peers.ev.life, now - 1 };
+		d.self.shard = 0;
+		d.ago = std::move(ago);
+		d.entries = std::move(entries);
+		bool back = false;
+		w.peers.hear(d, now, back);
+	};
+	CHECK(w.peers.vacancy(now) == -1);
+	now += 2 * times.timeout;
+	says({ 0, ago_unknown, 0, 0, 0 });
+	CHECK(w.peers.vacancy(now) == -1);	// (node 3 is on shard 1 still)
+	now += 2 * times.timeout;
+	says({ 0, ago_unknown, 0, ago_unknown, 0 });
+	std::vector<Placed> placed(5);
+	placed[0].shard = placed[2].shard = placed[4].shard = 0;
+	CHECK((w.peers.vacancy(now) == 1) == (to_vacant_shards(w.layout, placed)[1] == 2));
+	says({ 0, ago_unknown, 0, ago_unknown, 0 }, { Listing{ 4, Life{ 1, 5 }, 1, -1, {}, {} } });
+	CHECK(w.peers.vacancy(now) == 1);
 }

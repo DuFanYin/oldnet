@@ -69,7 +69,7 @@ TEST(evidence)
 	// asked: quiet once a few times what an answer takes pass with no answer, absent once the timeout does
 	ev.asking(5, 200);
 	CHECK(!ev.quiet(5, 200 + 4 * A) && ev.quiet(5, 201 + 4 * A));
-	CHECK(!ev.absent(5, 200 + T) && ev.absent(5, 201 + T) && !ev.settled(-1, 201 + T));	// the others not asked
+	CHECK(!ev.absent(5, 200 + T) && ev.absent(5, 201 + T) && !ev.settled_on(0, -1, 201 + T));	// the others not asked
 	// it echoes this node's stamp of 300, one sent after the ask: answered; believed until 300 + T
 	CHECK(ev.heard(from(5, 400, 300, 4), any_time));
 	CHECK(ev.seen.at(5).asked == 0 && !ev.quiet(5, 9000) && !ev.absent(5, 9000));
@@ -148,7 +148,7 @@ TEST(evidence_absence_refuted)
 		CHECK(ev.heard(d, any_time));
 		CHECK(ev.forget_absences(now) == (std::vector<int32_t>{ 2 }));	// node 1 has answered; the requester is none of them
 		CHECK(!ev.absent(1, now) && !ev.absent(2, now) && ev.seen.at(2).asked == 0 && ev.ask_due(2, now) && ev.absent(12, now));
-		CHECK(!ev.settled(0, now + T));	// asked anew, each has its timeout again
+		CHECK(!ev.settled_on(0, 0, now + T));	// asked anew, each has its timeout again
 		ev.asking(2, now);
 		CHECK(!ev.absent(2, now + T) && ev.absent(2, now + T + 1));
 	}
@@ -429,7 +429,7 @@ TEST(evidence_lanes)
 	ev.asking(2, 500);	// absent from 4501 on
 	// of lane 0 node 1 holds the value; of lane 1 what it said is too old to go by: the one asked longest ago
 	CHECK(ask_target(ev, { 1, 2 }, 0, 5000, holds, -1, 0).node == 1 && ask_target(ev, { 1, 2 }, 1, 4500, holds, -1, 1).node == 2);
-	CHECK(!ev.settled(0, 4500) && ev.settled(0, 5000) && ev.settled_on(0, 0, 5000) && !ev.settled_on(1, 0, 5000) && !ev.settled(1, 5000));
+	CHECK(!ev.settled_on(0, 0, 4500) && ev.settled_on(0, 0, 5000) && !ev.settled_on(1, 0, 5000) && !ev.settled_on(0, 1, 5000));
 	d = from(7, 10, 4000, 0);
 	d.sections[0].lane = 1;
 	d.sections[0].told.collected = 6;
@@ -513,4 +513,49 @@ TEST(evidence_change)
 	d.stamp.life = Life{ 2, 5 };
 	c = ev.heard(d, later + 10);
 	CHECK(c.life && !ev.heard(on_3(2, asked + 20), later + 20).life);
+}
+
+// How long ago each node was alive: by its own word, as late as the stamp of this node's it echoes; by another's, so much
+// before the stamp that one echoes; of all, the latest. Rounded up, never down; a word with no echo, and one that says it
+// does not know, change nothing. Gone a timeout after; never known, a timeout after this node began
+TEST(evidence_alive)
+{
+	Evidence ev(times, link, 10, 1);
+	const uint64_t U = ago_unit;
+	const uint64_t S = 1000 * U;
+	ev.born = S;
+	CHECK(ev.alive_at(5) == 0 && !ev.gone(5, S + T - 1) && ev.gone(5, S + T));
+	ev.heard(from(5, 100, 0, 3), any_time);
+	CHECK(ev.alive_at(5) == 0);
+	ev.heard(from(5, 101, S + 7, 3), any_time);
+	CHECK(ev.alive_at(5) == S + 7 && !ev.gone(5, S + 7 + T - 1) && ev.gone(5, S + 7 + T));
+	// node 6 tells of nodes 4 to 8, a word that echoes S + 9: node 5's is older than its own, node 7's is known, and node
+	// 8's not
+	Datagram d = from(6, 50, S + 9, 0);
+	d.ago_from = 4;
+	d.ago = { 2, 1, 0, 0, ago_unknown };
+	ev.heard(d, any_time);
+	CHECK(ev.alive_at(4) == S + 9 - 2 * U && ev.alive_at(5) == S + 7 && ev.alive_at(6) == S + 9 && ev.alive_at(7) == S + 9 && ev.alive_at(8) == 0);
+	// the same with no echo: nothing; one that comes late, of an earlier stamp, takes nothing back
+	d.echo.t = 0;
+	d.stamp.t = 60;
+	d.ago = { 0, 0, 0, 0, 0 };
+	ev.heard(d, any_time);
+	d.echo.t = S + 1;
+	d.ago = { 3, 3, 3, 3, 3 };
+	ev.heard(d, any_time);
+	CHECK(ev.alive_at(4) == S + 9 - 2 * U && ev.alive_at(7) == S + 9 && ev.alive_at(8) == S + 1 - 3 * U);
+	// what it tells: itself alive now, a part of a unit a whole one, longer than a byte says not known
+	const uint64_t now = S + 9 + 3 * U;
+	const std::vector<uint8_t> tells = ev.ago(3, 9, now);
+	CHECK(tells == (std::vector<uint8_t>{ ago_unknown, 5, 4, 3, 3, 7, 0 }));
+	CHECK(ev.ago(3, 9, S + 300 * U) == (std::vector<uint8_t>{ ago_unknown, ago_unknown, ago_unknown, ago_unknown, ago_unknown, ago_unknown, 0 }));
+	// one more hop: a node that hears that word, later, has none alive later than this one has
+	Evidence other(times, link, 10, 1);
+	Datagram on = from(9, 1, 40 * U, 0);	// (it echoes what the other sent at 40 of its clock, at or before `now` here)
+	on.ago_from = 3;
+	on.ago = tells;
+	other.heard(on, any_time);
+	for (int x = 4; x < 9; x++)
+		CHECK(40 * U - other.alive_at(x) >= now - ev.alive_at(x) && 40 * U - other.alive_at(x) < now - ev.alive_at(x) + U);
 }

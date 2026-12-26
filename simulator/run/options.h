@@ -42,6 +42,7 @@ struct SimulateOptions {
 	int account_node = -1;		// --account-node N FROM TO: with --account, node N's datagrams from FROM to TO s, a line
 	double account_from = 0, account_to = 0;	// each: an ask as it is; a value's pieces to or from one peer as one line
 	bool whereabouts = false;	// --whereabouts: how long the nodes took to know where each other is, said at the end (run.cpp)
+	bool ages = false;		// --ages: how long ago the nodes knew each other alive, second by second, said at the end (run.cpp)
 	std::string only;		// --suite: the scenarios whose names begin so (none: all)
 	double protocol_cost = -1;	// --protocol-cost PCT: the protocol's own work counted, said, and a problem past PCT% of
 					// a device's core on average (0: said only; below 0: not counted)

@@ -48,7 +48,6 @@ Datagram full()
 	Section other;	// a lane no request was in
 	other.lane = 0;
 	d.sections = { s, other };
-	d.wish = 17;
 	d.roster = 0x0123456789abcdefull;
 	d.entries = { Listing{ 640, Life{ 3, 77 }, 9, 3, {}, {} }, Listing{ 2, Life{ 0, 5 }, 0, -1, besides(5, { 12, 300 }, 1), { 299, 300 } } };
 	d.over = true;
@@ -125,6 +124,16 @@ TEST(datagram_round_trip)
 	head.piece.reset();
 	CHECK(stored.size() >= 2 * 6 && header_size(head) <= header_most && encode(d, group).size() <= datagram_bytes);
 	CHECK(decode(encode(d, group), group, back) && back == d);
+	// how long ago each node was alive: as many nodes as a datagram tells of at most, beside the most its header takes; an
+	// ask that begins a meeting; and a column of none, or of more than that, is no datagram
+	d.piece.reset();
+	d.meeting = true;
+	d.ago_from = 896;
+	d.ago.assign(ago_most, 3);
+	d.ago.back() = ago_unknown;
+	CHECK(encode(d, group).size() <= datagram_bytes && decode(encode(d, group), group, back) && back == d);
+	d.ago.push_back(0);
+	CHECK(!decode(encode(d, group), group, back));
 	const Datagram f = full();
 	CHECK(header_size(f) == encode(f, group).size() + name_bytes + 12);	// room for a piece's header
 	// two shards; a count, a step and its bits; what it made before a KV cache it let go of

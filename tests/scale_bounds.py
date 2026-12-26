@@ -21,6 +21,7 @@ LIST = ROOT / "tests" / "scale_bounds.tsv"
 USE = re.compile(r"\b[a-z_]+\.N\b")
 HEAD = re.compile(r"([A-Za-z_]\w*(?:::~?\w+)*)\s*\(")
 WHEN = {"start", "request", "period", "decision", "poll", "number", "budget", "requester"}
+WHEN = {"start", "request", "step", "move", "period", "meeting", "decision", "poll", "due", "number", "budget", "requester",
 WHEN_NOT = {"message", "question", "tick"}
 
 

@@ -113,14 +113,13 @@ public:
 	{
 		return lanes_[(size_t)k].run ? lanes_[(size_t)k].run->tokens : std::map<int32_t, int32_t>{};
 	}
-	// ... whether its memory has a value of the lane's request, whole; whether the coordinator would have it elsewhere
+	// ... whether its memory has a value of the lane's request, whole
 	bool has(int k, const Name &n) const { return lanes_[(size_t)k].held(n) != nullptr; }
 	// ... a request's log at a stage in its storage, as its list says (null: none); how far the lane's log is put
 	const Log *log(const LogId &id) const { return logs.find(id); }
 	LogTo log_to(int k) const { return lanes_[(size_t)k].log_to(); }
-	bool leaving() const { return wished() != res.shard; }
-	// the node whose answer it took last to leave its shard on, the one it left on if it just did (-1: none)
-	int32_t spared_by() const { return peers.lower_taken(); }
+	// the node on whose word it left the shard it was on last (-1: it left none)
+	int32_t spared_by() const { return left_on; }
 	// What it did: the attempts it started as the coordinator, the steps its storage held
 	// back (steps_unwritten_most), the requests it admitted, the checkpoints it completed, the
 	// shards it left for another, the coordinator's role taken over; datagrams in and out, the bytes out; the pieces that
@@ -182,7 +181,7 @@ public:
 		// last piece left)
 		uint64_t serving = 0;
 		// Its tables. Those that grow with the nodes: what it heard of each and the coordinators among them (Peers), the
-		// graph's, the coordinator's wishes. And what others asked it and wait for (Give::awaited_most), and the pieces it
+		// graph's. And what others asked it and wait for (Give::awaited_most), and the pieces it
 		// gave in a timeout (Uplink::gave_most)
 		uint64_t tables = 0;
 		// What it pulls into its storage: the ranges on their way and not yet written (Residence::held_most). As much
@@ -231,6 +230,7 @@ private:
 	void hear_requester(const Section &s);	// what a requester says of its request, whatever lane it is in
 	void ask_about_itself(int32_t x);		// x asked of itself: what it says comes back (the coordinator's: its poll)
 	void meet(bool period);
+	void tell_ago(int32_t x);	// how long ago each node was alive, told to the node being met or that meets this one
 	void hear_stage();	// a poll period's: how far the nodes of its stage say their logs are put, read anew
 	Self make_self() const;
 	void settle();
@@ -240,7 +240,6 @@ private:
 	void drop_kv_caches();
 	void retain();
 	bool spare() const;
-	int32_t wished() const;		// the shard that one would have it on (its own: none other)
 	Lane *lane_of_run(uint32_t run_no);	// (none: the run is over)
 	// The lane of the run a compute side's answer is of, by its ticket, if the answer is of the node's state still: its
 	// shard's weights loaded as they were and the run not over (run); the run's KV cache that very one (kv_cache); the
@@ -255,7 +254,11 @@ private:
 	int lane_of(const RequestId &r) const;	// a lane with a run of the request (-1: none)
 	bool on_shard() const { return !coordinator_ && res.shard >= 0; }
 	int stage() const { return layout.stage(res.shard); }
-	uint64_t period_at = 0;
+	uint64_t period_at = 0, meet_at = 0;	// since when its poll period runs, and its meeting period
+	void fill_vacancy();		// a meeting period's: it goes to a shard with no node on it, if it is the one to go
+	Peers::Mates mates;		// who is with it on its shard, as of the last meeting period (none: not looked at yet)
+	int32_t left_on = -1;		// (spared_by)
+	void leave(int32_t to);		// its shard, for another
 
 	// ---- a request's run in a lane (protocol/serving/run.h), where it meets what is the node's
 	Here here() const { return Here{ now, res.shard, role() }; }	// the node's own place, as it is now

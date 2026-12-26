@@ -37,7 +37,7 @@ Switches switches_of(const Settings &s)
 
 Timing timing_of(const Settings &s)
 {
-	return Timing{ ms_ns(s.tick_ms), ms_ns(s.poll_ms), ms_ns(s.failure_timeout_ms) };
+	return Timing{ ms_ns(s.tick_ms), ms_ns(s.poll_ms), ms_ns(s.failure_timeout_ms), ms_ns(s.meet_ms) };
 }
 
 Timing timing_of(const Settings &s, int P, const Terms &t)
@@ -81,7 +81,7 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 		const char *name;
 		int *p;
 	};
-	for (const D &d : { D{ "tick_ms", &s.tick_ms }, D{ "poll_ms", &s.poll_ms }, D{ "failure_timeout_ms", &s.failure_timeout_ms },
+	for (const D &d : { D{ "tick_ms", &s.tick_ms }, D{ "poll_ms", &s.poll_ms }, D{ "meet_ms", &s.meet_ms }, D{ "failure_timeout_ms", &s.failure_timeout_ms },
 			    D{ "ask_again_ms", &s.ask_again_ms }, D{ "up_mbit", &s.up_mbit }, D{ "down_mbit", &s.down_mbit }, D{ "loss", &s.loss } })
 		if (name == d.name) {
 			*d.p = v;

@@ -52,10 +52,10 @@ class Layouts(unittest.TestCase):
         the peak are the sums of their items. What a node makes for others and its tables follow from the layout, not
         the stage: the same on each; its tables, 2000 bytes a node (what it heard of each, the coordinator's maps of
         them, the names each may wait for: protocol/memory.cpp) and the pieces its link up gives in a timeout, 20
-        1224 bytes a node (its entry among those heard, 232, and among the coordinators heard, 48; the graph's, 276:
+        1184 bytes a node (its entry among those heard, 232, and among the coordinators heard, 48; when it was last known
+        alive, 8; the graph's, 276:
         its places on the graph's lists and their heads, its entry among a shard's guests, the shards it left and
-        those it stores besides; its wish at the
-        coordinator's role, 48; its record, 184, with 12 checkpoint
+        those it stores besides; its record, 184, with 12 checkpoint
         steps stored, 8 bytes each, and 3 things made, 12 each; its roster's entry, 216, and what was told to it, 88);
         twice a bit a shard of what each node's storage holds besides the layout's, in bytes (what is heard of it, and
         its roster's entry); 16 requesters heard, an entry and a record each, 416 bytes, and what the roster told each,
@@ -75,7 +75,7 @@ class Layouts(unittest.TestCase):
             # (the PLE layer's products an all-reduce more, where they are split)
             rounds = [1 + (P > 1 and max(2 * (s["last"] - s["first"] + 1) + (ple and s["first"] <= PLE_LAYER <= s["last"])
                                          for s in st)) for ple in (0, 1)]
-            self.assertIn(st[0]["node_tables"] - 1224 * N - 2 * N * ((S + 7) // 8) - 16 * (416 + 136) - 11160 * 64,
+            self.assertIn(st[0]["node_tables"] - 1184 * N - 2 * N * ((S + 7) // 8) - 16 * (416 + 136) - 11160 * 64,
                           [(3 * 203 + 2 * ((P - 1) * 2 * r + P * 2 * 3)) * 160 for r in rounds])
             for s in st:
                 self.assertLessEqual(s["first"], s["last"])
@@ -102,7 +102,7 @@ class Layouts(unittest.TestCase):
         of the 224 nodes and one more, the datagrams going out twice (held until the core has sent them); and a shard's
         ranges, two coming and two waiting to be written, 1 MiB each (planning/sockets.h, network_bound)"""
         PLE layer's products: model/costs/splits.h), so a stage of three layers does not fit 200 MiB: 14 x 16 needs
-        216.02 MiB, 24 x 8 222.18 and 13 x 16 261.98 (its stage of four layers), a memory given or none. The network
+        216.01 MiB, 24 x 8 222.17 and 13 x 16 261.97 (its stage of four layers), a memory given or none. The network
         item holds the UDP sockets' buffers (planning/sockets.h, udp_room): in
         from each of the 224 nodes and one more, the datagrams going out twice (held until the core has sent them). What
         a node pulls into its storage (Residence::held_most): as many ranges on their way as its link down takes of
@@ -115,9 +115,9 @@ class Layouts(unittest.TestCase):
         self.assertAlmostEqual(most[13, 16], 276.76, places=2)
         self.assertEqual({(st[0]["steps"], st[0]["retention_steps"]) for st in self.layout.values()}, {(16, 16)})
         self.assertEqual(self.layout[14, 16][0]["network"], ((488 + 1 + 224) + 2 * (97 + 1 + 224)) * DATAGRAM + 4 * MIB)
-        self.assertAlmostEqual(most[14, 16], 216.02, places=2)
-        self.assertAlmostEqual(most[24, 8], 222.18, places=2)
-        self.assertAlmostEqual(most[13, 16], 261.98, places=2)
+        self.assertAlmostEqual(most[14, 16], 216.01, places=2)
+        self.assertAlmostEqual(most[24, 8], 222.17, places=2)
+        self.assertAlmostEqual(most[13, 16], 261.97, places=2)
         self.assertEqual(self.layout[14, 16][0]["network"], ((488 + 1 + 224) + 2 * (97 + 1 + 224)) * DATAGRAM)
         ranges_most = max(-(-s[k] // MIB) for s in self.layout[14, 16] for k in ("held", "tables"))  # 11502
         self.assertEqual(self.layout[14, 16][0]["pulled"], (5 + 2 - 1) * (MIB + 192) + (ranges_most + 7) // 8)
@@ -193,7 +193,7 @@ class Refused(unittest.TestCase):
         self.assertIn("kept: retention_steps 16 (the settings')", budget)
         self.assertIn("graphs: what they need, at most the cap (16.00 MiB): the heaviest stage's 14.57 MiB", budget)
         self.assertIn("heaviest stage 19: 186.17 MiB of 200.00: fits by 13.83 MiB", budget)
-        self.assertIn("heaviest stage 19: 176.81 MiB of 200.00: fits by 23.19 MiB", budget)
+        self.assertIn("heaviest stage 19: 176.80 MiB of 200.00: fits by 23.20 MiB", budget)
 
         many as the storage takes) keeps 7 of the settings' 16 in 190 MiB, its 16 in flight; in 180 only 11 fit in
         flight with one kept, and only that one is; the division the same (two layers a stage); the settings' fewer are
@@ -206,7 +206,7 @@ class Refused(unittest.TestCase):
     def test_same_with_less(self):
         """20 x 16 storing five shards (its checkpoints waiting to be written counted, as many as the storage takes):
         what a node takes is the same whatever its memory, down to the least it fits; with less it is refused"""
-        for mem, says in ((203, "187.98 MiB of 203.00: fits by 15.02"), (188, "187.98 MiB of 188.00: fits by 0.02")):
+        for mem, says in ((203, "187.96 MiB of 203.00: fits by 15.04"), (188, "187.96 MiB of 188.00: fits by 0.04")):
             refused, budget = self.check(20, 16, "--store", "5", "--node-mem", str(mem))
             self.assertIsNone(refused)
             self.assertIn("in flight: " + flight, budget)

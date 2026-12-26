@@ -97,7 +97,7 @@ struct World {
 	void hear(const Datagram &d, uint64_t now)
 	{
 		bool back = false;
-		peers.hear(d, now, back, 1);
+		peers.hear(d, now, back);
 	}
 	bool gone(const Name &n, uint64_t since, uint64_t now) const
 	{

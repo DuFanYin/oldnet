@@ -28,7 +28,7 @@ std::string Name::str() const
 
 namespace {
 
-constexpr uint32_t form = 23;	// the datagram's form: what it carries and how (of the group's identity)
+constexpr uint32_t form = 25;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
 	std::vector<char> out;
@@ -284,13 +284,18 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 			w.put(m.upto);
 		}
 	}
-	w.put(d.wish);
 	w.put(d.roster);
-	w.put((uint8_t)(d.asking | !d.entries.empty() << 1 | !d.answers.empty() << 2));
+	w.put((uint8_t)(d.asking | !d.entries.empty() << 1 | !d.answers.empty() << 2 | d.meeting << 3 | !d.ago.empty() << 4));
 	if (!d.entries.empty()) {
 		w.put((uint8_t)d.entries.size());
 		for (const Listing &e : d.entries)
 			w.put_listing(e);
+	}
+	if (!d.ago.empty()) {
+		w.put(d.ago_from);
+		w.put((uint16_t)d.ago.size());
+		for (uint8_t a : d.ago)
+			w.put(a);
 	}
 	w.put((uint8_t)d.asks.size());
 	for (const Ask &a : d.asks) {
@@ -363,7 +368,7 @@ uint32_t group_identity(const Layout &l, const Terms &t, const Timing &times)
 	memcpy(&down, &t.link.down_mbit, sizeof down);
 	for (uint64_t v : { (uint64_t)t.lanes, (uint64_t)t.n_ctx, t.range_bytes, (uint64_t)t.order_asked, (uint64_t)t.requesters_heard, (uint64_t)t.attempts_most,
 			    t.link.trip_ns, up, down, (uint64_t)t.request.checkpoint_every,
-			    (uint64_t)t.allreduce_slices, (uint64_t)t.checkpoint_copies, times.poll, times.timeout })
+			    (uint64_t)t.allreduce_slices, (uint64_t)t.checkpoint_copies, times.poll, times.timeout, times.meet })
 		mix(v);
 	// the model's shape: which values there are, and how many bytes each all-reduce and each shard's weights are
 	mix(t.model.stages.size());
@@ -430,9 +435,9 @@ size_t section_size(const Section &s)
 
 size_t header_size(const Datagram &d)
 {
-	// the group, from, the stamps, self, wish, the counts (and room for a piece's own)
+	// the group, from, the stamps, self, the counts (and room for a piece's own)
 	size_t n = head_bytes + storage_bytes(d.self.storage) + listings_bytes(d.entries) + ask_bytes * d.asks.size() +
-		   (d.answers.empty() ? 0 : 1 + answer_bytes * d.answers.size());
+		   (d.answers.empty() ? 0 : 1 + answer_bytes * d.answers.size()) + d.ago.size();
 	for (const Section &s : d.sections)
 		n += section_size(s);
 	return n;
@@ -505,13 +510,21 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 		}
 		d.sections.push_back(std::move(s));
 	}
-	d.wish = r.get<int32_t>();
 	d.roster = r.get<uint64_t>();
 	const uint8_t asking = r.get<uint8_t>();
 	d.asking = asking & 1;
 	if (asking & 2)
 		for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--)
 			d.entries.push_back(r.listing());
+	d.meeting = (asking & 8) != 0;
+	if (asking & 16) {
+		d.ago_from = r.get<uint16_t>();
+		const size_t n = r.get<uint16_t>();
+		if (n == 0 || n > ago_most)
+			return false;
+		for (size_t k = 0; k < n && r.ok; k++)
+			d.ago.push_back(r.get<uint8_t>());
+	}
 	for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
 		Ask a;
 		a.name = r.name();

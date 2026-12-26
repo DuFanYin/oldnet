@@ -3,8 +3,7 @@
 // the sender's evidence: its stamp, the last stamp of the receiver's it heard (its echo: the receiver knows how old what
 // follows is), what it tells of itself, and a section a lane: what it is told of the lane and its record in it. A
 // requester's has one section, its request's. And the digest of its roster (who is where: protocol/evidence/roster.h),
-// with the entries of it the receiver may lack. Besides, a coordinator's carries what it would have the receiver do
-// (its wish: a shard); an ask carries the names asked (none: tell me of yourself); an answer one piece of a value.
+// with the entries of it the receiver may lack. Besides, an ask carries the names asked (none: tell me of yourself); an answer one piece of a value.
 // Nothing is a session: no sequence numbers, no acknowledgements. A value still missing is asked again; a value that
 // came twice is put once.
 #pragma once
@@ -119,11 +118,16 @@ struct Datagram {
 	Stamp echo;			// the receiver's the sender last heard (t 0: none)
 	Self self;			// a node's; a requester's: the coordinator it takes, and nothing else
 	std::vector<Section> sections;	// a node's lanes, as many as fit; a requester's request, in the lane it heard it is in
-	int32_t wish = -1;		// a coordinator's: the shard it would have the receiver on (-1: none)
 	uint64_t roster = 0;		// the digest of the sender's roster
 	std::vector<Listing> entries;	// entries of its roster, the latest changed first: those the receiver may lack
 	bool over = false;		// ... to a requester: its request is done, and no node there still takes it as not done
 	bool asking = false;		// an ask: answered at least with a datagram back
+	bool meeting = false;		// ... that begins a meeting: answered with the column below
+	// How long ago each node was last known alive (Evidence::alive_at), as its sender has it as it sends, of the nodes
+	// from ago_from on, a byte each: in ticks of ago_unit, rounded up; ago_unknown: longer than that says, or not known.
+	// A meeting's answer has it and the word back to that (Peers::met_answers), a datagram's part at a time
+	uint16_t ago_from = 0;
+	std::vector<uint8_t> ago;
 	std::vector<Ask> asks;
 	std::vector<Answer> answers;	// of the values the datagram it answers asked for, each once
 	std::optional<Piece> piece;
@@ -134,6 +138,11 @@ struct Datagram {
 constexpr size_t datagram_bytes = device::min_mtu - device::ip_udp_header_bytes;
 // a value's pieces: the bytes of each datagram that carries one, the last fewer (the network's: device/network.h)
 constexpr uint32_t piece_bytes = (uint32_t)device::piece_bytes;
+// a column of how long ago each node was last known alive (Datagram::ago): the unit, ns; what says none; and the nodes a
+// datagram tells of at most, a piece's bytes (what it takes besides, the place and the count, is in a piece's header's)
+constexpr uint64_t ago_unit = 25'000'000;
+constexpr uint8_t ago_unknown = 255;
+constexpr size_t ago_most = device::piece_bytes;
 // what a datagram takes besides its piece's bytes, beside a whole piece at most
 constexpr size_t header_most = datagram_bytes - piece_bytes;
 // how many pieces a value of `total` bytes is (one at least: an empty value's, of no bytes), and the bytes of its piece
@@ -182,11 +191,11 @@ std::vector<char> encode_bulk(const Piece &p, uint32_t group);
 bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p);	// false: no such datagram of the group's
 bool begins_bulk(const std::vector<char> &bytes, uint32_t group);	// begins as one: what a simulation charges it by
 
-// ... of a datagram with no section, no ask and no entry of the roster (the group, from, the stamps, self, wish, the
+// ... of a datagram with no section, no ask and no entry of the roster (the group, from, the stamps, self, the
 // roster's digest, the counts; a piece's own: its name, offset, total and size); of a section whose record tells of no
 // checkpoint and of nothing made before (the lane, what it is told, the record); of each thing a record tells it made
 // before
-constexpr size_t head_bytes = 73 + name_bytes + 12, section_bytes = 78, made_bytes = 12;
+constexpr size_t head_bytes = 69 + name_bytes + 12, section_bytes = 78, made_bytes = 12;
 // ... of what a node tells of its storage (Self::storage), nothing of one that is as the layout has it: the shards it
 // lacks, how many bytes follow of those it holds besides, and those, a bit a shard; before them, of one that lacks
 // tables, the stages it lacks them of; and of the roster's entries it carries (their count, and each)

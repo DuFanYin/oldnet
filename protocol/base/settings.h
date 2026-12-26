@@ -31,6 +31,10 @@ inline constexpr double failure_timeout_ms = 4000;
 // The poll period. From 73 ms, what an answer takes, to a quarter of the timeout, with which an ask kept is said again
 // three times before it goes. The most: the least work, and the three times are the margin against loss
 inline constexpr double poll_ms = 1000;
+// The meeting period. The most: with which the oldest word of a node that is there is within the timeout by a half again
+// (it comes to all in a few times the logarithm of their number of meetings); the least: a hundredth of the link up and
+// of the core. A meeting's two columns are of a byte a node each
+inline constexpr double meet_ms = 250;
 // The checkpoint interval. A checkpoint adds 0.39 s to a request at a short context and 1.4 s at 1024 positions
 // (measured; by the two, 2.4 s at the longest), of a token's 7 s; a recomputation computes half an interval again on
 // average, 0.57 s a step (measured). From 2, with which one is completed before
@@ -42,7 +46,8 @@ inline constexpr int checkpoint_every = 16;
 
 struct Settings {
 	double tick_ms = 25;		// the protocol is ticked at least this often
-	double poll_ms = chosen::poll_ms;	// a node asks a node of its shard, the node before it in the order, and the next of all the others in its turn, once this long
+	double poll_ms = chosen::poll_ms;	// a node asks a node of its shard and the nodes before it in the order once this long
+	double meet_ms = chosen::meet_ms;	// ... and meets the next of all the others in its turn once this long
 	double failure_timeout_ms = chosen::failure_timeout_ms;	// asked and not heard of this long: absent. The one time that judges a fault
 	double ask_again_ms = 50;	// a value still missing is asked of another node after this long (derive_times)
 	double up_mbit = 20;		// the node's link up, Mbit/s: what it gives leaves no faster (derive_times: the network's)
@@ -170,9 +175,10 @@ struct Switches {
 struct Timing {
 	// ---- the group's (ns)
 	uint64_t tick = ms_ns(25);	// the protocol is ticked at least this often
-	uint64_t poll = ms_ns(chosen::poll_ms);	// a node asks a node of its shard, the node before it in the order, and the next of all the others in its turn, once this long
+	uint64_t poll = ms_ns(chosen::poll_ms);	// a node asks a node of its shard and the nodes before it in the order once this long
 	uint64_t timeout = ms_ns(chosen::failure_timeout_ms);	// asked and not heard of this long: absent. The one time that judges a fault; and how
 					// long what is made for another is kept
+	uint64_t meet = ms_ns(chosen::meet_ms);	// a node meets the next of all the others in its turn once this long
 	// An ask kept by the node that is to make what is asked (Giving::kept) is kept this long after it was last
 	// said: three of the periods at which its asker says it again, which is the group's poll period on either side. So
 	// the two ends go by one number, and two sayings lost in a row leave the ask where it is, whatever the timeout

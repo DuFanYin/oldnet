@@ -3,6 +3,8 @@
 #include <iterator>
 #include <numeric>
 
+#include "protocol/evidence/vacancies.h"
+
 namespace protocol {
 
 uint32_t Peers::stride_of(int32_t id, int32_t nodes)
@@ -21,23 +23,18 @@ int32_t Peers::meet(uint64_t now, bool period)
 	if (layout.N < 2)
 		return -1;
 	if (!period) {
-		if (met < 0 || now - met_at < again)
+		if (met < 0 || now - met_at < again)	// (none being met, its answer come: met_answers; or it may come yet)
 			return -1;
-		if (auto it = ev.seen.find(met); it != ev.seen.end() && it->second.echo >= met_stamp) {
-			met = -1;	// it echoed that datagram
-			return -1;
-		}
 	}
 	met = (int32_t)(((uint64_t)id + 1 + (uint64_t)meet_turn++ * stride % ((uint64_t)layout.N - 1)) % (uint64_t)layout.N);
 	met_at = now;
 	return met;
 }
 
-std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back, int32_t q)
+std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back)
 {
 	std::vector<int32_t> released;
 	const bool node = layout.is_node(d.from);
-	keep_lower(q, now);	// (taken as absent by now: before this datagram undoes any absence)
 	// a requester more than it keeps what they said of: it is heard again once another is forgotten
 	const auto first = ev.seen.lower_bound(layout.N);
 	if (!(node || ev.seen.count(d.from) || std::distance(first, ev.seen.end()) < requesters_heard))
@@ -57,11 +54,6 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back, in
 	for (size_t k = 0; k < lanes.size(); k++)
 		before.push_back(believed(k));
 	const Change c = ev.heard(d, now);
-	// the node it may leave its shard on: let go of as its word says otherwise; and taken, a node of a lower id whose
-	// word this datagram made (an answer since any it gave before), while it goes on none
-	keep_lower(q, now);
-	if (node && c.stands && lower < 0 && d.from < id && answers_on(d.from, q, now))
-		lower = d.from;
 	back = roster.heard(d, ev.life, now);
 	spoke.push_back(d.from);
 	if (node && (c.self || c.answers || c.life || (c.lanes && lanes.size() > 64)))
@@ -76,7 +68,7 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back, in
 	// one taken as absent answers, its process the same: the network was cut, and those judged absent meanwhile may
 	// be there too (one whose timeout had run out while that node still answered was not judged by the cut, and
 	// stays). Each is as one never asked: the coordinator asks it at once, and what it decides waits for its
-	// answer, or a timeout again (Evidence::settled)
+	// answer, or a timeout again (Evidence::settled_on)
 	if (cut_off)
 		for (int32_t x : ev.forget_absences(now, *cut_off)) {
 			changed.push_back(Changed{ x });
@@ -84,7 +76,7 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back, in
 		}
 	if (node && d.stamp == ev.seen.at(d.from).theirs) {	// the latest it said
 		if (d.self.role)
-			coordinators[d.from] = d.wish;
+			coordinators.insert(d.from);
 		else
 			coordinators.erase(d.from);
 	}
@@ -95,12 +87,37 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back, in
 
 std::vector<int32_t> Peers::forget_absences(uint64_t now)
 {
-	if (lower >= 0 && ev.absent(lower, now))	// (its answer is void for good: keep_lower)
-		lower = -1;
 	std::vector<int32_t> out = ev.forget_absences(now);
 	for (int32_t x : out)
 		changed.push_back(Changed{ x });
 	return out;
+}
+
+Peers::Mates Peers::mates(int32_t q, uint64_t now) const
+{
+	Mates m;
+	for (int32_t x : graph.nodes_on(q)) {
+		if (x >= id || !graph.on(x, q) || ev.gone(x, now))	// (its home's list has a node that is elsewhere)
+			continue;
+		if (m.lowest < 0 || x < m.lowest)
+			m.lowest = x;
+		if (const Entry *e = ev.answered(x); e && !e->self.role && e->self.shard == q && (m.said < 0 || x < m.said))
+			m.said = x;
+	}
+	return m;
+}
+
+int32_t Peers::vacancy(uint64_t now) const
+{
+	std::vector<Placed> placed((size_t)layout.N);
+	for (int32_t x = 0; x < layout.N; x++)
+		if (x == id || !ev.gone(x, now)) {
+			const Listing *e = roster.entry(x);	// (none: as the layout has it)
+			placed[(size_t)x] = e ? Placed{ e->shard, &e->storage } : Placed{ layout.home(x), nullptr };
+		}
+	const std::vector<int32_t> to = to_vacant_shards(layout, placed);
+	const auto mine = std::find(to.begin(), to.end(), id);
+	return mine == to.end() ? -1 : (int32_t)(mine - to.begin());
 }
 
 // whether a node it hears believes a coordinator, and whether it has listened a timeout; a requester not heard for a
@@ -109,7 +126,7 @@ std::vector<int32_t> Peers::forget_absences(uint64_t now)
 void Peers::period(uint64_t now)
 {
 	heard_by_others = others_hear(now);
-	listened = listened || now - born > ev.timeout;
+	listened = listened || now - ev.born > ev.timeout;
 	ev.forget_absent_requesters(now, [&](int32_t x) {
 		const bool kept = std::any_of(lanes.begin(), lanes.end(), [&](const Lane &l) { return l.told->live() && l.told->request().requester == x; });
 		if (!kept) {

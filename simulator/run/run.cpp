@@ -75,6 +75,78 @@ struct Whereabouts {
 	}
 };
 
+// --ages: how long ago each node that runs knew each other node alive (Evidence::alive_at, of its own clock), looked at
+// ten times a second.
+// Of every pair of nodes that run and are not cut off: the oldest, the median and what one pair in a thousand is past,
+// the most of each second; and how many of the pairs take the other as gone, at the most. Of those that do not run: how
+// many pairs do not take the other as gone yet
+struct Ages {
+	static constexpr uint64_t every = 100000000, bucket = 25000000;
+	struct Second {
+		uint64_t oldest = 0, median = 0, thousandth = 0;
+		size_t mistaken = 0, unnoticed = 0;
+	};
+	std::map<uint64_t, Second> seconds;
+	uint64_t next = 0;
+	void look(const SimulatedCluster &sim)
+	{
+		const uint64_t now = sim.env.queue.now;
+		if (now < next)
+			return;
+		next = now + every;
+		const int N = sim.env.layout.N;
+		std::vector<char> runs((size_t)N);
+		for (int x = 0; x < N; x++)
+			runs[(size_t)x] = sim.running(x) && !sim.net.cut_off(x);
+		std::vector<size_t> by(1024);
+		size_t pairs = 0;
+		Second s;
+		for (int x = 0; x < N; x++) {
+			if (!runs[(size_t)x])
+				continue;
+			const Machine &m = sim.nodes[(size_t)x].machine;
+			const Evidence &ev = m.node->evidence();
+			const uint64_t clock = m.clock();
+			for (int y = 0; y < N; y++) {
+				if (y == x)
+					continue;
+				const bool gone = ev.gone(y, clock);
+				if (!runs[(size_t)y]) {
+					s.unnoticed += !gone;
+					continue;
+				}
+				const uint64_t age = clock - std::min(clock, std::max(ev.alive_at(y), ev.born));
+				s.oldest = std::max(s.oldest, age);
+				s.mistaken += gone;
+				by[std::min<size_t>(age / bucket, by.size() - 1)]++;
+				pairs++;
+			}
+		}
+		size_t past = 0;
+		for (size_t b = by.size(); b-- > 0;) {
+			past += by[b];
+			if (s.thousandth == 0 && past * 1000 >= pairs)
+				s.thousandth = (b + 1) * bucket;
+			if (past * 2 >= pairs) {
+				s.median = (b + 1) * bucket;
+				break;
+			}
+		}
+		Second &m = seconds[now / 1000000000];
+		m.oldest = std::max(m.oldest, s.oldest);
+		m.median = std::max(m.median, s.median);
+		m.thousandth = std::max(m.thousandth, s.thousandth);
+		m.mistaken = std::max(m.mistaken, s.mistaken);
+		m.unnoticed = std::max(m.unnoticed, s.unnoticed);
+	}
+	void print() const
+	{
+		for (const auto &[t, s] : seconds)
+			std::println("ages: second {}: the oldest {:.3f} s, one in a thousand past {:.3f}, the median {:.3f}; {} pairs mistaken, {} not noticed yet", t,
+				     s.oldest / 1e9, s.thousandth / 1e9, s.median / 1e9, s.mistaken, s.unnoticed);
+	}
+};
+
 }	// namespace
 
 RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
@@ -126,6 +198,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	const uint64_t tick = ms_ns(sim.env.set.tick_ms);
 	uint64_t next = 0;
 	Whereabouts whereabouts;
+	Ages ages;
 	auto all_done = [&] {
 		return std::all_of(sim.env.refs.begin(), sim.env.refs.end(), [&](const auto &r) { return oracle.over(r.first); });
 	};
@@ -136,6 +209,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 			next = sim.env.queue.now + tick;
 			if (o.whereabouts)
 				whereabouts.look(sim);
+			if (o.ages)
+				ages.look(sim);
 			return all_done();
 		});
 	} while (!all_done() && sim.env.queue.now < limit());
@@ -198,6 +273,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		protocol_cost(sim, o.protocol_cost, o.faults.empty(), r, print);
 	if (o.whereabouts && print)
 		whereabouts.print();
+	if (o.ages && print)
+		ages.print();
 	// two failure timeouts and four polls on from its end (the coordinator tells every node it reaches that the request is
 	// done: one still cut off or stopped is told once it is reached again), every node that takes part has let every
 	// request done go; and as long on from the last fault, once another has the role if that took the coordinator: a

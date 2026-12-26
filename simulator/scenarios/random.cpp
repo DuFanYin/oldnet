@@ -51,7 +51,7 @@ constexpr Aim aims[] = {
 	{ "after-recompute", 2, Cause::shard_back },
 	{ "after-stuck", 3, Cause::shard_back },
 	{ "after-follow", 20, Cause::shard_back },
-	{ "before-leave", 2, Cause::shard_gone },
+	{ "after-leave", 2, Cause::coordinator_gone },	// (with the role)
 	{ "after-leave", 2, Cause::shard_gone },
 	{ "before-take-over", 20, Cause::coordinator_gone },
 	{ "after-take-over", 3, Cause::coordinator_gone },

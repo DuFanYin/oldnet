@@ -159,6 +159,25 @@ struct OneNode {
 		d.self.coordinator = follows;
 		node.input(t, Arrived{ x, encode(d, node.group) });
 	}
+	// a meeting period on: the node looks who is with it on its shard, and for a shard with no node
+	void meets() { node.input(t += node.times.meet, Due{}); }
+	// These nodes are gone: for a timeout nobody has known one of them alive, as the coordinator, heard a tick after
+	// another, tells the node (the others are); the coordinator itself is on no shard
+	void lose(const std::set<int> &nodes)
+	{
+		said.ago.assign((size_t)layout.N, 0);
+		for (int x : nodes)
+			said.ago[(size_t)x] = ago_unknown;
+		said.entries = { Listing{ coordinator, Life{ 1, 4 }, 1, -1, {}, {} } };
+		for (const uint64_t until = t + node.times.timeout + 2 * node.times.meet; t < until;) {
+			node.input(t += node.tick_ns(), Due{});
+			said.echo = Stamp{ node.evidence().life, t };
+			hears();
+		}
+		said.ago.clear();
+		said.entries.clear();
+		said.echo = Stamp{};
+	}
 	void piece(const Name &n, const std::vector<char> &bytes)
 	{
 		said.piece = piece_at(n, bytes, 0);
@@ -969,10 +988,10 @@ TEST(node_holds_a_lane_back_for_its_own_steps)
 	CHECK(o.compute.jobs.size() == 5 && o.compute.jobs.back().run.no == 3 && o.compute.jobs.back().step == 0 && !o.node.held_back(0));
 }
 
-// A node the coordinator wishes onto another shard goes once a node of its shard with a lower id answered that it is on
-// it, and not before; then at once, its KV cache let go of in the midst of a step. Two stages of one shard: node 2 on
+// A node goes to a shard with no node on it once a node of its own with a lower id said that it is on it, and not before:
+// it asks it, and then goes at once, its KV cache let go of in the midst of a step. Two stages of one shard: node 2 on
 // shard 0 with node 0
-TEST(node_wished_elsewhere_goes_at_once)
+TEST(node_goes_to_a_shard_with_no_node)
 {
 	OneNode o(block_layout(2, 1, 5, 1), 2);
 	const RequestId a{ 5, 1 };
@@ -986,18 +1005,22 @@ TEST(node_wished_elsewhere_goes_at_once)
 	o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, version, 0 }, std::vector<char>(4, 'h')));
 	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, version, 0 }, StepResult{}));
 	CHECK(o.node.record(0).cache == 0 && o.compute.jobs.size() == 2);
-	// wished onto shard 1, no node of its shard heard: it stays, its KV cache and its step with it
-	o.said.wish = 1;
-	o.hears();
+	// nodes 1 and 3 gone, shard 1 has none. Node 0 said nothing: the node stays, its KV cache and its step with it, and
+	// asks node 0 about itself each meeting period
+	o.lose({ 1, 3 });
 	CHECK(o.node.shard() == 0 && !o.node.self().spare && o.compute.dropped.empty() && o.node.record(0).cache == 0 && o.node.counts().moves == 0);
-	// node 0 answers that it is on shard 0: the node goes at once, in the midst of step 1
+	o.net.sent.clear();
+	o.meets();
+	CHECK(o.node.shard() == 0 && std::any_of(o.net.sent.begin(), o.net.sent.end(), [](const auto &s) { return s.first == 0 && s.second.asking && !s.second.meeting; }));
+	// node 0 answers that it is on shard 0: the node goes, in the midst of step 1
 	o.answers(0, 0);
-	CHECK(o.node.shard() == 1 && o.compute.dropped == (std::vector<uint32_t>{ 1 }) && o.node.record(0).cache == NONE && o.node.counts().moves == 1);
+	o.meets();
+	CHECK(o.node.shard() == 1 && o.node.spared_by() == 0 && o.compute.dropped == (std::vector<uint32_t>{ 1 }) && o.node.record(0).cache == NONE && o.node.counts().moves == 1);
 }
 
 // A node that takes the coordinator's role over leaves its shard at once: the KV cache it had is let go of in that very
-// input. Two stages of one shard; node 2 on shard 0 with node 0, which goes on answering that it is on it; the
-// coordinator (node 4) and node 3, before node 2 in the order, fall silent
+// input. Two stages of one shard; node 2 on shard 0 with node 0, which goes on answering that it is on it, as node 1 does
+// of shard 1; the coordinator (node 4) and node 3, before node 2 in the order, fall silent
 TEST(node_takes_the_role_over_at_once)
 {
 	OneNode o(block_layout(2, 1, 5, 1), 2);
@@ -1016,29 +1039,31 @@ TEST(node_takes_the_role_over_at_once)
 	for (; ticks < 1000 && !o.node.role(); ticks++) {
 		CHECK(o.node.record(0).cache != NONE);	// (kept until the very input it takes the role in)
 		o.node.input(o.t += o.node.tick_ns(), Due{});
-		if (ticks % 40 == 0 && !o.node.role())
+		if (ticks % 40 == 0 && !o.node.role()) {
 			o.answers(0, 0, -1);
+			o.answers(1, 1, -1);
+		}
 	}
 	CHECK(o.node.role() && o.node.counts().take_overs == 1 && o.node.record(0).cache == NONE && o.compute.dropped == (std::vector<uint32_t>{ 1 }));
 }
 
 // A node that steps down from the coordinator's role is on its home shard, wherever it was as it took the role. Node 2,
-// of shard 0, is sent on to shard 1, takes the role over there on node 1's answer, and steps down as the coordinator
+// of shard 0, goes to shard 1, takes the role over there on the word of node 1, back on it, and steps down as the coordinator
 // (node 4) is heard again
 TEST(node_steps_down_onto_its_home_shard)
 {
 	OneNode o(block_layout(2, 1, 5, 1), 2);
 	o.answers(0, 0);
-	o.said.wish = 1;
-	o.hears();
+	o.lose({ 1, 3 });
 	CHECK(o.node.shard() == 1 && !o.node.self().spare);
 	for (int ticks = 0; ticks < 1000 && !o.node.role(); ticks++) {
 		o.node.input(o.t += o.node.tick_ns(), Due{});
-		if (ticks % 40 == 0 && !o.node.role())
+		if (ticks % 40 == 0 && !o.node.role()) {
+			o.answers(0, 0, -1);
 			o.answers(1, 1, -1);
+		}
 	}
 	CHECK(o.node.role() && o.node.counts().take_overs == 1 && o.node.shard() == 0);
-	o.said.wish = -1;
 	o.said.echo = o.net.last.at(o.coordinator);
 	o.hears();
 	CHECK(!o.node.role() && o.node.shard() == 0 && o.node.counts().moves == 1);
@@ -1076,15 +1101,14 @@ TEST(node_record_at_the_head)
 }
 
 // The head's part a node's compute side makes for others is of the shard whose weights made it. Two stages of two
-// shards; node 4, of shard 0 with node 0, is sent on to shard 1, which its storage does not hold: it is on shard 1 at once and has
+// shards; node 4, of shard 0 with node 0, goes to shard 1, which its storage does not hold: it is on shard 1 at once and has
 // shard 0 loaded until it has pulled the other's weights. What its compute side makes meanwhile is shard 0's, by name
 TEST(node_heads_part_is_of_the_shard_loaded)
 {
 	OneNode o(block_layout(2, 2, 9, 1), 4);
 	const RequestId a{ 9, 1 };
 	o.answers(0, 0);
-	o.said.wish = 1;
-	o.hears();
+	o.lose({ 1, 5, 6, 7 });
 	CHECK(o.node.shard() == 1 && !o.node.shard_loaded());
 	o.said.sections[0].told.admission = Admission{ 1, a };
 	o.hears();
@@ -1117,7 +1141,7 @@ TEST(node_heads_part_outlives_its_kv_cache)
 	CHECK(o.compute.dropped == (std::vector<uint32_t>{ 1 }) && o.compute.forgotten.empty() && o.compute.heads.size() == 1);
 	o.node.input(o.t, Computed::head({ o.compute.epoch, 1, 0, 0 }, std::vector<char>(8, 'm')));
 	CHECK(o.node.has(0, part_name(a, 0, head_round, 0)) && o.compute.heads.size() == 1);
-	// step 1's asked, then the node sent on to shard 1 (it holds no KV cache: the next attempt starts from a checkpoint it
+	// step 1's asked, then the node goes to shard 1 (it holds no KV cache: the next attempt starts from a checkpoint it
 	// has yet to take), whose weights it pulls and loads: what was asked is answered no more, and what the part was to be
 	// made of goes with it. Asked for shard 1's part of that step, the node takes it again and asks its compute side
 	told.attempt = Attempt{ 2, 0 };
@@ -1128,8 +1152,7 @@ TEST(node_heads_part_outlives_its_kv_cache)
 	o.piece(handed_name(a, 1, 1), handed(12, 'h'));
 	CHECK(o.compute.heads == (std::vector<int32_t>{ 0, 1 }));
 	o.answers(0, 0);
-	o.said.wish = 1;
-	o.hears();
+	o.lose({ 1, 5, 6, 7 });
 	o.piece(weights_name(1, 0), std::vector<char>(1, 'w'));
 	o.node.input(o.t, Stored::range_written(weights_name(1, 0)));
 	CHECK(o.compute.epoch == 2);
@@ -2251,7 +2274,7 @@ TEST(node_tells_what_it_made_before)
 // A step's values are in memory while the step goes on, and in its stage's log from then on (Graph::kept): with its KV
 // cache lost, and on another shard. Node 6, on stage 2 of four, made step 0 of what stage 1 handed it and loses the KV
 // cache: it reads what step 0 took of its log again. Node 2 of its shard answers it is on it, so that it may leave, and
-// the coordinator would have it on shard 0: its memory holds nothing of stage 2's steps, and what it made there it says
+// shard 0 is left with no node: it goes there. Its memory holds nothing of stage 2's steps, and what it made there it says
 // it holds still, and gives of its log
 TEST(node_keeps_a_steps_values_in_its_log)
 {
@@ -2289,8 +2312,7 @@ TEST(node_keeps_a_steps_values_in_its_log)
 	mate.sections[0].rec.prompt = true;
 	mate.sections[0].rec.cache = 0;
 	o.node.input(o.t, Arrived{ 2, encode(mate, o.node.group) });
-	o.said.wish = 0;
-	o.hears();
+	o.lose({ 0, 4, 5, 7 });
 	CHECK(o.node.shard() == 0 && o.node.counts().moves == 1);
 	CHECK(!o.node.has(0, in) && !o.node.has(0, out) && o.node.record(0).made == (std::vector<Made>{ Made{ 2, EMPTY, 0 } }));
 	o.said.asks = { Ask{ out, 0, 0 } };
@@ -2386,8 +2408,8 @@ TEST(memory_bounds)
 	Settings fast = s;
 	fast.up_mbit = 100;
 	CHECK(tables(l, fast) > tables(l, s));
-	// of each node, what the graph's tables, the coordinator's wishes and the coordinators heard keep: each says its own
-	CHECK(Graph::node_held + Coordinator::wish_held + Peers::coordinator_held == 5 * 48 + 7 * 4 + 2 * 24 + 2 * 28);
+	// of each node, what the graph's tables and the coordinators heard keep: each says its own
+	CHECK(Graph::node_held + Peers::coordinator_held == 4 * 48 + 7 * 4 + 2 * 24 + 2 * 28);
 }
 
 // A coordinator takes in a request that waits as it hears of it, and admits it with what else it decides, once a poll
@@ -2443,11 +2465,11 @@ TEST(node_admits_once_a_poll_period)
 	CHECK(period && o.node.told(0).live() && o.node.told(0).request() == a && o.node.record(0).prompt);
 }
 
-// A node's entry in the roster is what it says of itself: none while it is as the layout has it; sent to another shard,
+// A node's entry in the roster is what it says of itself: none while it is as the layout has it; gone to another shard,
 // one that says so, told to whoever answers it. It meets every other node in its turn, a poll period each: those of the
 // other stage too, which nothing else has it ask. And an entry of itself that another keeps, of a life not earlier than
 // its own: its storage was wiped, and it takes the incarnation after. Node 3 of five, on shard 1 with node 1, which
-// answers it is on it before the node is sent away
+// answers it is on it before the node goes
 TEST(node_keeps_its_entry_and_meets_the_others)
 {
 	OneNode o(block_layout(2, 1, 5, 1), 3);
@@ -2470,16 +2492,18 @@ TEST(node_keeps_its_entry_and_meets_the_others)
 			hears(false);
 	}
 	CHECK(asked.count(0) && asked.count(1) && asked.count(2) && !asked.count(3));
-	// sent to shard 0: its entry says so, and goes with its answer
+	// it goes to shard 0, left with no node: its entry says so, and is told to the coordinator
 	o.answers(1, 1);
-	o.said.wish = 0;
-	hears(true);
+	o.net.sent.clear();
+	o.lose({ 0, 2 });
 	const Listing *own = o.node.roster().entry(3);
 	CHECK(o.node.shard() == 0 && o.node.roster().listed() && own && own->shard == 0 && own->seq == 1 && own->life == (Life{ 1, 1 }));
-	const Datagram &answer = o.net.sent.back().second;
-	CHECK(o.net.sent.back().first == o.coordinator && answer.roster == o.node.roster().digest() && answer.entries == (std::vector<Listing>{ *own }));
+	CHECK(std::any_of(o.net.sent.begin(), o.net.sent.end(), [&](const auto &s) {
+		return s.first == o.coordinator && std::find(s.second.entries.begin(), s.second.entries.end(), *own) != s.second.entries.end();
+	}));
+	hears(true);
+	CHECK(o.net.sent.back().first == o.coordinator && o.net.sent.back().second.roster == o.node.roster().digest());
 	// the coordinator keeps an entry of the node of incarnation 5: the node's storage was wiped since
-	o.said.wish = -1;
 	o.said.entries = { Listing{ 3, Life{ 5, 9 }, 3, 1, {}, {} } };
 	hears(false);
 	CHECK(o.node.evidence().life == (Life{ 6, 1 }) && o.node.roster().entry(3)->life == (Life{ 6, 1 }) && o.node.roster().entry(3)->shard == 0);

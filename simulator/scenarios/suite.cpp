@@ -25,9 +25,8 @@ namespace simulator {
 // kept while it is above the low watermark less 16.
 //
 // What follows from them. A node killed whose shard has another goes unnoticed but for its values asked of others. A
-// shard lost (every node of it failed) is found by the coordinator a timeout after it asks its nodes and hears nothing;
-// once it has heard from every node or taken it as absent, it wishes a node that can leave its shard (Node::spare) onto
-// it, preferring one whose storage holds it: one move, at once. That node
+// shard lost (every node of it failed) is found by each node a timeout after anyone heard one of its nodes last; one that
+// can leave its shard (Node::spare) goes to it, before others one whose storage holds it: one move, at once. That node
 // takes the attempt's start, the empty KV cache, and computes: what each of its steps takes is in the logs of the nodes
 // that made or took it, its own among them when it is of the shard's stage (it replays that log), so nothing is
 // recomputed: in memory a node has the values of the step it computes and of the one after alone. A node that lost its KV cache replays
@@ -38,7 +37,7 @@ struct Scenario {
 	const char *name;
 	std::vector<std::string> args;
 	int recomputations;		// attempts begun after the first, of every request
-	int moves;			// nodes wished onto another shard that went (-1: not predicted)
+	int moves;			// nodes that went to another shard, one with no node on it (-1: not predicted)
 	int take_overs;			// the coordinator's role taken, the first time included (-1: not predicted)
 	int race;			// ... and up to this many more: nodes that can take the role over at the same time both
 					// may, the later in the order stepping down as it hears the other
@@ -87,8 +86,8 @@ int suite(const SimulateOptions &base)
 		// takes is there, and what stage 1 waits for it makes
 		{ "b7 one shard a stage: a node of stage 0, left behind, is all its shard keeps",
 		  { "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--n-gen", "200",
-		    "--fault", "restart:4@8-9", "--fault", "kill:0@26" },
-		  { 0 }, 0, 1, 0, "no recomputation, no move: node 4 comes up by computing, and stage 1 waits for it" },
+		    "--fault", "restart:2@8-9", "--fault", "kill:0@26" },
+		  { 0 }, 0, 1, 0, "no recomputation, no move: node 2 comes up by computing, and stage 1 waits for it" },
 		// A node that lost its KV cache replays its own log. No checkpoint: node
 		// 13, started again at 11 s, has in its storage what each of its steps took of others, reads it ahead of the step
 		// it computes and asks no one; past its log's end it goes on by the steps the others have made since, what
@@ -102,11 +101,11 @@ int suite(const SimulateOptions &base)
 		  { "--set", "checkpoint_every=0", "--fault", "kill:13@5", "--fault", "restart:4@10-11" }, { 0 }, 0, 1, 0,
 		  "no recomputation, no move: node 4 replays the steps its log holds while the others wait for it", nullptr, false, -1, -1, 0, 5, 0 },
 		// A node fills its log of its stage's nodes. Two stages of two shards, a node a shard and two more: node 3, shard
-		// 3's only node, is killed at 8 s, and node 4 is sent onto shard 3 from stage 0: it has no log of stage 1. While
+		// 3's only node, is killed at 8 s, and node 4 goes to shard 3 from stage 0: it has no log of stage 1. While
 		// it pulls and loads shard 3's weights it asks node 2, on stage 1's other shard, for what each step node 2's
 		// log holds took (the sums; what stage 0 handed on is in its own log of stage 0), and then replays those steps
 		// from its own storage, asking no one
-		{ "b10 a shard's only node killed, a node of another stage sent onto it: it fills its log of its stage's other shard",
+		{ "b10 a shard's only node killed, a node of another stage goes to it: it fills its log of its stage's other shard",
 		  { "--stages", "2", "--P", "2", "--replication", "1", "--spares", "2", "--store", "2", "--n-gen", "40", "--load-ms", "200",
 		    "--set", "verify=1", "--fault", "kill:3@8" },
 		  { 0 }, 1, 1, 0, "no recomputation, one move: node 4 replays the steps node 2's log holds; no KV cache goes back but its own of shard 0", nullptr,
@@ -149,7 +148,7 @@ int suite(const SimulateOptions &base)
 		{ "e2 cut in halves for 13 s", { "--fault", "cut:1,3,5,7,9,11,13,15,17,19,21@10-23" }, { 0 }, 0, 2, 0,
 		  "no recomputation, no move; the even half takes a coordinator of its own, which steps down as the cut heals" },
 		// the coordinator's side (node 21's, with the requester) lacks shard 4: its nodes are on the other side, with
-		// one node of every other shard. The coordinator takes them as absent and wishes a node of shard 0, 1 or 2 onto
+		// one node of every other shard. A node of shard 0, 1 or 2 goes to
 		// shard 4 (none on its side that stores it can leave), whose weights it pulls of nodes 12 and 14; every value is
 		// kept, so nothing stalls. The other side takes the role over (node 13: node 4 of its shard is with it), and steps
 		// down as the cut heals
@@ -175,12 +174,12 @@ int suite(const SimulateOptions &base)
 		  { "--fault", "kill:0@10", "--fault", "kill:9@10", "--fault", "kill:18@10", "--fault", "kill:10@10", "--fault", "kill:19@10",
 		    "--fault", "kill:11@10", "--fault", "kill:20@10" },
 		  { 0 }, 1, 1, 0, "as h: its weights pulled; then every step of shard 0 with its rows from another node", nullptr, true },
-		// the coordinator takes shard 4's nodes as absent (it does not hear them; they hear the others) and wishes a
-		// node onto shard 4, which catches up from them. They take the coordinator as absent too, but neither takes the
+		// the coordinator takes shard 4's nodes as absent, for it does not hear them; but the others do, and tell each
+		// other so: no node goes to shard 4, which has two. They take the coordinator as absent too, but neither takes the
 		// role over: they hear the others, who hear it; and node 4 is its shard's lowest, and nodes 14 - 17, before node 13
 		// in the order, can be spared
-		{ "i  the coordinator cannot reach shard 4's two nodes for 18 s", { "--fault", "cut:4,13|c@10-28" }, { 0 }, 1, 1, 0,
-		  "one move onto shard 4; no recomputation; no take-over" },
+		{ "i  the coordinator cannot reach shard 4's two nodes for 18 s", { "--fault", "cut:4,13|c@10-28" }, { 0 }, 0, 1, 0,
+		  "no move, no recomputation, no take-over" },
 		{ "k  two requests, no fault", { "--requests", "2" }, { 0 }, 0, 1, 0, "both done, one after the other, one coordinator" },
 		{ "l  two requests, both nodes of a shard killed in the first",
 		  { "--requests", "2", "--fault", "kill:4@10", "--fault", "kill:13@10" }, { 0 }, 1, 1, 0, "as c; the second request on the nodes left" },
@@ -193,25 +192,25 @@ int suite(const SimulateOptions &base)
 		  "no recomputation, no move: a node takes the role over and goes on" },
 		{ "n  a shard lost, then the coordinator's node killed",
 		  { "--fault", "kill:4@10", "--fault", "kill:13@10", "--fault", "kill:c@10.5" }, { 0 }, 1, 2, 0,
-		  "the new coordinator takes shard 4's nodes as absent and wishes a node onto it: one move, no recomputation" },
+		  "one move onto shard 4, with no coordinator there or a new one; no recomputation" },
 		// a wrong judgement: the coordinator's node stopped for longer than a timeout is taken as absent, and another
 		// takes its role over; when it runs again, the other steps down
 		{ "o  the coordinator's node stopped for 10 s: two coordinators, one steps down", { "--fault", "stop:c@10-20" }, { 0 }, 0, 2, 0,
 		  "no recomputation, no move; the other coordinator steps down at 20 s" },
 		{ "o2 the coordinator's node stopped for 15 s, a shard lost",
 		  { "--fault", "kill:4@10", "--fault", "kill:13@10", "--fault", "stop:c@10-25" }, { 0 }, 1, 2, 0,
-		  "the other coordinator's move onto shard 4, no recomputation; it steps down at 25 s" },
+		  "one move onto shard 4, no recomputation; the other coordinator steps down at 25 s" },
 		{ "p  a prompt of 40 chunks, no fault", { "--prompt", "320" }, { 0 }, 0, 1, 0, "done" },
 		{ "p2 a node killed in the prompt", { "--prompt", "320", "--fault", "kill:4@5" }, { 0 }, 0, 1, 0,
 		  "no recomputation: the other node of the shard computes the same chunks" },
 		{ "p3 a shard lost in the prompt", { "--prompt", "320", "--fault", "kill:4@5", "--fault", "kill:13@5" }, { 0 }, 1, 1, 0,
 		  "one move; the prompt's values are kept (the low watermark is low): no recomputation" },
 		// node 16 killed, then what node 7 (shard 7's only node) sends to the nodes it needs values from, and to the
-		// coordinator, lost; what they send it arrives. The coordinator takes it as absent and wishes a node that stores
-		// shard 7 onto it (6, 15, 8 or 17); node 7, though up, gives nothing
+		// coordinator, lost; what they send it arrives. Others hear it still (nodes 6 and 15 of its stage among them) and
+		// tell so: no node goes to shard 7. What it makes comes by those that hear it
 		{ "r  one way: shard 7's only node's messages lost",
-		  { "--fault", "kill:16@5", "--fault", "oneway:7|3,4,5,8,12,13,14,17,21@8-60" }, { 0 }, 1, 1, 0,
-		  "one move onto shard 7, no recomputation" },
+		  { "--fault", "kill:16@5", "--fault", "oneway:7|3,4,5,8,12,13,14,17,21@8-60" }, { 0 }, 0, 1, 0,
+		  "no move, no recomputation" },
 		// ---- requests at once, two lanes (--every S: each starts S seconds after the one before, done or not)
 		{ "u1 two requests at once, no fault", { "--requests", "2", "--every", "0", "--set", "requests_at_once=2" }, { 0 }, 0, 1, 0,
 		  "both done" },
@@ -288,26 +287,30 @@ int suite(const SimulateOptions &base)
 		{ "w4 both nodes of a shard wiped at once: they compute up of the others' logs",
 		  { "--store", "5", "--set", "checkpoint_copies=0", "--fault", "wipe:4,13@12-12.1" }, { 0 }, 0, 1, 0,
 		  "no recomputation, no move: shard 4's nodes pull its weights and compute from the first step, the others' logs read for them" },
-		// What the coordinator counts as held is held for whoever is to take it, wherever that is: a node that was sent to
-		// shard 3, stored it and went home again is no node the next one sent there hears of itself (eight stages, a
-		// shard each, two nodes a shard and four more; its entry in the roster says what its storage holds).
-		// The shard's last weights: node 8 pulled them of node 19, which is gone; the coordinator since, node 17, is at
-		// stage 1, and never heard that node 8 was on shard 3
+		// What a storage holds is held for whoever is to take it, wherever its node is: a node that went to shard 3,
+		// stored it and went home again is found by its entry in the roster, which says what its storage holds (eight
+		// stages, a shard each, two nodes a shard and four more).
+		// The shard's last weights: with nodes 3 and 11 gone and node 19 the coordinator, node 16 goes to shard 3 and
+		// pulls them of node 19. Then nodes 19, 0 and 8 are gone, and node 16, started again, is alone on its home shard,
+		// 0, and stays there. Node 18 goes to shard 3
 		{ "w5 a shard's last weights with a node that pulled them and left, unheard of",
-		  { "--stages", "8", "--P", "1", "--replication", "2", "--spares", "4", "--store", "1", "--start", "160", "--fault", "kill:3,9,10,11,12,18@10",
-		    "--fault", "kill:0,16,19@60", "--fault", "restart:8@60-60.5" }, { 0 }, 2, 2, 0, "node 13 pulls shard 3 of node 8; no recomputation" },
-		// ... of a node that stores three shards besides its own: it says all of them (OffLayout)
+		  { "--stages", "8", "--P", "1", "--replication", "2", "--spares", "4", "--store", "1", "--start", "160", "--fault", "kill:3,11@10",
+		    "--fault", "kill:0,8,19@60", "--fault", "restart:16@60-60.5" }, { 0 }, 2, 2, 0, "node 18 pulls shard 3 of node 16; no recomputation" },
+		// ... of a node that stores three shards besides its own: it says all of them (OffLayout). Node 16 goes to shard
+		// 3, then to 2, then to 1, as each has no node left but the coordinator there is then (19, 18, 17), and pulls each
+		// of that one. Alone on shard 1, it stays; node 8, back on shard 0, goes to shard 3 once node 3 is gone. (Node
+		// 17, started again, may say yet that it follows node 19: node 18 steps down for that one, and takes the role again)
 		{ "w6 a shard's last weights with a node that pulled two shards more since",
-		  { "--stages", "8", "--P", "1", "--replication", "2", "--spares", "4", "--store", "1", "--start", "210", "--fault", "kill:11@10",
-		    "--fault", "restart:3@10-60", "--fault", "kill:19@65", "--fault", "kill:10@80", "--fault", "restart:2@80-130", "--fault", "kill:18@135",
-		    "--fault", "kill:1,9@150", "--fault", "kill:3@200" }, { 0 }, 4, 3, 0, "a node pulls shard 3 of node 8; no recomputation" },
-		// ... a checkpoint of the shard: node 8 alone holds shard 3's. Node 9, sent there, has the weights of others; no
+		  { "--stages", "8", "--P", "1", "--replication", "2", "--spares", "4", "--store", "1", "--start", "290", "--fault", "kill:9,10,11,12,13,14,15@10",
+		    "--fault", "restart:17@10-125", "--fault", "restart:8@10-205", "--fault", "restart:3@10-60", "--fault", "kill:19@65", "--fault", "restart:2@80-130",
+		    "--fault", "kill:18@160", "--fault", "kill:1@175", "--fault", "kill:3@230" }, { 0 }, 4, 3, 1, "node 8 pulls shard 3 of node 16; no recomputation" },
+		// ... a checkpoint of the shard: node 16 alone holds shard 3's. Node 9, which goes there, has the weights of others; no
 		// attempt begins for that checkpoint to be the start of, and node 9 computes from the request's first step,
 		// what its steps take given of the others' logs
 		{ "w7 a shard's checkpoint with a node that left it, unheard of: no attempt begins",
 		  { "--stages", "8", "--P", "1", "--replication", "2", "--spares", "4", "--store", "2", "--start", "60", "--n-gen", "100", "--set", "checkpoint_copies=0",
-		    "--set", "checkpoint_every=500", "--fault", "kill:3,10,11,18@5", "--fault", "kill:0@100", "--fault",
-		    "restart:8@100-100.5" }, { 0 }, 2, 1, 0, "no recomputation: what the node sent to the shard takes is in the logs of the others" },
+		    "--set", "checkpoint_every=500", "--fault", "kill:3,10,11,18@5", "--fault", "kill:0,8@100", "--fault",
+		    "restart:16@100-100.5" }, { 0 }, 2, 1, 0, "no recomputation: what the node sent to the shard takes is in the logs of the others" },
 		// Node 0, its storage wiped, pulls shard 0 of node 1, which is wiped halfway and back in 0.1 s, before it is quiet.
 		// Nodes 4 and 8, the shard's others, are killed: the request waits for node 0, and the rest of the weights are
 		// with nodes 5 and 9 (Sources::of_its_pieces)
@@ -326,15 +329,16 @@ int suite(const SimulateOptions &base)
 		  { 0 }, 0, 1, 0, "no recomputation; node 1 comes back with an empty storage and pulls shard 1, node 3 goes on",
 		  nullptr, false, -1, -1, 0, -1, -1, 1 },
 	};
-	// The real number of shards, 5% of datagrams lost, a hundred shards down to one node and shard 5 lost: the
-	// coordinator wishes a node onto it; 8 steps, every value kept: no recomputation. (The coordinator's node, the first
-	// of the order, is not among those killed. As the run begins a node after it in the order may take the role too, by
-	// what those before it said before they could be spared, and steps down for it)
+	// The real number of shards, 5% of datagrams lost, a hundred shards down to one node and shard 5 lost: a
+	// node goes to it; 8 steps, every value kept: no recomputation. (The coordinator's node, the first
+	// of the order, is not among those killed. As the run begins nodes after it in the order may take the role too, by
+	// what those before them said before they could be spared, each of them having found in the same quarter of a second
+	// that it can, and step down for it)
 	{
 		Scenario q{ "q  320 shards, 5% loss, 100 shards down to one node, a shard lost",
 			    { "--stages", "20", "--P", "16", "--replication", "2", "--spares", "0", "--store", "5", "--loss", "0.05", "--n-gen", "6",
 			      "--seconds", "300", "--fault", "kill:5@36", "--fault", "kill:325@36" },
-			    { 0 }, 1, 1, 1, "one move onto shard 5, no recomputation" };
+			    { 0 }, 1, 1, 2, "one move onto shard 5, no recomputation" };
 		const int cl = at_order(0, 640);
 		for (int n = 420; n < 520; n++)
 			if (n != cl) {

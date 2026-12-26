@@ -124,7 +124,7 @@ TEST(storage_reads_for_others_beside_a_load)
 }
 
 // A node wiped has loaded its shard, and computes while it pulls the other shard its storage is to hold: no value of its
-// logs is in memory alone for longer than a piece of a range's write, and the few values of its step
+// logs waits for a second piece of a range's write (a range is two, 52 ms), but for one and the few values before it
 TEST(storage_keeps_up_with_logs_while_weights_come)
 {
 	SimulateOptions o;
@@ -146,7 +146,7 @@ TEST(storage_keeps_up_with_logs_while_weights_come)
 	counts.log_unwritten_most_ns = 0;
 	sim->run_until(s_ns(120), [&] { return s.shards.size() == 2; });
 	CHECK(s.shards.size() == 2 && counts.log_unwritten_most_ns > 0);
-	CHECK(counts.log_unwritten_most_ns < ms_ns(45), std::format("{:.1f} ms", counts.log_unwritten_most_ns / 1e6));
+	CHECK(counts.log_unwritten_most_ns < ms_ns(52), std::format("{:.1f} ms", counts.log_unwritten_most_ns / 1e6));
 }
 
 // A request alone on the small layout, no fault: as its requester has every token, each node on a shard has its stage's

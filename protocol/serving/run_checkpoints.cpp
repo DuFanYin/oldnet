@@ -8,7 +8,7 @@
 //
 // A shard's checkpoints are kept off it too (Terms::checkpoint_copies, the group's): a node whose storage the layout
 // has hold a shard's weights, and that is not on that shard, keeps the shard's checkpoints (Layout::keeps_copies). They
-// are the nodes the coordinator gives the shard to once its own are gone (Coordinator::assign), so the attempt's start is in
+// are the nodes that go to the shard before others once its own are gone (to_vacant_shards), so the attempt's start is in
 // their storage already, and a new attempt starts from the completed checkpoint though every node of a shard is lost at
 // once. Such a node asks for them itself, one at a time; the coordinator names the checkpoint being completed and
 // completes it only once such a copy of every shard is stored (View::checkpoints, Coordinator::decide_on).

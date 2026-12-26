@@ -49,7 +49,7 @@ class MadeUp(unittest.TestCase):
             # the coordinator's lines, in the logs of the nodes that took its role: node 2's, then node 1's (the request
             # of requester 3, three nodes: the run's first)
             (d / "node2.log").write_text("   0.5 node 2: takes the coordinator's role over\n"
-                                         "   1.5 node 2: node 0 to shard 1\n")
+                                         "   1.5 node 2: assigned shard 1 (was 0)\n")
             (d / "node1.log").write_text((d / "node1.log").read_text() +
                                          "   2.5 node 1: takes the coordinator's role over\n"
                                          f"   3.0 node 1: request {a.N}/1: shard 0 stalled: attempt 1 from -1\n")

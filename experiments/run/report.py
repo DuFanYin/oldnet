@@ -36,7 +36,7 @@ def out_of(d, k):
 
 # a request in the nodes' logs: its requester's endpoint and number ("641/1"; a run before the lanes: its number alone)
 RECOMPUTED = re.compile(r"node \d+: request (\d+)(/\d+)?: shard \d+ stalled: attempt")
-ASSIGNED = re.compile(r"node \d+: (?:request \d+: )?node \d+ to shard")
+ASSIGNED = re.compile(r"node \d+: assigned shard")
 BEGINS = re.compile(r"^\s*([\d.]+) node (\d+): takes the coordinator's role (?:of request \d+ )?over", re.M)
 # a checkpoint a node wrote into its storage (runtime/node/disk_storage.cpp): its name, its bytes and their digest
 WRITTEN = re.compile(r"checkpoint (\S+) \((\d+) bytes, ([0-9a-f]{16})\) written")
@@ -63,7 +63,7 @@ def checkpoints_written(logs):
 def coordinators_did(logs, N):
     """what the coordinators did, from the logs of the N nodes (a node that holds the role logs what it decides:
     protocol/node.h): {"recomputations": the attempts begun again, by request (from 1: requester N + k - 1's is k),
-    "assigns": the nodes wished onto a shard, "on": the nodes that took the role, in the order they took it}"""
+    "assigns": the nodes that went to another shard, "on": the nodes that took the role, in the order they took it}"""
     again, assigns, began = {}, 0, []
     for text in logs.values():
         for m in RECOMPUTED.finditer(text):

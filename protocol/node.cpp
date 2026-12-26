@@ -31,14 +31,14 @@ Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, Node
 
 void Node::start(uint64_t t, Life life, const std::set<int> &stored, const std::set<int> &tables, const std::vector<StoredCheckpoint> &checkpointed)
 {
-	now = peers.born = t;
+	now = peers.ev.born = t;
 	peers.ev.life = life;
 	res.stored = std::set<int32_t>(stored.begin(), stored.end());
 	res.tables = std::set<int32_t>(tables.begin(), tables.end());
 	checkpoints_found.found(checkpointed, lanes(), store);
 	logs.found(store.logs_held());
 	res.shard = layout.home(id);
-	period_at = t;
+	period_at = meet_at = t;
 	settle();
 }
 
@@ -193,26 +193,70 @@ void Node::tick()
 		else {
 			peers.probe(res.shard, now, [&](int32_t x) { ask_about_itself(x); });
 			hear_stage();
-			meet(true);
 		}
 	}
 	if (coordinator_)
 		coordinator_->polls_due(now, [&](int32_t x) { coordinator_->poll(sender, x, now); });
+	// (before it settles, where it may take the coordinator's role over: a node that can do either fills the shard)
+	const bool period = now - meet_at >= times.meet;
+	if (period) {
+		meet_at = now;
+		fill_vacancy();
+	}
 	settle();
 	// who was asked and did not answer: again. After what it lacks was asked for (settle): of them, the one a value is
 	// asked of was asked with it
 	peers.ev.repeat_unanswered_asks(now, [&](int32_t x) { ask_about_itself(x); });
-	if (!coordinator_)
-		meet(false);
+	meet(period);
 }
 
-// The next node of its turn through all the others is asked about itself (Peers::meet): its roster and this one's are
-// made the same by the ask and its answer. Not by one that holds the coordinator's role: it polls every node
+// A shard with no node there on it is filled by the nodes themselves: each works out who goes where (Peers::vacancy), and
+// goes if it is the one. Most look at their own shard and no further: the lowest there stays. One to go waits for nothing
+// but a word of the node that stays, that it is there; it asks it for that. What it has computed is in the logs, and its
+// KV cache goes, in the midst of a step as well
+void Node::fill_vacancy()
+{
+	mates = on_shard() ? peers.mates(res.shard, now) : Peers::Mates{};
+	if (mates.lowest < 0)
+		return;
+	const int32_t q = peers.vacancy(now);
+	if (q < 0)
+		return;
+	if (!spare()) {
+		ask_about_itself(mates.lowest);
+		return;
+	}
+	net.log(std::format("node {}: assigned shard {} (was {})", id, q, res.shard));
+	leave(q);
+	counts_.moves++;
+}
+
+void Node::leave(int32_t to)
+{
+	drop_kv_caches();
+	res.shard = to;
+	left_on = mates.said;
+	mates = {};
+}
+
+// The next node of its turn through all the others is met (Peers::meet): the two rosters are made the same by what goes
+// between them, and each is told how long ago the other knew each node alive
 void Node::meet(bool period)
 {
 	if (const int32_t x = peers.meet(now, period); x >= 0) {
-		ask_about_itself(x);
-		peers.met_by(sender.stamp());
+		Datagram d = sender.head(x, -1, datagram_bytes);
+		d.asking = d.meeting = true;
+		peers.met_by(sender.send(x, std::move(d)));
+	}
+}
+
+void Node::tell_ago(int32_t x)
+{
+	for (size_t from = 0; from < (size_t)layout.N; from += ago_most) {
+		Datagram d = sender.head(x, -1, header_most);
+		d.ago_from = (uint16_t)from;
+		d.ago = peers.ev.ago((int32_t)from, id, now);
+		sender.send(x, std::move(d));
 	}
 }
 
@@ -246,7 +290,7 @@ bool Node::hear(Datagram &&d)
 	// what it says of itself and of the lanes, and what it tells of the roster (Peers::hear); the nodes no longer taken
 	// as absent by it, a coordinator asks at once
 	bool back = false;
-	for (int32_t x : peers.hear(d, now, back, on_shard() ? res.shard : -1))
+	for (int32_t x : peers.hear(d, now, back))
 		if (coordinator_)
 			coordinator_->poll_now.insert(x);
 	// another keeps an entry of this node of a life not earlier than its own: its storage was wiped, as by such an echo
@@ -267,6 +311,8 @@ bool Node::hear(Datagram &&d)
 	}
 	if (d.asking || !d.asks.empty())
 		answer(d);
+	if (node && peers.met_answers(d))
+		tell_ago(d.from);
 	return back;
 }
 
@@ -287,7 +333,7 @@ void Node::hear_requester(const Section &s)
 // What another says a lane is told, joined. A coordinator told what a coordinator decides, and it did not decide it:
 // another holds the role too, or held it since, and decided it by nodes this one may take as absent (a cut healed, and
 // what is told came across it before they were heard). Each of them is as one never asked: it asks it at once, and what
-// it decides waits for its answer, or a timeout again (Evidence::settled)
+// it decides waits for its answer, or a timeout again (Evidence::settled_on)
 void Node::hear_told(Lane &l, const Told &t)
 {
 	const Told before = l.told;
@@ -383,7 +429,9 @@ void Node::answer(const Datagram &d)
 		else if (!said.back().held)
 			said.back().kept = said.back().kept || s.kept;
 	}
-	if (d.asking) {
+	if (d.meeting && layout.is_node(d.from))
+		tell_ago(d.from);
+	else if (d.asking) {
 		const int first = d.asks.empty() ? -1 : lane_of(d.asks.front().name.request);
 		const size_t room = said.empty() ? 0 : 1 + answer_bytes * said.size();	// (fewer than the bytes the asks took)
 		Datagram back = coordinator_ ? coordinator_->tells(sender, d.from, first, now, datagram_bytes - room) : sender.head(d.from, first, datagram_bytes - room);
@@ -509,7 +557,6 @@ bool Node::next()
 		// StepDown: a coordinator before it in the order is heard. It is on its home shard again (TakeOver)
 		if (const int32_t c = peers.coordinator_before(now); c >= 0) {
 			net.log(std::format("node {}: steps down for {}", id, c));
-			sender.wishes = nullptr;
 			coordinator_.reset();
 			return true;
 		}
@@ -519,17 +566,9 @@ bool Node::next()
 		// TakeOver: no coordinator believed, and it can be spared: it leaves its shard at once. Under the role it
 		// serves none; the shard it is on once it steps down is its home, as of a process that starts
 		net.log(std::format("node {}: takes the coordinator's role over", id));
-		drop_kv_caches();
-		res.shard = layout.home(id);
+		leave(layout.home(id));
 		coordinator_.emplace(id, self_, layout, terms, peers.ev, graph, net, now);
-		sender.wishes = &coordinator_->wishes;
 		counts_.take_overs++;
-		return true;
-	} else if (const int32_t w = wished(); w != res.shard && spare()) {	// Assign: wished onto another shard, it goes at once
-		net.log(std::format("node {}: assigned shard {} (was {})", id, w, res.shard));
-		drop_kv_caches();
-		res.shard = w;
-		counts_.moves++;
 		return true;
 	} else if (res.to_load()) {				// its shard's weights, which its storage holds
 		drop_kv_caches();
@@ -603,24 +642,18 @@ void Node::loaded(uint32_t epoch, bool ok)
 
 // ---- what moves it
 
-// Spare: it can leave its shard. It is on none; or a node of its shard with a lower id answered that it is on it
-// (Peers::lower_answered), whatever the lanes: what a KV cache let go of had made is in the logs
+// Spare: it can leave its shard. A node there on it with a lower id said that it is on it (Peers::mates), whatever the
+// lanes: what a KV cache let go of had made is in the logs
 bool Node::spare() const
 {
-	return res.shard < 0 || peers.lower_answered(res.shard, now) >= 0;
-}
-
-int32_t Node::wished() const
-{
-	const int32_t w = coordinator_ ? -1 : peers.wish(now);
-	return w >= 0 && w < layout.S ? w : res.shard;
+	return mates.said >= 0;
 }
 
 // ---- the coordinator's role, while it holds it
 
 // Its decisions, each poll period: of each lane's request, as if it were alone (a request it does not have yet is left
-// as it is), joined into what the lane is told; whether the requesters of those in the lanes are there; of the nodes,
-// whatever the requests (Assign); of the request that waits (Admit); and which requests done every node knows of
+// as it is), joined into what the lane is told; whether the requesters of those in the lanes are there; of the request
+// that waits (Admit); and which requests done every node knows of
 void Node::decide()
 {
 	for (Lane &l : lanes_) {
@@ -634,7 +667,6 @@ void Node::decide()
 		if (peers.requester_due(l.told, now))
 			coordinator_->poll(sender, l.told.request().requester, now);
 	}
-	coordinator_->assign(now);
 	admit();
 	coordinator_->find_over(lanes_told(), now);
 }
@@ -717,7 +749,7 @@ Node::HeldMost Node::held_most(const Layout &layout, const Terms &t, const Timin
 	h.serving = lanes * (Give::made_most(layout, tokens, b, checkpoint) + askers * Uplink::outbox_most(times, t.link, Give::names_asked)) + WeightsExchange::read_most(t) +
 		    LogsExchange::read_most(t);
 	const size_t stored = Give::stored_most(t, times);	// (of the weights, of the logs, and of each lane)
-	h.tables = Peers::held_most(layout, t) + Graph::held_most(layout) + Coordinator::held_most(layout) + 2 * Give::awaited_most({ stored, 0 }) +
+	h.tables = Peers::held_most(layout, t) + Graph::held_most(layout) + 2 * Give::awaited_most({ stored, 0 }) +
 		   lanes * Give::awaited_most({ stored, Give::to_make_most(layout, t) }) + Uplink::gave_most(times, t.link);
 	h.pulled = Residence::held_most(t);
 	return h;
