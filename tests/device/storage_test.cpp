@@ -13,10 +13,11 @@
 
 using namespace device;
 
-// Of the requests that may start, the highest tier first, the first asked within one, from when the storage is free and
-// it may (not when the executor gets to it); one that may start only later goes once none may now, from then. A piece at a time, the order looked at again between pieces: a step's read asked
-// while another node's is under way goes before that one's next piece. Raised, it goes as its new tier; cancelled, not
-// at all. Counted: the pieces of some time, and how long the requests waited for others'
+// Of the requests that may start, the highest tier first, within one the first asked, from when the storage is free and
+// it may (not when the executor gets to it); one that may start only later goes once none may now, from then. A piece at
+// a time, the order looked at again between pieces: a step's read asked while another node's is under way goes before
+// that one's next piece; loads and what is read for others have a piece each in turn. Raised, it goes as its new tier;
+// cancelled, not at all. Counted: the pieces of some time, and how long the requests waited for others'
 TEST(storage_queue)
 {
 	StorageQueue q(10);		// pieces of 10 ns
@@ -51,6 +52,31 @@ TEST(storage_queue)
 	q.cancel(now);
 	n = q.next(60, 19);
 	CHECK(n && n->id == later && n->at == 100);
+	StorageQueue w(10);		// ranges of weights written, and a log's values after them: next, once a piece of a range has ended
+	const uint64_t r1 = w.push(StorageTier::write, 0), r2 = w.push(StorageTier::write, 0);
+	w.begin(r1, 40);
+	w.piece(r1, 0);
+	const uint64_t l1 = w.push(StorageTier::log, 1), l2 = w.push(StorageTier::log, 1), o2 = w.push(StorageTier::others, 1);
+	w.begin(l1, 15);
+	w.piece(l1, 10);	// (a write under way goes on: what was put after it is written after it)
+	for (const uint64_t id : { l1, l2, o2, r1, r2 }) {
+		CHECK(w.next(10, 10)->id == id);
+		w.cancel(id);
+	}
+	StorageQueue s(10);		// a shard loaded, and two ranges asked meanwhile for others: a piece each in turn
+	const uint64_t load = s.push(StorageTier::others, 0);
+	s.begin(load, 100);
+	uint64_t t = s.piece(load, 0).end;
+	const uint64_t a = s.push(StorageTier::others, 3), b = s.push(StorageTier::others, 4);
+	std::vector<uint64_t> turns;
+	for (int i = 0; i < 7; i++) {
+		n = s.next(t, t);
+		if (!n->begun)
+			s.begin(n->id, 20);
+		turns.push_back(n->id);
+		t = s.piece(n->id, t).end;
+	}
+	CHECK(turns == std::vector<uint64_t>({ load, a, b, load, a, b, load }) && t == 80 && s.pending(load) && !s.pending(a) && !s.pending(b));
 	// s1 asked at 5, done at 14 for 4: 5 waited; o1 at 0, at 19 for 15: 4; w1 at 0, at 19 for none: 19
 	CHECK(q.counts().pieces == 3 && q.counts().waited_ns == 28);
 }
@@ -111,15 +137,16 @@ TEST(storage_shared)
 		d.storage_wait(StorageTier::step, device_ns(), ms);
 		CHECK(device_ns() - t < 60 * ms);
 	}
-	{	// forgotten: its write is done, its read goes, told of neither but the write
+	{	// forgotten: its writes are done, its read goes, told of neither but the writes
 		SharedDevice d(CoreCosts{}, spec);
 		const int owner = 0;
 		std::atomic<int> written{ 0 }, read{ 0 };
 		const uint64_t t = device_ns();
 		d.storage_ask(StorageTier::write, t, [&] { return 10 * ms; }, [&](uint64_t) { written++; }, &owner);
 		d.storage_ask(StorageTier::others, t, [&] { return 1000 * ms; }, [&](uint64_t) { read++; }, &owner);
+		d.storage_ask(StorageTier::log, t, [&] { return 10 * ms; }, [&](uint64_t) { written++; }, &owner);
 		d.storage_forget(&owner);
-		CHECK(written == 1 && read == 0 && device_ns() - t >= 10 * ms && device_ns() - t < 500 * ms);
+		CHECK(written == 2 && read == 0 && device_ns() - t >= 10 * ms && device_ns() - t < 500 * ms);
 	}
 	{	// not emulated: at once, no pieces
 		SharedDevice none(CoreCosts{}, StorageSpec{});

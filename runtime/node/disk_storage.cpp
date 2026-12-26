@@ -259,7 +259,6 @@ void DiskStorage::log_put(const LogId &log, const Name &n, std::shared_ptr<const
 		return;
 	if (const auto u = log_unwritten.find(log); u != log_unwritten.end() && u->second.count(n))
 		return;
-	const uint64_t id = ask(StorageTier::write, [this, log, n, bytes, ok] {
 	const uint64_t id = ask(StorageTier::log, [this, log, n, bytes] {
 		std::vector<char> h;
 		put_le(h, bytes->size(), 4);
@@ -379,7 +378,7 @@ void DiskStorage::log_drop(const LogId &log)
 			log_unwritten.erase(u);
 		}
 	}
-	ask(StorageTier::write, [this, log] {
+	ask(StorageTier::log, [this, log] {
 		unlink(log_path(log).c_str());
 		std::lock_guard<std::mutex> l(wmu);
 		log_index.erase(log);

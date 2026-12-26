@@ -134,7 +134,7 @@ public:
 	{
 		std::unique_lock<std::mutex> l(smu_);
 		for (auto it = calls_.begin(); it != calls_.end();)
-			if (it->second.owner == owner && it->second.tier != StorageTier::write) {
+			if (it->second.owner == owner && !writes(it->second.tier)) {
 				queue_.cancel(it->first);
 				it = calls_.erase(it);
 			} else

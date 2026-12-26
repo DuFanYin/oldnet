@@ -69,11 +69,13 @@ void FakeStorage::log_put(const LogId &id, const Name &n, Bytes bytes)
 	const size_t size = bytes->size();
 	LogWrite &w = logs_unwritten[id][n];
 	w.bytes = std::move(bytes);
-	w.write = m.storage_ask(device::StorageTier::write, [this, size] { return env.config.device.storage.ns(1, size); }, [this, id, n] {
+	w.t = env.queue.now;
+	w.write = m.storage_ask(device::StorageTier::log, [this, size] { return env.config.device.storage.ns(1, size); }, [this, id, n] {
 		const auto u = logs_unwritten.find(id);
 		if (u == logs_unwritten.end() || !u->second.count(n))	// dropped
 			return;
 		const auto v = u->second.find(n);
+		counts.log_unwritten_most_ns = std::max(counts.log_unwritten_most_ns, env.queue.now - v->second.t);
 		logs[id][n] = std::move(v->second.bytes);
 		u->second.erase(v);
 		if (u->second.empty())
@@ -151,10 +153,11 @@ void FakeStorage::log_drop(const LogId &id)
 	if (const auto l = logs.find(id); l != logs.end()) {
 		logs_dropping[id].merge(l->second);
 		logs.erase(l);
-		m.storage_ask(device::StorageTier::write, [this] { return env.config.device.storage.ns(1, 0); }, [this, id] { logs_dropping.erase(id); });
+		m.storage_ask(device::StorageTier::log, [this] { return env.config.device.storage.ns(1, 0); }, [this, id] { logs_dropping.erase(id); });
 	}
 }
 
+	m.storage_ask(device::StorageTier::log, [this, mark] { return env.config.device.storage.ns(1, request_mark_bytes * marks.next_lines(mark)); }, [this, mark] {
 std::vector<StoredLog> FakeStorage::logs_held() const
 {
 	std::vector<StoredLog> out;

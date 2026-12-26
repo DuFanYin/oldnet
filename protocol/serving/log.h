@@ -23,8 +23,8 @@ namespace protocol {
 // A node begins a step while of the steps before it at most one is not written whole yet: with so many it waits for its
 // storage, whatever else is there for the step. So the steps it computed and its storage has not written are no more
 // than this (request_values_most), however slow the storage is, and a storage that keeps up never holds a step back: a
-// log's write waits for the reads of others under way and a piece of another write at most (device/storage.h,
-// StorageTier), less than a step takes on a stage
+// log's write waits for a step's reads and a piece of another's read or write at most (device/storage.h, StorageTier),
+// less than a step takes on a stage
 constexpr int steps_unwritten_most = 2;
 
 // The names of step i's values in a log, as a lane's recipe has them (none: past the request's last step); and by what

@@ -1,6 +1,7 @@
 // Tests of the made-up storage (simulator/node/storage.h): a request's log at a stage.
 #include <format>
 #include <memory>
+#include <set>
 
 #include "simulator/run/build.h"
 #include "tests/check.h"
@@ -26,7 +27,7 @@ bool holds(const FakeStorage &s, const LogId &id, const std::vector<Name> &names
 // 0.5 ms: 5.5 ms), read of memory meanwhile; a name put again is not written again. What is written outlives the
 // process, what is not goes with it; the storage reports the logs it holds as the next process starts. A log dropped goes
 // at once from what is read, from the storage once deleted: a process that goes before brings it back. A write or a
-// delete waits for the shard a process loads as it starts (15 s). A wipe leaves none
+// delete waits at most a piece for the shard a process loads as it starts (15 s, 26 ms a piece). A wipe leaves none
 TEST(storage_keeps_a_log)
 {
 	SimulateOptions o;
@@ -57,11 +58,13 @@ TEST(storage_keeps_a_log)
 	CHECK(!s.log_value(id, a, true) && holds(s, id, {}));
 	node.power_off();				// before the delete
 	CHECK(holds(s, id, { a }));
-	node.start();					// it loads its shard: the storage's, ahead of the delete
+	node.start();					// it loads its shard, a piece of it at least ahead of the delete
+	sim->run_until(sim->env.queue.now + ms_ns(1));
 	s.log_drop(id);
-	sim->run_until(sim->env.queue.now + s_ns(1));
-	CHECK(!s.logs_dropping.empty());
-	sim->run_until(sim->env.queue.now + s_ns(30));
+	sim->run_until(sim->env.queue.now + ms_ns(20));
+	CHECK(!s.logs_dropping.empty() && node.compute.loading);
+	sim->run_until(sim->env.queue.now + ms_ns(10));
+	CHECK(s.logs_dropping.empty() && node.compute.loading);
 	node.power_off();
 	CHECK(holds(s, id, {}) && s.logs_dropping.empty());
 	node.start();
@@ -73,8 +76,79 @@ TEST(storage_keeps_a_log)
 	CHECK(holds(s, id, {}));
 }
 
+// A log's value put while ranges of weights wait to be written goes before them, but for the piece under way (512 KiB at
+// 20 MB/s: 26 ms); so does a mark, and what is put for one after another is written so
+TEST(storage_writes_a_log_before_weights)
+{
+	SimulateOptions o;
+	o.G = 2;
+	o.P = 1;
+	const auto sim = build(o, 1);
+	FakeStorage &s = sim->nodes[0].store;
+	const LogId id{ { 77, 1 }, 0 };
+	const Name a = handed_name(id.request, 0, 0);
+	sim->run_until(s_ns(1));
+	for (int32_t r = 0; r < 4; r++)
+		s.range_write(weights_name(1, r), 0, std::vector<char>(1 << 20));
+	sim->run_until(sim->env.queue.now + ms_ns(1));
+	const uint64_t t = sim->env.queue.now;
+	s.log_put(id, a, value(1000, 'a'));
+	s.mark_put({ id.request, 1, false, 1 });
+	sim->run_until(sim->env.queue.now + ms_ns(60), [&] { return s.log_value(id, a, false) != nullptr; });
 	CHECK(s.log_value(id, a, false) && s.marks.lines() == 0 && sim->env.queue.now - t < ms_ns(28));
+	sim->run_until(sim->env.queue.now + ms_ns(1));
 	CHECK(s.marks.lines() == 1);	// (a range takes 52 ms: none is written yet)
+}
+
+// A range asked of a node that loads its shard (15 s) is read beside it, a piece of each in turn (1 MB: two pieces of 26 ms
+// and what the access takes, the load's before each), and the load takes as much longer as that read took
+TEST(storage_reads_for_others_beside_a_load)
+{
+	SimulateOptions o;
+	o.G = 2;
+	o.P = 1;
+	const auto sim = build(o, 1);
+	SimulatedNode &node = sim->nodes[0];
+	sim->run_until(s_ns(1));
+	node.power_off();
+	node.start();
+	const uint64_t t = sim->env.queue.now;
+	sim->run_until(t + s_ns(1));
+	CHECK(node.compute.loading);
+	uint64_t read = 0;
+	const uint64_t asked = sim->env.queue.now;
+	node.machine.storage_ask(device::StorageTier::others, [&] { return o.config.device.storage.ns(1, 1 << 20); }, [&] { read = sim->env.queue.now; });
+	sim->run_until(t + s_ns(30), [&] { return !node.compute.loading; });
+	CHECK(read > asked + ms_ns(52) && read < asked + ms_ns(160), std::format("{:.1f} ms", (read - asked) / 1e6));
+	CHECK(sim->env.queue.now - t > s_ns(15.05) && sim->env.queue.now - t < s_ns(15.2), std::format("{:.3f} s", (sim->env.queue.now - t) / 1e9));
+}
+
+// A node wiped has loaded its shard, and computes while it pulls the other shard its storage is to hold: no value of its
+// logs is in memory alone for longer than a piece of a range's write, and the few values of its step
+TEST(storage_keeps_up_with_logs_while_weights_come)
+{
+	SimulateOptions o;
+	o.G = 2, o.P = 1, o.replication = 2, o.spares = 1, o.store = 2, o.n_gen = 200;
+	o.config.model.load_ms = 200;
+	o.faults = { "wipe:0@5-5.1" };
+	const auto sim = build(o, 1);
+	const FakeStorage &s = sim->nodes[0].store;
+	FakeStorage::Counts &counts = sim->nodes[0].store.counts;
+	const auto computes = [&] {
+		const std::unique_ptr<protocol::Node> &n = sim->nodes[0].machine.node;
+		return n && n->shard_loaded() && !s.shards.empty();
+	};
+	sim->run_until(s_ns(5.05));
+	CHECK(s.shards.empty());
+	sim->run_until(s_ns(60), computes);
+	const int own = sim->nodes[0].machine.node->shard();
+	CHECK(computes() && s.shards == std::set<int>{ own });
+	counts.log_unwritten_most_ns = 0;
+	sim->run_until(s_ns(120), [&] { return s.shards.size() == 2; });
+	CHECK(s.shards.size() == 2 && counts.log_unwritten_most_ns > 0);
+	CHECK(counts.log_unwritten_most_ns < ms_ns(45), std::format("{:.1f} ms", counts.log_unwritten_most_ns / 1e6));
+}
+
 // A request alone on the small layout, no fault: as its requester has every token, each node on a shard has its stage's
 // log written whole through the last step but one at least (the last step's values may wait to be written yet); once
 // every node is told the request is over and the storage has deleted them, no storage holds a log

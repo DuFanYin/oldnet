@@ -44,7 +44,7 @@ struct FakeStorage : protocol::NodeStorage {
 	using Bytes = std::shared_ptr<const std::vector<char>>;
 	struct LogWrite {
 		Bytes bytes;
-		uint64_t write = 0;
+		uint64_t write = 0, t = 0;	// ... and when it was put
 	};
 	std::map<protocol::LogId, std::map<protocol::Name, Bytes>> logs, logs_dropping;
 	std::map<protocol::LogId, std::map<protocol::Name, LogWrite>> logs_unwritten;
@@ -62,9 +62,9 @@ struct FakeStorage : protocol::NodeStorage {
 	// more, its bytes there still, until the storage is wiped
 	void unread_next() { unreads = true; }
 	// counted for the report: the checkpoints lost so, those refused past the storage's cap, the time reading them back,
-	// the incarnations written
+	// the incarnations written; and the longest a value of a log was in memory alone, from its put until written
 	struct Counts {
-		uint64_t checkpoints_lost = 0, checkpoints_refused = 0, read_back_ns = 0, incarnations_learnt = 0;
+		uint64_t checkpoints_lost = 0, checkpoints_refused = 0, read_back_ns = 0, incarnations_learnt = 0, log_unwritten_most_ns = 0;
 	};
 	Counts counts;
 
