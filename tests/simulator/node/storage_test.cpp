@@ -1,4 +1,5 @@
-// Tests of the made-up storage (simulator/node/storage.h): a request's log at a stage.
+// Tests of the made-up storage (simulator/node/storage.h): a request's log at a stage, its header, the requests' marks.
+#include <algorithm>
 #include <format>
 #include <memory>
 #include <set>
@@ -26,8 +27,9 @@ bool holds(const FakeStorage &s, const LogId &id, const std::vector<Name> &names
 // A value of a log is written in its turn, a storage access and its bytes at the storage's rate (100 KB at 20 MB/s and
 // 0.5 ms: 5.5 ms), read of memory meanwhile; a name put again is not written again. What is written outlives the
 // process, what is not goes with it; the storage reports the logs it holds as the next process starts. A log dropped goes
-// at once from what is read, from the storage once deleted: a process that goes before brings it back. A write or a
-// delete waits at most a piece for the shard a process loads as it starts (15 s, 26 ms a piece). A wipe leaves none
+// at once from what is read, from the storage once deleted: a process that goes before brings it back, and the next
+// drops it as it starts, for it holds no header of the request. A write or a delete waits at most a piece for the shard a
+// process loads as it starts (15 s, 26 ms a piece). A wipe leaves none
 TEST(storage_keeps_a_log)
 {
 	SimulateOptions o;
@@ -58,15 +60,19 @@ TEST(storage_keeps_a_log)
 	CHECK(!s.log_value(id, a, true) && holds(s, id, {}));
 	node.power_off();				// before the delete
 	CHECK(holds(s, id, { a }));
-	node.start();					// it loads its shard, a piece of it at least ahead of the delete
-	sim->run_until(sim->env.queue.now + ms_ns(1));
+	node.start();
+	CHECK(holds(s, id, {}) && !s.logs_dropping.empty());
+	sim->run_until(sim->env.queue.now + ms_ns(30));
+	CHECK(s.logs_dropping.empty() && node.compute.loading);	// (it loads its shard)
+	s.log_put(id, b, value(10, 'b'));
+	sim->run_until(sim->env.queue.now + ms_ns(30));
+	CHECK(holds(s, id, { b }));
 	s.log_drop(id);
-	sim->run_until(sim->env.queue.now + ms_ns(20));
-	CHECK(!s.logs_dropping.empty() && node.compute.loading);
-	sim->run_until(sim->env.queue.now + ms_ns(10));
+	CHECK(!s.logs_dropping.empty());
+	sim->run_until(sim->env.queue.now + ms_ns(30));
 	CHECK(s.logs_dropping.empty() && node.compute.loading);
 	node.power_off();
-	CHECK(holds(s, id, {}) && s.logs_dropping.empty());
+	CHECK(holds(s, id, {}));
 	node.start();
 	s.log_put(id, b, value(10, 'b'));
 	sim->run_until(sim->env.queue.now + s_ns(30));
@@ -74,6 +80,43 @@ TEST(storage_keeps_a_log)
 	node.power_off();
 	node.wipe();
 	CHECK(holds(s, id, {}));
+}
+
+// The marks are written in their turn, a line each, after what was put before
+// them; what is written outlives the process, each requester's last; twice as many lines as requesters, 64 at least, and
+// the file is written again with those alone
+TEST(storage_keeps_the_marks)
+{
+	SimulateOptions o;
+	o.G = 2;
+	o.P = 1;
+	o.requests = 0;			// (whose marks the node would put)
+	const auto sim = build(o, 1);
+	SimulatedNode &node = sim->nodes[0];
+	FakeStorage &s = node.store;
+	const RequestId r{ 77, 1 }, q{ 78, 4 };
+	const auto wait = [&](uint64_t ns) { sim->run_until(sim->env.queue.now + ns); };
+	wait(s_ns(1));
+	s.log_put(header_log(r), request_name(r), value(100000, 'r'));	// 5.5 ms; then 0.5 ms a mark
+	s.mark_put({ r, 3, false, 5, 0, 4 });
+	s.mark_put({ q, 0, true, 6 });
+	wait(5600000);
+	CHECK(s.log_value(header_log(r), request_name(r), false) && s.marks_held().empty());
+	wait(500000);
+	CHECK(s.marks_held() == std::vector<RequestMark>({ { r, 3, false, 5, 0, 4 } }));
+	node.power_off();				// q's not written yet
+	CHECK(s.marks_held().size() == 1 && s.marks.lines() == 1);
+	node.start();
+	CHECK(s.logs_held().size() == 1 && s.logs_held()[0].names == std::vector<Name>{ request_name(r) });
+	for (uint32_t i = 1; i <= 100; i++)
+		s.mark_put({ q, i, false, 6 + i });
+	s.mark_put({ {}, 0, false, 200 });
+	wait(s_ns(30));
+	CHECK(s.marks_held() == std::vector<RequestMark>({ { {}, 0, false, 200 }, { r, 3, false, 5, 0, 4 }, { q, 100, false, 106 } }));
+	CHECK(s.marks.lines() == 39, std::format("{} lines", s.marks.lines()));	// 64; 2, r's and q's 64th; q's 36 after; the last
+	node.power_off();
+	node.wipe();
+	CHECK(s.marks_held().empty() && s.marks.lines() == 0);
 }
 
 // A log's value put while ranges of weights wait to be written goes before them, but for the piece under way (512 KiB at
@@ -167,33 +210,44 @@ TEST(storage_keeps_up_with_logs_while_weights_come)
 	CHECK(counts.log_unwritten_most_ns < ms_ns(52), std::format("{:.1f} ms", counts.log_unwritten_most_ns / 1e6));
 }
 
-// A request alone on the small layout, no fault: as its requester has every token, each node on a shard has its stage's
-// log written whole through the last step but one at least (the last step's values may wait to be written yet); once
-// every node is told the request is over and the storage has deleted them, no storage holds a log
-TEST(storage_holds_a_requests_logs_until_it_is_over)
+// A request alone on the small layout, no fault. While it goes on each node has its header, the request itself and all
+// tokens but the latest at the least, whatever its stage, and one on a shard its stage's log; as the header is whole in
+// a storage the log goes, and no node computes; once every node is told the request is over the headers go
+TEST(storage_holds_a_requests_logs_until_its_tokens_are_there)
 {
 	SimulateOptions o;
 	o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3;
 	const auto sim = build(o, 1);
-	const int32_t L = 3 + o.n_gen - 1;	// a prompt of 20 tokens in chunks of 8: 3 steps
-	sim->run_until(s_ns(120), [&] { return sim->requester_of(1) && sim->requester_of(1)->done(); });
-	CHECK(sim->requester_of(1) && sim->requester_of(1)->done());
+	const int32_t M = 3;	// a prompt of 20 tokens in chunks of 8: 3 steps
+	const auto had = [&] { return sim->requester_of(1) ? (int)sim->requester_of(1)->tokens().out().size() : 0; };
+	sim->run_until(s_ns(120), [&] { return had() == o.n_gen - 2; });
+	CHECK(had() == o.n_gen - 2);
+	const int32_t step = M - 1 + had() - 1;	// the last the requester has the token of
 	int on = 0;
 	for (const SimulatedNode &n : sim->nodes) {
 		const Node *node = n.machine.node.get();
-		if (!node || node->role() || node->shard() < 0 || !node->run_no())
+		if (!node)
+			continue;
+		const RequestId &r = node->told().request();
+		CHECK(n.store.log_value(header_log(r), request_name(r), false) && n.store.log_value(header_log(r), token_name(r, M - 1), false) &&
+			      node->record().prompt && node->record().tokens >= step - 1,
+		      std::format("node {}: tokens to step {}", n.machine.id, node->record().tokens));
+		if (node->role())
 			continue;
 		on++;
-		CHECK(node->log_to().shared >= L - 2, std::format("node {}: put through {}", n.machine.id, node->log_to().shared));
-		CHECK(n.store.logs_held().size() == 1);
+		CHECK(node->run_no() && node->log_to().shared >= step - 2, std::format("node {}: put through {}", n.machine.id, node->log_to().shared));
+		CHECK(n.store.logs_held().size() == 2);
 	}
 	CHECK(on == (int)sim->nodes.size() - 1, std::format("{} nodes", on));	// all but the coordinator: a spare's home is a shard too
-	sim->run_until(sim->env.queue.now + s_ns(60), [&] {
-		for (const SimulatedNode &n : sim->nodes)
-			if (!n.store.logs.empty() || !n.store.logs_unwritten.empty() || !n.store.logs_dropping.empty())
-				return false;
-		return true;
-	});
-	for (const SimulatedNode &n : sim->nodes)
-		CHECK(n.store.logs_held().empty() && n.store.logs_dropping.empty() && n.store.logs_unwritten.empty(), std::format("node {}", n.machine.id));
+	const auto every = [&](auto &&is) { return std::all_of(sim->nodes.begin(), sim->nodes.end(), is); };
+	const auto no_step = [](const SimulatedNode &n) {
+		const auto header = [](const auto &l) { return of_header(l.first); };
+		return n.machine.node && !n.machine.node->run_no() && std::all_of(n.store.logs.begin(), n.store.logs.end(), header) &&
+		       std::all_of(n.store.logs_unwritten.begin(), n.store.logs_unwritten.end(), header);
+	};
+	const auto empty = [](const SimulatedNode &n) { return n.store.logs.empty() && n.store.logs_unwritten.empty() && n.store.logs_dropping.empty(); };
+	sim->run_until(sim->env.queue.now + s_ns(10), [&] { return every(no_step); });
+	CHECK(every(no_step));
+	sim->run_until(sim->env.queue.now + s_ns(60), [&] { return every(empty); });
+	CHECK(every(empty));
 }

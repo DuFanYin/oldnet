@@ -35,6 +35,7 @@ struct Want {
 	// own is to, and of them each step's of another in turn (Sources::candidates, Asking::ask)
 	bool peer = false;
 	Class of = Class::step;	// what it is wanted for: said with the ask
+	bool said = false;	// the hint said that it holds it: asked of that one alone, while it answers
 	bool operator==(const Want &) const = default;
 };
 

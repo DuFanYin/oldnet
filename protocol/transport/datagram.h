@@ -189,7 +189,7 @@ bool begins_bulk(const std::vector<char> &bytes, uint32_t group);	// begins as o
 // ... of a datagram with no ask and no entry of the roster, but its section (the group, from, the stamps, self, the
 // roster's digest, the counts; a piece's own: its name, offset, total and size); of the section (what the lane is told,
 // the record)
-constexpr size_t head_bytes = 69 + name_bytes + 12, section_bytes = 41;
+constexpr size_t head_bytes = 69 + name_bytes + 12, section_bytes = 39;
 // ... of what a node tells of its storage (Self::storage), nothing of one that is as the layout has it: the shards it
 // lacks, how many bytes follow of those it holds besides, and those, a bit a shard; before them, of one that lacks
 // tables, the stages it lacks them of; and of the roster's entries it carries (their count, and each)

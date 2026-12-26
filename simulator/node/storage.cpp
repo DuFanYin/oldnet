@@ -27,6 +27,7 @@ void FakeStorage::lose_unwritten()
 void FakeStorage::wipe()
 {
 	logs.clear();
+	marks = {};
 	logs_lost++;
 	shards.clear();
 	tables.clear();
@@ -50,8 +51,6 @@ uint64_t FakeStorage::log_bytes() const
 	return b;
 }
 
-	for (auto it = logs.lower_bound(LogId{ r, -1 }); it != logs.end() && it->first.request == r; ++it)
-	for (auto it = logs_unwritten.lower_bound(LogId{ r, -1 }); it != logs_unwritten.end() && it->first.request == r; ++it)
 // Written in its turn, or at once with no storage time; a name written or being written is not written again
 void FakeStorage::log_put(const LogId &id, const Name &n, Bytes bytes)
 {
@@ -151,7 +150,16 @@ void FakeStorage::log_drop(const LogId &id)
 	}
 }
 
+// a line of the marks' file, or the file again
+void FakeStorage::mark_put(const RequestMark &mark)
+{
+	WorkMeter::Outside o(m.meter);
 	m.storage_ask(device::StorageTier::log, [this, mark] { return env.config.device.storage.ns(1, request_mark_bytes * marks.next_lines(mark)); }, [this, mark] {
+		marks.put(mark);
+		m.protocol_note([this, mark] { m.node->input(m.clock(), Stored::mark_written(mark)); });
+	});
+}
+
 std::vector<StoredLog> FakeStorage::logs_held() const
 {
 	std::vector<StoredLog> out;

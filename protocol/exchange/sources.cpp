@@ -566,6 +566,13 @@ Whom Sources::whom_anew(const Want &w, Asked &a, const Reading &rd, uint32_t tur
 // request's and a token's are also who said so, or a requester heard of: made each time)
 Whom Sources::whom(const Want &w, Asked &a, const Reading &rd, uint32_t turn, uint64_t asked_serial) const
 {
+	if (w.said) {
+		a.xs = { w.hint };
+		a.own = -1;
+		a.stands_in = false;
+		const bool there = !a.is_passed(w.hint) && peers.ev.answering_entry(w.hint, now);
+		return Whom{ there ? w.hint : -1, there };
+	}
 	const Kind kind = w.name.kind;
 	if (!rd.told || w.hint >= 0 || !(kind == Kind::handed || kind == Kind::part || kind == Kind::sum || kind == Kind::rows)) {
 		a.known.clear();

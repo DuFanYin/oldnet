@@ -212,6 +212,7 @@ try {
 			     dev.post([&node, log, n, ok, data = std::move(data)]() mutable { node.input(device_ns(), Stored::log_read(log, n, ok, std::move(data))); });
 		     },
 		     [&dev, &node](const LogId &log, const protocol::Name &n) { dev.post([&node, log, n] { node.input(device_ns(), Stored::log_written(log, n)); }); },
+		     [&dev, &node](const RequestMark &mark) { dev.post([&node, mark] { node.input(device_ns(), Stored::mark_written(mark)); }); },
 		     // the process again, from its first line: the same program with what it was given, in this process's place (its
 		     // threads end with it, and nothing it had open goes over)
 		     [argv] {

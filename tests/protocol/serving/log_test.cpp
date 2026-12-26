@@ -291,7 +291,8 @@ TEST(logs_give_a_slice_of_the_whole)
 	const Name whole = sum_name(r1, 0, 0, 1);
 	const std::vector<char> sum{ 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h' };
 	logs.of(LogId{ r1, 0 }).put(whole, std::make_shared<const std::vector<char>>(sum), store);
-	LogsExchange x(logs, g, t, times, store);
+	Headers headers(logs, store, 2048);
+	LogsExchange x(logs, headers, g, t, times, store);
 	CHECK(x.stores(slice_name(whole, 1)) && x.will_have(slice_name(whole, 0)) && x.stores(whole) && !x.holds(whole));
 	CHECK(!x.stores(slice_name(sum_name(r1, 0, 0, 2), 1)) && !x.stores(slice_name(sum_name(r1, 0, 1, 1), 1)));
 	for (int k = 0; k < 2; k++)
@@ -357,7 +358,8 @@ TEST(logs_read_for_others_within_a_bound)
 	const size_t large = times.window(t.link);		// as large as a window of a value
 	for (int32_t i = 0; i < 12; i++)
 		logs.of(LogId{ r1, 0 }).put(name(i), std::make_shared<const std::vector<char>>(large, 'x'), store);
-	LogsExchange x(logs, g, t, times, store);
+	Headers headers(logs, store, 2048);
+	LogsExchange x(logs, headers, g, t, times, store);
 	const std::vector<int32_t> asked{ 9, 2, 11, 5, 0, 8, 1, 3, 10, 4 };
 	uint64_t now = s_ns(1), most = 0;
 	size_t came = 0;

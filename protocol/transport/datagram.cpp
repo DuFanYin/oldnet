@@ -173,7 +173,6 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 		for (uint8_t b : off.more)
 			w.put(b);
 	}
-	w.put(uint16_t{ 0 });	// (of nothing)
 	const Told &t = d.section.told;
 	w.put(t.admission.epoch);
 	w.put_request(t.admission.request);
@@ -364,7 +363,6 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 		for (int n = more & 0x7f; n > 0 && r.ok; n--)
 			off.more.push_back(r.get<uint8_t>());
 	}
-	r.get<uint16_t>();
 	Told &t = d.section.told;
 	t.admission.epoch = r.get<uint32_t>();
 	t.admission.request = r.request();

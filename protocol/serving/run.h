@@ -1,7 +1,8 @@
-// A request's run on a node, in a lane: the request and its tokens, the values it holds, its KV cache and the step
-// computed from it. Nested by how long each lives: the lane, told of one request at a time; the run, from when the lane
-// is told of the request's admission until it is told the request is done, or of its next; the KV cache; the step. When
-// an outer one changes the inner is made anew, whole, not emptied piece by piece.
+// A request's run on a node, in a lane: the values it holds, its KV cache and the step computed from it; the request
+// itself and its tokens are its header's (protocol/serving/headers.h). Nested by how long each lives: the lane, told of
+// one request at a time; the run, from when the lane is told of the request's admission until every token of it is in the
+// node's storage, or it is told the request is done, or of its next; the KV cache; the step. When an outer one changes
+// the inner is made anew, whole, not emptied piece by piece.
 //
 // It knows nothing of datagrams, of the node's link up, of whom a value is asked or who asks one of it, nor of what the
 // coordinator's role is: what it lacks it says by name (Need), and what comes is put. Of its node it reads where the
@@ -23,6 +24,7 @@
 #include "protocol/io/compute.h"
 #include "protocol/io/network.h"
 #include "protocol/io/storage.h"
+#include "protocol/serving/headers.h"
 #include "protocol/serving/log.h"
 #include "protocol/serving/residence.h"
 
@@ -46,6 +48,7 @@ struct Host {
 	uint32_t &run_counter, &version_counter;
 	uint64_t &steps_held_back;	// Node::Counts::steps_held_back
 	Logs &logs;
+	Headers &headers;	// the requests' own: the request itself and its tokens
 };
 
 // What a lane is given of its node each time it is called, besides: what is neither the lane's own nor where the node
@@ -99,16 +102,14 @@ struct KvCache {
 	int32_t held_back = NONE;	// the step its storage holds back, all it takes there (NONE: none; compute_step)
 };
 
-// ---- a request's run: from when it is told of its admission until it is told the request is done, or of the lane's next
+// ---- a request's run: from when it is told of its admission until every token of it is in the node's storage, or it is
+// told the request is done, or of the lane's next. The request itself and its tokens are its header's (Lane::head)
 struct Run {
 	RunId id;
-	std::optional<Request> req;	// the request it holds, read
-	RequestSteps steps;
-	std::map<int32_t, int32_t> tokens;	// by step: the tokens it holds, read
-	int32_t tokens_to = 0;		// the first step from the prompt's last whose token it lacks (0: no request yet),
-					// moved on as the request and the tokens come
-	Values values{ true };		// the request's values it holds whole: a step's, and what it made for who asked
-	std::vector<Name> held_changed;	// those whose being held changed since it last settled, taken as it settles
+	Values values{ true };		// the steps' values it holds whole, and what it made for who asked
+	// what came to be held or was let go of since it last settled, the request itself and its tokens among them, taken as
+	// it settles
+	std::vector<Name> held_changed;
 	// the step's values put (Lane::put), each time one was, until who takes the values of others has seen them: what
 	// was made with one and is lacked still is late from then (Sources::expect_made_with)
 	std::vector<Name> step_values_put;
@@ -140,9 +141,12 @@ struct Lane {
 	LaneRecord rec;			// what it says of it, as of its last settle: of told's admission
 
 	// What the lane is told, and what its run does (each but tell, record, held and round_bytes: of a lane with a run).
-	// What it is told is joined: what is of an admission before, or of a request done, goes whole (its run), and a
-	// request in it has a run. The one place where a run begins and ends; whether one did
+	// What it is told is joined, and that its request ended, as its header knows it: what is of an admission before, or of
+	// a request done, goes whole (its run), and a request in it has a run, until every token of it is written. The one
+	// place where a run begins and ends; whether one did
 	bool tell(const Told &t);
+	// the request itself and its tokens, as its header has them in memory (none: the request itself is not here yet)
+	const Headers::Held *head() const { return run ? host.headers.held(run->id.request) : nullptr; }
 	// its next action (of a run with its request); rows_lacked: see compute_step
 	bool next(std::optional<Name> &rows_lacked);
 	// Replay: a step whose values the node's logs hold takes them of its own storage, and asks no one. of_log: a value
@@ -186,8 +190,8 @@ struct Lane {
 	LaneRecord record() const;	// what it says of the lane, as it is now
 	std::vector<Need> needs(const Outside &o) const;
 	// its values
-	Name name_held(const Name &n) const;	// the name the lane's run holds a value by
-	const std::vector<char> *held(const Name &n) const;
+	const std::vector<char> *held(const Name &n) const;	// a step's value
+	bool has(const Name &n) const;	// ... or the request itself or a token
 	void put(const Name &n, std::vector<char> &&bytes);
 	// how far the log of its stage is put, of every step's values as its recipes have them: LaneRecord::log_to. Asked,
 	// the log's reaches are moved on to it (Log::to): the lane's own state is as it was
@@ -215,24 +219,21 @@ private:
 	std::vector<Name> log_reads() const;	// what read_log is to read now: of its logs, neither held nor being read
 	bool has_input(int32_t i, const Recipe &r, StepJob &job) const;	// (r: the step's recipe)
 	void log(const Name &n);	// a step's value it came to hold, into its stage's log
-	bool over() const;	// its run's request is over, as it knows: told so, or it holds every token
 	bool compute_step(std::optional<Name> &rows_lacked);
 	bool resume_step();
 	bool resume_sliced(const Round &a);
 };
 
 // ---- what the runs hold at most, as a node's budget counts it (Node::held_most)
-constexpr uint64_t token_held = 48;	// a token read, in the run's list of them (Run::tokens)
 // The requests' values on a node of a stage of P shards, most bytes: per layer of the stage, of the
 // PLE layer's own all-reduce, and besides; kept (whole: those of the steps its next steps take and make, those its
 // storage has not written yet, and those it fills its log with), in flight (the step it computes, with what comes of it
-// in pieces), and kept as long as the run (the request and its tokens); a step of `tokens` tokens at most (a prompt's
-// chunk)
+// in pieces); a step of `tokens` tokens at most (a prompt's chunk)
 struct RequestValues {
-	uint64_t kept_layer = 0, kept_ple = 0, kept = 0, flight_layer = 0, flight_ple = 0, flight = 0, run = 0;
+	uint64_t kept_layer = 0, kept_ple = 0, kept = 0, flight_layer = 0, flight_ple = 0, flight = 0;
 	uint64_t of_stage(uint64_t layers, bool ple) const
 	{
-		return layers * (kept_layer + flight_layer) + (ple ? kept_ple + flight_ple : 0) + kept + flight + run;
+		return layers * (kept_layer + flight_layer) + (ple ? kept_ple + flight_ple : 0) + kept + flight;
 	}
 };
 // ... of one step whole, as its log has it (kept_layer, kept_ple, kept)

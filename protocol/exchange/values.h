@@ -36,11 +36,11 @@ struct ValueBytes {
 
 class Values {
 public:
-	// Why a value is held, which says how long. The request and its tokens are a run's, whoever puts them (of_run). Of
+	// Why a value is held, which says how long. The request itself stays, whoever puts it (of_run). Of
 	// any other kind whoever puts it says: a kind of value is held for one reason on one node and for another on the
 	// next (the tables' rows: taken to make a step, or read for who asked)
 	enum class Kept : uint8_t {
-		run,	// the request and its tokens: as long as the run
+		run,	// the request itself, of one the coordinator takes in: as long as its owner
 		step,	// a step's, made or taken to make it: until the step is done (Lane::memory_goes)
 		asked,	// made or read for others: while it is asked for, by the time
 	};
@@ -51,9 +51,8 @@ public:
 		uint64_t used = 0;	// when it was last asked for (Kept::asked; 0: by no one)
 		const std::vector<char> &bytes() const { return *shared; }
 	};
-	// A run's values grow with the request, a token a step, and none goes while the run is; the others go in time, and
-	// are as many as the steps under way take. They are held apart, so that what may go is gone through without what
-	// stays (drop, that_go): by its name alone, a value is among the one or the others
+	// What stays and what goes in time (as many as the steps under way take) are held apart, so that what may go is gone
+	// through without what stays (drop, that_go): by its name alone, a value is among the one or the others
 	static bool of_run(const Name &n) { return n.kind == Kind::request || n.kind == Kind::token; }
 
 	// notes: it says which names it came to hold or dropped (changed), to an owner that takes the list each time

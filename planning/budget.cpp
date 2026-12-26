@@ -106,7 +106,7 @@ Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &s
 		MemoryOverhead bs;
 		bs.per_layer = v.kept_layer + v.flight_layer;
 		bs.ple = v.kept_ple + v.flight_ple;
-		bs.running = v.kept + v.flight + v.run + net_bytes + h.serving + h.tables + h.pulled + fixed_running;
+		bs.running = v.kept + v.flight + net_bytes + h.serving + h.tables + h.pulled + fixed_running;
 		bs.loading = net_bytes + h.tables + h.pulled + fixed_loading;
 		const std::vector<int> first = given ? *given : divide_layers(c, layout.G, bs, w.speeds, w.graph_cap, w.memory);
 		const bool same = round > 0 && first == b.first;
@@ -129,7 +129,7 @@ Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &s
 		n.stage = cost(n.first, n.last + 1);
 		const Node::HeldMost h = Node::held_most(tl, shaped, times, tokens, value_bytes(c, rows_read(c, tl, n), rows_most));
 		const RequestValues &sv = h.values;
-		n.values_kept = (uint64_t)n.stage.layers * sv.kept_layer + (n.stage.ple ? sv.kept_ple : 0) + sv.kept + sv.run;
+		n.values_kept = (uint64_t)n.stage.layers * sv.kept_layer + (n.stage.ple ? sv.kept_ple : 0) + sv.kept;
 		n.values_in_flight = (uint64_t)n.stage.layers * sv.flight_layer + (n.stage.ple ? sv.flight_ple : 0) + sv.flight;
 		n.graphs = n.stage.graphs;
 		n.network = net_bytes;

@@ -7,8 +7,9 @@
 // it while one is known, else of each that may in its turn.
 //
 // Its state is nested by how long it lives: the process (its shard, what it loaded, what its storage holds, what it heard
-// of the others, the coordinator's role); its lane, told of one request at a time; a request's run in it (the
-// request itself, its tokens, its values, what it asks and gives of it), from its admission until it is over; the KV
+// of the others, the requests' headers and logs, the coordinator's role); its lane, told of one request at a time; a
+// request's run in it (its values, what it asks and gives of it), from its admission until its every token is in the
+// storage; the KV
 // cache and the step computed from it. When an outer one changes, the inner is made anew, not emptied
 // piece by piece. The compute side's answers carry the load epoch, the run and the KV cache's version they were asked in:
 // one of an earlier is not taken, so whatever lets a KV cache go may cut a step short at any time.
@@ -104,12 +105,8 @@ public:
 	const Told &told() const { return lane_.told; }
 	const LaneRecord &record() const { return lane_.rec; }
 	uint32_t run_no() const { return lane_.run ? lane_.run->id.no : 0; }	// 0: none
-	std::map<int32_t, int32_t> tokens() const	// by step
-	{
-		return lane_.run ? lane_.run->tokens : std::map<int32_t, int32_t>{};
-	}
 	// ... whether its memory has a value of the lane's request, whole
-	bool has(const Name &n) const { return lane_.held(n) != nullptr; }
+	bool has(const Name &n) const { return lane_.has(n); }
 	// ... a request's log at a stage in its storage, as its list says (null: none); how far the lane's log is put
 	const Log *log(const LogId &id) const { return logs.find(id); }
 	LogTo log_to() const { return lane_.log_to(); }
@@ -143,7 +140,8 @@ public:
 	const Evidence &evidence() const { return peers.ev; }
 	const Roster &roster() const { return peers.roster; }	// who is where, as it has it
 	int32_t guest_on(int32_t x) const { return graph.guest_on(x); }	// ... the shard it takes node x to be on, off its home (-1: none)
-	// the bytes of the values it holds whole, of what comes in pieces, and of what waits to be written to its logs
+	// the bytes of the values it holds whole, of what comes in pieces, and of what waits to be written to its logs; and of
+	// the request its lane computes, as its header has it (Headers::held_bytes)
 	uint64_t held_bytes() const;
 	// ... the steps of which a value waits to be written, of all its logs
 	int steps_unwritten() const
@@ -173,8 +171,8 @@ public:
 		// last piece left)
 		uint64_t serving = 0;
 		// Its tables. Those that grow with the nodes: what it heard of each and the coordinators among them (Peers), the
-		// graph's. And what others asked it and wait for (Give::awaited_most), and the pieces it
-		// gave in a timeout (Uplink::gave_most)
+		// graph's. And what others asked it and wait for (Give::awaited_most), the pieces it gave in a timeout
+		// (Uplink::gave_most), and the requests' headers (Headers::held_most: of the requesters it hears)
 		uint64_t tables = 0;
 		// What it pulls into its storage: the ranges on their way and not yet written (Residence::held_most). As much
 		// while its shard's weights load as while it runs: a load takes the storage, and what comes waits then
@@ -200,10 +198,11 @@ private:
 	// ---- the process's (its life: Evidence::life)
 	Residence res;			// its shard, that shard's weights, and what its storage holds
 	Logs logs;				// the requests' logs in its storage
+	Headers headers;			// the requests' headers, the storage's too
 	// the ranges of the weights or the tables it pulls (Residence::lacked), asked of others (in); the ranges its storage
 	// holds, asked by others (out), and those read of it for them (reads)
 	WeightsExchange weights;
-	LogsExchange logs_exchange;	// the values of its logs, read for others
+	LogsExchange logs_exchange;	// the values of its logs and headers, read for others; the tokens its headers lack
 	uint32_t run_counter = 0, version_counter = 0;
 	// the coordinator's role, while it holds it
 	std::optional<Coordinator> coordinator_;
@@ -224,7 +223,7 @@ private:
 	Self make_self() const;
 	void settle();
 	bool next();			// one action taken: the process's, then the lane's
-	void tell(const Told &t);	// joined: a run ends, and one begins
+	void tell(const Told &t);	// joined, by its headers and its lane: a run ends, and one begins
 	void hear_told(const Told &t);	// ... as another says it
 	void drop_kv_cache();
 	void retain();
@@ -252,15 +251,14 @@ private:
 	Sources sources() const
 	{
 		const Here h = here();
-		std::vector<const Fetch *> asks{ &weights.in };
+		std::vector<const Fetch *> asks{ &weights.in, &logs_exchange.in };
 		request_owners([&](const Owner &o) { asks.push_back(&o.in); });
 		return Sources{ id, layout, terms, switches, times, verify, graph, peers, net, h, h.now, std::move(asks) };
 	}
 
 	// ---- what it lacks and takes of others (protocol/exchange/asking.h; of whom: protocol/exchange/sources.h), and
-	// what others ask of it (protocol/exchange/giving.h). Who owns values here, in the order they ask: the process's
-	// weights and its logs (which ask for nothing); then those of a request's: the lane's run, and the request the
-	// coordinator takes in
+	// what others ask of it (protocol/exchange/giving.h). Who owns values here: the process's weights and its logs with
+	// the headers; and those of a request's: the lane's run, and the request the coordinator takes in
 	template <class Self, class F> void request_owners(this Self &self, F &&f)
 	{
 		if (self.exchange_)

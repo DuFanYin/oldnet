@@ -202,15 +202,15 @@ struct FaultDraw {
 			which.push_back(one_in(2) ? &aims[pick(std::size(aims))] : nullptr);
 		auto wants = [&](Cause c) { return std::any_of(which.begin(), which.end(), [&](const Aim *a) { return a && a->cause == c; }); };
 		// two requests in two seeds of five, one after the other, or the second while the first goes on, to wait for the
-		// lane. (And a draw that decides nothing: a seed is what it was)
-		const bool two = one_in(2.5), at_once = one_in(2), waits = wants(Cause::requester_away);
-		one_in(3);
+		// lane; or, one after the other, of one requester
+		const bool two = one_in(2.5), at_once = one_in(2), one = one_in(3), waits = wants(Cause::requester_away);
 		if (!o.given.count("requests") && (two || waits)) {
 			o.requests = 2;
 			if (!o.given.count("n-gen"))
 				o.n_gen = o.n_gen * 3 / 5;
 			if (const double every = uni(0, 15); !o.given.count("every") && (at_once || waits))
 				o.every = every;
+			o.one_requester = o.one_requester || (one && !at_once && !waits);
 		}
 		for (const Aim *a : which)
 			if (a)

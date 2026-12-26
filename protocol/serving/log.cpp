@@ -152,7 +152,8 @@ std::vector<int32_t> Log::shards() const
 void Logs::found(const std::vector<StoredLog> &stored)
 {
 	for (const StoredLog &s : stored)
-		of(s.id).found(s.names);
+		if (!of_header(s.id))
+			of(s.id).found(s.names);
 }
 
 Log &Logs::of(const LogId &id) { return logs_.try_emplace(id, id).first->second; }

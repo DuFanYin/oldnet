@@ -114,9 +114,9 @@ int32_t GroundTruth::made(uint32_t request, const std::vector<int> &nodes, bool 
 			to = std::max(to, k.record().tokens - 1);
 		if (logs)
 			for (const auto &[id, values] : nd.store.logs)
-				if (id.stage == layout.G - 1 && sim.env.request_no(id.request) == request)
+				if ((id.stage == layout.G - 1 || of_header(id)) && sim.env.request_no(id.request) == request)
 					for (const auto &[n, bytes] : values)
-						to = std::max(to, n.step);
+						to = std::max(to, n.kind == Kind::request ? EMPTY : n.step);
 	}
 	return to;
 }

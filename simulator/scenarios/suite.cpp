@@ -238,7 +238,13 @@ int suite(const SimulateOptions &base)
 		{ "v2 a requester stopped for 10 s, another waiting for its lane",
 		  { "--requests", "2", "--every", "5", "--fault", "stop:r0@10-20" }, 0, 1, 0,
 		  "both done: the first admitted again with the tokens it had, three admissions", nullptr, false, 3 },
-		// ... the only one, stopped while a shard is lost: the nodes wait for it in nothing. They find the shard lost, send
+		// ... the only one, stopped until every token is made, and every process started again meanwhile: each node has the
+		// request and every token in its storage, and gives them. None is made again: the requester has them all as soon as
+		// it runs
+		{ "v3 the requester stopped while the rest is computed, then every process started again",
+		  { "--n-gen", "16", "--fault", "stop:r0@6-50", "--fault", "restart:0-21@30-31", "--seconds", "53" }, 0, 2, 1,
+		  "done at once as the requester runs again at 50 s", nullptr, false, -1, 30 },
+		// ... stopped while a shard is lost: the nodes wait for it in nothing. They find the shard lost, send
 		// a node there and make every token, to the last; it takes them as it runs again
 		{ "v4 the requester stopped while a shard is lost and the rest computed",
 		  { "--n-gen", "16", "--fault", "stop:r0@6-50", "--fault", "kill:4,13@8" }, 1, 1, 0,

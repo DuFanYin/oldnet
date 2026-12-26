@@ -29,7 +29,8 @@ struct RunExchange final : Owner {
 
 	Reading reading() const override { return Reading{ &lane.told }; }
 	uint64_t held_bytes() const override { return lane.run->values.bytes() + in.held_bytes(); }
-	bool holds(const Name &n) const override { return lane.held(n) != nullptr || lane.of_log(n); }	// (... or it reads it of its log)
+	// (... or it reads it of its log; the request itself and a token: its header has it)
+	bool holds(const Name &n) const override { return lane.held(n) != nullptr || lane.of_log(n) || lane.host.headers.holds(n); }
 	bool in_log(const Name &n) const override { return lane.host.logs.holder(n) != nullptr; }
 	std::vector<Need> needs(const Here &h) const override { return lane.needs(outside(h)); }
 	std::vector<Name> made_of(const Name &job) const override;
@@ -59,7 +60,7 @@ struct RunExchange final : Owner {
 	void say_wants(const Sources &src, const std::vector<Peers::Changed> &heard) override;
 	uint64_t stopped_at() const override { return lane.run->kv.stopped_at; }
 	// a piece of one of its request's values it does not hold
-	bool takes(const Name &n) const override { return n.request && lane.run && lane.told.request() == n.request && !lane.held(n); }
+	bool takes(const Name &n) const override { return n.request && lane.run && lane.told.request() == n.request && !lane.held(n) && !lane.host.headers.holds(n); }
 	void put(const Name &n, std::vector<char> &&bytes) override { lane.put(n, std::move(bytes)); }
 	struct Key {
 		bool request = false;		// it has the request

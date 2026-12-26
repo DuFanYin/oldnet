@@ -1,8 +1,8 @@
 // A request's logs in a node's storage (LogId): at each stage the node served the request at, the values its steps of
-// that stage took of others and made, each written as it comes to be held, until the request is over. A log is of the
+// that stage took of others and made, each written as it comes to be held. A log is of the
 // request and the stage alone, not of the lane, a run or a shard: the node keeps them all in one place (Logs), whether
-// its lane runs the request now or not, as its storage keeps them whatever becomes of its memory; a log is dropped once
-// the lane says its request is over.
+// its lane runs the request now or not, as its storage keeps them whatever becomes of its memory. It is for making the
+// tokens: it is dropped once the request's header has them all, or says that the request ended (protocol/serving/headers.h).
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -97,16 +97,16 @@ private:
 };
 
 // A node's logs: those its storage held as the process started, and each a run began since. Whether one is still
-// for something is the lane's to be told: told its request is over, the lane drops it; told of nothing else it stays,
-// another run of the request takes it up, and another node may need it of this one. A value of them is read off the
-// storage once at a time, whoever wants it
+// for something is the request's header's to say (over: Headers alone calls it); until then it stays, another run of the
+// request takes it up, and another node may need it of this one. A value of them is read off the storage once at a time,
+// whoever wants it
 class Logs {
 public:
-	void found(const std::vector<StoredLog> &stored);	// as the process starts
+	void found(const std::vector<StoredLog> &stored);	// as the process starts (but the headers: Headers::found)
 	Log &of(const LogId &id);			// made, if none: a value of it comes to be held
 	const Log *find(const LogId &id) const;		// (null: none)
 	Log *find(const LogId &id);
-	void over(const RequestId &r, NodeStorage &store);	// the lane is told r is over: each of its stages'
+	void over(const RequestId &r, NodeStorage &store);	// nothing of r is to be made any more: each of its stages'
 	// the log a value of this name is in, written or being written: of any stage (null: none)
 	const Log *holder(const Name &n) const;
 	uint64_t putting_bytes() const;			// of every log: put, not yet written

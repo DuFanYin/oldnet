@@ -82,6 +82,7 @@ struct LogTold {
 	std::mutex m;
 	std::condition_variable cv;
 	std::vector<Name> written;
+	std::vector<RequestMark> marks;
 	int reads = 0;
 	bool ok = false;
 	std::vector<char> data;
@@ -91,6 +92,11 @@ struct LogTold {
 		d.log_written = [this](const LogId &, const Name &n) {
 			std::lock_guard<std::mutex> g(m);
 			written.push_back(n);
+			cv.notify_all();
+		};
+		d.mark_written = [this](const RequestMark &k) {
+			std::lock_guard<std::mutex> g(m);
+			marks.push_back(k);
 			cv.notify_all();
 		};
 		d.log_read = [this](const LogId &, const Name &, bool k, std::vector<char> &&b) {
@@ -397,6 +403,101 @@ TEST(log_found_at_the_start)
 	CHECK(stat((d + "/n0/logs/9_2_1").c_str(), &sb) == 0 && (size_t)sb.st_size == 2 * 24 + 3000 + 4000);
 	std::vector<char> got;
 	CHECK(!told.get(s, log, c, got) && told.get(s, log, a, got) && got == bytes(3000, 'a'));
+}
+
+// A log dropped and put again before its file is deleted is begun anew: what is put after is written after the delete
+TEST(log_dropped_and_put_again)
+{
+	const RunDir rd;
+	const std::string &d = rd.d;
+	CHECK(!d.empty());
+	const RequestId r{ 9, 2 };
+	const LogId log{ r, 1 };
+	const Name a = handed_name(r, 0, 3), b = sum_name(r, 1, 0, 3);
+	{
+		SharedDevice slow(CoreCosts{}, StorageSpec{ 0, 100 });
+		LogTold told;
+		DiskStorage s(d, 0, { 1 }, { 0 }, slow);
+		s.start(told.done());
+		s.log_put(log, a, shared(bytes(30, 'a')));
+		s.log_put(log, b, shared(bytes(40, 'b')));
+		told.wait(2);
+		s.log_drop(log);
+		std::vector<char> got;
+		CHECK(!told.get(s, log, a, got));
+		s.log_put(log, a, shared(bytes(50, 'x')));
+		told.wait(3);
+		CHECK(told.get(s, log, a, got) && got == bytes(50, 'x') && !told.get(s, log, b, got));
+	}
+	const DiskStorage s(d, 0, { 1 }, { 0 }, none);
+	CHECK(s.logs_held().size() == 1 && s.logs_held()[0].names == std::vector<Name>{ a });
+}
+
+// The marks of the requests: a line each, written after what was put before them and told of in their order; found at the
+// start, each requester's last, whatever a kill cut short at the end of the file gone, and appended to from there. The
+// file is written again with those alone once it is twice as long, and at least 64 lines. A header is found with its
+// bytes. An emptied storage has no mark
+TEST(marks_written_and_found)
+{
+	const RunDir rd;
+	const std::string &d = rd.d, file = d + "/n0/requests";
+	CHECK(!d.empty());
+	const RequestId r{ 9, 2 }, q{ 10, 1 };
+	const RequestMark m1{ r, 3, false, 7 }, m2{ q, 0, true, 8 }, m3{ r, 0, true, 8 };
+	const auto size = [&] {
+		struct stat sb;
+		return stat(file.c_str(), &sb) == 0 ? (size_t)sb.st_size : 0;
+	};
+	{
+		SharedDevice slow(CoreCosts{}, StorageSpec{ 0, 50 });
+		std::vector<std::pair<size_t, size_t>> as_written;	// as each value is told written, on the storage's thread: the file's size, the marks told of
+		LogTold told;
+		DiskStorage s(d, 0, { 1 }, { 0 }, slow);
+		CHECK(s.marks_held().empty());
+		DiskStorage::Done done = told.done();
+		done.log_written = [&, tell = done.log_written](const LogId &log, const Name &n) {
+			as_written.emplace_back(size(), told.marks.size());
+			tell(log, n);
+		};
+		s.start(std::move(done));
+		s.log_put(header_log(r), request_name(r), shared(bytes(30, 'r')));
+		s.mark_put(m1);
+		s.log_put(header_log(r), token_name(r, 4), shared(bytes(4, 't')));
+		s.mark_put(m2);
+		told.wait(2);
+		CHECK(as_written == (std::vector<std::pair<size_t, size_t>>{ { 0, 0 }, { request_mark_bytes, 1 } }));
+	}							// the store goes: what was put is written first
+	CHECK(size() == 2 * request_mark_bytes);
+	{
+		LogTold told;
+		DiskStorage s(d, 0, { 1 }, { 0 }, none);
+		CHECK(s.marks_held() == (std::vector<RequestMark>{ m1, m2 }));
+		const std::vector<StoredLog> held = s.logs_held();
+		CHECK(held.size() == 1 && held[0].id == header_log(r) && held[0].names == (std::vector<Name>{ request_name(r), token_name(r, 4) }));
+		s.start(told.done());
+		s.mark_put(m3);
+	}
+	CHECK(size() == 3 * request_mark_bytes && truncate(file.c_str(), 3 * request_mark_bytes - 5) == 0);
+	{							// m3 cut short
+		LogTold told;
+		DiskStorage s(d, 0, { 1 }, { 0 }, none);
+		CHECK(s.marks_held() == (std::vector<RequestMark>{ m1, m2 }) && size() == 2 * request_mark_bytes);
+		s.start(told.done());
+		for (uint32_t i = 0; i < 62; i++)
+			s.mark_put({ r, 4 + i, false, 9 + i });
+	}
+	CHECK(size() == 64 * request_mark_bytes);
+	{
+		LogTold told;
+		DiskStorage s(d, 0, { 1 }, { 0 }, none);
+		s.start(told.done());
+		s.mark_put({ {}, 0, false, 99 });
+	}
+	CHECK(size() == 3 * request_mark_bytes);
+	DiskStorage s(d, 0, { 1 }, { 0 }, none);
+	CHECK(s.marks_held() == (std::vector<RequestMark>{ { {}, 0, false, 99 }, { r, 65, false, 70 }, m2 }));
+	s.restart_emptied();
+	CHECK(DiskStorage(d, 0, { 1 }, { 0 }, none).marks_held().empty() && size() == 0);
 }
 
 // The ranges of a shard's weights and of a stage's tables (protocol/io/storage.h, NodeStorage::range_read, range_write): each read and written in its turn on the

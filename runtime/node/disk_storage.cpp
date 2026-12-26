@@ -12,6 +12,8 @@
 #include <cstring>
 #include <format>
 #include <fstream>
+#include <initializer_list>
+#include <optional>
 #include <stdexcept>
 
 #include "device/clock.h"
@@ -85,6 +87,44 @@ static bool read_whole(const std::string &path, std::vector<char> &data)
 	return ok;
 }
 
+// Appended and synced, all of it or none (one cut short would hide what follows it): from where on it is (none: it
+// could not be)
+static std::optional<uint64_t> append_whole(const std::string &path, std::initializer_list<const std::vector<char> *> parts)
+{
+	const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+	if (fd < 0)
+		return std::nullopt;
+	struct stat sb;
+	if (fstat(fd, &sb) != 0) {
+		close(fd);
+		return std::nullopt;
+	}
+	const uint64_t at = (uint64_t)sb.st_size;
+	bool ok = true;
+	for (const std::vector<char> *part : parts) {
+		const char *q = part->data();
+		size_t left = part->size();
+		while (ok && left) {
+			const ssize_t w = write(fd, q, left);
+			if (w < 0 && errno == EINTR)
+				continue;
+			ok = w > 0;
+			if (ok) {
+				q += w;
+				left -= (size_t)w;
+			}
+		}
+	}
+	ok = ok && fdatasync(fd) == 0;
+	posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+	close(fd);
+	if (ok)
+		return at;
+	if (truncate(path.c_str(), (off_t)at) != 0)
+		log_own(std::format("cannot cut {} short", path));
+	return std::nullopt;
+}
+
 DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int> &first_stores, const std::set<int> &first_tables, SharedDevice &shared_)
 	: shared(shared_)
 {
@@ -116,9 +156,9 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 	} else if (!set_stores(first_stores) || !set_tables(first_tables))
 		throw std::runtime_error(std::format("cannot write {}/stores", dir));
 	logs_read();
+	marks_read();
 }
 
-// As a storage wiped: no checkpoint, no log, no incarnation, no tables, and a stores file with no shard in it (one
 // As a storage wiped: no log, no mark, no incarnation, no tables, and a stores file with no shard in it (one
 // missing would be written anew as the layout's). The mark goes last: a start cut short empties again
 bool DiskStorage::empty()
@@ -129,8 +169,8 @@ bool DiskStorage::empty()
 				unlink((dir + "/logs/" + e->d_name).c_str());
 		closedir(d);
 	}
-	unlink((dir + "/incarnation").c_str());
-	unlink((dir + "/tables").c_str());
+	for (const char *file : { "/requests", "/incarnation", "/tables" })
+		unlink((dir + file).c_str());
 	return set_stores({}) && unlink((dir + "/emptied").c_str()) == 0;
 }
 
@@ -219,7 +259,7 @@ void DiskStorage::logs_read()
 void DiskStorage::log_put(const LogId &log, const Name &n, std::shared_ptr<const std::vector<char>> bytes)
 {
 	std::lock_guard<std::mutex> g(wmu);
-	if (const auto i = log_index.find(log); i != log_index.end() && i->second.count(n))
+	if (const auto i = log_index.find(log); i != log_index.end() && i->second.count(n) && !log_dropping.count(log))
 		return;
 	if (const auto u = log_unwritten.find(log); u != log_unwritten.end() && u->second.count(n))
 		return;
@@ -232,38 +272,13 @@ void DiskStorage::log_put(const LogId &log, const Name &n, std::shared_ptr<const
 		put_le(h, (uint32_t)n.at, 4);
 		put_le(h, (uint32_t)n.step, 4);
 		put_le(h, digest(*bytes), 8);
-		const std::string p = log_path(log);
-		const int fd = open(p.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
-		struct stat sb;
-		*ok = fd >= 0 && fstat(fd, &sb) == 0;
-		const uint64_t at = *ok ? (uint64_t)sb.st_size : 0;
-		const std::vector<char> *parts[] = { &h, bytes.get() };
-		for (const std::vector<char> *part : parts) {
-			const char *q = part->data();
-			size_t left = part->size();
-			while (*ok && left) {
-				const ssize_t w = write(fd, q, left);
-				if (w < 0 && errno == EINTR)
-					continue;
-				*ok = w > 0;
-				if (*ok) {
-					q += w;
-					left -= (size_t)w;
-				}
-			}
-		}
-		*ok = *ok && fdatasync(fd) == 0;
-		if (fd >= 0) {
-			posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
-			close(fd);
-		}
+		const std::optional<uint64_t> at = append_whole(log_path(log), { &h, bytes.get() });
 		if (!at)
 			cannot_write(std::format("{} of log {} ({} bytes)", n.str(), log_path(log), bytes->size()));
 		else {
 			std::lock_guard<std::mutex> l(wmu);
-			log_index[log][n] = Extent{ at + log_header, (uint32_t)bytes->size() };
-		} else if (fd >= 0 && truncate(p.c_str(), (off_t)at) != 0)	// none of it, or the next would follow a value not whole
-			log_own(std::format("cannot cut {} short", p));
+			log_index[log][n] = Extent{ *at + log_header, (uint32_t)bytes->size() };
+		}
 		return std::pair<uint64_t, uint64_t>{ 1, log_header + bytes->size() };
 	}, [this, log, n, bytes] {
 		bool still = false;	// its log not dropped meanwhile
@@ -303,7 +318,7 @@ void DiskStorage::log_read(const LogId &log, const Name &n, bool step)
 		Extent x;
 		{
 			std::lock_guard<std::mutex> l(wmu);
-			const auto i = log_index.find(log);
+			const auto i = log_dropping.count(log) ? log_index.end() : log_index.find(log);
 			const auto e = i != log_index.end() ? i->second.find(n) : std::map<Name, Extent>::iterator{};
 			*ok = i != log_index.end() && e != i->second.end();
 			if (*ok)
@@ -331,7 +346,7 @@ void DiskStorage::log_read(const LogId &log, const Name &n, bool step)
 }
 
 // gone from the process at once (what waits to be written is not written); its file deleted in the storage's turn,
-// after every value of it written before
+// after every value of it written before; one put meanwhile is written after that, into the file begun anew
 void DiskStorage::log_drop(const LogId &log)
 {
 	{
@@ -341,25 +356,80 @@ void DiskStorage::log_drop(const LogId &log)
 				shared.storage_cancel(w.second);
 			log_unwritten.erase(u);
 		}
+		log_dropping[log]++;
 	}
 	ask(StorageTier::log, [this, log] {
 		unlink(log_path(log).c_str());
 		std::lock_guard<std::mutex> l(wmu);
 		log_index.erase(log);
+		if (--log_dropping[log] == 0)
+			log_dropping.erase(log);
 		return std::pair<uint64_t, uint64_t>{ 1, 0 };
 	}, [] {});
 }
 
+// ---- the requests' marks
+
+static std::vector<char> mark_line(const RequestMark &m)
+{
+	std::vector<char> b;
+	for (const uint32_t v : { (uint32_t)m.request.requester, m.request.number, m.epoch, m.top, (uint32_t)m.ended, (uint32_t)m.first, (uint32_t)m.n_gen })
+		put_le(b, v, 4);
+	put_le(b, digest(b), 4);
+	return b;
+}
+
+// The file read through: from the first line not whole on (a write a kill cut short) it is cut off
+void DiskStorage::marks_read()
+{
+	const std::string p = dir + "/requests";
+	std::vector<char> data;
+	if (access(p.c_str(), F_OK) != 0)
+		return;
+	if (!read_whole(p, data))
+		throw std::runtime_error(std::format("cannot read {}", p));
+	size_t at = 0;
+	for (; at + request_mark_bytes <= data.size(); at += request_mark_bytes) {
+		const char *l = data.data() + at;
+		const RequestMark m{ RequestId{ (int32_t)get_le(l, 4), (uint32_t)get_le(l + 4, 4) }, (uint32_t)get_le(l + 8, 4), get_le(l + 16, 4) != 0,
+				     (uint32_t)get_le(l + 12, 4), (int32_t)get_le(l + 20, 4), (int32_t)get_le(l + 24, 4) };
+		if (mark_line(m) != std::vector<char>(l, l + request_mark_bytes))
+			break;
+		marks.found(m);
+	}
+	if (at < data.size() && truncate(p.c_str(), (off_t)at) != 0)
+		log_own(std::format("cannot cut {} short", p));
+	marks_found = marks.last();
+}
+
 // Appended in its turn and synced; or the file written again, whole or not at all, each requester's last alone
+void DiskStorage::mark_put(const RequestMark &mark)
+{
 	ask(StorageTier::log, [this, mark] {
+		const bool again = marks.again();
+		marks.put(mark);
+		const std::string p = dir + "/requests";
+		std::vector<char> lines;
 		bool ok = false;
+		if (again) {
+			for (const RequestMark &m : marks.last()) {
+				const std::vector<char> l = mark_line(m);
+				lines.insert(lines.end(), l.begin(), l.end());
+			}
 			ok = write_whole(p, lines.data(), lines.size());
+		} else {
+			lines = mark_line(mark);
 			ok = append_whole(p, { &lines }).has_value();
+		}
 		if (!ok)
 			cannot_write(p);
 		return std::pair<uint64_t, uint64_t>{ 1, lines.size() };
 	}, [this, mark] {
 		if (done.mark_written)
+			done.mark_written(mark);
+	});
+}
+
 bool DiskStorage::set_stores(const std::set<int> &s)
 {
 	{

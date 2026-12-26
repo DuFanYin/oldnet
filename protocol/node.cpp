@@ -17,9 +17,9 @@ namespace protocol {
 Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
 	: layout(l), terms(terms_of(s, m)), switches(switches_of(s)), times(timing_of(s, l.P, terms)), group(group_identity(l, terms, times)), verify(s.verify != 0), id(id), net(n), cmp(c), store(st), graph(l, terms),
 	  peers(id, l, terms, times, graph, lane_.told), up(times, terms.link, switches.parity, terms.range_bytes),
-	  sender(id, group, peers.ev, peers.roster, up, net, self_, lane_.told, lane_.rec, now, counts_.datagrams_out, counts_.bytes_out), res(l, terms, id),
-	  weights(res, graph, terms, times, store), logs_exchange(logs, graph, terms, times, store),
-	  host_{ id, layout, terms, switches, times, verify, graph, res, cmp, store, net, run_counter, version_counter, counts_.steps_held_back, logs }, lane_(host_)
+	  sender(id, group, peers.ev, peers.roster, up, net, self_, lane_.told, lane_.rec, now, counts_.datagrams_out, counts_.bytes_out), res(l, terms, id), headers(logs, st, terms.n_ctx),
+	  weights(res, graph, terms, times, store), logs_exchange(logs, headers, graph, terms, times, store),
+	  host_{ id, layout, terms, switches, times, verify, graph, res, cmp, store, net, run_counter, version_counter, counts_.steps_held_back, logs, headers }, lane_(host_)
 {
 }
 
@@ -29,9 +29,13 @@ void Node::start(uint64_t t, Life life, const std::set<int> &stored, const std::
 	peers.ev.life = life;
 	res.stored = std::set<int32_t>(stored.begin(), stored.end());
 	res.tables = std::set<int32_t>(tables.begin(), tables.end());
-	logs.found(store.logs_held());
+	const std::vector<StoredLog> held = store.logs_held();
+	logs.found(held);
+	headers.found(store.marks_held(), held);
 	res.shard = layout.home(id);
 	period_at = meet_at = t;
+	if (const std::vector<Admission> queued = headers.queued(); !queued.empty())	// it goes on where its storage is
+		tell(Told{ queued.back() });
 	settle();
 }
 
@@ -101,19 +105,26 @@ void Node::input(uint64_t t, Stored &&in)
 	case Stored::What::log_written:
 		if (Log *l = logs.find(in.log))
 			l->wrote(in.value);
+		else if (headers.wrote(in.log, in.value)) {	// its last token: nothing of the request is to be computed
+			tell(lane_.told);
+			settle();
+		}
+		break;
+	case Stored::What::mark_written:
+		headers.wrote(in.mark);
 		break;
 	// Read for who asked it, another node or the lane's own step. One its log holds that could not be read: what the node
 	// says it holds it cannot give, and a log with a step missing is no log a KV cache past that step can be made
 	// again from. The storage is taken as emptied, whole, and the process starts again as a node wiped comes back
 	// (spec/2-decisions/whole: Unreadable)
 	case Stored::What::log_read:
-		if (!logs.read_done(in.log, in.value, in.ok)) {
+		if (!(of_header(in.log) ? headers.read_done(in.value, in.ok, in.data) : logs.read_done(in.log, in.value, in.ok))) {
 			net.log(std::format("node {}: its storage could not read {} of a log it holds: to be emptied, and the process started again", id, in.value.str()));
 			store.restart_emptied();
 		}
 		// (read for a step of the lane's, or for another node while the lane's step takes it too: the lane has it as one
 		// that came of another)
-		if (in.ok && lane_.run && lane_.run->req && lane_.run->id.request == in.value.request && lane_.of_log(in.value) && !lane_.held(in.value))
+		if (in.ok && lane_.head() && lane_.run->id.request == in.value.request && lane_.of_log(in.value) && !lane_.held(in.value))
 			lane_.put(in.value, std::vector<char>(in.data));
 		logs_exchange.read_done(in.value, in.ok, std::move(in.data), now);
 		settle();
@@ -262,6 +273,8 @@ bool Node::hear(Datagram &&d)
 	for (int32_t x : peers.hear(d, now, back))
 		if (coordinator_)
 			coordinator_->poll_now.insert(x);
+	if (node)
+		logs_exchange.heard(d.from, d.section.told.request(), d.section.rec.tokens);
 	// another keeps an entry of this node of a life not earlier than its own: its storage was wiped, as by such an echo
 	// (message)
 	if (const std::optional<Life> &other = peers.roster.other_life(); other && peers.ev.outlived(*other))
@@ -285,13 +298,14 @@ bool Node::hear(Datagram &&d)
 	return back;
 }
 
-// what it heard of its request's admission; and what it has and whether it has all, if its request is in the lane
+// what it heard of its request's admission; which request it is at, so that those before it ended; and what it has and
+// whether it has all, if its request is in the lane
 void Node::hear_requester(const Told &t)
 {
+	headers.hear_requester(t.request(), t.done);
 	if (t.admission.epoch != 0)
 		hear_told(t);
-	if (lane_.told.live() && lane_.told.request() == t.request())
-		tell(Told{ lane_.told.admission, t.done, t.collected });
+	tell(lane_.told.request() == t.request() ? Told{ lane_.told.admission, t.done, t.collected } : lane_.told);
 }
 
 // What another says its lane is told, joined. A coordinator told what a coordinator decides, and it did not decide it:
@@ -357,6 +371,8 @@ void Node::ask()
 	// the nodes of which what is heard is other than when it last settled: as they said, or by time alone
 	const std::vector<Peers::Changed> heard = peers.take_changed(now);
 	request_owners([&](Owner &o) { ask_of(o, heard); });
+	logs_exchange.lane = exchange_ ? &exchange_->in : nullptr;
+	ask_of(logs_exchange, heard);
 	asking.send();
 }
 
@@ -405,9 +421,9 @@ void Node::answer(const Datagram &d)
 }
 
 // The owner a name is asked of: of no request, the process's weights, if they are what a storage holds. Of a request:
-// the lane, if it runs it and holds it in memory; else its logs, if one holds it (written or being written; a slice: the
-// whole it is cut of), whatever the lane runs; else the lane, if it runs it. What is of a request not in the lane and in
-// no log it does not have, and will not
+// the lane, if it runs it and holds it in memory; else its logs and headers, if one holds it (written or being written; a
+// slice: the whole it is cut of), whatever the lane runs; else the lane, if it runs it. What is of a request not in the
+// lane and in no log and no header it does not have, and will not
 Owner *Node::asked_of(const Name &n, Class of_class)
 {
 	if (!n.request)
@@ -518,7 +534,7 @@ bool Node::next()
 		return true;
 	if (coordinator_ || res.loaded != res.shard)		// a step is computed on a shard, with its weights loaded
 		return false;
-	if (!lane_.run || !lane_.run->req)
+	if (!lane_.head())
 		return false;
 	std::optional<Name> rows;	// its next step's, lacked
 	if (lane_.next(rows))
@@ -532,10 +548,12 @@ bool Node::next()
 	return false;
 }
 
-// The lane is told (Lane::tell); when its run ends or one begins, what the node asks and gives of the run goes with it,
-// and is made with it
+// The headers hear of the request, and the lane is told (Lane::tell); when its run ends or one begins, what the node asks
+// and gives of the run goes with it, and is made with it
 void Node::tell(const Told &t)
 {
+	const Headers::Said of{ t.request(), t.admission.epoch, t.done };
+	headers.hear({ &of, 1 }, t.admission.epoch);
 	if (!lane_.tell(t))
 		return;
 	if (exchange_)
@@ -598,7 +616,7 @@ void Node::admit()
 	if (!in)
 		return;
 	tell(in->told);
-	lane_.put(request_name(in->told.request()), std::move(in->request));
+	headers.put(request_name(in->told.request()), std::move(in->request));
 	counts_.admissions++;
 }
 
@@ -616,7 +634,7 @@ bool Node::stands(const Ticket &t, Of of) const
 
 uint64_t Node::held_bytes() const
 {
-	uint64_t b = 0;
+	uint64_t b = headers.held_bytes();
 	owners([&](const Owner &o) { b += o.held_bytes(); });
 	// ... and what its storage has not written yet, the bytes of which the lane's memory shares no more
 	for (const auto &[id, log] : logs.all())
@@ -635,7 +653,7 @@ Node::HeldMost Node::held_most(const Layout &layout, const Terms &t, const Timin
 		    LogsExchange::read_most(t);
 	const size_t stored = Give::stored_most(t, times);	// (of the weights, of the logs, and of the lane)
 	h.tables = Peers::held_most(layout, t) + Graph::held_most(layout) + 2 * Give::awaited_most({ stored, 0 }) +
-		   Give::awaited_most({ stored, Give::to_make_most(layout, t) }) + Uplink::gave_most(times, t.link);
+		   Give::awaited_most({ stored, Give::to_make_most(layout, t) }) + Uplink::gave_most(times, t.link) + Headers::held_most(t.n_ctx, t.requesters_heard);
 	h.pulled = Residence::held_most(t);
 	return h;
 }

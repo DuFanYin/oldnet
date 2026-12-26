@@ -33,11 +33,11 @@ constexpr uint64_t fixed_running = 2560ull << 10, fixed_loading = 3ull << 20;
 struct NodeBudget {
 	int g = 0, first = 0, last = 0;	// its stage, the stage's layers
 	StageCost stage;		// weights, KV cache, scratch, what a token reads, the tables stored, the loader's buffers
-	// the requests' values (request_values_most): those held whole, with the request and its tokens; of the step it
+	// the requests' values (request_values_most): those held whole; of the step it
 	// computes, what comes of it in pieces and its partial sums
 	uint64_t values_kept = 0, values_in_flight = 0, graphs = 0, network = 0;
 	// what it makes and reads for others and what waits for its link up (Node::HeldMost::serving); its tables that grow with the
-	// nodes (Node::HeldMost::tables); what it pulls into its storage, running or loading (Node::HeldMost::pulled)
+	// nodes, and the requests' headers (Node::HeldMost::tables); what it pulls into its storage, running or loading (Node::HeldMost::pulled)
 	uint64_t serving = 0, tables = 0, pulled = 0;
 	uint64_t mapped() const	// running, but the page tables
 	{

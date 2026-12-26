@@ -1,11 +1,14 @@
-// What the process gives others of the requests' logs in its storage: the logs as the owner of their values (Owner).
-// A value its log holds, written or being written, is given of the storage to whoever asks it of the node while no lane
-// holds it in memory (Node::asked_of), whatever stage the log is of and whether a lane runs its request or not: read
+// What the process gives others of the requests' logs and headers in its storage: these as the owner of their values
+// (Owner). A value a log or a header holds, written or being written, is given of the storage to whoever asks it of the
+// node while no lane holds it in memory (Node::asked_of), whatever stage the log is of and whether a lane runs its
+// request or not: read
 // once at a time (Logs::read), a few at once whoever asks, and held while there is something of it to give (Reads). A
 // slice of a part or of a sum the log holds whole is held as the whole is: asked for, the whole is read and the slice cut
 // of it (Graph::cut), so that what a record says its log holds is given by whichever name it is asked. A value that
 // could not be read is given to no one; what becomes of a storage that cannot read what its log holds is the node's to
-// say (Node::input). It asks for nothing: what a log lacks is for a lane to take.
+// say (Node::input). What a log lacks is for a lane to take. What a header lacks of a request's tokens is asked for here,
+// of a node that says it has more of them (say_wants): no step waits for it. A token a step waits for the lane asks for,
+// where it is made
 #pragma once
 #include <algorithm>
 #include <array>
@@ -18,16 +21,19 @@
 #include "protocol/exchange/reads.h"
 #include "protocol/exchange/values.h"
 #include "protocol/io/storage.h"
+#include "protocol/serving/headers.h"
 #include "protocol/serving/log.h"
 
 namespace protocol {
 
 struct LogsExchange final : Owner {
-	LogsExchange(Logs &logs, const Graph &graph, const Terms &terms, const Timing &times, NodeStorage &store)
-		: Owner(Give::Most{ Give::stored_most(terms, times), 0 }), logs(logs), graph(graph), terms(terms), times(times), store(store), reads(terms.range_bytes)
+	LogsExchange(Logs &logs, Headers &headers, const Graph &graph, const Terms &terms, const Timing &times, NodeStorage &store)
+		: Owner(Give::Most{ Give::stored_most(terms, times), 0 }), logs(logs), headers(headers), graph(graph), terms(terms), times(times), store(store),
+		  reads(terms.range_bytes)
 	{
 	}
 	Logs &logs;
+	Headers &headers;
 	const Graph &graph;
 	const Terms &terms;
 	const Timing &times;
@@ -41,8 +47,8 @@ struct LogsExchange final : Owner {
 	// wholes and what is cut of them)
 	Values::Bytes to_give(const Name &n, Class of) const override;
 	void gave(const Name &n, Class of, uint64_t now) override { reads.gave(unsliced(n), of, now); }
-	// a log holds it, or the whole it is a slice of: read when asked for
-	bool stores(const Name &n) const override { return logs.holder(unsliced(n)) != nullptr; }
+	// a log holds it, or the whole it is a slice of, or a header: read when asked for
+	bool stores(const Name &n) const override { return logs.holder(unsliced(n)) != nullptr || headers.holds(n); }
 	bool will_have(const Name &n) const override { return stores(n); }
 	bool read_for(const Name &n, Class of, uint64_t now) override
 	{
@@ -52,7 +58,7 @@ struct LogsExchange final : Owner {
 	Give::WillHave will_have_by() const override
 	{
 		Give::WillHave w{};
-		w.stored = logs.losses();
+		w.stored = logs.losses() + headers.losses();
 		return w;
 	}
 	void read(uint64_t now);	// what was given goes, and what is asked of it is read of its storage in its turn
@@ -67,10 +73,27 @@ struct LogsExchange final : Owner {
 	// cut of one is held by its pieces that wait for the link up alone: Uplink::outbox_most)
 	static uint64_t read_most(const Terms &t) { return 2 * Reads::three * (t.range_bytes + value_held); }
 
-	bool asks() const override { return false; }
-	void say_wants(const Sources &, const std::vector<Peers::Changed> &) override {}
-	bool takes(const Name &) const override { return false; }
-	void put(const Name &, std::vector<char> &&) override {}
+	// The tokens a header lacks, of the node heard last that says it has more of them than this one, one after another from
+	// the first: so many at once, as one datagram asks for; but those the lane's run asks for (lane; none: there is none).
+	// heard: node x says it has the tokens of request r before step `to`. Each time it speaks: whoever was heard last may
+	// be gone, and another says what it said before
+	static constexpr int tokens_at_once = 32;
+	const Fetch *lane = nullptr;
+	void heard(int32_t x, const RequestId &r, int32_t to)
+	{
+		if (!headers.ended(r) && to > headers.lacks_from(r))
+			more = More{ x, r, to };
+	}
+	void say_wants(const Sources &, const std::vector<Peers::Changed> &) override;
+	bool takes(const Name &n) const override { return n.kind == Kind::token && !headers.holds(n); }
+	void put(const Name &n, std::vector<char> &&bytes) override { headers.put(n, std::move(bytes)); }
+
+private:
+	struct More {
+		int32_t x = -1;		// the node that says so (-1: none yet)
+		RequestId request;
+		int32_t to = 0;		// ... the first step whose token it lacks (LaneRecord::tokens)
+	} more;
 };
 
 }	// namespace protocol

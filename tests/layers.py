@@ -89,7 +89,6 @@ ORDER = {
     "protocol/evidence": ("evidence", "roster", "vacancies", "peers", "sender"),
     "protocol/exchange": ("values", "reads", "fetch", "give", "owner", "sources", "giving", "asking"),
     "protocol/serving": ("residence", "checkpoints", "log", "run", "run_checkpoints", "run_exchange", "weights_exchange"),
-    "protocol/serving": ("residence", "checkpoints", "log", "logs_exchange", "run", "run_checkpoints",
     "protocol/serving": ("residence", "log", "headers", "logs_exchange", "run", "run_exchange", "weights_exchange"),
     "protocol/coordinator": ("rules", "coordinator"),
     "protocol/requester": ("requester",),

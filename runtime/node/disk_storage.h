@@ -6,6 +6,11 @@
 //                   another, each appended and synced; a value is a header (its bytes' length, 4; its name's kind, round,
 //                   slice, stage or shard and step, 12; its bytes' digest, 8; little-endian) and its bytes. Read through
 //                   as it starts, which makes the index: from the first value not whole on, a kill cut it short, and it goes
+//   logs/<requester>_<number>_-1   a request's header, as a log of no stage (protocol/io/storage.h, header_log)
+//   requests        the requests' marks (protocol/io/request_marks.h), a line of 32 bytes each: the requester, the
+//                   number, the epoch, the greatest epoch seen, whether it ended, the step that gives its first token and
+//                   how many it is to have, 4 each; the digest of those, 4; little-endian. Appended and synced; written again, each requester's last alone, once it has grown
+//                   (RequestMarks::again). From the first line not whole on, a kill cut it short, and it goes
 //   emptied         a mark: the storage is to be emptied before the process that finds it reads anything of it (restart_emptied)
 // The tables' rows it holds are the model file's, read for the nodes that ask them (rows_read) a read a row.
 // Each read and write is a request in the device's storage's queue (device/shared_device.h), of the tier of what waits
@@ -46,6 +51,8 @@ struct DiskStorage : protocol::NodeStorage {
 		// one not written yet), and written (from the storage's thread; one whose log was dropped before is not told of)
 		std::function<void(const protocol::LogId &log, const protocol::Name &n, bool ok, std::vector<char> &&data)> log_read = {};
 		std::function<void(const protocol::LogId &log, const protocol::Name &n)> log_written = {};
+		// a request's mark written, in the order they were put (from the storage's thread)
+		std::function<void(const protocol::RequestMark &mark)> mark_written = {};
 		// how the process starts again (restart_emptied), the host's: it does not come back from it
 		std::function<void()> restart = {};
 	};
@@ -63,14 +70,18 @@ struct DiskStorage : protocol::NodeStorage {
 	void log_put(const protocol::LogId &log, const protocol::Name &n, std::shared_ptr<const std::vector<char>> bytes) override;
 	void log_read(const protocol::LogId &log, const protocol::Name &n, bool step) override;
 	void log_drop(const protocol::LogId &log) override;
+	void mark_put(const protocol::RequestMark &mark) override;
 	// Marked to be emptied, then the process started again (Done::restart): the process that starts next, this way or
 	// after a kill, empties it before it reads it, with no thread of the one before left to write into it. From any
 	// thread, once: from then on nothing more is written, and nothing told
 	void restart_emptied() override;
 	std::vector<protocol::StoredLog> logs_held() const override { return logs_found; }
+	std::vector<protocol::RequestMark> marks_held() const override { return marks_found; }
 
 private:
 	std::vector<protocol::StoredLog> logs_found;	// as it started
+	std::vector<protocol::RequestMark> marks_found;
+	protocol::RequestMarks marks;	// in the file: of the storage's thread, once it has started
 	// where each value written is in its log's file: from, and how many bytes (its header's after it). Of the
 	// storage's thread, which writes and deletes the files, and read under wmu
 	struct Extent {
@@ -80,8 +91,10 @@ private:
 	std::map<protocol::LogId, std::map<protocol::Name, Extent>> log_index;
 	// the values put and not written yet, by log and name: their bytes, and their write's request
 	std::map<protocol::LogId, std::map<protocol::Name, std::pair<std::shared_ptr<const std::vector<char>>, uint64_t>>> log_unwritten;
+	std::map<protocol::LogId, int> log_dropping;	// ... the logs dropped, their files still to be deleted: how many times
 	std::string log_path(const protocol::LogId &log) const;
 	void logs_read();	// the logs the storage holds, as it starts: the index, and logs_found
+	void marks_read();	// ... and the marks
 	bool empty();		// nothing left, as a storage wiped; false: its files could not be written
 	void cannot_write(const std::string &what);	// it could not be: as one that cannot be read (restart_emptied)
 	std::atomic<bool> to_empty = false;		// ... it is to be emptied

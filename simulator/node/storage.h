@@ -1,6 +1,3 @@
-// checkpoints written, and those put and not written yet (read from memory meanwhile, lost with the process); the ranges
-// it changes at once; what outlives it (a checkpoint, a log's value, the shards and the tables held, a delete, the
-// incarnation), once written. A restart keeps the shards, the tables and what is written; a wipe leaves nothing: the shards' weights and
 // A node's storage, as the runtime's (runtime/node/disk_storage.h): the shards and the stages' tables it holds; the
 // requests' logs and headers, written, and those put and not written yet (read from memory meanwhile, lost with the
 // process), and the marks of the requests; the ranges of a shard's weights or of a stage's tables read for the nodes
@@ -41,11 +38,11 @@ struct FakeStorage : protocol::NodeStorage {
 	};
 	std::map<protocol::LogId, std::map<protocol::Name, Bytes>> logs, logs_dropping;
 	std::map<protocol::LogId, std::map<protocol::Name, LogWrite>> logs_unwritten;
+	protocol::RequestMarks marks;	// the requests' marks, written
 	uint64_t logs_lost = 0;		// the times values of them were gone from it, whoever did it (the oracle's)
 	uint64_t log_bytes() const;	// written, and not dropped
 	// what a read of a log's value finds: written; or, unwritten too, being written (null: neither)
 	Bytes log_value(const protocol::LogId &id, const protocol::Name &n, bool unwritten) const;
-	// the last step a value of the request's logs is of, written or being written (NONE: it holds none)
 
 	FakeStorage(SimulationEnvironment &env, Machine &m) : env(env), m(m) {}
 	void lose_unwritten();		// the process goes: what was not written, and what it asked of the storage
@@ -69,8 +66,10 @@ struct FakeStorage : protocol::NodeStorage {
 	void log_put(const protocol::LogId &id, const protocol::Name &n, Bytes bytes) override;
 	void log_read(const protocol::LogId &id, const protocol::Name &n, bool step) override;
 	void log_drop(const protocol::LogId &id) override;
+	void mark_put(const protocol::RequestMark &mark) override;
 	void restart_emptied() override;
 	std::vector<protocol::StoredLog> logs_held() const override;
+	std::vector<protocol::RequestMark> marks_held() const override { return marks.last(); }
 
 private:
 	SimulationEnvironment &env;

@@ -18,31 +18,18 @@ bool Lane::tell(const Told &t)
 {
 	const Admission before = told.admission;
 	told.join(t);
-	if (told.admission == before && run.has_value() == told.live())
+	told.done = told.done || host.headers.ended(told.request());
+	const bool runs = told.live() && !host.headers.computed(told.request());
+	if (told.admission == before && run.has_value() == runs)
 		return false;
-	if (run) {
+	if (run)
 		host.cmp.run_over(run->id.no);
-		// The request's logs are dropped once the lane is told it is over, or a run of it ends holding every token.
-		// Neither comes to a node that never holds the last token (a stage before the last) and hears of the lane's
-		// next admission before the request's end: the next admission overwrites what the lane was told, its end
-		// with it. Such a log stays in the storage until every node keeps the request's tokens and its end itself
-		if (over())
-			host.logs.over(run->id.request, host.store);
-	}
 	run.reset();
 	rec = LaneRecord{};
-	if (told.live()) {
-		const RunId id{ ++host.run_counter, told.request() };
-		run.emplace(id, ++host.version_counter);
-	} else if (told.done)
-		host.logs.over(told.request(), host.store);
+	if (runs)
+		run.emplace(RunId{ ++host.run_counter, told.request() }, ++host.version_counter);
+	host.headers.compute(runs ? std::optional(told.request()) : std::nullopt);
 	return true;
-}
-
-// (of the run as it ends in tell: told is joined already, so its request is told's while the admission is the same)
-bool Lane::over() const
-{
-	return (told.done && told.request() == run->id.request) || (run->req && run->tokens_to >= run->steps.L());
 }
 
 // its next action (its node on a shard, with the weights loaded)
@@ -65,11 +52,11 @@ bool Lane::next(std::optional<Name> &rows_lacked)
 LaneRecord Lane::record() const
 {
 	LaneRecord r;
+	r.tokens = host.headers.lacks_from(told.request());
+	r.prompt = host.headers.holds(request_name(told.request()));
 	if (!run)
 		return r;
 	const KvCache &kv = run->kv;
-	r.tokens = run->tokens_to;
-	r.prompt = run->req.has_value();
 	r.cache = kv.cache;
 	r.log_to = log_to();
 	if (kv.step) {
@@ -86,8 +73,7 @@ std::vector<Need> Lane::needs(const Outside &o) const
 {
 	using Of = Need::Of;
 	std::vector<Need> out;
-	const Run &run = *this->run;
-	const KvCache &kv = run.kv;
+	const KvCache &kv = run->kv;
 	auto group = [&](Of of) -> Need & {
 		out.emplace_back().of = of;
 		return out.back();
@@ -98,7 +84,8 @@ std::vector<Need> Lane::needs(const Outside &o) const
 		g.round = a;
 		g.holds_up = holds_up;
 	};
-	if (!run.req) {
+	const Headers::Held *h = head();
+	if (!h) {
 		group(Of::request);
 		return out;
 	}
@@ -129,7 +116,7 @@ std::vector<Need> Lane::needs(const Outside &o) const
 			round(kv.step->i, a, kv.step->waiting == (int)a.round ? HoldsUp::stopped : HoldsUp::not_yet);
 	// what its next steps take of the stage before: what each begins with, the handoff that stage ends it with, its
 	// rows. With no step computed, it is stopped for what the next one begins with
-	for (int32_t i = kv.cache + 1; i <= kv.cache + steps_asked_ahead && i < run.steps.L(); i++) {
+	for (int32_t i = kv.cache + 1; i <= kv.cache + steps_asked_ahead && i < h->steps.L(); i++) {
 		if (kv.step && kv.step->i >= i)
 			continue;
 		const Recipe r = recipe(i);
@@ -200,14 +187,15 @@ std::vector<Name> Lane::log_takes(const Recipe &r) const
 std::vector<Name> Lane::fill(const Outside &o) const
 {
 	std::vector<Name> out;
-	if (!on_shard(o) || !run->req || o.log_heard < 0)
+	const Headers::Held *h = head();
+	if (!on_shard(o) || !h || o.log_heard < 0)
 		return out;
 	const int32_t q = host.res.shard, cache = run->kv.cache;
 	// the steps its own next steps ask for (needs): none while it computes none
 	const int32_t asked_to = host.res.loaded == q && cache != NONE ? cache + steps_asked_ahead : EMPTY;
 	const int32_t from = run->filled.stage == stage() ? run->filled.from : 0;
 	const int at_once = host.terms.link.givers_at_once() - host.res.its_shards_places() - steps_unwritten(0);
-	const int32_t to = std::min({ o.log_heard, run->steps.L() - 1, from + at_once - 1 });
+	const int32_t to = std::min({ o.log_heard, h->steps.L() - 1, from + at_once - 1 });
 	for (int32_t i = std::max(from, asked_to + 1); i <= to; i++)
 		for (const Name &n : log_takes(recipe(i)))
 			if (!host.logs.holder(n))
@@ -219,7 +207,8 @@ std::vector<Name> Lane::fill(const Outside &o) const
 // nothing, and moves nothing on)
 void Lane::fill_on(const Outside &o)
 {
-	if (!on_shard(o) || !run->req)
+	const Headers::Held *h = head();
+	if (!on_shard(o) || !h)
 		return;
 	Run::Filled &f = run->filled;
 	if (f.stage != stage())
@@ -231,7 +220,7 @@ void Lane::fill_on(const Outside &o)
 		const Log *l = host.logs.holder(n);
 		return l && !l->puts(n);
 	};
-	for (; f.from <= o.log_heard && f.from < run->steps.L(); f.from++) {
+	for (; f.from <= o.log_heard && f.from < h->steps.L(); f.from++) {
 		const std::vector<Name> takes = log_takes(recipe(f.from));
 		if (!std::all_of(takes.begin(), takes.end(), written))
 			break;
@@ -245,7 +234,7 @@ std::vector<Name> Lane::log_reads() const
 		if (of_log(n) && !held(n) && !host.logs.reads(n))
 			out.push_back(n);
 	};
-	for (int32_t i = run->kv.cache + 1; i <= run->kv.cache + steps_asked_ahead && i < run->steps.L(); i++) {
+	for (int32_t i = run->kv.cache + 1; i <= run->kv.cache + steps_asked_ahead && i < head()->steps.L(); i++) {
 		const Recipe r = recipe(i);
 		for (const std::optional<Name> &n : { r.input, r.rows })
 			if (n)
@@ -285,19 +274,11 @@ void Lane::drop_kv_cache()
 
 // ---- its values (Values: what it holds whole)
 
-// the name a lane's run holds a value by: the request and a token, by the request and the step alone
-Name Lane::name_held(const Name &n) const
-{
-	switch (n.kind) {
-	case Kind::request: return request_name(told.request());
-	case Kind::token: return token_name(told.request(), n.step);
-	default: return n;
-	}
-}
+const std::vector<char> *Lane::held(const Name &n) const { return run ? run->values.get(n) : nullptr; }
 
-const std::vector<char> *Lane::held(const Name &n) const
+bool Lane::has(const Name &n) const
 {
-	return run ? run->values.get(name_held(n)) : nullptr;
+	return n.kind == Kind::request || n.kind == Kind::token ? run && host.headers.in_memory(n) : held(n) != nullptr;
 }
 
 AllreduceBytes Lane::round_bytes(int sg, uint8_t j, int32_t i) const
@@ -307,41 +288,24 @@ AllreduceBytes Lane::round_bytes(int sg, uint8_t j, int32_t i) const
 		a = host.graph.shape(sg).handoff;
 	else if (const std::vector<AllreduceBytes> &b = host.graph.shape(sg).allreduces; j < b.size())
 		a = b[j];
-	const size_t T = run && run->req && i < run->steps.L() ? (size_t)run->steps.T(i) : 0;
+	const Headers::Held *h = head();
+	const size_t T = h && i < h->steps.L() ? (size_t)h->steps.T(i) : 0;
 	return AllreduceBytes{ a.own * T, a.added * T };
 }
 
 Recipe Lane::recipe(int32_t i) const
 {
-	return host.graph.recipe(told.request(), run->steps, host.res.shard, host.id, host.res.as_loaded(), i);
+	return host.graph.recipe(told.request(), head()->steps, host.res.shard, host.id, host.res.as_loaded(), i);
 }
 
-// A value of the lane's request comes to be held: made, or taken of another whole. The request and a token are read
-// as they come; any other is a step's, and is noted as put (Run::step_values_put)
+// A value of the lane's request comes to be held: made, or taken of another whole. The request itself and a token go to
+// its header; any other is a step's, and is noted as put (Run::step_values_put)
 void Lane::put(const Name &n, std::vector<char> &&bytes)
 {
 	Run &run = *this->run;
 	switch (n.kind) {
-	case Kind::request: {
-		Request r;
-		if (run.req || !decode_request(bytes, r) || r.id != told.request() || !fits((int)r.prompt.size(), r.chunk_len, r.n_gen, host.terms.n_ctx))
-			return;
-		run.steps = RequestSteps((int)r.prompt.size(), r.chunk_len, r.n_gen);
-		run.req = std::move(r);
-		run.values.put(request_name(told.request()), std::move(bytes), Values::Kept::run);
-		run.tokens_to = run.steps.M() - 1;
-		while (run.tokens.count(run.tokens_to))
-			run.tokens_to++;
-		return;
-	}
-	case Kind::token:
-		if (bytes.size() != sizeof(int32_t))
-			return;
-		run.tokens[n.step] = int_at(bytes, 0);
-		run.values.put(token_name(told.request(), n.step), std::move(bytes), Values::Kept::run);
-		while (run.req && run.tokens.count(run.tokens_to))
-			run.tokens_to++;
-		return;
+	case Kind::request:
+	case Kind::token: host.headers.put(n, std::move(bytes)); return;
 	case Kind::handed:	// the step's tokens first: how many, then each (they are read wherever it is used)
 		if (bytes.size() < 4 || int_at(bytes, 0) < 0 || (size_t)int_at(bytes, 0) > (bytes.size() - 4) / 4)
 			return;
@@ -366,7 +330,8 @@ void Lane::log(const Name &n)
 LogTo Lane::log_to() const
 {
 	const int32_t q = host.res.shard;
-	if (q < 0 || !run || !run->req)
+	const Headers::Held *h = head();
+	if (q < 0 || !h)
 		return {};
 	Log *log = host.logs.find(LogId{ run->id.request, host.layout.stage(q) });
 	if (!log)
@@ -374,24 +339,24 @@ LogTo Lane::log_to() const
 	// (a step's rows by what the storage holds now, not as the weights were loaded: tables that came since are read
 	// there, and what the storage has is not logged besides)
 	return log->to(q, Cell{ { q, host.res.stored_changes }, [&](int32_t i) -> std::optional<std::vector<Name>> {
-				       if (i >= run->steps.L())
+				       if (i >= h->steps.L())
 					       return std::nullopt;
-				       return logged_of(host.layout, q, host.graph.recipe(run->id.request, run->steps, q, host.id, host.res.said(), i));
+				       return logged_of(host.layout, q, host.graph.recipe(run->id.request, h->steps, q, host.id, host.res.said(), i));
 			       } });
 }
 
 std::vector<int32_t> Lane::step_tokens(int32_t i) const
 {
-	const Run &run = *this->run;
+	const Headers::Held *h = head();
 	std::vector<int32_t> out;
-	if (!run.req)
+	if (!h)
 		return out;
-	if (i < run.steps.M()) {
-		for (int p = run.steps.start[(size_t)i]; p < run.steps.start[(size_t)i + 1]; p++)
-			out.push_back(run.req->prompt[(size_t)p]);
+	if (i < h->steps.M()) {
+		for (int p = h->steps.start[(size_t)i]; p < h->steps.start[(size_t)i + 1]; p++)
+			out.push_back(h->req.prompt[(size_t)p]);
 		return out;
 	}
-	if (auto it = run.tokens.find(i - 1); it != run.tokens.end())
+	if (auto it = h->tokens.find(i - 1); it != h->tokens.end())
 		out.push_back(it->second);
 	return out;
 }
@@ -400,20 +365,20 @@ std::vector<int32_t> Lane::step_tokens(int32_t i) const
 // shape's rows_history), then the step's. A position past the prompt's is the token of a step (the first: step M - 1's)
 bool Lane::rows_tokens(int g, int32_t i, std::vector<int32_t> &out, std::vector<int32_t> *missing) const
 {
-	const Run &run = *this->run;
-	if (!run.req)
+	const Headers::Held *head = this->head();
+	if (!head)
 		return false;
-	const int m = (int)run.req->prompt.size();
-	const int pos = run.steps.pos(i);
+	const int m = (int)head->req.prompt.size();
+	const int pos = head->steps.pos(i);
 	const int h = std::min(host.graph.shape(g).rows_history, pos);
 	bool ok = true;
-	for (int p = pos - h; p < run.steps.end(i); p++) {
+	for (int p = pos - h; p < head->steps.end(i); p++) {
 		if (p < m) {
-			out.push_back(run.req->prompt[(size_t)p]);
+			out.push_back(head->req.prompt[(size_t)p]);
 			continue;
 		}
-		const int32_t s = run.steps.M() - 1 + (p - m);
-		if (auto it = run.tokens.find(s); it != run.tokens.end())
+		const int32_t s = head->steps.M() - 1 + (p - m);
+		if (auto it = head->tokens.find(s); it != head->tokens.end())
 			out.push_back(it->second);
 		else {
 			ok = false;
@@ -464,6 +429,8 @@ void Lane::note_stopped(uint64_t now)
 const std::vector<Name> &Lane::take_held_changed()
 {
 	run->held_changed = run->values.changed();
+	for (const Name &n : host.headers.take_came())
+		run->held_changed.push_back(n);
 	return run->held_changed;
 }
 
@@ -471,14 +438,14 @@ const std::vector<Name> &Lane::take_held_changed()
 
 bool Lane::has_input(int32_t i, const Recipe &r, StepJob &job) const
 {
-	const Run &run = *this->run;
+	const RequestSteps &steps = head()->steps;
 	const int g = stage();
-	job.run = run.id;
-	job.kv_cache_version = run.kv.version;
+	job.run = run->id;
+	job.kv_cache_version = run->kv.version;
 	job.step = i;
-	job.pos = run.steps.pos(i);
-	job.T = run.steps.T(i);
-	job.final = run.steps.final(i);
+	job.pos = steps.pos(i);
+	job.T = steps.T(i);
+	job.final = steps.final(i);
 	if (g == 0) {
 		job.tokens = step_tokens(i);
 		if ((int)job.tokens.size() != job.T)
@@ -503,14 +470,14 @@ bool Lane::has_input(int32_t i, const Recipe &r, StepJob &job) const
 	// the step after, as the compute side may use it: of as many tokens, what it builds for this step serves that one
 	// too; and a prompt's next chunk, if the node has its tokens (stage 0 with the request; a later stage once it holds
 	// what the stage before hands on of it), so that the rows of the tables it reads are read ahead
-	if (i + 1 < run.steps.L()) {
-		job.again = run.steps.T(i + 1) == job.T;
-		if (i + 1 < run.steps.M() && host.layout.reads_tables(g) && !r.rows) {
+	if (i + 1 < steps.L()) {
+		job.again = steps.T(i + 1) == job.T;
+		if (i + 1 < steps.M() && host.layout.reads_tables(g) && !r.rows) {
 			if (g == 0)
 				job.next = step_tokens(i + 1);
-			else if (const std::vector<char> *h = held(handed_name(run.id.request, g - 1, i + 1)); h && h->size() >= 4) {
+			else if (const std::vector<char> *h = held(handed_name(run->id.request, g - 1, i + 1)); h && h->size() >= 4) {
 				const int32_t T = int_at(*h, 0);
-				for (int32_t k = 0; T == run.steps.T(i + 1) && k < T && h->size() >= 4 + 4 * (size_t)T; k++)
+				for (int32_t k = 0; T == steps.T(i + 1) && k < T && h->size() >= 4 + 4 * (size_t)T; k++)
 					job.next.push_back(int_at(*h, 4 + 4 * (size_t)k));
 			}
 		}
@@ -527,7 +494,7 @@ bool Lane::compute_step(std::optional<Name> &rows_lacked)
 	if (kv.step || host.res.loaded != host.res.shard || host.res.loading >= 0)
 		return false;
 	const int32_t i = kv.cache + 1;
-	if (i >= run->steps.L())
+	if (i >= head()->steps.L())
 		return false;
 	StepJob job;
 	Recipe r = recipe(i);
@@ -754,8 +721,6 @@ RequestValues request_values_most(const Layout &layout, const Terms &t, int toke
 	if (P > 1)
 		v.flight += std::max((P - 1) * C * b.partial_most, P * C * handoff) + 2 * C * b.partial_most + 3 * P * (value_held + piece_bytes);
 	v.flight += 2 * (uint64_t)layout.S * 8 + 2 * (value_held + piece_bytes);
-	// as long as the run: the request, as it came and read; a token a position, as it came and read
-	v.run = (uint64_t)t.n_ctx * (2 * sizeof(int32_t) + sizeof(int32_t) + value_held + token_held) + 2 * value_held;
 	return v;
 }
 

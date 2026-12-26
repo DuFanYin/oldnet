@@ -7,8 +7,14 @@
 #include <vector>
 
 #include "protocol/base/names.h"
+#include "protocol/io/request_marks.h"
 
 namespace protocol {
+
+// A request's header in a storage (spec/2-decisions/head) is a log of no stage: the request itself and its tokens, by
+// their names; what the node says of it is its mark
+inline LogId header_log(const RequestId &r) { return LogId{ r, -1 }; }
+inline bool of_header(const LogId &id) { return id.stage < 0; }
 
 // a log the storage holds when the process starts, with the names of the values written in it
 struct StoredLog {
@@ -45,7 +51,12 @@ struct NodeStorage {
 	// could be read, and its bytes): one not written yet of memory. step: a step of the node waits for it (else another
 	// node does)
 	virtual void log_read(const LogId &, const Name &, bool /*step*/) {}
-	virtual void log_drop(const LogId &) {}	// the whole log, written or not
+	// the whole log, written or not; what is put in it from here on is of a log begun anew
+	virtual void log_drop(const LogId &) {}
+	// A mark of a request (RequestMark), written after every value and mark put before it, and before every log dropped
+	// after it. The node is told of each written, in their order, later, never from within mark_put
+	virtual void mark_put(const RequestMark &) {}
+	virtual std::vector<RequestMark> marks_held() const { return {}; }	// each requester's last, as the process started
 	// A value a log holds could not be read: the storage is no longer what it was given to keep, and nothing in it is
 	// trusted. (One that cannot write what it is given is no better, and does this of itself.) The host is to empty it
 	// whole and start the process again, as a node whose storage was wiped comes back. At once, never coming back from
@@ -56,7 +67,6 @@ struct NodeStorage {
 
 // the storage answers: one of a node's inputs (Node::input)
 struct Stored {
-	enum class What : uint8_t { checkpoint_read, checkpoint_written, range_read, range_written, rows_read, log_read, log_written } what = What::checkpoint_written;
 	enum class What : uint8_t { range_read, range_written, rows_read, log_read, log_written, mark_written } what = What::range_read;
 	Name range;			// range_read, range_written: W(q, r) or T(g, r)
 	uint32_t run = 0;		// rows_read: the run (RunId::no), the stage and the step
@@ -64,6 +74,7 @@ struct Stored {
 	int32_t step = NONE;
 	LogId log;			// log_read, log_written: the log, and the value's name
 	Name value;
+	RequestMark mark;		// mark_written
 	bool ok = true;			// the reads: whether it could be read
 	std::vector<char> data;		// ... and its bytes
 
@@ -95,6 +106,12 @@ struct Stored {
 	{
 		Stored s{ What::log_written };
 		s.log = log, s.value = value;
+		return s;
+	}
+	static Stored mark_written(const RequestMark &mark)
+	{
+		Stored s{ What::mark_written };
+		s.mark = mark;
 		return s;
 	}
 

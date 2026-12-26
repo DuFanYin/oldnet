@@ -49,6 +49,7 @@ protocol/exchange/sources.cpp	Sources::most_said	for (int32_t x : graph.candidat
 protocol/exchange/sources.cpp	Sources::candidates	std::vector<int32_t> xs = graph.candidates(n).list();	owed-question	whom a want is asked of, put together anew each time it is asked for: the graph's list copied (a shard's nodes, a stage's, two stages'), and each looked for among those before it: its length squared
 protocol/exchange/sources.cpp	Sources::whom_anew	a.xs = candidates(w, rd);	owed-question	whom an ask goes to, with nothing kept (a request's, a token's; a range's of a storage): its candidates put together each time the ask is due
 protocol/exchange/sources.cpp	Sources::whom_anew	for (int32_t x : a.xs)	owed-question	... and what each of them is to the name, looked up once (Sources::known)
+protocol/exchange/sources.cpp	Sources::whom	a.xs = { w.hint };	number	one node: who said that it has the value
 protocol/exchange/sources.cpp	Sources::whom	a.known.clear();	owed-question	... what was kept of each of them let go of, as they are put together anew, or where nothing is kept
 protocol/exchange/sources.cpp	Sources::whom	a.known.push_back(known(x, w.name, rd));	number	one more kept: the walk is its loop's
 protocol/exchange/sources.cpp	Sources::whom	for (Asked::Known &k : a.known)	owed-question	each time the ask is due: what is kept of each candidate compared with the count of that node's changes

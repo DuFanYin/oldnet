@@ -6,6 +6,7 @@
 #include <format>
 #include <utility>
 
+#include "protocol/base/bytes.h"
 #include "protocol/base/graph.h"
 
 using namespace protocol;
@@ -15,9 +16,9 @@ namespace simulator {
 namespace {
 
 // node k's lane is told of request `request` (its number in the run)
-bool told_of(const Node &k, uint32_t request)
+bool told_of(const SimulatedCluster &sim, const Node &k, uint32_t request)
 {
-	return k.told().admission.epoch != 0 && (uint32_t)(k.told().request().requester - k.layout.N) + 1 == request;
+	return k.told().admission.epoch != 0 && sim.env.request_no(k.told().request()) == request;
 }
 
 }	// namespace
@@ -35,7 +36,8 @@ void Oracle::after(int n, const NodeSays &before)
 	const LaneRecord &r = k.record(), &r0 = before.rec;
 	if (t.done)
 		told_over[{ n, sim.env.request_no(t.request()) }] = nd.machine.incarnation;
-	if (!again && t.live() && t0.live() && t.admission == t0.admission && r0.cache >= 0 && r.cache < r0.cache) {
+	// (while it computes the request: with every token of it in its storage it keeps no KV cache)
+	if (!again && k.run_no() && t0.live() && t.admission == t0.admission && r0.cache >= 0 && r.cache < r0.cache) {
 		taken_back++;
 		if (self.shard == before.self.shard && self.role == before.self.role)
 			taken_back_for_others.push_back(std::format("at {:.3f} node {} (shard {}, request {}) gave up its KV cache of step {} for step {}, and it neither failed nor moved",
@@ -112,7 +114,8 @@ void Oracle::left(int n, int from)
 }
 
 // Node n says it holds v, of its lane's request (Graph::holds, which every node and the coordinator go by), and has it
-// neither in its memory nor in a log of the request in its storage, of whatever stage (written or not): what it gives
+// neither in its memory nor in a log of the request in its storage, of whatever stage, or its header (written or not):
+// what it gives
 // (Node::asked_of)
 void Oracle::said_held(int n, const Name &v)
 {
@@ -124,7 +127,7 @@ void Oracle::said_held(int n, const Name &v)
 		for (int g = 0; g < sim.env.layout.G; g++)
 			if (nd.store.log_value(LogId{ t.request(), g }, v, true))
 				return true;
-		return false;
+		return nd.store.log_value(header_log(t.request()), v, true) != nullptr;
 	};
 	if (graph.holds(self, k.record(), v) && !k.has(v) && !logs())
 		untrue.push_back(std::format("at {:.3f} node {} (shard {}, request {}) says it has {}, and has not", sim.env.queue.now / 1e9, n, self.shard,
@@ -393,7 +396,7 @@ Oracle::Verdict Oracle::verify() const
 		return std::format("at {:.3f} node {} left shard {} on node {}'s word, and no node is on it; no node of the words it went by failed",
 				   e.t / 1e9, e.node, e.from, e.on);
 	});
-	// every request: its requester has all its tokens, the reference's; so has every node of those it has
+	// every request: its requester has all its tokens, the reference's; so has every node's storage of those it has
 	for (const auto &[k, ref] : sim.env.refs) {
 		const Requester *q = sim.requester_of(k);
 		if (!q || !q->on()) {
@@ -411,11 +414,15 @@ Oracle::Verdict Oracle::verify() const
 							  i < ref.tokens.size() ? ref.tokens[i] : -1));
 		v.wrong += others;
 		for (const SimulatedNode &nd : sim.nodes)
-			for (const auto &[step, token] : nd.machine.node && told_of(*nd.machine.node, k) ? nd.machine.node->tokens() : std::map<int32_t, int32_t>{}) {
-				const int32_t i = step - (ref.steps.M() - 1);
-				if (i < 0 || i >= (int32_t)ref.tokens.size() || ref.tokens[(size_t)i] != token) {
-					bad.push_back(std::format("request {}: node {}'s token of step {} is {}, the reference's {}", k, nd.machine.id, step,
-								  token, i >= 0 && i < (int32_t)ref.tokens.size() ? ref.tokens[(size_t)i] : -1));
+			for (const auto &[id, values] : nd.store.logs) {
+				if (!of_header(id) || sim.env.request_no(id.request) != k)
+					continue;
+				for (const auto &[n, bytes] : values) {
+					const int32_t i = n.step - (ref.steps.M() - 1);
+					if (n.kind != Kind::token || (i >= 0 && i < (int32_t)ref.tokens.size() && ref.tokens[(size_t)i] == int_at(*bytes, 0)))
+						continue;
+					bad.push_back(std::format("request {}: node {}'s token of step {} is {}, the reference's {}", k, nd.machine.id, n.step,
+								  int_at(*bytes, 0), i >= 0 && i < (int32_t)ref.tokens.size() ? ref.tokens[(size_t)i] : -1));
 					break;
 				}
 			}
@@ -445,7 +452,7 @@ std::vector<std::string> Oracle::let_go() const
 			if (!sim.takes_part(n))
 				continue;
 			const SimulatedNode &nd = sim.nodes[(size_t)n];
-			if (told_of(*nd.machine.node, k) && nd.machine.node->told().live())
+			if (told_of(sim, *nd.machine.node, k) && nd.machine.node->told().live())
 				bad.push_back(std::format("node {} is not told request {} is done", n, k));
 			for (const auto &[run, kv] : nd.compute.kv_caches)
 				if (sim.env.request_no(kv.request) == k)
