@@ -173,8 +173,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		account.attach(sim, o);
 	if (print) {
 		// The numbers the run goes by against its conditions (planning/numbers.h): with one that fails a premise of the
-		// rules there, nothing runs, as a real node refuses such a plan; but one the options set, which is said and
-		// run (a run may be made to see what that does)
+		// rules there, nothing runs and why is said, as a real node refuses such a plan; but one the options set, which
+		// is said and run (a run may be made to see what that does)
 		const Settings &set = sim.env.set;
 		const planning::Chosen chosen{ set.failure_timeout_ms / 1e3, set.poll_ms / 1e3, set.checkpoint_every };
 		const planning::Numbers n = planning::numbers(conditions_of(o, sim.env.layout, set), chosen);
@@ -184,10 +184,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 			if (o.given.count("set " + f.setting))
 				std::println("numbers: {} as set: {}", f.setting, f.why);
 			else
-				r.problems.push_back(std::format("the settings do not suit the run's conditions: {} (--set {}=... to run so all the same)", f.why,
-								 f.setting));
-		if (!r.problems.empty())
-			return r;
+				throw std::invalid_argument(std::format("the settings do not suit the run's conditions: {} (--set {}=... to run so all the same)",
+									f.why, f.setting));
 	}
 	if (o.protocol_cost >= 0 && device::thread_counters().on())
 		sim.env.counters = &device::thread_counters();

@@ -80,14 +80,17 @@ TEST(settings_parts)
 	CHECK(times.run(Link{ t.link.trip_ns, t.link.up_mbit, 0.5 }) == 1);
 	// what no step waits for is asked again after as much longer as a step's values take of a link up, on the busiest
 	// stage: two stages of two shards, chunks of eight tokens, an all-reduce of 100 bytes a token on stage 0 and its
-	// handoff of 400, whole: to one other node and to two; 20 Mbit/s. Without them, as any other
+	// handoff of 400, whole: to one other node and to two; and what it hands on, 300 a token, to one of the next stage.
+	// Stage 1 gives the head's input, 500, of a step's last token alone, to one of stage 0; 20 Mbit/s. Without them, as any other
 	Terms two = t;
 	two.model = ModelShape(2);
 	two.model.stages[0].allreduces = { AllreduceBytes{ 0, 100 } };
 	two.model.stages[0].handoff = AllreduceBytes{ 0, 400 };
+	two.model.stages[0].handed_bytes = 300;
+	two.model.stages[1].handed_bytes = 500;
 	s.chunk_len = 8;
-	const double up = device::wire_bytes(800) + 2 * device::wire_bytes(3200);
-	CHECK(step_up_bytes(2, two, 8) == up && step_up_bytes(2, t, 8) == 0);
+	const double up = device::wire_bytes(800) + 2 * device::wire_bytes(3200) + device::wire_bytes(2400);
+	CHECK(step_up_bytes(2, two, 0, 8) == up && step_up_bytes(2, two, 1, 8) == device::wire_bytes(500) && step_up_most(2, two, 8) == up && step_up_most(2, t, 8) == 0);
 	const Timing on = timing_of(s, 2, two);
 	CHECK(on.step_up == (uint64_t)(up * 400) && on.tick == times.tick);
 	// a value is asked for again as soon, whatever it is wanted for; two words of a node are compared so far apart that it

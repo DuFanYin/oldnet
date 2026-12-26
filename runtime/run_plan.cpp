@@ -129,9 +129,9 @@ RunPlan read_plan(const std::string &path)
 		} else if (k == "stage") {
 			int g = -1;
 			protocol::ModelShape::Stage s;
-			std::string weights, tables_word, history, handoff, allreduces, rest;
-			in >> g >> weights >> s.shard_bytes >> tables_word >> s.tables_bytes >> history >> s.rows_history >> handoff >> s.handoff.own >> s.handoff.added >> allreduces;
-			bool ok = !in.fail() && g >= 0 && weights == "weights" && tables_word == "tables" && history == "history" && handoff == "handoff" && allreduces == "allreduces" && s.rows_history >= 0;
+			std::string weights, tables_word, history, handoff, handed, allreduces, rest;
+			in >> g >> weights >> s.shard_bytes >> tables_word >> s.tables_bytes >> history >> s.rows_history >> handoff >> s.handoff.own >> s.handoff.added >> handed >> s.handed_bytes >> allreduces;
+			bool ok = !in.fail() && g >= 0 && weights == "weights" && tables_word == "tables" && history == "history" && handoff == "handoff" && handed == "handed" && allreduces == "allreduces" && s.rows_history >= 0;
 			while (ok && in >> rest) {
 				protocol::AllreduceBytes a;
 				char *end = nullptr;
@@ -140,7 +140,7 @@ RunPlan read_plan(const std::string &path)
 				s.allreduces.push_back(a);
 			}
 			if (!ok || !stages.emplace(g, std::move(s)).second)
-				throw std::runtime_error(std::format("plan {}: stage <g> weights <bytes> history <tokens> handoff <own> <added> allreduces [<own> <added>].., "
+				throw std::runtime_error(std::format("plan {}: stage <g> weights <bytes> history <tokens> handoff <own> <added> handed <bytes> allreduces [<own> <added>].., "
 								     "once a stage: {}", path, line));
 			in.clear();	// read to the line's end
 		} else if (k == "storage_mbs")

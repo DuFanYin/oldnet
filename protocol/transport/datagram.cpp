@@ -370,14 +370,14 @@ uint32_t group_identity(const Layout &l, const Terms &t, const Timing &times)
 			    t.link.trip_ns, up, down, (uint64_t)t.request.checkpoint_every,
 			    (uint64_t)t.allreduce_slices, (uint64_t)t.checkpoint_copies, times.poll, times.timeout, times.meet })
 		mix(v);
-	// the model's shape: which values there are, and how many bytes each all-reduce and each shard's weights are
+	// the model's shape: which values there are, and how many bytes each all-reduce, what is handed on and each shard's weights are
 	mix(t.model.stages.size());
 	for (const ModelShape::Stage &s : t.model.stages) {
 		mix(s.allreduces.size());
 		for (const AllreduceBytes &a : s.allreduces)
 			for (uint64_t v : { (uint64_t)a.own, (uint64_t)a.added })
 				mix(v);
-		for (uint64_t v : { (uint64_t)s.handoff.own, (uint64_t)s.handoff.added, (uint64_t)s.rows_history, s.shard_bytes, s.tables_bytes })
+		for (uint64_t v : { (uint64_t)s.handoff.own, (uint64_t)s.handoff.added, s.handed_bytes, (uint64_t)s.rows_history, s.shard_bytes, s.tables_bytes })
 			mix(v);
 	}
 	return (uint32_t)(h ^ (h >> 32));

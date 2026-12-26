@@ -104,13 +104,32 @@ Budget layout_budget(const ModelData &m, const protocol::Layout &layout, const d
 // shard and are not on it (Layout::keeps_copies), shared among the nodes on it
 int copies_a_giver(const protocol::Layout &layout);
 
-// The conditions the ranges of the numbers chosen follow from (planning/numbers.h), of a plan: the layout, the network
-// and the device, and the model's times on the layout by its data, the layers divided as `first` says (each stage's
-// first layer, then the number of layers). A step of a token on a stage: its node's read of what a token reads, its
-// all-reduces' and its handoff's time on the link (planning/speeds.h), and the ask that starts it (a trip and a tick); a
-// token: every stage's step and the head's rows read. A shard's load: the heaviest stage's weights read of the storage.
-// A poll: a datagram with no piece, as long as one may be, on the link up, or the core's work on it and on its answer
-Conditions conditions(const ModelData &m, const protocol::Layout &layout, const device::NetworkSpec &net, const protocol::Settings &set,
-		      const device::DeviceSpec &dev, const std::vector<int> &first);
+// What a model on a layout takes of its nodes, by stage: a plan's, by its data (demands_of), or a simulation's, by its
+// profile (simulator/run/build.cpp)
+struct Demands {
+	protocol::ModelShape shape;		// its all-reduces, its handoff, what it hands on, a shard's weights as a storage holds them
+	std::vector<double> compute_s;		// a step of a token computed
+	double head_s = 0;			// ... a shard's rows of the head
+	uint64_t checkpoint_bytes = 0;		// the largest checkpoint, at the longest context
+};
+
+// ... of a model of data m, the layers divided as `first` says (each stage's first layer, then the number of layers),
+// on nodes of a memory of gbs GB/s: a step is its node's read of what a token reads
+Demands demands_of(const ModelData &m, const protocol::Layout &layout, const std::vector<int> &first, int n_ctx, double gbs);
+
+// A step of T tokens on stage g, computed in compute_s: that, its all-reduces' and its handoff's time on the link, and the
+// ask that starts it (a trip and a tick); and what it puts on a node's link up (protocol::step_up_bytes)
+struct StageStep {
+	double s = 0, up_bytes = 0;
+};
+StageStep stage_step(const protocol::ModelShape &shape, int g, double compute_s, int T, int P, const device::NetworkSpec &net,
+		     const protocol::Settings &set);
+
+// The conditions the ranges of the numbers chosen follow from (planning/numbers.h): the layout, the network and the
+// device, and what the model takes of them. A token: every stage's step (stage_step) and the head's rows. A shard's load:
+// the heaviest stage's weights read of the storage. A poll: a datagram with no piece, as long as one may be, on the link
+// up, or the core's work on it and on its answer
+Conditions conditions(const Demands &m, const protocol::Layout &layout, const device::NetworkSpec &net, const protocol::Settings &set,
+		      const device::DeviceSpec &dev);
 
 }	// namespace planning

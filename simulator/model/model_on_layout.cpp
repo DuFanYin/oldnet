@@ -27,6 +27,7 @@ ModelOnLayout::ModelOnLayout(const Layout &l, const Settings &s, const FakeModel
 			s.allreduces.assign((size_t)(m.allreduces - (hands_off(g) ? 1 : 0)), AllreduceBytes{ own, m.partial_bytes - own });
 		if (hands_off(g))
 			s.handoff = AllreduceBytes{ 0, m.partial_bytes };
+		s.handed_bytes = g + 1 < layout.G ? handed_bytes() : m.head_in_bytes;
 		s.rows_history = layout.reads_tables(g) ? m.rows_history : 0;
 		s.shard_bytes = (uint64_t)(m.shard_mb * 1e6);
 		s.tables_bytes = layout.reads_tables(g) ? (uint64_t)(m.tables_mb * 1e6) : 0;

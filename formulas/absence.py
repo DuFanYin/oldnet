@@ -55,9 +55,9 @@ def of_timeout(F, T=None):
     }
 
 
-def timeout_range(N, core=None):
-    """The plan's range of the timeout, ms, for N nodes (core: the device's, or as given)."""
-    n = facts.plan(k=(N - 1) // facts.layout()[2], core=core).numbers
+def timeout_range(N):
+    """The plan's range of the timeout, ms, for N nodes."""
+    n = facts.plan(k=(N - 1) // facts.layout()[2]).numbers
     return n["F_least_ms"], n["F_most_ms"]
 
 
@@ -81,15 +81,8 @@ def main():
     )
     assert plan.numbers["outage_s"] == round(o["outage_s"], 2) and plan.numbers["pause_s"] == round(o["pause_s"], 2)
     N = S * 5 + 1
-    for name, core in (("", None), ("_protocol", facts.protocol_core())):
-        least, most = timeout_range(N, core)
-        facts.say(
-            f"timeout_least_{N}_ms{name}",
-            f"{least:.0f}",
-            "the least: the coordinator's device carries its round ("
-            + ("the device's cost a message" if not core else "the protocol's work a message as the profile counts it")
-            + ")",
-        )
+    least, most = timeout_range(N)
+    facts.say(f"timeout_least_{N}_ms", f"{least:.0f}", "the least: the coordinator's device carries its round")
     facts.say("timeout_most_ms", f"{most:.0f}", "the most: what a replacement takes")
     facts.say("outage_s", f"{o['outage_s']:.0f}", "a cut this long takes no node as absent")
     facts.say("outage_seen_s", f"{o['outage_seen_s']:.0f}")

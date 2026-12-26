@@ -17,8 +17,8 @@ namespace device {
 // retires, at what one takes the device's core (instruction_ps, ps: the host's cycles an instruction of the protocol's
 // code, measured, at the device's clock). The runtime counts each event's instructions; where the work is reckoned
 // before it is done (the protocol's decisions: Link::core) or not counted (the simulation, whose time cannot hang on
-// the host's counts) a message stands for its average (message_instructions, measured at the target layout:
-// simulate --protocol-cost). All 0: nothing is charged.
+// the host's counts) a message stands for its average (message_instructions: the protocol's on a layout, as simulate
+// --protocol-cost counts it, which a layout's profile and a run's plan say; 0: not reckoned). All 0: nothing is charged.
 struct CoreCosts {
 	uint64_t in = 0, out = 0, instruction_ps = 0, message_instructions = 0;
 	bool on() const { return in > 0 || out > 0 || instruction_ps > 0; }

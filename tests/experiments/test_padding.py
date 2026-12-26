@@ -91,7 +91,7 @@ class DeviceSpec(unittest.TestCase):
         those there are (the lines themselves: tests/runtime/run_plan_test.cpp, device_lines)"""
         d = device_lines("duo256m")
         self.assertEqual(d["pad"], "pad 20.9504 20.9504 0.5")
-        self.assertEqual(d["core"], "core 23926 10536 3200 10100")
+        self.assertEqual(d["core"], "core 23926 10536 3200 0")
         self.assertEqual(device_lines("duo256m", 4.5)["pad"], "pad 17 17 0.5")
         self.assertNotIn("core", device_lines("duo256m", core=False))
         self.assertNotIn("pad", device_lines("host"))
@@ -152,7 +152,7 @@ class DeviceSpec(unittest.TestCase):
     def test_plan(self):
         lines = self.plan([])
         self.assertFalse([x for x in lines if x.startswith("host_gbs")])   # no host number in the device's
-        for want in ("pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 23926 10536 3200 10100", "storage_mbs 20",
+        for want in ("pad 20.9504 20.9504 0.5", "cache_kib 2048", "core 23926 10536 3200 0", "storage_mbs 20",
                      "storage_ms 0.5", "storage_gb 32", "socket_max 4194304 4194304", "link_up_mbit 20",
                      "link_down_mbit 100", "link_delay_ms 20", "link_jitter_ms 2", "link_loss 0.001"):
             self.assertIn(want, lines)
@@ -161,7 +161,7 @@ class DeviceSpec(unittest.TestCase):
         # layout's splits and division are reckoned by them (model/costs/splits.h)
         with tempfile.TemporaryDirectory() as d:
             unplaced = cli.plan_lines(cli.options(self.ARGS, checking=False), Path(d))
-        self.assertIn("core 23926 10536 3200 10100", unplaced)
+        self.assertIn("core 23926 10536 3200 0", unplaced)
         self.assertEqual([x.split()[-1] for x in unplaced if x.startswith("pad ")], ["0.5"])
         # the network's facts are the plan's lines, not settings: its links (its datagrams are the least MTU's,
         # everywhere alike: device/network.h)

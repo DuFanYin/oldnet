@@ -174,7 +174,7 @@ Budget layout_budget(const ModelData &c, const Layout &layout, const device::Net
 	Budget b = budget_as_set(c, layout, set, w, given);
 	b.graph_cap = graph_cap;
 	b.chosen = Chosen{ set.failure_timeout_ms / 1e3, set.poll_ms / 1e3, set.checkpoint_every };
-	b.numbers = numbers(conditions(c, layout, net, set, dev, b.first), b.chosen);
+	b.numbers = numbers(conditions(demands_of(c, layout, b.first, set.n_ctx, dev.gbs), layout, net, set, dev), b.chosen);
 	b.storage = dev.storage.bytes();
 	b.stored = stored_most(c, layout, set, b);
 	return b;
@@ -193,10 +193,51 @@ int copies_a_giver(const Layout &layout)
 	return most;
 }
 
-Conditions conditions(const ModelData &m, const Layout &layout, const device::NetworkSpec &net, const Settings &set, const device::DeviceSpec &dev,
-		      const std::vector<int> &first)
+Demands demands_of(const ModelData &m, const Layout &layout, const std::vector<int> &first, int n_ctx, double gbs)
 {
-	const Speeds v{ net, dev.gbs };
+	const Speeds v{ {}, gbs };
+	Demands d;
+	d.shape = ModelShape(layout.G);
+	d.head_s = read_ms(v, m.head_rows.read) / 1e3;
+	for (int g = 0; g < layout.G; g++) {
+		const int a = first[(size_t)g], e = first[(size_t)g + 1];
+		const StageCost s = stage_cost(m, a, e);
+		ModelShape::Stage &stage = d.shape.stages[(size_t)g];
+		for (int il = a; il < e; il++)
+			for (const ModelData::Allreduce &r : m.layer[(size_t)il].allreduces)
+				stage.allreduces.push_back({ r.own, r.added });
+		if (layout.P > 1 && g + 1 < layout.G)
+			stage.handoff.added = m.handoff_token;
+		stage.handed_bytes = g + 1 < layout.G ? m.hand_token : m.embd_token;
+		stage.shard_bytes = s.held;
+		stage.tables_bytes = s.tables;
+		d.compute_s.push_back(read_ms(v, s.read - m.head_rows.read - (e == m.n_layer() ? m.head_mix.read : 0)) / 1e3);
+		d.checkpoint_bytes = std::max(d.checkpoint_bytes, checkpoint_of(s, n_ctx));
+	}
+	return d;
+}
+
+StageStep stage_step(const ModelShape &shape, int g, double compute_s, int T, int P, const device::NetworkSpec &net, const Settings &set)
+{
+	Terms terms = terms_of(set, shape);
+	terms.link.up_mbit = net.up_mbit;
+	terms.link.trip_ns = (uint64_t)std::llround(net.trip_ms() * 1e6);
+	StageStep x{ compute_s + (net.trip_ms() / 1e3 + set.tick_ms / 1e3), protocol::step_up_bytes(P, terms, g, T) };
+	const auto add = [&](const AllreduceBytes &a, bool handoff) {
+		const size_t own = a.own * (size_t)T, bytes = own + a.added * (size_t)T;
+		const bool slices = set.allreduce_slices && device::allreduce_in_slices(net.up_mbit, net.trip_ms(), P, bytes, own, handoff);
+		x.s += device::allreduce_ms(net, P, bytes, slices, own, handoff) / 1e3;
+	};
+	const ModelShape::Stage &stage = shape.stages[(size_t)g];
+	for (const AllreduceBytes &a : stage.allreduces)
+		add(a, false);
+	if (stage.handoff != AllreduceBytes{})
+		add(stage.handoff, true);
+	return x;
+}
+
+Conditions conditions(const Demands &m, const Layout &layout, const device::NetworkSpec &net, const Settings &set, const device::DeviceSpec &dev)
+{
 	Conditions c;
 	c.N = layout.N;
 	c.G = layout.G;
@@ -209,37 +250,17 @@ Conditions conditions(const ModelData &m, const Layout &layout, const device::Ne
 	c.poll_s = std::max((double)(header_most + device::ip_udp_header_bytes) * 8 / (net.up_mbit * 1e6),
 			    (double)(net.core.message_in() + net.core.out) / 1e9);
 	c.storage_mbs = dev.storage.mbs;
-	const double ask = c.trip_s + c.tick_s;
-	// an all-reduce of a token: its time, and what it puts on a node's link up
-	auto wait = [&](uint64_t own, uint64_t added, bool handoff) { return allreduce_ms(v, layout.P, own, added, 1, handoff) / 1e3; };
-	auto up = [&](uint64_t own, uint64_t added, bool handoff) {
-		const size_t bytes = (size_t)(own + added);
-		return device::allreduce_load(layout.P, bytes, device::allreduce_in_slices(net.up_mbit, net.trip_ms(), layout.P, bytes, (size_t)own, handoff),
-					      (size_t)own, handoff).up;
-	};
+	c.checkpoint_bytes = m.checkpoint_bytes;
 	for (int g = 0; g < layout.G; g++) {
-		const int a = first[(size_t)g], e = first[(size_t)g + 1];
-		const StageCost s = stage_cost(m, a, e);
-		const bool hands = layout.P > 1 && g + 1 < layout.G;
-		double step = read_ms(v, s.read - m.head_rows.read - (e == m.n_layer() ? m.head_mix.read : 0)) / 1e3 + ask, bytes = 0;
-		for (int il = a; il < e; il++)
-			for (const ModelData::Allreduce &r : m.layer[(size_t)il].allreduces) {
-				step += wait(r.own, r.added, false);
-				bytes += up(r.own, r.added, false);
-			}
-		if (hands) {
-			step += wait(0, m.handoff_token, true);
-			bytes += up(0, m.handoff_token, true);
-		} else
-			bytes += device::wire_bytes((size_t)m.hand_token);
-		c.step_s = std::max(c.step_s, step);
-		c.token_s += step;
-		c.step_up_bytes = std::max(c.step_up_bytes, bytes);
-		c.load_s = std::max(c.load_s, (double)dev.storage.ns(1, s.held) / 1e9);
-		c.pull_s = std::max(c.pull_s, device::wire_bytes((size_t)s.held) * 8 / (net.up_mbit * 1e6));
-		c.checkpoint_bytes = std::max(c.checkpoint_bytes, checkpoint_of(s, set.n_ctx));
+		const ModelShape::Stage &stage = m.shape.stages[(size_t)g];
+		const StageStep x = stage_step(m.shape, g, m.compute_s[(size_t)g], 1, layout.P, net, set);
+		c.step_s = std::max(c.step_s, x.s);
+		c.token_s += x.s;
+		c.step_up_bytes = std::max(c.step_up_bytes, x.up_bytes);
+		c.load_s = std::max(c.load_s, (double)dev.storage.ns(1, stage.shard_bytes) / 1e9);
+		c.pull_s = std::max(c.pull_s, pull_s((double)stage.shard_bytes, net.up_mbit, 2 * c.trip_s + c.tick_s, set.range_kb));
 	}
-	c.token_s += read_ms(v, m.head_rows.read) / 1e3 + ask;
+	c.token_s += m.head_s + c.trip_s + c.tick_s;
 	return c;
 }
 

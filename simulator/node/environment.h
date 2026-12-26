@@ -33,8 +33,14 @@ struct SimulationConfig {
 	FakeModel model;
 	PlantedBugs bugs;
 	uint64_t work_ns(uint64_t instructions) const { return device.core.of(instructions); }	// on the device's core
-	// a message a node takes in that says something: the kernel's work on it and the protocol's (ProtocolWork)
-	uint64_t message_in_ns() const { return device.core.in + work_ns(model.work.message); }
+	// The device's core, a message a node takes in that says something charged the protocol's work as the model counts
+	// it (ProtocolWork): what the run's plan and its conditions reckon with, as its nodes are charged
+	device::CoreCosts core() const
+	{
+		device::CoreCosts c = device.core;
+		c.message_instructions = model.work.message;
+		return c;
+	}
 };
 
 struct StepAccount;

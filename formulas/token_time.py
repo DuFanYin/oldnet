@@ -22,9 +22,9 @@ protocol's work a datagram, a tick and a call) on the device's core and the netw
 import math
 from dataclasses import dataclass, field
 
-from . import facts
+from . import facts, link
 
-NAMES = ("asks_kept", "allreduce_slices", "parity", "asked_once", "last_window_once")
+NAMES =("asks_kept", "allreduce_slices", "parity", "asked_once", "last_window_once")
 MEASURED_DEFAULT_S = 7.46  # a decode token, every optimization on, measured on the target layout's simulation
 MEASURED_CORE_S = 16.1  # ... every optimization off
 CB_MS = 1.0  # a compute's answer reaches the protocol up to this long later, at random: the simulation's
@@ -199,11 +199,13 @@ def token(w, on=()):
     period = own_period + w.c[1]
     m = (n * w.pieces(w.part) * twice if not cut else 0) + (0 if last or cut else 6 * n) + polls * period / T
     rho = min(0.8, m * w.msg / period + w.tk / w.tick)
-    # the parities a node of each stage takes in a token (a run of at most 22 pieces to one node is followed by one; a
-    # value of one piece, by itself again), each a datagram's work on its core, taken as on the stage's way: a bound
-    runs = lambda b: 2 * n if (cut and b > w.piece) else n * math.ceil(w.pieces(b) / 22)  # noqa: E731
+    # the parities a node of each stage takes in a token (a run of at most so many pieces to one node is followed by one,
+    # link.parity_run; a value of one piece, by itself again), each a datagram's work on its core, taken as on the
+    # stage's way: a bound
+    pr = link.parity_run()
+    runs = lambda b: 2 * n if (cut and b > w.piece) else n * math.ceil(w.pieces(b) / pr)  # noqa: E731
     par = sum(
-        sum(runs(b) for b in a) + (runs(w.part) + math.ceil(w.pieces(w.hand) / 22) if g else 0)
+        sum(runs(b) for b in a) + (runs(w.part) + math.ceil(w.pieces(w.hand) / pr) if g else 0)
         for g, a in enumerate(w.ar)
     )
     return dict(

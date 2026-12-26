@@ -8,9 +8,11 @@
 // The layout: the data's S / P stages of P shards, k nodes a shard (1 unless given) and s nodes besides (1 unless
 // given), each storing C shards (5 unless given; block_layout). The device: the compute node's (device/spec.h): what it
 // may use of its memory, or M MiB; its sockets' limits; its graphs' cap; its core, or as --core gives it (ns a datagram
-// taken in, ns one sent, ps an instruction, instructions a message taken in). The network: its spec (device/network.h),
-// its core the device's. The settings: their defaults, the times that follow from the network (derive_times), then
-// those --set gives. Exit 1 if the plan is refused (Budget::refusal: it says why), after all of it is printed.
+// taken in, ns one sent, ps an instruction, instructions a message taken in: the device's says none, which the layout's
+// profile has). The network: its spec (device/network.h), its core the device's. The settings: their defaults, the
+// times that follow from the network (derive_times), then those --set gives; the failure timeout, unless set, as the
+// conditions leave it (planning::failure_timeout_ms). Exit 1 if the plan is refused (Budget::refusal: it says why), after all of it is printed.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <format>
@@ -116,12 +118,19 @@ try {
 	const int G = data.S / data.P;
 	const protocol::Layout layout = protocol::block_layout(G, data.P, G * data.P * k + spares, store);
 	const uint64_t graph_cap = node.graph_cap_mib < 0 ? UINT64_MAX : (uint64_t)(node.graph_cap_mib * 1048576);
-			planning::failure_timeout_ms(planning::conditions(data, layout, net, set, dev, first.first), set.failure_timeout_ms);
+	const auto conditions = [&](const planning::Budget &b) {	// ... of the layers' division the budget makes
+		return planning::conditions(planning::demands_of(data, layout, b.first, set.n_ctx, dev.gbs), layout, net, set, dev);
+	};
+	// the failure timeout, unless set, as the conditions leave it
+	if (std::none_of(sets.begin(), sets.end(), [](const std::string &kv) { return kv.starts_with("failure_timeout_ms="); })) {
+		const planning::Budget first = planning::layout_budget(data, layout, net, set, graph_cap, dev);
+		set.failure_timeout_ms = planning::failure_timeout_ms(conditions(first), set.failure_timeout_ms);
+	}
 	const planning::Budget b = planning::layout_budget(data, layout, net, set, graph_cap, dev);
 	std::println("plan: {} stages of {} shards, {} nodes, each storing {} shards", G, data.P, layout.N, store);
 	print_settings(set);
 	b.print(stdout);
-	print_conditions(planning::conditions(data, layout, net, set, dev, b.first));
+	print_conditions(conditions(b));
 	if (const std::string why = b.refusal(); !why.empty()) {
 		std::println("plan: refused: {}", why);
 		return 1;

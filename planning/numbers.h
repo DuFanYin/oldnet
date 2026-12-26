@@ -12,9 +12,12 @@
 #include <string>
 #include <vector>
 
+#include "device/network.h"
+#include "protocol/transport/datagram.h"
+
 namespace planning {
 
-// What the ranges follow from. Times in seconds
+// What the ranges follow from (planning/budget.h makes them, of a plan's model or a simulation's). Times in seconds
 struct Conditions {
 	// ---- the layout
 	int N = 0, G = 0, P = 0;	// nodes, stages, shards a stage
@@ -29,8 +32,7 @@ struct Conditions {
 	double storage_mbs = 0;		// a storage's read and write, MB/s (0: no limit)
 	// ---- the model on the layout
 	double load_s = 0;		// a shard's weights read from storage
-	double pull_s = 0;		// ... pulled first of a node that stores them, by a node whose storage does not: on that node's
-					// link up
+	double pull_s = 0;		// ... pulled first of a node that stores them, by a node whose storage does not (pull_s)
 	double step_s = 0;		// a step of one token on a stage, the slowest's: its compute and its waits. The fastest the
 					// steps go, as a pipeline: a prompt's chunks take longer
 	double token_s = 0;		// a decode token: its step through every stage, and the head
@@ -87,5 +89,22 @@ struct Numbers {
 
 // the ranges, what follows and the verdict of the numbers chosen in the conditions c
 Numbers numbers(const Conditions &c, const Chosen &chosen);
+
+// A shard's weights of `bytes` bytes pulled of the one node left that stores them, s: in ranges of range_kb KiB, each in
+// bulk datagrams (a piece, the bulk head, IP and UDP) on the giver's link up. The giver holds two ranges at once and lets
+// one go 4 answers' times (answer_s: two trips and a tick) after it was last asked for, so a pair takes their two times
+// on its link and those four
+inline double pull_s(double bytes, double up_mbit, double answer_s, int range_kb)
+{
+	const double range = range_kb * 1024.0;
+	const double on_link = range / (double)device::piece_bytes *
+			       (double)(device::piece_bytes + protocol::bulk_head_bytes + device::ip_udp_header_bytes) * 8 / (up_mbit * 1e6);
+	return bytes / range / 2 * (2 * on_link + 4 * answer_s);
+}
+
+// The failure timeout a group goes by where none is set, ms: the one chosen (protocol::chosen), or the least the
+// conditions leave it where that is more (whole ms). The least is a premise of the rules, the most only a cost, so
+// where the least is above the chosen one the least is what the chosen one's reasons pick there
+double failure_timeout_ms(const Conditions &c, double chosen_ms);
 
 }	// namespace planning

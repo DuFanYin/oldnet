@@ -23,10 +23,10 @@ inline uint64_t s_ns(double s) { return (uint64_t)(s * 1e9); }
 // nodes, five shards stored; a trip of 24 ms, 20 Mbit/s up, a datagram in a thousand lost; a shard loaded in 5.3 s.
 // A group in other conditions sets its own (its plan's set lines).
 namespace chosen {
-// The failure timeout. From 3.3 s, in which the coordinator's device carries a round of 1601 nodes that each take
-// every ask (0.58 s at 321 nodes: four asks answered), to 5.3 s, what a node's replacement takes. 4 s: one number for
-// every count of nodes, 0.7 s above the least of the most; with it a cut of 2 s and a pause of 3.95 s take no node as
-// absent
+// The failure timeout. From the least in which the coordinator's device carries a round of every node taking every
+// ask (0.6 s at 321 nodes, 4.5 s at 1601), to 5.3 s, what a node's replacement takes. 4 s: with it a cut of 2 s and a
+// pause of 3.95 s take no node as absent. A layout whose least is above it goes by that least where it sets none
+// (planning::failure_timeout_ms): the least is a premise of the rules, the most only a cost
 inline constexpr double failure_timeout_ms = 4000;
 // The poll period. From 73 ms, what an answer takes, to a quarter of the timeout, with which an ask kept is said again
 // three times before it goes. The most: the least work, and the three times are the margin against loss
@@ -123,6 +123,7 @@ struct ModelShape {
 		// sums' bytes a token
 		std::vector<AllreduceBytes> allreduces;
 		AllreduceBytes handoff;		// ... of its handoff (handoff_round), which the next stage adds (none: it hands off none)
+		uint64_t handed_bytes = 0;	// what it hands on whole, a token: to the next stage; the last, the head's input
 		// how many tokens before a step's its rows of the tables the stage reads are of (the PLE table's n-grams'; 0:
 		// none): the node that reads the rows works out which tokens they are of
 		int rows_history = 0;
@@ -186,7 +187,7 @@ struct Timing {
 	// ---- the device's
 	uint64_t late = ms_ns(1);	// a call the node asks for at a time (Node::link_free_at) comes this long after it at most
 	// ---- of the layout and the model on it
-	// what the values of a step take of a link up, on the busiest stage (step_up_bytes): what no step waits for (a lower
+	// what the values of a step take of a link up, on the busiest stage (step_up_most): what no step waits for (a lower
 	// Class) may wait for its turn on the link that long, behind them
 	uint64_t step_up = 0;
 	// ---- by the peer
@@ -238,8 +239,11 @@ Switches switches_of(const Settings &s);
 Timing timing_of(const Settings &s);
 // ... on a layout of P shards a stage, with the model's shape on it (t.model), the settings' chunk in a step
 Timing timing_of(const Settings &s, int P, const Terms &t);
-// What the all-reduces of a step of so many tokens put on the link up of a node of the busiest stage, its handoff's among
-// them, in bytes, each whole or in slices as it goes (Graph::in_slices)
-double step_up_bytes(int P, const Terms &t, int tokens);
+// What a step of so many tokens puts on the link up of a node of stage g, in bytes: its all-reduces, its handoff's among
+// them, each whole or in slices as it goes (Graph::in_slices); and what it hands on, to one node of the next stage, or of
+// the last stage, the last token's, to one of each other
+double step_up_bytes(int P, const Terms &t, int g, int tokens);
+// ... the most of a stage
+double step_up_most(int P, const Terms &t, int tokens);
 
 }	// namespace protocol

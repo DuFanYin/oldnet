@@ -171,13 +171,12 @@ class Plan:
 @functools.cache
 def plan(k=1, spares=1, store=STORE, sets=(), core=None, mem_mb=None):
     """The plan of the profile's layout, k nodes a shard and `spares` besides, each storing `store` shards; the
-    settings' defaults but `sets` (NAME=VALUE); the device's core, or `core` (in, out, ps, instructions); its memory,
-    or mem_mb."""
+    settings' defaults but `sets` (NAME=VALUE); the device's core, a message charged the protocol's work as the profile
+    counts it (protocol_core), or `core` (in, out, ps, instructions); its memory, or mem_mb."""
     args = [DATA, "--replication", k, "--spares", spares, "--store", store]
     for s in sets:
         args += ["--set", s]
-    if core:
-        args += ["--core", ",".join(map(str, core))]
+    args += ["--core", ",".join(map(str, core or protocol_core()))]
     if mem_mb is not None:
         args += ["--mem-mb", mem_mb]
     return Plan(program("plan", *args, codes=(0, 1)))

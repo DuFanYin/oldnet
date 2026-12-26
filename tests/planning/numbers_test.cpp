@@ -99,12 +99,8 @@ TEST(numbers_timeout)
 // how old the low watermark a node goes by is: half a timeout, a poll period and a trip
 TEST(numbers_low_watermark)
 {
-	// a KV cache of 3 MB takes 0.048 + 1.2 s, less than the low watermark is old: one step kept will do; at the most
 	CHECK(near(numbers(study(), chosen).low_watermark_age_s, 3.024));
 	Chosen other = chosen;
-	// one of 20 MB takes 8.048 s: 5.024 s past the low watermark's age, 15 steps
-	other.kept = 14;
-	CHECK(numbers(c, other).kept.least == 15 && out(numbers(c, other).costs, "retention_steps") && numbers(c, other).fails.empty());
 	other.timeout_s = 0.584;
 	other.poll_s = 0.146;
 	CHECK(near(numbers(study(), other).low_watermark_age_s, 0.462));
@@ -114,36 +110,36 @@ TEST(numbers_checkpoints)
 {
 	Conditions c = study();
 	Numbers n = numbers(c, chosen);
-	// the steps' values take 350 kB of the 17.5 MB the link carries a token: 2%. Four copies of 3 MB: 4.8 s, 4.898 s
-	// behind the steps' values; completed within the low watermark's age, the copies, their storing, a round and a
-	// poll period
-	CHECK(near(n.give_s, 4 * 1.2 / 0.98, 1e-9));
+	// the steps' values take 350 kB of the 17.5 MB the link carries a token: 2%. Four copies of 3 MB, each 4286016
+	// bytes on the link: 6.858 s, 6.998 s behind the steps' values; completed within the low watermark's age, the
+	// copies, their storing, a round and a poll period
+	CHECK(near(n.give_s, 4 * 1.7144064 / 0.98, 1e-9));
 	CHECK(near(n.complete_s, 3.024 + n.give_s + 0.06 + 2 + 1, 1e-9));
 	// a step again takes what one does on a stage. Found in 4 + 1 + 0.5 s; then the load and
 	// the step the fault met through the 20 stages: 5.5 + 5.3 + 7 = 17.8 s, 51 steps of 0.35 s. At the most the 15
 	// steps of an interval and the two tokens a checkpoint takes to complete before it; the weights pulled, as said
-	CHECK(n.checkpoint_every.least == 1 && n.checkpoint_every.most == 29 && n.pull_s == 53.4);
 	CHECK(near(n.recompute_step_s, 0.35) && near(n.find_s, 5.5));
 	CHECK(near(n.pause_least_s, 5.5 + 5.3 + 7, 1e-9) && near(n.pause_most_s, n.pause_least_s + 17 * 0.35, 1e-9));
 	CHECK(n.checkpoint_every.least == 2 && n.checkpoint_every.most == 51 && n.pull_s == 53.4);
 	// the verdict: further apart than the most; closer than one is completed in, with tokens of half a second
-	// (2 + 4.8 s: 14 tokens), which only costs; none at all is no interval to judge
+	// (2 + 6.858 s: 18 tokens), which only costs; none at all is no interval to judge
 	Chosen other = chosen;
 	other.checkpoint_every = 60;
 	CHECK(out(numbers(c, other).costs, "checkpoint_every"));
 	c.token_s = 0.5;
 	c.step_s = 0.025;
 	c.step_up_bytes = 0;
-	n = numbers(c, chosen);
-	CHECK(n.checkpoint_every.least == 14 && n.fails.empty() && n.costs.empty());
-	other.checkpoint_every = 13;
+	other.checkpoint_every = 18;
+	n = numbers(c, other);
+	CHECK(n.checkpoint_every.least == 18 && n.fails.empty() && n.costs.empty());
+	other.checkpoint_every = 17;
 	CHECK(out(numbers(c, other).costs, "checkpoint_every") && numbers(c, other).fails.empty());
 	other.checkpoint_every = 0;
 	n = numbers(c, other);
 	CHECK(!out(n.fails, "checkpoint_every") && !out(n.costs, "checkpoint_every") && n.pause_most_s == 0);
 	// the steps' values fill the link: the copies take a hundred times as long
 	c.step_up_bytes = 1e9;
-	CHECK(near(numbers(c, chosen).give_s, 480, 1e-6));
+	CHECK(near(numbers(c, chosen).give_s, 685.76256, 1e-6));
 	// no copies to give
 	c.copies = 0;
 	CHECK(numbers(c, chosen).give_s == 0);
@@ -153,11 +149,12 @@ TEST(numbers_parity)
 {
 	Conditions c = study();
 	Numbers n = numbers(c, chosen);
-	// a piece 0.512 ms on the link, a repair 121 ms, sixteen shards wait: sqrt(2 x 0.512 / (16 x 1e-6 x 121)) = 23.0
-	CHECK(n.run == 23 || n.run == 22);
-	CHECK(near(n.parity_from, 0.512 / (16 * 0.001 * 121), 1e-9));
+	// the protocol's run (Timing::run), whatever the shards a stage: a piece 0.512 ms on the link, a repair 121 ms,
+	// sqrt(2 x 0.512 / (1e-6 x 121)) = 92.0
+	CHECK(n.run == 91 || n.run == 92);
+	CHECK(near(n.parity_from, 0.512 / (0.001 * 121), 1e-9));
 	c.P = 1;
-	CHECK(numbers(c, chosen).run == 91);
+	CHECK(numbers(c, chosen).run == n.run);
 	c.loss = 0;
 	CHECK(numbers(c, chosen).run == 254);
 }

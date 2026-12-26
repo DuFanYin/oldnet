@@ -6,6 +6,7 @@
 #include <print>
 
 #include "device/network.h"
+#include "protocol/base/settings.h"
 
 namespace planning {
 
@@ -46,6 +47,7 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	// At the most: what replacing a node takes. Waiting longer for a silent node than its replacement takes loses
 	// whatever the silence turns out to be
 	n.timeout_s.least = std::ldexp(A, n.asks_least - 1);
+	const double by_asks = n.timeout_s.least;
 	for (int i = 0; i < 64; i++) {
 		const double round = asks_within(n.timeout_s.least, A) * 2 * std::max(c.N - 1, 0) * c.poll_s;
 		if (round <= n.timeout_s.least)
@@ -64,14 +66,13 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	// The low watermark a node goes by: the coordinator hears a node once a round, decides once a poll period and tells
 	const double age = F / 2 + T + c.trip_s;
 	n.low_watermark_age_s = age;
-	const double take = 2 * c.trip_s + (double)c.checkpoint_bytes / link;
 	// A step computed again: the tokens known, the steps go as a pipeline, a step on every stage
 	const double again = c.step_s;
 	n.recompute_step_s = again;
 	// A checkpoint's copies: a shard's node gives them one after another, behind the steps' values on its link up. One is completed once the low watermark is past it, the copies are given and stored, the
 	// coordinator has heard of them in a round and decided
 	const double busy = c.token_s > 0 ? std::min(0.99, c.step_up_bytes / (link * c.token_s)) : 0;
-	n.give_s = std::max(c.copies, 0) * (double)c.checkpoint_bytes / link / (1 - busy);
+	n.give_s = std::max(c.copies, 0) * device::wire_bytes(c.checkpoint_bytes) / link / (1 - busy);
 	const double stored = c.storage_mbs > 0 ? 2 * (double)c.checkpoint_bytes / (c.storage_mbs * 1e6) : 0;
 	n.complete_s = age + n.give_s + stored + F / 2 + T;
 	// The pause after a shard's last node is lost, from the fault to the next token: found (the timeout, half a round
@@ -87,19 +88,27 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	// coordinator goes on completing the one it is at, and those taken meanwhile are never completed). At the most: the steps it adds take no longer than the rest of the pause, so the pause is at
 	// most twice the least there can be
 	n.checkpoint_every = { (double)std::max(1, steps(F / 2 + n.give_s, c.token_s)), (double)std::max(1, steps(n.pause_least_s, again)) };
-	// A parity: a run of g pieces and their parity loses two with (g p)^2 / 2, and then every shard of the stage waits
-	// for the one that asks again; a piece more costs its own link its time alone. A run of fewer pieces than
-	// parity_from saves less than its parity costs
-	const double piece = (double)device::min_mtu / link, repair = A + 2 * c.trip_s;
-	const int P = std::max(c.P, 1);
-	n.run = c.loss > 0 ? (int)std::clamp(std::sqrt(2 * piece / (P * c.loss * c.loss * repair)), 1.0, 254.0) : 254;
-	n.parity_from = c.loss > 0 ? piece / (P * c.loss * repair) : 1e9;
+	// A parity: every so many pieces as the protocol gives them (Timing::run). A run of fewer pieces than parity_from
+	// saves less than its parity costs, by the same reckoning: g p of the times one is lost, which takes a repair, against
+	// a piece more on the link
+	protocol::Timing times;
+	times.tick = (uint64_t)std::llround(c.tick_s * 1e9);
+	const protocol::Link l{ .trip_ns = (uint64_t)std::llround(c.trip_s * 1e9), .up_mbit = c.up_mbit, .loss = c.loss };
+	n.run = (int)times.run(l);
+	const double piece = (double)times.on_link(l, device::min_mtu - device::ip_udp_header_bytes) / 1e9;
+	n.parity_from = c.loss > 0 ? piece / (c.loss * (double)(times.ask_again(l) + 2 * l.trip_ns) / 1e9) : 1e9;
 
 	// the verdict
 	if (F < n.timeout_s.least - 1e-9)
-		n.fails.push_back({ "failure_timeout_ms", std::format("a timeout of {:.0f} ms is less than the {:.0f} ms in which {} asks are answered and the "
-								     "coordinator's device carries its round: a node alive is taken as absent",
-								     F * 1e3, n.timeout_s.least * 1e3, n.asks_least) });
+		n.fails.push_back({ "failure_timeout_ms",
+				    n.timeout_s.least > by_asks
+					    ? std::format("a timeout of {:.0f} ms is less than the {:.0f} ms the coordinator's device takes for its round when every "
+							  "node takes every ask: {} nodes, each asked {} times within it, {:.3f} ms of its device an ask: a node "
+							  "alive is taken as absent",
+							  F * 1e3, n.timeout_s.least * 1e3, std::max(c.N - 1, 0), asks_within(n.timeout_s.least, A), c.poll_s * 1e3)
+					    : std::format("a timeout of {:.0f} ms is less than the {:.0f} ms in which {} asks are answered (an answer comes "
+							  "by {:.0f} ms): loss alone takes a node alive as absent",
+							  F * 1e3, n.timeout_s.least * 1e3, n.asks_least, A * 1e3) });
 	else if (F > n.timeout_s.most + 1e-9)
 		n.costs.push_back({ "failure_timeout_ms", std::format("a timeout of {:.0f} ms is more than the {:.0f} ms a node's replacement takes", F * 1e3,
 								     n.timeout_s.most * 1e3) });
@@ -122,6 +131,12 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 								   "compute again as the rest of the pause",
 								   E, n.checkpoint_every.most) });
 	return n;
+}
+
+double failure_timeout_ms(const Conditions &c, double chosen_ms)
+{
+	const double least = numbers(c, Chosen{ chosen_ms / 1e3 }).timeout_s.least * 1e3;
+	return std::max(chosen_ms, std::ceil(least - 1e-6));
 }
 
 void Numbers::print(FILE *f, const Chosen &chosen) const

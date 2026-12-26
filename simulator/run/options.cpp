@@ -96,16 +96,16 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--late-cb") o.config.bugs.forgotten_answer = num();
 		else if (a == "--mem-mb") o.config.device.memory = (uint64_t)(num() * 1048576);
 		else if (a == "--mem-gbs") o.config.device.gbs = num();
-		else if (a == "--core") {	// the device's one core (SimulationConfig::device, CoreCosts)
+		else if (a == "--core") {	// the device's one core (SimulationConfig::device, CoreCosts; a message's work is the model's)
 			const std::string v = i + 1 < args.size() ? args[++i] : "";
 			CoreCosts &c = o.config.device.core;
-			unsigned long long in, out, ps, message;
+			unsigned long long in, out, ps;
 			int end = -1;
-			if (sscanf(v.c_str(), "%llu,%llu,%llu,%llu%n", &in, &out, &ps, &message, &end) != 4 || end != (int)v.size()) {
-				std::println(stderr, "--core {}: not in,out,instruction_ps,message_instructions (ns, ns, ps, instructions), 0 or more", v);
+			if (sscanf(v.c_str(), "%llu,%llu,%llu%n", &in, &out, &ps, &end) != 3 || end != (int)v.size()) {
+				std::println(stderr, "--core {}: not in,out,instruction_ps (ns, ns, ps), 0 or more", v);
 				return false;
 			}
-			c = { in, out, ps, message };
+			c = { in, out, ps };
 		}
 		else if (a == "--tiny-kv-caches") o.config.model.tiny = true;
 		else if (a == "--cold") o.config.model.warm = false;
@@ -150,8 +150,8 @@ std::string describe(const SimulateOptions &o)
 	const SimulationConfig d{};
 	std::string core;
 	const CoreCosts &c = o.config.device.core, &dc = d.device.core;
-	if (c.in != dc.in || c.out != dc.out || c.instruction_ps != dc.instruction_ps || c.message_instructions != dc.message_instructions)
-		core = std::format(" core {},{},{},{}", c.in, c.out, c.instruction_ps, c.message_instructions);
+	if (c.in != dc.in || c.out != dc.out || c.instruction_ps != dc.instruction_ps)
+		core = std::format(" core {},{},{}", c.in, c.out, c.instruction_ps);
 	const NetConfig dn{};
 	std::string net;
 	if (o.net.delay_ms != dn.delay_ms || o.net.up_mbit != dn.up_mbit || o.net.down_mbit != dn.down_mbit)

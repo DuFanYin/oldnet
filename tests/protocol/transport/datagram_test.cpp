@@ -310,8 +310,8 @@ TEST(datagram_group)
 		other(layout, t, times);
 	}
 	// the model's shape on the layout: with a stage each and nothing on any; then an all-reduce on one, its bytes, a
-	// handoff's, the rows' history, a shard's weights
-	for (int k = 0; k < 7; k++) {
+	// handoff's, the rows' history, a shard's weights, what it hands on
+	for (int k = 0; k < 8; k++) {
 		Terms t = terms;
 		t.model = ModelShape(layout.G);
 		ModelShape::Stage &s = t.model.stages[3];
@@ -323,6 +323,8 @@ TEST(datagram_group)
 			s.rows_history = 2;
 		else if (k == 6)
 			s.shard_bytes = 1;
+		else if (k == 7)
+			s.handed_bytes = 8;
 		other(layout, t, times);
 	}
 	Timing m = times;

@@ -35,6 +35,7 @@ ModelBudget layout_budget(const GgufModel &g, const Layout &layout, const device
 			of.allreduces.push_back(bytes(a));
 		if (sp.handoff)
 			of.handoff = bytes(*sp.handoff);
+		of.handed_bytes = s + 1 < stages.G() ? data.hand_token : data.embd_token;
 		const bool ple = std::any_of(hp.ple_layers.begin(), hp.ple_layers.end(), [&](int64_t l) { return l >= stages.begin(s) && l < stages.end(s); });
 		of.rows_history = ple ? hp.ple_ngram - 1 : 0;
 		of.shard_bytes = b.node.at((size_t)s).stage.held;
@@ -80,7 +81,8 @@ std::vector<std::string> budget_lines(const ModelBudget &b)
 	std::vector<std::string> lines{ std::format("tables {}", tables.empty() ? "none" : tables) };
 	for (size_t g = 0; g < b.shape.stages.size(); g++) {
 		const ModelShape::Stage &of = b.shape.stages[g];
-		std::string line = std::format("stage {} weights {} tables {} history {} handoff {} {} allreduces", g, of.shard_bytes, of.tables_bytes, of.rows_history, of.handoff.own, of.handoff.added);
+		std::string line = std::format("stage {} weights {} tables {} history {} handoff {} {} handed {} allreduces", g, of.shard_bytes, of.tables_bytes, of.rows_history,
+					       of.handoff.own, of.handoff.added, of.handed_bytes);
 		for (const AllreduceBytes &a : of.allreduces)
 			line += std::format(" {} {}", a.own, a.added);
 		lines.push_back(std::move(line));

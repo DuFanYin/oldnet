@@ -20,7 +20,6 @@ import math
 
 from . import facts
 
-RHO = (1.0, 0.70, 0.64, 0.58, 0.50)  # D(m) / D(1) for m = 1 .. 5 and more storers left: measured in simulation
 GIVERS_MOST = 5  # ranges of a shard a node asks at once, one of each giver
 
 
@@ -116,22 +115,22 @@ def load_s():
     return d["storage_ms"] / 1e3 + shard_bytes() / (d["storage_mbs"] * 1e6)
 
 
-def parity_run(P=1):
-    """The pieces a parity is of at most: one stream's (P = 1, the protocol's Timing::run), or a stage's P waiting for
-    the slowest (what the plan prints)."""
+def parity_run():
+    """The pieces a parity is of at most, as the protocol gives them (Timing::run, which the plan prints)."""
     piece = fmt()["min_mtu"] * 8 / up_bps()
     repair = A_s() + 2 * trip_s()
     p = settings()["loss"]
-    return int(min(254.0, max(1.0, math.sqrt(2 * piece / (P * p * p * repair)))))
+    return int(min(254.0, max(1.0, math.sqrt(2 * piece / (p * p * repair)))))
 
 
 def polls_link_share(N, F):
     return 2 * (N - 1) * (fmt()["header_most"] + fmt()["ip_udp_header_bytes"]) * 8 / (F * up_bps())
 
 
-def polls_core_share(N, F, core=None):
-    """A poll and its answer on the coordinator's core: one taken in, one sent (core: in, out, ps, instructions)."""
-    i, o, ps, msg = core or facts.device()["core"]
+def polls_core_share(N, F):
+    """A poll and its answer on the coordinator's core: one taken in, one sent, a message charged the protocol's work as
+    the profile counts it."""
+    i, o, ps, msg = facts.protocol_core()
     return 2 * (N - 1) * (i + msg * ps / 1e3 + o) / 1e9 / F
 
 
@@ -154,6 +153,7 @@ def main():
     )
     D1 = pull_one_s(shard_bytes())
     facts.say("pull_one_s", f"{D1:.1f}", "D(1): a shard of the profile pulled of the one storer left")
+    assert f"{D1:.1f}" == f"{facts.plan().numbers['pull_more_s']:.1f}", "D(1): the plan says otherwise"
     facts.say("pull_one_30MB_s", f"{pull_one_s(30e6):.1f}")
     facts.say("pull_three_askers_s", f"{3 * D1:.0f}", "three nodes asking the one storer: the last done")
     facts.say("ranges", math.ceil(shard_bytes() / range_bytes()), "of 1 MiB a shard")
@@ -162,20 +162,11 @@ def main():
     for m, j in ((2, 1), (3, 1), (4, 1), (5, 1), (2, 3), (3, 2)):
         facts.say(f"pull_m{m}_j{j}_s", f"{pull_s(m, j):.0f}", f"{m} storers left, {j} pulling")
     facts.say("read_shard_s", f"{load_s():.2f}", "a shard read of the storage")
-    facts.say("parity_run_stream", parity_run(1), "a parity every so many pieces: one stream (the protocol's rule)")
-    plan_run = facts.plan().numbers["parity_run"]
-    facts.say("parity_run_stage", parity_run(P), "... a stage of P waiting for the slowest (the plan's)")
-    assert parity_run(P) == plan_run, "the parity's run: the plan says otherwise"
+    facts.say("parity_run_stream", parity_run(), "a parity every so many pieces (the protocol's rule)")
+    assert parity_run() == facts.plan().numbers["parity_run"], "the parity's run: the plan says otherwise"
     for N in (S * 5 + 1, S * 2 + 1, S + 1):
         facts.say(f"polls_link_{N}", f"{polls_link_share(N, F) * 100:.1f}%", "the coordinator's round on its link up")
-        facts.say(
-            f"polls_core_{N}", f"{polls_core_share(N, F) * 100:.1f}%", "... on its core: the device's cost a message"
-        )
-        facts.say(
-            f"polls_core_{N}_protocol",
-            f"{polls_core_share(N, F, facts.protocol_core()) * 100:.1f}%",
-            "... the protocol's work a message as the profile counts it",
-        )
+        facts.say(f"polls_core_{N}", f"{polls_core_share(N, F) * 100:.1f}%", "... on its core")
 
 
 if __name__ == "__main__":

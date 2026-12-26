@@ -43,27 +43,35 @@ Timing timing_of(const Settings &s)
 Timing timing_of(const Settings &s, int P, const Terms &t)
 {
 	Timing x = timing_of(s);
-	x.step_up = (uint64_t)(step_up_bytes(P, t, s.chunk_len) * 8e3 / t.link.up_mbit);
+	x.step_up = (uint64_t)(step_up_most(P, t, s.chunk_len) * 8e3 / t.link.up_mbit);
 	return x;
 }
 
-double step_up_bytes(int P, const Terms &t, int tokens)
+double step_up_bytes(int P, const Terms &t, int g, int tokens)
+{
+	const ModelShape::Stage &s = t.model.stages[(size_t)g];
+	double up = 0;
+	const auto add = [&](const AllreduceBytes &a, bool handoff) {
+		const size_t own = a.own * (size_t)tokens, bytes = own + a.added * (size_t)tokens;
+		if (bytes == 0)
+			return;
+		const bool slices = t.allreduce_slices && device::allreduce_in_slices(t.link.up_mbit, (double)t.link.trip_ns / 1e6, P, bytes, own, handoff);
+		up += device::allreduce_load(P, bytes, slices, own, handoff).up;
+	};
+	for (const AllreduceBytes &a : s.allreduces)
+		add(a, false);
+	add(s.handoff, true);
+	const int others = (int)t.model.stages.size() - 1;
+	if (s.handed_bytes > 0)
+		up += (double)(g < others ? device::wire_bytes(s.handed_bytes * (size_t)tokens) : (size_t)others * device::wire_bytes(s.handed_bytes));
+	return up;
+}
+
+double step_up_most(int P, const Terms &t, int tokens)
 {
 	double most = 0;
-	for (const ModelShape::Stage &s : t.model.stages) {
-		double up = 0;
-		const auto add = [&](const AllreduceBytes &a, bool handoff) {
-			const size_t own = a.own * (size_t)tokens, bytes = own + a.added * (size_t)tokens;
-			if (bytes == 0)
-				return;
-			const bool slices = t.allreduce_slices && device::allreduce_in_slices(t.link.up_mbit, (double)t.link.trip_ns / 1e6, P, bytes, own, handoff);
-			up += device::allreduce_load(P, bytes, slices, own, handoff).up;
-		};
-		for (const AllreduceBytes &a : s.allreduces)
-			add(a, false);
-		add(s.handoff, true);
-		most = std::max(most, up);
-	}
+	for (int g = 0; g < (int)t.model.stages.size(); g++)
+		most = std::max(most, step_up_bytes(P, t, g, tokens));
 	return most;
 }
 

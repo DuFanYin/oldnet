@@ -50,13 +50,12 @@ struct DeviceSpec {
 
 // What a device's core costs are reckoned from, measured on the host: the kernel's work on a datagram taken in and on one
 // sent (us of a host thread, on plain veth) at the host's clock then (host_ghz: its highest, which an unlocked run's cores
-// run at); the host's cycles an instruction of the protocol's code takes; the instructions a message the protocol takes in
-// stands for on average (at the target layout: simulate --protocol-cost)
+// run at); the host's cycles an instruction of the protocol's code takes. Not the instructions a message stands for: those
+// are the protocol's on a layout, not the device's (a layout's profile has them as simulate --protocol-cost counted them)
 struct CoreMeasured {
 	double host_ghz, kernel_in_us, kernel_out_us, protocol_cpi;
-	uint64_t message_instructions;
 };
-inline constexpr CoreMeasured core_measured{ 5.4876, 1.09, 0.48, 0.8, 10100 };
+inline constexpr CoreMeasured core_measured{ 5.4876, 1.09, 0.48, 0.8 };
 
 // A device as its facts give it
 struct DeviceFacts {
@@ -94,7 +93,7 @@ inline const DeviceFacts *device_named(std::string_view name)
 
 // What a device's core is charged, wall ns at no dilation (device/core.h): the kernel's work, as measured, at the device's
 // clock for the rest (single-threaded work); an instruction of the protocol's, its cycles at that clock; all 0 if its CPU
-// is not emulated
+// is not emulated. A message's instructions are left 0: the layout's to say (CoreCosts)
 inline CoreCosts core_costs(const DeviceFacts &d)
 {
 	if (!d.emulated())
@@ -102,7 +101,7 @@ inline CoreCosts core_costs(const DeviceFacts &d)
 	const CoreMeasured &m = core_measured;
 	const double f = m.host_ghz / d.sw_ghz * 1e3;
 	return { (uint64_t)std::llround(m.kernel_in_us * f), (uint64_t)std::llround(m.kernel_out_us * f),
-		 (uint64_t)std::llround(m.protocol_cpi / d.sw_ghz * 1e3), m.message_instructions };
+		 (uint64_t)std::llround(m.protocol_cpi / d.sw_ghz * 1e3), 0 };
 }
 
 // The compute node as the simulation and the tests take it. Its memory and its sockets are left unsaid (a node's budget

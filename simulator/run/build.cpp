@@ -17,7 +17,8 @@ Layout layout_of(const SimulateOptions &o)
 	return block_layout(o.G, o.P, o.G * o.P * o.replication + o.spares, o.store);
 }
 
-// the settings wanted: the options', the times that follow from the network (derive_times), but those the options set
+// the settings wanted: the options', the times that follow from the network (derive_times) and the failure timeout
+// that follows from the run's conditions (planning::failure_timeout_ms), but those the options set
 Settings wanted(const SimulateOptions &o)
 {
 	Settings set = o.set;
@@ -29,6 +30,8 @@ Settings wanted(const SimulateOptions &o)
 		set.up_mbit = derived.up_mbit;
 	if (!o.given.count("set down_mbit"))
 		set.down_mbit = derived.down_mbit;
+	if (!o.given.count("set failure_timeout_ms"))
+		set.failure_timeout_ms = planning::failure_timeout_ms(conditions_of(o, layout_of(o), set), set.failure_timeout_ms);
 	return set;
 }
 
@@ -40,6 +43,7 @@ planning::Budget planned(const SimulateOptions &o, const Layout &layout, const S
 {
 	const device::DeviceFacts &node = device::compute_node;
 	device::DeviceSpec dev = o.config.device;
+	dev.core = o.config.core();
 	if (!dev.memory)
 		dev.memory = (uint64_t)(node.memory_mib * 1048576);
 	if (!dev.sock.said())
@@ -64,68 +68,31 @@ static Settings settings_of(const SimulateOptions &o, const Layout &layout)
 
 constexpr double slowed = 3.0;	// a slow node's compute takes this many times as long (SimulateOptions::slow)
 
-// A step of T tokens on stage g: its compute, each all-reduce's and the handoff's time on the link and its trips, and the
-// ask that starts it (a trip and a tick); and what it puts on a node's link up
-struct StageStep {
-	double s = 0, up_bytes = 0;
-};
-static StageStep stage_step(const ModelOnLayout &w, const device::NetworkSpec &net, int g, int T, double slow = 1)
+// A step of T tokens on stage g computed, all its stretches, s
+static double compute_s(const ModelOnLayout &w, int g, int T)
 {
-	const int P = w.layout.P;
-	auto up = [&](const AllreduceBytes &a, bool handoff) {
-		const size_t own = a.own * (size_t)T, bytes = own + a.added * (size_t)T;
-		return device::allreduce_load(P, bytes, device::allreduce_in_slices(net.up_mbit, net.trip_ms(), P, bytes, own, handoff), own, handoff).up;
-	};
-	auto ms = [&](const AllreduceBytes &a, bool handoff) {
-		return device::allreduce_ms_as_sent(net, P, (a.own + a.added) * (size_t)T, a.own * (size_t)T, handoff);
-	};
-	StageStep x{ slow * w.stretch_ns(g, T) * (w.own_allreduces(g) + (w.hands_off(g) ? 1 : 0) + 1) / 1e9 + (net.trip_ms() / 1e3 + w.set.tick_ms / 1e3), 0 };
-	for (const AllreduceBytes &a : w.shape.stages[(size_t)g].allreduces) {
-		x.s += ms(a, false) / 1e3;
-		x.up_bytes += up(a, false);
-	}
-	if (w.hands_off(g)) {
-		const AllreduceBytes a = w.shape.stages[(size_t)g].handoff;
-		x.s += ms(a, true) / 1e3;
-		x.up_bytes += up(a, true);
-	} else
-		x.up_bytes += device::wire_bytes(w.handed_bytes() * (size_t)T);
-	return x;
+	return w.stretch_ns(g, T) * (w.own_allreduces(g) + (w.hands_off(g) ? 1 : 0) + 1) / 1e9;
 }
 
-// The conditions of a run (planning/numbers.h), as its simulation has them: the layout, the network, the device, and the
-// model's times on the layout by its profile
+// ... and its waits, its compute so many times as long (planning/budget.h)
+static planning::StageStep stage_step(const ModelOnLayout &w, const device::NetworkSpec &net, int g, int T, double slow = 1)
+{
+	return planning::stage_step(w.shape, g, slow * compute_s(w, g, T), T, w.layout.P, net, w.set);
+}
+
+// The conditions of a run (planning/budget.h), as its simulation has them: what the model takes by its profile
 planning::Conditions conditions_of(const SimulateOptions &o, const Layout &layout, const Settings &set)
 {
 	const ModelOnLayout w(layout, set, o.config.model);
-	const FakeModel &m = o.config.model;
-	planning::Conditions c;
-	c.N = layout.N;
-	c.G = layout.G;
-	c.P = layout.P;
-	c.copies = planning::copies_a_giver(layout);
-	c.trip_s = o.net.trip_ms() / 1e3;
-	c.tick_s = set.tick_ms / 1e3;
-	c.up_mbit = o.net.up_mbit;
-	c.loss = set.loss;
-	c.poll_s = std::max((double)(header_most + device::ip_udp_header_bytes) * 8 / (o.net.up_mbit * 1e6),
-			    (double)(o.config.message_in_ns() + o.config.device.core.out) / 1e9);
-	c.storage_mbs = o.config.device.storage.mbs;
-	c.load_s = o.config.device.storage.ns(1, w.shape.stages[0].shard_bytes) / 1e9;
-	c.pull_s = device::wire_bytes((size_t)(m.shard_mb * 1e6)) * 8 / (o.net.up_mbit * 1e6);
-	c.checkpoint_bytes = w.checkpoint_most();
-	const double ask = c.trip_s + c.tick_s;
-		return device::allreduce_load(layout.P, bytes, device::allreduce_in_slices(o.net.up_mbit, o.net.trip_ms(), layout.P, bytes, a.own, handoff),
-	for (int g = 0; g < layout.G; g++) {
-			step += device::allreduce_ms_as_sent(o.net, layout.P, a.own + a.added, a.own) / 1e3;
-			step += device::allreduce_ms_as_sent(o.net, layout.P, a.own + a.added, a.own, true) / 1e3;
-		const StageStep x = stage_step(w, net, g, 1);
-		c.step_s = std::max(c.step_s, x.s);
-		c.token_s += x.s;
-		c.step_up_bytes = std::max(c.step_up_bytes, x.up_bytes);
-	}
-	c.token_s += m.head_ms / 1e3 + ask;
-	return c;
+	planning::Demands m;
+	m.shape = w.shape;
+	for (int g = 0; g < layout.G; g++)
+		m.compute_s.push_back(compute_s(w, g, 1));
+	m.head_s = o.config.model.head_ms / 1e3;
+	m.checkpoint_bytes = w.checkpoint_most();
+	device::NetworkSpec net = o.net;
+	net.core = o.config.core();
+	return planning::conditions(m, layout, net, set, o.config.device);
 }
 
 // The longest a recovery takes (Recovery), of the run's facts:
@@ -158,7 +125,7 @@ Recovery recovery_of(const SimulateOptions &o, const Layout &layout, const Setti
 	auto step = [&](int T) {
 		double most = 0;
 		for (int g = 0; g < layout.G; g++) {
-			const StageStep x = stage_step(w, net, g, T, o.slow.empty() ? 1 : slowed);
+			const planning::StageStep x = stage_step(w, net, g, T, o.slow.empty() ? 1 : slowed);
 			const double pieces = std::max(1.0, x.up_bytes / device::piece_bytes);
 			const double again = gone > 0 ? gone / (1 - gone) + std::log(pieces) / -std::log(gone) : 0;
 			const int waits = w.own_allreduces(g) + 2 + (g == layout.G - 1 ? 1 : 0);	// ... the step's input, its rows, the head
@@ -177,6 +144,8 @@ Recovery recovery_of(const SimulateOptions &o, const Layout &layout, const Setti
 }
 
 	r.load_s = c.load_s;
+			const planning::StageStep x = stage_step(w, net, g, T);
+			through.up_s = std::max(through.up_s, x.up_bytes / r.up);
 // The simulation of a run: its nodes, its requesters, its faults on the queue (run attaches the oracle). All of it here:
 // the same seed, the same run.
 std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed, bool *bad)
