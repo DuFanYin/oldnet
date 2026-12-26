@@ -79,7 +79,8 @@ struct Whom {
 	bool operator==(const Whom &) const = default;
 };
 
-// Made as it is used, of the node as it is then (here: its time, its shard, whether it holds the coordinator's role)
+// Made as it is used, of the node as it is then (here: its time, its shard, whether it holds the coordinator's role;
+// asks: what it asks for, an owner of its each)
 struct Sources {
 	const int id;
 	const Layout &layout;
@@ -92,6 +93,7 @@ struct Sources {
 	NodeNetwork &net;	// (its log)
 	const Here here;
 	const uint64_t now;	// (here.now)
+	const std::vector<const Fetch *> asks = {};
 
 	// ---- by which names an owner's needs are asked
 	// What a lane's run wants is said to its owner's Fetch as it is other than it was (Wanted). anew: which needs there are

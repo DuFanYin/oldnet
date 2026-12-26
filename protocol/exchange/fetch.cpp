@@ -29,9 +29,8 @@ bool Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t now, std
 		coming.erase(p.name);
 		if (notes)
 			noted.push_back(p.name);
-		by_when.erase(a->second.turn);
 		came.emplace_back(p.name, std::move(a->second.places_));
-		asked.erase(a);
+		goes(a);
 		return true;
 	}
 	asked_at(a->second, now);	// it comes: asked again only once none has come for a while
@@ -122,8 +121,7 @@ void Fetch::said()
 		const auto it = asked.find(n);
 		if (it == asked.end() || !it->second.places_.empty())	// (gone, or wanted at another place since)
 			continue;
-		by_when.erase(it->second.turn);
-		asked.erase(it);
+		goes(it);
 		if (coming.erase(n) > 0 && notes)
 			noted.push_back(n);
 	}

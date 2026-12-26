@@ -375,5 +375,5 @@ TEST(logs_read_for_others_within_a_bound)
 		}
 		most = std::max(most, x.held_bytes());
 	}
-	CHECK(came == asked.size() && most >= 4 * large && most <= 2 * (t.range_bytes + value_held), std::format("{} came, {} held", came, most));
+	CHECK(came == asked.size() && most >= 4 * large && most <= 3 * (t.range_bytes + value_held), std::format("{} came, {} held", came, most));
 }

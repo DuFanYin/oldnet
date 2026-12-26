@@ -172,7 +172,7 @@ struct Lane {
 	// further than the stage's nodes say: the values no log of its holds. A value filled and not yet written holds its
 	// cell among them, and so does a step its other logs have not written yet (the last request's, the stage's it left),
 	// so what is asked and what waits for the storage are no more than those cells' together: while the storage is taken
-	// (its weights being loaded) nothing more is asked. The ranges of its shard's weights on their way take a cell's
+	// (its weights being loaded) nothing more is asked. The nodes its shard's weights are asked of take a cell's
 	// place each (Residence::its_shards_places): they and the log come by the one link down, and the log can wait, for a
 	// step is filled and replayed sooner than it was made. fill_on moves the first cell on
 	std::vector<Name> log_takes(const Recipe &r) const;

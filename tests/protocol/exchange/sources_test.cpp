@@ -205,7 +205,7 @@ TEST(fetch_passes_a_node_that_does_not_give)
 		f.say({ Want{ n } });
 		Asked &a = f.asked.at(n);
 		const auto asks = [&](int32_t x, uint64_t at, bool taken = true) {
-			a.to = x;
+			f.asks(a, x, in);
 			a.taken = taken;
 			a.left = !taken;
 			f.asked_at(a, at);
@@ -290,8 +290,7 @@ TEST(fetch_asks_at_once_as_of_a_class_before)
 	f.want(1, { log(n), log(m) });
 	f.said();
 	for (const Name &x : { n, m }) {
-		f.asked.at(x).to = 3;
-		f.asked.at(x).of = Class::bulk;
+		f.asks(f.asked.at(x), 3, Class::bulk);
 		f.asked_at(f.asked.at(x), 100);
 	}
 	CHECK(f.due(110, 50).empty() && f.asks_as(Class::bulk) && !f.asks_as(Class::spare));
@@ -299,7 +298,7 @@ TEST(fetch_asks_at_once_as_of_a_class_before)
 	f.said();
 	const std::vector<Asked *> due = f.due(110, 50);
 	CHECK(due.size() == 1 && due[0] == &f.asked.at(n) && f.want(*due[0]).of == Class::step && !f.want(*due[0]).peer);
-	due[0]->of = Class::step;
+	f.asks(*due[0], 3, Class::step);
 	f.asked_at(*due[0], 110);
 	f.want(0, 0, std::nullopt);
 	f.said();
@@ -598,4 +597,96 @@ TEST(sources_ranges_are_spread_over_those_that_hold_them)
 		of[d.x]++;
 	}
 	CHECK(of == (std::map<int32_t, int>{ { 7, 2 }, { 23, 2 }, { 25, 2 }, { 41, 2 } }));
+}
+
+// Of several that hold what no step waits for, a value wanted anew is asked of the one that is asked for the least of
+// those now, whichever of the asker's owners asks: node 1 pulls five ranges of four nodes, one of them two; the first that
+// gave a range whole is asked for the next, be it by its number another's turn, and so is one that gives nothing where
+// another owner of the asker's has the rest give for its log. One asked for already is stayed with
+TEST(sources_the_next_range_is_of_who_gives_the_least)
+{
+	World w(50);	// shard 1: the odd nodes
+	const std::vector<int32_t> there{ 7, 23, 25, 41 };
+	for (int32_t x : there)
+		w.says(x, 1, 2, 150, 200);
+	Fetch weights, log;
+	const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ 210, 1, false }, 210, { &weights, &log } };
+	const auto range = [&](int32_t r) {
+		Want n{ weights_name(1, r) };
+		n.of = Class::bulk;
+		return n;
+	};
+	const auto pulls = [&](const std::vector<int32_t> &ranges) {	// whom each is asked of
+		std::vector<Want> ws;
+		for (int32_t r : ranges)
+			ws.push_back(range(r));
+		weights.say(ws);
+		std::vector<int32_t> of;
+		for (const Want &n : ws) {
+			Asked &a = weights.asked.at(n.name);
+			weights.asks(a, src.whom(n, a, Reading{}, Asking::turn_of(n, src.place()), 0).x, n.of);
+			of.push_back(a.to);
+		}
+		return of;
+	};
+	const std::vector<int32_t> first = pulls({ 0, 1, 2, 3, 4 });
+	CHECK(std::set<int32_t>(first.begin(), first.begin() + 4) == std::set<int32_t>(there.begin(), there.end()) && first[4] == first[0]);
+	CHECK(weights.in_bulk().at(first[0]) == 2 && weights.in_bulk().at(first[3]) == 1 && weights.in_bulk().size() == 4);
+	// the third came whole
+	std::vector<int32_t> next = pulls({ 0, 1, 3, 4, 5 });
+	CHECK(next == (std::vector<int32_t>{ first[0], first[1], first[3], first[4], first[2] }));
+	// all but one give another owner of the asker's
+	const Want of_log{ handed_name(w.request, 0, 3) };
+	log.say({ of_log, Want{ handed_name(w.request, 0, 4) } });
+	pulls({ 0, 1 });
+	log.asks(log.asked.begin()->second, first[2], Class::bulk);
+	next = pulls({ 0, 1, 6 });
+	CHECK(next == (std::vector<int32_t>{ first[0], first[1], first[3] }));
+	log.asks(log.asked.begin()->second, first[2], Class::step);	// (what a step waits for says nothing of it)
+	log.asks(log.asked.rbegin()->second, first[3], Class::bulk);
+	pulls({ 0, 1 });
+	next = pulls({ 0, 1, 8 });
+	CHECK(next == (std::vector<int32_t>{ first[0], first[1], first[2] }));
+}
+
+// ... and of no more nodes at once than the link down takes links up: of the nine that hold a shard five are asked, each
+// for two ranges; one that gave a range whole is asked for the next, and not a sixth. Five that hold it not do not keep it
+// from those that do
+TEST(sources_ranges_are_asked_of_as_many_as_the_link_down_takes)
+{
+	World w(50);
+	for (int32_t x = 3; x < 21; x += 2)
+		w.says(x, 1, 2, 150, 200);
+	Fetch weights, log;
+	const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ 210, 1, false }, 210, { &weights, &log } };
+	const auto pulls = [&](int32_t from) {
+		std::vector<Want> ws;
+		for (int32_t r = from; r < from + 10; r++) {
+			ws.push_back(Want{ weights_name(1, r) });
+			ws.back().of = Class::bulk;
+		}
+		weights.say(ws);
+		for (const Want &n : ws) {
+			Asked &a = weights.asked.at(n.name);
+			weights.asks(a, src.whom(n, a, Reading{}, Asking::turn_of(n, src.place()), 0).x, n.of);
+		}
+		return weights.in_bulk();
+	};
+	const std::map<int32_t, int> of = pulls(0);
+	CHECK(w.terms.link.givers_at_once() == 5 && of.size() == 5 && std::all_of(of.begin(), of.end(), [](const auto &kv) { return kv.second == 2; }));
+	for (int32_t from = 1; from < 8; from++)
+		CHECK(pulls(from) == of);
+	std::vector<Want> values;
+	for (int32_t k = 0; k < 5; k++)
+		values.push_back(Want{ handed_name(w.request, 0, k) });
+	log.say(values);
+	int32_t x = 31;
+	for (auto &[n, a] : log.asked)
+		log.asks(a, x += 2, Class::bulk);
+	weights.say(std::vector<Want>{});
+	Want first{ weights_name(1, 0) };
+	first.of = Class::bulk;
+	weights.say({ first });
+	const int32_t giver = src.whom(first, weights.asked.at(first.name), Reading{}, 0, 0).x;
+	CHECK(giver >= 3 && giver < 21);
 }

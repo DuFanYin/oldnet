@@ -27,7 +27,7 @@ struct WeightsExchange final : Owner {
 	const Terms &terms;
 	const Timing &times;
 	NodeStorage &store;
-	Reads reads;	// the ranges it reads of its storage for others: those of its shard's weights for who is on that shard, and one that is only one more copy
+	Reads reads;	// the ranges it reads of its storage for others: those of its shard's weights for who is on that shard, and those that are only one more copy
 
 	Reading reading() const override { return Reading{ -1, &no_told }; }
 	uint64_t held_bytes() const override { return in.held_bytes() + reads.bytes(); }
@@ -55,10 +55,12 @@ struct WeightsExchange final : Owner {
 		else
 			reads.failed(range);
 	}
-	// what it holds read for others at most, as a node's budget counts it (Node::held_most)
-	static uint64_t read_most(const Terms &t) { return (Reads::two + 1) * (t.range_bytes + value_held); }
-	// a shard's weights, or a stage's tables, pulled into its storage: as many ranges at once as nodes that answer say
-	// their storage holds them, and as its link down takes (Link::givers_at_once). All is one more copy but the first of
+	// what it holds read for others at most, as a node's budget counts it (Node::held_most): of a shard's first copy, and of
+	// one more
+	static uint64_t read_most(const Terms &t) { return 2 * Reads::three * (t.range_bytes + value_held); }
+	// a shard's weights, or a stage's tables, pulled into its storage: of as many nodes at once as answer and say their
+	// storage holds them, and as its link down takes (Link::givers_at_once), of each two ranges (Residence::of_each, Sources::
+	// pick). All is one more copy but the first of
 	// its own shard's weights (first: Peers::Mates::first_copy): with a shard's nodes wiped together and one node left that
 	// holds its weights, the first has them in the time of one, and they are two then to give the rest. What is only one
 	// more copy begins no new range while something more pressing is on its way to the node (pressed: a log's values): who

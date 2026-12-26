@@ -38,18 +38,18 @@ struct Asked {
 
 }	// namespace
 
-// Two of the longest values of a class at once, however many are asked for: the third once one of them went (at once, for
+// Three of the longest values of a class at once, however many are asked for: the fourth once one of them went (at once, for
 // it was given to no one); in the order they were first asked for, asked for again or not. One no one says it asks for
 // still is not read, and takes no other's place
-TEST(reads_two_of_the_longest_at_once_the_first_asked_first)
+TEST(reads_three_of_the_longest_at_once_the_first_asked_first)
 {
 	Reads r(longest);
 	Asked reads;
-	for (int32_t k : { 5, 3, 9, 1 })
+	for (int32_t k : { 5, 3, 7, 9, 1 })
 		r.ask(value(k), Class::step, 10);
 	r.ask(value(3), Class::step, 50);
 	reads.of(r);
-	CHECK(reads.names == (std::vector<Name>{ value(5), value(3) }));
+	CHECK(reads.names == (std::vector<Name>{ value(5), value(3), value(7) }));
 	reads.of(r);
 	CHECK(reads.names.empty());
 	r.came(value(5), bytes(longest), 60);
@@ -68,7 +68,7 @@ TEST(reads_two_of_the_longest_at_once_the_first_asked_first)
 	CHECK(reads.names == (std::vector<Name>{ value(1) }) && !r.held(value(1)));
 }
 
-// Of shorter values as many as take the room of two of the longest, though each is held a while after it left: a hundred
+// Of shorter values as many as take the room of three of the longest, though each is held a while after it left: a hundred
 // asked for, each read as soon as there is room for one more, be it as long as any. They never take more than that room,
 // and once those held go the others are read
 TEST(reads_short_values_as_many_as_take_the_room)
@@ -76,7 +76,7 @@ TEST(reads_short_values_as_many_as_take_the_room)
 	Reads r(longest);
 	for (int32_t k = 0; k < 100; k++)
 		r.ask(value(k), Class::bulk, 10);
-	const size_t size = 800, room = 2 * (longest + value_held);
+	const size_t size = 800, room = 3 * (longest + value_held);
 	std::vector<Name> all;
 	uint64_t most = 0;
 	const auto reads_all = [&](uint64_t now) {
@@ -84,7 +84,7 @@ TEST(reads_short_values_as_many_as_take_the_room)
 			reads.of(r);
 			if (reads.names.empty())
 				break;
-			CHECK(reads.names.size() <= 2);
+			CHECK(reads.names.size() <= 3);
 			for (const Name &n : reads.names) {
 				r.came(n, bytes(size), now);
 				r.gave(n, Class::bulk, now);
@@ -103,23 +103,23 @@ TEST(reads_short_values_as_many_as_take_the_room)
 	CHECK(all.size() == 100 && all.front() == value(0) && all.back() == value(99) && most <= room);
 }
 
-// What is only one more copy has a place of its own, for one of the longest, and is read when no other waits to be; asked
-// for as of a class before too, it is read for each
+// What is only one more copy has a room of its own, as large, and is read when no other waits to be; asked for as of a
+// class before too, it is read for each
 TEST(reads_one_more_copy_when_no_other_waits)
 {
 	Reads r(longest);
 	Asked reads;
-	r.ask(range(7), Class::spare, 10);
-	r.ask(range(8), Class::spare, 10);
+	for (int32_t k : { 5, 6, 7, 8 })
+		r.ask(range(k), Class::spare, 10);
 	reads.of(r);
-	CHECK(reads.names == (std::vector<Name>{ range(7) }));
-	for (int32_t k : { 1, 2, 3 })
+	CHECK(reads.names == (std::vector<Name>{ range(5), range(6), range(7) }));
+	for (int32_t k : { 1, 2, 3, 4 })
 		r.ask(range(k), Class::bulk, 10);
 	r.ask(range(8), Class::bulk, 20);
 	reads.of(r);
-	CHECK(reads.names == (std::vector<Name>{ range(1), range(2) }));
+	CHECK(reads.names == (std::vector<Name>{ range(1), range(2), range(3) }));
 	r.ask(range(9), Class::spare, 20);
-	r.came(range(7), bytes(longest), 30);
+	r.came(range(5), bytes(longest), 30);
 	r.let_go(30, kept, 0);
 	reads.of(r);
 	CHECK(reads.names.empty());	// (two wait to be read before it)
@@ -127,7 +127,7 @@ TEST(reads_one_more_copy_when_no_other_waits)
 		r.came(range(k), bytes(longest), 40);
 	r.let_go(40, kept, 0);
 	reads.of(r);
-	CHECK(reads.names == (std::vector<Name>{ range(3), range(8) }));
+	CHECK(reads.names == (std::vector<Name>{ range(4), range(8) }));
 	r.came(range(8), bytes(longest), 50);	// (read once, for both)
 	CHECK(r.held(range(8), Class::bulk) && r.held(range(8), Class::spare) && r.take_came().back() == range(8));
 }
@@ -137,14 +137,14 @@ TEST(reads_of_each_class_apart)
 {
 	Reads r(longest);
 	Asked reads;
-	for (int32_t k = 0; k < 4; k++)
+	for (int32_t k = 0; k < 5; k++)
 		r.ask(range(k), Class::bulk, 10);
 	reads.of(r);
-	CHECK(reads.names.size() == 2);
-	for (int32_t k = 0; k < 3; k++)
+	CHECK(reads.names.size() == 3);
+	for (int32_t k = 0; k < 4; k++)
 		r.ask(value(k), Class::step, 20);
 	reads.of(r);
-	CHECK(reads.names == (std::vector<Name>{ value(0), value(1) }));
+	CHECK(reads.names == (std::vector<Name>{ value(0), value(1), value(2) }));
 }
 
 // What is read for a class is given to its askers alone, and is held as long as something of it is given to them: the
@@ -154,19 +154,19 @@ TEST(reads_of_a_value_for_each_class_go_apart)
 {
 	Reads r(longest);
 	Asked reads;
-	for (int32_t k : { 0, 1, 2 })
+	for (int32_t k : { 0, 1, 2, 3 })
 		r.ask(range(k), Class::bulk, 10);
 	r.ask(range(0), Class::spare, 10);
 	reads.of(r);
-	CHECK(reads.names == (std::vector<Name>{ range(0), range(1) }));
-	for (int32_t k : { 0, 1 }) {
+	CHECK(reads.names == (std::vector<Name>{ range(0), range(1), range(2) }));
+	for (int32_t k : { 0, 1, 2 }) {
 		r.came(range(k), bytes(longest), 20);
 		r.gave(range(k), Class::bulk, 20);
 	}
 	CHECK(r.held(range(0), Class::bulk) && !r.held(range(0), Class::spare));
 	r.let_go(21 + kept, kept, 0);
-	reads.of(r);	// (both went: the third, and then the one more copy)
-	CHECK(reads.names == (std::vector<Name>{ range(2), range(0) }));
+	reads.of(r);	// (they went: the fourth, and then the one more copy)
+	CHECK(reads.names == (std::vector<Name>{ range(3), range(0) }));
 	r.came(range(0), bytes(longest), 200);
 	const Reads::Bytes waits = r.held(range(0), Class::spare);
 	r.gave(range(0), Class::spare, 200);

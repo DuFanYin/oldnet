@@ -89,6 +89,18 @@ public:
 			return { -1, kind };
 		return { last_is_one ? asked_last : std::find(best.begin(), best.end(), own) != best.end() ? own : best[turn % best.size()], kind };
 	}
+	// ... or, where neither is, the one of them that gives the asker the least now (gives(x)), of those alike the first from
+	// turn on
+	template <class Gives> Classified take(uint32_t turn, Gives &&gives) const
+	{
+		Classified c = take(turn);
+		if (c.node < 0 || c.node == asked_last || c.node == own)
+			return c;
+		for (size_t k = 1; k < best.size(); k++)
+			if (const int32_t x = best[(turn + k) % best.size()]; gives(x) < gives(c.node))
+				c.node = x;
+		return c;
+	}
 
 private:
 	const int32_t asked_last, own;

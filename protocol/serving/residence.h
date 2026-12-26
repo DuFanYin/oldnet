@@ -52,7 +52,7 @@ public:
 		std::vector<bool> written;	// by range, a bit each
 		int32_t done = 0;		// ... how many are
 		std::set<int32_t> writing;	// handed to the storage: at most those of lacked
-		int places = 0;			// how many places on the link down it takes, but as one more copy (WeightsExchange::say_wants)
+		int places = 0;			// how many nodes' links up it takes on the link down, but as one more copy (WeightsExchange::say_wants)
 		int32_t to_come() const { return ranges - done - (int32_t)writing.size(); }
 		bool has(int32_t r) const { return r >= 0 && r < ranges && written[(size_t)r]; }
 	};
@@ -85,6 +85,10 @@ public:
 	// More would not pull faster (where the storage writes slower than the link down brings, it is what the pull
 	// waits for), only hold more; so it is the same for any device, and each node's own
 	static constexpr int32_t unwritten_most = 2;
+	// The ranges asked of one node at once: the one it gives and the next, so that its link up goes on from the one to the
+	// other. With one, it waits from a range's last piece until the asker has written what came, asked for another and that
+	// one is read
+	static constexpr int32_t of_each = 2;
 	// The ranges it pulls and lacks, `at_once` at a time: but one fewer for each come past unwritten_most. So past it a
 	// range that comes leaves no room for a new one, and one written makes room again; none on its way is let go of.
 	// On their way and waiting to be written, at_once + unwritten_most - 1 at most
@@ -95,8 +99,8 @@ public:
 	void written(const Name &range, NodeStorage &store);
 
 	// ---- what it holds at most, as a node's budget counts it (Node::held_most)
-	// Of what it pulls, the ranges on their way and those come and not yet written (lacked): of as many nodes at once
-	// as its link down takes (Link::givers_at_once), and unwritten_most - 1 more; each a range's bytes and what a
+	// Of what it pulls, the ranges on their way and those come and not yet written (lacked): of_each of as many nodes at
+	// once as its link down takes (Link::givers_at_once), and unwritten_most - 1 more; each a range's bytes and what a
 	// value held costs, whether its pieces gather them as they come (WeightsExchange::in) or they wait for the storage
 	// (NodeStorage::range_write); and which are written, a bit a range of the largest whole it may pull
 	static uint64_t held_most(const Terms &t);

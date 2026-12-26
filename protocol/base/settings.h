@@ -56,7 +56,7 @@ struct Settings {
 	int order_asked = 4;		// a node takes the coordinator's role over once it heard this many before it in the order
 	int requests_at_once = 1;	// the lanes: how many requests the nodes compute at once, each with memory of its own
 	int requesters_heard = 16;	// a node keeps what this many requesters said at most: one more is heard again later
-	int range_kb = 1024;		// a shard's weights go in ranges of this many KiB
+	int range_kb = 512;		// a shard's weights go in ranges of this many KiB: what a storage does at once for one that asks
 	int verify = 0;			// a node makes all it keeps from one settling to the next anew each time, and stops the process if what it kept is other: for the checks, at the cost of the work kept things save (0: it does not)
 };
 
@@ -130,7 +130,7 @@ struct ModelShape {
 struct Terms {
 	int lanes = 1;			// how many requests the nodes compute at once
 	int n_ctx = 2048;		// positions a node's KV cache holds: a longer request is not taken
-	uint64_t range_bytes = 1024 * 1024;	// a shard's weights go in ranges of this many bytes
+	uint64_t range_bytes = 512 * 1024;	// a shard's weights go in ranges of this many bytes
 	int order_asked = 4;		// a node takes the coordinator's role over once it heard this many before it in the order
 	int requesters_heard = 16;	// a node keeps what this many requesters said at most
 	Link link;			// the link's profile: what all go by where all must judge alike (whether an all-reduce

@@ -5,7 +5,7 @@
 namespace protocol {
 
 // The ranges of shards' weights and of stages' tables asked of it, read of its storage a few at once (Reads): what is only
-// one more copy for who asks has a place of its own, and is read when no other waits to be, so that it keeps no range
+// one more copy for who asks has a room of its own, and is read when no other waits to be, so that it keeps no range
 // from being read for those on its shard while its pieces wait behind all else on the link up
 void WeightsExchange::read(uint64_t now)
 {
@@ -27,13 +27,13 @@ void WeightsExchange::say_wants(const Sources &src, const std::vector<Peers::Cha
 		for (int32_t x : src.candidates(Want{ any }, reading()))
 			storing += src.known(x, any, reading()).maker != Maker::no;
 		const bool copy = one_more_copy();
-		const int at_once = std::clamp(storing, 2, terms.link.givers_at_once());
-		for (const Name &n : res.lacked(at_once))
+		const int givers = std::clamp(storing, 1, terms.link.givers_at_once());
+		for (const Name &n : res.lacked(givers * Residence::of_each))
 			if (!copy || !pressed || in.asked.count(n)) {
 				ranges.push_back(Want{ n });
 				ranges.back().of = copy ? Class::spare : Class::bulk;
 			}
-		res.pulled->places = copy ? 0 : std::min(at_once, res.pulled->to_come());
+		res.pulled->places = copy ? 0 : std::min(givers, res.pulled->to_come());
 	}
 	in.say(ranges);
 }

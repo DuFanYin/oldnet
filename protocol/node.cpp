@@ -16,7 +16,7 @@ namespace protocol {
 
 Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
 	: layout(l), terms(terms_of(s, m)), switches(switches_of(s)), times(timing_of(s, l.P, terms)), group(group_identity(l, terms, times)), verify(s.verify != 0), id(id), net(n), cmp(c), store(st), graph(l, terms),
-	  peers(id, l, terms, times, graph), up(times, terms.link, switches.parity), sender(id, group, peers.ev, peers.roster, up, net, self_, now, counts_.datagrams_out, counts_.bytes_out), res(l, terms, id), weights(res, graph, terms, times, store),
+	  peers(id, l, terms, times, graph), up(times, terms.link, switches.parity, terms.range_bytes), sender(id, group, peers.ev, peers.roster, up, net, self_, now, counts_.datagrams_out, counts_.bytes_out), res(l, terms, id), weights(res, graph, terms, times, store),
 	  logs_exchange(logs, graph, terms, times, store),
 	  host_{ id, layout, terms, switches, times, verify, graph, res, cmp, store, net, run_counter, version_counter, counts_.steps_held_back, logs, lanes_ }, exchanges_((size_t)terms.lanes)
 {

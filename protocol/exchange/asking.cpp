@@ -191,7 +191,7 @@ void Asking::ask(Owner &owner)
 			look_on(0, times.window(peers.ev.link(x)));
 			continue;
 		}
-		a.of = w.of;
+		f.asks(a, x, w.of);
 		// the window from the first piece missing; of it, the pieces missing only (those that came after a lost one stay)
 		const uint32_t window = times.window(peers.ev.link(x));
 		uint32_t off = 0;
@@ -201,7 +201,6 @@ void Asking::ask(Owner &owner)
 				gaps.push_back(Ask{ name, at, len, false, w.of });
 		if (gaps.empty())
 			gaps.push_back(Ask{ name, off, window, false, w.of });
-		a.to = x;
 		a.off = off;
 		a.len = window;
 		for (const Ask &g : gaps)

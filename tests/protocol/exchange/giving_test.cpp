@@ -64,10 +64,10 @@ struct OneOwner {
 	const Link link;
 	Evidence ev;
 	Net net;
-	Uplink up{ times, link, false };
+	Uplink up;
 	Giver o;
 	uint64_t now = s_ns(1);
-	explicit OneOwner(const Give::Most &most, size_t longest = 100 * P) : ev(times, link, 50, 1), o(most, longest) {}
+	explicit OneOwner(const Give::Most &most, size_t longest = 100 * P) : ev(times, link, 50, 1), up(times, link, false, longest), o(most, longest) {}
 	Giving giving() { return Giving{ 0, layout, switches, times, true, ev, up, net, now }; }
 	Answer asks(int32_t x, const Name &n, Class of = Class::step) { return giving().answer(o, Ask{ n, 0, 0, false, of }, x, 0); }
 	// what was to be read is, what is held is given, and what the link takes by the next tick leaves: whom each piece of
@@ -189,4 +189,66 @@ TEST(giving_says_it_reads)
 	a.goes_on(has);
 	const Answer read = a.asks(2, two, Class::bulk);	// (one is read: its pieces wait before two's)
 	CHECK(read.held && !read.reading && read.ahead > 0, std::format("{} {} {}", read.held, read.reading, read.ahead));
+}
+
+// Two nodes each pull four ranges of a shard of the one that holds them, one after another, a window at a time; two ranges
+// are read at once at most, each held a while after it left. The link up is never without something to send from the first
+// piece to the last: while a range leaves whole, the one before it goes from memory and the next is read
+TEST(giving_reads_the_next_value_while_one_leaves)
+{
+	const Timing times;
+	const uint32_t window = pieces_of(times.window({})) * P, range = 4 * window;
+	OneOwner a({ 10, 0 }, range);
+	struct Puller {
+		std::vector<Name> wants;
+		uint32_t got = 0, asked = 0;	// of the first of them
+		uint64_t last = 0;		// when it was asked for last, or a piece of it came
+	};
+	std::map<int32_t, Puller> pullers;
+	for (int32_t k = 0; k < 8; k++) {
+		const Name n = weights_name(0, k);
+		a.o.in_storage[n] = range;
+		pullers[1 + k % 2].wants.push_back(n);
+	}
+	std::vector<std::pair<uint64_t, Name>> reads;	// what is being read, and when it comes: 100 ms after it was to be
+	uint64_t began = 0, idle = 0;
+	std::vector<int32_t> whole;	// who had a range whole, one after another
+	for (const uint64_t until = a.now + s_ns(10); a.now < until && whole.size() < 8; a.now += ms_ns(1)) {
+		for (auto &[x, w] : pullers)
+			if (!w.wants.empty() && ((w.asked < range && w.got + window / 2 >= w.asked) || a.now - w.last >= a.times.ask_again(a.link))) {
+				a.giving().answer(a.o, Ask{ w.wants[0], w.got, window, false, Class::bulk }, x, 0);
+				w.asked = std::min(w.got + window, range);
+				w.last = a.now;
+			}
+		while (!reads.empty() && reads[0].first <= a.now) {
+			a.o.reads.came(reads[0].second, std::make_shared<const std::vector<char>>(range, 'w'), a.now);
+			reads.erase(reads.begin());
+		}
+		a.giving().kept(a.o, a.o.reads.take_came());
+		if (began != 0 && a.up.free_at() < a.now)
+			idle += ms_ns(1);
+		a.up.drain(
+			a.now, a.times.tick, [](int32_t) { return false; },
+			[&](int32_t to, Piece &&p, bool) -> uint64_t {
+				a.up.sent(p.bytes.size(), a.now);
+				Puller &w = pullers.at(to);
+				CHECK(!w.wants.empty() && p.name == w.wants[0]);
+				began = began ? began : a.now;
+				w.last = a.now;
+				if ((w.got += (uint32_t)p.bytes.size()) == range) {
+					whole.push_back(to);
+					w.wants.erase(w.wants.begin());
+					w.got = w.asked = 0;
+				}
+				return 0;
+			});
+		if (a.now % a.times.tick == 0)
+			a.up.forget(a.now, a.times.timeout);
+		a.o.reads.next(a.now, a.times, a.link, [&](const Name &n, Class) {
+			reads.emplace_back(a.now + ms_ns(100), n);
+			return true;
+		});
+	}
+	CHECK(whole == (std::vector<int32_t>{ 1, 2, 1, 2, 1, 2, 1, 2 }), std::format("{} whole", whole.size()));
+	CHECK(idle <= ms_ns(5), std::format("the link had nothing to send for {} ms", idle / 1000000));
 }

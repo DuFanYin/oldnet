@@ -2,45 +2,70 @@
 
 namespace protocol {
 
-uint32_t Uplink::give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t echo, uint64_t at, const Link &asker, Class of, Place *kept)
+Uplink::Place &Uplink::place(int32_t to, const Ask &a, Class of, uint64_t size, uint64_t at)
+{
+	const auto [it, anew] = places.try_emplace({ to, a.name });
+	Place &p = it->second;
+	if (anew)
+		p.gone = a.off;
+	if (anew || p.of != of) {
+		Line &from = line(p.of), &l = line(of);
+		const uint64_t turn = l.next_turn++;
+		if (p.waits > 0)
+			for (auto q = queued.lower_bound({ to, a.name, 0 }); q != queued.end() && std::get<0>(q->first) == to && std::get<1>(q->first) == a.name; ++q) {
+				auto w = from.waits.extract({ p.turn, q->second });
+				w.key() = { turn, q->second = ++l.given };
+				l.waits.insert(std::move(w));
+			}
+		if (!anew)
+			from.owed.erase({ p.turn, 0 });
+		p.of = of;
+		p.turn = turn;
+	}
+	p.size = size;
+	p.used = std::max(p.used, at);
+	return p;
+}
+
+uint32_t Uplink::give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t echo, uint64_t at, const Link &asker, Class of)
 {
 	const auto g = gave.find({ to, a.name });
 	const uint64_t crossing = times.crossing(asker);
+	Place &p = place(to, a, of, std::max<uint64_t>(bytes->size(), 1), at);
+	p.reads = false;
+	owes(p);
+	Line &l = line(of);
 	uint32_t before = UINT32_MAX;
 	for (uint32_t off : pieces_asked(a, (uint32_t)bytes->size(), times.window(asker))) {
 		if (g != gave.end() && on_its_way(g->second, off, echo, at, crossing)) {
 			before = 0;
 			continue;
 		}
-		const auto [it, anew] = queued.try_emplace({ to, a.name, off });
-		Where &w = it->second;
-		if (anew || w.of > of) {
-			Queued q{ to, a.name, off, bytes, 0 };
-			const uint32_t size = size_of(q);
-			if (!anew)
-				line(w.of).waits.erase(w.at);
-			if (kept && size <= kept->bytes) {
-				w = Where{ of, kept->at };
-				kept->at += size;
-				kept->bytes -= size;
-				line(of).waits.emplace(w.at, std::move(q));
-			} else
-				w = Where{ of, put(line(of), std::move(q)) };
+		if (const auto [it, anew] = queued.try_emplace({ to, a.name, off }); anew) {
+			l.waits.emplace(Key{ p.turn, it->second = ++l.given }, Queued{ to, a.name, off, bytes, 0 });
+			p.waits++;
 		}
-		before = std::min(before, ahead(w.of, w.at));
+		before = std::min(before, ahead(l, p.turn));
 	}
 	return before;
 }
 
-void Uplink::run_on(const Queued &q, Line &l)
+void Uplink::run_on(const Queued &q, Line &l, const Key &at)
 {
+	const auto put = [&](const Run &r) {
+		Queued parity{ q.to, q.name, r.off, q.bytes, r.count };
+		const bool step = &l == &lines[(size_t)Class::step];
+		const Key behind{ step && !l.waits.empty() ? l.waits.rbegin()->first.first : at.first, ++l.given };
+		l.owed[behind].bytes = size_of(parity);
+		l.waits.emplace(behind, std::move(parity));
+	};
 	Run &r = runs.try_emplace({ q.to, q.name }, Run{ q.off, 0 }).first->second;
 	if (r.off + r.count * piece_bytes != q.off) {	// it follows another piece than the run's last: that run ends, one begins
-		put(l, Queued{ q.to, q.name, r.off, q.bytes, r.count });
+		put(r);
 		r = Run{ q.off, 0 };
 	}
 	if (++r.count == run_most || !queued.contains({ q.to, q.name, q.off + piece_bytes })) {
-		put(l, Queued{ q.to, q.name, r.off, q.bytes, r.count });
+		put(r);
 		runs.erase({ q.to, q.name });
 	}
 }
@@ -51,6 +76,8 @@ void Uplink::forget(uint64_t now, uint64_t after)
 		std::erase_if(g->second, [&](const auto &kv) { return now > kv.second.left + after; });
 		g = g->second.empty() ? gave.erase(g) : std::next(g);
 	}
+	for (auto p = places.begin(); p != places.end();)
+		p = p->second.waits == 0 && now > p->second.used + times.said_still(link) ? go(p) : std::next(p);
 }
 
 }	// namespace protocol

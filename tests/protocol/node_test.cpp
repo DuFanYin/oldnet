@@ -379,7 +379,8 @@ TEST(node_replays_its_log)
 // node 2 asks it, and no node of stage 0, for what each of the first five steps takes alike (what stage 0 hands on, the
 // sum of its handoff, the head's sum): as many steps as its link down takes links up at once, and no step more. What
 // comes is put to its log; while that is not written no step more is asked for, and once it is the next five are,
-// through the step node 7 said: node 3 says the same by then, and each step's is asked of one of the two, in turn.
+// through the step node 7 said: node 3 says the same by then, and each value is asked of one of the two, the one that is
+// asked for fewer at the time.
 // Both say their logs are put through step 6 since (as nodes whose storage was emptied say less): within a poll period
 // the steps past it are asked for no more
 TEST(node_fills_its_log_of_its_stage)
@@ -427,14 +428,14 @@ TEST(node_fills_its_log_of_its_stage)
 	for (const auto &[id, n] : o.storage.logged)
 		o.node.input(o.t, Stored::log_written(id, n));
 	o.node.input(o.t += o.node.tick_ns(), Due{});
-	std::set<int> of;	// the nodes the next five steps' are asked of
-	for (int32_t i = 5; i < 10; i++) {
-		const int x = o.net.asked(7, takes(i).front()) ? 7 : 3;
-		of.insert(x);
-		for (const Name &n : takes(i))
+	std::map<int, int> of;	// so many of the next five steps' are asked of each
+	for (int32_t i = 5; i < 10; i++)
+		for (const Name &n : takes(i)) {
+			const int x = o.net.asked(7, n) ? 7 : 3;
+			of[x]++;
 			CHECK(o.net.asked(x, n) && !o.net.asked(10 - x, n), n.str());
-	}
-	CHECK(of == (std::set<int>{ 3, 7 }));
+		}
+	CHECK(of[3] + of[7] == 15 && std::abs(of[3] - of[7]) == 1);
 	CHECK(!o.net.asked(7, handed_name(a, 0, 10)) && !o.net.asked(3, handed_name(a, 0, 10)) && o.node.record(0).cache == NONE);
 	says(7, 6);
 	says(3, 6);
@@ -510,10 +511,11 @@ TEST(node_fills_no_more_than_its_storage_takes)
 }
 
 // What comes by its link down for no step that waits takes five places in all: its shard's weights first, then its log,
-// then what is one more copy. Node 2, alone on its shard (node 6 is gone), whose storage holds nothing; its shard's weights are four ranges, two on their way (two
-// nodes at least are asked), and it asks for three steps of its log: the same three while two ranges have come and its
-// storage has written neither, though it asks for one of the two left only. Its weights in its storage, it is to pull the other
-// shard the layout has it hold: it fills five steps, and asks for no range of that shard until its log is filled
+// then what is one more copy. Node 2, alone on its shard (node 6 is gone), whose storage holds nothing; its shard's weights
+// are four ranges, two of them on their way of the one node that holds them, whose link up takes a place, and it asks for
+// four steps of its log: the same four while two ranges have come and its storage has written neither, though it asks for
+// one of the two left only. Its weights in its storage, it is to pull the other shard the layout has it hold: it fills five
+// steps, and asks for no range of that shard until its log is filled
 TEST(node_fills_its_log_with_what_its_weights_leave_of_its_link)
 {
 	Settings set;
@@ -559,7 +561,7 @@ TEST(node_fills_its_log_with_what_its_weights_leave_of_its_link)
 	const auto steps = [&] { return asked([](const Name &n) { return n.kind == Kind::handed; }).size(); };
 	const auto ranges = [&](int q) { return asked([&](const Name &n) { return n.kind == Kind::weights && n.at == q; }).size(); };
 	says(9);
-	CHECK(ranges(2) == 2 && steps() == 3, std::format("{} ranges, {} steps", ranges(2), steps()));
+	CHECK(ranges(2) == 2 && steps() == 4, std::format("{} ranges, {} steps", ranges(2), steps()));
 	const auto comes = [&](int32_t r) {	// a range of its shard's weights, in its two pieces
 		const std::vector<char> bytes(1024, 'w');
 		for (uint32_t off : { 0u, piece_bytes }) {
@@ -570,7 +572,7 @@ TEST(node_fills_its_log_with_what_its_weights_leave_of_its_link)
 	};
 	comes(0);
 	comes(1);
-	CHECK(ranges(2) == 1 && steps() == 3, std::format("{} ranges, {} steps", ranges(2), steps()));
+	CHECK(ranges(2) == 1 && steps() == 4, std::format("{} ranges, {} steps", ranges(2), steps()));
 	for (int32_t r = 0; r < 4; r++) {
 		comes(r);
 		o.node.input(o.t, Stored::range_written(weights_name(2, r)));
@@ -851,7 +853,7 @@ TEST(node_answers_what_it_holds)
 	CHECK(answers({ in, other }) == (std::vector<Answer>{ Answer{ in, true, 0 }, Answer{ other } }));
 }
 
-// However many nodes ask at once for what its log holds, a node reads two values at a time, the first asked first, and the
+// However many nodes ask at once for what its log holds, a node reads three values at a time, the first asked first, and the
 // askers hear that it reads: what it holds in memory for others does not grow with them. Three nodes ask for the same
 // three values and one for a fourth; each value is read once, and given to every node that asked for it
 TEST(node_reads_a_few_of_its_logs_at_once)
@@ -910,7 +912,7 @@ TEST(node_reads_a_few_of_its_logs_at_once)
 			reads.push_back(n);
 		return reads;
 	};
-	CHECK(were_read() == (std::vector<Name>{ held[2], held[0] }));
+	CHECK(were_read() == (std::vector<Name>{ held[2], held[0], held[1] }));
 	o.net.sent.clear();
 	for (size_t k = 0; k < o.storage.log_reads.size() && k < 10; k++)
 		o.node.input(o.t, Stored::log_read(log, o.storage.log_reads[k].second, true, handed(11, 'a')));
@@ -1477,7 +1479,7 @@ TEST(coordinator_holds_the_last_tables_of_a_stage)
 namespace {
 
 // Three stages of a shard each, each reading tables, seven nodes, a block of all three: node 2's storage holds its
-// shard's weights, of three ranges, and every stage's tables (and pulls the other shards'). Nodes 0 and 5 ask it, on shards 0 and 2 as
+// shard's weights, of four ranges, and every stage's tables (and pulls the other shards'). Nodes 0 and 5 ask it, on shards 0 and 2 as
 // they say: what node 0 asks of shard 2's weights or of any tables is only one more copy, what node 5 asks of shard 2's
 // weights its steps need
 struct AskedNode {
@@ -1487,7 +1489,7 @@ struct AskedNode {
 		l.table_stages = { 0, 1, 2 };
 		return l;
 	}
-	OneNode o{ reading_tables(), 2, {}, false, {}, 3 * Terms{}.range_bytes };
+	OneNode o{ reading_tables(), 2, {}, false, {}, 4 * Terms{}.range_bytes };
 
 	// range r of shard 2's weights, and an ask for it: of a node on that shard, or as one more copy
 	static Name range(int32_t r) { return weights_name(2, r); }
@@ -1553,45 +1555,50 @@ TEST(node_gives_a_shard_to_those_on_it_first)
 	CHECK(to.front() == 5);
 }
 
-// ... and reads as many ranges at once for them as if it read none for one more copy, which has a place of its own: node 0
-// asks for two stages' tables, one of them read, the other waiting for that place; then node 5 for all of shard 2's
-// weights, two ranges read at once. The third is read once one of them is given and what may be lost of it asked for again,
-// whichever node asks on for one more copy of it
+// ... and reads as many ranges at once for them as if it read none for one more copy, which has a room of its own: node 0
+// asks for three stages' tables, which are read, and for a range of shard 2's weights, which waits for that room; then node
+// 5 for all of shard 2's weights, three ranges read at once. The fourth is read once one of them is given and what may be
+// lost of it asked for again, whichever node asks on for one more copy of it
 TEST(node_reads_a_shard_for_those_on_it_first)
 {
 	AskedNode a;
 	CHECK(a.believes_both());
-	const Name t = tables_name(0, 0), u = tables_name(1, 0);
-	a.says(0, { a.asks(t), a.asks(u) });
-	CHECK(a.o.storage.reads == (std::vector<Name>{ t }));
-	const auto five = [&] { a.says(5, { a.asks(a.range(0), Class::bulk), a.asks(a.range(1), Class::bulk), a.asks(a.range(2), Class::bulk) }); };
+	const Name t = tables_name(0, 0), u = tables_name(1, 0), v = tables_name(2, 0);
+	a.says(0, { a.asks(t), a.asks(u), a.asks(v), a.asks(a.range(3)) });
+	CHECK(a.o.storage.reads == (std::vector<Name>{ t, u, v }));
+	const auto five = [&] {
+		std::vector<Ask> all;
+		for (int32_t r = 0; r < 4; r++)
+			all.push_back(a.asks(a.range(r), Class::bulk));
+		a.says(5, all);
+	};
 	five();
-	CHECK(a.o.storage.reads == (std::vector<Name>{ t, a.range(0), a.range(1) }), std::format("{} reads", a.o.storage.reads.size()));
+	CHECK(a.o.storage.reads == (std::vector<Name>{ t, u, v, a.range(0), a.range(1), a.range(2) }), std::format("{} reads", a.o.storage.reads.size()));
 	a.says(0, { a.asks(a.range(0)) });
-	CHECK(a.o.storage.reads.size() == 3);
+	CHECK(a.o.storage.reads.size() == 6);
 	a.read(a.range(0));
 	a.o.node.input(a.o.t += ms_ns(2 * a.o.set.ask_again_ms), Due{});
-	CHECK(a.o.storage.reads.size() == 3);
+	CHECK(a.o.storage.reads.size() == 6);
 	five();
 	a.o.node.input(a.o.t += ms_ns(2 * a.o.set.ask_again_ms), Due{});
 	a.o.node.input(a.o.t += ms_ns(2 * a.o.set.tick_ms), Due{});
-	CHECK(a.o.storage.reads == (std::vector<Name>{ t, a.range(0), a.range(1), a.range(2) }), std::format("{} reads", a.o.storage.reads.size()));
+	CHECK(a.o.storage.reads == (std::vector<Name>{ t, u, v, a.range(0), a.range(1), a.range(2), a.range(3) }), std::format("{} reads", a.o.storage.reads.size()));
 }
 
 // ... and what waited to be read as one more copy is read at once when one on that shard asks for it too: node 0 asks
-// for a stage's tables (read, the one more copy read at a time), then for shard 2's weights as well (waiting behind it);
-// node 5 asks for them
+// for three stages' tables (read, as many as are at a time as one more copy), then for shard 2's weights as well (waiting
+// behind them); node 5 asks for them
 TEST(node_reads_at_once_what_those_on_its_shard_ask_for_as_well)
 {
 	AskedNode a;
 	CHECK(a.believes_both());
-	const Name w = weights_name(2, 0), t = tables_name(0, 0);
-	a.says(0, { a.asks(t) });
-	CHECK(a.o.storage.reads == (std::vector<Name>{ t }));
-	a.says(0, { a.asks(t), a.asks(w) });
-	CHECK(a.o.storage.reads == (std::vector<Name>{ t }));
+	const Name w = weights_name(2, 0), t = tables_name(0, 0), u = tables_name(1, 0), v = tables_name(2, 0);
+	a.says(0, { a.asks(t), a.asks(u), a.asks(v) });
+	CHECK(a.o.storage.reads == (std::vector<Name>{ t, u, v }));
+	a.says(0, { a.asks(t), a.asks(u), a.asks(v), a.asks(w) });
+	CHECK(a.o.storage.reads == (std::vector<Name>{ t, u, v }));
 	a.says(5, { a.asks(w, Class::bulk) });
-	CHECK(a.o.storage.reads == (std::vector<Name>{ t, w }));
+	CHECK(a.o.storage.reads == (std::vector<Name>{ t, u, v, w }));
 }
 
 // A datagram that names what is none of the layout's values is none of the group's: not heard, whatever else it says
@@ -1957,7 +1964,8 @@ TEST(node_passes_a_counterpart_that_never_answered)
 
 // A shard's ranges are asked at once of as many nodes as answer and hold them, and every node that may is asked whether it
 // is there as the shard begins to be pulled: node 0, whose storage is empty, asks nodes 2, 4, 6 and 8 of its shard; those
-// that answer are each asked for another range an answer's time after
+// that answer are asked for two ranges for each of them, none another's, an answer's time after; the one that was asked for
+// a range before it answered has one of them now, for what it gave nothing of went to another
 TEST(node_pulls_of_all_that_hold_a_shard)
 {
 	OneNode o(block_layout(2, 1, 11, 1), 0, {}, true, {}, 12 * Terms{}.range_bytes);
@@ -1982,7 +1990,7 @@ TEST(node_pulls_of_all_that_hold_a_shard)
 		CHECK(x == 4 || x == 6 || x == 8, std::format("{}", x));
 		at_once.insert(rs.begin(), rs.end());
 	}
-	CHECK(at_once == (std::set<int32_t>{ 0, 1, 2 }) && of.size() >= 2);
+	CHECK(at_once == (std::set<int32_t>{ 0, 1, 2, 3, 4, 5 }) && of.size() == 3 && of[4].size() == 1 && of[6].size() + of[8].size() == 5);
 }
 
 // The one node that holds a shard's weights says it holds them not (its storage emptied since): the turn is over at once,
@@ -2016,7 +2024,7 @@ TEST(node_begins_a_turn_an_answers_time_after)
 }
 
 // What is only one more copy begins no new range while more is wanted that comes down in bulk: node 2, whose storage is
-// to hold a shard's weights it is not on, asks for as many ranges at once as nodes hold them; once a node of its stage has
+// to hold a shard's weights it is not on, asks for two ranges at once of each node that holds them; once a node of its stage has
 // its log put further than its own steps ask for, it asks on for those and no other, though one of them came, until its
 // log is filled as far
 TEST(node_asks_for_one_more_copy_when_nothing_else_comes)
@@ -2071,17 +2079,17 @@ TEST(node_asks_for_one_more_copy_when_nothing_else_comes)
 	mate_says(EMPTY);
 	CHECK(ranges() == copies(0, 1));	// (the two on that shard not heard yet)
 	comes(0);
-	CHECK(ranges() == copies(1, 3));
+	CHECK(ranges() == copies(1, 6));
 	mate_says(3);
 	CHECK(o.net.asked(6, handed_name(a, 0, 3)));
 	comes(1);
-	CHECK(ranges() == copies(2, 3) && !log.empty());
+	CHECK(ranges() == copies(2, 6) && !log.empty());
 	for (const Name &n : std::set<Name>(log)) {
 		CHECK(n.step == 2 || n.step == 3);
 		o.piece(n, n.kind == Kind::handed ? handed(11, 'h') : std::vector<char>(4, 's'));
 	}
 	o.writes();
-	CHECK(ranges() == copies(2, 4) && log.empty());
+	CHECK(ranges() == copies(2, 7) && log.empty());
 }
 
 // The first copy of a shard's weights goes before the others: node 4, its storage emptied, on shard 0 with nodes 0, 2, 6 and
@@ -2398,9 +2406,9 @@ TEST(memory_bounds)
 	CHECK(values(l, more).kept == (steps + 5) * step.kept && values(l, more).flight == v.flight);
 	const RequestValues one = values(block_layout(2, 1, 4, 1), s);
 	CHECK(one.flight == 2 * 2 * 8 + 2 * (value_held + piece_bytes) && one.kept == steps * (8 * 2 * 200 + 4 + 6 * value_held));
-	// what it reads of its storage for others: three ranges of the weights (two, and one read as one more copy); of its
-	// logs, as many bytes as two for what a step waits for, and as two for what a log is filled with
-	const uint64_t reads = 7 * (1024 * 1024 + value_held);
+	// what it reads of its storage for others: six ranges of the weights (three of a first copy, three of one more); of its
+	// logs, as many bytes as three for what a step waits for, and as three for what a log is filled with
+	const uint64_t reads = 12 * (512 * 1024 + value_held);
 	CHECK(WeightsExchange::read_most(terms_of(s, {})) + LogsExchange::read_most(terms_of(s, {})) == reads);
 	// what it serves: that, the outbox's windows (its stage's others and the next stage's, a puller)
 	const uint64_t serving = serves(s);
@@ -2408,16 +2416,16 @@ TEST(memory_bounds)
 	Settings wide = s;
 	wide.up_mbit = 40;	// twice the link up: twice the window
 	CHECK(serves(wide) > serving + 5 * 64 * 1024);
-	// what it pulls: the ranges of five givers on their way (a link down five times the link up) and one more waiting
-	// to be written while one is (Residence::unwritten_most); a link down ten times the link up, five more
-	CHECK(held(l, s).pulled == 6 * (1024 * 1024 + value_held));
+	// what it pulls: two ranges of each of five givers on their way (a link down five times the link up) and one more
+	// waiting to be written while one is (Residence::unwritten_most); a link down ten times the link up, ten more
+	CHECK(held(l, s).pulled == 11 * (512 * 1024 + value_held));
 	Settings wider = s;
 	wider.down_mbit = 200;
-	CHECK(held(l, wider).pulled == 11 * (1024 * 1024 + value_held));
-	// ... and which of them are written, a bit a range of the largest whole: a stage's tables of 3 GiB, 3072 ranges
+	CHECK(held(l, wider).pulled == 21 * (512 * 1024 + value_held));
+	// ... and which of them are written, a bit a range of the largest whole: a stage's tables of 3 GiB, 6144 ranges
 	ModelShape big(1);
 	big.stages[0].tables_bytes = 3ull << 30;
-	CHECK(Residence::held_most(terms_of(s, big)) == 6 * (1024 * 1024 + value_held) + 3072 / 8);
+	CHECK(Residence::held_most(terms_of(s, big)) == 11 * (512 * 1024 + value_held) + 6144 / 8);
 	// two requests at once: each its values and what it serves; what the process reads of its storage for others, for both
 	Settings two = s;
 	two.requests_at_once = 2;

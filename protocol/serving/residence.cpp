@@ -94,7 +94,7 @@ uint64_t Residence::held_most(const Terms &t)
 	int32_t most = 0;	// the ranges of the largest whole it may pull: a shard's weights or a stage's tables
 	for (const auto &s : t.model.stages)
 		most = std::max({ most, t.ranges_of(s.shard_bytes), t.ranges_of(s.tables_bytes) });
-	return (uint64_t)(t.link.givers_at_once() + unwritten_most - 1) * (t.range_bytes + value_held) + ((uint64_t)most + 7) / 8;
+	return (uint64_t)(of_each * t.link.givers_at_once() + unwritten_most - 1) * (t.range_bytes + value_held) + ((uint64_t)most + 7) / 8;
 }
 
 }	// namespace protocol

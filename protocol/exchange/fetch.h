@@ -153,6 +153,17 @@ struct Fetch {
 	{
 		return std::any_of(asked.begin(), asked.end(), [&](const auto &kv) { return kv.second.to >= 0 && kv.second.of == of; });
 	}
+	// a is asked of x now, for what it is wanted for (of)
+	void asks(Asked &a, int32_t x, Class of)
+	{
+		counted(a, -1);
+		a.to = x;
+		a.of = of;
+		counted(a, 1);
+	}
+	// so many are asked of each node as of a class no step waits for (of those of which any is): what it gives this one
+	// behind a step's values
+	const std::map<int32_t, int> &in_bulk() const { return in_bulk_; }
 	// The turn through a's candidates is through with x: it is asked no more until the turn is over (Asking::ask); it
 	// gives again: it is not
 	static void pass(Asked &a, int32_t x)
@@ -184,6 +195,18 @@ private:
 	std::vector<std::pair<Name, std::vector<Asked::Place>>> came;	// whose value came whole since, and where it was wanted
 	void wanted_at(const Name &n, const Asked::Place &p);
 	void wanted_no_more_at(const Name &n, const Asked::Place &p);
+	std::map<int32_t, int> in_bulk_;	// counted as one is asked of another, and as it goes
+	void counted(const Asked &a, int by)
+	{
+		if (a.to >= 0 && a.of != Class::step && (in_bulk_[a.to] += by) == 0)
+			in_bulk_.erase(a.to);
+	}
+	void goes(std::map<Name, Asked>::iterator a)	// it is asked for no more
+	{
+		counted(a->second, -1);
+		by_when.erase(a->second.turn);
+		asked.erase(a);
+	}
 	std::list<Asked *> by_when;	// those asked: first those to be asked now, then by when each was last asked, the earliest first
 	// ... and gives it: a piece of the value came of it
 	static void gives(Asked &a, int32_t of)

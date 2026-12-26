@@ -1,7 +1,7 @@
 // Tests of a node's link up (protocol/transport/uplink.h): the pieces given leave in the order given, as many as the link takes
 // by the next tick, and each run of them is followed by its parity: a value's pieces that leave one after another,
-// each while the next waits, however many asks gave them. They leave class by class, each class in the order asked, and
-// what waits before a value of its class is said and only goes down.
+// each while the next waits, however many asks gave them. They leave class by class, in each class value by value in the
+// order asked, and what waits before a value of its class is said and only goes down.
 #include <cstdint>
 #include <format>
 #include <string>
@@ -16,6 +16,7 @@ namespace {
 
 const RequestId r1{ 9, 1 };
 const uint32_t P = piece_bytes;
+const uint64_t longest = 300 * P;	// a value still to be read is taken to be as long
 const Link nominal{ ms_ns(24), 20, 0.001 };	// the link's profile: a run of 91 pieces at most
 
 struct Left {
@@ -61,38 +62,42 @@ const uint64_t long_tick = ms_ns(1000);	// all that waits leaves
 
 // One ask's pieces, all leaving together: one run and its parity behind them; a value of one piece, the piece and the
 // piece again. Two values to two nodes, their pieces given one value after the other: each run's parity goes behind
-// what waited when the run's last piece left. Without the parity (Switches::parity), the pieces alone
+// what waited for a step when the run's last piece left; of values no step waits for, behind its own value's. Without the
+// parity (Switches::parity), the pieces alone
 TEST(uplink_parity_follows_a_run)
 {
 	const Timing times;
 	const Name a = handed_name(r1, 0, 0), b = handed_name(r1, 1, 0), one = request_name(r1);
 	const Uplink::Bytes four = value(3 * P + 100), single = value(40);
 	{
-		Uplink up(times, nominal,true);
+		Uplink up(times, nominal, true, longest);
 		up.give(3, Ask{ a, 0, 0 }, four, 0, 0, nominal, Class::step);
 		const std::vector<Left> left = leave(up, 0, long_tick);
 		CHECK(said(left, a, 3) == "0 1 2 3 0x4 ", said(left, a, 3));
 		CHECK(left.size() == 5 && left[4].piece == parity_at(a, *four, 0, 4));
 	}
 	{
-		Uplink up(times, nominal,true);
+		Uplink up(times, nominal, true, longest);
 		up.give(3, Ask{ one, 0, 0 }, single, 0, 0, nominal, Class::step);
 		const std::vector<Left> left = leave(up, 0, long_tick);
 		CHECK(said(left, one, 3) == "0 0x1 " && left.size() == 2 && left[1].piece.bytes == *single);
 	}
-	{
-		Uplink up(times, nominal,true);
-		up.give(3, Ask{ a, 0, 0 }, four, 0, 0, nominal, Class::step);
-		up.give(4, Ask{ b, 0, 0 }, four, 0, 0, nominal, Class::step);
-		const std::vector<Left> left = leave(up, 0, long_tick);
+	for (Class of : { Class::step, Class::bulk, Class::spare }) {
+		Uplink up(times, nominal, true, longest);
+		up.give(3, Ask{ a, 0, 0 }, four, 0, 0, nominal, of);
+		up.give(4, Ask{ b, 0, 0 }, four, 0, 0, nominal, of);
+		std::vector<Left> left;
+		for (uint64_t now = 0; now < long_tick; now += times.late)	// (what no step waits for leaves no further ahead)
+			for (const Left &l : leave(up, now, long_tick))
+				left.push_back(l);
 		CHECK(left.size() == 10);
 		std::string order;
 		for (const Left &l : left)
 			order += std::format("{}{} ", l.to, l.piece.parity ? "p" : "");
-		CHECK(order == "3 3 3 3 4 4 4 4 3p 4p ", order);
+		CHECK(order == (of == Class::step ? "3 3 3 3 4 4 4 4 3p 4p " : "3 3 3 3 3p 4 4 4 4 4p "), order);
 	}
 	{
-		Uplink up(times, nominal,false);
+		Uplink up(times, nominal, false, longest);
 		up.give(3, Ask{ a, 0, 0 }, four, 0, 0, nominal, Class::step);
 		up.give(3, Ask{ one, 0, 0 }, single, 0, 0, nominal, Class::step);
 		const std::vector<Left> left = leave(up, 0, long_tick);
@@ -109,7 +114,7 @@ TEST(uplink_runs_go_on_over_asks)
 	const Name a = handed_name(r1, 0, 0);
 	const Uplink::Bytes big = value(200 * P);
 	CHECK(times.run(nominal) == 91);
-	Uplink up(times, nominal,true);
+	Uplink up(times, nominal, true, longest);
 	std::vector<Left> left;
 	auto more = [&](const std::vector<Left> &m) { left.insert(left.end(), m.begin(), m.end()); };
 	uint64_t now = 0;
@@ -134,7 +139,7 @@ TEST(uplink_runs_go_on_over_asks)
 		if (l.piece.parity)
 			CHECK(l.piece == parity_at(a, *big, l.piece.off, l.piece.parity));
 	// a stop: what was given left, then more is
-	Uplink stop(times, nominal,true);
+	Uplink stop(times, nominal, true, longest);
 	stop.give(3, Ask{ a, 0, 3 * P }, big, 0, 0, nominal, Class::step);
 	std::vector<Left> first = leave(stop, 0, long_tick);
 	stop.give(3, Ask{ a, 3 * P, 2 * P }, big, 0, ms_ns(2000), nominal, Class::step);
@@ -142,14 +147,14 @@ TEST(uplink_runs_go_on_over_asks)
 	CHECK(said(first, a, 3) == "0 1 2 0x3 " && said(second, a, 3) == "3 4 3x2 ", said(first, a, 3) + "| " + said(second, a, 3));
 	// a piece of the middle given behind later ones (asked again: it was lost), while a run is under way: the run ends
 	// where the value's order does, and the piece is a run of its own
-	Uplink again(times, nominal,true);
+	Uplink again(times, nominal, true, longest);
 	again.give(3, Ask{ a, 10 * P, 2 * P }, big, 0, 0, nominal, Class::step);
 	again.give(3, Ask{ a, 4 * P, P }, big, 0, 0, nominal, Class::step);
 	again.give(3, Ask{ a, 12 * P, 2 * P }, big, 0, 0, nominal, Class::step);
 	const std::vector<Left> mixed = leave(again, 0, long_tick);
 	CHECK(said(mixed, a, 3) == "10 11 4 12 13 10x2 4x1 12x2 ", said(mixed, a, 3));
 	// to one absent: its pieces are dropped, and nothing of a run of them follows
-	Uplink gone(times, nominal,true);
+	Uplink gone(times, nominal, true, longest);
 	gone.give(3, Ask{ a, 0, 2 * P }, big, 0, 0, nominal, Class::step);
 	gone.give(4, Ask{ a, 0, 2 * P }, big, 0, 0, nominal, Class::step);
 	const std::vector<Left> kept = leave(gone, 0, long_tick, 3);
@@ -167,7 +172,7 @@ TEST(uplink_bulk_waits_for_the_link)
 	const Name log = sum_name(r1, 1, 0, 16), part = part_name(r1, 0, 0, 3);
 	const Uplink::Bytes big = value(100 * P), small = value(2 * P);
 	const uint64_t piece = times.on_link(nominal, P + 100), tick = ms_ns(25);
-	Uplink up(times, nominal, false);
+	Uplink up(times, nominal, false, longest);
 	CHECK(up.wanted_at() == 0);
 	up.give(8, Ask{ log, 0, 100 * P }, big, 0, 0, nominal, Class::bulk);
 	std::vector<Left> left = leave(up, 0, tick);
@@ -203,7 +208,7 @@ TEST(uplink_one_more_copy_goes_last)
 	const Name part = part_name(r1, 0, 0, 3), weights = weights_name(2, 0);
 	const Uplink::Bytes big = value(20 * P), small = value(2 * P);
 	const uint64_t piece = times.on_link(nominal, P + 100);
-	Uplink up(times, nominal, false);
+	Uplink up(times, nominal, false, longest);
 	up.give(7, Ask{ weights, 0, 20 * P }, big, 0, 0, nominal, Class::spare);
 	CHECK(up.wanted_at() > 0);
 	up.give(8, Ask{ weights, 0, 2 * P }, big, 0, 0, nominal, Class::bulk);
@@ -225,18 +230,20 @@ TEST(uplink_one_more_copy_goes_last)
 }
 
 // Pieces that wait as one more copy for a node, asked for since as of a class before (the node is on that shard now), go
-// with those of that class, behind what waits there; asked for as one more copy again, they stay there
-TEST(uplink_moves_up_what_is_asked_for_as_of_a_class_before)
+// with those of that class, behind what waits there; asked for as one more copy again, with those, behind what waits there
+TEST(uplink_moves_what_is_asked_for_as_of_another_class)
 {
 	const Timing times;
 	const Name w = weights_name(2, 0);
 	const Uplink::Bytes two = value(2 * P);
-	Uplink up(times, nominal, false);
+	Uplink up(times, nominal, false, longest);
 	for (int32_t to : { 6, 7 })
 		up.give(to, Ask{ w, 0, 0 }, two, 0, 0, nominal, Class::spare);
 	up.give(8, Ask{ w, 0, 0 }, two, 0, 0, nominal, Class::bulk);
 	CHECK(up.give(7, Ask{ w, 0, 0 }, two, 0, 0, nominal, Class::bulk) == 2 * P);
+	CHECK(up.waiting(Class::bulk) == 4 * P && up.ahead(6, w) == 0);
 	CHECK(up.give(7, Ask{ w, 0, 0 }, two, 0, 0, nominal, Class::spare) == 2 * P);
+	CHECK(up.waiting(Class::bulk) == 2 * P);
 	CHECK(up.give(6, Ask{ w, 0, 0 }, two, 0, 0, nominal, Class::spare) == 0);
 	std::string order;
 	for (const Left &l : leave(up, 0, long_tick))
@@ -244,7 +251,7 @@ TEST(uplink_moves_up_what_is_asked_for_as_of_a_class_before)
 	for (uint64_t now = up.wanted_at(), k = 0; now != 0 && k < 100; now = up.wanted_at(), k++)
 		for (const Left &l : leave(up, now, long_tick))
 			order += std::format("{}:{} ", l.to, l.piece.off / P);
-	CHECK(order == "8:0 8:1 7:0 7:1 6:0 6:1 ", order);
+	CHECK(order == "8:0 8:1 6:0 6:1 7:0 7:1 ", order);
 }
 
 // What waits before a value (Uplink::give, ahead): the bytes of its class given before it that have not left. It goes down
@@ -256,57 +263,129 @@ TEST(uplink_says_what_waits_before_a_value)
 	const Timing times;
 	const Name a = handed_name(r1, 0, 1), b = handed_name(r1, 0, 2), c = handed_name(r1, 0, 3), log = sum_name(r1, 1, 0, 16);
 	const uint64_t piece = times.on_link(nominal, P + 100);
-	Uplink up(times, nominal, false);
+	Uplink up(times, nominal, false, longest);
 	CHECK(up.give(1, Ask{ a, 0, 0 }, value(3 * P), 0, 0, nominal, Class::step) == 0);
-	Uplink::Place read = up.keep(Class::step, nominal);	// (b, asked by node 2)
-	CHECK(up.ahead(read) == 3 * P);
-	const uint32_t window = pieces_of(times.window(nominal)) * P;
-	CHECK(up.give(3, Ask{ c, 0, 0 }, value(P + 10), 0, 0, nominal, Class::step) == 3 * P + window);
+	up.asked(2, Ask{ b, 0, 0 }, Class::step, 0);
+	CHECK(up.ahead(2, b) == 3 * P);
+	CHECK(up.give(3, Ask{ c, 0, 0 }, value(P + 10), 0, 0, nominal, Class::step) == 3 * P + longest);
 	CHECK(up.give(8, Ask{ log, 0, 0 }, value(2 * P), 0, 0, nominal, Class::bulk) == 0);
 	// two pieces leave; asked again, what waits keeps its place
 	CHECK(said(leave(up, 0, 2 * piece - 1), a, 1) == "0 1 ");
-	CHECK(up.ahead(read) == P && up.give(3, Ask{ c, 0, 0 }, value(P + 10), 0, 0, nominal, Class::step) == P + window);
+	CHECK(up.ahead(2, b) == P && up.give(3, Ask{ c, 0, 0 }, value(P + 10), 0, 0, nominal, Class::step) == P + longest);
 	CHECK(up.give(8, Ask{ log, 0, 0 }, value(2 * P), 0, 0, nominal, Class::bulk) == 0);
-	// b read: it leaves before c, asked for after it
-	CHECK(up.give(2, Ask{ b, 0, 0 }, value(2 * P), 0, 0, nominal, Class::step, &read) == P);
-	CHECK(read.bytes == window - 2 * P);
-	up.let_go(read);
+	// b read, it is as long as it is: it leaves before c, asked for after it
+	CHECK(up.give(2, Ask{ b, 0, 0 }, value(2 * P), 0, 0, nominal, Class::step) == P && up.ahead(3, c) == 3 * P);
 	std::string order;
 	for (const Left &l : leave(up, 0, long_tick))
 		order += std::format("{} ", l.to);
 	CHECK(order.starts_with("1 2 2 3 3 "), order);
 	// not read, the line goes on past it, and nothing waits before it; let go of, it is as if it had left
-	Uplink on(times, nominal, false);
+	Uplink on(times, nominal, false, longest);
 	on.give(1, Ask{ a, 0, 0 }, value(3 * P), 0, 0, nominal, Class::step);
-	const Uplink::Place kept = on.keep(Class::step, nominal), then = on.keep(Class::step, nominal);
+	for (int32_t to : { 2, 4 })
+		on.asked(to, Ask{ b, 0, 0 }, Class::step, 0);
 	on.give(3, Ask{ c, 0, 0 }, value(P + 10), 0, 0, nominal, Class::step);
-	CHECK(on.ahead(kept) == 3 * P && on.ahead(then) == 3 * P + window);
-	CHECK(leave(on, 0, long_tick).size() == 5 && on.ahead(kept) == 0 && on.ahead(then) == window);
-	on.let_go(kept);
-	CHECK(on.ahead(then) == 0);
-	// what a place kept has over what was given in it takes nothing off what waits before another's
-	Uplink over(times, nominal, false);
-	over.give(1, Ask{ a, 0, 0 }, value(3 * P), 0, 0, nominal, Class::step);
-	for (int32_t to : { 2, 3 }) {
-		Uplink::Place of = over.keep(Class::step, nominal);
-		CHECK(over.give(to, Ask{ b, 0, 0 }, value(P), 0, 0, nominal, Class::step, &of) == 3 * P + (to == 3 ? window : 0));
-		over.let_go(of);
-	}
-	CHECK(over.give(3, Ask{ b, 0, 0 }, value(P), 0, 0, nominal, Class::step) == 3 * P + window);
-	CHECK(said(leave(over, 0, 4 * piece - 1), b, 2) == "0 " && over.give(3, Ask{ b, 0, 0 }, value(P), 0, 0, nominal, Class::step) == 0);
+	CHECK(on.ahead(2, b) == 3 * P && on.ahead(4, b) == 3 * P + longest);
+	CHECK(leave(on, 0, long_tick).size() == 5 && on.ahead(2, b) == 0 && on.ahead(4, b) == longest);
+	on.let_go(2, b);
+	CHECK(on.ahead(4, b) == 0);
 	// what waits is of its class alone: a step's pieces go before a log's place, and are not counted in it
-	Uplink two(times, nominal, false);
-	const Uplink::Place place = two.keep(Class::bulk, nominal);
+	Uplink two(times, nominal, false, longest);
+	two.asked(8, Ask{ log, 0, 0 }, Class::bulk, 0);
 	two.give(1, Ask{ a, 0, 0 }, value(3 * P), 0, 0, nominal, Class::step);
-	CHECK(two.ahead(place) == 0 && two.waiting(Class::bulk) == window && two.waiting(Class::step) == 3 * P);
-	// what is next to leave of a class is to be read: the place kept first is before all that waits there
+	CHECK(two.ahead(8, log) == 0 && two.waiting(Class::bulk) == longest && two.waiting(Class::step) == 3 * P);
+	// what is next to leave of a class is to be read: the value asked for first is before all that waits there
 	CHECK(two.reads_next(Class::bulk) && !two.reads_next(Class::step));
 	two.give(2, Ask{ log, 0, 0 }, value(P), 0, 0, nominal, Class::bulk);
 	CHECK(two.reads_next(Class::bulk));
-	two.let_go(place);
-	const Uplink::Place last = two.keep(Class::bulk, nominal);
-	CHECK(!two.reads_next(Class::bulk));
-	two.let_go(last);
+	two.let_go(8, log);
+	two.asked(8, Ask{ log, 0, 0 }, Class::bulk, 0);
+	CHECK(!two.reads_next(Class::bulk) && two.ahead(8, log) == P);
+}
+
+// Two values of four windows each, asked for a window at a time, the next once half of one came: the one asked for first
+// leaves whole before the other, though the other's first window waited before its second was asked for. What waits before
+// the other only goes down. A piece of the first that was lost, asked for again, goes before the other's
+TEST(uplink_a_value_leaves_whole_before_the_next)
+{
+	const Timing times;
+	const uint32_t window = pieces_of(times.window(nominal)) * P;
+	const Name n[] = { weights_name(2, 0), weights_name(2, 1) };
+	const Uplink::Bytes whole = value(4 * window);
+	Uplink up(times, nominal, false, 4 * window);
+	uint32_t got[2] = {}, asked[2] = {};
+	const auto asks = [&](int k, uint64_t now) {
+		up.give(k, Ask{ n[k], got[k], window }, whole, 0, now, nominal, Class::bulk);
+		asked[k] = std::min(got[k] + window, 4 * window);
+	};
+	for (int k : { 0, 1 })
+		asks(k, 0);
+	uint32_t before = up.ahead(1, n[1]);
+	CHECK(before == 4 * window && up.waiting(Class::bulk) == 8 * window);
+	std::string order;	// whose pieces left, without repeats
+	size_t pieces = 0;
+	for (uint64_t now = 0; now < s_ns(5) && (got[0] < 4 * window || got[1] < 4 * window); now = std::max(up.wanted_at(), now + ms_ns(1))) {
+		for (const Left &l : leave(up, now, ms_ns(25))) {
+			if (order.empty() || order.back() != (char)('0' + l.to))
+				order += (char)('0' + l.to);
+			if (l.to == 0 && pieces++ == 10)	// lost
+				continue;
+			got[l.to] += (uint32_t)l.piece.bytes.size();
+		}
+		const uint32_t waits = up.ahead(1, n[1]);
+		CHECK(waits <= before);
+		before = waits;
+		for (int k : { 0, 1 })
+			if (asked[k] < 4 * window && got[k] + window / 2 >= asked[k])
+				asks(k, now);
+		if (got[0] == 4 * window - P && got[1] == 0) {	// all of the first but the one lost: asked for again
+			up.give(0, Ask{ n[0], 10 * P, P }, whole, 0, up.free_at() + times.crossing(nominal), nominal, Class::bulk);
+			const std::vector<Left> next = leave(up, up.free_at(), ms_ns(25));
+			CHECK(!next.empty() && next[0].to == 0 && next[0].piece.off == 10 * P);
+			got[0] += P;
+			for (const Left &l : next)
+				got[1] += l.to == 1 ? (uint32_t)l.piece.bytes.size() : 0;
+		}
+	}
+	CHECK(got[0] == 4 * window && got[1] == 4 * window && before == 0, std::format("{} {}", got[0], got[1]));
+}
+
+// While a value's next window is not asked for the next value leaves, and the link does not wait; asked for in time again,
+// it goes on before the other. Not asked for any more, its place goes once an ask that is wanted still would have been said
+// again, and what it had yet to be given waits before nothing
+TEST(uplink_a_value_asked_for_no_more_has_no_place)
+{
+	const Timing times;
+	const uint32_t window = pieces_of(times.window(nominal)) * P;
+	const Name n = weights_name(2, 0), m = weights_name(2, 1), k = weights_name(2, 2);
+	const Uplink::Bytes whole = value(4 * window);
+	const auto all_leaves = [&](Uplink &up, uint64_t &now) {
+		std::string order;
+		do {
+			now = std::max(up.wanted_at(), now);
+			for (const Left &l : leave(up, now, ms_ns(25)))
+				if (order.empty() || order.back() != (char)('0' + l.to))
+					order += (char)('0' + l.to);
+		} while (up.wanted_at() != 0);
+		return order;
+	};
+	Uplink up(times, nominal, false, 4 * window);
+	uint64_t now = 0;
+	up.give(1, Ask{ n, 0, window }, whole, 0, now, nominal, Class::bulk);
+	up.give(2, Ask{ m, 0, window }, whole, 0, now, nominal, Class::bulk);
+	up.asked(3, Ask{ k, 0, window }, Class::bulk, now);
+	CHECK(all_leaves(up, now) == "12" && up.ahead(3, k) == 6 * window);
+	up.give(2, Ask{ m, window, window }, whole, 0, now, nominal, Class::bulk);
+	up.give(1, Ask{ n, window, window }, whole, 0, now, nominal, Class::bulk);
+	CHECK(all_leaves(up, now) == "12" && up.ahead(3, k) == 4 * window);
+	up.asked(3, Ask{ k, 0, window }, Class::bulk, now);
+	up.forget(now, times.timeout);
+	CHECK(up.ahead(3, k) == 4 * window && up.ahead(2, m) == 2 * window);
+	now = up.free_at() + times.said_still(nominal) + 1;
+	up.give(2, Ask{ m, 2 * window, window }, whole, 0, now, nominal, Class::bulk);
+	up.asked(3, Ask{ k, 0, window }, Class::bulk, now);
+	up.forget(now, times.timeout);
+	CHECK(up.ahead(3, k) == 2 * window && up.ahead(2, m) == 0);
 }
 
 // A piece asked again less than two trips after it left crossed its ask, and is not given again: a step's, if the ask
@@ -317,7 +396,7 @@ TEST(uplink_gives_no_piece_again_that_crossed_its_ask)
 	const Timing times;
 	const Name part = part_name(r1, 0, 0, 3), log = sum_name(r1, 1, 0, 16);
 	const Uplink::Bytes one = value(P);
-	Uplink up(times, nominal, false);
+	Uplink up(times, nominal, false, longest);
 	up.give(3, Ask{ part, 0, 0 }, one, 0, 0, nominal, Class::step);
 	up.give(8, Ask{ log, 0, 0 }, one, 0, 0, nominal, Class::bulk);
 	CHECK(leave(up, 0, long_tick).size() == 2);	// (the step's with stamp 1, the log's with none)

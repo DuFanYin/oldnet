@@ -36,7 +36,7 @@ struct Giving {
 	// an ask of `from`, in a datagram of this echo: what is said of the value to it
 	Answer answer(Owner &o, const Ask &a, int32_t from, uint64_t echo) const;
 	void make_for(Owner &o, const Name &n, int32_t from, Class of) const;
-	void over(Owner &o) const;	// the owner is no more: the places its asks kept have on the link up go with them
+	void over(Owner &o) const;	// the owner is no more: the places on the link up of what its asks kept are for go with them
 	// The asks kept (Settings::asks_kept), looked at: held_changed, the names whose being held changed since the owner
 	// last settled. The askers of those dropped as what the owner makes no more: each is to be told so at once, by
 	// what the node says of itself
@@ -44,9 +44,8 @@ struct Giving {
 	void expire(Give &g, Values &v) const;
 
 private:
-	// a run of pieces asked is given, in the ask's place if it has one (at: when the ask came)
-	uint32_t give(Owner &o, int32_t to, const Ask &a, const Values::Bytes &b, uint64_t echo, uint64_t at, Class of, Uplink::Place *place) const;
-	void let_go(Awaited &w) const;	// an ask kept has no place on the link up any more
+	// a run of pieces asked is given (at: when the ask came)
+	uint32_t give(Owner &o, int32_t to, const Ask &a, const Values::Bytes &b, uint64_t echo, uint64_t at, Class of) const;
 };
 
 }	// namespace protocol

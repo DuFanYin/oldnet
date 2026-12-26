@@ -3,6 +3,7 @@
 #include "protocol/exchange/sources.h"
 
 #include <algorithm>
+#include <climits>
 #include <cstdlib>
 #include <format>
 #include <map>
@@ -502,9 +503,11 @@ Asked::Known Sources::known(int32_t x, const Name &n, const Reading &rd) const
 // - the node that gives it: one that holds it by its own word or by a piece that came of it (Asked::from), if it is the
 //   one asked, so that a value comes of one node while that one gives; one whose record says it holds it (holds), a
 //   fact, of several as Evidence::classified has it (the one asked last, the asker's counterpart, by the asker's
-//   place); that node of its word, though not asked last. A word or a piece is a fact of the life it came in, and of a
-//   node that answers. No node that is only to make the value is among them, whatever it says: what a node will do is no
-//   reason to ask it before one that has the value, nor in place of looking for one;
+//   place; and for what no step waits for, wanted several at once, the one that is asked for the least of those now, of
+//   as many nodes at once as the link down takes links up: each gives one after another, and none has its link up idle
+//   while another has more to give); that node of its word, though not asked last. A word or a piece is a fact of the
+//   life it came in, and of a node that answers. No node that is only to make the value is among them, whatever it says:
+//   what a node will do is no reason to ask it before one that has the value, nor in place of looking for one;
 // - else the node an ask is left with (to_make), where asks are kept;
 // - else the next of them all, by its name: one of them may hold it and its record not say so. One that does not answer
 //   is passed over until an ask of it is due (Evidence::next_in_turn).
@@ -527,13 +530,26 @@ Whom Sources::pick(const Want &w, const Asked &a, const std::vector<Asked::Known
 		}
 		next.add(k.x, in_turn && (k.answers || k.silent || peers.ev.ask_due(k.x, now)));
 	}
-	if (const int32_t x = givers.take(turn).node; x >= 0)
+	std::map<int32_t, int> gives;	// what no step waits for: how many of those each node is asked for now
+	if (w.of != Class::step)
+		for (const Fetch *f : asks)
+			for (const auto &[x, n] : f->in_bulk())
+				gives[x] += n;
+	const bool enough = gives.size() >= (size_t)terms.link.givers_at_once();	// (none else is asked beside them, if one of them has it)
+	const auto take = [&](const Choice &c) {
+		return w.of == Class::step ? c.take(turn) : c.take(turn, [&](int32_t x) {
+			const auto g = gives.find(x);
+			return g != gives.end() ? g->second : enough ? INT_MAX : 0;
+		});
+	};
+	if (const int32_t x = take(givers).node; x >= 0)
 		return Whom{ x, true, false };
 	if (word)
 		return Whom{ a.from, true, false };
 	if (const int32_t x = makers.take(turn).node; x >= 0)
 		return Whom{ x, false, true };
 	return Whom{ next.take(), false, false };
+	if (const Classified c = take(makers); c.node >= 0)
 Whom Sources::whom_anew(const Want &w, Asked &a, const Reading &rd, uint32_t turn) const
 {
 	a.own = here.on_shard() ? graph.counterpart(w.name, here.shard, id) : -1;

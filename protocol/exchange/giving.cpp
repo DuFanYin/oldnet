@@ -23,47 +23,35 @@ namespace protocol {
 Answer Giving::answer(Owner &o, const Ask &a, int32_t from, uint64_t echo) const
 {
 	if (const Values::Bytes b = o.to_give(a.name, a.of)) {
-		const uint32_t ahead = give(o, from, a, b, echo, now, a.of, nullptr);
+		const uint32_t ahead = give(o, from, a, b, echo, now, a.of);
 		return ahead > 0 && up.reads_next(a.of) ? Answer{ a.name, true, 0, true } : Answer{ a.name, true, ahead };
 	}
 	if (!o.stores(a.name)) {
 		if (a.ready)
 			return Answer{ a.name };
 		make_for(o, a.name, from, a.of);
-		Awaited *w = switches.asks_kept && o.will_have(a.name) ? o.out.keep(a.name, from, { a.off, a.len }, now, echo, a.of, false) : nullptr;
-		if (w)
-			let_go(*w);	// (it was in the storage as it was asked before)
-		return Answer{ a.name, false, 0, false, w != nullptr };
+		up.let_go(from, a.name);	// (it was in the storage as it was asked before)
+		const bool kept = switches.asks_kept && o.will_have(a.name) && o.out.keep(a.name, from, { a.off, a.len }, now, echo, a.of, false);
+		return Answer{ a.name, false, 0, false, kept };
 	}
-	Awaited *w = o.out.keep(a.name, from, { a.off, a.len }, now, echo, a.of, true);
-	if (!w)
+	if (!o.out.keep(a.name, from, { a.off, a.len }, now, echo, a.of, true))
 		return Answer{ a.name, true, std::max(up.waiting(a.of), 1u) };	// (to be gone from, if that goes down no more)
 	make_for(o, a.name, from, a.of);
-	if (w->place && w->place->of != a.of)	// (wanted for another thing now: at the end of that class's line)
-		let_go(*w);
-	if (!w->place)	// (said again, it keeps its place)
-		w->place = up.keep(a.of, ev.link(from));
-	return up.reads_next(w->place->of) ? Answer{ a.name, true, 0, true } : Answer{ a.name, true, up.ahead(*w->place) };
+	up.asked(from, a, a.of, now);
+	return up.reads_next(a.of) ? Answer{ a.name, true, 0, true } : Answer{ a.name, true, up.ahead(from, a.name) };
 }
 
-uint32_t Giving::give(Owner &o, int32_t to, const Ask &a, const Values::Bytes &b, uint64_t echo, uint64_t at, Class of, Uplink::Place *place) const
+uint32_t Giving::give(Owner &o, int32_t to, const Ask &a, const Values::Bytes &b, uint64_t echo, uint64_t at, Class of) const
 {
 	o.gave(a.name, of, now);
-	return up.give(to, a, b, echo, at, ev.link(to), of, place);
-}
-
-void Giving::let_go(Awaited &w) const
-{
-	if (w.place)
-		up.let_go(*w.place);
-	w.place.reset();
+	return up.give(to, a, b, echo, at, ev.link(to), of);
 }
 
 void Giving::over(Owner &o) const
 {
-	for (auto &[n, by] : o.out.awaited)
-		for (auto &[from, w] : by)
-			let_go(w);
+	for (const auto &[n, by] : o.out.awaited)
+		for (const auto &[from, w] : by)
+			up.let_go(from, n);
 }
 
 // what the owner reads of its storage for who asks is to be read (Owner::read_for); what it makes for it is a job of its:
@@ -140,12 +128,14 @@ std::set<int32_t> Giving::kept(Owner &o, const std::vector<Name> &held_changed) 
 				if (dry)
 					break;
 				Awaited &w = a->second;
-				if (b && !(w.place && now - w.at > times.said_still(ev.link(a->first))))
-					for (const Awaited::Run &r : w.runs)	// (its place with it; judged by when it came, however late it is given)
-						give(o, a->first, Ask{ n, r.off, r.len }, b, w.echo, w.at, w.of, w.place ? &*w.place : nullptr);
-				else if (!keep)
-					no_more.insert(a->first);
-				let_go(w);
+				if (b && !(w.stored && now - w.at > times.said_still(ev.link(a->first))))
+					for (const Awaited::Run &r : w.runs)	// (judged by when it came, however late it is given)
+						give(o, a->first, Ask{ n, r.off, r.len }, b, w.echo, w.at, w.of);
+				else {
+					up.let_go(a->first, n);
+					if (!keep)
+						no_more.insert(a->first);
+				}
 				g.kept[w.stored]--;
 				a = it->second.erase(a);
 			} else

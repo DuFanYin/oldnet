@@ -65,7 +65,7 @@ struct LogsExchange final : Owner {
 	}
 	// What it holds read for others at most (Reads): of what a step waits for, and of what a log is filled with. (A slice
 	// cut of one is held by its pieces that wait for the link up alone: Uplink::outbox_most)
-	static uint64_t read_most(const Terms &t) { return 2 * Reads::two * (t.range_bytes + value_held); }
+	static uint64_t read_most(const Terms &t) { return 2 * Reads::three * (t.range_bytes + value_held); }
 
 	bool asks() const override { return false; }
 	void say_wants(const Sources &, const std::vector<Peers::Changed> &) override {}

@@ -28,13 +28,13 @@ namespace protocol {
 class Reads {
 public:
 	using Bytes = Values::Bytes;
-	// longest: the bytes of the longest value it reads (a range of the weights; no value of a step is longer). As many
-	// bytes as two of the longest are read or held at once for a class, and as one of them for what is only one more
-	// copy. Two: while one leaves by the link up the next is read, so that neither the link nor the storage, whichever is
-	// the slower, waits for the other; of shorter values as many as take that room, for each is held a while after it left
-	static constexpr uint64_t two = 2;
+	// longest: the bytes of the longest value it reads (a range of the weights; a value of a step is about as long at most).
+	// As many bytes as three of the longest are read or held at once for a class: one leaves by the link up, the next is
+	// read and waits, and the one before is held for what was lost of it, so that neither the link nor the storage,
+	// whichever is the slower, waits for the other; of shorter values as many as take that room
+	static constexpr uint64_t three = 3;
 	explicit Reads(uint64_t longest) : longest(longest + value_held) {}
-	uint64_t most(Class c) const { return (c == Class::spare ? 1 : two) * longest; }
+	uint64_t most() const { return three * longest; }
 
 	// n is asked for as of this class, and not held for it: to be read in its turn, if it is not
 	void ask(const Name &n, Class of, uint64_t now)
@@ -60,7 +60,7 @@ public:
 	{
 		while (!turns.empty()) {
 			const Class of = turns.begin()->first.first;
-			if (taken[(size_t)of] + longest > most(of))
+			if (taken[(size_t)of] + longest > most())
 				return;
 			const Name n = turns.begin()->second;
 			const uint64_t asked = waiting.at({ of, n }).asked;

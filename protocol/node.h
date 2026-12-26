@@ -258,7 +258,9 @@ private:
 	Sources sources() const
 	{
 		const Here h = here();
-		return Sources{ id, layout, terms, switches, times, verify, graph, peers, net, h, h.now };
+		std::vector<const Fetch *> asks{ &weights.in };
+		request_owners([&](const Owner &o) { asks.push_back(&o.in); });
+		return Sources{ id, layout, terms, switches, times, verify, graph, peers, net, h, h.now, std::move(asks) };
 	}
 	Outside outside(const Lane &l) const { return exchange(l).outside(here()); }	// what the lane is given of the node, as it is now
 

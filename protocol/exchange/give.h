@@ -29,7 +29,7 @@ struct Job {
 // (read or made), or dropped three poll periods after it was last said (Timing::asks_kept_for) or once it makes it no
 // more: what the asker said last of the value, all of it (it asks for each run of pieces it lacks apart, in one
 // datagram), and when. Of what is in its storage, it has its place in its class's line on the link up from when it was
-// asked (Uplink::keep), and is given what is read only if it is said still (Timing::said_still): its asker says it as
+// asked (Uplink::asked), and is given what is read only if it is said still (Timing::said_still): its asker says it as
 // long as it goes by this node
 struct Awaited {
 	struct Run {
@@ -40,7 +40,6 @@ struct Awaited {
 	uint64_t echo = 0;	// the asker's echo in the ask
 	Class of = Class::step;	// what its asker wants it for (Ask::of)
 	bool stored = false;
-	std::optional<Uplink::Place> place;
 };
 // What others ask of it. What goes of it by time alone (a job or a value made, a timeout after it was last
 // asked for; an ask kept, three poll periods after it was last said) is looked for when the earliest of them may have gone, not each time: by a time none was used
@@ -84,7 +83,7 @@ struct Give {
 	// a job that waits to be made, or a value made, was last asked for at `at`
 	void used(uint64_t at) { used_since = std::min(used_since, at); }
 	// an ask is kept: of `from`, for a run of n's pieces, at `at` with this echo; beside the runs it asked in the same
-	// datagram, and in place of what it asked before, whose place on the link up stays. None: there is no room for one more
+	// datagram, and in place of what it asked before. None: there is no room for one more
 	Awaited *keep(const Name &n, int32_t from, Awaited::Run run, uint64_t at, uint64_t echo, Class of, bool stored)
 	{
 		Awaited *w = nullptr;
@@ -146,7 +145,7 @@ struct Give {
 	// ---- what a node holds for others at most, as its budget counts it (Node::held_most)
 	// The names an asker is given pieces of at once: of the steps its own next steps are (steps_asked_ahead), an input and
 	// the handoff's sum, and an all-reduce's part and its sum, each whole or a slice. And an ask kept: a name, by asker
-	// (awaited), its place and its runs
+	// (awaited), and its runs
 	static constexpr uint64_t names_a_step = 4, names_asked = steps_asked_ahead * names_a_step, awaited_held = 160;
 	static uint64_t awaited_most(const Most &m) { return (m.stored + m.to_make) * awaited_held; }
 	// The values made for those that ask, held while they are asked for (Values::Kept::asked), of a lane's request: the
