@@ -28,7 +28,7 @@ std::string Name::str() const
 
 namespace {
 
-constexpr uint32_t form = 22;	// the datagram's form: what it carries and how (of the group's identity)
+constexpr uint32_t form = 23;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
 	std::vector<char> out;
@@ -225,6 +225,9 @@ void get_stored(Reader &r, LaneRecord &c)
 	}
 }
 
+// what an answer says where one of a value held says the bytes before it: not held; not held, and its ask kept; being read
+constexpr uint32_t not_held = UINT32_MAX, not_held_kept = UINT32_MAX - 1, held_reading = UINT32_MAX - 2;
+
 void put_head(Writer &w, const Datagram &d, uint32_t group)
 {
 	w.put(group);
@@ -283,7 +286,7 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 	}
 	w.put(d.wish);
 	w.put(d.roster);
-	w.put((uint8_t)(d.asking | !d.entries.empty() << 1));
+	w.put((uint8_t)(d.asking | !d.entries.empty() << 1 | !d.answers.empty() << 2));
 	if (!d.entries.empty()) {
 		w.put((uint8_t)d.entries.size());
 		for (const Listing &e : d.entries)
@@ -293,7 +296,14 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 	for (const Ask &a : d.asks) {
 		w.put_name(a.name);
 		w.put(a.off);
-		w.put(a.len | (a.ready ? 1u << 31 : 0));
+		w.put(a.len | (uint32_t)a.of << 29 | (a.ready ? 1u << 31 : 0));
+	}
+	if (!d.answers.empty()) {
+		w.put((uint8_t)d.answers.size());
+		for (const Answer &s : d.answers) {
+			w.put_name(s.name);
+			w.put(!s.held ? s.kept ? not_held_kept : not_held : s.reading ? held_reading : s.ahead);
+		}
 	}
 	w.put((uint8_t)(d.piece ? 1 + d.piece->parity : 0));	// none; a piece; the parity of so many (parity_most at most)
 	if (d.piece) {
@@ -421,7 +431,8 @@ size_t section_size(const Section &s)
 size_t header_size(const Datagram &d)
 {
 	// the group, from, the stamps, self, wish, the counts (and room for a piece's own)
-	size_t n = head_bytes + storage_bytes(d.self.storage) + listings_bytes(d.entries) + ask_bytes * d.asks.size();
+	size_t n = head_bytes + storage_bytes(d.self.storage) + listings_bytes(d.entries) + ask_bytes * d.asks.size() +
+		   (d.answers.empty() ? 0 : 1 + answer_bytes * d.answers.size());
 	for (const Section &s : d.sections)
 		n += section_size(s);
 	return n;
@@ -507,9 +518,22 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 		a.off = r.get<uint32_t>();
 		a.len = r.get<uint32_t>();
 		a.ready = a.len >> 31;
-		a.len &= ~(1u << 31);
+		a.of = (Class)(a.len >> 29 & 3);
+		a.len &= (1u << 29) - 1;
+		r.ok = r.ok && (size_t)a.of < classes;
 		d.asks.push_back(a);
 	}
+	if (asking & 4)
+		for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
+			Answer s;
+			s.name = r.name();
+			const uint32_t ahead = r.get<uint32_t>();
+			s.held = ahead <= held_reading;
+			s.reading = ahead == held_reading;
+			s.ahead = ahead < held_reading ? ahead : 0;
+			s.kept = ahead == not_held_kept;
+			d.answers.push_back(s);
+		}
 	if (const uint8_t piece = r.get<uint8_t>()) {
 		Piece p;
 		p.parity = (uint8_t)(piece - 1);

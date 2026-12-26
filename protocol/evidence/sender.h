@@ -2,7 +2,7 @@
 // echo of the endpoint the datagram goes to; the shard a coordinator would have that node on; its lanes' sections, as
 // many as fit, one first and the others in turn; and its roster's digest, with the entries that endpoint is to be told
 // (Roster::tell), in the room left. Sent, a datagram has the node's stamp, each later than the one
-// before, and one that asks is noted as asked (Evidence::asking). A piece of a snapshot or of a shard's weights goes
+// before, and one that asks is noted as asked (Evidence::asking). A piece of a value no step waits for goes
 // alone in its datagram, with no stamp (send_bulk). It knows nothing of what a datagram asks or gives: who sends one
 // adds that to the header it is given.
 #pragma once

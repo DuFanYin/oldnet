@@ -6,11 +6,8 @@
 #pragma once
 #include <cstdint>
 #include <map>
-#include <set>
-#include <utility>
 #include <vector>
 
-#include "protocol/evidence/evidence.h"
 #include "protocol/evidence/sender.h"
 #include "protocol/exchange/fetch.h"
 #include "protocol/exchange/owner.h"
@@ -25,33 +22,21 @@ namespace protocol {
 // by. last_window_once: Settings::last_window_once
 bool take_piece(Owner &o, const Piece &p, int32_t from, const Life &life, uint64_t now, bool last_window_once, bool &settles);
 
-// What one settling asks: the datagrams, by the node asked. And of the asks that wait at a node that is to make the
-// value (Settings::asked_once): those said to it now; those that wait there with nothing new to say, which go with
-// whatever is said to that node, so that a datagram which says an ask to a maker names all that waits there (to be
-// made: a value of which a piece came waits no more, and is asked for by its pieces); the nodes whose asks took more
-// than one datagram (no one of them names all)
+// What one settling asks: the datagrams, by the node asked
 class Asking {
 public:
-	Asking(const Sources &src, Sender &sender, Evidence &ev) : src(src), sender(sender), ev(ev) {}
-	// ws: what the owner wants, in the order it asks for it; same: ws is what it last asked for (Fetch::listed)
-	void ask(Owner &owner, const std::vector<Want> &ws, bool same);
-	void send();	// what was not sent as it was asked, with what else waits at the makers asked
+	Asking(const Sources &src, Sender &sender) : src(src), sender(sender) {}
+	void ask(Owner &owner);	// for what it said it wants (Owner::say_wants)
+	// the place of which of several alike `w` is asked: the asker's (Sources::place), and for what is asked several at
+	// once of the same nodes, a value of each step or each range of one whole, that one's number on from it
+	static uint32_t turn_of(const Want &w, uint32_t place) { return w.peer || in_storage(w.name) ? place + (uint32_t)w.name.step : place; }
+	void send();	// what was not sent as it was asked
 
 private:
 	const Sources &src;
 	Sender &sender;
-	Evidence &ev;
-	struct Of {
-		Fetch *fetch;
-		int lane;	// (-1: of no lane)
-	};
 	std::map<int32_t, Datagram> out;
-	std::vector<std::pair<int32_t, Asked *>> said;
-	std::vector<Of> asking;			// what was asked for this time, in that order
-	std::set<const Asked *> windows;	// the asks said this time by their windows: those do not go again with what waits
-	std::set<int32_t> split;
 	Datagram &datagram(int32_t x, int lane);
-	void waiting();
 };
 
 }	// namespace protocol

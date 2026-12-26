@@ -13,25 +13,24 @@
 #include "protocol/base/names.h"
 #include "protocol/base/settings.h"
 #include "protocol/exchange/values.h"
+#include "protocol/transport/uplink.h"
 
 namespace protocol {
 
-// the ranges of shards' weights a node holds read for others at once (Give::ranges_most reckons them, and one more read
-// as only one more copy: WeightsExchange::make): the others asked wait, each read as one of these is asked for no more
-constexpr size_t ranges_read_most = 2;
-
-// What it is to make or read for others, by name: the head's part of a stage before the last, the tables' rows, a
-// checkpoint, a range of weights. Asked and not held, it is to be made; made, it is a value it holds (Values, kept
-// while it is asked for) and this goes
+// What it is to make for others, by name: the head's part of a stage before the last, the tables' rows of a step. Asked
+// and not held, it is to be made; made, it is a value it holds (Values, kept while it is asked for) and this goes. (What
+// it gives as its storage has it, of its logs, a checkpoint, of the shards' weights and the tables: Reads)
 struct Job {
-	bool making = false;	// it is being read of its storage
+	bool making = false;	// its rows are being read
 	uint64_t used = 0;	// when it was last asked for
 	int32_t from = -1;	// who asked, who holds what it is made of
-	bool spare = false;	// only one more copy for all who asked (Giving::spare): read when no other waits
 };
-// an ask for what it lacks and makes (will_have), answered once it holds it (made or read), or dropped three poll
-// periods after it was last said (Timing::asks_kept_for) or once it makes it no more: what the asker said last of the
-// value, all of it (it asks for each run of pieces it lacks apart, in one datagram), and when
+// an ask for what is in its storage (stored), or else for what it lacks and makes (will_have), answered once it holds it
+// (read or made), or dropped three poll periods after it was last said (Timing::asks_kept_for) or once it makes it no
+// more: what the asker said last of the value, all of it (it asks for each run of pieces it lacks apart, in one
+// datagram), and when. Of what is in its storage, it has its place in its class's line on the link up from when it was
+// asked (Uplink::keep), and is given what is read only if it is said still (Timing::said_still): its asker says it as
+// long as it goes by this node
 struct Awaited {
 	struct Run {
 		uint32_t off = 0, len = 0;
@@ -39,30 +38,75 @@ struct Awaited {
 	std::vector<Run> runs;
 	uint64_t at = 0;
 	uint64_t echo = 0;	// the asker's echo in the ask
-	bool spare = false;	// what it asks is only one more copy for it (Giving::spare)
+	Class of = Class::step;	// what its asker wants it for (Ask::of)
+	bool stored = false;
+	std::optional<Uplink::Place> place;
 };
 // What others ask of it. What goes of it by time alone (a job or a value made, a timeout after it was last
 // asked for; an ask kept, three poll periods after it was last said) is looked for when the earliest of them may have gone, not each time: by a time none was used
 // before, which is no later than the earliest and is that once all were looked at
 struct Give {
 	static constexpr uint64_t none = ~0ull;
+	// The asks kept at most, of each of the two kinds, whoever and however many ask (Giving::answer says what becomes of
+	// one more). Each kind has a room of its own: those for what it is to make come step after step without end, and in
+	// one room they would keep out those for what it holds.
+	//
+	// For what is in its storage, as many as the pieces its link up sends in an ask's time: one more is said again by
+	// then, and until then the link has enough to send, though none of them ask for more than a piece
+	static size_t stored_most(const Terms &t, const Timing &times)
+	{
+		return std::max<size_t>(1, (size_t)(t.link.up_mbit * 1e6 / 8 * (double)times.ask_again(t.link) / 1e9 / piece_bytes));
+	}
+	// For what it is to make, twice what those who take its values by the layout ask for at once, for it may stand in for
+	// another of its shard that is gone. The stage's other shards ask for its part of each all-reduce of a step, or a
+	// slice of it, and for the slice of the sum it adds; the next stage's, for what it hands on and its part of the
+	// handoff, of the step they compute and of those they ask ahead
+	static size_t to_make_most(const Layout &layout, const Terms &t)
+	{
+		size_t rounds = 1;	// (the handoff's own, or the head's)
+		for (const ModelShape::Stage &s : t.model.stages)
+			rounds = std::max(rounds, s.allreduces.size() + 1);
+		const size_t P = (size_t)layout.P;
+		return 2 * ((P - 1) * 2 * rounds + P * 2 * (1 + (size_t)steps_asked_ahead));
+	}
+	struct Most {
+		size_t stored = 0, to_make = 0;
+	};
+	Give() = default;	// (none kept: of an owner that gives nothing)
+	explicit Give(const Most &most) : most(most) {}
+	Most most;
 	std::map<Name, Job> jobs;
 	uint64_t jobs_changed = 0;	// counts the changes of which jobs there are, whether each is being read, and for whom
 	std::map<Name, std::map<int32_t, Awaited>> awaited;	// by asker
+	size_t kept[2] = {};	// ... so many, those for what is in its storage (Awaited::stored) last
 	uint64_t used_since = 0;	// no job that waits to be made, and no value made, was last asked for before this (none: there is none)
 	uint64_t kept_since = 0;	// no ask kept came before this
 	// a job that waits to be made, or a value made, was last asked for at `at`
 	void used(uint64_t at) { used_since = std::min(used_since, at); }
 	// an ask is kept: of `from`, for a run of n's pieces, at `at` with this echo; beside the runs it asked in the same
-	// datagram, and in place of what it asked before
-	void keep(const Name &n, int32_t from, Awaited::Run run, uint64_t at, uint64_t echo, bool spare)
+	// datagram, and in place of what it asked before, whose place on the link up stays. None: there is no room for one more
+	Awaited *keep(const Name &n, int32_t from, Awaited::Run run, uint64_t at, uint64_t echo, Class of, bool stored)
 	{
-		Awaited &w = awaited[n][from];
-		if (w.at != at || w.echo != echo)
-			w.runs.clear();
-		w.runs.push_back(run);
-		w.at = at, w.echo = echo, w.spare = spare;
+		Awaited *w = nullptr;
+		if (const auto by = awaited.find(n); by != awaited.end())
+			if (const auto a = by->second.find(from); a != by->second.end())
+				w = &a->second;
+		if (!w || w->stored != stored) {
+			if (kept[stored] >= (stored ? most.stored : most.to_make))
+				return nullptr;
+			if (w)
+				kept[w->stored]--;
+			else
+				w = &awaited[n][from];
+			w->stored = stored;
+			kept[stored]++;
+		}
+		if (w->at != at || w->echo != echo)
+			w->runs.clear();
+		w->runs.push_back(run);
+		w->at = at, w->echo = echo, w->of = of;
 		kept_since = std::min(kept_since, at);
+		return w;
 	}
 	static bool gone_by(uint64_t since, uint64_t now, uint64_t timeout) { return since <= now && now - since > timeout; }
 	// What the asks kept were last looked at by, all of them: what says whether it is to have a value it lacks
@@ -101,21 +145,11 @@ struct Give {
 	}
 
 	// ---- what a node holds for others at most, as its budget counts it (Node::held_most)
-	// The asks kept (awaited), a name an asker waits for each. Who asks a node for what a step takes are its stage's
-	// nodes and the next stage's; each waits, of the steps its own next steps are (steps_asked_ahead), for an input and
-	// the handoff's sum and for an all-reduce's part and its sum, each whole or a slice. Who fills its log of this one's
-	// (Lane::fill), of its stage, waits for what so many steps took, each its input, its rows, the handoff's sum, the
-	// stage's all-reduces' and the head's; and who pulls a shard or a table, for the ranges on their way at once
-	static constexpr uint64_t awaited_held = 128, names_a_step = 4, names_asked = steps_asked_ahead * names_a_step;
-	static uint64_t awaited_most(const Layout &layout, const Terms &t)
-	{
-		size_t rounds = 0;
-		for (const ModelShape::Stage &s : t.model.stages)
-			rounds = std::max(rounds, s.allreduces.size());
-		// a stage's nodes: its share of the layout's, and those sent to its shards since, one of each
-		const uint64_t nodes = (uint64_t)((layout.N + layout.G - 1) / layout.G + layout.P), at_once = (uint64_t)t.link.givers_at_once();
-		return nodes * ((uint64_t)t.lanes * (2 * names_asked + at_once * (rounds + 4)) + at_once + 1) * awaited_held;
-	}
+	// The names an asker is given pieces of at once: of the steps its own next steps are (steps_asked_ahead), an input and
+	// the handoff's sum, and an all-reduce's part and its sum, each whole or a slice. And an ask kept: a name, by asker
+	// (awaited), its place and its runs
+	static constexpr uint64_t names_a_step = 4, names_asked = steps_asked_ahead * names_a_step, awaited_held = 160;
+	static uint64_t awaited_most(const Most &m) { return (m.stored + m.to_make) * awaited_held; }
 	// The values made for those that ask, held while they are asked for (Values::Kept::asked), of a lane's request: the
 	// head's parts, a step's each; the tables' rows read for others, a step's of each stage that reads any (a step of
 	// `tokens` tokens at most); a checkpoint read of its storage, of `checkpoint` bytes at most. Of the steps those that
@@ -125,8 +159,6 @@ struct Give {
 		const uint64_t C = (uint64_t)std::max(tokens, 1), steps = (uint64_t)layout.P * steps_asked_ahead;
 		return steps * (8 + value_held) + (uint64_t)layout.table_stages.size() * steps * (C * b.rows_for_others + value_held) + checkpoint + value_held;
 	}
-	// ... and of the process: the ranges of shards' weights read for others, and the one read as one more copy
-	static uint64_t ranges_most(const Terms &t) { return (ranges_read_most + 1) * (t.range_bytes + value_held); }
 };
 
 }	// namespace protocol

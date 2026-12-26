@@ -196,6 +196,21 @@ public:
 	{
 		return layout.is_node(x) && g >= 0 && (layout.stage(layout.home(x)) == g || (guest_on_[(size_t)x] >= 0 && layout.stage(guest_on_[(size_t)x]) == g));
 	}
+	// The shards on whose lists of candidates node x is: the one it is listed on by its home, the one it is a guest of,
+	// those it left and holds what it made of. A part is asked of the nodes of its shard, a sum of those of the shards of
+	// the stage that adds it (candidates)
+	template <class F> void each_shard_of(int32_t x, F &&f) const
+	{
+		if (!layout.is_node(x))
+			return;
+		const int32_t home = layout.home(x), guest = guest_on(x);
+		f(home);
+		if (guest >= 0 && guest != home)
+			f(guest);
+		for (int32_t q : left_of_[(size_t)x])
+			if (q != home && q != guest)
+				f(q);
+	}
 	// n is a name of this layout's values: its stage, shard, slice and node the layout's, its all-reduce one the model
 	// has on that stage and its range one of that shard's weights (the model's shape), its step none before the first
 	// (a snapshot packed, asked as it is: none), and what a name of its kind has none of as in every such name, so that a
@@ -221,11 +236,12 @@ public:
 	// nodes of the other shards (a slice: of the shard of its rank); a sum's slice, every node of the shard of its rank,
 	// for the stage's others. All have it soonest when no node's link up carries it twice while another's carries it to
 	// none, so each asker takes it of another: the k-th node on its shard, of the k-th node on the shard that makes it
-	// (what a stage hands on, a token: the shard of the asker's own rank). A range of a shard's weights is in several
-	// storages alike: the ranges a node pulls at once are each of another of them, in turn from the asker's own place,
 	// so that they come over as many links up. By the layout alone, so every asker works
 	// out the same pairing with no word between them. -1: none (a value any one node holds, or one it makes itself)
 	int32_t counterpart(const Name &n, int32_t shard, int32_t asker) const;
+	// (what a stage hands on, a token: the shard of the asker's own rank). What a storage holds is of no such node: its
+	// ranges are asked each of another of those that hold it and answer, in turn (Sources::pick, Asking::ask).
+	// the list of shard q is on it now. A node
 
 	// what a node holds by its record r (s: what it says of itself; told: what it was told of the lane r is
 	// of): what the log of the stage it is on holds through r.log_to (logged; its shard's parts of the

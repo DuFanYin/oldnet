@@ -237,12 +237,12 @@ void Coordinator::find_over(const std::vector<const Told *> &lanes, uint64_t now
 		}
 }
 
-Datagram Coordinator::tells(Sender &sender, int32_t x, int first, uint64_t now) const
+Datagram Coordinator::tells(Sender &sender, int32_t x, int first, uint64_t now, size_t most) const
 {
 	for (size_t k = 0; k < sender.lanes.size(); k++)	// a requester's: the lane its request is in
 		if (first < 0 && sender.lanes[k].told->request().requester == x)
 			first = (int)k;
-	Datagram d = sender.head(x, first, datagram_bytes);
+	Datagram d = sender.head(x, first, most);
 	if (const Heard *h = layout.is_node(x) ? nullptr : ev.fresh_said(x, 0, now))
 		d.over = over.count(h->told.request()) > 0;
 	return d;

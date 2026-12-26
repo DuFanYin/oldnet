@@ -178,7 +178,8 @@ bool Requester::holds(int32_t x, const Entry &e, const Name &n) const
 	return h && h->told.admission == told_.admission && graph.holds(e.self, h->rec, told_, n);
 }
 
-// The node token i is asked of (last: the one asked last): one whose record says it holds it; else, if any will do, of
+// The node token i is asked of (last: the one asked last): one whose record says it holds it, each time the next of
+// them, so that none that says so and gives nothing is stayed with (a token is one piece); else, if any will do, of
 // the token's candidates (Graph::candidates) one that is to make it, where asks are kept (the ask waits there); else
 // each in the token's turn (Evidence::next_in_turn)
 int32_t Requester::token_target(int32_t i, int32_t last, bool any) const
@@ -188,21 +189,16 @@ int32_t Requester::token_target(int32_t i, int32_t last, bool any) const
 	for (const auto &[x, e] : ev.seen)
 		if (layout.is_node(x) && holds(x, e, n))
 			xs.push_back(x);
-	if (xs.empty() && !any)
-		return -1;
-	if (any)
-		for (int32_t x : graph.candidates(n))
-			if (x != id && std::find(xs.begin(), xs.end(), x) == xs.end())
-				xs.push_back(x);
-	auto one = [&](auto is) {
-		return ev.classified(xs, lane, now, [&](int32_t x, const Entry &e) { return std::pair<int, int32_t>{ is(x, e), 0 }; }, last, (uint32_t)id).node;
+	if (const int32_t x = ev.next_in_turn(xs, now, (uint32_t)id, last, -1); x >= 0 || !any)
+		return x;
+	for (int32_t x : graph.candidates(n))
+		if (x != id && std::find(xs.begin(), xs.end(), x) == xs.end())
+			xs.push_back(x);
+	const auto makes = [&](int32_t x, const Entry &e) {
+		const Heard *h = ev.fresh_said(x, e, lane, now);
+		return std::pair<int, int32_t>{ !holds(x, e, n) && h && h->told.admission == told_.admission && graph.makes(x, e.self, h->rec, told_, n), 0 };
 	};
-	int32_t x = one([&](int32_t y, const Entry &e) { return holds(y, e, n); });
-	if (x < 0 && switches.asks_kept)
-		x = one([&](int32_t y, const Entry &e) {
-			const Heard *h = ev.fresh_said(y, e, lane, now);
-			return !holds(y, e, n) && h && h->told.admission == told_.admission && graph.makes(y, e.self, h->rec, told_, n);
-		});
+	const int32_t x = switches.asks_kept ? ev.classified(xs, lane, now, makes, last, (uint32_t)id).node : -1;
 	return x >= 0 ? x : ev.next_in_turn(xs, now, (uint32_t)id, last, -1);
 }
 

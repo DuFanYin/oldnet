@@ -174,16 +174,16 @@ public:
 	struct HeldMost {
 		RequestValues values;		// the requests' values, kept, in flight and not yet written (request_values_most)
 		uint64_t checkpoints = 0;	// the checkpoints in memory (checkpoints_held_most)
-		// What it makes for others (Give::made_most, of each lane; Give::ranges_most), what it read of its logs for them
-		// (LogsExchange::held_most), and what waits for its link up
+		// What it makes for others (Give::made_most, of each lane), what it reads of its storage for them
+		// (WeightsExchange::read_most, LogsExchange::read_most), and what waits for its link up
 		// (Uplink::outbox_most), a window of each node that asks it a step's values at once: its stage's other P - 1
 		// and the next stage's P, and a puller of its weights or a checkpoint. (A piece that waits shares its value's
 		// bytes: the window's bytes are reckoned for the values no longer held otherwise, which stay until their
 		// last piece left)
 		uint64_t serving = 0;
-		// Its tables that grow with the nodes: what it heard of each and the coordinators among them (Peers), the
-		// graph's tables, the coordinator's wishes, what others asked it and wait for (Give::awaited_most), and the
-		// pieces it gave in a timeout (Uplink::gave_most)
+		// Its tables. Those that grow with the nodes: what it heard of each and the coordinators among them (Peers), the
+		// graph's, the coordinator's wishes. And what others asked it and wait for (Give::awaited_most), and the pieces it
+		// gave in a timeout (Uplink::gave_most)
 		uint64_t tables = 0;
 		// What it pulls into its storage: the ranges on their way and not yet written (Residence::held_most). As much
 		// while its shard's weights load as while it runs: a load takes the storage, and what comes waits then
@@ -211,7 +211,7 @@ private:
 	CheckpointsFound checkpoints_found;	// its storage's as the process started, of no run of this process yet
 	Logs logs;				// the requests' logs in its storage
 	// the ranges of the weights or the tables it pulls (Residence::lacked), asked of others (in); the ranges its storage
-	// holds, asked by others (out), and those read of it, held while they are asked for (read)
+	// holds, asked by others (out), and those read of it for them (reads)
 	WeightsExchange weights;
 	LogsExchange logs_exchange;	// the values of its logs, read for others
 	uint32_t run_counter = 0, version_counter = 0;

@@ -20,10 +20,6 @@
 
 namespace protocol {
 
-// From when a value lacked holds the node up: from when it is asked for; from when its KV cache's computation
-// stopped for it (KvCache::stopped_at: the all-reduce its step waits at, what its next step begins with while none
-// runs); or not yet, asked ahead of the step that takes it, so that it is on its way when the step comes to it
-enum class HoldsUp : uint8_t { asked, stopped, not_yet };
 // What a lane's run needs, by its own place and the process's alone (needs), in the order it is asked for: the request
 // itself; else what its jobs for others are made of, the checkpoints of other shards it keeps, the KV cache it is to
 // take, each all-reduce of the step it computes, and of each of its next steps what the step begins with, the stage
@@ -35,20 +31,6 @@ struct Need {
 	Round round;		// round: the all-reduce
 	Name name;		// value, log: the one name (what a step begins with, its rows; a value its log lacks)
 	HoldsUp holds_up = HoldsUp::asked;
-};
-
-// A name wanted: what a need is asked by
-struct Want {
-	Name name;
-	int32_t hint = -1;	// wanted to make what another asked for: who asked, a node that holds it, likely
-	// a sum wanted beside its parts, which nodes that are there are to make soon: asked only of a node that holds
-	// it, and only once one has held it for a poll period (Asking::ask)
-	bool lazy = false;
-	HoldsUp holds_up = HoldsUp::asked;	// (its need's)
-	// wanted to fill its stage's log (Need::Of::log): asked of the nodes of its stage alone, whose logs hold it as its
-	// own is to, and of them each step's of another in turn (Sources::candidates, Asking::ask)
-	bool peer = false;
-	bool operator==(const Want &) const = default;
 };
 
 // The node's own place, as it is when it is read: what an owner and the exchange are given of the process
@@ -85,14 +67,8 @@ struct Reading {
 
 struct Sources;
 
-// ws is what f was last asked for: of a list short enough to be told from the one before by looking
-inline bool listed(const Fetch &f, const std::vector<Want> &ws)
-{
-	return std::equal(ws.begin(), ws.end(), f.listed.begin(), f.listed.end(), [](const Want &w, const Name &n) { return w.name == n; });
-}
-
 struct Owner {
-	explicit Owner(bool notes = false) : in(notes) {}
+	explicit Owner(const Give::Most &asks_kept = {}, bool notes = false) : in(notes), out(asks_kept) {}
 	Fetch in;	// what it lacks and asks for
 	Give out;	// what others ask of it
 	// counts the changes of what the candidates kept with its asks are kept by, of its own and the process's (of what
@@ -100,10 +76,9 @@ struct Owner {
 	uint64_t asked_serial = 0;
 	// ---- what it asks for
 	virtual bool asks() const { return true; }	// it lacks something still
-	// What it wants, in the order it asks for it (src: where a value comes from, as things are; heard: the nodes of
-	// which what is heard changed since it was last asked this; spoke: the endpoints heard since, Peers::spoke). same:
-	// it is what it last asked for (Fetch::listed)
-	virtual const std::vector<Want> &wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke, bool &same) = 0;
+	// What it wants, as things are, said to `in` (Fetch::want; src: where a value comes from; heard: the nodes of which
+	// what is heard changed since it last said this; spoke: the endpoints heard since, Peers::spoke)
+	virtual void say_wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke) = 0;
 	// since when no step of its runs, a value lacked holding it up from then (HoldsUp::stopped; 0: none does)
 	virtual uint64_t stopped_at() const { return 0; }
 	virtual bool takes(const Name &n) const = 0;	// a piece of n is its to take
@@ -125,13 +100,14 @@ struct Owner {
 	virtual bool sliced(int, uint8_t, int32_t) const { return false; }	// an all-reduce of a stage, of a step: it goes in slices
 	// ---- what it gives
 	virtual Values::Bytes to_give(const Name &) const { return nullptr; }	// a value's bytes, shared (none: it does not hold it)
-	// what it holds was asked for, at this time: kept while it is; spare: by those for whom it is only one more copy
-	// (Giving::spare)
-	virtual void asked(const Name &, uint64_t, bool /*spare*/) {}
-	virtual bool makes_on_demand(const Name &) const { return false; }	// asked of it and not held, it makes or reads it for who asks
-	// ... it reads it of its storage, where it is as held: what a node says it holds is so, there or in memory (an ask
-	// of a value held, Ask::ready, is one of it)
+	virtual void gave(const Name &, uint64_t /*now*/) {}	// a window of what it holds is given
+	virtual bool makes_on_demand(const Name &) const { return false; }	// asked of it and not held, it makes it for who asks
+	// Not in its memory, it is in its storage, where it is as held (what a node says it holds is so, there or in memory;
+	// an ask of a value held, Ask::ready, is one of it): it can be read for who asks with nothing taken of others
 	virtual bool stores(const Name &) const { return false; }
+	// ... and read in its turn among what the owner reads for others (Reads): noted, asked for as of this class (false:
+	// it reads it as a job of its)
+	virtual bool read_for(const Name &, Class, uint64_t /*now*/) { return false; }
 	virtual bool will_have(const Name &) const { return false; }	// it is to have a value it lacks
 	virtual Give::WillHave will_have_by() const { return {}; }	// ... what says so, all of it
 

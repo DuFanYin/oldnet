@@ -53,12 +53,7 @@ public:
 		uint64_t held_bytes() const override { return in.held_bytes() + values.bytes(); }
 		bool holds(const Name &n) const override { return values.get(n) != nullptr; }
 		bool asks() const override { return !values.get(request_name(request)); }
-		const std::vector<Want> &wants(const Sources &, const std::vector<Peers::Changed> &, const std::vector<int32_t> &, bool &same) override
-		{
-			wanted = { Want{ request_name(request) } };
-			same = listed(in, wanted);
-			return wanted;
-		}
+		void say_wants(const Sources &, const std::vector<Peers::Changed> &, const std::vector<int32_t> &) override { in.say({ Want{ request_name(request) } }); }
 		bool takes(const Name &n) const override { return request == n.request; }
 		std::string waits(uint64_t now) const override { return std::format("; takes request {} in", request.str()) + in.waits(now); }
 		void put(const Name &, std::vector<char> &&bytes) override
@@ -66,9 +61,6 @@ public:
 			if (!bytes.empty())	// (an empty one is none: it is asked for again)
 				values.put(request_name(request), std::move(bytes), Values::Kept::run);
 		}
-
-	private:
-		std::vector<Want> wanted;
 	};
 	std::optional<Intake> intake;
 
@@ -93,7 +85,8 @@ public:
 	// requester's own, else in turn): to a requester, that its request is done and every node there knows (over). Who
 	// is where it tells as any node does, by its roster: what it counts on of a node (a value held off its shard, a
 	// copy in a storage: View) the one that is to take it comes to know of whom
-	Datagram tells(Sender &sender, int32_t x, int first, uint64_t now) const;
+	// (most: the bytes its header may take)
+	Datagram tells(Sender &sender, int32_t x, int first, uint64_t now, size_t most = datagram_bytes) const;
 	void poll(Sender &sender, int32_t x, uint64_t now) const;	// ... and x is asked about itself
 
 	// What it decides of a lane's request, written into `told` (the lane's, as it is told): Advance, the low watermark;

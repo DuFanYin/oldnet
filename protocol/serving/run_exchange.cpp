@@ -18,7 +18,6 @@ Outside RunExchange::outside(const Here &h) const
 	o.role = h.role;
 	const int32_t cache = lane.run->work.kv.cache;
 	o.kv_cache_asked = cache >= 0 && out.awaited.count(snapshot_name(lane.told.request(), host.res.shard, cache)) > 0;
-	o.checkpoint_waits = std::any_of(out.jobs.begin(), out.jobs.end(), [](const auto &kv) { return kv.first.kind == Kind::snapshot && !kv.second.making; });
 	for (const auto &[n, job] : out.jobs)
 		if (n.kind == Kind::part)
 			o.heads_asked.push_back(n.step);
@@ -83,19 +82,40 @@ Give::WillHave RunExchange::will_have_by() const
 }
 
 // a value's bytes to give, shared with the pieces of it that wait for the link up (Values::share: none copied); of a
-// slice it does not hold, cut of the whole it holds (Lane::slice_held)
+// checkpoint, as it is read of its storage; of a slice it does not hold, cut of the whole it holds (Lane::slice_held)
 Values::Bytes RunExchange::to_give(const Name &n) const
 {
 	if (!lane.run)
 		return nullptr;
 	if (Values::Bytes b = lane.run->holding(n).share(lane.name_held(n)))
 		return b;
+	if (Values::Bytes b = reads.held(n))
+		return b;
 	if (std::optional<std::vector<char>> cut = lane.slice_held(n))
 		return std::make_shared<const std::vector<char>>(std::move(*cut));
 	return nullptr;
 }
 
-// what it was asked to make for others and can: made, or read of its storage; what it cannot make goes
+// (one its storage has no more is not read)
+void RunExchange::read(uint64_t now)
+{
+	reads.next(now, lane.host.times, lane.host.terms.link, [&](const Name &n, Class) {
+		if (!lane.read_back(n))
+			return false;
+		lane.host.store.checkpoint_read(CheckpointId{ lane.k, lane.told.admission, n.at, n.step }, false);
+		return true;
+	});
+}
+
+std::vector<Name> RunExchange::take_held_changed()
+{
+	std::vector<Name> out = lane.take_held_changed();
+	for (const Name &n : reads.take_came())
+		out.push_back(n);
+	return out;
+}
+
+// what it was asked to make for others and can: made, or its rows read; what it cannot make goes
 void RunExchange::make()
 {
 	Lane &l = lane;
@@ -134,16 +154,6 @@ void RunExchange::make()
 				}
 				break;
 			}
-			case Kind::snapshot:	// a checkpoint of its storage: one read at a time, and none while one read is held (snapshot_needed)
-				if (!makes_on_demand(n))
-					keep = false;
-				else if (std::none_of(run.snapshots.that_go().begin(), run.snapshots.that_go().end(), [&](const auto &kv) { return l.read_back(kv.first); }) &&
-					 std::none_of(out.jobs.begin(), out.jobs.end(), [&](const auto &kv) { return kv.first.kind == Kind::snapshot && kv.second.making; })) {
-					store.checkpoint_read(CheckpointId{ l.k, l.told.admission, n.at, n.step }, false);
-					s.making = true;
-					out.jobs_changed++;
-				}
-				break;
 			default: keep = false;
 			}
 		if (!keep)
@@ -170,20 +180,20 @@ void RunExchange::rows_read(int g, int32_t step, bool ok, std::vector<char> &&da
 		out.not_made(lane.run->values, rows_name(lane.told.request(), g, step), &now);
 }
 
-// A checkpoint read of its storage: for the run to take, or for who asked. The run sees to what is its own (the one it
-// read to take is read no more; one that could not be read is no checkpoint); the bytes are a snapshot the run holds
-// from here, last asked for when its job was (by no one: its own to take, and no one's time on it)
-void RunExchange::checkpoint_read(const CheckpointId &c, bool ok, std::vector<char> &&data)
+// A checkpoint read of its storage: for the run to take (a snapshot the run holds from here), for who asked, or for both
+// (the storage reads one asked for twice once), who then share the bytes
+void RunExchange::checkpoint_read(const CheckpointId &c, bool ok, std::vector<char> &&data, uint64_t now)
 {
-	Run &run = *lane.run;
-	lane.checkpoint_read_done(c, ok);
+	Values &snapshots = lane.run->snapshots;
+	const bool to_take = lane.checkpoint_read_done(c, ok);
 	const Name n = snapshot_name(lane.told.request(), c.shard, c.step);
-	const Values::Held *h = run.snapshots.held(n);
-	const auto job = out.jobs.find(n);
-	if (ok)
-		out.made(run.snapshots, n, std::move(data), h ? h->used : job != out.jobs.end() ? job->second.used : 0);
-	else
-		out.not_made(run.snapshots, n, nullptr);
+	if (!ok)
+		reads.failed(n);
+	else if (to_take) {
+		snapshots.put(n, std::move(data), Values::Kept::asked);
+		reads.came(n, snapshots.share(n), now);
+	} else
+		reads.came(n, std::make_shared<const std::vector<char>>(std::move(data)), now);
 }
 
 std::string RunExchange::waits(uint64_t now) const
@@ -198,7 +208,7 @@ std::string RunExchange::waits(uint64_t now) const
 	return s + in.waits(now);
 }
 
-const std::vector<Want> &RunExchange::wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke, bool &same)
+void RunExchange::say_wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke)
 {
 	for (const Name &n : std::exchange(lane.run->step_values_put, {}))
 		src.expect_made_with(in, n);
@@ -225,8 +235,7 @@ const std::vector<Want> &RunExchange::wants(const Sources &src, const std::vecto
 		     lane.host.res.stored_changes, lane.fill(outside(h)) };
 	const bool anew = !key || *key != k;
 	key = k;
-	const std::vector<Want> &ws = src.wants_kept(*this, wanted, anew, run.held_changed, std::exchange(in.noted, {}), heard);
-	same = wanted.same;
+	src.say_wants(*this, wanted, anew, run.held_changed, std::exchange(in.noted, {}), heard);
 	judge_again(src, heard, spoke, std::exchange(in.lacked, {}));
 	const bool is = stuck(src);
 	if (src.verify && is != stuck_anew(src)) {
@@ -234,7 +243,6 @@ const std::vector<Want> &RunExchange::wants(const Sources &src, const std::vecto
 		std::abort();
 	}
 	stuck_in = is ? std::optional<Attempt>(run.work.attempt) : std::nullopt;
-	return ws;
 }
 
 // Of a group of what the run wants, what holds the run up: with no KV cache, the KV cache to take; while its next step
@@ -253,24 +261,27 @@ bool RunExchange::holds_up(const Need &g) const
 // Whether what holds the run up by group g is gone: a want of it is (Sources::gone: every candidate believed answered
 // since it was lacked that it holds it not and is not to make it); of the all-reduce, the sum and a part, so that it
 // comes of no node and cannot be added here; or of it a slice of the sum that another shard's nodes add
-// (Sources::want_slices). Kept with the group, of each want with the nodes it was judged by (Wanted::Routed::Judged):
+// (Reduce::slices). Kept with the group, of each want with the nodes it was judged by (Wanted::Routed::Judged):
 // only the wants not as last judged are judged again
-void RunExchange::judge(const Sources &src, Wanted::Routed &g) const
+void RunExchange::judge(const Sources &src, Wanted::Routed &g, size_t group) const
 {
+	const std::vector<std::optional<Want>> &wants = in.groups[group];
 	g.judged = true;
 	g.gone = false;
-	g.of.resize(g.wants.size());
+	g.of.resize(wants.size());
 	const bool up = holds_up(g.need);
 	const Reading rd = reading();
 	const int32_t rank = lane.host.layout.rank(src.here.shard);
 	bool sum = false, part = false, slice = false;
-	for (size_t i = 0; i < g.wants.size(); i++) {
-		const Name &n = g.wants[i].name;
+	for (size_t i = 0; i < wants.size(); i++) {
+		if (!wants[i])
+			continue;
+		const Name &n = wants[i]->name;
 		Wanted::Routed::Judged &j = g.of[i];
 		if (!j.fresh) {
 			j = Wanted::Routed::Judged{ true, false, Wanted::Routed::none };
 			if (const auto a = in.asked.find(n); up && a != in.asked.end() && a->second.lacked_since != 0)
-				j.gone = src.gone(g.wants[i], rd, a->second.lacked_stamp, &j.by);
+				j.gone = src.gone(*wants[i], rd, a->second.lacked_stamp, &j.by);
 		}
 		(n.kind == Kind::sum ? sum : part) |= j.gone;
 		slice = slice || (j.gone && n.kind == Kind::sum && n.slice >= 0 && n.slice != rank);
@@ -287,15 +298,17 @@ void RunExchange::judge_again(const Sources &src, const std::vector<Peers::Chang
 	if (heard.empty() && spoke.empty() && lacked.empty())
 		return;
 	const Reading rd = reading();
-	for (Wanted::Routed &g : wanted.needs) {
+	for (size_t k = 0; k < wanted.needs.size(); k++) {
+		Wanted::Routed &g = wanted.needs[k];
 		if (!holds_up(g.need))	// (what it judges of each want stays: none of it is gone)
 			continue;
-		for (size_t i = 0; i < g.wants.size() && i < g.of.size(); i++) {
+		const std::vector<std::optional<Want>> &wants = in.groups[k];
+		for (size_t i = 0; i < wants.size() && i < g.of.size(); i++) {
 			Wanted::Routed::Judged &j = g.of[i];
-			if (!j.fresh)
+			if (!j.fresh || !wants[i])
 				continue;
-			const auto by = [&](int32_t x) { return j.by == x || (j.by == Wanted::Routed::any && src.is_candidate(g.wants[i], rd, x)); };
-			if (std::find(lacked.begin(), lacked.end(), g.wants[i].name) != lacked.end() || std::any_of(spoke.begin(), spoke.end(), by) ||
+			const auto by = [&](int32_t x) { return j.by == x || (j.by == Wanted::Routed::any && src.is_candidate(*wants[i], rd, x)); };
+			if (std::find(lacked.begin(), lacked.end(), wants[i]->name) != lacked.end() || std::any_of(spoke.begin(), spoke.end(), by) ||
 			    std::any_of(heard.begin(), heard.end(), [&](const Peers::Changed &h) { return by(h.x); })) {
 				j.fresh = false;
 				g.judged = false;
@@ -309,9 +322,10 @@ bool RunExchange::stuck(const Sources &src)
 	const Run &run = *lane.run;
 	if (!src.here.on_shard() || run.work.attempt != lane.told.attempt)
 		return false;
-	for (Wanted::Routed &g : wanted.needs) {
+	for (size_t i = 0; i < wanted.needs.size(); i++) {
+		Wanted::Routed &g = wanted.needs[i];
 		if (!g.judged)
-			judge(src, g);
+			judge(src, g, i);
 		if (g.gone)
 			return true;
 	}
@@ -324,13 +338,14 @@ bool RunExchange::stuck_anew(const Sources &src) const
 	const Run &run = *lane.run;
 	if (!src.here.on_shard() || run.work.attempt != lane.told.attempt)
 		return false;
-	return std::any_of(wanted.needs.begin(), wanted.needs.end(), [&](const Wanted::Routed &r) {
+	for (size_t i = 0; i < wanted.needs.size(); i++) {
 		Wanted::Routed g;
-		g.need = r.need;
-		g.wants = r.wants;
-		judge(src, g);
-		return g.gone;
-	});
+		g.need = wanted.needs[i].need;
+		judge(src, g, i);
+		if (g.gone)
+			return true;
+	}
+	return false;
 }
 
 }	// namespace protocol

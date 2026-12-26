@@ -74,9 +74,7 @@ struct World {
 // the budget of the layout and set on data c, as they are set
 Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &set, const World &w, const std::vector<int> *given)
 {
-	// the division not made yet, of no shape: the memory's bounds read nothing of it but how many all-reduces a stage's
-	// step has, by which the asks kept of those that fill their logs are counted, and the bits by which what a node pulls
-	// is marked written: a few hundred KiB at most, much the same for any division
+	// the division not made yet, of no shape
 	const Terms terms = terms_of(set, ModelShape{});
 	const Timing times = timing_of(set);
 	const int tokens = set.chunk_len, n_ctx = set.n_ctx;
@@ -94,10 +92,26 @@ Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &s
 	any.table_stages.clear();
 	for (int gi = 0; gi < layout.G; gi++)
 		any.table_stages.push_back(gi);
+	// a division's shape, as a node is told it: each stage's weights and tables in its storage, by which a node marks the
+	// ranges it pulls, and its all-reduces, by which it keeps what others ask of it
+	const auto shape_of = [&](const std::vector<int> &first) {
+		ModelShape shape((int)first.size() - 1);
+		for (size_t gi = 0; gi + 1 < first.size(); gi++) {
+			const StageCost s = cost(first[gi], first[gi + 1]);
+			shape.stages[gi].shard_bytes = s.held;
+			shape.stages[gi].tables_bytes = s.tables;
+			for (int il = first[gi]; il < first[gi + 1]; il++)
+				for (const ModelData::Allreduce &a : c.layer[(size_t)il].allreduces)
+					shape.stages[gi].allreduces.push_back({ a.own, a.added });
+		}
+		return shape;
+	};
 	uint64_t most = 0;
 	for (int round = 0; round < 8; round++) {
-		// what a node holds of the protocol's at most (Node::held_most), by the largest checkpoint as known so far
-		const Node::HeldMost h = Node::held_most(any, terms, times, tokens, value_bytes(c, rows_most, rows_most), most);
+		// what a node holds of the protocol's at most (Node::held_most), by the largest checkpoint and the shape as known
+		// so far
+		const Terms shaped = round > 0 ? terms_of(set, shape_of(b.first)) : terms;
+		const Node::HeldMost h = Node::held_most(any, shaped, times, tokens, value_bytes(c, rows_most, rows_most), most);
 		const RequestValues &v = h.values;
 		MemoryOverhead bs;
 		bs.per_layer = v.kept_layer + v.flight_layer;
@@ -122,18 +136,7 @@ Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &s
 		if (cost(b.first[gi], b.first[gi + 1]).tables > 0)
 			b.table_stages.push_back(gi);
 	tl.table_stages = b.table_stages;
-	// the division's shape, as a node is told it (each stage's weights and tables in its storage, and the all-reduces its
-	// step waits at): what a node pulls marks its ranges written by it, and what its log is filled with is counted by it
-	ModelShape shape(G);
-	for (int gi = 0; gi < G; gi++) {
-		const StageCost s = cost(b.first[gi], b.first[gi + 1]);
-		shape.stages[(size_t)gi].shard_bytes = s.held;
-		shape.stages[(size_t)gi].tables_bytes = s.tables;
-		for (int il = b.first[gi]; il < b.first[gi + 1]; il++)
-			for (const ModelData::Allreduce &r : c.layer[(size_t)il].allreduces)
-				shape.stages[(size_t)gi].allreduces.push_back(AllreduceBytes{ r.own, r.added });
-	}
-	const Terms shaped = terms_of(set, shape);
+	const Terms shaped = terms_of(set, shape_of(b.first));
 	for (int gi = 0; gi < layout.G; gi++) {
 		NodeBudget n;
 		n.g = gi;

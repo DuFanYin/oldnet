@@ -117,8 +117,14 @@ inline Name whole_of(Name range)
 	range.step = 0;
 	return range;
 }
-// No step's recipe takes it: no step waits for it, however long it is on its way
-inline bool of_no_step(const Name &n) { return n.kind == Kind::snapshot || in_storage(n); }
+// What a value is wanted for, which is by whom it is wanted and not by its name: the sum a step waits for and the one a
+// log is filled with are one value. So who asks says it with each ask (Want::of, Ask::of), and a node's link up sends by
+// it (Uplink), a lower class's when nothing of a higher waits. A step waits for it (step): what the step a node
+// computes takes and what its next ones do, what it makes for who asked it is made of, the request. Much at once, that
+// holds up no step though it come a little later (bulk): the weights of the shard it is on, what its log lacks, a
+// snapshot. Only one more copy (spare): the weights of a shard it is not on, a stage's tables
+enum class Class : uint8_t { step, bulk, spare };
+constexpr size_t classes = 3;
 
 // The attempts of a request: the coordinator starts each, from its start (EMPTY, or a checkpoint's step). Ordered by
 // number, then start: two coordinators at once may each start the attempt of a number, from another start, and every

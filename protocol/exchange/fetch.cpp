@@ -14,13 +14,16 @@ bool Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t now, std
 		return false;
 	Assembly &s = comes(p.name);
 	switch (s.put(p)) {
-	case Assembly::Put::nothing: return false;
-	case Assembly::Put::parity_kept: return true;
+	case Assembly::Put::nothing:	// (it came before, of another: this one gives all the same)
+		holds(a->second, of, life);
+		gives(a->second, of);
+		return false;
+	case Assembly::Put::parity_kept: gives(a->second, of); return true;
 	case Assembly::Put::placed: break;
 	}
-	a->second.said = 0;	// the value is there: its ask waits no more for it to be made (what is missing of it is asked for)
-	a->second.from = of;
-	a->second.from_life = life;
+	a->second.kept = {};	// the value is there: its ask waits no more for it to be made (what is missing of it is asked for)
+	holds(a->second, of, life);
+	gives(a->second, of);
 	if (s.missing == 0) {
 		whole = std::move(s.bytes);
 		coming.erase(p.name);
@@ -29,8 +32,8 @@ bool Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t now, std
 			lacked.push_back(p.name);
 		}
 		by_when.erase(a->second.turn);
+		came.emplace_back(p.name, std::move(a->second.places_));
 		asked.erase(a);
-		relist = true;
 		return true;
 	}
 	asked_at(a->second, now);	// it comes: asked again only once none has come for a while
@@ -39,29 +42,132 @@ bool Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t now, std
 	return true;
 }
 
-void Fetch::list(std::vector<Name> names)
+std::vector<Want> Fetch::wants() const
 {
-	listed = std::move(names);
-	relist = false;
-	std::vector<Name> wanted = listed;
-	std::sort(wanted.begin(), wanted.end());
-	std::erase_if(asked, [&](auto &kv) {
-		const bool goes = !std::binary_search(wanted.begin(), wanted.end(), kv.first);
-		if (goes) {
-			by_when.erase(kv.second.turn);
-			if (notes)
-				lacked.push_back(kv.first);
+	std::vector<Want> out;
+	for (uint32_t g = 0; g < groups.size(); g++)
+		for (uint32_t i = 0; i < groups[g].size(); i++)
+			if (const std::optional<Want> &w = groups[g][i]) {
+				const auto a = asked.find(w->name);
+				if (a != asked.end() && a->second.place() == Asked::Place{ g, i })
+					out.push_back(*w);
+			}
+	return out;
+}
+
+void Fetch::groups_are(size_t n)
+{
+	for (size_t g = n; g < groups.size(); g++)
+		places_are(g, 0);
+	groups.resize(n);
+}
+
+void Fetch::places_are(size_t group, size_t n)
+{
+	for (size_t i = n; i < groups[group].size(); i++)
+		want(group, i, std::nullopt);
+	groups[group].resize(n);
+}
+
+bool Fetch::want(size_t group, const std::vector<Want> &ws)
+{
+	bool other = groups[group].size() != ws.size();
+	places_are(group, ws.size());
+	for (size_t i = 0; i < ws.size(); i++)
+		other |= want(group, i, ws[i]);
+	return other;
+}
+
+bool Fetch::want(size_t group, size_t at, const std::optional<Want> &w)
+{
+	std::optional<Want> &is = groups[group][at];
+	if (is == w)
+		return false;
+	const Asked::Place p{ (uint32_t)group, (uint32_t)at };
+	const bool one = is && w && is->name == w->name;
+	if (is && !one)
+		wanted_no_more_at(is->name, p);
+	is = w;
+	if (w && !one)
+		wanted_at(w->name, p);
+	// wanted for more than it was asked for as: said at once, so that who gives it gives it as that
+	if (w)
+		if (const auto a = asked.find(w->name); a != asked.end() && a->second.place() == p && w->of < a->second.of)
+			asked_at(a->second, 0);
+	return true;
+}
+
+void Fetch::wanted_at(const Name &n, const Asked::Place &p)
+{
+	const auto [it, anew] = asked.try_emplace(n);
+	Asked &a = it->second;
+	if (anew)
+		a.turn = by_when.insert(by_when.begin(), &a);
+	if (const auto at = std::lower_bound(a.places_.begin(), a.places_.end(), p); at == a.places_.end() || *at != p)
+		a.places_.insert(at, p);
+}
+
+void Fetch::wanted_no_more_at(const Name &n, const Asked::Place &p)
+{
+	const auto it = asked.find(n);
+	if (it == asked.end())	// (its value came whole)
+		return;
+	std::erase(it->second.places_, p);
+	if (it->second.places_.empty())
+		left.push_back(n);
+}
+
+void Fetch::said()
+{
+	for (const auto &[n, places] : std::exchange(came, {}))
+		for (const Asked::Place &p : places)
+			if (p.group < groups.size() && p.at < groups[p.group].size() && groups[p.group][p.at] && groups[p.group][p.at]->name == n)
+				wanted_at(n, p);
+	for (const Name &n : std::exchange(left, {})) {
+		const auto it = asked.find(n);
+		if (it == asked.end() || !it->second.places_.empty())	// (gone, or wanted at another place since)
+			continue;
+		by_when.erase(it->second.turn);
+		asked.erase(it);
+		const bool came_some = coming.erase(n) > 0;
+		if (notes) {
+			lacked.push_back(n);
+			if (came_some)
+				noted.push_back(n);
 		}
-		return goes;
-	});
-	comes_no_more([&](const auto &kv) { return !asked.count(kv.first); });
-	for (uint32_t i = 0; i < listed.size(); i++) {
-		const auto [it, anew] = asked.try_emplace(listed[i]);
-		Asked &a = it->second;
-		if (anew)
-			a.turn = by_when.insert(by_when.begin(), &a);
-		a.place_ = i;
 	}
+}
+
+void Fetch::answered(const Answer &s, int32_t of, const Stamp &at, uint64_t echo, const std::array<uint64_t, classes> &apart)
+{
+	const auto it = asked.find(s.name);
+	if (it == asked.end())
+		return;
+	Asked &a = it->second;
+	if (!s.held) {
+		if (a.from == of)
+			a.from = -1;
+		if (a.to == of && (a.taken || (a.left && in_storage(s.name)))) {
+			pass(a, of);
+			asked_at(a, 0);
+		} else if (a.to == of)
+			a.kept = s.kept ? Asked::Kept{ at.life, echo } : Asked::Kept{};
+		return;
+	}
+	holds(a, of, at.life);
+	if (a.from != of)	// (another is asked, and gives)
+		return;
+	Asked::Word &w = a.word;
+	if (s.reading) {
+		w = {};
+		a.still = false;
+		return;
+	}
+	const bool one = w.of == of && w.at.life == at.life && w.in == a.of;	// this one's word before, of the same line
+	if (one && at.t < w.at.t + apart[(size_t)a.of])
+		return;
+	a.still = one && !w.gave && s.ahead >= w.ahead;
+	w = Asked::Word{ of, at, a.of, s.ahead, false };
 }
 
 std::vector<Asked *> Fetch::due(uint64_t now, uint64_t again) const
@@ -72,7 +178,7 @@ std::vector<Asked *> Fetch::due(uint64_t now, uint64_t again) const
 			break;
 		as.push_back(a);
 	}
-	std::sort(as.begin(), as.end(), [](const Asked *a, const Asked *b) { return a->place_ < b->place_; });
+	std::sort(as.begin(), as.end(), [](const Asked *a, const Asked *b) { return a->place() < b->place(); });
 	return as;
 }
 

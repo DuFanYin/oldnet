@@ -61,8 +61,8 @@ struct Outside {
 	// the node holds the coordinator's role: it serves no shard, whatever shard it is on
 	bool role = false;
 	// What others ask of the lane's run and it does not hold: a node waits for its KV cache as it is, packed (X(q, i):
-	// q its shard, i the step its KV cache is after); a checkpoint of its storage waits to be read for one that asked
-	bool kv_cache_asked = false, checkpoint_waits = false;
+	// q its shard, i the step its KV cache is after)
+	bool kv_cache_asked = false;
 	// ... the steps whose head's part it is to make for one that asked (what the last stage hands on of such a step is
 	// what the part is made of: held until the part is made, Lane::memory_goes); asked_changed: counts the changes of
 	// what it is to make (Give::jobs_changed)
@@ -79,6 +79,15 @@ struct Step {
 	Recipe recipe;			// of the step on its shard: the same as long as the step is
 	bool running = true;		// the compute side has it (until its next all-reduce or its end)
 	int waiting = -1;		// the all-reduce it waits at (-1: none)
+	// ... and of what it waits for there, in order, how many it held when it last looked (Lane::resume_step): of the parts
+	// (at the head's, of those it gathers first); of the sum's slices
+	uint32_t held = 0, held_slices = 0;
+	void waits_at(int j)
+	{
+		running = false;
+		waiting = j;
+		held = held_slices = 0;
+	}
 	int round = -1;			// the last all-reduce whose part it made (-1: none yet)
 	bool handed = false;		// what its stage hands on of the step is made
 	int slicing = -1;		// the all-reduce whose slice it gave the compute side, the sum's slice to come back
@@ -247,7 +256,7 @@ struct Lane {
 	KvCacheChoice kv_cache_to_take(const Outside &o) const;
 	bool snapshot_ready(const Outside &o, std::vector<char> &&blob);	// whether it took it: it packs still
 	void store_snapshots(const Outside &o);
-	void checkpoint_read_done(const CheckpointId &c, bool ok);
+	bool checkpoint_read_done(const CheckpointId &c, bool ok);
 	// A shard's checkpoints kept off it, by the nodes whose storage holds its weights (Terms::checkpoint_copies): the
 	// one it is to have next and does not hold, the first its storage has not been given (none: none, or it holds one
 	// that waits for its storage: one at a time, in its memory too)

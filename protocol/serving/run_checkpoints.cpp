@@ -216,24 +216,23 @@ void Lane::store_snapshots(const Outside &o)
 			cps.put(cps.id(n.at, n.step), std::vector<char>(h.bytes()), host.store);
 }
 
-// the storage's answer to a checkpoint's read: the one it read to take is read no more; one that could not be read is
-// no checkpoint. The bytes are a snapshot it holds from here, which is for who keeps what the node reads for others to
-// put (it may have been read for one that asked)
-void Lane::checkpoint_read_done(const CheckpointId &c, bool ok)
+// the storage's answer to a checkpoint's read: one that could not be read is no checkpoint. Whether it is the one it read
+// to take, read no more (it may have been read for one that asked)
+bool Lane::checkpoint_read_done(const CheckpointId &c, bool ok)
 {
-	if (c.shard == host.res.shard && run->work.kv.reading == c.step)
+	const bool to_take = c.shard == host.res.shard && run->work.kv.reading == c.step;
+	if (to_take)
 		run->work.kv.reading = NONE;
 	if (!ok)
 		run->cps.unreadable(c, host.store);
+	return to_take;
 }
 
 // A snapshot it holds whole stays while it is for something, each reason read of its state as it is (none is noted with
 // the snapshot but when it was last asked for), so that it holds one of each kind at most (checkpoints_held_most): one to be
-// put to its storage, until it is put; the one it is to take, until it has; one others ask it for, a timeout after it
-// was last asked for. Of those, one its storage holds too (or is writing) is read again when asked for, so it reads one
-// for others at a time (RunExchange::make), and while another waits to be read the one held goes once no one has asked for
-// it for a few times what an answer takes. One its storage does not hold is its shard's KV cache as the node packed it for
-// one that asked
+// put to its storage, until it is put; the one it is to take, until it has; and its shard's KV cache as it packed it for
+// one that asked, a timeout after it was last asked for. One its storage holds (or is writing) is given as read of it
+// (RunExchange::read)
 bool Lane::snapshot_needed(const Outside &o, const Name &n, const Values::Held &s) const
 {
 	const bool back = read_back(n);
@@ -241,13 +240,9 @@ bool Lane::snapshot_needed(const Outside &o, const Name &n, const Values::Held &
 		return true;
 	if (n.at == host.res.shard && kv_cache_to_take(o).step == n.step)
 		return true;
-	if (s.used == 0)
-		return false;
-	if (!back) {
-		const Work &work = run->work;
-		return on_shard(o) && n.at == host.res.shard && host.res.ready() && work.attempt == told.attempt && o.now - s.used <= host.times.timeout;
-	}
-	return o.now - s.used <= (o.checkpoint_waits ? host.times.quiet_after(host.terms.link) : host.times.timeout);
+	const Work &work = run->work;
+	return s.used != 0 && !back && on_shard(o) && n.at == host.res.shard && host.res.ready() && work.attempt == told.attempt &&
+	       o.now - s.used <= host.times.timeout;
 }
 
 // ---- a shard's checkpoints kept off it

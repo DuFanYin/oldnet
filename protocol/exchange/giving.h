@@ -1,8 +1,9 @@
-// What is done with what others ask of an owner (Give, with its owner): an ask is answered, given if the owner holds
-// what is asked, else noted as a job if the owner makes it when asked, and kept where asks are (Switches::asks_kept) if
-// the owner is to have it; the asks kept are answered once it does; and what was made for others goes once no one
-// asks. The pieces it gives go to the node's link up (protocol/transport/uplink.h). How a value is made, and whether
-// it will be, is the owner's to say.
+// What is done with what others ask of an owner (Give, with its owner): an ask is answered with which of three the value
+// is there (Answer), and given if the owner holds what is asked; else noted as a job if the owner makes it when asked,
+// or to be read if it is in its storage; and kept if it is in its storage, or, where asks are kept
+// (Switches::asks_kept), if the owner is to have it: so many of each at most (Give::Most). The asks kept are given once
+// it does; and what was made for others goes once no one asks. The pieces it gives go to the node's link up
+// (protocol/transport/uplink.h). How a value is made, and whether it will be, is the owner's to say.
 #pragma once
 #include <cstdint>
 #include <set>
@@ -32,20 +33,20 @@ struct Giving {
 	NodeNetwork &net;	// (its log)
 	const uint64_t now;
 
-	// an ask of `from`, in a datagram of this echo, in which it says it is on this shard (Self::shard)
-	void answer(Owner &o, const Ask &a, int32_t from, uint64_t echo, int32_t shard) const;
-	void make_for(Owner &o, const Name &n, int32_t from, bool spare) const;
-	// What is asked is only one more copy for an asker on this shard: what a storage holds, but that shard's weights (its
-	// storage holds the rest only to hold it: Residence::pull). By what the asker says with its ask, whatever else is
-	// believed of it (one stale costs only time). Given and read when nothing else waits (Uplink::give;
-	// WeightsExchange::make)
-	static bool spare(const Name &n, int32_t shard) { return in_storage(n) && !(n.kind == Kind::weights && n.at == shard); }
+	// an ask of `from`, in a datagram of this echo: what is said of the value to it
+	Answer answer(Owner &o, const Ask &a, int32_t from, uint64_t echo) const;
+	void make_for(Owner &o, const Name &n, int32_t from, Class of) const;
+	void over(Owner &o) const;	// the owner is no more: the places its asks kept have on the link up go with them
 	// The asks kept (Settings::asks_kept), looked at: held_changed, the names whose being held changed since the owner
 	// last settled. The askers of those dropped as what the owner makes no more: each is to be told so at once, by
 	// what the node says of itself
 	std::set<int32_t> kept(Owner &o, const std::vector<Name> &held_changed) const;
-	// (a value goes this long after it was last asked for; a job no one asks for, a timeout after)
-	void expire(Give &g, Values &v, uint64_t value_after) const;
+	void expire(Give &g, Values &v) const;
+
+private:
+	// a run of pieces asked is given, in the ask's place if it has one (at: when the ask came)
+	uint32_t give(Owner &o, int32_t to, const Ask &a, const Values::Bytes &b, uint64_t echo, uint64_t at, Class of, Uplink::Place *place) const;
+	void let_go(Awaited &w) const;	// an ask kept has no place on the link up any more
 };
 
 }	// namespace protocol

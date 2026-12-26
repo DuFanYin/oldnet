@@ -54,7 +54,8 @@ Datagram full()
 	d.over = true;
 	d.asking = true;
 	d.asks = { Ask{ part_name(r1, 300, 41, 12), 896, 65536 }, Ask{ slice_name(sum_name(r1, 18, 7, 12), 15), 0, 0 },
-		   Ask{ snapshot_name(r1, 300, 8), 1792, 0 }, Ask{ handed_name(r1, 2, 12), 0, 262144, true } };
+		   Ask{ snapshot_name(r1, 300, 8), 1792, 0 }, Ask{ handed_name(r1, 2, 12), 0, 262144, true, Class::bulk },
+		   Ask{ weights_name(3, 7), 0, (1u << 29) - 1, false, Class::spare } };
 	return d;
 }
 
@@ -76,6 +77,14 @@ TEST(datagram_round_trip)
 	CHECK(header_size(t) == encode(t, group).size() + name_bytes + 12);
 	d.asking = false;	// (that it asks and that it tells entries of the roster are said in one byte)
 	CHECK(decode(encode(d, group), group, back) && back == d);
+	// what it answers of the values it was asked for: one not held, one held behind so many bytes, one next to leave, one
+	// not held whose ask it keeps, one it reads; a byte for their count, and each its name and four bytes
+	Datagram s = d;
+	s.answers = { Answer{ part_name(r1, 300, 41, 12) }, Answer{ slice_name(sum_name(r1, 18, 7, 12), 15), true, 123456 }, Answer{ handed_name(r1, 2, 12), true, 0 },
+		      Answer{ part_name(r1, 300, 41, 13), false, 0, false, true }, Answer{ handed_name(r1, 2, 13), true, 0, true } };
+	CHECK(decode(encode(s, group), group, back) && back == s && back.answers[1].ahead == 123456 && !back.answers[0].held && back.answers[2].held &&
+	      !back.answers[2].reading && back.answers[3].kept && back.answers[4].reading);
+	CHECK(header_size(s) == header_size(d) + 1 + 5 * answer_bytes && header_size(s) == encode(s, group).size() + name_bytes + 12);
 	// a piece: its bytes after the head
 	d.asks.clear();
 	d.piece = piece_at(part_name(r1, 300, 41, 12), std::vector<char>(5000, 'x'), 4480);

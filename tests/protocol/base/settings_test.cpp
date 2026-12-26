@@ -78,4 +78,21 @@ TEST(settings_parts)
 	CHECK(t.link.loss == 0.001 && times.on_link(t.link, device::min_mtu - device::ip_udp_header_bytes) == 512000 && times.run(t.link) == 91);
 	CHECK(times.run(Link{ t.link.trip_ns, t.link.up_mbit, 0.01 }) == 9 && times.run(Link{ t.link.trip_ns, t.link.up_mbit, 0 }) == parity_most);
 	CHECK(times.run(Link{ t.link.trip_ns, t.link.up_mbit, 0.5 }) == 1);
+	// what no step waits for is asked again after as much longer as a step's values take of a link up, on the busiest
+	// stage: two stages of two shards, chunks of eight tokens, an all-reduce of 100 bytes a token on stage 0 and its
+	// handoff of 400, whole: to one other node and to two; 20 Mbit/s. Without them, as any other
+	Terms two = t;
+	two.model = ModelShape(2);
+	two.model.stages[0].allreduces = { AllreduceBytes{ 0, 100 } };
+	two.model.stages[0].handoff = AllreduceBytes{ 0, 400 };
+	s.chunk_len = 8;
+	const double up = device::wire_bytes(800) + 2 * device::wire_bytes(3200);
+	CHECK(step_up_bytes(2, two, 8) == up && step_up_bytes(2, t, 8) == 0);
+	const Timing on = timing_of(s, 2, two);
+	CHECK(on.step_up == (uint64_t)(up * 400) && on.tick == times.tick);
+	// a value is asked for again as soon, whatever it is wanted for; two words of a node are compared so far apart that it
+	// has sent something of the class, which takes that long more where a step's values go first
+	CHECK(on.ask_again(t.link) == times.ask_again(t.link) && on.read_kept(t.link) == 2 * on.ask_again(t.link) && on.said_still(t.link) == times.said_still(t.link));
+	CHECK(on.sends_one(t.link, Class::step) == times.sends_one(t.link, Class::step) && on.sends_one(t.link, Class::step) < on.ask_again(t.link) - t.link.trip_ns &&
+	      on.sends_one(t.link, Class::bulk) == on.sends_one(t.link, Class::step) + on.step_up && on.sends_one(t.link, Class::spare) == on.sends_one(t.link, Class::bulk));
 }

@@ -34,11 +34,19 @@ void Reach::put(const Name &n)
 // Each step past to_ once every name of its cell is put: they are then taken out of ahead_ into the spans
 int32_t Reach::to(const Cell &cell)
 {
+	if (lacks_ && by_ == cell.by && !ahead_.count(*lacks_))
+		return to_;
+	lacks_.reset();
 	for (;;) {
 		const int32_t i = to_ + 1;
-		const std::optional<std::vector<Name>> names = cell(i);
-		if (!names || !std::all_of(names->begin(), names->end(), [&](const Name &n) { return ahead_.count(n) > 0; }))
+		const std::optional<std::vector<Name>> names = cell.names(i);
+		if (!names)
 			return to_;
+		if (const auto n = std::find_if(names->begin(), names->end(), [&](const Name &x) { return ahead_.count(x) == 0; }); n != names->end()) {
+			lacks_ = *n;
+			by_ = cell.by;
+			return to_;
+		}
 		std::vector<Name> shape;
 		for (const Name &n : *names) {
 			ahead_.erase(n);
@@ -111,20 +119,20 @@ LogTo Log::to(int32_t q, const Cell &cell)
 	std::optional<std::pair<int32_t, std::optional<std::vector<Name>>>> last;
 	const auto once = [&](int32_t i) -> const std::optional<std::vector<Name>> & {
 		if (!last || last->first != i)
-			last.emplace(i, cell(i));
+			last.emplace(i, cell.names(i));
 		return last->second;
 	};
 	const auto of = [&](bool part) {
-		return [&, part](int32_t i) -> std::optional<std::vector<Name>> {
-			const std::optional<std::vector<Name>> &names = once(i);
-			if (!names)
-				return std::nullopt;
-			std::vector<Name> out;
-			for (const Name &n : *names)
-				if ((n.kind == Kind::part) == part && (!part || n.at == q))
-					out.push_back(n);
-			return out;
-		};
+		return Cell{ cell.by, [&, part](int32_t i) -> std::optional<std::vector<Name>> {
+				    const std::optional<std::vector<Name>> &names = once(i);
+				    if (!names)
+					    return std::nullopt;
+				    std::vector<Name> out;
+				    for (const Name &n : *names)
+					    if ((n.kind == Kind::part) == part && (!part || n.at == q))
+						    out.push_back(n);
+				    return out;
+			    } };
 	};
 	const auto parts = parts_.find(q);
 	return LogTo{ shared_.to(of(false)), parts == parts_.end() ? EMPTY : parts->second.to(of(true)) };

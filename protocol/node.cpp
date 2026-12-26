@@ -6,6 +6,7 @@
 // a coordinator takes in) meet the exchange (protocol/exchange/): it asks owner by owner, and a piece or an ask that
 // comes goes to the owner it is of.
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <format>
 
@@ -14,7 +15,7 @@
 namespace protocol {
 
 Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
-	: layout(l), terms(terms_of(s, m)), switches(switches_of(s)), times(timing_of(s)), group(group_identity(l, terms, times)), verify(s.verify != 0), id(id), net(n), cmp(c), store(st), graph(l, terms),
+	: layout(l), terms(terms_of(s, m)), switches(switches_of(s)), times(timing_of(s, l.P, terms)), group(group_identity(l, terms, times)), verify(s.verify != 0), id(id), net(n), cmp(c), store(st), graph(l, terms),
 	  peers(id, l, terms, times, graph), up(times, terms.link, switches.parity), sender(id, group, peers.ev, peers.roster, up, net, self_, now, counts_.datagrams_out, counts_.bytes_out), res(l, terms, id), weights(res, graph, terms, times, store),
 	  logs_exchange(logs, graph, terms, times, store),
 	  host_{ id, layout, terms, switches, times, verify, graph, res, cmp, store, net, run_counter, version_counter, counts_.steps_held_back, checkpoints_found, logs, lanes_ }, exchanges_((size_t)terms.lanes)
@@ -94,7 +95,7 @@ void Node::input(uint64_t t, Stored &&in)
 	switch (in.what) {
 	case Stored::What::checkpoint_read:
 		if (Lane *l = lane_of(in.checkpoint)) {
-			exchange(*l).checkpoint_read(in.checkpoint, in.ok, std::move(in.data));
+			exchange(*l).checkpoint_read(in.checkpoint, in.ok, std::move(in.data), now);
 			settle();
 		}
 		break;
@@ -139,7 +140,6 @@ void Node::input(uint64_t t, Stored &&in)
 				if (l.run && l.run->req && l.run->id.request == in.value.request && l.of_log(in.value) && !l.held(in.value))
 					l.put(in.value, std::vector<char>(in.data));
 		logs_exchange.read_done(in.value, in.ok, std::move(in.data), now);
-		tell_no_more(giving().kept(logs_exchange, logs_exchange.read.changed()), -1);
 		settle();
 		break;
 	}
@@ -147,7 +147,7 @@ void Node::input(uint64_t t, Stored &&in)
 
 void Node::message(int from, std::vector<char> &&bytes)
 {
-	// a piece of a snapshot or of a shard's weights, alone in its datagram: it tells nothing of its sender, and the node
+	// a piece of a value no step waits for, alone in its datagram: it tells nothing of its sender, and the node
 	// settles for it only as take says
 	if (Piece p; decode_bulk(bytes, group, p)) {
 		if (!layout.is_node(from) || from == id || !graph.of_layout(p.name))
@@ -161,7 +161,8 @@ void Node::message(int from, std::vector<char> &&bytes)
 	if (!decode(bytes, group, d))
 		return;
 	// a name that is none of the layout's values no node of the group says: the datagram is not one of its
-	if (std::any_of(d.asks.begin(), d.asks.end(), [&](const Ask &a) { return !graph.of_layout(a.name); }) || (d.piece && !graph.of_layout(d.piece->name)))
+	if (std::any_of(d.asks.begin(), d.asks.end(), [&](const Ask &a) { return !graph.of_layout(a.name); }) || (d.piece && !graph.of_layout(d.piece->name)) ||
+	    std::any_of(d.answers.begin(), d.answers.end(), [&](const Answer &s) { return !graph.of_layout(s.name); }))
 		return;
 	d.from = from;
 	counts_.datagrams_in++;
@@ -254,6 +255,16 @@ bool Node::hear(Datagram &&d)
 		store.incarnation_put(peers.ev.life.incarnation);
 	if (d.piece)
 		take(*d.piece, d.from, d.stamp.life);
+	// what it says of the values this node asked it for: to each owner that asks for one
+	if (!d.answers.empty()) {
+		const Link &l = peers.ev.link(d.from);
+		const std::array<uint64_t, classes> apart{ times.sends_one(l, Class::step), times.sends_one(l, Class::bulk), times.sends_one(l, Class::spare) };
+		for (const Answer &s : d.answers)
+			owners([&](Owner &o) {
+				if (o.takes(s.name))
+					o.in.answered(s, d.from, d.stamp, d.echo.t, apart);
+			});
+	}
 	if (d.asking || !d.asks.empty())
 		answer(d);
 	return back;
@@ -321,14 +332,16 @@ Self Node::make_self() const
 void Node::ask()
 {
 	const Sources src = sources();
-	Asking asking(src, sender, peers.ev);
+	Asking asking(src, sender);
 	const auto ask_of = [&](Owner &o, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke) {
 		if (!o.asks())
 			return;
-		bool same = false;
-		const std::vector<Want> &ws = o.wants(src, heard, spoke, same);
-		asking.ask(o, ws, same);
+		o.say_wants(src, heard, spoke);
+		asking.ask(o);
 	};
+	weights.pressed = false;
+	if (weights.one_more_copy())
+		request_owners([&](Owner &o) { weights.pressed = weights.pressed || o.in.asks_as(Class::bulk); });
 	ask_of(weights, {}, {});	// (what it asks goes by no node's word kept)
 	// the nodes of which what is heard is other than when it last settled: as they said, or by time alone; and the
 	// endpoints heard since
@@ -353,16 +366,31 @@ bool Node::take(const Piece &p, int32_t from, const Life &life)
 }
 
 // Each ask goes to the owner its name is asked of (asked_of), which answers it (Giving::answer); the asker is answered
-// at once that it was heard (what it is given waits for the link up)
+// at once that it was heard (what it is given waits for the link up), and of each value it asked for, how it is here
+// (Answer): held, behind so much; being read; not held (what is asked of no owner here: not held)
 void Node::answer(const Datagram &d)
 {
 	const Giving g = giving();
-	for (const Ask &a : d.asks)
+	std::vector<Answer> said;	// of each value once: its asks, one a run of pieces missing, come one after another
+	for (const Ask &a : d.asks) {
+		Answer s{ a.name };
 		if (Owner *o = asked_of(a.name))
-			g.answer(*o, a, d.from, d.echo.t, d.self.shard);
+			s = g.answer(*o, a, d.from, d.echo.t);
+		if (said.empty() || said.back().name != a.name)
+			said.push_back(s);
+		else if (s.held)
+			said.back() = said.back().held && !said.back().reading && (s.reading || said.back().ahead <= s.ahead) ? said.back() : s;
+		else if (!said.back().held)
+			said.back().kept = said.back().kept || s.kept;
+	}
 	if (d.asking) {
 		const int first = d.asks.empty() ? -1 : lane_of(d.asks.front().name.request);
-		sender.send(d.from, coordinator_ ? coordinator_->tells(sender, d.from, first, now) : sender.head(d.from, first, datagram_bytes));
+		const size_t room = said.empty() ? 0 : 1 + answer_bytes * said.size();	// (fewer than the bytes the asks took)
+		Datagram back = coordinator_ ? coordinator_->tells(sender, d.from, first, now, datagram_bytes - room) : sender.head(d.from, first, datagram_bytes - room);
+		while (!said.empty() && header_size(back) + 1 + answer_bytes * said.size() > datagram_bytes)	// (a first section larger than that)
+			said.pop_back();
+		back.answers = std::move(said);
+		sender.send(d.from, std::move(back));
 	}
 }
 
@@ -378,7 +406,7 @@ Owner *Node::asked_of(const Name &n)
 	for (Lane &l : lanes_)
 		if (l.run && l.told.request() == n.request && (!of || !of->to_give(n)))
 			of = &exchange(l);
-	if ((!of || !of->to_give(n)) && (logs_exchange.to_give(n) || logs_exchange.makes_on_demand(n)))
+	if ((!of || !of->to_give(n)) && (logs_exchange.holds(n) || logs_exchange.stores(n)))
 		return &logs_exchange;
 	return of;
 }
@@ -391,8 +419,8 @@ void Node::tell_no_more(const std::set<int32_t> &askers, int lane)
 		sender.send(x, sender.head(x, lane, datagram_bytes));
 }
 
-// what waits for its link up leaves (Uplink::drain): but what is for a node taken as absent. A piece of a snapshot or of
-// a shard's weights goes alone in its datagram, with no stamp (encode_bulk); a step's with what the node tells
+// What waits for its link up leaves (Uplink::drain): but what is for a node taken as absent. A piece no step
+// waits for goes alone in its datagram, with no stamp (encode_bulk); a step's with what the node tells
 void Node::drain()
 {
 	up.drain(
@@ -406,6 +434,12 @@ void Node::drain()
 			d.piece = std::move(piece);
 			return sender.send(to, std::move(d));
 		});
+	// what left makes room for what is next to be read for others
+	for (Lane &l : lanes_)
+		if (l.run)
+			exchange(l).read(now);
+	logs_exchange.read(now);
+	weights.read(now);
 }
 
 // ---- what it does now
@@ -423,7 +457,6 @@ void Node::settle()
 	for (Lane &l : lanes_)
 		if (l.run)
 			exchange(l).make();
-	weights.make(now);
 	self_ = make_self();
 	for (Lane &l : lanes_) {
 		l.rec = l.record();
@@ -456,8 +489,9 @@ void Node::settle()
 	const Giving g = giving();
 	for (Lane &l : lanes_)
 		if (l.run)
-			tell_no_more(g.kept(exchange(l), l.take_held_changed()), l.k);
-	tell_no_more(g.kept(weights, weights.read.changed()), -1);
+			tell_no_more(g.kept(exchange(l), exchange(l).take_held_changed()), l.k);
+	tell_no_more(g.kept(weights, weights.reads.take_came()), -1);
+	tell_no_more(g.kept(logs_exchange, logs_exchange.reads.take_came()), -1);
 	ask();
 	drain();
 }
@@ -516,7 +550,7 @@ bool Node::next()
 			// its rows, which its own storage holds though its weights were loaded with no tables there: read as for
 			// any node that asks them (make_for), no node asked
 			if (rows && exchange(l).makes_on_demand(*rows) && !exchange(l).out.jobs.count(*rows)) {
-				giving().make_for(exchange(l), *rows, id, false);
+				giving().make_for(exchange(l), *rows, id, Class::step);
 				return true;
 			}
 		}
@@ -530,6 +564,8 @@ void Node::tell(Lane &l, const Told &t)
 	if (!l.tell(t))
 		return;
 	std::optional<RunExchange> &x = exchanges_[(size_t)l.k];
+	if (x)
+		giving().over(*x);
 	if (l.run)
 		x.emplace(l, peers, self_);	// (in place of the one of the run before)
 	else
@@ -544,17 +580,14 @@ void Node::drop_kv_caches()
 }
 
 // Retains, of every lane (Lane::retain: its values, its snapshots, its checkpoints in the storage); and what it made for
-// others, once no one asks. What was asked of its logs since is read for who asked (LogsExchange::make)
+// others, once no one asks
 void Node::retain()
 {
 	for (Lane &l : lanes_)
 		if (l.run) {
 			l.retain(outside(l));
-			giving().expire(exchange(l).out, l.run->values, times.timeout);
+			giving().expire(exchange(l).out, l.run->values);
 		}
-	giving().expire(weights.out, weights.read, times.timeout);
-	giving().expire(logs_exchange.out, logs_exchange.read, logs_exchange.held_for());
-	logs_exchange.make();
 }
 
 // ---- its shard's weights
@@ -681,8 +714,11 @@ Node::HeldMost Node::held_most(const Layout &layout, const Terms &t, const Timin
 	HeldMost h;
 	h.values = request_values_most(layout, t, tokens, b);
 	h.checkpoints = checkpoints_held_most(layout, t, checkpoint);
-	h.serving = lanes * (Give::made_most(layout, tokens, b, checkpoint) + askers * Uplink::outbox_most(times, t.link, Give::names_asked)) + Give::ranges_most(t) + LogsExchange::held_most(t, times, tokens, b);
-	h.tables = Peers::held_most(layout, t) + Graph::held_most(layout) + Coordinator::held_most(layout) + Give::awaited_most(layout, t) + Uplink::gave_most(times, t.link);
+	h.serving = lanes * (Give::made_most(layout, tokens, b, checkpoint) + askers * Uplink::outbox_most(times, t.link, Give::names_asked)) + WeightsExchange::read_most(t) +
+		    LogsExchange::read_most(t);
+	const size_t stored = Give::stored_most(t, times);	// (of the weights, of the logs, and of each lane)
+	h.tables = Peers::held_most(layout, t) + Graph::held_most(layout) + Coordinator::held_most(layout) + 2 * Give::awaited_most({ stored, 0 }) +
+		   lanes * Give::awaited_most({ stored, Give::to_make_most(layout, t) }) + Uplink::gave_most(times, t.link);
 	h.pulled = Residence::held_most(t);
 	return h;
 }

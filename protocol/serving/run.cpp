@@ -422,11 +422,11 @@ LogTo Lane::log_to() const
 		return {};
 	// (a step's rows by what the storage holds now, not as the weights were loaded: tables that came since are read
 	// there, and what the storage has is not logged besides)
-	return log->to(q, [&](int32_t i) -> std::optional<std::vector<Name>> {
-		if (i >= run->steps.L())
-			return std::nullopt;
-		return logged_of(host.layout, q, host.graph.recipe(run->id.request, run->steps, q, host.id, host.res.said(), i));
-	});
+	return log->to(q, Cell{ { q, host.res.stored_changes }, [&](int32_t i) -> std::optional<std::vector<Name>> {
+				       if (i >= run->steps.L())
+					       return std::nullopt;
+				       return logged_of(host.layout, q, host.graph.recipe(run->id.request, run->steps, q, host.id, host.res.said(), i));
+			       } });
 }
 
 std::vector<int32_t> Lane::step_tokens(int32_t i) const
@@ -608,7 +608,10 @@ bool Lane::compute_step(std::optional<Name> &rows_lacked)
 
 // the all-reduce the step waits at: its sum if held, else every shard's part (at the head's, its own made first: its
 // best, then those of the stages it gathers); in slices, the sum put together of its slices, else slice r of every
-// shard's part (r: its rank), whose sum's slice the compute side gives back
+// shard's part (r: its rank), whose sum's slice the compute side gives back.
+//
+// What it lacks of these is looked at on from the first it lacked when it last looked (Step::held, held_slices): what a
+// step takes stays held as long as it is for (Graph::kept), so each time is the work of what came
 bool Lane::resume_step()
 {
 	Work &work = run->work;
@@ -632,24 +635,23 @@ bool Lane::resume_step()
 		return resume_sliced(a);
 	if (j == head_round) {
 		if (!held(part_name(request, host.res.shard, j, s.i))) {
-			std::vector<char> mine = s.head_own;
-			for (const Name &p : a.gathered) {
-				const std::vector<char> *b = held(p);
-				if (!b)
+			for (; s.held < a.gathered.size(); s.held++)
+				if (!held(a.gathered[s.held]))
 					return false;
-				mine.insert(mine.end(), b->begin(), b->end());
-			}
+			std::vector<char> mine = s.head_own;
+			for (const Name &p : a.gathered)
+				mine.insert(mine.end(), held(p)->begin(), held(p)->end());
 			run->values.put(part_name(request, host.res.shard, j, s.i), std::move(mine), Values::Kept::step);
+			s.held = 0;
 		}
 		s.round = head_round;	// its part of the head's all-reduce is made: its record says so
 	}
-	std::vector<std::vector<char>> parts;
-	for (const Name &p : a.parts) {
-		const std::vector<char> *b = held(p);
-		if (!b)
+	for (; s.held < a.parts.size(); s.held++)
+		if (!held(a.parts[s.held]))
 			return false;
-		parts.push_back(*b);
-	}
+	std::vector<std::vector<char>> parts;
+	for (const Name &p : a.parts)
+		parts.push_back(*held(p));
 	s.running = true;
 	s.waiting = -1;
 	host.cmp.allreduce_in(run->id.no, work.kv.version, s.i, j, AllreduceInput::of_partials(std::move(parts)));
@@ -663,18 +665,16 @@ void Lane::partial_out(int32_t step, uint32_t j, std::vector<char> &&partial)
 	const RequestId &request = told.request();
 	Step &s = *run->work.kv.step;
 	if (j == handoff_round && stage() > 0 && partial.empty()) {	// the step waits for the stage before's handoff
-		s.running = false;
-		s.waiting = (int)j;
+		s.waits_at((int)j);
 	} else if (j == handoff_round) {				// its own part of the handoff: the step goes on
 		put(part_name(request, host.res.shard, (uint8_t)j, step), std::move(partial));
 	} else if (j == head_round) {
 		s.head_own = std::move(partial);
-		s.running = false;
-		s.waiting = (int)j;
+		s.waits_at((int)j);
 	} else {
 		put(part_name(request, host.res.shard, (uint8_t)j, step), std::move(partial));
-		s.running = false;
-		s.waiting = s.round = (int)j;
+		s.waits_at((int)j);
+		s.round = (int)j;
 	}
 }
 
@@ -755,24 +755,24 @@ bool Lane::resume_sliced(const Round &a)
 {
 	Work &work = run->work;
 	Step &s = *work.kv.step;
-	std::vector<const std::vector<char> *> slices;
-	for (int k = 0; k < host.layout.P; k++)
-		if (const std::vector<char> *b = held(slice_name(a.sum, k)))
-			slices.push_back(b);
-	if ((int)slices.size() == host.layout.P) {
+	while ((int)s.held_slices < host.layout.P && held(slice_name(a.sum, (int)s.held_slices)))
+		s.held_slices++;
+	if ((int)s.held_slices == host.layout.P) {
+		std::vector<const std::vector<char> *> slices;
+		for (int k = 0; k < host.layout.P; k++)
+			slices.push_back(held(slice_name(a.sum, k)));
 		put(a.sum, join_slices(slices, round_bytes(a.stage, a.round, s.i).own));
 		return true;
 	}
 	const int r = host.layout.rank(host.res.shard);
 	if (s.slicing >= 0 || held(slice_name(a.sum, r)))
 		return false;
-	std::vector<std::vector<char>> parts;
-	for (const Name &p : a.parts) {
-		std::optional<std::vector<char>> b = slice_held(slice_name(p, r));
-		if (!b)
+	for (; s.held < a.parts.size(); s.held++)
+		if (!slice_held(slice_name(a.parts[s.held], r)))
 			return false;
-		parts.push_back(std::move(*b));
-	}
+	std::vector<std::vector<char>> parts;
+	for (const Name &p : a.parts)
+		parts.push_back(*slice_held(slice_name(p, r)));
 	s.slicing = a.round;
 	host.cmp.allreduce_in(run->id.no, work.kv.version, s.i, a.round, AllreduceInput::of_slice((uint32_t)r, std::move(parts)));
 	return true;

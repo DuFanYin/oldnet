@@ -93,9 +93,8 @@ TEST(graph_candidates)
 	CHECK(g.candidates(weights_name(1, 0)).list() == (std::vector<int32_t>{ 1, 5 }));
 	// a stage's tables: the nodes whose storage holds them by the layout, as its rows'
 	CHECK(g.candidates(tables_name(0, 0)).list() == g.candidates(rows_name(r1, 0, 3)).list() && !g.candidates(tables_name(0, 0)).list().empty());
-	// ... range by range of another of them, in turn from the asker's place; never of the asker itself
-	CHECK(g.counterpart(weights_name(1, 0), 1, 6) == 1 && g.counterpart(weights_name(1, 1), 1, 6) == 5 && g.counterpart(weights_name(1, 2), 1, 6) == 1);
-	CHECK(g.counterpart(weights_name(1, 0), 1, 1) == 5 && g.counterpart(weights_name(1, 1), 1, 1) == 5);
+	// ... none of them any asker's own
+	CHECK(g.counterpart(weights_name(1, 0), 1, 6) == -1 && g.counterpart(tables_name(0, 0), 1, 6) == -1);
 	CHECK(g.hands_off(0) && !g.hands_off(1) && g.adding_stage(0, handoff_round) == 1 && g.adding_stage(0, 3) == 0);
 	// a node that holds what it made on a shard it is on no more: asked for what is made there after the nodes on it,
 	// and on no list of the shard's; as it says itself, these shards and no other

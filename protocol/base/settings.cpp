@@ -40,6 +40,33 @@ Timing timing_of(const Settings &s)
 	return Timing{ ms_ns(s.tick_ms), ms_ns(s.poll_ms), ms_ns(s.failure_timeout_ms) };
 }
 
+Timing timing_of(const Settings &s, int P, const Terms &t)
+{
+	Timing x = timing_of(s);
+	x.step_up = (uint64_t)(step_up_bytes(P, t, s.chunk_len) * 8e3 / t.link.up_mbit);
+	return x;
+}
+
+double step_up_bytes(int P, const Terms &t, int tokens)
+{
+	double most = 0;
+	for (const ModelShape::Stage &s : t.model.stages) {
+		double up = 0;
+		const auto add = [&](const AllreduceBytes &a, bool handoff) {
+			const size_t own = a.own * (size_t)tokens, bytes = own + a.added * (size_t)tokens;
+			if (bytes == 0)
+				return;
+			const bool slices = t.allreduce_slices && device::allreduce_in_slices(t.link.up_mbit, (double)t.link.trip_ns / 1e6, P, bytes, own, handoff);
+			up += device::allreduce_load(P, bytes, slices, own, handoff).up;
+		};
+		for (const AllreduceBytes &a : s.allreduces)
+			add(a, false);
+		add(s.handoff, true);
+		most = std::max(most, up);
+	}
+	return most;
+}
+
 bool set_setting(Settings &s, const std::string &name, const std::string &value)
 {
 	char *end = nullptr;

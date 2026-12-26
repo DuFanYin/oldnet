@@ -1,0 +1,192 @@
+// Tests of what is done with what others ask of an owner (protocol/exchange/giving.h): the asks it keeps are so many at
+// most, of what is in its storage and of what it is to make each, whoever and however many ask, and every asker has its
+// value in the end; what is said of an ask, by what is next to leave.
+#include <algorithm>
+#include <cstdint>
+#include <format>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "protocol/exchange/giving.h"
+#include "protocol/exchange/reads.h"
+#include "tests/check.h"
+
+using namespace protocol;
+
+namespace {
+
+struct Net : NodeNetwork {
+	void send(int, std::vector<char> &&) override {}
+	void log(const std::string &) override {}
+};
+
+const RequestId r1{ 9, 1 };
+constexpr uint32_t P = piece_bytes;
+
+// what a storage holds, read as it is asked for (its pieces of so many bytes), and what the owner makes
+struct Giver : Owner {
+	Giver(const Give::Most &most, size_t longest) : Owner(most), reads(longest) {}
+	Reads reads;
+	std::map<Name, size_t> in_storage;	// how long each is
+	std::set<Name> to_make;
+	std::map<Name, Values::Bytes> made;
+	std::vector<Name> read;		// what it put to its storage, not come yet
+	void say_wants(const Sources &, const std::vector<Peers::Changed> &, const std::vector<int32_t> &) override {}
+	bool takes(const Name &) const override { return false; }
+	void put(const Name &, std::vector<char> &&) override {}
+	Reading reading() const override { return Reading{ -1, &no_told }; }
+	bool holds(const Name &n) const override { return to_give(n) != nullptr; }
+	Values::Bytes to_give(const Name &n) const override
+	{
+		const auto it = made.find(n);
+		return it != made.end() ? it->second : reads.held(n);
+	}
+	void gave(const Name &n, uint64_t now) override { reads.gave(n, now); }
+	bool stores(const Name &n) const override { return in_storage.count(n) > 0; }
+	bool will_have(const Name &n) const override { return stores(n) || to_make.count(n) > 0; }
+	bool read_for(const Name &n, Class of, uint64_t now) override
+	{
+		if (stores(n))
+			reads.ask(n, of, now);
+		return stores(n);
+	}
+};
+
+// the owner's node, 0 of fifty: what it is asked, and what leaves its link up
+struct OneOwner {
+	const Layout layout = block_layout(1, 1, 50, 1);
+	const Switches switches;
+	const Timing times;
+	const Link link;
+	Evidence ev;
+	Net net;
+	Uplink up{ times, link, false };
+	Giver o;
+	uint64_t now = s_ns(1);
+	explicit OneOwner(const Give::Most &most, size_t longest = 100 * P) : ev(times, link, 50, 1), o(most, longest) {}
+	Giving giving() { return Giving{ 0, layout, switches, times, true, ev, up, net, now }; }
+	Answer asks(int32_t x, const Name &n, Class of = Class::step) { return giving().answer(o, Ask{ n, 0, 0, false, of }, x, 0); }
+	// what was to be read is, what is held is given, and what the link takes by the next tick leaves: whom each piece of
+	// went to
+	void goes_on(std::map<int32_t, std::set<Name>> &has)
+	{
+		for (const Name &n : std::exchange(o.read, {}))
+			o.reads.came(n, std::make_shared<const std::vector<char>>(o.in_storage.at(n), 'a'), now);
+		giving().kept(o, o.reads.take_came());
+		up.drain(
+			now, times.tick, [](int32_t) { return false; },
+			[&](int32_t to, Piece &&p, bool) -> uint64_t {
+				up.sent(p.bytes.size(), now);
+				has[to].insert(p.name);
+				return 0;
+			});
+		o.reads.next(now, times, link, [&](const Name &n, Class) {
+			o.read.push_back(n);
+			return true;
+		});
+	}
+	size_t kept() const
+	{
+		size_t k = 0;
+		for (const auto &[n, by] : o.out.awaited)
+			k += by.size();
+		return k;
+	}
+};
+
+}	// namespace
+
+// Twenty nodes ask for four values each of those in its storage, and it keeps eight asks at most: every one is told the
+// value is there, those it does not keep how much waits before it, and that never as being read, so that they go elsewhere
+// if they do not come nearer. Each says its ask again, and has every value in the end
+TEST(giving_keeps_so_many_asks_and_every_asker_is_given)
+{
+	const Give::Most most{ 8, 3 };
+	OneOwner a(most);
+	std::vector<Name> names;
+	for (int32_t k = 0; k < 10; k++) {
+		names.push_back(handed_name(r1, 0, k));
+		a.o.in_storage[names.back()] = 3 * P;
+	}
+	std::map<int32_t, std::set<Name>> wants, has;
+	for (int32_t x = 1; x <= 20; x++)
+		for (int32_t k = 0; k < 4; k++)
+			wants[x].insert(names[(size_t)((x + 3 * k) % 10)]);
+	size_t kept_most = 0, turned_away = 0;
+	int rounds = 0;
+	for (; rounds < 200 && has != wants; rounds++) {
+		for (const auto &[x, ns] : wants)
+			for (const Name &n : ns)
+				if (!has[x].count(n)) {
+					const size_t before = a.kept();
+					const Answer s = a.asks(x, n);
+					CHECK(s.held && !s.kept);
+					const auto by = a.o.out.awaited.find(n);
+					if (!a.o.to_give(n) && (by == a.o.out.awaited.end() || !by->second.count(x))) {
+						turned_away++;
+						CHECK(before == most.stored && !s.reading && s.ahead > 0);
+					}
+					kept_most = std::max(kept_most, a.kept());
+				}
+		for (uint64_t until = a.now + a.times.ask_again(a.link); a.now < until; a.now += a.times.tick)
+			a.goes_on(has);
+	}
+	CHECK(has == wants, std::format("after {} rounds", rounds));
+	CHECK(kept_most == most.stored && turned_away > 20 && a.o.out.kept[true] == a.kept(), std::format("{} kept, {} turned away", kept_most, turned_away));
+}
+
+// What it is to make is kept apart: of five asks it keeps three, and says so of those and of no other; they keep none for
+// what is in the storage out, nor do those them. One said again is kept as it was. What is asked by one with no place is not
+// read for it. Made, the value is given for the asks kept, and there is room again
+TEST(giving_says_which_asks_it_keeps)
+{
+	OneOwner a({ 2, 3 });
+	const Name part = part_name(r1, 0, 0, 3), stored = handed_name(r1, 0, 1), other = handed_name(r1, 0, 2);
+	a.o.to_make = { part };
+	a.o.in_storage = { { stored, P }, { other, P } };
+	const auto kept = [&](int32_t x) {
+		const Answer s = a.asks(x, part);
+		CHECK(!s.held);
+		return s.kept;
+	};
+	CHECK(kept(1) && kept(2) && kept(3) && !kept(4) && !kept(5) && kept(2) && a.kept() == 3);
+	CHECK(a.asks(6, stored).held && a.asks(7, stored).held && a.asks(8, other).ahead > 0 && a.kept() == 5);
+	CHECK(a.o.out.kept[false] == 3 && a.o.out.kept[true] == 2);
+	CHECK(!a.giving().answer(a.o, Ask{ part, 0, 0, true }, 1, 0).kept);	// (looked for of who holds it: nothing is kept of it)
+	a.o.made[part] = std::make_shared<const std::vector<char>>(2 * P, 'p');
+	std::map<int32_t, std::set<Name>> has;
+	a.giving().kept(a.o, { part });
+	a.goes_on(has);
+	CHECK(has.size() == 3 && has.count(1) && has.count(2) && has.count(3) && a.o.out.kept[false] == 0);
+	CHECK(a.o.read == (std::vector<Name>{ stored }));
+	a.o.made.clear();
+	CHECK(kept(4));
+	// it makes it no more: the ask is dropped, and its place with it
+	a.o.to_make.clear();
+	CHECK(!kept(5) && a.giving().kept(a.o, { request_name(r1) }) == std::set<int32_t>{ 4 } && a.o.out.kept[false] == 0);
+}
+
+// Of a value in its storage it says that it is read while what is next to leave of the class it is asked for as is still to
+// be read, it or one before it; and once that is read, how much is before it. What is read for another class says nothing
+// of it: the class is as each asker says, whatever the value's name
+TEST(giving_says_it_reads)
+{
+	OneOwner a({ 10, 0 });
+	const Name one = sum_name(r1, 0, 0, 1), two = sum_name(r1, 0, 0, 2), held = handed_name(r1, 0, 5);
+	a.o.in_storage = { { one, 100 * P }, { two, P } };
+	a.o.made[held] = std::make_shared<const std::vector<char>>(100 * P, 'h');
+	std::map<int32_t, std::set<Name>> has;
+	CHECK(a.asks(1, one, Class::bulk).reading && a.asks(2, two, Class::bulk).reading);
+	CHECK(!a.asks(3, held).reading && !a.asks(4, held).reading);
+	const Answer behind = a.asks(5, two);	// (as a step waits for it: behind the others of that class, given already)
+	CHECK(behind.held && !behind.reading && behind.ahead > 100 * P);
+	a.goes_on(has);	// (begun to be read)
+	CHECK(a.asks(2, two, Class::bulk).reading);
+	a.goes_on(has);
+	const Answer read = a.asks(2, two, Class::bulk);	// (one is read: its pieces wait before two's)
+	CHECK(read.held && !read.reading && read.ahead > 0, std::format("{} {} {}", read.held, read.reading, read.ahead));
+}

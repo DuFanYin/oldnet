@@ -9,6 +9,7 @@
 #include "protocol/base/graph.h"
 #include "protocol/base/settings.h"
 #include "protocol/exchange/owner.h"
+#include "protocol/exchange/reads.h"
 #include "protocol/exchange/sources.h"
 #include "protocol/exchange/values.h"
 #include "protocol/io/storage.h"
@@ -18,7 +19,7 @@ namespace protocol {
 
 struct WeightsExchange final : Owner {
 	WeightsExchange(Residence &res, const Graph &graph, const Terms &terms, const Timing &times, NodeStorage &store)
-		: res(res), graph(graph), terms(terms), times(times), store(store)
+		: Owner(Give::Most{ Give::stored_most(terms, times), 0 }), res(res), graph(graph), terms(terms), times(times), store(store), reads(terms.range_bytes)
 	{
 	}
 	Residence &res;
@@ -26,44 +27,46 @@ struct WeightsExchange final : Owner {
 	const Terms &terms;
 	const Timing &times;
 	NodeStorage &store;
-	Values read{ true };	// the ranges read of its storage for others, held while they are asked for
+	Reads reads;	// the ranges it reads of its storage for others: those of its shard's weights for who is on that shard, and one that is only one more copy
 
 	Reading reading() const override { return Reading{ -1, &no_told }; }
-	uint64_t held_bytes() const override { return in.held_bytes() + read.bytes(); }
+	uint64_t held_bytes() const override { return in.held_bytes() + reads.bytes(); }
 	bool holds(const Name &n) const override { return res.holds(n); }	// (its storage)
-	Values::Bytes to_give(const Name &n) const override { return read.share(n); }
-	// a range read is kept while it is asked for: by one for whom it is only one more copy, only the one read as that
-	// (make), so that no such asker keeps another from being read for those on its shard
-	void asked(const Name &n, uint64_t now, bool spare) override
+	Values::Bytes to_give(const Name &n) const override { return reads.held(n); }
+	void gave(const Name &n, uint64_t now) override { reads.gave(n, now); }
+	bool stores(const Name &n) const override { return res.holds(n); }	// a range its storage holds: read when asked for
+	bool will_have(const Name &n) const override { return res.holds(n); }
+	bool read_for(const Name &n, Class of, uint64_t now) override
 	{
-		if (!spare || spare_read == n)
-			read.asked(n, now);
+		reads.ask(n, of, now);
+		return true;
 	}
-	bool makes_on_demand(const Name &n) const override { return res.holds(n); }	// a range its storage holds: read
-	bool will_have(const Name &n) const override { return res.holds(n); }		// ... until it is read
 	Give::WillHave will_have_by() const override
 	{
 		Give::WillHave w{};
 		w.stored = res.stored_changes;
 		return w;
 	}
-	void make(uint64_t now);	// the ranges asked of it, read of its storage
+	void read(uint64_t now);	// what was given goes, and the ranges asked of it are read of its storage in their turn
 	void read_done(const Name &range, bool ok, std::vector<char> &&data, uint64_t now)	// ... and one is read, or was not
 	{
 		if (ok)
-			out.made(read, range, std::move(data), now);
+			reads.came(range, std::make_shared<const std::vector<char>>(std::move(data)), now);
 		else
-			out.not_made(read, range, &now);
+			reads.failed(range);
 	}
+	// what it holds read for others at most, as a node's budget counts it (Node::held_most)
+	static uint64_t read_most(const Terms &t) { return (Reads::two + 1) * (t.range_bytes + value_held); }
 	// a shard's weights, or a stage's tables, pulled into its storage: as many ranges at once as nodes that answer say
 	// their storage holds them, and as its link down takes (Link::givers_at_once)
-	const std::vector<Want> &wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke, bool &same) override;
+	// their storage holds them, and as its link down takes (Link::givers_at_once). What is only one more copy begins no
+	// new range while something more pressing is on its way to the node (pressed: a log's values, a snapshot): who gives
+	// it cannot put the one before the other on this node's link down
+	bool pressed = false;
+	bool one_more_copy() const { return res.pulled && !res.pulls_its_shard(); }
+	void say_wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke) override;
 	bool takes(const Name &n) const override { return !n.request; }
 	void put(const Name &n, std::vector<char> &&bytes) override { res.put(n, std::move(bytes), store); }
-
-private:
-	std::vector<Want> ranges;	// what it wants, as it last said
-	std::optional<Name> spare_read;	// the range read or being read as one more copy (make)
 };
 
 }	// namespace protocol

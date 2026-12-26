@@ -1,4 +1,4 @@
-// The datagram the protocol says everything in, and the one that carries a piece of a snapshot or of a shard's weights
+// The datagram the protocol says everything in, and the one that carries a piece of a value no step waits for
 // and nothing else (encode_bulk). Every one of the first carries
 // the sender's evidence: its stamp, the last stamp of the receiver's it heard (its echo: the receiver knows how old what
 // follows is), what it tells of itself, and a section a lane: what it is told of the lane and its record in it. A
@@ -24,12 +24,33 @@ namespace protocol {
 
 // bytes [off, off + len) of a value (len 0: up to its end). ready: only if the node asked holds the value now (in its
 // storage too: read, then given): it gives it, or does nothing of the ask (it keeps none, and makes nothing for it). So a value can be looked for, by name, of
-// nodes that may hold it while its ask waits with the node that is to make it, and comes of one of them at most
+// nodes that may hold it while its ask waits with the node that is to make it, and comes of one of them at most. of: what
+// the value is wanted for (Class)
 struct Ask {
 	Name name;
-	uint32_t off = 0, len = 0;	// (len: under 2^31)
+	uint32_t off = 0, len = 0;	// (len: under 2^29)
 	bool ready = false;
+	Class of = Class::step;
 	bool operator==(const Ask &) const = default;
+};
+
+// What a node says of a value it was asked for, in the datagram that answers the ask, one of three: it does not hold it;
+// it holds it, in its memory or its storage, and so many bytes of the ask's class are to leave by its link up before it
+// (ahead); or (reading) what is next to leave of that class, the value or one before it, is still being read of its
+// storage. (That it gives the value a piece of it says.) Who asked goes by it (Fetch::answered): of a node that does not
+// hold the value it is asked no more in this turn; and one that holds it and, from one answer to the next, neither gave
+// a piece of it nor says fewer bytes before it, is asked after the others. A read is not compared: it ends, if only in
+// the storage being emptied.
+//
+// kept: it does not hold it, and keeps the ask as it says so: it gives the value once it has it, asked no more
+// (Giving::answer). That it heard the ask is not that
+struct Answer {
+	Name name;
+	bool held = false;
+	uint32_t ahead = 0;	// (held: under 2^32 - 3)
+	bool reading = false;
+	bool kept = false;
+	bool operator==(const Answer &) const = default;
 };
 
 // bytes [off, off + bytes.size()) of a value of `total` bytes. Or, with parity n > 0, none of its bytes but the parity
@@ -104,6 +125,7 @@ struct Datagram {
 	bool over = false;		// ... to a requester: its request is done, and no node there still takes it as not done
 	bool asking = false;		// an ask: answered at least with a datagram back
 	std::vector<Ask> asks;
+	std::vector<Answer> answers;	// of the values the datagram it answers asked for, each once
 	std::optional<Piece> piece;
 	bool operator==(const Datagram &) const = default;
 };
@@ -144,12 +166,12 @@ uint32_t group_identity(const Layout &layout, const Terms &terms, const Timing &
 std::vector<char> encode(const Datagram &d, uint32_t group);
 bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d);	// false: not one of the group's
 // the bytes a datagram takes but its piece's bytes, room for a piece's header kept when it has none yet; of them, a
-// section's and an ask's
+// section's, an ask's and an answer's (and a byte for the answers' count, where there are any)
 size_t header_size(const Datagram &d);
 size_t section_size(const Section &s);
-constexpr size_t name_bytes = 20, ask_bytes = name_bytes + 8;
+constexpr size_t name_bytes = 20, ask_bytes = name_bytes + 8, answer_bytes = name_bytes + 4;
 
-// A piece of a snapshot or of a shard's weights goes in a datagram of its own, which carries the piece and nothing else:
+// A piece of a value no step waits for goes in a datagram of its own, which carries the piece and nothing else:
 // no stamp, no echo, nothing its sender tells. It is no evidence of its sender (who asks for the pieces asks to be
 // answered, and that answer is), and no sender is written in it: a node's datagrams are known by where they come from.
 // It begins with the group's other identity, which no datagram of the first kind begins with; then the value's name,

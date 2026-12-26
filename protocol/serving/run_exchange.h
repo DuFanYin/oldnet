@@ -11,6 +11,7 @@
 
 #include "protocol/evidence/peers.h"
 #include "protocol/exchange/owner.h"
+#include "protocol/exchange/reads.h"
 #include "protocol/exchange/sources.h"
 #include "protocol/serving/run.h"
 
@@ -18,13 +19,17 @@ namespace protocol {
 
 struct RunExchange final : Owner {
 	// self: what the node says of itself, as of its last settle
-	RunExchange(Lane &lane, const Peers &peers, const Self &self) : Owner(true), lane(lane), peers(peers), self(self) {}
+	RunExchange(Lane &lane, const Peers &peers, const Self &self)
+		: Owner(Give::Most{ Give::stored_most(lane.host.terms, lane.host.times), Give::to_make_most(lane.host.layout, lane.host.terms) }, true),
+		  lane(lane), peers(peers), self(self), reads(lane.host.terms.range_bytes, 1)
+	{
+	}
 	Lane &lane;
 	const Peers &peers;
 	const Self &self;
 
 	Reading reading() const override { return Reading{ lane.k, &lane.told }; }
-	uint64_t held_bytes() const override { return lane.run->values.bytes() + lane.run->snapshots.bytes() + in.held_bytes(); }
+	uint64_t held_bytes() const override { return lane.run->values.bytes() + lane.run->snapshots.bytes() + reads.bytes() + in.held_bytes(); }
 	bool holds(const Name &n) const override { return lane.held(n) != nullptr || lane.of_log(n); }	// (... or it reads it of its log)
 	bool in_log(const Name &n) const override { return lane.host.logs.holder(n) != nullptr; }
 	std::vector<Need> needs(const Here &h) const override { return lane.needs(outside(h)); }
@@ -33,15 +38,31 @@ struct RunExchange final : Owner {
 	bool sliced(int sg, uint8_t j, int32_t i) const override { return lane.sliced(sg, j, i); }
 	bool makes_on_demand(const Name &n) const override;
 	Values::Bytes to_give(const Name &n) const override;	// its bytes, shared; a slice it does not hold, cut of the whole
-	void asked(const Name &n, uint64_t now, bool) override { lane.run->holding(n).asked(n, now); }
+	void gave(const Name &n, uint64_t now) override
+	{
+		lane.run->holding(n).asked(n, now);	// (it was asked for now: kept while it is)
+		reads.gave(n, now);
+	}
+	bool read_for(const Name &n, Class of, uint64_t now) override
+	{
+		const bool reads_it = n.kind == Kind::snapshot && makes_on_demand(n);
+		if (reads_it)
+			reads.ask(n, of, now);
+		return reads_it;
+	}
+	// a checkpoint of its storage; the rows of a step whose tokens it has, of the tables there
+	bool stores(const Name &n) const override { return makes_on_demand(n) && (n.kind == Kind::snapshot || (n.kind == Kind::rows && made_of(n).empty())); }
 	bool will_have(const Name &n) const override;
 	Give::WillHave will_have_by() const override;
 	void make();	// what it was asked to make for others and can: begun
+	Reads reads;	// the checkpoints it reads of its storage for others, one at a time
+	void read(uint64_t now);	// ... those over let go of, and what may be read then begun
+	std::vector<Name> take_held_changed();	// the names whose being held changed since the last call: the run's, and those that came of the storage
 	// ... and made, or not: the compute side's answer and the storage's, of the run as it is still (who gives them
 	// judges that)
 	void head_made(int32_t step, std::vector<char> &&argmax, uint64_t now);
 	void rows_read(int g, int32_t step, bool ok, std::vector<char> &&data, uint64_t now);
-	void checkpoint_read(const CheckpointId &c, bool ok, std::vector<char> &&data);
+	void checkpoint_read(const CheckpointId &c, bool ok, std::vector<char> &&data, uint64_t now);
 	std::string waits(uint64_t now) const override;	// its KV cache and step, what it asks and of whom
 
 	// What the lane is given of the node, as things are now: the time, the role, whether the node is to leave its
@@ -49,9 +70,9 @@ struct RunExchange final : Owner {
 	Outside outside(const Here &h) const;
 
 	// ---- what is kept of its asks
-	// What the run wants (Sources::wants_kept), its needs laid out anew when the lane's own state or the process's is
-	// other than they were laid out by (Key)
-	const std::vector<Want> &wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke, bool &same) override;
+	// What the run wants (Sources::say_wants), its needs laid out anew when the lane's own state or the process's is other
+	// than they were laid out by (Key)
+	void say_wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke) override;
 	uint64_t stopped_at() const override { return lane.run->work.kv.stopped_at; }
 	// a piece of one of its request's values it does not hold; of a snapshot of its shard: how many bytes one is
 	bool takes(const Name &n) const override { return n.request && lane.run && lane.told.request() == n.request && !lane.held(n); }
@@ -94,7 +115,7 @@ struct RunExchange final : Owner {
 	bool stuck(const Sources &src);
 	bool stuck_anew(const Sources &src) const;
 	bool holds_up(const Need &g) const;
-	void judge(const Sources &src, Wanted::Routed &g) const;
+	void judge(const Sources &src, Wanted::Routed &g, size_t group) const;	// (group: its need's, Fetch::groups)
 	void judge_again(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke, const std::vector<Name> &lacked);
 	std::optional<Attempt> stuck_in;	// ... the attempt it found itself stuck in (none: it is not)
 	bool says_stuck() const { return stuck_in && *stuck_in == lane.run->work.attempt; }

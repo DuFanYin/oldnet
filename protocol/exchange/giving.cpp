@@ -8,51 +8,86 @@
 
 namespace protocol {
 
-// An ask: given, if the owner holds what is asked; else what it makes or reads for who asks is begun (make_for), and
-// the ask is kept where asks are (Switches::asks_kept) if the owner is to have what is asked. Asked only if it holds it
-// (Ask::ready): nothing kept of the ask, nothing made for it, but of what it holds in its storage (Owner::stores)
-void Giving::answer(Owner &o, const Ask &a, int32_t from, uint64_t echo, int32_t shard) const
+// An ask, and what is said of what it asks. Held in memory: given, behind what waits before it of its class. Held in the
+// storage (Owner::stores): it is there, behind what waits before it; it is read in its turn (Owner::read_for; make_for),
+// and the ask is kept, with its place on the link up from now, whenever the value is read, so that what is asked later
+// comes behind it. Else it is not held: what the owner makes for who asks is begun (make_for), and the ask is kept where
+// asks are (Switches::asks_kept) if the owner is to have what is asked, and that is said; it is no less not held for that.
+// Asked only if it holds it (Ask::ready), nothing is kept of the ask nor made for it but of what its storage holds.
+//
+// No room to keep one more (Give::keep): of what is in the storage it is said to be there all the same, behind all that
+// waits; it has no place, and nothing is read for it: its asker says it again, or goes to another. Those that have a
+// place want only so much, so one has room in the end. Of what the owner is to make, it is not said to be kept
+Answer Giving::answer(Owner &o, const Ask &a, int32_t from, uint64_t echo) const
 {
-	const bool more = spare(a.name, shard);
-	const Values::Bytes b = o.to_give(a.name);
-	if (!b && a.ready && !o.stores(a.name))
-		return;
-	if (!b) {
-		make_for(o, a.name, from, more);
-		if (switches.asks_kept && o.will_have(a.name))
-			o.out.keep(a.name, from, { a.off, a.len }, now, echo, more);
-		return;
+	if (const Values::Bytes b = o.to_give(a.name)) {
+		const uint32_t ahead = give(o, from, a, b, echo, now, a.of, nullptr);
+		return ahead > 0 && up.reads_next(a.of) ? Answer{ a.name, true, 0, true } : Answer{ a.name, true, ahead };
 	}
-	o.asked(a.name, now, more);
-	up.give(from, a, b, echo, now, ev.link(from), more);
+	if (!o.stores(a.name)) {
+		if (a.ready)
+			return Answer{ a.name };
+		make_for(o, a.name, from, a.of);
+		Awaited *w = switches.asks_kept && o.will_have(a.name) ? o.out.keep(a.name, from, { a.off, a.len }, now, echo, a.of, false) : nullptr;
+		if (w)
+			let_go(*w);	// (it was in the storage as it was asked before)
+		return Answer{ a.name, false, 0, false, w != nullptr };
+	}
+	Awaited *w = o.out.keep(a.name, from, { a.off, a.len }, now, echo, a.of, true);
+	if (!w)
+		return Answer{ a.name, true, std::max(up.waiting(a.of), 1u) };	// (to be gone from, if that goes down no more)
+	make_for(o, a.name, from, a.of);
+	if (w->place && w->place->of > a.of)
+		let_go(*w);
+	if (!w->place)	// (said again, it keeps its place)
+		w->place = up.keep(a.of, ev.link(from));
+	return up.reads_next(w->place->of) ? Answer{ a.name, true, 0, true } : Answer{ a.name, true, up.ahead(*w->place) };
 }
 
-// what the owner makes or reads for who asks is a job of its: asked again, it is asked for still, and only one more
-// copy while it is that for all who asked
-void Giving::make_for(Owner &o, const Name &n, int32_t from, bool spare) const
+uint32_t Giving::give(Owner &o, int32_t to, const Ask &a, const Values::Bytes &b, uint64_t echo, uint64_t at, Class of, Uplink::Place *place) const
 {
+	o.gave(a.name, now);
+	return up.give(to, a, b, echo, at, ev.link(to), of, place);
+}
+
+void Giving::let_go(Awaited &w) const
+{
+	if (w.place)
+		up.let_go(*w.place);
+	w.place.reset();
+}
+
+void Giving::over(Owner &o) const
+{
+	for (auto &[n, by] : o.out.awaited)
+		for (auto &[from, w] : by)
+			let_go(w);
+}
+
+// what the owner reads of its storage for who asks is to be read (Owner::read_for); what it makes for it is a job of its:
+// asked again, it is asked for still
+void Giving::make_for(Owner &o, const Name &n, int32_t from, Class of) const
+{
+	if (o.read_for(n, of, now))
+		return;
 	Give &g = o.out;
-	if (auto it = g.jobs.find(n); it != g.jobs.end()) {
+	if (auto it = g.jobs.find(n); it != g.jobs.end())
 		it->second.used = now;
-		if (it->second.spare && !spare) {
-			it->second.spare = false;
-			g.jobs_changed++;
-		}
-	} else if (o.makes_on_demand(n)) {
-		g.jobs[n] = Job{ false, now, from, spare };
+	else if (o.makes_on_demand(n)) {
+		g.jobs[n] = Job{ false, now, from };
 		g.jobs_changed++;
 		g.used(now);
 	}
 }
 
-// what it made for others goes once no one asked for so long, and what it was to once no one did for a timeout
+// what it made for others, and what it was to, goes once no one asked for a timeout
 //
 // Looked for when the earliest of them may have gone (Give::used_since), not each time
-void Giving::expire(Give &g, Values &v, uint64_t value_after) const
+void Giving::expire(Give &g, Values &v) const
 {
 	const auto job_goes = [&](const auto &kv) { return !kv.second.making && now - kv.second.used > ev.timeout; };
-	const auto value_goes = [&](const Name &, const Values::Held &h) { return h.kept == Values::Kept::asked && now - h.used > value_after; };
-	if (!Give::gone_by(g.used_since, now, std::min(value_after, ev.timeout))) {
+	const auto value_goes = [&](const Name &, const Values::Held &h) { return h.kept == Values::Kept::asked && now - h.used > ev.timeout; };
+	if (!Give::gone_by(g.used_since, now, ev.timeout)) {
 		if (verify && (std::any_of(g.jobs.begin(), g.jobs.end(), job_goes) ||
 			       std::any_of(v.that_go().begin(), v.that_go().end(), [&](const auto &kv) { return value_goes(kv.first, kv.second); }))) {
 			net.log(std::format("node {}: what it made for others was to be looked at", id));
@@ -91,19 +126,20 @@ std::set<int32_t> Giving::kept(Owner &o, const std::vector<Name> &held_changed) 
 		const Name &n = it->first;
 		const Values::Bytes b = o.to_give(n);
 		const bool keep = b || o.will_have(n);
-		if (b && !dry)
-			o.asked(n, now, std::all_of(it->second.begin(), it->second.end(), [](const auto &a) { return a.second.spare; }));
 		bool any = false;
 		for (auto a = it->second.begin(); a != it->second.end();)
 			if (b || !keep || now - a->second.at > times.asks_kept_for()) {
 				any = true;
 				if (dry)
 					break;
-				if (!b && !keep)
+				Awaited &w = a->second;
+				if (b && !(w.place && now - w.at > times.said_still(ev.link(a->first))))
+					for (const Awaited::Run &r : w.runs)	// (its place with it; judged by when it came, however late it is given)
+						give(o, a->first, Ask{ n, r.off, r.len }, b, w.echo, w.at, w.place ? w.place->of : w.of, w.place ? &*w.place : nullptr);
+				else if (!keep)
 					no_more.insert(a->first);
-				for (const Awaited::Run &r : a->second.runs)
-					if (b)
-						up.give(a->first, Ask{ n, r.off, r.len }, b, a->second.echo, a->second.at, ev.link(a->first), a->second.spare);
+				let_go(w);
+				g.kept[w.stored]--;
 				a = it->second.erase(a);
 			} else
 				++a;

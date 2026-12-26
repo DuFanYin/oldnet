@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <utility>
 #include <vector>
 
 #include "protocol/base/graph.h"
@@ -26,13 +27,19 @@ namespace protocol {
 // StorageTier), less than a step takes on a stage
 constexpr int steps_unwritten_most = 2;
 
-// The names of step i's values in a log, as a lane's recipe has them (none: past the request's last step)
-using Cell = std::function<std::optional<std::vector<Name>>(int32_t)>;
+// The names of step i's values in a log, as a lane's recipe has them (none: past the request's last step); and by what
+// they are so, the step aside: the shard, and the count of what the storage holds of the tables (while neither is other,
+// a step's names are the same)
+struct Cell {
+	std::pair<int32_t, uint64_t> by;
+	std::function<std::optional<std::vector<Name>>(int32_t)> names;
+};
 
 // Which values of a log are put, with no name kept of a step it is past: through `to`, every step's, as its cell had
 // them then (the cells of the steps a span apart are alike but for the step: spans); and the names put besides (ahead).
-// It is moved on a step at a time as it is asked how far it is, so each time is the work of the steps it moves. What
-// is put stays put: a log goes whole or not at all
+// It is moved on a step at a time as it is asked how far it is, so each time is the work of the steps it moves; and until
+// the name the next step was found to lack is put, it is not looked at again. What is put stays put: a log goes whole or
+// not at all
 class Reach {
 public:
 	bool has(const Name &n) const;
@@ -49,6 +56,8 @@ private:
 	int32_t to_ = EMPTY;
 	std::vector<Span> spans_;		// of the steps through to_, the first from step 0
 	std::set<Name> ahead_;
+	std::optional<Name> lacks_;		// a name of the step after to_ that is not put, as its cell was by by_ (none: not looked at since)
+	std::pair<int32_t, uint64_t> by_;
 	bool spanned(const Name &n) const;	// of a step through to_, its cell had n
 };
 

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "device/network.h"
+#include "protocol/base/names.h"
 
 namespace protocol {
 
@@ -54,7 +55,7 @@ struct Settings {
 	int allreduce_slices = 1;	// an all-reduce goes in slices where they end it sooner on a link up (0: every one whole)
 	double loss = 0.001;		// of the datagrams on a link, lost: what a node reckons with (how many pieces a parity is of: Timing::run)
 	int parity = 1;			// the pieces given are followed by their parity, a run at a time (of one piece: the piece again): a piece lost is made of the others, not asked for again (0: none)
-	int asked_once = 1;		// an ask that waits at the node that is to make the value is said until that node has heard it: then with what else is said to that node, once a poll period, and each ask_again once the value is late (0: each ask_again)
+	int asked_once = 1;		// an ask that waits at the node that is to make the value is said until that node says it keeps it: then once a poll period, and each ask_again once the value is late (0: each ask_again)
 	int last_window_once = 1;	// a value's last window is asked for once: not again when half of it came, as a window with more to come past it is (0: every window)
 	int checkpoint_copies = 1;	// a shard's checkpoints are kept off it too, in the storages that hold its weights (0: by its own nodes only)
 	int order_asked = 4;		// a node takes the coordinator's role over once it heard this many before it in the order
@@ -178,11 +179,30 @@ struct Timing {
 	uint64_t asks_kept_for() const { return 3 * poll; }
 	// ---- the device's
 	uint64_t late = ms_ns(1);	// a call the node asks for at a time (Node::link_free_at) comes this long after it at most
+	// ---- of the layout and the model on it
+	// what the values of a step take of a link up, on the busiest stage (step_up_bytes): what no step waits for (a lower
+	// Class) may wait for its turn on the link that long, behind them
+	uint64_t step_up = 0;
 	// ---- by the peer
-	// an answer has come by then: there and back, and a tick's margin. A value still missing is asked for again
+	// an answer has come by then: there and back, and a tick's margin. A value still missing is asked for again, whatever
+	// it is wanted for: it is asked again for a piece that was lost
 	uint64_t ask_again(const Link &l) const { return 2 * l.trip_ns + tick; }
 	// a few times that with no answer: no value is asked of it meanwhile
 	uint64_t quiet_after(const Link &l) const { return 4 * ask_again(l); }
+	// What was read of the storage for another is held this long after the last piece of it left (Reads): that one lost,
+	// its asker says so an answer's time after the last that came, and is heard a trip later
+	uint64_t read_kept(const Link &l) const { return 2 * ask_again(l); }
+	// By then a node's link up has sent a datagram of this class, if any waits: a step's pieces are handed to it a tick
+	// ahead, and a datagram takes its time; what no step waits for leaves behind a step's values. A node asked says how
+	// much waits before the value (Answer), and is gone by as long as that goes down: two of its words are compared only
+	// if they are so far apart (Fetch::answered)
+	uint64_t sends_one(const Link &l, Class c) const
+	{
+		return tick + on_link(l, (size_t)(device::min_mtu - device::ip_udp_header_bytes)) + (c == Class::step ? 0 : step_up);
+	}
+	// An ask of what a node holds is said each ask_again: one not said for a few of those is no more, its asker asks
+	// another or has the value
+	uint64_t said_still(const Link &l) const { return 4 * ask_again(l); }
 	// a piece that left less than this before it is asked again crossed the ask on its way
 	uint64_t crossing(const Link &l) const { return 2 * l.trip_ns; }
 	// of a larger value, this many bytes are asked of one holder at a time: what the link up sends in two round trips, in
@@ -210,5 +230,10 @@ struct Timing {
 Terms terms_of(const Settings &s, const ModelShape &model);
 Switches switches_of(const Settings &s);
 Timing timing_of(const Settings &s);
+// ... on a layout of P shards a stage, with the model's shape on it (t.model), the settings' chunk in a step
+Timing timing_of(const Settings &s, int P, const Terms &t);
+// What the all-reduces of a step of so many tokens put on the link up of a node of the busiest stage, its handoff's among
+// them, in bytes, each whole or in slices as it goes (Graph::in_slices)
+double step_up_bytes(int P, const Terms &t, int tokens);
 
 }	// namespace protocol
