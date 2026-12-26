@@ -169,9 +169,9 @@ struct Layout {
 };
 
 // The target layout: the model in 20 stages of 16 shards (320), each shard on two nodes (640 nodes), each node storing
-// five shards; a simulation and the odds take it unless told otherwise
+// eight shards; a simulation and the odds take it unless told otherwise
 struct TargetLayout {
-	static constexpr int G = 20, P = 16, replication = 2, spares = 0, store = 5;
+	static constexpr int G = 20, P = 16, replication = 2, spares = 0, store = 8;
 };
 
 // The blocks of homes the nodes' storage holds: the S homes in ceil(S / c) blocks of consecutive homes, as even as can be,

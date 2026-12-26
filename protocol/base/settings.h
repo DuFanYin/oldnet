@@ -20,7 +20,7 @@ inline uint64_t s_ns(double s) { return (uint64_t)(s * 1e9); }
 // The numbers a person chose, each here alone: what Settings and the timetable start from. A number
 // is chosen within the range its conditions leave it (planning/numbers.h reckons the range in any conditions, what
 // follows of the number chosen, and whether it is within), for the study's layouts: 20 stages of 16 shards, 320 to 1600
-// nodes, five shards stored; a trip of 24 ms, 20 Mbit/s up, a datagram in a thousand lost; a shard loaded in 5.3 s.
+// nodes, eight shards stored; a trip of 24 ms, 20 Mbit/s up, a datagram in a thousand lost; a shard loaded in 5.3 s.
 // A group in other conditions sets its own (its plan's set lines).
 namespace chosen {
 // The failure timeout. From the oldest word a node has of one that is there and a half again, or as long as it may hear

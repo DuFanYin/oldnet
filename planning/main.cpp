@@ -6,7 +6,7 @@
 //        [--set NAME=VALUE]..
 //
 // The layout: the data's S / P stages of P shards, k nodes a shard (1 unless given) and s nodes besides (1 unless
-// given), each storing C shards (5 unless given; block_layout). The device: the compute node's (device/spec.h): what it
+// given), each storing C shards (8 unless given; block_layout). The device: the compute node's (device/spec.h): what it
 // may use of its memory, or M MiB; its sockets' limits; its graphs' cap; its core, or as --core gives it (ns a datagram
 // taken in, ns one sent, ps an instruction, instructions a message taken in: the device's says none, which the layout's
 // profile has). The network: its spec (device/network.h), its core the device's. The settings: their defaults, the
@@ -70,7 +70,7 @@ try {
 	const planning::ModelData data = planning::read_model_data(argv[1]);
 	if (data.P < 1 || data.S < data.P || data.S % data.P)
 		usage(std::format("{}: {} shards of {} a stage", argv[1], data.S, data.P));
-	int k = 1, spares = 0, store = 5;
+	int k = 1, spares = 0, store = 8;
 	double mem_mib = -1;
 	const device::DeviceFacts &node = device::compute_node;
 	device::DeviceSpec dev = device::duo256m();

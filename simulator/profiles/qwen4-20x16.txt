@@ -1,5 +1,6 @@
-# Qwen4-35B-A3B Q4_K_M on 20 stages of 16 nodes, each storing 5 shards: the simulator's model of it (simulate --profile),
-# as model-info --sim-profile models/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf 20 16 --store 5 writes it
+# Qwen4-35B-A3B Q4_K_M on 20 stages of 16 nodes, each storing 8 shards: the simulator's model of it (simulate --profile),
+# as model-info --sim-profile models/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf 20 16 --store 8 writes it (how many shards a
+# node stores changes nothing in it)
 # model-info --sim-profile: 20 stages of 16 nodes, n_ctx 2048
 stages 20
 allreduce 0 0 8192

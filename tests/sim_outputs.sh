@@ -38,8 +38,8 @@ $B --stages 3 --P 3 --replication 2 --spares 4 --n-gen 40 --fault kill:4@10 --fa
 $B --stages 3 --P 3 --replication 2 --spares 4 --prompt 64 --n-gen 24 --requests 2 --loss 0.02 --fault restart:5@3-8 --fault cut:0-2@4-6 --verbose > $O/v2.txt 2>&1
 $B --stages 3 --P 3 --replication 2 --spares 4 --n-gen 40 --fault cut:21@4 --fault stop:7@6-9 --verbose > $O/v3.txt 2>&1
 $B --stages 3 --P 3 --replication 2 --spares 4 --prompt 64 --n-gen 1984 --protocol-cost 10 > $O/context.txt 2>&1
-$B --stages 20 --P 16 --replication 2 --spares 0 --store 5 --profile simulator/profiles/qwen4-20x16.txt --n-gen 16 --prompt 7 --loss 0.001 --fault killrand:0.25@30 --seed 1 --protocol-cost 10 > $O/n640-25.txt 2>&1
-$B --stages 20 --P 16 --replication 3 --spares 0 --store 5 --profile simulator/profiles/qwen4-20x16.txt --n-gen 16 --prompt 7 --loss 0.001 --fault killrand:0.5@30 --seed 2 --protocol-cost 10 > $O/n960-50.txt 2>&1
+$B --stages 20 --P 16 --replication 2 --spares 0 --store 8 --profile simulator/profiles/qwen4-20x16.txt --n-gen 16 --prompt 7 --loss 0.001 --fault killrand:0.25@30 --seed 1 --protocol-cost 10 > $O/n640-25.txt 2>&1
+$B --stages 20 --P 16 --replication 3 --spares 0 --store 8 --profile simulator/profiles/qwen4-20x16.txt --n-gen 16 --prompt 7 --loss 0.001 --fault killrand:0.5@30 --seed 2 --protocol-cost 10 > $O/n960-50.txt 2>&1
 JOBS
 tr '\n' '\0' < "$O/jobs" | xargs -0 -P "$P" -I{} bash -c '{}'
 touch "$O/done"

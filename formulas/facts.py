@@ -35,7 +35,7 @@ def head(text):
     print(f"# {text}")
 
 
-STORE = 5  # shards a node stores: the research's choice
+STORE = 8  # shards a node stores: the research's choice
 
 
 @functools.cache

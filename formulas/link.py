@@ -12,8 +12,8 @@ tell each other as they meet.
             are to give them, j times its bytes over m (of more than five, several may ask the same: j over 5 at the
             most). While a request goes on the givers' own values of its steps leave first: over what is left of a
             link up
-  refilled  a storage emptied holds the five shards the layout has it hold again: one after another, and the read of the
-            first, its node's own, between, which takes the storage; its stage's tables after, at the same pace
+  refilled  a storage emptied holds the shards the layout has it hold again (STORE): one after another, and the read of
+            the first, its node's own, between, which takes the storage; its stage's tables after, at the same pace
   g         a parity every g pieces at most: where a piece more on the link costs what the repairs it saves take
   meetings  every node meets another each C: an ask, and a column of a byte a node from each; it meets and is met once.
             What one says has come to all in log3 N + ln ln N meetings one after another, each C and a trip: told(N).

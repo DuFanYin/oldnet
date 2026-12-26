@@ -2,7 +2,7 @@
 (docs/experiments.md).
 
   docker exec oldnet uv run -m experiments.run --stages 2 --P 2 --replication 2 --prompt p0 --prompt long0:150
-  docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 20 --P 16 --store 5 --nodes 640
+  docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 20 --P 16 --store 8 --nodes 640
   docker exec oldnet uv run -m experiments.run --report runs/runtime/<run>      # the summary again, nothing run
 
 Faults (faults.py), in the device's seconds after the requesters start: a node killed, started again at once or later
