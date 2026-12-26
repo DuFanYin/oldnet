@@ -17,13 +17,13 @@ TEST(settings)
 	// the network's facts are no settings (device::NetworkSpec), nor are the old protocol's
 	CHECK(!set_setting(s, "datagram_max", "1200") && !set_setting(s, "link_up_mbit", "20") && !set_setting(s, "relay", "1"));
 	CHECK(!set_setting(s, "no_such", "1"));
-	for (const char *n : { "tick_ms", "poll_ms", "failure_timeout_ms", "ask_again_ms", "up_mbit", "loss", "chunk_len", "n_ctx", "requesters_heard", "range_kb",
+	for (const char *n : { "tick_ms", "poll_ms", "failure_timeout_ms", "ask_again_ms", "jitter_ms", "up_mbit", "loss", "chunk_len", "n_ctx", "requesters_heard", "range_kb",
 			       "asks_kept", "allreduce_slices", "parity", "asked_once", "last_window_once" })
 		CHECK(set_setting(s, n, "3"), n);
 }
 
-// a value asked has come by a trip each way and a tick (the network's trip: its delay and the jitter's span); the link
-// up's rate; the window, what the link up sends in two round trips, in whole 64 KiB (the timetable's, of the link)
+// a value asked has come by a trip each way and a tick (the network's trip: its delay and the jitter's span); the
+// jitter's span, by which one datagram's way is longer than another's at the most; the link up's rate; the window, what the link up sends in two round trips, in whole 64 KiB (the timetable's, of the link)
 TEST(derived_times)
 {
 	auto window_kb = [](const Settings &s) { return timing_of(s).window(terms_of(s, {}).link) / 1024; };
@@ -32,11 +32,12 @@ TEST(derived_times)
 	Settings s;
 	derive_times(s, net);
 	CHECK(s.ask_again_ms == 2 * 24 + s.tick_ms && trip_ms(s) == 24 && s.up_mbit == 20);
+	CHECK(s.jitter_ms == 4 && terms_of(s, {}).link.jitter_ns == ms_ns(4));
 	CHECK(window_kb(s) == 256);	// 20 Mbit/s for 96 ms: 240 KB
 	net.delay_ms = net.jitter_ms = 0;	// a host's own: no trip, the least window
 	Settings z;
 	derive_times(z, net);
-	CHECK(z.ask_again_ms == z.tick_ms && trip_ms(z) == 0 && window_kb(z) == 64);
+	CHECK(z.ask_again_ms == z.tick_ms && trip_ms(z) == 0 && window_kb(z) == 64 && z.jitter_ms == 0);
 	net.up_mbit = 100;
 	net.delay_ms = 40;
 	Settings w;

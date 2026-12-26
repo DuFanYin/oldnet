@@ -46,6 +46,21 @@ struct Assembly {
 		}
 		return out;
 	}
+	// the pieces missing of the run of the parity kept, each run of them (none kept: none)
+	std::vector<std::pair<uint32_t, uint32_t>> parity_gaps() const
+	{
+		std::vector<std::pair<uint32_t, uint32_t>> out;
+		if (!parity)
+			return out;
+		for (size_t k = parity->off / piece_bytes, end = k + parity->parity; k < end; k++)
+			if (!have[k]) {
+				if (!out.empty() && out.back().first + out.back().second == k * piece_bytes)
+					out.back().second += piece_bytes;
+				else
+					out.emplace_back((uint32_t)k * piece_bytes, piece_bytes);
+			}
+		return out;
+	}
 	// the window asked (off, len) came half: the rest and as much again is asked at once, what is on its way is not
 	// given again. (last_once: the last window of the bytes is asked on at no half. A window past the bytes' end, asked
 	// of bytes that then began anew shorter: none of it is to come)

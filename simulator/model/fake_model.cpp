@@ -24,7 +24,7 @@ void read_profile(FakeModel &m, const std::string &path)
 		{ "row_embd_bytes", &m.row_embd_bytes }, { "row_ple_bytes", &m.row_ple_bytes } };
 	const std::map<std::string, size_t *> sizes = { { "hidden_bytes", &m.hidden_bytes }, { "handed_bytes", &m.handed_bytes },
 		{ "partial_bytes", &m.partial_bytes }, { "own_bytes", &m.own_bytes }, { "head_in_bytes", &m.head_in_bytes },
-		{ "work_message", &m.work.message }, { "work_tick", &m.work.tick }, { "work_call", &m.work.call }, { "work_bulk_in", &m.work.bulk_in },
+		{ "work_message", &m.work.message }, { "work_tick", &m.work.tick }, { "work_call", &m.work.call }, { "work_piece_in", &m.work.piece_in }, { "work_bulk_in", &m.work.bulk_in },
 		{ "work_bulk_out", &m.work.bulk_out }, { "work_noted", &m.work.noted } };
 	const std::map<std::string, std::vector<double> *> times = { { "stage_ms", &m.stage_ms },
 		{ "stage_ops_ms", &m.stage_ops_ms }, { "stage_token_ms", &m.stage_token_ms },

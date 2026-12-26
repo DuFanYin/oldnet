@@ -27,7 +27,7 @@ std::string Name::str() const
 
 namespace {
 
-constexpr uint32_t form = 31;	// the datagram's form: what it carries and how (of the group's identity)
+constexpr uint32_t form = 35;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
 	std::vector<char> out;
@@ -176,15 +176,15 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 	}
 	w.put_request(d.section.request);
 	const LaneRecord &r = d.section.rec;
-	w.put((uint8_t)((r.prompt ? 1 : 0) | (r.handed ? 2 : 0)));
+	w.put((uint8_t)(r.prompt ? 1 : 0));
 	w.put(r.cache);
 	w.put(r.step);
-	w.put((int16_t)r.round);	// (-1, or an all-reduce: under 256)
 	w.put(r.tokens);
 	w.put(r.log_to.shared);
 	w.put(r.log_to.parts);
 	w.put(d.roster);
-	w.put((uint8_t)(d.asking | !d.entries.empty() << 1 | !d.answers.empty() << 2 | d.meeting << 3 | !d.ago.empty() << 4 | (d.next || !d.requests.empty()) << 5));
+	w.put((uint8_t)(d.asking | !d.entries.empty() << 1 | !d.answers.empty() << 2 | d.meeting << 3 | !d.ago.empty() << 4 | (d.next || !d.requests.empty()) << 5 |
+			  d.as_before.has_value() << 6 | d.as_before_answer.has_value() << 7));
 	if (!d.entries.empty()) {
 		w.put((uint8_t)d.entries.size());
 		for (const Listing &e : d.entries)
@@ -208,7 +208,7 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 	for (const Ask &a : d.asks) {
 		w.put_name(a.name);
 		w.put(a.off);
-		w.put(a.len | (uint32_t)a.of << 29 | (a.ready ? 1u << 31 : 0));
+		w.put(a.len | (a.lost ? 1u << 28 : 0) | (uint32_t)a.of << 29 | (a.ready ? 1u << 31 : 0));
 	}
 	if (!d.answers.empty()) {
 		w.put((uint8_t)d.answers.size());
@@ -217,16 +217,29 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 			w.put(!s.held ? s.kept ? not_held_kept : not_held : s.reading ? held_reading : s.ahead);
 		}
 	}
-	w.put((uint8_t)(d.piece ? 1 + d.piece->parity : 0));	// none; a piece; the parity of so many (parity_most at most)
-	if (d.piece) {
-		w.put_name(d.piece->name);
-		w.put(d.piece->off);
-		w.put(d.piece->total);
-		w.put((uint32_t)d.piece->bytes.size());
+	if (d.as_before) {
+		w.put(d.as_before->count);
+		w.put(d.as_before->digest);
+	}
+	if (d.as_before_answer) {
+		w.put((uint8_t)d.as_before_answer->same);
+		w.put(d.as_before_answer->digest);
 	}
 }
 
 }	// namespace
+
+uint32_t name_digest(const Name &n)
+{
+	Writer w;
+	w.put_name(n);
+	uint64_t h = 14695981039346656037ull;	// FNV-1a, of the name's bytes as a datagram has them; folded
+	for (char c : w.out) {
+		h ^= (uint8_t)c;
+		h *= 1099511628211ull;
+	}
+	return (uint32_t)(h ^ h >> 32);
+}
 
 size_t listing_bytes(const Listing &e)
 {
@@ -273,7 +286,7 @@ uint32_t group_identity(const Layout &l, const Terms &t, const Timing &times)
 	uint64_t up = 0, down = 0;
 	memcpy(&up, &t.link.up_mbit, sizeof up);
 	memcpy(&down, &t.link.down_mbit, sizeof down);
-	for (uint64_t v : { (uint64_t)t.n_ctx, t.range_bytes, (uint64_t)t.requesters_heard, t.link.trip_ns, up, down,
+	for (uint64_t v : { (uint64_t)t.n_ctx, t.range_bytes, (uint64_t)t.requesters_heard, t.link.trip_ns, t.link.jitter_ns, up, down,
 			    (uint64_t)t.allreduce_slices, times.poll, times.timeout, times.meet })
 		mix(v);
 	// the model's shape: which values there are, and how many bytes each all-reduce, what is handed on and each shard's weights are
@@ -293,16 +306,15 @@ std::vector<char> encode(const Datagram &d, uint32_t group)
 {
 	Writer w;
 	put_head(w, d, group);
-	if (d.piece)
-		w.out.insert(w.out.end(), d.piece->bytes.begin(), d.piece->bytes.end());
 	return std::move(w.out);
 }
 
-std::vector<char> encode_bulk(const Piece &p, uint32_t group)
+std::vector<char> encode_piece(const Piece &p, int32_t from, uint32_t group)
 {
 	Writer w;
-	w.out.reserve(bulk_head_bytes + p.bytes.size());
-	w.put(bulk_identity(group));
+	w.out.reserve(piece_head_bytes + p.bytes.size());
+	w.put(piece_identity(group));
+	w.put(from);
 	w.put_name(p.name);
 	w.put(p.off);
 	w.put(p.total);
@@ -311,16 +323,24 @@ std::vector<char> encode_bulk(const Piece &p, uint32_t group)
 	return std::move(w.out);
 }
 
-bool begins_bulk(const std::vector<char> &bytes, uint32_t group)
-{
-	return Reader{ bytes }.get<uint32_t>() == bulk_identity(group);
-}
-
-bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p)
+std::optional<Kind> piece_kind(const std::vector<char> &bytes, uint32_t group)
 {
 	Reader r{ bytes };
-	if (r.get<uint32_t>() != bulk_identity(group))
+	if (r.get<uint32_t>() != piece_identity(group))
+		return std::nullopt;
+	r.get<int32_t>();
+	const Name n = r.name();
+	return r.ok ? std::optional<Kind>(n.kind) : std::nullopt;
+}
+
+bool decode_piece(const std::vector<char> &bytes, uint32_t group, Piece &p, int32_t *from)
+{
+	Reader r{ bytes };
+	if (r.get<uint32_t>() != piece_identity(group))
 		return false;
+	const int32_t sender = r.get<int32_t>();
+	if (from)
+		*from = sender;
 	p.name = r.name();
 	p.off = r.get<uint32_t>();
 	p.total = r.get<uint32_t>();
@@ -333,9 +353,10 @@ bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p)
 
 size_t header_size(const Datagram &d)
 {
-	// the group, from, the stamps, self, the counts (and room for a piece's own)
+	// the group, from, the stamps, self, the counts
 	return head_bytes + section_bytes + storage_bytes(d.self.storage) + requests_bytes(d) + listings_bytes(d.entries) + ask_bytes * d.asks.size() +
-	       (d.answers.empty() ? 0 : 1 + answer_bytes * d.answers.size()) + d.ago.size();
+	       (d.answers.empty() ? 0 : 1 + answer_bytes * d.answers.size()) + (d.ago.empty() ? 0 : ago_head_bytes + d.ago.size()) +
+	       (d.as_before ? as_before_bytes : 0) + (d.as_before_answer ? as_before_answer_bytes : 0);
 }
 
 bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
@@ -367,10 +388,8 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 	LaneRecord &c = d.section.rec;
 	const uint8_t has = r.get<uint8_t>();
 	c.prompt = (has & 1) != 0;
-	c.handed = (has & 2) != 0;
 	c.cache = r.get<int32_t>();
 	c.step = r.get<int32_t>();
-	c.round = r.get<int16_t>();
 	c.tokens = r.get<int32_t>();
 	c.log_to.shared = r.get<int32_t>();
 	c.log_to.parts = r.get<int32_t>();
@@ -408,7 +427,8 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 		a.len = r.get<uint32_t>();
 		a.ready = a.len >> 31;
 		a.of = (Class)(a.len >> 29 & 3);
-		a.len &= (1u << 29) - 1;
+		a.lost = a.len >> 28 & 1;
+		a.len &= (1u << 28) - 1;
 		r.ok = r.ok && (size_t)a.of < classes;
 		d.asks.push_back(a);
 	}
@@ -423,18 +443,19 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 			s.kept = ahead == not_held_kept;
 			d.answers.push_back(s);
 		}
-	if (const uint8_t piece = r.get<uint8_t>()) {
-		Piece p;
-		p.parity = (uint8_t)(piece - 1);
-		p.name = r.name();
-		p.off = r.get<uint32_t>();
-		p.total = r.get<uint32_t>();
-		const uint32_t n = r.get<uint32_t>();
-		if (!r.ok || r.at + n != bytes.size() || (uint64_t)p.off + n > p.total)
-			return false;
-		p.bytes.assign(bytes.begin() + (ptrdiff_t)r.at, bytes.end());
-		d.piece = std::move(p);
-		return true;
+	if (asking & 64) {
+		AsBefore all;
+		all.count = r.get<uint16_t>();
+		all.digest = r.get<uint32_t>();
+		d.as_before = all;
+	}
+	if (asking & 128) {
+		AsBefore::Answer s;
+		const uint8_t same = r.get<uint8_t>();
+		s.same = same == 1;
+		s.digest = r.get<uint32_t>();
+		r.ok = r.ok && same <= 1;
+		d.as_before_answer = s;
 	}
 	return r.ok && r.at == bytes.size();
 }

@@ -269,7 +269,8 @@ TEST(fetch_passes_a_node_that_does_not_give)
 		CHECK(a.still && a.at() == 200 && !a.is_passed(6), n.str());
 		// a piece of it, come behind that word
 		std::optional<std::vector<char>> whole;
-		CHECK(f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), 0), 6, Life{ 1, 6 }, 550, whole, false) && !whole && !a.still);
+		bool began = false;
+		CHECK(f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), 0), 6, Life{ 1, 6 }, 550, whole, false, ms_ns(4), began) && !whole && !a.still);
 		says(6, 1000 + 3 * apart, true, 2000);
 		CHECK(!a.still);
 		says(6, 1000 + 4 * apart, true, 2000, 1, in == Class::step ? Class::bulk : Class::step);
@@ -291,7 +292,7 @@ TEST(fetch_passes_a_node_that_does_not_give)
 		says(6, 10 + 5 * apart, true, 0, 2);
 		CHECK(a.still);
 		// a piece that another brought first: it gives all the same
-		CHECK(!f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), 0), 6, Life{ 2, 6 }, 555, whole, false) && !a.still);
+		CHECK(!f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), 0), 6, Life{ 2, 6 }, 555, whole, false, ms_ns(4), began) && !a.still);
 		says(6, 10 + 6 * apart, true, 0, 2);
 		CHECK(!a.still);
 		says(6, 10 + 7 * apart, true, 0, 2);
@@ -299,7 +300,7 @@ TEST(fetch_passes_a_node_that_does_not_give)
 		// one passed that gives again is in the turn again; another node's piece does not take the ask from the one asked
 		a.still = false;
 		a.passed = { 4 };
-		CHECK(f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), piece_bytes), 4, Life{ 1, 4 }, 560, whole, false) && a.passed.empty() && a.from == 6);
+		CHECK(f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), piece_bytes), 4, Life{ 1, 4 }, 560, whole, false, ms_ns(4), began) && a.passed.empty() && a.from == 6);
 	}
 }
 
@@ -450,13 +451,14 @@ TEST(fetch_wants_by_place)
 	f.said();
 	CHECK(f.wants() == (std::vector<Want>{ Want{ c }, Want{ b, 7 }, Want{ a } }) && f.asked.at(b).to == 5);
 	std::optional<std::vector<char>> whole;
-	f.take(piece_at(b, std::vector<char>(2 * piece_bytes, 'x'), 0), 5, Life{ 1, 5 }, 10, whole, false);
+	bool began = false;
+	f.take(piece_at(b, std::vector<char>(2 * piece_bytes, 'x'), 0), 5, Life{ 1, 5 }, 10, whole, false, ms_ns(4), began);
 	CHECK(!whole && f.coming.count(b) == 1);
 	f.want(1, 0, std::nullopt);
 	f.said();
 	CHECK(f.wants() == (std::vector<Want>{ Want{ c }, Want{ a } }) && f.coming.empty() && !f.asked.count(b) &&
 	      f.noted == (std::vector<Name>{ b, b }));
-	f.take(piece_at(a, std::vector<char>(4, 'y'), 0), 5, Life{ 1, 5 }, 20, whole, false);
+	f.take(piece_at(a, std::vector<char>(4, 'y'), 0), 5, Life{ 1, 5 }, 20, whole, false, ms_ns(4), began);
 	CHECK(whole && !f.asked.count(a));
 	f.said();
 	CHECK(f.asked.count(a) == 1 && f.wants() == (std::vector<Want>{ Want{ c }, Want{ a } }));

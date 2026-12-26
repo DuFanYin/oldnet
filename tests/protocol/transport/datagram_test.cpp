@@ -1,6 +1,7 @@
-// Tests of the one datagram (protocol/transport/datagram.h): what it carries comes back as it went, a datagram cut short or with
-// bytes to spare is none, one with a whole piece fits the smallest MTU; the pieces an ask asks for; the request as a
-// value; and how far one word of a requester is past another (protocol/base/names.h, as_far).
+// Tests of the two datagrams (protocol/transport/datagram.h): what each carries comes back as it went, a datagram cut
+// short or with bytes to spare is none, one of a whole piece fits the smallest MTU, and neither is read as the other;
+// the pieces an ask asks for; the request as a value; and how far one word of a requester is past another
+// (protocol/base/names.h, as_far).
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -37,8 +38,6 @@ Datagram full()
 	r.cache = 11;
 	r.log_to = LogTo{ 14, 9 };
 	r.step = 12;
-	r.round = 41;
-	r.handed = true;
 	r.tokens = 4;
 	r.prompt = true;
 	d.requests = { RequestSaid{ r1, 12 }, RequestSaid{ { 699, 7 } }, RequestSaid{ { 650, 2 }, 0 } };
@@ -48,7 +47,7 @@ Datagram full()
 	d.asking = true;
 	d.asks = { Ask{ part_name(r1, 300, 41, 12), 896, 65536 }, Ask{ slice_name(sum_name(r1, 18, 7, 12), 15), 0, 0 },
 		   Ask{ token_name(r1, 8), 1792, 0 }, Ask{ handed_name(r1, 2, 12), 0, 262144, true, Class::bulk },
-		   Ask{ weights_name(3, 7), 0, (1u << 29) - 1, false, Class::spare } };
+		   Ask{ weights_name(3, 7), 0, (1u << 28) - 1, false, Class::spare, true } };
 	return d;
 }
 
@@ -67,7 +66,7 @@ TEST(datagram_round_trip)
 	Datagram t = d;
 	t.self.storage = two.off_layout(4, { 0, 1 }, { 0 });
 	CHECK(decode(encode(t, group), group, back) && back == t && two.holds_tables(4, back.self.storage, 0) && !two.holds_tables(4, back.self.storage, 1));
-	CHECK(header_size(t) == encode(t, group).size() + name_bytes + 12, std::format("{} and {}", header_size(t), encode(t, group).size() + name_bytes + 12));
+	CHECK(header_size(t) == encode(t, group).size(), std::format("{} and {}", header_size(t), encode(t, group).size()));
 	d.asking = false;	// (that it asks and that it tells entries of the roster are said in one byte)
 	CHECK(decode(encode(d, group), group, back) && back == d);
 	// what it answers of the values it was asked for: one not held, one held behind so many bytes, one next to leave, one
@@ -77,47 +76,45 @@ TEST(datagram_round_trip)
 		      Answer{ part_name(r1, 300, 41, 13), false, 0, false, true }, Answer{ handed_name(r1, 2, 13), true, 0, true } };
 	CHECK(decode(encode(s, group), group, back) && back == s && back.answers[1].ahead == 123456 && !back.answers[0].held && back.answers[2].held &&
 	      !back.answers[2].reading && back.answers[3].kept && back.answers[4].reading);
-	CHECK(header_size(s) == header_size(d) + 1 + 5 * answer_bytes && header_size(s) == encode(s, group).size() + name_bytes + 12);
-	// a piece: its bytes after the head
+	CHECK(header_size(s) == header_size(d) + 1 + 5 * answer_bytes && header_size(s) == encode(s, group).size());
+	// that the asks its sender left with the receiver are as before, six bytes; and what is said to that, five
+	Datagram b = s;
+	b.as_before = AsBefore{ 517, 0xfeedbeef };
+	b.as_before_answer = AsBefore::Answer{ true, 0x01020304 };
+	CHECK(decode(encode(b, group), group, back) && back == b && header_size(b) == header_size(s) + as_before_bytes + as_before_answer_bytes && header_size(b) == encode(b, group).size());
+	b.as_before.reset();
+	b.as_before_answer->same = false;
+	CHECK(decode(encode(b, group), group, back) && back == b && !back.as_before && !back.as_before_answer->same);
+	std::vector<char> neither = encode(b, group);
+	neither[neither.size() - as_before_answer_bytes] = 2;
+	CHECK(!decode(neither, group, back));
+	CHECK(name_digest(part_name(r1, 300, 41, 12)) != name_digest(part_name(r1, 300, 41, 13)) && name_digest(handed_name(r1, 2, 12)) == name_digest(handed_name(r1, 2, 12)));
+	// with no ask and no entry, whatever its storage holds besides the layout's, every shard there may be, and lacks of
+	// its tables: its header leaves as many bytes as a piece's for what is to follow it
 	d.asks.clear();
-	d.piece = piece_at(part_name(r1, 300, 41, 12), std::vector<char>(5000, 'x'), 4480);
-	CHECK(d.piece->bytes.size() == 520 && d.piece->total == 5000);
-	CHECK(decode(encode(d, group), group, back) && back == d);
-	// a whole piece fits a datagram; what its header takes is as reckoned
 	d.entries.clear();
-	d.self.storage = OffLayout{};
-	d.piece = piece_at(part_name(r1, 300, 41, 12), std::vector<char>(5000, 'x'), 0);
-	CHECK(d.piece->bytes.size() == piece_bytes && encode(d, group).size() <= datagram_bytes);
-	CHECK(decode(encode(d, group), group, back) && back == d);
-	Datagram head = d;
-	head.piece.reset();
-	CHECK(header_size(head) <= header_most && header_size(head) == encode(d, group).size() - piece_bytes);
-	// ... and whatever its storage holds besides the layout's, every shard there may be, and lacks of its tables
 	d.self.storage = besides(31, { 0, shards_most - 1 }, 3);
 	CHECK(storage_bytes(d.self.storage) == off_layout_bytes + tables_lacked_bytes + shards_most / 8);
-	head = d;
-	head.piece.reset();
-	CHECK(header_size(head) <= header_most && encode(d, group).size() <= datagram_bytes);
+	CHECK(header_size(d) <= header_most && header_size(d) == encode(d, group).size());
 	CHECK(decode(encode(d, group), group, back) && back == d);
 	// how long ago each node was alive: as many nodes as a datagram tells of at most, beside the most its header takes; an
 	// ask that begins a meeting; and a column of none, or of more than that, is no datagram
-	d.piece.reset();
 	d.meeting = true;
 	d.ago_from = 896;
 	d.ago.assign(ago_most, 3);
 	d.ago.back() = ago_unknown;
-	CHECK(encode(d, group).size() <= datagram_bytes && decode(encode(d, group), group, back) && back == d);
+	CHECK(encode(d, group).size() <= datagram_bytes && header_size(d) == encode(d, group).size() && decode(encode(d, group), group, back) && back == d);
 	d.ago.push_back(0);
 	CHECK(!decode(encode(d, group), group, back));
 	d.ago.pop_back();
 	d.requests.push_back(RequestSaid{ { 651, 1 }, 0 });	// (nor is one of more requests than three)
 	CHECK(!decode(encode(d, group), group, back));
 	Datagram f = full();
-	CHECK(header_size(f) == encode(f, group).size() + name_bytes + 12);	// room for a piece's header
+	CHECK(header_size(f) == encode(f, group).size());
 	f.requests.clear();		// how far the requests' numbers are is said with none to speak of too
-	CHECK(header_size(f) == encode(f, group).size() + name_bytes + 12 && decode(encode(f, group), group, back) && back == f);
+	CHECK(header_size(f) == encode(f, group).size() && decode(encode(f, group), group, back) && back == f);
 	f.next = 0;
-	CHECK(header_size(f) == encode(f, group).size() + name_bytes + 12 && decode(encode(f, group), group, back) && back == f);
+	CHECK(header_size(f) == encode(f, group).size() && decode(encode(f, group), group, back) && back == f);
 }
 
 // A run's parity: the xor of its pieces, on the line what a piece is; any one of the run is the parity less the others,
@@ -139,13 +136,10 @@ TEST(datagram_parity)
 	for (uint32_t k = 0; k < 4; k++)
 		CHECK(restored(whole, less(k), k) == piece_at(n, bytes, k * P).bytes, std::to_string(k));
 	// on the line: as it went, and no more bytes than the run's first piece
-	Datagram d = full(), back;
-	d.asks.clear();
-	Datagram plain = d;
-	d.piece = whole;
-	plain.piece = piece_at(n, bytes, 0);
-	CHECK(decode(encode(d, group), group, back) && back == d && back.piece->parity == 4);
-	CHECK(encode(d, group).size() == encode(plain, group).size());
+	const Piece plain = piece_at(n, bytes, 0);
+	Piece back;
+	CHECK(decode_piece(encode_piece(whole, 37, group), group, back) && back == whole && back.parity == 4);
+	CHECK(encode_piece(whole, 37, group).size() == encode_piece(plain, 37, group).size());
 	// a run in the middle; one that ends with the short piece; of the short piece alone
 	const Piece middle = parity_at(n, bytes, P, 2), end = parity_at(n, bytes, 2 * P, 2), last = parity_at(n, bytes, 3 * P, 1);
 	CHECK(parity_fits(middle) && restored(middle, less(1), 1) == piece_at(n, bytes, P).bytes && restored(middle, less(2), 2) == piece_at(n, bytes, 2 * P).bytes);
@@ -164,7 +158,7 @@ TEST(datagram_parity)
 	bad = middle;
 	bad.bytes.resize(100);
 	CHECK(!parity_fits(bad));
-	CHECK(!parity_fits(plain.piece.value()));
+	CHECK(!parity_fits(plain));
 }
 
 TEST(datagram_not_one)
@@ -209,16 +203,6 @@ TEST(datagram_not_one)
 	CHECK(broken(19, (uint32_t)0) && broken(23, (uint32_t)0));
 	CHECK(broken(29, (uint16_t)30) && broken(31, (uint16_t)20) && broken(31, (uint16_t)shards_most));
 	CHECK(broken(34, (uint16_t)9) && broken(36, (uint16_t)7) && broken(36, (uint16_t)shards_most) && !broken(36, (uint16_t)8));
-	// a piece whose bytes are not as many as it says, or past its value's end
-	d.asks.clear();
-	d.piece = Piece{ part_name(r1, 1, 0, 0), 896, 1000, std::vector<char>(200, 'y') };
-	b = encode(d, group);
-	CHECK(!decode(b, group, back));
-	d.piece->bytes.resize(104);
-	CHECK(decode(encode(d, group), group, back) && back == d);
-	b = encode(d, group);
-	b.pop_back();
-	CHECK(!decode(b, group, back));
 }
 
 // the pieces an ask asks for: from its offset (a piece's), its length or the window, to the value's end
@@ -275,7 +259,7 @@ TEST(datagram_group)
 	Layout tables = layout;
 	tables.table_stages = { 0, 7 };
 	other(tables, terms, times);
-	for (int k = 0; k < 6; k++) {
+	for (int k = 0; k < 7; k++) {
 		Terms t = terms;
 		int *of[] = { &t.n_ctx, &t.requesters_heard };
 		if (k < 2)
@@ -286,6 +270,8 @@ TEST(datagram_group)
 			t.link.trip_ns += 1;
 		else if (k == 4)
 			t.link.up_mbit = 20.5;
+		else if (k == 5)
+			t.link.jitter_ns += 1;
 		else
 			t.allreduce_slices = false;	// the optimization every node judges alike
 		other(layout, t, times);
@@ -320,28 +306,30 @@ TEST(datagram_group)
 	CHECK(group_identity(layout, terms, m) == group);
 }
 
-// A piece of a value no step waits for alone in its datagram: the group's other identity, the name, where the
-// piece is of how many bytes, and its bytes, a whole piece's within a datagram. Neither kind of datagram is read as the
-// other, nor one of another group, nor one cut short of its header or with bytes past its value's end
+// A piece of a value, alone in its datagram: the group's other identity, who sends it, the name, where the piece is of
+// how many bytes, and its bytes, a whole piece's within a datagram. Neither kind of datagram is read as the other, nor
+// one of another group, nor one cut short of its header or with bytes past its value's end
 TEST(datagram_of_a_piece_alone)
 {
 	const Name sum = sum_name(r1, 18, 7, 12);
 	const std::vector<char> value(5000, 'x');
 	Piece back;
 	for (const Piece &p : { piece_at(sum, value, 0), piece_at(sum, value, 4480), parity_at(sum, value, 0, 4), piece_at(weights_name(3, 9), std::vector<char>{}, 0) }) {
-		const std::vector<char> b = encode_bulk(p, group);
-		CHECK(b.size() == bulk_head_bytes + p.bytes.size() && b.size() <= datagram_bytes);
-		CHECK(decode_bulk(b, group, back) && back == p && begins_bulk(b, group));
+		const std::vector<char> b = encode_piece(p, 640, group);
+		int32_t from = -1;
+		CHECK(b.size() == piece_head_bytes + p.bytes.size() && b.size() <= datagram_bytes);
+		CHECK(decode_piece(b, group, back, &from) && back == p && from == 640 && piece_kind(b, group) == p.name.kind);
 		Datagram d;
-		CHECK(!decode(b, group, d) && !decode_bulk(b, group + 1, back));
+		CHECK(!decode(b, group, d) && !decode_piece(b, group + 1, back));
 	}
+	CHECK(piece_at(sum, value, 0).bytes.size() == piece_bytes && piece_at(sum, value, 4480).bytes.size() == 520 && piece_at(sum, value, 4480).total == 5000);
 	Datagram d = full();
-	CHECK(!decode_bulk(encode(d, group), group, back) && !begins_bulk(encode(d, group), group) && !begins_bulk({}, group));
-	std::vector<char> b = encode_bulk(piece_at(sum, value, 4480), group);
-	for (size_t n : { (size_t)0, (size_t)3, bulk_head_bytes - 1 }) {
+	CHECK(!decode_piece(encode(d, group), group, back) && !piece_kind(encode(d, group), group) && !piece_kind({}, group));
+	std::vector<char> b = encode_piece(piece_at(sum, value, 4480), 37, group);
+	for (size_t n : { (size_t)0, (size_t)3, piece_head_bytes - 1 }) {
 		std::vector<char> cut(b.begin(), b.begin() + (long)n);
-		CHECK(!decode_bulk(cut, group, back));
+		CHECK(!decode_piece(cut, group, back));
 	}
 	b.push_back(0);	// (the value's last piece, and a byte more)
-	CHECK(!decode_bulk(b, group, back));
+	CHECK(!decode_piece(b, group, back));
 }

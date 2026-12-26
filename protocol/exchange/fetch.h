@@ -87,6 +87,11 @@ struct Asked {
 		uint64_t at = 0;
 	} kept;
 	uint64_t late_at = 0;	// when it is late, waiting on what is to make it: a value made with it came, an answer's time before; a node that holds it was first seen, a poll period before (0: neither)
+	// When what is missing of it is taken to be lost on its way, if it is missing still (0: nothing says so; Fetch::lost_by):
+	// all that is missing (lost_all), or the pieces missing of the run of the parity kept of it
+	uint64_t lost_at = 0;
+	bool lost_all = false;
+	int32_t lost_of = -1;	// ... on its way from this node
 	uint32_t off = 0, len = 0;	// the window asked
 	int32_t own = -1;		// its asker's counterpart, as it was asked last
 	bool stands_in = false;		// ... which stands in for one that is gone, and has not answered (Sources::stands_in)
@@ -158,6 +163,45 @@ struct Fetch {
 		std::list<Asked *> &of = stood(a);
 		a.at_ = at;
 		by_when.splice(at != 0 ? by_when.end() : by_when.begin(), of, a.turn);
+	}
+	// What is missing of a was lost on its way if it is missing still at `at`, by what came: a parity of its pieces with
+	// more than one of them missing (the pieces of that parity's run: they left before it); or, its ask kept by the node
+	// that makes it, a piece of a value that node made after it (all: the node gave all that was asked of it as it made
+	// it, before that one). A datagram comes a jitter's span before one sent ahead of it at the most, so what has not
+	// come by then does not. It is looked at then, however its ask stands, and what was lost asked for as that
+	// (Asking::ask; Ask::lost). All that is missing once taken so, the earliest time stands; else the latest parity's,
+	// which is the one kept
+	void lost_by(Asked &a, uint64_t at, bool all, int32_t of)
+	{
+		if (a.lost_at != 0 && a.lost_all)
+			return;
+		a.lost_at = at;
+		a.lost_all = all;
+		a.lost_of = of;
+		lost_next = lost_next != 0 ? std::min(lost_next, at) : at;
+	}
+	// one's time is come: to be looked at
+	bool lost_due(uint64_t now) const { return lost_next != 0 && lost_next <= now; }
+	// Node x says, in that life of its and having heard this node's stamp `at`, that it keeps the asks left with it as
+	// before (AsBefore): of each it had said it keeps, that is its word again
+	void kept_still(int32_t x, const Life &life, uint64_t at)
+	{
+		for (auto &[n, a] : asked)
+			if (a.to == x && a.kept.at != 0 && a.kept.life == life)
+				a.kept.at = std::max(a.kept.at, at);
+	}
+	// ... that time come, it is asked for so now, of that node: true, and which (all: all that is missing; else the
+	// run's), and of whom
+	bool lost_now(Asked &a, uint64_t now, bool &all, int32_t &of)
+	{
+		if (a.lost_at == 0 || now < a.lost_at)
+			return false;
+		all = a.lost_all;
+		of = a.lost_of;
+		a.lost_at = 0;
+		a.lost_all = false;
+		a.lost_of = -1;
+		return true;
 	}
 	// a's ask stands as it was left until `until` (after now), whatever time goes by meanwhile: the node it is left with
 	// keeps it, and it has nothing new to say. It is looked at then; or sooner, once it is asked or a piece of it comes
@@ -232,6 +276,7 @@ struct Fetch {
 	void answered(const Answer &s, int32_t of, const Stamp &at, uint64_t echo, const std::array<uint64_t, classes> &apart);
 
 private:
+	uint64_t lost_next = 0;				// none of those to be looked at as lost (lost_by) is so before this (0: there is none)
 	std::vector<Name> left;				// wanted at a place no more, since it was said
 	std::vector<std::pair<Name, std::vector<Asked::Place>>> came;	// whose value came whole since, and where it was wanted
 	void wanted_at(const Name &n, const Asked::Place &p);
@@ -294,8 +339,9 @@ public:
 	// A parity (Piece::parity) is the one piece missing of its run, as if that piece came; with none missing it is
 	// nothing (false), with several it is kept (Assembly::parity). A window half come is asked on at once, the rest and
 	// as much again; last_once: but not a value's last window, which has nothing past it to ask for
-	// (Settings::last_window_once)
-	bool take(const Piece &p, int32_t of, const Life &life, uint64_t now, std::optional<std::vector<char>> &whole, bool last_once);
+	// (Settings::last_window_once). span: the jitter's span on the way from `of`, after which the pieces a parity kept
+	// is of are lost if they are missing still (lost_by). began: set if it is the first piece of the value that came
+	bool take(const Piece &p, int32_t of, const Life &life, uint64_t now, std::optional<std::vector<char>> &whole, bool last_once, uint64_t span, bool &began);
 	uint64_t held_bytes() const;
 	std::string waits(uint64_t now) const;	// what it asks and of whom, and the pieces missing of what comes: on a line
 };

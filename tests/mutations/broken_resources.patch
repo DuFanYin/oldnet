@@ -1,10 +1,14 @@
-# The protocol broken on purpose where it shares two resources; tests/check.sh builds the protocol's unit tests with
-# both, and each must fail its test.
+# The protocol broken on purpose where it shares its resources, in four ways; tests/check.sh builds the protocol's unit
+# tests with all of them, and each must fail its test.
 # A node's link down: what comes for no step that waits asks at most so many links up at once, its shard's weights
 # first. Broken, its shard's weights take no place first: its log is filled past what they leave
 # (node_fills_its_log_with_what_its_weights_leave_of_its_link).
 # A datagram's room: the roster tells what fits, the rest in the next. Broken, an entry goes in past the room there is
 # (roster_as_many_as_fit).
+# What a node reads of its storage for others: each class it is asked for as has a room of its own, and what is read for
+# one is given to its askers alone. Broken, the classes share one room: what fills it for one keeps another's from being
+# read (reads_of_each_class_apart). Broken, what was read for one class is given to another's askers
+# (reads_of_a_value_for_each_class_go_apart).
 --- a/protocol/evidence/roster.cpp
 +++ b/protocol/evidence/roster.cpp
 @@ -146,7 +146,7 @@
@@ -16,6 +20,30 @@
  			return false;
  		room -= n;
  		out.push_back(e);
+--- a/protocol/exchange/reads.h
++++ b/protocol/exchange/reads.h
+@@ -60,7 +60,7 @@
+ 	{
+ 		while (!turns.empty()) {
+ 			const Class of = turns.begin()->first.first;
+-			if (taken[(size_t)of] + longest > most())
++			if (taken[0] + taken[1] + taken[2] + longest > most())	// broken: one room for all the classes
+ 				return;
+ 			const Name n = turns.begin()->second;
+ 			const uint64_t asked = waiting.at({ of, n }).asked;
+@@ -99,8 +99,10 @@
+ 	std::vector<Name> take_came() { return std::exchange(came_, {}); }	// those that came since the last call
+ 	Bytes held(const Name &n, Class of) const	// for askers of this class
+ 	{
+-		const auto it = begun.find({ of, n });
+-		return it == begun.end() ? nullptr : it->second.bytes;
++		for (Class c : { of, Class::step, Class::bulk, Class::spare })	// broken: what was read for another class is given too
++			if (const auto it = begun.find({ c, n }); it != begun.end() && it->second.bytes)
++				return it->second.bytes;
++		return nullptr;
+ 	}
+ 	bool held(const Name &n) const	// ... of any
+ 	{
 --- a/protocol/serving/run.cpp
 +++ b/protocol/serving/run.cpp
 @@ -191,7 +191,7 @@

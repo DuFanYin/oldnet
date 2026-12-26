@@ -19,14 +19,14 @@ ROOT = Path(__file__).resolve().parent.parent
 COPIES = (1, 3, 5)
 GROWTH_MOST = 1.5	# from the fewest nodes to the most
 POLL_MS = 1000
-# protocol-cost at the most: an input's instructions, a message M (device D), a piece alone P (device D),
-# a tick T (device D), a call C (device D), a link call L (device D), a note N (device D); on a device's core X ms at
-# the most
+# protocol-cost at the most: an input's instructions, a message M (device D), a piece P (device D), a bulk piece B
+# (device D), a tick T (device D), a call C (device D), a link call L (device D), a note N (device D); on a device's
+# core X ms at the most
 ONE = r"(\d+) \(device (-?\d+)\)"
-MOST = re.compile(rf"^protocol-cost at the most: an input's instructions, a message {ONE}, a piece alone {ONE}, "
+MOST = re.compile(rf"^protocol-cost at the most: an input's instructions, a message {ONE}, a piece {ONE}, a bulk piece {ONE}, "
                   rf"a tick {ONE}, a call {ONE}, a link call {ONE}, a note {ONE}; "
                   r"on a device's core ([\d.]+) ms at the most", re.M)
-KINDS = ("message", "piece alone", "tick", "call", "link call", "note")
+KINDS = ("message", "piece", "bulk piece", "tick", "call", "link call", "note")
 
 
 def run(simulate, out, k):

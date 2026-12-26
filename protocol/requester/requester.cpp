@@ -43,8 +43,20 @@ void Requester::tick(uint64_t t)
 void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 {
 	now = std::max(now, t);
+	if (!on_)
+		return;
+	// a token, a piece alone in its datagram, of a node: it says nothing else, and its sender is not heard by it
+	if (Piece p; decode_piece(bytes, group, p)) {
+		if (layout.is_node(from) && p.name.request == request_id && p.name.kind == Kind::token && p.off == 0 && p.total == 4 && p.bytes.size() == 4) {
+			int32_t token = no_token;
+			memcpy(&token, p.bytes.data(), 4);
+			collect(p.name.step, token);
+			talk();
+		}
+		return;
+	}
 	Datagram d;
-	if (!on_ || !decode(bytes, group, d))
+	if (!decode(bytes, group, d))
 		return;
 	d.from = from;
 	ev.own_echo(d);
@@ -52,13 +64,8 @@ void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 		return;
 	hear(d);
 	ev.heard(d, now);
-	if (d.piece && d.piece->name.request == request_id && d.piece->name.kind == Kind::token && d.piece->off == 0 && d.piece->total == 4 && d.piece->bytes.size() == 4) {
-		int32_t token = no_token;
-		memcpy(&token, d.piece->bytes.data(), 4);
-		collect(d.piece->name.step, token);
-	}
-	// what a node asks of it: the request, and the tokens it collected
-	bool gave = false;
+	// what a node asks of it: the request, and the tokens it collected, each piece alone in its datagram; and the ask
+	// is answered with what it says
 	for (const Ask &a : d.asks) {
 		std::vector<char> token(4);
 		const std::vector<char> *v = nullptr;
@@ -71,14 +78,10 @@ void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 			v = &token;
 		}
 		if (v)
-			for (Piece &p : pieces_asked(a, *v, times.window(ev.link(from)))) {
-				Datagram r = head_to(from);
-				r.piece = std::move(p);
-				send(from, std::move(r));
-				gave = true;
-			}
+			for (const Piece &p : pieces_asked(a, *v, times.window(ev.link(from))))
+				net.send(from, encode_piece(p, id, group));
 	}
-	if (!gave && d.asking)
+	if (d.asking)
 		send(from, head_to(from));
 	talk();
 }

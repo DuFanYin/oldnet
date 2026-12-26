@@ -37,14 +37,13 @@ struct Says {
 	Self self;
 	LaneRecord lane;
 };
-Says on(int32_t q, int32_t cache, int32_t step = NONE, int32_t round = -1)
+Says on(int32_t q, int32_t cache, int32_t step = NONE)
 {
 	Says r;
 	r.self.shard = q;
 	r.self.loaded = true;
 	r.lane.cache = cache;
 	r.lane.step = step;
-	r.lane.round = round;
 	return r;
 }
 
@@ -194,6 +193,35 @@ TEST(graph_made_together)
 	CHECK(!g.made_when_asked(part_name(r1, 7, head_round, 2)) && !g.made_when_asked(part_name(r1, 3, 0, 2)) && !g.made_when_asked(handed_name(r1, 0, 2)));
 }
 
+// What a node makes before what: of a step before another's; in a step, the sum of the stage before's handoff, then
+// all-reduce by all-reduce its part and the sum, then what it hands on with its part of the handoff; on the last stage
+// the head's input, its part of the head's all-reduce, the sum, the token. Not what is made together, nor what is made
+// when asked for, nor the values of two stages or two requests
+TEST(graph_made_before)
+{
+	const Layout three = block_layout(3, 3, 22, 3);
+	const Graph g(three, terms_on(three));
+	const auto in_order = [&](const std::vector<Name> &names) {
+		for (size_t i = 0; i < names.size(); i++)
+			for (size_t j = 0; j < names.size(); j++)
+				if (g.made_before(names[i], names[j]) != (i < j))
+					return false;
+		return true;
+	};
+	// a node of stage 1, shard 4: of step 3, then of step 4
+	CHECK(in_order({ slice_name(sum_name(r1, 0, handoff_round, 3), 1), slice_name(part_name(r1, 4, 0, 3), 0), slice_name(sum_name(r1, 1, 0, 3), 1),
+			 part_name(r1, 4, 1, 3), sum_name(r1, 1, 1, 3), handed_name(r1, 1, 3), slice_name(sum_name(r1, 0, handoff_round, 4), 1), handed_name(r1, 1, 4) }));
+	CHECK(!g.made_before(handed_name(r1, 1, 3), part_name(r1, 4, handoff_round, 3)) && !g.made_before(part_name(r1, 4, handoff_round, 3), handed_name(r1, 1, 3)));
+	CHECK(!g.made_before(part_name(r1, 3, 0, 3), part_name(r1, 4, 0, 3)));	// (made together)
+	// the last stage: what it hands on is the head's input
+	CHECK(in_order({ sum_name(r1, 2, 1, 3), handed_name(r1, 2, 3), part_name(r1, 7, head_round, 3), sum_name(r1, 2, head_round, 3), token_name(r1, 3), handed_name(r1, 2, 4) }));
+	// made when asked for: at no point of a step
+	CHECK(!g.made_before(part_name(r1, 3, head_round, 3), handed_name(r1, 1, 4)) && !g.made_before(handed_name(r1, 1, 2), part_name(r1, 3, head_round, 3)));
+	CHECK(!g.made_before(rows_name(r1, 0, 3), handed_name(r1, 0, 4)) && !g.made_before(weights_name(1, 0), weights_name(1, 1)));
+	// of two stages, of two requests
+	CHECK(!g.made_before(handed_name(r1, 0, 3), handed_name(r1, 1, 4)) && !g.made_before(handed_name(r1, 1, 3), handed_name(RequestId{ 9, 2 }, 1, 4)));
+}
+
 // a value made soon: of a step no more than the steps asked ahead past the one its maker works from, or on demand
 TEST(graph_makes_soon)
 {
@@ -243,8 +271,7 @@ TEST(graph_counterpart)
 TEST(graph_holds)
 {
 	const Graph g(layout, terms_on(layout));
-	Says r = on(1, 4, 5, 3);	// shard 1, step 5 past all-reduce 3
-	r.lane.handed = true;
+	const Says r = on(1, 4, 5);	// shard 1, at step 5
 	CHECK(!g.holds(r.self, r.lane, part_name(r1, 1, 3, 5)) && !g.holds(r.self, r.lane, sum_name(r1, 0, 2, 5)) && !g.holds(r.self, r.lane, handed_name(r1, 0, 5)));
 	CHECK(!g.holds(r.self, r.lane, handed_name(r1, 0, 4)) && !g.holds(r.self, r.lane, sum_name(r1, 0, 9, 4)) && !g.holds(r.self, r.lane, part_name(r1, 1, handoff_round, 4)));
 	// tokens: those it has

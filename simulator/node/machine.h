@@ -85,7 +85,7 @@ struct Machine {
 	// its core's high work over its lives, ns; and the inputs that waited for the core: how many, how long in all and at the most
 	uint64_t core_charged = 0, waited_n = 0, waited_ns = 0, waited_most = 0;
 	uint64_t storage_waited_ns = 0;	// what its storage's requests waited for one another, over its lives
-	uint64_t sends(bool bulk);	// a datagram's work (bulk: ModelOnLayout::bulk): when it has left
+	uint64_t sends(bool bulk);	// a datagram's work (bulk: a piece alone, ModelOnLayout::carries): when it has left
 	void core_anew();
 	void drain_core();
 

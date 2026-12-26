@@ -82,11 +82,11 @@ Numbers numbers(const Conditions &c, const Chosen &chosen);
 // nodes). A round is a period and a datagram's way. It is how old the oldest word is that any has of one that is there
 double told_s(int N, double meet_s, double trip_s);
 
-// A shard's weights of `bytes` bytes pulled of the one node left that stores them, s: in bulk datagrams (a piece, the bulk
+// A shard's weights of `bytes` bytes pulled of the one node left that stores them, s: a piece a datagram (the piece, its
 // head, IP and UDP) on the giver's link up, which is never still: it has the next range read while one leaves
 inline double pull_s(double bytes, double up_mbit)
 {
-	return bytes / (double)device::piece_bytes * (double)(device::piece_bytes + protocol::bulk_head_bytes + device::ip_udp_header_bytes) * 8 /
+	return bytes / (double)device::piece_bytes * (double)(device::piece_bytes + protocol::piece_head_bytes + device::ip_udp_header_bytes) * 8 /
 	       (up_mbit * 1e6);
 }
 

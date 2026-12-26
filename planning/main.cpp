@@ -48,9 +48,9 @@ void print_settings(const protocol::Settings &s)
 		     s.tick_ms, s.poll_ms, s.meet_ms, s.failure_timeout_ms, s.ask_again_ms, s.up_mbit, s.down_mbit,
 		     s.chunk_len, s.n_ctx, s.loss, s.range_kb);
 	std::println("format: min_mtu {} ip_udp_header_bytes {} piece_bytes {} header_most {} ask_bytes {} head_bytes {} section_bytes {} "
-		     "bulk_head_bytes {}",
+		     "piece_head_bytes {}",
 		     device::min_mtu, device::ip_udp_header_bytes, device::piece_bytes, protocol::header_most, protocol::ask_bytes,
-		     protocol::head_bytes, protocol::section_bytes, protocol::bulk_head_bytes);
+		     protocol::head_bytes, protocol::section_bytes, protocol::piece_head_bytes);
 }
 
 // the conditions a plan's numbers follow from, a line (planning/numbers.h, Conditions; times in seconds)

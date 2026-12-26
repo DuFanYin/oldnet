@@ -56,11 +56,8 @@ LaneRecord Lane::record() const
 	const KvCache &kv = run->kv;
 	r.cache = kv.cache;
 	r.log_to = log_to();
-	if (kv.step) {
+	if (kv.step)
 		r.step = kv.step->i;
-		r.round = kv.step->round;
-		r.handed = kv.step->handed;
-	}
 	return r;
 }
 
@@ -584,7 +581,6 @@ bool Lane::resume_step()
 			run->values.put(part_name(request, host.res.shard, j, s.i), std::move(mine), Values::Kept::step);
 			s.held = 0;
 		}
-		s.round = head_round;	// its part of the head's all-reduce is made: its record says so
 	}
 	for (; s.held < a.parts.size(); s.held++)
 		if (!held(a.parts[s.held]))
@@ -613,7 +609,6 @@ void Lane::partial_out(int32_t step, uint32_t j, std::vector<char> &&partial)
 	} else {
 		put(part_name(request, host.res.shard, (uint8_t)j, step), std::move(partial));
 		s.waits_at((int)j);
-		s.round = (int)j;
 	}
 }
 
@@ -641,8 +636,6 @@ void Lane::hidden_out(int32_t step, std::vector<char> &&hidden)
 		put_int(b, tok);
 	b.insert(b.end(), hidden.begin(), hidden.end());
 	put(handed_name(request, stage(), step), std::move(b));
-	if (std::optional<Step> &s = run->kv.step; s && s->i == step)
-		s->handed = true;
 }
 
 void Lane::done(int32_t step, StepResult &&result)

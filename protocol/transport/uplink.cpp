@@ -27,7 +27,7 @@ Uplink::Place &Uplink::place(int32_t to, const Ask &a, Class of, uint64_t size, 
 	return p;
 }
 
-uint32_t Uplink::give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t echo, uint64_t at, const Link &asker, Class of)
+uint32_t Uplink::give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t at, const Link &asker, Class of)
 {
 	const auto g = gave.find({ to, a.name });
 	const uint64_t crossing = times.crossing(asker);
@@ -37,7 +37,7 @@ uint32_t Uplink::give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t ech
 	Line &l = line(of);
 	uint32_t before = UINT32_MAX;
 	for (uint32_t off : pieces_asked(a, (uint32_t)bytes->size(), times.window(asker))) {
-		if (g != gave.end() && on_its_way(g->second, off, echo, at, crossing)) {
+		if (!a.lost && g != gave.end() && on_its_way(g->second, off, at, crossing)) {
 			before = 0;
 			continue;
 		}
@@ -73,7 +73,7 @@ void Uplink::run_on(const Queued &q, Line &l, const Key &at)
 void Uplink::forget(uint64_t now, uint64_t after)
 {
 	for (auto g = gave.begin(); g != gave.end();) {
-		std::erase_if(g->second, [&](const auto &kv) { return now > kv.second.left + after; });
+		std::erase_if(g->second, [&](const auto &kv) { return now > kv.second + after; });
 		g = g->second.empty() ? gave.erase(g) : std::next(g);
 	}
 	for (auto p = places.begin(); p != places.end();)

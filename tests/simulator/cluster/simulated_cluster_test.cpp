@@ -69,14 +69,15 @@ TEST(feasible_by_what_the_storages_hold)
 
 TEST(requester_stopped)
 {
-	const std::unique_ptr<SimulatedCluster> sim = build(asked("stop:r0@10-12", false), 1);
+	// (stopped between two tokens, the next asked for by then: that one is given it while it is stopped)
+	const std::unique_ptr<SimulatedCluster> sim = build(asked("stop:r0@10.5-12.5", false), 1);
 	const Requester &q = *sim->requester_of(1);
-	sim->run_until(s_ns(10));
+	sim->run_until(s_ns(10.5));
 	const size_t had = q.tokens().out().size();
 	CHECK(had > 2 && sim->alive(22) && !sim->running(22));
-	sim->run_until(s_ns(11.9));
+	sim->run_until(s_ns(12.4));
 	CHECK(q.tokens().out().size() == had && !sim->requester(22).held.empty());
-	sim->run_until(s_ns(16));	// (shorter than a timeout: its request goes on)
+	sim->run_until(s_ns(16.5));	// (shorter than a timeout: its request goes on)
 	CHECK(sim->running(22) && sim->requester(22).held.empty() && q.tokens().out().size() > had + 1 && sim->moments.times(Decision::begin) == 1);
 }
 

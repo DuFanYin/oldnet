@@ -470,6 +470,27 @@ bool Graph::made_together(const Name &a, const Name &b) const
 	return x.first >= 0 && x == of(b);
 }
 
+bool Graph::made_before(const Name &a, const Name &b) const
+{
+	// where in its makers' step a value is made (-1: at no point of one)
+	const auto at = [&](const Name &n) {
+		const int rounds = 2 * 256;	// (past the points of every all-reduce a step waits at)
+		if (made_when_asked(n))
+			return -1;
+		switch (n.kind) {
+		case Kind::sum: return n.round == handoff_round ? 0 : n.round == head_round ? rounds + 3 : 2 + 2 * (int)n.round;
+		case Kind::part: return n.round == handoff_round ? rounds + 1 : n.round == head_round ? rounds + 2 : 1 + 2 * (int)n.round;
+		case Kind::handed: return rounds + 1;
+		case Kind::token: return rounds + 4;
+		default: return -1;
+		}
+	};
+	const int x = at(a), y = at(b);
+	if (x < 0 || y < 0 || a.request != b.request || made_on(a).stage != made_on(b).stage)
+		return false;
+	return a.step < b.step || (a.step == b.step && x < y);
+}
+
 MadeOn Graph::made_on(const Name &n) const
 {
 	switch (n.kind) {

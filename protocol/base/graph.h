@@ -164,6 +164,12 @@ public:
 	// a part of the handoff and what the stage hands on; slices of one sum. Or they are the head's parts of a step, of
 	// whichever stages: each made as it is asked for, of the one input. One of them come, the others were made too
 	bool made_together(const Name &a, const Name &b) const;
+	// A node that makes both makes a before b: values of one request made on one stage at points of a step (none made
+	// when asked for), a of a step before b's, or of the same step and earlier in it. A step adds the handoff of the
+	// stage before, then all-reduce by all-reduce makes its part and adds the sum, then makes what it hands on with its
+	// part of the handoff; the last stage, the head's input, its part of the head's all-reduce, the sum, the token. So
+	// what a node gives of them to one asker leaves in that order (Uplink: a class's line), and b come, a left before it
+	bool made_before(const Name &a, const Name &b) const;
 	// a node on shard q makes what is made there
 	bool makes_on(const MadeOn &m, int32_t q) const
 	{

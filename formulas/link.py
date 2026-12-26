@@ -69,9 +69,9 @@ def wire_bytes(b):
 
 
 def bulk_bytes(b):
-    """A value's bytes on a link in bulk datagrams: a piece, the bulk head, IP and UDP."""
+    """A value's bytes on a link, a piece a datagram: the piece, its head, IP and UDP."""
     f = fmt()
-    return b / f["piece_bytes"] * (f["piece_bytes"] + f["bulk_head_bytes"] + f["ip_udp_header_bytes"])
+    return b / f["piece_bytes"] * (f["piece_bytes"] + f["piece_head_bytes"] + f["ip_udp_header_bytes"])
 
 
 def read_s(b):

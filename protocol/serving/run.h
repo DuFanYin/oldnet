@@ -80,8 +80,6 @@ struct Step {
 		waiting = j;
 		held = held_slices = 0;
 	}
-	int round = -1;			// the last all-reduce whose part it made (-1: none yet)
-	bool handed = false;		// what its stage hands on of the step is made
 	int slicing = -1;		// the all-reduce whose slice it gave the compute side, the sum's slice to come back
 	std::vector<char> head_own;	// at the head's all-reduce: its own best, before the gathered ones
 };

@@ -182,7 +182,7 @@ Rates rates_of(const SimulateOptions &o, const Layout &layout, const Settings &s
 	Rates r;
 	r.timeout_s = set.failure_timeout_ms / 1e3;
 	r.told_s = planning::told_s(layout.N, set.meet_ms / 1e3, c.trip_s);
-	const double sent = (double)(piece_bytes + bulk_head_bytes + device::ip_udp_header_bytes) / piece_bytes / (1 - std::min(0.9, o.net.loss + o.net.late));
+	const double sent = (double)(piece_bytes + piece_head_bytes + device::ip_udp_header_bytes) / piece_bytes / (1 - std::min(0.9, o.net.loss + o.net.late));
 	const double range = std::min(set.range_kb * 1024.0, o.config.model.shard_mb * 1e6);
 	r.shard_bytes = o.config.model.shard_mb * 1e6 * sent;
 	r.range_bytes = range * sent;

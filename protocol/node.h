@@ -92,9 +92,9 @@ public:
 	void input(uint64_t t, Computed &&in);
 	void input(uint64_t t, Stored &&in);
 	uint64_t tick_ns() const { return times.tick; }
-	// Its link up: when it is to be called for it before its next tick (0: not before). What waits there that no step
-	// waits for (a shard's weights, a stage's tables) is handed to the link only as it comes free, so who drives the
-	// node calls it then, Timing::late after at most (Uplink::wanted_at); that call makes nothing else go on
+	// Its link up: when it is to be called for it before its next tick (0: not before). What waits there is handed to
+	// the link only as it comes free, so who drives the node calls it then, Timing::late after at most
+	// (Uplink::wanted_at); that call makes nothing else go on
 	uint64_t link_free_at() const { return up.wanted_at(); }
 
 	// ---- what it is, as the simulation reads it: of itself; and of its lane
@@ -279,6 +279,7 @@ private:
 		self.request_owners(f);
 	}
 	void ask();
+	std::map<int32_t, uint32_t> as_before_waits_;	// the nodes it said its asks to as before, not answered the same since (Asking::as_before)
 	bool take(const Piece &p, int32_t from, const Life &life);	// whether it is to settle for it (life: the sender's then)
 	Giving giving() { return Giving{ id, switches, times, verify, peers.ev, up, net, now }; }
 	void answer(const Datagram &d);

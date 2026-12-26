@@ -20,10 +20,10 @@ namespace protocol {
 // No room to keep one more (Give::keep): of what is in the storage it is said to be there all the same, behind all that
 // waits; it has no place, and nothing is read for it: its asker says it again, or goes to another. Those that have a
 // place want only so much, so one has room in the end. Of what the owner is to make, it is not said to be kept
-Answer Giving::answer(Owner &o, const Ask &a, int32_t from, uint64_t echo) const
+Answer Giving::answer(Owner &o, const Ask &a, int32_t from) const
 {
 	if (const Values::Bytes b = o.to_give(a.name, a.of)) {
-		const uint32_t ahead = give(o, from, a, b, echo, now, a.of);
+		const uint32_t ahead = give(o, from, a, b, now, a.of);
 		return ahead > 0 && up.reads_next(a.of) ? Answer{ a.name, true, 0, true } : Answer{ a.name, true, ahead };
 	}
 	if (!o.stores(a.name)) {
@@ -31,20 +31,20 @@ Answer Giving::answer(Owner &o, const Ask &a, int32_t from, uint64_t echo) const
 			return Answer{ a.name };
 		make_for(o, a.name, from, a.of);
 		up.let_go(from, a.name);	// (it was in the storage as it was asked before)
-		const bool kept = switches.asks_kept && o.will_have(a.name) && o.out.keep(a.name, from, { a.off, a.len }, now, echo, a.of, false);
+		const bool kept = switches.asks_kept && o.will_have(a.name) && o.out.keep(a.name, from, { a.off, a.len }, now, a.of, false);
 		return Answer{ a.name, false, 0, false, kept };
 	}
-	if (!o.out.keep(a.name, from, { a.off, a.len }, now, echo, a.of, true))
+	if (!o.out.keep(a.name, from, { a.off, a.len }, now, a.of, true))
 		return Answer{ a.name, true, std::max(up.waiting(a.of), 1u) };	// (to be gone from, if that goes down no more)
 	make_for(o, a.name, from, a.of);
 	up.asked(from, a, a.of, now);
 	return up.reads_next(a.of) ? Answer{ a.name, true, 0, true } : Answer{ a.name, true, up.ahead(from, a.name) };
 }
 
-uint32_t Giving::give(Owner &o, int32_t to, const Ask &a, const Values::Bytes &b, uint64_t echo, uint64_t at, Class of) const
+uint32_t Giving::give(Owner &o, int32_t to, const Ask &a, const Values::Bytes &b, uint64_t at, Class of) const
 {
 	o.gave(a.name, of, now);
-	return up.give(to, a, b, echo, at, ev.link(to), of);
+	return up.give(to, a, b, at, ev.link(to), of);
 }
 
 void Giving::over(Owner &o) const
@@ -61,7 +61,7 @@ void Giving::let_go(Owner &o, int32_t from, const RequestId &r) const
 		const Name &n = it->first;
 		if (const auto a = it->second.find(from); n.request == r && n.kind != Kind::request && n.kind != Kind::token && a != it->second.end()) {
 			up.let_go(from, n);
-			g.kept[a->second.stored]--;
+			g.counts(n, from, a->second.stored, false);
 			it->second.erase(a);
 		}
 		it = it->second.empty() ? g.awaited.erase(it) : std::next(it);
@@ -82,6 +82,21 @@ void Giving::make_for(Owner &o, const Name &n, int32_t from, Class of) const
 		g.jobs_changed++;
 		g.used(now);
 	}
+}
+
+// The asks `from` left with the owner for what it is to make, said again all at once, as before (AsBefore): each is
+// said again as it was said last, and all that is done of an ask said by name is done of it (answer). So what is made
+// for it when asked is asked for still, and the ask is kept on from now
+void Giving::as_before(Owner &o, int32_t from) const
+{
+	std::vector<Ask> said;
+	for (auto [l, end] = o.out.left.equal_range(from); l != end; ++l) {
+		const Awaited &w = o.out.awaited.at(l->second).at(from);
+		for (const Awaited::Run &r : w.runs)
+			said.push_back(Ask{ l->second, r.off, r.len, false, w.of });
+	}
+	for (const Ask &a : said)
+		answer(o, a, from);
 }
 
 // what it made for others, and what it was to, goes once no one asked for a timeout
@@ -112,7 +127,8 @@ void Giving::expire(Give &g, Values &v) const
 }
 
 // The asks it kept: each answered once it holds what was asked, or dropped three poll periods after it was last said
-// (Timing::asks_kept_for), or once it makes the value no more. That last the asker is told at
+// (Timing::asks_kept_for; by name, or with all its asker left here, as before: as_before), or once it makes the
+// value no more. That last the asker is told at
 // once, by what the node says of itself: the forecast it left the ask on is over (a node takes an all-reduce's sum of
 // another and makes its own part no more), and the asker, which else looks for a holder a candidate a poll period,
 // asks at once for what the record says the node holds instead.
@@ -144,13 +160,13 @@ std::set<int32_t> Giving::kept(Owner &o, const std::vector<Name> &held_changed) 
 				Awaited &w = a->second;
 				if (b && !(w.stored && now - w.at > times.said_still(ev.link(a->first))))
 					for (const Awaited::Run &r : w.runs)	// (judged by when it came, however late it is given)
-						give(o, a->first, Ask{ n, r.off, r.len }, b, w.echo, w.at, w.of);
+						give(o, a->first, Ask{ n, r.off, r.len }, b, w.at, w.of);
 				else {
 					up.let_go(a->first, n);
 					if (!keep)
 						no_more.insert(a->first);
 				}
-				g.kept[w.stored]--;
+				g.counts(n, a->first, w.stored, false);
 				a = it->second.erase(a);
 			} else
 				++a;

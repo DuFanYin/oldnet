@@ -24,7 +24,7 @@ void protocol_cost(const SimulatedCluster &sim, double limit, bool steady, RunRe
 	}
 	using In = WorkMeter::Input;
 	constexpr int K = WorkMeter::inputs;
-	static const char *inputs[K] = { "message", "piece alone", "tick", "call", "link call", "note" };
+	static const char *inputs[K] = { "message", "piece", "bulk piece", "tick", "call", "link call", "note" };
 	const double t = (double)sim.env.queue.now, ps = (double)sim.env.config.device.core.instruction_ps;
 	double most = 0, sum = 0, ips = 0, instr = 0, cycles = 0, charged = 0;
 	int top = -1;
@@ -69,12 +69,13 @@ void protocol_cost(const SimulatedCluster &sim, double limit, bool steady, RunRe
 	if (print) {
 		std::println("protocol-cost: a device's core {:.2f}% at most (device {}), {:.2f}% on average (charged {:.2f}%); {:.2f} M "
 			     "instructions a second at most, {:.0f} k a step on average, {:.2f} cycles an instruction; the instructions on "
-			     "average (ProtocolWork): message {:.0f}, tick {:.0f}, call {:.0f}, bulk_in {:.0f}, bulk_out {:.0f}, noted {:.0f}; a "
-			     "device's inputs a second on average: messages {:.0f}, pieces alone {:.0f}, ticks {:.1f}, calls {:.1f}, link calls "
-			     "{:.1f}, notes {:.1f}",
+			     "average (ProtocolWork): message {:.0f}, tick {:.0f}, call {:.0f}, piece_in {:.0f}, bulk_in {:.0f}, bulk_out {:.0f}, "
+			     "noted {:.0f}; a device's inputs a second on average: messages {:.0f}, pieces {:.0f}, bulk pieces {:.0f}, ticks "
+			     "{:.1f}, calls {:.1f}, link calls {:.1f}, notes {:.1f}",
 			     100 * most, top, 100 * sum / devs, 100 * charged / devs, ips / 1e6, steps > 0 ? instr / devs / steps / 1e3 : 0,
-			     instr > 0 ? cycles / instr : 0, mean(In::message), mean(In::tick), mean(In::call), mean(In::bulk), given, mean(In::noted),
-			     rate(In::message), rate(In::bulk), rate(In::tick), rate(In::call), rate(In::link), rate(In::noted));
+			     instr > 0 ? cycles / instr : 0, mean(In::message), mean(In::tick), mean(In::call), mean(In::piece), mean(In::bulk), given,
+			     mean(In::noted), rate(In::message), rate(In::piece), rate(In::bulk), rate(In::tick), rate(In::call), rate(In::link),
+			     rate(In::noted));
 		std::string at_most;
 		for (int k = 0; k < K; k++)
 			at_most += std::format(" a {} {:.0f} (device {}){}", inputs[k], most_by[k], most_at[k], k + 1 < K ? "," : ";");
@@ -105,7 +106,7 @@ void protocol_cost(const SimulatedCluster &sim, double limit, bool steady, RunRe
 	// second by second: a device's core the protocol took (the instructions counted, not what was charged), its messages,
 	// and the tokens the requesters had: where in a request the work falls (a prompt's steps carry several tokens each)
 	if (print && ws.size() > 1) {
-		auto messages = [](const SimulatedCluster::WorkAt &w) { return w.by_input[(int)In::message].inputs + w.by_input[(int)In::bulk].inputs; };
+		auto messages = [](const SimulatedCluster::WorkAt &w) { return w.by_input[(int)In::message].inputs + w.by_input[(int)In::piece].inputs + w.by_input[(int)In::bulk].inputs; };
 		std::string line = "protocol-cost by the second, a device's core % and messages on average, the tokens so far:";
 		for (size_t s = 1; s < ws.size(); s++) {
 			double i = 0;

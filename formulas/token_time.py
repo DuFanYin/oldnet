@@ -17,10 +17,11 @@ are drawn out to 1 / (1 - rho).
       n pieces' way
   own, asks kept:                         n part + top
   in slices:                              two rounds of n slices, not waiting to be asked
-  loss, asks kept                         an ask lost is said again T later. A step asks for what its own all-reduces
-      take as its input comes, each other of its stage in one datagram: the first of them waits for one lost. What a
-      stage's step begins with is asked for steps ahead, and waits for none. A slice lost is there by its parity, which
-      leaves behind the rest of its round; one lost twice is asked for again
+  loss, asks kept                         an ask lost is said again T later, and waits for none: what a step's own
+      all-reduces take is asked for a step before it is made, what a stage's step begins with steps ahead. A slice lost
+      is there by its parity, which leaves behind the rest of its round; one lost twice is asked for again. Of a value
+      of several pieces, two lost of a run are known lost as the run's parity comes, and asked for a jitter's span
+      after, at the node's next input
 
 The world is the profile's (the stages' reads and ops, their all-reduces, what a stage hands on, the head, the
 protocol's work a datagram, a tick and a call) on the device's core and the network's spec (the device's lines).
@@ -185,34 +186,36 @@ def token(w, on=()):
     )
     R = T + 2 * s + (0 if kept else w.tick * u)
 
-    def late(pieces, L, each):  # n pieces asked for over a span L, some lost: how likely, how much later the last
+    # ... of a run whose parity came with two of it missing: a jitter's span, and the node's next input (a tick at most)
+    Rp = 2 * w.j + w.tick / 2 + 2 * s
+
+    # n pieces asked for over a span L, some lost: how likely, how much later the last (R0 after one lost it is there)
+    def late(pieces, L, each, R0=R):
         lam = pieces * each
         if lam <= 0:
             return 0.0, 0.0
         a, e, pr = 1 - math.exp(-lam), 0.0, math.exp(-lam)
         for N in range(1, 300):
             pr *= lam / N
-            e += pr * max(0.0, R - L + L * N / (N + 1))
+            e += pr * max(0.0, R0 - L + L * N / (N + 1))
         return a, e / a + (1 - math.exp(-lam * p)) * R
 
     each = (p * p if pcs == 1 else (pcs + 1) * p * p / 2) if parity else p * (1 - twice)
     halves = 2 if cut else 1  # in slices: two rounds one after the other, each waits for its own lost
-    p1, e1 = late(vals / halves * pcs, span, each)
-    p0, e0 = late(vals / halves / P * pcs, span, each)
+    Rv = Rp if parity and pcs > 1 else R
+    p1, e1 = late(vals / halves * pcs, span, each, Rv)
+    p0, e0 = late(vals / halves / P * pcs, span, each, Rv)
     free = (1 - p0) / (1 - p0 + p1) if p1 else 1.0
     la = halves * (free * p1 * e1 + (1 - free) * p0 * e0)
-    ph, eh = late(P * w.pieces(w.hand) * (1 if kept else 0.5), 1e-3 if kept else T, 19 * p * p if parity else p)
-    pp, ep = late(vals * pcs * P / n, span if kept else 2 * T, each)
+    hand = P * w.pieces(w.hand) * (1 if kept else 0.5)
+    ph, eh = late(hand, 1e-3 if kept else T, 19 * p * p if parity else p, Rp if parity else R)
+    pp, ep = late(vals * pcs * P / n, span if kept else 2 * T, each, Rv)
     lh = ph * eh + (1 - ph) * pp * ep
-    again = mended = 0.0
-    if cut and kept:
-        between = P * sl + (top - s) + w.call + n * sl + top  # from a step's input to the handoff's sum
-        # ... and to its first own sum's slices, by stage
-        first = [(between if g else w.rows) + w.c[g] + chi + n * sl + top for g in range(w.G)]
-        again = sum((1 - math.exp(-P * n * p)) * max(0.0, T + 2 * s + sl - x) for x in first)
-        if parity:  # the slice lost at any place of its round, its parity a round later, the round's last by its jitter
-            L, b = n * sl, 2 * w.j / P
-            mended = 2 * (nb + w.G - 1) * P * n * p * ((L + b) ** 3 - b**3) / (12 * w.j * L)
+    mended = 0.0
+    if cut and kept and parity:
+        # the slice lost at any place of its round, its parity a round later, the round's last by its jitter
+        L, b = n * sl, 2 * w.j / P
+        mended = 2 * (nb + w.G - 1) * P * n * p * ((L + b) ** 3 - b**3) / (12 * w.j * L)
     # the core: what comes to a node, whose own values have come, while the others' are on their way
     c = sum((len(a) + (2 if g < w.G - 1 else 1)) * x for g, (a, x) in enumerate(zip(w.ar, w.c, strict=True)))
     period = own_period + w.c[1]
@@ -234,7 +237,7 @@ def token(w, on=()):
         hop=(w.G - 1) * hop - sum(min(x, H) for x in w.tail[:-1]),
         token=tok,
         head=head,
-        loss=nb * la + (w.G - 1) * lh + again + mended,
+        loss=nb * la + (w.G - 1) * lh + mended,
         parity=par * w.msg if parity else 0.0,
     )
 

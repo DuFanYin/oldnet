@@ -1,6 +1,6 @@
 // A node's link up (Link::up_mbit): the pieces it gives leave in the order given, no faster than the link takes them,
 // so that they wait here and not on the link; a piece given again while it waits keeps its place. What else the node
-// sends (asks, records, an answer with no piece) goes at once, and takes the link's time all the same (sent).
+// sends (asks, records, answers) goes at once, and takes the link's time all the same (sent).
 //
 // What waits is which piece of which value for whom, with the value's bytes shared, not copied (Values::share): a
 // piece's bytes are taken of them as it leaves, and they are there until the last piece of them left, whether the node
@@ -16,10 +16,11 @@
 // Of one piece the parity is the piece: a value of one piece goes twice.
 //
 // What waits is in lines, one a class (Class): the pieces a step waits for go first, so that no step waits behind a
-// shard's weights on their way to a node; those go when none
-// waits, and are handed to the link only as it comes free, so that a step's piece given a moment later has next to none
-// of them before it (drain, wanted_at). Last, when nothing else waits and as the link comes free all the same, what is
-// only one more copy for its asker.
+// shard's weights on their way to a node; those go when none waits; last, when nothing else waits, what is only one
+// more copy for its asker. Whatever its class a piece is handed to the link only as the link comes free (drain,
+// wanted_at): what was handed over is not taken back, so a piece given a moment later that is to go first has next to
+// nothing before it; and an ask is said again an answer's time after it was said, which is reckoned with next to
+// nothing waiting on either link.
 //
 // Within a line the first asked is the first given, value by value: what one node asks of a value has one place there
 // (Place), from the first it asks for it until it asks for it no more. The value's later windows are given at that place,
@@ -33,8 +34,8 @@
 // comes to nothing: that is what a node says of a value it is asked for (give, ahead; Answer), and by which its asker
 // stays with it.
 //
-// It knows the pieces and their names' kinds, nothing of the requests: whom a piece is not sent to (one gone) and what
-// a datagram carries beside it are the node's (drain's gone and send).
+// It knows the pieces and their names' kinds, nothing of the requests: whom a piece is not sent to (one gone) is the
+// node's (drain's gone).
 #pragma once
 #include <algorithm>
 #include <array>
@@ -100,29 +101,26 @@ public:
 	}
 
 	// The pieces of the window asked, of a value of these bytes, each to go in a datagram of its own, at the value's place
-	// in its class's line: but those waiting already, and those that may be on their way, sent after the latest the asker
-	// heard (echo) and less than two trips before the ask came (at: it crossed them; one asked later than that was lost).
-	// A piece that left in a datagram with no stamp (of a class no step waits for) may be on its way for as long, whatever
-	// the asker heard since. A value asked for as of another class now has its place at the end of that one's line, and
-	// what waits of it goes there. asker: the condition of the link to it. Returns the bytes of the class that are to
-	// leave before the value's (0: it is its turn, or a piece asked for is on its way)
-	uint32_t give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t echo, uint64_t at, const Link &asker, Class of);
+	// in its class's line: but those waiting already, and those that may be on their way, which left less than two trips
+	// before the ask came (at: it crossed them; one asked later than that was lost), unless the ask says that they were
+	// lost (Ask::lost: its asker knows by what came after them). A value asked for as of another
+	// class now has its place at the end of that one's line, and what waits of it goes there. asker: the condition of
+	// the link to it. Returns the bytes of the class that are to leave before the value's (0: it is its turn, or a
+	// piece asked for is on its way)
+	uint32_t give(int32_t to, const Ask &a, const Bytes &bytes, uint64_t at, const Link &asker, Class of);
 
-	// The pieces that wait. Those a step waits for, as many as the link takes by the next tick (a datagram's worth
-	// ahead): the node is called again by then. Those no step waits for, when none of those waits, and then
-	// one more copy's, only as far ahead of the link as the call asked for them may come late twice over (wanted_at):
-	// what was handed to the link is not taken back, and a step's piece given next leaves behind all of it. gone(to):
-	// the piece is dropped; send(to, piece, bulk): the node sends it in a datagram (sent) and gives that one's stamp (0:
-	// it carries none), bulk saying it is of those that go when none a step waits for does
-	template <class Gone, class Send> void drain(uint64_t now, uint64_t tick, Gone gone, Send send)
+	// The pieces that wait: those a step waits for, then those no step waits for, then one more copy's, each only as far
+	// ahead of the link as the call asked for them may come late twice over (wanted_at): what was handed to the link is
+	// not taken back, and a piece given next that goes before leaves behind all of it. gone(to): the piece is dropped;
+	// send(to, piece): the node sends it in a datagram (sent)
+	template <class Gone, class Send> void drain(uint64_t now, Gone gone, Send send)
 	{
 		for (;;) {
 			size_t c = 0;
 			while (c + 1 < classes && lines[c].waits.empty())
 				c++;
-			const bool bulk = c != (size_t)Class::step;
 			Line &l = lines[c];
-			if (l.waits.empty() || free_at_ >= now + (bulk ? 2 * times.late : tick))
+			if (l.waits.empty() || free_at_ >= now + 2 * times.late)
 				break;
 			const Key at = l.waits.begin()->first;
 			const Queued q = std::move(l.waits.begin()->second);
@@ -141,9 +139,9 @@ public:
 			}
 			if (p && run_most > 0)
 				run_on(q, l, at);
-			const uint64_t stamp = send(q.to, q.parity ? parity_at(q.name, *q.bytes, q.off, q.parity) : piece_at(q.name, *q.bytes, q.off), bulk);
+			send(q.to, q.parity ? parity_at(q.name, *q.bytes, q.off, q.parity) : piece_at(q.name, *q.bytes, q.off));
 			if (q.parity <= 1)	// a piece, or all of one (its parity): it left then
-				gave[{ q.to, q.name }][q.off] = Gave{ stamp, free_at_ };
+				gave[{ q.to, q.name }][q.off] = free_at_;
 			if (p) {
 				p->gone = std::max<uint64_t>(p->gone, q.off + size_of(q));
 				p->used = std::max(p->used, free_at_);
@@ -152,14 +150,13 @@ public:
 		}
 	}
 
-	// When the node is to be called next for what waits here (drain): with pieces no step waits for
-	// waiting (or one more copy's) and none a step waits for, as late (Timing::late) before the link has sent what it was
-	// given, so that it is given more before it stands still though the call comes that late. 0: not before the node's
-	// next tick (nothing waits; or a step's pieces do, which went as far ahead as that)
+	// When the node is to be called next for what waits here (drain): with pieces waiting, as late (Timing::late) before
+	// the link has sent what it was given, so that it is given more before it stands still though the call comes that
+	// late. 0: not before the node's next tick (nothing waits)
 	uint64_t wanted_at() const
 	{
 		const auto waits = [](const Line &l) { return !l.waits.empty(); };
-		return !waits(line(Class::step)) && std::any_of(lines.begin(), lines.end(), waits) ? std::max(free_at_, times.late + 1) - times.late : 0;
+		return std::any_of(lines.begin(), lines.end(), waits) ? std::max(free_at_, times.late + 1) - times.late : 0;
 	}
 
 	// What left this long ago is forgotten: asked again, it was lost. And the place of a value goes of which no piece waits
@@ -189,9 +186,9 @@ private:
 	// What each costs (outbox_most, gave_most). A piece waiting for the link up (Line::waits: its place, whom for, its
 	// name and offset, its value's bytes shared, in a map; and in the map of those queued, where it waits). A run's parity
 	// that waits: its entry in the line, and its bytes there (Line::owed). A run under way, of each name an asker waits for
-	// (runs: a map's). A piece given, kept for a timeout (gave: its offset, its stamp and when it left, in a map). A value's
+	// (runs: a map's). A piece given, kept for a timeout (gave: its offset and when it left, in a map). A value's
 	// place (places), and its bytes in the line
-	static constexpr uint64_t queued_held = 112 + 80, parity_held = 112 + 80, run_held = 96, gave_held = 64, place_held = 112 + 80;
+	static constexpr uint64_t queued_held = 112 + 80, parity_held = 112 + 80, run_held = 96, gave_held = 48, place_held = 112 + 80;
 	const Timing times;
 	const Link link;
 	const uint32_t run_most;	// the pieces of a run at most (0: no parity)
@@ -266,18 +263,14 @@ private:
 	// step's behind what waits in the line)
 	void run_on(const Queued &q, Line &l, const Key &at);
 	uint64_t free_at_ = 0;
-	// the pieces that left, for a timeout: by asker and value, by offset, the stamp of the datagram and when it left the
-	// link as the node paces it (free_at once it was sent). A piece asked again by one whose ask echoes an earlier stamp,
-	// less than two trips after it left, crossed the ask and is not given again; one asked by an ask that echoes it or a
-	// later, or later than that, was lost. stamp 0: the datagram carried none, and the piece is on its way those two trips
-	struct Gave {
-		uint64_t stamp, left;
-	};
-	std::map<std::pair<int32_t, Name>, std::map<uint32_t, Gave>> gave;
-	static bool on_its_way(const std::map<uint32_t, Gave> &of, uint32_t off, uint64_t echo, uint64_t at, uint64_t crossing)
+	// the pieces that left, for a timeout: by asker and value, by offset, when it left the link as the node paces it
+	// (free_at once it was sent). A piece asked again less than two trips after it left crossed the ask and is not given
+	// again; one asked later than that was lost. (A piece's datagram has no stamp an ask could echo: by the time alone)
+	std::map<std::pair<int32_t, Name>, std::map<uint32_t, uint64_t>> gave;
+	static bool on_its_way(const std::map<uint32_t, uint64_t> &of, uint32_t off, uint64_t at, uint64_t crossing)
 	{
 		const auto s = of.find(off);
-		return s != of.end() && (s->second.stamp == 0 || s->second.stamp > echo) && at < s->second.left + crossing;
+		return s != of.end() && at < s->second + crossing;
 	}
 };
 

@@ -49,6 +49,7 @@ struct Settings {
 	double meet_ms = chosen::meet_ms;	// ... and meets the next of all the others in its turn once this long
 	double failure_timeout_ms = chosen::failure_timeout_ms;	// asked and not heard of this long: absent. The one time that judges a fault
 	double ask_again_ms = 50;	// a value still missing is asked of another node after this long (derive_times)
+	double jitter_ms = 4;		// one datagram's way is longer than another's by this much at most (derive_times: the jitter's span)
 	double up_mbit = 20;		// the node's link up, Mbit/s: what it gives leaves no faster (derive_times: the network's)
 	double down_mbit = 100;		// ... and down: what it takes of several nodes at once comes no faster (derive_times)
 	int chunk_len = 8;		// tokens in a chunk of a prompt
@@ -66,7 +67,7 @@ struct Settings {
 };
 
 // The settings that follow from the network's facts: a value asked of a node has come by twice the delay and the
-// jitter's span, and a margin of a tick; the link up's rate. (Not the loss: a run's network may lose none, a
+// jitter's span, and a margin of a tick; the jitter's span itself; the link up's rate. (Not the loss: a run's network may lose none, a
 // simulation's does unless told to; what a node reckons with is the link's profile's)
 void derive_times(Settings &set, const device::NetworkSpec &net);
 
@@ -80,13 +81,16 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 
 // ---- the three parts a node is given
 
-// The condition of a link: a datagram's way over it at its longest, the rates up and down, and how many of the
-// datagrams are lost. The link's profile's, the same to every peer, until a node measures the link to each
+// The condition of a link: a datagram's way over it at its longest, the rates up and down, how many of the
+// datagrams are lost, and by how much one's way is longer than another's at most (the jitter's span: of two datagrams
+// a node sent one after the other, the second may come that long before the first, and no longer). The link's
+// profile's, the same to every peer, until a node measures the link to each
 struct Link {
 	uint64_t trip_ns = ms_ns(24);
 	double up_mbit = 20;
 	double loss = 0.001;
 	double down_mbit = 100;
+	uint64_t jitter_ns = ms_ns(4);
 	// how many nodes' links up one link down takes at once: what is in a storage of several nodes (a shard's weights,
 	// in ranges) is taken of so many of them at a time, and comes as fast as the link down lets it. Two at least:
 	// of one node too, a range is on its way while the one before is written

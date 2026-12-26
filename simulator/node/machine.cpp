@@ -166,9 +166,11 @@ void Machine::run(Pending &&p)
 {
 	switch (p.kind) {
 	case WorkMeter::Input::message:
-	case WorkMeter::Input::bulk: {	// the kernel's work on it, the protocol's (a piece alone its own)
+	case WorkMeter::Input::piece:
+	case WorkMeter::Input::bulk: {	// the kernel's work on it, the protocol's (a piece alone its own, by what it is of)
+		const ProtocolWork &w = env.config.model.work;
 		charge(env.config.device.core.in);
-		charge_work(p.kind == WorkMeter::Input::bulk ? env.config.model.work.bulk_in : env.config.model.work.message);
+		charge_work(p.kind == WorkMeter::Input::message ? w.message : p.kind == WorkMeter::Input::piece ? w.piece_in : w.bulk_in);
 		env.record.mix((uint64_t)id << 32 ^ (uint64_t)(uint32_t)p.from << 8 ^ p.d.size());
 		WorkMeter::InProtocol in(meter, p.kind);
 		node->input(clock(), Arrived{ p.from, std::move(p.d) });

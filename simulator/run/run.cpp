@@ -258,7 +258,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	sim.watcher = &oracle;
 	// what goes on a link up ahead of weights, or with them: all but the weights and the tables themselves
 	sim.net.on_send = [&pace = oracle.pace, group = sim.env.model.group, also = std::move(sim.net.on_send)](int from, int to, const std::vector<char> &d) {
-		if (Piece p; !decode_bulk(d, group, p) || (p.name.kind != Kind::weights && p.name.kind != Kind::tables))
+		if (Piece p; !decode_piece(d, group, p) || (p.name.kind != Kind::weights && p.name.kind != Kind::tables))
 			pace.sent(from, d.size() + device::ip_udp_header_bytes);
 		if (also)
 			also(from, to, d);

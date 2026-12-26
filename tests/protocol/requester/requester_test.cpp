@@ -21,10 +21,15 @@ namespace {
 
 struct Net : NodeNetwork {
 	std::vector<std::pair<int, Datagram>> sent;
+	std::vector<std::pair<int, Piece>> pieces;	// the pieces it gave, each alone in its datagram
 	std::map<int, Stamp> last;	// the stamp of the last datagram sent to each
 	uint32_t group = 0;
 	void send(int to, std::vector<char> &&bytes) override
 	{
+		if (Piece p; decode_piece(bytes, group, p)) {
+			pieces.emplace_back(to, std::move(p));
+			return;
+		}
 		Datagram d;
 		decode(bytes, group, d);
 		last[to] = d.stamp;
@@ -61,16 +66,20 @@ struct OneRequester {
 		net.group = q.group;
 		q.start(t, used);
 	}
-	// node x answers what it was sent last: the number past those it knows of, and what it has written of the requester's
-	void says(int x, uint32_t next, std::vector<RequestSaid> said = {}, std::optional<Piece> piece = {})
+	// node x answers what it was sent last: the number past those it knows of, and what it has written of the requester's;
+	// and gives a piece, alone in its datagram
+	void says(int x, uint32_t next, std::vector<RequestSaid> said = {}, std::optional<Piece> piece = {}, std::vector<Ask> asks = {})
 	{
 		Datagram d;
 		d.stamp = Stamp{ Life{ 1, (uint32_t)x + 10 }, t += 1000000 };
 		d.echo = net.last[x];
 		d.next = next;
 		d.requests = std::move(said);
-		d.piece = std::move(piece);
+		d.asking = !asks.empty();
+		d.asks = std::move(asks);
 		q.message(t, x, encode(d, q.group));
+		if (piece)
+			q.message(t, x, encode_piece(*piece, x, q.group));
 	}
 	void wrote(int x, const RequestId &r) { says(x, r.number + 1, { RequestSaid{ r, 0 } }); }
 };
@@ -155,4 +164,35 @@ TEST(requester_says_its_next_number)
 	CHECK(!o.q.over());
 	o.says(2, 7, { next });
 	CHECK(o.q.over() && !o.q.refused());
+}
+
+// Asked for the request itself, or for a token it collected, it gives the value's piece alone in its datagram, which says
+// nothing, and answers the ask with a datagram that says what it says. A token that comes of another requester's request,
+// or of no node, is not its own
+TEST(requester_gives_pieces_alone)
+{
+	OneRequester o;
+	o.says(0, 5);
+	const RequestId r = o.q.request_id;
+	o.net.sent.clear();
+	o.says(1, 6, { RequestSaid{ r } }, {}, { Ask{ request_name(r), 0, 0 } });
+	Request back;
+	CHECK(o.net.pieces.size() == 1 && o.net.pieces[0].first == 1 && o.net.pieces[0].second.name == request_name(r) &&
+	      decode_request(o.net.pieces[0].second.bytes, back) && back.id == r);
+	CHECK(std::count_if(o.net.sent.begin(), o.net.sent.end(), [](const auto &s) { return s.first == 1; }) == 1);
+	for (int x : { 0, 1, 2 })
+		o.wrote(x, r);
+	const auto token = [&](const RequestId &of, int32_t step) {
+		std::vector<char> b;
+		put_int(b, 40 + step);
+		return piece_at(token_name(of, step), b, 0);
+	};
+	o.q.message(o.t, 0, encode_piece(token({ r.requester + 1, r.number }, 0), 0, o.q.group));
+	o.q.message(o.t, o.layout.N + 1, encode_piece(token(r, 0), o.layout.N + 1, o.q.group));
+	CHECK(o.q.tokens().out().empty());
+	o.q.message(o.t, 0, encode_piece(token(r, 0), 0, o.q.group));
+	CHECK(o.q.tokens().out() == std::vector<int32_t>{ 40 });
+	o.net.pieces.clear();
+	o.says(1, 6, { RequestSaid{ r, 1 } }, {}, { Ask{ token_name(r, 0), 0, 0 } });
+	CHECK(o.net.pieces.size() == 1 && o.net.pieces[0].second == token(r, 0));
 }

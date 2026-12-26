@@ -12,7 +12,7 @@ namespace simulator {
 void NodeIo::send(int to, std::vector<char> &&d)
 {
 	WorkMeter::Outside o(m.meter);
-	const uint64_t t = m.sends(env.model.bulk(d));
+	const uint64_t t = m.sends(env.model.carries(d) != ModelOnLayout::Carries::says);
 	if (t <= env.queue.now)
 		net.send(m.id, to, std::move(d));
 	else
@@ -110,7 +110,8 @@ void SimulatedNode::take(int from, std::vector<char> &&d)
 			machine.held.emplace_back(from, std::move(d));
 		return;
 	}
-	const WorkMeter::Input kind = env.model.bulk(d) ? WorkMeter::Input::bulk : WorkMeter::Input::message;
+	const ModelOnLayout::Carries c = env.model.carries(d);
+	const WorkMeter::Input kind = c == ModelOnLayout::Carries::says ? WorkMeter::Input::message : c == ModelOnLayout::Carries::piece ? WorkMeter::Input::piece : WorkMeter::Input::bulk;
 	machine.to_protocol(Machine::Pending{ kind, from, std::move(d), {} });
 }
 

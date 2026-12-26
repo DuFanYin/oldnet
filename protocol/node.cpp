@@ -5,12 +5,26 @@
 // comes goes to the owner it is of.
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdlib>
 #include <format>
 
 #include "protocol/node.h"
 
 namespace protocol {
+
+namespace {
+
+// What is said of a node's shards is of the layout's: the one it is on, those its storage holds besides (a bit each, no
+// byte past the last shard's), those it left (ascending, as a datagram has them)
+bool of_layout(const Layout &l, int32_t shard, const OffLayout &storage, const std::vector<int32_t> &left = {})
+{
+	const std::vector<uint8_t> &more = storage.more;
+	const size_t past = more.empty() ? 0 : 8 * (more.size() - 1) + (size_t)std::bit_width(more.back());	// one past the last it holds besides
+	return shard < l.S && more.size() <= ((size_t)l.S + 7) / 8 && past <= (size_t)l.S && (left.empty() || left.back() < l.S);
+}
+
+}	// namespace
 
 Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
 	: layout(l), terms(terms_of(s, m)), switches(switches_of(s)), times(timing_of(s, l.P, terms)), group(group_identity(l, terms, times)), verify(s.verify != 0), id(id), net(n), cmp(c), store(st), graph(l, terms),
@@ -129,10 +143,10 @@ void Node::input(uint64_t t, Stored &&in)
 
 void Node::message(int from, std::vector<char> &&bytes)
 {
-	// a piece of a value no step waits for, alone in its datagram: it tells nothing of its sender, and the node
-	// settles for it only as take says
-	if (Piece p; decode_bulk(bytes, group, p)) {
-		if (!layout.is_node(from) || from == id || !graph.of_layout(p.name))
+	// a piece of a value, alone in its datagram, of a node or of a requester (the request itself, a token): it tells
+	// nothing of its sender, which is not heard by it, and the node settles for it only as take says
+	if (Piece p; decode_piece(bytes, group, p)) {
+		if (from == id || !(layout.is_node(from) || layout.is_requester(from)) || !graph.of_layout(p.name))
 			return;
 		counts_.datagrams_in++;
 		if (take(p, from, peers.ev.life_heard(from)))	// (no stamp in it: the life it was heard in last)
@@ -142,9 +156,12 @@ void Node::message(int from, std::vector<char> &&bytes)
 	Datagram d;
 	if (!decode(bytes, group, d))
 		return;
-	// a name that is none of the layout's values no node of the group says: the datagram is not one of its
-	if (std::any_of(d.asks.begin(), d.asks.end(), [&](const Ask &a) { return !graph.of_layout(a.name); }) || (d.piece && !graph.of_layout(d.piece->name)) ||
-	    std::any_of(d.answers.begin(), d.answers.end(), [&](const Answer &s) { return !graph.of_layout(s.name); }))
+	// a name that is none of the layout's values no node of the group says, nor a shard that is none of the layout's: the
+	// datagram is not one of its. (So what is kept of each node, an entry of the roster with a bit a shard, is no more
+	// than the layout's shards take: Roster::held_most)
+	if (std::any_of(d.asks.begin(), d.asks.end(), [&](const Ask &a) { return !graph.of_layout(a.name); }) ||
+	    std::any_of(d.answers.begin(), d.answers.end(), [&](const Answer &s) { return !graph.of_layout(s.name); }) || !of_layout(layout, d.self.shard, d.self.storage) ||
+	    std::any_of(d.entries.begin(), d.entries.end(), [&](const Listing &e) { return !of_layout(layout, e.shard, e.storage, e.left); }))
 		return;
 	d.from = from;
 	counts_.datagrams_in++;
@@ -269,8 +286,6 @@ bool Node::hear(Datagram &&d)
 	// (message)
 	if (const std::optional<Life> &other = peers.roster.other_life(); other && peers.ev.outlived(*other))
 		store.incarnation_put(peers.ev.life.incarnation);
-	if (d.piece)
-		take(*d.piece, d.from, d.stamp.life);
 	// what it says of the values this node asked it for: to each owner that asks for one
 	if (!d.answers.empty()) {
 		const Link &l = peers.ev.link(d.from);
@@ -281,6 +296,14 @@ bool Node::hear(Datagram &&d)
 					o.in.answered(s, d.from, d.stamp, d.echo.t, apart);
 			});
 	}
+	// ... and of the asks this node said were as before (AsBefore): that they are, by the digest this node said last.
+	// Each of them is kept still, by its word now
+	if (d.as_before_answer)
+		if (const auto said = as_before_waits_.find(d.from);
+		    said != as_before_waits_.end() && d.as_before_answer->same && d.as_before_answer->digest == said->second) {
+			as_before_waits_.erase(said);
+			owners([&](Owner &o) { o.in.kept_still(d.from, d.stamp.life, d.echo.t); });
+		}
 	if (d.asking || !d.asks.empty())
 		answer(d);
 	if (node && peers.met_answers(d))
@@ -358,7 +381,7 @@ void Node::ask()
 				std::abort();
 			}
 	const Sources src = sources();
-	Asking asking(src, sender);
+	Asking asking(src, sender, as_before_waits_);
 	const auto ask_of = [&](Owner &o) {
 		if (!o.asks())
 			return;
@@ -383,7 +406,7 @@ bool Node::take(const Piece &p, int32_t from, const Life &life)
 	counts_.pieces_in++;
 	bool taken = false, settles = false;
 	owners([&](Owner &o) {
-		if (o.takes(p.name) && take_piece(o, p, from, life, now, switches.last_window_once, settles))
+		if (o.takes(p.name) && take_piece(o, p, from, life, now, switches.last_window_once, graph, peers.ev.link(from), settles))
 			taken = true;
 	});
 	counts_.pieces_unused += !taken;
@@ -392,15 +415,30 @@ bool Node::take(const Piece &p, int32_t from, const Life &life)
 
 // Each ask goes to the owner its name is asked of (asked_of), which answers it (Giving::answer); the asker is answered
 // at once that it was heard (what it is given waits for the link up), and of each value it asked for, how it is here
-// (Answer): held, behind so much; being read; not held (what is asked of no owner here: not held)
+// (Answer): held, behind so much; being read; not held (what is asked of no owner here: not held). The asks it left
+// here said to be as before (AsBefore), all at once: they are, if the owners keep as many for it as it says, of that
+// digest, before this datagram's asks are taken; then each is as if said again by name (Giving::as_before). They
+// are not: none is, and the asker says them one by one
 void Node::answer(const Datagram &d)
 {
 	const Giving g = giving();
+	std::optional<AsBefore::Answer> as_before;
+	if (d.as_before) {
+		AsBefore kept;
+		owners([&](const Owner &o) {
+			const AsBefore of = o.out.as_before(d.from);
+			kept.count += of.count;
+			kept.digest ^= of.digest;
+		});
+		as_before = AsBefore::Answer{ kept == *d.as_before, d.as_before->digest };
+		if (as_before->same)
+			owners([&](Owner &o) { g.as_before(o, d.from); });
+	}
 	std::vector<Answer> said;	// of each value once: its asks, one a run of pieces missing, come one after another
 	for (const Ask &a : d.asks) {
 		Answer s{ a.name };
 		if (Owner *o = asked_of(a.name, a.of))
-			s = g.answer(*o, a, d.from, d.echo.t);
+			s = g.answer(*o, a, d.from);
 		if (said.empty() || said.back().name != a.name)
 			said.push_back(s);
 		else if (s.held)
@@ -411,8 +449,9 @@ void Node::answer(const Datagram &d)
 	if (d.meeting && layout.is_node(d.from))
 		tell_ago(d.from);
 	else if (d.asking) {
-		const size_t room = said.empty() ? 0 : 1 + answer_bytes * said.size();	// (fewer than the bytes the asks took)
+		const size_t room = (said.empty() ? 0 : 1 + answer_bytes * said.size()) + (as_before ? as_before_answer_bytes : 0);	// (fewer than the bytes the asks took)
 		Datagram back = sender.head(d.from, datagram_bytes - room);
+		back.as_before_answer = as_before;
 		while (!said.empty() && header_size(back) + 1 + answer_bytes * said.size() > datagram_bytes)	// (what it says of itself is larger than that)
 			said.pop_back();
 		back.answers = std::move(said);
@@ -443,19 +482,12 @@ void Node::tell_no_more(const std::set<int32_t> &askers)
 }
 
 // What waits for its link up leaves (Uplink::drain): but what is for a node that is gone, not known alive for a timeout
-// (a requester: asked and silent that long). A piece no step
-// waits for goes alone in its datagram, with no stamp (encode_bulk); a step's with what the node tells
+// (a requester: asked and silent that long). Each piece goes alone in its datagram (encode_piece)
 void Node::drain()
 {
 	up.drain(
-		now, tick_ns(), [&](int32_t to) { return layout.is_node(to) ? peers.ev.gone(to, now) : peers.ev.absent(to, now); },
-		[&](int32_t to, Piece &&piece, bool bulk) -> uint64_t {
-			if (bulk) {
-				sender.send_bulk(to, piece);
-				return 0;
-			}
-			return sender.send_piece(to, std::move(piece));
-		});
+		now, [&](int32_t to) { return layout.is_node(to) ? peers.ev.gone(to, now) : peers.ev.absent(to, now); },
+		[&](int32_t to, const Piece &piece) { sender.send_piece(to, piece); });
 	// what left makes room for what is next to be read for others
 	logs_exchange.read(now);
 	weights.read(now);

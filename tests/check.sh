@@ -18,7 +18,8 @@
 #             broken_protocol.patch; the suite's two requesters of one number (u12) must not be as predicted, and the
 #             oracle must say that a request stands still; and with nothing lost, that a node is idle with all its
 #             next step takes. The protocol's unit tests built with broken_resources.patch: the test of what a link
-#             down is asked for at once, and the one of what a datagram has room for, must fail
+#             down is asked for at once, the one of what a datagram has room for, and the two of what is read for
+#             others class by class, must fail
 #   layers    each #include along the C++'s layers: the model and the protocol apart, the model's, the protocol's
 #             and the simulator's files each on those below it (tests/layers.py)
 #   scale     each use of the number of nodes in the protocol, and each walk of a table with an entry a node, listed
@@ -212,12 +213,13 @@ else
 		missed="$missed resources-not-built"
 	else
 		"$O/mutant-resources/bin/protocol-tests" > "$O/mutant-resources.out" 2>&1
-		for t in node_fills_its_log_with_what_its_weights_leave_of_its_link roster_as_many_as_fit; do
+		for t in node_fills_its_log_with_what_its_weights_leave_of_its_link roster_as_many_as_fit reads_of_each_class_apart \
+			reads_of_a_value_for_each_class_go_apart; do
 			grep -q "^FAILED $t\$" "$O/mutant-resources.out" || missed="$missed $t"
 		done
 	fi
 	if [ -z "$missed" ]; then
-		say mutants PASS "a request of a number another has too never done, a step not begun, a link down asked past its places and a datagram filled past its room, reported"
+		say mutants PASS "a request of a number another has too never done, a step not begun, a link down asked past its places, a datagram filled past its room, and what is read for others with one room or one copy for every class, reported"
 	else
 		say mutants FAIL "not reported:$missed ($O/mutant-*.out)"
 	fi

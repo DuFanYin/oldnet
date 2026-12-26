@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <format>
+#include <optional>
 #include <print>
 
 #include "protocol/transport/datagram.h"
@@ -40,8 +41,9 @@ void Account::attach(SimulatedCluster &sim, const SimulateOptions &o)
 			sent.of.resize(most);
 		sent.to[(uint64_t)(uint32_t)from << 32 | (uint32_t)to] += bytes.size();
 		protocol::Datagram d;
-		if (protocol::Piece p; protocol::decode_bulk(bytes, group, p))
-			d.piece = std::move(p);	// (a datagram of a piece alone: counted as one that carries it and nothing else)
+		std::optional<protocol::Piece> piece;	// (a datagram of a piece alone: counted as one that says nothing)
+		if (protocol::Piece p; protocol::decode_piece(bytes, group, p))
+			piece = std::move(p);
 		else if (!protocol::decode(bytes, group, d)) {
 			sent.unread++;
 			return;
@@ -66,19 +68,19 @@ void Account::attach(SimulatedCluster &sim, const SimulateOptions &o)
 					l += std::format(" {}[{}+{}]", k.name.str(), k.off, k.len);
 				sent.node_asks.push_back({ now, l });
 			}
-			if (d.piece) {
-				Sent::Pieces &r = sent.node_pieces[{ out, peer, d.piece->name }];
+			if (piece) {
+				Sent::Pieces &r = sent.node_pieces[{ out, peer, piece->name }];
 				if (!r.n)
 					r.first = now;
 				r.last = now;
 				r.n++;
-				r.bytes += d.piece->bytes.size();
+				r.bytes += piece->bytes.size();
 			}
 		}
-		if (!d.piece)
+		if (!piece)
 			return;
 		a.with_piece++;
-		const protocol::Name &n = d.piece->name;
+		const protocol::Name &n = piece->name;
 		const protocol::Node *t = node(to);
 		if (t)
 			for (const int32_t q : { t->shard(), sent.where->made_for(n, t->shard()) })
@@ -89,7 +91,7 @@ void Account::attach(SimulatedCluster &sim, const SimulateOptions &o)
 		const Sent::Class c = n.kind == Kind::part ? (paired ? Sent::part_paired : Sent::part_other)
 				      : n.kind == Kind::sum ? (n.slice < 0 ? Sent::sum_whole : paired ? Sent::slice_paired : Sent::slice_other)
 				      : n.kind == Kind::handed ? (paired ? Sent::handed_paired : Sent::handed_other) : Sent::rest;
-		a.bytes[(size_t)c] += d.piece->bytes.size();
+		a.bytes[(size_t)c] += piece->bytes.size();
 	};
 }
 

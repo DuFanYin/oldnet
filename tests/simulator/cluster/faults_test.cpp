@@ -98,11 +98,13 @@ TEST(faults_a_device_frozen)
 // what the steps past it take, which node 1 reads of its log for it. Node 1's first read fails: its storage is
 // emptied and its process started again at once, as after a wipe, and it pulls its shard of node 3; the request is
 // done all the same. Its log is filled of node 3's meanwhile: of what it made itself it holds none, with no weights to
-// make it. Until a log is read for another nothing comes of the fault
+// make it. Until a log is read for another nothing comes of the fault. (The reads fail from 11.5 s on: as node 3
+// stops, in the midst of a step, a node of stage 0 that asked it for the head's input asks node 1, which by then may
+// hold it in its log alone, and reads it)
 TEST(faults_a_read_that_fails)
 {
 	Run r({ "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--n-gen", "40",
-		"--fault", "restart:3@8-12", "--fault", "unread:1@8" });
+		"--fault", "restart:3@8-12", "--fault", "unread:1@11.5" });
 	const SimulatedNode &node = r.sim->nodes[1];
 	const auto logged = [&](int stage) {	// the values its log holds that this stage hands on
 		int n = 0;

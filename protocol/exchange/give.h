@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <set>
+#include <utility>
 #include <vector>
 
 #include "protocol/transport/datagram.h"
@@ -37,7 +39,6 @@ struct Awaited {
 	};
 	std::vector<Run> runs;
 	uint64_t at = 0;
-	uint64_t echo = 0;	// the asker's echo in the ask
 	Class of = Class::step;	// what its asker wants it for (Ask::of)
 	bool stored = false;
 };
@@ -80,13 +81,43 @@ struct Give {
 	uint64_t jobs_changed = 0;	// counts the changes of which jobs there are, whether each is being read, and for whom
 	std::map<Name, std::map<int32_t, Awaited>> awaited;	// by asker
 	size_t kept[2] = {};	// ... so many, those for what is in its storage (Awaited::stored) last
+	// Those for what it is to make, once more by asker: what an asker says again all at once, as before (AsBefore), is
+	// these of its, so many and of this digest of their names (name_digest: their xor)
+	struct ByAsker {
+		using is_transparent = void;
+		using Key = std::pair<int32_t, Name>;
+		bool operator()(const Key &a, const Key &b) const { return a < b; }
+		bool operator()(const Key &a, int32_t from) const { return a.first < from; }
+		bool operator()(int32_t from, const Key &b) const { return from < b.first; }
+	};
+	std::set<std::pair<int32_t, Name>, ByAsker> left;
+	// an ask of `from` for n is kept (more), or is no more
+	void counts(const Name &n, int32_t from, bool stored, bool more)
+	{
+		kept[stored] += more ? 1 : (size_t)-1;
+		if (stored)
+			return;
+		if (more)
+			left.emplace(from, n);
+		else
+			left.erase(std::pair<int32_t, Name>(from, n));
+	}
+	AsBefore as_before(int32_t from) const
+	{
+		AsBefore all;
+		for (auto [l, end] = left.equal_range(from); l != end; ++l) {
+			all.count++;
+			all.digest ^= name_digest(l->second);
+		}
+		return all;
+	}
 	uint64_t used_since = 0;	// no job that waits to be made, and no value made, was last asked for before this (none: there is none)
 	uint64_t kept_since = 0;	// no ask kept came before this
 	// a job that waits to be made, or a value made, was last asked for at `at`
 	void used(uint64_t at) { used_since = std::min(used_since, at); }
-	// an ask is kept: of `from`, for a run of n's pieces, at `at` with this echo; beside the runs it asked in the same
-	// datagram, and in place of what it asked before. None: there is no room for one more
-	Awaited *keep(const Name &n, int32_t from, Awaited::Run run, uint64_t at, uint64_t echo, Class of, bool stored)
+	// an ask is kept: of `from`, for a run of n's pieces, at `at`; beside the runs it asked in the same datagram, and in
+	// place of what it asked before. None: there is no room for one more
+	Awaited *keep(const Name &n, int32_t from, Awaited::Run run, uint64_t at, Class of, bool stored)
 	{
 		Awaited *w = nullptr;
 		if (const auto by = awaited.find(n); by != awaited.end())
@@ -96,16 +127,16 @@ struct Give {
 			if (kept[stored] >= (stored ? most.stored : most.to_make))
 				return nullptr;
 			if (w)
-				kept[w->stored]--;
+				counts(n, from, w->stored, false);
 			else
 				w = &awaited[n][from];
 			w->stored = stored;
-			kept[stored]++;
+			counts(n, from, stored, true);
 		}
-		if (w->at != at || w->echo != echo)
+		if (w->at != at)
 			w->runs.clear();
 		w->runs.push_back(run);
-		w->at = at, w->echo = echo, w->of = of;
+		w->at = at, w->of = of;
 		kept_since = std::min(kept_since, at);
 		return w;
 	}
@@ -147,9 +178,9 @@ struct Give {
 	// ---- what a node holds for others at most, as its budget counts it (Node::held_most)
 	// The names an asker is given pieces of at once: of the steps its own next steps are (steps_asked_ahead), an input and
 	// the handoff's sum, and an all-reduce's part and its sum, each whole or a slice. And an ask kept: a name, by asker
-	// (awaited), and its runs
-	static constexpr uint64_t names_a_step = 4, names_asked = steps_asked_ahead * names_a_step, awaited_held = 160;
-	static uint64_t awaited_most(const Most &m) { return (m.stored + m.to_make) * awaited_held; }
+	// (awaited), and its runs; and each of those for what it is to make once more, by its asker (left)
+	static constexpr uint64_t names_a_step = 4, names_asked = steps_asked_ahead * names_a_step, awaited_held = 160, left_held = 64;
+	static uint64_t awaited_most(const Most &m) { return (m.stored + m.to_make) * awaited_held + m.to_make * left_held; }
 	// The values made for those that ask, held while they are asked for (Values::Kept::asked), of a lane's request: the
 	// head's parts, a step's each; the tables' rows read for others, a step's of each stage that reads any (a step of
 	// `tokens` tokens at most). Of the steps those that

@@ -208,10 +208,12 @@ TEST(pace_of_a_stage_that_makes_its_steps_again)
 }
 
 // A pull under way while nothing is to be asked is not timed, and reads of the storages still: a node that loads its
-// shard after, one of the two that pull is given by, has that much longer for it
+// shard after, one of the two that pull is given by, has that much longer for it. (Node 20's two on shard 2 are killed
+// two seconds before the others: killed with them, it may take shard 1's as gone before its own and leave shard 2 for
+// shard 1, by which of them it happened to hear last)
 TEST(pace_of_a_load_beside_a_pull_not_timed)
 {
-	SimulateOptions o = with({ "kill:0-2,9-11,19@10", "cut:3|4@16-18", "restart:20@19-19.5" });
+	SimulateOptions o = with({ "kill:2,11@8", "kill:0-1,9-10,19@10", "cut:3|4@16-18", "restart:20@19-19.5" });
 	o.config.device.storage.mbs = 1;
 	const Paced p(o);
 	const std::vector<Pace::Took> loaded = p.of(Part::loaded);

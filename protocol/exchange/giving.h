@@ -31,9 +31,12 @@ struct Giving {
 	NodeNetwork &net;	// (its log)
 	const uint64_t now;
 
-	// an ask of `from`, in a datagram of this echo: what is said of the value to it
-	Answer answer(Owner &o, const Ask &a, int32_t from, uint64_t echo) const;
+	// an ask of `from`: what is said of the value to it
+	Answer answer(Owner &o, const Ask &a, int32_t from) const;
 	void make_for(Owner &o, const Name &n, int32_t from, Class of) const;
+	// the asks `from` left with the owner for what it is to make (Give::left), said again all at once, as before: each
+	// as if said again by name
+	void as_before(Owner &o, int32_t from) const;
 	void over(Owner &o) const;	// the owner is no more: the places on the link up of what its asks kept are for go with them
 	// Node `from` computes request r no more: what it asked for its steps and its logs of r goes, asked no more of whoever
 	// kept the ask. (Not the request itself and its tokens: its header may lack them still)
@@ -46,7 +49,7 @@ struct Giving {
 
 private:
 	// a run of pieces asked is given (at: when the ask came)
-	uint32_t give(Owner &o, int32_t to, const Ask &a, const Values::Bytes &b, uint64_t echo, uint64_t at, Class of) const;
+	uint32_t give(Owner &o, int32_t to, const Ask &a, const Values::Bytes &b, uint64_t at, Class of) const;
 };
 
 }	// namespace protocol

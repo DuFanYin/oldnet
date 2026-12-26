@@ -23,15 +23,20 @@ using namespace protocol;
 
 namespace {
 
+// a datagram as a test has it: one that says, or (piece) one of a piece alone, which says nothing
+struct Said : Datagram {
+	std::optional<Piece> piece;
+};
+
 struct Net : NodeNetwork {
-	std::vector<std::pair<int, Datagram>> sent;
-	std::map<int, Stamp> last;	// the stamp of the last datagram sent to each
+	std::vector<std::pair<int, Said>> sent;
+	std::map<int, Stamp> last;	// the stamp of the last datagram sent to each that says something
 	uint32_t group = 0;	// the node's
 	void send(int to, std::vector<char> &&bytes) override
 	{
-		Datagram d;
-		if (Piece p; decode_bulk(bytes, group, p))
-			d.piece = std::move(p);	// (a datagram of a piece alone: no stamp)
+		Said d;
+		if (Piece p; decode_piece(bytes, group, p))
+			d.piece = std::move(p);
 		else {
 			decode(bytes, group, d);
 			last[to] = d.stamp;
@@ -159,7 +164,7 @@ struct OneNode {
 	Store storage;
 	Node node;
 	uint64_t t = 1000000;
-	Datagram said;		// what the last node says
+	Said said;		// what the last node says; and a piece it gives after, alone in its datagram
 
 	// emptied: its storage holds nothing (else its home shard's weights and the tables the layout has it hold, loaded); logs:
 	// those its storage holds, with the headers of their requests, each of four tokens and not ended
@@ -187,6 +192,8 @@ struct OneNode {
 	{
 		said.stamp = Stamp{ Life{ 1, 4 }, t += 1000000 };
 		node.input(t, Arrived{ last, encode(said, node.group) });
+		if (said.piece)
+			node.input(t, Arrived{ last, encode_piece(*said.piece, last, node.group) });
 		reads_headers();
 	}
 	// its storage gives what it was to read of the headers put there
@@ -1155,33 +1162,33 @@ TEST(node_goes_to_a_shard_with_no_node)
 	CHECK(o.node.shard() == 1 && o.node.spared_by() == 0 && o.compute.dropped == (std::vector<uint32_t>{ 1 }) && o.node.record().cache == NONE && o.node.counts().moves == 1);
 }
 
-// A node's record says how far the step it computes is, at the head too: the others, who wait for what it has made of
-// the step, find it by its record alone. Two stages of two shards; node 2 on shard 2, the last stage's partner of stage
-// 0's shards 0 and 1
+// A node's record says the step it computes, at the head too, and once the step is made, its KV cache; what it has made
+// of the step meanwhile it holds, and gives as it is asked. Two stages of two shards; node 2 on shard 2, the last
+// stage's partner of stage 0's shards 0 and 1
 TEST(node_record_at_the_head)
 {
 	OneNode o(block_layout(2, 2, 9, 1), 2);
 	const RequestId a{ 9, 1 };
 	o.begins(Request{ a, 4, 8, { 11 } });
 	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
-	CHECK(o.compute.jobs.size() == 1 && o.node.record().step == 0 && o.node.record().round == -1 && !o.node.record().handed);
+	CHECK(o.compute.jobs.size() == 1 && o.node.record().step == 0 && !o.node.has(handed_name(a, 1, 0)));
 	if (o.compute.jobs.size() != 1)
 		return;
 	const uint32_t version = o.compute.jobs[0].kv_cache_version;
-	// what its stage hands on, the head's input, made: its record says so, and nothing of the head's all-reduce yet
+	// what its stage hands on, the head's input, made: it holds it, and nothing of the head's all-reduce yet
 	o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, version, 0 }, std::vector<char>(4, 'h')));
-	CHECK(o.node.record().handed && o.node.record().round == -1 && o.node.has(handed_name(a, 1, 0)));
+	CHECK(o.node.record().step == 0 && o.node.has(handed_name(a, 1, 0)));
 	// its best of the head's rows: its part of the head's all-reduce is that and the bests of the shards before it whose
 	// partner it is, which it asks for
 	o.node.input(o.t, Computed::partial({ o.compute.epoch, 1, version, 0 }, head_round, std::vector<char>(8, 'm'), 8));
-	CHECK(o.node.record().round == -1 && !o.node.has(part_name(a, 2, head_round, 0)));
+	CHECK(!o.node.has(part_name(a, 2, head_round, 0)));
 	o.piece(part_name(a, 0, head_round, 0), std::vector<char>(8, 'x'));
-	CHECK(o.node.record().round == -1);
+	CHECK(!o.node.has(part_name(a, 2, head_round, 0)));
 	o.piece(part_name(a, 1, head_round, 0), std::vector<char>(8, 'y'));
-	CHECK(o.node.record().round == head_round && o.node.record().handed && o.node.record().step == 0 && o.node.has(part_name(a, 2, head_round, 0)));
+	CHECK(o.node.record().step == 0 && o.node.record().cache == EMPTY && o.node.has(part_name(a, 2, head_round, 0)));
 	// the step done: of a step made, the record says its KV cache
 	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, version, 0 }, StepResult{ true, 33 }));
-	CHECK(o.node.record().cache == 0 && o.node.record().step == NONE && !o.node.record().handed && o.node.record().round == -1);
+	CHECK(o.node.record().cache == 0 && o.node.record().step == NONE);
 }
 
 // The head's part a node's compute side makes for others is of the shard whose weights made it. Two stages of two
@@ -1361,8 +1368,9 @@ TEST(node_fills_its_storage)
 		d.self.shard = from % o.layout.S;
 		d.self.loaded = true;
 		d.roster = o.node.roster().digest();	// (its roster the same as the node's: nothing goes back for it)
-		d.piece = std::move(piece);
 		o.node.input(o.t, Arrived{ from, encode(d, o.node.group) });
+		if (piece)
+			o.node.input(o.t, Arrived{ from, encode_piece(*piece, from, o.node.group) });
 	};
 	auto tick = [&] {	// ... then the answer of every node
 		o.node.input(o.t += o.node.tick_ns(), Due{});
@@ -1539,12 +1547,28 @@ TEST(node_hears_no_name_out_of_the_layout)
 		CHECK(o.node.counts().datagrams_in == before && !heard_of());
 	}
 	o.said.asks.clear();
-	o.said.piece = piece_at(slice_name(sum_name(a, 0, 0, 0), 2), std::vector<char>(8, 'x'), 0);
-	o.hears();
-	CHECK(o.node.counts().datagrams_in == before && !heard_of());
-	o.said.piece.reset();
-	o.hears();
-	CHECK(o.node.counts().datagrams_in == before + 1 && heard_of());
+	o.node.input(o.t, Arrived{ o.last, encode_piece(piece_at(slice_name(sum_name(a, 0, 0, 0), 2), std::vector<char>(8, 'x'), 0), o.last, o.node.group) });
+	CHECK(o.node.counts().datagrams_in == before && o.node.counts().pieces_in == 0 && !heard_of());
+	// nor one that says a shard past the layout's four: of the shard its sender is on, of those its storage holds besides,
+	// of an entry of the roster (the shard its node is on, those it holds besides, those it left)
+	const auto says = [&](const std::function<void(Datagram &)> &what) {
+		const Said as_it_was = o.said;
+		what(o.said);
+		o.hears();
+		o.said = as_it_was;
+		return o.node.counts().datagrams_in != before || heard_of();
+	};
+	const auto entry = [](int32_t shard, int32_t besides, std::vector<int32_t> left) {
+		Listing e{ 5, Life{ 1, 7 }, 1, shard, {}, std::move(left) };
+		if (besides >= 0)
+			e.storage.hold_besides(besides);
+		return e;
+	};
+	CHECK(!says([](Datagram &d) { d.self.shard = 4; }) && !says([](Datagram &d) { d.self.storage.hold_besides(4); }));
+	CHECK(!says([](Datagram &d) { d.self.storage.more = { 1, 0 }; }));	// (a byte past the layout's)
+	CHECK(!says([&](Datagram &d) { d.entries = { entry(4, -1, {}) }; }) && !says([&](Datagram &d) { d.entries = { entry(1, 4, {}) }; }) &&
+	      !says([&](Datagram &d) { d.entries = { entry(1, -1, { 0, 4 }) }; }));
+	CHECK(says([&](Datagram &d) { d.entries = { entry(1, 3, { 0, 3 }) }; }) && heard_of());
 }
 
 // A sum of a node that holds it, and a part that is to be made soon. Two stages of two shards again: node 2 at the head's
@@ -1566,7 +1590,7 @@ TEST(node_takes_a_sum_held_a_poll_period_after_a_part_to_be_made_soon)
 	o.node.input(o.t, Computed::partial({ o.compute.epoch, 1, version, 0 }, head_round, std::vector<char>(8, 'm'), 8));
 	o.piece(part_name(a, 0, head_round, 0), std::vector<char>(8, 'x'));
 	o.piece(part_name(a, 1, head_round, 0), std::vector<char>(8, 'y'));
-	CHECK(o.node.record().round == head_round);
+	CHECK(o.node.has(part_name(a, 2, head_round, 0)));
 	const Name part = part_name(a, 3, head_round, 0), sum = sum_name(a, 1, head_round, 0);
 	// what a node on shard 3 says of the request, with an echo of this node's clock: it answers
 	auto says = [&](int from, const LaneRecord &rec) {
@@ -1589,7 +1613,6 @@ TEST(node_takes_a_sum_held_a_poll_period_after_a_part_to_be_made_soon)
 	at_the_step.prompt = past_it.prompt = true;
 	at_the_step.cache = EMPTY;
 	at_the_step.step = 0;
-	at_the_step.handed = true;
 	past_it.cache = 0;
 	past_it.log_to = LogTo{ 0, EMPTY };
 	says(3, at_the_step);
@@ -1637,7 +1660,7 @@ TEST(node_asks_for_its_stages_sums_a_step_ahead)
 					of.insert(k.name);
 		return of;
 	};
-	CHECK(o.node.record().step == 0 && o.node.record().round == 0);
+	CHECK(o.node.record().step == 0);
 	// the nodes of shard 1 answer: each computes the first step too
 	const auto say = [&] {
 		for (int from : { 1, 5 }) {
@@ -1693,7 +1716,6 @@ TEST(node_says_an_ask_kept_is_over)
 	d.section.rec.prompt = true;
 	d.section.rec.cache = EMPTY;
 	d.section.rec.step = 0;
-	d.section.rec.handed = true;
 	d.asks = { Ask{ part, 0, 0 } };
 	d.asking = true;
 	o.node.input(o.t, Arrived{ 7, encode(d, o.node.group) });
@@ -1789,7 +1811,6 @@ TEST(node_asks_not_kept)
 	at_the_step.prompt = past_it.prompt = true;
 	at_the_step.cache = EMPTY;
 	at_the_step.step = 0;
-	at_the_step.handed = true;
 	past_it.cache = 0;
 	past_it.log_to = LogTo{ 0, EMPTY };
 	says(3, at_the_step);
@@ -1971,7 +1992,8 @@ TEST(node_asks_once_for_what_is_made_when_asked)
 
 // What waits at one node is said again together: node 0 keeps the ask for what stage 0 hands on from the first, and that
 // for shard 0's part of the handoff half a poll period later. As the first one's period is over both are said again, in
-// one datagram, and from then on each poll period in one
+// one datagram, and from then on each poll period in one. Node 0 said of each that it keeps it: so neither is said by
+// name, but that the two are as before, with the digest of their names; node 0 answers that they are
 TEST(node_says_again_together_what_waits_at_one_node)
 {
 	const RequestId a{ 9, 1 };
@@ -1983,7 +2005,8 @@ TEST(node_says_again_together_what_waits_at_one_node)
 	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 	CHECK(o.net.asked(0, hidden) && o.net.asked(0, part));
 	const uint64_t began = o.t, poll = o.node.times.poll;
-	std::vector<std::vector<bool>> said;	// of each datagram that asks node 0 for either, after it keeps both: which
+	std::vector<std::string> said;	// of each datagram that says either again to node 0, after it keeps both: what of them
+	std::optional<AsBefore> as_before;	// what node 0 was last told so
 	while (o.t < began + 4 * poll) {
 		// node 0 says it is there, and of what it was asked, that it keeps it
 		const bool both = o.t > began + poll / 2;
@@ -2001,16 +2024,173 @@ TEST(node_says_again_together_what_waits_at_one_node)
 			d.answers.push_back(Answer{ hidden, false, 0, false, true });
 		if (o.net.asked(0, part))
 			d.answers.push_back(Answer{ part, false, 0, false, both });
+		if (as_before)
+			d.as_before_answer = AsBefore::Answer{ true, as_before->digest };
+		as_before.reset();
 		o.node.input(o.t, Arrived{ 0, encode(d, o.node.group) });
 		o.net.sent.clear();
 		o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
 		for (const auto &[to, d] : o.net.sent) {
 			const auto asks = [&](const Name &n) { return std::any_of(d.asks.begin(), d.asks.end(), [&](const Ask &x) { return x.name == n; }); };
-			if (to == 0 && o.t > began + poll * 3 / 4 && (asks(hidden) || asks(part)))
-				said.push_back({ asks(hidden), asks(part) });
+			if (to == 0 && o.t > began + poll * 3 / 4 && (asks(hidden) || asks(part) || d.as_before)) {
+				said.push_back(std::format("{}{}{}", asks(hidden) ? "h" : "", asks(part) ? "p" : "", d.as_before ? std::format("={}", d.as_before->count) : ""));
+				if (d.as_before) {
+					CHECK(d.as_before->digest == (name_digest(hidden) ^ name_digest(part)));
+					as_before = d.as_before;
+				}
+			}
 		}
 	}
-	CHECK(said.size() == 3 && std::all_of(said.begin(), said.end(), [](const std::vector<bool> &one) { return one[0] && one[1]; }), std::format("said again in {} datagrams", said.size()));
+	std::string all;
+	for (const std::string &s : said)
+		all += s + " ";
+	CHECK(all == "=2 =2 =2 ", all);
+}
+
+// That the asks are as before is answered otherwise than that they are, by the digest said, or not at all: they are
+// said one by one next, and each answered; then, kept again by its word, they are as before the next time. Node 0 began
+// again: it said of none in this life that it keeps it, and they are said by name
+TEST(node_says_one_by_one_what_is_not_kept_as_before)
+{
+	const RequestId a{ 9, 1 };
+	const Name hidden = handed_name(a, 0, 0), part = part_name(a, 0, handoff_round, 0);
+	enum class Case { same, different, another, none, began_again };
+	for (const Case c : { Case::same, Case::different, Case::another, Case::none, Case::began_again }) {
+		OneNode o(block_layout(2, 2, 9, 1), 2);
+		computes(o.said, a);
+		o.hears();
+		o.net.sent.clear();
+		o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
+		const uint64_t began = o.t, poll = o.node.times.poll;
+		uint32_t life = 2;
+		// node 0 says it is there; of what it was just asked, that it keeps it; and of what it was told as before, that
+		const auto says = [&](std::optional<AsBefore::Answer> as_before) {
+			Datagram d;
+			d.from = 0;
+			d.stamp = Stamp{ Life{ 1, life }, o.t += 1000000 };
+			d.echo = o.net.last.at(0);
+			d.self.shard = 0;
+			d.self.loaded = true;
+			d.section.request = a;
+			d.section.rec.prompt = true;
+			d.section.rec.cache = EMPTY;
+			d.section.rec.step = 0;
+			for (const Name &n : { hidden, part })
+				if (o.net.asked(0, n))
+					d.answers.push_back(Answer{ n, false, 0, false, true });
+			d.as_before_answer = as_before;
+			o.node.input(o.t, Arrived{ 0, encode(d, o.node.group) });
+			o.net.sent.clear();
+		};
+		// what the node says to node 0 of the two an answer's time on: by name (h, p), or as before (= and how many)
+		uint32_t digest = 0;
+		const auto next = [&] {
+			o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
+			bool h = false, p = false;
+			std::string s;
+			for (const auto &[to, d] : o.net.sent)
+				if (to == 0) {
+					for (const Ask &q : d.asks) {
+						h = h || q.name == hidden;
+						p = p || q.name == part;
+					}
+					if (d.as_before) {
+						s += std::format("={}", d.as_before->count);
+						digest = d.as_before->digest;
+					}
+				}
+			return std::string(h ? "h" : "") + (p ? "p" : "") + s;
+		};
+		const auto until_said = [&](uint64_t until) {
+			std::string s;
+			for (says({}); o.t < until && s.empty(); says({}))
+				s = next();
+			o.net.sent.clear();
+			return s;
+		};
+		if (c == Case::began_again) {
+			CHECK(until_said(began + poll / 2) == "");
+			life = 3;
+			const std::string s = until_said(began + poll);
+			CHECK(s == "hp", s);
+			CHECK(until_said(o.t + poll * 3 / 4) == "");
+			const std::string then = until_said(o.t + poll);
+			CHECK(then == "=2", then);	// (kept in this life, by its word)
+			continue;
+		}
+		// (the loop answers what was asked by name, and clears what was sent: the last said is answered here)
+		std::string s;
+		while (o.t < began + 2 * poll && s.empty()) {
+			says({});
+			s = next();
+		}
+		CHECK(s == "=2" && digest == (name_digest(hidden) ^ name_digest(part)), s);
+		says(c == Case::same ? AsBefore::Answer{ true, digest } : c == Case::different ? AsBefore::Answer{ false, digest } :
+		     c == Case::another ? AsBefore::Answer{ true, digest ^ 1 } : std::optional<AsBefore::Answer>{});
+		s = next();
+		CHECK(s == (c == Case::same ? "" : "hp"), std::format("case {}: {}", (int)c, s));
+		// ... kept by its word: nothing for a poll period, then as before again
+		const std::string then = until_said(o.t + poll * 3 / 4);
+		CHECK(then == "", std::format("case {}: {}", (int)c, then));
+		const std::string again = until_said(o.t + poll);
+		CHECK(again == "=2", std::format("case {}: {}", (int)c, again));
+	}
+}
+
+// The asks a node left here, said to be as before: they are, if that is what is kept for it, so many and of that
+// digest; each is kept on from then, as if said again. Else they are not, and none is. Node 3, of the same stage, left
+// the ask for what the stage hands on, and says nothing more of it by name. Said as before each poll period, it is kept
+// past the three periods an ask is, and given the value once made. Not said, or said as of two asks, or of another
+// name, it is answered that it is other, and goes: of the value made then nothing leaves for it
+TEST(node_keeps_on_the_asks_said_as_before)
+{
+	enum class Said { nothing, as_it_is, of_two, of_another };
+	for (const Said said : { Said::nothing, Said::as_it_is, Said::of_two, Said::of_another }) {
+		OneNode o(block_layout(2, 2, 9, 1), 2);
+		const RequestId a{ 9, 1 };
+		o.begins(Request{ a, 4, 8, { 11 } });
+		o.piece(handed_name(a, 0, 0), handed(11, 'a'));
+		CHECK(o.compute.jobs.size() == 1);
+		if (o.compute.jobs.size() != 1)
+			return;
+		const Name out = handed_name(a, 1, 0);
+		Datagram d;
+		d.from = 3;
+		d.self.shard = 3;
+		d.self.loaded = true;
+		computes(d, a);
+		d.asking = true;
+		// node 3 says it; what it is answered of the asks as before
+		const auto says = [&] {
+			d.stamp = Stamp{ Life{ 1, 7 }, o.t += 1000000 };
+			d.echo = Stamp{ Life{ 1, 1 }, o.t };
+			o.net.sent.clear();
+			o.node.input(o.t, Arrived{ 3, encode(d, o.node.group) });
+			std::optional<AsBefore::Answer> s;
+			for (const auto &[to, g] : o.net.sent)
+				if (to == 3 && g.as_before_answer)
+					s = g.as_before_answer;
+			return s;
+		};
+		d.asks = { Ask{ out, 0, 0 } };
+		CHECK(!says());
+		d.asks.clear();
+		const AsBefore kept{ 1, name_digest(out) };
+		if (said != Said::nothing)
+			d.as_before = said == Said::as_it_is ? kept : said == Said::of_two ? AsBefore{ 2, kept.digest } : AsBefore{ 1, kept.digest ^ 1 };
+		for (int k = 0; k < 4; k++) {	// (four poll periods: an ask is kept three)
+			for (const uint64_t until = o.t + o.node.times.poll; o.t < until;)
+				o.node.input(o.t += o.node.times.tick, Due{});
+			const std::optional<AsBefore::Answer> s = says();
+			CHECK(s.has_value() == (said != Said::nothing), std::to_string((int)said));
+			CHECK(!s || (s->same == (said == Said::as_it_is) && s->digest == d.as_before->digest), std::to_string((int)said));
+		}
+		o.net.sent.clear();
+		o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0 }, std::vector<char>(4, 'h')));
+		CHECK(o.node.has(out));
+		const bool given = std::any_of(o.net.sent.begin(), o.net.sent.end(), [&](const auto &s) { return s.first == 3 && s.second.piece && s.second.piece->name == out; });
+		CHECK(given == (said == Said::as_it_is), std::to_string((int)said));
+	}
 }
 
 // The ask is left with the node that is to make the value, and the value is looked for of the others all the same: at once
@@ -2431,6 +2611,96 @@ TEST(node_takes_a_parity)
 	}
 }
 
+// What was lost on its way is known by what came after it, a jitter's span on (4 ms), and asked for as lost at once, not
+// an answer's time after the last piece. A parity come with two of its run missing: those two, and nothing else. They
+// come meanwhile: nothing. The first piece of what a node made later come of it: what it made before and said it keeps
+// the ask for, all of it. Not if it did not say so (it may give it only now); nor if the piece came of another node
+TEST(node_asks_for_what_was_lost)
+{
+	const RequestId a{ 5, 1 };
+	const Name hidden = handed_name(a, 0, 0), next = handed_name(a, 0, 1);
+	const uint32_t P = piece_bytes;
+	std::vector<char> bytes = handed(11, 'a');
+	for (size_t k = bytes.size(); k < 3 * P + 100; k++)
+		bytes.push_back((char)(k * 31 + k / 7));
+	const auto comes = [&](OneNode &o, int from, const Piece &p) { o.node.input(o.t, Arrived{ from, encode_piece(p, from, o.node.group) }); };
+	// the asks for a name said since, as lost, by whom they were asked of: each its bytes
+	const auto lost = [&](const OneNode &o, const Name &n) {
+		std::string s;
+		for (const auto &[to, d] : o.net.sent)
+			for (const Ask &q : d.asks)
+				if (q.name == n && q.lost)
+					s += std::format("{}:{}+{} ", to, q.off / P, q.len / P);
+		return s;
+	};
+	const auto on = [&](OneNode &o, double ms) {
+		o.node.input(o.t += ms_ns(ms), Due{});
+		return lost(o, hidden);
+	};
+	{	// a parity, two of its run missing
+		OneNode o;
+		o.begins(Request{ a, 4, 8, { 11 } });
+		o.answers(0, 0);
+		comes(o, 0, piece_at(hidden, bytes, 0));
+		comes(o, 0, piece_at(hidden, bytes, 3 * P));
+		o.net.sent.clear();
+		comes(o, 0, parity_at(hidden, bytes, 0, 4));
+		CHECK(on(o, 3) == "", lost(o, hidden));
+		CHECK(on(o, 1.5) == "0:1+2 ", lost(o, hidden));
+		CHECK(on(o, 5) == "0:1+2 ", lost(o, hidden));	// (once)
+	}
+	{	// ... one of them come within the span: the parity makes the other
+		OneNode o;
+		o.begins(Request{ a, 4, 8, { 11 } });
+		o.answers(0, 0);
+		comes(o, 0, piece_at(hidden, bytes, 0));
+		comes(o, 0, piece_at(hidden, bytes, 3 * P));
+		o.net.sent.clear();
+		comes(o, 0, parity_at(hidden, bytes, 0, 4));
+		o.t += ms_ns(2);
+		comes(o, 0, piece_at(hidden, bytes, 2 * P));
+		CHECK(o.compute.jobs.size() == 1 && on(o, 3) == "" && on(o, 5) == "");
+	}
+	// node 0 answers the asks: that it keeps them, or only that it heard
+	const auto answers = [&](OneNode &o, bool keeps) {
+		CHECK(o.net.asked(0, hidden) && o.net.asked(0, next));
+		Datagram d;
+		d.from = 0;
+		d.stamp = Stamp{ Life{ 1, 10 }, o.t += 1000000 };
+		d.echo = o.net.last.at(0);
+		d.self.shard = 0;
+		d.self.loaded = true;
+		computes(d, a);
+		if (keeps)
+			d.answers = { Answer{ hidden, false, 0, false, true }, Answer{ next, false, 0, false, true } };
+		o.node.input(o.t, Arrived{ 0, encode(d, o.node.group) });
+		o.net.sent.clear();
+	};
+	{	// what its counterpart made after it came first
+		OneNode o;
+		o.begins(Request{ a, 4, 8, { 11 } });
+		answers(o, true);
+		comes(o, 0, piece_at(next, handed(12, 'b'), 0));
+		CHECK(on(o, 3) == "", lost(o, hidden));
+		CHECK(on(o, 1.5).starts_with("0:0+"), lost(o, hidden));	// (from its start: a window)
+		CHECK(on(o, 5) == on(o, 0));	// (once)
+	}
+	{	// ... and it had not said that it keeps the ask
+		OneNode o;
+		o.begins(Request{ a, 4, 8, { 11 } });
+		answers(o, false);
+		comes(o, 0, piece_at(next, handed(12, 'b'), 0));
+		CHECK(on(o, 3) == "" && on(o, 5) == "", lost(o, hidden));
+	}
+	{	// ... or the piece came of a node it was not asked of
+		OneNode o;
+		o.begins(Request{ a, 4, 8, { 11 } });
+		answers(o, true);
+		comes(o, 2, piece_at(next, handed(12, 'b'), 0));
+		CHECK(on(o, 3) == "" && on(o, 5) == "", lost(o, hidden));
+	}
+}
+
 // The pieces a node gives are followed by their parity (Settings::parity). Node 2, on the last stage, asked for what its
 // stage hands on of step 0, four pieces: the four, then the parity of the four, which with three of them makes the
 // fourth. Asked for the request, one piece: the piece, and the piece again. Without the setting, the pieces alone
@@ -2646,9 +2916,10 @@ TEST(node_makes_a_header_whole)
 		other.stamp = Stamp{ Life{ 1, 13 }, o.t += 1000000 };
 		other.echo = Stamp{ o.node.evidence().life, o.t - 1 };
 		other.requests = { RequestSaid{ a, tokens } };
-		other.piece = std::move(piece);
 		o.net.sent.clear();
 		o.node.input(o.t, Arrived{ other.from, encode(other, o.node.group) });
+		if (piece)
+			o.node.input(o.t, Arrived{ other.from, encode_piece(*piece, other.from, o.node.group) });
 	};
 	// the tokens asked for since, by whom they are asked of; each as of the class no step waits for
 	const auto asked = [&] {
@@ -2811,10 +3082,10 @@ TEST(node_takes_a_request_in)
 		d.section.request = r.id;
 		d.requests = { all ? ended(r.id) : RequestSaid{ r.id, 0 } };
 		d.asking = true;
-		if (gives)
-			d.piece = piece_at(request_name(r.id), encode_request(r), 0);
 		o.net.sent.clear();
 		o.node.input(o.t, Arrived{ d.from, encode(d, o.node.group) });
+		if (gives)	// (the request itself, alone in its datagram as any piece)
+			o.node.input(o.t, Arrived{ d.from, encode_piece(piece_at(request_name(r.id), encode_request(r), 0), d.from, o.node.group) });
 		o.reads_headers();
 	};
 	const auto says = [&](int x, const std::vector<RequestSaid> &requests, uint32_t next) {	// another node, of the requests

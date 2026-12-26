@@ -3,6 +3,7 @@
 // reads and does not hold.
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 #include "protocol/base/layout.h"
@@ -35,7 +36,15 @@ struct ModelOnLayout {
 	int n_allreduces(int shard, bool final) const;		// its own, the head's included
 	double stretch_ns(int g, int T) const;			// a stretch of compute of a step of T tokens on stage g
 	double tail_ns(int g, int T) const;			// ... of its last two, about the handoff, what comes after what it hands on
-	bool bulk(const std::vector<char> &datagram) const { return protocol::begins_bulk(datagram, group); }
+	// What a datagram is, as a device's work on it is charged: one that says something; or a piece alone, of a shard's
+	// weights or a stage's tables (bulk: put in its place, and little more), or of any other value (piece: of what a
+	// request's steps take, which its node goes on with once it is whole)
+	enum class Carries : uint8_t { says, piece, bulk };
+	Carries carries(const std::vector<char> &datagram) const
+	{
+		const std::optional<protocol::Kind> k = protocol::piece_kind(datagram, group);
+		return !k ? Carries::says : *k == protocol::Kind::weights || *k == protocol::Kind::tables ? Carries::bulk : Carries::piece;
+	}
 };
 
 }	// namespace simulator

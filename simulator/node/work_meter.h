@@ -11,16 +11,17 @@
 namespace simulator {
 
 struct WorkMeter {
-	// the kinds of a protocol's inputs (bulk: a message that is a piece alone, ModelOnLayout::bulk; link: the call its
-	// node asks for its link up, Machine's link_wanted; noted: a storage's answer the protocol only notes, deciding nothing
-	// on it, as a log's value written, where a call settles)
-	enum class Input : uint8_t { message, bulk, tick, call, link, noted };
-	static constexpr int inputs = 6;
+	// the kinds of a protocol's inputs (piece, bulk: a message that is a piece alone, of a value a request's steps take or
+	// of a shard's weights or a stage's tables, ModelOnLayout::carries; link: the call its node asks for its link up,
+	// Machine's link_wanted; noted: a storage's answer the protocol only notes, deciding nothing on it, as a log's value
+	// written, where a call settles)
+	enum class Input : uint8_t { message, piece, bulk, tick, call, link, noted };
+	static constexpr int inputs = 7;
 
 	explicit WorkMeter(const SimulationEnvironment &env) : env(env) {}
 	struct Work {
 		uint64_t instructions = 0, cycles = 0, inputs = 0;
-		uint64_t given = 0;	// the bulk datagrams sent in them
+		uint64_t given = 0;	// the pieces sent in them, each alone in its datagram
 		uint64_t most = 0;	// one input's instructions at the most
 	};
 	Work work[inputs];	// by Input
@@ -31,7 +32,7 @@ struct WorkMeter {
 	uint64_t spread[inputs][octaves][2] = {};
 	uint64_t charged_work = 0;	// what its core was charged for that work, ns: each input its kind's average (ProtocolWork)
 	uint64_t input_from = 0;	// the input being counted: its kind's instructions when it began
-	void gave_bulk()		// a bulk datagram sent, in the input being counted if any
+	void gave_bulk()		// a piece sent, in the input being counted if any
 	{
 		if (inside > 0)
 			work[(size_t)counting].given++;

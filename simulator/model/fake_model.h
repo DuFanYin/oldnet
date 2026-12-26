@@ -18,13 +18,14 @@ namespace simulator {
 // The protocol's own work, in instructions, on average: what the runtime counts as it goes, which the simulation's time
 // cannot hang on. An input that may change what a node knows has it look at all it has to do (Node::settle): a message
 // that says something, a tick, the compute's or the storage's answer. It grows with the layout (what each step waits for,
-// so with a stage's width). A piece of a shard's weights or of a stage's tables comes in a datagram of its own that says
-// nothing else (protocol/transport/datagram.h, encode_bulk): one taken in is its bytes put in their place (bulk_in), one
-// given its bytes read, once more for the parity, and written out (bulk_out, in whatever input it goes), both alike on
-// any layout. A layout's profile has its own, as simulate --protocol-cost counts them on it. Averages are all that is
-// charged: --protocol-cost says how a kind's inputs spread
+// so with a stage's width). A piece of a value comes in a datagram of its own that says nothing else
+// (protocol/transport/datagram.h, encode_piece). One taken in of a value a request's steps take is its bytes put in
+// their place, and the node looking at all it has to do once the value is whole (piece_in); one of a shard's weights or
+// of a stage's tables is put in its place, and little more (bulk_in). One given is its bytes read, once more for the
+// parity, and written out (bulk_out, in whatever input it goes). A layout's profile has its own, as simulate
+// --protocol-cost counts them on it. Averages are all that is charged: --protocol-cost says how a kind's inputs spread
 struct ProtocolWork {
-	uint64_t message = 0, tick = 0, call = 0, bulk_in = 0, bulk_out = 0, noted = 0;
+	uint64_t message = 0, tick = 0, call = 0, piece_in = 0, bulk_in = 0, bulk_out = 0, noted = 0;
 };
 
 // The model a node computes: a step is its all-reduces and one stretch more; its values' sizes; a shard's
@@ -33,7 +34,7 @@ struct ProtocolWork {
 // shard, a request of 40 tokens without a fault); a layout of the real model takes its profile (model-info
 // --sim-profile, simulate --profile).
 struct FakeModel {
-	ProtocolWork work = { .message = 20400, .tick = 26000, .call = 203200, .bulk_in = 1900, .bulk_out = 10600, .noted = 410 };
+	ProtocolWork work = { .message = 13900, .tick = 11300, .call = 35200, .piece_in = 3000, .bulk_in = 1900, .bulk_out = 10900, .noted = 450 };
 	int allreduces = 2;			// a step's, but the head's
 	// a layout of the real model, by stage: the all-reduces a step waits at, each a token's own bytes and those added
 	// (empty: allreduces a step, the last of a stage before the last handed on, of partial_bytes with own_bytes own)

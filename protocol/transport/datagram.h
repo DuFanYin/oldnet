@@ -1,9 +1,10 @@
-// The datagram the protocol says everything in, and the one that carries a piece of a value no step waits for
-// and nothing else (encode_bulk). Every one of the first carries
+// The two datagrams of the protocol: the one it says everything in, and the one that carries a piece of a value and
+// nothing else (encode_piece). Every one of the first carries
 // the sender's evidence: its stamp, the last stamp of the receiver's it heard (its echo: the receiver knows how old what
 // follows is), what it tells of itself, and a section: the request its lane computes and its record of it (a requester's:
 // its request, and the tokens it has). And the digest of its roster (who is where: protocol/evidence/roster.h),
-// with the entries of it the receiver may lack. Besides, an ask carries the names asked (none: tell me of yourself); an answer one piece of a value.
+// with the entries of it the receiver may lack. Besides, an ask carries the names asked (none: tell me of yourself), an
+// answer what is said of each.
 // Nothing is a session: no sequence numbers, no acknowledgements. A value still missing is asked again; a value that
 // came twice is put once.
 #pragma once
@@ -24,12 +25,14 @@ namespace protocol {
 // bytes [off, off + len) of a value (len 0: up to its end). ready: only if the node asked holds the value now (in its
 // storage too: read, then given): it gives it, or does nothing of the ask (it keeps none, and makes nothing for it). So a value can be looked for, by name, of
 // nodes that may hold it while its ask waits with the node that is to make it, and comes of one of them at most. of: what
-// the value is wanted for (Class)
+// the value is wanted for (Class). lost: its asker has evidence that these bytes were lost on their way to it (what
+// was given after them came, and a jitter's span went by): they are given again however lately they left (Uplink::give)
 struct Ask {
 	Name name;
-	uint32_t off = 0, len = 0;	// (len: under 2^29)
+	uint32_t off = 0, len = 0;	// (len: under 2^28)
 	bool ready = false;
 	Class of = Class::step;
+	bool lost = false;
 	bool operator==(const Ask &) const = default;
 };
 
@@ -51,6 +54,23 @@ struct Answer {
 	bool kept = false;
 	bool operator==(const Answer &) const = default;
 };
+
+// "As before": what a node says in place of saying again, one by one, the asks it left with the node it speaks to and
+// that one said it keeps (Answer::kept): how many they are, and the digest of their names (name_digest, of each; their
+// xor). The node asked reckons the two of what it keeps for the sender, as it is then. The same: it keeps each of them
+// as if it had been said again, and answers so, with the digest it answers to. Other: it does nothing, and answers
+// that; they are said one by one next, and each answered as any ask is (Asking::as_before; Node::answer)
+struct AsBefore {
+	uint16_t count = 0;
+	uint32_t digest = 0;
+	bool operator==(const AsBefore &) const = default;
+	struct Answer {
+		bool same = false;
+		uint32_t digest = 0;
+		bool operator==(const Answer &) const = default;
+	};
+};
+uint32_t name_digest(const Name &n);
 
 // bytes [off, off + bytes.size()) of a value of `total` bytes. Or, with parity n > 0, none of its bytes but the parity
 // of its n pieces from off: their xor, as long as the first of them (the value's last piece may be shorter: what it
@@ -119,7 +139,7 @@ struct Datagram {
 	Stamp echo;			// the receiver's the sender last heard (t 0: none)
 	Self self;			// a node's
 	Section section;
-	// The requests a node speaks of, each once, wherever it does not only give a piece (Node::speak_of): one in its turn,
+	// The requests a node speaks of, each once (Node::speak_of): one in its turn,
 	// then the one it computes and the one the receiver does; to a requester, its own. A requester speaks of its own
 	std::vector<RequestSaid> requests;
 	// ... and, whether it speaks of any or not, one past the greatest number of any request it knows of: the least a
@@ -136,7 +156,8 @@ struct Datagram {
 	std::vector<uint8_t> ago;
 	std::vector<Ask> asks;
 	std::vector<Answer> answers;	// of the values the datagram it answers asked for, each once
-	std::optional<Piece> piece;
+	std::optional<AsBefore> as_before;	// of the asks its sender left with the receiver, in place of each
+	std::optional<AsBefore::Answer> as_before_answer;	// ... what is said to the datagram that said so
 	bool operator==(const Datagram &) const = default;
 };
 
@@ -145,11 +166,11 @@ constexpr size_t datagram_bytes = device::min_mtu - device::ip_udp_header_bytes;
 // a value's pieces: the bytes of each datagram that carries one, the last fewer (the network's: device/network.h)
 constexpr uint32_t piece_bytes = (uint32_t)device::piece_bytes;
 // a column of how long ago each node was last known alive (Datagram::ago): the unit, ns; what says none; and the nodes a
-// datagram tells of at most, a piece's bytes (what it takes besides, the place and the count, is in a piece's header's)
+// datagram tells of at most, as many as a piece has bytes; and what the column takes besides, its place and its count
 constexpr uint64_t ago_unit = 25'000'000;
 constexpr uint8_t ago_unknown = 255;
-constexpr size_t ago_most = device::piece_bytes;
-// what a datagram takes besides its piece's bytes, beside a whole piece at most
+constexpr size_t ago_most = device::piece_bytes, ago_head_bytes = 4;
+// what a datagram's header takes at most where asks are to follow it: as many bytes as a piece's are left for them
 constexpr size_t header_most = datagram_bytes - piece_bytes;
 // how many pieces a value of `total` bytes is (one at least: an empty value's, of no bytes), and the bytes of its piece
 // at `off`: wherever pieces are counted or measured
@@ -180,26 +201,28 @@ uint32_t group_identity(const Layout &layout, const Terms &terms, const Timing &
 
 std::vector<char> encode(const Datagram &d, uint32_t group);
 bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d);	// false: not one of the group's
-// the bytes a datagram takes but its piece's bytes, room for a piece's header kept when it has none yet; of them, an
-// ask's and an answer's (and a byte for the answers' count, where there are any)
+// the bytes a datagram takes; of them, an ask's and an answer's (and a byte for the answers' count, where there are any)
 size_t header_size(const Datagram &d);
-constexpr size_t name_bytes = 20, ask_bytes = name_bytes + 8, answer_bytes = name_bytes + 4;
+constexpr size_t name_bytes = 20, ask_bytes = name_bytes + 8, answer_bytes = name_bytes + 4, as_before_bytes = 6, as_before_answer_bytes = 5;
 
-// A piece of a value no step waits for goes in a datagram of its own, which carries the piece and nothing else:
-// no stamp, no echo, nothing its sender tells. It is no evidence of its sender (who asks for the pieces asks to be
-// answered, and that answer is), and no sender is written in it: a node's datagrams are known by where they come from.
-// It begins with the group's other identity, which no datagram of the first kind begins with; then the value's name,
-// the piece's offset, the value's total and the parity's count, and the piece's bytes to the datagram's end
-constexpr uint32_t bulk_identity(uint32_t group) { return group ^ 0x6b6c7562; }
-constexpr size_t bulk_head_bytes = 4 + name_bytes + 9;
-std::vector<char> encode_bulk(const Piece &p, uint32_t group);
-bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p);	// false: no such datagram of the group's
-bool begins_bulk(const std::vector<char> &bytes, uint32_t group);	// begins as one: what a simulation charges it by
+// A piece of a value goes in a datagram of its own, which carries the piece and nothing else: no stamp, no echo,
+// nothing its sender tells. A value is what its name says, whoever gives it and whatever becomes of that one; so a
+// piece is no word of its sender, and one that came is not its sender heard (who asks for the pieces asks to be
+// answered, and that answer is). It begins with the group's other identity, which no datagram of the first kind begins
+// with; then who sends it, the value's name, the piece's offset, the value's total and the parity's count, and the
+// piece's bytes to the datagram's end
+constexpr uint32_t piece_identity(uint32_t group) { return group ^ 0x6b6c7562; }
+constexpr size_t piece_head_bytes = 4 + 4 + name_bytes + 9;
+static_assert(piece_head_bytes + piece_bytes <= datagram_bytes);
+std::vector<char> encode_piece(const Piece &p, int32_t from, uint32_t group);
+// false: no such datagram of the group's. from: who it says sent it
+bool decode_piece(const std::vector<char> &bytes, uint32_t group, Piece &p, int32_t *from = nullptr);
+// the kind of value one says it is of (none: it does not begin as one): what a simulation charges it by
+std::optional<Kind> piece_kind(const std::vector<char> &bytes, uint32_t group);
 
 // ... of a datagram with no ask and no entry of the roster, but its section (the group, from, the stamps, self, the
-// roster's digest, the counts; a piece's own: its name, offset, total and size); of the section (the request,
-// the record)
-constexpr size_t head_bytes = 57 + name_bytes + 12, section_bytes = 30;
+// roster's digest, the counts); of the section (the request, the record)
+constexpr size_t head_bytes = 56, section_bytes = 28;
 // ... of the requests it speaks of: their count, the number past the greatest it knows of, and each
 constexpr size_t said_bytes = 12;
 inline size_t requests_bytes(const Datagram &d) { return d.requests.empty() && !d.next ? 0 : 5 + said_bytes * d.requests.size(); }
@@ -219,9 +242,9 @@ inline size_t listings_bytes(const std::vector<Listing> &entries)
 	return n;
 }
 
-// (a datagram that carries a piece carries a section whatever its size, Sender::head: beside a whole piece there is room
-// for it, of the most shards a layout has, with a storage that says the most; and so there is for the requests beside a
-// column of the most nodes)
-static_assert(head_bytes + section_bytes + 5 + said_bytes * requests_most + off_layout_bytes + tables_lacked_bytes + shards_most / 8 <= header_most);
+// (a header with its section and the requests it speaks of, of the most shards a layout has, with a storage that says
+// the most, is within what a header takes at most; and a column of the most nodes has room beside it)
+constexpr size_t header_least_most = head_bytes + section_bytes + 5 + said_bytes * requests_most + off_layout_bytes + tables_lacked_bytes + shards_most / 8;
+static_assert(header_least_most <= header_most && header_least_most + ago_head_bytes + ago_most <= datagram_bytes);
 
 }	// namespace protocol

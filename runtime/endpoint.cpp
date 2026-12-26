@@ -116,17 +116,24 @@ bool Endpoint::where(int to, sockaddr_in &a) const
 	return true;
 }
 
-// The endpoint a datagram came from: the node at its address; else the requester the datagram says sent it, which is at
-// that address from then on (one started again may be elsewhere, or be where another was); -1: none it knows
+// The endpoint a datagram came from: the node at its address; else the requester the datagram says sent it (one that
+// tells, or a piece alone), which is at that address from then on (one started again may be elsewhere, or be where
+// another was); -1: none it knows
 int Endpoint::sender(const std::vector<char> &d, const sockaddr_in &a)
 {
 	if (auto it = node_at.find(key_of(a)); it != node_at.end())
 		return it->second;
-	Datagram g;
-	if (!decode(d, group, g) || !plan.layout.is_requester(g.from) || g.from == port->id)
+	int32_t from = -1;
+	if (Piece p; !decode_piece(d, group, p, &from)) {
+		Datagram g;
+		if (!decode(d, group, g))
+			return -1;
+		from = g.from;
+	}
+	if (!plan.layout.is_requester(from) || from == port->id)
 		return -1;
-	learned[g.from] = a;
-	return g.from;
+	learned[from] = a;
+	return from;
 }
 
 // Datagrams from the socket, datagram_budget a pass, each read once the core is free (the next stays in its socket

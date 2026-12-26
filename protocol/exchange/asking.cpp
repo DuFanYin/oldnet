@@ -5,16 +5,25 @@
 #include <cstdlib>
 #include <format>
 #include <optional>
+#include <set>
 
 namespace protocol {
 
-bool take_piece(Owner &o, const Piece &p, int32_t from, const Life &life, uint64_t now, bool last_window_once, bool &settles)
+bool take_piece(Owner &o, const Piece &p, int32_t from, const Life &life, uint64_t now, bool last_window_once, const Graph &graph, const Link &link, bool &settles)
 {
 	std::optional<std::vector<char>> whole;
-	if (!o.in.take(p, from, life, now, whole, last_window_once))
+	bool began = false;
+	const auto was = o.in.asked.find(p.name);
+	const Class of = was != o.in.asked.end() ? was->second.of : Class::step;
+	if (!o.in.take(p, from, life, now, whole, last_window_once, link.jitter_ns, began))
 		return false;
+	if (began)
+		for (auto &[n, before] : o.in.asked)
+			if (before.to == from && before.kept.at != 0 && before.of == of && graph.made_before(n, p.name))
+				o.in.lost_by(before, now + link.jitter_ns, true, from);
 	const auto a = o.in.asked.find(p.name);
-	settles = settles || whole || (a != o.in.asked.end() && a->second.at() == 0);
+	// (... or what is missing of one is lost by now, by what came after it: Fetch::lost_by)
+	settles = settles || whole || (a != o.in.asked.end() && a->second.at() == 0) || o.in.lost_due(now);
 	o.piece_came(p);
 	if (whole)
 		o.put(p.name, std::move(*whole));
@@ -98,6 +107,9 @@ void Asking::ask(Owner &owner, const std::vector<int32_t> &heard)
 	for (Asked *due_now : due) {
 		Asked &a = *due_now;
 		const Want &w = f.want(a);
+		bool lost_all = false;
+		int32_t lost_of = -1;
+		const bool evident = f.lost_now(a, now, lost_all, lost_of);	// by what came, what is missing of it was lost (Fetch::lost_by)
 		if (a.lacked_since == 0)
 			a.lacked_since = now;
 		// The node asked last that is passed: it gives nothing (Asked::still). One that was only the next by name is not:
@@ -217,16 +229,22 @@ void Asking::ask(Owner &owner, const std::vector<int32_t> &heard)
 		};
 		const Name &name = w.name;
 		const auto slot = f.coming.find(name);
+		// What is missing of it was lost on its way, by what came since (evident): it is asked for as that, of the node
+		// it was on its way from, however its ask was left; of a parity's run alone, if that parity is kept still
+		const bool lost_run = evident && x == lost_of && !lost_all && slot != f.coming.end() && slot->second.parity;
+		const bool lost = evident && x == lost_of && lost_all;
 		// it waits at x to be made (no piece of it came: one that came says the value is there, and what is missing of it is
 		// asked for, by its pieces, once none came for a while: Fetch::take), x keeps it, by its word of no longer than a
 		// poll period ago; and it has nothing new to say
 		if (switches.asked_once && a.kept.at != 0 && a.kept.life == peers.ev.life_heard(x) && a.kept.at + times.poll > now && a.of == w.of &&
-		    slot == f.coming.end() && !(a.late_at != 0 && now >= a.late_at)) {
+		    slot == f.coming.end() && !(a.late_at != 0 && now >= a.late_at) && !lost) {
 			look_on(0, times.window(peers.ev.link(x)));
 			if (w.holds_up == HoldsUp::not_yet)	// (nothing waits for it: looked at again as it is to be said again, or is late)
 				f.stands(a, a.late_at != 0 ? std::min(a.kept.at + times.poll, a.late_at) : a.kept.at + times.poll);
 			continue;
 		}
+		if (a.kept.at != 0 && (a.of != w.of || slot != f.coming.end() || lost))	// (x keeps its ask: said now, it says something new)
+			said_anew.insert(x);
 		f.asks(a, x, w.of);
 		// the window from the first piece missing; of it, the pieces missing only (those that came after a lost one stay)
 		const uint32_t window = times.window(peers.ev.link(x));
@@ -234,22 +252,32 @@ void Asking::ask(Owner &owner, const std::vector<int32_t> &heard)
 		std::vector<Ask> gaps;
 		if (slot != f.coming.end())
 			for (const auto &[at, len] : slot->second.gaps(window, off))
-				gaps.push_back(Ask{ name, at, len, false, w.of });
+				gaps.push_back(Ask{ name, at, len, false, w.of, lost });
 		if (gaps.empty())
-			gaps.push_back(Ask{ name, off, window, false, w.of });
+			gaps.push_back(Ask{ name, off, window, false, w.of, lost });
 		a.off = off;
 		a.len = window;
+		// lost of it, the pieces missing of the run of the parity kept alone: those, and nothing else of it now (the rest
+		// may be on its way: asked for once none came for a while)
+		if (lost_run) {
+			gaps.clear();
+			for (const auto &[at, len] : slot->second.parity_gaps())
+				gaps.push_back(Ask{ name, at, len, false, w.of, true });
+		}
 		for (const Ask &g : gaps)
 			datagram_to(x).asks.push_back(g);
 		// said again as its poll period at x is over: so are the others that wait there, and their periods begin again with
 		// its own, so that all go in one datagram from then on, and their answers in one. (Its own does as x answers: until
-		// then it is said again each time, and they with it)
-		if (a.kept.at != 0 && a.kept.at + times.poll <= now)
+		// then it is said again each time, and they with it.) In place of them all one word may go, that they are as
+		// before (as_before)
+		if (a.kept.at != 0 && a.kept.at + times.poll <= now) {
 			for (auto &[other, o] : f.asked)
 				if (&o != &a && o.to == x && o.kept.at != 0 && !f.coming.count(other)) {
 					datagram_to(x).asks.push_back(Ask{ other, o.off, o.len, false, o.of });
 					o.kept.at = now;
 				}
+			said_again.insert(x);
+		}
 		look_on(off, window);
 	}
 }
@@ -268,8 +296,41 @@ Datagram &Asking::datagram(int32_t x)
 	return it->second;
 }
 
+// The asks left with x that x said it keeps were said again in this settling, their poll period over (ask). In place of
+// each of them in the datagram x is told that they are as before (AsBefore): how many, and the digest of their names,
+// of all that any owner here left with x and x said it keeps. x answers whether that is what it keeps for this node,
+// and keeps them on if it is (Node::answer). Only if x said of each of them in this life of its that it keeps it, and
+// none says anything new of itself. And not if they were said so last and x has not answered since that it is the
+// same (as_before_waits): what x keeps may be other than is thought here, so they go one by one, as they are in the
+// datagram, and x says of each whether it keeps it
+void Asking::as_before(int32_t x)
+{
+	if (as_before_waits.erase(x) > 0 || said_anew.count(x) > 0 || !src.switches.asked_once)
+		return;
+	const auto d = out.find(x);
+	if (d == out.end())
+		return;
+	const Life life = src.peers.ev.life_heard(x);
+	std::set<Name> names;
+	for (const Fetch *f : src.asks)
+		for (const auto &[n, a] : f->asked)
+			if (a.to == x && a.kept.at != 0) {
+				if (!(a.kept.life == life) || f->coming.count(n) > 0)
+					return;
+				names.insert(n);
+			}
+	AsBefore all{ (uint16_t)names.size(), 0 };
+	for (const Name &n : names)
+		all.digest ^= name_digest(n);
+	std::erase_if(d->second.asks, [&](const Ask &q) { return !q.ready && !q.lost && names.count(q.name) > 0; });
+	d->second.as_before = all;
+	as_before_waits[x] = all.digest;
+}
+
 void Asking::send()
 {
+	for (int32_t x : said_again)
+		as_before(x);
 	for (auto &[x, d] : out)
 		sender.send(x, std::move(d));
 }

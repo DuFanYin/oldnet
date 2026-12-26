@@ -7,23 +7,29 @@ namespace protocol {
 
 // a piece of a value asked for, of whichever node it came (a name's bytes are the same on each): the whole value, once
 // every piece came
-bool Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t now, std::optional<std::vector<char>> &whole, bool last_once)
+bool Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t now, std::optional<std::vector<char>> &whole, bool last_once, uint64_t span, bool &began)
 {
 	auto a = asked.find(p.name);
 	if (a == asked.end() || !Assembly::fits(p))
 		return false;
+	began = !coming.contains(p.name);
 	Assembly &s = comes(p.name);
 	switch (s.put(p)) {
 	case Assembly::Put::nothing:	// (it came before, of another: this one gives all the same)
 		holds(a->second, of, life);
 		gives(a->second, of);
 		return false;
-	case Assembly::Put::parity_kept: gives(a->second, of); return true;
+	case Assembly::Put::parity_kept:	// its run left before it: what is missing of the run a jitter's span from now was lost
+		gives(a->second, of);
+		lost_by(a->second, now + span, false, of);
+		return true;
 	case Assembly::Put::placed: break;
 	}
 	a->second.kept = {};	// the value is there: its ask waits no more for it to be made (what is missing of it is asked for)
 	holds(a->second, of, life);
 	gives(a->second, of);
+	if (!a->second.lost_all && !s.parity)	// (the parity kept made its piece: nothing of its run is missing)
+		a->second.lost_at = 0;
 	if (s.missing == 0) {
 		whole = std::move(s.bytes);
 		coming.erase(p.name);
@@ -171,6 +177,14 @@ std::vector<Asked *> Fetch::due(uint64_t now, uint64_t again)
 {
 	while (!standing.empty() && standing.begin()->first <= now)
 		asked_at(*standing.begin()->second, 0);
+	if (lost_next != 0 && lost_next <= now) {	// those whose missing pieces are lost by now: to be asked now
+		lost_next = 0;
+		for (auto &[n, a] : asked)
+			if (a.lost_at != 0 && a.lost_at <= now)
+				asked_at(a, 0);
+			else if (a.lost_at != 0)
+				lost_next = lost_next != 0 ? std::min(lost_next, a.lost_at) : a.lost_at;
+	}
 	std::vector<Asked *> as;
 	for (Asked *a : by_when) {
 		if (a->at_ != 0 && now - a->at_ < again)
