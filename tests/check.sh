@@ -15,8 +15,8 @@
 #             scenario as predicted, a run ok with no problem); with <base dir> (another check's sim/, or
 #             sim_outputs.sh's out dir), each the same as the base's, byte for byte (jobs names the binary: not compared)
 #   mutants   the checks catch a protocol broken on purpose (tests/mutations/): the simulator built with
-#             no_take_over.patch, its coordinator and a shard lost, and the oracle must say that the request stands
-#             still
+#             broken_protocol.patch; its coordinator lost, the oracle must say that the next request stands still;
+#             and with nothing lost, that a node is idle with all its next step takes
 #   layers    each #include along the C++'s layers: the model and the protocol apart, the model's, the protocol's
 #             and the simulator's files each on those below it (tests/layers.py)
 #   scale     each use of the number of nodes in the protocol listed with when it runs, none in a message's, a
@@ -191,17 +191,23 @@ if [ $quick -eq 1 ]; then
 	:
 elif [ $built -ne 1 ]; then
 	say mutants FAIL "not built"
-elif ! mutant mutant-take-over tests/mutations/no_take_over.patch simulate; then
-	say mutants FAIL "the mutant not built ($O/mutant-take-over)"
+elif ! mutant mutant-protocol tests/mutations/broken_protocol.patch simulate; then
+	say mutants FAIL "the mutant not built ($O/mutant-protocol)"
 else
 	# the suite's cluster (simulator/scenarios/suite.cpp): node 21 leads, and shard 4 is nodes 4 and 13
-	"$O/mutant-take-over/bin/simulate" --stages 3 --P 3 --replication 2 --spares 4 --store 3 --n-gen 40 \
-		--fault kill:21@10 --fault kill:4,13@12 --seconds 200 > "$O/mutant-take-over.out" 2>&1
-	rc=$?
-	if [ $rc -ne 0 ] && grep -q "stands still" "$O/mutant-take-over.out"; then
-		say mutants PASS "a role nobody takes over reported"
+	missed=
+	broken() {	# broken <name> <what the oracle must say> <options>: a run of it, which must end with that problem
+		if "$O/mutant-protocol/bin/simulate" --stages 3 --P 3 --replication 2 --spares 4 --store 3 --n-gen 40 "${@:3}" > "$O/mutant-$1.out" 2>&1 ||
+			! grep -q "$2" "$O/mutant-$1.out"; then
+			missed="$missed $1"
+		fi
+	}
+	broken take-over "request 2: it stands still" --requests 2 --every 20 --fault kill:21@15 --seconds 200
+	broken idle "a node idle with its next step's inputs"
+	if [ -z "$missed" ]; then
+		say mutants PASS "a role nobody takes over and a step not begun reported"
 	else
-		say mutants FAIL "a role nobody takes over not reported (exit $rc, $O/mutant-take-over.out)"
+		say mutants FAIL "not reported:$missed ($O/mutant-*.out)"
 	fi
 fi
 

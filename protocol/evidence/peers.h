@@ -197,10 +197,6 @@ public:
 		return heard;
 	}
 	std::vector<uint32_t> serial;	// by node: counts those changes, as the node settles (what is kept of a node's word is made anew past it)
-	// The endpoints heard since the node last settled, whether what they said changed anything or not (hear): what
-	// one answered to an ask of a given time (Evidence::answered) turns by its next word, the same as before or not
-	std::vector<int32_t> spoke;
-	std::vector<int32_t> take_spoke() { return std::exchange(spoke, {}); }
 	uint32_t probe_turn = 0;	// its turn through the nodes of its shard, one asked about itself a poll period
 
 private:

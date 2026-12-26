@@ -56,13 +56,10 @@ void SimulatedNode::start()
 	if (machine.node)
 		machine.past += machine.node->counts();
 	machine.node = std::make_unique<Node>(env.layout, env.model.shape, env.set, n, *machine.io, compute, store);
-	std::vector<StoredCheckpoint> checkpointed;
-	for (const auto &[key, v] : store.flash)
-		checkpointed.push_back(StoredCheckpoint{ key, v.second });
 	WorkMeter::InProtocol in(machine.meter, WorkMeter::Input::call);
 	// its life: the incarnation, and a draw of its own (of the seed: the same seed, the same run)
 	const Life l{ machine.incarnation, (uint32_t)mix64(env.seed ^ 0x64726177, (uint64_t)n << 32 | life) };
-	machine.node->start(machine.clock(), l, store.shards, store.tables, checkpointed);
+	machine.node->start(machine.clock(), l, store.shards, store.tables);
 }
 
 void SimulatedNode::power_off()

@@ -93,7 +93,7 @@ struct Listing {
 	int32_t shard = -1;		// the shard it is on (-1: none: it holds the coordinator's role)
 	OffLayout storage;		// what its storage holds of the shards' weights and of the tables, where not as the layout
 	// the shards it is on no more and holds a request's values of, ascending: what it made there with a KV cache it
-	// let go of since, checkpoints in its storage that the layout does not have it hold
+	// let go of since
 	std::vector<int32_t> left;
 	bool later_than(const Listing &o) const { return life != o.life ? life > o.life : seq > o.seq; }
 	bool operator==(const Listing &) const = default;
@@ -174,10 +174,9 @@ uint32_t group_identity(const Layout &layout, const Terms &terms, const Timing &
 
 std::vector<char> encode(const Datagram &d, uint32_t group);
 bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d);	// false: not one of the group's
-// the bytes a datagram takes but its piece's bytes, room for a piece's header kept when it has none yet; of them, a
-// section's, an ask's and an answer's (and a byte for the answers' count, where there are any)
+// the bytes a datagram takes but its piece's bytes, room for a piece's header kept when it has none yet; of them, an
+// ask's and an answer's (and a byte for the answers' count, where there are any)
 size_t header_size(const Datagram &d);
-size_t section_size(const Section &s);
 constexpr size_t name_bytes = 20, ask_bytes = name_bytes + 8, answer_bytes = name_bytes + 4;
 
 // A piece of a value no step waits for goes in a datagram of its own, which carries the piece and nothing else:
@@ -191,11 +190,10 @@ std::vector<char> encode_bulk(const Piece &p, uint32_t group);
 bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p);	// false: no such datagram of the group's
 bool begins_bulk(const std::vector<char> &bytes, uint32_t group);	// begins as one: what a simulation charges it by
 
-// ... of a datagram with no section, no ask and no entry of the roster (the group, from, the stamps, self, the
-// roster's digest, the counts; a piece's own: its name, offset, total and size); of a section whose record tells of no
-// checkpoint and of nothing made before (the lane, what it is told, the record); of each thing a record tells it made
-// before
-constexpr size_t head_bytes = 69 + name_bytes + 12, section_bytes = 78, made_bytes = 12;
+// ... of a datagram with no section, no ask and no entry of the roster (the group, from, the stamps, self, the roster's
+// digest, the counts; a piece's own: its name, offset, total and size); of a section (the lane, what it is told, the
+// record)
+constexpr size_t head_bytes = 69 + name_bytes + 12, section_bytes = 41;
 // ... of what a node tells of its storage (Self::storage), nothing of one that is as the layout has it: the shards it
 // lacks, how many bytes follow of those it holds besides, and those, a bit a shard; before them, of one that lacks
 // tables, the stages it lacks them of; and of the roster's entries it carries (their count, and each)
@@ -212,37 +210,8 @@ inline size_t listings_bytes(const std::vector<Listing> &entries)
 	return n;
 }
 
-// What a record tells it made before it let go of a KV cache (LaneRecord::made) at most, the latest: a node let go of
-// more of them in an attempt when it was moved again and again; what it says less of it is asked less for
-constexpr size_t made_most = 3;
-// The bytes the checkpoints a record tells of (LaneRecord::stored) take, of `steps` steps of `shards` shards each (as
-// put_stored writes them: a count, the shards, a count, and each step with a bit a shard)
-constexpr size_t stored_bytes_of(size_t shards, size_t steps) { return 1 + (shards && steps ? 4 * shards + 1 + steps * (4 + (shards + 7) / 8) : 0); }
-// ... at most: what a lane's section leaves them beside a whole piece, a record telling the most it made before, less
-// what the node tells of its storage (storage_bytes): that is told whole, for there is nothing in its place, and of the
-// checkpoints fewer, for an earlier start is there always
-constexpr size_t stored_room = header_most - head_bytes - section_bytes - made_bytes * made_most;
-// (of the most shards a layout has, with a storage that says the most: two steps of six shards, the completed checkpoint
-// and the one being completed)
-static_assert(off_layout_bytes + tables_lacked_bytes + shards_most / 8 + stored_bytes_of(6, 2) <= stored_room);
-// The checkpoints a record tells of at most. Their steps: the completed one, the attempt's start, and those after the
-// completed one that a storage holds while a checkpoint is completed within a checkpoint interval of the low
-// watermark's passing it: the one being completed, the one before it, and those its node made ahead of the low
-// watermark, of which two are told of; but as many as there is room for (stored_room), for a datagram that carries a piece
-// carries a section whatever its size (Sender::head), and the steps a record says first are those a new attempt and
-// the checkpoint being completed go by (Node::make_record, which counts the room by the shards it names: a node moved
-// from shard to shard names more). Of a step: the shards the layout has a storage hold, and the node's own off them.
-// (So a datagram counts a record's shards and its steps in a byte each.)
-inline int stored_steps_most(const Layout &l, const RequestTerms &t)
-{
-	if (t.checkpoint_every <= 0)
-		return 0;
-	const size_t shards = (size_t)l.store + 1;
-	size_t fit = 0;
-	while (stored_bytes_of(shards, fit + 1) <= stored_room)
-		fit++;
-	return (int)std::min<size_t>(6, fit);
-}
-inline size_t stored_most(const Layout &l, const RequestTerms &t) { return (size_t)stored_steps_most(l, t) * (size_t)(l.store + 1); }
+// (a datagram that carries a piece carries a section whatever its size, Sender::head: beside a whole piece there is room
+// for it, of the most shards a layout has, with a storage that says the most)
+static_assert(head_bytes + section_bytes + off_layout_bytes + tables_lacked_bytes + shards_most / 8 <= header_most);
 
 }	// namespace protocol

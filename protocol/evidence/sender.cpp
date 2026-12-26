@@ -15,9 +15,9 @@ Datagram Sender::head(int32_t to, int first, size_t most)
 	size_t size = header_size(d);
 	auto add = [&](size_t k) {
 		Section s{ (uint8_t)k, *lanes[k].told, *lanes[k].rec };
-		if (!d.sections.empty() && size + section_size(s) > most)
+		if (!d.sections.empty() && size + section_bytes > most)
 			return false;
-		size += section_size(s);
+		size += section_bytes;
 		d.sections.push_back(std::move(s));
 		return true;
 	};

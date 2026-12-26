@@ -14,14 +14,9 @@ struct Named {
 	const char *name;
 	bool before;	// it has a before that can be seen
 };
-constexpr std::array<Named, 13> names = { { { "admit", true },
+constexpr std::array<Named, 8> names = { { { "admit", true },
 					    { "evict", false },
-					    { "recompute", true },
-					    { "stuck", false },
-					    { "follow", false },
-					    { "watermark", false },
-					    { "checkpoint", true },
-					    { "drop", false },
+					    { "replay", false },
 					    { "leave", false },
 					    { "take-over", true },
 					    { "step-down", false },
@@ -82,31 +77,13 @@ void Moments::node(int n, const NodeSays &before, const NodeSays &now)
 			far = Told{};
 			far.admission = t.admission;
 		}
-		if (t.admission == far.admission) {
-			if (t.completing > std::max(far.completing, far.completed))
-				comes({ Decision::checkpoint, false, n });
-			if (t.completed > far.completed)
-				comes({ Decision::checkpoint, true, n });
-			else if (t.admission == t0.admission && t.completed > t0.completed)
-				comes({ Decision::drop, true, n, q, q });
-			if (t.attempt.number > far.attempt.number)
-				comes({ Decision::recompute, true, n, stuck_on, stuck_on });
-			else if (t.attempt == far.attempt && t.watermark > far.watermark)
-				comes({ Decision::watermark, true, n });
-			far.join(t);
-		}
-		if (now.asking_since[l] != 0 && before.asking_since[l] == 0)
-			comes({ Decision::recompute, false, n, stuck_on, stuck_on });
+		far.join(t);
+		if (r.cache != NONE && r0.cache == NONE && r.log_to.shared > r.cache)
+			comes({ Decision::replay, true, n, now.self.shard, now.self.shard });
 		if (t.admission != t0.admission)
 			continue;
-		if (r.attempt.number > r0.attempt.number)
-			comes({ Decision::follow, true, n, q, q });
-		if (r.stuck && !r0.stuck) {
-			stuck_on = now.self.shard;
-			comes({ Decision::stuck, true, n, stuck_on, stuck_on });
-		}
 		// (it holds the role, and lets go of the KV cache it had of its shard)
-		gone = gone || (now.self.role && r.attempt == r0.attempt && r0.cache != NONE && r.cache == NONE && !t.done);
+		gone = gone || (now.self.role && r0.cache != NONE && r.cache == NONE && !t.done);
 	}
 	if (gone)
 		comes({ Decision::leave, true, n, q, now.self.role ? q : now.self.shard });	// (under the role it is on none)

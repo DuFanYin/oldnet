@@ -1,7 +1,8 @@
 // The coordinator's role, on the node that holds it, from the moment it takes it over until it steps down: whom it
-// polls and when, what it decides of a lane's request, and the request it takes in to admit. It reads what the node heard of the others (Evidence) and the lanes as they are told, and changes
-// nothing of the node's: what it decides of a lane it writes into a copy of what the lane is told, which who holds the
-// lanes joins (Node::tell), as it would what another coordinator decided.
+// polls and when, and the request it takes in to admit. It decides nothing of a request under way: how its steps come is
+// the nodes' own to do, each by its log and the others'. It reads what the node heard of the others (Evidence) and the
+// lanes as they are told, and changes nothing of the node's: what it admits, who holds the lanes joins (Node::tell), as it
+// would what another coordinator decided.
 #pragma once
 #include <cstdint>
 #include <format>
@@ -14,9 +15,7 @@
 #include "protocol/evidence/sender.h"
 #include "protocol/exchange/fetch.h"
 #include "protocol/exchange/owner.h"
-#include "protocol/base/graph.h"
 #include "protocol/io/network.h"
-#include "protocol/coordinator/rules.h"
 #include "protocol/base/settings.h"
 #include "protocol/exchange/values.h"
 
@@ -26,17 +25,12 @@ class Coordinator {
 public:
 	// node `id` takes the role over at `now`: every node is told at once, so that it is heard before another would take
 	// the role over
-	Coordinator(int32_t id, const Self &self, const Layout &layout, const Terms &terms, const Evidence &ev, const Graph &graph, NodeNetwork &net,
-	     uint64_t now);
+	Coordinator(int32_t id, const Layout &layout, const Evidence &ev, NodeNetwork &net, uint64_t now);
 
 	// A lane is told what a coordinator decides, and this one did not decide it: another holds the role too, or held
 	// it since, and decided it by nodes this one may take as absent (a cut healed, and what is told came across it
 	// before they were heard)
-	static bool decided_by_another(const Told &before, const Told &told)
-	{
-		return told.admission != before.admission || told.completed != before.completed || told.completing != before.completing || told.attempt != before.attempt ||
-		       told.watermark != before.watermark;
-	}
+	static bool decided_by_another(const Told &before, const Told &told) { return told.admission != before.admission; }
 	std::set<int32_t> poll_now;		// told at once what it just decided: polled as the node settles
 	// A request it takes in, to admit it: until then it owns the request itself, asked of whoever has it (Owner), by no
 	// lane's section
@@ -47,7 +41,7 @@ public:
 		uint64_t held_bytes() const override { return in.held_bytes() + values.bytes(); }
 		bool holds(const Name &n) const override { return values.get(n) != nullptr; }
 		bool asks() const override { return !values.get(request_name(request)); }
-		void say_wants(const Sources &, const std::vector<Peers::Changed> &, const std::vector<int32_t> &) override { in.say({ Want{ request_name(request) } }); }
+		void say_wants(const Sources &, const std::vector<Peers::Changed> &) override { in.say({ Want{ request_name(request) } }); }
 		bool takes(const Name &n) const override { return request == n.request; }
 		std::string waits(uint64_t now) const override { return std::format("; takes request {} in", request.str()) + in.waits(now); }
 		void put(const Name &, std::vector<char> &&bytes) override
@@ -77,24 +71,11 @@ public:
 	}
 	// What it tells an endpoint, with what every datagram of its node carries (first: the lane said first; -1: a
 	// requester's own, else in turn): to a requester, that its request is done and every node there knows (over). Who
-	// is where it tells as any node does, by its roster: what it counts on of a node (a value held off its shard, a
-	// copy in a storage: View) the one that is to take it comes to know of whom
+	// is where it tells as any node does, by its roster
 	// (most: the bytes its header may take)
 	Datagram tells(Sender &sender, int32_t x, int first, uint64_t now, size_t most = datagram_bytes) const;
 	void poll(Sender &sender, int32_t x, uint64_t now) const;	// ... and x is asked about itself
 
-	// What it decides of a lane's request, written into `told` (the lane's, as it is told): Advance, the low watermark;
-	// and, settled (every node heard of the lane, or absent) and its reach feasible, Recompute. It goes by every fresh
-	// node's word of the lane, its own node's among them (own: its record of the lane). steps: the request's.
-	// stamp: its node's last stamp. The attempt's start is chosen by answers alone: the stall seen, every node is asked
-	// at once, and the attempt begins once each node believed has said of the lane after that (a storage may have been
-	// wiped since what its node said before: a start it holds no more would be taken by no node)
-	struct Decided {
-		uint64_t checkpoints_completed = 0, recomputations = 0;
-	};
-	Decided decide_on(int lane, Told &told, const LaneRecord &own, const RequestSteps &steps, uint64_t now, uint64_t stamp);
-	// since when, of its node's clock, it asks every node what its storage holds, to begin an attempt (0: it does not)
-	uint64_t asking_since(int lane) const { return stall[(size_t)lane].stamp; }
 	// A request that waits is taken in (intake) while a lane is free, and let go once it waits no more: whether either came
 	// of it. It looks at the requesters alone, so that a request is on its way as soon as it is heard of (lanes: what
 	// each lane is told)
@@ -116,31 +97,14 @@ public:
 private:
 	std::set<RequestId> over;
 	const int32_t id;
-	const Self &self;	// what its node says of itself
 	const Layout &layout;
-	const Terms &terms;
 	const Evidence &ev;
-	const Graph &graph;
 	NodeNetwork &net;	// (its log)
 	void tell_all();	// every node is told at once what it just decided, and asked
-	// a lane's stall as it was first seen: the attempt it is of, and the node's last stamp then (0: none seen)
-	struct Seen {
-		Attempt in;
-		uint64_t stamp = 0;
-	};
-	std::vector<Seen> stall;	// by lane
 	uint32_t poll_at = 0;	// its turn through the nodes
 	uint64_t poll_time = 0;	// ... the time its polls have reached
 	int32_t turn = -1;	// the requester whose request it took in last: of several that wait, the next
 
-	// What it reaches is feasible: a request can be answered there. The fresh nodes are as many as the shards (a node
-	// serves one shard at a time; this one holds the role), and each shard's weights, and the tables of each stage that
-	// reads any, are in the storage of one of them, this one's among them, as each says of its own (Self::storage: a
-	// storage emptied since the start holds none). It cannot tell nodes that are gone from nodes it is cut off from,
-	// so what says that something is not there (a shard stalled, no later admission) it says
-	// only of a feasible reach: where a shard cannot be served the request is not answered whatever it decides, and
-	// what it decided there would only take the nodes on the other side of the cut back
-	bool feasible(uint64_t now) const;
 	const Told *waiting(int32_t x, const std::vector<const Told *> &lanes, uint64_t now) const;	// requester x's request, if it waits for a lane
 	int free_lane(const std::vector<const Told *> &lanes, uint64_t now) const;	// a lane a request that waits may go into
 };

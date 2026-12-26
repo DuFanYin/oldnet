@@ -34,62 +34,35 @@ def out_of(d, k):
     return p if p.exists() or not (d / f"client{k}.out").exists() else d / f"client{k}.out"
 
 
-# a request in the nodes' logs: its requester's endpoint and number ("641/1"; a run before the lanes: its number alone)
-RECOMPUTED = re.compile(r"node \d+: request (\d+)(/\d+)?: shard \d+ stalled: attempt")
 ASSIGNED = re.compile(r"node \d+: assigned shard")
 BEGINS = re.compile(r"^\s*([\d.]+) node (\d+): takes the coordinator's role (?:of request \d+ )?over", re.M)
-# a checkpoint a node wrote into its storage (runtime/node/disk_storage.cpp): its name, its bytes and their digest
-WRITTEN = re.compile(r"checkpoint (\S+) \((\d+) bytes, ([0-9a-f]{16})\) written")
 
 
-def checkpoints_written(logs):
-    """The checkpoints the nodes wrote, by name: the same name's (a request's, a shard's, a step's) are the same bytes
-    whichever node packed them, or took them of another. Returns ok and the report's line"""
-    by_name = {}
-    for i, log in logs.items():
-        for name, size, dig in WRITTEN.findall(log):
-            by_name.setdefault(name, {}).setdefault((int(size), dig), []).append(i)
-    n = sum(len(v) for kinds in by_name.values() for v in kinds.values())
-    differ = {name: kinds for name, kinds in by_name.items() if len(kinds) > 1}
-    line = f"  checkpoints written: {n} of {len(by_name)} names, each name's the same bytes on every node"
-    if differ:
-        name, kinds = sorted(differ.items())[0]
-        line = (f"  checkpoints written: {n} of {len(by_name)} names, {len(differ)} DIFFERENT between nodes (first: "
-                f"{name}: " + "; ".join(f"{size} bytes {dig} on node{'s' * (len(v) > 1)} {fmt_list(sorted(set(v)))}"
-                                        for (size, dig), v in sorted(kinds.items())) + ")")
-    return not differ, line
-
-
-def coordinators_did(logs, N):
-    """what the coordinators did, from the logs of the N nodes (a node that holds the role logs what it decides:
-    protocol/node.h): {"recomputations": the attempts begun again, by request (from 1: requester N + k - 1's is k),
-    "assigns": the nodes that went to another shard, "on": the nodes that took the role, in the order they took it}"""
-    again, assigns, began = {}, 0, []
+def coordinators_did(logs):
+    """what the coordinators did, from the nodes' logs (a node that holds the role logs what it decides:
+    protocol/node.h): {"assigns": the nodes that went to another shard, "on": the nodes that took the role, in the
+    order they took it}"""
+    assigns, began = 0, []
     for text in logs.values():
-        for m in RECOMPUTED.finditer(text):
-            k = int(m.group(1)) - N + 1 if m.group(2) else int(m.group(1))
-            again[k] = again.get(k, 0) + 1
         assigns += len(ASSIGNED.findall(text))
         began += [(float(m.group(1)), int(m.group(2))) for m in BEGINS.finditer(text)]
-    return {"recomputations": again, "assigns": assigns, "on": [n for _, n in sorted(began)]}
+    return {"assigns": assigns, "on": [n for _, n in sorted(began)]}
 
 
 def summary_of(out_path, want):
     """a request's result (its requester's output, or its coordinator's before the coordinator was in the
-    network): its tokens against the reference, when they came; an old coordinator's counts (None: not in it)"""
+    network): its tokens against the reference, when they came"""
     text = out_path.read_text() if out_path.exists() else ""
     lines = dict(line.split(" ", 1) for line in text.splitlines() if " " in line)
     toks = [int(x) for x in lines.get("tokens", "").split()]
     ms = [float(x) for x in lines.get("ms", "").split()]
-    rest = lines["recomputations"].split() if "recomputations" in lines else None
     same = toks == want
     first = next((k for k in range(min(len(toks), len(want))) if toks[k] != want[k]), None)
     gaps = [b - a for a, b in zip(ms, ms[1:], strict=False)]
     longest = max(range(len(gaps)), key=lambda k: gaps[k]) if gaps else None
     return {"same": same, "n": len(toks), "first_diff": first, "first_ms": ms[0] if ms else None, "ms": ms,
             "rate": (len(ms) - 1) / ((ms[-1] - ms[0]) / 1000) if len(ms) > 1 and ms[-1] > ms[0] else 0,
-            "pause_ms": max(gaps) if gaps else 0, "pause_at": longest + 1 if longest is not None else None,
-            "recomputations": int(rest[0]) if rest else None, "assigns": int(rest[2]) if rest else None}
+            "pause_ms": max(gaps) if gaps else 0, "pause_at": longest + 1 if longest is not None else None}
 
 
 def step_times(counts, stages, P, slept):
@@ -255,8 +228,7 @@ def let_go(left):
     if not left["held"]:
         return True, f"  held of the requests {when}: nothing, by the {left['nodes']} nodes asked"
     return False, (f"  held of the requests {when}, and it is to be NOTHING: " +
-                   "; ".join(f"node {i}: {lanes} lanes not told, {kv} KV caches, {written} checkpoints"
-                             for i, lanes, kv, written in left["held"]))
+                   "; ".join(f"node {i}: {lanes} lanes not told, {kv} KV caches" for i, lanes, kv in left["held"]))
 
 
 def write_counts(d, counts):
@@ -270,9 +242,8 @@ def write_counts(d, counts):
 
 def report(a, d, prompts, want, seen):
     """The summary's report lines and the verdict: every request's tokens against the reference, no node
-    WRONG, none ended by itself, every fault happened, each recomputation the first of its request since a fault
-    (faults.judged()), nothing held of the requests once they are done (let_go()); then the memory, what the nodes sent
-    and pulled, a token's time, the shards fetched and loaded, the noise. From the run directory d's files and seen
+    WRONG, none ended by itself, every fault happened, nothing held of the requests once they are done (let_go()); then
+    the memory, what the nodes sent and pulled, a token's time, the shards fetched and loaded, the noise. From the run directory d's files and seen
     (what run() saw, as seen.json keeps it). Returns ok, the lines and every node's counts."""
     from emulator.noise import noise_lines
     d = Path(d)
@@ -282,15 +253,13 @@ def report(a, d, prompts, want, seen):
     pending = [tuple(f) for f in seen.get("pending") or []]
     ok = not wrong and not crashed
     lines = []
-    did = coordinators_did(logs, a.N)
+    did = coordinators_did(logs)
     start, came = faults.requests_start(seen.get("events") or []), []
     for k in range(len(prompts)):
         s = summary_of(out_of(d, k), want[k])
         if start is not None:
             at = start + a.start.get(k, 0)
             came.append((k + 1, at, [at + ms / 1e3 for ms in s["ms"]]))
-        if s["recomputations"] is None:
-            s["recomputations"] = did["recomputations"].get(k + 1, 0)
         if a.stops:             # it must stop: fewer tokens than asked for, each the reference's
             good = s["first_diff"] is None and s["n"] < len(want[k])
         else:
@@ -303,11 +272,7 @@ def report(a, d, prompts, want, seen):
         per = f"{1 / s['rate']:.2f} s a token" if s["rate"] else "-"
         lines.append(f"  request {k + 1} ({len(prompts[k])} prompt tokens, {a.prompt[k]}): {verdict}; first token "
                      f"after {s['first_ms'] or 0:.0f} ms, then {per}, longest pause {s['pause_ms']:.0f} ms (before "
-                     f"token {s['pause_at']}); recomputations {s['recomputations']}" +
-                     (f", shards assigned {s['assigns']}" if s["assigns"] is not None else ""))
-    judged, once = faults.judged(faults.recomputations(logs, faults.happened(seen.get("events") or [])))
-    ok = ok and once
-    lines += judged
+                     f"token {s['pause_at']})")
     if seen.get("left") and not a.stops:
         gone, line = let_go(seen["left"])
         ok = ok and gone
@@ -316,9 +281,6 @@ def report(a, d, prompts, want, seen):
         lines.append(f"  the coordinator's role: taken by node{'s' * (len(did['on']) > 1)} "
                      f"{', '.join(map(str, did['on']))}; shards assigned {did['assigns']}")
     lines.append(f"  nodes' WRONG lines: {len(wrong)}" + (f" (first: {wrong[0]})" if wrong else ""))
-    same, line = checkpoints_written(logs)
-    ok = ok and same
-    lines.append(line)
     if crashed:
         lines.append(f"  nodes that ended by themselves: {crashed} (see their logs)")
     if seen.get("oom"):

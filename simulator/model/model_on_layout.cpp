@@ -11,12 +11,9 @@ namespace simulator {
 ModelOnLayout::ModelOnLayout(const Layout &l, const Settings &s, const FakeModel &f) : layout(l), set(s), fake(f)
 {
 	const FakeModel &m = fake;
-	for (const size_t n : { m.stage_allreduces.size(), m.stage_ms.size(), m.stage_tail_ms.size(), m.checkpoint_bytes.size(),
-			       m.checkpoint_position_bytes.size() })
+	for (const size_t n : { m.stage_allreduces.size(), m.stage_ms.size(), m.stage_tail_ms.size() })
 		if (n != 0 && (int)n != layout.G)
 			throw std::invalid_argument(std::format("the model's profile is of {} stages, the layout has {}", n, layout.G));
-	if (m.checkpoint_bytes.size() != m.checkpoint_position_bytes.size())
-		throw std::invalid_argument("the model's profile: checkpoint_bytes and checkpoint_position_bytes go together");
 	const size_t own = std::min(m.own_bytes, m.partial_bytes);
 	shape = protocol::ModelShape(layout.G);
 	for (int g = 0; g < layout.G; g++) {
@@ -51,22 +48,6 @@ double ModelOnLayout::stretch_ns(int g, int T) const
 double ModelOnLayout::tail_ns(int g, int T) const
 {
 	return hands_off(g) && !fake.stage_tail_ms.empty() ? std::min(fake.stage_tail_ms[(size_t)g] * 1e6, 2 * stretch_ns(g, T)) : 0;
-}
-
-size_t ModelOnLayout::kv_cache_bytes(int g, int32_t n_past) const
-{
-	const FakeModel &m = fake;
-	if (!m.tiny && !m.checkpoint_bytes.empty())
-		return m.checkpoint_bytes[(size_t)g] + m.checkpoint_position_bytes[(size_t)g] * (size_t)n_past;
-	return 16 + (m.tiny ? 0 : (size_t)((m.kv_cache_mb + m.kv_cache_attn_mb * n_past / m.kv_cache_pos) * 1e6));
-}
-
-size_t ModelOnLayout::kv_cache_most(int32_t n_past) const
-{
-	size_t most = 0;
-	for (int g = 0; g < layout.G; g++)
-		most = std::max(most, kv_cache_bytes(g, n_past));
-	return most;
 }
 
 }	// namespace simulator

@@ -14,7 +14,7 @@
 // parity is the piece: a value of one piece goes twice.
 //
 // What waits is in lines, one a class (Class): the pieces a step waits for go first, so that no step waits behind a
-// snapshot or a shard's weights on their way to a node (a checkpoint's copy, a KV cache taken); those go when none
+// shard's weights on their way to a node; those go when none
 // waits, and are handed to the link only as it comes free, so that a step's piece given a moment later has next to none
 // of them before it (drain, wanted_at). Last, when nothing else waits and as the link comes free all the same, what is
 // only one more copy for its asker.

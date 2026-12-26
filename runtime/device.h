@@ -7,7 +7,7 @@
 //   begins once what was charged before it is done (run), at the time it began on the core, so the loop's lateness
 //   does not add up.
 // - The compute waits behind all of it: its padding (model/run/pad.h) reads shared.
-// - Its storage (device/storage.h): the threads that read or write it (its checkpoints, its shard's load, the rows and
+// - Its storage (device/storage.h): the threads that read or write it (its logs, its shard's load, the rows and
 //   shards it gives, its compute's rows) wait their turns there, in shared.
 #pragma once
 #include <algorithm>

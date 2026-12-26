@@ -59,27 +59,11 @@ struct Reduce {
 // process's: other than it was, they are laid out anew (the owner says so). What a need is asked by follows besides from
 // which values are held, which are coming, and what is heard of the nodes that may give them (a sum comes of a node that
 // holds it, or of its parts): an all-reduce is kept value by value (Reduce); any other need, a name or a few, is made anew
-// when one of those it reads is other
+// when one of the values it reads is other
 struct Wanted {
 	struct Routed {
 		Need need;
 		std::optional<Reduce> reduce;	// round: the all-reduce
-		// Whether what holds the owner up by this need is gone (Sources::gone, as the owner reads it: RunExchange::stuck),
-		// as last judged, of the wants each (Judged): a want is judged anew when it is other, when the ask of it began or is
-		// no more (Fetch::lacked), or when one of the nodes it was judged by is heard or turns (Judged::by)
-		bool judged = false;	// ... every want is as last judged, and gone is of them
-		bool gone = false;
-		static constexpr int32_t any = -1, none = -2;
-		struct Judged {
-			bool fresh = false;	// it is as last judged
-			bool gone = false;
-			// the candidate whose word kept it from being gone (any other's cannot make it gone while that one's
-			// stands); any, every candidate's (it was gone, or it is not by all they said together); none, no node's
-			// (it is not lacked yet, or holds nothing up)
-			int32_t by = none;
-		};
-		std::vector<Judged> of;		// by place (Fetch::groups)
-		void judge_anew() { judged = false, of.clear(); }
 	};
 	std::vector<Routed> needs;
 	uint64_t by = 0;	// Owner::asked_serial, as what is said of the all-reduces' values was read
@@ -115,11 +99,9 @@ struct Sources {
 	// since the time before; heard: the nodes of which what is heard changed
 	void say_wants(Owner &o, Wanted &w, bool anew, const std::vector<Name> &held, const std::vector<Name> &coming, const std::vector<Peers::Changed> &heard) const;
 	std::vector<Want> wants(const Owner &o) const;	// ... as things are, nothing kept
-	// The names a need is asked by, but an all-reduce's; and what it reads for it: whether n is held, or coming; what is
-	// heard of node x
+	// The names a need is asked by, but an all-reduce's; and what it reads for it: whether n is held, or coming
 	std::vector<Want> routes(const Owner &o, const Need &g) const;
 	bool reads_value(const Need &g, const Name &n) const;
-	bool reads_node(const Need &g, int32_t x) const;
 	void want(const Owner &o, std::vector<Want> &out, const Name &n, int32_t hint = -1) const;
 	// an all-reduce it takes part in, as things are; and kept up: a value's being held changed, what is heard of node x did
 	Reduce reduce(const Owner &o, const Round &a) const;
@@ -131,7 +113,6 @@ struct Sources {
 
 	// ---- what a node's record says of a name (e: its entry; rd: how its record says of the name's owner)
 	// what x says of n: a node by its record (Graph), a requester its request and the tokens it collected
-	std::pair<int, int32_t> gives(int32_t x, const Entry &e, const Name &n, const Reading &rd) const;
 	bool holds(int32_t x, const Entry &e, const Name &n, const Reading &rd) const;
 	bool makes(int32_t x, const Entry &e, const Name &n, const Reading &rd, bool soon = false) const;
 	Maker maker(int32_t x, const Entry &e, const Name &n, const Reading &rd) const;
@@ -145,14 +126,6 @@ struct Sources {
 	// said: a step no node of the stage holds is not filled, it is made (Lane::fill)
 	int32_t log_said(int32_t x, const Reading &rd) const;
 	int32_t log_heard(const Reading &rd) const;
-	// A name wanted is gone: every candidate of it that is believed (not taken as absent) answered since the node's
-	// stamp `since` (Asked::lacked_stamp: it said so after it heard a datagram sent after the name was lacked), of the
-	// lane's admission and in the attempt the lane is told, that it holds it not and is not yet to make it
-	// (Graph::to_make: by what it says alone). Not gone while the shard that makes it
-	// has no believed node on it and the start gives it again (Graph::after_start): a node sent there does.
-	// by: the candidate that says it is not gone, the first of them (Wanted::Routed::any: it turns on every candidate)
-	bool gone(const Want &w, const Reading &rd, uint64_t since, int32_t *by = nullptr) const;
-
 	// ---- of whom
 	std::vector<int32_t> candidates(const Want &w, const Reading &rd) const;
 	// The candidates are the name's table in the graph (and a token's requester, which is on no table): no node is
@@ -160,9 +133,6 @@ struct Sources {
 	// a requester once heard. (One wanted to fill its stage's log: of the stage's table, whatever the name's)
 	bool of_table(const Want &w, const Reading &rd) const;
 	bool candidate(int32_t x) const { return x >= 0 && x != id && (layout.is_node(x) || peers.ev.heard_of(x)); }
-	// some candidate is one f says true of, each looked at in candidates' order (of the table itself, none copied)
-	template <class F> bool any_candidate(const Want &w, const Reading &rd, F &&f) const;
-	bool is_candidate(const Want &w, const Reading &rd, int32_t x) const;	// x is one of them
 	// ... it does not answer, and is its counterpart for it takes others as absent: by the roster it would be another
 	bool stands_in(int32_t own, const Name &n) const;
 	// What candidate x is to a name, as it is heard now (Asked::Known): the one judgment by which it is asked (pick), and

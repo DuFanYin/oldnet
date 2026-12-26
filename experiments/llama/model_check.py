@@ -85,14 +85,14 @@ def make_long_refs(model):
 
 def unchanged(model, ref):
     """(ok, detail): the tokens a run's nodes must give, two nodes a layer (a thread each; the mixes whole, the PLE
-    layer's products split), against the same with every
-    state reloaded after each step, no graph kept and a node let go mid-graph every 64 ops (model-check --gen)"""
+    layer's products split), against the same with no
+    graph kept and a node let go mid-graph every 64 ops (model-check --gen)"""
     with tempfile.TemporaryDirectory() as d:
         d = Path(d)
         (d / "prompt.txt").write_text((ref / "tokens.txt").read_text().splitlines()[0].split(maxsplit=1)[1] + "\n")
         base = [BUILD / "model-check", "--model", model, "--split", 2, "--splits", "ple", "-t", 2, "--prompt",
                 d / "prompt.txt", "--n-gen", 16]
-        for out, extra in (("plain", []), ("varied", ["--reload", "--graph-cap", 0, "--yield", 64])):
+        for out, extra in (("plain", []), ("varied", ["--graph-cap", 0, "--yield", 64])):
             p = run(base + ["--gen", d / out, *extra])
             if p.returncode:
                 return False, (p.stdout + p.stderr)[-2000:]
@@ -152,7 +152,7 @@ def main():
             ok = False
             print(p.stdout[-4000:] + p.stderr[-2000:])
     same, detail = unchanged(a.model, ref)
-    print(f"{'reload, no graphs, yielding':30} {'PASS: same tokens' if same else 'FAIL':18} {detail}", flush=True)
+    print(f"{'no graphs, yielding':30} {'PASS: same tokens' if same else 'FAIL':18} {detail}", flush=True)
     ok = ok and same
     print(("all checks pass: bit for bit with llama.cpp" + (" (split layers: see above)" if a.split else ""))
           if ok else "check FAILED")

@@ -1,5 +1,5 @@
 // The made-up model on a run's layout: the shape its nodes and its requesters are given it in and the group's identity;
-// a step's all-reduces and stretches of compute, what a stage hands on, a KV cache's bytes. Of a run's facts, which it
+// a step's all-reduces and stretches of compute, what a stage hands on. Of a run's facts, which it
 // reads and does not hold.
 #pragma once
 #include <cstdint>
@@ -36,9 +36,6 @@ struct ModelOnLayout {
 	double stretch_ns(int g, int T) const;			// a stretch of compute of a step of T tokens on stage g
 	double tail_ns(int g, int T) const;			// ... of its last two, about the handoff, what comes after what it hands on
 	bool bulk(const std::vector<char> &datagram) const { return protocol::begins_bulk(datagram, group); }
-	size_t kv_cache_bytes(int g, int32_t n_past) const;	// of a shard of stage g
-	size_t kv_cache_most(int32_t n_past) const;		// ... of the heaviest stage's
-	size_t checkpoint_most() const { return kv_cache_most(set.n_ctx) + 4 * (size_t)set.n_ctx; }	// a KV cache of every position (Settings::n_ctx), and its tokens (the last stage's)
 };
 
 }	// namespace simulator

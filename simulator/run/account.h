@@ -19,11 +19,11 @@ namespace simulator {
 // its sender is the receiver's counterpart for that value by the layout (Graph::counterpart: the pairing that has each
 // link up carry one asker's share; a sum whole has none); a datagram by what else it carries
 struct Sent {
-	enum Class { part_paired, part_other, slice_paired, slice_other, sum_whole, handed_paired, handed_other, snapshot, rest, classes };
+	enum Class { part_paired, part_other, slice_paired, slice_other, sum_whole, handed_paired, handed_other, rest, classes };
 	static constexpr const char *class_names[classes] = { "parts of the receiver's counterpart", "parts of another", "a sum's slices of the counterpart",
 							      "a sum's slices of another", "sums whole", "handed of the counterpart", "handed of another",
-							      "snapshots", "the rest" };
-	static constexpr const char *kind_names[9] = { "", "the request", "tokens", "handed", "parts", "sums", "snapshots", "weights", "rows" };
+							      "the rest" };
+	static constexpr const char *kind_names[9] = { "", "the request", "tokens", "handed", "parts", "sums", "weights", "rows", "tables" };
 	struct Of {
 		std::array<uint64_t, classes> bytes{};	// its pieces' bytes
 		uint64_t datagrams = 0, with_piece = 0, asking = 0, with_asks = 0, got = 0, got_asking = 0, got_with_asks = 0;

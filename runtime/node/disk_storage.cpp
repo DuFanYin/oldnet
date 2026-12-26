@@ -8,10 +8,8 @@
 #include <unistd.h>
 
 #include <cerrno>
-#include <chrono>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
 #include <format>
 #include <fstream>
 #include <stdexcept>
@@ -24,8 +22,7 @@ using namespace protocol;
 
 namespace runtime {
 
-// A checkpoint's bytes in 64 bits (FNV-1a), for its line in the log: the same name's are the same bytes on every node,
-// and a run's report holds them against each other
+// bytes in 64 bits (FNV-1a): a log value's in its header, a mark's in its line
 static uint64_t digest(const std::vector<char> &d)
 {
 	uint64_t h = 14695981039346656037ull;
@@ -88,19 +85,12 @@ static bool read_whole(const std::string &path, std::vector<char> &data)
 	return ok;
 }
 
-static bool is_tmp(const std::string &name)
-{
-	return name.size() > 4 && name.compare(name.size() - 4, 4, ".tmp") == 0;
-}
-
-DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int> &first_stores, const std::set<int> &first_tables, SharedDevice &shared_,
-			 size_t max_unwritten_)
-	: max_unwritten(max_unwritten_), shared(shared_)
+DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int> &first_stores, const std::set<int> &first_tables, SharedDevice &shared_)
+	: shared(shared_)
 {
 	dir = run_dir + "/n" + std::to_string(id);
 	mkdir(run_dir.c_str(), 0755);
 	mkdir(dir.c_str(), 0755);
-	mkdir((dir + "/checkpoints").c_str(), 0755);
 	mkdir((dir + "/logs").c_str(), 0755);
 	if (access((dir + "/emptied").c_str(), F_OK) == 0 && !empty())
 		throw std::runtime_error(std::format("cannot empty {}", dir));
@@ -125,46 +115,20 @@ DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int>
 			tables_.insert(q);
 	} else if (!set_stores(first_stores) || !set_tables(first_tables))
 		throw std::runtime_error(std::format("cannot write {}/stores", dir));
-	// the checkpoints held, with when each was put there (on this host's clock: its age only matters); a
-	// write that a kill cut short goes
-	if (DIR *d = opendir((dir + "/checkpoints").c_str())) {
-		const uint64_t now = device_ns();
-		timespec wall;
-		clock_gettime(CLOCK_REALTIME, &wall);
-		const uint64_t wall_ns = (uint64_t)wall.tv_sec * 1000000000ULL + wall.tv_nsec;
-		while (dirent *e = readdir(d)) {
-			if (is_tmp(e->d_name)) {
-				unlink((dir + "/checkpoints/" + e->d_name).c_str());
-				continue;
-			}
-			CheckpointId c;
-			char tail;
-			if (sscanf(e->d_name, "%d_%u_%d_%u_%d_%d%c", &c.lane, &c.admission.epoch, &c.admission.request.requester,
-				   &c.admission.request.number, &c.shard, &c.step, &tail) != 6)
-				continue;
-			struct stat sb;
-			if (stat((dir + "/checkpoints/" + e->d_name).c_str(), &sb) != 0)
-				continue;
-			const uint64_t put = (uint64_t)sb.st_mtim.tv_sec * 1000000000ULL + sb.st_mtim.tv_nsec;
-			const uint64_t age = device_span(wall_ns > put ? wall_ns - put : 0);	// the host's, as the device's
-			held.push_back(StoredCheckpoint{ c, now > age ? now - age : 0 });
-		}
-		closedir(d);
-	}
 	logs_read();
 }
 
 // As a storage wiped: no checkpoint, no log, no incarnation, no tables, and a stores file with no shard in it (one
+// As a storage wiped: no log, no mark, no incarnation, no tables, and a stores file with no shard in it (one
 // missing would be written anew as the layout's). The mark goes last: a start cut short empties again
 bool DiskStorage::empty()
 {
-	for (const char *sub : { "/checkpoints/", "/logs/" })
-		if (DIR *d = opendir((dir + sub).c_str())) {
-			while (dirent *e = readdir(d))
-				if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0)
-					unlink((dir + sub + e->d_name).c_str());
-			closedir(d);
-		}
+	if (DIR *d = opendir((dir + "/logs").c_str())) {
+		while (dirent *e = readdir(d))
+			if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0)
+				unlink((dir + "/logs/" + e->d_name).c_str());
+		closedir(d);
+	}
 	unlink((dir + "/incarnation").c_str());
 	unlink((dir + "/tables").c_str());
 	return set_stores({}) && unlink((dir + "/emptied").c_str()) == 0;
@@ -525,103 +489,6 @@ DiskStorage::~DiskStorage()
 	shared.storage_forget(this);
 }
 
-std::string DiskStorage::checkpoint_path(const CheckpointId &c) const
-{
-	return std::format("{}/checkpoints/{}_{}_{}_{}_{}_{}", dir, c.lane, c.admission.epoch, c.admission.request.requester, c.admission.request.number, c.shard,
-			   c.step);
-}
-
-bool DiskStorage::checkpoint_put(const CheckpointId &c, std::vector<char> &&data)
-{
-	auto d = std::make_shared<const std::vector<char>>(std::move(data));
-	const std::string p = checkpoint_path(c);
-	std::lock_guard<std::mutex> g(wmu);
-	auto it = unwritten.find(p);
-	const size_t others = unwritten_bytes - (it != unwritten.end() ? it->second.first->size() : 0);
-	if (others > 0 && others + d->size() > max_unwritten)
-		return false;
-	if (it != unwritten.end())	// put again: the one before is not written
-		shared.storage_cancel(it->second.second);
-	struct Write {
-		bool ok = false;
-		uint64_t ns = 0, digest = 0;
-	};
-	auto w = std::make_shared<Write>();
-	const uint64_t id = ask(StorageTier::write, [this, p, d, w] {
-		const uint64_t t = device_ns();
-		w->ok = write_whole(p, d->data(), d->size());
-		w->ns = device_ns() - t;	// the write itself: the rate's wait is no slow storage
-		w->digest = digest(*d);
-		return std::pair<uint64_t, uint64_t>{ w->ok ? 1 : 0, w->ok ? d->size() : 0 };
-	}, [this, p, d, w, c] {
-		size_t left;
-		bool still = false;	// the one put: not dropped or put again meanwhile
-		{
-			std::lock_guard<std::mutex> l(wmu);
-			auto u = unwritten.find(p);
-			if (u != unwritten.end() && u->second.first == d) {
-				unwritten_bytes -= d->size();
-				unwritten.erase(u);
-				still = true;
-			}
-			left = unwritten.size();
-		}
-		if (w->ok && still && done.written)
-			done.written(c);
-		const std::string name = p.substr(p.rfind('/') + 1);
-		if (!w->ok)
-			log_own(std::format("checkpoint {} ({} bytes) could not be written", name, d->size()));
-		else
-			log_own(std::format("checkpoint {} ({} bytes, {:016x}) written in {:.3f} s, {} waiting", name, d->size(), w->digest, w->ns / 1e9,
-					    left));
-	});
-	unwritten[p] = { d, id };
-	unwritten_bytes = others + d->size();
-	return true;
-}
-
-bool DiskStorage::checkpoint_room(size_t incoming, size_t bytes) const
-{
-	std::lock_guard<std::mutex> g(wmu);
-	const size_t before = unwritten_bytes + incoming;
-	return before == 0 || before + bytes <= max_unwritten;
-}
-
-// One not written yet is read from memory, at once; else in the storage's turn, a step's when this node starts from it,
-// else another node's (one asked again to start from goes in that turn)
-void DiskStorage::checkpoint_read(const CheckpointId &c, bool start)
-{
-	const std::string p = checkpoint_path(c);
-	const StorageTier tier = start ? StorageTier::step : StorageTier::others;
-	std::shared_ptr<const std::vector<char>> mem;
-	{
-		std::lock_guard<std::mutex> g(wmu);
-		if (auto it = unwritten.find(p); it != unwritten.end())
-			mem = it->second.first;
-		else if (auto r = reading.find(p); r != reading.end()) {
-			shared.storage_raise(r->second, tier);
-			return;
-		} else {
-			auto data = std::make_shared<std::vector<char>>();
-			auto ok = std::make_shared<bool>(false);
-			reading[p] = ask(tier, [p, data, ok] {
-				*ok = read_whole(p, *data);
-				return std::pair<uint64_t, uint64_t>{ *ok ? 1 : 0, *ok ? data->size() : 0 };
-			}, [this, p, data, ok, c] {
-				{
-					std::lock_guard<std::mutex> l(wmu);
-					reading.erase(p);
-				}
-				if (done.read)
-					done.read(c, *ok, std::move(*data));
-			});
-			return;
-		}
-	}
-	if (done.read)		// not written yet: from memory
-		done.read(c, true, std::vector<char>(*mem));
-}
-
 // An incarnation learnt from the other nodes (this storage was wiped): the next start goes on from it
 void DiskStorage::incarnation_put(uint32_t v)
 {
@@ -630,24 +497,6 @@ void DiskStorage::incarnation_put(uint32_t v)
 		const std::string s = std::to_string(v) + "\n";
 		if (!write_whole(dir + "/incarnation", s.data(), s.size()))
 			cannot_write(dir + "/incarnation");
-		return std::pair<uint64_t, uint64_t>{ 1, 0 };
-	}, [] {});
-}
-
-void DiskStorage::checkpoint_drop(const CheckpointId &c)
-{
-	const std::string p = checkpoint_path(c);
-	{
-		std::lock_guard<std::mutex> g(wmu);
-		auto it = unwritten.find(p);
-		if (it != unwritten.end()) {
-			unwritten_bytes -= it->second.first->size();
-			shared.storage_cancel(it->second.second);
-			unwritten.erase(it);
-		}
-	}
-	ask(StorageTier::write, [p] {
-		unlink(p.c_str());
 		return std::pair<uint64_t, uint64_t>{ 1, 0 };
 	}, [] {});
 }

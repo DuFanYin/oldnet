@@ -19,17 +19,11 @@ int asks_within(double f, double a)
 	return a > 0 && f >= a ? (int)std::floor(std::log2(f / a) + 1e-9) + 1 : 0;
 }
 
-int steps(double s, double a_step)
-{
-	return a_step > 0 && s > 0 ? (int)std::ceil(s / a_step - 1e-9) : 0;
-}
-
 }	// namespace
 
 Numbers numbers(const Conditions &c, const Chosen &chosen)
 {
 	Numbers n;
-	const double link = c.up_mbit * 1e6 / 8;	// bytes a second
 	const double F = chosen.timeout_s, T = chosen.poll_s;
 	// An answer has come by a round trip and a tick; a node that left three asks unanswered is quiet (4 A: the asks at
 	// 0, A and 3 A), and no value is asked of it
@@ -63,31 +57,13 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	// through before it may take the coordinator's role (the verdict). An ask kept is kept three of them, whatever the
 	// timeout: a longer period only makes each thing that goes by it later
 	n.poll_s = { A, std::max(A, (F - c.tick_s) / 2) };
-	// The low watermark a node goes by: the coordinator hears a node once a round, decides once a poll period and tells
-	const double age = F / 2 + T + c.trip_s;
-	n.low_watermark_age_s = age;
-	// A step computed again: the tokens known, the steps go as a pipeline, a step on every stage
-	const double again = c.step_s;
-	n.recompute_step_s = again;
-	// A checkpoint's copies: a shard's node gives them one after another, behind the steps' values on its link up. One is completed once the low watermark is past it, the copies are given and stored, the
-	// coordinator has heard of them in a round and decided
-	const double busy = c.token_s > 0 ? std::min(0.99, c.step_up_bytes / (link * c.token_s)) : 0;
-	n.give_s = std::max(c.copies, 0) * device::wire_bytes(c.checkpoint_bytes) / link / (1 - busy);
-	const double stored = c.storage_mbs > 0 ? 2 * (double)c.checkpoint_bytes / (c.storage_mbs * 1e6) : 0;
-	n.complete_s = age + n.give_s + stored + F / 2 + T;
 	// The pause after a shard's last node is lost, from the fault to the next token: found (the timeout, half a round
 	// and half a poll period on average), its replacement's shard loaded (its weights pulled first where the
-	// replacement's storage does not hold them), the step the fault met computed through every stage, and before it
-	// the steps since the completed checkpoint again, as a pipeline
+	// replacement's storage does not hold them), the step the fault met computed through every stage; and before it, not
+	// said here, the request's steps so far replayed on that shard, of its logs
 	n.find_s = F + F / 4 + T / 2;
-	const int behind = steps(n.complete_s, c.token_s), E = chosen.checkpoint_every;
 	n.pause_least_s = n.find_s + c.load_s + c.G * c.step_s;
-	n.pause_most_s = E > 0 ? n.pause_least_s + (E - 1 + behind) * again : 0;
 	n.pull_s = c.pull_s;
-	// The interval at the least: a checkpoint's copies are given, and heard of, before the next is taken (closer, the
-	// coordinator goes on completing the one it is at, and those taken meanwhile are never completed). At the most: the steps it adds take no longer than the rest of the pause, so the pause is at
-	// most twice the least there can be
-	n.checkpoint_every = { (double)std::max(1, steps(F / 2 + n.give_s, c.token_s)), (double)std::max(1, steps(n.pause_least_s, again)) };
 	// A parity: every so many pieces as the protocol gives them (Timing::run). A run of fewer pieces than parity_from
 	// saves less than its parity costs, by the same reckoning: g p of the times one is lost, which takes a repair, against
 	// a piece more on the link
@@ -122,14 +98,6 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 		n.fails.push_back({ "poll_ms", std::format("a poll period of {:.0f} ms leaves fewer than two of them in the timeout a node listens through before it may take "
 							  "the coordinator's role ({:.0f} ms at most): several take it at once",
 							  T * 1e3, n.poll_s.most * 1e3) });
-	if (E > 0 && E < n.checkpoint_every.least)
-		n.costs.push_back({ "checkpoint_every", std::format("a checkpoint every {} steps is closer than the {:.0f} in which one is completed: those "
-								   "between are taken and never completed",
-								   E, n.checkpoint_every.least) });
-	else if (E > n.checkpoint_every.most)
-		n.costs.push_back({ "checkpoint_every", std::format("a checkpoint every {} steps is further apart than the {:.0f} whose steps take as long to "
-								   "compute again as the rest of the pause",
-								   E, n.checkpoint_every.most) });
 	return n;
 }
 
@@ -147,14 +115,10 @@ void Numbers::print(FILE *f, const Chosen &chosen) const
 	std::println(f, "numbers:   so a cut of {:.2f} s and a pause of {:.2f} s take no node as absent; loss alone takes a node alive as absent with "
 			"{:.1e} an ask of a round; the coordinator's polls take {:.1f}% of its device",
 		     outage_s, pause_s, absent_odds, polls_share * 100);
-	std::println(f, "numbers: poll_ms {:.0f}, of {:.0f} to {:.0f}; the low watermark {:.2f} s old at most", chosen.poll_s * 1e3, poll_s.least * 1e3,
-		     poll_s.most * 1e3, low_watermark_age_s);
-	std::println(f, "numbers: checkpoint_every {}, of {:.0f} to {:.0f} (its copies take a giver's link up {:.1f} s, it is completed within {:.1f} s; a "
-			"step computed again takes {:.2f} s)",
-		     chosen.checkpoint_every, checkpoint_every.least, checkpoint_every.most, give_s, complete_s, recompute_step_s);
-	std::println(f, "numbers:   so a shard lost is found in {:.2f} s on average, and the request pauses {:.1f} to {} s from the fault to its next "
-			"token, {:.1f} s more where the replacement's storage does not hold the shard",
-		     find_s, pause_least_s, pause_most_s > 0 ? std::format("{:.1f}", pause_most_s) : "its length", pull_s);
+	std::println(f, "numbers: poll_ms {:.0f}, of {:.0f} to {:.0f}", chosen.poll_s * 1e3, poll_s.least * 1e3, poll_s.most * 1e3);
+	std::println(f, "numbers:   so a shard lost is found in {:.2f} s on average, and the request pauses {:.1f} s at least from the fault to its next "
+			"token (and as long as its steps so far take to replay), {:.1f} s more where the replacement's storage does not hold the shard",
+		     find_s, pause_least_s, pull_s);
 	std::println(f, "numbers: a parity for every {} pieces at most, none worth it for a run of fewer than {:.1f}", run, parity_from);
 	for (const Out &o : fails)
 		std::println(f, "numbers: OUT of its range, and a premise of the rules fails: {}", o.why);

@@ -21,12 +21,11 @@
 namespace protocol {
 
 // What a lane's run needs, by its own place and the process's alone (needs), in the order it is asked for: the request
-// itself; else what its jobs for others are made of, the checkpoints of other shards it keeps, the KV cache it is to
-// take, each all-reduce of the step it computes, and of each of its next steps what the step begins with, the stage
+// itself; else what its jobs for others are made of, each all-reduce of the step it computes, and of each of its next steps what the step begins with, the stage
 // before's handoff and its rows; last, what its stage's log lacks of the steps a node of the stage says its own holds
 // (log: Lane::fill). A need says nothing of where what it lacks comes from, but that last: of its stage's nodes
 struct Need {
-	enum class Of : uint8_t { request, jobs, copies, kv_cache, round, value, log } of = Of::value;
+	enum class Of : uint8_t { request, jobs, round, value, log } of = Of::value;
 	int32_t step = NONE;	// round: the step
 	Round round;		// round: the all-reduce
 	Name name;		// value, log: the one name (what a step begins with, its rows; a value its log lacks)
@@ -58,7 +57,7 @@ struct Reading {
 		return h && h->told.admission == told->admission ? &h->rec : nullptr;
 	}
 	// ... whether it is to make one (none: it said nothing fresh of the lane; one not told of the lane's admission yet
-	// works from the attempt's start: the ask tells it)
+	// works from the request's start: the ask tells it)
 	const LaneRecord *made_by(const Evidence &ev, int32_t x, uint64_t now) const
 	{
 		return lane < 0 ? &at_start : ev.fresh_record(x, lane, told->admission, now);
@@ -77,8 +76,8 @@ struct Owner {
 	// ---- what it asks for
 	virtual bool asks() const { return true; }	// it lacks something still
 	// What it wants, as things are, said to `in` (Fetch::want; src: where a value comes from; heard: the nodes of which
-	// what is heard changed since it last said this; spoke: the endpoints heard since, Peers::spoke)
-	virtual void say_wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke) = 0;
+	// what is heard changed since it last said this)
+	virtual void say_wants(const Sources &src, const std::vector<Peers::Changed> &heard) = 0;
 	// since when no step of its runs, a value lacked holding it up from then (HoldsUp::stopped; 0: none does)
 	virtual uint64_t stopped_at() const { return 0; }
 	virtual bool takes(const Name &n) const = 0;	// a piece of n is its to take
@@ -92,9 +91,6 @@ struct Owner {
 	virtual bool in_log(const Name &) const { return false; }	// a log in its storage holds it, written or being written
 	// ---- what it needs, of a request's run (any other owner asks outright for what it lacks)
 	virtual std::vector<Need> needs(const Here &) const { return {}; }
-	// the name of a need that is its own to name, as things are: the KV cache it is to take, the checkpoint of another
-	// shard it is to have next (none: none now)
-	virtual std::optional<Name> named(const Need &, const Here &) const { return std::nullopt; }
 	// what a job of its, a value it is to make for who asked, is made of
 	virtual std::vector<Name> made_of(const Name &) const { return {}; }
 	virtual bool sliced(int, uint8_t, int32_t) const { return false; }	// an all-reduce of a stage, of a step: it goes in slices

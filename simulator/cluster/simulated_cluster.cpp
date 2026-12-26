@@ -369,12 +369,6 @@ void SimulatedCluster::corrupt(int n)
 	log("simulation: node " + std::to_string(n) + "'s KV caches corrupted");
 }
 
-void SimulatedCluster::mute(int n)
-{
-	nodes[(size_t)n].compute.mute = true;
-	log("simulation: node " + std::to_string(n) + "'s compute side gives no snapshot from now on");
-}
-
 void SimulatedCluster::hang(int n)
 {
 	nodes[(size_t)n].compute.hung = true;

@@ -65,7 +65,7 @@ TEST(log_holds_a_steps_values)
 	CHECK(logged_of(three, 7, g.recipe(r1, steps, 7, 7, {}, 2)) ==
 	      (std::vector<Name>{ handed_name(r1, 1, 2), sum_name(r1, 1, handoff_round, 2), sum_name(r1, 2, head_round, 2), handed_name(r1, 2, 2) }));
 	for (const Name &n : { request_name(r1), token_name(r1, 2), part_name(r1, 1, 0, 1), part_name(r1, 2, handoff_round, 1), slice_name(sum_name(r1, 0, 0, 1), 1),
-			       slice_name(part_name(r1, 1, handoff_round, 1), 1), snapshot_name(r1, 1, 1), handed_name(r1, 1, 1), sum_name(r1, 0, handoff_round, 1),
+			       slice_name(part_name(r1, 1, handoff_round, 1), 1), handed_name(r1, 1, 1), sum_name(r1, 0, handoff_round, 1),
 			       sum_name(r1, 1, 0, 1), rows_name(r1, 1, 1) })
 		CHECK(!logged(three, 1, n), n.str());
 }

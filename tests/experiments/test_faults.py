@@ -1,5 +1,5 @@
-"""A run's faults (experiments/run/faults.py): what --fault says, the router's lines for a cut
-(emulator/network.py), and the recomputations held against the faults before them.
+"""A run's faults (experiments/run/faults.py): what --fault says, and the router's lines for a cut
+(emulator/network.py).
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
@@ -53,66 +53,20 @@ class Parse(unittest.TestCase):
                          "  at 2.0 s (9.123 s in the logs): kill nodes 1-3")
         self.assertEqual(faults.line("heal", [0], cuts, 12, 19.1), "  at 12.0 s (19.100 s in the logs): heal 1,5")
 
-
-class Judged(unittest.TestCase):
-    """each recomputation with the last fault before it, as the simulation's oracle counts them"""
-    LINES = ["  every node ready after 4.0 s", "  at 2.0 s (6.0 s in the logs): kill nodes 1,5",
-             "  at 12.0 s (16.000 s in the logs): heal 1,5"]
-
-    @staticmethod
-    def attempt(t, k, node=8, start=2):
-        return f"    {t:.3f} node {node}: request 9/1: shard 1 stalled: attempt {k} from {start}\n"
-
-    def judge(self, *logs, lines=LINES):
-        rs = faults.recomputations(dict(enumerate(logs)), faults.happened(lines))
-        return [(r.attempt, r.fault, r.nth) for r in rs], faults.judged(rs)
-
     def test_happened(self):
         """the lines of the run, those before the logs' time had three places too"""
-        self.assertEqual(faults.happened(self.LINES), [(6.0, "kill nodes 1,5"), (16.0, "heal 1,5")])
-
-    def test_once(self):
-        rs, (lines, ok) = self.judge(self.attempt(12, 1) + self.attempt(20, 2))
-        self.assertEqual(rs, [(1, (6.0, "kill nodes 1,5"), 1), (2, (16.0, "heal 1,5"), 1)])
-        self.assertTrue(ok)
-        self.assertIn("each the first of its request since a fault", lines[0])
-
-    def test_twice(self):
-        rs, (lines, ok) = self.judge(self.attempt(12, 1) + self.attempt(14, 2))
-        self.assertEqual([n for _, _, n in rs], [1, 2])
-        self.assertFalse(ok)
-        self.assertIn("1 NOT the first", lines[0])
-
-    def test_no_fault(self):
-        self.assertFalse(self.judge(self.attempt(12, 1), lines=[])[1][1])
-        self.assertEqual(self.judge("", lines=[])[1], (["  recomputations by the fault before them: none"], True))
-
-    def test_taken_as_absent(self):
-        """a node the coordinator takes as absent is a fault from when it took it so, while it does; one another node
-        takes so is none"""
-        absent = "    14.000 node 8: takes node 3 as absent, for 0.500 s now\n"
-        twice = self.attempt(12, 1) + self.attempt(14.2, 2)
-        self.assertEqual(self.judge(twice + absent)[0][1], (2, (13.5, "node 8 takes node 3 as absent"), 1))
-        self.assertFalse(self.judge(twice + absent + "    14.100 node 8: hears node 3 again\n")[1][1])
-        self.assertFalse(self.judge(twice, absent.replace("node 8", "node 7"))[1][1])
-
-    def test_two_coordinators(self):
-        """the later's taking the role over, while both hold it; an attempt both begin is one"""
-        role = "    {} node {}: takes the coordinator's role over\n"
-        both = role.format("1.000", 8) + self.attempt(12, 1)
-        later = role.format("13.000", 7) + self.attempt(13.5, 1, node=7) + self.attempt(14, 2, node=7)
-        self.assertEqual(self.judge(both, later)[0], [(1, (6.0, "kill nodes 1,5"), 1),
-                                                      (2, (13.0, "node 7 takes the coordinator's role over"), 1)])
-        self.assertFalse(self.judge(both + "    13.100 node 8: steps down for 7\n", later)[1][1])
+        lines = ["  every node ready after 4.0 s", "  at 2.0 s (6.0 s in the logs): kill nodes 1,5",
+                 "  at 12.0 s (16.000 s in the logs): heal 1,5"]
+        self.assertEqual(faults.happened(lines), [(6.0, "kill nodes 1,5"), (16.0, "heal 1,5")])
 
 
 class LetGo(unittest.TestCase):
     def test_line(self):
         self.assertEqual(let_go({"after": 1.25, "nodes": 9, "held": []}),
                          (True, "  held of the requests 1.2 s after the last was done: nothing, by the 9 nodes asked"))
-        ok, line = let_go({"after": 12.0, "nodes": 9, "held": [[3, 1, 1, 4]]})
+        ok, line = let_go({"after": 12.0, "nodes": 9, "held": [[3, 1, 1]]})
         self.assertFalse(ok)
-        self.assertIn("node 3: 1 lanes not told, 1 KV caches, 4 checkpoints", line)
+        self.assertIn("node 3: 1 lanes not told, 1 KV caches", line)
 
     def test_in(self):
         self.assertEqual(let_go_in("numbers: failure_timeout_ms 4000, of 100 to 100 (...)\nnumbers:   so ...\n"

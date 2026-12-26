@@ -12,7 +12,7 @@ namespace {
 
 bool near(double a, double b, double within = 1e-6) { return std::fabs(a - b) <= within; }
 
-// 20 stages of 16 shards, a node a shard and one more, four copies of a checkpoint a giver, the study's link (a trip of 24 ms, 20 Mbit/s
+// 20 stages of 16 shards, a node a shard and one more, the study's link (a trip of 24 ms, 20 Mbit/s
 // up, a datagram in a thousand lost); a shard loads in 5.3 s (pulled first in 53.4 s),
 // a step of a token takes a stage 0.35 s
 Conditions study()
@@ -21,20 +21,15 @@ Conditions study()
 	c.N = 321;
 	c.G = 20;
 	c.P = 16;
-	c.copies = 4;
 	c.poll_s = 0.0001728;	// 432 bytes on 20 Mbit/s
-	c.storage_mbs = 100;
 	c.load_s = 5.3;
 	c.pull_s = 53.4;
 	c.step_s = 0.35;
-	c.token_s = 7.0;
-	c.checkpoint_bytes = 3000000;
-	c.step_up_bytes = 350000;
 	return c;
 }
 
-// a timeout of 4 s, a poll period of 1 s, a checkpoint every 16 steps
-const Chosen chosen{ 4, 1, 16 };
+// a timeout of 4 s, a poll period of 1 s
+const Chosen chosen{ 4, 1 };
 
 bool out(const std::vector<Numbers::Out> &v, const char *setting)
 {
@@ -96,53 +91,12 @@ TEST(numbers_timeout)
 	CHECK(!out(numbers(c, other).costs, "poll_ms") && numbers(c, other).fails.empty());
 }
 
-// how old the low watermark a node goes by is: half a timeout, a poll period and a trip
-TEST(numbers_low_watermark)
+// the pause a shard lost makes: found in 4 + 1 + 0.5 s; then the load, and the step the fault met through the 20 stages;
+// the weights pulled, as said
+TEST(numbers_pause)
 {
-	CHECK(near(numbers(study(), chosen).low_watermark_age_s, 3.024));
-	Chosen other = chosen;
-	other.timeout_s = 0.584;
-	other.poll_s = 0.146;
-	CHECK(near(numbers(study(), other).low_watermark_age_s, 0.462));
-}
-
-TEST(numbers_checkpoints)
-{
-	Conditions c = study();
-	Numbers n = numbers(c, chosen);
-	// the steps' values take 350 kB of the 17.5 MB the link carries a token: 2%. Four copies of 3 MB, each 4286016
-	// bytes on the link: 6.858 s, 6.998 s behind the steps' values; completed within the low watermark's age, the
-	// copies, their storing, a round and a poll period
-	CHECK(near(n.give_s, 4 * 1.7144064 / 0.98, 1e-9));
-	CHECK(near(n.complete_s, 3.024 + n.give_s + 0.06 + 2 + 1, 1e-9));
-	// a step again takes what one does on a stage. Found in 4 + 1 + 0.5 s; then the load and
-	// the step the fault met through the 20 stages: 5.5 + 5.3 + 7 = 17.8 s, 51 steps of 0.35 s. At the most the 15
-	// steps of an interval and the two tokens a checkpoint takes to complete before it; the weights pulled, as said
-	CHECK(near(n.recompute_step_s, 0.35) && near(n.find_s, 5.5));
-	CHECK(near(n.pause_least_s, 5.5 + 5.3 + 7, 1e-9) && near(n.pause_most_s, n.pause_least_s + 17 * 0.35, 1e-9));
-	CHECK(n.checkpoint_every.least == 2 && n.checkpoint_every.most == 51 && n.pull_s == 53.4);
-	// the verdict: further apart than the most; closer than one is completed in, with tokens of half a second
-	// (2 + 6.858 s: 18 tokens), which only costs; none at all is no interval to judge
-	Chosen other = chosen;
-	other.checkpoint_every = 60;
-	CHECK(out(numbers(c, other).costs, "checkpoint_every"));
-	c.token_s = 0.5;
-	c.step_s = 0.025;
-	c.step_up_bytes = 0;
-	other.checkpoint_every = 18;
-	n = numbers(c, other);
-	CHECK(n.checkpoint_every.least == 18 && n.fails.empty() && n.costs.empty());
-	other.checkpoint_every = 17;
-	CHECK(out(numbers(c, other).costs, "checkpoint_every") && numbers(c, other).fails.empty());
-	other.checkpoint_every = 0;
-	n = numbers(c, other);
-	CHECK(!out(n.fails, "checkpoint_every") && !out(n.costs, "checkpoint_every") && n.pause_most_s == 0);
-	// the steps' values fill the link: the copies take a hundred times as long
-	c.step_up_bytes = 1e9;
-	CHECK(near(numbers(c, chosen).give_s, 685.76256, 1e-6));
-	// no copies to give
-	c.copies = 0;
-	CHECK(numbers(c, chosen).give_s == 0);
+	const Numbers n = numbers(study(), chosen);
+	CHECK(near(n.find_s, 5.5) && near(n.pause_least_s, 5.5 + 5.3 + 7, 1e-9) && n.pull_s == 53.4);
 }
 
 TEST(numbers_parity)

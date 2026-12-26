@@ -18,7 +18,7 @@ void WeightsExchange::read(uint64_t now)
 	});
 }
 
-void WeightsExchange::say_wants(const Sources &src, const std::vector<Peers::Changed> &, const std::vector<int32_t> &)
+void WeightsExchange::say_wants(const Sources &src, const std::vector<Peers::Changed> &)
 {
 	std::vector<Want> ranges;
 	if (res.pulled) {

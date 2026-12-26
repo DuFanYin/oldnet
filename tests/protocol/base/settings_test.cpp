@@ -11,14 +11,14 @@ TEST(settings)
 	Settings s;
 	CHECK(set_setting(s, "tick_ms", "5") && s.tick_ms == 5);
 	CHECK(set_setting(s, "failure_timeout_ms", "1e4") && s.failure_timeout_ms == 1e4);
-	CHECK(set_setting(s, "checkpoint_every", "8") && s.checkpoint_every == 8);
-	CHECK(!set_setting(s, "checkpoint_every", "8.5") && !set_setting(s, "checkpoint_every", "eight") && s.checkpoint_every == 8);
+	CHECK(set_setting(s, "chunk_len", "8") && s.chunk_len == 8);
+	CHECK(!set_setting(s, "chunk_len", "8.5") && !set_setting(s, "chunk_len", "eight") && s.chunk_len == 8);
 	CHECK(!set_setting(s, "poll_ms", "") && !set_setting(s, "poll_ms", "5x") && s.poll_ms == 1000);
 	// the network's facts are no settings (device::NetworkSpec), nor are the old protocol's
 	CHECK(!set_setting(s, "datagram_max", "1200") && !set_setting(s, "link_up_mbit", "20") && !set_setting(s, "relay", "1"));
 	CHECK(!set_setting(s, "no_such", "1"));
-	for (const char *n : { "tick_ms", "poll_ms", "failure_timeout_ms", "ask_again_ms", "up_mbit", "loss", "chunk_len", "n_ctx", "checkpoint_every", "attempts_most", "order_asked", "requests_at_once", "requesters_heard", "range_kb",
-			       "checkpoint_copies", "asks_kept", "allreduce_slices", "parity", "asked_once", "last_window_once" })
+	for (const char *n : { "tick_ms", "poll_ms", "failure_timeout_ms", "ask_again_ms", "up_mbit", "loss", "chunk_len", "n_ctx", "order_asked", "requests_at_once", "requesters_heard", "range_kb",
+			       "asks_kept", "allreduce_slices", "parity", "asked_once", "last_window_once" })
 		CHECK(set_setting(s, n, "3"), n);
 }
 
@@ -44,25 +44,22 @@ TEST(derived_times)
 	CHECK(w.up_mbit == 100 && window_kb(w) == 2048 && trip_ms(w) == 40);	// 100 Mbit/s for 160 ms: 2000 KB
 }
 
-// the four parts a node is given of the settings: the group's terms with a request's and the link's profile, the
+// the parts a node is given of the settings: the group's terms with the link's profile, the
 // switches, the timetable. The numbers that go by a peer are of the condition of the link to it
 TEST(settings_parts)
 {
 	Settings s;
 	derive_times(s, device::NetworkSpec{});	// 20 Mbit/s up, a trip of 24 ms
 	s.requests_at_once = 0;
-	s.checkpoint_every = 7;
 	s.range_kb = 2;
 	s.asks_kept = 0;
 	const Terms t = terms_of(s, {});
 	CHECK(t.lanes == 1 && t.n_ctx == s.n_ctx && t.range_bytes == 2048 && t.order_asked == s.order_asked && t.requesters_heard == s.requesters_heard);
-	CHECK(t.request.checkpoint_every == 7 && t.attempts_most == -1);
 	CHECK(t.link.trip_ns == ms_ns(24) && t.link.up_mbit == 20);
-	// the two optimizations every node judges alike are the group's; the others a node's own
-	CHECK(t.allreduce_slices && t.checkpoint_copies);
+	// the optimization every node judges alike is the group's; the others a node's own
 	Settings whole = s;
-	whole.allreduce_slices = whole.checkpoint_copies = 0;
-	CHECK(!terms_of(whole, {}).allreduce_slices && !terms_of(whole, {}).checkpoint_copies);
+	whole.allreduce_slices = 0;
+	CHECK(t.allreduce_slices && !terms_of(whole, {}).allreduce_slices);
 	const Switches w = switches_of(s);
 	CHECK(!w.asks_kept && w.parity && w.asked_once && w.last_window_once);
 	const Timing times = timing_of(s);

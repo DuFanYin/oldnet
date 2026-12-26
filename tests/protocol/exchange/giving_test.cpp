@@ -35,7 +35,7 @@ struct Giver : Owner {
 	std::set<Name> to_make;
 	std::map<Name, Values::Bytes> made;
 	std::vector<Name> read;		// what it put to its storage, not come yet
-	void say_wants(const Sources &, const std::vector<Peers::Changed> &, const std::vector<int32_t> &) override {}
+	void say_wants(const Sources &, const std::vector<Peers::Changed> &) override {}
 	bool takes(const Name &) const override { return false; }
 	void put(const Name &, std::vector<char> &&) override {}
 	Reading reading() const override { return Reading{ -1, &no_told }; }

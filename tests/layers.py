@@ -41,6 +41,7 @@ MAY = {
     # takes and gives (exchange); where a node serves and the checkpoints it keeps (serving); the coordinator's judgements
     # and its role (coordinator); the requester; and over them all the node and what it holds at most (protocol/'s
     # own files). It takes of the device the network's facts (device/network.h): its datagram, the link's rate
+    # the values a node holds, takes and gives (exchange); where a node serves and the logs it keeps (serving);
     "protocol/base": ("device/network",),
     "protocol/io": PROTOCOL[:1],
     "protocol/transport": ("device/network",) + PROTOCOL[:2],
@@ -82,14 +83,14 @@ ORDER = {
     "model/costs": ("splits", "graph_sizes", "layer_costs"),
     # the protocol's parts: the layout, the names, a request's steps, an all-reduce's arithmetic, the settings, the
     # value graph; the datagram and the link up; what a node heard; the values a node holds, takes and gives; where a
-    # node is, the checkpoints and the logs it keeps; the coordinator's judgements and its role
+    # node is, and the logs it keeps; the coordinator's judgements and its role
     "protocol/base": ("layout", "names", "request_steps", "bytes", "reduce", "settings", "graph"),
     "protocol/transport": ("datagram", "pieces", "uplink"),
     "protocol/evidence": ("evidence", "roster", "vacancies", "peers", "sender"),
     "protocol/exchange": ("values", "reads", "fetch", "give", "owner", "sources", "giving", "asking"),
     "protocol/serving": ("residence", "checkpoints", "log", "run", "run_checkpoints", "run_exchange", "weights_exchange"),
     "protocol/serving": ("residence", "checkpoints", "log", "logs_exchange", "run", "run_checkpoints",
-                         "run_exchange", "weights_exchange"),
+    "protocol/serving": ("residence", "log", "headers", "logs_exchange", "run", "run_exchange", "weights_exchange"),
     "protocol/coordinator": ("rules", "coordinator"),
     "protocol/requester": ("requester",),
     # the node (its process and where its parts meet, what it holds at most; what it takes of others and gives

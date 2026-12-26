@@ -43,12 +43,11 @@ Target ask_target(const Evidence &ev, const std::vector<int32_t> &xs, int lane, 
 		  int32_t hint = -1)
 {
 	Classified c = ev.classified(
-		xs, lane, now, [&](int32_t x, const Entry &e) { return std::pair<int, int32_t>{ of(x, e).first == holder ? 1 : 0, of(x, e).second }; }, asked_last, turn, own);
+		xs, lane, now, [&](int32_t x, const Entry &e) { return of(x, e) == holder ? 1 : 0; }, asked_last, turn, own);
 	if (c.node >= 0)
 		return { c.node, holder };
 	c = ev.classified(
-		xs, lane, now, [&](int32_t x, const Entry &e) { return std::pair<int, int32_t>{ of(x, e).first == holder ? 0 : (int)of(x, e).first, of(x, e).second }; },
-		asked_last, turn, own, soon);
+		xs, lane, now, [&](int32_t x, const Entry &e) { return of(x, e) == holder ? 0 : (int)of(x, e); }, asked_last, turn, own, soon);
 	if (c.node >= 0)
 		return { c.node, (What)c.kind };
 	return { ev.next_in_turn(xs, now, turn, asked_last, hint), nothing };
@@ -245,7 +244,7 @@ TEST(evidence_lives)
 }
 
 // the node a value is asked of: one that answers and holds it by its record (here: cache 9 or more), else one that makes
-// it (cache 5 to 8, here of a greater rank the farther on); the node asked last as long as it is one of them, else the
+// it (cache 5 to 8); the node asked last as long as it is one of them, else the
 // asker's own (its counterpart by the layout) if it is among the best, else the one at its turn among them. With neither
 // known, the candidates each in the value's turn, whatever each said and whatever else each was asked; first the hint
 TEST(ask_target)
@@ -254,7 +253,7 @@ TEST(ask_target)
 	Evidence ev(times, link, 10, 1);
 	auto source_of = [](int32_t, const Entry &e) {
 		const int32_t c = cache_of(e);
-		return c >= 9 ? std::pair<What, int32_t>{ holder, 0 } : c >= 5 ? std::pair<What, int32_t>{ maker, c } : std::pair<What, int32_t>{ nothing, 0 };
+		return c >= 9 ? holder : c >= 5 ? maker : nothing;
 	};
 	auto target_at = [&](uint64_t t, const std::vector<int32_t> &xs, int32_t asked_last, uint32_t turn) {
 		return ask_target(ev, xs, 0, t, source_of, asked_last, turn);
@@ -267,7 +266,7 @@ TEST(ask_target)
 	answers(1, 2, now - 10);	// neither
 	ev.asking(2, now - T - 1);	// absent
 	answers(4, 6, now - 10);	// makes it
-	answers(5, 7, now - 10);	// makes it, farther on
+	answers(5, 7, now - 10);	// makes it
 	answers(6, 9, now - 300);	// holds it
 	answers(7, 9, now - 10);	// holds it
 	CHECK(ev.absent(2, now) && !ev.fresh(3, now) && !ev.absent(3, now));
@@ -284,17 +283,13 @@ TEST(ask_target)
 	// its own makes it only, or does not answer, or is none of the candidates: a holder, by the turn
 	CHECK(own_target(all, -1, 1, 4).node == 7 && own_target(all, -1, 0, 2).node == 6 && own_target(all, -1, 1, 99).node == 7);
 	CHECK(own_target(all, -1, 0, 3).node == 6 && own_target(no_holder, -1, 0, 3).node == 3);	// (not heard: before a maker, not a holder)
-	// no holder: the maker farthest on; the one asked last stays, though another is farther on
+	// no holder: a maker, by the turn; the one asked last stays, and the asker's own goes before the turn's
 	a = target(no_holder, -1, 0);
-	CHECK(a.node == 5 && a.as == maker && target(no_holder, -1, 1).node == 5 && target(no_holder, 4, 0).node == 4);
-	CHECK(own_target(no_holder, -1, 0, 4).node == 5);	// its own is of a lesser rank: not among the best
+	CHECK(a.node == 4 && a.as == maker && target(no_holder, -1, 1).node == 5 && target(no_holder, 4, 1).node == 4);
+	CHECK(own_target(no_holder, -1, 0, 5).node == 5);
 	// a holder that does not answer (quiet) is not asked for the value by what it said: another is, or a maker
 	ev.asking(6, now - 4 * A - 1);
 	CHECK(ev.fresh(6, now) && target(all, 6, 0).node == 7 && target({ 1, 4, 6 }, 6, 0).node == 4);
-	// asked about themselves (what each says may have changed), the time is the node's: of those it is time to ask, one
-	// never asked first, then the one asked longest ago; one that answered, a poll period after it was asked
-	CHECK(ev.next_due(neither, now, 0) == 3 && ev.next_due({ 1, 2 }, now, 0) == 2 && ev.next_due({ 1 }, now, 0) == -1 && ev.next_due({}, now, 0) == -1);
-	CHECK(ev.next_due({ 1 }, now - 11 + P, 0) == -1 && ev.next_due({ 1 }, now - 10 + P, 0) == 1);
 	// neither known: the value is asked of its candidates each in its turn, whatever each said: first of the one at the
 	// asker's turn, then each time of the one after the one it was asked of last. One taken as absent too (asking it is
 	// how it is heard again); a node asked last that is a candidate no more: from the asker's turn again
@@ -327,7 +322,7 @@ TEST(ask_target_maker_soon)
 	Evidence ev(times, link, 10, 1);
 	auto source_of = [](int32_t, const Entry &e) {
 		const int32_t c = cache_of(e);
-		return std::pair<What, int32_t>{ c >= 9 ? holder : c >= 7 ? soon : c >= 5 ? maker : nothing, 0 };
+		return c >= 9 ? holder : c >= 7 ? soon : c >= 5 ? maker : nothing;
 	};
 	auto target = [&](const std::vector<int32_t> &xs, int32_t asked_last, uint32_t turn, int32_t own) {
 		return ask_target(ev, xs, 0, now, source_of, asked_last, turn, own);
@@ -356,7 +351,7 @@ TEST(ask_target_own_by_the_layout)
 	Evidence ev(times, link, 10, 1);
 	auto source_of = [](int32_t, const Entry &e) {
 		const int32_t c = cache_of(e);
-		return std::pair<What, int32_t>{ c >= 9 ? holder : c >= 7 ? soon : c >= 5 ? maker : nothing, 0 };
+		return c >= 9 ? holder : c >= 7 ? soon : c >= 5 ? maker : nothing;
 	};
 	auto target = [&](uint64_t t, int32_t asked_last, int32_t own) { return ask_target(ev, { 1, 2, 3 }, 0, t, source_of, asked_last, 0, own); };
 	ev.asking(1, now - 10);
@@ -395,7 +390,7 @@ TEST(ask_target_own_by_the_layout)
 TEST(ask_target_reaches_every_candidate)
 {
 	Evidence ev(times, link, 10, 1);
-	auto none = [](int32_t, const Entry &) { return std::pair<What, int32_t>{ nothing, 0 }; };
+	auto none = [](int32_t, const Entry &) { return nothing; };
 	std::vector<int32_t> asked;
 	for (uint64_t now = 1000; now < 1000 + 6 * A; now += A) {
 		const int32_t x = ask_target(ev, { 1, 2, 3 }, 0, now, none, asked.empty() ? -1 : asked.back(), 0).node;
@@ -425,7 +420,7 @@ TEST(evidence_lanes)
 	CHECK(ev.heard(from(1, 3000, 2900, 4), any_time));	// of lane 0 alone
 	CHECK(ev.fresh_said(1, 0, 3000)->rec.cache == 4 && ev.fresh_said(1, 1, 3000)->rec.cache == 7);
 	CHECK(ev.fresh(1, 5000) && ev.fresh_said(1, 0, 5000) && !ev.fresh_said(1, 1, 5000));
-	auto holds = [](int32_t, const Entry &) { return std::pair<What, int32_t>{ holder, 0 }; };
+	auto holds = [](int32_t, const Entry &) { return holder; };
 	ev.asking(2, 500);	// absent from 4501 on
 	// of lane 0 node 1 holds the value; of lane 1 what it said is too old to go by: the one asked longest ago
 	CHECK(ask_target(ev, { 1, 2 }, 0, 5000, holds, -1, 0).node == 1 && ask_target(ev, { 1, 2 }, 1, 4500, holds, -1, 1).node == 2);

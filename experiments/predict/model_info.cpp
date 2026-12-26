@@ -19,7 +19,7 @@
 //                                                   the model on that layout as the simulator takes it (simulate
 //                                                   --profile): by stage what a step of one token reads of its
 //                                                   weights and its all-reduces; what a stage hands on, the handoff, the head,
-//                                                   a checkpoint by stage, a shard's load and its bytes, the tables' rows. Its
+//                                                   a shard's load and its bytes, the tables' rows. Its
 //                                                   profile takes what is measured too: what a step's ops take beyond the
 //                                                   reading, each token more of it and what comes after what it hands on
 //                                                   (stage_ops_ms, stage_token_ms, stage_tail_ms: pad-bench);
@@ -115,8 +115,7 @@ static double token_ms(const Hparams &hp, const ModelBudget &b, int P, const Spe
 // reckons it: by stage, a step of one token's time, its memory reading what a token reads of it but its rows of the head, which
 // every node computes apart (head_ms), and the all-reduces it waits at (StagePlan::allreduces: their own bytes and those
 // added, a token); what a stage hands on (with several nodes a layer, but the handoff's sum), a partial sum of the
-// handoff, the head's input; by stage, a checkpoint's bytes whatever its positions (the recurrent layers' state, the PLE
-// history, the head) and those each position adds (KvCache::saved_bytes); a shard's load from the device's storage and
+// handoff, the head's input; a shard's load from the device's storage and
 // its bytes there (what a node pulls of the nodes that hold it), the heaviest stage's weights; the tables a stage reads
 // as a storage holds them, pulled alike, the most of a stage's; the tables' rows a token. The process's memory is not
 // modelled: a run of it watches none
@@ -131,20 +130,12 @@ static void sim_profile(const GgufModel &g, const Hparams &hp, const ModelBudget
 	std::string ms;
 	double most = 0;
 	uint64_t held = 0, tables = 0;
-	std::string fixed, position;
 	for (const NodeBudget &n : b.node) {
 		const double t = read_ms(v, n.stage.read - c.head_rows.read);
 		ms += std::format("{}{:.3f}", ms.empty() ? "" : ",", t);
 		most = std::max(most, t);
 		for (const AllreduceSpec &a : stage_plan(hp, l.P, b.splits, n.first, n.last, true).allreduces)
 			std::println("allreduce {} {} {}", n.g, a.own * sizeof(float), a.added * sizeof(float));
-		Model m;
-		m.describe(g, ShardSpec{ n.first, n.last, 0, 0, l.P, 0, b.splits });
-		KvCache kv;
-		kv.init(m, nullptr, n_ctx);
-		const size_t none = kv.saved_bytes(0);
-		fixed += std::format("{}{}", fixed.empty() ? "" : ",", none);
-		position += std::format("{}{}", position.empty() ? "" : ",", (kv.saved_bytes(n_ctx) - none) / (size_t)n_ctx);
 		held = std::max(held, n.stage.held);
 		tables = std::max(tables, n.stage.tables);
 	}
@@ -153,7 +144,6 @@ static void sim_profile(const GgufModel &g, const Hparams &hp, const ModelBudget
 	std::println("head_ms {:.3f}", read_ms(v, c.head_rows.read));
 	std::println("hidden_bytes {}\nhanded_bytes {}\npartial_bytes {}\nhead_in_bytes {}\nvocab {}", c.hand_token, c.hand_token,
 		     c.handoff_token, c.embd_token, hp.n_vocab);
-	std::println("checkpoint_bytes {}\ncheckpoint_position_bytes {}", fixed, position);
 	std::println("shard_mb {:.3f}\ntables_mb {:.3f}", held / 1e6, tables / 1e6);
 	// a token's rows of each table, a read a row (the PLE table's ple_heads), and the tokens before a step's its PLE rows are of
 	std::println("rows_embd 1\nrow_embd_bytes {}\nrows_ple {}\nrow_ple_bytes {}\nrows_history {}", c.rows_raw_embd,
@@ -161,7 +151,7 @@ static void sim_profile(const GgufModel &g, const Hparams &hp, const ModelBudget
 }
 
 // one line a stage of a layout's budget: G P g first last, then in bytes its weights, the routed experts of them,
-// KV cache, values kept, in flight, graphs, network, checkpoints, what it makes for others and what waits for its link
+// KV cache, values kept, in flight, graphs, network, what it makes for others and what waits for its link
 // up, the tables that grow with the nodes, what it pulls into its storage, scratch, fixed, page tables, the load's
 // buffers, fixed loading, the page tables loading, running, loading, peak, what a token reads, the tables stored
 static void stage_lines(const ModelBudget &b, int G, int P)
@@ -170,7 +160,7 @@ static void stage_lines(const ModelBudget &b, int G, int P)
 		const uint64_t load_pages = n.loading() - n.stage.held - n.stage.load_bytes() - n.network - n.tables - n.pulled - fixed_loading;
 		std::print("stage {} {} {} {} {}", G, P, n.g, n.first, n.last);
 		for (uint64_t x : { n.stage.held, n.stage.experts, n.stage.kv_cache, n.values_kept, n.values_in_flight, n.graphs,
-				    n.network, n.checkpoints, n.serving, n.tables, n.pulled, n.stage.scratch, fixed_running, n.pages(), n.stage.load_bytes(),
+				    n.network, n.serving, n.tables, n.pulled, n.stage.scratch, fixed_running, n.pages(), n.stage.load_bytes(),
 				    fixed_loading, load_pages, n.running(), n.loading(), n.peak(), n.stage.read, n.stage.tables })
 			std::print(" {}", x);
 		std::println();

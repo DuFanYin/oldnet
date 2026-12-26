@@ -45,8 +45,6 @@ namespace {
 const int table_stores[] = { 3, 5, 8 };
 const int table_copies[] = { 2, 3, 4, 5 };	// the tables' nodes: S k + 1, k copies of the model and the client's node
 const double table_fractions[] = { 0.25, 0.50, 0.75 };
-const double checkpoint_mb = 0.5;	// the most a checkpoint of a shard was (docs/results/runtime-240-nodes.md)
-const double link_down_mbit = 100;	// the compute node's link down (what it fetches comes in on it)
 
 using Poly = std::vector<double>;	// coefficients of x^0 .. x^k
 
@@ -139,24 +137,6 @@ int most_killed(int N, int c, double odds, int S)
 		(odds_completed(N, c, mid, S) >= odds ? lo : hi) = mid;
 	}
 	return lo;
-}
-
-// the fewest and most nodes a shard's checkpoint is sent to at the start: those off the shard that store it, the nodes of
-// the other homes of its block
-std::pair<int, int> checkpoint_receivers(int N, int c, int S)
-{
-	const std::vector<int> r = home_counts(N, S), starts = block_starts(S, c);
-	int lo = N, hi = 0;
-	for (size_t b = 0; b + 1 < starts.size(); b++) {
-		int all = 0;
-		for (int h = starts[b]; h < starts[b + 1]; h++)
-			all += r[h];
-		for (int q = starts[b]; q < starts[b + 1]; q++) {
-			lo = std::min(lo, all - r[q]);
-			hi = std::max(hi, all - r[q]);
-		}
-	}
-	return { lo, hi };
 }
 
 // ---------------------------------------------------------------- what a kill set leaves
@@ -289,7 +269,7 @@ void tables(int S)
 	std::string head;
 	for (double f : table_fractions)
 		head += std::format("{}{:>8.0f}%", head.empty() ? "" : " ", f * 100);
-	std::println(" c     N  {}   for 99%  for 90%  1 - (S+1)/N   a checkpoint sent to (MB, s on one link)", head);
+	std::println(" c     N  {}   for 99%  for 90%  1 - (S+1)/N", head);
 	for (int c : table_stores) {
 		for (int k : table_copies) {
 			const int N = S * k + 1;
@@ -298,10 +278,8 @@ void tables(int S)
 				cells += std::format("{}{:>8.4f}%", cells.empty() ? "" : " ",
 						     100 * odds_completed(N, c, (int)std::nearbyint(f * N), S));
 			const double s99 = (double)most_killed(N, c, 0.99, S) / N, s90 = (double)most_killed(N, c, 0.9, S) / N;
-			const auto [lo, hi] = checkpoint_receivers(N, c, S);
-			const double mb = hi * checkpoint_mb;
-			std::println("{:>2} {:>5}  {}   {:>6.1f}%  {:>6.1f}%  {:>9.1f}%   {}-{} nodes ({:.1f} MB, {:.2f} s)", c, N,
-				     cells, s99 * 100, s90 * 100, (1 - (double)nodes_needed(S) / N) * 100, lo, hi, mb, mb * 8 / link_down_mbit);
+			std::println("{:>2} {:>5}  {}   {:>6.1f}%  {:>6.1f}%  {:>9.1f}%", c, N,
+				     cells, s99 * 100, s90 * 100, (1 - (double)nodes_needed(S) / N) * 100);
 		}
 		std::println("");
 	}

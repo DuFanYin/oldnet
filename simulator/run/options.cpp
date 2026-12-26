@@ -107,7 +107,6 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 			}
 			c = { in, out, ps };
 		}
-		else if (a == "--tiny-kv-caches") o.config.model.tiny = true;
 		else if (a == "--cold") o.config.model.warm = false;
 		else if (a == "--slow") o.slow.push_back((int)num());
 		// the run

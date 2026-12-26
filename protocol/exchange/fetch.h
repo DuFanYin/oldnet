@@ -45,7 +45,6 @@ enum class Maker : uint8_t { no, unheard, later, soon };
 struct Asked {
 	int32_t to = -1;	// the node it asks
 	uint64_t lacked_since = 0;	// when it began to lack it
-	uint64_t lacked_stamp = 0;	// ... the node's last stamp then: what a node says after it heard a later one, it says after the name was lacked
 	uint64_t probed_at = 0;	// ... last looked for it of other candidates, the ask waiting at a node that is to make it
 	int32_t looked = -1;	// ... the last of them, of those asked in the value's turn
 	// A node that holds the value by what came of it, whatever its record says: a piece of the value, or its word that it
@@ -83,7 +82,7 @@ struct Asked {
 		uint32_t serial;	// the node's serial then
 		bool answers;		// it answers, and says of the lane (Evidence::answering_on)
 		bool silent;		// it does not, and is not quiet
-		std::pair<int, int32_t> gives;	// Sources::gives
+		bool gives;		// it holds it (Sources::holds)
 		Maker maker;		// Sources::maker
 	};
 	std::vector<int32_t> xs;	// its candidates, as it was last looked at
@@ -127,23 +126,14 @@ struct Fetch {
 	Fetch &operator=(Fetch &&) = default;
 	bool notes;
 	std::vector<Name> noted;
-	// ... and of which names the ask began (Asked::lacked_since: Asking::ask) or is no more, whole or wanted no more
-	std::vector<Name> lacked;
-	void begins_lacking(Asked &a, const Name &n, uint64_t now, uint64_t stamp)
-	{
-		a.lacked_since = now;
-		a.lacked_stamp = stamp;
-		if (notes)
-			lacked.push_back(n);
-	}
 	// What is wanted: so many groups, so many places in one; at a place; at a group's places one after another, and
-	// nothing else there (whether it is other than it was). Then said, once all of it is: a name wanted at no place any
+	// nothing else there. Then said, once all of it is: a name wanted at no place any
 	// more is asked no more, and its pieces go; one wanted anew is to be asked now, and so is one whose value came whole
 	// and that is wanted still
 	void groups_are(size_t n);
 	void places_are(size_t group, size_t n);
-	bool want(size_t group, size_t at, const std::optional<Want> &w);
-	bool want(size_t group, const std::vector<Want> &ws);
+	void want(size_t group, size_t at, const std::optional<Want> &w);
+	void want(size_t group, const std::vector<Want> &ws);
 	void said();
 	void say(const std::vector<Want> &ws)	// ... all of it, of one group
 	{
@@ -220,15 +210,6 @@ public:
 		if (first && notes)
 			noted.push_back(n);
 		return it->second;
-	}
-	template <class Gone> void comes_no_more(Gone &&gone)	// of the names `gone` says
-	{
-		std::erase_if(coming, [&](const auto &kv) {
-			const bool goes = gone(kv);
-			if (goes && notes)
-				noted.push_back(kv.first);
-			return goes;
-		});
 	}
 	// a piece of a value it asked for, come of node `of` in that life of its: false, not one, or it came before; whole: the value, once every piece came.
 	// A parity (Piece::parity) is the one piece missing of its run, as if that piece came; with none missing it is

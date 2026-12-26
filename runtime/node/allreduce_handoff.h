@@ -2,7 +2,7 @@
 // waits, and the loop's, which gives it what came (RealCompute::allreduce_in): the sum or the partial sums, which end the
 // wait, and slices of the partial sums to add meanwhile, the step waiting on. Only what is for the wait under way is
 // taken: what comes before it begins, for another KV cache, step or all-reduce, or after it ended, goes. An op asked
-// after the step that leaves it (a forget, a restore, a load: cut) ends the wait with nothing. It has no lock of its
+// after the step that leaves it (a forget, a load: cut) ends the wait with nothing. It has no lock of its
 // own: the request's, which keeps its ops and what was cut, keeps this too.
 #pragma once
 #include <condition_variable>

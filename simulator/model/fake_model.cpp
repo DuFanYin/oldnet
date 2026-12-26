@@ -11,7 +11,7 @@
 namespace simulator {
 
 // A model's profile on a layout (model-info --sim-profile): "key value" lines of FakeModel's fields, # comments; a
-// step's times and a checkpoint's bytes lists, by stage; "stages N", then "allreduce G OWN ADDED" for each all-reduce a
+// step's times lists, by stage; "stages N", then "allreduce G OWN ADDED" for each all-reduce a
 // step of stage G waits at, in order (bytes a token)
 void read_profile(FakeModel &m, const std::string &path)
 {
@@ -20,8 +20,7 @@ void read_profile(FakeModel &m, const std::string &path)
 		throw std::invalid_argument(std::format("--profile {}: cannot read it", path));
 	const std::map<std::string, double *> reals = { { "step_ms", &m.step_ms }, { "head_ms", &m.head_ms },
 		{ "shard_mb", &m.shard_mb }, { "tables_mb", &m.tables_mb }, { "mem_base", &m.mem_base }, { "mem_tok_kb", &m.mem_tok_kb },
-		{ "graph_mb", &m.graph_mb }, { "kv_cache_kb", &m.kv_cache_kb }, { "kv_cache_mb", &m.kv_cache_mb },
-		{ "kv_cache_attn_mb", &m.kv_cache_attn_mb }, { "kv_cache_pos", &m.kv_cache_pos },
+		{ "graph_mb", &m.graph_mb }, { "kv_cache_kb", &m.kv_cache_kb },
 		{ "row_embd_bytes", &m.row_embd_bytes }, { "row_ple_bytes", &m.row_ple_bytes } };
 	const std::map<std::string, size_t *> sizes = { { "hidden_bytes", &m.hidden_bytes }, { "handed_bytes", &m.handed_bytes },
 		{ "partial_bytes", &m.partial_bytes }, { "own_bytes", &m.own_bytes }, { "head_in_bytes", &m.head_in_bytes },
@@ -30,8 +29,6 @@ void read_profile(FakeModel &m, const std::string &path)
 	const std::map<std::string, std::vector<double> *> times = { { "stage_ms", &m.stage_ms },
 		{ "stage_ops_ms", &m.stage_ops_ms }, { "stage_token_ms", &m.stage_token_ms },
 		{ "stage_tail_ms", &m.stage_tail_ms } };	// by stage
-	const std::map<std::string, std::vector<size_t> *> lists = { { "checkpoint_bytes", &m.checkpoint_bytes },
-		{ "checkpoint_position_bytes", &m.checkpoint_position_bytes } };	// by stage
 	const std::map<std::string, int *> ints = { { "allreduces", &m.allreduces }, { "vocab", &m.vocab },
 		{ "rows_embd", &m.rows_embd }, { "rows_ple", &m.rows_ple }, { "rows_history", &m.rows_history } };
 	std::string line;
@@ -51,18 +48,12 @@ void read_profile(FakeModel &m, const std::string &path)
 				m.stage_allreduces[(size_t)g].push_back({ (size_t)atoll(v[1].c_str()), (size_t)atoll(v[2].c_str()) });
 		} else if (ok && key == "stages")
 			m.stage_allreduces.assign((size_t)std::max(0, atoi(v[0].c_str())), {});
-		else if (ok && (times.count(key) || lists.count(key))) {
-			if (times.count(key))
-				times.at(key)->clear();
-			else
-				lists.at(key)->clear();
+		else if (ok && times.count(key)) {
+			times.at(key)->clear();
 			std::istringstream vs(v[0]);
 			for (std::string x; std::getline(vs, x, ',');) {
 				ok = ok && !x.empty();
-				if (times.count(key))
-					times.at(key)->push_back(atof(x.c_str()));
-				else
-					lists.at(key)->push_back((size_t)atoll(x.c_str()));
+				times.at(key)->push_back(atof(x.c_str()));
 			}
 		} else if (ok && reals.count(key))
 			*reals.at(key) = atof(v[0].c_str());

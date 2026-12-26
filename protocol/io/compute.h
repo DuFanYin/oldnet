@@ -88,8 +88,8 @@ struct AllreduceInput {
 // Its answers come later, as calls into the protocol, each with the load epoch and (for a run) the run's number and the
 // state version it was asked in; the protocol drops those of an older load epoch or KV cache version, or of a run over, so the
 // compute side may answer late, or answer work that has been replaced. Between load() and the
-// loaded() of its load epoch the protocol asks for no step, snapshot or restore. When the compute side
-// cannot do what it was asked (the blob it is given is not a KV cache of its shard, a step fails), it
+// loaded() of its load epoch the protocol asks for no step. When the compute side
+// cannot do what it was asked (a step fails), it
 // says so with Node::kv_cache_lost: the protocol takes it that the run's KV cache is gone.
 struct ComputeSide {
 	virtual ~ComputeSide() = default;
@@ -109,15 +109,12 @@ struct ComputeSide {
 	// What the protocol has of the all-reduce the step waits at (AllreduceInput); what is not of that run's KV cache
 	// version, step and all-reduce, or comes once the step has what ends its wait, is dropped
 	virtual void allreduce_in(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, AllreduceInput &&in) = 0;
-	// A run's work is of two owners, as its answers' tickets say: of its KV cache (a step, an all-reduce's input, a
-	// snapshot, a restore), or of the run alone (the head's rows, of no KV cache). Its KV cache goes, and what was asked
+	// A run's work is of two owners, as its answers' tickets say: of its KV cache (a step, an all-reduce's
+	// input), or of the run alone (the head's rows, of no KV cache). Its KV cache goes, and what was asked
 	// of it with it, answered no more; the head's rows asked before are made and answered all the same
 	virtual void drop_kv_cache(uint32_t run_no) = 0;
 	// ... the run is over: all that was asked of it goes
 	virtual void run_over(uint32_t run_no) = 0;
-	virtual void snapshot(const RunId &run, uint32_t kv_cache_version) = 0;	// asked between steps; then Node::snapshot_ready
-	// a KV cache put in place, of n_past positions: the one before goes, and its step being computed with it
-	virtual void restore(const RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) = 0;
 	// load shard, which this node's storage holds, as load epoch `load_epoch`: every KV cache goes, and all that was
 	// asked before, the head's rows too (they are of the weights loaded then), answered no more; then Node::loaded,
 	// once: done, or failed (the storage does not hold the shard after all, or its read failed: it is pulled again)
@@ -145,13 +142,12 @@ struct Ticket {
 
 // the compute side answers: one of a node's inputs (Node::input)
 struct Computed {
-	enum class What : uint8_t { partial, sum, hidden, done, head, kv_cache_lost, snapshot, loaded } what = What::done;
+	enum class What : uint8_t { partial, sum, hidden, done, head, kv_cache_lost, loaded } what = What::done;
 	Ticket of;
 	uint32_t allreduce = 0;		// partial, sum
-	std::vector<char> bytes;	// a partial sum; a sum; what the stage hands on; the head's best; a snapshot
+	std::vector<char> bytes;	// a partial sum; a sum; what the stage hands on; the head's best
 	size_t own = 0;			// partial: how many of its bytes are its own, not added
 	StepResult result;		// done
-	int32_t n_past = 0;		// snapshot: the positions it is of
 	bool ok = true;			// loaded
 
 	static Computed partial(const Ticket &of, uint32_t allreduce, std::vector<char> &&bytes, size_t own = 0)
@@ -185,12 +181,6 @@ struct Computed {
 		return c;
 	}
 	static Computed kv_cache_lost(const Ticket &of) { return Computed{ What::kv_cache_lost, of }; }
-	static Computed snapshot(const Ticket &of, int32_t n_past, std::vector<char> &&blob)
-	{
-		Computed c{ What::snapshot, of };
-		c.n_past = n_past, c.bytes = std::move(blob);
-		return c;
-	}
 	static Computed loaded(uint32_t load_epoch, bool ok)
 	{
 		Computed c{ What::loaded, Ticket{ load_epoch } };

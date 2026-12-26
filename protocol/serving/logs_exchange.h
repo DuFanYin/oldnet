@@ -68,7 +68,7 @@ struct LogsExchange final : Owner {
 	static uint64_t read_most(const Terms &t) { return 2 * Reads::two * (t.range_bytes + value_held); }
 
 	bool asks() const override { return false; }
-	void say_wants(const Sources &, const std::vector<Peers::Changed> &, const std::vector<int32_t> &) override {}
+	void say_wants(const Sources &, const std::vector<Peers::Changed> &) override {}
 	bool takes(const Name &) const override { return false; }
 	void put(const Name &, std::vector<char> &&) override {}
 };

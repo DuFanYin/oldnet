@@ -67,7 +67,6 @@ inline int free_port()
 
 inline double since(uint64_t t0) { return (device::device_ns() - t0) / 1e9; }
 
-// the storage's checkpoints (disk_storage.h): written by a thread of their own, read from memory until then
 // a run's directory, gone with the test (declared before the stores in it)
 struct RunDir {
 	std::string d;

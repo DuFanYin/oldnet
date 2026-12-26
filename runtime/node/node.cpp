@@ -45,8 +45,8 @@ namespace {
 // A request that has not gone on for a second, once a second: where the node is and what it waits for (Node::waits), as
 // the simulation tells of a node left behind.
 struct StallReport {
-	struct At {			// of a lane: its run and attempt, its KV cache and step
-		uint32_t run = 0, attempt = 0;
+	struct At {			// of a lane: its run, its KV cache and step
+		uint32_t run = 0;
 		int32_t cache = NONE, step = NONE;
 		bool operator==(const At &) const = default;
 	};
@@ -56,7 +56,7 @@ struct StallReport {
 	{
 		for (int k = 0; k < protocol.lanes(); k++) {
 			const LaneRecord &r = protocol.record(k);
-			const At at{ protocol.run_no(k), r.attempt.number, r.cache, r.step };
+			const At at{ protocol.run_no(k), r.cache, r.step };
 			auto &[was, since] = seen[k];
 			if (at != was || at.run == 0 || protocol.role()) {
 				was = at;
@@ -68,8 +68,7 @@ struct StallReport {
 };
 
 // Whom the coordinator takes as absent, looked at once a second: a line as it does (for how long already) and as the node
-// is heard again. What it decides goes by them, so a run's report holds its recomputations against them
-// (experiments/run/faults.py)
+// is heard again. What it decides goes by them
 struct AbsentReport {
 	std::set<int> told;
 
@@ -133,10 +132,10 @@ std::string budget_line(const planning::NodeBudget &n, const planning::Budget &b
 {
 	auto mib = [](uint64_t x) { return x / 1048576.0; };
 	const std::string s = std::format("budget of stage {} (layers {}-{}): weights {:.2f}, KV cache {:.2f}, values kept {:.2f}, in flight {:.2f}, graphs {:.2f}, "
-		 "network {:.2f}, checkpoints {:.2f}, serving {:.2f}, pulled {:.2f}, scratch {:.2f}, fixed {:.2f}, page tables {:.2f}: running {:.2f}; "
+		 "network {:.2f}, serving {:.2f}, pulled {:.2f}, scratch {:.2f}, fixed {:.2f}, page tables {:.2f}: running {:.2f}; "
 		 "loading {:.2f} (load buffers {:.2f}); peak {:.2f} MiB",
 		 n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_caches), mib(n.values_kept), mib(n.values_in_flight),
-		 mib(n.graphs), mib(n.network), mib(n.checkpoints), mib(n.serving), mib(n.pulled), mib(n.stage.scratch), mib(planning::fixed_running), mib(n.pages()),
+		 mib(n.graphs), mib(n.network), mib(n.serving), mib(n.pulled), mib(n.stage.scratch), mib(planning::fixed_running), mib(n.pages()),
 		 mib(n.running()), mib(n.loading()), mib(n.stage.load_bytes()), mib(n.peak()));
 	if (!b.memory)
 		return s + " (the plan says no memory: nothing refused)";
@@ -188,7 +187,7 @@ try {
 	// does goes, the protocol last
 	Loop loop;
 	HostDevice dev(loop, plan.dev.core, plan.dev.storage);
-	DiskStorage disk(plan.dir, id, plan.layout.stores[id], plan.layout.tables_held(id), dev.shared, checkpoints_unwritten_max(plan.set.requests_at_once, plan.layout.store, budget.checkpoint_most));
+	DiskStorage disk(plan.dir, id, plan.layout.stores[id], plan.layout.tables_held(id), dev.shared);
 	loop.log_slow("", [](const std::string &s) { log_own(s); });
 	RealCompute cmp(plan, id, loop, dev, disk);
 	Endpoint::At at{ id, "", 0 };
@@ -197,15 +196,11 @@ try {
 	Endpoint net(plan, at, loop, dev, budget.udp);
 	Node node(plan.layout, plan.shape, plan.set, id, net.way_out(), cmp, disk);
 	cmp.start(node);
-	disk.start({ [&dev, &node](const CheckpointId &c, bool ok, std::vector<char> &&data) {
-			    dev.post([&node, c, ok, data = std::move(data)]() mutable { node.input(device_ns(), Stored::checkpoint_read(c, ok, std::move(data))); });
+	disk.start({ [&dev, &node](const protocol::Name &range, bool ok, std::vector<char> &&data) {
+			    dev.post([&node, range, ok, data = std::move(data)]() mutable {
+				    node.input(device_ns(), Stored::range_read(range, ok, std::move(data)));
+			    });
 		    },
-		     [&dev, &node](const CheckpointId &c) { dev.post([&node, c] { node.input(device_ns(), Stored::checkpoint_written(c)); }); },
-		     [&dev, &node](const protocol::Name &range, bool ok, std::vector<char> &&data) {
-			     dev.post([&node, range, ok, data = std::move(data)]() mutable {
-				     node.input(device_ns(), Stored::range_read(range, ok, std::move(data)));
-			     });
-		     },
 		     [&dev, &node](const protocol::Name &range) { dev.post([&node, range] { node.input(device_ns(), Stored::range_written(range)); }); },
 		     [&cmp](int g, int T, const std::vector<int32_t> &tokens, std::vector<char> &out, uint64_t &rows) {
 			     return cmp.read_rows(g, T, tokens, out, rows);
@@ -248,9 +243,9 @@ try {
 	size_t logged = 0;
 	for (const StoredLog &l : disk.logs_held())
 		logged += l.names.size();
-	log_own(std::format("incarnation {}, {} checkpoints and {} logs ({} values) in storage", disk.incarnation, disk.held.size(), disk.logs_held().size(), logged));
+	log_own(std::format("incarnation {}, {} logs ({} values) in storage", disk.incarnation, disk.logs_held().size(), logged));
 	// its life: the incarnation, and a draw of the system's entropy that no other process has
-	node.start(device_ns(), protocol::Life{ disk.incarnation, std::random_device{}() }, disk.shards(), disk.tables(), disk.held);
+	node.start(device_ns(), protocol::Life{ disk.incarnation, std::random_device{}() }, disk.shards(), disk.tables());
 	uint64_t last_counts = device_ns(), last_stalls = device_ns();
 	bool counts_asked = false;	// experiments.run asks for them before it ends the run
 	int ended_by = 0;

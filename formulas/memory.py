@@ -3,9 +3,9 @@
 The items are the planning's (planning/budget.h; the protocol's own by Node::held_most, each by who holds it): the
 weights, the KV cache, the requests' values (whole, of the steps protocol/serving/run.h, steps_held_most, names: the one
 computed and the next, one its storage has not written, those the log is filled with; the request and its tokens), what
-of a step comes in pieces, the graphs, the network, the checkpoints in memory (L (C + 3) B), what a node makes and reads
-for others and what waits for its link up, its tables that grow with the nodes, the ranges it pulls into its storage,
-the scratch, the rest of the process, the page tables. Here, the plan's numbers of the profile's layout: a node of the
+of a step comes in pieces, the graphs, the network, what a node makes and reads for others and what waits for its
+link up, its tables that grow with the nodes, the ranges it pulls into its storage, the scratch, the rest of the
+process, the page tables. Here, the plan's numbers of the profile's layout: a node of the
 heaviest stage.
 """
 
@@ -24,7 +24,6 @@ def main():
     h = facts.plan().heaviest()
     facts.say("values_mib", f"{h['kept'] + h['flight']:.2f}", "the requests' values, whole and in pieces")
     facts.say("pulled_mib", f"{h['pulled']:.2f}", "the ranges pulled into the storage, on their way and to be written")
-    facts.say("checkpoints_mib", f"{h['checkpoints']:.2f}", "the checkpoints in memory")
     facts.say(
         "serving_mib", f"{h['serving']:.2f}", "what a node makes and reads for others and what waits for its link up"
     )

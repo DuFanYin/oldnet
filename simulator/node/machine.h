@@ -66,7 +66,6 @@ struct Machine {
 	device::StorageQueue storage;
 	uint64_t storage_free = 0;
 	uint64_t storage_ask(device::StorageTier tier, std::function<uint64_t()> start, std::function<void()> done);
-	void storage_raise(uint64_t id, device::StorageTier tier) { storage.raise(id, tier); }
 	void storage_cancel(uint64_t id);
 	void storage_lost();
 

@@ -614,55 +614,12 @@ bool check_split_layerwise(const CheckOptions &o)
 	return ok;
 }
 
-// Every byte of a state's tensors, the cells it has not used too
-static std::vector<char> all_bytes(const KvCache &s)
-{
-	std::vector<char> out;
-	auto add = [&](const ggml_tensor *t) {
-		if (!t)
-			return;
-		const size_t at = out.size();
-		out.resize(at + ggml_nbytes(t));
-		ggml_backend_tensor_get(t, out.data() + at, 0, ggml_nbytes(t));
-	};
-	for (const auto *vec : { &s.conv, &s.ssm, &s.k, &s.v, &s.idx_raw, &s.idx_pool })
-		for (const ggml_tensor *t : *vec)
-			add(t);
-	add(s.ple_hist);
-	return out;
-}
-
-// A state saved and taken on by a new one, as a node does with a save or a snapshot: the new one must
-// be the old one byte for byte, and save the same bytes again. The old one goes, and the graphs its
-// Runner kept of it with it.
-static void reload(std::unique_ptr<KvCache> &kv, const Model &m, ggml_backend_t be, int n_ctx)
-{
-	std::vector<char> blob, again;
-	kv->save(blob);
-	if (KvCache::n_past_of(blob.data(), blob.size()) != kv->n_past)
-		throw std::logic_error(std::format("reload: a save says it is at {}, the state is at {}",
-		                                   KvCache::n_past_of(blob.data(), blob.size()), kv->n_past));
-	auto fresh = std::make_unique<KvCache>();
-	fresh->init(m, be, n_ctx);
-	if (!fresh->fits(blob.data(), blob.size()) || fresh->fits(blob.data(), blob.size() - 1))
-		throw std::logic_error(std::format("reload: a save of {} bytes at {} does not fit as it should",
-		                                   blob.size(), kv->n_past));
-	fresh->load(blob.data(), blob.size());
-	fresh->save(again);
-	if (again != blob || fresh->n_past != kv->n_past || fresh->tokens != kv->tokens ||
-	    all_bytes(*fresh) != all_bytes(*kv))
-		throw std::logic_error(std::format("reload: the state taken on from a save of {} bytes at {} is not the one saved",
-		                                   blob.size(), kv->n_past));
-	kv = std::move(fresh);
-}
-
 // What the nodes of a run must give (runtime/): every layer split over P nodes as P threads of
 // this process, each request's prompt cut into steps as the protocol cuts it (RequestSteps:
 // ubatches of 512, chunks of at most C tokens), then n generated greedily. With several
 // requests they are computed at once: each node is one Runner, which one request's
 // step at a time holds, and a step gives it up while it waits for the others' partial sums at an all-reduce (as a
-// node's compute side does), so the requests' steps interleave at every all-reduce. With reload, after
-// every step each node's state is saved and taken on by a new one (reload above). With yield, a step also
+// node's compute side does), so the requests' steps interleave at every all-reduce. With yield, a step also
 // lets its node go mid-graph after every o.yield ops (CpuTurn), on a backend of its own.
 bool gen_split(const CheckOptions &o)
 {
@@ -759,11 +716,6 @@ bool gen_split(const CheckOptions &o)
 					});
 				for (auto &t : rk)
 					t.join();
-				if (o.reload)
-					for (int k = 0; k < P; k++) {
-						std::lock_guard<std::mutex> g(cpu[k]);
-						reload(kv[k], *sg.m[k], sg.be[k], n_ctx);
-					}
 				if (final)
 					for (int k = 0; k < P; k++) {
 						std::lock_guard<std::mutex> g(cpu[k]);

@@ -3,8 +3,7 @@ numbers the write-up cites, a line each: "key value  # what it is". From the rep
 build made (build/):
 
   python3 -m formulas.<section>          survival, token_time, after_loss, memory, link, absence, log, replay,
-                                         shard_lost, recovery, requests_at_once, ideal_time, chosen, churn,
-                                         checkpoint_size
+                                         shard_lost, recovery, requests_at_once, ideal_time, chosen, churn
   python3 -m formulas.drafts.<draft>     roster: a draft, checked against no run
 
 Each fact comes from where it is kept (facts.py): the layout's profile and the model's data (simulator/profiles/),

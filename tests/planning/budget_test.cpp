@@ -25,7 +25,7 @@ ModelData data_of(const Settings &set)
 // two budgets alike: the division and every stage's items
 bool alike(const Budget &a, const Budget &b)
 {
-	bool same = a.first == b.first && a.table_stages == b.table_stages && a.checkpoint_most == b.checkpoint_most && a.node.size() == b.node.size() &&
+	bool same = a.first == b.first && a.table_stages == b.table_stages && a.node.size() == b.node.size() &&
 		    a.udp.in == b.udp.in && a.udp.out == b.udp.out;
 	for (size_t i = 0; same && i < a.node.size(); i++)
 		same = a.node[i].first == b.node[i].first && a.node[i].last == b.node[i].last && a.node[i].running() == b.node[i].running() &&
@@ -112,23 +112,5 @@ TEST(layout_budget_storage)
 	dev.storage.gb = (double)s.all() * 0.999 / 1e9;
 	const Budget out = layout_budget(m, l, net, set, UINT64_MAX, dev);
 	CHECK(!out.fits() && out.refusal().find("storage") != std::string::npos && out.stored.all() == s.all());
-}
-
-// the copies of a checkpoint a giver gives: the storages that hold its shard and are not on it, shared among its nodes
-TEST(copies_a_giver)
-{
-	// a node a shard and one more, each storing its home alone: the one more holds the role, and takes none but its
-	// home's, which that shard's one node gives
-	CHECK(copies_a_giver(block_layout(2, 2, 5, 1)) == 1);
-	// two nodes a shard and none more, each storing its home alone: the last holds the role, and its home's other node
-	// gives it a copy
-	CHECK(copies_a_giver(block_layout(2, 2, 8, 1)) == 1);
-	// 20 stages of 16 shards in blocks of five, a node a shard and one more: the four other storages of a block, and in
-	// the first block the one more
-	CHECK(copies_a_giver(block_layout(20, 16, 321, 5)) == 5);
-	// three stages of three shards in blocks of three, 22 nodes: the blocks' shards are stored by nine, seven and six
-	// nodes; a shard of the first has three nodes on it (six copies, two each), one of the second two (the last node,
-	// whose home is shard 3, holds the role: five copies, three a giver at the most), one of the third two (four copies)
-	CHECK(copies_a_giver(block_layout(3, 3, 22, 3)) == 3);
 }
 

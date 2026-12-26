@@ -22,7 +22,6 @@ bool Lane::tell(const Told &t)
 		return false;
 	if (run) {
 		host.cmp.run_over(run->id.no);
-		run->cps.drop(host.store);
 		// The request's logs are dropped once a lane is told it is over, or a run of it ends holding every token.
 		// Neither comes to a node that never holds the last token (a stage before the last) and hears of the lane's
 		// next admission before the request's end: the next admission overwrites what the lane was told, its end
@@ -33,12 +32,10 @@ bool Lane::tell(const Told &t)
 	run.reset();
 	rec = LaneRecord{};
 	if (told.live()) {
-		terms = host.terms.request;
 		const RunId id{ ++host.run_counter, run_turn(told.admission.epoch, k), told.request() };
-		run.emplace(id, k, told.admission, told.attempt, ++host.version_counter);
+		run.emplace(id, ++host.version_counter);
 	} else if (told.done)
 		host.logs.over(told.request(), host.store);
-	host.checkpoints_found.told(k, told, run ? &run->cps : nullptr, host.store);
 	return true;
 }
 
@@ -48,50 +45,37 @@ bool Lane::over() const
 	return (told.done && told.request() == run->id.request) || (run->req && run->tokens_to >= run->steps.L());
 }
 
-// a lane's next action, as if its request were alone
-bool Lane::next(const Outside &o, std::optional<Name> &rows_lacked)
+// a lane's next action, as if its request were alone (its node on a shard, with the weights loaded)
+bool Lane::next(std::optional<Name> &rows_lacked)
 {
-	if (take_kv_cache(o))				// TakeStart, CatchUp
+	if (run->kv.cache == NONE) {			// the empty KV cache: the compute side begins at position 0
+		run->kv.cache = EMPTY;
 		return true;
-	if (run->work.kv.cache == NONE)
-		return false;
+	}
 	if (read_log())					// Replay
 		return true;
 	if (resume_step())				// the all-reduce a step waits at
 		return true;
-	if (save(o))					// Save
-		return true;
 	return compute_step(rows_lacked);		// MakePart, Finish
 }
 
+// What it says of the lane: the request and the tokens it has; and of its work, its KV cache, the step it computes, and how
+// far its stage's log is put. By these alone a step's value is held by the record (Graph::holds): it is in that log, or is
+// of the step it computes
 LaneRecord Lane::record() const
 {
+	LaneRecord r;
 	if (!run)
-		return {};
-	LaneRecord r = work_record();
+		return r;
+	const KvCache &kv = run->kv;
 	r.tokens = run->tokens_to;
 	r.prompt = run->req.has_value();
-	told_stored(r);
-	r.packed = packed();
-	return r;
-}
-
-// What the record says of its work in the lane: the attempt, its KV cache, the step it computes, how far its stage's log
-// is put, and what it made with the KV caches it let go of. By these alone a step's value is held by the record
-// (Graph::holds): each is in one of its logs, or is of the step it computes
-LaneRecord Lane::work_record() const
-{
-	LaneRecord r;
-	const Work &w = run->work;
-	r.attempt = w.attempt;
-	r.cache = w.kv.cache;
-	r.since = w.kv.since;
+	r.cache = kv.cache;
 	r.log_to = log_to();
-	r.made = w.made;
-	if (w.kv.step) {
-		r.step = w.kv.step->i;
-		r.round = w.kv.step->round;
-		r.handed = w.kv.step->handed;
+	if (kv.step) {
+		r.step = kv.step->i;
+		r.round = kv.step->round;
+		r.handed = kv.step->handed;
 	}
 	return r;
 }
@@ -103,7 +87,7 @@ std::vector<Need> Lane::needs(const Outside &o) const
 	using Of = Need::Of;
 	std::vector<Need> out;
 	const Run &run = *this->run;
-	const Work &work = run.work;
+	const KvCache &kv = run.kv;
 	auto group = [&](Of of) -> Need & {
 		out.emplace_back().of = of;
 		return out.back();
@@ -119,7 +103,6 @@ std::vector<Need> Lane::needs(const Outside &o) const
 		return out;
 	}
 	group(Of::jobs);	// what it was asked to make: what it is made of
-	group(Of::copies);	// the checkpoints of other shards it keeps
 	// last, whatever else it needs or waits for: what its stage's log lacks (FillLog). It holds nothing up
 	const auto filling = [&] {
 		for (const Name &n : fill(o)) {
@@ -133,8 +116,7 @@ std::vector<Need> Lane::needs(const Outside &o) const
 		return out;
 	}
 	const int g = stage();
-	group(Of::kv_cache);	// TakeStart, CatchUp
-	if (work.kv.cache == NONE) {
+	if (kv.cache == NONE) {
 		filling();
 		return out;
 	}
@@ -142,16 +124,16 @@ std::vector<Need> Lane::needs(const Outside &o) const
 	// given once it is made, and the handoff of the stage before was on its way before the step began. The step is
 	// stopped for the one it waits at; the others hold nothing up yet. However far the others are past the step: what
 	// a step takes is in the logs of the nodes that made or took it, and is asked of them
-	if (work.kv.step)
-		for (const Round &a : work.kv.step->recipe.rounds)
-			round(work.kv.step->i, a, work.kv.step->waiting == (int)a.round ? HoldsUp::stopped : HoldsUp::not_yet);
+	if (kv.step)
+		for (const Round &a : kv.step->recipe.rounds)
+			round(kv.step->i, a, kv.step->waiting == (int)a.round ? HoldsUp::stopped : HoldsUp::not_yet);
 	// what its next steps take of the stage before: what each begins with, the handoff that stage ends it with, its
 	// rows. With no step computed, it is stopped for what the next one begins with
-	for (int32_t i = work.kv.cache + 1; i <= work.kv.cache + steps_asked_ahead && i < run.steps.L(); i++) {
-		if (work.kv.step && work.kv.step->i >= i)
+	for (int32_t i = kv.cache + 1; i <= kv.cache + steps_asked_ahead && i < run.steps.L(); i++) {
+		if (kv.step && kv.step->i >= i)
 			continue;
 		const Recipe r = recipe(i);
-		const HoldsUp begins = !work.kv.step && i == work.kv.cache + 1 ? HoldsUp::stopped : HoldsUp::not_yet;
+		const HoldsUp begins = !kv.step && i == kv.cache + 1 ? HoldsUp::stopped : HoldsUp::not_yet;
 		if (r.input) {
 			Need &v = group(Of::value);
 			v.name = *r.input;
@@ -182,7 +164,7 @@ bool taken_alike(const Name &n, int g) { return n.kind == Kind::sum || (n.kind =
 
 bool Lane::of_log(const Name &n) const
 {
-	const int32_t q = host.res.shard, c = run->work.kv.cache;
+	const int32_t q = host.res.shard, c = run->kv.cache;
 	if (q < 0 || c == NONE || n.step <= c || n.step > c + steps_asked_ahead)
 		return false;
 	const bool takes = n.kind == Kind::rows || taken_alike(n, stage());
@@ -224,7 +206,7 @@ std::vector<Name> Lane::fill(const Outside &o) const
 	std::vector<Name> out;
 	if (!on_shard(o) || !run->req || o.log_heard < 0)
 		return out;
-	const int32_t q = host.res.shard, cache = run->work.kv.cache;
+	const int32_t q = host.res.shard, cache = run->kv.cache;
 	// the steps its own next steps ask for (needs): none while it computes none
 	const int32_t asked_to = host.res.loaded == q && cache != NONE ? cache + steps_asked_ahead : EMPTY;
 	const int32_t from = run->filled.stage == stage() ? run->filled.from : 0;
@@ -246,7 +228,7 @@ void Lane::fill_on(const Outside &o)
 	Run::Filled &f = run->filled;
 	if (f.stage != stage())
 		f = Run::Filled{ stage(), 0 };
-	const int32_t cache = run->work.kv.cache;
+	const int32_t cache = run->kv.cache;
 	if (cache != NONE && o.log_heard <= cache + steps_asked_ahead)
 		return;
 	const auto written = [&](const Name &n) {
@@ -267,7 +249,7 @@ std::vector<Name> Lane::log_reads() const
 		if (of_log(n) && !held(n) && !host.logs.reads(n))
 			out.push_back(n);
 	};
-	for (int32_t i = run->work.kv.cache + 1; i <= run->work.kv.cache + steps_asked_ahead && i < run->steps.L(); i++) {
+	for (int32_t i = run->kv.cache + 1; i <= run->kv.cache + steps_asked_ahead && i < run->steps.L(); i++) {
 		const Recipe r = recipe(i);
 		for (const std::optional<Name> &n : { r.input, r.rows })
 			if (n)
@@ -283,7 +265,7 @@ std::vector<Name> Lane::log_reads() const
 // another node comes to the lane too as it is read (Node::input)
 bool Lane::read_log()
 {
-	KvCache &kv = run->work.kv;
+	KvCache &kv = run->kv;
 	if (kv.log_read == kv.cache) {
 		if (host.verify && !log_reads().empty()) {
 			host.net.log(std::format("node {}: lane {}: a value of its log was to be read", host.id, k));
@@ -298,34 +280,11 @@ bool Lane::read_log()
 	return !reads.empty();
 }
 
-// Follow: told of a later attempt, it works in that one, from nothing. Whether it did: then what was coming of a step's
-// value is of the attempt before, which is for who takes the values to see to
-bool Lane::follow()
-{
-	Work &work = run->work;
-	if (work.attempt >= told.attempt)
-		return false;
-	host.cmp.drop_kv_cache(run->id.no);
-	work = Work(told.attempt, ++host.version_counter);
-	// each value after the start is made again: a step's. The request, its tokens and its snapshots are the same bytes
-	// in every attempt, and stay
-	run->values.drop([](const Name &, const Values::Held &h) { return h.kept == Values::Kept::step; });
-	return true;
-}
-
-// Its KV cache goes (it leaves the shard, takes the coordinator's role, follows an attempt, or the compute side lost
-// it). What it made with it stays, in its log of the stage (the spec's Assign leaves a node its values:
-// ValuesFollowing), and from here its record tells it apart (LaneRecord::made): the latest first, made_most at most
+// Its KV cache goes (it leaves the shard, takes the coordinator's role, or the compute side lost it). What it made with it stays, in its log of the stage
 void Lane::drop_kv_cache()
 {
-	Work &work = run->work;
-	if (work.kv.cache != NONE && work.kv.cache > work.kv.since) {
-		made_then(work.made, Made{ host.res.shard, work.kv.since, work.kv.cache });
-		if (work.made.size() > made_most)
-			work.made.resize(made_most);
-	}
 	host.cmp.drop_kv_cache(run->id.no);
-	work.kv = KvCache(++host.version_counter);
+	run->kv = KvCache(++host.version_counter);
 }
 
 // ---- its values (Values: what it holds whole)
@@ -342,7 +301,7 @@ Name Lane::name_held(const Name &n) const
 
 const std::vector<char> *Lane::held(const Name &n) const
 {
-	return run ? run->holding(n).get(name_held(n)) : nullptr;
+	return run ? run->values.get(name_held(n)) : nullptr;
 }
 
 AllreduceBytes Lane::round_bytes(int sg, uint8_t j, int32_t i) const
@@ -362,8 +321,7 @@ Recipe Lane::recipe(int32_t i) const
 }
 
 // A value of the lane's request comes to be held: made, or taken of another whole. The request and a token are read
-// as they come; a snapshot is the run's, kept while it is for something (snapshot_needed: asked for by no one yet); any
-// other is a step's, and is noted as put (Run::step_values_put)
+// as they come; any other is a step's, and is noted as put (Run::step_values_put)
 void Lane::put(const Name &n, std::vector<char> &&bytes)
 {
 	Run &run = *this->run;
@@ -387,9 +345,6 @@ void Lane::put(const Name &n, std::vector<char> &&bytes)
 		run.values.put(token_name(told.request(), n.step), std::move(bytes), Values::Kept::run);
 		while (run.req && run.tokens.count(run.tokens_to))
 			run.tokens_to++;
-		return;
-	case Kind::snapshot:
-		run.snapshots.put(n, std::move(bytes), Values::Kept::asked);
 		return;
 	case Kind::handed:	// the step's tokens first: how many, then each (they are read wherever it is used)
 		if (bytes.size() < 4 || int_at(bytes, 0) < 0 || (size_t)int_at(bytes, 0) > (bytes.size() - 4) / 4)
@@ -473,15 +428,13 @@ bool Lane::rows_tokens(int g, int32_t i, std::vector<int32_t> &out, std::vector<
 	return ok;
 }
 
-// Retains: a step's value goes from its memory once no step to come takes or makes it (memory_goes); a snapshot it
-// holds whole, once it is for nothing (snapshot_needed: by its state as it is, so each time); and of its checkpoints in
-// the storage, those before the completed one, but the attempt's start
+// Retains: a step's value goes from its memory once no step to come takes or makes it (memory_goes)
 void Lane::retain(const Outside &o)
 {
 	Values &values = run->values;
 	// a step's: whether one goes follows from these and from which values are held, so they are gone through when one
 	// of those is other than the last time
-	const auto by = [&] { return Run::Retained{ host.res.shard, run->work.kv.cache, values.count(), o.asked_changed }; };
+	const auto by = [&] { return Run::Retained{ host.res.shard, run->kv.cache, values.count(), o.asked_changed }; };
 	const auto step_goes = [&](const Name &n, const Values::Held &h) { return memory_goes(o, n, h); };
 	if (run->retained != by())
 		values.drop(step_goes);
@@ -490,8 +443,6 @@ void Lane::retain(const Outside &o)
 		std::abort();
 	}
 	run->retained = by();
-	run->snapshots.drop([&](const Name &n, const Values::Held &h) { return !snapshot_needed(o, n, h); });
-	run->cps.keep(told.completed, told.attempt.start, host.store);
 }
 
 bool Lane::memory_goes(const Outside &o, const Name &n, const Values::Held &h) const
@@ -501,13 +452,13 @@ bool Lane::memory_goes(const Outside &o, const Name &n, const Values::Held &h) c
 	// what a part of the head it is to make for one that asked is made of, which it took of that one, until it is made
 	if (n.kind == Kind::handed && n.at == host.graph.LAST() && std::find(o.heads_asked.begin(), o.heads_asked.end(), n.step) != o.heads_asked.end())
 		return false;
-	return !host.graph.kept(n, host.res.shard, run->work.kv.cache, [&](const Name &m) { return held(m) != nullptr; });
+	return !host.graph.kept(n, host.res.shard, run->kv.cache, [&](const Name &m) { return held(m) != nullptr; });
 }
 
 // (the compute side answers by an input of its own: no stop goes by between two settlings unseen)
 void Lane::note_stopped(uint64_t now)
 {
-	KvCache &kv = run->work.kv;
+	KvCache &kv = run->kv;
 	if (kv.step && kv.step->running)
 		kv.stopped_at = 0;
 	else if (kv.stopped_at == 0)
@@ -517,8 +468,6 @@ void Lane::note_stopped(uint64_t now)
 const std::vector<Name> &Lane::take_held_changed()
 {
 	run->held_changed = run->values.changed();
-	for (const Name &n : run->snapshots.changed())
-		run->held_changed.push_back(n);
 	return run->held_changed;
 }
 
@@ -529,7 +478,7 @@ bool Lane::has_input(int32_t i, const Recipe &r, StepJob &job) const
 	const Run &run = *this->run;
 	const int g = stage();
 	job.run = run.id;
-	job.kv_cache_version = run.work.kv.version;
+	job.kv_cache_version = run.kv.version;
 	job.step = i;
 	job.pos = run.steps.pos(i);
 	job.T = run.steps.T(i);
@@ -578,10 +527,10 @@ bool Lane::has_input(int32_t i, const Recipe &r, StepJob &job) const
 // storage). Where they come from is not the run's to say: tables that came into the storage since are read there
 bool Lane::compute_step(std::optional<Name> &rows_lacked)
 {
-	Work &work = run->work;
-	if (work.kv.step || work.kv.snapshotting || host.res.loaded != host.res.shard || host.res.loading >= 0)
+	KvCache &kv = run->kv;
+	if (kv.step || host.res.loaded != host.res.shard || host.res.loading >= 0)
 		return false;
-	const int32_t i = work.kv.cache + 1;
+	const int32_t i = kv.cache + 1;
 	if (i >= run->steps.L())
 		return false;
 	StepJob job;
@@ -593,15 +542,15 @@ bool Lane::compute_step(std::optional<Name> &rows_lacked)
 	}
 	// its storage is behind: the step begins once what the steps before it gave is written but for the last one's
 	if (steps_unwritten(i) >= steps_unwritten_most) {
-		if (work.kv.held_back != i)
+		if (kv.held_back != i)
 			host.steps_held_back++;
-		work.kv.held_back = i;
+		kv.held_back = i;
 		return false;
 	}
-	work.kv.held_back = NONE;
-	work.kv.step.emplace();
-	work.kv.step->i = i;
-	work.kv.step->recipe = std::move(r);
+	kv.held_back = NONE;
+	kv.step.emplace();
+	kv.step->i = i;
+	kv.step->recipe = std::move(r);
 	host.cmp.compute(std::move(job));
 	return true;
 }
@@ -614,11 +563,11 @@ bool Lane::compute_step(std::optional<Name> &rows_lacked)
 // step takes stays held as long as it is for (Graph::kept), so each time is the work of what came
 bool Lane::resume_step()
 {
-	Work &work = run->work;
+	KvCache &kv = run->kv;
 	const RequestId &request = told.request();
-	if (!work.kv.step || work.kv.step->running || work.kv.step->waiting < 0)
+	if (!kv.step || kv.step->running || kv.step->waiting < 0)
 		return false;
-	Step &s = *work.kv.step;
+	Step &s = *kv.step;
 	const uint8_t j = (uint8_t)s.waiting;
 	const Recipe &r = s.recipe;
 	const auto at = std::find_if(r.rounds.begin(), r.rounds.end(), [&](const Round &x) { return x.round == j; });
@@ -628,7 +577,7 @@ bool Lane::resume_step()
 	if (const std::vector<char> *b = held(a.sum)) {
 		s.running = true;
 		s.waiting = -1;
-		host.cmp.allreduce_in(run->id.no, work.kv.version, s.i, j, AllreduceInput::of_sum(std::vector<char>(*b)));
+		host.cmp.allreduce_in(run->id.no, kv.version, s.i, j, AllreduceInput::of_sum(std::vector<char>(*b)));
 		return true;
 	}
 	if (sliced(a.stage, j, s.i))
@@ -654,7 +603,7 @@ bool Lane::resume_step()
 		parts.push_back(*held(p));
 	s.running = true;
 	s.waiting = -1;
-	host.cmp.allreduce_in(run->id.no, work.kv.version, s.i, j, AllreduceInput::of_partials(std::move(parts)));
+	host.cmp.allreduce_in(run->id.no, kv.version, s.i, j, AllreduceInput::of_partials(std::move(parts)));
 	return true;
 }
 
@@ -663,7 +612,7 @@ bool Lane::resume_step()
 void Lane::partial_out(int32_t step, uint32_t j, std::vector<char> &&partial)
 {
 	const RequestId &request = told.request();
-	Step &s = *run->work.kv.step;
+	Step &s = *run->kv.step;
 	if (j == handoff_round && stage() > 0 && partial.empty()) {	// the step waits for the stage before's handoff
 		s.waits_at((int)j);
 	} else if (j == handoff_round) {				// its own part of the handoff: the step goes on
@@ -681,7 +630,7 @@ void Lane::partial_out(int32_t step, uint32_t j, std::vector<char> &&partial)
 void Lane::sum_out(int32_t step, uint32_t j, std::vector<char> &&sum)
 {
 	const Name n = sum_name(told.request(), host.graph.added_stage(stage(), (uint8_t)j), (uint8_t)j, step);
-	if (std::optional<Step> &s = run->work.kv.step; s && s->i == step && s->slicing == (int)j) {	// the sum's slice of its rank
+	if (std::optional<Step> &s = run->kv.step; s && s->i == step && s->slicing == (int)j) {	// the sum's slice of its rank
 		s->slicing = -1;
 		put(slice_name(n, host.layout.rank(host.res.shard)), std::move(sum));
 	} else
@@ -703,14 +652,14 @@ void Lane::hidden_out(int32_t step, std::vector<char> &&hidden)
 		put_int(b, tok);
 	b.insert(b.end(), hidden.begin(), hidden.end());
 	put(handed_name(request, stage(), step), std::move(b));
-	if (std::optional<Step> &s = run->work.kv.step; s && s->i == step)
+	if (std::optional<Step> &s = run->kv.step; s && s->i == step)
 		s->handed = true;
 }
 
 void Lane::done(int32_t step, StepResult &&result)
 {
-	run->work.kv.cache = step;
-	run->work.kv.step.reset();
+	run->kv.cache = step;
+	run->kv.step.reset();
 	if (result.has_token && result.token != no_token) {
 		std::vector<char> b;
 		put_int(b, result.token);
@@ -753,8 +702,7 @@ std::optional<std::vector<char>> Lane::slice_held(const Name &n) const
 // else slice r of every shard's part given to the compute side, whose sum's slice it gives back (sum_out)
 bool Lane::resume_sliced(const Round &a)
 {
-	Work &work = run->work;
-	Step &s = *work.kv.step;
+	Step &s = *run->kv.step;
 	while ((int)s.held_slices < host.layout.P && held(slice_name(a.sum, (int)s.held_slices)))
 		s.held_slices++;
 	if ((int)s.held_slices == host.layout.P) {
@@ -774,7 +722,7 @@ bool Lane::resume_sliced(const Round &a)
 	for (const Name &p : a.parts)
 		parts.push_back(*slice_held(slice_name(p, r)));
 	s.slicing = a.round;
-	host.cmp.allreduce_in(run->id.no, work.kv.version, s.i, a.round, AllreduceInput::of_slice((uint32_t)r, std::move(parts)));
+	host.cmp.allreduce_in(run->id.no, run->kv.version, s.i, a.round, AllreduceInput::of_slice((uint32_t)r, std::move(parts)));
 	return true;
 }
 

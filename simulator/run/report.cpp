@@ -14,9 +14,6 @@ PartCounts part_counts(const SimulatedCluster &sim)
 {
 	PartCounts p;
 	for (const SimulatedNode &nd : sim.nodes) {
-		p.checkpoints_lost += nd.store.counts.checkpoints_lost;
-		p.checkpoints_refused += nd.store.counts.checkpoints_refused;
-		p.read_back_ns += nd.store.counts.read_back_ns;
 		p.incarnations_learnt += nd.store.counts.incarnations_learnt;
 		p.storage_waited_ns += nd.machine.storage_waited_ns;
 		p.rows_remote += nd.compute.counts.rows_remote;
@@ -47,7 +44,7 @@ void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &
 	if (p.checkpoints_lost || p.checkpoints_refused || p.read_back_ns)
 		storage = std::format(" checkpoints_lost={} checkpoints_refused={} read_back_s={:.3f}", p.checkpoints_lost,
 				      p.checkpoints_refused, p.read_back_ns / 1e9);
-		       { "needless", std::to_string(r.recomputations) },	// (every one: what a request takes is in the logs)
+		       { "forgotten_answers", std::to_string(p.forgotten_answers) } };
 	// what else came up: said only when there was any
 	if (r.steps_held_back) {
 		out.emplace_back("steps_held_back", std::to_string(r.steps_held_back));

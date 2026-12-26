@@ -39,8 +39,6 @@ TEST(storage_queue)
 	CHECK(p.end == 19 && p.last);
 	n = q.next(19, 19);
 	CHECK(n && n->id == w1);				// the writes: the first asked first
-	q.raise(w2, StorageTier::step);
-	CHECK(q.next(19, 19)->id == w2);
 	q.cancel(w2);
 	CHECK(q.next(19, 19)->id == w1);
 	q.begin(w1, 0);						// of no time

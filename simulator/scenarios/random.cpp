@@ -1,5 +1,5 @@
 // Runs with faults drawn from the seed (--random N). Predicted before any run: every request done with the reference's
-// tokens; after the last fault a request recomputed once at most; no move leaving a shard with no node, but after a fault;
+// tokens; no move leaving a shard with no node, but after a fault;
 // nothing of a request kept once it is over (the oracle's checks, oracle.h).
 //
 // Each seed draws the run's switches (datagrams doubled and late, the compute side's answers late and stale ones coming
@@ -30,7 +30,7 @@ namespace {
 // what brings a decision about that nothing brings about of itself
 enum class Cause {
 	none,
-	shard_back,		// every node of a shard started again, or gone: its KV caches lost, few values kept
+	shard_back,		// every node of a shard started again, or gone: its KV caches lost
 	shard_gone,		// ... gone
 	coordinator_gone,
 	coordinator_away,	// for longer than a timeout
@@ -41,25 +41,19 @@ struct Aim {
 	int most;		// which of them: up to so many
 	Cause cause = Cause::none;
 };
-// (some come once for each node: twenty follow an attempt)
+// (some come once for each node: each hears no coordinator any more)
 constexpr Aim aims[] = {
 	{ "before-admit", 2 },
 	{ "after-admit", 2 },
 	{ "before-admit", 2, Cause::requester_away },	// (a lane to be taken back: one waits for it, and who has it is away)
 	{ "after-evict", 1, Cause::requester_away },
-	{ "before-recompute", 2, Cause::shard_back },
-	{ "after-recompute", 2, Cause::shard_back },
-	{ "after-stuck", 3, Cause::shard_back },
-	{ "after-follow", 20, Cause::shard_back },
+	{ "after-replay", 3, Cause::shard_back },
+	{ "after-replay", 3, Cause::shard_gone },
 	{ "after-leave", 2, Cause::coordinator_gone },	// (with the role)
 	{ "after-leave", 2, Cause::shard_gone },
 	{ "before-take-over", 20, Cause::coordinator_gone },
 	{ "after-take-over", 3, Cause::coordinator_gone },
 	{ "after-step-down", 1, Cause::coordinator_away },
-	{ "after-watermark", 40 },
-	{ "before-checkpoint", 3 },
-	{ "after-checkpoint", 3 },
-	{ "after-drop", 40 },
 	{ "before-done", 2 },
 	{ "after-done", 2 },
 };
@@ -219,7 +213,6 @@ struct FaultDraw {
 			if (!o.given.count("set requests_at_once") && lanes && !waits)
 				o.set.requests_at_once = 2;
 		}
-		one_in(2);	// (drawn and used for nothing: what is drawn after it, a seed's faults, stays what it was)
 		for (const Aim *a : which)
 			if (a)
 				aimed(*a);
@@ -284,8 +277,7 @@ SimulateOptions drawn(const SimulateOptions &base, int seed)
 	const double p_burst = sw.uniform(), burst = uni(sw, 20, 300);
 	if (!given("burst-ms"))
 		o.net.burst_ms = p_burst < 0.3 ? burst : 0;
-	// now and then a slow storage (its checkpoints written seconds late, lost with their process, or
-	// refused), else the given one (the device's); drawn apart, so that the draws above do not depend on it
+	// now and then a slow storage (its logs written seconds late, or lost with their process), else the given one (the device's); drawn apart, so that the draws above do not depend on it
 	Rng st(mix64((uint64_t)seed, 0x7374));
 	const double p_st = st.uniform(), mbs = uni(st, 0.2, 5);
 	if (!given("storage-mbs") && p_st < 0.3)
@@ -313,7 +305,7 @@ int random_runs(const SimulateOptions &base)
 		return 2;
 	}
 	int bad = 0, total = 0, fewest = 0, too_few = 0;
-	uint64_t recomputations = 0, take_overs = 0, delivered = 0, moves = 0;
+	uint64_t take_overs = 0, delivered = 0, moves = 0;
 	double bytes = 0;
 	std::map<std::string, int> on;
 	std::vector<double> pauses, firsts;
@@ -335,7 +327,6 @@ int random_runs(const SimulateOptions &base)
 		on["own-bytes"] += o.config.model.own_bytes > 0;
 		const RunResult r = run(o, o.seed, base.random == 1);	// one seed: shown in full
 		total++;
-		recomputations += r.recomputations;
 		take_overs += r.take_overs;
 		moves = std::max(moves, r.moves);
 		fewest += r.feasible && r.spare == 0;
@@ -346,9 +337,8 @@ int random_runs(const SimulateOptions &base)
 			pauses.push_back(r.pause);
 			firsts.push_back(r.first);
 		}
-		if (base.each && (r.recomputations || r.pause >= 10))	// which seeds have recomputations, long pauses
-			std::println("  seed {}: pause {:.1f} s, recomputations {}, moves {}, take-overs {}", seed, r.pause, r.recomputations, r.moves,
-				     r.take_overs);
+		if (base.each && r.pause >= 10)	// which seeds have long pauses
+			std::println("  seed {}: pause {:.1f} s, moves {}, take-overs {}", seed, r.pause, r.moves, r.take_overs);
 		if (!r.ok) {
 			bad++;
 			if (bad <= 12) {
@@ -357,7 +347,7 @@ int random_runs(const SimulateOptions &base)
 					f += " --fault " + s;
 				for (int n : o.slow)
 					f += " --slow " + std::to_string(n);
-				std::println("  seed {}: done {:d}, recomputations {} ({}){}", seed, r.done, r.recomputations, describe(o), f);
+				std::println("  seed {}: done {:d} ({}){}", seed, r.done, describe(o), f);
 				for (size_t i = 0; i < r.problems.size() && i < 4; i++)
 					std::println("      PROBLEM: {}", r.problems[i]);
 			}
@@ -368,10 +358,10 @@ int random_runs(const SimulateOptions &base)
 	std::string sws;
 	for (const auto &[k, n] : on)
 		sws += " " + k + " " + std::to_string(n);
-	std::println("random faults, seeds {} - {}: {} of {} with a problem (not done, a token not the reference's, a recomputation again "
-		     "after the last fault, a shard left with no node with no fault to excuse it, something kept of a request done)",
+	std::println("random faults, seeds {} - {}: {} of {} with a problem (not done, a token not the reference's, a shard "
+		     "left with no node with no fault to excuse it, something kept of a request done)",
 		     base.first, base.first + base.random - 1, bad, total);
-	std::println("  recomputations {}, take-overs {}", recomputations, take_overs);
+	std::println("  take-overs {}", take_overs);
 	if (!pauses.empty()) {
 		std::println("  longest pause: median {:.1f} s, nine in ten under {:.1f} s, the most {:.1f} s", pauses[pauses.size() / 2],
 		       pauses[pauses.size() * 9 / 10], pauses.back());

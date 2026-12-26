@@ -128,7 +128,7 @@ def clock_of(said):
 class LogWriter:
     """The processes' logs, as a device's system logger takes them: a process's stdout and stderr are a pipe, and
     this thread (in the run's process: off the nodes' cgroups and cores) appends what comes of it to its log file.
-    A process writing to the file itself waits for that file system, and a commit there (a checkpoint's
+    A process writing to the file itself waits for that file system, and a commit there (a log's
     fdatasync starts one) holds every write to it while it lasts, seconds on a slow or full disk: a node's loop
     held by a line it logs. A line is one write, whole in the pipe; a process killed still has its lines
     written, from the pipe."""
@@ -333,7 +333,7 @@ class Run:
     def wipe_node(self, i):
         """node i's storage to be emptied, its process killed first: the mark its storage empties itself by when the
         process next starts (DiskStorage: emptied), so that what a storage holds, and so what emptying one takes
-        away (weights, tables, checkpoints, logs, incarnation), is known in that one place"""
+        away (weights, tables, logs, marks, incarnation), is known in that one place"""
         old = self.nodes.get(i)
         if old is not None and old.poll() is None:
             self.signal(i, signal.SIGKILL)
@@ -419,13 +419,12 @@ class Run:
         return sorted(waiting)
 
     def held_now(self, i):
-        """what node i holds of requests, by its last counts and its storage: [node, lanes told of one not done, KV
-        caches, checkpoints]; None: its counts do not say"""
+        """what node i holds of requests, by its last counts: [node, lanes told of one not done, KV caches]; None: its
+        counts do not say"""
         c = counts_of(self.log_tail(i))
         if "held_lanes" not in c:
             return None
-        written = [p.name for p in (self.dir / f"n{i}" / "checkpoints").glob("*") if p.suffix != ".tmp"]
-        return [i, c["held_lanes"], c["held_kv_caches"], len(written)]
+        return [i, c["held_lanes"], c["held_kv_caches"]]
 
     def let_go(self, wait, but=()):
         """Once the requests are done: asks the nodes still running (none of but) for their counts until none holds

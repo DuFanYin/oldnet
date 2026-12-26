@@ -99,9 +99,7 @@ std::set<int> resolve(SimulatedCluster &sim, const Whom &w, const Moment &m, con
 				v = those([&](const auto &nd) { return nd.machine.id != self && on(nd, of); });
 			else if (a.starts_with("holder"))
 				v = those([&](const auto &nd) {
-					return nd.machine.id != self &&
-					       (nd.store.shards.count(needs) > 0 ||
-						std::any_of(nd.store.flash.begin(), nd.store.flash.end(), [&](const auto &c) { return c.first.shard == needs; }));
+					return nd.machine.id != self && nd.store.shards.count(needs) > 0;
 				});
 			if ((a == "mate" || a == "holder") && !v.empty())
 				v = { v[sim.rng_fault.next() % v.size()] };
@@ -149,7 +147,7 @@ bool parse_when(const std::string &s, When &w)
 
 // a fault as its spec has it: what it does, to whom, when
 struct Fault {
-	enum Kind { killrand, kill, restart, wipe, stop, freeze, corrupt, mute, hang, forget, unread, cut, oneway };
+	enum Kind { killrand, kill, restart, wipe, stop, freeze, corrupt, hang, forget, unread, cut, oneway };
 	Kind kind = kill;
 	Whom a, b;		// (a cut: its two sides, b none: a from everything else)
 	When when;
@@ -178,7 +176,7 @@ bool parse_fault(const SimulatedCluster &sim, const std::string &f, Fault &out)
 		arg.erase(arg.rfind('/'));
 	static const std::map<std::string, Fault::Kind> kinds = { { "killrand", Fault::killrand }, { "kill", Fault::kill }, { "restart", Fault::restart },
 								   { "wipe", Fault::wipe }, { "stop", Fault::stop }, { "freeze", Fault::freeze },
-								   { "corrupt", Fault::corrupt }, { "mute", Fault::mute }, { "hang", Fault::hang }, { "forget", Fault::forget }, { "unread", Fault::unread },
+								   { "corrupt", Fault::corrupt }, { "hang", Fault::hang }, { "forget", Fault::forget }, { "unread", Fault::unread },
 								   { "cut", Fault::cut },
 								   { "oneway", Fault::oneway } };
 	const auto k = kinds.find(kind);
@@ -243,9 +241,6 @@ void arrange(SimulatedCluster *sim, const Fault &fault)
 		break;
 	case Fault::corrupt:	// a broken node, to check the checks: its KV caches are no longer what they were
 		begins = each([sim](int x) { sim->corrupt(x); });
-		break;
-	case Fault::mute:	// a broken node, to check the checks: it copies its KV cache when asked and never gives the copy
-		begins = each([sim](int x) { sim->mute(x); });
 		break;
 	case Fault::hang:	// a broken node, to check the checks: it answers as ever, and its compute side ends no step more
 		begins = each([sim](int x) { sim->hang(x); });

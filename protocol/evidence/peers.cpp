@@ -46,8 +46,7 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back)
 		if (!r)
 			return std::nullopt;
 		LaneRecord b;	// (what Graph::steps_other reads of it)
-		b.attempt = r->attempt, b.cache = r->cache, b.since = r->since, b.step = r->step, b.round = r->round, b.handed = r->handed, b.log_to = r->log_to;
-		b.made = r->made;
+		b.cache = r->cache, b.step = r->step, b.round = r->round, b.handed = r->handed, b.log_to = r->log_to;
 		return b;
 	};
 	std::vector<std::optional<LaneRecord>> before;
@@ -55,7 +54,6 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back)
 		before.push_back(believed(k));
 	const Change c = ev.heard(d, now);
 	back = roster.heard(d, ev.life, now);
-	spoke.push_back(d.from);
 	if (node && (c.self || c.answers || c.life || (c.lanes && lanes.size() > 64)))
 		changed.push_back(Changed{ d.from });
 	else if (node && c.lanes)
@@ -63,7 +61,7 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back)
 			if (c.lanes >> k & 1) {
 				const std::optional<LaneRecord> after = believed(k);
 				const std::optional<LaneRecord> &was = before[k];
-				changed.push_back(Changed{ d.from, (int)k, was && after ? graph.steps_other(*was, *after, *lanes[k].told) : Steps::all() });
+				changed.push_back(Changed{ d.from, (int)k, was && after ? graph.steps_other(*was, *after) : Steps::all() });
 			}
 	// one taken as absent answers, its process the same: the network was cut, and those judged absent meanwhile may
 	// be there too (one whose timeout had run out while that node still answered was not judged by the cut, and

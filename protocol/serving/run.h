@@ -1,8 +1,7 @@
-// A request's run on a node, in a lane: the request and its tokens, the values and the snapshots it holds, its KV cache
-// and the step computed from it, its checkpoints in the node's storage. Nested by how long each lives: the lane, told of
-// one request at a time; the run, from when the lane is told of the request's admission until it is told the request is
-// done, or of its next; the attempt (Work); the KV cache; the step. When an outer one changes the inner is made anew,
-// whole, not emptied piece by piece.
+// A request's run on a node, in a lane: the request and its tokens, the values it holds, its KV cache and the step
+// computed from it. Nested by how long each lives: the lane, told of one request at a time; the run, from when the lane
+// is told of the request's admission until it is told the request is done, or of its next; the KV cache; the step. When
+// an outer one changes the inner is made anew, whole, not emptied piece by piece.
 //
 // It knows nothing of datagrams, of the node's link up, of whom a value is asked or who asks one of it, nor of what the
 // coordinator's role is: what it lacks it says by name (Need), and what comes is put. Of its node it reads where the
@@ -24,7 +23,6 @@
 #include "protocol/io/compute.h"
 #include "protocol/io/network.h"
 #include "protocol/io/storage.h"
-#include "protocol/serving/checkpoints.h"
 #include "protocol/serving/log.h"
 #include "protocol/serving/residence.h"
 
@@ -49,7 +47,6 @@ struct Host {
 	NodeNetwork &net;	// (its log)
 	uint32_t &run_counter, &version_counter;
 	uint64_t &steps_held_back;	// Node::Counts::steps_held_back
-	CheckpointsFound &checkpoints_found;
 	Logs &logs;
 	const std::vector<Lane> &lanes;
 };
@@ -60,10 +57,7 @@ struct Outside {
 	uint64_t now = 0;
 	// the node holds the coordinator's role: it serves no shard, whatever shard it is on
 	bool role = false;
-	// What others ask of the lane's run and it does not hold: a node waits for its KV cache as it is, packed (X(q, i):
-	// q its shard, i the step its KV cache is after)
-	bool kv_cache_asked = false;
-	// ... the steps whose head's part it is to make for one that asked (what the last stage hands on of such a step is
+	// What others ask of the lane's run and it does not hold: the steps whose head's part it is to make for one that asked (what the last stage hands on of such a step is
 	// what the part is made of: held until the part is made, Lane::memory_goes); asked_changed: counts the changes of
 	// what it is to make (Give::jobs_changed)
 	std::vector<int32_t> heads_asked;
@@ -73,7 +67,7 @@ struct Outside {
 	int32_t log_heard = NONE;
 };
 
-// ---- the attempt's
+// ---- a step, and the KV cache it is computed from
 struct Step {
 	int32_t i = 0;
 	Recipe recipe;			// of the step on its shard: the same as long as the step is
@@ -93,31 +87,19 @@ struct Step {
 	int slicing = -1;		// the all-reduce whose slice it gave the compute side, the sum's slice to come back
 	std::vector<char> head_own;	// at the head's all-reduce: its own best, before the gathered ones
 };
-// The request's KV cache on this node: one at a time, of the node's shard and the run's attempt. When it is let go of
-// (drop_kv_cache) another is made in its place, whole: none held, no step, nothing asked of the compute side or the
-// storage for it, and a version of its own, which the compute side's answers carry
+// The request's KV cache on this node: one at a time, of the node's shard, from the empty one on (Lane::next). When it is
+// let go of (drop_kv_cache) another is made in its place, whole: none held, no step, nothing asked of the compute side or
+// the storage for it, and a version of its own, which the compute side's answers carry
 struct KvCache {
-	// of this version, none held; or one taken, after step `at`
-	explicit KvCache(uint32_t version = 0, int32_t at = NONE) : version(version), cache(at), since(at) {}
+	explicit KvCache(uint32_t version = 0) : version(version) {}	// of this version, none held
 	uint32_t version;
-	int32_t cache, since;		// the step it is after (NONE: none held); the step it was taken at
+	int32_t cache = NONE;		// the step it is after (NONE: none held)
 	std::optional<Step> step;
 	// since when the compute side has no step of it: none begun, or the step waits at an all-reduce (0: it has
 	// one). What the step is stopped for holds the node up from then (settle)
 	uint64_t stopped_at = 0;
-	bool snapshotting = false;
-	int32_t reading = NONE;		// the step of a checkpoint read of its storage, to take
 	int32_t log_read = NONE;	// the step it was after when what its next steps take was last read of its logs (read_log)
 	int32_t held_back = NONE;	// the step its storage holds back, all it takes there (NONE: none; compute_step)
-};
-// What the run has of one attempt: made anew, whole, when it comes to another (follow)
-struct Work {
-	Work(const Attempt &attempt, uint32_t version) : attempt(attempt), kv(version) {}
-	Attempt attempt;
-	// what it made in the attempt with the KV caches it let go of (drop_kv_cache): its record tells it
-	// (LaneRecord::made), and the values are in its logs of the stages it made them on, as those of its KV cache are
-	std::vector<Made> made;
-	KvCache kv;
 };
 
 // ---- a request's run: from when it is told of its admission until it is told the request is done, or of the lane's next
@@ -129,14 +111,6 @@ struct Run {
 	int32_t tokens_to = 0;		// the first step from the prompt's last whose token it lacks (0: no request yet),
 					// moved on as the request and the tokens come
 	Values values{ true };		// the request's values it holds whole: a step's, and what it made for who asked
-	// ... and its snapshots: of a checkpoint's step or of a KV cache as a node of the shard had it, packed here, read of
-	// its storage or taken of another. They are the run's, not an attempt's: one that waits for the storage, or is
-	// the next attempt's start, outlives the attempt it was packed in (follow drops a step's values, and none of these).
-	// Each stays while it is for something (Lane::snapshot_needed)
-	Values snapshots{ true };
-	// where a value of the name is held: the one place that says which of the two
-	Values &holding(const Name &n) { return n.kind == Kind::snapshot ? snapshots : values; }
-	const Values &holding(const Name &n) const { return n.kind == Kind::snapshot ? snapshots : values; }
 	std::vector<Name> held_changed;	// those whose being held changed since it last settled, taken as it settles
 	// the step's values put (Lane::put), each time one was, until who takes the values of others has seen them: what
 	// was made with one and is lacked still is late from then (Sources::expect_made_with)
@@ -156,32 +130,25 @@ struct Run {
 		int stage = -1;
 		int32_t from = 0;
 	} filled;
-	Work work;
-	Checkpoints cps;	// its checkpoints in the node's storage: dropped with it (tell)
-	Run(const RunId &id, int32_t lane, const Admission &admission, const Attempt &attempt, uint32_t version)
-		: id(id), work(attempt, version), cps(lane, admission)
-	{
-	}
+	KvCache kv;
+	Run(const RunId &id, uint32_t version) : id(id), kv(version) {}
 };
 
 // ---- a lane
 struct Lane {
-	Lane(const Host &host, int k) : host(host), k(k), terms(host.terms.request) {}
+	Lane(const Host &host, int k) : host(host), k(k) {}
 	const Host &host;
 	int k;				// its number
-	RequestTerms terms;		// of the request in it: the group's, as it was admitted
 	Told told;			// joined, and written by the coordinator's decisions
 	std::optional<Run> run;		// while told is live: tell alone makes it and lets it go
 	LaneRecord rec;			// what it says of it, as of its last settle: of told's admission
 
-	// ---- run.cpp: what the lane is told, and what its run does (each but tell, record, held and round_bytes: of a
-	// lane with a run)
+	// What the lane is told, and what its run does (each but tell, record, held and round_bytes: of a lane with a run).
 	// What it is told is joined: what is of an admission before, or of a request done, goes whole (its run), and a
 	// request in it has a run. The one place where a run begins and ends; whether one did
 	bool tell(const Told &t);
-	bool follow();		// Follow; whether it did
 	// its next action, as if its request were alone (of a run with its request); rows_lacked: see compute_step
-	bool next(const Outside &o, std::optional<Name> &rows_lacked);
+	bool next(std::optional<Name> &rows_lacked);
 	// Replay: a step whose values the node's logs hold takes them of its own storage, and asks no one. of_log: a value
 	// one of its next steps takes of others (what the step begins with, its rows, the sum of an all-reduce) that a log
 	// of the request in its storage holds, of its stage or of one it served before; the next steps: those
@@ -218,11 +185,10 @@ struct Lane {
 	// storage has not written yet stays in memory with the storage: NodeStorage::log_put)
 	bool memory_goes(const Outside &o, const Name &n, const Values::Held &h) const;
 	// as its node settles: since when no step of its runs (KvCache::stopped_at); and the names whose being held
-	// changed since the last time, of its values and its snapshots, taken (Run::held_changed)
+	// changed since the last time, taken (Run::held_changed)
 	void note_stopped(uint64_t now);
 	const std::vector<Name> &take_held_changed();
 	LaneRecord record() const;	// what it says of the lane, as it is now
-	LaneRecord work_record() const;	// ... the half that says of its work: what a step's value is held by
 	std::vector<Need> needs(const Outside &o) const;
 	// its values
 	Name name_held(const Name &n) const;	// the name the lane's run holds a value by
@@ -246,24 +212,6 @@ struct Lane {
 	bool sliced(int sg, uint8_t j, int32_t i) const;
 	std::optional<std::vector<char>> slice_held(const Name &n) const;	// a slice it holds, or cuts of what it holds
 
-	// ---- run_checkpoints.cpp: the run's snapshots, from when one is packed, read or taken until it is for nothing: the
-	// KV cache it starts from, the checkpoints in its storage, and those of other shards it keeps
-	const std::vector<char> *snapshot_held(int32_t q, int32_t c) const;	// whole, in its memory
-	bool stores(int32_t q, int32_t step) const;	// its storage, the request's checkpoint of shard q
-	bool read_back(const Name &n) const;	// ... holds it, or is writing it: it is read again when asked for
-	// the KV cache it is to take: after this step (NONE: none, it goes on by computing or waits)
-	struct KvCacheChoice {
-		int32_t step = NONE;
-	};
-	KvCacheChoice kv_cache_to_take(const Outside &o) const;
-	bool snapshot_ready(const Outside &o, std::vector<char> &&blob);	// whether it took it: it packs still
-	void store_snapshots(const Outside &o);
-	bool checkpoint_read_done(const CheckpointId &c, bool ok);
-	// A shard's checkpoints kept off it, by the nodes whose storage holds its weights (Terms::checkpoint_copies): the
-	// one it is to have next and does not hold, the first its storage has not been given (none: none, or it holds one
-	// that waits for its storage: one at a time, in its memory too)
-	std::optional<Name> copy_wanted(const Outside &o) const;
-
 	// it serves its shard: on one, and without the coordinator's role
 	bool on_shard(const Outside &o) const { return !o.role && host.res.shard >= 0; }
 	int stage() const { return host.layout.stage(host.res.shard); }
@@ -276,16 +224,6 @@ private:
 	bool compute_step(std::optional<Name> &rows_lacked);
 	bool resume_step();
 	bool resume_sliced(const Round &a);
-	int32_t packed() const;	// LaneRecord::packed
-	void told_stored(LaneRecord &r) const;	// LaneRecord::stored
-	bool take_kv_cache(const Outside &o);
-	size_t tokens_with(int32_t c) const;	// how many tokens its shard's snapshot after step c carries (the last stage's)
-	void take_tokens(int32_t c, std::vector<char> &bytes);	// ... taken off its bytes, and put: the KV cache's stay
-	bool save(const Outside &o);
-	bool checkpoint_to_store(const Outside &o, int32_t q, int32_t c) const;
-	bool snapshot_needed(const Outside &o, const Name &n, const Values::Held &s) const;
-	bool keeps_copies_of(const Outside &o, int32_t q) const;	// of shard q's checkpoints
-	std::vector<int32_t> copied_steps() const;	// ... those of these steps
 };
 
 // ---- what the runs hold at most, as a node's budget counts it (Node::held_most)

@@ -21,7 +21,7 @@ TEST(run_planned)
 	o.store = 1;
 	// no data: built, whatever the device's memory
 	o.config.device.memory = 1000;
-	CHECK(build(o, 1)->env.set.checkpoint_every == o.set.checkpoint_every);
+	CHECK(build(o, 1)->env.set.chunk_len == o.set.chunk_len);
 	o.config.device.memory = 0;
 	// a made-up model's data of that layout, which fits the compute node's own memory: the settings are the options'
 	planning::ModelData m = made_up(4, 7);
@@ -30,7 +30,7 @@ TEST(run_planned)
 	m.tokens = o.set.chunk_len;
 	o.data = std::make_shared<const planning::ModelData>(m);
 	const Settings all = build(o, 1)->env.set;
-	CHECK(all.checkpoint_every == o.set.checkpoint_every && all.chunk_len == o.set.chunk_len);
+	CHECK(all.n_ctx == o.set.n_ctx && all.chunk_len == o.set.chunk_len);
 	// the same budget as the planning's own, of the run's layout, network and device: built with a memory all of it
 	// takes, refused with a byte less
 	const Layout layout = block_layout(2, 2, 5, 1);
@@ -45,7 +45,7 @@ TEST(run_planned)
 		peak = planning::layout_budget(m, layout, net, all, cap, dev).heaviest().peak();
 	}
 	o.config.device.memory = peak;
-	CHECK(build(o, 1)->env.set.checkpoint_every == all.checkpoint_every);
+	CHECK(build(o, 1)->env.set.chunk_len == all.chunk_len);
 	o.config.device.memory = peak - 1;
 	CHECK_THROWS(build(o, 1), std::invalid_argument);
 	// a plan that does not fit is refused, and so is a data of another layout: nothing is built

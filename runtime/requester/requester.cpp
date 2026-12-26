@@ -6,8 +6,8 @@
 // has the k tokens and every node there knows (or three failure timeouts after it has them), writing to <out>:
 //   tokens <id>...                    the generated tokens
 //   ms <t>...                         when each came, since it sent the request
-// What the request's coordinators did (its recomputations, the take-overs) is in the logs
-// of the nodes that held the role. Exit code 0 when it has them all; 2 if the timeout
+// What the request's coordinators did (the take-overs) is in the logs of the nodes that held the role. Exit code 0 when
+// it has them all; 2 if the timeout
 // came first, 3 if it was asked to end (SIGINT, SIGTERM, SIGHUP) first (what it had is written either way).
 #include <csignal>
 #include <cstdio>

@@ -12,32 +12,15 @@ namespace protocol {
 
 Outside RunExchange::outside(const Here &h) const
 {
-	const Host &host = lane.host;
 	Outside o;
 	o.now = h.now;
 	o.role = h.role;
-	const int32_t cache = lane.run->work.kv.cache;
-	o.kv_cache_asked = cache >= 0 && out.awaited.count(snapshot_name(lane.told.request(), host.res.shard, cache)) > 0;
 	for (const auto &[n, job] : out.jobs)
 		if (n.kind == Kind::part)
 			o.heads_asked.push_back(n.step);
 	o.asked_changed = out.jobs_changed;
 	o.log_heard = log_heard;
 	return o;
-}
-
-// the KV cache it is to take, unless it holds its snapshot or its storage does; the checkpoint copy it is to have next
-std::optional<Name> RunExchange::named(const Need &g, const Here &h) const
-{
-	const int32_t q = lane.host.res.shard;
-	switch (g.of) {
-	case Need::Of::copies: return lane.copy_wanted(outside(h));
-	case Need::Of::kv_cache:
-		if (const int32_t c = lane.kv_cache_to_take(outside(h)).step; c >= 0 && !lane.snapshot_held(q, c) && !lane.stores(q, c))
-			return snapshot_name(lane.told.request(), q, c);
-		return std::nullopt;
-	default: return std::nullopt;
-	}
 }
 
 // the head's part: what the last stage hands on, of the step; a step's rows: the step's tokens it lacks
@@ -56,8 +39,7 @@ std::vector<Name> RunExchange::made_of(const Name &n) const
 	return out;
 }
 
-// what it makes or reads for who asks: the head's part of its shard, a stage before the last; the tables' rows; a
-// checkpoint its storage holds (written or not)
+// what it makes or reads for who asks: the head's part of its shard, a stage before the last; the tables' rows
 bool RunExchange::makes_on_demand(const Name &n) const
 {
 	const Run &run = *lane.run;
@@ -65,7 +47,6 @@ bool RunExchange::makes_on_demand(const Name &n) const
 	switch (n.kind) {
 	case Kind::part: return n.round == head_round && n.at == res.shard && !lane.host.layout.last_stage(res.shard) && run.req && n.step < run.steps.L();
 	case Kind::rows: return run.req && res.tables.count(n.at) && n.step < run.steps.L();
-	case Kind::snapshot: return lane.read_back(n);
 	default: return false;
 	}
 }
@@ -73,46 +54,25 @@ bool RunExchange::makes_on_demand(const Name &n) const
 // it is to have a value it lacks: it makes or reads it for who asks, or makes it as it goes on (by its own record)
 bool RunExchange::will_have(const Name &n) const
 {
-	return makes_on_demand(n) || lane.host.graph.makes(lane.host.id, self, lane.rec, lane.told, n);
+	return makes_on_demand(n) || lane.host.graph.makes(lane.host.id, self, lane.rec, n);
 }
 
 Give::WillHave RunExchange::will_have_by() const
 {
-	return Give::WillHave{ self.shard, self.loaded, self.role, lane.run->req.has_value(), lane.rec, lane.told, lane.run->cps.changes(), peers.roster.changes() };
+	return Give::WillHave{ self.shard, self.loaded, self.role, lane.run->req.has_value(), lane.rec, 0, peers.roster.changes() };
 }
 
 // a value's bytes to give, shared with the pieces of it that wait for the link up (Values::share: none copied); of a
-// checkpoint, as it is read of its storage; of a slice it does not hold, cut of the whole it holds (Lane::slice_held)
-Values::Bytes RunExchange::to_give(const Name &n, Class of) const
+// slice it does not hold, cut of the whole it holds (Lane::slice_held)
+Values::Bytes RunExchange::to_give(const Name &n, Class) const
 {
 	if (!lane.run)
 		return nullptr;
-	if (Values::Bytes b = lane.run->holding(n).share(lane.name_held(n)))
-		return b;
-	if (Values::Bytes b = reads.held(n, of))
+	if (Values::Bytes b = lane.run->values.share(lane.name_held(n)))
 		return b;
 	if (std::optional<std::vector<char>> cut = lane.slice_held(n))
 		return std::make_shared<const std::vector<char>>(std::move(*cut));
 	return nullptr;
-}
-
-// (one its storage has no more is not read)
-void RunExchange::read(uint64_t now)
-{
-	reads.next(now, lane.host.times, lane.host.terms.link, [&](const Name &n, Class) {
-		if (!lane.read_back(n))
-			return false;
-		lane.host.store.checkpoint_read(CheckpointId{ lane.k, lane.told.admission, n.at, n.step }, false);
-		return true;
-	});
-}
-
-std::vector<Name> RunExchange::take_held_changed()
-{
-	std::vector<Name> out = lane.take_held_changed();
-	for (const Name &n : reads.take_came())
-		out.push_back(n);
-	return out;
 }
 
 // what it was asked to make for others and can: made, or its rows read; what it cannot make goes
@@ -180,35 +140,19 @@ void RunExchange::rows_read(int g, int32_t step, bool ok, std::vector<char> &&da
 		out.not_made(lane.run->values, rows_name(lane.told.request(), g, step), &now);
 }
 
-// A checkpoint read of its storage: for the run to take (a snapshot the run holds from here), for who asked, or for both
-// (the storage reads one asked for twice once), who then share the bytes
-void RunExchange::checkpoint_read(const CheckpointId &c, bool ok, std::vector<char> &&data, uint64_t now)
-{
-	Values &snapshots = lane.run->snapshots;
-	const bool to_take = lane.checkpoint_read_done(c, ok);
-	const Name n = snapshot_name(lane.told.request(), c.shard, c.step);
-	if (!ok)
-		reads.failed(n);
-	else if (to_take) {
-		snapshots.put(n, std::move(data), Values::Kept::asked);
-		reads.came(n, snapshots.share(n), now);
-	} else
-		reads.came(n, std::make_shared<const std::vector<char>>(std::move(data)), now);
-}
-
 std::string RunExchange::waits(uint64_t now) const
 {
 	const Run &r = *lane.run;
-	std::string s = std::format("; request {} (lane {}): cache {} attempt {}", r.id.request.str(), lane.k, r.work.kv.cache, r.work.attempt.number);
+	std::string s = std::format("; request {} (lane {}): cache {}", r.id.request.str(), lane.k, r.kv.cache);
 	if (!r.tokens.empty())
 		s += std::format(", tokens of steps {} to {} ({})", r.tokens.begin()->first, r.tokens.rbegin()->first, r.tokens.size());
-	if (r.work.kv.step)
-		s += std::format(", step {} {}{}", r.work.kv.step->i, r.work.kv.step->running ? "running" : "waiting",
-				 r.work.kv.step->waiting >= 0 ? std::format(" at all-reduce {}", r.work.kv.step->waiting) : "");
+	if (r.kv.step)
+		s += std::format(", step {} {}{}", r.kv.step->i, r.kv.step->running ? "running" : "waiting",
+				 r.kv.step->waiting >= 0 ? std::format(" at all-reduce {}", r.kv.step->waiting) : "");
 	return s + in.waits(now);
 }
 
-void RunExchange::say_wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke)
+void RunExchange::say_wants(const Sources &src, const std::vector<Peers::Changed> &heard)
 {
 	for (const Name &n : std::exchange(lane.run->step_values_put, {}))
 		src.expect_made_with(in, n);
@@ -230,122 +174,12 @@ void RunExchange::say_wants(const Sources &src, const std::vector<Peers::Changed
 		std::abort();
 	}
 	lane.fill_on(outside(h));
-	const Key k{ run.req.has_value(), h.shard, lane.host.res.loaded, h.role, lane.told, run.work.kv.cache, run.work.kv.step ? run.work.kv.step->i : NONE,
-		     run.work.kv.step ? run.work.kv.step->waiting : -1, out.jobs_changed, run.cps.changes(), peers.roster.changes(),
+	const Key k{ run.req.has_value(), h.shard, lane.host.res.loaded, h.role, lane.told, run.kv.cache, run.kv.step ? run.kv.step->i : NONE,
+		     run.kv.step ? run.kv.step->waiting : -1, out.jobs_changed, peers.roster.changes(),
 		     lane.host.res.stored_changes, lane.fill(outside(h)) };
 	const bool anew = !key || *key != k;
 	key = k;
 	src.say_wants(*this, wanted, anew, run.held_changed, std::exchange(in.noted, {}), heard);
-	judge_again(src, heard, spoke, std::exchange(in.lacked, {}));
-	const bool is = stuck(src);
-	if (src.verify && is != stuck_anew(src)) {
-		src.net.log(std::format("node {}: lane {}: what it kept of whether it is stuck is other than it is", src.id, lane.k));
-		std::abort();
-	}
-	stuck_in = is ? std::optional<Attempt>(run.work.attempt) : std::nullopt;
-}
-
-// Of a group of what the run wants, what holds the run up: with no KV cache, the KV cache to take; while its next step
-// is stopped for it, what that step begins with; the sum the step waits at, and a part of it. (Which needs there are,
-// and whether one holds the run up so, is laid out anew when the KV cache, the step or its all-reduce is other: Key)
-bool RunExchange::holds_up(const Need &g) const
-{
-	switch (g.of) {
-	case Need::Of::kv_cache: return lane.run->work.kv.cache == NONE;
-	case Need::Of::value:
-	case Need::Of::round: return g.holds_up == HoldsUp::stopped;
-	default: return false;
-	}
-}
-
-// Whether what holds the run up by group g is gone: a want of it is (Sources::gone: every candidate believed answered
-// since it was lacked that it holds it not and is not to make it); of the all-reduce, the sum and a part, so that it
-// comes of no node and cannot be added here; or of it a slice of the sum that another shard's nodes add
-// (Reduce::slices). Kept with the group, of each want with the nodes it was judged by (Wanted::Routed::Judged):
-// only the wants not as last judged are judged again
-void RunExchange::judge(const Sources &src, Wanted::Routed &g, size_t group) const
-{
-	const std::vector<std::optional<Want>> &wants = in.groups[group];
-	g.judged = true;
-	g.gone = false;
-	g.of.resize(wants.size());
-	const bool up = holds_up(g.need);
-	const Reading rd = reading();
-	const int32_t rank = lane.host.layout.rank(src.here.shard);
-	bool sum = false, part = false, slice = false;
-	for (size_t i = 0; i < wants.size(); i++) {
-		if (!wants[i])
-			continue;
-		const Name &n = wants[i]->name;
-		Wanted::Routed::Judged &j = g.of[i];
-		if (!j.fresh) {
-			j = Wanted::Routed::Judged{ true, false, Wanted::Routed::none };
-			if (const auto a = in.asked.find(n); up && a != in.asked.end() && a->second.lacked_since != 0)
-				j.gone = src.gone(*wants[i], rd, a->second.lacked_stamp, &j.by);
-		}
-		(n.kind == Kind::sum ? sum : part) |= j.gone;
-		slice = slice || (j.gone && n.kind == Kind::sum && n.slice >= 0 && n.slice != rank);
-		g.gone = g.gone || j.gone;
-	}
-	if (g.need.of == Need::Of::round)
-		g.gone = slice || (sum && part);
-}
-
-// What was judged of a want is judged anew: its ask began or is no more (lacked); a node it was judged by is heard, or
-// what is heard of it turned (as it said, by time alone, or forgotten: heard)
-void RunExchange::judge_again(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke, const std::vector<Name> &lacked)
-{
-	if (heard.empty() && spoke.empty() && lacked.empty())
-		return;
-	const Reading rd = reading();
-	for (size_t k = 0; k < wanted.needs.size(); k++) {
-		Wanted::Routed &g = wanted.needs[k];
-		if (!holds_up(g.need))	// (what it judges of each want stays: none of it is gone)
-			continue;
-		const std::vector<std::optional<Want>> &wants = in.groups[k];
-		for (size_t i = 0; i < wants.size() && i < g.of.size(); i++) {
-			Wanted::Routed::Judged &j = g.of[i];
-			if (!j.fresh || !wants[i])
-				continue;
-			const auto by = [&](int32_t x) { return j.by == x || (j.by == Wanted::Routed::any && src.is_candidate(*wants[i], rd, x)); };
-			if (std::find(lacked.begin(), lacked.end(), wants[i]->name) != lacked.end() || std::any_of(spoke.begin(), spoke.end(), by) ||
-			    std::any_of(heard.begin(), heard.end(), [&](const Peers::Changed &h) { return by(h.x); })) {
-				j.fresh = false;
-				g.judged = false;
-			}
-		}
-	}
-}
-
-bool RunExchange::stuck(const Sources &src)
-{
-	const Run &run = *lane.run;
-	if (!src.here.on_shard() || run.work.attempt != lane.told.attempt)
-		return false;
-	for (size_t i = 0; i < wanted.needs.size(); i++) {
-		Wanted::Routed &g = wanted.needs[i];
-		if (!g.judged)
-			judge(src, g, i);
-		if (g.gone)
-			return true;
-	}
-	return false;
-}
-
-// ... judged as things are, nothing kept (Settings::verify)
-bool RunExchange::stuck_anew(const Sources &src) const
-{
-	const Run &run = *lane.run;
-	if (!src.here.on_shard() || run.work.attempt != lane.told.attempt)
-		return false;
-	for (size_t i = 0; i < wanted.needs.size(); i++) {
-		Wanted::Routed g;
-		g.need = wanted.needs[i].need;
-		judge(src, g, i);
-		if (g.gone)
-			return true;
-	}
-	return false;
 }
 
 }	// namespace protocol

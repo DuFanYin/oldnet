@@ -18,7 +18,7 @@ namespace simulator {
 // The protocol's own work, in instructions, on average: what the runtime counts as it goes, which the simulation's time
 // cannot hang on. An input that may change what a node knows has it look at all it has to do (Node::settle): a message
 // that says something, a tick, the compute's or the storage's answer. It grows with the layout (what each step waits for,
-// so with a stage's width). A piece of a snapshot or of a shard's weights comes in a datagram of its own that says
+// so with a stage's width). A piece of a shard's weights or of a stage's tables comes in a datagram of its own that says
 // nothing else (protocol/transport/datagram.h, encode_bulk): one taken in is its bytes put in their place (bulk_in), one
 // given its bytes read, once more for the parity, and written out (bulk_out, in whatever input it goes), both alike on
 // any layout. A layout's profile has its own, as simulate --protocol-cost counts them on it. Averages are all that is
@@ -56,9 +56,6 @@ struct FakeModel {
 	double cb_ms = 1;			// an answer reaches the protocol up to this long later, at random
 	bool warm = true;			// the run starts with every home shard read
 	double mem_base = 168, mem_tok_kb = 224, graph_mb = 1, kv_cache_kb = 6;	// a process's memory, MiB
-	double kv_cache_mb = 0.4, kv_cache_attn_mb = 2.6, kv_cache_pos = 2048;	// a KV cache's bytes as carried: kv_cache_mb, and kv_cache_attn_mb each kv_cache_pos positions
-	std::vector<size_t> checkpoint_bytes, checkpoint_position_bytes;	// ... by stage: whatever its positions, and those each adds (empty: the three above)
-	bool tiny = false;			// 16 bytes
 	double shard_mb = 30;			// a shard's weights as a storage holds them: read of it to load the shard, pulled of the nodes that hold it
 	double tables_mb = 30;			// the tables a stage reads, as a storage holds them, pulled alike
 	int rows_embd = 1, rows_ple = 16;	// a token's rows of the tables, and their bytes
@@ -75,7 +72,7 @@ struct FakeModel {
 };
 
 // A model's profile on a layout (model-info --sim-profile): "key value" lines of FakeModel's fields, # comments; a
-// step's times and a checkpoint's bytes lists, by stage; "stages N", then "allreduce G OWN ADDED" for each all-reduce a
+// step's times lists, by stage; "stages N", then "allreduce G OWN ADDED" for each all-reduce a
 // step of stage G waits at, in order (bytes a token)
 // (std::invalid_argument: a file it cannot read, a line not of a key and its value; said with the path)
 void read_profile(FakeModel &m, const std::string &path);

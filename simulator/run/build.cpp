@@ -88,8 +88,6 @@ planning::Conditions conditions_of(const SimulateOptions &o, const Layout &layou
 	m.shape = w.shape;
 	for (int g = 0; g < layout.G; g++)
 		m.compute_s.push_back(compute_s(w, g, 1));
-	m.head_s = o.config.model.head_ms / 1e3;
-	m.checkpoint_bytes = w.checkpoint_most();
 	device::NetworkSpec net = o.net;
 	net.core = o.config.core();
 	return planning::conditions(m, layout, net, set, o.config.device);
@@ -176,8 +174,8 @@ std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed,
 // The longest a run may take: generous, from the run's facts. Each request's steps six times over, a step through every
 // stage (its compute, a trip for each all-reduce it waits at and one for its hand-on: the link's delay, its jitter
 // twice, an ask again and two ticks) and the head's; the gap before it. Each fault: two failure timeouts, a shard
-// loaded (read, and pulled at a fifth of the slower link) and a checkpoint's steps again. From the last fault's time (later
-// as one aimed at a moment comes to be due)
+// loaded (read, and pulled at a fifth of the slower link) and the request's steps again, of its log. From the last
+// fault's time (later as one aimed at a moment comes to be due)
 uint64_t longest(const SimulateOptions &o, const SimulatedCluster &sim)
 {
 	const SimulationEnvironment &w = sim.env;
@@ -193,8 +191,7 @@ uint64_t longest(const SimulateOptions &o, const SimulatedCluster &sim)
 		s += std::max(o.stagger, o.every) + 6 * (ref.last() + 1) * step;
 		steps = std::max(steps, ref.last() + 1);
 	}
-	const int32_t again = w.set.checkpoint_every > 0 ? std::min(steps, w.set.checkpoint_every) : steps;
-	s += (double)o.faults.size() * (2 * w.set.failure_timeout_ms / 1e3 + load + again * step);
+	s += (double)o.faults.size() * (2 * w.set.failure_timeout_ms / 1e3 + load + steps * step);
 	return sim.faults_until + s_ns(s);
 }
 

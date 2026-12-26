@@ -22,11 +22,8 @@ Terms terms_of(const Settings &s, const ModelShape &model)
 	t.range_bytes = (uint64_t)s.range_kb * 1024;
 	t.order_asked = s.order_asked;
 	t.requesters_heard = s.requesters_heard;
-	t.attempts_most = s.attempts_most;
 	t.link = Link{ ms_ns(trip_ms(s)), s.up_mbit, s.loss, s.down_mbit };
-	t.request = RequestTerms{ s.checkpoint_every };
 	t.allreduce_slices = s.allreduce_slices != 0;
-	t.checkpoint_copies = s.checkpoint_copies != 0;
 	return t;
 }
 
@@ -95,10 +92,8 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			*d.p = v;
 			return true;
 		}
-	for (const I &i : { I{ "chunk_len", &s.chunk_len }, I{ "n_ctx", &s.n_ctx }, I{ "checkpoint_every", &s.checkpoint_every },
-			    I{ "attempts_most", &s.attempts_most }, I{ "asks_kept", &s.asks_kept }, I{ "allreduce_slices", &s.allreduce_slices }, I{ "parity", &s.parity }, I{ "asked_once", &s.asked_once }, I{ "last_window_once", &s.last_window_once },
-			    I{ "checkpoint_copies", &s.checkpoint_copies }, I{ "order_asked", &s.order_asked },
-			    I{ "requests_at_once", &s.requests_at_once },
+	for (const I &i : { I{ "chunk_len", &s.chunk_len }, I{ "n_ctx", &s.n_ctx }, I{ "asks_kept", &s.asks_kept }, I{ "allreduce_slices", &s.allreduce_slices }, I{ "parity", &s.parity }, I{ "asked_once", &s.asked_once }, I{ "last_window_once", &s.last_window_once },
+			    I{ "order_asked", &s.order_asked }, I{ "requests_at_once", &s.requests_at_once },
 			    I{ "requesters_heard", &s.requesters_heard }, I{ "range_kb", &s.range_kb }, I{ "verify", &s.verify } })
 		if (name == i.name) {
 			if (v != (double)(int)v)

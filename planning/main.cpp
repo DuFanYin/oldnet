@@ -44,9 +44,9 @@ namespace {
 void print_settings(const protocol::Settings &s)
 {
 	std::println("settings: tick_ms {} poll_ms {} failure_timeout_ms {} ask_again_ms {} up_mbit {} down_mbit {} "
-		     "chunk_len {} n_ctx {} checkpoint_every {} loss {} order_asked {} requests_at_once {} range_kb {}",
+		     "chunk_len {} n_ctx {} loss {} order_asked {} requests_at_once {} range_kb {}",
 		     s.tick_ms, s.poll_ms, s.failure_timeout_ms, s.ask_again_ms, s.up_mbit, s.down_mbit,
-		     s.chunk_len, s.n_ctx, s.checkpoint_every, s.loss, s.order_asked, s.requests_at_once, s.range_kb);
+		     s.chunk_len, s.n_ctx, s.loss, s.order_asked, s.requests_at_once, s.range_kb);
 	std::println("format: min_mtu {} ip_udp_header_bytes {} piece_bytes {} header_most {} ask_bytes {} head_bytes {} section_bytes {} "
 		     "bulk_head_bytes {}",
 		     device::min_mtu, device::ip_udp_header_bytes, device::piece_bytes, protocol::header_most, protocol::ask_bytes,
@@ -56,10 +56,9 @@ void print_settings(const protocol::Settings &s)
 // the conditions a plan's numbers follow from, a line (planning/numbers.h, Conditions; times in seconds)
 void print_conditions(const planning::Conditions &c)
 {
-	std::println("conditions: N {} G {} P {} copies {} trip_s {:.6f} tick_s {:.6f} up_mbit {:.3f} loss {:.6f} poll_s {:.9f} storage_mbs {:.3f} "
-		     "load_s {:.6f} pull_s {:.6f} step_s {:.6f} token_s {:.6f} checkpoint_bytes {} step_up_bytes {:.3f}",
-		     c.N, c.G, c.P, c.copies, c.trip_s, c.tick_s, c.up_mbit, c.loss, c.poll_s, c.storage_mbs, c.load_s, c.pull_s, c.step_s,
-		     c.token_s, c.checkpoint_bytes, c.step_up_bytes);
+	std::println("conditions: N {} G {} P {} trip_s {:.6f} tick_s {:.6f} up_mbit {:.3f} loss {:.6f} poll_s {:.9f} load_s {:.6f} pull_s {:.6f} "
+		     "step_s {:.6f}",
+		     c.N, c.G, c.P, c.trip_s, c.tick_s, c.up_mbit, c.loss, c.poll_s, c.load_s, c.pull_s, c.step_s);
 }
 
 }	// namespace
@@ -119,7 +118,7 @@ try {
 	const protocol::Layout layout = protocol::block_layout(G, data.P, G * data.P * k + spares, store);
 	const uint64_t graph_cap = node.graph_cap_mib < 0 ? UINT64_MAX : (uint64_t)(node.graph_cap_mib * 1048576);
 	const auto conditions = [&](const planning::Budget &b) {	// ... of the layers' division the budget makes
-		return planning::conditions(planning::demands_of(data, layout, b.first, set.n_ctx, dev.gbs), layout, net, set, dev);
+		return planning::conditions(planning::demands_of(data, layout, b.first, dev.gbs), layout, net, set, dev);
 	};
 	// the failure timeout, unless set, as the conditions leave it
 	if (std::none_of(sets.begin(), sets.end(), [](const std::string &kv) { return kv.starts_with("failure_timeout_ms="); })) {

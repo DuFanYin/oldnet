@@ -3,8 +3,8 @@
 // Runner) is held by one at a time (CpuTurns). A step gives the CPU up at each all-reduce while it waits for the
 // stage's partial sums (allreduce_in), and between two ops when one to go first waits for it, so requests never wait
 // on each other in a circle. At the last stage a step gives the head's input to the protocol (hidden_out) and computes
-// the shard's rows of the head. A KV cache let go of, a restore and a load leave what was asked before them: a step under way stops at
-// its next all-reduce.
+// the shard's rows of the head. A KV cache let go of and a load leave what was asked before them: a step under way stops
+// at its next all-reduce.
 #pragma once
 #include <atomic>
 #include <condition_variable>
@@ -45,8 +45,6 @@ struct RealCompute : protocol::ComputeSide {
 	void allreduce_in(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, protocol::AllreduceInput &&in) override;
 	void drop_kv_cache(uint32_t run_no) override;
 	void run_over(uint32_t run_no) override;
-	void snapshot(const protocol::RunId &run, uint32_t kv_cache_version) override;
-	void restore(const protocol::RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) override;
 	void load(int shard, uint32_t load_epoch_) override;
 
 	// where a step's time goes, the steps done to their end: decode steps (one token) and prompt
@@ -87,14 +85,11 @@ private:
 	model::GraphStats graphs;		// the Runner's, as the last step or forget left them
 	void note_graphs(const ShardSlot::Held &h);
 	struct ComputeOp {
-		enum class Kind { step, snapshot, restore, forget } kind = Kind::step;
+		enum class Kind { step, forget } kind = Kind::step;
 		ComputeOp() = default;
 		explicit ComputeOp(Kind k) : kind(k) {}
 		uint64_t no = 0;
 		protocol::StepJob job;
-		uint32_t kv_cache_version = 0;
-		int32_t n_past = 0;
-		std::vector<char> blob;
 	};
 	// a request's run's thread and what it shares with the loop's
 	struct RequestThread {

@@ -48,8 +48,8 @@ TEST(request_steps)
 			}
 			CHECK(at == m);
 		}
-	// the steps are a function of the prompt's length and the chunk length alone: a recomputation
-	// repeats them. Pinned, so that a change of them is seen: pieces of 512 tokens, as
+	// the steps are a function of the prompt's length and the chunk length alone: a node that
+	// replays its log repeats them. Pinned, so that a change of them is seen: pieces of 512 tokens, as
 	// the reference computes them, each cut in chunks; a chunk of one token only where the
 	// pieces leave one (the KV cache depends on which tokens are computed alone)
 	auto lengths = [](const RequestSteps &d) {

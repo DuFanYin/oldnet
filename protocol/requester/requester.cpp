@@ -109,7 +109,7 @@ void Requester::hear(const Section &s)
 			asked.clear();
 		}
 	} else if (s.lane == lane && a == told_.admission)
-		told_.join(s.told);	// the attempt and the low watermark: whose records say they hold a token
+		told_.join(s.told);
 }
 
 void Requester::collect(int32_t step, int32_t token)
@@ -175,7 +175,7 @@ std::vector<int32_t> Requester::first_nodes() const
 bool Requester::holds(int32_t x, const Entry &e, const Name &n) const
 {
 	const Heard *h = ev.fresh_said(x, e, lane, now);
-	return h && h->told.admission == told_.admission && graph.holds(e.self, h->rec, told_, n);
+	return h && h->told.admission == told_.admission && graph.holds(e.self, h->rec, n);
 }
 
 // The node token i is asked of (last: the one asked last): one whose record says it holds it, each time the next of
@@ -196,7 +196,7 @@ int32_t Requester::token_target(int32_t i, int32_t last, bool any) const
 			xs.push_back(x);
 	const auto makes = [&](int32_t x, const Entry &e) {
 		const Heard *h = ev.fresh_said(x, e, lane, now);
-		return std::pair<int, int32_t>{ !holds(x, e, n) && h && h->told.admission == told_.admission && graph.makes(x, e.self, h->rec, told_, n), 0 };
+		return (int)(!holds(x, e, n) && h && h->told.admission == told_.admission && graph.makes(x, e.self, h->rec, n));
 	};
 	const int32_t x = switches.asks_kept ? ev.classified(xs, lane, now, makes, last, (uint32_t)id).node : -1;
 	return x >= 0 ? x : ev.next_in_turn(xs, now, (uint32_t)id, last, -1);
@@ -208,7 +208,7 @@ void Requester::talk()
 		return;
 	// the coordinator: told each poll period what it has, until it says that every node knows it is done. That the
 	// coordinator knows is not enough: gone before it told another, it would leave none who does, and the request's KV
-	// caches and checkpoints kept
+	// caches and logs kept
 	const int32_t c = coordinator();
 	const std::vector<int32_t> to = c >= 0 ? std::vector<int32_t>{ c } : first_nodes();
 	if (!over_ && !to.empty() && (told_at == 0 || to.front() != told_to || now - told_at >= times.poll)) {

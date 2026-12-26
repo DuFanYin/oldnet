@@ -7,7 +7,6 @@
 // protocol a little later, as the runtime's do (FakeModel::cb_ms).
 #include "simulator/node/compute.h"
 #include "simulator/model/fake_model.h"
-#include "device/memory.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -18,18 +17,6 @@
 using namespace protocol;
 
 namespace simulator {
-
-// A KV cache's bytes, as a snapshot or a checkpoint carries them: its hash, its shard and position, then its
-// real size (ModelOnLayout::kv_cache_bytes); 16 bytes with tiny
-std::vector<char> FakeCompute::kv_cache_blob(int q, const FakeKvCache &kv) const
-{
-	std::vector<char> blob(env.model.kv_cache_bytes(env.layout.stage(q), kv.n_past), 0);
-	const int32_t s = q, n = kv.n_past;
-	memcpy(blob.data(), &kv.hash, 8);
-	memcpy(blob.data() + 8, &s, 4);
-	memcpy(blob.data() + 12, &n, 4);
-	return blob;
-}
 
 void FakeCompute::compute(StepJob &&j)
 {
@@ -125,13 +112,13 @@ void FakeCompute::schedule()
 {
 	if (!busy)	// no low work on the core until a stretch begins
 		m.core.low_none();
-	if (loading || hung || (steps.empty() && heads.empty() && copies.empty()))
+	if (loading || hung || (steps.empty() && heads.empty()))
 		return;
 	auto before = [](const FakeStep &a, const FakeStep &b) {
 		return step_claim(a.job.T, a.job.run) < step_claim(b.job.T, b.job.run);
 	};
 	FakeStep *pick = nullptr;
-	for (auto *mp : { &copies, &heads, &steps })
+	for (auto *mp : { &heads, &steps })
 		for (auto &[k, r] : *mp)
 			if (r.ready && (!pick || before(r, *pick)))
 				pick = &r;
@@ -139,10 +126,10 @@ void FakeCompute::schedule()
 		return;
 	if (busy) {		// a step forgotten meanwhile ends its stretch
 		FakeStep *cur = nullptr;
-		for (auto *mp : { &copies, &heads, &steps })
+		for (auto *mp : { &heads, &steps })
 			if (auto it = mp->find(running); it != mp->end() && it->second.no == running_no)
 				cur = &it->second;
-		if (!cur || cur->copy || !before(*pick, *cur))	// a copy is not cut: the runtime's holds the CPU
+		if (!cur || !before(*pick, *cur))
 			return;
 		cur->left = piece_dt - std::min(piece_dt, m.core.idle(piece_start, env.queue.now));	// what the core had for it so far
 		cur->cut = true;
@@ -152,7 +139,7 @@ void FakeCompute::schedule()
 	}
 	FakeStep &r = *pick;
 	const uint32_t run_no = r.job.run.no;
-	if (!r.begun && !r.head && !r.copy)
+	if (!r.begun && !r.head)
 		begin(r);
 	r.ready = false;
 	busy = true;
@@ -165,10 +152,8 @@ void FakeCompute::schedule()
 	const bool last_two = !r.head && env.model.hands_off(g) && r.allreduces_done == env.model.own_allreduces(g);
 	const double tail = last_two ? env.model.tail_ns(g, r.job.T) : 0;
 	const double compute_ns = r.handed ? tail : (last_two ? 2 : 1) * env.model.stretch_ns(g, r.job.T) - tail;
-	// a copy: its bytes read and written at the device's memory bandwidth, as the runtime charges it (device/memory.h)
 	const uint64_t dt = r.cut ? r.left
-			    : r.copy ? device::roofline(0, 0, device::copied(r.copy_bytes), env.config.device.gbs)
-				     : (uint64_t)((r.head || r.head_rows ? env.config.model.head_ms * 1e6 : compute_ns) * (env.slow.empty() ? 1.0 : env.slow[m.id]));
+			    : (uint64_t)((r.head || r.head_rows ? env.config.model.head_ms * 1e6 : compute_ns) * (env.slow.empty() ? 1.0 : env.slow[m.id]));
 	r.cut = false;
 	m.core.low_from(env.queue.now);
 	piece_start = env.queue.now;
@@ -203,11 +188,6 @@ void FakeCompute::stretch_done(uint32_t run_no, uint64_t step_no, uint64_t stret
 		return;
 	}
 	busy = false;
-	if (auto c = copies.find(run_no); c != copies.end() && c->second.no == step_no) {
-		copy_done(run_no);
-		schedule();
-		return;
-	}
 	if (auto h = heads.find(run_no); h != heads.end() && h->second.no == step_no) {
 		head_done(run_no);
 		schedule();
@@ -489,7 +469,7 @@ void FakeCompute::late_callback(const FakeStep &r)
 	});
 }
 
-// the run's KV cache goes, with its step and its copy under way; the head's rows asked of the run are of no KV cache
+// the run's KV cache goes, with its step under way; the head's rows asked of the run are of no KV cache
 void FakeCompute::drop_kv_cache(uint32_t run_no)
 {
 	WorkMeter::Outside o(m.meter);
@@ -498,7 +478,6 @@ void FakeCompute::drop_kv_cache(uint32_t run_no)
 		late_callback(r->second);
 	kv_caches.erase(run_no);
 	steps.erase(run_no);
-	copies.erase(run_no);
 }
 
 void FakeCompute::run_over(uint32_t run_no)
@@ -506,78 +485,6 @@ void FakeCompute::run_over(uint32_t run_no)
 	drop_kv_cache(run_no);
 	WorkMeter::Outside o(m.meter);
 	heads.erase(run_no);
-}
-
-// asked between two steps: the KV cache's bytes, once copied (the CPU taken, as by the runtime's)
-void FakeCompute::snapshot(const RunId &run, uint32_t kv_cache_version)
-{
-	const uint32_t run_no = run.no;
-	WorkMeter::Outside o(m.meter);
-	if (loading || !ok || steps.count(run_no)) {
-		env.record.log(std::format("node {}: WRONG: request {}'s state asked for {}", m.id, env.request_no(run.request),
-			 steps.count(run_no) ? "while a step of it is being computed" : "without its shard loaded"));
-	}
-	auto at = kv_caches.find(run_no);
-	copy(run, kv_cache_version, 1, env.model.kv_cache_bytes(env.layout.stage(shard), at == kv_caches.end() ? 0 : at->second.n_past));
-}
-
-// a KV cache put in place, the CPU taken to copy it in before the request's next step: bytes that are not a KV cache of
-// this shard at that position are the protocol's error
-void FakeCompute::restore(const RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob)
-{
-	const uint32_t run_no = run.no;
-	WorkMeter::Outside o(m.meter);
-	auto r = steps.find(run_no);
-	if (r != steps.end())
-		late_callback(r->second);
-	steps.erase(run_no);
-	FakeKvCache &kv = kv_caches[run_no];
-	kv.n_past = n_past;
-	kv.request = run.request;
-	int32_t q = -1, n = -1;
-	if (blob.size() >= 16) {
-		memcpy(&kv.hash, blob.data(), 8);
-		memcpy(&q, blob.data() + 8, 4);
-		memcpy(&n, blob.data() + 12, 4);
-	}
-	const bool size_ok = blob.size() == kv_cache_blob(shard, FakeKvCache{ n_past, 0, {} }).size();
-	if (loading || !ok || q != shard || n != n_past || !size_ok) {
-		env.record.log(std::format("node {}: WRONG: request {} restored on shard {} at {} from {} bytes of shard {} at {}{}", m.id,
-			 env.request_no(run.request), shard, n_past, blob.size(), q, n, loading || !ok ? ", its shard not read" : ""));
-	}
-	copy(run, kv_cache_version, 2, blob.size());
-}
-
-// A KV cache's copy of `bytes` (kind: FakeStep::copy), on the CPU as a step of one token of its request: before the
-// request's steps, as the runtime does it in the request's turn
-void FakeCompute::copy(const RunId &run, uint32_t kv_cache_version, uint8_t kind, size_t bytes)
-{
-	FakeStep c;
-	c.job.run = run;
-	c.job.kv_cache_version = kv_cache_version;
-	c.job.T = 1;
-	c.copy = kind;
-	c.copy_bytes = bytes;
-	c.no = ++serial;
-	c.ready = true;
-	copies[run.no] = std::move(c);
-	schedule();
-}
-
-void FakeCompute::copy_done(uint32_t run_no)
-{
-	const FakeStep c = std::move(copies[run_no]);
-	copies.erase(run_no);
-	if (c.copy != 1 || mute)
-		return;
-	auto it = kv_caches.find(run_no);
-	const FakeKvCache kv = it == kv_caches.end() ? FakeKvCache{ 0, simulator::kv_cache0(shard, env.request_no(c.job.run.request)), c.job.run.request } : it->second;
-	const uint32_t epoch = load_epoch;
-	snapshots_coming[c.no] = run_no;
-	m.answer([this, no = c.no, epoch, run_no, kv_cache_version = c.job.kv_cache_version, n_past = kv.n_past, blob = kv_cache_blob(shard, kv)](Node &k) mutable {
-		snapshots_coming.erase(no);
-		k.input(m.clock(), Computed::snapshot({ epoch, run_no, kv_cache_version }, n_past, std::move(blob)));
-	});
 }
 
 // A shard load: every KV cache goes. Read from storage, at its rate: a shard the storage does not hold (the protocol pulls
@@ -591,7 +498,6 @@ void FakeCompute::load(int q, uint32_t epoch)
 	kv_caches.clear();
 	steps.clear();
 	heads.clear();
-	copies.clear();
 	loading = true;
 	ok = false;
 	shard = q;

@@ -120,7 +120,6 @@ struct SimulatedCluster final : EndpointProcesses {
 	void stop(int x, bool frozen = false);
 	void resume(int x);
 	void corrupt(int n);			// its KV caches changed (the checks must say so)
-	void mute(int n);			// its compute side gives no snapshot from now on (the same)
 	void hang(int n);			// its compute side computes nothing from now on (the same)
 	int add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway = false, bool for_good = false);
 	void remove_cut(int id);

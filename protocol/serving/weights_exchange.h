@@ -61,11 +61,11 @@ struct WeightsExchange final : Owner {
 	// their storage holds them, and as its link down takes (Link::givers_at_once). All is one more copy but the first of
 	// its own shard's weights (first: Peers::Mates::first_copy): with a shard's nodes wiped together and one node left that
 	// holds its weights, the first has them in the time of one, and they are two then to give the rest. What is only one
-	// more copy begins no new range while something more pressing is on its way to the node (pressed: a log's values, a
-	// snapshot): who gives it cannot put the one before the other on this node's link down
+	// more copy begins no new range while something more pressing is on its way to the node (pressed: a log's values): who
+	// gives it cannot put the one before the other on this node's link down
 	bool first = true, pressed = false;
 	bool one_more_copy() const { return res.pulled && !(first && res.pulls_its_shard()); }
-	void say_wants(const Sources &src, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke) override;
+	void say_wants(const Sources &src, const std::vector<Peers::Changed> &heard) override;
 	bool takes(const Name &n) const override { return !n.request; }
 	void put(const Name &n, std::vector<char> &&bytes) override { res.put(n, std::move(bytes), store); }
 };

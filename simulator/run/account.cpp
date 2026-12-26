@@ -75,8 +75,7 @@ void Account::attach(SimulatedCluster &sim, const SimulateOptions &o)
 		using protocol::Kind;
 		const Sent::Class c = n.kind == Kind::part ? (paired ? Sent::part_paired : Sent::part_other)
 				      : n.kind == Kind::sum ? (n.slice < 0 ? Sent::sum_whole : paired ? Sent::slice_paired : Sent::slice_other)
-				      : n.kind == Kind::handed ? (paired ? Sent::handed_paired : Sent::handed_other)
-				      : n.kind == Kind::snapshot ? Sent::snapshot : Sent::rest;
+				      : n.kind == Kind::handed ? (paired ? Sent::handed_paired : Sent::handed_other) : Sent::rest;
 		a.bytes[(size_t)c] += d.piece->bytes.size();
 	};
 }

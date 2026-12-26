@@ -16,33 +16,10 @@ struct StoredLog {
 	std::vector<Name> names;
 };
 
-// What the protocol asks of the node's storage: the checkpoints of requests' KV caches (docs/protocol.md, "Checkpoints"),
-// the shards' weights ("Shards"), the tables' rows a node holds read for others ("Tables"), and the requests' logs. They
-// outlive the process. The defaults keep nothing.
-// A storage that writes them later takes one while no more than checkpoints_unwritten_max bytes would wait to be
-// written: a checkpoint step's, one of each shard the node stores (store), of the largest checkpoint (checkpoint_most),
-// for each lane.
-inline size_t checkpoints_unwritten_max(int lanes, int store, size_t checkpoint_most)
-{
-	return (size_t)(lanes > 1 ? lanes : 1) * (size_t)(store > 1 ? store : 1) * checkpoint_most;
-}
+// What the protocol asks of the node's storage: the shards' weights and the tables' rows a node holds read for others, and
+// the requests' logs. They outlive the process. The defaults keep nothing.
 struct NodeStorage {
 	virtual ~NodeStorage() = default;
-	// takes the checkpoint; false: not kept (the protocol does not say it holds it). A storage may write it
-	// later: a read has it meanwhile
-	virtual bool checkpoint_put(const CheckpointId &, std::vector<char> &&) { return false; }
-	// whether it would take a checkpoint of `bytes`, put after those waiting to be written and `coming` bytes of others
-	// put before it (the copies coming to the node), as checkpoint_put takes one: none waits nor comes, or all of
-	// them within its cap; one that writes at once has room
-	virtual bool checkpoint_room(size_t /*incoming*/, size_t /*bytes*/) const { return false; }
-	// reads a checkpoint off the node's loop, so that a slow storage holds up no message and no step; the
-	// node is told by RunExchange::checkpoint_read, later (never from within this call), whether it
-	// could be read, and its bytes. start: this node starts from it, a step waits for it (else another node does,
-	// or a copy: device/storage.h, StorageTier); asked again with start, one being read goes as such
-	virtual void checkpoint_read(const CheckpointId &, bool /*start*/) {}
-	virtual void checkpoint_drop(const CheckpointId &) {}
-	// (a checkpoint put is written: the node is told as its storage answers (Node::input), later, never from
-	// within checkpoint_put; one dropped or put again before it is written is not told of)
 	// the node's life learnt of the others' echoes, greater than its storage had (it was wiped): kept for its next start,
 	// which takes the one after it
 	virtual void incarnation_put(uint32_t) {}
@@ -77,16 +54,10 @@ struct NodeStorage {
 	virtual std::vector<StoredLog> logs_held() const { return {}; }	// as the process started
 };
 
-// a checkpoint the storage holds when the process starts, with when it was put there
-struct StoredCheckpoint {
-	CheckpointId id;
-	uint64_t t = 0;
-};
-
 // the storage answers: one of a node's inputs (Node::input)
 struct Stored {
 	enum class What : uint8_t { checkpoint_read, checkpoint_written, range_read, range_written, rows_read, log_read, log_written } what = What::checkpoint_written;
-	CheckpointId checkpoint;	// checkpoint_read, checkpoint_written
+	enum class What : uint8_t { range_read, range_written, rows_read, log_read, log_written, mark_written } what = What::range_read;
 	Name range;			// range_read, range_written: W(q, r) or T(g, r)
 	uint32_t run = 0;		// rows_read: the run (RunId::no), the stage and the step
 	int stage = -1;
@@ -96,18 +67,6 @@ struct Stored {
 	bool ok = true;			// the reads: whether it could be read
 	std::vector<char> data;		// ... and its bytes
 
-	static Stored checkpoint_read(const CheckpointId &c, bool ok, std::vector<char> &&data)
-	{
-		Stored s{ What::checkpoint_read };
-		s.checkpoint = c, s.ok = ok, s.data = std::move(data);
-		return s;
-	}
-	static Stored checkpoint_written(const CheckpointId &c)
-	{
-		Stored s{ What::checkpoint_written };
-		s.checkpoint = c;
-		return s;
-	}
 	static Stored range_read(const Name &range, bool ok, std::vector<char> &&data)
 	{
 		Stored s{ What::range_read };

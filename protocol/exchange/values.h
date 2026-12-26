@@ -42,7 +42,7 @@ public:
 	enum class Kept : uint8_t {
 		run,	// the request and its tokens: as long as the run
 		step,	// a step's, made or taken to make it: until the step is done (Lane::memory_goes)
-		asked,	// made or read for others, and a snapshot whole: while it is asked for, by the time
+		asked,	// made or read for others: while it is asked for, by the time
 	};
 	using Bytes = std::shared_ptr<const std::vector<char>>;
 	struct Held {

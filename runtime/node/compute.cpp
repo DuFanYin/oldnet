@@ -128,22 +128,6 @@ void RealCompute::drop_kv_cache(uint32_t run_no)
 	requests.erase(it);
 }
 
-void RealCompute::snapshot(const RunId &run, uint32_t kv_cache_version)
-{
-	ComputeOp op(ComputeOp::Kind::snapshot);
-	op.kv_cache_version = kv_cache_version;
-	push(*request_of(run), std::move(op), false);
-}
-
-void RealCompute::restore(const RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob)
-{
-	ComputeOp op(ComputeOp::Kind::restore);
-	op.kv_cache_version = kv_cache_version;
-	op.n_past = n_past;
-	op.blob = std::move(blob);
-	push(*request_of(run), std::move(op), true);
-}
-
 // What the protocol gives the step waiting at an all-reduce: taken if the step waits at it (the run's, of that KV cache,
 // step and all-reduce) and has neither its sum nor the partial sums yet, a slice if it has none to add yet; the step
 // woken
@@ -247,7 +231,7 @@ void RealCompute::run(std::shared_ptr<RequestThread> cp)
 			c.cv.wait(g, [&] { return !c.ops.empty(); });
 			op = std::move(c.ops.front());
 			c.ops.pop_front();
-			if (op.no < c.cut)	// asked before a forget, restore or load
+			if (op.no < c.cut)	// asked before a forget or load
 				continue;
 		}
 		c.claim = step_claim(op.kind == ComputeOp::Kind::step ? op.job.T : 1, c.id);
@@ -264,41 +248,12 @@ void RealCompute::run(std::shared_ptr<RequestThread> cp)
 			}
 			if (!h.runner())	// no shard: nothing to compute on
 				return false;
-			const uint32_t load_epoch_ = h.epoch();
 			if (!c.kv_cache) {
 				c.kv_cache = std::make_unique<model::KvCache>();
 				c.kv_cache->init(*h.model(), backend.be, plan.set.n_ctx);
 			}
-			if (op.kind == ComputeOp::Kind::step) {
-				step(c, op, h);
-				note_graphs(h);
-			} else if (op.kind == ComputeOp::Kind::snapshot) {
-				// the device's CPU and memory: the KV cache read, the bytes written (device::copied). Not let go of
-				// midway: one copy (11.6 ms at a full context), between two steps of its request and in its turn, holds
-				// up only another request's step; cut into pieces to let go between them, it would gain only where
-				// requests run at once
-				std::vector<char> blob;
-				h.runner()->outside([&] {
-					c.kv_cache->save(blob);
-					return device::copied(blob.size());
-				});
-				later([load_epoch_, run_no = c.id.no, kv_cache_version = op.kv_cache_version, n_past = c.kv_cache->n_past,
-				       blob = std::move(blob)](Node &k) mutable {
-					k.input(device_ns(), Computed::snapshot({ load_epoch_, run_no, kv_cache_version }, n_past, std::move(blob)));
-				});
-			} else {		// RESTORE
-				const int32_t at = model::KvCache::n_past_of(op.blob.data(), op.blob.size());
-				if (!c.kv_cache->fits(op.blob.data(), op.blob.size()) || at != op.n_past) {
-					logf("WRONG: request {}: {} bytes at {} to restore at {}, not a KV cache of this shard", c.id.request.str(),
-					     op.blob.size(), at, op.n_past);
-					c.kv_cache.reset();
-					kv_cache_lost(load_epoch_, c.id.no, op.kv_cache_version);
-				} else
-					h.runner()->outside([&] {
-						c.kv_cache->load(op.blob.data(), op.blob.size());
-						return device::copied(op.blob.size());
-					});
-			}
+			step(c, op, h);
+			note_graphs(h);
 			return false;
 		});
 		if (forgot) {
@@ -522,7 +477,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 	h.runner()->step(*c.kv_cache, in, out, plan.layout.P > 1 ? &ex : nullptr);
 	if (out.left) {		// left at an all-reduce: the KV cache is half written
 		c.kv_cache.reset();
-		if (ex.bad)	// not for a forget, restore or load: the protocol has gone on from it
+		if (ex.bad)	// not for a forget or load: the protocol has gone on from it
 			kv_cache_lost(load_epoch_, c.id.no, j.kv_cache_version);
 		return false;
 	}

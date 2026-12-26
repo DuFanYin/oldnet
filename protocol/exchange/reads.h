@@ -1,10 +1,10 @@
-// What an owner reads of its storage for those that ask it (the values of its logs; a run's checkpoints; the ranges of
-// shards' weights and of stages' tables): so many bytes at once for each class it is asked for as, the first asked first,
-// whoever and however many ask; the others' askers are told that theirs waits (Giving::answer). So what a node holds in
-// memory for others does not grow with the nodes that ask at once (a batch gone, one node left holding a log many go
-// by). Each class has a room of its own, and what is read for it is given to its askers alone: what a lower one is given
-// leaves only when nothing of a higher waits, and in one room, or given of one copy, it would keep a higher's from being
-// read. A value asked for as of two classes is read for each: a read takes a small part of the time to leave.
+// What an owner reads of its storage for those that ask it (the values of its logs; the ranges of shards' weights and of
+// stages' tables): so many bytes at once for each class it is asked for as, the first asked first, whoever and however
+// many ask; the others' askers are told that theirs waits (Giving::answer). So what a node holds in memory for others
+// does not grow with the nodes that ask at once (a batch gone, one node left holding a log many go by). Each class has a
+// room of its own, and what is read for it is given to its askers alone: what a lower one is given leaves only when
+// nothing of a higher waits, and in one room, or given of one copy, it would keep a higher's from being read. A value
+// asked for as of two classes is read for each: a read takes a small part of the time to leave.
 //
 // A value read is held while a piece of it waits for the link up, and a while after the last left (Timing::read_kept):
 // one of them lost is asked for again by then, and given with nothing read again. Longer it would keep another from
@@ -29,13 +29,12 @@ class Reads {
 public:
 	using Bytes = Values::Bytes;
 	// longest: the bytes of the longest value it reads (a range of the weights; no value of a step is longer). As many
-	// bytes as so many of the longest are read or held at once for a class, and as one of them for what is only one more
+	// bytes as two of the longest are read or held at once for a class, and as one of them for what is only one more
 	// copy. Two: while one leaves by the link up the next is read, so that neither the link nor the storage, whichever is
-	// the slower, waits for the other; of shorter values as many as take that room, for each is held a while after it left.
-	// One, of values longer than that (a checkpoint), which take a small part of the time to read that they take to leave
+	// the slower, waits for the other; of shorter values as many as take that room, for each is held a while after it left
 	static constexpr uint64_t two = 2;
-	explicit Reads(uint64_t longest, uint64_t at_once = two) : longest(longest + value_held), at_once(at_once) {}
-	uint64_t most(Class c) const { return (c == Class::spare ? 1 : at_once) * longest; }
+	explicit Reads(uint64_t longest) : longest(longest + value_held) {}
+	uint64_t most(Class c) const { return (c == Class::spare ? 1 : two) * longest; }
 
 	// n is asked for as of this class, and not held for it: to be read in its turn, if it is not
 	void ask(const Name &n, Class of, uint64_t now)
@@ -141,7 +140,7 @@ public:
 	}
 
 private:
-	const uint64_t longest, at_once;	// (longest: with what a value held costs besides its bytes)
+	const uint64_t longest;	// (with what a value held costs besides its bytes)
 	using Of = std::pair<Class, Name>;
 	struct Waits {
 		uint64_t turn = 0, asked = 0;

@@ -23,29 +23,23 @@ struct NodeSays {
 	protocol::Self self;
 	std::vector<protocol::Told> told;
 	std::vector<protocol::LaneRecord> rec;
-	std::vector<uint64_t> asking_since;	// a coordinator's (Coordinator::asking_since)
 	NodeSays() = default;
 	explicit NodeSays(const protocol::Node &k) : self(k.self())
 	{
 		for (int l = 0; l < k.lanes(); l++) {
 			told.push_back(k.told(l));
 			rec.push_back(k.record(l));
-			asking_since.push_back(k.asking_since(l));
 		}
 	}
 };
 
 // The decisions, by the name a fault is given them by. What a node judges of another, that it is absent, no one says:
-// it is seen in what follows from it (a role taken over, a node gone to another shard, a recomputation)
+// it is seen in what follows from it (a role taken over, a node gone to another shard)
 enum class Decision {
 	admit,		// a request into a lane; before: its requester starts to ask
 	evict,		// ... into the lane of one not done
-	recompute,	// a new attempt; before: the coordinator begins to ask what each storage holds
-	stuck,		// a node says it cannot go on
-	follow,		// a node goes over to a new attempt
-	watermark,	// the low watermark raised
-	checkpoint,	// a checkpoint completed; before: one is chosen to be completed
-	drop,		// a node hears a later checkpoint is completed, and drops those before it
+	replay,		// a node begins to compute its shard's steps from the first, some of them in its log: it was started
+			// again, or went there, its weights loaded
 	leave,		// a node leaves its shard, for another or with the role
 	take_over,	// a node takes the coordinator's role; before: it hears no coordinator any more
 	step_down,	// ... gives it up
@@ -60,7 +54,7 @@ struct Moment {
 	int shard = -1;		// the shard it is of: whose nodes it was decided by, or that is left (-1: none more than another)
 	int needs = -1;		// ... and the shard of which something stored is needed next
 	bool operator==(const Moment &) const = default;
-	static std::optional<std::pair<Decision, bool>> named(const std::string &name);	// "before-recompute": which (none: none such)
+	static std::optional<std::pair<Decision, bool>> named(const std::string &name);	// "after-leave": which (none: none such)
 	std::string str() const;
 };
 
@@ -86,7 +80,6 @@ private:
 	std::multimap<Key, Then> waiting;
 	std::map<std::pair<Decision, bool>, int> count;
 	std::vector<protocol::Told> furthest;	// by lane: what the nodes said they were told, joined
-	int stuck_on = -1;			// the shard a node was last stuck on
 	void comes(const Moment &m);
 };
 

@@ -156,7 +156,7 @@ TEST(uplink_runs_go_on_over_asks)
 	CHECK(said(kept, a, 3).empty() && said(kept, a, 4) == "0 1 0x2 " && kept.size() == 3);
 }
 
-// A snapshot's pieces go when none a step waits for does, and only as the link comes free: handed to it no more than
+// The pieces of what a log is filled with go when none a step waits for does, and only as the link comes free: handed to it no more than
 // twice a call's lateness ahead (Timing::late), whatever the tick, so that a step's piece given a moment later has next
 // to none of them before it. With them alone waiting, the node is to be called a lateness before the link has sent what
 // it was given (wanted_at); called then each time, the link takes them one after another until none is left. A step's
@@ -164,33 +164,33 @@ TEST(uplink_runs_go_on_over_asks)
 TEST(uplink_bulk_waits_for_the_link)
 {
 	const Timing times;
-	const Name snap = snapshot_name(r1, 2, 16), part = part_name(r1, 0, 0, 3);
+	const Name log = sum_name(r1, 1, 0, 16), part = part_name(r1, 0, 0, 3);
 	const Uplink::Bytes big = value(100 * P), small = value(2 * P);
 	const uint64_t piece = times.on_link(nominal, P + 100), tick = ms_ns(25);
 	Uplink up(times, nominal, false);
 	CHECK(up.wanted_at() == 0);
-	up.give(8, Ask{ snap, 0, 100 * P }, big, 0, 0, nominal, Class::bulk);
+	up.give(8, Ask{ log, 0, 100 * P }, big, 0, 0, nominal, Class::bulk);
 	std::vector<Left> left = leave(up, 0, tick);
-	size_t of_snap = left.size();
-	CHECK(of_snap == (size_t)(2 * times.late / piece) + 1 && of_snap < 10, std::format("{} left", of_snap));
+	size_t of_log = left.size();
+	CHECK(of_log == (size_t)(2 * times.late / piece) + 1 && of_log < 10, std::format("{} left", of_log));
 	CHECK(up.wanted_at() == up.free_at() - times.late);
-	// a step's pieces given now: the next on the link, all of them, and no more of the snapshot with them
+	// a step's pieces given now: the next on the link, all of them, and no more of the log's with them
 	up.give(3, Ask{ part, 0, 0 }, small, 0, 0, nominal, Class::step);
 	CHECK(up.wanted_at() == 0);
 	left = leave(up, 0, tick);
 	CHECK(left.size() == 2 && said(left, part, 3) == "0 1 ", std::format("{} left", left.size()));
-	// the rest of the snapshot, the node called when the link asks: each time some leave, the link has not stood still,
+	// the rest of the log's, the node called when the link asks: each time some leave, the link has not stood still,
 	// and is given no more than twice the lateness ahead
 	size_t calls = 0;
 	for (uint64_t now = up.wanted_at(); now != 0; now = up.wanted_at()) {
 		CHECK(up.free_at() == now + times.late);
 		left = leave(up, now, tick);
 		CHECK(!left.empty() && said(left, part, 3).empty() && up.free_at() < now + 2 * times.late + piece);
-		of_snap += left.size();
+		of_log += left.size();
 		if (++calls > 1000)
 			break;
 	}
-	CHECK(of_snap == 100 && calls < 100, std::format("{} pieces in {} calls", of_snap, calls));
+	CHECK(of_log == 100 && calls < 100, std::format("{} pieces in {} calls", of_log, calls));
 }
 
 // Three classes, whatever the order the pieces were given in: those a step waits for first, then a shard's weights for one
@@ -254,7 +254,7 @@ TEST(uplink_moves_up_what_is_asked_for_as_of_a_class_before)
 TEST(uplink_says_what_waits_before_a_value)
 {
 	const Timing times;
-	const Name a = handed_name(r1, 0, 1), b = handed_name(r1, 0, 2), c = handed_name(r1, 0, 3), snap = snapshot_name(r1, 2, 16);
+	const Name a = handed_name(r1, 0, 1), b = handed_name(r1, 0, 2), c = handed_name(r1, 0, 3), log = sum_name(r1, 1, 0, 16);
 	const uint64_t piece = times.on_link(nominal, P + 100);
 	Uplink up(times, nominal, false);
 	CHECK(up.give(1, Ask{ a, 0, 0 }, value(3 * P), 0, 0, nominal, Class::step) == 0);
@@ -262,11 +262,11 @@ TEST(uplink_says_what_waits_before_a_value)
 	CHECK(up.ahead(read) == 3 * P);
 	const uint32_t window = pieces_of(times.window(nominal)) * P;
 	CHECK(up.give(3, Ask{ c, 0, 0 }, value(P + 10), 0, 0, nominal, Class::step) == 3 * P + window);
-	CHECK(up.give(8, Ask{ snap, 0, 0 }, value(2 * P), 0, 0, nominal, Class::bulk) == 0);
+	CHECK(up.give(8, Ask{ log, 0, 0 }, value(2 * P), 0, 0, nominal, Class::bulk) == 0);
 	// two pieces leave; asked again, what waits keeps its place
 	CHECK(said(leave(up, 0, 2 * piece - 1), a, 1) == "0 1 ");
 	CHECK(up.ahead(read) == P && up.give(3, Ask{ c, 0, 0 }, value(P + 10), 0, 0, nominal, Class::step) == P + window);
-	CHECK(up.give(8, Ask{ snap, 0, 0 }, value(2 * P), 0, 0, nominal, Class::bulk) == 0);
+	CHECK(up.give(8, Ask{ log, 0, 0 }, value(2 * P), 0, 0, nominal, Class::bulk) == 0);
 	// b read: it leaves before c, asked for after it
 	CHECK(up.give(2, Ask{ b, 0, 0 }, value(2 * P), 0, 0, nominal, Class::step, &read) == P);
 	CHECK(read.bytes == window - 2 * P);
@@ -294,14 +294,14 @@ TEST(uplink_says_what_waits_before_a_value)
 	}
 	CHECK(over.give(3, Ask{ b, 0, 0 }, value(P), 0, 0, nominal, Class::step) == 3 * P + window);
 	CHECK(said(leave(over, 0, 4 * piece - 1), b, 2) == "0 " && over.give(3, Ask{ b, 0, 0 }, value(P), 0, 0, nominal, Class::step) == 0);
-	// what waits is of its class alone: a step's pieces go before a snapshot's place, and are not counted in it
+	// what waits is of its class alone: a step's pieces go before a log's place, and are not counted in it
 	Uplink two(times, nominal, false);
 	const Uplink::Place place = two.keep(Class::bulk, nominal);
 	two.give(1, Ask{ a, 0, 0 }, value(3 * P), 0, 0, nominal, Class::step);
 	CHECK(two.ahead(place) == 0 && two.waiting(Class::bulk) == window && two.waiting(Class::step) == 3 * P);
 	// what is next to leave of a class is to be read: the place kept first is before all that waits there
 	CHECK(two.reads_next(Class::bulk) && !two.reads_next(Class::step));
-	two.give(2, Ask{ snap, 0, 0 }, value(P), 0, 0, nominal, Class::bulk);
+	two.give(2, Ask{ log, 0, 0 }, value(P), 0, 0, nominal, Class::bulk);
 	CHECK(two.reads_next(Class::bulk));
 	two.let_go(place);
 	const Uplink::Place last = two.keep(Class::bulk, nominal);
@@ -310,23 +310,23 @@ TEST(uplink_says_what_waits_before_a_value)
 }
 
 // A piece asked again less than two trips after it left crossed its ask, and is not given again: a step's, if the ask
-// echoes a datagram before the piece's (one that echoes the piece's, or a later, did not get it: it was lost); a
-// snapshot's, whose datagram has no stamp, whatever the ask echoes. Asked later than that, either was lost
+// echoes a datagram before the piece's (one that echoes the piece's, or a later, did not get it: it was lost); one
+// a log is filled with, whose datagram has no stamp, whatever the ask echoes. Asked later than that, either was lost
 TEST(uplink_gives_no_piece_again_that_crossed_its_ask)
 {
 	const Timing times;
-	const Name part = part_name(r1, 0, 0, 3), snap = snapshot_name(r1, 2, 16);
+	const Name part = part_name(r1, 0, 0, 3), log = sum_name(r1, 1, 0, 16);
 	const Uplink::Bytes one = value(P);
 	Uplink up(times, nominal, false);
 	up.give(3, Ask{ part, 0, 0 }, one, 0, 0, nominal, Class::step);
-	up.give(8, Ask{ snap, 0, 0 }, one, 0, 0, nominal, Class::bulk);
-	CHECK(leave(up, 0, long_tick).size() == 2);	// (the step's with stamp 1, the snapshot's with none)
+	up.give(8, Ask{ log, 0, 0 }, one, 0, 0, nominal, Class::bulk);
+	CHECK(leave(up, 0, long_tick).size() == 2);	// (the step's with stamp 1, the log's with none)
 	const uint64_t soon = times.crossing(nominal) / 2, late = up.free_at() + times.crossing(nominal);
 	up.give(3, Ask{ part, 0, 0 }, one, 0, soon, nominal, Class::step);
-	up.give(8, Ask{ snap, 0, 0 }, one, 7, soon, nominal, Class::bulk);
+	up.give(8, Ask{ log, 0, 0 }, one, 7, soon, nominal, Class::bulk);
 	CHECK(leave(up, soon, long_tick).empty());
 	up.give(3, Ask{ part, 0, 0 }, one, 1, soon, nominal, Class::step);
 	CHECK(said(leave(up, soon, long_tick), part, 3) == "0 ");
-	up.give(8, Ask{ snap, 0, 0 }, one, 7, late, nominal, Class::bulk);
-	CHECK(said(leave(up, late, long_tick), snap, 8) == "0 ");
+	up.give(8, Ask{ log, 0, 0 }, one, 7, late, nominal, Class::bulk);
+	CHECK(said(leave(up, late, long_tick), log, 8) == "0 ");
 }

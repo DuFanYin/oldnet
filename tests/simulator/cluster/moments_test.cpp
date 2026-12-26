@@ -15,15 +15,14 @@ TEST(moments_of_a_shard_lost)
 	Run r(shard_lost);
 	r.until(80);
 	const Node::Counts c = r.sim->counts();
-	CHECK(r.sim->requester_of(1)->done() && c.recomputations == 0 && c.moves == 1);
-	CHECK(r.of("after-admit").size() == c.admissions && r.of("after-take-over").size() == c.take_overs &&
-	      r.of("after-checkpoint").size() == c.checkpoints_completed && r.of("after-token").size() == 20 && r.of("after-done").size() == 1);
+	CHECK(r.sim->requester_of(1)->done() && c.moves == 1);
+	CHECK(r.of("after-admit").size() == c.admissions && r.of("after-take-over").size() == c.take_overs && r.of("after-token").size() == 20 &&
+	      r.of("after-done").size() == 1);
 	// the node that goes to shard 4 leaves its own (it may: a lower node of its shard said it is on it). It is of
-	// shard 4's stage: it replays that stage's log and goes on. No node says it is stuck, the coordinator has no shard
-	// stalled to ask about, and no attempt begins for any node to follow
-	const std::vector<Seen> left = r.of("after-leave");
+	// shard 4's stage: it replays that stage's log and goes on, and no other node does
+	const std::vector<Seen> left = r.of("after-leave"), back = r.of("after-replay");
 	CHECK(left.size() == 1 && left[0].m.shard >= 0 && left[0].m.shard != 4 && left[0].m.needs == 4);
-	CHECK(r.of("after-stuck").empty() && r.of("before-recompute").empty() && r.of("after-recompute").empty() && r.of("after-follow").empty());
+	CHECK(back.size() == 1 && back[0].m.node == left[0].m.node && back[0].m.shard == 4 && back[0].t > left[0].t);
 }
 
 TEST(moments_of_two_coordinators)

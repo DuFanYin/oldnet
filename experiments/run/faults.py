@@ -1,6 +1,5 @@
-"""A run's faults: what --fault asks for (parse()), the line that says one happened (line(), and happened(), which reads
-it back), and the recomputations judged by them (recomputations()): between two faults a request is computed again once
-at most, and never with no fault before it.
+"""A run's faults: what --fault asks for (parse()), and the line that says one happened (line(), and happened(), which
+reads it back).
 
   kill:I@T                 node I's process killed, not started again
   restart:I@T[-U]          killed at T, started again at U (at once with no U): its storage kept, its memory empty
@@ -116,86 +115,3 @@ def requests_start(lines):
     """when the requesters started by a run's lines, in the logs' time (a run before they said it to the ms: to 0.1 s);
     None: not said"""
     return next((float(m[1]) for m in map(STARTS.match, lines) if m), None)
-
-
-# What the nodes' logs say of it (protocol/, runtime/node/node.cpp): an attempt begun, by the coordinator that begins
-# it; whom a coordinator takes as absent, for how long already, and hears again; the role taken over and laid down
-SAID = r"^\s*([\d.]+) node (\d+): "
-ATTEMPT = re.compile(SAID + r"request (\S+): shard (\d+) stalled: attempt (\d+) from (-?\d+)", re.M)
-ABSENT = re.compile(SAID + r"(?:takes node (\d+) as absent, for ([\d.]+) s now|hears node (\d+) again)", re.M)
-ROLE = re.compile(SAID + r"(?:(takes the coordinator's role over)|steps down for)", re.M)
-
-
-class Recomputation(NamedTuple):
-    t: float            # in the logs' time
-    request: str        # its requester's endpoint and number, as the logs name it
-    attempt: int
-    start: int          # the step after whose checkpoint it starts (-1: from nothing)
-    node: int           # the coordinator that began it
-    shard: int          # the shard that stalled
-    fault: tuple        # the last fault before it: (when, what and whom); None: none
-    nth: int            # the how many-th of its request since that fault
-
-
-def judgements(logs):
-    """what the coordinators judged, that counts as a fault: ({(coordinator, node): [(when taken as absent, when heard
-    again)]}, {coordinator: [(when it took the role, when it laid it down)]}), an end not seen infinity"""
-    absent, roles = {}, {}
-    for text in logs.values():
-        for t, c, x, ago, again in ABSENT.findall(text):
-            spans = absent.setdefault((int(c), int(x or again)), [])
-            if x:
-                spans.append((float(t) - float(ago), float("inf")))
-            elif spans:
-                spans[-1] = (spans[-1][0], float(t))
-        for t, c, takes in ROLE.findall(text):
-            spans = roles.setdefault(int(c), [])
-            if takes:
-                spans.append((float(t), float("inf")))
-            elif spans:
-                spans[-1] = (spans[-1][0], float(t))
-    return absent, roles
-
-
-def recomputations(logs, faults):
-    """Every recomputation in the nodes' logs ({node: text}) with the last fault before it: the run's own (happened()),
-    one that begins or ends; a node the coordinator that begins the attempt takes as absent, from when it took it so;
-    and, with two coordinators, the later's taking the role over. An attempt two coordinators begin is one, whichever
-    begins it first. A run whose nodes did not say whom they take as absent is judged by the rest."""
-    absent, roles = judgements(logs)
-    attempts = sorted((float(t), request, int(number), int(start), int(node), int(shard))
-                      for text in logs.values() for t, node, request, shard, number, start in ATTEMPT.findall(text))
-    out, begun, since = [], {}, {}
-    for t, request, number, start, node, shard in attempts:
-        if number <= begun.get(request, 0):
-            continue
-        begun[request] = number
-        seen = [f for f in faults if f[0] <= t]
-        seen += [(at, f"node {c} takes node {x} as absent") for (c, x), spans in absent.items() if c == node
-                 for at, end in spans if at <= t < end]
-        holding = [(at, f"node {c} takes the coordinator's role over") for c, spans in roles.items()
-                   for at, end in spans if at <= t < end]
-        if len(holding) > 1:
-            seen.append(max(holding))
-        fault = max(seen, default=None)
-        last, n = since.get(request, (None, 0))
-        since[request] = (fault, n + 1 if fault == last else 1)
-        out.append(Recomputation(t, request, number, start, node, shard, fault, since[request][1]))
-    return out
-
-
-def judged(rs):
-    """the report's lines on the recomputations rs, and whether each was the first of its request since a fault"""
-    bad = [r for r in rs if r.fault is None or r.nth > 1]
-    if not rs:
-        return ["  recomputations by the fault before them: none"], True
-    lines = [f"  recomputations by the fault before them: {len(rs)}, " +
-             (f"{len(bad)} NOT the first of its request since a fault" if bad else
-              "each the first of its request since a fault")]
-    for r in rs:
-        after = (f"{r.t - r.fault[0]:.1f} s after the last fault ({r.fault[1]}, at {r.fault[0]:.1f} s)" if r.fault
-                 else "NO fault before it")
-        lines.append(f"    at {r.t:.1f} s in the logs, request {r.request}: attempt {r.attempt} from step {r.start}, "
-                     f"shard {r.shard} stalled, by node {r.node}: {after}" +
-                     (f"; number {r.nth} since it" if r.nth > 1 else ""))
-    return lines, not bad

@@ -416,8 +416,8 @@ def main(argv=None):
             for line in lines:
                 rec.log(line)
     finally:
-        for i in range(a.N):        # the nodes' storage: checkpoints can be large, however the run ended
-            shutil.rmtree(r.dir / f"n{i}" / "checkpoints", ignore_errors=True)
+        for i in range(a.N):        # the nodes' storage: the requests' logs can be large, however the run ended
+            shutil.rmtree(r.dir / f"n{i}" / "logs", ignore_errors=True)
         rec.close()
         give_back(r.dir)
     return 0 if ok else 1

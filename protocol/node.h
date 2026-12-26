@@ -8,17 +8,17 @@
 //
 // Its state is nested by how long it lives: the process (its shard, what it loaded, what its storage holds, what it heard
 // of the others, the coordinator's role); its lanes, each told of one request at a time; a request's run in a lane (the
-// request itself, its tokens, what it asks and gives of it), from its admission until it is over; the attempt (the KV
-// cache, the step being computed, the request's values). When an outer one changes, the inner is made anew, not emptied
+// request itself, its tokens, its values, what it asks and gives of it), from its admission until it is over; the KV
+// cache and the step computed from it. When an outer one changes, the inner is made anew, not emptied
 // piece by piece. The compute side's answers carry the load epoch, the run and the KV cache's version they were asked in:
-// one of an earlier is not taken, so a new attempt or a new start may cut a step short at any time.
+// one of an earlier is not taken, so whatever lets a KV cache go may cut a step short at any time.
 //
 // Requests at once share the process and nothing else. What moves the node (another shard, the coordinator's role) is of
 // the process, by what a node of its shard answered and nothing of a lane's (spare), and lets every lane's KV cache go at
 // once; the rest is each lane's own, as if it were alone.
 //
 // It holds the coordinator's role itself (TakeOver, StepDown), for every request and between them: then it serves no
-// shard, asks every node in turn, admits requests into the lanes and decides (rules.h); everything the coordinator keeps
+// shard, asks every node in turn and admits requests into the lanes; everything the coordinator keeps
 // is in what every node is told, so the next one in the order takes over with no handover. Its storage is the device's
 // all the while: what it holds is given to who asks, and what it is to hold and does not is pulled, as under no role.
 #pragma once
@@ -33,7 +33,6 @@
 #include <tuple>
 #include <vector>
 
-#include "protocol/serving/checkpoints.h"
 #include "protocol/transport/datagram.h"
 #include "protocol/evidence/evidence.h"
 #include "protocol/exchange/asking.h"
@@ -55,7 +54,6 @@
 #include "protocol/serving/run_exchange.h"
 #include "protocol/serving/weights_exchange.h"
 #include "protocol/coordinator/coordinator.h"
-#include "protocol/coordinator/rules.h"
 #include "protocol/base/settings.h"
 #include "protocol/transport/uplink.h"
 #include "protocol/exchange/values.h"
@@ -85,8 +83,8 @@ public:
 
 	// ---- what drives it. Each comes with the device's time t.
 	// the process starts, in its life (Life: its storage's incarnation, one more than the last, and a draw of its own);
-	// its storage holds these shards' weights, these stages' tables, and these checkpoints
-	void start(uint64_t t, Life life, const std::set<int> &stored, const std::set<int> &tables, const std::vector<StoredCheckpoint> &checkpointed = {});
+	// its storage holds these shards' weights and these stages' tables
+	void start(uint64_t t, Life life, const std::set<int> &stored, const std::set<int> &tables);
 	// One input: a datagram came; it is time (its tick, at least every tick_ns(); or its link up is to
 	// be given more, at link_free_at()); its compute side answers; its storage answers
 	void input(uint64_t t, Arrived &&in);
@@ -95,7 +93,7 @@ public:
 	void input(uint64_t t, Stored &&in);
 	uint64_t tick_ns() const { return times.tick; }
 	// Its link up: when it is to be called for it before its next tick (0: not before). What waits there that no step
-	// waits for (a snapshot's pieces, a shard's weights') is handed to the link only as it comes free, so who drives the
+	// waits for (a shard's weights, a stage's tables) is handed to the link only as it comes free, so who drives the
 	// node calls it then, Timing::late after at most (Uplink::wanted_at); that call makes nothing else go on
 	uint64_t link_free_at() const { return up.wanted_at(); }
 
@@ -105,7 +103,6 @@ public:
 	int32_t shard() const { return res.shard; }
 	bool shard_loaded() const { return res.ready(); }
 	int lanes() const { return (int)lanes_.size(); }
-	uint64_t asking_since(int k) const { return coordinator_ ? coordinator_->asking_since(k) : 0; }	// (the coordinator's)
 	const Told &told(int k) const { return lanes_[(size_t)k].told; }
 	const LaneRecord &record(int k) const { return lanes_[(size_t)k].rec; }
 	uint32_t run_no(int k) const { return lanes_[(size_t)k].run ? lanes_[(size_t)k].run->id.no : 0; }	// 0: none
@@ -120,13 +117,12 @@ public:
 	LogTo log_to(int k) const { return lanes_[(size_t)k].log_to(); }
 	// the node on whose word it left the shard it was on last (-1: it left none)
 	int32_t spared_by() const { return left_on; }
-	// What it did: the attempts it started as the coordinator, the steps its storage held
-	// back (steps_unwritten_most), the requests it admitted, the checkpoints it completed, the
+	// What it did: the steps its storage held back (steps_unwritten_most), the requests it admitted, the
 	// shards it left for another, the coordinator's role taken over; datagrams in and out, the bytes out; the pieces that
 	// came, and of them those of what it held or no longer asked. Each named once, in NODE_COUNTS; each() gives every one
 	// with its name
 #define NODE_COUNTS(X) \
-	X(recomputations) X(steps_held_back) X(admissions) X(checkpoints_completed) X(moves) X(take_overs) X(datagrams_in) X(datagrams_out) X(bytes_out) X(pieces_in) X(pieces_unused)
+	X(steps_held_back) X(admissions) X(moves) X(take_overs) X(datagrams_in) X(datagrams_out) X(bytes_out) X(pieces_in) X(pieces_unused)
 	struct Counts {
 #define X(n) uint64_t n = 0;
 		NODE_COUNTS(X)
@@ -163,20 +159,19 @@ public:
 	bool held_back(int k) const
 	{
 		const std::optional<Run> &run = lanes_[(size_t)k].run;
-		return run && run->work.kv.cache != NONE && !run->work.kv.step && run->work.kv.held_back == run->work.kv.cache + 1;
+		return run && run->kv.cache != NONE && !run->kv.step && run->kv.held_back == run->kv.cache + 1;
 	}
 	// What a node holds of the protocol's at most, item by item, as a node's budget counts it (planning/budget.h), of
 	// all its lanes (Terms::lanes), each with room of its own, so that no request drops a value or waits for another's.
 	// Each part says its own most, beside what it keeps; here they are added up. They follow from the layout, the
-	// group's terms, the timetable, a step's most tokens, the bytes a token of each kind of value is and the largest
-	// checkpoint's, not from a model: the planning gives the model's
+	// group's terms, the timetable, a step's most tokens and the bytes a token of each kind of value is, not from a
+	// model: the planning gives the model's
 	struct HeldMost {
 		RequestValues values;		// the requests' values, kept, in flight and not yet written (request_values_most)
-		uint64_t checkpoints = 0;	// the checkpoints in memory (checkpoints_held_most)
 		// What it makes for others (Give::made_most, of each lane), what it reads of its storage for them
 		// (WeightsExchange::read_most, LogsExchange::read_most), and what waits for its link up
 		// (Uplink::outbox_most), a window of each node that asks it a step's values at once: its stage's other P - 1
-		// and the next stage's P, and a puller of its weights or a checkpoint. (A piece that waits shares its value's
+		// and the next stage's P, and a puller of its weights. (A piece that waits shares its value's
 		// bytes: the window's bytes are reckoned for the values no longer held otherwise, which stay until their
 		// last piece left)
 		uint64_t serving = 0;
@@ -188,7 +183,7 @@ public:
 		// while its shard's weights load as while it runs: a load takes the storage, and what comes waits then
 		uint64_t pulled = 0;
 	};
-	static HeldMost held_most(const Layout &layout, const Terms &t, const Timing &times, int tokens, const ValueBytes &b, uint64_t checkpoint);
+	static HeldMost held_most(const Layout &layout, const Terms &t, const Timing &times, int tokens, const ValueBytes &b);
 	std::string waits() const;	// what it waits for, on a line: by lane, its KV cache and step, what it asks and of whom it asked
 
 private:
@@ -207,7 +202,6 @@ private:
 	// process's: where a value goes follows from its name, and what is of no request here has nowhere to go
 	// ---- the process's (its life: Evidence::life)
 	Residence res;			// its shard, that shard's weights, and what its storage holds
-	CheckpointsFound checkpoints_found;	// its storage's as the process started, of no run of this process yet
 	Logs logs;				// the requests' logs in its storage
 	// the ranges of the weights or the tables it pulls (Residence::lacked), asked of others (in); the ranges its storage
 	// holds, asked by others (out), and those read of it for them (reads)
@@ -250,7 +244,6 @@ private:
 	void message(int from, std::vector<char> &&bytes);
 	void tick();
 	void loaded(uint32_t load_epoch, bool ok);
-	Lane *lane_of(const CheckpointId &c);	// ... the run the checkpoint is of
 	int lane_of(const RequestId &r) const;	// a lane with a run of the request (-1: none)
 	bool on_shard() const { return !coordinator_ && res.shard >= 0; }
 	int stage() const { return layout.stage(res.shard); }

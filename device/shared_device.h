@@ -69,14 +69,6 @@ public:
 		scv_.notify_all();
 		return id;
 	}
-	void storage_raise(uint64_t id, StorageTier tier)
-	{
-		std::lock_guard<std::mutex> l(smu_);
-		queue_.raise(id, tier);
-		if (auto it = calls_.find(id); it != calls_.end())
-			it->second.tier = std::min(it->second.tier, tier);
-		scv_.notify_all();
-	}
 	void storage_cancel(uint64_t id)	// nothing more of it (a piece under way ends); its done is not called
 	{
 		std::lock_guard<std::mutex> l(smu_);

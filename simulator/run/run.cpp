@@ -176,7 +176,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		// rules there, nothing runs and why is said, as a real node refuses such a plan; but one the options set, which
 		// is said and run (a run may be made to see what that does)
 		const Settings &set = sim.env.set;
-		const planning::Chosen chosen{ set.failure_timeout_ms / 1e3, set.poll_ms / 1e3, set.checkpoint_every };
+		const planning::Chosen chosen{ set.failure_timeout_ms / 1e3, set.poll_ms / 1e3 };
 		const planning::Numbers n = planning::numbers(conditions_of(o, sim.env.layout, set), chosen);
 		if (o.account)
 			n.print(stdout, chosen);
@@ -239,11 +239,9 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	r.steps_held_back = c.steps_held_back;
 	r.steps_unwritten = sim.steps_unwritten_most;
 	r.take_overs = c.take_overs;
-	r.recomputations = c.recomputations;
 	for (const auto &[k, at] : oracle.made)
 		r.made = std::max(r.made, at / 1e9);
 	r.admissions = c.admissions;
-	r.checkpoints_completed = c.checkpoints_completed;
 	r.rows_remote = part_counts(sim).rows_remote;
 	r.replayed = oracle.replayed;
 	r.taken_back = oracle.taken_back;

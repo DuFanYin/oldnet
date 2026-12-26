@@ -1,6 +1,6 @@
 // The protocol's settings (Settings): the times and sizes every node of a run goes by, each set by its name (the plan
-// file's "set" lines, simulate's --set). They are the outside's: a node is given them in four parts (the group's terms,
-// a request's, the switches, the timetable) and no part of the protocol has them whole.
+// file's "set" lines, simulate's --set). They are the outside's: a node is given them in three parts (the group's terms,
+// the switches, the timetable) and no part of the protocol has them whole.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -17,7 +17,7 @@ namespace protocol {
 inline uint64_t ms_ns(double ms) { return (uint64_t)(ms * 1e6); }
 inline uint64_t s_ns(double s) { return (uint64_t)(s * 1e9); }
 
-// The numbers a person chose, each here alone: what Settings, a request's terms and the timetable start from. A number
+// The numbers a person chose, each here alone: what Settings and the timetable start from. A number
 // is chosen within the range its conditions leave it (planning/numbers.h reckons the range in any conditions, what
 // follows of the number chosen, and whether it is within), for the study's layouts: 20 stages of 16 shards, 321 to 1601
 // nodes, five shards stored; a trip of 24 ms, 20 Mbit/s up, a datagram in a thousand lost; a shard loaded in 5.3 s.
@@ -35,13 +35,6 @@ inline constexpr double poll_ms = 1000;
 // (it comes to all in a few times the logarithm of their number of meetings); the least: a hundredth of the link up and
 // of the core. A meeting's two columns are of a byte a node each
 inline constexpr double meet_ms = 250;
-// The checkpoint interval. A checkpoint adds 0.39 s to a request at a short context and 1.4 s at 1024 positions
-// (measured; by the two, 2.4 s at the longest), of a token's 7 s; a recomputation computes half an interval again on
-// average, 0.57 s a step (measured). From 2, with which one is completed before
-// the next, to 43, whose steps take as long again as the rest of the pause. 16: of the worlds from no fault at all
-// to a recomputation every 20 tokens, at any context, none has an interval that costs 0.15 s a token (2%) less; 32
-// costs 0.32 s more than the best with a recomputation every 20 tokens, 8 costs 0.29 s more with none
-inline constexpr int checkpoint_every = 16;
 }	// namespace chosen
 
 struct Settings {
@@ -54,15 +47,12 @@ struct Settings {
 	double down_mbit = 100;		// ... and down: what it takes of several nodes at once comes no faster (derive_times)
 	int chunk_len = 8;		// tokens in a chunk of a prompt
 	int n_ctx = 2048;		// positions a node's KV cache holds: a longer request is not taken
-	int checkpoint_every = chosen::checkpoint_every;	// checkpoints at the prompt's last step and every this many steps after (0: none)
-	int attempts_most = -1;		// a request is computed again this many times at most (below 0: as often as it takes)
 	int asks_kept = 1;		// an ask for a value is kept by the node that is to make it, and answered once it has it (0: every ask is of a node that may hold it now)
 	int allreduce_slices = 1;	// an all-reduce goes in slices where they end it sooner on a link up (0: every one whole)
 	double loss = 0.001;		// of the datagrams on a link, lost: what a node reckons with (how many pieces a parity is of: Timing::run)
 	int parity = 1;			// the pieces given are followed by their parity, a run at a time (of one piece: the piece again): a piece lost is made of the others, not asked for again (0: none)
 	int asked_once = 1;		// an ask that waits at the node that is to make the value is said until that node says it keeps it: then once a poll period, and each ask_again once the value is late (0: each ask_again)
 	int last_window_once = 1;	// a value's last window is asked for once: not again when half of it came, as a window with more to come past it is (0: every window)
-	int checkpoint_copies = 1;	// a shard's checkpoints are kept off it too, in the storages that hold its weights (0: by its own nodes only)
 	int order_asked = 4;		// a node takes the coordinator's role over once it heard this many before it in the order
 	int requests_at_once = 1;	// the lanes: how many requests the nodes compute at once, each with memory of its own
 	int requesters_heard = 16;	// a node keeps what this many requesters said at most: one more is heard again later
@@ -83,13 +73,7 @@ inline double trip_ms(const Settings &s) { return (s.ask_again_ms - s.tick_ms) /
 // a count)
 bool set_setting(Settings &s, const std::string &name, const std::string &value);
 
-// ---- the four parts a node is given
-
-// A request's terms: what is the same of one request on every node (where its checkpoints are). A lane's: the group's,
-// copied as a request is admitted into the lane, and read of the lane alone
-struct RequestTerms {
-	int checkpoint_every = chosen::checkpoint_every;	// E: checkpoints at the prompt's last step and every E steps after (0: none)
-};
+// ---- the three parts a node is given
 
 // The condition of a link: a datagram's way over it at its longest, the rates up and down, and how many of the
 // datagrams are lost. The link's profile's, the same to every peer, until a node measures the link to each
@@ -149,14 +133,11 @@ struct Terms {
 	uint64_t range_bytes = 1024 * 1024;	// a shard's weights go in ranges of this many bytes
 	int order_asked = 4;		// a node takes the coordinator's role over once it heard this many before it in the order
 	int requesters_heard = 16;	// a node keeps what this many requesters said at most
-	int attempts_most = -1;		// a request is computed again this many times at most (below 0: as often as it takes)
 	Link link;			// the link's profile: what all go by where all must judge alike (whether an all-reduce
 					// goes in slices), whatever each measures of its own
-	RequestTerms request;		// ... of every request, for now
-	// The two optimizations whose judgment is every node's alike: whether an all-reduce goes in slices where they end it
-	// sooner (what a value is named and who makes it); whether a shard's checkpoints are kept off it too (the coordinator
-	// completes one by the copies, the nodes that keep them go by the same). Off, a request is as right and only slower
-	bool allreduce_slices = true, checkpoint_copies = true;
+	// The optimization whose judgment is every node's alike: whether an all-reduce goes in slices where they end it
+	// sooner (what a value is named and who makes it). Off, a request is as right and only slower
+	bool allreduce_slices = true;
 	ModelShape model;		// the model's shape on the layout, a stage of the layout each
 	// the ranges so many bytes go in; those of the weights of a shard of stage g, and of the tables stage g reads
 	int32_t ranges_of(uint64_t bytes) const { return (int32_t)((bytes + range_bytes - 1) / range_bytes); }

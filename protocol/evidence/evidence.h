@@ -65,29 +65,23 @@ struct Classified {
 	int32_t node = -1;	// (-1: none)
 	int kind = 0;
 };
-// ... found by going through them once: each is added, in their order, with its kind and its rank (kind 0: nothing);
-// taken is one of the greatest kind (Evidence::classified says which)
+// ... found by going through them once: each is added, in their order, with its kind (0: nothing); taken is one of the
+// greatest (Evidence::classified says which)
 class Choice {
 public:
 	// asked_last: the node asked last; own: the asker's own (-1: none)
 	Choice(int32_t asked_last, int32_t own) : asked_last(asked_last), own(own) {}
-	void add(int32_t x, const std::pair<int, int32_t> &k)
+	void add(int32_t x, int of)
 	{
-		if (k.first == 0 || k.first < kind)
+		if (of == 0 || of < kind)
 			return;
-		if (k.first > kind) {
-			kind = k.first;
-			rank = k.second;
+		if (of > kind) {
+			kind = of;
 			last_is_one = false;
 			best.clear();
 		}
 		last_is_one = last_is_one || x == asked_last;
-		if (k.second > rank) {
-			rank = k.second;
-			best.clear();
-		}
-		if (k.second == rank)
-			best.push_back(x);
+		best.push_back(x);
 	}
 	Classified take(uint32_t turn) const
 	{
@@ -99,9 +93,8 @@ public:
 private:
 	const int32_t asked_last, own;
 	int kind = 0;
-	int32_t rank = 0;
 	bool last_is_one = false;	// the node asked last is of the kind taken
-	std::vector<int32_t> best;	// those of that kind, of the greatest rank
+	std::vector<int32_t> best;	// those of that kind
 };
 // The one after another in the candidates' order, round to the first again (Evidence::next_in_turn), found by going
 // through them once: each is added, in their order, with whether it may be asked
@@ -157,17 +150,15 @@ public:
 
 	// What a node keeps here at most, as its budget counts it (Node::held_most): of each endpoint it heard of, its entry
 	// in the map and its place among the times at which what is believed of one is looked at again (a set's: turned);
-	// of each lane of it, what it is told and its record (Heard) and, a node's, the checkpoints the record tells of
-	// (stored_most of them at most) and what it made before it let go of a KV cache (made_most at most); of the
+	// of each lane of it, what it is told and its record (Heard); of the
 	// weights its storage holds besides the layout's, a bit a shard. Of every node, and of the requesters it keeps the
 	// word of (Terms::requesters_heard), each of one request
-	static constexpr uint64_t entry_held = 176 + 8 + 48, heard_held = 184, stored_held = 8, made_held = 12, alive_held = 8;
+	static constexpr uint64_t entry_held = 176 + 8 + 48, heard_held = 80, alive_held = 8;
 	static_assert(sizeof(Entry) <= 176 && sizeof(Heard) <= heard_held);
 	static uint64_t held_most(const Layout &layout, const Terms &t)
 	{
-		const uint64_t heard_node = heard_held + stored_held * stored_most(layout, t.request) + made_held * made_most;
 		const uint64_t weights = ((uint64_t)layout.S + 7) / 8;
-		return (uint64_t)layout.N * (alive_held + entry_held + weights + (uint64_t)t.lanes * heard_node) + (uint64_t)t.requesters_heard * (entry_held + heard_held);
+		return (uint64_t)layout.N * (alive_held + entry_held + weights + (uint64_t)t.lanes * heard_held) + (uint64_t)t.requesters_heard * (entry_held + heard_held);
 	}
 
 	// d's echo as this endpoint takes it: of its life, else none (of an earlier life, it was on its way since the process
@@ -246,17 +237,7 @@ public:
 	// before. So whoever waits for the answers of many nodes, asked one after the other, has them all in the end; that
 	// they are all fresh at one time it might never have
 	static bool answers(const Entry &e, uint64_t echo, const Stamp &stamp, uint64_t since) { return echo > since && stamp.life == e.theirs.life; }
-	// what node x answered of a lane to what was asked of it after `since` (none: nothing yet)
-	const Heard *answered(int32_t x, int lane, uint64_t since) const
-	{
-		auto it = seen.find(x);
-		if (it == seen.end())
-			return nullptr;
-		const Entry &e = it->second;
-		const size_t k = x < nodes ? (size_t)lane : 0;
-		return k < e.said.size() && answers(e, e.said[k].echo, e.said[k].stamp, since) ? &e.said[k] : nullptr;
-	}
-	// ... and of itself (Entry::self), to anything it was ever asked
+	// what node x answered of itself (Entry::self), to anything it was ever asked (none: nothing yet)
 	const Entry *answered(int32_t x) const
 	{
 		auto it = seen.find(x);
@@ -267,15 +248,7 @@ public:
 	{
 		return all_nodes(but, now, [&](int32_t x, const Entry &e) { return fresh_said(x, e, lane, now) != nullptr; });
 	}
-	// ... each having said of the lane after it heard a datagram of this node's later than `stamp`: its answer to what
-	// was asked since (settled_since)
-	bool settled_since(int lane, int32_t but, uint64_t now, uint64_t stamp) const
-	{
-		return all_nodes(but, now, [&](int32_t x, const Entry &e) {
-			const Heard *h = fresh_said(x, e, lane, now);
-			return h && h->echo > stamp;
-		});
-	}
+
 
 	// ... and none, by what it said of its lanes, still computes request r: each was told that it is done, or of a later one
 	bool settled_over(const RequestId &r, int lanes, int32_t but, uint64_t now) const
@@ -496,11 +469,10 @@ public:
 		return e && lane >= 0 && x < nodes && !fresh_said(x, *e, lane, now) ? nullptr : e;
 	}
 	// One of the candidates xs (the asker not among them; in the layout's order) that a classifier takes for something:
-	// kind_of(x, entry) gives the kind and the rank of one that answers and says of the lane (kind 0: nothing; a greater
-	// kind before a lesser); the asker's own (its counterpart by the layout, Graph::counterpart; -1: none) that says
+	// kind_of(x, entry) gives the kind of one that answers and says of the lane (0: nothing; a greater before a lesser);
+	// the asker's own (its counterpart by the layout, Graph::counterpart; -1: none) that says
 	// nothing of the lane and is not quiet is of the kind own_silent. Of those of the greatest kind: the node asked last
-	// (asked_last) while it is one of them, whatever its rank, so that a value comes of one node; else of those of the
-	// greatest rank its own, so that the askers of a value ask each another node and no node's link up carries the value
+	// (asked_last) while it is one of them, so that a value comes of one node; else its own, so that the askers of a value ask each another node and no node's link up carries the value
 	// twice while another's is idle; without it, the one at `turn` among them: an asker whose own will do stays with it
 	// whoever else it hears of, and those whose own will not are spread over the others. The order among nodes is the
 	// layout's, never what their records say of how far each is next to another: a record is as old as the last datagram
@@ -512,7 +484,7 @@ public:
 		Choice c(asked_last, own);
 		for (int32_t x : xs)
 			if (const Entry *e = answering_on(x, lane, now); e || (x == own && !quiet(x, now)))
-				c.add(x, e ? kind_of(x, *e) : std::pair<int, int32_t>{ own_silent, 0 });
+				c.add(x, e ? kind_of(x, *e) : own_silent);
 		return c.take(turn);
 	}
 	// The candidate a value is asked of next, by its name, whatever each is taken for: the one after the node the value
@@ -530,26 +502,6 @@ public:
 			next.add(x, !quiet(x, now) || ask_due(x, now));
 		return next.take();
 	}
-	// The candidate to ask about itself next (what it says may have changed): the one it is time to ask (ask_due) that
-	// was asked longest ago, those never asked first, from `turn` on. Here the time is the node's: whatever it was asked
-	// last, its answer said what it says of itself. -1: none is due
-	int32_t next_due(const std::vector<int32_t> &xs, uint64_t now, uint32_t turn) const
-	{
-		int32_t next = -1;
-		uint64_t oldest = UINT64_MAX;
-		for (size_t k = 0; k < xs.size(); k++) {
-			const int32_t x = xs[(k + turn) % xs.size()];
-			if (!ask_due(x, now))
-				continue;
-			auto it = seen.find(x);
-			if (const uint64_t t = it == seen.end() ? 0 : it->second.last_ask; t < oldest) {
-				oldest = t;
-				next = x;
-			}
-		}
-		return next;
-	}
-
 private:
 	std::vector<uint64_t> alive_;	// by node (alive_at)
 	void known_alive(int32_t x, uint64_t at)

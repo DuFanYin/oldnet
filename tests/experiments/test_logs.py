@@ -14,7 +14,7 @@ from experiments.run.report import step_times, summary_of
 
 NET = ("   227.991 node 0: counts net in_udp=9578 in_bytes=46398024 out_udp=9831 out_bytes=15074956 lost=0 "
        "lost_at_buffer=0")
-PROTOCOL = ("   227.991 node 0: counts protocol recomputations=0 moves=0 take_overs=0 datagrams_in=9578 "
+PROTOCOL = ("   227.991 node 0: counts protocol moves=0 take_overs=0 datagrams_in=9578 "
             "datagrams_out=9831 bytes_out=15074956 pieces_in=8211 pieces_unused=40")
 # an older protocol's, as its runs' logs have it
 OLD_PROTOCOL = ("   227.991 node 0: counts protocol pushed=384 pushed_bytes=4588568 pulls=1083 pulled_tokens=1083 "
@@ -84,10 +84,10 @@ class Memory(unittest.TestCase):
                       "130.0 MiB, anonymous 120.0, socket 1.0", lines)
 
     def test_budget(self):
-        b = budget_of("# stage layers  weights kv_cache kept flight graphs network checkpoints nodes scratch fixed "
+        b = budget_of("# stage layers  weights kv_cache kept flight graphs network nodes scratch fixed "
                       "pages  running  loading(+buffers +fixed)  coordinator(+itself)  peak  (MiB); read a token "
                       "(MiB); tables stored (GiB)\n"
-                      "stage 0 0-39  100.00 1.00 1.00 1.00 1.00 1.00 1.00 0.20 1.80 2.50 0.30  150.00  "
+                      "stage 0 0-39  100.00 1.00 1.00 1.00 1.00 1.00 0.20 1.80 2.50 0.30  150.00  "
                       "140.00 (10.00 3.00)  145.00 (0.80)  150.00  read 50.00  tables 1.00\n"
                       "heaviest stage 0: 150.00 MiB of 200.00: fits by 50.00 MiB\n")
         self.assertEqual(b, {0: (150.0, 140.0, 150.0)})
@@ -116,8 +116,7 @@ class Memory(unittest.TestCase):
 
 class Requesters(unittest.TestCase):
     def test_summary_of(self):
-        """a requester's out file has its tokens and their times; what the coordinators did is in the nodes' logs. An
-        old coordinator's out file has its counts too"""
+        """a requester's out file has its tokens and their times; what the coordinators did is in the nodes' logs"""
         with tempfile.TemporaryDirectory() as d:
             out = Path(d) / "requester0.out"
             out.write_text("tokens 5 6 7 8\nms 100.0 200.0 500.0 600.0\n")
@@ -125,10 +124,6 @@ class Requesters(unittest.TestCase):
             self.assertEqual((s["same"], s["first_diff"], s["n"]), (False, 2, 4))
             self.assertEqual((s["first_ms"], s["pause_ms"], s["pause_at"]), (100.0, 300.0, 2))
             self.assertAlmostEqual(s["rate"], 3 / 0.5)
-            self.assertEqual((s["recomputations"], s["assigns"]), (None, None))
-            old = Path(d) / "client0.out"
-            old.write_text("tokens 5 6 7 8\nms 100.0 200.0 500.0 600.0\nrecomputations 1 assigns 2\n")
-            self.assertEqual((summary_of(old, [5, 6, 7, 8])["recomputations"], summary_of(old, [])["assigns"]), (1, 2))
             self.assertTrue(summary_of(Path(d) / "none.out", [])["same"])
 
 

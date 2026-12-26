@@ -1,0 +1,27 @@
+# Nodes broken on purpose, in two ways; tests/check.sh builds the simulator with both.
+# One that has heard a coordinator never takes the role over: the coordinator lost, nobody admits the next request, and
+# the oracle must say that it stands still, with no coordinator there to go by.
+# Node 4 begins no step past step 18, though it holds all the next one takes: its shard's other node goes on and the
+# request is done, and the oracle must say that a node is idle.
+--- a/protocol/evidence/peers.h
++++ b/protocol/evidence/peers.h
+@@ -99,7 +99,7 @@
+ 	// nodes just before it in the order heard or absent, and unable to take the role itself
+ 	bool take_over_ok(uint64_t now) const
+ 	{
+-		if (!listened || heard_by_others || coordinator(now) >= 0)
++		if (!listened || heard_by_others || !coordinators.empty())	// broken: one it heard, be it absent
+ 			return false;
+ 		for (int32_t x : preds()) {
+ 			if (ev.absent(x, now))
+--- a/protocol/serving/run.cpp
++++ b/protocol/serving/run.cpp
+@@ -571,7 +571,7 @@
+ 	if (work.kv.step || host.res.loaded != host.res.shard || host.res.loading >= 0)
+ 		return false;
+ 	const int32_t i = work.kv.cache + 1;
+-	if (i >= run->steps.L())
++	if (i >= run->steps.L() || (host.id == 4 && i > 18))	// broken: the rest are not begun
+ 		return false;
+ 	StepJob job;
+ 	Recipe r = recipe(i);

@@ -18,7 +18,6 @@ std::string Name::str() const
 	case Kind::handed: return std::format("H({},{})", at, step);
 	case Kind::part: return std::format("A({},{},{}){}", at, (int)round, step, slice >= 0 ? std::format("/{}", slice) : "");
 	case Kind::sum: return std::format("S({},{},{}){}", at, (int)round, step, slice >= 0 ? std::format("/{}", slice) : "");
-	case Kind::snapshot: return std::format("X({},{})", at, step);
 	case Kind::weights: return std::format("W({},{})", at, step);
 	case Kind::rows: return std::format("R({},{})", at, step);
 	case Kind::tables: return std::format("T({},{})", at, step);
@@ -28,7 +27,7 @@ std::string Name::str() const
 
 namespace {
 
-constexpr uint32_t form = 25;	// the datagram's form: what it carries and how (of the group's identity)
+constexpr uint32_t form = 27;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
 	std::vector<char> out;
@@ -51,11 +50,6 @@ struct Writer {
 		put(n.at);
 		put(n.step);
 		put(n.slice);
-	}
-	void put_attempt(const Attempt &a)
-	{
-		put(a.number);
-		put(a.start);
 	}
 	// A roster's entry: the node, its life and its count; the shard it is on; of its storage, the layout's shards it
 	// lacks and the stages it lacks the tables of, each if any (a byte says which), and the shards it holds besides,
@@ -118,13 +112,6 @@ struct Reader {
 			ok = false;
 		return n;
 	}
-	Attempt attempt()
-	{
-		Attempt a;
-		a.number = get<uint32_t>();
-		a.start = get<int32_t>();
-		return a;
-	}
 	// (as put_listing writes it, and no other way: the shards it names ascending, none past the most a layout has)
 	Listing listing()
 	{
@@ -158,72 +145,6 @@ struct Reader {
 		return e;
 	}
 };
-
-// A record's checkpoints, as a datagram carries them: the shards they are of, each once, ascending (a byte's count, then
-// each); and, if any, step by step as the record has them (a byte's count; a step's are together), the step and which
-// of those shards, a bit each. Read back, a step's shards are ascending, as a record has them (LaneRecord::stored)
-std::pair<size_t, size_t> stored_counts(const LaneRecord &r)	// the shards, the steps
-{
-	size_t shards = 0, steps = 0;
-	for (size_t i = 0; i < r.stored.size(); i++) {
-		size_t j = 0;
-		while (j < i && r.stored[j].first != r.stored[i].first)
-			j++;
-		shards += j == i;
-		steps += i == 0 || r.stored[i].second != r.stored[i - 1].second;
-	}
-	return { shards, steps };
-}
-
-size_t stored_bytes(const LaneRecord &r)
-{
-	const auto [shards, steps] = stored_counts(r);
-	return stored_bytes_of(shards, steps);
-}
-
-void put_stored(Writer &w, const LaneRecord &r)
-{
-	std::vector<int32_t> qs;
-	for (const auto &[q, c] : r.stored)
-		qs.push_back(q);
-	std::sort(qs.begin(), qs.end());
-	qs.erase(std::unique(qs.begin(), qs.end()), qs.end());
-	w.put((uint8_t)qs.size());
-	for (int32_t q : qs)
-		w.put(q);
-	if (qs.empty())
-		return;
-	w.put((uint8_t)stored_counts(r).second);
-	std::vector<uint8_t> bits((qs.size() + 7) / 8);
-	for (size_t i = 0; i < r.stored.size(); i++) {
-		const auto &[q, c] = r.stored[i];
-		const size_t b = (size_t)(std::lower_bound(qs.begin(), qs.end(), q) - qs.begin());
-		bits[b / 8] |= (uint8_t)(1u << (b % 8));
-		if (i + 1 == r.stored.size() || r.stored[i + 1].second != c) {
-			w.put(c);
-			for (uint8_t &x : bits) {
-				w.put(x);
-				x = 0;
-			}
-		}
-	}
-}
-
-void get_stored(Reader &r, LaneRecord &c)
-{
-	std::vector<int32_t> qs((size_t)r.get<uint8_t>());
-	for (int32_t &q : qs)
-		q = r.get<int32_t>();
-	for (int n = qs.empty() ? 0 : r.get<uint8_t>(); n > 0 && r.ok; n--) {
-		const int32_t step = r.get<int32_t>();
-		for (size_t b = 0; b < qs.size(); b += 8) {
-			const uint8_t bits = r.get<uint8_t>();
-			for (size_t k = 0; k < 8 && b + k < qs.size(); k++)
-				if (bits >> k & 1)
-					c.stored.emplace_back(qs[b + k], step);
-		}
-	}
-}
 
 // what an answer says where one of a value held says the bytes before it: not held; not held, and its ask kept; being read
 constexpr uint32_t not_held = UINT32_MAX, not_held_kept = UINT32_MAX - 1, held_reading = UINT32_MAX - 2;
@@ -260,29 +181,14 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 		w.put_request(t.admission.request);
 		w.put((uint8_t)t.done);
 		w.put(t.collected);
-		w.put(t.completed);
-		w.put(t.completing);
-		w.put_attempt(t.attempt);
-		w.put(t.watermark);
 		const LaneRecord &r = s.rec;
-		w.put((uint8_t)((r.prompt ? 1 : 0) | (r.handed ? 2 : 0) | (r.packed != NONE ? 4 : 0) | (r.stuck ? 8 : 0)));
-		w.put_attempt(r.attempt);
+		w.put((uint8_t)((r.prompt ? 1 : 0) | (r.handed ? 2 : 0)));
 		w.put(r.cache);
-		w.put(r.since);
 		w.put(r.step);
 		w.put((int16_t)r.round);	// (-1, or an all-reduce: under 256)
 		w.put(r.tokens);
 		w.put(r.log_to.shared);
 		w.put(r.log_to.parts);
-		if (r.packed != NONE)
-			w.put(r.packed);
-		put_stored(w, r);
-		w.put((uint8_t)r.made.size());
-		for (const Made &m : r.made) {
-			w.put(m.shard);
-			w.put(m.since);
-			w.put(m.upto);
-		}
 	}
 	w.put(d.roster);
 	w.put((uint8_t)(d.asking | !d.entries.empty() << 1 | !d.answers.empty() << 2 | d.meeting << 3 | !d.ago.empty() << 4));
@@ -366,9 +272,8 @@ uint32_t group_identity(const Layout &l, const Terms &t, const Timing &times)
 	uint64_t up = 0, down = 0;
 	memcpy(&up, &t.link.up_mbit, sizeof up);
 	memcpy(&down, &t.link.down_mbit, sizeof down);
-	for (uint64_t v : { (uint64_t)t.lanes, (uint64_t)t.n_ctx, t.range_bytes, (uint64_t)t.order_asked, (uint64_t)t.requesters_heard, (uint64_t)t.attempts_most,
-			    t.link.trip_ns, up, down, (uint64_t)t.request.checkpoint_every,
-			    (uint64_t)t.allreduce_slices, (uint64_t)t.checkpoint_copies, times.poll, times.timeout, times.meet })
+	for (uint64_t v : { (uint64_t)t.lanes, (uint64_t)t.n_ctx, t.range_bytes, (uint64_t)t.order_asked, (uint64_t)t.requesters_heard, t.link.trip_ns, up, down,
+			    (uint64_t)t.allreduce_slices, times.poll, times.timeout, times.meet })
 		mix(v);
 	// the model's shape: which values there are, and how many bytes each all-reduce, what is handed on and each shard's weights are
 	mix(t.model.stages.size());
@@ -425,22 +330,11 @@ bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p)
 	return true;
 }
 
-// as put_head writes them
-size_t section_size(const Section &s)
-{
-	// the lane, what it is told (37), the record (31, the snapshot it holds if it holds one, its checkpoints, and what
-	// it made before: how many, and each)
-	return section_bytes - (s.rec.packed == NONE ? 4 : 0) + stored_bytes(s.rec) + made_bytes * s.rec.made.size();
-}
-
 size_t header_size(const Datagram &d)
 {
 	// the group, from, the stamps, self, the counts (and room for a piece's own)
-	size_t n = head_bytes + storage_bytes(d.self.storage) + listings_bytes(d.entries) + ask_bytes * d.asks.size() +
-		   (d.answers.empty() ? 0 : 1 + answer_bytes * d.answers.size()) + d.ago.size();
-	for (const Section &s : d.sections)
-		n += section_size(s);
-	return n;
+	return head_bytes + storage_bytes(d.self.storage) + listings_bytes(d.entries) + ask_bytes * d.asks.size() +
+	       (d.answers.empty() ? 0 : 1 + answer_bytes * d.answers.size()) + d.ago.size() + section_bytes * d.sections.size();
 }
 
 bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
@@ -481,33 +375,16 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 		t.admission.request = r.request();
 		t.done = r.get<uint8_t>() != 0;
 		t.collected = r.get<int32_t>();
-		t.completed = r.get<int32_t>();
-		t.completing = r.get<int32_t>();
-		t.attempt = r.attempt();
-		t.watermark = r.get<int32_t>();
 		LaneRecord &c = s.rec;
 		const uint8_t has = r.get<uint8_t>();
 		c.prompt = (has & 1) != 0;
 		c.handed = (has & 2) != 0;
-		c.stuck = (has & 8) != 0;
-		c.attempt = r.attempt();
 		c.cache = r.get<int32_t>();
-		c.since = r.get<int32_t>();
 		c.step = r.get<int32_t>();
 		c.round = r.get<int16_t>();
 		c.tokens = r.get<int32_t>();
 		c.log_to.shared = r.get<int32_t>();
 		c.log_to.parts = r.get<int32_t>();
-		if (has & 4)
-			c.packed = r.get<int32_t>();
-		get_stored(r, c);
-		for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
-			Made m;
-			m.shard = r.get<int32_t>();
-			m.since = r.get<int32_t>();
-			m.upto = r.get<int32_t>();
-			c.made.push_back(m);
-		}
 		d.sections.push_back(std::move(s));
 	}
 	d.roster = r.get<uint64_t>();

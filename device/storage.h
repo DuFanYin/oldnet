@@ -21,12 +21,12 @@ inline constexpr uint64_t storage_request = 512 << 10;
 // the longest piece of a read or write: the largest request at the storage's rate (0: no rate, not cut)
 inline uint64_t storage_piece_ns(const StorageSpec &s) { return s.ns(0, storage_request); }
 
-// What waits for a request: a step (a table's rows, this node's or another node's; a checkpoint this node starts from);
-// the next step (a value of a request's log or header written, its mark, a log dropped: a node begins no step while its
-// log's writes are behind; they are few and short, and what they go before hardly waits); another node or a load (a
-// shard's range, a log's value or a checkpoint read for another node; a shard loaded: what is read for others goes no
-// faster than the link up takes it, so a load beside it takes little longer, and who asks waits for no load); nothing
-// soon (another write: a range pulled, a checkpoint, the shards held, a delete, the incarnation)
+// What waits for a request: a step (a table's rows, this node's or another node's); the next step (a value of a request's
+// log or header written, its mark, a log dropped: a node begins no step while its log's writes are behind; they are few
+// and short, and what they go before hardly waits); another node or a load (a shard's range or a log's value read for
+// another node; a shard loaded: what is read for others goes no faster than the link up takes it, so a load beside it
+// takes little longer, and who asks waits for no load); nothing soon (another write: a range pulled, the shards held, the
+// incarnation)
 enum class StorageTier : uint8_t { step = 0, log = 1, others = 2, write = 3 };
 inline constexpr bool writes(StorageTier t) { return t == StorageTier::log || t == StorageTier::write; }
 
@@ -40,11 +40,6 @@ public:
 	{
 		reqs_[++last_] = Request{ tier, from, turns_++ };
 		return last_;
-	}
-	void raise(uint64_t id, StorageTier tier)	// it goes as one of this tier at least
-	{
-		if (auto it = reqs_.find(id); it != reqs_.end())
-			it->second.tier = std::min(it->second.tier, tier);
 	}
 	void cancel(uint64_t id) { reqs_.erase(id); }	// nothing more of it (a piece under way ends)
 	void clear() { reqs_.clear(); }			// ... of any

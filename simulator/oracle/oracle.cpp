@@ -128,7 +128,7 @@ void Oracle::said_held(int n, int lane, const Name &v)
 				return true;
 		return false;
 	};
-	if (graph.holds(self, k.record(lane), t, v) && !k.has(lane, v) && !logs())
+	if (graph.holds(self, k.record(lane), v) && !k.has(lane, v) && !logs())
 		untrue.push_back(std::format("at {:.3f} node {} (shard {}, request {}) says it has {}, and has not", sim.env.queue.now / 1e9, n, self.shard,
 					     sim.env.request_no(t.request()), v.str()));
 }
@@ -153,11 +153,11 @@ void Oracle::log_true(int n, int lane, bool parts, int32_t from, int32_t to)
 							     self.shard, sim.env.request_no(t.request()), v.str()));
 }
 
-// Does node n have what its record says? Of the values of the steps it says it made, with the KV cache it has and with
-// those it let go of, and of the step it computes (what its stage hands on and its part of the head's all-reduce too),
-// those there are, the tokens, the request, the checkpoints its storage has written; and its stage's log. Of the steps
-// made and logged, those past what its record said when this was last looked at (seen; none: a record of nothing): those
-// before were looked at as its record came past them, and are again when its storage loses some (after)
+// Does node n have what its record says? Of the values of the step it computes (what its stage hands on and its part of
+// the head's all-reduce too) those there are, the tokens, the request; and its
+// stage's log. Of the steps logged, those past what its record said when this was last looked at (seen; none: a record
+// of nothing): those before were looked at as its record came past them, and are again when its storage loses some
+// (after)
 void Oracle::says_true(int n, int lane, const LaneRecord &seen)
 {
 	const SimulatedNode &nd = sim.nodes[(size_t)n];
@@ -173,9 +173,6 @@ void Oracle::says_true(int n, int lane, const LaneRecord &seen)
 	const int32_t first = sim.env.refs.at(sim.env.request_no(id)).steps.M() - 1;	// the prompt's steps before give none
 	if (r.tokens > first)
 		check(token_name(id, r.tokens - 1));
-	for (const auto &[q, c] : r.stored)
-		if (!nd.store.flash.count(CheckpointId{ lane, t.admission, q, c }))
-			untrue.push_back(std::format("at {:.3f} node {} says its storage has shard {}'s checkpoint after step {}, and it has not", sim.env.queue.now / 1e9, n, q, c));
 	if (self.shard < 0)
 		return;
 	const RequestSteps &steps = sim.env.refs.at(sim.env.request_no(id)).steps;
@@ -201,26 +198,12 @@ void Oracle::says_true(int n, int lane, const LaneRecord &seen)
 		for (const Name &v : rc.gives)
 			check(v);
 	};
-	if (r.made != seen.made)
-		for (const Made &m : r.made)
-			for (int32_t i = std::max(m.since + 1, 0); i <= m.upto; i++)
-				step(m.shard, i);
-	if (r.cache == NONE)
-		return;
-	const bool same = seen.attempt == r.attempt && seen.since == r.since && seen.cache != NONE;
-	for (int32_t i = std::max((same ? seen.cache : r.since) + 1, 0); i <= r.cache; i++) {
-		step(self.shard, i);
-		if (i >= first)
-			check(token_name(id, i));
-	}
 	if (r.step != NONE)
 		step(self.shard, r.step);
 }
 
-// Is node n idle with all it takes for a step of some request? It computes on its shard, begins no step, waits for
-// nothing it asked of its compute side between two steps (a KV cache being copied, or a snapshot copied and not yet
-// given to it: until it has the bytes it is still making the snapshot, and begins no step), stays on its shard, and its
-// memory has the step's input
+// Is node n idle with all it takes for a step of some request? It computes on its shard, begins no step, stays on its
+// shard, and its memory has the step's input
 void Oracle::idling(int n)
 {
 	const SimulatedNode &nd = sim.nodes[(size_t)n];
@@ -232,8 +215,7 @@ void Oracle::idling(int n)
 		const LaneRecord &r = k.record(l);
 		const Told &t = k.told(l);
 		const uint32_t run = k.run_no(l), request = run ? sim.env.request_no(t.request()) : 0;
-		if (!run || r.cache == NONE || r.step != NONE || r.attempt != t.attempt || !r.prompt || nd.compute.copies.count(run) ||
-		    nd.compute.snapshot_coming(run) || nd.compute.steps.count(run))
+		if (!run || r.cache == NONE || r.step != NONE || !r.prompt || nd.compute.steps.count(run))
 			continue;
 		const RequestSteps &steps = sim.env.refs.at(request).steps;
 		const int32_t i = r.cache + 1;
@@ -450,9 +432,9 @@ Oracle::Verdict Oracle::verify() const
 }
 
 // LetGo: every node that takes part keeps nothing of a request that is over (over), and, unless its requester has
-// every token, whose lane is another's: not its run, not its KV cache, not its checkpoints; nor, once the node's process
-// was told of its end, its logs (they are the request's, not a lane's: one that heard of the lane's next request alone
-// does not know that this one ended)
+// every token, whose lane is another's: not its run, not its KV cache; nor, once the node's process was told of its end, its logs
+// (they are the request's, not a lane's: one that heard of the lane's next request alone does not know that this one
+// ended)
 std::vector<std::string> Oracle::let_go() const
 {
 	std::vector<std::string> bad;
@@ -475,12 +457,6 @@ std::vector<std::string> Oracle::let_go() const
 			for (const auto &[run, kv] : nd.compute.kv_caches)
 				if (sim.env.request_no(kv.request) == k)
 					bad.push_back(std::format("node {}'s compute side still holds request {}'s KV cache", n, k));
-			for (const auto &[c, v] : nd.store.flash)	// (one the node dropped is let go of: its storage deletes it in its turn)
-				if (sim.env.request_no(c.admission.request) == k && !nd.store.dropping.count(c)) {
-					bad.push_back(std::format("node {}'s storage still holds request {}'s checkpoint of shard {} after step {}", n, k,
-								  c.shard, c.step));
-					break;
-				}
 			const auto told = told_over.find({ n, k });
 			if (told == told_over.end() || told->second != nd.machine.incarnation)
 				continue;

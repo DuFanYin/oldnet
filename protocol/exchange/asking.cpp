@@ -89,7 +89,7 @@ void Asking::ask(Owner &owner)
 		Asked &a = *due_now;
 		const Want &w = f.want(a);
 		if (a.lacked_since == 0)
-			f.begins_lacking(a, w.name, now, sender.stamp());
+			a.lacked_since = now;
 		// The node asked last that is passed: it gives nothing (Asked::still); or it was only the next in turn, and has not
 		// said since that it holds the value
 		if (a.still)

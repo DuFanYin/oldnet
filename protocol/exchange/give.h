@@ -19,7 +19,7 @@ namespace protocol {
 
 // What it is to make for others, by name: the head's part of a stage before the last, the tables' rows of a step. Asked
 // and not held, it is to be made; made, it is a value it holds (Values, kept while it is asked for) and this goes. (What
-// it gives as its storage has it, of its logs, a checkpoint, of the shards' weights and the tables: Reads)
+// it gives as its storage has it, of its logs, of the shards' weights and the tables: Reads)
 struct Job {
 	bool making = false;	// its rows are being read
 	uint64_t used = 0;	// when it was last asked for
@@ -115,7 +115,6 @@ struct Give {
 		int32_t shard;
 		bool loaded, role, request;
 		LaneRecord rec;
-		Told told;
 		uint64_t stored, placed;
 		bool operator==(const WillHave &) const = default;
 	};
@@ -152,12 +151,12 @@ struct Give {
 	static uint64_t awaited_most(const Most &m) { return (m.stored + m.to_make) * awaited_held; }
 	// The values made for those that ask, held while they are asked for (Values::Kept::asked), of a lane's request: the
 	// head's parts, a step's each; the tables' rows read for others, a step's of each stage that reads any (a step of
-	// `tokens` tokens at most); a checkpoint read of its storage, of `checkpoint` bytes at most. Of the steps those that
+	// `tokens` tokens at most). Of the steps those that
 	// ask are at: one of each shard of a stage asks this node (Graph::counterpart), for its next steps
-	static uint64_t made_most(const Layout &layout, int tokens, const ValueBytes &b, uint64_t checkpoint)
+	static uint64_t made_most(const Layout &layout, int tokens, const ValueBytes &b)
 	{
 		const uint64_t C = (uint64_t)std::max(tokens, 1), steps = (uint64_t)layout.P * steps_asked_ahead;
-		return steps * (8 + value_held) + (uint64_t)layout.table_stages.size() * steps * (C * b.rows_for_others + value_held) + checkpoint + value_held;
+		return steps * (8 + value_held) + (uint64_t)layout.table_stages.size() * steps * (C * b.rows_for_others + value_held);
 	}
 };
 

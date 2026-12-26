@@ -8,10 +8,9 @@
 //                      (model/shard.h, Splits; a run's budget says its own)
 //   --gen <file>       the tokens a run of nodes must give: each --prompt cut into chunks of at most
 //                      --chunk-len tokens, then --n-gen generated, the prompts computed at once
-//   --reload           every node's state saved and taken on by a new one after every step
 //   --graph-cap MIB    the nodes' cap on the graphs they keep (0 keeps none)
 //   --yield N          every step lets its node go mid-graph after every N ops (a node's threads 1)
-// --reload, --graph-cap and --yield must leave the tokens unchanged.
+// --graph-cap and --yield must leave the tokens unchanged.
 //       from every bit before them: two runs of a prompt cut into steps differently compare bit for bit
 #include <cerrno>
 #include <cstdio>
@@ -35,7 +34,7 @@ namespace experiments {
 		"usage: model-check --ref <dir> --model <model> [-t N] [--private] [--split P [--splits S]]\n"
 		"       model-check --layerwise <dir> --model <model> [-t N] [--private] [--split P [--splits S]]\n"
 		"       model-check --gen <file> --model <model> --split P [--splits S] --prompt <file>... [--chunk-len C] [--n-gen n] [-t N]\n"
-		"                   [--reload] [--graph-cap MIB] [--yield N]");
+		"                   [--graph-cap MIB] [--yield N]");
 }
 
 }	// namespace experiments
@@ -50,10 +49,6 @@ int main(int argc, char **argv) try
 		const std::string a = argv[i];
 		if (a == "--private") {
 			o.private_mem = true;
-			continue;
-		}
-		if (a == "--reload") {
-			o.reload = true;
 			continue;
 		}
 		if (i + 1 >= argc)

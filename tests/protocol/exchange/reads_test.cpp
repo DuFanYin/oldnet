@@ -186,24 +186,6 @@ TEST(reads_of_a_value_for_each_class_go_apart)
 	CHECK(reads.names == (std::vector<Name>{ range(8) }) && leaves && !both.held(range(8), Class::bulk) && both.held(range(8), Class::spare));
 }
 
-// Values longer than the longest (checkpoints) one at a time
-TEST(reads_one_at_a_time)
-{
-	Reads r(longest, 1);
-	Asked reads;
-	r.ask(range(0), Class::bulk, 0);
-	r.ask(range(1), Class::bulk, 0);
-	reads.of(r);
-	CHECK(reads.names == (std::vector<Name>{ range(0) }));
-	r.came(range(0), bytes(5 * longest), 10);
-	r.gave(range(0), Class::bulk, 10);
-	reads.of(r);
-	CHECK(reads.names.empty());
-	r.let_go(10 + kept + 1, kept, 0);
-	reads.of(r);
-	CHECK(reads.names == (std::vector<Name>{ range(1) }));
-}
-
 // A value read is held while pieces of it wait for the link up (they share its bytes), and so long after they were last
 // found waiting, or a piece of it was last given: what was lost of it is given again with nothing read. Then it goes, at
 // the next look, looked for so often and no more

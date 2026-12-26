@@ -18,7 +18,7 @@ Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, Node
 	: layout(l), terms(terms_of(s, m)), switches(switches_of(s)), times(timing_of(s, l.P, terms)), group(group_identity(l, terms, times)), verify(s.verify != 0), id(id), net(n), cmp(c), store(st), graph(l, terms),
 	  peers(id, l, terms, times, graph), up(times, terms.link, switches.parity), sender(id, group, peers.ev, peers.roster, up, net, self_, now, counts_.datagrams_out, counts_.bytes_out), res(l, terms, id), weights(res, graph, terms, times, store),
 	  logs_exchange(logs, graph, terms, times, store),
-	  host_{ id, layout, terms, switches, times, verify, graph, res, cmp, store, net, run_counter, version_counter, counts_.steps_held_back, checkpoints_found, logs, lanes_ }, exchanges_((size_t)terms.lanes)
+	  host_{ id, layout, terms, switches, times, verify, graph, res, cmp, store, net, run_counter, version_counter, counts_.steps_held_back, logs, lanes_ }, exchanges_((size_t)terms.lanes)
 {
 	lanes_.reserve((size_t)terms.lanes);
 	for (int k = 0; k < terms.lanes; k++)
@@ -29,13 +29,12 @@ Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, Node
 	}
 }
 
-void Node::start(uint64_t t, Life life, const std::set<int> &stored, const std::set<int> &tables, const std::vector<StoredCheckpoint> &checkpointed)
+void Node::start(uint64_t t, Life life, const std::set<int> &stored, const std::set<int> &tables)
 {
 	now = peers.ev.born = t;
 	peers.ev.life = life;
 	res.stored = std::set<int32_t>(stored.begin(), stored.end());
 	res.tables = std::set<int32_t>(tables.begin(), tables.end());
-	checkpoints_found.found(checkpointed, lanes(), store);
 	logs.found(store.logs_held());
 	res.shard = layout.home(id);
 	period_at = meet_at = t;
@@ -81,10 +80,6 @@ void Node::input(uint64_t t, Computed &&in)
 		}
 		break;
 	case Computed::What::kv_cache_lost: to_lane(Of::kv_cache, [&](Lane &l) { l.kv_cache_lost(); }); break;
-	case Computed::What::snapshot:
-		if (Lane *l = lane_of(in.of, Of::kv_cache); l && l->snapshot_ready(outside(*l), std::move(in.bytes)))
-			settle();
-		break;
 	case Computed::What::loaded: loaded(in.of.load_epoch, in.ok); break;
 	}
 }
@@ -93,17 +88,6 @@ void Node::input(uint64_t t, Stored &&in)
 {
 	now = std::max(now, t);
 	switch (in.what) {
-	case Stored::What::checkpoint_read:
-		if (Lane *l = lane_of(in.checkpoint)) {
-			exchange(*l).checkpoint_read(in.checkpoint, in.ok, std::move(in.data), now);
-			settle();
-		}
-		break;
-	case Stored::What::checkpoint_written:
-		if (Lane *l = lane_of(in.checkpoint))	// (of a run over meanwhile it was dropped with the run, and is no one's)
-			l->run->cps.wrote(in.checkpoint);
-		settle();
-		break;
 	case Stored::What::range_read:
 		weights.read_done(in.range, in.ok, std::move(in.data), now);
 		settle();
@@ -379,22 +363,20 @@ void Node::ask()
 {
 	const Sources src = sources();
 	Asking asking(src, sender);
-	const auto ask_of = [&](Owner &o, const std::vector<Peers::Changed> &heard, const std::vector<int32_t> &spoke) {
+	const auto ask_of = [&](Owner &o, const std::vector<Peers::Changed> &heard) {
 		if (!o.asks())
 			return;
-		o.say_wants(src, heard, spoke);
+		o.say_wants(src, heard);
 		asking.ask(o);
 	};
 	weights.first = mates.first_copy();
 	weights.pressed = false;
 	if (weights.one_more_copy())
 		request_owners([&](Owner &o) { weights.pressed = weights.pressed || o.in.asks_as(Class::bulk); });
-	ask_of(weights, {}, {});	// (what it asks goes by no node's word kept)
-	// the nodes of which what is heard is other than when it last settled: as they said, or by time alone; and the
-	// endpoints heard since
+	ask_of(weights, {});	// (what it asks goes by no node's word kept)
+	// the nodes of which what is heard is other than when it last settled: as they said, or by time alone
 	const std::vector<Peers::Changed> heard = peers.take_changed(now);
-	const std::vector<int32_t> spoke = peers.take_spoke();
-	request_owners([&](Owner &o) { ask_of(o, heard, spoke); });
+	request_owners([&](Owner &o) { ask_of(o, heard); });
 	asking.send();
 }
 
@@ -484,9 +466,6 @@ void Node::drain()
 			return sender.send(to, std::move(d));
 		});
 	// what left makes room for what is next to be read for others
-	for (Lane &l : lanes_)
-		if (l.run)
-			exchange(l).read(now);
 	logs_exchange.read(now);
 	weights.read(now);
 }
@@ -498,24 +477,20 @@ void Node::settle()
 	while (next()) {
 	}
 	for (Lane &l : lanes_)
-		if (l.run) {
+		if (l.run)
 			l.note_stopped(now);
-			l.store_snapshots(outside(l));
-		}
 	retain();
 	for (Lane &l : lanes_)
 		if (l.run)
 			exchange(l).make();
 	self_ = make_self();
-	for (Lane &l : lanes_) {
+	for (Lane &l : lanes_)
 		l.rec = l.record();
-		l.rec.stuck = l.run && exchange(l).says_stuck();
-	}
 	// its entry in the roster: where it is, what its storage holds, and the shards it is to be asked for what is made
 	// there though it is on them no more. Those of the stages it has a log of, by the logs its storage holds, a process
 	// started again having them as the one before: each shard whose parts of the handoff one has, and of one with none
 	// (the last stage's, or one filled alone) the stage's first, for the stage is what is asked for what its nodes log
-	// alike; and those of the checkpoints the layout does not have its storage hold
+	// alike
 	std::vector<int32_t> holds;
 	const auto of_its_own = [&](int g) { return layout.stage(layout.home(id)) == g || (res.shard >= 0 && layout.stage(res.shard) == g); };
 	for (const auto &[log, l] : logs.all()) {
@@ -524,10 +499,6 @@ void Node::settle()
 		if (made.empty() && !l.empty() && !of_its_own(log.stage))
 			holds.push_back(layout.shard(log.stage, 0));
 	}
-	for (const Lane &l : lanes_)
-		for (const auto &[q, c] : l.rec.stored)
-			if (!layout.stores_weights(id, OffLayout{}, q))
-				holds.push_back(q);
 	peers.roster.own(peers.ev.life, role() ? -1 : res.shard, self_.storage, std::move(holds));
 	if (coordinator_) {			// what it just decided, told at once
 		const std::set<int32_t> now_ = std::move(coordinator_->poll_now);
@@ -547,13 +518,6 @@ void Node::settle()
 
 bool Node::next()
 {
-	for (Lane &l : lanes_)					// Follow: a coordinator's too
-		if (l.run && l.follow()) {
-			// what was coming of a step's value is of the attempt before. The request, its tokens and its snapshots are
-			// the same bytes in every attempt, and what is coming of them stays
-			exchange(l).in.comes_no_more([](const auto &kv) { return kv.first.kind != Kind::request && kv.first.kind != Kind::token && kv.first.kind != Kind::snapshot; });
-			return true;
-		}
 	if (coordinator_) {
 		// StepDown: a coordinator before it in the order is heard. It is on its home shard again (TakeOver)
 		if (const int32_t c = peers.coordinator_before(now); c >= 0) {
@@ -568,7 +532,7 @@ bool Node::next()
 		// serves none; the shard it is on once it steps down is its home, as of a process that starts
 		net.log(std::format("node {}: takes the coordinator's role over", id));
 		leave(layout.home(id));
-		coordinator_.emplace(id, self_, layout, terms, peers.ev, graph, net, now);
+		coordinator_.emplace(id, layout, peers.ev, net, now);
 		counts_.take_overs++;
 		return true;
 	} else if (res.to_load()) {				// its shard's weights, which its storage holds
@@ -585,7 +549,7 @@ bool Node::next()
 	for (Lane &l : lanes_)					// each lane's own, as if its request were alone
 		if (l.run && l.run->req) {
 			std::optional<Name> rows;	// its next step's, lacked
-			if (l.next(outside(l), rows))
+			if (l.next(rows))
 				return true;
 			// its rows, which its own storage holds though its weights were loaded with no tables there: read as for
 			// any node that asks them (make_for), no node asked
@@ -619,8 +583,7 @@ void Node::drop_kv_caches()
 			l.drop_kv_cache();
 }
 
-// Retains, of every lane (Lane::retain: its values, its snapshots, its checkpoints in the storage); and what it made for
-// others, once no one asks
+// Retains, of every lane (Lane::retain: its values); and what it made for others, once no one asks
 void Node::retain()
 {
 	for (Lane &l : lanes_)
@@ -652,22 +615,13 @@ bool Node::spare() const
 
 // ---- the coordinator's role, while it holds it
 
-// Its decisions, each poll period: of each lane's request, as if it were alone (a request it does not have yet is left
-// as it is), joined into what the lane is told; whether the requesters of those in the lanes are there; of the request
-// that waits (Admit); and which requests done every node knows of
+// Its decisions, each poll period: whether the requesters of the requests in the lanes are there; of the request that
+// waits (Admit); and which requests done every node knows of
 void Node::decide()
 {
-	for (Lane &l : lanes_) {
-		if (l.run && l.run->req) {
-			Told told = l.told;
-			const Coordinator::Decided d = coordinator_->decide_on(l.k, told, l.rec, l.run->steps, now, sender.stamp());
-			counts_.checkpoints_completed += d.checkpoints_completed;
-			counts_.recomputations += d.recomputations;
-			tell(l, told);
-		}
+	for (Lane &l : lanes_)
 		if (peers.requester_due(l.told, now))
 			coordinator_->poll(sender, l.told.request().requester, now);
-	}
 	admit();
 	coordinator_->find_over(lanes_told(), now);
 }
@@ -707,16 +661,10 @@ Lane *Node::lane_of(const Ticket &t, Of of)
 	Lane *l = t.load_epoch == res.epoch ? lane_of_run(t.run) : nullptr;
 	if (!l || of == Of::run)
 		return l;
-	const KvCache &kv = l->run->work.kv;
+	const KvCache &kv = l->run->kv;
 	if (t.kv_cache != kv.version || (of == Of::step && (!kv.step || kv.step->i != t.step)))
 		return nullptr;
 	return l;
-}
-
-Lane *Node::lane_of(const CheckpointId &c)
-{
-	Lane *l = c.lane >= 0 && c.lane < lanes() ? &lanes_[(size_t)c.lane] : nullptr;
-	return l && l->run && l->told.admission == c.admission ? l : nullptr;
 }
 
 int Node::lane_of(const RequestId &r) const
@@ -741,13 +689,12 @@ uint64_t Node::held_bytes() const
 	return b;
 }
 
-Node::HeldMost Node::held_most(const Layout &layout, const Terms &t, const Timing &times, int tokens, const ValueBytes &b, uint64_t checkpoint)
+Node::HeldMost Node::held_most(const Layout &layout, const Terms &t, const Timing &times, int tokens, const ValueBytes &b)
 {
 	const uint64_t lanes = (uint64_t)t.lanes, askers = 2 * (uint64_t)layout.P + 1;
 	HeldMost h;
 	h.values = request_values_most(layout, t, tokens, b);
-	h.checkpoints = checkpoints_held_most(layout, t, checkpoint);
-	h.serving = lanes * (Give::made_most(layout, tokens, b, checkpoint) + askers * Uplink::outbox_most(times, t.link, Give::names_asked)) + WeightsExchange::read_most(t) +
+	h.serving = lanes * (Give::made_most(layout, tokens, b) + askers * Uplink::outbox_most(times, t.link, Give::names_asked)) + WeightsExchange::read_most(t) +
 		    LogsExchange::read_most(t);
 	const size_t stored = Give::stored_most(t, times);	// (of the weights, of the logs, and of each lane)
 	h.tables = Peers::held_most(layout, t) + Graph::held_most(layout) + 2 * Give::awaited_most({ stored, 0 }) +

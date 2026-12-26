@@ -1,6 +1,6 @@
 """The numbers a person chooses (protocol/base/settings.h, chosen) and the ranges the conditions leave each, as the plan
-reckons them (planning/numbers.h): the failure timeout F, the poll period T, the checkpoint interval E. Of the target
-layout's 321 nodes, and of 1601, where the coordinator's round bounds F from below.
+reckons them (planning/numbers.h): the failure timeout F, the poll period T. Of the target layout's 321
+nodes, and of 1601, where the coordinator's round bounds F from below.
 """
 
 from . import facts
@@ -16,7 +16,6 @@ def main():
     m = facts.plan(k=5).numbers
     facts.say(f"F_range_{S * 5 + 1}_ms", f"{m['F_least_ms']:.0f}-{m['F_most_ms']:.0f}")
     facts.say("T_range_ms", f"{n['T_least_ms']:.0f}-{n['T_most_ms']:.0f}")
-    facts.say("E_range", f"{n['E_least']:.0f}-{n['E_most']:.0f}")
 
 
 if __name__ == "__main__":

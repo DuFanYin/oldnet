@@ -12,7 +12,7 @@ protocol/base/graph.cpp	Graph::said	follow(left_, left_of_[(size_t)x], left);	nu
 protocol/base/graph.cpp	Graph::said	follow(stored_, stored_of_[(size_t)x], stored);	number	... and of those its storage holds besides
 protocol/base/graph.h	works_from	static uint64_t held_most(const Layout &l) { return (uint64_t)l.N * node_held; }	budget	the budget's item: what the graph's tables keep of each node
 protocol/base/layout.cpp	block_layout	layout.N = N;	start	the layout, made once: each node's stores and each shard's storers
-protocol/evidence/evidence.h	-	return (uint64_t)layout.N * (alive_held + entry_held + weights + (uint64_t)t.lanes * heard_node) + (uint64_t)t.requesters_heard * (entry_held + heard_held);	budget	the budget's item: what a node keeps of each node heard
+protocol/evidence/evidence.h	-	return (uint64_t)layout.N * (alive_held + entry_held + weights + (uint64_t)t.lanes * heard_held) + (uint64_t)t.requesters_heard * (entry_held + heard_held);	budget	the budget's item: what a node keeps of each node heard
 protocol/evidence/peers.h	-	return Evidence::held_most(layout, t) + Roster::held_most(layout, t) + (uint64_t)layout.N * coordinator_held;	budget	the budget's item: of each node, its entry among the coordinators heard
 protocol/evidence/peers.h	-	: ev(times, terms.link, layout.N, terms.lanes), roster(id, layout, times, terms.link, graph), serial((size_t)layout.N), id(id), layout(layout), order_asked(terms.order_asked), requesters_heard(terms.requesters_heard), graph(graph),	start	an endpoint from there on is a requester (Evidence); and, by node, the count of the changes heard of it: made once
 protocol/evidence/peers.h	-	again(times.ask_again(terms.link)), stride(stride_of(id, layout.N))	start	the stride of the node's turn through the others, reckoned of their number once
@@ -32,7 +32,7 @@ protocol/coordinator/coordinator.h	-	const uint64_t every = std::max<uint64_t>(1
 protocol/coordinator/coordinator.h	-	for (; poll_time + every <= now && k < layout.N; k++) {	poll	the polls due since the last tick
 protocol/coordinator/coordinator.h	-	const int32_t x = (int32_t)(poll_at++ % (uint32_t)layout.N);	poll	the next node polled, in turn
 protocol/coordinator/coordinator.h	-	if (k == layout.N)	poll	every node polled at once: the polls start again from now
-protocol/coordinator/coordinator.cpp	Coordinator::tell_all	for (int32_t x = 0; x < layout.N; x++)	decision	what it just decided (the role taken over, a stall seen, a new attempt, a request admitted) told to every node at once
+protocol/coordinator/coordinator.cpp	Coordinator::tell_all	for (int32_t x = 0; x < layout.N; x++)	decision	what it just decided (the role taken over, a request admitted) told to every node at once
 protocol/coordinator/coordinator.cpp	Coordinator::take_in	for (auto it = ev.seen.lower_bound(layout.N); it != ev.seen.end(); ++it)	number	the requesters it heard: requesters_heard at most
 protocol/coordinator/coordinator.cpp	Coordinator::find_over	for (auto it = ev.seen.lower_bound(layout.N); it != ev.seen.end(); ++it)	number	the requesters it heard: requesters_heard at most, once a poll period
 protocol/requester/requester.cpp	Requester::Requester	ev(times, terms.link, l.N, terms.lanes), roster(id, l, times, terms.link, graph)	number	an endpoint from there on is a requester (Evidence)
@@ -47,6 +47,7 @@ protocol/base/graph.h	works_from	for (int k = 0; k < layout.P; k++)	number	shard
 protocol/evidence/peers.h	-	for (int32_t x : graph.nodes_on(q))	period	a shard's nodes: probe, one of them asked in turn, a poll period's
 protocol/exchange/sources.cpp	Sources::most_said	for (int32_t x : graph.candidates(v.name))	owed-message	what the nodes that answer say of a part or of the sum of an all-reduce, through its candidates up to the first that holds it: as the all-reduce is laid out, a step's work; and in the work of a message, only of the one value whose word was its sender's and is less now, for another may say as much (Sources::said_other)
 protocol/exchange/sources.cpp	Sources::candidates	std::vector<int32_t> xs = graph.candidates(n).list();	owed-question	whom a want is asked of, put together anew each time it is asked for: the graph's list copied (a shard's nodes, a stage's, two stages'), and each looked for among those before it: its length squared
+protocol/exchange/sources.cpp	Sources::whom_anew	a.xs = candidates(w, rd);	owed-question	whom an ask goes to, with nothing kept (a request's, a token's; a range's of a storage): its candidates put together each time the ask is due
 protocol/exchange/sources.cpp	Sources::whom_anew	for (int32_t x : a.xs)	owed-question	... and what each of them is to the name, looked up once (Sources::known)
 protocol/exchange/sources.cpp	Sources::whom	a.known.clear();	owed-question	... what was kept of each of them let go of, as they are put together anew, or where nothing is kept
 protocol/exchange/sources.cpp	Sources::whom	a.known.push_back(known(x, w.name, rd));	number	one more kept: the walk is its loop's

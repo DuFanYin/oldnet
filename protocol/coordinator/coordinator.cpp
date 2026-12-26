@@ -6,9 +6,8 @@
 
 namespace protocol {
 
-Coordinator::Coordinator(int32_t id, const Self &self, const Layout &layout, const Terms &terms, const Evidence &ev, const Graph &graph, NodeNetwork &net,
-	   uint64_t now)
-	: id(id), self(self), layout(layout), terms(terms), ev(ev), graph(graph), net(net), stall((size_t)terms.lanes), poll_at((uint32_t)id), poll_time(now)
+Coordinator::Coordinator(int32_t id, const Layout &layout, const Evidence &ev, NodeNetwork &net, uint64_t now)
+	: id(id), layout(layout), ev(ev), net(net), poll_at((uint32_t)id), poll_time(now)
 {
 	tell_all();
 }
@@ -18,86 +17,6 @@ void Coordinator::tell_all()
 	for (int32_t x = 0; x < layout.N; x++)
 		if (x != id)
 			poll_now.insert(x);
-}
-
-bool Coordinator::feasible(uint64_t now) const
-{
-	size_t nodes = 0;
-	std::vector<bool> weights((size_t)layout.S), tables((size_t)layout.G);
-	auto stores = [&](int32_t x, const Self &s) {
-		for (int32_t q : layout.stored(x, s.storage))
-			if (q < layout.S)
-				weights[(size_t)q] = true;
-		for (int g : layout.table_stages)
-			if (g < layout.G && layout.holds_tables(x, s.storage, g))
-				tables[(size_t)g] = true;
-	};
-	stores(id, self);
-	for (const auto &[x, e] : ev.seen)
-		if (layout.is_node(x) && x != id && ev.fresh(x, now)) {
-			nodes++;
-			stores(x, e.self);
-		}
-	return nodes >= (size_t)layout.S && std::find(weights.begin(), weights.end(), false) == weights.end() &&
-	       std::all_of(layout.table_stages.begin(), layout.table_stages.end(), [&](int g) { return g >= layout.G || tables[(size_t)g]; });
-}
-
-// Advance: the checkpoint being completed is completed once every shard's storage holds it and, where copies are kept off
-// a shard, such a storage too (View::Checkpoints). With none being completed, or one some shard's storage holds no more,
-// the latest that every shard's storage holds is the one: no earlier than the one before, and completed at once where no
-// copies are kept of it. So the copies are all of one checkpoint, however long one takes
-Coordinator::Decided Coordinator::decide_on(int lane, Told &told, const LaneRecord &own, const RequestSteps &steps, uint64_t now, uint64_t stamp)
-{
-	Decided d;
-	std::vector<Believed> believed;
-	believed.push_back(Believed{ id, &self, &own });
-	for (const auto &[x, e] : ev.seen)
-		if (const LaneRecord *r = layout.is_node(x) && x != id && ev.fresh(x, now) ? ev.fresh_record(x, lane, told.admission, now) : nullptr)
-			believed.push_back(Believed{ x, &e.self, r });
-	const bool settled = ev.settled_on(lane, id, now);
-	View v(graph, steps, told, std::move(believed));
-	const View::Checkpoints stored = v.checkpoints(terms.checkpoint_copies);
-	for (int k = 0; k < 2; k++) {
-		if (told.completing > told.completed && stored.complete(told.completing)) {
-			net.log(std::format("node {}: request {}: checkpoint {} completed", id, told.request().str(), told.completing));
-			told.completed = told.completing;
-			d.checkpoints_completed++;
-		}
-		if (told.completing > told.completed && stored.of_every_shard(told.completing))
-			break;
-		const std::optional<int32_t> next = stored.latest(std::max(told.completed, told.completing));
-		if (!next)
-			break;
-		told.completing = *next;
-	}
-	told.watermark = std::max(told.watermark, v.lowest());
-	if (!settled || !feasible(now) || (terms.attempts_most >= 0 && (int64_t)told.attempt.number >= terms.attempts_most))
-		return d;
-	// Recompute: a shard is stalled, every node believed on it saying itself that it is stuck in this attempt
-	int32_t stalled = -1;
-	for (int32_t q = 0; q < layout.S && stalled < 0; q++)
-		if (v.stalled(q))
-			stalled = q;
-	Seen &seen = stall[(size_t)lane];
-	if (stalled < 0) {
-		seen = Seen{};
-		return d;
-	}
-	if (seen.stamp == 0 || seen.in != told.attempt) {	// seen now: every node is asked what its storage holds
-		seen = Seen{ told.attempt, stamp };
-		tell_all();
-		return d;
-	}
-	if (!ev.settled_since(lane, id, now, seen.stamp))
-		return d;
-	seen = Seen{};
-	const Attempt a{ told.attempt.number + 1, v.new_start() };
-	net.log(std::format("node {}: request {}: shard {} stalled: attempt {} from {}", id, told.request().str(), stalled, a.number, a.start));
-	told.attempt = a;
-	told.watermark = a.start;
-	d.recomputations++;
-	tell_all();
-	return d;
 }
 
 const Told *Coordinator::waiting(int32_t x, const std::vector<const Told *> &lanes, uint64_t now) const
@@ -152,7 +71,7 @@ std::optional<Coordinator::Admitted> Coordinator::admit(const std::vector<const 
 		return std::nullopt;
 	const RequestId request = intake->request;
 	const std::vector<char> *whole = intake->values.get(request_name(request));
-	if (!whole || !ev.fresh_said(request.requester, 0, now) || !feasible(now))
+	if (!whole || !ev.fresh_said(request.requester, 0, now))
 		return std::nullopt;
 	uint32_t epoch = 0;
 	for (size_t k = 0; k < lanes.size(); k++) {

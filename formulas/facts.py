@@ -1,7 +1,7 @@
 """The facts the model's sections reckon from, each read where it is kept, none copied here.
 
   the layout's profile     simulator/profiles/qwen4-20x16.txt: by stage what a step reads and waits at, what a stage
-                           hands on, a checkpoint's bytes, a shard's load, what a step's ops take, the protocol's work
+                           hands on, a shard's load, what a step's ops take, the protocol's work
                            an input (what simulate --profile takes)
   the model's data         simulator/profiles/qwen4-20x16-data.txt: what a node of the layout holds (the planning's)
   the device, the network  model-info --device duo256m (device/spec.h, device/network.h)
@@ -144,17 +144,10 @@ class Plan:
                 r"a cut of ([\d.]+) s and a pause of ([\d.]+) s .* with ([\d.e+-]+) an ask .* take ([\d.]+)% of"
             )
         elif "poll_ms" in line:
-            n["T_ms"], n["T_least_ms"], n["T_most_ms"], n["low_watermark_s"] = f(
-                r"poll_ms (\d+), of (\d+) to (\d+); the low watermark ([\d.]+) s"
-            )
-        elif "checkpoint_every" in line:
-            n["E"], n["E_least"], n["E_most"], n["give_s"], n["complete_s"], n["recompute_step_s"] = f(
-                r"checkpoint_every (\d+), of (\d+) to (\d+) \(its copies take a giver's link up ([\d.]+) s, it is "
-                r"completed within ([\d.]+) s; a step computed again takes ([\d.]+) s"
-            )
+            n["T_ms"], n["T_least_ms"], n["T_most_ms"] = f(r"poll_ms (\d+), of (\d+) to (\d+)")
         elif "a shard lost is found" in line:
             n["find_s"], n["pause_least_s"], n["pull_more_s"] = f(
-                r"found in ([\d.]+) s .* pauses ([\d.]+) to .* token, "
+                r"found in ([\d.]+) s .* pauses ([\d.]+) s at least .* replay\), "
                 r"([\d.]+) s more"
             )
         elif "a parity for every" in line:

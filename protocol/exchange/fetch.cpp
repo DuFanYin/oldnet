@@ -27,10 +27,8 @@ bool Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t now, std
 	if (s.missing == 0) {
 		whole = std::move(s.bytes);
 		coming.erase(p.name);
-		if (notes) {
+		if (notes)
 			noted.push_back(p.name);
-			lacked.push_back(p.name);
-		}
 		by_when.erase(a->second.turn);
 		came.emplace_back(p.name, std::move(a->second.places_));
 		asked.erase(a);
@@ -69,20 +67,18 @@ void Fetch::places_are(size_t group, size_t n)
 	groups[group].resize(n);
 }
 
-bool Fetch::want(size_t group, const std::vector<Want> &ws)
+void Fetch::want(size_t group, const std::vector<Want> &ws)
 {
-	bool other = groups[group].size() != ws.size();
 	places_are(group, ws.size());
 	for (size_t i = 0; i < ws.size(); i++)
-		other |= want(group, i, ws[i]);
-	return other;
+		want(group, i, ws[i]);
 }
 
-bool Fetch::want(size_t group, size_t at, const std::optional<Want> &w)
+void Fetch::want(size_t group, size_t at, const std::optional<Want> &w)
 {
 	std::optional<Want> &is = groups[group][at];
 	if (is == w)
-		return false;
+		return;
 	const Asked::Place p{ (uint32_t)group, (uint32_t)at };
 	const bool one = is && w && is->name == w->name;
 	if (is && !one)
@@ -94,7 +90,6 @@ bool Fetch::want(size_t group, size_t at, const std::optional<Want> &w)
 	if (w)
 		if (const auto a = asked.find(w->name); a != asked.end() && a->second.place() == p && w->of < a->second.of)
 			asked_at(a->second, 0);
-	return true;
 }
 
 void Fetch::wanted_at(const Name &n, const Asked::Place &p)
@@ -129,12 +124,8 @@ void Fetch::said()
 			continue;
 		by_when.erase(it->second.turn);
 		asked.erase(it);
-		const bool came_some = coming.erase(n) > 0;
-		if (notes) {
-			lacked.push_back(n);
-			if (came_some)
-				noted.push_back(n);
-		}
+		if (coming.erase(n) > 0 && notes)
+			noted.push_back(n);
 	}
 }
 

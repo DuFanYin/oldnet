@@ -34,8 +34,6 @@ struct FakeComputeData {
 	struct FakeStep {			// a step being computed, or the head's rows of a request (head)
 		protocol::StepJob job;
 		bool head = false;	// the head's rows of the last stage's input (ComputeSide::head): job.hidden, job.T = 1
-		uint8_t copy = 0;	// a KV cache copied, the CPU taken as by the head's rows: 1 its snapshot, 2 its restore
-		size_t copy_bytes = 0;
 		uint64_t no = 0;
 		int allreduces_done = 0;	// the stage's own all-reduces passed
 		uint32_t allreduce = 0;	// the one it waits at (head_round: the head's; handoff_round: the stage before's)
@@ -54,21 +52,9 @@ struct FakeComputeData {
 	};
 	int shard = -1;
 	uint32_t load_epoch = 0;
-	std::map<uint32_t, FakeKvCache> kv_caches;	// by run, as the steps, the head's rows and the copies
+	std::map<uint32_t, FakeKvCache> kv_caches;	// by run, as the steps and the head's rows
 	std::map<uint32_t, FakeStep> steps;
 	std::map<uint32_t, FakeStep> heads;		// the head's rows being computed (they take the CPU as steps do)
-	std::map<uint32_t, FakeStep> copies;		// a KV cache's snapshot or restore (it takes the CPU before its steps)
-	// the snapshots copied whose bytes are on their way to the protocol, by the copy's number: the run. The protocol
-	// asked for them and has not heard: to it the snapshot is still being made
-	std::map<uint64_t, uint32_t> snapshots_coming;
-	bool snapshot_coming(uint32_t run_no) const
-	{
-		for (const auto &[no, run] : snapshots_coming)
-			if (run == run_no)
-				return true;
-		return false;
-	}
-	bool mute = false;			// the mute fault: a snapshot copied is never given
 	bool hung = false;			// the hang fault: nothing more is computed
 	bool busy = false, loading = false;
 	bool ok = false;			// its shard loaded: it computes on its shard (the oracle's fact)
@@ -93,11 +79,9 @@ public:
 	void allreduce_in(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, protocol::AllreduceInput &&in) override;
 	void drop_kv_cache(uint32_t run_no) override;
 	void run_over(uint32_t run_no) override;
-	void snapshot(const protocol::RunId &run, uint32_t kv_cache_version) override;
-	void restore(const protocol::RunId &run, uint32_t kv_cache_version, int32_t n_past, std::vector<char> &&blob) override;
 	void load(int shard, uint32_t load_epoch) override;
 	// the cluster's writes: the process goes or starts (what it held is gone), the corrupt fault (its KV caches
-	// changed: the checks must say so), the mute and the hang fault (FakeComputeData)
+	// changed: the checks must say so), the hang fault (FakeComputeData)
 	void reset() { static_cast<FakeComputeData &>(*this) = FakeComputeData{}; }
 	void corrupt();
 	// counted for the report, over its processes: the steps whose rows of the tables came from another node, the
@@ -127,13 +111,10 @@ private:
 	void schedule();
 	void stretch_done(uint32_t run_no, uint64_t step_no, uint64_t stretch_no);	// a stretch of a step computed
 	void head_done(uint32_t run_no);
-	void copy(const protocol::RunId &run, uint32_t kv_cache_version, uint8_t kind, size_t bytes);
-	void copy_done(uint32_t run_no);
 	void finish(uint32_t run_no);
 	void late_callback(const FakeStep &r);	// PlantedBugs::forgotten_answer
 	// the storage reading a step's rows of T tokens of both tables, a read a row (the runtime's RowReader)
 	uint64_t rows_read_ns(int T) const;
-	std::vector<char> kv_cache_blob(int shard, const FakeKvCache &st) const;
 };
 
 }	// namespace simulator

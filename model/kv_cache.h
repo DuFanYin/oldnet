@@ -1,5 +1,5 @@
-// A node's state of one sequence on the layers it holds (a KV cache): its tensors, as a Model's shard has them, and
-// its bytes as a snapshot or a checkpoint carries them. Runner::step writes it (runner.cpp on the order).
+// A node's state of one sequence on the layers it holds (a KV cache): its tensors, as a Model's shard has them.
+// Runner::step writes it (runner.cpp on the order).
 #pragma once
 #include <cstdint>
 #include <vector>
@@ -44,8 +44,6 @@ struct KvCache {
 	ggml_tensor *ple_hist = nullptr;		// PLE conv history, if this node has the PLE layer
 	std::vector<int32_t> tokens;			// tokens so far (PLE n-grams)
 	int n_ctx = 0, n_past = 0;			// n_ctx: a multiple of 256
-	ShardKey of;					// whose: the model's layers and its shard (init)
-	int kpool = 0;					// cells per pooled block of the indexer's keys
 	uint64_t id = 0;				// unique in the process: graphs kept for this KV cache's
 							// tensors are found by it
 	KvCacheWatch *watch = nullptr;			// the Runner keeping graphs of its tensors, if one is:
@@ -56,19 +54,9 @@ struct KvCache {
 	KvCache &operator=(const KvCache &) = delete;
 	~KvCache();
 	// n_ctx rounded up to a multiple of 256. be null: its tensors with no data, in no_data_buffer() (weights.h), for a
-	// Runner that sizes graphs (Model::describe); such a KV cache is not cleared, saved or loaded
+	// Runner that sizes graphs (Model::describe); such a KV cache is not cleared
 	void init(const Model &m, ggml_backend_t be, int n_ctx);
 	void clear();
-	// All of it, to give a node of the same shard (a snapshot, a checkpoint) and to take on one initialised
-	// for the same layers, shard and n_ctx. The bytes begin with eight int32: "ONST", n_past, the
-	// tokens' count, first, last, P, rank, n_ctx; then the tokens, then every tensor as far as the
-	// state has used it: of the tensors with a cell a row, the first n_past cells (kv_cache.cpp). A
-	// node of 224 shards with an attention layer: 268 KiB and 1344 bytes a position used, not 2.95 MiB.
-	void save(std::vector<char> &out) const;
-	size_t saved_bytes(int n_past) const;	// ... how many they are of n_past positions, a token each (its data need not be there)
-	bool fits(const char *data, size_t n) const;	// bytes save() made of a KV cache like this one
-	void load(const char *data, size_t n);		// dies unless they fit
-	static int32_t n_past_of(const char *data, size_t n);	// -1: not a KV cache's bytes
 };
 
 }	// namespace model
