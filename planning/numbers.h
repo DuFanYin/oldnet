@@ -36,7 +36,7 @@ struct Conditions {
 
 // The numbers chosen (protocol::Settings')
 struct Chosen {
-	double timeout_s = 0, poll_s = 0;
+	double timeout_s = 0, poll_s = 0, meet_s = 0;
 };
 
 struct Range {
@@ -50,16 +50,18 @@ struct Numbers {
 	int run = 0;			// the pieces a parity is of at most
 	double parity_from = 0;		// a run of fewer pieces than this saves less than its parity costs
 	// ---- the ranges of the numbers chosen (each of the conditions and of the numbers chosen before it)
-	Range timeout_s;		// least: the asks_least-th ask's answer is back, and the coordinator's device carries its
-					// round with every ask taken; most: what replacing a node takes (no less than the least)
+	Range timeout_s;		// least: the asks_least-th ask's answer is back, the coordinator's device carries its round
+					// with every ask taken, and the oldest word of a node that is there is within it by a half
+					// again; most: what replacing a node takes (no less than the least)
 	Range poll_s;			// least: an answer's time; most: two of them are over in the timeout a node listens through before
 					// it may take the coordinator's role
 	// ---- what follows of the numbers chosen
 	double absent_odds = 0;		// a node alive is taken as absent, an ask of a round, by loss alone
-	double outage_s = 0;		// a cut this long takes no node as absent
-	double pause_s = 0;		// a process stopped this long is not taken as absent
+	double told_s = 0;		// the oldest word any node has of one that is there (told_s, of all the nodes)
+	double outage_s = 0;		// a node cut off, or its process stopped, this long is taken as gone by none
 	double polls_share = 0;		// of the coordinator's device, its polls with every ask answered at once
-	double find_s = 0;		// from a shard's last node lost to the coordinator's decision, on average
+	double last_word_s = 0;		// how old the last word of a node is as it goes, with those that judge it by it, on average
+	double find_s = 0;		// from a shard's last node lost to another's going there, on average
 	double pause_least_s = 0;	// the pause after a shard is lost, from the fault to the next token, its replacement's storage
 					// holding the shard: without the steps it replays of the request's logs
 	double pull_s = 0;		// ... and what the pause is longer by where the replacement's storage does not hold the shard
@@ -75,21 +77,23 @@ struct Numbers {
 // the ranges, what follows and the verdict of the numbers chosen in the conditions c
 Numbers numbers(const Conditions &c, const Chosen &chosen);
 
-// A shard's weights of `bytes` bytes pulled of the one node left that stores them, s: in ranges of range_kb KiB, each in
-// bulk datagrams (a piece, the bulk head, IP and UDP) on the giver's link up. The giver holds two ranges at once and lets
-// one go 4 answers' times (answer_s: two trips and a tick) after it was last asked for, so a pair takes their two times
-// on its link and those four
-inline double pull_s(double bytes, double up_mbit, double answer_s, int range_kb)
+// How long until what one of N nodes says has come to all by their meetings, s. Each meets another every meet_s, and what
+// either knows both do then: those that know are three times as many after each round, but for the last ones, a few
+// rounds more, about ln ln N (Karp et al., Randomized rumor spreading, 2000; as many here, measured with 321 to 1601
+// nodes). A round is a period and a datagram's way. It is how old the oldest word is that any has of one that is there
+double told_s(int N, double meet_s, double trip_s);
+
+// A shard's weights of `bytes` bytes pulled of the one node left that stores them, s: in bulk datagrams (a piece, the bulk
+// head, IP and UDP) on the giver's link up, which is never still: it has the next range read while one leaves
+inline double pull_s(double bytes, double up_mbit)
 {
-	const double range = range_kb * 1024.0;
-	const double on_link = range / (double)device::piece_bytes *
-			       (double)(device::piece_bytes + protocol::bulk_head_bytes + device::ip_udp_header_bytes) * 8 / (up_mbit * 1e6);
-	return bytes / range / 2 * (2 * on_link + 4 * answer_s);
+	return bytes / (double)device::piece_bytes * (double)(device::piece_bytes + protocol::bulk_head_bytes + device::ip_udp_header_bytes) * 8 /
+	       (up_mbit * 1e6);
 }
 
 // The failure timeout a group goes by where none is set, ms: the one chosen (protocol::chosen), or the least the
 // conditions leave it where that is more (whole ms). The least is a premise of the rules, the most only a cost, so
 // where the least is above the chosen one the least is what the chosen one's reasons pick there
-double failure_timeout_ms(const Conditions &c, double chosen_ms);
+double failure_timeout_ms(const Conditions &c, double chosen_ms, double meet_ms);
 
 }	// namespace planning

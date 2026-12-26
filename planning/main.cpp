@@ -43,9 +43,9 @@ namespace {
 // gives (protocol/transport/datagram.h), a line each
 void print_settings(const protocol::Settings &s)
 {
-	std::println("settings: tick_ms {} poll_ms {} failure_timeout_ms {} ask_again_ms {} up_mbit {} down_mbit {} "
+	std::println("settings: tick_ms {} poll_ms {} meet_ms {} failure_timeout_ms {} ask_again_ms {} up_mbit {} down_mbit {} "
 		     "chunk_len {} n_ctx {} loss {} order_asked {} range_kb {}",
-		     s.tick_ms, s.poll_ms, s.failure_timeout_ms, s.ask_again_ms, s.up_mbit, s.down_mbit,
+		     s.tick_ms, s.poll_ms, s.meet_ms, s.failure_timeout_ms, s.ask_again_ms, s.up_mbit, s.down_mbit,
 		     s.chunk_len, s.n_ctx, s.loss, s.order_asked, s.range_kb);
 	std::println("format: min_mtu {} ip_udp_header_bytes {} piece_bytes {} header_most {} ask_bytes {} head_bytes {} section_bytes {} "
 		     "bulk_head_bytes {}",
@@ -123,7 +123,7 @@ try {
 	// the failure timeout, unless set, as the conditions leave it
 	if (std::none_of(sets.begin(), sets.end(), [](const std::string &kv) { return kv.starts_with("failure_timeout_ms="); })) {
 		const planning::Budget first = planning::layout_budget(data, layout, net, set, graph_cap, dev);
-		set.failure_timeout_ms = planning::failure_timeout_ms(conditions(first), set.failure_timeout_ms);
+		set.failure_timeout_ms = planning::failure_timeout_ms(conditions(first), set.failure_timeout_ms, set.meet_ms);
 	}
 	const planning::Budget b = planning::layout_budget(data, layout, net, set, graph_cap, dev);
 	std::println("plan: {} stages of {} shards, {} nodes, each storing {} shards", G, data.P, layout.N, store);

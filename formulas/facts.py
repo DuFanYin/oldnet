@@ -139,9 +139,9 @@ class Plan:
                 r"\(an answer has come by (\d+) ms"
             )
             n["asks_least"] = f(r"(\d+) asks unanswered")[0]
-        elif "a cut of" in line:
-            n["outage_s"], n["pause_s"], n["absent_odds"], n["polls_pct"] = f(
-                r"a cut of ([\d.]+) s and a pause of ([\d.]+) s .* with ([\d.e+-]+) an ask .* take ([\d.]+)% of"
+        elif "a node cut off" in line:
+            n["outage_s"], n["told_s"], n["absent_odds"], n["polls_pct"] = f(
+                r"stopped for ([\d.]+) s .* there is ([\d.]+) s old\); .* with ([\d.e+-]+) an ask .* take ([\d.]+)% of"
             )
         elif "poll_ms" in line:
             n["T_ms"], n["T_least_ms"], n["T_most_ms"] = f(r"poll_ms (\d+), of (\d+) to (\d+)")

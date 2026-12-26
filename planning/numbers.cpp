@@ -21,6 +21,12 @@ int asks_within(double f, double a)
 
 }	// namespace
 
+double told_s(int N, double meet_s, double trip_s)
+{
+	const double n = std::max(N, 3);
+	return (std::log(n) / std::log(3.0) + std::log(std::log(n))) * (meet_s + trip_s);
+}
+
 Numbers numbers(const Conditions &c, const Chosen &chosen)
 {
 	Numbers n;
@@ -48,20 +54,30 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 			break;
 		n.timeout_s.least = round;
 	}
+	// ... and no node that is there is taken as gone: the oldest word of one is within the timeout by a half again
+	n.told_s = told_s(c.N, chosen.meet_s, c.trip_s);
+	const double by_round = n.timeout_s.least;
+	n.timeout_s.least = std::max(by_round, 1.5 * n.told_s);
 	n.timeout_s.most = std::max(replace, n.timeout_s.least);
 	n.absent_odds = std::pow(q, asks_within(F, A));
-	n.outage_s = F / 2;
-	n.pause_s = std::max(F - 2 * c.trip_s, 0.0);
+	n.outage_s = std::max(F - n.told_s, 0.0);
 	n.polls_share = F > 0 ? 2 * std::max(c.N - 1, 0) * c.poll_s / F : 0;
 	// The poll period: no shorter than an answer takes; no longer than leaves two of them in the timeout a node listens
 	// through before it may take the coordinator's role (the verdict). An ask kept is kept three of them, whatever the
 	// timeout: a longer period only makes each thing that goes by it later
 	n.poll_s = { A, std::max(A, (F - c.tick_s) / 2) };
-	// The pause after a shard's last node is lost, from the fault to the next token: found (the timeout, half a round
-	// and half a poll period on average), its replacement's shard loaded (its weights pulled first where the
-	// replacement's storage does not hold them), the step the fault met computed through every stage; and before it, not
-	// said here, the request's steps so far replayed on that shard, of its logs
-	n.find_s = F + F / 4 + T / 2;
+	// The last word of a node is older than its end. A word is as old as the stamp it echoes (Evidence::known_alive),
+	// said a trip before it. A node answers the others of its stage once a poll period each, and two nodes a meeting
+	// period: the last of those answers left a gap between two of them before. And who judges it has the word of
+	// another's column, one more trip old and half a unit, for a column's are rounded up (drawn: about one such hop,
+	// whatever the number of nodes)
+	n.last_word_s = 2 * c.trip_s + 1 / (std::max(c.P - 1, 0) / T + 2 / chosen.meet_s) + (double)protocol::ago_unit / 2e9;
+	// The pause after a shard's last node is lost, from the fault to the next token: found (a timeout after the last word
+	// of it every node takes it as gone, and the one to go to its shard goes at its next meeting period: half of one on
+	// average), its replacement's shard loaded (its weights pulled first where the replacement's storage does not hold
+	// them), the step the fault met computed through every stage; and before it, not said here, the request's steps so
+	// far replayed on that shard, of its logs
+	n.find_s = F - n.last_word_s + chosen.meet_s / 2;
 	n.pause_least_s = n.find_s + c.load_s + c.G * c.step_s;
 	n.pull_s = c.pull_s;
 	// A parity: every so many pieces as the protocol gives them (Timing::run). A run of fewer pieces than parity_from
@@ -77,7 +93,11 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	// the verdict
 	if (F < n.timeout_s.least - 1e-9)
 		n.fails.push_back({ "failure_timeout_ms",
-				    n.timeout_s.least > by_asks
+				    n.timeout_s.least > by_round
+					    ? std::format("a timeout of {:.0f} ms is less than the {:.0f} ms that are a half more than the oldest word a node has of "
+							  "one that is there, {:.0f} ms old: a node alive is taken as gone",
+							  F * 1e3, n.timeout_s.least * 1e3, n.told_s * 1e3)
+				    : by_round > by_asks
 					    ? std::format("a timeout of {:.0f} ms is less than the {:.0f} ms the coordinator's device takes for its round when every "
 							  "node takes every ask: {} nodes, each asked {} times within it, {:.3f} ms of its device an ask: a node "
 							  "alive is taken as absent",
@@ -101,9 +121,9 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	return n;
 }
 
-double failure_timeout_ms(const Conditions &c, double chosen_ms)
+double failure_timeout_ms(const Conditions &c, double chosen_ms, double meet_ms)
 {
-	const double least = numbers(c, Chosen{ chosen_ms / 1e3 }).timeout_s.least * 1e3;
+	const double least = numbers(c, Chosen{ chosen_ms / 1e3, 0, meet_ms / 1e3 }).timeout_s.least * 1e3;
 	return std::max(chosen_ms, std::ceil(least - 1e-6));
 }
 
@@ -112,9 +132,9 @@ void Numbers::print(FILE *f, const Chosen &chosen) const
 	std::println(f, "numbers: failure_timeout_ms {:.0f}, of {:.0f} to {:.0f} (an answer has come by {:.0f} ms, {} asks unanswered at the least; a "
 			"replacement at the most)",
 		     chosen.timeout_s * 1e3, timeout_s.least * 1e3, timeout_s.most * 1e3, ask_again_s * 1e3, asks_least);
-	std::println(f, "numbers:   so a cut of {:.2f} s and a pause of {:.2f} s take no node as absent; loss alone takes a node alive as absent with "
-			"{:.1e} an ask of a round; the coordinator's polls take {:.1f}% of its device",
-		     outage_s, pause_s, absent_odds, polls_share * 100);
+	std::println(f, "numbers:   so a node cut off or stopped for {:.2f} s is taken as gone by none (the oldest word of one that is there is {:.2f} s "
+			"old); loss alone takes a node alive as absent with {:.1e} an ask of a round; the coordinator's polls take {:.1f}% of its device",
+		     outage_s, told_s, absent_odds, polls_share * 100);
 	std::println(f, "numbers: poll_ms {:.0f}, of {:.0f} to {:.0f}", chosen.poll_s * 1e3, poll_s.least * 1e3, poll_s.most * 1e3);
 	std::println(f, "numbers:   so a shard lost is found in {:.2f} s on average, and the request pauses {:.1f} s at least from the fault to its next "
 			"token (and as long as its steps so far take to replay), {:.1f} s more where the replacement's storage does not hold the shard",

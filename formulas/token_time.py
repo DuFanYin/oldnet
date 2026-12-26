@@ -7,13 +7,20 @@ are drawn out to 1 / (1 - rho).
 
   token = model + core + own (the stage's own all-reduces) + hop (to the next stage) + token (back to stage 0) + head
           + loss + parity
+  model, the stages' steps but what each still computes once it has handed on (its tail): the next stage's input is on
+  its way meanwhile
 
   own, a whole all-reduce, no ask kept:  W + max(q, (n - 1) part (1 + twice) - W) + part + top
       W the last of P asks that come at any time of a period, q behind the others' parts on the maker's link when it is
       not full; when it is full (n part (1 + twice) over a period), the backlog of the others' parts and those given
-      twice; top the latest of n pieces' way
+      twice, as a period's asks leave it: with k makers asked in turn W is longer, and it no shorter; top the latest of
+      n pieces' way
   own, asks kept:                         n part + top
   in slices:                              two rounds of n slices, not waiting to be asked
+  loss, asks kept                         an ask lost is said again T later. A step asks for what its own all-reduces
+      take as its input comes, each other of its stage in one datagram: the first of them waits for one lost. What a
+      stage's step begins with is asked for steps ahead, and waits for none. A slice lost is there by its parity, which
+      leaves behind the rest of its round; one lost twice is asked for again
 
 The world is the profile's (the stages' reads and ops, their all-reduces, what a stage hands on, the head, the
 protocol's work a datagram, a tick and a call) on the device's core and the network's spec (the device's lines).
@@ -24,10 +31,10 @@ from dataclasses import dataclass, field
 
 from . import facts, link
 
-NAMES =("asks_kept", "allreduce_slices", "parity", "asked_once", "last_window_once")
-MEASURED_DEFAULT_S = 7.46  # a decode token, every optimization on, measured on the target layout's simulation
-MEASURED_CORE_S = 16.1  # ... every optimization off
-CB_MS = 1.0  # a compute's answer reaches the protocol up to this long later, at random: the simulation's
+NAMES = ("asks_kept", "allreduce_slices", "parity", "asked_once", "last_window_once")
+MEASURED_DEFAULT_S = 6.86  # a decode token, every optimization on, measured on the target layout's simulation
+MEASURED_CORE_S = 13.9  # ... every optimization off
+CB_MS = 0.05  # a compute's answer reaches the protocol up to this long later, at random: the simulation's
 ROWS_MS = 8.7  # stage 0's table rows a token, as this formula takes them (not derived here)
 VALUE_HEAD = 8  # bytes a value handed on, or the head's input, carries beside its floats, as this formula counts them
 PIECE_HEAD, ASK_HEAD = (
@@ -52,6 +59,7 @@ class World:
     cb: float = CB_MS
     ar: list = field(default_factory=list)  # by stage: its own all-reduces' bytes
     c: list = field(default_factory=list)  # by stage: a stretch of compute, ms
+    tail: list = field(default_factory=list)  # by stage: what of its last stretches comes after it has handed on, ms
     hand: int = 0
     part: int = 0
     headin: int = 0
@@ -113,6 +121,7 @@ def target(k=1, loss=0.0):
         tk=of(p["work_tick"]),
         ar=ar,
         c=c,
+        tail=p["stage_tail_ms"],
         hand=int(p["handed_bytes"]) + VALUE_HEAD,
         part=int(p["partial_bytes"]),
         headin=int(p["head_in_bytes"]) + VALUE_HEAD,
@@ -145,6 +154,7 @@ def token(w, on=()):
     # its k that has all, and each asks one of a part's k makers a period, in turn
     least = 1 - math.exp(math.lgamma(1 + 1 / w.k) + math.lgamma(P + 1) - math.lgamma(P + 1 + 1 / w.k))
     W = T * (w.k + 1) / 2 * least
+    W1 = T * P / (P + 1)  # ... of one maker a part: the period the asks before it come in
     q = part * (1 + twice) * math.sqrt(math.pi * n / 8) * u  # behind the others' on the maker's link, not full
     # the rule (device::allreduce_in_slices): what slices save the link up, each a datagram at its most, past a trip
     cut = slices and n * w.l(w.wire(w.part)) - 2 * n * w.l(w.part / P + w.piece_most) > w.d + 2 * w.j
@@ -156,7 +166,7 @@ def token(w, on=()):
     else:
         own = own_period = (n * part + top) if kept else W + q + part + s
         if not kept:  # the link full: the backlog; the core's period below still the wait without it, as checked
-            own = W + max(q, (n - 1) * part * (1 + twice) - W) + part + top
+            own = W + max(q, (n - 1) * part * (1 + twice) - W1) + part + top
         vals, pcs, span = P * n, w.pieces(w.part), n * part if kept else W
     if kept:
         hop = (H + s + P * sl + (top - s) + w.call + n * sl + top) if cut else H + P * part + top
@@ -194,6 +204,15 @@ def token(w, on=()):
     ph, eh = late(P * w.pieces(w.hand) * (1 if kept else 0.5), 1e-3 if kept else T, 19 * p * p if parity else p)
     pp, ep = late(vals * pcs * P / n, span if kept else 2 * T, each)
     lh = ph * eh + (1 - ph) * pp * ep
+    again = mended = 0.0
+    if cut and kept:
+        between = P * sl + (top - s) + w.call + n * sl + top  # from a step's input to the handoff's sum
+        # ... and to its first own sum's slices, by stage
+        first = [(between if g else w.rows) + w.c[g] + chi + n * sl + top for g in range(w.G)]
+        again = sum((1 - math.exp(-P * n * p)) * max(0.0, T + 2 * s + sl - x) for x in first)
+        if parity:  # the slice lost at any place of its round, its parity a round later, the round's last by its jitter
+            L, b = n * sl, 2 * w.j / P
+            mended = 2 * (nb + w.G - 1) * P * n * p * ((L + b) ** 3 - b**3) / (12 * w.j * L)
     # the core: what comes to a node, whose own values have come, while the others' are on their way
     c = sum((len(a) + (2 if g < w.G - 1 else 1)) * x for g, (a, x) in enumerate(zip(w.ar, w.c, strict=True)))
     period = own_period + w.c[1]
@@ -212,10 +231,10 @@ def token(w, on=()):
         model=c,
         core=c * rho / (1 - rho) + sum(len(a) + 1 for a in w.ar) * chi + w.rows,
         own=nb * own + little,
-        hop=(w.G - 1) * hop,
+        hop=(w.G - 1) * hop - sum(min(x, H) for x in w.tail[:-1]),
         token=tok,
         head=head,
-        loss=nb * la + (w.G - 1) * lh,
+        loss=nb * la + (w.G - 1) * lh + again + mended,
         parity=par * w.msg if parity else 0.0,
     )
 
@@ -234,6 +253,8 @@ def main():
     facts.say("default_own_head_s", f"{(d['own'] + d['head']) / 1e3:.2f}")
     facts.say("default_parity_s", f"{d['parity'] / 1e3:.2f}", "an upper bound")
     facts.say("default_no_parity_s", f"{sum(token(w, [x for x in NAMES if x != 'parity']).values()) / 1e3:.2f}")
+    lost = token(target(loss=0.001), NAMES)["loss"]
+    facts.say("default_loss_s", f"{lost / 1e3:.2f}", "one datagram in a thousand lost: more")
     for k in (1, 2):
         facts.say(f"core_k{k}_s", f"{sum(token(target(k)).values()) / 1e3:.2f}", "every optimization off")
     d = token(w)

@@ -1,7 +1,8 @@
 """A shard with none of its nodes left: how long the request waits for the one sent there.
 
-ready     found (F + F / 4 + T / 2 on average) + assigned + the weights: read (R), or pulled of the m left that store
-          them (link.pull_s) and read
+ready     found (F after their last word, link.last_word_s old as they went, every node takes those of the shard as
+          gone; the one to go goes at its next meeting period, C / 2 on average) + the weights: read (R), or pulled of
+          the m left that store them (link.pull_s) and read
 the step under way when they went, past the shard's stage already: its token waits for the shard's rows of the head
           alone, HEAD_S after ready; the next step then comes to the stage g g / G of a token later, the replay
           begun at ready: replay - g t / G more
@@ -10,19 +11,16 @@ not there yet: ready + replay, and on from that stage
 
 from . import facts, link, replay, token_time
 
-ASSIGNED_S = 0.05  # told and taken
 HEAD_S = 0.08  # a shard's rows of the head, asked for and given, once its weights are in: measured
 
 
 def found_s():
-    s = link.settings()
-    F, T = s["failure_timeout_ms"] / 1e3, s["poll_ms"] / 1e3
-    return F + F / 4 + T / 2
+    return link.settings()["failure_timeout_ms"] / 1e3 - link.last_word_s() + link.meet_s() / 2
 
 
 def ready_s(m=None, askers=1):
     """from the loss; m: the nodes left that store the shard when the one sent there does not"""
-    return found_s() + ASSIGNED_S + (link.pull_s(m, askers) if m else 0) + link.load_s()
+    return found_s() + (link.pull_s(m, askers) if m else 0) + link.load_s()
 
 
 def later_s(stage, at, ready, prompt, decoded, t=token_time.MEASURED_DEFAULT_S):

@@ -1,3 +1,4 @@
+	return failed + s_ns(rates.timeout_s + 2 * rates.told_s);
 // h's storage has what p pulls
 	return h != p.node && sim.running(h) && nd.store.shards.count(p.shard);
 		if (rates.storage > 0) {	// (beside a load, three ranges are read for others, and each has its turn)

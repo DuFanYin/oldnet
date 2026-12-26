@@ -156,7 +156,7 @@ Budget layout_budget(const ModelData &c, const Layout &layout, const device::Net
 	const World w{ net, dev.memory, dev.sock, Speeds{ net, dev.gbs }, graph_cap };
 	Budget b = budget_as_set(c, layout, set, w, given);
 	b.graph_cap = graph_cap;
-	b.chosen = Chosen{ set.failure_timeout_ms / 1e3, set.poll_ms / 1e3 };
+	b.chosen = Chosen{ set.failure_timeout_ms / 1e3, set.poll_ms / 1e3, set.meet_ms / 1e3 };
 	b.numbers = numbers(conditions(demands_of(c, layout, b.first, dev.gbs), layout, net, set, dev), b.chosen);
 	b.storage = dev.storage.bytes();
 	b.stored = stored_most(c, layout, set, b);
@@ -221,7 +221,7 @@ Conditions conditions(const Demands &m, const Layout &layout, const device::Netw
 		const StageStep x = stage_step(m.shape, g, m.compute_s[(size_t)g], 1, layout.P, net, set);
 		c.step_s = std::max(c.step_s, x.s);
 		c.load_s = std::max(c.load_s, (double)dev.storage.ns(1, stage.shard_bytes) / 1e9);
-		c.pull_s = std::max(c.pull_s, pull_s((double)stage.shard_bytes, net.up_mbit, 2 * c.trip_s + c.tick_s, set.range_kb));
+		c.pull_s = std::max(c.pull_s, pull_s((double)stage.shard_bytes, net.up_mbit));
 	}
 	return c;
 }

@@ -31,7 +31,7 @@ Settings wanted(const SimulateOptions &o)
 	if (!o.given.count("set down_mbit"))
 		set.down_mbit = derived.down_mbit;
 	if (!o.given.count("set failure_timeout_ms"))
-		set.failure_timeout_ms = planning::failure_timeout_ms(conditions_of(o, layout_of(o), set), set.failure_timeout_ms);
+		set.failure_timeout_ms = planning::failure_timeout_ms(conditions_of(o, layout_of(o), set), set.failure_timeout_ms, set.meet_ms);
 	return set;
 }
 
@@ -141,6 +141,7 @@ Recovery recovery_of(const SimulateOptions &o, const Layout &layout, const Setti
 	return r;
 }
 
+	r.told_s = planning::told_s(layout.N, set.meet_ms / 1e3, c.trip_s);
 	r.load_s = c.load_s;
 			const planning::StageStep x = stage_step(w, net, g, T);
 			through.up_s = std::max(through.up_s, x.up_bytes / r.up);

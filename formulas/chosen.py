@@ -1,6 +1,6 @@
 """The numbers a person chooses (protocol/base/settings.h, chosen) and the ranges the conditions leave each, as the plan
 reckons them (planning/numbers.h): the failure timeout F, the poll period T. Of the target layout's 321
-nodes, and of 1601, where the coordinator's round bounds F from below.
+nodes, and of 1601: the oldest word of a node that is there bounds F from below, older with more nodes.
 """
 
 from . import facts

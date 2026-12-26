@@ -9,14 +9,15 @@ the shard computes every step again of its log.
 
   L, many spares   S sum_j P(home left j) j (1 - u) u^(j - 1) / A   (a shard of j nodes loses its last)
   L, few spares    (S - spare) / A, spare = M (1 - u) - S - 1
-  D(n)             found (F + F / 4 + T / 2), the coordinator's wait e^(M (F / 2) / (A + B)) - 1 polls (a node gone is
-                   accounted for by none for F / 2: no assigning meanwhile), the weights read, and pulled where few
-                   store a block, n steps replayed at t_r, less half a token
+  D(n)             found and filled (F + C / 2), the weights read, and pulled where few store a block, n steps replayed
+                   at t_r, less half a token
   n tokens         t e^(L D0) (e^(L t_r n) - 1) / (L t_r)
   back             T = (R + p t_r) / (1 - t_r / t): a node back catches up with a request that goes on at step p
+  ... D(p)               found and filled (shard_lost.found_s), the weights read, and pulled where few store a block,
+                         p steps replayed at t_r, less half a token
 
 drawn: the same rules one leaving after another (run), for what the closed form takes apart: the pulls, nodes back
-before their shard is given to another, a coordinator lost, too few nodes for a while.
+before their shard is filled by another, a coordinator lost (a node to spare takes the role), too few nodes for a while.
 """
 
 import heapq
@@ -26,7 +27,7 @@ import statistics as st
 import sys
 from multiprocessing import Pool
 
-from . import facts, link, replay, survival, token_time
+from . import facts, link, replay, shard_lost, survival, token_time
 
 HOUR, MINUTE = 3600, 60
 PULL_S = 9.0  # what the pulls add to a stop on average where nodes to spare are few: of the runs drawn below
@@ -54,15 +55,12 @@ def closed(k, X, A, B, token_s, n=TOKENS, snapshot=0):
     every so many steps, it would replay half as many on average, however long the request"""
     G, P, S = facts.layout()
     N, M, u = S * k + 1, S * k + 1 - X, B / (A + B)
-    s = link.settings()
-    F, T = s["failure_timeout_ms"] / 1e3, s["poll_ms"] / 1e3
     enough = binom_least(M, 1 - u, S + 1)
     left = [math.comb(k, j) * math.comb(N - k, M - j) / math.comb(N, M) for j in range(k + 1)]
     rate = S * (left[0] + sum(left[j] * j * (1 - u) * u ** (j - 1) for j in range(1, k + 1))) / A
     spare = M * (1 - u) - 1 - S
     rate = max(rate, (S - max(spare, 0)) / A)
-    wait = T * (math.exp(min(50, F / 2 * M / (A + B))) - 1)
-    D0 = F + F / 4 + T / 2 + wait + link.load_s() + (PULL_S if spare < S / 2 else 0) - token_s / 2
+    D0 = shard_lost.found_s() + link.load_s() + (PULL_S if spare < S / 2 else 0) - token_s / 2
     x = rate * replay.mean_step_s() * n
     slow = math.exp(min(50, rate * D0)) * (math.expm1(min(x, 600)) / x if x > 1e-9 else 1)
     if snapshot:
@@ -74,10 +72,11 @@ def closed(k, X, A, B, token_s, n=TOKENS, snapshot=0):
 
 
 class World:
-    """a layout and its times, seconds: `token` with nobody gone, R a shard's weights read, step one replayed; F, T"""
+    """a layout and its times, seconds: `token` with nobody gone, R a shard's weights read, step one replayed; F, T
+    and C as in link"""
 
-    def __init__(s, S, k, spares, token, R, step, pull, F=4.0, T=1.0, c=facts.STORE):
-        s.S, s.N, s.token, s.R, s.step, s.pull, s.F, s.T = S, S * k + spares, token, R, step, pull, F, T
+    def __init__(s, S, k, spares, token, R, step, pull, F=4.0, T=1.0, C=0.25, c=facts.STORE):
+        s.S, s.N, s.token, s.R, s.step, s.pull, s.F, s.T, s.C = S, S * k + spares, token, R, step, pull, F, T, C
         cut = survival.block_starts(S, c)
         s.block = [b for b in range(len(cut) - 1) for _ in range(cut[b], cut[b + 1])]
 
@@ -85,7 +84,7 @@ class World:
 def target(k, token=token_time.MEASURED_DEFAULT_S):
     s = link.settings()
     F, T = s["failure_timeout_ms"] / 1e3, s["poll_ms"] / 1e3
-    return World(facts.layout()[2], k, 1, token, link.load_s(), replay.mean_step_s(), link.pull_s, F, T)
+    return World(facts.layout()[2], k, 1, token, link.load_s(), replay.mean_step_s(), link.pull_s, F, T, link.meet_s())
 
 
 def schedule(nodes, A, B, horizon, rng, start=0.0, steady=False):
@@ -116,6 +115,7 @@ class Run:
         s.version = dict.fromkeys(nodes, 0)
         s.extra = {n: set() for n in nodes}  # shards pulled: in the storage from then on
         s.waits = {}  # a node on a shard no node there stores
+        s.short = set()  # shards known empty that there was no node to spare for
         s.pulling = []  # (block, until)
         s.q, s.seq, s.now, s.step, s.end = [], 0, begin, 0.0, None
         s.emptied = s.stops = s.pulls = 0
@@ -218,7 +218,7 @@ class Run:
     def begin(s, n, x):
         s.place(n, x)
         if s.stores(n, x):
-            s.computes(n, s.now + 0.05 + s.w.R)
+            s.computes(n, s.now + s.w.R)
             return
         m = sum(1 for y in s.up if s.stores(y, x))
         if not m:
@@ -238,9 +238,8 @@ class Run:
             s.extra[n].add(x)
 
     def empty(s, x):
-        """x known empty and given to another: found F after its last word, then the next decision"""
-        last = s.now - s.rng.random() * s.w.F / 2
-        s.push(last + 1.5 * s.w.F + s.rng.random() * s.w.T, s.assign, x)
+        """x known empty by all F from now, and filled by another at its next meeting period"""
+        s.push(s.now + s.w.F + s.rng.random() * s.w.C, s.fill, x)
 
     def off(s, n):
         if n not in s.up:
@@ -254,6 +253,8 @@ class Run:
         if x is None:
             return
         s.look(x)
+            s.push(s.now + s.w.F - link.last_word_s(), s.known, x)
+        """x is known by all to have no node, F after the last word of its last"""
         if not s.on[x]:
             s.emptied += 1
             s.empty(x)
@@ -267,7 +268,9 @@ class Run:
             if s.stores(n, z):
                 s.leave(y)
                 s.begin(y, z)
-        s.decide()
+        for y in s.short:
+            s.push(s.now + s.rng.random() * s.w.C, s.fill, y)
+        s.short.clear()
 
     def take(s):
         can = [n for y in s.on if len(y) > 1 for n in sorted(y)[1:]]
@@ -275,20 +278,15 @@ class Run:
             s.role = max(can)
             x = s.leave(s.role)
             s.look(x)
-            s.decide(s.w.F)
         elif s.role is None:
             s.push(s.now + s.w.T, s.take)
 
-    def decide(s, after=0.0):
-        for x in range(s.w.S):
-            if not s.on[x]:
-                s.push(s.now + after + s.rng.random() * s.w.T, s.assign, x)
-
-    def assign(s, x):
-        if s.on[x] or s.role is None:
+    def fill(s, x):
+        if s.on[x]:
             return
         n = s.pick(x)
         if n is None:
+            s.short.add(x)
             return
         y = s.leave(n)
         s.look(y)

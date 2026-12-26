@@ -176,7 +176,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		// rules there, nothing runs and why is said, as a real node refuses such a plan; but one the options set, which
 		// is said and run (a run may be made to see what that does)
 		const Settings &set = sim.env.set;
-		const planning::Chosen chosen{ set.failure_timeout_ms / 1e3, set.poll_ms / 1e3 };
+		const planning::Chosen chosen{ set.failure_timeout_ms / 1e3, set.poll_ms / 1e3, set.meet_ms / 1e3 };
 		const planning::Numbers n = planning::numbers(conditions_of(o, sim.env.layout, set), chosen);
 		if (o.account)
 			n.print(stdout, chosen);

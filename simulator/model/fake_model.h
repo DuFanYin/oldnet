@@ -53,7 +53,8 @@ struct FakeModel {
 	int vocab = 248320;
 	size_t head_in_bytes = 8192;		// the head's input a token
 	double head_ms = 12;			// a shard's rows of the head
-	double cb_ms = 1;			// an answer reaches the protocol up to this long later, at random
+	double cb_ms = 0.05;			// an answer reaches the protocol up to this long later, at random (a real node's: 0.022 ms on
+						// average, from the thread that computes to the protocol's)
 	bool warm = true;			// the run starts with every home shard read
 	double mem_base = 168, mem_tok_kb = 224, graph_mb = 1, kv_cache_kb = 6;	// a process's memory, MiB
 	double shard_mb = 30;			// a shard's weights as a storage holds them: read of it to load the shard, pulled of the nodes that hold it

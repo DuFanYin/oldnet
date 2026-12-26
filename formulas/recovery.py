@@ -1,20 +1,20 @@
 """Recovery: a share f of the nodes destroyed at once, how long until the next token, segment by segment.
 
-  1   settled, the coordinator there: a round of polls, the last asked of those destroyed F unanswered, the next
-      decision: F / 2 + F + [0, T]; one shard lost, on average F + F / 4 + T / 2
-  1'  the coordinator destroyed: taken as absent, the first node that can be spared takes the role (F + [0, 2T], a
-      timeout more when one of the four before it in the order is destroyed and it never asked it), then a round
-  2   assigned: every empty shard in one decision, a node that stores it first
+  1   gone: every node takes those destroyed as gone, F after the last word of each (link.last_word_s old as they went),
+      whoever they are and however many
+  2   filled: each node works out the same matching of the nodes to spare to the shards with no node, once a meeting
+      period C, and goes if it is matched: a shard on average after C / 2, the last of v after C v / (v + 1). First go
+      those that store the shard, then any
   3   the weights pulled: of a block of c shards left with m storers, the c - m nodes from outside ask those m: the
       most over the blocks of D(m, c - m) (link.pull_s)
   4   the weights read of the storage: R
   5   the token under way: past the stage of the last shard to be ready, that shard's rows of the head are all it waits
       for; not there yet, that shard's replay and the stages from there on (shard_lost.later_s)
 
-The kill sets and who takes the role are drawn (draw); a block's nodes left are exact (survival.py).
+The kill sets and who goes where are drawn (draw); a block's nodes left are exact (survival.py). The coordinator is on
+no shard: gone, a node to spare takes the role, once the shards are filled.
 """
 
-import math
 import random
 import statistics as st
 
@@ -32,109 +32,59 @@ CELLS = {
 class World:
     def __init__(s, k, c=facts.STORE):
         s.G, s.P, s.S = facts.layout()
-        s.k = k
         s.N = s.S * k + 1
         s.c0 = s.N - 1  # the coordinator at the start: the last node
-        st_ = survival.block_starts(s.S, c)
-        s.block = [b for b in range(len(st_) - 1) for _ in range(st_[b], st_[b + 1])]
-        s.B = len(st_) - 1
-        s.width = [st_[b + 1] - st_[b] for b in range(s.B)]
-        s.of_block = [[] for _ in range(s.B)]
-        for n in range(s.N):
-            s.of_block[s.block[n % s.S]].append(n)
-        st_set = link.settings()
-        s.F, s.T, s.tick = st_set["failure_timeout_ms"] / 1e3, st_set["poll_ms"] / 1e3, st_set["tick_ms"] / 1e3
-        s.R = link.load_s()
-
-    def stage(s, x):
-        return x % s.S // s.P
-
-    def asks(s, x):
-        """the stages whose nodes x asks for values: its own, the one before, the last; a last-stage node, those of its
-        rank for the head's parts"""
-        g = s.stage(x)
-        o = {g, max(g - 1, 0), s.G - 1}
-        if g == s.G - 1:
-            o |= set(range(x % s.P, s.G - 1, s.P))
-        return o
+        starts = survival.block_starts(s.S, c)
+        s.block = [b for b in range(len(starts) - 1) for _ in range(starts[b], starts[b + 1])]
+        s.F, s.C, s.R = link.settings()["failure_timeout_ms"] / 1e3, link.meet_s(), link.load_s()
 
 
 def draw(w, f, rng):
-    """One kill set: feasible; when the shards are assigned (t_assign, from the fault), how many move, the weights'
+    """One kill set: feasible; when the last shard is filled (t_filled, from the fault), how many move, the weights'
     pull (the slowest block's) and the weights in (pull and read), how many nodes compute each shard then."""
-    N, S, F, T = w.N, w.S, w.F, w.T
-    X = int(f * N + 0.5)
-    dead = set(rng.sample(range(N), X))
+    N, S = w.N, w.S
+    dead = set(rng.sample(range(N), int(f * N + 0.5)))
     alive = [n for n in range(N) if n not in dead]
-    al = set(alive)
-    left = [sum(1 for n in b if n in al) for b in w.of_block]
+    left = [0] * (w.block[-1] + 1)  # by block, the nodes that store it
+    for n in alive:
+        left[w.block[n % S]] += 1
     out = {"feasible": len(alive) >= S + 1 and min(left) >= 1}
     if not out["feasible"]:
         return out
-
-    def tick(t, ph):
-        return ph + math.ceil((t - ph) / T - 1e-9) * T
-
-    def place(role):
-        o = {}
-        for x in alive:
-            if x != role:
-                o.setdefault(x % S, []).append(x)
-        return o, {x for xs in o.values() for x in xs[1:]}
-
-    role = w.c0 if w.c0 in al else None
-    o, spare = place(role)
-    if role is not None:
-        last = F / 2 * max(rng.random() for _ in range(min(X, 200)))
-        t_assign = tick(last + F + w.tick / 2, T * rng.random())
-    else:
-        best = None
-        for x in alive:
-            if x not in spare:
-                continue
-            preds = range(x + 1, min(N, x + 5))
-            if any(y in al and y in spare for y in preds):
-                continue
-            p, near = T * rng.random(), w.asks(x)
-            stale = tick(F / 2 * rng.random(), p)
-            a_c = min(stale, rng.random() * (0.3 if rng.random() < 0.6 else 1.0)) if w.stage(w.c0) in near else stale
-            t_c = tick(a_c + F, p)
-            rest = [y for y in preds if y in dead and y != w.c0 and w.stage(y) not in near]
-            t = t_c + (F + 2 * w.tick if rest else 0)
-            if best is None or t < best[0]:
-                best = (t, x, p)
-        if best is None:
-            best = (3 * F, max(spare), T * rng.random())
-        t_role, role, p = best
-        near = w.asks(role)
-        asked = all(w.stage(y) in near for y in dead)
-        t_assign = tick(t_role + (w.tick if asked else F + 2 * w.tick), p)
-        o, spare = place(role)
-    count = {q: len(xs) for q, xs in o.items()}
-    vacant = [q for q in range(S) if not count.get(q)]
-    # assigned as the coordinator does it: the shards in order; of the nodes that can be spared, of a shard that keeps
-    # another, the first whose storage holds it, else the first
-    cand = [x for x in alive if x != role and x in spare]
-    used, pulls = set(), {}
-    for q in vacant:
-        pick = next((x for x in cand if x not in used and w.block[x % S] == w.block[q] and count[x % S] > 1), None)
-        stores = pick is not None
-        if pick is None:
-            pick = next((x for x in cand if x not in used and count[x % S] > 1), None)
-        if pick is None:
-            continue
-        used.add(pick)
-        count[pick % S] -= 1
-        count[q] = 1
-        if not stores:
-            pulls.setdefault(w.block[q], []).append(q)
-    pull, worst = 0.0, None
-    for b, qs in pulls.items():
-        t = link.pull_s(left[b], len(qs))
-        if t > pull:
-            pull, worst = t, (left[b], len(qs))
-    out.update(t_assign=t_assign, moves=len(used), pull=pull, worst=worst, weights=pull + w.R if vacant else 0.0)
-    out["on"] = [count.get(q, 0) for q in range(S)]
+    on = [[] for _ in range(S)]
+    for n in alive:
+        if n != w.c0:
+            on[n % S].append(n)
+    vacant = [q for q in range(S) if not on[q]]
+    # each shard's lowest node stays. The matching takes the pairs in one order, those first whose node stores the
+    # shard, by a hash among them: at random here
+    spare = [n for xs in on for n in xs[1:]]
+    rng.shuffle(spare)
+    of_block = [[n for n in spare if w.block[n % S] == b] for b in range(len(left))] if vacant else []
+    rng.shuffle(vacant)
+    goes = {q: of_block[w.block[q]].pop() for q in vacant if of_block[w.block[q]]}
+    gone_to = set(goes.values())
+    others = [n for n in spare if n not in gone_to]
+    pulls = [q for q in vacant if q not in goes]
+    goes |= dict(zip(pulls, others, strict=False))
+    count = [len(xs) for xs in on]
+    for q, n in goes.items():
+        count[n % S] -= 1
+        count[q] += 1
+    if w.c0 in dead and len(others) > len(pulls):
+        count[others[len(pulls)] % S] -= 1  # takes the coordinator's role
+    slowest = (0.0, None)
+    for b in {w.block[q] for q in pulls}:
+        m, j = left[b], sum(w.block[q] == b for q in pulls)
+        slowest = max(slowest, (link.pull_s(m, j), (m, j)))
+    out.update(
+        t_filled=w.F - link.last_word_s() + w.C * max((rng.random() for _ in goes), default=0),
+        moves=len(goes),
+        pull=slowest[0],
+        worst=slowest[1],
+        weights=slowest[0] + w.R if vacant else 0.0,
+        on=count,
+    )
     return out
 
 
@@ -178,20 +128,14 @@ def pulls_storing(k, f, c, n=DRAWS, seed=1):
 def main():
     G, P, S = facts.layout()
     w = World(5)
-    F, T = w.F, w.T
     facts.head(f"{G} x {P}, each node storing {facts.STORE}; seconds from the fault")
-    facts.say("settle_s", f"{F / 2 + F:.0f}-{F / 2 + F + T:.0f}", "the coordinator there")
-    facts.say("settle_one_shard_s", f"{shard_lost.found_s():.1f}", "one shard lost, on average")
+    facts.say("filled_one_s", f"{shard_lost.found_s():.2f}", "one shard with no node: another goes to it, on average")
+    facts.say("filled_all_s", f"{w.F - link.last_word_s() + w.C:.2f}", "many: the last")
     assert f"{shard_lost.found_s():.2f}" == f"{facts.plan().numbers['find_s']:.2f}"
     for m in (1, 2, 3, 4):
         j = facts.STORE - m
         facts.say(f"pull_left_{m}_s", f"{link.pull_s(m, j):.0f}", f"a block left with {m} storers, {j} pulling")
     facts.say("read_s", f"{w.R:.2f}")
-    facts.say(
-        "pull_left_1_no_wait_s",
-        f"{(facts.STORE - 1) * link.on_link_s(link.shard_bytes()):.0f}",
-        "a giver not waiting 4 A to read the next range: its link alone",
-    )
     facts.head("320 shards: k nodes a shard, a share f destroyed; medians and nine in ten of the feasible")
     for k, f in [(k, f) for k, fs in CELLS.items() for f in fs]:
         w = World(k)
@@ -202,8 +146,7 @@ def main():
         facts.say(f"{key}_finish", f"{facts.odds(w.N, facts.STORE, X):.2f}")
         facts.say(f"{key}_moved", f"{st.median(r['moves'] for r in rs):.0f}")
         facts.say(f"{key}_worst_block", "/".join(f"{x:.2f}" for x in survival.worst_block(w.N, facts.STORE, X)))
-        facts.say(f"{key}_assigned_s", m([r["t_assign"] for r in rs]))
-        ready = [r["t_assign"] + shard_lost.ASSIGNED_S + r["weights"] if r["moves"] else 0 for r in rs]
+        ready = [r["t_filled"] + r["weights"] if r["moves"] else 0 for r in rs]
         facts.say(f"{key}_ready_s", m(ready), "all ready")
     facts.head(f"{S * 5 + 1} nodes, three quarters destroyed, each storing c shards")
     for c in (5, 8, 16, 32):

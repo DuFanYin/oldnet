@@ -3,7 +3,8 @@
 a cell replayed    t_r: the stage's step on the node alone (stage_ms + stage_ops_ms, a prompt's chunk stage_token_ms
                    more each token more), nothing asked of another node; the protocol called as each stretch of
                    compute ends and as each value of the cell is read of the log; the last stage, its rows of the
-                   head too
+                   head too. The compute has what the core's other work leaves: the ticks and, where no other node of
+                   the shard is there, the asks of the others of its stage, each T again, for what it has yet to make
 the request still  t = R + n t_r: no other node of the shard has its KV cache there
 going on           t = (R + n t_r) / (1 - t_r / t_token): another node of the shard computes on
 the log filled     the values a cell takes (log.taken) of m others of the stage, in bulk: 8 b_w / min(D, m U)
@@ -14,7 +15,16 @@ from . import facts, link, log, token_time
 CHUNK = 8  # tokens a step of a prompt
 
 
-def step_s(stage, tokens=1):
+def core_share(asked):
+    """the core's part that the ticks take, and (asked) the asks of the others of the stage"""
+    p, s = facts.profile(), link.settings()
+    i, o, _, _ = facts.device()["core"]
+    ask = (i + o) / 1e6 + facts.core_ms(p["work_message"])
+    others = (facts.layout()[1] - 1) * ask / (link.a_s() * 1e3) if asked else 0
+    return facts.core_ms(p["work_tick"]) / s["tick_ms"] + others
+
+
+def step_s(stage, tokens=1, asked=True):
     p, G = facts.profile(), facts.layout()[0]
     # a compute's answer reaches the protocol, and it goes on
     stretch = facts.core_ms(p["work_call"]) + token_time.CB_MS / 2
@@ -22,12 +32,12 @@ def step_s(stage, tokens=1):
     calls = (1 + own + 1) * stretch + len(log.taken(stage)) * facts.core_ms(p["work_call"])
     head = p["head_ms"] + 2 * stretch if last else 0
     alone = p["stage_ms"][stage] + p["stage_ops_ms"][stage] + (tokens - 1) * p["stage_token_ms"][stage]
-    return (alone + calls + head) / 1e3
+    return (alone + calls + head) / 1e3 / (1 - core_share(asked))
 
 
-def mean_step_s():
+def mean_step_s(asked=True):
     G = facts.layout()[0]
-    return sum(step_s(g) for g in range(G)) / G
+    return sum(step_s(g, asked=asked) for g in range(G)) / G
 
 
 def cells_s(stage, prompt, decoded):
@@ -37,7 +47,7 @@ def cells_s(stage, prompt, decoded):
 
 
 def going_on_s(n, t_token=token_time.MEASURED_DEFAULT_S):
-    t = mean_step_s()
+    t = mean_step_s(asked=False)
     return (link.load_s() + n * t) / (1 - t / t_token)
 
 

@@ -28,8 +28,8 @@ Conditions study()
 	return c;
 }
 
-// a timeout of 4 s, a poll period of 1 s
-const Chosen chosen{ 4, 1 };
+// a timeout of 4 s, a poll period of 1 s, a meeting period of 0.25 s
+const Chosen chosen{ 4, 1, 0.25 };
 
 bool out(const std::vector<Numbers::Out> &v, const char *setting)
 {
@@ -41,13 +41,15 @@ bool out(const std::vector<Numbers::Out> &v, const char *setting)
 TEST(numbers_timeout)
 {
 	Conditions c = study();
+	// (nodes that meet at once: what is told comes to all sooner than the asks allow of the timeout)
+	Chosen chosen = ::chosen;
+	chosen.meet_s = 0;
 	Numbers n = numbers(c, chosen);
 	// an answer by two trips and a tick; a replacement's 5.349 s against 4 A = 0.292 s is 18 times, less than one more
 	// ask's odds (1 / q = 500): four asks, the fourth's answer back by 8 A. At the most what the replacement takes
 	CHECK(near(n.ask_again_s, 0.073) && n.asks_least == 4);
 	CHECK(near(n.timeout_s.least, 0.584) && near(n.timeout_s.most, 5.349));
 	// of the 4 s chosen: six asks are answered within it (the sixth 31 A after the first)
-	CHECK(near(n.outage_s, 2) && near(n.pause_s, 3.952));
 	CHECK(near(n.absent_odds, std::pow(1 - 0.999 * 0.999, 6), 1e-20));
 	CHECK(near(n.polls_share, 2 * 320 * 0.0001728 / 4));
 	CHECK(near(n.poll_s.least, 0.073) && near(n.poll_s.most, 1.9875));
@@ -91,12 +93,33 @@ TEST(numbers_timeout)
 	CHECK(!out(numbers(c, other).costs, "poll_ms") && numbers(c, other).fails.empty());
 }
 
-// the pause a shard lost makes: found in 4 + 1 + 0.5 s; then the load, and the step the fault met through the 20 stages;
+// 321 nodes are told what one says in 5.253 + 1.753 rounds, each a meeting period and a trip, 1601 in 6.716 + 1.999. A
+// node alive is taken as gone once the oldest word of it is a timeout old
+TEST(numbers_told)
+{
+	Conditions c = study();
+	Numbers n = numbers(c, chosen);
+	CHECK(near(n.told_s, 7.006 * 0.274, 1e-3) && near(told_s(1601, 0.25, 0.024), 8.715 * 0.274, 1e-3));
+	CHECK(near(n.outage_s, 4 - n.told_s) && near(n.timeout_s.least, 1.5 * n.told_s) && n.fails.empty());
+	c.N = 1601;
+	n = numbers(c, chosen);
+	CHECK(near(n.timeout_s.least, 1.5 * n.told_s) && n.fails.empty());
+	// meetings half as often: 1601 nodes take a timeout of 6.85 s
+	Chosen other = chosen;
+	other.meet_s = 0.5;
+	n = numbers(c, other);
+	CHECK(n.fails.size() == 1 && out(n.fails, "failure_timeout_ms") && near(failure_timeout_ms(c, 4000, 500), std::ceil(1.5e3 * n.told_s)));
+	CHECK(failure_timeout_ms(c, 4000, 250) == 4000 && told_s(1, 0.25, 0) == told_s(3, 0.25, 0));
+}
+
+// the pause a shard lost makes: its last word 0.104 s old as it goes (two trips, a gap of 23 words a second, half a unit
+// of 25 ms), found 4 s after that and 0.125; then the load, and the step the fault met through the 20 stages;
 // the weights pulled, as said
 TEST(numbers_pause)
 {
 	const Numbers n = numbers(study(), chosen);
-	CHECK(near(n.find_s, 5.5) && near(n.pause_least_s, 5.5 + 5.3 + 7, 1e-9) && n.pull_s == 53.4);
+	CHECK(near(n.last_word_s, 0.048 + 1 / 23.0 + 0.0125) && near(n.find_s, 4.125 - n.last_word_s));
+	CHECK(near(n.pause_least_s, n.find_s + 5.3 + 7, 1e-9) && n.pull_s == 53.4);
 }
 
 TEST(numbers_parity)

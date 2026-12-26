@@ -4,7 +4,6 @@ build made (build/):
 
   python3 -m formulas.<section>          survival, token_time, after_loss, memory, link, absence, log, replay,
                                          shard_lost, recovery, ideal_time, chosen, churn
-  python3 -m formulas.drafts.<draft>     roster: a draft, checked against no run
 
 Each fact comes from where it is kept (facts.py): the layout's profile and the model's data (simulator/profiles/),
 the device's and the network's spec (model-info --device), the plan (plan, of planning/), the survival odds
