@@ -63,7 +63,7 @@ struct Outside {
 	std::vector<int32_t> heads_asked;
 	uint64_t asked_changed = 0;
 	// through which step the log of its stage is put, of what its nodes log alike, by the node of it that says the most
-	// (Sources::log_heard; NONE: none says): its own is filled as far (Lane::fill)
+	// (RunExchange::log_heard; NONE: none says): its own is filled as far (Lane::fill)
 	int32_t log_heard = NONE;
 };
 

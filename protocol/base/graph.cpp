@@ -359,39 +359,17 @@ bool Graph::makes_soon(int32_t from, const Self &s, const LaneRecord &r, const N
 	return makes(from, s, r, n) && (made_when_asked(n) || n.step <= works_from(r) + steps_asked_ahead);
 }
 
-Steps Graph::steps_other(const LaneRecord &a, const LaneRecord &b) const
-{
-	const int32_t wa = works_from(a), wb = works_from(b);
-	Steps s;
-	const auto moved = [&](int32_t x, int32_t y) { s.add(std::min(x, y) + 1, std::max(x, y)); };	// (none where they are the same)
-	moved(a.log_to.shared, b.log_to.shared);	// its log
-	moved(a.log_to.parts, b.log_to.parts);
-	if (wa != wb)			// makes, makes_soon
-		s.add(std::min(wa, wb) + 1, std::max(wa, wb) + steps_asked_ahead);
-	if (a.step != b.step || a.round != b.round || a.handed != b.handed) {	// the step it computes, and how far
-		if (a.step != NONE)
-			s.add(a.step, a.step);
-		if (b.step != NONE)
-			s.add(b.step, b.step);
-	}
-	return s;
-}
-
 bool Graph::holds(const Self &s, const LaneRecord &r, const Name &n) const
 {
-	if (s.shard >= 0 && s.shard < layout.S && n.kind != Kind::rows && n.step <= (n.kind == Kind::part ? r.log_to.parts : r.log_to.shared) &&
+	if (logs_stage(s) >= 0 && n.kind != Kind::rows && n.step <= (n.kind == Kind::part ? r.log_to.parts : r.log_to.shared) &&
 	    logged(layout, s.shard, unsliced(n)))
 		return true;
 	switch (n.kind) {
 	case Kind::request: return r.prompt;
 	case Kind::token: return n.step < r.tokens;
-	// of the step it computes: what its stage hands on, once that is made (the head waits for it while the step goes on);
-	// its part of an all-reduce, once it made it (the head's: of a shard of the last stage; one of another stage is made
-	// when asked for, and no record says it); an all-reduce's sum of its own stage once the step is past it (past them
-	// all, once what the stage hands on is made)
-	case Kind::handed: return s.shard >= 0 && layout.stage(s.shard) == n.at && r.step == n.step && r.handed;
-	case Kind::part: return n.round != handoff_round && s.shard == n.at && r.step == n.step && r.round >= n.round;
-	case Kind::sum: return n.round < handoff_round && s.shard >= 0 && layout.stage(s.shard) == n.at && r.step == n.step && (r.round > n.round || r.handed);
+	case Kind::handed:	// (by its log alone)
+	case Kind::part:
+	case Kind::sum:
 	case Kind::weights:	// read of a storage when asked for (makes): no node holds a range in its memory for others to count on
 	case Kind::tables:
 	case Kind::rows: return false;

@@ -41,7 +41,7 @@ public:
 		uint64_t held_bytes() const override { return in.held_bytes() + values.bytes(); }
 		bool holds(const Name &n) const override { return values.get(n) != nullptr; }
 		bool asks() const override { return !values.get(request_name(request)); }
-		void say_wants(const Sources &, const std::vector<Peers::Changed> &) override { in.say({ Want{ request_name(request) } }); }
+		void say_wants(const Sources &, const std::vector<int32_t> &) override { in.say({ Want{ request_name(request) } }); }
 		bool takes(const Name &n) const override { return request == n.request; }
 		std::string waits(uint64_t now) const override { return std::format("; takes request {} in", request.str()) + in.waits(now); }
 		void put(const Name &, std::vector<char> &&bytes) override

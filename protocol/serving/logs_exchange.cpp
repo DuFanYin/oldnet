@@ -20,7 +20,7 @@ Values::Bytes LogsExchange::to_give(const Name &n, Class of) const
 	return Values::Bytes(new const std::vector<char>(std::move(*cut)), [whole](const std::vector<char> *b) { delete b; });
 }
 
-void LogsExchange::say_wants(const Sources &src, const std::vector<Peers::Changed> &)
+void LogsExchange::say_wants(const Sources &src, const std::vector<int32_t> &)
 {
 	std::erase_if(more, [&](const auto &m) { return !headers.lacks(m.second.said); });
 	std::vector<Want> wants;

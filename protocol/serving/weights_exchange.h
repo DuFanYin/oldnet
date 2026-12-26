@@ -67,7 +67,7 @@ struct WeightsExchange final : Owner {
 	// gives it cannot put the one before the other on this node's link down
 	bool first = true, pressed = false;
 	bool one_more_copy() const { return res.pulled && !(first && res.pulls_its_shard()); }
-	void say_wants(const Sources &src, const std::vector<Peers::Changed> &heard) override;
+	void say_wants(const Sources &src, const std::vector<int32_t> &heard) override;
 	bool takes(const Name &n) const override { return !n.request; }
 	void put(const Name &n, std::vector<char> &&bytes) override { res.put(n, std::move(bytes), store); }
 };

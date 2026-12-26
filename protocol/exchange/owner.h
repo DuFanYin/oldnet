@@ -15,6 +15,7 @@
 #include "protocol/base/names.h"
 #include "protocol/evidence/evidence.h"
 #include "protocol/evidence/peers.h"
+#include "protocol/exchange/far.h"
 #include "protocol/exchange/fetch.h"
 #include "protocol/exchange/give.h"
 
@@ -62,14 +63,11 @@ struct Owner {
 	explicit Owner(const Give::Most &asks_kept = {}, bool notes = false) : in(notes), out(asks_kept) {}
 	Fetch in;	// what it lacks and asks for
 	Give out;	// what others ask of it
-	// counts the changes of what the candidates kept with its asks are kept by, of its own and the process's (of what
-	// is of no lane: none is kept)
-	uint64_t asked_serial = 0;
 	// ---- what it asks for
 	virtual bool asks() const { return true; }	// it lacks something still
 	// What it wants, as things are, said to `in` (Fetch::want; src: where a value comes from; heard: the nodes of which
 	// what is heard changed since it last said this)
-	virtual void say_wants(const Sources &src, const std::vector<Peers::Changed> &heard) = 0;
+	virtual void say_wants(const Sources &src, const std::vector<int32_t> &heard) = 0;
 	// since when no step of its runs, a value lacked holding it up from then (HoldsUp::stopped; 0: none does)
 	virtual uint64_t stopped_at() const { return 0; }
 	// the farthest step of its request that a node of this stage has made, as far as is known here (EMPTY: none is)
@@ -78,6 +76,7 @@ struct Owner {
 	virtual void piece_came(const Piece &) {}	// ... one came, of a value it asked for
 	virtual void put(const Name &n, std::vector<char> &&bytes) = 0;	// ... and the value is whole
 	virtual Reading reading() const = 0;
+	virtual const Far *far() const { return nullptr; }	// of its request: how far each node's log is (none: of no request)
 	// the bytes of the values it holds whole and of what comes of them in pieces
 	virtual uint64_t held_bytes() const { return in.held_bytes(); }
 	virtual std::string waits(uint64_t now) const { return in.waits(now); }	// what it waits for, on a line

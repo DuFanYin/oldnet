@@ -27,8 +27,8 @@ enum class HoldsUp : uint8_t { asked, stopped, not_yet };
 struct Want {
 	Name name;
 	int32_t hint = -1;	// wanted to make what another asked for: who asked, a node that holds it, likely
-	// a sum wanted beside its parts, which nodes that are there are to make soon: asked only of a node that holds
-	// it, and only once one has held it for a poll period (Asking::ask)
+	// a sum, which this node makes of the parts wanted in its group: while each of those is on its way it is asked only of a
+	// node that holds it, and only once one has held it for a poll period (Asking::ask)
 	bool lazy = false;
 	HoldsUp holds_up = HoldsUp::asked;	// (its need's)
 	// wanted to fill its stage's log (Need::Of::log): asked of the nodes of its stage alone, whose logs hold it as its
@@ -65,6 +65,8 @@ struct Asked {
 		bool gave = false;
 	} word;
 	bool still = false;	// from that word to the one before, it neither gave more of the value nor came nearer to it: passed as the value is next to be asked for
+	Maker maker = Maker::no;	// ... to make it as its record says
+	bool on_its_way() const { return to >= 0 && (taken || (left && maker == Maker::soon)); }
 	bool taken = false, left = false;	// how it was asked last (Whom): of a node taken to hold it; left with one that is to make it
 	std::vector<int32_t> passed;	// the nodes this turn through its candidates is through with, in the order of their ids
 	uint64_t last = 0;	// when a node was last asked for it
@@ -77,23 +79,8 @@ struct Asked {
 	} kept;
 	uint64_t late_at = 0;	// when it is late, waiting on what is to make it: a value made with it came, an answer's time before; a node that holds it was first seen, a poll period before (0: neither)
 	uint32_t off = 0, len = 0;	// the window asked
-	// What each of its candidates is to the name, as it was heard when that was made (Sources::whom): one is made anew
-	// when what is heard of its node changed since (Peers::serial), all of them when what the lane is told,
-	// the shard or the graph's tables did (Owner::asked_serial)
-	struct Known {
-		int32_t x;
-		uint32_t serial;	// the node's serial then
-		bool answers;		// it answers (Evidence::answering_entry)
-		bool silent;		// it does not, and is not quiet
-		bool gives;		// it holds it (Sources::holds)
-		Maker maker;		// Sources::maker
-	};
-	std::vector<int32_t> xs;	// its candidates, as it was last looked at
-	std::vector<Known> known;	// ... each (none: not kept, made each time)
-	int32_t own = -1;		// its asker's counterpart then
+	int32_t own = -1;		// its asker's counterpart, as it was asked last
 	bool stands_in = false;		// ... which stands in for one that is gone, and has not answered (Sources::stands_in)
-	bool peer = false;		// ... and whether it was asked of its stage's nodes alone (Want::peer)
-	uint64_t known_by = 0;		// the lane's asked_serial then (0: none kept)
 	uint64_t at() const { return at_; }	// when last asked, or a piece last came (0: to be asked now)
 	uint64_t until() const { return until_; }	// its ask stands as it was left until then (Fetch::stands; 0: it does not)
 	// A place in what is wanted (Fetch::groups): of a group, and in the group
@@ -126,6 +113,14 @@ struct Fetch {
 	std::vector<std::vector<std::optional<Want>>> groups;
 	const Want &want(const Asked &a) const { return *groups[a.place().group][a.place().at]; }
 	std::vector<Want> wants() const;	// ... each name once
+	bool parts_come(const Asked &sum) const	// each part wanted in the sum's group is on its way
+	{
+		for (const std::optional<Want> &w : groups[sum.place().group])
+			if (w && w->name.kind == Kind::part)
+				if (const auto it = asked.find(w->name); it != asked.end() && !it->second.on_its_way())
+					return false;
+		return true;
+	}
 	// notes: it says of which names pieces began to come or come no more (noted), to an owner that takes the list
 	// each time it settles
 	explicit Fetch(bool notes = false) : notes(notes) {}

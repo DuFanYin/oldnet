@@ -85,7 +85,7 @@ struct LogsExchange final : Owner {
 		if (headers.lacks(s))
 			more[s.request.requester] = More{ x, s };
 	}
-	void say_wants(const Sources &, const std::vector<Peers::Changed> &) override;
+	void say_wants(const Sources &, const std::vector<int32_t> &) override;
 	bool takes(const Name &n) const override { return (n.kind == Kind::token || n.kind == Kind::request) && !headers.holds(n); }
 	void put(const Name &n, std::vector<char> &&bytes) override { headers.put(n, std::move(bytes)); }
 

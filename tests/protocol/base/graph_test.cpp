@@ -237,30 +237,15 @@ TEST(graph_counterpart)
 	CHECK(g.counterpart(sum_name(r1, 1, 0, 5), 3, 3) == -1 && g.counterpart(token_name(r1, 5), 7, 7) == -1);
 }
 
-// what a node holds by its record of the step it computes: of an all-reduce, its own part once it made it, the sum once
-// it is past it; what its stage hands on, once that is made
+// What a node holds by its record besides its log (graph_holds_by_its_log): the tokens it says it has. Of the step it
+// computes, however far it says it is, and of the steps before by its KV cache: nothing
 TEST(graph_holds)
 {
 	const Graph g(layout, terms_on(layout));
-	const Says r = on(1, 4, 5, 3);	// shard 1, step 5 past all-reduce 3
-	CHECK(g.holds(r.self, r.lane, part_name(r1, 1, 3, 5)) && g.holds(r.self, r.lane, part_name(r1, 1, 2, 5)));
-	CHECK(!g.holds(r.self, r.lane, part_name(r1, 1, 4, 5)) && !g.holds(r.self, r.lane, part_name(r1, 1, 3, 6)) && !g.holds(r.self, r.lane, part_name(r1, 0, 3, 5)));
-	CHECK(g.holds(r.self, r.lane, slice_name(part_name(r1, 1, 3, 5), 0)));
-	CHECK(g.holds(r.self, r.lane, sum_name(r1, 0, 2, 5)) && !g.holds(r.self, r.lane, sum_name(r1, 0, 3, 5)));	// past 2, not 3
-	// of the steps before, by its KV cache nothing: what it made of them is in its log (graph_holds_by_its_log)
+	Says r = on(1, 4, 5, 3);	// shard 1, step 5 past all-reduce 3
+	r.lane.handed = true;
+	CHECK(!g.holds(r.self, r.lane, part_name(r1, 1, 3, 5)) && !g.holds(r.self, r.lane, sum_name(r1, 0, 2, 5)) && !g.holds(r.self, r.lane, handed_name(r1, 0, 5)));
 	CHECK(!g.holds(r.self, r.lane, handed_name(r1, 0, 4)) && !g.holds(r.self, r.lane, sum_name(r1, 0, 9, 4)) && !g.holds(r.self, r.lane, part_name(r1, 1, handoff_round, 4)));
-	// of the step it computes: what its stage hands on, once its record says it is made; at the last stage its part of the
-	// head's all-reduce, once its record's last all-reduce is the head's
-	Says head = on(2, 4, 5, 3);
-	CHECK(!g.holds(head.self, head.lane, handed_name(r1, 1, 5)) && !g.holds(head.self, head.lane, part_name(r1, 2, head_round, 5)));
-	CHECK(!g.holds(head.self, head.lane, sum_name(r1, 1, 3, 5)) && g.holds(head.self, head.lane, sum_name(r1, 1, 2, 5)));
-	head.lane.handed = true;	// past every all-reduce of its stage: their sums too
-	CHECK(g.holds(head.self, head.lane, sum_name(r1, 1, 3, 5)) && g.holds(head.self, head.lane, sum_name(r1, 1, 9, 5)) && !g.holds(head.self, head.lane, sum_name(r1, 1, 3, 6)));
-	CHECK(g.holds(head.self, head.lane, handed_name(r1, 1, 5)) && !g.holds(head.self, head.lane, handed_name(r1, 1, 6)) && !g.holds(head.self, head.lane, handed_name(r1, 0, 5)));
-	CHECK(!g.holds(head.self, head.lane, part_name(r1, 2, head_round, 5)));
-	head.lane.round = head_round;
-	CHECK(g.holds(head.self, head.lane, part_name(r1, 2, head_round, 5)) && g.holds(head.self, head.lane, part_name(r1, 2, 3, 5)) && g.holds(head.self, head.lane, sum_name(r1, 1, 3, 5)));
-	CHECK(!g.holds(head.self, head.lane, part_name(r1, 3, head_round, 5)) && !g.holds(head.self, head.lane, part_name(r1, 2, handoff_round, 5)) && !g.holds(head.self, head.lane, part_name(r1, 2, head_round, 6)));
 	// tokens: those it has
 	Says tok = on(2, 4);
 	tok.lane.tokens = 2;
@@ -420,13 +405,6 @@ TEST(graph_holds_by_its_log)
 	r.lane.log_to = LogTo{ 3, 1 };
 	CHECK(holds(handed) && holds(slice_name(sum, 1)) && !holds(part) && !holds(slice_name(part, 1)));
 	CHECK(holds(part_name(r1, 1, handoff_round, 1)) && !holds(part_name(r1, 1, handoff_round, 2)));
-	// what its record says anew of either is of the steps it moved by, for one that keeps what it worked out of the last
-	LaneRecord was = r.lane;
-	was.log_to = LogTo{ 3, 0 };
-	const Steps parts = g.steps_other(was, r.lane);
-	was.log_to = LogTo{ 1, 1 };
-	const Steps shared = g.steps_other(was, r.lane);
-	CHECK(parts.has(1) && !parts.has(0) && !parts.has(2) && shared.has(2) && shared.has(3) && !shared.has(1));
 }
 
 // A slice is cut of the whole value by the model's bytes a token: the slices of a sum, joined, are the sum; of a part,

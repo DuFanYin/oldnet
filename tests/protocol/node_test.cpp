@@ -279,9 +279,9 @@ TEST(node_takes_its_lanes_requests)
 		const StepJob &j = o.compute.jobs[0];
 		CHECK(j.run.no == 1 && j.run.request == a && j.step == 0 && j.tokens == (std::vector<int32_t>{ 11 }) && j.hidden == std::vector<char>(4, 'a'));
 	}
-	// the step ends with the head's all-reduce, with one shard a stage too: its sum is asked for while the step runs, of
-	// the other node of its shard
-	CHECK(o.net.asked(3, sum_name(a, 1, head_round, 0)));
+	// the step ends with the head's all-reduce, with one shard a stage too: the part of it that stage 0's shard makes is
+	// asked for while the step runs, and while it is on its way its sum of no one
+	CHECK(o.net.asked(0, part_name(a, 0, head_round, 0)) && !o.net.asked(3, sum_name(a, 1, head_round, 0)));
 	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0 }, StepResult{ true, 33 }));
 	CHECK(o.node.record().cache == 0 && o.node.record().tokens == 1 && o.node.has(token_name(a, 0)));
 
@@ -295,16 +295,14 @@ TEST(node_takes_its_lanes_requests)
 	// step 0's input, of stage 0's nodes (0, 2 and 4): it is asked of its counterpart among them (node 0: the first on
 	// its shard, as this node is on its own), which by the layout is about to make it though it has not answered yet, there
 	// being no other that answers and is to: at once. It says nothing in an answer's time: the next of them is asked. The
-	// others are not asked for it (node 3, asked for the head's sum of a's step and not heard, is asked again with no name;
-	// node 4, asked for a's request and then, b's turn its own, for b's, and not heard since, twice as long after the second)
+	// others are not asked for it (node 4, asked for a's request and then, b's turn its own, for b's, and not heard since, is
+	// asked again twice as long after the second)
 	CHECK(o.node.record().cache == EMPTY);
 	CHECK(o.net.asked(4, request_name(b)));
 	CHECK(o.net.asked(0, handed_name(b, 0, 0)) && !o.net.asked(2, handed_name(b, 0, 0)) && !o.net.asked(4, handed_name(b, 0, 0)));
 	const size_t sent = o.net.sent.size();
 	o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
-	CHECK(o.net.sent.size() == sent + 2 && o.net.asked(2, handed_name(b, 0, 0)) && !o.net.asked(4, handed_name(b, 0, 0)));
-	for (size_t k = sent; k < o.net.sent.size(); k++)
-		CHECK(o.net.sent[k].second.asking && (o.net.sent[k].first == 2) == !o.net.sent[k].second.asks.empty());
+	CHECK(o.net.sent.size() == sent + 1 && o.net.asked(2, handed_name(b, 0, 0)) && !o.net.asked(4, handed_name(b, 0, 0)));
 	// what comes late of a: its H(0, 0), of the name b now asks for but its request; its compute side's answer
 	const uint64_t before = o.unused();
 	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
@@ -1834,7 +1832,8 @@ TEST(node_says_an_ask_kept_is_over)
 // Asks not kept (Settings::asks_kept 0): a node asks only nodes that may hold the value now, and one asked for what it
 // lacks keeps nothing of the ask. The layout and the step of the test before: node 3 answers that it is at the step, its
 // part not made; no ask waits with it for what it will do: the part is asked of shard 3's nodes each in its turn, and
-// the sum looked for too. Node 7 says its step is made, so it holds the sum: the sum is asked of it
+// the sum looked for too, for no part of it is on its way. Node 7 says its step is made, so it holds the sum: the sum is
+// asked of it
 TEST(node_asks_not_kept)
 {
 	OneNode o(block_layout(2, 2, 9, 1), 2, with(&Settings::asks_kept, 0));
@@ -1890,7 +1889,7 @@ TEST(node_asks_not_kept)
 	says(7, past_it);
 	o.net.sent.clear();
 	o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
-	CHECK(o.net.asked(7, sum) && !o.net.asked(3, part) && !o.net.asked(7, part));
+	CHECK(o.net.asked(7, sum));
 	// asked for a value it is to make and has not yet (what its stage hands on of step 1), it keeps nothing of the ask:
 	// made later, the value goes to no one that did not ask again
 	o.net.sent.clear();

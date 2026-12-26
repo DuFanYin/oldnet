@@ -68,19 +68,6 @@ struct MadeOn {
 // The step a node works from: its KV cache's, if it holds one; else the empty one's, which it will begin with
 inline int32_t works_from(const LaneRecord &r) { return r.cache != NONE ? r.cache : EMPTY; }
 
-// some steps, one after another: from..to (none: to before from)
-struct Steps {
-	int32_t from = 0, to = -1;
-	static constexpr Steps all() { return { INT32_MIN, INT32_MAX }; }
-	bool has(int32_t i) const { return from <= i && i <= to; }
-	void add(int32_t first, int32_t last)	// and these
-	{
-		if (last < first)
-			return;
-		*this = to < from ? Steps{ first, last } : Steps{ std::min(from, first), std::max(to, last) };
-	}
-};
-
 // A name's candidates: one of the graph's tables, and at most one node besides (a token's requester, after the table's)
 struct Candidates {
 	const std::vector<int32_t> *table = nullptr;
@@ -264,11 +251,14 @@ public:
 	// what a node holds by its record r (s: what it says of itself): what the log of the stage it is on holds through
 	// r.log_to (logged; its shard's parts of the handoff through the one of its two numbers, the rest through the other),
 	// and each slice of that (cut of the whole when asked for: cut), but the tables' rows, which their storers read when
-	// asked; and what it made so far of the step it computes. A step it computed is in that log, both its numbers past
-	// it, for its KV cache came from the first step on (Lane::next). Never more than it holds; less when it holds a value
-	// its record does not show (a part it took of another; its logs of the stages it left, whose shards its entry in the
-	// roster names: it is asked for them in its turn, Graph::asked_of_stage)
+	// asked. A step it computed is in that log, both its numbers past it, for its KV cache came from the first step on
+	// (Lane::next). Never more than it holds; less when it holds a value its record does not show (one of the step it
+	// computes, which who takes it asked for before it was made; a part it took of another; its logs of the stages it left,
+	// whose shards its entry in the roster names: it is asked for them in its turn, Graph::asked_of_stage)
 	bool holds(const Self &s, const LaneRecord &r, const Name &n) const;
+	// ... the stage whose log that is: of the shard it says it is on, whatever else it says of itself (-1: it is on none).
+	// Whoever reads of a record how far a log is reads it of this stage's
+	int logs_stage(const Self &s) const { return s.shard >= 0 && s.shard < layout.S ? layout.stage(s.shard) : -1; }
 	// ... or makes it, by its record: it can go on by computing (can_progress), and the value is of a step after the one
 	// it works from, of the stage or shard it is on (a sum's slice: of the shard of its rank); what it makes on demand: the
 	// head's part of its shard, the tables' rows, a shard's weights.
@@ -278,11 +268,6 @@ public:
 	// inputs the node that takes it asks for, so that in a pipeline that flows what is asked of its maker is made soon.
 	// One far from the value's step (it replays its log, or lags) makes it, but later
 	bool makes_soon(int32_t from, const Self &s, const LaneRecord &r, const Name &n) const;
-	// The steps whose parts and sums a node holds, makes or makes soon otherwise by record b than by record a, all else
-	// said of it the same (holds, makes, makes_soon, as they read a record): those between the two logs' ends, those past
-	// the step one works from and no more than steps_asked_ahead past the other's, and the step each computes if it, its
-	// all-reduce or its handoff is another. Never fewer than differ
-	Steps steps_other(const LaneRecord &a, const LaneRecord &b) const;
 	// n is of a step on shard q, as its recipe has it: what the step begins with and what its stage hands on, its rows,
 	// the sums it adds and their parts, its own part of the handoff (q -1: on no shard: none)
 	bool of_step(const Name &n, int32_t q) const;

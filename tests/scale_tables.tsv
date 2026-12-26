@@ -12,4 +12,3 @@ protocol/exchange/sources.h	candidates(w, rd)	the nodes a want is asked of, as t
 protocol/evidence/evidence.h	stays_	every node not taken as gone, by when it is next looked at
 protocol/evidence/evidence.h	went_	the nodes taken as gone
 protocol/evidence/evidence.h	back_	the nodes taken as gone that were known alive since, to be looked at
-protocol/exchange/fetch.h	known	what each of an ask's candidates is to the name, as it was heard when that was made

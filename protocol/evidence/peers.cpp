@@ -40,31 +40,17 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back)
 	if (!(node || ev.seen.count(d.from) || std::distance(first, ev.seen.end()) < requesters_heard))
 		return released;
 	const std::optional<uint64_t> cut_off = node ? ev.refutes_absence(d, now) : std::nullopt;	// the network not cut until then
-	// what it is believed to say of the lane's request, before and after: that alone being other, the steps it matters to
-	const auto believed = [&]() -> std::optional<LaneRecord> {
-		const LaneRecord *r = node ? ev.fresh_record(d.from, told.request(), now) : nullptr;
-		if (!r)
-			return std::nullopt;
-		LaneRecord b;	// (what Graph::steps_other reads of it)
-		b.cache = r->cache, b.step = r->step, b.round = r->round, b.handed = r->handed, b.log_to = r->log_to;
-		return b;
-	};
-	const std::optional<LaneRecord> was = believed();
 	const Change c = ev.heard(d, now);
 	back = roster.heard(d, ev.life, now);
-	if (node && (c.self || c.answers || c.life))
-		changed.push_back(Changed{ d.from });
-	else if (node && c.lane) {
-		const std::optional<LaneRecord> is = believed();
-		changed.push_back(Changed{ d.from, was && is ? graph.steps_other(*was, *is) : Steps::all() });
-	}
+	if (node && (c.self || c.lane || c.answers || c.life))
+		changed.push_back(d.from);
 	// one taken as absent answers, its process the same: the network was cut, and those judged absent meanwhile may
 	// be there too (one whose timeout had run out while that node still answered was not judged by the cut, and
 	// stays). Each is as one never asked: the coordinator asks it at once, and what it decides waits for its
 	// answer, or a timeout again (Evidence::settled_on)
 	if (cut_off)
 		for (int32_t x : ev.forget_absences(now, *cut_off)) {
-			changed.push_back(Changed{ x });
+			changed.push_back(x);
 			released.push_back(x);
 		}
 	if (node && d.stamp == ev.seen.at(d.from).theirs) {	// the latest it said
@@ -82,7 +68,7 @@ std::vector<int32_t> Peers::forget_absences(uint64_t now)
 {
 	std::vector<int32_t> out = ev.forget_absences(now);
 	for (int32_t x : out)
-		changed.push_back(Changed{ x });
+		changed.push_back(x);
 	return out;
 }
 
@@ -127,7 +113,7 @@ void Peers::period(uint64_t now)
 	ev.forget_absent_requesters(now, [&](int32_t x) {
 		const bool kept = told.live() && told.request().requester == x;
 		if (!kept) {
-			changed.push_back(Changed{ x });
+			changed.push_back(x);
 			roster.forget(x);
 		}
 		return kept;

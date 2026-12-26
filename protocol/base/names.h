@@ -204,12 +204,13 @@ struct LogTo {
 // holds (graph.h)
 struct LaneRecord {
 	int32_t cache = NONE;		// its KV cache: after this step
-	// the step it computes (NONE: none), and of it the last all-reduce whose part it made (-1: none yet; at the last stage
-	// the head's, head_round, once its part of it is made): it holds those parts, and the sums of the all-reduces before
+	// The step it computes (NONE: none), and of it the last all-reduce whose part it made (-1: none yet; at the last stage
+	// the head's, head_round, once its part of it is made). How far in the step it is, and no more: a node is taken to
+	// hold a step's value once its log has the step (Graph::holds), and until then to be one that makes it
+	// (Graph::makes), with which an ask is left and which gives at once what it has of it
 	int32_t step = NONE;
 	int32_t round = -1;
-	bool handed = false;		// ... and what its stage hands on of that step is made (at the last stage: the head's input):
-					// it holds it, and the sum of every all-reduce of its stage
+	bool handed = false;		// ... and what its stage hands on of that step is made (at the last stage: the head's input)
 	int32_t tokens = 0;		// the tokens it has, from the first, one after another
 	bool prompt = false;		// it has the request
 	// the log of the request at the stage of the shard it is on (logged), its parts the shard's: how far it is put, past

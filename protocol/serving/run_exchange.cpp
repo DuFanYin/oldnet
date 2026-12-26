@@ -163,37 +163,41 @@ int32_t RunExchange::made_to(int stage) const
 	return stage < 0 ? EMPTY : std::max(said_made[(size_t)stage], h && tokens >= h->steps.M() ? tokens - 1 : EMPTY);
 }
 
-void RunExchange::say_wants(const Sources &src, const std::vector<Peers::Changed> &heard)
+void RunExchange::say_wants(const Sources &src, const std::vector<int32_t> &heard)
 {
 	for (const Name &n : std::exchange(lane.run->step_values_put, {}))
 		src.expect_made_with(in, n);
 	const Here &h = src.here;
-	if (const AskedBy by{ lane.told, h.shard, h.role, peers.roster.changes() }; asked_by != by) {
-		asked_by = by;
-		asked_serial++;
-	}
 	Run &run = *lane.run;
 	says_made(h.shard, run.kv.cache);
-	for (const Peers::Changed &c : heard)
-		if (const auto x = peers.ev.seen.find(c.x); x != peers.ev.seen.end() && x->second.said.told.admission == lane.told.admission)
-			says_made(x->second.self.shard, x->second.said.rec.cache);
-	// how far its stage's nodes say their logs are put, and what its own is filled with of them (Lane::fill)
-	if (!key || key->shard != h.shard || key->role != h.role || key->told.admission != lane.told.admission)
-		log_heard = src.log_heard(reading());
+	const auto hear = [&](int32_t x) {	// what is heard of node x is other
+		src.log_says(far_, x, reading());
+		if (const auto s = peers.ev.seen.find(x); s != peers.ev.seen.end() && s->second.said.told.request() == lane.told.request())
+			says_made(s->second.self.shard, s->second.said.rec.cache);
+	};
+	if (!key)	// it begins: what each says of its request
+		for (const auto &[x, e] : peers.ev.seen)
+			hear(x);
 	else
-		for (const Peers::Changed &c : heard)
-			log_heard = std::max(log_heard, src.log_said(c.x, reading()));
-	if (src.verify && log_heard < src.log_heard(reading())) {
-		src.net.log(std::format("node {}: what it kept of how far its stage's logs are is less than what is heard", src.id));
-		std::abort();
+		for (int32_t x : heard)
+			hear(x);
+	if (src.verify) {
+		Far anew(lane.host.layout.G, lane.host.layout.N);
+		for (const auto &[x, e] : peers.ev.seen)
+			src.log_says(anew, x, reading());
+		if (anew != far_) {
+			src.net.log(std::format("node {}: how far it has it that the nodes' logs are is other than what they say", src.id));
+			std::abort();
+		}
 	}
+	log_heard = h.on_shard() ? far_.most(lane.host.layout.stage(h.shard)) : NONE;
 	lane.fill_on(outside(h));
 	const Key k{ lane.head() != nullptr, h.shard, lane.host.res.loaded, h.role, lane.told, run.kv.cache, run.kv.step ? run.kv.step->i : NONE,
 		     run.kv.step ? run.kv.step->waiting : -1, lane.summed(), out.jobs_changed, lane.host.graph.changes(),
 		     lane.host.res.stored_changes, lane.fill(outside(h)) };
 	const bool anew = !key || *key != k;
 	key = k;
-	src.say_wants(*this, wanted, anew, run.held_changed, std::exchange(in.noted, {}), heard);
+	src.say_wants(*this, wanted, anew, run.held_changed, std::exchange(in.noted, {}));
 }
 
 }	// namespace protocol

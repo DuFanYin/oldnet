@@ -86,6 +86,15 @@ struct World {
 		bool back = false;
 		peers.hear(d, now, back);
 	}
+	// how far each node's log is of the lane's request, as they say now (Sources::log_says, as a run keeps it)
+	Far far(uint64_t now) const
+	{
+		const Sources src{ 1, layout, terms, switches, times, false, graph, peers, const_cast<Net &>(net), Here{ now, 1, false }, now };
+		Far f(layout.G, layout.N);
+		for (const auto &[x, e] : peers.ev.seen)
+			src.log_says(f, x, Reading{ &told });
+		return f;
+	}
 	std::vector<int32_t> candidates(const Name &n, uint64_t now) const
 	{
 		const Sources src{ 1, layout, terms, switches, times, false, graph, peers, const_cast<Net &>(net), Here{ now, 1, false }, now };
@@ -148,7 +157,7 @@ TEST(sources_who_gave_a_piece_and_started_again)
 	a.from_life = Life{ 1, 10 };
 	auto whom = [&](uint64_t now) {
 		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false }, now };
-		return src.whom(Want{ n }, a, Reading{}, 0, 0).x;
+		return src.whom(Want{ n }, a, Reading{}, 0, nullptr).x;
 	};
 	CHECK(whom(210) == 5 && whom(220) == 5);
 	Datagram d;
@@ -189,8 +198,8 @@ TEST(sources_counterpart_of_those_there)
 
 // A value wanted to fill its stage's log (Want::peer) is asked of the stage's nodes alone: node 1, on stage 1, takes what
 // stage 0 hands on of stage 0's nodes and of its own stage's for a step of its own, and of its own stage's alone for its
-// log. And how far its stage's nodes say their logs are put (Sources::log_heard): none while none of them says anything of the
-// lane; then the most of those that answer, whatever a node of another stage says
+// log. And how far its stage's nodes say their logs are put (Far::most): none while none of them says anything of the lane;
+// then the most of those that answer, whatever a node of another stage says
 TEST(sources_a_logs_value_is_of_the_stages_nodes)
 {
 	World w(8);	// shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
@@ -203,18 +212,15 @@ TEST(sources_a_logs_value_is_of_the_stages_nodes)
 	fill.peer = true;
 	CHECK(src(100).candidates(Want{ n }, rd) == (std::vector<int32_t>{ 0, 2, 4, 6, 3, 5, 7 }));
 	CHECK(src(100).candidates(fill, rd) == (std::vector<int32_t>{ 3, 5, 7 }));
-	CHECK(src(100).log_heard(rd) == NONE);
+	CHECK(w.far(100).most(1) == NONE);
 	w.log_to = 5;
 	w.says(3, 1, 5, 150, 200);
-	CHECK(src(210).log_heard(rd) == 5);
+	CHECK(w.far(210).most(1) == 5);
 	w.log_to = 9;
 	w.says(5, 1, 9, 250, 300);
 	w.log_to = 12;
 	w.says(2, 0, 12, 350, 400);	// (of stage 0)
-	CHECK(src(410).log_heard(rd) == 9);
-	// on no shard, it fills none
-	const Sources off{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ 410, 1, true }, 410 };
-	CHECK(off.log_heard(rd) == NONE);
+	CHECK(w.far(410).most(1) == 9 && w.far(410).most(0) == 12);
 }
 
 // What a node asked for a value answers decides whether it is asked on (Fetch::answered), whatever the class of the value:
@@ -399,7 +405,8 @@ TEST(sources_one_that_stands_in_is_asked_once_it_answers)
 		const auto whom = [&](uint64_t now) {
 			w.peers.take_changed(now);
 			const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false }, now };
-			return src.whom(Want{ n }, a, Reading{ &w.told }, 0, 1);
+			const Far far = w.far(now);
+			return src.whom(Want{ n }, a, Reading{ &w.told }, 0, &far);
 		};
 		CHECK(whom(210) == (Whom{ 0, false, Maker::soon }));
 		w.says(4, 0, cache, 160, 215);
@@ -461,9 +468,9 @@ TEST(fetch_wants_by_place)
 	CHECK(f.wants() == (std::vector<Want>{ Want{ c } }) && f.asked.size() == 1);
 }
 
-// An all-reduce asked for is kept value by value: whatever comes to be held or is let go of, begins to come, or is heard
-// of a node, one after another in any order, what is wanted of it is what it would be laid out anew; the head's, which
-// gathers parts of other stages, and one in slices as well
+// An all-reduce asked for is kept value by value: whatever comes to be held or is let go of, one after another in any order,
+// what is wanted of it is what it would be laid out anew; the head's, which gathers parts of other stages, and one in
+// slices as well. The sum as long as it is lacked, lazily, and each part it lacks
 TEST(sources_an_all_reduce_is_kept_as_it_would_be_laid_out)
 {
 	struct Run : Owner {
@@ -472,7 +479,7 @@ TEST(sources_an_all_reduce_is_kept_as_it_would_be_laid_out)
 		std::set<Name> have;
 		bool slices;
 		Run(const Told &told, bool slices) : Owner({}, true), told(told), slices(slices) {}
-		void say_wants(const Sources &, const std::vector<Peers::Changed> &) override {}
+		void say_wants(const Sources &, const std::vector<int32_t> &) override {}
 		bool takes(const Name &) const override { return true; }
 		void put(const Name &, std::vector<char> &&) override {}
 		Reading reading() const override { return Reading{ &told }; }
@@ -482,7 +489,7 @@ TEST(sources_an_all_reduce_is_kept_as_it_would_be_laid_out)
 	};
 	uint32_t draw = 12345;
 	const auto one_of = [&](uint32_t n) { return (draw = draw * 1103515245u + 12345u) / 65536u % n; };
-	std::map<Reduce::Way, int> seen;	// by what an all-reduce was asked for, how often
+	int over = 0, sums = 0;	// how often an all-reduce was over; and its sum wanted
 	for (const bool slices : { false, true }) {
 		World w(16, 4);		// two stages of four shards, two nodes each; node 1 on shard 1
 		Run o(w.told, slices);
@@ -503,72 +510,70 @@ TEST(sources_an_all_reduce_is_kept_as_it_would_be_laid_out)
 		uint64_t now = 1000;
 		for (int k = 0; k < 6000; k++) {
 			now += 1 + one_of(400);
-			std::vector<Name> held, coming;
 			const bool anew = k == 0 || one_of(40) == 0;
 			const Round &a = o.need[one_of(3)].round;
 			std::vector<Name> of{ a.sum, a.parts[one_of(4)], part_name(r, 1, a.round, 3) };
 			if (!a.gathered.empty())
 				of.push_back(a.gathered[one_of(2)]);
 			const Name n = of[one_of((uint32_t)of.size())];
-			switch (one_of(4)) {
-			case 0: {	// a value comes to be held, or goes
-				const Name m = slices && a.round != head_round && one_of(3) ? slice_name(n, (int)one_of(4)) : n;
-				if (!o.have.erase(m))
-					o.have.insert(m);
-				held = { m };
-				break;
-			}
-			case 1:	// pieces of one asked for begin to come, or go
-				if (!o.in.asked.empty()) {
-					auto it = o.in.asked.begin();
-					std::advance(it, one_of((uint32_t)o.in.asked.size()));
-					if (!o.in.coming.erase(it->first))
-						o.in.coming[it->first];
-					coming = { it->first };
-				}
-				break;
-			default: {	// a node says where it is in its step, or, asked, says nothing
-				const int32_t x = (int32_t)one_of(16);
-				if (x == 1)
-					break;
-				if (one_of(8) == 0) {
-					w.peers.ev.asking(x, now);
-					break;
-				}
-				Datagram d;
-				d.from = x;
-				d.stamp = Stamp{ Life{ 1, (uint32_t)x + 5 }, now };
-				d.echo = Stamp{ w.peers.ev.life, now - 1 };
-				d.self.shard = x % 8;
-				d.self.loaded = true;
-				Section &s = d.section;
-				s.told = w.told;
-				s.rec.cache = (int32_t)one_of(4);
-				s.rec.log_to = LogTo{ s.rec.cache, s.rec.cache };
-				if (one_of(4)) {
-					s.rec.step = s.rec.cache + 1;
-					s.rec.round = (int)one_of(3) - 1;
-				}
-				w.peers.ev.own_echo(d);
-				w.hear(d, now);
-			}
-			}
+			// a value comes to be held, or goes
+			const Name m = slices && a.round != head_round && one_of(3) ? slice_name(n, (int)one_of(4)) : n;
+			if (!o.have.erase(m))
+				o.have.insert(m);
 			for (Need &g : o.need)
 				g.holds_up = anew && one_of(2) ? HoldsUp::stopped : g.holds_up;
 			const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false }, now };
-			src.say_wants(o, kept, anew, held, coming, w.peers.take_changed(now));
+			src.say_wants(o, kept, anew, { m }, {});
 			if (o.in.wants() != src.wants(o)) {
 				CHECK(false, std::format("after {} changes, in slices {}", k, slices));
 				return;
 			}
 			for (const Wanted::Routed &g : kept.needs)
-				seen[g.reduce->way]++;
+				over += g.reduce->over;
 			// (its own part of the head's made, those it gathers are of no use to it; none of what it holds is)
+			for (const Want &x : o.in.wants())
+				sums += x.lazy;
 			for (const Want &x : o.in.wants())
 				CHECK(!o.holds(x.name) && !(o.holds(part_name(r, 1, head_round, 3)) && (x.name.at == 5 || x.name.at == 6) && x.name.kind == Kind::part));
 		}
 	}
-	CHECK(seen.size() == 5 && std::all_of(seen.begin(), seen.end(), [](const auto &kv) { return kv.second > 100; }));
+	CHECK(over > 1000 && sums > 1000);
+}
+
+// How far the logs are, brought up to what a node at a time says, is asked as by going through them all: the farthest of a
+// stage; the first of those that hold a step, from a place on, those whose log has just come to it before those farther;
+// the farthest of those that do not hold it yet
+TEST(sources_how_far_the_logs_are)
+{
+	uint32_t draw = 4321;
+	const auto one_of = [&](uint32_t n) { return (draw = draw * 1103515245u + 12345u) / 65536u % n; };
+	const int stages = 3, nodes = 40;
+	Far far(stages, nodes);
+	std::vector<std::pair<int, int32_t>> at((size_t)nodes, { -1, NONE });
+	for (int k = 0; k < 4000; k++) {
+		const int32_t x = (int32_t)one_of(nodes);
+		at[(size_t)x] = { (int)one_of(stages + 1) - 1, (int32_t)one_of(9) - 1 };
+		far.says(x, at[(size_t)x].first, at[(size_t)x].second);
+		const int g = (int)one_of(stages);
+		const int32_t step = (int32_t)one_of(9), turn = (int32_t)one_of(nodes), but = (int32_t)one_of(nodes);
+		const auto will_do = [&](int32_t y) { return y % 3 != but % 3; };
+		int32_t most = NONE;
+		std::pair<std::tuple<int, int32_t, int32_t>, int32_t> holder{ { 2, 0, 0 }, -1 };
+		std::pair<std::pair<int32_t, int32_t>, int32_t> nearest{ { INT32_MIN, 0 }, -1 };
+		for (int32_t y = 0; y < nodes; y++) {
+			const auto &[of, to] = at[(size_t)y];
+			if (of != g)
+				continue;
+			most = std::max(most, to);
+			if (will_do(y) && to >= step)	// (round: those before the turn, of as far as the step, are last)
+				holder = std::min(holder, { { to == step && y < turn, to, y }, y });
+			if (will_do(y) && to < step)
+				nearest = std::max(nearest, { { to, y }, y });
+		}
+		CHECK(far.most(g) == most && far.holder(g, step, turn, will_do) == holder.second && far.nearest(g, step, will_do) == nearest.second,
+		      std::format("after {} changes", k));
+	}
+	CHECK(far.most(-1) == NONE && far.nearest(-1, 3, [](int32_t) { return true; }) == -1);
 }
 
 // A value is asked for again an answer's time after, whatever it is wanted for: it is asked again for a piece lost. In the
@@ -595,7 +600,7 @@ TEST(fetch_asks_again_whatever_it_is_wanted_for)
 	CHECK(due(169).empty() && due(170) == (std::vector<Name>{ copy.name }) && due(180) == (std::vector<Name>{ log.name, a, copy.name }));
 }
 
-// A node this turn is through with is asked no more in it (Sources::pick): the next that holds the value is; then one of
+// A node this turn is through with is asked no more in it (Sources::whom): the next that holds the value is; then one of
 // its word alone; none once each was passed. Shard 0's nodes 0, 2 and 4 made step 3; node 1 takes what the stage hands on
 // of it, of node 0 first, its counterpart; node 5's record does not say it holds it, its word does
 TEST(sources_asks_the_next_once_a_node_is_passed)
@@ -621,7 +626,8 @@ TEST(sources_asks_the_next_once_a_node_is_passed)
 	Asked a;
 	const auto whom = [&] {
 		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, true, w.graph, w.peers, w.net, Here{ 210, 1, false }, 210 };
-		return src.whom(Want{ n }, a, Reading{ &w.told }, 0, 1);
+		const Far far = w.far(210);
+		return src.whom(Want{ n }, a, Reading{ &w.told }, 0, &far);
 	};
 	CHECK(whom() == (Whom{ 0, true }));
 	a.to = 0;
@@ -647,6 +653,54 @@ TEST(sources_asks_the_next_once_a_node_is_passed)
 	CHECK(whom() == (Whom{ 5, true }));
 }
 
+// Who says it holds a value is found, whatever else it says of itself and wherever its log is (Sources::giver): with
+// Settings::verify a node that finds none, while one of its candidates says it does, stops. Node 1, on stage 1, lacks what
+// stage 0 hands on of step 3. Node 2 holds the coordinator's role and says its log of stage 0, its home's, is put through
+// the step: it is the one asked. To fill its log node 1 takes the value of its own stage's node 3 first, whose log holds it
+// as taken; that one passed, or asked for another of its log's values already while fewer give than may, of node 2
+TEST(sources_who_says_it_holds_is_found)
+{
+	World w(8);	// shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
+	const Name n = handed_name(w.request, 0, 3);
+	const auto says = [&](int32_t x, int32_t q, bool role) {
+		Datagram d;
+		d.from = x;
+		d.stamp = Stamp{ Life{ 1, (uint32_t)x + 5 }, 200 };
+		d.echo = Stamp{ w.peers.ev.life, 150 };
+		d.self.shard = q;
+		d.self.role = role;
+		d.self.loaded = !role;
+		d.section.told = w.told;
+		d.section.rec.log_to = LogTo{ 3, EMPTY };
+		w.peers.ev.own_echo(d);
+		w.hear(d, 200);
+	};
+	says(2, 0, true);
+	Asked a;
+	Fetch others;
+	const auto whom = [&](const Want &want) {
+		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, true, w.graph, w.peers, w.net, Here{ 210, 1, false }, 210, { &others } };
+		const Far far = w.far(210);
+		return src.whom(want, a, Reading{ &w.told }, 0, &far);
+	};
+	CHECK(whom(Want{ n }) == (Whom{ 2, true }));
+	says(3, 1, false);
+	Want fill{ n };
+	fill.peer = true;
+	fill.of = Class::bulk;
+	CHECK(whom(fill) == (Whom{ 3, true }));
+	a.passed = { 3 };
+	CHECK(whom(fill) == (Whom{ 2, true }));
+	a.passed = {};
+	Want other{ sum_name(w.request, 1, 0, 3) };
+	other.of = Class::bulk;
+	others.say({ other });
+	others.asks(others.asked.at(other.name), 3, Class::bulk);
+	CHECK(whom(fill) == (Whom{ 2, true }));
+	others.asks(others.asked.at(other.name), 2, Class::bulk);
+	CHECK(whom(fill) == (Whom{ 3, true }));
+}
+
 // The ranges a node pulls at once are each asked of another of the nodes that hold them: of 25 nodes the layout has hold
 // a shard's weights four answer and say they do, and eight ranges one after another are two of each. The others were
 // never heard, or say their storage holds none of it
@@ -669,8 +723,8 @@ TEST(sources_ranges_are_spread_over_those_that_hold_them)
 	for (int32_t r = 3; r < 11; r++) {
 		Asked a;
 		const Want range{ weights_name(1, r) };
-		const Whom d = src.whom(range, a, Reading{}, Asking::turn_of(range, src.place()), 0);
-		CHECK(d.maker == Maker::soon && a.xs.size() == 24);
+		const Whom d = src.whom(range, a, Reading{}, Asking::turn_of(range, src.place()), nullptr);
+		CHECK(d.maker == Maker::soon && src.candidates(range, Reading{}).size() == 24);
 		of[d.x]++;
 	}
 	CHECK(of == (std::map<int32_t, int>{ { 7, 2 }, { 23, 2 }, { 25, 2 }, { 41, 2 } }));
@@ -701,7 +755,7 @@ TEST(sources_the_next_range_is_of_who_gives_the_least)
 		std::vector<int32_t> of;
 		for (const Want &n : ws) {
 			Asked &a = weights.asked.at(n.name);
-			weights.asks(a, src.whom(n, a, Reading{}, Asking::turn_of(n, src.place()), 0).x, n.of);
+			weights.asks(a, src.whom(n, a, Reading{}, Asking::turn_of(n, src.place()), nullptr).x, n.of);
 			of.push_back(a.to);
 		}
 		return of;
@@ -745,7 +799,7 @@ TEST(sources_ranges_are_asked_of_as_many_as_the_link_down_takes)
 		weights.say(ws);
 		for (const Want &n : ws) {
 			Asked &a = weights.asked.at(n.name);
-			weights.asks(a, src.whom(n, a, Reading{}, Asking::turn_of(n, src.place()), 0).x, n.of);
+			weights.asks(a, src.whom(n, a, Reading{}, Asking::turn_of(n, src.place()), nullptr).x, n.of);
 		}
 		return weights.in_bulk();
 	};
@@ -764,6 +818,6 @@ TEST(sources_ranges_are_asked_of_as_many_as_the_link_down_takes)
 	Want first{ weights_name(1, 0) };
 	first.of = Class::bulk;
 	weights.say({ first });
-	const int32_t giver = src.whom(first, weights.asked.at(first.name), Reading{}, 0, 0).x;
+	const int32_t giver = src.whom(first, weights.asked.at(first.name), Reading{}, 0, nullptr).x;
 	CHECK(giver >= 3 && giver < 21);
 }

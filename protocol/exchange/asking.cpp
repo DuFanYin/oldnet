@@ -112,11 +112,11 @@ void Asking::ask(Owner &owner, const std::vector<int32_t> &heard)
 		// (what is asked several at once of the same nodes, a value of each step to fill a log or each range of one whole, is
 		// asked each of another of those that hold it, so that they come over as many links up)
 		const uint32_t turn = turn_of(w, place);
-		Whom d = src.whom(w, a, rd, turn, owner.asked_serial);
+		Whom d = src.whom(w, a, rd, turn, owner.far());
 		if (d.x < 0 && !a.passed.empty()) {	// the turn is over
 			a.passed.clear();
 			if (now - a.last >= again)
-				d = src.whom(w, a, rd, turn, owner.asked_serial);
+				d = src.whom(w, a, rd, turn, owner.far());
 		}
 		// The value waits on a forecast: what makes it for this node is there and makes it soon, its counterpart
 		// (own_makes_soon) or this node of parts to come (lazy). A node that holds it is seen: a fact, that the value
@@ -126,18 +126,18 @@ void Asking::ask(Owner &owner, const std::vector<int32_t> &heard)
 		// own next part waits behind. So the wait is late a poll period after the fact was first seen (late_at, kept
 		// with the ask as long as the wait lasts; as it is late once a value made with it came), and what the wait
 		// costs when its forecast fails is no more than that
-		if (d.taken && (w.lazy || (d.x != a.own && a.from < 0 && src.own_makes_soon(w, a, rd)))) {
+		const bool made_here = w.lazy && f.parts_come(a);
+		if (d.taken && (made_here || (d.x != a.own && a.from < 0 && src.own_makes_soon(w, a, rd)))) {
 			if (a.late_at == 0)
 				a.late_at = now + times.poll;
 			if (now < a.late_at)
-				d = w.lazy ? Whom{} : Whom{ a.own, false, Maker::soon };
+				d = made_here ? Whom{} : Whom{ a.own, false, Maker::soon };
 		}
-		if (w.lazy && !d.taken) {	// it waits here: no one to ask
+		if (made_here && !d.taken) {	// it waits here: no one to ask
 			f.asked_at(a, now);
 			continue;
 		}
 		const int32_t own = a.own, x = d.x;
-		const std::vector<int32_t> &xs = a.xs;
 		const bool taken = d.taken;	// of a node that gives it
 		const bool with_maker = d.maker != Maker::no;	// its ask is left with a node that is to make it
 		f.asked_at(a, now);	// asked; or no one to ask now: looked at again a while after
@@ -149,13 +149,14 @@ void Asking::ask(Owner &owner, const std::vector<int32_t> &heard)
 		// (WeightsExchange::say_wants), so each that may is asked about itself when it is time, and is known an answer's
 		// time after, not once it happens to speak to this one
 		if (in_storage(w.name))
-			for (int32_t o : xs)
+			for (int32_t o : src.candidates(w, rd))
 				if (o != x && !peers.ev.answering_entry(o, now) && peers.ev.ask_due(o, now))
 					datagram_to(o);
 		if (x < 0)
 			continue;
 		a.taken = taken;
 		a.left = with_maker;
+		a.maker = d.maker;
 		a.last = now;
 		// its counterpart, while another is asked (it did not answer) and it says nothing: asked about
 		// itself when it is time, so that once it is heard again the next value is asked of it
@@ -192,7 +193,7 @@ void Asking::ask(Owner &owner, const std::vector<int32_t> &heard)
 				a.next_looked_at = now;
 			auto look = [&](int32_t o) { datagram_to(o).asks.push_back(Ask{ w.name, off, len, true, w.of }); };
 			std::vector<int32_t> rest;
-			for (int32_t o : xs)
+			for (int32_t o : src.candidates(w, rd))
 				if (o == x)
 					continue;
 				else if (o != own && !graph.listed_on(o, src.here.shard))

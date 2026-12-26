@@ -18,14 +18,15 @@ void WeightsExchange::read(uint64_t now)
 	});
 }
 
-void WeightsExchange::say_wants(const Sources &src, const std::vector<Peers::Changed> &)
+void WeightsExchange::say_wants(const Sources &src, const std::vector<int32_t> &)
 {
 	std::vector<Want> ranges;
 	if (res.pulled) {
 		int storing = 0;
 		const Name &any = res.pulled->unit;
 		for (int32_t x : src.candidates(Want{ any }, reading()))
-			storing += src.known(x, any, reading()).maker != Maker::no;
+			if (const Entry *e = src.peers.ev.answering_entry(x, src.now))
+				storing += src.maker(x, *e, any, reading()) != Maker::no;
 		const bool copy = one_more_copy();
 		const int givers = std::clamp(storing, 1, terms.link.givers_at_once());
 		for (const Name &n : res.lacked(givers * Residence::of_each))

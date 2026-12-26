@@ -179,10 +179,8 @@ void Node::tick()
 		peers.period(now);
 		if (coordinator_)
 			decide();
-		else {
+		else
 			peers.probe(res.shard, now, [&](int32_t x) { ask_about_itself(x); });
-			hear_stage();
-		}
 	}
 	if (coordinator_)
 		coordinator_->polls_due(now, [&](int32_t x) { coordinator_->poll(sender, x, now); });
@@ -247,15 +245,6 @@ void Node::tell_ago(int32_t x)
 		d.ago = peers.ev.ago((int32_t)from, id, now);
 		sender.send(x, std::move(d));
 	}
-}
-
-// A node on a shard fills its log by what the nodes of its stage say of theirs now (Lane::fill): a poll period's, what
-// the lane goes by is read of them all anew (RunExchange::log_heard), so that what a node said and says no more (its
-// storage emptied since) is gone by no longer than that
-void Node::hear_stage()
-{
-	if (on_shard() && exchange_)
-		exchange_->log_heard = sources().log_heard(exchange_->reading());
 }
 
 // ---- what it hears
@@ -399,7 +388,7 @@ void Node::ask()
 			if (x != id && graph.is_gone(x) != peers.ev.gone(x, now)) {
 	const Sources src = sources();
 	Asking asking(src, sender);
-	const auto ask_of = [&](Owner &o, const std::vector<Peers::Changed> &heard) {
+	const auto ask_of = [&](Owner &o, const std::vector<int32_t> &heard) {
 		if (!o.asks())
 			return;
 		o.say_wants(src, heard);
@@ -411,7 +400,7 @@ void Node::ask()
 		request_owners([&](Owner &o) { weights.pressed = weights.pressed || o.in.asks_as(Class::bulk); });
 	ask_of(weights, {});	// (what it asks goes by no node's word kept)
 	// the nodes of which what is heard is other than when it last settled: as they said, or by time alone
-	const std::vector<Peers::Changed> heard = peers.take_changed(now);
+	const std::vector<int32_t> heard = peers.take_changed(now);
 	request_owners([&](Owner &o) { ask_of(o, heard); });
 	logs_exchange.lane = exchange_ ? &exchange_->in : nullptr;
 	ask_of(logs_exchange, heard);
@@ -693,7 +682,7 @@ Node::HeldMost Node::held_most(const Layout &layout, const Terms &t, const Timin
 	h.serving = Give::made_most(layout, tokens, b) + askers * Uplink::outbox_most(times, t.link, Give::names_asked) + WeightsExchange::read_most(t) +
 		    LogsExchange::read_most(t);
 	const size_t stored = Give::stored_most(t, times);	// (of the weights, of the logs, and of the lane)
-	h.tables = Peers::held_most(layout, t) + Graph::held_most(layout) + 2 * Give::awaited_most({ stored, 0 }) +
+	h.tables = Peers::held_most(layout, t) + Graph::held_most(layout) + Far::held_most(layout.N) + 2 * Give::awaited_most({ stored, 0 }) +
 		   Give::awaited_most({ stored, Give::to_make_most(layout, t) }) + Uplink::gave_most(times, t.link) + Headers::held_most(t.n_ctx, t.requesters_heard);
 	h.pulled = Residence::held_most(t);
 	return h;

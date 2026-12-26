@@ -26,8 +26,7 @@ std::vector<Want> Sources::wants(const Owner &o) const
 	};
 	for (const Need &g : o.needs(here))
 		if (g.of == Need::Of::round) {
-			Reduce r = reduce(o, g.round);
-			r.way = way(o, r);
+			const Reduce r = reduce(o, g.round);
 			for (size_t i = 0; i < r.places(); i++)
 				if (const std::optional<Want> w = want_at(r, i, g.holds_up))
 					add(*w);
@@ -90,19 +89,14 @@ bool Sources::reads_value(const Need &g, const Name &n) const
 }
 
 // Laid out anew if the lane's own state or the process's is other than it was laid out by, but that an all-reduce asked for
-// already stays as it is kept while what the others' records are read by is the same (Owner::asked_serial); then each need
-// brought up to what changed: an all-reduce its values that did (Reduce), and what the nodes of which what is heard changed
-// say of them (heard: as they said, or by time alone); any other made anew if a value it looks at is one whose being held
-// changed, that began to come or comes no more. The same as wants gives, each time: with Settings::verify it is compared
-void Sources::say_wants(Owner &o, Wanted &w, bool anew, const std::vector<Name> &held, const std::vector<Name> &coming,
-			const std::vector<Peers::Changed> &heard) const
+// already stays as it is kept; then each need brought up to what changed: an all-reduce by its values whose being held did
+// (Reduce); any other made anew if a value it looks at is one whose being held changed, that began to come or comes no more.
+// The same as wants gives, each time: with Settings::verify it is compared
+void Sources::say_wants(Owner &o, Wanted &w, bool anew, const std::vector<Name> &held, const std::vector<Name> &coming) const
 {
-	const Reading rd = o.reading();
 	std::vector<char> fresh;	// by need: its all-reduce is as things are now
 	if (anew) {
 		std::vector<Wanted::Routed> was = std::exchange(w.needs, {});
-		if (std::exchange(w.by, o.asked_serial) != o.asked_serial)
-			was.clear();
 		size_t k = 0;	// (they keep their order: each looked for past the last found)
 		for (Need &n : o.needs(here)) {
 			Wanted::Routed &g = w.needs.emplace_back();
@@ -134,21 +128,12 @@ void Sources::say_wants(Owner &o, Wanted &w, bool anew, const std::vector<Name> 
 		}
 		Reduce &r = *g.reduce;
 		places.clear();
-		bool other = anew;
-		if (!fresh[i]) {
+		bool all = anew;
+		if (!fresh[i])
 			for (const Name &n : held)
-				other |= reads(n) && held_other(o, g.need.round, r, n, places);
-			other |= std::any_of(coming.begin(), coming.end(), reads);
-			for (const Peers::Changed &h : heard)	// (of the steps of an all-reduce, a record says by the step: Graph::steps_other)
-				if (h.steps.has(g.need.step))
-					other |= heard_other(r, g.need.round, h.x, rd);
-		}
-		if (!other)
-			continue;
-		// by another way every place may want something else; by the same, those whose value is held or lacked since
+				all |= reads(n) && held_other(o, g.need.round, r, n, places);
 		const auto at = [&](size_t p) { f.want(i, p, want_at(r, p, g.need.holds_up)); };
-		const Reduce::Way by = way(o, r);
-		if (std::exchange(r.way, by) != by || anew) {
+		if (all) {
 			f.places_are(i, r.places());
 			for (size_t p = 0; p < r.places(); p++)
 				at(p);
@@ -170,64 +155,6 @@ void Sources::want(const Owner &o, std::vector<Want> &out, const Name &n, int32_
 		out.push_back(Want{ n, hint });
 }
 
-Says Sources::says(int32_t x, const Name &n, const Reading &rd) const
-{
-	const Entry *e = x == id ? nullptr : peers.ev.answering_entry(x, now);
-	if (!e)
-		return Says::nothing;
-	if (n.kind == Kind::sum)
-		return holds(x, *e, n, rd) ? Says::holds : Says::nothing;
-	if (holds(x, *e, n, rd))
-		return Says::holds;
-	return !switches.asks_kept ? Says::nothing : makes(x, *e, n, rd, true) ? Says::makes_soon : makes(x, *e, n, rd) ? Says::makes : Says::nothing;
-}
-
-void Sources::most_said(Reduce::Value &v, const Reading &rd) const
-{
-	v.most = Says::nothing;
-	v.by = -1;
-	for (int32_t x : graph.candidates(v.name))
-		if (const Says s = says(x, v.name, rd); s > v.most) {
-			v.most = s;
-			v.by = x;
-			if (s == Says::holds)
-				break;
-		}
-}
-
-// (one that said the most and says less: another may say as much)
-bool Sources::said_other(Reduce::Value &v, int32_t x, const Reading &rd) const
-{
-	const Says was = v.most, s = says(x, v.name, rd);
-	if (s > was) {
-		v.most = s;
-		v.by = x;
-	} else if (x == v.by && s < was)
-		most_said(v, rd);
-	return v.most != was;
-}
-
-int32_t Sources::log_said(int32_t x, const Reading &rd) const
-{
-	if (!here.on_shard() || !rd.told || x == id || !layout.is_node(x))
-		return NONE;
-	const Entry *e = peers.ev.answering_entry(x, now);
-	if (!e || e->self.role || e->self.shard < 0 || e->self.shard >= layout.S || layout.stage(e->self.shard) != layout.stage(here.shard))
-		return NONE;
-	const LaneRecord *r = rd.held_by(peers.ev, *e, now);
-	return r ? r->log_to.shared : NONE;
-}
-
-int32_t Sources::log_heard(const Reading &rd) const
-{
-	int32_t most = NONE;
-	if (!here.on_shard() || !rd.told)
-		return most;
-	for (int32_t x : graph.nodes_of_stage(layout.stage(here.shard)))
-		most = std::max(most, log_said(x, rd));
-	return most;
-}
-
 // All-reduces in slices (Terms::allreduce_slices, the group's): an all-reduce goes in slices where they end it sooner on a
 // node's link up than the partial sums whole. Whole, a node gives its part to each of the stage's other shards (the
 // handoff's: the next stage's) and adds theirs; in slices, a slice of it to each, and its slice of the sum, the own bytes
@@ -243,7 +170,6 @@ Reduce Sources::reduce(const Owner &o, const Round &a) const
 	r.over = o.holds(a.sum);
 	if (r.over)
 		return r;
-	const Reading rd = o.reading();
 	const int rank = o.sliced(a.stage, a.round, a.sum.step) ? layout.rank(here.shard) : -1;
 	const auto value = [&](const Name &n) {
 		Reduce::Value v;
@@ -252,8 +178,6 @@ Reduce Sources::reduce(const Owner &o, const Round &a) const
 		return v;
 	};
 	r.sum = value(a.sum);
-	if (!r.sum.held)
-		most_said(r.sum, rd);
 	for (const Name &p : a.gathered)
 		r.parts.push_back(value(p));
 	r.gathers = (uint32_t)r.parts.size();
@@ -264,7 +188,6 @@ Reduce Sources::reduce(const Owner &o, const Round &a) const
 	for (uint32_t i = 0; i < r.parts.size(); i++)
 		r.of_shard.emplace_back(r.parts[i].name.at, i);
 	std::sort(r.of_shard.begin(), r.of_shard.end());
-	parts_wanted(r, rd);
 	for (const Name &p : rank >= 0 ? a.parts : std::vector<Name>{})
 		if (const int k = layout.rank(p.at); k != rank) {
 			Reduce::Value v;
@@ -275,19 +198,9 @@ Reduce Sources::reduce(const Owner &o, const Round &a) const
 	return r;
 }
 
-// what is said of each part it wants, and of how many it is what
-void Sources::parts_wanted(Reduce &r, const Reading &rd) const
-{
-	r.lacked = {};
-	for (size_t i = 0; i < r.parts.size(); i++)
-		if (r.wants_part(i)) {
-			most_said(r.parts[i], rd);
-			r.lacked[(size_t)r.parts[i].most]++;
-		}
-}
-
 // The being held of n, a value of this all-reduce (reads_value), changed: of the whole sum, of a slice of it (or of every one, cut
-// of the whole), of a part. places: where, of its places, what is wanted may be other. Whether anything here is
+// of the whole), of a part. places: where, of its places, what is wanted may be other. Whether all of them are other: it
+// is over, or no more
 bool Sources::held_other(const Owner &o, const Round &a, Reduce &r, const Name &n, std::vector<size_t> &places) const
 {
 	const auto held = [&](Reduce::Value &v, size_t place) {
@@ -297,104 +210,37 @@ bool Sources::held_other(const Owner &o, const Round &a, Reduce &r, const Name &
 	if (n.kind == Kind::sum) {
 		const bool over = o.holds(a.sum);
 		if (over != r.over) {
-			const Reduce::Way by = r.way;
-			const size_t was = r.places();
 			if (over)
 				r.over = true;
 			else
 				r = reduce(o, a);
-			r.way = by;
-			for (size_t p = 0; p < std::max(was, r.places()); p++)
-				places.push_back(p);
 			return true;
 		}
 		if (over)
 			return false;
 		held(r.sum, r.parts.size());
-		if (!r.sum.held && !places.empty())
-			most_said(r.sum, o.reading());
 		for (size_t i = 0; i < r.slices.size(); i++)
 			if (n.slice < 0 || r.slices[i].name.slice == n.slice)
 				held(r.slices[i], r.parts.size() + 1 + i);
-		return !places.empty();
+		return false;
 	}
 	if (r.over)
 		return false;
-	bool other = false;
 	if (r.gathers > 0 && n.at == here.shard)
-		if (std::exchange(r.gathered, o.holds(part_name(a.sum.request, here.shard, a.round, a.sum.step))) != r.gathered) {
-			parts_wanted(r, o.reading());
+		if (std::exchange(r.gathered, o.holds(part_name(a.sum.request, here.shard, a.round, a.sum.step))) != r.gathered)
 			for (size_t i = 0; i < r.gathers; i++)
 				places.push_back(i);
-			other = true;
-		}
-	for (auto it = std::lower_bound(r.of_shard.begin(), r.of_shard.end(), std::pair{ n.at, 0u }); it != r.of_shard.end() && it->first == n.at; ++it) {
-		Reduce::Value &v = r.parts[it->second];
-		const bool wanted = r.wants_part(it->second);
-		held(v, it->second);
-		if (const bool wants = r.wants_part(it->second); wants != wanted) {
-			if (wants)
-				most_said(v, o.reading());
-			r.lacked[(size_t)v.most] += wants ? 1 : -1;
-			other = true;
-		}
-	}
-	return other;
+	for (auto it = std::lower_bound(r.of_shard.begin(), r.of_shard.end(), std::pair{ n.at, 0u }); it != r.of_shard.end() && it->first == n.at; ++it)
+		held(r.parts[it->second], it->second);
+	return false;
 }
 
-// What is heard of node x changed: for the parts of the shards it is asked for the values of (Graph::each_shard_of), and
-// the sum, if one of those is of the stage that adds it. Whether what is said of any at most is other for it
-bool Sources::heard_other(Reduce &r, const Round &a, int32_t x, const Reading &rd) const
-{
-	if (r.over)
-		return false;
-	bool other = false, adds = false;
-	const int g = graph.adding_stage(a.stage, a.round);
-	graph.each_shard_of(x, [&](int32_t q) {
-		adds = adds || layout.stage(q) == g;
-		for (auto it = std::lower_bound(r.of_shard.begin(), r.of_shard.end(), std::pair{ q, 0u }); it != r.of_shard.end() && it->first == q; ++it) {
-			Reduce::Value &v = r.parts[it->second];
-			if (!r.wants_part(it->second))
-				continue;
-			const Says was = v.most;
-			if (said_other(v, x, rd)) {
-				r.lacked[(size_t)was]--;
-				r.lacked[(size_t)v.most]++;
-				other = true;
-			}
-		}
-	});
-	return (adds && !r.sum.held && said_other(r.sum, x, rd)) || other;
-}
-
-// A sum (or a sum's slice) it lacks comes two ways: of a node that holds it, or made here of its parts. Its parts, while
-// each it lacks is held by a node that answers or is to be made soon by one (the layout's way: each of its counterpart;
-// an ask may wait at a node that is to make the part: asks kept, below), so that the parts on their way are not left
-// for the sum as the first node of the stage is past the all-reduce, and that node is not asked by every other of the
-// stage at once. While a part is only to come the sum is wanted too, lazily: asked of a node that holds it once one has
-// held it for a poll period (Asking::ask). That ask is kept whether a node holds the sum at the moment or not: the period
-// is of the parts' forecast, and a holder that falls quiet a moment, asked by many, does not begin it again. With a
-// part no node that answers holds or is to make soon (one past the step keeps no part but the handoff's) and the sum
-// held: the sum alone, of a node known to hold it. The sum that has begun to come stays while it is held there. With a
-// part neither held nor to be made by a node known, and no node known to hold the sum: the parts, and the sum too,
-// asked of its candidates in turn: one of them may hold it
-Reduce::Way Sources::way(const Owner &o, const Reduce &r) const
-{
-	using Way = Reduce::Way;
-	if (r.over || r.sum.held)
-		return Way::none;
-	const auto [nothing, later, soon, held] = r.lacked;
-	if (r.sum.most == Says::holds && (nothing + later > 0 || o.in.coming.count(r.sum.name)))
-		return Way::sum;
-	// a part neither held nor to be made: the sum is looked for. Each part held or to come, and one only to come: both
-	// ways stay open, the parts waited for and the sum asked of who holds it once that has lasted (lazy)
-	return nothing > 0 ? Way::both : later + soon > 0 ? Way::parts_then_sum : Way::parts;
-}
-
-// what is wanted at a place of it: a part, the sum, one of the sum's other slices
+// A sum (or a sum's slice) it lacks comes two ways, both open as long as it lacks it: of a node that holds it, or made here
+// of its parts. So its parts are asked for, each of its counterpart, and the sum besides, lazily (Want::lazy): a value like
+// any other whose maker is this node, soon while each part it lacks is on its way (Asking::ask). Here, what is wanted at a
+// place of it: a part, the sum, one of the sum's other slices
 std::optional<Want> Sources::want_at(const Reduce &r, size_t place, HoldsUp up) const
 {
-	using Way = Reduce::Way;
 	if (r.over)
 		return std::nullopt;
 	const auto want = [&](const Name &n, bool lazy = false) {
@@ -403,9 +249,9 @@ std::optional<Want> Sources::want_at(const Reduce &r, size_t place, HoldsUp up) 
 		return w;
 	};
 	if (place < r.parts.size())
-		return r.way >= Way::parts && r.wants_part(place) ? std::optional(want(r.parts[place].name)) : std::nullopt;
+		return r.wants_part(place) ? std::optional(want(r.parts[place].name)) : std::nullopt;
 	if (place == r.parts.size())
-		return r.way == Way::sum || r.way >= Way::parts_then_sum ? std::optional(want(r.sum.name, r.way == Way::parts_then_sum)) : std::nullopt;
+		return r.sum.held ? std::nullopt : std::optional(want(r.sum.name, true));
 	const Reduce::Value &s = r.slices[place - r.parts.size() - 1];
 	return s.held ? std::nullopt : std::optional(want(s.name));
 }
@@ -476,6 +322,16 @@ bool Sources::holds(int32_t x, const Entry &e, const Name &n, const Reading &rd)
 	return r && graph.holds(e.self, *r, n);
 }
 
+void Sources::log_says(Far &far, int32_t x, const Reading &rd) const
+{
+	if (!layout.is_node(x) || x == id)
+		return;
+	const Entry *e = peers.ev.answering_entry(x, now);
+	const LaneRecord *r = e ? rd.held_by(peers.ev, *e, now) : nullptr;
+	const int g = r ? graph.logs_stage(e->self) : -1;
+	far.says(x, g, g >= 0 ? r->log_to.shared : NONE);
+}
+
 int32_t Sources::counterpart(const Name &n) const
 {
 	if (!here.on_shard())
@@ -490,124 +346,139 @@ bool Sources::stands_in(int32_t own, const Name &n) const
 	       graph.counterpart(n, here.shard, id, [&](int32_t x, int32_t q) { return x != id && graph.on(x, q); }) != own;
 }
 
-Asked::Known Sources::known(int32_t x, const Name &n, const Reading &rd) const
-{
-	const Entry *e = peers.ev.answering_entry(x, now);
-	Asked::Known k{ x, layout.is_node(x) ? peers.serial[(size_t)x] : 0, e != nullptr, !e && !peers.ev.quiet(x, now), false, Maker::no };
-	if (e) {
-		k.gives = holds(x, *e, n, rd);
-		k.maker = maker(x, *e, n, rd);
-	}
-	return k;
-}
-
-// The candidates in a turn, those that say they hold the value first: no node is settled on for good, nor any judged to
-// hold it not. Of those this turn is not through with (Asked::passed):
+// One of the candidates that this turn is not through with (Asked::passed): no node is settled on for good, nor any judged
+// to hold the value not.
 //
 // - the node that gives it: one that holds it by its own word or by a piece that came of it (Asked::from), if it is the
-//   one asked, so that a value comes of one node while that one gives; one whose record says it holds it (holds), a
-//   fact, of several as Evidence::classified has it (the one asked last, the asker's counterpart, by the asker's
-//   place; and for what no step waits for, wanted several at once, the one that is asked for the least of those now, of
-//   as many nodes at once as the link down takes links up: each gives one after another, and none has its link up idle
-//   while another has more to give); that node of its word, though not asked last. A word or a piece is a fact of the
-//   life it came in, and of a node that answers. No node that is only to make the value is among them, whatever it says:
-//   what a node will do is no reason to ask it before one that has the value, nor in place of looking for one;
-// - else the node an ask is left with (to_make), where asks are kept;
+//   one asked, so that a value comes of one node while that one gives; one whose record says it holds it, a fact: the
+//   one asked last, else the asker's counterpart, else another (giver); else that node of its word;
+// - else the node an ask is left with (left_with), where asks are kept;
 // - else the next of them all, by its name: one of them may hold it and its record not say so. One that does not answer
 //   is passed over until an ask of it is due (Evidence::next_in_turn).
 //
 // None: the turn is over, and begins again (Asking::ask)
-Whom Sources::pick(const Want &w, const Asked &a, const std::vector<Asked::Known> &known, const Reading &rd, uint32_t turn) const
+Whom Sources::whom(const Want &w, Asked &a, const Reading &rd, uint32_t turn, const Far *far) const
 {
-	const bool word = a.from >= 0 && a.from != id && !a.is_passed(a.from) && peers.ev.answering_entry(a.from, now) && peers.ev.life_heard(a.from) == a.from_life;
-	if (word && a.from == a.to)
-		return Whom{ a.from, true };
-	Choice givers(a.to, a.own), makers(a.to, a.own);
-	NextInTurn next(a.to, w.hint, turn, known.size());
-	for (const Asked::Known &k : known) {
-		const bool in_turn = !a.is_passed(k.x);
-		if (in_turn) {
-			if (k.answers)
-				givers.add(k.x, k.gives);
-			if (switches.asks_kept)
-				makers.add(k.x, (int)to_make(k, a, rd));
-		}
-		next.add(k.x, in_turn && (k.answers || k.silent || peers.ev.ask_due(k.x, now)));
-	}
-	std::map<int32_t, int> gives;	// what no step waits for: how many of those each node is asked for now
-	if (w.of != Class::step)
-		for (const Fetch *f : asks)
-			for (const auto &[x, n] : f->in_bulk())
-				gives[x] += n;
-	const bool enough = gives.size() >= (size_t)terms.link.givers_at_once();	// (none else is asked beside them, if one of them has it)
-	const auto take = [&](const Choice &c) {
-		return w.of == Class::step ? c.take(turn) : c.take(turn, [&](int32_t x) {
-			const auto g = gives.find(x);
-			return g != gives.end() ? g->second : enough ? INT_MAX : 0;
-		});
-	};
-	if (const int32_t x = take(givers).node; x >= 0)
-		return Whom{ x, true };
-	if (word)
-		return Whom{ a.from, true };
-	if (const Classified c = take(makers); c.node >= 0)
-		return Whom{ c.node, false, (Maker)c.kind };
-	return Whom{ next.take() };
-}
-
-Whom Sources::whom_anew(const Want &w, Asked &a, const Reading &rd, uint32_t turn) const
-{
-	a.own = w.peer ? -1 : counterpart(w.name);	// (a log's value any node of the stage holds alike: no counterpart)
-	a.stands_in = stands_in(a.own, w.name);
-	a.peer = w.peer;
-	a.xs = candidates(w, rd);
-	std::vector<Asked::Known> of;
-	for (int32_t x : a.xs)
-		of.push_back(known(x, w.name, rd));
-	return pick(w, a, of, rd, turn);
-}
-
-// What each candidate is to the name is kept with its ask (Asked::Known) where its candidates are the layout's and the
-// graph's alone: a step's values and the tables' rows, of a lane, with no node named as likely to hold it. (A
-// request's and a token's are also who said so, or a requester heard of: made each time)
-Whom Sources::whom(const Want &w, Asked &a, const Reading &rd, uint32_t turn, uint64_t asked_serial) const
-{
-	if (w.said) {
-		a.xs = { w.hint };
+	if (w.said) {	// (of the node that says it has it, and of no other)
 		a.own = -1;
 		a.stands_in = false;
 		const bool there = !a.is_passed(w.hint) && peers.ev.answering_entry(w.hint, now);
 		return Whom{ there ? w.hint : -1, there };
 	}
-	const Kind kind = w.name.kind;
-	if (!rd.told || w.hint >= 0 || !(kind == Kind::handed || kind == Kind::part || kind == Kind::sum || kind == Kind::rows)) {
-		a.known.clear();
-		a.known_by = 0;
-		return whom_anew(w, a, rd, turn);
-	}
-	// (its counterpart is of who is taken as absent now, which no count kept here tells: worked out each time)
-	a.own = w.peer ? -1 : counterpart(w.name);
+	a.own = w.peer ? -1 : counterpart(w.name);	// (a log's value any node of the stage holds alike: no counterpart)
 	a.stands_in = stands_in(a.own, w.name);
-	if (a.known_by != asked_serial || a.peer != w.peer) {
-		a.known_by = asked_serial;
-		a.peer = w.peer;
-		a.xs = candidates(w, rd);
-		a.known.clear();
-		for (int32_t x : a.xs)
-			a.known.push_back(known(x, w.name, rd));
-	} else
-		for (Asked::Known &k : a.known)
-			if (k.serial != peers.serial[(size_t)k.x])
-				k = known(k.x, w.name, rd);
-	const Whom d = pick(w, a, a.known, rd, turn);
-	if (verify) {
-		Asked b = a;
-		if (whom_anew(w, b, rd, turn) != d || b.xs != a.xs || b.own != a.own || b.stands_in != a.stands_in) {
-			net.log(std::format("node {}: what it kept of the candidates of {} is other than what is heard of them", id, w.name.str()));
+	const bool word = a.from >= 0 && a.from != id && !a.is_passed(a.from) && peers.ev.answering_entry(a.from, now) && peers.ev.life_heard(a.from) == a.from_life;
+	if (word && a.from == a.to)
+		return Whom{ a.from, true };
+	const auto gives = [&](int32_t x) {
+		const Entry *e = candidate(x) && !a.is_passed(x) ? peers.ev.answering_entry(x, now) : nullptr;
+		return e && holds(x, *e, w.name, rd);
+	};
+	for (int32_t x : { a.to, a.own, giver(w, a, rd, turn, far) })
+		if (x >= 0 && gives(x))
+			return Whom{ x, true };
+	if (verify)	// none of its candidates says it holds it
+		if (const std::vector<int32_t> xs = candidates(w, rd); std::any_of(xs.begin(), xs.end(), gives)) {
+			net.log(std::format("node {}: it finds none that holds {}, and one says so", id, w.name.str()));
 			std::abort();
 		}
+	if (word)
+		return Whom{ a.from, true };
+	if (const Whom m = switches.asks_kept ? left_with(w, a, rd, turn, far) : Whom{}; m.x >= 0)
+		return m;
+	std::vector<int32_t> xs = candidates(w, rd);
+	std::erase_if(xs, [&](int32_t x) { return a.is_passed(x); });
+	return Whom{ peers.ev.next_in_turn(xs, now, turn, a.to, w.hint) };
+}
+
+// another that says it holds the value. What a stage's nodes log alike, by how far each one's log is (Far): the first on from
+// the asker's place, those whose log has just come to it before those farther, so that many askers take many of them, and the
+// farthest, whom those behind ask, are asked last. Any other value, of its candidates from the asker's place on.
+//
+// Every node whose record says it holds the value is found, whichever is taken: the logs that hold it are those of the stage
+// that makes it (a sum: that adds it) and, of what a stage hands on, of the next, which takes it; and how far each node's is
+// the order has as its record says it (log_says). A value to fill its own stage's log is taken of that stage's first
+int32_t Sources::giver(const Want &w, const Asked &a, const Reading &rd, uint32_t turn, const Far *far) const
+{
+	const Name &n = w.name;
+	const auto gives = [&](int32_t x) {
+		const Entry *e = candidate(x) && !a.is_passed(x) ? peers.ev.answering_entry(x, now) : nullptr;
+		return e && holds(x, *e, n, rd);
+	};
+	if (far && (n.kind == Kind::handed || n.kind == Kind::sum)) {	// what every node of a stage logs alike
+		const int own = here.shard >= 0 ? layout.stage(here.shard) : -1, made = n.kind == Kind::handed ? n.at : graph.adding_stage(n.at, n.round);
+		const int taken = n.kind == Kind::handed && made + 1 < layout.G ? made + 1 : -1;
+		const int first = w.peer && own == taken ? taken : made;
+		const int32_t from = (int32_t)(turn * (uint32_t)layout.P % (uint32_t)layout.N);
+		// what no step waits for: of one that is asked for none of it yet, while fewer give than are to at once; else of the
+		// one that is asked for the least
+		const std::map<int32_t, int> given = in_bulk(w);
+		std::pair<int, int32_t> least{ INT_MAX, -1 };
+		for (const auto &[x, much] : given)
+			if (gives(x))
+				least = std::min(least, { much, x });
+		if (given.size() < (size_t)terms.link.givers_at_once() || least.second < 0)
+			for (int s : { first, first == made ? taken : made })
+				if (const int32_t x = s < 0 ? -1 : far->holder(s, n.step, from, [&](int32_t y) { return !given.count(y) && gives(y); }); x >= 0)
+					return x;
+		return least.second;
 	}
-	return d;
+	Choice givers(a.to, a.own);
+	for (int32_t x : candidates(w, rd))
+		givers.add(x, gives(x));
+	return least_asked(w, givers, turn).node;
+}
+
+// What no step waits for is wanted several at once, and asked of as many nodes at once as the link down takes links up: each
+// gives one after another, and none has its link up idle while another has more to give. How many each is asked for now, of
+// all this node's owners (of what a step waits for: none is counted)
+std::map<int32_t, int> Sources::in_bulk(const Want &w) const
+{
+	std::map<int32_t, int> of;
+	if (w.of != Class::step)
+		for (const Fetch *f : asks)
+			for (const auto &[x, n] : f->in_bulk())
+				of[x] += n;
+	return of;
+}
+
+// ... of several alike the one that is asked for the least, and none beside them once they are enough, if one of them will do
+Classified Sources::least_asked(const Want &w, const Choice &c, uint32_t turn) const
+{
+	if (w.of == Class::step)
+		return c.take(turn);
+	const std::map<int32_t, int> of = in_bulk(w);
+	const bool enough = of.size() >= (size_t)terms.link.givers_at_once();
+	return c.take(turn, [&](int32_t x) {
+		const auto n = of.find(x);
+		return n != of.end() ? n->second : enough ? INT_MAX : 0;
+	});
+}
+
+// its counterpart while it is to make the value soon; else another that is to, the farthest first
+Whom Sources::left_with(const Want &w, const Asked &a, const Reading &rd, uint32_t turn, const Far *far) const
+{
+	const Name &n = w.name;
+	Whom best;
+	const auto take = [&](int32_t x) {	// (of those alike the first)
+		if (x >= 0 && candidate(x) && !a.is_passed(x))
+			if (const Maker m = to_make(x, n, a, rd); m > best.maker)
+				best = Whom{ x, false, m };
+		return best.maker == Maker::soon;
+	};
+	if (take(a.to) || take(a.own))
+		return best;
+	if (far && (n.kind == Kind::handed || n.kind == Kind::sum) && !w.peer)
+		far->nearest(graph.made_on(n).stage, n.step, [&](int32_t x) { return take(x) || best.maker == Maker::later; });
+	else {
+		Choice makers(a.to, a.own);
+		for (int32_t x : candidates(w, rd))
+			if (!a.is_passed(x))
+				makers.add(x, (int)to_make(x, n, a, rd));
+		if (const Classified c = least_asked(w, makers, turn); c.node >= 0)
+			best = Whom{ c.node, false, (Maker)c.kind };
+	}
+	return best;
 }
 
 // ---- asks kept: the node that is to make a value
@@ -619,7 +490,7 @@ Whom Sources::whom(const Want &w, Asked &a, const Reading &rd, uint32_t turn, ui
 //
 // That a node will make a value is a forecast: its record says where it stands, not that what it waits for will come.
 // So it decides nothing but where an ask waits. A node that holds the value is asked before any that is to make it
-// (pick), and while an ask waits here the asker goes on looking for a holder, as fast as without asks kept if this node is
+// (whom), and while an ask waits here the asker goes on looking for a holder, as fast as without asks kept if this node is
 // behind others of its stage (Asking::ask). Without them every ask is of a node that may hold the value now, each candidate
 // in its turn, and a request is as right and only slower.
 
@@ -658,14 +529,13 @@ Maker Sources::maker(int32_t x, const Entry &e, const Name &n, const Reading &rd
 // said before the asker began to lack the value (Asked::lacked_since) says less than it has done, never more. So the
 // asker's counterpart is taken as to make the value soon until what it said since says later: a record puts the layout's
 // node behind another only if it is no older than the want
-Maker Sources::to_make(const Asked::Known &k, const Asked &a, const Reading &rd) const
+Maker Sources::to_make(int32_t x, const Name &n, const Asked &a, const Reading &rd) const
 {
-	if (!k.answers)
-		return k.x != a.own || !k.silent ? Maker::no : a.stands_in ? Maker::unheard : Maker::soon;
-	if (k.maker == Maker::later && k.x == a.own && rd.told && switches.asked_once)
-		if (const Entry *e = peers.ev.fresh_entry(k.x, now); !e || e->echo < a.lacked_since)
-			return Maker::soon;
-	return k.maker;
+	const Entry *e = peers.ev.answering_entry(x, now);
+	if (!e)
+		return x != a.own || peers.ev.quiet(x, now) ? Maker::no : a.stands_in ? Maker::unheard : Maker::soon;
+	const Maker m = maker(x, *e, n, rd);
+	return m == Maker::later && x == a.own && rd.told && switches.asked_once && e->echo < a.lacked_since ? Maker::soon : m;
 }
 
 // The asker's counterpart by the layout is there, in this turn, and is to make the value soon, by what it said
@@ -675,8 +545,7 @@ bool Sources::own_makes_soon(const Want &w, const Asked &a, const Reading &rd) c
 {
 	if (!switches.asks_kept || a.own < 0 || !rd.told || a.is_passed(a.own))
 		return false;
-	const Asked::Known k = known(a.own, w.name, rd);
-	return k.answers && to_make(k, a, rd) == Maker::soon;
+	return peers.ev.answering_entry(a.own, now) && to_make(a.own, w.name, a, rd) == Maker::soon;
 }
 
 // A value came, or was made here: what was made with it (Graph::made_together) and is lacked still is late once an

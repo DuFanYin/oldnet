@@ -220,7 +220,6 @@ private:
 	void ask_about_itself(int32_t x);		// x asked of itself: what it says comes back (the coordinator's: its poll)
 	void meet(bool period);
 	void tell_ago(int32_t x);	// how long ago each node was alive, told to the node being met or that meets this one
-	void hear_stage();	// a poll period's: how far the nodes of its stage say their logs are put, read anew
 	Self make_self() const;
 	void speak_of(int32_t to, Datagram &d);		// the requests
 	void settle();

@@ -23,7 +23,7 @@ class Peers {
 public:
 	// told: what the node's own lane is told, as what is heard is read by it
 	Peers(int32_t id, const Layout &layout, const Terms &terms, const Timing &times, Graph &graph, const Told &told)
-		: ev(times, terms.link, layout.N), roster(id, layout, times, terms.link, graph), serial((size_t)layout.N), id(id), layout(layout), order_asked(terms.order_asked), requesters_heard(terms.requesters_heard), graph(graph), told(told),
+		: ev(times, terms.link, layout.N), roster(id, layout, times, terms.link, graph), id(id), layout(layout), order_asked(terms.order_asked), requesters_heard(terms.requesters_heard), graph(graph), told(told),
 		  again(times.ask_again(terms.link)), stride(stride_of(id, layout.N))
 	{
 	}
@@ -170,23 +170,16 @@ public:
 	}
 	// ---- what changed. The nodes of which what is heard changed since the node last settled, as they said it
 	// (Evidence::heard) or as the absences were forgotten; those that turned by time alone come with them as it settles
-	// (Evidence::turned); and the steps whose parts and sums it may hold or make otherwise (Graph::steps_other)
-	struct Changed {
-		int32_t x;
-		Steps steps = Steps::all();
-	};
-	std::vector<Changed> changed;
-	// ... taken, with those that turned by time alone; and each node's count of them goes up (serial)
-	std::vector<Changed> take_changed(uint64_t now)
+	// (Evidence::turned)
+	std::vector<int32_t> changed;
+	// ... taken, with those that turned by time alone
 	// ... taken, with those that turned by time alone, and those that are gone or gone no more since: the pairing goes
 	// by these (Graph::gone: a node not known alive for a timeout is not there, whoever heard it last)
+	std::vector<int32_t> take_changed(uint64_t now)
 	{
-		std::vector<Changed> heard = std::exchange(changed, {});
+		std::vector<int32_t> heard = std::exchange(changed, {});
 		for (int32_t x : ev.turned(now))
-			heard.push_back(Changed{ x });
-		for (const Changed &h : heard)
-			if (layout.is_node(h.x))
-				serial[(size_t)h.x]++;
+			heard.push_back(x);
 		for (int32_t x : ev.went(now))
 			if (x != id) {
 				graph.gone(x, ev.taken_gone(x));
@@ -194,7 +187,6 @@ public:
 			}
 		return heard;
 	}
-	std::vector<uint32_t> serial;	// by node: counts those changes, as the node settles (what is kept of a node's word is made anew past it)
 	uint32_t probe_turn = 0;	// its turn through the nodes of its shard, one asked about itself a poll period
 
 private:

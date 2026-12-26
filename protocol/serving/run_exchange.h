@@ -20,7 +20,7 @@ struct RunExchange final : Owner {
 	// self: what the node says of itself, as of its last settle
 	RunExchange(Lane &lane, const Peers &peers, const Self &self)
 		: Owner(Give::Most{ Give::stored_most(lane.host.terms, lane.host.times), Give::to_make_most(lane.host.layout, lane.host.terms) }, true),
-		  lane(lane), peers(peers), self(self), said_made((size_t)lane.host.layout.G, EMPTY)
+		  lane(lane), peers(peers), self(self), said_made((size_t)lane.host.layout.G, EMPTY), far_(lane.host.layout.G, lane.host.layout.N)
 	{
 	}
 	Lane &lane;
@@ -57,7 +57,7 @@ struct RunExchange final : Owner {
 	// ---- what is kept of its asks
 	// What the run wants (Sources::say_wants), its needs laid out anew when the lane's own state or the process's is other
 	// than they were laid out by (Key)
-	void say_wants(const Sources &src, const std::vector<Peers::Changed> &heard) override;
+	void say_wants(const Sources &src, const std::vector<int32_t> &heard) override;
 	uint64_t stopped_at() const override { return lane.run->kv.stopped_at; }
 	// The farthest step that is known to be made on this stage: that of the last token made (each stage made every step
 	// through it; the prompt's tokens, had from the start, say nothing); or the farthest a node of it, or of a stage after
@@ -87,22 +87,10 @@ struct RunExchange final : Owner {
 		bool operator==(const Key &) const = default;
 	};
 	std::optional<Key> key;		// what the needs are laid out by (none: not yet)
-	// Sources::log_heard, as the lane fills its log by it: read of every node of its stage once a poll period
-	// (Node::hear_stage) and as the node comes onto a shard or the lane is told of another request; between, raised by
-	// what a node of the stage is heard to say, and never lowered: at most a poll period it says more than they do,
-	// and what is asked by it of a step no node holds is asked for no longer than that
-	int32_t log_heard = NONE;
+	Far far_;			// how far each node's log of the request is, as each is heard to say it now (Sources::log_says)
+	const Far *far() const override { return &far_; }
+	int32_t log_heard = NONE;	// ... the farthest of its stage's, as the lane fills its own by it
 	Wanted wanted;
-	// what its asks' candidates are kept by, of the lane's own and the process's; and the count of its changes
-	struct AskedBy {
-		Told told;
-		int32_t shard;
-		bool role;
-		uint64_t placed;
-		bool operator==(const AskedBy &) const = default;
-	};
-	std::optional<AskedBy> asked_by;	// (Owner::asked_serial counts its changes)
-
 	// The head's part being made for others: the step, and the load epoch it was asked in. Of no KV cache (its input is
 	// named by the request and the step alone), so letting go of a KV cache leaves it; of the weights loaded then, so
 	// another load ends it with no word (the compute side answers nothing asked before a load)
