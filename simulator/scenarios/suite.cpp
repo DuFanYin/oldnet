@@ -226,6 +226,13 @@ int suite(const SimulateOptions &base)
 		  { "--requests", "2", "--every", "5", "--fault", "cut:r0@10-60" }, 0, 1, 0,
 		  "the second request into the first one's lane; then the first again, with the tokens it had: three admissions", nullptr, false, 3 },
 		// node 4 is cut off in the first request, and heard again in the third: what it kept of the first goes as it is told of
+		// Two requesters take their numbers at once: each takes number 1, and the queue has requester 22's first. Those
+		// that hear requester 23's first compute it, and go to the other as they hear of it; once that one is done, they
+		// go back to 23's, replaying what its logs hold
+		{ "u12 two requesters take the same number at once",
+		  { "--requests", "2", "--every", "0", "--n-gen", "20" }, 0,
+		  "both done; the nodes that began the second go to the first (one switch, of seven nodes), then back", nullptr, false, 0, -1, -1, -1,
+		  false, 1 },
 		// the third
 		{ "u9 a node cut off while its lane goes to the next request but one",
 		  { "--requests", "3", "--fault", "cut:4@40-125" }, 0, 1, 0, "all done, nothing left on node 4" },

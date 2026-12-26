@@ -6,7 +6,6 @@
 #             the simulation's small runs in place of its standard outputs (small: tests/sim_small.sh into
 #             runs/check/<name>/small/, each run meeting its own verdict; with <base dir>, another quick check's
 #             small/ or sim_small.sh's out dir, each output the same as the base's, byte for byte), layers, scale,
-#             specnames and numbers. No mutants, no Python's checks, no emulator's
 #             numbers and pytests. No mutants, no Python's lint, no emulator's
 #   build     build/ made again from empty: it must build with no warning
 #   ctest     the unit tests and the simulation's scenarios
@@ -15,8 +14,10 @@
 #             scenario as predicted, a run ok with no problem); with <base dir> (another check's sim/, or
 #             sim_outputs.sh's out dir), each the same as the base's, byte for byte (jobs names the binary: not compared)
 #   mutants   the checks catch a protocol broken on purpose (tests/mutations/): the simulator built with
-#             broken_protocol.patch; its coordinator lost, the oracle must say that the next request stands still;
-#             and with nothing lost, that a node is idle with all its next step takes
+#             broken_protocol.patch; the suite's two requesters of one number (u12) must not be as predicted, and the
+#             oracle must say that a request stands still; and with nothing lost, that a node is idle with all its
+#             next step takes. The protocol's unit tests built with broken_resources.patch: the test of what a link
+#             down is asked for at once, and the one of what a datagram has room for, must fail
 #   layers    each #include along the C++'s layers: the model and the protocol apart, the model's, the protocol's
 #             and the simulator's files each on those below it (tests/layers.py)
 #   scale     each use of the number of nodes in the protocol listed with when it runs, none in a message's, a
@@ -194,7 +195,7 @@ elif [ $built -ne 1 ]; then
 elif ! mutant mutant-protocol tests/mutations/broken_protocol.patch simulate; then
 	say mutants FAIL "the mutant not built ($O/mutant-protocol)"
 else
-	# the suite's cluster (simulator/scenarios/suite.cpp): node 21 leads, and shard 4 is nodes 4 and 13
+	# the suite's cluster (simulator/scenarios/suite.cpp): shard 4 is nodes 4 and 13
 	missed=
 	broken() {	# broken <name> <what the oracle must say> <options>: a run of it, which must end with that problem
 		if "$O/mutant-protocol/bin/simulate" --stages 3 --P 3 --replication 2 --spares 4 --store 3 --n-gen 40 "${@:3}" > "$O/mutant-$1.out" 2>&1 ||
@@ -202,10 +203,19 @@ else
 			missed="$missed $1"
 		fi
 	}
-	broken take-over "request 2: it stands still" --requests 2 --every 20 --fault kill:21@15 --seconds 200
+	"$O/mutant-protocol/bin/simulate" --suite --only u12 > "$O/mutant-ties.out" 2>&1
+	grep -q "1 scenarios, 1 not as predicted" "$O/mutant-ties.out" && grep -q ": it stands still" "$O/mutant-ties.out" || missed="$missed ties"
 	broken idle "a node idle with its next step's inputs"
+	if ! mutant mutant-resources tests/mutations/broken_resources.patch protocol-tests; then
+		missed="$missed resources-not-built"
+	else
+		"$O/mutant-resources/bin/protocol-tests" > "$O/mutant-resources.out" 2>&1
+		for t in node_fills_its_log_with_what_its_weights_leave_of_its_link roster_as_many_as_fit; do
+			grep -q "^FAILED $t\$" "$O/mutant-resources.out" || missed="$missed $t"
+		done
+	fi
 	if [ -z "$missed" ]; then
-		say mutants PASS "a role nobody takes over and a step not begun reported"
+		say mutants PASS "a request of a number another has too never done, a step not begun, a link down asked past its places and a datagram filled past its room, reported"
 	else
 		say mutants FAIL "not reported:$missed ($O/mutant-*.out)"
 	fi
@@ -239,11 +249,8 @@ else
 	say numbers FAIL "not built"
 fi
 
-if [ $quick -eq 0 ]; then
-uv run --group lint ruff check > "$O/ruff.out" 2>&1
-rc=$?
-by_rc ruff $rc "$O/ruff.out"
-
+# the Python's unit tests: a few seconds, and what they test (the plans' budgets, the formulas, the runs' tools)
+# changes with the C++'s numbers, so the quick check runs them too
 uv run -m unittest discover -p 'test_*.py' > "$O/pytests.out" 2>&1
 rc=$?
 if [ $rc -eq 0 ]; then
@@ -251,6 +258,11 @@ if [ $rc -eq 0 ]; then
 else
 	say pytests FAIL "exit $rc ($O/pytests.out)"
 fi
+
+if [ $quick -eq 0 ]; then
+uv run --group lint ruff check > "$O/ruff.out" 2>&1
+rc=$?
+by_rc ruff $rc "$O/ruff.out"
 
 uv run -m emulator check > "$O/emucheck.out" 2>&1
 rc=$?

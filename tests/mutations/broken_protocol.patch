@@ -1,27 +1,31 @@
 # Nodes broken on purpose, in two ways; tests/check.sh builds the simulator with both.
-# One that has heard a coordinator never takes the role over: the coordinator lost, nobody admits the next request, and
-# the oracle must say that it stands still, with no coordinator there to go by.
+# Two requests of one number are not both queued: of the two, a node queues the smaller requester's alone, and the
+# other's is computed by none. Two requesters that take the same number at once (the suite's u12): one is never done,
+# and the oracle must say that it stands still.
 # Node 4 begins no step past step 18, though it holds all the next one takes: its shard's other node goes on and the
 # request is done, and the oracle must say that a node is idle.
---- a/protocol/evidence/peers.h
-+++ b/protocol/evidence/peers.h
-@@ -99,7 +99,7 @@
- 	// nodes just before it in the order heard or absent, and unable to take the role itself
- 	bool take_over_ok(uint64_t now) const
- 	{
--		if (!listened || heard_by_others || coordinator(now) >= 0)
-+		if (!listened || heard_by_others || !coordinators.empty())	// broken: one it heard, be it absent
- 			return false;
- 		for (int32_t x : preds()) {
- 			if (ev.absent(x, now))
+--- a/protocol/serving/headers.cpp
++++ b/protocol/serving/headers.cpp
+@@ -139,6 +139,11 @@
+ void Headers::enter(Place &p)
+ {
+ 	open_.insert(p.request.requester);
++	// broken: of one number, the smaller requester's alone is queued
++	for (const RequestId &q : queue_)
++		if (q.number == p.request.number && q.requester < p.request.requester)
++			return;
++	std::erase_if(queue_, [&](const RequestId &q) { return q.number == p.request.number && q.requester > p.request.requester; });
+ 	if (p.held.in_order < p.n_gen)
+ 		queue_.insert(p.request);
+ }
 --- a/protocol/serving/run.cpp
 +++ b/protocol/serving/run.cpp
-@@ -571,7 +571,7 @@
- 	if (work.kv.step || host.res.loaded != host.res.shard || host.res.loading >= 0)
+@@ -505,7 +505,7 @@
+ 	if (kv.step || host.res.loaded != host.res.shard || host.res.loading >= 0)
  		return false;
- 	const int32_t i = work.kv.cache + 1;
--	if (i >= run->steps.L())
-+	if (i >= run->steps.L() || (host.id == 4 && i > 18))	// broken: the rest are not begun
+ 	const int32_t i = kv.cache + 1;
+-	if (i >= head()->steps.L())
++	if (i >= head()->steps.L() || (host.id == 4 && i > 18))	// broken: the rest are not begun
  		return false;
  	StepJob job;
- 	Recipe r = recipe(i);
+ 	const Recipe &r = recipe(i);
