@@ -46,18 +46,18 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	// carries its round, of half a timeout, when every node takes every ask that fits the timeout, as a cut makes them.
 	// At the most: what replacing a node takes. Waiting longer for a silent node than its replacement takes loses
 	// whatever the silence turns out to be
-	n.timeout_s.least = std::ldexp(A, n.asks_least - 1);
-	const double by_asks = n.timeout_s.least;
+	n.by_asks_s = n.by_round_s = std::ldexp(A, n.asks_least - 1);
 	for (int i = 0; i < 64; i++) {
-		const double round = asks_within(n.timeout_s.least, A) * 2 * std::max(c.N - 1, 0) * c.poll_s;
-		if (round <= n.timeout_s.least)
+		const double round = asks_within(n.by_round_s, A) * 2 * std::max(c.N - 1, 0) * c.poll_s;
+		if (round <= n.by_round_s)
 			break;
-		n.timeout_s.least = round;
+		n.by_round_s = round;
 	}
-	// ... and no node that is there is taken as gone: the oldest word of one is within the timeout by a half again
+	// ... and no node that is there is taken as gone: the oldest word of one is within the timeout by a half again, and
+	// by a silence (a poll period and 4 A: a node that heard nothing for less goes on by the words it had)
 	n.told_s = told_s(c.N, chosen.meet_s, c.trip_s);
-	const double by_round = n.timeout_s.least;
-	n.timeout_s.least = std::max(by_round, 1.5 * n.told_s);
+	n.by_told_s = n.told_s + std::max(n.told_s / 2, T + 4 * A);
+	n.timeout_s.least = std::max(n.by_round_s, n.by_told_s);
 	n.timeout_s.most = std::max(replace, n.timeout_s.least);
 	n.absent_odds = std::pow(q, asks_within(F, A));
 	n.outage_s = std::max(F - n.told_s, 0.0);
@@ -93,11 +93,12 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	// the verdict
 	if (F < n.timeout_s.least - 1e-9)
 		n.fails.push_back({ "failure_timeout_ms",
-				    n.timeout_s.least > by_round
-					    ? std::format("a timeout of {:.0f} ms is less than the {:.0f} ms that are a half more than the oldest word a node has of "
-							  "one that is there, {:.0f} ms old: a node alive is taken as gone",
-							  F * 1e3, n.timeout_s.least * 1e3, n.told_s * 1e3)
-				    : by_round > by_asks
+				    n.by_told_s > n.by_round_s
+					    ? std::format("a timeout of {:.0f} ms is less than the {:.0f} ms that leave {:.0f} ms (a half again, or as long as a node "
+							  "may hear nothing before it judges anew) above the oldest word a node has of one that is there, {:.0f} "
+							  "ms old: a node alive is taken as gone",
+							  F * 1e3, n.by_told_s * 1e3, (n.by_told_s - n.told_s) * 1e3, n.told_s * 1e3)
+				    : n.by_round_s > n.by_asks_s
 					    ? std::format("a timeout of {:.0f} ms is less than the {:.0f} ms the coordinator's device takes for its round when every "
 							  "node takes every ask: {} nodes, each asked {} times within it, {:.3f} ms of its device an ask: a node "
 							  "alive is taken as absent",
@@ -121,9 +122,9 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	return n;
 }
 
-double failure_timeout_ms(const Conditions &c, double chosen_ms, double meet_ms)
+double failure_timeout_ms(const Conditions &c, double chosen_ms, double poll_ms, double meet_ms)
 {
-	const double least = numbers(c, Chosen{ chosen_ms / 1e3, 0, meet_ms / 1e3 }).timeout_s.least * 1e3;
+	const double least = numbers(c, Chosen{ chosen_ms / 1e3, poll_ms / 1e3, meet_ms / 1e3 }).timeout_s.least * 1e3;
 	return std::max(chosen_ms, std::ceil(least - 1e-6));
 }
 

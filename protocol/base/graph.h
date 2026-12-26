@@ -175,9 +175,9 @@ public:
 	bool takes_rows(int node, const OffLayout &storage, int g) const { return layout.reads_tables(g) && !layout.holds_tables(node, storage, g); }
 
 	// Where node x is and what it holds that the layout does not tell, as it said itself (its entry in a roster,
-	// protocol/evidence/roster.h), in place of what it said before. The shard it is on (-1, or its home: on no other):
-	// a node on a shard not its home is a guest of it, on the shard's list after those whose home it is, and on its
-	// home's all the same. The shards it left and holds a request's values of: what is made on one is asked of it
+	// protocol/evidence/roster.h), in place of what it said before. The shard it is on (its home: on no other; -1: on
+	// none, it holds the coordinator's role): a node on a shard not its home is a guest of it, on the shard's list
+	// after those whose home it is, and on its home's all the same (on says which of the two it is on). The shards it left and holds a request's values of: what is made on one is asked of it
 	// after the nodes on it (candidates), for one that left a shard has no place on its list. The shards whose weights
 	// its storage holds besides those the layout has it hold: asked for them with the layout's storers, wherever it is
 	// since; it may hold the last copy. The tables below are made of the layout and of this: those of the shards it
@@ -188,7 +188,13 @@ public:
 	// value is asked of) is made anew past it, and not as an entry changes and they do not
 	uint64_t changes() const { return changes_; }
 	// the shard node x is a guest of (-1: none); and whether shard q's list (nodes_on) has it: by its home, or as a guest
-	int32_t guest_on(int32_t x) const { return layout.is_node(x) ? guest_on_[(size_t)x] : -1; }
+	int32_t guest_on(int32_t x) const { return layout.is_node(x) ? std::max(guest_on_[(size_t)x], -1) : -1; }
+	// ... and whether q is the shard it is on, by what it said: the one it is a guest of, or its home while it said
+	// neither another nor none
+	bool on(int32_t x, int32_t q) const
+	{
+		return layout.is_node(x) && q >= 0 && (guest_on_[(size_t)x] >= 0 ? guest_on_[(size_t)x] == q : guest_on_[(size_t)x] == -1 && layout.home(x) == q);
+	}
 	bool listed_on(int32_t x, int32_t q) const { return layout.is_node(x) && q >= 0 && (layout.home(x) == q || guest_on_[(size_t)x] == q); }
 	// ... and a stage's (nodes_of_stage)
 	bool listed_of(int32_t x, int g) const
@@ -233,12 +239,26 @@ public:
 	// nodes of the other shards (a slice: of the shard of its rank); a sum's slice, every node of the shard of its rank,
 	// for the stage's others. All have it soonest when no node's link up carries it twice while another's carries it to
 	// none, so each asker takes it of another: the k-th node on its shard, of the k-th node on the shard that makes it
-	// so that they come over as many links up. By the layout alone, so every asker works
-	// out the same pairing with no word between them. -1: none (a value any one node holds, or one it makes itself)
-	int32_t counterpart(const Name &n, int32_t shard, int32_t asker) const;
 	// (what a stage hands on, a token: the shard of the asker's own rank). What a storage holds is of no such node: its
 	// ranges are asked each of another of those that hold it and answer, in turn (Sources::pick, Asking::ask).
+	//
+	// The pairing is among the nodes that are there, as the asker takes them to be: there(x, q) says whether node x on
 	// the list of shard q is on it now. A node
+	// gone, moved to another shard or holding the role has no place in it, so that those left are paired one to one
+	// again, and not each with whichever it finds while another's link up carries nothing. A shard's order is its
+	// list's: those whose home it is by their ids, then its guests by theirs (the asker's place is the one that order
+	// gives it, whether its own tables list it there or not: Roster::put). Every asker that takes the same nodes to be
+	// there works out the same pairing with no word between them; where they differ a value is asked of another node
+	// than the best, and comes all the same. -1: none (a value any one node holds, or one it makes itself)
+	template <class There> int32_t counterpart(const Name &n, int32_t shard, int32_t asker, There &&there) const;
+	// ... every node on a shard's list taken to be there: the pairing the layout gives while no node said otherwise
+	int32_t counterpart(const Name &n, int32_t shard, int32_t asker) const
+	{
+		return counterpart(n, shard, asker, [](int32_t, int32_t) { return true; });
+	}
+	// the shard whose nodes make n for an asker on `shard`, each node of it alike (-1: none: a value in a storage; a sum
+	// whole, which any node of the stage that holds it gives)
+	int32_t made_for(const Name &n, int32_t shard) const;
 
 	// what a node holds by its record r (s: what it says of itself): what the log of the stage it is on holds through
 	// r.log_to (logged; its shard's parts of the handoff through the one of its two numbers, the rest through the other),
@@ -302,7 +322,7 @@ private:
 	// by shard: the nodes on it not by their home; those that left it and hold what they made there; those whose
 	// storage holds its weights besides the layout's
 	std::map<int32_t, std::set<int32_t>> guests_, left_, stored_;
-	std::vector<int32_t> guest_on_;				// by node: the shard it is a guest of (-1: none)
+	std::vector<int32_t> guest_on_;				// by node: the shard it is a guest of (-1: none, it is on its home; -2: none, it is on no shard)
 	std::vector<std::vector<int32_t>> left_of_, stored_of_;	// by node: the shards it left; those it stores besides (ascending)
 	uint64_t changes_ = 0;
 	// by shard: the nodes on it; those storing it, by the layout, on it, or besides
@@ -314,5 +334,29 @@ private:
 	const std::vector<int32_t> none_;
 	void list(int32_t q);	// shard q's tables, and its stage's, anew
 };
+
+template <class There> int32_t Graph::counterpart(const Name &n, int32_t shard, int32_t asker, There &&there) const
+{
+	const int32_t q = made_for(n, shard);
+	if (q < 0 || q == shard)
+		return -1;
+	// the asker's place among those there on its shard: a guest's after each whose home the shard is; among those
+	// whose home it is, and among the guests, by its id
+	const bool guest = layout.home(asker) != shard;
+	size_t place = 0, makers = 0;
+	for (int32_t x : nodes_on(shard))
+		if (x != asker && (layout.home(x) == shard ? guest || x < asker : guest && x < asker) && there(x, shard))
+			place++;
+	for (int32_t x : nodes_on(q))
+		if (there(x, q))
+			makers++;
+	if (makers == 0)
+		return -1;
+	place %= makers;
+	for (int32_t x : nodes_on(q))
+		if (there(x, q) && place-- == 0)
+			return x == asker ? -1 : x;	// (its home's list has it while it is on another shard)
+	return -1;
+}
 
 }	// namespace protocol

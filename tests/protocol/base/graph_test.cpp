@@ -361,6 +361,46 @@ TEST(graph_kept)
 	CHECK(kept(token_name(r1, 1)) && kept(request_name(r1)));
 }
 
+// The pairing among the nodes that are there (Graph::counterpart, as its asker takes them to be): a maker gone, the
+// askers are spread over the makers left, each maker one asker before any has two; an asker gone too, those left are one
+// to one again. A node that says it is on another shard, or on none, has no place on its home's: the lists keep it,
+// the pairing does not. Two guests of a shard come after those whose home it is, by their ids, and a guest's place is
+// the same by its own tables, which do not list it where it is. A shard's weights: of the storages that are there
+TEST(graph_counterpart_of_those_there)
+{
+	const Layout three = block_layout(3, 3, 22, 3);	// shard 3 (stage 1, rank 0): nodes 3, 12, 21; shard 0: 0, 9, 18
+	Graph g(three, terms_on(three));
+	const Name h = handed_name(r1, 0, 5);
+	std::set<int32_t> gone;
+	const auto there = [&](int32_t x, int32_t) { return !gone.count(x); };
+	const auto own = [&](int32_t asker) { return g.counterpart(h, 3, asker, there); };
+	CHECK(own(3) == 0 && own(12) == 9 && own(21) == 18);
+	gone = { 9 };
+	CHECK(own(3) == 0 && own(12) == 18 && own(21) == 0);
+	gone = { 9, 12 };
+	CHECK(own(3) == 0 && own(21) == 18);
+	gone = { 0, 9, 18 };
+	CHECK(own(3) == -1);
+	// node 9 on shard 4, node 18 on none
+	const auto on = [&](int32_t x, int32_t q) { return g.on(x, q); };
+	CHECK(g.on(9, 0) && !g.on(9, 4));
+	g.said(9, 4, {}, {});
+	CHECK(g.on(9, 4) && !g.on(9, 0) && g.on(0, 0) && g.counterpart(h, 3, 12, on) == 18 && g.counterpart(h, 3, 12) == 9);
+	g.said(18, -1, {}, {});
+	CHECK(!g.on(18, 0) && g.guest_on(18) == -1 && g.nodes_on(0) == (std::vector<int32_t>{ 0, 9, 18 }));
+	CHECK(g.counterpart(h, 3, 3, on) == 0 && g.counterpart(h, 3, 12, on) == 0 && g.counterpart(h, 3, 12) == 9);
+	g.said(18, 0, {}, {});
+	g.said(9, 0, {}, {});
+	CHECK(g.on(18, 0) && g.on(9, 0) && !g.on(9, 4) && g.counterpart(h, 3, 12, on) == 9);
+	// nodes 4 and 13, of shard 4, guests of shard 3: the fourth and the fifth on it
+	g.said(4, 3, {}, {});
+	g.said(13, 3, {}, {});
+	CHECK(g.counterpart(h, 3, 4, on) == 0 && g.counterpart(h, 3, 13, on) == 9 && g.counterpart(h, 3, 21, on) == 18);
+	Graph of_13(three, terms_on(three));	// node 13's own: it has node 4 a guest of shard 3, and itself on no list but its home's
+	of_13.said(4, 3, {}, {});
+	CHECK(of_13.counterpart(h, 3, 13, [&](int32_t x, int32_t q) { return of_13.on(x, q); }) == 9);
+}
+
 // What a node holds by its log, as its record says how far the log is put: each value the log of its stage holds of a
 // step through there, whatever its KV cache, its shard's part of the handoff through the step it says of
 // those (a log filled of its stage's has none yet), and each slice of one (cut of the whole when asked for);

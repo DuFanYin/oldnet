@@ -25,7 +25,16 @@ void Account::attach(SimulatedCluster &sim, const SimulateOptions &o)
 	sent.node = o.account_node;
 	sent.node_from = s_ns(o.account_from);
 	sent.node_to = s_ns(o.account_to);
-	sim.net.on_send = [&sent = sent, &sim = sim, &graph = sim.env.graph, group](int from, int to, const std::vector<char> &bytes) {
+	sent.where.emplace(sim.env.graph);
+	for (int32_t x = 0; x < sim.env.layout.N; x++)
+		sent.on.push_back(sim.env.layout.home(x));
+	sim.net.on_send = [&sent = sent, &sim = sim, group](int from, int to, const std::vector<char> &bytes) {
+		const auto node = [&](int32_t x) { return sim.env.layout.is_node(x) && sim.alive(x) ? sim.nodes[(size_t)x].machine.node.get() : nullptr; };
+		if (const protocol::Node *f = node(from))
+			if (const int32_t q = f->role() ? -1 : f->shard(); q != sent.on[(size_t)from]) {
+				sent.on[(size_t)from] = q;
+				sent.where->said(from, q, {}, {});
+			}
 		const size_t most = (size_t)std::max(from, to) + 1;
 		if (sent.of.size() < most)
 			sent.of.resize(most);
@@ -70,8 +79,9 @@ void Account::attach(SimulatedCluster &sim, const SimulateOptions &o)
 			return;
 		a.with_piece++;
 		const protocol::Name &n = d.piece->name;
-		const protocol::Node *t = sim.env.layout.is_node(to) ? sim.nodes[(size_t)to].machine.node.get() : nullptr;
-		const bool paired = t && !t->role() && t->shard() >= 0 && graph.counterpart(n, t->shard(), to) == from;
+		const protocol::Node *t = node(to);
+		const auto there = [&](int32_t x, int32_t q) { return node(x) && (q < 0 || sent.where->on(x, q)); };
+		const bool paired = t && !t->role() && t->shard() >= 0 && sent.where->counterpart(n, t->shard(), to, there) == from;
 		using protocol::Kind;
 		const Sent::Class c = n.kind == Kind::part ? (paired ? Sent::part_paired : Sent::part_other)
 				      : n.kind == Kind::sum ? (n.slice < 0 ? Sent::sum_whole : paired ? Sent::slice_paired : Sent::slice_other)

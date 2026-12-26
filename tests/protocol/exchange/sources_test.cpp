@@ -56,11 +56,16 @@ struct World {
 		return t;
 	}
 	// node x says, in a datagram that echoes this node's stamp `echo`: it is on shard q, its KV cache after step
-	// `cache`; and its storage holds the weights of shard `pulled` besides the layout's
-	void says(int32_t x, int32_t q, int32_t cache, uint64_t echo, uint64_t now, int32_t pulled = -1)
+	// `cache`; and its storage holds the weights of shard `pulled` besides the layout's; and node `alive` was alive just
+	// before the stamp it echoes
+	void says(int32_t x, int32_t q, int32_t cache, uint64_t echo, uint64_t now, int32_t pulled = -1, int32_t alive = -1)
 	{
 		Datagram d;
 		d.from = x;
+		if (alive >= 0) {
+			d.ago_from = alive;
+			d.ago = { 0 };
+		}
 		d.stamp = Stamp{ Life{ 1, (uint32_t)x + 5 }, now };
 		d.echo = Stamp{ peers.ev.life, echo };
 		d.self.shard = q;
@@ -154,6 +159,32 @@ TEST(sources_who_gave_a_piece_and_started_again)
 	d.self.storage = w.layout.off_layout(5, {}, {});
 	w.hear(d, 230);
 	CHECK(w.peers.ev.answering_entry(5, 240) && whom(240) == 3);
+}
+
+// A node's counterpart is of the nodes that are there (Sources::counterpart): node 1, the first of shard 1's, takes what
+// stage 0 hands on of the first of shard 0's that it does not take as gone and whose entry in the roster has it on
+// that shard. Node 0 not known alive for a timeout, while node 1 hears others: of node 2. Node 2 says it is on shard 1
+// since: of node 4, which answers
+TEST(sources_counterpart_of_those_there)
+{
+	World w(8);	// shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
+	const Name n = handed_name(w.request, 0, 3);
+	const auto own = [&](uint64_t now) {
+		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false }, now };
+		return src.counterpart(n);
+	};
+	CHECK(own(100) == 0);
+	w.says(2, 0, 3, 150, 200);
+	CHECK(own(300) == 0);	// (not gone yet)
+	for (uint64_t t = 200 + T / 8; t <= T + 200; t += T / 8)
+		w.says(2, 0, 3, t - 50, t);
+	CHECK(w.peers.ev.gone(0, T + 300) && !w.peers.ev.gone(2, T + 300) && own(T + 300) == 2);
+	w.says(4, 0, 3, T + 240, T + 290);
+	w.says(2, 1, 3, T + 250, T + 300);
+	CHECK(w.graph.on(2, 1) && own(T + 400) == 4);
+	// on no shard, it has none
+	const Sources off{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ T + 400, 1, true }, T + 400 };
+	CHECK(off.counterpart(n) == -1);
 }
 
 // A value wanted to fill its stage's log (Want::peer) is asked of the stage's nodes alone: node 1, on stage 1, takes what
@@ -322,11 +353,14 @@ TEST(sources_one_that_stands_in_is_asked_once_it_answers)
 		CHECK(whom(210) == (Whom{ 0, false, true }));
 		w.says(4, 0, cache, 160, 215);
 		CHECK(whom(220) == (Whom{ 0, false, true }));	// (the layout's own)
-		w.peers.ev.asking(0, 220);
-		const uint64_t gone = 220 + T + 100;	// (node 0 is: node 2 stands in for it)
+		// node 0 is gone, no word of it for a timeout: node 2, which node 4 tells was alive, stands in for it
+		const uint64_t gone = 220 + T + 100;
+		for (uint64_t t = 215 + T / 8; t < gone - 60; t += T / 8)
+			w.says(4, 0, cache, t - 50, t, -1, 2);
 		w.peers.ev.asking(4, gone - 60);
-		w.says(4, 0, cache, gone - 50, gone);
 		CHECK(w.peers.ev.absent(0, gone) && whom(gone) == (Whom{ 4, false, true }) && a.own == 2 && a.stands_in);
+		w.says(4, 0, cache, gone - 50, gone, -1, 2);
+		CHECK(w.peers.ev.gone(0, gone) && whom(gone) == (Whom{ 4, false, cache == 2 ? Maker::soon : Maker::later }) && a.own == 2 && a.stands_in);
 		Datagram d;	// (told of no request yet: it is to begin)
 		d.from = 2;
 		d.stamp = Stamp{ Life{ 1, 5 }, gone + 10 };

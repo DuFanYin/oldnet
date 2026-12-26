@@ -123,7 +123,7 @@ try {
 	// the failure timeout, unless set, as the conditions leave it
 	if (std::none_of(sets.begin(), sets.end(), [](const std::string &kv) { return kv.starts_with("failure_timeout_ms="); })) {
 		const planning::Budget first = planning::layout_budget(data, layout, net, set, graph_cap, dev);
-		set.failure_timeout_ms = planning::failure_timeout_ms(conditions(first), set.failure_timeout_ms, set.meet_ms);
+		set.failure_timeout_ms = planning::failure_timeout_ms(conditions(first), set.failure_timeout_ms, set.poll_ms, set.meet_ms);
 	}
 	const planning::Budget b = planning::layout_budget(data, layout, net, set, graph_cap, dev);
 	std::println("plan: {} stages of {} shards, {} nodes, each storing {} shards", G, data.P, layout.N, store);

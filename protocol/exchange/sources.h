@@ -135,7 +135,11 @@ struct Sources {
 	// a requester once heard. (One wanted to fill its stage's log: of the stage's table, whatever the name's)
 	bool of_table(const Want &w, const Reading &rd) const;
 	bool candidate(int32_t x) const { return x >= 0 && x != id && (layout.is_node(x) || peers.ev.heard_of(x)); }
-	// ... it does not answer, and is its counterpart for it takes others as absent: by the roster it would be another
+	// Its counterpart for a value (Graph::counterpart; -1: none, or it is on no shard), among the nodes that are there:
+	// each on the shard its entry in the roster says (Graph::on), but those this node takes as gone. A forecast, as
+	// the roster is no evidence: it says whom to ask first, and a node asked that does not give is passed as any other
+	int32_t counterpart(const Name &n) const;
+	// ... it does not answer, and is its counterpart for it takes others as gone: by the roster it would be another
 	bool stands_in(int32_t own, const Name &n) const;
 	// What candidate x is to a name, as it is heard now (Asked::Known): the one judgment by which it is asked (pick), and
 	// by which those that hold what a storage holds are counted (WeightsExchange::say_wants)

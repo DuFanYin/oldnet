@@ -33,8 +33,8 @@
 // comes to nothing: that is what a node says of a value it is asked for (give, ahead; Answer), and by which its asker
 // stays with it.
 //
-// It knows the pieces and their names' kinds, nothing of the requests: whom a piece is not sent to (one absent) and what
-// a datagram carries beside it are the node's (drain's absent and send).
+// It knows the pieces and their names' kinds, nothing of the requests: whom a piece is not sent to (one gone) and what
+// a datagram carries beside it are the node's (drain's gone and send).
 #pragma once
 #include <algorithm>
 #include <array>
@@ -111,10 +111,10 @@ public:
 	// The pieces that wait. Those a step waits for, as many as the link takes by the next tick (a datagram's worth
 	// ahead): the node is called again by then. Those no step waits for, when none of those waits, and then
 	// one more copy's, only as far ahead of the link as the call asked for them may come late twice over (wanted_at):
-	// what was handed to the link is not taken back, and a step's piece given next leaves behind all of it. absent(to):
+	// what was handed to the link is not taken back, and a step's piece given next leaves behind all of it. gone(to):
 	// the piece is dropped; send(to, piece, bulk): the node sends it in a datagram (sent) and gives that one's stamp (0:
 	// it carries none), bulk saying it is of those that go when none a step waits for does
-	template <class Absent, class Send> void drain(uint64_t now, uint64_t tick, Absent absent, Send send)
+	template <class Gone, class Send> void drain(uint64_t now, uint64_t tick, Gone gone, Send send)
 	{
 		for (;;) {
 			size_t c = 0;
@@ -135,7 +135,7 @@ public:
 				p = &places.at({ q.to, q.name });
 				p->waits--;
 			}
-			if (absent(q.to)) {
+			if (gone(q.to)) {
 				runs.erase({ q.to, q.name });
 				continue;
 			}

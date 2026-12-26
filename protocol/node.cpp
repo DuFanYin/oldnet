@@ -395,6 +395,8 @@ void Node::speak_of(int32_t to, Datagram &d)
 // What it lacks is asked for, owner by owner; the asks to a node go together (Asking)
 void Node::ask()
 {
+	if (verify && peers.ev.hears(now))
+			if (x != id && graph.is_gone(x) != peers.ev.gone(x, now)) {
 	const Sources src = sources();
 	Asking asking(src, sender);
 	const auto ask_of = [&](Owner &o, const std::vector<Peers::Changed> &heard) {
@@ -482,12 +484,13 @@ void Node::tell_no_more(const std::set<int32_t> &askers)
 		sender.send(x, sender.head(x, datagram_bytes));
 }
 
-// What waits for its link up leaves (Uplink::drain): but what is for a node taken as absent. A piece no step
+// What waits for its link up leaves (Uplink::drain): but what is for a node that is gone, not known alive for a timeout
+// (a requester: asked and silent that long). A piece no step
 // waits for goes alone in its datagram, with no stamp (encode_bulk); a step's with what the node tells
 void Node::drain()
 {
 	up.drain(
-		now, tick_ns(), [&](int32_t to) { return peers.ev.absent(to, now); },
+		now, tick_ns(), [&](int32_t to) { return layout.is_node(to) ? peers.ev.gone(to, now) : peers.ev.absent(to, now); },
 		[&](int32_t to, Piece &&piece, bool bulk) -> uint64_t {
 			if (bulk) {
 				sender.send_bulk(to, piece);

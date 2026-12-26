@@ -120,7 +120,6 @@ TEST(peers_leaves_on_a_lower_nodes_word)
 {
 	World w(6, 3);
 	uint64_t now = 10 * times.poll;
-	w.peers.ev.born = now;
 	// node x says it is on shard q (holding the role, or not), in its life of that incarnation, echoing a datagram of
 	// this node's of that stamp (0: none); with the column of how long ago each was alive, if any, and an entry
 	const auto says = [&](int32_t x, uint32_t incarnation, int32_t q, bool role, uint64_t echo, std::vector<uint8_t> ago = {}, std::vector<Listing> entries = {}) {
@@ -135,9 +134,15 @@ TEST(peers_leaves_on_a_lower_nodes_word)
 		bool back = false;
 		w.peers.hear(d, now, back);
 	};
+	const auto hears_for = [&](uint64_t time, const std::vector<uint8_t> &ago) {	// (node 5, a word each poll period)
+		for (const uint64_t until = now + time; now < until;) {
+			now += times.poll;
+			says(5, 1, 0, false, now, ago);
+		}
+	};
 	const auto lowest = [&] { return w.peers.mates(0, now).lowest; };
 	const auto said = [&] { return w.peers.mates(0, now).said; };
-	// the roster has them all on shard 0, and none of them was gone yet as this node began: node 0 is the lowest, and none
+	// the roster has them all on shard 0, and none of them is gone to one that heard no one yet: node 0 is the lowest, and none
 	// said a word. A node of a higher id says it is there; node 1 says it with no echo (a hint, not an answer)
 	CHECK(lowest() == 0 && said() == -1 && w.peers.mates(0, now).stored);
 	says(5, 1, 0, false, now);
@@ -149,11 +154,9 @@ TEST(peers_leaves_on_a_lower_nodes_word)
 	CHECK(said() == 1);
 	// a timeout with node 5 alone heard, which knows node 1 alive of late, and neither 0 nor 2: node 1 is the lowest there,
 	// and its word stands. The same with nobody that knows it alive: the lowest of a lower id is none
-	now += 3 * times.timeout;
-	says(5, 1, 0, false, now, { ago_unknown, 1, ago_unknown, 0, 0, 0 });
+	hears_for(3 * times.timeout, { ago_unknown, 1, ago_unknown, 0, 0, 0 });
 	CHECK(lowest() == 1 && said() == 1);
-	now += times.timeout;
-	says(5, 1, 0, false, now, { ago_unknown, ago_unknown, ago_unknown, 0, 0, 0 });
+	hears_for(times.timeout, { ago_unknown, ago_unknown, ago_unknown, 0, 0, 0 });
 	CHECK(lowest() == -1 && said() == -1 && w.peers.mates(0, now).stored);	// (nodes 4 and 5 are there, and store it)
 	// known alive again by another, it is there again, and what it said last with it
 	says(5, 1, 0, false, now, { ago_unknown, 0, ago_unknown, 0, 0, 0 });
@@ -189,7 +192,6 @@ TEST(peers_vacancy)
 {
 	World w(5, 2, 2);
 	uint64_t now = 10 * times.poll;
-	w.peers.ev.born = now;
 	const auto says = [&](std::vector<uint8_t> ago, std::vector<Listing> entries = {}) {	// (node 0)
 		Datagram d;
 		d.from = 0;
@@ -201,12 +203,16 @@ TEST(peers_vacancy)
 		bool back = false;
 		w.peers.hear(d, now, back);
 	};
+	const auto hears_for = [&](uint64_t time, const std::vector<uint8_t> &ago) {	// (a word each poll period)
+		for (const uint64_t until = now + time; now < until;) {
+			now += times.poll;
+			says(ago);
+		}
+	};
 	CHECK(w.peers.vacancy(now) == -1);
-	now += 2 * times.timeout;
-	says({ 0, ago_unknown, 0, 0, 0 });
+	hears_for(2 * times.timeout, { 0, ago_unknown, 0, 0, 0 });
 	CHECK(w.peers.vacancy(now) == -1);	// (node 3 is on shard 1 still)
-	now += 2 * times.timeout;
-	says({ 0, ago_unknown, 0, ago_unknown, 0 });
+	hears_for(2 * times.timeout, { 0, ago_unknown, 0, ago_unknown, 0 });
 	std::vector<Placed> placed(5);
 	placed[0].shard = placed[2].shard = placed[4].shard = 0;
 	CHECK((w.peers.vacancy(now) == 1) == (to_vacant_shards(w.layout, placed)[1] == 2));

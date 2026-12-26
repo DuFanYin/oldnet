@@ -13,6 +13,8 @@
 // node was alive so long before it was said (Datagram::ago), so was that node, so long before the stamp. Of all, the
 // latest. It is never later than the truth, however long a datagram was on its way: a node that stopped is known alive
 // by no one later than it was, and is gone to every one a timeout after (gone). A word with no echo says nothing of when.
+// Who hears no one judges no one: an endpoint cut off, or whose process stopped, has every other grow old at once, and
+// heard again it has word of them one after another. So a timeout is of the time since when it hears others (hears_since).
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -140,24 +142,34 @@ private:
 class Evidence {
 public:
 	// times: the timetable; nominal: the condition of a link by its profile; nodes: how many, an endpoint from there on a
-		: times(times), timeout(times.timeout), poll(times.poll), nodes(nodes), lanes(lanes), alive_((size_t)nodes), nominal(nominal)
 	// requester
 	Evidence(const Timing &times, const Link &nominal, int32_t nodes)
 		: times(times), timeout(times.timeout), poll(times.poll), silence(times.poll + times.quiet_after(nominal)), nodes(nodes),
+		  alive_((size_t)nodes), taken_gone_((size_t)nodes), nominal(nominal)
 	{
+		for (int32_t x = 0; x < nodes; x++)	// (none is gone before a timeout)
+			stays_.insert({ timeout, x });
 	}
 	const Timing times;
 	const uint64_t timeout, poll;	// (the timetable's: how long what a node said of itself stands before it is asked again)
+	// With nothing heard this long it is this endpoint that hears no one: who speaks the least often, a requester, does
+	// once a poll period, and its word is as late as an answer may be. (The oldest of the times the nodes were known alive,
+	// with nothing amiss, and this together are within the timeout: none is taken as gone before the silence is seen)
+	const uint64_t silence;
 	const int32_t nodes;
 	std::map<int32_t, Entry> seen;
 	Life life;		// this endpoint's (a requester's: none)
 	uint64_t born = 0;	// ... when it began, of its clock
+	uint64_t hears_since = 0;	// ... since when it hears others: the first word with an echo, of all or after a silence
 
 	// What a node keeps here at most, as its budget counts it (Node::held_most): of each endpoint it heard of, its entry
 	// in the map and its place among the times at which what is believed of one is looked at again (a set's: turned);
 	// of the weights its storage holds besides the layout's, a bit a shard. Of every node, and of the requesters it
-	// keeps the word of (Terms::requesters_heard), each of one request
 	static constexpr uint64_t entry_held = 216 + 8 + 48, alive_held = 8;
+	// keeps the word of (Terms::requesters_heard), each of one request. Of every node besides, when it was last known
+	// alive, whether it was taken as gone at the last look, and its place among those that were or those that were not
+	// (a set's: went)
+	static constexpr uint64_t entry_held = 216 + 8 + 2 * 48, alive_held = 8 + 1 + 48;
 	static_assert(sizeof(Entry) <= 216);
 	static uint64_t held_most(const Layout &layout, const Terms &t)
 	{
@@ -177,9 +189,51 @@ public:
 	// ---- how long ago each node was last known alive
 	// node x was alive then or later, of this endpoint's clock (0: not known)
 	uint64_t alive_at(int32_t x) const { return alive_[(size_t)x]; }
-	// it was not known alive for a timeout; one never known, since this endpoint began
-	bool gone(int32_t x, uint64_t now) const { return now - std::min(now, std::max(alive_at(x), born)) >= timeout; }
-	// the column a datagram tells: of the nodes from `from` on, as many as one has room for (own: this node, alive now)
+	// this endpoint hears others: a word with an echo came, any endpoint's, less than a silence ago
+	bool hears(uint64_t now) const { return heard_at_ != 0 && now - std::min(now, heard_at_) < silence; }
+	// it was not known alive for a timeout, all of it since this endpoint hears others; while it hears none, no node is
+	bool gone(int32_t x, uint64_t now) const { return hears(now) && now - std::min(now, std::max(alive_at(x), hears_since)) >= timeout; }
+	// Whether a node is gone turns by time alone, and back once it is known alive later than it was. What is made of it
+	// (who is paired with whom: Graph::gone) is made again for the nodes whose turn this gives, since the last call,
+	// and for no other; taken_gone: as it was then. A node not gone is looked at when its timeout would have run out by
+	// what was known of it as it was put there: known alive since, it is put on to when it runs out now. While this
+	// endpoint hears no one what it took stands, and hearing again it takes none as gone until a timeout from then
+	bool taken_gone(int32_t x) const { return taken_gone_[(size_t)x] != 0; }
+	std::vector<int32_t> went(uint64_t now)
+	{
+		std::vector<int32_t> out;
+		if (!hears(now))
+			return out;
+		const auto stays = [&](int32_t x) {
+			taken_gone_[(size_t)x] = 0;
+			stays_.insert({ std::max(alive_at(x), hears_since) + timeout, x });
+			out.push_back(x);
+		};
+		if (judged_since_ != hears_since) {	// it hears again
+			judged_since_ = hears_since;
+			for (int32_t x : std::exchange(went_, {}))
+				stays(x);
+		}
+		for (int32_t x : std::exchange(back_, {}))
+			if (taken_gone_[(size_t)x] && !gone(x, now)) {
+				went_.erase(x);
+				stays(x);
+			}
+		while (!stays_.empty() && stays_.begin()->first <= now) {
+			const int32_t x = stays_.begin()->second;
+			stays_.erase(stays_.begin());
+			if (const uint64_t at = std::max(alive_at(x), hears_since) + timeout; at > now)
+				stays_.insert({ at, x });
+			else {
+				taken_gone_[(size_t)x] = 1;
+				went_.insert(x);
+				out.push_back(x);
+			}
+		}
+		return out;
+	}
+	// the column a datagram tells: of the nodes from `from` on, as many as one has room for (own: this node, alive now).
+	// How long ago it was, whether this endpoint heard others meanwhile or not
 	std::vector<uint8_t> ago(int32_t from, int32_t own, uint64_t now) const
 	{
 		std::vector<uint8_t> out;
@@ -322,6 +376,11 @@ public:
 		const bool answered = within(e.echo, now) && time_unanswered(e, now) <= times.quiet_after(link(d.from));
 		c.life = e.theirs.t != 0 && d.stamp.life != e.theirs.life && d.stamp > e.theirs;
 		e.theirs = std::max(e.theirs, d.stamp);
+		if (d.echo.t != 0) {
+			if (!hears(now))
+				hears_since = now;
+			heard_at_ = now;
+		}
 		if (d.echo.t != 0 && node) {
 			known_alive(d.from, d.echo.t);
 			for (size_t k = 0; k < d.ago.size(); k++)
@@ -476,11 +535,23 @@ public:
 	}
 private:
 	std::vector<uint64_t> alive_;	// by node (alive_at)
+	uint64_t heard_at_ = 0;		// when a word with an echo came last (hears; 0: none did)
 	void known_alive(int32_t x, uint64_t at)
 	{
-		if (x < nodes)
-			alive_[(size_t)x] = std::max(alive_[(size_t)x], at);
+		if (x >= nodes || at <= alive_[(size_t)x])
+			return;
+		alive_[(size_t)x] = at;
+		if (taken_gone_[(size_t)x])
+			back_.push_back(x);
 	}
+	// The nodes as they were taken at the last look (went): whether gone, by node; those not gone, by when each is next
+	// looked at, and those gone; those gone that were known alive since, to be looked at; and since when this endpoint
+	// heard others then
+	std::vector<uint8_t> taken_gone_;
+	std::set<std::pair<uint64_t, int32_t>> stays_;
+	std::set<int32_t> went_;
+	std::vector<int32_t> back_;
+	uint64_t judged_since_ = 0;
 	const Link nominal;
 	std::set<int32_t> unanswered_endpoints;	// those asked by a datagram and not answered, until taken as absent
 	// when each endpoint is next looked at for time alone (Entry::turns_at), the earliest first; and the time of the

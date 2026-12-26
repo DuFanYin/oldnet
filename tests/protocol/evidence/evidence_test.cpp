@@ -484,21 +484,83 @@ TEST(evidence_change)
 	CHECK(c.life && !ev.heard(on_3(2, asked + 20), later + 20).life);
 }
 
+// Who is gone is judged by one that hears others, and by the time since it does. The timetable as it is set, a requester
+// that speaks each poll period, as late as its call may be, and no node: a timeout after its first word each node is gone,
+// and not before. With no word for ten seconds since it began, and then the first of one node's, the others are not gone:
+// a timeout after. A silence as long as Evidence::silence, by a cut or a stop, takes back who was gone, and it begins
+// anew; a shorter one changes nothing. A word with no echo is none
+TEST(evidence_gone_of_the_time_it_hears)
+{
+	const Timing set;
+	const Link l;
+	const uint64_t start = ms_ns(5000), every = set.poll + set.tick;
+	const auto fresh = [&] {
 		Evidence ev(set, l, 10);
+		ev.born = start;
+		return ev;
+	};
+	const auto gone = [](const Evidence &ev, uint64_t now) {	// how many of the ten
+		int n = 0;
+		for (int32_t x = 0; x < 10; x++)
+			n += ev.gone(x, now);
+		return n;
+	};
+	Evidence alone = fresh();
+	const uint64_t first = start + ms_ns(30);
+	uint64_t last = first;
+	for (uint64_t t = first; t < first + set.timeout; t += every) {
+		CHECK(gone(alone, t) == 0);
+		alone.heard(from(10, t, t - 1, 0), last = t);
+	}
+	CHECK(gone(alone, first + set.timeout - 1) == 0 && gone(alone, first + set.timeout) == 10);
+	// it falls silent: as they were judged until the silence is seen, then none is gone; nor by a word with no echo
+	const uint64_t silent = last + alone.silence;
+	CHECK(gone(alone, silent - 1) == 10 && gone(alone, silent) == 0 && gone(alone, silent + 9 * set.timeout) == 0);
+	alone.heard(from(3, silent, 0, 0), silent + 1);
+	CHECK(gone(alone, silent + 1) == 0);
+
+	Evidence late = fresh();
+	const uint64_t heard = start + ms_ns(10000);
+	CHECK(gone(late, heard) == 0);
+	for (uint64_t t = heard; t <= heard + set.timeout; t += set.meet) {
+		late.heard(from(1, t, t - 1, 0), t);
+		CHECK(gone(late, t) == (t < heard + set.timeout ? 0 : 9));	// (node 1 is there)
+	}
+
+	// cut off, then heard again: longer than a silence, they are gone a timeout after it hears again; shorter, a timeout
+	// after they were known alive
+	for (const uint64_t cut : { late.silence, late.silence - 1 }) {
+		Evidence ev = fresh();
+		for (int32_t x = 0; x < 10; x++)
+			ev.heard(from(x, first, first, 0), first);
+		const uint64_t again = first + cut, since = cut == ev.silence ? again : first;
+		uint64_t t = again;
+		for (; t < since + set.timeout; t += set.meet) {
+			ev.heard(from(1, t, t, 0), t);
+			CHECK(gone(ev, t) == 0);
+		}
+		ev.heard(from(1, t, t, 0), t);
+		CHECK(gone(ev, since + set.timeout) == 9);
+	}
+}
+
 // How long ago each node was alive: by its own word, as late as the stamp of this node's it echoes; by another's, so much
 // before the stamp that one echoes; of all, the latest. Rounded up, never down; a word with no echo, and one that says it
-// does not know, change nothing. Gone a timeout after; never known, a timeout after this node began
+// does not know, change nothing. Gone a timeout after, while this node hears others
 TEST(evidence_alive)
 {
 	Evidence ev(times, link, 10);
 	const uint64_t U = ago_unit;
 	const uint64_t S = 1000 * U;
-	ev.born = S;
-	CHECK(ev.alive_at(5) == 0 && !ev.gone(5, S + T - 1) && ev.gone(5, S + T));
-	ev.heard(from(5, 100, 0, 3), any_time);
+	ev.heard(from(10, 1, S, 0), S);		// (a requester: it hears others since then)
+	ev.heard(from(5, 100, 0, 3), S + 8);
 	CHECK(ev.alive_at(5) == 0);
-	ev.heard(from(5, 101, S + 7, 3), any_time);
-	CHECK(ev.alive_at(5) == S + 7 && !ev.gone(5, S + 7 + T - 1) && ev.gone(5, S + 7 + T));
+	ev.heard(from(5, 101, S + 7, 3), S + 8);
+	CHECK(ev.alive_at(5) == S + 7);
+	Evidence hearing = ev;
+	for (uint64_t t = S + P; t <= S + T; t += P)
+		hearing.heard(from(10, t, t, 0), t);
+	CHECK(!hearing.gone(5, S + 7 + T - 1) && hearing.gone(5, S + 7 + T));
 	// node 6 tells of nodes 4 to 8, a word that echoes S + 9: node 5's is older than its own, node 7's is known, and node
 	// 8's not
 	Datagram d = from(6, 50, S + 9, 0);

@@ -31,7 +31,8 @@ Settings wanted(const SimulateOptions &o)
 	if (!o.given.count("set down_mbit"))
 		set.down_mbit = derived.down_mbit;
 	if (!o.given.count("set failure_timeout_ms"))
-		set.failure_timeout_ms = planning::failure_timeout_ms(conditions_of(o, layout_of(o), set), set.failure_timeout_ms, set.meet_ms);
+		set.failure_timeout_ms =
+			planning::failure_timeout_ms(conditions_of(o, layout_of(o), set), set.failure_timeout_ms, set.poll_ms, set.meet_ms);
 	return set;
 }
 

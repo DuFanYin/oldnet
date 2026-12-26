@@ -120,7 +120,8 @@ bool Graph::said(int32_t x, int32_t shard, const std::vector<int32_t> &left, con
 	if (!layout.is_node(x))
 		return false;
 	std::set<int32_t> other;	// the shards whose lists are other for it
-	const int32_t to = shard >= 0 && shard < layout.S && shard != layout.home(x) ? shard : -1, was = guest_on_[(size_t)x];
+	// (-2: on no shard. Its home's list has it all the same, as it has one that is a guest of another)
+	const int32_t to = shard < 0 ? -2 : shard < layout.S && shard != layout.home(x) ? shard : -1, was = guest_on_[(size_t)x];
 	// x is among the nodes `by` has of shard q, or is no more
 	const auto put = [&](std::map<int32_t, std::set<int32_t>> &by, int32_t q, bool in) {
 		if (in)
@@ -249,25 +250,12 @@ MadeOn Graph::made_on(const Name &n) const
 	}
 }
 
-int32_t Graph::counterpart(const Name &n, int32_t shard, int32_t asker) const
+int32_t Graph::made_for(const Name &n, int32_t shard) const
 {
-	if (in_storage(n)) {	// range by range, the nodes its candidates are, from the asker's own place among all
-		const Candidates xs = candidates(n);
-		for (size_t k = 0; k < xs.size(); k++)
-			if (const int32_t x = xs[((size_t)asker + (size_t)n.step + k) % xs.size()]; x != asker)
-				return x;
-		return -1;
-	}
 	const MadeOn m = made_on(n);
-	if (m.stage < 0 || (n.kind == Kind::sum && n.slice < 0))	// a sum whole: of any node of the stage that holds it
+	if (in_storage(n) || m.stage < 0 || (n.kind == Kind::sum && n.slice < 0))
 		return -1;
-	// the shard whose nodes make it for this asker
-	const int32_t q = m.shard >= 0 ? m.shard : m.stage * layout.P + (m.rank >= 0 ? m.rank : layout.rank(shard));
-	if (q == shard)
-		return -1;
-	const std::vector<int32_t> &askers = nodes_on(shard), &makers = nodes_on(q);
-	const int32_t x = makers.empty() ? -1 : makers[(size_t)(std::find(askers.begin(), askers.end(), asker) - askers.begin()) % makers.size()];
-	return x == asker ? -1 : x;	// (its home's list has it while it is on another shard)
+	return m.shard >= 0 ? m.shard : m.stage * layout.P + (m.rank >= 0 ? m.rank : layout.rank(shard));
 }
 
 bool Graph::of_layout(const Name &n) const

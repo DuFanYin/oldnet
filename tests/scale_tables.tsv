@@ -9,4 +9,7 @@ protocol/base/graph.h	stored_of_	every node: the shards its storage holds beside
 protocol/base/graph.h	asked_of_stage(g)	a stage's nodes, and those that left it and hold what they made there
 protocol/base/graph.h	candidates(n)	the nodes a value is asked of: a shard's, a stage's or two stages', those that left and hold what they made there, those whose storage holds it
 protocol/exchange/sources.h	candidates(w, rd)	the nodes a want is asked of, as the node has them now: the graph's, and those that said they have its request
+protocol/evidence/evidence.h	stays_	every node not taken as gone, by when it is next looked at
+protocol/evidence/evidence.h	went_	the nodes taken as gone
+protocol/evidence/evidence.h	back_	the nodes taken as gone that were known alive since, to be looked at
 protocol/exchange/fetch.h	known	what each of an ask's candidates is to the name, as it was heard when that was made

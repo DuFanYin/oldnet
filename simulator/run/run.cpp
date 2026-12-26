@@ -75,8 +75,8 @@ struct Whereabouts {
 	}
 };
 
-// --ages: how long ago each node that runs knew each other node alive (Evidence::alive_at, of its own clock), looked at
-// ten times a second.
+// --ages: how long ago each node that runs knew each other node alive (Evidence::alive_at, of its own clock; at most as
+// long as it hears others: Evidence::hears_since), looked at ten times a second.
 // Of every pair of nodes that run and are not cut off: the oldest, the median and what one pair in a thousand is past,
 // the most of each second; and how many of the pairs take the other as gone, at the most. Of those that do not run: how
 // many pairs do not take the other as gone yet
@@ -115,7 +115,7 @@ struct Ages {
 					s.unnoticed += !gone;
 					continue;
 				}
-				const uint64_t age = clock - std::min(clock, std::max(ev.alive_at(y), ev.born));
+				const uint64_t age = clock - std::min(clock, std::max({ ev.alive_at(y), ev.born, ev.hears_since }));
 				s.oldest = std::max(s.oldest, age);
 				s.mistaken += gone;
 				by[std::min<size_t>(age / bucket, by.size() - 1)]++;

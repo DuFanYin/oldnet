@@ -178,6 +178,8 @@ public:
 	std::vector<Changed> changed;
 	// ... taken, with those that turned by time alone; and each node's count of them goes up (serial)
 	std::vector<Changed> take_changed(uint64_t now)
+	// ... taken, with those that turned by time alone, and those that are gone or gone no more since: the pairing goes
+	// by these (Graph::gone: a node not known alive for a timeout is not there, whoever heard it last)
 	{
 		std::vector<Changed> heard = std::exchange(changed, {});
 		for (int32_t x : ev.turned(now))
@@ -185,6 +187,11 @@ public:
 		for (const Changed &h : heard)
 			if (layout.is_node(h.x))
 				serial[(size_t)h.x]++;
+		for (int32_t x : ev.went(now))
+			if (x != id) {
+				graph.gone(x, ev.taken_gone(x));
+				heard.push_back(x);
+			}
 		return heard;
 	}
 	std::vector<uint32_t> serial;	// by node: counts those changes, as the node settles (what is kept of a node's word is made anew past it)

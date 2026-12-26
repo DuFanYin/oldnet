@@ -457,6 +457,7 @@ bool Sources::of_table(const Want &w, const Reading &rd) const
 // shard; off a shard, its id. The askers whose counterpart does not give (it is absent, or makes the value no more) are
 // spread by it over the nodes that do (by their ids they would not be: a shard's nodes' ids are alike modulo the
 // shards)
+// askers whose counterpart does not give (it is gone, or makes the value no more) are spread by it over the nodes that
 uint32_t Sources::place() const
 {
 	if (here.shard < 0)
@@ -475,6 +476,11 @@ bool Sources::holds(int32_t x, const Entry &e, const Name &n, const Reading &rd)
 	return r && graph.holds(e.self, *r, n);
 }
 
+int32_t Sources::counterpart(const Name &n) const
+{
+	if (!here.on_shard())
+		return -1;
+	// (itself: on the shard it is on, whatever its own tables list it on)
 	return graph.counterpart(n, here.shard, id, [&](int32_t x, int32_t q) { return x != id && graph.on(x, q) && !peers.ev.absent(x, now); });
 }
 
@@ -548,9 +554,10 @@ Whom Sources::pick(const Want &w, const Asked &a, const std::vector<Asked::Known
 		return Whom{ x, false, true };
 	return Whom{ next.take(), false, false };
 	if (const Classified c = take(makers); c.node >= 0)
+}
+
 Whom Sources::whom_anew(const Want &w, Asked &a, const Reading &rd, uint32_t turn) const
 {
-	a.own = here.on_shard() ? graph.counterpart(w.name, here.shard, id) : -1;
 	a.own = w.peer ? -1 : counterpart(w.name);	// (a log's value any node of the stage holds alike: no counterpart)
 	a.stands_in = stands_in(a.own, w.name);
 	a.peer = w.peer;
@@ -579,12 +586,12 @@ Whom Sources::whom(const Want &w, Asked &a, const Reading &rd, uint32_t turn, ui
 		a.known_by = 0;
 		return whom_anew(w, a, rd, turn);
 	}
+	// (its counterpart is of who is taken as absent now, which no count kept here tells: worked out each time)
 	a.own = w.peer ? -1 : counterpart(w.name);
 	a.stands_in = stands_in(a.own, w.name);
 	if (a.known_by != asked_serial || a.peer != w.peer) {
 		a.known_by = asked_serial;
 		a.peer = w.peer;
-		a.own = here.on_shard() ? graph.counterpart(w.name, here.shard, id) : -1;
 		a.xs = candidates(w, rd);
 		a.known.clear();
 		for (int32_t x : a.xs)
@@ -641,7 +648,7 @@ Maker Sources::maker(int32_t x, const Entry &e, const Name &n, const Reading &rd
 // nothing of the lane is by the layout about to make it, until it says otherwise, so that a request's first value is
 // asked of it and which other nodes the asker happens to have heard does not take it from the node the layout gives it.
 //
-// One that stands in for a node taken as absent and has not answered (Asked::stands_in) is by the roster alone, which
+// One that stands in for a node taken as gone and has not answered (Asked::stands_in) is by the roster alone, which
 // is no evidence: of many nodes gone at once the roster says for long that they are where they were. So one that answers
 // and is to make the value is asked before it, and it is asked whether it is there (Asking::ask), so that the next value
 // goes to it once it is; with no other to ask it is asked for the value itself. The layout's own that has not answered

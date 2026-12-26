@@ -23,10 +23,11 @@ inline uint64_t s_ns(double s) { return (uint64_t)(s * 1e9); }
 // nodes, five shards stored; a trip of 24 ms, 20 Mbit/s up, a datagram in a thousand lost; a shard loaded in 5.3 s.
 // A group in other conditions sets its own (its plan's set lines).
 namespace chosen {
-// The failure timeout. From a half more than the oldest word a node has of one that is there (2.9 s at 321 nodes, 3.6 s
-// at 1601), to 5.3 s, what a node's replacement takes. 4 s: with it a node cut off or stopped for 2.1 s, 1.6 s at 1601
-// nodes, is taken as gone by none. A layout whose least is above it goes by that least where it sets none
-// (planning::failure_timeout_ms): the least is a premise of the rules, the most only a cost
+// The failure timeout. From the oldest word a node has of one that is there and a half again, or as long as it may hear
+// nothing before it judges anew (3.2 s at 321 nodes, 3.7 s at 1601), to 5.3 s, what a node's replacement takes. 4 s:
+// with it a node cut off or stopped for 2.1 s, 1.6 s at 1601 nodes, is taken as gone by none. A layout whose least is
+// above it goes by that least where it sets none (planning::failure_timeout_ms): the least is a premise of the rules,
+// the most only a cost
 inline constexpr double failure_timeout_ms = 4000;
 // The poll period. From 73 ms, what an answer takes, to a quarter of the timeout, with which an ask kept is said again
 // three times before it goes. The most: the least work, and the three times are the margin against loss
