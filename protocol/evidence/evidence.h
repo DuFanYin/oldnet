@@ -30,6 +30,8 @@ struct Entry {
 	uint64_t asked = 0;	// the stamp of the earliest ask of it not answered (0: none)
 	uint64_t last_ask = 0;	// ... of the latest ask of it (0: never asked)
 	uint32_t asks_since = 0;	// asks after `asked`: the next comes twice as long after as the one before
+	int32_t turn = -1;	// the requester it spoke of in its turn last (Datagram::requests; -1: of none yet)
+	int32_t spoke = -1;	// ... and this node to it
 	uint64_t echo = 0;	// the latest of this node's stamps it echoed, its clock in its life (0: none)
 	Stamp stamp;		// ... its own stamp in that datagram
 	Stamp theirs;		// its latest stamp heard: echoed back to it
@@ -155,8 +157,8 @@ public:
 	// in the map and its place among the times at which what is believed of one is looked at again (a set's: turned);
 	// of the weights its storage holds besides the layout's, a bit a shard. Of every node, and of the requesters it
 	// keeps the word of (Terms::requesters_heard), each of one request
-	static constexpr uint64_t entry_held = 208 + 8 + 48, alive_held = 8;
-	static_assert(sizeof(Entry) <= 208);
+	static constexpr uint64_t entry_held = 216 + 8 + 48, alive_held = 8;
+	static_assert(sizeof(Entry) <= 216);
 	static uint64_t held_most(const Layout &layout, const Terms &t)
 	{
 		const uint64_t weights = ((uint64_t)layout.S + 7) / 8;
@@ -210,12 +212,12 @@ public:
 	const Entry *fresh_entry(int32_t x, uint64_t now) const { return fresh(x, now) ? &seen.at(x) : nullptr; }
 	// ... and it answers: one a value is asked of by what it said
 	const Entry *answering_entry(int32_t x, uint64_t now) const { return fresh(x, now) && !quiet(x, now) ? &seen.at(x) : nullptr; }
-	// node x's record of the request admitted as `a` (at_start: what it said is of another admission, so it is not told
-	// of this one yet; none: it said nothing fresh)
-	const LaneRecord *fresh_record(int32_t x, const Admission &a, uint64_t now) const
+	// node x's record of request r (at_start: what it said is of another, so it is not told of this one yet; none: it said
+	// nothing fresh)
+	const LaneRecord *fresh_record(int32_t x, const RequestId &r, uint64_t now) const
 	{
 		const Entry *e = fresh_entry(x, now);
-		return !e ? nullptr : e->said.told.admission == a ? &e->said.rec : &at_start;
+		return !e ? nullptr : e->said.told.request() == r ? &e->said.rec : &at_start;
 	}
 	// the life node x was last heard in: what it said or gave in one before says nothing of what it has in this one
 	Life life_heard(int32_t x) const
@@ -348,6 +350,8 @@ public:
 			e.stamp = d.stamp;
 			e.self = d.self;
 			e.said = d.section;
+			if (!d.requests.empty())
+				e.turn = d.requests.front().request.requester;
 			c.stands = d.echo.t != 0;
 		}
 		c.answers = answered != (within(e.echo, now) && time_unanswered(e, now) <= times.quiet_after(link(d.from)));

@@ -74,6 +74,8 @@ struct Store : NodeStorage {
 	std::vector<LogId> logs_dropped;
 	std::vector<Name> headed, header_reads;			// ... to its headers, and read; the headers dropped
 	std::vector<RequestId> headers_dropped;
+	std::vector<RequestMark> marked;			// the requests' marks put
+	void mark_put(const RequestMark &m) override { marked.push_back(m); }
 	void log_put(const LogId &id, const Name &n, std::shared_ptr<const std::vector<char>>) override
 	{
 		if (of_header(id))
@@ -216,10 +218,12 @@ struct OneNode {
 	{
 		for (; headers_written < storage.headed.size(); headers_written++)
 			node.input(t, Stored::log_written(header_log(storage.headed[headers_written].request), storage.headed[headers_written]));
+		for (; marks_written < storage.marked.size(); marks_written++)
+			node.input(t, Stored::mark_written(storage.marked[marks_written]));
 		for (; written < storage.logged.size(); written++)
 			node.input(t, Stored::log_written(storage.logged[written].first, storage.logged[written].second));
 	}
-	size_t written = 0, headers_written = 0;
+	size_t written = 0, headers_written = 0, marks_written = 0;
 	// the storage gives what it has of the header of the request the lane is told of again: the request itself, a token
 	void header_read(const RequestId &r, const std::vector<char> &request, int32_t token)
 	{
@@ -2380,6 +2384,67 @@ TEST(node_keeps_a_steps_values_in_its_log)
 	CHECK(p.node.roster().entry(6) && p.node.roster().entry(6)->left == (std::vector<int32_t>{ 3, 4 }));
 }
 
+// A node speaks of three requests at most, each once: whoever it speaks to hears each time of the one it computes, and of
+// the others in turn, those before the next; and what became of the one the other computes, or spoke of last. What is new
+// comes first. It speaks of none where it gives a piece, and to a requester of its own alone
+TEST(node_speaks_of_three_requests)
+{
+	const RequestId a{ 100, 3 }, b{ 101, 1 }, c{ 102, 5 }, e{ 103, 9 };
+	OneNode o(block_layout(2, 1, 5, 1), 1, {}, false, { StoredLog{ { a, 1 }, {} }, StoredLog{ { b, 1 }, {} }, StoredLog{ { c, 1 }, {} } });
+	const RequestId mine = o.node.told().request();
+	CHECK(o.node.told().live() && (mine == a || mine == b || mine == c));
+	Datagram d;
+	d.asking = true;
+	const auto answer = [&](int from) {
+		d.from = from;
+		d.stamp = Stamp{ Life{ 1, (uint32_t)from + 10 }, o.t += 1000000 };
+		d.echo = Stamp{ o.node.evidence().life, o.t - 1 };
+		o.net.sent.clear();
+		o.node.input(o.t, Arrived{ from, encode(d, o.node.group) });
+		for (const auto &[to, x] : o.net.sent)
+			if (to == from && !x.requests.empty())
+				return x.requests;
+		return std::vector<RequestSaid>{};
+	};
+	const auto speaks = [](const std::vector<RequestSaid> &s, const RequestId &r) { return std::count_if(s.begin(), s.end(), [&](const RequestSaid &x) { return x.request == r; }); };
+	const auto of = [](const std::vector<RequestSaid> &s, const RequestId &r) {	// what it says of r's requester
+		const auto x = std::find_if(s.begin(), s.end(), [&](const RequestSaid &x) { return x.request.requester == r.requester; });
+		return x != s.end() ? *x : RequestSaid{};
+	};
+	std::set<RequestId> in_turn;
+	for (int k = 0; k < 2; k++) {
+		const std::vector<RequestSaid> s = answer(3);
+		CHECK(s.size() == 2 && speaks(s, mine) == 1 && s.front().epoch == 1 && !s.front().ended);
+		in_turn.insert(s.front().request);
+	}
+	CHECK(in_turn.size() == 2 && !in_turn.count(mine));
+	const RequestId first = *in_turn.begin();
+	CHECK(answer(2).front().request == first || answer(2).front().request == first);	// (its own turn with each)
+	// node 3 spoke last of one this node knows nothing of: none of its requests ended here; then computes one that ended here
+	d.requests = { RequestSaid{ e, 2, false, 0 } };
+	CHECK(of(answer(3), e) == (RequestSaid{ { e.requester, 0 }, 0, true, 0 }));	// (as it is written)
+	o.writes();
+	CHECK(of(answer(3), e) == (RequestSaid{ { e.requester, e.number - 1 }, 0, true, 0 }));
+	Datagram over;
+	over.from = 4;
+	over.stamp = Stamp{ Life{ 1, 14 }, o.t += 1000000 };
+	over.requests = { RequestSaid{ e, 0, true, 0 } };
+	o.node.input(o.t, Arrived{ 4, encode(over, o.node.group) });
+	o.writes();
+	d.section.told.admission = Admission{ 1, first };
+	d.requests = { RequestSaid{ e, 2, false, 0 } };
+	CHECK(speaks(answer(3), first) == 1 && speaks(answer(3), first) == 1);	// (whatever its turn is at)
+	d.section.told = {};
+	std::vector<RequestSaid> s = answer(3);
+	CHECK(s.size() == 3 && s.back() == (RequestSaid{ e, 0, true, 0 }));
+	// new: the first of what it says to each, for a poll period
+	o.node.input(o.t += o.node.times.poll, Due{});
+	CHECK(answer(2).front().request == e && answer(3).front().request == e);
+	d.requests.clear();
+	s = answer(a.requester);
+	CHECK(s.size() == 1 && s.front().request == a);
+}
+
 // The tokens a header lacks are asked of a node that says it has more of them, of that one alone and as what no step waits
 // for, so many at once. Once every token is in the storage the run is over and the request's logs go, though no one said
 // it is done; what it has it says still and gives of its storage. Node 1, on the last stage: no step of its takes a token
@@ -2403,7 +2468,8 @@ TEST(node_makes_a_header_whole)
 	const auto says = [&](int32_t tokens, std::optional<Piece> piece = {}) {
 		other.stamp = Stamp{ Life{ 1, 13 }, o.t += 1000000 };
 		other.echo = Stamp{ o.node.evidence().life, o.t - 1 };
-		other.section.rec.tokens = tokens;
+		other.requests = { RequestSaid{ a, 1, false, tokens } };
+		other.top = 1;
 		other.piece = std::move(piece);
 		o.net.sent.clear();
 		o.node.input(o.t, Arrived{ other.from, encode(other, o.node.group) });
@@ -2425,7 +2491,7 @@ TEST(node_makes_a_header_whole)
 		return piece_at(token_name(a, i), b, 0);
 	};
 	says(L - 5);
-	CHECK(asked().size() == (size_t)LogsExchange::tokens_at_once && *asked().rbegin() == LogsExchange::tokens_at_once - 1);
+	CHECK(asked().size() == (size_t)LogsExchange::names_at_once && *asked().rbegin() == LogsExchange::names_at_once - 1);
 	for (int32_t i = 0; i < L - 5; i++)
 		says(L - 5, token(i));
 	CHECK(o.node.record().tokens == L - 5 && o.node.run_no() == 1);

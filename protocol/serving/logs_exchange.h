@@ -6,13 +6,14 @@
 // slice of a part or of a sum the log holds whole is held as the whole is: asked for, the whole is read and the slice cut
 // of it (Graph::cut), so that what a record says its log holds is given by whichever name it is asked. A value that
 // could not be read is given to no one; what becomes of a storage that cannot read what its log holds is the node's to
-// say (Node::input). What a log lacks is for a lane to take. What a header lacks of a request's tokens is asked for here,
-// of a node that says it has more of them (say_wants): no step waits for it. A token a step waits for the lane asks for,
+// say (Node::input). What a log lacks is for a lane to take. What a header lacks, the request itself or tokens, is asked for
+// here, of a node that says it has it (say_wants): no step waits for it. A token a step waits for the lane asks for,
 // where it is made
 #pragma once
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <map>
 #include <vector>
 
 #include "protocol/base/graph.h"
@@ -73,27 +74,27 @@ struct LogsExchange final : Owner {
 	// cut of one is held by its pieces that wait for the link up alone: Uplink::outbox_most)
 	static uint64_t read_most(const Terms &t) { return 2 * Reads::three * (t.range_bytes + value_held); }
 
-	// The tokens a header lacks, of the node heard last that says it has more of them than this one, one after another from
-	// the first: so many at once, as one datagram asks for; but those the lane's run asks for (lane; none: there is none).
-	// heard: node x says it has the tokens of request r before step `to`. Each time it speaks: whoever was heard last may
-	// be gone, and another says what it said before
-	static constexpr int tokens_at_once = 32;
+	// What the headers lack: the request itself, then its tokens, one after another from the first, of the node heard last
+	// that says it has them, while it answers; so many at once, as one datagram asks for; but what the lane's run asks for
+	// (lane; none: there is none). heard: what node x says of a request. Each time it speaks: whoever was heard last may be
+	// gone, and another says what it said before
+	static constexpr int names_at_once = 32;
 	const Fetch *lane = nullptr;
-	void heard(int32_t x, const RequestId &r, int32_t to)
+	void heard(int32_t x, const RequestSaid &s)
 	{
-		if (!headers.ended(r) && to > headers.lacks_from(r))
-			more = More{ x, r, to };
+		if (headers.lacks(s))
+			more[s.request.requester] = More{ x, s };
 	}
 	void say_wants(const Sources &, const std::vector<Peers::Changed> &) override;
-	bool takes(const Name &n) const override { return n.kind == Kind::token && !headers.holds(n); }
+	bool takes(const Name &n) const override { return (n.kind == Kind::token || n.kind == Kind::request) && !headers.holds(n); }
 	void put(const Name &n, std::vector<char> &&bytes) override { headers.put(n, std::move(bytes)); }
 
 private:
 	struct More {
-		int32_t x = -1;		// the node that says so (-1: none yet)
-		RequestId request;
-		int32_t to = 0;		// ... the first step whose token it lacks (LaneRecord::tokens)
-	} more;
+		int32_t x = -1;		// the node that says so
+		RequestSaid said;
+	};
+	std::map<int32_t, More> more;	// by requester: who has what its header lacks
 };
 
 }	// namespace protocol

@@ -436,7 +436,7 @@ std::vector<int32_t> Sources::candidates(const Want &w, const Reading &rd) const
 	std::vector<int32_t> xs = graph.candidates(n).list();
 	if (n.kind == Kind::request && rd.told)
 		for (const auto &[x, e] : peers.ev.seen)
-			if (layout.is_node(x) && e.said.told.admission == rd.told->admission && e.said.rec.prompt)
+			if (layout.is_node(x) && e.said.told.request() == rd.told->request() && e.said.rec.prompt)
 				xs.push_back(x);
 	if (w.hint >= 0)
 		xs.push_back(w.hint);

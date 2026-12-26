@@ -400,8 +400,8 @@ TEST(evidence_of_the_lane)
 	Datagram d = from(1, 100, 50, 3);
 	d.section.told.admission = a;
 	ev.asking(1, 50);
-	CHECK(ev.heard(d, any_time) && ev.fresh_record(1, a, 100)->cache == 3 && ev.fresh_record(1, b, 100) == &at_start && !ev.fresh_record(2, a, 100));
-	CHECK(ev.fresh_record(1, a, 50 + T) && !ev.fresh_record(1, a, 51 + T));
+	CHECK(ev.heard(d, any_time) && ev.fresh_record(1, a.request, 100)->cache == 3 && ev.fresh_record(1, b.request, 100) == &at_start && !ev.fresh_record(2, a.request, 100));
+	CHECK(ev.fresh_record(1, a.request, 50 + T) && !ev.fresh_record(1, a.request, 51 + T));
 	ev.asking(2, 500);	// absent from 4501 on
 	ev.asking(1, 2900);
 	CHECK(ev.heard(from(1, 3000, 2900, 4), any_time));

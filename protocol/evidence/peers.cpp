@@ -42,7 +42,7 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back)
 	const std::optional<uint64_t> cut_off = node ? ev.refutes_absence(d, now) : std::nullopt;	// the network not cut until then
 	// what it is believed to say of the lane's request, before and after: that alone being other, the steps it matters to
 	const auto believed = [&]() -> std::optional<LaneRecord> {
-		const LaneRecord *r = node ? ev.fresh_record(d.from, told.admission, now) : nullptr;
+		const LaneRecord *r = node ? ev.fresh_record(d.from, told.request(), now) : nullptr;
 		if (!r)
 			return std::nullopt;
 		LaneRecord b;	// (what Graph::steps_other reads of it)

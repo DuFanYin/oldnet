@@ -5,6 +5,8 @@
 #include <utility>
 #include <vector>
 
+#include "protocol/exchange/sources.h"
+
 namespace protocol {
 
 Values::Bytes LogsExchange::to_give(const Name &n, Class of) const
@@ -18,17 +20,27 @@ Values::Bytes LogsExchange::to_give(const Name &n, Class of) const
 	return Values::Bytes(new const std::vector<char>(std::move(*cut)), [whole](const std::vector<char> *b) { delete b; });
 }
 
-void LogsExchange::say_wants(const Sources &, const std::vector<Peers::Changed> &)
+void LogsExchange::say_wants(const Sources &src, const std::vector<Peers::Changed> &)
 {
+	std::erase_if(more, [&](const auto &m) { return !headers.lacks(m.second.said); });
 	std::vector<Want> wants;
-	if (headers.holds(request_name(more.request)))	// (its tokens have no place before the request itself is here)
-		for (int32_t i = headers.lacks_from(more.request); i < more.to && (int)wants.size() < tokens_at_once; i++)
-			if (const Name n = token_name(more.request, i); !headers.holds(n) && !(lane && lane->asked.count(n))) {
-				Want &w = wants.emplace_back(Want{ n, more.x });
-				w.holds_up = HoldsUp::not_yet;
-				w.of = Class::bulk;
-				w.said = true;
-			}
+	for (const auto &[requester, m] : more) {
+		if (!src.peers.ev.answering_entry(m.x, src.now))	// (until another says so)
+			continue;
+		const auto want = [&](const Name &n) {
+			if (headers.holds(n) || (lane && lane->asked.count(n)))
+				return;
+			Want &w = wants.emplace_back(Want{ n, m.x });
+			w.holds_up = HoldsUp::not_yet;
+			w.of = Class::bulk;
+			w.said = true;
+		};
+		const RequestId &r = m.said.request;
+		want(request_name(r));
+		if (headers.holds(request_name(r)))	// (its tokens have no place before)
+			for (int32_t i = 0, from = headers.lacks_from(r); i < m.said.tokens - headers.tokens(r) && (int)wants.size() < names_at_once; i++)
+				want(token_name(r, from + i));
+	}
 	in.say(wants);
 }
 

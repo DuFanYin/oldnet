@@ -162,6 +162,16 @@ struct Told {
 	bool operator==(const Told &) const = default;
 };
 
+// What a node says of a requester: its latest request the node has a row of, and how many of its tokens, one after
+// another from the first, the node holds; or, ended, that its requests through this one ended
+struct RequestSaid {
+	RequestId request;
+	uint32_t epoch = 0;
+	bool ended = false;
+	int32_t tokens = 0;
+	bool operator==(const RequestSaid &) const = default;
+};
+
 // the nodes in the order of the coordinator's role, the greatest id first: the first that can holds it (TakeOver). Of a
 // shard's nodes the one of the lowest id is never spared, so the first is the likeliest of its shard to be
 inline int32_t order_of(int32_t x, int32_t N) { return N - 1 - x; }	// node x's place

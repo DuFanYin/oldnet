@@ -278,6 +278,12 @@ int32_t Headers::lacks_from(const RequestId &r) const
 	return p && p->n_gen ? p->first + p->in_order : 0;
 }
 
+bool Headers::lacks(const Said &s) const
+{
+	const Place *p = live(s.request);
+	return p && !s.ended && (!p->n_gen || s.tokens > p->in_order);
+}
+
 // ---- the request it computes, in memory
 
 void Headers::compute(const std::optional<RequestId> &r)

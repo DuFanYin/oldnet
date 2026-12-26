@@ -108,12 +108,18 @@ struct Section {
 	bool operator==(const Section &) const = default;
 };
 
+constexpr size_t requests_most = 3;	// the requests a datagram speaks of at most
+
 struct Datagram {
 	int32_t from = -1;
 	Stamp stamp;			// the sender's
 	Stamp echo;			// the receiver's the sender last heard (t 0: none)
 	Self self;			// a node's; a requester's: the coordinator it takes, and nothing else
 	Section section;
+	// The requests a node speaks of, each once, wherever it does not only give a piece (Node::speak_of): one in its turn,
+	// then the one it computes and the one the receiver does; and the greatest epoch it has seen
+	std::vector<RequestSaid> requests;
+	uint32_t top = 0;
 	uint64_t roster = 0;		// the digest of the sender's roster
 	std::vector<Listing> entries;	// entries of its roster, the latest changed first: those the receiver may lack
 	bool over = false;		// ... to a requester: its request is done, and no node there still takes it as not done
@@ -190,6 +196,8 @@ bool begins_bulk(const std::vector<char> &bytes, uint32_t group);	// begins as o
 // roster's digest, the counts; a piece's own: its name, offset, total and size); of the section (what the lane is told,
 // the record)
 constexpr size_t head_bytes = 69 + name_bytes + 12, section_bytes = 39;
+// ... of the requests it speaks of: their count, the epoch, and each
+inline size_t requests_bytes(size_t n) { return n == 0 ? 0 : 5 + 16 * n; }
 // ... of what a node tells of its storage (Self::storage), nothing of one that is as the layout has it: the shards it
 // lacks, how many bytes follow of those it holds besides, and those, a bit a shard; before them, of one that lacks
 // tables, the stages it lacks them of; and of the roster's entries it carries (their count, and each)
@@ -207,7 +215,8 @@ inline size_t listings_bytes(const std::vector<Listing> &entries)
 }
 
 // (a datagram that carries a piece carries a section whatever its size, Sender::head: beside a whole piece there is room
-// for it, of the most shards a layout has, with a storage that says the most)
-static_assert(head_bytes + section_bytes + off_layout_bytes + tables_lacked_bytes + shards_most / 8 <= header_most);
+// for it, of the most shards a layout has, with a storage that says the most; and so there is for the requests beside a
+// column of the most nodes)
+static_assert(head_bytes + section_bytes + 5 + 16 * requests_most + off_layout_bytes + tables_lacked_bytes + shards_most / 8 <= header_most);
 
 }	// namespace protocol

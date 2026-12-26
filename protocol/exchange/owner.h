@@ -40,20 +40,20 @@ struct Here {
 	bool on_shard() const { return !role && shard >= 0; }
 };
 
-// How the others' records say of an owner's values: of a run's, by what each node says of its lane, of the admission
-// this one's is told; of what is of no lane, by what a node says of itself alone, as one at a request's start
+// How the others' records say of an owner's values: of a run's, by what each node says of its lane, of the request this
+// one's is told of; of what is of no lane, by what a node says of itself alone, as one at a request's start
 struct Reading {
 	const Told *told = nullptr;	// what the lane is told (none: of no lane)
-	// a node's record that says whether it holds a value (e: what is heard of it; none: it said nothing fresh, or of another admission)
+	// a node's record that says whether it holds a value (e: what is heard of it; none: it said nothing fresh, or of another request)
 	const LaneRecord *held_by(const Evidence &ev, const Entry &e, uint64_t now) const
 	{
 		if (!told)
 			return &at_start;
-		return ev.fresh(e, now) && e.said.told.admission == told->admission ? &e.said.rec : nullptr;
+		return ev.fresh(e, now) && e.said.told.request() == told->request() ? &e.said.rec : nullptr;
 	}
-	// ... node x's, whether it is to make one (none: it said nothing fresh; one not told of the lane's admission yet
+	// ... node x's, whether it is to make one (none: it said nothing fresh; one not told of the lane's request yet
 	// works from the request's start: the ask tells it)
-	const LaneRecord *made_by(const Evidence &ev, int32_t x, uint64_t now) const { return !told ? &at_start : ev.fresh_record(x, told->admission, now); }
+	const LaneRecord *made_by(const Evidence &ev, int32_t x, uint64_t now) const { return !told ? &at_start : ev.fresh_record(x, told->request(), now); }
 };
 
 struct Sources;

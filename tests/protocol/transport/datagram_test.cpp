@@ -40,6 +40,8 @@ Datagram full()
 	r.handed = true;
 	r.tokens = 4;
 	r.prompt = true;
+	d.requests = { RequestSaid{ r1, 4, false, 12 }, RequestSaid{ { 699, 7 }, 0, true, 0 }, RequestSaid{ { 650, 2 }, 5, false, 0 } };
+	d.top = 6;
 	d.roster = 0x0123456789abcdefull;
 	d.entries = { Listing{ 640, Life{ 3, 77 }, 9, 3, {}, {} }, Listing{ 2, Life{ 0, 5 }, 0, -1, besides(5, { 12, 300 }, 1), { 299, 300 } } };
 	d.over = true;
@@ -106,6 +108,9 @@ TEST(datagram_round_trip)
 	d.ago.back() = ago_unknown;
 	CHECK(encode(d, group).size() <= datagram_bytes && decode(encode(d, group), group, back) && back == d);
 	d.ago.push_back(0);
+	CHECK(!decode(encode(d, group), group, back));
+	d.ago.pop_back();
+	d.requests.push_back(RequestSaid{ { 651, 1 }, 6, false, 0 });	// (nor is one of more requests than three)
 	CHECK(!decode(encode(d, group), group, back));
 	const Datagram f = full();
 	CHECK(header_size(f) == encode(f, group).size() + name_bytes + 12);	// room for a piece's header

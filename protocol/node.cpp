@@ -21,6 +21,7 @@ Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, Node
 	  weights(res, graph, terms, times, store), logs_exchange(logs, headers, graph, terms, times, store),
 	  host_{ id, layout, terms, switches, times, verify, graph, res, cmp, store, net, run_counter, version_counter, counts_.steps_held_back, logs, headers }, lane_(host_)
 {
+	sender.says = [this](int32_t to, Datagram &d) { speak_of(to, d); };
 }
 
 void Node::start(uint64_t t, Life life, const std::set<int> &stored, const std::set<int> &tables)
@@ -174,6 +175,7 @@ void Node::tick()
 	if (now - period_at >= times.poll) {
 		period_at = now;
 		up.forget(now, peers.ev.timeout);
+		news_ = headers.news();
 		peers.period(now);
 		if (coordinator_)
 			decide();
@@ -263,9 +265,10 @@ bool Node::hear(Datagram &&d)
 	const bool node = layout.is_node(d.from);
 	if (d.from == id || (!node && !layout.is_requester(d.from)))
 		return false;
-	if (node)
+	if (node) {
+		headers.hear(d.requests, d.top);
 		hear_told(d.section.told);
-	else
+	} else
 		hear_requester(d.section.told);
 	// what it says of itself and of its lane, and what it tells of the roster (Peers::hear); the nodes no longer taken
 	// as absent by it, a coordinator asks at once
@@ -274,7 +277,8 @@ bool Node::hear(Datagram &&d)
 		if (coordinator_)
 			coordinator_->poll_now.insert(x);
 	if (node)
-		logs_exchange.heard(d.from, d.section.told.request(), d.section.rec.tokens);
+		for (const RequestSaid &s : d.requests)
+			logs_exchange.heard(d.from, s);
 	// another keeps an entry of this node of a life not earlier than its own: its storage was wiped, as by such an echo
 	// (message)
 	if (const std::optional<Life> &other = peers.roster.other_life(); other && peers.ev.outlived(*other))
@@ -348,6 +352,42 @@ Self Node::make_self() const
 	if (s.coordinator >= 0 && s.coordinator != id)
 		s.coordinator_age = peers.heard_ago(s.coordinator, now);
 	return s;
+}
+
+// The requests it speaks of to x, each once, as its storage has them (Headers::said). One in its turn: the one that is
+// new this poll period; else, to each node, the next after the one it spoke of to it last, which goes round them all. The
+// one it computes. And the one x computes: if it is this one too, or x computes none, the one x spoke of in its turn last.
+// So who speaks of a request hears what became of it, whoever that is; and what a node says takes no more bytes for more
+// requesters. To a requester, of its own
+void Node::speak_of(int32_t to, Datagram &d)
+{
+	const auto say = [&](int32_t requester) {
+		if (requester < 0 || std::any_of(d.requests.begin(), d.requests.end(), [&](const RequestSaid &s) { return s.request.requester == requester; }))
+			return false;
+		d.requests.push_back(headers.said(requester));
+		return true;
+	};
+	d.top = headers.said_top();
+	if (!layout.is_node(to)) {
+		say(to);
+		return;
+	}
+	const auto computes = [](const Told &t) { return t.live() ? t.request().requester : -1; };
+	const int32_t mine = computes(lane_.told);
+	const auto of = peers.ev.seen.find(to);
+	int32_t turn = news_;
+	if (turn < 0 || turn == mine) {
+		const int32_t last = of != peers.ev.seen.end() ? of->second.spoke : -1;
+		turn = headers.after(last);
+		if (turn == mine)
+			turn = headers.after(turn);
+		if (of != peers.ev.seen.end())
+			of->second.spoke = turn;
+	}
+	say(turn);
+	say(mine);
+	if (of != peers.ev.seen.end() && !say(computes(of->second.said.told)))
+		say(of->second.turn);
 }
 
 // ---- what it lacks and takes of others, and what others ask of it (protocol/exchange/)
@@ -453,9 +493,7 @@ void Node::drain()
 				sender.send_bulk(to, piece);
 				return 0;
 			}
-			Datagram d = sender.head(to, header_most);
-			d.piece = std::move(piece);
-			return sender.send(to, std::move(d));
+			return sender.send_piece(to, std::move(piece));
 		});
 	// what left makes room for what is next to be read for others
 	logs_exchange.read(now);

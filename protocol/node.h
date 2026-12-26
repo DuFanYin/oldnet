@@ -192,6 +192,7 @@ private:
 	uint64_t now = 0;
 	Self self_;		// what it says of itself, as of its last settle
 	Sender sender;		// what it sends: each datagram's header, its stamp, the bytes to the network
+	int32_t news_ = -1;	// the requester it speaks of to everyone this poll period (Headers::news; -1: none)
 
 	// ---- values on their way. One of a request is in the tables of the request's run, one of a shard's weights in the
 	// process's: where a value goes follows from its name, and what is of no request here has nowhere to go
@@ -221,6 +222,7 @@ private:
 	void tell_ago(int32_t x);	// how long ago each node was alive, told to the node being met or that meets this one
 	void hear_stage();	// a poll period's: how far the nodes of its stage say their logs are put, read anew
 	Self make_self() const;
+	void speak_of(int32_t to, Datagram &d);		// the requests
 	void settle();
 	bool next();			// one action taken: the process's, then the lane's
 	void tell(const Told &t);	// joined, by its headers and its lane: a run ends, and one begins

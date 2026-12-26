@@ -42,15 +42,7 @@ public:
 	Headers(const Headers &) = delete;
 	Headers &operator=(const Headers &) = delete;
 
-	// What a node says of a requester: its latest request the node has a row of, and how many of its tokens, one after
-	// another from the first, the node holds; or, ended, that its requests through this one ended
-	struct Said {
-		RequestId request;
-		uint32_t epoch = 0;
-		bool ended = false;
-		int32_t tokens = 0;
-		bool operator==(const Said &) const = default;
-	};
+	using Said = RequestSaid;
 
 	// ---- what it is made of
 	// as the process starts, the logs found (Logs::found): what the storage holds; what of it is of no header goes
@@ -74,6 +66,7 @@ public:
 	bool computed(const RequestId &r) const { return live(r) && computed_.count(r.requester) > 0; }	// not ended, every token written
 	int32_t tokens(const RequestId &r) const;	// how many it holds one after another from the first
 	int32_t lacks_from(const RequestId &r) const;	// ... and the first step whose token it lacks (0: not even the request itself is here)
+	bool lacks(const Said &s) const;		// whoever says so has the request itself, which it lacks, or more tokens
 	uint32_t top() const { return top_; }		// the greatest epoch it has seen
 
 	// ---- the request it computes, in memory
@@ -114,7 +107,7 @@ public:
 	// ---- what it holds in memory, as a node's budget counts it (Node::held_most): of the one computed, the request as
 	// it came and read, and a token a position; and of each requester heard, its place
 	uint64_t held_bytes() const;
-	static constexpr uint64_t token_held = 48, place_held = 272;
+	static constexpr uint64_t token_held = 48, place_held = 328;
 	static uint64_t held_most(int n_ctx, int requesters)
 	{
 		return (uint64_t)n_ctx * (2 * sizeof(int32_t) + token_held) + (uint64_t)requesters * place_held;
@@ -137,8 +130,9 @@ private:
 		bool has(int32_t step) const;
 		bool take(int32_t step);	// false: held, or no step that gives one
 	};
-	// (its entry in the map, and its places in a set and in the list of news)
-	static_assert(sizeof(Place) + 48 + 2 * 48 <= place_held);
+	// (its entry in the map, and its places in a set and in the list of news; and who has what is lacked of its request,
+	// LogsExchange::more)
+	static_assert(sizeof(Place) + 48 + 2 * 48 + sizeof(Said) + 48 <= place_held);
 
 	Logs &logs_;
 	NodeStorage &store_;

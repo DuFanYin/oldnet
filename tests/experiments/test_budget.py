@@ -53,12 +53,13 @@ class Layouts(unittest.TestCase):
         the stage: the same on each; its tables, 2000 bytes a node (what it heard of each, the coordinator's maps of
         them, the names each may wait for: protocol/memory.cpp) and the pieces its link up gives in a timeout, 20
         896 bytes a node (its entry among those heard, with its record, 264, and among the coordinators heard, 48; when
+        952 bytes a node (its entry among those heard, with its record, 272, and among the coordinators heard, 48; when
         it was last known alive, 8; the graph's, 272: its places on the graph's lists and their heads, its entry among a
         shard's guests, the shards it left and those it stores besides; its roster's entry, 216, and what was told to
         it, 88);
         twice a bit a shard of what each node's storage holds besides the layout's, in bytes (what is heard of it, and
-        its roster's entry); 16 requesters heard, an entry each, 264 bytes, what the roster told each,
-        136, and the place of its request among the headers, 272; of the request it computes, its header: 8 bytes a
+        its roster's entry); 16 requesters heard, an entry each, 272 bytes, what the roster told each,
+        136, and the place of its request among the headers, 328; of the request it computes, its header: 8 bytes a
         position, as it came and as it is read, and a token a position, 48 each; the pieces its link up gives in a timeout, 20 Mbit/s for 4 s in pieces of 896 bytes, 11160, 64 bytes
         each; the places on it of the values given last, each a piece's at least, which stay for four times the 73 ms
         until an ask is said again: 814, 192 bytes each; and the asks it keeps (Give::Most), 160 bytes each: for what
@@ -77,7 +78,7 @@ class Layouts(unittest.TestCase):
             rounds = [1 + (P > 1 and max(2 * (s["last"] - s["first"] + 1) + (ple and s["first"] <= PLE_LAYER <= s["last"])
                                          for s in st)) for ple in (0, 1)]
             self.assertIn(st[0]["node_tables"] - 896 * N - 2 * N * ((S + 7) // 8) - 16 * (264 + 136) - 11160 * 64 - 814 * 192,
-            self.assertIn(st[0]["node_tables"] - 944 * N - 2 * N * ((S + 7) // 8) - 16 * (264 + 136 + 272) - 11160 * 64 -
+            self.assertIn(st[0]["node_tables"] - 952 * N - 2 * N * ((S + 7) // 8) - 16 * (272 + 136 + 328) - 11160 * 64 -
                           814 * 192 - 2048 * (8 + 48),
                           [(3 * 203 + 2 * ((P - 1) * 2 * r + P * 2 * 3)) * 160 for r in rounds])
             for s in st:
@@ -213,7 +214,7 @@ class Refused(unittest.TestCase):
         self.assertIn("graphs: what they need, at most the cap (16.00 MiB): the heaviest stage's 14.57 MiB", budget)
         self.assertIn("heaviest stage 19: 186.17 MiB of 200.00: fits by 13.83 MiB", budget)
         self.assertIn("heaviest stage 19: 161.40 MiB of 200.00: fits by 38.60 MiB", budget)
-        self.assertIn("heaviest stage 19: 161.03 MiB of 200.00: fits by 38.97 MiB", budget)
+        self.assertIn("heaviest stage 19: 161.04 MiB of 200.00: fits by 38.96 MiB", budget)
 
         many as the storage takes) keeps 7 of the settings' 16 in 190 MiB, its 16 in flight; in 180 only 11 fit in
         flight with one kept, and only that one is; the division the same (two layers a stage); the settings' fewer are
@@ -227,7 +228,7 @@ class Refused(unittest.TestCase):
         """20 x 16 storing five shards: what a node takes is the same whatever its memory, down to the least it fits;
         with less it is refused"""
         for mem, says in ((203, "161.40 MiB of 203.00: fits by 41.60"), (162, "161.40 MiB of 162.00: fits by 0.60")):
-        for mem, says in ((203, "161.03 MiB of 203.00: fits by 41.97"), (162, "161.03 MiB of 162.00: fits by 0.97")):
+        for mem, says in ((203, "161.04 MiB of 203.00: fits by 41.96"), (162, "161.04 MiB of 162.00: fits by 0.96")):
             refused, budget = self.check(20, 16, "--store", "5", "--node-mem", str(mem))
             self.assertIsNone(refused)
             self.assertIn("in flight: " + flight, budget)

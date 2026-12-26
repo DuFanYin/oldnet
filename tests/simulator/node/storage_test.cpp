@@ -113,7 +113,8 @@ TEST(storage_keeps_the_marks)
 	s.mark_put({ {}, 0, false, 200 });
 	wait(s_ns(30));
 	CHECK(s.marks_held() == std::vector<RequestMark>({ { {}, 0, false, 200 }, { r, 3, false, 5, 0, 4 }, { q, 100, false, 106 } }));
-	CHECK(s.marks.lines() == 39, std::format("{} lines", s.marks.lines()));	// 64; 2, r's and q's 64th; q's 36 after; the last
+	// 64; 2, r's and q's 64th; q's 36 after; the last; and the node's own, which hears of that epoch from the other
+	CHECK(s.marks.lines() == 40, std::format("{} lines", s.marks.lines()));
 	node.power_off();
 	node.wipe();
 	CHECK(s.marks_held().empty() && s.marks.lines() == 0);

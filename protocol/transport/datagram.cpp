@@ -27,7 +27,7 @@ std::string Name::str() const
 
 namespace {
 
-constexpr uint32_t form = 27;	// the datagram's form: what it carries and how (of the group's identity)
+constexpr uint32_t form = 28;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
 	std::vector<char> out;
@@ -187,11 +187,20 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 	w.put(r.log_to.shared);
 	w.put(r.log_to.parts);
 	w.put(d.roster);
-	w.put((uint8_t)(d.asking | !d.entries.empty() << 1 | !d.answers.empty() << 2 | d.meeting << 3 | !d.ago.empty() << 4));
+	w.put((uint8_t)(d.asking | !d.entries.empty() << 1 | !d.answers.empty() << 2 | d.meeting << 3 | !d.ago.empty() << 4 | !d.requests.empty() << 5));
 	if (!d.entries.empty()) {
 		w.put((uint8_t)d.entries.size());
 		for (const Listing &e : d.entries)
 			w.put_listing(e);
+	}
+	if (!d.requests.empty()) {
+		w.put((uint8_t)d.requests.size());
+		w.put(d.top);
+		for (const RequestSaid &s : d.requests) {
+			w.put_request(s.request);
+			w.put(s.epoch);
+			w.put(s.ended ? -1 : s.tokens);
+		}
 	}
 	if (!d.ago.empty()) {
 		w.put(d.ago_from);
@@ -329,7 +338,7 @@ bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p)
 size_t header_size(const Datagram &d)
 {
 	// the group, from, the stamps, self, the counts (and room for a piece's own)
-	return head_bytes + section_bytes + storage_bytes(d.self.storage) + listings_bytes(d.entries) + ask_bytes * d.asks.size() +
+	return head_bytes + section_bytes + storage_bytes(d.self.storage) + requests_bytes(d.requests.size()) + listings_bytes(d.entries) + ask_bytes * d.asks.size() +
 	       (d.answers.empty() ? 0 : 1 + answer_bytes * d.answers.size()) + d.ago.size();
 }
 
@@ -385,6 +394,21 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 		for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--)
 			d.entries.push_back(r.listing());
 	d.meeting = (asking & 8) != 0;
+	if (asking & 32) {
+		const int n = r.get<uint8_t>();
+		if (n == 0 || n > (int)requests_most)
+			return false;
+		d.top = r.get<uint32_t>();
+		for (int k = 0; k < n && r.ok; k++) {
+			RequestSaid s;
+			s.request = r.request();
+			s.epoch = r.get<uint32_t>();
+			const int32_t tokens = r.get<int32_t>();
+			s.ended = tokens < 0;
+			s.tokens = std::max(tokens, 0);
+			d.requests.push_back(s);
+		}
+	}
 	if (asking & 16) {
 		d.ago_from = r.get<uint16_t>();
 		const size_t n = r.get<uint16_t>();
