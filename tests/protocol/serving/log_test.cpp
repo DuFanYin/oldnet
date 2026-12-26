@@ -121,23 +121,23 @@ TEST(log_lists_what_is_put)
 	log.put(a0, bytes('a'), store);
 	log.put(a0, bytes('a'), store);
 	CHECK(store.put.size() == 1 && store.put[0].first == id && store.put[0].second == a0);
-	CHECK(log.puts(a0) && log.has(a0) && log.to(4, cell) == EMPTY && log.putting_bytes() == 4);
+	CHECK(log.puts(a0) && log.has(a0) && log.to(4, cell).shared == EMPTY && log.putting_bytes() == 4);
 	log.put(b0, bytes('b'), store);
-	CHECK(log.to(4, cell) == 0 && log.putting_bytes() == 8);	// put, though not written
+	CHECK(log.to(4, cell).shared == 0 && log.putting_bytes() == 8);	// put, though not written
 	log.wrote(a0);
 	CHECK(log.has(a0) && !log.puts(a0) && log.putting_bytes() == 4);
 	log.put(a0, bytes('a'), store);		// written: not again
 	log.wrote(b1);				// not put by this list: nothing
 	CHECK(store.put.size() == 2 && !log.has(b1) && log.putting_bytes() == 4);
 	log.put(b1, bytes('d'), store);
-	CHECK(log.to(4, cell) == 0);		// step 1 lacks a1
+	CHECK(log.to(4, cell).shared == 0);		// step 1 lacks a1
 	log.put(a1, bytes('c'), store);
-	CHECK(log.to(4, cell) == 1 && log.has(a0) && log.has(b1));
+	CHECK(log.to(4, cell).shared == 1 && log.has(a0) && log.has(b1));
 	log.drop(store);
-	CHECK(store.dropped == std::vector<LogId>{ id } && !log.has(a0) && log.putting().empty() && log.to(4, cell) == EMPTY);
+	CHECK(store.dropped == std::vector<LogId>{ id } && !log.has(a0) && log.putting().empty() && log.to(4, cell).shared == EMPTY);
 	Log again(id);
 	again.found({ a0, b0, a1 });
-	CHECK(again.has(a1) && !again.has(b1) && again.to(4, cell) == 0);
+	CHECK(again.has(a1) && !again.has(b1) && again.to(4, cell).shared == 0);
 	again.put(b0, bytes('b'), store);
 	CHECK(store.put.size() == 4);
 }
@@ -162,20 +162,42 @@ TEST(log_holds_by_the_cells_as_they_were)
 	for (int32_t i = 0; i < 2; i++)
 		for (const Name &n : *cell(i))
 			log.put(n, bytes('a'), store);
-	CHECK(log.to(1, cell) == 1);
+	CHECK(log.to(1, cell) == (LogTo{ 1, 1 }));
 	rows = false;	// its storage holds the tables from step 2 on
 	for (int32_t i = 2; i < 4; i++)
 		for (const Name &n : *cell(i))
 			log.put(n, bytes('a'), store);
-	CHECK(log.to(1, cell) == 3 && log.has(rows_name(r1, 0, 1)) && !log.has(rows_name(r1, 0, 2)) && !log.has(rows_name(r1, 0, 3)));
+	CHECK(log.to(1, cell) == (LogTo{ 3, 3 }) && log.has(rows_name(r1, 0, 1)) && !log.has(rows_name(r1, 0, 2)) && !log.has(rows_name(r1, 0, 3)));
 	q = 2;	// on shard 2: none of shard 2's parts
-	CHECK(log.to(2, cell) == EMPTY && !log.has(part_name(r1, 2, handoff_round, 0)) && log.has(part_name(r1, 1, handoff_round, 0)));
+	CHECK(log.to(2, cell) == (LogTo{ 3, EMPTY }) && !log.has(part_name(r1, 2, handoff_round, 0)) && log.has(part_name(r1, 1, handoff_round, 0)));
 	q = 1;
-	CHECK(log.to(1, cell) == 3);
+	CHECK(log.to(1, cell) == (LogTo{ 3, 3 }));
+}
+
+// What a stage's nodes log alike and a shard's parts are counted each for itself: a log filled of its stage's says how
+// far it is filled, no part of its own there yet; the parts come as the steps are computed, the first missing the
+// last counted; and neither waits for the other
+TEST(log_counts_the_shared_and_the_parts_apart)
+{
+	Store store;
+	Log log(LogId{ r1, 0 });
+	const auto cell = [&](int32_t i) -> std::optional<std::vector<Name>> {
+		return i > 5 ? std::nullopt : std::optional(std::vector<Name>{ handed_name(r1, 0, i), part_name(r1, 1, handoff_round, i) });
+	};
+	for (int32_t i = 0; i < 4; i++)
+		log.put(handed_name(r1, 0, i), bytes('a'), store);
+	CHECK(log.to(1, cell) == (LogTo{ 3, EMPTY }));
+	log.put(part_name(r1, 1, handoff_round, 1), bytes('a'), store);
+	CHECK(log.to(1, cell) == (LogTo{ 3, EMPTY }));
+	log.put(part_name(r1, 1, handoff_round, 0), bytes('a'), store);
+	CHECK(log.to(1, cell) == (LogTo{ 3, 1 }) && log.to(0, cell) == (LogTo{ 3, EMPTY }));
+	for (int32_t i = 2; i < 5; i++)
+		log.put(part_name(r1, 1, handoff_round, i), bytes('a'), store);
+	CHECK(log.to(1, cell) == (LogTo{ 3, 4 }));
 }
 
 // How far a log is put is asked at the cost of the steps it moves on, however long the request: of a stage that hands
-// nothing on, with no part of a shard's own to wait for at any step, no step past the first not put is looked at
+// nothing on, with no part of a shard's own at any step, no step past the first not put is looked at
 TEST(log_moves_on_a_step_at_a_time)
 {
 	Store store;
@@ -185,13 +207,13 @@ TEST(log_moves_on_a_step_at_a_time)
 		asked++;
 		return i < 2000 ? std::optional(std::vector<Name>{ handed_name(r1, 1, i) }) : std::nullopt;
 	};
-	CHECK(log.to(7, cell) == EMPTY && asked <= 2);
+	CHECK(log.to(7, cell).shared == EMPTY && asked <= 2);
 	log.put(handed_name(r1, 1, 0), bytes('a'), store);
 	log.put(handed_name(r1, 1, 1), bytes('a'), store);
 	asked = 0;
-	CHECK(log.to(7, cell) == 1 && asked <= 5, std::format("{} cells asked", asked));	// (the two steps, by each reach; and the next)
+	CHECK(log.to(7, cell).shared == 1 && asked <= 3, std::format("{} cells asked", asked));	// (the two steps, and the next)
 	asked = 0;
-	CHECK(log.to(7, cell) == 1 && asked <= 2);
+	CHECK(log.to(7, cell).shared == 1 && asked <= 2);
 }
 
 // A node's logs: found as the process starts, or begun as a value comes to be held; a lane told their request is over

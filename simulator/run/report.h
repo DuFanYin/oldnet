@@ -23,6 +23,8 @@ struct RunResult {
 	uint64_t moves = 0, take_overs = 0, admissions = 0, delivered = 0, hash = 0;
 	uint64_t checkpoints_completed = 0;			// of every request (Node::Counts)
 	uint64_t rows_remote = 0;				// steps whose rows of the tables came from another node
+	uint64_t replayed = 0, taken_back = 0;			// steps begun of a node's own log; KV caches taken back (Oracle)
+	uint64_t emptied = 0;					// storages emptied as their process asked (SimulatedCluster::storages_emptied)
 	double bytes = 0;					// delivered
 	bool feasible = false;					// a request can be computed by the nodes left (SimulatedCluster::feasible) ...
 	int spare = 0;						// ... how many more than the fewest it takes

@@ -164,7 +164,7 @@ bool begins_bulk(const std::vector<char> &bytes, uint32_t group);	// begins as o
 // roster's digest, the counts; a piece's own: its name, offset, total and size); of a section whose record tells of no
 // checkpoint and of nothing made before (the lane, what it is told, the record); of each thing a record tells it made
 // before
-constexpr size_t head_bytes = 73 + name_bytes + 12, section_bytes = 74, made_bytes = 12;
+constexpr size_t head_bytes = 73 + name_bytes + 12, section_bytes = 78, made_bytes = 12;
 // ... of what a node tells of its storage (Self::storage), nothing of one that is as the layout has it: the shards it
 // lacks, how many bytes follow of those it holds besides, and those, a bit a shard; before them, of one that lacks
 // tables, the stages it lacks them of; and of the roster's entries it carries (their count, and each)
@@ -183,8 +183,8 @@ inline size_t listings_bytes(const std::vector<Listing> &entries)
 
 // What a record tells it made before it let go of a KV cache (LaneRecord::made) at most, the latest: a node let go of
 // more of them in an attempt, within the steps kept, when it was moved again and again; what it says less of it is
-// asked less for
-constexpr size_t made_most = 4;
+// more of them in an attempt when it was moved again and again; what it says less of it is asked less for
+constexpr size_t made_most = 3;
 // The bytes the checkpoints a record tells of (LaneRecord::stored) take, of `steps` steps of `shards` shards each (as
 // put_stored writes them: a count, the shards, a count, and each step with a bit a shard)
 constexpr size_t stored_bytes_of(size_t shards, size_t steps) { return 1 + (shards && steps ? 4 * shards + 1 + steps * (4 + (shards + 7) / 8) : 0); }
@@ -193,7 +193,7 @@ constexpr size_t stored_bytes_of(size_t shards, size_t steps) { return 1 + (shar
 // checkpoints fewer, for an earlier start is there always
 constexpr size_t stored_room = header_most - head_bytes - section_bytes - made_bytes * made_most;
 // (of the most shards a layout has, with a storage that says the most: two steps of six shards, the completed checkpoint
-// and the one being completed; three with a storage that holds nothing past shard 487)
+// and the one being completed)
 static_assert(off_layout_bytes + tables_lacked_bytes + shards_most / 8 + stored_bytes_of(6, 2) <= stored_room);
 // The checkpoints a record tells of at most. Their steps: the completed one, the attempt's start, and those after the
 // completed one that a storage holds while a checkpoint is completed within a checkpoint interval of the low

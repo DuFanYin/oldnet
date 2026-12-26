@@ -233,6 +233,16 @@ inline void made_then(std::vector<Made> &made, const Made &later)
 	made = std::move(out);
 }
 
+// How far a request's log at a stage is put, as a node on a shard of it says: the last step from the first on through
+// which every step's values are put to it, those the stage's nodes log alike and the shard's own parts of the handoff
+// each counted for itself (EMPTY: not the first's; no parts where the stage's shards make none). A node that filled its
+// log of its stage's has the former and none of the latter, which come as it computes the steps; and a node at a step
+// has both through it
+struct LogTo {
+	int32_t shared = EMPTY, parts = EMPTY;
+	bool operator==(const LogTo &) const = default;
+};
+
 // ... and of its work in a lane, of the request the Told beside it names: the spec's variables of a node for one request
 // (cache, attempt, storage, requestLocations), and what follows from them: what it holds (graph.h)
 struct LaneRecord {
@@ -250,9 +260,9 @@ struct LaneRecord {
 					// it holds it, and the sum of every all-reduce of its stage
 	int32_t tokens = 0;		// the tokens it has, from the first, one after another
 	bool prompt = false;		// it has the request
-	// the log of the request at the stage of the shard it is on (logged): the last step from the first on through which
-	// each step's values are put to it, the KV cache's step or not (EMPTY: not the first's). Of the stage it is on alone
-	int32_t log_to = EMPTY;
+	// the log of the request at the stage of the shard it is on (logged), its parts the shard's: how far it is put, past
+	// the KV cache's step or not. Of the stage it is on alone
+	LogTo log_to;
 	// It is stuck, in the attempt it follows: of what its computation waits for something is gone, by the answers of
 	// every node it believes that could give it (each said after it began to ask, in this attempt: it holds it not,
 	// and is not to make it). Its own to say: no one works it out of its record

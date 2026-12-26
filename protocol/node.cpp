@@ -117,18 +117,27 @@ void Node::input(uint64_t t, Stored &&in)
 			settle();
 		}
 		break;
-	case Stored::What::log_written:	// (nothing it decides reads which are written yet: it does not settle for it)
+	// (nothing it decides reads which are written yet, but how far its log is filled, Lane::fill_on, which its next
+	// settling sees: it does not settle for it)
+	case Stored::What::log_written:
 		if (Log *l = logs.find(in.log))
 			l->wrote(in.value);
 		break;
-	// Read for who asked it. One its log holds that could not be read: what the node says it holds it cannot give, and a
-	// log with a step missing is no log a KV cache past that step can be made again from. The storage is taken as
-	// emptied, whole, and the process starts again as a node wiped comes back (spec/2-decisions/whole: Unreadable)
+	// Read for who asked it, another node or a lane's own step. One its log holds that could not be read: what the node
+	// says it holds it cannot give, and a log with a step missing is no log a KV cache past that step can be made
+	// again from. The storage is taken as emptied, whole, and the process starts again as a node wiped comes back
+	// (spec/2-decisions/whole: Unreadable)
 	case Stored::What::log_read:
 		if (!logs.read_done(in.log, in.value, in.ok)) {
 			net.log(std::format("node {}: its storage could not read {} of a log it holds: to be emptied, and the process started again", id, in.value.str()));
 			store.restart_emptied();
 		}
+		// (read for a step of a lane's, or for another node while a lane's step takes it too: the lane has it as one
+		// that came of another)
+		if (in.ok)
+			for (Lane &l : lanes_)
+				if (l.run && l.run->req && l.run->id.request == in.value.request && l.of_log(in.value) && !l.held(in.value))
+					l.put(in.value, std::vector<char>(in.data));
 		logs_exchange.read_done(in.value, in.ok, std::move(in.data), now);
 		tell_no_more(giving().kept(logs_exchange, logs_exchange.read.changed()), -1);
 		settle();
@@ -182,6 +191,7 @@ void Node::tick()
 			decide();
 		else {
 			peers.probe(res.shard, now, [&](int32_t x) { ask_about_itself(x); });
+			hear_stage();
 			meet(true);
 		}
 	}
@@ -203,6 +213,21 @@ void Node::meet(bool period)
 		ask_about_itself(x);
 		peers.met_by(sender.stamp());
 	}
+}
+
+// A node on a shard fills its log by what the nodes of its stage say of theirs now (Lane::fill): a poll period's, what
+// each lane goes by is read of them all anew (RunExchange::log_heard), so that what a node said and says no more (its
+// storage emptied since) is gone by no longer than that
+void Node::hear_stage()
+{
+	if (!on_shard())
+		return;
+	const Sources src = sources();
+	for (Lane &l : lanes_)
+		if (l.run) {
+			RunExchange &x = exchange(l);
+			x.log_heard = src.log_heard(x.reading());
+		}
 }
 
 // ---- what it hears

@@ -11,7 +11,8 @@
 // - sparing, by two of the integrated model's properties, AtMostOneRecomputeAfterLastFault (again) and NothingLeft
 //   (let_go), and by the keep model's NoneEmptied (emptied).
 // It counts, and judges nothing by it, the recomputations of a request that could have gone on (needless): how many
-// there may be is again's to say.
+// there may be is again's to say; the steps a node began with all they take of others in its log already (replayed);
+// and the KV caches a process let go of or took back while its lane's request went on (taken_back).
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -54,6 +55,11 @@ struct Oracle final : Watcher {
 	std::vector<std::string> untrue;	// what a node said it had, and had not
 	uint64_t idle = 0;			// the seconds a node was found with its next step's inputs, and no step begun
 	std::string idle_first;
+	// The steps begun whose values of others (the step's input, its rows, each all-reduce's sum: those its stage's log
+	// is to hold) were in the node's log of the stage already, every one: a step it has no one to ask for. And the
+	// times a process's KV cache of a request its lane goes on with came to be after an earlier step, or none: by its
+	// own move, a recomputation it follows, its compute side's loss; a process started again is another, and not counted
+	uint64_t replayed = 0, taken_back = 0;
 
 	// NoneEmptied: a node left its shard (for another, or for the coordinator's role) and no node up is on it, though
 	// no node failed of those whose words it went by: the node whose word it went on (Node::spared_by), the node that
@@ -99,10 +105,11 @@ private:
 	uint64_t loaded = 0;		// when a node was last seen loading or pulling a shard
 	uint64_t pieces = 0, came = 0;	// the pieces the nodes took of values they lacked, all told, and when that last grew
 	void judge(uint32_t request, const protocol::Attempt &ended);
+	bool begun_of_log(int n, int lane) const;
 	void idling(int n);
 	void says_true(int n, int lane, int32_t log_from);
 	void said_held(int n, int lane, const protocol::Name &v);
-	void log_true(int n, int lane, int32_t from, int32_t to);
+	void log_true(int n, int lane, bool parts, int32_t from, int32_t to);
 	static constexpr int32_t log_steps_a_second = 32;
 	std::map<std::pair<int, int>, int32_t> log_looked;	// by node and lane: the next step of its log to look at (second)
 	std::map<uint32_t, std::pair<uint64_t, std::set<uint32_t>>> since_fault;	// by request: the last fault, the attempts since

@@ -36,6 +36,7 @@ Datagram full()
 	LaneRecord &r = s.rec;
 	r.attempt = Attempt{ 3, 8 };
 	r.cache = 11;
+	r.log_to = LogTo{ 14, 9 };
 	r.since = 9;
 	r.step = 12;
 	r.round = 41;

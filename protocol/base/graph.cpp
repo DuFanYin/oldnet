@@ -427,12 +427,11 @@ Steps Graph::steps_other(const LaneRecord &a, const LaneRecord &b, const Told &t
 	if (a.attempt != b.attempt || (a.cache == NONE) != (b.cache == NONE) || (wa >= lo) != (wb >= lo) || a.made != b.made || a.packed != b.packed)
 		return Steps::all();
 	Steps s;
-	if (a.log_to != b.log_to)	// its log
-		s.add(std::min(a.log_to, b.log_to) + 1, std::max(a.log_to, b.log_to));
-	if (a.cache != b.cache)		// made
-		s.add(std::min(a.cache, b.cache) + 1, std::max(a.cache, b.cache));
-	if (a.since != b.since)
-		s.add(std::min(a.since, b.since) + 1, std::max(a.since, b.since));
+	const auto moved = [&](int32_t x, int32_t y) { s.add(std::min(x, y) + 1, std::max(x, y)); };	// (none where they are the same)
+	moved(a.log_to.shared, b.log_to.shared);	// its log
+	moved(a.log_to.parts, b.log_to.parts);
+	moved(a.cache, b.cache);			// made
+	moved(a.since, b.since);
 	if (wa != wb)			// makes, makes_soon
 		s.add(std::min(wa, wb) + 1, std::max(wa, wb) + steps_asked_ahead);
 	if (a.step != b.step || a.round != b.round || a.handed != b.handed) {	// under_way, and how far
@@ -446,7 +445,8 @@ Steps Graph::steps_other(const LaneRecord &a, const LaneRecord &b, const Told &t
 
 bool Graph::holds(const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const
 {
-	if (s.shard >= 0 && s.shard < layout.S && n.kind != Kind::rows && n.step <= r.log_to && logged(layout, s.shard, unsliced(n)))
+	if (s.shard >= 0 && s.shard < layout.S && n.kind != Kind::rows && n.step <= (n.kind == Kind::part ? r.log_to.parts : r.log_to.shared) &&
+	    logged(layout, s.shard, unsliced(n)))
 		return true;
 	switch (n.kind) {
 	case Kind::request: return r.prompt;

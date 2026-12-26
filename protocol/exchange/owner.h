@@ -27,12 +27,13 @@ enum class HoldsUp : uint8_t { asked, stopped, not_yet };
 // What a lane's run needs, by its own place and the process's alone (needs), in the order it is asked for: the request
 // itself; else what its jobs for others are made of, the checkpoints of other shards it keeps, the KV cache it is to
 // take, each all-reduce of the step it computes, and of each of its next steps what the step begins with, the stage
-// before's handoff and its rows. A need says nothing of where what it lacks comes from
+// before's handoff and its rows; last, what its stage's log lacks of the steps a node of the stage says its own holds
+// (log: Lane::fill). A need says nothing of where what it lacks comes from, but that last: of its stage's nodes
 struct Need {
-	enum class Of : uint8_t { request, jobs, copies, kv_cache, round, value } of = Of::value;
+	enum class Of : uint8_t { request, jobs, copies, kv_cache, round, value, log } of = Of::value;
 	int32_t step = NONE;	// round: the step
 	Round round;		// round: the all-reduce
-	Name name;		// value: the one name (what a step begins with, its rows)
+	Name name;		// value, log: the one name (what a step begins with, its rows; a value its log lacks)
 	HoldsUp holds_up = HoldsUp::asked;
 };
 
@@ -44,6 +45,9 @@ struct Want {
 	// it, and only once one has held it for a poll period (Asking::ask)
 	bool lazy = false;
 	HoldsUp holds_up = HoldsUp::asked;	// (its need's)
+	// wanted to fill its stage's log (Need::Of::log): asked of the nodes of its stage alone, whose logs hold it as its
+	// own is to, and of them each step's of another in turn (Sources::candidates, Asking::ask)
+	bool peer = false;
 	bool operator==(const Want &) const = default;
 };
 
@@ -110,7 +114,8 @@ struct Owner {
 	// the bytes of the values it holds whole and of what comes of them in pieces
 	virtual uint64_t held_bytes() const { return in.held_bytes(); }
 	virtual std::string waits(uint64_t now) const { return in.waits(now); }	// what it waits for, on a line
-	virtual bool holds(const Name &n) const = 0;	// whole, in its memory
+	virtual bool holds(const Name &n) const = 0;	// whole, in its memory, or where it reads it of itself: not asked of another
+	virtual bool in_log(const Name &) const { return false; }	// a log in its storage holds it, written or being written
 	// ---- what it needs, of a request's run (any other owner asks outright for what it lacks)
 	virtual std::vector<Need> needs(const Here &) const { return {}; }
 	// the name of a need that is its own to name, as things are: the KV cache it is to take, the checkpoint of another

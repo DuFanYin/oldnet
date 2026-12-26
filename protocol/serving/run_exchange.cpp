@@ -19,6 +19,11 @@ Outside RunExchange::outside(const Here &h) const
 	const int32_t cache = lane.run->work.kv.cache;
 	o.kv_cache_asked = cache >= 0 && out.awaited.count(snapshot_name(lane.told.request(), host.res.shard, cache)) > 0;
 	o.checkpoint_waits = std::any_of(out.jobs.begin(), out.jobs.end(), [](const auto &kv) { return kv.first.kind == Kind::snapshot && !kv.second.making; });
+	for (const auto &[n, job] : out.jobs)
+		if (n.kind == Kind::part)
+			o.heads_asked.push_back(n.step);
+	o.asked_changed = out.jobs_changed;
+	o.log_heard = log_heard;
 	return o;
 }
 
@@ -203,9 +208,21 @@ const std::vector<Want> &RunExchange::wants(const Sources &src, const std::vecto
 		asked_serial++;
 	}
 	Run &run = *lane.run;
+	// how far its stage's nodes say their logs are put, and what its own is filled with of them (Lane::fill)
+	if (!key || key->shard != h.shard || key->role != h.role || key->told.admission != lane.told.admission)
+		log_heard = src.log_heard(reading());
+	else
+		for (const Peers::Changed &c : heard)
+			if (c.lane < 0 || c.lane == lane.k)
+				log_heard = std::max(log_heard, src.log_said(c.x, reading()));
+	if (src.verify && log_heard < src.log_heard(reading())) {
+		src.net.log(std::format("node {}: lane {}: what it kept of how far its stage's logs are is less than what is heard", src.id, lane.k));
+		std::abort();
+	}
+	lane.fill_on(outside(h));
 	const Key k{ run.req.has_value(), h.shard, lane.host.res.loaded, h.role, lane.told, run.work.kv.cache, run.work.kv.step ? run.work.kv.step->i : NONE,
 		     run.work.kv.step ? run.work.kv.step->waiting : -1, out.jobs_changed, run.cps.changes(), peers.roster.changes(),
-		     lane.host.res.stored_changes };
+		     lane.host.res.stored_changes, lane.fill(outside(h)) };
 	const bool anew = !key || *key != k;
 	key = k;
 	const std::vector<Want> &ws = src.wants_kept(*this, wanted, anew, run.held_changed, std::exchange(in.noted, {}), heard);
@@ -292,8 +309,6 @@ bool RunExchange::stuck(const Sources &src)
 	const Run &run = *lane.run;
 	if (!src.here.on_shard() || run.work.attempt != lane.told.attempt)
 		return false;
-	if (!lane.goes_on())	// what its next step takes is kept no more, by the low watermark it is told: no one need be asked
-		return true;
 	for (Wanted::Routed &g : wanted.needs) {
 		if (!g.judged)
 			judge(src, g);
@@ -309,8 +324,6 @@ bool RunExchange::stuck_anew(const Sources &src) const
 	const Run &run = *lane.run;
 	if (!src.here.on_shard() || run.work.attempt != lane.told.attempt)
 		return false;
-	if (!lane.goes_on())
-		return true;
 	return std::any_of(wanted.needs.begin(), wanted.needs.end(), [&](const Wanted::Routed &r) {
 		Wanted::Routed g;
 		g.need = r.need;

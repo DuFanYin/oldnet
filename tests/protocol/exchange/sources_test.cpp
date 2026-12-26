@@ -33,6 +33,7 @@ struct World {
 	Told told;
 	LaneRecord own;
 	const RequestId request;
+	int32_t log_to = EMPTY;	// what a node says of its stage's log (says)
 	explicit World(int N = 4) : layout(block_layout(2, 1, N, 1)), terms(terms_of_layout()), graph(layout, terms), peers(1, layout, terms, times, graph), request{ N, 1 }
 	{
 		told.admission = Admission{ 1, request };
@@ -68,6 +69,7 @@ struct World {
 		s.rec.attempt = Attempt{ attempt, EMPTY };
 		s.rec.cache = cache;
 		s.rec.since = cache;
+		s.rec.log_to.shared = log_to;
 		s.rec.stored = stored;
 		d.sections = { s };
 		// its entry in the roster, as its node writes it of that: where it is, what its storage holds, the shards it
@@ -284,4 +286,34 @@ TEST(sources_who_gave_a_piece_and_started_again)
 	d.self.storage = w.layout.off_layout(5, {}, {});
 	w.hear(d, 230);
 	CHECK(w.peers.ev.answering_entry(5, 240) && whom(240) == 3);
+}
+
+// A value wanted to fill its stage's log (Want::peer) is asked of the stage's nodes alone: node 1, on stage 1, takes what
+// stage 0 hands on of stage 0's nodes and of its own stage's for a step of its own, and of its own stage's alone for its
+// log. And how far its stage's nodes say their logs are put (Sources::log_heard): none while none of them says anything of the
+// lane; then the most of those that answer, whatever a node of another stage says
+TEST(sources_a_logs_value_is_of_the_stages_nodes)
+{
+	World w(8);	// shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
+	const Name n = handed_name(w.request, 0, 3);
+	const Reading rd{ 0, &w.told, 1 };
+	const auto src = [&](uint64_t now) {
+		return Sources{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false }, now };
+	};
+	Want fill{ n };
+	fill.peer = true;
+	CHECK(src(100).candidates(Want{ n }, rd) == (std::vector<int32_t>{ 0, 2, 4, 6, 3, 5, 7 }));
+	CHECK(src(100).candidates(fill, rd) == (std::vector<int32_t>{ 3, 5, 7 }));
+	CHECK(src(100).log_heard(rd) == NONE);
+	w.log_to = 5;
+	w.says(3, 1, 5, 150, 200);
+	CHECK(src(210).log_heard(rd) == 5);
+	w.log_to = 9;
+	w.says(5, 1, 9, 250, 300);
+	w.log_to = 12;
+	w.says(2, 0, 12, 350, 400);	// (of stage 0)
+	CHECK(src(410).log_heard(rd) == 9);
+	// on no shard, it fills none
+	const Sources off{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ 410, 1, true }, 410 };
+	CHECK(off.log_heard(rd) == NONE);
 }

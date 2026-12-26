@@ -160,8 +160,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 			if (nd.machine.power == Power::up && nd.machine.node)
 				for (int l = 0; l < nd.machine.node->lanes(); l++)
 					if (const protocol::Node &k = *nd.machine.node; k.told(l).live())
-						std::println("  node {} lane {}: shard {}, KV cache after step {}, log put through step {}", nd.machine.id, l, k.self().shard,
-							     k.record(l).cache, k.record(l).log_to);
+						std::println("  node {} lane {}: shard {}, KV cache after step {}, log put through step {}, its parts through {}", nd.machine.id, l, k.self().shard,
+							     k.record(l).cache, k.record(l).log_to.shared, k.record(l).log_to.parts);
 	Oracle::Verdict verdict = oracle.verify();
 	r.problems = std::move(verdict.problems);
 	r.wrong = verdict.wrong;
@@ -179,6 +179,9 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	r.admissions = c.admissions;
 	r.checkpoints_completed = c.checkpoints_completed;
 	r.rows_remote = part_counts(sim).rows_remote;
+	r.replayed = oracle.replayed;
+	r.taken_back = oracle.taken_back;
+	r.emptied = sim.storages_emptied;
 	// what the user saw of each request: each token when its requester had it, from when it sent the request
 	for (const auto &[k, ref] : sim.env.refs) {
 		const auto b = oracle.begun.find(k);

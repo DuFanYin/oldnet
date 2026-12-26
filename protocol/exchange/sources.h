@@ -98,6 +98,12 @@ struct Sources {
 	bool makes(int32_t x, const Entry &e, const Name &n, const Reading &rd, bool soon = false) const;
 	int maker(int32_t x, const Entry &e, const Name &n, const Reading &rd) const;
 	bool giver_known(const Reading &rd, const Name &n) const;
+	// Through which step node x says the log of this node's stage is put, of what its nodes log alike (LogTo::shared, of
+	// the lane's admission; NONE: it says nothing of the lane now, does not answer, or is not on the stage); log_heard:
+	// the most the stage's nodes say (NONE: none says, or it is on no shard). What they say now, not the most one ever
+	// said: a step no node of the stage holds is not filled, it is made (Lane::fill)
+	int32_t log_said(int32_t x, const Reading &rd) const;
+	int32_t log_heard(const Reading &rd) const;
 	int maker_most(const Reading &rd, const Name &n, int enough = 2) const;
 	// A name wanted is gone: every candidate of it that is believed (not taken as absent) answered since the node's
 	// stamp `since` (Asked::lacked_stamp: it said so after it heard a datagram sent after the name was lacked), of the
@@ -111,14 +117,15 @@ struct Sources {
 	std::vector<int32_t> candidates(const Want &w, const Reading &rd) const;
 	// The candidates are the name's table in the graph (and a token's requester, which is on no table): no node is
 	// added to it, so each comes once and in its order (Graph::candidates). A node of the table is one: not itself, and
-	// a requester once heard
+	// a requester once heard. (One wanted to fill its stage's log: of the stage's table, whatever the name's)
 	bool of_table(const Want &w, const Reading &rd) const;
 	bool candidate(int32_t x) const { return x >= 0 && x != id && (layout.is_node(x) || peers.ev.heard_of(x)); }
 	// some candidate is one f says true of, each looked at in candidates' order (of the table itself, none copied)
 	template <class F> bool any_candidate(const Want &w, const Reading &rd, F &&f) const;
 	bool is_candidate(const Want &w, const Reading &rd, int32_t x) const;	// x is one of them
-	int32_t giver(const Want &w, const std::vector<int32_t> &xs, int32_t last, const Reading &rd, int32_t own) const;
-	int32_t maker_to_ask(const Want &w, const std::vector<int32_t> &xs, int32_t last, const Reading &rd, int32_t own, uint64_t since) const;
+	// (turn: which of several alike, the value's turn: place(), and for a log's value its step on from it, Asking::ask)
+	int32_t giver(const Want &w, const std::vector<int32_t> &xs, int32_t last, const Reading &rd, int32_t own, uint32_t turn) const;
+	int32_t maker_to_ask(const Want &w, const std::vector<int32_t> &xs, int32_t last, const Reading &rd, int32_t own, uint64_t since, uint32_t turn) const;
 	bool own_makes_soon(const Want &w, const Asked &a, const Reading &rd) const;
 	// asked_serial: counts the changes of what the candidates kept with an owner's asks were made by, of the owner's own
 	// and the process's (of no lane: none is kept)

@@ -43,6 +43,7 @@ struct Asked {
 	std::vector<int32_t> xs;	// its candidates, as it was last looked at
 	std::vector<Known> known;	// ... each (none: not kept, made each time)
 	int32_t own = -1;		// its asker's counterpart then
+	bool peer = false;		// ... and whether it was asked of its stage's nodes alone (Want::peer)
 	uint64_t known_by = 0;		// the lane's asked_serial then (0: none kept)
 	uint64_t at() const { return at_; }	// when last asked, or a piece last came (0: to be asked now)
 	uint32_t place() const { return place_; }	// its name's place in the list of what is wanted (Fetch::listed)

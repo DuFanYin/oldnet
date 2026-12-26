@@ -115,9 +115,9 @@ public:
 	}
 	// ... whether its memory has a value of the lane's request, whole; whether the coordinator would have it elsewhere
 	bool has(int k, const Name &n) const { return lanes_[(size_t)k].held(n) != nullptr; }
-	// ... a request's log at a stage in its storage, as its list says (null: none); through which step the lane's log is whole
+	// ... a request's log at a stage in its storage, as its list says (null: none); how far the lane's log is put
 	const Log *log(const LogId &id) const { return logs.find(id); }
-	int32_t log_to(int k) const { return lanes_[(size_t)k].log_to(); }
+	LogTo log_to(int k) const { return lanes_[(size_t)k].log_to(); }
 	bool leaving() const { return wished() != res.shard; }
 	// the node whose answer it took last to leave its shard on, the one it left on if it just did (-1: none)
 	int32_t spared_by() const { return peers.lower_taken(); }
@@ -214,6 +214,7 @@ private:
 	void hear_requester(const Section &s);	// what a requester says of its request, whatever lane it is in
 	void ask_about_itself(int32_t x);		// x asked of itself: what it says comes back (the coordinator's: its poll)
 	void meet(bool period);
+	void hear_stage();	// a poll period's: how far the nodes of its stage say their logs are put, read anew
 	Self make_self() const;
 	void settle();
 	bool next();			// one action taken: the process's, then each lane's

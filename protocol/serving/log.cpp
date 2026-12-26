@@ -31,11 +31,10 @@ void Reach::put(const Name &n)
 		ahead_.insert(n);
 }
 
-// Each step past `to`, through `most`, once every name of its cell is put: they are then taken out of ahead_ into the
-// spans
-int32_t Reach::to(const Cell &cell, int32_t most)
+// Each step past to_ once every name of its cell is put: they are then taken out of ahead_ into the spans
+int32_t Reach::to(const Cell &cell)
 {
-	while (to_ < most) {
+	for (;;) {
 		const int32_t i = to_ + 1;
 		const std::optional<std::vector<Name>> names = cell(i);
 		if (!names || !std::all_of(names->begin(), names->end(), [&](const Name &n) { return ahead_.count(n) > 0; }))
@@ -51,7 +50,6 @@ int32_t Reach::to(const Cell &cell, int32_t most)
 			spans_.push_back(Span{ i, std::move(shape) });
 		to_ = i;
 	}
-	return to_;
 }
 
 Reach &Log::reach(const Name &n) { return n.kind == Kind::part ? parts_[n.at] : shared_; }
@@ -105,9 +103,10 @@ void Log::drop(NodeStorage &store)
 	putting_bytes_ = 0;
 }
 
-// The shard's parts are reached no further than what the stage's nodes log alike: a step is whole with both, and a
-// stage that hands nothing on has no part to wait for at any step. (Each cell is asked once, though two reaches read it)
-int32_t Log::to(int32_t q, const Cell &cell)
+// What the stage's nodes log alike and the shard's parts, each as far as it is, whichever is further: a part of a step
+// is looked for once one of the shard's is put, for a stage that hands nothing on has none at any step. (Where both
+// stand at one step its cell is asked once)
+LogTo Log::to(int32_t q, const Cell &cell)
 {
 	std::optional<std::pair<int32_t, std::optional<std::vector<Name>>>> last;
 	const auto once = [&](int32_t i) -> const std::optional<std::vector<Name>> & {
@@ -127,7 +126,8 @@ int32_t Log::to(int32_t q, const Cell &cell)
 			return out;
 		};
 	};
-	return parts_[q].to(of(true), shared_.to(of(false), INT32_MAX));
+	const auto parts = parts_.find(q);
+	return LogTo{ shared_.to(of(false)), parts == parts_.end() ? EMPTY : parts->second.to(of(true)) };
 }
 
 void Logs::found(const std::vector<StoredLog> &stored)

@@ -157,6 +157,17 @@ struct Closure {
 		}
 	}
 
+	// a log of the request in node y's storage holds n, written or being written (read of memory until it is): of
+	// whichever stage it served the request at, and whatever lane it is told of now, for it gives of its logs so
+	bool logs(int y, const Name &n) const
+	{
+		const FakeStorage &s = sim.nodes[(size_t)y].store;
+		for (int g = 0; g < layout.G; g++)
+			if (s.log_value(LogId{ id, g }, n, true))
+				return true;
+		return false;
+	}
+	// the nodes that have n to give, or to compute with: in memory, or in a log in their storage
 	const std::vector<int> &holders(const Name &n)
 	{
 		auto [it, first] = held.try_emplace(n);
@@ -165,7 +176,7 @@ struct Closure {
 				if (y >= layout.N)	// one fill() put there
 					continue;
 				const Node &k = *sim.nodes[(size_t)y].machine.node;
-				if (k.told(w.lane).admission == w.admission && k.has(w.lane, n))
+				if ((k.told(w.lane).admission == w.admission && k.has(w.lane, n)) || logs(y, n))
 					it->second.push_back(y);
 			}
 		return it->second;
@@ -345,11 +356,14 @@ GroundTruth::Reach GroundTruth::reach(uint32_t request, const Where &w, bool fil
 		return out;
 	};
 	r.from = by_shard();
-	// past every step a value is held of, a step is made of what the step before gave: once two in a row are made by the same
-	// nodes, all the rest are
+	// past every step a value is held of (in a KV cache, with the requester, in a log), a step is made of what the step
+	// before gave: once two in a row are made by the same nodes, all the rest are
 	int32_t held_to = c.ref.steps.M() + (c.requester ? (int32_t)c.requester->tokens().out().size() : 0);
 	for (int32_t a : c.at)
 		held_to = std::max(held_to, a + 1);
+	for (int y : c.up)
+		if (y < env.layout.N)
+			held_to = std::max(held_to, sim.nodes[(size_t)y].store.log_steps_to(c.id) + 1);
 	for (bool changed = true; changed;) {
 		changed = c.take();
 		int32_t first = r.last + 1;

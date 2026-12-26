@@ -447,6 +447,11 @@ TEST(graph_kept)
 	};
 	CHECK(!kept(handed_name(r1, 0, 2)) && kept(handed_name(r1, 0, 3)) && !kept(rows_name(r1, 0, 2)) && kept(rows_name(r1, 0, 3)));
 	CHECK(!kept(sum_name(r1, 0, 3, 2)) && !kept(part_name(r1, 0, 3, 2)) && !kept(part_name(r1, 1, handoff_round, 2)));
+	// ... but of the steps its KV cache is next to pass, however far the low watermark is past them: a node behind reads
+	// what they take of its log. Its KV cache after step 0: steps 1 and 2; the empty one: steps 0 and 1; none: no step
+	CHECK(kept(handed_name(r1, 0, 2), 0) && kept(rows_name(r1, 0, 1), 0) && kept(sum_name(r1, 0, 3, 2), 0) && !kept(handed_name(r1, 0, 0), 0));
+	CHECK(kept(handed_name(r1, 0, 0), EMPTY) && kept(handed_name(r1, 0, 1), EMPTY) && !kept(handed_name(r1, 0, 2), EMPTY));
+	CHECK(!kept(handed_name(r1, 0, 0), NONE) && !kept(handed_name(r1, 0, 1), NONE));
 	// a sum's slice and another shard's part, until it holds the sum; its own part, until it also finished the step
 	const Name sum = sum_name(r1, 0, 3, 5), later = sum_name(r1, 0, 3, 6);
 	CHECK(kept(slice_name(sum, 1)) && kept(part_name(r1, 0, 3, 5)) && kept(part_name(r1, 1, 3, 5)) && kept(part_name(r1, 1, 3, 6)));
@@ -487,7 +492,8 @@ TEST(graph_kept)
 }
 
 // What a node holds by its log, as its record says how far the log is put: each value the log of its stage holds of a
-// step through there, whatever its KV cache and the attempt, and each slice of one (cut of the whole when asked for);
+// step through there, whatever its KV cache and the attempt, its shard's part of the handoff through the step it says of
+// those (a log filled of its stage's has none yet), and each slice of one (cut of the whole when asked for);
 // none of a later step, of another shard's part, of a part of another all-reduce, nor the tables' rows
 TEST(graph_holds_by_its_log)
 {
@@ -495,7 +501,7 @@ TEST(graph_holds_by_its_log)
 	Told t = told_of();
 	t.attempt = Attempt{ 2, EMPTY };	// (its record is of the attempt before: it has no KV cache in this one)
 	Says r = on(1, NONE);
-	r.lane.log_to = 3;
+	r.lane.log_to = LogTo{ 3, 3 };
 	const auto holds = [&](const Name &n) { return g.holds(r.self, r.lane, t, 2, n); };
 	const Name handed = handed_name(r1, 0, 3), sum = sum_name(r1, 0, 0, 3), part = part_name(r1, 1, handoff_round, 3);
 	CHECK(holds(handed) && holds(sum) && holds(part) && holds(handed_name(r1, 0, 0)));
@@ -503,6 +509,16 @@ TEST(graph_holds_by_its_log)
 	CHECK(!holds(handed_name(r1, 0, 4)) && !holds(slice_name(sum_name(r1, 0, 0, 4), 0)) && !holds(slice_name(part_name(r1, 1, handoff_round, 4), 1)));
 	CHECK(!holds(part_name(r1, 0, handoff_round, 3)) && !holds(slice_name(part_name(r1, 0, handoff_round, 3), 0)));
 	CHECK(!holds(part_name(r1, 1, 0, 3)) && !holds(slice_name(part_name(r1, 1, 0, 3), 0)) && !holds(rows_name(r1, 0, 3)));
+	r.lane.log_to = LogTo{ 3, 1 };
+	CHECK(holds(handed) && holds(slice_name(sum, 1)) && !holds(part) && !holds(slice_name(part, 1)));
+	CHECK(holds(part_name(r1, 1, handoff_round, 1)) && !holds(part_name(r1, 1, handoff_round, 2)));
+	// what its record says anew of either is of the steps it moved by, for one that keeps what it worked out of the last
+	LaneRecord was = r.lane;
+	was.log_to = LogTo{ 3, 0 };
+	const Steps parts = g.steps_other(was, r.lane, t);
+	was.log_to = LogTo{ 1, 1 };
+	const Steps shared = g.steps_other(was, r.lane, t);
+	CHECK(parts.has(1) && !parts.has(0) && !parts.has(2) && shared.has(2) && shared.has(3) && !shared.has(1));
 }
 
 // A slice is cut of the whole value by the model's bytes a token: the slices of a sum, joined, are the sum; of a part,

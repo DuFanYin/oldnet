@@ -53,6 +53,8 @@ struct FakeStorage : protocol::NodeStorage {
 	uint64_t log_bytes() const;	// written, and not dropped
 	// what a read of a log's value finds: written; or, unwritten too, being written (null: neither)
 	Bytes log_value(const protocol::LogId &id, const protocol::Name &n, bool unwritten) const;
+	// the last step a value of the request's logs is of, written or being written (NONE: it holds none)
+	int32_t log_steps_to(const protocol::RequestId &r) const;
 
 	FakeStorage(SimulationEnvironment &env, Machine &m) : env(env), m(m) {}
 	void lose_unwritten();		// the process goes: what was not written, and what it asked of the storage

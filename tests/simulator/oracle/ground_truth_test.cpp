@@ -1,5 +1,6 @@
 // Tests of what the oracle takes for true (simulator/oracle/ground_truth.h) on a run stopped in its midst: where the request is, how far its nodes are, how far they get with
-// what there is; then with the nodes of a shard gone, with a node given to it, and with few steps' values kept; and what
+// what there is; then with the nodes of a shard gone, with a node given to it, and with few steps' values kept in memory
+// (the logs hold the rest); and what
 // a lane holds, before a request, with one, and with it done.
 #include <algorithm>
 #include <format>
@@ -83,13 +84,12 @@ TEST(reach_with_few_values_kept)
 	sim->power_off(4);
 	sim->power_off(13);
 	sim->net_changed();
-	// the first steps' values are gone: a node given to shard 4 does not get past its start, and the request is to be
-	// computed again
+	// the first steps' values are in no node's memory, and in the logs of the nodes that made or took them: a node given
+	// to shard 4 computes up from the request's first step, and the request need not be computed again
+	const GroundTruth::Reach gone = truth.reach(1, truth.where(1));
+	CHECK(!gone.whole && gone.lacks.starts_with("shard 4: no node on it"), gone.lacks);
 	const GroundTruth::Reach given = truth.reach(1, truth.where(1), true);
-	CHECK(!given.whole && given.to[4] == EMPTY && given.lacks.starts_with("shard 4 at step 0:"), given.lacks);
-	GroundTruth::Where again = truth.where(1);
-	again.attempt = Attempt{ 1, EMPTY };	// every node from the start: whole, with the node given
-	CHECK(truth.reach(1, again, true).whole);
+	CHECK(given.whole && given.to[4] == 41, given.lacks);
 	CHECK(truth.going_by() > 4000000000ULL && truth.repaired_by() > truth.going_by());
 }
 

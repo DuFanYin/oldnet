@@ -53,10 +53,11 @@ class Layouts(unittest.TestCase):
         the stage: the same on each; its tables, 2000 bytes a node (what it heard of each, the coordinator's maps of
         them, the names each may wait for: protocol/memory.cpp) and the pieces its link up gives in a timeout, 20
         2804 bytes a node (its entry among those heard, 264, and among the coordinators heard, 48; the graph's, 276:
+        1256 bytes a node (its entry among those heard, 264, and among the coordinators heard, 48; the graph's, 276:
         its places on the graph's lists and their heads, its entry among a shard's guests, the shards it left and
         those it stores besides; its wish at the
         coordinator's role, 48; 16 names it may ask and wait for, 96 bytes each; its record, 184, with 12 checkpoint
-        steps stored, 8 bytes each, and 4 things made, 12 each; its roster's entry, 216, and what was told to it, 88);
+        steps stored, 8 bytes each, and 3 things made, 12 each; its roster's entry, 216, and what was told to it, 88);
         twice a bit a shard of what each node's storage holds besides the layout's, in bytes (what is heard of it, and
         its roster's entry); 16 requesters heard, an entry and a record each, 448 bytes, and what the roster told each,
         136; and the pieces its link up gives in a timeout, 20 Mbit/s for 4 s in pieces of 896 bytes, 11160, 64 bytes
@@ -69,6 +70,7 @@ class Layouts(unittest.TestCase):
             self.assertEqual({(s["serving"], s["node_tables"]) for s in st}, {(st[0]["serving"], st[0]["node_tables"])})
             self.assertEqual(st[0]["node_tables"], 2000 * G * P + 11160 * 64)
             self.assertEqual(st[0]["node_tables"], 2804 * N + 2 * N * ((S + 7) // 8) + 16 * (448 + 136) + 11160 * 64)
+            self.assertIn(st[0]["node_tables"] - 1256 * N - 2 * N * ((S + 7) // 8) - 16 * (448 + 136) - 11160 * 64,
             for s in st:
                 self.assertLessEqual(s["first"], s["last"])
                 self.assertEqual(s["running"], sum(s[k] for k in ("held", "kv_cache", "kept", "flight", "graphs",
@@ -101,6 +103,7 @@ class Layouts(unittest.TestCase):
         the ranges a node pulls into its storage are its residence's item, 6 MiB, no more the network's 10; a third
         range is read for others, 1 MiB; the tables that grow with the nodes take its roster, 0.07 to 0.08; the page
         tables a 512th of the rest. The network item holds the UDP sockets' buffers (planning/sockets.h, udp_room): in
+        213.43 MiB, 24 x 8 219.82 and 13 x 16 259.42 (its stage of four layers), a memory given or none. The network
         from each of the 224 nodes and one more, the datagrams going out twice (held until the core has sent them). What
         a node pulls into its storage (Residence::held_most): as many ranges on their way as its link down takes of
         links up at once (100 / 20: 5), and one more come and waiting to be written while one is written, 1 MiB each
@@ -115,6 +118,8 @@ class Layouts(unittest.TestCase):
         self.assertAlmostEqual(most[14, 16], 233.09, places=2)
         self.assertAlmostEqual(most[24, 8], 237.61, places=2)
         self.assertAlmostEqual(most[13, 16], 281.78, places=2)
+        self.assertAlmostEqual(most[14, 16], 213.43, places=2)
+        self.assertAlmostEqual(most[24, 8], 219.82, places=2)
         self.assertEqual(self.layout[14, 16][0]["network"], ((488 + 1 + 224) + 2 * (97 + 1 + 224)) * DATAGRAM)
         ranges_most = max(-(-s[k] // MIB) for s in self.layout[14, 16] for k in ("held", "tables"))  # 11502
         self.assertEqual(self.layout[14, 16][0]["pulled"], (5 + 2 - 1) * (MIB + 192) + (ranges_most + 7) // 8)
@@ -196,6 +201,7 @@ class Refused(unittest.TestCase):
         self.assertIn("graphs: what they need, at most the cap (16.00 MiB): the heaviest stage's 14.57 MiB", budget)
         self.assertIn("heaviest stage 19: 186.17 MiB of 200.00: fits by 13.83 MiB", budget)
         self.assertIn("heaviest stage 19: 191.28 MiB of 200.00: fits by 8.72 MiB", budget)
+        self.assertIn("heaviest stage 19: 174.22 MiB of 200.00: fits by 25.78 MiB", budget)
 
     def test_kept(self):
         """the steps kept (and between a prompt's checkpoints) are what fits once the layers are divided and the steps

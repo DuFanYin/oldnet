@@ -86,7 +86,9 @@ void Asking::ask(Owner &owner, const std::vector<Want> &ws, bool same)
 		const Want &w = ws[a.place()];
 		if (a.lacked_since == 0)
 			f.begins_lacking(a, w.name, now, sender.stamp());
-		Whom d = src.whom(w, a, rd, turn, owner.asked_serial);
+		// (a value wanted to fill a log: each step's of another of the nodes that hold it, in turn from the asker's own
+		// place, so that the steps asked at once come over as many links up)
+		Whom d = src.whom(w, a, rd, w.peer ? turn + (uint32_t)w.name.step : turn, owner.asked_serial);
 		// The value waits on a forecast: what makes it for this node is there and makes it soon, its counterpart
 		// (own_makes_soon) or this node of parts to come (lazy). A node that holds it is seen: a fact, that the value
 		// is made elsewhere, and it stays one whether that node answers on or not. It is not asked at once. A stage's

@@ -90,9 +90,14 @@ void Oracle::after(int n, const NodeSays &before)
 		role_since.erase(n);
 	if (nd.compute.kv_caches.size() > (size_t)k.lanes())
 		wrong.push_back(std::format("at {:.3f} node {}: {} KV caches on its compute side", sim.env.queue.now / 1e9, n, nd.compute.kv_caches.size()));
+	const bool again = std::exchange(process[n], nd.machine.incarnation) != nd.machine.incarnation;	// a process started again
 	for (int l = 0; l < k.lanes() && (size_t)l < before.told.size(); l++) {
 		const Told &t = k.told(l), &t0 = before.told[(size_t)l];
 		const LaneRecord &r = k.record(l), &r0 = before.rec[(size_t)l];
+		if (!again && t.live() && t0.live() && t.admission == t0.admission && r0.cache >= 0 && r.cache < r0.cache)
+			taken_back++;
+		if (r.step != NONE && r.step != r0.step && self.shard >= 0 && !self.role && t.live())
+			replayed += begun_of_log(n, l);
 		if (t.admission < t0.admission)
 			wrong.push_back(std::format("at {:.3f} node {}: lane {} went back from epoch {} to {}", sim.env.queue.now / 1e9, n, l,
 						    t0.admission.epoch, t.admission.epoch));
@@ -111,9 +116,32 @@ void Oracle::after(int n, const NodeSays &before)
 				made.emplace(request, sim.env.queue.now);
 	}
 	// a node left its shard, by its own move (one started again is at home by a fault, with no word)
-	const bool again = std::exchange(process[n], nd.machine.incarnation) != nd.machine.incarnation;
 	if (!again && !before.self.role && before.self.shard >= 0 && (self.role || self.shard != before.self.shard))
 		left(n, before.self.shard);
+}
+
+// The step node n's lane computes takes nothing of another that its log of its stage does not hold: of what the step
+// begins with, its rows and the sums it waits at, those the stage's log is to hold (logged) are all there, and there
+// is one such at least
+bool Oracle::begun_of_log(int n, int lane) const
+{
+	const SimulatedNode &nd = sim.nodes[(size_t)n];
+	const Node &k = *nd.machine.node;
+	const Told &t = k.told(lane);
+	const int32_t q = k.self().shard;
+	const Layout &layout = sim.env.layout;
+	const Log *log = k.log(LogId{ t.request(), layout.stage(q) });
+	if (!log)
+		return false;
+	const Recipe rc = graph.recipe(t.request(), sim.env.refs.at(sim.env.request_no(t.request())).steps, q, n, nd.as_loaded(), k.record(lane).step);
+	std::vector<Name> takes;
+	for (const std::optional<Name> &v : { rc.input, rc.rows })
+		if (v)
+			takes.push_back(*v);
+	for (const Round &a : rc.rounds)
+		takes.push_back(a.sum);
+	std::erase_if(takes, [&](const Name &v) { return !logged(layout, q, v); });
+	return !takes.empty() && std::all_of(takes.begin(), takes.end(), [&](const Name &v) { return log->has(v); });
 }
 
 // Node n left shard `from`, by its own move. With a node up on the shard still, nothing is asked. Else the words it went
@@ -197,7 +225,10 @@ void Oracle::said_held(int n, int lane, const Name &v)
 
 // ... each value of its stage's log of the steps from..to, of those through the step its record says the log is put
 // to (LaneRecord::log_to)
-void Oracle::log_true(int n, int lane, int32_t from, int32_t to)
+// ... and its storage has each value of its stage's log of the steps from..to (its shard's parts of the handoff, or the
+// others), of those through the step its record says they are put to (LaneRecord::log_to), whatever its memory has:
+// written, or being written
+void Oracle::log_true(int n, int lane, bool parts, int32_t from, int32_t to)
 {
 	const Node &k = *sim.nodes[(size_t)n].machine.node;
 	const Told &t = k.told(lane);
@@ -205,10 +236,12 @@ void Oracle::log_true(int n, int lane, int32_t from, int32_t to)
 	if (!t.live() || self.shard < 0 || untrue.size() > 20)
 		return;
 	const RequestSteps &steps = sim.env.refs.at(sim.env.request_no(t.request())).steps;
-	to = std::min({ to, k.record(lane).log_to, steps.L() - 1 });
+	const LogTo &said = k.record(lane).log_to;
+	to = std::min({ to, parts ? said.parts : said.shared, steps.L() - 1 });
 	for (int32_t i = std::max(from, 0); i <= to; i++)
 		for (const Name &v : logged_of(sim.env.layout, self.shard, graph.recipe(t.request(), steps, self.shard, n, self.storage, i)))
 			said_held(n, lane, v);
+			if ((v.kind == Kind::part) == parts && !sim.nodes[(size_t)n].store.log_value(LogId{ t.request(), sim.env.layout.stage(self.shard) }, v, true))
 }
 
 // Does node n have what its record says? Of the values of the steps it says it made and of the step it computes (what
@@ -238,12 +271,14 @@ void Oracle::says_true(int n, int lane, int32_t log_from)
 		return;
 	const RequestSteps &steps = sim.env.refs.at(sim.env.request_no(id)).steps;
 	log_true(n, lane, log_from, r.log_to);
+	log_true(n, lane, false, seen.log_to.shared + 1, r.log_to.shared);
+	log_true(n, lane, true, seen.log_to.parts + 1, r.log_to.parts);
 	// what it says of its stage's log says nothing of another stage's: the values of that step there, on the shard of its rank
 	const Layout &layout = sim.env.layout;
-	if (r.log_to >= 0 && r.log_to < steps.L())
+	if (const int32_t to = r.log_to.shared; to >= 0 && to < steps.L())
 		for (int g = 0; g < layout.G; g++)
 			if (const int32_t q = g * layout.P + layout.rank(self.shard); g != layout.stage(self.shard))
-				for (const Name &v : logged_of(layout, q, graph.recipe(id, steps, q, n, self.storage, r.log_to)))
+				for (const Name &v : logged_of(layout, q, graph.recipe(id, steps, q, n, self.storage, to)))
 					check(v);
 	if (r.cache == NONE)
 		return;

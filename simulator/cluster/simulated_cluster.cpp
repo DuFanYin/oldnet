@@ -31,6 +31,7 @@ SimulatedCluster::SimulatedCluster(const Layout &l, const Settings &s, const Net
 		// its storage emptied and its process started again, as it asked (NodeStorage::restart_emptied): a wipe's fault,
 		// off and back at once
 		nd.machine.restarts_emptied = [this, i] {
+			storages_emptied++;
 			power_off(i, true);
 			wipe(i);
 			net_changed();

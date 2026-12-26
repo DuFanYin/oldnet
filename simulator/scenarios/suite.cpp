@@ -28,12 +28,12 @@ namespace simulator {
 // shard lost (every node of it failed) is found by the coordinator a timeout after it asks its nodes and hears nothing;
 // once it has heard from every node or taken it as absent, it wishes a node that can leave its shard (Node::spare) onto
 // it, preferring one whose storage holds it: one move, at once. That node
-// takes the attempt's start, the empty KV cache, and computes from the values kept: 10 s in, every value since step 0 is
-// kept, so nothing is recomputed. Fewer values kept (retention_steps 2), the shard is stalled and the coordinator
-// recomputes, from the newest checkpoint every shard's believed nodes hold: none of the shard lost is held by anyone (a
-// node stores its own), so from the start. A coordinator heard of by nobody for a timeout is taken over by the first
-// node of the order that can be spared, each one before it absent, or heard and unable to: node 20 if it is up; a
-// coordinator that hears one before it in the order steps down. The pauses are measured, not predicted.
+// takes the attempt's start, the empty KV cache, and computes: what each of its steps takes is in the logs of the nodes
+// that made or took it, its own among them when it is of the shard's stage (it replays that log), so nothing is
+// recomputed, however few steps' values are kept in memory (retention_steps). A node that lost its KV cache replays
+// its own log, and no other node lets anything go for it. A coordinator heard of by nobody for a timeout is taken over
+// by the first node of the order that can be spared, each one before it absent, or heard and unable to: node 20 if it
+// is up; a coordinator that hears one before it in the order steps down. The pauses are measured, not predicted.
 struct Scenario {
 	const char *name;
 	std::vector<std::string> args;
@@ -48,6 +48,9 @@ struct Scenario {
 	int admissions = -1;		// requests admitted into a lane (-1: each once; -2: not predicted)
 	int completed = -1;		// checkpoints completed, of every request (-1: not predicted)
 	double made_by = 0;		// the last token made by then, whoever is there to take it; s of the run (0: not predicted)
+	int replayed = -1;		// steps begun of a node's own log, at least (-1: not predicted)
+	int taken_back = -1;		// KV caches a process let go of or took back while its request went on (-1: not predicted)
+	int emptied = -1;		// storages emptied as their own process asked (-1: not predicted)
 };
 
 int suite(const SimulateOptions &base)
@@ -67,38 +70,65 @@ int suite(const SimulateOptions &base)
 		  "done, no recomputation, no move; the checkpoints of steps 2, 18, 34 and 50 completed", nullptr, false, -1, 4 },
 		{ "b1 a node of shard 4 killed", { "--fault", "kill:4@10" }, { 0 }, 0, 1, 0, "nothing recomputed, nothing moved: node 13 goes on" },
 		{ "b3 a node of shard 0 killed", { "--fault", "kill:0@10" }, { 0 }, 0, 1, 0, "the same: shard 0 is not special" },
-		// the fewest nodes a request can do with, one of them left behind. 19 nodes: two a shard and one more, which
-		// holds the role. One step's values kept and no checkpoint: node 4, restarted at 10 s, is left behind, past the
-		// retention. At 30 s one node of every other shard is killed, at 45 s the coordinator: ten nodes left, one a
-		// shard and shard 4's second. Node 13 takes the role over: node 4, of a lower id, answered it is on shard 4.
-		// Node 4, its shard's lowest, never leaves, however far behind: shard 4 is stalled, and recomputed from the start
-		{ "b6 ten nodes left, the coordinator killed: the role taken over, the node left behind stays",
+		// the fewest nodes a request can do with, one of them started again. 19 nodes: two a shard and one more, which
+		// holds the role. One step's values kept and no checkpoint: node 4, restarted at 10 s, replays its log and is
+		// level with node 13 again. At 30 s one node of every other shard is killed, at 45 s the coordinator: ten nodes
+		// left, one a shard and shard 4's second. Node 13 takes the role over: node 4, of a lower id, answered it is on
+		// shard 4. Node 4, its shard's lowest, never leaves, and goes on as its shard's only node
+		{ "b6 ten nodes left, the coordinator killed: the role taken over, the node that started again stays",
 		  { "--spares", "1", "--n-gen", "60", "--set", "retention_steps=1", "--set", "checkpoint_every=0",
 		    "--fault", "restart:4@10-11", "--fault", "kill:9@30", "--fault", "kill:10@30", "--fault", "kill:11@30", "--fault", "kill:12@30",
 		    "--fault", "kill:14@30", "--fault", "kill:15@30", "--fault", "kill:16@30", "--fault", "kill:17@30", "--fault", "kill:c@45" },
-		  { 1 }, 0, 2, 1, "one recomputation, no move; node 13 takes the role over, node 4 stays on shard 4" },
+		  { 0 }, 0, 2, 1, "no recomputation, no move; node 13 takes the role over, node 4 stays on shard 4" },
 		// Two stages of one shard: a step of stage 0 takes tokens alone, which are kept for good. Node 4, started again with
 		// no KV cache of its shard to take, computes from the request's first step; node 0, its shard's other node, is
-		// killed while node 4 is far behind the low watermark, past the retention. It goes on all the same
-		// (Graph::goes_on): what it takes is there, and what stage 1 waits for it makes
+		// killed while node 4 is far behind the low watermark, past the retention. It goes on all the same: what it
+		// takes is there, and what stage 1 waits for it makes
 		{ "b7 one shard a stage: a node of stage 0, left behind, is all its shard keeps",
 		  { "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--n-gen", "200",
 		    "--fault", "restart:4@8-9", "--fault", "kill:0@26" },
 		  { 0 }, 0, 1, 0, "no recomputation, no move: node 4 comes up by computing, and stage 1 waits for it" },
+		// A node that lost its KV cache replays its own log. One step's values kept in memory and no checkpoint: node
+		// 13, started again at 11 s, has in its storage what each of its steps took of others, reads it ahead of the step
+		// it computes and asks no one; past its log's end it goes on by the steps the others have made since, what
+		// they take asked of the logs that hold it. No other node lets a KV cache go for it
+		{ "b8 a node of shard 4 started again: it replays its log",
+		  { "--set", "retention_steps=1", "--set", "checkpoint_every=0", "--fault", "restart:13@10-11" }, { 0 }, 0, 1, 0,
+		  "no recomputation, no move: node 13 replays the steps its log holds; no other node's KV cache goes back", nullptr, false, -1, -1, 0,
+		  5, 0 },
+		// ... its shard's only node: every other node waits for it, none says it is stuck, and no attempt begins
+		{ "b9 the only node of shard 4 started again: it replays its log",
+		  { "--set", "retention_steps=1", "--set", "checkpoint_every=0", "--fault", "kill:13@5", "--fault", "restart:4@10-11" }, { 0 }, 0, 1, 0,
+		  "no recomputation, no move: node 4 replays the steps its log holds while the others wait for it", nullptr, false, -1, -1, 0, 5, 0 },
+		// A node fills its log of its stage's nodes. Two stages of two shards, a node a shard and two more: node 3, shard
+		// 3's only node, is killed at 8 s, and node 4 is sent onto shard 3 from stage 0: it has no log of stage 1. While
+		// it pulls and loads shard 3's weights it asks node 2, on stage 1's other shard, for what each step node 2's
+		// log holds took (the sums; what stage 0 handed on is in its own log of stage 0), and then replays those steps
+		// from its own storage, asking no one
+		{ "b10 a shard's only node killed, a node of another stage sent onto it: it fills its log of its stage's other shard",
+		  { "--stages", "2", "--P", "2", "--replication", "1", "--spares", "2", "--store", "2", "--n-gen", "40", "--load-ms", "200",
+		    "--set", "verify=1", "--fault", "kill:3@8" },
+		  { 0 }, 1, 1, 0, "no recomputation, one move: node 4 replays the steps node 2's log holds; no KV cache goes back but its own of shard 0", nullptr,
+		  false, -1, -1, 0, 5, 1 },
+		// ... and a node back late: node 13 is off from 10 s to 20 s, and its log ends ten seconds of steps before those of
+		// its stage's nodes. It replays its own log and fills the rest of theirs meanwhile
+		{ "b11 a node of shard 4 started again late: it fills its log of its stage's nodes",
+		  { "--load-ms", "200", "--set", "checkpoint_every=0", "--fault", "restart:13@10-20" }, { 0 }, 0, 1, 0,
+		  "no recomputation, no move: node 13 replays its own log and what it filled of the others'; no other node's KV cache goes back", nullptr,
+		  false, -1, -1, 0, 12, 0 },
 		{ "c  both nodes of a shard killed", { "--fault", "kill:4@10", "--fault", "kill:13@10" }, { 0 }, 1, 1, 0,
 		  "one move onto shard 4 (a node that stores it: 3, 12, 5 or 14); it takes the empty KV cache and computes from the "
 		  "values kept: no recomputation" },
 		{ "c2 the same, two steps' values kept",
-		  { "--set", "retention_steps=2", "--fault", "kill:4@10", "--fault", "kill:13@10" }, { 1 }, 1, 1, 0,
-		  "shard 4 stalled once its nodes are absent: one recomputation, from the start (shard 4's checkpoints went with "
-		  "its nodes), and one move" },
+		  { "--set", "retention_steps=2", "--fault", "kill:4@10", "--fault", "kill:13@10" }, { 0 }, 1, 1, 0,
+		  "as c: one move, no recomputation; the node moved, of shard 4's stage, replays that stage's log in its own storage" },
 		// node 13 stopped from 5 s, at step 3 or so; node 4 goes on, past the checkpoint at 18, and is killed at 39 s.
-		// Node 13 runs again at 40 s with its KV cache of step 3, whose next step's values are gone; once node 4 is taken as
-		// absent the shard is stalled, and the newest checkpoint every shard's believed nodes hold is step 2's (node 13
-		// stored it): one recomputation, from it
+		// Node 13 runs again at 40 s with its KV cache of step 3: what its next steps take is in no memory by then, and
+		// in the logs of the stage before's nodes and of its own stage's, which give it of their storage. It computes
+		// up step by step, and the others wait for it
 		{ "c4 a node stopped in a step, its shard's other killed",
-		  { "--fault", "stop:13@5-40", "--fault", "kill:4@39" }, { 1 }, 0, 1, 0,
-		  "one recomputation, from X(·, 2), node 13 reading its own; no move" },
+		  { "--fault", "stop:13@5-40", "--fault", "kill:4@39" }, { 0 }, 0, 1, 0,
+		  "no recomputation, no move: node 13 computes up from step 3, what its steps take given of the others' logs" },
 		// the prompt of 320 tokens (40 chunks); shard 4's nodes killed at 1 s, before stage 1's first step: every
 		// value is kept, and the node moved there goes on from the empty KV cache
 		{ "c5 a shard lost at the start of a long prompt",
@@ -191,7 +221,7 @@ int suite(const SimulateOptions &base)
 		  "one move onto shard 4, for both; no recomputation" },
 		{ "u5 the same, two steps' values kept",
 		  { "--requests", "2", "--every", "0", "--set", "requests_at_once=2", "--set", "retention_steps=2", "--fault", "kill:4@10", "--fault",
-		    "kill:13@10" }, { 1 }, 1, 1, 0, "shard 4 stalled in both: one recomputation of each, one move" },
+		    "kill:13@10" }, { 0 }, 1, 1, 0, "as u4: one move onto shard 4, for both; no recomputation" },
 		// (the requests come once the nodes have a coordinator, node 21)
 		{ "u6 two at once, the coordinator's node killed",
 		  { "--requests", "2", "--start", "6", "--every", "0", "--set", "requests_at_once=2", "--fault", "kill:c@15" }, { 0 }, 0, 2, 1,
@@ -228,10 +258,10 @@ int suite(const SimulateOptions &base)
 		  { "--requests", "2", "--every", "5", "--set", "requests_at_once=2", "--fault", "stop:r0@10-20" }, { 0 }, 0, 1, 0,
 		  "both done, each admitted once: the first takes the tokens made meanwhile as it runs again" },
 		// ... the only one, stopped while a shard is lost: the nodes wait for it in nothing. They find the shard lost, send
-		// a node there, begin the attempt and make every token, to the last; it takes them as it runs again
+		// a node there and make every token, to the last; it takes them as it runs again
 		{ "v4 the requester stopped while a shard is lost and the rest computed",
-		  { "--n-gen", "16", "--set", "retention_steps=2", "--fault", "stop:r0@6-50", "--fault", "kill:4,13@8" }, { 1 }, 1, 1, 0,
-		  "one recomputation, one move, and the last token made before the requester runs again at 50 s", nullptr, false, -1, -1, 50 },
+		  { "--n-gen", "16", "--set", "retention_steps=2", "--fault", "stop:r0@6-50", "--fault", "kill:4,13@8" }, { 0 }, 1, 1, 0,
+		  "one move, no recomputation, and the last token made before the requester runs again at 50 s", nullptr, false, -1, -1, 50 },
 		// ... done: it says so until the coordinator says that every node knows. This one is gone 0.1 s after it heard, before
 		// it told a node: the requester tells the next, and nothing is left of the request (Oracle::let_go). (The role is
 		// taken over as the run begins, by one node or by two of which one steps down for the other, and again after
@@ -249,15 +279,13 @@ int suite(const SimulateOptions &base)
 		{ "w3 five of a block's six storages wiped: all pull of the one left",
 		  { "--set", "retention_steps=64", "--fault", "wipe:6,7,8,15,16@5-8" }, { 0 }, 0, 1, 0,
 		  "done, nothing recomputed: the weights of shards 6 to 8 come of node 17" },
-		// both nodes of shard 4 lose their KV caches; the coordinator sees the shard stalled and asks what each storage
-		// holds, and both storages, which said they hold step 2's checkpoint of it, are wiped before it begins the
-		// attempt, from step 2, a poll period after it asked: so late that its polls, which go round the nodes meanwhile, do
-		// not come to them again. Nobody can start there: a second attempt, from the start. The wipe counts as after the
-		// first (Oracle::start_gone)
-		{ "w4 a stalled shard's storages wiped as the coordinator asks what they hold",
-		  { "--store", "5", "--set", "checkpoint_copies=0", "--set", "retention_steps=2", "--fault", "restart:4@12-12.1", "--fault", "restart:13@12-12.1",
-		    "--fault", "wipe:mates@before-recompute+0.9-0.92" }, { 2 }, 0, 1, 0,
-		  "two recomputations: from step 2, which is gone, then from the start" },
+		// both nodes of shard 4 come back with nothing: no KV cache, no log, no weights. They pull shard 4 of the storages
+		// that hold it and compute from the request's first step, what each step takes asked of the logs of the nodes
+		// that made or took it (two steps' values kept in memory: the rest is read of their storage for them). No node
+		// is stuck, and no attempt begins
+		{ "w4 both nodes of a shard wiped at once: they compute up of the others' logs",
+		  { "--store", "5", "--set", "checkpoint_copies=0", "--set", "retention_steps=2", "--fault", "wipe:4,13@12-12.1" }, { 0 }, 0, 1, 0,
+		  "no recomputation, no move: shard 4's nodes pull its weights and compute from the first step, the others' logs read for them" },
 		// What the coordinator counts as held is held for whoever is to take it, wherever that is: a node that was sent to
 		// shard 3, stored it and went home again is no node the next one sent there hears of itself (eight stages, a
 		// shard each, two nodes a shard and four more; its entry in the roster says what its storage holds).
@@ -271,12 +299,13 @@ int suite(const SimulateOptions &base)
 		  { "--stages", "8", "--P", "1", "--replication", "2", "--spares", "4", "--store", "1", "--start", "210", "--fault", "kill:11@10",
 		    "--fault", "restart:3@10-60", "--fault", "kill:19@65", "--fault", "kill:10@80", "--fault", "restart:2@80-130", "--fault", "kill:18@135",
 		    "--fault", "kill:1,9@150", "--fault", "kill:3@200" }, { 0 }, 4, 3, 0, "a node pulls shard 3 of node 8; no recomputation" },
-		// ... the attempt's start: node 8 alone holds shard 3's checkpoint of it. Node 9, sent there, has the weights of
-		// others and takes the start of node 8, and the attempt that begins with it is the only one
-		{ "w7 a shard's start with a node that left it, unheard of",
+		// ... a checkpoint of the shard: node 8 alone holds shard 3's. Node 9, sent there, has the weights of others; no
+		// attempt begins for that checkpoint to be the start of, and node 9 computes from the request's first step,
+		// what its steps take given of the others' logs
+		{ "w7 a shard's checkpoint with a node that left it, unheard of: no attempt begins",
 		  { "--stages", "8", "--P", "1", "--replication", "2", "--spares", "4", "--store", "2", "--start", "60", "--n-gen", "100", "--set", "checkpoint_copies=0",
 		    "--set", "retention_steps=2", "--set", "checkpoint_every=500", "--fault", "kill:3,10,11,18@5", "--fault", "kill:0@100", "--fault",
-		    "restart:8@100-100.5" }, { 1 }, 2, 1, 0, "one recomputation, from step 2, which node 9 takes of node 8" },
+		    "restart:8@100-100.5" }, { 0 }, 2, 1, 0, "no recomputation: what the node sent to the shard takes is in the logs of the others" },
 		// Node 0, its storage wiped, pulls shard 0 of node 1, which is wiped halfway and back in 0.1 s, before it is quiet.
 		// Nodes 4 and 8, the shard's others, are killed: the request waits for node 0, and the rest of the weights are
 		// with nodes 5 and 9 (Sources::of_its_pieces)
@@ -285,15 +314,16 @@ int suite(const SimulateOptions &base)
 		    "--fault", "kill:4,8@9" }, { 0 }, 0, 1, 1, "no recomputation: node 0 pulls the rest of the others that hold it, and its first steps "
 		    "take their rows of another node", nullptr, true },
 		// A read of a log that fails while the process runs. Two stages of one shard, two nodes each (0, 4 and 1, 3), node 2
-		// with the role; a step's values kept and no checkpoint. Stage 1's nodes, started again at 8.5 s with no KV cache,
-		// are past the retention: the request is computed again from the start, and stage 0's nodes, their memory let go
-		// of, read what their logs hold for them. Node 0's first read fails: its storage is no storage to go on with, so it
-		// is emptied whole and the process starts again at once, as a node wiped comes back, and pulls shard 0 of node 4,
-		// which goes on meanwhile
+		// with the role; a step's values kept in memory and no checkpoint. Node 3, of stage 1, is off from 8 s to 12 s:
+		// back, its log is shorter than node 1's, and it fills it of node 1 before its weights are loaded. Node 1 holds
+		// those steps in its log alone by then, and its first read fails. That storage is no storage to go on with, so
+		// it is emptied whole and the process starts again at once, as a node wiped comes back, and pulls shard 1 of
+		// node 3, which replays its log and takes of stage 0's nodes what the steps past it take
 		{ "w9 a read of a log fails: the storage emptied, the process started again",
 		  { "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--load-ms", "200", "--set", "retention_steps=1",
-		    "--set", "checkpoint_every=0", "--fault", "restart:1,3@8-8.5", "--fault", "unread:0@8" },
-		  { 1 }, 0, 1, 0, "one recomputation, for stage 1's nodes; node 0 comes back with an empty storage and pulls shard 0, node 4 goes on" },
+		    "--set", "checkpoint_every=0", "--fault", "restart:3@8-12", "--fault", "unread:1@8" },
+		  { 0 }, 0, 1, 0, "no recomputation; node 1 comes back with an empty storage and pulls shard 1, node 3 goes on",
+		  nullptr, false, -1, -1, 0, -1, -1, 1 },
 	};
 	// The real number of shards, 5% of datagrams lost, a hundred shards down to one node and shard 5 lost: the
 	// coordinator wishes a node onto it; 8 steps, every value kept: no recomputation. (The coordinator's node, the first
@@ -367,16 +397,25 @@ int suite(const SimulateOptions &base)
 			miss += std::format(" checkpoints completed {} (predicted {})", r.checkpoints_completed, s.completed);
 		if (s.made_by > 0 && !(r.made > 0 && r.made < s.made_by))
 			miss += std::format(" the last token made at {:.1f} s (predicted before {:.1f})", r.made, s.made_by);
+		if (s.replayed >= 0 && r.replayed < (uint64_t)s.replayed)
+			miss += std::format(" steps replayed {} (predicted {} at least)", r.replayed, s.replayed);
+		if (s.taken_back >= 0 && r.taken_back != (uint64_t)s.taken_back)
+			miss += std::format(" KV caches taken back {} (predicted {})", r.taken_back, s.taken_back);
+		if (s.emptied >= 0 && r.emptied != (uint64_t)s.emptied)
+			miss += std::format(" storages emptied {} (predicted {})", r.emptied, s.emptied);
 		if (!r.done)
 			miss += " not done";
 		if (!r.ok)
 			miss += " problems";
 		std::println("{:<62} {}", s.name, miss.empty() ? "as predicted" : "MISSED:" + miss);
 		std::println("      measured: done {:d}, pause {:.2f} s, first {:.2f} s, total {:.2f} s, recomputations {}, moves {}, take-overs {}, "
-			     "checkpoints completed {}{}{}",
+			     "checkpoints completed {}{}{}{}{}{}",
 			     r.done, r.pause, r.first, r.total, r.recomputations, r.moves, r.take_overs, r.checkpoints_completed,
 			     r.rows_remote ? std::format(", rows from another node in {} steps", r.rows_remote) : "",
-			     s.made_by > 0 ? std::format(", the last token made at {:.2f} s", r.made) : "");
+			     s.made_by > 0 ? std::format(", the last token made at {:.2f} s", r.made) : "",
+			     s.replayed >= 0 ? std::format(", steps replayed {}", r.replayed) : "",
+			     s.taken_back >= 0 ? std::format(", KV caches taken back {}", r.taken_back) : "",
+			     s.emptied >= 0 ? std::format(", storages emptied {}", r.emptied) : "");
 		std::println("      predicted: {}", s.says);
 		for (const std::string &p : r.problems)
 			std::println("      PROBLEM: {}", p);

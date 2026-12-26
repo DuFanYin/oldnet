@@ -28,7 +28,7 @@ std::string Name::str() const
 
 namespace {
 
-constexpr uint32_t form = 21;	// the datagram's form: what it carries and how (of the group's identity)
+constexpr uint32_t form = 22;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
 	std::vector<char> out;
@@ -269,7 +269,8 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 		w.put(r.step);
 		w.put((int16_t)r.round);	// (-1, or an all-reduce: under 256)
 		w.put(r.tokens);
-		w.put(r.log_to);
+		w.put(r.log_to.shared);
+		w.put(r.log_to.parts);
 		if (r.packed != NONE)
 			w.put(r.packed);
 		put_stored(w, r);
@@ -479,7 +480,8 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 		c.step = r.get<int32_t>();
 		c.round = r.get<int16_t>();
 		c.tokens = r.get<int32_t>();
-		c.log_to = r.get<int32_t>();
+		c.log_to.shared = r.get<int32_t>();
+		c.log_to.parts = r.get<int32_t>();
 		if (has & 4)
 			c.packed = r.get<int32_t>();
 		get_stored(r, c);

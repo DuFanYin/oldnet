@@ -53,6 +53,18 @@ uint64_t FakeStorage::log_bytes() const
 	return b;
 }
 
+int32_t FakeStorage::log_steps_to(const RequestId &r) const
+{
+	int32_t to = NONE;
+	for (auto it = logs.lower_bound(LogId{ r, -1 }); it != logs.end() && it->first.request == r; ++it)
+		for (const auto &[n, bytes] : it->second)
+			to = std::max(to, n.step);
+	for (auto it = logs_unwritten.lower_bound(LogId{ r, -1 }); it != logs_unwritten.end() && it->first.request == r; ++it)
+		for (const auto &[n, write] : it->second)
+			to = std::max(to, n.step);
+	return to;
+}
+
 // Written in its turn, or at once with no storage time; a name written or being written is not written again
 void FakeStorage::log_put(const LogId &id, const Name &n, Bytes bytes)
 {

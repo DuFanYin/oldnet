@@ -73,6 +73,7 @@ struct SimulatedCluster final : EndpointProcesses {
 	std::vector<SimulatedRequester> requesters;	// requester i is endpoint N + i
 	std::vector<SimulatedRequest> requests;		// request k is requests[k - 1]
 	uint64_t delivered = 0, bytes = 0, storages_wiped = 0;
+	uint64_t storages_emptied = 0;	// ... of them, those emptied as their own process asked (NodeStorage::restart_emptied), no fault's
 	bool counterfactual = false;	// no more faults, no requester starts
 	struct WorkAt {	// the protocol's work so far, every device's, by its kind, and the tokens the requesters had then (every second)
 		size_t tokens = 0;

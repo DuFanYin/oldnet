@@ -44,7 +44,7 @@ struct Run {
 	bool off(int n) const { return sim->nodes[(size_t)n].machine.power == Power::off; }
 };
 
-// worlds in which each decision is made: a shard lost with few values kept; the coordinator stopped, then going on; a
+// worlds in which each decision is made: a shard lost with few values kept in memory; the coordinator stopped, then going on; a
 // requester cut off while another waits for its lane
 inline const std::vector<std::string> shard_lost = { "--set", "retention_steps=2", "--fault", "kill:4,13@10" };
 inline const std::vector<std::string> coordinator_stopped = { "--fault", "stop:c@10-20" };

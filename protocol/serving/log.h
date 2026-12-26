@@ -30,7 +30,7 @@ class Reach {
 public:
 	bool has(const Name &n) const;
 	void put(const Name &n);
-	int32_t to(const Cell &cell, int32_t most);	// how far it is, moved on through step `most` at most
+	int32_t to(const Cell &cell);	// how far it is, moved on
 	void clear() { *this = Reach{}; }
 
 private:
@@ -63,9 +63,8 @@ public:
 	void wrote(const Name &n);			// ... is written
 	void drop(NodeStorage &store);			// the request is over: all of it, written or not
 
-	// Of a node on shard q, of the log's stage: the last step from the first on through which every step's values are
-	// put, as cell has them (EMPTY: not the first's)
-	int32_t to(int32_t q, const Cell &cell);
+	// Of a node on shard q, of the log's stage: how far it is put, as cell has each step's values
+	LogTo to(int32_t q, const Cell &cell);
 
 private:
 	LogId id_;

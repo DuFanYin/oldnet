@@ -12,13 +12,13 @@ using namespace protocol;
 
 namespace simulator {
 
-// a fault aimed at each kind of moment there is, 10 ms after it, on the node that decides or goes
+// a fault aimed at each kind of moment a run comes to, 10 ms after it, on the node that decides or goes. (No run comes
+// to a node stuck, a recomputation or a node following one: what a node takes is in the logs)
 TEST(faults_aimed_at_each_moment)
 {
 	const std::vector<std::pair<const char *, const std::vector<std::string> *>> all = {
 		{ "before-admit", &asked_late }, { "after-admit", &shard_lost }, { "after-evict", &lane_wanted },
-		{ "before-recompute", &shard_lost }, { "after-recompute", &shard_lost }, { "after-stuck", &shard_lost },
-		{ "after-follow", &shard_lost }, { "after-watermark", &shard_lost }, { "before-checkpoint", &shard_lost },
+		{ "after-watermark", &shard_lost }, { "before-checkpoint", &shard_lost },
 		{ "after-checkpoint", &shard_lost }, { "after-drop", &shard_lost }, { "before-leave", &shard_lost },
 		{ "after-leave", &shard_lost }, { "before-take-over", &coordinator_stopped }, { "after-take-over", &coordinator_stopped },
 		{ "after-step-down", &coordinator_stopped }, { "before-done", &shard_lost }, { "after-done", &shard_lost },
@@ -100,22 +100,29 @@ TEST(faults_a_device_frozen)
 }
 
 // A read of a node's storage that fails (unread). Two stages of one shard, two nodes each (0, 4 and 1, 3), a step's
-// values kept: stage 1's nodes start again at 8 s, the request is computed again from 11 s, and stage 0's nodes read
-// their logs for them. Node 0's first read fails: its storage is emptied and its process started again at once, as
-// after a wipe, and it pulls its shard of node 4; the request is done all the same. Until a log is read nothing comes of
-// the fault
+// values kept in memory: node 3, of stage 1, starts again at 12 s, its log shorter than node 1's, and asks node 1 for
+// what the steps past it take, which node 1 reads of its log for it. Node 1's first read fails: its storage is
+// emptied and its process started again at once, as after a wipe, and it pulls its shard of node 3; the request is
+// done all the same. Its log is filled of node 3's meanwhile: of what it made itself it holds none, with no weights to
+// make it. Until a log is read for another nothing comes of the fault
 TEST(faults_a_read_that_fails)
 {
 	Run r({ "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--load-ms", "200", "--n-gen", "40", "--set", "retention_steps=1",
-		"--set", "checkpoint_every=0", "--fault", "restart:1,3@8-8.5", "--fault", "unread:0@8" });
-	const SimulatedNode &node = r.sim->nodes[0];
-	r.until(10.9);
-	CHECK(r.sim->storages_wiped == 0 && node.machine.life == 1 && !node.store.logs.empty());
-	r.until(11.5);
-	CHECK(r.sim->storages_wiped == 1 && r.sim->last_wipe > s_ns(11) && r.sim->last_fault >= r.sim->last_wipe);
-	CHECK(node.machine.life == 3 && node.machine.power == Power::up && node.store.shards.empty() && node.store.logs.empty());
+		"--set", "checkpoint_every=0", "--fault", "restart:3@8-12", "--fault", "unread:1@8" });
+	const SimulatedNode &node = r.sim->nodes[1];
+	const auto logged = [&](int stage) {	// the values its log holds that this stage hands on
+		int n = 0;
+		for (const auto &[id, values] : node.store.logs)
+			n += (int)std::count_if(values.begin(), values.end(), [&](const auto &v) { return v.first.kind == Kind::handed && v.first.at == stage; });
+		return n;
+	};
+	r.until(12);
+	CHECK(r.sim->storages_wiped == 0 && node.machine.life == 1 && logged(0) > 5 && logged(1) > 5);
+	r.until(14);
+	CHECK(r.sim->storages_wiped == 1 && r.sim->storages_emptied == 1 && r.sim->last_wipe > s_ns(12) && r.sim->last_fault >= r.sim->last_wipe);
+	CHECK(node.machine.life == 3 && node.machine.power == Power::up && node.store.shards.empty() && logged(0) > 5 && logged(1) == 0);
 	r.until(60);
-	CHECK(node.store.shards == std::set<int>{ 0 } && r.sim->requester_of(1)->done() && r.sim->storages_wiped == 1);
+	CHECK(node.store.shards == std::set<int>{ 1 } && r.sim->requester_of(1)->done() && r.sim->storages_wiped == 1);
 }
 
 TEST(faults_that_do_not_parse)

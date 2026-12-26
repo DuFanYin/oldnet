@@ -90,7 +90,7 @@ TEST(storage_holds_a_requests_logs_until_it_is_over)
 		if (!node || node->role() || node->shard() < 0 || !node->run_no(0))
 			continue;
 		on++;
-		CHECK(node->log_to(0) >= L - 2, std::format("node {}: put through {}", n.machine.id, node->log_to(0)));
+		CHECK(node->log_to(0).shared >= L - 2, std::format("node {}: put through {}", n.machine.id, node->log_to(0).shared));
 		CHECK(n.store.logs_held().size() == 1);
 	}
 	CHECK(on == (int)sim->nodes.size() - 1, std::format("{} nodes", on));	// all but the coordinator: a spare's home is a shard too

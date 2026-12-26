@@ -217,6 +217,9 @@ public:
 	Candidates candidates(const Name &n) const;
 	const std::vector<int32_t> &nodes_on(int32_t q) const { return q >= 0 && q < layout.S ? on_[(size_t)q] : none_; }
 	const std::vector<int32_t> &nodes_of_stage(int g) const { return g >= 0 && g < layout.G ? of_stage_[(size_t)g] : none_; }
+	// ... and after them those that left a shard of the stage and hold what they made there: the nodes whose storage
+	// may hold the stage's log, each once
+	const std::vector<int32_t> &asked_of_stage(int g) const { return g >= 0 && g < layout.G ? asked_of_stage_[(size_t)g] : none_; }
 	// The node an asker takes a value of, of the nodes that make it alike: the one at its own place among them. What a
 	// stage hands on every node of it makes and every node of the next takes; a part, every node of its shard, for the
 	// nodes of the other shards (a slice: of the shard of its rank); a sum's slice, every node of the shard of its rank,
@@ -235,6 +238,8 @@ public:
 	// attempt it follows. Never more than it holds; less when it holds a value its record does not show (a part it took
 	// of another)
 	bool holds(const Self &s, const LaneRecord &r, const Told &told, int K, const Name &n) const;
+	// of): what the log of the stage it is on holds through r.log_to (logged; its shard's parts of the
+	// handoff through the one of its two numbers, the rest through the other), and each slice of that
 	// ... or makes it, by its record: it can go on by computing (can_progress), and the value is of a step after the one
 	// it works from, of the stage or shard it is on (a sum's slice: of the shard of its rank); its shard's KV cache as it
 	// has it next between two steps; what it makes on demand: the head's part of its shard, the tables' rows, a shard's weights.
@@ -271,7 +276,9 @@ public:
 	bool given_by_step(const Name &n, int32_t q) const;
 	// A step's value a node on `shard` holds is still kept, at its own place (lo: kept_after; cache: its KV cache's
 	// step; holds(name): whether it holds a value; says(name): by its own record as it is now it holds the value, the
-	// very judgment every other node reads that record by: holds, below). One of a step past lo. A sum's slice until it
+	// very judgment every other node reads that record by: holds, below). One of a step past lo, or of the steps its KV
+	// cache is next to pass (steps_asked_ahead: what those take a node behind reads of its log, Lane::read_log, however
+	// far the low watermark is past them, and it stays until the step has it). A sum's slice until it
 	// holds the sum (it cuts it of the sum). What its record says it holds: kept, so a record never says more than is
 	// there; that is what its step gives while the step goes on, and what a step gave that it made with the KV cache
 	// it has or with one it let go of since (a node holds of a step what one stage makes of it, so what it holds is
@@ -284,7 +291,7 @@ public:
 	{
 		if (n.kind != Kind::handed && n.kind != Kind::rows && n.kind != Kind::sum && n.kind != Kind::part)
 			return true;
-		if (n.step <= lo)
+		if (n.step <= lo && !(cache != NONE && n.step > cache && n.step <= cache + steps_asked_ahead))
 			return false;
 		if (n.kind == Kind::sum && n.slice >= 0 && holds(sum_name(n.request, n.at, n.round, n.step)))
 			return false;
@@ -296,11 +303,12 @@ public:
 			return true;
 		return !(holds(sum_name(n.request, layout.stage(n.at), n.round, n.step)) && (n.at != shard || cache >= n.step));
 	}
-	// Each value step i of a node on shard q takes of another node is kept, whoever holds it. A step takes its input,
-	// and the other shards' parts of its sums. A token is kept for good (a node holds it as long as the run, and its
-	// requester collects it); any other value while its step is past the retention before the low watermark. So a step
-	// that takes tokens alone can be made whatever the low watermark, and any other only while it is past that step. A
-	// node asks for a step's values, and is counted on to make it, by this alone
+	// Each value step i of a node on shard q takes of another node is kept in memory, whoever holds it. A step takes
+	// its input, and the other shards' parts of its sums. A token is kept for good (a node holds it as long as the
+	// run, and its requester collects it); any other value while its step is past the retention before the low
+	// watermark. By memory alone, a step that takes tokens alone can be made whatever the low watermark, and any
+	// other only while it is past that step. What a node asks for does not go by this: what a step takes is asked for
+	// whatever the low watermark, of the logs that hold it (Lane::needs)
 	bool takes_kept(int32_t q, int32_t i, const Told &told, int K) const
 	{
 		const bool kept = i > kept_after(told, K);		// a step's value
@@ -308,8 +316,10 @@ public:
 		const bool parts = layout.P == 1 || kept;		// the other shards' parts: none with one shard a stage
 		return input && parts;
 	}
-	// A node on shard q goes on by computing (the spec's GoesOn): what its next step takes of the others is kept. One
-	// that does not go on takes a KV cache farther on (CatchUp) or waits for the next attempt
+	// A node on shard q goes on by what is kept in memory (the spec's GoesOn): what its next step takes of the others
+	// is kept. One that does not is not forecast to make a step (can_progress), and holds a snapshot it took no
+	// longer (Lane::snapshot_needed); it goes on all the same, by its own log and the others' (Lane::read_log, needs),
+	// and is not stuck for it
 	bool goes_on(int32_t q, const Attempt &attempt, int32_t cache, const Told &told, int K) const
 	{
 		return takes_kept(q, works_from(attempt, cache, told) + 1, told, K);

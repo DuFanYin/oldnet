@@ -55,6 +55,8 @@ bool Lane::next(const Outside &o, std::optional<Name> &rows_lacked)
 		return true;
 	if (run->work.kv.cache == NONE)
 		return false;
+	if (read_log())					// Replay
+		return true;
 	if (resume_step())				// the all-reduce a step waits at
 		return true;
 	if (save(o))					// Save
@@ -125,23 +127,35 @@ std::vector<Need> Lane::needs(const Outside &o) const
 	}
 	group(Of::jobs);	// what it was asked to make: what it is made of
 	group(Of::copies);	// the checkpoints of other shards it keeps
-	if (!on_shard(o) || host.res.loaded != host.res.shard)
+	// last, whatever else it needs or waits for: what its stage's log lacks (FillLog). It holds nothing up
+	const auto filling = [&] {
+		for (const Name &n : fill(o)) {
+			Need &v = group(Of::log);
+			v.name = n;
+			v.holds_up = HoldsUp::not_yet;
+		}
+	};
+	if (!on_shard(o) || host.res.loaded != host.res.shard) {
+		filling();
 		return out;
+	}
 	const int g = stage();
 	group(Of::kv_cache);	// TakeStart, CatchUp
-	if (work.kv.cache == NONE)
+	if (work.kv.cache == NONE) {
+		filling();
 		return out;
+	}
 	// the all-reduces of the step it computes (Graph::recipe), the one it waits at and those ahead of it: each part is
 	// given once it is made, and the handoff of the stage before was on its way before the step began. The step is
-	// stopped for the one it waits at; the others hold nothing up yet
-	const int K = terms.retention_steps;
-	if (work.kv.step && host.graph.takes_kept(host.res.shard, work.kv.step->i, told, K))
+	// stopped for the one it waits at; the others hold nothing up yet. However far the low watermark is past the step:
+	// what a step takes is in the logs of the nodes that made or took it, and is asked of them
+	if (work.kv.step)
 		for (const Round &a : work.kv.step->recipe.rounds)
 			round(work.kv.step->i, a, work.kv.step->waiting == (int)a.round ? HoldsUp::stopped : HoldsUp::not_yet);
 	// what its next steps take of the stage before: what each begins with, the handoff that stage ends it with, its
 	// rows. With no step computed, it is stopped for what the next one begins with
 	for (int32_t i = work.kv.cache + 1; i <= work.kv.cache + steps_asked_ahead && i < run.steps.L() && i <= told.watermark + terms.steps_in_flight; i++) {
-		if (!host.graph.takes_kept(host.res.shard, i, told, K) || (work.kv.step && work.kv.step->i >= i))
+		if (work.kv.step && work.kv.step->i >= i)
 			continue;
 		const Recipe r = recipe(i);
 		const HoldsUp begins = !work.kv.step && i == work.kv.cache + 1 ? HoldsUp::stopped : HoldsUp::not_yet;
@@ -159,7 +173,121 @@ std::vector<Need> Lane::needs(const Outside &o) const
 			v.holds_up = begins;
 		}
 	}
+	filling();
 	return out;
+}
+
+// ---- replay: a step of its own log
+
+namespace {
+
+// n is what a step of stage g takes of others that every node of the stage takes alike, and logs: what the stage
+// before hands on, a sum (of that stage's handoff, or of an all-reduce of its own)
+bool taken_alike(const Name &n, int g) { return n.kind == Kind::sum || (n.kind == Kind::handed && n.at == g - 1); }
+
+}	// namespace
+
+bool Lane::of_log(const Name &n) const
+{
+	const int32_t q = host.res.shard, c = run->work.kv.cache;
+	if (q < 0 || c == NONE || n.step <= c || n.step > c + steps_asked_ahead)
+		return false;
+	const bool takes = n.kind == Kind::rows || taken_alike(n, stage());
+	return takes && logged(host.layout, q, n) && host.logs.holder(n) != nullptr;
+}
+
+// ---- its log filled of its stage's nodes
+
+// (not its rows: no record says a log holds rows, Graph::holds, and they are asked of who reads the tables, step by
+// step; nor a token, which no log holds)
+std::vector<Name> Lane::log_takes(const Recipe &r) const
+{
+	std::vector<Name> out;
+	const int g = stage();
+	if (r.input && taken_alike(*r.input, g))
+		out.push_back(*r.input);
+	for (const Round &a : r.rounds)
+		if (taken_alike(a.sum, g))
+			out.push_back(a.sum);
+	return out;
+}
+
+std::vector<Name> Lane::fill(const Outside &o) const
+{
+	std::vector<Name> out;
+	if (!on_shard(o) || !run->req || o.log_heard < 0)
+		return out;
+	const int32_t q = host.res.shard, cache = run->work.kv.cache;
+	// the steps its own next steps ask for (needs): none while it computes none
+	const int32_t asked_to = host.res.loaded == q && cache != NONE ? cache + steps_asked_ahead : EMPTY;
+	const int32_t from = run->filled.stage == stage() ? run->filled.from : 0;
+	const int32_t to = std::min({ o.log_heard, run->steps.L() - 1, from + host.terms.link.givers_at_once() - 1 });
+	for (int32_t i = std::max(from, asked_to + 1); i <= to; i++)
+		for (const Name &n : log_takes(recipe(i)))
+			if (!host.logs.holder(n))
+				out.push_back(n);
+	return out;
+}
+
+// (looked at only while a node of the stage says more than its own steps ask for: a node level with its stage fills
+// nothing, and moves nothing on)
+void Lane::fill_on(const Outside &o)
+{
+	if (!on_shard(o) || !run->req)
+		return;
+	Run::Filled &f = run->filled;
+	if (f.stage != stage())
+		f = Run::Filled{ stage(), 0 };
+	const int32_t cache = run->work.kv.cache;
+	if (cache != NONE && o.log_heard <= cache + steps_asked_ahead)
+		return;
+	const auto written = [&](const Name &n) {
+		const Log *l = host.logs.holder(n);
+		return l && !l->puts(n);
+	};
+	for (; f.from <= o.log_heard && f.from < run->steps.L(); f.from++) {
+		const std::vector<Name> takes = log_takes(recipe(f.from));
+		if (!std::all_of(takes.begin(), takes.end(), written))
+			break;
+	}
+}
+
+std::vector<Name> Lane::log_reads() const
+{
+	std::vector<Name> out;
+	const auto read = [&](const Name &n) {
+		if (of_log(n) && !held(n) && !host.logs.reads(n))
+			out.push_back(n);
+	};
+	for (int32_t i = run->work.kv.cache + 1; i <= run->work.kv.cache + steps_asked_ahead && i < run->steps.L(); i++) {
+		const Recipe r = recipe(i);
+		for (const std::optional<Name> &n : { r.input, r.rows })
+			if (n)
+				read(*n);
+		for (const Round &a : r.rounds)
+			read(a.sum);
+	}
+	return out;
+}
+
+// Gone through when its KV cache is another, or a step on: what a log holds and its memory does not is of then alone.
+// A value comes to both at once (put), one of these steps is not let go of (Graph::kept), and one being read for
+// another node comes to the lane too as it is read (Node::input)
+bool Lane::read_log()
+{
+	KvCache &kv = run->work.kv;
+	if (kv.log_read == kv.cache) {
+		if (host.verify && !log_reads().empty()) {
+			host.net.log(std::format("node {}: lane {}: a value of its log was to be read", host.id, k));
+			std::abort();
+		}
+		return false;
+	}
+	kv.log_read = kv.cache;
+	const std::vector<Name> reads = log_reads();
+	for (const Name &n : reads)
+		host.logs.read(n, true, host.store);
+	return !reads.empty();
 }
 
 // Follow: told of a later attempt, it works in that one, from nothing. Whether it did: then what was coming of a step's
@@ -278,14 +406,14 @@ void Lane::log(const Name &n)
 	host.logs.of(LogId{ run->id.request, host.layout.stage(q) }).put(n, run->values.share(n), host.store);
 }
 
-int32_t Lane::log_to() const
+LogTo Lane::log_to() const
 {
 	const int32_t q = host.res.shard;
 	if (q < 0 || !run || !run->req)
-		return EMPTY;
+		return {};
 	Log *log = host.logs.find(LogId{ run->id.request, host.layout.stage(q) });
 	if (!log)
-		return EMPTY;
+		return {};
 	return log->to(q, [&](int32_t i) -> std::optional<std::vector<Name>> {
 		if (i >= run->steps.L())
 			return std::nullopt;
@@ -342,19 +470,26 @@ bool Lane::rows_tokens(int g, int32_t i, std::vector<int32_t> &out, std::vector<
 // those before the completed one, but the attempt's start
 void Lane::retain(const Outside &o)
 {
+	// On another shard than its values were last gone through on: what it holds of them that the log of this shard's
+	// stage is to hold came to hand for that stage as the node came onto the shard, and is put to that log as a value
+	// that comes is (put), before any of it goes: else a step that takes one finds it in memory, and its log never has it
+	if (run->retained && run->retained->shard != host.res.shard && on_shard(o))
+		for (const auto &[n, h] : run->values.that_go())
+			if (h.kept == Values::Kept::step)
+				log(n);
 	const int32_t lo = kept_after(told, terms.retention_steps), since = run->work.kv.since, cache = run->work.kv.cache;
 	const LaneRecord rec = work_record();
 	Values &values = run->values;
 	// a step's: whether one goes follows from these and from which values are held, so they are gone through when one
 	// of those is other than the last time
 	const auto step_goes = [&](const Name &n, const Values::Held &h) { return memory_goes(o, rec, n, h); };
-	if (run->retained != Run::Retained{ lo, host.res.shard, since, cache, rec.log_to, values.count() })
+	if (run->retained != Run::Retained{ lo, host.res.shard, since, cache, rec.log_to, values.count(), o.asked_changed })
 		values.drop(step_goes);
 	else if (host.verify && std::any_of(values.that_go().begin(), values.that_go().end(), [&](const auto &kv) { return step_goes(kv.first, kv.second); })) {
 		host.net.log(std::format("node {}: lane {}: a step's value it holds was to go", host.id, k));
 		std::abort();
 	}
-	run->retained = Run::Retained{ lo, host.res.shard, since, cache, rec.log_to, values.count() };
+	run->retained = Run::Retained{ lo, host.res.shard, since, cache, rec.log_to, values.count(), o.asked_changed };
 	run->snapshots.drop([&](const Name &n, const Values::Held &h) { return !snapshot_needed(o, n, h); });
 	run->cps.keep(told.completed, told.attempt.start, host.store);
 }
@@ -371,8 +506,14 @@ bool Lane::says(const Outside &o, const LaneRecord &rec, const Name &n) const
 bool Lane::memory_goes(const Outside &o, const LaneRecord &rec, const Name &n, const Values::Held &h) const
 {
 	const auto holds = [&](const Name &m) { return held(m) != nullptr; };
-	return h.kept == Values::Kept::step &&
-	       !host.graph.kept(n, kept_after(told, terms.retention_steps), host.res.shard, run->work.kv.cache, holds, [&](const Name &m) { return says(o, rec, m); });
+	if (h.kept != Values::Kept::step)
+		return false;
+	// What it asks for now stays until it is used, however far the low watermark is past its step (a node asks for what
+	// it takes whatever the low watermark: needs). Of what a step of its own takes, Graph::kept says; and what a part
+	// it is to make for one that asked is made of, which it took of that one, until the part is made
+	if (n.kind == Kind::handed && n.at == host.graph.LAST() && std::find(o.heads_asked.begin(), o.heads_asked.end(), n.step) != o.heads_asked.end())
+		return false;
+	return !host.graph.kept(n, kept_after(told, terms.retention_steps), host.res.shard, run->work.kv.cache, holds, [&](const Name &m) { return says(o, rec, m); });
 }
 
 // (the compute side answers by an input of its own: no stop goes by between two settlings unseen)

@@ -1,6 +1,7 @@
 // What is true of a request in a run, read off the cluster (simulated_cluster.h) and never written: which nodes run and
-// on which shard, how far their KV caches are, which values and checkpoints are held, who reaches whom; and what follows
-// from it: how far its nodes can get (reach). It takes none of the protocol's judgments and shares no code with them.
+// on which shard, how far their KV caches are, which values and checkpoints are held (a value in a node's memory, or in
+// a log in its storage: it replays the one and gives the other all the same), who reaches whom; and what follows from
+// it: how far its nodes can get (reach). It takes none of the protocol's judgments and shares no code with them.
 // Of any cluster: the run's own, or one built again (oracle.cpp, the counterfactual).
 #pragma once
 #include <cstdint>

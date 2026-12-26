@@ -25,7 +25,8 @@ struct RunExchange final : Owner {
 
 	Reading reading() const override { return Reading{ lane.k, &lane.told, lane.terms.retention_steps }; }
 	uint64_t held_bytes() const override { return lane.run->values.bytes() + lane.run->snapshots.bytes() + in.held_bytes(); }
-	bool holds(const Name &n) const override { return lane.held(n) != nullptr; }
+	bool holds(const Name &n) const override { return lane.held(n) != nullptr || lane.of_log(n); }	// (... or it reads it of its log)
+	bool in_log(const Name &n) const override { return lane.host.logs.holder(n) != nullptr; }
 	std::vector<Need> needs(const Here &h) const override { return lane.needs(outside(h)); }
 	std::optional<Name> named(const Need &g, const Here &h) const override;
 	std::vector<Name> made_of(const Name &job) const override;
@@ -64,9 +65,15 @@ struct RunExchange final : Owner {
 		int waiting = -1;			// ... the all-reduce that step waits at (-1: none)
 		uint64_t jobs = 0, stored = 0, placed = 0;	// Give::jobs_changed, Checkpoints::changes, Roster::changes
 		uint64_t storage = 0;	// Residence::stored_changes: the stages whose tables its storage holds, whose rows it reads when asked (makes_on_demand)
+		std::vector<Name> fill;	// Lane::fill: what its stage's log lacks and it asks for
 		bool operator==(const Key &) const = default;
 	};
 	std::optional<Key> key;		// what the needs are laid out by (none: not yet)
+	// Sources::log_heard, as the lane fills its log by it: read of every node of its stage once a poll period
+	// (Node::hear_stage) and as the node comes onto a shard or the lane is told of another request; between, raised by
+	// what a node of the stage is heard to say, and never lowered: at most a poll period it says more than they do,
+	// and what is asked by it of a step no node holds is asked for no longer than that
+	int32_t log_heard = NONE;
 	Wanted wanted;
 	// what its asks' candidates are kept by, of the lane's own and the process's; and the count of its changes
 	struct AskedBy {
@@ -79,10 +86,11 @@ struct RunExchange final : Owner {
 	std::optional<AskedBy> asked_by;	// (Owner::asked_serial counts its changes)
 
 	// It is stuck (LaneRecord::stuck), as of when it last said what it wants: on a shard, it follows the attempt it is
-	// told, and it does not go on (Lane::goes_on: what its next step takes is kept no more, by the low watermark it is
-	// told), or of what holds its computation up something is gone (Sources::gone): what its next step begins with;
-	// the sum its step waits at, and a part of it; or, with no KV cache, the attempt's start. What is gone is judged by
-	// group, kept with the group (Wanted::Routed::gone), and judged again only when what it was judged by changed
+	// told, and of what holds its computation up something is gone (Sources::gone): what its next step begins with;
+	// the sum its step waits at, and a part of it; or, with no KV cache, the attempt's start. However far behind the
+	// low watermark it is: a node behind replays its log and asks the others' for what a step takes, and is not stuck
+	// for it. What is gone is judged by group, kept with the group (Wanted::Routed::gone), and judged again only when
+	// what it was judged by changed
 	bool stuck(const Sources &src);
 	bool stuck_anew(const Sources &src) const;
 	bool holds_up(const Need &g) const;

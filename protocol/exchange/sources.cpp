@@ -56,6 +56,12 @@ std::vector<Want> Sources::routes(const Owner &o, const Need &g) const
 		break;
 	case Of::round: want_round(o, out, g.round); break;
 	case Of::value: want(o, out, g.name); break;
+	case Of::log:
+		if (!o.in_log(g.name)) {
+			out.push_back(Want{ g.name });
+			out.back().peer = true;
+		}
+		break;
 	}
 	for (Want &w : out)
 		w.holds_up = g.holds_up;
@@ -79,7 +85,8 @@ bool Sources::reads_value(const Need &g, const Name &n) const
 			return n.at == g.round.stage;
 		return n.kind == Kind::part && (layout.stage(n.at) == g.round.stage ||
 						std::any_of(g.round.gathered.begin(), g.round.gathered.end(), [&](const Name &p) { return p.at == n.at; }));
-	case Of::value: return n == g.name;
+	case Of::value:
+	case Of::log: return n == g.name;
 	}
 	return true;
 }
@@ -178,6 +185,27 @@ bool Sources::giver_known(const Reading &rd, const Name &n) const
 	return false;
 }
 
+int32_t Sources::log_said(int32_t x, const Reading &rd) const
+{
+	if (!here.on_shard() || rd.lane < 0 || x == id || !layout.is_node(x))
+		return NONE;
+	const Entry *e = peers.ev.answering_entry(x, now);
+	if (!e || e->self.role || e->self.shard < 0 || e->self.shard >= layout.S || layout.stage(e->self.shard) != layout.stage(here.shard))
+		return NONE;
+	const LaneRecord *r = rd.held_by(peers.ev, x, *e, now);
+	return r ? r->log_to.shared : NONE;
+}
+
+int32_t Sources::log_heard(const Reading &rd) const
+{
+	int32_t most = NONE;
+	if (!here.on_shard() || rd.lane < 0)
+		return most;
+	for (int32_t x : graph.nodes_of_stage(layout.stage(here.shard)))
+		most = std::max(most, log_said(x, rd));
+	return most;
+}
+
 // A sum (or a sum's slice) it lacks comes two ways: of a node that holds it, or made here of its parts. Its parts, while
 // each it lacks is held by a node that answers or is to be made soon by one (the layout's way: each of its counterpart;
 // an ask may wait at a node that is to make the part: asks kept, below), so that the parts on their way are not left
@@ -247,6 +275,14 @@ void Sources::want_round(const Owner &o, std::vector<Want> &out, const Round &a)
 std::vector<int32_t> Sources::candidates(const Want &w, const Reading &rd) const
 {
 	const Name &n = w.name;
+	if (w.peer) {	// to fill its stage's log: the stage's nodes, and those that left it and hold what they made there
+		std::vector<int32_t> out;
+		if (here.shard >= 0)
+			for (int32_t x : graph.asked_of_stage(layout.stage(here.shard)))
+				if (candidate(x))
+					out.push_back(x);
+		return out;
+	}
 	if (of_table(w, rd)) {
 		std::vector<int32_t> out;
 		for (int32_t x : graph.candidates(n))
@@ -271,7 +307,7 @@ std::vector<int32_t> Sources::candidates(const Want &w, const Reading &rd) const
 bool Sources::of_table(const Want &w, const Reading &rd) const
 {
 	const Kind k = w.name.kind;
-	return w.hint < 0 && !(k == Kind::request && rd.lane >= 0);
+	return w.hint < 0 && !w.peer && !(k == Kind::request && rd.lane >= 0);
 }
 
 template <class F> bool Sources::any_candidate(const Want &w, const Reading &rd, F &&f) const
@@ -293,9 +329,9 @@ bool Sources::is_candidate(const Want &w, const Reading &rd, int32_t x) const
 // node that is only to make it is among them, whatever it says: what a node will do is no reason to ask it before one
 // that has the value, nor in place of looking for one (asks kept, below). Of several (Evidence::classified): last, the
 // node it asked last; its counterpart by the layout (own); else by its place among its stage's nodes. -1: none known
-int32_t Sources::giver(const Want &w, const std::vector<int32_t> &xs, int32_t last, const Reading &rd, int32_t own) const
+int32_t Sources::giver(const Want &w, const std::vector<int32_t> &xs, int32_t last, const Reading &rd, int32_t own, uint32_t turn) const
 {
-	return peers.ev.classified(xs, rd.lane, now, [&](int32_t x, const Entry &e) { return gives(x, e, w.name, rd); }, last, place(), own).node;
+	return peers.ev.classified(xs, rd.lane, now, [&](int32_t x, const Entry &e) { return gives(x, e, w.name, rd); }, last, turn, own).node;
 }
 
 // its place among the nodes of its stage as Graph::nodes_of_stage lists them: its shard's rank, then its place on the
@@ -333,11 +369,13 @@ Whom Sources::whom_anew(const Want &w, Asked &a, const Reading &rd, uint32_t tur
 {
 	Whom d;
 	a.own = here.on_shard() ? graph.counterpart(w.name, here.shard, id) : -1;
+	a.own = w.peer ? -1 : counterpart(w.name);	// (a log's value any node of the stage holds alike: no counterpart)
+	a.peer = w.peer;
 	a.xs = candidates(w, rd);
-	d.x = giver(w, a.xs, a.to, rd, a.own);
+	d.x = giver(w, a.xs, a.to, rd, a.own, turn);
 	d.taken = d.x >= 0;
 	if (!d.taken)
-		d.x = maker_to_ask(w, a.xs, a.to, rd, a.own, a.lacked_since);
+		d.x = maker_to_ask(w, a.xs, a.to, rd, a.own, a.lacked_since, turn);
 	d.with_maker = !d.taken && d.x >= 0;
 	if (d.x < 0)
 		d.x = peers.ev.next_in_turn(a.xs, now, turn, a.to, w.hint);
@@ -375,8 +413,10 @@ Whom Sources::whom(const Want &w, Asked &a, const Reading &rd, uint32_t turn, ui
 		}
 		return k;
 	};
-	if (a.known_by != asked_serial) {
+	a.own = w.peer ? -1 : counterpart(w.name);
+	if (a.known_by != asked_serial || a.peer != w.peer) {
 		a.known_by = asked_serial;
+		a.peer = w.peer;
 		a.own = here.on_shard() ? graph.counterpart(w.name, here.shard, id) : -1;
 		a.xs = candidates(w, rd);
 		a.known.clear();
@@ -461,7 +501,7 @@ int Sources::maker(int32_t x, const Entry &e, const Name &n, const Reading &rd) 
 // and the step wanted moves on meanwhile: what it said before the value was wanted says less than it has done, never
 // more. So the asker's counterpart is taken as to make the value soon until what it said since says later: a record
 // puts the layout's node behind another only if it is no older than the want
-int32_t Sources::maker_to_ask(const Want &w, const std::vector<int32_t> &xs, int32_t last, const Reading &rd, int32_t own, uint64_t since) const
+int32_t Sources::maker_to_ask(const Want &w, const std::vector<int32_t> &xs, int32_t last, const Reading &rd, int32_t own, uint64_t since, uint32_t turn) const
 {
 	if (!switches.asks_kept)
 		return -1;
@@ -473,7 +513,7 @@ int32_t Sources::maker_to_ask(const Want &w, const std::vector<int32_t> &xs, int
 						     k = 2;
 				     return std::pair<int, int32_t>{ k, 0 };
 			     },
-			     last, place(), own, 2)
+			     last, turn, own, 2)
 		.node;
 }
 

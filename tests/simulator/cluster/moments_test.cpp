@@ -15,21 +15,16 @@ TEST(moments_of_a_shard_lost)
 	Run r(shard_lost);
 	r.until(80);
 	const Node::Counts c = r.sim->counts();
-	CHECK(r.sim->requester_of(1)->done() && c.recomputations == 1 && c.moves == 1);
+	CHECK(r.sim->requester_of(1)->done() && c.recomputations == 0 && c.moves == 1);
 	CHECK(r.of("after-admit").size() == c.admissions && r.of("after-take-over").size() == c.take_overs &&
 	      r.of("after-checkpoint").size() == c.checkpoints_completed && r.of("after-token").size() == 20 && r.of("after-done").size() == 1);
-	// the node sent to shard 4 leaves its own, as it is told (it may: a lower node of its shard answered); it says it is
-	// stuck there, the coordinator asks, and begins the attempt
-	const std::vector<Seen> told = r.of("before-leave"), left = r.of("after-leave"), stuck = r.of("after-stuck");
+	// the node sent to shard 4 leaves its own, as it is told (it may: a lower node of its shard answered). It is of
+	// shard 4's stage: it replays that stage's log and goes on. No node says it is stuck, the coordinator has no shard
+	// stalled to ask about, and no attempt begins for any node to follow
+	const std::vector<Seen> told = r.of("before-leave"), left = r.of("after-leave");
 	CHECK(told.size() == 1 && left.size() == 1 && told[0].m.node == left[0].m.node && told[0].m.shard == left[0].m.shard && left[0].m.needs == 4 &&
 	      told[0].t == left[0].t);
-	CHECK(!stuck.empty() && stuck[0].m.node == left[0].m.node && stuck[0].m.shard == 4);
-	const std::vector<Seen> asks = r.of("before-recompute"), again = r.of("after-recompute");
-	CHECK(asks.size() == 1 && again.size() == 1 && again[0].m == (Moment{ Decision::recompute, true, 21, 4, 4 }) && asks[0].m.node == 21);
-	const double gap = (double)(again[0].t - asks[0].t) / 1e9;	// a poll period, as every node answers
-	CHECK(gap > 0.9 && gap < 1.1, std::format("{:.3f} s from the asking to the attempt", gap));
-	// every node left follows it, but the coordinator that began it no sooner than itself
-	CHECK(r.of("after-follow").size() == 20 && r.of("after-follow")[0].t >= again[0].t, std::format("{} follow", r.of("after-follow").size()));
+	CHECK(r.of("after-stuck").empty() && r.of("before-recompute").empty() && r.of("after-recompute").empty() && r.of("after-follow").empty());
 }
 
 TEST(moments_of_two_coordinators)
