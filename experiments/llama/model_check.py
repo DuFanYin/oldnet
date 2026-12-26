@@ -19,7 +19,7 @@ from functools import cache
 from pathlib import Path
 
 from emulator.record import git_version
-from experiments import BUILD, LLAMA, MODEL, ROOT, model_tag, no_core
+from experiments import BUILD, LLAMA, MODEL, ROOT, checkouts, model_tag, no_core
 
 PROG = "experiments.llama.model_check"
 
@@ -44,15 +44,21 @@ def llama_commit():
     return git_version(LLAMA, dirty=False) or ""
 
 
+def ref_named(model, which):
+    """The directory of llama.cpp's reference outputs for model and the llama.cpp commit checked out, of the prompt
+    which: this checkout's, or the main one's if they are made there and not here"""
+    at = [c / "runs" / "ref" / f"{model_tag(model)}-{llama_commit()}{which}" for c in checkouts()]
+    return next((d for d in at if (d / "tokens.txt").exists()), at[0])
+
+
 def ref_dir(model, k=0):
-    """Where llama.cpp's reference outputs for model and PROMPTS[k] are, for the llama.cpp commit
-    checked out."""
-    return ROOT / "runs" / "ref" / (f"{model_tag(model)}-{llama_commit()}" + (f"-p{k}" if k else ""))
+    """... of PROMPTS[k]"""
+    return ref_named(model, f"-p{k}" if k else "")
 
 
 def ref_dir_long(model, k):
-    base = ref_dir(model)
-    return base.with_name(f"{base.name}-long{k}")
+    """... of LONG_PROMPTS[k]"""
+    return ref_named(model, f"-long{k}")
 
 
 def long_prompt(k):

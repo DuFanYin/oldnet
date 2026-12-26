@@ -60,9 +60,9 @@ class Layouts(unittest.TestCase):
         twice a bit a shard of what each node's storage holds besides the layout's, in bytes (what is heard of it, and
         its roster's entry); 16 requesters heard, an entry and a record each, 448 bytes, and what the roster told each,
         136; the pieces its link up gives in a timeout, 20 Mbit/s for 4 s in pieces of 896 bytes, 11160, 64 bytes
-        each; and the asks it keeps, 128 bytes each, of a stage's nodes, P and one a shard: eight of each and of the next
-        stage's for its next two steps, of each five steps' to fill its log, a value for each all-reduce of a step, the
-        most of a stage's, and four besides, and six ranges"""
+        each; and the asks it keeps, 128 bytes each, of a stage's nodes, P and one a shard: eight of each and of the
+        next stage's for its next two steps, of each five steps' to fill its log, a value for each all-reduce of a step,
+        the most of a stage's, and four besides, and six ranges"""
         self.assertEqual(len(self.layout), sum(min(40, 256 // P) for P in (1, 2, 4, 8, 16)))
         for (G, P), st in self.layout.items():
             self.assertEqual(len(st), G)
@@ -153,8 +153,10 @@ class Layouts(unittest.TestCase):
         # as stage 0's do the embeddings', for the 32 steps kept and in flight, 8 tokens each, 2176 bytes a token (a row
         # of the embeddings) and 1152 (16 rows of the PLE table); and the PLE layer's own all-reduce, kept as in flight.
         # Stages 0 - 2 are of a layer each
-        # as stage 0's do the embeddings', for the 9 steps whose values are held whole (steps_held_most: the one computed
-        # and the next, two the storage has not written, five the log is filled with), 8 tokens each, 2176 bytes a
+        # as stage 0's do the embeddings', for the 9 steps whose values are held whole (steps_held_most: the one
+        # computed and the next, two the storage has not written, five the log is filled with), 8 tokens each, 2176
+        # bytes a token (a row of the embeddings) and 1152 (16 rows of the PLE table); and the PLE layer's own
+        # all-reduce, kept as in flight. Stages 0 - 2 are of a layer each
         st = self.layout[24, 8]
         self.assertEqual([s["last"] - s["first"] for s in st[:3]], [0, 0, 0])
         self.assertEqual(st[0]["kept"] - st[2]["kept"], 32 * 8 * 2176)

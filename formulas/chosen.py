@@ -1,6 +1,7 @@
 """The numbers a person chooses (protocol/base/settings.h, chosen) and the ranges the conditions leave each, as the plan
-reckons them (planning/numbers.h): the failure timeout F, the poll period T, the checkpoint interval E. Of the target layout's 321 nodes, and of 1601, where the coordinator's round bounds F from
 below (its core charged the device's cost a message, or the protocol's work a message as the profile counts it).
+reckons them (planning/numbers.h): the failure timeout F, the poll period T, the checkpoint interval E. Of the target
+layout's 321 nodes, and of 1601, where the coordinator's round bounds F from below.
 """
 
 from . import facts

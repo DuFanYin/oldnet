@@ -14,7 +14,6 @@ container).
 """
 
 import functools
-import math
 import os
 import re
 import subprocess

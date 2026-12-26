@@ -12,7 +12,7 @@ from pathlib import Path
 
 from experiments.run import RUNS, cli
 from experiments.run.measure import counts_of
-from experiments.run.report import core_lines, device_time, report
+from experiments.run.report import Still, core_lines, device_time, held_up, report, stood_still
 
 RUNS_TRIED = ()   # none yet: the counts were renamed after the last run (1213-135340-c30); the next run goes here
 # a node's counts lines: two as a node wrote them, the steps' made up
@@ -124,19 +124,48 @@ class Regenerated(unittest.TestCase):
             return {"core_behind_ns": behind_s * 1e9, "prompt_late_ns": late_s * 1e9,
                     "prompt_compute_ns": compute_s * 1e9}
 
-        held = device_time({0: node(0.2, 0.05), 1: node(0.4, 0.05)}, 50.0, True)
+        held = device_time({0: node(0.2, 0.05), 1: node(0.4, 0.05)}, 50.0, True, rest=0.005)
         self.assertIn("0.60% of the 50.0 s of requests", held[0])
         self.assertIn("the most a node 0.80% (node 1); nodes over 1%: 0", held[0])
-        self.assertTrue(held[1].startswith("  the device's time: held (padding woken late 0.50%"))
+        self.assertTrue(held[1].startswith("  the device's time: held (padding woken late 0.50%, loops"))
         loops = device_time({0: node(0.2, 0.05), 1: node(1.0, 0.05)}, 50.0, True)
         self.assertIn("NOT held", loops[1])
         self.assertIn("nodes over 1%: 1", loops[0])
-        woke = device_time({0: node(0.1, 0.3), 1: node(0.1, 0.0)}, 50.0, True)
+        woke = device_time({0: node(0.1, 0.3), 1: node(0.1, 0.0)}, 50.0, True, rest=0.015)
         self.assertIn("NOT held (padding woken late 1.50%", woke[1])
-        edge = device_time({0: node(0.5, 0.2), 1: node(0.5, 0.0)}, 50.0, True)    # 1.00% of each: still held
+        edge = device_time({0: node(0.5, 0.2), 1: node(0.5, 0.0)}, 50.0, True, rest=0.01)    # 1.00% of each: still held
         self.assertTrue(edge[1].startswith("  the device's time: held"))
+        # the host stood still once: the tokens that came of it named, the others' times the device's
+        came = [(1, 10.0, [20.0, 30.0, 40.0, 50.0])]
+        once = device_time({0: node(0.1, 0.6)}, 50.0, True, [Still(22.0, 29.0, 3, 0.6)], 0.001, came)
+        self.assertIn("stood still for the nodes that computed: 0.60 s in all, 1 times: 0.60 s at stage 3 between 22 "
+                      "and 29 s in the logs", once[0])
+        self.assertIn("held but for tokens 2 of request 1 (padding woken late 0.10% but when the host stood still",
+                      once[2])
+        most = device_time({0: node(0.1, 0.6)}, 50.0, True, [Still(12.0, 38.0, 3, 0.6)], 0.001, came)
+        self.assertIn("NOT held", most[2])
         self.assertEqual(device_time({0: {"prompt_compute_ns": 1e9}}, 50.0, True), [])
         self.assertEqual(device_time({0: node(0.1, 0.0)}, None, True), [])
+
+    def test_stood_still(self):
+        """a stage's nodes late together are the host standing still once, however many they are, and when is what
+        their lines have in common; what a node is late little by little is the rest"""
+        def log(i, shard, *rows):
+            return f"   0.500 node {i}: ready on shard {shard}\n" + "".join(
+                f"   {t:.3f} node {i}: counts steps decode_steps=1 decode_compute_ns={c * 1e9:.0f} "
+                f"decode_late_ns={late * 1e9:.0f} prompt_compute_ns=0 prompt_late_ns=0\n" for t, c, late in rows)
+
+        logs = {0: log(0, 5, (10.0, 1, 0.01), (20.0, 2, 0.71), (30.0, 3, 0.72)),     # shards 4 to 7: stage 1
+                1: log(1, 6, (11.0, 1, 0.0), (21.0, 2, 0.69), (31.0, 3, 0.70)),
+                2: log(2, 5, (12.0, 1, 0.0), (22.0, 2, 0.0), (32.0, 3, 0.0)),        # it did not compute then
+                3: log(3, 9, (10.5, 1, 0.0), (20.5, 2, 0.0), (30.5, 3, 0.4)) +       # stage 2; then started again
+                   log(3, 9, (45.0, 1, 0.0))}
+        still, rest = stood_still(logs, 4)
+        self.assertEqual([(x.start, x.end, x.stage, round(x.s, 3)) for x in still],
+                         [(11.0, 20.0, 1, 0.7), (20.5, 30.5, 2, 0.4)])
+        self.assertAlmostEqual(rest, 0.03 / 10)
+        came = [(1, 5.0, [12.0, 20.1, 20.4, 31.0]), (2, 31.0, [40.0])]
+        self.assertEqual(held_up(still, came), [(1, 1), (1, 2), (1, 4)])
 
 
 if __name__ == "__main__":

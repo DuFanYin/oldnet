@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from emulator import device_lines
 from emulator.host import parse_list
 from emulator.network import BURST
 from emulator.record import give_back, runs_dir
-from experiments import BUILD, MODEL, model_tag
+from experiments import BUILD, MODEL, ROOT, model_tag
 from experiments.llama.model_check import ref_dir, ref_dir_long
 from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, PROG, RUN_REF, faults
 from experiments.run.measure import budget_of
@@ -194,7 +195,7 @@ def options(argv=None, checking=True):
     # the device's lines and the network's (model-info --device); with no device emulated, the host's sockets and
     # the network
     try:
-        a.device = device_lines(a.emulate or "host", core=not a.no_core)
+        a.device = device_of(a)
     except ValueError as e:
         sys.exit(f"{PROG}: --emulate {a.emulate}: {str(e).partition(': ')[2]}")
     fact = {k: line.split()[1] for k, line in a.device.items()}
@@ -226,6 +227,24 @@ def options(argv=None, checking=True):
     if a.storage_mbs < 0 or a.storage_ms < 0:
         sys.exit(f"{PROG}: --storage-mbs and --storage-ms: 0 or more")
     return a
+
+
+def device_of(a, host_ghz=None):
+    """the run's device's lines and the network's (emulator.device_lines), its CPU at the host's clock host_ghz (None:
+    the one its core's costs were measured at). Its core with what a message stands for where its work is reckoned
+    before it is done, in the protocol's instructions as the layout's profile has them counted: what a simulation of
+    the layout charges. 0, not reckoned, of a layout with no profile"""
+    lines = device_lines(a.emulate or "host", host_ghz, core=not a.no_core)
+    if "core" in lines:
+        lines["core"] = " ".join([*lines["core"].split()[:-1], str(message_instructions(a.model, a.stages, a.P))])
+    return lines
+
+
+def message_instructions(model, G, P):
+    """work_message of simulator/profiles/<the model's family>-<G>x<P>.txt; 0 without such a profile"""
+    p = ROOT / "simulator" / "profiles" / f"{model_tag(model).partition('-')[0].lower()}-{G}x{P}.txt"
+    m = re.search(r"^work_message (\d+)$", p.read_text(), re.M) if p.exists() else None
+    return int(m[1]) if m else 0
 
 
 def node_mem(a):
@@ -265,10 +284,10 @@ def node_memory(a):
 
 
 def plan_lines(a, d, place=None, log_t0=0, memory=True):
-    """the plan file's lines; place None: the nodes' addresses made up and the device's CPU taken at the reference
-    clock (a plan for its budget or the calibration alone: the device's memory and core, which the layout's splits and
-    division are reckoned by, are the run's); memory False: no node's memory said (what the budget takes with no memory,
-    fitting_memory())"""
+    """the plan file's lines; place None: the nodes' addresses made up and the device's CPU taken at the clock its
+    core's costs were measured at (a plan for its budget or the calibration alone: the device's memory and core, which
+    the layout's splits and division are reckoned by, are the run's); memory False: no node's memory said (what the
+    budget takes with no memory, fitting_memory())"""
     lines = [f"model {a.model}", f"dir {d}", f"layout {a.stages} {a.P} {a.N}", f"store {a.store}",
              f"threads {a.threads}", f"storage_mbs {a.storage_mbs:g}",
              f"storage_ms {a.storage_ms:g}", f"set chunk_len {a.chunk_len}",
@@ -329,10 +348,10 @@ def check_budget(a, d):
     """a node's memory and sockets by the plan (model-info --budget: planning/budget.h), to d/budget.txt: a layout
     whose heaviest node does not fit a node's memory, or whose sockets ask more than the device's limits
     (net.core.rmem_max, wmem_max), is refused here, before anything starts; with --node-mem fits, the memory found
-    first (fitting_memory()). The plan's lines from here on say what the budget takes (its lines "plan: ...": the tables'
-    stages, the model's shape a stage): every process runs by the plan as it reads it, and a node refuses one that says other
-    than its budget takes; the budget in d/budget.txt is that plan's. What of a layer the layout splits (its line
-    "splits: S", as model-check --splits takes it)"""
+    first (fitting_memory()). The plan's lines from here on say what the budget takes (its lines "plan: ...": the
+    tables' stages, the model's shape a stage): every process runs by the plan as it reads it, and a node refuses one
+    that says other than its budget takes; the budget in d/budget.txt is that plan's. What of a layer the layout splits
+    (its line "splits: S", as model-check --splits takes it)"""
     if a.node_fits:
         a.node_mem = fitting_memory(a, d)
         print(f"{PROG}: --node-mem fits: {a.node_mem:.2f} MiB", flush=True)

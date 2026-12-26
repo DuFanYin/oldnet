@@ -4,15 +4,18 @@
 // as the plan's lines (runtime/run_plan.h) on stdout: experiments.run's,
 // made before a run's nodes start, for every node alike. Of each kind of weights the layout's shards hold (their
 // union) only the largest matrix is read; the other ops are measured on the steps of a shard of each stage
-// (op_samples). What it measured, where (the CPU, how busy its core's other thread was meanwhile) and in how long go
-// to stderr.
+// (op_samples). The costs are the host's ns at the clock its core ran at meanwhile, which only a locked core's is known
+// beforehand; the last line on stdout says it, for the device's time to be reckoned at: "clock <GHz>" (no plan's line).
+// What it measured, where (the CPU, how busy its core's other thread was meanwhile) and in how long go to stderr.
 //
 //   calibrate --plan F
 #include <malloc.h>
+#include <sys/resource.h>
 
 #include <cstdio>
 #include <cstdlib>
 #include <format>
+#include <functional>
 #include <map>
 #include <memory>
 #include <print>
@@ -59,6 +62,31 @@ struct Wait : Communicator {
 	void hand_on(const std::vector<float> &) override {}
 	void give(std::vector<float> &&) override {}
 	bool handed_sum(std::vector<float> &) override { return true; }
+};
+
+// The clock of the core while this thread did the work measured: its cycles in user mode against its time there (the
+// kernel's part of its time has no cycles counted: device::ThreadCounters)
+struct Clock {
+	uint64_t cycles = 0, ns = 0;
+	void over(const std::function<void()> &work)
+	{
+		const uint64_t c = thread_counters().read().cycles, t = user_ns();
+		work();
+		cycles += thread_counters().read().cycles - c;
+		ns += user_ns() - t;
+	}
+	double ghz() const
+	{
+		if (!cycles || !ns)
+			throw std::runtime_error("the host counts no cycles of this thread (kernel.perf_event_paranoid above 2): the clock the costs are measured at is not known");
+		return (double)cycles / (double)ns;
+	}
+	static uint64_t user_ns()
+	{
+		rusage u;
+		getrusage(RUSAGE_THREAD, &u);
+		return (uint64_t)u.ru_utime.tv_sec * 1000000000ull + (uint64_t)u.ru_utime.tv_usec * 1000;
+	}
 };
 
 constexpr int cost_runs = 3;		// the ops' costs: the least of so many runs of the same steps
@@ -115,7 +143,7 @@ void op_samples(Model &m, ggml_backend_t be, int cols, std::vector<OpSamples> &r
 // After the products: the other ops' costs (OpCosts) for steps of up to cols tokens, on a shard of each
 // stage (its first: every rank's ops are of the same kinds), loaded as its node loads it (op_samples, cost_runs runs; over_cpu
 // the products', MatmulCosts::over); the plan's lines out
-int ops(const std::string &path, const Hparams &hp, const Stages &st, int P, int cols, uint64_t over_cpu)
+void ops(const std::string &path, const Hparams &hp, const Stages &st, int P, int cols, uint64_t over_cpu, Clock &clock)
 {
 	const uint64_t t0 = device_ns();
 	CpuBackend cpu(1);
@@ -126,7 +154,7 @@ int ops(const std::string &path, const Hparams &hp, const Stages &st, int P, int
 		Model m;
 		if (!m.load(path, shard_spec(st, P, g, 0, hp.n_vocab), true))
 			throw std::runtime_error(std::format("stage {}'s first shard not loaded", g));
-		op_samples(m, cpu.be, cols, runs);
+		clock.over([&] { op_samples(m, cpu.be, cols, runs); });
 	}
 	const std::string where = sib.line();
 	const OpCosts t = OpSamples::least(runs, cols, over_cpu);
@@ -134,12 +162,11 @@ int ops(const std::string &path, const Hparams &hp, const Stages &st, int P, int
 		std::println("{}", l);
 	std::println(stderr, "ops of a shard of each of the {} stages: {} kinds, measured in {:.2f} s on {}: {}", st.G(),
 		t.kinds.size(), (device_ns() - t0) / 1e9, where, t.str());
-	return 0;
 }
 
 // Every shard's kinds of weights, as their nodes would load them (Weights::placed), the largest
 // matrix of each kind read (into its node's buffer type), the kinds measured; the plan's lines out
-MatmulCosts products(GgufModel &g, const Hparams &hp, const Stages &st, int P, int cols)
+MatmulCosts products(GgufModel &g, const Hparams &hp, const Stages &st, int P, int cols, Clock &clock)
 {
 	const int G = st.G();
 	const uint64_t t0 = device_ns();
@@ -178,7 +205,8 @@ MatmulCosts products(GgufModel &g, const Hparams &hp, const Stages &st, int P, i
 	ggml_backend_t be = cpu.be;
 	SiblingLoad sib;
 	sib.start();
-	const MatmulCosts costs = MatmulCosts::measure(be, reps, cols, hp.n_used);
+	MatmulCosts costs;
+	clock.over([&] { costs = MatmulCosts::measure(be, reps, cols, hp.n_used); });
 	const std::string where = sib.line();
 	if (costs.kinds.size() != kinds.size())
 		throw std::runtime_error(std::format("{} kinds of weights in the layout's shards, {} measured", kinds.size(), costs.kinds.size()));
@@ -206,6 +234,7 @@ try {
 	Hparams hp;
 	Stages stages;
 	MatmulCosts made;
+	Clock clock;
 	{	// the model's metadata, gone before the shards load
 		GgufModel g;
 		g.open(model);
@@ -217,10 +246,12 @@ try {
 		device::DeviceSpec dev = plan.dev;
 		dev.memory = 0;
 		stages = layout_budget(g, plan.layout, plan.net, set, -1, dev).stages();
-		made = products(g, hp, stages, P, cols);
+		made = products(g, hp, stages, P, cols, clock);
 	}
 	malloc_trim(0);
-	return ops(model, hp, stages, P, cols, made.over);
+	ops(model, hp, stages, P, cols, made.over, clock);
+	std::println("clock {:.4f}", clock.ghz());
+	return 0;
 } catch (const std::exception &e) {
 	std::println(stderr, "{}", e.what());
 	return 1;

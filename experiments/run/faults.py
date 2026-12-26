@@ -109,6 +109,15 @@ def happened(lines):
     return [(float(m[1]), m[2]) for m in map(HAPPENED.match, lines) if m]
 
 
+STARTS = re.compile(r"^\s*the requesters start at ([\d.]+) s in the logs")
+
+
+def requests_start(lines):
+    """when the requesters started by a run's lines, in the logs' time (a run before they said it to the ms: to 0.1 s);
+    None: not said"""
+    return next((float(m[1]) for m in map(STARTS.match, lines) if m), None)
+
+
 # What the nodes' logs say of it (protocol/, runtime/node/node.cpp): an attempt begun, by the coordinator that begins
 # it; whom a coordinator takes as absent, for how long already, and hears again; the role taken over and laid down
 SAID = r"^\s*([\d.]+) node (\d+): "
@@ -150,9 +159,9 @@ def judgements(logs):
 
 def recomputations(logs, faults):
     """Every recomputation in the nodes' logs ({node: text}) with the last fault before it: the run's own (happened()),
-    one that begins or ends; a node the coordinator that begins the attempt takes as absent, from when it took it so; and, with two coordinators, the
-    later's taking the role over. An attempt two coordinators begin is one, whichever begins it first. A run whose nodes
-    did not say whom they take as absent is judged by the rest."""
+    one that begins or ends; a node the coordinator that begins the attempt takes as absent, from when it took it so;
+    and, with two coordinators, the later's taking the role over. An attempt two coordinators begin is one, whichever
+    begins it first. A run whose nodes did not say whom they take as absent is judged by the rest."""
     absent, roles = judgements(logs)
     attempts = sorted((float(t), request, int(number), int(start), int(node), int(shard))
                       for text in logs.values() for t, node, request, shard, number, start in ATTEMPT.findall(text))

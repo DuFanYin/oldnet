@@ -12,7 +12,6 @@ import subprocess
 import threading
 import time
 from contextlib import contextmanager, nullcontext
-from pathlib import Path
 
 from emulator.host import fmt_list, keyed, parse_list
 from emulator.signals import held
@@ -59,8 +58,8 @@ def calibrate(a, d, rec, plan, tries=30):
     (calibrate: every kind of weights the layout's shards hold; the other ops on the steps of a shard of each stage),
     on one of the nodes' cores whose two threads were idle the second before (calibration_core(): neither over
     noise.SIBLING_BUSY) and stayed so meanwhile; else it waits a second and looks again, and after tries it
-    refuses the run. The plan's lines: products, product, ops, op, and calibrated, which says where and at what clock
-    they were made."""
+    refuses the run. The clock its core ran at meanwhile, GHz (measured with them: calibrate), and the plan's lines:
+    products, product, ops, op, and calibrated, which says where and at what clock they were made."""
     from emulator.host import CPU_FIELDS, proc_stat, sibling
     from emulator.host import busy as busy_of
     from emulator.noise import SIBLING_BUSY
@@ -71,12 +70,6 @@ def calibrate(a, d, rec, plan, tries=30):
             total = sum(t1[c][k] - t0[c][k] for k in CPU_FIELDS)
             out[c] = (busy_of(t1[c]) - busy_of(t0[c])) / total if total > 0 else 0.0
         return out
-
-    def freq(c, name):
-        try:
-            return int((Path(f"/sys/devices/system/cpu/cpu{c}/cpufreq") / name).read_text())
-        except (OSError, ValueError):
-            return None
 
     cmd = [str(a.bin / "calibrate"), "--plan", str(d / "calibrate-plan.txt")]
     (d / "calibrate-plan.txt").write_text("\n".join(plan) + "\n")
@@ -104,7 +97,6 @@ def calibrate(a, d, rec, plan, tries=30):
             t0 = proc_stat()
             p = subprocess.run(cmd, capture_output=True, text=True, preexec_fn=on_c)
             t1 = proc_stat()
-            avg = freq(c, "cpuinfo_avg_freq") or freq(c, "scaling_cur_freq")
             if p.returncode != 0:
                 raise SystemExit(f"experiments.run: the device's costs: {' '.join(cmd)}: exit {p.returncode}\n"
                                  f"{p.stderr}")
@@ -112,18 +104,25 @@ def calibrate(a, d, rec, plan, tries=30):
             if during > SIBLING_BUSY:
                 seen = f"CPU {c}'s other thread CPU {sib[c]} {during:.0%} busy while they were measured"
                 continue
-            lo, hi = freq(c, "scaling_min_freq"), freq(c, "scaling_max_freq")
-            clock = (f"{avg / 1000:.0f} MHz on average" if avg else "the clock not known") + (
-                ", locked" if lo is not None and lo == hi else ", not locked")
+            ghz, table = clock_of(p.stdout)
             made = (f"calibrated on CPU {c} (its core's other thread CPU {sib[c]}: {before.get(sib[c], 0):.0%} busy "
-                    f"the second before, {during:.0%} meanwhile), {clock}")
+                    f"the second before, {during:.0%} meanwhile), at {ghz:.2f} GHz")
             for line in p.stderr.splitlines():
                 if line.startswith(("products of", "ops of")):      # what calibrate measured, of each table
                     rec.log(f"  the device's costs, for every node: {made}; {line[:200]}...")
-            return [line for line in p.stdout.splitlines() if line.strip()] + [made]
+            return ghz, [*table, made]
         raise SystemExit(f"experiments.run: the device's costs not measured in {tries} tries: {seen}")
     finally:
         (d / "calibrate-plan.txt").unlink()
+
+
+def clock_of(said):
+    """(the clock, GHz; the plan's lines) of what calibrate said on stdout: the clock is its last line"""
+    *table, last = [line for line in said.splitlines() if line.strip()]
+    key, ghz = last.split()
+    if key != "clock":
+        raise ValueError(f"calibrate's last line is not its clock: {last}")
+    return float(ghz), table
 
 
 class LogWriter:
@@ -264,9 +263,8 @@ def place_of(a, d, rec, plan):
     if not a.emulate:
         yield LocalLauncher()
         return
-    from emulator import device_lines, host, lifecycle
-    from emulator.host import host_clock
-    from experiments.run.cli import cpu_lines
+    from emulator import host, lifecycle
+    from experiments.run.cli import cpu_lines, device_of
     cfg, most = emulation_config(a, host.ccd_and_core_of(parse_list(a.cpus)))
     try:        # laid out before the calibration, which takes a while
         lifecycle.layout(cfg, f"experiments.run: the emulator: {cfg['name']}")
@@ -275,14 +273,11 @@ def place_of(a, d, rec, plan):
     threads = len(set(cfg["nodes"]["cpus_each"]))
     lines = [f"  placement: a stage's nodes spread over the threads, at most {most} on one; a burner on each of "
              f"{threads} threads"]
-    ghz, locked = host_clock(parse_list(a.cpus))
-    pad = cpu_lines(device_lines(a.emulate, ghz, core=not a.no_core) if locked else a.device)
+    ghz, costs = calibrate(a, d, rec, plan)     # before the emulator's burners are up
+    pad = cpu_lines(device_of(a, ghz))
     if pad:
-        lines.append(f"  device: {a.emulate} (device/spec.h); the host's cores " +
-                     (f"locked at {ghz:g} GHz: the device's time is absolute" if locked else
-                      "not locked, taken at their highest clock: the device's time is relative "
-                      "(emulator/freq_lock.sh)"))
-    costs = calibrate(a, d, rec, plan)      # before the emulator's burners are up
+        lines.append(f"  device: {a.emulate} (device/spec.h), its time reckoned at the clock its costs were measured "
+                     f"at, {ghz:.2f} GHz; " + work_said(a))
     with lifecycle.emulated(rec, cfg, log=lambda s: rec.log(f"  emulator: {s}")) as emu:
         cluster = emu.cluster
         for line in lines:
@@ -292,6 +287,14 @@ def place_of(a, d, rec, plan):
              "nodes": [{k: x[k] for k in ("id", "ns", "ip", "cpus")} for x in cluster["nodes"]]},
             indent=1))
         yield EmulatedLauncher(emu, pad + costs)
+
+
+def work_said(a):
+    """what the plan reckons a message's work at, in the protocol's instructions (cli.device_of)"""
+    core = a.device.get("core")
+    n = int(core.split()[-1]) if core else 0
+    return (f"a message's work reckoned at {n} instructions (the layout's profile)" if n else
+            "a message's work not reckoned (no profile of the layout)" if core else "its core not charged")
 
 
 def network_of(a):
@@ -509,7 +512,7 @@ def run(a, r, prompts, rec):
                 if k not in a.start:
                     start_requester(k)
             t0 = time.time()
-            rec.log(f"  the requesters start at {r.log_time():.1f} s in the logs (the times below are since then)")
+            rec.log(f"  the requesters start at {r.log_time():.3f} s in the logs (the times below are since then)")
             pending = list(a.faults)
             while len(r.requesters) < len(prompts) or any(c.poll() is None for c in r.requesters.values()):
                 now = (time.time() - t0) / a.dilation     # the device's seconds, as the faults' and starts' times

@@ -3,7 +3,6 @@ other thread of its core), the clock its cores are locked at; what the kernel co
 cgroup's keyed files and pressure files, a process's /proc/<pid>/status), parsed in one place; and lists of CPUs or
 nodes written as ranges (0-3,7). What the emulator lays its nodes out by (emulator/config.py) and what experiments
 count by."""
-import os
 import re
 from pathlib import Path
 
@@ -44,24 +43,6 @@ def sibling(cpu):
     p = SYS / f"cpu{cpu}" / "topology" / "thread_siblings_list"
     others = [c for c in parse_list(p.read_text()) if c != cpu] if p.exists() else []
     return others[0] if others else None
-
-
-def host_clock(cpus=None, sys_dir="/sys"):
-    """(GHz, True): the clock every CPU of cpus (default this process's) is locked at (scaling_min_freq =
-    scaling_max_freq, emulator/freq_lock.sh); (None, False) if any is not locked or they differ"""
-    freqs = set()
-    for c in sorted(cpus if cpus is not None else os.sched_getaffinity(0)):
-        d = Path(sys_dir) / f"devices/system/cpu/cpu{c}/cpufreq"
-        try:
-            lo, hi = (int((d / f).read_text()) for f in ("scaling_min_freq", "scaling_max_freq"))
-        except (OSError, ValueError):
-            return None, False
-        if lo != hi:
-            return None, False
-        freqs.add(hi)
-    if len(freqs) != 1:
-        return None, False
-    return freqs.pop() / 1e6, True
 
 
 def parse_list(text):

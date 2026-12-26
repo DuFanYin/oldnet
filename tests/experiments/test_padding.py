@@ -1,5 +1,6 @@
-"""experiments.run's emulated CPUs (placement.default_cpus, cli.cpus_of): the CPUs a run takes; the options; and the
-device's numbers the plan gives a node (model-info --device, through emulator.device_lines).
+"""experiments.run's emulated CPUs (placement.default_cpus, cli.cpus_of): the CPUs a run takes; the options; the
+device's numbers the plan gives a node (model-info --device, through emulator.device_lines), at the clock its costs were
+measured at and with a message's work as the layout's profile has it; and where the prompts are found.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
@@ -9,9 +10,11 @@ from pathlib import Path
 from unittest import mock
 
 from emulator import device_lines
-from emulator.host import host_clock, parse_list
+from emulator.host import parse_list
+from experiments.llama import model_check
 from experiments.run import cli
 from experiments.run.placement import default_cpus
+from experiments.run.procs import clock_of
 
 
 def host64():
@@ -95,24 +98,47 @@ class DeviceSpec(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "one of duo256m, host"):
             device_lines("pi5")
 
-    def test_host_clock(self):
-        """a run takes the clock its cores are locked at; any core unlocked, or two locked apart: none (model-info
-        takes the one its core costs were measured at)"""
-        def sys_with(freqs):
-            d = Path(tempfile.mkdtemp())
-            for c, (lo, hi) in freqs.items():
-                f = d / f"devices/system/cpu/cpu{c}/cpufreq"
-                f.mkdir(parents=True)
-                (f / "scaling_min_freq").write_text(f"{lo}\n")
-                (f / "scaling_max_freq").write_text(f"{hi}\n")
-            return d
-        locked = sys_with({0: (4500000, 4500000), 32: (4500000, 4500000)})
-        self.assertEqual(host_clock([0, 32], locked), (4.5, True))
-        loose = sys_with({0: (4500000, 4500000), 32: (1223141, 5487604)})
-        self.assertEqual(host_clock([0, 32], loose), (None, False))
-        apart = sys_with({0: (4500000, 4500000), 32: (4000000, 4000000)})
-        self.assertEqual(host_clock([0, 32], apart), (None, False))
-        self.assertEqual(host_clock([0], Path(tempfile.mkdtemp())), (None, False))
+    def test_clock(self):
+        """the costs are the host's ns at the clock calibrate says it measured them at, its last line and no plan's:
+        the device's CPU is taken at that clock, its core's costs at the one they were measured at"""
+        ghz, table = clock_of("products 8 8\nproduct 1\nops 8\nop 2\nclock 4.5000\n")
+        self.assertEqual((ghz, table), (4.5, ["products 8 8", "product 1", "ops 8", "op 2"]))
+        with self.assertRaises(ValueError):
+            clock_of("products 8 8\nop 2\n")
+        a = cli.options(self.ARGS, checking=False)
+        self.assertEqual(cli.device_of(a, ghz)["pad"], "pad 17 17 0.5")
+        self.assertEqual(cli.device_of(a, ghz)["core"], a.device["core"])
+
+    def test_message(self):
+        """a message's work is reckoned as the layout's profile has it, what a simulation of the layout charges; a
+        layout with no profile, or a device whose core is not charged: none"""
+        profile = (cli.ROOT / "simulator/profiles/qwen4-20x16.txt").read_text()
+        n = next(line.split()[1] for line in profile.splitlines() if line.startswith("work_message "))
+        layout = ["--emulate", "duo256m", "--stages", "20", "--P", "16", "--replication", "2"]
+        self.assertEqual(cli.options(layout, checking=False).device["core"], f"core 23926 10536 3200 {n}")
+        self.assertEqual(cli.options(self.ARGS, checking=False).device["core"], "core 23926 10536 3200 0")
+        self.assertNotIn("core", cli.options([*layout, "--no-core"], checking=False).device)
+
+    def test_prompts_of_another_checkout(self):
+        """llama.cpp's reference outputs are the main checkout's when a worktree has none of its own"""
+        with tempfile.TemporaryDirectory() as d:
+            here, main = Path(d) / "tree", Path(d) / "main"
+            name = model_check.ref_named("m-00001-of-00003.gguf", "-p1").name
+            for c in (here, main):
+                c.mkdir()
+            with mock.patch.object(model_check, "checkouts", return_value=[here, main]):
+                # to be made here; then the main one's, until this one has its own
+                self.assertEqual(model_check.ref_dir("m-00001-of-00003.gguf", 1), here / "runs/ref" / name)
+                for c in (main, here):
+                    (c / "runs/ref" / name).mkdir(parents=True)
+                    (c / "runs/ref" / name / "tokens.txt").write_text("prompt 1 2 3\n")
+                    self.assertEqual(model_check.ref_dir("m-00001-of-00003.gguf", 1), c / "runs/ref" / name)
+                self.assertEqual(cli.prompt_tokens("p1", "m-00001-of-00003.gguf"), [1, 2, 3])
+            with mock.patch("experiments.ROOT", here):
+                from experiments import checkouts
+                self.assertEqual(checkouts(), [here])
+                (here / ".git").write_text(f"gitdir: {main}/.git/worktrees/tree\n")
+                self.assertEqual(checkouts(), [here, main.resolve()])
 
     def plan(self, args):
         """the plan's lines experiments.run writes for args, on a made-up place of the device's padding"""

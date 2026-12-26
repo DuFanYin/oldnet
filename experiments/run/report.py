@@ -4,6 +4,7 @@ and loaded, the noise. The same for a run that just ended and for --report on on
 import json
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 from emulator.host import fmt_list
 from experiments.run import faults, stage_of
@@ -85,7 +86,7 @@ def summary_of(out_path, want):
     first = next((k for k in range(min(len(toks), len(want))) if toks[k] != want[k]), None)
     gaps = [b - a for a, b in zip(ms, ms[1:], strict=False)]
     longest = max(range(len(gaps)), key=lambda k: gaps[k]) if gaps else None
-    return {"same": same, "n": len(toks), "first_diff": first, "first_ms": ms[0] if ms else None,
+    return {"same": same, "n": len(toks), "first_diff": first, "first_ms": ms[0] if ms else None, "ms": ms,
             "rate": (len(ms) - 1) / ((ms[-1] - ms[0]) / 1000) if len(ms) > 1 and ms[-1] > ms[0] else 0,
             "pause_ms": max(gaps) if gaps else 0, "pause_at": longest + 1 if longest is not None else None,
             "recomputations": int(rest[0]) if rest else None, "assigns": int(rest[2]) if rest else None}
@@ -131,29 +132,98 @@ def padding_late(counts):
 
 
 HELD = 0.01     # the host's lateness a run's device time bears, of each kind (device_time)
+STEPS_OR_SHARD = re.compile(r"^\s*([\d.]+) node \d+: (?:counts steps((?: \w+=\d+)+)|ready on shard (\d+))\s*$", re.M)
 
 
-def device_time(counts, took, slept):
+class Still(NamedTuple):
+    """The host stood still: the nodes of a stage that computed then woke late by it, all alike"""
+    start: float        # between start and end, in the logs' time
+    end: float
+    stage: int
+    s: float            # by how much, the device's seconds: the most of a node
+
+
+def stood_still(logs, P):
+    """When the host stood still for the nodes' computing (their padding woken late, by more than HELD of the while
+    between two of a node's steps lines), and the lateness of all the other whiles against the computing in them. The
+    request is at a stage at a time, and so a host that stands still is late for the nodes of that stage alone, for
+    every one of them alike and for the request once: what the nodes sum to says how many they were, not how late the
+    request was. The nodes write their lines each at its own time: what they have in common says closer when it was."""
+    late, rest, computing = [], 0.0, 0.0
+    for log in logs.values():
+        stage, t0, before = -1, 0.0, (0, 0)
+        for m in STEPS_OR_SHARD.finditer(log):
+            if m[3]:
+                stage = int(m[3]) // P
+                continue
+            c = {k: int(v) for k, v in (kv.split("=") for kv in m[2].split())}
+            now = tuple(c.get(f"decode_{k}_ns", 0) + c.get(f"prompt_{k}_ns", 0) for k in ("late", "compute"))
+            if now[1] < before[1]:      # the process started again: its counts from nothing
+                before = (0, 0)
+            t, s, compute = float(m[1]), (now[0] - before[0]) / 1e9, (now[1] - before[1]) / 1e9
+            if s > HELD * (t - t0):
+                late.append(Still(t0, t, stage, s))
+            else:
+                rest, computing = rest + s, computing + compute
+            t0, before = t, now
+    found = []
+    for x in sorted(late, key=lambda x: (x.stage, x.start)):
+        at = found[-1] if found else None
+        if at and at.stage == x.stage and min(at.end, x.end) - max(at.start, x.start) > (x.end - x.start) / 2:
+            found[-1] = Still(max(at.start, x.start), min(at.end, x.end), x.stage, max(at.s, x.s))
+        else:
+            found.append(x)
+    return sorted(found), rest / computing if computing else 0.0
+
+
+def held_up(still, came):
+    """the tokens (request, number, both from 1) that came of a while in which the host stood still, as far as the
+    nodes' lines tell when; came: [(request, start, [when each of its tokens came])], in the logs' time"""
+    out = []
+    for request, start, times in came:
+        for n, (a, b) in enumerate(zip([start, *times], times, strict=False), 1):
+            if any(x.start < b and a < x.end for x in still):
+                out.append((request, n))
+    return out
+
+
+def device_time(counts, took, slept, still=(), rest=0.0, came=()):
     """Whether the run kept the device's time (docs/emulator.md, "The system's nodes, dilated"): the host kept up with
-    each node's compute (its padding woken late, against its computing) and with its network work (its loop behind its
-    core, runtime/device.h: the union of the spans from when the core sent a datagram to when it left, against the
-    requests' time; the few datagrams before the requests count too), both on the device's clock, each within HELD
-    over the nodes. Over it the run's times are not the device's, and it is run again at a larger dilation. Nothing for
-    a run whose nodes charge no core."""
+    each node's compute (its padding woken late) and with its network work (its loop behind its core, runtime/device.h:
+    the union of the spans from when the core sent a datagram to when it left, against the requests' time; the few
+    datagrams before the requests count too), both on the device's clock, each within HELD over the nodes. When the host
+    stood still (still, and rest, the lateness but for these: stood_still) the tokens that came of it are later than
+    the device's (came: held_up), and the others' times are the device's; when these are not most of them, or the rest
+    is over HELD, the run's times are not the device's, and it is run again at a larger dilation. Nothing for a run
+    whose nodes charge no core."""
     nodes = {i: c for i, c in counts.items() if "core_behind_ns" in c}
     if not nodes or not took:
         return []
     behind = {i: c["core_behind_ns"] / 1e9 / took for i, c in nodes.items()}
     worst = max(behind, key=behind.get)
     loops = sum(behind.values()) / len(behind)
-    late, total, comp = padding_late(counts)
-    woke = total / comp if slept and comp else 0.0
-    held = woke <= HELD and loops <= HELD
-    return [f"  the loops behind the device's core: {loops:.2%} of the {took:.1f} s of requests a node on average; "
-            f"the most a node {behind[worst]:.2%} (node {worst}); nodes over 1%: "
-            f"{sum(1 for v in behind.values() if v > 0.01)}",
-            f"  the device's time: {'held' if held else 'NOT held'} (padding woken late {woke:.2%}, loops behind "
-            f"{loops:.2%}: each within {HELD:.0%}" + (")" if held else "; run it again at a larger --dilation)")]
+    still, rest = (still, rest) if slept else ((), 0.0)
+    by_request = {}
+    for k, n in held_up(still, came):
+        by_request.setdefault(k, []).append(n)
+    late = sum(len(ns) for ns in by_request.values())
+    held = rest <= HELD and loops <= HELD and 2 * late <= sum(len(times) for _, _, times in came)
+    lines = []
+    if still:
+        most = sorted(still, key=lambda x: -x.s)[:6]
+        lines.append(f"  the host stood still for the nodes that computed: {sum(x.s for x in still):.2f} s in all, "
+                     f"{len(still)} times" + (f", the {len(most)} longest" if len(most) < len(still) else "") + ": " +
+                     ", ".join(f"{x.s:.2f} s at stage {x.stage} between {x.start:.0f} and {x.end:.0f} s in the logs"
+                               for x in sorted(most)))
+    lines.append(f"  the loops behind the device's core: {loops:.2%} of the {took:.1f} s of requests a node on "
+                 f"average; the most a node {behind[worst]:.2%} (node {worst}); nodes over 1%: "
+                 f"{sum(1 for v in behind.values() if v > 0.01)}")
+    but = "; ".join(f"tokens {fmt_list(ns)} of request {k}" for k, ns in by_request.items())
+    verdict = "NOT held" if not held else f"held but for {but}" if but else "held"
+    lines.append(f"  the device's time: {verdict} (padding woken late {rest:.2%}" +
+                 (" but when the host stood still" if still else "") + f", loops behind {loops:.2%}: each within "
+                 f"{HELD:.0%}" + (")" if held else "; run it again at a larger --dilation)"))
+    return lines
 
 
 def core_lines(counts, device):
@@ -201,9 +271,9 @@ def write_counts(d, counts):
 def report(a, d, prompts, want, seen):
     """The summary's report lines and the verdict: every request's tokens against the reference, no node
     WRONG, none ended by itself, every fault happened, each recomputation the first of its request since a fault
-    (faults.judged()), nothing held of the requests once they are done (let_go()); then the memory, what the nodes sent and pulled, a token's time, the shards fetched and loaded,
-    the noise. From the run directory d's files and seen (what run() saw, as seen.json keeps it). Returns ok, the lines
-    and every node's counts."""
+    (faults.judged()), nothing held of the requests once they are done (let_go()); then the memory, what the nodes sent
+    and pulled, a token's time, the shards fetched and loaded, the noise. From the run directory d's files and seen
+    (what run() saw, as seen.json keeps it). Returns ok, the lines and every node's counts."""
     from emulator.noise import noise_lines
     d = Path(d)
     logs = {i: node_log(d, i) for i in range(a.N)}
@@ -213,8 +283,12 @@ def report(a, d, prompts, want, seen):
     ok = not wrong and not crashed
     lines = []
     did = coordinators_did(logs, a.N)
+    start, came = faults.requests_start(seen.get("events") or []), []
     for k in range(len(prompts)):
         s = summary_of(out_of(d, k), want[k])
+        if start is not None:
+            at = start + a.start.get(k, 0)
+            came.append((k + 1, at, [at + ms / 1e3 for ms in s["ms"]]))
         if s["recomputations"] is None:
             s["recomputations"] = did["recomputations"].get(k + 1, 0)
         if a.stops:             # it must stop: fewer tokens than asked for, each the reference's
@@ -274,7 +348,7 @@ def report(a, d, prompts, want, seen):
                      f"({tot['bytes_out'] / 1e6:.1f} MB); pieces in {tot['pieces_in']}, unused {tot['pieces_unused']}")
     lines += step_times(counts, a.stages, a.P, a.slept)
     lines += core_lines(counts, a.emulate)
-    lines += device_time(counts, seen.get("took"), a.slept)
+    lines += device_time(counts, seen.get("took"), a.slept, *stood_still(logs, a.P), came)
     # the shards loaded after the first (each node loads its home shard at the start), and those fetched
     started = {i: k for i, k in seen.get("started") or []}
     for i in range(a.N):
