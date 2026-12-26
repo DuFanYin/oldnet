@@ -1,24 +1,24 @@
 // The headers of the requests in a node (spec/2-decisions/queue): of each requester, the latest of its requests the node
-// heard of. A requester has one request at a time and numbers them upwards, so its request i says that those before it
-// ended, and one place a requester remembers for good what every one of them ended.
+// heard of. A requester has one request at a time and numbers them itself, each past every number it heard of and used, so
+// its number i says that those before it ended, and one place a requester remembers for good what every one of them ended.
+// That its last ended it says by the number after, under which there is no request.
 //
-// A header is the request's row, that is the epoch it was admitted under, the request itself, and the tokens made of
-// it. It is made of what the node hears (the other nodes, the requesters, the request itself and tokens that come) and
-// only grows: rows of one request join to the smaller epoch, a later request takes the place of an earlier, ended stays
-// ended. The node decides by its headers as it holds them; it says, and is counted for, what is written in its storage
-// (NodeStorage: the request itself and the tokens in the header's log, the rest in the request's mark). A row counts
-// only with the request itself, for whoever would compute it as for whoever is told of it.
+// A header is the request itself and the tokens made of it. It is made of what the node hears (the other nodes, the
+// requesters, the request itself and tokens that come), by one rule: of a requester's numbers the greater stands, and the
+// header and the logs of the one before go. The node decides by its headers as it holds them; it says, and is counted
+// for, what is written in its storage (NodeStorage: the request itself and the tokens in the header's log, the rest in the
+// request's mark). Of a number whose request itself is not here it says so.
 //
 // The bytes are the storage's. In memory are those of one request alone, the one the node computes (compute, held); of
-// each other, however many queue or are computed, here is no more than its row and how many tokens it has.
+// each other, however many queue or are computed, here is no more than its name and how many tokens it has.
 //
-// The requests with a row and not ended, their last token not made, queue, and every node computes the first of them:
-// the smallest epoch, then the smallest name. Which one it is is the headers' alone to say, to every node alike.
+// The requests that are here themselves, a token of them lacked, queue, in the order of their numbers (ByNumber), the same
+// to every node. A node computes the first of them, but one that a node there says it has every token of: of that one it
+// lacks the tokens alone, and asks for them.
 //
-// Of a request ended, the header and the logs (Logs) go; of one whose every token is written here, the logs. Nothing
-// here knows of a lane, a run or the coordinator's role, nor who gives the rows.
 // Of a request whose every token is written here the logs (Logs) go. Nothing here knows of a lane or a run.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -48,27 +48,32 @@ public:
 	// ---- what it is made of
 	// as the process starts, the logs found (Logs::found): what the storage holds; what of it is of no header goes
 	void found(const std::vector<RequestMark> &marks, const std::vector<StoredLog> &stored);
-	void hear(std::span<const Said> said, uint32_t top);	// of another node: with the greatest epoch it has seen
-	// a requester's own word, of the request it wants; or that it took every token of it. It says no epoch: a row is
-	// heard of nodes alone
-	void hear_requester(const RequestId &r, bool ended);
-	uint32_t give(const RequestId &r);	// a row, the next epoch's (0: none to give: it has one, ended, or is not here)
+	// of another node, or of a requester its own; next: one past the greatest number it knows of (Datagram::next)
+	void hear(int32_t from, std::span<const Said> said, uint32_t next);
 	// the request itself, or a token of it, comes (false: not wanted, or no such)
 	bool put(const Name &n, std::vector<char> &&bytes);
 	bool wrote(const LogId &id, const Name &n);	// the storage answers (whether that was the last token of a request: computed)
 	void wrote(const RequestMark &m);
 
 	// ---- what the node decides by: the headers as it holds them
-	std::optional<Admission> first() const;		// the request to compute (none: nothing is queued)
-	std::vector<Admission> queued() const;		// the queue, in its order
-	std::vector<RequestId> lacking() const;		// a row, and not the request itself: to be asked for
-	bool wants(const RequestId &r) const;		// not ended, no row and not the request itself: whoever is to give it a row asks
+	// The request to compute (none: there is none): the first queued that no node there has every token of. there(x): node
+	// x is there
+	template <class There> std::optional<RequestId> first(There there) const
+	{
+		for (const RequestId &r : queue_)
+			if (const Place &p = places_.at(r.requester); p.most < p.n_gen || !there(p.most_at))
+				return r;
+		return std::nullopt;
+	}
+	const std::set<RequestId, ByNumber> &queued() const { return queue_; }
 	bool ended(const RequestId &r) const;
-	bool computed(const RequestId &r) const { return live(r) && computed_.count(r.requester) > 0; }	// not ended, every token written
+	bool computed(const RequestId &r) const { return latest(r) && computed_.count(r.requester) > 0; }	// every token written
+	bool unfinished(const RequestId &r) const { return latest(r) && open_.count(r.requester) > 0; }	// it is here itself, and not that
+	size_t open() const { return open_.size() + computed_.size(); }	// the requests here themselves, not ended
 	int32_t tokens(const RequestId &r) const;	// how many it holds one after another from the first
 	int32_t lacks_from(const RequestId &r) const;	// ... and the first step whose token it lacks (0: not even the request itself is here)
 	bool lacks(const Said &s) const;		// whoever says so has the request itself, which it lacks, or more tokens
-	uint32_t top() const { return top_; }		// the greatest epoch it has seen
+	uint32_t next() const { return next_; }		// one past the greatest number it knows of, any requester's
 
 	// ---- the request it computes, in memory
 	struct Held {
@@ -87,15 +92,14 @@ public:
 	std::vector<Name> take_came() { return std::exchange(came_, {}); }	// what came into memory since the last call
 
 	// ---- what it says: as written
-	Said said(int32_t requester) const;		// (of one never heard of: that its requests through 0 ended)
-	uint32_t said_top() const { return said_top_; }
+	Said said(int32_t requester) const;		// (of one never heard of: number 0)
 	// Which requester it speaks of next, besides the one whose request it computes. news: one whose mark was written
 	// since it was last given here, one a call (-1: none), to whoever the node speaks to meanwhile. after: none being
-	// new, to one node, the one after `last`, whom it spoke of to that node before: each whose request is not ended
-	// here, those still to compute, then those computed, and round again (-1: there is none). So it speaks of each to
-	// each node, whatever the order it meets them in: to a node that speaks of a requester another answers what it
-	// knows of it, and that is how one hears that a request ended whose header every other has let go of, whether it
-	// was computed here or the request itself never came
+	// new, to one node, the one after `last`, whom it spoke of to that node before: each whose request is here, those
+	// still to compute, then those computed, and round again (-1: there is none). So it speaks of each to each node,
+	// whatever the order it meets them in: to a node that speaks of a requester another answers what it knows of it, and
+	// that is how one hears that a request ended whose header every other has let go of. One that has the name alone
+	// holds nothing by it, and says so where it is spoken of
 	int32_t news();
 	int32_t after(int32_t last) const;
 
@@ -108,52 +112,60 @@ public:
 	// ---- what it holds in memory, as a node's budget counts it (Node::held_most): of the one computed, the request as
 	// it came and read, and a token a position; and of each requester heard, its place
 	uint64_t held_bytes() const;
-	static constexpr uint64_t token_held = 48, place_held = 328;
+	static constexpr uint64_t token_held = 48, place_held = 352;
 	static uint64_t held_most(int n_ctx, int requesters)
 	{
 		return (uint64_t)n_ctx * (2 * sizeof(int32_t) + token_held) + (uint64_t)requesters * place_held;
 	}
 
 private:
-	// A requester's place: as its requests through 0 ended, until one is heard of
+	// Some of a request's tokens, by their places from the first: how many one after another from it, and the places of
+	// the others, ascending
+	struct Run {
+		int32_t in_order = 0;
+		std::vector<int32_t> ahead;
+		bool has(int32_t i) const { return i < in_order || std::binary_search(ahead.begin(), ahead.end(), i); }
+		void take(int32_t i);	// (one it has not)
+	};
+	// A requester's place
 	struct Place {
-		RequestId request;
-		uint32_t epoch = 0;		// its row's (0: none)
-		bool ended = true;
+		RequestId request;		// its latest
 		bool news = false;		// in news_
 		RequestMark put, written;	// what the storage was last told of it, and the last it wrote
 		// once the request itself is here (n_gen 0: it is not): the step that gives its first token, and how many it is
-		// to have; of the tokens held, how many one after another from the first, and the steps of the others,
-		// ascending; and how many of all of them are not written yet
-		int32_t first = 0, n_gen = 0, in_order = 0, unwritten = 0;
-		std::vector<int32_t> ahead;
-		explicit Place(int32_t requester) : request{ requester, 0 }, put{ request, 0, true, 0, 0, 0 }, written(put) {}
+		// to have; of its tokens those held, and of them those the storage wrote
+		int32_t first = 0, n_gen = 0;
+		Run held, stored;
+		int32_t most_at = -1, most = 0;	// of the others, the last that said it has the most tokens of it, and how many
+		explicit Place(int32_t requester) : request{ requester, 0 }, put{ request, 0, 0 }, written(put) {}
 		bool has(int32_t step) const;
 		bool take(int32_t step);	// false: held, or no step that gives one
+		bool wrote(int32_t step);	// false: not held, or written before
 	};
-	// (its entry in the map, and its places in a set and in the list of news; and who has what is lacked of its request,
+	// (its entry in the map, and its places in the sets and in the list of news; and who has what is lacked of its request,
 	// LogsExchange::more)
-	static_assert(sizeof(Place) + 48 + 2 * 48 + sizeof(Said) + 48 <= place_held);
+	static_assert(sizeof(Place) + 48 + 2 * 48 + sizeof(RequestId) + sizeof(int32_t) + sizeof(Said) + 48 <= place_held);
 
 	Logs &logs_;
 	NodeStorage &store_;
 	const int n_ctx_;
 	std::map<int32_t, Place> places_;	// by requester
-	std::set<int32_t> open_;		// ... those with a row, or with the request itself, not ended nor computed
-	std::set<int32_t> computed_;		// ... those with every token written, not ended
+	// ... of those whose request is here itself: each that has every token written, or not; and the requests that lack one
+	std::set<int32_t> computed_, open_;
+	std::set<RequestId, ByNumber> queue_;
 	std::optional<Held> held_;
 	std::vector<Name> came_;
-	uint32_t top_ = 0, put_top_ = 0, said_top_ = 0;	// the greatest epoch: seen, told to the storage, written
+	uint32_t next_ = 1;
 	std::deque<int32_t> news_;
 	std::set<Name> reading_;
 	uint64_t losses_ = 0;
 
-	const Place *live(const RequestId &r) const;	// r's place, r the latest and not ended (null: none)
-	Place *live(const RequestId &r) { return const_cast<Place *>(std::as_const(*this).live(r)); }
-	void take(const RequestId &r, uint32_t epoch, bool ended);
+	const Place *latest(const RequestId &r) const;	// r's place, r the latest of its requester (null: it is not)
+	Place *latest(const RequestId &r) { return const_cast<Place *>(std::as_const(*this).latest(r)); }
+	void take(const RequestId &r);
 	bool take_request(Place &p, const std::vector<char> &bytes);
-	void note(int32_t requester);		// what is now to be written of it is put
-	void note_top();
+	void enter(Place &p);			// the request itself is here: among those to compute
+	void note(Place &p);			// what is now to be written of it is put
 	bool complete(int32_t requester);	// its last token is written: it is computed (false: not yet)
 	void remember(const Name &n, Bytes bytes);	// into memory, if it is of the one computed
 };

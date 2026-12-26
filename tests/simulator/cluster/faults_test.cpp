@@ -16,7 +16,6 @@ namespace simulator {
 TEST(faults_aimed_at_each_moment)
 {
 	const std::vector<std::pair<const char *, const std::vector<std::string> *>> all = {
-		{ "before-admit", &asked_late }, { "after-admit", &shard_lost }, { "after-evict", &lane_wanted },
 		{ "after-begin", &shard_lost }, { "after-evict", &two_halves }, { "after-replay", &shard_lost }, { "after-leave", &shard_lost } };
 	for (const auto &[name, world] : all) {
 		std::vector<std::string> args = *world;

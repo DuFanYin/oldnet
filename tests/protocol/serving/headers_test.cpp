@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <set>
 #include <span>
 #include <utility>
 #include <vector>
@@ -118,10 +119,10 @@ struct Node {
 		while (write()) {
 		}
 	}
-	void hear(std::initializer_list<Said> said, uint32_t top = 0) { headers->hear(std::span(said.begin(), said.size()), top); }
-	void hold(const RequestId &r, uint32_t epoch)	// its row, and the request itself
+	void hear(std::initializer_list<Said> said, uint32_t next = 0, int32_t from = 1) { headers->hear(from, std::span(said.begin(), said.size()), next); }
+	void hold(const RequestId &r)	// heard of, and the request itself comes
 	{
-		hear({ { r, epoch, false, 0 } });
+		hear({ { r, 0 } });
 		put(r);
 	}
 	bool put(const RequestId &r) { return headers->put(request_name(r), body(r)); }		// the request itself
@@ -145,30 +146,36 @@ struct Node {
 		token(r, step);
 	}
 	bool has_log(const RequestId &r) const { return logs->find({ r, 1 }) != nullptr; }
-	RequestId first() const { return headers->first() ? headers->first()->request : RequestId{}; }
+	// the first of its queue, whoever says it has every token (there: the nodes there, by which one that such a node has is
+	// not to be computed)
+	RequestId first(const std::set<int32_t> &there = {}) const { return headers->first([&](int32_t x) { return there.count(x) > 0; }).value_or(RequestId{}); }
 	Said said(const RequestId &r) const { return headers->said(r.requester); }
 	bool stores_header(const RequestId &r) const { return store.logs.count(header_log(r)) > 0; }
 };
 
 const RequestId a1 = request_of(0, 1), a2 = request_of(0, 2), a3 = request_of(0, 3), b1 = request_of(1, 1), c1 = request_of(2, 1);
-Said ended_through(const RequestId &r, uint32_t number) { return { { r.requester, number }, 0, true, 0 }; }
+Said ended(const RequestId &r) { return { { r.requester, r.number + 1 } }; }	// its requester's next number, of which there is no request
+Said name_of(const RequestId &r) { return { r }; }				// ... of r: whoever says so has not the request itself
+using Queue = std::set<RequestId, ByNumber>;
 
 }	// namespace
 
-// A row heard counts for nothing until the request itself is here: not to compute, and not to say. It is asked for
-TEST(header_row_counts_with_the_request_itself)
+// A name heard counts for nothing until the request itself is here: not to compute. It is said as it is: its number, and
+// that the request itself is not here
+TEST(header_name_counts_with_the_request_itself)
 {
 	Node n;
-	n.hear({ { a2, 4, false, 0 } });
+	CHECK(n.said(a2) == Said({ { a2.requester, 0 } }));
+	n.hear({ { a2, 0 } });
 	n.write_all();
-	CHECK(!n.headers->first() && n.headers->queued().empty() && n.headers->lacking() == std::vector<RequestId>{ a2 });
-	CHECK(n.said(a2) == ended_through(a2, 1));		// ... but that the one before ended
+	CHECK(!n.first() && n.headers->queued().empty() && n.said(a2) == name_of(a2) && n.headers->ended(a1));
+	CHECK(n.headers->lacks({ a2, 0 }) && !n.headers->lacks(name_of(a2)) && !n.headers->lacks({ a3, 0 }));
 	n.computes(a2);
 	CHECK(!n.headers->put(request_name(a2), body(a1)) && !n.put(b1) && !n.token(a2, 0) && !n.headers->held(a2));
 	CHECK(n.put(a2) && !n.put(a2));
-	CHECK(n.first() == a2 && n.headers->lacking().empty());
+	CHECK(n.first() == a2 && !n.headers->lacks({ a2, 0 }) && n.headers->lacks({ a2, 1 }));
 	n.write_all();
-	CHECK(n.said(a2) == Said({ a2, 4, false, 0 }));
+	CHECK(n.said(a2) == Said({ a2, 0 }));
 	CHECK(n.headers->held(a2) && n.headers->held(a2)->req.prompt.size() == 3 && n.headers->held(a2)->steps.L() == n_gen);
 }
 
@@ -176,56 +183,41 @@ TEST(header_row_counts_with_the_request_itself)
 TEST(header_says_what_is_written)
 {
 	Node n;
-	n.hold(a1, 4);
-	CHECK(n.first() == a1 && n.said(a1) == ended_through(a1, 0) && n.headers->said_top() == 0);
+	n.hold(a1);
+	CHECK(n.first() == a1 && n.said(a1) == Said({ { a1.requester, 0 } }));
+	n.write();				// the mark of its name
+	CHECK(n.said(a1) == name_of(a1));
 	n.write();				// the request itself
-	CHECK(n.said(a1) == ended_through(a1, 0));
-	n.write_all();				// its mark
-	CHECK(n.said(a1) == Said({ a1, 4, false, 0 }) && n.headers->said_top() == 4);
-	n.hear({ ended_through(a1, 1) });
-	CHECK(!n.headers->first() && n.said(a1) == Said({ a1, 4, false, 0 }));
+	CHECK(n.said(a1) == name_of(a1));
+	n.write_all();				// the mark that says it is here
+	CHECK(n.said(a1) == Said({ a1, 0 }));
+	n.hear({ ended(a1) });
+	CHECK(!n.first() && n.said(a1) == name_of(a1));
 	n.write_all();
-	CHECK(n.said(a1) == ended_through(a1, 1));
+	CHECK(n.said(a1) == ended(a1));
 }
 
-// Two rows of one request join to the smaller epoch, in whichever order they come
-TEST(header_rows_join_to_the_smaller_epoch)
-{
-	for (const auto &[x, y] : { std::pair{ 4u, 7u }, std::pair{ 7u, 4u } }) {
-		Node n;
-		n.hold(a1, x);
-		n.write_all();
-		n.hear({ { a1, y, false, 0 } });
-		n.write_all();
-		CHECK(n.headers->first() == (Admission{ 4, a1 }) && n.said(a1).epoch == 4);
-		n.start();
-		CHECK(n.headers->first() == (Admission{ 4, a1 }) && n.headers->top() == 7);
-	}
-}
-
-// The queue's first is of the smallest epoch, then of the smallest name, on every node: a row that comes before takes
-// the place of the one computed, whose header stays, tokens and all, and is next. One below the row of a request
-// computed is no less queued
-TEST(header_first_by_epoch_then_name)
+// The queue's first is of the smallest number, then of the smallest requester, on every node: one that comes before takes
+// the place of the one computed, whose header stays, tokens and all, and is next
+TEST(header_first_by_number_then_requester)
 {
 	Node n;
-	n.hold(c1, 5);
-	n.make(c1);
+	n.hold(a2);
+	n.make(a2);
 	n.write_all();
-	n.hold(b1, 5);
-	CHECK(n.first() == b1);
-	n.hold(a1, 6);
-	CHECK(n.first() == b1);
-	CHECK(n.headers->queued() == (std::vector<Admission>{ { 5, b1 }, { 5, c1 }, { 6, a1 } }));
+	n.hold(c1);
+	CHECK(n.first() == c1);
+	n.hold(b1);
+	CHECK(n.first() == b1 && n.headers->queued() == (Queue{ a2, c1, b1 }) && *n.headers->queued().rbegin() == a2);
 	for (int i = 0; i < n_gen; i++)
 		n.make(b1);
+	CHECK(n.first() == c1);
+	for (int i = 0; i < n_gen; i++)
+		n.make(c1);
 	n.write_all();
-	n.computes(c1);
-	CHECK(n.first() == c1 && n.headers->tokens(c1) == 1 && n.headers->held(c1)->tokens == (std::map<int32_t, int32_t>{ { 0, token_of(c1, 0) } }) && n.has_log(c1));
-	n.make(c1), n.make(c1);
-	CHECK(n.first() == a1);
-	n.write_all();
-	n.hold(request_of(3, 1), 2);			// c1 and b1 computed, of greater epochs
+	n.computes(a2);
+	CHECK(n.first() == a2 && n.headers->tokens(a2) == 1 && n.headers->held(a2)->tokens == (std::map<int32_t, int32_t>{ { 0, token_of(a2, 0) } }) && n.has_log(a2));
+	n.hold(request_of(3, 1));
 	CHECK(n.first() == request_of(3, 1));
 }
 
@@ -234,73 +226,85 @@ TEST(header_first_by_epoch_then_name)
 TEST(header_a_later_request_ends_those_before)
 {
 	Node n;
-	n.hold(a1, 1);
+	n.hold(a1);
 	n.make(a1);
 	n.write_all();
-	n.hear({ { a3, 9, false, 0 } });
-	CHECK(!n.headers->first() && !n.has_log(a1) && !n.headers->holds(request_name(a1)));
-	CHECK(n.store.asked.front().what == Store::Ask::What::mark && n.store.asked.front().mark == (RequestMark{ a2, 0, true, 9 }));
+	n.hear({ { a3, 0 } });
+	CHECK(!n.first() && !n.has_log(a1) && !n.headers->holds(request_name(a1)));
+	CHECK(n.store.asked.front().what == Store::Ask::What::mark && n.store.asked.front().mark == (RequestMark{ a3, 0, 0 }));
 	n.write_all();
-	CHECK(n.said(a1) == ended_through(a1, 2) && !n.stores_header(a1) && !n.store.logs.count({ a1, 1 }));
-	n.hear({ { a2, 1, false, 0 }, { a1, 1, false, 0 } });
-	CHECK(!n.headers->first() && n.store.asked.empty() && n.headers->lacking() == std::vector<RequestId>{ a3 });
-	// a requester's own word says as much, and no row
-	n.headers->hear_requester(b1, false);
-	CHECK(n.headers->wants(b1) && n.headers->lacking().size() == 1);
-	n.hold(b1, 10);
-	n.headers->hear_requester(b1, true);
-	CHECK(!n.headers->first() && !n.headers->wants(b1));
+	CHECK(n.said(a1) == name_of(a3) && !n.stores_header(a1) && !n.store.logs.count({ a1, 1 }));
+	n.hear({ { a2, 0 }, { a1, 0 } });
+	CHECK(!n.first() && n.store.asked.empty() && n.headers->ended(a1) && n.headers->ended(a2) && !n.headers->ended(a3) && !n.put(a2));
+	// a requester with every token says its next number: of that there is no request
+	n.hold(b1);
+	CHECK(n.first() == b1);
+	n.hear({ ended(b1) });
+	CHECK(!n.first() && n.headers->ended(b1) && n.headers->open() == 0);
 }
 
-// That a request ended is kept of every requester, however many come after, and told on: no row heard late brings it back
+// A node not of the last stage holds the values it made of a request it only heard named, and may hold those of one it
+// never heard of: the requester's next, heard first, ends them all at once, the mark written first, and no header goes
+TEST(header_a_later_request_ends_the_logs_of_those_named)
+{
+	Node n;
+	n.hear({ { a1, 0 } });
+	const auto value = std::make_shared<const std::vector<char>>(4);
+	n.logs->put({ a1, 1 }, sum_name(a1, 1, 0, 0), value, n.store);
+	n.logs->put({ a2, 2 }, sum_name(a2, 2, 0, 0), value, n.store);
+	n.logs->put({ b1, 1 }, sum_name(b1, 1, 0, 0), value, n.store);
+	n.write_all();
+	CHECK(n.has_log(a1) && n.store.logs.count({ a2, 2 }) && n.headers->losses() == 0);
+	n.hear({ { a3, 0 } });
+	CHECK(!n.has_log(a1) && !n.logs->find({ a2, 2 }) && n.has_log(b1) && n.headers->losses() == 0);
+	CHECK(n.store.asked.front().what == Store::Ask::What::mark && n.store.asked.front().mark == (RequestMark{ a3, 0, 0 }));
+	n.write_all();
+	CHECK(!n.store.logs.count({ a1, 1 }) && !n.store.logs.count({ a2, 2 }) && n.store.logs.count({ b1, 1 }));
+}
+
+// That a request ended is kept of every requester, however many come after, and told on: nothing heard late brings it back
 TEST(header_ended_is_kept_of_every_requester)
 {
 	Node n, late;
 	const int many = 200;
 	for (int q = 0; q < many; q++) {
-		n.hold(request_of(q, 1), (uint32_t)q + 1);
-		n.hear({ ended_through(request_of(q, 1), 1) });
+		n.hold(request_of(q, 1));
+		n.hear({ ended(request_of(q, 1)) });
 		n.write_all();
 	}
-	CHECK(n.store.logs.empty() && n.store.marks.last().size() == (size_t)many + 1);	// (one of the greatest epoch alone)
+	CHECK(n.store.logs.empty() && n.store.marks.last().size() == (size_t)many);
 	CHECK(n.store.marks.lines() <= 2 * (size_t)many + 2, std::format("{} lines", n.store.marks.lines()));
 	for (const bool restarted : { false, true }) {
 		if (restarted)
 			n.start();
 		for (int q = 0; q < many; q++) {
 			const RequestId r = request_of(q, 1);
-			n.hold(r, 1);
-			CHECK(!n.headers->first() && n.said(r) == ended_through(r, 1), std::format("requester {}", q));
-			late.hold(r, 1);
+			n.hold(r);
+			CHECK(!n.first() && n.said(r) == ended(r), std::format("requester {}", q));
+			late.hold(r);
 			late.write_all();
 			late.hear({ n.said(r) });
-			CHECK(!late.headers->first());
+			CHECK(!late.first());
 		}
 	}
 }
 
-// A row given is of the epoch after the greatest seen, heard of in a row, ended or alone, and kept through a restart
-TEST(header_gives_the_next_epoch)
+// One past the greatest number it knows of: of a request heard of, or that another says it knows; the latter it knows
+// until its process ends
+TEST(header_next_number)
 {
 	Node n;
-	CHECK(n.headers->give(a1) == 0);
-	n.headers->hear_requester(a1, false);
-	CHECK(n.headers->wants(a1) && n.headers->give(a1) == 0);	// the request itself is not here
-	CHECK(n.put(a1) && !n.headers->wants(a1) && !n.headers->first() && n.store.asked.size() == 1);	// (it is put, and no mark)
+	CHECK(n.headers->next() == 1);
 	n.hear({}, 6);
-	CHECK(n.headers->give(a1) == 7 && n.headers->give(a1) == 0 && n.first() == a1);
-	n.hear({ { b1, 12, false, 0 } });
-	n.hear({ ended_through(b1, 1) });
+	n.hold(a1);
+	CHECK(n.headers->next() == 6);
+	n.hear({ { request_of(1, 12), 0 } });
+	CHECK(n.headers->next() == 13);
 	n.write_all();
 	n.hear({}, 20);
-	CHECK(n.headers->said_top() == 12);
-	n.write_all();
-	CHECK(n.headers->said_top() == 20);
+	CHECK(n.headers->next() == 20 && n.store.asked.empty());
 	n.start();
-	CHECK(n.headers->said_top() == 20 && n.first() == a1);
-	n.headers->hear_requester(c1, false);
-	n.put(c1);
-	CHECK(n.headers->give(c1) == 21);
+	CHECK(n.headers->next() == 13 && n.first() == a1);
 }
 
 // Every token held, a request is queued no more; every token written, its logs go, and its header is the storage's to
@@ -308,7 +312,7 @@ TEST(header_gives_the_next_epoch)
 TEST(header_computed)
 {
 	Node n;
-	n.hold(a1, 1);
+	n.hold(a1);
 	CHECK(n.token(a1, 1));		// (they come in any order)
 	CHECK(n.headers->tokens(a1) == 0 && n.headers->lacks_from(a1) == 0 && !n.token(a1, 1) && !n.token(a1, n_gen));
 	CHECK(!n.headers->put(token_name(a1, 0), std::vector<char>(3)));
@@ -316,10 +320,10 @@ TEST(header_computed)
 	CHECK(n.headers->tokens(a1) == 2 && n.headers->lacks_from(a1) == 2 && n.first() == a1);
 	n.write_all();
 	n.make(a1);
-	CHECK(!n.headers->first() && n.has_log(a1) && !n.headers->computed(a1));
+	CHECK(!n.first() && n.has_log(a1) && !n.headers->computed(a1) && n.said(a1) == Said({ a1, 2 }));	// (it says those written)
 	n.write_all();
 	CHECK(!n.has_log(a1) && !n.store.logs.count({ a1, 1 }) && n.stores_header(a1) && n.headers->computed(a1));
-	CHECK(n.said(a1) == Said({ a1, 1, false, n_gen }));
+	CHECK(n.said(a1) == Said({ a1, n_gen }));
 	n.start();
 	CHECK(n.headers->computed(a1));
 	for (const Name &name : { request_name(a1), token_name(a1, 0), token_name(a1, 2) }) {
@@ -329,10 +333,9 @@ TEST(header_computed)
 	}
 	// (one it holds and cannot read: such a storage is trusted no more)
 	CHECK(!n.headers->holds(token_name(a1, n_gen)) && !n.headers->read(token_name(a1, n_gen), false) && !n.headers->read_done(token_name(a1, 0), false, {}));
-	CHECK(n.said(a1) == Said({ a1, 1, false, n_gen }) && !n.headers->first() && !n.put(a1));
-	n.hold(a1, 1);
-	CHECK(!n.headers->first());
-	n.hear({ ended_through(a1, 1) });
+	n.hold(a1);
+	CHECK(n.said(a1) == Said({ a1, n_gen }) && !n.first() && !n.put(a1));
+	n.hear({ ended(a1) });
 	n.write_all();
 	CHECK(!n.stores_header(a1) && !n.headers->holds(request_name(a1)) && !n.headers->computed(a1) && n.headers->read_done(token_name(a1, 0), false, {}));
 }
@@ -343,14 +346,14 @@ TEST(header_computed)
 TEST(header_memory_is_of_the_one_computed)
 {
 	Node n;
-	n.hold(a1, 1);
+	n.hold(a1);
 	n.computes(a1);
 	n.make(a1);
 	n.write_all();
 	const uint64_t one = n.headers->held_bytes();
 	CHECK(one > body(a1).size() && one <= Headers::held_most(8, 0));
 	for (int q = 1; q < 400; q++) {
-		n.hold(request_of(q, 1), (uint32_t)q + 1);
+		n.hold(request_of(q, 1));
 		CHECK(n.headers->held_bytes() == one);
 	}
 	n.write_all();
@@ -364,22 +367,23 @@ TEST(header_memory_is_of_the_one_computed)
 	n.reads();
 	CHECK(n.headers->held(b1) && n.headers->held(b1)->tokens.size() == 3 && int_at(*n.headers->value(token_name(b1, 1)), 0) == token_of(b1, 1));
 	CHECK(n.headers->take_came().size() == 4 && n.headers->take_came().empty());
-	n.hear({ ended_through(b1, 1) });
+	n.hear({ ended(b1) });
 	CHECK(!n.headers->held(b1) && n.headers->held_bytes() == 0);
 }
 
-// What changed is spoken of once, as it was written. To each node every request not ended has its turn, those to compute,
-// those computed, and one whose request itself has not come; one that ends meanwhile leaves the turns of the others
+// What changed is spoken of once, as it was written. To each node every request that is here itself has its turn, those to
+// compute, then those computed; one that ends meanwhile leaves the turns of the others, and one of which the name alone is
+// here has none
 TEST(header_turns)
 {
 	Node n;
 	CHECK(n.headers->news() == -1 && n.headers->after(-1) == -1);
-	n.hold(c1, 2);
+	n.hold(c1);
 	for (int i = 0; i < n_gen; i++)
 		n.make(c1);
 	const RequestId d1 = request_of(3, 1);
-	n.hold(d1, 4);
-	n.hold(b1, 3);
+	n.hold(d1);
+	n.hold(b1);
 	n.write_all();
 	const auto news = [&](int k) {
 		std::vector<int32_t> out;
@@ -395,17 +399,17 @@ TEST(header_turns)
 	};
 	CHECK(news(4) == (std::vector<int32_t>{ 2, 3, 1, -101 }));
 	CHECK(turns(-1, 6) == (std::vector<int32_t>{ 2, 1, 3, 2, 1, 3 }));	// (to one never spoken to, from anywhere)
-	n.hear({ ended_through(b1, 1), { a2, 9, false, 0 } });
+	n.hear({ ended(b1), { a2, 0 } });
 	n.write_all();
-	CHECK(news(3) == (std::vector<int32_t>{ 1, 0, -101 }) && n.said(a2) == ended_through(a2, 1));
-	CHECK(turns(b1.requester, 6) == (std::vector<int32_t>{ 2, 0, 3, 2, 0, 3 }));
-	n.hear({ ended_through(a2, 2), ended_through(c1, 1), ended_through(d1, 1) });
+	CHECK(news(3) == (std::vector<int32_t>{ 1, 0, -101 }) && n.said(a2) == name_of(a2));
+	CHECK(turns(b1.requester, 4) == (std::vector<int32_t>{ 2, 3, 2, 3 }));
+	n.hear({ ended(c1), ended(d1) });
 	n.write_all();
 	CHECK(turns(d1.requester, 1) == std::vector<int32_t>{ -101 });
 }
 
-// Its process stops before any one of its storage's writes: what it said is so still, a row in the storage has the
-// request itself there, and no header or log is left of a request it does not hold. It goes on from there to the same end
+// Its process stops before any one of its storage's writes: what it said is so still, a request it says is here is, and no
+// header or log is left of a request it does not hold. It goes on from there to the same end
 TEST(header_stopped_at_any_write)
 {
 	// a1 is computed whole, a token of b1 beside it; then b1 ended, and a2 comes. How many writes were made
@@ -418,31 +422,30 @@ TEST(header_stopped_at_any_write)
 			if (writes++ != stop)
 				return writes--;
 			const Said a = n.said(a1), b = n.said(b1);
-			const uint32_t top = n.headers->said_top();
 			n.start();
-			const auto still = [&](const Said &was) {
+			for (const Said &was : { a, b }) {
 				const Said now = n.headers->said(was.request.requester);
-				return now.request == was.request && now.epoch == was.epoch && now.ended == was.ended;
-			};
-			CHECK(still(a) && still(b) && n.headers->said_top() == top && n.headers->lacking().empty(), std::format("stopped at write {}", stop));
+				CHECK(now.request == was.request && (was.tokens < 0 || now.tokens >= 0), std::format("stopped at write {}", stop));
+				CHECK(now.tokens < 0 || n.stores_header(now.request), std::format("stopped at write {}", stop));
+			}
 			n.write_all();
 			for (const auto &[id, values] : n.store.logs)
 				CHECK(n.headers->holds(request_name(id.request)), std::format("stopped at write {}: a log of stage {}", stop, id.stage));
 			return writes;
 		};
-		n.hold(a1, 1);
+		n.hold(a1);
 		write_all();
-		n.hold(a1, 1), n.hold(b1, 2);			// (and here: a1 may have gone unwritten)
+		n.hold(a1), n.hold(b1);				// (and here: a1 may have gone unwritten)
 		while (n.headers->tokens(a1) < n_gen)
 			n.make(a1);
 		n.make(b1);
 		write_all();
-		n.hear({ ended_through(b1, 1), { a2, 3, false, 0 } }, 5);
-		n.put(a2);
+		n.hear({ ended(b1) });
+		n.hold(a2);
 		write_all();
-		n.hold(a1, 1), n.hold(b1, 2), n.hold(a2, 3), n.hear({}, 5);	// (the others say it again)
+		n.hold(a1), n.hear({ ended(b1) }), n.hold(a2);	// (the others say it again)
 		n.write_all();
-		CHECK(n.headers->first() == (Admission{ 3, a2 }) && n.said(b1) == ended_through(b1, 1) && n.headers->said_top() == 5);
+		CHECK(n.first() == a2 && n.said(b1) == ended(b1) && n.said(a2) == Said({ a2, 0 }));
 		CHECK(n.store.logs.size() == 1 && n.stores_header(a2), std::format("stopped at write {}", stop));
 		return writes;
 	};
@@ -452,35 +455,82 @@ TEST(header_stopped_at_any_write)
 		run(stop);
 }
 
-// Four nodes and three requesters of up to three requests each: any node gives a row, any two hear one another, all make
-// tokens, processes stop, requesters end or go on to their next. At rest every node has the same queue and the same
-// ends, a request its requester ended is held by none, and one not ended is computed; nothing ended comes back meanwhile
+// The mark that says a request is here is written, and the request itself is not: a greater number came between, and what
+// was not written yet of the request went. Stopped there, the node says of it that the request itself is not here, as it
+// is; it holds it once it comes
+TEST(header_marked_but_not_written)
+{
+	Node n;
+	n.hold(a1);
+	n.hear({ { a2, 0 } });
+	CHECK(n.write() && n.write() && n.store.marks.last() == (std::vector<RequestMark>{ { a1, 0, n_gen } }) &&!n.stores_header(a1));
+	n.start();
+	CHECK(n.said(a1) == name_of(a1) && !n.first() && !n.headers->holds(request_name(a1)));
+	CHECK(n.put(a1) && n.first() == a1);
+	n.write_all();
+	CHECK(n.said(a1) == Said({ a1, 0 }));
+}
+
+// A request that a node there says it has every token of is not to be computed: the next is. It is again once that node is
+// gone, or says otherwise; and whether it was said before the request itself came or after makes no difference
+TEST(header_whole_elsewhere_is_not_computed)
+{
+	for (const bool before : { false, true }) {
+		Node n;
+		n.hold(b1);
+		if (before)
+			n.hear({ { a1, n_gen } }, 0, 2);
+		n.hold(a1);
+		if (!before) {
+			CHECK(n.first({ 1, 2, 3 }) == a1);
+			n.hear({ { a1, n_gen } }, 0, 2);
+		}
+		n.hear({ { a1, 1 } }, 0, 3);		// (another has fewer: node 2 has them all the same)
+		CHECK(n.first({ 1, 2, 3 }) == b1 && n.first({ 1, 3 }) == a1);
+		n.hear({ { { a1.requester, 0 } } }, 0, 2);	// it lost its storage: it has none of them
+		CHECK(n.first({ 1, 2, 3 }) == a1 && n.headers->queued().size() == 2);
+		n.hear({ { a1, n_gen } }, 0, 3);
+		CHECK(n.first({ 1, 2, 3 }) == b1);
+		n.hear({ { a2, 0 } }, 0, 2);		// the requester's next: of that one nobody has any
+		n.hold(a2);
+		CHECK(n.first({ 1, 2, 3 }) == b1 && n.headers->queued() == (Queue{ b1, a2 }) && n.first({ 1, 2, 3 }) != a2);
+	}
+}
+
+// Four nodes and three requesters of up to three requests each: a requester comes to any node, any two hear one another,
+// all make tokens, processes stop, requesters end or go on to their next. At rest every node has the same queue, a request
+// that ended is held by none, and one that did not is computed; nothing ended comes back meanwhile
 TEST(headers_at_random)
 {
 	for (uint32_t seed = 1; seed <= 300; seed++) {
 		std::mt19937 rng(seed);
 		const auto pick = [&](int n) { return (int)(rng() % (uint32_t)n); };
 		std::vector<Node> nodes(4);
-		std::vector<uint32_t> wants(3, 1);	// by requester: the request it wants
-		std::vector<bool> has_all(3);
+		struct Asker {
+			RequestId r;		// the request it asks
+			int asked = 1;
+			bool has_all = false;
+			Said says() const { return has_all ? ended(r) : Said{ r, 0 }; }
+			bool over(const RequestId &x) const { return x.number < says().request.number; }
+		};
+		std::vector<Asker> askers{ { a1 }, { b1 }, { c1 } };
 		// `to` hears what `from` says of the request it computes, of the requester whose turn it is, and of the one `to`
 		// spoke of last
 		std::map<Node *, int32_t> turn;
 		std::map<std::pair<Node *, Node *>, int32_t> last;	// whom one spoke of to another before
 		const auto speak = [&](Node &to, Node &from) {
 			std::vector<Said> said;
-			const std::optional<Admission> f = from.headers->first();
-			for (const int32_t q : { f ? f->request.requester : -1, turn[&from], turn[&to] })
+			for (const int32_t q : { from.first().requester, turn[&from], turn[&to] })
 				if (q > 0)
 					said.push_back(from.headers->said(q));
-			to.headers->hear(said, from.headers->said_top());
-			for (const RequestId &r : to.headers->lacking())
-				if (from.headers->holds(request_name(r)))	// (read off its storage)
-					to.put(r);
-			if (const auto r = to.headers->first()) {	// its next token
-				const int32_t have = to.headers->tokens(r->request);
-				if (from.headers->holds(token_name(r->request, have)))
-					to.token(r->request, have);
+			to.headers->hear((int32_t)(&from - nodes.data()), said, from.headers->next());
+			for (const Said &s : said)
+				if (to.headers->lacks(s) && from.headers->holds(request_name(s.request)))	// (read off its storage)
+					to.put(s.request);
+			if (const RequestId r = to.first()) {	// its next token
+				const int32_t have = to.headers->tokens(r);
+				if (from.headers->holds(token_name(r, have)))
+					to.token(r, have);
 			}
 		};
 		const auto meet = [&](Node &a, Node &b) {
@@ -489,15 +539,15 @@ TEST(headers_at_random)
 					turn[x] = last[{ x, y }] = x->headers->after(last[{ x, y }]);
 			speak(a, b), speak(b, a);
 		};
-		const auto ended = [&](const RequestId &r) {
-			const size_t q = (size_t)r.requester - 100;
-			return r.number < wants[q] || (r.number == wants[q] && has_all[q]);
+		const auto comes_to = [&](const Asker &q, Node &n) {	// the requester speaks to it, and gives it the request
+			n.hear({ q.says() }, 0, q.r.requester);
+			if (!q.has_all)
+				n.put(q.r);
 		};
-		const auto act = [&](bool faults) {
+		const auto act = [&] {
 			Node &n = nodes[(size_t)pick(4)];
-			const int q = pick(3);
-			const RequestId r = request_of(q, wants[(size_t)q]);
-			switch (pick(faults ? 12 : 8)) {
+			Asker &q = askers[(size_t)pick(3)];
+			switch (pick(12)) {
 			case 0: case 1: case 2: case 3:
 				if (Node &m = nodes[(size_t)pick(4)]; &m != &n)
 					meet(n, m);
@@ -507,68 +557,56 @@ TEST(headers_at_random)
 					n.write();
 				break;
 			case 6:
-				if (n.headers->first())
-					n.make(n.headers->first()->request);
+				if (n.first())
+					n.make(n.first());
 				break;
-			case 7:			// the requester speaks to it, and is given a row
-				n.headers->hear_requester(r, has_all[(size_t)q]);
-				if (n.headers->wants(r))
-					n.put(r);
-				n.headers->give(r);
+			case 7:
+				comes_to(q, n);
 				break;
 			case 8: case 9:
 				n.start();
 				break;
 			case 10:
-				if (n.headers->tokens(r) == n_gen)
-					has_all[(size_t)q] = true;
+				q.has_all = q.has_all || n.headers->tokens(q.r) == n_gen;
 				break;
 			case 11:
-				if (wants[(size_t)q] < 3 && pick(4) == 0) {
-					wants[(size_t)q]++;
-					has_all[(size_t)q] = false;
+				if (q.asked < 3 && pick(4) == 0) {	// its next, named by what this node says
+					q.r.number = std::max(n.headers->next(), q.says().request.number + 1);
+					q.asked++;
+					q.has_all = false;
 				}
 				break;
 			}
 			// what a node let go of as ended, or never held, it does not take up again: it queues nothing ended
 			// that it has written so
 			for (const Node &x : nodes)
-				for (const Admission &a : x.headers->queued())
-					CHECK(a.request.number > x.headers->said(a.request.requester).request.number || !x.headers->said(a.request.requester).ended,
-					      std::format("seed {}: {} is back", seed, a.request.str()));
+				for (const RequestId &r : x.headers->queued())
+					CHECK(r.number >= x.headers->said(r.requester).request.number, std::format("seed {}: {} is back", seed, r.str()));
 		};
 		for (int i = 0; i < 400; i++)
-			act(true);
+			act();
 		// no fault more, and every requester says what it wants, or has, until every node knows
 		for (int round = 0; round < 200; round++) {
-			for (int q = 0; q < 3; q++) {
-				const RequestId r = request_of(q, wants[(size_t)q]);
-				Node &n = nodes[0];
-				n.headers->hear_requester(r, has_all[(size_t)q]);
-				if (n.headers->wants(r))
-					n.put(r);
-				n.headers->give(r);
-			}
+			for (const Asker &q : askers)
+				comes_to(q, nodes[0]);
 			for (size_t x = 0; x < 4; x++)
 				for (size_t y = x + 1; y < 4; y++)
 					meet(nodes[x], nodes[y]);
 			for (Node &n : nodes) {
-				if (n.headers->first() && pick(2))
-					n.make(n.headers->first()->request);
+				if (n.first() && pick(2))
+					n.make(n.first());
 				n.write_all();
 			}
 		}
 		for (Node &n : nodes) {
-			CHECK(!n.headers->first() && n.headers->lacking().empty(), std::format("seed {}", seed));
-			for (int q = 0; q < 3; q++) {
-				const RequestId r = request_of(q, wants[(size_t)q]);
-				const Said s = n.said(r);
-				CHECK(ended(r) ? s == ended_through(r, r.number) || s.request.number < r.number : s.request == r && s.tokens == n_gen && s.epoch == nodes[0].said(r).epoch,
-				      std::format("seed {}: requester {}'s request {}", seed, q, r.number));
+			CHECK(!n.first() && n.headers->next() == nodes[0].headers->next(), std::format("seed {}", seed));
+			for (const Asker &q : askers) {
+				const Said s = n.said(q.r);
+				// (of one that ended a node may have heard the name alone, and holds nothing by it)
+				CHECK(q.has_all ? s.tokens < 0 : s == Said({ q.r, n_gen }), std::format("seed {}: {}, all {}: node {} says {} {}", seed, q.r.str(), q.has_all, &n - nodes.data(), s.request.str(), s.tokens));
+				for (const auto &[id, values] : n.store.logs)
+					CHECK(of_header(id) && (id.request.requester != q.r.requester || !q.over(id.request)), std::format("seed {}: a log of {} is left", seed, id.request.str()));
 			}
-			for (const auto &[id, values] : n.store.logs)
-				CHECK(of_header(id) && !ended(id.request), std::format("seed {}: a log of {} is left", seed, id.request.str()));
-			CHECK(n.headers->said_top() == nodes[0].headers->said_top());
 		}
 	}
 }

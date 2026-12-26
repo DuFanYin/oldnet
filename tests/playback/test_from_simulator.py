@@ -12,8 +12,7 @@ PRINTED = """\
      0.019 node 2: ready on shard 0
      0.020 node 3: ready on shard 1
      1.000 simulation: requester 5 starts request 1
-     2.091 node 4: request 5/1 into lane 0 (epoch 1)
-     7.091 simulation: after-admit: node 4, shard -1, needs shard -1
+     7.091 simulation: after-begin: node 4, shard -1, needs shard -1
      8.000 simulation: node 1 off (was on shard 1)
      8.000 simulation: node 3 off (was on shard 1)
     14.157 node 2: assigned shard 1 (was 0)
@@ -23,7 +22,7 @@ PRINTED = """\
     30.000 simulation: after-token: node -1, shard -1, needs shard -1
     38.000 simulation: after-token: node -1, shard -1, needs shard -1
     38.000 simulation: after-done: node -1, shard -1, needs shard -1
-simulation-result: ok=1 seed=1 nodes=5 shards=2 requests=1 done=1 t_end=39.000 admissions=1 \
+simulation-result: ok=1 seed=1 nodes=5 shards=2 requests=1 done=1 t_end=39.000 \
 moves=1 alive=4
 """
 COMMAND = "--stages 2 --P 1 --replication 2 --spares 1 --n-gen 2 --fault kill:1,3@8 --fault restart:3@16"
@@ -37,14 +36,11 @@ class FromSimulator(unittest.TestCase):
     def test_each_line_is_its_event(self):
         kinds = [e["e"] for e in self.events]
         self.assertEqual(kinds, ["ready"] * 4 + [
-            "request", "coordinator", "admitted", "off", "off", "assigned", "on", "ready", "token",
             "request", "off", "off", "assigned", "on", "ready", "token",
             "token", "done", "end"])
-        self.assertEqual(self.events[9], {"t": 14.157, "e": "assigned", "node": 2, "shard": 1, "was": 0})
-        self.assertEqual(self.events[10], {"t": 16.0, "e": "on", "node": 3, "wiped": True})
-        self.assertEqual(self.events[6]["request"], "5/1")
         self.assertEqual(self.events[7], {"t": 14.157, "e": "assigned", "node": 2, "shard": 1, "was": 0})
         self.assertEqual(self.events[8], {"t": 16.0, "e": "on", "node": 3, "wiped": True})
+        self.assertEqual(self.events[4]["request"], 1)
         self.assertEqual([e["n"] for e in self.events if e["e"] == "token"], [1, 2])
 
     def test_a_line_it_does_not_know_is_counted_and_left_out(self):
@@ -64,7 +60,6 @@ class FromSimulator(unittest.TestCase):
 
     def test_the_timeline_folds_to_the_runs_summary(self):
         rows = from_simulator.differences(self.run, self.events)
-        self.assertEqual(len(rows), 6)
         self.assertEqual(len(rows), 4)
         self.assertEqual([r for r in rows if r[1] != r[2]], [])
 

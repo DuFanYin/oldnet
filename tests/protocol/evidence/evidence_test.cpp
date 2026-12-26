@@ -65,7 +65,7 @@ TEST(evidence)
 	// asked: quiet once a few times what an answer takes pass with no answer, absent once the timeout does
 	ev.asking(5, 200);
 	CHECK(!ev.quiet(5, 200 + 4 * A) && ev.quiet(5, 201 + 4 * A));
-	CHECK(!ev.absent(5, 200 + T) && ev.absent(5, 201 + T) && !ev.settled_on(-1, 201 + T));	// the others not asked
+	CHECK(!ev.absent(5, 200 + T) && ev.absent(5, 201 + T));
 	// it echoes this node's stamp of 300, one sent after the ask: answered; believed until 300 + T
 	CHECK(ev.heard(from(5, 400, 300, 4), any_time));
 	CHECK(ev.seen.at(5).asked == 0 && !ev.quiet(5, 9000) && !ev.absent(5, 9000));
@@ -142,10 +142,9 @@ TEST(evidence_absence_refuted)
 			continue;
 		CHECK(ev.refutes_absence(d, now) == 100u);	// what it echoed last before: the network was not cut until then
 		CHECK(ev.heard(d, any_time));
-		CHECK(ev.forget_absences(now) == (std::vector<int32_t>{ 2 }));	// node 1 has answered; the requester is none of them
+		CHECK(ev.forget_absences(now, 100) == (std::vector<int32_t>{ 2 }));	// node 1 has answered; the requester is none of them
 		CHECK(!ev.absent(1, now) && !ev.absent(2, now) && ev.seen.at(2).asked == 0 && ev.ask_due(2, now) && ev.absent(12, now));
-		CHECK(!ev.settled_on(0, now + T));	// asked anew, each has its timeout again
-		ev.asking(2, now);
+		ev.asking(2, now);	// asked anew, it has its timeout again
 		CHECK(!ev.absent(2, now + T) && ev.absent(2, now + T + 1));
 	}
 }
@@ -153,35 +152,27 @@ TEST(evidence_absence_refuted)
 // ... but one taken as absent before the cut stays so: its timeout had run out while the node whose absence is refuted
 // still answered, so the cut had no part in its silence. Node 4 does not answer from 500 on; node 1 answers an ask of
 // 5000, a timeout later and more; then nodes 1 and 2 answer no more, and node 1 is heard again in the life it had. Node
-// 2 was judged meanwhile and is as never asked; node 4 is absent still. With nothing known of when (a coordinator told
-// what another decided), every one is void
+// 2 was judged meanwhile and is as never asked; node 4 is absent still
 TEST(evidence_absence_before_the_cut_stands)
 {
-	for (bool known : { true, false }) {
-		Evidence ev(times, link, 10);
-		for (int32_t x : { 1, 2, 4 }) {
-			ev.asking(x, 100);
-			CHECK(ev.heard(from(x, 10, 100, 0), any_time));
-		}
-		ev.asking(4, 500);
-		ev.asking(1, 500 + T + 500);
-		CHECK(ev.heard(from(1, 20, 500 + T + 500, 0), any_time));
-		for (int32_t x : { 1, 2 })
-			ev.asking(x, 500 + T + 700);
-		const uint64_t now = 500 + T + 701 + T;
-		CHECK(ev.absent(1, now) && ev.absent(2, now) && ev.absent(4, now));
-		const Datagram d = from(1, 30, 500 + T + 700, 0);
-		const std::optional<uint64_t> until = ev.refutes_absence(d, now);
-		CHECK(until == 500 + T + 500);
-		CHECK(ev.heard(d, any_time));
-		if (known) {
-			CHECK(ev.forget_absences(now, *until) == (std::vector<int32_t>{ 2 }));
-			CHECK(!ev.absent(1, now) && !ev.absent(2, now) && ev.absent(4, now) && ev.seen.at(4).asked == 500);
-		} else {
-			CHECK(ev.forget_absences(now) == (std::vector<int32_t>{ 2, 4 }));
-			CHECK(!ev.absent(2, now) && !ev.absent(4, now));
-		}
+	Evidence ev(times, link, 10);
+	for (int32_t x : { 1, 2, 4 }) {
+		ev.asking(x, 100);
+		CHECK(ev.heard(from(x, 10, 100, 0), any_time));
 	}
+	ev.asking(4, 500);
+	ev.asking(1, 500 + T + 500);
+	CHECK(ev.heard(from(1, 20, 500 + T + 500, 0), any_time));
+	for (int32_t x : { 1, 2 })
+		ev.asking(x, 500 + T + 700);
+	const uint64_t now = 500 + T + 701 + T;
+	CHECK(ev.absent(1, now) && ev.absent(2, now) && ev.absent(4, now));
+	const Datagram d = from(1, 30, 500 + T + 700, 0);
+	const std::optional<uint64_t> until = ev.refutes_absence(d, now);
+	CHECK(until == 500 + T + 500);
+	CHECK(ev.heard(d, any_time));
+	CHECK(ev.forget_absences(now, *until) == (std::vector<int32_t>{ 2 }));
+	CHECK(!ev.absent(1, now) && !ev.absent(2, now) && ev.absent(4, now) && ev.seen.at(4).asked == 500);
 }
 
 // a requester is not asked: one not heard lately is judged from then on by whether it speaks again
@@ -195,15 +186,16 @@ TEST(evidence_requester)
 	ev.judge_from(12, 500 + T);	// judged already: from the first
 	CHECK(ev.seen.at(12).asked == 101 + T && !ev.absent(12, 101 + 2 * T) && ev.absent(12, 102 + 2 * T));
 	CHECK(ev.heard(from(12, 6, 200 + T, 0), any_time) && ev.seen.at(12).asked == 0 && ev.fresh(12, 102 + 2 * T));
-	// one taken as absent is known no more, but one that is to be kept: and one that was asked by a datagram and never
-	// answered is no more among those whose asks are repeated (its entry gone, the repeating would look it up)
+	// one taken as absent is known no more, and who keeps something of it is told: and one that was asked by a datagram and
+	// never answered is no more among those whose asks are repeated (its entry gone, the repeating would look it up)
 	ev.asking(12, 300 + T);
 	ev.asking(13, 300 + T);
 	int asked = 0;
 	ev.repeat_unanswered_asks(300 + T + A, [&](int32_t) { asked++; });
 	CHECK(asked == 2 && ev.absent(12, 301 + 2 * T) && ev.absent(13, 301 + 2 * T));
-	ev.forget_absent_requesters(301 + 2 * T, [](int32_t x) { return x == 13; });
-	CHECK(!ev.seen.count(12) && ev.seen.count(13));
+	std::vector<int32_t> gone;
+	ev.forget_absent_requesters(301 + 2 * T, [&](int32_t x) { gone.push_back(x); });
+	CHECK(!ev.seen.count(12) && !ev.seen.count(13) && gone == (std::vector<int32_t>{ 12, 13 }));
 	asked = 0;
 	ev.repeat_unanswered_asks(301 + 2 * T, [&](int32_t) { asked++; });
 	CHECK(asked == 0);
@@ -392,47 +384,37 @@ TEST(ask_target_reaches_every_candidate)
 }
 
 // what a node says of its lane is as old as the echo of the datagram that carried it, as what it says of itself; and of
-// another admission it is as at the request's start. Settled: every node absent, or fresh. A requester says its request's
+// another request than the one it computes it is as at the request's start. A requester says its own request, and how many
+// tokens it has
 TEST(evidence_of_the_lane)
 {
 	Evidence ev(times, link, 3);
-	const Admission a{ 1, { 7, 1 } }, b{ 2, { 8, 1 } };
+	const RequestId a{ 7, 1 }, b{ 8, 1 };
 	Datagram d = from(1, 100, 50, 3);
-	d.section.told.admission = a;
+	d.section.request = a;
 	ev.asking(1, 50);
-	CHECK(ev.heard(d, any_time) && ev.fresh_record(1, a.request, 100)->cache == 3 && ev.fresh_record(1, b.request, 100) == &at_start && !ev.fresh_record(2, a.request, 100));
-	CHECK(ev.fresh_record(1, a.request, 50 + T) && !ev.fresh_record(1, a.request, 51 + T));
-	ev.asking(2, 500);	// absent from 4501 on
-	ev.asking(1, 2900);
-	CHECK(ev.heard(from(1, 3000, 2900, 4), any_time));
-	CHECK(!ev.settled_on(0, 4500) && ev.settled_on(0, 5000) && !ev.settled_on(1, 5000));
+	CHECK(ev.heard(d, any_time) && ev.fresh_record(1, a, 100)->cache == 3 && ev.fresh_record(1, b, 100) == &at_start && !ev.fresh_record(2, a, 100));
+	CHECK(ev.fresh_record(1, a, 50 + T) && !ev.fresh_record(1, a, 51 + T));
 	d = from(7, 10, 4000, 0);
-	d.section.told.collected = 6;
-	CHECK(ev.heard(d, any_time) && ev.fresh_entry(7, 4100)->said.told.collected == 6);
+	d.section.request = a;
+	d.section.rec.tokens = 6;
+	CHECK(ev.heard(d, any_time) && ev.fresh_entry(7, 4100)->said.request == a && ev.fresh_entry(7, 4100)->said.rec.tokens == 6);
 }
 
-// A request over for every node there: each absent, or fresh and computing another, or none
-TEST(evidence_settled_over)
+// One that said it has a value is asked for it on its word alone, with an echo or none, until it leaves an ask unanswered
+// so long that it is quiet
+TEST(evidence_to_ask)
 {
 	Evidence ev(times, link, 3);
-	const auto says = [&](int32_t x, uint64_t now, const Told &told) {
-		Datagram d = from(x, now, now, 0);
-		d.section.told = told;
-		ev.asking(x, now);
-		CHECK(ev.heard(d, any_time));
-	};
-	const RequestId r{ 7, 1 }, next{ 8, 1 };
-	Told live, done, later;
-	live.admission = done.admission = Admission{ 1, r };
-	done.done = true;
-	later.admission = Admission{ 2, next };
-	says(1, 100, done);
-	CHECK(!ev.settled_over(r, 0, 200));	// node 2 not heard
-	says(2, 200, live);
-	CHECK(!ev.settled_over(r, 0, 300));
-	says(2, 300, later);
-	CHECK(ev.settled_over(r, 0, 400) && !ev.settled_over(next, 0, 400));
-	CHECK(!ev.settled_over(r, 0, 6000));	// what they said is too old, and neither is absent
+	CHECK(!ev.to_ask(1, 100) && !ev.to_ask(7, 100));
+	for (const int32_t x : { 1, 7 }) {
+		ev.heard(from(x, 100, 0, 0), 100);	// (it echoes nothing yet)
+		CHECK(ev.to_ask(x, 200) && !ev.fresh(x, 200));
+		ev.asking(x, 200);
+		const uint64_t quiet = 200 + times.quiet_after(link);
+		CHECK(ev.to_ask(x, quiet) && !ev.to_ask(x, quiet + 1));
+		CHECK(ev.heard(from(x, quiet, 200, 0), quiet + 1) && ev.to_ask(x, quiet + 2));
+	}
 }
 
 // what a datagram heard changed of its sender, as whoever reads the evidence sees it: of what is believed

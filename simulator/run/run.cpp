@@ -265,7 +265,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	// as the run ends, of each node up with a request in its lane: how far its KV cache is, and its stage's log
 	if (o.verbose && print)
 		for (const SimulatedNode &nd : sim.nodes)
-			if (nd.machine.power == Power::up && nd.machine.node && nd.machine.node->told().live()) {
+			if (nd.machine.power == Power::up && nd.machine.node && nd.machine.node->request()) {
 				const protocol::Node &k = *nd.machine.node;
 				std::println("  node {}: shard {}, KV cache after step {}, log put through step {}, its parts through {}", nd.machine.id, k.self().shard,
 					     k.record().cache, k.record().log_to.shared, k.record().log_to.parts);
@@ -289,7 +289,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	r.steps_unwritten = sim.steps_unwritten_most;
 	for (const auto &[k, at] : oracle.made)
 		r.made = std::max(r.made, at / 1e9);
-	r.admissions = c.admissions;
+	r.evicted = sim.moments.times(Decision::evict);
 	r.rows_remote = part_counts(sim).rows_remote;
 	r.replayed = oracle.replayed;
 	r.taken_back = oracle.taken_back;
@@ -323,9 +323,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		whereabouts.print();
 	if (o.ages && print)
 		ages.print();
-	// two failure timeouts and four polls on from its end (the coordinator tells every node it reaches that the request is
-	// done: one still cut off or stopped is told once it is reached again), every node that takes part has let every
-	// request done go; and as long on from the last fault, once another has the role if that took the coordinator: a
+	// two failure timeouts and four polls on from its end (the requester says to its node that it has every token, and the
+	// nodes tell each other: one still cut off or stopped once it is reached again), every node that takes part has let
 	// every request that ended go; and as long on from the last fault
 	if (r.done) {
 		const uint64_t timeout = ms_ns(sim.env.set.failure_timeout_ms), poll = ms_ns(sim.env.set.poll_ms), told = 2 * timeout + 4 * poll;

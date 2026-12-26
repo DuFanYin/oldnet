@@ -58,7 +58,6 @@ class Layouts(unittest.TestCase):
         shard's guests, the shards it left and those it stores besides; its roster's entry, 264, the twelve shards it
         left last among it, and what was told to it, 88);
         twice a bit a shard of what each node's storage holds besides the layout's, in bytes (what is heard of it, and
-        136, and the place of its request among the headers, 328; of the request it computes, its header: 8 bytes a
         its roster's entry); 16 requesters heard, an entry each, 320 bytes, and the place of its request among
         the headers, 352; of the request it computes, its header: 8 bytes a
         position, as it came and as it is read, and a token a position, 48 each; the pieces its link up gives in a timeout, 20 Mbit/s for 4 s in pieces of 896 bytes, 11160, 64 bytes
@@ -80,7 +79,6 @@ class Layouts(unittest.TestCase):
             # (the PLE layer's products an all-reduce more, where they are split)
             rounds = [1 + (P > 1 and max(2 * (s["last"] - s["first"] + 1) + (ple and s["first"] <= PLE_LAYER <= s["last"])
                                          for s in st)) for ple in (0, 1)]
-            self.assertIn(st[0]["node_tables"] - 996 * N - 2 * N * ((S + 7) // 8) - 16 * (320 + 136 + 328) - 11160 * 64 -
             self.assertIn(st[0]["node_tables"] - 1053 * N - 2 * N * ((S + 7) // 8) - 16 * (320 + 352) - 11160 * 64 -
                           814 * 192 - 2048 * (8 + 48),
                           [(3 * 203 + 2 * ((P - 1) * 2 * r * 2 + P * 2 * 3)) * 160 for r in rounds])

@@ -25,7 +25,7 @@ Outside RunExchange::outside(const Here &h) const
 // the head's part: what the last stage hands on, of the step; a step's rows: the step's tokens it lacks
 std::vector<Name> RunExchange::made_of(const Name &n) const
 {
-	const RequestId &request = lane.told.request();
+	const RequestId &request = lane.request;
 	std::vector<Name> out;
 	if (n.kind == Kind::part)
 		out.push_back(handed_name(request, lane.host.graph.LAST(), n.step));
@@ -88,7 +88,7 @@ void RunExchange::make()
 	NodeStorage &store = host.store;
 	Run &run = *l.run;
 	const Headers::Held *head = l.head();
-	const RequestId &request = l.told.request();
+	const RequestId &request = l.request;
 	for (auto it = out.jobs.begin(); it != out.jobs.end();) {
 		const Name &n = it->first;
 		Job &s = it->second;
@@ -131,15 +131,15 @@ void RunExchange::head_made(int32_t step, std::vector<char> &&argmax, uint64_t n
 {
 	if (heading.step == step)
 		heading = Heading{};
-	out.made(lane.run->values, part_name(lane.told.request(), lane.host.res.loaded, head_round, step), std::move(argmax), now);
+	out.made(lane.run->values, part_name(lane.request, lane.host.res.loaded, head_round, step), std::move(argmax), now);
 }
 
 void RunExchange::rows_read(int g, int32_t step, bool ok, std::vector<char> &&data, uint64_t now)
 {
 	if (ok)
-		out.made(lane.run->values, rows_name(lane.told.request(), g, step), std::move(data), now);
+		out.made(lane.run->values, rows_name(lane.request, g, step), std::move(data), now);
 	else
-		out.not_made(lane.run->values, rows_name(lane.told.request(), g, step), &now);
+		out.not_made(lane.run->values, rows_name(lane.request, g, step), &now);
 }
 
 std::string RunExchange::waits(uint64_t now) const
@@ -157,7 +157,7 @@ std::string RunExchange::waits(uint64_t now) const
 int32_t RunExchange::made_to(int stage) const
 {
 	const Headers::Held *h = lane.head();
-	const int32_t tokens = std::max(lane.host.headers.lacks_from(lane.told.request()), lane.told.collected);	// (the first it lacks; the first no one said the requester has)
+	const int32_t tokens = lane.host.headers.lacks_from(lane.request);	// (the first it lacks)
 	return stage < 0 ? EMPTY : std::max(said_made[(size_t)stage], h && tokens >= h->steps.M() ? tokens - 1 : EMPTY);
 }
 
@@ -170,7 +170,6 @@ void RunExchange::say_wants(const Sources &src, const std::vector<int32_t> &hear
 	says_made(h.shard, run.kv.cache);
 	const auto hear = [&](int32_t x) {	// what is heard of node x is other
 		src.log_says(far_, x, reading());
-		if (const auto s = peers.ev.seen.find(x); s != peers.ev.seen.end() && s->second.said.told.request() == lane.told.request())
 		if (const auto s = peers.ev.seen.find(x); s != peers.ev.seen.end() && s->second.said.request == lane.request) {
 			says_made(s->second.self.shard, s->second.said.rec.cache);
 			if (s->second.said.rec.prompt && lane.host.layout.is_node(x) && x != src.id)
@@ -194,7 +193,6 @@ void RunExchange::say_wants(const Sources &src, const std::vector<int32_t> &hear
 	}
 	log_heard = h.on_shard() ? far_.most(lane.host.layout.stage(h.shard)) : NONE;
 	lane.fill_on(outside(h));
-	const Key k{ lane.head() != nullptr, h.shard, lane.host.res.loaded, h.role, lane.told, run.kv.cache, run.kv.step ? run.kv.step->i : NONE,
 	const Key k{ lane.head() != nullptr, lane.head() ? -1 : request_said_, h.shard, lane.host.res.loaded, lane.request, run.kv.cache, run.kv.step ? run.kv.step->i : NONE,
 		     run.kv.step ? run.kv.step->waiting : -1, lane.summed(), out.jobs_changed, lane.host.graph.changes(),
 		     lane.host.res.stored_changes, lane.fill(outside(h)) };

@@ -91,7 +91,6 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			return true;
 		}
 	for (const I &i : { I{ "chunk_len", &s.chunk_len }, I{ "n_ctx", &s.n_ctx }, I{ "asks_kept", &s.asks_kept }, I{ "allreduce_slices", &s.allreduce_slices }, I{ "parity", &s.parity }, I{ "asked_once", &s.asked_once }, I{ "last_window_once", &s.last_window_once },
-			    I{ "order_asked", &s.order_asked }, I{ "requesters_heard", &s.requesters_heard }, I{ "range_kb", &s.range_kb }, I{ "verify", &s.verify } })
 			    I{ "requesters_heard", &s.requesters_heard }, I{ "nodes_said", &s.nodes_said }, I{ "range_kb", &s.range_kb }, I{ "verify", &s.verify } })
 		if (name == i.name) {
 			if (v != (double)(int)v)

@@ -211,7 +211,6 @@ const Timeline = (() => {
       this.rooms = housed.map(nodes => [...nodes]);
       this.room = Int32Array.from(place);
       this.count = new Int32Array(S);            // a shard's nodes: on and ready
-      this.requested = false; this.admitted = false; this.done = false;
       this.coming = Int32Array.from(housed, nodes => nodes.length);     // ... on, and not ready yet
       this.lacks = new Int32Array(G).fill(P);    // a stage's shards with no node ready
       this.empty = S;                            // ... of all the stages
@@ -243,7 +242,6 @@ const Timeline = (() => {
       return {now, spent};
     }
 
-    waitsAt() { return this.empty && this.admitted && !this.done ? this.stop : -1; }
     // where the request stands now: {stage, last: when that stage last computed, lacks: a shard of it has no node still};
     // null when it goes on
     waitsAt() {
@@ -324,7 +322,6 @@ const Timeline = (() => {
           this.replaying[n] = 0;
           break;
         case 'request': if (!this.requested) this.requestedAt = e.t; this.requested = true; break;
-        case 'admitted': this.admitted = true; break;
         case 'token':
           if (this.tokens) this.longest = Math.max(this.longest, e.t - this.tokenAt);
           this.tokens = e.n; this.tokenAt = e.t;

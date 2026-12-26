@@ -3,7 +3,7 @@
 // things:
 // - right, in any world: each token a requester or a node has is that of the request computed in one place (the
 //   reference), and so is each step's KV cache (Record::wrong); and what the nodes go by is so: a node has what its
-//   record says it has (untrue), told of a lane it never goes back to an earlier admission, and its compute side holds
+//   record says it has (untrue), it begins no step of a request that its storage says ended, and its compute side holds
 //   one KV cache a lane at most (wrong);
 // - complete, in one sentence: while the nodes that run and all reach each other (GroundTruth::world) can compute a
 //   request (SimulatedCluster::feasible), each request they are to go on with goes a step on within the longest a
@@ -90,7 +90,7 @@ struct Oracle final : Watcher {
 		size_t wrong = 0;	// what was wrong, done or not: the steps logged so, the requesters' tokens not the reference's
 	};
 	Verdict verify() const;				// after the run
-	std::vector<std::string> let_go() const;	// LetGo: once a request is over, no node keeps anything of it
+	std::vector<std::string> let_go() const;	// LetGo: once a request ended, no node keeps anything of it
 	std::vector<std::string> waiting(size_t most = 16) const;	// of a run that did not finish: where each request waits
 
 private:
@@ -137,7 +137,6 @@ private:
 	};
 	std::map<std::pair<int, int>, Leave> leaves;
 	std::map<int, uint32_t> process;	// by node: its process as last looked at (after)
-	std::map<std::pair<int, uint32_t>, uint32_t> told_over;	// by node and request: the process that was told it is over
 	void left(int n, int from);				// node n left shard `from`: NoneEmptied
 };
 

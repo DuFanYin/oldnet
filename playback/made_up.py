@@ -48,11 +48,9 @@ def timeline(stages=20, per_stage=16, replication=3, store=5, destroyed=65, blow
     half = START + PIECE_TIME * (pieces - 1) + STAGE_TIME * stages * (tokens // 2 + 0.25)
     first_blow = round(min(half, ONE_BLOW if blows == 1 else FIRST_BLOW), 1)
     requester = nodes
-    request = f"{requester}/1"
     events = [{"t": round(rnd.uniform(0.002, 0.07), 3), "e": "ready", "node": n, "shard": n % shards}
               for n in range(nodes)]
-    events += [{"t": 1.0, "e": "request", "requester": requester, "request": 1},
-               {"t": 2.091, "e": "admitted", "request": request, "lane": 0}]
+    events += [{"t": 1.0, "e": "request", "requester": requester, "request": 1}]
 
     on = [True] * nodes
     ready = [True] * nodes

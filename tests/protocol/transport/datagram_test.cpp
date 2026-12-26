@@ -1,6 +1,6 @@
 // Tests of the one datagram (protocol/transport/datagram.h): what it carries comes back as it went, a datagram cut short or with
 // bytes to spare is none, one with a whole piece fits the smallest MTU; the pieces an ask asks for; the request as a
-// value; and what a node is told of its lane, joined (protocol/base/names.h, Told).
+// value; and how far one word of a requester is past another (protocol/base/names.h, as_far).
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -32,7 +32,7 @@ Datagram full()
 	d.echo = Stamp{ Life{ 2, 0x01234567 }, 98765432101ULL };
 	d.self = Self{ 300, true, besides(5, { 301, 7 }, 2) };	// (its storage not as the layout has it)
 	Section &s = d.section;
-	s.told = Told{ Admission{ 4, r1 }, true, 12 };
+	s.request = r1;
 	LaneRecord &r = s.rec;
 	r.cache = 11;
 	r.log_to = LogTo{ 14, 9 };
@@ -41,11 +41,10 @@ Datagram full()
 	r.handed = true;
 	r.tokens = 4;
 	r.prompt = true;
-	d.requests = { RequestSaid{ r1, 4, false, 12 }, RequestSaid{ { 699, 7 }, 0, true, 0 }, RequestSaid{ { 650, 2 }, 5, false, 0 } };
-	d.top = 6;
+	d.requests = { RequestSaid{ r1, 12 }, RequestSaid{ { 699, 7 } }, RequestSaid{ { 650, 2 }, 0 } };
+	d.next = 8;
 	d.roster = 0x0123456789abcdefull;
 	d.entries = { Listing{ 640, Life{ 3, 77 }, 9, 3, {}, {} }, Listing{ 2, Life{ 0, 5 }, 0, -1, besides(5, { 12, 300 }, 1), { 299, 300 } } };
-	d.over = true;
 	d.asking = true;
 	d.asks = { Ask{ part_name(r1, 300, 41, 12), 896, 65536 }, Ask{ slice_name(sum_name(r1, 18, 7, 12), 15), 0, 0 },
 		   Ask{ token_name(r1, 8), 1792, 0 }, Ask{ handed_name(r1, 2, 12), 0, 262144, true, Class::bulk },
@@ -68,7 +67,7 @@ TEST(datagram_round_trip)
 	Datagram t = d;
 	t.self.storage = two.off_layout(4, { 0, 1 }, { 0 });
 	CHECK(decode(encode(t, group), group, back) && back == t && two.holds_tables(4, back.self.storage, 0) && !two.holds_tables(4, back.self.storage, 1));
-	CHECK(header_size(t) == encode(t, group).size() + name_bytes + 12);
+	CHECK(header_size(t) == encode(t, group).size() + name_bytes + 12, std::format("{} and {}", header_size(t), encode(t, group).size() + name_bytes + 12));
 	d.asking = false;	// (that it asks and that it tells entries of the roster are said in one byte)
 	CHECK(decode(encode(d, group), group, back) && back == d);
 	// what it answers of the values it was asked for: one not held, one held behind so many bytes, one next to leave, one
@@ -111,10 +110,14 @@ TEST(datagram_round_trip)
 	d.ago.push_back(0);
 	CHECK(!decode(encode(d, group), group, back));
 	d.ago.pop_back();
-	d.requests.push_back(RequestSaid{ { 651, 1 }, 6, false, 0 });	// (nor is one of more requests than three)
+	d.requests.push_back(RequestSaid{ { 651, 1 }, 0 });	// (nor is one of more requests than three)
 	CHECK(!decode(encode(d, group), group, back));
-	const Datagram f = full();
+	Datagram f = full();
 	CHECK(header_size(f) == encode(f, group).size() + name_bytes + 12);	// room for a piece's header
+	f.requests.clear();		// how far the requests' numbers are is said with none to speak of too
+	CHECK(header_size(f) == encode(f, group).size() + name_bytes + 12 && decode(encode(f, group), group, back) && back == f);
+	f.next = 0;
+	CHECK(header_size(f) == encode(f, group).size() + name_bytes + 12 && decode(encode(f, group), group, back) && back == f);
 }
 
 // A run's parity: the xor of its pieces, on the line what a piece is; any one of the run is the parity less the others,
@@ -246,29 +249,12 @@ TEST(datagram_request)
 	      token_name(r1, 5).str() == "Y(5)" && weights_name(3, 8).str() == "W(3,8)");
 }
 
-// the lane as it is told, a lattice: of two admissions the later whole (a later epoch; of one epoch, the greater request),
-// in whatever order they come; of one, each field the greater
-TEST(told_join)
+// The order of the requests: by their numbers, then by who asks
+TEST(requests_by_number)
 {
-	const RequestId r2{ 642, 1 };
-	Told a{ Admission{ 3, r2 }, true, 9 }, b{ Admission{ 4, r1 }, false, 1 };
-	CHECK(!Told{}.live() && !a.live() && b.live());
-	Told ab = a, ba = b;
-	ab.join(b);
-	ba.join(a);
-	CHECK(ab == b && ba == b);
-	Told c = b;
-	c.admission.request = r2;	// two coordinators, one epoch: the greater request
-	ab.join(c);
-	c.join(b);
-	CHECK(ab == c && c.request() == r2);
-	Told d = b, e = b;
-	d.collected = 5;
-	e.done = true;
-	Told de = d, ed = e;
-	de.join(e);
-	ed.join(d);
-	CHECK(de == ed && de.done && de.collected == 5);
+	const ByNumber before;
+	const RequestId a{ 700, 3 }, b{ 650, 4 }, c{ 701, 3 };
+	CHECK(before(a, b) && !before(b, a) && before(a, c) && !before(c, a) && before(c, b) && !before(a, a));
 }
 
 // the group's identity: other where any of what its nodes must agree on is, the same where what differs is a node's own

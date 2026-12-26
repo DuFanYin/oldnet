@@ -25,7 +25,7 @@ void LogsExchange::say_wants(const Sources &src, const std::vector<int32_t> &)
 	std::erase_if(more, [&](const auto &m) { return !headers.lacks(m.second.said); });
 	std::vector<Want> wants;
 	for (const auto &[requester, m] : more) {
-		if (!src.peers.ev.answering_entry(m.x, src.now))	// (until another says so)
+		if (!src.peers.ev.to_ask(m.x, src.now))	// (until another says so)
 			continue;
 		const auto want = [&](const Name &n) {
 			if (headers.holds(n) || (lane && lane->asked.count(n)))

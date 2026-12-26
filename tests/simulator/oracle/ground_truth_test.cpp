@@ -80,20 +80,24 @@ TEST(world_by_what_is_cut)
 	CHECK(truth.world().size() == 22);
 }
 
-// The lane holds nothing before a request is admitted to it; then that request, and still, done, once its requester has
-// every token: until the lane's next
-TEST(held_by_the_lane)
+// The nodes are to compute nothing before a request has a row in a storage of theirs; then that request, until one of them
+// has every token; then nothing, and once its requester has them too each storage it was in says that it ended
+TEST(the_first_to_compute)
 {
 	const std::unique_ptr<SimulatedCluster> sim = cluster(4);
 	const GroundTruth truth(*sim);
 	sim->run_until(500000000ULL);
-	CHECK(truth.held(truth.world()).request == 0);
-	sim->run_until(60000000000ULL, [&] { return truth.held(truth.world()).request != 0; });
-	CHECK(truth.held(truth.world()).request == 1 && !truth.held(truth.world()).done);
+	CHECK(truth.first(truth.world()) == 0 && !truth.open(0, 1) && !truth.ended(0, 1));
+	sim->run_until(60000000000ULL, [&] { return truth.first(truth.world()) != 0; });
+	CHECK(truth.first(truth.world()) == 1 && truth.known(1, truth.world()));
+	sim->run_until(60000000000ULL, [&] { return truth.first(truth.world()) == 0; });
+	CHECK(truth.open(0, 1) && !truth.ended(0, 1));
 	sim->run_until(60000000000ULL, [&] { return sim->requester_of(1)->done(); });
 	CHECK(sim->requester_of(1)->done(), "the request is not done in a minute");
-	sim->run_until(sim->env.queue.now + 5000000000ULL);
-	CHECK(truth.held(truth.world()).request == 1 && truth.held(truth.world()).done);
+	sim->run_until(sim->env.queue.now + 10000000000ULL);
+	for (int x = 0; x < sim->env.layout.N; x++)
+		CHECK(truth.ended(x, 1) && !truth.open(x, 1), std::format("node {}", x));
+	CHECK(!truth.known(1, truth.world()));
 }
 
 }	// namespace simulator

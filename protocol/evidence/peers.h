@@ -20,9 +20,8 @@ namespace protocol {
 
 class Peers {
 public:
-	// told: what the node's own lane is told, as what is heard is read by it
-	Peers(int32_t id, const Layout &layout, const Terms &terms, const Timing &times, Graph &graph, const Told &told)
-		: ev(times, terms.link, layout.N), roster(id, layout, times, terms.link, graph), id(id), layout(layout), order_asked(terms.order_asked), requesters_heard(terms.requesters_heard), graph(graph), told(told),
+	// request: the one the node's own lane computes, as what is heard is read by it
+	Peers(int32_t id, const Layout &layout, const Terms &terms, const Timing &times, Graph &graph, const RequestId &request)
 		: ev(times, terms.link, layout.N), roster(id, layout, times, terms.link, graph), id(id), layout(layout), requesters_heard(terms.requesters_heard), graph(graph), request(request),
 		  again(times.ask_again(terms.link)), stride(stride_of(id, layout.N))
 	{
@@ -33,14 +32,10 @@ public:
 	// ---- what comes in (peers.cpp)
 	// A datagram of another endpoint is heard: what it says of itself and of its lane replaces what it said before
 	// (Evidence::heard), what it tells of the roster is taken (back: a datagram is to go back to it now for that,
-	// every node taken as absent is as one never asked (Evidence::forget_absences): them, noted as changed
-	std::vector<int32_t> forget_absences(uint64_t now);
 	// Roster::heard), and of which nodes what is heard changed is noted (changed); those that were taken as absent by a
 	// silence the network's cut had a part in are as ones never asked from here
 	void hear(const Datagram &d, uint64_t now, bool &back);
 	void period(uint64_t now);	// a poll period's: the requesters not heard for a timeout forgotten
-	// the requester of the lane's request is not heard: whether it is to be asked now (never heard, it is judged from now)
-	bool requester_due(uint64_t now);
 	// ---- every other node met in turn. A change of the roster comes to whoever speaks with one that has it
 	// (roster.h), and how long ago each node was alive to whoever is told it (Datagram::ago); so that both come to every
 	// node, whoever is there, a node meets another once a meeting period, in an order of its own that has every other
@@ -82,8 +77,6 @@ public:
 	int32_t vacancy(uint64_t now) const;
 
 	// What a node keeps of the others at most, as its budget counts it (Node::held_most): what it heard of each
-	bool listened = false;		// it has had a timeout since it began to hear a coordinator in, or a requester, having
-					// heard of none, takes it as the coordinator
 	// (Evidence), and its roster
 	static uint64_t held_most(const Layout &layout, const Terms &t) { return Evidence::held_most(layout, t) + Roster::held_most(layout, t); }
 	// ---- what changed. The nodes of which what is heard changed since the node last settled, as they said it
@@ -110,7 +103,7 @@ private:
 	const Layout &layout;
 	const int requesters_heard;
 	Graph &graph;
-	const Told &told;
+	const RequestId &request;
 	// Its order through the other nodes: from the one after it, by a stride of its own that has no divisor in common
 	// with their number, so that as many meeting periods take it to each of them once. Another node's stride is another:
 	// who meets whom is as good as drawn, and what one node has comes to all in a few times the logarithm of their

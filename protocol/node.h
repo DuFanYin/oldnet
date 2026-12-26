@@ -1,16 +1,15 @@
 // A node (spec/2-decisions/): one loop that reconciles. What comes in
-// goes to one place: what it is told is joined, what a node says of itself replaces what it said before (by its
-// echo), a value is put where it is missing. Then, from its state, the node does what it can now (settle: the spec's
+// goes to one place: what it hears of the requests is joined, what a node says of itself replaces what it said before (by
+// its echo), a value is put where it is missing. Then, from its state, the node does what it can now (settle: the spec's
 // actions, in order) and asks for what it lacks. It keeps no sessions: no one is waited for by name, nothing is
 // acknowledged; a question leaves no trace on the node asked but what it is asked to make, what waits for its link up
 // and, where asks are kept, the ask for what it is to have. A value still missing is asked again: of a node that holds
 // it while one is known, else of each that may in its turn.
 //
 // Its state is nested by how long it lives: the process (its shard, what it loaded, what its storage holds, what it heard
-// of the others, the requests' headers and logs, the coordinator's role); its lane, told of one request at a time; a
-// request's run in it (its values, what it asks and gives of it), from its admission until its every token is in the
-// storage; the KV
 // of the others, the requests' headers and logs); its lane, in which it computes one request at a
+// time, the first of those it has to compute (Headers::first); a request's run in it (its values, what it asks and gives
+// of it), until another is the first, or it is over; the KV
 // cache and the step computed from it. When an outer one changes, the inner is made anew, not emptied
 // piece by piece. The compute side's answers carry the load epoch, the run and the KV cache's version they were asked in:
 // one of an earlier is not taken, so whatever lets a KV cache go may cut a step short at any time.
@@ -18,10 +17,9 @@
 // What moves the node to another shard is of the process, by what a node of its shard answered and
 // nothing of the lane's (spare), and lets the lane's KV cache go at once.
 //
-// It holds the coordinator's role itself (TakeOver, StepDown), for every request and between them: then it serves no
-// shard, asks every node in turn and admits requests into the lane; everything the coordinator keeps
-// is in what every node is told, so the next one in the order takes over with no handover. Its storage is the device's
-// all the while: what it holds is given to who asks, and what it is to hold and does not is pulled, as under no role.
+// No node decides for another. A request is taken by whichever nodes its requester comes to, and handed on; its place among
+// the others is in its name, and which one to compute each node says by its own headers.
+//
 // Its storage is the device's, whatever the node does: what it holds is given to who asks, and what it is to hold and
 // does not is pulled.
 #pragma once
@@ -103,7 +101,8 @@ public:
 	const Self &self() const { return self_; }
 	int32_t shard() const { return res.shard; }
 	bool shard_loaded() const { return res.ready(); }
-	const Told &told() const { return lane_.told; }
+	const RequestId &request() const { return lane_.request; }	// the one its lane computes (none: it computes none)
+	const Headers &requests() const { return headers; }	// ... and the headers of all it heard of
 	const LaneRecord &record() const { return lane_.rec; }
 	uint32_t run_no() const { return lane_.run ? lane_.run->id.no : 0; }	// 0: none
 	// ... whether its memory has a value of the lane's request, whole
@@ -113,13 +112,10 @@ public:
 	LogTo log_to() const { return lane_.log_to(); }
 	// the node on whose word it left the shard it was on last (-1: it left none)
 	int32_t spared_by() const { return left_on; }
-	// What it did: the steps its storage held back (steps_unwritten_most), the requests it admitted, the
-	// shards it left for another, the coordinator's role taken over; datagrams in and out, the bytes out; the pieces that
 	// What it did: the steps its storage held back (steps_unwritten_most), the shards it left for another; datagrams in and out, the bytes out; the pieces that
 	// came, and of them those of what it held or no longer asked. Each named once, in NODE_COUNTS; each() gives every one
 	// with its name
 #define NODE_COUNTS(X) \
-	X(steps_held_back) X(admissions) X(moves) X(take_overs) X(datagrams_in) X(datagrams_out) X(bytes_out) X(pieces_in) X(pieces_unused)
 	X(steps_held_back) X(moves) X(datagrams_in) X(datagrams_out) X(bytes_out) X(pieces_in) X(pieces_unused)
 	struct Counts {
 #define X(n) uint64_t n = 0;
@@ -195,7 +191,11 @@ private:
 	uint64_t now = 0;
 	Self self_;		// what it says of itself, as of its last settle
 	Sender sender;		// what it sends: each datagram's header, its stamp, the bytes to the network
-	int32_t news_ = -1;	// the requester it speaks of to everyone this poll period (Headers::news; -1: none)
+	// The requester it speaks of to everyone for a poll period (Headers::news; -1: none), and since when; and whether it
+	// heard another node since its process began: before, it cannot say how far the requests' numbers are
+	int32_t news_ = -1;
+	uint64_t news_at_ = 0;
+	bool heard_node_ = false;
 
 	// ---- values on their way. One of a request is in the tables of the request's run, one of a shard's weights in the
 	// process's: where a value goes follows from its name, and what is of no request here has nowhere to go
@@ -217,7 +217,6 @@ private:
 
 	// ---- the process
 	bool hear(Datagram &&d);	// (whether a datagram is to go back for the roster: Roster::heard)
-	void hear_requester(const Told &t);	// what a requester says of its request, in the lane or not
 	void ask_about_itself(int32_t x);		// x asked of itself: what it says comes back
 	void meet(bool period);
 	void tell_ago(int32_t x);	// how long ago each node was alive, told to the node being met or that meets this one
@@ -233,8 +232,7 @@ private:
 	std::optional<Listed> listed_;	// ... as it is written (none: not yet)
 	void settle();
 	bool next();			// one action taken: the process's, then the lane's
-	void tell(const Told &t);	// joined, by its headers and its lane: a run ends, and one begins
-	void hear_told(const Told &t);	// ... as another says it
+	bool choose(int32_t heard = -1);	// the request its lane computes: a run ends, and one begins (whether). heard: a node heard just now
 	void drop_kv_cache();
 	void retain();
 	bool spare() const;
@@ -268,13 +266,11 @@ private:
 
 	// ---- what it lacks and takes of others (protocol/exchange/asking.h; of whom: protocol/exchange/sources.h), and
 	// what others ask of it (protocol/exchange/giving.h). Who owns values here: the process's weights and its logs with
-	// the headers; and those of a request's: the lane's run, and the request the coordinator takes in
+	// the headers; and those of a request's steps: the lane's run
 	template <class Self, class F> void request_owners(this Self &self, F &&f)
 	{
 		if (self.exchange_)
 			f(*self.exchange_);
-		if (self.coordinator_ && self.coordinator_->intake)
-			f(*self.coordinator_->intake);
 	}
 	template <class Self, class F> void owners(this Self &self, F &&f)
 	{
@@ -289,10 +285,6 @@ private:
 	Owner *asked_of(const Name &n, Class of);	// the owner a name is asked of, wanted for that (none: none here)
 	void tell_no_more(const std::set<int32_t> &askers);
 	void drain();			// what waits for its link up: as much as it takes by the next tick
-
-	// ---- the coordinator's role (protocol/coordinator/coordinator.h), where it meets the node while it holds it
-	void decide();			// its decisions, once a poll period: they walk every node's record
-	void admit();
 };
 
 }	// namespace protocol

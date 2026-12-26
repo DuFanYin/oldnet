@@ -373,7 +373,7 @@ void DiskStorage::log_drop(const LogId &log)
 static std::vector<char> mark_line(const RequestMark &m)
 {
 	std::vector<char> b;
-	for (const uint32_t v : { (uint32_t)m.request.requester, m.request.number, m.epoch, m.top, (uint32_t)m.ended, (uint32_t)m.first, (uint32_t)m.n_gen })
+	for (const uint32_t v : { (uint32_t)m.request.requester, m.request.number, (uint32_t)m.first, (uint32_t)m.n_gen })
 		put_le(b, v, 4);
 	put_le(b, digest(b), 4);
 	return b;
@@ -391,8 +391,7 @@ void DiskStorage::marks_read()
 	size_t at = 0;
 	for (; at + request_mark_bytes <= data.size(); at += request_mark_bytes) {
 		const char *l = data.data() + at;
-		const RequestMark m{ RequestId{ (int32_t)get_le(l, 4), (uint32_t)get_le(l + 4, 4) }, (uint32_t)get_le(l + 8, 4), get_le(l + 16, 4) != 0,
-				     (uint32_t)get_le(l + 12, 4), (int32_t)get_le(l + 20, 4), (int32_t)get_le(l + 24, 4) };
+		const RequestMark m{ RequestId{ (int32_t)get_le(l, 4), (uint32_t)get_le(l + 4, 4) }, (int32_t)get_le(l + 8, 4), (int32_t)get_le(l + 12, 4) };
 		if (mark_line(m) != std::vector<char>(l, l + request_mark_bytes))
 			break;
 		marks.found(m);

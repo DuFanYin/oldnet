@@ -42,7 +42,7 @@ std::vector<Want> Sources::routes(const Owner &o, const Need &g) const
 {
 	using Of = Need::Of;
 	std::vector<Want> out;
-	const RequestId &request = o.reading().told->request();
+	const RequestId &request = *o.reading().request;
 	switch (g.of) {
 	case Of::request: want(o, out, request_name(request), o.request_said()); break;
 	case Of::jobs:
@@ -261,8 +261,6 @@ std::optional<Want> Sources::want_at(const Reduce &r, size_t place, HoldsUp up) 
 Candidates Sources::of(const Want &w) const
 {
 	const Name &n = w.name;
-	if (n.kind == Kind::request && rd.told)
-			if (layout.is_node(x) && e.said.told.request() == rd.told->request() && e.said.rec.prompt)
 	if (w.peer)
 		return here.shard >= 0 ? graph.asked_of_stage(layout.stage(here.shard)) : Candidates{ .graph = &graph };
 	Candidates c = graph.candidates(n);
@@ -313,7 +311,6 @@ std::vector<int32_t> Sources::near(const Want &w, uint32_t turn) const
 
 Whom Sources::by_name(const Want &w, const Asked &a, uint32_t turn, int32_t but, int32_t but_on) const
 {
-	return w.hint < 0 && !w.peer && !(k == Kind::request && rd.told);
 	const auto may = [&](int32_t x) {
 		return x != but && !(but_on >= 0 && graph.listed_on(x, but_on)) && candidate(x) && !a.is_passed(x) && !(a.own_silent && x == a.own) &&
 		       (!peers.ev.quiet(x, now) || peers.ev.ask_due(x, now));
@@ -365,7 +362,7 @@ uint32_t Sources::place() const
 bool Sources::holds(int32_t x, const Entry &e, const Name &n, const Reading &rd) const
 {
 	if (layout.is_requester(x))
-		return e.said.told.request() == n.request && (n.kind == Kind::request || (n.kind == Kind::token && n.step < e.said.told.collected));
+		return e.said.request == n.request && (n.kind == Kind::request || (n.kind == Kind::token && n.step < e.said.rec.tokens));
 	const LaneRecord *r = rd.held_by(peers.ev, e, now);
 	return r && graph.holds(e.self, *r, n);
 }
@@ -407,7 +404,7 @@ Whom Sources::whom(const Want &w, Asked &a, const Reading &rd, uint32_t turn, co
 	if (w.said) {	// (of the node that says it has it, and of no other)
 		a.own = -1;
 		a.stands_in = false;
-		const bool there = !a.is_passed(w.hint) && peers.ev.answering_entry(w.hint, now);
+		const bool there = !a.is_passed(w.hint) && peers.ev.to_ask(w.hint, now);
 		return Whom{ there ? w.hint : -1, there };
 	}
 	const int32_t own = w.peer ? -1 : counterpart(w.name);	// (a log's value any node of the stage holds alike: no counterpart)
@@ -541,7 +538,7 @@ Whom Sources::left_with(const Want &w, const Asked &a, const Reading &rd, uint32
 // in its turn, and a request is as right and only slower.
 
 // node x makes a value, by its record (Graph::makes; soon: Graph::makes_soon)
-// (one not told of the lane's admission yet works from the request's start: the ask tells it)
+// (one that does not compute the lane's request yet works from the request's start: the ask tells it)
 bool Sources::makes(int32_t x, const Entry &e, const Name &n, const Reading &rd, bool soon) const
 {
 	if (!layout.is_node(x))
@@ -582,7 +579,7 @@ Maker Sources::to_make(int32_t x, const Name &n, const Asked &a, const Reading &
 	if (!e)
 		return x != a.own || a.own_silent || peers.ev.quiet(x, now) ? Maker::no : a.stands_in ? Maker::unheard : Maker::soon;
 	const Maker m = maker(x, *e, n, rd);
-	return m == Maker::later && x == a.own && rd.told && switches.asked_once && e->echo < a.lacked_since ? Maker::soon : m;
+	return m == Maker::later && x == a.own && rd.request && switches.asked_once && e->echo < a.lacked_since ? Maker::soon : m;
 }
 
 // The asker's counterpart by the layout is there, in this turn, and is to make the value soon, by what it said
@@ -590,7 +587,7 @@ Maker Sources::to_make(int32_t x, const Name &n, const Asked &a, const Reading &
 // was first seen to (Asking::ask)
 bool Sources::own_makes_soon(const Want &w, const Asked &a, const Reading &rd) const
 {
-	if (!switches.asks_kept || a.own < 0 || !rd.told || a.is_passed(a.own))
+	if (!switches.asks_kept || a.own < 0 || !rd.request || a.is_passed(a.own))
 		return false;
 	return peers.ev.answering_entry(a.own, now) && to_make(a.own, w.name, a, rd) == Maker::soon;
 }

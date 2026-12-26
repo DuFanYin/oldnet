@@ -18,8 +18,8 @@ struct RunResult {
 	double first = 0, total = 0, pause = 0, t_end = 0;
 	double made = 0;					// when the last token of the last request was made; s of the run
 	size_t wrong = 0;					// steps and tokens (Oracle::Verdict)
-	uint64_t moves = 0, take_overs = 0, admissions = 0, delivered = 0, hash = 0;
 	uint64_t moves = 0, delivered = 0, hash = 0;
+	uint64_t evicted = 0;					// times the nodes went from a request to one before it (Decision::evict)
 	uint64_t rows_remote = 0;				// steps whose rows of the tables came from another node
 	uint64_t replayed = 0, taken_back = 0;			// steps begun of a node's own log; KV caches taken back (Oracle)
 	uint64_t emptied = 0;					// storages emptied as their process asked (SimulatedCluster::storages_emptied)

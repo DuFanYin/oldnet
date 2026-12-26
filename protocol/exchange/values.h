@@ -40,7 +40,7 @@ public:
 	// any other kind whoever puts it says: a kind of value is held for one reason on one node and for another on the
 	// next (the tables' rows: taken to make a step, or read for who asked)
 	enum class Kept : uint8_t {
-		run,	// the request itself, of one the coordinator takes in: as long as its owner
+		run,	// the request itself, of the one the lane computes: as long as its owner
 		step,	// a step's, made or taken to make it: until the step is done (Lane::memory_goes)
 		asked,	// made or read for others: while it is asked for, by the time
 	};

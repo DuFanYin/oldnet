@@ -43,8 +43,7 @@ in seconds since the run's origin, and `e`, its kind; the times do not go down.
 | `on` | `node`, `wiped` | it starts again on its home shard (node n's is n mod the shards), nothing in memory; `wiped`: nothing in its storage either | the experiment's |
 | `ready` | `node`, `shard` | the node has the shard's weights loaded and computes on it | the node's |
 | `assigned` | `node`, `shard`, `was` | the node leaves its shard, `was`, for one that no node is on, and is on that one from then; it loads the weights, and first pulls them of other nodes when its storage lacks them | the node's |
-| `request` | `requester`, `request` | the requester sends a request | the experiment's |
-| `admitted` | `by`, `request`, `lane` | the request goes into a lane | the coordinator's |
+| `request` | `requester`, `request` | the requester starts to ask its request, the how-manieth of the run | the experiment's |
 | `token` | `n` | the requester has `n` tokens of its request | the requester's |
 | `done` | | the requester has them all | the requester's |
 | `replay` | `node`, `steps` | the node, new on its shard, computes again the steps the shard was through, from the values in the logs | no run says it yet |
@@ -52,8 +51,6 @@ in seconds since the run's origin, and `e`, its kind; the times do not go down.
 | `stage` | `stage`, `token` | the stage has handed on its part of token `token` (they count from 1; 0: of a piece of the prompt before the one that gives the first token) | no run says it yet |
 | `wrong` | `text` | a check of the protocol's own failed: its line | the node's |
 | `end` | `result` | the run is over; `result` is the run's own summary, to check the timeline against | the experiment's |
-
-A request is named `<requester>/<number>`, as the protocol's lines name it.
 
 ## What the sources lack today
 
@@ -93,7 +90,6 @@ the events after `end` are of the while the run goes on to see that the nodes le
 `from_simulator` reads what `simulate ... --verbose --moments` printed, the same timeline of a run printed so; with it a timeline's first line has what is not the run's to say
 (`--version`, `--title`, `--said`, `--most`), and of the run only what its `--command` says.
 `--check` folds the timeline and compares what it comes to with the run's own summary (the nodes that run, the
-moves, the take-overs, the admissions, the tokens); a difference is an error.
 moves, the tokens); a difference is an error.
 `from_run` reads a real run's directory: the nodes' logs (the protocol's lines, read by the same patterns,
 `protocol_lines`), its plan, what the run did to the nodes, and when the requester had each token; `--check` compares what each

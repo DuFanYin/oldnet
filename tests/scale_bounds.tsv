@@ -22,15 +22,9 @@ protocol/evidence/roster.cpp	Roster::more	auto it = latest_.upper_bound(p.same);
 protocol/evidence/roster.cpp	Roster::tell	auto up = latest_.upper_bound(p.top);	due	the entries changed since the other was last told, from there on: as many as changed, and as a datagram has room for
 protocol/evidence/roster.cpp	Roster::tell	for (auto it = latest_.lower_bound(p.down); it != latest_.begin();) {	due	... and those changed before, down to what the other had when the two rosters were the same: as many as a datagram has room for, each told once
 protocol/evidence/peers.cpp	Peers::hear	const auto first = ev.seen.lower_bound(layout.N);	number	the requesters it heard, after the nodes: requesters_heard at most
-protocol/coordinator/coordinator.cpp	Coordinator::tell_all	for (int32_t x = 0; x < layout.N; x++)	decision	what it just decided (the role taken over, a request admitted) told to every node at once
-protocol/coordinator/coordinator.cpp	Coordinator::take_in	for (auto it = ev.seen.lower_bound(layout.N); it != ev.seen.end(); ++it)	number	the requesters it heard: requesters_heard at most
-protocol/coordinator/coordinator.cpp	Coordinator::find_over	for (auto it = ev.seen.lower_bound(layout.N); it != ev.seen.end(); ++it)	number	the requesters it heard: requesters_heard at most, once a poll period
-protocol/requester/requester.cpp	Requester::Requester	ev(times, terms.link, l.N), roster(id, l, times, terms.link, graph)	number	an endpoint from there on is a requester (Evidence)
-protocol/requester/requester.cpp	Requester::coordinator	if (best < 0 || order_of(x, layout.N) < order_of(best, layout.N))	number	the places of the coordinators heard
-protocol/requester/requester.cpp	Requester::first_nodes	for (int32_t k = 0; k < layout.N && (int)out.size() < most; k++)	requester	none heard: the first nodes in the order not absent, order_asked of them; with fewer, those absent in turn
-protocol/requester/requester.cpp	Requester::first_nodes	if (const int32_t x = at_order(k, layout.N); !ev.absent(x, now))	requester	... the node in place k
-protocol/requester/requester.cpp	Requester::first_nodes	if (const int32_t x = (int32_t)((period * (uint32_t)most + (uint32_t)k) % (uint32_t)layout.N); ev.absent(x, now))	requester	... the absent ones, others each time
 protocol/requester/requester.cpp	Requester::Requester	ev(times, terms.link, l.N), enough_((size_t)std::min(s.nodes_said, l.S))	number	an endpoint from there on is a requester (Evidence); the nodes it counts on, as many as nodes_said at most
+protocol/requester/requester.cpp	Requester::talk	for (int32_t k = 0; k < layout.N && left > 0; k++) {	requester	the nodes in its order from its own place, those that wrote what it says and those quiet passed, until it spoke to as many as it counts on: each time it talks (a tick, a datagram)
+protocol/requester/requester.cpp	Requester::talk	const int32_t x = (int32_t)(((uint32_t)id + (uint32_t)k) % (uint32_t)layout.N);	requester	... the node in place k
 protocol/evidence/evidence.h	-	for (auto it = seen.lower_bound(nodes); it != seen.end();) {	period	forget_absent_requesters: the requesters heard, past the nodes (Peers::period)
 protocol/evidence/evidence.h	-	while (!turns.empty() && turns.begin()->first <= now) {	due	turned: the endpoints whose turn is due, the earliest first, and no other
 protocol/evidence/evidence.h	-	const int32_t x = turns.begin()->second;	due	turned: the earliest
@@ -38,9 +32,6 @@ protocol/evidence/evidence.h	-	turns.erase(turns.begin());	due	turned: the earli
 protocol/evidence/evidence.h	-	for (auto a = absent_.lower_bound({ since, 0 }); a != absent_.end(); ++a)	due	forget_absences: those taken as absent that were first asked since then, each made as one never asked: as many as became absent, each once
 protocol/evidence/evidence.h	-	for (auto t = turns.begin(); t != turns.end() && t->first <= now; ++t)	due	... and of the endpoints whose turn is due those absent
 protocol/evidence/evidence.h	-	for (auto r = repeats.begin(); r != repeats.end() && r->first <= now; ++r)	due	repeat_unanswered_asks: the asks not answered whose next is due, the earliest first, and no other
-protocol/node.cpp	Node::settle	const std::set<int32_t> now_ = std::move(coordinator_->poll_now);	decision	the nodes a decision is to be told at once: empty but after one (tell_all, absences forgotten)
-protocol/node.cpp	Node::settle	coordinator_->poll_now.clear();	decision	... and emptied
-protocol/requester/requester.cpp	Requester::coordinator	for (const auto &[x, e] : ev.seen) {	requester	the endpoints it has heard, for one holding the role: each time it talks (a tick, a datagram)
 protocol/requester/requester.cpp	Requester::token_target	for (const auto &[x, e] : ev.seen)	requester	the endpoints it has heard, for those holding the token: each token asked for
 protocol/requester/requester.cpp	Requester::token_target	for (int32_t x : graph.candidates(n).list())	requester	the token's candidates (the last stage's nodes, then stage 0's), for each token asked for of any node
 protocol/base/graph.cpp	Graph::Graph	for (int g = 0; g < layout.G; g++) {	start	each stage's list of the nodes that hold its tables, made once

@@ -3,13 +3,14 @@
 // gather what it goes by (before) and as it is made (after). They are seen from outside, by what a node says after an
 // input and said before it, and by the tokens a requester has: the protocol is asked for nothing and told nothing.
 //
-// What every node is told of its lane is one writer's (Told), so the first node that says it decided it; one that says it
-// later heard of it.
+// A node that turns to another request goes by the queue, as every node does: the first that does so decided it, the others
+// follow.
 #pragma once
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,20 +19,20 @@
 
 namespace simulator {
 
-// what a node says: of itself, and of its lane what it is told and its record
+// what a node says: of itself, and of its lane the request it computes and its record
 struct NodeSays {
 	protocol::Self self;
-	protocol::Told told;
+	protocol::RequestId request;
 	protocol::LaneRecord rec;
 	NodeSays() = default;
-	explicit NodeSays(const protocol::Node &k) : self(k.self()), told(k.told()), rec(k.record()) {}
+	explicit NodeSays(const protocol::Node &k) : self(k.self()), request(k.request()), rec(k.record()) {}
 };
 
 // The decisions, by the name a fault is given them by. What a node judges of another, that it is absent, no one says:
 // it is seen in what follows from it (a node gone to another shard)
 enum class Decision {
-	admit,		// a request into the lane; before: its requester starts to ask
-	evict,		// ... into the lane of one not done
+	begin,		// a request is begun with, by the first node to compute it; before: its requester starts to ask
+	evict,		// a node goes from a request that lacks a token to one before it
 	replay,		// a node begins to compute its shard's steps from the first, some of them in its log: it was started
 			// again, or went there, its weights loaded
 	leave,		// a node leaves its shard, for another
@@ -57,10 +58,17 @@ public:
 	void at(Decision of, bool made, int k, Then then) { waiting.emplace(Key{ of, made, k }, std::move(then)); }
 	Then each;	// ... and at every one (none: nothing)
 
-	// what is seen: node n after an input; a requester, before and after one
-	void node(int n, const NodeSays &before, const NodeSays &now);
-	void asks() { comes({ Decision::admit, false }); }
+	// what is seen: node n after an input (put_off: the request it computed waits in the queue
+	// there, behind the one it computes now); a requester,
+	// before and after one
+	void node(int n, const NodeSays &before, const NodeSays &now, bool put_off);
+	void asks() { comes({ Decision::begin, false }); }
 	void tokens(size_t before, size_t now, size_t all);
+	int times(Decision of) const	// it was made, so far
+	{
+		const auto c = count.find({ of, true });
+		return c != count.end() ? c->second : 0;
+	}
 
 private:
 	struct Key {
@@ -71,7 +79,8 @@ private:
 	};
 	std::multimap<Key, Then> waiting;
 	std::map<std::pair<Decision, bool>, int> count;
-	protocol::Told furthest;	// what the nodes said they were told, joined
+	std::set<protocol::RequestId> begun;
+	std::set<std::pair<protocol::RequestId, protocol::RequestId>> evicted;	// the requests a node put off, each with the one it went to
 	void comes(const Moment &m);
 };
 

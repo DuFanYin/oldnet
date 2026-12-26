@@ -196,7 +196,7 @@ Log *Logs::find(const LogId &id) { return const_cast<Log *>(std::as_const(*this)
 
 void Logs::over(const RequestId &r, NodeStorage &store)
 {
-	for (auto it = logs_.lower_bound(LogId{ r, -1 }); it != logs_.end() && it->first.request == r;) {
+	for (auto it = logs_.lower_bound(LogId{ RequestId{ r.requester, 0 }, -1 }); it != logs_.end() && it->first.request.requester == r.requester && it->first.request.number <= r.number;) {
 		it->second.drop(store);
 		it = logs_.erase(it);
 		losses_++;

@@ -1,6 +1,5 @@
 // What the protocol's state is made of (spec/2-decisions/): a request's name, the
-// names of its values, the request, what every node is told of its lane (Told, a lattice: joined, never
-// overwritten) and what a node tells of itself (Self) and of its work in its lane (LaneRecord).
+// names of its values, the request, its row in the queue, what is said of it (RequestSaid) and what a node tells of itself (Self) and of its work in its lane (LaneRecord).
 //
 // A value's name fixes its bits: the same name is the same bytes on every node that has it, made there or taken from
 // another, so a value is put where it is missing and nowhere else, whoever sent it and whenever it comes. A request's
@@ -26,14 +25,19 @@ constexpr uint8_t handoff_round = 254;	// the handoff: a stage before the last e
 constexpr uint8_t head_round = 255;	// the head's: every shard's best token of its rows of the head
 constexpr int32_t steps_asked_ahead = 2;	// a node asks for the inputs of so many steps past the one it works from
 
-// A request's name: who asks it, and that one's own count of its requests. Its requester names it, so no two requests
-// have one name; their order only breaks a tie (Told::key)
+// A request's name: who asks it, and the number that one took for it: past the greatest it had heard of any request's, and
+// past those it used before. So no two requests have one name, and of a requester's the later has the greater number
 struct RequestId {
 	int32_t requester = -1;		// its endpoint (-1: no request)
 	uint32_t number = 0;
 	auto operator<=>(const RequestId &) const = default;
 	explicit operator bool() const { return requester >= 0; }
 	std::string str() const;
+};
+// The order the requests are computed in, the same to every node: the smaller number first, so one asked later is behind
+// those the nodes had heard of; of one number, which two may take at once, the smaller requester
+struct ByNumber {
+	bool operator()(const RequestId &a, const RequestId &b) const { return a.number != b.number ? a.number < b.number : a.requester < b.requester; }
 };
 
 enum class Kind : uint8_t {
@@ -131,44 +135,12 @@ struct Request {
 	bool operator==(const Request &) const = default;
 };
 
-// An admission: the epoch the coordinator put a request into a lane under, and the request. Of a lane's two the greater
-// is the later; two coordinators may use one epoch at once, and the requests' names say which stays
-struct Admission {
-	uint32_t epoch = 0;		// 0: none yet
-	RequestId request;
-	auto operator<=>(const Admission &) const = default;
-};
-
-// What every node is told of its lane, in which it computes one request at a time: one writer a
-// field, every node joins what it hears. The admission (the coordinator's); whether the requester has every token and how
-// many it has (the requester's). A later admission is taken whole, and what was told of the one before goes: a request
-// done stays done here until the lane's next, and none is told of again.
-struct Told {
-	Admission admission;
-	bool done = false;
-	int32_t collected = 0;
-	const RequestId &request() const { return admission.request; }
-	bool live() const { return admission.epoch != 0 && !done; }	// a request in it, not done
-	void join(const Told &o)
-	{
-		if (o.admission != admission) {
-			if (o.admission > admission)
-				*this = o;
-			return;
-		}
-		done = done || o.done;
-		collected = std::max(collected, o.collected);
-	}
-	bool operator==(const Told &) const = default;
-};
-
-// What a node says of a requester: its latest request the node has a row of, and how many of its tokens, one after
-// another from the first, the node holds; or, ended, that its requests through this one ended
+// What is said of a requester, by a node or by itself: the greatest number it is known by, those before it ended; and of
+// that request how many tokens, one after another from the first, whoever says it has (-1: not even the request itself). A
+// requester with every token says the number after, of which there is no request
 struct RequestSaid {
 	RequestId request;
-	uint32_t epoch = 0;
-	bool ended = false;
-	int32_t tokens = 0;
+	int32_t tokens = -1;
 	bool operator==(const RequestSaid &) const = default;
 };
 
@@ -190,8 +162,8 @@ struct LogTo {
 	bool operator==(const LogTo &) const = default;
 };
 
-// ... and of its work in its lane, of the request the Told beside it names: how far it is, and what follows of that, what it
-// holds (graph.h)
+// ... and of its work in its lane, of the request its section names (Section): how far it is, and what follows of that, what
+// it holds (graph.h)
 struct LaneRecord {
 	int32_t cache = NONE;		// its KV cache: after this step
 	// The step it computes (NONE: none), and of it the last all-reduce whose part it made (-1: none yet; at the last stage
@@ -208,11 +180,11 @@ struct LaneRecord {
 	LogTo log_to;
 	bool operator==(const LaneRecord &) const = default;
 };
-inline const LaneRecord at_start;	// of a node not told of the lane's admission yet: at the request's start
+inline const LaneRecord at_start;	// of a node that does not compute the request yet: at the request's start
 
 // A request's log at a stage, in a node's storage: the values the node's steps of that stage took and made. Of the
-// request and the stage alone, not of a lane, an admission or a shard: a node that left the stage, or whose request
-// was admitted again, finds it all the same
+// request and the stage alone, not of a lane, a row or a shard: a node that left the stage, or whose lane went to
+// another request and came back, finds it all the same
 struct LogId {
 	RequestId request;
 	int32_t stage = -1;

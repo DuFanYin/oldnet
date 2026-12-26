@@ -35,6 +35,7 @@ TEST(storage_keeps_a_log)
 	SimulateOptions o;
 	o.G = 2;
 	o.P = 1;
+	o.requests = 0;			// (whose headers the node would put)
 	const auto sim = build(o, 1);
 	SimulatedNode &node = sim->nodes[0];
 	FakeStorage &s = node.store;
@@ -98,23 +99,23 @@ TEST(storage_keeps_the_marks)
 	const auto wait = [&](uint64_t ns) { sim->run_until(sim->env.queue.now + ns); };
 	wait(s_ns(1));
 	s.log_put(header_log(r), request_name(r), value(100000, 'r'));	// 5.5 ms; then 0.5 ms a mark
-	s.mark_put({ r, 3, false, 5, 0, 4 });
-	s.mark_put({ q, 0, true, 6 });
+	s.mark_put({ r, 0, 4 });
+	s.mark_put({ q, 0, 0 });
 	wait(5600000);
 	CHECK(s.log_value(header_log(r), request_name(r), false) && s.marks_held().empty());
 	wait(500000);
-	CHECK(s.marks_held() == std::vector<RequestMark>({ { r, 3, false, 5, 0, 4 } }));
+	CHECK(s.marks_held() == std::vector<RequestMark>({ { r, 0, 4 } }));
 	node.power_off();				// q's not written yet
 	CHECK(s.marks_held().size() == 1 && s.marks.lines() == 1);
 	node.start();
 	CHECK(s.logs_held().size() == 1 && s.logs_held()[0].names == std::vector<Name>{ request_name(r) });
 	for (uint32_t i = 1; i <= 100; i++)
-		s.mark_put({ q, i, false, 6 + i });
-	s.mark_put({ {}, 0, false, 200 });
+		s.mark_put({ { 78, 4 + i }, 0, 0 });
+	s.mark_put({ { 79, 1 }, 0, 0 });
 	wait(s_ns(30));
-	CHECK(s.marks_held() == std::vector<RequestMark>({ { {}, 0, false, 200 }, { r, 3, false, 5, 0, 4 }, { q, 100, false, 106 } }));
-	// 64; 2, r's and q's 64th; q's 36 after; the last; and the node's own, which hears of that epoch from the other
-	CHECK(s.marks.lines() == 40, std::format("{} lines", s.marks.lines()));
+	CHECK(s.marks_held() == std::vector<RequestMark>({ { r, 0, 4 }, { { 78, 104 }, 0, 0 }, { { 79, 1 }, 0, 0 } }));
+	// 64; 2, r's and q's 64th; q's 36 after; the last
+	CHECK(s.marks.lines() == 39, std::format("{} lines", s.marks.lines()));
 	node.power_off();
 	node.wipe();
 	CHECK(s.marks_held().empty() && s.marks.lines() == 0);
@@ -127,6 +128,7 @@ TEST(storage_writes_a_log_before_weights)
 	SimulateOptions o;
 	o.G = 2;
 	o.P = 1;
+	o.requests = 0;
 	const auto sim = build(o, 1);
 	FakeStorage &s = sim->nodes[0].store;
 	const LogId id{ { 77, 1 }, 0 };
@@ -137,7 +139,7 @@ TEST(storage_writes_a_log_before_weights)
 	sim->run_until(sim->env.queue.now + ms_ns(1));
 	const uint64_t t = sim->env.queue.now;
 	s.log_put(id, a, value(1000, 'a'));
-	s.mark_put({ id.request, 1, false, 1 });
+	s.mark_put({ id.request, 0, 1 });
 	sim->run_until(sim->env.queue.now + ms_ns(60), [&] { return s.log_value(id, a, false) != nullptr; });
 	CHECK(s.log_value(id, a, false) && s.marks.lines() == 0 && sim->env.queue.now - t < ms_ns(28));
 	sim->run_until(sim->env.queue.now + ms_ns(1));
@@ -150,6 +152,7 @@ TEST(storage_goes_on_while_its_node_is_stopped)
 	SimulateOptions o;
 	o.G = 2;
 	o.P = 1;
+	o.requests = 0;
 	const auto sim = build(o, 1);
 	sim->run_until(s_ns(1));
 	uint64_t done = 0;
@@ -213,7 +216,7 @@ TEST(storage_keeps_up_with_logs_while_weights_come)
 
 // A request alone on the small layout, no fault. While it goes on each node has its header, the request itself and all
 // tokens but the latest at the least, whatever its stage, and one on a shard its stage's log; as the header is whole in
-// a storage the log goes, and no node computes; once every node is told the request is over the headers go
+// a storage the log goes, and no node computes; once every node hears that the request ended the headers go
 TEST(storage_holds_a_requests_logs_until_its_tokens_are_there)
 {
 	SimulateOptions o;
@@ -229,7 +232,7 @@ TEST(storage_holds_a_requests_logs_until_its_tokens_are_there)
 		const Node *node = n.machine.node.get();
 		if (!node)
 			continue;
-		const RequestId &r = node->told().request();
+		const RequestId &r = node->request();
 		CHECK(n.store.log_value(header_log(r), request_name(r), false) && n.store.log_value(header_log(r), token_name(r, M - 1), false) &&
 			      node->record().prompt && node->record().tokens >= step - 1,
 		      std::format("node {}: tokens to step {}", n.machine.id, node->record().tokens));

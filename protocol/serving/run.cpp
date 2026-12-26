@@ -14,21 +14,18 @@ namespace protocol {
 
 // ---- the lane is told, and acts
 
-bool Lane::tell(const Told &t)
+bool Lane::tell(const std::optional<RequestId> &r)
 {
-	const Admission before = told.admission;
-	told.join(t);
-	told.done = told.done || host.headers.ended(told.request());
-	const bool runs = told.live() && !host.headers.computed(told.request());
-	if (told.admission == before && run.has_value() == runs)
+	if (r.value_or(RequestId{}) == request)
 		return false;
 	if (run)
 		host.cmp.run_over(run->id.no);
 	run.reset();
 	rec = LaneRecord{};
-	if (runs)
-		run.emplace(RunId{ ++host.run_counter, told.request() }, ++host.version_counter);
-	host.headers.compute(runs ? std::optional(told.request()) : std::nullopt);
+	request = r.value_or(RequestId{});
+	if (r)
+		run.emplace(RunId{ ++host.run_counter, request }, ++host.version_counter);
+	host.headers.compute(r);
 	return true;
 }
 
@@ -52,10 +49,10 @@ bool Lane::next(std::optional<Name> &rows_lacked)
 LaneRecord Lane::record() const
 {
 	LaneRecord r;
-	r.tokens = host.headers.lacks_from(told.request());
-	r.prompt = host.headers.holds(request_name(told.request()));
 	if (!run)
 		return r;
+	r.tokens = host.headers.lacks_from(request);
+	r.prompt = host.headers.holds(request_name(request));
 	const KvCache &kv = run->kv;
 	r.cache = kv.cache;
 	r.log_to = log_to();
@@ -317,7 +314,7 @@ const Recipe &Lane::recipe(int32_t i) const
 	const Residence &res = host.res;
 	if (kept.shard != res.shard || kept.epoch != res.epoch || kept.stored != res.stored_changes)
 		kept = Run::Recipes{ res.shard, res.epoch, res.stored_changes, {} };
-	const auto now = [&] { return host.graph.recipe(told.request(), head()->steps, res.shard, host.id, res.as_loaded(), i); };
+	const auto now = [&] { return host.graph.recipe(request, head()->steps, res.shard, host.id, res.as_loaded(), i); };
 	auto it = kept.of.find(i);
 	if (it == kept.of.end()) {
 		const int32_t cache = run->kv.cache;
@@ -559,7 +556,6 @@ bool Lane::compute_step(std::optional<Name> &rows_lacked)
 bool Lane::resume_step()
 {
 	KvCache &kv = run->kv;
-	const RequestId &request = told.request();
 	if (!kv.step || kv.step->running || kv.step->waiting < 0)
 		return false;
 	Step &s = *kv.step;
@@ -606,7 +602,6 @@ bool Lane::resume_step()
 
 void Lane::partial_out(int32_t step, uint32_t j, std::vector<char> &&partial)
 {
-	const RequestId &request = told.request();
 	Step &s = *run->kv.step;
 	if (j == handoff_round && stage() > 0 && partial.empty()) {	// the step waits for the stage before's handoff
 		s.waits_at((int)j);
@@ -624,7 +619,7 @@ void Lane::partial_out(int32_t step, uint32_t j, std::vector<char> &&partial)
 
 void Lane::sum_out(int32_t step, uint32_t j, std::vector<char> &&sum)
 {
-	const Name n = sum_name(told.request(), host.graph.added_stage(stage(), (uint8_t)j), (uint8_t)j, step);
+	const Name n = sum_name(request, host.graph.added_stage(stage(), (uint8_t)j), (uint8_t)j, step);
 	if (std::optional<Step> &s = run->kv.step; s && s->i == step && s->slicing == (int)j) {	// the sum's slice of its rank
 		s->slicing = -1;
 		put(slice_name(n, host.layout.rank(host.res.shard)), std::move(sum));
@@ -634,7 +629,6 @@ void Lane::sum_out(int32_t step, uint32_t j, std::vector<char> &&sum)
 
 void Lane::hidden_out(int32_t step, std::vector<char> &&hidden)
 {
-	const RequestId &request = told.request();
 	std::vector<int32_t> tokens;
 	if (stage() == 0)
 		tokens = step_tokens(step);
@@ -658,13 +652,13 @@ void Lane::done(int32_t step, StepResult &&result)
 	if (result.has_token && result.token != no_token) {
 		std::vector<char> b;
 		put_int(b, result.token);
-		put(token_name(told.request(), step), std::move(b));
+		put(token_name(request, step), std::move(b));
 	}
 }
 
 void Lane::kv_cache_lost()
 {
-	host.net.log(std::format("node {}: its KV cache of request {} is lost", host.id, told.request().str()));
+	host.net.log(std::format("node {}: its KV cache of request {} is lost", host.id, request.str()));
 	drop_kv_cache();
 }
 

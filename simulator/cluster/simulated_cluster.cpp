@@ -65,15 +65,13 @@ void SimulatedCluster::add_request(std::vector<int32_t> prompt, int n_gen, doubl
 		requesters.back().endpoint = env.layout.N + by;
 		requesters.back().io = std::make_unique<RequesterIo>(*this, env.layout.N + by);
 	}
-	const uint32_t number = 1 + (uint32_t)std::count_if(requests.begin(), requests.end(), [&](const SimulatedRequest &q) { return q.by == by; });
 	SimulatedRequest &q = requests.emplace_back();
 	q.by = by;
 	q.t_start = s_ns(t_start_s);
 	if (gap_s >= 0 && i > 0)
 		q.gap = s_ns(gap_s);
 	const SimulatedRequester &x = requesters[(size_t)by];
-	q.r = std::make_unique<Requester>(env.layout, env.model.shape, env.set, *x.io, x.endpoint, number, std::move(prompt), n_gen);
-	env.requests[q.r->request_id] = request;
+	q.r = std::make_unique<Requester>(env.layout, env.model.shape, env.set, *x.io, x.endpoint, std::move(prompt), n_gen);
 	if (!q.gap)
 		env.queue.at(q.t_start, [this, i] { start_request(i); });
 }
@@ -89,11 +87,12 @@ void SimulatedCluster::start_request(int i)
 		return;
 	}
 	q.started = true;
+	const uint32_t used = x.asks >= 0 ? requests[(size_t)x.asks].r->used() : 0;	// (what it used before it keeps)
 	x.asks = i;
 	log(std::format("simulation: requester {} starts request {}", x.endpoint, i + 1));
 	if (env.record.timeline)
-		env.record.timeline->request(x.endpoint, q.r->request_id.str());
-	q.r->start(env.queue.now);
+		env.record.timeline->request(x.endpoint, i + 1);
+	q.r->start(env.queue.now, used);
 	moments.asks();
 	env.queue.push(env.queue.now, EventKind::requester_tick, i);
 }
@@ -198,6 +197,8 @@ void SimulatedCluster::take(int to, int from, std::vector<char> &&d)
 		Requester &r = *requests[(size_t)q.asks].r;
 		const size_t had = r.tokens().out().size();
 		r.message(env.queue.now, from, std::move(d));
+		if (r.request_id.number)	// (it takes its name of what it hears)
+			env.requests.try_emplace(r.request_id, (uint32_t)q.asks + 1);
 		moments.tokens(had, r.tokens().out().size(), (size_t)r.request().n_gen);
 		return;
 	}
@@ -411,7 +412,8 @@ void SimulatedCluster::after_event(Machine &m)
 	if (watcher)
 		watcher->after(m.id, before[n]);
 	NodeSays now(*m.node);
-	moments.node(m.id, before[n], now);
+	const bool put_off = now.request && m.node->requests().queued().count(before[n].request) && protocol::ByNumber()(now.request, before[n].request);
+	moments.node(m.id, before[n], now, put_off);
 	before[n] = std::move(now);
 }
 

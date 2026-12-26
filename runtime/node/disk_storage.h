@@ -7,9 +7,8 @@
 //                   slice, stage or shard and step, 12; its bytes' digest, 8; little-endian) and its bytes. Read through
 //                   as it starts, which makes the index: from the first value not whole on, a kill cut it short, and it goes
 //   logs/<requester>_<number>_-1   a request's header, as a log of no stage (protocol/io/storage.h, header_log)
-//   requests        the requests' marks (protocol/io/request_marks.h), a line of 32 bytes each: the requester, the
-//                   number, the epoch, the greatest epoch seen, whether it ended, the step that gives its first token and
-//                   how many it is to have, 4 each; the digest of those, 4; little-endian. Appended and synced; written again, each requester's last alone, once it has grown
+//   requests        the requests' marks (protocol/io/request_marks.h), a line of 20 bytes each: the requester, the
+//                   number, the step that gives its first token and how many it is to have, 4 each; the digest of those, 4; little-endian. Appended and synced; written again, each requester's last alone, once it has grown
 //                   (RequestMarks::again). From the first line not whole on, a kill cut it short, and it goes
 //   emptied         a mark: the storage is to be emptied before the process that finds it reads anything of it (restart_emptied)
 // The tables' rows it holds are the model file's, read for the nodes that ask them (rows_read) a read a row.

@@ -54,6 +54,20 @@ void Giving::over(Owner &o) const
 			up.let_go(from, n);
 }
 
+void Giving::let_go(Owner &o, int32_t from, const RequestId &r) const
+{
+	Give &g = o.out;
+	for (auto it = g.awaited.begin(); it != g.awaited.end();) {
+		const Name &n = it->first;
+		if (const auto a = it->second.find(from); n.request == r && n.kind != Kind::request && n.kind != Kind::token && a != it->second.end()) {
+			up.let_go(from, n);
+			g.kept[a->second.stored]--;
+			it->second.erase(a);
+		}
+		it = it->second.empty() ? g.awaited.erase(it) : std::next(it);
+	}
+}
+
 // what the owner reads of its storage for who asks is to be read (Owner::read_for); what it makes for it is a job of its:
 // asked again, it is asked for still
 void Giving::make_for(Owner &o, const Name &n, int32_t from, Class of) const

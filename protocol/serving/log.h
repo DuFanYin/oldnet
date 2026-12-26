@@ -113,7 +113,8 @@ public:
 	std::vector<const Log *> latest() const;	// every one, that of which a value came to be held last first
 	const Log *find(const LogId &id) const;		// (null: none)
 	Log *find(const LogId &id);
-	void over(const RequestId &r, NodeStorage &store);	// nothing of r is to be made any more: each of its stages'
+	// nothing of r, nor of any earlier request of its requester, is to be made any more: each of their stages' logs go
+	void over(const RequestId &r, NodeStorage &store);
 	// the log a value of this name is in, written or being written: of any stage (null: none)
 	const Log *holder(const Name &n) const;
 	uint64_t putting_bytes() const;			// of every log: put, not yet written

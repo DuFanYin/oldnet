@@ -37,7 +37,7 @@ public:
 	// the experiment's
 	void off(int node);
 	void on(int node, bool wiped);
-	void request(int requester, const std::string &request);	// (the request's name, as the protocol's lines say it)
+	void request(int requester, int request);	// (the how-manieth of the run)
 	// the requester's: one token more (counted over the run: of no request in particular when there are several); the last
 	void token();
 	void done();

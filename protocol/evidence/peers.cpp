@@ -49,16 +49,6 @@ void Peers::hear(const Datagram &d, uint64_t now, bool &back)
 	if (cut_off)
 		for (int32_t x : ev.forget_absences(now, *cut_off))
 			changed.push_back(x);
-	// a requester that heard of no coordinator takes it as the one
-	listened = listened || (!node && d.self.coordinator == id);
-}
-
-std::vector<int32_t> Peers::forget_absences(uint64_t now)
-{
-	std::vector<int32_t> out = ev.forget_absences(now);
-	for (int32_t x : out)
-		changed.push_back(x);
-	return out;
 }
 
 Peers::Mates Peers::mates(int32_t q, uint64_t now) const
@@ -92,32 +82,13 @@ int32_t Peers::vacancy(uint64_t now) const
 	return mine == to.end() ? -1 : (int32_t)(mine - to.begin());
 }
 
-// timeout is forgotten, but the one whose request is in the lane: whether it is there decides whether the lane is free. One
-// forgotten is noted as changed (what turned by time says nothing of it once it is gone)
 // A requester not heard for a timeout is forgotten: whether it is there decides nothing. One forgotten is noted as changed
 // (what turned by time says nothing of it once it is gone)
 void Peers::period(uint64_t now)
 {
 	ev.forget_absent_requesters(now, [&](int32_t x) {
-		const bool kept = told.live() && told.request().requester == x;
-		if (!kept) {
-			changed.push_back(x);
-			roster.forget(x);
-		}
-		return kept;
+		changed.push_back(x);
 	});
-}
-
-bool Peers::requester_due(uint64_t now)
-{
-	const int32_t x = told.request().requester;
-	if (!told.live() || ev.fresh(x, now))
-		return false;
-	if (!ev.heard_of(x)) {
-		ev.judge_from(x, now);
-		return false;
-	}
-	return ev.ask_due(x, now);
 }
 
 }	// namespace protocol

@@ -36,6 +36,11 @@ inline constexpr double poll_ms = 1000;
 // (it comes to all in a few times the logarithm of their number of meetings); the least: a hundredth of the link up and
 // of the core. A meeting's two columns are of a byte a node each
 inline constexpr double meet_ms = 250;
+// The nodes that say to a requester that they have written its request, or that it ended, before it takes that as done (as
+// many as there are shards, where that is fewer: a group that can compute has so many). It is for the few seconds until
+// every node has heard of it: seven tenths of the nodes destroyed then, all of these among them, are one time in a
+// hundred thousand. The most: as many as it can speak with in a round trip or two
+inline constexpr int nodes_said = 33;
 }	// namespace chosen
 
 struct Settings {
@@ -55,6 +60,7 @@ struct Settings {
 	int asked_once = 1;		// an ask that waits at the node that is to make the value is said until that node says it keeps it: then once a poll period, and each ask_again once the value is late (0: each ask_again)
 	int last_window_once = 1;	// a value's last window is asked for once: not again when half of it came, as a window with more to come past it is (0: every window)
 	int requesters_heard = 16;	// a node keeps what this many requesters said at most: one more is heard again later
+	int nodes_said = chosen::nodes_said;	// a requester's: its request is the nodes' to keep once this many say they wrote it
 	int range_kb = 512;		// a shard's weights go in ranges of this many KiB: what a storage does at once for one that asks
 	int verify = 0;			// a node makes all it keeps from one settling to the next anew each time, and stops the process if what it kept is other: for the checks, at the cost of the work kept things save (0: it does not)
 };

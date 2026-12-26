@@ -22,10 +22,10 @@ struct World {
 	const Layout layout;
 	const Terms terms = terms_of_layout();
 	Graph graph{ layout, terms };
-	const Told told;	// (its lane is told of no request)
+	const RequestId request;	// (its lane computes none)
 	Peers peers;
 	const uint64_t again = times.ask_again(terms.link);
-	World(int nodes, int32_t id, int stages = 1) : layout(block_layout(stages, 1, nodes, 1)), peers(id, layout, terms, times, graph, told) {}
+	World(int nodes, int32_t id, int stages = 1) : layout(block_layout(stages, 1, nodes, 1)), peers(id, layout, terms, times, graph, request) {}
 	Terms terms_of_layout() const
 	{
 		Terms t;

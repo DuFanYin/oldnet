@@ -55,20 +55,18 @@ std::string time_of(uint64_t ns)
 }
 
 // The protocol's lines that are events (protocol/node.cpp says them): each a
-// pattern, the event's kind and its keys, in the order of the pattern's groups. A key of a request is its name, as the
-// protocol's lines say it (requester/number); every other is a number
+// pattern, the event's kind and its keys, in the order of the pattern's groups. Every key is a number
 struct Line {
 	std::regex pattern;
 	const char *kind;
 	std::array<const char *, 3> keys;
 };
-const std::string N = R"((-?\d+))", REQUEST = R"((\d+/\d+))";
+const std::string N = R"((-?\d+))";
 const std::array<Line, 5> &lines()
 {
 	static const std::array<Line, 5> all = { {
 		{ std::regex("node " + N + ": ready on shard " + N), "ready", { "node", "shard" } },
 		{ std::regex("node " + N + ": assigned shard " + N + R"( \(was )" + N + R"(\))"), "assigned", { "node", "shard", "was" } },
-		{ std::regex("node " + N + ": request " + REQUEST + " into lane " + N + R"( \(epoch \d+\))"), "admitted", { "by", "request", "lane" } },
 	} };
 	return all;
 }
@@ -114,9 +112,9 @@ void Timeline::on(int node, bool wiped)
 	event("on", std::format(",\"node\":{},\"wiped\":{}", node, wiped));
 }
 
-void Timeline::request(int requester, const std::string &request)
+void Timeline::request(int requester, int request)
 {
-	event("request", std::format(",\"requester\":{},\"request\":{}", requester, quoted(request)));
+	event("request", std::format(",\"requester\":{},\"request\":{}", requester, request));
 }
 
 void Timeline::token()
@@ -136,8 +134,7 @@ void Timeline::said(const std::string &line)
 		if (std::regex_match(line, m, l.pattern)) {
 			std::string with;
 			for (size_t k = 1; k < m.size(); k++) {
-				const std::string key = l.keys[k - 1];
-				with += "," + quoted(key) + ":" + (key == "request" ? quoted(m[k].str()) : std::to_string(std::stoll(m[k].str())));
+				with += std::format(",\"{}\":{}", l.keys[k - 1], std::stoll(m[k].str()));
 			}
 			event(l.kind, with);
 			return;

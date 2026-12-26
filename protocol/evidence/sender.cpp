@@ -11,7 +11,7 @@ Datagram Sender::head(int32_t to, size_t most, bool speaks)
 	d.from = id;
 	d.echo = ev.echo_for(to);
 	d.self = self;
-	d.section = Section{ told, rec };
+	d.section = Section{ request, rec };
 	if (speaks)
 		says(to, d);
 	d.roster = roster.digest();

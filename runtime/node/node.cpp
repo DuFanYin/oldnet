@@ -61,7 +61,7 @@ struct StallReport {
 			was = at;
 			since = t;
 		} else if (t - since >= 1000000000ULL)
-			log_own(std::format("request {} still for {:.1f} s: {}", protocol.told().request().str(), (t - since) / 1e9, protocol.waits()));
+			log_own(std::format("request {} still for {:.1f} s: {}", protocol.request().str(), (t - since) / 1e9, protocol.waits()));
 	}
 };
 
@@ -245,8 +245,8 @@ try {
 		l.put("loop_user_ns", (uint64_t)u.ru_utime.tv_sec * 1000000000ULL + (uint64_t)u.ru_utime.tv_usec * 1000);
 		l.put("loop_sys_ns", (uint64_t)u.ru_stime.tv_sec * 1000000000ULL + (uint64_t)u.ru_stime.tv_usec * 1000);
 		log_own(l.s);
-		CountsLine h("held");	// what it holds of requests not done: nothing, once every node was told they are
-		h.put("held_requests", (uint64_t)node.told().live());
+		CountsLine h("held");	// the requests it knows of that did not end: none, once every node heard that they did
+		h.put("held_requests", (uint64_t)node.requests().open());
 		h.put("held_kv_caches", cmp.runs_held());
 		log_own(h.s);
 		if (dev.charged()) {

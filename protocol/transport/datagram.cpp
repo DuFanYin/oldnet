@@ -27,7 +27,6 @@ std::string Name::str() const
 
 namespace {
 
-constexpr uint32_t form = 28;	// the datagram's form: what it carries and how (of the group's identity)
 constexpr uint32_t form = 31;	// the datagram's form: what it carries and how (of the group's identity)
 
 struct Writer {
@@ -166,7 +165,6 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 	w.put(self.shard);
 	const OffLayout &off = self.storage;
 	const bool as_layout = off == OffLayout{};
-	w.put((uint8_t)(self.role | self.loaded << 1 | self.spare << 2 | !as_layout << 3 | d.over << 4));
 	w.put((uint8_t)(self.loaded << 1 | !as_layout << 3));
 	if (!as_layout) {	// its storage is not as the layout has it: what it lacks, what it holds besides
 		w.put(off.lacks);
@@ -176,11 +174,7 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 		for (uint8_t b : off.more)
 			w.put(b);
 	}
-	const Told &t = d.section.told;
-	w.put(t.admission.epoch);
-	w.put_request(t.admission.request);
-	w.put((uint8_t)t.done);
-	w.put(t.collected);
+	w.put_request(d.section.request);
 	const LaneRecord &r = d.section.rec;
 	w.put((uint8_t)((r.prompt ? 1 : 0) | (r.handed ? 2 : 0)));
 	w.put(r.cache);
@@ -190,19 +184,18 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 	w.put(r.log_to.shared);
 	w.put(r.log_to.parts);
 	w.put(d.roster);
-	w.put((uint8_t)(d.asking | !d.entries.empty() << 1 | !d.answers.empty() << 2 | d.meeting << 3 | !d.ago.empty() << 4 | !d.requests.empty() << 5));
+	w.put((uint8_t)(d.asking | !d.entries.empty() << 1 | !d.answers.empty() << 2 | d.meeting << 3 | !d.ago.empty() << 4 | (d.next || !d.requests.empty()) << 5));
 	if (!d.entries.empty()) {
 		w.put((uint8_t)d.entries.size());
 		for (const Listing &e : d.entries)
 			w.put_listing(e);
 	}
-	if (!d.requests.empty()) {
+	if (d.next || !d.requests.empty()) {
 		w.put((uint8_t)d.requests.size());
-		w.put(d.top);
+		w.put(d.next);
 		for (const RequestSaid &s : d.requests) {
 			w.put_request(s.request);
-			w.put(s.epoch);
-			w.put(s.ended ? -1 : s.tokens);
+			w.put(s.tokens);
 		}
 	}
 	if (!d.ago.empty()) {
@@ -341,7 +334,7 @@ bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p)
 size_t header_size(const Datagram &d)
 {
 	// the group, from, the stamps, self, the counts (and room for a piece's own)
-	return head_bytes + section_bytes + storage_bytes(d.self.storage) + requests_bytes(d.requests.size()) + listings_bytes(d.entries) + ask_bytes * d.asks.size() +
+	return head_bytes + section_bytes + storage_bytes(d.self.storage) + requests_bytes(d) + listings_bytes(d.entries) + ask_bytes * d.asks.size() +
 	       (d.answers.empty() ? 0 : 1 + answer_bytes * d.answers.size()) + d.ago.size();
 }
 
@@ -361,7 +354,6 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 	self.shard = r.get<int32_t>();
 	const uint8_t flags = r.get<uint8_t>();
 	self.loaded = flags & 2;
-	d.over = flags & 16;
 	if (flags & 8) {
 		OffLayout &off = self.storage;
 		off.lacks = r.get<uint32_t>();
@@ -371,11 +363,7 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 		for (int n = more & 0x7f; n > 0 && r.ok; n--)
 			off.more.push_back(r.get<uint8_t>());
 	}
-	Told &t = d.section.told;
-	t.admission.epoch = r.get<uint32_t>();
-	t.admission.request = r.request();
-	t.done = r.get<uint8_t>() != 0;
-	t.collected = r.get<int32_t>();
+	d.section.request = r.request();
 	LaneRecord &c = d.section.rec;
 	const uint8_t has = r.get<uint8_t>();
 	c.prompt = (has & 1) != 0;
@@ -395,16 +383,13 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 	d.meeting = (asking & 8) != 0;
 	if (asking & 32) {
 		const int n = r.get<uint8_t>();
-		if (n == 0 || n > (int)requests_most)
+		d.next = r.get<uint32_t>();
+		if ((n == 0 && !d.next) || n > (int)requests_most)
 			return false;
-		d.top = r.get<uint32_t>();
 		for (int k = 0; k < n && r.ok; k++) {
 			RequestSaid s;
 			s.request = r.request();
-			s.epoch = r.get<uint32_t>();
-			const int32_t tokens = r.get<int32_t>();
-			s.ended = tokens < 0;
-			s.tokens = std::max(tokens, 0);
+			s.tokens = r.get<int32_t>();
 			d.requests.push_back(s);
 		}
 	}

@@ -54,17 +54,15 @@ TEST(timeline_lines)
 		t.off(5);
 		t.on(5, true);
 		q.now = 12345678901;
-		t.said("node 21: request 22/1 into lane 0 (epoch 2)");
 		t.wrong("node 1: WRONG: \"x\"\tat é");
 		t.end({ { "ok", "1" }, { "t_end", "12.346" } });
-		CHECK(t.events() == 6);
+		CHECK(t.events() == 5);
 	}
 	const std::vector<std::string> want = {
 		R"({"timeline":1,"source":"simulator","stages":3,"shards_per_stage":3,"nodes":22,"tokens":40,"scene":{"name":"destroyed","destroyed":9,"blows":1},"command":"--fault kill:4,13@10","prompt":{"tokens":20}})",
 		R"({"t":1.5,"e":"ready","node":3,"shard":4})",
 		R"({"t":2.0,"e":"off","node":5})",
 		R"({"t":2.0,"e":"on","node":5,"wiped":true})",
-		R"({"t":12.346,"e":"admitted","by":21,"request":"22/1","lane":0})",
 		"{\"t\":12.346,\"e\":\"wrong\",\"text\":\"node 1: WRONG: \\\"x\\\"\\tat \\u00e9\"}",	// (a raw string's \u is a character)
 		R"({"t":12.346,"e":"end","result":{"ok":"1","t_end":"12.346"}})",
 	};
@@ -87,9 +85,6 @@ TEST(timeline_of_a_run)
 	CHECK(r.done && r.moves == 1);
 	CHECK(count(lines, "off") == 2 && count(lines, "request") == 1 && count(lines, "token") == 20 && count(lines, "done") == 1 &&
 	      count(lines, "end") == 1);
-	CHECK(count(lines, "assigned") == r.moves && count(lines, "coordinator") == r.take_overs && count(lines, "admitted") == r.admissions);
-	// the request goes by one name, the requester's and the coordinator's
-	CHECK(count(lines, "request\",\"requester\":22,\"request\":\"22/1") == 1 && count(lines, "admitted\",\"by\":21,\"request\":\"22/1") == 1);
 	CHECK(count(lines, "assigned") == r.moves);
 	// every node of a shard loads it at the start, and the one moved loads another
 	CHECK(count(lines, "ready") >= 18 + r.moves && count(lines, "wrong") == 0);

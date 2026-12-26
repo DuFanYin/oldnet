@@ -16,7 +16,6 @@ TEST(moments_of_a_shard_lost)
 	r.until(80);
 	const Node::Counts c = r.sim->counts();
 	CHECK(r.sim->requester_of(1)->done() && c.moves == 1);
-	CHECK(r.of("after-admit").size() == c.admissions && r.of("after-take-over").size() == c.take_overs && r.of("after-token").size() == 20 &&
 	CHECK(r.of("after-begin").size() == 1 && r.of("after-token").size() == 20 &&
 	      r.of("after-done").size() == 1);
 	// the node that goes to shard 4 leaves its own (it may: a lower node of its shard said it is on it). It is of
@@ -26,8 +25,17 @@ TEST(moments_of_a_shard_lost)
 	CHECK(back.size() == 1 && back[0].m.node == left[0].m.node && back[0].m.shard == 4 && back[0].t > left[0].t);
 }
 
-	// what the first coordinator decided the second says too: seen once
-	CHECK(r.of("after-admit").size() == 1);
+// Two requests of one number, each computed by its half: once the halves hear each other, the nodes of the one go to the
+// other's request, which is the first by its requester; seen once
+TEST(moments_of_two_halves)
+{
+	Run r(two_halves);
+	r.until(9);
+	CHECK(r.of("after-begin").size() == 2 && r.of("after-evict").empty());
+	r.until(20);
+	const std::vector<Seen> begun = r.of("after-begin"), put_off = r.of("after-evict");
+	CHECK(begun.size() == 2 && begun[0].m.node % 2 != begun[1].m.node % 2);
+	CHECK(put_off.size() == 1 && put_off[0].m.node % 2 == 1 && put_off[0].t > s_ns(10));
 }
 
 }	// namespace simulator

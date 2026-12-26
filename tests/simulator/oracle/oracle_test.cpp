@@ -61,15 +61,12 @@ TEST(oracle_finds_nothing_where_the_logs_hold_the_values)
 
 // What it counts and judges nothing by. With no fault no node begins a step its log held already, and no KV cache is
 // taken back. A shard lost: the node sent to it lets its KV cache go as it leaves its own shard, the one KV cache
-// taken back. A shard lost: the node sent to it lets its KV cache go as it leaves its own shard, the one KV cache
 // taken back, and begins again the steps its stage's log holds
 TEST(oracle_counts_steps_of_a_log_and_kv_caches_taken_back)
 {
 	Watched quiet(with({}));
-	Watched quiet(with({}));
 	quiet.until(80, true);
 	CHECK(quiet.done() && quiet.oracle.replayed == 0 && quiet.oracle.taken_back == 0);
-	Watched lost(with({ "kill:4,13@10" }));
 	Watched lost(with({ "kill:4,13@10" }));
 	lost.until(80, true);
 	CHECK(lost.done() && lost.oracle.replayed >= 5 && lost.oracle.taken_back == 1,
@@ -147,11 +144,10 @@ TEST(oracle_says_a_log_lost)
 	CHECK(said(w.oracle.untrue, "node 13 (shard 4, request 1) says it has"));
 }
 
-// A KV cache of fewer steps than the one before it, in the same process, of the same admission: the node's own doing as it
+// A KV cache of fewer steps than the one before it, in the same process, of the same request: the node's own doing as it
 // went to another shard, given up for another's sake where it was
 TEST(oracle_says_a_kv_cache_given_up)
 {
-	Watched w(with({}));
 	Watched w(with({}));
 	w.until(20);
 	NodeSays before(*w.sim->nodes[4].machine.node);
@@ -166,7 +162,7 @@ TEST(oracle_says_a_kv_cache_given_up)
 	CHECK(w.oracle.taken_back == 2 && said(w.oracle.verify().problems, "neither failed nor moved"));
 }
 
-// What is kept of a request that is over: a log left in the storage of a node that was told
+// What is kept of a request that ended: a log left in a node's storage
 TEST(oracle_says_a_log_kept_of_a_request_that_is_over)
 {
 	Watched w(with({}));
@@ -177,7 +173,7 @@ TEST(oracle_says_a_log_kept_of_a_request_that_is_over)
 	CHECK(w.done() && w.oracle.let_go().empty());
 	w.sim->nodes[4].store.logs[log] = kept;
 	const std::vector<std::string> bad = w.oracle.let_go();
-	CHECK(bad.size() == 1 && said(bad, "node 4's storage still holds request 1's log"));
+	CHECK(bad.size() == 1 && said(bad, "node 4's storage still holds something of request 1"));
 }
 
 }	// namespace simulator

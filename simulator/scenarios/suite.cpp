@@ -16,9 +16,6 @@ namespace simulator {
 //
 // The layout: 3 stages of 3 shards, 22 nodes on their home shards (n % 9): shards 0 - 3 have three nodes each (n, n + 9,
 // n + 18), shards 4 - 8 two (n, n + 9). Each node stores the shards of its home's block of three (homes 3 - 5 store
-// (shard 3's third), which the first request's requester takes as it. It takes the role (one take-over, counted), leaves
-// its shard to the others, and holds the role from then on, between the requests too. The requests go one after another,
-// or at once (the last ones). A prompt of 20 tokens, three chunks (steps 0 - 2), and 40 tokens: steps 0 - 41; the faults fall at
 // shards 3 - 5); the nodes that store a shard of stage 0 hold the tables. Requester i speaks to the nodes from node i on,
 // as many as it counts on, and to the next where one does not answer; whichever a requester comes to takes its request and
 // tells it on, and every node computes the requests one at a time in the order of their numbers. A prompt of 20 tokens, three chunks (steps 0 - 2), and 40 tokens: steps 0 - 41; the faults fall at
@@ -38,13 +35,13 @@ struct Scenario {
 	const char *says;
 	const char *must = nullptr;	// broken on purpose: a problem with this in it must be reported
 	bool rows_remote = false;	// a node of stage 0 has a step's rows from another node (it does not hold the tables)
-	int admissions = -1;		// requests admitted (-1: each once; -2: not predicted)
 	double made_by = 0;		// the last token made by then, whoever is there to take it; s of the run (0: not predicted)
 	int replayed = -1;		// steps begun of a node's own log, at least (-1: not predicted)
-	int taken_back = -1;		// KV caches a process let go of or took back while its request went on (-1: not predicted)
 	// KV caches a process let go of or took back while its request went on (-1: not predicted)
+	int taken_back = -1;
 	int emptied = -1;		// storages emptied as their own process asked (-1: not predicted)
 	bool held_back = false;		// steps the nodes' storages held back: some (else none)
+	int evicted = 0;		// times the nodes went from a request to one before it (-1: not predicted)
 };
 
 int suite(const SimulateOptions &base)
@@ -82,12 +79,10 @@ int suite(const SimulateOptions &base)
 		// KV cache go for it
 		{ "b8 a node of shard 4 started again: it replays its log",
 		  { "--fault", "restart:13@10-11" }, 0,
-		  "no move: node 13 replays the steps its log holds; no other node's KV cache goes back", nullptr, false, -1, 0,
-		  5, 0 },
+		  "no move: node 13 replays the steps its log holds; no other node's KV cache goes back", nullptr, false, 0,
 		  5, 0 },
 		// ... its shard's only node: every other node waits for it
 		{ "b9 the only node of shard 4 started again: it replays its log",
-		  "no move: node 4 replays the steps its log holds while the others wait for it", nullptr, false, -1, 0, 5, 0 },
 		  { "--fault", "kill:13@5", "--fault", "restart:4@10-11" }, 0,
 		  "no move: node 4 replays the steps its log holds while the others wait for it", nullptr, false, 0, 5, 0 },
 		// A node fills its log of its stage's nodes. Two stages of two shards, a node a shard and two more: node 3, shard
@@ -98,15 +93,11 @@ int suite(const SimulateOptions &base)
 		{ "b10 a shard's only node killed, a node of another stage goes to it: it fills its log of its stage's other shard",
 		  { "--stages", "2", "--P", "2", "--replication", "1", "--spares", "2", "--store", "2", "--n-gen", "40",
 		    "--set", "verify=1", "--fault", "kill:3@8" },
-		  1, 1, 0, "one move: node 4 replays the steps node 2's log holds; no KV cache goes back but its own of shard 0", nullptr,
-		  false, -1, 0, 5, 1 },
 		  1, "one move: node 4 replays the steps node 2's log holds; no KV cache goes back but its own of shard 0", nullptr,
 		  false, 0, 5, 1 },
 		// ... and a node back late: node 13 is off from 10 s to 20 s, and its log ends ten seconds of steps before those of
 		// its stage's nodes. It replays its own log and fills the rest of theirs meanwhile
 		{ "b11 a node of shard 4 started again late: it fills its log of its stage's nodes",
-		  "no move: node 13 replays its own log and what it filled of the others'; no other node's KV cache goes back", nullptr,
-		  false, -1, 0, 12, 0 },
 		  { "--fault", "restart:13@10-20" }, 0,
 		  "no move: node 13 replays its own log and what it filled of the others'; no other node's KV cache goes back", nullptr,
 		  false, 0, 12, 0 },
@@ -115,7 +106,7 @@ int suite(const SimulateOptions &base)
 		// the budget counts (Node::held_most), and the steps go as fast as the storages write
 		{ "b12 a prompt of 64 chunks, storages slower than the steps: the steps wait for them",
 		  { "--prompt", "512", "--n-gen", "8", "--storage-mbs", "0.5", "--set", "verify=1", "--seconds", "600" }, 0,
-		  "done, no move; no node holds more than two steps' values its storage has not written", nullptr, false, -1, 0, -1, -1,
+		  "done, no move; no node holds more than two steps' values its storage has not written", nullptr, false, 0, -1, -1,
 		  -1, true },
 		{ "c  both nodes of a shard killed", { "--fault", "kill:4@10", "--fault", "kill:13@10" }, 1,
 		  "one move onto shard 4 (a node that stores it: 3, 12, 5 or 14), of shard 4's stage: it replays that stage's log in its "
@@ -186,24 +177,28 @@ int suite(const SimulateOptions &base)
 		  "no move" },
 		// ---- requests one after another (--every S: each starts S seconds after the one before, done or not)
 		{ "u1 three requests at once, no fault", { "--requests", "3", "--every", "0" }, 0,
-		  "all done, one after another: each admitted once the one before it is done" },
+		  "all done, one after another, in the order of their numbers; a node may begin with one before it hears of the first",
+		  nullptr, false, 0, -1, -1, -1, false, -1 },
 		{ "u3 two at once, a node of shard 4 killed", { "--requests", "2", "--every", "0", "--fault", "kill:4@10" }, 0,
-		  "nothing moved: node 13 goes on with the first, and with the second" },
+		  "nothing moved: node 13 goes on with the first, and with the second", nullptr, false, 0, -1, -1, -1, false, -1 },
 		{ "u4 two at once, both nodes of a shard killed",
 		  { "--requests", "2", "--every", "0", "--fault", "kill:4@10", "--fault", "kill:13@10" }, 1,
-		  "one move onto shard 4, which serves the second request too" },
-		  "no move: a node takes the role over and admits the second (or two do, and one steps down for the other)" },
-		// node 21, stopped from 10 to 20 s, still takes itself as the coordinator as it runs again, and so does node 20: both
-		// may admit the second request, which comes at 20 s; of one epoch it is one admission
-		  "both done, the other coordinator steps down", nullptr, false, -2 },
-		// the second request waits; the first one's requester is not heard from 10 s on, taken as absent a timeout
-		// after it is asked, and its lane given to the second. Heard again at 60 s, it finds another in its lane, and waits
-		{ "u8 a requester cut off for 50 s, another waiting for its lane",
+		  "one move onto shard 4, which serves the second request too", nullptr, false, 0, -1, -1, -1, false, -1 },
+		// the first request's requester is not heard from 10 s on: nothing goes by it. The first is computed to its last token,
+		// then the second; its requester takes the tokens as it is heard again at 60 s
+		{ "u8 a requester cut off for 50 s, another request queued behind its own",
 		  { "--requests", "2", "--every", "5", "--fault", "cut:r0@10-60" }, 0,
-		  "the second request into the first one's lane; then the first again, with the tokens it had: three admissions", nullptr, false, 3 },
-		// node 4 is cut off in the first request, and heard again in the third: what it kept of the first goes as it is told of
+		  "both done, the first computed first: no node leaves it for the second" },
+		// Cut in halves before the requests come, each half with every shard and one of the two requesters: each
+		// request is number 1, and its half computes it. Healed at 20 s, the queue is the same to all: the first requester's,
+		// then the second. The half that computed the second goes to the first, whose logs the other half has, and all go
+		// back to the second once the first is over, by their logs
+		{ "u10 two requests, each come to one half of the nodes while they are cut in halves",
 		  { "--requests", "2", "--every", "0", "--fault", "cut:1,3,5,7,9,11,13,15,17,19,21,r1@0.5-20" }, 0,
+		  "both done; the odd half puts the second request off for the first", nullptr, false, 0, -1, -1, -1, false, 1 },
+		// ... and the half with the first request has every token of it by the time the cut heals, its requester stopped: the
 		// other half, in the midst of the second, takes the tokens and goes on with what it computes
+		{ "u11 one half done with a request nobody takes, the other in the midst of the next",
 		  { "--requests", "2", "--every", "18", "--n-gen", "16", "--fault", "cut:1,3,5,7,9,11,13,15,17,19,21,r1@0.5-32", "--fault", "stop:r0@8-60" }, 0,
 		  "both done; no node leaves the second request", nullptr, false, 60 },
 		// Two requesters take their numbers at once: each takes number 1, and the queue has requester 22's first. Those
@@ -213,31 +208,30 @@ int suite(const SimulateOptions &base)
 		  { "--requests", "2", "--every", "0", "--n-gen", "20" }, 0,
 		  "both done; the nodes that began the second go to the first (one switch, of seven nodes), then back", nullptr, false, 0, -1, -1, -1,
 		  false, 1 },
+		// node 4 is cut off in the first request, and heard again in the third: what it kept of the first goes as it hears of
 		// the third
-		{ "u9 a node cut off while its lane goes to the next request but one",
+		{ "u9 a node cut off until the next request but one",
 		  { "--requests", "3", "--fault", "cut:4@40-125" }, 0, "all done, nothing left on node 4" },
-		// the first request's requester goes away in its midst, for good: taken as absent, its lane goes to the second, and
-		// what the nodes kept of the first goes as they are told of the second (Oracle::let_go)
-		{ "v1 a requester gone, another waiting for its lane",
+		// the first request's requester goes away in its midst, for good: nobody can tell the nodes so, and they compute it to
+		// its last token, then the second
+		{ "v1 a requester gone, another request queued behind its own",
 		  { "--requests", "2", "--every", "5", "--fault", "kill:r0@10" }, 0,
-		  "the second request into the first one's lane, and done; nothing left of the first", nullptr, false, 2 },
-		// ... stopped for longer than a timeout, it finds another in its lane as it runs again, and waits
-		{ "v2 a requester stopped for 10 s, another waiting for its lane",
+		  "the first request computed to its end, then the second" },
+		// ... stopped for longer than a timeout, it finds the tokens made meanwhile as it runs again
+		{ "v2 a requester stopped for 10 s, another request queued behind its own",
 		  { "--requests", "2", "--every", "5", "--fault", "stop:r0@10-20" }, 0,
-		  "both done: the first admitted again with the tokens it had, three admissions", nullptr, false, 3 },
+		  "both done, the first computed first" },
 		// ... the only one, stopped until every token is made, and every process started again meanwhile: each node has the
 		// request and every token in its storage, and gives them. None is made again: the requester has them all as soon as
 		// it runs
 		{ "v3 the requester stopped while the rest is computed, then every process started again",
 		  { "--n-gen", "16", "--fault", "stop:r0@6-50", "--fault", "restart:0-21@30-31", "--seconds", "53" }, 0,
-		  "done at once as the requester runs again at 50 s", nullptr, false, -1, 30 },
+		  "done at once as the requester runs again at 50 s", nullptr, false, 30 },
 		// ... stopped while a shard is lost: the nodes wait for it in nothing. They find the shard lost, send
 		// a node there and make every token, to the last; it takes them as it runs again
 		{ "v4 the requester stopped while a shard is lost and the rest computed",
 		  { "--n-gen", "16", "--fault", "stop:r0@6-50", "--fault", "kill:4,13@8" }, 1,
-		  "one move, and the last token made before the requester runs again at 50 s", nullptr, false, -1, 50 },
-		// ... done: it says so until the coordinator says that every node knows. This one is gone 0.1 s after it heard, before
-		// it told a node: the requester tells the next, and nothing is left of the request (Oracle::let_go). (The role is
+		  "one move, and the last token made before the requester runs again at 50 s", nullptr, false, 50 },
 		// A storage wiped holds nothing: no log, no shard's weights, no tables. Its node says so of it (Self::storage)
 		// and pulls its shard's weights again of a node whose storage holds them, then the tables the layout has it
 		// hold. Node 4, back at 12 s, pulls shard 4 while node 13 goes on
@@ -287,7 +281,7 @@ int suite(const SimulateOptions &base)
 		{ "w9 a read of a log fails: the storage emptied, the process started again",
 		  { "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--fault", "restart:3@8-12", "--fault", "unread:1@8" },
 		  0, "node 1 comes back with an empty storage and pulls shard 1, node 3 goes on",
-		  nullptr, false, -1, 0, -1, -1, 1 },
+		  nullptr, false, 0, -1, -1, 1 },
 	};
 	// The real number of shards, 5% of datagrams lost, a hundred shards down to one node and shard 5 lost: a
 	// node goes to it; 8 steps
@@ -346,8 +340,8 @@ int suite(const SimulateOptions &base)
 			miss += std::format(" moves {} (predicted {})", r.moves, s.moves);
 		if ((r.rows_remote > 0) != s.rows_remote)
 			miss += std::format(" rows from another node in {} steps", r.rows_remote);
-		if (const uint64_t want = s.admissions >= 0 ? (uint64_t)s.admissions : (uint64_t)o.requests; s.admissions != -2 && r.admissions != want)
-			miss += std::format(" admissions {} (predicted {})", r.admissions, want);
+		if (s.evicted >= 0 && r.evicted != (uint64_t)s.evicted)
+			miss += std::format(" went from a request to one before it {} times (predicted {})", r.evicted, s.evicted);
 		if (s.made_by > 0 && !(r.made > 0 && r.made < s.made_by))
 			miss += std::format(" the last token made at {:.1f} s (predicted before {:.1f})", r.made, s.made_by);
 		if (s.replayed >= 0 && r.replayed < (uint64_t)s.replayed)

@@ -8,24 +8,16 @@ from pathlib import Path
 import playback
 from playback import from_run, protocol_lines
 
-COUNTS = ("   {t:.3f} node {n}: counts protocol admissions={a} moves={m} take_overs={o} datagrams_in=5\n")
 COUNTS = ("   {t:.3f} node {n}: counts protocol moves={m} datagrams_in=5\n")
 LOGS = {    # node 3 is killed; node 1 is started again and counts from nothing; node 2 goes to node 3's shard
-    0: "   0.008 node 0: ready on shard 0\n" + COUNTS.format(t=10, n=0, a=0, m=0, o=0) +
-       COUNTS.format(t=31, n=0, a=0, m=0, o=0),
     0: "   0.008 node 0: ready on shard 0\n" + COUNTS.format(t=10, n=0, m=0) +
        COUNTS.format(t=31, n=0, m=0),
     1: "   0.005 node 1: ready on shard 1\n" +
-       COUNTS.format(t=5, n=1, a=0, m=3, o=0) +
-       "   12.500 node 1: ready on shard 1\n" + COUNTS.format(t=31, n=1, a=0, m=0, o=0),
        COUNTS.format(t=5, n=1, m=3) +
        "   12.500 node 1: ready on shard 1\n" + COUNTS.format(t=31, n=1, m=0),
     2: "   0.019 node 2: ready on shard 0\n   14.157 node 2: assigned shard 1 (was 0)\n   20.500 node 2: ready on "
-       "shard 1\nrepack: a line of llama.cpp's\n" + COUNTS.format(t=31, n=2, a=0, m=1, o=0),
        "shard 1\nrepack: a line of llama.cpp's\n" + COUNTS.format(t=31, n=2, m=1),
     3: "   0.020 node 3: ready on shard 1\n",
-    4: "   1.135 node 4: takes the coordinator's role over\n   2.091 node 4: request 5/1 into lane 0 (epoch 1)\n"
-       COUNTS.format(t=31, n=4, a=1, m=0, o=1),
     4: "   22.000 node 4: something else, 12 of it\n" +
        COUNTS.format(t=31, n=4, m=0),
 }
@@ -53,7 +45,6 @@ class FromRun(unittest.TestCase):
 
     def test_its_events_in_the_order_of_their_times(self):
         self.assertEqual([e["e"] for e in self.events], ["ready"] * 4 + [
-            "coordinator", "request", "admitted", "token", "off", "off", "on", "ready", "assigned", "ready",
             "request", "token", "off", "off", "on", "ready", "assigned", "ready",
             "token", "done", "end"])
         self.assertTrue(all(a["t"] <= b["t"] for a, b in zip(self.events, self.events[1:], strict=False)))

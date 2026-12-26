@@ -38,7 +38,7 @@ struct Entry {
 	Stamp stamp;		// ... its own stamp in that datagram
 	Stamp theirs;		// its latest stamp heard: echoed back to it
 	Self self;
-	Section said;		// of its lane; a requester's: of its request
+	Section said;		// of its lane: the request it computes; a requester's: its request
 	uint64_t turns_at = 0;	// when what is believed of it is next looked at for time alone (Evidence::turned; 0: not)
 };
 
@@ -49,7 +49,7 @@ struct Change {
 	bool stands = false;	// what it says of itself is later than what stood, and has an echo
 	bool self = false;	// ... and is other than what was believed of it: its shard, what it loaded, what its storage
 				// holds
-	bool lane = false;	// what it says of its lane, told or record, is other than was believed
+	bool lane = false;	// what it says of its lane, the request or its record, is other than was believed
 	bool answers = false;	// whether it answers (fresh, and not quiet) is other than it was
 	bool life = false;	// it is in a later life: nothing left with it waits there
 	explicit operator bool() const { return stands; }
@@ -266,12 +266,15 @@ public:
 	const Entry *fresh_entry(int32_t x, uint64_t now) const { return fresh(x, now) ? &seen.at(x) : nullptr; }
 	// ... and it answers: one a value is asked of by what it said
 	const Entry *answering_entry(int32_t x, uint64_t now) const { return fresh(x, now) && !quiet(x, now) ? &seen.at(x) : nullptr; }
-	// node x's record of request r (at_start: what it said is of another, so it is not told of this one yet; none: it said
-	// nothing fresh)
+	// it was heard, believed or not, and no ask of it goes unanswered so long that it is quiet: one that said it has what
+	// is lacked is asked for it
+	bool to_ask(int32_t x, uint64_t now) const { return heard_of(x) && !quiet(x, now); }
+	// node x's record of request r (at_start: it computes another, or none, and this one, if it comes to, from its start;
+	// none: it said nothing fresh)
 	const LaneRecord *fresh_record(int32_t x, const RequestId &r, uint64_t now) const
 	{
 		const Entry *e = fresh_entry(x, now);
-		return !e ? nullptr : e->said.told.request() == r ? &e->said.rec : &at_start;
+		return !e ? nullptr : e->said.request == r ? &e->said.rec : &at_start;
 	}
 	// the life node x was last heard in: what it said or gave in one before says nothing of what it has in this one
 	Life life_heard(int32_t x) const
@@ -290,16 +293,6 @@ public:
 	{
 		auto it = seen.find(x);
 		return it != seen.end() && answers(it->second, it->second.echo, it->second.stamp, 0) ? &it->second : nullptr;
-	}
-	// every node but `but` is absent, or fresh: asked, each has given its answer
-	bool settled_on(int32_t but, uint64_t now) const
-	{
-		return all_nodes(but, now, [](const Entry &) { return true; });
-	}
-	// ... and none, by what it said of its lane, still computes request r: each was told that it is done, or of a later one
-	bool settled_over(const RequestId &r, int32_t but, uint64_t now) const
-	{
-		return all_nodes(but, now, [&](const Entry &e) { return !(e.said.told.live() && e.said.told.request() == r); });
 	}
 
 	// An echo of another process's stamp, of this one's incarnation or a later one: its storage was wiped (it gave the
@@ -338,16 +331,17 @@ public:
 			turns_next(x, e);
 		}
 	}
-	// The requesters taken as absent are known no more, but those keep(x) says to: all that is kept of one goes, its
-	// place among those asked and not answered with its entry (the one place an entry goes)
-	template <class Keep> void forget_absent_requesters(uint64_t now, Keep keep)
+	// The requesters taken as absent are known no more: all that is kept of one goes, its place among those asked and not
+	// answered with its entry (the one place an entry goes). gone(x): x is
+	template <class Gone> void forget_absent_requesters(uint64_t now, Gone gone)
 	{
 		for (auto it = seen.lower_bound(nodes); it != seen.end();) {
 			const int32_t x = it->first;
 			judge_from(x, now);
-			if (absent(x, now) && !keep(x)) {
+			if (absent(x, now)) {
 				repeats.erase({ asked_again_at(x, it->second), x });
 				it = seen.erase(it);
+				gone(x);
 			} else
 				++it;
 		}
@@ -442,9 +436,8 @@ public:
 	}
 	// The nodes taken as absent by a silence the network's cut may have had a part in are as ones never asked: what they
 	// were judged by is void. connected_until: the network was not cut until then (refutes_absence); a node whose
-	// timeout had run out by then was silent that long while others answered, and stays absent. 0: nothing is known of
-	// when, and every one is void (a coordinator told what another decided: Node::hear_told). Them
-	std::vector<int32_t> forget_absences(uint64_t now, uint64_t connected_until = 0)
+	// timeout had run out by then was silent that long while others answered, and stays absent. Them
+	std::vector<int32_t> forget_absences(uint64_t now, uint64_t connected_until)
 	{
 		const uint64_t since = connected_until > timeout ? connected_until - timeout : 0;	// (asked from then on, and not answered)
 		std::set<int32_t> silent;
@@ -597,22 +590,6 @@ private:
 	uint64_t time_unanswered(const Entry &e, uint64_t now) const { return e.asked != 0 && now > e.asked ? now - e.asked : 0; }
 	// from its latest ask to the next: what an answer takes, twice as long after each, a timeout at most
 	uint64_t ask_interval(int32_t x, const Entry &e) const { return std::min(times.ask_again(link(x)) << std::min<uint32_t>(e.asks_since, 20), timeout); }
-	template <class Said> bool all_nodes(int32_t but, uint64_t now, Said said) const
-	{
-		auto it = seen.begin();		// in the endpoints' order, as x goes
-		for (int32_t x = 0; x < nodes; x++) {
-			while (it != seen.end() && it->first < x)
-				++it;
-			if (x == but)
-				continue;
-			if (it == seen.end() || it->first != x)
-				return false;	// not asked yet
-			const Entry &e = it->second;
-			if (within(e.echo, now) ? !said(e) : time_unanswered(e, now) <= timeout)
-				return false;
-		}
-		return true;
-	}
 };
 
 }	// namespace protocol

@@ -1,5 +1,5 @@
 // What a node sends. Every datagram that tells begins the same (head): who the node is, as it last said of itself; its
-// echo of the endpoint the datagram goes to; what it is told of its lane and its record; and its roster's digest, with
+// echo of the endpoint the datagram goes to; the request its lane computes and its record; and its roster's digest, with
 // the entries that endpoint is to be told
 // (Roster::tell), in the room left; and but for one that gives a piece, what it says of the requests (says). Sent, a datagram has the node's stamp, each later than the one
 // before, and one that asks is noted as asked (Evidence::asking). A piece of a value no step waits for goes
@@ -20,11 +20,11 @@ namespace protocol {
 
 class Sender {
 public:
-	// self: what the node says of itself, as of its last settle; told, rec: what its lane is told and its record, read as
-	// a header is made; now: its time, as each input brings it; datagrams_out, bytes_out: the node's counts of what it sent
-	Sender(int32_t id, uint32_t group, Evidence &ev, Roster &roster, Uplink &up, NodeNetwork &net, const Self &self, const Told &told, const LaneRecord &rec,
+	// self: what the node says of itself, as of its last settle; request, rec: the one its lane computes and its record,
+	// read as a header is made; now: its time, as each input brings it; datagrams_out, bytes_out: the node's counts of what it sent
+	Sender(int32_t id, uint32_t group, Evidence &ev, Roster &roster, Uplink &up, NodeNetwork &net, const Self &self, const RequestId &request, const LaneRecord &rec,
 	       const uint64_t &now, uint64_t &datagrams_out, uint64_t &bytes_out)
-		: id(id), group(group), ev(ev), roster(roster), up(up), net(net), self(self), told(told), rec(rec), now(now), datagrams_out(datagrams_out),
+		: id(id), group(group), ev(ev), roster(roster), up(up), net(net), self(self), request(request), rec(rec), now(now), datagrams_out(datagrams_out),
 		  bytes_out(bytes_out)
 	{
 	}
@@ -46,7 +46,7 @@ private:
 	Uplink &up;
 	NodeNetwork &net;
 	const Self &self;
-	const Told &told;
+	const RequestId &request;
 	const LaneRecord &rec;
 	const uint64_t &now;
 	uint64_t &datagrams_out, &bytes_out;

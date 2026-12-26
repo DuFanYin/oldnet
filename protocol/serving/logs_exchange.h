@@ -76,8 +76,9 @@ struct LogsExchange final : Owner {
 
 	// What the headers lack: the request itself, then its tokens, one after another from the first, of the node heard last
 	// that says it has them, while it answers; so many at once, as one datagram asks for; but what the lane's run asks for
-	// (lane; none: there is none). heard: what node x says of a request. Each time it speaks: whoever was heard last may be
-	// gone, and another says what it said before
+	// (lane; none: there is none). heard: what endpoint x says of a request, a node or
+	// the request's requester. Each time it speaks: whoever was heard last may be gone, and another says what it said
+	// before
 	static constexpr int names_at_once = 32;
 	const Fetch *lane = nullptr;
 	void heard(int32_t x, const RequestSaid &s)
@@ -91,7 +92,7 @@ struct LogsExchange final : Owner {
 
 private:
 	struct More {
-		int32_t x = -1;		// the node that says so
+		int32_t x = -1;		// who says so
 		RequestSaid said;
 	};
 	std::map<int32_t, More> more;	// by requester: who has what its header lacks

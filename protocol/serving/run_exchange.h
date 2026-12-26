@@ -27,7 +27,7 @@ struct RunExchange final : Owner {
 	const Peers &peers;
 	const Self &self;
 
-	Reading reading() const override { return Reading{ &lane.told }; }
+	Reading reading() const override { return Reading{ &lane.request }; }
 	uint64_t held_bytes() const override { return lane.run->values.bytes() + in.held_bytes(); }
 	// (... or it reads it of its log; the request itself and a token: its header has it)
 	bool holds(const Name &n) const override { return lane.held(n) != nullptr || lane.of_log(n) || lane.host.headers.holds(n); }
@@ -71,13 +71,13 @@ struct RunExchange final : Owner {
 			said_made[(size_t)g] = step;
 	}
 	// a piece of one of its request's values it does not hold
-	bool takes(const Name &n) const override { return n.request && lane.run && lane.told.request() == n.request && !lane.held(n) && !lane.host.headers.holds(n); }
+	bool takes(const Name &n) const override { return n.request && lane.run && lane.request == n.request && !lane.held(n) && !lane.host.headers.holds(n); }
 	void put(const Name &n, std::vector<char> &&bytes) override { lane.put(n, std::move(bytes)); }
 	struct Key {
 		bool request = false;		// it has the request
 		int32_t said = -1;		// ... or not yet: the node it asks for it (request_said)
 		int32_t shard = -1, loaded = -1;
-		Told told;
+		RequestId of;			// the lane's
 		int32_t cache = NONE, step = NONE;	// its KV cache; the step it computes (NONE: none)
 		int waiting = -1;			// ... the all-reduce that step waits at (-1: none)
 		bool summed = false;			// ... it has the sums of its own stage's all-reduces (Lane::summed)

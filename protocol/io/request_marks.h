@@ -13,19 +13,16 @@
 namespace protocol {
 
 struct RequestMark {
-	RequestId request;	// (none: a mark of top alone)
-	uint32_t epoch = 0;	// its admission's
-	bool ended = false;	// it ended, and its requester's before it
-	uint32_t top = 0;	// the greatest epoch the node had seen, of any admission, as this was put
-	int32_t first = 0, n_gen = 0;	// (not ended) the step that gives its first token, and how many it is to have
+	RequestId request;		// its requester's latest: those before it ended
+	int32_t first = 0, n_gen = 0;	// the step that gives its first token, and how many it is to have (0: the request itself is not here)
 	bool operator==(const RequestMark &) const = default;
 };
 
-inline constexpr size_t request_mark_bytes = 32;	// one, in the storage
+inline constexpr size_t request_mark_bytes = 20;	// one, in the storage
 
 // The marks in a storage: of each requester the last put is the one that counts. The file they are in is written again
 // with those alone once it holds twice as many lines as requesters (fewest at least): it is as long as the requesters
-// are many, however many requests come. The last mark put has the greatest top, so none is lost with a line let go of
+// are many, however many requests come
 class RequestMarks {
 public:
 	static constexpr size_t fewest = 64;
@@ -52,7 +49,7 @@ public:
 	size_t lines() const { return lines_; }
 
 private:
-	std::map<int32_t, RequestMark> last_;	// by requester (-1: of top alone)
+	std::map<int32_t, RequestMark> last_;	// by requester
 	size_t lines_ = 0;			// of the file
 };
 

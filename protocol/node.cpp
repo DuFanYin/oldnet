@@ -1,9 +1,7 @@
 // A node's process: its loop (what comes in is joined, replaced or put; then what it can do now, one action at a time),
-// the node while it holds it: its polls go out as datagrams, what it decides is joined into what the lane is
-// told, and a request it admits has a run. And where the owners of values (its weights, the lane's run, the request
-// a coordinator takes in) meet the exchange (protocol/exchange/): it asks owner by owner, and a piece or an ask that
 // what it hears and says, what moves it to another shard, and where a
 // request's run in its lane begins and ends. And where the owners of values (its weights, its logs and
+// headers, the lane's run) meet the exchange (protocol/exchange/): it asks owner by owner, and a piece or an ask that
 // comes goes to the owner it is of.
 #include <algorithm>
 #include <array>
@@ -16,8 +14,8 @@ namespace protocol {
 
 Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
 	: layout(l), terms(terms_of(s, m)), switches(switches_of(s)), times(timing_of(s, l.P, terms)), group(group_identity(l, terms, times)), verify(s.verify != 0), id(id), net(n), cmp(c), store(st), graph(l, terms),
-	  peers(id, l, terms, times, graph, lane_.told), up(times, terms.link, switches.parity, terms.range_bytes),
-	  sender(id, group, peers.ev, peers.roster, up, net, self_, lane_.told, lane_.rec, now, counts_.datagrams_out, counts_.bytes_out), res(l, terms, id), headers(logs, st, terms.n_ctx),
+	  peers(id, l, terms, times, graph, lane_.request), up(times, terms.link, switches.parity, terms.range_bytes),
+	  sender(id, group, peers.ev, peers.roster, up, net, self_, lane_.request, lane_.rec, now, counts_.datagrams_out, counts_.bytes_out), res(l, terms, id), headers(logs, st, terms.n_ctx),
 	  weights(res, graph, terms, times, store), logs_exchange(logs, headers, graph, terms, times, store),
 	  host_{ id, layout, terms, switches, times, verify, graph, res, cmp, store, net, run_counter, version_counter, counts_.steps_held_back, logs, headers }, lane_(host_)
 {
@@ -35,9 +33,7 @@ void Node::start(uint64_t t, Life life, const std::set<int> &stored, const std::
 	headers.found(store.marks_held(), held);
 	res.shard = layout.home(id);
 	period_at = meet_at = t;
-	if (const std::vector<Admission> queued = headers.queued(); !queued.empty())	// it goes on where its storage is
-		tell(Told{ queued.back() });
-	settle();
+	settle();	// (it goes on where its storage is)
 }
 
 // ---- what comes in
@@ -106,10 +102,8 @@ void Node::input(uint64_t t, Stored &&in)
 	case Stored::What::log_written:
 		if (Log *l = logs.find(in.log))
 			l->wrote(in.value);
-		else if (headers.wrote(in.log, in.value)) {	// its last token: nothing of the request is to be computed
-			tell(lane_.told);
+		else if (headers.wrote(in.log, in.value))	// its last token: nothing of the request is to be computed
 			settle();
-		}
 		break;
 	case Stored::What::mark_written:
 		headers.wrote(in.mark);
@@ -170,18 +164,17 @@ void Node::message(int from, std::vector<char> &&bytes)
 
 void Node::tick()
 {
-	// a poll period's work: what walks the nodes heard, the coordinator's decisions among it (a node's work for a datagram
-	// or a tick is the same at any number of nodes)
+	// a poll period's work: what walks the nodes heard (a node's work for a datagram or a tick is the same at any number of
+	// nodes)
 	if (now - period_at >= times.poll) {
 		period_at = now;
 		up.forget(now, peers.ev.timeout);
-		news_ = headers.news();
 		peers.period(now);
-		if (coordinator_)
-			decide();
-		else
 	}
-		coordinator_->polls_due(now, [&](int32_t x) { coordinator_->poll(sender, x, now); });
+	if (news_ < 0 || now - news_at_ >= times.poll) {
+		news_ = headers.news();
+		news_at_ = now;
+	}
 	const bool period = now - meet_at >= times.meet;
 	if (period) {
 		meet_at = now;
@@ -251,17 +244,27 @@ bool Node::hear(Datagram &&d)
 	const bool node = layout.is_node(d.from);
 	if (d.from == id || (!node && !layout.is_requester(d.from)))
 		return false;
-	if (node) {
-		headers.hear(d.requests, d.top);
-		hear_told(d.section.told);
-	} else
-		hear_requester(d.section.told);
+	// what it says of the requests, before what else it says is taken: what the lane computes may be other by it. (A
+	// requester speaks of its own alone)
+	if (!node)
+		std::erase_if(d.requests, [&](const RequestSaid &s) { return s.request.requester != d.from; });
+	heard_node_ = heard_node_ || node;
+	headers.hear(d.from, d.requests, d.next);
+	choose(node ? d.from : -1);	// (it is there, though what it says of itself is taken after)
 	// what it says of itself and of its lane, and what it tells of the roster (Peers::hear)
+	const auto computes = [&] {
+		const auto e = peers.ev.seen.find(d.from);
+		return node && e != peers.ev.seen.end() ? e->second.said.request : RequestId{};
+	};
+	const RequestId computed = computes();
 	bool back = false;
 	peers.hear(d, now, back);
-	if (node)
-		for (const RequestSaid &s : d.requests)
-			logs_exchange.heard(d.from, s);
+	if (computed && computes() != computed) {	// it goes on with another: the asks it left here for that one's steps go
+		const Giving g = giving();
+		owners([&](Owner &o) { g.let_go(o, d.from, computed); });
+	}
+	for (const RequestSaid &s : d.requests)
+		logs_exchange.heard(d.from, s);
 	// another keeps an entry of this node of a life not earlier than its own: its storage was wiped, as by such an echo
 	// (message)
 	if (const std::optional<Life> &other = peers.roster.other_life(); other && peers.ev.outlived(*other))
@@ -285,40 +288,10 @@ bool Node::hear(Datagram &&d)
 	return back;
 }
 
-// what it heard of its request's admission; which request it is at, so that those before it ended; and what it has and
-// whether it has all, if its request is in the lane
-void Node::hear_requester(const Told &t)
-{
-	headers.hear_requester(t.request(), t.done);
-	if (t.admission.epoch != 0)
-		hear_told(t);
-	tell(lane_.told.request() == t.request() ? Told{ lane_.told.admission, t.done, t.collected } : lane_.told);
-}
-
-// What another says its lane is told, joined. A coordinator told what a coordinator decides, and it did not decide it:
-// another holds the role too, or held it since, and decided it by nodes this one may take as absent (a cut healed, and
-// what is told came across it before they were heard). Each of them is as one never asked: it asks it at once, and what
-// it decides waits for its answer, or a timeout again (Evidence::settled_on)
-void Node::hear_told(const Told &t)
-{
-	const Told before = lane_.told;
-	tell(t);
-	if (coordinator_ && Coordinator::decided_by_another(before, lane_.told))
-		for (int32_t x : peers.forget_absences(now))
-			coordinator_->poll_now.insert(x);
-}
-
 void Node::ask_about_itself(int32_t x)
 {
 	if (x == id || (!layout.is_node(x) && !peers.ev.heard_of(x)))	// (a requester's address comes with what it sends)
 		return;
-	if (coordinator_) {
-		coordinator_->poll(sender, x, now);
-		return;
-	}
-	Datagram d = sender.head(x, datagram_bytes);
-	d.asking = true;
-	sender.send(x, std::move(d));
 	Datagram d = sender.head(x, datagram_bytes);
 	d.asking = true;
 	sender.send(x, std::move(d));
@@ -336,10 +309,10 @@ Self Node::make_self() const
 }
 
 // The requests it speaks of to x, each once, as its storage has them (Headers::said). One in its turn: the one that is
-// new this poll period; else, to each node, the next after the one it spoke of to it last, which goes round them all. The
-// one it computes. And the one x computes: if it is this one too, or x computes none, the one x spoke of in its turn last.
-// So who speaks of a request hears what became of it, whoever that is; and what a node says takes no more bytes for more
-// requesters. To a requester, of its own
+// new, a poll period long; else, to each node, the next after the one it spoke of to it last, which goes round them all.
+// The one it computes. And the one x computes: if it is this one too, or x computes none, the one x spoke of in its turn
+// last. So who speaks of a request hears what became of it, whoever that is; and what a node says takes no more bytes for
+// more requesters. To a requester, of its own
 void Node::speak_of(int32_t to, Datagram &d)
 {
 	const auto say = [&](int32_t requester) {
@@ -348,13 +321,13 @@ void Node::speak_of(int32_t to, Datagram &d)
 		d.requests.push_back(headers.said(requester));
 		return true;
 	};
-	d.top = headers.said_top();
 	if (!layout.is_node(to)) {
 		say(to);
+		d.next = heard_node_ ? headers.next() : 0;
 		return;
 	}
-	const auto computes = [](const Told &t) { return t.live() ? t.request().requester : -1; };
-	const int32_t mine = computes(lane_.told);
+	d.next = headers.next();
+	const int32_t mine = lane_.request.requester;	// (-1: it computes none)
 	const auto of = peers.ev.seen.find(to);
 	int32_t turn = news_;
 	if (turn < 0 || turn == mine) {
@@ -367,7 +340,7 @@ void Node::speak_of(int32_t to, Datagram &d)
 	}
 	say(turn);
 	say(mine);
-	if (of != peers.ev.seen.end() && !say(computes(of->second.said.told)))
+	if (of != peers.ev.seen.end() && !say(of->second.said.request.requester))
 		say(of->second.turn);
 }
 
@@ -439,7 +412,7 @@ void Node::answer(const Datagram &d)
 		tell_ago(d.from);
 	else if (d.asking) {
 		const size_t room = said.empty() ? 0 : 1 + answer_bytes * said.size();	// (fewer than the bytes the asks took)
-		Datagram back = coordinator_ ? coordinator_->tells(sender, d.from, now, datagram_bytes - room) : sender.head(d.from, datagram_bytes - room);
+		Datagram back = sender.head(d.from, datagram_bytes - room);
 		while (!said.empty() && header_size(back) + 1 + answer_bytes * said.size() > datagram_bytes)	// (what it says of itself is larger than that)
 			said.pop_back();
 		back.answers = std::move(said);
@@ -455,7 +428,7 @@ Owner *Node::asked_of(const Name &n, Class of_class)
 {
 	if (!n.request)
 		return in_storage(n) ? &weights : nullptr;
-	RunExchange *of = exchange_ && lane_.told.request() == n.request ? &*exchange_ : nullptr;
+	RunExchange *of = exchange_ && lane_.request == n.request ? &*exchange_ : nullptr;
 	if ((!of || !of->to_give(n, of_class)) && (logs_exchange.holds(n) || logs_exchange.stores(n)))
 		return &logs_exchange;
 	return of;
@@ -502,12 +475,6 @@ void Node::settle()
 	list_itself();
 	self_ = make_self();
 	lane_.rec = lane_.record();
-	if (coordinator_) {			// what it just decided, told at once
-		const std::set<int32_t> now_ = std::move(coordinator_->poll_now);
-		coordinator_->poll_now.clear();
-		for (int32_t x : now_)
-			coordinator_->poll(sender, x, now);
-	}
 	const Giving g = giving();
 	if (exchange_)
 		tell_no_more(g.kept(*exchange_, exchange_->take_held_changed()));
@@ -546,9 +513,8 @@ void Node::list_itself()
 
 bool Node::next()
 {
-		if (coordinator_->take_in(lane_.told, now))
-			return true;
-		coordinator_.emplace(id, layout, peers.ev, net, now);
+	if (choose())
+		return true;
 	if (res.to_load()) {				// its shard's weights, which its storage holds
 		drop_kv_cache();
 		res.load(cmp);
@@ -573,20 +539,26 @@ bool Node::next()
 	return false;
 }
 
-// The headers hear of the request, and the lane is told (Lane::tell); when its run ends or one begins, what the node asks
-// and gives of the run goes with it, and is made with it
-void Node::tell(const Told &t)
+// The request the lane computes is the first of those to compute, whatever it is at: another before it is taken up at
+// once, and it waits in the queue, its logs kept. With none to compute, the one it has stays until it is over: it lacks
+// tokens that a node there has. When its run ends or one begins, what the node asks and gives of the run goes with it, and
+// is made with it
+bool Node::choose(int32_t heard)
 {
-	const Headers::Said of{ t.request(), t.admission.epoch, t.done };
-	headers.hear({ &of, 1 }, t.admission.epoch);
-	if (!lane_.tell(t))
-		return;
+	std::optional<RequestId> r = headers.first([&](int32_t x) { return x == heard || !peers.ev.gone(x, now); });
+	if (!r && headers.unfinished(lane_.request))
+		r = lane_.request;
+	if (!lane_.tell(r))
+		return false;
+	if (r)
+		net.log(std::format("node {}: computes request {}", id, r->str()));
 	if (exchange_)
 		giving().over(*exchange_);
 	if (lane_.run)
 		exchange_.emplace(lane_, peers, self_);	// (in place of the one of the run before)
 	else
 		exchange_.reset();
+	return true;
 }
 
 void Node::drop_kv_cache()
@@ -620,29 +592,6 @@ void Node::loaded(uint32_t epoch, bool ok)
 bool Node::spare() const
 {
 	return mates.said >= 0;
-}
-
-// ---- the coordinator's role, while it holds it
-
-// Its decisions, each poll period: whether the requester of the request in the lane is there; of the request that
-// waits (Admit); and which requests done every node knows of
-void Node::decide()
-{
-	if (peers.requester_due(now))
-		coordinator_->poll(sender, lane_.told.request().requester, now);
-	admit();
-	coordinator_->find_over(lane_.told, now);
-}
-
-// Admission (Coordinator::admit): the request it admits is told to the lane, where it has a run from then on
-void Node::admit()
-{
-	std::optional<Coordinator::Admitted> in = coordinator_->admit(lane_.told, now);
-	if (!in)
-		return;
-	tell(in->told);
-	headers.put(request_name(in->told.request()), std::move(in->request));
-	counts_.admissions++;
 }
 
 // ---- its lane
@@ -687,8 +636,6 @@ std::string Node::waits() const
 {
 	std::string s = std::format("node {}: shard {}{}", id, res.shard, res.loaded == res.shard ? "" : " (not loaded)");
 	s += weights.waits(now);
-	if (coordinator_ && coordinator_->intake)
-		s += coordinator_->intake->waits(now);
 	if (exchange_)
 		s += exchange_->waits(now);
 	return s;

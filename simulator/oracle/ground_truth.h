@@ -29,18 +29,16 @@ struct GroundTruth {
 	// one; NONE: it computes on no shard)
 	int32_t step(int x, uint32_t request) const;
 
-	// what the lane holds: of the admissions these nodes are told of, the greatest, done if one of them is told so (a
-	// node told of an earlier one, or not that it is done, has yet to hear)
-	struct Held {
-		uint32_t request = 0;	// (0: none)
-		bool done = false;
-	};
-	Held held(const std::vector<int> &nodes) const;
-	// one of these nodes has the request itself, in memory, or was told of it and has a log of it in its storage since:
-	// the nodes need no requester for it
+	// The request these nodes are to compute now (0: none): of those a storage of theirs has, no storage of theirs
+	// knowing a later one of the same requester and none having every token of them, the first in the order of their numbers
+	uint32_t first(const std::vector<int> &nodes) const;
+	// node x's storage says that the request ended; that it is still to be computed, or to be taken
+	bool ended(int x, uint32_t request) const;
+	bool open(int x, uint32_t request) const;
+	// the storage of one of these nodes has the request itself, or a log of it: the nodes need no requester for it
 	bool known(uint32_t request, const std::vector<int> &nodes) const;
 	// The last step of the request made, of what these nodes have of it: the farthest a KV cache of the last stage is
-	// after, or a token is of that a node has; with logs, the farthest step of a log of the last stage too, which is
+	// after, or a token is of that a storage has, written or being written; with logs, the farthest step of a log of the last stage too, which is
 	// what is left of the steps made once those KV caches are gone (EMPTY: none, the request known; NONE: not known)
 	int32_t made(uint32_t request, const std::vector<int> &nodes, bool logs) const;
 };

@@ -25,7 +25,6 @@ from playback.said import text_of
 NODES = re.compile(r"(\w+) nodes? ([\d,-]+)$")
 COUNTS = re.compile(r"^\s*([\d.]+) node \d+: counts protocol(.*)$", re.M)
 # a node's count of its own events -> the event, as a timeline names it
-COUNTED = {"moves": "assigned", "take_overs": "coordinator", "admissions": "admitted"}
 COUNTED = {"moves": "assigned"}
 
 

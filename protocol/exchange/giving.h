@@ -35,6 +35,9 @@ struct Giving {
 	Answer answer(Owner &o, const Ask &a, int32_t from, uint64_t echo) const;
 	void make_for(Owner &o, const Name &n, int32_t from, Class of) const;
 	void over(Owner &o) const;	// the owner is no more: the places on the link up of what its asks kept are for go with them
+	// Node `from` computes request r no more: what it asked for its steps and its logs of r goes, asked no more of whoever
+	// kept the ask. (Not the request itself and its tokens: its header may lack them still)
+	void let_go(Owner &o, int32_t from, const RequestId &r) const;
 	// The asks kept (Settings::asks_kept), looked at: held_changed, the names whose being held changed since the owner
 	// last settled. The askers of those dropped as what the owner makes no more: each is to be told so at once, by
 	// what the node says of itself

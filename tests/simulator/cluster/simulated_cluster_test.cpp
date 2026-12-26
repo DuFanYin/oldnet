@@ -77,10 +77,26 @@ TEST(requester_stopped)
 	sim->run_until(s_ns(11.9));
 	CHECK(q.tokens().out().size() == had && !sim->requester(22).held.empty());
 	sim->run_until(s_ns(16));	// (shorter than a timeout: its request goes on)
-	CHECK(sim->running(22) && sim->requester(22).held.empty() && q.tokens().out().size() > had + 1 && sim->counts().admissions == 1);
+	CHECK(sim->running(22) && sim->requester(22).held.empty() && q.tokens().out().size() > had + 1 && sim->moments.times(Decision::begin) == 1);
 }
 
-// One requester asks a second request once it has every token of the first: at the same endpoint, by its next number
+// A requester cut off with fewer nodes than it counts on (min(nodes_said, S): 9; 8 of 22 with it): those write its request,
+// and it is not taken as accepted for that. Once the cut heals, enough have written it, and it is done
+TEST(requester_accepted_by_as_many_as_it_counts_on)
+{
+	const std::unique_ptr<SimulatedCluster> sim = build(asked("cut:0-7,r0@0.5-20", false), 1);
+	const Requester &q = *sim->requester_of(1);
+	sim->run_until(s_ns(19));
+	int wrote = 0;
+	for (const SimulatedNode &n : sim->nodes)
+		wrote += n.machine.node->requests().said(q.request_id.requester) == RequestSaid{ q.request_id, 0 };
+	CHECK(q.request_id && wrote == 8 && !q.accepted() && q.tokens().out().empty(), std::format("{} wrote it", wrote));
+	sim->run_until(s_ns(80), [&] { return q.done(); });
+	CHECK(q.accepted() && q.done());
+}
+
+// One requester asks a second request once it has every token of the first: at the same endpoint, by a number past
+// those it said
 TEST(requester_asks_another)
 {
 	SimulateOptions o;
@@ -89,12 +105,13 @@ TEST(requester_asks_another)
 	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
 	const int x = sim->env.layout.N;
 	CHECK(sim->requesters.size() == 1 && sim->net.endpoints() == x + 1);
-	CHECK(sim->requester_of(1)->request_id == (RequestId{ x, 1 }) && sim->requester_of(2)->request_id == (RequestId{ x, 2 }));
-	CHECK(sim->env.request_no({ x, 2 }) == 2 && sim->env.request_no({ x, 3 }) == 0);
 	sim->run_until(s_ns(120), [&] { return sim->requester_of(2)->done(); });
+	// (having every token of the first it said number 2)
+	CHECK(sim->requester_of(1)->request_id == (RequestId{ x, 1 }) && sim->requester_of(2)->request_id == (RequestId{ x, 3 }));
+	CHECK(sim->env.request_no({ x, 3 }) == 2 && sim->env.request_no({ x, 2 }) == 0);
 	for (const uint32_t k : { 1u, 2u })
 		CHECK(sim->requester_of(k)->tokens().out() == sim->env.refs.at(k).tokens && !sim->given_up(k), std::format("request {}", k));
-	CHECK(sim->requester_of(2)->started() >= sim->requester_of(1)->tokens().came_at().back() + s_ns(o.stagger) && sim->counts().admissions == 2);
+	CHECK(sim->requester_of(2)->started() >= sim->requester_of(1)->tokens().came_at().back() + s_ns(o.stagger) && sim->moments.times(Decision::begin) == 2);
 }
 
 // ... or before: the first is given up. No token of it comes to anyone from then on, and what is sent goes to the
@@ -113,23 +130,21 @@ TEST(requester_gives_one_up_for_another)
 	CHECK(sim->requester_of(1)->tokens().out().size() <= had + 1);
 }
 
+// A requester gone for good in the midst of its request: nothing goes by it. The nodes compute the request to its last
+// token, keep it, and go on to the next one's; of the one nobody will say that it ended the oracle asks nothing
 TEST(requester_gone)
 {
 	const SimulateOptions o = asked("kill:r0@10", true);
 	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
-	uint64_t evicted = 0;
-	sim->moments.at(Decision::evict, true, 1, [&](const Moment &) { evicted = sim->env.queue.now; });
 	Oracle oracle(*sim, recovery_of(o, sim->env.layout, sim->env.set));
 	sim->watcher = &oracle;
-	for (double t = 10; !evicted && t < 30; t += 0.01)
-		sim->run_until(s_ns(t));
-	CHECK(!sim->alive(22) && sim->alive(23) && evicted > s_ns(14));
-	// the coordinator alone knows of it yet: the nodes still have the first request's KV caches, and that is said
-	const std::vector<std::string> kept = oracle.let_go();
-	CHECK(!kept.empty() && kept.front().find("request 1") != std::string::npos);
-	sim->run_until(s_ns(80));
-	CHECK(sim->requester_of(2)->done() && !sim->requester_of(1)->done() && sim->counts().admissions == 2);
+	sim->run_until(s_ns(100));
+	CHECK(!sim->alive(22) && sim->requester_of(2)->done() && !sim->requester_of(1)->done());
+	CHECK(sim->moments.times(Decision::begin) == 2 && sim->moments.times(Decision::evict) == 0);
 	CHECK(oracle.let_go().empty() && oracle.verify().problems.empty());
+	const RequestId first = sim->requester_of(1)->request_id;
+	for (const SimulatedNode &n : sim->nodes)
+		CHECK(n.machine.node->requests().computed(first) && !oracle.truth.known(2, { n.machine.id }), std::format("node {}", n.machine.id));
 }
 
 }	// namespace simulator

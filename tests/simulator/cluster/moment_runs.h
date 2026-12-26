@@ -44,12 +44,9 @@ struct Run {
 	bool off(int n) const { return sim->nodes[(size_t)n].machine.power == Power::off; }
 };
 
-// worlds in which each decision is made: a shard lost; the coordinator stopped, then going on; a
-// requester cut off while another waits for its lane
-inline const std::vector<std::string> shard_lost = { "--fault", "kill:4,13@10" };
 // worlds in which each decision is made: a shard lost; two requests, each come to one half of the nodes while they are
 // cut in halves
 inline const std::vector<std::string> shard_lost = { "--fault", "kill:4,13@10" };
-inline const std::vector<std::string> lane_wanted = { "--requests", "2", "--every", "5", "--fault", "cut:r0@10-60" };
+inline const std::vector<std::string> two_halves = { "--requests", "2", "--every", "0", "--fault", "cut:1,3,5,7,9,11,13,15,17,19,21,r1@0.5-10" };
 
 }	// namespace simulator

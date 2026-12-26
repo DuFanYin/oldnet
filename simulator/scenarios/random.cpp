@@ -32,7 +32,8 @@ enum class Cause {
 	none,
 	shard_back,		// every node of a shard started again, or gone: its KV caches lost
 	shard_gone,		// ... gone
-	requester_away,		// ... another waiting for the lane
+	requester_away,		// ... another request queued behind its own
+	halves_apart,		// a request come to each of two parts of the nodes, cut from each other: each computes its own
 };
 struct Aim {
 	const char *moment;
@@ -40,10 +41,10 @@ struct Aim {
 	Cause cause = Cause::none;
 };
 constexpr Aim aims[] = {
-	{ "before-admit", 2 },
-	{ "after-admit", 2 },
-	{ "before-admit", 2, Cause::requester_away },	// (the lane to be taken back: one waits for it, and who has it is away)
-	{ "after-evict", 1, Cause::requester_away },
+	{ "before-begin", 2 },
+	{ "after-begin", 2 },
+	{ "before-begin", 2, Cause::requester_away },
+	{ "after-evict", 2, Cause::halves_apart },
 	{ "after-replay", 3, Cause::shard_back },
 	{ "after-replay", 3, Cause::shard_gone },
 	{ "after-leave", 2, Cause::shard_gone },
@@ -76,7 +77,7 @@ struct FaultDraw {
 	{
 		const int k = pick(std::max(2, (int)(share * tokens())) + 1);
 		if (k == 0)
-			return { "before-admit", uni(0, 1) };
+			return { "before-begin", uni(0, 1) };
 		if (k <= tokens())
 			return { std::format("after-token#{}", k), uni(0, 1) };
 		return { std::format("after-done#{}", o.requests), uni(0, 8) };
@@ -164,6 +165,7 @@ struct FaultDraw {
 			[[fallthrough]];
 		case Cause::shard_gone: fault("kill:" + shard + "/feasible", at); break;
 		case Cause::requester_away: strike_requester("r0", anywhere(0.4), timeout); break;
+		case Cause::halves_apart: fault(std::format("cut:~{},r1", N / 2), { "before-begin", 0.001 }, uni(5, 25)); break;
 		}
 	}
 	void aimed(const Aim &a)
@@ -171,7 +173,7 @@ struct FaultDraw {
 		bring_about(a.cause);
 		const At at{ std::format("{}#{}", a.moment, 1 + pick(a.most)), octave(0.001, timeout) };
 		const std::string name = a.moment;
-		if ((name.ends_with("admit") || name.ends_with("evict") || name.ends_with("done")) && one_in(4)) {
+		if ((name.ends_with("begin") || name.ends_with("evict") || name.ends_with("done")) && one_in(4)) {
 			strike_requester(requester(), at);
 			return;
 		}
@@ -186,16 +188,16 @@ struct FaultDraw {
 		for (int i = 0; i < n; i++)
 			which.push_back(one_in(2) ? &aims[pick(std::size(aims))] : nullptr);
 		auto wants = [&](Cause c) { return std::any_of(which.begin(), which.end(), [&](const Aim *a) { return a && a->cause == c; }); };
-		// two requests in two seeds of five, one after the other, or the second while the first goes on, to wait for the
-		// lane; or, one after the other, of one requester
-		const bool two = one_in(2.5), at_once = one_in(2), one = one_in(3), waits = wants(Cause::requester_away);
+		// two requests in two seeds of five, one after the other, or the second while the first goes on, to queue behind it;
+		// of two requesters, or of one, which gives the first up for the second
+		const bool two = one_in(2.5), at_once = one_in(2), one = one_in(3), waits = wants(Cause::requester_away) || wants(Cause::halves_apart);
 		if (!o.given.count("requests") && (two || waits)) {
 			o.requests = 2;
 			if (!o.given.count("n-gen"))
 				o.n_gen = o.n_gen * 3 / 5;
 			if (const double every = uni(0, 15); !o.given.count("every") && (at_once || waits))
 				o.every = every;
-			o.one_requester = o.one_requester || (one && !at_once && !waits);
+			o.one_requester = o.one_requester || (one && !waits);
 		}
 		for (const Aim *a : which)
 			if (a)

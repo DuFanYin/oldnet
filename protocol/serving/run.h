@@ -1,7 +1,7 @@
 // A request's run on a node, in a lane: the values it holds, its KV cache and the step computed from it; the request
-// itself and its tokens are its header's (protocol/serving/headers.h). Nested by how long each lives: the lane, told of
-// one request at a time; the run, from when the lane is told of the request's admission until every token of it is in the
-// node's storage, or it is told the request is done, or of its next; the KV cache; the step. When an outer one changes
+// itself and its tokens are its header's (protocol/serving/headers.h). Nested by how long each lives: the lane, given
+// one request at a time to compute; the run, from when the lane is given the request until it is given another, or none;
+// the KV cache; the step. When an outer one changes
 // the inner is made anew, whole, not emptied piece by piece.
 //
 // It knows nothing of datagrams, of the node's link up, of whom a value is asked or who asks one of it, and of nothing
@@ -100,8 +100,8 @@ struct KvCache {
 	int32_t held_back = NONE;	// the step its storage holds back, all it takes there (NONE: none; compute_step)
 };
 
-// ---- a request's run: from when it is told of its admission until every token of it is in the node's storage, or it is
-// told the request is done, or of the lane's next. The request itself and its tokens are its header's (Lane::head)
+// ---- a request's run: from when the lane is given it until the lane is given another, or none. The request itself and its
+// tokens are its header's (Lane::head)
 struct Run {
 	RunId id;
 	Values values{ true };		// the steps' values it holds whole, and what it made for who asked
@@ -144,15 +144,14 @@ struct Run {
 struct Lane {
 	explicit Lane(const Host &host) : host(host) {}
 	const Host &host;
-	Told told;			// joined, and written by the coordinator's decisions
-	std::optional<Run> run;		// while told is live: tell alone makes it and lets it go
-	LaneRecord rec;			// what it says of it, as of its last settle: of told's admission
+	RequestId request;		// the one it computes (none: it computes none)
+	std::optional<Run> run;		// ... its run: tell alone makes it and lets it go
+	LaneRecord rec;			// what it says of it, as of its last settle
 
 	// What the lane is told, and what its run does (each but tell, record, held and round_bytes: of a lane with a run).
-	// What it is told is joined, and that its request ended, as its header knows it: what is of an admission before, or of
-	// a request done, goes whole (its run), and a request in it has a run, until every token of it is written. The one
-	// place where a run begins and ends; whether one did
-	bool tell(const Told &t);
+	// The request to compute from here on, or none; not why. Another than it computes, the run it has goes whole, and one
+	// is made: the one place where a run begins and ends; whether one did
+	bool tell(const std::optional<RequestId> &r);
 	// the request itself and its tokens, as its header has them in memory (none: the request itself is not here yet)
 	const Headers::Held *head() const { return run ? host.headers.held(run->id.request) : nullptr; }
 	// its next action (of a run with its request); rows_lacked: see compute_step

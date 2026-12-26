@@ -1,5 +1,5 @@
-// Who owns values that are taken and given by name: a request's run in a lane, the process's shards' weights, the
-// request a coordinator takes in. An owner says what it needs, whether it holds a name, and whether it makes one when
+// Who owns values that are taken and given by name: a request's run in a lane, the process's shards' weights, its
+// storage's logs and headers. An owner says what it needs, whether it holds a name, and whether it makes one when
 // asked; of whom a value is asked, and what the others' records say of it, is not its to know. With it is kept what
 // the exchange keeps of its values: what it asks for (in) and what others ask of it (out). And how the others' records
 // say of an owner's values (Reading): by what each node says of its lane, or, of what is of no lane, by what a
@@ -41,19 +41,19 @@ struct Here {
 };
 
 // How the others' records say of an owner's values: of a run's, by what each node says of its lane, of the request this
-// one's is told of; of what is of no lane, by what a node says of itself alone, as one at a request's start
+// one's computes; of what is of no lane, by what a node says of itself alone, as one at a request's start
 struct Reading {
-	const Told *told = nullptr;	// what the lane is told (none: of no lane)
+	const RequestId *request = nullptr;	// the one the lane computes (none: of no lane)
 	// a node's record that says whether it holds a value (e: what is heard of it; none: it said nothing fresh, or of another request)
 	const LaneRecord *held_by(const Evidence &ev, const Entry &e, uint64_t now) const
 	{
-		if (!told)
+		if (!request)
 			return &at_start;
-		return ev.fresh(e, now) && e.said.told.request() == told->request() ? &e.said.rec : nullptr;
+		return ev.fresh(e, now) && e.said.request == *request ? &e.said.rec : nullptr;
 	}
-	// ... node x's, whether it is to make one (none: it said nothing fresh; one not told of the lane's request yet
-	// works from the request's start: the ask tells it)
-	const LaneRecord *made_by(const Evidence &ev, int32_t x, uint64_t now) const { return !told ? &at_start : ev.fresh_record(x, told->request(), now); }
+	// ... node x's, whether it is to make one (none: it said nothing fresh; one that does not compute the lane's request
+	// yet works from the request's start: the ask tells it)
+	const LaneRecord *made_by(const Evidence &ev, int32_t x, uint64_t now) const { return !request ? &at_start : ev.fresh_record(x, *request, now); }
 };
 
 struct Sources;

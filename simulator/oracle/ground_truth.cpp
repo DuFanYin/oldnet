@@ -1,6 +1,8 @@
 #include "simulator/oracle/ground_truth.h"
 
 #include <algorithm>
+#include <map>
+#include <set>
 
 using namespace protocol;
 
@@ -73,28 +75,52 @@ int32_t GroundTruth::step(int x, uint32_t request) const
 	return EMPTY;
 }
 
-GroundTruth::Held GroundTruth::held(const std::vector<int> &nodes) const
+bool GroundTruth::ended(int x, uint32_t request) const
 {
-	Admission latest;
-	bool done = false;
-	for (int x : nodes) {
-		const Told &t = sim.nodes[(size_t)x].machine.node->told();
-		if (t.admission.epoch == 0 || t.admission < latest)
-			continue;
-		done = t.done || (done && t.admission == latest);
-		latest = t.admission;
+	const std::vector<RequestMark> marks = sim.nodes[(size_t)x].store.marks.last();
+	return std::any_of(marks.begin(), marks.end(), [&](const RequestMark &m) {
+		const RequestId r = sim.requester_of(request)->request_id;
+		return m.request.requester == r.requester && m.request.number > r.number;
+	});
+}
+
+bool GroundTruth::open(int x, uint32_t request) const
+{
+	const std::vector<RequestMark> marks = sim.nodes[(size_t)x].store.marks.last();
+	return std::any_of(marks.begin(), marks.end(), [&](const RequestMark &m) { return m.request == sim.requester_of(request)->request_id; });
+}
+
+uint32_t GroundTruth::first(const std::vector<int> &nodes) const
+{
+	std::map<int32_t, RequestMark> all;	// by requester: what the storages say together
+	for (int x : nodes)
+		for (const RequestMark &m : sim.nodes[(size_t)x].store.marks.last()) {
+			RequestMark &a = all.try_emplace(m.request.requester, m).first->second;
+			if (m.request.number > a.request.number || (m.request == a.request && m.n_gen))
+				a = m;
+		}
+	std::set<RequestId, ByNumber> queue;
+	for (const auto &[q, m] : all)
+		if (m.n_gen)
+			queue.insert(m.request);
+	for (const RequestId &r : queue) {
+		const uint32_t k = sim.env.request_no(r);
+		const bool whole = std::any_of(nodes.begin(), nodes.end(), [&](int x) {
+			const auto &logs = sim.nodes[(size_t)x].store.logs;
+			const auto h = logs.find(header_log(r));
+			return h != logs.end() && (int)h->second.size() > sim.env.refs.at(k).n_gen;	// (the request itself, and each token)
+		});
+		if (!whole)
+			return k;
 	}
-	return latest.epoch == 0 ? Held{} : Held{ sim.env.request_no(latest.request), done };
+	return 0;
 }
 
 bool GroundTruth::known(uint32_t request, const std::vector<int> &nodes) const
 {
 	return std::any_of(nodes.begin(), nodes.end(), [&](int x) {
-		const SimulatedNode &nd = sim.nodes[(size_t)x];
-		const Node &k = *nd.machine.node;
-		if (k.told().admission.epoch != 0 && sim.env.request_no(k.told().request()) == request && k.record().prompt)
-			return true;
-		return std::any_of(nd.store.logs.begin(), nd.store.logs.end(), [&](const auto &l) { return sim.env.request_no(l.first.request) == request; });
+		const auto &logs = sim.nodes[(size_t)x].store.logs;
+		return std::any_of(logs.begin(), logs.end(), [&](const auto &l) { return sim.env.request_no(l.first.request) == request; });
 	});
 }
 
@@ -107,15 +133,15 @@ int32_t GroundTruth::made(uint32_t request, const std::vector<int> &nodes, bool 
 		if (const int q = on_shard(x); q >= 0 && layout.last_stage(q))
 			if (const int32_t i = step(x, request); i != EMPTY)	// (one with none says nothing of the request)
 				to = std::max(to, i);
-		const Node &k = *nd.machine.node;
 			if (k.told(l).admission.epoch != 0 && sim.env.request_no(k.told(l).request()) == request && k.record(l).tokens > 0)
-		if (k.told().admission.epoch != 0 && sim.env.request_no(k.told().request()) == request && k.record().tokens > last_of_prompt)
-			to = std::max(to, k.record().tokens - 1);
-		if (logs)
-			for (const auto &[id, values] : nd.store.logs)
-				if ((id.stage == layout.G - 1 || of_header(id)) && sim.env.request_no(id.request) == request)
+		const auto of = [&](const auto &held) {
+			for (const auto &[id, values] : held)
+				if ((of_header(id) || (logs && id.stage == layout.G - 1)) && sim.env.request_no(id.request) == request)
 					for (const auto &[n, bytes] : values)
 						to = std::max(to, n.kind == Kind::request ? EMPTY : n.step);
+		};
+		of(nd.store.logs);
+		of(nd.store.logs_unwritten);
 	}
 	return to;
 }

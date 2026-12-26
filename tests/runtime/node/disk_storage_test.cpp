@@ -309,7 +309,7 @@ TEST(storage_emptied_as_it_cannot_write)
 	const Name a = handed_name(r, 0, 0), b = handed_name(r, 0, 1);
 	const std::vector<std::pair<const char *, std::function<void(DiskStorage &)>>> writes = {
 		{ "logs", [&](DiskStorage &s) { s.log_put(log, b, shared(bytes(100, 'b'))); } },
-		{ "requests", [&](DiskStorage &s) { s.mark_put({ r, 1, false, 1 }); } },
+		{ "requests", [&](DiskStorage &s) { s.mark_put({ r, 0, 1 }); } },
 		{ "stores", [&](DiskStorage &s) { s.stored(weights_name(2, 0)); } },
 		{ "tables", [&](DiskStorage &s) { s.stored(tables_name(1, 0)); } },
 		{ "incarnation", [&](DiskStorage &s) { s.incarnation_put(7); } },
@@ -347,7 +347,7 @@ TEST(storage_emptied_as_it_cannot_write)
 			if (there)
 				CHECK(rename(aside.c_str(), path.c_str()) == 0);
 			s.log_put(log, b, shared(bytes(100, 'c')));	// (it could be written now)
-			s.mark_put({ r, 2, false, 2 });
+			s.mark_put({ r, 0, 2 });
 		}
 		CHECK(told.written == std::vector<Name>{ a } && told.marks.empty() && restarts == 1, file);
 		DiskStorage s(rd.d, 0, { 1 }, { 0 }, none);
@@ -443,7 +443,7 @@ TEST(marks_written_and_found)
 	const std::string &d = rd.d, file = d + "/n0/requests";
 	CHECK(!d.empty());
 	const RequestId r{ 9, 2 }, q{ 10, 1 };
-	const RequestMark m1{ r, 3, false, 7 }, m2{ q, 0, true, 8 }, m3{ r, 0, true, 8 };
+	const RequestMark m1{ r, 2, 7 }, m2{ q, 0, 0 }, m3{ { 9, 3 }, 0, 0 }, last{ { 9, 65 }, 0, 0 }, m4{ { 11, 1 }, 0, 0 };
 	const auto size = [&] {
 		struct stat sb;
 		return stat(file.c_str(), &sb) == 0 ? (size_t)sb.st_size : 0;
@@ -484,18 +484,18 @@ TEST(marks_written_and_found)
 		CHECK(s.marks_held() == (std::vector<RequestMark>{ m1, m2 }) && size() == 2 * request_mark_bytes);
 		s.start(told.done());
 		for (uint32_t i = 0; i < 62; i++)
-			s.mark_put({ r, 4 + i, false, 9 + i });
+			s.mark_put({ { 9, 4 + i }, 0, 0 });
 	}
 	CHECK(size() == 64 * request_mark_bytes);
 	{
 		LogTold told;
 		DiskStorage s(d, 0, { 1 }, { 0 }, none);
 		s.start(told.done());
-		s.mark_put({ {}, 0, false, 99 });
+		s.mark_put(m4);
 	}
 	CHECK(size() == 3 * request_mark_bytes);
 	DiskStorage s(d, 0, { 1 }, { 0 }, none);
-	CHECK(s.marks_held() == (std::vector<RequestMark>{ { {}, 0, false, 99 }, { r, 65, false, 70 }, m2 }));
+	CHECK(s.marks_held() == (std::vector<RequestMark>{ last, m2, m4 }));
 	s.restart_emptied();
 	CHECK(DiskStorage(d, 0, { 1 }, { 0 }, none).marks_held().empty() && size() == 0);
 }

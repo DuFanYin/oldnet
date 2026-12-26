@@ -287,7 +287,7 @@
   // the same moment in numbers, in the right column
   function drawState() {
     drawLamp();
-    const since = c.admitted && !c.done && c.tokens ? c.t - c.tokenAt : 0, waits = c.waitsAt(), {now, spent} = c.parts();
+    const since = !c.done && c.tokens ? c.t - c.tokenAt : 0, waits = c.waitsAt(), {now, spent} = c.parts();
     text('#c-tokens', of2(c.tokens, p.total));
     text('#c-pause', since ? seconds(since) : '–');
     text('#c-longest', c.tokens > 1 ? seconds(Math.max(c.longest, since)) : '–');

@@ -39,14 +39,11 @@ struct World {
 	Graph graph;
 	Peers peers;
 	Net net;
-	Told told;
 	LaneRecord own;
-	const RequestId request;
+	const RequestId request;	// the one its lane computes
 	int32_t log_to = EMPTY;	// what a node says of its stage's log (says)
-	explicit World(int N = 4, int P = 1) : layout(block_layout(2, P, N, 1)), terms(terms_of_layout()), graph(layout, terms), peers(1, layout, terms, times, graph, told), request{ N, 1 }
+	explicit World(int N = 4, int P = 1) : layout(block_layout(2, P, N, 1)), terms(terms_of_layout()), graph(layout, terms), peers(1, layout, terms, times, graph, request), request{ N, 1 }
 	{
-		told.admission = Admission{ 1, request };
-		told.collected = 2;
 		own.cache = 2;
 	}
 	Terms terms_of_layout() const
@@ -73,7 +70,7 @@ struct World {
 		if (pulled >= 0)
 			d.self.storage.hold_besides(pulled);
 		Section &s = d.section;
-		s.told = told;
+		s.request = request;
 		s.rec.cache = cache;
 		s.rec.log_to.shared = log_to;
 		// its entry in the roster, as its node writes it of that: where it is, what its storage holds
@@ -92,7 +89,7 @@ struct World {
 		const Sources src{ 1, layout, terms, switches, times, false, graph, peers, const_cast<Net &>(net), Here{ now, 1 }, now };
 		Far f(layout.G, layout.N);
 		for (const auto &[x, e] : peers.ev.seen)
-			src.log_says(f, x, Reading{ &told });
+			src.log_says(f, x, Reading{ &request });
 		return f;
 	}
 	std::vector<int32_t> candidates(const Name &n, uint64_t now) const
@@ -204,7 +201,7 @@ TEST(sources_a_logs_value_is_of_the_stages_nodes)
 {
 	World w(8);	// shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
 	const Name n = handed_name(w.request, 0, 3);
-	const Reading rd{ &w.told };
+	const Reading rd{ &w.request };
 	const auto src = [&](uint64_t now) {
 		return Sources{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1 }, now };
 	};
@@ -406,7 +403,7 @@ TEST(sources_one_that_stands_in_is_asked_once_it_answers)
 			w.peers.take_changed(now);
 			const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1 }, now };
 			const Far far = w.far(now);
-			return src.whom(Want{ n }, a, Reading{ &w.told }, 0, &far);
+			return src.whom(Want{ n }, a, Reading{ &w.request }, 0, &far);
 		};
 		CHECK(whom(210) == (Whom{ 0, false, Maker::soon }));
 		w.says(4, 0, cache, 160, 215);
@@ -418,7 +415,7 @@ TEST(sources_one_that_stands_in_is_asked_once_it_answers)
 		w.peers.ev.asking(4, gone - 60);
 		w.says(4, 0, cache, gone - 50, gone, -1, 2);
 		CHECK(w.peers.ev.gone(0, gone) && whom(gone) == (Whom{ 4, false, cache == 2 ? Maker::soon : Maker::later }) && a.own == 2 && a.stands_in);
-		Datagram d;	// (told of no request yet: it is to begin)
+		Datagram d;	// (it computes none yet: it is to begin)
 		d.from = 2;
 		d.stamp = Stamp{ Life{ 1, 5 }, gone + 10 };
 		d.echo = Stamp{ w.peers.ev.life, gone };
@@ -474,15 +471,15 @@ TEST(fetch_wants_by_place)
 TEST(sources_an_all_reduce_is_kept_as_it_would_be_laid_out)
 {
 	struct Run : Owner {
-		const Told &told;
+		const RequestId &request;
 		std::vector<Need> need;
 		std::set<Name> have;
 		bool slices;
-		Run(const Told &told, bool slices) : Owner({}, true), told(told), slices(slices) {}
+		Run(const RequestId &request, bool slices) : Owner({}, true), request(request), slices(slices) {}
 		void say_wants(const Sources &, const std::vector<int32_t> &) override {}
 		bool takes(const Name &) const override { return true; }
 		void put(const Name &, std::vector<char> &&) override {}
-		Reading reading() const override { return Reading{ &told }; }
+		Reading reading() const override { return Reading{ &request }; }
 		bool holds(const Name &n) const override { return have.count(n) > 0 || (n.slice >= 0 && have.count(unsliced(n)) > 0); }
 		std::vector<Need> needs(const Here &) const override { return need; }
 		bool sliced(int, uint8_t j, int32_t) const override { return slices && j != head_round; }
@@ -492,7 +489,7 @@ TEST(sources_an_all_reduce_is_kept_as_it_would_be_laid_out)
 	int over = 0, sums = 0;	// how often an all-reduce was over; and its sum wanted
 	for (const bool slices : { false, true }) {
 		World w(16, 4);		// two stages of four shards, two nodes each; node 1 on shard 1
-		Run o(w.told, slices);
+		Run o(w.request, slices);
 		const RequestId r = w.request;
 		const auto round = [&](uint8_t j, bool head) {
 			Need n;
@@ -615,7 +612,7 @@ TEST(sources_asks_the_next_once_a_node_is_passed)
 		d.self.shard = 0;
 		d.self.loaded = true;
 		Section &s = d.section;
-		s.told = w.told;
+		s.request = w.request;
 		s.rec.cache = 3;
 		s.rec.log_to = LogTo{ 3, EMPTY };
 		w.peers.ev.own_echo(d);
@@ -627,7 +624,7 @@ TEST(sources_asks_the_next_once_a_node_is_passed)
 	const auto whom = [&] {
 		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, true, w.graph, w.peers, w.net, Here{ 210, 1 }, 210 };
 		const Far far = w.far(210);
-		return src.whom(Want{ n }, a, Reading{ &w.told }, 0, &far);
+		return src.whom(Want{ n }, a, Reading{ &w.request }, 0, &far);
 	};
 	CHECK(whom() == (Whom{ 0, true }));
 	a.to = 0;
@@ -673,7 +670,7 @@ TEST(sources_who_says_it_holds_is_found)
 		d.echo = Stamp{ w.peers.ev.life, 150 };
 		d.self.shard = q;
 		d.self.loaded = loaded;
-		d.section.told = w.told;
+		d.section.request = w.request;
 		d.section.rec.log_to = LogTo{ 3, EMPTY };
 		w.peers.ev.own_echo(d);
 		w.hear(d, 200);
@@ -684,7 +681,7 @@ TEST(sources_who_says_it_holds_is_found)
 	const auto whom = [&](const Want &want) {
 		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, true, w.graph, w.peers, w.net, Here{ 210, 1 }, 210, { &others } };
 		const Far far = w.far(210);
-		return src.whom(want, a, Reading{ &w.told }, 0, &far);
+		return src.whom(want, a, Reading{ &w.request }, 0, &far);
 	};
 	CHECK(whom(Want{ n }) == (Whom{ 2, true }));
 	says(3, 1, true);

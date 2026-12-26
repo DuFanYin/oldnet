@@ -14,7 +14,6 @@ struct Named {
 	const char *name;
 	bool before;	// it has a before that can be seen
 };
-constexpr std::array<Named, 8> names = { { { "admit", true },
 constexpr std::array<Named, 6> names = { { { "begin", true },
 					    { "evict", false },
 					    { "replay", false },
@@ -60,23 +59,17 @@ void Moments::tokens(size_t before, size_t now, size_t all)
 		comes({ Decision::done });
 }
 
-void Moments::node(int n, const NodeSays &before, const NodeSays &now)
+void Moments::node(int n, const NodeSays &before, const NodeSays &now, bool put_off)
 {
 	const int q = before.self.shard;	// where it was as it decided
 	bool gone = now.self.shard != before.self.shard;
-	const Told &t = now.told, &t0 = before.told;
 	const LaneRecord &r = now.rec, &r0 = before.rec;
-	if (t.admission > furthest.admission) {
-		if (furthest.live())
-			comes({ Decision::evict, true, n });
-		comes({ Decision::admit, true, n });
-		furthest = Told{};
-		furthest.admission = t.admission;
-	}
-	furthest.join(t);
+	if (now.request && begun.insert(now.request).second)
+		comes({ Decision::begin, true, n });
+	if (put_off && evicted.emplace(before.request, now.request).second)
+		comes({ Decision::evict, true, n });
 	if (r.cache != NONE && r0.cache == NONE && r.log_to.shared > r.cache)
 		comes({ Decision::replay, true, n, now.self.shard, now.self.shard });
-	gone = gone || (t.admission == t0.admission && now.self.role && r0.cache != NONE && r.cache == NONE && !t.done);
 	if (gone)
 		comes({ Decision::leave, true, n, q, now.self.shard });
 }
