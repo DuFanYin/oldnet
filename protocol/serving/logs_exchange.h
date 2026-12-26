@@ -34,7 +34,7 @@ struct LogsExchange final : Owner {
 	NodeStorage &store;
 	Reads reads;		// the values it reads of its storage for others, each whole
 
-	Reading reading() const override { return Reading{ -1, &no_told }; }
+	Reading reading() const override { return {}; }
 	uint64_t held_bytes() const override { return reads.bytes(); }
 	bool holds(const Name &n) const override { return reads.held(unsliced(n)); }
 	// (a slice: cut of the whole, which stays as long as pieces of the slice wait: what is held for others is so many

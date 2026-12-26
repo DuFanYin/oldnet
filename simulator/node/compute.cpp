@@ -115,7 +115,7 @@ void FakeCompute::schedule()
 	if (loading || hung || (steps.empty() && heads.empty()))
 		return;
 	auto before = [](const FakeStep &a, const FakeStep &b) {
-		return step_claim(a.job.T, a.job.run) < step_claim(b.job.T, b.job.run);
+		return step_claim(a.job.T) < step_claim(b.job.T);
 	};
 	FakeStep *pick = nullptr;
 	for (auto *mp : { &heads, &steps })

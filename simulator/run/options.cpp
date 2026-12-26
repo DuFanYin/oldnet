@@ -157,8 +157,7 @@ std::string describe(const SimulateOptions &o)
 		net = std::format(" delay-ms {:g} up-mbit {:g} down-mbit {:g}", o.net.delay_ms, o.net.up_mbit, o.net.down_mbit);
 	std::string more;
 	if (o.requests > 1)
-		more = std::format(" requests {}{}{} lanes {}", o.requests, o.one_requester ? " of one requester" : "",
-				   o.every >= 0 ? std::format(" every {:g}", o.every) : "", o.set.requests_at_once);
+		more = std::format(" requests {}{}{}", o.requests, o.one_requester ? " of one requester" : "", o.every >= 0 ? std::format(" every {:g}", o.every) : "");
 	return std::format("{}x{} replication {} spares {} store {}, n-gen {}{}, loss {:g}{} jitter-ms {:g} dup {:g} late {:g}{}, cb-ms {:g} late-cb {:g}{}{}{}{}{}{}",
 		 o.G, o.P, o.replication, o.spares, o.store, o.n_gen, more, o.net.loss, o.net.burst_ms > 0 ? std::format(" burst-ms {:g}", o.net.burst_ms) : "",
 		 o.net.jitter_ms, o.net.dup, o.net.late, net,

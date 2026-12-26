@@ -22,7 +22,7 @@ bool Lane::tell(const Told &t)
 		return false;
 	if (run) {
 		host.cmp.run_over(run->id.no);
-		// The request's logs are dropped once a lane is told it is over, or a run of it ends holding every token.
+		// The request's logs are dropped once the lane is told it is over, or a run of it ends holding every token.
 		// Neither comes to a node that never holds the last token (a stage before the last) and hears of the lane's
 		// next admission before the request's end: the next admission overwrites what the lane was told, its end
 		// with it. Such a log stays in the storage until every node keeps the request's tokens and its end itself
@@ -32,7 +32,7 @@ bool Lane::tell(const Told &t)
 	run.reset();
 	rec = LaneRecord{};
 	if (told.live()) {
-		const RunId id{ ++host.run_counter, run_turn(told.admission.epoch, k), told.request() };
+		const RunId id{ ++host.run_counter, told.request() };
 		run.emplace(id, ++host.version_counter);
 	} else if (told.done)
 		host.logs.over(told.request(), host.store);
@@ -45,7 +45,7 @@ bool Lane::over() const
 	return (told.done && told.request() == run->id.request) || (run->req && run->tokens_to >= run->steps.L());
 }
 
-// a lane's next action, as if its request were alone (its node on a shard, with the weights loaded)
+// its next action (its node on a shard, with the weights loaded)
 bool Lane::next(std::optional<Name> &rows_lacked)
 {
 	if (run->kv.cache == NONE) {			// the empty KV cache: the compute side begins at position 0
@@ -175,13 +175,9 @@ bool Lane::of_log(const Name &n) const
 
 int Lane::steps_unwritten(int32_t before) const
 {
-	const auto of_a_lane = [&](const RequestId &r) { return std::any_of(host.lanes.begin(), host.lanes.end(), [&](const Lane &l) { return l.run && l.run->id.request == r; }); };
 	int out = 0;
 	for (const auto &[id, log] : host.logs.all())
-		if (id == LogId{ run->id.request, stage() })
-			out += log.steps_unwritten(before);
-		else if (id.request == run->id.request || !of_a_lane(id.request))
-			out += log.steps_unwritten(INT32_MAX);
+		out += log.steps_unwritten(id == LogId{ run->id.request, stage() } ? before : INT32_MAX);
 	return out;
 }
 
@@ -268,7 +264,7 @@ bool Lane::read_log()
 	KvCache &kv = run->kv;
 	if (kv.log_read == kv.cache) {
 		if (host.verify && !log_reads().empty()) {
-			host.net.log(std::format("node {}: lane {}: a value of its log was to be read", host.id, k));
+			host.net.log(std::format("node {}: a value of its log was to be read", host.id));
 			std::abort();
 		}
 		return false;
@@ -439,7 +435,7 @@ void Lane::retain(const Outside &o)
 	if (run->retained != by())
 		values.drop(step_goes);
 	else if (host.verify && std::any_of(values.that_go().begin(), values.that_go().end(), [&](const auto &kv) { return step_goes(kv.first, kv.second); })) {
-		host.net.log(std::format("node {}: lane {}: a step's value it holds was to go", host.id, k));
+		host.net.log(std::format("node {}: a step's value it holds was to go", host.id));
 		std::abort();
 	}
 	run->retained = by();
@@ -760,8 +756,6 @@ RequestValues request_values_most(const Layout &layout, const Terms &t, int toke
 	v.flight += 2 * (uint64_t)layout.S * 8 + 2 * (value_held + piece_bytes);
 	// as long as the run: the request, as it came and read; a token a position, as it came and read
 	v.run = (uint64_t)t.n_ctx * (2 * sizeof(int32_t) + sizeof(int32_t) + value_held + token_held) + 2 * value_held;
-	for (uint64_t *x : { &v.kept_layer, &v.kept_ple, &v.kept, &v.flight_layer, &v.flight_ple, &v.flight, &v.run })
-		*x *= (uint64_t)t.lanes;
 	return v;
 }
 

@@ -5,28 +5,15 @@
 
 namespace protocol {
 
-Datagram Sender::head(int32_t to, int first, size_t most)
+Datagram Sender::head(int32_t to, size_t most)
 {
 	Datagram d;
 	d.from = id;
 	d.echo = ev.echo_for(to);
 	d.self = self;
+	d.section = Section{ told, rec };
 	d.roster = roster.digest();
-	size_t size = header_size(d);
-	auto add = [&](size_t k) {
-		Section s{ (uint8_t)k, *lanes[k].told, *lanes[k].rec };
-		if (!d.sections.empty() && size + section_bytes > most)
-			return false;
-		size += section_bytes;
-		d.sections.push_back(std::move(s));
-		return true;
-	};
-	if (first >= 0)
-		add((size_t)first);
-	const uint32_t C = (uint32_t)lanes.size(), turn = lane_turn++;
-	for (uint32_t i = 0; i < C; i++)
-		if (const uint32_t k = (turn + i) % C; (int)k != first && !add(k))
-			break;
+	const size_t size = header_size(d);
 	d.entries = roster.tell(to, most > size ? most - size : 0, now, ev.answering_entry(to, now) != nullptr);
 	return d;
 }

@@ -84,7 +84,7 @@ TEST(layout_budget)
 }
 
 // The fullest storage (Budget::stored): the shards the layout has a node hold and their stages' tables, each as a node
-// of its stage holds them, and of each lane a longest request's log; a device whose storage holds less refuses the plan
+// of its stage holds them, and a longest request's log; a device whose storage holds less refuses the plan
 TEST(layout_budget_storage)
 {
 	const Layout l = block_layout(2, 2, 8, 2);	// two blocks of two shards: stage 0's, stage 1's
@@ -101,10 +101,6 @@ TEST(layout_budget_storage)
 	const NodeStored all = layout_budget(m, block_layout(2, 2, 8, 4), net, set, UINT64_MAX, dev).stored;
 	CHECK(all.shards == 4 && all.weights == 2 * (b.node[0].stage.held + b.node[1].stage.held) &&
 	      all.tables == b.node[0].stage.tables + b.node[1].stage.tables && all.logs == s.logs);
-	// a log each lane
-	Settings two = set;
-	two.requests_at_once = 2;
-	CHECK(layout_budget(m, l, net, two, UINT64_MAX, dev).stored.logs == 2 * s.logs);
 	// a storage that holds it fits; one that holds less refuses the plan, and says why
 	dev.storage.gb = (double)s.all() * 1.001 / 1e9;
 	const Budget in = layout_budget(m, l, net, set, UINT64_MAX, dev);

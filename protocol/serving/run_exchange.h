@@ -27,7 +27,7 @@ struct RunExchange final : Owner {
 	const Peers &peers;
 	const Self &self;
 
-	Reading reading() const override { return Reading{ lane.k, &lane.told }; }
+	Reading reading() const override { return Reading{ &lane.told }; }
 	uint64_t held_bytes() const override { return lane.run->values.bytes() + in.held_bytes(); }
 	bool holds(const Name &n) const override { return lane.held(n) != nullptr || lane.of_log(n); }	// (... or it reads it of its log)
 	bool in_log(const Name &n) const override { return lane.host.logs.holder(n) != nullptr; }

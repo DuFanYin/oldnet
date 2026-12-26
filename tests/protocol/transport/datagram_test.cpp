@@ -1,6 +1,6 @@
 // Tests of the one datagram (protocol/transport/datagram.h): what it carries comes back as it went, a datagram cut short or with
 // bytes to spare is none, one with a whole piece fits the smallest MTU; the pieces an ask asks for; the request as a
-// value; and what a node is told of a lane, joined (protocol/base/names.h, Told).
+// value; and what a node is told of its lane, joined (protocol/base/names.h, Told).
 #include <algorithm>
 #include <cstdint>
 #include <string>
@@ -30,8 +30,7 @@ Datagram full()
 	d.stamp = Stamp{ Life{ 3, 0xdeadbeef }, 123456789012ULL };
 	d.echo = Stamp{ Life{ 2, 0x01234567 }, 98765432101ULL };
 	d.self = Self{ 300, true, false, true, 5, 4000000, besides(5, { 301, 7 }, 2) };	// (its storage not as the layout has it)
-	Section s;
-	s.lane = 1;
+	Section &s = d.section;
 	s.told = Told{ Admission{ 4, r1 }, true, 12 };
 	LaneRecord &r = s.rec;
 	r.cache = 11;
@@ -41,9 +40,6 @@ Datagram full()
 	r.handed = true;
 	r.tokens = 4;
 	r.prompt = true;
-	Section other;	// a lane no request was in
-	other.lane = 0;
-	d.sections = { s, other };
 	d.roster = 0x0123456789abcdefull;
 	d.entries = { Listing{ 640, Life{ 3, 77 }, 9, 3, {}, {} }, Listing{ 2, Life{ 0, 5 }, 0, -1, besides(5, { 12, 300 }, 1), { 299, 300 } } };
 	d.over = true;
@@ -85,10 +81,9 @@ TEST(datagram_round_trip)
 	d.piece = piece_at(part_name(r1, 300, 41, 12), std::vector<char>(5000, 'x'), 4480);
 	CHECK(d.piece->bytes.size() == 520 && d.piece->total == 5000);
 	CHECK(decode(encode(d, group), group, back) && back == d);
-	// with a lane, a whole piece fits a datagram; what its header takes is as reckoned
+	// a whole piece fits a datagram; what its header takes is as reckoned
 	d.entries.clear();
 	d.self.storage = OffLayout{};
-	d.sections.resize(1);
 	d.piece = piece_at(part_name(r1, 300, 41, 12), std::vector<char>(5000, 'x'), 0);
 	CHECK(d.piece->bytes.size() == piece_bytes && encode(d, group).size() <= datagram_bytes);
 	CHECK(decode(encode(d, group), group, back) && back == d);
@@ -217,7 +212,7 @@ TEST(datagram_request)
 	      token_name(r1, 5).str() == "Y(5)" && weights_name(3, 8).str() == "W(3,8)");
 }
 
-// a lane as it is told, a lattice: of two admissions the later whole (a later epoch; of one epoch, the greater request),
+// the lane as it is told, a lattice: of two admissions the later whole (a later epoch; of one epoch, the greater request),
 // in whatever order they come; of one, each field the greater
 TEST(told_join)
 {
@@ -260,16 +255,16 @@ TEST(datagram_group)
 	Layout tables = layout;
 	tables.table_stages = { 0, 7 };
 	other(tables, terms, times);
-	for (int k = 0; k < 8; k++) {
+	for (int k = 0; k < 7; k++) {
 		Terms t = terms;
-		int *of[] = { &t.lanes, &t.n_ctx, &t.order_asked, &t.requesters_heard };
-		if (k < 4)
+		int *of[] = { &t.n_ctx, &t.order_asked, &t.requesters_heard };
+		if (k < 3)
 			*of[k] += 1;
-		else if (k == 4)
+		else if (k == 3)
 			t.range_bytes *= 2;
-		else if (k == 5)
+		else if (k == 4)
 			t.link.trip_ns += 1;
-		else if (k == 6)
+		else if (k == 5)
 			t.link.up_mbit = 20.5;
 		else
 			t.allreduce_slices = false;	// the optimization every node judges alike

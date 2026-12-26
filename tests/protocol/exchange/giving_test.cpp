@@ -38,7 +38,7 @@ struct Giver : Owner {
 	void say_wants(const Sources &, const std::vector<Peers::Changed> &) override {}
 	bool takes(const Name &) const override { return false; }
 	void put(const Name &, std::vector<char> &&) override {}
-	Reading reading() const override { return Reading{ -1, &no_told }; }
+	Reading reading() const override { return {}; }
 	bool holds(const Name &n) const override { return made.count(n) > 0 || reads.held(n); }
 	Values::Bytes to_give(const Name &n, Class of) const override
 	{
@@ -67,7 +67,7 @@ struct OneOwner {
 	Uplink up;
 	Giver o;
 	uint64_t now = s_ns(1);
-	explicit OneOwner(const Give::Most &most, size_t longest = 100 * P) : ev(times, link, 50, 1), up(times, link, false, longest), o(most, longest) {}
+	explicit OneOwner(const Give::Most &most, size_t longest = 100 * P) : ev(times, link, 50), up(times, link, false, longest), o(most, longest) {}
 	Giving giving() { return Giving{ 0, layout, switches, times, true, ev, up, net, now }; }
 	Answer asks(int32_t x, const Name &n, Class of = Class::step) { return giving().answer(o, Ask{ n, 0, 0, false, of }, x, 0); }
 	// what was to be read is, what is held is given, and what the link takes by the next tick leaves: whom each piece of

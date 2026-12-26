@@ -8,7 +8,7 @@ namespace protocol {
 
 Requester::Requester(const Layout &l, const ModelShape &m, const Settings &s, NodeNetwork &n, int id, uint32_t number, std::vector<int32_t> prompt, int n_gen)
 	: layout(l), terms(terms_of(s, m)), switches(switches_of(s)), times(timing_of(s)), group(group_identity(l, terms, times)), id(id), request_id{ id, number }, net(n), graph(l, terms),
-	  ev(times, terms.link, l.N, terms.lanes), roster(id, l, times, terms.link, graph)
+	  ev(times, terms.link, l.N), roster(id, l, times, terms.link, graph)
 {
 	req.id = request_id;
 	req.n_gen = n_gen;
@@ -51,8 +51,7 @@ void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 	ev.own_echo(d);
 	if (!layout.is_node(from))
 		return;
-	for (const Section &s : d.sections)
-		hear(s);
+	hear(d.section);
 	over_ = over_ || (d.self.role && d.over && told_.done);
 	ev.heard(d, now);
 	const bool back = roster.heard(d, ev.life, now);	// who is where: its roster and the node's made the same
@@ -89,8 +88,8 @@ void Requester::message(uint64_t t, int from, std::vector<char> &&bytes)
 		send(from, head_to(from));
 }
 
-// what a node says of a lane: its request admitted into it (of two admissions the later), what is told of it; or another's
-// admitted into the lane it was in, later: its own waits again, unless it is done
+// what a node says of its lane: this one's request admitted into it (of two admissions the later), what is told of it; or
+// another's admitted, later: its own waits again, unless it is done
 void Requester::hear(const Section &s)
 {
 	const Admission &a = s.told.admission;
@@ -98,17 +97,15 @@ void Requester::hear(const Section &s)
 		const Told mine = std::exchange(told_, s.told);
 		told_.done = mine.done;
 		told_.collected = mine.collected;
-		lane = s.lane;
-	} else if (s.lane == lane && a > told_.admission) {
+	} else if (told_.admission.epoch != 0 && a > told_.admission) {
 		if (!told_.done) {
 			Told mine;
 			mine.admission.request = request_id;
 			mine.collected = told_.collected;
 			told_ = mine;
-			lane = no_lane;
 			asked.clear();
 		}
-	} else if (s.lane == lane && a == told_.admission)
+	} else if (a.epoch != 0 && a == told_.admission)
 		told_.join(s.told);
 }
 
@@ -172,10 +169,9 @@ std::vector<int32_t> Requester::first_nodes() const
 	return out;
 }
 
-bool Requester::holds(int32_t x, const Entry &e, const Name &n) const
+bool Requester::holds(const Entry &e, const Name &n) const
 {
-	const Heard *h = ev.fresh_said(x, e, lane, now);
-	return h && h->told.admission == told_.admission && graph.holds(e.self, h->rec, n);
+	return ev.fresh(e, now) && e.said.told.admission == told_.admission && graph.holds(e.self, e.said.rec, n);
 }
 
 // The node token i is asked of (last: the one asked last): one whose record says it holds it, each time the next of
@@ -187,7 +183,7 @@ int32_t Requester::token_target(int32_t i, int32_t last, bool any) const
 	const Name n = token_name(request_id, i);
 	std::vector<int32_t> xs;
 	for (const auto &[x, e] : ev.seen)
-		if (layout.is_node(x) && holds(x, e, n))
+		if (layout.is_node(x) && holds(e, n))
 			xs.push_back(x);
 	if (const int32_t x = ev.next_in_turn(xs, now, (uint32_t)id, last, -1); x >= 0 || !any)
 		return x;
@@ -195,10 +191,9 @@ int32_t Requester::token_target(int32_t i, int32_t last, bool any) const
 		if (x != id && std::find(xs.begin(), xs.end(), x) == xs.end())
 			xs.push_back(x);
 	const auto makes = [&](int32_t x, const Entry &e) {
-		const Heard *h = ev.fresh_said(x, e, lane, now);
-		return (int)(!holds(x, e, n) && h && h->told.admission == told_.admission && graph.makes(x, e.self, h->rec, n));
+		return (int)(!holds(e, n) && e.said.told.admission == told_.admission && graph.makes(x, e.self, e.said.rec, n));
 	};
-	const int32_t x = switches.asks_kept ? ev.classified(xs, lane, now, makes, last, (uint32_t)id).node : -1;
+	const int32_t x = switches.asks_kept ? ev.classified(xs, now, makes, last, (uint32_t)id).node : -1;
 	return x >= 0 ? x : ev.next_in_turn(xs, now, (uint32_t)id, last, -1);
 }
 
@@ -220,7 +215,7 @@ void Requester::talk()
 			send(x, std::move(d));
 		}
 	}
-	if (told_.done || lane == no_lane)
+	if (told_.done || told_.admission.epoch == 0)
 		return;
 	// the next token, of a node that holds it or else one that may; a few after it, of nodes that hold them
 	std::map<int32_t, Datagram> out;
@@ -253,7 +248,7 @@ Datagram Requester::head_to(int32_t to)
 	d.stamp = Stamp{ ev.life, now };
 	d.echo = ev.echo_for(to);
 	d.self.coordinator = told_to;
-	d.sections.push_back(Section{ lane, told_, {} });
+	d.section.told = told_;
 	d.roster = roster.digest();
 	const size_t size = header_size(d);
 	d.entries = roster.tell(to, header_most > size ? header_most - size : 0, now, ev.answering_entry(to, now) != nullptr);

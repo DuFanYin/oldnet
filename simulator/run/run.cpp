@@ -213,20 +213,20 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		});
 	} while (!all_done() && sim.env.queue.now < limit());
 	r.done = all_done();
-	// as the run ends, of each node up and each lane with a request: how far its KV cache is, and its stage's log
+	// as the run ends, of each node up with a request in its lane: how far its KV cache is, and its stage's log
 	if (o.verbose && print)
 		for (const SimulatedNode &nd : sim.nodes)
-			if (nd.machine.power == Power::up && nd.machine.node)
-				for (int l = 0; l < nd.machine.node->lanes(); l++)
-					if (const protocol::Node &k = *nd.machine.node; k.told(l).live())
-						std::println("  node {} lane {}: shard {}, KV cache after step {}, log put through step {}, its parts through {}", nd.machine.id, l, k.self().shard,
-							     k.record(l).cache, k.record(l).log_to.shared, k.record(l).log_to.parts);
+			if (nd.machine.power == Power::up && nd.machine.node && nd.machine.node->told().live()) {
+				const protocol::Node &k = *nd.machine.node;
+				std::println("  node {}: shard {}, KV cache after step {}, log put through step {}, its parts through {}", nd.machine.id, k.self().shard,
+					     k.record().cache, k.record().log_to.shared, k.record().log_to.parts);
+			}
 	Oracle::Verdict verdict = oracle.verify();
 	r.problems = std::move(verdict.problems);
 	r.wrong = verdict.wrong;
 	// what its budget counts of the steps' values (request_values_most), held to over the whole run
 	const Terms terms = terms_of(sim.env.set, {});
-	if (const int most = terms.lanes * steps_held_most(terms.link); sim.steps_unwritten_most > most)
+	if (const int most = steps_held_most(terms.link); sim.steps_unwritten_most > most)
 		r.problems.push_back(std::format("a node held the values of {} steps its storage had not written, more than the {} its budget counts",
 						 sim.steps_unwritten_most, most));
 	r.ok = r.problems.empty();

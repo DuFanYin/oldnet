@@ -228,7 +228,7 @@ def let_go(left):
     if not left["held"]:
         return True, f"  held of the requests {when}: nothing, by the {left['nodes']} nodes asked"
     return False, (f"  held of the requests {when}, and it is to be NOTHING: " +
-                   "; ".join(f"node {i}: {lanes} lanes not told, {kv} KV caches" for i, lanes, kv in left["held"]))
+                   "; ".join(f"node {i}: {told} requests not told done, {kv} KV caches" for i, told, kv in left["held"]))
 
 
 def write_counts(d, counts):

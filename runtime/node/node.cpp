@@ -45,25 +45,23 @@ namespace {
 // A request that has not gone on for a second, once a second: where the node is and what it waits for (Node::waits), as
 // the simulation tells of a node left behind.
 struct StallReport {
-	struct At {			// of a lane: its run, its KV cache and step
+	struct At {			// of the lane: its run, its KV cache and step
 		uint32_t run = 0;
 		int32_t cache = NONE, step = NONE;
 		bool operator==(const At &) const = default;
 	};
-	std::map<int, std::pair<At, uint64_t>> seen;	// by lane: and since when
+	At was;
+	uint64_t since = 0;
 
 	void check(const Node &protocol, uint64_t t)
 	{
-		for (int k = 0; k < protocol.lanes(); k++) {
-			const LaneRecord &r = protocol.record(k);
-			const At at{ protocol.run_no(k), r.cache, r.step };
-			auto &[was, since] = seen[k];
-			if (at != was || at.run == 0 || protocol.role()) {
-				was = at;
-				since = t;
-			} else if (t - since >= 1000000000ULL)
-				log_own(std::format("request {} still for {:.1f} s: {}", protocol.told(k).request().str(), (t - since) / 1e9, protocol.waits()));
-		}
+		const LaneRecord &r = protocol.record();
+		const At at{ protocol.run_no(), r.cache, r.step };
+		if (at != was || at.run == 0 || protocol.role()) {
+			was = at;
+			since = t;
+		} else if (t - since >= 1000000000ULL)
+			log_own(std::format("request {} still for {:.1f} s: {}", protocol.told().request().str(), (t - since) / 1e9, protocol.waits()));
 	}
 };
 
@@ -134,7 +132,7 @@ std::string budget_line(const planning::NodeBudget &n, const planning::Budget &b
 	const std::string s = std::format("budget of stage {} (layers {}-{}): weights {:.2f}, KV cache {:.2f}, values kept {:.2f}, in flight {:.2f}, graphs {:.2f}, "
 		 "network {:.2f}, serving {:.2f}, pulled {:.2f}, scratch {:.2f}, fixed {:.2f}, page tables {:.2f}: running {:.2f}; "
 		 "loading {:.2f} (load buffers {:.2f}); peak {:.2f} MiB",
-		 n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_caches), mib(n.values_kept), mib(n.values_in_flight),
+		 n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_cache), mib(n.values_kept), mib(n.values_in_flight),
 		 mib(n.graphs), mib(n.network), mib(n.serving), mib(n.pulled), mib(n.stage.scratch), mib(planning::fixed_running), mib(n.pages()),
 		 mib(n.running()), mib(n.loading()), mib(n.stage.load_bytes()), mib(n.peak()));
 	if (!b.memory)
@@ -271,10 +269,7 @@ try {
 		l.put("loop_sys_ns", (uint64_t)u.ru_stime.tv_sec * 1000000000ULL + (uint64_t)u.ru_stime.tv_usec * 1000);
 		log_own(l.s);
 		CountsLine h("held");	// what it holds of requests not done: nothing, once every node was told they are
-		uint64_t lanes = 0;
-		for (int k = 0; k < node.lanes(); k++)
-			lanes += node.told(k).live();
-		h.put("held_lanes", lanes);
+		h.put("held_requests", (uint64_t)node.told().live());
 		h.put("held_kv_caches", cmp.runs_held());
 		log_own(h.s);
 		if (dev.charged()) {

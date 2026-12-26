@@ -80,7 +80,7 @@ struct Asked {
 	struct Known {
 		int32_t x;
 		uint32_t serial;	// the node's serial then
-		bool answers;		// it answers, and says of the lane (Evidence::answering_on)
+		bool answers;		// it answers (Evidence::answering_entry)
 		bool silent;		// it does not, and is not quiet
 		bool gives;		// it holds it (Sources::holds)
 		Maker maker;		// Sources::maker

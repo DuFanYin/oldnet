@@ -173,23 +173,20 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 		for (uint8_t b : off.more)
 			w.put(b);
 	}
-	w.put((uint8_t)d.sections.size());
-	for (const Section &s : d.sections) {
-		w.put(s.lane);
-		const Told &t = s.told;
-		w.put(t.admission.epoch);
-		w.put_request(t.admission.request);
-		w.put((uint8_t)t.done);
-		w.put(t.collected);
-		const LaneRecord &r = s.rec;
-		w.put((uint8_t)((r.prompt ? 1 : 0) | (r.handed ? 2 : 0)));
-		w.put(r.cache);
-		w.put(r.step);
-		w.put((int16_t)r.round);	// (-1, or an all-reduce: under 256)
-		w.put(r.tokens);
-		w.put(r.log_to.shared);
-		w.put(r.log_to.parts);
-	}
+	w.put(uint16_t{ 0 });	// (of nothing)
+	const Told &t = d.section.told;
+	w.put(t.admission.epoch);
+	w.put_request(t.admission.request);
+	w.put((uint8_t)t.done);
+	w.put(t.collected);
+	const LaneRecord &r = d.section.rec;
+	w.put((uint8_t)((r.prompt ? 1 : 0) | (r.handed ? 2 : 0)));
+	w.put(r.cache);
+	w.put(r.step);
+	w.put((int16_t)r.round);	// (-1, or an all-reduce: under 256)
+	w.put(r.tokens);
+	w.put(r.log_to.shared);
+	w.put(r.log_to.parts);
 	w.put(d.roster);
 	w.put((uint8_t)(d.asking | !d.entries.empty() << 1 | !d.answers.empty() << 2 | d.meeting << 3 | !d.ago.empty() << 4));
 	if (!d.entries.empty()) {
@@ -272,7 +269,7 @@ uint32_t group_identity(const Layout &l, const Terms &t, const Timing &times)
 	uint64_t up = 0, down = 0;
 	memcpy(&up, &t.link.up_mbit, sizeof up);
 	memcpy(&down, &t.link.down_mbit, sizeof down);
-	for (uint64_t v : { (uint64_t)t.lanes, (uint64_t)t.n_ctx, t.range_bytes, (uint64_t)t.order_asked, (uint64_t)t.requesters_heard, t.link.trip_ns, up, down,
+	for (uint64_t v : { (uint64_t)t.n_ctx, t.range_bytes, (uint64_t)t.order_asked, (uint64_t)t.requesters_heard, t.link.trip_ns, up, down,
 			    (uint64_t)t.allreduce_slices, times.poll, times.timeout, times.meet })
 		mix(v);
 	// the model's shape: which values there are, and how many bytes each all-reduce, what is handed on and each shard's weights are
@@ -333,8 +330,8 @@ bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p)
 size_t header_size(const Datagram &d)
 {
 	// the group, from, the stamps, self, the counts (and room for a piece's own)
-	return head_bytes + storage_bytes(d.self.storage) + listings_bytes(d.entries) + ask_bytes * d.asks.size() +
-	       (d.answers.empty() ? 0 : 1 + answer_bytes * d.answers.size()) + d.ago.size() + section_bytes * d.sections.size();
+	return head_bytes + section_bytes + storage_bytes(d.self.storage) + listings_bytes(d.entries) + ask_bytes * d.asks.size() +
+	       (d.answers.empty() ? 0 : 1 + answer_bytes * d.answers.size()) + d.ago.size();
 }
 
 bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
@@ -367,26 +364,22 @@ bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 		for (int n = more & 0x7f; n > 0 && r.ok; n--)
 			off.more.push_back(r.get<uint8_t>());
 	}
-	for (int k = r.get<uint8_t>(); k > 0 && r.ok; k--) {
-		Section s;
-		s.lane = r.get<uint8_t>();
-		Told &t = s.told;
-		t.admission.epoch = r.get<uint32_t>();
-		t.admission.request = r.request();
-		t.done = r.get<uint8_t>() != 0;
-		t.collected = r.get<int32_t>();
-		LaneRecord &c = s.rec;
-		const uint8_t has = r.get<uint8_t>();
-		c.prompt = (has & 1) != 0;
-		c.handed = (has & 2) != 0;
-		c.cache = r.get<int32_t>();
-		c.step = r.get<int32_t>();
-		c.round = r.get<int16_t>();
-		c.tokens = r.get<int32_t>();
-		c.log_to.shared = r.get<int32_t>();
-		c.log_to.parts = r.get<int32_t>();
-		d.sections.push_back(std::move(s));
-	}
+	r.get<uint16_t>();
+	Told &t = d.section.told;
+	t.admission.epoch = r.get<uint32_t>();
+	t.admission.request = r.request();
+	t.done = r.get<uint8_t>() != 0;
+	t.collected = r.get<int32_t>();
+	LaneRecord &c = d.section.rec;
+	const uint8_t has = r.get<uint8_t>();
+	c.prompt = (has & 1) != 0;
+	c.handed = (has & 2) != 0;
+	c.cache = r.get<int32_t>();
+	c.step = r.get<int32_t>();
+	c.round = r.get<int16_t>();
+	c.tokens = r.get<int32_t>();
+	c.log_to.shared = r.get<int32_t>();
+	c.log_to.parts = r.get<int32_t>();
 	d.roster = r.get<uint64_t>();
 	const uint8_t asking = r.get<uint8_t>();
 	d.asking = asking & 1;

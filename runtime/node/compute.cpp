@@ -175,7 +175,7 @@ void RealCompute::heads()
 		}
 		std::vector<char> best;
 		uint32_t epoch = 0;
-		slot.with_cpu(step_claim(1, h.run), [&](ShardSlot::Held &held) {
+		slot.with_cpu(step_claim(1), [&](ShardSlot::Held &held) {
 			epoch = held.epoch();
 			if (held.runner() && epoch == h.load_epoch && held.model()->shard.has_head)
 				best = head_best(held, (const float *)h.input.data(), h.input.size() / sizeof(float), h.run.request, h.step);
@@ -234,7 +234,7 @@ void RealCompute::run(std::shared_ptr<RequestThread> cp)
 			if (op.no < c.cut)	// asked before a forget or load
 				continue;
 		}
-		c.claim = step_claim(op.kind == ComputeOp::Kind::step ? op.job.T : 1, c.id);
+		c.claim = step_claim(op.kind == ComputeOp::Kind::step ? op.job.T : 1);
 		const bool forgot = slot.with_cpu(c.claim, [&](ShardSlot::Held &h) {
 			{
 				std::lock_guard<std::mutex> g(c.mu);

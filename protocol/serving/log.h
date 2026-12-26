@@ -1,8 +1,8 @@
 // A request's logs in a node's storage (LogId): at each stage the node served the request at, the values its steps of
 // that stage took of others and made, each written as it comes to be held, until the request is over. A log is of the
-// request and the stage alone, not of a lane, a run or a shard: the node keeps them all in one place (Logs), whether a
-// lane runs the request now or not, as its storage keeps them whatever becomes of its memory; a log is dropped once a
-// lane says its request is over.
+// request and the stage alone, not of the lane, a run or a shard: the node keeps them all in one place (Logs), whether
+// its lane runs the request now or not, as its storage keeps them whatever becomes of its memory; a log is dropped once
+// the lane says its request is over.
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -27,7 +27,7 @@ namespace protocol {
 // less than a step takes on a stage
 constexpr int steps_unwritten_most = 2;
 
-// The names of step i's values in a log, as a lane's recipe has them (none: past the request's last step); and by what
+// The names of step i's values in a log, as the lane's recipe has them (none: past the request's last step); and by what
 // they are so, the step aside: the shard, and the count of what the storage holds of the tables (while neither is other,
 // a step's names are the same)
 struct Cell {
@@ -96,8 +96,8 @@ private:
 	const Reach *reach(const Name &n) const;
 };
 
-// A node's logs: those its storage held as the process started, and each a lane's run began since. Whether one is still
-// for something is the lanes' to be told: told its request is over, a lane drops it; told of nothing else it stays,
+// A node's logs: those its storage held as the process started, and each a run began since. Whether one is still
+// for something is the lane's to be told: told its request is over, the lane drops it; told of nothing else it stays,
 // another run of the request takes it up, and another node may need it of this one. A value of them is read off the
 // storage once at a time, whoever wants it
 class Logs {
@@ -106,7 +106,7 @@ public:
 	Log &of(const LogId &id);			// made, if none: a value of it comes to be held
 	const Log *find(const LogId &id) const;		// (null: none)
 	Log *find(const LogId &id);
-	void over(const RequestId &r, NodeStorage &store);	// a lane is told r is over: each of its stages'
+	void over(const RequestId &r, NodeStorage &store);	// the lane is told r is over: each of its stages'
 	// the log a value of this name is in, written or being written: of any stage (null: none)
 	const Log *holder(const Name &n) const;
 	uint64_t putting_bytes() const;			// of every log: put, not yet written

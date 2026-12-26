@@ -29,7 +29,7 @@ struct WeightsExchange final : Owner {
 	NodeStorage &store;
 	Reads reads;	// the ranges it reads of its storage for others: those of its shard's weights for who is on that shard, and those that are only one more copy
 
-	Reading reading() const override { return Reading{ -1, &no_told }; }
+	Reading reading() const override { return {}; }
 	uint64_t held_bytes() const override { return in.held_bytes() + reads.bytes(); }
 	bool holds(const Name &n) const override { return res.holds(n); }	// (its storage)
 	Values::Bytes to_give(const Name &n, Class of) const override { return reads.held(n, of); }

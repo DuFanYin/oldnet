@@ -12,23 +12,16 @@
 
 namespace planning {
 
-// The caches a node keeps of its requests: a KV cache for each request computed at once, with the graphs on it, those
-// within a cap (bytes; UINT64_MAX: none). The plan's, not the model's
-struct Caches {
-	int requests = 1;
-	uint64_t graph_cap = UINT64_MAX;
-};
-
 // What a node of a stage of layers [a, b) holds (its rows of the head, and the head's mix if b is the last layer's
 // end)
 struct StageCost {
 	int layers = 0;
 	uint64_t held = 0, experts = 0, read = 0, tables = 0;
-	uint64_t kv_cache = 0, kv_caches = 0;	// a request's, and those of the requests computed at once
+	uint64_t kv_cache = 0;		// the request's
 	bool ple = false;		// it holds the PLE layer
 	uint64_t scratch = 0;		// scratch_bytes
-	uint64_t graphs_need = 0;	// graphs_kept, of each request computed at once: what their KV caches' graphs take at most
-	uint64_t graphs = 0;		// ... at most the cap (Caches::graph_cap): what the budget charges
+	uint64_t graphs_need = 0;	// graphs_kept: what its KV cache's graphs take at most
+	uint64_t graphs = 0;		// ... at most the plan's cap: what the budget charges
 	uint64_t load_read = 0, load_gather = 0;	// the loader's buffers: the largest of its layers', each
 	uint64_t load_bytes() const { return load_read + load_gather; }
 };
@@ -48,7 +41,8 @@ inline uint64_t page_tables(uint64_t mapped)
 {
 	return mapped / 512 + (72u << 10);
 }
-StageCost stage_cost(const ModelData &c, int a, int b, const Caches &k = {});
+// graph_cap: the most the graphs kept on its KV cache may take (bytes; UINT64_MAX: no cap). The plan's, not the model's
+StageCost stage_cost(const ModelData &c, int a, int b, uint64_t graph_cap = UINT64_MAX);
 
 // What a node takes besides its weights, KV caches, scratch, page tables and the loader's buffers: per layer of its
 // stage while it runs (the values it keeps of them), on the PLE layer's stage the values of its own all-reduce, and
@@ -69,7 +63,7 @@ double allreduces_ms(const ModelData &c, int il, const Speeds &v);
 // that reads most a token of a chunk reading as little as it can; then the heaviest node as light as it can be; then
 // those reads as even as they can be; then the one whose last stage begins earliest, then the stage before it, and so
 // on. Throws if G is not 1 to n_layer.
-std::vector<int> divide_layers(const ModelData &c, int G, const MemoryOverhead &b, const Speeds &v, const Caches &k = {},
+std::vector<int> divide_layers(const ModelData &c, int G, const MemoryOverhead &b, const Speeds &v, uint64_t graph_cap = UINT64_MAX,
 			       uint64_t memory = 0);
 
 }	// namespace planning

@@ -27,7 +27,7 @@ TEST(random_faults_drawn)
 		const SimulateOptions o = drawn({}, seed);
 		CHECK(o.faults == drawn({}, seed).faults && !o.faults.empty());
 		two += o.requests == 2;
-		wait += o.requests == 2 && o.every >= 0 && o.set.requests_at_once == 1;
+		wait += o.requests == 2 && o.every >= 0;
 		const std::unique_ptr<SimulatedCluster> sim = build(o, o.seed);
 		for (const std::string &f : o.faults) {
 			CHECK(schedule(sim.get(), f), f);

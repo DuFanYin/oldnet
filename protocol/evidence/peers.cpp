@@ -40,29 +40,24 @@ std::vector<int32_t> Peers::hear(const Datagram &d, uint64_t now, bool &back)
 	if (!(node || ev.seen.count(d.from) || std::distance(first, ev.seen.end()) < requesters_heard))
 		return released;
 	const std::optional<uint64_t> cut_off = node ? ev.refutes_absence(d, now) : std::nullopt;	// the network not cut until then
-	// what it is believed to say of each lane, before and after: of a lane alone that is other, the steps it matters to
-	const auto believed = [&](size_t k) -> std::optional<LaneRecord> {
-		const LaneRecord *r = node ? fresh_record(d.from, (int)k, now) : nullptr;
+	// what it is believed to say of the lane's request, before and after: that alone being other, the steps it matters to
+	const auto believed = [&]() -> std::optional<LaneRecord> {
+		const LaneRecord *r = node ? ev.fresh_record(d.from, told.admission, now) : nullptr;
 		if (!r)
 			return std::nullopt;
 		LaneRecord b;	// (what Graph::steps_other reads of it)
 		b.cache = r->cache, b.step = r->step, b.round = r->round, b.handed = r->handed, b.log_to = r->log_to;
 		return b;
 	};
-	std::vector<std::optional<LaneRecord>> before;
-	for (size_t k = 0; k < lanes.size(); k++)
-		before.push_back(believed(k));
+	const std::optional<LaneRecord> was = believed();
 	const Change c = ev.heard(d, now);
 	back = roster.heard(d, ev.life, now);
-	if (node && (c.self || c.answers || c.life || (c.lanes && lanes.size() > 64)))
+	if (node && (c.self || c.answers || c.life))
 		changed.push_back(Changed{ d.from });
-	else if (node && c.lanes)
-		for (size_t k = 0; k < lanes.size(); k++)
-			if (c.lanes >> k & 1) {
-				const std::optional<LaneRecord> after = believed(k);
-				const std::optional<LaneRecord> &was = before[k];
-				changed.push_back(Changed{ d.from, (int)k, was && after ? graph.steps_other(*was, *after) : Steps::all() });
-			}
+	else if (node && c.lane) {
+		const std::optional<LaneRecord> is = believed();
+		changed.push_back(Changed{ d.from, was && is ? graph.steps_other(*was, *is) : Steps::all() });
+	}
 	// one taken as absent answers, its process the same: the network was cut, and those judged absent meanwhile may
 	// be there too (one whose timeout had run out while that node still answered was not judged by the cut, and
 	// stays). Each is as one never asked: the coordinator asks it at once, and what it decides waits for its
@@ -123,14 +118,14 @@ int32_t Peers::vacancy(uint64_t now) const
 }
 
 // whether a node it hears believes a coordinator, and whether it has listened a timeout; a requester not heard for a
-// timeout is forgotten, but one whose request is in a lane: whether it is there decides whether the lane is free. One
+// timeout is forgotten, but the one whose request is in the lane: whether it is there decides whether the lane is free. One
 // forgotten is noted as changed (what turned by time says nothing of it once it is gone)
 void Peers::period(uint64_t now)
 {
 	heard_by_others = others_hear(now);
 	listened = listened || now - ev.born > ev.timeout;
 	ev.forget_absent_requesters(now, [&](int32_t x) {
-		const bool kept = std::any_of(lanes.begin(), lanes.end(), [&](const Lane &l) { return l.told->live() && l.told->request().requester == x; });
+		const bool kept = told.live() && told.request().requester == x;
 		if (!kept) {
 			changed.push_back(Changed{ x });
 			roster.forget(x);
@@ -139,10 +134,10 @@ void Peers::period(uint64_t now)
 	});
 }
 
-bool Peers::requester_due(const Told &t, uint64_t now)
+bool Peers::requester_due(uint64_t now)
 {
-	const int32_t x = t.request().requester;
-	if (!t.live() || ev.fresh(x, now))
+	const int32_t x = told.request().requester;
+	if (!told.live() || ev.fresh(x, now))
 		return false;
 	if (!ev.heard_of(x)) {
 		ev.judge_from(x, now);

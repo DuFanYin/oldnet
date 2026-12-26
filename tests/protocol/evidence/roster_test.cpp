@@ -246,7 +246,7 @@ TEST(roster_an_entry_of_a_life_before)
 	CHECK(b.graph.candidates(weights_name(0, 0)).list() == Graph(layout, terms_of_layout()).candidates(weights_name(0, 0)).list());
 	// (the life before was earlier: nothing to do about its own)
 	CHECK(again_.roster.other_life() && *again_.roster.other_life() == (Life{ 1, 5 }));
-	Evidence ev(times, again_.terms.link, layout.N, 1);
+	Evidence ev(times, again_.terms.link, layout.N);
 	ev.life = again_.life;
 	CHECK(!ev.outlived(*again_.roster.other_life()) && ev.life == again_.life);
 	// one that never heard of the node takes the entry all the same: so the one before, wherever it still is, goes
@@ -271,7 +271,7 @@ TEST(roster_storage_emptied)
 	meet(wiped, c, 3);
 	CHECK(wiped.roster.listed() && c.roster.entry(1)->life == (Life{ 3, 5 }) && c.graph.guest_on(1) == 3);
 	CHECK(wiped.roster.other_life() && *wiped.roster.other_life() == (Life{ 3, 5 }));
-	Evidence ev(times, wiped.terms.link, layout.N, 1);
+	Evidence ev(times, wiped.terms.link, layout.N);
 	ev.life = wiped.life;
 	CHECK(ev.outlived(*wiped.roster.other_life()) && ev.life == (Life{ 4, 77 }) && !ev.outlived(*wiped.roster.other_life()));
 	wiped.life = ev.life;
@@ -299,7 +299,7 @@ TEST(roster_what_a_node_said_before_its_storage_was_emptied)
 	meet(wiped, e, 4);
 	CHECK(wiped.roster.other_life() && *wiped.roster.other_life() == (Life{ 3, 5 }) && e.roster.entry(1)->life == (Life{ 3, 5 }));
 	CHECK(wiped.roster.entry(1)->storage == lacks && wiped.roster.entry(1)->life == (Life{ 0, 77 }));	// its own it takes of no one
-	Evidence ev(times, wiped.terms.link, layout.N, 1);
+	Evidence ev(times, wiped.terms.link, layout.N);
 	ev.life = wiped.life;
 	CHECK(ev.outlived(*wiped.roster.other_life()));
 	wiped.life = ev.life;

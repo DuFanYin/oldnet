@@ -36,7 +36,7 @@ private:
 	const Sources &src;
 	Sender &sender;
 	std::map<int32_t, Datagram> out;
-	Datagram &datagram(int32_t x, int lane);
+	Datagram &datagram(int32_t x);
 };
 
 }	// namespace protocol

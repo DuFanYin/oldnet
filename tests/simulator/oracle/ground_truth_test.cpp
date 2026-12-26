@@ -1,6 +1,6 @@
 // Tests of what the oracle takes for true (simulator/oracle/ground_truth.h) on a run stopped in its midst: how far the
 // request is made and each node's KV cache is, and what is left of it with a shard's nodes gone; the nodes to be counted
-// on, by what is cut; and what a lane holds, before a request, with one, and with it done.
+// on, by what is cut; and what the lane holds, before a request, with one, and with it done.
 #include <format>
 #include <memory>
 #include <vector>
@@ -35,6 +35,7 @@ TEST(made_of_a_run_midway)
 	sim->run_until(500000000ULL);
 	CHECK(truth.world().size() == 22, std::format("{} nodes", truth.world().size()));
 	CHECK(!truth.known(1, truth.world()) && truth.made(1, truth.world(), true) == NONE, std::format("step {}", truth.made(1, truth.world(), true)));
+	CHECK(sim->nodes[6].machine.node->record().prompt && truth.step(6, 1) == EMPTY && truth.made(1, truth.world(), true) == EMPTY,
 	sim->run_until(12000000000ULL);
 	const std::vector<int> all = truth.world();
 	// node 21 holds the coordinator's role: on no shard, its shard's others are
@@ -79,20 +80,20 @@ TEST(world_by_what_is_cut)
 	CHECK(truth.world().size() == 22);
 }
 
-// A lane holds nothing before a request is admitted to it; then that request, and still, done, once its requester has
+// The lane holds nothing before a request is admitted to it; then that request, and still, done, once its requester has
 // every token: until the lane's next
-TEST(held_by_a_lane)
+TEST(held_by_the_lane)
 {
 	const std::unique_ptr<SimulatedCluster> sim = cluster(4);
 	const GroundTruth truth(*sim);
 	sim->run_until(500000000ULL);
-	CHECK(truth.held(0, truth.world()).request == 0);
-	sim->run_until(60000000000ULL, [&] { return truth.held(0, truth.world()).request != 0; });
-	CHECK(truth.held(0, truth.world()).request == 1 && !truth.held(0, truth.world()).done);
+	CHECK(truth.held(truth.world()).request == 0);
+	sim->run_until(60000000000ULL, [&] { return truth.held(truth.world()).request != 0; });
+	CHECK(truth.held(truth.world()).request == 1 && !truth.held(truth.world()).done);
 	sim->run_until(60000000000ULL, [&] { return sim->requester_of(1)->done(); });
 	CHECK(sim->requester_of(1)->done(), "the request is not done in a minute");
 	sim->run_until(sim->env.queue.now + 5000000000ULL);
-	CHECK(truth.held(0, truth.world()).request == 1 && truth.held(0, truth.world()).done);
+	CHECK(truth.held(truth.world()).request == 1 && truth.held(truth.world()).done);
 }
 
 }	// namespace simulator

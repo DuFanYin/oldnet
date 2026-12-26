@@ -74,12 +74,12 @@ int32_t GroundTruth::step(int x, uint32_t request) const
 	return EMPTY;
 }
 
-GroundTruth::Held GroundTruth::held(int lane, const std::vector<int> &nodes) const
+GroundTruth::Held GroundTruth::held(const std::vector<int> &nodes) const
 {
 	Admission latest;
 	bool done = false;
 	for (int x : nodes) {
-		const Told &t = sim.nodes[(size_t)x].machine.node->told(lane);
+		const Told &t = sim.nodes[(size_t)x].machine.node->told();
 		if (t.admission.epoch == 0 || t.admission < latest)
 			continue;
 		done = t.done || (done && t.admission == latest);
@@ -93,9 +93,8 @@ bool GroundTruth::known(uint32_t request, const std::vector<int> &nodes) const
 	return std::any_of(nodes.begin(), nodes.end(), [&](int x) {
 		const SimulatedNode &nd = sim.nodes[(size_t)x];
 		const Node &k = *nd.machine.node;
-		for (int l = 0; l < k.lanes(); l++)
-			if (k.told(l).admission.epoch != 0 && sim.env.request_no(k.told(l).request()) == request && k.record(l).prompt)
-				return true;
+		if (k.told().admission.epoch != 0 && sim.env.request_no(k.told().request()) == request && k.record().prompt)
+			return true;
 		return std::any_of(nd.store.logs.begin(), nd.store.logs.end(), [&](const auto &l) { return sim.env.request_no(l.first.request) == request; });
 	});
 }
@@ -110,9 +109,9 @@ int32_t GroundTruth::made(uint32_t request, const std::vector<int> &nodes, bool 
 			if (const int32_t i = step(x, request); i != EMPTY)	// (one with none says nothing of the request)
 				to = std::max(to, i);
 		const Node &k = *nd.machine.node;
-		for (int l = 0; l < k.lanes(); l++)
 			if (k.told(l).admission.epoch != 0 && sim.env.request_no(k.told(l).request()) == request && k.record(l).tokens > 0)
-				to = std::max(to, k.record(l).tokens - 1);
+		if (k.told().admission.epoch != 0 && sim.env.request_no(k.told().request()) == request && k.record().tokens > last_of_prompt)
+			to = std::max(to, k.record().tokens - 1);
 		if (logs)
 			for (const auto &[id, values] : nd.store.logs)
 				if (id.stage == layout.G - 1 && sim.env.request_no(id.request) == request)

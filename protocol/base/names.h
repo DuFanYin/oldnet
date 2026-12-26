@@ -1,6 +1,6 @@
 // What the protocol's state is made of (spec/2-decisions/): a request's name, the
-// names of its values, the request, what every node is told of a lane (Told, a lattice: joined, never
-// overwritten) and what a node tells of itself (Self) and of its work in a lane (LaneRecord).
+// names of its values, the request, what every node is told of its lane (Told, a lattice: joined, never
+// overwritten) and what a node tells of itself (Self) and of its work in its lane (LaneRecord).
 //
 // A value's name fixes its bits: the same name is the same bytes on every node that has it, made there or taken from
 // another, so a value is put where it is missing and nowhere else, whoever sent it and whenever it comes. A request's
@@ -139,7 +139,7 @@ struct Admission {
 	auto operator<=>(const Admission &) const = default;
 };
 
-// What every node is told of a lane, which holds one request at a time (Settings::requests_at_once lanes): one writer a
+// What every node is told of its lane, in which it computes one request at a time: one writer a
 // field, every node joins what it hears. The admission (the coordinator's); whether the requester has every token and how
 // many it has (the requester's). A later admission is taken whole, and what was told of the one before goes: a request
 // done stays done here until the lane's next, and none is told of again.
@@ -190,7 +190,7 @@ struct LogTo {
 	bool operator==(const LogTo &) const = default;
 };
 
-// ... and of its work in a lane, of the request the Told beside it names: how far it is, and what follows of that, what it
+// ... and of its work in its lane, of the request the Told beside it names: how far it is, and what follows of that, what it
 // holds (graph.h)
 struct LaneRecord {
 	int32_t cache = NONE;		// its KV cache: after this step
@@ -207,7 +207,7 @@ struct LaneRecord {
 	LogTo log_to;
 	bool operator==(const LaneRecord &) const = default;
 };
-inline const LaneRecord at_start;	// of a node not told of a lane's admission yet: at the request's start
+inline const LaneRecord at_start;	// of a node not told of the lane's admission yet: at the request's start
 
 // A request's log at a stage, in a node's storage: the values the node's steps of that stage took and made. Of the
 // request and the stage alone, not of a lane, an admission or a shard: a node that left the stage, or whose request

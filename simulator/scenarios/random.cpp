@@ -34,7 +34,7 @@ enum class Cause {
 	shard_gone,		// ... gone
 	coordinator_gone,
 	coordinator_away,	// for longer than a timeout
-	requester_away,		// ... another waiting for its lane
+	requester_away,		// ... another waiting for the lane
 };
 struct Aim {
 	const char *moment;
@@ -45,7 +45,7 @@ struct Aim {
 constexpr Aim aims[] = {
 	{ "before-admit", 2 },
 	{ "after-admit", 2 },
-	{ "before-admit", 2, Cause::requester_away },	// (a lane to be taken back: one waits for it, and who has it is away)
+	{ "before-admit", 2, Cause::requester_away },	// (the lane to be taken back: one waits for it, and who has it is away)
 	{ "after-evict", 1, Cause::requester_away },
 	{ "after-replay", 3, Cause::shard_back },
 	{ "after-replay", 3, Cause::shard_gone },
@@ -201,17 +201,16 @@ struct FaultDraw {
 		for (int i = 0; i < n; i++)
 			which.push_back(one_in(2) ? &aims[pick(std::size(aims))] : nullptr);
 		auto wants = [&](Cause c) { return std::any_of(which.begin(), which.end(), [&](const Aim *a) { return a && a->cause == c; }); };
-		// two requests in two seeds of five, one after the other, or the second while the first goes on: into a lane of
-		// its own, or to wait for the one there is
-		const bool two = one_in(2.5), at_once = one_in(2), lanes = one_in(3), waits = wants(Cause::requester_away);
+		// two requests in two seeds of five, one after the other, or the second while the first goes on, to wait for the
+		// lane. (And a draw that decides nothing: a seed is what it was)
+		const bool two = one_in(2.5), at_once = one_in(2), waits = wants(Cause::requester_away);
+		one_in(3);
 		if (!o.given.count("requests") && (two || waits)) {
 			o.requests = 2;
 			if (!o.given.count("n-gen"))
 				o.n_gen = o.n_gen * 3 / 5;
 			if (const double every = uni(0, 15); !o.given.count("every") && (at_once || waits))
 				o.every = every;
-			if (!o.given.count("set requests_at_once") && lanes && !waits)
-				o.set.requests_at_once = 2;
 		}
 		for (const Aim *a : which)
 			if (a)

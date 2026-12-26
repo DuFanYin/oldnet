@@ -66,7 +66,7 @@ class LetGo(unittest.TestCase):
                          (True, "  held of the requests 1.2 s after the last was done: nothing, by the 9 nodes asked"))
         ok, line = let_go({"after": 12.0, "nodes": 9, "held": [[3, 1, 1]]})
         self.assertFalse(ok)
-        self.assertIn("node 3: 1 lanes not told, 1 KV caches", line)
+        self.assertIn("node 3: 1 requests not told done, 1 KV caches", line)
 
     def test_in(self):
         self.assertEqual(let_go_in("numbers: failure_timeout_ms 4000, of 100 to 100 (...)\nnumbers:   so ...\n"

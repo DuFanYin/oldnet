@@ -37,19 +37,18 @@ using namespace runtime;
 
 namespace {
 
-// a step of T tokens of the request admitted under `epoch` into lane 0
-uint64_t claim(int T, uint32_t epoch) { return step_claim(T, RunId{ 1, run_turn(epoch, 0), {} }); }
+uint64_t claim(int T) { return step_claim(T); }	// a step of T tokens
 
 }	// namespace
 
-// the CPU's turns: by claim (fewer tokens, then the request admitted first), equal claims in the order they were
+// the CPU's turns: by claim (fewer tokens first), equal claims in the order they were
 // asked for; the holder is outranked by a claim before its own waiting, and yields to it
 TEST(turns)
 {
 	auto order_of = [](const std::vector<uint64_t> &claims) {
 		CpuTurns cpu;
 		std::vector<int> order;
-		cpu.lock(claim(1, 0));
+		cpu.lock(claim(1));
 		std::vector<std::thread> th;
 		for (int k = 0; k < (int)claims.size(); k++) {
 			th.emplace_back([&, k] {
@@ -64,26 +63,25 @@ TEST(turns)
 			t.join();
 		return order;
 	};
-	const uint64_t a = claim(1, 7);
+	const uint64_t a = claim(1);
 	CHECK((order_of({ a, a, a, a }) == std::vector<int>{ 0, 1, 2, 3 }));
-	CHECK((order_of({ claim(8, 1), claim(1, 9), claim(8, 0), claim(1, 9), claim(4, 5) }) ==
-	       std::vector<int>{ 1, 3, 4, 2, 0 }));
-	CHECK(claim(1, 0xffffffffu) < claim(2, 0) && claim(0, 0) < claim(1, 0));
-	CHECK(step_claim(1, RunId{ 1, run_turn(3, 1), {} }) < step_claim(1, RunId{ 2, run_turn(4, 0), {} }));	// whatever the lanes
+	CHECK((order_of({ claim(8), claim(1), claim(8), claim(1), claim(4) }) ==
+	       std::vector<int>{ 1, 3, 4, 0, 2 }));
+	CHECK(claim(1) < claim(2) && claim(0) < claim(1));
 
 	CpuTurns cpu;
 	std::vector<int> order;
-	cpu.lock(claim(8, 3));
+	cpu.lock(claim(8));
 	const bool alone = !cpu.outranked();
 	std::thread later([&] {			// after the holder: no matter
-		cpu.lock(claim(8, 4));
+		cpu.lock(claim(9));
 		order.push_back(2);
 		cpu.unlock();
 	});
 	sleep_ns(20000000);
 	const bool behind = !cpu.outranked();
 	std::thread first([&] {			// before it
-		cpu.lock(claim(1, 9));
+		cpu.lock(claim(1));
 		order.push_back(1);
 		cpu.unlock();
 	});

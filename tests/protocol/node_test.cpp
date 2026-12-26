@@ -136,9 +136,7 @@ struct OneNode {
 		said.from = coordinator;
 		said.self.role = true;
 		said.self.coordinator = coordinator;
-		said.sections.resize(1);
-		said.sections[0].lane = 0;
-		said.sections[0].rec.prompt = true;
+		said.section.rec.prompt = true;
 	}
 	void hears()
 	{
@@ -216,14 +214,14 @@ TEST(node_takes_its_lanes_requests)
 	const RequestId a{ 5, 1 }, b{ 6, 1 };
 	const std::vector<char> req_a = encode_request(Request{ a, 4, 8, { 11 } }), req_b = encode_request(Request{ b, 4, 8, { 22 } });
 	// request a admitted: it asks for it of the coordinator, which says it has it
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
-	CHECK(o.node.told(0).live() && o.node.run_no(0) == 1 && o.net.asked(4, request_name(a)));
+	CHECK(o.node.told().live() && o.node.run_no() == 1 && o.net.asked(4, request_name(a)));
 	// the request of a lane it is not in: nowhere to go
 	o.piece(request_name(b), req_b);
-	CHECK(o.unused() == 1 && !o.node.record(0).prompt);
+	CHECK(o.unused() == 1 && !o.node.record().prompt);
 	o.piece(request_name(a), req_a);
-	CHECK(o.unused() == 1 && o.node.record(0).prompt && o.node.record(0).cache == EMPTY);
+	CHECK(o.unused() == 1 && o.node.record().prompt && o.node.record().cache == EMPTY);
 	// step 0's input, asked of stage 0's nodes: b's of the same step is not a's
 	o.piece(handed_name(b, 0, 0), handed(22, 'b'));
 	CHECK(o.unused() == 2 && o.compute.jobs.empty());
@@ -237,21 +235,21 @@ TEST(node_takes_its_lanes_requests)
 	// the other node of its shard
 	CHECK(o.net.asked(3, sum_name(a, 1, head_round, 0)));
 	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0 }, StepResult{ true, 33 }));
-	CHECK(o.node.record(0).cache == 0 && o.node.tokens(0) == (std::map<int32_t, int32_t>{ { 0, 33 } }));
+	CHECK(o.node.record().cache == 0 && o.node.tokens() == (std::map<int32_t, int32_t>{ { 0, 33 } }));
 
 	// the lane's next request: its own run, from the start, the KV cache of the one before gone
-	o.said.sections[0].told = Told{};
-	o.said.sections[0].told.admission = Admission{ 2, b };
+	o.said.section.told = Told{};
+	o.said.section.told.admission = Admission{ 2, b };
 	o.hears();
-	CHECK(o.node.run_no(0) == 2 && o.compute.forgotten == (std::vector<uint32_t>{ 1 }) && o.node.tokens(0).empty());
-	CHECK(o.node.record(0) == LaneRecord{});
+	CHECK(o.node.run_no() == 2 && o.compute.forgotten == (std::vector<uint32_t>{ 1 }) && o.node.tokens().empty());
+	CHECK(o.node.record() == LaneRecord{});
 	o.piece(request_name(b), req_b);
 	// step 0's input, of stage 0's nodes (0, 2 and 4): it is asked of its counterpart among them (node 0: the first on
 	// its shard, as this node is on its own), which by the layout is about to make it though it has not answered yet, there
 	// being no other that answers and is to: at once. It says nothing in an answer's time: the next of them is asked. The
 	// others are not asked for it (node 3, asked for the head's sum of a's step and not heard, is asked again with no name;
 	// node 4, asked for a's request and then, b's turn its own, for b's, and not heard since, twice as long after the second)
-	CHECK(o.node.record(0).cache == EMPTY);
+	CHECK(o.node.record().cache == EMPTY);
 	CHECK(o.net.asked(4, request_name(b)));
 	CHECK(o.net.asked(0, handed_name(b, 0, 0)) && !o.net.asked(2, handed_name(b, 0, 0)) && !o.net.asked(4, handed_name(b, 0, 0)));
 	const size_t sent = o.net.sent.size();
@@ -263,20 +261,20 @@ TEST(node_takes_its_lanes_requests)
 	const uint64_t before = o.unused();
 	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
 	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0 }, StepResult{ true, 44 }));
-	CHECK(o.unused() == before + 1 && o.compute.jobs.size() == 1 && o.node.tokens(0).empty() && o.node.record(0).cache == EMPTY);
+	CHECK(o.unused() == before + 1 && o.compute.jobs.size() == 1 && o.node.tokens().empty() && o.node.record().cache == EMPTY);
 	// told of a's admission again by one that has not heard since: b stays
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
-	CHECK(o.node.told(0).request() == b && o.node.run_no(0) == 2);
+	CHECK(o.node.told().request() == b && o.node.run_no() == 2);
 	// b done: nothing of it is kept, and it is not begun again (a's values, which it was told no end of, are its log's)
-	o.said.sections[0].told.admission = Admission{ 2, b };
-	o.said.sections[0].told.done = true;
+	o.said.section.told.admission = Admission{ 2, b };
+	o.said.section.told.done = true;
 	o.hears();
-	o.said.sections[0].told.done = false;
+	o.said.section.told.done = false;
 	o.hears();
 	CHECK(o.node.held_bytes() == 12);	// ... not written yet
 	o.writes();
-	CHECK(!o.node.told(0).live() && o.node.run_no(0) == 0 && o.compute.forgotten == (std::vector<uint32_t>{ 1, 2 }) && o.node.held_bytes() == 0);
+	CHECK(!o.node.told().live() && o.node.run_no() == 0 && o.compute.forgotten == (std::vector<uint32_t>{ 1, 2 }) && o.node.held_bytes() == 0);
 }
 
 // A step's values go into its stage's log as they come to be held, each put to the storage once: what it takes (what the
@@ -290,7 +288,7 @@ TEST(node_logs_a_steps_values)
 	const RequestId a{ 5, 1 }, b{ 6, 1 };
 	const LogId log{ a, 1 };
 	const std::vector<char> req = encode_request(Request{ a, 4, 8, { 11 } });
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), req);
 	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
@@ -303,21 +301,21 @@ TEST(node_logs_a_steps_values)
 	CHECK(o.storage.logged.size() == 3);
 	for (size_t i = 0; i < o.storage.logged.size() && i < 3; i++)
 		CHECK(o.storage.logged[i].first == log && o.storage.logged[i].second == step0_logged[i], o.storage.logged[i].second.str());
-	CHECK(o.node.log(log) && o.node.log(log)->putting().size() == 3 && o.node.log_to(0).shared == 0 && o.node.record(0).log_to == o.node.log_to(0));
+	CHECK(o.node.log(log) && o.node.log(log)->putting().size() == 3 && o.node.log_to().shared == 0 && o.node.record().log_to == o.node.log_to());
 	for (const Name &n : step0_logged)
 		o.node.input(o.t, Stored::log_written(log, n));
-	CHECK(o.node.log(log)->has(step0_logged[2]) && o.node.log(log)->putting().empty() && o.node.log_to(0).shared == 0);
+	CHECK(o.node.log(log)->has(step0_logged[2]) && o.node.log(log)->putting().empty() && o.node.log_to().shared == 0);
 	// the lane's next request before a is over: a's log stays, and comes back with a
-	o.said.sections[0].told = Told{};
-	o.said.sections[0].told.admission = Admission{ 2, b };
+	o.said.section.told = Told{};
+	o.said.section.told.admission = Admission{ 2, b };
 	o.hears();
-	CHECK(o.storage.logs_dropped.empty() && o.node.log(log) && o.node.log(log)->has(step0_logged[0]) && o.node.log_to(0).shared == EMPTY);
-	o.said.sections[0].told.admission = Admission{ 3, a };
+	CHECK(o.storage.logs_dropped.empty() && o.node.log(log) && o.node.log(log)->has(step0_logged[0]) && o.node.log_to().shared == EMPTY);
+	o.said.section.told.admission = Admission{ 3, a };
 	o.hears();
 	o.piece(request_name(a), req);
-	CHECK(o.node.run_no(0) == 3 && o.node.log_to(0).shared == 0 && o.storage.logs_dropped.empty() && o.storage.logged.size() == 3);
+	CHECK(o.node.run_no() == 3 && o.node.log_to().shared == 0 && o.storage.logs_dropped.empty() && o.storage.logged.size() == 3);
 	// a done: its log is dropped
-	o.said.sections[0].told.done = true;
+	o.said.section.told.done = true;
 	o.hears();
 	CHECK(o.storage.logs_dropped == std::vector<LogId>{ log } && !o.node.log(log));
 }
@@ -333,7 +331,7 @@ TEST(node_replays_its_log)
 	const LogId log{ a, 1 };
 	const Name in = handed_name(a, 0, 0), head = sum_name(a, 1, head_round, 0), next = handed_name(a, 0, 1);
 	const std::vector<char> req = encode_request(Request{ a, 4, 8, { 11 } });
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), req);
 	o.piece(in, handed(11, 'a'));
@@ -344,10 +342,10 @@ TEST(node_replays_its_log)
 	for (const auto &[id, n] : o.storage.logged)
 		o.node.input(o.t, Stored::log_written(id, n));
 	CHECK(o.storage.logged.size() == 3 && o.storage.log_reads.empty());
-	o.said.sections[0].told = Told{};
-	o.said.sections[0].told.admission = Admission{ 2, b };
+	o.said.section.told = Told{};
+	o.said.section.told.admission = Admission{ 2, b };
 	o.hears();
-	o.said.sections[0].told.admission = Admission{ 3, a };
+	o.said.section.told.admission = Admission{ 3, a };
 	o.hears();
 	const size_t sent = o.net.sent.size();
 	const auto asked_since = [&](const Name &n) {
@@ -358,10 +356,10 @@ TEST(node_replays_its_log)
 		return false;
 	};
 	o.piece(request_name(a), req);
-	CHECK(o.node.record(0).cache == EMPTY && o.storage.log_reads == (std::vector<std::pair<LogId, Name>>{ { log, in }, { log, head } }));
+	CHECK(o.node.record().cache == EMPTY && o.storage.log_reads == (std::vector<std::pair<LogId, Name>>{ { log, in }, { log, head } }));
 	CHECK(!asked_since(in) && !asked_since(head) && asked_since(next) && o.compute.jobs.size() == 1);
 	o.node.input(o.t, Stored::log_read(log, in, true, handed(11, 'a')));
-	CHECK(o.compute.jobs.size() == 2 && o.node.has(0, in));
+	CHECK(o.compute.jobs.size() == 2 && o.node.has(in));
 	if (o.compute.jobs.size() == 2) {
 		const StepJob &j = o.compute.jobs[1];
 		CHECK(j.run.no == 3 && j.step == 0 && j.tokens == (std::vector<int32_t>{ 11 }) && j.hidden == std::vector<char>(4, 'a'));
@@ -370,7 +368,7 @@ TEST(node_replays_its_log)
 		o.node.input(o.t, Computed::hidden(again, std::vector<char>(4, 'h')));
 		o.node.input(o.t, Computed::done(again, StepResult{ true, 33 }));
 	}
-	CHECK(o.node.record(0).cache == 0 && o.node.tokens(0) == (std::map<int32_t, int32_t>{ { 0, 33 } }) && !o.node.has(0, head));
+	CHECK(o.node.record().cache == 0 && o.node.tokens() == (std::map<int32_t, int32_t>{ { 0, 33 } }) && !o.node.has(head));
 	CHECK(o.storage.logged.size() == 3 && o.storage.log_reads.size() == 2 && !asked_since(in) && !asked_since(head));
 }
 
@@ -389,10 +387,10 @@ TEST(node_fills_its_log_of_its_stage)
 	const RequestId a{ 9, 1 };
 	const LogId log{ a, 1 };
 	const auto takes = [&](int32_t i) { return std::vector<Name>{ handed_name(a, 0, i), sum_name(a, 0, handoff_round, i), sum_name(a, 1, head_round, i) }; };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 12, 8, { 11 } }));
-	CHECK(o.node.shard() == 2 && o.node.record(0).prompt && o.node.record(0).cache == NONE);
+	CHECK(o.node.shard() == 2 && o.node.record().prompt && o.node.record().cache == NONE);
 	o.weights_come(weights_name(2, 0));
 	const auto says = [&](int x, int32_t to = 9) {	// node x, on shard 3: its log is put through step `to`
 		Datagram d;
@@ -402,12 +400,10 @@ TEST(node_fills_its_log_of_its_stage)
 		d.self.shard = 3;
 		d.self.loaded = true;
 		d.self.coordinator = o.coordinator;
-		d.sections.resize(1);
-		d.sections[0].lane = 0;
-		d.sections[0].told.admission = Admission{ 1, a };
-		d.sections[0].rec.prompt = true;
-		d.sections[0].rec.cache = to;
-		d.sections[0].rec.log_to = LogTo{ to, to };
+		d.section.told.admission = Admission{ 1, a };
+		d.section.rec.prompt = true;
+		d.section.rec.cache = to;
+		d.section.rec.log_to = LogTo{ to, to };
 		o.node.input(o.t, Arrived{ x, encode(d, o.node.group) });
 	};
 	says(7);
@@ -436,7 +432,7 @@ TEST(node_fills_its_log_of_its_stage)
 			CHECK(o.net.asked(x, n) && !o.net.asked(10 - x, n), n.str());
 		}
 	CHECK(of[3] + of[7] == 15 && std::abs(of[3] - of[7]) == 1);
-	CHECK(!o.net.asked(7, handed_name(a, 0, 10)) && !o.net.asked(3, handed_name(a, 0, 10)) && o.node.record(0).cache == NONE);
+	CHECK(!o.net.asked(7, handed_name(a, 0, 10)) && !o.net.asked(3, handed_name(a, 0, 10)) && o.node.record().cache == NONE);
 	says(7, 6);
 	says(3, 6);
 	const auto asked_of_either = [&](int32_t i) { return o.net.asked(7, handed_name(a, 0, i)) || o.net.asked(3, handed_name(a, 0, i)); };
@@ -466,7 +462,7 @@ TEST(node_fills_no_more_than_its_storage_takes)
 	const RequestId a{ 9, 1 }, b{ 9, 2 };
 	const auto takes = [&](const RequestId &r, int32_t i) { return std::vector<Name>{ handed_name(r, 0, i), sum_name(r, 0, handoff_round, i), sum_name(r, 1, head_round, i) }; };
 	const auto begins = [&](uint32_t no, const RequestId &r) {	// the lane is told r, and node 7, on shard 3, says its log of it is put through step 9
-		o.said.sections[0].told.admission = Admission{ no, r };
+		o.said.section.told.admission = Admission{ no, r };
 		o.hears();
 		o.piece(request_name(r), encode_request(Request{ r, 12, 8, { 11 } }));
 		Datagram d;
@@ -476,12 +472,10 @@ TEST(node_fills_no_more_than_its_storage_takes)
 		d.self.shard = 3;
 		d.self.loaded = true;
 		d.self.coordinator = o.coordinator;
-		d.sections.resize(1);
-		d.sections[0].lane = 0;
-		d.sections[0].told.admission = Admission{ no, r };
-		d.sections[0].rec.prompt = true;
-		d.sections[0].rec.cache = 9;
-		d.sections[0].rec.log_to = LogTo{ 9, 9 };
+		d.section.told.admission = Admission{ no, r };
+		d.section.rec.prompt = true;
+		d.section.rec.cache = 9;
+		d.section.rec.log_to = LogTo{ 9, 9 };
 		o.node.input(o.t, Arrived{ 7, encode(d, o.node.group) });
 	};
 	const auto asked = [&](const RequestId &r) {	// how many steps of r's log are asked for
@@ -526,7 +520,7 @@ TEST(node_fills_its_log_with_what_its_weights_leave_of_its_link)
 	CHECK(other == 3);
 	o.lose({ 6 });
 	const auto takes = [&](int32_t i) { return std::vector<Name>{ handed_name(a, 0, i), sum_name(a, 0, handoff_round, i), sum_name(a, 1, head_round, i) }; };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 12, 8, { 11 } }));
 	const auto says = [&](int32_t to) {	// node 7, on shard 3 with its weights and shard 2's, says its log is put through step `to`
@@ -537,12 +531,10 @@ TEST(node_fills_its_log_with_what_its_weights_leave_of_its_link)
 		d.self.shard = 3;
 		d.self.loaded = true;
 		d.self.coordinator = o.coordinator;
-		d.sections.resize(1);
-		d.sections[0].lane = 0;
-		d.sections[0].told.admission = Admission{ 1, a };
-		d.sections[0].rec.prompt = true;
-		d.sections[0].rec.cache = to;
-		d.sections[0].rec.log_to = LogTo{ to, to };
+		d.section.told.admission = Admission{ 1, a };
+		d.section.rec.prompt = true;
+		d.section.rec.cache = to;
+		d.section.rec.log_to = LogTo{ to, to };
 		o.node.input(o.t, Arrived{ 7, encode(d, o.node.group) });
 	};
 	const auto asked = [&](const std::function<bool(const Name &)> &of) {	// the names asked now, of anyone
@@ -604,7 +596,7 @@ TEST(node_gives_each_run_asked_of_its_logs)
 	const RequestId a{ 5, 1 };
 	const LogId log{ a, 1 };
 	const Name in = handed_name(a, 0, 0), head = sum_name(a, 1, head_round, 0), out = handed_name(a, 1, 0);
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 	o.piece(in, handed(11, 'a'));
@@ -623,7 +615,7 @@ TEST(node_gives_each_run_asked_of_its_logs)
 		std::sort(offs.begin(), offs.end());
 		return offs;
 	};
-	CHECK(!o.node.has(0, out) && given().empty());
+	CHECK(!o.node.has(out) && given().empty());
 	const auto ask = [&](std::vector<uint32_t> pieces) {
 		for (uint32_t p : pieces)
 			o.said.asks.push_back(Ask{ out, p * (uint32_t)piece_bytes, (uint32_t)piece_bytes });
@@ -644,7 +636,7 @@ TEST(node_gives_of_its_logs)
 	const RequestId a{ 5, 1 }, b{ 6, 1 };
 	const LogId log{ a, 1 };
 	const Name in = handed_name(a, 0, 0), head = sum_name(a, 1, head_round, 0), out = handed_name(a, 1, 0);
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 	o.piece(in, handed(11, 'a'));
@@ -661,16 +653,16 @@ TEST(node_gives_of_its_logs)
 		o.said.asks.clear();
 	};
 	ask(out);
-	CHECK(o.node.has(0, in) && o.node.has(0, head) && o.node.has(0, out) && given(out) == 1 && o.storage.log_reads.empty());
+	CHECK(o.node.has(in) && o.node.has(head) && o.node.has(out) && given(out) == 1 && o.storage.log_reads.empty());
 	o.node.input(o.t, Computed::done(step0, StepResult{ true, 33 }));
-	CHECK(!o.node.has(0, in) && !o.node.has(0, head) && !o.node.has(0, out) && o.node.log(log)->has(out) && o.node.record(0).log_to.shared == 0);
+	CHECK(!o.node.has(in) && !o.node.has(head) && !o.node.has(out) && o.node.log(log)->has(out) && o.node.record().log_to.shared == 0);
 	for (const auto &[id, n] : o.storage.logged)
 		o.node.input(o.t, Stored::log_written(id, n));
 	// its lane runs b: a's log stays
-	o.said.sections[0].told = Told{};
-	o.said.sections[0].told.admission = Admission{ 2, b };
+	o.said.section.told = Told{};
+	o.said.section.told.admission = Admission{ 2, b };
 	o.hears();
-	CHECK(!o.node.has(0, in) && o.node.log(log) && o.node.log(log)->has(in));
+	CHECK(!o.node.has(in) && o.node.log(log) && o.node.log(log)->has(in));
 	ask(in);
 	ask(in);
 	CHECK(o.storage.log_reads == (std::vector<std::pair<LogId, Name>>{ { log, in } }) && given(in) == 0);
@@ -706,12 +698,12 @@ TEST(node_gives_of_its_logs)
 	CHECK(given(out) == 1);
 	CHECK(o.storage.restarts == 1);
 	// a's lane again, and a done while a value of its log is read: the read finds no log, and that is no fault
-	o.said.sections[0].told = Told{};
-	o.said.sections[0].told.admission = Admission{ 3, a };
+	o.said.section.told = Told{};
+	o.said.section.told.admission = Admission{ 3, a };
 	o.hears();
 	ask(out);
 	CHECK(o.storage.log_reads.size() == 4 && o.storage.log_reads.back().second == out);
-	o.said.sections[0].told.done = true;
+	o.said.section.told.done = true;
 	o.hears();
 	CHECK(!o.node.log(log));
 	o.node.input(o.t, Stored::log_read(log, out, false, {}));
@@ -749,22 +741,22 @@ TEST(node_gives_of_its_logs_whatever_becomes_of_the_request)
 	// not written yet, and its lane runs b
 	OneNode o;
 	const LogId log{ a, 1 };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 	o.piece(in, handed(11, 'a'));
-	o.said.sections[0].told = Told{};
-	o.said.sections[0].told.admission = Admission{ 2, b };
+	o.said.section.told = Told{};
+	o.said.section.told.admission = Admission{ 2, b };
 	o.hears();
-	CHECK(!o.node.has(0, in) && o.node.log(log) && o.node.log(log)->puts(in));
+	CHECK(!o.node.has(in) && o.node.log(log) && o.node.log(log)->puts(in));
 	asks(o, 0, in);
 	CHECK(o.storage.log_reads == (std::vector<std::pair<LogId, Name>>{ { log, in } }));
 	// a over meanwhile
-	o.said.sections[0].told = Told{};
-	o.said.sections[0].told.admission = Admission{ 3, a };
+	o.said.section.told = Told{};
+	o.said.section.told.admission = Admission{ 3, a };
 	o.hears();
 	o.net.sent.clear();
-	o.said.sections[0].told.done = true;
+	o.said.section.told.done = true;
 	o.hears();
 	CHECK(!o.node.log(log) && std::any_of(o.net.sent.begin(), o.net.sent.end(), [](const auto &s) { return s.first == 0; }));
 	o.node.input(o.t, Stored::log_read(log, in, true, handed(11, 'a')));
@@ -783,7 +775,7 @@ TEST(node_answers_an_ask_by_when_it_came)
 	const RequestId a{ 5, 1 };
 	const LogId log{ a, 1 };
 	const Name out = handed_name(a, 1, 0);
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
@@ -816,7 +808,7 @@ TEST(node_answers_what_it_holds)
 	const LogId log{ a, 1 };
 	const Name in = handed_name(a, 0, 0), head = sum_name(a, 1, head_round, 0), out = handed_name(a, 1, 0);
 	const Name later = handed_name(a, 1, 5), other = handed_name(RequestId{ 7, 1 }, 1, 0);
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 	o.piece(in, handed(11, 'a'));
@@ -844,10 +836,10 @@ TEST(node_answers_what_it_holds)
 	o.node.input(o.t, Computed::done(step0, StepResult{ true, 33 }));
 	for (const auto &[id, n] : o.storage.logged)
 		o.node.input(o.t, Stored::log_written(id, n));
-	o.said.sections[0].told = Told{};
-	o.said.sections[0].told.admission = Admission{ 2, b };
+	o.said.section.told = Told{};
+	o.said.section.told.admission = Admission{ 2, b };
 	o.hears();
-	CHECK(!o.node.has(0, in) && o.node.log(log) && o.node.log(log)->has(in));
+	CHECK(!o.node.has(in) && o.node.log(log) && o.node.log(log)->has(in));
 	CHECK(answers({ in }) == (std::vector<Answer>{ Answer{ in, true, 0, true } }) && o.storage.log_reads.size() == 1);
 	o.node.input(o.t, Stored::log_read(log, in, true, handed(11, 'a')));
 	CHECK(answers({ in, other }) == (std::vector<Answer>{ Answer{ in, true, 0 }, Answer{ other } }));
@@ -864,7 +856,7 @@ TEST(node_reads_a_few_of_its_logs_at_once)
 	std::vector<Name> held;
 	for (int32_t i = 0; i < 4; i++)
 		held.push_back(handed_name(a, 0, i));
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 8, 8, { 11 } }));
 	for (int32_t i = 0; i < 4; i++) {
@@ -876,11 +868,11 @@ TEST(node_reads_a_few_of_its_logs_at_once)
 		o.node.input(o.t, Computed::done(step, StepResult{ true, 33 + i }));
 		o.writes();
 	}
-	o.said.sections[0].told = Told{};
-	o.said.sections[0].told.admission = Admission{ 2, b };
+	o.said.section.told = Told{};
+	o.said.section.told.admission = Admission{ 2, b };
 	o.hears();
 	for (const Name &n : held)
-		CHECK(!o.node.has(0, n) && o.node.log(log)->has(n));
+		CHECK(!o.node.has(n) && o.node.log(log)->has(n));
 	const auto asks = [&](int32_t x, const std::vector<Name> &ns) {
 		Datagram d;
 		d.from = x;
@@ -933,7 +925,7 @@ TEST(node_takes_a_value_of_the_next_when_one_gives_nothing)
 	OneNode o;
 	const RequestId a{ 5, 1 };
 	const Name n = handed_name(a, 0, 0);
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	const auto says = [&](int32_t x, const std::vector<Answer> &answers) {
 		Datagram d;
 		d.from = x;
@@ -942,13 +934,11 @@ TEST(node_takes_a_value_of_the_next_when_one_gives_nothing)
 		d.self.shard = x % 2;
 		d.self.loaded = true;
 		d.self.coordinator = o.coordinator;
-		d.sections.resize(1);
-		d.sections[0].lane = 0;
-		d.sections[0].told.admission = Admission{ 1, a };
-		d.sections[0].rec.prompt = true;
+		d.section.told.admission = Admission{ 1, a };
+		d.section.rec.prompt = true;
 		if (x % 2 == 0) {
-			d.sections[0].rec.cache = 0;
-			d.sections[0].rec.log_to = LogTo{ 0, EMPTY };
+			d.section.rec.cache = 0;
+			d.section.rec.log_to = LogTo{ 0, EMPTY };
 		}
 		d.answers = answers;
 		o.node.input(o.t, Arrived{ x, encode(d, o.node.group) });
@@ -1001,7 +991,7 @@ TEST(node_says_the_step_after)
 {
 	OneNode o(block_layout(2, 1, 5, 1), 0);
 	const RequestId a{ 5, 1 };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 3, 2, { 11, 12, 13, 14 } }));
 	auto done = [&](int32_t step) {
@@ -1024,7 +1014,7 @@ TEST(node_says_the_step_after)
 	// token to generate the prompt's step is the request's last, and none is after it
 	for (int n_gen : { 2, 1 }) {
 		OneNode p(block_layout(2, 1, 5, 1), 0);
-		p.said.sections[0].told.admission = Admission{ 1, a };
+		p.said.section.told.admission = Admission{ 1, a };
 		p.hears();
 		p.piece(request_name(a), encode_request(Request{ a, n_gen, 2, { 11 } }));
 		CHECK(p.compute.jobs.size() == 1);
@@ -1040,7 +1030,7 @@ TEST(node_begins_a_step_however_far_the_others_are)
 {
 	OneNode o(block_layout(2, 1, 5, 1), 0);
 	const RequestId a{ 5, 1 };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 3, 2, std::vector<int32_t>(12, 11) }));
 	for (int32_t i = 0; i < 6; i++) {
@@ -1049,9 +1039,9 @@ TEST(node_begins_a_step_however_far_the_others_are)
 			return;
 		const uint32_t version = o.compute.jobs.back().kv_cache_version;
 		o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, version, i }, std::vector<char>(4, 'h')));
-		CHECK(o.node.has(0, handed_name(a, 0, i)));
+		CHECK(o.node.has(handed_name(a, 0, i)));
 		o.node.input(o.t, Computed::done({ o.compute.epoch, 1, version, i }, StepResult{}));
-		CHECK(!o.node.has(0, handed_name(a, 0, i)) && o.node.record(0).cache == i && o.node.record(0).log_to.shared == i);
+		CHECK(!o.node.has(handed_name(a, 0, i)) && o.node.record().cache == i && o.node.record().log_to.shared == i);
 		o.writes();
 	}
 	CHECK(o.compute.jobs.size() == 6);	// step 6 takes the token of step 5
@@ -1065,7 +1055,7 @@ TEST(node_begins_no_step_while_its_storage_is_behind)
 {
 	OneNode o(block_layout(2, 1, 5, 1), 0);
 	const RequestId a{ 5, 1 };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 3, 2, std::vector<int32_t>(12, 11) }));
 	const auto computes = [&](int32_t i) {
@@ -1076,59 +1066,53 @@ TEST(node_begins_no_step_while_its_storage_is_behind)
 	};
 	const uint64_t before = o.node.held_bytes();
 	computes(0);
-	CHECK(o.compute.jobs.size() == 2 && !o.node.held_back(0) && o.node.steps_unwritten() == 1);
+	CHECK(o.compute.jobs.size() == 2 && !o.node.held_back() && o.node.steps_unwritten() == 1);
 	computes(1);
-	CHECK(o.compute.jobs.size() == 2 && o.node.held_back(0) && o.node.record(0).cache == 1 && o.node.steps_unwritten() == 2);
-	CHECK(!o.node.has(0, handed_name(a, 0, 0)) && o.node.held_bytes() >= before + 2 * 12);
+	CHECK(o.compute.jobs.size() == 2 && o.node.held_back() && o.node.record().cache == 1 && o.node.steps_unwritten() == 2);
+	CHECK(!o.node.has(handed_name(a, 0, 0)) && o.node.held_bytes() >= before + 2 * 12);
 	for (int k = 0; k < 3; k++)
 		o.hears();
 	CHECK(o.compute.jobs.size() == 2 && o.node.counts().steps_held_back == 1);	// a step held back, however often looked at
 	o.node.input(o.t, Stored::log_written(o.storage.logged[0].first, o.storage.logged[0].second));
 	o.written = 1;
 	o.hears();
-	CHECK(o.compute.jobs.size() == 3 && !o.node.held_back(0) && o.node.steps_unwritten() == 1);
+	CHECK(o.compute.jobs.size() == 3 && !o.node.held_back() && o.node.steps_unwritten() == 1);
 	computes(2);
-	CHECK(o.node.held_back(0) && o.node.counts().steps_held_back == 2);
+	CHECK(o.node.held_back() && o.node.counts().steps_held_back == 2);
 	o.writes();
 	o.hears();
 	CHECK(o.compute.jobs.size() == 4 && o.node.steps_unwritten() == 0);
 }
 
-// Each lane waits for the storage for its own steps, as if its request were alone; and for those of a request no lane
-// has any more, which its storage has yet to write all the same. Two lanes, a storage that writes nothing: a step of each
-// waits to be written, and both go on; two of the first lane's, and it alone is held back. Its next request is, before
-// its first step, for what the last one left
-TEST(node_holds_a_lane_back_for_its_own_steps)
+// Its next request waits for what the last one left its storage to write, as for steps of its own. A storage that writes
+// nothing: a's two steps wait to be written, and its third does not begin; nor does the first of the next request, until
+// they are
+TEST(node_held_back_by_what_the_last_request_left)
 {
-	OneNode o(block_layout(2, 1, 5, 1), 0, with(&Settings::requests_at_once, 2));
-	const RequestId a{ 5, 1 }, b{ 6, 1 }, c{ 5, 2 };
-	const auto begins = [&](uint32_t epoch, uint8_t lane, const RequestId &r) {
-		o.said.sections.resize(2);
-		o.said.sections[1].lane = 1;
-		o.said.sections[1].rec.prompt = true;
-		o.said.sections[lane].told.admission = Admission{ epoch, r };
+	OneNode o(block_layout(2, 1, 5, 1), 0);
+	const RequestId a{ 5, 1 }, b{ 6, 1 };
+	const auto begins = [&](uint32_t epoch, const RequestId &r) {
+		o.said.section.told = Told{ Admission{ epoch, r } };
 		o.hears();
 		o.piece(request_name(r), encode_request(Request{ r, 3, 2, std::vector<int32_t>(12, 11) }));
 	};
-	const auto computes = [&](uint32_t run, int32_t i) {
-		const auto j = std::find_if(o.compute.jobs.rbegin(), o.compute.jobs.rend(), [&](const StepJob &x) { return x.run.no == run; });
-		CHECK(j != o.compute.jobs.rend() && j->step == i);
-		const uint32_t version = j->kv_cache_version;
-		o.node.input(o.t, Computed::hidden({ o.compute.epoch, run, version, i }, std::vector<char>(4, 'h')));
-		o.node.input(o.t, Computed::done({ o.compute.epoch, run, version, i }, StepResult{}));
+	const auto computes = [&](int32_t i) {
+		const StepJob &j = o.compute.jobs.back();
+		CHECK(j.run.no == 1 && j.step == i);
+		const uint32_t version = j.kv_cache_version;
+		o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, version, i }, std::vector<char>(4, 'h')));
+		o.node.input(o.t, Computed::done({ o.compute.epoch, 1, version, i }, StepResult{}));
 	};
-	begins(1, 0, a);
-	begins(2, 1, b);
-	computes(1, 0);
-	computes(2, 0);
-	CHECK(o.node.steps_unwritten() == 2 && o.compute.jobs.size() == 4 && !o.node.held_back(0) && !o.node.held_back(1));
-	computes(1, 1);
-	CHECK(o.compute.jobs.size() == 4 && o.node.held_back(0) && !o.node.held_back(1));
-	begins(3, 0, c);
-	CHECK(o.compute.jobs.size() == 4 && o.node.held_back(0) && o.node.run_no(0) == 3);
+	begins(1, a);
+	computes(0);
+	CHECK(o.node.steps_unwritten() == 1 && o.compute.jobs.size() == 2 && !o.node.held_back());
+	computes(1);
+	CHECK(o.compute.jobs.size() == 2 && o.node.held_back());
+	begins(2, b);
+	CHECK(o.compute.jobs.size() == 2 && o.node.held_back() && o.node.run_no() == 2);
 	o.writes();
 	o.hears();
-	CHECK(o.compute.jobs.size() == 5 && o.compute.jobs.back().run.no == 3 && o.compute.jobs.back().step == 0 && !o.node.held_back(0));
+	CHECK(o.compute.jobs.size() == 3 && o.compute.jobs.back().run.no == 2 && o.compute.jobs.back().step == 0 && !o.node.held_back());
 }
 
 // A node goes to a shard with no node on it once a node of its own with a lower id said that it is on it, and not before:
@@ -1138,7 +1122,7 @@ TEST(node_goes_to_a_shard_with_no_node)
 {
 	OneNode o(block_layout(2, 1, 5, 1), 2);
 	const RequestId a{ 5, 1 };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 3, 2, { 11, 12, 13, 14 } }));
 	CHECK(o.compute.jobs.size() == 1);
@@ -1147,18 +1131,18 @@ TEST(node_goes_to_a_shard_with_no_node)
 	const uint32_t version = o.compute.jobs[0].kv_cache_version;
 	o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, version, 0 }, std::vector<char>(4, 'h')));
 	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, version, 0 }, StepResult{}));
-	CHECK(o.node.record(0).cache == 0 && o.compute.jobs.size() == 2);
+	CHECK(o.node.record().cache == 0 && o.compute.jobs.size() == 2);
 	// nodes 1 and 3 gone, shard 1 has none. Node 0 said nothing: the node stays, its KV cache and its step with it, and
 	// asks node 0 about itself each meeting period
 	o.lose({ 1, 3 });
-	CHECK(o.node.shard() == 0 && !o.node.self().spare && o.compute.dropped.empty() && o.node.record(0).cache == 0 && o.node.counts().moves == 0);
+	CHECK(o.node.shard() == 0 && !o.node.self().spare && o.compute.dropped.empty() && o.node.record().cache == 0 && o.node.counts().moves == 0);
 	o.net.sent.clear();
 	o.meets();
 	CHECK(o.node.shard() == 0 && std::any_of(o.net.sent.begin(), o.net.sent.end(), [](const auto &s) { return s.first == 0 && s.second.asking && !s.second.meeting; }));
 	// node 0 answers that it is on shard 0: the node goes, in the midst of step 1
 	o.answers(0, 0);
 	o.meets();
-	CHECK(o.node.shard() == 1 && o.node.spared_by() == 0 && o.compute.dropped == (std::vector<uint32_t>{ 1 }) && o.node.record(0).cache == NONE && o.node.counts().moves == 1);
+	CHECK(o.node.shard() == 1 && o.node.spared_by() == 0 && o.compute.dropped == (std::vector<uint32_t>{ 1 }) && o.node.record().cache == NONE && o.node.counts().moves == 1);
 }
 
 // A node that takes the coordinator's role over leaves its shard at once: the KV cache it had is let go of in that very
@@ -1168,7 +1152,7 @@ TEST(node_takes_the_role_over_at_once)
 {
 	OneNode o(block_layout(2, 1, 5, 1), 2);
 	const RequestId a{ 5, 1 };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 3, 2, { 11, 12, 13, 14 } }));
 	CHECK(o.compute.jobs.size() == 1);
@@ -1177,17 +1161,17 @@ TEST(node_takes_the_role_over_at_once)
 	const uint32_t version = o.compute.jobs[0].kv_cache_version;
 	o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, version, 0 }, std::vector<char>(4, 'h')));
 	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, version, 0 }, StepResult{}));
-	CHECK(o.node.record(0).cache == 0 && o.compute.dropped.empty());
+	CHECK(o.node.record().cache == 0 && o.compute.dropped.empty());
 	int ticks = 0;
 	for (; ticks < 1000 && !o.node.role(); ticks++) {
-		CHECK(o.node.record(0).cache != NONE);	// (kept until the very input it takes the role in)
+		CHECK(o.node.record().cache != NONE);	// (kept until the very input it takes the role in)
 		o.node.input(o.t += o.node.tick_ns(), Due{});
 		if (ticks % 40 == 0 && !o.node.role()) {
 			o.answers(0, 0, -1);
 			o.answers(1, 1, -1);
 		}
 	}
-	CHECK(o.node.role() && o.node.counts().take_overs == 1 && o.node.record(0).cache == NONE && o.compute.dropped == (std::vector<uint32_t>{ 1 }));
+	CHECK(o.node.role() && o.node.counts().take_overs == 1 && o.node.record().cache == NONE && o.compute.dropped == (std::vector<uint32_t>{ 1 }));
 }
 
 // A node that steps down from the coordinator's role is on its home shard, wherever it was as it took the role. Node 2,
@@ -1219,28 +1203,28 @@ TEST(node_record_at_the_head)
 {
 	OneNode o(block_layout(2, 2, 9, 1), 2);
 	const RequestId a{ 9, 1 };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
-	CHECK(o.compute.jobs.size() == 1 && o.node.record(0).step == 0 && o.node.record(0).round == -1 && !o.node.record(0).handed);
+	CHECK(o.compute.jobs.size() == 1 && o.node.record().step == 0 && o.node.record().round == -1 && !o.node.record().handed);
 	if (o.compute.jobs.size() != 1)
 		return;
 	const uint32_t version = o.compute.jobs[0].kv_cache_version;
 	// what its stage hands on, the head's input, made: its record says so, and nothing of the head's all-reduce yet
 	o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, version, 0 }, std::vector<char>(4, 'h')));
-	CHECK(o.node.record(0).handed && o.node.record(0).round == -1 && o.node.has(0, handed_name(a, 1, 0)));
+	CHECK(o.node.record().handed && o.node.record().round == -1 && o.node.has(handed_name(a, 1, 0)));
 	// its best of the head's rows: its part of the head's all-reduce is that and the bests of the shards before it whose
 	// partner it is, which it asks for
 	o.node.input(o.t, Computed::partial({ o.compute.epoch, 1, version, 0 }, head_round, std::vector<char>(8, 'm'), 8));
-	CHECK(o.node.record(0).round == -1 && !o.node.has(0, part_name(a, 2, head_round, 0)));
+	CHECK(o.node.record().round == -1 && !o.node.has(part_name(a, 2, head_round, 0)));
 	o.piece(part_name(a, 0, head_round, 0), std::vector<char>(8, 'x'));
-	CHECK(o.node.record(0).round == -1);
+	CHECK(o.node.record().round == -1);
 	o.piece(part_name(a, 1, head_round, 0), std::vector<char>(8, 'y'));
-	CHECK(o.node.record(0).round == head_round && o.node.record(0).handed && o.node.record(0).step == 0 && o.node.has(0, part_name(a, 2, head_round, 0)));
+	CHECK(o.node.record().round == head_round && o.node.record().handed && o.node.record().step == 0 && o.node.has(part_name(a, 2, head_round, 0)));
 	// the step done: of a step made, the record says its KV cache
 	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, version, 0 }, StepResult{ true, 33 }));
-	CHECK(o.node.record(0).cache == 0 && o.node.record(0).step == NONE && !o.node.record(0).handed && o.node.record(0).round == -1);
+	CHECK(o.node.record().cache == 0 && o.node.record().step == NONE && !o.node.record().handed && o.node.record().round == -1);
 }
 
 // The head's part a node's compute side makes for others is of the shard whose weights made it. Two stages of two
@@ -1253,12 +1237,12 @@ TEST(node_heads_part_is_of_the_shard_loaded)
 	o.answers(0, 0);
 	o.lose({ 1, 5, 6, 7 });
 	CHECK(o.node.shard() == 1 && !o.node.shard_loaded());
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
-	CHECK(o.node.run_no(0) == 1);
+	CHECK(o.node.run_no() == 1);
 	o.node.input(o.t, Computed::head({ o.compute.epoch, 1, 0, 0 }, std::vector<char>(8, 'm')));
-	CHECK(o.node.has(0, part_name(a, 0, head_round, 0)) && !o.node.has(0, part_name(a, 1, head_round, 0)));
+	CHECK(o.node.has(part_name(a, 0, head_round, 0)) && !o.node.has(part_name(a, 1, head_round, 0)));
 }
 
 // The head's part a node makes for others is the run's work, of no KV cache: asked of its compute side once, it is made
@@ -1268,7 +1252,7 @@ TEST(node_heads_part_outlives_its_kv_cache)
 {
 	OneNode o(block_layout(2, 2, 9, 1), 4);
 	const RequestId a{ 9, 1 };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 	// asked for its shard's part of the head's of step 0: once it has the head's input, its compute side is asked
@@ -1281,7 +1265,7 @@ TEST(node_heads_part_outlives_its_kv_cache)
 	o.node.input(o.t, Computed::kv_cache_lost({ o.compute.epoch, 1, o.compute.jobs.back().kv_cache_version, 0 }));
 	CHECK(o.compute.dropped == (std::vector<uint32_t>{ 1 }) && o.compute.forgotten.empty() && o.compute.heads.size() == 1);
 	o.node.input(o.t, Computed::head({ o.compute.epoch, 1, 0, 0 }, std::vector<char>(8, 'm')));
-	CHECK(o.node.has(0, part_name(a, 0, head_round, 0)) && o.compute.heads.size() == 1);
+	CHECK(o.node.has(part_name(a, 0, head_round, 0)) && o.compute.heads.size() == 1);
 	// step 1's asked, then the node goes to shard 1, whose weights it pulls and loads: what was asked is answered no more,
 	// and what the part was to be made of goes with it. Asked for shard 1's part of that step, the node takes it again and
 	// asks its compute side
@@ -1296,14 +1280,14 @@ TEST(node_heads_part_outlives_its_kv_cache)
 	o.node.input(o.t, Stored::range_written(weights_name(1, 0)));
 	CHECK(o.compute.epoch == 2);
 	o.node.input(o.t, Computed::loaded(o.compute.epoch, true));
-	CHECK(o.node.shard() == 1 && o.node.shard_loaded() && o.compute.heads.size() == 2 && !o.node.has(0, handed_name(a, 1, 1)));
+	CHECK(o.node.shard() == 1 && o.node.shard_loaded() && o.compute.heads.size() == 2 && !o.node.has(handed_name(a, 1, 1)));
 	o.said.asks = { Ask{ part_name(a, 1, head_round, 1), 0, 65536 } };
 	o.hears();
 	o.said.asks.clear();
 	o.piece(handed_name(a, 1, 1), handed(12, 'h'));
 	CHECK(o.compute.heads == (std::vector<int32_t>{ 0, 1, 1 }));
 	o.node.input(o.t, Computed::head({ o.compute.epoch, 1, 0, 1 }, std::vector<char>(8, 'n')));
-	CHECK(o.node.has(0, part_name(a, 1, head_round, 1)));
+	CHECK(o.node.has(part_name(a, 1, head_round, 1)));
 }
 
 // The head's part of a step, asked by a node of the last stage that computes that step again: what the part is made of,
@@ -1313,7 +1297,7 @@ TEST(node_makes_a_heads_part_of_a_step_long_past)
 {
 	OneNode o(block_layout(2, 2, 9, 1), 4);
 	const RequestId a{ 9, 1 };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 16, 8, { 11 } }));
 	const Name part = part_name(a, 0, head_round, 5), of = handed_name(a, 1, 5);
@@ -1323,9 +1307,9 @@ TEST(node_makes_a_heads_part_of_a_step_long_past)
 	CHECK(o.compute.heads.empty());
 	o.piece(of, handed(12, 'h'));
 	CHECK(o.unused() == 0 && o.compute.heads == (std::vector<int32_t>{ 5 }), std::format("{} pieces unused, {} heads asked", o.unused(), o.compute.heads.size()));
-	CHECK(o.node.has(0, of));
+	CHECK(o.node.has(of));
 	o.node.input(o.t, Computed::head({ o.compute.epoch, 1, 0, 5 }, std::vector<char>(8, 'm')));
-	CHECK(o.node.has(0, part) && !o.node.has(0, of));
+	CHECK(o.node.has(part) && !o.node.has(of));
 }
 
 // A storage emptied: the node pulls its shard's weights again and loads them, then pulls the tables the layout has it
@@ -1354,7 +1338,7 @@ TEST(node_pulls_its_tables_again)
 	CHECK(o.node.shard_loaded() && o.node.self().storage.lacks == 0 && o.node.self().storage.no_tables && asked(tables_name(0, 0)));
 	// a request: its first step's rows are asked of another node, and nothing is computed without them
 	const RequestId a{ 9, 1 };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 	CHECK(asked(rows_name(a, 0, 0)) && o.compute.jobs.empty() && o.storage.rows.empty());
@@ -1369,10 +1353,11 @@ TEST(node_pulls_its_tables_again)
 	const Ticket step0{ o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0 };
 	o.node.input(o.t, Computed::hidden(step0, std::vector<char>(4, 'h')));
 	o.node.input(o.t, Computed::done(step0, StepResult{}));
-	CHECK(o.node.record(0).cache == 0 && o.node.record(0).log_to.shared == 0 && !o.node.log(LogId{ a, 0 })->has(rows_name(a, 0, 0)));
+	CHECK(o.node.record().cache == 0 && o.node.record().log_to.shared == 0 && !o.node.log(LogId{ a, 0 })->has(rows_name(a, 0, 0)));
 }
 
 	OneNode o(block_layout(2, 1, 5, 1), 0, {}, true);	// node 0, of stage 0, which reads tables
+	o.said.section.told.admission = Admission{ 1, a };
 // The last tables of a stage in the storage of the node that holds the coordinator's role. Two stages of a shard, each
 // reading tables, five nodes; node 4's storage is to hold both stages' tables, the others' their own stage's. Emptied,
 // it pulls its shard's weights and the other shard's, begins on stage 0's tables, takes the role over, and has those
@@ -1402,7 +1387,7 @@ TEST(coordinator_holds_the_last_tables_of_a_stage)
 				d.self.storage = o.layout.off_layout(2, { 0 }, {});
 		}
 		d.roster = o.node.roster().digest();	// (its roster the same as the node: nothing goes back for it)
-		d.sections.push_back(Section{ from < o.layout.N ? (uint8_t)0 : no_lane, told, {} });
+		d.section.told = told;
 		d.piece = std::move(piece);
 		o.node.input(o.t, Arrived{ from, encode(d, o.node.group) });
 	};
@@ -1438,17 +1423,17 @@ TEST(coordinator_holds_the_last_tables_of_a_stage)
 	tick();
 	CHECK(asked(tables_name(0, 0)) && !asked(tables_name(1, 0)) && !o.node.role());
 	// no coordinator heard for a timeout: it takes the role over (nodes 0 and 2 are on its shard), the tables still to come
-	for (int k = 0; k < 1000 && !(o.node.role() && ev.settled_on(0, 4, o.t)); k++)
+	for (int k = 0; k < 1000 && !(o.node.role() && ev.settled_on(4, o.t)); k++)
 		tick();
-	CHECK(o.node.role() && ev.settled_on(0, 4, o.t));
+	CHECK(o.node.role() && ev.settled_on(4, o.t));
 	says(0, Told{}, piece_at(tables_name(0, 0), std::vector<char>(1, 't'), 0));
 	o.node.input(o.t, Stored::range_written(tables_name(0, 0)));
 	CHECK(o.storage.held == (std::vector<Name>{ weights_name(0, 0), weights_name(1, 0), tables_name(0, 0) }));
 	// node 0 is gone: taken as absent, and every other node heard
 	gone.insert(0);
-	for (int k = 0; k < 1000 && !(ev.absent(0, o.t) && ev.settled_on(0, 4, o.t)); k++)
+	for (int k = 0; k < 1000 && !(ev.absent(0, o.t) && ev.settled_on(4, o.t)); k++)
 		tick();
-	CHECK(ev.absent(0, o.t) && ev.settled_on(0, 4, o.t) && o.node.role());
+	CHECK(ev.absent(0, o.t) && ev.settled_on(4, o.t) && o.node.role());
 	// a request waits, whole, its requester heard: admitted with what else the coordinator decides, within a poll period
 	const RequestId a{ 5, 1 };
 	Told waits;
@@ -1458,11 +1443,11 @@ TEST(coordinator_holds_the_last_tables_of_a_stage)
 	// node said something else at this very time)
 	o.t += 1000;
 	says(5, waits, piece_at(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }), 0));
-	CHECK(ev.settled_on(0, 4, o.t) && ev.fresh(5, o.t) && o.node.counts().admissions == 0);
+	CHECK(ev.settled_on(4, o.t) && ev.fresh(5, o.t) && o.node.counts().admissions == 0);
 	for (int k = 0, periods = 0; k < 1000 && periods < 3 && o.node.counts().admissions == 0; k++)
 		periods += tick();
 	CHECK(ev.fresh(5, o.t));	// (three poll periods at most: its requester is heard still)
-	CHECK(o.node.counts().admissions == 1 && o.node.told(0).live() && o.node.told(0).request() == a);
+	CHECK(o.node.counts().admissions == 1 && o.node.told().live() && o.node.told().request() == a);
 	// what it says of its storage: both shards' weights and stage 0's tables there, stage 1's not
 	const OffLayout &said = o.node.self().storage;
 	CHECK(o.layout.stored(4, said) == (std::set<int>{ 0, 1 }) && o.layout.holds_tables(4, said, 0) && !o.layout.holds_tables(4, said, 1));
@@ -1507,7 +1492,6 @@ struct AskedNode {
 			d.echo = it->second;
 		d.self.shard = x % o.layout.S;
 		d.self.loaded = true;
-		d.sections.push_back(Section{ 0, Told{}, {} });
 		d.asks = std::move(asks);
 		o.node.input(o.t, Arrived{ x, encode(d, o.node.group) });
 	}
@@ -1606,20 +1590,20 @@ TEST(node_hears_no_name_out_of_the_layout)
 {
 	OneNode o(block_layout(2, 2, 9, 1), 0);
 	const RequestId a{ 9, 1 };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	const uint64_t before = o.node.counts().datagrams_in;
 	for (const Name &n : { slice_name(sum_name(a, 0, 0, 0), 2), rows_name(a, 0, -7), part_name(a, 4, head_round, 0) }) {
 		o.said.asks = { Ask{ n, 0, 0 } };
 		o.hears();
-		CHECK(o.node.counts().datagrams_in == before && !o.node.told(0).live());
+		CHECK(o.node.counts().datagrams_in == before && !o.node.told().live());
 	}
 	o.said.asks.clear();
 	o.said.piece = piece_at(slice_name(sum_name(a, 0, 0, 0), 2), std::vector<char>(8, 'x'), 0);
 	o.hears();
-	CHECK(o.node.counts().datagrams_in == before && !o.node.told(0).live());
+	CHECK(o.node.counts().datagrams_in == before && !o.node.told().live());
 	o.said.piece.reset();
 	o.hears();
-	CHECK(o.node.counts().datagrams_in == before + 1 && o.node.told(0).live());
+	CHECK(o.node.counts().datagrams_in == before + 1 && o.node.told().live());
 }
 
 // A sum of a node that holds it, and a part that is to be made soon. Two stages of two shards again: node 2 at the head's
@@ -1631,7 +1615,7 @@ TEST(node_takes_a_sum_held_a_poll_period_after_a_part_to_be_made_soon)
 {
 	OneNode o(block_layout(2, 2, 9, 1), 2);
 	const RequestId a{ 9, 1 };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
@@ -1643,7 +1627,7 @@ TEST(node_takes_a_sum_held_a_poll_period_after_a_part_to_be_made_soon)
 	o.node.input(o.t, Computed::partial({ o.compute.epoch, 1, version, 0 }, head_round, std::vector<char>(8, 'm'), 8));
 	o.piece(part_name(a, 0, head_round, 0), std::vector<char>(8, 'x'));
 	o.piece(part_name(a, 1, head_round, 0), std::vector<char>(8, 'y'));
-	CHECK(o.node.record(0).round == head_round);
+	CHECK(o.node.record().round == head_round);
 	const Name part = part_name(a, 3, head_round, 0), sum = sum_name(a, 1, head_round, 0);
 	// what a node on shard 3 says of the request, with an echo of this node's clock: it answers
 	auto says = [&](int from, const LaneRecord &rec) {
@@ -1654,10 +1638,8 @@ TEST(node_takes_a_sum_held_a_poll_period_after_a_part_to_be_made_soon)
 		d.self.shard = 3;
 		d.self.loaded = true;
 		d.self.coordinator = o.coordinator;
-		d.sections.resize(1);
-		d.sections[0].lane = 0;
-		d.sections[0].told.admission = Admission{ 1, a };
-		d.sections[0].rec = rec;
+		d.section.told.admission = Admission{ 1, a };
+		d.section.rec = rec;
 		o.node.input(o.t, Arrived{ from, encode(d, o.node.group) });
 	};
 	// what it asks next, and of whom
@@ -1696,7 +1678,7 @@ TEST(node_says_an_ask_kept_is_over)
 {
 	OneNode o(block_layout(2, 2, 9, 1), 2);
 	const RequestId a{ 9, 1 };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
@@ -1707,7 +1689,7 @@ TEST(node_says_an_ask_kept_is_over)
 	o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, version, 0 }, std::vector<char>(4, 'h')));
 	o.node.input(o.t, Computed::partial({ o.compute.epoch, 1, version, 0 }, head_round, std::vector<char>(8, 'm'), 8));
 	const Name part = part_name(a, 2, head_round, 0), sum = sum_name(a, 1, head_round, 0);
-	CHECK(!o.node.has(0, part));
+	CHECK(!o.node.has(part));
 	Datagram d;
 	d.from = 7;
 	d.stamp = Stamp{ Life{ 1, 7 }, o.t += 1000000 };
@@ -1715,13 +1697,11 @@ TEST(node_says_an_ask_kept_is_over)
 	d.self.shard = 3;
 	d.self.loaded = true;
 	d.self.coordinator = o.coordinator;
-	d.sections.resize(1);
-	d.sections[0].lane = 0;
-	d.sections[0].told.admission = Admission{ 1, a };
-	d.sections[0].rec.prompt = true;
-	d.sections[0].rec.cache = EMPTY;
-	d.sections[0].rec.step = 0;
-	d.sections[0].rec.handed = true;
+	d.section.told.admission = Admission{ 1, a };
+	d.section.rec.prompt = true;
+	d.section.rec.cache = EMPTY;
+	d.section.rec.step = 0;
+	d.section.rec.handed = true;
 	d.asks = { Ask{ part, 0, 0 } };
 	d.asking = true;
 	o.node.input(o.t, Arrived{ 7, encode(d, o.node.group) });
@@ -1729,13 +1709,13 @@ TEST(node_says_an_ask_kept_is_over)
 	auto said_to_7 = [&] {
 		std::pair<int, int32_t> s{ 0, NONE };
 		for (const auto &[to, g] : o.net.sent)
-			if (to == 7 && !g.piece && g.asks.empty() && !g.sections.empty())
-				s = { s.first + 1, g.sections[0].rec.cache };
+			if (to == 7 && !g.piece && g.asks.empty())
+				s = { s.first + 1, g.section.rec.cache };
 		return s;
 	};
 	o.net.sent.clear();
 	o.piece(sum, std::vector<char>(8, 's'));
-	CHECK(said_to_7().first == 0 && !o.node.has(0, part));	// the ask waits: the step is not done
+	CHECK(said_to_7().first == 0 && !o.node.has(part));	// the ask waits: the step is not done
 	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, version, 0 }, StepResult{ true, 33 }));
 	CHECK(said_to_7() == (std::pair<int, int32_t>{ 1, 0 }), std::format("said to node 7 {} times, its KV cache {}", said_to_7().first, said_to_7().second));
 	bool gave = false;
@@ -1752,7 +1732,7 @@ TEST(node_asks_not_kept)
 {
 	OneNode o(block_layout(2, 2, 9, 1), 2, with(&Settings::asks_kept, 0));
 	const RequestId a{ 9, 1 };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
@@ -1773,10 +1753,8 @@ TEST(node_asks_not_kept)
 		d.self.shard = 3;
 		d.self.loaded = true;
 		d.self.coordinator = o.coordinator;
-		d.sections.resize(1);
-		d.sections[0].lane = 0;
-		d.sections[0].told.admission = Admission{ 1, a };
-		d.sections[0].rec = rec;
+		d.section.told.admission = Admission{ 1, a };
+		d.section.rec = rec;
 		d.asks = asks;
 		d.asking = !asks.empty();
 		o.node.input(o.t, Arrived{ from, encode(d, o.node.group) });
@@ -1837,14 +1815,12 @@ TEST(node_asks_once)
 		d.self.shard = shard;
 		d.self.loaded = true;
 		d.self.coordinator = o.coordinator;
-		d.sections.resize(1);
-		d.sections[0].lane = 0;
-		d.sections[0].told.admission = Admission{ 1, a };
-		d.sections[0].rec.prompt = true;
-		d.sections[0].rec.cache = made ? 0 : EMPTY;
+		d.section.told.admission = Admission{ 1, a };
+		d.section.rec.prompt = true;
+		d.section.rec.cache = made ? 0 : EMPTY;
 		if (made)
-			d.sections[0].rec.log_to = LogTo{ 0, 0 };
-		d.sections[0].rec.step = made ? NONE : 0;
+			d.section.rec.log_to = LogTo{ 0, 0 };
+		d.section.rec.step = made ? NONE : 0;
 		for (const auto &[n, k] : kept)
 			d.answers.push_back(Answer{ n, false, 0, false, k });
 		o.node.input(o.t, Arrived{ from, encode(d, o.node.group) });
@@ -1854,7 +1830,7 @@ TEST(node_asks_once)
 		o.node.input(o.t += ms_ns(ms), Due{});
 	};
 	auto begin = [&](OneNode &o) {
-		o.said.sections[0].told.admission = Admission{ 1, a };
+		o.said.section.told.admission = Admission{ 1, a };
 		o.hears();
 		o.net.sent.clear();
 		o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
@@ -1911,6 +1887,10 @@ TEST(node_asks_once)
 	CHECK(said >= 1 && said <= 3, std::format("said again {} times in {} ms", said, 30 * o.set.ask_again_ms));
 }
 
+		o.said.section.told.admission = Admission{ 1, a };
+			d.section.told.admission = Admission{ 1, a };
+			d.section.rec.prompt = true;
+			d.section.rec.cache = behind ? EMPTY : 3;
 // Its counterpart by the layout says nothing: it is asked for the value all the same, whichever other answers, and passed
 // an answer's time after; the next is asked, and so on. Node 3 of the last stage's shard takes them of node 2 by the
 // layout, and node 4 answers
@@ -1919,7 +1899,7 @@ TEST(node_passes_a_counterpart_that_never_answered)
 	OneNode o(block_layout(2, 1, 9, 1), 3);
 	const RequestId a{ 9, 1 };
 	const Name n = handed_name(a, 0, 0), then = handed_name(a, 0, 1);
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.net.sent.clear();
 	o.piece(request_name(a), encode_request(Request{ a, 16, 8, std::vector<int32_t>(16, 11) }));
@@ -1939,7 +1919,7 @@ TEST(node_passes_a_counterpart_that_never_answered)
 		CHECK(first.size() == 1 && first[0] != 2);
 	}
 	OneNode p(block_layout(2, 1, 9, 1), 3);
-	p.said.sections[0].told.admission = Admission{ 1, a };
+	p.said.section.told.admission = Admission{ 1, a };
 	p.hears();
 	Datagram d;	// node 4 is at the first step
 	d.from = 4;
@@ -1948,11 +1928,9 @@ TEST(node_passes_a_counterpart_that_never_answered)
 	d.self.shard = 0;
 	d.self.loaded = true;
 	d.self.coordinator = p.coordinator;
-	d.sections.resize(1);
-	d.sections[0].lane = 0;
-	d.sections[0].told.admission = Admission{ 1, a };
-	d.sections[0].rec.prompt = true;
-	d.sections[0].rec.step = 0;
+	d.section.told.admission = Admission{ 1, a };
+	d.section.rec.prompt = true;
+	d.section.rec.step = 0;
 	p.node.input(p.t, Arrived{ 4, encode(d, p.node.group) });
 	p.net.sent.clear();
 	p.piece(request_name(a), encode_request(Request{ a, 16, 8, std::vector<int32_t>(16, 11) }));
@@ -2033,7 +2011,7 @@ TEST(node_asks_for_one_more_copy_when_nothing_else_comes)
 	OneNode o(two, 2, {}, false, {}, 8 * Terms{}.range_bytes);
 	const int32_t q = *two.stores[2].begin() == 2 ? *two.stores[2].rbegin() : *two.stores[2].begin();
 	const RequestId a{ 9, 1 };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 40, 8, { 11 } }));
 	std::set<Name> log;		// what it asked to fill its log with
@@ -2065,9 +2043,9 @@ TEST(node_asks_for_one_more_copy_when_nothing_else_comes)
 		d.echo = Stamp{ o.node.evidence().life, o.t - 1 };
 		d.self.shard = 2;
 		d.self.loaded = true;
-		d.sections = { o.said.sections[0] };
-		d.sections[0].rec.cache = to;
-		d.sections[0].rec.log_to = LogTo{ to, to };
+		d.section = o.said.section;
+		d.section.rec.cache = to;
+		d.section.rec.log_to = LogTo{ to, to };
 		o.node.input(o.t, Arrived{ 6, encode(d, o.node.group) });
 	};
 	const auto copies = [](int32_t from, int32_t to) {
@@ -2135,7 +2113,7 @@ TEST(node_asks_a_last_window_once)
 	for (int once : { 0, 1 }) {
 		OneNode o(block_layout(2, 1, 5, 1), 1, with(&Settings::last_window_once, once));
 		const RequestId a{ 5, 1 };
-		o.said.sections[0].told.admission = Admission{ 1, a };
+		o.said.section.told.admission = Admission{ 1, a };
 		o.hears();
 		o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 		const Name hidden = handed_name(a, 0, 0);
@@ -2173,7 +2151,7 @@ TEST(node_takes_a_parity)
 	for (size_t k = bytes.size(); k < 3 * P + 100; k++)
 		bytes.push_back((char)(k * 31 + k / 7));
 	auto admitted = [&](OneNode &o) {
-		o.said.sections[0].told.admission = Admission{ 1, a };
+		o.said.section.told.admission = Admission{ 1, a };
 		o.hears();
 	};
 	auto comes = [&](OneNode &o, const Piece &p) {
@@ -2230,7 +2208,7 @@ TEST(node_takes_a_parity)
 		OneNode o;
 		admitted(o);
 		comes(o, parity_at(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }), 0, 1));
-		CHECK(o.node.record(0).prompt && o.unused() == 0);
+		CHECK(o.node.record().prompt && o.unused() == 0);
 	}
 }
 
@@ -2244,7 +2222,7 @@ TEST(node_gives_a_parity)
 		OneNode o(block_layout(2, 2, 9, 1), 2, with(&Settings::parity, parity));
 		const RequestId a{ 9, 1 };
 		const Name handed_on = handed_name(a, 1, 0);
-		o.said.sections[0].told.admission = Admission{ 1, a };
+		o.said.section.told.admission = Admission{ 1, a };
 		o.hears();
 		o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 		o.piece(handed_name(a, 0, 0), handed(11, 'a'));
@@ -2258,7 +2236,7 @@ TEST(node_gives_a_parity)
 		value.resize(8);
 		value.insert(value.end(), made.begin(), made.end());
 		o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0 }, std::move(made)));
-		CHECK(o.node.has(0, handed_on));
+		CHECK(o.node.has(handed_on));
 		// node 3 asks, and takes what the node sends it by the ticks after
 		auto asked = [&](const Name &n) {
 			Datagram d;
@@ -2268,10 +2246,8 @@ TEST(node_gives_a_parity)
 			d.self.shard = 3;
 			d.self.loaded = true;
 			d.self.coordinator = o.coordinator;
-			d.sections.resize(1);
-			d.sections[0].lane = 0;
-			d.sections[0].told.admission = Admission{ 1, a };
-			d.sections[0].rec.prompt = true;
+			d.section.told.admission = Admission{ 1, a };
+			d.section.rec.prompt = true;
 			d.asks = { Ask{ n, 0, 0 } };
 			d.asking = true;
 			o.net.sent.clear();
@@ -2313,7 +2289,7 @@ TEST(node_keeps_a_steps_values_in_its_log)
 {
 	OneNode o(block_layout(4, 1, 9, 1), 6);
 	const RequestId a{ 5, 1 };
-	o.said.sections[0].told.admission = Admission{ 1, a };
+	o.said.section.told.admission = Admission{ 1, a };
 	o.hears();
 	o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 	o.piece(handed_name(a, 1, 0), handed(11, 'a'));
@@ -2324,14 +2300,14 @@ TEST(node_keeps_a_steps_values_in_its_log)
 	const Name in = handed_name(a, 1, 0), out = handed_name(a, 2, 0);
 	const LogId log{ a, 2 };
 	o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, version, 0 }, std::vector<char>(4, 'h')));
-	CHECK(o.node.has(0, in) && o.node.has(0, out));
+	CHECK(o.node.has(in) && o.node.has(out));
 	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, version, 0 }, StepResult{}));
-	CHECK(!o.node.has(0, in) && !o.node.has(0, out) && o.storage.log_reads.empty());
+	CHECK(!o.node.has(in) && !o.node.has(out) && o.storage.log_reads.empty());
 	CHECK(o.storage.logged == (std::vector<std::pair<LogId, Name>>{ { log, in }, { log, out } }));
 	o.node.input(o.t, Computed::kv_cache_lost({ o.compute.epoch, 1, version }));
 	CHECK(o.storage.log_reads == (std::vector<std::pair<LogId, Name>>{ { log, in } }));
 	o.node.input(o.t, Stored::log_read(log, in, true, handed(11, 'a')));
-	CHECK(o.node.has(0, in) && !o.node.has(0, out));
+	CHECK(o.node.has(in) && !o.node.has(out));
 	Datagram mate;
 	mate.from = 2;
 	mate.stamp = Stamp{ Life{ 1, 2 }, o.t += 1000000 };
@@ -2339,15 +2315,13 @@ TEST(node_keeps_a_steps_values_in_its_log)
 	mate.self.shard = 2;
 	mate.self.loaded = true;
 	mate.self.coordinator = o.coordinator;
-	mate.sections.resize(1);
-	mate.sections[0].lane = 0;
-	mate.sections[0].told.admission = Admission{ 1, a };
-	mate.sections[0].rec.prompt = true;
-	mate.sections[0].rec.cache = 0;
+	mate.section.told.admission = Admission{ 1, a };
+	mate.section.rec.prompt = true;
+	mate.section.rec.cache = 0;
 	o.node.input(o.t, Arrived{ 2, encode(mate, o.node.group) });
 	o.lose({ 0, 4, 5, 7 });
 	CHECK(o.node.shard() == 0 && o.node.counts().moves == 1);
-	CHECK(!o.node.has(0, in) && !o.node.has(0, out));
+	CHECK(!o.node.has(in) && !o.node.has(out));
 	o.said.asks = { Ask{ out, 0, 0 } };
 	o.hears();
 	CHECK(o.storage.log_reads.size() == 2 && o.storage.log_reads.back().second == out);
@@ -2426,13 +2400,6 @@ TEST(memory_bounds)
 	ModelShape big(1);
 	big.stages[0].tables_bytes = 3ull << 30;
 	CHECK(Residence::held_most(terms_of(s, big)) == 11 * (512 * 1024 + value_held) + 6144 / 8);
-	// two requests at once: each its values and what it serves; what the process reads of its storage for others, for both
-	Settings two = s;
-	two.requests_at_once = 2;
-	const RequestValues v2 = values(l, two);
-	CHECK(v2.kept == 2 * v.kept && v2.flight_layer == 2 * v.flight_layer && v2.of_stage(10, true) == 2 * v.of_stage(10, true));
-	CHECK(serves(two) == 2 * serving - reads);
-	CHECK(tables(l, two) > tables(l, s));
 	// its tables: with the nodes, and with its link up (the pieces it gave in a timeout)
 	CHECK(tables(block_layout(2, 2, 16, 1), s) > tables(l, s));
 	Settings fast = s;
@@ -2462,7 +2429,7 @@ TEST(node_admits_once_a_poll_period)
 			d.self.shard = from % o.layout.S;
 			d.self.loaded = true;
 		}
-		d.sections.push_back(Section{ from < o.layout.N ? (uint8_t)0 : no_lane, told, {} });
+		d.section.told = told;
 		d.piece = std::move(piece);
 		o.node.input(o.t, Arrived{ from, encode(d, o.node.group) });
 	};
@@ -2477,9 +2444,9 @@ TEST(node_admits_once_a_poll_period)
 				says(x, Told{});
 		return period;
 	};
-	for (int k = 0; k < 1000 && !(o.node.role() && o.node.evidence().settled_on(0, 4, o.t)); k++)
+	for (int k = 0; k < 1000 && !(o.node.role() && o.node.evidence().settled_on(4, o.t)); k++)
 		tick();
-	CHECK(o.node.role() && o.node.evidence().settled_on(0, 4, o.t));
+	CHECK(o.node.role() && o.node.evidence().settled_on(4, o.t));
 	for (int k = 0; k < 1000 && !tick(); k++) {
 	}
 	// it waits: asked for at once; then it is whole, and its requester heard
@@ -2492,7 +2459,7 @@ TEST(node_admits_once_a_poll_period)
 		period = tick();
 		CHECK(o.node.counts().admissions == (period ? 1u : 0u));
 	}
-	CHECK(period && o.node.told(0).live() && o.node.told(0).request() == a && o.node.record(0).prompt);
+	CHECK(period && o.node.told().live() && o.node.told().request() == a && o.node.record().prompt);
 }
 
 // A node's entry in the roster is what it says of itself: none while it is as the layout has it; gone to another shard,

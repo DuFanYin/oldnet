@@ -7,7 +7,7 @@
 
 namespace planning {
 
-StageCost stage_cost(const ModelData &c, int a, int b, const Caches &k)
+StageCost stage_cost(const ModelData &c, int a, int b, uint64_t graph_cap)
 {
 	StageCost s;
 	s.layers = b - a;
@@ -32,9 +32,8 @@ StageCost stage_cost(const ModelData &c, int a, int b, const Caches &k)
 			break;
 		}
 	s.scratch = scratch_bytes(c, a, b);
-	s.kv_caches = (uint64_t)k.requests * s.kv_cache;
-	s.graphs_need = (uint64_t)k.requests * graphs_kept(c, a, b);
-	s.graphs = std::min(s.graphs_need, k.graph_cap);
+	s.graphs_need = graphs_kept(c, a, b);
+	s.graphs = std::min(s.graphs_need, graph_cap);
 	return s;
 }
 
@@ -111,7 +110,7 @@ uint64_t scratch_bytes(const ModelData &c, int a, int b)
 
 uint64_t node_peak(const StageCost &s, const MemoryOverhead &b)
 {
-	uint64_t running = s.held + s.kv_caches + (uint64_t)s.layers * b.per_layer + (s.ple ? b.ple : 0) + s.scratch + s.graphs + b.running;
+	uint64_t running = s.held + s.kv_cache + (uint64_t)s.layers * b.per_layer + (s.ple ? b.ple : 0) + s.scratch + s.graphs + b.running;
 	uint64_t loading = s.held + s.load_bytes() + b.loading;
 	running += page_tables(running);
 	loading += page_tables(loading);
@@ -126,7 +125,7 @@ double allreduces_ms(const ModelData &c, int il, const Speeds &v)
 	return ms;
 }
 
-std::vector<int> divide_layers(const ModelData &c, int G, const MemoryOverhead &b, const Speeds &v, const Caches &k, uint64_t memory)
+std::vector<int> divide_layers(const ModelData &c, int G, const MemoryOverhead &b, const Speeds &v, uint64_t graph_cap, uint64_t memory)
 {
 	const int L = c.n_layer();
 	if (G < 1 || G > L)
@@ -140,7 +139,7 @@ std::vector<int> divide_layers(const ModelData &c, int G, const MemoryOverhead &
 	std::vector<std::vector<std::vector<uint64_t>>> m(measures, std::vector<std::vector<uint64_t>>(L + 1, std::vector<uint64_t>(L + 1, 0)));
 	for (int a = 0; a < L; a++)
 		for (int e = a + 1; e <= L; e++) {
-			const StageCost s = stage_cost(c, a, e, k);
+			const StageCost s = stage_cost(c, a, e, graph_cap);
 			m[peak][a][e] = node_peak(s, b);
 			m[read][a][e] = s.read - c.head_rows.read - (e == L ? c.head_mix.read : 0);
 			double ms = read_ms(v, m[read][a][e]);

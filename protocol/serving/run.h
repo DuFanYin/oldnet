@@ -28,11 +28,9 @@
 
 namespace protocol {
 
-struct Lane;
-
-// The node a lane is on, as the lane reads it and calls it; the same for every lane of the node. The node's own, none of
-// it a lane's: the group's layout and terms, the value graph, where the node serves, its compute side and its storage
-// with the requests' logs there, the counts the runs and the KV caches of all its lanes are told apart by, and the lanes
+// The node a lane is on, as the lane reads it and calls it. The node's own, none of
+// it the lane's: the group's layout and terms, the value graph, where the node serves, its compute side and its storage
+// with the requests' logs there, and the counts its runs and their KV caches are told apart by
 struct Host {
 	const int id;
 	const Layout &layout;
@@ -48,7 +46,6 @@ struct Host {
 	uint32_t &run_counter, &version_counter;
 	uint64_t &steps_held_back;	// Node::Counts::steps_held_back
 	Logs &logs;
-	const std::vector<Lane> &lanes;
 };
 
 // What a lane is given of its node each time it is called, besides: what is neither the lane's own nor where the node
@@ -134,11 +131,10 @@ struct Run {
 	Run(const RunId &id, uint32_t version) : id(id), kv(version) {}
 };
 
-// ---- a lane
+// ---- the lane: where a node computes a request, one at a time
 struct Lane {
-	Lane(const Host &host, int k) : host(host), k(k) {}
+	explicit Lane(const Host &host) : host(host) {}
 	const Host &host;
-	int k;				// its number
 	Told told;			// joined, and written by the coordinator's decisions
 	std::optional<Run> run;		// while told is live: tell alone makes it and lets it go
 	LaneRecord rec;			// what it says of it, as of its last settle: of told's admission
@@ -147,7 +143,7 @@ struct Lane {
 	// What it is told is joined: what is of an admission before, or of a request done, goes whole (its run), and a
 	// request in it has a run. The one place where a run begins and ends; whether one did
 	bool tell(const Told &t);
-	// its next action, as if its request were alone (of a run with its request); rows_lacked: see compute_step
+	// its next action (of a run with its request); rows_lacked: see compute_step
 	bool next(std::optional<Name> &rows_lacked);
 	// Replay: a step whose values the node's logs hold takes them of its own storage, and asks no one. of_log: a value
 	// one of its next steps takes of others (what the step begins with, its rows, the sum of an all-reduce) that a log
@@ -159,8 +155,7 @@ struct Lane {
 	// What its storage has still to write, that the lane waits for: the steps of which a value is put to a log and not
 	// written, a log's step each. Of its request's log of the stage it is on, those before step `before` (those from it
 	// on are filled ahead, or are the step's own, taken before it begins); of its request's logs of the stages it left,
-	// and of a request no lane has any more, every one. Another lane's own it leaves to that lane, as if its request
-	// were alone: each lane holds as many (steps_held_most)
+	// and of a request the lane has no more, every one
 	int steps_unwritten(int32_t before) const;
 	// FillLog: a node of its stage says its log is put further than this one's holds what a step takes. Of the steps
 	// through that one, what every node of the stage takes alike and logs (log_takes) is asked of the stage's nodes,
@@ -228,7 +223,7 @@ private:
 
 // ---- what the runs hold at most, as a node's budget counts it (Node::held_most)
 constexpr uint64_t token_held = 48;	// a token read, in the run's list of them (Run::tokens)
-// The requests' values on a node of a stage of P shards, most bytes, of all its lanes: per layer of the stage, of the
+// The requests' values on a node of a stage of P shards, most bytes: per layer of the stage, of the
 // PLE layer's own all-reduce, and besides; kept (whole: those of the steps its next steps take and make, those its
 // storage has not written yet, and those it fills its log with), in flight (the step it computes, with what comes of it
 // in pieces), and kept as long as the run (the request and its tokens); a step of `tokens` tokens at most (a prompt's
@@ -242,10 +237,10 @@ struct RequestValues {
 };
 // ... of one step whole, as its log has it (kept_layer, kept_ple, kept)
 RequestValues step_values(const Layout &layout, int tokens, const ValueBytes &b);
-// The steps whose values a node holds whole at most, of a lane: those its KV cache is next to pass, the one it computes
+// The steps whose values a node holds whole at most: those its KV cache is next to pass, the one it computes
 // and those it asks others ahead for (Graph::kept); those it computed and its storage has not written yet
 // (steps_unwritten_most); and those it fills its log with, while they wait for the storage, less what its other logs
-// have waiting (Lane::fill): a lane's next request, or a node moved to another stage, finds the last one's there still
+// have waiting (Lane::fill): the lane's next request, or a node moved to another stage, finds the last one's there still
 inline int steps_held_most(const Link &l) { return steps_asked_ahead + steps_unwritten_most + l.givers_at_once(); }
 RequestValues request_values_most(const Layout &layout, const Terms &t, int tokens, const ValueBytes &b);
 

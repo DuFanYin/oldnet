@@ -7,8 +7,7 @@
 // fresh nor absent, a node says nothing either way: a value it may hold is not counted on, nor counted lost. What a
 // node says before it echoes anything (the first this node hears of it) is kept as it said it, of an age not known, until
 // a datagram with an echo comes: a hint of whom to ask, never evidence. An echo is of this endpoint's clock only in its
-// life (Stamp): one of a stamp of another life is none. A datagram carries as many of the sender's lanes as fit, so what
-// it said of each lane has an echo of its own.
+// life (Stamp): one of a stamp of another life is none.
 // And of each node, how long ago it was last known alive (alive_at), whoever heard it: a node's own word that echoes this
 // one's stamp was said after it, so the node was there then; a word of another's that echoes a stamp and tells that a
 // node was alive so long before it was said (Datagram::ago), so was that node, so long before the stamp. Of all, the
@@ -27,14 +26,6 @@
 
 namespace protocol {
 
-// what one said of a lane, or a requester of its request
-struct Heard {
-	uint64_t echo = 0;	// the stamp of this node's that the datagram which carried it echoed (0: none)
-	Stamp stamp;		// ... its own stamp in it
-	Told told;
-	LaneRecord rec;
-};
-
 struct Entry {
 	uint64_t asked = 0;	// the stamp of the earliest ask of it not answered (0: none)
 	uint64_t last_ask = 0;	// ... of the latest ask of it (0: never asked)
@@ -43,7 +34,7 @@ struct Entry {
 	Stamp stamp;		// ... its own stamp in that datagram
 	Stamp theirs;		// its latest stamp heard: echoed back to it
 	Self self;
-	std::vector<Heard> said;	// by lane; a requester's: one, of its request
+	Section said;		// of its lane; a requester's: of its request
 	uint64_t turns_at = 0;	// when what is believed of it is next looked at for time alone (Evidence::turned; 0: not)
 };
 
@@ -54,7 +45,7 @@ struct Change {
 	bool stands = false;	// what it says of itself is later than what stood, and has an echo
 	bool self = false;	// ... and is other than what was believed of it: its shard, what it loaded, the role, whether it
 				// can be spared, the coordinator it follows
-	uint64_t lanes = 0;	// by lane, a bit (the first 64): what it says of the lane, told or record, is other than was believed
+	bool lane = false;	// what it says of its lane, told or record, is other than was believed
 	bool answers = false;	// whether it answers (fresh, and not quiet) is other than it was
 	bool life = false;	// it is in a later life: nothing left with it waits there
 	explicit operator bool() const { return stands; }
@@ -147,30 +138,29 @@ private:
 class Evidence {
 public:
 	// times: the timetable; nominal: the condition of a link by its profile; nodes: how many, an endpoint from there on a
-	// requester; lanes: what a node says of
-	Evidence(const Timing &times, const Link &nominal, int32_t nodes, int lanes)
 		: times(times), timeout(times.timeout), poll(times.poll), nodes(nodes), lanes(lanes), alive_((size_t)nodes), nominal(nominal)
+	// requester
+	Evidence(const Timing &times, const Link &nominal, int32_t nodes)
+		: times(times), timeout(times.timeout), poll(times.poll), silence(times.poll + times.quiet_after(nominal)), nodes(nodes),
 	{
 	}
 	const Timing times;
 	const uint64_t timeout, poll;	// (the timetable's: how long what a node said of itself stands before it is asked again)
 	const int32_t nodes;
-	const int lanes;
 	std::map<int32_t, Entry> seen;
 	Life life;		// this endpoint's (a requester's: none)
 	uint64_t born = 0;	// ... when it began, of its clock
 
 	// What a node keeps here at most, as its budget counts it (Node::held_most): of each endpoint it heard of, its entry
 	// in the map and its place among the times at which what is believed of one is looked at again (a set's: turned);
-	// of each lane of it, what it is told and its record (Heard); of the
-	// weights its storage holds besides the layout's, a bit a shard. Of every node, and of the requesters it keeps the
-	// word of (Terms::requesters_heard), each of one request
-	static constexpr uint64_t entry_held = 176 + 8 + 48, heard_held = 80, alive_held = 8;
-	static_assert(sizeof(Entry) <= 176 && sizeof(Heard) <= heard_held);
+	// of the weights its storage holds besides the layout's, a bit a shard. Of every node, and of the requesters it
+	// keeps the word of (Terms::requesters_heard), each of one request
+	static constexpr uint64_t entry_held = 208 + 8 + 48, alive_held = 8;
+	static_assert(sizeof(Entry) <= 208);
 	static uint64_t held_most(const Layout &layout, const Terms &t)
 	{
 		const uint64_t weights = ((uint64_t)layout.S + 7) / 8;
-		return (uint64_t)layout.N * (alive_held + entry_held + weights + (uint64_t)t.lanes * heard_held) + (uint64_t)t.requesters_heard * (entry_held + heard_held);
+		return (uint64_t)layout.N * (alive_held + entry_held + weights) + (uint64_t)t.requesters_heard * entry_held;
 	}
 
 	// d's echo as this endpoint takes it: of its life, else none (of an earlier life, it was on its way since the process
@@ -201,8 +191,9 @@ public:
 	bool fresh(int32_t x, uint64_t now) const
 	{
 		auto it = seen.find(x);
-		return it != seen.end() && it->second.echo != 0 && now - it->second.echo <= timeout;
+		return it != seen.end() && fresh(it->second, now);
 	}
+	bool fresh(const Entry &e, uint64_t now) const { return within(e.echo, now); }
 	bool absent(int32_t x, uint64_t now) const
 	{
 		auto it = seen.find(x);
@@ -219,23 +210,12 @@ public:
 	const Entry *fresh_entry(int32_t x, uint64_t now) const { return fresh(x, now) ? &seen.at(x) : nullptr; }
 	// ... and it answers: one a value is asked of by what it said
 	const Entry *answering_entry(int32_t x, uint64_t now) const { return fresh(x, now) && !quiet(x, now) ? &seen.at(x) : nullptr; }
-	// what x said of the lane (a requester: of its request), as fresh as fresh says of x itself (none: it is not)
-	const Heard *fresh_said(int32_t x, int lane, uint64_t now) const
+	// node x's record of the request admitted as `a` (at_start: what it said is of another admission, so it is not told
+	// of this one yet; none: it said nothing fresh)
+	const LaneRecord *fresh_record(int32_t x, const Admission &a, uint64_t now) const
 	{
-		auto it = seen.find(x);
-		return it == seen.end() ? nullptr : fresh_said(x, it->second, lane, now);
-	}
-	const Heard *fresh_said(int32_t x, const Entry &e, int lane, uint64_t now) const
-	{
-		const size_t k = x < nodes ? (size_t)lane : 0;
-		return k < e.said.size() && e.said[k].echo != 0 && now - e.said[k].echo <= timeout ? &e.said[k] : nullptr;
-	}
-	// ... its record of the request admitted into the lane as `a` (at_start: what it said is of another admission, so
-	// it is not told of this one yet)
-	const LaneRecord *fresh_record(int32_t x, int lane, const Admission &a, uint64_t now) const
-	{
-		const Heard *h = fresh_said(x, lane, now);
-		return !h ? nullptr : h->told.admission == a ? &h->rec : &at_start;
+		const Entry *e = fresh_entry(x, now);
+		return !e ? nullptr : e->said.told.admission == a ? &e->said.rec : &at_start;
 	}
 	// the life node x was last heard in: what it said or gave in one before says nothing of what it has in this one
 	Life life_heard(int32_t x) const
@@ -255,22 +235,15 @@ public:
 		auto it = seen.find(x);
 		return it != seen.end() && answers(it->second, it->second.echo, it->second.stamp, 0) ? &it->second : nullptr;
 	}
-	// every node but `but` is absent, or fresh and said of the lane: asked, each has given its answer
-	bool settled_on(int lane, int32_t but, uint64_t now) const
+	// every node but `but` is absent, or fresh: asked, each has given its answer
+	bool settled_on(int32_t but, uint64_t now) const
 	{
-		return all_nodes(but, now, [&](int32_t x, const Entry &e) { return fresh_said(x, e, lane, now) != nullptr; });
+		return all_nodes(but, now, [](const Entry &) { return true; });
 	}
-
-
-	// ... and none, by what it said of its lanes, still computes request r: each was told that it is done, or of a later one
-	bool settled_over(const RequestId &r, int lanes, int32_t but, uint64_t now) const
+	// ... and none, by what it said of its lane, still computes request r: each was told that it is done, or of a later one
+	bool settled_over(const RequestId &r, int32_t but, uint64_t now) const
 	{
-		return all_nodes(but, now, [&](int32_t x, const Entry &e) {
-			for (int k = 0; k < lanes; k++)
-				if (const Heard *h = fresh_said(x, e, k, now); !h || (h->told.live() && h->told.request() == r))
-					return false;
-			return true;
-		});
+		return all_nodes(but, now, [&](const Entry &e) { return !(e.said.told.live() && e.said.told.request() == r); });
 	}
 
 	// An echo of another process's stamp, of this one's incarnation or a later one: its storage was wiped (it gave the
@@ -336,15 +309,13 @@ public:
 			return e.echo;
 		return std::nullopt;
 	}
-	// a datagram heard of d.from at `now`, its echo this endpoint's (own_echo): of what it says of itself, and of each
+	// a datagram heard of d.from at `now`, its echo this endpoint's (own_echo): of what it says of itself and of its
 	// lane, the newest by its echo (then its own stamp) stands; an echo of an ask's stamp or a later one answers the ask
 	// (one sent after it stands). What it changed of what is known of its sender (Change)
 	Change heard(const Datagram &d, uint64_t now)
 	{
 		Entry &e = seen[d.from];
 		const bool node = d.from < nodes;
-		if (e.said.empty())
-			e.said.resize(node ? (size_t)lanes : 1);
 		Change c;
 		const bool answered = within(e.echo, now) && time_unanswered(e, now) <= times.quiet_after(link(d.from));
 		c.life = e.theirs.t != 0 && d.stamp.life != e.theirs.life && d.stamp > e.theirs;
@@ -367,25 +338,16 @@ public:
 				unanswered_endpoints.erase(d.from);
 			}
 		}
-		auto newer = [&](uint64_t echo, const Stamp &stamp) {	// with no echo, a hint: until one comes with one
-			if (d.echo.t == 0)
-				return echo == 0 && d.stamp > stamp;
-			return d.echo.t > echo || (d.echo.t == echo && d.stamp > stamp);
-		};
-		for (const Section &s : d.sections)
-			if (const size_t k = node ? s.lane : 0; k < e.said.size() && newer(e.said[k].echo, e.said[k].stamp)) {
-				Heard &h = e.said[k];
-				if (k < 64 && (!within(h.echo, now) || h.told != s.told || h.rec != s.rec))
-					c.lanes |= uint64_t{ 1 } << k;
-				h = Heard{ d.echo.t, d.stamp, s.told, s.rec };
-			}
-		if (newer(e.echo, e.stamp)) {
+		// (with no echo, a hint: until one comes with one)
+		if (d.echo.t == 0 ? e.echo == 0 && d.stamp > e.stamp : d.echo.t > e.echo || (d.echo.t == e.echo && d.stamp > e.stamp)) {
 			const Self &was = e.self, &is = d.self;
+			c.lane = !within(e.echo, now) || e.said != d.section;
 			c.self = !within(e.echo, now) || was.shard != is.shard || was.loaded != is.loaded || was.role != is.role ||
 				 was.spare != is.spare || was.coordinator != is.coordinator || was.storage != is.storage;
 			e.echo = d.echo.t;
 			e.stamp = d.stamp;
 			e.self = d.self;
+			e.said = d.section;
 			c.stands = d.echo.t != 0;
 		}
 		c.answers = answered != (within(e.echo, now) && time_unanswered(e, now) <= times.quiet_after(link(d.from)));
@@ -393,9 +355,9 @@ public:
 		return c;
 	}
 	// The endpoints of which what is believed may have turned since the last call by time alone, none of them having
-	// said a word: one believed no more (what it said of itself, or of a lane, a timeout old), one that answers no more
-	// (quiet), one absent. With what heard and forget_absences say changed, that is every change of what fresh, quiet,
-	// absent and fresh_said give: whoever keeps something made of them makes it again for these, and for no other.
+	// said a word: one believed no more (what it said a timeout old), one that answers no more
+	// (quiet), one absent. With what heard and forget_absences say changed, that is every change of what fresh, quiet
+	// and absent give: whoever keeps something made of them makes it again for these, and for no other.
 	// Never fewer than turned (more, where one said the same again meanwhile)
 	std::vector<int32_t> turned(uint64_t now)
 	{
@@ -474,28 +436,22 @@ public:
 		auto it = seen.find(x);
 		return it == seen.end() ? Stamp{} : it->second.theirs;
 	}
-	// x, if it answers and says of the lane (-1: of no lane): what it said is gone by (none: it is not such a node)
-	const Entry *answering_on(int32_t x, int lane, uint64_t now) const
-	{
-		const Entry *e = answering_entry(x, now);
-		return e && lane >= 0 && x < nodes && !fresh_said(x, *e, lane, now) ? nullptr : e;
-	}
 	// One of the candidates xs (the asker not among them; in the layout's order) that a classifier takes for something:
-	// kind_of(x, entry) gives the kind of one that answers and says of the lane (0: nothing; a greater before a lesser);
+	// kind_of(x, entry) gives the kind of one that answers (0: nothing; a greater before a lesser);
 	// the asker's own (its counterpart by the layout, Graph::counterpart; -1: none) that says
-	// nothing of the lane and is not quiet is of the kind own_silent. Of those of the greatest kind: the node asked last
+	// nothing and is not quiet is of the kind own_silent. Of those of the greatest kind: the node asked last
 	// (asked_last) while it is one of them, so that a value comes of one node; else its own, so that the askers of a value ask each another node and no node's link up carries the value
 	// twice while another's is idle; without it, the one at `turn` among them: an asker whose own will do stays with it
 	// whoever else it hears of, and those whose own will not are spread over the others. The order among nodes is the
 	// layout's, never what their records say of how far each is next to another: a record is as old as the last datagram
 	// of its node, and such a comparison would rank the nodes by how lately each was heard.
 	template <class KindOf>
-	Classified classified(const std::vector<int32_t> &xs, int lane, uint64_t now, KindOf kind_of, int32_t asked_last, uint32_t turn,
+	Classified classified(const std::vector<int32_t> &xs, uint64_t now, KindOf kind_of, int32_t asked_last, uint32_t turn,
 			      int32_t own = -1, int own_silent = 0) const
 	{
 		Choice c(asked_last, own);
 		for (int32_t x : xs)
-			if (const Entry *e = answering_on(x, lane, now); e || (x == own && !quiet(x, now)))
+			if (const Entry *e = answering_entry(x, now); e || (x == own && !quiet(x, now)))
 				c.add(x, e ? kind_of(x, *e) : own_silent);
 		return c.take(turn);
 	}
@@ -529,7 +485,7 @@ private:
 	uint64_t looked = 0;
 
 	// e, of endpoint x, is other than it was: the next time after the last look at which what is believed of it turns
-	// by time alone, as it stands now (its echo or a lane's a timeout old; its earliest ask unanswered past what makes it
+	// by time alone, as it stands now (its echo a timeout old; its earliest ask unanswered past what makes it
 	// quiet, and absent). An earlier time it was to be looked at stays: looked at then, it is found as it is
 	void turns_next(int32_t x, Entry &e)
 	{
@@ -539,8 +495,6 @@ private:
 				t = at;
 		};
 		after(e.echo, timeout);
-		for (const Heard &h : e.said)
-			after(h.echo, timeout);
 		after(e.asked, times.quiet_after(link(x)));
 		after(e.asked, timeout);
 		if (t == 0 || (e.turns_at != 0 && e.turns_at <= t))
@@ -568,7 +522,7 @@ private:
 			if (it == seen.end() || it->first != x)
 				return false;	// not asked yet
 			const Entry &e = it->second;
-			if (within(e.echo, now) ? !said(x, e) : time_unanswered(e, now) <= timeout)
+			if (within(e.echo, now) ? !said(e) : time_unanswered(e, now) <= timeout)
 				return false;
 		}
 		return true;

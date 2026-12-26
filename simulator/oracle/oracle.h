@@ -83,7 +83,7 @@ struct Oracle final : Watcher {
 
 	std::map<uint32_t, uint64_t> made;	// by request: when its last token was, whether or not its requester was there to take it
 
-	std::vector<std::string> wrong;		// what the lanes add, broken
+	std::vector<std::string> wrong;		// what the lane adds, broken
 
 	struct Verdict {
 		std::vector<std::string> problems;
@@ -122,11 +122,11 @@ private:
 	std::map<uint32_t, Watched> watched;
 	std::string where(uint32_t request, const std::vector<Stand> &on, int32_t made) const;
 
-	bool begun_of_log(int n, int lane) const;
+	bool begun_of_log(int n) const;
 	void idling(int n);
-	void says_true(int n, int lane, const protocol::LaneRecord &seen);
-	void said_held(int n, int lane, const protocol::Name &v);
-	void log_true(int n, int lane, bool parts, int32_t from, int32_t to);
+	void says_true(int n, const protocol::LaneRecord &seen);
+	void said_held(int n, const protocol::Name &v);
+	void log_true(int n, bool parts, int32_t from, int32_t to);
 	std::map<int, uint64_t> logs_lost;	// by node: the times its storage lost values of its logs, as last looked at (after)
 	// The keep model's ghost: each node's last move off a shard in its process (by node and shard): the node whose word
 	// it went on (-1: none), the life that word was said in, and the process that moved (Machine::incarnation)

@@ -132,7 +132,7 @@ TEST(oracle_says_a_log_lost)
 {
 	Watched w(with({ "forget:13@41" }));
 	w.until(40);
-	CHECK(w.oracle.untrue.empty() && w.sim->nodes[4].machine.node->record(0).log_to.parts > 20);
+	CHECK(w.oracle.untrue.empty() && w.sim->nodes[4].machine.node->record().log_to.parts > 20);
 	FakeStorage &store = w.sim->nodes[4].store;
 	std::erase_if(store.logs.at(LogId{ RequestId{ 22, 1 }, 1 }), [](const auto &v) { return v.first.step == 5; });
 	store.logs_lost++;
@@ -153,7 +153,7 @@ TEST(oracle_says_a_kv_cache_given_up)
 	NodeSays before(*w.sim->nodes[4].machine.node);
 	w.oracle.after(4, before);
 	CHECK(w.oracle.taken_back == 0);
-	before.rec[0].cache += 2;
+	before.rec.cache += 2;
 	before.self.shard = 3;
 	w.oracle.after(4, before);
 	CHECK(w.oracle.taken_back == 1 && w.oracle.taken_back_for_others.empty());

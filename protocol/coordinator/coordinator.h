@@ -1,7 +1,7 @@
 // The coordinator's role, on the node that holds it, from the moment it takes it over until it steps down: whom it
 // polls and when, and the request it takes in to admit. It decides nothing of a request under way: how its steps come is
 // the nodes' own to do, each by its log and the others'. It reads what the node heard of the others (Evidence) and the
-// lanes as they are told, and changes nothing of the node's: what it admits, who holds the lanes joins (Node::tell), as it
+// lane as it is told, and changes nothing of the node's: what it admits, who holds the lane joins (Node::tell), as it
 // would what another coordinator decided.
 #pragma once
 #include <cstdint>
@@ -27,17 +27,17 @@ public:
 	// the role over
 	Coordinator(int32_t id, const Layout &layout, const Evidence &ev, NodeNetwork &net, uint64_t now);
 
-	// A lane is told what a coordinator decides, and this one did not decide it: another holds the role too, or held
+	// The lane is told what a coordinator decides, and this one did not decide it: another holds the role too, or held
 	// it since, and decided it by nodes this one may take as absent (a cut healed, and what is told came across it
 	// before they were heard)
 	static bool decided_by_another(const Told &before, const Told &told) { return told.admission != before.admission; }
 	std::set<int32_t> poll_now;		// told at once what it just decided: polled as the node settles
-	// A request it takes in, to admit it: until then it owns the request itself, asked of whoever has it (Owner), by no
-	// lane's section
+	// A request it takes in, to admit it: until then it owns the request itself, asked of whoever has it (Owner), by what
+	// no node says of its lane
 	struct Intake final : Owner {
 		RequestId request;
 		Values values;			// the request itself, once it has come
-		Reading reading() const override { return Reading{ -1, &no_told }; }
+		Reading reading() const override { return {}; }
 		uint64_t held_bytes() const override { return in.held_bytes() + values.bytes(); }
 		bool holds(const Name &n) const override { return values.get(n) != nullptr; }
 		bool asks() const override { return !values.get(request_name(request)); }
@@ -69,30 +69,28 @@ public:
 		if (k == layout.N)
 			poll_time = now;
 	}
-	// What it tells an endpoint, with what every datagram of its node carries (first: the lane said first; -1: a
-	// requester's own, else in turn): to a requester, that its request is done and every node there knows (over). Who
+	// What it tells an endpoint, with what every datagram of its node carries: to a requester, that its request is done and every node there knows (over). Who
 	// is where it tells as any node does, by its roster
 	// (most: the bytes its header may take)
-	Datagram tells(Sender &sender, int32_t x, int first, uint64_t now, size_t most = datagram_bytes) const;
+	Datagram tells(Sender &sender, int32_t x, uint64_t now, size_t most = datagram_bytes) const;
 	void poll(Sender &sender, int32_t x, uint64_t now) const;	// ... and x is asked about itself
 
-	// A request that waits is taken in (intake) while a lane is free, and let go once it waits no more: whether either came
-	// of it. It looks at the requesters alone, so that a request is on its way as soon as it is heard of (lanes: what
-	// each lane is told)
-	bool take_in(const std::vector<const Told *> &lanes, uint64_t now);
-	// Admission, a decision as the others, of what every node says: the request it has taken in goes into a free lane,
-	// under an epoch later than any. The lane, what it is told from now on, and the request itself (none: not yet)
+	// A request that waits is taken in (intake) while the lane is free, and let go once it waits no more: whether either
+	// came of it. It looks at the requesters alone, so that a request is on its way as soon as it is heard of (lane: what
+	// the lane is told)
+	bool take_in(const Told &lane, uint64_t now);
+	// Admission, a decision as the others, of what every node says: the request it has taken in goes into the lane,
+	// under an epoch later than any. What the lane is told from now on, and the request itself (none: not yet)
 	struct Admitted {
-		int lane = -1;
 		Told told;
 		std::vector<char> request;
 	};
-	std::optional<Admitted> admit(const std::vector<const Told *> &lanes, uint64_t now);
+	std::optional<Admitted> admit(const Told &lane, uint64_t now);
 
-	// The requests done that no node there still computes, of the requesters it hears (lanes: what each of its node's lanes
+	// The requests done that no node there still computes, of the requesters it hears (lane: what its node's lane
 	// is told). The requester says its request is done until it is told so (tells): from then on whoever takes the role
 	// over knows it, and without it no other may be left who does
-	void find_over(const std::vector<const Told *> &lanes, uint64_t now);
+	void find_over(const Told &lane, uint64_t now);
 
 private:
 	std::set<RequestId> over;
@@ -105,8 +103,8 @@ private:
 	uint64_t poll_time = 0;	// ... the time its polls have reached
 	int32_t turn = -1;	// the requester whose request it took in last: of several that wait, the next
 
-	const Told *waiting(int32_t x, const std::vector<const Told *> &lanes, uint64_t now) const;	// requester x's request, if it waits for a lane
-	int free_lane(const std::vector<const Told *> &lanes, uint64_t now) const;	// a lane a request that waits may go into
+	const Told *waiting(int32_t x, const Told &lane, uint64_t now) const;	// requester x's request, if it waits for the lane
+	bool free(const Told &lane, uint64_t now) const;	// a request that waits may go into the lane
 };
 
 }	// namespace protocol

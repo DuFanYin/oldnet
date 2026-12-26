@@ -68,7 +68,7 @@ TEST(divide_layers)
 					for (const Division &d : all)
 						if (std::get<2>(d) <= fit && (!best || d < *best))
 							best = d;
-					const std::vector<int> st = divide_layers(c, G, b, v, {}, memory);
+					const std::vector<int> st = divide_layers(c, G, b, v, UINT64_MAX, memory);
 					std::vector<int> back(st.rbegin() + 1, st.rend());
 					CHECK((int)st.size() == G + 1 && st.front() == 0 && st.back() == L);
 					CHECK(back == std::get<4>(*best));
@@ -97,11 +97,11 @@ TEST(divide_layers)
 	// values, scratch, graphs kept, besides) and loading (weights, the loader's buffers, besides), each with the page
 	// tables of what it maps
 	const uint64_t loading = s1.held + s1.load_bytes() + (4u << 20);
-	const uint64_t running = s1.held + s1.kv_caches + 2 * 3 + 5 + s1.scratch + s1.graphs + 7;
+	const uint64_t running = s1.held + s1.kv_cache + 2 * 3 + 5 + s1.scratch + s1.graphs + 7;
 	CHECK(s1.graphs > 0 && s1.graphs == s1.graphs_need && s1.ple && !s0.ple && !s2.ple);
 	CHECK(node_peak(s1, { 3, 5, 7, 4u << 20 }) == loading + page_tables(loading));
 	CHECK(node_peak(s1, { 3, 5, 7, 0 }) == running + page_tables(running));
-	const uint64_t running2 = s2.held + s2.kv_caches + 3 + s2.scratch + s2.graphs + 7;
+	const uint64_t running2 = s2.held + s2.kv_cache + 3 + s2.scratch + s2.graphs + 7;
 	CHECK(node_peak(s2, { 3, 5, 7, 0 }) == std::max(running2 + page_tables(running2),
 						     s2.held + s2.load_bytes() + page_tables(s2.held + s2.load_bytes())));
 	CHECK(page_tables(512u << 20) == (1u << 20) + (72u << 10));
@@ -156,9 +156,7 @@ TEST(graphs_kept)
 	c.graphs = { t };
 	// the cap: a stage is charged its need, at most the cap
 	CHECK(stage_cost(c, 2, 3).graphs == stage_cost(c, 2, 3).graphs_need);
-	CHECK(stage_cost(c, 2, 3, { 1, 1000 }).graphs_need == 2270 && stage_cost(c, 2, 3, { 1, 1000 }).graphs == 1000);
-	// two requests at once: a KV cache each, and the graphs on each
-	CHECK(stage_cost(c, 2, 3, { 2, UINT64_MAX }).graphs == 2 * 2270 && stage_cost(c, 2, 3, { 2, UINT64_MAX }).kv_caches == 2 * stage_cost(c, 2, 3).kv_cache);
+	CHECK(stage_cost(c, 2, 3, 1000).graphs_need == 2270 && stage_cost(c, 2, 3, 1000).graphs == 1000);
 	// the scratch: 11, the largest built in it of layer 2's (5 x 32) and kept (5 x 302), the CarryBuffer 9
 	const uint64_t s2 = scratch_bytes(c, 2, 3);
 	CHECK(s2 == 11 + 5 * 32 + 5 * 302 + 9);

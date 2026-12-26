@@ -54,7 +54,6 @@ void Asking::ask(Owner &owner)
 {
 	Fetch &f = owner.in;
 	const Reading rd = owner.reading();
-	const int lane = rd.lane;
 	const uint64_t now = src.now;
 	const Timing &times = src.times;
 	const Terms &terms = src.terms;
@@ -79,11 +78,11 @@ void Asking::ask(Owner &owner)
 					all.push_back(&a->second);
 			}
 		if (!listed || names.size() != f.asked.size() || all != due) {
-			src.net.log(std::format("node {}: lane {}: what it kept of what it asks for is other than what it wants", src.id, lane));
+			src.net.log(std::format("node {}: what it kept of what it asks for is other than what it wants", src.id));
 			std::abort();
 		}
 	}
-	auto datagram_to = [&](int32_t x) -> Datagram & { return datagram(x, lane); };
+	auto datagram_to = [&](int32_t x) -> Datagram & { return datagram(x); };
 	const uint32_t place = due.empty() ? 0 : src.place();
 	for (Asked *due_now : due) {
 		Asked &a = *due_now;
@@ -149,9 +148,9 @@ void Asking::ask(Owner &owner)
 		a.taken = taken;
 		a.left = with_maker;
 		a.last = now;
-		// its counterpart, while another is asked (it did not answer) and it says nothing of the lane: asked about
+		// its counterpart, while another is asked (it did not answer) and it says nothing: asked about
 		// itself when it is time, so that once it is heard again the next value is asked of it
-		if (own >= 0 && own != x && peers.ev.ask_due(own, now) && !(peers.ev.answering_entry(own, now) && (rd.lane < 0 || peers.ev.fresh_said(own, rd.lane, now))))
+		if (own >= 0 && own != x && peers.ev.ask_due(own, now) && !peers.ev.answering_entry(own, now))
 			datagram_to(own);
 		// The value not taken of a holder, and holding the node up for a poll period (Want::holds_up: one asked ahead
 		// of its step holds nothing up, and the nodes that take it too hold it a moment before it comes here; the
@@ -209,15 +208,15 @@ void Asking::ask(Owner &owner)
 	}
 }
 
-// the datagram of this settling's that asks x (its header with the lane's section first), begun if there is none; one
+// the datagram of this settling's that asks x (its header first), begun if there is none; one
 // full is sent, and another begun
-Datagram &Asking::datagram(int32_t x, int lane)
+Datagram &Asking::datagram(int32_t x)
 {
 	auto [it, first] = out.try_emplace(x);
 	if (first || header_size(it->second) + ask_bytes > datagram_bytes) {
 		if (!first)
 			sender.send(x, std::move(it->second));
-		it->second = sender.head(x, lane, header_most);
+		it->second = sender.head(x, header_most);
 		it->second.asking = true;
 	}
 	return it->second;

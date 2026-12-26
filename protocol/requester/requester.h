@@ -67,8 +67,7 @@ private:
 	Request req;
 	std::vector<char> req_bytes;
 	RequestSteps steps;
-	uint8_t lane = no_lane;			// the lane its request is in, as the nodes say
-	Told told_;				// ... of its admission (of epoch 0: it waits for one)
+	Told told_;				// what the nodes say of its request's admission (of epoch 0: it waits for one)
 	Tokens tokens_;
 	std::map<int32_t, int32_t> ahead;	// tokens that came before an earlier one
 	std::map<int32_t, std::pair<uint64_t, int32_t>> asked;	// by step: when, and of which node
@@ -82,7 +81,7 @@ private:
 	int32_t coordinator() const;		// that it hears of (-1: none)
 	std::vector<int32_t> first_nodes() const;	// ... none: whom it tells instead, the one it takes as it first
 	int32_t token_target(int32_t i, int32_t last, bool any) const;
-	bool holds(int32_t x, const Entry &e, const Name &n) const;
+	bool holds(const Entry &e, const Name &n) const;
 	Datagram head_to(int32_t to);
 	void send(int32_t to, Datagram &&d);
 };

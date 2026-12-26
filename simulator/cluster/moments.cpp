@@ -65,26 +65,20 @@ void Moments::node(int n, const NodeSays &before, const NodeSays &now)
 {
 	const int q = before.self.shard;	// where it was as it decided
 	bool gone = now.self.shard != before.self.shard;
-	furthest.resize(std::max(furthest.size(), now.told.size()));
-	for (size_t l = 0; l < now.told.size(); l++) {
-		Told &far = furthest[l];
-		const Told &t = now.told[l], &t0 = before.told[l];
-		const LaneRecord &r = now.rec[l], &r0 = before.rec[l];
-		if (t.admission > far.admission) {
-			if (far.live())
-				comes({ Decision::evict, true, n });
-			comes({ Decision::admit, true, n });
-			far = Told{};
-			far.admission = t.admission;
-		}
-		far.join(t);
-		if (r.cache != NONE && r0.cache == NONE && r.log_to.shared > r.cache)
-			comes({ Decision::replay, true, n, now.self.shard, now.self.shard });
-		if (t.admission != t0.admission)
-			continue;
-		// (it holds the role, and lets go of the KV cache it had of its shard)
-		gone = gone || (now.self.role && r0.cache != NONE && r.cache == NONE && !t.done);
+	const Told &t = now.told, &t0 = before.told;
+	const LaneRecord &r = now.rec, &r0 = before.rec;
+	if (t.admission > furthest.admission) {
+		if (furthest.live())
+			comes({ Decision::evict, true, n });
+		comes({ Decision::admit, true, n });
+		furthest = Told{};
+		furthest.admission = t.admission;
 	}
+	furthest.join(t);
+	if (r.cache != NONE && r0.cache == NONE && r.log_to.shared > r.cache)
+		comes({ Decision::replay, true, n, now.self.shard, now.self.shard });
+	// (it holds the role, and lets go of the KV cache it had of its shard)
+	gone = gone || (t.admission == t0.admission && now.self.role && r0.cache != NONE && r.cache == NONE && !t.done);
 	if (gone)
 		comes({ Decision::leave, true, n, q, now.self.role ? q : now.self.shard });	// (under the role it is on none)
 	if (now.self.coordinator < 0 && before.self.coordinator >= 0)

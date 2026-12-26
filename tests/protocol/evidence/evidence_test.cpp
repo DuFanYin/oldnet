@@ -21,14 +21,11 @@ Datagram from(int32_t x, uint64_t stamp, uint64_t echo, int32_t cache)
 	d.stamp = Stamp{ Life{ 1, 5 }, stamp };
 	d.echo = Stamp{ Life{}, echo };
 	d.self.shard = 2;
-	Section s;
-	s.lane = 0;
-	s.rec.cache = cache;
-	d.sections = { s };
+	d.section.rec.cache = cache;
 	return d;
 }
 
-int32_t cache_of(const Entry &e) { return e.said.at(0).rec.cache; }
+int32_t cache_of(const Entry &e) { return e.said.rec.cache; }
 
 // What a test's classifier takes a candidate for, and the node asked as a node goes about it (Asking::ask): one that
 // holds the value, a fact, before any that is to make it; of those, one that is to make it soon before one later, the
@@ -39,15 +36,15 @@ struct Target {
 	What as = nothing;
 };
 template <class Of>
-Target ask_target(const Evidence &ev, const std::vector<int32_t> &xs, int lane, uint64_t now, Of of, int32_t asked_last, uint32_t turn, int32_t own = -1,
+Target ask_target(const Evidence &ev, const std::vector<int32_t> &xs, uint64_t now, Of of, int32_t asked_last, uint32_t turn, int32_t own = -1,
 		  int32_t hint = -1)
 {
 	Classified c = ev.classified(
-		xs, lane, now, [&](int32_t x, const Entry &e) { return of(x, e) == holder ? 1 : 0; }, asked_last, turn, own);
+		xs, now, [&](int32_t x, const Entry &e) { return of(x, e) == holder ? 1 : 0; }, asked_last, turn, own);
 	if (c.node >= 0)
 		return { c.node, holder };
 	c = ev.classified(
-		xs, lane, now, [&](int32_t x, const Entry &e) { return of(x, e) == holder ? 0 : (int)of(x, e); }, asked_last, turn, own, soon);
+		xs, now, [&](int32_t x, const Entry &e) { return of(x, e) == holder ? 0 : (int)of(x, e); }, asked_last, turn, own, soon);
 	if (c.node >= 0)
 		return { c.node, (What)c.kind };
 	return { ev.next_in_turn(xs, now, turn, asked_last, hint), nothing };
@@ -60,7 +57,7 @@ const uint64_t any_time = 0;
 
 TEST(evidence)
 {
-	Evidence ev(times, link, 10, 1);	// ten nodes, one lane
+	Evidence ev(times, link, 10);	// ten nodes
 	CHECK(!ev.fresh(5, 10) && !ev.absent(5, 10) && !ev.quiet(5, 10) && !ev.heard_of(5) && ev.echo_for(5) == Stamp{} && ev.ask_due(5, 10));
 	// before it echoes anything: kept as a hint, neither fresh nor absent
 	CHECK(!ev.heard(from(5, 100, 0, 3), any_time));
@@ -68,7 +65,7 @@ TEST(evidence)
 	// asked: quiet once a few times what an answer takes pass with no answer, absent once the timeout does
 	ev.asking(5, 200);
 	CHECK(!ev.quiet(5, 200 + 4 * A) && ev.quiet(5, 201 + 4 * A));
-	CHECK(!ev.absent(5, 200 + T) && ev.absent(5, 201 + T) && !ev.settled_on(0, -1, 201 + T));	// the others not asked
+	CHECK(!ev.absent(5, 200 + T) && ev.absent(5, 201 + T) && !ev.settled_on(-1, 201 + T));	// the others not asked
 	// it echoes this node's stamp of 300, one sent after the ask: answered; believed until 300 + T
 	CHECK(ev.heard(from(5, 400, 300, 4), any_time));
 	CHECK(ev.seen.at(5).asked == 0 && !ev.quiet(5, 9000) && !ev.absent(5, 9000));
@@ -93,7 +90,7 @@ TEST(evidence)
 // asked. One believed that does not answer an ask is quiet: no value is asked of it by what it said
 TEST(evidence_asks_repeated)
 {
-	Evidence ev(times, link, 10, 1);
+	Evidence ev(times, link, 10);
 	std::vector<uint64_t> at;
 	ev.asking(3, 1000);
 	for (uint64_t now = 1000; now <= 9000; now += 25)
@@ -122,7 +119,7 @@ TEST(evidence_asks_repeated)
 TEST(evidence_absence_refuted)
 {
 	for (bool restarted : { false, true }) {
-		Evidence ev(times, link, 10, 1);
+		Evidence ev(times, link, 10);
 		for (int32_t x : { 1, 2, 3 }) {
 			ev.asking(x, 100);
 			CHECK(ev.heard(from(x, 10, 100, 0), any_time));
@@ -147,7 +144,7 @@ TEST(evidence_absence_refuted)
 		CHECK(ev.heard(d, any_time));
 		CHECK(ev.forget_absences(now) == (std::vector<int32_t>{ 2 }));	// node 1 has answered; the requester is none of them
 		CHECK(!ev.absent(1, now) && !ev.absent(2, now) && ev.seen.at(2).asked == 0 && ev.ask_due(2, now) && ev.absent(12, now));
-		CHECK(!ev.settled_on(0, 0, now + T));	// asked anew, each has its timeout again
+		CHECK(!ev.settled_on(0, now + T));	// asked anew, each has its timeout again
 		ev.asking(2, now);
 		CHECK(!ev.absent(2, now + T) && ev.absent(2, now + T + 1));
 	}
@@ -161,7 +158,7 @@ TEST(evidence_absence_refuted)
 TEST(evidence_absence_before_the_cut_stands)
 {
 	for (bool known : { true, false }) {
-		Evidence ev(times, link, 10, 1);
+		Evidence ev(times, link, 10);
 		for (int32_t x : { 1, 2, 4 }) {
 			ev.asking(x, 100);
 			CHECK(ev.heard(from(x, 10, 100, 0), any_time));
@@ -190,7 +187,7 @@ TEST(evidence_absence_before_the_cut_stands)
 // a requester is not asked: one not heard lately is judged from then on by whether it speaks again
 TEST(evidence_requester)
 {
-	Evidence ev(times, link, 10, 1);
+	Evidence ev(times, link, 10);
 	CHECK(ev.heard(from(12, 5, 100, 0), any_time));
 	ev.judge_from(12, 100 + T);	// believed still: not judged
 	CHECK(ev.seen.at(12).asked == 0);
@@ -218,7 +215,7 @@ TEST(evidence_requester)
 // is none
 TEST(evidence_lives)
 {
-	Evidence ev(times, link, 10, 1);	// ten nodes, one lane
+	Evidence ev(times, link, 10);	// ten nodes
 	ev.life = Life{ 2, 7 };
 	Datagram d = from(5, 9000, 0, 3);
 	ev.heard(d, any_time);
@@ -250,13 +247,13 @@ TEST(evidence_lives)
 TEST(ask_target)
 {
 	const uint64_t now = 10000;
-	Evidence ev(times, link, 10, 1);
+	Evidence ev(times, link, 10);
 	auto source_of = [](int32_t, const Entry &e) {
 		const int32_t c = cache_of(e);
 		return c >= 9 ? holder : c >= 5 ? maker : nothing;
 	};
 	auto target_at = [&](uint64_t t, const std::vector<int32_t> &xs, int32_t asked_last, uint32_t turn) {
-		return ask_target(ev, xs, 0, t, source_of, asked_last, turn);
+		return ask_target(ev, xs, t, source_of, asked_last, turn);
 	};
 	auto target = [&](const std::vector<int32_t> &xs, int32_t asked_last, uint32_t turn) { return target_at(now, xs, asked_last, turn); };
 	auto answers = [&](int32_t x, int32_t cache, uint64_t at) {
@@ -277,7 +274,7 @@ TEST(ask_target)
 	CHECK(target(all, 7, 0).node == 7 && target(all, 7, 2).node == 7 && target(all, 4, 0).node == 6);
 	// the asker's own while it is among them, whatever its turn; the node asked last before it
 	auto own_target = [&](const std::vector<int32_t> &xs, int32_t asked_last, uint32_t turn, int32_t own) {
-		return ask_target(ev, xs, 0, now, source_of, asked_last, turn, own);
+		return ask_target(ev, xs, now, source_of, asked_last, turn, own);
 	};
 	CHECK(own_target(all, -1, 0, 7).node == 7 && own_target(all, -1, 1, 6).node == 6 && own_target(all, 6, 1, 7).node == 6);
 	// its own makes it only, or does not answer, or is none of the candidates: a holder, by the turn
@@ -309,7 +306,7 @@ TEST(ask_target)
 	CHECK(target_at(now + 2 * A - 1, neither, 1, 0).node == 3 && target_at(now + 2 * A, neither, 1, 0).node == 2);
 	// the hint, a node likely to hold it, first if it is a candidate, and the turn goes on from it; no candidate: from the
 	// asker's turn; one that does not answer: the one after it
-	auto hinted = [&](const std::vector<int32_t> &xs, int32_t asked_last, int32_t hint) { return ask_target(ev, xs, 0, now, source_of, asked_last, 0, -1, hint).node; };
+	auto hinted = [&](const std::vector<int32_t> &xs, int32_t asked_last, int32_t hint) { return ask_target(ev, xs, now, source_of, asked_last, 0, -1, hint).node; };
 	CHECK(hinted({ 1, 2, 3, 8 }, -1, 3) == 3 && hinted({ 1, 2, 3, 8 }, 3, 3) == 8 && hinted({ 1, 2, 3, 8 }, 8, 3) == 1);
 	CHECK(hinted({ 1, 3 }, -1, 8) == 1 && hinted({ 1, 2, 3 }, -1, 2) == 3);
 }
@@ -319,13 +316,13 @@ TEST(ask_target)
 TEST(ask_target_maker_soon)
 {
 	const uint64_t now = 10000;
-	Evidence ev(times, link, 10, 1);
+	Evidence ev(times, link, 10);
 	auto source_of = [](int32_t, const Entry &e) {
 		const int32_t c = cache_of(e);
 		return c >= 9 ? holder : c >= 7 ? soon : c >= 5 ? maker : nothing;
 	};
 	auto target = [&](const std::vector<int32_t> &xs, int32_t asked_last, uint32_t turn, int32_t own) {
-		return ask_target(ev, xs, 0, now, source_of, asked_last, turn, own);
+		return ask_target(ev, xs, now, source_of, asked_last, turn, own);
 	};
 	for (const auto &[x, cache] : std::vector<std::pair<int32_t, int32_t>>{ { 1, 9 }, { 2, 7 }, { 3, 5 }, { 4, 7 } }) {
 		ev.asking(x, now - 10);
@@ -348,17 +345,17 @@ TEST(ask_target_maker_soon)
 TEST(ask_target_own_by_the_layout)
 {
 	const uint64_t now = 10000;
-	Evidence ev(times, link, 10, 1);
+	Evidence ev(times, link, 10);
 	auto source_of = [](int32_t, const Entry &e) {
 		const int32_t c = cache_of(e);
 		return c >= 9 ? holder : c >= 7 ? soon : c >= 5 ? maker : nothing;
 	};
-	auto target = [&](uint64_t t, int32_t asked_last, int32_t own) { return ask_target(ev, { 1, 2, 3 }, 0, t, source_of, asked_last, 0, own); };
+	auto target = [&](uint64_t t, int32_t asked_last, int32_t own) { return ask_target(ev, { 1, 2, 3 }, t, source_of, asked_last, 0, own); };
 	ev.asking(1, now - 10);
 	CHECK(ev.heard(from(1, 1, now - 10, 7), any_time));	// 1 makes it soon; 2 and 3 were not heard
 	Target a = target(now, -1, 2);
 	CHECK(a.node == 2 && a.as == soon && target(now, -1, 3).node == 3 && target(now, -1, -1).node == 1);
-	CHECK(target(now, 1, 2).node == 1 && ask_target(ev, { 1, 3 }, 0, now, source_of, -1, 0, 2).node == 1);	// (asked last; not a candidate)
+	CHECK(target(now, 1, 2).node == 1 && ask_target(ev, { 1, 3 }, now, source_of, -1, 0, 2).node == 1);	// (asked last; not a candidate)
 	// asked, it is its own while an answer may come; found quiet, not: the other
 	ev.asking(2, now);
 	CHECK(target(now + 4 * A, 2, 2).node == 2 && target(now + 4 * A + 1, 2, 2).node == 1 && target(now + T - 20, -1, 2).node == 1);
@@ -372,16 +369,7 @@ TEST(ask_target_own_by_the_layout)
 	ev.asking(3, now);
 	CHECK(ev.heard(from(3, 1, now, 9), any_time));
 	a = target(now + 20, 2, 2);
-	CHECK(a.node == 3 && a.as == holder && ask_target(ev, { 1, 3 }, 0, now + 20, source_of, -1, 0, 2).node == 3);
-	// it says nothing of the lane (no lane's section fitted): by the layout still
-	Evidence other(times, link, 10, 1);
-	other.asking(1, now - 10);
-	CHECK(other.heard(from(1, 1, now - 10, 7), any_time));
-	other.asking(2, now - 10);
-	Datagram d = from(2, 1, now - 10, 0);
-	d.sections.clear();
-	CHECK(other.heard(d, any_time) && other.fresh(2, now) && !other.fresh_said(2, 0, now));
-	CHECK(ask_target(other, { 1, 2, 3 }, 0, now, source_of, -1, 0, 2).node == 2 && ask_target(other, { 1, 2, 3 }, 0, now, source_of, -1, 0, 3).node == 3);
+	CHECK(a.node == 3 && a.as == holder && ask_target(ev, { 1, 3 }, now + 20, source_of, -1, 0, 2).node == 3);
 }
 
 // with no holder or maker known every candidate is asked once a turn through them, though one of them answers at once
@@ -389,11 +377,11 @@ TEST(ask_target_own_by_the_layout)
 // what each is taken for
 TEST(ask_target_reaches_every_candidate)
 {
-	Evidence ev(times, link, 10, 1);
+	Evidence ev(times, link, 10);
 	auto none = [](int32_t, const Entry &) { return nothing; };
 	std::vector<int32_t> asked;
 	for (uint64_t now = 1000; now < 1000 + 6 * A; now += A) {
-		const int32_t x = ask_target(ev, { 1, 2, 3 }, 0, now, none, asked.empty() ? -1 : asked.back(), 0).node;
+		const int32_t x = ask_target(ev, { 1, 2, 3 }, now, none, asked.empty() ? -1 : asked.back(), 0).node;
 		CHECK(x >= 0);
 		asked.push_back(x);
 		ev.asking(x, now);
@@ -403,45 +391,33 @@ TEST(ask_target_reaches_every_candidate)
 	CHECK(asked == (std::vector<int32_t>{ 1, 2, 3, 1, 2, 3 }));
 }
 
-// lanes: what a node says of each has the echo of the datagram that carried it, and is as old as that: one its newer
-// datagrams have no room for stays as it was, and is no longer evidence a timeout after its own echo, though the node is
-// fresh. Settled: every node absent, or fresh (on a lane: of it). A requester says one thing, its request's
-TEST(evidence_lanes)
+// what a node says of its lane is as old as the echo of the datagram that carried it, as what it says of itself; and of
+// another admission it is as at the request's start. Settled: every node absent, or fresh. A requester says its request's
+TEST(evidence_of_the_lane)
 {
-	Evidence ev(times, link, 3, 2);
+	Evidence ev(times, link, 3);
+	const Admission a{ 1, { 7, 1 } }, b{ 2, { 8, 1 } };
 	Datagram d = from(1, 100, 50, 3);
-	Section other = d.sections[0];
-	other.lane = 1;
-	other.rec.cache = 7;
-	d.sections.push_back(other);
+	d.section.told.admission = a;
 	ev.asking(1, 50);
-	CHECK(ev.heard(d, any_time));
-	ev.asking(1, 2900);
-	CHECK(ev.heard(from(1, 3000, 2900, 4), any_time));	// of lane 0 alone
-	CHECK(ev.fresh_said(1, 0, 3000)->rec.cache == 4 && ev.fresh_said(1, 1, 3000)->rec.cache == 7);
-	CHECK(ev.fresh(1, 5000) && ev.fresh_said(1, 0, 5000) && !ev.fresh_said(1, 1, 5000));
-	auto holds = [](int32_t, const Entry &) { return holder; };
+	CHECK(ev.heard(d, any_time) && ev.fresh_record(1, a, 100)->cache == 3 && ev.fresh_record(1, b, 100) == &at_start && !ev.fresh_record(2, a, 100));
+	CHECK(ev.fresh_record(1, a, 50 + T) && !ev.fresh_record(1, a, 51 + T));
 	ev.asking(2, 500);	// absent from 4501 on
-	// of lane 0 node 1 holds the value; of lane 1 what it said is too old to go by: the one asked longest ago
-	CHECK(ask_target(ev, { 1, 2 }, 0, 5000, holds, -1, 0).node == 1 && ask_target(ev, { 1, 2 }, 1, 4500, holds, -1, 1).node == 2);
-	CHECK(!ev.settled_on(0, 0, 4500) && ev.settled_on(0, 0, 5000) && !ev.settled_on(1, 0, 5000) && !ev.settled_on(0, 1, 5000));
+	ev.asking(1, 2900);
+	CHECK(ev.heard(from(1, 3000, 2900, 4), any_time));
+	CHECK(!ev.settled_on(0, 4500) && ev.settled_on(0, 5000) && !ev.settled_on(1, 5000));
 	d = from(7, 10, 4000, 0);
-	d.sections[0].lane = 1;
-	d.sections[0].told.collected = 6;
-	CHECK(ev.heard(d, any_time) && ev.fresh_said(7, 0, 4100)->told.collected == 6 && ev.seen.at(7).said.size() == 1);
+	d.section.told.collected = 6;
+	CHECK(ev.heard(d, any_time) && ev.fresh_entry(7, 4100)->said.told.collected == 6);
 }
 
-// A request over for every node there: each absent, or fresh of every lane and computing it in none
+// A request over for every node there: each absent, or fresh and computing another, or none
 TEST(evidence_settled_over)
 {
-	Evidence ev(times, link, 3, 2);
-	const auto says = [&](int32_t x, uint64_t now, const Told &a, const Told &b) {
+	Evidence ev(times, link, 3);
+	const auto says = [&](int32_t x, uint64_t now, const Told &told) {
 		Datagram d = from(x, now, now, 0);
-		Section other = d.sections[0];
-		d.sections[0].told = a;
-		other.lane = 1;
-		other.told = b;
-		d.sections.push_back(other);
+		d.section.told = told;
 		ev.asking(x, now);
 		CHECK(ev.heard(d, any_time));
 	};
@@ -450,19 +426,19 @@ TEST(evidence_settled_over)
 	live.admission = done.admission = Admission{ 1, r };
 	done.done = true;
 	later.admission = Admission{ 2, next };
-	says(1, 100, done, Told{});
-	CHECK(!ev.settled_over(r, 2, 0, 200));	// node 2 not heard
-	says(2, 200, Told{}, live);
-	CHECK(!ev.settled_over(r, 2, 0, 300));
-	says(2, 300, later, done);
-	CHECK(ev.settled_over(r, 2, 0, 400) && !ev.settled_over(next, 2, 0, 400));
-	CHECK(!ev.settled_over(r, 2, 0, 6000));	// what they said is too old, and neither is absent
+	says(1, 100, done);
+	CHECK(!ev.settled_over(r, 0, 200));	// node 2 not heard
+	says(2, 200, live);
+	CHECK(!ev.settled_over(r, 0, 300));
+	says(2, 300, later);
+	CHECK(ev.settled_over(r, 0, 400) && !ev.settled_over(next, 0, 400));
+	CHECK(!ev.settled_over(r, 0, 6000));	// what they said is too old, and neither is absent
 }
 
 // what a datagram heard changed of its sender, as whoever reads the evidence sees it: of what is believed
 TEST(evidence_change)
 {
-	Evidence ev(times, link, 10, 2);	// ten nodes, two lanes
+	Evidence ev(times, link, 10);
 	auto on_3 = [](uint64_t stamp, uint64_t echo) {
 		Datagram d = from(5, stamp, echo, 4);
 		d.self.shard = 3;
@@ -470,39 +446,37 @@ TEST(evidence_change)
 	};
 	// a hint (no echo) does not stand; all it says is other than what was believed, nothing
 	Change c = ev.heard(from(5, 100, 0, 3), 150);
-	CHECK(!c && c.self && c.lanes == 1 && !c.answers && !c.life);
+	CHECK(!c && c.self && c.lane && !c.answers && !c.life);
 	// with an echo it stands, and the node answers
 	c = ev.heard(from(5, 200, 180, 3), 220);
-	CHECK(c && c.self && c.lanes == 1 && c.answers && !c.life);
+	CHECK(c && c.self && c.lane && c.answers && !c.life);
 	// the same words later: it stands, and changes nothing
 	c = ev.heard(from(5, 300, 280, 3), 320);
-	CHECK(c && !c.self && c.lanes == 0 && !c.answers);
-	// its record of a lane moved on: that lane's bit, nothing of itself
+	CHECK(c && !c.self && !c.lane && !c.answers);
+	// its record moved on: its lane, nothing of itself
 	c = ev.heard(from(5, 400, 380, 4), 420);
-	CHECK(c && !c.self && c.lanes == 1 && !c.answers);
-	// on another shard; and of a lane it had said nothing of
+	CHECK(c && !c.self && c.lane && !c.answers);
+	// on another shard, its record as it was
 	Datagram d = on_3(500, 480);
-	d.sections.push_back(d.sections[0]);
-	d.sections[1].lane = 1;
 	c = ev.heard(d, 520);
-	CHECK(c && c.self && c.lanes == 2);
+	CHECK(c && c.self && !c.lane);
 	// how long ago it heard its coordinator is a clock's reading, no change; one older than what stands changes nothing
 	d = on_3(600, 580);
 	d.self.coordinator_age = 77;
 	c = ev.heard(d, 620);
-	CHECK(c && !c.self && c.lanes == 0);
+	CHECK(c && !c.self && !c.lane);
 	c = ev.heard(from(5, 550, 500, 9), 630);
-	CHECK(!c && !c.self && c.lanes == 0 && !c.answers && cache_of(ev.seen.at(5)) == 4);
+	CHECK(!c && !c.self && !c.lane && !c.answers && cache_of(ev.seen.at(5)) == 4);
 	// believed no more, a timeout past its echo, then heard in the same words: believed again, which is a change
 	CHECK(!ev.fresh(5, 580 + T + 100));
 	c = ev.heard(on_3(700, 580 + T + 80), 580 + T + 100);
-	CHECK(c && c.self && c.lanes == 1 && c.answers);
+	CHECK(c && c.self && c.lane && c.answers);
 	// asked and quiet, then it answers: of what it says nothing changed
 	const uint64_t asked = 580 + T + 120, later = asked + times.quiet_after(link) + 1;
 	ev.asking(5, asked);
 	CHECK(ev.quiet(5, later) && !ev.answering_entry(5, later));
 	c = ev.heard(on_3(800, asked), later);
-	CHECK(c && !c.self && c.lanes == 0 && c.answers && ev.answering_entry(5, later));
+	CHECK(c && !c.self && !c.lane && c.answers && ev.answering_entry(5, later));
 	// a later life of its
 	d = on_3(1, asked + 10);
 	d.stamp.life = Life{ 2, 5 };
@@ -510,12 +484,13 @@ TEST(evidence_change)
 	CHECK(c.life && !ev.heard(on_3(2, asked + 20), later + 20).life);
 }
 
+		Evidence ev(set, l, 10);
 // How long ago each node was alive: by its own word, as late as the stamp of this node's it echoes; by another's, so much
 // before the stamp that one echoes; of all, the latest. Rounded up, never down; a word with no echo, and one that says it
 // does not know, change nothing. Gone a timeout after; never known, a timeout after this node began
 TEST(evidence_alive)
 {
-	Evidence ev(times, link, 10, 1);
+	Evidence ev(times, link, 10);
 	const uint64_t U = ago_unit;
 	const uint64_t S = 1000 * U;
 	ev.born = S;
@@ -546,7 +521,7 @@ TEST(evidence_alive)
 	CHECK(tells == (std::vector<uint8_t>{ ago_unknown, 5, 4, 3, 3, 7, 0 }));
 	CHECK(ev.ago(3, 9, S + 300 * U) == (std::vector<uint8_t>{ ago_unknown, ago_unknown, ago_unknown, ago_unknown, ago_unknown, ago_unknown, 0 }));
 	// one more hop: a node that hears that word, later, has none alive later than this one has
-	Evidence other(times, link, 10, 1);
+	Evidence other(times, link, 10);
 	Datagram on = from(9, 1, 40 * U, 0);	// (it echoes what the other sent at 40 of its clock, at or before `now` here)
 	on.ago_from = 3;
 	on.ago = tells;

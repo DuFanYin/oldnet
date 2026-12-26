@@ -42,7 +42,7 @@ struct Scenario {
 	const char *says;
 	const char *must = nullptr;	// broken on purpose: a problem with this in it must be reported
 	bool rows_remote = false;	// a node of stage 0 has a step's rows from another node (it does not hold the tables)
-	int admissions = -1;		// requests admitted into a lane (-1: each once; -2: not predicted)
+	int admissions = -1;		// requests admitted (-1: each once; -2: not predicted)
 	double made_by = 0;		// the last token made by then, whoever is there to take it; s of the run (0: not predicted)
 	int replayed = -1;		// steps begun of a node's own log, at least (-1: not predicted)
 	int taken_back = -1;		// KV caches a process let go of or took back while its request went on (-1: not predicted)
@@ -203,37 +203,28 @@ int suite(const SimulateOptions &base)
 		{ "r  one way: shard 7's only node's messages lost",
 		  { "--fault", "kill:16@5", "--fault", "oneway:7|3,4,5,8,12,13,14,17,21@8-60" }, 0, 1, 0,
 		  "no move" },
-		// ---- requests at once, two lanes (--every S: each starts S seconds after the one before, done or not)
-		{ "u1 two requests at once, no fault", { "--requests", "2", "--every", "0", "--set", "requests_at_once=2" }, 0, 1, 0,
-		  "both done" },
-		{ "u2 three requests at once, two lanes", { "--requests", "3", "--every", "0", "--set", "requests_at_once=2" }, 0, 1, 0,
-		  "all done: the third admitted once one before it is done" },
-		{ "u3 two at once, a node of shard 4 killed",
-		  { "--requests", "2", "--every", "0", "--set", "requests_at_once=2", "--fault", "kill:4@10" }, 0, 1, 0,
-		  "nothing moved: node 13 goes on with both" },
-		// the node moved goes at once, its KV caches of both lanes let go of; the values of both requests are kept
+		// ---- requests one after another (--every S: each starts S seconds after the one before, done or not)
+		{ "u1 three requests at once, no fault", { "--requests", "3", "--every", "0" }, 0, 1, 0,
+		  "all done, one after another: each admitted once the one before it is done" },
+		{ "u3 two at once, a node of shard 4 killed", { "--requests", "2", "--every", "0", "--fault", "kill:4@10" }, 0, 1, 0,
+		  "nothing moved: node 13 goes on with the first, and with the second" },
 		{ "u4 two at once, both nodes of a shard killed",
-		  { "--requests", "2", "--every", "0", "--set", "requests_at_once=2", "--fault", "kill:4@10", "--fault", "kill:13@10" }, 1, 1, 0,
-		  "one move onto shard 4, for both" },
+		  { "--requests", "2", "--every", "0", "--fault", "kill:4@10", "--fault", "kill:13@10" }, 1, 1, 0,
+		  "one move onto shard 4, which serves the second request too" },
 		// (the requests come once the nodes have a coordinator, node 21)
 		{ "u6 two at once, the coordinator's node killed",
-		  { "--requests", "2", "--start", "6", "--every", "0", "--set", "requests_at_once=2", "--fault", "kill:c@15" }, 0, 2, 1,
-		  "no move: a node takes the role over, of both (or two do, and one steps down for the other)" },
+		  { "--requests", "2", "--start", "6", "--every", "0", "--fault", "kill:c@15" }, 0, 2, 1,
+		  "no move: a node takes the role over and admits the second (or two do, and one steps down for the other)" },
 		// node 21, stopped from 10 to 20 s, still takes itself as the coordinator as it runs again, and so does node 20: both
-		// may admit the second request, which comes at 20 s. Of one lane and epoch it is one admission; of two lanes, two runs
-		// of the same values
+		// may admit the second request, which comes at 20 s; of one epoch it is one admission
 		{ "u7 the coordinator's node stopped for 10 s, a request as it runs again",
-		  { "--requests", "2", "--every", "19", "--set", "requests_at_once=2", "--fault", "stop:c@10-20" }, 0, 2, 0,
+		  { "--requests", "2", "--every", "19", "--fault", "stop:c@10-20" }, 0, 2, 0,
 		  "both done, the other coordinator steps down", nullptr, false, -2 },
-		// one lane: the second request waits; the first one's requester is not heard from 10 s on, taken as absent a timeout
+		// the second request waits; the first one's requester is not heard from 10 s on, taken as absent a timeout
 		// after it is asked, and its lane given to the second. Heard again at 60 s, it finds another in its lane, and waits
 		{ "u8 a requester cut off for 50 s, another waiting for its lane",
 		  { "--requests", "2", "--every", "5", "--fault", "cut:r0@10-60" }, 0, 1, 0,
 		  "the second request into the first one's lane; then the first again, with the tokens it had: three admissions", nullptr, false, 3 },
-		// ... with two lanes the second goes into the other, and the first goes on as if its requester were there
-		{ "u8b the same, two lanes",
-		  { "--requests", "2", "--every", "15", "--set", "requests_at_once=2", "--fault", "cut:r0@10-60" }, 0, 1, 0,
-		  "each admitted once: the first requester takes the tokens made meanwhile as it is heard again" },
 		// node 4 is cut off in the first request, and heard again in the third: what it kept of the first goes as it is told of
 		// the third
 		{ "u9 a node cut off while its lane goes to the next request but one",
@@ -247,9 +238,6 @@ int suite(const SimulateOptions &base)
 		{ "v2 a requester stopped for 10 s, another waiting for its lane",
 		  { "--requests", "2", "--every", "5", "--fault", "stop:r0@10-20" }, 0, 1, 0,
 		  "both done: the first admitted again with the tokens it had, three admissions", nullptr, false, 3 },
-		{ "v3 the same, two lanes",
-		  { "--requests", "2", "--every", "5", "--set", "requests_at_once=2", "--fault", "stop:r0@10-20" }, 0, 1, 0,
-		  "both done, each admitted once: the first takes the tokens made meanwhile as it runs again" },
 		// ... the only one, stopped while a shard is lost: the nodes wait for it in nothing. They find the shard lost, send
 		// a node there and make every token, to the last; it takes them as it runs again
 		{ "v4 the requester stopped while a shard is lost and the rest computed",

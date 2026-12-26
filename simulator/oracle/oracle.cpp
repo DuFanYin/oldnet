@@ -14,10 +14,10 @@ namespace simulator {
 
 namespace {
 
-// node k's lane l is told of request `request` (its number in the run)
-bool lane_of(const Node &k, int l, uint32_t request)
+// node k's lane is told of request `request` (its number in the run)
+bool told_of(const Node &k, uint32_t request)
 {
-	return k.told(l).admission.epoch != 0 && (uint32_t)(k.told(l).request().requester - k.layout.N) + 1 == request;
+	return k.told().admission.epoch != 0 && (uint32_t)(k.told().request().requester - k.layout.N) + 1 == request;
 }
 
 }	// namespace
@@ -27,53 +27,51 @@ void Oracle::after(int n, const NodeSays &before)
 	const SimulatedNode &nd = sim.nodes[(size_t)n];
 	const Node &k = *nd.machine.node;
 	const Self &self = k.self();
-	if (nd.compute.kv_caches.size() > (size_t)k.lanes())
+	if (nd.compute.kv_caches.size() > 1)
 		wrong.push_back(std::format("at {:.3f} node {}: {} KV caches on its compute side", sim.env.queue.now / 1e9, n, nd.compute.kv_caches.size()));
 	const bool again = std::exchange(process[n], nd.machine.incarnation) != nd.machine.incarnation;	// a process started again
 	const bool lost_log = std::exchange(logs_lost[n], nd.store.logs_lost) != nd.store.logs_lost;
-	for (int l = 0; l < k.lanes() && (size_t)l < before.told.size(); l++) {
-		const Told &t = k.told(l), &t0 = before.told[(size_t)l];
-		const LaneRecord &r = k.record(l), &r0 = before.rec[(size_t)l];
-		if (t.done)
-			told_over[{ n, sim.env.request_no(t.request()) }] = nd.machine.incarnation;
-		if (!again && t.live() && t0.live() && t.admission == t0.admission && r0.cache >= 0 && r.cache < r0.cache) {
-			taken_back++;
-			if (self.shard == before.self.shard && self.role == before.self.role)
-				taken_back_for_others.push_back(std::format("at {:.3f} node {} (shard {}, request {}) gave up its KV cache of step {} for step {}, and it neither failed nor moved",
-									    sim.env.queue.now / 1e9, n, self.shard, sim.env.request_no(t.request()), r0.cache, r.cache));
-		}
-		if (r.step != NONE && r.step != r0.step && self.shard >= 0 && !self.role && t.live())
-			replayed += begun_of_log(n, l);
-		if (t.admission < t0.admission)
-			wrong.push_back(std::format("at {:.3f} node {}: lane {} went back from epoch {} to {}", sim.env.queue.now / 1e9, n, l,
-						    t0.admission.epoch, t.admission.epoch));
-		// (of the steps its record says its log is put through and it made, those it came past since the last time; all of
-		// them when it may be of another log or KV cache, or when its storage lost values of its logs since)
-		if (lost_log || !(r == r0) || t.admission != t0.admission)
-			says_true(n, l, !lost_log && t.admission == t0.admission && self.shard == before.self.shard ? r0 : LaneRecord{});
-		if (r.cache > r0.cache && t.live() && sim.env.layout.last_stage(self.shard))
-			if (const uint32_t request = sim.env.request_no(t.request()); r.cache == sim.env.refs.at(request).steps.L() - 1)
-				made.emplace(request, sim.env.queue.now);
+	const Told &t = k.told(), &t0 = before.told;
+	const LaneRecord &r = k.record(), &r0 = before.rec;
+	if (t.done)
+		told_over[{ n, sim.env.request_no(t.request()) }] = nd.machine.incarnation;
+	if (!again && t.live() && t0.live() && t.admission == t0.admission && r0.cache >= 0 && r.cache < r0.cache) {
+		taken_back++;
+		if (self.shard == before.self.shard && self.role == before.self.role)
+			taken_back_for_others.push_back(std::format("at {:.3f} node {} (shard {}, request {}) gave up its KV cache of step {} for step {}, and it neither failed nor moved",
+								    sim.env.queue.now / 1e9, n, self.shard, sim.env.request_no(t.request()), r0.cache, r.cache));
 	}
+	if (r.step != NONE && r.step != r0.step && self.shard >= 0 && !self.role && t.live())
+		replayed += begun_of_log(n);
+	if (t.admission < t0.admission)
+		wrong.push_back(std::format("at {:.3f} node {}: went back from epoch {} to {}", sim.env.queue.now / 1e9, n, t0.admission.epoch, t.admission.epoch));
+	// (of the steps its record says its log is put through and it made, those it came past since the last time; all of
+	// them when it may be of another log or KV cache, or when its storage lost values of its logs since)
+	if (lost_log || !(r == r0) || t.admission != t0.admission)
+		says_true(n, !lost_log && t.admission == t0.admission && self.shard == before.self.shard ? r0 : LaneRecord{});
+	if (r.cache > r0.cache && t.live() && sim.env.layout.last_stage(self.shard))
+		if (const uint32_t request = sim.env.request_no(t.request()); r.cache == sim.env.refs.at(request).steps.L() - 1)
+			made.emplace(request, sim.env.queue.now);
 	// a node left its shard, by its own move (one started again is at home by a fault, with no word)
 	if (!again && !before.self.role && before.self.shard >= 0 && (self.role || self.shard != before.self.shard))
 		left(n, before.self.shard);
+	pace.after(n, r.cache != r0.cache);
 }
 
 // The step node n's lane computes takes nothing of another that its log of its stage does not hold: of what the step
 // begins with, its rows and the sums it waits at, those the stage's log is to hold (logged) are all there, and there
 // is one such at least
-bool Oracle::begun_of_log(int n, int lane) const
+bool Oracle::begun_of_log(int n) const
 {
 	const SimulatedNode &nd = sim.nodes[(size_t)n];
 	const Node &k = *nd.machine.node;
-	const Told &t = k.told(lane);
+	const Told &t = k.told();
 	const int32_t q = k.self().shard;
 	const Layout &layout = sim.env.layout;
 	const Log *log = k.log(LogId{ t.request(), layout.stage(q) });
 	if (!log)
 		return false;
-	const Recipe rc = graph.recipe(t.request(), sim.env.refs.at(sim.env.request_no(t.request())).steps, q, n, nd.as_loaded(), k.record(lane).step);
+	const Recipe rc = graph.recipe(t.request(), sim.env.refs.at(sim.env.request_no(t.request())).steps, q, n, nd.as_loaded(), k.record().step);
 	std::vector<Name> takes;
 	for (const std::optional<Name> &v : { rc.input, rc.rows })
 		if (v)
@@ -116,11 +114,11 @@ void Oracle::left(int n, int from)
 // Node n says it holds v, of its lane's request (Graph::holds, which every node and the coordinator go by), and has it
 // neither in its memory nor in a log of the request in its storage, of whatever stage (written or not): what it gives
 // (Node::asked_of)
-void Oracle::said_held(int n, int lane, const Name &v)
+void Oracle::said_held(int n, const Name &v)
 {
 	const SimulatedNode &nd = sim.nodes[(size_t)n];
 	const Node &k = *nd.machine.node;
-	const Told &t = k.told(lane);
+	const Told &t = k.told();
 	const Self &self = k.self();
 	const auto logs = [&] {
 		for (int g = 0; g < sim.env.layout.G; g++)
@@ -128,7 +126,7 @@ void Oracle::said_held(int n, int lane, const Name &v)
 				return true;
 		return false;
 	};
-	if (graph.holds(self, k.record(lane), v) && !k.has(lane, v) && !logs())
+	if (graph.holds(self, k.record(), v) && !k.has(v) && !logs())
 		untrue.push_back(std::format("at {:.3f} node {} (shard {}, request {}) says it has {}, and has not", sim.env.queue.now / 1e9, n, self.shard,
 					     sim.env.request_no(t.request()), v.str()));
 }
@@ -136,15 +134,15 @@ void Oracle::said_held(int n, int lane, const Name &v)
 // ... and its storage has each value of its stage's log of the steps from..to (its shard's parts of the handoff, or the
 // others), of those through the step its record says they are put to (LaneRecord::log_to), whatever its memory has:
 // written, or being written
-void Oracle::log_true(int n, int lane, bool parts, int32_t from, int32_t to)
+void Oracle::log_true(int n, bool parts, int32_t from, int32_t to)
 {
 	const Node &k = *sim.nodes[(size_t)n].machine.node;
-	const Told &t = k.told(lane);
+	const Told &t = k.told();
 	const Self &self = k.self();
 	if (!t.live() || self.shard < 0 || untrue.size() > 20)
 		return;
 	const RequestSteps &steps = sim.env.refs.at(sim.env.request_no(t.request())).steps;
-	const LogTo &said = k.record(lane).log_to;
+	const LogTo &said = k.record().log_to;
 	to = std::min({ to, parts ? said.parts : said.shared, steps.L() - 1 });
 	for (int32_t i = std::max(from, 0); i <= to; i++)
 		for (const Name &v : logged_of(sim.env.layout, self.shard, graph.recipe(t.request(), steps, self.shard, n, self.storage, i)))
@@ -158,17 +156,17 @@ void Oracle::log_true(int n, int lane, bool parts, int32_t from, int32_t to)
 // stage's log. Of the steps logged, those past what its record said when this was last looked at (seen; none: a record
 // of nothing): those before were looked at as its record came past them, and are again when its storage loses some
 // (after)
-void Oracle::says_true(int n, int lane, const LaneRecord &seen)
+void Oracle::says_true(int n, const LaneRecord &seen)
 {
 	const SimulatedNode &nd = sim.nodes[(size_t)n];
 	const Node &k = *nd.machine.node;
-	const LaneRecord &r = k.record(lane);
-	const Told &t = k.told(lane);
+	const LaneRecord &r = k.record();
+	const Told &t = k.told();
 	const Self &self = k.self();
 	if (!t.live() || untrue.size() > 20)
 		return;
 	const RequestId &id = t.request();
-	auto check = [&](const Name &v) { said_held(n, lane, v); };
+	auto check = [&](const Name &v) { said_held(n, v); };
 	check(request_name(id));
 	const int32_t first = sim.env.refs.at(sim.env.request_no(id)).steps.M() - 1;	// the prompt's steps before give none
 	if (r.tokens > first)
@@ -176,8 +174,8 @@ void Oracle::says_true(int n, int lane, const LaneRecord &seen)
 	if (self.shard < 0)
 		return;
 	const RequestSteps &steps = sim.env.refs.at(sim.env.request_no(id)).steps;
-	log_true(n, lane, false, seen.log_to.shared + 1, r.log_to.shared);
-	log_true(n, lane, true, seen.log_to.parts + 1, r.log_to.parts);
+	log_true(n, false, seen.log_to.shared + 1, r.log_to.shared);
+	log_true(n, true, seen.log_to.parts + 1, r.log_to.parts);
 	// what it says of its stage's log says nothing of another stage's: the values of that step there, on the shard of its rank
 	const Layout &layout = sim.env.layout;
 	if (const int32_t to = r.log_to.shared; to >= 0 && to < steps.L())
@@ -211,22 +209,21 @@ void Oracle::idling(int n)
 	if (q < 0 || nd.machine.power != Power::up || !nd.machine.core_free())
 		return;
 	const Node &k = *nd.machine.node;
-	for (int l = 0; l < k.lanes(); l++) {
-		const LaneRecord &r = k.record(l);
-		const Told &t = k.told(l);
-		const uint32_t run = k.run_no(l), request = run ? sim.env.request_no(t.request()) : 0;
-		if (!run || r.cache == NONE || r.step != NONE || !r.prompt || nd.compute.steps.count(run))
-			continue;
-		const RequestSteps &steps = sim.env.refs.at(request).steps;
-		const int32_t i = r.cache + 1;
-		if (i >= steps.L() || k.held_back(l))	// (its storage is behind: the step waits for that alone)
-			continue;
-		const OffLayout loaded = nd.as_loaded();	// (as its own steps go by it: Residence::as_loaded)
-		const Recipe rc = graph.recipe(t.request(), steps, q, n, loaded, i);
-		const bool input = !rc.input || k.has(l, *rc.input), rows = !rc.rows || k.has(l, *rc.rows);
-		if (input && rows && idle++ == 0)
-			idle_first = std::format("at {:.3f} node {} (shard {}): request {} step {}; {}", sim.env.queue.now / 1e9, n, q, request, i, k.waits());
-	}
+	const LaneRecord &r = k.record();
+	const Told &t = k.told();
+	const uint32_t run = k.run_no();
+	if (!run || r.cache == NONE || r.step != NONE || !r.prompt || nd.compute.steps.count(run))
+		return;
+	const uint32_t request = sim.env.request_no(t.request());
+	const RequestSteps &steps = sim.env.refs.at(request).steps;
+	const int32_t i = r.cache + 1;
+	if (i >= steps.L() || k.held_back())	// (its storage is behind: the step waits for that alone)
+		return;
+	const OffLayout loaded = nd.as_loaded();	// (as its own steps go by it: Residence::as_loaded)
+	const Recipe rc = graph.recipe(t.request(), steps, q, n, loaded, i);
+	const bool input = !rc.input || k.has(*rc.input), rows = !rc.rows || k.has(*rc.rows);
+	if (input && rows && idle++ == 0)
+		idle_first = std::format("at {:.3f} node {} (shard {}): request {} step {}; {}", sim.env.queue.now / 1e9, n, q, request, i, k.waits());
 }
 
 double Recovery::s(const RequestSteps &steps, int32_t next, int32_t behind, int pulls) const
@@ -291,9 +288,7 @@ void Oracle::second()
 	if (world.empty())
 		return;
 	const bool feasible = sim.feasible({ world.begin(), world.end() });
-	std::vector<GroundTruth::Held> lanes;
-	for (int l = 0; l < sim.env.set.requests_at_once; l++)
-		lanes.push_back(truth.held(l, world));
+	const GroundTruth::Held held = truth.held(world);	// (what the lane holds)
 	std::set<int> served;
 	int pulls = 0;		// the nodes on a shard whose weights their storage lacks, and those to be sent to a shard with no node
 	for (int x : world)
@@ -320,7 +315,7 @@ void Oracle::second()
 			g = Going{ true, std::max(made, g.made), had };
 		const int32_t last = ref.steps.L() - 1;
 		const bool there = q.on() && truth.joined(q.id, world);
-		const bool lane = std::any_of(lanes.begin(), lanes.end(), [&](const GroundTruth::Held &h) { return h.request == 0 || h.done || h.request == k; });
+		const bool lane = held.request == 0 || held.done || held.request == k;
 		if (!feasible || !(g.made == last ? there : (there || truth.known(k, world)) && lane))
 			continue;
 		std::vector<int32_t> to((size_t)layout.S, EMPTY);	// by shard: the farthest of its nodes
@@ -416,15 +411,14 @@ Oracle::Verdict Oracle::verify() const
 							  i < ref.tokens.size() ? ref.tokens[i] : -1));
 		v.wrong += others;
 		for (const SimulatedNode &nd : sim.nodes)
-			for (int l = 0; nd.machine.node && l < nd.machine.node->lanes(); l++)
-				for (const auto &[step, token] : lane_of(*nd.machine.node, l, k) ? nd.machine.node->tokens(l) : std::map<int32_t, int32_t>{}) {
-					const int32_t i = step - (ref.steps.M() - 1);
-					if (i < 0 || i >= (int32_t)ref.tokens.size() || ref.tokens[(size_t)i] != token) {
-						bad.push_back(std::format("request {}: node {}'s token of step {} is {}, the reference's {}", k, nd.machine.id, step,
-									  token, i >= 0 && i < (int32_t)ref.tokens.size() ? ref.tokens[(size_t)i] : -1));
-						break;
-					}
+			for (const auto &[step, token] : nd.machine.node && told_of(*nd.machine.node, k) ? nd.machine.node->tokens() : std::map<int32_t, int32_t>{}) {
+				const int32_t i = step - (ref.steps.M() - 1);
+				if (i < 0 || i >= (int32_t)ref.tokens.size() || ref.tokens[(size_t)i] != token) {
+					bad.push_back(std::format("request {}: node {}'s token of step {} is {}, the reference's {}", k, nd.machine.id, step,
+								  token, i >= 0 && i < (int32_t)ref.tokens.size() ? ref.tokens[(size_t)i] : -1));
+					break;
 				}
+			}
 	}
 	for (const std::string &d : sim.mem_over)
 		bad.push_back(d);
@@ -432,28 +426,27 @@ Oracle::Verdict Oracle::verify() const
 }
 
 // LetGo: every node that takes part keeps nothing of a request that is over (over), and, unless its requester has
-// every token, whose lane is another's: not its run, not its KV cache; nor, once the node's process was told of its end, its logs
-// (they are the request's, not a lane's: one that heard of the lane's next request alone does not know that this one
+// every token, while the lane is another's: not its run, not its KV cache; nor, once the node's process was told of its end, its logs
+// (they are the request's, not the lane's: one that heard of the lane's next request alone does not know that this one
 // ended)
 std::vector<std::string> Oracle::let_go() const
 {
 	std::vector<std::string> bad;
-	std::vector<Admission> last((size_t)sim.env.set.requests_at_once);	// by lane: the latest a node is told of
+	Admission last;		// the latest a node is told of
 	for (int n = 0; n < sim.env.layout.N; n++)
-		for (int l = 0; sim.takes_part(n) && l < sim.nodes[(size_t)n].machine.node->lanes(); l++)
-			last[(size_t)l] = std::max(last[(size_t)l], sim.nodes[(size_t)n].machine.node->told(l).admission);
+		if (sim.takes_part(n))
+			last = std::max(last, sim.nodes[(size_t)n].machine.node->told().admission);
 	for (const auto &[k, ref] : sim.env.refs) {
 		const Requester *q = sim.requester_of(k);
-		const bool in_lane = std::any_of(last.begin(), last.end(), [&](const Admission &a) { return a.epoch != 0 && sim.env.request_no(a.request) == k; });
+		const bool in_lane = last.epoch != 0 && sim.env.request_no(last.request) == k;
 		if (!q || !over(k) || (!q->done() && in_lane))
 			continue;
 		for (int n = 0; n < sim.env.layout.N; n++) {
 			if (!sim.takes_part(n))
 				continue;
 			const SimulatedNode &nd = sim.nodes[(size_t)n];
-			for (int l = 0; l < nd.machine.node->lanes(); l++)
-				if (lane_of(*nd.machine.node, l, k) && nd.machine.node->told(l).live())
-					bad.push_back(std::format("node {} is not told request {} is done", n, k));
+			if (told_of(*nd.machine.node, k) && nd.machine.node->told().live())
+				bad.push_back(std::format("node {} is not told request {} is done", n, k));
 			for (const auto &[run, kv] : nd.compute.kv_caches)
 				if (sim.env.request_no(kv.request) == k)
 					bad.push_back(std::format("node {}'s compute side still holds request {}'s KV cache", n, k));

@@ -2,7 +2,7 @@
 // roster, which says whom to ask), with the turn in which it meets every other node, so that the rosters come to be the
 // same; who is with it on its shard, and the shard with no node it is to go to; the coordinators heard, and the one it
 // follows; and of which nodes what is heard changed since it was last gone through. It knows nothing of the values nor
-// of a request's run: what a node said of a lane it keeps as it was said.
+// of a request's run: what a node said of its lane it keeps as it was said.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -21,24 +21,17 @@ namespace protocol {
 
 class Peers {
 public:
-	Peers(int32_t id, const Layout &layout, const Terms &terms, const Timing &times, Graph &graph)
-		: ev(times, terms.link, layout.N, terms.lanes), roster(id, layout, times, terms.link, graph), serial((size_t)layout.N), id(id), layout(layout), order_asked(terms.order_asked), requesters_heard(terms.requesters_heard), graph(graph),
+	// told: what the node's own lane is told, as what is heard is read by it
+	Peers(int32_t id, const Layout &layout, const Terms &terms, const Timing &times, Graph &graph, const Told &told)
+		: ev(times, terms.link, layout.N), roster(id, layout, times, terms.link, graph), serial((size_t)layout.N), id(id), layout(layout), order_asked(terms.order_asked), requesters_heard(terms.requesters_heard), graph(graph), told(told),
 		  again(times.ask_again(terms.link)), stride(stride_of(id, layout.N))
 	{
 	}
 	Evidence ev;
 	Roster roster;		// who is where: whom to ask, and no evidence of anything
-	// the node's own lanes, as what is heard is read by them: what each is told, its own record
-	struct Lane {
-		const Told *told;
-		const LaneRecord *rec;
-	};
-	std::vector<Lane> lanes;	// by lane
-	// node x's record of lane k's request (at_start: x is not told of it; none: it said nothing fresh of the lane)
-	const LaneRecord *fresh_record(int32_t x, int k, uint64_t now) const { return ev.fresh_record(x, k, lanes[(size_t)k].told->admission, now); }
 
 	// ---- what comes in (peers.cpp)
-	// A datagram of another endpoint is heard: what it says of itself and of the lanes replaces what it said before
+	// A datagram of another endpoint is heard: what it says of itself and of its lane replaces what it said before
 	// (Evidence::heard), what it tells of the roster is taken (back: a datagram is to go back to it now for that,
 	// Roster::heard), and of which nodes what is heard changed is noted (changed). The nodes that were taken as
 	// absent by a silence the network's cut had a part in, and are as ones never asked from here
@@ -66,8 +59,8 @@ public:
 			for (int32_t x : preds())
 				ask(x);
 	}
-	// the requester of a lane's request is not heard: whether it is to be asked now (never heard, it is judged from now)
-	bool requester_due(const Told &t, uint64_t now);
+	// the requester of the lane's request is not heard: whether it is to be asked now (never heard, it is judged from now)
+	bool requester_due(uint64_t now);
 	// ---- every other node met in turn. A change of the roster comes to whoever speaks with one that has it
 	// (roster.h), and how long ago each node was alive to whoever is told it (Datagram::ago); so that both come to every
 	// node, whoever is there, a node meets another once a meeting period, in an order of its own that has every other
@@ -177,11 +170,9 @@ public:
 	}
 	// ---- what changed. The nodes of which what is heard changed since the node last settled, as they said it
 	// (Evidence::heard) or as the absences were forgotten; those that turned by time alone come with them as it settles
-	// (Evidence::turned). Of what: of every lane (lane -1); or of one lane, and there the steps whose parts and sums it
-	// may hold or make otherwise (Graph::steps_other)
+	// (Evidence::turned); and the steps whose parts and sums it may hold or make otherwise (Graph::steps_other)
 	struct Changed {
 		int32_t x;
-		int lane = -1;
 		Steps steps = Steps::all();
 	};
 	std::vector<Changed> changed;
@@ -205,6 +196,7 @@ private:
 	const int32_t order_asked;
 	const int requesters_heard;
 	Graph &graph;
+	const Told &told;
 	// Its order through the other nodes: from the one after it, by a stride of its own that has no divisor in common
 	// with their number, so that as many meeting periods take it to each of them once. Another node's stride is another:
 	// who meets whom is as good as drawn, and what one node has comes to all in a few times the logarithm of their

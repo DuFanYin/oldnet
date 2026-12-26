@@ -1,7 +1,7 @@
 // The datagram the protocol says everything in, and the one that carries a piece of a value no step waits for
 // and nothing else (encode_bulk). Every one of the first carries
 // the sender's evidence: its stamp, the last stamp of the receiver's it heard (its echo: the receiver knows how old what
-// follows is), what it tells of itself, and a section a lane: what it is told of the lane and its record in it. A
+// follows is), what it tells of itself, and a section: what it is told of its lane and its record in it. A
 // requester's has one section, its request's. And the digest of its roster (who is where: protocol/evidence/roster.h),
 // with the entries of it the receiver may lack. Besides, an ask carries the names asked (none: tell me of yourself); an answer one piece of a value.
 // Nothing is a session: no sequence numbers, no acknowledgements. A value still missing is asked again; a value that
@@ -63,9 +63,6 @@ struct Piece {
 	bool operator==(const Piece &) const = default;
 };
 
-// a requester's section, its request not heard to be in a lane
-constexpr uint8_t no_lane = 255;
-
 // A process's life: its incarnation (a node's one more each time its process starts, which its storage keeps; a
 // requester's 0) and a draw of its own, so that no two processes have the same, though a storage wiped gives an
 // incarnation again
@@ -104,9 +101,8 @@ constexpr size_t listings_most = 255;
 // an entry's digest: of its bytes as a datagram carries them. A roster's is the xor of its entries'
 uint64_t listing_digest(const Listing &e);
 
-// what the sender says of a lane
+// what the sender says of its lane; a requester, of its request
 struct Section {
-	uint8_t lane = no_lane;
 	Told told;
 	LaneRecord rec;		// of the admission told says
 	bool operator==(const Section &) const = default;
@@ -117,7 +113,7 @@ struct Datagram {
 	Stamp stamp;			// the sender's
 	Stamp echo;			// the receiver's the sender last heard (t 0: none)
 	Self self;			// a node's; a requester's: the coordinator it takes, and nothing else
-	std::vector<Section> sections;	// a node's lanes, as many as fit; a requester's request, in the lane it heard it is in
+	Section section;
 	uint64_t roster = 0;		// the digest of the sender's roster
 	std::vector<Listing> entries;	// entries of its roster, the latest changed first: those the receiver may lack
 	bool over = false;		// ... to a requester: its request is done, and no node there still takes it as not done
@@ -190,9 +186,9 @@ std::vector<char> encode_bulk(const Piece &p, uint32_t group);
 bool decode_bulk(const std::vector<char> &bytes, uint32_t group, Piece &p);	// false: no such datagram of the group's
 bool begins_bulk(const std::vector<char> &bytes, uint32_t group);	// begins as one: what a simulation charges it by
 
-// ... of a datagram with no section, no ask and no entry of the roster (the group, from, the stamps, self, the roster's
-// digest, the counts; a piece's own: its name, offset, total and size); of a section (the lane, what it is told, the
-// record)
+// ... of a datagram with no ask and no entry of the roster, but its section (the group, from, the stamps, self, the
+// roster's digest, the counts; a piece's own: its name, offset, total and size); of the section (what the lane is told,
+// the record)
 constexpr size_t head_bytes = 69 + name_bytes + 12, section_bytes = 41;
 // ... of what a node tells of its storage (Self::storage), nothing of one that is as the layout has it: the shards it
 // lacks, how many bytes follow of those it holds besides, and those, a bit a shard; before them, of one that lacks

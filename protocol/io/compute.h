@@ -9,12 +9,11 @@
 
 namespace protocol {
 
-// A request's run on a node, from its admission into a lane until it is over there (Node::Run), as the protocol names it to
+// A request's run on a node, from its admission until it is over there (Node::Run), as the protocol names it to
 // the compute side and the storage. No two runs of a process have one number, and what comes back carries it: an answer
 // that comes after its run is over is no other's
 struct RunId {
 	uint32_t no = 0;
-	uint64_t turn = 0;		// its place among the node's runs, the earlier admitted first (step_claim)
 	RequestId request;
 };
 
@@ -82,8 +81,8 @@ struct AllreduceInput {
 	}
 };
 
-// What the protocol asks of the compute side. A node's runs, one a lane at most (Settings::requests_at_once), are
-// independent of each other: a step waiting at an all-reduce does not hold up another run's step (the model's yielding).
+// What the protocol asks of the compute side, of one run at a time: its steps, and the head's rows for others, which a
+// step waiting at an all-reduce does not hold up (the model's yielding).
 //
 // Its answers come later, as calls into the protocol, each with the load epoch and (for a run) the run's number and the
 // state version it was asked in; the protocol drops those of an older load epoch or KV cache version, or of a run over, so the
@@ -121,12 +120,9 @@ struct ComputeSide {
 	virtual void load(int shard, uint32_t load_epoch) = 0;
 };
 
-// The order in which the steps ready on a node take its CPU, one at a time: the smaller claim first, fewer tokens
-// first, then the run admitted first, so a stage's nodes compute the same request's stretch at once. No run waits for
-// ever: a step of one token takes a node's CPU for one stage's stretch of it, so runs fewer than the stages leave it free
-// most of the time, and a prompt's steps wait only for those of requests admitted before.
-inline uint64_t run_turn(uint32_t epoch, int lane) { return (uint64_t)epoch << 8 | (uint8_t)lane; }
-inline uint64_t step_claim(int T, const RunId &run) { return (uint64_t)(uint32_t)T << 40 | run.turn; }
+// The order in which what is ready on a node takes its CPU, one at a time: the smaller claim first, fewer tokens first,
+// so the head's rows of a step wait for no prompt's chunk
+inline uint64_t step_claim(int T) { return (uint64_t)(uint32_t)T; }
 
 // What a piece of work the node hands its compute side is of, which the answer carries back: the load epoch its shard's
 // weights are loaded in, the run, the version of the run's KV cache and the step. An answer whose ticket is of the

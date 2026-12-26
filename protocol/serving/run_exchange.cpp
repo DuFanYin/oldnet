@@ -143,7 +143,7 @@ void RunExchange::rows_read(int g, int32_t step, bool ok, std::vector<char> &&da
 std::string RunExchange::waits(uint64_t now) const
 {
 	const Run &r = *lane.run;
-	std::string s = std::format("; request {} (lane {}): cache {}", r.id.request.str(), lane.k, r.kv.cache);
+	std::string s = std::format("; request {}: cache {}", r.id.request.str(), r.kv.cache);
 	if (!r.tokens.empty())
 		s += std::format(", tokens of steps {} to {} ({})", r.tokens.begin()->first, r.tokens.rbegin()->first, r.tokens.size());
 	if (r.kv.step)
@@ -167,10 +167,9 @@ void RunExchange::say_wants(const Sources &src, const std::vector<Peers::Changed
 		log_heard = src.log_heard(reading());
 	else
 		for (const Peers::Changed &c : heard)
-			if (c.lane < 0 || c.lane == lane.k)
-				log_heard = std::max(log_heard, src.log_said(c.x, reading()));
+			log_heard = std::max(log_heard, src.log_said(c.x, reading()));
 	if (src.verify && log_heard < src.log_heard(reading())) {
-		src.net.log(std::format("node {}: lane {}: what it kept of how far its stage's logs are is less than what is heard", src.id, lane.k));
+		src.net.log(std::format("node {}: what it kept of how far its stage's logs are is less than what is heard", src.id));
 		std::abort();
 	}
 	lane.fill_on(outside(h));

@@ -102,7 +102,7 @@ planning::Conditions conditions_of(const SimulateOptions &o, const Layout &layou
 // - a shard is pulled of the one node left whose storage holds it, which gives it to each of the others that are to
 //   (Layout::store shards' nodes, but itself), and written; and read, once the read its storage is at is over (the shard
 //   it was on, or what others asked of it);
-// - a step on the slowest stage, on a slow node, for every lane: its compute and its waits, what it gives, to each node of
+// - a step on the slowest stage, on a slow node: its compute and its waits, what it gives, to each node of
 //   the shard that takes it, its values written and read, and what is lost on the way asked again: of the pieces that
 //   come to it at each wait, until the last has come
 Recovery recovery_of(const SimulateOptions &o, const Layout &layout, const Settings &set)
@@ -134,7 +134,7 @@ Recovery recovery_of(const SimulateOptions &o, const Layout &layout, const Setti
 				s += o.config.model.head_ms / 1e3 * (o.slow.empty() ? 1 : slowed) + c.trip_s + c.tick_s;
 			most = std::max(most, s);
 		}
-		return most * set.requests_at_once;
+		return most;
 	};
 	r.token_s = step(1);
 	r.chunk_s = step(set.chunk_len);

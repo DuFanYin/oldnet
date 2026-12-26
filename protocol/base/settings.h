@@ -54,7 +54,6 @@ struct Settings {
 	int asked_once = 1;		// an ask that waits at the node that is to make the value is said until that node says it keeps it: then once a poll period, and each ask_again once the value is late (0: each ask_again)
 	int last_window_once = 1;	// a value's last window is asked for once: not again when half of it came, as a window with more to come past it is (0: every window)
 	int order_asked = 4;		// a node takes the coordinator's role over once it heard this many before it in the order
-	int requests_at_once = 1;	// the lanes: how many requests the nodes compute at once, each with memory of its own
 	int requesters_heard = 16;	// a node keeps what this many requesters said at most: one more is heard again later
 	int range_kb = 512;		// a shard's weights go in ranges of this many KiB: what a storage does at once for one that asks
 	int verify = 0;			// a node makes all it keeps from one settling to the next anew each time, and stops the process if what it kept is other: for the checks, at the cost of the work kept things save (0: it does not)
@@ -128,7 +127,6 @@ struct ModelShape {
 // The group's terms: what the nodes deployed together must all agree on, beside the layout (Layout). Two nodes that
 // differ in one of them wait for each other for ever, or take different bytes by one name
 struct Terms {
-	int lanes = 1;			// how many requests the nodes compute at once
 	int n_ctx = 2048;		// positions a node's KV cache holds: a longer request is not taken
 	uint64_t range_bytes = 512 * 1024;	// a shard's weights go in ranges of this many bytes
 	int order_asked = 4;		// a node takes the coordinator's role over once it heard this many before it in the order

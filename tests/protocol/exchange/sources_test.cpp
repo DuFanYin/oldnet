@@ -43,12 +43,11 @@ struct World {
 	LaneRecord own;
 	const RequestId request;
 	int32_t log_to = EMPTY;	// what a node says of its stage's log (says)
-	explicit World(int N = 4, int P = 1) : layout(block_layout(2, P, N, 1)), terms(terms_of_layout()), graph(layout, terms), peers(1, layout, terms, times, graph), request{ N, 1 }
+	explicit World(int N = 4, int P = 1) : layout(block_layout(2, P, N, 1)), terms(terms_of_layout()), graph(layout, terms), peers(1, layout, terms, times, graph, told), request{ N, 1 }
 	{
 		told.admission = Admission{ 1, request };
 		told.collected = 2;
 		own.cache = 2;
-		peers.lanes.push_back(Peers::Lane{ &told, &own });
 	}
 	Terms terms_of_layout() const
 	{
@@ -68,12 +67,10 @@ struct World {
 		d.self.loaded = true;
 		if (pulled >= 0)
 			d.self.storage.hold_besides(pulled);
-		Section s;
-		s.lane = 0;
+		Section &s = d.section;
 		s.told = told;
 		s.rec.cache = cache;
 		s.rec.log_to.shared = log_to;
-		d.sections = { s };
 		// its entry in the roster, as its node writes it of that: where it is, what its storage holds
 		d.entries = { Listing{ x, d.stamp.life, (uint32_t)now, q, d.self.storage, {} } };
 		peers.ev.own_echo(d);
@@ -87,7 +84,7 @@ struct World {
 	std::vector<int32_t> candidates(const Name &n, uint64_t now) const
 	{
 		const Sources src{ 1, layout, terms, switches, times, false, graph, peers, const_cast<Net &>(net), Here{ now, 1, false }, now };
-		return src.candidates(Want{ n }, Reading{ -1, &told });
+		return src.candidates(Want{ n }, Reading{});
 	}
 };
 
@@ -167,7 +164,7 @@ TEST(sources_a_logs_value_is_of_the_stages_nodes)
 {
 	World w(8);	// shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
 	const Name n = handed_name(w.request, 0, 3);
-	const Reading rd{ 0, &w.told };
+	const Reading rd{ &w.told };
 	const auto src = [&](uint64_t now) {
 		return Sources{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false }, now };
 	};
@@ -308,9 +305,9 @@ TEST(fetch_asks_at_once_as_of_a_class_before)
 
 // Of whom a value is asked that no node is known to hold: its counterpart, though it was never heard and another answers.
 // Once that one is taken as absent, the one that stands in for it, never heard either, is there by the roster alone: one
-// that answers and is to make the value is asked before it, be it later. Once it answers it is asked before the others:
-// it is about to make the value by the layout until it says otherwise. Node 1 asks for what stage 0 hands on of step 3, of
-// node 0 by the layout
+// that answers and is to make the value is asked before it, be it later. Once it answers it is one of those that are to
+// make it, by what it says as any other, and of two that are to alike the one asked. Node 1 asks for what stage 0 hands on
+// of step 3, of node 0 by the layout
 TEST(sources_one_that_stands_in_is_asked_once_it_answers)
 {
 	for (int32_t cache : { 2, -1 }) {	// (node 4 is to make step 3 next, or in four steps)
@@ -320,7 +317,7 @@ TEST(sources_one_that_stands_in_is_asked_once_it_answers)
 		const auto whom = [&](uint64_t now) {
 			w.peers.take_changed(now);
 			const Sources src{ 1, w.layout, w.terms, w.switches, w.times, false, w.graph, w.peers, w.net, Here{ now, 1, false }, now };
-			return src.whom(Want{ n }, a, Reading{ 0, &w.told }, 0, 1);
+			return src.whom(Want{ n }, a, Reading{ &w.told }, 0, 1);
 		};
 		CHECK(whom(210) == (Whom{ 0, false, true }));
 		w.says(4, 0, cache, 160, 215);
@@ -330,7 +327,7 @@ TEST(sources_one_that_stands_in_is_asked_once_it_answers)
 		w.peers.ev.asking(4, gone - 60);
 		w.says(4, 0, cache, gone - 50, gone);
 		CHECK(w.peers.ev.absent(0, gone) && whom(gone) == (Whom{ 4, false, true }) && a.own == 2 && a.stands_in);
-		Datagram d;	// (it says nothing of the lane yet)
+		Datagram d;	// (told of no request yet: it is to begin)
 		d.from = 2;
 		d.stamp = Stamp{ Life{ 1, 5 }, gone + 10 };
 		d.echo = Stamp{ w.peers.ev.life, gone };
@@ -338,6 +335,7 @@ TEST(sources_one_that_stands_in_is_asked_once_it_answers)
 		d.self.loaded = true;
 		w.hear(d, gone + 10);
 		CHECK(whom(gone + 20) == (Whom{ 2, false, true }) && !a.stands_in);
+		CHECK(whom(gone + 20) == (cache == 2 ? Whom{ 4, false, Maker::soon } : Whom{ 2, false, Maker::later }) && !a.stands_in);
 		w.says(2, 0, -1, gone + 25, gone + 30);	// it says where it is: far behind
 		CHECK(whom(gone + 40).x == (cache == 2 ? 4 : 2) && whom(gone + 40).with_maker);
 	}
@@ -394,7 +392,7 @@ TEST(sources_an_all_reduce_is_kept_as_it_would_be_laid_out)
 		void say_wants(const Sources &, const std::vector<Peers::Changed> &) override {}
 		bool takes(const Name &) const override { return true; }
 		void put(const Name &, std::vector<char> &&) override {}
-		Reading reading() const override { return Reading{ 0, &told }; }
+		Reading reading() const override { return Reading{ &told }; }
 		bool holds(const Name &n) const override { return have.count(n) > 0 || (n.slice >= 0 && have.count(unsliced(n)) > 0); }
 		std::vector<Need> needs(const Here &) const override { return need; }
 		bool sliced(int, uint8_t j, int32_t) const override { return slices && j != head_round; }
@@ -460,8 +458,7 @@ TEST(sources_an_all_reduce_is_kept_as_it_would_be_laid_out)
 				d.echo = Stamp{ w.peers.ev.life, now - 1 };
 				d.self.shard = x % 8;
 				d.self.loaded = true;
-				Section s;
-				s.lane = 0;
+				Section &s = d.section;
 				s.told = w.told;
 				s.rec.cache = (int32_t)one_of(4);
 				s.rec.log_to = LogTo{ s.rec.cache, s.rec.cache };
@@ -469,7 +466,6 @@ TEST(sources_an_all_reduce_is_kept_as_it_would_be_laid_out)
 					s.rec.step = s.rec.cache + 1;
 					s.rec.round = (int)one_of(3) - 1;
 				}
-				d.sections = { s };
 				w.peers.ev.own_echo(d);
 				w.hear(d, now);
 			}
@@ -530,12 +526,10 @@ TEST(sources_asks_the_next_once_a_node_is_passed)
 		d.echo = Stamp{ w.peers.ev.life, 150 };
 		d.self.shard = 0;
 		d.self.loaded = true;
-		Section s;
-		s.lane = 0;
+		Section &s = d.section;
 		s.told = w.told;
 		s.rec.cache = 3;
 		s.rec.log_to = LogTo{ 3, EMPTY };
-		d.sections = { s };
 		w.peers.ev.own_echo(d);
 		w.hear(d, 200);
 	}
@@ -544,7 +538,7 @@ TEST(sources_asks_the_next_once_a_node_is_passed)
 	Asked a;
 	const auto whom = [&] {
 		const Sources src{ 1, w.layout, w.terms, w.switches, w.times, true, w.graph, w.peers, w.net, Here{ 210, 1, false }, 210 };
-		return src.whom(Want{ n }, a, Reading{ 0, &w.told }, 0, 1);
+		return src.whom(Want{ n }, a, Reading{ &w.told }, 0, 1);
 	};
 	CHECK(whom() == (Whom{ 0, true, false }));
 	a.to = 0;

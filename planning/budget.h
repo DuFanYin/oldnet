@@ -2,7 +2,7 @@
 // settings wanted, how the layers are divided among the stages, and a compute node's memory item by item: the most it
 // holds of each, a bound held while it runs. No item is chosen by what is left of the memory: a plan whose heaviest node
 // does not fit its memory is refused before anything starts. A real node and a simulation go by the same one.
-// The items: its weights; for each request computed at once (Settings::requests_at_once), a KV cache of n_ctx positions,
+// The items: its weights; for the request it computes, a KV cache of n_ctx positions,
 // the graphs kept on it and the request's values kept and in flight; the network's buffers, what it makes for others and
 // what waits for its link up, its tables that grow with the nodes, a step's scratch, the rest of the process, and their
 // page tables (Node::held_most says the protocol's). Loading, it holds its weights, the loader's buffers, its network, its tables and a loading process's rest instead. Its budget is the larger of the two.
@@ -41,7 +41,7 @@ struct NodeBudget {
 	uint64_t serving = 0, tables = 0, pulled = 0;
 	uint64_t mapped() const	// running, but the page tables
 	{
-		return stage.held + stage.kv_caches + values_kept + values_in_flight + graphs + network + serving + tables +
+		return stage.held + stage.kv_cache + values_kept + values_in_flight + graphs + network + serving + tables +
 		       pulled + stage.scratch + fixed_running;
 	}
 	uint64_t pages() const { return page_tables(mapped()); }
@@ -55,8 +55,8 @@ struct NodeBudget {
 };
 
 // What a node's storage holds at most: the weights of the shards the layout has it hold and the tables of their stages
-// that read one (Layout::stores, tables_held), each as a node of its stage holds them (StageCost: held, tables), and of
-// each lane a longest request's log at the stage whose log is the largest: n_ctx steps of a token, the most a request
+// that read one (Layout::stores, tables_held), each as a node of its stage holds them (StageCost: held, tables), and
+// a longest request's log at the stage whose log is the largest: n_ctx steps of a token, the most a request
 // of n_ctx tokens has, each with a step's values (protocol's step_values)
 struct NodeStored {
 	int node = -1;		// the node (the first of those whose storage holds the most)

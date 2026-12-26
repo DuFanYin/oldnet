@@ -419,12 +419,12 @@ class Run:
         return sorted(waiting)
 
     def held_now(self, i):
-        """what node i holds of requests, by its last counts: [node, lanes told of one not done, KV caches]; None: its
+        """what node i holds of requests, by its last counts: [node, requests it is told of and not done, KV caches]; None: its
         counts do not say"""
         c = counts_of(self.log_tail(i))
-        if "held_lanes" not in c:
+        if "held_requests" not in c:
             return None
-        return [i, c["held_lanes"], c["held_kv_caches"]]
+        return [i, c["held_requests"], c["held_kv_caches"]]
 
     def let_go(self, wait, but=()):
         """Once the requests are done: asks the nodes still running (none of but) for their counts until none holds

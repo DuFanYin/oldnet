@@ -3,7 +3,7 @@
 // gather what it goes by (before) and as it is made (after). They are seen from outside, by what a node says after an
 // input and said before it, and by the tokens a requester has: the protocol is asked for nothing and told nothing.
 //
-// What every node is told of a lane is one writer's (Told), so the first node that says it decided it; one that says it
+// What every node is told of its lane is one writer's (Told), so the first node that says it decided it; one that says it
 // later heard of it.
 #pragma once
 #include <cstdint>
@@ -18,25 +18,19 @@
 
 namespace simulator {
 
-// what a node says: of itself, and by lane what it is told and its record
+// what a node says: of itself, and of its lane what it is told and its record
 struct NodeSays {
 	protocol::Self self;
-	std::vector<protocol::Told> told;
-	std::vector<protocol::LaneRecord> rec;
+	protocol::Told told;
+	protocol::LaneRecord rec;
 	NodeSays() = default;
-	explicit NodeSays(const protocol::Node &k) : self(k.self())
-	{
-		for (int l = 0; l < k.lanes(); l++) {
-			told.push_back(k.told(l));
-			rec.push_back(k.record(l));
-		}
-	}
+	explicit NodeSays(const protocol::Node &k) : self(k.self()), told(k.told()), rec(k.record()) {}
 };
 
 // The decisions, by the name a fault is given them by. What a node judges of another, that it is absent, no one says:
 // it is seen in what follows from it (a role taken over, a node gone to another shard)
 enum class Decision {
-	admit,		// a request into a lane; before: its requester starts to ask
+	admit,		// a request into the lane; before: its requester starts to ask
 	evict,		// ... into the lane of one not done
 	replay,		// a node begins to compute its shard's steps from the first, some of them in its log: it was started
 			// again, or went there, its weights loaded
@@ -79,7 +73,7 @@ private:
 	};
 	std::multimap<Key, Then> waiting;
 	std::map<std::pair<Decision, bool>, int> count;
-	std::vector<protocol::Told> furthest;	// by lane: what the nodes said they were told, joined
+	protocol::Told furthest;	// what the nodes said they were told, joined
 	void comes(const Moment &m);
 };
 

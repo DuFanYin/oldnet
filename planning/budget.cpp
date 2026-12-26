@@ -37,7 +37,7 @@ NodeStored stored_most(const ModelData &c, const Layout &layout, const Settings 
 	NodeStored most;
 	for (const NodeBudget &n : b.node) {
 		const RequestValues v = step_values(tl, 1, value_bytes(c, rows_read(c, tl, n), c.rows_raw_embd + c.rows_raw_ple));
-		most.logs = std::max(most.logs, (uint64_t)std::max(set.requests_at_once, 1) * (uint64_t)set.n_ctx * v.of_stage((uint64_t)n.stage.layers, n.stage.ple));
+		most.logs = std::max(most.logs, (uint64_t)set.n_ctx * v.of_stage((uint64_t)n.stage.layers, n.stage.ple));
 	}
 	for (int x = 0; x < (int)layout.stores.size(); x++) {
 		NodeStored s;
@@ -55,13 +55,13 @@ NodeStored stored_most(const ModelData &c, const Layout &layout, const Settings 
 }
 
 // what the budget takes besides the model's data, the layout and the settings: the network, the device's memory, its
-// memory's bandwidth and its sockets' limits, the caches a node keeps
+// memory's bandwidth and its sockets' limits, the cap of the graphs a node keeps
 struct World {
 	const device::NetworkSpec &net;
 	uint64_t memory;
 	const device::SocketLimits &sock;
 	Speeds speeds;
-	Caches caches;
+	uint64_t graph_cap;
 };
 
 // the budget of the layout and set on data c, as they are set
@@ -71,7 +71,7 @@ Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &s
 	const Terms terms = terms_of(set, ModelShape{});
 	const Timing times = timing_of(set);
 	const int tokens = set.chunk_len;
-	auto cost = [&](int a, int e) { return stage_cost(c, a, e, w.caches); };
+	auto cost = [&](int a, int e) { return stage_cost(c, a, e, w.graph_cap); };
 	Budget b;
 	b.memory = w.memory;
 	b.udp = udp_room(w.net, set, layout.N, w.sock);
@@ -108,7 +108,7 @@ Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &s
 		bs.ple = v.kept_ple + v.flight_ple;
 		bs.running = v.kept + v.flight + v.run + net_bytes + h.serving + h.tables + h.pulled + fixed_running;
 		bs.loading = net_bytes + h.tables + h.pulled + fixed_loading;
-		const std::vector<int> first = given ? *given : divide_layers(c, layout.G, bs, w.speeds, w.caches, w.memory);
+		const std::vector<int> first = given ? *given : divide_layers(c, layout.G, bs, w.speeds, w.graph_cap, w.memory);
 		const bool same = round > 0 && first == b.first;
 		b.first = first;
 		if (same)
@@ -153,7 +153,7 @@ Budget layout_budget(const ModelData &c, const Layout &layout, const device::Net
 	if (given && ((int)given->size() != layout.G + 1 || given->front() != 0 || given->back() != c.n_layer()))
 		throw std::invalid_argument(std::format("a division of {} layers in {} stages: {} first layers and the number of layers", c.n_layer(),
 							layout.G, layout.G));
-	const World w{ net, dev.memory, dev.sock, Speeds{ net, dev.gbs }, Caches{ std::max(set.requests_at_once, 1), graph_cap } };
+	const World w{ net, dev.memory, dev.sock, Speeds{ net, dev.gbs }, graph_cap };
 	Budget b = budget_as_set(c, layout, set, w, given);
 	b.graph_cap = graph_cap;
 	b.chosen = Chosen{ set.failure_timeout_ms / 1e3, set.poll_ms / 1e3 };
@@ -257,7 +257,7 @@ void Budget::print(FILE *f) const
 	for (const NodeBudget &n : node)
 		std::println(f, "stage {} {}-{}  {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}  {:.2f}  {:.2f} ({:.2f} {:.2f})  "
 			   "{:.2f}  read {:.2f}  tables {:.2f}",
-			n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_caches), mib(n.values_kept), mib(n.values_in_flight),
+			n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_cache), mib(n.values_kept), mib(n.values_in_flight),
 			mib(n.graphs), mib(n.network), mib(n.serving), mib(n.tables), mib(n.pulled), mib(n.stage.scratch), mib(fixed_running),
 			mib(n.pages()), mib(n.running()), mib(n.loading()), mib(n.stage.load_bytes()), mib(fixed_loading), mib(n.peak()),
 			mib(n.stage.read), n.stage.tables / 1073741824.0);

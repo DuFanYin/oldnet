@@ -29,13 +29,13 @@ struct GroundTruth {
 	// one; NONE: it computes on no shard)
 	int32_t step(int x, uint32_t request) const;
 
-	// what a lane holds: of the admissions these nodes are told of it, the greatest, done if one of them is told so (a
+	// what the lane holds: of the admissions these nodes are told of, the greatest, done if one of them is told so (a
 	// node told of an earlier one, or not that it is done, has yet to hear)
 	struct Held {
 		uint32_t request = 0;	// (0: none)
 		bool done = false;
 	};
-	Held held(int lane, const std::vector<int> &nodes) const;
+	Held held(const std::vector<int> &nodes) const;
 	// one of these nodes has the request itself, in memory, or was told of it and has a log of it in its storage since:
 	// the nodes need no requester for it
 	bool known(uint32_t request, const std::vector<int> &nodes) const;

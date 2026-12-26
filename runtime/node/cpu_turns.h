@@ -1,11 +1,8 @@
 // The node's CPU, one holder at a time. Who asks for it gives a claim (protocol/io/compute.h, step_claim): the work of fewer
-// tokens first (a decode step before a prompt's chunk, whose stretches between all-reduces are as many times as
-// long), then the request admitted first, then who asked first. Every node of a stage holds the same
-// requests' steps and orders them alike, so its nodes compute the same request's stretch at once and
-// its all-reduces are not kept waiting by a node busy with another request. The holder lets the CPU go
+// tokens first (the head's rows of a step, made for another, before a prompt's chunk, whose stretches between
+// all-reduces are as many times as long), then who asked first. The holder lets the CPU go
 // at an all-reduce, at its end, and mid-graph between two ops when a claim before its own waits
-// (outranked, yield; model/run/runner.h's CpuTurn). Nothing waits behind a later claim for long but what a full
-// CPU makes wait: a request has a node's CPU for one stage's stretch of each step.
+// (outranked, yield; model/run/runner.h's CpuTurn).
 #pragma once
 #include <atomic>
 #include <condition_variable>

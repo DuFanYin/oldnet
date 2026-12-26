@@ -175,7 +175,7 @@ std::set<int32_t> Giving::kept(Owner &o, const std::vector<Name> &held_changed) 
 	if (verify)
 		for (auto it = g.awaited.begin(); it != g.awaited.end(); ++it)
 			if (look(it, true)) {
-				net.log(std::format("node {}: lane {}: an ask it kept for {} was to be looked at", id, o.reading().lane, it->first.str()));
+				net.log(std::format("node {}: an ask it kept for {} was to be looked at", id, it->first.str()));
 				std::abort();
 			}
 	return no_more;

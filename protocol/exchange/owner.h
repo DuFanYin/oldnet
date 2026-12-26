@@ -2,7 +2,7 @@
 // request a coordinator takes in. An owner says what it needs, whether it holds a name, and whether it makes one when
 // asked; of whom a value is asked, and what the others' records say of it, is not its to know. With it is kept what
 // the exchange keeps of its values: what it asks for (in) and what others ask of it (out). And how the others' records
-// say of an owner's values (Reading): by a lane's section of what each node says, or, of what is of no lane, by what a
+// say of an owner's values (Reading): by what each node says of its lane, or, of what is of no lane, by what a
 // node says of itself alone.
 #pragma once
 #include <algorithm>
@@ -40,28 +40,20 @@ struct Here {
 	bool on_shard() const { return !role && shard >= 0; }
 };
 
-inline const Told no_told;	// what is told of no lane
-
-// How the others' records say of an owner's values: by the lane's section of what each node says, of the admission
-// the lane is told; of what is of no lane, by what a node says of itself alone, as one at a request's start
+// How the others' records say of an owner's values: of a run's, by what each node says of its lane, of the admission
+// this one's is told; of what is of no lane, by what a node says of itself alone, as one at a request's start
 struct Reading {
-	int lane = -1;			// (-1: of no lane)
-	const Told *told = &no_told;	// what the lane is told
-	// node x's record that says whether it holds a value (none: it said nothing fresh of the lane, or of another
-	// admission)
-	const LaneRecord *held_by(const Evidence &ev, int32_t x, const Entry &e, uint64_t now) const
+	const Told *told = nullptr;	// what the lane is told (none: of no lane)
+	// a node's record that says whether it holds a value (e: what is heard of it; none: it said nothing fresh, or of another admission)
+	const LaneRecord *held_by(const Evidence &ev, const Entry &e, uint64_t now) const
 	{
-		if (lane < 0)
+		if (!told)
 			return &at_start;
-		const Heard *h = ev.fresh_said(x, e, lane, now);
-		return h && h->told.admission == told->admission ? &h->rec : nullptr;
+		return ev.fresh(e, now) && e.said.told.admission == told->admission ? &e.said.rec : nullptr;
 	}
-	// ... whether it is to make one (none: it said nothing fresh of the lane; one not told of the lane's admission yet
+	// ... node x's, whether it is to make one (none: it said nothing fresh; one not told of the lane's admission yet
 	// works from the request's start: the ask tells it)
-	const LaneRecord *made_by(const Evidence &ev, int32_t x, uint64_t now) const
-	{
-		return lane < 0 ? &at_start : ev.fresh_record(x, lane, told->admission, now);
-	}
+	const LaneRecord *made_by(const Evidence &ev, int32_t x, uint64_t now) const { return !told ? &at_start : ev.fresh_record(x, told->admission, now); }
 };
 
 struct Sources;

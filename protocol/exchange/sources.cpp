@@ -140,7 +140,7 @@ void Sources::say_wants(Owner &o, Wanted &w, bool anew, const std::vector<Name> 
 				other |= reads(n) && held_other(o, g.need.round, r, n, places);
 			other |= std::any_of(coming.begin(), coming.end(), reads);
 			for (const Peers::Changed &h : heard)	// (of the steps of an all-reduce, a record says by the step: Graph::steps_other)
-				if ((h.lane < 0 || h.lane == rd.lane) && h.steps.has(g.need.step))
+				if (h.steps.has(g.need.step))
 					other |= heard_other(r, g.need.round, h.x, rd);
 		}
 		if (!other)
@@ -158,7 +158,7 @@ void Sources::say_wants(Owner &o, Wanted &w, bool anew, const std::vector<Name> 
 	}
 	f.said();
 	if (verify && f.wants() != wants(o)) {
-		net.log(std::format("node {}: lane {}: what it kept of what it wants is other than what it wants", id, rd.lane));
+		net.log(std::format("node {}: what it kept of what it wants is other than what it wants", id));
 		std::abort();
 	}
 }
@@ -209,19 +209,19 @@ bool Sources::said_other(Reduce::Value &v, int32_t x, const Reading &rd) const
 
 int32_t Sources::log_said(int32_t x, const Reading &rd) const
 {
-	if (!here.on_shard() || rd.lane < 0 || x == id || !layout.is_node(x))
+	if (!here.on_shard() || !rd.told || x == id || !layout.is_node(x))
 		return NONE;
 	const Entry *e = peers.ev.answering_entry(x, now);
 	if (!e || e->self.role || e->self.shard < 0 || e->self.shard >= layout.S || layout.stage(e->self.shard) != layout.stage(here.shard))
 		return NONE;
-	const LaneRecord *r = rd.held_by(peers.ev, x, *e, now);
+	const LaneRecord *r = rd.held_by(peers.ev, *e, now);
 	return r ? r->log_to.shared : NONE;
 }
 
 int32_t Sources::log_heard(const Reading &rd) const
 {
 	int32_t most = NONE;
-	if (!here.on_shard() || rd.lane < 0)
+	if (!here.on_shard() || !rd.told)
 		return most;
 	for (int32_t x : graph.nodes_of_stage(layout.stage(here.shard)))
 		most = std::max(most, log_said(x, rd));
@@ -434,9 +434,9 @@ std::vector<int32_t> Sources::candidates(const Want &w, const Reading &rd) const
 		return out;
 	}
 	std::vector<int32_t> xs = graph.candidates(n).list();
-	if (n.kind == Kind::request && rd.lane >= 0)
+	if (n.kind == Kind::request && rd.told)
 		for (const auto &[x, e] : peers.ev.seen)
-			if (layout.is_node(x) && (int)e.said.size() > rd.lane && e.said[(size_t)rd.lane].told.admission == rd.told->admission && e.said[(size_t)rd.lane].rec.prompt)
+			if (layout.is_node(x) && e.said.told.admission == rd.told->admission && e.said.rec.prompt)
 				xs.push_back(x);
 	if (w.hint >= 0)
 		xs.push_back(w.hint);
@@ -450,7 +450,7 @@ std::vector<int32_t> Sources::candidates(const Want &w, const Reading &rd) const
 bool Sources::of_table(const Want &w, const Reading &rd) const
 {
 	const Kind k = w.name.kind;
-	return w.hint < 0 && !w.peer && !(k == Kind::request && rd.lane >= 0);
+	return w.hint < 0 && !w.peer && !(k == Kind::request && rd.told);
 }
 
 // its place among the nodes of its stage as Graph::nodes_of_stage lists them: its shard's rank, then its place on the
@@ -469,11 +469,9 @@ uint32_t Sources::place() const
 // Those that do are asked alike, by the asker's place (Evidence::classified), whatever their records say of how far each is
 bool Sources::holds(int32_t x, const Entry &e, const Name &n, const Reading &rd) const
 {
-	if (layout.is_requester(x)) {
-		const Told *t = e.said.empty() ? nullptr : &e.said.front().told;
-		return t && t->request() == n.request && (n.kind == Kind::request || (n.kind == Kind::token && n.step < t->collected));
-	}
-	const LaneRecord *r = rd.held_by(peers.ev, x, e, now);
+	if (layout.is_requester(x))
+		return e.said.told.request() == n.request && (n.kind == Kind::request || (n.kind == Kind::token && n.step < e.said.told.collected));
+	const LaneRecord *r = rd.held_by(peers.ev, e, now);
 	return r && graph.holds(e.self, *r, n);
 }
 
@@ -488,7 +486,7 @@ bool Sources::stands_in(int32_t own, const Name &n) const
 
 Asked::Known Sources::known(int32_t x, const Name &n, const Reading &rd) const
 {
-	const Entry *e = peers.ev.answering_on(x, rd.lane, now);
+	const Entry *e = peers.ev.answering_entry(x, now);
 	Asked::Known k{ x, layout.is_node(x) ? peers.serial[(size_t)x] : 0, e != nullptr, !e && !peers.ev.quiet(x, now), false, Maker::no };
 	if (e) {
 		k.gives = holds(x, *e, n, rd);
@@ -569,7 +567,7 @@ Whom Sources::whom_anew(const Want &w, Asked &a, const Reading &rd, uint32_t tur
 Whom Sources::whom(const Want &w, Asked &a, const Reading &rd, uint32_t turn, uint64_t asked_serial) const
 {
 	const Kind kind = w.name.kind;
-	if (rd.lane < 0 || w.hint >= 0 || !(kind == Kind::handed || kind == Kind::part || kind == Kind::sum || kind == Kind::rows)) {
+	if (!rd.told || w.hint >= 0 || !(kind == Kind::handed || kind == Kind::part || kind == Kind::sum || kind == Kind::rows)) {
 		a.known.clear();
 		a.known_by = 0;
 		return whom_anew(w, a, rd, turn);
@@ -592,7 +590,7 @@ Whom Sources::whom(const Want &w, Asked &a, const Reading &rd, uint32_t turn, ui
 	if (verify) {
 		Asked b = a;
 		if (whom_anew(w, b, rd, turn) != d || b.xs != a.xs || b.own != a.own || b.stands_in != a.stands_in) {
-			net.log(std::format("node {}: lane {}: what it kept of the candidates of {} is other than what is heard of them", id, rd.lane, w.name.str()));
+			net.log(std::format("node {}: what it kept of the candidates of {} is other than what is heard of them", id, w.name.str()));
 			std::abort();
 		}
 	}
@@ -651,8 +649,8 @@ Maker Sources::to_make(const Asked::Known &k, const Asked &a, const Reading &rd)
 {
 	if (!k.answers)
 		return k.x != a.own || !k.silent ? Maker::no : a.stands_in ? Maker::unheard : Maker::soon;
-	if (k.maker == Maker::later && k.x == a.own && rd.lane >= 0 && switches.asked_once)
-		if (const Heard *h = peers.ev.fresh_said(k.x, rd.lane, now); !h || h->echo < a.lacked_since)
+	if (k.maker == Maker::later && k.x == a.own && rd.told && switches.asked_once)
+		if (const Entry *e = peers.ev.fresh_entry(k.x, now); !e || e->echo < a.lacked_since)
 			return Maker::soon;
 	return k.maker;
 }
@@ -662,7 +660,7 @@ Maker Sources::to_make(const Asked::Known &k, const Asked &a, const Reading &rd)
 // was first seen to (Asking::ask)
 bool Sources::own_makes_soon(const Want &w, const Asked &a, const Reading &rd) const
 {
-	if (!switches.asks_kept || a.own < 0 || rd.lane < 0 || a.is_passed(a.own))
+	if (!switches.asks_kept || a.own < 0 || !rd.told || a.is_passed(a.own))
 		return false;
 	const Asked::Known k = known(a.own, w.name, rd);
 	return k.answers && to_make(k, a, rd) == Maker::soon;
