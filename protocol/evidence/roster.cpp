@@ -5,14 +5,14 @@
 
 namespace protocol {
 
-void Roster::own(const Life &life, int32_t shard, const OffLayout &storage, std::vector<int32_t> holds)
+void Roster::own(const Life &life, int32_t shard, const OffLayout &storage, const std::vector<int32_t> &holds)
 {
-	std::sort(holds.begin(), holds.end());
-	holds.erase(std::unique(holds.begin(), holds.end()), holds.end());
-	std::erase_if(holds, [&](int32_t q) { return q == shard || q == layout.home(id); });
-	if (holds.size() > listings_most)	// (what a datagram's byte counts: of the values it holds a node may say less)
-		holds.resize(listings_most);
-	Listing e{ id, life, own_.seq, shard, storage, std::move(holds) };
+	std::vector<int32_t> left;
+	for (int32_t q : holds)
+		if (left.size() < left_most && q != shard && q != layout.home(id) && std::find(left.begin(), left.end(), q) == left.end())
+			left.push_back(q);
+	std::sort(left.begin(), left.end());
+	Listing e{ id, life, own_.seq, shard, storage, std::move(left) };
 	const bool first = own_.node != id;
 	if (!first && (e.shard != own_.shard || e.storage != own_.storage || e.left != own_.left))
 		e.seq++;
@@ -51,18 +51,18 @@ bool Roster::more(const Peer &p) const
 
 bool Roster::heard(const Datagram &d, const Life &mine, uint64_t now)
 {
-	if (layout.is_node(d.from)) {
-		if (Peer &was = nodes_[(size_t)d.from]; !was.met) {
-			was.life = d.stamp.life;
-			was.met = true;
-		} else if (d.stamp.life != was.life) {
-			if (d.stamp.life < was.life)
-				return false;	// of a process before: it says nothing of the roster its node has now
-			was = Peer{ d.stamp.life };	// another process: its roster began empty
-			was.met = true;
-		}
+	if (!layout.is_node(d.from))
+		return false;
+	Peer &p = nodes_[(size_t)d.from];
+	if (!p.met) {
+		p.life = d.stamp.life;
+		p.met = true;
+	} else if (d.stamp.life != p.life) {
+		if (d.stamp.life < p.life)
+			return false;	// of a process before: it says nothing of the roster its node has now
+		p = Peer{ d.stamp.life };	// another process: its roster began empty
+		p.met = true;
 	}
-	Peer &p = peer(d.from);
 	if (p.down == 0) {	// (nothing told yet: from the latest)
 		p.top = changes_;
 		p.down = changes_ + 1;
@@ -101,32 +101,19 @@ bool Roster::heard(const Datagram &d, const Life &mine, uint64_t now)
 	if (d.roster == digest_) {
 		p.same = p.top = changes_;
 		p.down = changes_ + 1;
-		p.stamp = p.since = 0;
+		p.stamp = 0;
 		p.due = false;
 		return false;
 	}
 	const bool unheard = p.stamp != 0 && !p.heard;	// what it was told last it has not echoed
 	if (unheard ? now - p.at >= again : more(p))
 		return p.due = true;
-	if (!d.entries.empty()) {	// it told, and they differ still: answered, it goes on
-		p.since = 0;
+	if (!d.entries.empty())	// it told, and they differ still: answered, it goes on
 		return p.due = true;
-	}
 	if (unheard)
 		return false;
 	// Nothing to tell it, and it told nothing: it has what this one lacks, and is told that they differ, once in the
-	// time an answer takes. They stay so only if one took the other to have what it has not (a requester that started
-	// again says so by no life): once that has lasted a poll period, all is told again
-	if (p.since == 0)
-		p.since = now;
-	else if (now - p.since >= poll) {
-		const Peer was = p;
-		p = Peer{ was.life };
-		p.met = was.met;
-		p.top = changes_;
-		p.down = changes_ + 1;
-		return p.due = true;
-	}
+	// time an answer takes
 	if (p.said != 0 && now - p.said < again)
 		return false;
 	p.said = now;
@@ -135,9 +122,9 @@ bool Roster::heard(const Datagram &d, const Life &mine, uint64_t now)
 
 std::vector<Listing> Roster::tell(int32_t to, size_t room, uint64_t now, bool there)
 {
-	if (!layout.is_node(to) && !others_.count(to))
-		return {};	// a requester not heard (its roster is not known to differ: nothing is kept of it)
-	Peer &p = peer(to);
+	if (!layout.is_node(to))
+		return {};	// a requester (it keeps no roster)
+	Peer &p = nodes_[(size_t)to];
 	const bool due = std::exchange(p.due, false);
 	if (p.same == changes_ || !(due || there))
 		return {};
@@ -186,11 +173,12 @@ std::vector<Listing> Roster::tell(int32_t to, size_t room, uint64_t now, bool th
 
 void Roster::told(int32_t to, uint64_t stamp, uint64_t now)
 {
-	Peer &p = peer(to);
+	if (!layout.is_node(to))
+		return;
+	Peer &p = nodes_[(size_t)to];
 	p.stamp = stamp;
 	p.at = now;
 	p.heard = p.open = false;
-	p.since = 0;
 }
 
 }	// namespace protocol

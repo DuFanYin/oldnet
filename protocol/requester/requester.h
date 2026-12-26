@@ -14,7 +14,6 @@
 
 #include "protocol/transport/datagram.h"
 #include "protocol/evidence/evidence.h"
-#include "protocol/evidence/roster.h"
 #include "protocol/base/graph.h"
 #include "protocol/io/network.h"
 #include "protocol/base/layout.h"
@@ -63,7 +62,6 @@ private:
 	NodeNetwork &net;
 	Graph graph;
 	Evidence ev;
-	Roster roster;				// who is where, as the nodes' own: whom a token is asked of
 	Request req;
 	std::vector<char> req_bytes;
 	RequestSteps steps;

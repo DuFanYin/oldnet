@@ -60,7 +60,11 @@ TEST(graph_candidates)
 	CHECK(moved.said(6, 1, {}, {}) && !moved.said(6, 1, {}, {}) && moved.nodes_on(1) == (std::vector<int32_t>{ 1, 5, 6 }) && moved.nodes_on(2) == g.nodes_on(2));
 	CHECK(moved.nodes_of_stage(0) == (std::vector<int32_t>{ 0, 4, 8, 1, 5, 6 }) && moved.candidates(weights_name(1, 0)).list() == (std::vector<int32_t>{ 1, 5, 6 }));
 	CHECK(moved.guest_on(6) == 1 && moved.listed_on(6, 1) && moved.listed_on(6, 2) && !moved.listed_on(6, 3));
-	CHECK(moved.said(6, 3, {}, {}) && moved.nodes_on(1) == g.nodes_on(1) && moved.nodes_on(3).back() == 6 && moved.said(6, 2, {}, {}) && !moved.said(6, -1, {}, {}));
+	CHECK(moved.said(6, 3, {}, {}) && moved.nodes_on(1) == g.nodes_on(1) && moved.nodes_on(3).back() == 6 && moved.said(6, 2, {}, {}));
+	// on no shard: it is on its home's list still, and not on it
+	const uint64_t changes = moved.changes();
+	CHECK(moved.said(6, -1, {}, {}) && !moved.said(6, -1, {}, {}) && moved.changes() == changes + 1 && !moved.on(6, 2) && moved.nodes_on(2) == g.nodes_on(2));
+	CHECK(moved.said(6, 2, {}, {}));
 	CHECK(moved.guest_on(6) == -1 && moved.nodes_on(3) == g.nodes_on(3) && moved.nodes_of_stage(1) == g.nodes_of_stage(1) && !moved.said(layout.N, 0, {}, {}));
 	CHECK(g.candidates(part_name(r1, 1, 3, 5)).list() == (std::vector<int32_t>{ 1, 5 }));
 	CHECK(g.candidates(sum_name(r1, 0, 3, 5)).list() == g.nodes_of_stage(0));

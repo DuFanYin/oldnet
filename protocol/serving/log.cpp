@@ -156,7 +156,21 @@ void Logs::found(const std::vector<StoredLog> &stored)
 			of(s.id).found(s.names);
 }
 
-Log &Logs::of(const LogId &id) { return logs_.try_emplace(id, id).first->second; }
+Log &Logs::of(const LogId &id)
+{
+	Log &log = logs_.try_emplace(id, id).first->second;
+	log.last_used = ++uses_;
+	return log;
+}
+
+std::vector<const Log *> Logs::latest() const
+{
+	std::vector<const Log *> out;
+	for (const auto &[id, log] : logs_)
+		out.push_back(&log);
+	std::sort(out.begin(), out.end(), [](const Log *a, const Log *b) { return a->last_used > b->last_used; });
+	return out;
+}
 
 const Log *Logs::find(const LogId &id) const
 {

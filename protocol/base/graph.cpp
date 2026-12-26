@@ -156,7 +156,10 @@ bool Graph::said(int32_t x, int32_t shard, const std::vector<int32_t> &left, con
 	follow(stored_, stored_of_[(size_t)x], stored);
 	for (int32_t q : other)
 		list(q);
-	return !other.empty();
+	if (to == was && other.empty())
+		return false;
+	changes_++;
+	return true;
 }
 
 std::optional<std::vector<char>> Graph::cut(const Name &n, const std::vector<char> &whole) const

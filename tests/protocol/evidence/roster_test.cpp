@@ -1,6 +1,6 @@
 // Tests of the roster (protocol/evidence/roster.h): which of a node's two entries stands, what is kept and what is
 // not, the digest, and how two rosters are made the same: what is told, once, and what is told again. Two stages of two
-// shards, nine nodes (node n's home is n mod 4), and a requester.
+// shards, nine nodes (node n's home is n mod 4), and a requester, which keeps no roster.
 #include <cstdint>
 #include <map>
 #include <utility>
@@ -133,10 +133,36 @@ TEST(roster_as_the_layout_is_not_kept)
 	CHECK(c.roster.listed() && c.roster.entry(4)->shard == -1 && c.graph.guest_on(4) == -1);
 }
 
+// A node that goes from shard to shard, holding values of each it left: its entry says the last twelve it left, and is no
+// longer however many more it leaves; one it holds values of anew is the last. Twenty stages of a shard, node 0
+TEST(roster_says_the_last_shards_left)
+{
+	const Layout many = block_layout(20, 1, 20, 1);
+	Terms t;
+	t.model = ModelShape(many.G);
+	Graph graph{ many, t };
+	Roster roster{ 0, many, times, t.link, graph };
+	std::vector<int32_t> holds;	// of shards 1, 2, ..., the last first
+	size_t longest = 0;
+	for (int32_t q = 1; q <= 14; q++) {
+		roster.own(Life{ 1, 5 }, q, {}, holds);	// on shard q, those before it left
+		const Listing &e = *roster.entry(0);
+		const int32_t n = std::min(q - 1, (int32_t)left_most);
+		CHECK((int32_t)e.left.size() == n && std::is_sorted(e.left.begin(), e.left.end()) && (n == 0 || (e.left.front() == q - n && e.left.back() == q - 1)));
+		CHECK(q <= (int32_t)left_most + 1 ? listing_bytes(e) > longest : listing_bytes(e) == longest);
+		longest = listing_bytes(e);
+		holds.insert(holds.begin(), q);
+	}
+	holds.erase(holds.begin());	// (on 14: 13 to 1 left) back on 1, and gone from it
+	holds.insert(holds.begin(), 1);
+	roster.own(Life{ 1, 5 }, 14, {}, holds);
+	CHECK(roster.entry(0)->left == (std::vector<int32_t>{ 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 }));
+}
+
 // the digest, kept as the entries change, is that of the entries it has
 TEST(roster_digest_as_computed_whole)
 {
-	End a(1, Life{ 1, 5 }), b(2, Life{ 1, 6 }), c(requester, Life{});
+	End a(1, Life{ 1, 5 }), b(2, Life{ 1, 6 }), c(5, Life{ 1, 7 });
 	CHECK(a.digest_whole() == 0 && a.roster.digest() == 0);
 	a.own(3, storing(0), { 2 });
 	CHECK(a.roster.digest() == a.digest_whole() && a.roster.digest() != 0);
@@ -157,7 +183,7 @@ TEST(roster_digest_as_computed_whole)
 // where it said it is, with what it said it holds
 TEST(roster_two_made_the_same)
 {
-	End a(1, Life{ 1, 5 }), b(2, Life{ 1, 6 }), c(requester, Life{});
+	End a(1, Life{ 1, 5 }), b(2, Life{ 1, 6 }), c(5, Life{ 1, 7 });
 	a.own(3);
 	b.own(2, storing(0), { 1 });
 	CHECK(a.roster.digest() != b.roster.digest());
@@ -165,7 +191,7 @@ TEST(roster_two_made_the_same)
 	CHECK(a.sent == 1 && b.sent == 1);	// (what one told the other is not told back)
 	CHECK(b.graph.guest_on(1) == 3 && b.graph.nodes_on(3).back() == 1);
 	CHECK(a.graph.candidates(weights_name(0, 0)).list().back() == 2 && a.graph.candidates(part_name(RequestId{ requester, 1 }, 1, 0, 5)).list().back() == 2);
-	// a requester's: it has no entry, and takes the nodes'
+	// a third's, that said nothing of itself: it has no entry of its own, and takes the others'
 	CHECK(meet(c, a, 2) <= 4 && c.roster.digest() == a.roster.digest() && c.roster.size() == 2 && c.sent == 0 && c.graph.guest_on(1) == 3);
 	// the same already: nothing is told
 	CHECK(meet(a, b, 3) == 2 && meet(c, b, 3) == 2 && a.sent == 3 && b.sent == 1);
@@ -333,23 +359,17 @@ TEST(roster_its_own_said_above_another_of_its_life)
 	CHECK(a.roster.entry(1)->seq == 9 && meet(a, b, 4) <= 4 && *b.roster.entry(1) == *a.roster.entry(1));
 }
 
-// two that differ with nothing to tell each other: one took the other to have what it has not (a requester that
-// started again, which says so by no life). Each tells the other that they differ, once in the time an answer takes;
-// after a poll period of it, all is told again
-TEST(roster_differ_with_nothing_to_tell)
+// a requester keeps no roster: a node keeps nothing of what it tells or says of one, tells it no entry, and takes none
+// it tells
+TEST(roster_no_requester_s)
 {
-	End a(1, Life{ 1, 5 }), c(requester, Life{});
+	End a(1, Life{ 1, 5 }), b(2, Life{ 1, 6 }), r(requester, Life{});
 	a.own(3);
-	meet(c, a, 1);
-	CHECK(c.roster.size() == 1);
-	End anew(requester, Life{});
-	uint64_t now = 100;
-	const Datagram d = a.to(requester, now);
-	CHECK(d.entries.empty() && anew.hear(d, now));	// (it has what the other is not told: it says so)
-	CHECK(a.hear(anew.to(1, now), now) && a.to(requester, now).entries.empty());
-	CHECK(!a.hear(anew.to(1, now + 1), now + 1) && a.hear(anew.to(1, now + again), now + again) && a.to(requester, now + again).entries.empty());
-	now += times.poll;
-	CHECK(a.hear(anew.to(1, now), now));
-	const Datagram all = a.to(requester, now);
-	CHECK(all.entries.size() == 1 && !anew.hear(all, now) && anew.roster.digest() == a.roster.digest());
+	b.own(3);
+	meet(a, b, 1);
+	const uint64_t now = 100;
+	CHECK(!a.hear(r.to(1, now), now) && a.to(requester, now).entries.empty() && !a.roster.due(requester));
+	Datagram d = r.to(1, now + again);
+	d.entries = { Listing{ 2, Life{ 1, 6 }, 9, 0, {}, {} } };
+	CHECK(!a.hear(d, now + again) && a.roster.entry(2) && a.roster.entry(2)->shard == 3 && a.roster.digest() == b.roster.digest());
 }

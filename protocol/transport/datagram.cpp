@@ -112,7 +112,8 @@ struct Reader {
 			ok = false;
 		return n;
 	}
-	// (as put_listing writes it, and no other way: the shards it names ascending, none past the most a layout has)
+	// (as put_listing writes it, and no other way: the shards it names ascending, none past the most a layout has, and of
+	// those it left no more than an entry says)
 	Listing listing()
 	{
 		Listing e;
@@ -137,7 +138,9 @@ struct Reader {
 			if (const int32_t q = shard(); ok)
 				e.storage.hold_besides(q);
 		last = -1;
-		for (int n = get<uint8_t>(); n > 0 && ok; n--)
+		const int left = get<uint8_t>();
+		ok = ok && left <= (int)left_most;
+		for (int n = left; n > 0 && ok; n--)
 			if (const int32_t q = shard(); ok)
 				e.left.push_back(q);
 		if (e.shard < -1 || e.shard >= shards_most || has > 3 || ((has & 1) && !e.storage.lacks) || ((has & 2) && !e.storage.no_tables))

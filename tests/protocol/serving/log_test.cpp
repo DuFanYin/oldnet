@@ -255,6 +255,10 @@ TEST(logs_of_a_node)
 	logs.of(LogId{ r1, 1 }).put(handed_name(r1, 0, 1), bytes('x'), store);
 	logs.of(LogId{ r2, 1 }).put(handed_name(r2, 0, 1), bytes('y'), store);
 	CHECK(logs.all().size() == 4 && logs.putting_bytes() == 8);
+	// the one a value came to last first; one that comes again to an earlier one makes it the first
+	CHECK(logs.latest().size() == 4 && logs.latest()[0] == logs.find(LogId{ r2, 1 }) && logs.latest()[1] == logs.find(LogId{ r1, 1 }));
+	logs.of(LogId{ r1, 0 }).put(handed_name(r1, 0, 0), bytes('z'), store);
+	CHECK(logs.latest()[0] == logs.find(LogId{ r1, 0 }) && logs.latest()[1] == logs.find(LogId{ r2, 1 }) && logs.putting_bytes() == 8);
 	CHECK(logs.holder(handed_name(r1, 0, 0)) == logs.find(LogId{ r1, 0 }) && logs.holder(handed_name(r1, 0, 1)) == logs.find(LogId{ r1, 1 }));
 	CHECK(!logs.holder(handed_name(r1, 0, 2)) && !logs.holder(handed_name(r2, 0, 0)));
 	logs.find(LogId{ r1, 1 })->wrote(handed_name(r1, 0, 1));

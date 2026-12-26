@@ -182,7 +182,11 @@ public:
 	// its storage holds besides those the layout has it hold: asked for them with the layout's storers, wherever it is
 	// since; it may hold the last copy. The tables below are made of the layout and of this: those of the shards it
 	// says otherwise of than before, as it says so, and no other (the return: whether any)
+	// since; it may hold the last copy. The return: whether its tables are other for it than before
 	bool said(int32_t x, int32_t shard, const std::vector<int32_t> &left, const std::vector<int32_t> &stored);
+	// counts the times its tables of who is where and what they hold came to be other: what is made of them (whom a
+	// value is asked of) is made anew past it, and not as an entry changes and they do not
+	uint64_t changes() const { return changes_; }
 	// the shard node x is a guest of (-1: none); and whether shard q's list (nodes_on) has it: by its home, or as a guest
 	int32_t guest_on(int32_t x) const { return layout.is_node(x) ? guest_on_[(size_t)x] : -1; }
 	bool listed_on(int32_t x, int32_t q) const { return layout.is_node(x) && q >= 0 && (layout.home(x) == q || guest_on_[(size_t)x] == q); }
@@ -300,6 +304,7 @@ private:
 	std::map<int32_t, std::set<int32_t>> guests_, left_, stored_;
 	std::vector<int32_t> guest_on_;				// by node: the shard it is a guest of (-1: none)
 	std::vector<std::vector<int32_t>> left_of_, stored_of_;	// by node: the shards it left; those it stores besides (ascending)
+	uint64_t changes_ = 0;
 	// by shard: the nodes on it; those storing it, by the layout, on it, or besides
 	std::vector<std::vector<int32_t>> on_, with_weights_;
 	std::vector<std::vector<int32_t>> of_stage_, with_tables_;	// by stage: the nodes on its shards; those holding its tables

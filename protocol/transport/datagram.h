@@ -90,7 +90,8 @@ struct Listing {
 	int32_t shard = -1;		// the shard it is on (-1: none: it holds the coordinator's role)
 	OffLayout storage;		// what its storage holds of the shards' weights and of the tables, where not as the layout
 	// the shards it is on no more and holds a request's values of, ascending: what it made there with a KV cache it
-	// let go of since
+	// let go of since. The last it left, left_most at most: of those before them it says nothing, so what it alone holds
+	// of them is made again, which costs time and nothing else
 	std::vector<int32_t> left;
 	bool later_than(const Listing &o) const { return life != o.life ? life > o.life : seq > o.seq; }
 	bool operator==(const Listing &) const = default;
@@ -98,6 +99,7 @@ struct Listing {
 // the bytes an entry takes in a datagram, and at most as many entries as a datagram's one byte counts
 size_t listing_bytes(const Listing &e);
 constexpr size_t listings_most = 255;
+constexpr size_t left_most = 12;
 // an entry's digest: of its bytes as a datagram carries them. A roster's is the xor of its entries'
 uint64_t listing_digest(const Listing &e);
 

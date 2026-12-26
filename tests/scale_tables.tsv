@@ -2,7 +2,6 @@ protocol/evidence/evidence.h	alive_	every node: when it was last known alive
 protocol/evidence/roster.h	entries_	the roster: the entry of each node that said it is not as the layout has it
 protocol/evidence/roster.h	latest_	the nodes of the roster's entries, by when each changed
 protocol/evidence/roster.h	nodes_	every node: what of the roster it was told
-protocol/evidence/roster.h	others_	the requesters heard: what of the roster each was told
 protocol/base/graph.h	left_	by shard, the nodes that left it and hold what they made on it
 protocol/base/graph.h	left_of_	every node: the shards it left and holds something of
 protocol/base/graph.h	stored_	by shard, the nodes whose storage holds its weights besides the layout's

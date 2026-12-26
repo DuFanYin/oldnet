@@ -60,6 +60,7 @@ bool RunExchange::will_have(const Name &n) const
 Give::WillHave RunExchange::will_have_by() const
 {
 	return Give::WillHave{ self.shard, self.loaded, self.role, lane.head() != nullptr, lane.rec, 0, peers.roster.changes() };
+	return Give::WillHave{ self.shard, self.loaded, lane.head() != nullptr, lane.rec, 0, lane.host.graph.changes() };
 }
 
 // a value's bytes to give, shared with the pieces of it that wait for the link up (Values::share: none copied); of a
@@ -180,7 +181,7 @@ void RunExchange::say_wants(const Sources &src, const std::vector<Peers::Changed
 	}
 	lane.fill_on(outside(h));
 	const Key k{ lane.head() != nullptr, h.shard, lane.host.res.loaded, h.role, lane.told, run.kv.cache, run.kv.step ? run.kv.step->i : NONE,
-		     run.kv.step ? run.kv.step->waiting : -1, out.jobs_changed, peers.roster.changes(),
+		     run.kv.step ? run.kv.step->waiting : -1, out.jobs_changed, lane.host.graph.changes(),
 		     lane.host.res.stored_changes, lane.fill(outside(h)) };
 	const bool anew = !key || *key != k;
 	key = k;

@@ -517,16 +517,16 @@ void Node::settle()
 	// there though it is on them no more. Those of the stages it has a log of, by the logs its storage holds, a process
 	// started again having them as the one before: each shard whose parts of the handoff one has, and of one with none
 	// (the last stage's, or one filled alone) the stage's first, for the stage is what is asked for what its nodes log
-	// alike
+	// alike. Those it held values of last first: an entry says no more than a few (Listing::left)
 	std::vector<int32_t> holds;
 	const auto of_its_own = [&](int g) { return layout.stage(layout.home(id)) == g || (res.shard >= 0 && layout.stage(res.shard) == g); };
-	for (const auto &[log, l] : logs.all()) {
-		const std::vector<int32_t> made = l.shards();
+	for (const Log *l : logs.latest()) {
+		const std::vector<int32_t> made = l->shards();
 		holds.insert(holds.end(), made.begin(), made.end());
-		if (made.empty() && !l.empty() && !of_its_own(log.stage))
-			holds.push_back(layout.shard(log.stage, 0));
+		if (made.empty() && !l->empty() && !of_its_own(l->id().stage))
+			holds.push_back(layout.shard(l->id().stage, 0));
 	}
-	peers.roster.own(peers.ev.life, role() ? -1 : res.shard, self_.storage, std::move(holds));
+	peers.roster.own(peers.ev.life, role() ? -1 : res.shard, self_.storage, holds);
 	if (coordinator_) {			// what it just decided, told at once
 		const std::set<int32_t> now_ = std::move(coordinator_->poll_now);
 		coordinator_->poll_now.clear();

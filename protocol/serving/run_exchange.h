@@ -69,7 +69,7 @@ struct RunExchange final : Owner {
 		Told told;
 		int32_t cache = NONE, step = NONE;	// its KV cache; the step it computes (NONE: none)
 		int waiting = -1;			// ... the all-reduce that step waits at (-1: none)
-		uint64_t jobs = 0, placed = 0;	// Give::jobs_changed, Roster::changes
+		uint64_t jobs = 0, placed = 0;	// Give::jobs_changed, Graph::changes
 		uint64_t storage = 0;	// Residence::stored_changes: the stages whose tables its storage holds, whose rows it reads when asked (makes_on_demand)
 		std::vector<Name> fill;	// Lane::fill: what its stage's log lacks and it asks for
 		bool operator==(const Key &) const = default;

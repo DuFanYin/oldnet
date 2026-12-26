@@ -85,6 +85,7 @@ public:
 	LogTo to(int32_t q, const Cell &cell);
 	bool empty() const;
 	std::vector<int32_t> shards() const;		// whose parts of the handoff it holds
+	uint64_t last_used = 0;		// the count of the uses of its node's logs as it was last one's (Logs::of)
 
 private:
 	LogId id_;
@@ -104,6 +105,7 @@ class Logs {
 public:
 	void found(const std::vector<StoredLog> &stored);	// as the process starts (but the headers: Headers::found)
 	Log &of(const LogId &id);			// made, if none: a value of it comes to be held
+	std::vector<const Log *> latest() const;	// every one, that of which a value came to be held last first
 	const Log *find(const LogId &id) const;		// (null: none)
 	Log *find(const LogId &id);
 	void over(const RequestId &r, NodeStorage &store);	// nothing of r is to be made any more: each of its stages'
@@ -125,7 +127,7 @@ public:
 private:
 	std::map<LogId, Log> logs_;
 	std::set<Name> reading_;	// what is being read
-	uint64_t losses_ = 0;
+	uint64_t losses_ = 0, uses_ = 0;
 };
 
 }	// namespace protocol

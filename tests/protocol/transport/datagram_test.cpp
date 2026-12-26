@@ -3,6 +3,7 @@
 // value; and what a node is told of its lane, joined (protocol/base/names.h, Told).
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -177,6 +178,34 @@ TEST(datagram_not_one)
 	std::vector<char> other = b;
 	other[0] = (char)(b[0] + 1);	// of another group
 	CHECK(!decode(other, group, back));
+	// an entry of a node that says it left more shards than an entry says
+	Datagram far = d;
+	far.entries = { Listing{ 3, Life{ 1, 5 }, 4, 0, {}, {} } };
+	for (int32_t q = 1; q <= (int32_t)left_most; q++)
+		far.entries[0].left.push_back(q);
+	CHECK(decode(encode(far, group), group, back) && back == far);
+	far.entries[0].left.push_back((int32_t)left_most + 1);
+	CHECK(!decode(encode(far, group), group, back));
+	// an entry that says what no node says: the shard it is on past them all; flags it has no word of; a storage said to
+	// lack what it lacks not; shards it stores besides or left not each once, ascending, or past them all. (The entry is
+	// found by its life, which nothing else in the datagram has)
+	far.entries = { Listing{ 3, Life{ 0xa5a5a5a5, 0x5a5a5a5a }, 4, 2, besides(1, { 20, 30 }, 1), { 7, 9 } } };
+	const std::vector<char> good = encode(far, group);
+	CHECK(decode(good, group, back) && back == far);
+	const uint32_t life[2] = { 0xa5a5a5a5, 0x5a5a5a5a };
+	const char *mark = reinterpret_cast<const char *>(life);
+	const size_t at = (size_t)(std::search(good.begin(), good.end(), mark, mark + 8) - good.begin()) - 4;	// (the node's id before)
+	CHECK(at + 38 <= good.size());
+	const auto broken = [&](size_t off, auto value) {	// (node 4 bytes, life 8, count 4, shard 2, flags 1, lacks 4, tables 4, two shards 2 + 4, two left 1 + 4)
+		std::vector<char> b = good;
+		std::memcpy(b.data() + at + off, &value, sizeof(value));
+		return !decode(b, group, back);
+	};
+	CHECK(broken(16, (int16_t)-2) && broken(16, (int16_t)shards_most) && !broken(16, (int16_t)(shards_most - 1)));
+	CHECK(broken(18, (uint8_t)7));
+	CHECK(broken(19, (uint32_t)0) && broken(23, (uint32_t)0));
+	CHECK(broken(29, (uint16_t)30) && broken(31, (uint16_t)20) && broken(31, (uint16_t)shards_most));
+	CHECK(broken(34, (uint16_t)9) && broken(36, (uint16_t)7) && broken(36, (uint16_t)shards_most) && !broken(36, (uint16_t)8));
 	// a piece whose bytes are not as many as it says, or past its value's end
 	d.asks.clear();
 	d.piece = Piece{ part_name(r1, 1, 0, 0), 896, 1000, std::vector<char>(200, 'y') };
