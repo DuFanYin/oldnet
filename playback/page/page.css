@@ -1,0 +1,179 @@
+/* The page's look, all of its colours here: black, neutral greys and one off-white, fine lines, small spaced capitals in a
+   fixed-width face, and two colours, a meaning each (mint: at work, and the tokens that come of it; rose: what is lacking,
+   and what stops for it). figure.js and main.js read the colours from these variables. */
+:root {
+  --ground: #0b0b0c;
+  --panel: #161617;
+  --line: #333335;
+  --line-strong: #5e5e61;
+  --text: #f5f4f1;
+  --dim: #b4b4b6;
+  --faint: #7d7d80;
+  --lit: #fbfaf7;
+  --off: #2c2c2f;
+  --rose: #ff7f8e;
+  --mint: #4fe0be;
+  --face: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }           /* whatever display its own rule gives it */
+html, body { height: 100%; margin: 0; }
+body {
+  display: grid; grid-template-rows: auto 1fr auto; grid-template-columns: minmax(0, 1fr);
+  background: var(--ground); color: var(--text);
+  font: 11px/1.5 var(--face); letter-spacing: 0.06em;
+  -webkit-font-smoothing: antialiased; overflow: hidden;
+}
+button { font: inherit; letter-spacing: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+
+/* the top: the name */
+#top { display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid var(--line); min-height: 44px; }
+#name { display: flex; align-items: baseline; gap: 16px; }
+#name b { font-weight: 600; letter-spacing: 0.16em; font-size: 12px; }
+#name span { color: var(--dim); font-size: 10px; white-space: nowrap; }
+
+/* the state in numbers, on the right of the figure */
+#state { background: var(--panel); border-left: 1px solid var(--line); padding: 14px 16px; overflow-y: auto; }
+#state h3 { margin: 0 0 6px; font-size: 9px; font-weight: 400; letter-spacing: 0.14em; color: var(--dim); }
+#state dl { margin: 0 0 24px; border-top: 1px solid var(--line); }
+#state dl div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+#state dt { color: var(--dim); font-size: 10px; letter-spacing: 0.02em; }
+#state dd { margin: 0; font-size: 14px; letter-spacing: 0; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#parts .now dt, #parts .now dd { color: var(--mint); }
+#parts .now:first-child dt, #parts .now:first-child dd { color: var(--rose); }       /* nobody is at work on it yet */
+@media (max-height: 700px) { #state dl { margin-bottom: 12px; } #state dl div { padding: 2px 0; } #state dd { font-size: 12px; } }
+
+/* the middle: the choices on the left, the figure */
+#middle { display: grid; grid-template-columns: 236px minmax(0, 1fr) 236px; min-height: 0; }
+#side { background: var(--panel); border-right: 1px solid var(--line); padding: 14px 16px 0; overflow-y: auto; display: flex; flex-direction: column; gap: 18px; }
+#choices { display: flex; flex-direction: column; gap: 16px; }
+.choice h3 { margin: 0 0 6px; font-size: 9px; font-weight: 400; letter-spacing: 0.14em; color: var(--dim); }
+.choice div { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
+.choice div.two { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.choice button { border: 1px solid var(--line); padding: 7px 0; color: var(--dim); text-align: center; white-space: nowrap; letter-spacing: 0; }
+.choice button:hover { color: var(--text); border-color: var(--line-strong); }
+.choice button.on { color: var(--text); border-color: var(--line-strong); background: color-mix(in srgb, var(--lit) 11%, transparent); }
+.choice button:disabled { color: var(--line-strong); border-color: var(--line); cursor: not-allowed; }
+.choice h3 b { float: right; font-weight: 400; font-size: 17px; line-height: 14px; letter-spacing: 0; color: var(--text); }
+.choice .bar { --of: var(--rose); --track: 28px; display: block; position: relative; height: calc(var(--track) + 30px); cursor: pointer; touch-action: none; user-select: none; }
+.choice .bar.nodes { --of: var(--dim); --track: 12px; }
+.bar span { position: absolute; top: var(--track); transform: translateY(-50%); }
+.bar .track { left: 0; right: 0; height: 4px; background: var(--line-strong); border-radius: 2px; }
+.bar .fill { left: 0; height: 4px; background: var(--of); border-radius: 2px; }
+.bar .beyond {
+  right: 0; height: 12px; cursor: not-allowed; border-left: 1px solid var(--dim);
+  background: repeating-linear-gradient(135deg, var(--line-strong) 0 1px, var(--panel) 1px 5px);
+}
+.bar .point { width: 8px; height: 8px; margin-left: -4px; border-radius: 50%; background: var(--panel); border: 1.5px solid var(--dim); }
+.bar .point.none { border-color: var(--line-strong); }
+.bar .knob { width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; background: var(--of); pointer-events: none; }
+.bar.destroyed .knob { box-shadow: 0 0 10px color-mix(in srgb, var(--of) 60%, transparent); }
+.bar button, .bar button.on { position: absolute; top: calc(var(--track) + 10px); transform: translateX(-50%); padding: 2px 4px; border: 0; background: none; font-size: 10px; }
+.bar button.over { top: 0; }
+.bar button.before { transform: translateX(-100%); margin-left: 7px; }
+.bar button.after { transform: none; margin-left: -7px; }
+.bar button.end { transform: translateX(-100%); margin-left: 4px; }
+.bar button.on { color: var(--of); }
+.bar.nodes button.on { color: var(--text); }
+/* what plays it: after the choices, and laid out as they are */
+#transport { display: flex; flex-direction: column; gap: 16px; border-top: 1px solid var(--line); padding-top: 18px; }
+#transport h3 { margin-bottom: 10px; }
+#transport .clock { font-variant-numeric: tabular-nums; }
+.clock i { font-style: normal; margin-right: 8px; }
+.clock span { display: inline-block; min-width: 9ch; text-align: right; font-size: 10px; color: var(--dim); }
+#rate { font-variant-numeric: tabular-nums; }
+/* the speed's bar: its stops' names under it; over it the one that goes with the run, a point of another shape, and
+   the bar lit while it is there */
+.choice .bar.speed { --of: var(--dim); --track: 22px; }
+.choice .bar.speed.fit { --of: var(--lit); }
+.bar .point.fit { border-radius: 1px; border-color: var(--text); transform: translateY(-50%) rotate(45deg); }
+.bar.speed button.on { color: var(--text); }
+/* at the column's foot: whose data it is. A made-up timeline's is said in a broken line, a simulation's in a whole
+   one, an emulation's filled */
+#data { margin-top: auto; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding: 12px 0 14px; font-size: 9px; letter-spacing: 0.14em; color: var(--dim); }
+#data b { font-weight: 400; font-size: 10px; padding: 4px 8px; border: 1px solid var(--line-strong); color: var(--text); }
+#data.dummy b { border-style: dashed; color: var(--dim); }
+#data.emulation b { color: var(--ground); background: var(--dim); border-color: var(--dim); }
+/* the one that is filled in its column, and without light or colour: those are the state's */
+#play { width: 100%; display: flex; align-items: center; justify-content: center; gap: 9px; color: var(--ground); background: var(--dim); border-color: var(--dim); font-weight: 600; letter-spacing: 0.12em; }
+#play:hover { color: var(--ground); background: var(--lit); border-color: var(--lit); }
+#play i { width: 9px; height: 11px; background: var(--ground); clip-path: polygon(0 0, 100% 50%, 0 100%); }
+#play.playing i { clip-path: polygon(0 0, 34% 0, 34% 100%, 66% 100%, 66% 0, 100% 0, 100% 100%, 0 100%); }
+
+/* between the columns: what the request asked and the answer as it comes, over the figure */
+#centre { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
+#said { padding: 12px 16px 0; font-size: 12px; letter-spacing: 0.02em; }
+#said { overflow: hidden; }
+#said > div { display: flex; align-items: baseline; gap: 14px; min-width: 0; }
+#said .k { flex: none; width: 52px; color: var(--dim); font-size: 9px; letter-spacing: 0.14em; }
+#prompt-tokens { flex: none; margin-left: auto; color: var(--dim); font-size: 9px; letter-spacing: 0.1em; }
+#prompt { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#answer { flex: 1; min-width: 0; white-space: pre-wrap; overflow: hidden; color: var(--faint); line-height: 1.7; height: 3.4em; }
+#answer span.got { color: var(--mint); }
+#answer span.blank { display: inline-block; width: 8px; height: 9px; margin-right: 3px; background: var(--off); }
+#answer span.blank.got { background: var(--mint); }
+
+#figure {
+  position: relative; min-width: 0; min-height: 0;
+  background: radial-gradient(circle, #262628 0.7px, transparent 1.1px) 0 0 / 22px 22px;
+}
+#ring { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#lamp {
+  --of: var(--lit); position: absolute; top: 14px; left: 16px; pointer-events: none;
+  display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 12px;
+  width: 206px; padding: 12px 13px 11px; border: 2px solid var(--of);
+  background: color-mix(in srgb, var(--of) 14%, var(--ground)); box-shadow: 0 0 24px color-mix(in srgb, var(--of) 22%, transparent);
+}
+#lamp.answering { --of: var(--mint); }
+#lamp.recovering { --of: var(--rose); }
+#lamp i { width: 16px; height: 16px; border-radius: 50%; background: var(--of); box-shadow: 0 0 20px 3px color-mix(in srgb, var(--of) 55%, transparent); }
+#lamp.answered i { background: none; border: 2px solid var(--of); box-shadow: none; }
+#lamp b { font-size: 21px; line-height: 1.2; font-weight: 600; letter-spacing: 0.04em; color: var(--of); }
+#lamp span { grid-column: 2; font-size: 12px; color: var(--text); letter-spacing: 0.02em; font-variant-numeric: tabular-nums; }
+#pop { position: absolute; top: 14px; right: 16px; max-width: 280px; text-align: right; text-shadow: 0 0 6px var(--ground), 0 0 12px var(--ground); pointer-events: none; z-index: 1; color: var(--rose); }
+#pop b { display: block; font-size: 36px; line-height: 1.2; font-weight: 600; letter-spacing: 0; white-space: nowrap; }
+#pop span { display: block; white-space: pre-line; font-size: 12px; color: var(--text); letter-spacing: 0.02em; }
+/* what the marks are: on the left what is there at any time, on the right what a blow brings. A line is lit while the
+   ring has its mark, so it is there to read when it is asked for, and quiet before */
+.legend { position: absolute; bottom: 12px; margin: 0; padding: 0; list-style: none; color: var(--dim); font-size: 11px; line-height: 1.55; letter-spacing: 0.02em; pointer-events: none; }
+#always { left: 16px; }
+#after { right: 16px; }
+.legend li { display: flex; align-items: center; gap: 9px; }
+#after li { flex-direction: row-reverse; }
+.legend li[id] { opacity: 0.55; }
+.legend li[id].on { opacity: 1; color: var(--text); }
+.legend i { flex: none; width: 14px; height: 7px; }
+.legend .k-ready { background: color-mix(in srgb, var(--lit) 55%, transparent); }
+.legend .k-coming { background: linear-gradient(90deg, var(--mint) 55%, color-mix(in srgb, var(--mint) 30%, var(--ground)) 55%); }
+.legend .k-gone { background: var(--off); border: 1px solid var(--line-strong); }
+.legend .k-left { border: 1px solid var(--line-strong); }
+.legend .k-line { height: 1px; background: var(--lit); }
+.legend .k-stage { background: var(--mint); }
+.legend .k-cell { width: 10px; height: 10px; margin: 0 2px; }
+.legend .k-none { background: var(--rose); }
+.legend .k-waits { border: 1.5px solid var(--rose); }
+.legend .k-ring { color: var(--text); font-size: 10px; letter-spacing: 0.12em; }
+.legend .k-ring:not(:first-child) { margin-top: 5px; }
+.legend .k-head { font-size: 9px; letter-spacing: 0.14em; }
+#always .k-head { margin-top: 10px; }
+@media (max-width: 1450px) { #pop b { font-size: 31px; } }
+@media (max-height: 760px) { .legend { line-height: 1.35; } #always .k-head { margin-top: 6px; } }
+#tip {
+  position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line-strong);
+  padding: 6px 9px; font-size: 10px; letter-spacing: 0.03em; white-space: nowrap; z-index: 2;
+}
+#tip b { font-weight: 400; color: var(--dim); }
+#note { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); text-align: center; padding: 40px; }
+
+/* the bottom: the run's whole time */
+#bottom { background: var(--ground); border-top: 1px solid var(--line); }
+#axis { display: block; width: calc(100% - 32px); height: 84px; margin: 4px 16px; cursor: pointer; }
+
+@media (max-width: 900px) {
+  body { overflow: auto; grid-template-rows: auto auto auto; }
+  #middle { grid-template-columns: minmax(0, 1fr); }
+  #side { border-right: 0; border-bottom: 1px solid var(--line); }
+  #state { border-left: 0; border-top: 1px solid var(--line); order: 3; }
+  #figure { height: 92vw; }
+}

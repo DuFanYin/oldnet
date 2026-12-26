@@ -16,6 +16,7 @@ namespace simulator {
 
 bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 {
+	o.args.insert(o.args.end(), args.begin(), args.end());
 	for (size_t i = 0; i < args.size(); i++) {
 		const std::string &a = args[i];
 		bool missing = false;
@@ -122,6 +123,12 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		}
 		else if (a == "--whereabouts") o.whereabouts = true;
 		else if (a == "--ages") o.ages = true;
+		else if (a == "--timeline") {
+			if (i + 1 >= args.size())
+				missing = true;
+			else
+				o.timeline = args[++i];
+		}
 		else if (a == "--protocol-cost") o.protocol_cost = num();
 		else if (a == "--twice") o.twice = true;
 		else if (a == "--suite") o.suite = true;
@@ -140,6 +147,10 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 			std::println(stderr, "{} wants a value", a);
 			return false;
 		}
+	}
+	if (!o.timeline.empty() && (o.suite || o.random > 1)) {
+		std::println(stderr, "--timeline is of one run: not of --suite or --random with more than one");
+		return false;
 	}
 	return true;
 }

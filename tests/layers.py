@@ -97,7 +97,7 @@ ORDER = {
     "protocol": ("node",),
     # the planning, and its program that prints a plan (main)
     "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "budget", "main"),
-    "simulator/base": ("rng", "event_queue", "record"),
+    "simulator/base": ("rng", "event_queue", "timeline", "record"),
     "simulator/model": ("fake_model", "model_on_layout", "reference"),
     "simulator/network": ("network",),
     "simulator/node": ("environment", "work_meter", "machine", "storage", "compute", "node"),

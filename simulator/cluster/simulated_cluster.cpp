@@ -91,6 +91,7 @@ void SimulatedCluster::start_request(int i)
 	q.started = true;
 	x.asks = i;
 	log(std::format("simulation: requester {} starts request {}", x.endpoint, i + 1));
+	if (env.record.timeline)
 		env.record.timeline->request(x.endpoint, q.r->request_id.str());
 	q.r->start(env.queue.now);
 	moments.asks();
@@ -255,6 +256,8 @@ void SimulatedCluster::power_off(int n, bool back)
 	shard_at_death[(size_t)n] = nd.machine.node ? nd.machine.node->shard() : -1;
 	nd.power_off();
 	log(std::format("simulation: node {} off (was on shard {})", n, shard_at_death[(size_t)n]));
+	if (env.record.timeline)
+		env.record.timeline->off(n);
 }
 
 void SimulatedCluster::restart(int n, bool wiped)
@@ -263,6 +266,8 @@ void SimulatedCluster::restart(int n, bool wiped)
 		return;
 	nodes[(size_t)n].machine.back = false;
 	log(std::format("simulation: node {} restarts{}", n, wiped ? ", its storage wiped" : ""));
+	if (env.record.timeline)
+		env.record.timeline->on(n, wiped);
 	start_node(n);
 }
 

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Playback</title>
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+
+<header id="top">
+  <div id="name"><b>PLAYBACK</b><span id="what"></span></div>
+</header>
+
+<main id="middle">
+  <aside id="side">
+    <div id="choices"></div>
+    <div id="transport">
+      <div class="choice">
+        <h3 title="the run's own seconds">RUN TIME<b class="clock" id="at"><i></i><span></span></b></h3>
+        <h3 title="the seconds it takes to watch, at this speed">WALL CLOCK<b class="clock" id="wall"><i></i><span></span></b></h3>
+        <button id="play" title="space; ← and → go to the next mark"><i></i><span>PLAY</span></button>
+      </div>
+      <div class="choice">
+        <h3>SPEED<b id="rate" title="seconds of the run a second"></b></h3>
+        <div id="speeds" class="bar speed"></div>
+      </div>
+    </div>
+    <div id="data" hidden><span>DATA</span><b></b></div>
+  </aside>
+  <div id="centre">
+    <div id="said">
+      <div><span class="k">PROMPT</span><span id="prompt"></span><span id="prompt-tokens"></span></div>
+      <div><span class="k">ANSWER</span><div id="answer"></div></div>
+    </div>
+    <section id="figure">
+      <canvas id="ring"></canvas>
+      <div id="lamp" hidden><i></i><b></b><span></span></div>
+      <div id="pop" hidden><b></b><span></span></div>
+      <ul class="legend" id="always">
+        <li class="k-ring">OUTER RING</li>
+        <li>every node, in its own place</li>
+        <li class="k-ring">INNER RING</li>
+        <li>every shard, with its nodes</li>
+        <li class="k-head">A NODE IS</li>
+        <li id="k-ready" class="on"><i class="k-ready"></i>ready</li>
+        <li id="k-stage"><i class="k-stage"></i><span>computing</span></li>
+        <li id="k-coming"><i class="k-coming"></i>getting its weights</li>
+        <li id="k-gone"><i class="k-gone"></i>destroyed</li>
+      </ul>
+      <ul class="legend" id="after">
+        <li class="k-head">AFTER A BLOW</li>
+        <li id="k-none"><i class="k-cell k-none"></i>shard with no node</li>
+        <li id="k-waits"><i class="k-cell k-waits"></i>stage the request stands at</li>
+        <li id="k-moved"><i class="k-line"></i>node moved to another shard</li>
+        <li id="k-left"><i class="k-left"></i>the room it left</li>
+      </ul>
+      <div id="tip" hidden></div>
+      <div id="note" hidden></div>
+    </section>
+  </div>
+  <aside id="state">
+    <h3>REQUEST</h3>
+    <dl>
+      <div><dt>tokens</dt><dd id="c-tokens"></dd></div>
+      <div><dt>since the last one</dt><dd id="c-pause"></dd></div>
+      <div><dt>longest pause</dt><dd id="c-longest"></dd></div>
+      <div title="the stage it came to while a shard of it had no node; it goes on once each has one, through with the steps before (by the tokens' times, when the run does not say)"><dt>stands at</dt><dd id="c-waits"></dd></div>
+    </dl>
+    <h3>RECOVERY</h3>
+    <dl id="parts">
+      <div title="shards have no node, and nobody has acted on it yet"><dt>not noticed yet</dt><dd></dd></div>
+      <div title="nodes are on those shards, and load their weights, or pull them first when their storage lacks them"><dt>getting weights</dt><dd></dd></div>
+      <div title="every shard has a node again; the computation gets back to where it was"><dt>catching up</dt><dd></dd></div>
+    </dl>
+    <h3>NODES</h3>
+    <dl>
+      <div><dt>running</dt><dd id="c-nodes"></dd></div>
+      <div title="started, or gone to another shard, and its weights not loaded yet"><dt>getting weights</dt><dd id="c-coming"></dd></div>
+      <div title="the shard whose weights the fewest nodes left still store: at 0, no node could serve it again (once a storage was wiped, at least so many: no run says when it is filled again)"><dt>fewest storing a shard</dt><dd id="c-copies"></dd></div>
+    </dl>
+  </aside>
+</main>
+
+<footer id="bottom">
+  <canvas id="axis"></canvas>
+</footer>
+
+<script src="timeline.js"></script>
+<script src="figure.js"></script>
+<script src="main.js"></script>
+</body>
+</html>

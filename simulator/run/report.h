@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "simulator/oracle/oracle.h"
@@ -35,8 +36,11 @@ struct PartCounts {
 };
 PartCounts part_counts(const SimulatedCluster &sim);
 
-// the run's counts and its line of results (simulation-result: ...), on stdout
-void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &r, int requests, uint64_t seed);
+// the run's result: its counts, by name, in the order they are said
+using Result = std::vector<std::pair<std::string, std::string>>;
+Result result_of(const SimulatedCluster &sim, const RunResult &r, int requests, uint64_t seed);
 // where it waits if it did not finish, its problems, and its line of results
+// (simulation-result: name=value ...), on stdout
+void report(const Oracle &oracle, const RunResult &r, const Result &result);
 
 }	// namespace simulator

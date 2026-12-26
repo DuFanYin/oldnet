@@ -1,11 +1,15 @@
 // A run: its simulation built, an oracle attached, run until every request is done (or the time a run may take),
-// judged (Oracle::verify), reported, and then, a while on, the nodes' letting go checked (Oracle::let_go).
+// judged (Oracle::verify), reported, and then, a while on, the nodes' letting go checked (Oracle::let_go); with
+// --timeline, what happened in it written as it happens, that while included.
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <format>
 #include <map>
+#include <optional>
 #include <print>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -147,12 +151,38 @@ struct Ages {
 	}
 };
 
+// What the run is of, for the page's choices (playback/timeline.md, "scene"), of its faults as given: nodes destroyed and
+// nothing else (killrand:<share>@<time>, kill:<nodes>@<time>), with the percent of the nodes, each node named counted
+// once, and the number of blows (the times); no fault, undisturbed; any other, faults
+void scene_of(const std::vector<std::string> &faults, int nodes, Timeline::Run &run)
+{
+	run.scene = faults.empty() ? "undisturbed" : "destroyed";
+	double share = 0;
+	std::set<std::string> times;
+	for (const std::string &f : faults) {
+		const size_t colon = f.find(':'), at = f.find('@', colon == std::string::npos ? f.size() : colon);
+		const std::string kind = f.substr(0, colon), what = colon == std::string::npos ? "" : f.substr(colon + 1, at - colon - 1);
+		if (kind == "killrand")
+			share += std::stod(what);
+		else if (kind == "kill")
+			share += (double)(std::count(what.begin(), what.end(), ',') + 1) / nodes;
+		else {
+			run.scene = "faults";
+			return;
+		}
+		times.insert(at == std::string::npos ? "" : f.substr(at + 1));
+	}
+	run.destroyed = (int)std::nearbyint(100 * share);
+	run.blows = (int)times.size();
+}
+
 }	// namespace
 
 RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 {
 	RunResult r;
 	bool bad = false;
+	std::optional<Timeline> timeline;	// (it outlives the simulation, which may log as it goes)
 	if (print && o.data) {	// what the plan says, before anything runs (one that does not fit: build says why)
 		const planning::Budget b = planned(o, layout_of(o), wanted(o));
 		if (b.fits())
@@ -166,8 +196,27 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		return r;
 	}
 	sim.env.record.verbose = o.verbose && print;
-	if (o.moments)
-		sim.moments.each = [&sim](const Moment &m) { sim.env.record.note(m.str()); };
+	if (print && !o.timeline.empty()) {
+		const Layout &l = sim.env.layout;
+		Timeline::Run run;
+		run.stages = l.G, run.shards_per_stage = l.P, run.nodes = l.N, run.tokens = o.n_gen, run.prompt = o.prompt;
+		scene_of(o.faults, l.N, run);
+		for (const std::string &a : o.args)
+			run.command += (run.command.empty() ? "" : " ") + a;
+		timeline.emplace(o.timeline, sim.env.queue);
+		timeline->begin(run);
+		sim.env.record.timeline = &*timeline;
+	}
+	// the moments, said with --moments; a requester's tokens are its timeline's
+	if (o.moments || timeline)
+		sim.moments.each = [&sim, &o, t = timeline ? &*timeline : nullptr](const Moment &m) {
+			if (o.moments)
+				sim.env.record.note(m.str());
+			if (t && m.made && m.of == Decision::token)
+				t->token();
+			if (t && m.made && m.of == Decision::done)
+				t->done();
+		};
 	Account account;
 	if (o.account && print)
 		account.attach(sim, o);
@@ -261,8 +310,12 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		for (size_t t = 1; t < seen_at.size(); t++)
 			r.pause = std::max(r.pause, (seen_at[t] - seen_at[t - 1]) / 1e9);
 	}
-	if (print)
-		report(sim, oracle, r, o.requests, seed);
+	if (print) {
+		const Result result = result_of(sim, r, o.requests, seed);
+		report(oracle, r, result);
+		if (timeline)
+			timeline->end(result);
+	}
 	if (sim.env.step_account)
 		account.print(sim);
 	if (o.protocol_cost >= 0)
@@ -288,6 +341,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 				std::println("  PROBLEM: {}", s);
 		}
 	}
+	if (timeline)
+		std::println(stderr, "timeline: {} events in {}", timeline->events(), o.timeline);
 	r.feasible = sim.feasible(sim.there());	// (every fault that ends has)
 	r.spare = (int)sim.there().size() - (sim.env.layout.S + 1);
 	return r;

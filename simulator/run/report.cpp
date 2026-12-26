@@ -22,15 +22,8 @@ PartCounts part_counts(const SimulatedCluster &sim)
 	return p;
 }
 
-void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &r, int requests, uint64_t seed)
+Result result_of(const SimulatedCluster &sim, const RunResult &r, int requests, uint64_t seed)
 {
-	if (!r.done)
-		for (const std::string &s : oracle.waiting())
-			std::println("  waiting: {}", s);
-	for (const std::string &s : r.problems)
-		std::println("  PROBLEM: {}", s);
-	for (const Oracle::Needless &n : oracle.needless)
-		std::println("  not needed: at {:.3f} request {} computed again (attempt {}), though it could go on", n.t / 1e9, n.request, n.attempt);
 	// what is left at the end: the nodes there are, the shards none of them stores, the most shards one of them stores,
 	// and whether a request can be computed by them
 	const Layout &l = sim.env.layout;
@@ -40,10 +33,34 @@ void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &
 		most = std::max(most, sim.nodes[(size_t)n].store.shards.size());
 	const Node::Counts c = sim.counts();
 	const PartCounts p = part_counts(sim);
-	std::string storage;	// the storage's checkpoints and what else came up: said only when there were any
-	if (p.checkpoints_lost || p.checkpoints_refused || p.read_back_ns)
-		storage = std::format(" checkpoints_lost={} checkpoints_refused={} read_back_s={:.3f}", p.checkpoints_lost,
-				      p.checkpoints_refused, p.read_back_ns / 1e9);
+	Result out = { { "ok", std::format("{:d}", r.ok) },
+		       { "seed", std::to_string(seed) },
+		       { "nodes", std::to_string(l.N) },
+		       { "shards", std::to_string(l.S) },
+		       { "requests", std::to_string(requests) },
+		       { "done", std::format("{:d}", r.done) },
+		       { "t_end", std::format("{:.3f}", r.t_end) },
+		       { "first", std::format("{:.3f}", r.first) },
+		       { "total", std::format("{:.3f}", r.total) },
+		       { "pause", std::format("{:.3f}", r.pause) },
+		       { "admissions", std::to_string(r.admissions) },
+		       { "take_overs", std::to_string(r.take_overs) },
+		       { "moves", std::to_string(r.moves) },
+		       { "delivered", std::to_string(sim.delivered) },
+		       { "dropped", std::to_string(sim.net.dropped) },
+		       { "mbytes", std::format("{:.1f}", sim.bytes / 1e6) },
+		       { "events", std::to_string(sim.env.queue.events()) },
+		       { "hash", std::format("{:016x}", sim.env.record.hash) },
+		       { "alive", std::to_string(there.size()) },
+		       { "unstored", std::to_string(sim.unstored(there)) },
+		       { "possible", std::format("{:d}", sim.feasible(there)) },
+		       { "most_stored", std::to_string(most) },
+		       { "wrong", std::to_string(r.wrong) },
+		       { "mem_mb", std::format("{:.1f}", sim.mem_most) },
+		       { "datagrams_out", std::to_string(c.datagrams_out) },
+		       { "mbytes_out", std::format("{:.1f}", c.bytes_out / 1e6) },
+		       { "pieces_in", std::to_string(c.pieces_in) },
+		       { "pieces_unused", std::to_string(c.pieces_unused) },
 		       { "forgotten_answers", std::to_string(p.forgotten_answers) } };
 	// what else came up: said only when there was any
 	if (r.steps_held_back) {
@@ -51,21 +68,29 @@ void report(const SimulatedCluster &sim, const Oracle &oracle, const RunResult &
 		out.emplace_back("steps_unwritten", std::to_string(r.steps_unwritten));
 	}
 	if (p.storage_waited_ns)
-		storage += std::format(" storage_waited_s={:.3f}", p.storage_waited_ns / 1e9);
+		out.emplace_back("storage_waited_s", std::format("{:.3f}", p.storage_waited_ns / 1e9));
 	if (p.rows_remote)	// steps of a stage that reads the tables whose rows came from another node
-		storage += " rows_remote=" + std::to_string(p.rows_remote);
+		out.emplace_back("rows_remote", std::to_string(p.rows_remote));
 	if (sim.net.to_unknown)		// what nodes could not send a requester whose address they had not learnt
-		storage += " to_unknown=" + std::to_string(sim.net.to_unknown);
-	if (sim.storages_wiped)
-		storage += std::format(" wiped={} learnt={}", sim.storages_wiped, p.incarnations_learnt);
-	std::println("simulation-result: ok={:d} seed={} nodes={} shards={} requests={} done={:d} t_end={:.3f} first={:.3f} total={:.3f} "
-		     "pause={:.3f} recomputations={} needless={} admissions={} take_overs={} moves={} delivered={} dropped={} mbytes={:.1f} events={} hash={:016x} "
-		     "alive={} unstored={} possible={:d} most_stored={} wrong={} mem_mb={:.1f} datagrams_out={} mbytes_out={:.1f} "
-		     "pieces_in={} pieces_unused={} forgotten_answers={} checkpoints_completed={}{}",
-		     r.ok, seed, l.N, l.S, requests, r.done, r.t_end, r.first, r.total, r.pause, r.recomputations, r.needless, r.admissions, r.take_overs, r.moves,
-		     sim.delivered, sim.net.dropped, sim.bytes / 1e6, sim.env.queue.events(), sim.env.record.hash, there.size(), sim.unstored(there),
-		     sim.feasible(there), most, r.wrong, sim.mem_most, c.datagrams_out, c.bytes_out / 1e6,
-		     c.pieces_in, c.pieces_unused, p.forgotten_answers, r.checkpoints_completed, storage);
+		out.emplace_back("to_unknown", std::to_string(sim.net.to_unknown));
+	if (sim.storages_wiped) {
+		out.emplace_back("wiped", std::to_string(sim.storages_wiped));
+		out.emplace_back("learnt", std::to_string(p.incarnations_learnt));
+	}
+	return out;
+}
+
+void report(const Oracle &oracle, const RunResult &r, const Result &result)
+{
+	if (!r.done)
+		for (const std::string &s : oracle.waiting())
+			std::println("  waiting: {}", s);
+	for (const std::string &s : r.problems)
+		std::println("  PROBLEM: {}", s);
+	std::string line = "simulation-result:";
+	for (const auto &[k, v] : result)
+		line += " " + k + "=" + v;
+	std::println("{}", line);
 }
 
 }	// namespace simulator

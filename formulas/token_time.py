@@ -218,7 +218,7 @@ def token(w, on=()):
     period = own_period + w.c[1]
     m = (n * w.pieces(w.part) * twice if not cut else 0) + (0 if last or cut else 6 * n) + polls * period / T
     rho = min(0.8, m * w.msg / period + w.tk / w.tick)
-    # the parities a node of each stage takes in a token (a run of at most so many pieces to one node is followed by one,
+    # the parities a node of each stage takes in a token (a run of at most so many pieces to one node has one after it,
     # link.parity_run; a value of one piece, by itself again), each a datagram's work on its core, taken as on the
     # stage's way: a bound
     pr = link.parity_run()
