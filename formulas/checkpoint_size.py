@@ -11,9 +11,10 @@ checkpoint_position_bytes, by stage (model-info --sim-profile: KvCache::saved_by
                 costs over the best E of each world, worlds from no fault to one every 20 tokens, contexts 7 to 2048
 """
 
-from . import checkpoints, facts, token_time
+from . import facts, token_time
 
 MEASURED = ((9.9e3, 0.39), (1.445e6, 1.37))  # bytes a stage's checkpoint, seconds a checkpoint costs: two runs measured
+STEP_AGAIN_S = 0.57  # a step computed again from a checkpoint: measured, before the values were kept in storage
 
 
 def sizes(n):
@@ -36,7 +37,7 @@ def most(n):
 
 
 def share(c, r, E):
-    return c / E + r * E / 2 * checkpoints.STEP_AGAIN_S
+    return c / E + r * E / 2 * STEP_AGAIN_S
 
 
 def worst_over_best(E, f, R=20):

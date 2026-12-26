@@ -5,8 +5,7 @@ is block_layout's: node n's home shard is n mod S, the S homes cut into blocks o
 can be, a node storing its home's whole block; so every shard stored is every block keeping a node. The odds of that,
 and the most that may be killed for them, are survival-odds' (exact). Here, by the same counting (a polynomial of the
 groups' ways to lose nodes): every group of nodes keeping j or more, for the blocks (the worst block's nodes left, which
-sets the weights' pull: recovery) and for the shards (each still has a node of its own: with no copies of a
-checkpoint off its shard, every checkpoint is still there).
+sets the weights' pull: recovery) and for the shards (each still has a node of its own: none has to move).
 """
 
 from math import comb
@@ -70,9 +69,9 @@ def main():
     # a node storing its own shard alone: every block one shard, so survival-odds of C = 1 counts the same
     assert f"{kept:.6e}" == f"{facts.odds(N_LARGE, 1, X):.6e}", "survival-odds says otherwise"
     facts.say(
-        "checkpoints_kept_1601_kill_1200",
+        "none_emptied_1601_kill_1200",
         f"{kept:.1e}",
-        "every shard keeps a node of its own: with no copies off the shard, every checkpoint is still there",
+        "every shard keeps a node of its own: none has to move",
     )
     w = worst_block(N_LARGE, C, X)
     for j in (1, 2, 3):
