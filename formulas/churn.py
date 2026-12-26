@@ -2,24 +2,28 @@
 request goes, and when it cannot.
 
 Two conditions. The static one: enough nodes there at once (at least S of the M left, u = B / (A + B) of them off,
-binomially). The dynamic one: a request goes when every shard has a node whose KV cache is where the request is. The
-shards emptied come about as a Poisson stream of rate L, each stopping the request for D on average, so it goes
-e^(-L D) of the time (an infinite-server queue's chance of none in service). D grows with the request: whoever comes on
-the shard computes every step again of its log.
+binomially). The dynamic one: a request goes when every shard has a node whose KV cache is where the request is. Its
+stops come about as Poisson streams, each of rate L and of D on average, so it goes e^(-sum L D) of the time (an
+infinite-server queue's chance of none in service). D grows with the request: whoever comes on a shard computes every
+step again of its log.
 
-  L, many spares   S sum_j P(home left j) j (1 - u) u^(j - 1) / A   (a shard of j nodes loses its last)
-  L, few spares    (S - spare) / A, spare = M (1 - u) - S - 1
-  D(n)             found and filled (F + C / 2), the weights read, and pulled where few store a block, n steps replayed
-                   at t_r, less half a token
-  n tokens         t e^(L D0) (e^(L t_r n) - 1) / (L t_r)
-  back             T = (R + p t_r) / (1 - t_r / t): a node back catches up with a request that goes on at step p
+  emptied, many spares   S sum_j P(home left j) j (1 - u) u^(j - 1) / A   (a shard of j nodes loses its last), over
+                         1 - r: who fills it leaves its own shard with one less until it goes itself and comes back to
+                         its home, and r of the time that one is emptied before
+  ... few spares         (S - spare) / A, spare = M (1 - u) - S - 1
   ... D(p)               found and filled (shard_lost.found_s), the weights read, and pulled where few store a block,
                          p steps replayed at t_r, less half a token
+  its last one that computes gone, another there still replaying: as emptied, with the time a node replays for off,
+                         less those emptied; T(p) / 2
+  back                   T(p) = (R + p t_r) / (1 - t_r / t): a node back catches up with a request that goes on
+  a token                more than with nobody gone: shards with unlike numbers of nodes (after_loss), and a value late
+                         as a node goes and as a node is in again (GO_S, READY_S)
 
 drawn: the same rules one leaving after another (run), for what the closed form takes apart: the pulls, nodes back
 before their shard is filled by another, too few nodes for a while.
 """
 
+import functools
 import heapq
 import math
 import random
@@ -27,11 +31,17 @@ import statistics as st
 import sys
 from multiprocessing import Pool
 
-from . import facts, link, replay, shard_lost, survival, token_time
+from . import after_loss, facts, link, recovery, replay, shard_lost, survival, token_time
 
 HOUR, MINUTE = 3600, 60
-PULL_S = 9.0  # what the pulls add to a stop on average where nodes to spare are few: of the runs drawn below
+PULL_S = 8.0  # what the pulls add to a stop on average where nodes to spare are few: of the runs drawn below
 TOKENS = 2048
+# the request later for a node that goes, and for one that is in again on a shard (its weights loaded), another there on
+# its shard all along: measured as what each adds to a token's time, 20 x 16 of 640 nodes, two a shard, each up 1240 s
+# and off 60 s on average (129 tokens of two runs, fitted with the shards left with one node)
+GO_S, READY_S = 0.055, 0.084
+SNAPSHOT_S = 1.5  # a snapshot of a shard's KV cache of 2048 steps got of another node, and as much for one more taken
+WARM_S = 1800  # the nodes come and go for this long before the request drawn begins
 GIVEN_UP = 6  # a request not done in so many times what it takes with nobody gone is given up
 
 
@@ -49,44 +59,83 @@ def binom_least(n, p, m):
     )
 
 
+def of_most(on, k):
+    """what a token takes more, of the bound after_loss has for it, by the share f of the stages with a shard short of a
+    node (on: how many nodes each shard has): a step waits at each such stage, and the stages with none go on as they
+    were. Measured: 0.3 with 8 of 320 shards short (f about 0.33), 0.4 with 8 of 40 (0.36), 0.95 with 30 of 320 (0.79)"""
+    G, P, _ = facts.layout()
+    f = sum(any(m < k for m in on[g * P : (g + 1) * P]) for g in range(G)) / G
+    return min(0.95, max(0.0, 1.35 * f - 0.12))
+
+
+@functools.cache
+def more_s(k, there):
     """what a token takes more, `there` of the S k nodes there and every shard filled"""
+    w, rng, got = recovery.World(k), random.Random(3), []
+    for _ in range(20):
+        r = recovery.draw(w, 1 - there / w.N, rng)
+        if r["feasible"] and min(r["on"]):
+            got.append(of_most(r["on"], k) * sum(after_loss.more_s(r["on"])))
+    return st.mean(got) if got else 0.0
+
+
+def among(k, X, A, B, token_s):
+    """a token with nodes that come and go, but for the request's stops"""
     M, u = facts.layout()[2] * k - X, B / (A + B)
+    return (token_s + more_s(k, round(M * (1 - u)))) / (1 - min(0.9, (GO_S + READY_S) * M / (A + B)))
+
+
 def closed(k, X, A, B, token_s, n=TOKENS, snapshot=0):
     """Of S k nodes, X destroyed: u; the odds of enough nodes; shards emptied a second; a stop's length at the
-    request's first step; the pace over n tokens. snapshot: had whoever comes on a shard a snapshot of its KV cache
-    every so many steps, it would replay half as many on average, however long the request"""
+    request's first step; the pace over n tokens, of one with nobody gone. snapshot: had whoever comes on a shard a
+    snapshot of its KV cache every so many steps, it would replay half as many on average, however long the request"""
     G, P, S = facts.layout()
     N, M, u = S * k, S * k - X, B / (A + B)
     enough = binom_least(M, 1 - u, S)
     left = [math.comb(k, j) * math.comb(N - k, M - j) / math.comb(N, M) for j in range(k + 1)]
-    rate = S * (left[0] + sum(left[j] * j * (1 - u) * u ** (j - 1) for j in range(1, k + 1))) / A
-    spare = M * (1 - u) - 1 - S
-    rate = max(rate, (S - max(spare, 0)) / A)
-    D0 = shard_lost.found_s() + link.load_s() + (PULL_S if spare < S / 2 else 0) - token_s / 2
-    x = rate * replay.mean_step_s() * n
-    slow = math.exp(min(50, rate * D0)) * (math.expm1(min(x, 600)) / x if x > 1e-9 else 1)
+    # of a shard of j nodes, each there v of the time: how many of its last ones go, in A
+    last = lambda j, v: j * v * (1 - v) ** (j - 1)  # noqa: E731
+    emptied = S * (left[0] + sum(left[j] * last(j, 1 - u) for j in range(1, k + 1))) / A
+    spare = max(0.0, M * (1 - u) - 1 - S)
+    to_spare = [0.0, 0.0] + [left[j] * (j * (1 - u) - 1 + u**j) for j in range(2, k + 1)]
+    again = sum(w * last(j - 1, 1 - u) / (1 + last(j - 1, 1 - u)) for j, w in enumerate(to_spare) if w)
+    again /= sum(to_spare) or 1
+    rate = emptied
+    for _ in range(50):  # (those away from home, and who is there with them, are spared at no loss to a home)
+        rate = emptied / (1 - again * (1 - min(1, 2 * rate * A / spare if spare else 1)))
+    rate = max(rate, (S - spare) / A)
+    t, t_r, R = among(k, X, A, B, token_s), replay.mean_step_s(), link.load_s()
+    D0 = shard_lost.found_s() + R + (PULL_S if spare < S / 2 else 0) - t / 2
+    slow, parts = 0.0, 64
+    for i in range(parts):
+        p = (i + 0.5) / parts * n
+        again_s = (snapshot / 2 + SNAPSHOT_S / t_r if snapshot and p > snapshot else p) * t_r
+        T = (R + again_s) / (1 - t_r / t)
+        v = (1 - u) * math.exp(-T / A)
+        replaying = S * sum(left[j] * max(0.0, last(j, v) - last(j, 1 - u)) for j in range(1, k + 1)) / A
+        slow += math.exp(min(50, rate * (D0 + again_s) + replaying * T / 2)) / parts
     if snapshot:
-        slow = math.exp(min(50, rate * (D0 + snapshot / 2 * replay.mean_step_s())))
-    return u, enough, rate, D0, enough / slow
+        t += SNAPSHOT_S / snapshot
+    return u, enough, rate, D0, enough * token_s / t / slow
 
 
 # ---- drawn, one leaving after another
 
 
 class World:
-    """a layout and its times, seconds: `token` with nobody gone, R a shard's weights read, step one replayed; F, T
-    and C as in link"""
+    """a layout and its times, seconds: `token` with no shard behind, R a shard's weights read, step one replayed,
+    pull(m, j) a shard pulled of m nodes by j at once; F, T and C as in link"""
 
-    def __init__(s, S, k, spares, token, R, step, pull, F=4.0, T=1.0, C=0.25, c=facts.STORE):
-        s.S, s.N, s.token, s.R, s.step, s.pull, s.F, s.T, s.C = S, S * k + spares, token, R, step, pull, F, T, C
-        cut = survival.block_starts(S, c)
+    def __init__(s, G, P, N, token, R, step, pull, F=4.0, T=1.0, C=0.25, c=facts.STORE):
+        s.G, s.P, s.S, s.N, s.token, s.R, s.step, s.pull, s.F, s.T, s.C = G, P, G * P, N, token, R, step, pull, F, T, C
+        cut = survival.block_starts(s.S, c)
         s.block = [b for b in range(len(cut) - 1) for _ in range(cut[b], cut[b + 1])]
 
 
 def target(k, token=token_time.MEASURED_DEFAULT_S):
-    s = link.settings()
+    """token: among the nodes that come and go (among)"""
+    s, (G, P, S) = link.settings(), facts.layout()
     F, T = s["failure_timeout_ms"] / 1e3, s["poll_ms"] / 1e3
-    return World(facts.layout()[2], k, 1, token, link.load_s(), replay.mean_step_s(), link.pull_s, F, T, link.meet_s())
     return World(G, P, S * k, token, link.load_s(), replay.mean_step_s(), link.pull_s, F, T, link.meet_s())
 
 
@@ -106,36 +155,50 @@ def schedule(nodes, A, B, horizon, rng, start=0.0, steady=False):
     return sorted(out)
 
 
-class Run:
-    """one request of `tokens` tokens from `begin` on, over the nodes there; .end (None: not by the horizon)"""
+def mixed(x, q):
+    """the hash of a node and a shard by which who goes is settled (protocol/evidence/vacancies.cpp)"""
+    m = (1 << 64) - 1
+    h = ((x << 32 | q) + 0x9E3779B97F4A7C15) & m
+    h = (h ^ h >> 30) * 0xBF58476D1CE4E5B9 & m
+    h = (h ^ h >> 27) * 0x94D049BB133111EB & m
+    return h ^ h >> 31
 
-    def __init__(s, w, nodes, leavings, tokens, rng, horizon, begin=0.0):
-        s.w, s.rng, s.tokens, s.horizon = w, rng, tokens, horizon
+
+class Run:
+    """one request of `tokens` steps, `made` of them made by `begin`, over the nodes there; .end (None: not by the
+    horizon). A shard is behind while no node on it has replayed as far as the request is: the request goes as far as
+    that shard's stage, and, past it, to the step's end: its token waits for the shard's rows of the head, which want
+    its weights alone.
+    snapshot: a node that comes replays from the last multiple of so many steps"""
+
+    def __init__(s, w, nodes, leavings, tokens, rng, horizon, begin=0.0, made=0, snapshot=0):
+        s.w, s.rng, s.tokens, s.horizon, s.snapshot = w, rng, tokens, horizon, snapshot
         s.up = set(nodes)
         s.on = [set() for _ in range(w.S)]
-        # a node's shard; whether its KV cache is where the request is; when its weights are in
-        s.at, s.live, s.weights = {}, {}, {}
+        # a node's shard; whether its KV cache is where the request is; when its weights are in; the step replayed from
+        s.at, s.live, s.weights, s.of = {}, {}, {}, {}
         s.version = dict.fromkeys(nodes, 0)
         s.extra = {n: set() for n in nodes}  # shards pulled: in the storage from then on
         s.waits = {}  # a node on a shard no node there stores
-        s.short = set()  # shards known empty that there was no node to spare for
+        s.vacant = set()  # shards known to have no node
         s.pulling = []  # (block, until)
-        s.q, s.seq, s.now, s.step, s.end = [], 0, begin, 0.0, None
+        s.q, s.seq, s.now, s.step, s.end = [], 0, 0.0, float(made), None
+        s.begin_at = begin
         s.emptied = s.stops = s.pulls = 0
-        s.pull_s = 0.0
-        s.stopped = s.longest = 0.0
-        s.since = None
+        s.stopped = s.longest = s.pull_s = 0.0
+        s.since = None  # it stands still since
+        s.behind = set()  # the shards that are
         for n in nodes:
             s.place(n, n % w.S, True)
         for x in range(w.S):  # what the destruction emptied, filled before the request
             if not s.on[x]:
-                n = s.pick(x)
+                n = s.matched({x}).get(x)
                 if n is None:
                     raise ValueError("no node to spare")
                 s.leave(n)
                 s.extra[n].add(x)
                 s.place(n, x, True)
-        s.dead = set()
+        s.behind.clear()
         for t, n, back in leavings:
             s.push(t, s.off, n)
             s.push(back, s.back, n)
@@ -147,36 +210,59 @@ class Run:
                 break
             if s.end is None:
                 f(*a)
-                s.judge()
+        if s.since is not None:
+            s.goes_on()
 
     def push(s, t, f, *a):
         s.seq += 1
         heapq.heappush(s.q, (t, s.seq, f, a))
 
-    def advance(s, t):
-        if s.since is None:
-            left = (s.tokens - s.step) * s.w.token
-            if s.now + left <= t:
-                s.end = s.now + left
-                t = s.end
-            s.step += (t - s.now) / s.w.token
-        s.now = t
+    def as_far_as(s):
+        """how far the request goes with the shards there are behind, in steps"""
+        whole = math.floor(s.step + 1e-9)
+        to = s.tokens
+        for x in s.behind:
+            stage = whole + x // s.w.P / s.w.G
+            if s.step > stage + 1e-9:
+                stage = whole + 1 if any(s.weights[n] <= s.now for n in s.on[x]) else whole + 1 - 1e-6
+            to = min(to, stage)
+        return to
 
-    def judge(s):
-        """the request stops when a shard has no node with its KV cache, and goes on when each has"""
-        if s.dead and s.since is None:
-            s.since = s.now
-            s.stops += 1
-        elif not s.dead and s.since is not None:
-            s.stopped += s.now - s.since
-            s.longest = max(s.longest, s.now - s.since)
-            s.since = None
+    def advance(s, t):
+        if t <= s.begin_at:
+            s.now = t
+            return
+        s.now = max(s.now, s.begin_at)
+        while s.now < t:
+            to = s.as_far_as()
+            if to <= s.step + 1e-9:
+                if s.since is None:
+                    s.since = s.now
+                    s.stops += 1
+                s.now = t
+                return
+            if s.since is not None:
+                s.goes_on()
+            there = s.now + (to - s.step) * s.w.token
+            if there > t:
+                s.step += (t - s.now) / s.w.token
+                s.now = t
+                return
+            s.step, s.now = to, there
+            if to >= s.tokens:
+                s.end = there
+                return
+
+    def goes_on(s):
+        s.stopped += s.now - s.since
+        s.longest = max(s.longest, s.now - s.since)
+        s.since = None
 
     def look(s, x):
         if any(s.live[n] for n in s.on[x]):
-            s.dead.discard(x)
+            s.behind.discard(x)
         else:
-            s.dead.add(x)
+            s.behind.add(x)
 
     def stores(s, n, x):
         return s.w.block[n % s.w.S] == s.w.block[x] or x in s.extra[n]
@@ -185,6 +271,8 @@ class Run:
         s.on[x].add(n)
         s.at[n] = x
         s.live[n] = live
+        s.weights[n] = 0.0 if live else math.inf
+        s.vacant.discard(x)
 
     def leave(s, n):
         s.version[n] += 1
@@ -193,28 +281,46 @@ class Run:
         if x is not None:
             s.on[x].discard(n)
             s.live[n] = False
+            s.look(x)
         return x
 
-    def pick(s, x):
-        """a node that can be spared: of a shard with another whose id is lower; one that stores x first"""
-        can = sorted(n for y in s.on if len(y) > 1 for n in sorted(y)[1:])
-        return next((n for n in can if s.stores(n, x)), can[0] if can else None)
+    def spare(s):
+        """the nodes that can be spared: of a shard with another there, of a lower id"""
+        return [n for y in s.on if len(y) > 1 for n in sorted(y)[1:]]
+
+    def matched(s, vacant):
+        """by vacant shard, the node that goes: first those that store it, then those that leave a node on their shard
+        that stores that one, then by the hash"""
+
+        def order(n, x):
+            leaves = any(s.stores(m, s.at[n]) for m in s.on[s.at[n]] if m != n)
+            return (not s.stores(n, x), not leaves, mixed(n, x), n, x)
+
+        goes, gone = {}, set()
+        for *_, n, x in sorted(order(n, x) for n in s.spare() for x in vacant):
+            if n not in gone and x not in goes:
+                goes[x] = n
+                gone.add(n)
+        return goes
 
     def computes(s, n, at):
-        """n's weights in at `at`: when it has replayed what the request has done, going on or not"""
+        """n's weights in at `at`: it replays from there, the request going on or not"""
+        if s.snapshot and s.step >= s.snapshot:
+            at += SNAPSHOT_S
         s.weights[n] = at
         s.push(max(at, s.now), s.replays, n, s.version[n])
 
     def replays(s, n, version):
         if version != s.version[n] or n not in s.up:
             return
-        behind = s.step - max(0.0, s.now - s.weights[n]) / s.w.step
-        if behind <= 1:
+        if s.weights[n] >= s.now - 1e-9:
+            s.of[n] = s.step // s.snapshot * s.snapshot if s.snapshot else 0
+        rest = math.floor(s.step + 1e-9) - s.of[n] - (s.now - s.weights[n]) / s.w.step
+        if rest <= 1e-6:
             s.live[n] = True
             s.look(s.at[n])
-            return
-        rest = behind * s.w.step / (1 if s.since is not None else 1 - s.w.step / s.w.token)
-        s.push(s.now + max(rest, s.w.step), s.replays, n, version)
+        else:
+            s.push(s.now + rest * s.w.step, s.replays, n, version)
 
     def begin(s, n, x):
         s.place(n, x)
@@ -229,8 +335,8 @@ class Run:
         j = 1 + sum(p[0] == s.w.block[x] for p in s.pulling)
         done = s.now + s.w.pull(m, j)
         s.pulling.append((s.w.block[x], done))
-        s.pulls += 1
-        s.pull_s += done - s.now
+        s.pulls += s.now >= s.begin_at
+        s.pull_s += (done - s.now) * (s.now >= s.begin_at)
         s.push(done, s.pulled, n, s.version[n], x)
         s.computes(n, done + s.w.R)
 
@@ -238,66 +344,54 @@ class Run:
         if version == s.version[n]:
             s.extra[n].add(x)
 
-    def empty(s, x):
-        """x known empty by all F from now, and filled by another at its next meeting period"""
-        s.push(s.now + s.w.F + s.rng.random() * s.w.C, s.fill, x)
-
     def off(s, n):
         if n not in s.up:
             return
         s.up.discard(n)
         x = s.leave(n)
-        if x is None:
-            return
-        s.look(x)
+        if x is not None and not s.on[x]:
+            s.emptied += s.now >= s.begin_at
             s.push(s.now + s.w.F - link.last_word_s(), s.known, x)
+
+    def known(s, x):
         """x is known by all to have no node, F after the last word of its last"""
         if not s.on[x]:
-            s.emptied += 1
-            s.empty(x)
+            s.vacant.add(x)
+            s.push(s.now + s.rng.random() * s.w.C, s.fill)
+
+    def fill(s):
+        """a meeting period's: whoever is matched goes"""
+        for x, n in s.matched(s.vacant).items():
+            s.leave(n)
+            s.begin(n, x)
+            s.look(x)
 
     def back(s, n):
         s.up.add(n)
-        x = n % s.w.S
-        s.place(n, x)
+        s.place(n, n % s.w.S)
         s.computes(n, s.now + s.w.R)
+        s.look(n % s.w.S)
         for y, z in list(s.waits.items()):
             if s.stores(n, z):
                 s.leave(y)
                 s.begin(y, z)
-        for y in s.short:
-            s.push(s.now + s.rng.random() * s.w.C, s.fill, y)
-        s.short.clear()
-
-        can = [n for y in s.on if len(y) > 1 for n in sorted(y)[1:]]
-            x = s.leave(s.role)
-            s.look(x)
-    def fill(s, x):
-        if s.on[x]:
-            return
-        n = s.pick(x)
-        if n is None:
-            s.short.add(x)
-            return
-        y = s.leave(n)
-        s.look(y)
-        s.begin(n, x)
-        s.look(x)
+        if s.vacant:
+            s.push(s.now + s.rng.random() * s.w.C, s.fill)
 
 
-def drawn(k, X, A, B, token, seed, tokens=TOKENS):
-    """one draw: X of the nodes destroyed, the request begun with every shard filled; its pace against nobody gone, its
-    longest stop, shards emptied an hour, whether done"""
+def drawn(k, X, A, B, token, seed, tokens=TOKENS, snapshot=0):
+    """one draw: X of the nodes destroyed, the others coming and going WARM_S before the request; its pace against
+    nobody gone, its longest stop, shards emptied an hour, whether done"""
     rng = random.Random(seed)
-    w = target(k, token)
-    horizon = GIVEN_UP * tokens * token
+    w = target(k, among(k, X, A, B, token))
+    horizon = WARM_S + GIVEN_UP * tokens * token
     while True:
         nodes = sorted(rng.sample(range(w.N), w.N - X))
         homes = {w.block[n % w.S] for n in nodes}
         if len(nodes) > w.S and len(homes) == len(set(w.block)):
             break
-    r = Run(w, nodes, schedule(nodes, A, B, horizon, rng, steady=True), tokens, rng, horizon)
-    took = r.end if r.end is not None else horizon
+    r = Run(w, nodes, schedule(nodes, A, B, horizon, rng, steady=True), tokens, rng, horizon, WARM_S, snapshot=snapshot)
+    took = (r.end if r.end is not None else horizon) - WARM_S
     longest = max(r.longest, horizon - r.since if r.since is not None and r.end is None else 0)
     return r.step * token / took, longest, r.emptied / took * HOUR, r.end is not None, r.pull_s, r.emptied
 
@@ -320,6 +414,9 @@ MOST = [
         (168, 1),
     )
 ]
+# ... those of which the pace with a snapshot is told
+SNAPSHOTS = [(2, 0, 2, 1 / 12), (2, 0, 24, 1), (5, 800, 5, 1 / 2), (5, 800, 24, 1)]
+SNAPSHOTS += [(5, 1200, 10, 1 / 2), (5, 1200, 24, 1), (5, 1200, 168, 1)]
 CORE = [
     (k, x, a, b)
     for k, x in ((2, 0), (3, 0), (5, 0), (5, 800), (5, 1200))
@@ -384,11 +481,14 @@ def main():
                 lo, hi = (mid, hi) if closed(5, X, mid * HOUR, 5 * MINUTE, t)[4] < want else (lo, mid)
             out.append(f"{hi:.2f}")
         facts.say(f"pace_half_tenth_hundredth_{S * 5 - X}_h", ",".join(out), "the mean time up, off 5 minutes")
-    for k, X, up in ((5, S * 15 // 4, 10), (5, S * 15 // 4, 24), (5, S * 5 // 2, 5)):
-        now, cut = (closed(k, X, up * HOUR, (HOUR if up == 24 else HOUR / 2), t, snapshot=e)[4] for e in (0, 128))
-        key = f"snapshot_128_{S * k + 1 - X}_left_up{up}h"
-        facts.say(key, f"{now:.2f},{cut:.2f}", "the pace as it is; with a snapshot every 128 steps")
+    for k, X, up, off in SNAPSHOTS:
+        for n in (512, TOKENS):
+            now, cut = (closed(k, X, up * HOUR, off * HOUR, t, n, e)[4] for e in (0, 128))
             key = f"snapshot_128_{S * k - X}{'_left' if X else ''}_up{up}h_off{off * 60:.0f}m_n{n}"
+            facts.say(key, f"{now:.2f},{cut:.2f}", f"the pace over {n} tokens; with a snapshot every 128 steps")
+    # (replayed of the log, half the request on average, a shard emptied so often makes it a tenth slower)
+    often = 0.1 / (replay.mean_step_s() * TOKENS / 2) * HOUR
+    facts.say("snapshot_worth_a_tenth_emptied", f"{often:.1f}", f"shards emptied an hour, {TOKENS} tokens")
     tables()
 
 
