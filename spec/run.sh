@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run TLC on one configuration: [TLC_CPUS=<list>] spec/run.sh <layer>/<model>/<worlds|broken>/<name>[.cfg] [more TLC
 # options] (the path from this directory). Run it inside the oldnet container, e.g.
-#   docker exec -w $PWD oldnet spec/run.sh 2-decisions/integrated/worlds/g2n3
+#   docker exec -w $PWD oldnet spec/run.sh 2-decisions/keep/worlds/g2n4-quiet
 # A world is checked on the model (<model>/<Model>.tla); a broken one on the model's broken variants
 # (<model>/broken/<Model>Broken.tla, which extends the model), one of which the configuration swaps in.
 # TLC runs at low priority, pinned to the CPUs in TLC_CPUS (a taskset list), with one worker per CPU. The

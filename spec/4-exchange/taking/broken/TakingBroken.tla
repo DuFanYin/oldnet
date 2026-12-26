@@ -13,10 +13,8 @@ CandidatesOfMakers == (HOME \cap MAKERS) \cup told
 \* a node answers by its record, which tells what the node made, not what it took of another: one that holds the
 \* value without having made it says it lacks it, and gives nothing
 AnswerByRecord(x) == IF holds[x] /\ x \in MAKERS THEN "holds" ELSE "lacks"
-\* the coordinator tells the asker of no node off the layout: one that holds the value there is never asked
+\* the asker's roster says nothing of the nodes off the layout: one that holds the value there is never asked
 TellNone == FALSE /\ Tell
-\* a cut path stays cut: the coordinator hears a node the asker cannot reach, and goes on counting what it holds
-HealNever(x) == FALSE /\ Heal(x)
 \* the asker stays with the node that said it holds the value, whether it answers or not
 GiversThoughQuiet == {x \in Candidates : view[x] = "holds"}
 \* the asker stays with the node that said it holds the value while it answers, whether it gives anything or not
@@ -24,8 +22,6 @@ GiversThoughStill == {x \in Candidates : view[x] = "holds" /\ ~quiet[x]}
 \* a candidate that does not answer is passed over for good: no bound on the turns, and nothing counted
 TurnNextForGood(C, from, x, q, s) == \A b \in TurnPassed(C, from, x) : q[b]
 TurnCountedNot(C, from, x, s) == s
-\* the coordinator never takes a node that stopped as absent, and goes on counting what it held
-TakenAbsentNever(x) == FALSE /\ TakenAbsent(x)
 \* a node answers two of the three: it lacks the value, or it holds it; one that holds it with something queued before
 \* it says it holds it, and nothing comes with that answer
 SentNoQueue(x) == IF holds[x] /\ (withholds[x] \/ ahead[x] > 0) THEN "stale" ELSE Answer(x)
@@ -35,7 +31,7 @@ ServeLaterFirst(x) ==
     /\ up[x] /\ ~withholds[x] /\ ahead[x] > 0
     /\ ahead' = [ahead EXCEPT ![x] = IF @ = 1 THEN Q ELSE @ - 1]
     /\ sent' = [sent EXCEPT ![x] = TRUE]
-    /\ UNCHANGED <<up, holds, withholds, path, hi, since, hiOut, coordinator, view, still, quiet, waiting, skipped, last,
+    /\ UNCHANGED <<up, holds, withholds, path, hi, since, hiOut, roster, view, still, quiet, waiting, skipped, last,
                    asks, answers, got, counts, notes>>
 \* a node that answered that it lacks the value is passed over by every turn after
 InTurnLacksForGood == {x \in Candidates : view[x] # "lacks"}

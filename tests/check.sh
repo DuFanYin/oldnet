@@ -7,6 +7,7 @@
 #             runs/check/<name>/small/, each run meeting its own verdict; with <base dir>, another quick check's
 #             small/ or sim_small.sh's out dir, each output the same as the base's, byte for byte), layers, scale,
 #             specnames and numbers. No mutants, no Python's checks, no emulator's
+#             numbers and pytests. No mutants, no Python's lint, no emulator's
 #   build     build/ made again from empty: it must build with no warning
 #   ctest     the unit tests and the simulation's scenarios
 #   sims      the simulation's 14 standard outputs (tests/sim_outputs.sh, N at once, 6 unless given), into
@@ -20,9 +21,6 @@
 #             and the simulator's files each on those below it (tests/layers.py)
 #   scale     each use of the number of nodes in the protocol listed with when it runs, none in a message's, a
 #             question's or a tick's work (tests/scale_bounds.py, tests/scale_bounds.tsv)
-#   specnames the spec's names and the code's: spec/conformance/code.tsv says where each name of Integrated.tla is in
-#             the code, each symbol it gives is defined there, the protocol writes each transition log action it
-#             gives, and a spec action's line only in the functions it gives for it (tests/spec_names.py --logs)
 #   numbers   the model's code: every module of it runs and prints each number its write-up cites as cited
 #             (tests/cited_numbers.py; a few seconds, on build/'s programs)
 #   ruff      the Python's lint
@@ -225,10 +223,6 @@ if [ $rc -eq 0 ]; then
 else
 	say scale FAIL "exit $rc ($O/scale.out)"
 fi
-
-uv run python tests/spec_names.py --logs > "$O/specnames.out" 2>&1
-rc=$?
-by_rc specnames $rc "$O/specnames.out"
 
 if [ $built -eq 1 ]; then
 	uv run python tests/cited_numbers.py > "$O/numbers.out" 2>&1

@@ -1,4 +1,4 @@
-// A node (spec/2-decisions/integrated/, spec/2-decisions/lanes/; docs/protocol.md, "A node: one loop"): one loop that reconciles. What comes in
+// A node (spec/2-decisions/): one loop that reconciles. What comes in
 // goes to one place: what it is told is joined, what a node says of itself replaces what it said before (by its
 // echo), a value is put where it is missing. Then, from its state, the node does what it can now (settle: the spec's
 // actions, in order) and asks for what it lacks. It keeps no sessions: no one is waited for by name, nothing is

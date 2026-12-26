@@ -1,4 +1,4 @@
-// What the protocol's state is made of (spec/2-decisions/integrated/, spec/2-decisions/lanes/; docs/protocol.md, "Values"): a request's name, the
+// What the protocol's state is made of (spec/2-decisions/): a request's name, the
 // names of its values, an attempt, the request, what every node is told of a lane (Told, a lattice: joined, never
 // overwritten) and what a node tells of itself (Self) and of its work in a lane (LaneRecord).
 //

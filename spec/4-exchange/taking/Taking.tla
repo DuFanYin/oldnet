@@ -1,16 +1,10 @@
 ------------------------------- MODULE Taking -------------------------------
 (***************************************************************************)
-(* How a node takes a value of another, by datagrams. Integrated has no    *)
-(* datagrams: there a step is enabled once an up node holds its input, and *)
-(* the coordinator judges a value lost by what the believed nodes hold.    *)
-(* This module checks the two things that takes for granted, for one value *)
-(* and one node that lacks it (the asker):                                 *)
-(*                                                                         *)
-(*   - a value an up node within reach goes on holding is taken;           *)
-(*   - while the coordinator believes the value held, the asker comes to   *)
-(*     have it, or the coordinator comes to believe it held no more. So a  *)
-(*     value is never both counted as held and out of the asker's reach    *)
-(*     for good, which would leave its shard waiting and never recompute.  *)
+(* How a node takes a value of another, by datagrams. The models of the    *)
+(* decisions have none: there a step is enabled once an up node holds its  *)
+(* input. This module checks what that takes for granted, for one value    *)
+(* and one node that lacks it (the asker): a value an up node within reach *)
+(* goes on holding is taken.                                               *)
 (*                                                                         *)
 (* The asker's rule is the protocol's core, with no optimization: of its   *)
 (* candidates, a node that answers and said it holds the value is asked,   *)
@@ -31,8 +25,8 @@
 (* the node's uplink sends something (the time between asks is longer      *)
 (* than a datagram's on the uplink), so between two answers of a node that *)
 (* sends, its queue went down or a piece came. Its candidates are          *)
-(* the nodes the layout names for the value and those the coordinator      *)
-(* told it hold the value off the layout (a node moved to another shard    *)
+(* the nodes the layout names for the value and those the roster has hold  *)
+(* the value off the layout (a node moved to another shard                 *)
 (* keeps what it made). The layout names the nodes of the shard that makes *)
 (* the value and of the shards that use it: a node comes to hold a value   *)
 (* by making it or by taking it for its own step. The value is of several  *)
@@ -42,10 +36,10 @@
 (* what its record says: a record may say less (what a node took of        *)
 (* another is not in it).                                                  *)
 (*                                                                         *)
-(* What a node says to the coordinator is the truth as it is said, and the *)
-(* coordinator keeps the latest (a datagram's stamp orders them), so its   *)
-(* record of a node is modelled as the node's state at some time before:   *)
-(* no datagram is modelled between them. Between the asker and a node the  *)
+(* What a node says of itself in the roster is the truth as it is said,    *)
+(* and the latest stands (a datagram's stamp orders them), so its entry is *)
+(* modelled as the node's state at some time before: no datagram is        *)
+(* modelled for it (../roster/).        Between the asker and a node the  *)
 (* asks and the answers are datagrams: a path may be cut (both ways: the   *)
 (* asker takes a node as answering by the echo of its own datagrams), and  *)
 (* on a path that is not cut a bounded number are lost.                    *)
@@ -67,7 +61,7 @@
 (* The premise is the paths': a cut heals (Fairness). It is the one place  *)
 (* that says datagrams between two nodes that are up get through in the    *)
 (* end; a world where a path stays cut is not one the protocol is said to  *)
-(* finish in (broken/cut-for-good shows what fails there).                 *)
+(* finish in.                                                              *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets, Search, Take
 
@@ -77,7 +71,7 @@ CONSTANTS
     PIECES,   \* the value's pieces
     F,        \* at most F of them stop
     CUTS,     \* at most CUTS times the path between the asker and one of them is cut
-    MIS,      \* at most MIS times the coordinator takes one that is up as absent
+    MIS,      \* at most MIS times one that is up is taken as absent
     TURNS,    \* at most TURNS times one comes to hold the value or lets it go
     LOSSES,   \* at most LOSSES datagrams are lost on a path that is not cut
     WH,       \* at most WH of them come to withhold the value: up, answering, holding it, and giving nothing
@@ -87,7 +81,7 @@ CONSTANTS
     RENEW     \* how the higher class is bounded: FALSE, at most HIGH come in all; TRUE, at most HIGH between two things
               \* of the value's class a node sends (a step's are so many), for ever; a node that withholds the value
               \* sends what it has of the higher class, for ever too
-\* (and Search's: N, the nodes that may hold the value, the asker and the coordinator not among them; SKIPS)
+\* (and Search's: N, the nodes that may hold the value, the asker not among them; SKIPS)
 
 Nodes == 0 .. N - 1
 NONE == -1
@@ -104,9 +98,9 @@ VARIABLES
     hi,       \* hi[x]: what of a higher class is queued on x's uplink (all of it before the asker's value)
     since,    \* since[x]: how many of the higher class were queued on x's uplink since it last sent of the value's class
     hiOut,    \* hiOut[x]: x's uplink sent something of the higher class since x last answered the asker
-    said,    \* said[x]: what the coordinator heard x say last: it holds the value
-    absent,   \* absent[x]: the coordinator takes x as absent
-    told,     \* the nodes off the layout that the asker was told hold the value
+    said,    \* said[x]: x's entry of the roster: it holds the value
+    absent,   \* absent[x]: x is taken as absent
+    told,     \* the nodes off the layout that hold the value, as the asker's roster has it
     view,     \* view[x]: what the asker heard x say last of the value: "none", "holds", "lacks"
     still,    \* still[x]: x said it holds the value in its last two answers, and between them gave nothing new and said
               \* no less queued before it
@@ -128,7 +122,7 @@ VARIABLES
     stops, cuts, misjudged, turns, losses, withheld, arrived
 
 world == <<up, holds, withholds, path, ahead, sent, hi, since, hiOut>>
-coordinator == <<said, absent, told>>
+roster == <<said, absent, told>>
 counts == <<stops, cuts, misjudged, turns, losses, withheld, arrived>>
 notes == <<heard, heardHi, carried, carriedHi, carriedOut, needless>>
 vars == <<up, holds, withholds, path, ahead, sent, hi, since, hiOut, said, absent, told, view, still, heard, heardHi,
@@ -155,9 +149,7 @@ Sent(x) == IF Answer(x) = "holds" /\ withholds[x] THEN "stale" ELSE Answer(x)
 Onward(x) == answers[x] = "holds" \/ (answers[x] = "queued" /\ carried[x] < heard[x])
 \* a node that would give the asker the value, asked on: up, within reach, holding it and not withholding it
 Gives(x) == up[x] /\ path[x] /\ holds[x] /\ ~withholds[x]
-\* the coordinator believes the value held
-BelievedHeld == \E x \in Nodes : said[x] /\ ~absent[x]
-\* those it would tell the asker of: off the layout, and believed to hold the value
+\* those the asker is to hear of: off the layout, and believed to hold the value
 HeldOff == {x \in Nodes \ HOME : said[x] /\ ~absent[x]}
 
 Init ==
@@ -203,13 +195,13 @@ Ask(x) ==
     /\ last' = x
     /\ waiting' = [waiting EXCEPT ![x] = TRUE]
     /\ asks' = IF up[x] /\ path[x] THEN asks \cup {x} ELSE asks
-    /\ UNCHANGED <<world, coordinator, view, still, quiet, answers, got, counts, notes>>
+    /\ UNCHANGED <<world, roster, view, still, quiet, answers, got, counts, notes>>
 
 \* an answer's time goes by with none: x is taken as not answering (it may yet: the answer is slow)
 Unanswered(x) ==
     /\ waiting[x] /\ ~quiet[x]
     /\ quiet' = [quiet EXCEPT ![x] = TRUE]
-    /\ UNCHANGED <<world, coordinator, view, still, waiting, skipped, last, asks, answers, got, counts, notes>>
+    /\ UNCHANGED <<world, roster, view, still, waiting, skipped, last, asks, answers, got, counts, notes>>
 
 \* the device's premise: the asker asks a node again for a value no sooner than the node's uplink sends something of
 \* the value's class, what is of a higher class sent first. Here: an ask comes to a node that has something queued
@@ -230,7 +222,7 @@ AskArrives(x) ==
     /\ sent' = [sent EXCEPT ![x] = ahead[x] = 0]
     /\ hiOut' = [hiOut EXCEPT ![x] = FALSE]
     /\ since' = IF Sent(x) = "holds" THEN [since EXCEPT ![x] = 0] ELSE since
-    /\ UNCHANGED <<up, holds, withholds, path, ahead, hi, coordinator, view, still, heard, heardHi, quiet, waiting,
+    /\ UNCHANGED <<up, holds, withholds, path, ahead, hi, roster, view, still, heard, heardHi, quiet, waiting,
                    skipped, last, got, needless, counts>>
 
 \* ... or is lost, one of the LOSSES
@@ -238,7 +230,7 @@ AskLost(x) ==
     /\ x \in asks /\ losses < LOSSES
     /\ asks' = asks \ {x}
     /\ losses' = losses + 1
-    /\ UNCHANGED <<world, coordinator, view, still, quiet, waiting, skipped, last, answers, got, stops, cuts, misjudged,
+    /\ UNCHANGED <<world, roster, view, still, quiet, waiting, skipped, last, answers, got, stops, cuts, misjudged,
                    turns, withheld, arrived, notes>>
 
 \* x's answer comes to the asker: what x said of the value, and a piece if it is sending it. One that says it holds
@@ -257,23 +249,23 @@ AnswerArrives(x) ==
     /\ quiet' = [quiet EXCEPT ![x] = FALSE]
     /\ waiting' = [waiting EXCEPT ![x] = FALSE]
     /\ answers' = [answers EXCEPT ![x] = "none"]
-    /\ UNCHANGED <<world, coordinator, skipped, last, asks, carried, carriedHi, carriedOut, counts>>
+    /\ UNCHANGED <<world, roster, skipped, last, asks, carried, carriedHi, carriedOut, counts>>
 
 AnswerLost(x) ==
     /\ answers[x] # "none" /\ losses < LOSSES
     /\ answers' = [answers EXCEPT ![x] = "none"]
     /\ losses' = losses + 1
-    /\ UNCHANGED <<world, coordinator, view, still, quiet, waiting, skipped, last, asks, got, stops, cuts, misjudged,
+    /\ UNCHANGED <<world, roster, view, still, quiet, waiting, skipped, last, asks, got, stops, cuts, misjudged,
                    turns, withheld, arrived, notes>>
 
-\* the coordinator hears x: what it holds now, and that it is there
+\* x's entry is as x is now: what it holds, and that it is there
 Says(x) ==
     /\ up[x] /\ (said[x] # holds[x] \/ absent[x])
     /\ said' = [said EXCEPT ![x] = holds[x]]
     /\ absent' = [absent EXCEPT ![x] = FALSE]
     /\ UNCHANGED <<world, told, view, still, quiet, waiting, skipped, last, asks, answers, got, counts, notes>>
 
-\* ... takes one that stopped as absent, once its timeout has run out
+\* one that stopped is taken as absent, once its timeout has run out
 TakenAbsent(x) ==
     /\ ~up[x] /\ ~absent[x]
     /\ absent' = [absent EXCEPT ![x] = TRUE]
@@ -287,7 +279,7 @@ Misjudged(x) ==
     /\ UNCHANGED <<world, said, told, view, still, quiet, waiting, skipped, last, asks, answers, got, stops, cuts, turns,
                    losses, withheld, arrived, notes>>
 
-\* ... and tells the asker who holds the value off the layout, as it believes
+\* the asker's roster comes to say who holds the value off the layout, as believed
 Tell ==
     /\ told # HeldOff
     /\ told' = HeldOff
@@ -300,7 +292,7 @@ Stop(x) ==
     /\ asks' = asks \ {x}
     /\ answers' = [answers EXCEPT ![x] = "none"]
     /\ stops' = stops + 1
-    /\ UNCHANGED <<holds, withholds, path, ahead, sent, hi, since, hiOut, coordinator, view, still, quiet, waiting,
+    /\ UNCHANGED <<holds, withholds, path, ahead, sent, hi, since, hiOut, roster, view, still, quiet, waiting,
                    skipped, last, got, cuts, misjudged, turns, losses, withheld, arrived, notes>>
 
 Cut(x) ==
@@ -309,13 +301,13 @@ Cut(x) ==
     /\ asks' = asks \ {x}
     /\ answers' = [answers EXCEPT ![x] = "none"]
     /\ cuts' = cuts + 1
-    /\ UNCHANGED <<up, holds, withholds, ahead, sent, hi, since, hiOut, coordinator, view, still, quiet, waiting,
+    /\ UNCHANGED <<up, holds, withholds, ahead, sent, hi, since, hiOut, roster, view, still, quiet, waiting,
                    skipped, last, got, stops, misjudged, turns, losses, withheld, arrived, notes>>
 
 Heal(x) ==
     /\ ~path[x]
     /\ path' = [path EXCEPT ![x] = TRUE]
-    /\ UNCHANGED <<up, holds, withholds, ahead, sent, hi, since, hiOut, coordinator, view, still, quiet, waiting,
+    /\ UNCHANGED <<up, holds, withholds, ahead, sent, hi, since, hiOut, roster, view, still, quiet, waiting,
                    skipped, last, asks, answers, got, counts, notes>>
 
 \* x's uplink sends something of the value's class queued before the asker's value, to another, once nothing of a
@@ -326,7 +318,7 @@ Serve(x) ==
     /\ ahead' = [ahead EXCEPT ![x] = @ - 1]
     /\ sent' = [sent EXCEPT ![x] = TRUE]
     /\ since' = [since EXCEPT ![x] = 0]
-    /\ UNCHANGED <<up, holds, withholds, path, hi, hiOut, coordinator, view, still, quiet, waiting, skipped, last, asks,
+    /\ UNCHANGED <<up, holds, withholds, path, hi, hiOut, roster, view, still, quiet, waiting, skipped, last, asks,
                    answers, got, counts, notes>>
 
 \* x's uplink sends something of a higher class (a node that withholds the value sends this all the same)
@@ -334,7 +326,7 @@ ServeHigh(x) ==
     /\ up[x] /\ hi[x] > 0
     /\ hi' = [hi EXCEPT ![x] = @ - 1]
     /\ hiOut' = [hiOut EXCEPT ![x] = TRUE]
-    /\ UNCHANGED <<up, holds, withholds, path, ahead, sent, since, coordinator, view, still, quiet, waiting, skipped,
+    /\ UNCHANGED <<up, holds, withholds, path, ahead, sent, since, roster, view, still, quiet, waiting, skipped,
                    last, asks, answers, got, counts, notes>>
 
 \* the premise that bounds the higher class: at most HIGH come in all, or (RENEW) between two things of the value's
@@ -349,7 +341,7 @@ ArriveHigh(x) ==
     /\ hi' = [hi EXCEPT ![x] = @ + 1]
     /\ since' = [since EXCEPT ![x] = IF @ < HIGH THEN @ + 1 ELSE @]
     /\ arrived' = IF RENEW \/ arrived = HIGH THEN arrived ELSE arrived + 1
-    /\ UNCHANGED <<up, holds, withholds, path, ahead, sent, hiOut, coordinator, view, still, quiet, waiting, skipped,
+    /\ UNCHANGED <<up, holds, withholds, path, ahead, sent, hiOut, roster, view, still, quiet, waiting, skipped,
                    last, asks, answers, got, stops, cuts, misjudged, turns, losses, withheld, notes>>
 
 \* x comes to hold the value (it makes it, or takes it), or lets it go (it is kept no more)
@@ -357,7 +349,7 @@ Turn(x) ==
     /\ turns < TURNS /\ up[x]
     /\ holds' = [holds EXCEPT ![x] = ~holds[x]]
     /\ turns' = turns + 1
-    /\ UNCHANGED <<up, withholds, path, ahead, sent, hi, since, hiOut, coordinator, view, still, quiet, waiting, skipped,
+    /\ UNCHANGED <<up, withholds, path, ahead, sent, hi, since, hiOut, roster, view, still, quiet, waiting, skipped,
                    last, asks, answers, got, stops, cuts, misjudged, losses, withheld, arrived, notes>>
 
 \* x, up and holding the value, comes to withhold it for good: it goes on answering, and says it holds the value (its
@@ -366,7 +358,7 @@ Withhold(x) ==
     /\ withheld < WH /\ up[x] /\ holds[x] /\ ~withholds[x]
     /\ withholds' = [withholds EXCEPT ![x] = TRUE]
     /\ withheld' = withheld + 1
-    /\ UNCHANGED <<up, holds, path, ahead, sent, hi, since, hiOut, coordinator, view, still, quiet, waiting, skipped,
+    /\ UNCHANGED <<up, holds, path, ahead, sent, hi, since, hiOut, roster, view, still, quiet, waiting, skipped,
                    last, asks, answers, got, stops, cuts, misjudged, turns, losses, arrived, notes>>
 
 \* (until the asker has the value: what happens after is nothing of this module's)
@@ -410,18 +402,11 @@ TypeOK ==
     /\ arrived \in 0 .. HIGH
 
 \* a value an up node within reach goes on holding, and gives, is taken, whatever a node that withholds it says
-\* (Integrated: an up node holds a step's input, so the step is enabled)
 Taken == TakenOf(\E x \in Nodes : Gives(x), Has)
 
 \* the asker moves no node that would give it the value to the end of the turn: one whose queue goes down, or that
 \* sends it, is asked on. Moving on from such a node is what the asks cost: the next candidates are asked, each queues
 \* the ask too, and the value may come of several at once
 NoNeedlessMove == ~needless
-
-\* while the coordinator believes the value held, the asker comes to have it or the coordinator to believe it held
-\* no more (Integrated: a shard that waits for a value no believed node holds is stalled, and one that waits for a
-\* value a believed node holds is not, so it must get it). It is not said of a world where a node withholds the value:
-\* the coordinator counts what that node's record says it holds
-Known == BelievedHeld ~> (Has \/ ~BelievedHeld)
 
 =============================================================================

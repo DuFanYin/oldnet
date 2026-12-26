@@ -15,8 +15,8 @@
 (* check). The wait by place (a node waits for those before it) only makes *)
 (* a second coordinator rarer, so it is not modelled: a node may take the  *)
 (* role over as soon as it hears no coordinator. What the protocol does    *)
-(* while two coordinators are there is Integrated's (two coordinators      *)
-(* are safe).                                                              *)
+(* while two coordinators are there is the decisions' models' (Whole, Head *)
+(* and Queue have cuts, and two coordinators in them).                     *)
 (***************************************************************************)
 EXTENDS Integers, FiniteSets
 
@@ -68,7 +68,7 @@ MisTakeOver(n) ==
     /\ UNCHANGED <<up, spare, hears, stops, cuts, spareChanges>>
 
 \* step down: a coordinator that hears a coordinator before it in the order stops; it goes back to being a node
-\* with its memory empty, so it is spare. The greatest id first (Integrated's Order)
+\* with its memory empty, so it is spare. The greatest id first
 Before(d, c) == d > c
 StepDown(c) ==
     /\ up[c] /\ role[c] = "coordinator"
