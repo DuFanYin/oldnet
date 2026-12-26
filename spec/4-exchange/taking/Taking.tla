@@ -11,52 +11,66 @@
 (* and the one asked last as long as it is such a one (a value comes of    *)
 (* one node); with none, the candidates are asked in turn, one that does   *)
 (* not answer passed over a bounded number of turns. A node that answered  *)
-(* that it lacks the value is asked again when the turn comes round to it: *)
-(* the answer holds for that turn alone. A node answers one of three: it   *)
-(* lacks the value; it holds it and so much is queued before it on its     *)
-(* uplink; it holds it and is sending it. The asker holds to no node: one  *)
-(* that says it holds the value twice running, and between the two gave    *)
-(* nothing new and said no less queued before it, is moved to the end of   *)
+(* that it lacks the value is asked again when the turn comes round to it, *)
+(* and sooner: the answer is for now alone, and once the node says in a    *)
+(* word of its own that it holds the value, it is asked at once, out of    *)
+(* turn. One that said it holds the value and gave nothing is not: it is   *)
+(* moved to the end of the turn whatever it says. A node answers one of    *)
+(* three: it lacks the value; it holds it and so much is queued before it  *)
+(* on its uplink; it holds it and is sending it. The asker holds to no     *)
+(* node: one                                                               *)
+(* that says it holds the value twice running, and between the two gave no *)
+(* piece of it and said no less queued before it, is moved to the end of   *)
 (* the turn, and the next is asked (a node may answer and say it holds the *)
 (* value, and not give it: it never sends, or what it sends never gets     *)
-(* through). And it moves on from no node that gives: one whose queue     *)
-(* goes down is stayed with. This stands on one premise of the device's,   *)
-(* which no rule here makes: the asker asks a node again no sooner than    *)
-(* the node's uplink sends something (the time between asks is longer      *)
-(* than a datagram's on the uplink), so between two answers of a node that *)
-(* sends, its queue went down or a piece came. Its candidates are          *)
-(* the nodes the layout names for the value and those the roster has hold  *)
-(* the value off the layout (a node moved to another shard                 *)
-(* keeps what it made). The layout names the nodes of the shard that makes *)
-(* the value and of the shards that use it: a node comes to hold a value   *)
-(* by making it or by taking it for its own step. The value is of several  *)
-(* pieces. An answer says whether the node holds the value, and carries a  *)
-(* piece of it if so: whoever gives a piece, it is the value's, so pieces  *)
-(* of several nodes make it up. A node answers by what it holds, not by    *)
-(* what its record says: a record may say less (what a node took of        *)
-(* another is not in it).                                                  *)
+(* through). And it moves on from no node that gives: one whose queue goes *)
+(* down is stayed with. Asking again and moving on are two things, each    *)
+(* with a time of its own. The asker asks again as often as it likes (an   *)
+(* ask makes up for a datagram lost). Two answers are compared only if     *)
+(* they were given far enough apart, and an answer too soon after the one  *)
+(* it would be compared with says nothing. This stands on one premise of   *)
+(* the device's, which no rule here makes: far enough apart is longer than *)
+(* a datagram of the value's class takes on the node's uplink, so between  *)
+(* two answers of a node that sends, its queue went down or a piece came.  *)
+(* Its candidates are the nodes the layout names for the value and those   *)
+(* the roster has hold the value off the layout (a node moved to another   *)
+(* shard keeps what it made). The layout names the nodes of the shard that *)
+(* makes the value and of the shards that use it: a node comes to hold a   *)
+(* value by making it or by taking it for its own step. The value is of    *)
+(* several pieces. An answer says whether the node holds the value, and    *)
+(* carries a piece of it if so: whoever gives a piece, it is the value's,  *)
+(* so pieces of several nodes make it up. A node answers by what it holds, *)
+(* not by what its record says: a record may say less (what a node took of *)
+(* another is not in it). A piece on its way comes to the asker whatever   *)
+(* its node says after it: what that node says later takes the place of    *)
+(* what it said, not of what it gave. The words that a node is sending and *)
+(* the piece after them are two datagrams; here the two come together, or  *)
+(* are lost together, and two answers are compared as the second is heard. *)
+(* One lost without the other, and answers compared only when the asker is *)
+(* to ask again, which is the rule, are ../reading's: where nothing is     *)
+(* lost it makes no difference.                                            *)
 (*                                                                         *)
 (* What a node says of itself in the roster is the truth as it is said,    *)
 (* and the latest stands (a datagram's stamp orders them), so its entry is *)
 (* modelled as the node's state at some time before: no datagram is        *)
-(* modelled for it (../roster/).        Between the asker and a node the  *)
-(* asks and the answers are datagrams: a path may be cut (both ways: the   *)
-(* asker takes a node as answering by the echo of its own datagrams), and  *)
-(* on a path that is not cut a bounded number are lost.                    *)
+(* modelled for it (../roster/). Between the asker and a node the asks and *)
+(* the answers are datagrams: a path may be cut (both ways: the asker      *)
+(* takes a node as answering by the echo of its own datagrams), and on a   *)
+(* path that is not cut a bounded number are lost.                         *)
 (*                                                                         *)
-(* An uplink sends by classes: what a step waits for first, a snapshot or  *)
-(* a shard's weights only when none of that waits, and within a class in   *)
-(* the order asked. So of a value of a lower class, things of a higher     *)
-(* class may come to be queued before it at any time, and what is queued  *)
-(* before it may grow; of the highest class, nothing comes before it anew. *)
-(* What a node says is queued before the value is what is queued before it *)
-(* of its own class, which only goes down; the asker moves on as above by *)
-(* that count. That stands on two premises: (a) the higher class is        *)
-(* bounded, so the lower one is sent in the end (a step's values are so    *)
-(* many, and the uplink sends a step's in less than a step's time); and    *)
-(* (b) the asker asks a node again for a value no sooner than the node's   *)
-(* uplink sends one thing of the value's class (or it is the value's       *)
-(* turn), the higher class sent first in between.                          *)
+(* An uplink sends by classes: what a step waits for first, what is asked  *)
+(* for many at once (a shard's weights, the values a log is to be filled   *)
+(* with) only when none of that waits, and within a class in the order     *)
+(* asked. So of a value of a lower class, things of a higher class may     *)
+(* come to be queued before it at any time, and what is queued before it   *)
+(* may grow; of the highest class, nothing comes before it anew. What a    *)
+(* node says is queued before the value is what is queued before it of its *)
+(* own class, which only goes down; the asker moves on as above by that    *)
+(* count. That stands on two premises: (a) the higher class is bounded, so *)
+(* the lower one is sent in the end (a step's values are so many, and the  *)
+(* uplink sends a step's in less than a step's time); and (b) of two       *)
+(* answers compared, the node's uplink sent one thing of the value's class *)
+(* in between (or it is the value's turn), the higher class sent first.    *)
 (*                                                                         *)
 (* The premise is the paths': a cut heals (Fairness). It is the one place  *)
 (* that says datagrams between two nodes that are up get through in the    *)
@@ -93,17 +107,18 @@ VARIABLES
     path,     \* path[x]: datagrams pass between the asker and x
     ahead,    \* ahead[x]: what of the value's class is queued on x's uplink before the asker's value; who asks later
               \* queues behind it
-    sent,     \* sent[x]: x's uplink sent something of the value's class since x last answered the asker, or nothing of
-              \* its class was queued before it then
+    sent,     \* sent[x]: x's uplink sent something of the value's class since the answer of x's the next is compared
+              \* with, or nothing of its class was queued before it then
     hi,       \* hi[x]: what of a higher class is queued on x's uplink (all of it before the asker's value)
     since,    \* since[x]: how many of the higher class were queued on x's uplink since it last sent of the value's class
-    hiOut,    \* hiOut[x]: x's uplink sent something of the higher class since x last answered the asker
+    hiOut,    \* hiOut[x]: x's uplink sent something of the higher class since that answer
     said,    \* said[x]: x's entry of the roster: it holds the value
     absent,   \* absent[x]: x is taken as absent
     told,     \* the nodes off the layout that hold the value, as the asker's roster has it
-    view,     \* view[x]: what the asker heard x say last of the value: "none", "holds", "lacks"
-    still,    \* still[x]: x said it holds the value in its last two answers, and between them gave nothing new and said
-              \* no less queued before it
+    view,     \* view[x]: what the asker heard x say last of the value: "none", "holds", "lacks"; "spoke": in a word of
+              \* its own, that it holds it (not asked since)
+    still,    \* still[x]: x said it holds the value in its last two answers, and between them gave no piece of it and
+              \* said no less queued before it
     heard,    \* heard[x]: how much x said was queued before the value in its last answer, of the value's class (0:
               \* none, or not said)
     heardHi,  \* heardHi[x]: ... and of the higher class
@@ -112,11 +127,13 @@ VARIABLES
     skipped,  \* skipped[x]: the turns x was passed over, running
     last,     \* the node the value was asked of last
     asks,     \* the nodes an ask is on its way to
-    answers,  \* answers[x]: x's answer on its way: "none"; "holds": it is sending, a piece with it; "queued": it
+    answers,  \* answers[x]: x's answer on its way: "none"; "holds": it is sending, a piece after it; "queued": it
               \* holds the value, so much queued before it; "lacks"; "stale": it says it is sending and nothing comes
+    piece,    \* piece[x]: a piece of x's is on its way, with that answer or with one whose place it took
     carried,  \* carried[x]: how much that answer says is queued before the value, of the value's class
     carriedHi, \* carriedHi[x]: ... and of the higher class
     carriedOut, \* carriedOut[x]: whether it says x's uplink sent something of the higher class since the answer before
+    apart,    \* apart[x]: that answer was given far enough from the one it is compared with
     got,      \* the pieces the asker has
     needless, \* a ghost: the asker once moved to the end of the turn a node that would give it the value
     stops, cuts, misjudged, turns, losses, withheld, arrived
@@ -124,20 +141,28 @@ VARIABLES
 world == <<up, holds, withholds, path, ahead, sent, hi, since, hiOut>>
 roster == <<said, absent, told>>
 counts == <<stops, cuts, misjudged, turns, losses, withheld, arrived>>
-notes == <<heard, heardHi, carried, carriedHi, carriedOut, needless>>
+notes == <<heard, heardHi, piece, carried, carriedHi, carriedOut, apart, needless>>
 vars == <<up, holds, withholds, path, ahead, sent, hi, since, hiOut, said, absent, told, view, still, heard, heardHi,
-          quiet, waiting, skipped, last, asks, answers, carried, carriedHi, carriedOut, got, needless, stops, cuts,
-          misjudged, turns, losses, withheld, arrived>>
+          quiet, waiting, skipped, last, asks, answers, piece, carried, carriedHi, carriedOut, apart, got, needless,
+          stops, cuts, misjudged, turns, losses, withheld, arrived>>
 
 \* the asker has the value
 Has == got = PIECES
 \* whom the asker may ask
 Candidates == HOME \cup told
-\* ... and those of them taken to give the value: one that answers and said it holds it, and gave something new or
+\* ... and those of them taken to give the value: one that answers and said it holds it, and gave a piece of it or
 \* said less queued before it since the answer before
 Givers == {x \in Candidates : view[x] = "holds" /\ ~quiet[x] /\ ~still[x]}
-\* rule: the candidates a turn goes through: all of them, whatever they answered before ("lacks" holds for its turn)
+\* rule: the candidates a turn goes through: all of them, whatever they answered before
 InTurn == Candidates
+\* rule: whose word of its own, that it holds the value, the asker goes by at once: one that answered that it lacks it
+\* ("lacks" is for now alone). Not one that said it holds it, which is asked on its answers, and one of which that gave
+\* nothing (still) is passed by the turn whatever it says. (Whom the asker asks first of those that said nothing yet
+\* orders the asks alone: ../pairing/)
+HeedsWord(x) == view[x] = "lacks"
+\* ... and those it asks so, before the turn: they said so, were not asked since, and answer (one asked that does not
+\* answer is passed over as by the turn: it may have stopped since it spoke)
+Spoke == {x \in Candidates : view[x] = "spoke" /\ ~quiet[x]}
 \* rule: what a node answers, by what it holds: it lacks the value; it holds it, with so much queued before it; it holds
 \* it and sends it
 Answer(x) == IF ~holds[x] THEN "lacks" ELSE IF ahead[x] > 0 \/ hi[x] > 0 THEN "queued" ELSE "holds"
@@ -146,7 +171,7 @@ Answer(x) == IF ~holds[x] THEN "lacks" ELSE IF ahead[x] > 0 \/ hi[x] > 0 THEN "q
 Sent(x) == IF Answer(x) = "holds" /\ withholds[x] THEN "stale" ELSE Answer(x)
 \* rule: x's answer, after one that said it holds the value, shows it goes on to give it: a piece comes, or it says
 \* less queued before the value of the value's class (what is of a higher class is not counted: it may grow)
-Onward(x) == answers[x] = "holds" \/ (answers[x] = "queued" /\ carried[x] < heard[x])
+Onward(x) == piece[x] \/ (answers[x] = "queued" /\ carried[x] < heard[x])
 \* a node that would give the asker the value, asked on: up, within reach, holding it and not withholding it
 Gives(x) == up[x] /\ path[x] /\ holds[x] /\ ~withholds[x]
 \* those the asker is to hear of: off the layout, and believed to hold the value
@@ -175,20 +200,25 @@ Init ==
     /\ last = NONE
     /\ asks = {}
     /\ answers = [x \in Nodes |-> "none"]
+    /\ piece = [x \in Nodes |-> FALSE]
     /\ carried = [x \in Nodes |-> 0]
     /\ carriedHi = [x \in Nodes |-> 0]
     /\ carriedOut = [x \in Nodes |-> FALSE]
+    /\ apart = [x \in Nodes |-> TRUE]
     /\ got = 0
     /\ needless = FALSE
     /\ stops = 0 /\ cuts = 0 /\ misjudged = 0 /\ turns = 0 /\ losses = 0 /\ withheld = 0 /\ arrived = 0
 
-\* the asker asks x for the value: a giver, the one asked last while it is one; with no giver the next in turn, a
-\* candidate that does not answer passed over while it has been fewer than SKIPS turns. (An ask to a node that
-\* stopped, or over a cut path, is lost at once)
+\* the asker asks x for the value: a giver, the one asked last while it is one; with no giver one that said in a word of
+\* its own that it holds the value; with none the next in turn, a candidate that does not answer passed over while it
+\* has been fewer than SKIPS turns. (An ask to a node that stopped, or over a cut path, is lost at once)
 Ask(x) ==
     /\ x \in Candidates
     /\ IF Givers # {}
        THEN /\ x \in Givers /\ (last \in Givers => x = last)
+            /\ skipped' = skipped
+       ELSE IF Spoke # {}
+       THEN /\ x \in Spoke
             /\ skipped' = skipped
        ELSE /\ x \in InTurn /\ TurnNext(InTurn, last, x, quiet, skipped)
             /\ skipped' = TurnCounted(InTurn, last, x, skipped)
@@ -203,24 +233,32 @@ Unanswered(x) ==
     /\ quiet' = [quiet EXCEPT ![x] = TRUE]
     /\ UNCHANGED <<world, roster, view, still, waiting, skipped, last, asks, answers, got, counts, notes>>
 
-\* the device's premise: the asker asks a node again for a value no sooner than the node's uplink sends something of
-\* the value's class, what is of a higher class sent first. Here: an ask comes to a node that has something queued
-\* before the value only once its uplink sent something of the value's class since it last answered, or nothing is
-\* queued before the value any more (a node that withholds the value sends nothing of it, and answers all the same).
-\* (sent[x] with nothing of the value's class queued at the last answer says nothing of the higher class)
-AsksWait(x) == (sent[x] /\ (hi[x] = 0 \/ carried[x] > 0)) \/ withholds[x] \/ ~up[x]
+\* the device's premise: two answers of a node's are far enough apart to be compared once the node's uplink sent
+\* something of the value's class between them, what is of a higher class sent first, or nothing is queued before the
+\* value any more (a node that withholds the value sends nothing of it, and time goes by all the same). It is the
+\* asker's clock, taken at its soonest: later, no more is queued before the value.
+\* (sent[x] with nothing of the value's class queued at the answer before says nothing of the higher class)
+Apart(x) == (sent[x] /\ (hi[x] = 0 \/ carried[x] > 0)) \/ withholds[x]
 
-\* the ask comes to x, which answers, saying how much is queued before the value, of its class and of a higher one. A
-\* piece that goes with the answer is of the value's class
+\* the answer the next is compared with is this one: it was compared, or there is none before it to compare it with (x
+\* said nothing to the asker yet, or that it lacks the value)
+Stands(x) == Apart(x) \/ (view[x] # "holds" /\ answers[x] \in {"none", "lacks"})
+
+\* the ask comes to x, however soon after the one before; x answers, saying how much is queued before the value, of its
+\* class and of a higher one. A piece that goes with the answer is of the value's class. (Of two answers on their way
+\* the later stands; it is as far from the one compared with as the one whose place it takes, and a piece that went with
+\* that one comes all the same)
 AskArrives(x) ==
-    /\ x \in asks /\ AsksWait(x)
+    /\ x \in asks
     /\ asks' = asks \ {x}
     /\ answers' = [answers EXCEPT ![x] = Sent(x)]
+    /\ piece' = [piece EXCEPT ![x] = @ \/ Sent(x) = "holds"]
     /\ carried' = [carried EXCEPT ![x] = ahead[x]]
     /\ carriedHi' = [carriedHi EXCEPT ![x] = hi[x]]
     /\ carriedOut' = [carriedOut EXCEPT ![x] = hiOut[x]]
-    /\ sent' = [sent EXCEPT ![x] = ahead[x] = 0]
-    /\ hiOut' = [hiOut EXCEPT ![x] = FALSE]
+    /\ apart' = [apart EXCEPT ![x] = Apart(x) \/ (answers[x] # "none" /\ apart[x])]
+    /\ sent' = [sent EXCEPT ![x] = IF Stands(x) THEN ahead[x] = 0 ELSE sent[x]]
+    /\ hiOut' = [hiOut EXCEPT ![x] = IF Stands(x) THEN FALSE ELSE hiOut[x]]
     /\ since' = IF Sent(x) = "holds" THEN [since EXCEPT ![x] = 0] ELSE since
     /\ UNCHANGED <<up, holds, withholds, path, ahead, hi, roster, view, still, heard, heardHi, quiet, waiting,
                    skipped, last, got, needless, counts>>
@@ -233,30 +271,37 @@ AskLost(x) ==
     /\ UNCHANGED <<world, roster, view, still, quiet, waiting, skipped, last, answers, got, stops, cuts, misjudged,
                    turns, withheld, arrived, notes>>
 
-\* x's answer comes to the asker: what x said of the value, and a piece if it is sending it. One that says it holds
-\* the value, said so in the answer before too, and between the two gave nothing and said no less queued before it of
-\* its class (Onward), is still: the asker moves it to the end of the turn
+\* x's answer comes to the asker: what x said of the value, and the piece on its way if there is one. One that says it
+\* holds the value, said so in the answer it is compared with too, and between the two gave nothing and said no less
+\* queued before it of its class (Onward), is still: the asker moves it to the end of the turn. One given too soon after
+\* the answer it would be compared with is not compared, and that answer stands
 AnswerArrives(x) ==
     /\ answers[x] # "none"
     /\ LET a == answers[x]
-           idle == view[x] = "holds" /\ a \in {"queued", "stale"} /\ ~Onward(x)
+           before == view[x] = "holds"
+           soon == before /\ a \in {"queued", "stale"} /\ ~apart[x]
+           idle == before /\ a \in {"queued", "stale"} /\ apart[x] /\ ~Onward(x)
        IN /\ view' = [view EXCEPT ![x] = IF a = "lacks" THEN "lacks" ELSE "holds"]
-          /\ still' = [still EXCEPT ![x] = idle]
-          /\ heard' = [heard EXCEPT ![x] = IF a = "queued" THEN carried[x] ELSE 0]
-          /\ heardHi' = [heardHi EXCEPT ![x] = IF a = "queued" THEN carriedHi[x] ELSE 0]
+          /\ still' = [still EXCEPT ![x] = IF soon THEN still[x] ELSE idle]
+          /\ heard' = [heard EXCEPT ![x] = IF soon THEN heard[x] ELSE IF a = "queued" THEN carried[x] ELSE 0]
+          /\ heardHi' = [heardHi EXCEPT ![x] = IF soon THEN heardHi[x] ELSE IF a = "queued" THEN carriedHi[x] ELSE 0]
           /\ needless' = (needless \/ (idle /\ Gives(x)))
-          /\ got' = IF a = "holds" THEN got + 1 ELSE got
+          /\ got' = IF piece[x] THEN got + 1 ELSE got
     /\ quiet' = [quiet EXCEPT ![x] = FALSE]
     /\ waiting' = [waiting EXCEPT ![x] = FALSE]
     /\ answers' = [answers EXCEPT ![x] = "none"]
+    /\ piece' = [piece EXCEPT ![x] = FALSE]
+    /\ apart' = [apart EXCEPT ![x] = TRUE]
     /\ UNCHANGED <<world, roster, skipped, last, asks, carried, carriedHi, carriedOut, counts>>
 
 AnswerLost(x) ==
     /\ answers[x] # "none" /\ losses < LOSSES
     /\ answers' = [answers EXCEPT ![x] = "none"]
+    /\ piece' = [piece EXCEPT ![x] = FALSE]
+    /\ apart' = [apart EXCEPT ![x] = TRUE]
     /\ losses' = losses + 1
     /\ UNCHANGED <<world, roster, view, still, quiet, waiting, skipped, last, asks, got, stops, cuts, misjudged,
-                   turns, withheld, arrived, notes>>
+                   turns, withheld, arrived, heard, heardHi, carried, carriedHi, carriedOut, needless>>
 
 \* x's entry is as x is now: what it holds, and that it is there
 Says(x) ==
@@ -264,6 +309,13 @@ Says(x) ==
     /\ said' = [said EXCEPT ![x] = holds[x]]
     /\ absent' = [absent EXCEPT ![x] = FALSE]
     /\ UNCHANGED <<world, told, view, still, quiet, waiting, skipped, last, asks, answers, got, counts, notes>>
+
+\* x says in a word of its own (its record) that it holds the value, and the asker hears it. Nothing makes x say so: a
+\* record may say less (what a node took of another is not in it), and the word may be lost
+Speaks(x) ==
+    /\ up[x] /\ path[x] /\ holds[x] /\ HeedsWord(x)
+    /\ view' = [view EXCEPT ![x] = "spoke"]
+    /\ UNCHANGED <<world, roster, still, quiet, waiting, skipped, last, asks, answers, got, counts, notes>>
 
 \* one that stopped is taken as absent, once its timeout has run out
 TakenAbsent(x) ==
@@ -291,18 +343,24 @@ Stop(x) ==
     /\ up' = [up EXCEPT ![x] = FALSE]
     /\ asks' = asks \ {x}
     /\ answers' = [answers EXCEPT ![x] = "none"]
+    /\ piece' = [piece EXCEPT ![x] = FALSE]
+    /\ apart' = [apart EXCEPT ![x] = TRUE]
     /\ stops' = stops + 1
     /\ UNCHANGED <<holds, withholds, path, ahead, sent, hi, since, hiOut, roster, view, still, quiet, waiting,
-                   skipped, last, got, cuts, misjudged, turns, losses, withheld, arrived, notes>>
+                   skipped, last, got, cuts, misjudged, turns, losses, withheld, arrived, heard, heardHi, carried,
+                   carriedHi, carriedOut, needless>>
 
 Cut(x) ==
     /\ cuts < CUTS /\ path[x]
     /\ path' = [path EXCEPT ![x] = FALSE]
     /\ asks' = asks \ {x}
     /\ answers' = [answers EXCEPT ![x] = "none"]
+    /\ piece' = [piece EXCEPT ![x] = FALSE]
+    /\ apart' = [apart EXCEPT ![x] = TRUE]
     /\ cuts' = cuts + 1
     /\ UNCHANGED <<up, holds, withholds, ahead, sent, hi, since, hiOut, roster, view, still, quiet, waiting,
-                   skipped, last, got, stops, misjudged, turns, losses, withheld, arrived, notes>>
+                   skipped, last, got, stops, misjudged, turns, losses, withheld, arrived, heard, heardHi, carried,
+                   carriedHi, carriedOut, needless>>
 
 Heal(x) ==
     /\ ~path[x]
@@ -365,7 +423,7 @@ Withhold(x) ==
 Next ==
     /\ ~Has
     /\ \/ \E x \in Nodes : Ask(x) \/ Unanswered(x) \/ AskArrives(x) \/ AskLost(x) \/ AnswerArrives(x) \/ AnswerLost(x)
-       \/ \E x \in Nodes : Says(x) \/ TakenAbsent(x) \/ Misjudged(x)
+       \/ \E x \in Nodes : Says(x) \/ TakenAbsent(x) \/ Misjudged(x) \/ Speaks(x)
        \/ Tell
        \/ \E x \in Nodes : Stop(x) \/ Cut(x) \/ Heal(x) \/ Turn(x) \/ Withhold(x) \/ Serve(x)
        \/ \E x \in Nodes : ServeHigh(x) \/ ArriveHigh(x)
@@ -388,7 +446,7 @@ TypeOK ==
     /\ up \in [Nodes -> BOOLEAN] /\ holds \in [Nodes -> BOOLEAN] /\ path \in [Nodes -> BOOLEAN]
     /\ withholds \in [Nodes -> BOOLEAN] /\ withheld \in 0 .. WH
     /\ said \in [Nodes -> BOOLEAN] /\ absent \in [Nodes -> BOOLEAN] /\ told \subseteq Nodes \ HOME
-    /\ view \in [Nodes -> {"none", "holds", "lacks"}] /\ still \in [Nodes -> BOOLEAN]
+    /\ view \in [Nodes -> {"none", "holds", "lacks", "spoke"}] /\ still \in [Nodes -> BOOLEAN]
     /\ quiet \in [Nodes -> BOOLEAN] /\ waiting \in [Nodes -> BOOLEAN] /\ skipped \in [Nodes -> 0 .. SKIPS]
     /\ last \in Nodes \cup {NONE}
     /\ asks \subseteq {x \in Nodes : up[x] /\ path[x]}
@@ -400,6 +458,9 @@ TypeOK ==
     /\ hi \in [Nodes -> 0 .. HIGH] /\ since \in [Nodes -> 0 .. HIGH] /\ hiOut \in [Nodes -> BOOLEAN]
     /\ heardHi \in [Nodes -> 0 .. HIGH] /\ carriedHi \in [Nodes -> 0 .. HIGH] /\ carriedOut \in [Nodes -> BOOLEAN]
     /\ arrived \in 0 .. HIGH
+    /\ apart \in [Nodes -> BOOLEAN] /\ \A x \in Nodes : answers[x] = "none" => apart[x]
+    /\ piece \in [Nodes -> BOOLEAN] /\ \A x \in Nodes : /\ answers[x] = "holds" => piece[x]
+                                                       /\ piece[x] => answers[x] # "none" /\ apart[x]
 
 \* a value an up node within reach goes on holding, and gives, is taken, whatever a node that withholds it says
 Taken == TakenOf(\E x \in Nodes : Gives(x), Has)

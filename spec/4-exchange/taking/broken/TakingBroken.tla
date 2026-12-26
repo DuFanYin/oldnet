@@ -1,6 +1,6 @@
 ---------------------------- MODULE TakingBroken ----------------------------
 (***************************************************************************)
-(* Taking's broken variants: a configuration of this directory swaps one in *)
+(* Taking's broken variants: a configuration of this directory swaps one in*)
 (* ("Op <- Other"). Each must fail the property its configuration names.   *)
 (***************************************************************************)
 EXTENDS Taking
@@ -33,26 +33,30 @@ ServeLaterFirst(x) ==
     /\ sent' = [sent EXCEPT ![x] = TRUE]
     /\ UNCHANGED <<up, holds, withholds, path, hi, since, hiOut, roster, view, still, quiet, waiting, skipped, last,
                    asks, answers, got, counts, notes>>
-\* a node that answered that it lacks the value is passed over by every turn after
+\* a node that answered that it lacks the value is passed over by every turn after: it is asked again only once it says
+\* in a word of its own that it holds the value
 InTurnLacksForGood == {x \in Candidates : view[x] # "lacks"}
-\* (the device's premise, not a rule) the asker asks a node again sooner than the node's uplink sends anything
-AsksWaitNot(x) == TRUE
+\* the asker goes by the word of its own of a node that said it holds the value and gave nothing too, and asks it at once
+HeedsWordStill(x) == view[x] = "lacks" \/ (view[x] = "holds" /\ still[x])
+\* the asker compares any two answers, however soon one is after the other: the time between two asks is the time
+\* between two answers compared too, and that is shorter than a datagram's on the node's uplink
+ApartAtOnce(x) == TRUE
 \* the count that keeps a node asked on is all that is queued before the value, of every class: of a value of a lower
 \* class, what comes of a higher class may make up for what the uplink sent, and a node that sends is moved on from
 OnwardEveryClass(x) ==
-    answers[x] = "holds" \/ (answers[x] = "queued" /\ carried[x] + carriedHi[x] < heard[x] + heardHi[x])
+    piece[x] \/ (answers[x] = "queued" /\ carried[x] + carriedHi[x] < heard[x] + heardHi[x])
 \* the asker moves on only from a node that holds a value of the highest class: of a lower one (HIGH > 0) it stays
 \* with a node that says it holds it, whether it gives anything or not
 \* (A variant swapped in for an operator is written out, not in terms of the operator: that one is the variant then)
 OnwardFirstClassOnly(x) ==
-    HIGH > 0 \/ answers[x] = "holds" \/ (answers[x] = "queued" /\ carried[x] < heard[x])
+    HIGH > 0 \/ piece[x] \/ (answers[x] = "queued" /\ carried[x] < heard[x])
 \* the asker stays with a node whose uplink sent anything since its answer before, of any class: what a node that
 \* withholds the value sends of a higher class keeps it asked on
-OnwardBySends(x) == answers[x] = "holds" \/ (answers[x] = "queued" /\ carried[x] < heard[x]) \/ carriedOut[x]
-\* ... and the premise that goes with it: the asker asks a node again no sooner than its uplink sends anything, of
-\* any class. (With the rule of the model, not a rule but its premise broken: of a value of a lower class, the
-\* asker asks again while the uplink sends only of a higher class)
-AsksWaitAnyClass(x) == (sent[x] /\ (hi[x] = 0 \/ carried[x] > 0)) \/ hiOut[x] \/ withholds[x] \/ ~up[x]
+OnwardBySends(x) == piece[x] \/ (answers[x] = "queued" /\ carried[x] < heard[x]) \/ carriedOut[x]
+\* ... and the premise that goes with it: two answers are far enough apart once the uplink sent anything between them,
+\* of any class. (With the rule of the model, not a rule but its premise broken: of a value of a lower class, the
+\* asker compares two answers between which the uplink sent only of a higher class)
+ApartAnyClass(x) == (sent[x] /\ (hi[x] = 0 \/ carried[x] > 0)) \/ hiOut[x] \/ withholds[x]
 \* (the premise, not a rule) the higher class has no bound: it may come before the value for ever
 HighBoundNot(x) == TRUE
 =============================================================================

@@ -1,8 +1,8 @@
 ------------------------------- MODULE Search -------------------------------
 (***************************************************************************)
 (* The search in turn: how a value that no node is known to hold is asked  *)
-(* of its candidates, one after another. Written here once; Taking, Turns  *)
-(* and Awaiting take it from here.                                         *)
+(* of its candidates, one after another. Written here once; Taking,        *)
+(* Reading, Turns and Awaiting take it from here.                          *)
 (*                                                                         *)
 (* A turn is a value's: it goes on from the node that value was asked of   *)
 (* last. A candidate that does not answer is passed over, but for fewer    *)

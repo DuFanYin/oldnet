@@ -8,14 +8,15 @@ A node that is the k-th of the nodes now on its shard asks first the (k mod m)-t
 
 ## The model
 
-Two shards, the asking one and the asked one, of `K` nodes each by the layout (`0 .. K - 1` and `K .. 2K - 1`), and `SPARES` nodes of no shard (`2K ..`), any of which may be sent to either. One state is one placement: which nodes are now on each shard (some of the layout's gone, some spares sent; neither shard empty), and each asker's partner by the rule (`Pairings`, an operator a broken variant swaps out). Nothing changes after; there is no time and there are no datagrams. The askers' rosters are taken to agree: where they do not, the pairings differ, which costs time and nothing else, and that is not modelled.
+`ASKING` shards that ask and one that is asked, of `K` nodes each by the layout, and `SPARES` nodes of no shard, any of which may be sent to any. One state is one placement: which nodes are now on each shard (some of the layout's gone, some spares sent; no shard empty), and each asker's partner by the rule (`Pairings`, an operator a broken variant swaps out). Nothing changes after; there is no time and there are no datagrams. The askers' rosters are taken to agree: where they do not, the pairings differ, which costs time and nothing else, and that is not modelled.
 
 ## Properties
 
 | property | what it says |
 |---|---|
 | `TypeOK` | every asker's partner is on the asked shard |
-| `Balanced` | no node of the asked shard is the partner of more askers than its share: the askers over the nodes asked, rounded up |
+| `Balanced` | no node of the asked shard is the partner of more nodes of an asking shard than its share: the askers over the nodes asked, rounded up |
+| `Shared` | the same of all the asking shards together. **It does not hold**, and is there to say so |
 
 ## Results
 
@@ -23,8 +24,19 @@ TLC, every placement (the initial states).
 
 | configuration | what it is | result | distinct states |
 |---|---|---|---:|
-| `worlds/k3s2` | two shards of 3 nodes each by the layout, 2 spares | `TypeOK`, `Balanced` hold | 513 |
+| `worlds/k3s2` | one shard that asks another, of 3 nodes each by the layout, 2 spares | `TypeOK`, `Balanced` hold | 513 |
+| `worlds/k3a3` | three shards that ask a fourth, of 3 nodes each by the layout, 1 spare | `TypeOK`, `Balanced` hold | 13,377 |
+| `worlds/k3a3-hole` | the same, asked for `Shared` | `Shared` violated: three shards of one node each ask a shard of more, and all three ask its first | |
 | `broken/by-layout` | `Pairings <- PairingsByLayout`: the partner by the layout alone, any node there where the layout's is gone or the asker is a spare | `Balanced` violated by a placement: nodes 0 and 1 ask, 3 and 5 are asked (4 is gone); 0 asks 3, its partner by the layout, and 1, whose partner 4 is gone, picks 3 too; 5 is asked by none | |
+
+## What the rule does not share out
+
+A value that several shards ask one for (its part of an all-reduce, its part of a handoff) is asked first of that shard's first node by the first node of each. While every shard has as many nodes, each asked node has one asker a shard. Where the asking shards are down to one node each and the asked one is not, its first node is asked by all of them and the others by none.
+
+That costs time alone: the partner is no more than the first one asked, and whoever is asked gives. How much:
+
+- **within a stage, nothing.** Every shard there asks every other. The node that is alone on its shard is asked by every node of the other shards, whatever the pairing, and no node anywhere can be asked by more: the step waits for that one.
+- **from one stage to the next**, when the shards of the next are down to one node each and those of this one are not: the first node of a shard sends its part of the handoff once for every shard of the next stage, where shared out it would be once for every shard over the nodes there are. With 16 shards that ask one of 5 nodes, 16 times and not 4.
 
 ## Running
 
