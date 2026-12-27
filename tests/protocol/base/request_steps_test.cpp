@@ -7,63 +7,76 @@
 
 using namespace protocol;
 
-static std::vector<int> lengths(const RequestSteps &d)
+static std::vector<int> prompt_step_lengths(const RequestSteps &steps)
 {
-	std::vector<int> v;
-	for (int i = 0; i < d.M(); i++)
-		v.push_back(d.T(i));
-	return v;
+	std::vector<int> lengths;
+	for (int step = 0; step < steps.prompt_step_count(); step++)
+		lengths.push_back(steps.token_count(step));
+	return lengths;
 }
 
-TEST(request_steps)
+// The steps depend only on the prompt's length and the chunk length, so a node that replays its log repeats them. The
+// lengths are pinned here so that a change is noticed. The prompt is cut into ubatches of 512 tokens, as the reference
+// computes them, and each ubatch into chunks. A chunk has a single token only if its ubatch does: the KV cache depends
+// on which tokens are computed together.
+TEST(request_steps_cut_a_prompt_into_chunks)
 {
-	CHECK(lengths(RequestSteps(20, 64, 1)) == (std::vector<int>{ 20 }));
-	CHECK(lengths(RequestSteps(64, 64, 1)) == (std::vector<int>{ 64 }));
-	CHECK(lengths(RequestSteps(65, 64, 1)) == (std::vector<int>{ 63, 2 }));	// never one token alone
-	CHECK(lengths(RequestSteps(129, 64, 1)) == (std::vector<int>{ 64, 63, 2 }));
-	CHECK(lengths(RequestSteps(1, 64, 1)) == (std::vector<int>{ 1 }));		// unless the prompt is one
-	CHECK(lengths(RequestSteps(3, 2, 1)) == (std::vector<int>{ 3 }));
-	// ubatches of 512 first, as one node would cut it: the 513th token is a ubatch of its own
-	const RequestSteps d(513, 64, 5);
-	CHECK(d.M() == 9 && d.T(7) == 64 && d.T(8) == 1 && d.pos(8) == 512);
-	// the generated tokens: one step each, after the prompt's
-	CHECK(d.T(9) == 1 && d.pos(9) == 513 && d.pos(12) == 516);
-	CHECK(!d.final(7) && d.final(8) && d.final(9));
-	// every step, the prompt's and those of the tokens it generates but the last; the KV cache's positions after each;
-	// a request fits a KV cache of its prompt and the tokens it generates but the last
-	CHECK(d.L() == 9 + 5 - 1 && d.end(7) == 512 && d.end(8) == 513 && d.end(12) == 517);
-	CHECK(fits(7, 8, 32, 38) && !fits(7, 8, 32, 37));
-	CHECK(!fits(0, 8, 32, 64) && !fits(7, 0, 32, 64) && !fits(7, 8, 0, 64) && fits(1, 1, 1, 1));	// no prompt, no chunk, no token
-	// every prompt, every chunk length: the steps cover the prompt in order, none is longer than
-	// the chunk length (3 when it is 2), and a token is alone only where a piece of 512 leaves it
-	for (int L : { 2, 3, 8, 64 })
-		for (int m = 1; m <= 1100; m++) {
-			const RequestSteps v(m, L, 1);
-			int at = 0;
-			for (int i = 0; i < v.M(); i++) {
-				CHECK(v.pos(i) == at && v.T(i) >= 1 && v.T(i) <= std::max(L, 3));
-				CHECK(v.T(i) > 1 || (at % 512 == 0 && m - at == 1));
-				CHECK(at / 512 == (at + v.T(i) - 1) / 512);	// within one piece
-				at += v.T(i);
+	CHECK(prompt_step_lengths(RequestSteps(20, 64, 1)) == (std::vector<int>{ 20 }));
+	CHECK(prompt_step_lengths(RequestSteps(64, 64, 1)) == (std::vector<int>{ 64 }));
+	CHECK(prompt_step_lengths(RequestSteps(65, 64, 1)) == (std::vector<int>{ 63, 2 }));  // never a single token
+	CHECK(prompt_step_lengths(RequestSteps(129, 64, 1)) == (std::vector<int>{ 64, 63, 2 }));
+	CHECK(prompt_step_lengths(RequestSteps(1, 64, 1)) == (std::vector<int>{ 1 }));  // unless the prompt is one
+	CHECK(prompt_step_lengths(RequestSteps(3, 2, 1)) == (std::vector<int>{ 3 }));
+	std::vector<int> lengths(10, 64);
+	lengths.push_back(60);
+	CHECK(prompt_step_lengths(RequestSteps(700, 64, 1)) == lengths);
+
+	// the 513th token is an ubatch of its own
+	CHECK(prompt_step_lengths(RequestSteps(513, 600, 1)) == (std::vector<int>{ 512, 1 }));
+	lengths.assign(8, 64);
+	lengths.push_back(1);
+	CHECK(prompt_step_lengths(RequestSteps(513, 64, 1)) == lengths);
+}
+
+// For every prompt and chunk length: the steps cover the prompt in order, none is longer than the chunk length (3 when
+// it is 2), and a step has a single token only if its ubatch does.
+TEST(request_steps_cover_every_prompt_in_order)
+{
+	for (int chunk_length : { 2, 3, 8, 64 })
+		for (int prompt = 1; prompt <= 1100; prompt++) {
+			const RequestSteps steps(prompt, chunk_length, 1);
+			int position = 0;
+			for (int step = 0; step < steps.prompt_step_count(); step++) {
+				CHECK(steps.first_position(step) == position);
+				CHECK(steps.token_count(step) >= 1 &&
+					steps.token_count(step) <= std::max(chunk_length, 3));
+				CHECK(steps.token_count(step) > 1 || (position % 512 == 0 && prompt - position == 1));
+				CHECK(position / 512 ==
+					(position + steps.token_count(step) - 1) / 512);  // within one ubatch
+				position += steps.token_count(step);
 			}
-			CHECK(at == m);
+			CHECK(position == prompt);
 		}
-	// the steps are a function of the prompt's length and the chunk length alone: a node that
-	// replays its log repeats them. Pinned, so that a change of them is seen: pieces of 512 tokens, as
-	// the reference computes them, each cut in chunks; a chunk of one token only where the
-	// pieces leave one (the KV cache depends on which tokens are computed alone)
-	auto lengths = [](const RequestSteps &d) {
-		std::vector<int> v;
-		for (int i = 0; i < d.M(); i++)
-			v.push_back(d.T(i));
-		return v;
-	};
-	std::vector<int> want(10, 64);
-	want.push_back(60);
-	CHECK(lengths(RequestSteps(700, 64, 1)) == want);
-	CHECK(lengths(RequestSteps(129, 64, 1)) == (std::vector<int>{ 64, 63, 2 }));
-	CHECK(lengths(RequestSteps(513, 600, 1)) == (std::vector<int>{ 512, 1 }));
-	want.assign(8, 64);
-	want.push_back(1);
-	CHECK(lengths(RequestSteps(513, 64, 1)) == want);
+}
+
+// Every generated token but the last is one step, after the prompt's. Also the KV cache positions filled after each
+// step.
+TEST(request_steps_give_each_generated_token_a_step)
+{
+	const RequestSteps steps(513, 64, 5);
+	CHECK(steps.prompt_step_count() == 9 && steps.step_count() == 9 + 5 - 1);
+	CHECK(steps.token_count(7) == 64 && steps.token_count(8) == 1 && steps.token_count(9) == 1);
+	CHECK(steps.first_position(8) == 512 && steps.first_position(9) == 513 && steps.first_position(12) == 516);
+	CHECK(!steps.yields_token(7) && steps.yields_token(8) && steps.yields_token(9));
+	CHECK(steps.end_position(7) == 512 && steps.end_position(8) == 513 && steps.end_position(12) == 517);
+}
+
+// A request fits if the KV cache has positions for its prompt and every generated token but the last.
+TEST(request_steps_a_request_must_fit_the_kv_cache)
+{
+	CHECK(request_fits(7, 8, 32, 38) && !request_fits(7, 8, 32, 37));
+	CHECK(!request_fits(0, 8, 32, 64));  // no prompt
+	CHECK(!request_fits(7, 0, 32, 64));  // no chunk
+	CHECK(!request_fits(7, 8, 0, 64));   // no token
+	CHECK(request_fits(1, 1, 1, 1));
 }

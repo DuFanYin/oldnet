@@ -1,0 +1,129 @@
+// A node of a small two-stage layout that asks for what it lacks. For tests of whom it asks, when, and for what.
+#pragma once
+#include <cstdint>
+#include <optional>
+#include <set>
+#include <utility>
+#include <vector>
+
+#include "protocol/exchange/fetcher.h"
+#include "protocol/membership/membership.h"
+#include "protocol/optimize/kept_asks.h"
+#include "protocol/serving/on_demand_values.h"
+#include "tests/protocol/exchange/peers_fixture.h"
+#include "tests/protocol/serving/lane_fixture.h"
+
+namespace fetcher_fixture {
+
+using namespace protocol;
+
+// The node with its lane, its storage, what it knows of the others, and its fetching side with kept asks on. The test
+// moves `now`. What another node says arrives at once.
+struct OneFetcher : lane_fixture::OneLane {
+	const Timing &timing = env.timing;
+	const uint64_t retry_interval = timing.retry_interval(env.config.link);
+	std::vector<int32_t> changed_nodes;
+	Membership membership;
+	OnDemandValues on_demand_values;
+	Fetcher fetcher;
+	KeptAskFetcher kept_ask_fetcher;
+	uint64_t now = s_to_ns(1);
+	explicit OneFetcher(int id = 1, const Layout &block_layout = make_block_layout(2, 1, 8, 1))
+		: OneFetcher(id, block_layout, make_group_config(block_layout))
+	{
+	}
+	OneFetcher(int id, const Layout &block_layout, const GroupConfig &group_config)
+		: OneLane(id, group_config, block_layout),
+		  membership(env, changed_nodes),
+		  on_demand_values(lane, hosted_shard, compute, store),
+		  fetcher(env, verify, membership.peer_records, membership.placement, hosted_shard, store, headers,
+			  lane, changes),
+		  kept_ask_fetcher(env, membership.peer_records, lane, hosted_shard, headers, fetcher)
+	{
+		fetcher.attach(&kept_ask_fetcher);
+	}
+	// The lane computes `request` from its start: the request itself is here and the shard's weights are loaded.
+	void start_run()
+	{
+		load_weights();
+		switch_request(request);
+	}
+	// The lane computes this request, in place of the one before if there is one.
+	void switch_request(const RequestId &request)
+	{
+		begin_request(request);
+		store_request(request);
+		fetcher.on_run_changed(&on_demand_values);
+		advance();
+	}
+	// The lane does all it can now.
+	void advance()
+	{
+		while (lane.advance()) {
+		}
+	}
+	// The node says how far it is in the lane's request: its KV cache is after step `kv_cache_step`, and its log is
+	// complete through `log_step`. It has just heard this node. alive_node: it has also just heard that node (-1:
+	// none).
+	void receive_record(
+		int32_t node, int32_t kv_cache_step, int32_t log_step = before_first_step, int32_t alive_node = -1)
+	{
+		peers_fixture::receive_record(membership, lane.run() ? lane.request() : request, log_step, node,
+			layout.home_shard(node), kv_cache_step, now, now, -1, alive_node);
+	}
+	// A datagram from the node, in the incarnation it always speaks in.
+	Datagram make_datagram(int32_t node) const
+	{
+		Datagram datagram;
+		datagram.sender = node;
+		datagram.stamp = Stamp{ peers_fixture::incarnation_of(node), now };
+		datagram.echo = Stamp{ membership.peer_records.incarnation, now };
+		return datagram;
+	}
+	void receive_answer(int32_t node, const ValueName &name, bool is_held, bool is_ask_kept = false)
+	{
+		Datagram datagram = make_datagram(node);
+		datagram.answers = { Answer{ name, is_held, 0, false, is_ask_kept } };
+		fetcher.record_answers(datagram);
+	}
+	// A piece of a value of `size` bytes arrives from the node.
+	void receive_piece(
+		int32_t node, const ValueName &name, uint32_t size, uint32_t piece_index = 0, uint8_t parity_count = 0)
+	{
+		fetcher.take_piece(Piece{ name, piece_index * piece_bytes, size, std::vector<char>(piece_bytes, 'x'),
+					   parity_count },
+			node, peers_fixture::incarnation_of(node), now);
+	}
+	// What it asks for now, as in a node's reconcile.
+	OutgoingAsks make_asks()
+	{
+		if (lane.run())
+			lane.record_idle_since(now);
+		ChangeList since_last = std::exchange(changes, {});
+		since_last.held_changed.insert(since_last.held_changed.end(), since_last.new_header_values.begin(),
+			since_last.new_header_values.end());
+		since_last.changed_nodes = membership.take_changed_nodes(now);
+		return fetcher.make_asks(since_last, true, now);
+	}
+};
+
+// The nodes that were asked for this name, in order.
+inline std::vector<int32_t> nodes_asked_for(const OutgoingAsks &outgoing, const ValueName &name)
+{
+	std::vector<int32_t> nodes;
+	for (const OutgoingAsks::OutgoingAsk &outgoing_ask : outgoing.all)
+		if (outgoing_ask.ask && outgoing_ask.ask->name == name)
+			nodes.push_back(outgoing_ask.node);
+	return nodes;
+}
+// The names that the node was asked for.
+inline std::set<ValueName> names_asked_of(const OutgoingAsks &outgoing, int32_t node)
+{
+	std::set<ValueName> names;
+	for (const OutgoingAsks::OutgoingAsk &outgoing_ask : outgoing.all)
+		if (outgoing_ask.ask && outgoing_ask.node == node)
+			names.insert(outgoing_ask.ask->name);
+	return names;
+}
+
+}  // namespace fetcher_fixture

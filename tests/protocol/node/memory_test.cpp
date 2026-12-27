@@ -1,0 +1,132 @@
+// Tests of the most memory that the protocol takes on a node (max_memory_bytes). A small case is pinned, so that a
+// change in the reckoning is seen. The rest tests what each bound grows with.
+#include <cstdint>
+
+#include "protocol/exchange/local_values.h"
+#include "protocol/membership/placement.h"
+#include "protocol/node/memory.h"
+#include "protocol/serving/hosted_shard.h"
+#include "protocol/serving/request_headers.h"
+#include "protocol/transport/datagram.h"
+#include "tests/check.h"
+
+using namespace protocol;
+
+namespace {
+
+const Layout layout = make_block_layout(2, 2, 8, 1);  // two stages of two shards
+constexpr int P = 2;
+constexpr int chunk = 8;                // tokens of a step, by the settings
+constexpr uint64_t range = 512 * 1024;  // bytes of a range, by the settings
+constexpr uint64_t window = 64 * 1024;  // windows are multiples of this
+
+// The steps whose values a node holds whole: the one it computes and the next, two that are not written yet, and five
+// that it backfills its log with at once (its downlink is five times its uplink).
+constexpr uint64_t steps = 9;
+static_assert(steps == fetch_ahead_steps + max_unwritten_steps + 5);
+
+BytesPerToken value_bytes()
+{
+	BytesPerToken bytes_per_token;
+	bytes_per_token.sums = 100;
+	bytes_per_token.allreduces = 2;
+	bytes_per_token.ple_sum = 10;
+	bytes_per_token.max_partial_sum = 50;
+	bytes_per_token.stage_output = 200;
+	bytes_per_token.handoff = 300;
+	return bytes_per_token;
+}
+
+// With the settings' own group config and timing, and steps of one chunk.
+MemoryBudget budget(const Settings &settings = {}, const Layout &on_layout = layout)
+{
+	return max_memory_bytes(
+		on_layout, make_group_config(settings, {}), make_timing(settings), settings.chunk_len, value_bytes());
+}
+
+}  // namespace
+
+// The values of the request it computes.
+TEST(memory_counts_the_values_of_the_request_computed)
+{
+	const BytesPerToken bytes_per_token = value_bytes();
+	const RunValuesBudget values = budget().run_values;
+	CHECK(values.whole_per_layer == steps * (chunk * bytes_per_token.sums + 2 * value_overhead_bytes));
+	CHECK(values.whole_ple == steps * (chunk * bytes_per_token.ple_sum + value_overhead_bytes));
+	CHECK(values.whole_rest ==
+		steps *
+			(chunk * (P * bytes_per_token.stage_output + P * bytes_per_token.handoff) + 4 +
+				6 * value_overhead_bytes));
+	CHECK(values.current_step_per_layer == chunk * bytes_per_token.sums + 2 * value_overhead_bytes);
+	CHECK(values.current_step_ple == chunk * bytes_per_token.ple_sum + value_overhead_bytes);
+	// The two partial sums of the previous stage's handoff take more than the other shard's partial sum of an
+	// all-reduce. Each value that arrives may also hold a parity, which takes a piece's bytes.
+	const uint64_t arriving_value = value_overhead_bytes + piece_bytes;
+	CHECK(values.current_step_rest ==
+		2 * chunk * bytes_per_token.handoff + 2 * chunk * bytes_per_token.max_partial_sum +
+			3 * 2 * arriving_value + 2 * 4 * 8 + 2 * arriving_value);
+	CHECK(values.bytes_on_stage(10, true) ==
+		10 * (values.whole_per_layer + values.current_step_per_layer) + values.whole_ple +
+			values.current_step_ple + values.whole_rest + values.current_step_rest);
+	CHECK(values.bytes_on_stage(10, false) ==
+		values.bytes_on_stage(10, true) - values.whole_ple - values.current_step_ple);
+
+	// one step held whole, as its log has it
+	const RunValuesBudget step = step_values_budget(layout, chunk, bytes_per_token);
+	CHECK(steps * step.whole_rest == values.whole_rest && steps * step.whole_per_layer == values.whole_per_layer &&
+		step.current_step_rest == 0);
+	// A downlink twice as fast takes five more providers at once, so the log is backfilled with five more steps.
+	// With one shard a stage there are no other shards' partial sums and no handoff.
+	const RunValuesBudget with_more_providers = budget({ .down_mbit = 200 }).run_values;
+	CHECK(with_more_providers.whole_rest == (steps + 5) * step.whole_rest &&
+		with_more_providers.current_step_rest == values.current_step_rest);
+	const RunValuesBudget one_shard = budget({}, make_block_layout(2, 1, 4, 1)).run_values;
+	CHECK(one_shard.current_step_rest == 2 * 2 * 8 + 2 * arriving_value);
+	CHECK(one_shard.whole_rest ==
+		steps * (chunk * 2 * bytes_per_token.stage_output + 4 + 6 * value_overhead_bytes));
+}
+
+// What it holds for others.
+TEST(memory_counts_what_is_held_for_other_nodes)
+{
+	// What it reads from its storage for others: six ranges of weights (three for a first copy, three for an extra
+	// copy), and as many bytes again from its logs (three for what a step waits for, three for a backfill).
+	const uint64_t reads = 12 * (range + value_overhead_bytes);
+	CHECK(LocalValues::max_read_bytes(make_group_config({}, {})) == reads);
+	// That, and the windows that wait for its uplink: one for each other shard of its stage, each shard of the next
+	// stage, and a node that pulls.
+	const uint64_t for_peers = budget().for_peers;
+	CHECK(for_peers > reads + 9 * window);
+	// twice the uplink: windows twice as large
+	CHECK(budget({ .up_mbit = 40 }).for_peers > for_peers + 5 * window);
+}
+
+// What it pulls: two ranges from each of five providers (its downlink is five times its uplink), and one that waits
+// while another is written (HostedShard::max_unwritten_ranges). With twice the downlink, ten more.
+TEST(memory_counts_the_ranges_being_pulled)
+{
+	CHECK(budget().pulled_ranges == 11 * (range + value_overhead_bytes));
+	CHECK(budget({ .down_mbit = 200 }).pulled_ranges == 21 * (range + value_overhead_bytes));
+	// And which ranges are written, one bit each, of the largest stored object: 3 GiB of tables are 6144 ranges.
+	ModelShape big_model(1);
+	big_model.stages[0].tables_bytes = 3ull << 30;
+	CHECK(HostedShard::max_memory_bytes(make_group_config({}, big_model)) ==
+		11 * (range + value_overhead_bytes) + 6144 / 8);
+}
+
+// Its tables grow with the number of nodes, with its uplink (the pieces it sent within a failure timeout) and with the
+// length of a request.
+TEST(memory_of_the_tables_grows_with_nodes_uplink_and_request_length)
+{
+	const uint64_t tables = budget().bookkeeping;
+	CHECK(budget({}, make_block_layout(2, 2, 16, 1)).bookkeeping > tables);
+	CHECK(budget({ .up_mbit = 100 }).bookkeeping > tables);
+	// A position of a request takes a token as received, a token as read, and its place in the header. Each
+	// requester it keeps takes an entry.
+	const uint64_t n_ctx = Settings{}.n_ctx, bytes_per_position = 2 * 4 + RequestHeaders::bytes_per_token;
+	CHECK(budget({ .n_ctx = 2 * (int)n_ctx }).bookkeeping - tables == n_ctx * bytes_per_position);
+	CHECK(RequestHeaders::max_memory_bytes((int)n_ctx, 3) ==
+		n_ctx * bytes_per_position + 3 * RequestHeaders::bytes_per_requester);
+	// what Placement keeps for each node
+	CHECK(Placement::bytes_per_node == 3 * 48 + 5 * 4 + 2 * 24 + 2 * 28);
+}

@@ -1,7 +1,5 @@
-// Tests of the asks kept (protocol/optimize/kept_asks.h). The asking side: with whom an ask is left, when it is said again,
-// what it is known by that a value is late or was lost, and when it is looked for besides. The giving side, on a lane, a
-// storage and a link up of its own: which asks a node says it keeps, and with none kept, that it keeps none; an ask said as
-// before is as one said by name.
+// Tests of kept asks (protocol/optimize/kept_asks.h): the fetching side, then the providing side on a node with a lane,
+// a storage and an uplink of its own.
 #include <cstdint>
 #include <format>
 #include <map>
@@ -13,561 +11,640 @@
 #include "protocol/base/formats.h"
 #include "protocol/optimize/kept_asks.h"
 #include "tests/check.h"
-#include "tests/protocol/exchange/asker_fixture.h"
-#include "tests/protocol/exchange/giver_fixture.h"
+#include "tests/protocol/exchange/fetcher_fixture.h"
+#include "tests/protocol/exchange/provider_fixture.h"
 
 using namespace protocol;
-using namespace giver_fixture;
-using namespace asker_fixture;
+using namespace provider_fixture;
+using namespace fetcher_fixture;
 
 namespace {
 
-bool says_as_before(OneGiver &a, int32_t x, const AsBefore &said)	// whether x is told that its asks are as it says
+// Whether the node confirms this refresh.
+bool is_refresh_confirmed(OneProvider &fixture, int32_t node, const KeptAskRefresh &refresh)
 {
-	Datagram d;
-	d.from = x;
-	d.as_before = said;
-	return a.giver.answer(d, a.self, a.now).as_before->same;
+	Datagram datagram;
+	datagram.sender = node;
+	datagram.kept_ask_refresh = refresh;
+	return fixture.provider.answer_asks(datagram, fixture.node_record, fixture.now).refresh_answer->matches;
 }
 
-}	// namespace
+}  // namespace
 
-// ---- the asking side
+// ---- the fetching side
 
-// Of whom a value that no node is known to hold is asked: its counterpart, though it was never heard and another answers.
-// Once that one is taken as absent, the one that stands in for it, never heard either, is there by the roster alone: one
-// that answers and is to make the value is asked before it, be it later. Once it answers it is one of those that are to
-// make it, by what it says as any other, and of two that are to alike the one asked. Node 1 asks for what stage 0 hands on
-// of step 3, of node 0 by the layout
-TEST(kept_asks_one_that_stands_in_is_asked_once_it_answers)
+// Which node an ask is left with when no node is known to hold the value. At first it is the layout's counterpart, even
+// though it was never heard and another node answers. When it has failed, a node stands in for it. As long as that one
+// has not answered, a node that answers and will produce the value is preferred, even if only later. Once it answers it
+// is judged by its record like any other, and of two equal ones the counterpart is taken. Node 1 asks for the output of
+// stage 0 for step 3; by the layout its counterpart is node 0.
+TEST(kept_asks_a_stand_in_ranks_below_any_answering_producer_until_it_answers)
 {
-	for (int32_t cache : { 2, -1 }) {	// (node 4 is to make step 3 next, or in four steps)
-		OneAsker o;
-		o.runs();
-		const Want w{ handed_name(o.r, 0, 3) };
-		Asked a;
-		const auto whom = [&] {
-			o.asks();
-			a.looked_at(o.asker.holders().counterpart(w), false, o.now);
-			const Waiting::Stay s = o.left.stay(Holding::run, w, a, o.now);
-			return std::pair{ s.at, s.soon };
+	// Node 4 will produce step 3 next, or as its fourth step.
+	for (int32_t kv_cache_step : { 2, -1 }) {
+		OneFetcher fixture;
+		fixture.start_run();
+		const MissingValue missing_value{ stage_output_name(fixture.request, 0, 3) };
+		FetchState fetch;
+		const auto choose = [&] {
+			fixture.make_asks();
+			fetch.start_attempt(fixture.fetcher.holders().counterpart(missing_value), false, fixture.now);
+			const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
+				LocalStore::run, missing_value, fetch, fixture.now);
+			return std::pair{ choice.node, choice.is_soon };
 		};
-		CHECK(whom() == std::pair(0, true));
-		o.says(4, cache);
-		CHECK(whom() == std::pair(0, true));	// (the layout's own)
-		// node 0 is gone, no word of it for a timeout: node 2, which node 4 tells was alive, stands in for it
-		for (const uint64_t gone = o.now + o.times.timeout + ms_ns(100); o.now < gone; o.now += ms_ns(50))
-			o.says(4, cache, EMPTY, 2);
-		o.says(4, cache, EMPTY, 2);
-		CHECK(whom() == std::pair(4, cache == 2) && o.peers.hearsay.gone(0, o.now) && a.own() == 2 && o.asker.holders().stands_in(w, 2));
-		Datagram d = o.of(2);	// (it computes none yet: it is to begin)
-		d.self.shard = 0;
-		d.self.loaded = true;
-		bool back = false;
-		o.peers.hear(d, o.now, back);
-		CHECK(whom() == (cache == 2 ? std::pair(4, true) : std::pair(2, false)));
-		o.says(2, -1);	// it says where it is: far behind
-		CHECK(whom() == (cache == 2 ? std::pair(4, true) : std::pair(2, false)));
+		CHECK(choose() == std::pair(0, true));
+		fixture.receive_record(4, kv_cache_step);
+		CHECK(choose() == std::pair(0, true));  // the layout's own counterpart
+		// Node 0 fails: nothing is heard of it for a failure timeout. Node 2 stands in for it; node 4 says that
+		// node 2 is alive.
+		for (const uint64_t failed_at = fixture.now + fixture.timing.failure_timeout + ms_to_ns(100);
+			fixture.now < failed_at; fixture.now += ms_to_ns(50))
+			fixture.receive_record(4, kv_cache_step, before_first_step, 2);
+		fixture.receive_record(4, kv_cache_step, before_first_step, 2);
+		CHECK(choose() == std::pair(4, kv_cache_step == 2) &&
+			fixture.membership.liveness.is_failed(0, fixture.now) && fetch.counterpart() == 2 &&
+			fixture.fetcher.holders().is_stand_in(missing_value, 2));
+		Datagram datagram = fixture.make_datagram(2);  // it computes no request yet
+		datagram.node_record.shard = 0;
+		datagram.node_record.is_loaded = true;
+		fixture.membership.record_datagram(datagram, fixture.now);
+		CHECK(choose() == (kv_cache_step == 2 ? std::pair(4, true) : std::pair(2, false)));
+		fixture.receive_record(2, -1);  // it says where it is: far behind
+		CHECK(choose() == (kv_cache_step == 2 ? std::pair(4, true) : std::pair(2, false)));
 	}
 }
 
-// The head's part is made for the request its maker computes, and the ask for it is not left with one that says it computes
-// another. It counts by what that node said since the value is lacked: said before, it may have taken the request up since.
-// One that computes none is to take it up; and what a stage hands on is made by one that comes to the request, whatever it
-// computes now
-TEST(kept_asks_a_heads_part_is_not_left_with_one_that_computes_another)
+// A node produces the head's partial sum only for the request it computes, so the ask is not left with a node that says
+// it computes another. Only what it said since the value went missing counts: it may have switched since an earlier
+// record. A node that computes nothing may still take the request up. A stage's output is different: whatever the node
+// computes now, it will produce that when it comes to the request.
+TEST(kept_asks_a_head_partial_sum_is_not_left_with_a_node_computing_another_request)
 {
-	const RequestId other{ 6, 1 };
-	enum class Says { before, since, none_since };
-	for (const Says says : { Says::before, Says::since, Says::none_since })
-		for (const bool head : { true, false }) {
-			OneAsker o;
-			o.runs();
-			const Want w{ head ? part_name(o.r, 0, head_round, 0) : handed_name(o.r, 0, 0) };
-			Asked a;
-			const auto of_0 = [&](const RequestId &computes) { peers_fixture::says(o.peers, computes, EMPTY, 0, 0, EMPTY, o.now, o.now); };
-			of_0(other);
-			o.says(2, EMPTY);
-			o.now += ms_ns(1);
-			CHECK(o.asker.holders().counterpart(w) == 0);
-			a.looked_at(0, false, o.now);	// (lacked from now)
-			o.now += ms_ns(1);
-			if (says != Says::before)
-				of_0(says == Says::since ? other : RequestId{});
-			o.asks();
-			const Waiting::Stay s = o.left.stay(Holding::run, w, a, o.now);
-			CHECK(s.at == (head && says == Says::since ? 2 : 0), std::format("{} {}: {}", (int)says, head, s.at));
+	const RequestId other_request{ 6, 1 };
+	enum class Record { before, since, none_since };
+	for (const Record record : { Record::before, Record::since, Record::none_since })
+		for (const bool is_head : { true, false }) {
+			OneFetcher fixture;
+			fixture.start_run();
+			const MissingValue missing_value{ is_head
+					? partial_sum_name(fixture.request, 0, head_allreduce, 0)
+					: stage_output_name(fixture.request, 0, 0) };
+			FetchState fetch;
+			const auto receive_from_0 = [&](const RequestId &computes) {
+				peers_fixture::receive_record(fixture.membership, computes, before_first_step, 0, 0,
+					before_first_step, fixture.now, fixture.now);
+			};
+			receive_from_0(other_request);
+			fixture.receive_record(2, before_first_step);
+			fixture.now += ms_to_ns(1);
+			CHECK(fixture.fetcher.holders().counterpart(missing_value) == 0);
+			fetch.start_attempt(0, false, fixture.now);  // missing from now on
+			fixture.now += ms_to_ns(1);
+			if (record != Record::before)
+				receive_from_0(record == Record::since ? other_request : RequestId{});
+			fixture.make_asks();
+			const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
+				LocalStore::run, missing_value, fetch, fixture.now);
+			CHECK(choice.node == (is_head && record == Record::since ? 2 : 0),
+				std::format("{} {}: {}", (int)record, is_head, choice.node));
 		}
 }
 
-// Left with the node that is to make them and kept there, the asks for the inputs of its next steps are said again a poll
-// period later and no sooner, all together, and one word goes in place of them: once more a poll period after that node
-// confirms it, by name if it did not. An ask that is not kept is said each time it is due, and so are all once the node
-// has started again
-TEST(kept_asks_are_said_once_a_poll_period)
+// Kept asks are repeated together after a refresh interval and not sooner, and one refresh replaces them. If the node
+// confirms it, the next one is a refresh too; if not, the asks are repeated by name. An ask that is not kept is
+// repeated whenever it is due, and so are all of them once the node has restarted.
+TEST(kept_asks_are_repeated_together_once_per_refresh_interval)
 {
-	OneAsker o;
-	o.runs();
-	const Name first = handed_name(o.r, 0, 0), next = handed_name(o.r, 0, 1);
-	const std::set<Name> both{ first, next };
-	const AsBefore word{ 2, name_digest(first) ^ name_digest(next) };
-	const auto goes_on = [&](uint64_t by) {	// (node 0 is at its start, as this one)
-		o.now += by;
-		o.says(0, EMPTY);
-		return o.asks();
+	OneFetcher fixture;
+	fixture.start_run();
+	const ValueName first = stage_output_name(fixture.request, 0, 0),
+			next = stage_output_name(fixture.request, 0, 1);
+	const std::set<ValueName> names{ first, next };
+	const KeptAskRefresh refresh{ 2, name_digest(first) ^ name_digest(next) };
+	const auto advance = [&](uint64_t duration) {  // node 0 is at its start, as this node is
+		fixture.now += duration;
+		fixture.receive_record(0, before_first_step);
+		return fixture.make_asks();
 	};
-	CHECK(asked_of(goes_on(0), 0) == both);
-	for (const Name &n : both)
-		o.answers(0, n, false, n == first);
-	CHECK(asked_of(goes_on(o.again), 0) == std::set<Name>{ next });
-	for (const Name &n : both)
-		o.answers(0, n, false, true);
-	const uint64_t kept = o.now;
-	while (o.now + 2 * o.again < kept + o.times.poll) {
-		const Asks s = goes_on(o.again);
-		CHECK(asked_of(s, 0).empty() && s.as_before.empty(), std::format("{} ms after", (o.now - kept) / 1000000));
+	CHECK(names_asked_of(advance(0), 0) == names);
+	for (const ValueName &name : names)
+		fixture.receive_answer(0, name, false, name == first);
+	CHECK(names_asked_of(advance(fixture.retry_interval), 0) == std::set<ValueName>{ next });
+	for (const ValueName &name : names)
+		fixture.receive_answer(0, name, false, true);
+	const uint64_t kept_at = fixture.now;
+	while (fixture.now + 2 * fixture.retry_interval < kept_at + fixture.timing.refresh_interval) {
+		const OutgoingAsks outgoing = advance(fixture.retry_interval);
+		CHECK(names_asked_of(outgoing, 0).empty() && outgoing.refreshes.empty(),
+			std::format("{} ms after", (fixture.now - kept_at) / 1000000));
 	}
-	const auto at = [&](uint64_t t) { return goes_on(t - o.now); };	// (t: later than now)
-	const auto as_before = [&](const Asks &s) { return s.as_before.contains(0) && s.as_before.at(0).word == word && s.as_before.at(0).names.size() == 2; };
-	Asks s = at(kept + o.times.poll);
-	CHECK(asked_of(s, 0) == both && as_before(s));
-	Datagram d = o.of(0);
-	d.as_before_answer = AsBefore::Answer{ true, word.digest };
-	o.asker.answered(d);
-	s = at(kept + 2 * o.times.poll);
-	CHECK(asked_of(s, 0) == both && as_before(s));
-	s = at(kept + 3 * o.times.poll);	// (not confirmed)
-	CHECK(asked_of(s, 0) == both && s.as_before.empty());
-	s = at(kept + 4 * o.times.poll);
-	CHECK(asked_of(s, 0) == both && as_before(s));
-	// started again, it keeps none of what it kept
-	d = o.of(0);
-	d.stamp.life.incarnation++;
-	d.self.shard = 0;
-	d.self.loaded = true;
-	bool back = false;
-	o.peers.hear(d, o.now, back);
-	o.now += o.again;
-	s = o.asks();
-	CHECK(asked_of(s, 0) == both && s.as_before.empty());
+	const auto advance_to = [&](uint64_t time) { return advance(time - fixture.now); };  // later than now
+	const auto is_refresh = [&](const OutgoingAsks &outgoing) {
+		return outgoing.refreshes.contains(0) && outgoing.refreshes.at(0).refresh == refresh &&
+			outgoing.refreshes.at(0).names.size() == 2;
+	};
+	OutgoingAsks outgoing = advance_to(kept_at + fixture.timing.refresh_interval);
+	CHECK(names_asked_of(outgoing, 0) == names && is_refresh(outgoing));
+	Datagram datagram = fixture.make_datagram(0);
+	datagram.kept_ask_refresh_answer = KeptAskRefresh::Answer{ true, refresh.digest };
+	fixture.fetcher.record_answers(datagram);
+	outgoing = advance_to(kept_at + 2 * fixture.timing.refresh_interval);
+	CHECK(names_asked_of(outgoing, 0) == names && is_refresh(outgoing));
+	outgoing = advance_to(kept_at + 3 * fixture.timing.refresh_interval);  // the last refresh was not confirmed
+	CHECK(names_asked_of(outgoing, 0) == names && outgoing.refreshes.empty());
+	outgoing = advance_to(kept_at + 4 * fixture.timing.refresh_interval);
+	CHECK(names_asked_of(outgoing, 0) == names && is_refresh(outgoing));
+	// After its restart the node keeps none of them.
+	datagram = fixture.make_datagram(0);
+	datagram.stamp.incarnation.number++;
+	datagram.node_record.shard = 0;
+	datagram.node_record.is_loaded = true;
+	fixture.membership.record_datagram(datagram, fixture.now);
+	fixture.now += fixture.retry_interval;
+	outgoing = fixture.make_asks();
+	CHECK(names_asked_of(outgoing, 0) == names && outgoing.refreshes.empty());
 }
 
-// The first piece of a value of a node says that what it made before it, and keeps the ask for, left it before: missing
-// still a jitter span later it is asked for as lost, at once. A parity of a value that is kept there says so of others and
-// not of its own
-TEST(kept_asks_what_was_made_before_a_value_that_came_was_lost)
+// When the first piece of a value comes from a node, everything that node produced earlier and kept an ask for was sent
+// before it. What is still missing of that a jitter span later is asked for at once, as lost. A parity as the first
+// piece shows the same about the other values, but nothing about its own.
+TEST(kept_asks_a_value_produced_before_one_that_arrived_is_asked_for_as_lost)
 {
 	for (const uint8_t parity : { 0, 2 }) {
-		OneAsker o;
-		o.runs();
-		const Name first = handed_name(o.r, 0, 0), next = handed_name(o.r, 0, 1);
-		o.says(0, EMPTY);
-		o.asks();
-		for (const Name &n : { first, next })
-			o.answers(0, n, false, true);
-		o.now += o.again;
-		CHECK(o.asks().all.empty());
-		o.comes(0, next, 4 * piece_bytes, 0, parity);
-		CHECK(o.asks().all.empty());
-		o.now += o.env.terms.link.jitter_ns;
-		bool lost = false;
-		const Asks s = o.asks();
-		for (const Asks::Saying &x : s.all)
-			lost |= x.ask && x.to == 0 && x.ask->name == first && x.ask->lost;
-		CHECK(lost && of_whom(s, first) == std::vector<int32_t>{ 0 });
+		OneFetcher fixture;
+		fixture.start_run();
+		const ValueName first = stage_output_name(fixture.request, 0, 0),
+				next = stage_output_name(fixture.request, 0, 1);
+		fixture.receive_record(0, before_first_step);
+		fixture.make_asks();
+		for (const ValueName &name : { first, next })
+			fixture.receive_answer(0, name, false, true);
+		fixture.now += fixture.retry_interval;
+		CHECK(fixture.make_asks().all.empty());
+		fixture.receive_piece(0, next, 4 * piece_bytes, 0, parity);
+		CHECK(fixture.make_asks().all.empty());
+		fixture.now += fixture.env.config.link.jitter_ns;
+		bool is_asked_as_lost = false;
+		const OutgoingAsks outgoing = fixture.make_asks();
+		for (const OutgoingAsks::OutgoingAsk &outgoing_ask : outgoing.all)
+			is_asked_as_lost |= outgoing_ask.ask && outgoing_ask.node == 0 &&
+				outgoing_ask.ask->name == first && outgoing_ask.ask->is_for_lost_bytes;
+		CHECK(is_asked_as_lost && nodes_asked_for(outgoing, first) == std::vector<int32_t>{ 0 });
 	}
 }
 
-// A value made with one that is here now is late an answer's time later: kept or not, it is asked for each time from then
-// on. Node 2 takes of stage 0 what it hands on of a step and that stage's parts of the handoff, made together
-TEST(kept_asks_what_was_made_with_a_value_that_is_here_is_late)
+// A value produced together with one that is here is late a retry interval later. From then on it is asked for at every
+// retry interval, kept or not. Node 2 takes the output of stage 0 and that stage's partial sums of the handoff, which
+// are produced together.
+TEST(kept_asks_a_value_produced_together_with_one_that_is_here_is_late)
 {
-	OneAsker o(2, block_layout(2, 2, 8, 1));
-	o.runs();
-	const Name handed = handed_name(o.r, 0, 0);
-	std::vector<Name> with;
-	const auto goes_on = [&](uint64_t by) {
-		o.now += by;
-		for (int32_t x : { 0, 1 })
-			o.says(x, EMPTY);
-		return o.asks();
+	OneFetcher fixture(2, make_block_layout(2, 2, 8, 1));
+	fixture.start_run();
+	const ValueName stage_output = stage_output_name(fixture.request, 0, 0);
+	std::vector<ValueName> partial_sums;
+	const auto advance = [&](uint64_t duration) {
+		fixture.now += duration;
+		for (int32_t node : { 0, 1 })
+			fixture.receive_record(node, before_first_step);
+		return fixture.make_asks();
 	};
-	const Asks s = goes_on(0);
-	for (const Asks::Saying &x : s.all)
-		if (x.ask) {
-			o.answers(x.to, x.ask->name, false, true);
-			if (o.env.graph.made_together(handed, x.ask->name) && x.ask->name != handed)
-				with.push_back(x.ask->name);
+	const OutgoingAsks outgoing = advance(0);
+	for (const OutgoingAsks::OutgoingAsk &outgoing_ask : outgoing.all)
+		if (outgoing_ask.ask) {
+			fixture.receive_answer(outgoing_ask.node, outgoing_ask.ask->name, false, true);
+			if (fixture.env.graph.are_produced_at_same_point(stage_output, outgoing_ask.ask->name) &&
+				outgoing_ask.ask->name != stage_output)
+				partial_sums.push_back(outgoing_ask.ask->name);
 		}
-	CHECK(!with.empty() && of_whom(s, handed).size() == 1);
-	CHECK(of_whom(goes_on(o.again), handed).empty());
-	o.lane.put(with[0], std::vector<char>(8, 'p'));
-	CHECK(of_whom(goes_on(1), handed).empty());
-	CHECK(of_whom(goes_on(o.again - 1), handed).empty());
+	CHECK(!partial_sums.empty() && nodes_asked_for(outgoing, stage_output).size() == 1);
+	CHECK(nodes_asked_for(advance(fixture.retry_interval), stage_output).empty());
+	fixture.lane.store_value(partial_sums[0], std::vector<char>(8, 'p'));
+	CHECK(nodes_asked_for(advance(1), stage_output).empty());
+	CHECK(nodes_asked_for(advance(fixture.retry_interval - 1), stage_output).empty());
 	for (int k = 0; k < 3; k++)
-		CHECK(of_whom(goes_on(o.again), handed).size() == 1);
+		CHECK(nodes_asked_for(advance(fixture.retry_interval), stage_output).size() == 1);
 }
 
-// Its step waits for a value whose ask is left with a node: while no node is known to be further, others are looked at for
-// it a poll period later, and once each poll period. Once that node is behind what was made, by what one of its stage said
-// or one of a later stage, which that stage made too, others are looked at at once, and the next each time an answer would
-// have come; and so on whatever is said later. They are asked for it only if they hold it. What nothing waits for is not
-// looked for
-TEST(kept_asks_a_value_waited_for_is_looked_for_besides)
+// A step waits for a value whose ask is kept by node 0. As long as no node is known to be further, other holders are
+// looked for once per refresh interval. When a node of its stage or of a later one says it is further, they are looked
+// for at once, and the next candidate is asked at every retry interval, whatever is said later. All these asks have
+// only_if_held. A value that nothing waits for is not looked for.
+TEST(kept_asks_other_holders_are_looked_for_while_a_step_waits)
 {
-	for (const int32_t who : { 2, 3 }) {
-		OneAsker o;
-		o.runs();
-		const Name waited = handed_name(o.r, 0, 0), next = handed_name(o.r, 0, 1);
-		const auto goes_on = [&](uint64_t by, int32_t further) {	// (who: its KV cache is after this step)
-			o.now += by;
-			o.says(0, EMPTY);
-			o.says(who, further);
-			return o.asks();
+	for (const int32_t ahead_node : { 2, 3 }) {
+		OneFetcher fixture;
+		fixture.start_run();
+		const ValueName awaited = stage_output_name(fixture.request, 0, 0),
+				next = stage_output_name(fixture.request, 0, 1);
+		// `ahead_node` is after `ahead_step`.
+		const auto advance = [&](uint64_t duration, int32_t ahead_step) {
+			fixture.now += duration;
+			fixture.receive_record(0, before_first_step);
+			fixture.receive_record(ahead_node, ahead_step);
+			return fixture.make_asks();
 		};
-		const auto besides = [&](const Asks &s) {
-			std::set<int32_t> out;
-			for (const Asks::Saying &x : s.all)
-				if (x.ask && x.to != 0) {
-					CHECK(x.ask->ready && x.ask->name == waited);
-					out.insert(x.to);
+		const auto nodes_searched = [&](const OutgoingAsks &outgoing) {
+			std::set<int32_t> nodes;
+			for (const OutgoingAsks::OutgoingAsk &outgoing_ask : outgoing.all)
+				if (outgoing_ask.ask && outgoing_ask.node != 0) {
+					CHECK(outgoing_ask.ask->only_if_held && outgoing_ask.ask->name == awaited);
+					nodes.insert(outgoing_ask.node);
 				}
-			return out;
+			return nodes;
 		};
-		const uint64_t from = o.now;
-		CHECK(besides(goes_on(0, EMPTY)).empty());
-		for (const Name &n : { waited, next })
-			o.answers(0, n, false, true);
-		while (o.now + o.again < from + o.times.poll)
-			CHECK(besides(goes_on(o.again, EMPTY)).empty());
-		const std::set<int32_t> looked = besides(goes_on(2 * o.again, EMPTY));
-		CHECK(looked.size() == 4 && looked.count(3) && looked.count(5) && looked.count(7));	// (its own shard's, and one of stage 0's)
-		CHECK(besides(goes_on(o.again, EMPTY)).empty());
+		const uint64_t start = fixture.now;
+		CHECK(nodes_searched(advance(0, before_first_step)).empty());
+		for (const ValueName &name : { awaited, next })
+			fixture.receive_answer(0, name, false, true);
+		while (fixture.now + fixture.retry_interval < start + fixture.timing.refresh_interval)
+			CHECK(nodes_searched(advance(fixture.retry_interval, before_first_step)).empty());
+		const std::set<int32_t> searched =
+			nodes_searched(advance(2 * fixture.retry_interval, before_first_step));
+		// The three others of its own shard, and one of stage 0.
+		CHECK(searched.size() == 4 && searched.count(3) && searched.count(5) && searched.count(7));
+		CHECK(nodes_searched(advance(fixture.retry_interval, before_first_step)).empty());
 		std::set<int32_t> others;
-		for (int k = 0; k < 3; k++) {
-			const std::set<int32_t> one = besides(goes_on(o.again, k == 0 ? 2 : EMPTY));
-			CHECK(one.size() == 1, std::to_string(one.size()));
-			others.insert(one.begin(), one.end());
+		for (int attempt = 0; attempt < 3; attempt++) {
+			const std::set<int32_t> searched_now =
+				nodes_searched(advance(fixture.retry_interval, attempt == 0 ? 2 : before_first_step));
+			CHECK(searched_now.size() == 1, std::to_string(searched_now.size()));
+			others.insert(searched_now.begin(), searched_now.end());
 		}
 		CHECK(others.size() >= 2 && !others.count(3));
 	}
 }
 
-// What takes a slot of the link down is asked of one node at a time, each time of another by name while none is known to
-// hold it: it is not left with one that is to make it, nor looked for besides. A range of the shard's weights; and a sum
-// for its log, which the nodes that are to make it are there to be asked for
-TEST(kept_asks_what_takes_a_slot_is_asked_of_one_at_a_time)
+// A value that needs a slot is asked of one node at a time, each time of the next candidate while none is known to hold
+// it. The ask is not left with a producer, and no other holders are looked for. This is tested with ranges of weights,
+// and with a sum for the log backfill, for which there are producers that could be asked.
+TEST(kept_asks_a_value_that_needs_a_slot_is_asked_of_one_node_at_a_time)
 {
-	const Layout l = block_layout(2, 2, 16, 1);
-	Terms t = OneAsker::terms_on(l);
-	for (auto &stage : t.model.stages)
-		stage.shard_bytes = 2 * t.range_bytes;
-	for (const bool weights : { true, false }) {
-		OneAsker o(2, l, t);	// (its shard's nodes: 2, 6, 10, 14; its stage's others: 3, 7, 11, 15)
-		if (weights)
-			CHECK(o.res.pull());
+	const Layout layout = make_block_layout(2, 2, 16, 1);
+	GroupConfig group_config = OneFetcher::make_group_config(layout);
+	for (auto &stage_shape : group_config.model.stages)
+		stage_shape.weights_bytes = 2 * group_config.range_bytes;
+	for (const bool is_weights : { true, false }) {
+		// Its shard has nodes 2, 6, 10 and 14, and the other shard of its stage has 3, 7, 11 and 15.
+		OneFetcher fixture(2, layout, group_config);
+		if (is_weights)
+			CHECK(fixture.hosted_shard.start_pull());
 		else
-			o.runs();
-		std::map<Name, std::set<int32_t>> of;
-		for (const uint64_t until = o.now + 3 * o.times.poll; o.now < until; o.now += o.again) {
-			for (int32_t x : { 3, 6, 7, 10 })
-				o.says(x, EMPTY);
-			o.says(15, 2, 2);	// (its log is further, so that there is something to fill; asked, it has nothing)
-			std::map<Name, int> times;
-			for (const Asks::Saying &x : o.asks().all)
-				if (x.ask && x.ask->of != Class::step) {
-					times[x.ask->name]++;
-					of[x.ask->name].insert(x.to);
-					o.answers(x.to, x.ask->name, false);
+			fixture.start_run();
+		std::map<ValueName, std::set<int32_t>> nodes_by_name;
+		for (const uint64_t until = fixture.now + 3 * fixture.timing.refresh_interval; fixture.now < until;
+			fixture.now += fixture.retry_interval) {
+			for (int32_t node : { 3, 6, 7, 10 })
+				fixture.receive_record(node, before_first_step);
+			// Its log is further, so there is something to backfill. When asked, it says that it has
+			// nothing.
+			fixture.receive_record(15, 2, 2);
+			std::map<ValueName, int> ask_counts;
+			for (const OutgoingAsks::OutgoingAsk &outgoing_ask : fixture.make_asks().all)
+				if (outgoing_ask.ask && outgoing_ask.ask->priority != Priority::step) {
+					ask_counts[outgoing_ask.ask->name]++;
+					nodes_by_name[outgoing_ask.ask->name].insert(outgoing_ask.node);
+					fixture.receive_answer(outgoing_ask.node, outgoing_ask.ask->name, false);
 				}
-			for (const auto &[n, k] : times)
-				CHECK(k == 1, std::format("{} asked of {} at once", n.str(), k));
+			for (const auto &[name, count] : ask_counts)
+				CHECK(count == 1, std::format("{} asked of {} at once", name.str(), count));
 		}
-		CHECK(!of.empty());
-		for (const auto &[n, xs] : of)
-			CHECK(xs.size() >= 3, std::format("{} asked of {}", n.str(), xs.size()));
+		CHECK(!nodes_by_name.empty());
+		for (const auto &[name, nodes] : nodes_by_name)
+			CHECK(nodes.size() >= 3, std::format("{} asked of {}", name.str(), nodes.size()));
 	}
 }
 
-// The ask is with one node at a time: asked of another meanwhile, it is not taken as kept where it was before, though
-// that node said so and is there; it is said there again until that node says so again
-TEST(kept_asks_one_asked_of_another_is_kept_no_more)
+// An ask is with one node at a time. When it went to another node, it no longer counts as kept by the first, though
+// that one said so. It is repeated there until that node says again that it keeps it.
+TEST(kept_asks_an_ask_moved_to_another_node_is_not_kept_by_the_first)
 {
-	OneAsker o;
-	o.runs();
-	const Name first = handed_name(o.r, 0, 0), next = handed_name(o.r, 0, 1);
-	const auto goes_on = [&] {
-		o.now += o.again;
-		o.says(0, EMPTY);
-		return o.asks();
+	OneFetcher fixture;
+	fixture.start_run();
+	const ValueName first = stage_output_name(fixture.request, 0, 0),
+			next = stage_output_name(fixture.request, 0, 1);
+	const auto advance = [&] {
+		fixture.now += fixture.retry_interval;
+		fixture.receive_record(0, before_first_step);
+		return fixture.make_asks();
 	};
-	goes_on();
-	for (const Name &n : { first, next })
-		o.answers(0, n, false, true);
-	CHECK(asked_of(goes_on(), 0).empty());
-	o.says(2, 0, 0);	// (its log has it; asked, it has it not)
-	CHECK(of_whom(goes_on(), first) == std::vector<int32_t>{ 2 });
-	o.answers(2, first, false);
+	advance();
+	for (const ValueName &name : { first, next })
+		fixture.receive_answer(0, name, false, true);
+	CHECK(names_asked_of(advance(), 0).empty());
+	fixture.receive_record(2, 0, 0);  // its log should have the value, but when asked it says it does not
+	CHECK(nodes_asked_for(advance(), first) == std::vector<int32_t>{ 2 });
+	fixture.receive_answer(2, first, false);
 	for (int k = 0; k < 3; k++)
-		CHECK(asked_of(goes_on(), 0) == std::set<Name>{ first }, std::to_string(k));
-	o.answers(0, first, false, true);
-	CHECK(asked_of(goes_on(), 0).empty());
+		CHECK(names_asked_of(advance(), 0) == std::set<ValueName>{ first }, std::to_string(k));
+	fixture.receive_answer(0, first, false, true);
+	CHECK(names_asked_of(advance(), 0).empty());
 }
 
-// The word that the asks left with a node are as before stands for those it keeps and that say nothing new. One said as
-// lost is new: no such word goes with it. One a piece came of is kept there no more: the word is of the others
-TEST(kept_asks_as_before_is_said_of_what_is_kept_and_not_new)
+// A refresh stands for the asks that the node keeps and that say nothing new. An ask for lost pieces is new, so no
+// refresh is sent with it. An ask whose value has begun to arrive is not kept any more, so the refresh is for the
+// others.
+TEST(kept_asks_a_refresh_covers_only_kept_asks_with_nothing_new)
 {
-	for (const bool lost : { true, false }) {
-		OneAsker o;
-		o.runs();
-		const Name first = handed_name(o.r, 0, 0), next = handed_name(o.r, 0, 1);
-		o.says(0, EMPTY);
-		o.asks();
-		for (const Name &n : { first, next })
-			o.answers(0, n, false, true);
-		const uint64_t poll_over = o.now + o.times.poll;
-		o.now += o.again;
-		CHECK(asked_of(o.asks(), 0).empty());
-		o.now = poll_over - o.env.terms.link.jitter_ns;
-		o.says(0, EMPTY);
-		CHECK(asked_of(o.asks(), 0).empty());
-		o.comes(0, lost ? next : first, 4 * piece_bytes);	// (made after the other: what is missing of that one was lost)
-		o.now = poll_over;
-		const Asks s = o.asks();
-		bool says_lost = false;
-		for (const Asks::Saying &x : s.all)
-			says_lost |= x.ask && x.to == 0 && x.ask->lost;
-		CHECK(says_lost == lost);
-		if (lost)
-			CHECK(s.as_before.empty());
+	for (const bool is_lost : { true, false }) {
+		OneFetcher fixture;
+		fixture.start_run();
+		const ValueName first = stage_output_name(fixture.request, 0, 0),
+				next = stage_output_name(fixture.request, 0, 1);
+		fixture.receive_record(0, before_first_step);
+		fixture.make_asks();
+		for (const ValueName &name : { first, next })
+			fixture.receive_answer(0, name, false, true);
+		const uint64_t refresh_at = fixture.now + fixture.timing.refresh_interval;
+		fixture.now += fixture.retry_interval;
+		CHECK(names_asked_of(fixture.make_asks(), 0).empty());
+		fixture.now = refresh_at - fixture.env.config.link.jitter_ns;
+		fixture.receive_record(0, before_first_step);
+		CHECK(names_asked_of(fixture.make_asks(), 0).empty());
+		// `next` is produced after `first`: when a piece of it comes, what is missing of `first` was lost.
+		fixture.receive_piece(0, is_lost ? next : first, 4 * piece_bytes);
+		fixture.now = refresh_at;
+		const OutgoingAsks outgoing = fixture.make_asks();
+		bool has_lost_ask = false;
+		for (const OutgoingAsks::OutgoingAsk &outgoing_ask : outgoing.all)
+			has_lost_ask |=
+				outgoing_ask.ask && outgoing_ask.node == 0 && outgoing_ask.ask->is_for_lost_bytes;
+		CHECK(has_lost_ask == is_lost);
+		if (is_lost)
+			CHECK(outgoing.refreshes.empty());
 		else
-			CHECK(s.as_before.contains(0) && s.as_before.at(0).word == (AsBefore{ 1, name_digest(next) }));
+			CHECK(outgoing.refreshes.contains(0) &&
+				outgoing.refreshes.at(0).refresh == (KeptAskRefresh{ 1, name_digest(next) }));
 	}
 }
 
-// What came of a node says that another value left it before only if both were asked as the same class: what no step waits
-// for leaves behind what one does
-TEST(kept_asks_what_came_of_another_class_says_nothing)
+// A value that arrives shows that another was sent before it only if both were asked for at the same priority.
+TEST(kept_asks_a_piece_of_another_priority_does_not_prove_a_loss)
 {
-	OneAsker o;
-	o.runs();
-	const Name first = handed_name(o.r, 0, 0), next = handed_name(o.r, 0, 1);
-	o.says(0, EMPTY);
-	o.asks();
-	o.answers(0, first, false, true);
-	const auto came = [&](Class of) {
-		std::vector<Name> out;
-		for (const Waiting::By &m : o.left.came(Holding::run, next, Fetch::Took{ .taken = true, .began = true, .of = of, .whole = {} }, 0, o.now))
-			out.push_back(m.name);
-		return out;
+	OneFetcher fixture;
+	fixture.start_run();
+	const ValueName first = stage_output_name(fixture.request, 0, 0),
+			next = stage_output_name(fixture.request, 0, 1);
+	fixture.receive_record(0, before_first_step);
+	fixture.make_asks();
+	fixture.receive_answer(0, first, false, true);
+	const auto find_lost = [&](Priority priority) {
+		std::vector<ValueName> names;
+		for (const FetchHook::Deadline &deadline : fixture.kept_ask_fetcher.on_piece(LocalStore::run, next,
+			     FetchTable::PieceResult{
+				     .is_accepted = true, .is_first = true, .priority = priority, .whole = {} },
+			     0, fixture.now))
+			names.push_back(deadline.name);
+		return names;
 	};
-	CHECK(came(Class::bulk).empty() && came(Class::step) == std::vector<Name>{ first });
+	CHECK(find_lost(Priority::background).empty() && find_lost(Priority::step) == std::vector<ValueName>{ first });
 }
 
-// What the nodes said they made is of one request: with the next one's begun, the node an ask is left with is behind no
-// one, though another of its stage was steps further in the one before. So others are looked at a poll period later, and
-// not at once
-TEST(kept_asks_another_request_begins_with_nothing_made)
+// What nodes said they computed is about one request. When the next one begins, node 0 is behind nobody, though node 2
+// was further in the request before. So other holders are looked for after a refresh interval, not at once.
+TEST(kept_asks_a_new_request_starts_with_nothing_computed)
 {
-	OneAsker o;
-	o.runs();
-	o.says(0, EMPTY);
-	o.says(2, 2);
-	o.asks();
-	const RequestId q{ 6, 1 };
-	o.computes(q);
-	const Name waited = handed_name(q, 0, 0);
-	const uint64_t from = o.now;
-	const auto goes_on = [&] {
-		for (int32_t x : { 0, 2 })
-			o.says(x, EMPTY);
-		return of_whom(o.asks(), waited);
+	OneFetcher fixture;
+	fixture.start_run();
+	fixture.receive_record(0, before_first_step);
+	fixture.receive_record(2, 2);
+	fixture.make_asks();
+	const RequestId next_request{ 6, 1 };
+	fixture.switch_request(next_request);
+	const ValueName awaited = stage_output_name(next_request, 0, 0);
+	const uint64_t start = fixture.now;
+	const auto advance = [&] {
+		for (int32_t node : { 0, 2 })
+			fixture.receive_record(node, before_first_step);
+		return nodes_asked_for(fixture.make_asks(), awaited);
 	};
-	CHECK(goes_on() == std::vector<int32_t>{ 0 });
-	for (const Name &n : { waited, handed_name(q, 0, 1) })
-		o.answers(0, n, false, true);
-	for (o.now += o.again; o.now + o.again < from + o.times.poll; o.now += o.again)
-		CHECK(goes_on().empty(), std::format("{} ms after", (o.now - from) / 1000000));
-	o.now = from + o.times.poll + o.again;
-	CHECK(goes_on().size() > 1);
+	CHECK(advance() == std::vector<int32_t>{ 0 });
+	for (const ValueName &name : { awaited, stage_output_name(next_request, 0, 1) })
+		fixture.receive_answer(0, name, false, true);
+	for (fixture.now += fixture.retry_interval;
+		fixture.now + fixture.retry_interval < start + fixture.timing.refresh_interval;
+		fixture.now += fixture.retry_interval)
+		CHECK(advance().empty(), std::format("{} ms after", (fixture.now - start) / 1000000));
+	fixture.now = start + fixture.timing.refresh_interval + fixture.retry_interval;
+	CHECK(advance().size() > 1);
 }
 
-// ---- the giving side
+// ---- the providing side
 
-// What the run is to make is kept apart from what it reads of its storage: it keeps so many asks for a value it makes
-// as it goes on (KeptAsks::most), and says so of those and of no other; they keep none for a step's rows out, nor
-// do those them. One said again is kept as it was. What is asked by one with no place is not read for it. Asked only
-// if it holds it, nothing is kept. Made, the value is given for the asks kept, and there is room again; made no more,
-// the asks go and their askers are to be told
-TEST(giving_says_which_asks_it_keeps)
+// Asks for what the run will produce have a quota of their own (KeptAskProvider::max_count), and the answer says
+// whether the ask is kept. They do not crowd out the asks for table rows, nor the other way round. A repeated ask takes
+// no more room. For an ask beyond its quota nothing is read. An ask with only_if_held is not kept. When the value is
+// produced, it is sent for every kept ask and there is room again. When it will not be produced any more, the asks are
+// dropped and their askers are to be told.
+TEST(kept_ask_provider_has_its_own_quota_and_says_which_asks_it_keeps)
 {
-	OneGiver a(terms_with(Terms{}.range_bytes, 0, 0.5));
-	a.runs();
-	a.res.found({}, { 0, 1 });
-	const Give &g = a.giver.asks(Holding::run), &left = a.left.asks();
-	const int32_t M = (int32_t)left.most(), S = (int32_t)g.most();
-	CHECK(M >= 3 && M <= 25 && S >= 1 && S <= 15, std::format("{} {}", M, S));
-	const Name made = handed_name(a.r, 0, 3), next = handed_name(a.r, 0, 4), stored = rows_name(a.r, 0, 0), other = rows_name(a.r, 1, 0);
-	const auto kept = [&](int32_t x, const Name &n) {
-		const Answer s = a.asks(x, n);
-		CHECK(!s.held);
-		return s.kept;
+	OneProvider fixture(make_config(GroupConfig{}.range_bytes, 0, 0.5));
+	fixture.start_run();
+	fixture.hosted_shard.restore({}, { 0, 1 });
+	const KeptAskTable &stored_asks = fixture.provider.promised_asks(LocalStore::run),
+			   &run_asks = fixture.kept_ask_provider.kept_asks();
+	const int32_t max_run_asks = (int32_t)run_asks.max_count(), max_stored_asks = (int32_t)stored_asks.max_count();
+	CHECK(max_run_asks >= 3 && max_run_asks <= 25 && max_stored_asks >= 1 && max_stored_asks <= 15,
+		std::format("{} {}", max_run_asks, max_stored_asks));
+	const ValueName produced = stage_output_name(fixture.request, 0, 3),
+			next = stage_output_name(fixture.request, 0, 4),
+			stored_rows = table_rows_name(fixture.request, 0, 0),
+			other_rows = table_rows_name(fixture.request, 1, 0);
+	const auto is_ask_kept = [&](int32_t node, const ValueName &name) {
+		const Answer answer = fixture.receive_ask(node, name);
+		CHECK(!answer.is_held);
+		return answer.is_ask_kept;
 	};
-	for (int32_t x = 1; x <= M; x++)
-		CHECK(kept(x, made));
-	CHECK(!kept(M + 1, made) && !kept(M + 2, made) && kept(2, made) && a.kept(left) == (size_t)M);
-	for (int32_t x = 1; x <= S; x++)
-		CHECK(a.asks(30 + x, stored).held);
-	CHECK(a.asks(30, other).ahead > 0 && a.kept(left) == (size_t)M && a.kept(g) == (size_t)S);
-	CHECK(left.kept() == (size_t)M && g.kept() == (size_t)S && a.jobs.has(stored) && !a.jobs.has(other));
-	CHECK(!a.asks(1, made, Class::step, true).kept);	// (looked for of who holds it: nothing is kept of it)
-	a.lane.put(made, encode_handed({ 7 }, std::vector<char>(2 * P, 'p')));
-	std::map<int32_t, std::set<Name>> has;
-	for (int ticks = 0; ticks < 400 && (ticks == 0 || a.up.wanted_at() != 0); ticks++, a.now += a.times.tick)
-		a.goes_on(has);
-	for (int32_t x = 1; x <= M; x++)
-		CHECK(has[x] == std::set<Name>{ made }, std::to_string(x));
-	for (int32_t x = 1; x <= S; x++)
-		CHECK(has[30 + x] == std::set<Name>{ stored }, std::to_string(x));
-	CHECK(has.size() == (size_t)(M + S) && left.kept() == 0 && g.kept() == 0);
-	CHECK(kept(4, next));
-	// it makes it no more: the ask is dropped, and its place with it
-	a.self.loaded = false;
-	CHECK(!kept(5, next) && a.looks() == std::set<int32_t>{ 4 } && left.kept() == 0);
+	for (int32_t node = 1; node <= max_run_asks; node++)
+		CHECK(is_ask_kept(node, produced));
+	CHECK(!is_ask_kept(max_run_asks + 1, produced) && !is_ask_kept(max_run_asks + 2, produced) &&
+		is_ask_kept(2, produced) && fixture.count_kept(run_asks) == (size_t)max_run_asks);
+	for (int32_t node = 1; node <= max_stored_asks; node++)
+		CHECK(fixture.receive_ask(30 + node, stored_rows).is_held);
+	CHECK(fixture.receive_ask(30, other_rows).bytes_ahead > 0 &&
+		fixture.count_kept(run_asks) == (size_t)max_run_asks &&
+		fixture.count_kept(stored_asks) == (size_t)max_stored_asks);
+	CHECK(run_asks.count() == (size_t)max_run_asks && stored_asks.count() == (size_t)max_stored_asks &&
+		fixture.on_demand_values.has_job(stored_rows) && !fixture.on_demand_values.has_job(other_rows));
+	CHECK(!fixture.receive_ask(1, produced, Priority::step, true).is_ask_kept);
+	fixture.lane.store_value(produced, encode_stage_output({ 7 }, std::vector<char>(2 * piece_size, 'p')));
+	std::map<int32_t, std::set<ValueName>> received;
+	for (int ticks = 0; ticks < 400 && (ticks == 0 || fixture.uplink.next_wakeup_at() != 0);
+		ticks++, fixture.now += fixture.timing.tick_interval)
+		fixture.run_tick(received);
+	for (int32_t node = 1; node <= max_run_asks; node++)
+		CHECK(received[node] == std::set<ValueName>{ produced }, std::to_string(node));
+	for (int32_t node = 1; node <= max_stored_asks; node++)
+		CHECK(received[30 + node] == std::set<ValueName>{ stored_rows }, std::to_string(node));
+	CHECK(received.size() == (size_t)(max_run_asks + max_stored_asks) && run_asks.count() == 0 &&
+		stored_asks.count() == 0);
+	CHECK(is_ask_kept(4, next));
+	// It will not produce the value any more: the ask is dropped, and its room is free.
+	fixture.node_record.is_loaded = false;
+	CHECK(!is_ask_kept(5, next) && fixture.answer_kept_asks() == std::set<int32_t>{ 4 } && run_asks.count() == 0);
 }
 
-// Asks not kept: what the run is to make is not held, and nothing is kept of the ask; what it makes only when asked is
-// begun all the same. One word that asks are as before is not answered
-TEST(giving_keeps_nothing_with_asks_not_kept)
+// Without the hook, the answer for what the run will produce is "not held", and the ask is not kept. A value produced
+// on demand is started all the same. A refresh is not answered.
+TEST(kept_ask_provider_not_attached_keeps_nothing)
 {
-	OneGiver a;
-	a.giver.attach(nullptr);
-	a.runs();
-	const Name made = handed_name(a.r, 0, 3), head = part_name(a.r, 0, head_round, 1);
-	CHECK(a.asks(1, made) == Answer{ made } && a.asks(1, head) == Answer{ head } && a.jobs.has(head));
-	CHECK(a.giver.asks(Holding::run).kept() == 0 && a.left.asks().kept() == 0);
-	Datagram d;
-	d.from = 1;
-	d.as_before = AsBefore{ 1, name_digest(made) };
-	CHECK(!a.giver.answer(d, a.self, a.now).as_before);
-	a.lane.put(made, encode_handed({ 7 }, std::vector<char>(P, 'p')));
-	CHECK(a.looks().empty() && a.up.wanted_at() == 0);
+	OneProvider fixture;
+	fixture.provider.attach(nullptr);
+	fixture.start_run();
+	const ValueName produced = stage_output_name(fixture.request, 0, 3),
+			head_partial_sum = partial_sum_name(fixture.request, 0, head_allreduce, 1);
+	CHECK(fixture.receive_ask(1, produced) == Answer{ produced } &&
+		fixture.receive_ask(1, head_partial_sum) == Answer{ head_partial_sum } &&
+		fixture.on_demand_values.has_job(head_partial_sum));
+	CHECK(fixture.provider.promised_asks(LocalStore::run).count() == 0 &&
+		fixture.kept_ask_provider.kept_asks().count() == 0);
+	Datagram datagram;
+	datagram.sender = 1;
+	datagram.kept_ask_refresh = KeptAskRefresh{ 1, name_digest(produced) };
+	CHECK(!fixture.provider.answer_asks(datagram, fixture.node_record, fixture.now).refresh_answer);
+	fixture.lane.store_value(produced, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
+	CHECK(fixture.answer_kept_asks().empty() && fixture.uplink.next_wakeup_at() == 0);
 }
 
-// A step's rows asked for while the run lacks the step's tokens are to be made, and the ask is left here; asked again once
-// it has them, they are to be read, and the ask is kept with those for what the storage holds, and is left here no more.
-// And the other way: the head's part, had while the shard's weights are loaded, is to be made once they are loaded again
-TEST(giving_keeps_an_ask_in_one_place)
+// An ask moves from one table to the other. Table rows whose tokens are missing are yet to be produced, and the hook
+// keeps the ask. When the tokens are here the rows can be read, and Provider keeps it. The other way round, the head's
+// partial sum counts as held while the weights are loaded, and as yet to be produced while they are being loaded again.
+TEST(kept_ask_provider_an_ask_is_kept_in_one_table_only)
 {
-	OneGiver a;
-	a.runs();
-	a.res.found({}, { 0 });
-	const Name rows = rows_name(a.r, 0, 1);	// (of the first token generated)
-	const Give &g = a.giver.asks(Holding::run), &left = a.left.asks();
-	CHECK(a.asks(1, rows).kept && left.find(rows, 1) && !g.find(rows, 1) && a.left.left_by(1) == (AsBefore{ 1, name_digest(rows) }));
-	a.headers.put(token_name(a.r, 0), encode_token(5));
-	a.looks();
-	CHECK(a.asks(1, rows).held && g.find(rows, 1) && !left.find(rows, 1) && a.left.left_by(1) == AsBefore{});
-	const Name head = part_name(a.r, 0, head_round, 1);
-	a.loads();
-	CHECK(a.asks(1, head).held && g.find(head, 1) && !left.find(head, 1));
-	a.res.load(a.cmp);
-	CHECK(a.asks(1, head).kept && left.find(head, 1) && !g.find(head, 1));
+	OneProvider fixture;
+	fixture.start_run();
+	fixture.hosted_shard.restore({}, { 0 });
+	const ValueName rows = table_rows_name(fixture.request, 0, 1);  // of the first token generated
+	const KeptAskTable &stored_asks = fixture.provider.promised_asks(LocalStore::run),
+			   &run_asks = fixture.kept_ask_provider.kept_asks();
+	CHECK(fixture.receive_ask(1, rows).is_ask_kept && run_asks.find(rows, 1) && !stored_asks.find(rows, 1) &&
+		fixture.kept_ask_provider.expected_refresh_from(1) == (KeptAskRefresh{ 1, name_digest(rows) }));
+	fixture.headers.store_value(token_name(fixture.request, 0), encode_token(5));
+	fixture.answer_kept_asks();
+	CHECK(fixture.receive_ask(1, rows).is_held && stored_asks.find(rows, 1) && !run_asks.find(rows, 1) &&
+		fixture.kept_ask_provider.expected_refresh_from(1) == KeptAskRefresh{});
+	const ValueName head_partial_sum = partial_sum_name(fixture.request, 0, head_allreduce, 1);
+	fixture.load_weights();
+	CHECK(fixture.receive_ask(1, head_partial_sum).is_held && stored_asks.find(head_partial_sum, 1) &&
+		!run_asks.find(head_partial_sum, 1));
+	fixture.hosted_shard.start_load(fixture.compute);
+	CHECK(fixture.receive_ask(1, head_partial_sum).is_ask_kept && run_asks.find(head_partial_sum, 1) &&
+		!stored_asks.find(head_partial_sum, 1));
 }
 
-// What it keeps of an asker's asks for what it is to make: so many, of that digest of their names, as each is kept and
-// goes. Said again all at once, as before (AsBefore), each is kept on from then for as long as one said by name is;
-// another asker's are not, nor is one for what is in the storage. Said with another digest, they are not as before,
-// and none is kept on
-TEST(giving_keeps_on_what_is_said_as_before)
+// The node keeps count and digest of the asks each asker left with it. A refresh with the same two extends all of them,
+// as if each had been repeated by name. It extends neither another asker's asks nor an ask for a stored value. If count
+// or digest differ, the refresh is refused and nothing is extended.
+TEST(kept_ask_provider_a_refresh_extends_all_asks_of_its_sender)
 {
-	OneGiver a;
-	a.runs();
-	a.res.found({}, { 0 });
-	const Name part = handed_name(a.r, 0, 3), sum = handed_name(a.r, 0, 4), third = handed_name(a.r, 0, 5), stored = rows_name(a.r, 0, 0);
-	const Give &g = a.giver.asks(Holding::run), &left = a.left.asks();
-	CHECK(a.asks(1, part).kept && a.asks(1, sum).kept && a.asks(2, part).kept && a.asks(1, stored).held);
-	CHECK(a.left.left_by(1) == (AsBefore{ 2, name_digest(part) ^ name_digest(sum) }) && a.left.left_by(2) == (AsBefore{ 1, name_digest(part) }) &&
-	      a.left.left_by(3) == AsBefore{});
-	a.lane.put(part, encode_handed({ 7 }, std::vector<char>(P, 'p')));
-	a.looks();
-	CHECK(a.left.left_by(1) == (AsBefore{ 1, name_digest(sum) }) && a.left.left_by(2) == AsBefore{});
-	CHECK(a.asks(1, third).kept && a.asks(2, third).kept && a.kept(left) == 3 && a.kept(g) == 1);
-	const uint64_t kept_for = a.times.asks_kept_for(), tick = a.times.tick;
-	a.now += kept_for - tick;
-	CHECK(!says_as_before(a, 2, AsBefore{ 1, name_digest(sum) }) && !says_as_before(a, 2, AsBefore{ 2, name_digest(third) }));
-	CHECK(says_as_before(a, 1, a.left.left_by(1)));
-	a.now += 2 * tick;	// node 2's is as old as an ask is kept, and the one for what is stored; node 1's were said since
-	a.looks();
-	CHECK(a.kept(left) == 2 && a.left.left_by(1).count == 2 && a.left.left_by(2) == AsBefore{} && g.kept() == 0, std::to_string(a.kept(left)));
-	a.now += kept_for - 2 * tick;
-	a.looks();
-	CHECK(a.kept(left) == 2);
-	a.now += 2 * tick;
-	a.looks();
-	CHECK(a.kept(left) == 0 && a.left.left_by(1) == AsBefore{});
+	OneProvider fixture;
+	fixture.start_run();
+	fixture.hosted_shard.restore({}, { 0 });
+	const ValueName first = stage_output_name(fixture.request, 0, 3),
+			second = stage_output_name(fixture.request, 0, 4),
+			third = stage_output_name(fixture.request, 0, 5),
+			stored_rows = table_rows_name(fixture.request, 0, 0);
+	const KeptAskTable &stored_asks = fixture.provider.promised_asks(LocalStore::run),
+			   &run_asks = fixture.kept_ask_provider.kept_asks();
+	CHECK(fixture.receive_ask(1, first).is_ask_kept && fixture.receive_ask(1, second).is_ask_kept &&
+		fixture.receive_ask(2, first).is_ask_kept && fixture.receive_ask(1, stored_rows).is_held);
+	CHECK(fixture.kept_ask_provider.expected_refresh_from(1) ==
+			(KeptAskRefresh{ 2, name_digest(first) ^ name_digest(second) }) &&
+		fixture.kept_ask_provider.expected_refresh_from(2) == (KeptAskRefresh{ 1, name_digest(first) }) &&
+		fixture.kept_ask_provider.expected_refresh_from(3) == KeptAskRefresh{});
+	fixture.lane.store_value(first, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
+	fixture.answer_kept_asks();
+	CHECK(fixture.kept_ask_provider.expected_refresh_from(1) == (KeptAskRefresh{ 1, name_digest(second) }) &&
+		fixture.kept_ask_provider.expected_refresh_from(2) == KeptAskRefresh{});
+	CHECK(fixture.receive_ask(1, third).is_ask_kept && fixture.receive_ask(2, third).is_ask_kept &&
+		fixture.count_kept(run_asks) == 3 && fixture.count_kept(stored_asks) == 1);
+	const uint64_t expires_after = fixture.timing.kept_ask_expires_after(), tick = fixture.timing.tick_interval;
+	fixture.now += expires_after - tick;
+	CHECK(!is_refresh_confirmed(fixture, 2, KeptAskRefresh{ 1, name_digest(second) }) &&
+		!is_refresh_confirmed(fixture, 2, KeptAskRefresh{ 2, name_digest(third) }));
+	CHECK(is_refresh_confirmed(fixture, 1, fixture.kept_ask_provider.expected_refresh_from(1)));
+	// Node 2's ask has expired by now, and so has the one for the stored rows. Node 1's were refreshed since.
+	fixture.now += 2 * tick;
+	fixture.answer_kept_asks();
+	CHECK(fixture.count_kept(run_asks) == 2 && fixture.kept_ask_provider.expected_refresh_from(1).count == 2 &&
+			fixture.kept_ask_provider.expected_refresh_from(2) == KeptAskRefresh{} &&
+			stored_asks.count() == 0,
+		std::to_string(fixture.count_kept(run_asks)));
+	fixture.now += expires_after - 2 * tick;
+	fixture.answer_kept_asks();
+	CHECK(fixture.count_kept(run_asks) == 2);
+	fixture.now += 2 * tick;
+	fixture.answer_kept_asks();
+	CHECK(fixture.count_kept(run_asks) == 0 &&
+		fixture.kept_ask_provider.expected_refresh_from(1) == KeptAskRefresh{});
 }
 
-// What the run makes only when asked for is asked for still by an ask said as before, as by one said by name: the job
-// does not go a timeout after the ask came, while its asker says each poll period that its asks are as before; said no
-// more, the ask goes, and the job a timeout after it was last said
-TEST(giving_makes_on_what_is_said_as_before)
+// A refresh keeps a job for a value produced on demand alive, as a repeated ask does. When the refreshes stop, the ask
+// expires, and the job ends a failure timeout after the last one.
+TEST(kept_ask_provider_a_refresh_keeps_an_on_demand_job_alive)
 {
-	OneGiver a;
-	a.runs();
-	const Name head = part_name(a.r, 0, head_round, 1);
-	const Give &left = a.left.asks();
-	CHECK(a.asks(1, head).kept && a.jobs.has(head));
-	const auto goes_on = [&] {
-		a.looks();
-		a.jobs.expire(a.now, a.ev.timeout, a.verify);
+	OneProvider fixture;
+	fixture.start_run();
+	const ValueName head_partial_sum = partial_sum_name(fixture.request, 0, head_allreduce, 1);
+	const KeptAskTable &run_asks = fixture.kept_ask_provider.kept_asks();
+	CHECK(fixture.receive_ask(1, head_partial_sum).is_ask_kept &&
+		fixture.on_demand_values.has_job(head_partial_sum));
+	const auto advance = [&] {
+		fixture.answer_kept_asks();
+		fixture.on_demand_values.take_expired(fixture.now, fixture.timing.failure_timeout, fixture.verify);
 	};
-	for (const uint64_t until = a.now + 2 * a.ev.timeout; a.now < until; goes_on()) {
-		a.now += a.times.poll;
-		CHECK(says_as_before(a, 1, a.left.left_by(1)));
+	for (const uint64_t until = fixture.now + 2 * fixture.timing.failure_timeout; fixture.now < until; advance()) {
+		fixture.now += fixture.timing.refresh_interval;
+		CHECK(is_refresh_confirmed(fixture, 1, fixture.kept_ask_provider.expected_refresh_from(1)));
 	}
-	CHECK(a.jobs.has(head) && a.kept(left) == 1 && a.left.left_by(1) == (AsBefore{ 1, name_digest(head) }));
-	a.now += a.times.asks_kept_for() + a.times.tick;
-	goes_on();
-	CHECK(a.kept(left) == 0 && a.left.left_by(1) == AsBefore{} && a.jobs.has(head));
-	a.now += a.ev.timeout;
-	goes_on();
-	CHECK(a.jobs.all().empty());
+	CHECK(fixture.on_demand_values.has_job(head_partial_sum) && fixture.count_kept(run_asks) == 1 &&
+		fixture.kept_ask_provider.expected_refresh_from(1) ==
+			(KeptAskRefresh{ 1, name_digest(head_partial_sum) }));
+	fixture.now += fixture.timing.kept_ask_expires_after() + fixture.timing.tick_interval;
+	advance();
+	CHECK(fixture.count_kept(run_asks) == 0 &&
+		fixture.kept_ask_provider.expected_refresh_from(1) == KeptAskRefresh{} &&
+		fixture.on_demand_values.has_job(head_partial_sum));
+	fixture.now += fixture.timing.failure_timeout;
+	advance();
+	CHECK(fixture.on_demand_values.all().empty());
 }
 
-// The asks left are the run's: with another request computed here none is kept, whoever left it, no one is told of it, and
-// none is as before
-TEST(giving_keeps_no_ask_for_a_request_before)
+// The asks left here belong to the run. When another request is computed, all are dropped, nobody is told, and the old
+// refresh does not match any more.
+TEST(kept_ask_provider_drops_all_asks_when_the_request_changes)
 {
-	OneGiver a;
-	a.runs();
-	const Name made = handed_name(a.r, 0, 3);
-	CHECK(a.asks(1, made).kept && a.asks(2, made).kept);
-	const AsBefore left = a.left.left_by(1);
-	a.computes(RequestId{ 6, 1 });
-	CHECK(a.left.asks().kept() == 0 && a.left.left_by(1) == AsBefore{} && !says_as_before(a, 1, left) && a.looks().empty());
+	OneProvider fixture;
+	fixture.start_run();
+	const ValueName produced = stage_output_name(fixture.request, 0, 3);
+	CHECK(fixture.receive_ask(1, produced).is_ask_kept && fixture.receive_ask(2, produced).is_ask_kept);
+	const KeptAskRefresh refresh = fixture.kept_ask_provider.expected_refresh_from(1);
+	fixture.switch_request(RequestId{ 6, 1 });
+	CHECK(fixture.kept_ask_provider.kept_asks().count() == 0 &&
+		fixture.kept_ask_provider.expected_refresh_from(1) == KeptAskRefresh{} &&
+		!is_refresh_confirmed(fixture, 1, refresh) && fixture.answer_kept_asks().empty());
 }
 
-// What is read of the storage is given to who still says its ask as it comes: one that said it no more for as long as it
-// would have had several answers is asking elsewhere. An ask left here is said once a poll period, and is given for all the
-// same, as long as it is kept
-TEST(giving_gives_what_it_read_to_who_still_asks)
+// A value read from storage is sent only to an asker that still repeats its ask: one that has stopped asks elsewhere.
+// An ask the hook keeps is repeated only once per refresh interval, and is answered as long as it is kept.
+TEST(kept_ask_provider_a_stored_value_goes_only_to_an_asker_that_repeats_its_ask)
 {
-	for (const bool late : { false, true }) {
-		OneGiver a;
-		a.runs();
-		const Name read = handed_name(r1, 0, 0), made = handed_name(a.r, 0, 3);
-		a.logs_hold(LogId{ r1, 0 }, read, std::vector<char>(P, 'x'));
-		CHECK(a.asks(1, read).held && a.asks(2, made).kept);
-		std::map<int32_t, std::set<Name>> has;
-		a.goes_on(has);
-		CHECK(has.empty() && a.store.log_reads.size() == 1);
-		a.now += a.times.said_still(a.link) + late;
-		CHECK(a.times.said_still(a.link) + 1 < a.times.asks_kept_for());
-		a.lane.put(made, encode_handed({ 7 }, std::vector<char>(P, 'p')));
-		for (int k = 0; k < 10; k++, a.now += a.times.tick)
-			a.goes_on(has);
-		CHECK(has.count(1) == !late && has[2] == std::set<Name>{ made }, std::to_string(late));
+	for (const bool is_late : { false, true }) {
+		OneProvider fixture;
+		fixture.start_run();
+		const ValueName stored_value = stage_output_name(other_request, 0, 0),
+				produced = stage_output_name(fixture.request, 0, 3);
+		fixture.store_in_log(LogId{ other_request, 0 }, stored_value, std::vector<char>(piece_size, 'x'));
+		CHECK(fixture.receive_ask(1, stored_value).is_held && fixture.receive_ask(2, produced).is_ask_kept);
+		std::map<int32_t, std::set<ValueName>> received;
+		fixture.run_tick(received);
+		CHECK(received.empty() && fixture.store.log_reads.size() == 1);
+		fixture.now += fixture.timing.ask_expires_after(fixture.link) + is_late;
+		CHECK(fixture.timing.ask_expires_after(fixture.link) + 1 < fixture.timing.kept_ask_expires_after());
+		fixture.lane.store_value(produced, encode_stage_output({ 7 }, std::vector<char>(piece_size, 'p')));
+		for (int k = 0; k < 10; k++, fixture.now += fixture.timing.tick_interval)
+			fixture.run_tick(received);
+		CHECK(received.count(1) == !is_late && received[2] == std::set<ValueName>{ produced },
+			std::to_string(is_late));
 	}
 }

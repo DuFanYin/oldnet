@@ -1,17 +1,14 @@
-// Tests of who holds a value and who is to make it (protocol/exchange/holders.h): a shard's weights of a node whose
-// storage holds them besides the layout's, wherever it is, as its entry in the roster says; a node's counterpart of
-// those that are there; a log's value of the stage's nodes; how far the nodes' logs are, and who has the request; the
-// turn of a node come from another stage.
+// Tests of who holds a value and who will produce it (protocol/exchange/holders.h).
 #include <algorithm>
 #include <cstdint>
 #include <format>
-#include <tuple>
 #include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
-#include "protocol/exchange/asking.h"
+#include "protocol/exchange/fetcher.h"
 #include "protocol/exchange/holders.h"
 #include "tests/check.h"
 #include "tests/protocol/exchange/peers_fixture.h"
@@ -19,232 +16,254 @@
 using namespace protocol;
 using namespace peers_fixture;
 
-// node 2 pulled shard 1's weights and is on shard 0 again: node 1, whose storage was emptied, asks it for them, as it says
-// so itself
-TEST(holders_weights_of_who_holds_them)
+// Node 2 pulled the weights of shard 1 and is back on shard 0. It says that it stores them, so node 1, whose storage
+// was emptied, can ask it for them.
+TEST(holders_a_node_that_pulled_weights_is_a_candidate_while_it_stores_them)
 {
-	World w;
-	const Name n = weights_name(1, 0);
-	CHECK(w.candidates(n, 10000) == (std::vector<int32_t>{ 3 }));
-	w.says(2, 0, 2, 9000, 10000, 1);
-	CHECK(w.candidates(n, 10000) == (std::vector<int32_t>{ 3, 2 }));
-	w.says(2, 0, 2, 9500, 10500);	// it holds them no more
-	CHECK(w.candidates(n, 10500) == (std::vector<int32_t>{ 3 }));
+	World world;
+	const ValueName name = weights_name(1, 0);
+	CHECK(world.candidates(name, 10000) == (std::vector<int32_t>{ 3 }));
+	world.receive_record(2, 0, 2, 9000, 10000, 1);
+	CHECK(world.candidates(name, 10000) == (std::vector<int32_t>{ 3, 2 }));
+	world.receive_record(2, 0, 2, 9500, 10500);  // it does not store them any more
+	CHECK(world.candidates(name, 10500) == (std::vector<int32_t>{ 3 }));
 }
 
-// How many store a shard's weights is counted of those that answer and say so: none heard, none; the layout's node
-// once it answers; and one that pulled them besides
-TEST(holders_how_many_store_a_shards_weights)
+// The nodes that store the weights being pulled are counted among those that answer: none before any is heard, then the
+// layout's node, then also one that pulled them. A node that pulls nothing counts none.
+TEST(holders_count_the_responsive_nodes_that_store_the_weights_being_pulled)
 {
-	World w;
-	const Name n = weights_name(1, 0);
-	const auto storing = [&](uint64_t now) { return At{ w, now }.holders.storing(n, now); };
-	CHECK(storing(100) == 0);
-	w.says(3, 1, 2, 150, 200);
-	CHECK(storing(300) == 1);
-	w.says(2, 0, 2, 250, 300, 1);
-	CHECK(storing(400) == 2);
-	w.says(2, 0, 2, 350, 400);	// it holds them no more
-	CHECK(storing(500) == 1);
-}
-
-// ... and as another node, node 0, tells of it by its entry in the roster, this node never having heard it
-TEST(holders_who_stores_a_shard_is_told)
-{
-	const Name weights = weights_name(1, 0);
-	auto tells = [](World &w, uint64_t now) {
-		Datagram d;
-		d.from = 0;
-		d.stamp = Stamp{ Life{ 1, 5 }, now };
-		d.echo = Stamp{ w.peers.ev.life, now - 50 };
-		Listing e{ 2, Life{ 1, 7 }, 1, 0, {}, {} };
-		e.storage.hold_besides(1);
-		d.entries = { e };
-		w.hear(d, now);
+	World world;
+	const auto count_storing = [&](uint64_t now, bool is_pulling = true) {
+		AskerAt asker{ world, now };  // on shard 1, with empty storage
+		if (is_pulling)
+			asker.hosted_shard.start_pull();
+		return asker.holders.count_nodes_to_pull_from(now);
 	};
-	World w;
-	w.says(3, 1, 2, 150, 200);
-	CHECK(w.candidates(weights, 300) == (std::vector<int32_t>{ 3 }));
-	const uint64_t changes = w.peers.roster.changes();
-	tells(w, 300);
-	CHECK(w.candidates(weights, 300) == (std::vector<int32_t>{ 3, 2 }) && w.peers.roster.changes() > changes);
-	w.says(2, 0, 2, 350, 400);	// it holds them no more
-	CHECK(w.candidates(weights, 400) == (std::vector<int32_t>{ 3 }));
-	tells(w, 450);			// (its entry before, told again: the later one stands)
-	CHECK(w.candidates(weights, 450) == (std::vector<int32_t>{ 3 }));
+	CHECK(count_storing(100) == 0);
+	world.receive_record(3, 1, 2, 150, 200);
+	CHECK(count_storing(300) == 1);
+	world.receive_record(2, 0, 2, 250, 300, 1);
+	CHECK(count_storing(400) == 2 && count_storing(400, false) == 0);
+	world.receive_record(2, 0, 2, 350, 400);  // it does not store them any more
+	CHECK(count_storing(500) == 1);
 }
 
-// A node's counterpart is of the nodes that are there (Holders::counterpart): node 1, the first of shard 1's, takes what
-// stage 0 hands on of the first of shard 0's that it does not take as gone and whose entry in the roster has it on
-// that shard. Node 0 not known alive for a timeout, while node 1 hears others: of node 2. Node 2 says it is on shard 1
-// since: of node 4, which answers
-TEST(holders_counterpart_of_those_there)
+// The same when node 1 learns it from a roster entry that node 0 passes on, before it has heard node 2 itself.
+TEST(holders_a_roster_entry_passed_on_says_what_a_node_stores)
 {
-	World w(8);	// shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
-	const Name n = handed_name(w.request, 0, 3);
-	const auto own = [&](uint64_t now) {
-		w.peers.take_changed(now);	// (who is gone is brought up as a node settles: Node::settle)
-		return At{ w, now }.holders.counterpart(Want{ n });
+	const ValueName weights = weights_name(1, 0);
+	auto pass_on = [](World &world, uint64_t now) {
+		Datagram datagram;
+		datagram.sender = 0;
+		datagram.stamp = Stamp{ Incarnation{ 1, 5 }, now };
+		datagram.echo = Stamp{ world.membership.peer_records.incarnation, now - 50 };
+		RosterEntry entry{ 2, Incarnation{ 1, 7 }, 1, 0, {}, {} };
+		entry.storage_diff.add_extra(1);
+		datagram.roster_entries = { entry };
+		world.receive_datagram(datagram, now);
 	};
-	CHECK(own(100) == 0);
-	w.says(2, 0, 3, 150, 200);
-	CHECK(own(300) == 0);	// (not gone yet)
-	for (uint64_t t = 200 + T / 8; t <= T + 200; t += T / 8)
-		w.says(2, 0, 3, t - 50, t);
-	CHECK(w.peers.hearsay.gone(0, T + 300) && !w.peers.hearsay.gone(2, T + 300) && own(T + 300) == 2);
-	w.says(4, 0, 3, T + 240, T + 290);
-	w.says(2, 1, 3, T + 250, T + 300);
-	CHECK(w.peers.placement.on(2, 1) && own(T + 400) == 4);
-	// on no shard, it has none
-	CHECK(At(w, T + 400, -1).holders.counterpart(Want{ n }) == -1);
+	World world;
+	world.receive_record(3, 1, 2, 150, 200);
+	CHECK(world.candidates(weights, 300) == (std::vector<int32_t>{ 3 }));
+	const uint64_t version_before = world.membership.roster.version();
+	pass_on(world, 300);
+	CHECK(world.candidates(weights, 300) == (std::vector<int32_t>{ 3, 2 }) &&
+		world.membership.roster.version() > version_before);
+	world.receive_record(2, 0, 2, 350, 400);  // it does not store them any more
+	CHECK(world.candidates(weights, 400) == (std::vector<int32_t>{ 3 }));
+	pass_on(world, 450);  // the old entry again: the later one stays
+	CHECK(world.candidates(weights, 450) == (std::vector<int32_t>{ 3 }));
 }
 
-// A value wanted to fill its stage's log (Want::peer) is asked of the stage's nodes alone: node 1, on stage 1, takes what
-// stage 0 hands on of stage 0's nodes and of its own stage's for a step of its own, and of its own stage's alone for its
-// log. And how far its stage's nodes say their logs are put (Far::most): none while none of them says anything of the lane;
-// then the most of those that answer, whatever a node of another stage says
-TEST(holders_a_logs_value_is_of_the_stages_nodes)
+// The counterpart is chosen among the nodes that have not failed. Node 1 is the first on shard 1, so for the output of
+// stage 0 it has the first such node of shard 0: node 0, then node 2 when node 0 has failed, then node 4 when node 2
+// has moved to shard 1.
+TEST(holders_the_counterpart_is_a_node_that_has_not_failed)
 {
-	World w(8);	// shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
-	const Name n = handed_name(w.request, 0, 3);
-	Want fill{ n };
-	fill.peer = true;
-	CHECK(w.candidates(n, 100) == (std::vector<int32_t>{ 0, 2, 4, 6, 3, 5, 7 }));
-	CHECK(At(w, 100).holders.all(fill) == (std::vector<int32_t>{ 3, 5, 7 }));
-	CHECK(w.far(100).most(1) == NONE);
-	w.log_to = 5;
-	w.says(3, 1, 5, 150, 200);
-	CHECK(w.far(210).most(1) == 5);
-	w.log_to = 9;
-	w.says(5, 1, 9, 250, 300);
-	w.log_to = 12;
-	w.says(2, 0, 12, 350, 400);	// (of stage 0)
-	CHECK(w.far(410).most(1) == 9 && w.far(410).most(0) == 12);
+	World world(8);  // shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
+	const ValueName name = stage_output_name(world.request, 0, 3);
+	const auto counterpart = [&](uint64_t now) {
+		world.membership.take_changed_nodes(now);  // failures are taken up in a node's reconcile
+		return AskerAt{ world, now }.holders.counterpart(MissingValue{ name });
+	};
+	CHECK(counterpart(100) == 0);
+	world.receive_record(2, 0, 3, 150, 200);
+	CHECK(counterpart(300) == 0);  // not failed yet
+	for (uint64_t t = 200 + failure_timeout / 8; t <= failure_timeout + 200; t += failure_timeout / 8)
+		world.receive_record(2, 0, 3, t - 50, t);
+	CHECK(world.membership.liveness.is_failed(0, failure_timeout + 300) &&
+		!world.membership.liveness.is_failed(2, failure_timeout + 300) &&
+		counterpart(failure_timeout + 300) == 2);
+	world.receive_record(4, 0, 3, failure_timeout + 240, failure_timeout + 290);
+	world.receive_record(2, 1, 3, failure_timeout + 250, failure_timeout + 300);
+	CHECK(world.membership.placement.is_on_shard(2, 1) && counterpart(failure_timeout + 400) == 4);
+	// On no shard there is no counterpart.
+	CHECK(AskerAt(world, failure_timeout + 400, -1).holders.counterpart(MissingValue{ name }) == -1);
 }
 
-// How far the logs are, brought up to what a node at a time says, is asked as by going through them all: the farthest of a
-// stage; the first of those that hold a step, from a place on, those whose log has just come to it before those farther;
-// the farthest of those that do not hold it yet
-TEST(holders_how_far_the_logs_are)
+// A value for the log backfill (MissingValue::is_for_log) has only the nodes of the asker's own stage as candidates;
+// for a step, the same value has those of both stages. max_step is the farthest log among the nodes of a stage that say
+// anything (no_step: none does), whatever nodes of another stage say.
+TEST(holders_log_backfill_is_asked_only_of_the_own_stage)
 {
-	uint32_t draw = 4321;
-	const auto one_of = [&](uint32_t n) { return (draw = draw * 1103515245u + 12345u) / 65536u % n; };
+	World world(8);  // shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
+	const ValueName name = stage_output_name(world.request, 0, 3);
+	MissingValue backfill{ name };
+	backfill.is_for_log = true;
+	CHECK(world.candidates(name, 100) == (std::vector<int32_t>{ 0, 2, 4, 6, 3, 5, 7 }));
+	CHECK(AskerAt(world, 100).holders.all_candidates(backfill) == (std::vector<int32_t>{ 3, 5, 7 }));
+	CHECK(world.log_progress(100).max_step(1) == no_step);
+	world.log_step = 5;
+	world.receive_record(3, 1, 5, 150, 200);
+	CHECK(world.log_progress(210).max_step(1) == 5);
+	world.log_step = 9;
+	world.receive_record(5, 1, 9, 250, 300);
+	world.log_step = 12;
+	world.receive_record(2, 0, 12, 350, 400);  // (of stage 0)
+	CHECK(world.log_progress(410).max_step(1) == 9 && world.log_progress(410).max_step(0) == 12);
+}
+
+// PeerLogProgress, updated one node at a time, answers the same as a search through all nodes.
+TEST(holders_log_progress_answers_as_a_search_through_all_nodes_does)
+{
+	uint32_t random_state = 4321;
+	const auto draw_below = [&](uint32_t n) {
+		return (random_state = random_state * 1103515245u + 12345u) / 65536u % n;
+	};
 	const int stages = 3, nodes = 40;
-	Far far(stages, nodes);
-	std::vector<std::pair<int, int32_t>> at((size_t)nodes, { -1, NONE });
-	for (int k = 0; k < 4000; k++) {
-		const int32_t x = (int32_t)one_of(nodes);
-		at[(size_t)x] = { (int)one_of(stages + 1) - 1, (int32_t)one_of(9) - 1 };
-		far.says(x, at[(size_t)x].first, at[(size_t)x].second);
-		const int g = (int)one_of(stages);
-		const int32_t step = (int32_t)one_of(9), turn = (int32_t)one_of(nodes), but = (int32_t)one_of(nodes);
-		const auto will_do = [&](int32_t y) { return y % 3 != but % 3; };
-		int32_t most = NONE;
+	PeerLogProgress log_progress(stages, nodes);
+	std::vector<std::pair<int, int32_t>> positions((size_t)nodes, { -1, no_step });
+	for (int iteration = 0; iteration < 4000; iteration++) {
+		const int32_t node = (int32_t)draw_below(nodes);
+		positions[(size_t)node] = { (int)draw_below(stages + 1) - 1, (int32_t)draw_below(9) - 1 };
+		log_progress.set_progress(node, positions[(size_t)node].first, positions[(size_t)node].second);
+		const int stage = (int)draw_below(stages);
+		const int32_t step = (int32_t)draw_below(9), first_node = (int32_t)draw_below(nodes),
+			      excluded = (int32_t)draw_below(nodes);
+		const auto is_suitable = [&](int32_t other) { return other % 3 != excluded % 3; };
+		int32_t max_step = no_step;
 		std::pair<std::tuple<int, int32_t, int32_t>, int32_t> holder{ { 2, 0, 0 }, -1 };
-		std::pair<std::pair<int32_t, int32_t>, int32_t> nearest{ { INT32_MIN, 0 }, -1 };
-		for (int32_t y = 0; y < nodes; y++) {
-			const auto &[of, to] = at[(size_t)y];
-			if (of != g)
+		std::pair<std::pair<int32_t, int32_t>, int32_t> closest_behind{ { INT32_MIN, 0 }, -1 };
+		for (int32_t other = 0; other < nodes; other++) {
+			const auto &[other_stage, other_step] = positions[(size_t)other];
+			if (other_stage != stage)
 				continue;
-			most = std::max(most, to);
-			if (will_do(y) && to >= step)	// (round: those before the turn, of as far as the step, are last)
-				holder = std::min(holder, { { to == step && y < turn, to, y }, y });
-			if (will_do(y) && to < step)
-				nearest = std::max(nearest, { { to, y }, y });
+			max_step = std::max(max_step, other_step);
+			// Nodes at exactly this step with an id before `first_node` come last.
+			if (is_suitable(other) && other_step >= step)
+				holder = std::min(holder,
+					{ { other_step == step && other < first_node, other_step, other }, other });
+			if (is_suitable(other) && other_step < step)
+				closest_behind = std::max(closest_behind, { { other_step, other }, other });
 		}
-		CHECK(far.most(g) == most && far.holder(g, step, turn, will_do) == holder.second && far.nearest(g, step, will_do) == nearest.second,
-		      std::format("after {} changes", k));
+		CHECK(log_progress.max_step(stage) == max_step &&
+				log_progress.find_holder(stage, step, first_node, is_suitable) == holder.second &&
+				log_progress.find_closest_behind(stage, step, is_suitable) == closest_behind.second,
+			std::format("after {} changes", iteration));
 	}
-	CHECK(far.most(-1) == NONE && far.nearest(-1, 3, [](int32_t) { return true; }) == -1);
+	CHECK(log_progress.max_step(-1) == no_step &&
+		log_progress.find_closest_behind(-1, 3, [](int32_t) { return true; }) == -1);
 }
 
-// Of more nodes that may hold a value than are looked at for it (Holders::near_most), those looked at are the ones from the
-// asker's own turn on, and how many of a whole's holders answer is counted among those same ones: of the fifty nodes the
-// layout has store a shard, three near node 1 and four that are not
-TEST(holders_storing_counts_those_it_would_ask)
+// Of more candidates than max_candidates_looked_at, only those from the asker's own offset on are looked at, and
+// count_nodes_to_pull_from counts among the same ones. Fifty nodes store the shard by the layout. Seven of them answer:
+// three that are nearby and four that are not.
+TEST(holders_count_storing_nodes_only_among_the_nearby_candidates)
 {
-	World w(100);	// shard 1: the odd nodes
-	const Name unit = weights_name(1, 0);
-	const std::vector<int32_t> near = At(w, 210).holders.near(Want{ unit });
-	const std::set<int32_t> asked(near.begin(), near.end());
-	CHECK(asked.size() + 1 >= (size_t)Holders::near_most && asked.size() < 49, std::to_string(asked.size()));
-	int in = 0, out = 0;
-	for (int32_t x = 3; x < 100; x += 2)
-		if (int &n = asked.count(x) ? in : out; n < (asked.count(x) ? 3 : 4)) {
-			w.says(x, 1, 2, 150, 200);
-			n++;
+	World world(100);  // shard 1: the odd nodes
+	const ValueName object = weights_name(1, 0);
+	const std::vector<int32_t> nearby =
+		AskerAt(world, 210).holders.candidates_from_own_offset(MissingValue{ object });
+	const std::set<int32_t> nearby_set(nearby.begin(), nearby.end());
+	CHECK(nearby_set.size() + 1 >= (size_t)Holders::max_candidates_looked_at && nearby_set.size() < 49,
+		std::to_string(nearby_set.size()));
+	int nearby_count = 0, other_count = 0;
+	for (int32_t node = 3; node < 100; node += 2)
+		if (int &count = nearby_set.count(node) ? nearby_count : other_count;
+			count < (nearby_set.count(node) ? 3 : 4)) {
+			world.receive_record(node, 1, 2, 150, 200);
+			count++;
 		}
-	CHECK(in == 3 && out == 4 && At(w, 210).holders.storing(unit, 210) == 3);
+	AskerAt asker(world, 210);
+	asker.hosted_shard.start_pull();
+	CHECK(asker.hosted_shard.pull_progress() && asker.hosted_shard.pull_progress()->object == object);
+	CHECK(nearby_count == 3 && other_count == 4 && asker.holders.count_nodes_to_pull_from(210) == 3);
 }
 
-// The first time every node heard is looked at; after, those of which what is heard is other, and no other. The
-// farthest log of its own stage is what its own is filled by
-TEST(holders_keep_how_far_the_others_are)
+// The first update reads every node heard so far; a later one reads only the nodes it is given. max_stage_log_step is
+// the farthest log of the node's own stage.
+TEST(holders_read_every_record_once_and_then_only_the_changed_ones)
 {
-	World w;	// nodes 0 and 2 on shard 0 (stage 0), 1 and 3 on shard 1 (stage 1); node 1 asks
-	Residence res(w.env);
-	res.moves_to(1);
-	Holders holders(w.env, verify_on, w.peers.ev, w.peers.placement, res);
-	holders.of(&w.request);
-	CHECK(holders.log_heard() == NONE && holders.request_said() == -1);
-	w.log_to = 5;
-	w.says(3, 1, 4, 150, 200);
-	w.log_to = 9;
-	w.says(2, 0, 6, 150, 200);
-	holders.hear({}, 300);	// (it begins: none named, all looked at)
-	CHECK(holders.log_heard() == 5 && holders.far().most(0) == 9 && holders.far() == w.far(300));
-	// node 3 says more, node 2 too: only the one named is looked at again
-	w.log_to = 7;
-	w.says(3, 1, 3, 350, 400);
-	w.log_to = 11;
-	w.says(2, 0, 6, 350, 400);
-	Holders partly(w.env, verify_off, w.peers.ev, w.peers.placement, res);
-	partly.of(&w.request);
-	partly.hear({}, 300);
-	w.log_to = 13;
-	w.says(2, 0, 6, 450, 480);
-	CHECK(partly.hear({ 3 }, 500) == std::vector<int32_t>{ 3 } && partly.log_heard() == 7 && partly.far().most(0) == 11);
-	holders.hear({ 2, 3 }, 500);
-	CHECK(holders.log_heard() == 7 && holders.far().most(0) == 13 && holders.far() == w.far(500));
-	// on no shard: no log of a stage of its own. Of another request, or none: nothing is kept
-	res.moves_to(-1);
-	CHECK(holders.log_heard() == NONE);
-	res.moves_to(1);
-	Datagram d;
-	d.from = 3;
-	d.stamp = Stamp{ life_of(3), 600 };
-	d.echo = Stamp{ w.peers.ev.life, 590 };
-	d.self.shard = 1;
-	d.section.request = w.request;
-	d.section.rec.prompt = true;
-	w.hear(d, 600);
-	holders.hear({ 3 }, 600);
-	CHECK(holders.request_said() == 3);
-	holders.of(nullptr);
-	CHECK(holders.log_heard() == NONE && holders.request_said() == -1);
+	World world;  // nodes 0 and 2 on shard 0 (stage 0), 1 and 3 on shard 1 (stage 1); node 1 asks
+	HostedShard hosted_shard(world.env);
+	hosted_shard.move_to_shard(1);
+	Holders holders(world.env, verify_on, world.membership.peer_records, world.membership.placement, hosted_shard);
+	holders.switch_request(&world.request);
+	CHECK(holders.max_stage_log_step() == no_step && holders.request_holder() == -1);
+	world.log_step = 5;
+	world.receive_record(3, 1, 4, 150, 200);
+	world.log_step = 9;
+	world.receive_record(2, 0, 6, 150, 200);
+	holders.update_nodes({}, 300);  // the first update: all nodes are read
+	CHECK(holders.max_stage_log_step() == 5 && holders.log_progress().max_step(0) == 9 &&
+		holders.log_progress() == world.log_progress(300));
+	// Nodes 3 and 2 both say more, but only the node given is read again.
+	world.log_step = 7;
+	world.receive_record(3, 1, 3, 350, 400);
+	world.log_step = 11;
+	world.receive_record(2, 0, 6, 350, 400);
+	Holders selective(
+		world.env, verify_off, world.membership.peer_records, world.membership.placement, hosted_shard);
+	selective.switch_request(&world.request);
+	selective.update_nodes({}, 300);
+	world.log_step = 13;
+	world.receive_record(2, 0, 6, 450, 480);
+	CHECK(selective.update_nodes({ 3 }, 500) == std::vector<int32_t>{ 3 } && selective.max_stage_log_step() == 7 &&
+		selective.log_progress().max_step(0) == 11);
+	holders.update_nodes({ 2, 3 }, 500);
+	CHECK(holders.max_stage_log_step() == 7 && holders.log_progress().max_step(0) == 13 &&
+		holders.log_progress() == world.log_progress(500));
+	// On no shard there is no own stage. When the request changes, nothing is kept.
+	hosted_shard.move_to_shard(-1);
+	CHECK(holders.max_stage_log_step() == no_step);
+	hosted_shard.move_to_shard(1);
+	Datagram datagram;
+	datagram.sender = 3;
+	datagram.stamp = Stamp{ incarnation_of(3), 600 };
+	datagram.echo = Stamp{ world.membership.peer_records.incarnation, 590 };
+	datagram.node_record.shard = 1;
+	datagram.lane.request = world.request;
+	datagram.lane.record.has_request = true;
+	world.receive_datagram(datagram, 600);
+	holders.update_nodes({ 3 }, 600);
+	CHECK(holders.request_holder() == 3);
+	holders.switch_request(nullptr);
+	CHECK(holders.max_stage_log_step() == no_step && holders.request_holder() == -1);
 }
 
-// Nodes come to a stage from another ask its nodes for the same (the stage's tables, a shard's weights), each from a
-// place of its own on: where the list of the shard it came to would have it, past the nodes whose home the shard is. Nodes
-// 1, 3, 5 and 7, of stage 1, on shard 0 of eight nodes: each by its own tables, which have itself at its home and the
-// three others as they said
-TEST(holders_come_from_another_stage_each_has_a_turn_of_its_own)
+// Nodes that came from another stage each have an offset of their own, after the nodes whose home the shard is. Here
+// nodes 1, 3, 5 and 7 of stage 1 are on shard 0. Each goes by its own tables, which have the node itself at its home
+// and the other three where they said they are.
+TEST(holders_nodes_from_another_stage_each_start_at_a_different_candidate)
 {
-	const World w(8);
-	const std::vector<int32_t> come{ 1, 3, 5, 7 };
-	std::vector<uint32_t> turns;
-	for (int32_t x : come) {
-		const Env env(x, w.layout, w.terms, w.times, 0);
+	const World world(8);
+	const std::vector<int32_t> visitors{ 1, 3, 5, 7 };
+	std::vector<uint32_t> offsets;
+	for (int32_t node : visitors) {
+		const Env env(node, world.layout, world.group_config, world.timing, 0);
 		std::vector<int32_t> changed;
-		Peers peers(env, changed);
-		for (int32_t y : come)
-			if (y != x)
-				says(peers, w.request, EMPTY, y, 0, 2, 150, 200);
-		Residence res(env);
-		res.moves_to(0);
-		const Holders holders(env, verify_off, peers.ev, peers.placement, res);
-		turns.push_back(holders.turn(Want{ tables_name(0, 0) }));
-		CHECK(holders.turn(Want{ tables_name(0, 2) }) == turns.back() + 2);	// (the ranges of one whole, on from it)
+		Membership membership(env, changed);
+		for (int32_t other : visitors)
+			if (other != node)
+				receive_record(membership, world.request, before_first_step, other, 0, 2, 150, 200);
+		HostedShard hosted_shard(env);
+		hosted_shard.move_to_shard(0);
+		const Holders holders(env, verify_off, membership.peer_records, membership.placement, hosted_shard);
+		offsets.push_back(holders.rotation_offset(MissingValue{ tables_name(0, 0) }));
+		// Consecutive ranges have consecutive offsets.
+		CHECK(holders.rotation_offset(MissingValue{ tables_name(0, 2) }) == offsets.back() + 2);
 	}
-	CHECK(turns == (std::vector<uint32_t>{ 4, 5, 6, 7 }), std::format("{} {} {} {}", turns[0], turns[1], turns[2], turns[3]));
+	CHECK(offsets == (std::vector<uint32_t>{ 4, 5, 6, 7 }),
+		std::format("{} {} {} {}", offsets[0], offsets[1], offsets[2], offsets[3]));
 }

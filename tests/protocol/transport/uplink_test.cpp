@@ -1,12 +1,11 @@
-// Tests of a node's link up (protocol/transport/uplink.h): the pieces given leave in the order given, handed to the link
-// as it comes free, and each run of them is followed by its parity: a value's pieces that leave one after another,
-// each while the next waits, however many asks gave them. They leave class by class, in each class value by value in the
-// order asked, and what waits before a value of its class is said and only goes down.
+// Tests of a node's uplink (protocol/transport/uplink.h): when pieces are given to the link, in what order they leave,
+// what is ahead of a value, which parities follow, and which pieces are dropped or not sent again.
 #include <cstdint>
 #include <format>
 #include <string>
 #include <vector>
 
+#include "protocol/transport/pieces.h"
 #include "protocol/transport/uplink.h"
 #include "tests/check.h"
 
@@ -15,472 +14,546 @@ using namespace protocol;
 namespace {
 
 const RequestId r1{ 9, 1 };
-const uint32_t P = piece_bytes;
-const uint64_t longest = 300 * P;	// a value still to be read is taken to be as long
-const Link nominal{ ms_ns(24), 20, 0.001 };	// the link's profile: a run of 91 pieces at most
+const uint64_t assumed_bytes = 300 * piece_bytes;  // the size assumed for a value still to be read
+const Link nominal{ ms_to_ns(24), 20, 0.001 };     // a parity covers at most 91 pieces of it
 
-struct Left {
-	int32_t to;
+struct SentPiece {
+	int32_t asker;
 	Piece piece;
 };
 
-// what is handed to the link at `now`: a datagram a piece, of a piece's bytes and a header's
-std::vector<Left> leave(Uplink &up, uint64_t now, int32_t absent = -1)
+// what is given to the link at `now`: a datagram per piece, with 100 bytes for its header
+std::vector<SentPiece> send_ready(Uplink &uplink, uint64_t now, int32_t absent_node = -1)
 {
-	std::vector<Left> out;
-	up.drain(
-		now, [&](int32_t to) { return to == absent; },
-		[&](int32_t to, Piece &&p) {
-			up.sent(p.bytes.size() + 100, now);
-			out.push_back(Left{ to, std::move(p) });
-		});
+	std::vector<SentPiece> out;
+	uplink.send_ready_pieces(
+		now, [&](int32_t asker) { return asker == absent_node; }, [&](int32_t asker, Piece &&piece) {
+		uplink.occupy_link(piece.bytes.size() + 100, now);
+		out.push_back(SentPiece{ asker, std::move(piece) });
+	});
 	return out;
 }
 
-// ... and from then on, the node called each time the link asks to be given more, until nothing waits
-std::vector<Left> leave_all(Uplink &up, uint64_t now, int32_t absent = -1)
+// the same from `now` on, called each time the uplink asks to be, until nothing is queued
+std::vector<SentPiece> send_all(Uplink &uplink, uint64_t now, int32_t absent_node = -1)
 {
-	std::vector<Left> out;
-	for (uint64_t t = now, calls = 0; calls < 100000; t = std::max(up.wanted_at(), t), calls++) {
-		for (Left &l : leave(up, t, absent))
-			out.push_back(std::move(l));
-		if (up.wanted_at() == 0)
+	std::vector<SentPiece> out;
+	for (uint64_t time = now, calls = 0; calls < 100000; time = std::max(uplink.next_wakeup_at(), time), calls++) {
+		for (SentPiece &sent_piece : send_ready(uplink, time, absent_node))
+			out.push_back(std::move(sent_piece));
+		if (uplink.next_wakeup_at() == 0)
 			break;
 	}
 	return out;
 }
 
-// the pieces and parities that left, as "offset in pieces" and "offset x count" of a parity
-std::string said(const std::vector<Left> &left, const Name &n, int32_t to)
+// the pieces and parities of a value that left for a node: a piece as its index, a parity as "first index x count"
+std::string describe_sent(const std::vector<SentPiece> &sent, const ValueName &name, int32_t asker)
 {
-	std::string s;
-	for (const Left &l : left)
-		if (l.to == to && l.piece.name == n)
-			s += l.piece.parity ? std::format("{}x{} ", l.piece.off / P, l.piece.parity) : std::format("{} ", l.piece.off / P);
-	return s;
+	std::string text;
+	for (const SentPiece &sent_piece : sent)
+		if (sent_piece.asker == asker && sent_piece.piece.name == name)
+			text += sent_piece.piece.parity_count
+				? std::format("{}x{} ", sent_piece.piece.offset / piece_bytes,
+					  sent_piece.piece.parity_count)
+				: std::format("{} ", sent_piece.piece.offset / piece_bytes);
+	return text;
 }
 
-Uplink::Bytes value(size_t n)
+Uplink::Bytes value(size_t size)
 {
-	std::vector<char> b(n);
-	for (size_t k = 0; k < n; k++)
-		b[k] = (char)(k * 31 + k / 7);
-	return std::make_shared<const std::vector<char>>(std::move(b));
+	std::vector<char> bytes(size);
+	for (size_t k = 0; k < size; k++)
+		bytes[k] = (char)(k * 31 + k / 7);
+	return std::make_shared<const std::vector<char>>(std::move(bytes));
 }
 
-}	// namespace
+}  // namespace
 
-// One ask's pieces, all leaving together: one run and its parity behind them; a value of one piece, the piece and the
-// piece again. Two values to two nodes, their pieces given one value after the other: each run's parity goes behind
-// what waited for a step when the run's last piece left; of values no step waits for, behind its own value's. Without the
-// parity (Switches::parity), the pieces alone
-TEST(uplink_parity_follows_a_run)
+// The parity follows the pieces of one ask. The parity of a one-piece value is the piece again. With two values queued
+// for two nodes, a parity goes behind everything queued at priority step, and right behind its own value at the others.
+// With the parity off only the pieces leave
+TEST(uplink_sends_a_parity_after_each_group)
 {
-	const Timing times;
-	const Name a = handed_name(r1, 0, 0), b = handed_name(r1, 1, 0), one = request_name(r1);
-	const Uplink::Bytes four = value(3 * P + 100), single = value(40);
+	const Timing timing;
+	const ValueName value_a = stage_output_name(r1, 0, 0), value_b = stage_output_name(r1, 1, 0),
+			one = request_name(r1);
+	const Uplink::Bytes four = value(3 * piece_bytes + 100), single = value(40);
 	{
-		Uplink up(times, nominal, times.run(nominal), longest);
-		up.give(3, Ask{ a, 0, 0 }, four, 0, nominal, Class::step);
-		const std::vector<Left> left = leave_all(up, 0);
-		CHECK(said(left, a, 3) == "0 1 2 3 0x4 ", said(left, a, 3));
-		CHECK(left.size() == 5 && left[4].piece == parity_at(a, *four, 0, 4));
+		Uplink uplink(timing, nominal, timing.max_parity_group(nominal), assumed_bytes);
+		uplink.enqueue_pieces(3, Ask{ value_a, 0, 0 }, four, 0, nominal);
+		const std::vector<SentPiece> sent = send_all(uplink, 0);
+		CHECK(describe_sent(sent, value_a, 3) == "0 1 2 3 0x4 ", describe_sent(sent, value_a, 3));
+		CHECK(sent.size() == 5 && sent[4].piece == make_parity(value_a, *four, 0, 4));
 	}
 	{
-		Uplink up(times, nominal, times.run(nominal), longest);
-		up.give(3, Ask{ one, 0, 0 }, single, 0, nominal, Class::step);
-		const std::vector<Left> left = leave_all(up, 0);
-		CHECK(said(left, one, 3) == "0 0x1 " && left.size() == 2 && left[1].piece.bytes == *single);
+		Uplink uplink(timing, nominal, timing.max_parity_group(nominal), assumed_bytes);
+		uplink.enqueue_pieces(3, Ask{ one, 0, 0 }, single, 0, nominal);
+		const std::vector<SentPiece> sent = send_all(uplink, 0);
+		CHECK(describe_sent(sent, one, 3) == "0 0x1 " && sent.size() == 2 && sent[1].piece.bytes == *single);
 	}
-	for (Class of : { Class::step, Class::bulk, Class::spare }) {
-		Uplink up(times, nominal, times.run(nominal), longest);
-		up.give(3, Ask{ a, 0, 0 }, four, 0, nominal, of);
-		up.give(4, Ask{ b, 0, 0 }, four, 0, nominal, of);
-		const std::vector<Left> left = leave_all(up, 0);
-		CHECK(left.size() == 10);
+	for (Priority priority : { Priority::step, Priority::background, Priority::extra_copy }) {
+		Uplink uplink(timing, nominal, timing.max_parity_group(nominal), assumed_bytes);
+		uplink.enqueue_pieces(3, Ask{ .name = value_a, .priority = priority }, four, 0, nominal);
+		uplink.enqueue_pieces(4, Ask{ .name = value_b, .priority = priority }, four, 0, nominal);
+		const std::vector<SentPiece> sent = send_all(uplink, 0);
+		CHECK(sent.size() == 10);
 		std::string order;
-		for (const Left &l : left)
-			order += std::format("{}{} ", l.to, l.piece.parity ? "p" : "");
-		CHECK(order == (of == Class::step ? "3 3 3 3 4 4 4 4 3p 4p " : "3 3 3 3 3p 4 4 4 4 4p "), order);
+		for (const SentPiece &sent_piece : sent)
+			order += std::format("{}{} ", sent_piece.asker, sent_piece.piece.parity_count ? "p" : "");
+		CHECK(order == (priority == Priority::step ? "3 3 3 3 4 4 4 4 3p 4p " : "3 3 3 3 3p 4 4 4 4 4p "),
+			order);
 	}
 	{
-		Uplink up(times, nominal, 0, longest);
-		up.give(3, Ask{ a, 0, 0 }, four, 0, nominal, Class::step);
-		up.give(3, Ask{ one, 0, 0 }, single, 0, nominal, Class::step);
-		const std::vector<Left> left = leave_all(up, 0);
-		CHECK(left.size() == 5 && said(left, a, 3) == "0 1 2 3 " && said(left, one, 3) == "0 ");
+		Uplink uplink(timing, nominal, 0, assumed_bytes);
+		uplink.enqueue_pieces(3, Ask{ value_a, 0, 0 }, four, 0, nominal);
+		uplink.enqueue_pieces(3, Ask{ one, 0, 0 }, single, 0, nominal);
+		const std::vector<SentPiece> sent = send_all(uplink, 0);
+		CHECK(sent.size() == 5 && describe_sent(sent, value_a, 3) == "0 1 2 3 " &&
+			describe_sent(sent, one, 3) == "0 ");
 	}
 }
 
-// A value asked for a window at a time, the next asked while pieces of the one before wait still: its pieces leave
-// without a stop and are one run, however many asks gave them, a parity to every 91 (Timing::run) and one to what is
-// left. A stop (all that was given left before more was) ends a run. A piece asked again alone is its own run
-TEST(uplink_runs_go_on_over_asks)
+// A parity group goes on over several asks as long as the value's pieces leave without a break: one parity for every 91
+// pieces (Timing::max_parity_group), and one for the rest. A break, when everything queued has left, ends the group. A
+// piece asked for again alone is a group of its own
+TEST(uplink_parity_group_goes_on_over_several_asks)
 {
-	const Timing times;
-	const Name a = handed_name(r1, 0, 0);
-	const Uplink::Bytes big = value(200 * P);
-	CHECK(times.run(nominal) == 91);
-	Uplink up(times, nominal, times.run(nominal), longest);
-	std::vector<Left> left;
-	auto more = [&](const std::vector<Left> &m) { left.insert(left.end(), m.begin(), m.end()); };
+	const Timing timing;
+	const ValueName value_a = stage_output_name(r1, 0, 0);
+	const Uplink::Bytes big = value(200 * piece_bytes);
+	CHECK(timing.max_parity_group(nominal) == 91);
+	Uplink uplink(timing, nominal, timing.max_parity_group(nominal), assumed_bytes);
+	std::vector<SentPiece> sent;
+	auto add_all = [&](const std::vector<SentPiece> &batch) {
+		sent.insert(sent.end(), batch.begin(), batch.end());
+	};
 	uint64_t now = 0;
-	// ten pieces given at a time, five or six leaving by the next (a piece's datagram takes the link about 0.4 ms)
-	const uint64_t tick = 5 * times.on_link(nominal,P + 100);
-	for (uint32_t k = 0; k < 200; k += 10) {
-		up.give(3, Ask{ a, k * P, 10 * P }, big, now, nominal, Class::step);
-		more(leave(up, now));
+	// Each ask covers ten pieces, and five or six leave before the next ask (a piece's datagram takes the link
+	// about 0.4 ms).
+	const uint64_t tick = 5 * timing.transmit_time(nominal, piece_bytes + 100);
+	for (uint32_t first_piece = 0; first_piece < 200; first_piece += 10) {
+		uplink.enqueue_pieces(
+			3, Ask{ value_a, first_piece * piece_bytes, 10 * piece_bytes }, big, now, nominal);
+		add_all(send_ready(uplink, now));
 		now += tick;
 	}
-	more(leave_all(up, now));
+	add_all(send_all(uplink, now));
 	size_t pieces = 0;
 	std::vector<std::string> parities;
-	for (const Left &l : left)
-		if (l.piece.parity)
-			parities.push_back(std::format("{}x{}", l.piece.off / P, l.piece.parity));
+	for (const SentPiece &sent_piece : sent)
+		if (sent_piece.piece.parity_count)
+			parities.push_back(std::format(
+				"{}x{}", sent_piece.piece.offset / piece_bytes, sent_piece.piece.parity_count));
 		else
 			pieces++;
 	CHECK(pieces == 200);
-	CHECK(parities == (std::vector<std::string>{ "0x91", "91x91", "182x18" }), std::format("{} parities", parities.size()));
-	for (const Left &l : left)
-		if (l.piece.parity)
-			CHECK(l.piece == parity_at(a, *big, l.piece.off, l.piece.parity));
-	// a stop: what was given left, then more is
-	Uplink stop(times, nominal, times.run(nominal), longest);
-	stop.give(3, Ask{ a, 0, 3 * P }, big, 0, nominal, Class::step);
-	std::vector<Left> first = leave_all(stop, 0);
-	stop.give(3, Ask{ a, 3 * P, 2 * P }, big, ms_ns(2000), nominal, Class::step);
-	std::vector<Left> second = leave_all(stop, ms_ns(2000));
-	CHECK(said(first, a, 3) == "0 1 2 0x3 " && said(second, a, 3) == "3 4 3x2 ", said(first, a, 3) + "| " + said(second, a, 3));
-	// a piece of the middle given behind later ones (asked again: it was lost), while a run is under way: the run ends
-	// where the value's order does, and the piece is a run of its own
-	Uplink again(times, nominal, times.run(nominal), longest);
-	again.give(3, Ask{ a, 10 * P, 2 * P }, big, 0, nominal, Class::step);
-	again.give(3, Ask{ a, 4 * P, P }, big, 0, nominal, Class::step);
-	again.give(3, Ask{ a, 12 * P, 2 * P }, big, 0, nominal, Class::step);
-	const std::vector<Left> mixed = leave_all(again, 0);
-	CHECK(said(mixed, a, 3) == "10 11 4 12 13 10x2 4x1 12x2 ", said(mixed, a, 3));
-	// to one absent: its pieces are dropped, and nothing of a run of them follows
-	Uplink gone(times, nominal, times.run(nominal), longest);
-	gone.give(3, Ask{ a, 0, 2 * P }, big, 0, nominal, Class::step);
-	gone.give(4, Ask{ a, 0, 2 * P }, big, 0, nominal, Class::step);
-	const std::vector<Left> kept = leave_all(gone, 0, 3);
-	CHECK(said(kept, a, 3).empty() && said(kept, a, 4) == "0 1 0x2 " && kept.size() == 3);
+	CHECK(parities == (std::vector<std::string>{ "0x91", "91x91", "182x18" }),
+		std::format("{} parities", parities.size()));
+	for (const SentPiece &sent_piece : sent)
+		if (sent_piece.piece.parity_count)
+			CHECK(sent_piece.piece ==
+				make_parity(value_a, *big, sent_piece.piece.offset, sent_piece.piece.parity_count));
+	// a break: what was queued has left before more is
+	Uplink with_break(timing, nominal, timing.max_parity_group(nominal), assumed_bytes);
+	with_break.enqueue_pieces(3, Ask{ value_a, 0, 3 * piece_bytes }, big, 0, nominal);
+	std::vector<SentPiece> first = send_all(with_break, 0);
+	with_break.enqueue_pieces(3, Ask{ value_a, 3 * piece_bytes, 2 * piece_bytes }, big, ms_to_ns(2000), nominal);
+	std::vector<SentPiece> second = send_all(with_break, ms_to_ns(2000));
+	CHECK(describe_sent(first, value_a, 3) == "0 1 2 0x3 " && describe_sent(second, value_a, 3) == "3 4 3x2 ",
+		describe_sent(first, value_a, 3) + "| " + describe_sent(second, value_a, 3));
+	// A lost piece from before is asked for again and queued while a group is open: that group ends there, and the
+	// piece is a group of its own.
+	Uplink again(timing, nominal, timing.max_parity_group(nominal), assumed_bytes);
+	again.enqueue_pieces(3, Ask{ value_a, 10 * piece_bytes, 2 * piece_bytes }, big, 0, nominal);
+	again.enqueue_pieces(3, Ask{ value_a, 4 * piece_bytes, piece_bytes }, big, 0, nominal);
+	again.enqueue_pieces(3, Ask{ value_a, 12 * piece_bytes, 2 * piece_bytes }, big, 0, nominal);
+	const std::vector<SentPiece> mixed = send_all(again, 0);
+	CHECK(describe_sent(mixed, value_a, 3) == "10 11 4 12 13 10x2 4x1 12x2 ", describe_sent(mixed, value_a, 3));
+	// pieces for an absent node are dropped, and no parity of them follows
+	Uplink one_absent(timing, nominal, timing.max_parity_group(nominal), assumed_bytes);
+	one_absent.enqueue_pieces(3, Ask{ value_a, 0, 2 * piece_bytes }, big, 0, nominal);
+	one_absent.enqueue_pieces(4, Ask{ value_a, 0, 2 * piece_bytes }, big, 0, nominal);
+	const std::vector<SentPiece> kept = send_all(one_absent, 0, 3);
+	CHECK(describe_sent(kept, value_a, 3).empty() && describe_sent(kept, value_a, 4) == "0 1 0x2 " &&
+		kept.size() == 3);
 }
 
-// Pieces are handed to the link only as it comes free, whatever their class: no more than twice a call's lateness
-// ahead (Timing::late), so that a piece given a moment later that is to go first has next to nothing before it. With
-// pieces waiting, the node is to be called a lateness before the link has sent what it was given (wanted_at); called
-// then each time, the link takes them one after another until none is left. A step's pieces given while a log's wait
-// are the next handed over, before any more of the log's, and go no further ahead themselves
+// Pieces of every priority are given to the link only as it comes free, at most two wakeup delays ahead
+// (Timing::max_wakeup_delay), so a more urgent piece queued a moment later hardly waits. The uplink asks to be called
+// one delay before the link runs dry (next_wakeup_at). A step's pieces queued while a log's wait go next
 TEST(uplink_waits_for_the_link)
 {
-	const Timing times;
-	const Name log = sum_name(r1, 1, 0, 16), part = part_name(r1, 0, 0, 3);
-	const Uplink::Bytes big = value(100 * P), small = value(2 * P), long_part = value(20 * P);
-	const uint64_t piece = times.on_link(nominal, P + 100);
-	const size_t at_once = (size_t)(2 * times.late / piece) + 1;
-	for (Class of : { Class::step, Class::bulk, Class::spare }) {
-		Uplink up(times, nominal, 0, longest);
-		CHECK(up.wanted_at() == 0);
-		up.give(8, Ask{ log, 0, 100 * P }, big, 0, nominal, of);
-		std::vector<Left> left = leave(up, 0);
-		size_t of_log = left.size();
+	const Timing timing;
+	const ValueName log_value = sum_name(r1, 1, 0, 16), partial_sum = partial_sum_name(r1, 0, 0, 3);
+	const Uplink::Bytes big = value(100 * piece_bytes), small = value(2 * piece_bytes),
+			    long_part = value(20 * piece_bytes);
+	const uint64_t piece_time = timing.transmit_time(nominal, piece_bytes + 100);
+	const size_t at_once = (size_t)(2 * timing.max_wakeup_delay / piece_time) + 1;
+	for (Priority priority : { Priority::step, Priority::background, Priority::extra_copy }) {
+		Uplink uplink(timing, nominal, 0, assumed_bytes);
+		CHECK(uplink.next_wakeup_at() == 0);
+		uplink.enqueue_pieces(8, Ask{ .name = log_value, .length = 100 * piece_bytes, .priority = priority },
+			big, 0, nominal);
+		std::vector<SentPiece> sent = send_ready(uplink, 0);
+		size_t of_log = sent.size();
 		CHECK(of_log == at_once && of_log < 10, std::format("{} left", of_log));
-		CHECK(up.wanted_at() == up.free_at() - times.late);
-		if (of == Class::step)
+		CHECK(uplink.next_wakeup_at() == uplink.link_free_at() - timing.max_wakeup_delay);
+		if (priority == Priority::step)
 			continue;
-		// a step's pieces given now: nothing more is handed over until the link asks; then they are, all of them, and no
-		// more of the log's with them
-		up.give(3, Ask{ part, 0, 0 }, small, 0, nominal, Class::step);
-		CHECK(up.wanted_at() == up.free_at() - times.late && leave(up, 0).empty());
-		left = leave(up, up.wanted_at());
-		CHECK(left.size() >= 2 && said(left, part, 3) == "0 1 " && left[0].to == 3 && left[1].to == 3, std::format("{} left", left.size()));
-		of_log += left.size() - 2;
-		// the rest of the log's, the node called when the link asks: each time some leave, the link has not stood still,
-		// and is given no more than twice the lateness ahead
+		// A step's pieces queued now: nothing more is given to the link until it asks. Then they go first,
+		// before any more of the log's.
+		uplink.enqueue_pieces(3, Ask{ partial_sum, 0, 0 }, small, 0, nominal);
+		CHECK(uplink.next_wakeup_at() == uplink.link_free_at() - timing.max_wakeup_delay &&
+			send_ready(uplink, 0).empty());
+		sent = send_ready(uplink, uplink.next_wakeup_at());
+		CHECK(sent.size() >= 2 && describe_sent(sent, partial_sum, 3) == "0 1 " && sent[0].asker == 3 &&
+				sent[1].asker == 3,
+			std::format("{} left", sent.size()));
+		of_log += sent.size() - 2;
+		// The rest of the log's: at each call some leave, the link has not stood still, and it is given no more
+		// than two delays ahead.
 		size_t calls = 0;
-		for (uint64_t now = up.wanted_at(); now != 0; now = up.wanted_at()) {
-			CHECK(up.free_at() == now + times.late);
-			left = leave(up, now);
-			CHECK(!left.empty() && said(left, part, 3).empty() && up.free_at() < now + 2 * times.late + piece);
-			of_log += left.size();
+		for (uint64_t now = uplink.next_wakeup_at(); now != 0; now = uplink.next_wakeup_at()) {
+			CHECK(uplink.link_free_at() == now + timing.max_wakeup_delay);
+			sent = send_ready(uplink, now);
+			CHECK(!sent.empty() && describe_sent(sent, partial_sum, 3).empty() &&
+				uplink.link_free_at() < now + 2 * timing.max_wakeup_delay + piece_time);
+			of_log += sent.size();
 			if (++calls > 1000)
 				break;
 		}
 		CHECK(of_log == 100 && calls < 100, std::format("{} pieces in {} calls", of_log, calls));
 	}
-	// a step's own, more than go at once: handed over as the link asks, never further ahead
-	Uplink up(times, nominal, 0, longest);
-	up.give(3, Ask{ part, 0, 0 }, long_part, 0, nominal, Class::step);
+	// more of a step's pieces than go at once: they too are given only as the link asks
+	Uplink uplink(timing, nominal, 0, assumed_bytes);
+	uplink.enqueue_pieces(3, Ask{ partial_sum, 0, 0 }, long_part, 0, nominal);
 	size_t pieces = 0, calls = 0;
-	for (uint64_t now = 0; calls < 1000; now = up.wanted_at(), calls++) {
-		const size_t left = leave(up, now).size();
-		CHECK(left > 0 && left <= at_once && up.free_at() < now + 2 * times.late + piece);
-		pieces += left;
-		if (up.wanted_at() == 0)
+	for (uint64_t now = 0; calls < 1000; now = uplink.next_wakeup_at(), calls++) {
+		const size_t sent = send_ready(uplink, now).size();
+		CHECK(sent > 0 && sent <= at_once &&
+			uplink.link_free_at() < now + 2 * timing.max_wakeup_delay + piece_time);
+		pieces += sent;
+		if (uplink.next_wakeup_at() == 0)
 			break;
 	}
 	CHECK(pieces == 20 && calls >= 3 && calls < 20, std::format("{} pieces in {} calls", pieces, calls));
 }
 
-// Three classes, whatever the order the pieces were given in: those a step waits for first, then a shard's weights for one
-// on that shard, then what is only one more copy for its asker. One more copy's go as the others: handed to the link no
-// more than twice a call's lateness ahead, the node to be called a lateness before the link has sent what it was given
-TEST(uplink_one_more_copy_goes_last)
+// Pieces leave by priority, whatever the order they were queued in: step, then background, then extra_copy. The last
+// too are given to the link only as it comes free
+TEST(uplink_sends_extra_copies_last)
 {
-	const Timing times;
-	const Name part = part_name(r1, 0, 0, 3), weights = weights_name(2, 0);
-	const Uplink::Bytes big = value(20 * P), small = value(2 * P);
-	const uint64_t piece = times.on_link(nominal, P + 100);
-	Uplink up(times, nominal, 0, longest);
-	up.give(7, Ask{ weights, 0, 20 * P }, big, 0, nominal, Class::spare);
-	CHECK(up.wanted_at() > 0);
-	up.give(8, Ask{ weights, 0, 2 * P }, big, 0, nominal, Class::bulk);
-	up.give(3, Ask{ part, 0, 0 }, small, 0, nominal, Class::step);
-	std::vector<Left> left = leave(up, 0);
+	const Timing timing;
+	const ValueName partial_sum = partial_sum_name(r1, 0, 0, 3), weights = weights_name(2, 0);
+	const Uplink::Bytes big = value(20 * piece_bytes), small = value(2 * piece_bytes);
+	const uint64_t piece_time = timing.transmit_time(nominal, piece_bytes + 100);
+	Uplink uplink(timing, nominal, 0, assumed_bytes);
+	uplink.enqueue_pieces(7, Ask{ .name = weights, .length = 20 * piece_bytes, .priority = Priority::extra_copy },
+		big, 0, nominal);
+	CHECK(uplink.next_wakeup_at() > 0);
+	uplink.enqueue_pieces(8, Ask{ .name = weights, .length = 2 * piece_bytes, .priority = Priority::background },
+		big, 0, nominal);
+	uplink.enqueue_pieces(3, Ask{ partial_sum, 0, 0 }, small, 0, nominal);
+	std::vector<SentPiece> sent = send_ready(uplink, 0);
 	std::string order;
-	for (const Left &l : left)
-		order += std::format("{} ", l.to);
-	const size_t ahead = left.size();
-	CHECK(order.starts_with("3 3 8 8 7 ") && ahead < 10, order);
+	for (const SentPiece &sent_piece : sent)
+		order += std::format("{} ", sent_piece.asker);
+	const size_t first_count = sent.size();
+	CHECK(order.starts_with("3 3 8 8 7 ") && first_count < 10, order);
 	size_t calls = 0;
-	for (uint64_t now = up.wanted_at(); now != 0 && calls < 1000; now = up.wanted_at(), calls++) {
-		CHECK(up.free_at() == now + times.late);
-		const std::vector<Left> more = leave(up, now);
-		CHECK(!more.empty() && up.free_at() < now + 2 * times.late + piece);
-		left.insert(left.end(), more.begin(), more.end());
+	for (uint64_t now = uplink.next_wakeup_at(); now != 0 && calls < 1000; now = uplink.next_wakeup_at(), calls++) {
+		CHECK(uplink.link_free_at() == now + timing.max_wakeup_delay);
+		const std::vector<SentPiece> more_sent = send_ready(uplink, now);
+		CHECK(!more_sent.empty() && uplink.link_free_at() < now + 2 * timing.max_wakeup_delay + piece_time);
+		sent.insert(sent.end(), more_sent.begin(), more_sent.end());
 	}
-	CHECK(left.size() == 24 && calls > 0 && calls < 24, std::format("{} pieces in {} calls", left.size(), calls));
+	CHECK(sent.size() == 24 && calls > 0 && calls < 24, std::format("{} pieces in {} calls", sent.size(), calls));
 }
 
-// What no step waits for leaves only while it is asked for: its pieces still waiting when the asker has not asked for
-// the value for said_still are dropped, each as its turn comes, and nothing more of it leaves; asked for again in that
-// time, by the time the last ask was heard, they leave; asked for again after it, what did not leave is queued anew and
-// leaves. What a step waits for leaves however long ago it was asked
-TEST(uplink_gives_no_more_of_what_is_asked_no_more)
+// What no step waits for leaves only while it is asked for. Once the last ask heard is ask_expires_after old, its
+// queued pieces are dropped. Asked for again after that, they are queued anew. What a step waits for leaves however old
+// its ask is
+TEST(uplink_drops_pieces_no_longer_asked_for)
 {
-	const Timing times;
-	const Name part = part_name(r1, 0, 0, 3), weights = weights_name(2, 0);
-	const Uplink::Bytes big = value(40 * P);
-	const uint64_t still = times.said_still(nominal);
-	const auto count = [&](const std::vector<Left> &left, int32_t to) { return std::count_if(left.begin(), left.end(), [&](const Left &l) { return l.to == to; }); };
+	const Timing timing;
+	const ValueName partial_sum = partial_sum_name(r1, 0, 0, 3), weights = weights_name(2, 0);
+	const Uplink::Bytes big = value(40 * piece_bytes);
+	const uint64_t expires_after = timing.ask_expires_after(nominal);
+	const auto count = [&](const std::vector<SentPiece> &sent, int32_t asker) {
+		return std::count_if(sent.begin(), sent.end(),
+			[&](const SentPiece &sent_piece) { return sent_piece.asker == asker; });
+	};
 	{
-		Uplink up(times, nominal, 0, longest);
-		up.give(8, Ask{ weights, 0, 40 * P }, big, 0, nominal, Class::bulk);
-		up.give(3, Ask{ part, 0, 40 * P }, big, 0, nominal, Class::step);
-		std::vector<Left> left = leave_all(up, still + 1);
-		CHECK(count(left, 3) == 40 && count(left, 8) == 0 && up.wanted_at() == 0, std::format("{} and {}", count(left, 3), count(left, 8)));
-		// asked for again: all of it, none having left
-		up.give(8, Ask{ weights, 0, 40 * P }, big, 2 * still, nominal, Class::bulk);
-		left = leave_all(up, 2 * still);
-		CHECK(count(left, 8) == 40, std::format("{}", count(left, 8)));
+		Uplink uplink(timing, nominal, 0, assumed_bytes);
+		uplink.enqueue_pieces(8,
+			Ask{ .name = weights, .length = 40 * piece_bytes, .priority = Priority::background }, big, 0,
+			nominal);
+		uplink.enqueue_pieces(3, Ask{ partial_sum, 0, 40 * piece_bytes }, big, 0, nominal);
+		std::vector<SentPiece> sent = send_all(uplink, expires_after + 1);
+		CHECK(count(sent, 3) == 40 && count(sent, 8) == 0 && uplink.next_wakeup_at() == 0,
+			std::format("{} and {}", count(sent, 3), count(sent, 8)));
+		// asked for again: all of it leaves, as none had before
+		uplink.enqueue_pieces(8,
+			Ask{ .name = weights, .length = 40 * piece_bytes, .priority = Priority::background }, big,
+			2 * expires_after, nominal);
+		sent = send_all(uplink, 2 * expires_after);
+		CHECK(count(sent, 8) == 40, std::format("{}", count(sent, 8)));
 	}
 	{
-		Uplink up(times, nominal, 0, longest);
-		up.give(8, Ask{ weights, 0, 40 * P }, big, 0, nominal, Class::spare);
-		up.give(8, Ask{ weights, 0, 40 * P }, big, still / 2, nominal, Class::spare);	// (said again: nothing queued twice)
-		CHECK(count(leave_all(up, still + 1), 8) == 40);
+		Uplink uplink(timing, nominal, 0, assumed_bytes);
+		uplink.enqueue_pieces(8,
+			Ask{ .name = weights, .length = 40 * piece_bytes, .priority = Priority::extra_copy }, big, 0,
+			nominal);
+		// repeated: nothing is queued twice
+		uplink.enqueue_pieces(8,
+			Ask{ .name = weights, .length = 40 * piece_bytes, .priority = Priority::extra_copy }, big,
+			expires_after / 2, nominal);
+		CHECK(count(send_all(uplink, expires_after + 1), 8) == 40);
 	}
-	{	// one more copy alike: not asked for again, none of it leaves
-		Uplink up(times, nominal, 0, longest);
-		up.give(8, Ask{ weights, 0, 40 * P }, big, 0, nominal, Class::spare);
-		CHECK(count(leave_all(up, still + 1), 8) == 0 && up.wanted_at() == 0);
+	{  // an extra copy too: not asked for again, none of it leaves
+		Uplink uplink(timing, nominal, 0, assumed_bytes);
+		uplink.enqueue_pieces(8,
+			Ask{ .name = weights, .length = 40 * piece_bytes, .priority = Priority::extra_copy }, big, 0,
+			nominal);
+		CHECK(count(send_all(uplink, expires_after + 1), 8) == 0 && uplink.next_wakeup_at() == 0);
 	}
-	{	// some left, and the asker says no more: the rest does not leave, though the link is free
-		Uplink up(times, nominal, 0, longest);
-		up.give(8, Ask{ weights, 0, 40 * P }, big, 0, nominal, Class::bulk);
-		const std::vector<Left> first = leave(up, 0);
-		const std::vector<Left> rest = leave_all(up, still + 1);
-		CHECK(!first.empty() && first.size() < 40 && rest.empty() && up.wanted_at() == 0, std::format("{} then {}", first.size(), rest.size()));
+	{  // some left before the asker stopped asking: the rest does not leave, though the link is free
+		Uplink uplink(timing, nominal, 0, assumed_bytes);
+		uplink.enqueue_pieces(8,
+			Ask{ .name = weights, .length = 40 * piece_bytes, .priority = Priority::background }, big, 0,
+			nominal);
+		const std::vector<SentPiece> first = send_ready(uplink, 0);
+		const std::vector<SentPiece> rest = send_all(uplink, expires_after + 1);
+		CHECK(!first.empty() && first.size() < 40 && rest.empty() && uplink.next_wakeup_at() == 0,
+			std::format("{} then {}", first.size(), rest.size()));
 	}
 }
 
-// Pieces that wait as one more copy for a node, asked for since as of a class before (the node is on that shard now), go
-// with those of that class, behind what waits there; asked for as one more copy again, with those, behind what waits there
-TEST(uplink_moves_what_is_asked_for_as_of_another_class)
+// An ask with another priority than before moves the value's queued pieces behind what is queued at that priority.
+// Asked for with the old priority again, they go to the end of that queue
+TEST(uplink_moves_a_value_asked_for_at_another_priority)
 {
-	const Timing times;
-	const Name w = weights_name(2, 0);
-	const Uplink::Bytes two = value(2 * P);
-	Uplink up(times, nominal, 0, longest);
-	for (int32_t to : { 6, 7 })
-		up.give(to, Ask{ w, 0, 0 }, two, 0, nominal, Class::spare);
-	up.give(8, Ask{ w, 0, 0 }, two, 0, nominal, Class::bulk);
-	CHECK(up.give(7, Ask{ w, 0, 0 }, two, 0, nominal, Class::bulk) == 2 * P);
-	CHECK(up.waiting(Class::bulk) == 4 * P && up.ahead(6, w) == 0);
-	CHECK(up.give(7, Ask{ w, 0, 0 }, two, 0, nominal, Class::spare) == 2 * P);
-	CHECK(up.waiting(Class::bulk) == 2 * P);
-	CHECK(up.give(6, Ask{ w, 0, 0 }, two, 0, nominal, Class::spare) == 0);
+	const Timing timing;
+	const ValueName weights = weights_name(2, 0);
+	const Uplink::Bytes two_pieces = value(2 * piece_bytes);
+	Uplink uplink(timing, nominal, 0, assumed_bytes);
+	for (int32_t asker : { 6, 7 })
+		uplink.enqueue_pieces(
+			asker, Ask{ .name = weights, .priority = Priority::extra_copy }, two_pieces, 0, nominal);
+	uplink.enqueue_pieces(8, Ask{ .name = weights, .priority = Priority::background }, two_pieces, 0, nominal);
+	CHECK(uplink.enqueue_pieces(7, Ask{ .name = weights, .priority = Priority::background }, two_pieces, 0,
+		      nominal) == 2 * piece_bytes);
+	CHECK(uplink.queued_bytes(Priority::background) == 4 * piece_bytes && uplink.bytes_ahead_of(6, weights) == 0);
+	CHECK(uplink.enqueue_pieces(7, Ask{ .name = weights, .priority = Priority::extra_copy }, two_pieces, 0,
+		      nominal) == 2 * piece_bytes);
+	CHECK(uplink.queued_bytes(Priority::background) == 2 * piece_bytes);
+	CHECK(uplink.enqueue_pieces(
+		      6, Ask{ .name = weights, .priority = Priority::extra_copy }, two_pieces, 0, nominal) == 0);
 	std::string order;
-	for (const Left &l : leave_all(up, 0))
-		order += std::format("{}:{} ", l.to, l.piece.off / P);
+	for (const SentPiece &sent_piece : send_all(uplink, 0))
+		order += std::format("{}:{} ", sent_piece.asker, sent_piece.piece.offset / piece_bytes);
 	CHECK(order == "8:0 8:1 6:0 6:1 7:0 7:1 ", order);
 }
 
-// What waits before a value (Uplink::give, ahead): the bytes of its class given before it that have not left. It goes down
-// as they leave, and never up: not for what is asked later, whose place is behind, nor for what is of a class before,
-// which goes first all the same. A value still to be read has its place from when it was asked: read, it is given there,
-// before what was asked after it; while it is not, what is behind it leaves, and what waits before it goes to nothing
-TEST(uplink_says_what_waits_before_a_value)
+// The bytes ahead of a value (Uplink::enqueue_pieces) go down as pieces leave and never up: a later ask gets a place
+// behind it, and other priorities are not counted. A value still to be read has its place from when it was asked for.
+// Until it is read, what is behind it leaves
+TEST(uplink_reports_the_bytes_ahead_of_a_value)
 {
-	Timing times;
-	const Name a = handed_name(r1, 0, 1), b = handed_name(r1, 0, 2), c = handed_name(r1, 0, 3), log = sum_name(r1, 1, 0, 16);
-	const uint64_t piece = times.on_link(nominal, P + 100);
-	times.late = piece - 1;	// (two pieces are handed to the link at a time)
-	Uplink up(times, nominal, 0, longest);
-	CHECK(up.give(1, Ask{ a, 0, 0 }, value(3 * P), 0, nominal, Class::step) == 0);
-	up.asked(2, Ask{ b, 0, 0 }, Class::step, 0);
-	CHECK(up.ahead(2, b) == 3 * P);
-	CHECK(up.give(3, Ask{ c, 0, 0 }, value(P + 10), 0, nominal, Class::step) == 3 * P + longest);
-	CHECK(up.give(8, Ask{ log, 0, 0 }, value(2 * P), 0, nominal, Class::bulk) == 0);
-	// two pieces leave; asked again, what waits keeps its place
-	CHECK(said(leave(up, 0), a, 1) == "0 1 ");
-	CHECK(up.ahead(2, b) == P && up.give(3, Ask{ c, 0, 0 }, value(P + 10), 0, nominal, Class::step) == P + longest);
-	CHECK(up.give(8, Ask{ log, 0, 0 }, value(2 * P), 0, nominal, Class::bulk) == 0);
-	// b read, it is as long as it is: it leaves before c, asked for after it
-	CHECK(up.give(2, Ask{ b, 0, 0 }, value(2 * P), 0, nominal, Class::step) == P && up.ahead(3, c) == 3 * P);
+	Timing timing;
+	const ValueName value_a = stage_output_name(r1, 0, 1), value_b = stage_output_name(r1, 0, 2),
+			value_c = stage_output_name(r1, 0, 3), log_value = sum_name(r1, 1, 0, 16);
+	const uint64_t piece_time = timing.transmit_time(nominal, piece_bytes + 100);
+	timing.max_wakeup_delay = piece_time - 1;  // two pieces are given to the link at a time
+	Uplink uplink(timing, nominal, 0, assumed_bytes);
+	CHECK(uplink.enqueue_pieces(1, Ask{ value_a, 0, 0 }, value(3 * piece_bytes), 0, nominal) == 0);
+	uplink.reserve_place(2, Ask{ value_b, 0, 0 }, 0);
+	CHECK(uplink.bytes_ahead_of(2, value_b) == 3 * piece_bytes);
+	CHECK(uplink.enqueue_pieces(3, Ask{ value_c, 0, 0 }, value(piece_bytes + 10), 0, nominal) ==
+		3 * piece_bytes + assumed_bytes);
+	CHECK(uplink.enqueue_pieces(8, Ask{ .name = log_value, .priority = Priority::background },
+		      value(2 * piece_bytes), 0, nominal) == 0);
+	// two pieces leave; asked for again, a value keeps its place
+	CHECK(describe_sent(send_ready(uplink, 0), value_a, 1) == "0 1 ");
+	CHECK(uplink.bytes_ahead_of(2, value_b) == piece_bytes &&
+		uplink.enqueue_pieces(3, Ask{ value_c, 0, 0 }, value(piece_bytes + 10), 0, nominal) ==
+			piece_bytes + assumed_bytes);
+	CHECK(uplink.enqueue_pieces(8, Ask{ .name = log_value, .priority = Priority::background },
+		      value(2 * piece_bytes), 0, nominal) == 0);
+	// value_b is read and now counts with its real size: it leaves before value_c, which was asked for after it
+	CHECK(uplink.enqueue_pieces(2, Ask{ value_b, 0, 0 }, value(2 * piece_bytes), 0, nominal) == piece_bytes &&
+		uplink.bytes_ahead_of(3, value_c) == 3 * piece_bytes);
 	std::string order;
-	for (const Left &l : leave_all(up, 0))
-		order += std::format("{} ", l.to);
+	for (const SentPiece &sent_piece : send_all(uplink, 0))
+		order += std::format("{} ", sent_piece.asker);
 	CHECK(order.starts_with("1 2 2 3 3 "), order);
-	// not read, the line goes on past it, and nothing waits before it; let go of, it is as if it had left
-	Uplink on(times, nominal, 0, longest);
-	on.give(1, Ask{ a, 0, 0 }, value(3 * P), 0, nominal, Class::step);
-	for (int32_t to : { 2, 4 })
-		on.asked(to, Ask{ b, 0, 0 }, Class::step, 0);
-	on.give(3, Ask{ c, 0, 0 }, value(P + 10), 0, nominal, Class::step);
-	CHECK(on.ahead(2, b) == 3 * P && on.ahead(4, b) == 3 * P + longest);
-	CHECK(leave_all(on, 0).size() == 5 && on.ahead(2, b) == 0 && on.ahead(4, b) == longest);
-	on.let_go(2, b);
-	CHECK(on.ahead(4, b) == 0);
-	// what waits is of its class alone: a step's pieces go before a log's place, and are not counted in it
-	Uplink two(times, nominal, 0, longest);
-	two.asked(8, Ask{ log, 0, 0 }, Class::bulk, 0);
-	two.give(1, Ask{ a, 0, 0 }, value(3 * P), 0, nominal, Class::step);
-	CHECK(two.ahead(8, log) == 0 && two.waiting(Class::bulk) == longest && two.waiting(Class::step) == 3 * P);
-	// what is next to leave of a class is to be read: the value asked for first is before all that waits there
-	CHECK(two.reads_next(Class::bulk) && !two.reads_next(Class::step));
-	two.give(2, Ask{ log, 0, 0 }, value(P), 0, nominal, Class::bulk);
-	CHECK(two.reads_next(Class::bulk));
-	two.let_go(8, log);
-	two.asked(8, Ask{ log, 0, 0 }, Class::bulk, 0);
-	CHECK(!two.reads_next(Class::bulk) && two.ahead(8, log) == P);
+	// value_b is not read: what is behind it leaves, and nothing is ahead of it. Released, it counts no more
+	Uplink not_read(timing, nominal, 0, assumed_bytes);
+	not_read.enqueue_pieces(1, Ask{ value_a, 0, 0 }, value(3 * piece_bytes), 0, nominal);
+	for (int32_t asker : { 2, 4 })
+		not_read.reserve_place(asker, Ask{ value_b, 0, 0 }, 0);
+	not_read.enqueue_pieces(3, Ask{ value_c, 0, 0 }, value(piece_bytes + 10), 0, nominal);
+	CHECK(not_read.bytes_ahead_of(2, value_b) == 3 * piece_bytes &&
+		not_read.bytes_ahead_of(4, value_b) == 3 * piece_bytes + assumed_bytes);
+	CHECK(send_all(not_read, 0).size() == 5 && not_read.bytes_ahead_of(2, value_b) == 0 &&
+		not_read.bytes_ahead_of(4, value_b) == assumed_bytes);
+	not_read.release_place(2, value_b);
+	CHECK(not_read.bytes_ahead_of(4, value_b) == 0);
+	// only its own priority counts: a step's pieces go before a log's place and are not counted ahead of it
+	Uplink two_priorities(timing, nominal, 0, assumed_bytes);
+	two_priorities.reserve_place(8, Ask{ .name = log_value, .priority = Priority::background }, 0);
+	two_priorities.enqueue_pieces(1, Ask{ value_a, 0, 0 }, value(3 * piece_bytes), 0, nominal);
+	CHECK(two_priorities.bytes_ahead_of(8, log_value) == 0 &&
+		two_priorities.queued_bytes(Priority::background) == assumed_bytes &&
+		two_priorities.queued_bytes(Priority::step) == 3 * piece_bytes);
+	// the first value in the queue is still to be read, so it is ahead of all that is queued
+	CHECK(two_priorities.is_reading_ahead_of_queue(Priority::background) &&
+		!two_priorities.is_reading_ahead_of_queue(Priority::step));
+	two_priorities.enqueue_pieces(
+		2, Ask{ .name = log_value, .priority = Priority::background }, value(piece_bytes), 0, nominal);
+	CHECK(two_priorities.is_reading_ahead_of_queue(Priority::background));
+	two_priorities.release_place(8, log_value);
+	two_priorities.reserve_place(8, Ask{ .name = log_value, .priority = Priority::background }, 0);
+	CHECK(!two_priorities.is_reading_ahead_of_queue(Priority::background) &&
+		two_priorities.bytes_ahead_of(8, log_value) == piece_bytes);
 }
 
-// Two values of four windows each, asked for a window at a time, the next once half of one came: the one asked for first
-// leaves whole before the other, though the other's first window waited before its second was asked for. What waits before
-// the other only goes down. A piece of the first that was lost, asked for again, goes before the other's
-TEST(uplink_a_value_leaves_whole_before_the_next)
+// Two values of four windows each, asked for a window at a time, the next once half of one has arrived. The one asked
+// for first leaves whole before the other, and what is ahead of the other only goes down. A lost piece of the first,
+// asked for again, goes before the other too
+TEST(uplink_sends_a_value_whole_before_the_next)
 {
-	const Timing times;
-	const uint32_t window = pieces_of(times.window(nominal)) * P;
-	const Name n[] = { weights_name(2, 0), weights_name(2, 1) };
+	const Timing timing;
+	const uint32_t window = count_pieces(timing.window_bytes(nominal)) * piece_bytes;
+	const ValueName names[] = { weights_name(2, 0), weights_name(2, 1) };
 	const Uplink::Bytes whole = value(4 * window);
-	Uplink up(times, nominal, 0, 4 * window);
-	uint32_t got[2] = {}, asked[2] = {};
-	const auto asks = [&](int k, uint64_t now) {
-		up.give(k, Ask{ n[k], got[k], window }, whole, now, nominal, Class::bulk);
-		asked[k] = std::min(got[k] + window, 4 * window);
+	Uplink uplink(timing, nominal, 0, 4 * window);
+	uint32_t received[2] = {}, asked[2] = {};
+	const auto ask = [&](int node, uint64_t now) {
+		uplink.enqueue_pieces(node,
+			Ask{ .name = names[node],
+				.offset = received[node],
+				.length = window,
+				.priority = Priority::background },
+			whole, now, nominal);
+		asked[node] = std::min(received[node] + window, 4 * window);
 	};
-	for (int k : { 0, 1 })
-		asks(k, 0);
-	uint32_t before = up.ahead(1, n[1]);
-	CHECK(before == 4 * window && up.waiting(Class::bulk) == 8 * window);
-	std::string order;	// whose pieces left, without repeats
+	for (int node : { 0, 1 })
+		ask(node, 0);
+	uint32_t ahead_before = uplink.bytes_ahead_of(1, names[1]);
+	CHECK(ahead_before == 4 * window && uplink.queued_bytes(Priority::background) == 8 * window);
+	std::string order;  // whose pieces left, without repeats
 	size_t pieces = 0;
-	uint64_t said = 0;
-	for (uint64_t now = 0; now < s_ns(5) && (got[0] < 4 * window || got[1] < 4 * window); now = std::max(up.wanted_at(), now + ms_ns(1))) {
-		// (the asker that has nothing of its value yet says its ask again, as one that lacks a value does)
-		if (got[1] == 0 && now >= said + times.ask_again(nominal)) {
-			asks(1, now);
-			said = now;
+	uint64_t last_asked_at = 0;
+	for (uint64_t now = 0; now < s_to_ns(5) && (received[0] < 4 * window || received[1] < 4 * window);
+		now = std::max(uplink.next_wakeup_at(), now + ms_to_ns(1))) {
+		// The asker that has nothing of its value yet repeats its ask.
+		if (received[1] == 0 && now >= last_asked_at + timing.retry_interval(nominal)) {
+			ask(1, now);
+			last_asked_at = now;
 		}
-		for (const Left &l : leave(up, now)) {
-			if (order.empty() || order.back() != (char)('0' + l.to))
-				order += (char)('0' + l.to);
-			if (l.to == 0 && pieces++ == 10)	// lost
+		for (const SentPiece &sent_piece : send_ready(uplink, now)) {
+			if (order.empty() || order.back() != (char)('0' + sent_piece.asker))
+				order += (char)('0' + sent_piece.asker);
+			if (sent_piece.asker == 0 && pieces++ == 10)  // lost
 				continue;
-			got[l.to] += (uint32_t)l.piece.bytes.size();
+			received[sent_piece.asker] += (uint32_t)sent_piece.piece.bytes.size();
 		}
-		const uint32_t waits = up.ahead(1, n[1]);
-		CHECK(waits <= before);
-		before = waits;
-		for (int k : { 0, 1 })
-			if (asked[k] < 4 * window && got[k] + window / 2 >= asked[k])
-				asks(k, now);
-		if (got[0] == 4 * window - P && got[1] == 0) {	// all of the first but the one lost: asked for again
-			up.give(0, Ask{ n[0], 10 * P, P }, whole, up.free_at() + times.crossing(nominal), nominal, Class::bulk);
-			const std::vector<Left> next = leave(up, up.free_at());
-			CHECK(!next.empty() && next[0].to == 0 && next[0].piece.off == 10 * P);
-			got[0] += P;
-			for (const Left &l : next)
-				got[1] += l.to == 1 ? (uint32_t)l.piece.bytes.size() : 0;
+		const uint32_t ahead = uplink.bytes_ahead_of(1, names[1]);
+		CHECK(ahead <= ahead_before);
+		ahead_before = ahead;
+		for (int node : { 0, 1 })
+			if (asked[node] < 4 * window && received[node] + window / 2 >= asked[node])
+				ask(node, now);
+		// the first value lacks only the lost piece: it is asked for again
+		if (received[0] == 4 * window - piece_bytes && received[1] == 0) {
+			uplink.enqueue_pieces(0,
+				Ask{ .name = names[0],
+					.offset = 10 * piece_bytes,
+					.length = piece_bytes,
+					.priority = Priority::background },
+				whole, uplink.link_free_at() + timing.in_flight_time(nominal), nominal);
+			const std::vector<SentPiece> next = send_ready(uplink, uplink.link_free_at());
+			CHECK(!next.empty() && next[0].asker == 0 && next[0].piece.offset == 10 * piece_bytes);
+			received[0] += piece_bytes;
+			for (const SentPiece &sent_piece : next)
+				received[1] += sent_piece.asker == 1 ? (uint32_t)sent_piece.piece.bytes.size() : 0;
 		}
 	}
-	CHECK(got[0] == 4 * window && got[1] == 4 * window && before == 0, std::format("{} {}", got[0], got[1]));
+	CHECK(received[0] == 4 * window && received[1] == 4 * window && ahead_before == 0,
+		std::format("{} {}", received[0], received[1]));
 }
 
-// While a value's next window is not asked for the next value leaves, and the link does not wait; asked for in time again,
-// it goes on before the other. Not asked for any more, its place goes once an ask that is wanted still would have been said
-// again, and what it had yet to be given waits before nothing
-TEST(uplink_a_value_asked_for_no_more_has_no_place)
+// While a value's next window is not asked for, the next value leaves. Asked for again in time, the first goes on
+// before the other. If it is not asked for any more, its place is freed after ask_expires_after, and it is no longer
+// ahead of anything
+TEST(uplink_frees_the_place_of_a_value_no_longer_asked_for)
 {
-	const Timing times;
-	const uint32_t window = pieces_of(times.window(nominal)) * P;
-	const Name n = weights_name(2, 0), m = weights_name(2, 1), k = weights_name(2, 2);
+	const Timing timing;
+	const uint32_t window = count_pieces(timing.window_bytes(nominal)) * piece_bytes;
+	const ValueName first = weights_name(2, 0), second = weights_name(2, 1), third = weights_name(2, 2);
 	const Uplink::Bytes whole = value(4 * window);
-	const auto all_leaves = [&](Uplink &up, uint64_t &now) {
+	const auto senders_order = [&](Uplink &uplink, uint64_t &now) {
 		std::string order;
 		do {
-			now = std::max(up.wanted_at(), now);
-			for (const Left &l : leave(up, now))
-				if (order.empty() || order.back() != (char)('0' + l.to))
-					order += (char)('0' + l.to);
-		} while (up.wanted_at() != 0);
+			now = std::max(uplink.next_wakeup_at(), now);
+			for (const SentPiece &sent_piece : send_ready(uplink, now))
+				if (order.empty() || order.back() != (char)('0' + sent_piece.asker))
+					order += (char)('0' + sent_piece.asker);
+		} while (uplink.next_wakeup_at() != 0);
 		return order;
 	};
-	Uplink up(times, nominal, 0, 4 * window);
+	Uplink uplink(timing, nominal, 0, 4 * window);
 	uint64_t now = 0;
-	up.give(1, Ask{ n, 0, window }, whole, now, nominal, Class::bulk);
-	up.give(2, Ask{ m, 0, window }, whole, now, nominal, Class::bulk);
-	up.asked(3, Ask{ k, 0, window }, Class::bulk, now);
-	CHECK(all_leaves(up, now) == "12" && up.ahead(3, k) == 6 * window);
-	up.give(2, Ask{ m, window, window }, whole, now, nominal, Class::bulk);
-	up.give(1, Ask{ n, window, window }, whole, now, nominal, Class::bulk);
-	CHECK(all_leaves(up, now) == "12" && up.ahead(3, k) == 4 * window);
-	up.asked(3, Ask{ k, 0, window }, Class::bulk, now);
-	up.forget(now, times.timeout);
-	CHECK(up.ahead(3, k) == 4 * window && up.ahead(2, m) == 2 * window);
-	now = up.free_at() + times.said_still(nominal) + 1;
-	up.give(2, Ask{ m, 2 * window, window }, whole, now, nominal, Class::bulk);
-	up.asked(3, Ask{ k, 0, window }, Class::bulk, now);
-	up.forget(now, times.timeout);
-	CHECK(up.ahead(3, k) == 2 * window && up.ahead(2, m) == 0);
+	uplink.enqueue_pieces(
+		1, Ask{ .name = first, .length = window, .priority = Priority::background }, whole, now, nominal);
+	uplink.enqueue_pieces(
+		2, Ask{ .name = second, .length = window, .priority = Priority::background }, whole, now, nominal);
+	uplink.reserve_place(3, Ask{ .name = third, .length = window, .priority = Priority::background }, now);
+	CHECK(senders_order(uplink, now) == "12" && uplink.bytes_ahead_of(3, third) == 6 * window);
+	uplink.enqueue_pieces(2,
+		Ask{ .name = second, .offset = window, .length = window, .priority = Priority::background }, whole, now,
+		nominal);
+	uplink.enqueue_pieces(1,
+		Ask{ .name = first, .offset = window, .length = window, .priority = Priority::background }, whole, now,
+		nominal);
+	CHECK(senders_order(uplink, now) == "12" && uplink.bytes_ahead_of(3, third) == 4 * window);
+	uplink.reserve_place(3, Ask{ .name = third, .length = window, .priority = Priority::background }, now);
+	uplink.expire_records(now, timing.failure_timeout);
+	CHECK(uplink.bytes_ahead_of(3, third) == 4 * window && uplink.bytes_ahead_of(2, second) == 2 * window);
+	now = uplink.link_free_at() + timing.ask_expires_after(nominal) + 1;
+	uplink.enqueue_pieces(2,
+		Ask{ .name = second, .offset = 2 * window, .length = window, .priority = Priority::background }, whole,
+		now, nominal);
+	uplink.reserve_place(3, Ask{ .name = third, .length = window, .priority = Priority::background }, now);
+	uplink.expire_records(now, timing.failure_timeout);
+	CHECK(uplink.bytes_ahead_of(3, third) == 2 * window && uplink.bytes_ahead_of(2, second) == 0);
 }
 
-// A piece asked again less than two trips after it left crossed its ask, and is not given again, whatever it is wanted
-// for; asked later than that, it was lost, and is. Asked as lost, by an asker that knows so by what came after it, it is
-// given again however lately it left
-TEST(uplink_gives_no_piece_again_that_crossed_its_ask)
+// A piece asked for again less than in_flight_time after it left crossed the ask, and is not sent again at any
+// priority. Asked for later than that it was lost, and is sent. If the ask says it was lost, it is sent again however
+// recently it left
+TEST(uplink_does_not_resend_a_piece_still_in_flight)
 {
-	const Timing times;
-	const Name part = part_name(r1, 0, 0, 3), log = sum_name(r1, 1, 0, 16);
-	const Uplink::Bytes one = value(P);
-	Uplink up(times, nominal, 0, longest);
-	up.give(3, Ask{ part, 0, 0 }, one, 0, nominal, Class::step);
-	up.give(8, Ask{ log, 0, 0 }, one, 0, nominal, Class::bulk);
-	CHECK(leave_all(up, 0).size() == 2);
-	const uint64_t soon = times.crossing(nominal) / 2;
-	up.give(3, Ask{ part, 0, 0 }, one, soon, nominal, Class::step);
-	up.give(8, Ask{ log, 0, 0 }, one, soon, nominal, Class::bulk);
-	CHECK(leave_all(up, soon).empty());
-	up.give(3, Ask{ part, 0, 0, false, Class::step, true }, one, soon, nominal, Class::step);
-	up.give(3, Ask{ part, 0, 0, false, Class::step, true }, one, soon, nominal, Class::step);	// (said twice: it waits once)
-	CHECK(said(leave_all(up, soon), part, 3) == "0 ");
-	const uint64_t late = up.free_at() + times.crossing(nominal);
-	up.give(3, Ask{ part, 0, 0 }, one, late, nominal, Class::step);
-	up.give(8, Ask{ log, 0, 0 }, one, late, nominal, Class::bulk);
-	const std::vector<Left> again = leave_all(up, late);
-	CHECK(said(again, part, 3) == "0 " && said(again, log, 8) == "0 ");
+	const Timing timing;
+	const ValueName partial_sum = partial_sum_name(r1, 0, 0, 3), log_value = sum_name(r1, 1, 0, 16);
+	const Uplink::Bytes one_piece = value(piece_bytes);
+	Uplink uplink(timing, nominal, 0, assumed_bytes);
+	uplink.enqueue_pieces(3, Ask{ partial_sum, 0, 0 }, one_piece, 0, nominal);
+	uplink.enqueue_pieces(8, Ask{ .name = log_value, .priority = Priority::background }, one_piece, 0, nominal);
+	CHECK(send_all(uplink, 0).size() == 2);
+	const uint64_t soon = timing.in_flight_time(nominal) / 2;
+	uplink.enqueue_pieces(3, Ask{ partial_sum, 0, 0 }, one_piece, soon, nominal);
+	uplink.enqueue_pieces(8, Ask{ .name = log_value, .priority = Priority::background }, one_piece, soon, nominal);
+	CHECK(send_all(uplink, soon).empty());
+	uplink.enqueue_pieces(3, Ask{ partial_sum, 0, 0, false, Priority::step, true }, one_piece, soon, nominal);
+	// asked for twice: it is queued once
+	uplink.enqueue_pieces(3, Ask{ partial_sum, 0, 0, false, Priority::step, true }, one_piece, soon, nominal);
+	CHECK(describe_sent(send_all(uplink, soon), partial_sum, 3) == "0 ");
+	const uint64_t late = uplink.link_free_at() + timing.in_flight_time(nominal);
+	uplink.enqueue_pieces(3, Ask{ partial_sum, 0, 0 }, one_piece, late, nominal);
+	uplink.enqueue_pieces(8, Ask{ .name = log_value, .priority = Priority::background }, one_piece, late, nominal);
+	const std::vector<SentPiece> again = send_all(uplink, late);
+	CHECK(describe_sent(again, partial_sum, 3) == "0 " && describe_sent(again, log_value, 8) == "0 ");
 }

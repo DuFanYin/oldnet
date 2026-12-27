@@ -1,5 +1,5 @@
-// Tests of the events between two of a node's states (protocol/node/state.h), on states made by hand: each kind where
-// it is due and nowhere else, and a step counted once for each time it was begun.
+// Tests of the events between two states of a node (protocol/node/state.h), on states made by hand. Each event comes
+// where it is due and nowhere else, and a step counts each time it is begun.
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -13,162 +13,165 @@ using namespace protocol;
 
 namespace {
 
-// a node on shard 3, its weights loaded, its storage holding shards 3 and 7, that computes request 2 of requester 20:
-// its KV cache through step 4, step 5 begun
-NodeState computing()
+// A node on shard 3, loaded, that stores shards 3 and 7 and computes request 2 of requester 20. Its KV cache is through
+// step 4, and it has begun step 5.
+NodeState computing_state()
 {
-	NodeState s;
-	s.shard = 3;
-	s.loaded = true;
-	s.stored = { 3, 7 };
-	s.request = RequestId{ 20, 2 };
-	s.kv_cache = 6;
-	s.rec.cache = 4;
-	s.rec.step = 5;
-	return s;
+	NodeState state;
+	state.shard = 3;
+	state.is_loaded = true;
+	state.stored_shards = { 3, 7 };
+	state.request = RequestId{ 20, 2 };
+	state.kv_cache_version = 6;
+	state.lane_record.kv_cache_step = 4;
+	state.lane_record.computing_step = 5;
+	return state;
 }
 
-// the events between two states as a test reads them: "assigned shard=3 was=-1; stores shards=3,7" ("": none)
-std::string said(const NodeState &before, const NodeState &after)
+// The events between two states as text: "assigned shard=3 was=-1; storage shards=3,7" ("": none).
+std::string events_text(const NodeState &before, const NodeState &after)
 {
-	std::string s;
-	for (const NodeEvent &e : events(before, after)) {
-		s += (s.empty() ? "" : "; ") + std::string(e.kind);
-		for (const auto &[name, value] : e.with) {
-			s += " " + std::string(name) + "=";
-			if (const int64_t *n = std::get_if<int64_t>(&value))
-				s += std::to_string(*n);
+	std::string text;
+	for (const NodeEvent &event : events_between(before, after)) {
+		text += (text.empty() ? "" : "; ") + std::string(event.kind);
+		for (const auto &[name, value] : event.values) {
+			text += " " + std::string(name) + "=";
+			if (const int64_t *number = std::get_if<int64_t>(&value))
+				text += std::to_string(*number);
 			else
-				for (size_t i = 0; i < std::get<1>(value).size(); i++)
-					s += (i ? "," : "") + std::to_string(std::get<1>(value)[i]);
+				for (size_t index = 0; index < std::get<1>(value).size(); index++)
+					text += (index ? "," : "") + std::to_string(std::get<1>(value)[index]);
 		}
 	}
-	return s;
+	return text;
 }
 
-}	// namespace
+}  // namespace
 
-TEST(state_events_none_of_what_no_event_is_of)
+TEST(state_gives_no_event_for_the_rest_of_the_lane_record)
 {
-	NodeState a = computing(), b = a;
-	CHECK(said(a, a) == "");
-	// what a record says besides its KV cache and its step, no event is of
-	b.rec.tokens = 3;
-	b.rec.prompt = true;
-	b.rec.log_to = LogTo{ 4, 4 };
-	CHECK(!(a == b) && said(a, b) == "");
-	// the empty KV cache made: no step gone through
-	a.rec = b.rec = LaneRecord{};
-	b.rec.cache = EMPTY;
-	CHECK(said(a, b) == "");
+	NodeState before = computing_state(), after = before;
+	CHECK(events_text(before, before) == "");
+	// no event is about the rest of the lane record
+	after.lane_record.first_missing_token_step = 3;
+	after.lane_record.has_request = true;
+	after.lane_record.log_progress = LogProgress{ 4, 4 };
+	CHECK(!(before == after) && events_text(before, after) == "");
+	// the empty KV cache is made: no step is done
+	before.lane_record = after.lane_record = LaneRecord{};
+	after.lane_record.kv_cache_step = before_first_step;
+	CHECK(events_text(before, after) == "");
 }
 
-TEST(state_events_of_a_process_that_starts)
+TEST(state_gives_the_shard_and_the_storage_when_a_process_starts)
 {
-	NodeState s;
-	s.shard = 3;
-	s.stored = { 3, 7 };
-	CHECK(said(NodeState{}, s) == "assigned shard=3 was=-1; stores shards=3,7");
-	// one whose storage holds nothing says of its storage only what it pulls
-	s.stored.clear();
-	s.pull = NodeState::Pull{ 3, 0, 40 };
-	CHECK(said(NodeState{}, s) == "assigned shard=3 was=-1; pulled shard=3 done=0 of=40");
+	NodeState state;
+	state.shard = 3;
+	state.stored_shards = { 3, 7 };
+	CHECK(events_text(NodeState{}, state) == "assigned shard=3 was=-1; storage shards=3,7");
+	// with an empty storage there is no storage event, only the pull
+	state.stored_shards.clear();
+	state.pull = NodeState::PullState{ 3, 0, 40 };
+	CHECK(events_text(NodeState{}, state) == "assigned shard=3 was=-1; pulled shard=3 done=0 of=40");
 }
 
-TEST(state_events_of_where_it_is)
+TEST(state_gives_an_event_when_the_node_moves_and_when_it_has_loaded)
 {
-	NodeState a = computing(), b = a;
-	b.shard = 5;
-	b.loaded = false;
-	b.kv_cache = 7;
-	b.rec = LaneRecord{};
-	CHECK(said(a, b) == "assigned shard=5 was=3; dropped cache=4");
-	NodeState c = b;
-	c.loaded = true;
-	CHECK(said(b, c) == "ready shard=5");
-	// back on a shard whose weights are loaded still: ready there at once
-	c.shard = 3;
-	CHECK(said(b, c) == "assigned shard=3 was=5; ready shard=3");
+	NodeState before = computing_state(), after = before;
+	after.shard = 5;
+	after.is_loaded = false;
+	after.kv_cache_version = 7;
+	after.lane_record = LaneRecord{};
+	CHECK(events_text(before, after) == "assigned shard=5 was=3; dropped cache=4");
+	NodeState next = after;
+	next.is_loaded = true;
+	CHECK(events_text(after, next) == "ready shard=5");
+	// back on a shard whose weights are still loaded: it is ready there at once
+	next.shard = 3;
+	CHECK(events_text(after, next) == "assigned shard=3 was=5; ready shard=3");
 }
 
-TEST(state_events_of_a_pull)
+TEST(state_gives_an_event_for_each_tenth_of_a_pull)
 {
-	NodeState a = computing(), b;
-	a.stored = { 7 };
-	a.loaded = false;
-	a.request = {};
-	a.kv_cache = 0;
-	a.rec = {};
-	b = a;
-	b.pull = NodeState::Pull{ 3, 0, 40 };
-	CHECK(said(a, b) == "pulled shard=3 done=0 of=40");
-	// each tenth of the ranges written, once
+	NodeState before = computing_state(), after;
+	before.stored_shards = { 7 };
+	before.is_loaded = false;
+	before.request = {};
+	before.kv_cache_version = 0;
+	before.lane_record = {};
+	after = before;
+	after.pull = NodeState::PullState{ 3, 0, 40 };
+	CHECK(events_text(before, after) == "pulled shard=3 done=0 of=40");
+	// each tenth of the ranges is reported once
 	size_t tenths = 0;
 	for (int done = 1; done < 40; done++) {
-		a = b;
-		b.pull->done = done;
-		CHECK(events(a, b).size() == (done % 4 == 0 ? 1u : 0u));
-		tenths += events(a, b).size();
+		before = after;
+		after.pull->written_count = done;
+		CHECK(events_between(before, after).size() == (done % 4 == 0 ? 1u : 0u));
+		tenths += events_between(before, after).size();
 	}
 	CHECK(tenths == 9);
-	// the last range written: its storage holds the shard, and it pulls the next
-	a = b;
-	b.stored = { 3, 7 };
-	b.pull = NodeState::Pull{ 9, 0, 40 };
-	CHECK(said(a, b) == "pulled shard=3 done=40 of=40; stores shards=3,7; pulled shard=9 done=0 of=40");
-	// a pull given up for another: nothing is said of it as done
-	a = b;
-	b.pull = NodeState::Pull{ 5, 0, 40 };
-	CHECK(said(a, b) == "pulled shard=5 done=0 of=40");
-	a = b;
-	b.pull.reset();
-	CHECK(said(a, b) == "");
-	// its storage holds one fewer: a load found it not there
-	a = b;
-	b.stored = { 3 };
-	CHECK(said(a, b) == "stores shards=3");
+	// The last range is written: the storage holds the shard, and the next pull begins.
+	before = after;
+	after.stored_shards = { 3, 7 };
+	after.pull = NodeState::PullState{ 9, 0, 40 };
+	CHECK(events_text(before, after) ==
+		"pulled shard=3 done=40 of=40; storage shards=3,7; pulled shard=9 done=0 of=40");
+	// a pull given up for another is not reported as done
+	before = after;
+	after.pull = NodeState::PullState{ 5, 0, 40 };
+	CHECK(events_text(before, after) == "pulled shard=5 done=0 of=40");
+	before = after;
+	after.pull.reset();
+	CHECK(events_text(before, after) == "");
+	// the storage holds one shard fewer: a load found it missing
+	before = after;
+	after.stored_shards = { 3 };
+	CHECK(events_text(before, after) == "storage shards=3");
 }
 
-TEST(state_events_of_its_lane)
+TEST(state_gives_an_event_for_each_request_and_step)
 {
-	NodeState a = computing(), b = a;
-	// the step done, and the next begun at once
-	b.rec.cache = 5;
-	b.rec.step = 6;
-	CHECK(said(a, b) == "through step=5; step step=6");
+	NodeState before = computing_state(), after = before;
+	// the step is done, and the next one begins at once
+	after.lane_record.kv_cache_step = 5;
+	after.lane_record.computing_step = 6;
+	CHECK(events_text(before, after) == "step_done step=5; step_started step=6");
 	// ... or not yet
-	b.rec.step = NONE;
-	CHECK(said(a, b) == "through step=5");
-	// another request: of the one before, nothing more
-	b = a;
-	b.request = RequestId{ 21, 3 };
-	b.kv_cache = 7;
-	b.rec = LaneRecord{};
-	CHECK(said(a, b) == "computes requester=21 request=3");
-	b.request = {};
-	b.kv_cache = 0;
-	CHECK(said(a, b) == "computes requester=-1 request=0");
-	// held against a state of no request: its KV cache and its step are said from nothing
-	b = a;
-	a.request = {};
-	a.kv_cache = 0;
-	a.rec = {};
-	CHECK(said(a, b) == "computes requester=20 request=2; through step=4; step step=5");
+	after.lane_record.computing_step = no_step;
+	CHECK(events_text(before, after) == "step_done step=5");
+	// another request: nothing more is said of the one before
+	after = before;
+	after.request = RequestId{ 21, 3 };
+	after.kv_cache_version = 7;
+	after.lane_record = LaneRecord{};
+	CHECK(events_text(before, after) == "request_started requester=21 request=3");
+	after.request = {};
+	after.kv_cache_version = 0;
+	CHECK(events_text(before, after) == "request_started requester=-1 request=0");
+	// from a state with no request, the KV cache and the step are reported too
+	after = before;
+	before.request = {};
+	before.kv_cache_version = 0;
+	before.lane_record = {};
+	CHECK(events_text(before, after) ==
+		"request_started requester=20 request=2; step_done step=4; step_started step=5");
 }
 
-// A step begun as many times as it was: one whose KV cache is dropped and that is begun again in the same input leaves
-// a record that reads as before.
-TEST(state_events_of_a_kv_cache_dropped)
+// A step counts as often as it is begun. If the KV cache is dropped and the step begins again within one input, the
+// record looks the same as before.
+TEST(state_gives_an_event_for_each_dropped_kv_cache)
 {
-	NodeState a = computing(), b = a;
-	b.kv_cache = 7;
-	b.rec.cache = EMPTY;
-	b.rec.step = 0;
-	CHECK(said(a, b) == "dropped cache=4; step step=0");
-	a = b;
-	b.kv_cache = 8;
-	CHECK(a.rec == b.rec && said(a, b) == "dropped cache=-1; step step=0");
-	// one that held no KV cache dropped none
-	a.rec = b.rec = LaneRecord{};
-	CHECK(said(a, b) == "");
+	NodeState before = computing_state(), after = before;
+	after.kv_cache_version = 7;
+	after.lane_record.kv_cache_step = before_first_step;
+	after.lane_record.computing_step = 0;
+	CHECK(events_text(before, after) == "dropped cache=4; step_started step=0");
+	before = after;
+	after.kv_cache_version = 8;
+	CHECK(before.lane_record == after.lane_record &&
+		events_text(before, after) == "dropped cache=-1; step_started step=0");
+	// with no KV cache, nothing is dropped
+	before.lane_record = after.lane_record = LaneRecord{};
+	CHECK(events_text(before, after) == "");
 }

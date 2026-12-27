@@ -1,7 +1,6 @@
-// Tests of a requester (protocol/requester/requester.h) alone, fed the nodes' datagrams by hand: it names its request by
-// what the nodes say and what it used; it counts the nodes that said they wrote it, so many and no fewer, and passes those
-// that do not answer; a node that knows a greater number of its refuses it; with every token it says its next number until
-// as many have written that; it leaves the ask for a token with a node, if it is to.
+// Tests of a Requester (protocol/requester/requester.h) alone, with the nodes' datagrams made by hand: how it takes its
+// number, when its request is accepted, refused or finished, what it gives when asked, and which node it asks for a
+// token.
 #include <algorithm>
 #include <cstdint>
 #include <format>
@@ -16,6 +15,7 @@
 #include "protocol/base/formats.h"
 #include "protocol/optimize/kept_asks.h"
 #include "protocol/requester/requester.h"
+#include "protocol/transport/pieces.h"
 #include "tests/check.h"
 
 using namespace protocol;
@@ -24,213 +24,235 @@ namespace {
 
 struct Net : NodeNetwork {
 	std::vector<std::pair<int, Datagram>> sent;
-	std::vector<std::pair<int, Piece>> pieces;	// the pieces it gave, each alone in its datagram
-	std::map<int, Stamp> last;	// the stamp of the last datagram sent to each
+	std::vector<std::pair<int, Piece>> pieces;  // the pieces it sent, each alone in its datagram
+	std::map<int, Stamp> last_stamps;           // by endpoint: the stamp of the last datagram to it
 	uint32_t group = 0;
 	void send(int to, std::vector<char> &&bytes) override
 	{
-		if (Piece p; decode_piece(bytes, group, p)) {
-			pieces.emplace_back(to, std::move(p));
+		if (std::optional<ReceivedPiece> received = decode_piece(bytes, group)) {
+			pieces.emplace_back(to, std::move(received->piece));
 			return;
 		}
-		Datagram d;
-		decode(bytes, group, d);
-		last[to] = d.stamp;
-		sent.emplace_back(to, d);
+		const Datagram datagram = decode(bytes, group).value();
+		last_stamps[to] = datagram.stamp;
+		sent.emplace_back(to, datagram);
 	}
-	// the nodes it said r to since the last call, as wanted with so many tokens taken, or as ended (-1)
-	std::set<int> told(const RequestSaid &r)
+	// The nodes that were sent this report since the last call.
+	std::set<int> nodes_told(const RequestReport &report)
 	{
-		std::set<int> out;
-		for (const auto &[to, d] : sent)
-			if (std::find(d.requests.begin(), d.requests.end(), r) != d.requests.end())
-				out.insert(to);
+		std::set<int> nodes;
+		for (const auto &[to, datagram] : sent)
+			if (std::find(datagram.request_reports.begin(), datagram.request_reports.end(), report) !=
+				datagram.request_reports.end())
+				nodes.insert(to);
 		sent.clear();
-		return out;
+		return nodes;
 	}
 };
 
-// two stages of two shards, eight nodes; a requester, endpoint 8, that counts on three of them; a prompt of one step, two
-// tokens to make (steps 0 and 1)
+// Two stages of two shards, eight nodes. The requester is endpoint 8 and needs three writers. Its prompt is one step,
+// and two tokens are generated (steps 0 and 1).
 struct OneRequester {
-	const Layout layout = block_layout(2, 2, 8, 1);
+	const Layout layout = make_block_layout(2, 2, 8, 1);
 	Net net;
-	Requester q;
-	uint64_t t = 1000000;
-	static Settings counting(int nodes)
+	Requester requester;
+	uint64_t now = 1000000;
+	static Settings settings_with_writers(int nodes)
 	{
-		Settings s;
-		s.nodes_said = nodes;
-		return s;
+		Settings settings;
+		settings.required_writers = nodes;
+		return settings;
 	}
-	explicit OneRequester(uint32_t used = 0) : q(layout, ModelShape(layout.G), counting(3), net, layout.N, { 1 }, 2)
+	explicit OneRequester(uint32_t used = 0)
+		: requester(layout, ModelShape(layout.G), settings_with_writers(3), net, layout.N, { 1 }, 2)
 	{
-		net.group = q.group;
-		q.start(t, used);
+		net.group = requester.group_id;
+		requester.start(now, used);
 	}
-	// node x answers what it was sent last: the number past those it knows of, and what it has written of the requester's;
-	// and gives a piece, alone in its datagram
-	void says(int x, uint32_t next, std::vector<RequestSaid> said = {}, std::optional<Piece> piece = {}, std::vector<Ask> asks = {})
+	// The node answers what it was last sent: with one past the highest number it knows, its reports, and its asks.
+	// A piece follows, alone in its datagram.
+	void says(int node, uint32_t next, std::vector<RequestReport> reports = {}, std::optional<Piece> piece = {},
+		std::vector<Ask> asks = {})
 	{
-		Datagram d;
-		d.stamp = Stamp{ Life{ 1, (uint32_t)x + 10 }, t += 1000000 };
-		d.echo = net.last[x];
-		d.next = next;
-		d.requests = std::move(said);
-		d.asking = !asks.empty();
-		d.asks = std::move(asks);
-		q.message(t, x, encode(d, q.group));
+		Datagram datagram;
+		datagram.stamp = Stamp{ Incarnation{ 1, (uint32_t)node + 10 }, now += 1000000 };
+		datagram.echo = net.last_stamps[node];
+		datagram.lowest_free_request_number = next;
+		datagram.request_reports = std::move(reports);
+		datagram.wants_answer = !asks.empty();
+		datagram.asks = std::move(asks);
+		requester.receive_datagram(now, node, encode(datagram, requester.group_id));
 		if (piece)
-			q.message(t, x, encode_piece(*piece, x, q.group));
+			requester.receive_datagram(now, node, encode_piece(*piece, node, requester.group_id));
 	}
-	void wrote(int x, const RequestId &r) { says(x, r.number + 1, { RequestSaid{ r, 0 } }); }
+	void wrote(int node, const RequestId &request)
+	{
+		says(node, request.number + 1, { RequestReport{ request, 0 } });
+	}
 };
 
-}	// namespace
+}  // namespace
 
-// Its number: past the greatest a node said it knows of, and past every one it used; none before a node says one. It
-// speaks to one node until then, then to as many as it counts on, the first in its order (from its own place: node 0)
-TEST(requester_names_its_request)
+// Its number is above the highest one a node knows, and above every one it used. Until a node reports one it has none,
+// and speaks to one node. Then it speaks to as many as it needs, in its order: from its own place on, here node 0.
+TEST(requester_takes_a_number_above_every_known_one)
 {
 	for (const uint32_t used : { 0u, 4u, 9u }) {
-		OneRequester o(used);
-		CHECK(!o.q.request_id.number && o.net.sent.size() == 1 && o.net.sent[0].first == 0 && o.net.sent[0].second.requests.empty());
-		o.net.sent.clear();
-		o.says(0, 0);			// (it heard no other node yet: it says no number)
-		CHECK(!o.q.request_id.number);
-		o.says(0, 7);
-		const RequestId r{ o.layout.N, std::max(7u, used + 1) };
-		CHECK(o.q.request_id == r && o.q.used() == r.number);
-		CHECK(o.net.told(RequestSaid{ r, 0 }) == (std::set<int>{ 0, 1, 2 }));
+		OneRequester world(used);
+		CHECK(!world.requester.request_id.number);
+		CHECK(world.net.sent.size() == 1);
+		CHECK(world.net.sent[0].first == 0);
+		CHECK(world.net.sent[0].second.request_reports.empty());
+		world.net.sent.clear();
+		world.says(0, 0);  // it has heard no other node yet, so it reports no number
+		CHECK(!world.requester.request_id.number);
+		world.says(0, 7);
+		const RequestId request{ world.layout.N, std::max(7u, used + 1) };
+		CHECK(world.requester.request_id == request && world.requester.highest_used_number() == request.number);
+		CHECK(world.net.nodes_told(RequestReport{ request, 0 }) == (std::set<int>{ 0, 1, 2 }));
 	}
 }
 
-// Accepted once as many nodes as it counts on said, each of itself, that it wrote the request: one that has its name alone
-// counts for nothing, nor one that said so and then otherwise. One that does not answer is passed, and the next spoken to
-TEST(requester_counts_who_wrote_it)
+// Accepted once enough nodes have each said that they wrote the request. One that knows only its name does not count,
+// nor one that said so and later said otherwise. One that does not answer is skipped, and the next is spoken to.
+TEST(requester_is_accepted_once_enough_nodes_wrote_the_request)
 {
-	OneRequester o;
-	o.says(0, 5);
-	const RequestId r = o.q.request_id;
-	CHECK(r.number == 5 && o.net.told(RequestSaid{ r, 0 }) == (std::set<int>{ 0, 1, 2 }));
-	o.wrote(0, r);
-	o.says(1, 6, { RequestSaid{ r } });	// the name alone
-	CHECK(!o.q.accepted());
-	// node 2 answers nothing: once it is quiet it is passed, for node 3
-	o.t += o.q.times.quiet_after(o.q.terms.link) + o.q.tick_ns();
-	o.q.tick(o.t);
-	const std::set<int> to = o.net.told(RequestSaid{ r, 0 });
+	OneRequester world;
+	world.says(0, 5);
+	const RequestId request = world.requester.request_id;
+	CHECK(request.number == 5 && world.net.nodes_told(RequestReport{ request, 0 }) == (std::set<int>{ 0, 1, 2 }));
+	world.wrote(0, request);
+	world.says(1, 6, { RequestReport{ request } });  // the name alone
+	CHECK(!world.requester.is_accepted());
+	// Node 2 does not answer: once it is unresponsive it is skipped for node 3.
+	world.now += world.requester.timing.unresponsive_after(world.requester.config.link) + world.requester.tick_ns();
+	world.requester.tick(world.now);
+	const std::set<int> to = world.net.nodes_told(RequestReport{ request, 0 });
 	CHECK(to.count(3) && !to.count(0), "node 3 spoken to, node 0 not");
-	o.wrote(1, r);
-	CHECK(!o.q.accepted());
-	o.says(1, 6, { RequestSaid{ { r.requester, 0 } } });	// it lost its storage
-	o.wrote(3, r);
-	CHECK(!o.q.accepted());
-	o.wrote(1, r);
-	CHECK(o.q.accepted() && !o.q.over() && !o.q.refused());
+	world.wrote(1, request);
+	CHECK(!world.requester.is_accepted());
+	world.says(1, 6, { RequestReport{ { request.requester, 0 } } });  // it lost its storage
+	world.wrote(3, request);
+	CHECK(!world.requester.is_accepted());
+	world.wrote(1, request);
+	CHECK(world.requester.is_accepted() && !world.requester.is_finished() && !world.requester.is_superseded());
 }
 
-// A node knows a greater number of the requester's than the one it says: the request is taken as ended, refused
-TEST(requester_refused)
+// A node knows a higher number of this requester than the one it says: the request has ended, and is refused.
+TEST(requester_is_refused_if_a_node_knows_a_higher_number)
 {
-	OneRequester o(3);
-	o.says(0, 2);
-	const RequestId r = o.q.request_id;
-	CHECK(r.number == 4 && !o.q.refused());
-	o.says(1, 9, { RequestSaid{ { r.requester, 8 } } });
-	CHECK(o.q.refused() && !o.q.accepted());
+	OneRequester world(3);
+	world.says(0, 2);
+	const RequestId request = world.requester.request_id;
+	CHECK(request.number == 4 && !world.requester.is_superseded());
+	world.says(1, 9, { RequestReport{ { request.requester, 8 } } });
+	CHECK(world.requester.is_superseded() && !world.requester.is_accepted());
 }
 
-// With every token it says the number after its request's, of which there is no request, to as many nodes, until they say
-// they wrote that: then it has nothing more to say
-TEST(requester_says_its_next_number)
+// With every token it says the number after its request's, which names no request, until enough nodes say they wrote
+// that. Then it is finished.
+TEST(requester_announces_its_next_number_once_it_has_all_tokens)
 {
-	OneRequester o;
-	o.says(0, 5);
-	const RequestId r = o.q.request_id;
-	for (int x : { 0, 1, 2 })
-		o.wrote(x, r);
+	OneRequester world;
+	world.says(0, 5);
+	const RequestId request = world.requester.request_id;
+	for (int node : { 0, 1, 2 })
+		world.wrote(node, request);
 	const auto token = [&](int32_t step) {
-		std::vector<char> b;
-		put_int(b, 40 + step);
-		return piece_at(token_name(r, step), b, 0);
+		std::vector<char> bytes;
+		append_int(bytes, 40 + step);
+		return make_piece(token_name(request, step), bytes, 0);
 	};
-	o.says(0, 6, { RequestSaid{ r, 1 } }, token(0));
-	CHECK(o.q.accepted() && !o.q.done() && o.q.tokens().out() == std::vector<int32_t>{ 40 });
-	o.net.sent.clear();
-	o.says(0, 6, { RequestSaid{ r, 2 } }, token(1));
-	const RequestSaid next{ { r.requester, r.number + 1 } };
-	CHECK(o.q.done() && o.q.used() == r.number + 1 && !o.q.over() && o.net.told(next).count(0));
-	o.says(0, 7, { next });
-	o.says(1, 7, { next });
-	CHECK(!o.q.over());
-	o.says(2, 7, { next });
-	CHECK(o.q.over() && !o.q.refused());
+	world.says(0, 6, { RequestReport{ request, 1 } }, token(0));
+	CHECK(world.requester.is_accepted() && !world.requester.has_all_tokens() &&
+		world.requester.tokens().tokens == std::vector<int32_t>{ 40 });
+	world.net.sent.clear();
+	world.says(0, 6, { RequestReport{ request, 2 } }, token(1));
+	const RequestReport next{ { request.requester, request.number + 1 } };
+	CHECK(world.requester.has_all_tokens());
+	CHECK(world.requester.highest_used_number() == request.number + 1);
+	CHECK(!world.requester.is_finished());
+	CHECK(world.net.nodes_told(next).count(0));
+	world.says(0, 7, { next });
+	world.says(1, 7, { next });
+	CHECK(!world.requester.is_finished());
+	world.says(2, 7, { next });
+	CHECK(world.requester.is_finished() && !world.requester.is_superseded());
 }
 
-// Asked for the request itself, or for a token it collected, it gives the value's piece alone in its datagram, which says
-// nothing, and answers the ask with a datagram that says what it says. A token that comes of another requester's request,
-// or of no node, is not its own
-TEST(requester_gives_pieces_alone)
+// Asked for the request, or for a token it collected, it sends the value's piece alone in its datagram, and answers the
+// ask with another. It ignores a token of another requester's request, and one that no node sent.
+TEST(requester_sends_a_piece_alone_in_its_datagram)
 {
-	OneRequester o;
-	o.says(0, 5);
-	const RequestId r = o.q.request_id;
-	o.net.sent.clear();
-	o.says(1, 6, { RequestSaid{ r } }, {}, { Ask{ request_name(r), 0, 0 } });
-	Request back;
-	CHECK(o.net.pieces.size() == 1 && o.net.pieces[0].first == 1 && o.net.pieces[0].second.name == request_name(r) &&
-	      decode_request(o.net.pieces[0].second.bytes, back) && back.id == r);
-	CHECK(std::count_if(o.net.sent.begin(), o.net.sent.end(), [](const auto &s) { return s.first == 1; }) == 1);
-	for (int x : { 0, 1, 2 })
-		o.wrote(x, r);
-	const auto token = [&](const RequestId &of, int32_t step) {
-		std::vector<char> b;
-		put_int(b, 40 + step);
-		return piece_at(token_name(of, step), b, 0);
+	OneRequester world;
+	world.says(0, 5);
+	const RequestId request = world.requester.request_id;
+	world.net.sent.clear();
+	world.says(1, 6, { RequestReport{ request } }, {}, { Ask{ request_name(request), 0, 0 } });
+	CHECK(world.net.pieces.size() == 1);
+	CHECK(world.net.pieces[0].first == 1);
+	CHECK(world.net.pieces[0].second.name == request_name(request));
+	CHECK(decode_request(world.net.pieces[0].second.bytes).value().id == request);
+	CHECK(std::count_if(world.net.sent.begin(), world.net.sent.end(),
+		      [](const auto &sent) { return sent.first == 1; }) == 1);
+	for (int node : { 0, 1, 2 })
+		world.wrote(node, request);
+	const auto token = [&](const RequestId &of_request, int32_t step) {
+		std::vector<char> bytes;
+		append_int(bytes, 40 + step);
+		return make_piece(token_name(of_request, step), bytes, 0);
 	};
-	o.q.message(o.t, 0, encode_piece(token({ r.requester + 1, r.number }, 0), 0, o.q.group));
-	o.q.message(o.t, o.layout.N + 1, encode_piece(token(r, 0), o.layout.N + 1, o.q.group));
-	CHECK(o.q.tokens().out().empty());
-	o.q.message(o.t, 0, encode_piece(token(r, 0), 0, o.q.group));
-	CHECK(o.q.tokens().out() == std::vector<int32_t>{ 40 });
-	o.net.pieces.clear();
-	o.says(1, 6, { RequestSaid{ r, 1 } }, {}, { Ask{ token_name(r, 0), 0, 0 } });
-	CHECK(o.net.pieces.size() == 1 && o.net.pieces[0].second == token(r, 0));
+	world.requester.receive_datagram(world.now, 0,
+		encode_piece(token({ request.requester + 1, request.number }, 0), 0, world.requester.group_id));
+	world.requester.receive_datagram(world.now, world.layout.N + 1,
+		encode_piece(token(request, 0), world.layout.N + 1, world.requester.group_id));
+	CHECK(world.requester.tokens().tokens.empty());
+	world.requester.receive_datagram(world.now, 0, encode_piece(token(request, 0), 0, world.requester.group_id));
+	CHECK(world.requester.tokens().tokens == std::vector<int32_t>{ 40 });
+	world.net.pieces.clear();
+	world.says(1, 6, { RequestReport{ request, 1 } }, {}, { Ask{ token_name(request, 0), 0, 0 } });
+	CHECK(world.net.pieces.size() == 1 && world.net.pieces[0].second == token(request, 0));
 }
 
-// The ask for a token no node is said to have: with asks kept (makes_token), it is left with the one node that is to make
-// it, whichever of the last stage's that is, as often as it is said: one that computes another request is not to make it,
-// wherever that one stands. Else one after another is asked
-TEST(requester_leaves_the_ask_for_a_token)
+// With kept asks (will_produce_token), the ask for a token that no node is said to hold goes every time to the one node
+// that will make it, whichever of the last stage's nodes that is. A node that computes another request will not make
+// it. Without kept asks the candidates are asked one after another.
+TEST(requester_asks_the_producer_for_a_token_nobody_holds)
 {
-	for (const int32_t one : { -1, 2, 3, 6, 7 }) {	// (the last stage's nodes: this one alone computes the request, the others another; -1: not kept)
-		OneRequester o;
-		if (one >= 0)
-			o.q.attach(makes_token);
-		o.says(0, 5);
-		const RequestId r = o.q.request_id;
-		for (int x : { 0, 1, 2 })
-			o.wrote(x, r);
-		std::set<int> of;
-		for (int k = 0; k < 40; k++) {
-			for (int32_t x : { 2, 3, 6, 7 }) {
-				Datagram d;
-				d.stamp = Stamp{ Life{ 1, (uint32_t)x + 10 }, o.t };
-				d.echo = o.net.last[x];
-				d.next = r.number + 1;
-				d.self.shard = x % 4;
-				d.self.loaded = true;
-				d.section.request = x == (one < 0 ? 6 : one) ? r : RequestId{ r.requester, r.number + 7 };
-				o.q.message(o.t, x, encode(d, o.q.group));
+	// the one node of the last stage that computes the request; -1: no kept asks, and it is node 6
+	for (const int32_t computing_node : { -1, 2, 3, 6, 7 }) {
+		OneRequester world;
+		if (computing_node >= 0)
+			world.requester.set_producer_forecast(will_produce_token);
+		world.says(0, 5);
+		const RequestId request = world.requester.request_id;
+		for (int node : { 0, 1, 2 })
+			world.wrote(node, request);
+		std::set<int> asked_nodes;
+		for (int round = 0; round < 40; round++) {
+			for (int32_t node : { 2, 3, 6, 7 }) {
+				Datagram datagram;
+				datagram.stamp = Stamp{ Incarnation{ 1, (uint32_t)node + 10 }, world.now };
+				datagram.echo = world.net.last_stamps[node];
+				datagram.lowest_free_request_number = request.number + 1;
+				datagram.node_record.shard = node % 4;
+				datagram.node_record.is_loaded = true;
+				datagram.lane.request = node == (computing_node < 0 ? 6 : computing_node)
+					? request
+					: RequestId{ request.requester, request.number + 7 };
+				world.requester.receive_datagram(
+					world.now, node, encode(datagram, world.requester.group_id));
 			}
-			o.net.sent.clear();
-			o.q.tick(o.t += o.q.times.ask_again(o.q.terms.link));
-			for (const auto &[to, d] : o.net.sent)
-				for (const Ask &a : d.asks)
-					if (k >= 20 && a.name == token_name(r, 0))	// (all of them heard by then)
-						of.insert(to);
+			world.net.sent.clear();
+			world.requester.tick(
+				world.now += world.requester.timing.retry_interval(world.requester.config.link));
+			for (const auto &[to, datagram] : world.net.sent)
+				for (const Ask &ask : datagram.asks)
+					// all of them were heard by then
+					if (round >= 20 && ask.name == token_name(request, 0))
+						asked_nodes.insert(to);
 		}
-		CHECK(one >= 0 ? of == std::set<int>{ one } : of.size() >= 4, std::format("{}: asked of {}", one, of.size()));
+		CHECK(computing_node >= 0 ? asked_nodes == std::set<int>{ computing_node } : asked_nodes.size() >= 4,
+			std::format("{}: asked of {}", computing_node, asked_nodes.size()));
 	}
 }
