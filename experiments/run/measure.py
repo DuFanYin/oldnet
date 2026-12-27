@@ -1,5 +1,5 @@
 """What a run measures besides the tokens: each node's memory while the requests run (MemoryWatch, and its state as
-seen.json keeps it), and what a node's lines say (experiments.line's Lines of its log: counts_of, counts_time,
+seen.json keeps it), and what a node's lines say (common.line's Lines of its log: counts_of, counts_time,
 shards_loaded)."""
 import threading
 import time
@@ -198,7 +198,7 @@ def memory_lines(state, stages, P, budget=None):
 
 
 def counts_of(lines):
-    """a node's last counts, the last line of each kind (device/line.h: "counts", its kind, then name=value),
+    """a node's last counts, the last line of each kind (common/line.h: "counts", its kind, then name=value),
     {name: number} in the order written; a restarted node's are its last process's"""
     last = {}
     for x in lines:

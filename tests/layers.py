@@ -30,6 +30,8 @@ TEST_NAME = re.compile(r"(^|/)(test_\w+|\w+_tests?)\.(h|cpp|c|py)$")
 # a layer (a folder, or a file without its extension) -> the layers it may include besides its own (a folder, or a
 # file of one)
 MAY = {
+    # the lines a process writes for programs to read (common/line.h)
+    "common": (),
     "device": (),
     "model": (),
     "model/step": ("model",),
@@ -53,11 +55,16 @@ MAY = {
     "protocol/node": PROTOCOL[:7],
     # a deployment's plan, of data alone: no model, no process
     "planning": ("device",) + PROTOCOL,
+    # ... but for the one program that reads the model: what it holds, and a real node's budget of it
+    "planning/model_info": ("device",) + MODEL + ("model/costs", "planning", "protocol/base", "runtime/run_plan",
+                                                  "runtime/node/budget"),
+    # the mathematical model's one program in C++, of a layout alone
+    "formulas": ("protocol/base",),
     # the simulator, a directory a part, each on those below it: virtual time and the run's record, whose events are
-    # lines as a device's process writes them (base, on device/line.h); the made-up model (model), its times by the
+    # lines as a device's process writes them (base, on common/line.h); the made-up model (model), its times by the
     # devices, and the network (network), neither on the other; a node (node); the cluster and its faults (cluster);
     # the oracle; a run built, run and reported (run), which alone takes the planning; what is run (scenarios)
-    "simulator/base": ("device/line",),
+    "simulator/base": ("common/line",),
     "simulator/model": ("device/devices", "simulator/base") + PROTOCOL[:3],
     "simulator/network": ("device/network", "simulator/base") + PROTOCOL[:1],
     "simulator/node": ("device",) + SIMULATOR[:3] + PROTOCOL,
@@ -67,9 +74,9 @@ MAY = {
     "simulator/scenarios": ("device",) + SIMULATOR[:7] + PROTOCOL + PLANNING,
     # the program, on what it runs
     "simulator/main": ("device",) + SIMULATOR + PROTOCOL + PLANNING,
-    "runtime": ("device",) + PROTOCOL + ("planning",),
-    "runtime/node": ("device",) + MODEL + ("model/costs",) + PROTOCOL + ("planning", "runtime"),
-    "runtime/requester": ("device/line", "device/clock") + PROTOCOL + ("planning/sockets", "runtime"),
+    "runtime": ("device", "common") + PROTOCOL + ("planning",),
+    "runtime/node": ("device", "common") + MODEL + ("model/costs",) + PROTOCOL + ("planning", "runtime"),
+    "runtime/requester": ("common/line", "device/clock") + PROTOCOL + ("planning/sockets", "runtime"),
     # the instruments: the model checked, measured, and the runs
     "experiments": ("device",) + MODEL + ("model/costs",) + PROTOCOL + PLANNING + RUNTIME + SIMULATOR,
     "emulator": (),
@@ -77,7 +84,7 @@ MAY = {
 
 # a folder whose files are layers too -> its files' stems (x.h and x.cpp), the lowest first
 ORDER = {
-    "device": ("line", "clock", "core", "network", "spec", "devices", "kinds", "memory", "storage", "shared_device"),
+    "device": ("clock", "core", "network", "spec", "devices", "kinds", "memory", "storage", "shared_device"),
     "model": ("gguf_model", "hparams", "weights", "shard", "tables", "model", "kv_cache"),
     "model/step": ("stage_plan", "inputs", "graph", "built", "subgraph"),
     "model/run": ("cpu_backend", "host_costs", "pad", "row_reader", "graph_cache", "runner"),

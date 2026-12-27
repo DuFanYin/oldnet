@@ -3,7 +3,7 @@
 A run's timeline is nothing of its own: it is the events the run's processes wrote, put together in the order of
 their times. The page (`page/`) folds them into the run's state at a time and draws that state.
 
-What an event is, and the form of the line a process writes it as, is said where it is written: `device/line.h` (the
+What an event is, and the form of the line a process writes it as, is said where it is written: `common/line.h` (the
 form: a time, whose it is, its kind, what it carries by name), `protocol/node/state.h` (a node's events, which are
 what changed between two states of it), `simulator/cluster/simulated_cluster.h` and `runtime/` (the events of whoever
 runs a node, a requester or the experiment). The simulator and the real processes write the same events of the same
@@ -11,14 +11,14 @@ run, by the same code where it is the node's.
 
 ## The file
 
-    simulate $ARGS --events run.events && uv run -m playback.timeline run.events > run.timeline
-    uv run -m playback.timeline runs/runtime/<run> --model weights/<model>.gguf --check > run.timeline
+    simulate $ARGS --events run.events && uv run -m experiments.playback.timeline run.events > run.timeline
+    uv run -m experiments.playback.timeline runs/runtime/<run> --model weights/<model>.gguf --check > run.timeline
 
-`playback.timeline` reads one output or several (the simulator's `--events` file, or what it printed with
+`experiments.playback.timeline` reads one output or several (the simulator's `--events` file, or what it printed with
 `--verbose`; a real run's directory, which is its `run.log` and every process's log), takes the events and leaves the
 counts and the sentences, and writes them in the order of their times. Text, UTF-8, a JSON object a line.
 
-The first line is the run: `timeline` (the events' version, `device::events_version`: 2), and what the run's `run`
+The first line is the run: `timeline` (the events' version, `events_version`: 2), and what the run's `run`
 event carries: `source` (`simulator` or `processes`), `stages`, `shards_per_stage` (shard q is of stage q /
 shards_per_stage), `nodes` (numbered from 0; the requesters' endpoints follow), `store` (the most shards a storage
 holds at the start), `requests`, `tokens` (a request asks for so many), `chunk` (so many tokens of a prompt are a
@@ -26,7 +26,7 @@ step), `command`. To these the program adds:
 
 | key | |
 |---|---|
-| `prompt` | the request's prompt: how many `tokens` it is and, when given (`--said`, a file of `playback.said`'s; `--model`, of a real run's own prompt and reference), its `text` and its `answer`, the answer's tokens as text, a piece each. The answer is known before the run (a fault changes when a token comes, never which), so the page shows it all, dim, and lights a piece as the requester has its token |
+| `prompt` | the request's prompt: how many `tokens` it is and, when given (`--said`, a file of `experiments.playback.said`'s; `--model`, of a real run's own prompt and reference), its `text` and its `answer`, the answer's tokens as text, a piece each. The answer is known before the run (a fault changes when a token comes, never which), so the page shows it all, dim, and lights a piece as the requester has its token |
 | `scene` | what the run is of, for the page's choices, worked out of its events: its `name` (`destroyed`: nodes' processes ended and nothing else done to it; `undisturbed`; `faults`: anything else), and for `destroyed` the percent of the nodes, `destroyed`, in how many `blows` (the times), and `max` when whoever made the timeline says it is as many as the request goes on after (`--most`) |
 | `title`, `version` | a line for the page's head, and the code's commit, when given |
 
@@ -37,7 +37,7 @@ said it of itself; and what it carries, under the names the process wrote.
 the steps its events say it went through are no more than those its compute side counted, and those no more than the
 steps its events say it began. And it counts the KV caches that went back while their node went on with the request:
 before each, the node moved to another shard or its compute side lost it, never for another node's sake; in a
-simulation the oracle's own counts (in the `end` event) are the same. `uv run -m playback.pauses run.timeline` says of each long wait between two tokens
+simulation the oracle's own counts (in the `end` event) are the same. `uv run -m experiments.playback.pauses run.timeline` says of each long wait between two tokens
 what happened within it.
 
 ## The fold
@@ -85,15 +85,15 @@ up, what the storages hold.
 Going back in time folds again from a state kept every 4,096 events, not from the start: 220,000 events of 1,600
 nodes fold in 30 to 50 ms from the start, and in 2 to 5 ms from a state kept.
 
-`tests/playback/page_test.js` tests the fold with node, and runs the whole page over a timeline with nothing to draw
-on; `tests/playback/test_page.py` gives it a simulated run's.
+`tests/experiments/playback/page_test.js` tests the fold with node, and runs the whole page over a timeline with nothing to draw
+on; `tests/experiments/playback/test_page.py` gives it a simulated run's.
 
 ## The page
 
 Plain HTML, CSS and JavaScript, drawn on a canvas; no framework, no build, nothing fetched from outside.
 
-    uv run -m playback.pack run.timeline -o run.html
-    uv run -m playback.site out/ run.timeline ...
+    uv run -m experiments.playback.pack run.timeline -o run.html
+    uv run -m experiments.playback.site out/ run.timeline ...
 
 `pack` writes the page and a timeline as one HTML file that opens with no server and no network. `site` writes a
 directory for a file server: the page, the timelines given, and the list of them the page's choices are made of (a

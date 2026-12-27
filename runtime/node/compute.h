@@ -18,7 +18,7 @@
 #include <thread>
 #include <vector>
 
-#include "device/line.h"
+#include "common/line.h"
 #include "model/kv_cache.h"
 #include "model/run/cpu_backend.h"
 #include "model/run/runner.h"

@@ -17,8 +17,8 @@
 #include <string>
 #include <vector>
 
+#include "common/line.h"
 #include "device/clock.h"
-#include "device/line.h"
 #include "planning/sockets.h"
 #include "protocol/optimize/kept_asks.h"
 #include "protocol/requester/requester.h"

@@ -1,5 +1,5 @@
-"""experiments.line: the lines of a process's output that programs read, read and written (device/line.h has the
-form). What the C++ writes, as its own test has it (tests/device/line_test.cpp), is read back here.
+"""common.line: the lines of a process's output that programs read, read and written (common/line.h has the
+form). What the C++ writes, as its own test has it (tests/common/line_test.cpp), is read back here.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from experiments import line
+from common import line
 
 
 class Read(unittest.TestCase):
@@ -24,7 +24,7 @@ class Read(unittest.TestCase):
         self.assertEqual(list(x.values.items()), [("in_udp", 9578), ("in_bytes", 46398024), ("lost", 0)])
 
     def test_each_type_of_value_as_the_cpp_writes_it(self):
-        """the lines of tests/device/line_test.cpp, after a time and whose they are"""
+        """the lines of tests/common/line_test.cpp, after a time and whose they are"""
         def values(said):
             return line.read("     1.000 node 0: " + said).values
 

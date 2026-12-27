@@ -8,7 +8,7 @@
   the device, the network  model-info --device duo256m (device/spec.h, device/network.h)
   the plan                 plan (planning/main.cpp): the settings, the datagram's sizes, a node's memory item by item,
                            the steps that fit, the numbers chosen against their conditions; of any number of nodes
-  the survival odds        survival-odds (experiments/predict/survival_odds.cpp)
+  the survival odds        survival-odds (formulas/survival_odds.cpp)
 
 The programs are the build's: build/ at the repository's root, or $OLDNET_BUILD. They run where they were built (the
 container).

@@ -21,7 +21,7 @@ Emulated, every node is the device --emulate names, or some of them another kind
 The modules: cli (the options, the references, the plan; main), placement (where the processes run on the threads),
 faults (what --fault says), kinds (what --kind says), procs (the processes and the run), measure (memory, the nodes'
 log lines), report (the summary). What a process writes for a program, its events and its counts, has one form
-(device/line.h), read and, for what the run itself does, written by experiments.line.
+(common/line.h), read and, for what the run itself does, written by common.line.
 """
 from experiments import ROOT
 

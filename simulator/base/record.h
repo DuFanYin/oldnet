@@ -13,7 +13,7 @@
 #include <string_view>
 #include <vector>
 
-#include "device/line.h"
+#include "common/line.h"
 #include "simulator/base/event_queue.h"
 
 namespace simulator {

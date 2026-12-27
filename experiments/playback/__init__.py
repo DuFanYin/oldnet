@@ -4,7 +4,7 @@ plays a timeline (page/, which pack writes with a timeline as one HTML file), an
 where the time of each long wait between two tokens went."""
 import json
 
-from experiments import line
+from common import line
 
 VERSION = line.VERSION      # a timeline's events are the processes' own: it is of their version
 

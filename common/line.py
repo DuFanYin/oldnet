@@ -1,19 +1,19 @@
 """The lines of a process's output that programs read, in Python: the one reader of them, and the writer for a program
-that is not C++ (experiments.run, of what it does to a run). device/line.h says the form, and writes it in C++:
+that is not C++ (experiments.run, of what it does to a run). common/line.h says the form, and writes it in C++:
 
     <seconds> <who>: <kind> <name>=<value> <name>=<value> ...
 
 An event's kind is one word; a counts line's is "counts" and one word more. A value is a number, a list of numbers
 ([3,7]) or a text between double quotes. Any other line is a sentence for a person: read() gives None for it.
 
-  uv run -m experiments.line KIND [NAME=VALUE ...] FILE ...     exit 0 if a file has a line of that kind with those
-                                                                 values (a text's without its quotes), else 1
+  uv run -m common.line KIND [NAME=VALUE ...] FILE ...     exit 0 if a file has a line of that kind with those
+                                                           values (a text's without its quotes), else 1
 """
 import re
 import sys
 from typing import NamedTuple
 
-VERSION = 2     # device/line.h's events_version: what the events' kinds and names mean
+VERSION = 2     # common/line.h's events_version: what the events' kinds and names mean
 
 VALUE = r'-?\d+(?:\.\d+)?|\[[-\d,]*\]|"(?:[^"\\]|\\.)*"'
 FORM = re.compile(rf"^\s*(-?\d+\.\d{{3}}) ([a-z]+(?: \d+)?): ([a-z_]+(?: [a-z_]+)?)((?: \w+=(?:{VALUE}))+)\s*$")

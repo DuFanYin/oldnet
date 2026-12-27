@@ -1,16 +1,16 @@
-"""A run's timeline for the page (timeline.md), of the run's own output: the events its processes wrote (device/line.h),
+"""A run's timeline for the page (timeline.md), of the run's own output: the events its processes wrote (common/line.h),
 those of one output or of several put in the order of their times, an event a line, each a JSON object.
 
-  simulate $ARGS --events run.events && uv run -m playback.timeline run.events > run.timeline
-  uv run -m playback.timeline runs/runtime/<run> --model weights/<first file>.gguf --check > run.timeline
+  simulate $ARGS --events run.events && uv run -m experiments.playback.timeline run.events > run.timeline
+  uv run -m experiments.playback.timeline runs/runtime/<run> --model weights/<first file>.gguf --check > run.timeline
 
 An output is a file a process wrote (the simulator's --events file, or what it printed with --verbose; a node's log),
 or a real run's directory, which stands for its run.log, node<i>.log and requester<k>.log. The timeline goes to
 stdout. Its first line is the run (the event `run`, which whoever ran the experiment wrote), with what the events come
 to (`scene`) and what only the one who makes the timeline knows: --title, --version, --most (the run destroys as many
-nodes as the request goes on after), and the request's text: --said, a file of playback.said's, with :n its answer's
-first n tokens; or, of a real run's directory, --model, the model's file, by whose vocabulary the run's own prompt and
-reference are turned into text.
+nodes as the request goes on after), and the request's text: --said, a file of experiments.playback.said's, with :n its
+answer's first n tokens; or, of a real run's directory, --model, the model's file, by whose vocabulary the run's own
+prompt and reference are turned into text.
 
 --check: the events are held against what else the run says, and against what the protocol promises. Of each node that
 ran in one process from the run's start to its end, the steps its events say it went through are no more than those
@@ -23,9 +23,9 @@ import json
 import sys
 from pathlib import Path
 
-import playback
-from experiments import line
-from playback.said import text_of
+from common import line
+from experiments import playback
+from experiments.playback.said import text_of
 
 # what whoever runs the experiment does to a run besides destroying nodes: a run with one of these is of "faults"
 OTHER_FAULTS = ("on", "stop", "cont", "cut", "heal", "corrupt", "hang", "forget", "unreadable", "restarts")
@@ -174,7 +174,7 @@ def taken_back_differ(lines):
 
 
 def said(name):
-    """A request's text from playback.said's file; name:n, with the first n tokens of its answer."""
+    """A request's text from experiments.playback.said's file; name:n, with the first n tokens of its answer."""
     path, _, tokens = name.partition(":")
     text = json.loads(Path(path).read_text())
     return {**text, "answer": text["answer"][:int(tokens) if tokens else None]}
@@ -187,7 +187,8 @@ def main():
     p.add_argument("--version", help="the code's commit")
     p.add_argument("--most", action="store_true",
                    help="the run destroys as many nodes as the request goes on after (the page's MAX)")
-    p.add_argument("--said", help="the request's text: a file of playback.said's (:n, its answer's first n tokens)")
+    p.add_argument("--said", help="the request's text: a file of experiments.playback.said's (:n, its answer's first n "
+                                  "tokens)")
     p.add_argument("--model", help="of a run directory: the model's GGUF file that holds its metadata, by which the "
                                    "run's prompt and reference are turned into text")
     p.add_argument("--check", action="store_true", help="hold the events against what else the run says, and against "
@@ -197,14 +198,15 @@ def main():
     try:
         run, events = timeline_of(lines, a.most)
     except ValueError as e:
-        raise SystemExit(f"playback.timeline: {e}") from e
+        raise SystemExit(f"experiments.playback.timeline: {e}") from e
     run |= {k: v for k, v in (("version", a.version), ("title", a.title)) if v}
     if a.said:
         run["prompt"] = said(a.said)
     elif a.model:
         d = next((Path(o) for o in a.outputs if Path(o).is_dir()), None)
         if d is None:
-            raise SystemExit("playback.timeline: --model is for a run's directory (its prompt0.txt and reference0.txt)")
+            raise SystemExit("experiments.playback.timeline: --model is for a run's directory (its prompt0.txt and "
+                             "reference0.txt)")
         prompt, answer = ([int(x) for x in (d / f).read_text().split()] for f in ("prompt0.txt", "reference0.txt"))
         run["prompt"] = text_of(prompt, answer, a.model)
     playback.write(run, events, sys.stdout)

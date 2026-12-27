@@ -1,6 +1,6 @@
 """The page and one timeline as a single HTML file: it opens from a disk, with no server and no network.
 
-  uv run -m playback.pack run.timeline -o run.html
+  uv run -m experiments.playback.pack run.timeline -o run.html
 
 The page's style and scripts (page/) are written into the file in place of their links, and the timeline before
 them, as text the page reads at its start (main.js: the element "packed")."""
@@ -8,7 +8,7 @@ import argparse
 import re
 from pathlib import Path
 
-import playback
+from experiments import playback
 
 PAGE = Path(__file__).resolve().parent / "page"
 

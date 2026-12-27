@@ -16,8 +16,8 @@
 #include <unistd.h>
 #include <vector>
 
+#include "common/line.h"
 #include "device/clock.h"
-#include "device/line.h"
 #include "gguf.h"
 #include "model/model.h"
 #include "protocol/base/reduce.h"

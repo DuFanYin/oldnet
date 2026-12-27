@@ -1,14 +1,14 @@
 'use strict';
-// The page's fold of a timeline (playback/page/timeline.js): a run's state at a time, of its events alone. And the
-// whole page run over a timeline with nothing to draw on, which shows that no frame of it fails.
+// The page's fold of a timeline (experiments/playback/page/timeline.js): a run's state at a time, of its events alone.
+// And the whole page run over a timeline with nothing to draw on, which shows that no frame of it fails.
 //
-//   node tests/playback/page_test.js [a.timeline ...]     (tests/playback/test_page.py runs it, with a simulated run's)
+//   node tests/experiments/playback/page_test.js [a.timeline ...]     (test_page.py runs it, with a simulated run's)
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const PAGE = path.join(__dirname, '..', '..', 'playback', 'page');
+const PAGE = path.join(__dirname, '..', '..', '..', 'experiments', 'playback', 'page');
 const Timeline = require(path.join(PAGE, 'timeline.js'));
 
 // two stages of two shards, two nodes a shard: node n starts on shard n mod 4; the requester is endpoint 8. A prompt of
@@ -184,9 +184,9 @@ const tests = {
   },
 };
 
-// A timeline a run made (playback.timeline): its fold comes to what the run says of its own end (a simulated run's
-// `end`: the nodes that run, whether every request was answered); and every frame of the page is drawn over it, on
-// nothing
+// A timeline a run made (experiments.playback.timeline): its fold comes to what the run says of its own end (a simulated
+// run's `end`: the nodes that run, whether every request was answered); and every frame of the page is drawn over it,
+// on nothing
 function ofARun(file) {
   const text = fs.readFileSync(file, 'utf8'), p = Timeline.parse(text), c = new Timeline.Cursor(p).seek(p.duration);
   const end = p.events.findLast(e => e.e === 'end');

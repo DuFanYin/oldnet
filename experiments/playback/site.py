@@ -1,6 +1,6 @@
 """The page with the timelines it offers, as a directory any file server serves (python -m http.server).
 
-  uv run -m playback.site OUT a.timeline b.timeline ...
+  uv run -m experiments.playback.site OUT a.timeline b.timeline ...
 
 OUT gets the page's files (page/), the timelines under runs/, and runs.json: what each timeline is of (its first
 line), which the page's choices are made of."""
@@ -9,7 +9,7 @@ import json
 import shutil
 from pathlib import Path
 
-import playback
+from experiments import playback
 
 PAGE = Path(__file__).resolve().parent / "page"
 

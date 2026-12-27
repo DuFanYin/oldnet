@@ -1,6 +1,6 @@
-"""The page's fold of a timeline, tested where it runs: in JavaScript, with node (tests/playback/page_test.js). And the
-whole way from a run to the page: a simulated run writes its events, playback.timeline puts them together, the page
-folds them to what the run says of its own end and plays them to the end.
+"""The page's fold of a timeline, tested where it runs: in JavaScript, with node (page_test.js, beside this file). And
+the whole way from a run to the page: a simulated run writes its events, experiments.playback.timeline puts them
+together, the page folds them to what the run says of its own end and plays them to the end.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
@@ -9,9 +9,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import playback
-from experiments import BUILD, ROOT
-from playback import timeline
+from experiments import BUILD, ROOT, playback
+from experiments.playback import timeline
 
 # nodes destroyed, one started again, one stopped for a while, a cut: every kind of thing done to a run
 RUN = ("--stages 3 --shards-per-stage 3 --replication 2 --extra-nodes 4 --n-gen 12 --fault kill:4@10 "
@@ -33,8 +32,8 @@ class Page(unittest.TestCase):
                 self.assertIn(kind, {e["e"] for e in of_run})
             with open(made, "w") as out:
                 playback.write(run, of_run, out)
-            page = subprocess.run(["node", ROOT / "tests" / "playback" / "page_test.js", made], capture_output=True,
-                                  text=True)
+            page = subprocess.run(["node", ROOT / "tests" / "experiments" / "playback" / "page_test.js", made],
+                                  capture_output=True, text=True)
         self.assertEqual(page.returncode, 0, page.stdout + page.stderr)
         self.assertRegex(page.stdout, r"page-tests: \d+ tests, 0 failed")
 

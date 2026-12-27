@@ -1,6 +1,6 @@
-"""playback.timeline: a run's timeline of the events its processes wrote, one output or several; what the run is of
-(its scene) by its events; and --check, each node's steps against what its compute side counted, and the KV caches that
-went back against what the simulation's oracle counted.
+"""experiments.playback.timeline: a run's timeline of the events its processes wrote, one output or several; what the
+run is of (its scene) by its events; and --check, each node's steps against what its compute side counted, and the KV
+caches that went back against what the simulation's oracle counted.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
@@ -11,9 +11,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import playback
-from experiments import BUILD, line
-from playback import timeline
+from common import line
+from experiments import BUILD, playback
+from experiments.playback import timeline
 
 SMALL = "--stages 3 --shards-per-stage 3 --replication 2 --extra-nodes 4 --shards-per-node 3 --n-gen 20"
 

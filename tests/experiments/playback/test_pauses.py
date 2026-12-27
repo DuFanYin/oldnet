@@ -1,8 +1,8 @@
-"""playback.pauses: a long wait between two tokens, and what happened within it."""
+"""experiments.playback.pauses: a long wait between two tokens, and what happened within it."""
 import io
 import unittest
 
-from playback import pauses
+from experiments.playback import pauses
 
 EVENTS = ([{"t": float(n), "e": "token", "n": n} for n in (1, 2, 3)]
           + [{"t": 3.5, "e": "off", "node": 4}, {"t": 3.5, "e": "off", "node": 5},

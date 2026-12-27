@@ -30,8 +30,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "common/line.h"
 #include "device/clock.h"
-#include "device/line.h"
 #include "protocol/node/node.h"
 #include "runtime/endpoint.h"
 #include "runtime/log.h"

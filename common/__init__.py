@@ -1,5 +1,6 @@
 """What the repository's programs in Python share, the emulator and the experiments alike: where its files are (here),
-what they leave under runs/ (record), the signals that end them (signals), the devices' numbers (device)."""
+what they leave under runs/ (record), the signals that end them (signals), the devices' numbers (device), and the lines
+a process writes for programs (line; line.h is the C++ that writes them)."""
 import sys
 from pathlib import Path
 

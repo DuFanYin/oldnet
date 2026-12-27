@@ -10,7 +10,7 @@
 #include <optional>
 #include <stdexcept>
 
-#include "device/line.h"
+#include "common/line.h"
 #include "protocol/transport/datagram.h"
 
 using namespace device;

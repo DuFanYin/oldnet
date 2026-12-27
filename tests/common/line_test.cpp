@@ -1,4 +1,4 @@
-// Tests of the lines a program reads of a process's output (device/line.h): each type of value as it is written, a
+// Tests of the lines a program reads of a process's output (common/line.h): each type of value as it is written, a
 // struct's counts, an event given as its kind and what it carries, and a line after its time and whose it is.
 #include <cstdint>
 #include <set>
@@ -8,7 +8,7 @@
 #include <variant>
 #include <vector>
 
-#include "device/line.h"
+#include "common/line.h"
 #include "tests/runtime/harness.h"
 
 using namespace device;

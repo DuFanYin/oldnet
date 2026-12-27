@@ -1,6 +1,6 @@
 """A run's processes: where they run (LocalLauncher, EmulatedLauncher, place_of() bringing the emulator up),
 starting, signalling and stopping them (Run), the run itself (run()), and the run's own CPUs (pin_runner()). What the
-run does to its processes it says as events, in the form the processes write theirs (experiments.line)."""
+run does to its processes it says as events, in the form the processes write theirs (common.line)."""
 import fcntl
 import json
 import math
@@ -14,11 +14,12 @@ import threading
 import time
 from contextlib import contextmanager, nullcontext
 
+from common import line
 from common.record import new_run_dir
 from common.signals import held
 from emulator.host import CG, fmt_list, keyed, parse_list, proc_stat, sibling
 from emulator.noise import SIBLING_BUSY, HostNoise, busy_shares
-from experiments import line, no_core
+from experiments import no_core
 from experiments.run import BASE_PORT, MIB, REQUESTER_PORT_OFFSET, RUNS, faults
 from experiments.run.measure import MemoryWatch, counts_of, counts_time, let_go_in
 from experiments.run.placement import calibration_core, place, runner_cpus
@@ -392,7 +393,7 @@ class Run:
         return sorted(i for i, p in self.nodes.items() if p.poll() is not None and p.pid not in self.killed)
 
     def last_lines(self, i, size=1 << 14):
-        """the Lines (experiments.line) at the end of node i's log: of its last size bytes, the whole lines"""
+        """the Lines (common.line) at the end of node i's log: of its last size bytes, the whole lines"""
         try:
             with open(self.dir / f"node{i}.log", "rb") as f:
                 start = max(0, f.seek(0, os.SEEK_END) - size)
@@ -528,7 +529,7 @@ def container_out_of_memory():
 def run(a, r, prompts, rec, command):
     """The run: the nodes started, the requesters once every node is ready (those of --start at their time), the
     faults when due; every process killed at the end however it ends. What it saw, for report() (as seen.json
-    keeps it); its lines go to rec. What it is and what it does to its processes are its events (experiments.line,
+    keeps it); its lines go to rec. What it is and what it does to its processes are its events (common.line,
     said by "run" at the logs' time: run, the layout, the requests and the arguments, command; then Run.happen's;
     end, with the requests' time): they go to rec's file among its sentences, and to what it saw as `events`."""
     events = []

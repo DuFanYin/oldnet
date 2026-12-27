@@ -2,14 +2,14 @@
 within it what happened when (nodes' processes ended, nodes assigned to other shards), so that a
 pause is read of the run and not guessed.
 
-  uv run -m playback.pauses a.timeline [--over 1.5]
+  uv run -m experiments.playback.pauses a.timeline [--over 1.5]
 
 A wait is a pause when it is longer than --over times the run's usual wait between two tokens (the median)."""
 import argparse
 import statistics
 import sys
 
-import playback
+from experiments import playback
 
 WHAT = {"off": "nodes' processes ended", "on": "nodes started again", "stop": "processes stopped for a while",
         "cont": "processes going on", "cut": "paths cut", "heal": "paths whole again",

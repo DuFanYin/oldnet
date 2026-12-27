@@ -1,20 +1,20 @@
 """A run's summary from its directory's files and what it saw (seen.json): every request's tokens against the
 reference, the verdict, then the memory, what the nodes sent and pulled, a token's time, the shards loaded, the noise.
-What the processes wrote for a program is read by experiments.line, the one reader of their lines. The same for a run
+What the processes wrote for a program is read by common.line, the one reader of their lines. The same for a run
 that just ended and for --report on one that ended before."""
 import json
 from pathlib import Path
 from typing import NamedTuple
 
+from common import line
 from emulator.host import fmt_list
 from emulator.noise import noise_lines
-from experiments import line
 from experiments.run import faults, stage_of
 from experiments.run.measure import budget_of, counts_of, memory_lines, shards_loaded
 
 
 def lines_of(path):
-    """the Lines (experiments.line) of a process's log; none when it is not there"""
+    """the Lines (common.line) of a process's log; none when it is not there"""
     path = Path(path)
     return line.read_all(path.read_text(errors="replace")) if path.exists() else []
 

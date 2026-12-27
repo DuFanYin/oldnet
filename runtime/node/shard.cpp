@@ -7,8 +7,8 @@
 #include <format>
 #include <stdexcept>
 
+#include "common/line.h"
 #include "device/clock.h"
-#include "device/line.h"
 #include "runtime/node/mem.h"
 
 using namespace device;

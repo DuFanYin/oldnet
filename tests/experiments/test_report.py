@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from experiments import line
+from common import line
 from experiments.run import RUNS, cli
 from experiments.run.measure import counts_of
 from experiments.run.report import Still, core_lines, device_time, held_up, load_seen, report, stood_still
@@ -100,7 +100,7 @@ class MadeUp(unittest.TestCase):
 
 class Regenerated(unittest.TestCase):
     """--report on runs of this host, against their summary.txt: the same report, word for word, from the same
-    files and seen.json. Runs whose processes wrote their lines as they do now (device/line.h); one not here is
+    files and seen.json. Runs whose processes wrote their lines as they do now (common/line.h); one not here is
     skipped."""
 
     def check(self, name):

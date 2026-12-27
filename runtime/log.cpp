@@ -6,8 +6,8 @@
 #include <cstdio>
 #include <mutex>
 
+#include "common/line.h"
 #include "device/clock.h"
-#include "device/line.h"
 
 using namespace device;
 

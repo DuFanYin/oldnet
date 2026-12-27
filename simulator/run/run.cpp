@@ -303,9 +303,9 @@ static void fill_times(RunResult &result, const SimulatedCluster &cluster, const
 }
 
 // The run's last events. Each node gives its count of computed steps, as a real node does. The `end` event has the
-// result line, each value as the text printed there, and how often a KV cache went back: playback/timeline.py counts
-// the same from the events. After this no more events are written. What the nodes do while their letting go is checked
-// is not reported.
+// result line, each value as the text printed there, and how often a KV cache went back:
+// experiments/playback/timeline.py counts the same from the events. After this no more events are written. What the
+// nodes do while their letting go is checked is not reported.
 static void print_run_outcome(SimulatedCluster &cluster, const Oracle &oracle, const ResultLine &line)
 {
 	RunRecord &record = cluster.env.record;

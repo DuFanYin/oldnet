@@ -323,7 +323,7 @@ fi
 
 # local_run <step> <says> <prompts> <run's arguments>: a run of the prompts (a request each) passes when it exits 0
 # and says PASS: every request got the reference's tokens; and when `says` is not empty, a node's log has that event
-# (its kind, and values it carries: experiments/line.py), what the run is there to show
+# (its kind, and values it carries: common/line.py), what the run is there to show
 local_run() {
 	local step=$1 says=$2 prompts=$3
 	shift 3
@@ -337,7 +337,7 @@ local_run() {
 	dir=$(sed -n 's/^PASS: \([^ ]*\).*/\1/p' "$O/$step.out" | head -1)
 	if [ $rc -ne 0 ] || [ -z "$dir" ]; then
 		say "$step" FAIL "exit $rc ($O/$step.out)"
-	elif [ -n "$says" ] && ! uv run -m experiments.line $says "$dir"/node*.log; then
+	elif [ -n "$says" ] && ! uv run -m common.line $says "$dir"/node*.log; then
 		say "$step" FAIL "no node's log has the event: $says ($dir)"
 	else
 		say "$step" PASS "$(grep -m1 '^PASS' "$O/$step.out")"

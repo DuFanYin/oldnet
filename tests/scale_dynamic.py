@@ -7,7 +7,7 @@ walks the nodes; this, what runs: the periods and the decisions after a mass kil
                                                 input's kind) grow less than half from 320 nodes to 1600, and the most
                                                 one input costs a device's core is under a tenth of a refresh interval;
                                                 else each that does not hold, and exit 1. <out dir>/<nodes>.txt: each
-                                                run's output; <nodes>.events: its events (device/line.h), whose lines
+                                                run's output; <nodes>.events: its events (common/line.h), whose lines
                                                 `counts inputs`, one a node, are what is read
 """
 import subprocess
@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from experiments import line  # noqa: E402
+from common import line  # noqa: E402
 
 COPIES = (1, 3, 5)
 GROWTH_MOST = 1.5	# from the fewest nodes to the most

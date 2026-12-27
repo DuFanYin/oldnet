@@ -81,7 +81,7 @@ class ExperimentRecord:
             self._log.flush()
 
     def keep(self, s):
-        """a line for a program (experiments.line), to out/<log> alone: not printed, not among lines"""
+        """a line for a program (common.line), to out/<log> alone: not printed, not among lines"""
         self._log.write(s + "\n")
         self._log.flush()
 

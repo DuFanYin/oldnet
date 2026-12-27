@@ -1,6 +1,6 @@
 #include "runtime/node/disk_storage.h"
 
-#include "device/line.h"
+#include "common/line.h"
 #include "runtime/log.h"
 
 #include <dirent.h>

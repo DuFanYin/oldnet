@@ -34,12 +34,14 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 enable_testing()	# ctest: the unit tests (tests/CMakeLists.txt), and the simulation's scenarios (simulator/CMakeLists.txt)
 
 # device/ (the small computer a node stands for: its spec, clock, core, memory) is headers only, for every
-# part; nothing to build. The parts, each after what it uses:
+# part; nothing to build. So is common/line.h, the lines a process writes for programs. The parts, each after what
+# it uses:
 add_subdirectory(model)		# the model on one node
 add_subdirectory(protocol)	# the distributed system's rules
-add_subdirectory(planning)	# a deployment's plan: how the layers are divided, what a node's memory holds
+add_subdirectory(formulas)	# the mathematical model's program: survival-odds
+add_subdirectory(planning)	# a deployment's plan: how the layers are divided, what a node's memory holds; model-info
 add_subdirectory(simulator)	# the protocol in one process
 add_subdirectory(runtime)	# the protocol on real nodes
-add_subdirectory(experiments)	# the model against llama.cpp, and the instruments: model-check, dump-ref, model-info, pad-bench
+add_subdirectory(experiments)	# the model against llama.cpp, and the instruments: model-check, dump-ref, calibrate, pad-bench
 add_subdirectory(emulator)	# the emulator's programs in C
 add_subdirectory(tests)		# the unit tests of every part, apart from the code they test
