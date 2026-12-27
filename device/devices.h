@@ -26,8 +26,8 @@ struct DeviceKind {
 
 // How many times as long a node takes as the nominal device for each part of a step: its memory's read of what the step
 // reads, and what its ops take of its CPU beyond that. A memory slower alone has the step wait longer for its reads and
-// no more (memory.h, roofline: an op takes as long as the slower of the two, so a step takes this at the most: one that
-// its compute held up has room for some of a slower read)
+// no more (runtime/emulated/device_cache.h, roofline: an op takes as long as the slower of the two, so a step takes
+// this at the most: one that its compute held up has room for some of a slower read)
 struct Slower {
 	double reads = 1, ops = 1;
 };

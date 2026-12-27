@@ -17,7 +17,6 @@
 #include "ggml-cpu.h"
 #include "model/costs/layer_costs.h"
 #include "model/run/graph_cache.h"
-#include "model/run/pad.h"
 #include "model/run/runner.h"
 #include "model/step/graph.h"
 #include "model/step/inputs.h"

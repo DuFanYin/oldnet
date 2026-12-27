@@ -82,54 +82,55 @@ constexpr size_t graph_nodes = 4096;  // a graph of a step's, at most
 
 }  // namespace
 
-// The step's time and its device's (runner.h): every call of the pad's (CpuPad) a step makes, and every count of its
-// times. A step begins, its own setup; a graph is computed; the CPU is let go and taken again (let_go, between:
-// Suspension); the step ends. Work outside steps (outside, alone).
+// A step's time (StepTimes), and every call that it makes of the device it is computed on. A step begins, its own
+// setup; a graph is computed; the CPU is let go and taken again (let_go, between: Suspension); the step ends. Work
+// outside steps (outside, alone).
 struct Runner::StepClock {
-	CpuPad &pad;
+	ComputeDevice &device;
 	StepTimes t;  // the step under way's (put aside while it lets the CPU go)
 	int T = 0;    // ... its tokens
 
-	explicit StepClock(CpuPad &p)
-		: pad(p)
+	explicit StepClock(ComputeDevice &device)
+		: device(device)
 	{
 	}
-	void begin(int T_)  // a step of T_ tokens begins: the device's cache is empty (what ran between steps took it)
+	void begin(int T_)  // a step of T_ tokens begins
 	{
 		t = {};
 		T = T_;
-		pad.n = {};
-		pad.resume();
-		pad.begin();
+		device.begin_step();
 	}
 	void setup(uint64_t t_start) { t.build += device_ns() - t_start; }  // the step's own, from starts_at on
-	// a graph computed on be, its build (or lookup) begun at t0: the building and the host's work since the graph
-	// before padded first; between (if any) called between its ops, away the time it let the CPU go (not compute)
+	void rows_read(const RowReads &reads)
+	{
+		t.storage_ops += reads.count;
+		t.ahead_ops += reads.ahead;
+		t.storage_wait_ns += reads.wait_ns;
+	}
+	// a graph computed on be, its build (or lookup) begun at t0; between (if any) called between its ops, away the
+	// time it let the CPU go (not compute)
 	void graph(uint64_t t0, ggml_backend_t be, ggml_cgraph *gf, const std::function<void()> &between,
 		const uint64_t &away)
 	{
-		pad.point();
 		const uint64_t t1 = device_ns();
-		pad.compute(be, gf, T, between);
+		device.compute(be, gf, T, between);
 		t.build += t1 - t0;
 		t.compute += device_ns() - t1 - away;
 		t.graphs++;
 	}
-	// The step lets the CPU go (another state's step may use the Runner meanwhile, and so this clock and the pad):
-	// its times and padding put aside, and taken up again when it has the CPU back, its CPU counted from then, the
+	// The step lets the CPU go (another state's step may use the Runner meanwhile, and so this clock and the
+	// device): its times put aside, and taken up again when it has the CPU back, its work counted from then, the
 	// time away added to its waiting (and to *away, if given)
 	struct Suspension {
 		StepClock &c;
 		const StepTimes mine;
 		const int T;
-		const PadCounts padded;
 		uint64_t *away;
 		const uint64_t t0;
 		explicit Suspension(StepClock &c_, uint64_t *away_ = nullptr)
 			: c(c_),
 			  mine(c_.t),
 			  T(c_.T),
-			  padded(c_.pad.n),
 			  away(away_),
 			  t0(device_ns())
 		{
@@ -139,8 +140,7 @@ struct Runner::StepClock {
 			const uint64_t w = device_ns() - t0;
 			c.t = mine;
 			c.T = T;
-			c.pad.n = padded;
-			c.pad.resume();
+			c.device.resume();
 			c.t.wait += w;
 			if (away)
 				*away += w;
@@ -148,14 +148,14 @@ struct Runner::StepClock {
 		Suspension(const Suspension &) = delete;
 		Suspension &operator=(const Suspension &) = delete;
 	};
-	// what the step did so far (building, reading results back) padded and settled: the device has made it
+	// the device has made what the step did so far (building, reading results back)
 	void settle()
 	{
 		const uint64_t t0 = device_ns();
-		pad.point();
-		const uint64_t slept = pad.settle();
-		t.build += device_ns() - t0 - slept;
-		t.compute += slept;
+		const ComputeDevice::Wait wait = device.wait_until_done();
+		t.build += device_ns() - t0 - wait.slept_ns;
+		t.compute += wait.slept_ns;
+		t.late_ns += wait.late_ns;
 	}
 	// ... while wait() blocks (an all-reduce), what it gives there made first. Returns what wait returns
 	bool let_go(const std::function<bool()> &wait)
@@ -168,12 +168,12 @@ struct Runner::StepClock {
 	void goes_out()
 	{
 		settle();
-		pad.resume();
+		device.resume();
 	}
-	// ... mid-graph, between two ops (CpuTurn): what was computed so far settled first. The time it was away
+	// ... mid-graph, between two ops (CpuTurn): what was computed so far made first. The time it was away
 	uint64_t between(const std::function<void()> &give)
 	{
-		pad.settle();
+		t.late_ns += device.wait_until_done().late_ns;
 		uint64_t w = 0;
 		{
 			Suspension a(*this, &w);
@@ -182,45 +182,30 @@ struct Runner::StepClock {
 		t.gave++;
 		return w;
 	}
-	// the step ends: what it did since its last graph settled, and what the device counted of it
-	void end()
-	{
-		settle();
-		t.late_ns = pad.n.late_ns;
-		t.storage_ops = pad.n.storage_ops;
-		t.ahead_ops = pad.n.ahead_ops;
-		t.storage_wait_ns = pad.n.storage_wait_ns;
-	}
+	void end() { settle(); }  // the step ends: what it did since its last graph
 	// work outside a step (Runner::outside)
-	void outside(const std::function<uint64_t()> &f)
-	{
-		pad.resume();
-		pad.work(f());
-		pad.settle();
-	}
+	void outside(const std::function<uint64_t()> &f) { device.work_outside_step(f); }
 	// a graph outside a step (the head's rows, on T_ tokens' input): its inputs set, computed on be, its results
-	// read, padded as a step's work and settled before they go out
+	// read, all of it made before they go out
 	void alone(ggml_backend_t be, ggml_cgraph *gf, int T_, const std::function<void()> &set,
 		const std::function<void()> &get)
 	{
-		pad.resume();
+		device.resume();
 		set();
-		pad.point();
-		pad.compute(be, gf, T_);
+		device.compute(be, gf, T_);
 		get();
-		pad.point();
-		pad.settle();
+		device.wait_until_done();
 	}
 };
 
-Runner::Runner(Model &m_, ggml_backend_t be_)
+Runner::Runner(Model &m_, ggml_backend_t be_, ComputeDevice *device)
 	: m(m_),
 	  be(be_),
-	  pad(m_.w),
 	  rows(m_.g.paths, m_.tables),
 	  scratch(std::make_unique<Scratch>(be_)),
 	  cache(std::make_unique<GraphCache>()),
-	  clock(std::make_unique<StepClock>(pad))
+	  device_(device ? *device : host_),
+	  clock(std::make_unique<StepClock>(device_))
 {
 }
 
@@ -457,7 +442,8 @@ struct Runner::StepRun : SubgraphStep, Runner::StepVectors {
 		// next chunk) read ahead of it
 		StepRows ids;
 		step_rows(hp, m.tables, kv.tokens, T, ids);
-		if (!r.rows.step(kv.id, ids, r.pad, in.rows, rows))
+		RowReads reads;
+		if (!r.rows.step(kv.id, ids, r.device_, in.rows, rows, reads))
 			return false;
 		if (in.next && in.next_T > 0 && r.rows.reads_ahead()) {
 			const size_t had = kv.tokens.size();
@@ -465,8 +451,9 @@ struct Runner::StepRun : SubgraphStep, Runner::StepVectors {
 			StepRows next;
 			step_rows(hp, m.tables, kv.tokens, in.next_T, next);
 			kv.tokens.resize(had);
-			r.rows.ahead(kv.id, next, r.pad);
+			r.rows.ahead(kv.id, next, r.device_, reads);
 		}
+		r.clock->rows_read(reads);
 		d.data[in_embd] = rows[tab_embd].empty() ? nullptr : rows[tab_embd].data();
 		d.data[in_hidden] = in.hidden;
 		d.data[in_ple] = rows[tab_ple].empty() ? nullptr : rows[tab_ple].data();

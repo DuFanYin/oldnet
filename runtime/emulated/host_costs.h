@@ -1,27 +1,31 @@
-// The host's costs a device's time is charged by (model/run/pad.h): what a product reading weights costs the host with
-// them in a core's cache (MatmulCosts), and what the other ops' and the work's instructions cost it (OpCosts); the
-// plan's lines of both; measuring them (MatmulCosts::measure, OpSamples), and how busy the core's other thread was
-// meanwhile (SiblingLoad).
+// The host's costs that a small device's time is charged by (compute_device.h): what a product reading weights costs
+// the host with them in a core's cache (MatmulCosts), and what the other ops' and the work's instructions cost it
+// (OpCosts); the plan's lines of both. measure_costs.h measures them.
 #pragma once
 #include <cstdint>
-#include <functional>
 #include <map>
 #include <string>
-#include <utility>
+#include <unordered_set>
 #include <vector>
 
-#include "ggml-backend.h"
 #include "ggml.h"
+#include "model/weights.h"
 
-namespace model {
+namespace runtime {
 
 // the name of the buffer type of w's ("plain": none)
 std::string buft_of(const ggml_tensor *w);
 
+// The tensors that weights hold, and whether an op is a product that reads one of them. Such an op's compute is charged
+// by MatmulCosts, any other's by OpCosts. Any weights count, a vector too: the shared expert's gate is one row, and
+// once the router is cut no matrix of the node's has its kind (f32, rows of n_embd).
+std::unordered_set<const ggml_tensor *> tensors_of(const model::Weights &weights);
+bool is_product_of(const ggml_tensor *op, const std::unordered_set<const ggml_tensor *> &weights);
+
 // The host's cost of a product reading weights with them in a core's cache: ns a byte of weights, and ns a
 // product beyond its weights' bytes (its setup), by the weights' type, buffer type (CPU_REPACK: interleaved), row
 // length and product (experts: MUL_MAT_ID), and the columns multiplied. Made once for a run, before its nodes start
-// (the plan's products lines, runtime/run_plan.h); a node whose plan has none measures its own.
+// (the plan's products lines, runtime/run_plan.h).
 struct MatmulCosts {
 	struct Kind {
 		int type = 0;                 // ggml_type
@@ -52,10 +56,6 @@ struct MatmulCosts {
 	std::vector<std::string> lines() const;
 	// a table from such lines; false, and why, if they are not one
 	bool parse(const std::vector<std::string> &lines, std::string &why);
-	// Measures them for these weights (each kind's largest matrix, its first rows) on be, 1 to cols columns and of
-	// experts 1 to n_used a token. stop, if set, is asked between kinds: true, it returns what it has.
-	static MatmulCosts measure(ggml_backend_t be, const std::vector<const ggml_tensor *> &weights, int cols,
-		int n_used, const std::function<bool()> &stop = {});
 };
 
 // The host's cost of the ops that are not products reading weights, and of the work outside graphs, by the
@@ -76,30 +76,14 @@ struct OpCosts {
 	bool parse(const std::vector<std::string> &lines, std::string &why);  // false, and why, if not one
 };
 
-// What CpuPad saw while it measured (samples set, nothing charged): of each kind of op at each step's tokens, its
-// ops, their CPU and their instructions, summed; of the work outside graphs, its CPU and instructions; the
-// least instructions of an op that does nothing. least() makes the table of several runs of the same steps.
-struct OpSamples {
-	struct Sum {
-		uint64_t n = 0, cpu = 0, instr = 0;
-	};
-	std::map<std::pair<std::string, int>, Sum> ops;
-	Sum sw;
-	uint64_t over = UINT64_MAX;
-	// Each kind at each T its least ns an instruction over the runs, beyond running an op alone (over_cpu ns of
-	// CPU: MatmulCosts::over; the runs' least instructions): steps of 1 to cols tokens; a T a kind was not seen at
-	// takes the nearest T's. Of the work outside graphs, the least too.
-	static OpCosts least(const std::vector<OpSamples> &runs, int cols, uint64_t over_cpu);
+// Both tables, as a plan of a small device carries them.
+struct HostCosts {
+	MatmulCosts matmuls;
+	OpCosts others;
+	// From lines of a plan, or of what calibrate printed. The two tables' lines may be mixed, and lines of anything
+	// else are passed over. Throws std::runtime_error if a table is not there or not one.
+	static HostCosts parse(const std::vector<std::string> &lines);
+	static bool is_line(const std::string &line);  // of one of the tables
 };
 
-// How busy the other hardware thread of the core this thread runs on was between start() and line()
-// (/proc/stat, in the kernel's ticks of 10 ms)
-struct SiblingLoad {
-	int cpu = -1, sibling = -1;
-	uint64_t busy = 0, total = 0, t0 = 0;
-	void start();
-	std::string line() const;  // "CPU 8, its core's other thread CPU 40 0% busy (0 of 2 ticks) over 0.02 s"
-	static void ticks(int cpu, uint64_t &busy, uint64_t &total);  // so far (/proc/stat)
-};
-
-}  // namespace model
+}  // namespace runtime

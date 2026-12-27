@@ -14,27 +14,26 @@ using namespace protocol;
 
 namespace runtime {
 
-RealCompute::RealCompute(const RunPlan &p, int id_, Loop &l, HostDevice &dv, DiskStorage &d)
+RealCompute::RealCompute(const RunPlan &p, int id_, EventGate &g, DiskStorage &d, StorageThread &storage_thread,
+	MakeComputeDevice make_device)
 	: plan(p),
 	  id(id_),
-	  loop(l),
-	  dev(dv),
+	  gate(g),
 	  disk(d),
 	  backend(p.threads),
-	  slot(p, id_, backend.be, cpu,
+	  slot(p, id_, backend.be, cpu, storage_thread, std::move(make_device),
 		  { [this](const std::string &s) { logf("{}", s); }, [this](uint32_t epoch, bool ok) {
 			   later([epoch, ok](Node &k) { k.input(device_ns(), ComputeAnswer::loaded(epoch, ok)); });
 		   } })
 {
-	slot.shared = &dev.shared;
 	head_th = std::thread([this] { heads(); });
 }
+
+void RealCompute::start(Node &k) { node = &k; }
 
 // Every request's thread ends: what it was asked is left (a step under way stops at its next
 // all-reduce), its KV cache forgotten. Then the shard's thread (slot), then the backend. What they post
 // to the loop is not run.
-void RealCompute::start(Node &k) { node = &k; }
-
 RealCompute::~RealCompute()
 {
 	slot.stop();  // a load under way lets the CPU go (the requests' threads may wait for it)
@@ -468,7 +467,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t number, const StepJob 
 						handoff_allreduce, std::move(b)));
 			});
 		}
-		bool finish(uint32_t, std::vector<float> &v) override  // the CPU held, padded
+		bool finish(uint32_t, std::vector<float> &v) override  // the CPU held
 		{
 			const std::vector<char> s = std::move(given);
 			const size_t want =

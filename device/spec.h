@@ -38,7 +38,7 @@ struct DeviceSpec {
 	// its work (sw); both 0: not emulated
 	double ops = 0, sw = 0;
 	double gbs = 0;       // its memory's bandwidth, GB/s (bytes per ns)
-	size_t cache = 0;     // a core's cache, bytes (model/run/pad.h, DeviceCache)
+	size_t cache = 0;     // a core's cache, bytes (runtime/emulated/device_cache.h)
 	uint64_t memory = 0;  // bytes; 0: not said
 	StorageSpec storage;
 	// its one core's high work, wall time: the kernel's network work and the protocol's (device/core.h, CoreCosts;

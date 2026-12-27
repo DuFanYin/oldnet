@@ -128,8 +128,8 @@ static std::optional<uint64_t> append_whole(
 }
 
 DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int> &first_stores,
-	const std::set<int> &first_tables, SharedDevice &shared_)
-	: shared(shared_)
+	const std::set<int> &first_tables, StorageThread &storage_thread_)
+	: storage_thread(storage_thread_)
 {
 	dir = run_dir + "/n" + std::to_string(id);
 	mkdir(run_dir.c_str(), 0755);
@@ -186,8 +186,7 @@ void DiskStorage::wipe_and_restart()
 	log_own(device::Line("restarts").put("emptied", 1).str());
 	if (!write_whole(dir + "/emptied", "", 0))
 		throw std::runtime_error(std::format("cannot write {}/emptied", dir));
-	if (done.restart)
-		done.restart();
+	hooks.restart();
 }
 
 // What is said to be held and cannot be written is held nowhere: whatever else is in the storage, the node cannot say
@@ -287,7 +286,7 @@ void DiskStorage::append_log(const LogId &log, const ValueName &name, std::share
 			std::lock_guard<std::mutex> l(wmu);
 			log_index[log][name] = Extent{ *at + log_header, (uint32_t)bytes->size() };
 		}
-		return std::pair<uint64_t, uint64_t>{ 1, log_header + bytes->size() };
+		return StorageWork{ 1, log_header + bytes->size() };
 	}, [this, log, name, bytes] {
 		bool still = false;  // its log not dropped meanwhile
 		{
@@ -300,8 +299,8 @@ void DiskStorage::append_log(const LogId &log, const ValueName &name, std::share
 				still = true;
 			}
 		}
-		if (still && done.log_written)
-			done.log_written(log, name);
+		if (still)
+			hooks.answer(StorageAnswer::log_written(log, name));
 	});
 	log_unwritten[log][name] = { std::move(bytes), id };
 }
@@ -317,8 +316,7 @@ void DiskStorage::read_log(const LogId &log, const ValueName &name, bool step)
 				mem = v->second.first;
 	}
 	if (mem) {
-		if (done.log_read)
-			done.log_read(log, name, true, std::vector<char>(*mem));
+		hooks.answer(StorageAnswer::log_read(log, name, true, std::vector<char>(*mem)));
 		return;
 	}
 	auto data = std::make_shared<std::vector<char>>();
@@ -348,11 +346,8 @@ void DiskStorage::read_log(const LogId &log, const ValueName &name, bool step)
 		if (fd >= 0)
 			close(fd);
 		*ok = fd >= 0 && got == data->size();
-		return std::pair<uint64_t, uint64_t>{ *ok ? 1 : 0, *ok ? data->size() : 0 };
-	}, [this, log, name, data, ok] {
-		if (done.log_read)
-			done.log_read(log, name, *ok, std::move(*data));
-	});
+		return *ok ? StorageWork{ 1, data->size() } : StorageWork{};
+	}, [this, log, name, data, ok] { hooks.answer(StorageAnswer::log_read(log, name, *ok, std::move(*data))); });
 }
 
 // gone from the process at once (what waits to be written is not written); its file deleted in the storage's turn,
@@ -363,7 +358,7 @@ void DiskStorage::drop_log(const LogId &log)
 		std::lock_guard<std::mutex> g(wmu);
 		if (const auto u = log_unwritten.find(log); u != log_unwritten.end()) {
 			for (const auto &[n, w] : u->second)
-				shared.storage_cancel(w.second);
+				storage_thread.cancel(w.second);
 			log_unwritten.erase(u);
 		}
 		log_dropping[log]++;
@@ -374,7 +369,7 @@ void DiskStorage::drop_log(const LogId &log)
 		log_index.erase(log);
 		if (--log_dropping[log] == 0)
 			log_dropping.erase(log);
-		return std::pair<uint64_t, uint64_t>{ 1, 0 };
+		return StorageWork{ 1, 0 };
 	}, [] {});
 }
 
@@ -434,11 +429,8 @@ void DiskStorage::write_mark(const RequestMark &mark)
 		}
 		if (!ok)
 			cannot_write(p);
-		return std::pair<uint64_t, uint64_t>{ 1, lines.size() };
-	}, [this, mark] {
-		if (done.mark_written)
-			done.mark_written(mark);
-	});
+		return StorageWork{ 1, lines.size() };
+	}, [this, mark] { hooks.answer(StorageAnswer::mark_written(mark)); });
 }
 
 bool DiskStorage::set_stores(const std::set<int> &s)
@@ -493,12 +485,10 @@ bool DiskStorage::holds_tables(int stage) const
 // storage, and says how many reads or writes of how many bytes the device does for it (the host's own time in it is
 // within the device's: its pieces start before it). done runs on that thread once the device has done it. Neither once
 // the storage is to be emptied
-uint64_t DiskStorage::ask(
-	StorageTier tier, std::function<std::pair<uint64_t, uint64_t>()> start, std::function<void()> done)
+uint64_t DiskStorage::ask(StorageTier tier, std::function<StorageWork()> start, std::function<void()> done)
 {
-	return shared.storage_ask(tier, device_ns(), [this, start = std::move(start)] {
-		const auto [ops, bytes] = to_empty ? std::pair<uint64_t, uint64_t>{} : start();
-		return shared.storage.ns(ops, bytes);
+	return storage_thread.ask(tier, device_ns(), [this, start = std::move(start)] {
+		return to_empty ? StorageWork{} : start();
 	}, [this, done = std::move(done)](uint64_t) {
 		if (!to_empty)
 			done();
@@ -508,13 +498,12 @@ uint64_t DiskStorage::ask(
 // a range of a shard's weights or of a stage's tables: its bytes stand for theirs (the model file has them)
 void DiskStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
 {
-	ask(StorageTier::others, [bytes] { return std::pair<uint64_t, uint64_t>{ 1, bytes }; }, [this, range, bytes] {
+	ask(StorageTier::others, [bytes] { return StorageWork{ 1, bytes }; }, [this, range, bytes] {
 		const bool ok = range.kind == ValueKind::weights ? holds(range.stage_or_shard)
 								 : holds_tables(range.stage_or_shard);
 		std::vector<char> data(
 			ok ? bytes : 0, (char)(range.stage_or_shard * 31 + range.step + (int)range.kind));
-		if (done.range_read)
-			done.range_read(range, ok, std::move(data));
+		hooks.answer(StorageAnswer::range_read(range, ok, std::move(data)));
 	});
 }
 
@@ -531,11 +520,10 @@ void DiskStorage::read_table_rows(
 	r->tokens = std::move(tokens);
 	ask(StorageTier::step, [this, r, stage, token_count] {
 		uint64_t rows = 0;
-		r->ok = done.rows_of && done.rows_of(stage, token_count, r->tokens, r->data, rows);
-		return std::pair<uint64_t, uint64_t>{ r->ok ? rows : 0, r->ok ? r->data.size() : 0 };
+		r->ok = hooks.read_rows(stage, token_count, r->tokens, r->data, rows);
+		return r->ok ? StorageWork{ rows, r->data.size() } : StorageWork{};
 	}, [this, r, run_number, stage, step] {
-		if (done.rows_read)
-			done.rows_read(run_number, stage, step, r->ok, std::move(r->data));
+		hooks.answer(StorageAnswer::rows_read(run_number, stage, step, r->ok, std::move(r->data)));
 	});
 }
 
@@ -543,10 +531,8 @@ void DiskStorage::read_table_rows(
 void DiskStorage::write_range(const ValueName &range, uint64_t, std::vector<char> &&data)
 {
 	const uint64_t bytes = data.size();
-	ask(StorageTier::write, [bytes] { return std::pair<uint64_t, uint64_t>{ 1, bytes }; }, [this, range] {
-		if (done.range_written)
-			done.range_written(range);
-	});
+	ask(StorageTier::write, [bytes] { return StorageWork{ 1, bytes }; },
+		[this, range] { hooks.answer(StorageAnswer::range_written(range)); });
 }
 
 // held from now on; the file that says so written in its turn
@@ -560,13 +546,13 @@ void DiskStorage::mark_object_stored(const ValueName &whole)
 	ask(StorageTier::write, [this, weights, whole] {
 		if (!(weights ? set_stores(shards()) : set_tables(tables())))
 			cannot_write(std::format("{}/{} ({} stored)", dir, weights ? "stores" : "tables", whole.str()));
-		return std::pair<uint64_t, uint64_t>{ 1, 0 };
+		return StorageWork{ 1, 0 };
 	}, [] {});
 }
 
-void DiskStorage::start(Done d) { done = std::move(d); }
+void DiskStorage::start(Hooks h) { hooks = std::move(h); }
 
-DiskStorage::~DiskStorage() { shared.storage_forget(this); }
+DiskStorage::~DiskStorage() { storage_thread.finish_writes(this); }
 
 // An incarnation learnt from the other nodes (this storage was wiped): the next start goes on from it
 void DiskStorage::raise_incarnation(uint32_t v)
@@ -576,7 +562,7 @@ void DiskStorage::raise_incarnation(uint32_t v)
 		const std::string s = std::to_string(v) + "\n";
 		if (!write_whole(dir + "/incarnation", s.data(), s.size()))
 			cannot_write(dir + "/incarnation");
-		return std::pair<uint64_t, uint64_t>{ 1, 0 };
+		return StorageWork{ 1, 0 };
 	}, [] {});
 }
 

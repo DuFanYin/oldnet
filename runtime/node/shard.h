@@ -1,7 +1,7 @@
 // A node's shard (compute.h): read on a thread of its own, held under the node's CPU.
 //
 // Every shard is read from the plan's one model file, which stands for the device's storage: the read takes its turn
-// there (device/shared_device.h). Only a shard the storage holds is read: the protocol pulls one it does not into the
+// there (storage_thread.h). Only a shard the storage holds is read: the protocol pulls one it does not into the
 // storage first, range by range (protocol/base/names.h, weights_name). A shard loaded with the tables its stage reads
 // not in the storage has each step's rows given to it, of a storage that holds them (protocol/base/names.h,
 // table_rows_name). A load begins once the requests' threads are done; the old
@@ -20,11 +20,13 @@
 #include <thread>
 
 #include "device/clock.h"
+#include "model/run/compute_device.h"
 #include "model/run/runner.h"
 #include "model/step/inputs.h"
 #include "protocol/io/storage.h"
 #include "runtime/node/budget.h"
 #include "runtime/node/cpu_turns.h"
+#include "runtime/node/storage_thread.h"
 #include "runtime/run_plan.h"
 
 namespace runtime {
@@ -38,11 +40,14 @@ struct ShardSlot {
 		std::function<void(const std::string &)> log;
 		std::function<void(uint32_t epoch, bool ok)> loaded;  // the load of epoch done, or failed
 	};
-	ShardSlot(const RunPlan &p, int id, ggml_backend_t be, CpuTurns &cpu, Hooks hooks);
+	// storage_thread: the node's, where a load waits its turn. make_device: makes what a loaded shard's steps are
+	// computed on; none, the host itself
+	ShardSlot(const RunPlan &p, int id, ggml_backend_t be, CpuTurns &cpu, StorageThread &storage_thread,
+		model::MakeComputeDevice make_device, Hooks hooks);
 	~ShardSlot();  // a load under way stops (stop()) and is waited for
-	// A load under way stops where it is, within one read of the weights (model/weights.h) or a product
-	// measured; and no more loads begin. Its CPU goes back as it stops: called before the
-	// requests' threads are waited for, which may wait for the CPU.
+	// A load under way stops where it is, within one read of the weights (model/weights.h); and no more loads
+	// begin. Its CPU goes back as it stops: called before the requests' threads are waited for, which may wait for
+	// the CPU.
 	void stop();
 
 	// what shard is, of the plan's layout: its stage's layers as the budget divides them
@@ -116,7 +121,7 @@ struct ShardSlot {
 			waited += device::device_ns() - t;
 		}
 	};
-	// f(held) with the node's CPU, taken for claim (CpuTurns::claim) and let go once f returns
+	// f(held) with the node's CPU, taken for claim (cpu_order, protocol/io/compute.h) and let go once f returns
 	template <class F> decltype(auto) with_cpu(uint64_t claim, F &&f)
 	{
 		cpu.lock(claim);
@@ -127,13 +132,12 @@ struct ShardSlot {
 		Held h(*this, claim);
 		return f(h);
 	}
-	// the node's device: its core, which its Runner's padding waits behind, and its storage, which the load and the
-	// padding's reads wait their turns on (model/run/pad.h, CpuPad::shared); set before the first load
-	device::SharedDevice *shared = nullptr;
 
 private:
-	// with the CPU (Held): the model and its Runner, what they hold and the load epoch they are of
+	// with the CPU (Held): the model, what it is computed on and its Runner, what they hold and the load epoch they
+	// are of
 	std::unique_ptr<model::Model> model;
+	std::unique_ptr<model::ComputeDevice> compute_device;
 	std::unique_ptr<model::Runner> runner;
 	model::ShardSpec spec;
 	uint32_t epoch = 0;
@@ -149,10 +153,10 @@ private:
 	};
 	const RunPlan &plan;
 	int id;
-	model::MatmulCosts costs;  // the plan's (none: a node measures its own)
-	model::OpCosts op_costs;   // the plan's (none: a node with the CPU emulated cannot start)
 	ggml_backend_t be;
 	CpuTurns &cpu;
+	StorageThread &storage_thread;
+	model::MakeComputeDevice make_device;
 	Hooks hooks;
 	int64_t n_vocab = 0;
 	std::mutex mu;  // asked, stopping
@@ -165,6 +169,7 @@ private:
 	void run();
 	void read(const LoadRequest &a);
 	void failed(uint32_t epoch_);
+	void drop_model();                           // with the CPU: what it holds of a shard
 	bool wait_ns(uint64_t ns, uint64_t number);  // false: a newer load, or stopping, meanwhile
 	bool stale(uint64_t number) const { return number != newest; }
 	template <class... A> void logf(std::format_string<A...> fmt, A &&...a)

@@ -17,7 +17,7 @@
 //   emptied         a mark: the storage is to be emptied before the process that finds it reads anything of it
 //   (wipe_and_restart)
 // The tables' rows it holds are the model file's, read for the nodes that ask them (read_table_rows) a read a row.
-// Each read and write is a request in the device's storage's queue (device/shared_device.h), of the tier of what waits
+// Each read and write is a request in the device's storage's queue (storage_thread.h), of the tier of what waits
 // for it, done on the storage's thread, so the loop's thread never waits on the storage. What cannot be written is what
 // a value that cannot be read is: the storage is emptied and the process starts again (cannot_write).
 #pragma once
@@ -31,8 +31,8 @@
 #include <string>
 #include <vector>
 
-#include "device/shared_device.h"
 #include "protocol/io/storage.h"
+#include "runtime/node/storage_thread.h"
 
 namespace runtime {
 
@@ -40,37 +40,25 @@ struct DiskStorage : protocol::NodeStorage {
 	// first_stores, first_tables: the shards and the stages' tables the layout has it hold, which it holds at its
 	// first start
 	DiskStorage(const std::string &dir, int id, const std::set<int> &first_stores,
-		const std::set<int> &first_tables, device::SharedDevice &shared);
+		const std::set<int> &first_tables, StorageThread &storage_thread);
 	~DiskStorage() override;  // writes what is still to be written first; its reads go
 	uint32_t incarnation = 0;
-	// Where what it did is told: a range of a shard's weights or of a stage's tables read, whether it could be, and
-	// its bytes, and written (from the storage's thread: not to call the protocol at once). Given as it starts,
-	// before anything is asked of it
-	struct Done {
-		std::function<void(const protocol::ValueName &range, bool ok, std::vector<char> &&data)>
-			range_read = {};
-		std::function<void(const protocol::ValueName &range)> range_written = {};
-		// how the rows of the tables stage g reads are read of the model's files (the compute side's:
-		// RealCompute::read_rows; none: it reads none), and where they go, read or not (from the storage's
-		// thread)
-		std::function<bool(
-			int g, int T, const std::vector<int32_t> &tokens, std::vector<char> &out, uint64_t &rows)>
-			rows_of = {};
-		std::function<void(uint32_t run_no, int g, int32_t step, bool ok, std::vector<char> &&data)>
-			rows_read = {};
-		// a log's value read, whether it could be, and its bytes (from the storage's thread, or from the
-		// caller's for one not written yet), and written (from the storage's thread; one whose log was dropped
-		// before is not told of)
-		std::function<void(
-			const protocol::LogId &log, const protocol::ValueName &n, bool ok, std::vector<char> &&data)>
-			log_read = {};
-		std::function<void(const protocol::LogId &log, const protocol::ValueName &n)> log_written = {};
-		// a request's mark written, in the order they were put (from the storage's thread)
-		std::function<void(const protocol::RequestMark &mark)> mark_written = {};
-		// how the process starts again (wipe_and_restart), the host's: it does not come back from it
-		std::function<void()> restart = {};
+	// What it calls, given before anything is asked of it.
+	struct Hooks {
+		// An answer to the protocol (NodeStorage). It is called on the storage's thread, or on the caller's for
+		// a log's value that is not written yet, so it may not call the protocol at once. Two writes of one
+		// kind are told of in the order they were asked. A value whose log was dropped before it was written is
+		// not told of.
+		std::function<void(protocol::StorageAnswer &&answer)> answer = [](protocol::StorageAnswer &&) {};
+		// Reads the rows of a stage's tables from the model's files (ShardSlot::read_rows). False: it could
+		// not. It is called on the storage's thread.
+		std::function<bool(int stage, int token_count, const std::vector<int32_t> &tokens,
+			std::vector<char> &out, uint64_t &rows)>
+			read_rows = [](auto &&...) { return false; };
+		// Starts the process again (wipe_and_restart). It does not return.
+		std::function<void()> restart = [] {};
 	};
-	void start(Done d);
+	void start(Hooks hooks);
 
 	std::set<int> shards() const;  // the shards it holds (from any thread)
 	std::set<int> tables() const;  // ... and the stages whose tables
@@ -87,7 +75,7 @@ struct DiskStorage : protocol::NodeStorage {
 	void read_log(const protocol::LogId &log, const protocol::ValueName &name, bool step) override;
 	void drop_log(const protocol::LogId &log) override;
 	void write_mark(const protocol::RequestMark &mark) override;
-	// Marked to be emptied, then the process started again (Done::restart): the process that starts next, this way
+	// Marked to be emptied, then the process started again (Hooks::restart): the process that starts next, this way
 	// or after a kill, empties it before it reads it, with no thread of the one before left to write into it. From
 	// any thread, once: from then on nothing more is written, and nothing told
 	void wipe_and_restart() override;
@@ -117,19 +105,17 @@ private:
 	bool empty();       // nothing left, as a storage wiped; false: its files could not be written
 	void cannot_write(const std::string &what);  // it could not be: as one that cannot be read (wipe_and_restart)
 	std::atomic<bool> to_empty = false;          // ... it is to be emptied
-	Done done;
+	Hooks hooks;
 	std::string dir;
 	mutable std::mutex mu;  // stores, tables_
 	std::set<int> stores, tables_;
 	bool set_stores(const std::set<int> &s);  // false: the file not written
 	bool set_tables(const std::set<int> &s);
 
-	mutable std::mutex wmu;        // the logs' index, those unwritten and those dropping
-	device::SharedDevice &shared;  // the device whose storage it is (none emulated: as fast as it goes)
-	// a request of the storage's of its own: start, the host's work (within the storage's time), and how many reads
-	// or writes of how many bytes the device does for it
-	uint64_t ask(protocol::StorageTier tier, std::function<std::pair<uint64_t, uint64_t>()> start,
-		std::function<void()> done);
+	mutable std::mutex wmu;         // the logs' index, those unwritten and those dropping
+	StorageThread &storage_thread;  // the node's, which does its reads and writes in their turns
+	// a request of the storage's of its own: start, the host's work (within the storage's time), and what it was
+	uint64_t ask(protocol::StorageTier tier, std::function<StorageWork()> start, std::function<void()> done);
 };
 
 }  // namespace runtime

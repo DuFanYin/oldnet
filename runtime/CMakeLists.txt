@@ -1,14 +1,18 @@
 # runtime/: the protocol on real nodes and requesters, two kinds of process. Here is what both need (sockets, the log,
-# the loop, the process, the plan, the endpoint and the device it is on): library runtime. node/ is a node's own
-# (the compute side on the model, its shard, its CPU's turns, its storage, the plan's budget on its model): library node and program compute-node.
+# the loop, the process, the plan, the endpoint): library runtime. node/ is a node's own (the compute side on the model,
+# its shard, its CPU's turns, its storage, the plan's budget on its model): library node and program compute-node.
+# emulated/ makes a node last as long as a small device: library emulated. Only the programs that stand for one link it.
 # requester/ is program requester, which has no model and links no ggml
 # (tests/layers.py: it includes nothing of node/).
-add_library(runtime STATIC net.cpp log.cpp loop.cpp process.cpp run_plan.cpp endpoint.cpp device.cpp)
+add_library(runtime STATIC net.cpp log.cpp loop.cpp process.cpp run_plan.cpp endpoint.cpp)
 target_link_libraries(runtime PUBLIC planning protocol pthread)
-add_library(node STATIC node/compute.cpp node/shard.cpp node/cpu_turns.cpp node/disk_storage.cpp node/budget.cpp)
+add_library(node STATIC node/compute.cpp node/shard.cpp node/cpu_turns.cpp node/storage_thread.cpp node/disk_storage.cpp node/budget.cpp)
 target_link_libraries(node PUBLIC runtime model)
+add_library(emulated STATIC emulated/core.cpp emulated/network.cpp emulated/host_costs.cpp emulated/host_meter.cpp emulated/measure_costs.cpp
+            emulated/compute_device.cpp emulated/device.cpp)
+target_link_libraries(emulated PUBLIC node)
 
 add_executable(compute-node node/node.cpp)
-target_link_libraries(compute-node PRIVATE node)
+target_link_libraries(compute-node PRIVATE emulated)
 add_executable(requester requester/requester.cpp)
 target_link_libraries(requester PRIVATE runtime)

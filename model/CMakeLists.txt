@@ -3,6 +3,6 @@
 # costs/, on run/, is what a layout's layers cost a node, and how long they take it on the device's network
 # (device/network.h).
 add_library(model STATIC gguf_model.cpp weights.cpp hparams.cpp shard.cpp model.cpp kv_cache.cpp step/stage_plan.cpp tables.cpp
-            step/inputs.cpp step/graph.cpp step/subgraph.cpp run/host_costs.cpp run/pad.cpp run/graph_cache.cpp run/runner.cpp
-            run/row_reader.cpp costs/graph_sizes.cpp costs/layer_costs.cpp costs/splits.cpp)
+            step/inputs.cpp step/graph.cpp step/subgraph.cpp run/compute_device.cpp run/row_reader.cpp
+            run/graph_cache.cpp run/runner.cpp costs/graph_sizes.cpp costs/layer_costs.cpp costs/splits.cpp)
 target_link_libraries(model PUBLIC ggml ggml-base ggml-cpu)

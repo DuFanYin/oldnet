@@ -20,23 +20,27 @@
 
 #include "common/line.h"
 #include "model/kv_cache.h"
+#include "model/run/compute_device.h"
 #include "model/run/cpu_backend.h"
 #include "model/run/runner.h"
 #include "protocol/node/node.h"
-#include "runtime/device.h"
+#include "runtime/event_gate.h"
 #include "runtime/log.h"
-#include "runtime/loop.h"
 #include "runtime/node/allreduce_handoff.h"
 #include "runtime/node/cpu_turns.h"
 #include "runtime/node/disk_storage.h"
 #include "runtime/node/shard.h"
+#include "runtime/node/storage_thread.h"
 #include "runtime/run_plan.h"
 
 namespace runtime {
 
 struct RealCompute : protocol::ComputeSide {
-	RealCompute(const RunPlan &p, int id, Loop &loop, HostDevice &dev, DiskStorage &disk);
-	// Its answers go to node (in the device's turns of its core) from now on: given once the node is made, before
+	// storage_thread: the node's, where a shard's load waits its turn. make_device: makes what a loaded shard's
+	// steps are computed on; none, the host itself
+	RealCompute(const RunPlan &p, int id, EventGate &gate, DiskStorage &disk, StorageThread &storage_thread,
+		model::MakeComputeDevice make_device = {});
+	// Its answers go to node, each an event at the gate, from now on: given once the node is made, before
 	// it starts (its first ask, a load, comes as it starts)
 	void start(protocol::Node &node);
 	~RealCompute() override;
@@ -75,8 +79,7 @@ struct RealCompute : protocol::ComputeSide {
 		std::lock_guard<std::mutex> l(graphs_mu);
 		return graphs.bytes;
 	}
-	size_t runs_held() const { return requests.size(); }       // the requests' runs it keeps a KV cache for
-	const ModelBudget &budget() const { return slot.budget; }  // a node's memory in the plan's layout
+	size_t runs_held() const { return requests.size(); }  // the requests' runs it keeps a KV cache for
 	// for the storage: the rows of stage g's tables a node that holds them gives (ShardSlot::read_rows)
 	bool read_rows(int stage, int token_count, const std::vector<int32_t> &tokens, std::vector<char> &out,
 		uint64_t &rows) const
@@ -115,8 +118,7 @@ private:
 
 	const RunPlan &plan;
 	const int id;
-	Loop &loop;
-	HostDevice &dev;
+	EventGate &gate;
 	protocol::Node *node = nullptr;  // start's
 	DiskStorage &disk;
 	// the loop's thread
@@ -174,10 +176,10 @@ private:
 	{
 		log_own(device::Line("wrong").put("text", std::format(fmt, std::forward<A>(a)...)).str());
 	}
-	// what the compute side tells the protocol: on the loop's thread, in its turn of the device's core (HostDevice)
+	// what the compute side tells the protocol: an event at the gate, on the loop's thread
 	template <class F> void later(F f)
 	{
-		dev.post([this, f = std::move(f)]() mutable { f(*node); });
+		gate.post([this, f = std::move(f)]() mutable { f(*node); });
 	}
 	// the step could not be done or the KV cache not taken: the protocol is told the KV cache is gone, and an event
 	// says so (kv_cache_lost: run, the number of the node's run)

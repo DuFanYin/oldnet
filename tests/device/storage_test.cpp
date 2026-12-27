@@ -1,16 +1,12 @@
-// Tests of the device's storage: its one order (device/storage.h), and the queue run by a thread of the device's
-// (device/shared_device.h).
-#include <algorithm>
-#include <atomic>
+// Tests of the order in which the device's storage does its requests (device/storage.h).
+#include "device/storage.h"
+
 #include <cstdint>
-#include <thread>
+#include <optional>
 #include <vector>
 
-#include "device/clock.h"
-#include "device/shared_device.h"
-#include "device/storage.h"
 #include "protocol/io/storage.h"
-#include "tests/runtime/harness.h"
+#include "tests/check.h"
 
 using namespace device;
 using protocol::StorageTier;
@@ -89,81 +85,4 @@ TEST(storage_queue)
 		!s.pending(a) && !s.pending(b));
 	// s1 asked at 5, done at 14 for 4: 5 waited; o1 at 0, at 19 for 15: 4; w1 at 0, at 19 for none: 19
 	CHECK(q.counts().pieces == 3 && q.counts().waited_ns == 28);
-}
-
-// The queue run by the device's thread: what threads wait for together takes as long as all of it; a step's read waits
-// at most a piece of a write under way; one ahead of the clock waits for it, and another is not behind it; one its
-// asker stops goes at once; an owner's reads go and its writes are done when it is forgotten (storage_forget). Not
-// emulated, the storage takes no time
-TEST(storage_shared)
-{
-	const uint64_t ms = 1000000;
-	const StorageSpec spec = { (double)storage_request / 2e3,
-		0 };  // 2 ms a piece (512 KiB at 262.144 MB/s), no latency
-	{             // four threads, 20 ms each
-		SharedDevice d(CoreCosts{}, spec);
-		std::atomic<uint64_t> last{ 0 };
-		const uint64_t t0 = device_ns();
-		std::vector<std::thread> ts;
-		for (int i = 0; i < 4; i++)
-			ts.emplace_back([&] {
-				d.storage_wait(StorageTier::write, device_ns(), 20 * ms);
-				const uint64_t t = device_ns();
-				uint64_t was = last.load();
-				while (t > was && !last.compare_exchange_weak(was, t)) {
-				}
-			});
-		for (auto &t : ts)
-			t.join();
-		CHECK(last - t0 >= 79 * ms && last - t0 < 160 * ms);
-		CHECK(d.storage_counts().pieces >= 40 && d.storage_counts().pieces <= 44 &&
-			d.storage_counts().waited_ns >= 100 * ms);
-	}
-	{  // a write of 40 ms, and 5 ms on a step's read of 0.4 ms: done before the write, after at most a piece of it
-		SharedDevice d(CoreCosts{}, spec);
-		uint64_t long_end = 0;
-		std::thread a([&] {
-			d.storage_wait(StorageTier::write, device_ns(), 40 * ms);
-			long_end = device_ns();
-		});
-		sleep_ns(5 * ms);
-		const uint64_t t = device_ns();
-		d.storage_wait(StorageTier::step, t, ms * 4 / 10);
-		const uint64_t short_end = device_ns();
-		a.join();
-		CHECK(short_end - t < 2 * ms + ms * 4 / 10 + 10 * ms && short_end < long_end);
-	}
-	{  // a read 50 ms ahead of the clock (a compute's padding), then one now: the one now is not behind it
-		SharedDevice d(CoreCosts{}, spec);
-		const uint64_t now = device_ns();
-		auto ahead = d.storage_ahead(StorageTier::step, now + 50 * ms, 10 * ms);
-		d.storage_wait(StorageTier::step, now, 5 * ms);
-		CHECK(device_ns() - now < 30 * ms);
-		CHECK(d.storage_end(*ahead) >= now + 60 * ms);
-	}
-	{  // stopped by its asker: gone at once, and the next is not behind it but for the piece under way
-		SharedDevice d(CoreCosts{}, spec);
-		int asked = 0;
-		const uint64_t t = device_ns();
-		CHECK(d.storage_wait(StorageTier::write, t, 200 * ms, [&] { return ++asked < 2; }) == 0);
-		d.storage_wait(StorageTier::step, device_ns(), ms);
-		CHECK(device_ns() - t < 60 * ms);
-	}
-	{  // forgotten: its writes are done, its read goes, told of neither but the writes
-		SharedDevice d(CoreCosts{}, spec);
-		const int owner = 0;
-		std::atomic<int> written{ 0 }, read{ 0 };
-		const uint64_t t = device_ns();
-		d.storage_ask(StorageTier::write, t, [&] { return 10 * ms; }, [&](uint64_t) { written++; }, &owner);
-		d.storage_ask(StorageTier::others, t, [&] { return 1000 * ms; }, [&](uint64_t) { read++; }, &owner);
-		d.storage_ask(StorageTier::log, t, [&] { return 10 * ms; }, [&](uint64_t) { written++; }, &owner);
-		d.storage_forget(&owner);
-		CHECK(written == 2 && read == 0 && device_ns() - t >= 10 * ms && device_ns() - t < 500 * ms);
-	}
-	{  // not emulated: at once, no pieces
-		SharedDevice none(CoreCosts{}, StorageSpec{});
-		const uint64_t t = device_ns();
-		CHECK(none.storage_wait(StorageTier::step, t, 1000 * ms) >= t && device_ns() - t < 100 * ms &&
-			none.storage_counts().pieces == 0);
-	}
 }

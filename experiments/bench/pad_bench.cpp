@@ -1,5 +1,6 @@
-// pad-bench: one shard's steps, computed as a node computes them, with its device's time charged (model/run/pad.h):
-// what a step's time is made of. The all-reduces return at once (or after --ar-us): only computing is measured.
+// pad-bench: one shard's steps, computed as a node computes them, with its device's time charged
+// (runtime/emulated/compute_device.h): what a step's time is made of. The all-reduces return at once (or after
+// --ar-us): only computing is measured.
 //
 //   pad-bench --model M --layout G P --shard S [--prompt N] [--steps N]
 //             [--pad OPS SW GBS --cache-kib KIB --costs FILE] [--storage MBS ns_per_ms]
@@ -22,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <print>
@@ -32,7 +34,6 @@
 #include <vector>
 
 #include "device/clock.h"
-#include "device/shared_device.h"
 #include "ggml-cpu.h"
 #include "model/costs/graph_sizes.h"
 #include "model/gguf_model.h"
@@ -42,7 +43,9 @@
 #include "model/run/graph_cache.h"
 #include "model/run/runner.h"
 #include "model/step/built.h"
+#include "runtime/emulated/compute_device.h"
 #include "runtime/node/budget.h"
+#include "runtime/node/storage_thread.h"
 
 using namespace device;
 using namespace model;
@@ -157,6 +160,18 @@ struct Wait : Communicator {
 		return true;
 	}
 };
+
+// the lines of a file
+std::vector<std::string> lines_of(const std::string &path)
+{
+	std::ifstream file(path);
+	if (!file)
+		throw std::runtime_error(std::format("cannot read {}", path));
+	std::vector<std::string> lines;
+	for (std::string line; std::getline(file, line);)
+		lines.push_back(line);
+	return lines;
+}
 
 uint64_t process_cpu_ns()
 {
@@ -284,39 +299,16 @@ try {
 	ggml_backend_t be = cpu.be;
 	KvCache kv;
 	kv.init(m, be, n_ctx);
-	Runner r(m, be);
-	r.pad.dev = dev;
-	device::SharedDevice shared(device::CoreCosts{}, dev.storage);  // its storage, which only the steps' reads use
-	r.pad.shared = &shared;
-	r.pad.settle_spin = settle_spin;
-	if (dev.padded()) {  // the tables a run's nodes take from the plan
-		FILE *cf = fopen(costs_path.c_str(), "r");
-		if (!cf)
-			throw std::runtime_error(std::format("cannot read {}", costs_path));
-		std::vector<std::string> mm, oo;
-		char buf[1 << 16];
-		while (fgets(buf, sizeof(buf), cf)) {
-			std::string l = buf;
-			while (!l.empty() && (l.back() == '\n' || l.back() == '\r'))
-				l.pop_back();
-			const std::string w = l.substr(0, l.find(' '));
-			if (w == "products" || w == "product")
-				mm.push_back(l);
-			else if (w == "ops" || w == "op")
-				oo.push_back(l);
-		}
-		fclose(cf);
-		MatmulCosts mc;
-		OpCosts oc;
-		std::string why;
-		if (!mc.parse(mm, why) || !oc.parse(oo, why))
-			throw std::runtime_error(std::format("{}: {}", costs_path, why));
-		std::string wrong = r.pad.use(mc, chunk, hp.n_used);
-		if (wrong.empty())
-			wrong = r.pad.use(oc, chunk);
-		if (!wrong.empty())
-			throw std::runtime_error(std::format("{}: {}", costs_path, wrong));
-	}
+	SharedCore core;  // nothing but the steps uses it
+	StorageThread storage_thread(dev.storage);
+	HostCosts costs;  // the tables a run's nodes take from the plan
+	if (dev.padded())
+		costs = HostCosts::parse(lines_of(costs_path));
+	EmulatedComputeDevice emulated(m.w, dev, costs, core, storage_thread);
+	if (dev.padded())
+		emulated.check_costs(chunk, hp.n_used);
+	emulated.spins = settle_spin;
+	Runner r(m, be, &emulated);
 	if (graph_cap_mib >= 0)
 		r.graph_cap = (size_t)(graph_cap_mib * 1048576);
 	Wait ex;
@@ -330,7 +322,7 @@ try {
 			throw std::runtime_error(std::format("cannot write {}", ops_path));
 		std::println(ops,
 			"step\ti\top\tname\tproduct\tbytes\tcold\tcpu_ns\twall_ns\tover_ns\tcompute_ns\tdevice_ns\tmoved\tinstr");
-		r.pad.trace = &trace;
+		emulated.trace = &trace;
 	}
 	FILE *graphs = nullptr;
 	if (!graphs_path.empty()) {
@@ -344,7 +336,7 @@ try {
 		const int fd = open(meter_path.c_str(), O_RDONLY);
 		if (fd < 0)
 			throw std::runtime_error(std::format("cannot read {}", meter_path));
-		r.pad.meter = [fd] {
+		emulated.meter = [fd] {
 			char b[32] = {};
 			if (pread(fd, b, sizeof(b) - 1, 0) <= 0)
 				throw std::runtime_error("cannot read the meter");
@@ -402,7 +394,7 @@ try {
 		const uint64_t w0 = device_ns(), c0 = thread_cpu_ns(), p0 = process_cpu_ns();
 		r.step(kv, in, out, spec.P > 1 ? &ex : nullptr);
 		const uint64_t wall = device_ns() - w0, cpu = thread_cpu_ns() - c0, pcpu = process_cpu_ns() - p0;
-		const PadCounts n = r.pad.n;
+		const PadCounts n = emulated.counts();
 		const GraphStats gs = r.graph_stats();
 		uint64_t head_ns =
 			0;  // the rows on the step's head input (the last stage's), or a stand-in of as many floats

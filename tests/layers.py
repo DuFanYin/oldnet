@@ -35,9 +35,8 @@ MAY = {
     "device": (),
     "model": (),
     "model/step": ("model",),
-    # (the reads and writes of a device's storage are in the protocol's order: protocol/io/storage.h)
-    "device/shared_device": ("device", "protocol/io/storage"),
-    "model/run": ("device", "device/shared_device", "protocol/io/storage", "model", "model/step"),
+    # (it knows no small device: a step is computed on what it is given, model/run/compute_device.h)
+    "model/run": ("device/clock", "device/spec", "model", "model/step"),
     # the model's costs are the planning's data of it (planning/model_data.h), its times by the planning's speeds
     "model/costs": MODEL + ("planning/model_data", "planning/speeds"),
     # the protocol, a directory a part: the world's facts (base); what it asks of the network, the compute side and the
@@ -76,22 +75,27 @@ MAY = {
     "simulator/scenarios": ("device",) + SIMULATOR[:7] + PROTOCOL + PLANNING,
     # the program, on what it runs
     "simulator/main": ("device",) + SIMULATOR + PROTOCOL + PLANNING,
-    "runtime": ("device", "device/shared_device", "common") + PROTOCOL + ("planning",),
-    "runtime/node": ("device", "device/shared_device", "common") + MODEL + ("model/costs",) + PROTOCOL +
-                    ("planning", "runtime"),
+    "runtime": ("device", "common") + PROTOCOL + ("planning",),
+    "runtime/node": ("device", "common") + MODEL + ("model/costs",) + PROTOCOL + ("planning", "runtime"),
+    # what makes a real process last as long as a small device: its core, its network and its compute, on the thread of
+    # the node's storage, whose requests take the device's time
+    "runtime/emulated": ("device", "common/line", "protocol/io", "model", "model/step/graph",
+                         "model/run/compute_device", "runtime", "runtime/node/storage_thread"),
+    # a node's program, which alone chooses whether the node stands for a small device
+    "runtime/node/node": ("device", "common", "model", "model/run", "planning", "runtime", "runtime/node",
+                          "runtime/emulated") + PROTOCOL,
     "runtime/requester": ("common/line", "device/clock") + PROTOCOL + ("planning/sockets", "runtime"),
     # the instruments: the model checked, measured, and the runs
-    "experiments": ("device", "device/shared_device") + MODEL + ("model/costs",) + PROTOCOL + PLANNING + RUNTIME +
-                   SIMULATOR,
+    "experiments": ("device",) + MODEL + ("model/costs",) + PROTOCOL + PLANNING + RUNTIME + ("runtime/emulated",),
     "emulator": (),
 }
 
 # a folder whose files are layers too -> its files' stems (x.h and x.cpp), the lowest first
 ORDER = {
-    "device": ("clock", "core", "network", "spec", "devices", "kinds", "memory", "storage"),
+    "device": ("clock", "core", "network", "spec", "devices", "kinds", "storage"),
     "model": ("gguf_model", "hparams", "weights", "shard", "tables", "model", "kv_cache"),
     "model/step": ("stage_plan", "inputs", "graph", "built", "subgraph"),
-    "model/run": ("cpu_backend", "host_costs", "pad", "row_reader", "graph_cache", "runner"),
+    "model/run": ("cpu_backend", "compute_device", "row_reader", "graph_cache", "runner"),
     "model/costs": ("splits", "graph_sizes", "layer_costs"),
     # the protocol's parts: the layout, the names, a request's steps, an all-reduce's arithmetic and what it puts on a
     # node, the settings, the value graph; the datagram and the link up; what a node heard; the values a node holds,
@@ -110,6 +114,9 @@ ORDER = {
     "protocol/requester": ("requester",),
     # the node: the most memory it may hold; its state as a value; its loop and what it holds; what it hears and says
     "protocol/node": ("memory", "state", "node", "messages"),
+    # a small device: its core and its network; what computing takes it; all of it, for a node
+    "runtime/emulated": ("shared_core", "core", "network", "device_cache", "host_costs", "host_meter", "measure_costs",
+                         "compute_device", "device"),
     # the planning, and its program that prints a plan (main)
     "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "budget", "main"),
     "simulator/base": ("rng", "number", "event_queue", "record"),

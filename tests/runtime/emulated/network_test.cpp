@@ -1,0 +1,57 @@
+// Tests of the network as the small device's core sends on it (runtime/emulated/network.h).
+#include "runtime/emulated/network.h"
+
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+#include "device/clock.h"
+#include "tests/runtime/emulated/harness.h"
+#include "tests/runtime/harness.h"
+
+using namespace device;
+
+constexpr uint64_t ms = 1000000;
+
+// The datagrams leave in the order they were sent, each once the core has sent it, or release_early before. The network
+// is given none before that, and their bytes are held meanwhile.
+TEST(network_holds_a_datagram_until_the_core_has_sent_it)
+{
+	Loop loop;
+	EmulatedCore core(loop, CoreCosts{ .out = 2 * ms });
+	NotedNetwork noted;
+	EmulatedNetwork network(noted, core, loop);
+	const uint64_t start = device_ns();
+	for (int k = 0; k < 4; k++)
+		network.send(k, numbered(k, 10));
+	CHECK(noted.sent.empty() && network.held_bytes() == 40);
+	CHECK(core.counts.core_out == 4 && core.counts.core_held == 4 && core.counts.core_held_most_bytes == 40);
+	CHECK(core.opens_at() >= start + 8 * ms);
+	CHECK(run_until(loop, 2, [&] { return noted.sent.size() == 4; }));
+	CHECK(network.held_bytes() == 0);
+	for (int k = 0; k < 4; k++) {
+		const NotedNetwork::Sent &sent = noted.sent[(size_t)k];
+		CHECK(sent.to == k && intact(sent.bytes, k, 10));
+		CHECK(sent.at >= start + (uint64_t)(k + 1) * 2 * ms - EmulatedNetwork::release_early);
+	}
+}
+
+// A datagram that the core has sent within release_early from now goes on at once: no timer is set for it. The core is
+// charged for each, also for one that the network cannot send.
+TEST(network_passes_a_datagram_on_at_once_if_the_core_is_nearly_done)
+{
+	Loop loop;
+	EmulatedCore core(loop, CoreCosts{ .out = 1000 });
+	NotedNetwork noted;
+	EmulatedNetwork network(noted, core, loop);
+	network.send(7, numbered(1, 10));
+	CHECK(noted.sent.size() == 1 && noted.sent[0].to == 7 && core.counts.core_held == 0 &&
+		network.held_bytes() == 0);
+
+	const RunPlan plan = plan_of({ free_port() });
+	EventGate at_once(loop);
+	Endpoint endpoint(plan, at_of(plan, 0), loop, at_once, test_bufs(plan));
+	EmulatedNetwork real(endpoint, core, loop);
+	real.send(1, numbered(2, 10));  // a requester that the endpoint has not heard from
+	CHECK(endpoint.counts().lost == 1 && endpoint.counts().out_udp == 0 && core.counts.core_out == 2);
+}

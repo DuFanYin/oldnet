@@ -1,5 +1,5 @@
 // The device's memory as an op sees it: what its cache holds (DeviceCache), and how long an op takes on the device
-// (roofline). Numbers only: the host's model of it is model/run/pad.h's.
+// (roofline). Numbers only: compute_device.h charges the ops by it.
 #pragma once
 #include <algorithm>
 #include <cstddef>
@@ -7,7 +7,7 @@
 #include <list>
 #include <map>
 
-namespace device {
+namespace runtime {
 
 // The device's cache: the address ranges the ops touched, least recently used out first, holding at most cap
 // bytes. A range larger than the cache streams through it and leaves nothing (nor anything else) in it.
@@ -91,4 +91,4 @@ inline void DeviceCache::clear()
 	size = 0;
 }
 
-}  // namespace device
+}  // namespace runtime

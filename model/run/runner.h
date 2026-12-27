@@ -10,8 +10,8 @@
 #include "ggml-backend.h"
 #include "model/kv_cache.h"
 #include "model/model.h"
+#include "model/run/compute_device.h"
 #include "model/run/graph_cache.h"
-#include "model/run/pad.h"
 #include "model/run/row_reader.h"
 #include "model/step/stage_plan.h"
 
@@ -54,13 +54,13 @@ struct StepInput {
 
 // Where a step's wall time went, in ns. build: building graphs, allocating them, setting their inputs, reading
 // results back and the host's work between graphs; compute: computing them, and sleeping until the step's work is due
-// on the device (model/run/pad.h), that of its building too. wait: in Communicator::sum, and for the CPU mid-graph
-// (CpuTurn::give). Each named once: STEP_TIMES_COUNTED those a node
-// counts as they are, under the same names (runtime/node/compute.h's counts line), STEP_TIMES all of them.
+// on the device (ComputeDevice::wait_until_done), that of its building too. wait: in Communicator::sum, and for the CPU
+// mid-graph (CpuTurn::give). Each named once: STEP_TIMES_COUNTED those a node counts as they are, under the same names
+// (runtime/node/compute.h's counts line), STEP_TIMES all of them.
 #define STEP_TIMES_COUNTED(X) \
-	X(late_ns)         /* woken from the padding after the work was due */ \
+	X(late_ns)         /* woken after the device had done the work */ \
 	X(gave)            /* the CPU let go mid-graph */ \
-	X(storage_ops)     /* reads from this node's storage (CpuPad: table rows), and of them those of the */ \
+	X(storage_ops)     /* reads from this node's storage (table rows), and of them those of the */ \
 	X(ahead_ops)       /* next step's rows read ahead (StepInput::next); the device waiting for rows read */ \
 	X(storage_wait_ns) /* ahead (of compute) */
 #define STEP_TIMES(X) X(build) X(compute) X(wait) X(graphs) STEP_TIMES_COUNTED(X)
@@ -88,12 +88,12 @@ struct StepOutput {
 // another state's step on the same Runner meanwhile (the caller's lock, given up in sum and taken again before it
 // returns). finish follows sum, the step's own again: work done there is padded as the rest of the step's, and nothing
 // made there may go out of the node. Nothing leaves the node before its device has made it, or it would come to the
-// others sooner than from the device: what the step did so far is settled (CpuPad::settle) before each of sum, hand_on
-// and give is called, and before Runner::step, head and outside return. The handoff (StagePlan::handoff, handed_in) is
-// an all-reduce across two stages. A stage before the last hands on what the next stage's combine takes besides the sum
-// as soon as it is made (hand_on: Subgraph::gives_handed), then gives its partial sum and waits for nothing (give): the
-// step ends. The next stage's step waits for its sum first, giving nothing of its own (handed_sum, as sum waits; then
-// finish(handoff_number)).
+// others sooner than from the device: the device has done what the step did so far (wait_until_done) before each of
+// sum, hand_on and give is called, and before Runner::step, head and outside return. The handoff (StagePlan::handoff,
+// handed_in) is an all-reduce across two stages. A stage before the last hands on what the next stage's combine takes
+// besides the sum as soon as it is made (hand_on: Subgraph::gives_handed), then gives its partial sum and waits for
+// nothing (give): the step ends. The next stage's step waits for its sum first, giving nothing of its own (handed_sum,
+// as sum waits; then finish(handoff_number)).
 struct Communicator {
 	virtual ~Communicator() = default;
 	// partial: the all-reduce's partial sum x T in, own of them its own share; the value out (AllreduceSpec::value
@@ -148,7 +148,6 @@ struct Sizing {
 struct Runner {
 	Model &m;
 	ggml_backend_t be;
-	CpuPad pad;
 	bool probes = false;            // keep the named intermediate tensors for checking
 	std::vector<Probe> out_probes;  // last step's
 	StepWatch *watch = nullptr;     // told of each step, if set (the caller's, outliving its steps)
@@ -158,14 +157,15 @@ struct Runner {
 	// Set (the caller's, outliving its steps): the Runner sizes graphs, computing none (Sizing above)
 	Sizing *sizing = nullptr;
 
-	Runner(Model &m, ggml_backend_t be);
+	// device: what the steps are computed on, the caller's, outliving this. None: the host itself.
+	Runner(Model &m, ggml_backend_t be, ComputeDevice *device = nullptr);
 	~Runner();
 	Runner(const Runner &) = delete;
 	Runner &operator=(const Runner &) = delete;
 
 	// Work of the node's CPU outside a step (a KV cache saved or loaded, the best of the head's rows), on the
-	// thread holding it: f's CPU padded as a step's work, with the bytes of memory it reads and writes (f's
-	// return) beyond a core's cache at the device's bandwidth, and settled before what it made goes out
+	// thread holding it: done on the device when this returns (ComputeDevice::work_outside_step). f returns the
+	// bytes of memory it read and wrote
 	void outside(const std::function<uint64_t()> &f);
 
 	// One step: the stage's plan (model/step/stage_plan.h) walked, its all-reduces through ex (none: one node a
@@ -180,8 +180,8 @@ struct Runner {
 
 	// This node's rows of the head (ModelShard::has_head) on its input [n_embd, T] (StepOutput::head_input of the
 	// last layer's node): their logits [rows, T]. Of no KV cache: between steps, or while a step waits (at an
-	// all-reduce or mid-graph, another thread holding the Runner), on the Runner's backend; its CPU padded as a
-	// step's and settled before it returns. The graph of the last T is kept (one: a decode step's).
+	// all-reduce or mid-graph, another thread holding the Runner), on the Runner's backend; done on the device
+	// before it returns. The graph of the last T is kept (one: a decode step's).
 	void head(const float *input, int T, std::vector<float> &logits);
 
 	// A step followed by one of as many tokens (StepInput::again) keeps its graphs, to be run again with new inputs
@@ -205,9 +205,11 @@ private:
 	std::unique_ptr<Scratch> scratch;
 	std::unique_ptr<GraphCache> cache;
 	std::shared_ptr<const StagePlan> plan_;
-	bool handoff_ = true;  // what plan_ was made with (ModelShard::handoff)
-	// The step's time (StepTimes) and its device's (pad): a step begins, a graph is computed, the CPU is let go
-	// and taken again (Suspension), the step ends; work outside steps (StepClock)
+	bool handoff_ = true;    // what plan_ was made with (ModelShard::handoff)
+	ComputeDevice host_;     // used if the caller gives none
+	ComputeDevice &device_;  // what the steps are computed on
+	// The step's time (StepTimes), and its calls of the device: a step begins, a graph is computed, the CPU is let
+	// go and taken again (Suspension), the step ends; work outside steps (StepClock)
 	struct StepClock;
 	std::unique_ptr<StepClock> clock;
 	std::unique_ptr<BuiltGraph> head_built;  // head's graph, of head_T tokens, with probes or not

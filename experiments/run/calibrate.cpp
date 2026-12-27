@@ -1,12 +1,12 @@
-// calibrate: the tables of the host's costs a device's time is charged by (model/run/host_costs.h), the products'
-// (MatmulCosts) of every shard of the plan's layout, split as its nodes split their layers (by its link, settings and
-// device), then the other ops' (OpCosts), for steps of up to its chunk's tokens, measured once on the CPU it runs on,
-// as the plan's lines (runtime/run_plan.h) on stdout: experiments.run's,
-// made before a run's nodes start, for every node alike. Of each kind of weights the layout's shards hold (their
-// union) only the largest matrix is read; the other ops are measured on the steps of a shard of each stage
-// (op_samples). The costs are the host's ns at the clock its core ran at meanwhile, which only a locked core's is known
-// beforehand; the last line on stdout says it, for the device's time to be reckoned at: "clock <GHz>" (no plan's line).
-// What it measured, where (the CPU, how busy its core's other thread was meanwhile) and in how long go to stderr.
+// calibrate: the tables of the host's costs a device's time is charged by (runtime/emulated/host_costs.h), the
+// products' (MatmulCosts) of every shard of the plan's layout, split as its nodes split their layers (by its link,
+// settings and device), then the other ops' (OpCosts), for steps of up to its chunk's tokens, measured once on the CPU
+// it runs on, as the plan's lines (runtime/run_plan.h) on stdout: experiments.run's, made before a run's nodes start,
+// for every node alike. Of each kind of weights the layout's shards hold (their union) only the largest matrix is read;
+// the other ops are measured on the steps of a shard of each stage (op_samples). The costs are the host's ns at the
+// clock its core ran at meanwhile, which only a locked core's is known beforehand; the last line on stdout says it, for
+// the device's time to be reckoned at: "clock <GHz>" (no plan's line). What it measured, where (the CPU, how busy its
+// core's other thread was meanwhile) and in how long go to stderr.
 //
 //   calibrate --plan F
 #include <malloc.h>
@@ -31,6 +31,7 @@
 #include "model/model.h"
 #include "model/run/cpu_backend.h"
 #include "model/run/runner.h"
+#include "runtime/emulated/measure_costs.h"
 #include "runtime/node/budget.h"
 
 using namespace device;
@@ -92,7 +93,7 @@ struct Clock {
 
 constexpr int cost_runs = 3;  // the ops' costs: the least of so many runs of the same steps
 
-// The ops' samples (OpSamples: CpuPad's samples set, nothing charged, nothing slept) of steps of m as a node computes
+// The ops' samples (OpSampler, runtime/emulated/measure_costs.h) of steps of m as a node computes
 // them, each of runs one run: from position 0 steps of 1, 2, ... cols tokens in turn, until each count has been run
 // and two of QSA's blocks are complete (a step that completes one pools it: ops of their own); after each step of a
 // token, the shard's rows of the head on its input (a decode step's). The state cleared before each run; every run
@@ -116,15 +117,15 @@ void op_samples(Model &m, ggml_backend_t be, int cols, std::vector<OpSamples> &r
 	}
 	KvCache kv;
 	kv.init(m, be, n);
-	Runner r(m, be);
-	r.pad.dev.ops = 1;  // on: op by op
+	OpSampler sampler(m.w);
+	Runner r(m, be, &sampler);
 	Wait ex;
 	ex.P = m.shard.P;
 	StepOutput out;
 	std::vector<float> logits;
 	for (OpSamples &run : runs) {
 		kv.clear();
-		r.pad.samples = &run;
+		sampler.sample_into(run);
 		int done = 0;
 		for (int T : Ts) {
 			StepInput in;
@@ -137,7 +138,6 @@ void op_samples(Model &m, ggml_backend_t be, int cols, std::vector<OpSamples> &r
 				r.head(out.head_input.empty() ? hidden.data() : out.head_input.data(), 1, logits);
 			done += T;
 		}
-		r.pad.samples = nullptr;
 	}
 }
 
@@ -208,7 +208,7 @@ MatmulCosts products(GgufModel &g, const Hparams &hp, const Stages &st, int P, i
 	SiblingLoad sib;
 	sib.start();
 	MatmulCosts costs;
-	clock.over([&] { costs = MatmulCosts::measure(be, reps, cols, hp.n_used); });
+	clock.over([&] { costs = measure_matmul_costs(be, reps, cols, hp.n_used); });
 	const std::string where = sib.line();
 	if (costs.kinds.size() != kinds.size())
 		throw std::runtime_error(std::format(

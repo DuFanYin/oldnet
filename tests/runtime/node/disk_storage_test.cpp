@@ -39,7 +39,7 @@ using namespace runtime;
 
 namespace {
 
-SharedDevice none(CoreCosts{}, StorageSpec{});  // a device whose storage is not emulated: as fast as it goes
+StorageThread none;  // as fast as it goes
 
 std::vector<char> bytes(size_t n, char c)
 {
@@ -75,7 +75,7 @@ TEST(incarnation_put)
 
 namespace {
 
-// A store's logs, as it tells of them (Done::log_written, Done::log_read, from the storage's thread, or the caller's
+// A store's logs, as it tells of them (its answers, from the storage's thread, or the caller's
 // for a value not written yet), waited for. Made before the store, so that the store, which tells it from its own
 // thread until it goes, goes first
 struct LogTold {
@@ -86,27 +86,27 @@ struct LogTold {
 	int reads = 0;
 	bool ok = false;
 	std::vector<char> data;
-	DiskStorage::Done done()
+	DiskStorage::Hooks hooks()
 	{
-		DiskStorage::Done d;
-		d.log_written = [this](const LogId &, const ValueName &name) {
+		return { .answer = [this](StorageAnswer &&answer) {
 			std::lock_guard<std::mutex> g(m);
-			written.push_back(name);
+			switch (answer.kind) {
+			case StorageAnswer::Kind::log_written:
+				written.push_back(answer.value);
+				break;
+			case StorageAnswer::Kind::mark_written:
+				marks.push_back(answer.mark);
+				break;
+			case StorageAnswer::Kind::log_read:
+				ok = answer.ok;
+				data = std::move(answer.data);
+				reads++;
+				break;
+			default:
+				break;
+			}
 			cv.notify_all();
-		};
-		d.mark_written = [this](const RequestMark &k) {
-			std::lock_guard<std::mutex> g(m);
-			marks.push_back(k);
-			cv.notify_all();
-		};
-		d.log_read = [this](const LogId &, const ValueName &, bool k, std::vector<char> &&bytes) {
-			std::lock_guard<std::mutex> g(m);
-			ok = k;
-			data = std::move(bytes);
-			reads++;
-			cv.notify_all();
-		};
-		return d;
+		} };
 	}
 	void wait(size_t n)
 	{
@@ -146,10 +146,10 @@ TEST(log_written_and_read)
 	const RunDir rd;
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
-	SharedDevice slow(CoreCosts{}, StorageSpec{ 0, 200 });
+	StorageThread slow(StorageSpec{ 0, 200 });
 	LogTold told;
 	DiskStorage s(d, 0, { 1 }, { 0 }, slow);
-	s.start(told.done());
+	s.start(told.hooks());
 	const RequestId request{ 9, 2 };
 	const LogId log{ request, 1 };
 	const ValueName a = stage_output_name(request, 0, 0), b = slice_name(sum_name(request, 1, 3, 0), 2),
@@ -179,10 +179,10 @@ TEST(log_at_rate)
 	const RunDir rd;
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
-	SharedDevice dev(CoreCosts{}, StorageSpec{ 10, 100 });  // 10 MB/s and 100 ms: 2 MB in 0.3 s
+	StorageThread dev(StorageSpec{ 10, 100 });  // 10 MB/s and 100 ms: 2 MB in 0.3 s
 	LogTold told;
 	DiskStorage s(d, 0, { 1 }, { 0 }, dev);
-	s.start(told.done());
+	s.start(told.hooks());
 	const RequestId request{ 9, 2 };
 	const LogId log{ request, 1 };
 	const ValueName a = stage_output_name(request, 0, 3);
@@ -215,16 +215,16 @@ TEST(log_read_stops_at_the_end)
 	{
 		LogTold told;
 		DiskStorage s(d, 0, { 1 }, { 0 }, none);
-		s.start(told.done());
+		s.start(told.hooks());
 		s.append_log(log, a, shared(std::vector<char>(want)));
 		told.wait(1);
 	}
-	SharedDevice dev(CoreCosts{}, StorageSpec{ 1, 0 });
+	StorageThread dev(StorageSpec{ 1, 0 });
 	{
 		LogTold told;
 		auto s = std::make_unique<DiskStorage>(d, 0, std::set<int>{ 1 }, std::set<int>{ 0 }, dev);
 		CHECK(s->stored_logs().size() == 1);
-		s->start(told.done());
+		s->start(told.hooks());
 		s->read_log(log, a, false);
 		usleep(200000);  // reading
 		const uint64_t t0 = device_ns();
@@ -237,7 +237,7 @@ TEST(log_read_stops_at_the_end)
 	}
 	LogTold told;
 	DiskStorage s(d, 0, { 1 }, { 0 }, none);
-	s.start(told.done());
+	s.start(told.hooks());
 	std::vector<char> got;
 	CHECK(told.get(s, log, a, got) && got == want);
 }
@@ -249,10 +249,10 @@ TEST(log_dropped)
 	const RunDir rd;
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
-	SharedDevice slow(CoreCosts{}, StorageSpec{ 0, 200 });
+	StorageThread slow(StorageSpec{ 0, 200 });
 	LogTold told;
 	DiskStorage s(d, 0, { 1 }, { 0 }, slow);
-	s.start(told.done());
+	s.start(told.hooks());
 	const RequestId request{ 9, 2 };
 	const LogId log{ request, 0 }, other{ RequestId{ 9, 3 }, 0 };
 	s.append_log(log, stage_output_name(request, 0, 0), shared(bytes(100, 'a')));
@@ -291,9 +291,9 @@ TEST(storage_emptied_as_the_process_starts_again)
 	{
 		LogTold told;
 		DiskStorage s(d, 0, { 1 }, { 0 }, none);
-		DiskStorage::Done done = told.done();
-		done.restart = [&] { restarts++; };
-		s.start(std::move(done));
+		DiskStorage::Hooks hooks = told.hooks();
+		hooks.restart = [&] { restarts++; };
+		s.start(std::move(hooks));
 		CHECK(s.incarnation == 2 && s.shards() == std::set<int>{ 1 } && s.tables() == std::set<int>{ 0 });
 		s.append_log(log, stage_output_name(request, 0, 0), shared(bytes(100, 'a')));
 		told.wait(1);
@@ -336,12 +336,12 @@ TEST(storage_emptied_as_it_cannot_write)
 		std::atomic<std::thread::id> by;
 		{
 			DiskStorage s(rd.d, 0, { 1 }, { 0 }, none);
-			DiskStorage::Done done = told.done();
-			done.restart = [&] {
+			DiskStorage::Hooks hooks = told.hooks();
+			hooks.restart = [&] {
 				by = std::this_thread::get_id();
 				restarts++;
 			};
-			s.start(std::move(done));
+			s.start(std::move(hooks));
 			s.append_log(log, a, shared(bytes(100, 'a')));
 			told.wait(1);
 			const bool there = rename(path.c_str(), aside.c_str()) == 0;
@@ -384,10 +384,10 @@ TEST(log_found_at_the_start)
 	const ValueName a = stage_output_name(request, 0, 3), b = sum_name(request, 1, 0, 3),
 			c = stage_output_name(request, 1, 3);
 	{
-		SharedDevice slow(CoreCosts{}, StorageSpec{ 0, 100 });
+		StorageThread slow(StorageSpec{ 0, 100 });
 		LogTold told;
 		DiskStorage s(d, 0, { 1 }, { 0 }, slow);
-		s.start(told.done());
+		s.start(told.hooks());
 		s.append_log(log, a, shared(bytes(3000, 'a')));
 		s.append_log(log, b, shared(bytes(4000, 'b')));
 		s.append_log(other, c, shared(bytes(10, 'c')));
@@ -396,7 +396,7 @@ TEST(log_found_at_the_start)
 	{
 		LogTold told;
 		DiskStorage s(d, 0, { 1 }, { 0 }, none);
-		s.start(told.done());
+		s.start(told.hooks());
 		std::vector<StoredLog> stored_logs = s.stored_logs();
 		std::sort(stored_logs.begin(), stored_logs.end(),
 			[](const StoredLog &x, const StoredLog &y) { return x.id < y.id; });
@@ -416,7 +416,7 @@ TEST(log_found_at_the_start)
 		truncate((d + "/n0/logs/9_2_1").c_str(), sb.st_size - 400) == 0);
 	LogTold told;
 	DiskStorage s(d, 0, { 1 }, { 0 }, none);
-	s.start(told.done());
+	s.start(told.hooks());
 	bool found = false;
 	for (const StoredLog &h : s.stored_logs())
 		found = found || (h.id == log && h.names == std::vector<ValueName>{ a, b });
@@ -436,10 +436,10 @@ TEST(log_dropped_and_put_again)
 	const LogId log{ request, 1 };
 	const ValueName a = stage_output_name(request, 0, 3), b = sum_name(request, 1, 0, 3);
 	{
-		SharedDevice slow(CoreCosts{}, StorageSpec{ 0, 100 });
+		StorageThread slow(StorageSpec{ 0, 100 });
 		LogTold told;
 		DiskStorage s(d, 0, { 1 }, { 0 }, slow);
-		s.start(told.done());
+		s.start(told.hooks());
 		s.append_log(log, a, shared(bytes(30, 'a')));
 		s.append_log(log, b, shared(bytes(40, 'b')));
 		told.wait(2);
@@ -471,18 +471,19 @@ TEST(marks_written_and_found)
 		return stat(file.c_str(), &sb) == 0 ? (size_t)sb.st_size : 0;
 	};
 	{
-		SharedDevice slow(CoreCosts{}, StorageSpec{ 0, 50 });
+		StorageThread slow(StorageSpec{ 0, 50 });
 		std::vector<std::pair<size_t, size_t>> as_written;  // as each value is told written, on the storage's
 								    // thread: the file's size, the marks told of
 		LogTold told;
 		DiskStorage s(d, 0, { 1 }, { 0 }, slow);
 		CHECK(s.stored_marks().empty());
-		DiskStorage::Done done = told.done();
-		done.log_written = [&, tell = done.log_written](const LogId &log, const ValueName &name) {
-			as_written.emplace_back(size(), told.marks.size());
-			tell(log, name);
+		DiskStorage::Hooks hooks = told.hooks();
+		hooks.answer = [&, tell = hooks.answer](StorageAnswer &&answer) {
+			if (answer.kind == StorageAnswer::Kind::log_written)
+				as_written.emplace_back(size(), told.marks.size());
+			tell(std::move(answer));
 		};
-		s.start(std::move(done));
+		s.start(std::move(hooks));
 		s.append_log(header_log_id(request), request_name(request), shared(bytes(30, 'r')));
 		s.write_mark(m1);
 		s.append_log(header_log_id(request), token_name(request, 4), shared(bytes(4, 't')));
@@ -499,7 +500,7 @@ TEST(marks_written_and_found)
 		CHECK(stored_logs.size() == 1 && stored_logs[0].id == header_log_id(request) &&
 			stored_logs[0].names ==
 				(std::vector<ValueName>{ request_name(request), token_name(request, 4) }));
-		s.start(told.done());
+		s.start(told.hooks());
 		s.write_mark(m3);
 	}
 	CHECK(size() == 3 * request_mark_bytes && truncate(file.c_str(), 3 * request_mark_bytes - 5) == 0);
@@ -507,7 +508,7 @@ TEST(marks_written_and_found)
 		LogTold told;
 		DiskStorage s(d, 0, { 1 }, { 0 }, none);
 		CHECK(s.stored_marks() == (std::vector<RequestMark>{ m1, m2 }) && size() == 2 * request_mark_bytes);
-		s.start(told.done());
+		s.start(told.hooks());
 		for (uint32_t i = 0; i < 62; i++)
 			s.write_mark({ { 9, 4 + i }, 0, 0 });
 	}
@@ -515,7 +516,7 @@ TEST(marks_written_and_found)
 	{
 		LogTold told;
 		DiskStorage s(d, 0, { 1 }, { 0 }, none);
-		s.start(told.done());
+		s.start(told.hooks());
 		s.write_mark(m4);
 	}
 	CHECK(size() == 3 * request_mark_bytes);
@@ -530,15 +531,16 @@ TEST(marks_written_and_found)
 // range read is as many bytes as asked, the same each time (they stand for the shard's: the model file has its
 // weights). Once said stored, the shard is held, through a restart too. The storage takes 1 MB/s and 200 ms an access
 // here A stage's tables' rows read for a node that asked them (NodeStorage::read_table_rows): as the compute side reads
-// them of the model's files (Done::rows_of), on the storage's thread before the writes (a step's read), at the device's
-// storage's time for a read a row; told (Done::rows_read) with the run, stage and step they are of; one that cannot be
-// read, told so, not read
+// them of the model's files (Hooks::read_rows), on the storage's thread before the writes (a step's read), at the
+// device's storage's time for a read a row; told (StorageAnswer::rows_read) with the run, stage and step they are of;
+// one that cannot be read, told so, not read
 TEST(rows_read)
 {
 	const RunDir rd;
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
-	SharedDevice slow(CoreCosts{}, StorageSpec{ 1, 200 });
+	const StorageSpec spec{ 1, 200 };
+	StorageThread slow(spec);
 	std::mutex m;
 	std::condition_variable cv;
 	std::vector<std::tuple<uint32_t, int, int32_t, bool, std::vector<char>>> read;
@@ -549,9 +551,9 @@ TEST(rows_read)
 	};
 	{
 		DiskStorage s(d, 0, { 1 }, { 0 }, slow);
-		DiskStorage::Done done;
-		done.rows_of = [&](int stage, int token_count, const std::vector<int32_t> &tokens,
-				       std::vector<char> &out, uint64_t &rows) {
+		DiskStorage::Hooks hooks;
+		hooks.read_rows = [&](int stage, int token_count, const std::vector<int32_t> &tokens,
+					  std::vector<char> &out, uint64_t &rows) {
 			{
 				std::lock_guard<std::mutex> l(m);
 				asked.emplace_back(stage, tokens);
@@ -562,12 +564,13 @@ TEST(rows_read)
 			rows = 17 * (uint64_t)token_count;
 			return true;
 		};
-		done.rows_read = [&](uint32_t r, int stage, int32_t i, bool ok, std::vector<char> &&bytes) {
+		hooks.answer = [&](StorageAnswer &&answer) {
 			std::lock_guard<std::mutex> l(m);
-			read.emplace_back(r, stage, i, ok, std::move(bytes));
+			CHECK(answer.kind == StorageAnswer::Kind::rows_read);
+			read.emplace_back(answer.run, answer.stage, answer.step, answer.ok, std::move(answer.data));
 			cv.notify_all();
 		};
-		s.start(std::move(done));
+		s.start(std::move(hooks));
 		const uint64_t t0 = device_ns();
 		s.read_table_rows(3, 0, 7, 2, { 5, 6, 9 });
 		s.read_table_rows(3, 1, 8, 1, { 4 });
@@ -579,7 +582,7 @@ TEST(rows_read)
 		CHECK(std::get<1>(read[1]) == 1 && std::get<2>(read[1]) == 8 && !std::get<3>(read[1]) &&
 			std::get<4>(read[1]).empty());
 		// 34 rows, 2 KB: at least 34 ms
-		CHECK(took >= slow.storage.ns(34, 2000), std::format("{:.3f} s", took / 1e9));
+		CHECK(took >= spec.ns(34, 2000), std::format("{:.3f} s", took / 1e9));
 	}
 }
 
@@ -588,7 +591,8 @@ TEST(shard_ranges)
 	const RunDir rd;
 	const std::string &d = rd.d;
 	CHECK(!d.empty());
-	SharedDevice slow(CoreCosts{}, StorageSpec{ 1, 200 });
+	const StorageSpec spec{ 1, 200 };
+	StorageThread slow(spec);
 	std::mutex m;
 	std::condition_variable cv;
 	std::vector<std::tuple<ValueName, bool, std::vector<char>>> read;
@@ -599,18 +603,16 @@ TEST(shard_ranges)
 	};
 	{
 		DiskStorage s(d, 0, { 1 }, { 0 }, slow);
-		DiskStorage::Done done;
-		done.range_read = [&](const ValueName &range, bool ok, std::vector<char> &&bytes) {
+		DiskStorage::Hooks hooks;
+		hooks.answer = [&](StorageAnswer &&answer) {
 			std::lock_guard<std::mutex> g(m);
-			read.emplace_back(range, ok, std::move(bytes));
+			if (answer.kind == StorageAnswer::Kind::range_read)
+				read.emplace_back(answer.range, answer.ok, std::move(answer.data));
+			else
+				written.push_back(answer.range);
 			cv.notify_all();
 		};
-		done.range_written = [&](const ValueName &range) {
-			std::lock_guard<std::mutex> g(m);
-			written.push_back(range);
-			cv.notify_all();
-		};
-		s.start(std::move(done));
+		s.start(std::move(hooks));
 		const uint64_t t0 = device_ns();
 		s.write_range(weights_name(2, 0), 0, bytes(100000, 'w'));
 		s.write_range(weights_name(2, 1), 100000, bytes(50000, 'w'));
@@ -622,7 +624,7 @@ TEST(shard_ranges)
 			std::get<2>(read[0]).size() == 100000 && std::get<2>(read[1]) == std::get<2>(read[0]));
 		CHECK(written == (std::vector<ValueName>{ weights_name(2, 0), weights_name(2, 1) }));
 		// four accesses, 350 KB: at least 0.8 s and 0.35 s
-		CHECK(took >= slow.storage.ns(4, 350000), std::format("{:.3f} s", took / 1e9));
+		CHECK(took >= spec.ns(4, 350000), std::format("{:.3f} s", took / 1e9));
 		CHECK(!s.holds(2));
 		s.mark_object_stored(weights_name(2, 0));
 		for (int i = 0; i < 2000 && !s.holds(2); i++)

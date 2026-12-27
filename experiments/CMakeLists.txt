@@ -8,6 +8,6 @@ add_executable(dump-ref llama/dump_ref.cpp)
 target_link_libraries(dump-ref PRIVATE llama ggml ggml-base ggml-cpu)
 
 add_executable(calibrate run/calibrate.cpp)
-target_link_libraries(calibrate PRIVATE node)
+target_link_libraries(calibrate PRIVATE emulated)
 add_executable(pad-bench bench/pad_bench.cpp)
-target_link_libraries(pad-bench PRIVATE node)
+target_link_libraries(pad-bench PRIVATE emulated)

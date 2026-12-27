@@ -47,9 +47,8 @@ struct RunPlan {
 	// plan they are
 	device::Devices devices;
 	// products <cols> <n_used> <ns> and product lines, ops <cols> <over> <sw> and op lines: the host's costs, made
-	// once for the run (calibrate; model/run/host_costs.h, MatmulCosts and OpCosts), as they are; with a pad line
-	std::vector<std::string> products;
-	std::vector<std::string> ops;
+	// once for the run (calibrate), as they are (HostCosts::parse, runtime/emulated/host_costs.h); with a pad line
+	std::vector<std::string> cost_lines;
 	std::string calibrated;     // calibrated <text>: where and how the costs were made (a node logs it)
 	int64_t graph_cap = -1;     // graph_cap <MiB>|none, bytes: below 0 the Runner's own; INT64_MAX none
 	std::vector<int> division;  // division <F1,..>: stages 1 to G - 1's first layers, rising; empty: the budget's

@@ -3,7 +3,7 @@
 // has done the high work before it, and before any low work (the device's kernel takes a datagram before any thread
 // runs, and a protocol thread woken by one preempts a computing thread at once). The compute is low: it runs when no
 // high work does. Times are ns on one clock: the simulation's (simulator/node/device.h, SimulatedDevice), or the host's
-// monotonic clock (shared_device.h: the runtime's node, its endpoint and its compute's padding, model/run/pad.h).
+// monotonic clock (runtime/emulated/shared_core.h).
 #pragma once
 #include <algorithm>
 #include <cstdint>

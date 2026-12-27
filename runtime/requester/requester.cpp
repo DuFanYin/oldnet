@@ -23,6 +23,7 @@
 #include "protocol/optimize/kept_asks.h"
 #include "protocol/requester/requester.h"
 #include "runtime/endpoint.h"
+#include "runtime/event_gate.h"
 #include "runtime/log.h"
 #include "runtime/process.h"
 #include "runtime/requester/number.h"
@@ -106,10 +107,10 @@ try {
 			"requester {}: a token of the prompt is not one of the model's {}", id, plan.n_vocab));
 	log_owner(std::format("requester {}: ", id));
 	Loop loop;
-	HostDevice dev(loop, device::CoreCosts{});  // a device of its own that charges nothing
-	Endpoint net(plan, Endpoint::At{ id, ip, port }, loop, dev,
+	EventGate gate(loop);
+	Endpoint net(plan, Endpoint::At{ id, ip, port }, loop, gate,
 		planning::udp_room(plan.net, plan.set, plan.layout, plan.devices.nominal().sock));
-	Requester requester(plan.layout, plan.shape, plan.set, net.way_out(), id, prompt, n_gen);
+	Requester requester(plan.layout, plan.shape, plan.set, net, id, prompt, n_gen);
 	if (plan.set.kept_asks)
 		requester.set_producer_forecast(will_produce_token);
 	loop.log_slow("", [](const std::string &s) { log_own(s); });

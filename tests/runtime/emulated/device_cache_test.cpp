@@ -1,13 +1,14 @@
-// Tests of the device's memory as an op sees it (device/memory.h): the roofline, the cache.
-#include "device/memory.h"
-#include "tests/runtime/harness.h"
+// Tests of the device's memory as an op sees it (runtime/emulated/device_cache.h): the roofline, the cache.
+#include "runtime/emulated/device_cache.h"
 
-using namespace device;
+#include "tests/check.h"
+
+using namespace runtime;
 
 // One rule for every op: on the device it takes as long as its slowest resource, its compute or its memory
 // (the bytes it reads from it at the device's bandwidth), and the overhead of running an op alone; never
 // their sum
-TEST(pad_roofline)
+TEST(an_op_takes_as_long_as_its_slowest_resource)
 {
 	CHECK(roofline(22400000, 0, 8000000, 0.4) == 22400000);          // compute: 22.4 > 20 ms
 	CHECK(roofline(22400000, 0, 16000000, 0.4) == 40000000);         // memory: 40 > 22.4 ms
@@ -20,7 +21,7 @@ TEST(pad_roofline)
 
 // The device's cache holds the address ranges the ops touched, the least recently used out first; what is
 // in it is not read from memory again; a range larger than it streams through and leaves nothing
-TEST(pad_cache_ranges)
+TEST(device_cache_holds_what_was_touched_last)
 {
 	DeviceCache c;
 	c.cap = 1000;

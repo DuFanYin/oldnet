@@ -1,10 +1,5 @@
 #include "model/run/row_reader.h"
 
-#include "device/clock.h"
-#include "model/run/pad.h"
-
-using namespace device;
-
 namespace model {
 
 FileRows &RowReader::file_rows()
@@ -22,8 +17,8 @@ uint64_t RowReader::rows_of(const StepRows &ids) const
 	return n;
 }
 
-bool RowReader::step(uint64_t kv_cache, const StepRows &ids, CpuPad &pad, const std::vector<char> *given_rows,
-	std::vector<float> rows[tab_n])
+bool RowReader::step(uint64_t kv_cache, const StepRows &ids, ComputeDevice &device, const std::vector<char> *given_rows,
+	std::vector<float> rows[tab_n], RowReads &reads)
 {
 	const char *at = nullptr;
 	if (given) {
@@ -39,14 +34,14 @@ bool RowReader::step(uint64_t kv_cache, const StepRows &ids, CpuPad &pad, const 
 			have = !tables[t].there || ah.ids.ids[t] == ids.ids[t];
 		if (ah.kv_cache == kv_cache)
 			ah.got = false;  // this KV cache's: taken, or not its step's rows
-		pad.point();
 		if (have)
-			pad.wait_storage(ah.ready);
-		else {
-			const uint64_t w0 = device_ns();
-			read_step_rows(file_rows(), tables, ids, raw);
-			pad.storage(rows_of(ids), raw.size(), device_ns() - w0);
-		}
+			reads.wait_ns += device.wait_for_read_ahead();
+		else
+			device.read_storage([&] {
+				read_step_rows(file_rows(), tables, ids, raw);
+				reads.count += rows_of(ids);
+				return StorageReads{ rows_of(ids), raw.size() };
+			});
 		at = have ? ah.raw.data() : raw.data();
 	}
 	for (int t = 0; t < tab_n; t++) {
@@ -70,13 +65,15 @@ bool RowReader::reads_ahead() const
 	return any && !given;
 }
 
-void RowReader::ahead(uint64_t kv_cache, const StepRows &ids, CpuPad &pad)
+void RowReader::ahead(uint64_t kv_cache, const StepRows &ids, ComputeDevice &device, RowReads &reads)
 {
 	ah.ids = ids;
-	pad.point();
-	const uint64_t w0 = device_ns();
-	read_step_rows(file_rows(), tables, ah.ids, ah.raw);
-	ah.ready = pad.storage_ahead(rows_of(ah.ids), ah.raw.size(), device_ns() - w0);
+	device.read_storage_ahead([&] {
+		read_step_rows(file_rows(), tables, ah.ids, ah.raw);
+		reads.count += rows_of(ah.ids);
+		reads.ahead += rows_of(ah.ids);
+		return StorageReads{ rows_of(ah.ids), ah.raw.size() };
+	});
 	ah.kv_cache = kv_cache;
 	ah.got = true;
 }

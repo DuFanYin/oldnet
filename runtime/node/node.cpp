@@ -33,7 +33,9 @@
 #include "common/line.h"
 #include "device/clock.h"
 #include "protocol/node/node.h"
+#include "runtime/emulated/device.h"
 #include "runtime/endpoint.h"
+#include "runtime/event_gate.h"
 #include "runtime/log.h"
 #include "runtime/node/budget.h"
 #include "runtime/node/compute.h"
@@ -81,7 +83,7 @@ struct MemoryHigh {
 	int fd = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
 	uint64_t told = 0;  // resident bytes when it last told
 
-	void check(const Node &protocol, RealCompute &cmp, const Endpoint &net)
+	void check(const Node &protocol, RealCompute &cmp, size_t held_out_bytes)
 	{
 		char b[128];
 		const ssize_t r = fd >= 0 ? pread(fd, b, sizeof(b) - 1, 0) : -1;
@@ -100,7 +102,7 @@ struct MemoryHigh {
 			"memory at its most: resident {:.2f} MiB (shared {:.2f}): values held {:.2f}, graphs kept {:.2f}, "
 			"datagrams held {:.2f}",
 			mib(res), mib(shared * page), mib(protocol.memory_bytes()), mib(cmp.graphs_kept_bytes()),
-			mib(net.held_out_bytes()));
+			mib(held_out_bytes));
 #if defined(__GLIBC__)
 		const struct mallinfo2 m = mallinfo2();
 		log_own(s +
@@ -171,61 +173,53 @@ try {
 	if (const std::string why = udp_bufs_short(mine.udp); !why.empty())  // the host's limit, not the plan's
 		throw std::runtime_error(std::format("node {}: {}", id, why));
 
-	// Made in the order each needs the ones before: the device (its core with the plan's core line, its storage),
-	// its storage, its compute, its network; then its protocol, which holds them; then each is started with where
-	// what it does goes, the protocol last
+	// Made in the order each needs the ones before: the loop and the storage's thread; the small device it stands
+	// for, if the plan says one; its storage, its compute, its network; then its protocol, which holds them. Then
+	// each is started with where what it does goes, the protocol last
 	Loop loop;
-	HostDevice dev(loop, plan.devices.at(id).core, plan.devices.at(id).storage);
-	DiskStorage disk(
-		plan.dir, id, plan.layout.assigned_shards_by_node[id], plan.layout.assigned_tables(id), dev.shared);
 	loop.log_slow("", [](const std::string &s) { log_own(s); });
-	RealCompute cmp(plan, id, loop, dev, disk);
+	StorageThread storage_thread(plan.devices.at(id).storage);
+	const std::unique_ptr<EmulatedDevice> emulated = EmulatedDevice::for_node(plan, id, loop, storage_thread);
+	EventGate at_once(loop);
+	EventGate &gate = emulated ? emulated->gate() : at_once;
+	DiskStorage disk(
+		plan.dir, id, plan.layout.assigned_shards_by_node[id], plan.layout.assigned_tables(id), storage_thread);
+	MakeComputeDevice make_device;
+	if (emulated)
+		make_device = [&emulated](const Model &model) { return emulated->compute_device(model); };
+	RealCompute cmp(plan, id, gate, disk, storage_thread, make_device);
 	Endpoint::At at{ id, "", 0 };
 	if (!plan_address(plan, id, at.ip, at.port))
 		throw std::invalid_argument(std::format("node {}: the plan gives it no address", id));
-	Endpoint net(plan, at, loop, dev, mine.udp);
-	Node node(plan.layout, plan.shape, plan.set, id, net.way_out(), cmp, disk);
+	Endpoint endpoint(plan, at, loop, gate, mine.udp);
+	NodeNetwork &network = emulated ? emulated->network(endpoint) : endpoint;
+	Node node(plan.layout, plan.shape, plan.set, id, network, cmp, disk);
 	cmp.start(node);
-	disk.start({ [&dev, &node](const protocol::ValueName &range, bool ok, std::vector<char> &&data) {
-		dev.post([&node, range, ok, data = std::move(data)]() mutable {
-			node.input(device_ns(), StorageAnswer::range_read(range, ok, std::move(data)));
-		});
+	disk.start({
+		.answer =
+			[&gate, &node](StorageAnswer &&answer) {
+		gate.post(
+			[&node, answer = std::move(answer)]() mutable { node.input(device_ns(), std::move(answer)); });
 	},
-		[&dev, &node](const protocol::ValueName &range) {
-		dev.post([&node, range] { node.input(device_ns(), StorageAnswer::range_written(range)); });
-	},
-		[&cmp](int stage, int token_count, const std::vector<int32_t> &tokens, std::vector<char> &out,
-			uint64_t &rows) { return cmp.read_rows(stage, token_count, tokens, out, rows); },
-		[&dev, &node](uint32_t r, int stage, int32_t st, bool ok, std::vector<char> &&data) {
-		dev.post([&node, r, stage, st, ok, data = std::move(data)]() mutable {
-			node.input(device_ns(), StorageAnswer::rows_read(r, stage, st, ok, std::move(data)));
-		});
-	},
-		[&dev, &node](const LogId &log, const protocol::ValueName &name, bool ok, std::vector<char> &&data) {
-		dev.post([&node, log, name, ok, data = std::move(data)]() mutable {
-			node.input(device_ns(), StorageAnswer::log_read(log, name, ok, std::move(data)));
-		});
-	},
-		[&dev, &node](const LogId &log, const protocol::ValueName &name) {
-		dev.post([&node, log, name] { node.input(device_ns(), StorageAnswer::log_written(log, name)); });
-	},
-		[&dev, &node](const RequestMark &mark) {
-		dev.post([&node, mark] { node.input(device_ns(), StorageAnswer::mark_written(mark)); });
-	},
+		.read_rows = [&cmp](int stage, int token_count, const std::vector<int32_t> &tokens,
+				     std::vector<char> &out,
+				     uint64_t &rows) { return cmp.read_rows(stage, token_count, tokens, out, rows); },
 		// the process again, from its first line: the same program with what it was given, in this process's
 		// place (its threads end with it, and nothing it had open goes over)
-		[argv] {
+		.restart =
+			[argv] {
 		close_range(
 			3, ~0U, CLOSE_RANGE_CLOEXEC);  // (as it goes: a thread at work until then finds its files open)
 		execv("/proc/self/exe", argv);
 		std::println(stderr, "cannot start again: {}", strerror(errno));
 		_exit(1);
-	} });
-	net.start([&node](int from, std::vector<char> &&bytes) {
+	},
+	});
+	endpoint.start([&node](int from, std::vector<char> &&bytes) {
 		node.input(device_ns(), DatagramInput{ from, std::move(bytes) });
 	});
 	// Its link up asks to be called at a time, between its ticks (Node::next_link_wakeup_at): asked after each
-	// event, the call an event of its own then, in the core's turn; set once for a time, and again when the node
+	// event, the call an event of its own then; set once for a time, and again when the node
 	// says an earlier one
 	uint64_t link_call = 0;  // the time of the call set, until it is run (0: none)
 	// What happened to the node is said after each event too: the events between its state now and the last said
@@ -238,7 +232,7 @@ try {
 			log_own(device::Line(e).str());
 		was = std::move(now);
 	};
-	dev.after_event = [&] {
+	gate.after_event = [&] {
 		says();
 		const uint64_t t = node.next_link_wakeup_at();
 		if (!t || (link_call && link_call <= t))
@@ -247,7 +241,7 @@ try {
 		loop.at(t, [&, t] {
 			if (link_call != t)  // asked for an earlier time since
 				return;
-			dev.run([&] {
+			gate.run([&] {
 				link_call = 0;
 				node.input(device_ns(), WakeupInput::link);
 			});
@@ -280,7 +274,7 @@ try {
 	// steps'
 	auto counts = [&] {
 		last_counts = device_ns();
-		log_own(net.counts_line());
+		log_own(endpoint.counts_line());
 		log_own(device::Line("counts protocol").add(node.counts()).str());
 		rusage u{};
 		getrusage(RUSAGE_THREAD, &u);
@@ -297,10 +291,10 @@ try {
 				.put("held_requests", (uint64_t)node.request_headers().held_request_count())
 				.put("held_kv_caches", cmp.runs_held())
 				.str());
-		if (dev.charged())
-			log_own(device::Line("counts core").add(dev.counts).str());
-		if (dev.shared.storage.on()) {  // its storage's pieces, and the time they waited for others'
-			const device::StorageQueue::Counts sc = dev.shared.storage_counts();
+		if (emulated)
+			emulated->log_counts();
+		if (storage_thread.takes_time()) {  // its storage's pieces, and the time they waited for others'
+			const device::StorageQueue::Counts sc = storage_thread.counts();
 			log_own(device::Line("counts storage")
 					.put("storage_pieces", sc.pieces)
 					.put("storage_waited_ns", sc.waited_ns)
@@ -310,11 +304,11 @@ try {
 	};
 	StallReport stalls;
 	MemoryHigh memory;
-	bool tick_waits = false;  // a tick waits for the core: the next is not asked for meanwhile
+	bool tick_waits = false;  // a tick waits at the gate: the next is not asked for meanwhile
 	loop.run(node.tick_ns(), [&] {
 		if (!tick_waits) {
 			tick_waits = true;
-			dev.run([&] {  // one turn of the core
+			gate.run([&] {
 				tick_waits = false;
 				node.input(device_ns(), WakeupInput::tick);
 			});
@@ -327,7 +321,7 @@ try {
 			last_stalls = device_ns();
 			stalls.check(node, last_stalls);
 		}
-		memory.check(node, cmp, net);
+		memory.check(node, cmp, emulated ? emulated->held_bytes() : 0);
 	});
 	process_ending();
 	log_own(std::string("asked to end (") + strsignal(ended_by) + ")");

@@ -16,9 +16,9 @@ add_executable(protocol-tests main.cpp protocol/base/layout_test.cpp protocol/ba
 target_link_libraries(protocol-tests PRIVATE protocol)
 add_test(NAME protocol-tests COMMAND protocol-tests)
 
-# model-tests: the model's parts that need no model file, the device's time charged
+# model-tests: the model's parts that need no model file
 add_executable(model-tests main.cpp model/run/graph_cache_test.cpp model/step/inputs_test.cpp model/step/stage_plan_test.cpp
-               model/shard_test.cpp model/run/pad_test.cpp model/run/host_costs_test.cpp model/run/runner_test.cpp
+               model/shard_test.cpp model/run/runner_test.cpp
                model/step/graph_test.cpp)	# last: its threads (OpenMP's) stay, spinning, after it
 target_link_libraries(model-tests PRIVATE model)
 add_test(NAME model-tests COMMAND model-tests)
@@ -29,11 +29,15 @@ add_executable(planning-tests main.cpp planning/model_data_test.cpp planning/sta
 target_link_libraries(planning-tests PRIVATE planning)
 add_test(NAME planning-tests COMMAND planning-tests)
 
-# runtime-tests: the runtime's parts that need no model, the device's core, the run's clock
-add_executable(runtime-tests main.cpp runtime/node/allreduce_handoff_test.cpp runtime/node/disk_storage_test.cpp runtime/node/cpu_turns_test.cpp runtime/node/shard_test.cpp runtime/device_test.cpp
-               runtime/run_plan_test.cpp runtime/net_test.cpp runtime/endpoint_test.cpp common/line_test.cpp device/core_test.cpp
-               device/clock_test.cpp device/memory_test.cpp device/storage_test.cpp device/kinds_test.cpp)
-target_link_libraries(runtime-tests PRIVATE node)
+# runtime-tests: the runtime's parts that need no model file, a small device emulated, the device's facts, the run's
+# clock
+add_executable(runtime-tests main.cpp runtime/node/allreduce_handoff_test.cpp runtime/node/storage_thread_test.cpp runtime/node/disk_storage_test.cpp runtime/node/cpu_turns_test.cpp runtime/node/shard_test.cpp
+               runtime/emulated/core_test.cpp runtime/emulated/network_test.cpp runtime/emulated/device_cache_test.cpp runtime/emulated/host_costs_test.cpp
+               runtime/emulated/host_meter_test.cpp runtime/emulated/measure_costs_test.cpp runtime/emulated/compute_device_test.cpp runtime/emulated/charged_steps_test.cpp
+               runtime/emulated/device_test.cpp
+               runtime/run_plan_test.cpp runtime/loop_test.cpp runtime/net_test.cpp runtime/endpoint_test.cpp common/line_test.cpp device/core_test.cpp
+               device/clock_test.cpp device/storage_test.cpp device/kinds_test.cpp)
+target_link_libraries(runtime-tests PRIVATE emulated)
 add_test(NAME runtime-tests COMMAND runtime-tests)
 
 # simulator-tests: the simulator's parts on runs built by hand: the simulated network, the made-up model, the moments a

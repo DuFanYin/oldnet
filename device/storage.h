@@ -7,7 +7,7 @@
 // Requests of one priority are done in the order they were asked. If they take turns, each has one piece, and then the
 // next of them has one.
 //
-// The queue only decides. What runs it is the runtime's SharedDevice and the simulator's SimulatedDevice. Times are ns
+// The queue only decides. What runs it is the runtime's StorageThread and the simulator's SimulatedDevice. Times are ns
 // on one clock, the clock of the core's times (core.h).
 #pragma once
 #include <algorithm>
