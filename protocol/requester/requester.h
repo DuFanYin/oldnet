@@ -36,6 +36,11 @@ public:
 	Requester(const Requester &) = delete;
 	Requester &operator=(const Requester &) = delete;
 
+	// Attached, the ask for a token no node is said to hold is left with one for which this is true (n: the token; x, e: a
+	// node, and what it says), if there is one; else each candidate is asked in rotation.
+	using Makes = bool (*)(const Graph &graph, int32_t x, const Entry &e, const Name &n);
+	void attach(Makes makes) { makes_ = makes; }
+
 	// ---- events
 	void start(uint64_t t, uint32_t used);	// used: the highest number any of its processes used (0: none)
 	void message(uint64_t t, int from, std::vector<char> &&bytes);
@@ -44,7 +49,6 @@ public:
 
 	const Layout &layout;
 	const Terms terms;	// the group's
-	const Switches switches;
 	const Timing times;
 	const uint32_t group;	// the group's identity
 	const int id;
@@ -87,6 +91,7 @@ private:
 	const size_t enough_;			// how many nodes must write what it says
 	std::set<int32_t> wrote_;		// the nodes that last said they have
 	std::map<int32_t, uint64_t> spoke_;	// by node: when it last told it what it says now
+	Makes makes_ = nullptr;
 
 	void says(uint32_t number);
 	void talk();

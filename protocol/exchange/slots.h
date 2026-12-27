@@ -12,7 +12,7 @@
 // down for longer than a round trip once stopped (one back sooner has forgotten what it sent, and sends it again),
 // and measured it saves no time, for a node goes on being asked while it gives.
 //
-// So a value whose next node has no slot, none being free, waits for one and is asked of no one (by_name): the nodes
+// So a value whose next node has no slot, none being free, waits for one and is asked of no one (Holders::next): the nodes
 // that hold slots and give nothing are then asked no more, and their slots are free a slot_void later.
 //
 // Here too, how many names are asked of each node as a class no step waits for, of all this node's holdings: what each has

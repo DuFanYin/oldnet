@@ -1,33 +1,27 @@
-// What others ask of an endpoint and it does not hold yet: their asks, kept until it has what they asked. What goes of
-// these by time alone is looked for when the earliest may have gone. It knows the names and who asked, not how a value
-// is made nor whether it will be: the giving side says.
+// What others ask of one holding and it does not have in memory yet: their asks, kept until the value is here, or is to be
+// had no more, or its asker has long not said it. It says which asks end so, and how; who keeps the table acts on it.
 #pragma once
 #include <algorithm>
 #include <cstdint>
-#include <iterator>
 #include <map>
-#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
 
-#include "protocol/transport/datagram.h"
 #include "protocol/base/cached.h"
+#include "protocol/base/env.h"
 #include "protocol/base/layout.h"
 #include "protocol/base/names.h"
 #include "protocol/base/settings.h"
+#include "protocol/exchange/holdings.h"
 #include "protocol/serving/values.h"
+#include "protocol/transport/datagram.h"
 #include "protocol/transport/uplink.h"
 
 namespace protocol {
 
-// A kept ask: for a value in its storage (stored), or else for one it lacks and is to make (Holdings::will_have). It is
-// answered once the value is held (read or made), or dropped three poll periods after it was last said
-// (Timing::asks_kept_for), or once the node makes the value no more. Kept of it: all that the asker last said of the
-// value (runs: it asks for each run of pieces it lacks separately, in one datagram), and when (at). For a value in its
-// storage, the ask has its position in its class's line on the uplink from when it was asked (Uplink::asked), and is
-// given what is read only if it is still being said (Timing::said_still): its asker repeats it as long as it relies on
-// this node.
+// A kept ask: all that its asker last said of the value (runs: it asks for each run of pieces it lacks separately, in one
+// datagram), and when (at).
 struct Awaited {
 	struct Run {
 		uint32_t off = 0, len = 0;
@@ -35,118 +29,55 @@ struct Awaited {
 	std::vector<Run> runs;
 	uint64_t at = 0;
 	Class of = Class::step;	// what its asker wants it for (Ask::of)
-	bool stored = false;
 };
-// What others ask of one holding. Kept asks expire by time alone (three poll periods after they were last said); they
-// are scanned only when the earliest may have expired, not each time (Earliest).
+
+// The asks kept of one holding (holdings, of), so many at most, whoever and however many ask. One is dropped once it was
+// last said longer ago than an ask is kept (Timing::asks_kept_for).
 class Give {
 public:
-	// The most asks kept, for each of the two kinds, whoever and however many ask (Giver::answer says what becomes
-	// of one more). Each kind has a quota of its own: asks for what it is to make come step after step without end,
-	// and in a shared quota they would keep out those for what it holds.
-	//
-	// For what is in its storage: as many as the pieces its uplink sends in the time after which an ask is
-	// repeated. One more ask is repeated by then, and until then the uplink has enough to send, even if no ask is
-	// for more than a piece.
-	static size_t stored_most(const Link &own, uint64_t again)	// again: Timing::ask_again
+	Give(const Env &env, const Verifier &verify, const Holdings &holdings, Holding of, size_t most)
+		: env_(env), verify_(verify), holdings_(holdings), of_(of), most_(most)
+	{
+	}
+	size_t most() const { return most_; }
+	size_t kept() const { return kept_; }
+	const Awaited *find(const Name &n, int32_t from) const;		// the ask of `from` for n (nullptr: none is kept)
+	// Keeps an ask of `from`, said at `at`: its run of pieces beside those it asked in the same datagram, and in
+	// place of what it asked before. false: as many are kept as may be, and this one is not.
+	bool keep(const Ask &a, int32_t from, uint64_t at);
+	void forget(const Name &n, int32_t from);	// that ask is kept no more, if it was
+
+	// What becomes of an ask as it is looked at: it waits on; its value is here, to be given; it is dropped, its asker
+	// not having said it for long; or the value is to be had no more.
+	enum class Fate : uint8_t { waits, given, dropped, no_more };
+	struct Gone {
+		Name name;
+		int32_t from = -1;
+		Awaited ask;
+		Fate fate = Fate::waits;
+	};
+	// The asks that end now, kept no more: by name, and those for one name by asker. held_changed: the names whose being
+	// held changed since this was last called. self: what the node says of itself.
+	std::vector<Gone> look(const std::vector<Name> &held_changed, const Self &self, uint64_t now);
+	// Drops what `from` asked of request r's steps, which it computes no more: the names. (Not the request itself nor its
+	// tokens: its header may still lack them.)
+	std::vector<Name> let_go(int32_t from, const RequestId &r);
+	// Drops every ask, what they were for being over: each asker and name.
+	std::vector<std::pair<int32_t, Name>> clear();
+
+	// ---- memory budget of what a node holds for others (Node::held_most)
+	// As many asks for what is in its storage as the pieces its uplink sends in the time after which an ask is
+	// repeated (again: Timing::ask_again). One more ask is repeated by then, and until then the uplink has enough to
+	// send, even if no ask is for more than a piece.
+	static size_t stored_most(const Link &own, uint64_t again)
 	{
 		return std::max<size_t>(1, (size_t)(own.up_mbit * 1e6 / 8 * (double)again / 1e9 / piece_bytes));
 	}
-	// For what it is to make: what the takers of its values ask for at once, were it the only node of its shard
-	// left. Then the nodes of each other shard all pair with it (Placement::counterpart), as many as a shard has
-	// (two at least: it may stand in for one). The stage's other shards ask for its part of each all-reduce of a
-	// step, or a slice of it, and for the slice of the sum it makes, for the step they compute and the next
-	// (needs); the next stage's shards ask for its stage's output and its part of the handoff, for the step they
-	// compute and those they ask ahead.
-	static size_t to_make_most(const Layout &layout, const Terms &t)
-	{
-		size_t rounds = 1;	// the handoff's own, or the head's
-		for (const ModelShape::Stage &s : t.model.stages)
-			rounds = std::max(rounds, s.allreduces.size() + 1);
-		const size_t P = (size_t)layout.P, k = std::max<size_t>(2, ((size_t)layout.N + (size_t)layout.S - 1) / (size_t)std::max(layout.S, 1));
-		return k * ((P - 1) * 2 * rounds * 2 + P * 2 * (1 + (size_t)steps_asked_ahead));
-	}
-	struct Most {
-		size_t stored = 0, to_make = 0;
-	};
-	explicit Give(const Most &most) : most_(most) {}
-	const Most &most() const { return most_; }
-	size_t kept(bool stored) const { return kept_[stored]; }	// how many, of that kind
-	const Awaited *find(const Name &n, int32_t from) const;		// the ask of `from` for n (nullptr: none is kept)
-	// The asks of `from` for what it is to make, which it means when it says its asks are as before (AsBefore): how
-	// many, and the xor of name_digest over their names; and each, as it said it last.
-	AsBefore as_before(int32_t from) const;
-	std::vector<Ask> left_by(int32_t from) const;
-	// Keeps an ask of `from`, said at `at`: its run of pieces beside those it asked in the same datagram, and in
-	// place of what it asked before. nullptr: the quota is full.
-	const Awaited *keep(const Ask &a, int32_t from, uint64_t at, bool stored);
-
-	// Examining the kept asks. settle(n, goes): those for one name, asker by asker; goes(from, ask) returns true
-	// when the ask is kept no more (given, or dropped). settle_all: all of them; goes_of(name) gives the predicate
-	// for a name's asks. due: they are all to be examined, for the earliest may have waited as long as an ask is
-	// kept. asked_of: of these names and the slices of each, those asked for, in the order of the names. first_to_go:
-	// with nothing done, the first name of which an ask would go (nullptr: none).
-	template <class Goes> void settle(const Name &n, Goes &&goes)
-	{
-		if (const auto it = awaited_.find(n); it != awaited_.end()) {
-			look(it->first, it->second, goes);
-			if (it->second.empty())
-				awaited_.erase(it);
-		}
-	}
-	template <class GoesOf> void settle_all(GoesOf &&goes_of)
-	{
-		uint64_t earliest = no_time;
-		for (auto it = awaited_.begin(); it != awaited_.end();) {
-			look(it->first, it->second, goes_of(it->first));
-			for (const auto &[from, a] : it->second)
-				earliest = std::min(earliest, a.at);
-			it = it->second.empty() ? awaited_.erase(it) : std::next(it);
-		}
-		since_.looked(earliest);
-	}
-	bool due(uint64_t now, uint64_t kept_for) const { return since_.due(now, kept_for); }
-	std::set<Name> asked_of(const std::vector<Name> &names) const;
-	template <class GoesOf> const Name *first_to_go(GoesOf &&goes_of) const
-	{
-		for (const auto &[n, by] : awaited_) {
-			auto goes = goes_of(n);
-			for (const auto &[from, w] : by)
-				if (goes(from, w))
-					return &n;
-		}
-		return nullptr;
-	}
-	// Node `from` wants no more of the names for which of(name) is true: its asks for them are dropped, gone(name)
-	// being called for each first.
-	template <class Of, class Gone> void drop(int32_t from, Of &&of, Gone &&gone)
-	{
-		for (auto it = awaited_.begin(); it != awaited_.end();) {
-			const Name &n = it->first;
-			if (const auto a = it->second.find(from); of(n) && a != it->second.end()) {
-				gone(n);
-				counts(n, from, a->second.stored, false);
-				it->second.erase(a);
-			}
-			it = it->second.empty() ? awaited_.erase(it) : std::next(it);
-		}
-	}
-	// Everything is dropped, gone(from, name) being called for each first: what the asks were for is over.
-	template <class Gone> void clear(Gone &&gone)
-	{
-		for (const auto &[n, by] : awaited_)
-			for (const auto &[from, a] : by)
-				gone(from, n);
-		*this = Give(most_);
-	}
-
-	// ---- memory budget of what a node holds for others (Node::held_most)
+	static uint64_t held_most(size_t most) { return most * awaited_held; }	// of so many asks kept
 	// names_asked: the names an asker is given pieces of at once: for each of its next steps (steps_asked_ahead),
 	// an input and the handoff's sum, and an all-reduce's part and its sum, each whole or as a slice. awaited_held:
-	// a kept ask, its name by asker (awaited_) and its runs. left_held: an ask for what it is to make, once more by
-	// its asker (left_).
-	static constexpr uint64_t names_a_step = 4, names_asked = steps_asked_ahead * names_a_step, awaited_held = 160, left_held = 64;
-	static uint64_t awaited_most(const Most &m) { return (m.stored + m.to_make) * awaited_held + m.to_make * left_held; }
+	// a kept ask, its name by asker (awaited_) and its runs.
+	static constexpr uint64_t names_a_step = 4, names_asked = steps_asked_ahead * names_a_step, awaited_held = 160;
 	// The values made for askers and held while they are asked for (Values::Kept::asked), of a lane's request: the
 	// head's parts, one per step; the table rows read for others, one step's per stage that reads any (a step has
 	// at most `tokens` tokens). Counted for the steps the askers are at: one node of each shard of a stage asks
@@ -158,30 +89,21 @@ public:
 	}
 
 private:
-	Most most_;
-	std::map<Name, std::map<int32_t, Awaited>> awaited_;	// by name, then by asker
-	size_t kept_[2] = {};	// [0] for what it is to make, [1] for what is in its storage (Awaited::stored)
-	// The asks for what it is to make, once more by asker.
-	struct ByAsker {
-		using is_transparent = void;
-		using Key = std::pair<int32_t, Name>;
-		bool operator()(const Key &a, const Key &b) const { return a < b; }
-		bool operator()(const Key &a, int32_t from) const { return a.first < from; }
-		bool operator()(int32_t from, const Key &b) const { return from < b.first; }
-	};
-	std::set<std::pair<int32_t, Name>, ByAsker> left_;
-	Earliest since_;	// when the kept asks were said: the earliest
+	using ByAsker = std::map<int32_t, Awaited>;
+	const Env &env_;
+	const Verifier &verify_;
+	const Holdings &holdings_;
+	const Holding of_;
+	const size_t most_;
+	std::map<Name, ByAsker> awaited_;
+	size_t kept_ = 0;
+	Earliest since_;				// when the kept asks were said: the earliest
+	OnChange<Holdings::WillHave> will_have_;	// what they were last all looked at by
 
-	void counts(const Name &n, int32_t from, bool stored, bool more);	// an ask is kept (more), or is no more
-	template <class Goes> void look(const Name &n, std::map<int32_t, Awaited> &by, Goes &&goes)
-	{
-		for (auto a = by.begin(); a != by.end();)
-			if (goes(a->first, std::as_const(a->second))) {
-				counts(n, a->first, a->second.stored, false);
-				a = by.erase(a);
-			} else
-				++a;
-	}
+	// of these names and the slices of each, those asked for
+	std::set<Name> asked_of(const std::vector<Name> &names) const;
+	// what becomes of the asks for n: called with each, one after another
+	auto fate_of(const Name &n, const Self &self, uint64_t now) const;
 };
 
 }	// namespace protocol

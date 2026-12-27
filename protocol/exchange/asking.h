@@ -11,13 +11,13 @@
 
 #include "protocol/base/cached.h"
 #include "protocol/base/env.h"
-#include "protocol/base/settings.h"
 #include "protocol/evidence/evidence.h"
 #include "protocol/evidence/hearsay.h"
 #include "protocol/evidence/placement.h"
 #include "protocol/exchange/fetch.h"
 #include "protocol/exchange/holders.h"
 #include "protocol/exchange/holdings.h"
+#include "protocol/exchange/hooks.h"
 #include "protocol/exchange/wants.h"
 #include "protocol/exchange/whom.h"
 #include "protocol/io/storage.h"
@@ -48,28 +48,6 @@ private:
 	std::map<int32_t, HasMore> more_;
 };
 
-// Used only where asks are kept: the farthest step known to be made on each stage, by what a node of it, or of a later
-// stage, has said its KV cache includes, over all that nodes said while the run lasts (each stage made every step through
-// it). What was made stays made, however long ago it was said and whatever became of that node since.
-struct Made {
-	explicit Made(const Layout &l) : said((size_t)l.G, EMPTY) {}
-	std::vector<int32_t> said;	// by stage
-	void says(const Layout &l, int32_t shard, int32_t step)	// a node on this shard has made this step
-	{
-		for (int g = shard < 0 ? -1 : l.stage(shard); g >= 0 && said[(size_t)g] < step; g--)
-			said[(size_t)g] = step;
-	}
-	void hear(const Layout &l, const Holders &holders, const std::vector<int32_t> &of)	// what these say now
-	{
-		for (int32_t x : of)
-			if (const Entry *e = holders.said(x))
-				says(l, e->self.shard, e->said.rec.cache);
-	}
-	// ... or the step of the last token made, which every stage made (token; EMPTY: none but the prompt's, had from
-	// the start, which say nothing)
-	int32_t to(int stage, int32_t token) const { return stage < 0 ? EMPTY : std::max(said[(size_t)stage], token); }
-};
-
 // What a node is to say of what it lacks, in this order.
 struct Asks {
 	struct Saying {
@@ -77,13 +55,7 @@ struct Asks {
 		std::optional<Ask> ask;	// none: a datagram alone, to hear of it
 	};
 	std::vector<Saying> all;
-	// By node: its asks of these names were said before, and one word says that they are as before (AsBefore) in
-	// place of those not sent yet.
-	struct Same {
-		AsBefore word;
-		std::set<Name> names;
-	};
-	std::map<int32_t, Same> as_before;
+	std::map<int32_t, Waiting::Same> as_before;	// by node: said to it in place of those of its asks not sent yet
 	void say(int32_t to, const Ask &a) { all.push_back(Saying{ to, a }); }
 	void touch(int32_t to) { all.push_back(Saying{ to, std::nullopt }); }
 };
@@ -124,12 +96,13 @@ bool takes(Holding h, const Name &n, const Lane &lane, const Headers &headers);
 
 class Asker {
 public:
-	Asker(const Env &env, const Switches &switches, const Verifier &verify, const Evidence &ev, const Placement &placement, const Hearsay &hearsay,
+	Asker(const Env &env, const Verifier &verify, const Evidence &ev, const Placement &placement, const Hearsay &hearsay,
 	      Residence &res, NodeStorage &store, Headers &headers, Lane &lane, Changes &changes)
-		: env_(env), switches_(switches), verify_(verify), ev_(ev), placement_(placement), hearsay_(hearsay), res_(res), store_(store),
+		: env_(env), verify_(verify), ev_(ev), placement_(placement), hearsay_(hearsay), res_(res), store_(store),
 		  headers_(headers), lane_(lane), changes_(changes), holders_(env, verify, ev, placement, res)
 	{
 	}
+	void attach(Waiting *waiting) { waiting_ = waiting; }
 	// The lane's run was replaced, or ended: what is kept of the old run's asks is dropped, and created for a new
 	// one. jobs: what the run makes for askers (nullptr: there is no run).
 	void run_changed(const Jobs *jobs);
@@ -147,10 +120,10 @@ public:
 	Took take(const Piece &p, int32_t from, const Life &life, uint64_t now);
 	// endpoint x says this of a request: what its header lacks may be had of it
 	void heard(int32_t x, const RequestSaid &s) { headers_wanted_.heard(headers_, x, s); }
-	// What d's sender says of the values asked of it, each passed to the holding that takes its name. And of the
-	// asks said to be as before (AsBefore): if it confirms the digest last sent, each of them is still kept, by its
-	// word now.
+	// What d's sender says of the values asked of it, each passed to the holding that takes its name.
 	void answered(const Datagram &d);
+	const Holders &holders() const { return holders_; }
+	const Fetch *asks(Holding h) const { return const_cast<Asker *>(this)->in(h); }	// (nullptr: of the run, and there is none)
 	int slots_taken(uint64_t now) const { return slots_.taken(now); }	// (Slots::taken)
 	// what asking of one node after another cost, of all it asked for (Fetch::Copies)
 	Fetch::Copies copies() const
@@ -169,7 +142,6 @@ public:
 
 private:
 	const Env &env_;
-	const Switches &switches_;
 	const Verifier &verify_;
 	const Evidence &ev_;
 	const Placement &placement_;
@@ -182,6 +154,7 @@ private:
 	// the node's change list: the run's Fetch records the names whose pieces start or stop arriving
 	Changes &changes_;
 	const Jobs *jobs_ = nullptr;	// what the run makes for askers (while there is a run)
+	Waiting *waiting_ = nullptr;	// (none: a value no node is said to hold is asked of the next by name)
 
 	// ---- what it keeps
 	Holders holders_;	// who has what it lacks, and who is to make it
@@ -193,54 +166,35 @@ private:
 	HeadersWanted headers_wanted_;
 	// ... and for the lane's run, with the key its wants are laid out under
 	struct OfLane {
-		OfLane(const Layout &l, Slots *slots, std::vector<Name> *coming) : in(slots, coming), made(l) {}
+		OfLane(Slots *slots, std::vector<Name> *coming) : in(slots, coming) {}
 		Fetch in;
 		Wanted wanted;
 		OnChange<WantsBy> by;
-		Made made;
 	};
 	std::optional<OfLane> run_;
 	Fetch::Copies copies_before_;	// of the runs before this one
-	// the nodes it told that its asks are as before (as_before) and that have not confirmed since, each with the
-	// digest sent
-	std::map<int32_t, uint32_t> as_before_waits_;
 
 	Fetch *in(Holding h) { return h == Holding::weights ? &weights_in_ : h == Holding::logs ? &headers_in_ : run_ ? &run_->in : nullptr; }
-	const Fetch *in(Holding h) const { return const_cast<Asker *>(this)->in(h); }
-	uint64_t again() const { return env_.times.ask_again(env_.terms.link); }	// how long after an ask a value is asked for again
-	// The asks of one settle. said_again: the nodes whose kept asks were said again, their poll period over.
-	// said_anew: the nodes to which such an ask says something new.
-	struct Settling {
-		Asks out;
-		std::set<int32_t> said_again, said_anew;
-	};
 	void check_there(uint64_t now) const;	// to verify: which nodes are there is the same in the placement as they are heard
 	// Sets in its Fetch what the run wants. weights_places: Ranges::places
 	void run_wants(const Changes &since, int weights_places, uint64_t now);
-	// The farthest step known to be made on a stage (Made): as the nodes said, or that of the last token
-	// made
-	int32_t made_to(int stage) const;
-	// Of whom w is asked: one that gives it; else where asks are kept one that is to make it (not what takes a slot);
-	// else the next by name: one of them may hold it and its record not say so. That it was asked by name is held
-	// against no node: one that says since that it holds the value, or is to make it, is one of the former at once.
-	Whom whom(const Want &w, const Asked &a, uint64_t now) const;
-	// ... in the turn of a, w's ask: how far it came is kept there. A turn that is over begins again once an ask's time has
-	// gone by since a node was last asked.
-	Whom in_turn(const Want &w, Asked &a, uint64_t now) const;
-	// Asks each value of `f` that is wanted and due of one node. heard: the nodes whose evidence changed since it
-	// last asked.
-	void ask_for(Settling &s, Fetch &f, const std::vector<int32_t> &heard, uint64_t now);
-	// Asks for the value of a, which is due: of one that holds it each time, as long as that one goes on giving it; of one
-	// that keeps the ask as the node to make it, only when there is something new to say, or once a poll period.
-	void ask_one(Settling &s, Fetch &f, Asked &a, uint64_t now);
-	bool waits_there(const Asked &a, uint64_t now) const;	// the node asked keeps the ask, and need not be told again
-	// The value of a, its ask left with a node that does not hold it, holds this node up: it is looked for by name besides,
-	// of who holds it now (ready: given if held, else nothing kept of the ask nor made for it). Of its counterpart and its
-	// own shard's nodes, the likeliest, each poll period; of its other candidates one after another, on in its turn.
-	void look_on(Settling &s, const Want &w, Asked &a, const Ask &ready, uint64_t now);
-	// The asks left with x that x said it keeps were said again in this settle, their poll period over: in place of each of
-	// them x is told that they are as before (AsBefore), if it may be.
-	void as_before(Settling &s, int32_t x);
+	// Of whom a, which holding h asks for, is asked: one that gives it; else the one its ask is left with (Waiting::stay;
+	// not what takes a slot); else the next by name: one of them may hold it and its record not say so. That it was asked
+	// by name is held against no node: one that says since that it holds the value is asked as one that does at once.
+	Whom whom(Holding h, const Asked &a, uint64_t now) const;
+	// ... in the turn of a: how far it came is kept there. A turn that is over begins again once an ask's time has gone by
+	// since a node was last asked.
+	Whom in_turn(Holding h, Asked &a, uint64_t now);
+	// Asks each value holding h wants that is due of one node. heard: the nodes whose evidence changed since it last
+	// asked.
+	void ask_for(Asks &out, Holding h, const std::vector<int32_t> &heard, uint64_t now);
+	// Asks for the value of a, which is due: of one that holds it each time, as long as that one goes on giving it; of one its
+	// ask is left with when that is to be said to it, or there is something new to say.
+	void ask_one(Asks &out, Holding h, Asked &a, uint64_t now);
+	// The ask a is with a node that is not said to hold the value: it is asked of others too, if it is to be
+	// (Waiting::besides), given if held (ready), else nothing kept of the ask nor made for it: of its counterpart and its
+	// own shard's nodes, the likeliest; of its other candidates one after another, on in its turn.
+	void ask_besides(Asks &out, Holding h, Asked &a, const Ask &ready, uint64_t now);
 	// takes the piece for this holding, which asked for it
 	Took take_piece(Holding h, const Piece &p, int32_t from, const Life &life, uint64_t now);
 	// a value came whole: it is put where its name says

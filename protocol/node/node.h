@@ -19,6 +19,7 @@
 #include "protocol/exchange/fetch.h"
 #include "protocol/exchange/give.h"
 #include "protocol/exchange/giving.h"
+#include "protocol/optimize/kept_asks.h"
 #include "protocol/base/env.h"
 #include "protocol/base/graph.h"
 #include "protocol/io/compute.h"
@@ -182,7 +183,7 @@ public:
 		uint64_t serving = 0;
 		// Its tables. Those that grow with the nodes: what it heard of each (Peers), where each is (Placement),
 		// how far each one's log of the request is (Far), whom it last spoke of a request to (Told). And what
-		// others asked it and wait for (Give::awaited_most), the pieces it gave in a timeout (Uplink::gave_most),
+		// others asked it and wait for (Give, KeptAsks), the pieces it gave in a timeout (Uplink::gave_most),
 		// and the requests' headers (Headers::held_most: of the requesters it hears)
 		uint64_t tables = 0;
 		// What it pulls into its storage: the ranges on their way and not yet written (Residence::held_most).
@@ -221,6 +222,9 @@ private:
 	Holdings holdings_;			// where what others ask for is on it, and what is read for them
 	Giver giver_;				// what others ask of it: answered, kept, given
 	Asker asker_;				// what it lacks: asked for, and taken as it comes
+	// the optimizations attached to them: asks kept (Switches::asks_kept), those left with it and those it leaves
+	std::optional<KeptAsks> kept_asks_;
+	std::optional<LeftAsks> left_asks_;
 
 	// ---- what it hears and says (talk.cpp)
 	void message(int from, std::vector<char> &&bytes);

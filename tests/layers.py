@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 MODEL = ("model", "model/step", "model/run")
 # the protocol's parts, the lowest first: each includes those before it
 PROTOCOL = ("protocol/base", "protocol/io", "protocol/transport", "protocol/evidence", "protocol/serving",
-            "protocol/exchange", "protocol/requester", "protocol/node")
+            "protocol/exchange", "protocol/optimize", "protocol/requester", "protocol/node")
 PLANNING = ("planning",)
 RUNTIME = ("runtime", "runtime/node", "runtime/requester")
 SIMULATOR = ("simulator/base", "simulator/model", "simulator/network", "simulator/node", "simulator/cluster",
@@ -39,14 +39,15 @@ MAY = {
     # the protocol, a directory a part: the world's facts (base); what it asks of the network, the compute side and the
     # storage, and what they answer (io); the datagram and a node's link up (transport); what a node heard (evidence);
     # where a node serves, the logs it keeps and the run it computes (serving); the values it takes and gives
-    # (exchange); the requester; and over them all the node (node). It takes of the device the network's facts
-    # (device/network.h): its datagram, the link's rate
+    # (exchange); what only saves time, attached to it (optimize); the requester, which knows none of that; and over them
+    # all the node (node). It takes of the device the network's facts (device/network.h): its datagram, the link's rate
     "protocol/base": ("device/network",),
     "protocol/io": PROTOCOL[:1],
     "protocol/transport": ("device/network",) + PROTOCOL[:2],
     "protocol/evidence": PROTOCOL[:3],
     "protocol/serving": PROTOCOL[:3],
     "protocol/exchange": PROTOCOL[:5],
+    "protocol/optimize": PROTOCOL[:6],
     "protocol/requester": PROTOCOL[:6],
     "protocol/node": PROTOCOL[:7],
     # a deployment's plan, of data alone: no model, no process
@@ -89,7 +90,9 @@ ORDER = {
     "protocol/transport": ("datagram", "pieces", "uplink"),
     "protocol/evidence": ("choice", "evidence", "hearsay", "placement", "roster", "vacancies", "peers"),
     "protocol/serving": ("values", "residence", "log", "headers", "told", "run", "step", "replay", "needs", "jobs"),
-    "protocol/exchange": ("reads", "slots", "fetch", "give", "holders", "wants", "whom", "holdings", "giving", "asking"),
+    "protocol/exchange": ("reads", "slots", "fetch", "holders", "wants", "holdings", "give", "hooks",
+                          "whom", "giving", "asking"),
+    "protocol/optimize": ("kept_asks",),
     "protocol/requester": ("requester",),
     # the node: its state as a value; its loop and what it holds; what it hears and says
     "protocol/node": ("state", "node", "talk"),

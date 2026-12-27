@@ -17,6 +17,37 @@ inline const Verifier verify_off{ false, {} }, verify_on{ true, {} };
 
 inline constexpr uint64_t T = 4000, P = 1000;	// the timeout, the poll period
 
+inline Life life_of(int32_t x) { return Life{ 1, (uint32_t)x + 5 }; }	// the life node x says all it says in
+
+// Node x says to `peers`, in a datagram that echoes this node's stamp `echo`: it is on shard q, its KV cache of `request`
+// after step `cache`, its log put through step `log_to`; and its storage holds the weights of shard `pulled` besides the
+// layout's; and node `alive` was alive just before the stamp it echoes
+inline void says(Peers &peers, const RequestId &request, int32_t log_to, int32_t x, int32_t q, int32_t cache, uint64_t echo, uint64_t now, int32_t pulled = -1,
+		 int32_t alive = -1)
+{
+	Datagram d;
+	d.from = x;
+	if (alive >= 0) {
+		d.ago_from = alive;
+		d.ago = { 0 };
+	}
+	d.stamp = Stamp{ life_of(x), now };
+	d.echo = Stamp{ peers.ev.life, echo };
+	d.self.shard = q;
+	d.self.loaded = true;
+	if (pulled >= 0)
+		d.self.storage.hold_besides(pulled);
+	Section &s = d.section;
+	s.request = request;
+	s.rec.cache = cache;
+	s.rec.log_to.shared = log_to;
+	// its entry in the roster, as its node writes it of that: where it is, what its storage holds
+	d.entries = { Listing{ x, d.stamp.life, (uint32_t)now, q, d.self.storage, {} } };
+	peers.ev.own_echo(d);
+	bool back = false;
+	peers.hear(d, now, back);
+}
+
 // Two stages of one shard, two nodes each (or as many as are asked for, in turn on the one and the other): nodes 0 and 2
 // on shard 0, 1 and 3 on shard 1. Node 1 is the one that asks: it lacks what stage 0 hands on of step 3
 struct World {
@@ -40,31 +71,9 @@ struct World {
 		t.model = ModelShape(layout.G);
 		return t;
 	}
-	// node x says, in a datagram that echoes this node's stamp `echo`: it is on shard q, its KV cache after step
-	// `cache`; and its storage holds the weights of shard `pulled` besides the layout's; and node `alive` was alive just
-	// before the stamp it echoes
 	void says(int32_t x, int32_t q, int32_t cache, uint64_t echo, uint64_t now, int32_t pulled = -1, int32_t alive = -1)
 	{
-		Datagram d;
-		d.from = x;
-		if (alive >= 0) {
-			d.ago_from = alive;
-			d.ago = { 0 };
-		}
-		d.stamp = Stamp{ Life{ 1, (uint32_t)x + 5 }, now };
-		d.echo = Stamp{ peers.ev.life, echo };
-		d.self.shard = q;
-		d.self.loaded = true;
-		if (pulled >= 0)
-			d.self.storage.hold_besides(pulled);
-		Section &s = d.section;
-		s.request = request;
-		s.rec.cache = cache;
-		s.rec.log_to.shared = log_to;
-		// its entry in the roster, as its node writes it of that: where it is, what its storage holds
-		d.entries = { Listing{ x, d.stamp.life, (uint32_t)now, q, d.self.storage, {} } };
-		peers.ev.own_echo(d);
-		hear(d, now);
+		peers_fixture::says(peers, request, log_to, x, q, cache, echo, now, pulled, alive);
 	}
 	void hear(const Datagram &d, uint64_t now)
 	{
@@ -95,14 +104,12 @@ struct At {
 		holders.of(&w.request);
 		holders.hear({}, now);
 	}
-	Whom whom(const Want &want, Asked &a)	// (as the asking side goes about it: Asker::whom)
+	Whom whom(const Want &want, Asked &a)	// (as the asking side goes about it with nothing attached: Asker::whom)
 	{
 		hears();
-		a.looked_at(holders.counterpart(want, now), false, now);
+		a.looked_at(holders.counterpart(want), false, now);
 		if (const Whom gives = who_gives(holders, want, a, slots, now); gives.x >= 0 || want.said)
 			return gives;
-		if (const Whom makes = takes_slot(want) ? Whom{} : left_with(holders, want, a, now); makes.x >= 0)
-			return makes;
 		return holders.next(want, a, slots, now);
 	}
 };

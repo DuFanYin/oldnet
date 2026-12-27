@@ -9,12 +9,11 @@ namespace fetch_fixture {
 
 using namespace protocol;
 
-// a is asked of x at `at`: as of one that holds the value, or left with it as the one that is `maker` to it. Returns what
-// is said to x.
-inline std::vector<Ask> ask(Fetch &f, Asked &a, int32_t x, uint64_t at, Maker maker = Maker::no, uint32_t window = 64 * 1024)
+// a is asked of x at `at`, as that. Returns what is said to x.
+inline std::vector<Ask> ask(Fetch &f, Asked &a, int32_t x, uint64_t at, As as = As::holder, uint32_t window = 64 * 1024)
 {
-	f.goes_to(a, x, maker == Maker::no, maker, at);
-	return f.asks(a, x, window, {});
+	f.goes_to(a, x, as, at);
+	return f.asks(a, window, {});
 }
 // a want as this class
 inline Want as(Class of, const Name &n)

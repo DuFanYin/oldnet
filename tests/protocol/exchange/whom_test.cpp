@@ -1,6 +1,5 @@
 // Tests of whom a value a node lacks is asked of (protocol/exchange/whom.h): the node that gave a piece while it is in
-// that life; the next once one does not give; one that stands in once it answers; who says it holds it, wherever its
-// log is; and ranges spread over those that hold them, as many at once as the link down takes.
+// that life; the next once one does not give; who says it holds it, wherever its log is; and ranges spread over those that hold them, as many at once as the link down takes.
 #include <algorithm>
 #include <cstdint>
 #include <map>
@@ -44,44 +43,6 @@ TEST(whom_who_gave_a_piece_and_started_again)
 	CHECK(w.peers.ev.answering_entry(5, 240) && whom(240) == 3);
 }
 
-// Of whom a value is asked that no node is known to hold: its counterpart, though it was never heard and another answers.
-// Once that one is taken as absent, the one that stands in for it, never heard either, is there by the roster alone: one
-// that answers and is to make the value is asked before it, be it later. Once it answers it is one of those that are to
-// make it, by what it says as any other, and of two that are to alike the one asked. Node 1 asks for what stage 0 hands on
-// of step 3, of node 0 by the layout
-TEST(whom_one_that_stands_in_is_asked_once_it_answers)
-{
-	for (int32_t cache : { 2, -1 }) {	// (node 4 is to make step 3 next, or in four steps)
-		World w(8);
-		const Name n = handed_name(w.request, 0, 3);
-		Asked a;
-		const auto whom = [&](uint64_t now) {
-			w.peers.take_changed(now);
-			return At(w, now).whom(Want{ n }, a);
-		};
-		CHECK(whom(210) == (Whom{ 0, false, Maker::soon }));
-		w.says(4, 0, cache, 160, 215);
-		CHECK(whom(220) == (Whom{ 0, false, Maker::soon }));	// (the layout's own)
-		// node 0 is gone, no word of it for a timeout: node 2, which node 4 tells was alive, stands in for it
-		const uint64_t gone = 220 + T + 100;
-		for (uint64_t t = 215 + T / 8; t < gone - 60; t += T / 8)
-			w.says(4, 0, cache, t - 50, t, -1, 2);
-		w.peers.ev.asking(4, gone - 60);
-		w.says(4, 0, cache, gone - 50, gone, -1, 2);
-		CHECK(w.peers.hearsay.gone(0, gone) && whom(gone) == (Whom{ 4, false, cache == 2 ? Maker::soon : Maker::later }) && a.own() == 2 && a.stands_in());
-		Datagram d;	// (it computes none yet: it is to begin)
-		d.from = 2;
-		d.stamp = Stamp{ Life{ 1, 5 }, gone + 10 };
-		d.echo = Stamp{ w.peers.ev.life, gone };
-		d.self.shard = 0;
-		d.self.loaded = true;
-		w.hear(d, gone + 10);
-		CHECK(whom(gone + 20) == (cache == 2 ? Whom{ 4, false, Maker::soon } : Whom{ 2, false, Maker::later }) && !a.stands_in());
-		w.says(2, 0, -1, gone + 25, gone + 30);	// it says where it is: far behind
-		CHECK(whom(gone + 40) == (cache == 2 ? Whom{ 4, false, Maker::soon } : Whom{ 2, false, Maker::later }));
-	}
-}
-
 // A node this turn is through with is asked no more in it (whom): the next that holds the value is; then one of
 // its word alone; none once each was passed. Shard 0's nodes 0, 2 and 4 made step 3; node 1 takes what the stage hands on
 // of it, of node 0 first, its counterpart; node 5's record does not say it holds it, its word does
@@ -109,7 +70,7 @@ TEST(whom_asks_the_next_once_a_node_is_passed)
 	f.say({ Want{ n } });
 	Asked &a = *f.find(n);
 	uint64_t t = 210;
-	const auto says = [&](int32_t x, bool held) { f.answered(Answer{ n, held }, x, Stamp{ Life{ 1, (uint32_t)x + 5 }, t }, t, { 1, 1, 1 }); };
+	const auto says = [&](int32_t x, bool held) { f.answered(Answer{ n, held }, x, Stamp{ Life{ 1, (uint32_t)x + 5 }, t }, { 1, 1, 1 }); };
 	const auto asked_says = [&](int32_t x, bool held) {	// x, asked as one that holds it, says whether it does
 		ask(f, a, x, ++t);
 		says(x, held);
@@ -142,7 +103,7 @@ TEST(whom_asks_the_next_once_a_node_is_passed)
 	CHECK(whom() == (Whom{ 5, true }));
 }
 
-// Who says it holds a value is found, whatever else it says of itself and wherever its log is (giver): with
+// Who says it holds a value is found, whatever else it says of itself and wherever its log is (Holders::holder): with
 // Settings::verify a node that finds none, while one of its candidates says it does, stops. Node 1, on stage 1, lacks what
 // stage 0 hands on of step 3. Node 2 has no weights loaded and says its log of stage 0, its home's, is put through
 // the step: it is the one asked. To fill its log node 1 takes the value of its own stage's node 3 first, whose log holds it
@@ -178,7 +139,7 @@ TEST(whom_who_says_it_holds_is_found)
 	f.say({ fill });
 	Asked &passed = *f.find(n);
 	ask(f, passed, 3, 211);
-	f.answered(Answer{ n }, 3, Stamp{ Life{ 1, 8 }, 211 }, 211, { 1, 1, 1 });
+	f.answered(Answer{ n }, 3, Stamp{ Life{ 1, 8 }, 211 }, { 1, 1, 1 });
 	CHECK(passed.is_passed(3) && at.whom(fill, passed) == (Whom{ 2, true }));
 	Want other{ sum_name(w.request, 1, 0, 3) };
 	other.of = Class::bulk;
@@ -213,7 +174,7 @@ TEST(whom_ranges_are_spread_over_those_that_hold_them)
 		const Want range{ weights_name(1, r) };
 		CHECK(d.maker == Maker::soon && at.candidates(range).size() == 24);
 		const Whom d = at.whom(range, a);
-		CHECK(d.taken && d.maker == Maker::no && at.holders.all(range).size() == 24);
+		CHECK(d.taken && at.holders.all(range).size() == 24);
 		of[d.x]++;
 	}
 	CHECK(of == (std::map<int32_t, int>{ { 7, 2 }, { 23, 2 }, { 25, 2 }, { 41, 2 } }));
@@ -269,7 +230,7 @@ TEST(whom_asks_no_node_without_a_slot_for_what_takes_one)
 	Asked &last = *f.find(range(3).name);
 	ask(f, last, 23, 205);
 	CHECK(full.whom(range(3), last).x == -1);
-	f.answered(Answer{ range(3).name, true }, 23, Stamp{ w.peers.ev.life_heard(23), 206 }, 206, { 1, 1, 1 });
+	f.answered(Answer{ range(3).name, true }, 23, Stamp{ w.peers.ev.life_heard(23), 206 }, { 1, 1, 1 });
 	CHECK(last.from() == 23 && full.whom(range(3), last).x == -1 && one.whom(range(3), last).x == 25);
 	const Whom waits = whom(full, range(3));
 	CHECK(waits.waits && !waits.over && waits.named && waits.named->begun && waits.named->next == waits.named->from);

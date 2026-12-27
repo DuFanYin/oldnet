@@ -6,7 +6,7 @@ namespace protocol {
 
 // ---- the ask of a name
 
-Asked::Lost Asked::looked_at(const Counterpart &own, bool unanswered, uint64_t now)
+Asked::Lost Asked::looked_at(int32_t own, bool unanswered, uint64_t now)
 {
 	Lost lost;
 	if (lost_at_ != 0 && now >= lost_at_) {
@@ -18,8 +18,8 @@ Asked::Lost Asked::looked_at(const Counterpart &own, bool unanswered, uint64_t n
 	if (still_)
 		pass(word_.of);
 	still_ = false;
-	own_silent_ = (own_silent_ || unanswered) && own.x == own_;	// (another than before has not been silent)
-	own_ = own.x, stands_in_ = own.stands_in;
+	own_silent_ = (own_silent_ || unanswered) && own == own_;	// (another than before has not been silent)
+	own_ = own;
 	return lost;
 }
 
@@ -198,6 +198,7 @@ bool Fetch::asks_as(Class of) const
 void Fetch::goes(std::map<Name, Asked>::iterator a)
 {
 	counted(a->second, -1);
+	gone_.push_back(a->first);
 	stood(a->second).erase(a->second.turn_);
 	asked_.erase(a);
 }
@@ -262,30 +263,26 @@ void Fetch::asked_at(Asked &a, uint64_t at)
 	by_when_.splice(at != 0 ? by_when_.end() : by_when_.begin(), of, a.turn_);
 }
 
-void Fetch::goes_to(Asked &a, int32_t x, bool taken, Maker maker, uint64_t now)
+void Fetch::goes_to(Asked &a, int32_t x, As as, uint64_t now)
 {
 	asked_at(a, now);
-	if (maker == Maker::no || x != a.to_)
-		a.kept_ = {};
 	if (x != a.to_)
 		a.word_ = {};
 	if (x < 0)
 		return;
-	a.taken_ = taken, a.maker_ = maker;
-	a.last_ = now;
-}
-
-std::vector<Ask> Fetch::asks(Asked &a, int32_t x, uint32_t window, const Asked::Lost &lost)
-{
-	const Want &w = want(a);
 	counted(a, -1);
 	if (x != a.to_)
 		moves(a, x);
-	a.to_ = x, a.of_ = w.of;
+	a.to_ = x, a.as_ = as, a.of_ = want(a).of;
 	counted(a, 1);
+	a.last_ = now;
+}
 
+std::vector<Ask> Fetch::asks(Asked &a, uint32_t window, const Asked::Lost &lost)
+{
+	const Want &w = want(a);
 	const Assembly *come = coming(w.name);
-	const bool lost_here = lost.of >= 0 && lost.of == x, held_only = takes_slot(w);
+	const bool lost_here = lost.of >= 0 && lost.of == a.to_, held_only = takes_slot(w);
 	std::vector<Ask> out;
 	const auto add = [&](uint32_t off, uint32_t len, bool as_lost) { out.push_back(Ask{ w.name, off, len, held_only, w.of, as_lost }); };
 	uint32_t from = 0;
@@ -351,7 +348,7 @@ std::list<Asked *> &Fetch::stood(Asked &a)
 
 // ---- what comes
 
-void Fetch::answered(const Answer &s, int32_t of, const Stamp &at, uint64_t echo, const std::array<uint64_t, classes> &apart)
+void Fetch::answered(const Answer &s, int32_t of, const Stamp &at, const std::array<uint64_t, classes> &apart)
 {
 	Asked *asked = find(s.name);
 	if (!asked)
@@ -362,14 +359,11 @@ void Fetch::answered(const Answer &s, int32_t of, const Stamp &at, uint64_t echo
 			a.from_ = -1;
 		if (a.to_ == of)	// (it gives the value once it has it only if it keeps the ask)
 			a.may_give_ = s.kept;
-		if (a.to_ == of && a.taken_) {
+		if (a.to_ == of && a.taken()) {
 			a.pass(of);
 			asked_at(a, 0);
-		} else if (a.to_ == of) {
-			a.kept_ = s.kept ? Asked::Kept{ at.life, echo } : Asked::Kept{};
-			if (!s.kept && a.until_ != 0)	// it keeps the ask no more
-				asked_at(a, 0);
-		}
+		} else if (a.to_ == of && !s.kept && a.until_ != 0)	// it keeps the ask no more
+			asked_at(a, 0);
 		return;
 	}
 	a.holds(of, at.life);
@@ -406,7 +400,7 @@ Fetch::Took Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t n
 	if (it == asked_.end() || !Assembly::fits(p))
 		return {};
 	Asked &a = it->second;
-	Took took{ .taken = true, .began = !coming_.contains(p.name), .of = a.of_, .whole = {} };
+	Took took{ .taken = true, .began = !coming_.contains(p.name), .placed = false, .of = a.of_, .whole = {} };
 	Assembly &s = comes(p.name);
 	const Assembly::Put put = s.put(p);
 	if (a.gone_unsized_ != 0) {	// (the value's size is known now)
@@ -428,8 +422,7 @@ Fetch::Took Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t n
 		return took;
 	case Assembly::Put::placed: break;
 	}
-	// the value exists: its ask waits no more for it to be made (what is missing of it is asked for)
-	a.kept_ = {};
+	took.placed = true;
 	// (its ask stood where it was kept, last said up to a poll period ago: what is missing of it is asked for as
 	// long after this piece as after an ask)
 	if (a.until_ != 0)
@@ -464,46 +457,10 @@ void Fetch::lost_by(Asked &a, uint64_t at, bool all, int32_t of)
 	lost_next_ = lost_next_ != 0 ? std::min(lost_next_, at) : at;
 }
 
-// ---- asks kept
-
-void Fetch::made_with(const Graph &graph, const Name &n, uint64_t late)
+void Fetch::lost_by(const Name &n, uint64_t at, int32_t from)
 {
-	for (auto &[m, a] : asked_)
-		if ((a.late_at_ == 0 || a.late_at_ > late) && graph.made_together(n, m)) {
-			a.late_at_ = late;
-			looked_by(a, late);
-		}
-}
-
-void Fetch::kept_still(int32_t x, const Life &life, uint64_t at)
-{
-	for (auto &[n, a] : asked_)
-		if (a.to_ == x && a.kept_.at != 0 && a.kept_.life == life)
-			a.kept_.at = std::max(a.kept_.at, at);
-}
-
-std::optional<std::vector<Name>> Fetch::kept_at(int32_t x, const Life &life) const
-{
-	std::vector<Name> out;
-	for (const auto &[n, a] : asked_) {
-		if (a.to_ != x || a.kept_.at == 0)
-			continue;
-		if (!(a.kept_.life == life) || coming(n))
-			return std::nullopt;
-		out.push_back(n);
-	}
-	return out;
-}
-
-std::vector<Ask> Fetch::said_again(const Asked &a, uint64_t now)
-{
-	std::vector<Ask> out;
-	for (auto &[n, o] : asked_)
-		if (&o != &a && o.to_ == a.to_ && o.kept_.at != 0 && !coming(n)) {
-			out.push_back(Ask{ n, o.off_, o.len_, false, o.of_ });
-			o.kept_.at = now;
-		}
-	return out;
+	if (Asked *a = find(n))
+		lost_by(*a, at, true, from);
 }
 
 // ----

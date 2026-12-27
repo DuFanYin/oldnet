@@ -24,6 +24,8 @@ struct Env {
 	const Link own;		// its own link: how fast it sends, and what it takes in at once
 	// How many nodes' links up its link down takes in at once (Link::givers_at_once): the givers' as the group's.
 	int givers_at_once() const { return own.givers_at_once(terms.link); }
+	// How long after an ask a value is asked for again, whoever is asked: by the group's link.
+	uint64_t again() const { return times.ask_again(terms.link); }
 };
 
 }	// namespace protocol

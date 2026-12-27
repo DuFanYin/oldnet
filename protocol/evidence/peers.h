@@ -25,7 +25,7 @@ public:
 	// changed: where the nodes whose evidence changed are appended (Changes::peers)
 	Peers(const Env &env, std::vector<int32_t> &changed)
 		: ev(env.times, env.terms.link, env.layout.N), hearsay(env.times, env.terms.link, env.layout.N), placement(env.graph), roster(env, placement), changed(changed),
-		  env(env), requesters_heard(env.terms.requesters_heard), again(env.times.ask_again(env.terms.link)), stride(stride_of(env.id, env.layout.N))
+		  env(env), requesters_heard(env.terms.requesters_heard), again(env.again()), stride(stride_of(env.id, env.layout.N))
 	{
 	}
 	Evidence ev;

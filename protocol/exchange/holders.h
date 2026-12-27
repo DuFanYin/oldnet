@@ -85,9 +85,6 @@ public:
 		: env_(env), verify_(verify), ev_(ev), placement_(placement), res_(res), far_(env.layout.G, 0)
 	{
 	}
-	const Evidence &evidence() const { return ev_; }
-	const Graph &graph() const { return env_.graph; }
-
 	// ---- of the request the lane computes
 	// It computes this one from now on (nullptr: none): what is kept is of the one before, and goes.
 	void of(const RequestId *request);
@@ -108,11 +105,6 @@ public:
 	// x, which answers, says it holds n: a node by its record (Graph::holds), a requester its request and the tokens
 	// it has
 	bool holds(int32_t x, const Name &n, uint64_t now) const;
-	// Whether x, which answers and does not hold n, is to make it: a forecast, by its record (Graph::makes).
-	Maker makes(int32_t x, const Name &n, uint64_t now) const;
-	// node x's record that says whether it is to make n (nullptr: nothing fresh from it). One that does not compute the
-	// request yet counts as at its start: the ask tells it of the request.
-	const LaneRecord *made_by(int32_t x, const Name &n, uint64_t now) const { return n.request ? ev_.fresh_record(x, n.request, now) : &at_start; }
 
 	// ---- whom it may ask for a value: its candidates (Graph::candidates), or for one that fills its stage's log the
 	// nodes whose storage may hold that log. They are visited from a place on, no list of them made, so a lookup costs
@@ -121,8 +113,10 @@ public:
 	// the same nodes (one per step, or the ranges of one whole), the step or the range on from it.
 	uint32_t turn(const Want &w) const;
 	// The asker's counterpart (Placement::counterpart; -1: none, or any node of a stage will do alike), among the nodes
-	// that are there. A forecast: it says whom to ask first.
-	Counterpart counterpart(const Want &w, uint64_t now) const;
+	// that are there. A forecast: it says whom to ask first. stands_in: that one (own) is it only because the layout's is
+	// taken as gone.
+	int32_t counterpart(const Want &w) const;
+	bool stands_in(const Want &w, int32_t own) const { return placement_.counterpart(w.name, res_.shard(), env_.id, true) != own; }
 	// The candidates near the asker's place, in the candidates' order: at most near_most nodes from where its turn
 	// begins (Placement::spread), wrapping; the requester, if they have one; and the hint. Who holds a value, or is to
 	// make it, is looked for among these where no index of holders is kept (Far). A node past them holds it no less,
@@ -138,6 +132,13 @@ public:
 		return !a.is_passed(x) && (!takes_slot(w) || slots.may(x, now)) && holds(x, w.name, now);
 	}
 	int32_t holder(const Want &w, const Asked &a, const Slots &slots, uint64_t now) const;	// one that gives it (-1: none)
+	// ... by what came from it, whatever its record says: a piece of it, or its word that it holds it (Asked::from)
+	bool gives_by_word(const Want &w, const Asked &a, const Slots &slots, uint64_t now) const
+	{
+		const int32_t x = a.from();
+		return can_ask(x) && !a.is_passed(x) && ev_.answering_entry(x, now) && ev_.life_heard(x) == a.from_life() && (!takes_slot(w) || slots.may(x, now));
+	}
+	bool there(int32_t x, uint64_t now) const { return ev_.to_ask(x, now); }	// x was heard, and answers
 	// While verifying: none of all the candidates gives it, as none was found.
 	void check_none_gives(const Want &w, const Asked &a, const Slots &slots, uint64_t now) const;
 	// The nodes of the stage that makes n whose logs do not hold it yet, the farthest first, until take(x) says so.

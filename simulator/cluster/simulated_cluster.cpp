@@ -6,6 +6,7 @@
 #include <tuple>
 #include <utility>
 
+#include "protocol/optimize/kept_asks.h"
 #include "simulator/model/fake_model.h"
 #include "simulator/model/reference.h"
 
@@ -79,6 +80,8 @@ void SimulatedCluster::add_request(std::vector<int32_t> prompt, int n_gen, doubl
 		q.gap = s_ns(gap_s);
 	const SimulatedRequester &x = requesters[(size_t)by];
 	q.r = std::make_unique<Requester>(env.layout, env.model.shape, env.set, *x.io, x.endpoint, std::move(prompt), n_gen);
+	if (env.set.asks_kept)
+		q.r->attach(makes_token);
 	if (!q.gap)
 		env.queue.at(q.t_start, [this, i] { start_request(i); });
 }

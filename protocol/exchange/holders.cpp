@@ -75,15 +75,6 @@ bool Holders::holds(int32_t x, const Entry &e, const Name &n, uint64_t now) cons
 	return r && env_.graph.holds(x, e.self, *r, n);
 }
 
-Maker Holders::makes(int32_t x, const Name &n, uint64_t now) const
-{
-	const Entry *e = env_.layout.is_node(x) ? ev_.answering_entry(x, now) : nullptr;
-	if (!e || holds(x, *e, n, now))
-		return Maker::no;
-	const LaneRecord *r = n.kind == Kind::rows ? &at_start : made_by(x, n, now);	// (rows: by the layout alone)
-	return !r ? Maker::no : env_.graph.makes_soon(x, e->self, *r, n) ? Maker::soon : env_.graph.makes(x, e->self, *r, n) ? Maker::later : Maker::no;
-}
-
 // ---- whom it may ask
 
 Candidates Holders::candidates(const Want &w) const
@@ -109,13 +100,10 @@ uint32_t Holders::place() const
 
 uint32_t Holders::turn(const Want &w) const { return place() + (w.peer || in_storage(w.name) ? (uint32_t)w.name.step : 0); }
 
-Counterpart Holders::counterpart(const Want &w, uint64_t now) const
+int32_t Holders::counterpart(const Want &w) const
 {
 	const int32_t shard = res_.shard();
-	if (w.said || w.peer || shard < 0)
-		return {};
-	const int32_t own = placement_.counterpart(w.name, shard, env_.id);
-	return { own, own >= 0 && !ev_.answering_entry(own, now) && placement_.counterpart(w.name, shard, env_.id, true) != own };
+	return w.said || w.peer || shard < 0 ? -1 : placement_.counterpart(w.name, shard, env_.id);
 }
 
 std::vector<int32_t> Holders::near(const Want &w) const

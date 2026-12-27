@@ -27,9 +27,10 @@ public:
 	// they stay alive until their last queued piece has left, whether or not the node still holds the value.
 	using Bytes = std::shared_ptr<const std::vector<char>>;
 
-	// link: this node's own. parity: whether the pieces sent are followed by parities. longest: the size assumed
-	// for a value that is still being read from storage (Terms::range_bytes, about the largest value there is).
-	Uplink(const Timing &times, const Link &link, bool parity, uint64_t longest) : times(times), link(link), run_most(parity ? times.run(link) : 0), longest(longest) {}
+	// link: this node's own. run_most: the most pieces sent that one parity follows (Timing::run of this link; 0:
+	// no parity is sent). longest: the size assumed for a value that is still being read from storage
+	// (Terms::range_bytes, about the largest value there is).
+	Uplink(const Timing &times, const Link &link, uint32_t run_most, uint64_t longest) : times(times), link(link), run_most(run_most), longest(longest) {}
 
 	// A datagram of `bytes` bytes leaves at `now`: the link is busy until it has sent it.
 	void sent(size_t bytes, uint64_t now)

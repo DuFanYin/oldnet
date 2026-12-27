@@ -37,7 +37,7 @@ class Roster {
 public:
 	// placement: updated in the same call that stores an entry
 	Roster(const Env &env, Placement &placement)
-		: env(env), again(env.times.ask_again(env.terms.link)), placement(placement), nodes_((size_t)env.layout.N)
+		: env(env), again(env.again()), placement(placement), nodes_((size_t)env.layout.N)
 	{
 	}
 

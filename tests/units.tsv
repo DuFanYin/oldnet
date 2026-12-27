@@ -22,7 +22,7 @@ unit	io/storage	interface	-	outputs:storage	-	-
 unit	io/request_marks	interface	-	outputs:storage	-	-
 # ---- transport/
 unit	transport/datagram	value	-	talk:wire-format	-	-
-unit	transport/pieces	value	-	talk:piece-assembly	-	-
+unit	transport/pieces	value	-	talk:piece-assembly talk:parity	-	-
 unit	transport/uplink	state	-	resource:uplink state:kept-for-others:pieces-queued	-	-
 # ---- evidence/: what a node has heard of the others
 unit	evidence/choice	rule	-	values:counterpart	-	-
@@ -46,20 +46,19 @@ unit	serving/jobs	state	Job	wait:6:jobs resource:cores state:kept-for-others:job
 # when asked for, noted as a job (asking, giving); and a value in the storage to be read for who asks, which the log
 # or the header that holds it notes as being read (giving). Each goes into its row's writes once it is there
 unit	exchange/slots	state	-	state:asking:slots	-	-
-unit	exchange/fetch	state	-	wait:2 wait:3 wait:4 wait:5 wait:6 resource:downlink state:asking	-	exchange/slots
-unit	exchange/give	state	-	state:kept-for-others:asks resource:uplink-order	serving/values(rows_for_others)	transport/uplink()
+unit	exchange/fetch	state	-	wait:2 wait:3 wait:4 wait:5 wait:6 resource:downlink state:asking state:asking:parity	-	exchange/slots
 unit	exchange/reads	state	-	state:kept-for-others:read resource:storage	-	-
-unit	exchange/holders	rule+kept	Far	values:holds values:makes serving:4	exchange/fetch exchange/slots evidence/evidence(answering_entry,ask_due,fresh,fresh_record,heard_of,quiet,said,seen,self) evidence/placement(at,begun,counterpart,from,list,listed_before,listed_on,next,nodes_on,place,spread) evidence/choice(add,node,take) serving/residence(shard)	-
+unit	exchange/holders	rule+kept	Far	values:holds values:makes serving:4	exchange/fetch exchange/slots evidence/evidence(answering_entry,ask_due,fresh,heard_of,life_heard,quiet,said,seen,self,to_ask) evidence/placement(at,begun,counterpart,from,list,listed_before,listed_on,next,nodes_on,place,spread) evidence/choice(add,node,take) serving/residence(shard)	-
 unit	exchange/wants	rule+kept	-	values:three-asks serving:4 moves:2 resource:downlink-order	exchange/fetch serving/needs(held,held_other,holds_up,lacks_part,log_need,name,needs,needs_by,of,operator==,over,parts,reduce,request,round,size,slices,step,sum) serving/headers(holds,lacks_from,tokens) serving/log(holder) serving/residence(lacked,pulled,pulls_its_shard,stored_changes,to_come) serving/run(env,fill,holds,logs,request) serving/jobs(all,changes,from,made_of,makes,making) evidence/evidence(to_ask) evidence/placement(changes)	exchange/fetch
-unit	exchange/whom	rule	-	principle:2 taking:whom	exchange/holders exchange/fetch exchange/slots evidence/evidence(answering_entry,echo,life_heard,quiet,to_ask) evidence/choice(add,kind,node,take)	-
+unit	exchange/whom	rule	-	principle:2 taking:whom	exchange/holders exchange/hooks exchange/fetch exchange/slots	-
 unit	exchange/holdings	part	-	principle:1	exchange/reads serving/run(head,record,request,run,slice_held,values) serving/headers(holds,losses,value) serving/log(holder,losses) serving/residence(holds,stored_changes) serving/values(share) serving/jobs(way) evidence/placement(changes)	exchange/reads serving/jobs(asked) serving/log(read) serving/headers(read)
-unit	exchange/asking	part	-	talk:ask talk:piece taking:whose-turn taking:how-often taking:large-values talk:as-before	exchange/fetch exchange/holders exchange/wants exchange/whom exchange/slots exchange/holdings serving/run(cache,head,held,kv,request,run,stopped_at) serving/headers(holds,lacks,lacks_from,steps) serving/residence(pulled,shard,unit) serving/jobs() evidence/evidence(answering_entry,ask_due,life_heard,link,quiet,said,self) evidence/placement(is_gone) evidence/hearsay(gone,hears)	exchange/fetch exchange/wants exchange/holders exchange/slots serving/run(put) serving/headers(put) serving/residence(put)
+unit	exchange/give	state	-	state:kept-for-others:asks resource:uplink-order	exchange/holdings serving/values(rows_for_others)	transport/uplink()
+unit	exchange/hooks	interface	-	optimizations:hooks	exchange/fetch exchange/give exchange/holdings	-
+unit	exchange/asking	part	-	talk:ask talk:piece taking:whose-turn taking:how-often taking:large-values talk:as-before	exchange/fetch exchange/holders exchange/hooks exchange/wants exchange/whom exchange/slots exchange/holdings serving/run(held,request,run) serving/headers(holds,lacks) serving/residence(pulled,unit) serving/jobs() evidence/evidence(answering_entry,ask_due,link,quiet) evidence/placement(is_gone) evidence/hearsay(gone,hears)	exchange/fetch exchange/wants exchange/holders exchange/slots serving/run(put) serving/headers(put) serving/residence(put)
 unit	exchange/giving	part	-	talk:answer taking:giver talk:as-before-answer	exchange/give exchange/holdings evidence/evidence(link)	exchange/give exchange/holdings transport/uplink(ahead,asked,give,let_go,reads_next,waiting)
-unit	exchange/hooks	interface	-	optimizations:hooks	-	-
-unit	optimize/kept_asks	right-of-the-line	-	state:optimizations:kept-asks talk:kept talk:held-only talk:lost	-	-
-unit	optimize/parity	right-of-the-line	-	state:optimizations:parity talk:parity	-	-
+unit	optimize/kept_asks	right-of-the-line	-	state:optimizations:kept-asks talk:kept talk:held-only talk:lost	exchange/asking(asks,holders) exchange/fetch(all,began,coming,find,holds_up,is_passed,lacked_since,lazy,left,len,name,of,off,own,own_silent,parts_come,peer,placed,taken,to) exchange/holders(behind,can_ask,holds,near,said,stands_in,turn) exchange/holdings(will_have) exchange/give(find,from,held_most,len,name,of,off,runs) evidence/evidence(answering_entry,echo,fresh_record,life_heard,link,quiet,said,self) evidence/choice(add,kind,node,take) serving/run(cache,head,kv,request,res,run,stopped_at) serving/headers(lacks_from,steps) serving/residence(shard)	exchange/give(clear,forget,keep,let_go,look)
 # ---- requester/: another process. It has an evidence and a placement of its own, which it reads and writes
-unit	requester/requester	state+rule	-	state:requester decision:take-number decision:taken-as-received decision:end-request wait:11 wait:12 talk:requester	evidence/evidence(ask_due,classified,echo_for,fresh,life,link,next_in_turn,own_echo,quiet,said,seen,self) evidence/placement(list) evidence/choice(node) base/formats	evidence/evidence(asking,heard,repeat_unanswered_asks)
+unit	requester/requester	state+rule	-	state:requester decision:take-number decision:taken-as-received decision:end-request wait:11 wait:12 wait:13 talk:requester	evidence/evidence(ask_due,classified,echo_for,fresh,life,link,next_in_turn,own_echo,quiet,said,seen,self) evidence/placement(list) evidence/choice(node) base/formats	evidence/evidence(asking,heard,repeat_unanswered_asks)
 # ---- the node, over them all
 unit	node/state	value	-	-	-	-
 unit	node/node	part	RequestValues serving/run:request_values_most serving/run:step_values	inputs:1 decision:storage-failed talk:hand-on resource:datagram talk:group talk:self memory:4 resource:memory	*	*
@@ -76,6 +75,7 @@ only	decision:drop-log	call:Log::drop	Logs::over
 only	decision:drop-header	call:NodeStorage::log_drop	Headers::drop_stored Log::drop
 only	decision:storage-failed	call:NodeStorage::restart_emptied	Node::storage_failed
 #
-optimize	off
+wiring	Node::Node
+optimize	on
 #
 # ---- owed: what today's code does against the table (check, then what names it). It only shrinks

@@ -46,10 +46,10 @@
  	{
 --- a/protocol/exchange/asking.cpp
 +++ b/protocol/exchange/asking.cpp
-@@ -83,7 +83,7 @@
- 			r.in.made_with(env_.graph, n, now + again());
- 	r.made.says(env_.layout, res.shard(), lane.run()->kv.cache);
- 	r.made.hear(env_.layout, holders_, holders_.hear(since.peers, now));
+@@ -88,7 +88,7 @@
+ 	const std::vector<int32_t> heard = holders_.hear(since.peers, now);
+ 	if (waiting_)
+ 		waiting_->heard(heard);
 -	const std::vector<Name> fill = log_fill(env_, lane, holders_.log_heard(), weights_places);
 +	const std::vector<Name> fill = log_fill(env_, lane, holders_.log_heard(), 0);	// broken: its shard's weights take no place first
  	const RunNow run{ lane, *jobs_, holders_.request_said() };

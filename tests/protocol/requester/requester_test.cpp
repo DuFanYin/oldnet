@@ -1,9 +1,10 @@
 // Tests of a requester (protocol/requester/requester.h) alone, fed the nodes' datagrams by hand: it names its request by
 // what the nodes say and what it used; it counts the nodes that said they wrote it, so many and no fewer, and passes those
 // that do not answer; a node that knows a greater number of its refuses it; with every token it says its next number until
-// as many have written that.
+// as many have written that; it leaves the ask for a token with a node, if it is to.
 #include <algorithm>
 #include <cstdint>
+#include <format>
 #include <map>
 #include <optional>
 #include <set>
@@ -13,6 +14,7 @@
 
 #include "protocol/base/bytes.h"
 #include "protocol/base/formats.h"
+#include "protocol/optimize/kept_asks.h"
 #include "protocol/requester/requester.h"
 #include "tests/check.h"
 
@@ -195,4 +197,39 @@ TEST(requester_gives_pieces_alone)
 	o.net.pieces.clear();
 	o.says(1, 6, { RequestSaid{ r, 1 } }, {}, { Ask{ token_name(r, 0), 0, 0 } });
 	CHECK(o.net.pieces.size() == 1 && o.net.pieces[0].second == token(r, 0));
+}
+
+// The ask for a token no node is said to have: with asks kept (makes_token), it is left with the one node that is to make
+// it, as often as it is said; else one after another is asked
+TEST(requester_leaves_the_ask_for_a_token)
+{
+	for (const bool kept : { true, false }) {
+		OneRequester o;
+		if (kept)
+			o.q.attach(makes_token);
+		o.says(0, 5);
+		const RequestId r = o.q.request_id;
+		for (int x : { 0, 1, 2 })
+			o.wrote(x, r);
+		std::set<int> of;
+		for (int k = 0; k < 40; k++) {
+			for (int32_t x : { 2, 3, 6, 7 }) {	// (the last stage's nodes: 6 alone computes the request, the others another)
+				Datagram d;
+				d.stamp = Stamp{ Life{ 1, (uint32_t)x + 10 }, o.t };
+				d.echo = o.net.last[x];
+				d.next = r.number + 1;
+				d.self.shard = x % 4;
+				d.self.loaded = true;
+				d.section.request = x == 6 ? r : RequestId{ r.requester, r.number + 7 };
+				o.q.message(o.t, x, encode(d, o.q.group));
+			}
+			o.net.sent.clear();
+			o.q.tick(o.t += o.q.times.ask_again(o.q.terms.link));
+			for (const auto &[to, d] : o.net.sent)
+				for (const Ask &a : d.asks)
+					if (k >= 20 && a.name == token_name(r, 0))	// (all of them heard by then)
+						of.insert(to);
+		}
+		CHECK(kept ? of == std::set<int>{ 6 } : of.size() >= 4, std::format("asked of {}", of.size()));
+	}
 }

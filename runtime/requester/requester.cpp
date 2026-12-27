@@ -19,6 +19,7 @@
 #include "device/clock.h"
 #include "device/line.h"
 #include "planning/sockets.h"
+#include "protocol/optimize/kept_asks.h"
 #include "protocol/requester/requester.h"
 #include "runtime/endpoint.h"
 #include "runtime/log.h"
@@ -98,6 +99,8 @@ try {
 	Endpoint net(plan, Endpoint::At{ id, ip, port }, loop, dev, planning::udp_room(plan.net, plan.set, plan.layout.N, plan.dev.sock));
 	Endpoint net(plan, Endpoint::At{ id, ip, port }, loop, dev, planning::udp_room(plan.net, plan.set, plan.layout, plan.devices.nominal().sock));
 	Requester requester(plan.layout, plan.shape, plan.set, net.way_out(), id, prompt, n_gen);
+	if (plan.set.asks_kept)
+		requester.attach(makes_token);
 	loop.log_slow("", [](const std::string &s) { log_own(s); });
 	if (!fits((int)prompt.size(), plan.set.chunk_len, n_gen, plan.set.n_ctx))
 		throw std::runtime_error(std::format("requester {}: {} prompt tokens and {} to generate are none, or do not fit in the nodes' {} positions", id, prompt.size(),

@@ -22,13 +22,18 @@ Env env_of(const Layout &l, const ModelShape &m, const Settings &s, int id)
 
 Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
 	: env(env_of(l, m, s, id)), layout(env.layout), terms(env.terms), switches(switches_of(s)), times(env.times), group(env.group), verify(s.verify != 0), id(id), net(n), cmp(c), store(st),
-	  verifier_(verify, [this](const std::string &what) { std::fputs(std::format("node {}: {}\n", this->id, what).c_str(), stderr); }), peers(env, changes_.peers), up(times, env.own, switches.parity, terms.range_bytes),
+	  verifier_(verify, [this](const std::string &what) { std::fputs(std::format("node {}: {}\n", this->id, what).c_str(), stderr); }), peers(env, changes_.peers), up(times, env.own, switches.parity ? times.run(env.own) : 0, terms.range_bytes),
 	  res(env), headers(logs, st, terms.n_ctx, changes_.header),
 	  told_(l.N),
 	  lane_(env, verifier_, res, cmp, store, logs, headers, changes_),
-	  holdings_(env, lane_, headers, logs, res, peers.placement, store, changes_), giver_(env, switches, verifier_, peers.ev, up, holdings_),
-	  asker_(env, switches, verifier_, peers.ev, peers.placement, peers.hearsay, res, store, headers, lane_, changes_)
+	  holdings_(env, lane_, headers, logs, res, peers.placement, store, changes_), giver_(env, verifier_, peers.ev, up, holdings_),
+	  asker_(env, verifier_, peers.ev, peers.placement, peers.hearsay, res, store, headers, lane_, changes_)
 {
+	// the optimizations it runs with
+	if (switches.asks_kept) {
+		giver_.attach(&kept_asks_.emplace(env, verifier_, holdings_));
+		asker_.attach(&left_asks_.emplace(env, peers.ev, lane_, headers, asker_));
+	}
 }
 
 void Node::start(uint64_t t, Life life, const std::set<int> &stored, const std::set<int> &tables)
@@ -350,8 +355,8 @@ Node::HeldMost Node::held_most(const Layout &layout, const Terms &t, const Timin
 	h.values = request_values_most(layout, t, tokens, b);
 	h.serving = Give::made_most(layout, tokens, b) + askers * Uplink::outbox_most(times, t.link, Give::names_asked) + Holdings::read_most(t);
 	const size_t stored = Give::stored_most(t.link, times.ask_again(t.link));	// (of the weights, of the logs, and of the lane)
-	h.tables = Peers::held_most(layout, t) + Placement::held_most(layout) + Far::held_most(layout.N) + Slots::held_most(t.link.givers_at_once()) + 2 * Give::awaited_most({ stored, 0 }) +
-		   Give::awaited_most({ stored, Give::to_make_most(layout, t) }) + Uplink::gave_most(times, t.link) + Headers::held_most(t.n_ctx, t.requesters_heard) + Told::held_most(layout.N, t.requesters_heard);
+	h.tables = Peers::held_most(layout, t) + Placement::held_most(layout) + Far::held_most(layout.N) + Slots::held_most(t.link.givers_at_once()) + 3 * Give::held_most(stored) +
+		   KeptAsks::held_most(layout, t) + Uplink::gave_most(times, t.link) + Headers::held_most(t.n_ctx, t.requesters_heard) + Told::held_most(layout.N, t.requesters_heard);
 	h.pulled = Residence::held_most(t);
 	return h;
 }

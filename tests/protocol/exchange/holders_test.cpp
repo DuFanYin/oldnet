@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <format>
 #include <tuple>
+#include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -81,7 +83,7 @@ TEST(holders_counterpart_of_those_there)
 	const Name n = handed_name(w.request, 0, 3);
 	const auto own = [&](uint64_t now) {
 		w.peers.take_changed(now);	// (who is gone is brought up as a node settles: Node::settle)
-		return At{ w, now }.holders.counterpart(Want{ n }, now).x;
+		return At{ w, now }.holders.counterpart(Want{ n });
 	};
 	CHECK(own(100) == 0);
 	w.says(2, 0, 3, 150, 200);
@@ -93,7 +95,7 @@ TEST(holders_counterpart_of_those_there)
 	w.says(2, 1, 3, T + 250, T + 300);
 	CHECK(w.peers.placement.on(2, 1) && own(T + 400) == 4);
 	// on no shard, it has none
-	CHECK(At(w, T + 400, -1).holders.counterpart(Want{ n }, T + 400).x == -1);
+	CHECK(At(w, T + 400, -1).holders.counterpart(Want{ n }) == -1);
 }
 
 // A value wanted to fill its stage's log (Want::peer) is asked of the stage's nodes alone: node 1, on stage 1, takes what
@@ -155,29 +157,44 @@ TEST(holders_how_far_the_logs_are)
 	CHECK(far.most(-1) == NONE && far.nearest(-1, 3, [](int32_t) { return true; }) == -1);
 }
 
+// Of more nodes that may hold a value than are looked at for it (Holders::near_most), those looked at are the ones from the
+// asker's own turn on, and how many of a whole's holders answer is counted among those same ones: of the fifty nodes the
+// layout has store a shard, three near node 1 and four that are not
+TEST(holders_storing_counts_those_it_would_ask)
+{
+	World w(100);	// shard 1: the odd nodes
+	const Name unit = weights_name(1, 0);
+	const std::vector<int32_t> near = At(w, 210).holders.near(Want{ unit });
+	const std::set<int32_t> asked(near.begin(), near.end());
+	CHECK(asked.size() + 1 >= (size_t)Holders::near_most && asked.size() < 49, std::to_string(asked.size()));
+	int in = 0, out = 0;
+	for (int32_t x = 3; x < 100; x += 2)
+		if (int &n = asked.count(x) ? in : out; n < (asked.count(x) ? 3 : 4)) {
+			w.says(x, 1, 2, 150, 200);
+			n++;
+		}
+	CHECK(in == 3 && out == 4 && At(w, 210).holders.storing(unit, 210) == 3);
+}
+
 // The first time every node heard is looked at; after, those of which what is heard is other, and no other. The
-// farthest log of its own stage is what its own is filled by; a stage has made every step a node of it, or of a stage
-// after it, said its KV cache was after, and the node's own, and stays so whatever is said later
+// farthest log of its own stage is what its own is filled by
 TEST(holders_keep_how_far_the_others_are)
 {
 	World w;	// nodes 0 and 2 on shard 0 (stage 0), 1 and 3 on shard 1 (stage 1); node 1 asks
 	Residence res(w.env);
 	res.moves_to(1);
 	Holders holders(w.env, verify_on, w.peers.ev, w.peers.placement, res);
-	Made made(w.layout);
 	holders.of(&w.request);
-	CHECK(holders.log_heard() == NONE && holders.request_said() == -1 && made.to(0, EMPTY) == EMPTY && made.to(-1, 7) == EMPTY);
+	CHECK(holders.log_heard() == NONE && holders.request_said() == -1);
 	w.log_to = 5;
 	w.says(3, 1, 4, 150, 200);
 	w.log_to = 9;
 	w.says(2, 0, 6, 150, 200);
-	made.hear(w.layout, holders, holders.hear({}, 300));	// (it begins: none named, all looked at)
+	holders.hear({}, 300);	// (it begins: none named, all looked at)
 	CHECK(holders.log_heard() == 5 && holders.far().most(0) == 9 && holders.far() == w.far(300));
-	// node 3, of stage 1, was after step 4: so were stage 0's; node 2, of stage 0, after step 6
-	CHECK(made.to(1, EMPTY) == 4 && made.to(0, EMPTY) == 6 && made.to(1, 5) == 5);
 	// node 3 says more, node 2 too: only the one named is looked at again
 	w.log_to = 7;
-	w.says(3, 1, 3, 350, 400);	// (its KV cache went back: what was made was made)
+	w.says(3, 1, 3, 350, 400);
 	w.log_to = 11;
 	w.says(2, 0, 6, 350, 400);
 	Holders partly(w.env, verify_off, w.peers.ev, w.peers.placement, res);
@@ -186,14 +203,22 @@ TEST(holders_keep_how_far_the_others_are)
 	w.log_to = 13;
 	w.says(2, 0, 6, 450, 480);
 	CHECK(partly.hear({ 3 }, 500) == std::vector<int32_t>{ 3 } && partly.log_heard() == 7 && partly.far().most(0) == 11);
-	made.hear(w.layout, holders, holders.hear({ 2, 3 }, 500));
-	CHECK(holders.log_heard() == 7 && holders.far().most(0) == 13 && holders.far() == w.far(500) && made.to(1, EMPTY) == 4);
-	made.says(w.layout, 1, 8);	// (its own)
-	CHECK(made.to(1, EMPTY) == 8 && made.to(0, EMPTY) == 8);
+	holders.hear({ 2, 3 }, 500);
+	CHECK(holders.log_heard() == 7 && holders.far().most(0) == 13 && holders.far() == w.far(500));
 	// on no shard: no log of a stage of its own. Of another request, or none: nothing is kept
 	res.moves_to(-1);
 	CHECK(holders.log_heard() == NONE);
 	res.moves_to(1);
+	Datagram d;
+	d.from = 3;
+	d.stamp = Stamp{ life_of(3), 600 };
+	d.echo = Stamp{ w.peers.ev.life, 590 };
+	d.self.shard = 1;
+	d.section.request = w.request;
+	d.section.rec.prompt = true;
+	w.hear(d, 600);
+	holders.hear({ 3 }, 600);
+	CHECK(holders.request_said() == 3);
 	holders.of(nullptr);
 	CHECK(holders.log_heard() == NONE && holders.request_said() == -1);
 }

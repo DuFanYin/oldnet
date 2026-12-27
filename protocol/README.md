@@ -32,6 +32,7 @@ owner.
 | **state** | owns one item of that list, or a few that change together, with whatever can be done by reading it alone. Only its own methods write its fields; others change it by calling one |
 | **rule** | reads several units and concludes one thing. A pure function: its parameters are what it reads, all `const`, and it stores nothing |
 | **part** | turns conclusions into actions: the asking side, the giving side, the node's loop |
+| **optimization** | only saves time. It has state and a quota of its own, and reads the core; the core knows it as a hook that may be attached |
 | **value** | a name, a datagram, an ask. No state of the protocol: anyone may make one |
 | **cached result** | computed from state and kept only to bound the work of one input (one mechanism, below) |
 
@@ -44,9 +45,10 @@ Two consequences:
 
 ## Folders, the lowest first
 
-`base` ← `io` ← `transport` ← `evidence`, `serving` ← `exchange` ← `requester`, `node`
+`base` ← `io` ← `transport` ← `evidence`, `serving` ← `exchange` ← `optimize`, `requester` ← `node`
 
-A folder includes only those before it; `evidence` and `serving` do not know each other. Within a folder the units are
+A folder includes only those before it; `evidence` and `serving` do not know each other, nor do `optimize` and
+`requester`. Within a folder the units are
 listed the lowest first.
 
 | Folder | Unit | Kind | What it keeps or concludes |
@@ -76,15 +78,17 @@ listed the lowest first.
 | | needs | rule + cache | the names a step lacks, and since when each holds it up |
 | | jobs | state | what a run makes for others when asked: partial sums of the head, table rows |
 | `exchange/` | fetch | state | each lacked name and how far its asking is; pieces half arrived |
-| | give | state | what others asked for and is not held yet |
 | | reads | state | what is read from storage for others |
 | | slots | state | which nodes give the values no step waits for, no more at once than the link down takes |
 | | holders | rule + cache | who holds a value, who is to make it, whom to ask for it; how far each node's log is |
 | | wants | rule + cache | what the weights, the headers, the logs and a run lack, as one list of asks |
 | | whom | rule | of whom a lacked value is asked now |
 | | holdings | part | where a named value is on this node; how it is got for one that asks |
+| | give | state | what others asked for and is not in memory yet |
+| | hooks | interface | what the core asks an optimization, and what it tells it |
 | | asking | part | sends each ask that is due; takes each arriving piece |
 | | giving | part | answers each ask; queues its value on the uplink |
+| `optimize/` | kept_asks | optimization | an ask waits with the node that is to make its value: the asks this node leaves with others, and those they left with it |
 | `requester/` | requester | state + rule | one request: its number, the tokens received, when it ends |
 | `node/` | state | value | a node's state as whoever runs it reads it, and the events between two such states |
 | | node | part | one class in two files: the loop and its decisions (`node.cpp`), what it hears and says (`talk.cpp`). Also what its units hold in memory, added up, and what whoever runs or judges it reads of it |
@@ -141,6 +145,9 @@ value, who holds what, a "have" or "have not", or a decision.
 
 Two have a switch a node sets for itself (`Switches`): an ask kept by the node that will make the value (said again
 once a period only, and the value looked for at other nodes meanwhile), and a parity piece after a run of pieces.
+The asks kept decide for the core by a guess, so they stand behind the two hooks of `exchange/hooks.h`, in `optimize/`.
+The parity decides nothing: it is a number of the transport, how many pieces one parity follows (0: none is sent), which
+the uplink is given where the node is put together; a piece a parity made is to the core a piece that came late.
 Slicing an all-reduce (`Terms::allreduce_slices`) is the group's: it changes which values exist, so all nodes decide it
 alike, and it belongs to the graph's recipes; it is set only where asks are kept as well.
 
@@ -153,7 +160,7 @@ alike, and it belongs to the graph's recipes; it is set only where asks are kept
 | a wait | needs, or wants |
 | a decision | a function that judges; one call in `Node::settle`; its row in the table above and in `tests/units.tsv` |
 | something computed from state and kept | a pure function for the rule and one of the two cache forms; in the unit, if it reads only that unit |
-| an optimization | a switch of its own, off meaning the core's rule |
+| an optimization | a file in `optimize/`, attached to a hook (`exchange/hooks.h`) where the node is wired, by a switch of its own: off, nothing is attached and the core's rule holds |
 
 ## The checks
 
@@ -167,9 +174,6 @@ alike, and it belongs to the graph's recipes; it is set only where asks are kept
 
 ## Not as the rule has it yet
 
-- The optimizations are inside the asking and the giving code and in whom, each behind its switch. They are to be one
-  file each in a folder of their own, attached through hooks whose default is the core's rule, so that the core reads
-  no switch. `tests/units.tsv` already has the row of those hooks; the file does not exist.
 - The two sides of the exchange read `serving/` and `evidence/` directly, wider than the rules above them would need.
   The members are listed in their rows.
 - needs and jobs reach where the node serves through the lane (`Lane::res`), not as a parameter.

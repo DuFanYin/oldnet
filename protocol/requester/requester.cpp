@@ -8,7 +8,7 @@
 namespace protocol {
 
 Requester::Requester(const Layout &l, const ModelShape &m, const Settings &s, NodeNetwork &n, int id, std::vector<int32_t> prompt, int n_gen)
-	: layout(l), terms(terms_of(s, m)), switches(switches_of(s)), times(timing_of(s)), group(group_identity(l, terms, times)), id(id), request_id(req.id), net(n), graph(l, terms),
+	: layout(l), terms(terms_of(s, m)), times(timing_of(s)), group(group_identity(l, terms, times)), id(id), request_id(req.id), net(n), graph(l, terms),
 	  placement(graph), ev(times, terms.link, l.N), enough_((size_t)std::min(s.nodes_said, l.S))
 {
 	req.id = RequestId{ id, 0 };
@@ -143,8 +143,8 @@ bool Requester::holds(int32_t x, const Entry &e, const Name &n) const
 
 // The node to ask for token i (last: the one asked last time). First, a node whose reports say it holds the token, the
 // next of them each time, so that one that says so and sends nothing is not asked twice running (a token is one piece).
-// Failing that, and if `any`: among the token's candidates, one that will make it, where asks are kept (the ask waits
-// there); else each candidate in rotation.
+// Failing that, and if `any`: among the token's candidates, one the ask may be left with (attach); else each candidate in
+// rotation.
 int32_t Requester::token_target(int32_t i, int32_t last, bool any) const
 {
 	const Name n = token_name(request_id, i);
@@ -157,10 +157,8 @@ int32_t Requester::token_target(int32_t i, int32_t last, bool any) const
 	for (int32_t x : placement.list(graph.candidates(n)))
 		if (x != id && std::find(xs.begin(), xs.end(), x) == xs.end())
 			xs.push_back(x);
-	const auto makes = [&](int32_t x, const Entry &e) {
-		return (int)(!holds(x, e, n) && e.said.request == request_id && graph.makes(x, e.self, e.said.rec, n));
-	};
-	const int32_t x = switches.asks_kept ? ev.classified(xs, now, makes, last, (uint32_t)id).node : -1;
+	const auto makes = [&](int32_t x, const Entry &e) { return (int)(!holds(x, e, n) && makes_(graph, x, e, n)); };
+	const int32_t x = makes_ ? ev.classified(xs, now, makes, last, (uint32_t)id).node : -1;
 	return x >= 0 ? x : ev.next_in_turn(xs, now, (uint32_t)id, last, -1);
 }
 

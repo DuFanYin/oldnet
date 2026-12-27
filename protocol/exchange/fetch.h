@@ -46,16 +46,9 @@ struct Want {
 // datagram each.)
 inline bool takes_slot(const Want &w) { return w.of != Class::step && (w.peer || in_storage(w.name)); }
 
-// What a node is to a value, when an ask for the value may be left with it (to_make). no: it is not to make it.
-// unheard: it stands in for the asker's counterpart, which is gone, and has not answered (Counterpart). later, soon: it
-// is to make it later, or soon.
-enum class Maker : uint8_t { no, unheard, later, soon };
-
-// The asker's counterpart for a value (Holders::counterpart)
-struct Counterpart {
-	int32_t x = -1;		// (-1: none)
-	bool stands_in = false;	// it does not answer, and is the counterpart only because others are taken as gone
-};
+// What a node is asked for a value as: the next by name, which may hold it; one taken to hold it (holder); or one the ask is
+// left with, which is to have it, or to have it soon (Waiting::Stay).
+enum class As : uint8_t { next, holder, left, left_soon };
 
 class Fetch;
 // The ask of a name wanted, as it stands.
@@ -69,12 +62,10 @@ public:
 	uint32_t off() const { return off_; }			// the window asked
 	uint32_t len() const { return len_; }
 	uint64_t lacked_since() const { return lacked_since_; }	// when it began to lack it
-	// How it was asked last: of a node taken to hold the value; or left with one that is to make it, which is `maker` to
-	// the value.
-	bool taken() const { return taken_; }
-	Maker maker() const { return maker_; }
-	bool left() const { return maker_ != Maker::no; }
-	bool on_its_way() const { return to_ >= 0 && (taken_ || maker_ == Maker::soon); }
+	// As what the node was asked: as one taken to hold the value; or the ask was left with it.
+	bool taken() const { return as_ == As::holder; }
+	bool left() const { return as_ == As::left || as_ == As::left_soon; }
+	bool on_its_way() const { return to_ >= 0 && (taken() || as_ == As::left_soon); }
 
 	// ---- of whom it may be asked next
 	// The nodes this turn is through with, ascending by id: one that said it holds the value and gave nothing of it
@@ -92,33 +83,17 @@ public:
 	// Between its last two words that node neither gave more of the value nor came nearer to giving it: it is passed when
 	// the value is next asked for.
 	bool still() const { return still_; }
-	// Its counterpart, as it was asked last. own_silent: it had said nothing when the ask was left with it, and did not
-	// answer it; it is no longer taken to make the value in this turn, until it says it does.
+	// Its counterpart, as it was last looked at (Holders::counterpart). own_silent: the ask was left with it on no word of
+	// it, and it did not answer: it is passed over in this turn, until it says it holds the value.
 	int32_t own() const { return own_; }
-	bool stands_in() const { return stands_in_; }
 	bool own_silent() const { return own_silent_; }
 
 	// ---- what going from one node to another may cost (Fetch::Copies)
 	// The node asked may still give of the window: it was asked for it, and has not said since that it neither holds the
-	// value nor keeps the ask.
+	// value nor will give it once it does (Answer::kept).
 	bool may_give() const { return may_give_; }
 	// The nodes it went from while each might still give of the window asked of it, ascending by id.
 	const std::vector<int32_t> &gone_from() const { return gone_from_; }
-
-	// ---- asks kept
-	// The node asked, which is to make the value, keeps the ask: it said so (Answer::kept) in this life of its, having
-	// heard this node's stamp `at` (0: it did not say so; or a piece of the value came since).
-	struct Kept {
-		Life life;
-		uint64_t at = 0;
-	};
-	const Kept &kept() const { return kept_; }
-	// when it is late, waiting on what is to make it: a value made with it came, an answer's time before (0: none did)
-	uint64_t late_at() const { return late_at_; }
-	// When it was last looked for by name while its ask was with another node: among its counterpart and its own shard's
-	// nodes; at the next of its other candidates.
-	uint64_t shard_looked_at() const { return shard_looked_at_; }
-	uint64_t next_looked_at() const { return next_looked_at_; }
 
 	// ---- as it is gone about, to be asked (Asker::ask_one)
 	// It is examined. It lacks the value from now on if it did not already; the node that stood still is passed; own is
@@ -128,16 +103,13 @@ public:
 		int32_t of = -1;	// the node it was on its way from (-1: nothing was lost)
 		bool all = false;	// all that is missing; else what is missing of the run of the parity kept
 	};
-	Lost looked_at(const Counterpart &own, bool unanswered, uint64_t now);
+	Lost looked_at(int32_t own, bool unanswered, uint64_t now);
 	// Its turn through its candidates: it is over, and no node is passed, the turn by name begins anew, and its
 	// counterpart counts as any other node; it came so far by name; it waits there for a slot of the link down (the next
 	// node to ask has none, and none is free), or does not.
 	void turn_over();
 	void turn_came(const Placement::Turn &to) { named_ = to; }
 	void waits_for_slot(bool waits) { no_slot_ = waits; }
-	// it is looked for by name now, while its ask is with another node (shard_looked_at, next_looked_at)
-	void looked_on_shard(uint64_t now) { shard_looked_at_ = now; }
-	void looked_next(uint64_t now) { next_looked_at_ = now; }
 
 private:
 	friend class Fetch;
@@ -145,8 +117,7 @@ private:
 	uint64_t at_ = 0, last_ = 0, until_ = 0, lacked_since_ = 0;
 	Class of_ = Class::step;
 	uint32_t off_ = 0, len_ = 0;
-	bool taken_ = false;
-	Maker maker_ = Maker::no;
+	As as_ = As::next;
 
 	std::vector<int32_t> passed_;
 	Placement::Turn named_;
@@ -164,17 +135,13 @@ private:
 	bool still_ = false;
 	bool no_slot_ = false;	// it is asked of no one for want of a slot of the link down
 	int32_t own_ = -1;
-	bool stands_in_ = false, own_silent_ = false;
+	bool own_silent_ = false;
 
 	bool may_give_ = false;
 	std::vector<int32_t> gone_from_;
 	// How many of those times were before any piece of the value came, and the longest window asked then: what they may
 	// cost is counted once the value's size is known.
 	uint32_t gone_unsized_ = 0, gone_len_ = 0;
-
-	Kept kept_;
-	uint64_t late_at_ = 0;
-	uint64_t shard_looked_at_ = 0, next_looked_at_ = 0;
 
 	// When what is missing of it counts as lost on its way, if it is still missing then (0: nothing says so;
 	// Fetch::lost_by). lost_all: all that is missing; else the missing pieces of the run of the parity kept of it.
@@ -234,6 +201,8 @@ public:
 	Asked *find(const Name &n);
 	const Asked *find(const Name &n) const { return const_cast<Fetch *>(this)->find(n); }
 	size_t size() const { return asked_.size(); }
+	const std::map<Name, Asked> &all() const { return asked_; }
+	std::vector<Name> gone() { return std::exchange(gone_, {}); }	// those asked for no more since this was last called
 	const Assembly *coming(const Name &n) const;	// its pieces (nullptr: none came)
 	bool parts_come(const Asked &sum) const;	// each part wanted in the sum's group is on its way
 	// Something is asked for as this class; or is wanted as it and asked of no one only for want of a slot: it presses
@@ -250,15 +219,14 @@ public:
 	bool is_due(const std::vector<Asked *> &as, uint64_t now, uint64_t again) const;
 	// a was asked, or left as it is, at `at` (0: it is due now). `at` must be no earlier than any given before.
 	void asked_at(Asked &a, uint64_t at);
-	// a is asked of x now (-1: of no one, and it is looked at again an ask's time after): a node taken to hold the value;
-	// or its ask is left with one that is `maker` to it. It no longer waits at the node that kept its ask, unless it is
-	// left with that same node; and what another node last said of it says nothing of x.
-	void goes_to(Asked &a, int32_t x, bool taken, Maker maker, uint64_t now);
-	// ... and is said to it: returns the pieces to ask for. Those missing in the window from the first one missing on (those
+	// a is asked of x now, as that, and as the class it is wanted as (x -1: of no one, and it is looked at again an ask's
+	// time after). What another node last said of it says nothing of x.
+	void goes_to(Asked &a, int32_t x, As as, uint64_t now);
+	// ... and is said to it: returns the pieces to ask of x for. Those missing in the window from the first one missing on (those
 	// that came after a lost one stay). lost: what Asked::looked_at said; what was on its way from x is asked for as lost, of a
 	// parity's run alone if the parity is kept still (the rest may be on its way). What takes a slot is asked of a node
 	// only for what it holds (Ask::ready): one that kept the ask would give it once it has it, its slot long free.
-	std::vector<Ask> asks(Asked &a, int32_t x, uint32_t window, const Asked::Lost &lost);
+	std::vector<Ask> asks(Asked &a, uint32_t window, const Asked::Lost &lost);
 	// a's ask stands as it was left until `until` (later than now), whatever time passes meanwhile: the node it is
 	// left with keeps it, and there is nothing new to say. It is examined then, or sooner: when it is asked or a
 	// piece of it comes, when what is wanted of it changes, when the node it waits at says otherwise of it, or when what
@@ -268,12 +236,13 @@ public:
 	void looked_by(Asked &a, uint64_t by);			// if a's ask stands, it stands no later than `by`
 
 	// ---- what comes
-	// What node `of` says of a value asked of it. at: its stamp; echo: the stamp of this node it had heard; apart,
-	// by class: the time within which its uplink has sent something of that class (Timing::sends_one).
+	// What node `of` says of a value asked of it. at: its stamp; apart, by class: the time within which its uplink has
+	// sent something of that class (Timing::sends_one).
 	//
 	// It does not hold the value: if it was asked as a node taken to hold it, it is passed, and the next is asked
-	// at once; if the ask was left with it as the node to make the value, it is as it was, and keeps the ask or not
 	// (Asked::kept). (No node is to make what is in a storage.)
+	// at once; else the ask stays where it is, and stands there no more unless the node will give the value once it has it
+	// (Answer::kept).
 	//
 	// It holds the value: it is the node that gives the value from now on, if none did. The asker stays with it as
 	// long as it gives: between its previous word and this one a piece of the value came from it (even if another
@@ -283,7 +252,7 @@ public:
 	// so far apart that the node sent something in between, if it sends at all. A word that says it is reading is
 	// not compared, and the next word after it counts as the first again: a read ends, and only then does what
 	// waits for it leave.
-	void answered(const Answer &s, int32_t of, const Stamp &at, uint64_t echo, const std::array<uint64_t, classes> &apart);
+	void answered(const Answer &s, int32_t of, const Stamp &at, const std::array<uint64_t, classes> &apart);
 	// A piece of a value it asked for arrived from node `of`, in that life of its.
 	//
 	// A parity (Piece::parity) stands for the one missing piece of its run, as if that piece had arrived; with none
@@ -294,6 +263,7 @@ public:
 	struct Took {
 		bool taken = false;	// it is a piece asked for, and no duplicate
 		bool began = false;	// ... the first of its value to arrive
+		bool placed = false;	// ... put where it was missing (else: a parity, kept)
 		Class of = Class::step;	// the class the value was asked as
 		std::optional<std::vector<char>> whole;	// the value, once every piece has arrived
 	};
@@ -301,29 +271,8 @@ public:
 	// the time by which some ask's missing pieces count as lost has come: it is to be examined
 	bool lost_due(uint64_t now) const { return lost_next_ != 0 && lost_next_ <= now; }
 
-	// ---- asks kept
-	// Value n arrived, or was made here: whatever was made together with it (Graph::made_together) and is still
-	// lacked is late at `late`, an answer's time from now, because its maker had it when n was made. From then on
-	// it is asked for each time.
-	void made_with(const Graph &graph, const Name &n, uint64_t late);
-	// The first piece of a value arrived from node `from`, asked as class `of`. An ask that node keeps, asked as
-	// the same class, for a value the node made before that one (before(name)) was lost on its way if it is still
-	// missing at `at` (lost_by).
-	template <class Before> void lost_behind(int32_t from, Class of, uint64_t at, Before &&before)
-	{
-		for (auto &[n, a] : asked_)
-			if (a.to_ == from && a.kept_.at != 0 && a.of_ == of && before(n))
-				lost_by(a, at, true, from);
-	}
-	// Node x says, in that life of its and having heard this node's stamp `at`, that it keeps the asks left with it
-	// as before (AsBefore): for each ask it had said it keeps, that is its word again.
-	void kept_still(int32_t x, const Life &life, uint64_t at);
-	// The names whose asks x said it keeps (nullopt: not each of them in this life of its, or pieces of one arrive).
-	std::optional<std::vector<Name>> kept_at(int32_t x, const Life &life) const;
-	// The asks the node a is asked of keeps are said again together with a's, and their poll periods begin again with
-	// a's own: each of them, except a's and those with pieces arriving, counts as kept there from now, as far as is known
-	// here. Returns them, as they were said last.
-	std::vector<Ask> said_again(const Asked &a, uint64_t now);
+	// What is missing of n, by then, was lost on its way from `from` (lost_by). Nothing, if n is asked for no more.
+	void lost_by(const Name &n, uint64_t at, int32_t from);
 
 	// ----
 	// What asking a value of one node after another cost, counted. moved: the times an ask went from a node that might
@@ -353,6 +302,7 @@ private:
 	std::vector<std::vector<std::optional<Want>>> groups_;	// what is wanted, by place
 	// names wanted at some place no more, since what is wanted was last committed (said)
 	std::vector<Name> left_;
+	std::vector<Name> gone_;
 	// names whose value came whole since, and where each was wanted
 	std::vector<std::pair<Name, std::vector<Asked::Place>>> came_;
 	// those asked: first those due now, then by when each was last asked, the earliest first
