@@ -7,6 +7,7 @@
 #include <optional>
 #include <variant>
 
+#include "protocol/base/allreduce_load.h"
 #include "protocol/base/number.h"
 
 namespace protocol {
@@ -117,7 +118,7 @@ uint64_t Timing::min_answer_comparison_gap(const Link &link, Priority priority) 
 uint32_t Timing::window_bytes(const Link &link) const
 {
 	const double uplink_kb_per_s = link.up_mbit * 1e3 / 8;
-	const double round_trip_ms = 2 * ((double)link.one_way_delay_ns / 1e6);
+	const double round_trip_ms = 2 * link.one_way_delay_ms();
 	const double window_kb = 2 * uplink_kb_per_s * round_trip_ms / 1e3;  // two round trips
 	constexpr int step_kib = 64;                                         // the window is rounded up to these
 	return (uint32_t)std::max(step_kib, step_kib * (int)std::ceil(window_kb / step_kib)) * 1024;
@@ -135,11 +136,6 @@ uint32_t Timing::max_parity_group(const Link &link) const
 
 // ---- what a step puts on an uplink
 
-bool is_slicing_sooner(const Link &link, int P, size_t whole, size_t own, bool handoff)
-{
-	return device::allreduce_in_slices(link.up_mbit, (double)link.one_way_delay_ns / 1e6, P, whole, own, handoff);
-}
-
 // Of one all-reduce, whole or in slices as it would be exchanged.
 static double allreduce_uplink_bytes(
 	int P, const GroupConfig &group_config, const AllreduceBytes &per_token, int tokens, bool handoff)
@@ -148,9 +144,10 @@ static double allreduce_uplink_bytes(
 	const size_t whole = own + per_token.added * (size_t)tokens;
 	if (whole == 0)
 		return 0;
-	const bool in_slices =
-		group_config.allreduce_slices && is_slicing_sooner(group_config.link, P, whole, own, handoff);
-	return device::allreduce_load(P, whole, in_slices, own, handoff).up;
+	const Link &link = group_config.link;
+	const bool in_slices = group_config.allreduce_slices &&
+		is_slicing_sooner(link.up_mbit, link.one_way_delay_ms(), P, whole, own, handoff);
+	return allreduce_load(P, whole, in_slices, own, handoff).up;
 }
 
 double step_uplink_bytes(int P, const GroupConfig &group_config, int stage, int tokens)
@@ -166,10 +163,10 @@ double step_uplink_bytes(int P, const GroupConfig &group_config, int stage, int 
 	const bool is_last_stage = (size_t)stage == other_stages;
 	if (is_last_stage) {
 		// the head's input, the last token's part of the stage output, goes to a node of each other stage
-		const double head_input_bytes = device::wire_bytes(stage_shape.output_bytes_per_token);
+		const double head_input_bytes = wire_bytes(stage_shape.output_bytes_per_token);
 		return uplink_bytes + (double)other_stages * head_input_bytes;
 	}
-	return uplink_bytes + (double)device::wire_bytes(stage_shape.output_bytes_per_token * (size_t)tokens);
+	return uplink_bytes + (double)wire_bytes(stage_shape.output_bytes_per_token * (size_t)tokens);
 }
 
 double max_step_uplink_bytes(int P, const GroupConfig &group_config, int tokens)

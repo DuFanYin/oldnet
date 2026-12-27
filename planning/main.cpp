@@ -30,6 +30,7 @@
 #include "planning/budget.h"
 #include "planning/model_data.h"
 #include "planning/numbers.h"
+#include "protocol/base/allreduce_load.h"
 #include "protocol/base/layout.h"
 #include "protocol/base/number.h"
 #include "protocol/base/settings.h"
@@ -65,7 +66,7 @@ void print_settings(const protocol::Settings &settings)
 	std::println(
 		"format: min_mtu {} ip_udp_header_bytes {} piece_bytes {} max_header_bytes {} ask_bytes {} min_header_bytes {} lane_record_bytes {} "
 		"piece_header_bytes {}",
-		device::min_mtu, device::ip_udp_header_bytes, device::piece_bytes, protocol::max_header_bytes,
+		device::min_mtu, device::ip_udp_header_bytes, protocol::piece_bytes, protocol::max_header_bytes,
 		protocol::ask_bytes, protocol::min_header_bytes, protocol::lane_record_bytes,
 		protocol::piece_header_bytes);
 }

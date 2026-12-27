@@ -145,17 +145,17 @@ std::vector<int> Network::connected_sides() const
 
 // ---- how long a datagram takes
 
-uint64_t Network::wire_bytes(size_t bytes) { return (uint64_t)bytes + device::ip_udp_header_bytes; }
+uint64_t Network::datagram_wire_bytes(size_t bytes) { return (uint64_t)bytes + device::ip_udp_header_bytes; }
 
 uint64_t Network::link_ns(size_t bytes, double mbit)
 {
-	return (uint64_t)((double)wire_bytes(bytes) * 8.0 / (mbit * 1e6) * 1e9);
+	return (uint64_t)((double)datagram_wire_bytes(bytes) * 8.0 / (mbit * 1e6) * 1e9);
 }
 
 // Rounded once, at the end. The sum of link_ns() and the delay would be rounded several times.
 uint64_t Network::unloaded_latency_ns(size_t bytes) const
 {
-	const double bits = (double)wire_bytes(bytes) * 8.0;
+	const double bits = (double)datagram_wire_bytes(bytes) * 8.0;
 	return (uint64_t)(bits / (config.up_mbit * 1e6) * 1e9 + config.delay_ms * 1e6 +
 		bits / (config.down_mbit * 1e6) * 1e9);
 }

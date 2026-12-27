@@ -95,6 +95,8 @@ struct Link {
 	double down_mbit = 100;
 	uint64_t jitter_ns = ms_to_ns(4);  // a datagram may arrive up to this long before one sent earlier
 
+	double one_way_delay_ms() const { return (double)one_way_delay_ns / 1e6; }
+
 	// How many providers' uplinks this downlink takes in. A value that several storages hold is fetched from this
 	// many nodes at once. At least two: even with a single node, one range is then in flight while the one before
 	// is written.
@@ -239,9 +241,6 @@ Timing make_timing(const Settings &settings, int P, const GroupConfig &group_con
 
 // ---- what a step puts on an uplink
 
-// Whether an all-reduce among P shards ends sooner in slices than whole, on uplinks of this rate. whole: the bytes of a
-// partial sum; own: those of them that are not summed; handoff: the next stage sums it.
-bool is_slicing_sooner(const Link &link, int P, size_t whole, size_t own, bool handoff);
 // How many bytes a step of `tokens` tokens puts on the uplink of a node at this stage: its all-reduces with the
 // handoff, as they would be exchanged, and its stage output to one node of the next stage. The last stage sends only
 // the last token's output, to one node of every other stage, as the head's input.

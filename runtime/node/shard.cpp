@@ -228,7 +228,7 @@ void ShardSlot::read(const LoadRequest &a)
 	// queue
 	const uint64_t all = shared->storage.ns(tensors, (uint64_t)read), host = device_ns() - t0;
 	if (shared->storage.on() &&
-		shared->storage_wait(device::StorageTier::others, device_ns(), all > host ? all - host : 0,
+		shared->storage_wait(protocol::StorageTier::others, device_ns(), all > host ? all - host : 0,
 			[&] { return wait_ns(0, a.no); }) == 0)
 		return;  // a newer load
 	// An event: the shard's weights are loaded. Its layers, its rows of the head, its bytes; where its steps read

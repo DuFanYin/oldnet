@@ -127,7 +127,7 @@ private:
 	std::vector<uint64_t> up_free_at_, down_free_at_;  // by endpoint: when the link is free
 	// By path (from, to): when its last datagram reaches the downlink.
 	std::unordered_map<uint64_t, uint64_t> last_down_at_by_path_;
-	static uint64_t wire_bytes(size_t bytes);            // its bytes on a link: with the IP and UDP headers
+	static uint64_t datagram_wire_bytes(size_t bytes);   // its bytes on a link: with the IP and UDP headers
 	static uint64_t link_ns(size_t bytes, double mbit);  // how long a link of that rate is busy with it
 	// Puts a datagram on the link behind what the link already carries. Returns when it is through.
 	uint64_t take_link_up(int from, size_t bytes);

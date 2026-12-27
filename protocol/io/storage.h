@@ -22,6 +22,27 @@ struct StoredLog {
 	std::vector<ValueName> names;
 };
 
+// What waits for a request to the storage. The storage is given to the requests in this order, the first tier first.
+enum class StorageTier : uint8_t {
+	// A step waits for it: table rows, for this node or for another one.
+	step = 0,
+	// The next step waits for it: a value or a mark written, a log dropped. A node begins no step while the writes
+	// of its log are behind (max_unwritten_steps in serving/log.h). These writes are few and short, so what they go
+	// before hardly waits.
+	log = 1,
+	// Another node waits for it, or a load: a range of weights or a logged value read for another node, a shard
+	// loaded. What is read for others goes no faster than the uplink sends it. So a load beside it takes little
+	// longer.
+	others = 2,
+	// Nothing waits for it soon: any other write.
+	write = 3,
+};
+inline constexpr bool is_write(StorageTier tier) { return tier == StorageTier::log || tier == StorageTier::write; }
+// Whether requests of this tier have one piece each in turn. A load takes long, and what is read for others would wait
+// for all of it. Requests of the other tiers are done in the order they were asked: so a value put later is never in
+// storage without the values put before it, wherever the writes stop.
+inline constexpr bool takes_turns(StorageTier tier) { return tier == StorageTier::others; }
+
 // A node's storage: weights and tables, and the requests' logs and marks. What is written outlives the process. Reads
 // and writes happen off the node's loop. Their results come later as StorageAnswer inputs, never from within the call.
 // The default implementation keeps nothing.

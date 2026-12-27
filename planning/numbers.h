@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "device/network.h"
+#include "protocol/base/allreduce_load.h"
 #include "protocol/transport/datagram.h"
 
 namespace planning {
@@ -90,8 +91,8 @@ double gossip_spread_s(int node_count, double gossip_interval_s, double one_way_
 // included, on an uplink that is never idle (the provider reads the next range while it sends one).
 inline double pull_s(double bytes, double up_mbit)
 {
-	return bytes / (double)device::piece_bytes *
-		(double)(device::piece_bytes + protocol::piece_header_bytes + device::ip_udp_header_bytes) * 8 /
+	return bytes / (double)protocol::piece_bytes *
+		(double)(protocol::piece_bytes + protocol::piece_header_bytes + device::ip_udp_header_bytes) * 8 /
 		(up_mbit * 1e6);
 }
 

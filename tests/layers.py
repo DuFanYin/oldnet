@@ -35,9 +35,11 @@ MAY = {
     "device": (),
     "model": (),
     "model/step": ("model",),
-    "model/run": ("device", "model", "model/step"),
+    # (the reads and writes of a device's storage are in the protocol's order: protocol/io/storage.h)
+    "device/shared_device": ("device", "protocol/io/storage"),
+    "model/run": ("device", "device/shared_device", "protocol/io/storage", "model", "model/step"),
     # the model's costs are the planning's data of it (planning/model_data.h), its times by the planning's speeds
-    "model/costs": ("device",) + MODEL + ("planning/model_data", "planning/speeds"),
+    "model/costs": MODEL + ("planning/model_data", "planning/speeds"),
     # the protocol, a directory a part: the world's facts (base); what it asks of the network, the compute side and the
     # storage, and what they answer (io); the datagram and a node's link up (transport); what a node heard (membership);
     # where a node serves, the logs it keeps and the run it computes (serving); the values it takes and gives
@@ -74,26 +76,28 @@ MAY = {
     "simulator/scenarios": ("device",) + SIMULATOR[:7] + PROTOCOL + PLANNING,
     # the program, on what it runs
     "simulator/main": ("device",) + SIMULATOR + PROTOCOL + PLANNING,
-    "runtime": ("device", "common") + PROTOCOL + ("planning",),
-    "runtime/node": ("device", "common") + MODEL + ("model/costs",) + PROTOCOL + ("planning", "runtime"),
+    "runtime": ("device", "device/shared_device", "common") + PROTOCOL + ("planning",),
+    "runtime/node": ("device", "device/shared_device", "common") + MODEL + ("model/costs",) + PROTOCOL +
+                    ("planning", "runtime"),
     "runtime/requester": ("common/line", "device/clock") + PROTOCOL + ("planning/sockets", "runtime"),
     # the instruments: the model checked, measured, and the runs
-    "experiments": ("device",) + MODEL + ("model/costs",) + PROTOCOL + PLANNING + RUNTIME + SIMULATOR,
+    "experiments": ("device", "device/shared_device") + MODEL + ("model/costs",) + PROTOCOL + PLANNING + RUNTIME +
+                   SIMULATOR,
     "emulator": (),
 }
 
 # a folder whose files are layers too -> its files' stems (x.h and x.cpp), the lowest first
 ORDER = {
-    "device": ("clock", "core", "network", "spec", "devices", "kinds", "memory", "storage", "shared_device"),
+    "device": ("clock", "core", "network", "spec", "devices", "kinds", "memory", "storage"),
     "model": ("gguf_model", "hparams", "weights", "shard", "tables", "model", "kv_cache"),
     "model/step": ("stage_plan", "inputs", "graph", "built", "subgraph"),
     "model/run": ("cpu_backend", "host_costs", "pad", "row_reader", "graph_cache", "runner"),
     "model/costs": ("splits", "graph_sizes", "layer_costs"),
-    # the protocol's parts: the layout, the names, a request's steps, an all-reduce's arithmetic, the settings, the
-    # value graph; the datagram and the link up; what a node heard; the values a node holds, takes and gives; where a
-    # node is, and the logs it keeps
-    "protocol/base": ("layout", "names", "request_steps", "bytes", "formats", "cached", "reduce", "number", "settings",
-                      "graph", "env"),
+    # the protocol's parts: the layout, the names, a request's steps, an all-reduce's arithmetic and what it puts on a
+    # node, the settings, the value graph; the datagram and the link up; what a node heard; the values a node holds,
+    # takes and gives; where a node is, and the logs it keeps
+    "protocol/base": ("layout", "names", "request_steps", "bytes", "formats", "cached", "reduce", "allreduce_load",
+                      "number", "settings", "graph", "env"),
     "protocol/transport": ("datagram", "pieces", "uplink"),
     "protocol/membership": ("candidate_choice", "peer_records", "liveness", "placement", "roster", "membership",
                             "vacant_shards"),

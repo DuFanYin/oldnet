@@ -115,7 +115,8 @@ struct SimulatedDevice {
 	// request_storage(). When the process goes, the piece under way still ends (storage_free_at_), and all that the
 	// process asked for is dropped (drop_storage_requests).
 
-	uint64_t request_storage(device::StorageTier tier, std::function<uint64_t()> start, std::function<void()> done);
+	uint64_t request_storage(
+		protocol::StorageTier tier, std::function<uint64_t()> start, std::function<void()> done);
 	void cancel_storage_request(uint64_t id);
 	void drop_storage_requests();
 

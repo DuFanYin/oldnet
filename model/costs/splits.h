@@ -1,8 +1,7 @@
-// Which weights of a split layer are split (model/shard.h, Splits), by the network's cost rule (device/network.h):
-// a family is split where the read it saves a node takes longer than the all-reduces it adds. Every node chooses
-// alike, of the model, the nodes a layer, the network's spec and the memory's bandwidth alone.
+// Which weights of a split layer are split (model/shard.h, Splits), by how long an all-reduce takes
+// (planning/speeds.h): a family is split where the read it saves a node takes longer than the all-reduces it adds.
+// Every node chooses alike, of the model, the nodes a layer, the network's spec and the memory's bandwidth alone.
 #pragma once
-#include "device/network.h"
 #include "model/gguf_model.h"
 #include "model/shard.h"
 #include "model/step/stage_plan.h"

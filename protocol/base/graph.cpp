@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "protocol/base/allreduce_load.h"
 #include "protocol/base/reduce.h"
 
 namespace protocol {
@@ -83,7 +84,8 @@ AllreduceBytes Graph::partial_sum_bytes_per_token(int stage, uint8_t allreduce) 
 bool Graph::should_slice(const Link &link, uint8_t allreduce, size_t whole, size_t own) const
 {
 	return allreduce != head_allreduce &&
-		is_slicing_sooner(link, layout.P, whole, own, allreduce == handoff_allreduce);
+		is_slicing_sooner(
+			link.up_mbit, link.one_way_delay_ms(), layout.P, whole, own, allreduce == handoff_allreduce);
 }
 
 // ---- a step: what it takes and what it gives

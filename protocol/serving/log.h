@@ -22,7 +22,7 @@ namespace protocol {
 
 // With this many earlier steps not yet written whole, a node starts no step and waits for its storage. So the memory
 // they take is bounded however slow the storage is (max_run_values relies on it). A storage that keeps up never blocks
-// a step, because the writes of a log go before all other writes (StorageTier in device/storage.h).
+// a step, because the writes of a log go before all other writes (StorageTier in io/storage.h).
 constexpr int max_unwritten_steps = 2;
 
 // The names of the values that each step puts in a log (logged_values).

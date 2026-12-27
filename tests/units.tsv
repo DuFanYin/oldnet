@@ -10,6 +10,7 @@ unit	base/layout	value	-	names:01	-	-
 unit	base/settings	value	-	names:01	-	-
 unit	base/request_steps	value	-	names:01	-	-
 unit	base/reduce	value	-	names:01	-	-
+unit	base/allreduce_load	value	-	-	-	-
 unit	base/bytes	value	-	names:01	-	-
 unit	base/number	value	-	-	-	-
 unit	base/graph	rule	-	values:step-inputs-outputs values:who-may-have	base/layout	-

@@ -65,10 +65,9 @@ void SimulatedDevice::on_call(uint64_t at_life, uint32_t slot)
 
 // ---- its storage
 
-uint64_t SimulatedDevice::request_storage(
-	device::StorageTier tier, std::function<uint64_t()> start, std::function<void()> done)
+uint64_t SimulatedDevice::request_storage(StorageTier tier, std::function<uint64_t()> start, std::function<void()> done)
 {
-	const uint64_t id = storage_.push(tier, env.queue.now);
+	const uint64_t id = storage_.push((int)tier, takes_turns(tier), env.queue.now);
 	if (!spec.storage.on()) {
 		storage_.cancel(id);
 		call_after(0, [start = std::move(start), done = std::move(done)] {

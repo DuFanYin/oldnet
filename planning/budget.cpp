@@ -4,6 +4,7 @@
 #include <print>
 #include <stdexcept>
 
+#include "protocol/base/allreduce_load.h"
 #include "protocol/base/names.h"
 #include "protocol/node/memory.h"
 #include "protocol/transport/datagram.h"
@@ -251,8 +252,8 @@ StageStep stage_step(const ModelShape &shape, int stage, double compute_s, int t
 		const size_t own_bytes = allreduce.own * (size_t)token_count,
 			     bytes = own_bytes + allreduce.added * (size_t)token_count;
 		const bool in_slices = group_config.allreduce_slices &&
-			device::allreduce_in_slices(network.up_mbit, network.one_way_delay_ms(), P, bytes, own_bytes, handoff);
-		step.duration_s += device::allreduce_ms(network, P, bytes, in_slices, own_bytes, handoff) / 1e3;
+			is_slicing_sooner(network.up_mbit, network.one_way_delay_ms(), P, bytes, own_bytes, handoff);
+		step.duration_s += allreduce_ms(network, P, bytes, in_slices, own_bytes, handoff) / 1e3;
 	};
 	const ModelShape::StageShape &stage_shape = shape.stages[(size_t)stage];
 	for (const AllreduceBytes &allreduce : stage_shape.allreduces)

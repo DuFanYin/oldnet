@@ -17,6 +17,7 @@
 #include "device/core.h"
 #include "device/spec.h"
 #include "device/storage.h"
+#include "protocol/io/storage.h"
 
 namespace device {
 
@@ -62,13 +63,13 @@ public:
 	// first has the storage, on that thread: what the host does for it (its files read or written, within its first
 	// piece's time) and the device's ns it takes; done, once its last piece has ended, on that thread, with when.
 	// owner: whose it is (storage_forget). Not emulated, it takes no time
-	uint64_t storage_ask(StorageTier tier, uint64_t from, std::function<uint64_t()> start,
+	uint64_t storage_ask(protocol::StorageTier tier, uint64_t from, std::function<uint64_t()> start,
 		std::function<void(uint64_t)> done, const void *owner = nullptr)
 	{
 		std::lock_guard<std::mutex> l(smu_);
 		if (!worker_.joinable())
 			worker_ = std::thread([this] { storage_run(); });
-		const uint64_t id = queue_.push(tier, from);
+		const uint64_t id = queue_.push((int)tier, protocol::takes_turns(tier), from);
 		calls_[id] = Calls{ std::move(start), std::move(done), owner, tier };
 		scv_.notify_all();
 		return id;
@@ -86,7 +87,7 @@ public:
 		std::atomic<uint64_t> end{ 0 };
 	};
 	// ... a request of ns that the asking thread waits for later (storage_end)
-	std::shared_ptr<StorageEnd> storage_ahead(StorageTier tier, uint64_t from, uint64_t ns)
+	std::shared_ptr<StorageEnd> storage_ahead(protocol::StorageTier tier, uint64_t from, uint64_t ns)
 	{
 		auto e = std::make_shared<StorageEnd>();
 		storage_ask(tier, from, [ns] { return ns; }, [this, e](uint64_t end) {
@@ -106,7 +107,8 @@ public:
 	}
 	// ... one this thread waits for now: when it ended; 0 if going_on said no meanwhile (asked now and then), and
 	// it went
-	uint64_t storage_wait(StorageTier tier, uint64_t from, uint64_t ns, const std::function<bool()> &going_on = {})
+	uint64_t storage_wait(
+		protocol::StorageTier tier, uint64_t from, uint64_t ns, const std::function<bool()> &going_on = {})
 	{
 		auto e = std::make_shared<StorageEnd>();
 		const uint64_t id = storage_ask(tier, from, [ns] { return ns; }, [this, e](uint64_t end) {
@@ -131,7 +133,7 @@ public:
 	{
 		std::unique_lock<std::mutex> l(smu_);
 		for (auto it = calls_.begin(); it != calls_.end();)
-			if (it->second.owner == owner && !writes(it->second.tier)) {
+			if (it->second.owner == owner && !protocol::is_write(it->second.tier)) {
 				queue_.cancel(it->first);
 				it = calls_.erase(it);
 			} else
@@ -168,7 +170,7 @@ private:
 		std::function<uint64_t()> start;
 		std::function<void(uint64_t)> done;
 		const void *owner = nullptr;
-		StorageTier tier = StorageTier::write;
+		protocol::StorageTier tier = protocol::StorageTier::write;
 	};
 	mutable std::mutex smu_;
 	std::condition_variable scv_;

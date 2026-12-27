@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "device/network.h"
+#include "protocol/base/allreduce_load.h"
 #include "protocol/base/graph.h"
 #include "protocol/base/layout.h"
 #include "protocol/base/names.h"
@@ -176,21 +177,14 @@ struct Datagram {
 
 // The most bytes in a datagram: the smallest MTU minus the IP and UDP headers.
 constexpr size_t max_datagram_bytes = device::min_mtu - device::ip_udp_header_bytes;
-// The bytes of a value in one piece. The value's last piece may have fewer.
-constexpr uint32_t piece_bytes = (uint32_t)device::piece_bytes;
 // the unit of Datagram::liveness_ages, in ns
 constexpr uint64_t age_unit = 25'000'000;
 // not known, or longer than a byte can say
 constexpr uint8_t age_unknown = 255;
 // The most nodes in one datagram's liveness_ages, and the bytes that go with them (first_age_node and its count).
-constexpr size_t max_age_nodes = device::piece_bytes, age_header_bytes = 4;
+constexpr size_t max_age_nodes = piece_bytes, age_header_bytes = 4;
 // The largest header a datagram may have if asks follow it: a piece's worth of bytes is left for them.
 constexpr size_t max_header_bytes = max_datagram_bytes - piece_bytes;
-// How many pieces a value of `total` bytes has. An empty value has one, which is empty.
-constexpr uint32_t count_pieces(uint32_t total)
-{
-	return total == 0 ? 1 : (uint32_t)(((uint64_t)total + piece_bytes - 1) / piece_bytes);
-}
 // The length of the piece at `offset` (0: past the value's end).
 constexpr uint32_t piece_length(uint32_t total, uint32_t offset)
 {

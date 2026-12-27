@@ -171,7 +171,7 @@ TEST(storage_goes_on_while_its_node_is_stopped)
 	sim->run_until(s_to_ns(1));
 	uint64_t done_at = 0;
 	sim->nodes[0].device.request_storage(
-		device::StorageTier::others, [] { return ms_to_ns(200); }, [&] { done_at = sim->env.queue.now; });
+		StorageTier::others, [] { return ms_to_ns(200); }, [&] { done_at = sim->env.queue.now; });
 	sim->run_until(s_to_ns(1.05));
 	sim->stop(0);
 	sim->run_until(s_to_ns(2));
@@ -199,7 +199,7 @@ TEST(storage_takes_turns_between_a_load_and_a_read_for_another_node)
 	CHECK(node.compute.is_loading);
 	uint64_t read_at = 0;
 	const uint64_t asked_at = sim->env.queue.now;
-	node.device.request_storage(device::StorageTier::others, [&] { return options.device.storage.ns(1, 1 << 20); },
+	node.device.request_storage(StorageTier::others, [&] { return options.device.storage.ns(1, 1 << 20); },
 		[&] { read_at = sim->env.queue.now; });
 	sim->run_until(started_at + s_to_ns(30), [&] { return !node.compute.is_loading; });
 	CHECK(read_at > asked_at + ms_to_ns(52) && read_at < asked_at + ms_to_ns(160),

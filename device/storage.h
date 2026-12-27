@@ -1,10 +1,14 @@
-// The device's storage: one request at a time, in one order whoever asks, the protocol or the compute side. A request
-// has a tier, and the highest goes first; it takes the storage a piece at a time, at most the time of the largest
-// request, and the order is looked at again between pieces: a request waits at most a piece for one of a lower tier.
-// Those of one tier are done in the order asked: what was put later is not there without what was put before it,
-// wherever the writes stop. But a load and what is read for others have a piece each in turn: a load takes long, and
-// the others wait for it a piece at a time. The queue decides; its executor (the runtime's SharedDevice, the
-// simulator's SimulatedDevice) runs it. Times are ns on one clock, as the core's (core.h).
+// The device's storage does one request at a time. All requests are in one queue, whoever asks.
+//
+// The queue gives the storage to the request of the lowest priority number. A request holds the storage for a piece at
+// a time, which lasts at most as long as the largest request that the storage takes. Then the queue chooses again. So a
+// request waits at most one piece for a request of a higher number.
+//
+// Requests of one priority are done in the order they were asked. If they take turns, each has one piece, and then the
+// next of them has one.
+//
+// The queue only decides. What runs it is the runtime's SharedDevice and the simulator's SimulatedDevice. Times are ns
+// on one clock, the clock of the core's times (core.h).
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -21,15 +25,6 @@ inline constexpr uint64_t storage_request = 512 << 10;
 // the longest piece of a read or write: the largest request at the storage's rate (0: no rate, not cut)
 inline uint64_t storage_piece_ns(const StorageSpec &s) { return s.ns(0, storage_request); }
 
-// What waits for a request: a step (a table's rows, this node's or another node's); the next step (a value of a
-// request's log or header written, its mark, a log dropped: a node begins no step while its log's writes are behind;
-// they are few and short, and what they go before hardly waits); another node or a load (a shard's range or a log's
-// value read for another node; a shard loaded: what is read for others goes no faster than the link up takes it, so a
-// load beside it takes little longer, and who asks waits for no load); nothing soon (another write: a range pulled, the
-// shards held, the incarnation)
-enum class StorageTier : uint8_t { step = 0, log = 1, others = 2, write = 3 };
-inline constexpr bool writes(StorageTier t) { return t == StorageTier::log || t == StorageTier::write; }
-
 class StorageQueue {
 public:
 	explicit StorageQueue(uint64_t piece_ns)
@@ -37,21 +32,21 @@ public:
 	{
 	}
 
-	// a request of `tier` that may start at `from` (an asker's time may run ahead of the clock): its number. How
-	// long it takes is said when it first has the storage (begin)
-	uint64_t push(StorageTier tier, uint64_t from)
+	// Adds a request that may start at `from`: an asker's time may run ahead of the clock. Returns the request's
+	// number. How long it takes is said when it first has the storage (begin).
+	uint64_t push(int priority, bool takes_turns, uint64_t from)
 	{
-		reqs_[++last_] = Request{ tier, from, turns_++ };
+		reqs_[++last_] = Request{ priority, takes_turns, from, turns_++ };
 		return last_;
 	}
 	void cancel(uint64_t id) { reqs_.erase(id); }  // nothing more of it (a piece under way ends)
 	void clear() { reqs_.clear(); }                // ... of any
 	bool pending(uint64_t id) const { return reqs_.count(id) > 0; }
 
-	// What goes next at `now`, the storage free from `free`: of those that may start by now, the highest tier's
-	// whose turn it is; else the one that may start first. at: when its piece starts, once the storage is free and
-	// it may (the device's time, not when its executor gets to it). begun: it has had a piece. None: nothing is
-	// asked
+	// What goes next at `now`, the storage free from `free`: of those that may start by now, the one of the
+	// lowest priority number whose turn it is; else the one that may start first. at: when its piece starts, once
+	// the storage is free and it may (the device's time, not when its executor gets to it). begun: it has had a
+	// piece. None: nothing is asked
 	struct Next {
 		uint64_t id = 0, at = 0;
 		bool begun = false;
@@ -62,8 +57,8 @@ public:
 		for (const auto &e : reqs_)
 			if (e.second.from <= std::max(now, free)) {
 				if (!may ||
-					std::pair(e.second.tier, e.second.turn) <
-						std::pair(may->second.tier, may->second.turn))
+					std::pair(e.second.priority, e.second.turn) <
+						std::pair(may->second.priority, may->second.turn))
 					may = &e;
 			} else if (!later || e.second.from < later->second.from)
 				later = &e;
@@ -90,8 +85,8 @@ public:
 		Request &r = reqs_.at(id);
 		const uint64_t p = piece_ ? std::min(r.left, piece_) : r.left;
 		r.left -= p;
-		if (r.tier == StorageTier::others)
-			r.turn = turns_++;  // (the others of its tier have one each before its next)
+		if (r.takes_turns)
+			r.turn = turns_++;  // the others of its priority have one each before its next
 		counts_.pieces += p > 0;
 		const Piece out{ t + p, r.left == 0 };
 		if (out.last) {
@@ -108,9 +103,10 @@ public:
 
 private:
 	struct Request {
-		StorageTier tier = StorageTier::write;
+		int priority = 0;
+		bool takes_turns = false;
 		uint64_t from = 0;
-		uint64_t turn = 0;  // the least of its tier is next
+		uint64_t turn = 0;  // the least of its priority is next
 		uint64_t left = 0, all = 0;
 		bool begun = false;
 	};

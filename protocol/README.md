@@ -53,7 +53,7 @@ not either, and `node` does not include `requester`.
 
 | Folder | Unit | Kind | What it keeps or concludes |
 |---|---|---|---|
-| `base/` | layout, names, request_steps, bytes, reduce, settings | value | shards and nodes; a request's id and the names of its values; how tokens are divided into steps; the arithmetic of an all-reduce; the times and sizes all nodes go by |
+| `base/` | layout, names, request_steps, bytes, reduce, allreduce_load, settings | value | shards and nodes; a request's id and the names of its values; how tokens are divided into steps; the arithmetic of an all-reduce and what it puts on a node; the times and sizes all nodes go by |
 | | formats | value | the bytes of the three values whose content the protocol reads: a stage output, a token, a request |
 | | cached | mechanism | cached results |
 | | graph | rule | about a request's values, from the layout and the group config alone: who produces one, which shards may hold it, what a step takes and gives, what a node holds by its record |

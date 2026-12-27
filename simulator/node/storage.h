@@ -90,7 +90,7 @@ private:
 	SimulationEnvironment &env_;
 	SimulatedDevice &device_;
 	// Asks for one access of that many bytes, in its turn. `done` is called once it has ended. Returns the request.
-	uint64_t ask(device::StorageTier tier, uint64_t bytes, std::function<void()> done);
+	uint64_t ask(protocol::StorageTier tier, uint64_t bytes, std::function<void()> done);
 	void on_log_written(const protocol::LogId &id, const protocol::ValueName &name);
 	// A `bytes` of nullptr says that the value could not be read.
 	void give_log_value(const protocol::LogId &id, const protocol::ValueName &name, const Bytes &bytes);

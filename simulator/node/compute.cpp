@@ -72,7 +72,7 @@ void FakeCompute::compute_step(StepJob &&job)
 	steps[run_number] = std::move(step);
 	if (rows_ns)
 		device_.request_storage(
-			device::StorageTier::step, [rows_ns] { return rows_ns; }, [this, run_number, step_number] {
+			StorageTier::step, [rows_ns] { return rows_ns; }, [this, run_number, step_number] {
 			if (FakeStep *reading = find_step(run_number, step_number)) {
 				reading->is_ready = true;
 				schedule();
@@ -200,7 +200,7 @@ void FakeCompute::load_shard(int loaded_shard, uint32_t epoch)
 	const uint64_t read_ns = is_stored && !is_warm ? device_.spec.storage.ns(1, bytes) : 0;
 	auto done = [this, number = load_number, loaded_shard, epoch] { load_done(number, loaded_shard, epoch); };
 	if (read_ns)
-		device_.request_storage(device::StorageTier::others, [read_ns] { return read_ns; }, std::move(done));
+		device_.request_storage(StorageTier::others, [read_ns] { return read_ns; }, std::move(done));
 	else
 		device_.call_after(0, std::move(done));
 }

@@ -128,7 +128,7 @@ private:
 	device::SharedDevice &shared;  // the device whose storage it is (none emulated: as fast as it goes)
 	// a request of the storage's of its own: start, the host's work (within the storage's time), and how many reads
 	// or writes of how many bytes the device does for it
-	uint64_t ask(device::StorageTier tier, std::function<std::pair<uint64_t, uint64_t>()> start,
+	uint64_t ask(protocol::StorageTier tier, std::function<std::pair<uint64_t, uint64_t>()> start,
 		std::function<void()> done);
 };
 

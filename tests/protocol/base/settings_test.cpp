@@ -2,6 +2,7 @@
 #include "protocol/base/settings.h"
 
 #include "device/network.h"
+#include "protocol/base/allreduce_load.h"
 #include "tests/check.h"
 
 using namespace protocol;
@@ -146,9 +147,9 @@ TEST(settings_count_how_long_a_step_occupies_the_uplink)
 	model.stages[0].output_bytes_per_token = 300;
 	model.stages[1].output_bytes_per_token = 500;
 	const GroupConfig group_config = make_group_config(settings, model);
-	const double up = device::wire_bytes(800) + 2 * device::wire_bytes(3200) + device::wire_bytes(2400);
+	const double up = wire_bytes(800) + 2 * wire_bytes(3200) + wire_bytes(2400);
 	CHECK(step_uplink_bytes(2, group_config, 0, 8) == up);
-	CHECK(step_uplink_bytes(2, group_config, 1, 8) == device::wire_bytes(500));
+	CHECK(step_uplink_bytes(2, group_config, 1, 8) == wire_bytes(500));
 	CHECK(max_step_uplink_bytes(2, group_config, 8) == up);
 	CHECK(max_step_uplink_bytes(2, make_group_config(settings, {}), 8) == 0);
 	const Timing plain = make_timing(settings);

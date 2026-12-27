@@ -16,10 +16,10 @@ namespace device {
 // it) and on one it sends (once to each node it goes to), ns; and the protocol's own work, by the instructions its code
 // retires, at what one takes the device's core (instruction_ps, ps: the host's cycles an instruction of the protocol's
 // code, measured, at the device's clock). The runtime counts each event's instructions; where the work is reckoned
-// before it is done (how long an all-reduce takes: allreduce_ms) or not counted (the simulation, whose time cannot hang
-// on the host's counts) a message stands for its average (message_instructions: the protocol's on a layout, as simulate
-// --protocol-cost counts it, which a layout's profile and a run's plan say; 0: not reckoned). All 0: nothing is
-// charged.
+// before it is done (how long an all-reduce takes: planning::allreduce_ms) or not counted (the simulation, whose time
+// cannot hang on the host's counts) a message stands for its average (message_instructions: the protocol's on a layout,
+// as simulate --protocol-cost counts it, which a layout's profile and a run's plan say; 0: not reckoned). All 0:
+// nothing is charged.
 struct CoreCosts {
 	uint64_t in = 0, out = 0, instruction_ps = 0, message_instructions = 0;
 	bool on() const { return in > 0 || out > 0 || instruction_ps > 0; }

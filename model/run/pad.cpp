@@ -91,10 +91,10 @@ void CpuPad::storage(uint64_t ops, uint64_t bytes, uint64_t host_ns)
 		throw std::logic_error("CpuPad: the device's storage is emulated, and no device given to read it on");
 	if (on()) {  // the device's time, in the storage's turn; the host's own went by meanwhile
 		const uint64_t before = due;
-		due = std::max(due, shared->storage_wait(device::StorageTier::step, due, ns));
+		due = std::max(due, shared->storage_wait(protocol::StorageTier::step, due, ns));
 		waits += due - before;
 	} else {
-		shared->storage_wait(device::StorageTier::step, device_ns(), ns > host_ns ? ns - host_ns : 0);
+		shared->storage_wait(protocol::StorageTier::step, device_ns(), ns > host_ns ? ns - host_ns : 0);
 		marks();
 	}
 }
@@ -115,7 +115,7 @@ std::shared_ptr<device::SharedDevice::StorageEnd> CpuPad::storage_ahead(uint64_t
 	if (!shared)
 		throw std::logic_error("CpuPad: the device's storage is emulated, and no device given to read it on");
 	// from where the device's work is, its compute going on; or from when the host began reading it, host_ns ago
-	return shared->storage_ahead(device::StorageTier::step, on() ? due : device_ns() - host_ns, ns);
+	return shared->storage_ahead(protocol::StorageTier::step, on() ? due : device_ns() - host_ns, ns);
 }
 
 void CpuPad::wait_storage(const std::shared_ptr<device::SharedDevice::StorageEnd> &read)

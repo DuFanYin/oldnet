@@ -235,7 +235,7 @@ static double recovery_step_s(const RunFacts &facts, int tokens)
 		const double computed_s = slowest_stage_s(facts.devices, nodes,
 			[&](const device::Slower &slower) { return compute_s(facts.model, stage, tokens, slower); });
 		const planning::StageStep step = stage_step(facts.model, facts.network, stage, tokens, computed_s);
-		const double pieces = std::max(1.0, step.up_bytes / device::piece_bytes);
+		const double pieces = std::max(1.0, step.up_bytes / piece_bytes);
 		const double rounds =
 			ask_lost > 0 ? ask_lost / (1 - ask_lost) + std::log(pieces) / -std::log(ask_lost) : 0;
 		const int waits = allreduce_waits(facts.model, stage);
