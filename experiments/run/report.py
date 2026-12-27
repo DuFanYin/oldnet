@@ -27,8 +27,8 @@ def summary_of(d, k, want):
     out = d / f"requester{k}.out"
     toks = [int(x) for x in out.read_text().split()[1:]] if out.exists() else []
     events = lines_of(d / f"requester{k}.log")
-    start = next((x.t for x in events if x.kind == "request"), None)
-    came = [x.t for x in events if x.kind == "token"] if start is not None else []
+    start = next((x.time for x in events if x.kind == "request"), None)
+    came = [x.time for x in events if x.kind == "token"] if start is not None else []
     ms = [(t - start) * 1e3 for t in came]
     same = toks == want
     first = next((k for k in range(min(len(toks), len(want))) if toks[k] != want[k]), None)
@@ -109,7 +109,7 @@ def stood_still(logs, P):
             now = tuple(c.get(f"decode_{k}_ns", 0) + c.get(f"prompt_{k}_ns", 0) for k in ("late", "compute"))
             if now[1] < before[1]:      # the process started again: its counts from nothing
                 before = (0, 0)
-            t, s, compute = x.t, (now[0] - before[0]) / 1e9, (now[1] - before[1]) / 1e9
+            t, s, compute = x.time, (now[0] - before[0]) / 1e9, (now[1] - before[1]) / 1e9
             if s > HELD * (t - t0):
                 late.append(Still(t0, t, stage, s))
             else:
@@ -137,14 +137,13 @@ def held_up(still, came):
 
 
 def device_time(counts, took, slept, still=(), rest=0.0, came=()):
-    """Whether the run kept the device's time (docs/emulator.md, "The system's nodes, dilated"): the host kept up with
-    each node's compute (its padding woken late) and with its network work (its loop behind its core, runtime/device.h:
-    the union of the spans from when the core sent a datagram to when it left, against the requests' time; the few
-    datagrams before the requests count too), both on the device's clock, each within HELD over the nodes. When the host
-    stood still (still, and rest, the lateness but for these: stood_still) the tokens that came of it are later than
-    the device's (came: held_up), and the others' times are the device's; when these are not most of them, or the rest
-    is over HELD, the run's times are not the device's, and it is run again at a larger dilation. Nothing for a run
-    whose nodes charge no core."""
+    """Whether the run kept the device's time: the host kept up with each node's compute (its padding woken late) and
+    with its network work (its loop behind its core: the union of the spans from when the core sent a datagram to when
+    it left, against the requests' time; the few datagrams before the requests count too), both on the device's clock,
+    each within HELD over the nodes. When the host stood still (still, and rest, the lateness but for these:
+    stood_still) the tokens that came of it are later than the device's (came: held_up), and the others' times are the
+    device's; when these are not most of them, or the rest is over HELD, the run's times are not the device's, and it is
+    run again at a larger dilation. Nothing for a run whose nodes charge no core."""
     nodes = {i: c for i, c in counts.items() if "core_behind_ns" in c}
     if not nodes or not took:
         return []
@@ -176,7 +175,7 @@ def device_time(counts, took, slept, still=(), rest=0.0, came=()):
 
 
 def core_lines(counts, device):
-    """The device's core (the nodes' core lines, runtime/device.h): what was charged to it, the kernel's work on the
+    """The device's core (the nodes' `counts core` lines): what was charged to it, the kernel's work on the
     datagrams taken in and sent and the protocol's own by the instructions its events retired; the protocol's events
     that waited for it, the datagrams held until it had sent them and those that left later than it had. Nothing for
     a run of no device."""
@@ -275,7 +274,7 @@ def report(a, d, prompts, want, seen):
     if assigns:
         lines.append(f"  shards assigned {assigns}")
     lines.append(f"  checks that failed at the nodes: {len(wrong)}" +
-                 (f" (first: node {wrong[0][0]} at {wrong[0][1].t:.3f} s: {wrong[0][1].values['text']})"
+                 (f" (first: node {wrong[0][0]} at {wrong[0][1].time:.3f} s: {wrong[0][1].values['text']})"
                   if wrong else ""))
     if crashed:
         lines.append(f"  nodes that ended by themselves: {crashed} (see their logs)")

@@ -8,9 +8,9 @@ An output is a file a process wrote (the simulator's --events file, or what it p
 or a real run's directory, which stands for its run.log, node<i>.log and requester<k>.log. The timeline goes to
 stdout. Its first line is the run (the event `run`, which whoever ran the experiment wrote), with what the events come
 to (`scene`) and what only the one who makes the timeline knows: --title, --version, --most (the run destroys as many
-nodes as the request goes on after), and the request's text: --said, a file of experiments.playback.said's, with :n its
-answer's first n tokens; or, of a real run's directory, --model, the model's file, by whose vocabulary the run's own
-prompt and reference are turned into text.
+nodes as the request goes on after), and the request's text: --said, a file of experiments.playback.request_text's, with
+:n its answer's first n tokens; or, of a real run's directory, --model, the model's file, by whose vocabulary the run's
+own prompt and reference are turned into text.
 
 --check: the events are held against what else the run says, and against what the protocol promises. Of each node that
 ran in one process from the run's start to its end, the steps its events say it went through are no more than those
@@ -21,11 +21,13 @@ anew). In a simulation, whose oracle counts them too, both counts are the same."
 import argparse
 import json
 import sys
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 from common import line
 from experiments import playback
-from experiments.playback.said import text_of
+from experiments.playback.request_text import text_of
 
 # what whoever runs the experiment does to a run besides destroying nodes: a run with one of these is of "faults"
 OTHER_FAULTS = ("on", "stop", "cont", "cut", "heal", "corrupt", "hang", "forget", "unreadable", "restarts")
@@ -38,19 +40,19 @@ def outputs(path):
         return [path]
 
     def numbered(pattern):
-        return sorted(path.glob(pattern), key=lambda p: int("".join(c for c in p.stem if c.isdigit()) or 0))
+        return sorted(path.glob(pattern), key=lambda log: int("".join(c for c in log.stem if c.isdigit()) or 0))
 
-    return [p for p in [path / "run.log"] if p.exists()] + numbered("node*.log") + numbered("requester*.log")
+    return [log for log in [path / "run.log"] if log.exists()] + numbered("node*.log") + numbered("requester*.log")
 
 
 def lines_of(paths):
     """the Lines of the outputs, in the order of their times; those of one time in the order of the files, and of
     one file in its own"""
     found = []
-    for p in paths:
-        with open(p, errors="replace") as f:
+    for path in paths:
+        with open(path, errors="replace") as f:
             found += [x for x in map(line.read, f) if x]
-    return sorted(found, key=lambda x: x.t)
+    return sorted(found, key=lambda x: x.time)
 
 
 def scene_of(events, nodes, most=False):
@@ -73,7 +75,7 @@ def timeline_of(lines, most=False):
     it carries}; a node's event has its `node`. ValueError when no `run` event says what the run is."""
     run, events = None, []
     for x in lines:
-        if x.counts:
+        if x.is_counts:
             continue
         if x.kind == "run":
             run = dict(x.values)
@@ -91,74 +93,93 @@ def timeline_of(lines, most=False):
 
 def steps_differ(lines):
     """--check: (how many nodes were looked at, [what is wrong]). Of each node with one `start` and a counts line of
-    its steps: through <= counted <= begun."""
-    starts, through, begun, counted = {}, {}, {}, {}
+    its steps: done <= counted <= started."""
+    starts, done, started, counted = Counter(), Counter(), Counter(), {}
     for x in lines:
-        if not x.who.startswith("node "):
+        if not x.speaker.startswith("node "):
             continue
-        n = x.number
+        node = x.number
         if x.kind == "start":
-            starts[n] = starts.get(n, 0) + 1
+            starts[node] += 1
         elif x.kind == "step_done":
-            through[n] = through.get(n, 0) + 1
+            done[node] += 1
         elif x.kind == "step_started":
-            begun[n] = begun.get(n, 0) + 1
+            started[node] += 1
         elif x.kind == "counts steps":      # the simulator's: steps; a real node's: decode's and the prompt's
-            counted[n] = sum(v for k, v in x.values.items() if k in ("steps", "decode_steps", "prompt_steps"))
-    looked = [n for n in sorted(counted) if starts.get(n) == 1]
-    return len(looked), [f"node {n}: through {through.get(n, 0)} steps, its compute side counted {counted[n]}, "
-                         f"begun {begun.get(n, 0)}" for n in looked
-                         if not through.get(n, 0) <= counted[n] <= begun.get(n, 0)]
+            counted[node] = sum(v for k, v in x.values.items() if k in ("steps", "decode_steps", "prompt_steps"))
+    looked = [node for node in sorted(counted) if starts[node] == 1]
+    return len(looked), [f"node {node}: through {done[node]} steps, its compute side counted {counted[node]}, "
+                         f"begun {started[node]}" for node in looked
+                         if not done[node] <= counted[node] <= started[node]]
 
 
-# What one input did to a node is said in this order (protocol/node/state.h): an event that is not after the one before
-# it in the order is of an input after it. (`pulled` is said before `storage` or after it)
-ORDER = {"assigned": 0, "pulled": 1, "storage": 1, "ready": 2, "request_started": 3, "dropped": 4, "step_done": 5,
+# The order in which a node says what one input did to it (protocol/node/state.h; tests/experiments/playback/
+# test_timeline.py holds this copy to it). `pulled` is said before `storage` or after it.
+EVENT_ORDER = {"assigned": 0, "pulled": 1, "storage": 1, "ready": 2, "request_started": 3, "dropped": 4, "step_done": 5,
          "step_started": 6}
+
+
+@dataclass
+class InputEffects:
+    """What one input did to a node, as far as its events have said it."""
+    time: float
+    order: int = 0              # the place in EVENT_ORDER of the last of these events
+    moved: bool = False         # the node went to another shard
+    dropped: int | None = None  # the last step of the KV cache it let go of; None if it let go of none, or had one as
+                                # far at once
+
+    def includes(self, event):
+        """whether the node's next event is of this input too: it has the same time and comes later in the order"""
+        order = EVENT_ORDER[event.kind]
+        both_of_storage = order == self.order == EVENT_ORDER["storage"]     # `pulled` and `storage`, either first
+        return event.time == self.time and (order > self.order or both_of_storage)
+
+    def add(self, event):
+        """the node's next event is of this input: what it says the input did"""
+        self.order = EVENT_ORDER[event.kind]
+        if event.kind == "assigned":
+            self.moved = True
+        elif event.kind == "dropped" and event.values["cache"] >= 0:
+            self.dropped = event.values["cache"]
+        elif event.kind == "step_done" and self.dropped is not None and event.values["step"] >= self.dropped:
+            self.dropped = None     # it did not go back: it has another as far
 
 
 def taken_back(lines):
     """--check: the KV caches that went back, to an earlier step or to none, while their node went on with the request:
     (how many, [each that was by nothing of the node's own])."""
     count, for_others = 0, []
-    at = {}     # by node: of its last input, when, the order of its last event, whether it moved, the KV cache dropped
-    lost = set()        # the nodes whose compute side said it lost a KV cache, and which have dropped none since
+    last_input = {}     # by node: what its last input did
+    lost = set()        # the nodes whose compute side said it lost a KV cache, and which have let go of none since
 
-    def over(n):
+    def end_input(node):
         nonlocal count
-        x = at.pop(n, None)
-        if x and x["dropped"] is not None:
-            count += 1
-            if not x["moved"] and n not in lost:
-                for_others.append(f"node {n} at {x['t']:.3f} s let go of its KV cache of step {x['dropped']}")
-            lost.discard(n)
+        effects = last_input.pop(node, None)
+        if effects is None or effects.dropped is None:
+            return
+        count += 1
+        if not effects.moved and node not in lost:
+            for_others.append(f"node {node} at {effects.time:.3f} s let go of its KV cache of step {effects.dropped}")
+        lost.discard(node)
 
     for x in lines:
-        if not x.who.startswith("node ") or x.kind not in {*ORDER, "start", "kv_cache_lost"}:
+        if not x.speaker.startswith("node "):
             continue
-        n = x.number
+        node = x.number
         if x.kind == "kv_cache_lost":
-            lost.add(n)
-            continue
-        if x.kind == "start":
-            over(n)
-            lost.discard(n)
-            continue
-        now = at.get(n)
-        if not now or now["t"] != x.t or ORDER[x.kind] < now["order"] or (ORDER[x.kind] == now["order"] != 1):
-            over(n)
-            now = at[n] = {"t": x.t, "order": 0, "moved": False, "dropped": None}
-        now["order"] = ORDER[x.kind]
-        if x.kind == "assigned":
-            now["moved"] = True
-        elif x.kind == "request_started":
-            lost.discard(n)
-        elif x.kind == "dropped" and x.values["cache"] >= 0:
-            now["dropped"] = x.values["cache"]
-        elif x.kind == "step_done" and now["dropped"] is not None and x.values["step"] >= now["dropped"]:
-            now["dropped"] = None       # (another as far, at once: it did not go back)
-    for n in list(at):
-        over(n)
+            lost.add(node)
+        elif x.kind == "start":
+            end_input(node)
+            lost.discard(node)
+        elif x.kind in EVENT_ORDER:
+            if node not in last_input or not last_input[node].includes(x):
+                end_input(node)
+                last_input[node] = InputEffects(x.time)
+            last_input[node].add(x)
+            if x.kind == "request_started":
+                lost.discard(node)
+    for node in list(last_input):
+        end_input(node)
     return count, for_others
 
 
@@ -173,52 +194,54 @@ def taken_back_differ(lines):
     return count, wrong
 
 
-def said(name):
-    """A request's text from experiments.playback.said's file; name:n, with the first n tokens of its answer."""
+def read_request_text(name):
+    """A request's text from experiments.playback.request_text's file; name:n, with the first n tokens of its answer."""
     path, _, tokens = name.partition(":")
     text = json.loads(Path(path).read_text())
     return {**text, "answer": text["answer"][:int(tokens) if tokens else None]}
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("outputs", nargs="+", help="a file a process of the run wrote, or a real run's directory")
-    p.add_argument("--title")
-    p.add_argument("--version", help="the code's commit")
-    p.add_argument("--most", action="store_true",
-                   help="the run destroys as many nodes as the request goes on after (the page's MAX)")
-    p.add_argument("--said", help="the request's text: a file of experiments.playback.said's (:n, its answer's first n "
-                                  "tokens)")
-    p.add_argument("--model", help="of a run directory: the model's GGUF file that holds its metadata, by which the "
-                                   "run's prompt and reference are turned into text")
-    p.add_argument("--check", action="store_true", help="hold the events against what else the run says, and against "
-                                                        "what the protocol promises of a node's KV cache")
-    a = p.parse_args()
-    lines = lines_of([f for o in a.outputs for f in outputs(o)])
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("outputs", nargs="+", help="a file a process of the run wrote, or a real run's directory")
+    parser.add_argument("--title")
+    parser.add_argument("--version", help="the code's commit")
+    parser.add_argument("--most", action="store_true",
+                        help="the run destroys as many nodes as the request goes on after (the page's MAX)")
+    parser.add_argument("--said", help="the request's text: a file of experiments.playback.request_text's (:n, its "
+                                       "answer's first n tokens)")
+    parser.add_argument("--model", help="of a run directory: the model's GGUF file that holds its metadata, by which "
+                                        "the run's prompt and reference are turned into text")
+    parser.add_argument("--check", action="store_true",
+                        help="hold the events against what else the run says, and against what the protocol promises "
+                             "of a node's KV cache")
+    args = parser.parse_args()
+    lines = lines_of([path for output in args.outputs for path in outputs(output)])
     try:
-        run, events = timeline_of(lines, a.most)
+        run, events = timeline_of(lines, args.most)
     except ValueError as e:
         raise SystemExit(f"experiments.playback.timeline: {e}") from e
-    run |= {k: v for k, v in (("version", a.version), ("title", a.title)) if v}
-    if a.said:
-        run["prompt"] = said(a.said)
-    elif a.model:
-        d = next((Path(o) for o in a.outputs if Path(o).is_dir()), None)
-        if d is None:
+    run |= {k: v for k, v in (("version", args.version), ("title", args.title)) if v}
+    if args.said:
+        run["prompt"] = read_request_text(args.said)
+    elif args.model:
+        run_dir = next((Path(output) for output in args.outputs if Path(output).is_dir()), None)
+        if run_dir is None:
             raise SystemExit("experiments.playback.timeline: --model is for a run's directory (its prompt0.txt and "
                              "reference0.txt)")
-        prompt, answer = ([int(x) for x in (d / f).read_text().split()] for f in ("prompt0.txt", "reference0.txt"))
-        run["prompt"] = text_of(prompt, answer, a.model)
+        prompt, answer = ([int(token) for token in (run_dir / name).read_text().split()]
+                          for name in ("prompt0.txt", "reference0.txt"))
+        run["prompt"] = text_of(prompt, answer, args.model)
     playback.write(run, events, sys.stdout)
     print(f"{len(events)} events of {len(lines)} lines that say something", file=sys.stderr)
-    if a.check:
+    if args.check:
         looked, steps = steps_differ(lines)
         print(f"check: {looked} nodes that ran in one process, {len(steps)} whose steps do not agree", file=sys.stderr)
         back, others = taken_back_differ(lines)
         print(f"check: {back} KV caches went back while their request went on, {len(others)} not as they are to",
               file=sys.stderr)
-        for w in steps + others:
-            print(f"  {w}", file=sys.stderr)
+        for wrong in steps + others:
+            print(f"  {wrong}", file=sys.stderr)
         if steps or others:
             raise SystemExit("check: failed")
 

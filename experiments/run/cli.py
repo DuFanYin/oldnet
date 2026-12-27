@@ -103,8 +103,7 @@ def parser():
     ap.add_argument("--timeout", type=float, default=600, help="seconds the requesters have")
     ap.add_argument("--dilation", type=float, default=1, metavar="D", help="emulated: the run D times slower than "
                     "its devices: every node and requester keeps the device's clock, the links are D times slower, and "
-                    "every time given (--timeout, --fault, --start) and reported is the device's (docs/emulator.md, "
-                    "Time dilation)")
+                    "every time given (--timeout, --fault, --start) and reported is the device's")
     ap.add_argument("--emulate", default="", metavar="DEVICE",
                     help="every process on the emulator as DEVICE (device/spec.h: duo256m; "
                          "host: the network only)")
@@ -136,7 +135,7 @@ def parser():
     ap.add_argument("--burst", type=float, default=None, metavar="B", help="emulated: the loss in runs of B packets on "
                     "average (Gilbert's model; default 1: each on its own)")
     # past runs' command lines, for --report: --replicas was --replication; --pad-sleep was the padding slept, now
-    # the only one; --pad-spin the padding spun, retired (docs/compute.md, Nodes as devices)
+    # the only one; --pad-spin the padding spun, retired
     ap.add_argument("--replicas", type=int, dest="replication", help=argparse.SUPPRESS)
     ap.add_argument("--pad-sleep", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--pad-spin", action="store_true", help=argparse.SUPPRESS)
@@ -205,7 +204,7 @@ def options(argv=None, checking=True):
         except ValueError:
             sys.exit(f"{PROG}: --graph-cap MIB or none")
     if a.pad_spin and checking:
-        sys.exit(f"{PROG}: --pad-spin: the padding spun is retired; a node's padding is slept (model/run/pad.h)")
+        sys.exit(f"{PROG}: --pad-spin: the padding spun is retired; a node's padding is slept")
     # the device's lines and the network's (model-info --device); with no device emulated, the host's sockets and
     # the network
     try:

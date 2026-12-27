@@ -1,29 +1,33 @@
 // survival-odds: the odds that the requests can still be completed when nodes of a layout, drawn at random, are
-// killed at once (exact); and a kill set for a run, as JSON. No protocol is run.
+// killed at once. The odds are exact. It can also draw a kill set for a run. No protocol is run.
 //
-//   survival-odds [--stages G] [--shards-per-stage P]               the tables: nodes storing 3, 5 or 8 shards, S k
-//   nodes (k = 2 to 5) survival-odds ... --odds N C K...                the probability that the requests finish with K
-//   of N nodes killed,
-//                                                    each node storing C shards
-//   survival-odds ... --most N C ODDS...             the most of N nodes that may be killed for the requests to finish
-//                                                    with at least these probabilities
-//   survival-odds ... --draw N C K SEED [--want feasible|infeasible]
-//                                                    K of N nodes killed, drawn from SEED (or the first seed after it
-//                                                    whose set is as wanted): what they leave, as JSON
-//   survival-odds ... --check                        the exact odds against every kill set of small layouts and
-//                                                    against draws on large ones; exit 1 if any differs
-//   survival-odds ... --broken                       --check of odds that take every block as C homes: must fail
+//   survival-odds                         prints the tables: nodes that store 3, 5 or 8 shards, 2 to 5 nodes a shard
+//   survival-odds --odds N C K...         prints for each K the probability that the requests finish when K of N nodes
+//                                         are killed, each node storing C shards
+//   survival-odds --most N C ODDS...      prints for each of ODDS the most of N nodes that may be killed for the
+//                                         requests to finish with at least that probability
+//   survival-odds --draw N C K SEED [--want feasible|infeasible]
+//                                         kills K of N nodes, drawn from SEED (or from the first seed after it whose
+//                                         kill set is as wanted), and prints what they leave, as JSON
+//   survival-odds --check                 compares the exact odds with every kill set of small layouts and with draws
+//                                         on large ones; exit 1 if any differs
+//   survival-odds --broken                the same check of odds that are wrong on purpose (blocks_of_homes): it must
+//                                         fail
 //
-// The layout is block_layout's: G x P shards (the target layout's 20 x 16 unless given), node n's home shard n mod S,
-// each node storing the shards of its home's block (the S homes in blocks of at most C consecutive homes, as even as
-// can be). The requests can be completed if and only if at least S nodes are left (nodes_needed) and every shard is
-// stored by a node left: any node left can take any shard, loading it from its storage or fetching it from a node that
+// Each takes [--stages G] [--shards-per-stage P] too. The layout is make_block_layout's of G x P shards (the target
+// layout's 20 x 16 unless given): node n's home is shard n mod S, and a node stores its home's block of at most C
+// consecutive shards.
+//
+// The requests can be completed if and only if at least S nodes are left, one a shard, and every shard is stored by a
+// node left. Any node left can take any shard: it loads the shard from its storage or fetches it from a node that
 // stores it.
 #include <algorithm>
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <format>
 #include <functional>
 #include <map>
 #include <print>
@@ -31,320 +35,361 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "protocol/base/layout.h"
 
-namespace experiments {
-
-using protocol::block_starts;
 using protocol::Layout;
 using protocol::make_block_layout;
 
 namespace {
 
-const int table_stores[] = { 3, 5, 8 };
-const int table_copies[] = { 2, 3, 4, 5 };  // the tables' nodes: S k, k copies of the model
-const double table_fractions[] = { 0.25, 0.50, 0.75 };
+// ---------------------------------------------------------------- the exact odds
 
-using Poly = std::vector<double>;  // coefficients of x^0 .. x^k
+using Polynomial = std::vector<double>;  // the coefficients of x^0, x^1, ..
 
-std::vector<int> home_counts(int N, int S)  // the nodes of each home shard
+// How many nodes have each shard as their home.
+std::vector<int> count_nodes_by_home(int N, int S)
 {
-	std::vector<int> r(S);
-	for (int h = 0; h < S; h++)
-		r[h] = N / S + (h < N % S ? 1 : 0);
-	return r;
+	std::vector<int> node_counts(S);
+	for (int home = 0; home < S; home++)
+		node_counts[home] = N / S + (home < N % S ? 1 : 0);
+	return node_counts;
 }
 
-// The blocks of homes: the layout's (block_starts), or, broken, every block c homes but the last (--broken)
-std::vector<int> blocks(int S, int c, bool even)
+// Where each block of homes begins, then S: the layout's blocks (protocol::block_starts), which are as even as they can
+// be. forgets_even_blocks: every block has shards_per_node homes but the last, which has the rest. The odds of these
+// blocks are not the layout's.
+std::vector<int> blocks_of_homes(int S, int shards_per_node, bool forgets_even_blocks)
 {
-	if (even)
-		return block_starts(S, c);
+	if (!forgets_even_blocks)
+		return protocol::block_starts(S, shards_per_node);
 	std::vector<int> starts;
-	for (int h = 0; h < S; h += std::max(c, 1))
-		starts.push_back(h);
+	for (int home = 0; home < S; home += std::max(shards_per_node, 1))
+		starts.push_back(home);
 	starts.push_back(S);
 	return starts;
 }
 
-// The odds that every shard is still stored by a node left when k of N nodes are killed, each node storing its home's
-// block (the layout's storage, which --check holds it to). A block's shards are lost exactly when every node whose home
-// is in it is killed, and the blocks do not overlap: the product of each block's polynomial in the number of its nodes
-// killed (those that leave one), and the answer its coefficient of x^k over C(N, k). The factors are taken at p = k / N
-// (each node killed with probability p), so that the coefficients are probabilities, not counts near 2^N.
-double odds_stored(int N, int c, int k, int S, bool even = true)
+// The log of the probability that exactly killed_count of node_count nodes are killed, each with probability p.
+double log_probability(int node_count, int killed_count, double p)
 {
-	if (k <= 0)
+	return std::lgamma(node_count + 1.0) - std::lgamma(killed_count + 1.0) -
+		std::lgamma(node_count - killed_count + 1.0) + killed_count * std::log(p) +
+		(node_count - killed_count) * std::log1p(-p);
+}
+
+// The odds that every shard is still stored by a node left when killed_count of N nodes are killed.
+//
+// A block's shards are lost exactly when every node whose home is in the block is killed, and the blocks do not
+// overlap. So each block gives a polynomial in the number of its nodes killed, over the numbers that leave it a node.
+// The coefficient of x^killed_count in their product, over that of all the ways to kill killed_count of N nodes, is the
+// answer. Each node is taken as killed with probability killed_count / N: the coefficients are then probabilities, not
+// counts near 2^N.
+double odds_all_stored(int N, int shards_per_node, int killed_count, int S, bool forgets_even_blocks = false)
+{
+	if (killed_count <= 0)
 		return 1.0;
-	if (k >= N)
+	if (killed_count >= N)
 		return 0.0;
-	const std::vector<int> r = home_counts(N, S), starts = blocks(S, c, even);
-	const double p = (double)k / N;
-	const int L = k + 1;        // only the coefficients up to x^k matter
-	std::map<int, Poly> alive;  // by a block's n nodes: P(j of them killed), j < n (the block keeps a node)
-	auto alive_of = [&](int n) -> const Poly & {
-		auto [it, fresh] = alive.try_emplace(n);
-		if (fresh) {
-			Poly &a = it->second;
-			a.assign((size_t)std::min(n, L), 0.0);
-			for (int j = 0; j < (int)a.size(); j++)
-				a[j] = std::exp(std::lgamma(n + 1.0) - std::lgamma(j + 1.0) - std::lgamma(n - j + 1.0) +
-					j * std::log(p) + (n - j) * std::log1p(-p));
+	const std::vector<int> node_counts = count_nodes_by_home(N, S);
+	const std::vector<int> starts = blocks_of_homes(S, shards_per_node, forgets_even_blocks);
+	const double p = (double)killed_count / N;
+	const int term_count = killed_count + 1;  // no coefficient above x^killed_count matters
+	std::map<int, Polynomial> factors;        // by a block's number of nodes
+	const auto factor_of = [&](int block_nodes) -> const Polynomial & {
+		const auto [it, is_new] = factors.try_emplace(block_nodes);
+		if (is_new) {
+			Polynomial &factor = it->second;
+			factor.assign((size_t)std::min(block_nodes, term_count), 0.0);
+			for (int killed = 0; killed < (int)factor.size(); killed++)
+				factor[killed] = std::exp(log_probability(block_nodes, killed, p));
 		}
 		return it->second;
 	};
-	Poly f(L);
-	f[0] = 1.0;
-	for (size_t b = 0; b + 1 < starts.size(); b++) {
-		int n = 0;
-		for (int h = starts[b]; h < starts[b + 1]; h++)
-			n += r[h];
-		const Poly &a = alive_of(n);
-		Poly g(L);
-		for (int i = 0; i < L; i++)
-			if (f[i] != 0)
-				for (int j = 0; j < (int)a.size() && i + j < L; j++)
-					g[i + j] += f[i] * a[j];
-		f = std::move(g);
+	Polynomial product(term_count);
+	product[0] = 1.0;
+	for (size_t block = 0; block + 1 < starts.size(); block++) {
+		int block_nodes = 0;
+		for (int home = starts[block]; home < starts[block + 1]; home++)
+			block_nodes += node_counts[home];
+		const Polynomial &factor = factor_of(block_nodes);
+		Polynomial next_product(term_count);
+		for (int i = 0; i < term_count; i++)
+			if (product[i] != 0)
+				for (int j = 0; j < (int)factor.size() && i + j < term_count; j++)
+					next_product[i + j] += product[i] * factor[j];
+		product = std::move(next_product);
 	}
-	const double log_pmf = std::lgamma(N + 1.0) - std::lgamma(k + 1.0) - std::lgamma(N - k + 1.0) +
-		k * std::log(p) + (N - k) * std::log1p(-p);
-	return std::clamp(f[k] / std::exp(log_pmf), 0.0, 1.0);
+	return std::clamp(product[killed_count] / std::exp(log_probability(N, killed_count, p)), 0.0, 1.0);
 }
 
-// the nodes the requests need left: one a shard
-int nodes_needed(int S) { return S; }
-
-double odds_completed(int N, int c, int k, int S, bool even = true)
+// The odds that the requests can still be completed: a node is left for each shard too.
+double odds_completed(int N, int shards_per_node, int killed_count, int S)
 {
-	return N - k >= nodes_needed(S) ? odds_stored(N, c, k, S, even) : 0.0;
+	return N - killed_count >= S ? odds_all_stored(N, shards_per_node, killed_count, S) : 0.0;
 }
 
-// the most of N nodes that can be killed with the odds of completing at least `odds` (the odds only fall as k
-// grows: a kill set's subsets leave at least as much)
-int most_killed(int N, int c, double odds, int S)
+// The most of N nodes that can be killed with the odds of completing at least `odds`. The odds only fall as more are
+// killed: a part of a kill set leaves at least as much as the whole.
+int max_killed(int N, int shards_per_node, double odds, int S)
 {
-	int lo = 0, hi = N - nodes_needed(S);
-	if (odds_completed(N, c, hi, S) >= odds)
-		return hi;
-	while (hi - lo > 1) {
-		const int mid = (lo + hi) / 2;
-		(odds_completed(N, c, mid, S) >= odds ? lo : hi) = mid;
+	int enough = 0, too_many = N - S;
+	if (odds_completed(N, shards_per_node, too_many, S) >= odds)
+		return too_many;
+	while (too_many - enough > 1) {
+		const int middle = (enough + too_many) / 2;
+		(odds_completed(N, shards_per_node, middle, S) >= odds ? enough : too_many) = middle;
 	}
-	return lo;
+	return enough;
 }
 
 // ---------------------------------------------------------------- what a kill set leaves
 
-std::vector<int> unstored(const Layout &layout, const std::vector<bool> &dead)  // the shards no node left stores
+// The shards that no node left stores.
+std::vector<int> find_unstored_shards(const Layout &layout, const std::vector<bool> &is_killed)
 {
-	std::vector<bool> stored(layout.S);
-	for (int n = 0; n < layout.N; n++)
-		if (!dead[n])
-			for (int q : layout.assigned_shards_by_node[n])
-				stored[q] = true;
-	std::vector<int> out;
-	for (int q = 0; q < layout.S; q++)
-		if (!stored[q])
-			out.push_back(q);
-	return out;
+	std::vector<bool> is_stored(layout.S);
+	for (int node = 0; node < layout.N; node++)
+		if (!is_killed[node])
+			for (int shard : layout.assigned_shards_by_node[node])
+				is_stored[shard] = true;
+	std::vector<int> unstored;
+	for (int shard = 0; shard < layout.S; shard++)
+		if (!is_stored[shard])
+			unstored.push_back(shard);
+	return unstored;
 }
 
-// a largest matching of shards to the nodes left that store them (a node serves one shard; Kuhn's augmenting paths)
-int shards_matched(const Layout &layout, const std::vector<bool> &dead)
+// How many shards can be served at once by nodes left that store them, a node one shard: a largest matching, by Kuhn's
+// augmenting paths.
+int count_matched_shards(const Layout &layout, const std::vector<bool> &is_killed)
 {
-	std::vector<std::vector<int>> by_shard(layout.S);
-	for (int n = 0; n < layout.N; n++)
-		if (!dead[n])
-			for (int q : layout.assigned_shards_by_node[n])
-				by_shard[q].push_back(n);
-	std::vector<int> owner(layout.N, -1);
-	std::vector<bool> seen;
-	std::function<bool(int)> augment = [&](int q) {
-		for (int n : by_shard[q]) {
-			if (seen[n])
+	std::vector<std::vector<int>> nodes_by_shard(layout.S);
+	for (int node = 0; node < layout.N; node++)
+		if (!is_killed[node])
+			for (int shard : layout.assigned_shards_by_node[node])
+				nodes_by_shard[shard].push_back(node);
+	std::vector<int> shard_of_node(layout.N, -1);
+	std::vector<bool> is_tried;
+	std::function<bool(int)> match = [&](int shard) {
+		for (int node : nodes_by_shard[shard]) {
+			if (is_tried[node])
 				continue;
-			seen[n] = true;
-			if (owner[n] < 0 || augment(owner[n])) {
-				owner[n] = q;
+			is_tried[node] = true;
+			if (shard_of_node[node] < 0 || match(shard_of_node[node])) {
+				shard_of_node[node] = shard;
 				return true;
 			}
 		}
 		return false;
 	};
-	int matched = 0;
-	for (int q = 0; q < layout.S; q++) {
-		seen.assign(layout.N, false);
-		matched += augment(q);
+	int matched_count = 0;
+	for (int shard = 0; shard < layout.S; shard++) {
+		is_tried.assign(layout.N, false);
+		matched_count += match(shard);
 	}
-	return matched;
+	return matched_count;
 }
 
-std::string node_set(const std::vector<int> &sorted)  // 0-3,7
+// Sorted nodes as text: 0-3,7
+std::string node_ranges_text(const std::vector<int> &nodes)
 {
-	std::string out;
-	for (size_t i = 0; i < sorted.size();) {
-		size_t j = i;
-		while (j + 1 < sorted.size() && sorted[j + 1] == sorted[j] + 1)
-			j++;
-		out += (out.empty() ? "" : ",") +
-			(i == j ? std::format("{}", sorted[i]) : std::format("{}-{}", sorted[i], sorted[j]));
-		i = j + 1;
+	std::string text;
+	for (size_t first = 0; first < nodes.size();) {
+		size_t last = first;
+		while (last + 1 < nodes.size() && nodes[last + 1] == nodes[last] + 1)
+			last++;
+		text += (text.empty() ? "" : ",") +
+			(first == last ? std::format("{}", nodes[first])
+				       : std::format("{}-{}", nodes[first], nodes[last]));
+		first = last + 1;
 	}
-	return out;
+	return text;
 }
 
-uint64_t below(std::mt19937_64 &rng, uint64_t m)  // uniform in [0, m)
+// A number drawn uniformly from 0 to count - 1.
+uint64_t draw_below(std::mt19937_64 &rng, uint64_t count)
 {
-	const uint64_t limit = UINT64_MAX - UINT64_MAX % m;
-	uint64_t x;
+	const uint64_t limit = UINT64_MAX - UINT64_MAX % count;
+	uint64_t drawn;
 	do
-		x = rng();
-	while (x >= limit);
-	return x % m;
+		drawn = rng();
+	while (drawn >= limit);
+	return drawn % count;
 }
 
-std::vector<int> draw_killed(std::mt19937_64 &rng, int N, int k)  // k of 0 .. N - 1, without replacement, sorted
+// killed_count of the nodes 0 to N - 1, drawn without replacement, sorted.
+std::vector<int> draw_killed(std::mt19937_64 &rng, int N, int killed_count)
 {
 	std::vector<int> pool(N);
-	for (int n = 0; n < N; n++)
-		pool[n] = n;
-	for (int i = 0; i < k; i++)
-		std::swap(pool[i], pool[i + below(rng, N - i)]);
-	std::vector<int> killed(pool.begin(), pool.begin() + k);
+	for (int node = 0; node < N; node++)
+		pool[node] = node;
+	for (int i = 0; i < killed_count; i++)
+		std::swap(pool[i], pool[i + draw_below(rng, N - i)]);
+	std::vector<int> killed(pool.begin(), pool.begin() + killed_count);
 	std::sort(killed.begin(), killed.end());
 	return killed;
 }
 
-// --draw: the nodes killed, whether the requests can be completed, the shards no node left stores, the homes that
-// lost all their nodes, the shards whose first node (the one on it at the start) was killed, and the fewest shards
-// that must be fetched (S less a largest matching of shards to the nodes left that store them)
-void draw(const Layout &layout, int k, uint64_t seed, const std::string &want)
+std::vector<bool> mark_killed(int N, const std::vector<int> &killed)
 {
-	for (uint64_t s = seed; s < seed + 100000; s++) {
-		std::mt19937_64 rng(s);
-		const std::vector<int> killed = draw_killed(rng, layout.N, k);
-		std::vector<bool> dead(layout.N);
-		for (int n : killed)
-			dead[n] = true;
-		const std::vector<int> lost = unstored(layout, dead);
-		const int alive = layout.N - k;
-		const bool feasible = alive >= nodes_needed(layout.S) && lost.empty();
-		if (!want.empty() && feasible != (want == "feasible"))
-			continue;
-		int homes_lost = 0, first_lost = 0;
-		for (int h = 0; h < layout.S; h++) {
-			bool all = true;
-			for (int n = h; n < layout.N; n += layout.S)
-				all = all && dead[n];
-			homes_lost += all;
-		}
-		for (int q = 0; q < std::min(layout.S, layout.N); q++)
-			first_lost += dead[q];
-		std::string unstored_list;
-		for (int q : lost)
-			unstored_list += (unstored_list.empty() ? "" : ", ") + std::format("{}", q);
-		const std::string fetches =
-			feasible ? std::format("{}", layout.S - shards_matched(layout, dead)) : "null";
-		std::println(
-			"{{\"N\": {}, \"c\": {}, \"k\": {}, \"S\": {}, \"seed\": {}, \"killed\": \"{}\", \"alive\": {}, "
-			"\"feasible\": {}, \"unstored\": [{}], \"homes_lost\": {}, \"first_nodes_lost\": {}, "
-			"\"fetches_at_least\": {}}}",
-			layout.N, layout.shards_per_node, k, layout.S, s, node_set(killed), alive,
-			feasible ? "true" : "false", unstored_list, homes_lost, first_lost, fetches);
-		return;
+	std::vector<bool> is_killed(N);
+	for (int node : killed)
+		is_killed[node] = true;
+	return is_killed;
+}
+
+// Prints a kill set and what it leaves, as one JSON object. homes_lost: the shards that lost every node whose home they
+// are. first_nodes_lost: the shards whose first node, the one that serves them at the start, is killed.
+// fetches_at_least: how many shards, at the least, a node must serve that does not store them, and so has to fetch
+// (null if the requests cannot be completed).
+void print_kill_set(const Layout &layout, uint64_t seed, const std::vector<int> &killed, bool is_feasible)
+{
+	const std::vector<bool> is_killed = mark_killed(layout.N, killed);
+	int homes_lost = 0, first_nodes_lost = 0;
+	for (int home = 0; home < layout.S; home++) {
+		bool all_killed = true;
+		for (int node = home; node < layout.N; node += layout.S)
+			all_killed = all_killed && is_killed[node];
+		homes_lost += all_killed;
 	}
-	throw std::runtime_error(
-		std::format("survival-odds: no {} kill set of {} in 100000 seeds from {}", want, k, seed));
+	for (int shard = 0; shard < std::min(layout.S, layout.N); shard++)
+		first_nodes_lost += is_killed[shard];
+	std::string unstored;
+	for (int shard : find_unstored_shards(layout, is_killed))
+		unstored += std::format("{}{}", unstored.empty() ? "" : ", ", shard);
+	const std::string fetches =
+		is_feasible ? std::format("{}", layout.S - count_matched_shards(layout, is_killed)) : "null";
+	std::println("{{\"N\": {}, \"c\": {}, \"k\": {}, \"S\": {}, \"seed\": {}, \"killed\": \"{}\", \"alive\": {}, "
+		     "\"feasible\": {}, \"unstored\": [{}], \"homes_lost\": {}, \"first_nodes_lost\": {}, "
+		     "\"fetches_at_least\": {}}}",
+		layout.N, layout.shards_per_node, killed.size(), layout.S, seed, node_ranges_text(killed),
+		layout.N - (int)killed.size(), is_feasible ? "true" : "false", unstored, homes_lost, first_nodes_lost,
+		fetches);
+}
+
+// --draw: prints the first kill set that is as wanted, of those of first_seed and the seeds after it. wanted:
+// "feasible", "infeasible", or "" for any.
+void draw_kill_set(const Layout &layout, int killed_count, uint64_t first_seed, const std::string &wanted)
+{
+	const uint64_t seed_count = 100000;
+	for (uint64_t seed = first_seed; seed < first_seed + seed_count; seed++) {
+		std::mt19937_64 rng(seed);
+		const std::vector<int> killed = draw_killed(rng, layout.N, killed_count);
+		const bool is_feasible = layout.N - killed_count >= layout.S &&
+			find_unstored_shards(layout, mark_killed(layout.N, killed)).empty();
+		if (wanted.empty() || is_feasible == (wanted == "feasible")) {
+			print_kill_set(layout, seed, killed, is_feasible);
+			return;
+		}
+	}
+	throw std::runtime_error(std::format("survival-odds: no {} kill set of {} in {} seeds from {}", wanted,
+		killed_count, seed_count, first_seed));
 }
 
 // ---------------------------------------------------------------- the tables and the check
 
-void tables(int S)
+void print_tables(int S)
 {
+	const double killed_fractions[] = { 0.25, 0.50, 0.75 };
 	std::println(
 		"The probability that the requests still finish when a fraction of the N nodes, drawn at random, is killed "
 		"at once; and the most that may be killed for them to finish with probability 99% (and 90%), against all "
 		"that the count of nodes allows, 1 - S/N. S = {} shards, each node storing c\n",
 		S);
 	std::string head;
-	for (double f : table_fractions)
-		head += std::format("{}{:>8.0f}%", head.empty() ? "" : " ", f * 100);
+	for (double fraction : killed_fractions)
+		head += std::format("{}{:>8.0f}%", head.empty() ? "" : " ", fraction * 100);
 	std::println(" c     N  {}   for 99%  for 90%    1 - S/N", head);
-	for (int c : table_stores) {
-		for (int k : table_copies) {
-			const int N = S * k;
+	for (int shards_per_node : { 3, 5, 8 }) {
+		for (int nodes_per_shard : { 2, 3, 4, 5 }) {
+			const int N = S * nodes_per_shard;
 			std::string cells;
-			for (double f : table_fractions)
+			for (double fraction : killed_fractions) {
+				const int killed_count = (int)std::nearbyint(fraction * N);
 				cells += std::format("{}{:>8.4f}%", cells.empty() ? "" : " ",
-					100 * odds_completed(N, c, (int)std::nearbyint(f * N), S));
-			const double s99 = (double)most_killed(N, c, 0.99, S) / N,
-				     s90 = (double)most_killed(N, c, 0.9, S) / N;
-			std::println("{:>2} {:>5}  {}   {:>6.1f}%  {:>6.1f}%  {:>9.1f}%", c, N, cells, s99 * 100,
-				s90 * 100, (1 - (double)nodes_needed(S) / N) * 100);
+					100 * odds_completed(N, shards_per_node, killed_count, S));
+			}
+			const double for_99 = (double)max_killed(N, shards_per_node, 0.99, S) / N,
+				     for_90 = (double)max_killed(N, shards_per_node, 0.9, S) / N;
+			std::println("{:>2} {:>5}  {}   {:>6.1f}%  {:>6.1f}%  {:>9.1f}%", shards_per_node, N, cells,
+				for_99 * 100, for_90 * 100, (1 - (double)S / N) * 100);
 		}
 		std::println("");
 	}
 }
 
-// The exact odds against every kill set of small layouts (one stage of S shards), the sets judged from the layout's
-// storage (block_layout), not from the blocks; then against random draws on G x P layouts. False if any differs.
-bool check(int G, int P, bool even)
+// Compares the odds with every kill set of small layouts, of one stage of S shards. What a kill set leaves is judged
+// from the layout's storage, not from its blocks. False if any differs.
+bool check_every_kill_set(bool forgets_even_blocks)
 {
-	bool ok = true;
-	double worst = 0;
-	const std::pair<int, std::vector<int>> small[] = { { 4, { 4, 6, 9, 12 } }, { 5, { 5, 7, 11, 15 } },
-		{ 7, { 7, 9, 15 } } };
-	for (const auto &[S, Ns] : small)
-		for (int N : Ns)
-			for (int c = 1; c <= 3; c++) {
-				const Layout layout = make_block_layout(1, S, N, c);
-				std::vector<double> stored(N + 1), sets(N + 1);  // by the nodes killed
-				for (uint32_t mask = 0; mask < (1u << N); mask++) {
-					std::vector<bool> dead(N);
-					for (int n = 0; n < N; n++)
-						dead[n] = mask >> n & 1;
-					const int k = __builtin_popcount(mask);
-					sets[k]++;
-					stored[k] += unstored(layout, dead).empty();
+	const struct {
+		int S;
+		std::vector<int> node_counts;
+	} small_layouts[] = { { 4, { 4, 6, 9, 12 } }, { 5, { 5, 7, 11, 15 } }, { 7, { 7, 9, 15 } } };
+	double max_difference = 0;
+	for (const auto &[S, node_counts] : small_layouts)
+		for (int N : node_counts)
+			for (int shards_per_node = 1; shards_per_node <= 3; shards_per_node++) {
+				const Layout layout = make_block_layout(1, S, N, shards_per_node);
+				// by how many nodes are killed: the kill sets, and those that leave every shard stored
+				std::vector<double> set_counts(N + 1), stored_counts(N + 1);
+				for (uint32_t kill_set = 0; kill_set < (1u << N); kill_set++) {
+					std::vector<bool> is_killed(N);
+					for (int node = 0; node < N; node++)
+						is_killed[node] = kill_set >> node & 1;
+					const int killed_count = __builtin_popcount(kill_set);
+					set_counts[killed_count]++;
+					stored_counts[killed_count] += find_unstored_shards(layout, is_killed).empty();
 				}
-				for (int k = 0; k <= N; k++) {
-					const double d = std::abs(odds_stored(N, c, k, S, even) - stored[k] / sets[k]);
-					worst = std::max(worst, d);
-					ok = ok && d <= 1e-9;
+				for (int killed_count = 0; killed_count <= N; killed_count++) {
+					const double computed = odds_all_stored(
+						N, shards_per_node, killed_count, S, forgets_even_blocks);
+					max_difference = std::max(max_difference,
+						std::abs(computed -
+							stored_counts[killed_count] / set_counts[killed_count]));
 				}
 			}
 	std::println("check, every kill set of S = 4, 5 (N up to 3S) and 7 (up to 2S), c 1-3, every k: largest "
 		     "difference {:.1e}",
-		worst);
-	const int T = 20000;
+		max_difference);
+	return max_difference <= 1e-9;
+}
+
+// Compares the odds with random kill sets of large layouts of G stages of P shards. False if any differs by more than
+// four standard deviations.
+bool check_random_kill_sets(int G, int P, bool forgets_even_blocks)
+{
+	const int draw_count = 20000;
 	const struct {
-		int N, c;
-		double f;
-	} large[] = { { 256, 3, 0.25 }, { 512, 3, 0.25 }, { 512, 5, 0.5 }, { 768, 5, 0.6 }, { 1024, 5, 0.7 },
+		int N, shards_per_node;
+		double killed_fraction;
+	} large_layouts[] = { { 256, 3, 0.25 }, { 512, 3, 0.25 }, { 512, 5, 0.5 }, { 768, 5, 0.6 }, { 1024, 5, 0.7 },
 		{ 1024, 8, 0.75 } };
+	bool all_agree = true;
 	std::mt19937_64 rng(1);
-	for (const auto &x : large) {
-		const Layout layout = make_block_layout(G, P, x.N, x.c);
-		const int k = (int)std::nearbyint(x.f * x.N);
-		int survived = 0;
-		for (int t = 0; t < T; t++) {
-			std::vector<bool> dead(x.N);
-			for (int n : draw_killed(rng, x.N, k))
-				dead[n] = true;
-			survived += unstored(layout, dead).empty();
+	for (const auto &[N, shards_per_node, killed_fraction] : large_layouts) {
+		const Layout layout = make_block_layout(G, P, N, shards_per_node);
+		const int killed_count = (int)std::nearbyint(killed_fraction * N);
+		int stored_count = 0;
+		for (int i = 0; i < draw_count; i++) {
+			const std::vector<int> killed = draw_killed(rng, N, killed_count);
+			stored_count += find_unstored_shards(layout, mark_killed(N, killed)).empty();
 		}
-		const double drawn = (double)survived / T, got = odds_stored(x.N, x.c, k, layout.S, even);
-		const double sigma = std::sqrt(std::max(got * (1 - got), 1e-4) / T);
-		const bool good = std::abs(drawn - got) <= 4 * sigma;
-		ok = ok && good;
-		std::println(
-			"check, {} random kill sets of {} of {}, c = {}: computed {:.4f}, drawn {:.4f} ({:+.1f} sigma){}",
-			T, k, x.N, x.c, got, drawn, (drawn - got) / sigma, good ? "" : "  DIFFERS");
+		const double drawn = (double)stored_count / draw_count;
+		const double computed =
+			odds_all_stored(N, shards_per_node, killed_count, layout.S, forgets_even_blocks);
+		const double sigma = std::sqrt(std::max(computed * (1 - computed), 1e-4) / draw_count);
+		const bool agrees = std::abs(drawn - computed) <= 4 * sigma;
+		all_agree = all_agree && agrees;
+		std::println("check, {} random kill sets of {} of {}, c = {}: computed {:.4f}, drawn {:.4f} "
+			     "({:+.1f} sigma){}",
+			draw_count, killed_count, N, shards_per_node, computed, drawn, (drawn - computed) / sigma,
+			agrees ? "" : "  DIFFERS");
 	}
-	return ok;
+	return all_agree;
 }
 
 // ---------------------------------------------------------------- the command line
@@ -356,94 +401,93 @@ const char *const usage_text =
 	"       survival-odds [--stages G] [--shards-per-stage P] --draw N C K SEED [--want feasible|infeasible]\n"
 	"       survival-odds [--stages G] [--shards-per-stage P] --check | --broken";
 
-// the error of a bad command line: what is wrong, then the usage
+// The error of a bad command line: what is wrong, then the usage.
 std::invalid_argument usage(std::string_view wrong)
 {
 	return std::invalid_argument(std::format("survival-odds: {}\n{}", wrong, usage_text));
 }
 
-// s as a whole number or a real one, all of it
-template <typename T> T number(const char *s)
+// The whole of `text` as a number.
+template <typename Number> Number number_of(const char *text)
 {
-	const char *end = s + std::strlen(s);
-	T v;
-	const auto [p, ec] = std::from_chars(s, end, v);
-	if (ec != std::errc() || p != end)
-		throw usage(std::format("not a number: {}", s));
-	return v;
+	const char *end = text + std::strlen(text);
+	Number number;
+	const auto [parsed_to, error] = std::from_chars(text, end, number);
+	if (error != std::errc() || parsed_to != end)
+		throw usage(std::format("not a number: {}", text));
+	return number;
 }
 
 }  // namespace
 
-}  // namespace experiments
-
-using namespace experiments;
-
 int main(int argc, char **argv)
 try {
 	int G = protocol::TargetLayout::G, P = protocol::TargetLayout::P;
-	std::string mode, want;
-	std::vector<const char *> args;  // the mode's
-	for (int i = 1; i < argc; i++) {
-		const std::string a = argv[i];
-		if ((a == "--stages" || a == "--shards-per-stage" || a == "--want") && i + 1 < argc) {
-			const char *v = argv[++i];
-			if (a == "--want")
-				want = v;
-			else
-				(a == "--stages" ? G : P) = number<int>(v);
-		} else if (a.starts_with("--") && mode.empty())
-			mode = a;
-		else if (!mode.empty() && !a.starts_with("--"))
-			args.push_back(argv[i]);
+	std::string mode, wanted;
+	std::vector<const char *> mode_args;
+	for (int index = 1; index < argc; index++) {
+		const std::string option = argv[index];
+		if (option == "--stages" && index + 1 < argc)
+			G = number_of<int>(argv[++index]);
+		else if (option == "--shards-per-stage" && index + 1 < argc)
+			P = number_of<int>(argv[++index]);
+		else if (option == "--want" && index + 1 < argc)
+			wanted = argv[++index];
+		else if (option.starts_with("--") && mode.empty())
+			mode = option;
+		else if (!option.starts_with("--") && !mode.empty())
+			mode_args.push_back(argv[index]);
 		else
-			throw usage(std::format("unexpected {}", a));
+			throw usage(std::format("unexpected {}", option));
 	}
 	const int S = G * P;
 	if (G < 1 || P < 1)
 		throw usage("--stages and --shards-per-stage at least 1");
-	if (!want.empty() && want != "feasible" && want != "infeasible")
+	if (!wanted.empty() && wanted != "feasible" && wanted != "infeasible")
 		throw usage("--want feasible or infeasible");
 	if (mode.empty()) {
-		tables(S);
+		print_tables(S);
 		return 0;
 	}
 	if (mode != "--odds" && mode != "--most" && mode != "--draw" && mode != "--check" && mode != "--broken")
 		throw usage(std::format("no mode {}", mode));
 	if (mode == "--check" || mode == "--broken") {
-		const bool ok = check(G, P, mode == "--check");
-		std::println("check: {}", ok ? "PASS" : "FAIL");
-		return ok ? 0 : 1;
+		const bool forgets_even_blocks = mode == "--broken";
+		const bool every_agrees = check_every_kill_set(forgets_even_blocks);
+		const bool random_agree = check_random_kill_sets(G, P, forgets_even_blocks);
+		const bool passes = every_agrees && random_agree;
+		std::println("check: {}", passes ? "PASS" : "FAIL");
+		return passes ? 0 : 1;
 	}
-	if (args.size() < 2)
+	if (mode_args.size() < 2)
 		throw usage(std::format("{} N C ...", mode));
-	const int N = number<int>(args[0]), c = number<int>(args[1]);
-	if (N < nodes_needed(S) || c < 1)
-		throw usage(std::format("N at least S = {}, C at least 1", nodes_needed(S)));
-	const std::vector<const char *> rest(args.begin() + 2, args.end());
-	if (mode == "--odds" || mode == "--most") {
-		if (rest.empty())
-			throw usage(std::format("{} N C and one value or more", mode));
-		for (const char *x : rest)
-			if (mode == "--odds") {
-				const int k = number<int>(x);
-				if (k < 0 || k > N)
-					throw usage(std::format("K from 0 to N: {}", x));
-				std::println("{} {:.17g}", k, odds_completed(N, c, k, S));
-			} else {
-				const double odds = number<double>(x);
-				if (!(odds > 0 && odds <= 1))
-					throw usage(std::format("ODDS above 0, at most 1: {}", x));
-				std::println("{} {}", x, most_killed(N, c, odds, S));
-			}
-	} else {  // --draw
-		if (rest.size() != 2)
+	const int N = number_of<int>(mode_args[0]), shards_per_node = number_of<int>(mode_args[1]);
+	if (N < S || shards_per_node < 1)
+		throw usage(std::format("N at least S = {}, C at least 1", S));
+	const std::vector<const char *> values(mode_args.begin() + 2, mode_args.end());
+	if (mode == "--draw") {
+		if (values.size() != 2)
 			throw usage("--draw N C K SEED");
-		const int k = number<int>(rest[0]), s = number<int>(rest[1]);
-		if (k < 0 || k > N || s < 0)
+		const int killed_count = number_of<int>(values[0]), seed = number_of<int>(values[1]);
+		if (killed_count < 0 || killed_count > N || seed < 0)
 			throw usage("K from 0 to N, SEED at least 0");
-		draw(make_block_layout(G, P, N, c), k, s, want);
+		draw_kill_set(make_block_layout(G, P, N, shards_per_node), killed_count, seed, wanted);
+		return 0;
 	}
+	if (values.empty())
+		throw usage(std::format("{} N C and one value or more", mode));
+	for (const char *value : values)
+		if (mode == "--odds") {
+			const int killed_count = number_of<int>(value);
+			if (killed_count < 0 || killed_count > N)
+				throw usage(std::format("K from 0 to N: {}", value));
+			std::println("{} {:.17g}", killed_count, odds_completed(N, shards_per_node, killed_count, S));
+		} else {
+			const double odds = number_of<double>(value);
+			if (!(odds > 0 && odds <= 1))
+				throw usage(std::format("ODDS above 0, at most 1: {}", value));
+			std::println("{} {}", value, max_killed(N, shards_per_node, odds, S));
+		}
 	return 0;
 } catch (const std::exception &e) {
 	std::println(stderr, "{}", e.what());

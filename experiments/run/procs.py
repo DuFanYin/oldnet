@@ -56,7 +56,7 @@ def pin_runner(node_cpus):
 
 
 def calibrate(a, d, rec, plan, tries=30):
-    """The products' costs (model/run/host_costs.h, MatmulCosts) and the other ops' (OpCosts) for the plan (its lines
+    """The products' costs (MatmulCosts) and the other ops' (OpCosts) for the plan (its lines
     but the nodes' places and the device's CPU at the run's clock, cli.plan_lines: what calibrate takes of it is the
     same): measured once for the run, for every node alike, before any starts and before the emulator's burners do
     (calibrate: every kind of weights the layout's shards hold; the other ops on the steps of a shard of each stage),

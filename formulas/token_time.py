@@ -212,7 +212,7 @@ class Token:
         s.W = T * (w.k + 1) / 2 * least
         s.behind = s.part * math.sqrt(math.pi * n / 8) * s.full  # the others' on the producer's link, not full
         # in slices only where asks are kept (protocol::make_group_config), and by the rule
-        # (device::allreduce_in_slices): what they save the link up, a datagram at its most, past a trip
+        # (protocol::is_slicing_sooner): what they save the link up, a datagram at its most, past a trip
         most = w.mtu - w.piece
         saved = n * w.l(w.part + w.pieces(w.part) * most) - 2 * n * w.l(w.part / P + most)
         s.cut = sliced and s.kept and saved > w.d + 2 * w.j

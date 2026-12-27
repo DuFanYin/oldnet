@@ -21,21 +21,21 @@ PAIR = re.compile(rf" (\w+)=({VALUE})")
 
 
 class Line(NamedTuple):
-    t: float        # s since the run's origin
-    who: str        # "node 3", "requester 20", "run"
+    time: float     # s since the run's origin
+    speaker: str    # whose line it is: "node 3", "requester 20", "run"
     kind: str       # an event's ("ready"), or a counts line's ("counts steps")
     values: dict    # by name, in the order written: a number, a list of numbers or a text
 
     @property
-    def counts(self):
+    def is_counts(self):
         """it is a counts line (else an event)"""
         return self.kind.startswith("counts ")
 
     @property
     def number(self):
-        """the number in who: the node's, the requester's (None: the run's)"""
-        _, _, n = self.who.partition(" ")
-        return int(n) if n else None
+        """the speaker's number: the node's, the requester's (None: the run's)"""
+        _, _, number = self.speaker.partition(" ")
+        return int(number) if number else None
 
 
 def value_of(text):
@@ -59,7 +59,7 @@ def read_all(text):
 
 def event(x):
     """an event's Line as an object: {"t", "e": its kind, what it carries}; a node's with its `node`"""
-    return {"t": x.t, "e": x.kind} | ({"node": x.number} if x.who.startswith("node ") else {}) | x.values
+    return {"t": x.time, "e": x.kind} | ({"node": x.number} if x.speaker.startswith("node ") else {}) | x.values
 
 
 def text_of(value):
@@ -74,9 +74,9 @@ def text_of(value):
     return "[" + ",".join(str(int(x)) for x in value) + "]"
 
 
-def write(t, who, kind, **values):
-    """the line: at t, of who, of that kind, with those values (at least one)"""
-    return f"{t:10.3f} {who}: {kind}" + "".join(f" {name}={text_of(v)}" for name, v in values.items())
+def write(time, speaker, kind, /, **values):
+    """the line: at that time, of that speaker and kind, with those values (at least one, of any name)"""
+    return f"{time:10.3f} {speaker}: {kind}" + "".join(f" {name}={text_of(v)}" for name, v in values.items())
 
 
 def main(argv):

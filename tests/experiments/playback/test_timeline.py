@@ -6,13 +6,14 @@ caches that went back against what the simulation's oracle counted.
 """
 import io
 import json
+import re
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 from common import line
-from experiments import BUILD, playback
+from experiments import BUILD, ROOT, playback
 from experiments.playback import timeline
 
 SMALL = "--stages 3 --shards-per-stage 3 --replication 2 --extra-nodes 4 --shards-per-node 3 --n-gen 20"
@@ -129,6 +130,13 @@ class Check(unittest.TestCase):
         again = PRINTED.replace("    26.100 node 1: counts", "    20.000 node 1: start incarnation=2 logs=1 values=3\n"
                                                              "    26.100 node 1: counts")
         self.assertEqual(timeline.steps_differ(lines_of(again)), (0, []))
+
+    def test_the_order_of_a_nodes_events_is_the_protocols(self):
+        """EVENT_ORDER against the events that protocol/node/state.h lists in the order they are to be read"""
+        header = (ROOT / "protocol" / "node" / "state.h").read_text()
+        listed = header.partition("in the order it is to be read:")[2].partition("std::vector<NodeEvent>")[0]
+        self.assertEqual(re.findall(r"(?m)^//   ([a-z_]+) {2,}\w", listed), list(timeline.EVENT_ORDER))
+        self.assertEqual(list(timeline.EVENT_ORDER.values()), sorted(timeline.EVENT_ORDER.values()))
 
     def test_kv_caches_taken_back(self):
         def back(*events):

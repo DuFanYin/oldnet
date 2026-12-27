@@ -1,27 +1,33 @@
-"""A run played back: its timeline (timeline.md: what happened in it, an event a line), the program that writes one
-of a run's own output (timeline: the events its processes wrote, put in the order of their times), the page that
-plays a timeline (page/, which pack writes with a timeline as one HTML file), and pauses, which says of a timeline
-where the time of each long wait between two tokens went."""
+"""A run played back. Its timeline is what happened in it, an event a line (timeline.md).
+
+  timeline      writes the timeline of a run's own output: the events its processes wrote, in the order of their times
+  request_text  writes a request's prompt and answer as text, for a timeline
+  pauses        says of a timeline where the time of each long wait between two tokens went
+  pack, site    write the page that plays timelines (page/): as one HTML file, as a directory for a file server
+
+Here: a timeline as a file, and where the page is."""
 import json
+from pathlib import Path
 
 from common import line
 
-VERSION = line.VERSION      # a timeline's events are the processes' own: it is of their version
+PAGE = Path(__file__).resolve().parent / "page"
+VERSION = line.VERSION      # a timeline's events are the processes' own, and so is their version
 
 
 def write(run, events, out):
     """The timeline of run (its first line) and events, in the order given, to the text file out."""
     out.write(json.dumps({"timeline": VERSION, **run}, separators=(",", ":")) + "\n")
-    for e in events:
-        out.write(json.dumps(e, separators=(",", ":")) + "\n")
+    for event in events:
+        out.write(json.dumps(event, separators=(",", ":")) + "\n")
 
 
 def read(lines):
     """(run, events) of a timeline's lines; ValueError when it is not one of this version."""
-    lines = [ln for ln in lines if ln.strip()]
+    lines = [text for text in lines if text.strip()]
     if not lines:
         raise ValueError("an empty timeline")
     run = json.loads(lines[0])
     if run.get("timeline") != VERSION:
         raise ValueError(f"not a timeline of version {VERSION}: {lines[0][:80]}")
-    return run, [json.loads(ln) for ln in lines[1:]]
+    return run, [json.loads(text) for text in lines[1:]]

@@ -3,24 +3,25 @@ form). What the C++ writes, as its own test has it (tests/common/line_test.cpp),
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+import re
 import tempfile
 import unittest
 from pathlib import Path
 
-from common import line
+from common import ROOT, line
 
 
 class Read(unittest.TestCase):
     def test_an_event(self):
         x = line.read("    12.346 node 3: ready shard=5")
         self.assertEqual(x, (12.346, "node 3", "ready", {"shard": 5}))
-        self.assertEqual((x.number, x.counts), (3, False))
+        self.assertEqual((x.number, x.is_counts), (3, False))
         x = line.read("     0.000 run: off node=3")
-        self.assertEqual((x.who, x.number, x.kind, x.values), ("run", None, "off", {"node": 3}))
+        self.assertEqual((x.speaker, x.number, x.kind, x.values), ("run", None, "off", {"node": 3}))
 
     def test_counts(self):
         x = line.read("   227.991 node 0: counts net in_udp=9578 in_bytes=46398024 lost=0")
-        self.assertEqual((x.kind, x.counts), ("counts net", True))
+        self.assertEqual((x.kind, x.is_counts), ("counts net", True))
         self.assertEqual(list(x.values.items()), [("in_udp", 9578), ("in_bytes", 46398024), ("lost", 0)])
 
     def test_each_type_of_value_as_the_cpp_writes_it(self):
@@ -52,6 +53,11 @@ class Read(unittest.TestCase):
                      "llama_model_loader: loaded meta data with 23 key-value pairs", ""):
             self.assertIsNone(line.read(said), said)
 
+    def test_the_version_is_the_cpps(self):
+        """VERSION against the events_version of common/line.h"""
+        header = (ROOT / "common" / "line.h").read_text()
+        self.assertEqual(re.findall(r"\bevents_version = (\d+);", header), [str(line.VERSION)])
+
     def test_all_of_a_text(self):
         text = ("     1.000 node 0: start incarnation=1 logs=0 values=0\nsomething else\n"
                 "     2.000 node 0: ready shard=0\n")
@@ -67,8 +73,12 @@ class Write(unittest.TestCase):
         self.assertEqual(said, '    12.346 run: cut node=3 wiped=1 s=2.125 a=[0,1,2] b=[] '
                                'text="cut 1 = [2,3] \\"said\\" \\\\ and\\nmore"')
         x = line.read(said)
-        self.assertEqual((x.t, x.who, x.kind), (12.346, "run", "cut"))
+        self.assertEqual((x.time, x.speaker, x.kind), (12.346, "run", "cut"))
         self.assertEqual(x.values, values | {"wiped": 1, "a": [0, 1, 2]})
+
+    def test_a_value_of_any_name(self):
+        said = line.write(1, "run", "cut", time=2, speaker=3, kind=4)
+        self.assertEqual(line.read(said).values, {"time": 2, "speaker": 3, "kind": 4})
 
     def test_as_the_cpp_writes_it(self):
         self.assertEqual(line.write(0, "run", "off", node=3), "     0.000 run: off node=3")

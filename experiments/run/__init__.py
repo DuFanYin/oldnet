@@ -1,5 +1,5 @@
 """A run of real node processes (runtime/), checked bit for bit against the same split in one process
-(docs/experiments.md).
+(model-check --gen).
 
   docker exec oldnet uv run -m experiments.run --stages 2 --shards-per-stage 2 --replication 2 --prompt p0 \\
       --prompt long0:150

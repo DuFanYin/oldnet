@@ -10,32 +10,31 @@ import shutil
 from pathlib import Path
 
 from experiments import playback
-
-PAGE = Path(__file__).resolve().parent / "page"
+from experiments.playback import PAGE
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("out", type=Path)
-    p.add_argument("timelines", nargs="+", type=Path)
-    a = p.parse_args()
-    runs = a.out / "runs"
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("out", type=Path)
+    parser.add_argument("timelines", nargs="+", type=Path)
+    args = parser.parse_args()
+    runs = args.out / "runs"
     runs.mkdir(parents=True, exist_ok=True)
     for f in PAGE.iterdir():
-        shutil.copy(f, a.out / f.name)
+        shutil.copy(f, args.out / f.name)
     listed = []
-    for f in a.timelines:
+    for f in args.timelines:
         with open(f) as lines:
             run, _ = playback.read(lines)
         shutil.copy(f, runs / f.name)
         listed.append({"file": f"runs/{f.name}", **run})
-    with open(a.out / "runs.json", "w") as out:
+    with open(args.out / "runs.json", "w") as out:
         # a request's text stays in its timeline: the choices need how long its prompt is
         for run in listed:
             if "prompt" in run:
                 run["prompt"] = {"tokens": run["prompt"]["tokens"]}
         json.dump({"runs": listed}, out, indent=1)
-    print(f"{a.out}: the page and {len(listed)} timelines")
+    print(f"{args.out}: the page and {len(listed)} timelines")
 
 
 if __name__ == "__main__":

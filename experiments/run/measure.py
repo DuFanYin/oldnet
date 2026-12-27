@@ -202,14 +202,14 @@ def counts_of(lines):
     {name: number} in the order written; a restarted node's are its last process's"""
     last = {}
     for x in lines:
-        if x.counts:
+        if x.is_counts:
             last[x.kind] = x.values
     return {name: v for values in last.values() for name, v in values.items()}
 
 
 def counts_time(lines):
     """when (s in the logs) a node last wrote its counts (its steps line, the last of them), None if it has not"""
-    return next((x.t for x in reversed(lines) if x.kind == "counts steps"), None)
+    return next((x.time for x in reversed(lines) if x.kind == "counts steps"), None)
 
 
 def shards_loaded(lines):

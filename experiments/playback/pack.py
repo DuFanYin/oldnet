@@ -9,8 +9,7 @@ import re
 from pathlib import Path
 
 from experiments import playback
-
-PAGE = Path(__file__).resolve().parent / "page"
+from experiments.playback import PAGE
 
 
 def packed(timeline_text):
@@ -24,16 +23,16 @@ def packed(timeline_text):
     html = html.replace('<script src="timeline.js">', f'<script id="packed" type="text/plain">\n{data}</script>\n'
                         '<script src="timeline.js">', 1)
     return re.sub(r'<script src="([a-z]+\.js)"></script>',
-                  lambda m: "<script>\n" + (PAGE / m[1]).read_text().replace("</", "<\\/") + "</script>", html)
+                  lambda link: "<script>\n" + (PAGE / link[1]).read_text().replace("</", "<\\/") + "</script>", html)
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("timeline", type=Path)
-    p.add_argument("-o", "--out", type=Path, required=True)
-    a = p.parse_args()
-    a.out.write_text(packed(a.timeline.read_text()))
-    print(f"{a.out}: {a.out.stat().st_size} bytes")
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("timeline", type=Path)
+    parser.add_argument("-o", "--out", type=Path, required=True)
+    args = parser.parse_args()
+    args.out.write_text(packed(args.timeline.read_text()))
+    print(f"{args.out}: {args.out.stat().st_size} bytes")
 
 
 if __name__ == "__main__":

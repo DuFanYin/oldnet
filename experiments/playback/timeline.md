@@ -26,7 +26,7 @@ step), `command`. To these the program adds:
 
 | key | |
 |---|---|
-| `prompt` | the request's prompt: how many `tokens` it is and, when given (`--said`, a file of `experiments.playback.said`'s; `--model`, of a real run's own prompt and reference), its `text` and its `answer`, the answer's tokens as text, a piece each. The answer is known before the run (a fault changes when a token comes, never which), so the page shows it all, dim, and lights a piece as the requester has its token |
+| `prompt` | the request's prompt: how many `tokens` it is and, when given (`--said`, a file of `experiments.playback.request_text`'s; `--model`, of a real run's own prompt and reference), its `text` and its `answer`, the answer's tokens as text, a piece each. The answer is known before the run (a fault changes when a token comes, never which), so the page shows it all, dim, and lights a piece as the requester has its token |
 | `scene` | what the run is of, for the page's choices, worked out of its events: its `name` (`destroyed`: nodes' processes ended and nothing else done to it; `undisturbed`; `faults`: anything else), and for `destroyed` the percent of the nodes, `destroyed`, in how many `blows` (the times), and `max` when whoever made the timeline says it is as many as the request goes on after (`--most`) |
 | `title`, `version` | a line for the page's head, and the code's commit, when given |
 
