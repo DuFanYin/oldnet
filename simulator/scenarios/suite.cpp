@@ -150,14 +150,16 @@ static std::vector<Scenario> scenarios()
 				"kill:14@30", "--fault", "kill:15@30", "--fault", "kill:16@30", "--fault", "kill:17@30",
 				"--fault", "kill:18@45" },
 			"no move; node 4 stays on shard 4", { .move_count = 0 } },
-		// Two stages of one shard: nodes 0, 2 and 4 are on shard 0, nodes 1 and 3 on shard 1. A step of stage 0
+		// Two stages of one shard: nodes 0 and 2 are on shard 0, nodes 1 and 3 on shard 1. A step of stage 0
 		// takes only tokens, which are kept for as long as the request. Node 2 starts again without a KV cache
-		// and computes from the first step. Node 0 is killed while node 2 is still far behind. Node 2 goes on
-		// all the same, as everything it takes is there. (Node 4 runs all along.)
+		// and computes from the first step. Node 0 is killed 3 s later, when the request is at about step 88
+		// and node 2 at about step 11. Nobody else is on shard 0, so stage 1 waits until node 2 has computed
+		// the steps between. It computes some ten steps a second, so the request pauses for some 8 s. (That is
+		// faster than the request goes on, so a much later kill would find node 2 level again.)
 		{ "b7 one shard a stage: a node of stage 0, left behind, is all its shard keeps",
-			{ "--stages", "2", "--shards-per-stage", "1", "--replication", "2", "--extra-nodes", "1",
-				"--shards-per-node", "1", "--n-gen", "200", "--fault", "restart:2@8-9", "--fault",
-				"kill:0@26" },
+			{ "--stages", "2", "--shards-per-stage", "1", "--replication", "2", "--extra-nodes", "0",
+				"--shards-per-node", "1", "--n-gen", "200", "--fault", "restart:2@24-25", "--fault",
+				"kill:0@28" },
 			"no move: node 2 comes up by computing, and stage 1 waits for it", { .move_count = 0 } },
 		// Node 13 starts again at 11 s. Its storage has what each of its steps took from other nodes. It reads
 		// its log ahead of the step it computes, and asks nobody. After the end of its log it takes the steps
@@ -239,7 +241,7 @@ static std::vector<Scenario> scenarios()
 		// Ten nodes are left. Shard 7 has none. Shards 0 and 3 have two each, the others one. One of the two
 		// nodes that can leave moves to shard 7. It has to pull the weights, from nodes 6 and 8: only the nodes
 		// of stage 2 store them.
-		{ "h  ten nodes left, two of them on shard 0",
+		{ "h  ten nodes left, two each on shards 0 and 3",
 			{ "--fault", "kill:7@10", "--fault", "kill:10@10", "--fault", "kill:11@10", "--fault",
 				"kill:12@10", "--fault", "kill:13@10", "--fault", "kill:14@10", "--fault", "kill:15@10",
 				"--fault", "kill:16@10", "--fault", "kill:17@10", "--fault", "kill:18@10", "--fault",
