@@ -281,7 +281,6 @@ Datagram Requester::start_datagram(int32_t to)
 {
 	Datagram datagram;
 	datagram.sender = id;
-	datagram.stamp = { .incarnation = peer_records_.incarnation, .time = now_ };
 	datagram.echo = peer_records_.echo_to(to);
 	if (!request_.id.number)
 		return datagram;
@@ -306,8 +305,10 @@ Datagram Requester::start_asking_datagram(int32_t to)
 
 void Requester::send(int32_t to, Datagram &&datagram)
 {
+	// A node keeps the later of two datagrams with one echo, so two sent at one time need different stamps.
+	datagram.stamp = peer_records_.take_stamp(now_);
 	if (datagram.wants_answer)
-		peer_records_.record_ask(to, now_);
+		peer_records_.record_ask(to, datagram.stamp.time);
 	network_.send(to, encode(datagram, group_id));
 }
 

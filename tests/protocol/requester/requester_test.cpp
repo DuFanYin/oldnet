@@ -214,6 +214,36 @@ TEST(requester_sends_a_piece_alone_in_its_datagram)
 	CHECK(world.net.pieces.size() == 1 && world.net.pieces[0].second == token(request, 0));
 }
 
+// What happens at one time may change what the requester says. Here node 0 asks it, and both tokens come, with no word
+// of node 0's in between, so all it is sent carries one echo. The node must take each datagram as later than the one
+// before, and know at the end that the requester has both tokens.
+TEST(requester_stamps_every_datagram_later_than_the_last)
+{
+	OneRequester world;
+	world.says(0, 5);
+	const RequestId request = world.requester.request_id;
+	for (int node : { 0, 1, 2 })
+		world.wrote(node, request);
+	world.net.sent.clear();
+	world.says(0, 6, { RequestReport{ request, 0 } }, {}, { Ask{ request_name(request), 0, 0 } });
+	for (int32_t step : { 0, 1 }) {
+		std::vector<char> bytes;
+		append_int(bytes, 40 + step);
+		world.requester.receive_datagram(world.now, 0,
+			encode_piece(make_piece(token_name(request, step), bytes, 0), 0, world.requester.group_id));
+	}
+	CHECK(world.requester.has_all_tokens());
+	PeerRecords records_of_node(world.requester.timing, world.requester.config.link, world.layout.N);
+	int heard = 0;
+	for (const auto &[to, datagram] : world.net.sent)
+		if (to == 0) {
+			CHECK(records_of_node.record_datagram(datagram, world.now).is_newer);
+			heard++;
+		}
+	CHECK(heard >= 2);
+	CHECK(records_of_node.records_by_node.at(world.layout.N).lane.record.first_missing_token_step == 2);
+}
+
 // With kept asks (will_produce_token), the ask for a token that no node is said to hold goes every time to the one node
 // that will make it, whichever of the last stage's nodes that is. A node that computes another request will not make
 // it. Without kept asks the candidates are asked one after another.
