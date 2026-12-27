@@ -1,6 +1,6 @@
 // Tests of the settings of a batch (--random N, --suite) against its runs' conditions (planning/numbers.h). If one does
 // not suit them, the batch is refused as a single run is. If that one was given by hand, the batch runs and says so
-// once.
+// once. Options that a batch's runs set themselves are refused too.
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -92,6 +92,13 @@ TEST(batch_settings_given_by_hand_are_used_and_reported_once)
 	}
 	CHECK(seeds_output.contains("random faults, seeds 0 - 1: "), seeds_output);
 	CHECK(scenarios_output.contains("2 scenarios, "), scenarios_output);
+}
+
+// A scenario's faults fall at fixed times. If its requests started at others, it would not try what it is for.
+TEST(batch_of_scenarios_refuses_other_times_for_the_requests)
+{
+	for (const char *option : { "--start", "--stagger", "--every" })
+		CHECK(suite(options_with(two_scenarios, { option, "3" })) == 2, option);
 }
 
 }  // namespace simulator

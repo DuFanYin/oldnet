@@ -10,7 +10,9 @@
 //   between take.
 // - aimed: it falls from a millisecond to a failure timeout after a moment that is just before or just after a decision
 //   that nothing takes back (cluster/moments.h). It strikes the node that decides, the others on its shard, the nodes
-//   that store what it needs, or any. If nothing brings the decision about by itself, a cause is added (Cause).
+//   that store what it needs, or any. At a requester's moment no node decides, so one node is drawn instead. If nothing
+//   brings the decision about by itself, a cause is added (Cause).
+// Both sorts fall only at moments that can come in the run: a run of one request has no second start.
 // A fault only takes away what a request can still be computed without. That is checked when it falls (NODES/feasible,
 // faults.h).
 //
@@ -18,6 +20,7 @@
 // another run. So two draws are never arguments of the same call, because C++ does not fix the order in which those are
 // evaluated.
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <format>
@@ -47,7 +50,7 @@ enum class Cause {
 };
 struct Aim {
 	const char *moment;
-	int max_nth;  // the fault takes one of the first max_nth such moments
+	int max_nth;  // the fault takes one of the first max_nth such moments, or of as many as can come
 	Cause cause = Cause::none;
 };
 constexpr Aim aims[] = {
@@ -88,8 +91,13 @@ private:
 	std::string pick_requester() { return std::format("r{}", pick(options_.requesters())); }
 	std::string pick_shard() { return std::format("s{}", pick(shards_)); }
 	std::string some_nodes(int max) { return std::format("~{}", 1 + pick(std::max(1, max))); }
+	// How many requests end with all their tokens. One requester gives up a request that is not done when it asks
+	// the next.
+	int done_request_count() const { return options_.one_requester && options_.every >= 0 ? 1 : options_.requests; }
+	int max_moment_count(Decision decision) const;
 	FaultTime draw_time(double share = 1.1);
 
+	bool can_have_a_waiting_request() const;
 	void draw_second_request(bool has_to_wait);
 	void draw_anywhere();
 	void draw_aimed(const Aim &aim);
@@ -112,15 +120,27 @@ void FaultDraw::draw_all()
 	const int faults = options_.longer ? 4 + pick(5) : 2 + pick(3);
 	for (int i = 0; i < faults; i++)
 		drawn.push_back(one_in(2) ? &aims[pick(std::size(aims))] : nullptr);
-	const bool has_to_wait = std::any_of(drawn.begin(), drawn.end(), [](const Aim *aim) {
+	const auto needs_a_waiting_request = [](const Aim *aim) {
 		return aim && (aim->cause == Cause::requester_away || aim->cause == Cause::halves_apart);
-	});
-	draw_second_request(has_to_wait);
+	};
+	// In a run that has no such request, the fault falls anywhere.
+	if (!can_have_a_waiting_request())
+		std::replace_if(drawn.begin(), drawn.end(), needs_a_waiting_request, nullptr);
+	draw_second_request(std::any_of(drawn.begin(), drawn.end(), needs_a_waiting_request));
 	for (const Aim *aim : drawn)
 		if (aim)
 			draw_aimed(*aim);
 		else
 			draw_anywhere();
+}
+
+// Whether the run has a second request that waits behind the first and has a requester of its own, or a seed may give
+// it one. The options that were given may rule it out.
+bool FaultDraw::can_have_a_waiting_request() const
+{
+	if (options_.one_requester)
+		return false;
+	return !options_.given.contains("requests") || (options_.requests > 1 && options_.every >= 0);
 }
 
 // Two seeds in five have two requests: one after the other, or the second while the first goes on, so that it waits.
@@ -143,16 +163,32 @@ void FaultDraw::draw_second_request(bool has_to_wait)
 		options_.one_requester = true;
 }
 
+// How often such a moment can come. The replays and the moves have no such limit.
+int FaultDraw::max_moment_count(Decision decision) const
+{
+	switch (decision) {
+	case Decision::begin:
+		return options_.requests;
+	case Decision::put_off:  // a request, for an earlier one
+		return options_.requests - 1;
+	case Decision::done:
+		return done_request_count();
+	default:
+		return INT_MAX;
+	}
+}
+
 // A time in the first `share` of the run's tokens, its start included. Past the last token, it is after the run's end.
+// The tokens are those that surely come.
 FaultTime FaultDraw::draw_time(double share)
 {
-	const int tokens = options_.requests * options_.n_gen;
+	const int tokens = done_request_count() * options_.n_gen;
 	const int token = pick(std::max(2, (int)(share * tokens)) + 1);
 	if (token == 0)
 		return { .moment = "before-begin", .after_s = uniform_between(rng_, 0, 1) };
 	if (token <= tokens)
 		return { .moment = std::format("after-token#{}", token), .after_s = uniform_between(rng_, 0, 1) };
-	return { .moment = std::format("after-done#{}", options_.requests), .after_s = uniform_between(rng_, 0, 8) };
+	return { .moment = std::format("after-done#{}", done_request_count()), .after_s = uniform_between(rng_, 0, 8) };
 }
 
 void FaultDraw::draw_anywhere()
@@ -164,7 +200,7 @@ void FaultDraw::draw_anywhere()
 	else if (what < 0.25)
 		strike_requester(pick_requester(), time);
 	else if (what < 0.4)
-		strike("self", time);  // at a requester's moment this strikes nobody
+		strike("~1", time);
 	else if (what < 0.6)
 		strike(pick_shard(), time);
 	else
@@ -175,7 +211,9 @@ void FaultDraw::draw_aimed(const Aim &aim)
 {
 	draw_cause(aim.cause);
 	const std::string name = aim.moment;
-	const FaultTime time{ .moment = std::format("{}#{}", name, 1 + pick(aim.max_nth)),
+	const DecisionPoint point = *Moment::parse_moment_name(name);
+	const int max_nth = std::min(aim.max_nth, max_moment_count(point.decision));
+	const FaultTime time{ .moment = std::format("{}#{}", name, 1 + pick(max_nth)),
 		.after_s = octave(0.001, timeout_s_) };
 	const bool is_of_a_request = name.ends_with("begin") || name.ends_with("evict") || name.ends_with("done");
 	if (is_of_a_request && one_in(4)) {
@@ -184,7 +222,7 @@ void FaultDraw::draw_aimed(const Aim &aim)
 	}
 	const double who = rng_.uniform();
 	if (who < 0.5)
-		strike("self", time);
+		strike(point.is_of_a_node() ? "self" : "~1", time);
 	else if (who < 0.6)
 		strike("mates", time);
 	else if (who < 0.7)
@@ -242,12 +280,13 @@ void FaultDraw::strike(const std::string &whom, const FaultTime &time)
 		cut(whom, time);
 }
 
-// A cut from everything or from some others, both ways or one way. Each requester falls on either side.
+// A cut from everything or from some others, both ways or one way. Each requester falls on either side. One node may be
+// cut off for good. Of several nodes drawn, up to half of all are cut.
 void FaultDraw::cut(const std::string &whom, const FaultTime &time)
 {
-	std::string side = whom[0] == '~' ? some_nodes(nodes_ / 2) : whom;
+	const bool is_one_node = whom == "~1" || whom == "self" || whom == "mate" || whom == "holder";
+	std::string side = whom[0] == '~' && !is_one_node ? some_nodes(nodes_ / 2) : whom;
 	std::string other_side = some_nodes(6);
-	const bool is_one_node = whom == "self" || whom == "mate" || whom == "holder";
 	if (is_one_node && one_in(8)) {
 		add_fault("cut:" + side + "/feasible", time);  // for good
 		return;
@@ -344,7 +383,6 @@ void SwitchDraw::draw_hard()
 {
 	if (!base_.hard)
 		return;
-	set("loss", options_.network.loss, 0.05);
 	set("jitter-ms", options_.network.jitter_ms, 10);
 	if (base_.given.contains("slow"))
 		return;
@@ -383,11 +421,13 @@ void SwitchDraw::draw_storage()
 		set("storage-mbs", options_.device.storage.mbs, mbs);
 }
 
-// --chunks: half the seeds lose 0.5 to 3% of the IP packets.
+// --hard: every seed loses 5% of the IP packets. --chunks without it: half the seeds lose 0.5 to 3%.
 void SwitchDraw::draw_loss()
 {
 	Rng losses = source(0x6c73);
-	if (base_.chunks)
+	if (base_.hard)
+		set("loss", options_.network.loss, 0.05);
+	else if (base_.chunks)
 		set("loss", options_.network.loss, draw_switch(losses, 0.5, 0.005, 0.03));
 }
 

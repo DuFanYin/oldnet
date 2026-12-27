@@ -40,7 +40,13 @@ struct ModelOnLayout {
 		return is_tensor_parallel() ? fake_model.output_bytes_with_handoff : fake_model.output_bytes;
 	}
 	int allreduce_count(int shard, bool is_final) const;  // its own and, on a final step, the head's
-	// How long one stretch of compute of a step takes, on a device so much slower than the nominal one.
+	// A step computes before each all-reduce of its stage, the handoff included, and once more at the end.
+	int compute_stretch_count(int stage) const
+	{
+		return stage_allreduce_count(stage) + (hands_off(stage) ? 1 : 0) + 1;
+	}
+	// How long one stretch of compute of a step takes, on a device so much slower than the nominal one. All
+	// stretches of a step are equally long.
 	// after_handoff_ns: what is left of the last two stretches once the stage's output is made. It is the same
 	// share of a step on every device.
 	double compute_stretch_ns(int stage, int token_count, const device::Slower &slower = {}) const;

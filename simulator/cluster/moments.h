@@ -34,6 +34,9 @@ struct DecisionPoint {
 	Decision decision = Decision::token;
 	bool is_made = true;
 	auto operator<=>(const DecisionPoint &) const = default;
+	// Whether it comes at a node. The others come at a requester: it starts to ask, or takes a token. No node
+	// decides there.
+	bool is_of_a_node() const { return is_made && decision != Decision::done && decision != Decision::token; }
 };
 
 struct Moment {

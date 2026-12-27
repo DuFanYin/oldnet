@@ -1,10 +1,11 @@
 // Tests of the simulated network (simulator/network/network.h). The datagrams are sent by hand and no protocol runs.
-// They cover the queues of the links, the loss of single packets and in bursts, duplicated and late datagrams, and
-// cuts.
+// They cover the queues of the links, the loss of single packets and in bursts, duplicated and late datagrams, cuts,
+// and endpoints whose power goes off.
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <format>
+#include <set>
 
 #include "simulator/run/build.h"
 #include "simulator/run/run.h"
@@ -29,6 +30,7 @@ struct NetBench : EndpointHost {
 	EventQueue events;
 	Network net;
 	std::vector<Got> got;
+	std::set<int> off;
 	explicit NetBench(double jitter_ms, double loss = 0, double burst_ms = 0)
 		: NetBench(config(jitter_ms, loss, burst_ms))
 	{
@@ -37,9 +39,10 @@ struct NetBench : EndpointHost {
 		: net(layout, config, events, *this, 1)
 	{
 	}
-	// Every node has a process that runs. A datagram that arrives is recorded by the tag in its first bytes.
-	bool is_powered(int) const override { return true; }
-	bool is_running(int) const override { return true; }
+	// Every node has a process that runs, except those that are off. A datagram that arrives is recorded by the tag
+	// in its first bytes.
+	bool is_powered(int node) const override { return !off.contains(node); }
+	bool is_running(int node) const override { return !off.contains(node); }
 	bool has_started(int) const override { return true; }
 	bool knows_address(int, int) const override { return false; }
 	void record_address(int, int) override {}
@@ -80,6 +83,13 @@ struct NetBench : EndpointHost {
 	void send(uint64_t at, int from, int to, uint32_t tag, size_t bytes)
 	{
 		events.call_at(at, [this, from, to, tag, bytes] { net.send(from, to, tagged(tag, bytes)); });
+	}
+	void power_off(uint64_t at, int node)
+	{
+		events.call_at(at, [this, node] {
+			off.insert(node);
+			net.drop_unsent(node);
+		});
 	}
 	// Sends the pieces of a value, tagged first, first + 1, ...: a datagram each, all given to the uplink at once.
 	void pieces(uint64_t at, int from, int to, uint32_t first, int count, size_t bytes)
@@ -268,6 +278,63 @@ TEST(network_queues_loses_repeats_delays_and_cuts_datagrams)
 				    "node 0 reaches nobody ({}), and all again once healed ({}, {})",
 				oneway, none, before, after));
 	}
+}
+
+// A datagram that has left arrives, whatever becomes of its sender. It takes 0.05 ms on the uplink, 20 ms on the way
+// and some on the downlink. One that is late arrives long after its sender is gone.
+TEST(network_delivers_what_was_sent_before_its_sender_went_off)
+{
+	NetBench bench(0);
+	bench.send(0, 0, 1, 1, 100);
+	bench.power_off(ms_to_ns(1), 0);
+	bench.send(ms_to_ns(2), 0, 1, 2, 100);  // by nobody
+	bench.run_until(s_to_ns(1));
+	CHECK(bench.of(1) != nullptr);
+	CHECK(bench.of(2) == nullptr);
+	CHECK(bench.net.dropped_count == 0);
+
+	NetworkConfig config = NetBench::config(0, 0, 0);
+	config.late_rate = 1;
+	config.duplicate_rate = 1;
+	NetBench late(config);
+	for (uint32_t tag = 1; tag <= 20; tag++)
+		late.send(0, 0, 1, tag, 100);
+	late.power_off(ms_to_ns(10), 0);
+	late.run_until(s_to_ns(6));
+	CHECK(late.lost(1, 20).lost == 0);
+	CHECK(late.got.size() == 40);
+	CHECK(late.got.back().at > s_to_ns(3));
+}
+
+// What still waits for the uplink when the power goes off is lost, and the uplink is free for the next process. Node 0
+// sends 100 pieces, which take 49 ms on its uplink. It is off after 20 ms, and on again after 30.
+TEST(network_loses_what_had_not_left_when_its_sender_went_off)
+{
+	NetBench bench(0);
+	bench.pieces(0, 0, 1, 1, 100, 1200);
+	bench.power_off(ms_to_ns(20), 0);
+	bench.events.call_at(ms_to_ns(30), [&] { bench.off.erase(0); });
+	bench.send(ms_to_ns(30), 0, 2, 200, 100);
+	bench.run_until(s_to_ns(1));
+	const NetBench::Lost lost = bench.lost(1, 100);
+	const int left = (int)(20 / ((1200.0 + device::ip_udp_header_bytes) * 8 / 20e3));
+	CHECK(lost.lost == 100 - left, std::format("{} lost, {} had left", lost.lost, left));
+	CHECK(lost.runs == 1);  // the last ones
+	CHECK(bench.net.dropped_count == (uint64_t)lost.lost);
+	CHECK(bench.of(200) != nullptr);
+	CHECK(bench.of(200)->at < ms_to_ns(51), std::format("{} ns", bench.of(200)->at));
+}
+
+// A receiver that is off gets nothing, whether it went off before or after the datagram was sent.
+TEST(network_delivers_nothing_to_an_endpoint_that_is_off)
+{
+	NetBench bench(0);
+	bench.send(0, 0, 1, 1, 100);
+	bench.power_off(ms_to_ns(10), 1);
+	bench.send(ms_to_ns(11), 0, 1, 2, 100);
+	bench.run_until(s_to_ns(1));
+	CHECK(bench.got.empty());
+	CHECK(bench.net.dropped_count == 2);
 }
 
 // A datagram to an endpoint that does not exist, or to its own sender, is reported and not sent.

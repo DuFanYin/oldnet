@@ -1,6 +1,7 @@
-// A run: the cluster is built, an oracle is attached, and it runs until every request is over or its time is up. Then
-// it is judged and reported. After that it runs on for a while, to check that the nodes let go of what they kept
-// (Oracle::find_unreleased_state). With --events, its first event says what the run is and its last gives the result.
+// A run: the cluster is built, an oracle is attached, and it runs until every request is over or its time is up. What
+// is reported of it is taken then. After that it runs on for a while, to check that the nodes let go of what they kept
+// (Oracle::find_unreleased_state). The verdict is given last, when every check is done. With --events, the first event
+// says what the run is and the last gives the result.
 #include <algorithm>
 #include <cstdio>
 #include <format>
@@ -227,14 +228,15 @@ static void judge(RunResult &result, const SimulatedCluster &cluster, const Orac
 	result.problems = std::move(verdict.problems);
 	std::ranges::move(budget_problems(cluster), std::back_inserter(result.problems));
 	std::ranges::move(disabled_mechanism_problems(cluster), std::back_inserter(result.problems));
-	result.is_ok = result.problems.empty();
 }
 
 // Runs on until every node must have learned that the requests ended, and have dropped them. That is two failure
 // timeouts and four refresh intervals after the run's end, and somewhat more after the last fault, so that a node that
-// was cut off or stopped is reached again. Returns what is still kept.
+// was cut off or stopped is reached again. Returns what is still kept. What the nodes do meanwhile is not reported.
 static std::vector<std::string> unreleased_after_grace(SimulatedCluster &cluster, const Oracle &oracle)
 {
+	cluster.env.record.verbose = false;
+	cluster.env.record.events_file = nullptr;
 	const uint64_t timeout = ms_to_ns(cluster.env.settings.failure_timeout_ms);
 	const uint64_t refresh_interval = ms_to_ns(cluster.env.settings.refresh_interval_ms);
 	const uint64_t grace = 2 * timeout + 4 * refresh_interval;
@@ -245,17 +247,6 @@ static std::vector<std::string> unreleased_after_grace(SimulatedCluster &cluster
 	while (cluster.env.queue.now < until())
 		cluster.run_until(until());
 	return oracle.find_unreleased_state();
-}
-
-// Problems found after the run was reported
-static void add_problems(RunResult &result, const std::vector<std::string> &problems, bool prints)
-{
-	for (const std::string &problem : problems) {
-		result.problems.push_back(problem);
-		result.is_ok = false;
-		if (prints)
-			std::println("  PROBLEM: {}", problem);
-	}
 }
 
 // ---- the result
@@ -302,29 +293,43 @@ static void fill_times(RunResult &result, const SimulatedCluster &cluster, const
 	}
 }
 
-// The run's last events. Each node gives its count of computed steps, as a real node does. The `end` event has the
-// result line, each value as the text printed there, and how often a KV cache went back:
-// experiments/playback/timeline.py counts the same from the events. After this no more events are written. What the
-// nodes do while their letting go is checked is not reported.
-static void print_run_outcome(SimulatedCluster &cluster, const Oracle &oracle, const ResultLine &line)
+// Each node gives its count of computed steps, as a real node does when it ends.
+static void write_last_counts(SimulatedCluster &cluster)
 {
 	RunRecord &record = cluster.env.record;
-	if (record.is_read())
-		for (const SimulatedNode &simulated_node : cluster.nodes) {
-			const std::string who = simulated_node.device.name();
-			record.write_event(who,
-				device::Line("counts steps").put("steps", simulated_node.compute.counts.step_count));
-			if (cluster.env.counters)
-				record.write_event(who, inputs_line(simulated_node.device));
-		}
-	device::Line end("end");
-	for (const auto &[name, value] : line)
-		end.put(name, value);
-	end.put("taken_back", oracle.rollback_count);
-	end.put("taken_back_for_others", oracle.unexcused_rollbacks.size());
-	record.write_event("run", end);
-	record.verbose = false;
-	record.events_file = nullptr;
+	if (!record.is_read())
+		return;
+	for (const SimulatedNode &simulated_node : cluster.nodes) {
+		const std::string who = simulated_node.device.name();
+		record.write_event(
+			who, device::Line("counts steps").put("steps", simulated_node.compute.counts.step_count));
+		if (cluster.env.counters)
+			record.write_event(who, inputs_line(simulated_node.device));
+	}
+}
+
+namespace {
+
+// What is said of the run in the end, taken when its requests are over and before it runs on.
+struct RunEnd {
+	uint64_t at = 0;
+	ResultLine line;
+	uint64_t rollback_count = 0;
+	size_t unexcused_rollback_count = 0;
+};
+
+}  // namespace
+
+// The run's last event, at the time when its requests were over. It has the result line, each value as the text printed
+// there, and how often a KV cache went back: experiments/playback/timeline.py counts the same from the events.
+static void write_end_event(RunRecord &record, const RunEnd &run_end)
+{
+	device::Line event("end");
+	for (const auto &[name, value] : run_end.line)
+		event.put(name, value);
+	event.put("taken_back", run_end.rollback_count);
+	event.put("taken_back_for_others", run_end.unexcused_rollback_count);
+	record.write_event_at(run_end.at, "run", event);
 }
 
 // ---- a run
@@ -335,6 +340,10 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bo
 		print_plan(options);
 	// It must outlive the cluster, which writes to it.
 	EventsFile events(nullptr, std::fclose);
+	const auto write_events_from_now = [&](RunRecord &record) {
+		record.events_file = events.get();
+		record.verbose = options.verbose;
+	};
 	bool has_bad_fault = false;
 	const std::unique_ptr<SimulatedCluster> built = build(options, seed, &has_bad_fault);
 	SimulatedCluster &cluster = *built;
@@ -345,15 +354,15 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bo
 	}
 	if (prints) {
 		events = open_events(options.events);
-		cluster.env.record.events_file = events.get();
-		cluster.env.record.verbose = options.verbose;
+		write_events_from_now(cluster.env.record);
 		print_run_header(cluster, options, seed);
 	}
 	// Printed only with --verbose.
-	if (options.moments)
-		cluster.moments.on_every_moment = [&cluster](const Moment &moment) {
-			cluster.env.record.write_note(moment.str());
-		};
+	if (options.moments) {
+		const auto print = [&cluster](const auto &what) { cluster.env.record.write_note(what.str()); };
+		cluster.moments.on_every_moment = print;
+		cluster.on_fault = print;
+	}
 	Account account;
 	if (prints && options.account)
 		account.attach(cluster, options);
@@ -376,24 +385,34 @@ static RunResult run_and_judge(const SimulateOptions &options, uint64_t seed, bo
 		add_pace(oracle.pace, cluster, options, seed);
 	fill_counts(result, cluster, oracle);
 	fill_times(result, cluster, oracle);
+	RunEnd run_end{ .at = cluster.env.queue.now,
+		.line = result_of(cluster, result, options.requests, seed),
+		.rollback_count = oracle.rollback_count,
+		.unexcused_rollback_count = oracle.unexcused_rollbacks.size() };
 
-	if (prints) {
-		const ResultLine line = result_of(cluster, result, options.requests, seed);
-		print_run_outcome(cluster, oracle, line);
-		report(oracle, result, line);
-	}
+	if (prints)
+		write_last_counts(cluster);
 	if (prints && options.account)
 		account.print(cluster);
 	if (counts_cost) {
 		const bool has_faults = !options.faults.empty();
-		add_problems(result, protocol_cost(cluster, options.protocol_cost, has_faults, prints), prints);
+		std::ranges::move(protocol_cost(cluster, options.protocol_cost, has_faults, prints),
+			std::back_inserter(result.problems));
 	}
 	if (prints && options.roster_convergence)
 		samples.roster_convergence.print();
 	if (prints && options.liveness_ages)
 		samples.liveness_ages.print();
 	if (result.is_done)
-		add_problems(result, unreleased_after_grace(cluster, oracle), prints);
+		std::ranges::move(unreleased_after_grace(cluster, oracle), std::back_inserter(result.problems));
+
+	result.is_ok = result.problems.empty();
+	run_end.line.insert(run_end.line.begin(), { "ok", std::format("{:d}", result.is_ok) });
+	if (prints) {
+		write_events_from_now(cluster.env.record);
+		write_end_event(cluster.env.record, run_end);
+		report(oracle, result, run_end.line);
+	}
 	if (events)
 		std::println(stderr, "events: {} in {}", cluster.env.record.written_event_count, options.events);
 	// By now every fault that ends has ended.

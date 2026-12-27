@@ -38,6 +38,23 @@ TEST(model_on_layout_takes_each_stages_times_and_values_from_the_profile)
 		near(model.compute_stretch_ns(0, 3) * 4, 126e6));
 }
 
+// The stretches of a step take the time of the step together, however many shards a stage has. With one, a step has no
+// all-reduce and is one stretch.
+TEST(model_on_layout_divides_the_time_of_a_step_among_its_stretches)
+{
+	for (const int P : { 1, 2, 4 }) {
+		SimulateOptions options;
+		options.G = 3, options.P = P;
+		const auto sim = build(options, 1);
+		const ModelOnLayout &model = sim->env.model;
+		for (int stage = 0; stage < options.G; stage++) {
+			CHECK(model.compute_stretch_count(stage) == (P == 1 ? 1 : 3));
+			const double step_ns = model.compute_stretch_ns(stage, 1) * model.compute_stretch_count(stage);
+			CHECK(std::abs(step_ns - 260e6) < 1, std::format("{} shards a stage: {} ns", P, step_ns));
+		}
+	}
+}
+
 // The whole text of a number must be a number that its field can hold.
 TEST(model_on_layout_refuses_a_profile_with_an_invalid_number)
 {
@@ -87,4 +104,16 @@ TEST(model_on_layout_refuses_a_profile_of_another_number_of_stages)
 		build(options, 1)->env.model.compute_stretch_ns(2, 1));
 	options.G = 2;
 	CHECK_THROWS(build(options, 1), std::invalid_argument);
+
+	// Each list of times by stage alone.
+	for (std::vector<double> FakeModel::*const times : { &FakeModel::stage_ms, &FakeModel::stage_ops_ms,
+		     &FakeModel::stage_token_ms, &FakeModel::stage_tail_ms }) {
+		options.config.model = {};
+		options.config.model.*times = { 5, 5 };
+		CHECK(build(options, 1) != nullptr);
+		options.config.model.*times = { 5, 5, 5 };
+		CHECK_THROWS(build(options, 1), std::invalid_argument);
+		options.config.model.*times = { 5 };
+		CHECK_THROWS(build(options, 1), std::invalid_argument);
+	}
 }

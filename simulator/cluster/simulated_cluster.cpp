@@ -52,6 +52,19 @@ SimulatedCluster::SimulatedCluster(const Layout &layout, const Settings &setting
 		env.queue.call_at(memory_looked_at_every, [this] { check_memory(); });
 }
 
+std::string FallenFault::str() const
+{
+	std::string text = std::format("fault {}: ", spec);
+	if (named.empty())
+		return text + "names nobody";
+	if (struck.empty())
+		return text + "spares all it names";
+	text += "strikes";
+	for (int endpoint : struck)
+		text += " " + std::to_string(endpoint);
+	return text;
+}
+
 // ---- a run
 
 int SimulatedCluster::add_requester()
@@ -85,6 +98,7 @@ void SimulatedCluster::add_request(RequestPlan plan)
 		env.queue.call_at(request.starts_at, [this, request_index] { start_request(request_index); });
 }
 
+// If the requester is stopped, the request starts once it runs again. If it is gone, the request is over.
 void SimulatedCluster::start_request(int request_index)
 {
 	SimulatedRequest &request = requests[(size_t)request_index];
@@ -93,6 +107,10 @@ void SimulatedCluster::start_request(int request_index)
 		return;
 	if (requester.power == Power::off) {
 		request_ends(request_index);
+		return;
+	}
+	if (requester.power == Power::stopped) {
+		requester.requests_on_resume.insert(request_index);
 		return;
 	}
 	request.has_started = true;
@@ -109,6 +127,12 @@ void SimulatedCluster::start_request(int request_index)
 	request.requester->start(env.queue.now, used);
 	moments.record_ask();
 	env.queue.push(env.queue.now, EventKind::requester_tick, request_index);
+}
+
+void SimulatedCluster::start_held_requests(SimulatedRequester &requester)
+{
+	for (int request_index : std::exchange(requester.requests_on_resume, {}))
+		start_request(request_index);
 }
 
 void SimulatedCluster::request_ends(int request_index)
@@ -411,6 +435,7 @@ void SimulatedCluster::power_off(int endpoint)
 		died_at[(size_t)endpoint] = env.queue.now;
 		const int shard = node.device.node ? node.device.node->current_shard() : no_shard;
 		node.power_off();
+		network.drop_unsent(endpoint);
 		env.record.write_event("run", device::Line("off").put("node", endpoint).put("shard", shard));
 		return;
 	}
@@ -418,9 +443,11 @@ void SimulatedCluster::power_off(int endpoint)
 	if (stopped.power == Power::off)
 		return;
 	stopped.power_off();
+	network.drop_unsent(endpoint);
 	env.record.write_event("run", device::Line("off").put("requester", endpoint));
 	if (stopped.current_request_index >= 0)
 		request_ends(stopped.current_request_index);
+	start_held_requests(stopped);
 }
 
 void SimulatedCluster::power_off_to_restart(int node)
@@ -494,6 +521,7 @@ void SimulatedCluster::resume(int endpoint)
 		return;
 	env.record.write_event("run", device::Line("cont").put("requester", endpoint));
 	resumed.resume(*this);
+	start_held_requests(resumed);
 }
 
 void SimulatedCluster::corrupt_node(int node)

@@ -46,10 +46,9 @@ ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, i
 		max_stored_shards = std::max(max_stored_shards, cluster.nodes[(size_t)node].storage.shards.size());
 	const Node::Counts counts = cluster.counts();
 	const NodeTotals totals = node_totals(cluster);
-	ResultLine line = { { "ok", std::format("{:d}", result.is_ok) }, { "seed", std::to_string(seed) },
-		{ "nodes", std::to_string(layout.N) }, { "shards", std::to_string(layout.S) },
-		{ "requests", std::to_string(requests) }, { "done", std::format("{:d}", result.is_done) },
-		{ "t_end", std::format("{:.3f}", result.end_s) },
+	ResultLine line = { { "seed", std::to_string(seed) }, { "nodes", std::to_string(layout.N) },
+		{ "shards", std::to_string(layout.S) }, { "requests", std::to_string(requests) },
+		{ "done", std::format("{:d}", result.is_done) }, { "t_end", std::format("{:.3f}", result.end_s) },
 		{ "first", std::format("{:.3f}", result.max_first_token_s) },
 		{ "total", std::format("{:.3f}", result.max_last_token_s) },
 		{ "pause", std::format("{:.3f}", result.max_pause_s) }, { "moves", std::to_string(result.move_count) },

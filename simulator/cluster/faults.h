@@ -33,13 +33,15 @@
 // A fault may be aimed at a moment (moments.h). Its times then count from that moment: @after-leave#2+0.3 is 0.3 s
 // after the second node left its shard; @after-replay#1+0.5-10.5 has an end. Without #, it is the first such moment;
 // without +, at once. If the moment never comes, neither does the fault. Its sets may also name nodes by the moment:
-//   self              the node that decides or moves
+//   self              the node that decides or moves; only at a moment of a node's (DecisionPoint::is_of_a_node), as
+//                     no node decides at a requester's
 //   mates, mate       the other nodes on the moment's shard; one of them, drawn
 //   holders, holder   the other nodes whose storage holds the weights of the shard needed next; one of them, drawn
 // If the moment belongs to no shard, a shard is drawn.
 //
 // The nodes start one by one within the first 0.1 s. A node that is off by then does not start until it is restarted
-// (never with kill:4@0; at 0.05 s with restart:4@0-0.05). A stopped node starts when it resumes.
+// (never with kill:4@0; at 0.05 s with restart:4@0-0.05). A stopped node starts when it resumes, and so does a request
+// whose requester is stopped when it is to start.
 #pragma once
 #include <string>
 

@@ -1,6 +1,7 @@
 // The wide-area network between the endpoints. Every endpoint has an access link and can reach every other endpoint. A
 // datagram waits for the sender's uplink, crosses in the one-way delay plus a jitter, and then waits for the receiver's
-// downlink. It is lost if one of its packets is lost.
+// downlink. It is lost if one of its packets is lost. Once it has left the uplink, it arrives whatever becomes of its
+// sender.
 // A node can send to a requester only once it knows the requester's address, which it learns from a datagram of the
 // requester's.
 // Faults are cuts between sets of endpoints. The hosts (EndpointHost) tell whether a process is there to take a
@@ -69,6 +70,8 @@ public:
 
 	void send(int from, int to, std::vector<char> &&datagram);
 	void on_event(const Event &event);  // handles the network's events
+	// The endpoint's power went off: what still waited for its uplink is lost.
+	void drop_unsent(int endpoint);
 
 	// ---- faults
 	// Returns the id of the cut. An empty second_side stands for all endpoints but the first side's.
@@ -136,15 +139,18 @@ private:
 
 	struct Flight {  // a datagram on its way
 		int sender = 0, receiver = 0;
+		uint64_t up_at = 0;  // when it is through the sender's uplink
 		std::vector<char> datagram = {};
 		uint64_t late_ns = 0, copy_delay_ns = 0;  // how late it is; how long after it a copy comes (0: none)
+		bool is_unsent = false;                   // lost with its sender's power before it was through
 	};
 	std::vector<Flight> flights_;
 	std::vector<uint32_t> free_flights_;
 	void put_in_flight(Flight &&flight, uint64_t down_at);  // down_at: when it reaches the receiver's downlink
+	Flight take_out(uint32_t id);                           // of flights_
 	void flight_down(uint32_t id);
 	void flight_in(uint32_t id);
-	void arrive(Flight &&flight);  // takes it to the receiver, unless the path has broken
+	void arrive(Flight &&flight);  // takes it to the receiver, unless the path has broken or nobody is there
 };
 
 }  // namespace simulator

@@ -44,6 +44,7 @@ struct FakeComputeState {
 		uint64_t hash = 0;        // of the step so far
 		bool is_ready = false;    // it wants the CPU
 		bool is_waiting = false;  // at an all-reduce
+		bool is_reading_rows = false;
 		bool has_begun = false;
 		// The last stage's layers are done and the head's input is given; its own head rows come next.
 		bool is_at_head_rows = false;
@@ -135,6 +136,8 @@ private:
 	void check_rows(uint32_t request, const protocol::StepJob &job, bool needs_rows);
 	void begin(FakeStep &step);  // checks where its KV cache is, and sets the hash it starts from
 	void wait_for_handoff(FakeStep &step);
+	// Something the step waited for has come. It wants the CPU once it has its table rows and the all-reduce's sum.
+	void make_ready_if_complete(FakeStep &step);
 	void go_on(FakeStep &step);  // a stretch of it is done: what comes next
 	void give_head_input(FakeStep &step);
 	void give_output(FakeStep &step);

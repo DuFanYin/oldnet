@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <memory>
+#include <set>
 #include <utility>
 
 using namespace protocol;
@@ -88,7 +89,6 @@ void SimulatedNode::start()
 void SimulatedNode::power_off()
 {
 	device.power = Power::off;
-	device.drop_storage_requests();
 	device.life++;
 	drop_process_state();
 }
@@ -123,9 +123,13 @@ void SimulatedNode::wipe()
 
 protocol::StorageDiff SimulatedNode::storage_diff_at_load() const
 {
-	StorageDiff storage_diff = storage.storage_diff(env_.layout, device.id);
-	storage_diff.missing_tables = !compute.are_tables_loaded;
-	return storage_diff;
+	const int stage = env_.layout.stage(compute.shard);
+	std::set<int> tables = storage.tables;
+	if (compute.are_tables_loaded)
+		tables.insert(stage);
+	else
+		tables.erase(stage);
+	return env_.layout.make_storage_diff(device.id, storage.shards, tables);
 }
 
 void SimulatedNode::receive(int from, std::vector<char> &&datagram)

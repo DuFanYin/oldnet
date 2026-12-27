@@ -42,11 +42,13 @@ struct RunRecord {
 	// Whether anyone reads the events. A caller with many events asks first and builds none if nobody does.
 	bool is_read() const { return verbose || events_file; }
 	// Writes an event at the current time. who: "node 3", "requester 20", or "run" for the simulation itself.
-	void write_event(std::string_view who, const device::Line &line)
+	void write_event(std::string_view who, const device::Line &line) { write_event_at(queue_.now, who, line); }
+	// Writes an event of an earlier time, for what is known only later.
+	void write_event_at(uint64_t at, std::string_view who, const device::Line &line)
 	{
 		if (!is_read())
 			return;
-		const std::string text = device::line_at(queue_.now / 1e9, who, line);
+		const std::string text = device::line_at(at / 1e9, who, line);
 		if (events_file) {
 			std::println(events_file, "{}", text);
 			written_event_count++;

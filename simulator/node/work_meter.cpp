@@ -13,8 +13,7 @@ void WorkMeter::count_to()
 }
 
 WorkMeter::ProtocolSection::ProtocolSection(WorkMeter &meter, Input kind)
-	: meter_(meter),
-	  kind_(kind)
+	: meter_(meter)
 {
 	if (!meter_.env_.counters || meter_.protocol_depth_++ > 0)
 		return;

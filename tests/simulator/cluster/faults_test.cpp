@@ -186,6 +186,26 @@ TEST(faults_fall_right_after_the_moment_they_are_aimed_at)
 	}
 }
 
+// As a fault falls, the cluster tells whom it names and whom of these it strikes. Shard 4 has nodes 4 and 13, and
+// endpoint 22 is the requester.
+TEST(faults_tell_whom_they_name_and_whom_they_strike)
+{
+	Run run({ "--fault", "kill:4@2", "--fault", "kill:s4,r0@3", "--fault", "kill:~22/feasible@4", "--fault",
+		"stop:s4@5-6" });
+	std::vector<FallenFault> fallen;
+	run.sim->on_fault = [&](const FallenFault &fault) { fallen.push_back(fault); };
+	run.until(7);
+	CHECK(fallen.size() == 4);
+	CHECK(fallen[0].spec == "kill:4@2");
+	CHECK(fallen[0].str() == "fault kill:4@2: strikes 4", fallen[0].str());
+	CHECK(fallen[1].named == (std::set<int>{ 13, 22 }), fallen[1].str());
+	CHECK(fallen[1].struck == fallen[1].named, fallen[1].str());
+	// The 20 nodes left are all tried, and the fewest that can compute are spared.
+	CHECK(fallen[2].named.size() == 20, fallen[2].str());
+	CHECK(fallen[2].struck.size() == 11, fallen[2].str());
+	CHECK(fallen[3].str() == "fault stop:s4@5-6: names nobody", fallen[3].str());
+}
+
 // mates: the other nodes on the shard that was left. holder: one of the nodes that store the shard moved to.
 TEST(faults_aimed_at_a_leave_strike_its_shard_peers_or_a_holder)
 {
@@ -369,8 +389,12 @@ TEST(faults_refuse_a_spec_with_any_invalid_part)
 		"kill:3,x@10",
 		"kill:,3@10",
 		"kill:3/possible@10",
-		// a name that needs a moment, without a moment; no such name
+		// a name that needs a moment, without a moment; the node that decides, where none does; no such name
 		"kill:self@10",
+		"kill:self@after-token#3",
+		"stop:self@before-begin+1-2",
+		"kill:3,self@before-done",
+		"cut:3|self@after-done+1-2",
 		"kill:selves@after-leave",
 		// no such moment, or one that has no `before`; a count that is not valid
 		"kill:3@before-leave",

@@ -210,7 +210,7 @@ void Network::send(int from, int to, std::vector<char> &&datagram)
 	Rng &random = stream(rng_net_, network_stream, from);
 	uint64_t &last_down_at = last_down_at_by_path_[(uint64_t)(uint32_t)from << 32 | (uint32_t)to];
 	last_down_at = std::max(up_at + (uint64_t)(config.delay_ms * 1e6) + draw_jitter(random), last_down_at);
-	Flight flight{ .sender = from, .receiver = to };
+	Flight flight{ .sender = from, .receiver = to, .up_at = up_at };
 	if (config.duplicate_rate > 0 && random.uniform() < config.duplicate_rate) {
 		flight.copy_delay_ns = 1 + (uint64_t)(unloaded_latency_ns(datagram.size()) * random.uniform());
 		duplicated_count++;
@@ -234,9 +234,29 @@ void Network::put_in_flight(Flight &&flight, uint64_t down_at)
 	events_.push(down_at, EventKind::datagram_at_link_down, (int32_t)id);
 }
 
+void Network::drop_unsent(int endpoint)
+{
+	for (Flight &flight : flights_)
+		if (flight.sender == endpoint && flight.up_at > events_.now)
+			flight.is_unsent = true;
+	uint64_t &free_at = up_free_at_[(size_t)endpoint];
+	free_at = std::min(free_at, events_.now);
+}
+
+Network::Flight Network::take_out(uint32_t id)
+{
+	free_flights_.push_back(id);
+	return std::exchange(flights_[id], {});
+}
+
 void Network::flight_down(uint32_t id)
 {
 	const Flight &flight = flights_[id];
+	if (flight.is_unsent) {
+		take_out(id);
+		dropped_count++;
+		return;
+	}
 	const uint64_t through_at = take_link_down(flight.receiver, flight.datagram.size());
 	if (flight.copy_delay_ns)
 		events_.call_at(through_at + flight.copy_delay_ns,
@@ -244,27 +264,18 @@ void Network::flight_down(uint32_t id)
 	events_.push(through_at + flight.late_ns, EventKind::datagram_delivered, (int32_t)id);
 }
 
-void Network::flight_in(uint32_t id)
-{
-	Flight flight = std::exchange(flights_[id], {});
-	free_flights_.push_back(id);
-	arrive(std::move(flight));
-}
+void Network::flight_in(uint32_t id) { arrive(take_out(id)); }
 
 void Network::arrive(Flight &&flight)
 {
 	const int from = flight.sender, to = flight.receiver;
-	// The path may have broken while the datagram was in flight.
-	if (!can_reach(from, to)) {
+	// The path may have broken while the datagram was in flight. What became of the sender does not matter.
+	if (!is_path_open(from, to, Counted::every_cut) || !hosts_.is_powered(to) || !hosts_.has_started(to)) {
 		dropped_count++;
 		return;
 	}
 	if (is_node(to) && !is_node(from))
 		hosts_.record_address(to, from);
-	if (!hosts_.is_powered(to) || !hosts_.has_started(to)) {
-		dropped_count++;
-		return;
-	}
 	hosts_.deliver(to, from, std::move(flight.datagram));
 }
 

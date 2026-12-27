@@ -180,6 +180,40 @@ TEST(simulated_cluster_requester_stopped_briefly_goes_on_with_its_request)
 	CHECK(sim->moments.count_of(Decision::begin) == 1);
 }
 
+// A requester that is stopped when its request is to start asks once it runs again, and its times count from then.
+TEST(simulated_cluster_requester_stopped_before_its_request_starts_it_later)
+{
+	const std::unique_ptr<SimulatedCluster> sim = build(asked("stop:r0@0.5-10", false), 1);
+	const Requester &requester = *sim->requester_of(1);
+	sim->run_until(s_to_ns(9.9));
+	CHECK(!requester.has_started());
+	CHECK(sim->moments.count_of(Decision::begin) == 0);
+	for (const SimulatedNode &node : sim->nodes)
+		CHECK(!node.device.knows_requester(22), node.device.name());
+	sim->run_until(s_to_ns(80), [&] { return requester.has_all_tokens(); });
+	CHECK(requester.has_all_tokens());
+	CHECK(requester.started_at() == s_to_ns(10));
+}
+
+// The first requester is stopped before its request starts, and killed while it is. The request never starts, and the
+// second one starts all the same: `stagger` after the first is over, or at its own time.
+TEST(simulated_cluster_starts_the_next_request_after_one_that_never_started)
+{
+	for (const bool is_at_a_fixed_time : { true, false }) {
+		SimulateOptions options = asked("stop:r0@0.5-20", true);
+		options.faults.push_back("kill:r0@7");
+		if (!is_at_a_fixed_time)
+			options.every = -1;
+		const std::unique_ptr<SimulatedCluster> sim = build(options, 1);
+		sim->run_until(s_to_ns(80), [&] { return sim->requester_of(2)->has_all_tokens(); });
+		CHECK(!sim->requester_of(1)->has_started());
+		CHECK(sim->requester_of(2)->has_all_tokens());
+		const double starts_s = is_at_a_fixed_time ? 6 : 7 + options.stagger;
+		CHECK(sim->requester_of(2)->started_at() == s_to_ns(starts_s),
+			std::format("{} ns", sim->requester_of(2)->started_at()));
+	}
+}
+
 // A requester is cut off together with 8 of the 22 nodes, but it counts on 9 to write its request:
 // min(required_writers, S). The 8 write it, and it is not accepted for that. Once the cut heals enough nodes have
 // written it, and it is done.
@@ -249,6 +283,22 @@ TEST(simulated_cluster_requester_gives_up_the_first_request_for_the_second)
 	CHECK(second.has_started());
 	CHECK(sim->requester(22).current_request_index == 1);
 	CHECK(first.tokens().tokens.size() <= had + 1);
+}
+
+// A requester is killed 10 ms after its first words left, while they are on their way. They arrive: a node that takes
+// them knows its address from then on.
+TEST(simulated_cluster_hears_the_last_words_of_a_requester_that_is_gone)
+{
+	const std::unique_ptr<SimulatedCluster> sim = build(asked("kill:r0@1.01", false), 1);
+	const auto count_that_know_it = [&] {
+		return std::ranges::count_if(
+			sim->nodes, [](const SimulatedNode &node) { return node.device.knows_requester(22); });
+	};
+	sim->run_until(s_to_ns(1.015));
+	CHECK(!sim->is_powered(22));
+	CHECK(count_that_know_it() == 0);
+	sim->run_until(s_to_ns(1.05));
+	CHECK(count_that_know_it() > 0);
 }
 
 // A requester goes away for good in the middle of its request. The nodes compute that request to its last token, keep

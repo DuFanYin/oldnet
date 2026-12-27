@@ -72,12 +72,14 @@ struct SimulateOptions {
 	bool hard = false;     // more loss and jitter, and two slow nodes
 	bool longer = false;   // more tokens and more faults
 	bool prefill = false;  // a prompt of 256 tokens
-	// The same prompt in chunks of 64 tokens, whose values have many pieces. Half the seeds lose datagrams.
+	// The same prompt in chunks of 64 tokens, whose values have many pieces. Half the seeds lose datagrams (with
+	// `hard`, all of them).
 	bool chunks = false;
 
 	// ---- what is printed of the run
 	bool verbose = false;
-	// --moments: with --verbose, the moments that a fault can be aimed at (cluster/moments.h).
+	// --moments: with --verbose, the moments that a fault can be aimed at (cluster/moments.h), and whom each fault
+	// strikes.
 	bool moments = false;
 	bool account = false;  // --account: where the time of each step goes (account.h)
 	// --account-node N FROM TO: with --account, node N's datagrams between second FROM and second TO. Asks get a

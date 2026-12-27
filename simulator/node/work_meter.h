@@ -50,7 +50,6 @@ struct WorkMeter {
 
 	private:
 		WorkMeter &meter_;
-		Input kind_;
 	};
 	class OutsideSection {
 	public:

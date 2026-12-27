@@ -121,8 +121,7 @@ static Settings accepted_settings(const SimulateOptions &options, const Layout &
 // All compute stretches of a step with this many tokens on a stage. slower: the device against the nominal one.
 static double compute_s(const ModelOnLayout &model, int stage, int tokens, const device::Slower &slower = {})
 {
-	const int stretches = model.stage_allreduce_count(stage) + (model.hands_off(stage) ? 1 : 0) + 1;
-	return model.compute_stretch_ns(stage, tokens, slower) * stretches / 1e9;
+	return model.compute_stretch_ns(stage, tokens, slower) * model.compute_stretch_count(stage) / 1e9;
 }
 
 // The same step with its waits, if its compute takes this long (planning/budget.h).

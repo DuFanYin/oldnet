@@ -1,6 +1,6 @@
 // Tests of a run's events (simulator/base/record.h, --events). The file says what the run is, everything that happened,
-// once each, and the result. A node did as many steps as its compute side computed and as it began, except those that a
-// fault cut short.
+// once each, and the result with the verdict of every check. A node did as many steps as its compute side computed and
+// as it began, except those that a fault cut short.
 #include <algorithm>
 #include <filesystem>
 #include <format>
@@ -193,6 +193,21 @@ TEST(events_match_the_counts_when_nothing_happens)
 	// Each of the 22 nodes does 22 steps: 3 for the prompt, then 19 for the other tokens of the 20.
 	CHECK(steps + unfinished_steps == 22 * 22 && unfinished_steps < 9,
 		std::format("{} steps gone through, {} cut short at the end", steps, unfinished_steps));
+}
+
+// Nodes 5 and 6 are cut from all others for good, but not from each other. The others finish the request, and these two
+// never learn that it ended. That is found only after the run, while it runs on. The result says so all the same, at
+// the time when the request was done.
+TEST(events_end_with_the_verdict_of_the_checks_made_after_the_run)
+{
+	const Ran ran({ "--fault", "cut:5,6|0-4,7-21,r0@after-token#2" });
+	CHECK(ran.result.is_done);
+	CHECK(!ran.result.is_ok);
+	CHECK(!ran.result.problems.empty());
+	CHECK(ran.result.problems[0] == "node 5 does not know that request 1 ended", ran.result.problems[0]);
+	CHECK(ran.lines.back().starts_with(std::format("{:10.3f} run: end ok=\"0\" ", ran.result.end_s)),
+		ran.lines.back());
+	CHECK(ran.count("end", "run") == 1);
 }
 
 }  // namespace simulator

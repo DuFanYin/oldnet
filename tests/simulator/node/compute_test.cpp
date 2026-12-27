@@ -325,6 +325,36 @@ TEST(compute_takes_the_time_the_profile_gives_a_step)
 	CHECK(more > 190 && more < 230);
 }
 
+// A stage after the first reads the tables, as on a layout with few layers a stage. A step there needs its table rows
+// and the sum of the handoff before it computes, whichever comes last. If it began with one of them alone, its KV cache
+// would not be the reference's. Both stages read tables here, and node 2 has lost those of its own stage: its report
+// says so, and it takes the rows of another node.
+TEST(compute_begins_a_step_with_both_its_table_rows_and_the_handoff)
+{
+	SimulateOptions options;
+	options.G = 2, options.P = 2, options.replication = 2, options.extra_nodes = 0, options.shards_per_node = 4;
+	Layout layout = layout_of(options);
+	layout.table_stages = { 0, 1 };
+	for (const double storage_mbs : { 100.0, 0.5 }) {
+		device::DeviceSpec device = options.device;
+		device.storage.mbs = storage_mbs;
+		SimulatedCluster cluster(
+			layout, run_settings(options), device::Devices(device), options.network, options.config, 1);
+		SimulatedNode &without_tables = cluster.nodes[2];
+		without_tables.storage.tables.erase(1);
+		cluster.add_request({ .prompt = { 3, 1, 4, 1, 5 }, .n_gen = 6, .start_s = 1 });
+		cluster.run_until(s_to_ns(1));
+		CHECK(without_tables.storage_diff_at_load().missing_tables == layout.table_bit(2, 1));
+		CHECK(cluster.nodes[3].storage_diff_at_load().missing_tables == 0);
+
+		cluster.run_until(s_to_ns(60), [&] { return cluster.requester_of(1)->has_all_tokens(); });
+		CHECK(cluster.requester_of(1)->tokens().tokens == cluster.env.references.at(1).tokens);
+		CHECK(cluster.env.record.failures.empty(), cluster.env.record.failures[0]);
+		CHECK(without_tables.compute.counts.remote_row_count > 0);
+		CHECK(cluster.nodes[3].compute.counts.remote_row_count == 0);
+	}
+}
+
 // A stage gives its output as soon as it is made and computes its partial sum of the handoff after that. The next stage
 // has the output in the meantime, so a token comes sooner, by at most the time that computing took. With one shard a
 // stage there is no handoff, and nothing changes.

@@ -60,13 +60,13 @@ void FakeCompute::compute_step(StepJob &&job)
 		check_rows(request, step.job, needs_rows);
 		if (reads_rows)
 			rows_ns = rows_read_ns(step.job.token_count);
-		if (rows_ns)
-			step.is_ready = false;
+		step.is_reading_rows = rows_ns > 0;
 		// If its storage has obtained the tables since, the rows were read from there and not by another node.
 		if (needs_rows && !storage_.tables.count(stage))
 			counts.remote_row_count++;
 		if (env_.model.has_handoff(stage))
 			wait_for_handoff(step);
+		step.is_ready = !step.is_reading_rows && !step.is_waiting;
 	}
 	const uint64_t step_number = step.number;
 	steps[run_number] = std::move(step);
@@ -74,8 +74,8 @@ void FakeCompute::compute_step(StepJob &&job)
 		device_.request_storage(
 			StorageTier::step, [rows_ns] { return rows_ns; }, [this, run_number, step_number] {
 			if (FakeStep *reading = find_step(run_number, step_number)) {
-				reading->is_ready = true;
-				schedule();
+				reading->is_reading_rows = false;
+				make_ready_if_complete(*reading);
 			}
 		});
 	schedule();
@@ -385,13 +385,20 @@ void FakeCompute::begin(FakeStep &step)
 void FakeCompute::wait_for_handoff(FakeStep &step)
 {
 	begin(step);
-	step.is_ready = false;
 	step.is_waiting = true;
 	step.allreduce = handoff_allreduce;
 	step.own_bytes = 0;
 	device_.answer_later([this, ticket = ticket_of(step.job)](Node &node) {
 		node.input(device_.local_time(), ComputeAnswer::partial_sum(ticket, handoff_allreduce, {}));
 	});
+}
+
+void FakeCompute::make_ready_if_complete(FakeStep &step)
+{
+	if (step.is_reading_rows || step.is_waiting)
+		return;
+	step.is_ready = true;
+	schedule();
 }
 
 void FakeCompute::go_on(FakeStep &step)
@@ -646,8 +653,7 @@ void FakeCompute::sum_in(FakeStep &waiting, const std::vector<char> &sum)
 	// The handoff's sum too: it goes in before the step's first stretch.
 	if (waiting.allreduce != head_allreduce) {
 		waiting.hash = mix64(waiting.hash, digest_of_sum(sum, waiting.own_bytes, env_.layout.P));
-		waiting.is_ready = true;
-		schedule();
+		make_ready_if_complete(waiting);
 		return;
 	}
 	memcpy(&waiting.token, sum.data(), 4);

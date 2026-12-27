@@ -54,6 +54,15 @@ protected:
 	~ClusterWatcher() = default;
 };
 
+// A fault as it falls (faults.h): whom its first side names then, and whom of these it strikes. NODES/feasible spares
+// some.
+struct FallenFault {
+	std::string spec;
+	std::set<int> named;
+	std::set<int> struck;
+	std::string str() const;
+};
+
 struct SimulatedCluster final : EndpointHost {
 	struct SimulatedRequesterNetwork : protocol::NodeNetwork {  // a requester's way out to the network
 		SimulatedCluster &cluster;
@@ -82,6 +91,7 @@ struct SimulatedCluster final : EndpointHost {
 		int current_request_index = -1;           // the request it asks (-1: none yet)
 		Power power = Power::up;                  // off: it is gone for good
 		std::deque<HeldDatagram> held_datagrams;  // arrived while it was stopped
+		std::set<int> requests_on_resume;         // were to start while it was stopped (their indexes)
 		int endpoint = protocol::no_node;
 		void power_off()
 		{
@@ -189,10 +199,11 @@ struct SimulatedCluster final : EndpointHost {
 	SimulationEnvironment env;
 	Network network;
 	Rng rng_start, rng_fault;
-	std::vector<SimulatedNode> nodes;            // all made in the constructor and never moved
-	std::vector<SimulatedRequester> requesters;  // requester i is endpoint N + i
-	std::vector<SimulatedRequest> requests;      // request k is requests[k - 1]
-	Moments moments;                             // the faults that wait for a moment are kept here
+	std::vector<SimulatedNode> nodes;                   // all made in the constructor and never moved
+	std::vector<SimulatedRequester> requesters;         // requester i is endpoint N + i
+	std::vector<SimulatedRequest> requests;             // request k is requests[k - 1]
+	Moments moments;                                    // the faults that wait for a moment are kept here
+	std::function<void(const FallenFault &)> on_fault;  // called as each fault falls, if set
 	ClusterWatcher *watcher = nullptr;
 
 	// ---- counters
@@ -215,6 +226,7 @@ private:
 	int add_requester();  // returns its index
 	// request_index: an index into `requests`, from 0. It is not the request number, which counts from 1.
 	void start_request(int request_index);
+	void start_held_requests(SimulatedRequester &requester);  // it is no longer stopped
 	void request_ends(int request_index);  // it is done, or its requester is gone: schedules the next one
 	void on_requester_tick(int request_index);
 	void requester_takes(int endpoint, int from, std::vector<char> &&datagram);

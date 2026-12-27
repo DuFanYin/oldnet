@@ -30,11 +30,6 @@ struct FakeStorage : protocol::NodeStorage {
 		return (range.kind == protocol::ValueKind::weights ? shards : tables).contains(range.stage_or_shard);
 	}
 	StoredObjects written_objects() const;  // what is left of them if the process goes now
-	// The storage report of node `id`: where this storage differs from the layout.
-	protocol::StorageDiff storage_diff(const protocol::Layout &layout, int id) const
-	{
-		return layout.make_storage_diff(id, shards, tables);
-	}
 	// The values of the requests' logs, by name. logs: written. unwritten_logs: being written, each with its
 	// request to the storage. dropping_logs: dropped by the process, to be deleted in the storage's turn. The bytes
 	// are shared with the node while it holds them, and with the other storages (SharedLogValues).

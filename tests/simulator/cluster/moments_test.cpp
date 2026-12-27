@@ -1,5 +1,7 @@
 // Tests of the moments that a fault can be aimed at (simulator/cluster/moments.h): they are the decisions that the
 // nodes count, each with the node that made it.
+#include <format>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -49,6 +51,23 @@ TEST(moments_see_one_request_put_off_when_two_halves_meet)
 	CHECK(put_off.size() == 1);
 	CHECK(put_off[0].moment.node % 2 == 1);
 	CHECK(put_off[0].at > s_to_ns(10));
+}
+
+// The moments that come at a node name it, and those that come at a requester name none.
+TEST(moments_name_a_node_only_where_a_node_decides)
+{
+	std::set<DecisionPoint> of_a_node, of_a_requester;
+	for (const std::vector<std::string> *args : { &shard_lost, &two_halves }) {
+		Run run(*args);
+		run.until(80);
+		for (const Seen &seen : run.seen) {
+			const DecisionPoint point{ .decision = seen.moment.decision, .is_made = seen.moment.is_made };
+			CHECK(point.is_of_a_node() == (seen.moment.node != no_node), seen.moment.str());
+			(point.is_of_a_node() ? of_a_node : of_a_requester).insert(point);
+		}
+	}
+	CHECK(of_a_node.size() == 4, std::format("{}", of_a_node.size()));
+	CHECK(of_a_requester.size() == 4, std::format("{}", of_a_requester.size()));
 }
 
 // Every decision has an `after`; two of them also have a `before`. No other name is valid.

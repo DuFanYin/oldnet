@@ -154,11 +154,12 @@ static std::vector<Scenario> scenarios()
 			"no move; node 4 stays on shard 4", { .move_count = 0 } },
 		// Two stages of one shard: nodes 0 and 2 are on shard 0, nodes 1 and 3 on shard 1. A step of stage 0
 		// takes only tokens, which are kept for as long as the request. Node 2 starts again without a KV cache
-		// and computes from the first step. Node 0 is killed 3 s later, when the request is at about step 88
-		// and node 2 at about step 11. Nobody else is on shard 0, so stage 1 waits until node 2 has computed
-		// the steps between. It computes some ten steps a second, so the request pauses for some 8 s. (That is
-		// faster than the request goes on. A kill at 100 s finds node 2 level again, and the pause is 0.6 s.)
-		// With --set kept_asks=0 the request is slower and has fewer steps by then, so the pause is some 5 s.
+		// and computes from the first step. Node 0 is killed 3 s later, when the request is at about step 42
+		// and node 2 at about step 4. Nobody else is on shard 0, so stage 1 waits until node 2 has computed
+		// the steps between. It computes not quite four steps a second, so the request pauses for some 11 s.
+		// (That is faster than the request goes on. A kill at 100 s finds node 2 level again, and the pause is
+		// 0.8 s.) With --set kept_asks=0 the request is slower and has fewer steps by then, so the pause is
+		// some 9 s.
 		{ "b7 one shard a stage: a node of stage 0, left behind, is all its shard keeps",
 			{ "--stages", "2", "--shards-per-stage", "1", "--replication", "2", "--extra-nodes", "0",
 				"--shards-per-node", "1", "--n-gen", "200", "--fault", "restart:2@24-25", "--fault",
@@ -664,7 +665,7 @@ static bool run_broken_scenario(
 int suite(const SimulateOptions &base)
 {
 	for (const char *option : { "stages", "shards-per-stage", "replication", "extra-nodes", "shards-per-node",
-		     "n-gen", "seconds", "fault", "requests", "stagger", "prompt", "random" })
+		     "n-gen", "seconds", "fault", "requests", "start", "stagger", "every", "prompt", "random" })
 		if (base.given.contains(option)) {
 			std::println(stderr, "--suite sets --{} itself, scenario by scenario", option);
 			return 2;

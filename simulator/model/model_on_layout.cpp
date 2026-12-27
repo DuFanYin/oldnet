@@ -14,7 +14,8 @@ ModelOnLayout::ModelOnLayout(const Layout &layout, const Settings &settings, con
 	  fake_model(model)
 {
 	for (const size_t stages :
-		{ fake_model.stage_allreduces.size(), fake_model.stage_ms.size(), fake_model.stage_tail_ms.size() })
+		{ fake_model.stage_allreduces.size(), fake_model.stage_ms.size(), fake_model.stage_ops_ms.size(),
+			fake_model.stage_token_ms.size(), fake_model.stage_tail_ms.size() })
 		if (stages != 0 && (int)stages != layout.G)
 			throw std::invalid_argument(std::format(
 				"the model's profile is of {} stages, the layout has {}", stages, layout.G));
@@ -52,15 +53,9 @@ int ModelOnLayout::allreduce_count(int shard, bool is_final) const
 	return stage_allreduce_count(layout.stage(shard)) + (has_head_allreduce ? 1 : 0);
 }
 
-// A step is a stretch of compute before each of its all-reduces, the handoff's included, and one more at the end. All
-// stretches of a step are equally long. If the model gives no all-reduces by stage, a step has allreduce_count + 1
-// stretches on every layout.
 double ModelOnLayout::compute_stretch_ns(int stage, int token_count, const device::Slower &slower) const
 {
-	const int count = fake_model.stage_allreduces.empty()
-		? fake_model.allreduce_count
-		: stage_allreduce_count(stage) + (hands_off(stage) ? 1 : 0);
-	return fake_model.step_duration_ms(stage, token_count, slower) * 1e6 / (count + 1);
+	return fake_model.step_duration_ms(stage, token_count, slower) * 1e6 / compute_stretch_count(stage);
 }
 
 double ModelOnLayout::after_handoff_ns(int stage, int token_count, const device::Slower &slower) const

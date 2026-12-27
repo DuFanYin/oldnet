@@ -71,8 +71,9 @@ struct NodeTotals {
 };
 NodeTotals node_totals(const SimulatedCluster &cluster);
 
-// A run's counts by name, in the order they are printed.
+// A run's verdict (ok) and then its counts, by name, in the order they are printed.
 using ResultLine = std::vector<std::pair<std::string, std::string>>;
+// All but the verdict, which comes only once every check is done.
 ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, int requests, uint64_t seed);
 // Prints where the run waits if it did not finish, its problems, and its result line (simulation-result: name=value
 // ...).
