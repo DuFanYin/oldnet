@@ -136,11 +136,11 @@ public:
 	// model's shape (ModelShape::Stage::allreduces), and the head's.
 	Recipe recipe(const RequestId &request, const RequestSteps &steps, int32_t q, int32_t node, const OffLayout &storage, int32_t i) const;
 	MadeOn made_on(const Name &n) const;
-	// Whether n is made on demand, whatever step its maker is at: table rows, what a storage holds (a shard's
-	// weights, a stage's tables), and the head's part of a shard of a stage before the last.
+	// Whether n is made on demand, whatever step its maker is at: table rows, and the head's part of a shard of a
+	// stage before the last. (What a storage holds, a shard's weights and a stage's tables, no node makes: holds.)
 	bool made_when_asked(const Name &n) const
 	{
-		return n.kind == Kind::rows || in_storage(n) || (n.kind == Kind::part && n.round == head_round && layout.stage(n.at) != LAST());
+		return n.kind == Kind::rows || (n.kind == Kind::part && n.round == head_round && layout.stage(n.at) != LAST());
 	}
 	// Whether a and b are made at the same point of a step by the nodes of one stage: parts (or their slices) of
 	// one all-reduce; a part of the handoff and the stage's output; slices of one sum. Also any two head parts of
@@ -216,24 +216,27 @@ public:
 	// any node of the stage that holds it gives.
 	int32_t made_for(const Name &n, int32_t shard) const;
 
-	// Whether a node holds n, by its record r and by what it reports of itself (s). It holds what the log of the
-	// stage it is on records through r.log_to (logged): its shard's parts of the handoff through log_to.parts, the
-	// rest through log_to.shared; and every slice of those (cut from the whole when asked for). Table rows are
+	// Whether node `node` holds n, by its record r and by what it reports of itself (s). It holds what the log of
+	// the stage it is on records through r.log_to (logged): its shard's parts of the handoff through log_to.parts,
+	// the rest through log_to.shared; and every slice of those (cut from the whole when asked for). Table rows are
 	// excepted: their storers read them when asked. It holds the request by r.prompt and the tokens below r.tokens.
+	// And it holds every range of the weights and the tables in its storage, by its storage report: the layout's,
+	// unless it says other (a shard it holds besides; one of the layout's it lacks). That is a fact it says of
+	// itself, as its log is: a range is asked of it as of any node that holds a value, and read when asked for.
 	//
 	// A step the node computed is in that log, and both numbers of log_to are past it, because its KV cache was
 	// built from the first step on. The answer never says more than the node holds. It says less where the node
 	// holds a value its record does not show: one of the step it is computing (whoever takes it asked before it was
 	// made); a part it took from another node; the logs of the stages it left, whose shards its roster entry names
 	// (it is asked for those in its turn: asked_of_stage).
-	bool holds(const Self &s, const LaneRecord &r, const Name &n) const;
+	bool holds(int32_t node, const Self &s, const LaneRecord &r, const Name &n) const;
 	// The stage whose log a node's record speaks of: that of the shard it reports being on, whatever else it
 	// reports of itself (-1: it is on none). Every reader of LaneRecord::log_to must take it as this stage's.
 	int logs_stage(const Self &s) const { return s.shard >= 0 && s.shard < layout.S ? layout.stage(s.shard) : -1; }
 	// Whether node `from` makes n, by its record. Either it can compute (can_progress) and n is of a step after the
 	// one it works from, made on the stage or shard it is on (a slice of a sum: on the shard of that rank). Or it
-	// makes n on demand: the head's part of its own shard, table rows, a range of the weights or tables its storage
-	// holds. A node that neither holds nor makes n has nothing of it to give as things stand.
+	// makes n on demand: the head's part of its own shard, and table rows, of the tables its storage holds. A node
+	// that neither holds nor makes n has nothing of it to give as things stand.
 	bool makes(int32_t from, const Self &s, const LaneRecord &r, const Name &n) const;
 	// ... and makes it soon: on demand, or n is of a step at most steps_asked_ahead past the one it works from.
 	// Those are the steps whose inputs the node that takes n asks for ahead, so in a pipeline that flows, what is

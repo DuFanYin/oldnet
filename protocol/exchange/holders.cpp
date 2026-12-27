@@ -85,17 +85,19 @@ Candidates Holders::candidates(const Want &w) const
 }
 
 // As Placement::nodes_of_stage lists them: its shard's rank, then its place on the shard (by its own tables: at its home,
-// wherever it is; of another stage's shard, past them all); off a shard, its id. The askers whose counterpart does not
-// give are spread by it over the nodes that do. By their ids they would not be: a shard's nodes' ids are alike modulo
-// the shards.
+// wherever it is; come from another stage, where the list of the shard it is on would have it, among that shard's guests);
+// off a shard, its id. The askers whose counterpart does not give are spread by it over the nodes that do, and so are
+// those that ask the same nodes for the same (a stage's tables, a shard's weights). By their ids they would not be: a
+// shard's nodes' ids are alike modulo the shards.
 uint32_t Holders::place() const
 {
 	const Layout &l = env_.layout;
-	if (res_.shard() < 0)
+	const int32_t shard = res_.shard();
+	if (shard < 0)
 		return (uint32_t)env_.id;
-	const int g = l.stage(res_.shard());
-	const int32_t home = l.home(env_.id);
-	return l.stage(home) == g ? placement_.listed_before(g, home) + (uint32_t)(env_.id / l.S) : placement_.listed_before(g, (g + 1) * l.P);
+	const int g = l.stage(shard);
+	const int32_t q = l.stage(l.home(env_.id)) == g ? l.home(env_.id) : shard;
+	return placement_.listed_before(g, q) + placement_.listed_at(q, env_.id);
 }
 
 uint32_t Holders::turn(const Want &w) const { return place() + (w.peer || in_storage(w.name) ? (uint32_t)w.name.step : 0); }

@@ -46,6 +46,10 @@ public:
 	// How many entries of nodes_of_stage(g) precede shard q's list (q one past the stage's last shard: all of
 	// them).
 	uint32_t listed_before(int g, int32_t q) const;
+	// Where shard q's list has x, or would have it: a node whose home it is, among those; any other, among its guests
+	// by what each said, past them. (A node's own tables have it at its home wherever it is: so it finds its place
+	// among the guests of the shard it came to, and each of them a place of its own.)
+	uint32_t listed_at(int32_t q, int32_t x) const;
 
 	// Counterpart: the node that `asker`, on `shard`, asks first for value n, among the nodes that make it alike.
 	// Both shards' present nodes (on the shard by what each said, and not gone) are taken in list order; the asker

@@ -258,6 +258,16 @@ uint32_t Placement::listed_before(int g, int32_t q) const
 	return (uint32_t)(shards * (layout.N / layout.S) + std::clamp(more - from, 0, shards) + (std::lower_bound(guests.begin(), guests.end(), q) - guests.begin()));
 }
 
+uint32_t Placement::listed_at(int32_t q, int32_t x) const
+{
+	if (layout.home(x) == q)
+		return (uint32_t)(x / layout.S);
+	const std::vector<int32_t> &on = on_[(size_t)q];
+	const auto guests = std::partition_point(on.begin(), on.end(), [&](int32_t a) { return layout.home(a) == q; });
+	const int32_t homes = (layout.N - q + layout.S - 1) / layout.S;
+	return (uint32_t)homes + (uint32_t)(place_on(on, q, x) - guests);
+}
+
 std::vector<int32_t>::const_iterator Placement::place_on(const std::vector<int32_t> &of, int32_t q, int32_t x) const
 {
 	return std::lower_bound(of.begin(), of.end(), x, [&](int32_t a, int32_t b) { return std::pair(layout.home(a) != q, a) < std::pair(layout.home(b) != q, b); });

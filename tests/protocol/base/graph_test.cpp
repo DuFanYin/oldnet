@@ -177,7 +177,7 @@ TEST(graph_made_together)
 	// one shard a stage: no handoff, so what a stage hands on is made with nothing
 	const Layout chain = block_layout(2, 1, 5, 1);
 	CHECK(!Graph(chain, terms_on(chain)).made_together(handed_name(r1, 0, 3), handed_name(r1, 0, 3)));
-	CHECK(g.made_when_asked(rows_name(r1, 0, 1)) && g.made_when_asked(weights_name(1, 0)) && g.made_when_asked(part_name(r1, 3, head_round, 2)));
+	CHECK(g.made_when_asked(rows_name(r1, 0, 1)) && !g.made_when_asked(weights_name(1, 0)) && g.made_when_asked(part_name(r1, 3, head_round, 2)));
 	CHECK(!g.made_when_asked(part_name(r1, 7, head_round, 2)) && !g.made_when_asked(part_name(r1, 3, 0, 2)) && !g.made_when_asked(handed_name(r1, 0, 2)));
 }
 
@@ -229,18 +229,18 @@ TEST(graph_holds)
 {
 	const Graph g(layout, terms_on(layout));
 	const Says r = on(1, 4, 5);	// shard 1, at step 5
-	CHECK(!g.holds(r.self, r.lane, part_name(r1, 1, 3, 5)) && !g.holds(r.self, r.lane, sum_name(r1, 0, 2, 5)) && !g.holds(r.self, r.lane, handed_name(r1, 0, 5)));
-	CHECK(!g.holds(r.self, r.lane, handed_name(r1, 0, 4)) && !g.holds(r.self, r.lane, sum_name(r1, 0, 9, 4)) && !g.holds(r.self, r.lane, part_name(r1, 1, handoff_round, 4)));
+	CHECK(!g.holds(0, r.self, r.lane, part_name(r1, 1, 3, 5)) && !g.holds(0, r.self, r.lane, sum_name(r1, 0, 2, 5)) && !g.holds(0, r.self, r.lane, handed_name(r1, 0, 5)));
+	CHECK(!g.holds(0, r.self, r.lane, handed_name(r1, 0, 4)) && !g.holds(0, r.self, r.lane, sum_name(r1, 0, 9, 4)) && !g.holds(0, r.self, r.lane, part_name(r1, 1, handoff_round, 4)));
 	// tokens: those it has
 	Says tok = on(2, 4);
 	tok.lane.tokens = 2;
-	CHECK(g.holds(tok.self, tok.lane, token_name(r1, 1)) && !g.holds(tok.self, tok.lane, token_name(r1, 2)) && !g.holds(tok.self, tok.lane, token_name(r1, 4)));
-	// weights: none (a range is read of a storage when asked for: makes)
+	CHECK(g.holds(0, tok.self, tok.lane, token_name(r1, 1)) && !g.holds(0, tok.self, tok.lane, token_name(r1, 2)) && !g.holds(0, tok.self, tok.lane, token_name(r1, 4)));
+	// weights: those of the shard its storage holds, by what it says of it (holds_what_its_storage_has)
 	const Says st = on(0, 4);
-	CHECK(!g.holds(st.self, st.lane, weights_name(0, 7)) && !g.holds(st.self, st.lane, weights_name(1, 7)));
+	CHECK(g.holds(0, st.self, st.lane, weights_name(0, 7)) && !g.holds(0, st.self, st.lane, weights_name(1, 7)));
 	// on no shard: nothing of it
 	Says none = on(-1, NONE);
-	CHECK(!g.holds(none.self, none.lane, handed_name(r1, 1, 4)) && !g.holds(none.self, none.lane, part_name(r1, 3, 0, 5)));
+	CHECK(!g.holds(0, none.self, none.lane, handed_name(r1, 1, 4)) && !g.holds(0, none.self, none.lane, part_name(r1, 3, 0, 5)));
 }
 
 // what a node makes, by its record: one that can go on by computing (it is on a shard, its weights loaded, however far
@@ -279,9 +279,11 @@ TEST(graph_makes)
 	moved.self.storage = layout.off_layout(5, { 1, 2 }, layout.tables_held(5));
 	emptied.self.storage = layout.off_layout(6, {}, {});
 	CHECK(moved.self.storage.holds_besides(2) && !moved.self.storage.holds_besides(1) && moved.self.storage.lacks == 0 && emptied.self.storage.lacks == 1 && !emptied.self.storage.no_tables);
-	CHECK(makes(5, on(2, 4), weights_name(1, 0)) && makes(6, on(2, 4), weights_name(2, 0)) && !makes(6, on(1, 4), weights_name(3, 0)));
-	CHECK(!makes(5, on(2, 4), weights_name(2, 0)) && makes(5, moved, weights_name(2, 0)) && makes(5, moved, weights_name(1, 0)) &&
-	      !makes(6, emptied, weights_name(2, 0)));
+	// (held, a fact of its storage; no node makes them)
+	const auto stores = [&](int32_t x, const Says &of, const Name &n) { return g.holds(x, of.self, of.lane, n) && !makes(x, of, n); };
+	CHECK(stores(5, on(2, 4), weights_name(1, 0)) && stores(6, on(2, 4), weights_name(2, 0)) && !stores(6, on(1, 4), weights_name(3, 0)));
+	CHECK(!stores(5, on(2, 4), weights_name(2, 0)) && stores(5, moved, weights_name(2, 0)) && stores(5, moved, weights_name(1, 0)) &&
+	      !stores(6, emptied, weights_name(2, 0)) && !makes(6, emptied, weights_name(2, 0)));
 	Says no_tables = r;
 	no_tables.self.storage = layout.off_layout(0, { 0 }, {});
 	CHECK(no_tables.self.storage.no_tables && no_tables.self.storage.lacks == 0);
@@ -338,7 +340,7 @@ TEST(graph_holds_by_its_log)
 	const Graph g(layout, terms_on(layout, { 1, 1 }));
 	Says r = on(1, NONE);
 	r.lane.log_to = LogTo{ 3, 3 };
-	const auto holds = [&](const Name &n) { return g.holds(r.self, r.lane, n); };
+	const auto holds = [&](const Name &n) { return g.holds(0, r.self, r.lane, n); };
 	const Name handed = handed_name(r1, 0, 3), sum = sum_name(r1, 0, 0, 3), part = part_name(r1, 1, handoff_round, 3);
 	CHECK(holds(handed) && holds(sum) && holds(part) && holds(handed_name(r1, 0, 0)));
 	CHECK(holds(slice_name(sum, 0)) && holds(slice_name(sum, 1)) && holds(slice_name(part, 0)) && holds(slice_name(part, 1)));

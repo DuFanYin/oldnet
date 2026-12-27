@@ -118,7 +118,7 @@ void Oracle::said_held(int n, const Name &v)
 				return true;
 		return nd.store.log_value(header_log(of), v, true) != nullptr;
 	};
-	if (graph.holds(self, k.record(), v) && !k.has(v) && !logs())
+	if (graph.holds(n, self, k.record(), v) && !k.has(v) && !logs())
 		untrue.push_back(std::format("at {:.3f} node {} (shard {}, request {}) says it has {}, and has not", sim.env.queue.now / 1e9, n, self.shard,
 					     sim.env.request_no(of), v.str()));
 }

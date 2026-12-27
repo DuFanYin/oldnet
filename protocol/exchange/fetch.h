@@ -240,7 +240,6 @@ public:
 	// sent something of that class (Timing::sends_one).
 	//
 	// It does not hold the value: if it was asked as a node taken to hold it, it is passed, and the next is asked
-	// (Asked::kept). (No node is to make what is in a storage.)
 	// at once; else the ask stays where it is, and stands there no more unless the node will give the value once it has it
 	// (Answer::kept).
 	//

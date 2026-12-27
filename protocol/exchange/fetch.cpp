@@ -149,7 +149,6 @@ void Fetch::said()
 
 void Fetch::say(const std::vector<Want> &ws)
 {
-		if (a.to == of && (a.taken || (a.left && in_storage(s.name)))) {
 	groups_are(1);
 	want(0, ws);
 	said();

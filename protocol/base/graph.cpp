@@ -260,10 +260,7 @@ bool Graph::given_by_step(const Name &n, int32_t q) const
 bool Graph::makes(int32_t from, const Self &s, const LaneRecord &r, const Name &n) const
 {
 	switch (n.kind) {
-	case Kind::rows:
-	case Kind::tables: return layout.holds_tables(from, s.storage, n.at);
-	case Kind::weights:	// by its storage report; the layout alone says only what a storage held at the start
-		return layout.stores_weights(from, s.storage, n.at);
+	case Kind::rows: return layout.holds_tables(from, s.storage, n.at);
 	case Kind::part:	// the head's part before the last stage: made from the head's input, with no KV cache
 		if (n.round == head_round && layout.stage(n.at) != LAST())
 			return s.shard == n.at && s.loaded;
@@ -278,7 +275,7 @@ bool Graph::makes_soon(int32_t from, const Self &s, const LaneRecord &r, const N
 	return makes(from, s, r, n) && (made_when_asked(n) || n.step <= works_from(r) + steps_asked_ahead);
 }
 
-bool Graph::holds(const Self &s, const LaneRecord &r, const Name &n) const
+bool Graph::holds(int32_t node, const Self &s, const LaneRecord &r, const Name &n) const
 {
 	if (logs_stage(s) >= 0 && n.kind != Kind::rows && n.step <= (n.kind == Kind::part ? r.log_to.parts : r.log_to.shared) &&
 	    logged(layout, s.shard, unsliced(n)))
@@ -286,11 +283,12 @@ bool Graph::holds(const Self &s, const LaneRecord &r, const Name &n) const
 	switch (n.kind) {
 	case Kind::request: return r.prompt;
 	case Kind::token: return n.step < r.tokens;
+	// by its storage report; the layout alone says only what a storage held at the start
+	case Kind::weights: return layout.stores_weights(node, s.storage, n.at);
+	case Kind::tables: return layout.holds_tables(node, s.storage, n.at);
 	case Kind::handed:	// (by its log alone)
 	case Kind::part:
 	case Kind::sum:
-	case Kind::weights:	// read from storage on demand: no node keeps a range in memory for others to count on
-	case Kind::tables:
 	case Kind::rows: return false;
 	}
 	return false;

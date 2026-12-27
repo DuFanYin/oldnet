@@ -138,7 +138,7 @@ void Requester::collect(int32_t step, int32_t token)
 bool Requester::holds(int32_t x, const Entry &e, const Name &n) const
 {
 	const auto has = has_.find(x);
-	return ev.fresh(e, now) && ((e.said.request == request_id && graph.holds(e.self, e.said.rec, n)) || (has != has_.end() && n.step - (steps.M() - 1) < has->second));
+	return ev.fresh(e, now) && ((e.said.request == request_id && graph.holds(x, e.self, e.said.rec, n)) || (has != has_.end() && n.step - (steps.M() - 1) < has->second));
 }
 
 // The node to ask for token i (last: the one asked last time). First, a node whose reports say it holds the token, the

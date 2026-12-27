@@ -1,6 +1,7 @@
 // Tests of who holds a value and who is to make it (protocol/exchange/holders.h): a shard's weights of a node whose
 // storage holds them besides the layout's, wherever it is, as its entry in the roster says; a node's counterpart of
-// those that are there; a log's value of the stage's nodes; how far the nodes' logs are, and who has the request.
+// those that are there; a log's value of the stage's nodes; how far the nodes' logs are, and who has the request; the
+// turn of a node come from another stage.
 #include <algorithm>
 #include <cstdint>
 #include <format>
@@ -221,4 +222,29 @@ TEST(holders_keep_how_far_the_others_are)
 	CHECK(holders.request_said() == 3);
 	holders.of(nullptr);
 	CHECK(holders.log_heard() == NONE && holders.request_said() == -1);
+}
+
+// Nodes come to a stage from another ask its nodes for the same (the stage's tables, a shard's weights), each from a
+// place of its own on: where the list of the shard it came to would have it, past the nodes whose home the shard is. Nodes
+// 1, 3, 5 and 7, of stage 1, on shard 0 of eight nodes: each by its own tables, which have itself at its home and the
+// three others as they said
+TEST(holders_come_from_another_stage_each_has_a_turn_of_its_own)
+{
+	const World w(8);
+	const std::vector<int32_t> come{ 1, 3, 5, 7 };
+	std::vector<uint32_t> turns;
+	for (int32_t x : come) {
+		const Env env(x, w.layout, w.terms, w.times, 0);
+		std::vector<int32_t> changed;
+		Peers peers(env, changed);
+		for (int32_t y : come)
+			if (y != x)
+				says(peers, w.request, EMPTY, y, 0, 2, 150, 200);
+		Residence res(env);
+		res.moves_to(0);
+		const Holders holders(env, verify_off, peers.ev, peers.placement, res);
+		turns.push_back(holders.turn(Want{ tables_name(0, 0) }));
+		CHECK(holders.turn(Want{ tables_name(0, 2) }) == turns.back() + 2);	// (the ranges of one whole, on from it)
+	}
+	CHECK(turns == (std::vector<uint32_t>{ 4, 5, 6, 7 }), std::format("{} {} {} {}", turns[0], turns[1], turns[2], turns[3]));
 }

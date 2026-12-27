@@ -16,8 +16,9 @@ using namespace protocol;
 using namespace peers_fixture;
 using namespace fetch_fixture;
 
-// a piece of a shard's weights came of node 5, so the rest is asked of it though node 3 stores them too: as long as it is
-// in the life it gave the piece in. Started again, its storage emptied, it is asked no more, however soon it is back
+// a piece of a shard's weights came of node 5, the node asked, so the rest is asked of it though node 3 stores them too:
+// as long as it is in the life it gave the piece in. Started again, its storage emptied, it is asked no more, however
+// soon it is back
 TEST(whom_who_gave_a_piece_and_started_again)
 {
 	World w(6);
@@ -172,7 +173,6 @@ TEST(whom_ranges_are_spread_over_those_that_hold_them)
 	for (int32_t r = 3; r < 11; r++) {
 		Asked a;
 		const Want range{ weights_name(1, r) };
-		CHECK(d.maker == Maker::soon && at.candidates(range).size() == 24);
 		const Whom d = at.whom(range, a);
 		CHECK(d.taken && at.holders.all(range).size() == 24);
 		of[d.x]++;

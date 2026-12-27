@@ -16,8 +16,6 @@ using namespace fetch_fixture;
 
 // What a node asked for a value answers decides whether it is asked on (Fetch::answered), whatever the class of the value:
 // a step's, one a log is filled with, a shard's weights. One that holds it not is passed, the value to be asked for now; an answer of
-// another node, or of one the ask is left with, which is to make the value, passes none (but of what is in a storage,
-// which no node is to make). One that holds it is stayed with while, from one word to the next, fewer bytes are to leave
 // another node, or of one the ask is left with, passes none. One that holds it is stayed with while, from one word to the next, fewer bytes are to leave
 // before the value or a piece of it came, be it one that came before of another; else it is passed when the value is next
 // asked for, unless a piece of it came by then. Two words too close to each other are not compared, nor two of different
@@ -45,7 +43,6 @@ TEST(fetch_passes_a_node_that_does_not_give)
 		CHECK(a.passed() == (std::vector<int32_t>{ 4 }) && a.at() == 0, n.str());
 		ask(f, a, 3, 150, As::left_soon);
 		says(3, 10, false);
-		CHECK(a.is_passed(3) == in_storage(n) && (a.at() == 0) == in_storage(n), n.str());
 		CHECK(a.passed() == (std::vector<int32_t>{ 4 }) && a.at() == 150, n.str());
 		// held: fewer bytes before it, then no fewer
 		ask(f, a, 6, 200);
