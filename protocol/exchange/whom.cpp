@@ -46,7 +46,7 @@ Whom whom(const Env &env, const Switches &switches, const Verifier &verify, cons
 		[&] { return std::format("it finds none that holds {}, and one says so", w.name.str()); });
 	if (word)
 		return Whom{ a.from, true };
-	if (const Whom m = switches.asks_kept ? left_with(env, switches, ev, placement, shard, now, asks, w, a, request, turn, far) : Whom{}; m.x >= 0)
+	if (const Whom m = switches.asks_kept ? left_with(env, ev, placement, shard, now, asks, w, a, request, turn, far) : Whom{}; m.x >= 0)
 		return m;
 	return by_name(env, ev, placement, shard, now, w, a, turn);
 }
@@ -185,14 +185,14 @@ Classified least_asked(const Env &env, const std::vector<const Fetch *> &asks, c
 // candidate in its turn, and a request is as right and only slower.
 
 // its counterpart while it is to make the value soon; else another that is to, the farthest first
-Whom left_with(const Env &env, const Switches &switches, const Evidence &ev, const Placement &placement, int32_t shard, uint64_t now,
+Whom left_with(const Env &env, const Evidence &ev, const Placement &placement, int32_t shard, uint64_t now,
 	       const std::vector<const Fetch *> &asks, const Want &w, const Asked &a, const RequestId *request, uint32_t turn, const Far *far)
 {
 	const Name &n = w.name;
 	Whom best;
 	const auto take = [&](int32_t x) {	// (of those alike the first)
 		if (x >= 0 && candidate(env, ev, x) && !a.is_passed(x))
-			if (const Maker m = to_make(env, switches, ev, now, x, n, a, request); m > best.maker)
+			if (const Maker m = to_make(env, ev, now, x, n, a, request); m > best.maker)
 				best = Whom{ x, false, m };
 		return best.maker == Maker::soon;
 	};
@@ -204,7 +204,7 @@ Whom left_with(const Env &env, const Switches &switches, const Evidence &ev, con
 		Choice makers(a.to, a.own);
 		for (int32_t x : near(env, ev, placement, shard, w, turn))
 			if (!a.is_passed(x))
-				makers.add(x, (int)to_make(env, switches, ev, now, x, n, a, request));
+				makers.add(x, (int)to_make(env, ev, now, x, n, a, request));
 		if (const Classified c = least_asked(env, asks, w, makers, turn); c.node >= 0)
 			best = Whom{ c.node, false, (Maker)c.kind };
 	}
@@ -225,27 +225,17 @@ Whom left_with(const Env &env, const Switches &switches, const Evidence &ev, con
 // would all go to the few they happen to have heard. Either is taken to make it no more in this turn if it says nothing
 // in an answer's time (Asked::own_silent), until it says it does.
 //
-// A node asked once (Settings::asked_once) is heard once a poll period, and the step wanted moves on meanwhile: what it
+// A node that keeps an ask is asked once (Asker::ask_for) and heard once a poll period, and the step wanted moves on meanwhile: what it
 // said before the asker began to lack the value (Asked::lacked_since) says less than it has done, never more. So the
 // asker's counterpart is taken as to make the value soon until what it said since says later: a record puts the
 // layout's node behind another only if it is no older than the want
-Maker to_make(const Env &env, const Switches &switches, const Evidence &ev, uint64_t now, int32_t x, const Name &n, const Asked &a, const RequestId *request)
+Maker to_make(const Env &env, const Evidence &ev, uint64_t now, int32_t x, const Name &n, const Asked &a, const RequestId *request)
 {
 	const Entry *e = ev.answering_entry(x, now);
 	if (!e)
 		return x != a.own || a.own_silent || ev.quiet(x, now) ? Maker::no : a.stands_in ? Maker::unheard : Maker::soon;
 	const Maker m = maker(env, ev, now, x, *e, n, request);
-	return m == Maker::later && x == a.own && request && switches.asked_once && e->echo < a.lacked_since ? Maker::soon : m;
-}
-
-// The asker's counterpart by the layout is there, in this turn, and is to make the value soon, by what it said
-// (to_make). While it is, its forecast is gone by though another node holds the value: for a poll period from when one
-// was first seen to (Asker::ask_for)
-bool own_makes_soon(const Env &env, const Switches &switches, const Evidence &ev, uint64_t now, const Want &w, const Asked &a, const RequestId *request)
-{
-	if (!switches.asks_kept || a.own < 0 || !request || a.is_passed(a.own))
-		return false;
-	return ev.answering_entry(a.own, now) && to_make(env, switches, ev, now, a.own, w.name, a, request) == Maker::soon;
+	return m == Maker::later && x == a.own && request && e->echo < a.lacked_since ? Maker::soon : m;
 }
 
 }	// namespace protocol

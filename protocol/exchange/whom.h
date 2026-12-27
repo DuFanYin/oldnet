@@ -77,9 +77,8 @@ bool stands_in(const Env &env, const Evidence &ev, const Placement &placement, i
 std::map<int32_t, int> in_bulk(const std::vector<const Fetch *> &asks, const Want &w);
 Classified least_asked(const Env &env, const std::vector<const Fetch *> &asks, const Want &w, const Choice &c, uint32_t turn);
 // ---- asks kept: the node that is to make a value
-Maker to_make(const Env &env, const Switches &switches, const Evidence &ev, uint64_t now, int32_t x, const Name &n, const Asked &a, const RequestId *request);
-bool own_makes_soon(const Env &env, const Switches &switches, const Evidence &ev, uint64_t now, const Want &w, const Asked &a, const RequestId *request);
-Whom left_with(const Env &env, const Switches &switches, const Evidence &ev, const Placement &placement, int32_t shard, uint64_t now,
+Maker to_make(const Env &env, const Evidence &ev, uint64_t now, int32_t x, const Name &n, const Asked &a, const RequestId *request);
+Whom left_with(const Env &env, const Evidence &ev, const Placement &placement, int32_t shard, uint64_t now,
 	       const std::vector<const Fetch *> &asks, const Want &w, const Asked &a, const RequestId *request, uint32_t turn, const Far *far);
 
 }	// namespace protocol

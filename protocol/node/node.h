@@ -121,9 +121,11 @@ public:
 	int32_t spared_by() const { return left_on; }
 	// What it did: the steps its storage held back (steps_unwritten_most), the shards it left for another;
 	// datagrams in and out, the bytes out; the pieces that came, and of them those of what it held or no longer
-	// asked. Each named once, in NODE_COUNTS; each() gives every one with its name
+	// asked; what asking a value of one node after another cost (Fetch::Copies). Each named once, in NODE_COUNTS;
+	// each() gives every one with its name
 #define NODE_COUNTS(X) \
-	X(steps_held_back) X(moves) X(datagrams_in) X(datagrams_out) X(bytes_out) X(pieces_in) X(pieces_unused)
+	X(steps_held_back) X(moves) X(datagrams_in) X(datagrams_out) X(bytes_out) X(pieces_in) X(pieces_unused) \
+	X(asks_moved) X(pieces_owed) X(pieces_again) X(pieces_again_other)
 	struct Counts {
 #define X(n) uint64_t n = 0;
 		NODE_COUNTS(X)
@@ -146,6 +148,8 @@ public:
 	{
 		Counts c = counts_;
 		c.steps_held_back = lane_.steps_held_back;
+		const Fetch::Copies copies = asker_.copies();
+		c.asks_moved = copies.moved, c.pieces_owed = copies.owed, c.pieces_again = copies.again, c.pieces_again_other = copies.again_other;
 		return c;
 	}
 	const Evidence &evidence() const { return peers.ev; }

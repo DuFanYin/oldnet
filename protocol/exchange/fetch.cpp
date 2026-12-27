@@ -6,15 +6,22 @@
 namespace protocol {
 
 // A piece counts whichever node it came from: a name's bytes are the same on every node.
-bool Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t now, std::optional<std::vector<char>> &whole, bool last_once, uint64_t span, bool &began)
+bool Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t now, std::optional<std::vector<char>> &whole, uint64_t span, bool &began)
 {
 	auto a = asked.find(p.name);
 	if (a == asked.end() || !Assembly::fits(p))
 		return false;
 	began = !coming.contains(p.name);
 	Assembly &s = comes(p.name);
-	switch (s.put(p)) {
+	const Assembly::Put put = s.put(p);
+	if (a->second.gone_unsized != 0) {	// (the value's size is known now)
+		copies.owed += (uint64_t)a->second.gone_unsized * pieces_of(std::min(a->second.gone_len, s.total));
+		a->second.gone_unsized = 0;
+	}
+	switch (put) {
 	case Assembly::Put::nothing:	// a duplicate, first brought by another node: this node gives all the same
+		if (!p.parity && of != a->second.to)
+			(std::binary_search(a->second.gone_from.begin(), a->second.gone_from.end(), of) ? copies.again : copies.again_other)++;
 		holds(a->second, of, life);
 		gives(a->second, of);
 		return false;
@@ -42,7 +49,7 @@ bool Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t now, std
 	}
 	asked_at(a->second, now);	// it is arriving: asked again only once no piece has come for a while
 	// half of the window asked has arrived: more is asked at once
-	if (s.half_come(a->second.off, a->second.len, last_once))
+	if (s.half_come(a->second.off, a->second.len))
 		asked_at(a->second, 0);
 	return true;
 }
@@ -147,6 +154,8 @@ void Fetch::answered(const Answer &s, int32_t of, const Stamp &at, uint64_t echo
 	if (!s.held) {
 		if (a.from == of)
 			a.from = -1;
+		if (a.to == of)	// (it gives the value once it has it only if it keeps the ask)
+			a.may_give = s.kept;
 		if (a.to == of && (a.taken || (a.left && in_storage(s.name)))) {
 			pass(a, of);
 			asked_at(a, 0);

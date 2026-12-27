@@ -188,8 +188,9 @@ TEST(pace_of_the_steps_as_a_slow_storage_is_filled)
 
 // Two requests, a node of each shard of the last stage left, and of those two one goes to the other shard and its
 // storage is emptied: as the first request ends, the second goes on with no log of the last stage at that shard, which
-// makes the second's steps again. That is a catching up, a step of the stage's each, not a walk; and one that took
-// three times what it was to is slow all the same
+// makes the second's steps again. That is a catching up, a step of the stage's each, not a walk (it takes less than
+// that: the sums of those steps are held by the nodes ahead, and are taken of them at once); and one that took five
+// times what it was to is slow all the same
 TEST(pace_of_a_stage_that_makes_its_steps_again)
 {
 	SimulateOptions o;
@@ -199,9 +200,9 @@ TEST(pace_of_a_stage_that_makes_its_steps_again)
 	const Paced p(o, 1, 150);
 	const std::vector<Pace::Took> caught = p.of(Part::caught_up);
 	const auto second = std::find_if(caught.begin(), caught.end(), [](const Pace::Took &t) { return t.request == 2; });
-	CHECK(p.sim->requester_of(2)->done() && second != caught.end() && second->took_s > 5 && second->times() > 0.8 && second->times() < 1.5, p.str());
+	CHECK(p.sim->requester_of(2)->done() && second != caught.end() && second->took_s > 5 && second->times() > 0.5 && second->times() < 1.5, p.str());
 	CHECK(p.oracle.pace.slow().empty(), p.str());
-	const Paced fast(o, 1, 150, 3);
+	const Paced fast(o, 1, 150, 5);
 	const std::vector<std::string> slow = fast.oracle.pace.slow();
 	CHECK(std::any_of(slow.begin(), slow.end(), [](const std::string &s) { return s.find("request 2: ") != std::string::npos && s.find("(caught-up)") != std::string::npos; }),
 	      fast.str());

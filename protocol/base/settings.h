@@ -60,22 +60,19 @@ struct Settings {
 	double down_mbit = 100;
 	int chunk_len = 8;		// tokens per prompt chunk
 	int n_ctx = 2048;		// positions a node's KV cache holds: a longer request is not taken
-	// 1: an ask is kept by the node that will make the value and answered once it has it; 0: every ask goes to a
-	// node that may hold the value now
+	// 1: an ask is kept by the node that will make the value and answered once it has it. It is said again only
+	// until that node says it keeps it, then once a poll period, and every ask_again once the value is late; and
+	// while it waits there the value is looked for by name at other nodes. 0: every ask goes to a node that may hold
+	// the value now, each ask_again
 	int asks_kept = 1;
-	// 1: an all-reduce is exchanged in slices where that ends it sooner on the uplinks; 0: always whole
+	// 1: an all-reduce is exchanged in slices where that ends it sooner on the uplinks; 0: always whole. Only with
+	// asks kept: a slice is asked of the node that makes it before it is made (terms_of)
 	int allreduce_slices = 1;
 	// fraction of datagrams lost on a link, as nodes plan for it (it sizes the parity runs: Timing::run)
 	double loss = 0.001;
 	// 1: the pieces sent are followed by a parity per run, so a lost piece is rebuilt from the others instead of
 	// asked again (a one-piece run: the piece twice); 0: no parity
 	int parity = 1;
-	// 1: an ask waiting at the node that will make the value is repeated only until that node confirms it keeps it,
-	// then once per poll period, and every ask_again once the value is late; 0: every ask_again
-	int asked_once = 1;
-	// 1: a value's last window is asked once, not again when half of it has arrived, as a window with more beyond
-	// it is; 0: every window alike
-	int last_window_once = 1;
 	int requesters_heard = 16;	// requesters whose word a node keeps, at most; one more is heard again later
 	// requester: its request is the nodes' to keep once this many say they wrote it
 	int nodes_said = chosen::nodes_said;
@@ -160,7 +157,8 @@ struct Terms {
 	// measures
 	Link link;
 	// The one optimization every node must decide alike, because it changes which values exist and who makes them:
-	// an all-reduce is sliced where that ends it sooner. Off: the same results, slower.
+	// an all-reduce is sliced where that ends it sooner. Off: the same results, slower. Set only where asks are
+	// kept as well (terms_of): so whether they are is the group's too, wherever slices are set.
 	bool allreduce_slices = true;
 	ModelShape model;		// one entry per stage of the layout
 	// Number of ranges: of `bytes` bytes; of a stage-g shard's weights; of the tables stage g reads.
@@ -169,10 +167,10 @@ struct Terms {
 	int32_t table_ranges(int g) const { return ranges_of(model.stages[(size_t)g].tables_bytes); }
 };
 
-// Optimization switches, a node's own (another node's may differ). Any of them off leaves every result the same, only
-// slower.
+// Optimization switches, a node's own. Any of them off leaves every result the same, only slower. (Another node's
+// parity may differ. Its asks kept may not where the settings ask for slices: Terms::allreduce_slices goes by both.)
 struct Switches {
-	bool asks_kept = true, parity = true, asked_once = true, last_window_once = true;
+	bool asks_kept = true, parity = true;
 };
 
 // Every duration and rate of the protocol, and none of its state. The group's values must agree between nodes (how long

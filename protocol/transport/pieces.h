@@ -64,14 +64,14 @@ struct Assembly {
 		return out;
 	}
 	// Whether the first half of the window asked, (off, len), has arrived: the rest and as much again is then asked
-	// at once, and what is in flight is not sent again. last_once: false for the value's last window, which is not
-	// asked again at the half. A window past the end (asked before the value restarted shorter) is clamped to
+	// at once, and what is in flight is not sent again. Not for the value's last window: it has nothing past it
+	// to ask for, and is not asked again at the half. A window past the end (asked before the value restarted shorter) is clamped to
 	// nothing.
-	bool half_come(uint32_t off, uint32_t len, bool last_once) const
+	bool half_come(uint32_t off, uint32_t len) const
 	{
 		const uint32_t pieces = (uint32_t)have.size(), from = std::min(pieces, off / piece_bytes);
 		const uint32_t to = std::min<uint32_t>(pieces, (uint32_t)(((uint64_t)off + len + piece_bytes - 1) / piece_bytes));
-		return !(last_once && to >= pieces) &&
+		return to < pieces &&
 		       std::all_of(have.begin() + from, have.begin() + std::max(from, from + (to - std::min(from, to) + 1) / 2), [](bool h) { return h; });
 	}
 

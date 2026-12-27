@@ -78,6 +78,16 @@ public:
 	// asks said to be as before (AsBefore): if it confirms the digest last sent, each of them is still kept, by its
 	// word now.
 	void answered(const Datagram &d);
+	// what asking of one node after another cost, of all it asked for (Fetch::Copies)
+	Fetch::Copies copies() const
+	{
+		Fetch::Copies c = copies_before_;
+		c += weights_in_.copies;
+		c += headers_in_.copies;
+		if (run_)
+			c += run_->in.copies;
+		return c;
+	}
 	// the bytes of what comes in pieces
 	uint64_t held_bytes() const { return weights_in_.held_bytes() + (run_ ? run_->in.held_bytes() : 0); }
 	// one line: what a holding asks and of whom (empty: nothing)
@@ -124,6 +134,7 @@ private:
 		OfRun of;
 	};
 	std::optional<OfLane> run_;
+	Fetch::Copies copies_before_;	// of the runs before this one
 	// the nodes it told that its asks are as before (as_before) and that have not confirmed since, each with the
 	// digest sent
 	std::map<int32_t, uint32_t> as_before_waits_;

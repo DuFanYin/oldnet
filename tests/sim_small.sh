@@ -18,6 +18,7 @@
 #
 # Then how fast the recoveries went: each part of one over the time it was to take of the run's facts (simulator/oracle/
 # pace.h: a run with one too slow has a problem), over all the runs: how many, the median, nine in ten, the most and where;
+# and, said only, the pieces that came once more from a node an ask had gone from, over what they may come to (copies);
 # with --base DIR (another batch's <out dir>), beside that one's. <out dir>/<run>.pace has each.
 #
 # Each line written is a run: "ok", or "FAILED" with what is wrong. It ends with 1 if a run failed, with 2 if it could
@@ -26,7 +27,7 @@ ulimit -c 0
 set -u
 
 # the optimizations' switches (protocol/base/settings.h: each 1 by default, 0 switches it off)
-SWITCHES="asks_kept allreduce_slices parity asked_once last_window_once"
+SWITCHES="asks_kept allreduce_slices parity"
 
 OFF=
 for s in $SWITCHES; do OFF="$OFF --set $s=0"; done
@@ -61,7 +62,7 @@ S="--stages 3 --P 3 --replication 2 --spares 4 --store 3"
 C="--P 1 --replication 2 --spares 2 --store 2 --n-gen 4 --start 1"	# one shard a stage: a chain
 
 # pace <dir> [<base's dir>]: the table of the parts of the recoveries, a line a part
-PARTS="found pulled loaded caught-up stepped walked refilled core-walk core-recovery"
+PARTS="found pulled loaded caught-up stepped walked refilled core-walk core-recovery copies"
 of_pace() {	# of_pace <dir> <part>: how many, the median, nine in ten, the most, and the most's run
 	awk -v part="$2" '$1 == part { f = FILENAME; sub(/.*\//, "", f); sub(/\.pace$/, "", f); print $2, f, $9, $10, $5 }' "$1"/*.pace 2>/dev/null |
 		sort -n | awk '{ v[NR] = $1; at = "at " $5 " s of " $2 ", " $3 " " $4 }

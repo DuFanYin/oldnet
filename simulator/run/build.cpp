@@ -197,6 +197,7 @@ Rates rates_of(const SimulateOptions &o, const Layout &layout, const Settings &s
 	r.load_s = c.load_s;
 	r.piece_s = device::storage_piece_ns(storage) / 1e9;
 	r.stages = layout.G;
+	r.round_s = set.asks_kept ? 0 : (2.0 * layout.N / layout.G - 1) * set.ask_again_ms / 1e3;
 	const double head_s = o.config.model.head_ms / 1e3, ask_s = c.trip_s + c.tick_s;
 	auto step = [&](int T, Rates::Step &one, Rates::Step &through) {
 		through.wait_s = ask_s;

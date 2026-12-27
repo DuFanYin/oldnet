@@ -22,13 +22,13 @@ Terms terms_of(const Settings &s, const ModelShape &model)
 	t.range_bytes = (uint64_t)s.range_kb * 1024;
 	t.requesters_heard = s.requesters_heard;
 	t.link = Link{ ms_ns(trip_ms(s)), s.up_mbit, s.loss, s.down_mbit, ms_ns(s.jitter_ms) };
-	t.allreduce_slices = s.allreduce_slices != 0;
+	t.allreduce_slices = s.allreduce_slices != 0 && s.asks_kept != 0;
 	return t;
 }
 
 Switches switches_of(const Settings &s)
 {
-	return Switches{ s.asks_kept != 0, s.parity != 0, s.asked_once != 0, s.last_window_once != 0 };
+	return Switches{ s.asks_kept != 0, s.parity != 0 };
 }
 
 Timing timing_of(const Settings &s)
@@ -91,7 +91,7 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 			*d.p = v;
 			return true;
 		}
-	for (const I &i : { I{ "chunk_len", &s.chunk_len }, I{ "n_ctx", &s.n_ctx }, I{ "asks_kept", &s.asks_kept }, I{ "allreduce_slices", &s.allreduce_slices }, I{ "parity", &s.parity }, I{ "asked_once", &s.asked_once }, I{ "last_window_once", &s.last_window_once },
+	for (const I &i : { I{ "chunk_len", &s.chunk_len }, I{ "n_ctx", &s.n_ctx }, I{ "asks_kept", &s.asks_kept }, I{ "allreduce_slices", &s.allreduce_slices }, I{ "parity", &s.parity },
 			    I{ "requesters_heard", &s.requesters_heard }, I{ "nodes_said", &s.nodes_said }, I{ "range_kb", &s.range_kb }, I{ "verify", &s.verify } })
 		if (name == i.name) {
 			if (v != (double)(int)v)

@@ -12,6 +12,8 @@ namespace protocol {
 
 void Asker::run_changed(const Jobs *jobs)
 {
+	if (run_)
+		copies_before_ += run_->in.copies;
 	run_.reset();
 	jobs_ = jobs;
 	if (jobs)
@@ -72,7 +74,7 @@ void Asker::run_wants(const Changes &since, uint64_t now)
 	const Residence &res = res_;
 	const Lane &lane = lane_;
 	// of each of a step's values the run put since the node last asked, before it asks
-	if (switches_.asked_once)
+	if (switches_.asks_kept)
 		for (const Name &n : since.put)
 			r.in.made_with(env_.graph, n, now + env_.times.ask_again(env_.terms.link));
 	r.of.hear(env_, verify_, ev_, lane.request, res.shard, lane.run->kv.cache, now, since.peers);
@@ -203,7 +205,7 @@ bool Asker::take_piece(Holding h, Fetch &f, const Piece &p, int32_t from, const 
 	const std::map<Name, Asked> &asked = std::as_const(f).asked;
 	const auto was = asked.find(p.name);
 	const Class of = was != asked.end() ? was->second.of : Class::step;
-	if (!f.take(p, from, life, now, whole, switches_.last_window_once, link.jitter_ns, began))
+	if (!f.take(p, from, life, now, whole, link.jitter_ns, began))
 		return false;
 	if (began)
 		f.lost_behind(from, of, now + link.jitter_ns, [&](const Name &n) { return env_.graph.made_before(n, p.name); });
@@ -234,7 +236,7 @@ bool Asker::take_piece(Holding h, Fetch &f, const Piece &p, int32_t from, const 
 // time has gone by since a node was last asked. That a turn went by with the value given by none says nothing, and
 // nothing goes by it: the value is asked for as long as it is lacked.
 //
-// Asked once (Settings::asked_once): an ask that waits at a node that is to make the value is state that node keeps,
+// Asked once, where asks are kept (Settings::asks_kept): an ask that waits at a node that is to make the value is state that node keeps,
 // and said again it tells the node what it was told: who wants what follows from the asker's step, which moves once a
 // step, not each time an answer takes. So the asker speaks while it does not know the node keeps the ask, and when the
 // ask says something new. It knows by that node's word (Answer::kept): that it heard the ask says nothing of whether it
@@ -315,22 +317,11 @@ void Asker::ask_for(Settling &s, Fetch &f, const RequestId *request, const OfRun
 			Fetch::turn_came(a, {});
 		else if (d.named)
 			Fetch::turn_came(a, *d.named);
-		// The value waits on a forecast: what makes it for this node is there and makes it soon, its
-		// counterpart (own_makes_soon) or this node of parts to come (lazy). A node that holds it is seen: a
-		// fact, that the value is made elsewhere, and it stays one whether that node answers on or not. It is
-		// not asked at once. A stage's nodes are past a step a moment apart, and the first of them holds what
-		// the stage hands on and the sum alone for that moment: asked then by every node that takes them, its
-		// link up carries the others' share and its own next part waits behind. So the wait is late a poll
-		// period after the fact was first seen (late_at, kept with the ask as long as the wait lasts; as it is
-		// late once a value made with it came), and what the wait costs when its forecast fails is no more than
-		// that
-		const bool made_here = w.lazy && f.parts_come(a);
-		if (d.taken && (made_here || (d.x != a.own && a.from < 0 && own_makes_soon(env, switches, ev, now, w, a, request)))) {
-			Fetch::late_by(a, now + times.poll);
-			if (now < a.late_at)
-				d = made_here ? Whom{} : Whom{ a.own, false, Maker::soon };
-		}
-		if (made_here && !d.taken) {	// it waits here: no one to ask
+		// A sum this node makes of parts that are on their way (Want::lazy) is asked of no one while no node is seen
+		// to hold it: it waits here. A node that holds it is asked at once: waiting a poll period for this node's own
+		// parts, or for its counterpart to make the value, made a token no sooner where it was measured (320 and 640
+		// nodes, and with a piece in a thousand lost: within 0.03% either way).
+		if (w.lazy && !d.taken && f.parts_come(a)) {
 			f.asked_at(a, now);
 			continue;
 		}
@@ -374,7 +365,7 @@ void Asker::ask_for(Settling &s, Fetch &f, const RequestId *request, const OfRun
 		const LaneRecord *maker = with_maker ? made_by(ev, x, now, request) : nullptr;
 		const bool behind = with_maker && (!maker || works_from(*maker) + 1 < (of_run ? made_to(graph.made_on(w.name).stage) : EMPTY));
 		auto look_on = [&](uint32_t off, uint32_t len) {
-			if (taken || w.holds_up == HoldsUp::not_yet)
+			if (!switches.asks_kept || taken || w.holds_up == HoldsUp::not_yet)
 				return;
 			const uint64_t since = w.holds_up == HoldsUp::stopped ? std::max(a.lacked_since, stopped_at) : a.lacked_since;
 			if (now - since < (!behind ? times.poll : maker ? 0 : again))
@@ -416,7 +407,7 @@ void Asker::ask_for(Settling &s, Fetch &f, const RequestId *request, const OfRun
 		// it waits at x to be made (no piece of it came: one that came says the value is there, and what is
 		// missing of it is asked for, by its pieces, once none came for a while: Fetch::take), x keeps it, by
 		// its word of no longer than a poll period ago; and it has nothing new to say
-		if (switches.asked_once && a.kept.at != 0 && a.kept.life == ev.life_heard(x) && a.kept.at + times.poll > now && a.of == w.of &&
+		if (switches.asks_kept && a.kept.at != 0 && a.kept.life == ev.life_heard(x) && a.kept.at + times.poll > now && a.of == w.of &&
 		    slot == none && !(a.late_at != 0 && now >= a.late_at) && !lost) {
 			look_on(0, times.window(ev.link(x)));
 			// (nothing waits for it: looked at again as it is to be said again, or is late)
@@ -483,7 +474,7 @@ Datagram &Asker::datagram(Settling &s, int32_t x)
 // the datagram, and x says of each whether it keeps it.
 void Asker::as_before(Settling &s, int32_t x)
 {
-	if (as_before_waits_.erase(x) > 0 || s.said_anew.count(x) > 0 || !switches_.asked_once)
+	if (as_before_waits_.erase(x) > 0 || s.said_anew.count(x) > 0 || !switches_.asks_kept)
 		return;
 	const auto d = s.out.find(x);
 	if (d == s.out.end())

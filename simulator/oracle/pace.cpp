@@ -446,7 +446,8 @@ void Pace::steps_on(uint32_t request, Again &a)
 {
 	const bool caught_up = a.due_s > 0;
 	a = Again{ Again::Doing::steps, sim.env.queue.now, std::max(truth.made(request, world, false), EMPTY), 0 };
-	a.due_s = step_s(request, a.to + 1, true) + (caught_up ? steps_unwritten_most * (chunk(request, a.to) ? rates.chunk : rates.token).log_s : 0);
+	a.due_s = step_s(request, a.to + 1, true) + rates.stages * rates.round_s / 2 +
+		  (caught_up ? steps_unwritten_most * (chunk(request, a.to) ? rates.chunk : rates.token).log_s : 0);
 }
 
 void Pace::on(int n, uint32_t request, Again &a)

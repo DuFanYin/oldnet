@@ -193,7 +193,7 @@ StageStep stage_step(const ModelShape &shape, int g, double compute_s, int T, in
 	StageStep x{ compute_s + (net.trip_ms() / 1e3 + set.tick_ms / 1e3), protocol::step_up_bytes(P, terms, g, T) };
 	const auto add = [&](const AllreduceBytes &a, bool handoff) {
 		const size_t own = a.own * (size_t)T, bytes = own + a.added * (size_t)T;
-		const bool slices = set.allreduce_slices && device::allreduce_in_slices(net.up_mbit, net.trip_ms(), P, bytes, own, handoff);
+		const bool slices = terms.allreduce_slices && device::allreduce_in_slices(net.up_mbit, net.trip_ms(), P, bytes, own, handoff);
 		x.s += device::allreduce_ms(net, P, bytes, slices, own, handoff) / 1e3;
 	};
 	const ModelShape::Stage &stage = shape.stages[(size_t)g];

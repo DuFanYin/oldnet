@@ -18,7 +18,7 @@ TEST(settings)
 	CHECK(!set_setting(s, "datagram_max", "1200") && !set_setting(s, "link_up_mbit", "20") && !set_setting(s, "relay", "1"));
 	CHECK(!set_setting(s, "no_such", "1"));
 	for (const char *n : { "tick_ms", "poll_ms", "failure_timeout_ms", "ask_again_ms", "jitter_ms", "up_mbit", "loss", "chunk_len", "n_ctx", "requesters_heard", "range_kb",
-			       "asks_kept", "allreduce_slices", "parity", "asked_once", "last_window_once" })
+			       "asks_kept", "allreduce_slices", "parity" })
 		CHECK(set_setting(s, n, "3"), n);
 }
 
@@ -56,12 +56,13 @@ TEST(settings_parts)
 	const Terms t = terms_of(s, {});
 	CHECK(t.n_ctx == s.n_ctx && t.range_bytes == 2048 && t.requesters_heard == s.requesters_heard);
 	CHECK(t.link.trip_ns == ms_ns(24) && t.link.up_mbit == 20);
-	// the optimization every node judges alike is the group's; the others a node's own
-	Settings whole = s;
+	// the optimization every node judges alike is the group's, and set only where asks are kept as well; parity a node's own
+	Settings kept = s, whole = s;
+	kept.asks_kept = whole.asks_kept = 1;
 	whole.allreduce_slices = 0;
-	CHECK(t.allreduce_slices && !terms_of(whole, {}).allreduce_slices);
+	CHECK(!t.allreduce_slices && terms_of(kept, {}).allreduce_slices && !terms_of(whole, {}).allreduce_slices);
 	const Switches w = switches_of(s);
-	CHECK(!w.asks_kept && w.parity && w.asked_once && w.last_window_once);
+	CHECK(!w.asks_kept && w.parity);
 	const Timing times = timing_of(s);
 	CHECK(times.tick == ms_ns(s.tick_ms) && times.poll == ms_ns(s.poll_ms) && times.timeout == ms_ns(s.failure_timeout_ms));
 	CHECK(times.ask_again(t.link) == ms_ns(s.ask_again_ms) && times.quiet_after(t.link) == 4 * ms_ns(s.ask_again_ms) && times.crossing(t.link) == ms_ns(48));

@@ -10,10 +10,10 @@ are drawn out to 1 / (1 - rho).
   model, the stages' steps but what each still computes once it has handed on (its tail): the next stage's input is on
   its way meanwhile
 
-  own, a whole all-reduce, no ask kept:  W + max(q, (n - 1) part (1 + twice) - W) + part + top
+  own, a whole all-reduce, no ask kept:  W + max(q, (n - 1) part - W) + part + top
       W the last of P asks that come at any time of a period, q behind the others' parts on the maker's link when it is
-      not full; when it is full (n part (1 + twice) over a period), the backlog of the others' parts and those given
-      twice, as a period's asks leave it: with k makers asked in turn W is longer, and it no shorter; top the latest of
+      not full; when it is full (n part over a period), the backlog of the others' parts, as a period's asks leave
+      it: with k makers asked in turn W is longer, and it no shorter; top the latest of
       n pieces' way
   own, asks kept:                         n part + top
   in slices:                              two rounds of n slices, not waiting to be asked
@@ -32,9 +32,9 @@ from dataclasses import dataclass, field
 
 from . import facts, link
 
-NAMES = ("asks_kept", "allreduce_slices", "parity", "asked_once", "last_window_once")
+NAMES = ("asks_kept", "allreduce_slices", "parity")
 MEASURED_DEFAULT_S = 6.86  # a decode token, every optimization on, measured on the target layout's simulation
-MEASURED_CORE_S = 13.9  # ... every optimization off
+MEASURED_CORE_S = 11.8  # ... every optimization off
 CB_MS = 0.05  # a compute's answer reaches the protocol up to this long later, at random: the simulation's
 ROWS_MS = 8.7  # stage 0's table rows a token, as this formula takes them (not derived here)
 VALUE_HEAD = 8  # bytes a value handed on, or the head's input, carries beside its floats, as this formula counts them
@@ -90,14 +90,6 @@ class World:
     def l(s, b):  # noqa: E743  ms of the link up
         return b * 8 / s.up / 1e3
 
-    def reasks(s, b):  # a window asked on at each half: how many asks more
-        n, off, r = s.pieces(b), 0, 0
-        while True:
-            off += (n - off + 1) // 2
-            if off >= n:
-                return r
-            r += 1
-
 
 def target(k=1, loss=0.0):
     """The profile's layout, k nodes a shard."""
@@ -137,26 +129,26 @@ def token(w, on=()):
     """The token's terms, ms, with the optimizations `on` (of NAMES)."""
     P, T, p = w.P, w.T, w.loss
     n = P - 1
-    kept, slices, parity, once, last = (x in on for x in NAMES)
+    kept, slices, parity = (x in on for x in NAMES)
+    slices = slices and kept  # in slices only where asks are kept (protocol::terms_of)
     s = w.d + w.j + 0.1 + w.msg  # one way: the delay, the jitter's mean, the receiver's link down and core
     top = w.d + 2 * w.j * n / P + 0.1 + w.msg  # ... of n at once, the last
     chi = w.call + w.msg + w.cb * P / (P + 1)  # from a stretch's end to what it made being there to give
     # what a node sends a period beside pieces (asks and answers), and its share of the link up
-    polls = 2 * ((w.ahead - (w.ahead - 1) * w.tick / T) * P + 2 + n) * (T / 1000 if once and kept else 1)
+    polls = 2 * ((w.ahead - (w.ahead - 1) * w.tick / T) * P + 2 + n) * (T / 1000 if kept else 1)
     beta = min(0.5, polls * w.l(w.ha + w.an) / T)
 
     def on_link(b):
-        return w.l(w.wire(b) + (0 if last else w.reasks(b) * (2 * w.ha + w.an))) / (1 - beta)
+        return w.l(w.wire(b)) / (1 - beta)
 
     part, H, sl = on_link(w.part), on_link(w.hand), w.l(w.part / P + w.hp) / (1 - beta)
     u = min(1.0, n * on_link(w.part) / T)  # how busy a link up is at an all-reduce of whole parts
-    twice = 0 if last else 0.5 * u  # ... and so the share of a value given twice
     # the last of P asks that come at any time of a period. With k nodes a shard: each shard goes on with the first of
     # its k that has all, and each asks one of a part's k makers a period, in turn
     least = 1 - math.exp(math.lgamma(1 + 1 / w.k) + math.lgamma(P + 1) - math.lgamma(P + 1 + 1 / w.k))
     W = T * (w.k + 1) / 2 * least
     W1 = T * P / (P + 1)  # ... of one maker a part: the period the asks before it come in
-    q = part * (1 + twice) * math.sqrt(math.pi * n / 8) * u  # behind the others' on the maker's link, not full
+    q = part * math.sqrt(math.pi * n / 8) * u  # behind the others' on the maker's link, not full
     # the rule (device::allreduce_in_slices): what slices save the link up, each a datagram at its most, past a trip
     cut = slices and n * w.l(w.wire(w.part)) - 2 * n * w.l(w.part / P + w.piece_most) > w.d + 2 * w.j
     # a sum's slice with no ask kept: after m periods a node has 1 + m (m + 1) / 2 of the P
@@ -167,7 +159,7 @@ def token(w, on=()):
     else:
         own = own_period = (n * part + top) if kept else W + q + part + s
         if not kept:  # the link full: the backlog; the core's period below still the wait without it, as checked
-            own = W + max(q, (n - 1) * part * (1 + twice) - W1) + part + top
+            own = W + max(q, (n - 1) * part - W1) + part + top
         vals, pcs, span = P * n, w.pieces(w.part), n * part if kept else W
     if kept:
         hop = (H + s + P * sl + (top - s) + w.call + n * sl + top) if cut else H + P * part + top
@@ -200,7 +192,7 @@ def token(w, on=()):
             e += pr * max(0.0, R0 - L + L * N / (N + 1))
         return a, e / a + (1 - math.exp(-lam * p)) * R
 
-    each = (p * p if pcs == 1 else (pcs + 1) * p * p / 2) if parity else p * (1 - twice)
+    each = (p * p if pcs == 1 else (pcs + 1) * p * p / 2) if parity else p
     halves = 2 if cut else 1  # in slices: two rounds one after the other, each waits for its own lost
     Rv = Rp if parity and pcs > 1 else R
     p1, e1 = late(vals / halves * pcs, span, each, Rv)
@@ -219,7 +211,7 @@ def token(w, on=()):
     # the core: what comes to a node, whose own values have come, while the others' are on their way
     c = sum((len(a) + (2 if g < w.G - 1 else 1)) * x for g, (a, x) in enumerate(zip(w.ar, w.c, strict=True)))
     period = own_period + w.c[1]
-    m = (n * w.pieces(w.part) * twice if not cut else 0) + (0 if last or cut else 6 * n) + polls * period / T
+    m = polls * period / T
     rho = min(0.8, m * w.msg / period + w.tk / w.tick)
     # the parities a node of each stage takes in a token (a run of at most so many pieces to one node has one after it,
     # link.parity_run; a value of one piece, by itself again), each a datagram's work on its core, taken as on the

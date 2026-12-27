@@ -1604,10 +1604,9 @@ TEST(node_hears_no_name_out_of_the_layout)
 
 // A sum of a node that holds it, and a part that is to be made soon. Two stages of two shards again: node 2 at the head's
 // all-reduce lacks the part of shard 3, of nodes 3 (its counterpart) and 7. Node 3 answers, at the step, its part not
-// made: the part is asked of it, and the sum of no one. Node 7 says its step is made, so it holds the sum: the part is
-// waited for still, of the node that is to make it soon, and the sum is asked of node 7 only once it has held it for a
-// poll period (a stage's nodes are past a step a moment apart, and the first is not asked by all the others at once)
-TEST(node_takes_a_sum_held_a_poll_period_after_a_part_to_be_made_soon)
+// made: the part is asked of it, and the sum of no one. Node 7 says its step is made, so it holds the sum: the sum is
+// asked of node 7 at once
+TEST(node_takes_a_sum_at_once_of_a_node_that_holds_it)
 {
 	OneNode o(block_layout(2, 2, 9, 1), 2);
 	const RequestId a{ 9, 1 };
@@ -1649,13 +1648,6 @@ TEST(node_takes_a_sum_held_a_poll_period_after_a_part_to_be_made_soon)
 	says(3, at_the_step);
 	asks();
 	CHECK(o.net.asked(3, part) && !o.net.asked(3, sum) && !o.net.asked(7, sum) && !o.net.asked(7, part));
-	says(7, past_it);
-	asks();
-	CHECK(!o.net.asked(7, sum) && !o.net.asked(7, part) && !o.net.asked(3, sum));
-	// (node 7, asked meanwhile for the sum of the all-reduce before and not answering, has fallen quiet by then: the
-	// period is not begun again as it is heard)
-	o.t += ms_ns(o.set.poll_ms);
-	says(3, at_the_step);
 	says(7, past_it);
 	asks();
 	CHECK(o.net.asked(7, sum) && !o.net.asked(3, sum));
@@ -1873,11 +1865,11 @@ TEST(node_asks_not_kept)
 	CHECK(!gave);
 }
 
-// Asked once (Settings::asked_once): node 2, on shard 2 of stage 1, lacks what stage 0 hands on of step 0 and shard 0's
+// Asked once, where asks are kept (Settings::asks_kept): node 2, on shard 2 of stage 1, lacks what stage 0 hands on of step 0 and shard 0's
 // and shard 1's parts of the handoff; by the layout it takes the first two of node 0 and the third of node 1, which are
 // to make them. It asks each by name. That a node heard its ask says nothing: node 0 says it keeps neither, and both are
-// said again. Once each says that it keeps them, they wait there: not said again an answer's time later, as they are
-// without the setting. Shard 0's part come and an answer's time gone by, the two made with it are late: asked for again,
+// said again. Once each says that it keeps them, they wait there: not said again an answer's time later.
+// Shard 0's part come and an answer's time gone by, the two made with it are late: asked for again,
 // each time. And each is said again once a poll period all the same
 TEST(node_asks_once)
 {
@@ -1913,16 +1905,12 @@ TEST(node_asks_once)
 		o.piece(request_name(a), encode_request(Request{ a, 4, 8, { 11 } }));
 		CHECK(o.net.asked(0, hidden) && o.net.asked(0, part0) && o.net.asked(1, part1));
 	};
-	for (int once : { 1, 0 }) {
-		OneNode o(block_layout(2, 2, 9, 1), 2, with(&Settings::asked_once, once));
+	{
+		OneNode o(block_layout(2, 2, 9, 1), 2);
 		begin(o);
 		says(o, 0, 0, { { hidden, false }, { part0, false } });
 		says(o, 1, 1, { { part1, true } });
 		asks(o, o.set.ask_again_ms);
-		if (!once) {
-			CHECK(o.net.asked(0, hidden) && o.net.asked(0, part0) && o.net.asked(1, part1));
-			continue;
-		}
 		CHECK(o.net.asked(0, hidden) && o.net.asked(0, part0) && !o.net.asked(1, part1));
 		says(o, 0, 0, { { hidden, true }, { part0, true } });
 		asks(o, o.set.ask_again_ms);
@@ -2537,13 +2525,13 @@ TEST(node_pulls_the_first_copy_before_others)
 	CHECK(pulls_as() == (std::set<Class>{ Class::bulk }));
 }
 
-// A value's last window (Settings::last_window_once): what stage 0 hands on of step 0, four pieces, is asked for whole,
-// one window. Half of it come, a window with more to come past it is asked on at once, the rest and as much again; this
-// one has nothing past it: with the setting it is not asked for again then
+// A value's last window: what stage 0 hands on of step 0, four pieces, is asked for whole, one window. Half of it come,
+// a window with more to come past it is asked on at once, the rest and as much again; this one has nothing past it: it
+// is not asked for again then
 TEST(node_asks_a_last_window_once)
 {
-	for (int once : { 0, 1 }) {
-		OneNode o(block_layout(2, 1, 5, 1), 1, with(&Settings::last_window_once, once));
+	{
+		OneNode o(block_layout(2, 1, 5, 1), 1);
 		const RequestId a{ 5, 1 };
 		o.begins(Request{ a, 4, 8, { 11 } });
 		const Name hidden = handed_name(a, 0, 0);
@@ -2564,7 +2552,7 @@ TEST(node_asks_a_last_window_once)
 		o.said.piece = piece_at(hidden, bytes, piece_bytes);
 		o.hears();
 		o.said.piece.reset();
-		CHECK(asked_again() == !once);
+		CHECK(!asked_again());
 	}
 }
 

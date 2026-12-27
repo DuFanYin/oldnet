@@ -176,8 +176,10 @@ void Network::send(int from, int to, std::vector<char> &&d)
 	Flight f;
 	f.from = from;
 	f.to = to;
-	if (cfg.dup > 0 && r.uniform() < cfg.dup)
+	if (cfg.dup > 0 && r.uniform() < cfg.dup) {
 		f.again = 1 + (uint64_t)(latency(d.size()) * r.uniform());
+		twice++;
+	}
 	if (cfg.late > 0 && r.uniform() < cfg.late)
 		f.late = (uint64_t)(cfg.late_s * 1e9 * r.uniform());
 	f.d = std::move(d);

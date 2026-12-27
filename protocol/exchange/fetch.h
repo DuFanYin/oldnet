@@ -90,8 +90,7 @@ struct Asked {
 		Life life;
 		uint64_t at = 0;
 	} kept;
-	// when it is late, waiting on what is to make it: a value made with it came, an answer's time before; or a node
-	// that holds it was first seen, a poll period before (0: neither)
+	// when it is late, waiting on what is to make it: a value made with it came, an answer's time before (0: none did)
 	uint64_t late_at = 0;
 	// When what is missing of it counts as lost on its way, if it is still missing then (0: nothing says so;
 	// Fetch::lost_by). lost_all: all that is missing; else the missing pieces of the run of the parity kept of it.
@@ -99,6 +98,15 @@ struct Asked {
 	bool lost_all = false;
 	int32_t lost_of = -1;	// the node it was on its way from
 	uint32_t off = 0, len = 0;	// the window asked
+	// The node asked may still give of that window: it was asked for it, and has not said since that it neither holds
+	// the value nor keeps the ask.
+	bool may_give = false;
+	// The nodes it went from while each might still give of the window asked of it, ascending by id (Fetch::asks). A
+	// piece one of them brings again is a copy that going from it cost (Fetch::Copies).
+	std::vector<int32_t> gone_from;
+	// ... how many of those times were before any piece of the value came, and the window asked then: what they may
+	// cost is counted once the value's size is known.
+	uint32_t gone_unsized = 0, gone_len = 0;
 	int32_t own = -1;		// its asker's counterpart, as it was asked last
 	bool stands_in = false;		// ... which stands in for one that is gone, and has not answered (stands_in)
 	uint64_t at() const { return at_; }	// when last asked, or a piece last came (0: to be asked now)
@@ -258,10 +266,41 @@ struct Fetch {
 	{
 		return std::any_of(asked.begin(), asked.end(), [&](const auto &kv) { return kv.second.to >= 0 && kv.second.of == of; });
 	}
+	// What asking a value of one node after another cost, counted. moved: the times an ask went from a node that might
+	// still give of the window asked of it; owed: the pieces of those windows, no more of each than the value has from
+	// the window's start on, which may come besides what the next node gives. again: the pieces of a value still asked that had come and came once more from a node gone from so, not the
+	// one asked now (no more than `owed`, and what the network brought twice); again_other: ... from any other node but
+	// the one asked now (one the value was looked for at by name). A parity counts as neither, nor a piece of a value no
+	// longer asked.
+	struct Copies {
+		uint64_t moved = 0, owed = 0, again = 0, again_other = 0;
+		Copies &operator+=(const Copies &o)
+		{
+			moved += o.moved, owed += o.owed, again += o.again, again_other += o.again_other;
+			return *this;
+		}
+	};
+	Copies copies;
 	// a is asked of x now, as class `of`
 	void asks(Asked &a, int32_t x, Class of)
 	{
 		counted(a, -1);
+		if (x != a.to) {
+			if (a.to >= 0 && a.may_give) {
+				if (const auto at = std::lower_bound(a.gone_from.begin(), a.gone_from.end(), a.to); at == a.gone_from.end() || *at != a.to)
+					a.gone_from.insert(at, a.to);
+				copies.moved++;
+				if (const auto c = coming.find(want(a).name); c != coming.end() && !c->second.have.empty())
+					copies.owed += pieces_of(std::min(a.len, c->second.total - std::min(a.off, c->second.total)));
+				else {
+					a.gone_unsized++;
+					a.gone_len = std::max(a.gone_len, a.len);
+				}
+			}
+			if (const auto at = std::lower_bound(a.gone_from.begin(), a.gone_from.end(), x); at != a.gone_from.end() && *at == x)
+				a.gone_from.erase(at);
+			a.may_give = false;
+		}
 		a.to = x;
 		a.of = of;
 		counted(a, 1);
@@ -300,13 +339,6 @@ struct Fetch {
 	}
 	// how far a's turn by name came (none: it is over, and begins again)
 	static void turn_came(Asked &a, const Placement::Turn &to) { a.named = to; }
-	// a waits on what is to make it though a node that holds it is seen: it is late at `late`, unless something
-	// made it late before
-	static void late_by(Asked &a, uint64_t late)
-	{
-		if (a.late_at == 0)
-			a.late_at = late;
-	}
 	// a will be asked of x now (-1: of no one); with_maker: it is left with a node that is to make it. It no longer
 	// waits at the node that kept its ask, unless it is left with that same node; and what another node last said
 	// of it says nothing of x.
@@ -330,8 +362,8 @@ struct Fetch {
 	// nodes (looked_on_shard); at the next of its other candidates (looked_next).
 	static void looked_on_shard(Asked &a, uint64_t now) { a.shard_looked_at = now; }
 	static void looked_next(Asked &a, uint64_t now) { a.next_looked_at = now; }
-	// the window of a asked now
-	static void window_is(Asked &a, uint32_t off, uint32_t len) { a.off = off, a.len = len; }
+	// the window of a asked now, of the node asked
+	static void window_is(Asked &a, uint32_t off, uint32_t len) { a.off = off, a.len = len, a.may_give = true; }
 	// The asks x keeps are said again together with a's, and their poll periods begin again with a's own: each of
 	// them, except a's and those with pieces arriving, is passed to say(name, ask) and counts as kept by x from
 	// now, as far as is known here.
@@ -444,11 +476,11 @@ public:
 	//
 	// A parity (Piece::parity) stands for the one missing piece of its run, as if that piece had arrived; with none
 	// missing it is nothing (false), with several missing it is kept (Assembly::parity). When half of the window
-	// asked has arrived, more is asked at once: the rest and as much again. last_once: but not for a value's last
-	// window, which has nothing past it to ask for (Settings::last_window_once). span: the jitter span on the way
+	// asked has arrived, more is asked at once: the rest and as much again; but not for a value's last
+	// window, which has nothing past it to ask for. span: the jitter span on the way
 	// from `of`, after which the pieces a kept parity covers are lost if still missing (lost_by). began: set if
 	// this is the first piece of the value to arrive.
-	bool take(const Piece &p, int32_t of, const Life &life, uint64_t now, std::optional<std::vector<char>> &whole, bool last_once, uint64_t span, bool &began);
+	bool take(const Piece &p, int32_t of, const Life &life, uint64_t now, std::optional<std::vector<char>> &whole, uint64_t span, bool &began);
 	uint64_t held_bytes() const;
 	// one line: what it asks and of whom, and the pieces missing of what is arriving
 	std::string waits(uint64_t now) const;

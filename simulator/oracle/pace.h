@@ -21,7 +21,9 @@
 //   and while storages take in what they lack, a log's write waits for the piece of it under way, read or written, and
 //   steps_unwritten_most steps go on a piece (copying_s);
 // - stepped: then; the last stage has made a step more. To take: a step through every stage, and the head; and where some
-//   caught up, the writes of the logs they have not written yet (steps_unwritten_most), which it waits for;
+//   caught up, the writes of the logs they have not written yet (steps_unwritten_most), which it waits for; and with no
+//   ask left with a node, half a round of asking at each stage (Rates::round_s): a shard has but the one node as far as
+//   the last step, and the next stage's ask is with it one turn in a round;
 // - walked: the steps after that, a token each, until something is lost again or the request ends. To take: each a step
 //   through every stage, and the head; or, while storages take in what they lack, a piece as above: one a step where
 //   they are all those that have a stage's tables, whose rows a step's token names. (So a link down or a storage that
@@ -72,6 +74,9 @@ struct Rates {
 	double piece_s = 0;			// the longest piece of a storage's read or write, which a log's write waits for (0: no time)
 	Step token, chunk;			// a step caught up on the slowest stage, of a token and of a prompt's chunk
 	Step token_through, chunk_through;	// ... through every stage, and the head
+	// With no ask left with a node (Settings::asks_kept off), a stage's output is asked of one candidate after another, the
+	// stage's nodes and the next's: what the round of them takes. A value one node alone holds is had half a round late.
+	double round_s = 0;
 	int stages = 1;
 };
 

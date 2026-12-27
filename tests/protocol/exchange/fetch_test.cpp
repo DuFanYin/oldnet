@@ -1,5 +1,5 @@
 // Tests of how a node's asks go on (protocol/exchange/fetch.h): a node that does not give is passed; what a value is
-// wanted for; an ask that stands; wants by place; asked again whatever it is wanted for.
+// wanted for; an ask that stands; wants by place; asked again whatever it is wanted for; the copies going from a node cost.
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -61,7 +61,7 @@ TEST(fetch_passes_a_node_that_does_not_give)
 		// a piece of it, come behind that word
 		std::optional<std::vector<char>> whole;
 		bool began = false;
-		CHECK(f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), 0), 6, Life{ 1, 6 }, 550, whole, false, ms_ns(4), began) && !whole && !a.still);
+		CHECK(f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), 0), 6, Life{ 1, 6 }, 550, whole, ms_ns(4), began) && !whole && !a.still);
 		says(6, 1000 + 3 * apart, true, 2000);
 		CHECK(!a.still);
 		says(6, 1000 + 4 * apart, true, 2000, 1, in == Class::step ? Class::bulk : Class::step);
@@ -83,7 +83,7 @@ TEST(fetch_passes_a_node_that_does_not_give)
 		says(6, 10 + 5 * apart, true, 0, 2);
 		CHECK(a.still);
 		// a piece that another brought first: it gives all the same
-		CHECK(!f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), 0), 6, Life{ 2, 6 }, 555, whole, false, ms_ns(4), began) && !a.still);
+		CHECK(!f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), 0), 6, Life{ 2, 6 }, 555, whole, ms_ns(4), began) && !a.still);
 		says(6, 10 + 6 * apart, true, 0, 2);
 		CHECK(!a.still);
 		says(6, 10 + 7 * apart, true, 0, 2);
@@ -91,7 +91,7 @@ TEST(fetch_passes_a_node_that_does_not_give)
 		// one passed that gives again is in the turn again; another node's piece does not take the ask from the one asked
 		a.still = false;
 		a.passed = { 4 };
-		CHECK(f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), piece_bytes), 4, Life{ 1, 4 }, 560, whole, false, ms_ns(4), began) && a.passed.empty() && a.from == 6);
+		CHECK(f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), piece_bytes), 4, Life{ 1, 4 }, 560, whole, ms_ns(4), began) && a.passed.empty() && a.from == 6);
 	}
 }
 
@@ -204,13 +204,13 @@ TEST(fetch_wants_by_place)
 	CHECK(f.wants() == (std::vector<Want>{ Want{ c }, Want{ b, 7 }, Want{ a } }) && f.asked.at(b).to == 5);
 	std::optional<std::vector<char>> whole;
 	bool began = false;
-	f.take(piece_at(b, std::vector<char>(2 * piece_bytes, 'x'), 0), 5, Life{ 1, 5 }, 10, whole, false, ms_ns(4), began);
+	f.take(piece_at(b, std::vector<char>(2 * piece_bytes, 'x'), 0), 5, Life{ 1, 5 }, 10, whole, ms_ns(4), began);
 	CHECK(!whole && f.coming.count(b) == 1);
 	f.want(1, 0, std::nullopt);
 	f.said();
 	CHECK(f.wants() == (std::vector<Want>{ Want{ c }, Want{ a } }) && f.coming.empty() && !f.asked.count(b) &&
 	      noted == (std::vector<Name>{ b, b }));
-	f.take(piece_at(a, std::vector<char>(4, 'y'), 0), 5, Life{ 1, 5 }, 20, whole, false, ms_ns(4), began);
+	f.take(piece_at(a, std::vector<char>(4, 'y'), 0), 5, Life{ 1, 5 }, 20, whole, ms_ns(4), began);
 	CHECK(whole && !f.asked.count(a));
 	f.said();
 	CHECK(f.asked.count(a) == 1 && f.wants() == (std::vector<Want>{ Want{ c }, Want{ a } }));
@@ -264,9 +264,6 @@ TEST(fetch_an_ask_as_it_is_gone_about)
 	CHECK(a.named.begun);
 	Fetch::turn_over(a);
 	CHECK(a.passed.empty() && !a.named.begun && !a.own_silent);
-	Fetch::late_by(a, 500);
-	Fetch::late_by(a, 300);
-	CHECK(a.late_at == 500);
 	// left with node 3, which is to make it and keeps the ask
 	f.asks(a, 3, Class::step);
 	Fetch::asked_as(a, false, Maker::soon, 600);
@@ -301,4 +298,74 @@ TEST(fetch_an_ask_as_it_is_gone_about)
 	f.comes(m);
 	f.said_again_at(a, 3, 950, say);	// (pieces of it come: it is asked by them)
 	CHECK(said.size() == 1);
+}
+
+// What going from one node to another cost is counted (Fetch::Copies): each time the ask goes from a node that may still
+// give of the window asked of it, with that window's pieces; and each piece that had come and comes once more, from such
+// a node or from another, never from the one asked now. A window counts for no more pieces than the value has from its
+// start on; gone from before any piece came, for what the value turns out to have. A node that said it neither holds
+// the value nor keeps the ask gives nothing: going from it counts for nothing. Nor does a parity count, nor a piece of
+// a value asked no more
+TEST(fetch_counts_the_copies_going_from_a_node_cost)
+{
+	const Name n = weights_name(1, 0), m = weights_name(1, 1);
+	const uint32_t total = 4 * piece_bytes;
+	const std::array<uint64_t, classes> apart{ 1, 1, 1 };
+	Fetch f;
+	f.say({ Want{ n }, Want{ m } });
+	Asked &a = f.asked.at(n);
+	const auto piece = [&](uint32_t k, uint8_t parity = 0, const Name &of = weights_name(1, 0)) {
+		Piece p;
+		p.name = of;
+		p.off = k * piece_bytes;
+		p.total = total;
+		p.parity = parity;
+		p.bytes.assign(piece_bytes, (char)k);
+		return p;
+	};
+	const auto comes = [&](int32_t of, uint32_t k, uint8_t parity = 0, const Name &name = weights_name(1, 0)) {
+		std::optional<std::vector<char>> whole;
+		bool began = false;
+		return f.take(piece(k, parity, name), of, Life{ 1, (uint32_t)of }, 100, whole, 0, began);
+	};
+	const auto counted = [&](uint64_t moved, uint64_t owed, uint64_t again, uint64_t other) {
+		return f.copies.moved == moved && f.copies.owed == owed && f.copies.again == again && f.copies.again_other == other;
+	};
+	// asked of node 3 for a window of three pieces: it may give
+	f.asks(a, 3, Class::bulk);
+	CHECK(!a.may_give && counted(0, 0, 0, 0));
+	Fetch::window_is(a, 0, 3 * piece_bytes);
+	CHECK(a.may_give && comes(3, 0) && !comes(3, 0) && counted(0, 0, 0, 0));	// (twice from the one asked: no copy of another's)
+	// asked of it again: nothing is gone from
+	f.asks(a, 3, Class::bulk);
+	CHECK(a.may_give && a.gone_from.empty() && counted(0, 0, 0, 0));
+	// it goes to node 4: node 3 may still give its window
+	f.asks(a, 4, Class::bulk);
+	Fetch::window_is(a, piece_bytes, 2 * piece_bytes);
+	CHECK(a.gone_from == std::vector<int32_t>{ 3 } && counted(1, 3, 0, 0));
+	CHECK(comes(4, 1) && !comes(3, 1) && counted(1, 3, 1, 0));	// node 3 brings again what node 4 brought
+	CHECK(!comes(5, 1) && counted(1, 3, 1, 1));	// and so does a node it never went from
+	CHECK(!comes(4, 1) && counted(1, 3, 1, 1));
+	CHECK(!comes(3, 0, 2) && counted(1, 3, 1, 1));	// (a parity with nothing of its run missing)
+	// node 4 says it has it not, and keeps no ask: going from it costs nothing; back at node 3, that one is gone from no more
+	f.answered(Answer{ n }, 4, Stamp{ Life{ 1, 4 }, 150 }, 100, apart);
+	CHECK(!a.may_give);
+	f.asks(a, 3, Class::bulk);
+	Fetch::window_is(a, 2 * piece_bytes, 2 * piece_bytes);
+	CHECK(a.gone_from.empty() && counted(1, 3, 1, 1));
+	// node 3 says it has it not but keeps the ask: it gives once it has it
+	f.answered(Answer{ n, false, 0, false, true }, 3, Stamp{ Life{ 1, 3 }, 200 }, 150, apart);
+	CHECK(a.may_give);
+	f.asks(a, 6, Class::bulk);
+	CHECK(a.gone_from == std::vector<int32_t>{ 3 } && counted(2, 5, 1, 1));
+	// whole: what comes after counts no more
+	CHECK(comes(6, 2) && comes(6, 3) && !f.asked.count(n) && !comes(3, 2) && counted(2, 5, 1, 1));
+	// gone from before any piece came, twice: the windows asked then were of eight pieces, the value has four
+	Asked &b = f.asked.at(m);
+	for (int32_t x : { 3, 4, 5 }) {
+		f.asks(b, x, Class::bulk);
+		Fetch::window_is(b, 0, 8 * piece_bytes);
+	}
+	CHECK(b.gone_from == (std::vector<int32_t>{ 3, 4 }) && b.gone_unsized == 2 && counted(4, 5, 1, 1));
+	CHECK(comes(5, 0, 0, m) && b.gone_unsized == 0 && counted(4, 13, 1, 1));
 }

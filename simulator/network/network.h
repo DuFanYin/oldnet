@@ -73,6 +73,7 @@ public:
 	uint64_t latency(size_t bytes) const;	// with nothing else on the links, no jitter
 
 	uint64_t dropped = 0, to_unknown = 0;
+	uint64_t twice = 0;	// datagrams delivered twice (Config::dup)
 	std::vector<uint64_t> up_busy;		// by endpoint: how long its link up carried what it sent, ns
 	std::function<void(int, int, const std::vector<char> &)> on_send;	// asked for: each datagram (from, to) as it is sent
 

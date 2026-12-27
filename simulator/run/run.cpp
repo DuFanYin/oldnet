@@ -157,8 +157,12 @@ struct Ages {
 };
 
 // --pace: the parts of the run's recoveries added to the file, a line each: the part, how many times what it was to take it
-// took, both times (s), when it was over, the node, the shard, the request; and the run, by its seed, its conditions and its faults
-void add_pace(const Pace &pace, const SimulateOptions &o, uint64_t seed)
+// took, both times (s), when it was over, the node, the shard, the request; and the run, by its seed, its conditions and its faults.
+// And one line of the copies asking a value of one node after another cost, over all the nodes (Fetch::Copies): the pieces
+// that came once more from a node gone from, over what they may come to, the pieces of the windows those nodes were asked
+// for and the datagrams the network brought twice (1 at the least); those two numbers; when the run was over; how many
+// times a node was gone from so; the pieces that came once more from any other node; the datagrams brought twice.
+void add_pace(const Pace &pace, const SimulatedCluster &sim, const SimulateOptions &o, uint64_t seed)
 {
 	std::ofstream out(o.pace, std::ios::app);
 	std::string of = std::format(" ({})", describe(o));
@@ -167,6 +171,10 @@ void add_pace(const Pace &pace, const SimulateOptions &o, uint64_t seed)
 	for (const Pace::Took &t : pace.took)
 		std::println(out, "{} {:.4f} {:.3f} {:.3f} {:.3f} {} {} {} seed {}{}", name_of(t.part), t.times(), t.took_s, t.due_s, t.at_s, t.node, t.shard,
 			     t.request, seed, of);
+	const Node::Counts c = sim.counts();
+	const uint64_t may = c.pieces_owed + sim.net.twice;
+	std::println(out, "copies {:.4f} {} {} {:.3f} {} {} {} seed {}{}", (double)c.pieces_again / (double)std::max<uint64_t>(may, 1), c.pieces_again, may,
+		     sim.env.queue.now / 1e9, c.asks_moved, c.pieces_again_other, sim.net.twice, seed, of);
 	if (!out)
 		throw std::runtime_error(std::format("--pace {}: not written", o.pace));
 }
@@ -296,7 +304,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	r.ok = r.problems.empty();
 	r.hash = sim.env.record.hash;
 	if (!o.pace.empty())
-		add_pace(oracle.pace, o, seed);
+		add_pace(oracle.pace, sim, o, seed);
 	r.t_end = sim.env.queue.now / 1e9;
 	r.delivered = sim.delivered;
 	r.bytes = (double)sim.bytes;
