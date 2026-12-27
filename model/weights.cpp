@@ -98,33 +98,46 @@ struct TensorPart {
 	size_t outer = 1, stride = 0;  // gather: blocks of the dimensions above its dimension, their stride
 };
 
-// While it lives, a line ggml logs at its debug level the same as the one before is dropped: ggml tells of a
-// tensor it repacks each time it is given bytes of it, and a tensor set a window at a time (through views named
-// as it) is told of once, as one set at once is
-struct RepeatedLogFilter {
-	ggml_log_callback was = nullptr;
-	void *was_data = nullptr;
-	std::string last;
-
-	RepeatedLogFilter()
-	{
-		ggml_log_get(&was, &was_data);
-		ggml_log_set(pass, this);
-	}
-	~RepeatedLogFilter() { ggml_log_set(was, was_data); }
+// ggml tells of a tensor that it repacks each time it is given bytes of it. While this lives, what its thread's calls
+// have ggml say twice in a row at the debug level is said once: so a tensor that is set a window at a time is told of
+// as one that is set at once.
+//
+// ggml has one log for the process. What is put there is put once, before main, and knows nothing of a load. So loads
+// on several threads do not meet in it.
+class RepeatedLogFilter {
+public:
+	RepeatedLogFilter() { last_line = &line_; }
+	~RepeatedLogFilter() { last_line = nullptr; }
 	RepeatedLogFilter(const RepeatedLogFilter &) = delete;
 	RepeatedLogFilter &operator=(const RepeatedLogFilter &) = delete;
-	static void pass(ggml_log_level level, const char *text, void *self)
-	{
-		auto *d = (RepeatedLogFilter *)self;
-		if (level == GGML_LOG_LEVEL_DEBUG) {
-			if (d->last == text)
-				return;
-			d->last = text;
+
+private:
+	struct Log {
+		ggml_log_callback callback = nullptr;
+		void *data = nullptr;
+		Log()
+		{
+			ggml_log_get(&callback, &data);
+			ggml_log_set(say, nullptr);
 		}
-		d->was(level, text, d->was_data);
+	};
+	static void say(ggml_log_level level, const char *text, void *)
+	{
+		if (level == GGML_LOG_LEVEL_DEBUG && last_line) {
+			if (*last_line == text)
+				return;
+			*last_line = text;
+		}
+		log.callback(level, text, log.data);
 	}
+
+	static const Log log;                        // ggml's own
+	static thread_local std::string *last_line;  // of the filter that lives on this thread
+	std::string line_;
 };
+
+const RepeatedLogFilter::Log RepeatedLogFilter::log;
+thread_local std::string *RepeatedLogFilter::last_line = nullptr;
 
 // The model's files as a load reads them, each opened at its first read and closed when the load is over (however it
 // ends). A read takes n bytes of a file at offset straight from the disk (O_DIRECT: whole aligned blocks around them),

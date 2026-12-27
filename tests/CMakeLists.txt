@@ -18,7 +18,7 @@ add_test(NAME protocol-tests COMMAND protocol-tests)
 
 # model-tests: the model's parts that need no model file
 add_executable(model-tests main.cpp model/run/graph_cache_test.cpp model/step/inputs_test.cpp model/step/stage_plan_test.cpp
-               model/shard_test.cpp model/run/runner_test.cpp
+               model/shard_test.cpp model/weights_test.cpp model/run/runner_test.cpp
                model/step/graph_test.cpp)	# last: its threads (OpenMP's) stay, spinning, after it
 target_link_libraries(model-tests PRIVATE model)
 add_test(NAME model-tests COMMAND model-tests)
