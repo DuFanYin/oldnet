@@ -1,7 +1,8 @@
 // The moments of a run a fault can be aimed at (faults.h). What the protocol has to bear is a fault while a decision
 // that nothing takes back is made on what was so a moment ago: so the moments are the decisions', each as it begins to
-// gather what it goes by (before) and as it is made (after). They are seen from outside, by what a node says after an
-// input and said before it, and by the tokens a requester has: the protocol is asked for nothing and told nothing.
+// gather what it goes by (before) and as it is made (after). They are seen from outside, by a node's state
+// (protocol::NodeState) after an input and before it, and by the tokens a requester has: the protocol is asked for
+// nothing and told nothing.
 //
 // A node that turns to another request goes by the queue, as every node does: the first that does so decided it, the others
 // follow.
@@ -18,15 +19,6 @@
 #include "protocol/node/node.h"
 
 namespace simulator {
-
-// what a node says: of itself, and of its lane the request it computes and its record
-struct NodeSays {
-	protocol::Self self;
-	protocol::RequestId request;
-	protocol::LaneRecord rec;
-	NodeSays() = default;
-	explicit NodeSays(const protocol::Node &k) : self(k.self()), request(k.request()), rec(k.record()) {}
-};
 
 // The decisions, by the name a fault is given them by. What a node judges of another, that it is absent, no one says:
 // it is seen in what follows from it (a node gone to another shard)
@@ -61,7 +53,7 @@ public:
 	// what is seen: node n after an input (put_off: the request it computed waits in the queue
 	// there, behind the one it computes now); a requester,
 	// before and after one
-	void node(int n, const NodeSays &before, const NodeSays &now, bool put_off);
+	void node(int n, const protocol::NodeState &before, const protocol::NodeState &now, bool put_off);
 	void asks() { comes({ Decision::begin, false }); }
 	void tokens(size_t before, size_t now, size_t all);
 	int times(Decision of) const	// it was made, so far

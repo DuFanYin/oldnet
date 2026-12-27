@@ -88,6 +88,7 @@ public:
 	// answers of steps forgotten (PlantedBugs::forgotten_answer)
 	struct Counts {
 		uint64_t rows_remote = 0, forgotten_answers = 0;
+		uint64_t steps = 0;	// the steps it computed to their end, whether the node still took the answer or not
 	};
 	Counts counts;
 

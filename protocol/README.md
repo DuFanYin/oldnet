@@ -1,8 +1,10 @@
 # protocol/
 
 Every rule of the distributed system, and nothing else. It knows nothing of the model, does no input or output and
-reads no clock: the time is a parameter, and the interfaces in `io/` are its only way out. The simulator and the runtime
-run the same code, each behind its own network, compute side and storage.
+reads no clock: the time is a parameter, and the interfaces in `io/` are its only way out. A node writes no line of
+its own: whoever runs it reads its state after each input, as one value (`Node::state`), and what happened is the
+difference of two. The simulator and the runtime run the same code, each behind its own network, compute side and
+storage.
 
 There are two endpoints. A **node** serves one shard of the model and computes requests on it. A **requester** submits
 one request and collects its tokens.
@@ -84,7 +86,8 @@ listed the lowest first.
 | | asking | part | sends each ask that is due; takes each arriving piece |
 | | giving | part | answers each ask; queues its value on the uplink |
 | `requester/` | requester | state + rule | one request: its number, the tokens received, when it ends |
-| `node/` | node | part | one class in two files: the loop and its decisions (`node.cpp`), what it hears and says (`talk.cpp`). Also what its units hold in memory, added up, and what whoever judges it reads of it |
+| `node/` | state | value | a node's state as whoever runs it reads it, and the events between two such states |
+| | node | part | one class in two files: the loop and its decisions (`node.cpp`), what it hears and says (`talk.cpp`). Also what its units hold in memory, added up, and what whoever runs or judges it reads of it |
 
 What each unit reads and writes of the others, down to the method, is in `tests/units.tsv`.
 
@@ -127,8 +130,8 @@ pieces began or stopped coming, which values were put into a run's memory or rea
 notes it there. When each kind is taken, and by which index, is written once, in `Node::settle`.
 
 With `Settings::verify` on, every keyed result is recomputed and compared each time, and every index is recomputed by
-its rule where it was just repaired. A difference stops the process. The rule is given by the unit; the comparing and
-the stopping are the mechanism's alone (`Verifier`).
+its rule where it was just repaired. A difference is written to standard error and stops the process. The rule is
+given by the unit; the comparing and the stopping are the mechanism's alone (`Verifier`).
 
 ## Optimizations
 

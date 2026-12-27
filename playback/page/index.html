@@ -46,7 +46,9 @@
         <li id="k-ready" class="on"><i class="k-ready"></i>ready</li>
         <li id="k-stage"><i class="k-stage"></i><span>computing</span></li>
         <li id="k-coming"><i class="k-coming"></i>getting its weights</li>
-        <li id="k-gone"><i class="k-gone"></i>destroyed</li>
+        <li id="k-gone"><i class="k-gone"></i>not running</li>
+        <li id="k-stopped"><i class="k-stopped"></i>stopped for a while</li>
+        <li id="k-cut"><i class="k-cut"></i>a path of its cut</li>
       </ul>
       <ul class="legend" id="after">
         <li class="k-head">AFTER A BLOW</li>
@@ -65,19 +67,21 @@
       <div><dt>tokens</dt><dd id="c-tokens"></dd></div>
       <div><dt>since the last one</dt><dd id="c-pause"></dd></div>
       <div><dt>longest pause</dt><dd id="c-longest"></dd></div>
-      <div title="the stage it came to while a shard of it had no node; it goes on once each has one, through with the steps before (by the tokens' times, when the run does not say)"><dt>stands at</dt><dd id="c-waits"></dd></div>
+      <div title="the stage its next step has come to and that does not compute it: none of its nodes computes, or a shard of it has no node"><dt>stands at</dt><dd id="c-waits"></dd></div>
     </dl>
     <h3>RECOVERY</h3>
     <dl id="parts">
       <div title="shards have no node, and nobody has acted on it yet"><dt>not noticed yet</dt><dd></dd></div>
       <div title="nodes are on those shards, and load their weights, or pull them first when their storage lacks them"><dt>getting weights</dt><dd></dd></div>
-      <div title="every shard has a node again; the computation gets back to where it was"><dt>catching up</dt><dd></dd></div>
+      <div title="every shard has a node again; those that came compute the steps their stage was through already"><dt>catching up</dt><dd></dd></div>
     </dl>
     <h3>NODES</h3>
     <dl>
       <div><dt>running</dt><dd id="c-nodes"></dd></div>
       <div title="started, or gone to another shard, and its weights not loaded yet"><dt>getting weights</dt><dd id="c-coming"></dd></div>
-      <div title="the shard whose weights the fewest nodes left still store: at 0, no node could serve it again (once a storage was wiped, at least so many: no run says when it is filled again)"><dt>fewest storing a shard</dt><dd id="c-copies"></dd></div>
+      <div title="the shard whose weights the fewest nodes left still store, as the nodes say what their storages hold: at 0, no node could serve it again"><dt>fewest storing a shard</dt><dd id="c-copies"></dd></div>
+      <div title="their processes stopped and not ended: they go on where they were"><dt>stopped for a while</dt><dd id="c-stopped"></dd></div>
+      <div title="cuts of the network now: no datagram arrives between a cut's two sides, or from one to the other"><dt>paths cut</dt><dd id="c-cuts"></dd></div>
     </dl>
   </aside>
 </main>

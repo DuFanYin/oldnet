@@ -3,7 +3,7 @@
 // tells nodes of the request, gives it to those that ask for it, asks for the tokens it lacks, and ends when it has the k
 // tokens and enough nodes have written that (or three failure timeouts after it has them), writing to <out>:
 //   tokens <id>...                    the generated tokens
-//   ms <t>...                         when each came, since it sent the request
+// When it started to ask and when each token came are its events (request, token, done: below).
 // The numbers it used before, in processes there were, it takes to be below the clock's (number.h). Exit code 0 when it has
 // them all; 1 if the nodes know of a later request of its own; 2 if the timeout came first, 3 if it was asked to end
 // (SIGINT, SIGTERM, SIGHUP) first (what it had is written in each case).
@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "device/clock.h"
+#include "device/line.h"
 #include "planning/sockets.h"
 #include "protocol/requester/requester.h"
 #include "runtime/endpoint.h"
@@ -37,9 +38,6 @@ static void write_out(const std::string &path, const Requester &q)
 	std::print(f, "tokens");
 	for (int32_t t : q.tokens().out())
 		std::print(f, " {}", t);
-	std::print(f, "\nms");
-	for (uint64_t t : q.tokens().came_at())
-		std::print(f, " {:.1f}", (t - q.started()) / 1e6);
 	std::println(f);
 	fclose(f);
 }
@@ -103,10 +101,22 @@ try {
 	if (!fits((int)prompt.size(), plan.set.chunk_len, n_gen, plan.set.n_ctx))
 		throw std::runtime_error(std::format("requester {}: {} prompt tokens and {} to generate are none, or do not fit in the nodes' {} positions", id, prompt.size(),
 		    n_gen, plan.set.n_ctx));
-	net.start([&requester](int from, std::vector<char> &&d) { requester.message(device_ns(), from, std::move(d)); });
+	// each token as it comes is an event (token: requester, request, n: it has its n-th of the request of that
+	// number), and the last one more (done: requester, request, tokens)
+	net.start([&requester, id, n_gen](int from, std::vector<char> &&d) {
+		const size_t had = requester.tokens().out().size();
+		requester.message(device_ns(), from, std::move(d));
+		const size_t has = requester.tokens().out().size();
+		for (size_t k = had; k < has; k++)
+			log_own(device::Line("token").put("requester", id).put("request", requester.request_id.number).put("n", k + 1).str());
+		if (had < (size_t)n_gen && has >= (size_t)n_gen)
+			log_own(device::Line("done").put("requester", id).put("request", requester.request_id.number).put("tokens", has).str());
+	});
 	const uint32_t used = number_by_clock();
 	const uint64_t t0 = device_ns();
 	requester.start(t0, used);
+	// an event: it starts to ask its request, of so many tokens, its prompt of so many
+	log_own(device::Line("request").put("requester", id).put("tokens", n_gen).put("prompt", prompt.size()).str());
 	int code = 0;
 	loop.on_signal([&](int sig) {
 		if (ends_process(sig)) {

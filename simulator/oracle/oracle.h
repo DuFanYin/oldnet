@@ -56,7 +56,7 @@ struct Oracle final : Watcher {
 	const Recovery recovery;
 	Pace pace;
 
-	void after(int n, const NodeSays &before) override;
+	void after(int n, const protocol::NodeState &before) override;
 	void second() override;
 
 	// Nothing more is asked of the run for the request: its requester has every token, or went away, or asks another

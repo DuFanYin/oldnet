@@ -41,7 +41,7 @@ struct EndpointProcesses {
 	virtual bool knows(int node, int x) const = 0;	// a node's process has endpoint x's address
 	virtual void learn(int node, int requester) = 0;
 	virtual void take(int to, int from, std::vector<char> &&d) = 0;	// the one way into a process
-	virtual void log(const std::string &line) = 0;
+	virtual void failed(int endpoint, const std::string &what) = 0;	// a check failed, by what the endpoint did
 
 protected:
 	~EndpointProcesses() = default;

@@ -89,11 +89,9 @@ button { font: inherit; letter-spacing: inherit; color: inherit; background: non
 .choice .bar.speed.fit { --of: var(--lit); }
 .bar .point.fit { border-radius: 1px; border-color: var(--text); transform: translateY(-50%) rotate(45deg); }
 .bar.speed button.on { color: var(--text); }
-/* at the column's foot: whose data it is. A made-up timeline's is said in a broken line, a simulation's in a whole
-   one, an emulation's filled */
+/* at the column's foot: whose data it is. A simulation's is said in a frame, an emulation's filled */
 #data { margin-top: auto; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding: 12px 0 14px; font-size: 9px; letter-spacing: 0.14em; color: var(--dim); }
 #data b { font-weight: 400; font-size: 10px; padding: 4px 8px; border: 1px solid var(--line-strong); color: var(--text); }
-#data.dummy b { border-style: dashed; color: var(--dim); }
 #data.emulation b { color: var(--ground); background: var(--dim); border-color: var(--dim); }
 /* the one that is filled in its column, and without light or colour: those are the state's */
 #play { width: 100%; display: flex; align-items: center; justify-content: center; gap: 9px; color: var(--ground); background: var(--dim); border-color: var(--dim); font-weight: 600; letter-spacing: 0.12em; }
@@ -147,6 +145,8 @@ button { font: inherit; letter-spacing: inherit; color: inherit; background: non
 .legend .k-ready { background: color-mix(in srgb, var(--lit) 55%, transparent); }
 .legend .k-coming { background: linear-gradient(90deg, var(--mint) 55%, color-mix(in srgb, var(--mint) 30%, var(--ground)) 55%); }
 .legend .k-gone { background: var(--off); border: 1px solid var(--line-strong); }
+.legend .k-stopped { border: 1px dashed var(--lit); background: color-mix(in srgb, var(--lit) 15%, transparent); }
+.legend .k-cut { border: 1.5px dashed var(--rose); background: color-mix(in srgb, var(--lit) 55%, transparent); }
 .legend .k-left { border: 1px solid var(--line-strong); }
 .legend .k-line { height: 1px; background: var(--lit); }
 .legend .k-stage { background: var(--mint); }

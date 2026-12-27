@@ -123,11 +123,11 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		}
 		else if (a == "--whereabouts") o.whereabouts = true;
 		else if (a == "--ages") o.ages = true;
-		else if (a == "--timeline") {
+		else if (a == "--events") {
 			if (i + 1 >= args.size())
 				missing = true;
 			else
-				o.timeline = args[++i];
+				o.events = args[++i];
 		}
 		else if (a == "--pace") {
 			if (i + 1 >= args.size())
@@ -154,8 +154,8 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 			return false;
 		}
 	}
-	if (!o.timeline.empty() && (o.suite || o.random > 1)) {
-		std::println(stderr, "--timeline is of one run: not of --suite or --random with more than one");
+	if (!o.events.empty() && (o.suite || o.random > 1)) {
+		std::println(stderr, "--events is of one run: not of --suite or --random with more than one");
 		return false;
 	}
 	return true;

@@ -1,6 +1,27 @@
 // A run's simulation (docs/simulation/README.md): every node's device, process, compute side and storage, the requesters, on
 // the network, in virtual time; the faults. One thread, events in the queue's order, every draw from the seed: the
 // same seed gives the same run. What watches it (the oracle) is told through a Watcher and changes nothing.
+//
+// It says the run's events (Record::event, device/line.h). As "run", what it does to the endpoints, as whoever runs an
+// experiment does:
+//   off        node | requester [, shard]      its power goes (a node: the shard it was on)
+//   on         node, wiped                     a node is started again (wiped: its storage emptied before)
+//   stop       node | requester, frozen        its process does not run (frozen: nor its kernel)
+//   cont       node | requester                ... runs again
+//   cut        id, a, b, oneway, for_good      the endpoints a reach none of b (b empty: no other) nor, unless oneway,
+//                                              b any of a; for_good: it is not healed
+//   heal       id                              that cut is over
+//   corrupt    node                            its KV caches are changed
+//   hang       node                            its compute side computes nothing from now on
+//   forget     node                            its storage loses the logs it was given, its node not told
+//   unreadable node, requester, request,       its storage reads that step of that request's log of that stage no more
+//              stage, step                     (said by the storage, as the read fails)
+// As each node, in its process's place: start (incarnation, logs, values: the process starts, its storage holding so
+// many logs of so many values; whoever reads the events takes the node's state as NodeState{} from here), then the
+// events between its states after each input (protocol/node/state.h), and restarts (emptied: its storage is emptied
+// and its process started again, as it asked). As each requester: request (requester, tokens, prompt: it starts to
+// ask a request of so many tokens, its prompt of so many), token (requester, request, n: it has its n-th token) and
+// done (requester, request, tokens: it has them all).
 #pragma once
 #include <cstdint>
 #include <deque>
@@ -21,8 +42,8 @@
 namespace simulator {
 
 struct Watcher {
-	// after each input of node n's process: what it said before it
-	virtual void after(int n, const NodeSays &before) = 0;
+	// after each input of node n's process: its state before it
+	virtual void after(int n, const protocol::NodeState &before) = 0;
 	virtual void second() = 0;	// once a second of the run
 
 protected:
@@ -35,7 +56,6 @@ struct SimulatedCluster final : EndpointProcesses {
 		int endpoint;
 		RequesterIo(SimulatedCluster &s, int e) : sim(s), endpoint(e) {}
 		void send(int to, std::vector<char> &&d) override { sim.net.send(endpoint, to, std::move(d)); }
-		void log(const std::string &line) override { sim.log(line); }
 	};
 	// What is asked: the process that asks it. A requester asks its next request as a process started anew, the one before
 	// gone, whether it had every token or not
@@ -102,7 +122,9 @@ struct SimulatedCluster final : EndpointProcesses {
 	bool knows(int node, int x) const override { return nodes[node].machine.knows(x); }
 	void learn(int node, int requester) override;
 	void take(int to, int from, std::vector<char> &&d) override;
-	void log(const std::string &line) override { env.record.log(line); }
+	void failed(int endpoint, const std::string &what) override { env.record.failed(who(endpoint), what); }
+	// whose an endpoint's events are (Record::event)
+	std::string who(int x) const { return (net.is_node(x) ? "node " : "requester ") + std::to_string(x); }
 
 	void after_event(Machine &m);
 
@@ -149,7 +171,8 @@ struct SimulatedCluster final : EndpointProcesses {
 	Watcher *watcher = nullptr;
 
 private:
-	std::vector<NodeSays> before;	// by node: what it said before the input being handled
+	std::vector<protocol::NodeState> before;	// by node: its state before the input being handled
+	void says(int n, const protocol::NodeState &was, const protocol::NodeState &now);	// node n's events between the two
 	void dispatch(Event &e);
 	void second();
 	void start_request(int i);

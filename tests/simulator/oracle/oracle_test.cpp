@@ -150,14 +150,14 @@ TEST(oracle_says_a_kv_cache_given_up)
 {
 	Watched w(with({}));
 	w.until(20);
-	NodeSays before(*w.sim->nodes[4].machine.node);
+	NodeState before = w.sim->nodes[4].machine.node->state();
 	w.oracle.after(4, before);
 	CHECK(w.oracle.taken_back == 0);
 	before.rec.cache += 2;
-	before.self.shard = 3;
+	before.shard = 3;
 	w.oracle.after(4, before);
 	CHECK(w.oracle.taken_back == 1 && w.oracle.taken_back_for_others.empty());
-	before.self.shard = 4;
+	before.shard = 4;
 	w.oracle.after(4, before);
 	CHECK(w.oracle.taken_back == 2 && said(w.oracle.verify().problems, "neither failed nor moved"));
 }

@@ -6,7 +6,7 @@ model, its tokens turned back into text with the model's own vocabulary.
 tokens.txt is dump-ref's (experiments/llama/dump_ref.cpp): the prompt's tokens on its first line, then the token
 decoded at each step, first on its line. The vocabulary is read from the model file's metadata (the first file of a
 model in several); nothing else of the model is read. What is written: the prompt's text and how many tokens it is,
-and the answer a piece a token. from_simulator --said gives it to a run of a prompt as long: the simulator's model
+and the answer a piece a token. playback.timeline --said gives it to a run of a prompt as long: the simulator's model
 has a token's cost and not its text, and which tokens come is the same with or without faults."""
 import argparse
 import json

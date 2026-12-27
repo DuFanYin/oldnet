@@ -36,7 +36,6 @@ struct Net : NodeNetwork {
 		last[to] = d.stamp;
 		sent.emplace_back(to, d);
 	}
-	void log(const std::string &) override {}
 	// the nodes it said r to since the last call, as wanted with so many tokens taken, or as ended (-1)
 	std::set<int> told(const RequestSaid &r)
 	{

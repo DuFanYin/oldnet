@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 #include "device/clock.h"
+#include "device/line.h"
 #include "runtime/node/mem.h"
 
 using namespace device;
@@ -202,12 +203,20 @@ void ShardSlot::read(const Ask &a)
 	if (shared->storage.on() && shared->storage_wait(device::StorageTier::others, device_ns(), all > host ? all - host : 0,
 							 [&] { return wait_ns(0, a.no); }) == 0)
 		return;		// a newer load
-	logf("loaded shard {} (layers {}-{}, rows {}-{} of the head, {:.2f} GiB; the tables' rows read {}) in {:.1f} s",
-	     a.shard, s.first, s.last, s.head_lo, s.head_hi, read / 1073741824.0,
-	     !plan.layout.reads_tables(plan.layout.stage(a.shard))	    ? "nowhere"
-	     : a.tables && plan.layout.holds_tables(id, plan.layout.stage(a.shard)) ? "here"
-								    : "from the nodes that hold them",
-	     (device_ns() - t0) / 1e9);
+	// An event: the shard's weights are loaded. Its layers, its rows of the head, its bytes; where its steps read the
+	// tables' rows (nowhere: its stage reads none; here: its storage held the tables as it loaded; remote: from the
+	// nodes that hold them); and how long the load took, s
+	const char *rows = !plan.layout.reads_tables(plan.layout.stage(a.shard)) ? "nowhere" : a.tables && plan.layout.holds_tables(id, plan.layout.stage(a.shard)) ? "here" : "remote";
+	hooks.log(device::Line("loaded")
+			  .put("shard", a.shard)
+			  .put("first", s.first)
+			  .put("last", s.last)
+			  .put("head_lo", s.head_lo)
+			  .put("head_hi", s.head_hi)
+			  .put("bytes", (uint64_t)read)
+			  .put("rows", rows)
+			  .put("s", (double)(device_ns() - t0) / 1e9)
+			  .str());
 	if (!told.empty())
 		logf("products' costs: {}", told);
 	hooks.loaded(a.epoch, true);

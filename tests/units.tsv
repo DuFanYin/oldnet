@@ -59,6 +59,7 @@ unit	exchange/hooks	interface	-	optimizations:hooks	-	-
 # ---- requester/: another process. It has an evidence and a placement of its own, which it reads and writes
 unit	requester/requester	state+rule	-	state:requester decision:take-number decision:taken-as-received decision:end-request wait:11 wait:12 talk:requester	evidence/evidence(ask_due,classified,echo_for,fresh,life,link,next_in_turn,own_echo,quiet,said,seen,self) evidence/placement(list) evidence/choice(node) base/formats	evidence/evidence(asking,heard,repeat_unanswered_asks)
 # ---- the node, over them all
+unit	node/state	value	-	-	-	-
 unit	node/node	part	RequestValues serving/run:request_values_most serving/run:step_values	inputs:1 decision:storage-failed talk:hand-on resource:datagram talk:group talk:self memory:4 resource:memory	*	*
 #
 # ---- today's classes the target has no place for: owed whole until gone

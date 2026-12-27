@@ -1,5 +1,6 @@
 """A run's processes: where they run (LocalLauncher, EmulatedLauncher, place_of() bringing the emulator up),
-starting, signalling and stopping them (Run), the run itself (run()), and the run's own CPUs (pin_runner())."""
+starting, signalling and stopping them (Run), the run itself (run()), and the run's own CPUs (pin_runner()). What the
+run does to its processes it says as events, in the form the processes write theirs (experiments.line)."""
 import fcntl
 import json
 import math
@@ -15,7 +16,7 @@ from contextlib import contextmanager, nullcontext
 
 from emulator.host import CG, fmt_list, keyed, parse_list
 from emulator.signals import held
-from experiments import no_core
+from experiments import line, no_core
 from experiments.run import BASE_PORT, MIB, REQUESTER_PORT_OFFSET, RUNS, faults
 from experiments.run.measure import MemoryWatch, counts_of, counts_time, let_go_in
 from experiments.run.placement import calibration_core, place, runner_cpus
@@ -332,22 +333,14 @@ class Run:
         return (time.monotonic_ns() - self.log_t0) / 1e9 / self.a.dilation
 
     def start_node(self, i):
-        old = self.nodes.get(i)
-        if old is not None and old.poll() is None:      # a restart of a node still running: it goes first
-            self.signal(i, signal.SIGKILL)
-            old.wait()
         self.nodes[i] = self.place.popen(self.logs, i, [self.a.bin / "compute-node", "--plan", self.plan, "--id", i],
                                          self.dir / f"node{i}.log", "a")
         self.started[i] = self.started.get(i, 0) + 1
 
     def wipe_node(self, i):
-        """node i's storage to be emptied, its process killed first: the mark its storage empties itself by when the
+        """node i's storage to be emptied (its process is gone): the mark its storage empties itself by when the
         process next starts (DiskStorage: emptied), so that what a storage holds, and so what emptying one takes
         away (weights, tables, logs, marks, incarnation), is known in that one place"""
-        old = self.nodes.get(i)
-        if old is not None and old.poll() is None:
-            self.signal(i, signal.SIGKILL)
-            old.wait()
         n = self.dir / f"n{i}"
         n.mkdir(exist_ok=True)
         (n / "emptied").write_text("")
@@ -359,41 +352,65 @@ class Run:
                 self.killed.add(p.pid)
             p.send_signal(sig)
 
-    def happen(self, what, which):
-        """one event of a fault (faults.Event): of node which, or of the cut of that number"""
-        if what in ("cut", "oneway", "heal"):
-            self.place.cut(which, self.a.cuts[which], what != "heal")
+    def happen(self, what, which, say):
+        """One event of a fault (faults.Event), of node which or of the cut of that number: done, then said
+        (say(kind, **values)) as the simulation's cluster says the same (simulator/cluster/simulated_cluster.h): off,
+        a node's process is killed (said as it is, not once it is gone: many killed at once are not waited for one
+        after the other); on, it starts again (wiped: its storage emptied), after off when it still ran; stop and
+        cont (frozen 0: its kernel goes on taking datagrams in); cut, with its two sides, and heal."""
+        if what in ("cut", "oneway"):
+            c = self.a.cuts[which]
+            self.place.cut(which, c, True)
+            say("cut", id=which, a=c.a, b=c.b, oneway=c.oneway,
+                for_good=not any(w == "heal" and k == which for _, w, k in self.a.faults))
+        elif what == "heal":
+            self.place.cut(which, self.a.cuts[which], False)
+            say("heal", id=which)
+        elif what == "kill":
+            self.signal(which, signal.SIGKILL)
+            say("off", node=which)
         elif what in ("restart", "wipe"):
+            old = self.nodes[which]
+            if old.poll() is None:              # it still runs: it goes first, and is gone before the next starts
+                self.signal(which, signal.SIGKILL)
+                say("off", node=which)
+                old.wait()
             if what == "wipe":
                 self.wipe_node(which)
             self.start_node(which)
+            say("on", node=which, wiped=what == "wipe")
+        elif what == "stop":
+            self.signal(which, signal.SIGSTOP)
+            say("stop", node=which, frozen=False)
         else:
-            self.signal(which, {"kill": signal.SIGKILL, "stop": signal.SIGSTOP, "cont": signal.SIGCONT}[what])
+            self.signal(which, signal.SIGCONT)
+            say("cont", node=which)
 
     def ended_by_themselves(self):
         """the nodes whose process ended without the run killing it"""
         return sorted(i for i, p in self.nodes.items() if p.poll() is not None and p.pid not in self.killed)
 
-    def node_log(self, i):
-        p = self.dir / f"node{i}.log"
-        return p.read_text(errors="replace") if p.exists() else ""
-
-    def log_tail(self, i, size=1 << 14):
-        """the end of node i's log (its last size bytes)"""
+    def last_lines(self, i, size=1 << 14):
+        """the Lines (experiments.line) at the end of node i's log: of its last size bytes, the whole lines"""
         try:
             with open(self.dir / f"node{i}.log", "rb") as f:
-                f.seek(max(0, f.seek(0, os.SEEK_END) - size))
-                return f.read().decode(errors="replace")
+                start = max(0, f.seek(0, os.SEEK_END) - size)
+                f.seek(start)
+                text = f.read().decode(errors="replace")
         except OSError:
-            return ""
+            return []
+        return line.read_all(text if start == 0 else text.partition("\n")[2])
 
     def wait_ready(self, timeout=900):
-        """the device's seconds until every node is ready (timeout too)"""
+        """the device's seconds until every node is ready: has said so (its event `ready`), which each is looked for
+        at its log's end until it has (timeout too)"""
         f = self.a.dilation
         timeout *= f
         t0 = time.time()
+        ready = set()
         while True:
-            ready = [i for i in range(self.a.N) if "ready on shard" in self.node_log(i)]
+            ready |= {i for i in range(self.a.N)
+                      if i not in ready and any(x.kind == "ready" for x in self.last_lines(i))}
             dead = [i for i, p in self.nodes.items() if p.poll() is not None]
             if dead:
                 raise SystemExit(f"experiments.run: node(s) {dead} ended before being ready (see {self.dir})\n" +
@@ -422,7 +439,7 @@ class Run:
         end = time.monotonic() + wait
         waiting = set(asked)
         while waiting:
-            waiting = {i for i in waiting if (counts_time(self.log_tail(i)) or -1.0) < t_ask}
+            waiting = {i for i in waiting if (counts_time(self.last_lines(i)) or -1.0) < t_ask}
             if not waiting or time.monotonic() > end:
                 break
             time.sleep(0.05)
@@ -431,7 +448,7 @@ class Run:
     def held_now(self, i):
         """what node i holds of requests, by its last counts: [node, requests it is told of and not done, KV caches];
         None: its counts do not say"""
-        c = counts_of(self.log_tail(i))
+        c = counts_of(self.last_lines(i))
         if "held_requests" not in c:
             return None
         return [i, c["held_requests"], c["held_kv_caches"]]
@@ -507,12 +524,24 @@ def container_out_of_memory():
     return keyed(CG / "memory.events.local").get("oom", 0)
 
 
-def run(a, r, prompts, rec):
+def run(a, r, prompts, rec, command):
     """The run: the nodes started, the requesters once every node is ready (those of --start at their time), the
     faults when due; every process killed at the end however it ends. What it saw, for report() (as seen.json
-    keeps it); its lines go to rec."""
+    keeps it); its lines go to rec. What it is and what it does to its processes are its events (experiments.line,
+    said by "run" at the logs' time: run, the layout, the requests and the arguments, command; then Run.happen's;
+    end, with the requests' time): they go to rec's file among its sentences, and to what it saw as `events`."""
+    events = []
+
+    def say(kind, **values):
+        said = line.write(r.log_time(), "run", kind, **values)
+        rec.keep(said)
+        events.append(line.event(line.read(said)))
+
     where = f"emulated {a.emulate}" if a.emulate else "on this host"
     rec.log(f"experiments.run: {a.stages} x {a.P} shards, {a.N} nodes {where}, {len(prompts)} request(s): {r.dir}")
+    say("run", version=line.VERSION, source="processes", stages=a.stages, shards_per_stage=a.P, nodes=a.N,
+        store=a.store, requests=len(prompts), tokens=a.n_gen, prompt=len(prompts[0]), chunk=a.chunk_len,
+        command=command)
     out_of_memory = container_out_of_memory() if a.emulate else 0
     for i in range(a.N):
         r.start_node(i)
@@ -555,11 +584,12 @@ def run(a, r, prompts, rec):
                 while pending and pending[0][0] <= now:
                     due.append(pending.pop(0))
                 for what in dict.fromkeys(w for _, w, _ in due):
-                    rec.log(faults.line(what, [i for _, w, i in due if w == what], a.cuts, now, r.log_time()))
+                    rec.log(faults.said(what, [i for _, w, i in due if w == what], a.cuts, now, r.log_time()))
                 for _, what, which in due:
-                    r.happen(what, which)
+                    r.happen(what, which, say)
                 time.sleep(0.05)
             took = (time.time() - t0) / a.dilation
+            say("end", took=took)
         # the nodes' last counts, once they let go of the requests (those that cannot end hold on: --stops)
         budget = r.dir / "budget.txt"
         wait = let_go_in(budget.read_text()) if budget.exists() and not a.stops else None
@@ -572,7 +602,7 @@ def run(a, r, prompts, rec):
         tasks = most_tasks(r) if a.emulate else 0
     finally:
         r.stop_all()
-    return {"took": took, "pending": [list(f) for f in pending], "crashed": crashed, "oom": oom,
+    return {"events": events, "took": took, "pending": [list(f) for f in pending], "crashed": crashed, "oom": oom,
             "container_oom": out_of_memory, "tasks": tasks, "unanswered": unanswered, "left": left,
             "started": [[i, k] for i, k in sorted(r.started.items())], "memory": mem.state(),
             "network": readings.summary() if a.emulate else None}

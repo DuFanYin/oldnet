@@ -1,122 +1,112 @@
-# A run's timeline
+# A run played back
 
-What a run says for the page that plays it back (`page/`): the things that happened in it, one a line, in the
-order of their times. The simulator and the real processes are to say the same timeline of the same run, so it
-holds only what both can say:
+A run's timeline is nothing of its own: it is the events the run's processes wrote, put together in the order of
+their times. The page (`page/`) folds them into the run's state at a time and draws that state.
 
-- what the experiment did to a node: stopped it, started it again;
-- what a node said of itself: the lines the protocol logs, which are the same code in both;
-- what the requester got: its tokens.
-
-What only an observer of the whole run knows (a value no node holds any more, whether the nodes left can still
-answer) is not in it. And what follows from these is not said either: that a shard has no node is the page's to
-work out from the nodes' events, so the two sources cannot differ in it.
-
-The quantities are the protocol's own (a node runs or not, the shard it is on, a request's lane, its
-tokens), not the code's variables.
+What an event is, and the form of the line a process writes it as, is said where it is written: `device/line.h` (the
+form: a time, whose it is, its kind, what it carries by name), `protocol/node/state.h` (a node's events, which are
+what changed between two states of it), `simulator/cluster/simulated_cluster.h` and `runtime/` (the events of whoever
+runs a node, a requester or the experiment). The simulator and the real processes write the same events of the same
+run, by the same code where it is the node's.
 
 ## The file
 
-Text, UTF-8, a JSON object a line. The first line is the run; each line after it is an event, with `t`, its time
-in seconds since the run's origin, and `e`, its kind; the times do not go down.
+    simulate $ARGS --events run.events && uv run -m playback.timeline run.events > run.timeline
+    uv run -m playback.timeline runs/runtime/<run> --model models/<model>.gguf --check > run.timeline
 
-### The run
+`playback.timeline` reads one output or several (the simulator's `--events` file, or what it printed with
+`--verbose`; a real run's directory, which is its `run.log` and every process's log), takes the events and leaves the
+counts and the sentences, and writes them in the order of their times. Text, UTF-8, a JSON object a line.
+
+The first line is the run: `timeline` (the events' version, `device::events_version`: 2), and what the run's `run`
+event carries: `source` (`simulator` or `processes`), `stages`, `shards_per_stage` (shard q is of stage q /
+shards_per_stage), `nodes` (numbered from 0; the requesters' endpoints follow), `store` (the most shards a storage
+holds at the start), `requests`, `tokens` (a request asks for so many), `chunk` (so many tokens of a prompt are a
+step), `command`. To these the program adds:
 
 | key | |
 |---|---|
-| `timeline` | the format's version: 1 |
-| `source` | `simulator`, `processes`, or `made-up` (no run's: `made_up.py`) |
-| `stages`, `shards_per_stage` | the layout: shard q is of stage q / shards_per_stage |
-| `nodes` | how many nodes there are; they are numbered from 0 |
-| `tokens` | how many tokens a request asks for, when the run says (else absent) |
-| `command`, `version` | the run's arguments and the code's commit, when known |
-| `store`, `chunk` | how many shards a node stores at most and how many tokens of a prompt go at once, when known; else the page takes them of `command` (`--store`, `chunk_len`), and with neither says nothing of what is stored, and takes the protocol's 8 for the other |
-| `scene` | what the run is of, for the page's choices: its `name` (`destroyed`: one request while nodes are destroyed and nothing else; `undisturbed`; `faults`: any other), and for `destroyed` the percent of the nodes, `destroyed`, in how many `blows`, and `max` when it is as many as the request can go on after: of a run, the most with which the request is still answered in 99 of 100 choices of which nodes are destroyed (the one who makes the run says so, `--most`); of a made-up one, a node left for each shard |
-| `prompt` | the request's prompt: how many `tokens` it is and, when the run gives them, its `text` and its `answer`, the answer's tokens as text, a piece each. The answer is known before the run (a fault changes when a token comes, never which), so the page shows it all, dim, and lights a piece as the requester has its token |
-| `title` | a line for the page's head (optional) |
+| `prompt` | the request's prompt: how many `tokens` it is and, when given (`--said`, a file of `playback.said`'s; `--model`, of a real run's own prompt and reference), its `text` and its `answer`, the answer's tokens as text, a piece each. The answer is known before the run (a fault changes when a token comes, never which), so the page shows it all, dim, and lights a piece as the requester has its token |
+| `scene` | what the run is of, for the page's choices, worked out of its events: its `name` (`destroyed`: nodes' processes ended and nothing else done to it; `undisturbed`; `faults`: anything else), and for `destroyed` the percent of the nodes, `destroyed`, in how many `blows` (the times), and `max` when whoever made the timeline says it is as many as the request goes on after (`--most`) |
+| `title`, `version` | a line for the page's head, and the code's commit, when given |
 
-### The events
+Every line after it is an event: `t`, its time in seconds since the run's origin; `e`, its kind; `node`, when a node
+said it of itself; and what it carries, under the names the process wrote.
 
-| `e` | with | what happened | whose |
-|---|---|---|---|
-| `off` | `node` | the node's process stops | the experiment's |
-| `on` | `node`, `wiped` | it starts again on its home shard (node n's is n mod the shards), nothing in memory; `wiped`: nothing in its storage either | the experiment's |
-| `ready` | `node`, `shard` | the node has the shard's weights loaded and computes on it | the node's |
-| `assigned` | `node`, `shard`, `was` | the node leaves its shard, `was`, for one that no node is on, and is on that one from then; it loads the weights, and first pulls them of other nodes when its storage lacks them | the node's |
-| `request` | `requester`, `request` | the requester starts to ask its request, the how-manieth of the run | the experiment's |
-| `token` | `n` | the requester has `n` tokens of its request | the requester's |
-| `done` | | the requester has them all | the requester's |
-| `replay` | `node`, `steps` | the node, new on its shard, computes again the steps the shard was through, from the values in the logs | no run says it yet |
-| `replayed` | `node` | it is through with them | no run says it yet |
-| `stage` | `stage`, `token` | the stage has handed on its part of token `token` (they count from 1; 0: of a piece of the prompt before the one that gives the first token) | no run says it yet |
-| `wrong` | `text` | a check of the protocol's own failed: its line | the node's |
-| `end` | `result` | the run is over; `result` is the run's own summary, to check the timeline against | the experiment's |
+`--check` holds the events against the counts: of each node that ran in one process from the run's start to its end,
+the steps its events say it went through are no more than those its compute side counted, and those no more than the
+steps its events say it began. `uv run -m playback.pauses run.timeline` says of each long wait between two tokens
+what happened within it.
 
-## What the sources lack today
+## The fold
 
-- The simulator says a token came but not whose: with more requests than one, `token` and `done` are of no request
-  in particular, and `n` counts the tokens of them all.
-- What the nodes say is read of the protocol's lines (the only thing the protocol says them by), so a line said
-  otherwise is an event lost; the simulator's tests count a run's events against what the nodes counted.
-- The simulator's model is made up (it has a token's cost, not its text): a simulator run's timeline has its
-  prompt's length, and its text only when that of a prompt as long is given to it from a run of the real model.
-- No source says `stage`: the page works out what the stages did from the tokens' times and from which shards had a
-  node ready, by what the protocol has a stage do (`page/timeline.js`, `estimate`), and says that it did. Against the
-  nodes' own logs of a run of 320 processes, undisturbed, it is within a stage's time (0.34 s) of when each stage was
-  through with a step; so it is, in a simulated run with half the nodes destroyed, of the token that stood at a stage whose
-  nodes had just come. Of the token under way at the blow it has the time lost right and not where: 2 s off, there.
-- No source says how far a node's KV cache is (`replay`): that a node which came to a shard computes the steps again is
-  seen only where the request stands for it.
-- No source says when a storage that was wiped holds its shards again, nor how much of a shard a node has pulled: its
-  mark fills evenly. Of ten nodes that pulled one in real runs, eight were within a tenth of that; the other two had
-  waited for a node that gave to others first.
-- The simulator says how many shards a node stores only by its arguments, so a run that takes the default does not say.
-- A process stopped for a while and started again where it was (SIGSTOP), and a cut of the network, are no event yet: a
-  real run's are counted among what `from_run` leaves out.
+`page/timeline.js` folds the events into the state of the run at a time, and is the one place that does. It works
+nothing out that the events do not say.
 
-## The programs
+A node, from its events:
 
-    simulate $ARGS --timeline run.timeline
-    uv run -m playback.from_simulator out.txt --command "$ARGS" --check > run.timeline
-    uv run -m playback.from_run runs/runtime/<run> --model models/<model>.gguf --check > run.timeline
-    uv run -m playback.said runs/ref/<run>/tokens.txt models/<model>.gguf > said.json
-    uv run -m playback.made_up > made-up.timeline
-    uv run -m playback.pack run.timeline -o run.html
-    uv run -m playback.site out/ run.timeline ... --made-up --said said.json said.json:20 ...
+| event | the node |
+|---|---|
+| `start` | its process runs, and has nothing of one before: no shard, an empty storage, no request. Every event of its after this is a change from that state, so a process that starts with an empty storage says no `stores` |
+| `off` (the experiment's, of the node) | its process has ended |
+| `assigned` | it is on that shard, and not ready |
+| `ready` | it has the shard's weights loaded |
+| `stores` | its storage holds these shards' weights |
+| `pulled` | it has so many of so many parts of that shard's weights in its storage |
+| `computes` | its lane computes that requester's request |
+| `step`, `through` | it is at work on that step from `step` until `through` (or until `dropped`, another `computes`, `assigned`, `off`: the step was cut short); its KV cache includes the step from `through` on |
+| `stop`, `cont` (the experiment's) | its process is stopped, and goes on |
 
-`simulate --timeline` writes a run's timeline as the run goes (`simulator/base/timeline.h`), with no `--verbose`: its
-first line has the run's layout, its request's length and its scene of its faults, and its arguments as `command`;
-the events after `end` are of the while the run goes on to see that the nodes let the request go.
-`from_simulator` reads what `simulate ... --verbose --moments` printed, the same timeline of a run printed so; with it a timeline's first line has what is not the run's to say
-(`--version`, `--title`, `--said`, `--most`), and of the run only what its `--command` says.
-`--check` folds the timeline and compares what it comes to with the run's own summary (the nodes that run, the
-moves, the tokens); a difference is an error.
-`from_run` reads a real run's directory: the nodes' logs (the protocol's lines, read by the same patterns,
-`protocol_lines`), its plan, what the run did to the nodes, and when the requester had each token; `--check` compares what each
-node that ran to the end counted of its own events with the timeline's.
-`said` writes a request's text from a reference run of the real model: the prompt, and the answer a piece a
-token, turned back into text with the model's vocabulary; `from_simulator --said` gives it to a run of a prompt
-as long. `made_up` writes a timeline of no run, with the `stage` events no run says yet; the
-page's top line says where a timeline is from when it is pointed at. `pack` writes the page and a timeline as one
-HTML file that opens with no server and no network.
-`site` writes a directory for a file server: the page, the timelines given, and the list of them the page's
-choices are made of (a run is chosen by what it is of, an option at a time).
+The experiment's `on` is a mark of what was done; the node's own `start` is what the fold takes. `cut` and `heal`
+are the cuts of the network that hold now. `request`, `token` and `done` are a requester's.
+
+What follows from these is not in a timeline; the fold derives it:
+
+- a shard has no node when none that runs is ready on it;
+- a stage is through a step once each of its shards has a node whose KV cache includes it, for the request under way
+  (the first asked and not answered);
+- the request stands at a stage when its next step has come there (the stage before is through it) and the stage does
+  not compute it: none of its nodes is at work, or a shard of it has no node. A stage that has waited less than a
+  stage usually takes (a token's usual time, by the stages) is on its way;
+- a recovery lasts from when a shard has no node while a request is under way until every shard has one and none is
+  behind its stage (its nodes through fewer steps than the stage had handed on: they compute those again). Its three
+  parts: no node is on its way to an empty shard; nodes are getting weights; every shard has a node and some catch up.
+
+A timeline of version 1 (before the nodes said their steps and their storages) is read too: its events are said as
+the same events of today. What it does not say, the page says it does not: where the request stands, the catching
+up, what the storages hold.
+
+Going back in time folds again from a state kept every 4,096 events, not from the start: 220,000 events of 1,600
+nodes fold in 30 to 50 ms from the start, and in 2 to 5 ms from a state kept.
+
+`tests/playback/page_test.js` tests the fold with node, and runs the whole page over a timeline with nothing to draw
+on; `tests/playback/test_page.py` gives it a simulated run's.
 
 ## The page
 
 Plain HTML, CSS and JavaScript, drawn on a canvas; no framework, no build, nothing fetched from outside.
-`page/timeline.js` reads a timeline and folds it to the run's state at a time (no drawing; `playback.fold` in
-Python folds the same way, for `--check`); `page/figure.js` draws the layout as a ring, a stage a sector, in the
-order a token goes round; every mark in it is a node, drawn twice and the same both times: outside in its place, which
-never changes, and inside in the shard it is on now, a cell a shard, with a line between the two when it went to
-serve another. Grey is a node that is ready and green one at work (all of it as it computes; as it gets a shard's
-weights, as far as it has come); dark is a node destroyed, and a bare outline the room of one that went elsewhere; a
-shard no node serves is rose, only its edge once a node there is getting the weights, and so is the frame of the stage
-the request stands at, green from when each of its shards has a node again until it goes on; the requester is outside,
-where the ring closes, on the right.
-`page/main.js` is the choices on the left (every run given can be come to; the same scene of the real processes and of
-the simulator, one from the other) and after them what plays the run (at the speed a run starts with, a token
-goes round the ring in half a second, whatever run it is), a lamp over the ring with the one state the request is in
+
+    uv run -m playback.pack run.timeline -o run.html
+    uv run -m playback.site out/ run.timeline ...
+
+`pack` writes the page and a timeline as one HTML file that opens with no server and no network. `site` writes a
+directory for a file server: the page, the timelines given, and the list of them the page's choices are made of (a
+run is chosen by what it is of, an option at a time).
+
+`page/figure.js` draws the layout as a ring, a stage a sector, in the order a token goes round; every mark in it is a
+node, drawn twice and the same both times: outside in its place, which never changes, and inside in the shard it is
+on now, a cell a shard, with a line between the two when it went to serve another. Grey is a node that is ready and
+green one at work (all of it while it is at a step; while it gets a shard's weights, as much of it as its storage has
+of them); dark is a node whose process does not run, and a bare outline the room of one that went elsewhere; a node
+whose process is stopped is an outline with a broken edge, and one a cut names has a broken rose frame. A shard no
+node serves is rose, only its edge once a node there is getting the weights. The frame of the stage the request
+stands at is rose while a shard of it has no node, and bright when each has one. The requester is outside, where the
+ring closes, on the right.
+
+`page/main.js` is the choices on the left (every run given can be come to; the same scene of the real processes and
+of the simulator, one from the other) and after them what plays the run (at the speed a run starts with, a token goes
+round the ring in half a second, whatever run it is), a lamp over the ring with the one state the request is in
 (answering, recovering, answered), a blow said as it falls, the legend under the ring, the same moment in numbers on
-the right (the request, a recovery's three parts, the nodes), the prompt and the answer as it comes, and the time axis
-(over its line a bar a token, under it the shards with no node); every colour is in `page/page.css`.
+the right (the request, a recovery's three parts, the nodes, the processes stopped and the paths cut), the prompt and
+the answer as it comes, and the time axis (over its line a bar a token, under it the shards with no node); every
+colour is in `page/page.css`.

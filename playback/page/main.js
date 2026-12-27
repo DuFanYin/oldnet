@@ -10,7 +10,7 @@
 
   // --- the choices: a run is chosen by what it is of, an option at a time; none is typed. They read as a sentence:
   // a request of so many tokens in and so many out, on so many nodes, so many of them destroyed, in so many blows; then
-  // whose data it is, the real processes', the simulator's or made up, when there is more than one. Every run can be
+  // whose data it is, the real processes' or the simulator's, when there is more than one. Every run can be
   // come to: a choice takes the run that is so and else the most like the one that plays ----------------------------
   const short = n => n < 1000 ? String(n) : `${(n / 1000).toFixed(n < 10000 ? 1 : 0)}K`;
   const MANY = 1e6;                         // a request's two lengths as one number, in order of the first
@@ -27,7 +27,7 @@
   const of = r => ({scene: r.scene?.name ?? 'other', layout: `${r.stages} × ${r.shards_per_stage}`, source: r.source, nodes: Math.floor(r.nodes / (r.stages * r.shards_per_stage)),
                     request: r.prompt?.tokens && r.tokens ? r.prompt.tokens * MANY + r.tokens : undefined,
                     destroyed: r.scene?.max ? Infinity : r.scene?.destroyed, blows: r.scene?.blows});
-  const prefer = r => ['made-up', 'simulator', 'processes'].indexOf(r.source);
+  const prefer = r => ['simulator', 'processes'].indexOf(r.source);
   // the runs that are so in one choice: those as the one that plays in the most others first, and of these a real one
   const alike = (r, but) => GROUPS.filter(([k]) => k !== but && k !== 'source' && of(r)[k] === of(chosen)[k]).length;
   const like = (key, value) => runs.filter(r => of(r)[key] === value)
@@ -140,8 +140,7 @@
   }
 
   // a timeline's source (timeline.md), as the page names it: its class, its name, and what it is
-  const DATA = {'made-up': ['dummy', 'DUMMY', 'made up to lay the page out: no run made this timeline'],
-                simulator: ['simulation', 'SIMULATION', 'a run of the simulator'],
+  const DATA = {simulator: ['simulation', 'SIMULATION', 'a run of the simulator'],
                 processes: ['emulation', 'EMULATION', 'a run of the real processes']};
 
   async function play(r) {
@@ -159,7 +158,7 @@
     note.hidden = true;
     $('#what').textContent = p.run.title || `${p.N} NODES · ${p.G} STAGES × ${p.P} SHARDS`;
     $('#what').title = [`from: ${p.run.source}`, p.run.version, p.run.command].filter(Boolean).join('\n');
-    // whose data it is, at the foot of the left column: a made-up timeline's, a simulation's, or an emulation's
+    // whose data it is, at the foot of the left column: a simulation's, or an emulation's
     const [is, name, what] = DATA[p.run.source] ?? ['', String(p.run.source ?? 'unknown').toUpperCase(), ''];
     $('#data').className = is;
     $('#data').hidden = new Set(runs.map(r => r.source)).size > 1;          // (it is one of the choices then)
@@ -179,8 +178,8 @@
       answer.append(s);
     }
     got = 0;
-    $('#k-stage').hidden = !p.hasStages && !p.stagesEstimated;              // no run says which stage computes
-    $('#k-stage span').textContent = p.stagesEstimated ? 'computing (by the tokens\' times)' : 'computing';
+    // what this run did not say is said so, where it would be: its nodes' steps, what their storages hold
+    $('#k-stage span').textContent = p.said.steps ? 'computing' : 'computing: ' + UNSAID;
     const at = Number(new URLSearchParams(location.hash.slice(1)).get('t'));
     t = at > 0 ? Math.min(at, p.duration) : 0;
     playing = !(at > 0);
@@ -188,6 +187,7 @@
   }
 
   function say(text) { note.textContent = text; note.hidden = false; }
+  const UNSAID = 'this run did not say';
 
   // --- the clock ----------------------------------------------------------------------------------------------
   const TURN = 0.5;                         // s, a token's way round the ring at the speed that fits a run, whatever run
@@ -287,20 +287,21 @@
   // the same moment in numbers, in the right column
   function drawState() {
     drawLamp();
-    const since = !c.done && c.tokens ? c.t - c.tokenAt : 0, waits = c.waitsAt(), {now, spent} = c.parts();
+    const since = !c.done && c.tokens ? c.t - c.tokenAt : 0, stands = c.stands(), {now, spent} = c.parts();
     text('#c-tokens', of2(c.tokens, p.total));
     text('#c-pause', since ? seconds(since) : '–');
     text('#c-longest', c.tokens > 1 ? seconds(Math.max(c.longest, since)) : '–');
-    text('#c-waits', waits ? `stage ${String(waits.stage).padStart(2, '0')}` : '–');
-    [...$('#parts').children].forEach((row, i) => {
+    text('#c-waits', !p.said.steps ? UNSAID : stands ? `stage ${String(stands.stage).padStart(2, '0')}` : '–');
+    [...$('#parts').children].forEach((row, i) => {         // (with no steps said, none is seen to catch up)
       row.className = i === now ? 'now' : '';
-      row.lastElementChild.textContent = i === now || spent[i] > 0 ? seconds(spent[i]) : '–';
+      row.lastElementChild.textContent = i === 2 && !p.said.steps ? UNSAID : i === now || spent[i] > 0 ? seconds(spent[i]) : '–';
     });
     text('#c-nodes', of2(c.alive, p.N));
     text('#c-coming', String(c.alive - c.nReady));
     const copies = c.copies();
-    $('#c-copies').parentNode.hidden = !copies;
-    if (copies) text('#c-copies', `${c.wiped ? '≥ ' : ''}${Math.min(...copies)}`);
+    text('#c-copies', copies ? String(Math.min(...copies)) : UNSAID);
+    text('#c-stopped', String(c.stopped.reduce((sum, x) => sum + x, 0)));
+    text('#c-cuts', String(c.cuts.size));
     for (const [id, a_second] of [['#at', 1], ['#wall', rate()]]) {             // the run's clock, and the one on the wall
       text(`${id} i`, a_second ? (c.t / a_second).toFixed(1) : '–');           // (at ×0 the wall's clock has no end)
       text(`${id} span`, a_second ? `/ ${(p.duration / a_second).toFixed(1)} s` : '/ – s');
@@ -310,10 +311,10 @@
 
   // the marks the ring has now: their lines of the legend are lit
   function drawLegend() {
-    const waits = c.waitsAt(), moved = c.shard.some((q, n) => c.on[n] && q !== p.home[n]), is = {
-      'k-stage': c.replaying.includes(1) || (waits && !waits.lacks) || p.work.some(x => x.from <= c.t && c.t < x.to),
-      'k-coming': c.nReady < c.alive, 'k-gone': c.alive < p.N, 'k-none': c.full && c.empty > 0, 'k-waits': waits !== null,
-      'k-moved': moved, 'k-left': moved};
+    const moved = c.shard.some((q, n) => c.on[n] && q >= 0 && q !== p.home[n]), is = {
+      'k-stage': c.computing.includes(1), 'k-coming': c.nReady < c.alive, 'k-gone': c.alive < p.N,
+      'k-stopped': c.stopped.includes(1), 'k-cut': c.cuts.size > 0,
+      'k-none': c.full && c.empty > 0, 'k-waits': c.stands() !== null, 'k-moved': moved, 'k-left': moved};
     for (const id in is) $(`#${id}`).classList.toggle('on', is[id]);
   }
 
@@ -451,6 +452,11 @@
   axis.onpointerleave = () => { axisHover = null; };
 
   // --- the figure's pointer: what a node is ---------------------------------------------------------------
+  // numbers in ascending order, as text: those that follow each other as their first and last
+  const ranges = xs => xs.reduce((out, x, i) => {
+    if (i && x === xs[i - 1] + 1) out[out.length - 1][1] = x; else out.push([x, x]);
+    return out;
+  }, []).map(([a, b]) => a === b ? `${a}` : `${a} to ${b}`).join(', ');
   ring.onpointermove = e => {
     if (!p) return;
     const r = ring.getBoundingClientRect();
@@ -461,15 +467,19 @@
       const q = hover.shard, count = c.count[q], copies = c.copies();
       tip.innerHTML = [line('SHARD', `${q} · stage ${Math.floor(q / p.P)}`),
                        line('SERVED BY', count ? `${count} ${count === 1 ? 'node' : 'nodes'}` : 'no node'),
-                       ...(copies ? [line('WEIGHTS STORED BY', `${c.wiped ? 'at least ' : ''}${copies[q]} ${copies[q] === 1 ? 'node' : 'nodes'}`)] : [])].join('<br>');
+                       line('WEIGHTS STORED BY', copies ? `${copies[q]} ${copies[q] === 1 ? 'node' : 'nodes'}` : UNSAID)].join('<br>');
     } else {
-      const q = c.shard[n], kept = c.on[n] && c.kept[n] ? p.stores(n) : null, has = c.has(n, q);
-      const more = [...(c.on[n] ? c.more.get(n) ?? [] : [])].sort((a, b) => a - b);
-      const state = !c.on[n] ? `destroyed at ${c.offAt[n].toFixed(1)} s`
-        : c.ready[n] ? `serves shard ${q}, stage ${Math.floor(q / p.P)}`
-        : `${has ? 'loads' : has === false ? 'pulls, then loads,' : 'gets'} the weights of shard ${q}, stage ${Math.floor(q / p.P)}`;
-      tip.innerHTML = [line('NODE', n), line('NOW', state),
-                       ...(kept || more.length ? [line('STORES', `shards ${[...(kept ? [`${kept[0]} to ${kept[0] + kept[1] - 1}`] : []), ...more].join(', ')}`)] : [])].join('<br>');
+      const q = c.shard[n], at = `shard ${q}, stage ${Math.floor(q / p.P)}`, pull = c.pull[n], has = c.has(n, q);
+      const state = !c.on[n] ? (c.offAt[n] < 0 ? 'not started' : `its process ended at ${c.offAt[n].toFixed(1)} s`)
+        : q < 0 ? 'starts'
+        : c.ready[n] ? (c.computing[n] ? `computes step ${c.through[n] + 1} on ${at}` : `serves ${at}`)
+        : pull && pull.shard === q ? `pulls the weights of ${at}: ${pull.done} of ${pull.of} parts`
+        : `${has ? 'loads' : has === false ? 'is to pull' : 'gets'} the weights of ${at}`;
+      const sides = [...c.cuts].filter(([, x]) => x.a.includes(n) || x.b.includes(n))
+        .map(([id, x]) => `cut ${id}: ${x.oneway ? (x.a.includes(n) ? 'what it sends to' : 'what is sent to it by') : 'from'} ${(x.a.includes(n) ? x.b : x.a).length} others`);
+      tip.innerHTML = [line('NODE', n), line('NOW', state + (c.stopped[n] ? ' (stopped for a while)' : '')),
+                       ...(c.on[n] ? [line('STORES', p.said.stores ? (c.stored[n].length ? `shards ${ranges(c.stored[n])}` : 'no shard') : UNSAID)] : []),
+                       ...sides.map(s => line('PATHS', s))].join('<br>');
     }
     tip.hidden = false;
     tip.style.left = `${Math.min(e.clientX - r.left + 14, r.width - 290)}px`;

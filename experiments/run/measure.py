@@ -1,6 +1,6 @@
 """What a run measures besides the tokens: each node's memory while the requests run (MemoryWatch, and its state as
-seen.json keeps it, or as mem.tsv gives it back), and what the nodes' logs say (counts_of, counts_time,
-shard_events)."""
+seen.json keeps it), and what a node's lines say (experiments.line's Lines of its log: counts_of, counts_time,
+shards_loaded)."""
 import re
 import threading
 import time
@@ -106,31 +106,6 @@ class MemoryWatch:
                 "cgroups": any(self.run.place.cgroup(i) for i in self.run.nodes)}
 
 
-def memory_from_tsv(text, cgroups):
-    """memory_lines()'s state from mem.tsv alone (a run without seen.json): its rows are the samples in which
-    something moved by a quarter MiB, so a most can be up to that much short; the processes reset are those
-    of the first sample; nothing of the cgroups' peaks and stalls"""
-    most, first, t_first, reset = {}, {}, None, set()
-    for line in text.splitlines()[1:]:
-        f = line.split("\t")
-        if len(f) < 10:
-            continue
-        t, i, pid = float(f[0]), int(f[1]), int(f[2])
-        x = [round(float(v) * MIB) for v in f[3:10]]
-        v = x[:5] + [x[2] + x[3] + x[4]] + x[5:]
-        if t_first is None:
-            t_first = t
-        if t == t_first:
-            reset.add(pid)
-        first.setdefault((i, pid), v[1])
-        m = most.setdefault((i, pid), [0] * len(v))
-        for k in range(len(v)):
-            m[k] = max(m[k], v[k])
-    return {"most": [[i, pid, v] for (i, pid), v in most.items()],
-            "first": [[i, pid, v] for (i, pid), v in first.items()],
-            "reset": sorted(reset), "cg_peak": [], "cg_stall": [], "cgroups": cgroups}
-
-
 def budget_of(text):
     """{stage: (running, loading, peak) in MiB} from model-info --budget's lines (planning/budget.h), each by the
     name its header gives its column, the parts in brackets aside: a budget of any version the same"""
@@ -214,57 +189,22 @@ def memory_lines(state, stages, P, budget=None):
     return out
 
 
-COUNTS = re.compile(r"^\s*([\d.]+) node \d+: counts (\w+)((?: \w+=\d+)*)\s*$", re.M)
-
-
-# Counts the nodes named otherwise before 2026-12-15 (those up to pre_most) or 2026-12-18 (those after it), read under
-# today's names: the logs of the runs before
-OLD_COUNTS = {"pushed_rule_l": "pushed_late", "pushed_rule_l_bytes": "pushed_late_bytes", "rule_l_times": "shown_late",
-              "pushed_rule_l_all": "pushed_late_all", "caught_behind": "catch_ups", "heads": "head_rows_computed",
-              "pre_most": "prompts_held_most", "states_given": "kv_caches_given",
-              "states_given_bytes": "kv_caches_given_bytes", "promises_kept": "promises_fulfilled",
-              "lost_by_order": "missing_by_order"}
-
-
-def counts_of(log):
-    """a node's last counts lines, the last of each kind (runtime/log.h's CountsLine: "counts", its kind, then
-    name=value), {name: number}, as the node names them today (OLD_COUNTS); a restarted node's are its last
-    process's"""
+def counts_of(lines):
+    """a node's last counts, the last line of each kind (device/line.h: "counts", its kind, then name=value),
+    {name: number} in the order written; a restarted node's are its last process's"""
     last = {}
-    for m in COUNTS.finditer(log):
-        last[m.group(2)] = m.group(3)
-    return {OLD_COUNTS.get(name, name): int(v) for rest in last.values()
-            for name, v in (kv.split("=") for kv in rest.split())}
+    for x in lines:
+        if x.counts:
+            last[x.kind] = x.values
+    return {name: v for values in last.values() for name, v in values.items()}
 
 
-def counts_time(log):
-    """when (s in the logs) a node last wrote its counts (its steps line, the last of the three), None if it has
-    not"""
-    last = None
-    for m in COUNTS.finditer(log):
-        if m.group(2) == "steps":
-            last = m
-    return float(last.group(1)) if last else None
+def counts_time(lines):
+    """when (s in the logs) a node last wrote its counts (its steps line, the last of them), None if it has not"""
+    return next((x.t for x in reversed(lines) if x.kind == "counts steps"), None)
 
 
-SHARD_RES = (     # groups: shard, from node, GiB, seconds (absent: -1, 0)
-    ("fetched", re.compile(r"fetched shard (?P<shard>\d+) from node (?P<src>\d+) \((?P<gib>[\d.]+) GiB.*?\) "
-                          r"in (?P<s>[\d.]+) s")),
-    ("fetch failed", re.compile(r"could not fetch shard (?P<shard>\d+) from node (?P<src>\d+) "
-                               r"\((?P<s>[\d.]+) s\)")),
-    ("loaded", re.compile(r"loaded shard (?P<shard>\d+) \(layers.*?, (?P<gib>[\d.]+) GiB.*?\) in (?P<s>[\d.]+) s")),
-)
-
-
-def shard_events(log):
-    """the shard fetches and loads a node's log tells of, in order: [(what, shard, seconds, from node or
-    -1, GiB or 0)]; a load's GiB are those read at load"""
-    out = []
-    for line in log.splitlines():
-        for what, rx in SHARD_RES:
-            m = rx.search(line)
-            if m:
-                d = m.groupdict()
-                out.append((what, int(d["shard"]), float(d["s"]), int(d.get("src") or -1), float(d.get("gib") or 0)))
-                break
-    return out
+def shards_loaded(lines):
+    """the loads of a shard's weights a node's lines tell of (its `loaded` events), in order: [(shard, seconds, GiB
+    read)]"""
+    return [(x.values["shard"], x.values["s"], x.values["bytes"] / (1 << 30)) for x in lines if x.kind == "loaded"]

@@ -13,7 +13,7 @@ using namespace protocol;
 
 namespace simulator {
 
-void Oracle::after(int n, const NodeSays &before)
+void Oracle::after(int n, const NodeState &before)
 {
 	const SimulatedNode &nd = sim.nodes[(size_t)n];
 	const Node &k = *nd.machine.node;
@@ -27,7 +27,7 @@ void Oracle::after(int n, const NodeSays &before)
 	const LaneRecord &r = k.record(), &r0 = before.rec;
 	if (!again && of && same && r0.cache >= 0 && r.cache < r0.cache) {
 		taken_back++;
-		if (self.shard == before.self.shard)
+		if (self.shard == before.shard)
 			taken_back_for_others.push_back(std::format("at {:.3f} node {} (shard {}, request {}) gave up its KV cache of step {} for step {}, and it neither failed nor moved",
 								    sim.env.queue.now / 1e9, n, self.shard, sim.env.request_no(of), r0.cache, r.cache));
 	}
@@ -39,13 +39,13 @@ void Oracle::after(int n, const NodeSays &before)
 	// (of the steps its record says its log is put through and it made, those it came past since the last time; all of
 	// them when it may be of another log or KV cache, or when its storage lost values of its logs since)
 	if (lost_log || !(r == r0) || !same)
-		says_true(n, !lost_log && same && self.shard == before.self.shard ? r0 : LaneRecord{});
+		says_true(n, !lost_log && same && self.shard == before.shard ? r0 : LaneRecord{});
 	if (of && r.cache > r0.cache && sim.env.layout.last_stage(self.shard))
 		if (const uint32_t request = sim.env.request_no(of); r.cache == sim.env.refs.at(request).steps.L() - 1)
 			made.emplace(request, sim.env.queue.now);
 	// a node left its shard, by its own move (one started again is at home by a fault, with no word)
-	if (!again && before.self.shard >= 0 && self.shard != before.self.shard)
-		left(n, before.self.shard);
+	if (!again && before.shard >= 0 && self.shard != before.shard)
+		left(n, before.shard);
 	pace.after(n, r.cache != r0.cache);
 }
 

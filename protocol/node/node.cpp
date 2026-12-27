@@ -2,6 +2,7 @@
 // and asks for what it lacks; where a run in its lane begins and ends; what moves the node to another shard. What it
 // hears and says is in talk.cpp.
 #include <algorithm>
+#include <cstdio>
 #include <format>
 
 #include "protocol/node/node.h"
@@ -21,10 +22,10 @@ Env env_of(const Layout &l, const ModelShape &m, const Settings &s, int id)
 
 Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
 	: env(env_of(l, m, s, id)), layout(env.layout), terms(env.terms), switches(switches_of(s)), times(env.times), group(env.group), verify(s.verify != 0), id(id), net(n), cmp(c), store(st),
-	  verifier_(verify, [this](const std::string &what) { net.log(std::format("node {}: {}", this->id, what)); }), peers(env, changes_.peers), up(times, terms.link, switches.parity, terms.range_bytes),
+	  verifier_(verify, [this](const std::string &what) { std::fputs(std::format("node {}: {}\n", this->id, what).c_str(), stderr); }), peers(env, changes_.peers), up(times, terms.link, switches.parity, terms.range_bytes),
 	  res(env), headers(logs, st, terms.n_ctx, changes_.header),
 	  told_(l.N),
-	  lane_(env, verifier_, res, cmp, store, net, logs, headers, changes_),
+	  lane_(env, verifier_, res, cmp, store, logs, headers, changes_),
 	  giver_(env, switches, verifier_, peers.ev, peers.placement, up, lane_, headers, logs, res, store, changes_),
 	  asker_(env, switches, verifier_, peers.ev, peers.placement, peers.hearsay,
 		 Asker::Voice{ [this](int32_t to, size_t most) { return head(to, most); }, [this](int32_t to, Datagram &&d) { send(to, std::move(d)); } }, res, store, headers, lane_,
@@ -84,7 +85,7 @@ void Node::input(uint64_t t, Computed &&in)
 			settle();
 		}
 		break;
-	case Computed::What::kv_cache_lost: to_lane(Of::kv_cache, [&](Lane &l) { l.kv_cache_lost(); }); break;
+	case Computed::What::kv_cache_lost: to_lane(Of::kv_cache, [&](Lane &l) { l.drop_kv_cache(); }); break;
 	case Computed::What::loaded: loaded(in.of.load_epoch, in.ok); break;
 	}
 }
@@ -128,7 +129,7 @@ void Node::input(uint64_t t, Stored &&in)
 	// read for who asked it, another node or the lane's own step
 	case Stored::What::log_read:
 		if (!(of_header(in.log) ? headers.read_done(in.value, in.ok, in.data) : logs.read_done(in.log, in.value, in.ok)))
-			storage_failed(in.value);
+			storage_failed();
 		// (read for a step of the lane's, or for another node while the lane's step takes it too)
 		if (in.ok)
 			lane_.read_from_log(in.value, in.data);
@@ -141,9 +142,8 @@ void Node::input(uint64_t t, Stored &&in)
 // A value a log of its storage holds could not be read: what the node says it holds it cannot give, and a log with a
 // step missing is no log a KV cache past that step can be made again from. The storage is taken as emptied, whole, and
 // the process starts again as a node wiped comes back (spec/2-decisions/whole: Unreadable)
-void Node::storage_failed(const Name &n)
+void Node::storage_failed()
 {
-	net.log(std::format("node {}: its storage could not read {} of a log it holds: to be emptied, and the process started again", id, n.str()));
 	store.restart_emptied();
 }
 
@@ -171,11 +171,8 @@ void Node::tick()
 
 void Node::loaded(uint32_t epoch, bool ok)
 {
-	if (!res.answered(epoch, ok))
-		return;
-	if (ok)
-		net.log(std::format("node {}: ready on shard {}", id, res.loaded));
-	settle();
+	if (res.answered(epoch, ok))
+		settle();
 }
 
 // ---- what it does now
@@ -250,8 +247,6 @@ bool Node::choose(int32_t heard)
 	if (!lane_.tell(r))
 		return false;
 	changes_.run_over();
-	if (r)
-		net.log(std::format("node {}: computes request {}", id, r->str()));
 	// what goes with the run, and is made with one: in this one place
 	if (lane_.run)
 		jobs_.emplace(lane_, cmp, store);
@@ -298,7 +293,6 @@ void Node::fill_vacancy()
 		ask_about_itself(f.ask);
 	if (f.to < 0)
 		return;
-	net.log(std::format("node {}: assigned shard {} (was {})", id, f.to, res.shard));
 	leave(f.to);
 	counts_.moves++;
 }
@@ -312,6 +306,20 @@ void Node::leave(int32_t to)
 }
 
 // ---- what is read of it
+
+NodeState Node::state() const
+{
+	NodeState s;
+	s.shard = self_.shard;
+	s.loaded = self_.loaded;
+	s.stored.assign(res.stored.begin(), res.stored.end());
+	if (res.pulled && res.pulled->unit.kind == Kind::weights)
+		s.pull = NodeState::Pull{ res.pulled->unit.at, res.pulled->done, res.pulled->ranges };
+	s.request = lane_.request;
+	s.kv_cache = lane_.run ? lane_.run->kv.version : 0;
+	s.rec = lane_.rec;
+	return s;
+}
 
 std::string Node::waits() const
 {

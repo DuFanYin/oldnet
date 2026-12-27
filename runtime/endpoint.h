@@ -63,7 +63,7 @@ public:
 		}
 	};
 	const Counts &counts() const;
-	std::string counts_line() const;	// its counts line (log.h)
+	std::string counts_line() const;	// its counts line (device/line.h)
 	size_t held_out_bytes() const;		// datagrams held to go later (out)
 
 private:

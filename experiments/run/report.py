@@ -1,54 +1,40 @@
 """A run's summary from its directory's files and what it saw (seen.json): every request's tokens against the
-reference, the verdict, then the memory, what the nodes sent and pulled, a token's time, the shards fetched
-and loaded, the noise. The same for a run that just ended and for --report on one that ended long ago."""
+reference, the verdict, then the memory, what the nodes sent and pulled, a token's time, the shards loaded, the noise.
+What the processes wrote for a program is read by experiments.line, the one reader of their lines. The same for a run
+that just ended and for --report on one that ended before."""
 import json
-import re
 from pathlib import Path
 from typing import NamedTuple
 
 from emulator.host import fmt_list
+from experiments import line
 from experiments.run import faults, stage_of
-from experiments.run.measure import (
-    budget_of,
-    counts_of,
-    memory_from_tsv,
-    memory_lines,
-    shard_events,
-)
-
-NOT_IN_FILES = ("how the nodes ended (by themselves, killed for memory)", "the cgroups' peaks and stalls",
-                "faults that never happened", "whether every node wrote its counts when asked at the end",
-                "the CPU others used (noise)")
+from experiments.run.measure import budget_of, counts_of, memory_lines, shards_loaded
 
 
-def node_log(d, i):
-    p = Path(d) / f"node{i}.log"
-    return p.read_text(errors="replace") if p.exists() else ""
+def lines_of(path):
+    """the Lines (experiments.line) of a process's log; none when it is not there"""
+    path = Path(path)
+    return line.read_all(path.read_text(errors="replace")) if path.exists() else []
 
 
-def out_of(d, k):
-    """request k's output: its requester's (requester<k>.out), or, of a run from before the coordinator was in the
-    network, its coordinator's (client<k>.out, as such runs named it)"""
+def summary_of(d, k, want):
+    """request k's result: its tokens (its requester's out file) against the reference, and when they came, by its
+    requester's events (requester<k>.log: request, as it starts to ask; token, one each): start and came in the logs'
+    time, ms since the start"""
     d = Path(d)
-    p = d / f"requester{k}.out"
-    return p if p.exists() or not (d / f"client{k}.out").exists() else d / f"client{k}.out"
-
-
-ASSIGNED = re.compile(r"node \d+: assigned shard")
-
-
-def summary_of(out_path, want):
-    """a request's result (its requester's output, or its coordinator's before the coordinator was in the
-    network): its tokens against the reference, when they came"""
-    text = out_path.read_text() if out_path.exists() else ""
-    lines = dict(line.split(" ", 1) for line in text.splitlines() if " " in line)
-    toks = [int(x) for x in lines.get("tokens", "").split()]
-    ms = [float(x) for x in lines.get("ms", "").split()]
+    out = d / f"requester{k}.out"
+    toks = [int(x) for x in out.read_text().split()[1:]] if out.exists() else []
+    events = lines_of(d / f"requester{k}.log")
+    start = next((x.t for x in events if x.kind == "request"), None)
+    came = [x.t for x in events if x.kind == "token"] if start is not None else []
+    ms = [(t - start) * 1e3 for t in came]
     same = toks == want
     first = next((k for k in range(min(len(toks), len(want))) if toks[k] != want[k]), None)
     gaps = [b - a for a, b in zip(ms, ms[1:], strict=False)]
     longest = max(range(len(gaps)), key=lambda k: gaps[k]) if gaps else None
     return {"same": same, "n": len(toks), "first_diff": first, "first_ms": ms[0] if ms else None, "ms": ms,
+            "start": start, "came": came,
             "rate": (len(ms) - 1) / ((ms[-1] - ms[0]) / 1000) if len(ms) > 1 and ms[-1] > ms[0] else 0,
             "pause_ms": max(gaps) if gaps else 0, "pause_at": longest + 1 if longest is not None else None}
 
@@ -93,7 +79,6 @@ def padding_late(counts):
 
 
 HELD = 0.01     # the host's lateness a run's device time bears, of each kind (device_time)
-STEPS_OR_SHARD = re.compile(r"^\s*([\d.]+) node \d+: (?:counts steps((?: \w+=\d+)+)|ready on shard (\d+))\s*$", re.M)
 
 
 class Still(NamedTuple):
@@ -106,22 +91,24 @@ class Still(NamedTuple):
 
 def stood_still(logs, P):
     """When the host stood still for the nodes' computing (their padding woken late, by more than HELD of the while
-    between two of a node's steps lines), and the lateness of all the other whiles against the computing in them. The
+    between two of a node's steps lines; logs: each node's Lines, of which its `ready` events say the stage it is at),
+    and the lateness of all the other whiles against the computing in them. The
     request is at a stage at a time, and so a host that stands still is late for the nodes of that stage alone, for
     every one of them alike and for the request once: what the nodes sum to says how many they were, not how late the
     request was. The nodes write their lines each at its own time: what they have in common says closer when it was."""
     late, rest, computing = [], 0.0, 0.0
-    for log in logs.values():
+    for lines in logs.values():
         stage, t0, before = -1, 0.0, (0, 0)
-        for m in STEPS_OR_SHARD.finditer(log):
-            if m[3]:
-                stage = int(m[3]) // P
+        for x in lines:
+            if x.kind == "ready":
+                stage = x.values["shard"] // P
+            if x.kind != "counts steps":
                 continue
-            c = {k: int(v) for k, v in (kv.split("=") for kv in m[2].split())}
+            c = x.values
             now = tuple(c.get(f"decode_{k}_ns", 0) + c.get(f"prompt_{k}_ns", 0) for k in ("late", "compute"))
             if now[1] < before[1]:      # the process started again: its counts from nothing
                 before = (0, 0)
-            t, s, compute = float(m[1]), (now[0] - before[0]) / 1e9, (now[1] - before[1]) / 1e9
+            t, s, compute = x.t, (now[0] - before[0]) / 1e9, (now[1] - before[1]) / 1e9
             if s > HELD * (t - t0):
                 late.append(Still(t0, t, stage, s))
             else:
@@ -248,26 +235,26 @@ def network_lines(n):
 
 
 def report(a, d, prompts, want, seen):
-    """The summary's report lines and the verdict: every request's tokens against the reference, no node
-    WRONG, none ended by itself, every fault happened, nothing held of the requests once they are done (let_go()); then
-    the memory, what the nodes sent and pulled, a token's time, the shards fetched and loaded, the noise. From the run
-    directory d's files and seen (what run() saw, as seen.json keeps it). Returns ok, the lines and every node's
-    counts."""
+    """The summary's report lines and the verdict: every request's tokens against the reference, no check failed
+    at a node (its event `wrong`), none ended by itself, every fault happened, nothing held of the requests once they
+    are done (let_go()); then the memory, what the nodes sent and pulled, a token's time, the shards loaded, the
+    noise. From the run directory d's files and seen (what run() saw, as seen.json keeps it). Returns ok, the lines
+    and every node's counts."""
     from emulator.noise import noise_lines
     d = Path(d)
-    logs = {i: node_log(d, i) for i in range(a.N)}
-    wrong = [line for i in range(a.N) for line in logs[i].splitlines() if "WRONG" in line]
+    logs = {i: lines_of(d / f"node{i}.log") for i in range(a.N)}
+    wrong = [(i, x) for i in range(a.N) for x in logs[i] if x.kind == "wrong"]
     crashed = seen.get("crashed") or []
     pending = [tuple(f) for f in seen.get("pending") or []]
     ok = not wrong and not crashed
     lines = []
-    assigns = sum(len(ASSIGNED.findall(text)) for text in logs.values())
-    start, came = faults.requests_start(seen.get("events") or []), []
+    # a node that left its shard for another (was -1: the shard it starts on)
+    assigns = sum(1 for xs in logs.values() for x in xs if x.kind == "assigned" and x.values["was"] >= 0)
+    came = []
     for k in range(len(prompts)):
-        s = summary_of(out_of(d, k), want[k])
-        if start is not None:
-            at = start + a.start.get(k, 0)
-            came.append((k + 1, at, [at + ms / 1e3 for ms in s["ms"]]))
+        s = summary_of(d, k, want[k])
+        if s["start"] is not None:
+            came.append((k + 1, s["start"], s["came"]))
         if a.stops:             # it must stop: fewer tokens than asked for, each the reference's
             good = s["first_diff"] is None and s["n"] < len(want[k])
         else:
@@ -282,12 +269,14 @@ def report(a, d, prompts, want, seen):
                      f"after {s['first_ms'] or 0:.0f} ms, then {per}, longest pause {s['pause_ms']:.0f} ms (before "
                      f"token {s['pause_at']})")
     if seen.get("left") and not a.stops:
-        gone, line = let_go(seen["left"])
+        gone, said = let_go(seen["left"])
         ok = ok and gone
-        lines.append(line)
+        lines.append(said)
     if assigns:
         lines.append(f"  shards assigned {assigns}")
-    lines.append(f"  nodes' WRONG lines: {len(wrong)}" + (f" (first: {wrong[0]})" if wrong else ""))
+    lines.append(f"  checks that failed at the nodes: {len(wrong)}" +
+                 (f" (first: node {wrong[0][0]} at {wrong[0][1].t:.3f} s: {wrong[0][1].values['text']})"
+                  if wrong else ""))
     if crashed:
         lines.append(f"  nodes that ended by themselves: {crashed} (see their logs)")
     if seen.get("oom"):
@@ -306,7 +295,7 @@ def report(a, d, prompts, want, seen):
     if seen.get("memory"):
         budget = budget_of((d / "budget.txt").read_text()) if (d / "budget.txt").exists() else None
         lines += memory_lines(seen["memory"], a.stages, a.P, budget)
-    # what the nodes sent and pulled (their last counts lines), and the shards fetched and loaded during the run
+    # what the nodes sent and pulled (their last counts lines), and the shards loaded during the run
     counts = {i: counts_of(logs[i]) for i in range(a.N)}
     # summed over the nodes, by the names they wrote: a name no node wrote fails the report (named once, in C++)
     tot = {}
@@ -326,69 +315,30 @@ def report(a, d, prompts, want, seen):
     lines += step_times(counts, a.stages, a.P, a.slept)
     lines += core_lines(counts, a.emulate)
     lines += device_time(counts, seen.get("took"), a.slept, *stood_still(logs, a.P), came)
-    # the shards loaded after the first (each node loads its home shard at the start), and those fetched
+    # the shards loaded after the first (each node loads its home shard at the start)
     started = {i: k for i, k in seen.get("started") or []}
     for i in range(a.N):
-        evs = shard_events(logs[i])
-        if len(evs) > 1 or started.get(i, 1) > 1:
+        loads = shards_loaded(logs[i])
+        if len(loads) > 1 or started.get(i, 1) > 1:
             lines.append(f"  node {i}: " + "; ".join(
-                f"{w} shard {q}" + (f" from node {f}" if f >= 0 else "") + f" in {sec:.1f} s" +
+                f"loaded shard {q} in {sec:.1f} s" +
                 (f" ({gib:.2f} GiB, {gib * 1073.741824 / sec:.0f} MB/s)" if gib and sec else "")
-                for w, q, sec, f, gib in evs))
+                for q, sec, gib in loads))
     if pending:     # the run ended first: it did not test what it was asked to
         ok = False
         lines.append("  faults that never happened (the requests ended first): " +
                      ", ".join(f"{what}:{a.cuts[i].said if what in faults.CUT else i}@{t:g}" for t, what, i in pending))
-    lines += ["  " + line for line in noise_lines(seen.get("noise") or [])]
-    if seen.get("not_in_files"):
-        lines.append("  not in the run's files (it has no seen.json): " + "; ".join(seen["not_in_files"]))
-    took = seen.get("took")
-    took = ("" if took is None else f" ({took:.1f} s of requests" +
-            (f", from {seen['took_from']})" if seen.get("took_from") else ")"))
+    lines += ["  " + said for said in noise_lines(seen.get("noise") or [])]
+    took = "" if seen.get("took") is None else f" ({seen['took']:.1f} s of requests)"
     lines.append(f"{'PASS' if ok else 'FAIL'}: {d}{took}")
     return ok, lines, counts
 
 
-LINE = re.compile(r"^\s*([\d.]+) (?:requester|client) \d+: ", re.M)
-FIRST_TOKEN = re.compile(r"^\s*([\d.]+) (?:requester|client) \d+: request \d+ token 0 ", re.M)
-
-
-def took_from_requesters(d, n):
-    """the requests' time from the requesters' logs (of a run from before the coordinator was in the network, the
-    coordinators', whose lines said "client"): from the earliest start (its first token's time less first_ms) to the
-    last line of any of them; None if they do not tell"""
-    starts, ends = [], []
-    for k in range(n):
-        out = out_of(d, k)
-        log = out.with_suffix(".log")
-        text = log.read_text(errors="replace") if log.exists() else ""
-        times = [float(x) for x in LINE.findall(text)]
-        if times:
-            ends.append(times[-1])
-        m = FIRST_TOKEN.search(text)
-        first_ms = summary_of(out, [])["first_ms"]
-        if m and first_ms is not None:
-            starts.append(float(m.group(1)) - first_ms / 1000)
-    return max(ends) - min(starts) if starts and ends else None
-
-
-def seen_from_files(d, a):
-    """what run() saw, as far as a run directory without seen.json tells: the memory from mem.tsv, the requests'
-    time from the requesters' logs, the restarts from the faults asked for (all taken as done); NOT_IN_FILES not"""
-    d = Path(d)
-    started = {}
-    for _, what, i in a.faults:
-        if what in ("restart", "wipe"):
-            started[i] = started.get(i, 1) + 1
-    mem = d / "mem.tsv"
-    return {"took": took_from_requesters(d, len(a.prompt)), "took_from": "the requesters' logs",
-            "pending": [], "crashed": None, "oom": None, "unanswered": None,
-            "started": sorted([i, k] for i, k in started.items()),
-            "memory": memory_from_tsv(mem.read_text(), bool(a.emulate)) if mem.exists() else None,
-            "noise": [], "not_in_files": list(NOT_IN_FILES)}
-
-
 def load_seen(d):
-    """seen.json of a run directory, or None"""
+    """seen.json of a run directory; None when it has none, or one from before the run said what it is as an event
+    (`events` then held the lines it printed): this program does not read such a run"""
     p = Path(d) / "seen.json"
-    return json.loads(p.read_text()) if p.exists() else None
+    seen = json.loads(p.read_text()) if p.exists() else {}
+    first = (seen.get("events") or [None])[0]
+    said = isinstance(first, dict) and first.get("e") == "run" and first.get("version") == line.VERSION
+    return seen if said else None

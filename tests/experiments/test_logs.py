@@ -1,5 +1,5 @@
-"""experiments.run's readers of the nodes' and requesters' files: the counts lines, the shards' lines, mem.tsv, a
-requester's out file (and an old coordinator's), and a token's time from the counts.
+"""experiments.run's readers of the nodes' and requesters' files: the counts lines, the shards loaded, the memory's
+lines, a requester's tokens and when they came, and a token's time from the counts.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
@@ -8,74 +8,74 @@ import unittest
 from pathlib import Path
 
 from emulator.noise import noise_lines
+from experiments import line
 from experiments.run import MIB
-from experiments.run.measure import budget_of, counts_of, counts_time, memory_from_tsv, memory_lines, shard_events
+from experiments.run.measure import budget_of, counts_of, counts_time, memory_lines, shards_loaded
 from experiments.run.report import step_times, summary_of
 
 NET = ("   227.991 node 0: counts net in_udp=9578 in_bytes=46398024 out_udp=9831 out_bytes=15074956 lost=0 "
        "lost_at_buffer=0")
 PROTOCOL = ("   227.991 node 0: counts protocol moves=0 datagrams_in=9578 "
             "datagrams_out=9831 bytes_out=15074956 pieces_in=8211 pieces_unused=40")
-# an older protocol's, as its runs' logs have it
-OLD_PROTOCOL = ("   227.991 node 0: counts protocol pushed=384 pushed_bytes=4588568 pulls=1083 pulled_tokens=1083 "
-                "held_most=1204416 chunks_ahead_most=3")
 STEPS = ("   227.991 node 0: counts steps decode_steps=63 decode_compute_ns=10448000000 decode_allreduce_ns=3157000000 "
          "decode_cpu_ns=0 decode_late_ns=0 prompt_steps=1 prompt_tokens=7 prompt_compute_ns=277000000 "
          "prompt_allreduce_ns=338000000 prompt_cpu_ns=0 prompt_late_ns=0 graphs_kept=3")
 
 
+def counts(log):
+    return counts_of(line.read_all(log))
+
+
+def when(log):
+    return counts_time(line.read_all(log))
+
+
 class Counts(unittest.TestCase):
     def test_as_named(self):
-        c = counts_of("\n".join([NET, PROTOCOL, STEPS]))
+        c = counts("\n".join([NET, PROTOCOL, STEPS]))
         self.assertEqual(c["out_bytes"], 15074956)
         self.assertEqual((c["pieces_in"], c["pieces_unused"]), (8211, 40))
         self.assertEqual((c["decode_steps"], c["decode_compute_ns"], c["prompt_tokens"]), (63, 10448000000, 7))
         self.assertEqual(list(c)[:2], ["in_udp", "in_bytes"])   # in the order written
-        self.assertNotIn("pieces_in", counts_of(STEPS))
-
-    def test_old_names(self):
-        # a run's logs from before the counts were renamed: read under today's names
-        old = OLD_PROTOCOL.replace("pushed=384", "pushed=384 pushed_rule_l=9 caught_behind=2 pre_most=1")
-        c = counts_of(old)
-        self.assertEqual((c["pushed_late"], c["catch_ups"], c["prompts_held_most"], c["pushed"]), (9, 2, 1, 384))
-        self.assertNotIn("pushed_rule_l", c)
+        self.assertNotIn("pieces_in", counts(STEPS))
 
     def test_not_counts(self):
-        # an older run's coordinator endpoint's, in its node's log: not the node's
-        coordinator = NET.replace("node 0", "coordinator 8")
         broken = PROTOCOL.replace("moves=0", "moves=x")     # cut or garbled: not a counts line
-        self.assertEqual(counts_of("\n".join([coordinator, broken])), {})
-        self.assertIsNone(counts_time(coordinator))
+        self.assertEqual(counts(broken), {})
+        self.assertIsNone(when(broken))
 
     def test_the_last_lines(self):
         older = STEPS.replace("decode_steps=63", "decode_steps=10").replace("227.991", "100.000")
         log = "\n".join([older, "   150.000 node 0: something else", NET.replace("227.991", "160.000"), STEPS])
-        self.assertEqual(counts_of(log)["decode_steps"], 63)
-        self.assertEqual(counts_time(log), 227.991)
-        self.assertEqual(counts_time(older), 100.0)
-        self.assertIsNone(counts_time(NET))     # the steps line is the last of the three
+        self.assertEqual(counts(log)["decode_steps"], 63)
+        self.assertEqual(when(log), 227.991)
+        self.assertEqual(when(older), 100.0)
+        self.assertIsNone(when(NET))     # the steps line is the last of them
         restarted = "\n".join([STEPS, older])    # its last process's
-        self.assertEqual(counts_of(restarted)["decode_steps"], 10)
+        self.assertEqual(counts(restarted)["decode_steps"], 10)
 
     def test_shards(self):
-        log = ("   1.0 node 226: loaded shard 2 (layers 0-1, 0.11 GiB read) in 36.2 s\n"
-               "   2.0 node 226: fetched shard 119 from node 115 (0.13 GiB, 3 tensors) in 11.6 s\n"
-               "   3.0 node 226: could not fetch shard 7 from node 9 (2.5 s)\n")
-        self.assertEqual(shard_events(log), [("loaded", 2, 36.2, -1, 0.11), ("fetched", 119, 11.6, 115, 0.13),
-                                             ("fetch failed", 7, 2.5, 9, 0.0)])
+        log = ('     1.000 node 226: loaded shard=2 first=0 last=1 head_lo=0 head_hi=0 bytes=118111601 rows="nowhere" '
+               's=36.200\n'
+               "     2.000 node 226: ready shard=2\n"
+               '    50.000 node 226: loaded shard=119 first=0 last=1 head_lo=0 head_hi=0 bytes=0 rows="remote" '
+               's=0.500\n')
+        self.assertEqual([(q, s, round(gib, 2)) for q, s, gib in shards_loaded(line.read_all(log))],
+                         [(2, 36.2, 0.11), (119, 0.5, 0.0)])
 
 
 class Memory(unittest.TestCase):
-    TSV = ("t\tnode\tpid\thwm_mib\trss_mib\tanon_mib\tsock_mib\tkernel_mib\tfile_mib\tdirty_mib\n"
-           "0.00\t0\t100\t117.00\t117.00\t110.00\t0.00\t0.50\t0.00\t0.00\n"
-           "0.00\t1\t101\t118.00\t118.00\t111.00\t0.00\t0.50\t0.00\t0.00\n"
-           "5.00\t0\t100\t150.00\t149.00\t140.00\t2.00\t1.00\t0.00\t0.00\n"
-           "9.00\t1\t200\t130.00\t130.00\t120.00\t1.00\t1.00\t0.00\t0.00\n")
+    # what a MemoryWatch saw: two nodes when all were ready (pids 100 and 101), and node 1 started again during the
+    # run (pid 200). Of each process the most of its peak, resident, anonymous, socket and kernel memory, of those
+    # three at one look, of its file pages and the dirty among them, MiB
+    MOST = {(0, 100): (150, 149, 140, 2, 1, 143, 0, 0), (1, 101): (118, 118, 111, 0, 0.5, 111.5, 0, 0),
+            (1, 200): (130, 130, 120, 1, 1, 122, 0, 0)}
+    STATE = {"most": [[i, pid, [round(x * MIB) for x in v]] for (i, pid), v in MOST.items()],
+             "first": [[0, 100, 117 * MIB], [1, 101, 118 * MIB], [1, 200, 130 * MIB]], "reset": [100, 101],
+             "cg_peak": [], "cg_stall": [], "cgroups": True}
 
-    def test_from_tsv(self):
-        st = memory_from_tsv(self.TSV, cgroups=True)
-        self.assertEqual(st["reset"], [100, 101])
-        lines = memory_lines(st, 1, 2)
+    def test_lines(self):
+        lines = memory_lines(self.STATE, 1, 2)
         self.assertIn("  memory, process peak: the most 150.0 MiB (node 0, stage 0), median 150.0", lines)
         self.assertIn("  memory, anonymous + socket + kernel at one look: the most 143.0 MiB (node 0, stage 0), "
                       "median 143.0", lines)
@@ -97,7 +97,7 @@ class Memory(unittest.TestCase):
                         "stage 0 0-39  100.00 1.00 1.00 1.00 1.00 1.00 1.00 2.50  120.00  "
                         "130.00 (10.00 3.00)  130.00  read 50.00  tables 1.00\n")
         self.assertEqual(old, {0: (120.0, 130.0, 130.0)})
-        lines = memory_lines(memory_from_tsv(self.TSV, cgroups=True), 1, 2, b)
+        lines = memory_lines(self.STATE, 1, 2, b)
         self.assertIn("  memory against the budget (budget.txt), the least margin: anonymous + socket + kernel at one "
                       "look against running, 7.0 MiB (node 0, stage 0: 143.0 of 150.0)", lines)
         st = {"most": [[0, 100, [MIB] * 8]], "first": [[0, 100, MIB]], "reset": [100],
@@ -116,21 +116,29 @@ class Memory(unittest.TestCase):
 
 class Requesters(unittest.TestCase):
     def test_summary_of(self):
-        """a requester's out file has its tokens and their times; what the nodes did is in their logs"""
+        """a requester's out file has its tokens; when it started to ask and when each came are its events"""
         with tempfile.TemporaryDirectory() as d:
-            out = Path(d) / "requester0.out"
-            out.write_text("tokens 5 6 7 8\nms 100.0 200.0 500.0 600.0\n")
-            s = summary_of(out, [5, 6, 9, 8])
+            d = Path(d)
+            (d / "requester0.out").write_text("tokens 5 6 7 8\n")
+            (d / "requester0.log").write_text(
+                "\n".join([line.write(10.0, "requester 4", "request", requester=4, tokens=4, prompt=7),
+                           *(line.write(t, "requester 4", "token", requester=4, request=1, n=n)
+                             for n, t in enumerate((10.1, 10.2, 10.5, 10.6), 1)),
+                           line.write(10.6, "requester 4", "done", requester=4, request=1, tokens=4),
+                           "    11.000 requester 4: the nodes know of a later request of requester 4"]) + "\n")
+            s = summary_of(d, 0, [5, 6, 9, 8])
             self.assertEqual((s["same"], s["first_diff"], s["n"]), (False, 2, 4))
-            self.assertEqual((s["first_ms"], s["pause_ms"], s["pause_at"]), (100.0, 300.0, 2))
+            self.assertEqual((s["start"], s["came"]), (10.0, [10.1, 10.2, 10.5, 10.6]))
+            self.assertEqual((round(s["first_ms"], 6), round(s["pause_ms"], 6), s["pause_at"]), (100.0, 300.0, 2))
             self.assertAlmostEqual(s["rate"], 3 / 0.5)
-            self.assertTrue(summary_of(Path(d) / "none.out", [])["same"])
+            none = summary_of(d, 1, [])         # a requester that never started
+            self.assertEqual((none["same"], none["start"], none["came"], none["first_ms"]), (True, None, [], None))
 
 
 class StepTimes(unittest.TestCase):
     def test_per_token(self):
-        late = counts_of(STEPS.replace("decode_late_ns=0", "decode_late_ns=500000000"))
-        lines = step_times({0: late, 1: counts_of(STEPS)}, 1, 2, slept=True)
+        late = counts(STEPS.replace("decode_late_ns=0", "decode_late_ns=500000000"))
+        lines = step_times({0: late, 1: counts(STEPS)}, 1, 2, slept=True)
         self.assertIn("computing 0.17 s, at all-reduces 0.05 s", lines[0])        # 10.448 / 63, 3.157 / 63
         self.assertIn("computing 0.04 s, at all-reduces 0.05 s", lines[1])        # 0.277 / 7, 0.338 / 7
         self.assertIn("0.50 s of 21.4 s computing (2.33%)", lines[2])

@@ -1,5 +1,6 @@
-"""experiments.run's report from a run directory's files: on made-up files with a seen.json, and --report on
-runs of runs/runtime/ against the summary.txt they wrote, word for word.
+"""experiments.run's report from a run directory's files: on made-up files with what the run saw, --report on
+runs of runs/runtime/ against the summary.txt they wrote, word for word, and a run from before the processes wrote
+events, which is not read.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
@@ -10,17 +11,18 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from experiments import line
 from experiments.run import RUNS, cli
 from experiments.run.measure import counts_of
-from experiments.run.report import Still, core_lines, device_time, held_up, report, stood_still
+from experiments.run.report import Still, core_lines, device_time, held_up, load_seen, report, stood_still
 
-RUNS_TRIED = ()   # none yet: the counts were renamed after the last run (1213-135340-c30); the next run goes here
+RUNS_TRIED = ()   # none yet: the processes write events since the last run; the next run goes here
 # a node's counts lines: two as a node wrote them, the steps' made up
-NET = ("   {t} node {i}: counts net in_udp=28825 in_bytes=82097080 out_udp=50609 out_bytes=138457881 lost=0 "
+NET = ("   {t:.3f} node {i}: counts net in_udp=28825 in_bytes=82097080 out_udp=50609 out_bytes=138457881 lost=0 "
        "lost_at_buffer=0 in_unknown=0")
-PROTOCOL = ("   {t} node {i}: counts protocol moves=0 datagrams_in=23224 "
+PROTOCOL = ("   {t:.3f} node {i}: counts protocol moves=0 datagrams_in=23224 "
             "datagrams_out=12330 bytes_out=5549480 pieces_in=15064 pieces_unused=106")
-STEPS = ("   {t} node {i}: counts steps decode_steps=3 decode_compute_ns=300000000 decode_allreduce_ns=150000000 "
+STEPS = ("   {t:.3f} node {i}: counts steps decode_steps=3 decode_compute_ns=300000000 decode_allreduce_ns=150000000 "
          "decode_cpu_ns=0 decode_late_ns=10000000 prompt_steps=1 prompt_tokens=4 prompt_compute_ns=400000000 "
          "prompt_allreduce_ns=100000000 prompt_cpu_ns=0 prompt_late_ns=0")
 
@@ -34,12 +36,18 @@ class MadeUp(unittest.TestCase):
             def counts(t, i):
                 return "\n".join(x.format(t=t, i=i) for x in (NET, PROTOCOL, STEPS)) + "\n"
 
-            (d / "node0.log").write_text(counts(9.0, 0) + "   1.0 node 0: loaded shard 0 (layers 0-1, 0.10 GiB read) "
-                                                          "in 2.0 s\n")
-            (d / "node1.log").write_text("   1.0 node 1: WRONG partial sum\n" + counts(4.0, 1))
-            # a node that went to another shard
-            (d / "node1.log").write_text((d / "node1.log").read_text() + "   1.5 node 1: assigned shard 0 (was 1)\n")
-            (d / "requester0.out").write_text("tokens 1 2 3\nms 1000.0 1500.0 2000.0\n")
+            (d / "node0.log").write_text(
+                "     0.100 node 0: assigned shard=0 was=-1\n" + counts(9.0, 0) +
+                '     1.000 node 0: loaded shard=0 first=0 last=1 head_lo=0 head_hi=0 bytes=107374182 rows="nowhere" '
+                "s=2.000\n")
+            # a node a check failed at, and that went to another shard
+            (d / "node1.log").write_text('     1.000 node 1: wrong text="partial sum"\n' + counts(4.0, 1) +
+                                         "     1.500 node 1: assigned shard=0 was=1\n")
+            (d / "requester0.out").write_text("tokens 1 2 3\n")
+            (d / "requester0.log").write_text(
+                "\n".join([line.write(2.0, "requester 2", "request", requester=2, tokens=3, prompt=4),
+                           *(line.write(t, "requester 2", "token", requester=2, request=1, n=n)
+                             for n, t in enumerate((3.0, 3.5, 4.0), 1))]) + "\n")
             seen = {"took": 3.0, "pending": [[5.0, "kill", 1]], "crashed": [1], "oom": [], "unanswered": [1],
                     "started": [[0, 1], [1, 2]], "memory": None, "noise": [{"tag": "requests", "other_cpu": 0.01,
                                                                            "threads": []}]}
@@ -49,7 +57,7 @@ class MadeUp(unittest.TestCase):
         text = "\n".join(lines)
         self.assertIn("request 1 (4 prompt tokens, p0): same; first token after 1000 ms, then 0.50 s a token", text)
         self.assertIn("  shards assigned 1\n", text)
-        self.assertIn("nodes' WRONG lines: 1 (first:    1.0 node 1: WRONG partial sum)", text)
+        self.assertIn("checks that failed at the nodes: 1 (first: node 1 at 1.000 s: partial sum)", text)
         self.assertIn("nodes that ended by themselves: [1]", text)
         self.assertIn("nodes that did not write their counts when asked at the end (theirs below are older): 1", text)
         self.assertIn("node 1: \n", text + "\n")        # restarted, no shard lines: its line all the same
@@ -65,21 +73,34 @@ class MadeUp(unittest.TestCase):
     def test_core(self):
         """what the device's core was charged: the kernel's work on the datagrams and the protocol's by its
         instructions, summed over the nodes; nothing for a run of no device, or of nodes that charged none"""
-        core = ("   20.0 node {i}: counts core core_in=10 core_in_ns=240000 core_out=20 core_out_ns=210000 "
+        core = ("    20.000 node {i}: counts core core_in=10 core_in_ns=240000 core_out=20 core_out_ns=210000 "
                 "core_work_ns=1500000000 core_instructions=500000000 core_waited=3 core_wait_most_ns=2500000 "
                 "core_held=4 core_late=1 core_late_ns=300000 core_behind_ns=0 core_held_most_bytes=2400\n")
-        counts = {i: counts_of(core.format(i=i)) for i in (0, 1)}
+        counts = {i: counts_of(line.read_all(core.format(i=i))) for i in (0, 1)}
         self.assertEqual(core_lines(counts, "duo256m"), [
             "  the device's core: 3.0 s charged (the kernel's: 20 datagrams in, 40 out, 0.0 s; the protocol's work "
             "3.0 s, 1.00 G instructions); the protocol's events that waited for it 6 (the longest 2.5 ms); datagrams "
             "held until it had sent them 8 (at most 2 KB a node), left later than it had 2 (0.6 ms in all)"])
         self.assertEqual(core_lines(counts, None), [])
-        self.assertEqual(core_lines({0: counts_of(NET.format(t=1.0, i=0))}, "duo256m"), [])
+        self.assertEqual(core_lines({0: counts_of(line.read_all(NET.format(t=1.0, i=0)))}, "duo256m"), [])
+
+    def test_a_run_from_before_the_events(self):
+        """its seen.json has the lines it printed as `events`, or it has none: not read, and --report says so"""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self.assertIsNone(load_seen(d))
+            (d / "seen.json").write_text(json.dumps({"events": ["  every node ready after 4.0 s"], "argv": []}))
+            self.assertIsNone(load_seen(d))
+            with self.assertRaisesRegex(SystemExit, "its report is the summary.txt it wrote"):
+                cli.report_dir(d)
+            now = {"events": [{"t": 0.0, "e": "run", "version": line.VERSION}], "argv": []}
+            (d / "seen.json").write_text(json.dumps(now))
+            self.assertEqual(load_seen(d), now)
 
 
 class Regenerated(unittest.TestCase):
     """--report on runs of this host, against their summary.txt: the same report, word for word, from the same
-    files and seen.json. Runs whose nodes wrote their counts as they do now (runtime/log.h); one not here is
+    files and seen.json. Runs whose processes wrote their lines as they do now (device/line.h); one not here is
     skipped."""
 
     def check(self, name):
@@ -134,9 +155,9 @@ class Regenerated(unittest.TestCase):
         """a stage's nodes late together are the host standing still once, however many they are, and when is what
         their lines have in common; what a node is late little by little is the rest"""
         def log(i, shard, *rows):
-            return f"   0.500 node {i}: ready on shard {shard}\n" + "".join(
+            return line.read_all(f"     0.500 node {i}: ready shard={shard}\n" + "".join(
                 f"   {t:.3f} node {i}: counts steps decode_steps=1 decode_compute_ns={c * 1e9:.0f} "
-                f"decode_late_ns={late * 1e9:.0f} prompt_compute_ns=0 prompt_late_ns=0\n" for t, c, late in rows)
+                f"decode_late_ns={late * 1e9:.0f} prompt_compute_ns=0 prompt_late_ns=0\n" for t, c, late in rows))
 
         logs = {0: log(0, 5, (10.0, 1, 0.01), (20.0, 2, 0.71), (30.0, 3, 0.72)),     # shards 4 to 7: stage 1
                 1: log(1, 6, (11.0, 1, 0.0), (21.0, 2, 0.69), (31.0, 3, 0.70)),

@@ -31,7 +31,7 @@ void FakeCompute::compute(StepJob &&j)
 	else if (ref != env.refs.end() && j.step > ref->second.last())
 		bad = "beyond its last step";
 	if (bad) {
-		env.record.log(std::format("node {}: WRONG: request {} step {} asked of the compute side {}", m.id, request, j.step, bad));
+		env.record.failed(m.name(), std::format("request {} step {} asked of the compute side {}", request, j.step, bad));
 	}
 	FakeStep r;
 	r.job = std::move(j);
@@ -44,7 +44,7 @@ void FakeCompute::compute(StepJob &&j)
 	const int g = env.layout.stage(shard);
 	const bool given = env.layout.reads_tables(g) && !tables_loaded;
 	if (!bad && r.job.rows.size() != (given ? env.config.model.rows_bytes(r.job.T) : 0))
-		env.record.log(std::format("node {}: WRONG: request {} step {}: {} bytes of rows given, for {}", m.id, request, r.job.step,
+		env.record.failed(m.name(), std::format("request {} step {}: {} bytes of rows given, for {}", request, r.job.step,
 				  r.job.rows.size(), given ? env.config.model.rows_bytes(r.job.T) : 0));
 	if (!bad && env.layout.reads_tables(g) && !given) {
 		if (const uint64_t ns = rows_read_ns(r.job.T)) {
@@ -86,7 +86,7 @@ void FakeCompute::head(const RunId &run, int32_t step, std::vector<char> &&input
 			  : env.layout.last_stage(shard)	? "on the last stage"
 							: nullptr;
 	if (bad) {
-		env.record.log(std::format("node {}: WRONG: request {} step {}: the head's rows asked of the compute side {}", m.id, env.request_no(run.request), step, bad));
+		env.record.failed(m.name(), std::format("request {} step {}: the head's rows asked of the compute side {}", env.request_no(run.request), step, bad));
 		return;
 	}
 	FakeStep r;
@@ -167,7 +167,7 @@ void FakeCompute::begin(FakeStep &r)
 	const uint32_t request = env.request_no(r.job.run.request);
 	FakeKvCache &kv = kv_caches.try_emplace(r.job.run.no, FakeKvCache{ 0, simulator::kv_cache0(shard, request), r.job.run.request }).first->second;
 	if (kv.n_past != r.job.pos) {
-		env.record.log(std::format("node {}: WRONG: request {} step {} given at {}, the KV cache is at {}", m.id, request,
+		env.record.failed(m.name(), std::format("request {} step {} given at {}, the KV cache is at {}", request,
 			 r.job.step, r.job.pos, kv.n_past));
 	}
 	r.acc = simulator::input(r.job.pos, r.job.tokens, r.job.hidden.empty() ? 0 : simulator::digest(r.job.hidden));
@@ -288,7 +288,7 @@ void FakeCompute::add(uint32_t run_no, uint32_t kv_cache_version, int32_t step, 
 		out.resize(std::max<size_t>(out.size(), 8), 0);
 	}
 	if (out.size() < 8) {
-		env.record.log(std::format("node {}: WRONG: request {} step {} all-reduce {}: partial sums given that do not add up", m.id,
+		env.record.failed(m.name(), std::format("request {} step {} all-reduce {}: partial sums given that do not add up",
 			 r ? env.request_no(r->job.run.request) : 0, step, allreduce));
 		return;
 	}
@@ -317,7 +317,7 @@ void FakeCompute::add_slice(uint32_t run_no, uint32_t kv_cache_version, int32_t 
 	for (size_t k = 0; fits && k < slices.size(); k++)
 		fits = slices[k].size() == n + (k == slice ? own : 0);
 	if (!fits) {
-		env.record.log(std::format("node {}: WRONG: request {} step {} all-reduce {}: slices given that do not add up", m.id,
+		env.record.failed(m.name(), std::format("request {} step {} all-reduce {}: slices given that do not add up",
 			 env.request_no(r->job.run.request), step, allreduce));
 		return;
 	}
@@ -405,7 +405,7 @@ void FakeCompute::finish(uint32_t run_no)
 	}
 	auto ref = env.refs.find(request);	// bit for bit the KV cache of the request computed in one place
 	if (ref != env.refs.end() && r.job.step < (int32_t)ref->second.kv_cache_hash.size() && ref->second.kv_cache_hash[r.job.step][shard] != kv.hash) {
-		env.record.log(std::format("node {}: WRONG: request {} step {} on shard {}: the KV cache is not the reference's", m.id,
+		env.record.failed(m.name(), std::format("request {} step {} on shard {}: the KV cache is not the reference's",
 			 request, r.job.step, shard));
 	}
 	StepResult d;
@@ -416,6 +416,7 @@ void FakeCompute::finish(uint32_t run_no)
 	}
 	const uint32_t epoch = load_epoch, kv_cache_version = r.job.kv_cache_version;
 	const int32_t step = r.job.step;
+	counts.steps++;
 	m.answer([this, epoch, run_no, kv_cache_version, step, d = std::move(d), handed = std::move(handed), handoff = std::move(handoff)](Node &k) mutable {
 		if (!handed.empty())
 			k.input(m.clock(), Computed::hidden({ epoch, run_no, kv_cache_version, step }, std::move(handed)));

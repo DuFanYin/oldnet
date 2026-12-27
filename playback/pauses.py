@@ -1,5 +1,5 @@
 """Where the time of a run's pauses went: of a timeline, each wait between two tokens that is longer than usual, and
-within it what happened when (nodes stopped, nodes assigned to other shards), so that a
+within it what happened when (nodes' processes ended, nodes assigned to other shards), so that a
 pause is read of the run and not guessed.
 
   uv run -m playback.pauses a.timeline [--over 1.5]
@@ -11,8 +11,9 @@ import sys
 
 import playback
 
-WHAT = {"off": "nodes stopped", "on": "nodes started again", "assigned": "nodes assigned to another shard",
-        "ready": "nodes ready"}
+WHAT = {"off": "nodes' processes ended", "on": "nodes started again", "stop": "processes stopped for a while",
+        "cont": "processes going on", "cut": "paths cut", "heal": "paths whole again",
+        "assigned": "nodes assigned to another shard", "ready": "nodes ready"}
 
 
 def pauses(events, over=1.5):
@@ -30,6 +31,8 @@ def pauses(events, over=1.5):
             continue
         marks = {}
         for e in events:
+            if e["e"] == "assigned" and e["was"] < 0:       # the shard a process starts on: it left none
+                continue
             if a["t"] < e["t"] <= b["t"] and e["e"] in WHAT:
                 m = marks.setdefault(e["e"], {"t": e["t"], "until": e["t"], "kind": e["e"], "count": 0})
                 m["until"], m["count"] = e["t"], m["count"] + 1

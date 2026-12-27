@@ -5,6 +5,13 @@
 // SIGHUP: it then writes its counts, ends its threads and what its storage still had to write, and exits 0). SIGUSR1:
 // its counts, now. A storage it could not read a log of it has emptied, and starts again in its own place
 // (NodeStorage::restart_emptied).
+//
+// The node writes nothing itself. Its process says, as events (device/line.h): start (incarnation, logs, values: it
+// starts, its storage holding so many logs of so many values; whoever reads the events takes the node's state as
+// NodeState{} from here); after each event of the node's, the events between its state then and before
+// (protocol/node/state.h); and what its parts know of themselves: loaded (shard.cpp), wrong and kv_cache_lost
+// (compute.h), restarts (disk_storage.cpp). Its counts, every ten seconds and at its end; and sentences for a person:
+// its budget, a request that stands still, its memory at its most.
 #include <fcntl.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -25,6 +32,7 @@
 #include <string>
 
 #include "device/clock.h"
+#include "device/line.h"
 #include "protocol/node/node.h"
 #include "runtime/node/budget.h"
 #include "runtime/node/compute.h"
@@ -201,7 +209,18 @@ try {
 	// Its link up asks to be called at a time, between its ticks (Node::link_free_at): asked after each event, the call
 	// an event of its own then, in the core's turn; set once for a time, and again when the node says an earlier one
 	uint64_t link_call = 0;	// the time of the call set, until it is run (0: none)
+	// What happened to the node is said after each event too: the events between its state now and the last said
+	NodeState was;
+	const auto says = [&] {
+		NodeState now = node.state();
+		if (now == was)
+			return;
+		for (const NodeEvent &e : events(was, now))
+			log_own(device::Line(e).str());
+		was = std::move(now);
+	};
 	dev.after_event = [&] {
+		says();
 		const uint64_t t = node.link_free_at();
 		if (!t || (link_call && link_call <= t))
 			return;
@@ -218,9 +237,10 @@ try {
 	size_t logged = 0;
 	for (const StoredLog &l : disk.logs_held())
 		logged += l.names.size();
-	log_own(std::format("incarnation {}, {} logs ({} values) in storage", disk.incarnation, disk.logs_held().size(), logged));
+	log_own(device::Line("start").put("incarnation", disk.incarnation).put("logs", disk.logs_held().size()).put("values", logged).str());
 	// its life: the incarnation, and a draw of the system's entropy that no other process has
 	node.start(device_ns(), protocol::Life{ disk.incarnation, std::random_device{}() }, disk.shards(), disk.tables());
+	says();
 	uint64_t last_counts = device_ns(), last_stalls = device_ns();
 	bool counts_asked = false;	// experiments.run asks for them before it ends the run
 	int ended_by = 0;
@@ -231,35 +251,25 @@ try {
 		} else if (sig == SIGUSR1)
 			counts_asked = true;
 	});
-	// its counts lines (log.h): the network's, the protocol's, the loop's thread's CPU (what the device's core is
-	// charged for its in and out stands for: experiments' report sets them side by side), the core's, the steps'
+	// its counts lines (device/line.h): the network's, the protocol's, the loop's thread's CPU (what the device's core
+	// is charged for its in and out stands for: experiments' report sets them side by side), the core's, the steps'
 	auto counts = [&] {
 		last_counts = device_ns();
 		log_own(net.counts_line());
-		CountsLine p("protocol");
-		p.add(node.counts());
-		log_own(p.s);
-		CountsLine l("loop");
+		log_own(device::Line("counts protocol").add(node.counts()).str());
 		rusage u{};
 		getrusage(RUSAGE_THREAD, &u);
-		l.put("loop_user_ns", (uint64_t)u.ru_utime.tv_sec * 1000000000ULL + (uint64_t)u.ru_utime.tv_usec * 1000);
-		l.put("loop_sys_ns", (uint64_t)u.ru_stime.tv_sec * 1000000000ULL + (uint64_t)u.ru_stime.tv_usec * 1000);
-		log_own(l.s);
-		CountsLine h("held");	// the requests it knows of that did not end: none, once every node heard that they did
-		h.put("held_requests", (uint64_t)node.requests().open());
-		h.put("held_kv_caches", cmp.runs_held());
-		log_own(h.s);
-		if (dev.charged()) {
-			CountsLine c("core");
-			c.add(dev.counts);
-			log_own(c.s);
-		}
+		log_own(device::Line("counts loop")
+				.put("loop_user_ns", (uint64_t)u.ru_utime.tv_sec * 1000000000ULL + (uint64_t)u.ru_utime.tv_usec * 1000)
+				.put("loop_sys_ns", (uint64_t)u.ru_stime.tv_sec * 1000000000ULL + (uint64_t)u.ru_stime.tv_usec * 1000)
+				.str());
+		// the requests it knows of that did not end: none, once every node heard that they did
+		log_own(device::Line("counts held").put("held_requests", (uint64_t)node.requests().open()).put("held_kv_caches", cmp.runs_held()).str());
+		if (dev.charged())
+			log_own(device::Line("counts core").add(dev.counts).str());
 		if (dev.shared.storage.on()) {	// its storage's pieces, and the time they waited for others'
-			CountsLine st("storage");
 			const device::StorageQueue::Counts sc = dev.shared.storage_counts();
-			st.put("storage_pieces", sc.pieces);
-			st.put("storage_waited_ns", sc.waited_ns);
-			log_own(st.s);
+			log_own(device::Line("counts storage").put("storage_pieces", sc.pieces).put("storage_waited_ns", sc.waited_ns).str());
 		}
 		log_own(cmp.counts_line());
 	};

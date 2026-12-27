@@ -25,6 +25,7 @@
 #include "protocol/io/network.h"
 #include "protocol/io/storage.h"
 #include "protocol/base/layout.h"
+#include "protocol/node/state.h"
 #include "protocol/evidence/peers.h"
 #include "protocol/evidence/vacancies.h"
 #include "protocol/base/request_steps.h"
@@ -100,7 +101,9 @@ public:
 	// (Uplink::wanted_at); that call does nothing else.
 	uint64_t link_free_at() const { return up.wanted_at(); }
 
-	// ---- what it is, as the simulation reads it: of itself; and of its lane
+	// ---- what it is, as whoever runs it reads it. Its state as one value, to be held against the one before
+	// (protocol/node/state.h); then the same and more by parts: of itself, and of its lane
+	NodeState state() const;
 	const Self &self() const { return self_; }
 	int32_t shard() const { return res.shard; }
 	bool shard_loaded() const { return res.ready(); }
@@ -252,7 +255,7 @@ private:
 	bool stands(const Ticket &t, Of of) const;
 	void tick();
 	// a value a log of its storage holds could not be read: it starts again, emptied
-	void storage_failed(const Name &n);
+	void storage_failed();
 	void loaded(uint32_t load_epoch, bool ok);
 	bool on_shard() const { return res.shard >= 0; }
 	int stage() const { return layout.stage(res.shard); }

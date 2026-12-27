@@ -1,7 +1,6 @@
 // What the protocol asks of the network, and a datagram's arrival as a node's input. The simulator gives every node a
 // made-up network, the runtime a real one.
 #pragma once
-#include <string>
 #include <vector>
 
 namespace protocol {
@@ -11,7 +10,6 @@ namespace protocol {
 struct NodeNetwork {
 	virtual ~NodeNetwork() = default;
 	virtual void send(int to, std::vector<char> &&bytes) = 0;
-	virtual void log(const std::string &line) = 0;
 };
 
 // A datagram arrived: one of a node's inputs.

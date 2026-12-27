@@ -1,13 +1,18 @@
-"""A run's faults (experiments/run/faults.py): what --fault says, and the router's lines for a cut
-(emulator/network.py).
+"""A run's faults (experiments/run/faults.py): what --fault says, the events the run says as they happen
+(experiments/run/procs.py, Run.happen), and the router's lines for a cut (emulator/network.py).
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
+import signal
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 
 from emulator import network
 from experiments.run import cli, faults
 from experiments.run.measure import let_go_in
+from experiments.run.procs import Run
 from experiments.run.report import let_go
 
 
@@ -47,17 +52,59 @@ class Parse(unittest.TestCase):
         a = cli.options([*args, "--emulate", "host"], checking=False)
         self.assertEqual((len(a.faults), a.cuts[0].b), (2, (0, 2, 3, 4)))      # four nodes and a requester
 
-    def test_line(self):
+    def test_said(self):
         cuts = faults.parse(["cut:1,5@2-12"], 6)[1]
-        self.assertEqual(faults.line("kill", [1, 2, 3], cuts, 2.04, 9.1234),
+        self.assertEqual(faults.said("kill", [1, 2, 3], cuts, 2.04, 9.1234),
                          "  at 2.0 s (9.123 s in the logs): kill nodes 1-3")
-        self.assertEqual(faults.line("heal", [0], cuts, 12, 19.1), "  at 12.0 s (19.100 s in the logs): heal 1,5")
+        self.assertEqual(faults.said("heal", [0], cuts, 12, 19.1), "  at 12.0 s (19.100 s in the logs): heal 1,5")
 
-    def test_happened(self):
-        """the lines of the run, those before the logs' time had three places too"""
-        lines = ["  every node ready after 4.0 s", "  at 2.0 s (6.0 s in the logs): kill nodes 1,5",
-                 "  at 12.0 s (16.000 s in the logs): heal 1,5"]
-        self.assertEqual(faults.happened(lines), [(6.0, "kill nodes 1,5"), (16.0, "heal 1,5")])
+
+class Happen(unittest.TestCase):
+    """what the run does to a process and says of it, an event each: the processes are made up"""
+
+    class Process:
+        def __init__(self, pid):
+            self.pid, self.gone, self.got, self.waited = pid, False, [], False
+
+        def poll(self):
+            return 0 if self.gone else None
+
+        def send_signal(self, sig):
+            self.got.append(sig)
+            self.gone = self.gone or sig == signal.SIGKILL
+
+        def wait(self):
+            self.waited = True
+
+    def test_events(self):
+        a = SimpleNamespace(N=6)
+        a.faults, a.cuts = faults.parse(["cut:1,5@2-12", "oneway:0|3@3"], a.N)
+        cut = []
+        with tempfile.TemporaryDirectory() as d:
+            r = Run.__new__(Run)
+            r.a, r.dir, r.killed, r.started = a, Path(d), set(), {}
+            r.nodes = {i: self.Process(100 + i) for i in range(a.N)}
+            first = dict(r.nodes)
+            r.place = SimpleNamespace(cut=lambda no, c, begins: cut.append((no, begins)))
+            r.start_node = lambda i: r.nodes.__setitem__(i, self.Process(200 + i))
+            said = []
+            for what, which in (("kill", 2), ("restart", 3), ("wipe", 2), ("stop", 4), ("cont", 4), ("cut", 0),
+                                ("oneway", 1), ("heal", 0)):
+                r.happen(what, which, lambda kind, **values: said.append((kind, values)))
+            self.assertTrue((Path(d) / "n2" / "emptied").exists() and not (Path(d) / "n3").exists())
+        self.assertEqual(said, [
+            ("off", {"node": 2}),
+            ("off", {"node": 3}), ("on", {"node": 3, "wiped": False}),      # it ran: it ends first
+            ("on", {"node": 2, "wiped": True}),                             # it was gone
+            ("stop", {"node": 4, "frozen": False}), ("cont", {"node": 4}),
+            ("cut", {"id": 0, "a": (1, 5), "b": (0, 2, 3, 4, 6), "oneway": False, "for_good": False}),
+            ("cut", {"id": 1, "a": (0,), "b": (3,), "oneway": True, "for_good": True}),
+            ("heal", {"id": 0})])
+        self.assertEqual(cut, [(0, True), (1, True), (0, False)])
+        self.assertEqual(r.nodes[4].got, [signal.SIGSTOP, signal.SIGCONT])
+        self.assertEqual((r.nodes[2].pid, r.nodes[3].pid, r.killed), (202, 203, {102, 103}))
+        # one killed for good is not waited for; one started again is gone before the next starts
+        self.assertEqual((first[2].waited, first[3].waited), (False, True))
 
 
 class LetGo(unittest.TestCase):

@@ -51,11 +51,12 @@ MAY = {
     "protocol/node": PROTOCOL[:7],
     # a deployment's plan, of data alone: no model, no process
     "planning": ("device",) + PROTOCOL,
-    # the simulator, a directory a part, each on those below it: virtual time and the run's record (base); the made-up
+    # the simulator, a directory a part, each on those below it: virtual time and the run's record, whose events are
+    # lines as a device's process writes them (base, on device/line.h); the made-up
     # model (model) and the network (network), neither on the other; a node (node); the cluster and its faults
     # (cluster); the oracle; a run built, run and reported (run), which alone takes the planning; what is run
     # (scenarios)
-    "simulator/base": (),
+    "simulator/base": ("device/line",),
     "simulator/model": ("simulator/base",) + PROTOCOL[:3],
     "simulator/network": ("device/network", "simulator/base") + PROTOCOL[:1],
     "simulator/node": ("device",) + SIMULATOR[:3] + PROTOCOL,
@@ -67,7 +68,7 @@ MAY = {
     "simulator/main": ("device",) + SIMULATOR + PROTOCOL + PLANNING,
     "runtime": ("device",) + PROTOCOL + ("planning",),
     "runtime/node": ("device",) + MODEL + ("model/costs",) + PROTOCOL + ("planning", "runtime"),
-    "runtime/requester": ("device/clock",) + PROTOCOL + ("planning/sockets", "runtime"),
+    "runtime/requester": ("device/line", "device/clock") + PROTOCOL + ("planning/sockets", "runtime"),
     # the instruments: the model checked, measured, and the runs
     "experiments": ("device",) + MODEL + ("model/costs",) + PROTOCOL + PLANNING + RUNTIME + SIMULATOR,
     "emulator": (),
@@ -75,7 +76,7 @@ MAY = {
 
 # a folder whose files are layers too -> its files' stems (x.h and x.cpp), the lowest first
 ORDER = {
-    "device": ("clock", "core", "network", "spec", "memory", "storage", "shared_device"),
+    "device": ("line", "clock", "core", "network", "spec", "memory", "storage", "shared_device"),
     "model": ("gguf_model", "hparams", "weights", "shard", "tables", "model", "kv_cache"),
     "model/step": ("stage_plan", "inputs", "graph", "built", "subgraph"),
     "model/run": ("cpu_backend", "host_costs", "pad", "row_reader", "graph_cache", "runner"),
@@ -91,11 +92,11 @@ ORDER = {
     "protocol/exchange": ("reads", "fetch", "give", "far", "candidates", "of_run", "wants", "whom", "holdings",
                           "giving", "asking"),
     "protocol/requester": ("requester",),
-    # the node: its loop and what it holds; what it hears and says
-    "protocol/node": ("node", "talk"),
+    # the node: its state as a value; its loop and what it holds; what it hears and says
+    "protocol/node": ("state", "node", "talk"),
     # the planning, and its program that prints a plan (main)
     "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "budget", "main"),
-    "simulator/base": ("rng", "event_queue", "timeline", "record"),
+    "simulator/base": ("rng", "event_queue", "record"),
     "simulator/model": ("fake_model", "model_on_layout", "reference"),
     "simulator/network": ("network",),
     "simulator/node": ("environment", "work_meter", "machine", "storage", "compute", "node"),

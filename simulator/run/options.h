@@ -43,7 +43,7 @@ struct SimulateOptions {
 	double account_from = 0, account_to = 0;	// each: an ask as it is; a value's pieces to or from one peer as one line
 	bool whereabouts = false;	// --whereabouts: how long the nodes took to know where each other is, said at the end (run.cpp)
 	bool ages = false;		// --ages: how long ago the nodes knew each other alive, second by second, said at the end (run.cpp)
-	std::string timeline;		// --timeline FILE: the run's timeline written there (base/timeline.h); of one run only
+	std::string events;		// --events FILE: the run's events written there, as they happen (base/record.h); of one run only
 	std::string pace;		// --pace FILE: each part of each recovery and how long it took (Pace::took), added to it, a line each
 	std::string only;		// --suite: the scenarios whose names begin so (none: all)
 	double protocol_cost = -1;	// --protocol-cost PCT: the protocol's own work counted, said, and a problem past PCT% of
@@ -52,7 +52,7 @@ struct SimulateOptions {
 	bool hard = false, longer = false, prefill = false;
 	bool chunks = false;		// a prompt in chunks of 64 (values of many pieces), half the seeds with datagrams lost
 	std::set<std::string> given;	// the options given (a mode does not change them behind one's back)
-	std::vector<std::string> args;	// ... as they were given, in order (a timeline's command)
+	std::vector<std::string> args;	// ... as they were given, in order (the run event's command)
 };
 
 bool parse(SimulateOptions &o, const std::vector<std::string> &args);	// false: not options (said on stderr)

@@ -4,10 +4,10 @@
 
 #include <cerrno>
 #include <cstdio>
-#include <format>
 #include <mutex>
 
 #include "device/clock.h"
+#include "device/line.h"
 
 using namespace device;
 
@@ -43,9 +43,7 @@ void log_own(const std::string &line)
 void log_line(const std::string &line)
 {
 	std::lock_guard<std::mutex> g(mu);
-	std::string s = std::format("{:10.3f} ", (double)(int64_t)(device_ns() - t0) / 1e9);
-	s.reserve(s.size() + line.size() + 1);
-	s += line;
+	std::string s = line_at((double)(int64_t)(device_ns() - t0) / 1e9, line);
 	s += '\n';
 	const char *p = s.data();
 	size_t left = s.size();

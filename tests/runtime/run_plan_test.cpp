@@ -22,8 +22,8 @@
 #include "runtime/node/budget.h"
 #include "model/model.h"
 #include "protocol/base/reduce.h"
+#include "device/line.h"
 #include "runtime/endpoint.h"
-#include "runtime/log.h"
 #include "runtime/net.h"
 #include "runtime/node/cpu_turns.h"
 #include "runtime/node/disk_storage.h"
@@ -112,18 +112,18 @@ TEST(device_lines)
 	      p.dev.sock.rmem == 4194304 && p.net.loss == 0.001);
 }
 
-// a counts line (log.h): "counts", the kind, then each count of a struct as name=value, named as the struct names
-// it, in its order, a prefix before each; what experiments.run reads
+// an endpoint's counts on a counts line (device/line.h): each named as the struct names it, in its order, a prefix
+// before each; what experiments.run reads
 TEST(counts_line)
 {
 	Endpoint::Counts c;
 	c.in_udp = 1;
 	c.lost = 9;
 	c.lost_at_buffer = 2;
-	CountsLine l("net");
+	device::Line l("counts net");
 	l.add(c, "x_");
 	l.put("y", 3);
-	CHECK(l.s == "counts net x_in_udp=1 x_in_bytes=0 x_out_udp=0 x_out_bytes=0 x_lost=9 x_lost_at_buffer=2 x_in_unknown=0 y=3");
+	CHECK(l.str() == "counts net x_in_udp=1 x_in_bytes=0 x_out_udp=0 x_out_bytes=0 x_lost=9 x_lost_at_buffer=2 x_in_unknown=0 y=3");
 }
 
 // the network's facts: a node's link, a datagram's delay and jitter, the datagrams lost, the plan's lines (absent: the

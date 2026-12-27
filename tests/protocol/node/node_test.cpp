@@ -44,7 +44,6 @@ struct Net : NodeNetwork {
 		}
 		sent.emplace_back(to, d);
 	}
-	void log(const std::string &) override {}
 	// what it asked last of node `of`, by name
 	bool asked(int of, const Name &n) const
 	{
@@ -281,6 +280,37 @@ std::vector<char> handed(int32_t token, char c)
 }
 
 }	// namespace
+
+// Its state as one value (Node::state), and the events between two of them: a node started with nothing in its storage
+// pulls its shard's weights, holds them, loads them; then computes a request, a step at a time.
+TEST(node_state_follows_what_it_does)
+{
+	OneNode o(block_layout(2, 1, 5, 1), 1, {}, true);
+	using Events = std::vector<NodeEvent>;
+	const NodeEvent pulls{ "pulled", { { "shard", 1 }, { "done", 0 }, { "of", 1 } } }, pulled{ "pulled", { { "shard", 1 }, { "done", 1 }, { "of", 1 } } };
+	const NodeEvent stores{ "stores", { { "shards", std::vector<int32_t>{ 1 } } } };
+	const Events starts{ { "assigned", { { "shard", 1 }, { "was", -1 } } }, pulls }, holds{ pulled, stores }, loads{ { "ready", { { "shard", 1 } } } };
+	const Events takes{ { "computes", { { "requester", 5 }, { "request", 2 } } } };
+	NodeState was, s = o.node.state();
+	const NodeState::Pull whole{ 1, 0, 1 };
+	CHECK(s.shard == 1 && !s.loaded && s.stored.empty() && s.pull == whole && !s.request && s.kv_cache == 0);
+	CHECK(events(was, s) == starts);
+	was = s;
+	o.weights_come(weights_name(1, 0));
+	s = o.node.state();
+	CHECK(s.stored.size() == 1 && s.stored[0] == 1 && !s.pull && !s.loaded);
+	CHECK(events(was, s) == holds);
+	was = s;
+	o.node.input(o.t, Computed::loaded(o.compute.epoch, true));
+	s = o.node.state();
+	CHECK(s.loaded && events(was, s) == loads);
+	was = s;
+	const RequestId a{ 5, 2 };
+	o.begins(Request{ a, 4, 8, { 11 } });
+	s = o.node.state();
+	CHECK(s.request == a && s.kv_cache != 0 && s.rec == o.node.record() && s.rec.cache == EMPTY);
+	CHECK(events(was, s) == takes);
+}
 
 TEST(node_takes_its_lanes_requests)
 {

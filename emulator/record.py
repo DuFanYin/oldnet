@@ -64,8 +64,9 @@ def git_version(repo, dirty=True):
 
 class ExperimentRecord:
     """What an experiment keeps as it goes: its directory (out), the lines it printed (lines; with log, each also
-    appended to out/<log> at once), the host's noise (noise: HostNoise's records) and what goes to summary.json
-    (data). What up() and HostNoise use of an experiment."""
+    appended to out/<log> at once, and so is a line a program reads, which is not printed: keep()), the host's noise
+    (noise: HostNoise's records) and what goes to summary.json (data). What up() and HostNoise use of an
+    experiment."""
 
     def __init__(self, out, log=None):
         self.out = Path(out)
@@ -78,6 +79,11 @@ class ExperimentRecord:
         if self._log:
             self._log.write(s + "\n")
             self._log.flush()
+
+    def keep(self, s):
+        """a line for a program (experiments.line), to out/<log> alone: not printed, not among lines"""
+        self._log.write(s + "\n")
+        self._log.flush()
 
     def close(self):
         if self._log:

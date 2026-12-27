@@ -310,8 +310,8 @@ if [ $model -eq 1 ]; then
 fi
 
 # local_run <step> <says> <prompts> <run's arguments>: a run of the prompts (a request each) passes when it exits 0
-# and says PASS: every request got the reference's tokens; and when `says` is not empty, a node's log says it (what
-# the run is there to show)
+# and says PASS: every request got the reference's tokens; and when `says` is not empty, a node's log has that event
+# (its kind, and values it carries: experiments/line.py), what the run is there to show
 local_run() {
 	local step=$1 says=$2 prompts=$3
 	shift 3
@@ -325,8 +325,8 @@ local_run() {
 	dir=$(sed -n 's/^PASS: \([^ ]*\).*/\1/p' "$O/$step.out" | head -1)
 	if [ $rc -ne 0 ] || [ -z "$dir" ]; then
 		say "$step" FAIL "exit $rc ($O/$step.out)"
-	elif [ -n "$says" ] && ! grep -q -F "$says" "$dir"/node*.log; then
-		say "$step" FAIL "no node's log says: $says ($dir)"
+	elif [ -n "$says" ] && ! uv run -m experiments.line $says "$dir"/node*.log; then
+		say "$step" FAIL "no node's log has the event: $says ($dir)"
 	else
 		say "$step" PASS "$(grep -m1 '^PASS' "$O/$step.out")"
 	fi
@@ -340,7 +340,7 @@ if [ $local -eq 1 ]; then
 	# a device's 20 Mbit would take half an hour to bring. Its links here are nearly the fastest whose sockets' buffers
 	# fit the device's OS image's 4 MiB (what a link carries in two ticks, planning/sockets.h: 743 Mbit of 11 nodes);
 	# the weights come at some 16 MB/s, by what is asked at a time, and the run takes six minutes
-	local_run local-d "the tables' rows read from the nodes that hold them" "--prompt p0" --nodes 11 --store 2 \
+	local_run local-d "loaded rows=remote" "--prompt p0" --nodes 11 --store 2 \
 		--up-mbit 700 --down-mbit 700 \
 		--fault kill:0@2 --fault kill:4@2 --fault kill:8@2 --fault kill:5@2 --fault kill:9@2 --fault kill:7@2
 	if [ $built -ne 1 ]; then

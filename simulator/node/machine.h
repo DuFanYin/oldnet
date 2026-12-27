@@ -7,6 +7,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -24,6 +25,7 @@ enum class Power { up, stopped, off };
 struct Machine {
 	SimulationEnvironment &env;
 	const int id;
+	std::string name() const { return "node " + std::to_string(id); }	// whose its events are (Record::event)
 	std::unique_ptr<protocol::NodeNetwork> io;		// its node's way out
 	std::unique_ptr<protocol::Node> node;		// its protocol: made anew at each start, kept once stopped (read)
 	Power power = Power::up;

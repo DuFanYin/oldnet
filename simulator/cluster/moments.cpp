@@ -59,19 +59,19 @@ void Moments::tokens(size_t before, size_t now, size_t all)
 		comes({ Decision::done });
 }
 
-void Moments::node(int n, const NodeSays &before, const NodeSays &now, bool put_off)
+void Moments::node(int n, const NodeState &before, const NodeState &now, bool put_off)
 {
-	const int q = before.self.shard;	// where it was as it decided
-	bool gone = now.self.shard != before.self.shard;
+	const int q = before.shard;	// where it was as it decided
+	bool gone = now.shard != before.shard;
 	const LaneRecord &r = now.rec, &r0 = before.rec;
 	if (now.request && begun.insert(now.request).second)
 		comes({ Decision::begin, true, n });
 	if (put_off && evicted.emplace(before.request, now.request).second)
 		comes({ Decision::evict, true, n });
 	if (r.cache != NONE && r0.cache == NONE && r.log_to.shared > r.cache)
-		comes({ Decision::replay, true, n, now.self.shard, now.self.shard });
+		comes({ Decision::replay, true, n, now.shard, now.shard });
 	if (gone)
-		comes({ Decision::leave, true, n, q, now.self.shard });
+		comes({ Decision::leave, true, n, q, now.shard });
 }
 
 }	// namespace simulator

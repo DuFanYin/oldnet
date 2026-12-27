@@ -19,12 +19,6 @@ void NodeIo::send(int to, std::vector<char> &&d)
 		m.later_for(t - env.queue.now, [this, to, d = std::move(d)]() mutable { net.send(m.id, to, std::move(d)); });
 }
 
-void NodeIo::log(const std::string &line)
-{
-	WorkMeter::Outside o(m.meter);
-	env.record.log(line);
-}
-
 SimulatedNode::SimulatedNode(SimulationEnvironment &env_, Network &net, int id)
 	: machine(env_, id), store(env_, machine), compute(env_, machine, store), env(env_)
 {

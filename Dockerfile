@@ -12,8 +12,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       qemu-system-x86 virtme-ng virtiofsd busybox-static udev \
       iproute2 ethtool iperf3 iputils-ping tcpdump netcat-openbsd socat \
       bpftrace stress-ng rt-tests numactl procps util-linux strace time \
-      clang llvm libbpf-dev bpftool linux-perf clangd-21 \
+      clang llvm libbpf-dev bpftool linux-perf clangd-21 nodejs \
     && rm -rf /var/lib/apt/lists/*
+
+# nodejs: the playback page's fold of a run's events is tested where it runs, in JavaScript (tests/playback/).
 
 # clangd-21, the version of the clang above: renames across the code by what each name refers to, not by its text,
 # through its language server (textDocument/rename, on the compile_commands.json that cmake exports).

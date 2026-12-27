@@ -244,7 +244,7 @@ void arrange(SimulatedCluster *sim, const Fault &fault)
 	case Fault::forget:	// a broken storage, to check the checks: the logs it was given are gone, its node not told
 		begins = each([sim](int x) {
 			sim->nodes[(size_t)x].store.forget_logs();
-			sim->log("simulation: node " + std::to_string(x) + "'s storage loses the logs it was given");
+			sim->env.record.event("run", device::Line("forget").put("node", x));
 		});
 		break;
 	case Fault::unread:	// a storage's own fault: a read of a log it holds fails (FakeStorage::unread_next)
@@ -261,13 +261,6 @@ void arrange(SimulatedCluster *sim, const Fault &fault)
 			if (xs.empty() || (!rest && ys.empty()))	// (aimed at nodes there are none of: nothing)
 				return;
 			*id = sim->add_cut(xs, known ? of : ys, one, for_good);
-			if (!known) {
-				std::string s;
-				for (const std::set<int> *side : { &xs, &std::as_const(ys) })
-					for (int x : *side)
-						s += (x == *side->begin() ? side == &xs ? "" : "|" : ",") + std::to_string(x);
-				sim->log(std::format("simulation: cut {} is {}:{}", *id, one ? "oneway" : "cut", s));
-			}
 		};
 		if (when.span)
 			ends = [sim, id](const std::set<int> &, const std::set<int> &) {

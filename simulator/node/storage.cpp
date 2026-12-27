@@ -118,7 +118,7 @@ bool FakeStorage::reads_no_more(const LogId &id, const Name &n)
 	if (unreads) {
 		unreads = false;
 		unread.emplace(id, n.step);
-		env.record.log(std::format("simulation: node {}'s storage reads step {} of request {}'s log of stage {} no more", m.id, n.step, id.request.str(), id.stage));
+		env.record.event("run", device::Line("unreadable").put("node", m.id).put("requester", id.request.requester).put("request", id.request.number).put("stage", id.stage).put("step", n.step));
 	}
 	return unread && unread->first == id && unread->second == n.step;
 }

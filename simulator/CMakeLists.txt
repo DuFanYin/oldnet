@@ -1,7 +1,7 @@
 # simulator/: the protocol in one process, with a made-up network and compute and virtual time, in layers: the cluster
 # (cluster/), the oracle of a run (oracle/), building runs and judging them (run/), and what it runs (scenarios/):
 # library simulator; the program, main.cpp, on all of it
-add_library(simulator STATIC base/timeline.cpp model/fake_model.cpp model/model_on_layout.cpp model/reference.cpp network/network.cpp node/environment.cpp
+add_library(simulator STATIC model/fake_model.cpp model/model_on_layout.cpp model/reference.cpp network/network.cpp node/environment.cpp
             node/work_meter.cpp node/machine.cpp node/storage.cpp node/compute.cpp node/node.cpp cluster/moments.cpp cluster/simulated_cluster.cpp
             cluster/faults.cpp oracle/ground_truth.cpp oracle/pace.cpp oracle/oracle.cpp run/options.cpp run/build.cpp run/report.cpp run/account.cpp
             run/protocol_cost.cpp run/run.cpp

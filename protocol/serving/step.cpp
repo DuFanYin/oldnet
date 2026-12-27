@@ -3,7 +3,6 @@
 #include "protocol/serving/run.h"
 
 #include <algorithm>
-#include <format>
 
 #include "protocol/base/formats.h"
 #include "protocol/base/reduce.h"
@@ -193,11 +192,6 @@ void Lane::done(int32_t step, StepResult &&result)
 		put(token_name(request, step), encode_token(result.token));
 }
 
-void Lane::kv_cache_lost()
-{
-	net.log(std::format("node {}: its KV cache of request {} is lost", env.id, request.str()));
-	drop_kv_cache();
-}
 
 
 // ---- all-reduces in slices (Round::sliced): a node takes slice r of every shard's part (r: its rank) and makes slice

@@ -23,7 +23,7 @@ from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, PROG, RUN_REF, f
 from experiments.run.measure import budget_of
 from experiments.run.placement import default_cpus
 from experiments.run.procs import Run, child_setup, pin_runner, place_of, run
-from experiments.run.report import load_seen, report, seen_from_files, write_counts
+from experiments.run.report import load_seen, report, write_counts
 
 
 def prompt_tokens(spec, model):
@@ -39,26 +39,19 @@ def prompt_tokens(spec, model):
     return [int(x) for x in Path(spec).read_text().split()]
 
 
-def references(model, P, chunk_len, n_gen, prompts, threads, bin_dir, make=True, splits="none"):
+def references(model, P, chunk_len, n_gen, prompts, threads, bin_dir, splits):
     """the tokens each prompt must give (made once per model, P, what of a layer is split (splits, as the run's budget
     says it: check_budget()), chunk_len, n_gen, a node's threads, prompt and model-check binary: a split layer's
-    arithmetic is the binary's, and one made by another is not this one's); make False: only those there are
-    (sys.exit if one is missing); bin_dir None: those made before they were kept by binary and splits, which the runs
-    of then were checked against (make False only)"""
-    assert bin_dir is not None or not make
+    arithmetic is the binary's, and one made by another is not this one's)"""
     runs_dir(RUN_REF)
     paths, missing = [], []
-    arith = ""
-    if bin_dir is not None:
-        arith = f"-s{splits}-m" + hashlib.sha1((Path(bin_dir) / "model-check").read_bytes()).hexdigest()[:10]
+    arith = f"-s{splits}-m" + hashlib.sha1((Path(bin_dir) / "model-check").read_bytes()).hexdigest()[:10]
     for p in prompts:
         h = hashlib.sha1(" ".join(map(str, p)).encode()).hexdigest()[:12]
         path = RUN_REF / f"{model_tag(model)}-P{P}-C{chunk_len}-n{n_gen}-t{threads}-{h}{arith}.txt"
         paths.append(path)
         if not path.exists():
             missing.append((p, path))
-    if missing and not make:
-        sys.exit(f"{PROG}: no reference {missing[0][1]}")
     if missing:
         tmp = RUN_REF / f"tmp-{os.getpid()}"
         tmp.mkdir(exist_ok=True)
@@ -403,7 +396,7 @@ def main(argv=None):
     prompts = [prompt_tokens(s, a.model) for s in a.prompt]
     if a.emulate and a.node_storage is None:
         a.node_storage = storage_each(sum(len(p) + a.n_gen for p in prompts))
-    want = references(a.model, a.P, a.chunk_len, a.n_gen, prompts, a.threads, a.bin, splits=splits)
+    want = references(a.model, a.P, a.chunk_len, a.n_gen, prompts, a.threads, a.bin, splits)
     for k, w in enumerate(want):     # what --report checks the run against
         (r.dir / f"reference{k}.txt").write_text(" ".join(map(str, w)) + "\n")
     rec = ExperimentRecord(r.dir, "run.log")
@@ -420,15 +413,16 @@ def main(argv=None):
             r.place = place
             r.log_t0 = time.monotonic_ns()      # CLOCK_MONOTONIC, as the processes' device_ns
             r.plan = write_plan(a, r.dir, place, r.log_t0)
-            seen = run(a, r, prompts, rec)
+            args = sys.argv[1:] if argv is None else list(argv)
+            seen = run(a, r, prompts, rec, " ".join(args))
             # the report, from the files and what the run saw (seen.json), before the emulator goes down
             command = " ".join(sys.argv)
-            seen |= {"argv": sys.argv[1:] if argv is None else list(argv), "command": command,
-                     "events": list(rec.lines), "noise": rec.noise, "padding": "slept"}
+            seen |= {"argv": args, "command": command, "lines": list(rec.lines), "noise": rec.noise,
+                     "padding": "slept"}
             (r.dir / "seen.json").write_text(json.dumps(seen, indent=1))
             ok, lines, counts = report(a, r.dir, prompts, want, load_seen(r.dir))
             write_counts(r.dir, counts)
-            (r.dir / "summary.txt").write_text("\n".join([command, *seen["events"], *lines]) + "\n")
+            (r.dir / "summary.txt").write_text("\n".join([command, *seen["lines"], *lines]) + "\n")
             for line in lines:
                 rec.log(line)
     finally:
@@ -440,35 +434,20 @@ def main(argv=None):
 
 
 def report_dir(d, out=None):
-    """--report: the summary's report again from run directory d's files and seen.json (for a run without one,
-    what its files hold: report.seen_from_files()), to out (default d/summary-report.txt) and printed; nothing
-    run"""
+    """--report: the summary's report again from run directory d's files and seen.json, to out (default
+    d/summary-report.txt) and printed; nothing run. A run from before its processes wrote events is not read: the
+    report it wrote then, its summary.txt, is its report."""
     d = Path(d).resolve()
     seen = load_seen(d)
-    if seen is not None:
-        command, argv = seen["command"], seen["argv"]
-    else:
-        try:
-            command = (d / "summary.txt").read_text().splitlines()[0]
-        except (OSError, IndexError):
-            sys.exit(f"{PROG}: --report {d}: no seen.json, and no summary.txt to take the command line from")
-        argv = command.split()[1:]
-    a = options(argv, checking=False)
-    # the run's padding as it recorded it (slept, or before it was retired spun); a run before it did: slept
-    # only with --pad-sleep (spun the default)
-    a.slept = (seen or {}).get("padding", "slept" if a.pad_sleep else "spun") == "slept"
     if seen is None:
-        seen = seen_from_files(d, a)
-    prompts = []
-    for k, spec in enumerate(a.prompt):
-        p = d / f"prompt{k}.txt"
-        prompts.append([int(x) for x in p.read_text().split()] if p.exists() else prompt_tokens(spec, a.model))
-    # what the run was checked against: its own copy, or for a run before it kept one, the reference of then
-    refs = [d / f"reference{k}.txt" for k in range(len(prompts))]
-    want = ([[int(x) for x in f.read_text().split()] for f in refs] if all(f.exists() for f in refs)
-            else references(a.model, a.P, a.chunk_len, a.n_gen, prompts, a.threads, None, make=False))
+        sys.exit(f"{PROG}: --report {d}: not a run whose processes wrote events as they do now (device/line.h), and "
+                 f"one from before is not read: its report is the summary.txt it wrote")
+    a = options(seen["argv"], checking=False)
+    a.slept = seen["padding"] == "slept"
+    prompts = [[int(x) for x in (d / f"prompt{k}.txt").read_text().split()] for k in range(len(a.prompt))]
+    want = [[int(x) for x in (d / f"reference{k}.txt").read_text().split()] for k in range(len(a.prompt))]
     ok, lines, _ = report(a, d, prompts, want, seen)
-    text = "\n".join([command, *seen.get("events", []), *lines]) + "\n"
+    text = "\n".join([seen["command"], *seen["lines"], *lines]) + "\n"
     out = Path(out) if out else d / "summary-report.txt"
     out.write_text(text)
     give_back(out)

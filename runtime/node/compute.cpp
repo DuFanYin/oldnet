@@ -191,14 +191,14 @@ std::vector<char> RealCompute::head_best(const ShardSlot::Held &h, const float *
 {
 	const Hparams &hp = h.model()->hp;
 	if (floats != (size_t)hp.n_embd) {
-		logf("WRONG: request {} step {}: the head's input of {} floats, not {}", request.str(), step, floats, hp.n_embd);
+		wrong("request {} step {}: the head's input of {} floats, not {}", request.str(), step, floats, hp.n_embd);
 		return {};
 	}
 	std::vector<float> logits;
 	h.runner()->head(input, 1, logits);
 	const int rows = (int)(h.model()->shard.head_hi - h.model()->shard.head_lo);
 	if ((int)logits.size() != rows) {
-		logf("WRONG: request {} step {}: {} logits for {} rows", request.str(), step, logits.size(), rows);
+		wrong("request {} step {}: {} logits for {} rows", request.str(), step, logits.size(), rows);
 		return {};
 	}
 	int i = 0;
@@ -307,7 +307,7 @@ std::vector<char> RealCompute::add(const RequestThread &c, const ShardSlot::Held
 		return (uint64_t)(parts.size() + 1) * s.size();	// the partial sums read, the sum written
 	});
 	if (s.empty()) {
-		logf("WRONG: request {} step {} all-reduce {}: {}", c.id.request.str(), j.step, allreduce, why);
+		wrong("request {} step {} all-reduce {}: {}", c.id.request.str(), j.step, allreduce, why);
 		return s;
 	}
 	later([load_epoch_, run_no = c.id.no, kv_cache_version = j.kv_cache_version, step = j.step, allreduce, s2 = s](Node &k) mutable {
@@ -342,7 +342,7 @@ bool RealCompute::take_input(const RequestThread &c, const StepJob &j, const Sha
 	const Hparams &hp = h.model()->hp;
 	const ShardSpec &spec = h.spec();
 	if (kv.n_past != j.pos) {
-		logf("WRONG: request {} step {} given at {}, the KV cache is at {}", c.id.request.str(), j.step, j.pos, kv.n_past);
+		wrong("request {} step {} given at {}, the KV cache is at {}", c.id.request.str(), j.step, j.pos, kv.n_past);
 		kv_cache_lost(load_epoch_, c.id.no, j.kv_cache_version);
 		return false;
 	}
@@ -350,7 +350,7 @@ bool RealCompute::take_input(const RequestThread &c, const StepJob &j, const Sha
 	// the step's rows of the tables, on a node that does not hold them (RowReader::given), as many as they are
 	const size_t rows_bytes = h.runner()->rows.given ? step_rows_bytes(hp, h.model()->tables, j.T) : 0;
 	if ((int)j.tokens.size() != j.T || (spec.first > 0 && j.hidden.size() != hidden_bytes) || j.rows.size() != rows_bytes) {
-		logf("WRONG: request {} step {}: {} tokens for {}, {} bytes of input, {} bytes of rows for {}", c.id.request.str(), j.step, j.tokens.size(), j.T,
+		wrong("request {} step {}: {} tokens for {}, {} bytes of input, {} bytes of rows for {}", c.id.request.str(), j.step, j.tokens.size(), j.T,
 		     j.hidden.size(), j.rows.size(), rows_bytes);
 		kv_cache_lost(load_epoch_, c.id.no, j.kv_cache_version);
 		return false;
@@ -426,7 +426,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 			const size_t want = (v.size() + (size_t)(rc.plan.layout.P - 1) * own) * sizeof(float);	// every node's own
 			if (s.size() != want) {
 				if (!s.empty())
-					rc.logf("WRONG: request {} step {}: a sum of {} bytes for {}", c.id.request.str(), j.step, s.size(), want);
+					rc.wrong("request {} step {}: a sum of {} bytes for {}", c.id.request.str(), j.step, s.size(), want);
 				bad = true;
 				return false;
 			}
@@ -486,7 +486,7 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 				return false;
 			if (s.size() != 8) {
 				if (!s.empty())
-					logf("WRONG: request {} step {}: the head's sum of {} bytes", c.id.request.str(), j.step, s.size());
+					wrong("request {} step {}: the head's sum of {} bytes", c.id.request.str(), j.step, s.size());
 				c.kv_cache.reset();
 				kv_cache_lost(load_epoch_, c.id.no, j.kv_cache_version);
 				return false;
@@ -532,11 +532,7 @@ std::string RealCompute::counts_line() const
 		std::lock_guard<std::mutex> l(graphs_mu);
 		g = graphs;
 	}
-	CountsLine l("steps");
-	l.add(times[0], "decode_");
-	l.add(times[1], "prompt_");
-	l.add(g, "graphs_");
-	return l.s;
+	return device::Line("counts steps").add(times[0], "decode_").add(times[1], "prompt_").add(g, "graphs_").str();
 }
 
 }	// namespace runtime

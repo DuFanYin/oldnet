@@ -1,0 +1,42 @@
+"""The page's fold of a timeline, tested where it runs: in JavaScript, with node (tests/playback/page_test.js). And the
+whole way from a run to the page: a simulated run writes its events, playback.timeline puts them together, the page
+folds them to what the run says of its own end and plays them to the end.
+
+  docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
+"""
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import playback
+from experiments import BUILD, ROOT
+from playback import timeline
+
+# nodes destroyed, one started again, one stopped for a while, a cut: every kind of thing done to a run
+RUN = ("--stages 3 --P 3 --replication 2 --spares 4 --n-gen 12 --fault kill:4@10 --fault kill:13@10 "
+       "--fault restart:5@3-8 --fault stop:7@6-9 --fault cut:0-2@4-6")
+
+
+class Page(unittest.TestCase):
+    def test_the_fold_and_the_page_over_a_simulated_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            events, made = Path(d) / "run.events", Path(d) / "run.timeline"
+            sim = subprocess.run([BUILD / "simulate", *RUN.split(), "--events", events], capture_output=True, text=True)
+            self.assertEqual(sim.returncode, 0, sim.stdout[-2000:] + sim.stderr[-2000:])
+            lines = timeline.lines_of([events])
+            self.assertEqual(timeline.steps_differ(lines)[1], [])
+            run, of_run = timeline.timeline_of(lines)
+            self.assertEqual(run["scene"], {"name": "faults"})
+            for kind in ("off", "on", "stop", "cont", "cut", "heal", "start", "step", "through", "stores", "token"):
+                self.assertIn(kind, {e["e"] for e in of_run})
+            with open(made, "w") as out:
+                playback.write(run, of_run, out)
+            page = subprocess.run(["node", ROOT / "tests" / "playback" / "page_test.js", made], capture_output=True,
+                                  text=True)
+        self.assertEqual(page.returncode, 0, page.stdout + page.stderr)
+        self.assertRegex(page.stdout, r"page-tests: \d+ tests, 0 failed")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -26,10 +26,6 @@ struct Compute : ComputeSide {
 	void run_over(uint32_t) override {}
 	void load(int, uint32_t) override {}
 };
-struct Net : NodeNetwork {
-	void send(int, std::vector<char> &&) override {}
-	void log(const std::string &) override {}
-};
 struct Store : NodeStorage {
 	std::vector<std::pair<int, int32_t>> rows;	// the stage and the step of each read of rows asked
 	std::vector<Name> ranges;			// each range asked to be read
@@ -47,7 +43,6 @@ struct OneLane {
 	const Verifier verify{ true, {} };
 	Residence res;
 	Compute cmp;
-	Net net;
 	Store store;
 	Logs logs;
 	Changes changes;
@@ -56,7 +51,7 @@ struct OneLane {
 	const RequestId r{ 5, 1 };
 	explicit OneLane(int id = 0, Terms t = terms_on(block_layout(2, 1, 5, 1)), Layout l = block_layout(2, 1, 5, 1))
 		: layout(std::move(l)), terms(std::move(t)), env(id, layout, terms, Timing{}, 0), res(env), headers(logs, store, 2048, changes.header),
-		  lane(env, verify, res, cmp, store, net, logs, headers, changes)
+		  lane(env, verify, res, cmp, store, logs, headers, changes)
 	{
 		res.shard = layout.home(id);
 	}

@@ -9,8 +9,8 @@
 #include <format>
 #include <stdexcept>
 
+#include "device/line.h"
 #include "protocol/transport/datagram.h"
-#include "runtime/log.h"
 
 using namespace device;
 using namespace protocol;
@@ -45,7 +45,6 @@ struct Endpoint::Port final : NodeNetwork {
 	bool release_set = false;		// release() is to run
 
 	void send(int to, std::vector<char> &&bytes) override;
-	void log(const std::string &line) override { log_line(line); }
 };
 
 Endpoint::Endpoint(const RunPlan &p, At at, Loop &l, HostDevice &dev, const planning::UdpBuffers &bufs)
@@ -93,9 +92,7 @@ const Endpoint::Counts &Endpoint::counts() const
 
 std::string Endpoint::counts_line() const
 {
-	CountsLine l("net");
-	l.add(counts());
-	return l.s;
+	return device::Line("counts net").add(counts()).str();
 }
 
 size_t Endpoint::held_out_bytes() const

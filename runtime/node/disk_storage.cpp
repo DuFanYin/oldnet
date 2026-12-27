@@ -1,5 +1,6 @@
 #include "runtime/node/disk_storage.h"
 
+#include "device/line.h"
 #include "runtime/log.h"
 
 #include <dirent.h>
@@ -179,7 +180,8 @@ void DiskStorage::restart_emptied()
 {
 	if (to_empty.exchange(true))
 		return;
-	log_own("its storage is to be emptied, and its process started again");
+	// an event: its storage is to be emptied, and its process started again
+	log_own(device::Line("restarts").put("emptied", 1).str());
 	if (!write_whole(dir + "/emptied", "", 0))
 		throw std::runtime_error(std::format("cannot write {}/emptied", dir));
 	if (done.restart)

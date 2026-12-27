@@ -1,5 +1,5 @@
-"""A run's faults: what --fault asks for (parse()), and the line that says one happened (line(), and happened(), which
-reads it back).
+"""A run's faults: what --fault asks for (parse()), and the sentence a person reads as some happen (said()); what a
+program reads of them is the run's events (procs.Run.happen).
 
   kill:I@T                 node I's process killed, not started again
   restart:I@T[-U]          killed at T, started again at U (at once with no U): its storage kept, its memory empty
@@ -11,7 +11,6 @@ reads it back).
 
 The simulation's spelling (simulator/cluster/faults.cpp), so that one fault given to both is the same. I: a node or a
 set of them, 0-3,7; A and B: sets of endpoints, the nodes and the requesters: r every one, r0 the first."""
-import re
 from typing import NamedTuple
 
 from emulator.host import fmt_list, parse_list
@@ -94,24 +93,7 @@ def parse(specs, N, requests=1):
     return sorted(events), cuts
 
 
-def line(what, which, cuts, now, log_time):
-    """the run's line for events of one kind that happen at once"""
+def said(what, which, cuts, now, log_time):
+    """the sentence for events of one kind that happen at once"""
     whom = " ".join(cuts[k].said for k in which) if what in CUT else f"node{'s' * (len(which) > 1)} {fmt_list(which)}"
     return f"  at {now:.1f} s ({log_time:.3f} s in the logs): {what} {whom}"
-
-
-HAPPENED = re.compile(rf"^\s*at [\d.]+ s \(([\d.]+) s in the logs\): ((?:{'|'.join(NODE + CUT)}) .+)$")
-
-
-def happened(lines):
-    """the faults that happened by a run's lines: [(when, in the logs' time; what and whom)]"""
-    return [(float(m[1]), m[2]) for m in map(HAPPENED.match, lines) if m]
-
-
-STARTS = re.compile(r"^\s*the requesters start at ([\d.]+) s in the logs")
-
-
-def requests_start(lines):
-    """when the requesters started by a run's lines, in the logs' time (a run before they said it to the ms: to 0.1 s);
-    None: not said"""
-    return next((float(m[1]) for m in map(STARTS.match, lines) if m), None)

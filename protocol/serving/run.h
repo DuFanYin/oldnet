@@ -17,7 +17,6 @@
 #include "protocol/base/settings.h"
 #include "protocol/serving/values.h"
 #include "protocol/io/compute.h"
-#include "protocol/io/network.h"
 #include "protocol/io/storage.h"
 #include "protocol/serving/headers.h"
 #include "protocol/serving/log.h"
@@ -105,9 +104,8 @@ struct Run {
 // is said by name (needs), and what arrives is put. Of its node it reads where the node serves, writes its logs and its
 // header, and calls the compute side and the storage: all bound at construction.
 struct Lane {
-	Lane(const Env &env, const Verifier &verify, const Residence &res, ComputeSide &cmp, NodeStorage &store, NodeNetwork &net, Logs &logs, Headers &headers,
-	     Changes &changes)
-		: env(env), verify(verify), res(res), cmp(cmp), store(store), net(net), logs(logs), headers(headers), changes(changes)
+	Lane(const Env &env, const Verifier &verify, const Residence &res, ComputeSide &cmp, NodeStorage &store, Logs &logs, Headers &headers, Changes &changes)
+		: env(env), verify(verify), res(res), cmp(cmp), store(store), logs(logs), headers(headers), changes(changes)
 	{
 	}
 	const Env &env;
@@ -115,7 +113,6 @@ struct Lane {
 	const Residence &res;	// its shard, and what the compute side has loaded
 	ComputeSide &cmp;
 	NodeStorage &store;
-	NodeNetwork &net;	// (its log)
 	Logs &logs;
 	Headers &headers;	// the requests' own: the request itself and its tokens
 	Changes &changes;	// the node's change list: the run notes what it comes to hold, drops and puts
@@ -214,7 +211,6 @@ struct Lane {
 	void sum_out(int32_t step, uint32_t allreduce, std::vector<char> &&sum);
 	void hidden_out(int32_t step, std::vector<char> &&hidden);
 	void done(int32_t step, StepResult &&result);
-	void kv_cache_lost();
 	// all-reduces in slices (Round::sliced)
 	// a slice it holds, or cut from the whole it holds
 	std::optional<std::vector<char>> slice_held(const Name &n) const;

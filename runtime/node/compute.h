@@ -23,6 +23,7 @@
 #include "model/run/runner.h"
 #include "protocol/node/node.h"
 #include "runtime/device.h"
+#include "device/line.h"
 #include "runtime/log.h"
 #include "runtime/loop.h"
 #include "runtime/node/allreduce_handoff.h"
@@ -144,14 +145,21 @@ private:
 	{
 		log_own(std::format(fmt, std::forward<A>(a)...));
 	}
+	// A check failed: what it was given for a step is not what the step takes. An event (wrong: text)
+	template <class... A> void wrong(std::format_string<A...> fmt, A &&...a)
+	{
+		log_own(device::Line("wrong").put("text", std::format(fmt, std::forward<A>(a)...)).str());
+	}
 	// what the compute side tells the protocol: on the loop's thread, in its turn of the device's core (HostDevice)
 	template <class F> void later(F f)
 	{
 		dev.post([this, f = std::move(f)]() mutable { f(*node); });
 	}
-	// the step could not be done or the KV cache not taken: the protocol is told the KV cache is gone
+	// the step could not be done or the KV cache not taken: the protocol is told the KV cache is gone, and an event
+	// says so (kv_cache_lost: run, the number of the node's run)
 	void kv_cache_lost(uint32_t load_epoch_, uint32_t run_no, uint32_t kv_cache_version)
 	{
+		log_own(device::Line("kv_cache_lost").put("run", run_no).str());
 		later([load_epoch_, run_no, kv_cache_version](protocol::Node &k) { k.input(device::device_ns(), protocol::Computed::kv_cache_lost({ load_epoch_, run_no, kv_cache_version })); });
 	}
 	// this shard's rows of the head on its input (n_embd floats), the CPU held: their best token and its logit, 8

@@ -145,7 +145,7 @@ void Network::send(int from, int to, std::vector<char> &&d)
 	if (is_node(from) && !hosts.running(from))
 		return;
 	if (!is_endpoint(to) || to == from) {
-		hosts.log(std::format("endpoint {}: WRONG: a datagram to endpoint {}, which there is not", from, to));
+		hosts.failed(from, std::format("a datagram to endpoint {}, which there is not", to));
 		return;
 	}
 	if (is_node(from) && !is_node(to) && !hosts.knows(from, to)) {
@@ -259,15 +259,12 @@ int Network::add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway
 	c.oneway = oneway && !b.empty();
 	c.for_good = for_good;
 	cuts[id] = std::move(c);
-	hosts.log("simulation: cut " + std::to_string(id) + ": " + std::to_string(a.size()) + " endpoints " + (oneway ? "to " : "from ") +
-		  (b.empty() ? "the rest" : std::to_string(b.size()) + " others") + (oneway && !b.empty() ? ", one way" : ""));
 	return id;
 }
 
 void Network::remove_cut(int id)
 {
 	cuts.erase(id);
-	hosts.log("simulation: cut " + std::to_string(id) + " healed");
 }
 
 }	// namespace simulator

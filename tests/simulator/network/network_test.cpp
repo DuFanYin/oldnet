@@ -37,7 +37,7 @@ struct NetBench : EndpointProcesses {
 	bool knows(int, int) const override { return false; }
 	void learn(int, int) override {}
 	void take(int to, int, std::vector<char> &&d) override { got.push_back({ to, tag_of(d), events.now }); }
-	void log(const std::string &) override {}
+	void failed(int, const std::string &) override {}
 	void run_until(uint64_t t)
 	{
 		Event e;

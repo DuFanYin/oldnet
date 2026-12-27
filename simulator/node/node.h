@@ -12,11 +12,10 @@
 
 namespace simulator {
 
-// what a node's process sends goes to the network once its core has sent it; what it logs, to the run's record
+// what a node's process sends goes to the network once its core has sent it
 struct NodeIo : protocol::NodeNetwork {
 	NodeIo(SimulationEnvironment &env, Network &net, Machine &m) : env(env), net(net), m(m) {}
 	void send(int to, std::vector<char> &&d) override;
-	void log(const std::string &line) override;
 
 private:
 	SimulationEnvironment &env;
