@@ -75,21 +75,24 @@ TEST(kept_asks_a_stand_in_ranks_below_any_answering_producer_until_it_answers)
 	}
 }
 
-// A node produces the head's partial sum only for the request it computes, so the ask is not left with a node that says
-// it computes another. Only what it said since the value went missing counts: it may have switched since an earlier
-// record. A node that computes nothing may still take the request up. A stage's output is different: whatever the node
-// computes now, it will produce that when it comes to the request.
-TEST(kept_asks_a_head_partial_sum_is_not_left_with_a_node_computing_another_request)
+// A node gives the head's partial sum, and table rows, only for the request it computes. So the ask is not left with a
+// node that says it computes another. Only what it said since the value went missing counts: it may have switched since
+// an earlier record. A node that computes nothing may still take the request up. A stage's output is different:
+// whatever the node computes now, it will produce that when it comes to the request.
+TEST(kept_asks_what_a_node_gives_for_its_own_request_alone_is_not_left_with_one_computing_another)
 {
 	const RequestId other_request{ 6, 1 };
 	enum class Record { before, since, none_since };
 	for (const Record record : { Record::before, Record::since, Record::none_since })
-		for (const bool is_head : { true, false }) {
+		for (const ValueKind kind :
+			{ ValueKind::partial_sum, ValueKind::table_rows, ValueKind::stage_output }) {
 			OneFetcher fixture;
 			fixture.start_run();
-			const MissingValue missing_value{ is_head
-					? partial_sum_name(fixture.request, 0, head_allreduce, 0)
-					: stage_output_name(fixture.request, 0, 0) };
+			const RequestId &request = fixture.request;
+			const MissingValue missing_value{ kind == ValueKind::partial_sum
+					? partial_sum_name(request, 0, head_allreduce, 0)
+					: kind == ValueKind::table_rows ? table_rows_name(request, 0, 1)
+									: stage_output_name(request, 0, 0) };
 			FetchState fetch;
 			const auto receive_from_0 = [&](const RequestId &computes) {
 				peers_fixture::receive_record(fixture.membership, computes, before_first_step, 0, 0,
@@ -98,7 +101,9 @@ TEST(kept_asks_a_head_partial_sum_is_not_left_with_a_node_computing_another_requ
 			receive_from_0(other_request);
 			fixture.receive_record(2, before_first_step);
 			fixture.now += ms_to_ns(1);
-			CHECK(fixture.fetcher.holders().counterpart(missing_value) == 0);
+			// table rows have no counterpart: node 0 comes first among the nodes that store the tables
+			CHECK(fixture.fetcher.holders().counterpart(missing_value) ==
+				(kind == ValueKind::table_rows ? no_node : 0));
 			fetch.start_attempt(0, false, fixture.now);  // missing from now on
 			fixture.now += ms_to_ns(1);
 			if (record != Record::before)
@@ -106,8 +111,9 @@ TEST(kept_asks_a_head_partial_sum_is_not_left_with_a_node_computing_another_requ
 			fixture.make_asks();
 			const FetchHook::ProducerChoice choice = fixture.kept_ask_fetcher.choose_producer(
 				LocalStore::run, missing_value, fetch, fixture.now);
-			CHECK(choice.node == (is_head && record == Record::since ? 2 : 0),
-				std::format("{} {}: {}", (int)record, is_head, choice.node));
+			const bool is_for_its_request_alone = kind != ValueKind::stage_output;
+			CHECK(choice.node == (is_for_its_request_alone && record == Record::since ? 2 : 0),
+				std::format("{} {}: {}", (int)record, (int)kind, choice.node));
 		}
 }
 
@@ -465,9 +471,11 @@ TEST(kept_ask_provider_has_its_own_quota_and_says_which_asks_it_keeps)
 		fixture.count_kept(run_asks) == (size_t)max_run_asks &&
 		fixture.count_kept(stored_asks) == (size_t)max_stored_asks);
 	CHECK(run_asks.count() == (size_t)max_run_asks && stored_asks.count() == (size_t)max_stored_asks &&
-		fixture.on_demand_values.has_job(stored_rows) && !fixture.on_demand_values.has_job(other_rows));
+		fixture.on_demand_values.all().empty());
 	CHECK(!fixture.receive_ask(1, produced, Priority::step, true).is_ask_kept);
 	fixture.lane.store_value(produced, encode_stage_output({ 7 }, std::vector<char>(2 * piece_size, 'p')));
+	fixture.local_values.start_reads(fixture.now);
+	CHECK(fixture.store.rows.size() == 1 && fixture.store.rows[0].first == stored_rows);
 	std::map<int32_t, std::set<ValueName>> received;
 	for (int ticks = 0; ticks < 400 && (ticks == 0 || fixture.uplink.next_wakeup_at() != 0);
 		ticks++, fixture.now += fixture.timing.tick_interval)

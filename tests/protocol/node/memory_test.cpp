@@ -134,6 +134,22 @@ TEST(memory_counts_the_names_of_the_steps_being_backfilled)
 		more_names * (FetchTable::bytes_per_name + KeptAskFetcher::bytes_per_name + 48) + 5 * bytes_per_slot);
 }
 
+// For each stage with tables a node keeps which rows were asked for while a token is missing. The rows themselves add
+// nothing, however many tokens a step has: they are read within the quota of what is read from the logs.
+TEST(memory_for_peers_counts_no_bytes_of_table_rows)
+{
+	Layout no_tables = layout, two_stages = layout;
+	no_tables.table_stages = {};
+	two_stages.table_stages = { 0, 1 };
+	const uint64_t jobs = P * fetch_ahead_steps * value_overhead_bytes;
+	for (const int chunk_len : { chunk, 8 * chunk }) {
+		const Settings settings{ .chunk_len = chunk_len };
+		const uint64_t without = budget(settings, no_tables).for_peers;
+		CHECK(budget(settings).for_peers == without + jobs &&
+			budget(settings, two_stages).for_peers == without + 2 * jobs);
+	}
+}
+
 // Its tables grow with the number of nodes, with its uplink (the pieces it sent within a failure timeout) and with the
 // length of a request.
 TEST(memory_of_the_tables_grows_with_nodes_uplink_and_request_length)

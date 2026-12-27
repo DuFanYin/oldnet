@@ -73,8 +73,7 @@ public:
 	void read_range(const protocol::ValueName &range, uint64_t offset, size_t bytes) override;
 	void write_range(const protocol::ValueName &range, uint64_t offset, std::vector<char> &&data) override;
 	void mark_object_stored(const protocol::ValueName &whole) override;
-	void read_table_rows(
-		uint32_t run_number, int stage, int32_t step, int token_count, std::vector<int32_t> &&tokens) override;
+	void read_table_rows(const protocol::ValueName &rows, int token_count, std::vector<int32_t> &&tokens) override;
 	void append_log(const protocol::LogId &log, const protocol::ValueName &name,
 		std::shared_ptr<const std::vector<char>> bytes) override;
 	void read_log(const protocol::LogId &log, const protocol::ValueName &name, bool step) override;

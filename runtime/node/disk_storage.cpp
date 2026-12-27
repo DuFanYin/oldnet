@@ -426,8 +426,7 @@ void DiskStorage::mark_object_stored(const ValueName &whole)
 	}, [] {});
 }
 
-void DiskStorage::read_table_rows(
-	uint32_t run_number, int stage, int32_t step, int token_count, std::vector<int32_t> &&tokens)
+void DiskStorage::read_table_rows(const ValueName &rows, int token_count, std::vector<int32_t> &&tokens)
 {
 	struct Read {
 		std::vector<int32_t> tokens;
@@ -436,13 +435,11 @@ void DiskStorage::read_table_rows(
 	};
 	const auto read = std::make_shared<Read>();
 	read->tokens = std::move(tokens);
-	ask(StorageTier::step, [this, read, stage, token_count] {
-		uint64_t rows = 0;
-		read->ok = hooks_.read_rows(stage, token_count, read->tokens, read->data, rows);
-		return read->ok ? StorageWork{ .accesses = rows, .bytes = read->data.size() } : StorageWork{};
-	}, [this, read, run_number, stage, step] {
-		hooks_.answer(StorageAnswer::rows_read(run_number, stage, step, read->ok, std::move(read->data)));
-	});
+	ask(StorageTier::step, [this, read, stage = rows.stage(), token_count] {
+		uint64_t row_count = 0;
+		read->ok = hooks_.read_rows(stage, token_count, read->tokens, read->data, row_count);
+		return read->ok ? StorageWork{ .accesses = row_count, .bytes = read->data.size() } : StorageWork{};
+	}, [this, read, rows] { hooks_.answer(StorageAnswer::rows_read(rows, read->ok, std::move(read->data))); });
 }
 
 // ---- the requests' logs

@@ -64,11 +64,11 @@ struct NodeStorage {
 	virtual void read_range(const ValueName & /*range*/, uint64_t /*offset*/, size_t /*bytes*/) {}
 	virtual void write_range(const ValueName & /*range*/, uint64_t /*offset*/, std::vector<char> &&) {}
 	virtual void mark_object_stored(const ValueName & /*whole*/) {}
-	// Reads the table rows of the last token_count of `tokens`, for a step of a run. The tokens before them are
-	// their history (ModelShape::StageShape::row_history_tokens). Answers `rows_read`, not ok if the storage does
-	// not hold the stage's tables.
-	virtual void read_table_rows(uint32_t /*run_number*/, int /*stage*/, int32_t /*step*/, int /*token_count*/,
-		std::vector<int32_t> && /*tokens*/)
+	// Reads the table rows of the last token_count of `tokens`. rows: their name. The tokens before them are their
+	// history (ModelShape::StageShape::row_history_tokens). Answers `rows_read`, not ok if the storage does not
+	// hold the stage's tables.
+	virtual void read_table_rows(
+		const ValueName & /*rows*/, int /*token_count*/, std::vector<int32_t> && /*tokens*/)
 	{
 	}
 
@@ -98,12 +98,9 @@ struct NodeStorage {
 struct StorageAnswer {
 	enum class Kind : uint8_t { range_read, range_written, rows_read, log_read, log_written, mark_written };
 	Kind kind = Kind::range_read;
-	ValueName range;   // range_read, range_written
-	uint32_t run = 0;  // rows_read: the run (RunId::number), stage and step
-	int stage = no_stage;
-	int32_t step = no_step;
-	LogId log;  // log_read, log_written: the log and the value
-	ValueName value;
+	ValueName range;         // range_read, range_written
+	LogId log;               // log_read, log_written
+	ValueName value;         // log_read, log_written, rows_read
 	RequestMark mark;        // mark_written
 	bool ok = true;          // the reads: whether it could be read
 	std::vector<char> data;  // the reads: the bytes
@@ -122,12 +119,10 @@ struct StorageAnswer {
 		answer.range = range;
 		return answer;
 	}
-	static StorageAnswer rows_read(uint32_t run, int stage, int32_t step, bool ok, std::vector<char> &&data)
+	static StorageAnswer rows_read(const ValueName &rows, bool ok, std::vector<char> &&data)
 	{
 		StorageAnswer answer{ Kind::rows_read };
-		answer.run = run;
-		answer.stage = stage;
-		answer.step = step;
+		answer.value = rows;
 		answer.ok = ok;
 		answer.data = std::move(data);
 		return answer;

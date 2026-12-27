@@ -6,23 +6,30 @@
 
 namespace protocol {
 
-// ---- which values the run makes, and from what
+// ---- what the run does on demand, and from what
 
 bool OnDemandValues::can_produce(const ValueName &name) const
 {
 	const RequestHeaders::LoadedRequest *request = lane_.loaded_request();
-	if (!request || name.step >= request->steps.step_count() || !lane_.env().graph.is_on_demand(name))
-		return false;
-	return name.kind == ValueKind::table_rows ? hosted_shard_.stored_tables().count(name.stage_or_shard) > 0
-						  : name.stage_or_shard == hosted_shard_.current_shard();
+	return request && name.step < request->steps.step_count() && lane_.env().graph.is_on_demand(name) &&
+		name.stage_or_shard == hosted_shard_.current_shard();
 }
 
-OnDemandValues::Source OnDemandValues::source_of(const ValueName &name) const
+bool OnDemandValues::stores_tables_of(const ValueName &rows) const
 {
-	if (!can_produce(name))
-		return Source::none;
-	const bool is_only_read = name.kind == ValueKind::table_rows && inputs_of(name).empty();
-	return is_only_read ? Source::from_storage : Source::from_inputs;
+	const RequestHeaders::LoadedRequest *request = lane_.loaded_request();
+	return request && rows.request == lane_.request() && rows.step < request->steps.step_count() &&
+		hosted_shard_.stored_tables().contains(rows.stage_or_shard);
+}
+
+bool OnDemandValues::can_read_rows(const ValueName &name) const
+{
+	return name.kind == ValueKind::table_rows && stores_tables_of(name) && inputs_of(name).empty();
+}
+
+bool OnDemandValues::lacks_row_tokens(const ValueName &name) const
+{
+	return name.kind == ValueKind::table_rows && stores_tables_of(name) && !inputs_of(name).empty();
 }
 
 std::vector<ValueName> OnDemandValues::inputs_of(const ValueName &name) const
@@ -65,37 +72,46 @@ void OnDemandValues::record_ask(const ValueName &name, int32_t asker, uint64_t n
 		job.last_asked_at = now;
 		return;
 	}
-	if (!can_produce(name))
+	if (!can_produce(name) && !lacks_row_tokens(name))
 		return;
 	jobs_[name] = OnDemandJob{ .last_asked_at = now, .last_asker = asker };
 	version_++;
 	asked_since_.add(now);
 }
 
-bool OnDemandValues::start_own_rows_job(const ValueName &rows, uint64_t now)
+void OnDemandValues::start_ready_jobs()
 {
-	if (!can_produce(rows) || has_job(rows))
+	const auto cannot_be_made = [&](const auto &entry) {
+		return entry.first.kind == ValueKind::partial_sum && !can_produce(entry.first);
+	};
+	if (std::erase_if(jobs_, cannot_be_made))
+		version_++;
+	for (const auto &[name, job] : jobs_)
+		if (name.kind == ValueKind::partial_sum)
+			start_head(name);
+}
+
+bool OnDemandValues::start_rows_read(const ValueName &rows, NodeStorage &storage) const
+{
+	if (!can_read_rows(rows))
 		return false;
-	record_ask(rows, lane_.env().id, now);
+	Lane::RowTokens row_tokens = lane_.find_row_tokens(rows.stage_or_shard, rows.step);
+	storage.read_table_rows(
+		rows, lane_.loaded_request()->steps.token_count(rows.step), std::move(row_tokens.tokens));
 	return true;
 }
 
-void OnDemandValues::start_ready_jobs()
+std::vector<ValueName> OnDemandValues::take_readable_rows()
 {
-	for (auto it = jobs_.begin(); it != jobs_.end();) {
-		const ValueName &name = it->first;
-		OnDemandJob &job = it->second;
-		if (!job.is_reading && !can_produce(name)) {
-			it = jobs_.erase(it);
-			version_++;
-			continue;
-		}
-		if (!job.is_reading && name.kind == ValueKind::partial_sum)
-			start_head(name);
-		else if (!job.is_reading)
-			start_row_read(name, job);
-		++it;
-	}
+	std::vector<ValueName> readable;
+	for (const auto &[name, job] : jobs_)
+		if (can_read_rows(name))
+			readable.push_back(name);
+	for (const ValueName &rows : readable)
+		jobs_.erase(rows);
+	if (!readable.empty())
+		version_++;
+	return readable;
 }
 
 // The compute side makes one at a time. It needs the shard's weights and the last stage's output of the step.
@@ -116,35 +132,17 @@ void OnDemandValues::start_head(const ValueName &partial_sum)
 	head_in_progress_ = OnDemandHead{ .load_epoch = hosted_shard_.load_epoch(), .step = partial_sum.step };
 }
 
-// Needs every token that the rows are made from.
-void OnDemandValues::start_row_read(const ValueName &rows, OnDemandJob &job)
-{
-	Lane::RowTokens row_tokens = lane_.find_row_tokens(rows.stage_or_shard, rows.step);
-	if (!row_tokens.missing_steps.empty())
-		return;
-	const int token_count = lane_.loaded_request()->steps.token_count(rows.step);
-	storage_.read_table_rows(
-		lane_.run()->id.number, rows.stage_or_shard, rows.step, token_count, std::move(row_tokens.tokens));
-	job.is_reading = true;
-	version_++;
-}
-
 ValueName OnDemandValues::finish_head(int32_t step, uint64_t now)
 {
 	if (head_in_progress_.step == step)
 		head_in_progress_ = OnDemandHead{};
 	const ValueName partial_sum =
 		partial_sum_name(lane_.request(), hosted_shard_.loaded_shard(), head_allreduce, step);
-	finish_job(partial_sum, now);
-	return partial_sum;
-}
-
-void OnDemandValues::finish_job(const ValueName &name, uint64_t now)
-{
-	if (jobs_.erase(name))
+	if (jobs_.erase(partial_sum))
 		version_++;
-	produced_[name] = now;
+	produced_[partial_sum] = now;
 	produced_since_.add(now);
+	return partial_sum;
 }
 
 // ---- what no node has asked for within the timeout
@@ -157,10 +155,7 @@ std::vector<ValueName> OnDemandValues::take_expired(uint64_t now, uint64_t timeo
 
 void OnDemandValues::drop_expired_jobs(uint64_t now, uint64_t timeout, const Verifier &verify)
 {
-	const auto is_expired = [&](const auto &entry) {
-		const OnDemandJob &job = entry.second;
-		return !job.is_reading && now - job.last_asked_at > timeout;
-	};
+	const auto is_expired = [&](const auto &entry) { return now - entry.second.last_asked_at > timeout; };
 	const auto none_is_expired = [&] { return std::none_of(jobs_.begin(), jobs_.end(), is_expired); };
 	const char *mismatch = "an on-demand job has expired, though the earliest ask says none has";
 	if (!asked_since_.may_have_expired(now, timeout, verify, none_is_expired, mismatch))
@@ -169,8 +164,7 @@ void OnDemandValues::drop_expired_jobs(uint64_t now, uint64_t timeout, const Ver
 		version_++;
 	uint64_t earliest = no_time;
 	for (const auto &[name, job] : jobs_)
-		if (!job.is_reading)
-			earliest = std::min(earliest, job.last_asked_at);
+		earliest = std::min(earliest, job.last_asked_at);
 	asked_since_.reset_to(earliest);
 }
 

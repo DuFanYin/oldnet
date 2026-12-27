@@ -143,6 +143,7 @@ private:
 	void reconcile();
 	// Takes one action, if there is one to take: the process's first, then the lane's. true: it took one.
 	bool take_next_action();
+	bool take_own_rows();  // the table rows of its next step, from its own storage; whether they were there
 	// Sets the request its lane computes. true: a run ended or began.
 	bool update_request();
 	void tick();

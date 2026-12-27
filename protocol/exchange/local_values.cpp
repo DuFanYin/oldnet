@@ -44,7 +44,7 @@ std::optional<LocalStore> LocalValues::find_store(const ValueName &name) const
 	if (!name.request)
 		return is_stored_object(name) ? std::optional(LocalStore::weights) : std::nullopt;
 	const bool is_lane_request = lane_.run() && lane_.request() == name.request;
-	if (is_lane_request && find_run_bytes(name))
+	if (is_lane_request && (find_run_bytes(name) || is_in_storage(LocalStore::run, name)))
 		return LocalStore::run;
 	const bool is_in_logs = log_reads_.has_bytes(whole_name(name)) || is_in_storage(LocalStore::logs, name);
 	if (is_in_logs)
@@ -60,7 +60,9 @@ RunValues::Bytes LocalValues::find_bytes(LocalStore store, const ValueName &name
 	case LocalStore::logs:
 		return find_log_bytes(name, priority);
 	case LocalStore::run:
-		return find_run_bytes(name);
+		if (const RunValues::Bytes bytes = find_run_bytes(name))
+			return bytes;
+		return name.kind == ValueKind::table_rows ? log_reads_.find_bytes(name, priority) : nullptr;
 	}
 	return nullptr;
 }
@@ -99,23 +101,23 @@ bool LocalValues::is_in_storage(LocalStore store, const ValueName &name) const
 	case LocalStore::logs:
 		return logs_.find_log_with(whole_name(name)) != nullptr || request_headers_.is_in_storage(name);
 	case LocalStore::run:
-		return on_demand_values_ && on_demand_values_->source_of(name) == OnDemandValues::Source::from_storage;
+		return on_demand_values_ && on_demand_values_->can_read_rows(name);
 	}
 	return false;
 }
 
 bool LocalValues::can_produce_on_demand(LocalStore store, const ValueName &name) const
 {
-	return store == LocalStore::run && on_demand_values_ && name.kind == ValueKind::partial_sum &&
-		on_demand_values_->can_produce(name) && hosted_shard_.loaded_shard() == hosted_shard_.current_shard();
+	return store == LocalStore::run && on_demand_values_ && on_demand_values_->can_produce(name) &&
+		hosted_shard_.loaded_shard() == hosted_shard_.current_shard();
 }
 
 bool LocalValues::will_hold(LocalStore store, const NodeRecord &node_record, const ValueName &name) const
 {
-	if (store != LocalStore::run)
-		return is_in_storage(store, name);
-	return on_demand_values_ &&
-		(on_demand_values_->source_of(name) != OnDemandValues::Source::none ||
+	if (is_in_storage(store, name))
+		return true;
+	return store == LocalStore::run && on_demand_values_ &&
+		(on_demand_values_->can_produce(name) || on_demand_values_->lacks_row_tokens(name) ||
 			env_.graph.will_produce(env_.id, node_record, lane_.record(), name));
 }
 
@@ -148,7 +150,9 @@ void LocalValues::request_value(LocalStore store, const ValueName &name, int32_t
 		log_reads_.request_read(whole_name(name), priority, now);
 		break;
 	case LocalStore::run:
-		if (on_demand_values_)
+		if (is_in_storage(store, name))
+			log_reads_.request_read(name, priority, now);
+		else if (on_demand_values_)
 			on_demand_values_->record_ask(name, asker, now);
 		break;
 	}
@@ -165,17 +169,24 @@ void LocalValues::record_provided(
 		log_reads_.record_provided(whole_name(name), priority, now);
 		break;
 	case LocalStore::run:
-		if (on_demand_values_)
+		if (name.kind == ValueKind::table_rows)
+			log_reads_.record_provided(name, priority, now);
+		else if (on_demand_values_)
 			on_demand_values_->record_ask(name, asker, now);
 		break;
 	}
 }
 
-// A read does not start if the value is not in storage any more.
+// A read does not start if the value is not in storage any more. Rows whose last token has just come are read as if
+// they were asked for now: a node that left its ask here does not repeat it for that. Only a step waits for table rows.
 void LocalValues::start_reads(uint64_t now)
 {
+	if (on_demand_values_)
+		for (const ValueName &rows : on_demand_values_->take_readable_rows())
+			log_reads_.request_read(rows, Priority::step, now);
 	log_reads_.start_reads(now, env_.timing, env_.config.link, [&](const ValueName &name) {
-		return logs_.start_read(name, /*is_for_step=*/false, storage_) ||
+		return (on_demand_values_ && on_demand_values_->start_rows_read(name, storage_)) ||
+			logs_.start_read(name, /*is_for_step=*/false, storage_) ||
 			request_headers_.start_read(name, /*is_for_step=*/false);
 	});
 	weight_reads_.start_reads(
@@ -207,6 +218,11 @@ void LocalValues::finish_log_read(const ValueName &name, bool ok, std::vector<ch
 		log_reads_.finish_read(name, std::make_shared<const std::vector<char>>(std::move(data)), now);
 	else
 		log_reads_.fail_read(name);
+}
+
+void LocalValues::finish_rows_read(const ValueName &rows, std::vector<char> &&data, uint64_t now)
+{
+	log_reads_.finish_read(rows, std::make_shared<const std::vector<char>>(std::move(data)), now);
 }
 
 }  // namespace protocol

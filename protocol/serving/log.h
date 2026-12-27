@@ -76,7 +76,8 @@ private:
 // One log: which values were put in it, and which of them are not yet written. The list and what the storage is told
 // change together, here and nowhere else. The partial sums of the stage's handoff are counted by shard, because only a
 // shard's own nodes make them: a node that moved to another shard of the stage does not have the new shard's for the
-// steps before.
+// steps before. Table rows are counted apart too, and nobody is told how far they go: a backfilled log has none, and
+// other nodes ask for them where the tables are stored.
 class Log {
 public:
 	explicit Log(const LogId &id)
@@ -97,10 +98,10 @@ public:
 	// The values put and not yet written, with their sizes in bytes.
 	const std::map<ValueName, uint64_t> &unwritten_values() const { return unwritten_values_; }
 	int count_unwritten_steps(int32_t before) const;  // steps before `before` with an unwritten value
-	// Whether nothing of the value's group was put yet. The groups are the stage's shared values and each shard's
-	// partial sums.
+	// Whether nothing of the value's group was put yet. The groups are the stage's shared values, each shard's
+	// partial sums, and the table rows.
 	bool is_first_of_group(const ValueName &name) const;
-	bool empty() const;
+	bool empty() const;                               // it holds nothing that other nodes ask a log for
 	std::vector<int32_t> partial_sum_shards() const;  // the shards whose partial sums it holds
 	// How far the log is complete for a node on `shard`, which is a shard of the log's stage.
 	LogProgress update_progress(int32_t shard, const LoggedNamesByStep &log_names, const Verifier &verify);
@@ -111,12 +112,15 @@ private:
 	// What the log holds of the value's group (is_first_of_group).
 	LoggedSteps &group_of(const ValueName &name)
 	{
+		if (name.kind == ValueKind::table_rows)
+			return table_rows_steps_;
 		return name.kind == ValueKind::partial_sum ? partial_sum_steps_[name.stage_or_shard] : shared_steps_;
 	}
 	const LoggedSteps *find_group(const ValueName &name) const;  // nullptr: nothing put yet
 
 	LogId id_;
 	LoggedSteps shared_steps_;                          // the values that every node of the stage logs alike
+	LoggedSteps table_rows_steps_;                      // the table rows, on a node whose storage lacked the tables
 	std::map<int32_t, LoggedSteps> partial_sum_steps_;  // by shard: its partial sums of the handoff
 	std::map<ValueName, uint64_t> unwritten_values_;
 };

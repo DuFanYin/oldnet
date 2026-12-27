@@ -60,10 +60,9 @@ KeptAskFetcher::ProducerRank KeptAskFetcher::rank_by_record(int32_t node, const 
 	if (!peer || fetcher_.holders().holds(node, name, now))
 		return ProducerRank::not_producer;
 	// A node that does not compute the request yet counts as being at its start: the ask tells it about the
-	// request. Table rows are judged without a lane record.
-	const bool is_by_record = name.request && name.kind != ValueKind::table_rows;
+	// request.
 	const LaneRecord *lane_record =
-		is_by_record ? peer_records_.find_fresh_lane_record(node, name.request, now) : &not_started_record;
+		name.request ? peer_records_.find_fresh_lane_record(node, name.request, now) : &not_started_record;
 	if (!lane_record)
 		return ProducerRank::not_producer;
 	if (env_.graph.will_produce_soon(node, peer->node_record, *lane_record, name))
@@ -99,12 +98,12 @@ KeptAskFetcher::ProducerRank KeptAskFetcher::rank_to_leave_ask_with(
 		return rank_of_silent_node(node, missing_value, fetch, now);
 	const bool is_counterpart = node == fetch.counterpart();
 	const bool is_outdated = peer->echo < fetch.missing_since();
-	// A node produces the head's partial sum only for the request it computes. An older record does not count
-	// against it: it may have taken up this request since.
-	const bool is_head_partial_sum =
-		missing_value.name.kind == ValueKind::partial_sum && env_.graph.is_on_demand(missing_value.name);
+	// A node gives the head's partial sum and table rows only for the request it computes. An older record does not
+	// count against it: it may have taken up this request since.
+	const bool is_of_its_request_alone =
+		env_.graph.is_on_demand(missing_value.name) || missing_value.name.kind == ValueKind::table_rows;
 	const bool computes_another = peer->lane.request && peer->lane.request != missing_value.name.request;
-	if (is_head_partial_sum && computes_another && !is_outdated)
+	if (is_of_its_request_alone && computes_another && !is_outdated)
 		return ProducerRank::not_producer;
 	const ProducerRank rank = rank_by_record(node, missing_value.name, now);
 	if (rank == ProducerRank::later && is_counterpart && missing_value.name.request && is_outdated)

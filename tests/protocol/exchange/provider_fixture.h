@@ -51,7 +51,7 @@ struct OneProvider : lane_fixture::OneLane {
 		  peer_records(env.timing, env.config.link, 50),
 		  placement(env.graph),
 		  uplink(env.timing, env.config.link, 0, max_value_bytes),
-		  on_demand_values(lane, hosted_shard, compute, store),
+		  on_demand_values(lane, hosted_shard, compute),
 		  local_values(env, lane, headers, logs, hosted_shard, placement, store, changes),
 		  provider(env, verify, peer_records, uplink, local_values),
 		  kept_ask_provider(env, verify, local_values)
@@ -95,12 +95,16 @@ struct OneProvider : lane_fixture::OneLane {
 		return (size_t)std::count_if(recorded_asks.begin(), recorded_asks.end(),
 			[&](const auto &ask) { return table.find(ask.second, ask.first) != nullptr; });
 	}
-	// The names of the run that came to be held or were dropped since the last call.
+	// The names of the run that came to be held or were dropped since the last call, table rows read from its
+	// storage included.
 	std::vector<ValueName> take_held_changes()
 	{
 		std::vector<ValueName> held_changed = ChangeList::take(changes.held_changed);
 		for (const ValueName &name : ChangeList::take(changes.new_header_values))
 			held_changed.push_back(name);
+		for (const ValueName &name : changes.logs_read_for_peers)
+			if (name.kind == ValueKind::table_rows)
+				held_changed.push_back(name);
 		return held_changed;
 	}
 	// Looks at the kept asks, as a node does in its reconcile. Returns the nodes to tell that their value will not
@@ -134,14 +138,10 @@ struct OneProvider : lane_fixture::OneLane {
 					'a'),
 				now);
 		}
-		if (lane.run()) {
+		for (const auto &[name, tokens] : std::exchange(store.rows, {}))
+			local_values.finish_rows_read(name, std::vector<char>(piece_size, 'r'), now);
+		if (lane.run())
 			on_demand_values.start_ready_jobs();
-			for (const auto &[stage, step] : std::exchange(store.rows, {})) {
-				on_demand_values.finish_job(table_rows_name(request, stage, step), now);
-				lane.store_on_demand_value(
-					table_rows_name(request, stage, step), std::vector<char>(piece_size, 'r'));
-			}
-		}
 		answer_kept_asks();
 		// As often as the uplink asks to be called, until the next tick.
 		for (uint64_t send_at = now; send_at != 0 && send_at < now + timing.tick_interval;

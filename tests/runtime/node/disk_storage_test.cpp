@@ -509,7 +509,7 @@ TEST(disk_storage_finds_the_last_mark_of_each_requester_as_it_starts)
 }
 
 // The rows of a stage's tables are read for a step in the time that the device takes for a read of each. The answer
-// says the run, the stage and the step that they are for. If they could not be read, it says so and has no bytes.
+// says their name. If they could not be read, it says so and has no bytes.
 TEST(disk_storage_reads_the_rows_of_a_table_for_a_step)
 {
 	const RunDir run;
@@ -517,7 +517,7 @@ TEST(disk_storage_reads_the_rows_of_a_table_for_a_step)
 	StorageThread slow(spec);
 	std::mutex mutex;
 	std::condition_variable changed;
-	std::vector<std::tuple<uint32_t, int, int32_t, bool, std::vector<char>>> read;
+	std::vector<std::tuple<ValueName, bool, std::vector<char>>> read;
 	std::vector<std::pair<int, std::vector<int32_t>>> asked;
 	const auto wait_until = [&](const std::function<bool()> &is_so) {
 		std::unique_lock<std::mutex> lock(mutex);
@@ -541,20 +541,21 @@ TEST(disk_storage_reads_the_rows_of_a_table_for_a_step)
 		hooks.answer = [&](StorageAnswer &&answer) {
 			const std::lock_guard<std::mutex> lock(mutex);
 			CHECK(answer.kind == StorageAnswer::Kind::rows_read);
-			read.emplace_back(answer.run, answer.stage, answer.step, answer.ok, std::move(answer.data));
+			read.emplace_back(answer.value, answer.ok, std::move(answer.data));
 			changed.notify_all();
 		};
 		storage.start(std::move(hooks));
 		const uint64_t t0 = device_ns();
-		storage.read_table_rows(3, 0, 7, 2, { 5, 6, 9 });
-		storage.read_table_rows(3, 1, 8, 1, { 4 });
+		const RequestId request{ 3, 1 };
+		const ValueName of_stage_0 = table_rows_name(request, 0, 7),
+				of_stage_1 = table_rows_name(request, 1, 8);
+		storage.read_table_rows(of_stage_0, 2, { 5, 6, 9 });
+		storage.read_table_rows(of_stage_1, 1, { 4 });
 		CHECK(wait_until([&] { return read.size() == 2; }));
 		const uint64_t took = device_ns() - t0;
 		CHECK(asked == (std::vector<std::pair<int, std::vector<int32_t>>>{ { 0, { 5, 6, 9 } }, { 1, { 4 } } }));
-		CHECK(std::get<0>(read[0]) == 3 && std::get<1>(read[0]) == 0 && std::get<2>(read[0]) == 7 &&
-			std::get<3>(read[0]) && std::get<4>(read[0]) == std::vector<char>(2000, (char)9));
-		CHECK(std::get<1>(read[1]) == 1 && std::get<2>(read[1]) == 8 && !std::get<3>(read[1]) &&
-			std::get<4>(read[1]).empty());
+		CHECK(read[0] == std::tuple(of_stage_0, true, std::vector<char>(2000, (char)9)));
+		CHECK(read[1] == std::tuple(of_stage_1, false, std::vector<char>{}));
 		// 34 rows, 2 KB: at least 34 ms
 		CHECK(took >= spec.ns(34, 2000), std::format("{:.3f} s", took / 1e9));
 	}

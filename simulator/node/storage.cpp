@@ -222,18 +222,17 @@ void FakeStorage::write_mark(const RequestMark &mark)
 // ---- the weights and the tables
 
 // The rows that a step's tokens need, one read per row. Every node that holds the tables gives the same bytes.
-void FakeStorage::read_table_rows(
-	uint32_t run_number, int stage, int32_t step, int token_count, std::vector<int32_t> &&)
+void FakeStorage::read_table_rows(const ValueName &rows, int token_count, std::vector<int32_t> &&)
 {
 	WorkMeter::OutsideSection outside(device_.meter);
 	const FakeModel &model = env_.config.model;
-	const uint64_t rows = model.row_count(token_count), bytes = model.rows_bytes(token_count);
-	const auto read_ns = [this, rows, bytes] { return device_.spec.storage.ns(rows, bytes); };
-	device_.request_storage(StorageTier::step, read_ns, [this, run_number, stage, step, bytes] {
-		std::vector<char> data(bytes, (char)(stage * 7 + step));
-		device_.send_call([this, run_number, stage, step, data = std::move(data)]() mutable {
-			device_.node->input(device_.local_time(),
-				StorageAnswer::rows_read(run_number, stage, step, true, std::move(data)));
+	const uint64_t row_count = model.row_count(token_count), bytes = model.rows_bytes(token_count);
+	const auto read_ns = [this, row_count, bytes] { return device_.spec.storage.ns(row_count, bytes); };
+	device_.request_storage(StorageTier::step, read_ns, [this, rows, bytes] {
+		std::vector<char> data(bytes, (char)(rows.stage_or_shard * 7 + rows.step));
+		device_.send_call([this, rows, data = std::move(data)]() mutable {
+			device_.node->input(
+				device_.local_time(), StorageAnswer::rows_read(rows, true, std::move(data)));
 		});
 	});
 }

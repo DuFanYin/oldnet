@@ -25,7 +25,7 @@ MemoryBudget max_memory_bytes(const Layout &layout, const GroupConfig &group_con
 	const uint64_t own_stage_askers = (uint64_t)layout.P, next_stage_askers = (uint64_t)layout.P,
 		       weights_askers = 1;
 	const uint64_t askers = own_stage_askers + next_stage_askers + weights_askers;
-	budget.for_peers = OnDemandValues::max_memory_bytes(layout, tokens, bytes_per_token);
+	budget.for_peers = OnDemandValues::max_memory_bytes(layout);
 	budget.for_peers +=
 		askers * Uplink::max_queue_bytes_per_asker(timing, group_config.link, KeptAskTable::names_per_asker);
 	budget.for_peers += LocalValues::max_read_bytes(group_config);

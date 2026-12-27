@@ -104,7 +104,7 @@ uint64_t max_run_names(const Layout &layout, const GroupConfig &group_config, in
 struct RunContext {
 	const Lane &lane;
 	const HostedShard &hosted_shard;
-	const OnDemandValues &on_demand_values;  // what the run makes for other nodes
+	const OnDemandValues &on_demand_values;  // what the run does for other nodes
 	int32_t request_holder;                  // who has the request itself (Holders::request_holder)
 };
 // The key of the run's missing values: everything they depend on, except which values are held or arriving.
@@ -112,8 +112,7 @@ struct MissingValuesKey {
 	RunInputsKey inputs_key;
 	int32_t request_holder = no_node;  // set only while the request itself is missing
 	uint64_t on_demand_version = 0, placement_version = 0;
-	// It tells which stages' tables the storage holds. Their rows are read there, not fetched
-	// (OnDemandValues::can_produce).
+	// It tells which stages' tables the storage holds. Their rows are read there, not fetched.
 	uint64_t storage_version = 0;
 	std::vector<ValueName> log_backfill;  // from find_log_backfill
 	bool operator==(const MissingValuesKey &) const = default;

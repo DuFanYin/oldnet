@@ -103,8 +103,8 @@ TEST(log_records_the_values_of_a_step_by_stage)
 
 // Graph::holds uses is_logged, which knows only the name. The log's progress uses logged_values, which knows what the
 // step takes and gives. The two must agree: of all the names that a step uses on any node, each one that is_logged
-// gives to a shard is among that shard's logged_values. Table rows are left out, because no record says that they are
-// held. Checked for prompt steps and for steps that yield a token, with several shards per stage and with one.
+// gives to a shard is among that shard's logged_values. Table rows are left out, because no record says that a log
+// holds them. Checked for prompt steps and for steps that yield a token, with several shards per stage and with one.
 TEST(log_records_every_value_that_is_logged_says_it_does)
 {
 	for (const Layout &layout : { make_block_layout(3, 3, 22, 3), make_block_layout(3, 1, 5, 1) }) {
@@ -256,13 +256,13 @@ TEST(log_checks_an_incomplete_step_again_when_its_names_change)
 {
 	Store store;
 	Log log(LogId{ r1, 0 });
-	const auto log_names = [&](bool rows) {
-		return LoggedNamesByStep{ { .shard = 0, .storage_version = rows },
-			[rows](int32_t step) -> std::optional<std::vector<ValueName>> {
+	const auto log_names = [&](bool with_sum) {
+		return LoggedNamesByStep{ { .shard = 0, .storage_version = with_sum },
+			[with_sum](int32_t step) -> std::optional<std::vector<ValueName>> {
 			if (step > 0)
 				return std::nullopt;
-			return rows
-				? std::vector<ValueName>{ table_rows_name(r1, 0, step), stage_output_name(r1, 0, step) }
+			return with_sum
+				? std::vector<ValueName>{ sum_name(r1, 0, 0, step), stage_output_name(r1, 0, step) }
 				: std::vector<ValueName>{ stage_output_name(r1, 0, step) };
 		} };
 	};
@@ -270,6 +270,33 @@ TEST(log_checks_an_incomplete_step_again_when_its_names_change)
 	CHECK(log.update_progress(0, log_names(true), checks).shared_through == before_first_step &&
 		log.update_progress(0, log_names(true), checks).shared_through == before_first_step);
 	CHECK(log.update_progress(0, log_names(false), checks).shared_through == 0);
+}
+
+// The progress does not count table rows. A backfilled log has none, and is complete all the same. The rows that the
+// node's own steps take from others are put all the same, and stay in the log for a replay, though a step before them
+// has none.
+TEST(log_progress_does_not_count_table_rows)
+{
+	Store store;
+	Log log(LogId{ r1, 0 });
+	const LoggedNamesByStep log_names{ {}, [&](int32_t step) -> std::optional<std::vector<ValueName>> {
+		return step > 5 ? std::nullopt
+				: std::optional(std::vector<ValueName>{
+					  table_rows_name(r1, 0, step), stage_output_name(r1, 0, step) });
+	} };
+	for (int32_t step = 0; step < 4; step++)
+		log.append(stage_output_name(r1, 0, step), bytes('a'), store);
+	CHECK(log.update_progress(1, log_names, checks).shared_through == 3 &&
+		!log.contains(table_rows_name(r1, 0, 0)));
+	for (int32_t step : { 0, 1, 3 }) {
+		log.append(table_rows_name(r1, 0, step), bytes('r'), store);
+		CHECK(log.update_progress(1, log_names, checks).shared_through == 3 &&
+			log.contains(table_rows_name(r1, 0, step)));
+	}
+	CHECK(!log.contains(table_rows_name(r1, 0, 2)));
+	Log rows_only(LogId{ r1, 0 });
+	rows_only.append(table_rows_name(r1, 0, 0), bytes('r'), store);
+	CHECK(rows_only.empty() && rows_only.update_progress(1, log_names, checks) == LogProgress{});
 }
 
 // Asking for the progress costs only the steps it advances, however long the request is. At a stage without a handoff

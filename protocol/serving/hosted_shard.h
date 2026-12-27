@@ -130,8 +130,8 @@ private:
 	std::set<int32_t> stored_tables_;
 	uint64_t storage_version_ = 0;
 	// Whether the storage held the tables of the loaded shard's stage when the load started. If so, the compute
-	// side reads table rows itself until the next load. Tables stored later are read through OnDemandValues, for
-	// the node's own steps too, until the next load finds them.
+	// side reads table rows itself until the next load. Tables stored later are read through LocalValues, for the
+	// node's own steps too, until the next load finds them.
 	bool had_tables_at_load_ = false;
 	std::optional<PullProgress> pull_progress_;
 };

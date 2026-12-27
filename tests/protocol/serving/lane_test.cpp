@@ -20,42 +20,43 @@ TEST(lane_keeps_a_value_made_for_others_for_a_timeout_after_the_last_ask)
 	OneLane fixture;
 	fixture.begin_request();
 	fixture.store_request();
-	OnDemandValues on_demand_values(fixture.lane, fixture.hosted_shard, fixture.compute, fixture.store);
-	const ValueName rows = table_rows_name(fixture.request, 0, 0),
+	OnDemandValues on_demand_values(fixture.lane, fixture.hosted_shard, fixture.compute);
+	fixture.load_weights();
+	const ValueName other = partial_sum_name(fixture.request, 0, head_allreduce, 0),
 			head = partial_sum_name(fixture.request, 0, head_allreduce, 1),
 			step = stage_output_name(fixture.request, 0, 1);
 	const uint64_t timeout = 1000;
 	const auto store_made = [&](const ValueName &name, uint64_t at) {
-		on_demand_values.finish_job(name, at);
+		CHECK(on_demand_values.finish_head(name.step, at) == name);
 		fixture.lane.store_on_demand_value(name, std::vector<char>{ 'm' });
 	};
 	const auto drop_expired = [&](uint64_t now) {
 		fixture.lane.drop_on_demand_values(on_demand_values.take_expired(now, timeout, fixture.verify));
 	};
-	store_made(rows, 100);
+	store_made(other, 100);
 	store_made(head, 100);
 	fixture.lane.store_value(step, encode_stage_output({ 7 }, std::vector<char>{ 's' }));
-	CHECK(fixture.lane.find_value(rows) && fixture.lane.find_value(head) && fixture.lane.find_value(step));
+	CHECK(fixture.lane.find_value(other) && fixture.lane.find_value(head) && fixture.lane.find_value(step));
 	drop_expired(500);
 	on_demand_values.record_ask(head, 3, 600);
 	drop_expired(1100);
-	CHECK(fixture.lane.find_value(rows) && fixture.lane.find_value(head));
+	CHECK(fixture.lane.find_value(other) && fixture.lane.find_value(head));
 	drop_expired(1101);
-	CHECK(!fixture.lane.find_value(rows) && fixture.lane.find_value(head) && fixture.lane.find_value(step));
+	CHECK(!fixture.lane.find_value(other) && fixture.lane.find_value(head) && fixture.lane.find_value(step));
 	drop_expired(1600);
 	CHECK(fixture.lane.find_value(head));
 	drop_expired(1601);
 	CHECK(!fixture.lane.find_value(head) && fixture.lane.find_value(step));
 	// a value that is made later has a timeout of its own
-	store_made(rows, 5000);
+	store_made(other, 5000);
 	drop_expired(6000);
-	CHECK(fixture.lane.find_value(rows));
+	CHECK(fixture.lane.find_value(other));
 	drop_expired(6001);
-	CHECK(!fixture.lane.find_value(rows) && fixture.lane.find_value(step));
-	store_made(rows, 7000);
-	fixture.lane.store_value(rows, { 't' });
+	CHECK(!fixture.lane.find_value(other) && fixture.lane.find_value(step));
+	store_made(other, 7000);
+	fixture.lane.store_value(other, { 't' });
 	drop_expired(8001);
-	CHECK(fixture.lane.find_value(rows));
+	CHECK(fixture.lane.find_value(other));
 }
 
 // A value read from a log is stored in memory only if a next step takes it from the log: it is of the lane's request,
@@ -94,6 +95,20 @@ TEST(lane_stores_a_value_read_from_a_log_only_if_a_next_step_takes_it)
 	CHECK(fixture.lane.advance() && fixture.lane.run()->kv_cache.step && !fixture.lane.is_blocked_by_storage());
 }
 
+// On a node without the tables, a backfilled step counts in the log's progress as soon as its shared values are here,
+// though the log lacks the step's table rows.
+TEST(lane_log_progress_counts_a_backfilled_step_without_its_table_rows)
+{
+	OneLane fixture;
+	fixture.hosted_shard.restore({ 0 }, {});
+	fixture.begin_request();
+	fixture.store_request();
+	CHECK(fixture.lane.step_inputs_outputs(0).table_rows == table_rows_name(fixture.request, 0, 0));
+	fixture.lane.store_value(
+		stage_output_name(fixture.request, 0, 0), encode_stage_output({ 7 }, std::vector<char>{ 's' }));
+	CHECK(fixture.lane.log_progress().shared_through == 0);
+}
+
 // If the storage held no tables when the weights were loaded, the next step's table rows are missing until they are
 // stored in memory. None are missing before there is a KV cache, or if the tables were there at the load.
 TEST(lane_reports_missing_table_rows_until_they_are_stored)
@@ -106,8 +121,12 @@ TEST(lane_reports_missing_table_rows_until_they_are_stored)
 	CHECK(!fixture.lane.find_missing_rows());
 	CHECK(fixture.lane.advance() && !fixture.lane.advance());
 	CHECK(fixture.lane.find_missing_rows() == rows);
-	fixture.lane.store_value(rows, { 'r' });
-	CHECK(!fixture.lane.find_missing_rows());
+	// They are read from the node's own storage. Its log takes none: a replay reads them again.
+	fixture.changes.run_value_puts.clear();
+	fixture.lane.take_own_rows(rows, { 'r' });
+	CHECK(!fixture.lane.find_missing_rows() && fixture.changes.run_value_puts.empty());
+	const Log *log = fixture.logs.find(LogId{ fixture.request, 0 });
+	CHECK(!log || !log->contains(rows));
 	CHECK(fixture.lane.advance() && fixture.lane.run()->kv_cache.step && !fixture.lane.find_missing_rows());
 
 	OneLane with_tables;

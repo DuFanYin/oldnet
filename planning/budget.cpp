@@ -19,11 +19,11 @@ namespace {
 uint64_t max_rows(const ModelData &data) { return data.rows_raw_embd + data.rows_raw_ple; }
 
 // rows: the bytes of table rows per token that a node of the stage asks other nodes for or reads itself (0: its stage
-// reads no tables). A node whose storage has the tables reads for others the most that a stage reads.
+// reads no tables).
 BytesPerToken value_bytes(const ModelData &data, uint64_t rows)
 {
 	return BytesPerToken{ data.sums_token, data.allreduces_layer, data.ple_sum_token, data.partial_most_token,
-		data.hand_token, data.handoff_token, rows, max_rows(data) };
+		data.hand_token, data.handoff_token, rows };
 }
 
 // Bytes of table rows per token that the node's stage reads: layer 0's and the PLE layer's. layout_with_tables: the

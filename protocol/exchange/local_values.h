@@ -1,6 +1,7 @@
 // Where a value is on this node when another node asks for it, and how it is brought into memory for them. There are
-// three local stores: the lane's run (its memory and its request's headers), the stored weights and tables, and the
-// stored logs and headers. The state kept here is what was read from storage for other nodes (ReadsForPeers).
+// three local stores: the lane's run (its memory, its request's headers, and the table rows that the storage reads by
+// its tokens), the stored weights and tables, and the stored logs and headers. The state kept here is what was read
+// from storage for other nodes (ReadsForPeers).
 #pragma once
 #include <array>
 #include <cstdint>
@@ -27,7 +28,7 @@ namespace protocol {
 enum class LocalStore : uint8_t {
 	weights,  // the ranges of weights and tables in its storage
 	logs,     // the requests' logs and headers in its storage
-	run,      // the values of the lane's run, held in memory or made on demand
+	run,      // the values of the lane's run: held in memory, made on demand, or table rows read by its tokens
 };
 constexpr std::array all_local_stores{ LocalStore::weights, LocalStore::logs, LocalStore::run };
 constexpr size_t local_store_count = all_local_stores.size();
@@ -46,22 +47,22 @@ public:
 	void on_run_changed(OnDemandValues *on_demand_values) { on_demand_values_ = on_demand_values; }
 
 	// The store to ask for a name (nullopt: the value is not here and will not be). Weights and tables have a store
-	// of their own. For a value of a request, in this order: the run, if it can give the value now; the logs, if
-	// the value is in storage or already read from it; the run, if the lane computes this request.
+	// of their own. For a value of a request, in this order: the run, if it can give the value now or have it read;
+	// the logs, if the value is in storage or already read from it; the run, if the lane computes this request.
 	std::optional<LocalStore> find_store(const ValueName &name) const;
 	// The value's bytes, shared with its pieces on the uplink (nullptr: they are not in memory). Of what was read
 	// from storage, only what was read for this priority. A slice is cut from the whole value.
 	RunValues::Bytes find_bytes(LocalStore store, const ValueName &name, Priority priority) const;
 	// The value can be read from storage when asked for: it was given to the storage, written or not. For a slice:
-	// the whole value can.
+	// the whole value can. For table rows: the storage holds the tables, and the tokens they are read by are here.
 	bool is_in_storage(LocalStore store, const ValueName &name) const;
 	// Whether the run produces the value once it is asked for, so that this node can answer that it holds it. This
 	// is so for the head's partial sum of this node's shard, with the weights loaded, for the request the lane
 	// computes (find_store has checked the request). If one of the three failed, the node would promise a value it
 	// cannot give.
 	bool can_produce_on_demand(LocalStore store, const ValueName &name) const;
-	// Whether the store will have a value it lacks now. The run: it reads or produces the value on demand, or it
-	// will come to it as it computes (Graph::will_produce). The other stores: whether the value is in storage.
+	// Whether the store will have a value it lacks now: it is in storage, or, for the run, it is made on demand, or
+	// the run will come to it as it computes or gets a token (Graph::will_produce).
 	bool will_hold(LocalStore store, const NodeRecord &node_record, const ValueName &name) const;
 	// Everything will_hold depends on, for all names of one store.
 	struct WillHoldKey {
@@ -76,17 +77,18 @@ public:
 	WillHoldKey make_will_hold_key(LocalStore store, const NodeRecord &node_record) const;
 
 	// Node `asker` asks for a value that is not in memory. A stored value is queued to be read. A value the run
-	// produces on demand becomes a job.
+	// produces on demand becomes a job, and so do table rows that lack a token.
 	void request_value(LocalStore store, const ValueName &name, int32_t asker, Priority priority, uint64_t now);
 	// Pieces of the value were given to node `asker`. What was read from storage is held a while longer, and a
 	// value produced on demand counts as asked for again.
 	void record_provided(LocalStore store, const ValueName &name, int32_t asker, Priority priority, uint64_t now);
-	// Drops what was read and is no longer needed, then starts the queued reads: of the logs first, then of the
-	// weights.
+	// Queues the table rows asked for whose last token has come, drops what was read and is no longer needed, then
+	// starts the queued reads: of the logs' values and the table rows first, then of the weights.
 	void start_reads(uint64_t now);
 	// The storage finished a read. ok is false: it could not read the value.
 	void finish_weights_read(const ValueName &range, bool ok, std::vector<char> &&data, uint64_t now);
 	void finish_log_read(const ValueName &name, bool ok, std::vector<char> &&data, uint64_t now);
+	void finish_rows_read(const ValueName &rows, std::vector<char> &&data, uint64_t now);
 
 	const ReadsForPeers &weight_reads() const { return weight_reads_; }
 	const ReadsForPeers &log_reads() const { return log_reads_; }
@@ -98,7 +100,7 @@ public:
 	{
 		constexpr uint64_t tables = 2;  // weights, logs
 		constexpr uint64_t priorities_used =
-			2;  // weights: background and extra_copy; logs: step and background
+			2;  // weights: background and extra_copy; logs and table rows: step and background
 		return tables * priorities_used * ReadsForPeers::values_per_priority *
 			(group_config.range_bytes + value_overhead_bytes);
 	}
@@ -113,7 +115,7 @@ private:
 	NodeStorage &storage_;
 	OnDemandValues *on_demand_values_ = nullptr;  // produced on demand by the run (nullptr: no run)
 	ReadsForPeers weight_reads_;                  // ranges of weights and tables
-	ReadsForPeers log_reads_;                     // values of logs and headers, each whole
+	ReadsForPeers log_reads_;                     // values of logs and headers, each whole, and table rows
 
 	RunValues::Bytes find_run_bytes(const ValueName &name) const;
 	RunValues::Bytes find_log_bytes(const ValueName &name, Priority priority) const;

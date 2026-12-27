@@ -113,26 +113,30 @@ MissingValuesKey make_missing_values_key(
 
 namespace {
 
-// Adds a value that a step waits for, unless the lane has it or makes it itself on demand, such as the rows of tables
-// in its own storage.
+// Adds a value that a step waits for, unless the lane has it, or it is table rows and the node's own storage has the
+// tables.
 void add_missing(const RunContext &run_context, std::vector<MissingValue> &out, const ValueName &name,
 	BlockedSince blocked_since, int32_t likely_holder = no_node)
 {
-	if (!run_context.lane.has_locally(name) && !run_context.on_demand_values.can_produce(name))
+	const bool is_in_own_tables = name.kind == ValueKind::table_rows &&
+		run_context.hosted_shard.stored_tables().contains(name.stage_or_shard);
+	if (!run_context.lane.has_locally(name) && !is_in_own_tables)
 		out.push_back(MissingValue{ .name = name,
 			.likely_holder = likely_holder,
 			.blocked_since = blocked_since,
 			.priority = Priority::step });
 }
 
-// Adds the inputs of the values this run makes for others. The node that asked for such a value probably has them.
+// Adds the inputs of what other nodes asked this run for: of the head's partial sum the stage output, of table rows the
+// tokens. The node that asked for the head's partial sum has its input or will have it shortly, whatever its record
+// says. A node that asked for table rows is not taken to have their tokens: if it computes that step, its record says
+// that it has them; if it asks ahead, it lacks them too.
 void add_on_demand_inputs(const RunContext &run_context, std::vector<MissingValue> &out, BlockedSince blocked_since)
 {
 	for (const auto &[output, job] : run_context.on_demand_values.all()) {
-		if (job.is_reading)
-			continue;
+		const int32_t likely_holder = output.kind == ValueKind::partial_sum ? job.last_asker : no_node;
 		for (const ValueName &name : run_context.on_demand_values.inputs_of(output))
-			add_missing(run_context, out, name, blocked_since, job.last_asker);
+			add_missing(run_context, out, name, blocked_since, likely_holder);
 	}
 }
 

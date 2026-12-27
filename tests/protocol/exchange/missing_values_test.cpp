@@ -127,7 +127,7 @@ TEST(missing_values_follow_from_the_run_inputs)
 {
 	OneLane node(1);
 	node.begin_request();
-	OnDemandValues on_demand_values(node.lane, node.hosted_shard, node.compute, node.store);
+	OnDemandValues on_demand_values(node.lane, node.hosted_shard, node.compute);
 	std::vector<RunInput> inputs = list_inputs_with_backfill(node.lane, node.hosted_shard, {});
 	CHECK(inputs.size() == 1 && inputs[0].kind == RunInput::Kind::request);
 	const std::vector<MissingValue> request =
@@ -191,7 +191,7 @@ TEST(missing_values_of_an_all_reduce_updated_in_place_equal_those_from_scratch)
 		const Layout layout = make_block_layout(2, 4, 16, 1);
 		OneLane node(1, OneLane::make_group_config(layout), layout);
 		node.begin_request();
-		OnDemandValues on_demand_values(node.lane, node.hosted_shard, node.compute, node.store);
+		OnDemandValues on_demand_values(node.lane, node.hosted_shard, node.compute);
 		const RequestId request = node.request;
 		const auto make_input = [&](uint8_t allreduce, bool is_head) {
 			RunInput input;

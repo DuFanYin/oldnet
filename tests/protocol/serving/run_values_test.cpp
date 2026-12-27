@@ -20,7 +20,7 @@ TEST(run_values_store_replaces_a_value_and_lists_only_new_names)
 {
 	std::vector<ValueName> changed;
 	RunValues values(changed);
-	const ValueName part = partial_sum_name(r1, 1, 3, 5), rows = table_rows_name(r1, 0, 5);
+	const ValueName part = partial_sum_name(r1, 1, 3, 5), head = partial_sum_name(r1, 1, head_allreduce, 5);
 	CHECK(!values.find_bytes(part));
 	CHECK(!values.find(part));
 	CHECK(values.total_bytes() == 0);
@@ -34,9 +34,9 @@ TEST(run_values_store_replaces_a_value_and_lists_only_new_names)
 	CHECK(values.all().size() == 1);
 	CHECK(changed == std::vector<ValueName>{ part });
 	CHECK(values.version() == before + 1);
-	values.store(rows, bytes(4, 'c'), RunValues::RetainReason::on_demand);
-	CHECK(values.find(rows)->reason == RunValues::RetainReason::on_demand);
-	CHECK(changed == (std::vector<ValueName>{ part, rows }));
+	values.store(head, bytes(4, 'c'), RunValues::RetainReason::on_demand);
+	CHECK(values.find(head)->reason == RunValues::RetainReason::on_demand);
+	CHECK(changed == (std::vector<ValueName>{ part, head }));
 	CHECK(values.all().size() == 2);
 	CHECK(values.total_bytes() == 10);
 }
@@ -48,7 +48,8 @@ TEST(run_values_drop_if_lists_the_dropped_names_in_order)
 	RunValues values(changed);
 	for (int32_t step = 3; step < 7; step++)
 		values.store(stage_output_name(r1, 0, step), bytes(2, 'h'), RunValues::RetainReason::step);
-	values.store(table_rows_name(r1, 0, 4), bytes(5, 'c'), RunValues::RetainReason::on_demand);
+	const ValueName head = partial_sum_name(r1, 0, head_allreduce, 4);
+	values.store(head, bytes(5, 'c'), RunValues::RetainReason::on_demand);
 	changed.clear();
 	std::vector<ValueName> seen;
 	values.drop_if([&](const ValueName &name, const RunValues::HeldValue &value) {
@@ -62,7 +63,7 @@ TEST(run_values_drop_if_lists_the_dropped_names_in_order)
 	CHECK(!values.find_bytes(stage_output_name(r1, 0, 4)));
 	CHECK(values.find_bytes(stage_output_name(r1, 0, 5)));
 	CHECK(values.find_bytes(stage_output_name(r1, 0, 6)));
-	CHECK(values.find_bytes(table_rows_name(r1, 0, 4)));
+	CHECK(values.find_bytes(head));
 	CHECK(values.total_bytes() == 2 * 2 + 5);
 	values.drop_if([](const ValueName &, const RunValues::HeldValue &) { return true; });
 	CHECK(values.all().empty());

@@ -27,14 +27,15 @@ struct Compute : ComputeSide {
 	void load_shard(int, uint32_t) override {}
 };
 struct Store : NodeStorage {
-	std::vector<std::pair<int, int32_t>> rows;  // the stage and the step of each read of table rows
+	// What was asked to be read: table rows, with the tokens they are read by, and ranges.
+	std::vector<std::pair<ValueName, std::vector<int32_t>>> rows;
 	std::vector<ValueName> ranges;
 	void read_range(const ValueName &range, uint64_t, size_t) override { ranges.push_back(range); }
 	std::vector<std::pair<LogId, ValueName>> log_reads;
 	void read_log(const LogId &id, const ValueName &name, bool) override { log_reads.emplace_back(id, name); }
-	void read_table_rows(uint32_t, int stage, int32_t step, int, std::vector<int32_t> &&) override
+	void read_table_rows(const ValueName &name, int, std::vector<int32_t> &&tokens) override
 	{
-		rows.emplace_back(stage, step);
+		rows.emplace_back(name, std::move(tokens));
 	}
 };
 

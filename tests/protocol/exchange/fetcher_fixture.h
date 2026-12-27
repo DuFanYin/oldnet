@@ -35,7 +35,7 @@ struct OneFetcher : lane_fixture::OneLane {
 	OneFetcher(int id, const Layout &block_layout, const GroupConfig &group_config)
 		: OneLane(id, group_config, block_layout),
 		  membership(env, changed_nodes),
-		  on_demand_values(lane, hosted_shard, compute, store),
+		  on_demand_values(lane, hosted_shard, compute),
 		  fetcher(env, verify, membership.peer_records, membership.placement, hosted_shard, store, headers,
 			  lane, changes),
 		  kept_ask_fetcher(env, membership.peer_records, lane, hosted_shard, headers, fetcher)

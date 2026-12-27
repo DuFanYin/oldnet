@@ -81,9 +81,8 @@ TEST(node_pulls_its_weights_and_then_its_tables_when_its_storage_is_empty)
 	fixture.receive_range(tables);
 	CHECK(fixture.storage.stored_objects == (std::vector<ValueName>{ weights, tables }) &&
 		!storage_diff().missing_tables);
-	CHECK(fixture.storage.row_reads == (std::vector<RowRead>{ { .stage = 0, .step = 0 } }) &&
-		fixture.compute.jobs.empty());
-	fixture.node.input(fixture.now, StorageAnswer::rows_read(1, 0, 0, true, Bytes(6, 'r')));
+	CHECK(fixture.storage.row_reads == std::vector<ValueName>{ rows } && fixture.compute.jobs.empty());
+	fixture.node.input(fixture.now, StorageAnswer::rows_read(rows, true, Bytes(6, 'r')));
 	CHECK(fixture.compute.jobs.size() == 1 && fixture.compute.jobs[0].table_rows == Bytes(6, 'r') &&
 		fixture.compute.epoch == 1);
 	// The log needs no rows: it includes the step without them.
@@ -681,8 +680,8 @@ TEST(node_wipes_its_storage_and_restarts_when_a_read_fails)
 	CHECK(fixture.storage.restarts == 1);
 
 	OneNode reads_rows({ .id = 0 });
-	const uint32_t other_run = reads_rows.lane.run_number() + 1;  // not the current run
-	reads_rows.node.input(reads_rows.now, StorageAnswer::rows_read(other_run, 0, 0, false, {}));
+	const ValueName rows_of_no_run = table_rows_name(RequestId{ 9, 1 }, 0, 0);  // it computes no request
+	reads_rows.node.input(reads_rows.now, StorageAnswer::rows_read(rows_of_no_run, false, {}));
 	CHECK(reads_rows.storage.restarts == 1);
 }
 

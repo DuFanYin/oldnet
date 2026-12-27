@@ -16,9 +16,9 @@ struct MemoryBudget {
 	// The request's values: held whole, in flight, and not yet written (max_run_values).
 	RunValuesBudget run_values;
 	// What it holds for other nodes: what it makes on demand (OnDemandValues::max_memory_bytes), what it reads from
-	// its storage (LocalValues::max_read_bytes), and what waits for its uplink (Uplink::max_queue_bytes_per_asker).
-	// The uplink's part is counted for 2 * P + 1 askers at once: one for each shard of its own stage and of the
-	// next stage, and one that pulls weights.
+	// its storage, table rows included (LocalValues::max_read_bytes), and what waits for its uplink
+	// (Uplink::max_queue_bytes_per_asker). The uplink's part is counted for 2 * P + 1 askers at once: one for each
+	// shard of its own stage and of the next stage, and one that pulls weights.
 	uint64_t for_peers = 0;
 	// Its tables. Some grow with the number of nodes: what it heard of each (Membership), where each is
 	// (Placement), how far each one's log is (PeerLogProgress), and which requester it last reported on to each

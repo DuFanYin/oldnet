@@ -292,12 +292,13 @@ TEST(graph_says_what_is_produced_together)
 			.are_produced_at_same_point(stage_output_name(r1, 0, 3), stage_output_name(r1, 0, 3)));
 }
 
-// What is produced on demand: table rows, and the head's partial sum of a shard before the last stage.
+// What is produced on demand: the head's partial sum of a shard before the last stage. Table rows are not produced by
+// any node: the storage reads them.
 TEST(graph_says_what_is_produced_on_demand)
 {
 	const Graph graph(three_stages, make_config(three_stages));
-	CHECK(graph.is_on_demand(table_rows_name(r1, 0, 1)));
 	CHECK(graph.is_on_demand(partial_sum_name(r1, 3, head_allreduce, 2)));
+	CHECK(!graph.is_on_demand(table_rows_name(r1, 0, 1)));
 	CHECK(!graph.is_on_demand(partial_sum_name(r1, 7, head_allreduce, 2)));  // the last stage's
 	CHECK(!graph.is_on_demand(partial_sum_name(r1, 3, 0, 2)));
 	CHECK(!graph.is_on_demand(stage_output_name(r1, 0, 2)));
@@ -496,11 +497,22 @@ TEST(graph_a_node_holds_what_its_storage_has)
 	no_tables.node_record.storage_diff = layout.make_storage_diff(0, { 0 }, {});
 	CHECK(no_tables.node_record.storage_diff.missing_tables &&
 		no_tables.node_record.storage_diff.missing_weights == 0);
-	const Records with_tables = records_on(1, 4);
-	CHECK(will_produce(0, with_tables, table_rows_name(r1, 0, 5)));
-	CHECK(!will_produce(2, with_tables, table_rows_name(r1, 0, 5)) &&
+	// Table rows are read from the tables by the tokens of the steps before: a node that has them all holds the
+	// rows, one that lacks a token will.
+	Records with_tables = records_on(1, 4);
+	with_tables.lane_record.has_request = no_tables.lane_record.has_request = true;
+	with_tables.lane_record.first_missing_token_step = no_tables.lane_record.first_missing_token_step = 5;
+	const ValueName rows = table_rows_name(r1, 0, 5), next_rows = table_rows_name(r1, 0, 6);
+	CHECK(stores(0, with_tables, rows) && stores(0, with_tables, table_rows_name(r1, 0, 0)));
+	CHECK(!stores(0, with_tables, next_rows) && will_produce(0, with_tables, next_rows) &&
+		graph.will_produce_soon(0, with_tables.node_record, with_tables.lane_record, next_rows));
+	for (const ValueName &name : { rows, next_rows })
+		CHECK(!stores(2, with_tables, name) && !will_produce(2, with_tables, name) &&
+			!stores(0, no_tables, name) && !will_produce(0, no_tables, name));
+	CHECK(!stores(0, with_tables, table_rows_name(r1, 1, 5)) &&
 		!will_produce(0, with_tables, table_rows_name(r1, 1, 5)));
-	CHECK(!will_produce(0, no_tables, table_rows_name(r1, 0, 5)));
+	with_tables.lane_record.has_request = false;  // the prompt's tokens are in the request
+	CHECK(!stores(0, with_tables, rows) && will_produce(0, with_tables, rows));
 	CHECK(graph.needs_remote_rows(2, {}, 0) && !graph.needs_remote_rows(0, {}, 0) &&
 		!graph.needs_remote_rows(2, {}, 1));
 	CHECK(graph.needs_remote_rows(0, no_tables.node_record.storage_diff, 0));
@@ -567,7 +579,7 @@ TEST(graph_step_values_are_of_the_nodes_own_stage)
 // What a node holds by its log, whatever its KV cache. It holds the values its stage logs alike through the first
 // number of log_progress, its own partial sums of the handoff through the second (a backfilled log has none), and every
 // slice of these. It does not hold later steps, another shard's partial sum, a partial sum of another all-reduce, or
-// table rows.
+// table rows that only its log may have.
 TEST(graph_a_node_holds_what_its_log_has)
 {
 	const Graph graph(layout, make_config(layout, { 1, 1 }));

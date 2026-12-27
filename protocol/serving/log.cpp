@@ -101,6 +101,8 @@ int32_t LoggedSteps::advance(const LoggedNamesByStep &log_names, const Verifier 
 
 const LoggedSteps *Log::find_group(const ValueName &name) const
 {
+	if (name.kind == ValueKind::table_rows)
+		return &table_rows_steps_;
 	if (name.kind != ValueKind::partial_sum)
 		return &shared_steps_;
 	const auto found = partial_sum_steps_.find(name.stage_or_shard);
@@ -130,6 +132,7 @@ void Log::drop(NodeStorage &storage)
 {
 	storage.drop_log(id_);
 	shared_steps_ = {};
+	table_rows_steps_ = {};
 	partial_sum_steps_.clear();
 	unwritten_values_.clear();
 }
@@ -166,9 +169,10 @@ std::vector<int32_t> Log::partial_sum_shards() const
 	return shards;
 }
 
-// The shared values and the shard's partial sums advance separately, each as far as it goes. The partial sums are
-// looked at only once the shard has put one: at a stage without a handoff no step has any, so every step would count as
-// complete. The names of a step are computed once, even if both look at the same step.
+// The shared values, the shard's partial sums and the table rows advance separately, each as far as it goes. The
+// partial sums are looked at only once the shard has put one: at a stage without a handoff no step has any, so every
+// step would count as complete. It is the same with the table rows. They advance only so that their names are kept as
+// spans. The names of a step are computed once, even if all look at the same step.
 LogProgress Log::update_progress(int32_t shard, const LoggedNamesByStep &log_names, const Verifier &verify)
 {
 	std::optional<int32_t> last_step;
@@ -181,7 +185,12 @@ LogProgress Log::update_progress(int32_t shard, const LoggedNamesByStep &log_nam
 		return last_names;
 	};
 	const auto shared_names = [&](int32_t step) {
-		return pick(names_of(step), [](const ValueName &name) { return name.kind != ValueKind::partial_sum; });
+		return pick(names_of(step), [](const ValueName &name) {
+			return name.kind != ValueKind::partial_sum && name.kind != ValueKind::table_rows;
+		});
+	};
+	const auto table_rows_names = [&](int32_t step) {
+		return pick(names_of(step), [](const ValueName &name) { return name.kind == ValueKind::table_rows; });
 	};
 	const auto partial_sum_names = [&](int32_t step) {
 		return pick(names_of(step), [&](const ValueName &name) {
@@ -194,6 +203,8 @@ LogProgress Log::update_progress(int32_t shard, const LoggedNamesByStep &log_nam
 	if (const auto partial_sums = partial_sum_steps_.find(shard); partial_sums != partial_sum_steps_.end())
 		progress.partial_sums_through =
 			partial_sums->second.advance(LoggedNamesByStep{ log_names.key, partial_sum_names }, verify);
+	if (!table_rows_steps_.empty())
+		table_rows_steps_.advance(LoggedNamesByStep{ log_names.key, table_rows_names }, verify);
 	return progress;
 }
 

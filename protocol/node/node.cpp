@@ -148,15 +148,12 @@ void Node::input(uint64_t now, StorageAnswer &&answer)
 		reconcile();
 		break;
 	case StorageAnswer::Kind::rows_read:
-		// A failed read counts whichever run asked for the rows.
-		if (!answer.ok)
+		if (!answer.ok) {
 			restart_with_empty_storage();
-		else if (is_current_run(answer.run)) {
-			const ValueName rows = table_rows_name(lane_.request(), answer.stage, answer.step);
-			on_demand_values_->finish_job(rows, now_);
-			lane_.store_on_demand_value(rows, std::move(answer.data));
-			reconcile();
+			break;
 		}
+		local_values_.finish_rows_read(answer.value, std::move(answer.data), now_);
+		reconcile();
 		break;
 	// The node does not reconcile for a written value. What it decides by them (Lane::log_values_to_fetch,
 	// Lane::start_step) is looked at in its next reconcile, a tick later at most.
@@ -236,10 +233,14 @@ void Node::reconcile()
 	// looked at: taking it writes into the placement which nodes are failed, and the kept asks read the placement.
 	ChangeList taken_changes;
 	if (lane_.run()) {
-		// the run's values, then those that came into its header's memory
+		// the run's values, then those that came into its header's memory, then the table rows that were read:
+		// the run is asked for these, though they are read with the values of the logs
 		taken_changes.held_changed = ChangeList::take(changes_.held_changed);
 		for (const ValueName &name : ChangeList::take(changes_.new_header_values))
 			taken_changes.held_changed.push_back(name);
+		for (const ValueName &name : changes_.logs_read_for_peers)
+			if (name.kind == ValueKind::table_rows)
+				taken_changes.held_changed.push_back(name);
 		tell_value_will_not_come(
 			provider_.answer_kept_asks(LocalStore::run, taken_changes.held_changed, node_record_, now_));
 	}
@@ -278,10 +279,22 @@ bool Node::take_next_action()
 		return false;
 	if (lane_.advance())
 		return true;
-	// The next step lacks its table rows, and the storage may have them: its tables came after the weights were
-	// loaded. They are read as for another node that asks.
+	return take_own_rows();
+}
+
+// The next step lacks its table rows, and the storage may have them: its tables came after the weights were loaded.
+// They are read as for another node that asks.
+bool Node::take_own_rows()
+{
 	const std::optional<ValueName> rows = lane_.find_missing_rows();
-	return rows && on_demand_values_->start_own_rows_job(*rows, now_);
+	if (!rows)
+		return false;
+	if (const RunValues::Bytes bytes = local_values_.find_bytes(LocalStore::run, *rows, Priority::step)) {
+		lane_.take_own_rows(*rows, *bytes);
+		return true;
+	}
+	local_values_.request_value(LocalStore::run, *rows, env.id, Priority::step, now_);
+	return false;
 }
 
 // The lane computes the first request in the queue (RequestHeaders::choose_request), whatever step it is at. Switching
@@ -304,7 +317,7 @@ bool Node::update_request()
 	changes_.clear_run();
 	// What belongs to a run is made and dropped with it, in this one place.
 	if (lane_.run())
-		on_demand_values_.emplace(lane_, hosted_shard_, compute_, storage_);
+		on_demand_values_.emplace(lane_, hosted_shard_, compute_);
 	else
 		on_demand_values_.reset();
 	local_values_.on_run_changed(on_demand_values_ ? &*on_demand_values_ : nullptr);

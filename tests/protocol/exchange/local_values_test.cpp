@@ -6,6 +6,7 @@
 #include "protocol/base/formats.h"
 #include "protocol/base/reduce.h"
 #include "protocol/exchange/local_values.h"
+#include "protocol/serving/on_demand_values.h"
 #include "tests/check.h"
 #include "tests/protocol/serving/lane_fixture.h"
 
@@ -130,6 +131,72 @@ TEST(local_values_slices_are_cut_from_one_read_of_the_whole)
 		!fixture.logs.finish_read(LogId{ other_request, 0 }, whole, false));
 	fixture.local_values.finish_log_read(whole, false, {}, s_to_ns(2));
 	CHECK(!fixture.find_read(slice_name(whole, 2)) && !fixture.find_read(whole));
+}
+
+// Table rows belong to the run, and are read from the tables like a logged value: once for all that ask while they are
+// held, for the priority they are asked at, and held for a while after a piece of them was given. Rows that lack a
+// token are noted, and read as soon as it is here. Without the tables, or for another request, the run has none.
+TEST(local_values_table_rows_are_read_once_and_held_like_a_logged_value)
+{
+	LocalValuesNode fixture;
+	OnDemandValues on_demand_values(fixture.lane, fixture.hosted_shard, fixture.compute);
+	LocalValues &local_values = fixture.local_values;
+	const ValueName rows = table_rows_name(fixture.request, 0, 0),
+			next_rows = table_rows_name(fixture.request, 0, 1);
+	const auto is_in_storage = [&](const ValueName &name) {
+		return local_values.is_in_storage(LocalStore::run, name);
+	};
+	const auto find_bytes = [&](const ValueName &name) {
+		return local_values.find_bytes(LocalStore::run, name, Priority::step);
+	};
+	fixture.begin_request();
+	fixture.store_request();
+	local_values.on_run_changed(&on_demand_values);
+	NodeRecord node_record;
+	node_record.shard = 0;
+	node_record.storage_diff.missing_tables = 1;  // of stage 0
+	CHECK(!is_in_storage(rows) && !local_values.will_hold(LocalStore::run, node_record, rows));
+	fixture.hosted_shard.restore({}, { 0 });
+	node_record.storage_diff.missing_tables = 0;
+	CHECK(is_in_storage(rows) && !is_in_storage(next_rows) &&
+		local_values.will_hold(LocalStore::run, node_record, next_rows) &&
+		!is_in_storage(table_rows_name(other_request, 0, 0)));
+	CHECK(local_values.find_store(rows) == LocalStore::run &&
+		local_values.find_store(next_rows) == LocalStore::run);
+
+	// two askers, one read, by the tokens of the request
+	uint64_t now = s_to_ns(1);
+	for (int32_t asker : { 3, 4 })
+		local_values.request_value(LocalStore::run, rows, asker, Priority::step, now);
+	local_values.start_reads(now);
+	local_values.start_reads(now);
+	const auto &request = fixture.lane.loaded_request()->steps;
+	CHECK(fixture.store.rows.size() == 1 && fixture.store.rows[0].first == rows &&
+		(int)fixture.store.rows[0].second.size() == request.token_count(0));
+	CHECK(!find_bytes(rows) && on_demand_values.all().empty());
+	local_values.finish_rows_read(rows, std::vector<char>(8, 'r'), now);
+	CHECK(find_bytes(rows) && *find_bytes(rows) == std::vector<char>(8, 'r') &&
+		!local_values.find_bytes(LocalStore::run, rows, Priority::background));
+	CHECK(ChangeList::take(fixture.changes.logs_read_for_peers) == std::vector<ValueName>{ rows });
+	// held for the retention after a piece was given, then dropped
+	local_values.record_provided(LocalStore::run, rows, 3, Priority::step, now);
+	const uint64_t retention = fixture.env.timing.peer_read_retention(fixture.env.config.link);
+	now += retention;
+	local_values.start_reads(now);
+	CHECK(find_bytes(rows));
+	now += 2 * fixture.env.timing.tick_interval;
+	local_values.start_reads(now);
+	CHECK(!find_bytes(rows) && local_values.log_reads().memory_bytes() == 0 && is_in_storage(rows));
+
+	// the next step's rows lack a token: noted, and read when it is here
+	local_values.request_value(LocalStore::run, next_rows, 3, Priority::step, now);
+	local_values.start_reads(now);
+	CHECK(on_demand_values.has_job(next_rows) && fixture.store.rows.size() == 1);
+	fixture.headers.store_value(token_name(fixture.request, 0), encode_token(5));
+	now += s_to_ns(3);  // long after the ask: the node that left it does not repeat it
+	local_values.start_reads(now);
+	CHECK(!on_demand_values.has_job(next_rows) && fixture.store.rows.size() == 2 &&
+		fixture.store.rows[1].first == next_rows && fixture.store.rows[1].second.back() == 5);
 }
 
 // Which store a name is asked of, in the order LocalValues::find_store gives.

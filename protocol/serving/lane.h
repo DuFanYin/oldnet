@@ -202,9 +202,12 @@ public:
 	// Stores a value of the lane's request, made here or received whole from another node. If the stage's log
 	// records it, also puts it in the log.
 	void store_value(const ValueName &name, std::vector<char> &&bytes);
-	// Values made or read for other nodes. They stay in memory while nodes ask for them, which OnDemandValues
-	// tracks. drop_on_demand_values drops the named ones (`names` is sorted), except those that a step of this node
-	// has taken since.
+	// Takes the table rows of the next step (find_missing_rows), read from the tables in this node's storage. They
+	// are not logged: a replay reads them again.
+	void take_own_rows(const ValueName &rows, const std::vector<char> &bytes);
+	// Values made for other nodes. They stay in memory while nodes ask for them, which OnDemandValues tracks.
+	// drop_on_demand_values drops the named ones (`names` is sorted), except those that a step of this node has
+	// taken since.
 	void store_on_demand_value(const ValueName &name, std::vector<char> &&bytes);
 	void drop_on_demand_values(const std::vector<ValueName> &names);
 	// Drops the step values that no coming step takes or makes (can_leave_memory).

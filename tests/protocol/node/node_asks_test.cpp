@@ -223,6 +223,53 @@ TEST(node_asks_other_nodes_than_the_asker_for_the_token_of_table_rows)
 	}
 	const std::set<int> asked = fixture.net.asked_of(token_name(request_a, 0));
 	CHECK(asked.size() >= 3, std::format("asked of {}", asked.size()));
+	// Once it says that it has the token, it is asked, and no other node.
+	fixture.net.sent.clear();
+	LaneRecord with_token = begun_record();
+	with_token.first_missing_token_step = 1;
+	for (int k = 0; k < 3; k++) {
+		fixture.hear({
+			.node = 3,
+			.shard = 1,
+			.computed_request = request_a,
+			.record = with_token,
+			.asks = { Ask{ table_rows_name(request_a, 0, 1) } },
+			.wants_answer = true,
+		});
+		fixture.advance(fixture.retry_interval());
+	}
+	CHECK(fixture.net.asked_of(token_name(request_a, 0)) == std::set<int>{ 3 });
+}
+
+// Table rows are asked of a node that stores the tables and says that it has the step's tokens, though another one that
+// stores them comes first in this node's round.
+TEST(node_asks_for_table_rows_where_the_tokens_are)
+{
+	OneNode fixture({ .layout = make_block_layout(2, 1, 8, 1),
+		.id = 6,
+		.settings = { .kept_asks = 0 },
+		.is_storage_empty = true });
+	const RequestId request_a{ 9, 1 };
+	fixture.hear_last_node();
+	fixture.receive_range(weights_name(0, 0));
+	fixture.finish_load();
+	fixture.begin_request(short_request(request_a));
+	const ValueName rows = table_rows_name(request_a, 0, 0);
+	std::set<int> asked_before;
+	for (int k = 0; k < 6; k++) {
+		fixture.hear({ .node = 0, .shard = 0 });
+		fixture.hear({ .node = 2, .shard = 0 });
+		fixture.advance(fixture.retry_interval());
+		asked_before.merge(fixture.net.asked_of(rows));
+	}
+	CHECK(asked_before.size() > 1);  // none says that it computes the request
+	fixture.net.sent.clear();
+	for (int k = 0; k < 6; k++) {
+		fixture.hear({ .node = 0, .shard = 0 });
+		fixture.hear({ .node = 2, .shard = 0, .computed_request = request_a, .record = begun_record() });
+		fixture.advance(fixture.retry_interval());
+	}
+	CHECK(fixture.net.asked_of(rows) == std::set<int>{ 2 });
 }
 
 // A failed node is not asked for a value when its turn comes, but the other candidates are. It is still asked whether

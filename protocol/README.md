@@ -76,7 +76,7 @@ not either, and `node` does not include `requester`.
 | | request_reporter | state | which requests this node reports on, and to whom |
 | | lane | state | the lane, its run, the KV cache and the step computed from it, nested by lifetime; replay from the logs. In three files: `lane`, `lane_steps`, `lane_replay` |
 | | run_inputs | rule + cache | the names a step lacks, and since when each blocks it |
-| | on_demand_values | state | what a run makes for others only when asked: partial sums of the head, table rows |
+| | on_demand_values | state | what a run does for others only when asked: it makes partial sums of the head, and gets the tokens that table rows lack |
 | `exchange/` | reads_for_peers | state | what is read from storage for others |
 | | provider_slots | state | which nodes are asked for background values and extra copies, never more at once than the downlink takes |
 | | fetch_table | state | each missing value and how far fetching it is, with the pieces that have arrived |
@@ -102,7 +102,8 @@ knows, with who else holds it, which `membership/` knows. So it reads both, and 
 `serving/` in three ways only:
 
 - a value that has arrived whole is put where its name says: the run's memory, a request header, the storage;
-- a value that is made only when asked for is noted as a job (`OnDemandValues::record_ask`);
+- a value that is made only when asked for, or table rows that lack a token, are noted as a job
+  (`OnDemandValues::record_ask`);
 - a value in a log or a header is marked as being read for the node that asks (`start_read`).
 
 What belongs to a run in these units (the asks for the request being computed, the cached progress of other nodes' logs)

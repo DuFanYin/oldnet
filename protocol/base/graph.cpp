@@ -213,8 +213,6 @@ int32_t Graph::producer_shard_for(const ValueName &name, int32_t shard) const
 
 bool Graph::is_on_demand(const ValueName &name) const
 {
-	if (name.kind == ValueKind::table_rows)
-		return true;
 	return name.kind == ValueKind::partial_sum && name.allreduce_number == head_allreduce &&
 		layout.stage(name.shard()) != last_stage();
 }
@@ -370,11 +368,14 @@ bool Graph::holds(
 		return layout.stores_weights(node, node_record.storage_diff, name.shard());
 	case ValueKind::tables:
 		return layout.holds_tables(node, node_record.storage_diff, name.stage());
+	// The storage reads them by the tokens of the steps before. A prompt step needs the request alone.
+	case ValueKind::table_rows:
+		return layout.holds_tables(node, node_record.storage_diff, name.stage()) && lane_record.has_request &&
+			name.step <= lane_record.first_missing_token_step;
 	// The log alone has these, and it was checked above.
 	case ValueKind::stage_output:
 	case ValueKind::partial_sum:
 	case ValueKind::sum:
-	case ValueKind::table_rows:
 		return false;
 	}
 	return false;
@@ -384,7 +385,8 @@ bool Graph::will_produce(
 	int32_t node, const NodeRecord &node_record, const LaneRecord &lane_record, const ValueName &name) const
 {
 	if (name.kind == ValueKind::table_rows)
-		return layout.holds_tables(node, node_record.storage_diff, name.stage());
+		return layout.holds_tables(node, node_record.storage_diff, name.stage()) &&
+			!holds(node, node_record, lane_record, name);
 	// The head's partial sum before the last stage: made from the head's input, with no KV cache.
 	if (is_on_demand(name))
 		return node_record.shard == name.shard() && node_record.is_loaded;
@@ -397,7 +399,8 @@ bool Graph::will_produce_soon(
 {
 	if (!will_produce(node, node_record, lane_record, name))
 		return false;
-	return is_on_demand(name) || name.step <= last_computed_step(lane_record) + fetch_ahead_steps;
+	return is_on_demand(name) || name.kind == ValueKind::table_rows ||
+		name.step <= last_computed_step(lane_record) + fetch_ahead_steps;
 }
 
 // ---- a value's name, and its slices

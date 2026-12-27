@@ -167,8 +167,8 @@ public:
 	// The shard that produces the value for an asker on `shard`. If the whole stage makes it, that is the shard of
 	// the asker's rank. no_shard: no step makes it, or it is a whole sum, which any node of the stage may give.
 	int32_t producer_shard_for(const ValueName &name, int32_t shard) const;
-	// Whether the value is made only when asked for, whatever step its producer is at: table rows, and the head's
-	// partial sums before the last stage.
+	// Whether the value is made only when asked for, whatever step its producer is at: the head's partial sums
+	// before the last stage.
 	bool is_on_demand(const ValueName &name) const;
 	// Whether it is the last stage's output: every shard makes its partial sum of the head's all-reduce from it.
 	bool is_head_input(const ValueName &name) const
@@ -218,8 +218,9 @@ public:
 	// Whether the node holds the value, by its records:
 	// - what its stage's log has up to LaneRecord::log_progress, slices included;
 	// - the request and the tokens that its lane record names;
-	// - the weights and tables in its storage (NodeRecord::storage_diff).
-	// Table rows are not held but produced on demand.
+	// - the weights and tables in its storage (NodeRecord::storage_diff);
+	// - rows of those tables, for each step whose tokens it has. Rows in a log do not count: they are there for the
+	//   node's own replay, and no record says so.
 	//
 	// The answer never says more than the node holds. It says less for what no record shows: values of the step
 	// being computed, partial sums taken from others, logs of stages the node left (stage_log_candidates).
@@ -227,11 +228,12 @@ public:
 		const ValueName &name) const;
 	// Whether the node will produce the value, by its records. A node that can compute will produce what its shard
 	// and stage make at every step after the one it continues from. On demand it produces the head's partial sum of
-	// its shard, and rows of the tables it stores.
+	// its shard. Table rows count too while it stores the tables and lacks a token of the step: it has nothing to
+	// make, and holds them as soon as the token is here.
 	bool will_produce(int32_t node, const NodeRecord &node_record, const LaneRecord &lane_record,
 		const ValueName &name) const;
-	// Whether it will do so soon: on demand, or within the next fetch_ahead_steps steps, whose inputs other nodes
-	// already ask for.
+	// Whether it will do so soon: on demand, within the next fetch_ahead_steps steps, whose inputs other nodes
+	// already ask for, or, for table rows, once a token is here.
 	bool will_produce_soon(int32_t node, const NodeRecord &node_record, const LaneRecord &lane_record,
 		const ValueName &name) const;
 	// How far behind the node is does not matter: the logs have what its next steps take.

@@ -27,8 +27,6 @@ struct BytesPerToken {
 	uint64_t stage_output = 0;
 	uint64_t handoff = 0;     // one partial sum of the handoff, as large as the handoff's sum
 	uint64_t table_rows = 0;  // the table rows the stage reads (0: it reads none)
-	// the table rows a node reads from its storage for another node that asks: the largest over the stages
-	uint64_t rows_for_peers = 0;
 };
 
 // A name determines its bytes, so a held value never changes. share_bytes copies nothing: pieces that wait in the
@@ -36,11 +34,11 @@ struct BytesPerToken {
 // that.
 class RunValues {
 public:
-	// Why a value is held, which decides how long it is held. The caller of store says why, because the kind of
-	// value does not tell: table rows may be an input of the node's own step, or read for another node.
+	// Why a value is held, which decides how long it is held. The caller of store says why, because the name does
+	// not tell: a partial sum of the head may be an input of the node's own step, or made for another node.
 	enum class RetainReason : uint8_t {
 		step,       // made or taken for a step: held until the step is done (Lane::can_leave_memory)
-		on_demand,  // made or read for other nodes: held while they ask for it (OnDemandValues)
+		on_demand,  // made for other nodes: held while they ask for it (OnDemandValues)
 	};
 	using Bytes = std::shared_ptr<const std::vector<char>>;
 	struct HeldValue {

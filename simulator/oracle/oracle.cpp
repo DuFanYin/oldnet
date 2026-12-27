@@ -184,7 +184,8 @@ bool Oracle::is_in_any_log(int node, const ValueName &name) const
 }
 
 // Checks that the storage has every value of this part of the stage's log, from step `from` to the step the record
-// claims (LaneRecord::log_progress). A value being written counts. A value that is only in memory does not.
+// claims (LaneRecord::log_progress). A value being written counts. A value that is only in memory does not. The record
+// claims no table rows of the log.
 void Oracle::check_log(int node, LogPart kind, int32_t from)
 {
 	if (false_records.size() > max_false_records)
@@ -202,6 +203,8 @@ void Oracle::check_log(int node, LogPart kind, int32_t from)
 		const StepInputsOutputs inputs_outputs = graph.step_inputs_outputs(
 			request, steps, node_record.shard, node, node_record.storage_diff, step);
 		for (const ValueName &name : logged_values(cluster.env.layout, node_record.shard, inputs_outputs)) {
+			if (name.kind == ValueKind::table_rows)
+				continue;
 			const LogPart kind_of_name =
 				name.kind == ValueKind::partial_sum ? LogPart::partial_sums : LogPart::shared;
 			if (kind_of_name == kind && !cluster.nodes[(size_t)node].storage.any_value(log, name))

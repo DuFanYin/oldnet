@@ -124,13 +124,6 @@ struct LogValue {
 };
 using LogValues = std::vector<LogValue>;
 
-// The table rows of one step at one stage.
-struct RowRead {
-	int stage;
-	int32_t step;
-	bool operator==(const RowRead &) const = default;
-};
-
 struct Storage : NodeStorage {
 	// what it held when the process started
 	std::vector<StoredLog> found_logs;
@@ -141,13 +134,13 @@ struct Storage : NodeStorage {
 	// Weights and tables: the ranges to read, the ranges to write, the objects it holds whole since the start. And
 	// the table rows to read.
 	std::vector<ValueName> range_reads, range_writes, stored_objects;
-	std::vector<RowRead> row_reads;
+	std::vector<ValueName> row_reads;
 	void read_range(const ValueName &range, uint64_t, size_t) override { range_reads.push_back(range); }
 	void write_range(const ValueName &range, uint64_t, Bytes &&) override { range_writes.push_back(range); }
 	void mark_object_stored(const ValueName &whole) override { stored_objects.push_back(whole); }
-	void read_table_rows(uint32_t, int stage, int32_t step, int, std::vector<int32_t> &&) override
+	void read_table_rows(const ValueName &rows, int, std::vector<int32_t> &&) override
 	{
-		row_reads.push_back({ stage, step });
+		row_reads.push_back(rows);
 	}
 
 	// Logs: the values written and read, the logs dropped. The same for the request headers, with the bytes

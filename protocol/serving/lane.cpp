@@ -192,6 +192,11 @@ void Lane::store_value(const ValueName &name, std::vector<char> &&bytes)
 		logs_.put(own_log_id(), name, run_->values.share_bytes(name), storage_);
 }
 
+void Lane::take_own_rows(const ValueName &rows, const std::vector<char> &bytes)
+{
+	run_->values.store(rows, std::vector<char>(bytes), RunValues::RetainReason::step);
+}
+
 void Lane::store_on_demand_value(const ValueName &name, std::vector<char> &&bytes)
 {
 	run_->values.store(name, std::move(bytes), RunValues::RetainReason::on_demand);
