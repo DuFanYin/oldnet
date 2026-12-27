@@ -15,17 +15,17 @@ struct DeviceCache {
 	size_t cap = 0;
 	// of [lo, hi), the bytes not in the cache; then [lo, hi) is in it, the most recently used
 	uint64_t touch(uintptr_t lo, uintptr_t hi);
-	void fill(uint64_t bytes);	// bytes of something else go through it (work outside graphs)
+	void fill(uint64_t bytes);  // bytes of something else go through it (work outside graphs)
 	void clear();
 
 private:
 	struct Range {
 		uintptr_t lo, hi;
 	};
-	std::list<Range> lru;					// the most recent first
-	std::map<uintptr_t, std::list<Range>::iterator> at;	// by lo; the ranges do not overlap
+	std::list<Range> lru;                                // the most recent first
+	std::map<uintptr_t, std::list<Range>::iterator> at;  // by lo; the ranges do not overlap
 	size_t size = 0;
-	void evict(size_t keep);	// least recent out until at most keep bytes are held
+	void evict(size_t keep);  // least recent out until at most keep bytes are held
 };
 
 // One rule for every op and all work outside a graph: on the device it takes as long as its slowest resource, its
@@ -61,7 +61,7 @@ inline uint64_t DeviceCache::touch(uintptr_t lo, uintptr_t hi)
 		it = at.erase(it);
 	}
 	const uint64_t cold = (hi - lo) - held;
-	if (b - a > cap) {		// it streams through the cache
+	if (b - a > cap) {  // it streams through the cache
 		clear();
 		return cold;
 	}
@@ -72,10 +72,7 @@ inline uint64_t DeviceCache::touch(uintptr_t lo, uintptr_t hi)
 	return cold;
 }
 
-inline void DeviceCache::fill(uint64_t bytes)
-{
-	evict(bytes >= cap ? 0 : cap - bytes);
-}
+inline void DeviceCache::fill(uint64_t bytes) { evict(bytes >= cap ? 0 : cap - bytes); }
 
 inline void DeviceCache::evict(size_t keep)
 {
@@ -94,4 +91,4 @@ inline void DeviceCache::clear()
 	size = 0;
 }
 
-}	// namespace device
+}  // namespace device

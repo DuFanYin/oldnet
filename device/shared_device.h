@@ -22,7 +22,11 @@ namespace device {
 
 class SharedDevice {
 public:
-	SharedDevice(const CoreCosts &c, const StorageSpec &s) : costs(c), storage(s) {}
+	SharedDevice(const CoreCosts &c, const StorageSpec &s)
+		: costs(c),
+		  storage(s)
+	{
+	}
 	const CoreCosts costs;
 	const StorageSpec storage;
 
@@ -53,13 +57,13 @@ public:
 		core_.low_none();
 	}
 
-	// Its storage: a request of `tier` that may start at `from`, run by the storage's thread in its turn, a piece at a
-	// time on the device's clock, each from when the storage is free and the request may start. start, when it first
-	// has the storage, on that thread: what the host does for it (its files read or written, within its first piece's
-	// time) and the device's ns it takes; done, once its last piece has ended, on that thread, with when. owner: whose it
-	// is (storage_forget). Not emulated, it takes no time
-	uint64_t storage_ask(StorageTier tier, uint64_t from, std::function<uint64_t()> start, std::function<void(uint64_t)> done,
-			     const void *owner = nullptr)
+	// Its storage: a request of `tier` that may start at `from`, run by the storage's thread in its turn, a piece
+	// at a time on the device's clock, each from when the storage is free and the request may start. start, when it
+	// first has the storage, on that thread: what the host does for it (its files read or written, within its first
+	// piece's time) and the device's ns it takes; done, once its last piece has ended, on that thread, with when.
+	// owner: whose it is (storage_forget). Not emulated, it takes no time
+	uint64_t storage_ask(StorageTier tier, uint64_t from, std::function<uint64_t()> start,
+		std::function<void(uint64_t)> done, const void *owner = nullptr)
 	{
 		std::lock_guard<std::mutex> l(smu_);
 		if (!worker_.joinable())
@@ -69,7 +73,7 @@ public:
 		scv_.notify_all();
 		return id;
 	}
-	void storage_cancel(uint64_t id)	// nothing more of it (a piece under way ends); its done is not called
+	void storage_cancel(uint64_t id)  // nothing more of it (a piece under way ends); its done is not called
 	{
 		std::lock_guard<std::mutex> l(smu_);
 		queue_.cancel(id);
@@ -100,7 +104,8 @@ public:
 		scv_.wait(l, [&] { return e.done.load() || stop_; });
 		return e.end;
 	}
-	// ... one this thread waits for now: when it ended; 0 if going_on said no meanwhile (asked now and then), and it went
+	// ... one this thread waits for now: when it ended; 0 if going_on said no meanwhile (asked now and then), and
+	// it went
 	uint64_t storage_wait(StorageTier tier, uint64_t from, uint64_t ns, const std::function<bool()> &going_on = {})
 	{
 		auto e = std::make_shared<StorageEnd>();
@@ -132,8 +137,10 @@ public:
 			} else
 				++it;
 		scv_.wait(l, [&] {
-			return stop_ || (running_owner_ != owner &&
-					 std::none_of(calls_.begin(), calls_.end(), [&](const auto &c) { return c.second.owner == owner; }));
+			return stop_ ||
+				(running_owner_ != owner &&
+					std::none_of(calls_.begin(), calls_.end(),
+						[&](const auto &c) { return c.second.owner == owner; }));
 		});
 	}
 	// its storage's pieces so far, and the ns the requests waited for others'
@@ -167,11 +174,11 @@ private:
 	std::condition_variable scv_;
 	StorageQueue queue_{ storage_piece_ns(storage) };
 	std::map<uint64_t, Calls> calls_;
-	uint64_t free_ = 0;		// the storage busy until then
-	uint64_t running_ = 0;		// the request whose start or piece runs now (0: none), and whose
+	uint64_t free_ = 0;     // the storage busy until then
+	uint64_t running_ = 0;  // the request whose start or piece runs now (0: none), and whose
 	const void *running_owner_ = nullptr;
 	bool stop_ = false;
-	std::thread worker_;		// made with the first request
+	std::thread worker_;  // made with the first request
 
 	// the storage's thread: the queue, a piece at a time
 	void storage_run()
@@ -198,7 +205,7 @@ private:
 				l.lock();
 				queue_.begin(n->id, storage.on() ? ns : 0);
 			}
-			if (!queue_.pending(n->id)) {	// cancelled meanwhile
+			if (!queue_.pending(n->id)) {  // cancelled meanwhile
 				running_ = 0;
 				running_owner_ = nullptr;
 				scv_.notify_all();
@@ -228,4 +235,4 @@ private:
 	}
 };
 
-}	// namespace device
+}  // namespace device

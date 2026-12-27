@@ -10,7 +10,8 @@ using planning::read_ms;
 
 double allreduce_ms(const Speeds &v, int P, const AllreduceSpec &a, int T, bool handoff)
 {
-	return planning::allreduce_ms(v, P, (uint64_t)a.own * sizeof(float), (uint64_t)a.added * sizeof(float), T, handoff);
+	return planning::allreduce_ms(
+		v, P, (uint64_t)a.own * sizeof(float), (uint64_t)a.added * sizeof(float), T, handoff);
 }
 
 Splits choose_splits(const GgufModel &g, int P, const Speeds &v)
@@ -26,7 +27,8 @@ Splits choose_splits(const GgufModel &g, int P, const Speeds &v)
 			ms += allreduce_ms(v, P, a, 1);
 		return ms;
 	};
-	// what a node reads less of the weights sp splits that are whole unsplit: each whole less its largest rank's share
+	// what a node reads less of the weights sp splits that are whole unsplit: each whole less its largest rank's
+	// share
 	auto saved = [&](const Splits &sp) {
 		uint64_t b = 0;
 		for (const auto &[name, ti] : g.tensors) {
@@ -41,7 +43,8 @@ Splits choose_splits(const GgufModel &g, int P, const Speeds &v)
 	};
 	const Splits mixes{ .mixes = true }, ple{ .ple = true };
 	const double whole = waits({});
-	return { .mixes = read_ms(v, saved(mixes)) > waits(mixes) - whole, .ple = read_ms(v, saved(ple)) > waits(ple) - whole };
+	return { .mixes = read_ms(v, saved(mixes)) > waits(mixes) - whole,
+		.ple = read_ms(v, saved(ple)) > waits(ple) - whole };
 }
 
-}	// namespace model
+}  // namespace model

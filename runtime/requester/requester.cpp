@@ -1,12 +1,13 @@
 // requester --plan <file> --id <n >= N> --ip <ip> --port <p> --prompt <file> --n-gen <k> --out <file> [--timeout <s>]
-// One request of a run: the protocol's requester (protocol/requester/requester.h) on a real network. It listens on ip:port (UDP),
-// tells nodes of the request, gives it to those that ask for it, asks for the tokens it lacks, and ends when it has the k
-// tokens and enough nodes have written that (or three failure timeouts after it has them), writing to <out>:
+// One request of a run: the protocol's requester (protocol/requester/requester.h) on a real network. It listens on
+// ip:port (UDP), tells nodes of the request, gives it to those that ask for it, asks for the tokens it lacks, and ends
+// when it has the k tokens and enough nodes have written that (or three failure timeouts after it has them), writing to
+// <out>:
 //   tokens <id>...                    the generated tokens
 // When it started to ask and when each token came are its events (request, token, done: below).
-// The numbers it used before, in processes there were, it takes to be below the clock's (number.h). Exit code 0 when it has
-// them all; 1 if the nodes know of a later request of its own; 2 if the timeout came first, 3 if it was asked to end
-// (SIGINT, SIGTERM, SIGHUP) first (what it had is written in each case).
+// The numbers it used before, in processes there were, it takes to be below the clock's (number.h). Exit code 0 when it
+// has them all; 1 if the nodes know of a later request of its own; 2 if the timeout came first, 3 if it was asked to
+// end (SIGINT, SIGTERM, SIGHUP) first (what it had is written in each case).
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -37,13 +38,13 @@ static void write_out(const std::string &path, const Requester &q)
 	if (!f)
 		throw std::runtime_error(std::format("cannot write {}", path));
 	std::print(f, "tokens");
-	for (int32_t t : q.tokens().out())
+	for (int32_t t : q.tokens().tokens)
 		std::print(f, " {}", t);
 	std::println(f);
 	fclose(f);
 }
 
-}	// namespace runtime
+}  // namespace runtime
 
 using namespace runtime;
 
@@ -74,13 +75,15 @@ try {
 			throw std::invalid_argument(std::format("requester: unknown option {}", a));
 	}
 	if (plan_path.empty() || ip.empty() || prompt_path.empty() || out_path.empty() || port <= 0 || n_gen <= 0)
-		throw std::invalid_argument("usage: requester --plan <file> --id <n> --ip <ip> --port <p> --prompt <file> "
-		    "--n-gen <k> --out <file> [--timeout <s>]");
+		throw std::invalid_argument(
+			"usage: requester --plan <file> --id <n> --ip <ip> --port <p> --prompt <file> "
+			"--n-gen <k> --out <file> [--timeout <s>]");
 	process_setup();
 	const RunPlan plan = read_plan(plan_path);
 	if (!plan.layout.is_requester(id))
-		throw std::invalid_argument(std::format("a requester's id is at least the number of nodes, {}", plan.layout.N));
-	device::dilate(plan.log_t0, plan.dilation);	// before the clock is read for the run
+		throw std::invalid_argument(
+			std::format("a requester's id is at least the number of nodes, {}", plan.layout.N));
+	device::dilate(plan.log_t0, plan.dilation);  // before the clock is read for the run
 	if (plan.log_t0)
 		log_since(plan.log_t0);
 	std::vector<int32_t> prompt;
@@ -94,29 +97,40 @@ try {
 		fclose(f);
 	}
 	// a request the nodes would not take, or could not compute, is not asked
-	if (!fits((int)prompt.size(), plan.set.chunk_len, n_gen, plan.set.n_ctx))
-		throw std::runtime_error(std::format("requester {}: {} prompt tokens and {} to generate are none, or do not fit in the nodes' {} positions", id, prompt.size(),
-		    n_gen, plan.set.n_ctx));
+	if (!request_fits((int)prompt.size(), plan.set.chunk_len, n_gen, plan.set.n_ctx))
+		throw std::runtime_error(std::format(
+			"requester {}: {} prompt tokens and {} to generate are none, or do not fit in the nodes' {} positions",
+			id, prompt.size(), n_gen, plan.set.n_ctx));
 	if (!plan.has_tokens(prompt))
-		throw std::runtime_error(std::format("requester {}: a token of the prompt is not one of the model's {}", id, plan.n_vocab));
+		throw std::runtime_error(std::format(
+			"requester {}: a token of the prompt is not one of the model's {}", id, plan.n_vocab));
 	log_owner(std::format("requester {}: ", id));
 	Loop loop;
-	HostDevice dev(loop, device::CoreCosts{});	// a device of its own that charges nothing
-	Endpoint net(plan, Endpoint::At{ id, ip, port }, loop, dev, planning::udp_room(plan.net, plan.set, plan.layout, plan.devices.nominal().sock));
+	HostDevice dev(loop, device::CoreCosts{});  // a device of its own that charges nothing
+	Endpoint net(plan, Endpoint::At{ id, ip, port }, loop, dev,
+		planning::udp_room(plan.net, plan.set, plan.layout, plan.devices.nominal().sock));
 	Requester requester(plan.layout, plan.shape, plan.set, net.way_out(), id, prompt, n_gen);
-	if (plan.set.asks_kept)
-		requester.attach(makes_token);
+	if (plan.set.kept_asks)
+		requester.set_producer_forecast(will_produce_token);
 	loop.log_slow("", [](const std::string &s) { log_own(s); });
 	// each token as it comes is an event (token: requester, request, n: it has its n-th of the request of that
 	// number), and the last one more (done: requester, request, tokens)
-	net.start([&requester, id, n_gen](int from, std::vector<char> &&d) {
-		const size_t had = requester.tokens().out().size();
-		requester.message(device_ns(), from, std::move(d));
-		const size_t has = requester.tokens().out().size();
+	net.start([&requester, id, n_gen](int from, std::vector<char> &&bytes) {
+		const size_t had = requester.tokens().tokens.size();
+		requester.receive_datagram(device_ns(), from, std::move(bytes));
+		const size_t has = requester.tokens().tokens.size();
 		for (size_t k = had; k < has; k++)
-			log_own(device::Line("token").put("requester", id).put("request", requester.request_id.number).put("n", k + 1).str());
+			log_own(device::Line("token")
+					.put("requester", id)
+					.put("request", requester.request_id.number)
+					.put("n", k + 1)
+					.str());
 		if (had < (size_t)n_gen && has >= (size_t)n_gen)
-			log_own(device::Line("done").put("requester", id).put("request", requester.request_id.number).put("tokens", has).str());
+			log_own(device::Line("done")
+					.put("requester", id)
+					.put("request", requester.request_id.number)
+					.put("tokens", has)
+					.str());
 	});
 	const uint32_t used = number_by_clock();
 	const uint64_t t0 = device_ns();
@@ -133,13 +147,16 @@ try {
 	loop.run(requester.tick_ns(), [&] {
 		const uint64_t t = device_ns();
 		requester.tick(t);
-		if (requester.over() || (requester.done() && t - requester.tokens().came_at().back() > 3 * ms_ns(plan.set.failure_timeout_ms)))
+		if (requester.is_finished() ||
+			(requester.has_all_tokens() &&
+				t - requester.tokens().arrived_at.back() > 3 * ms_to_ns(plan.set.failure_timeout_ms)))
 			loop.stop();
-		else if (requester.refused()) {
-			log_own(std::format("the nodes know of a later request of requester {}: its clock was set back", id));
+		else if (requester.is_superseded()) {
+			log_own(std::format(
+				"the nodes know of a later request of requester {}: its clock was set back", id));
 			code = 1;
 			loop.stop();
-		} else if (!requester.done() && t - t0 > s_ns(timeout_s)) {
+		} else if (!requester.has_all_tokens() && t - t0 > s_to_ns(timeout_s)) {
 			code = 2;
 			loop.stop();
 		}

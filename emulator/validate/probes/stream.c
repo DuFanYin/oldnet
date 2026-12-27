@@ -13,10 +13,9 @@
 
 int main(int argc, char **argv)
 {
-	static const struct option opts[] = {
-		{ "mode", required_argument, 0, 'm' }, { "mb", required_argument, 0, 'b' }, { "on-us", required_argument, 0, 'o' },
-		{ "off-us", required_argument, 0, 'f' }, TIMING_OPTS, { 0 }
-	};
+	static const struct option opts[] = { { "mode", required_argument, 0, 'm' },
+		{ "mb", required_argument, 0, 'b' }, { "on-us", required_argument, 0, 'o' },
+		{ "off-us", required_argument, 0, 'f' }, TIMING_OPTS, { 0 } };
 	struct timing t = { .dur = 5000000000ull };
 	const char *mode = NULL;
 	double mb = 0, on_us = 0, off_us = 0;
@@ -26,11 +25,21 @@ int main(int argc, char **argv)
 		if (timing_opt(&t, c, optarg))
 			continue;
 		switch (c) {
-		case 'm': mode = optarg; break;
-		case 'b': mb = strtod(optarg, NULL); break;
-		case 'o': on_us = strtod(optarg, NULL); break;
-		case 'f': off_us = strtod(optarg, NULL); break;
-		default: fprintf(stderr, "usage: stream --mode triad|read --mb MB [--start NS] [--dur S]\n"); return 2;
+		case 'm':
+			mode = optarg;
+			break;
+		case 'b':
+			mb = strtod(optarg, NULL);
+			break;
+		case 'o':
+			on_us = strtod(optarg, NULL);
+			break;
+		case 'f':
+			off_us = strtod(optarg, NULL);
+			break;
+		default:
+			fprintf(stderr, "usage: stream --mode triad|read --mb MB [--start NS] [--dur S]\n");
+			return 2;
 		}
 	}
 	int triad = mode && !strcmp(mode, "triad");
@@ -56,7 +65,7 @@ int main(int argc, char **argv)
 	timing_wait(&t);
 	uint64_t end = t.start + t.dur, now;
 	double bytes = 0, sink = 0;
-	if (on_us > 0) {	// bursts: chunks of 64 KB until on_us is up, then sleep off_us
+	if (on_us > 0) {  // bursts: chunks of 64 KB until on_us is up, then sleep off_us
 		const size_t chunk = 65536 / sizeof(double);
 		uint64_t active = 0;
 		size_t pos = 0;
@@ -76,14 +85,15 @@ int main(int argc, char **argv)
 			active += now - b0;
 			const uint64_t off_ns = (uint64_t)(off_us * 1000);
 			struct timespec ts = { (time_t)(off_ns / 1000000000ull), (long)(off_ns % 1000000000ull) };
-			while (nanosleep(&ts, &ts) != 0)	// interrupted: sleep the rest
+			while (nanosleep(&ts, &ts) != 0)  // interrupted: sleep the rest
 				if (errno != EINTR)
 					die("nanosleep");
 			now = mono_ns();
 		} while (now < end);
 		printf("{\"mode\": \"read\", \"mb\": %.1f, \"on_us\": %.0f, \"off_us\": %.0f, \"secs\": %.4f, "
 		       "\"active_secs\": %.4f, \"gbs\": %.4f, \"late_us\": %ld, \"sink\": %g}\n",
-		       mb, on_us, off_us, (now - t.start) / 1e9, active / 1e9, bytes / (active / 1e9) / 1e9, t.late_us, sink);
+			mb, on_us, off_us, (now - t.start) / 1e9, active / 1e9, bytes / (active / 1e9) / 1e9, t.late_us,
+			sink);
 		return 0;
 	}
 	do {
@@ -108,6 +118,6 @@ int main(int argc, char **argv)
 
 	double secs = (now - t.start) / 1e9;
 	printf("{\"mode\": \"%s\", \"mb\": %.1f, \"secs\": %.4f, \"gbs\": %.4f, \"late_us\": %ld, \"sink\": %g}\n",
-	       mode, mb, secs, bytes / secs / 1e9, t.late_us, sink + a[n / 2]);
+		mode, mb, secs, bytes / secs / 1e9, t.late_us, sink + a[n / 2]);
 	return 0;
 }

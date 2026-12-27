@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MODEL = ("model", "model/step", "model/run")
 # the protocol's parts, the lowest first: each includes those before it
-PROTOCOL = ("protocol/base", "protocol/io", "protocol/transport", "protocol/evidence", "protocol/serving",
+PROTOCOL = ("protocol/base", "protocol/io", "protocol/transport", "protocol/membership", "protocol/serving",
             "protocol/exchange", "protocol/optimize", "protocol/requester", "protocol/node")
 PLANNING = ("planning",)
 RUNTIME = ("runtime", "runtime/node", "runtime/requester")
@@ -37,14 +37,15 @@ MAY = {
     # the model's costs are the planning's data of it (planning/model_data.h), its times by the planning's speeds
     "model/costs": ("device",) + MODEL + ("planning/model_data", "planning/speeds"),
     # the protocol, a directory a part: the world's facts (base); what it asks of the network, the compute side and the
-    # storage, and what they answer (io); the datagram and a node's link up (transport); what a node heard (evidence);
+    # storage, and what they answer (io); the datagram and a node's link up (transport); what a node heard (membership);
     # where a node serves, the logs it keeps and the run it computes (serving); the values it takes and gives
-    # (exchange); what only saves time, attached to it (optimize); the requester, which knows none of that; and over them
-    # all the node (node). It takes of the device the network's facts (device/network.h): its datagram, the link's rate
+    # (exchange); what only saves time, attached to it (optimize); the requester, which knows none of that; and over
+    # them all the node (node). It takes of the device the network's facts (device/network.h): its datagram, the link's
+    # rate
     "protocol/base": ("device/network",),
     "protocol/io": PROTOCOL[:1],
     "protocol/transport": ("device/network",) + PROTOCOL[:2],
-    "protocol/evidence": PROTOCOL[:3],
+    "protocol/membership": PROTOCOL[:3],
     "protocol/serving": PROTOCOL[:3],
     "protocol/exchange": PROTOCOL[:5],
     "protocol/optimize": PROTOCOL[:6],
@@ -84,26 +85,30 @@ ORDER = {
     # the protocol's parts: the layout, the names, a request's steps, an all-reduce's arithmetic, the settings, the
     # value graph; the datagram and the link up; what a node heard; the values a node holds, takes and gives; where a
     # node is, and the logs it keeps
-    "protocol/base": ("layout", "names", "request_steps", "bytes", "formats", "cached", "reduce", "settings", "graph",
-                      "env"),
+    "protocol/base": ("layout", "names", "request_steps", "bytes", "formats", "cached", "reduce", "number", "settings",
+                      "graph", "env"),
     "protocol/transport": ("datagram", "pieces", "uplink"),
-    "protocol/evidence": ("choice", "evidence", "hearsay", "placement", "roster", "vacancies", "peers"),
-    "protocol/serving": ("values", "residence", "log", "headers", "told", "run", "step", "replay", "needs", "jobs"),
-    "protocol/exchange": ("reads", "slots", "fetch", "holders", "wants", "holdings", "give", "hooks",
-                          "whom", "giving", "asking"),
+    "protocol/membership": ("candidate_choice", "peer_records", "liveness", "placement", "roster", "membership",
+                            "vacant_shards"),
+    "protocol/serving": ("run_values", "hosted_shard", "log", "request_headers", "request_reporter", "lane",
+                         "lane_steps", "lane_replay", "run_inputs", "on_demand_values"),
+    "protocol/exchange": ("reads_for_peers", "provider_slots", "fetch_table", "peer_log_progress", "holders",
+                          "missing_values", "local_values", "kept_ask_table", "hooks",
+                          "fetch_target", "provider", "fetcher"),
     "protocol/optimize": ("kept_asks",),
     "protocol/requester": ("requester",),
-    # the node: its state as a value; its loop and what it holds; what it hears and says
-    "protocol/node": ("state", "node", "talk"),
+    # the node: the most memory it may hold; its state as a value; its loop and what it holds; what it hears and says
+    "protocol/node": ("memory", "state", "node", "messages"),
     # the planning, and its program that prints a plan (main)
     "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "budget", "main"),
-    "simulator/base": ("rng", "event_queue", "record"),
-    "simulator/model": ("fake_model", "model_on_layout", "reference"),
+    "simulator/base": ("rng", "number", "event_queue", "record"),
+    "simulator/model": ("fake_model", "fake_values", "model_on_layout", "reference"),
     "simulator/network": ("network",),
-    "simulator/node": ("environment", "work_meter", "machine", "storage", "compute", "node"),
+    "simulator/node": ("environment", "work_meter", "device", "storage", "compute", "node"),
     "simulator/cluster": ("moments", "simulated_cluster", "faults"),
-    "simulator/oracle": ("ground_truth", "pace", "oracle"),
-    "simulator/run": ("options", "build", "report", "account", "protocol_cost", "run"),
+    "simulator/oracle": ("ground_truth", "recovery_rates", "recovery_pace", "oracle"),
+    "simulator/run": ("options", "build", "report", "account", "protocol_cost", "roster_convergence", "liveness_ages",
+                      "run"),
     "simulator/scenarios": ("suite", "random"),
 }
 

@@ -76,12 +76,12 @@ def references(model, P, chunk_len, n_gen, prompts, threads, bin_dir, splits):
 
 def parser():
     ap = argparse.ArgumentParser(prog=PROG, description=package.__doc__.split("\n")[0])
-    ap.add_argument("--stages", "-G", type=int, default=None, help="how many (to be said: with --P, of two shards at "
-                    "the least)")
-    ap.add_argument("--P", type=int, default=1, help="shards a stage (default 1)")
+    ap.add_argument("--stages", "-G", type=int, default=None, help="how many (to be said: with --shards-per-stage, of "
+                    "two shards at the least)")
+    ap.add_argument("--shards-per-stage", dest="P", type=int, default=1, help="shards a stage (default 1)")
     ap.add_argument("--replication", type=int, default=1, help="nodes of each shard (N = replication * G * P)")
     ap.add_argument("--nodes", type=int, default=0, help="N, instead of --replication (at least G * P)")
-    ap.add_argument("--store", type=int, default=1, help="shards a node stores at first")
+    ap.add_argument("--shards-per-node", type=int, default=1, help="shards a node stores at first")
     ap.add_argument("--division", default=None, metavar="F1,..", help="the layers divided so: stages 1 to G - 1's "
                     "first layers (default: the budget's division)")
     ap.add_argument("--chunk-len", type=int, default=8, help="a prompt's chunks, tokens at most")
@@ -315,7 +315,7 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
     core's costs were measured at (a plan for its budget or the calibration alone: the device's memory and core, which
     the layout's splits and division are reckoned by, are the run's); memory False: no node's memory said (what the
     budget takes with no memory, fitting_memory())"""
-    lines = [f"model {a.model}", f"dir {d}", f"layout {a.stages} {a.P} {a.N}", f"store {a.store}",
+    lines = [f"model {a.model}", f"dir {d}", f"layout {a.stages} {a.P} {a.N}", f"shards_per_node {a.shards_per_node}",
              f"threads {a.threads}", f"storage_mbs {a.storage_mbs:g}",
              f"storage_ms {a.storage_ms:g}", f"set chunk_len {a.chunk_len}",
              f"log_t0 {log_t0}", f"graph_cap {a.graph_cap or 'none'}",
@@ -399,7 +399,7 @@ def refused_for(figures):
         more("its fullest storage holds", "stored_bytes", "storage_bytes", 1e9, "GB") +
         buffer("receive", "receive_bytes", "rmem_max") + buffer("send", "send_bytes", "wmem_max") +
         outside("a failure timeout", "F_ms", least="F_least_ms") +     # (more than its most only costs)
-        outside("a poll period", "T_ms", "T_least_ms", "T_most_ms")
+        outside("a refresh interval", "T_ms", "T_least_ms", "T_most_ms")
     ) or "by less than its figures are printed to"
 
 

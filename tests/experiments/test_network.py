@@ -73,11 +73,11 @@ class Link(unittest.TestCase):
 
 
 class Options(unittest.TestCase):
-    ARGS = ["--emulate", "host", "--stages", "4", "--P", "2", "--replication", "2"]
+    ARGS = ["--emulate", "host", "--stages", "4", "--shards-per-stage", "2", "--replication", "2"]
 
     def test_default(self):
         """the network's link, on the host too (its rates the runtime paces to)"""
-        for args in (self.ARGS, ["--stages", "4", "--P", "2"]):
+        for args in (self.ARGS, ["--stages", "4", "--shards-per-stage", "2"]):
             a = cli.options(args, checking=False)
             self.assertEqual((a.up_mbit, a.down_mbit, a.delay_ms, a.jitter_ms, a.loss, a.burst),
                              (20, 100, 20, 2, "0.1%", 1))
@@ -97,7 +97,7 @@ class Options(unittest.TestCase):
         self.refused(self.ARGS + ["--burst", "0.5"])
         self.refused(self.ARGS + ["--delay-ms", "-1"])
         for emulated in (["--delay-ms", "5"], ["--jitter-ms", "1"], ["--loss", "1%"], ["--burst", "2"]):
-            self.refused(["--stages", "4", "--P", "2"] + emulated)       # not emulated
+            self.refused(["--stages", "4", "--shards-per-stage", "2"] + emulated)       # not emulated
 
 
 if __name__ == "__main__":

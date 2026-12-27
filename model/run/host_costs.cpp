@@ -38,31 +38,35 @@ const MatmulCosts::Kind *MatmulCosts::find(const ggml_tensor *w) const
 
 static std::string kind_name(const MatmulCosts::Kind &k)
 {
-	return std::format("{} {} (rows of {}){}", ggml_type_name((ggml_type)k.type), k.buft,
-		 k.k, k.experts ? " experts" : "");
+	return std::format(
+		"{} {} (rows of {}){}", ggml_type_name((ggml_type)k.type), k.buft, k.k, k.experts ? " experts" : "");
 }
 
 double MatmulCosts::at(const Kind &k, int64_t n) const
 {
 	if (n < 1 || n > (int64_t)k.by_cols.size())
-		throw std::runtime_error(std::format("a product of {} columns of {}: its costs were measured for 1 to {}", n, kind_name(k),
-		    k.by_cols.size()));
+		throw std::runtime_error(
+			std::format("a product of {} columns of {}: its costs were measured for 1 to {}", n,
+				kind_name(k), k.by_cols.size()));
 	return k.by_cols[n - 1];
 }
 
 double MatmulCosts::fixed_at(const Kind &k, int64_t n) const
 {
 	if (k.experts || n < 1 || n > (int64_t)k.fixed.size())
-		throw std::runtime_error(std::format("a product of {} columns of {}: its costs were measured for 1 to {}", n, kind_name(k),
-		    k.experts ? 0 : k.fixed.size()));
+		throw std::runtime_error(
+			std::format("a product of {} columns of {}: its costs were measured for 1 to {}", n,
+				kind_name(k), k.experts ? 0 : k.fixed.size()));
 	return k.fixed[n - 1];
 }
 
 double MatmulCosts::fixed_id(const Kind &k, bool each, int64_t m, int64_t T) const
 {
 	if (!k.experts || m < 1 || m > n_used || T < 1 || T > cols || k.fixed.size() != (size_t)(2 * n_used * cols))
-		throw std::runtime_error(std::format("a product of {}, {} tokens choosing {} each: its costs were measured for 1 to {} tokens "
-		    "choosing 1 to {}", kind_name(k), T, m, cols, n_used));
+		throw std::runtime_error(std::format(
+			"a product of {}, {} tokens choosing {} each: its costs were measured for 1 to {} tokens "
+			"choosing 1 to {}",
+			kind_name(k), T, m, cols, n_used));
 	return k.fixed[((each ? n_used : 0) + m - 1) * cols + T - 1];
 }
 
@@ -78,14 +82,15 @@ std::string MatmulCosts::str() const
 		for (int each = 0; each < (k.experts ? 2 : 1); each++) {
 			s += " |";
 			for (int c = 0; c < cols && (size_t)c < k.fixed.size(); c++) {
-				const double f = k.experts ? k.fixed[((each ? n_used : 0) + n_used - 1) * cols + c] : k.fixed[c];
+				const double f =
+					k.experts ? k.fixed[((each ? n_used : 0) + n_used - 1) * cols + c] : k.fixed[c];
 				s += std::format(" {:.2f}", f / 1e3);
 			}
 		}
 	}
 	return "ps a byte of weights | us a product beyond them (of experts, " + std::to_string(n_used) +
-	       " chosen a token: the input a row a token | a row a chosen expert), by columns from 1: " + s +
-	       std::format("; an op alone {:.2f} us", over / 1e3);
+		" chosen a token: the input a row a token | a row a chosen expert), by columns from 1: " + s +
+		std::format("; an op alone {:.2f} us", over / 1e3);
 }
 
 std::vector<std::string> MatmulCosts::lines() const
@@ -94,7 +99,7 @@ std::vector<std::string> MatmulCosts::lines() const
 	out.push_back(std::format("products {} {} {}", cols, n_used, over));
 	for (const Kind &k : kinds) {
 		std::string l = std::string("product ") + ggml_type_name((ggml_type)k.type) + " " + k.buft + " " +
-				std::to_string(k.k) + (k.experts ? " experts" : " dense");
+			std::to_string(k.k) + (k.experts ? " experts" : " dense");
 		for (const auto *v : { &k.by_cols, &k.fixed })
 			for (double x : *v) {
 				l += std::format(" {:.17g}", x);
@@ -123,8 +128,10 @@ bool MatmulCosts::parse(const std::vector<std::string> &ls, std::string &why)
 		}
 		Kind k;
 		std::string type, form, more;
-		if (i == 0 || what != "product" || !(in >> type >> k.buft >> k.k >> form) || (form != "dense" && form != "experts")) {
-			why = "after products, product <type> <buffer type> <row length> dense|experts <numbers>: " + ls[i];
+		if (i == 0 || what != "product" || !(in >> type >> k.buft >> k.k >> form) ||
+			(form != "dense" && form != "experts")) {
+			why = "after products, product <type> <buffer type> <row length> dense|experts <numbers>: " +
+				ls[i];
 			return false;
 		}
 		k.type = -1;
@@ -141,7 +148,7 @@ bool MatmulCosts::parse(const std::vector<std::string> &ls, std::string &why)
 				ok = ok && (in >> x) && x >= 0;
 		if (!ok || in >> more) {
 			why = "a product line with no type of that name, or not " + std::to_string(cols) + " + " +
-			      std::to_string(n_fixed) + " numbers of 0 or more: " + ls[i];
+				std::to_string(n_fixed) + " numbers of 0 or more: " + ls[i];
 			return false;
 		}
 		if (find_kind(k)) {
@@ -184,9 +191,13 @@ double OpCosts::at(const std::string &kind, int T) const
 {
 	const auto it = kinds.find(kind);
 	if (it == kinds.end())
-		throw std::runtime_error(std::format("an op {}: the ops' costs have no such kind (measured on the steps of a shard of each stage)", kind));
+		throw std::runtime_error(std::format(
+			"an op {}: the ops' costs have no such kind (measured on the steps of a shard of each stage)",
+			kind));
 	if (T < 1 || T > (int)it->second.size())
-		throw std::runtime_error(std::format("an op {} in a step of {} tokens: its costs were measured for 1 to {}", kind, T, it->second.size()));
+		throw std::runtime_error(
+			std::format("an op {} in a step of {} tokens: its costs were measured for 1 to {}", kind, T,
+				it->second.size()));
 	return it->second[T - 1];
 }
 
@@ -199,7 +210,8 @@ std::string OpCosts::str() const
 			s += std::format(" {:.3f}", x);
 		}
 	}
-	return "ns an instruction, by tokens from 1: " + s + std::format("; outside graphs {:.3f}; an op alone {} instructions", sw, over);
+	return "ns an instruction, by tokens from 1: " + s +
+		std::format("; outside graphs {:.3f}; an op alone {} instructions", sw, over);
 }
 
 std::vector<std::string> OpCosts::lines() const
@@ -226,7 +238,8 @@ bool OpCosts::parse(const std::vector<std::string> &ls, std::string &why)
 		if (what == "ops") {
 			unsigned long long o = 0;
 			if (i != 0 || !(in >> cols >> o >> sw) || in >> more || cols < 1 || sw < 0) {
-				why = "ops <tokens> <instructions of an op alone> <ns an instruction outside graphs>, first: " + ls[i];
+				why = "ops <tokens> <instructions of an op alone> <ns an instruction outside graphs>, first: " +
+					ls[i];
 				return false;
 			}
 			over = o;
@@ -288,7 +301,7 @@ OpCosts OpSamples::least(const std::vector<OpSamples> &runs, int cols, uint64_t 
 		std::vector<double> v(cols);
 		for (int T = 1; T <= cols; T++) {
 			int d = INT32_MAX;
-			for (const auto &[u, x] : by_T)	// the nearest T measured, the lower on a tie
+			for (const auto &[u, x] : by_T)  // the nearest T measured, the lower on a tie
 				if (std::abs(u - T) < d) {
 					d = std::abs(u - T);
 					v[T - 1] = x;
@@ -304,7 +317,7 @@ static uint64_t run_alone(ggml_backend_t be, ggml_cgraph *one, ggml_tensor *t)
 {
 	ggml_graph_clear(one);
 	ggml_graph_add_node(one, t);
-	t->flags |= GGML_TENSOR_FLAG_COMPUTE;	// as building a graph marks its nodes
+	t->flags |= GGML_TENSOR_FLAG_COMPUTE;  // as building a graph marks its nodes
 	const uint64_t c0 = thread_cpu_ns();
 	if (ggml_backend_graph_compute(be, one) != GGML_STATUS_SUCCESS)
 		throw std::runtime_error("compute failed");
@@ -317,7 +330,7 @@ static uint64_t run_alone(ggml_backend_t be, ggml_cgraph *one, ggml_tensor *t)
 // with the columns all of the first expert; then the product beyond the bytes at every shape a step has (T tokens
 // each choosing the first m experts), on 8 rows of each expert, less those rows' bytes.
 MatmulCosts MatmulCosts::measure(ggml_backend_t be, const std::vector<const ggml_tensor *> &weights, int cols,
-				   int n_used, const std::function<bool()> &stop)
+	int n_used, const std::function<bool()> &stop)
 {
 	MatmulCosts costs;
 	costs.cols = cols = std::max(1, cols);
@@ -349,53 +362,56 @@ MatmulCosts MatmulCosts::measure(ggml_backend_t be, const std::vector<const ggml
 		Kind &k = costs.kinds[i];
 		ggml_tensor *w = const_cast<ggml_tensor *>(rep[i]);
 		const int64_t K = w->ne[0], E = w->ne[2];
-		auto rows = [&](size_t bytes) {		// whole groups of 8 (repacking interleaves 8 rows)
+		auto rows = [&](size_t bytes) {  // whole groups of 8 (repacking interleaves 8 rows)
 			const int64_t r = std::max<int64_t>(8, (int64_t)(bytes / w->nb[1]) / 8 * 8);
 			return std::min(r, w->ne[1] / 8 * 8 > 0 ? w->ne[1] / 8 * 8 : w->ne[1]);
 		};
 		int64_t r1 = rows(128 << 10);
 		const int64_t r2 = rows(512 << 10), r0 = rows(0);
 		if (r1 >= r2)
-			r1 = 0;			// too few rows for two sizes: the one, less an op alone
-		ggml_context *cv = ggml_init(ip), *ca = ggml_init(ip);	// views; what is allocated
-		auto first_rows = [&](int64_t r) {		// the first r rows (of every expert)
+			r1 = 0;  // too few rows for two sizes: the one, less an op alone
+		ggml_context *cv = ggml_init(ip), *ca = ggml_init(ip);  // views; what is allocated
+		auto first_rows = [&](int64_t r) {                      // the first r rows (of every expert)
 			return k.experts ? ggml_view_3d(cv, w, K, r, E, w->nb[1], w->nb[2], 0)
 					 : ggml_view_2d(cv, w, K, r, w->nb[1], 0);
 		};
 		ggml_tensor *v1 = r1 ? first_rows(r1) : nullptr;
 		ggml_tensor *v2 = first_rows(r2);
 		ggml_tensor *v0 = k.experts ? first_rows(r0) : nullptr;
-		const int64_t xr = k.experts ? (int64_t)U * cols : cols;	// the input's rows, at most
+		const int64_t xr = k.experts ? (int64_t)U * cols : cols;  // the input's rows, at most
 		ggml_tensor *x = ggml_new_tensor_2d(ca, GGML_TYPE_F32, K, xr);
-		ggml_tensor *ids = ggml_new_tensor_2d(ca, GGML_TYPE_I32, U, cols);	// [j, t]: expert j (of the first)
-		ggml_tensor *none = ggml_reshape_1d(cv, x, K * xr);	// an op that does nothing
+		ggml_tensor *ids = ggml_new_tensor_2d(ca, GGML_TYPE_I32, U, cols);  // [j, t]: expert j (of the first)
+		ggml_tensor *none = ggml_reshape_1d(cv, x, K * xr);                 // an op that does nothing
 		std::vector<ggml_tensor *> y1(cols, nullptr), y2(cols);
 		for (int c = 1; c <= cols; c++) {
 			auto product = [&](ggml_tensor *v) {
 				if (!k.experts)
 					return ggml_mul_mat(ca, v, ggml_view_2d(cv, x, K, c, x->nb[1], 0));
 				return ggml_mul_mat_id(ca, v, ggml_view_3d(cv, x, K, 1, c, x->nb[1], x->nb[1], 0),
-						       ggml_view_2d(cv, ids, 1, c, ids->nb[1], 0));	// every column the first's
+					ggml_view_2d(cv, ids, 1, c, ids->nb[1], 0));  // every column the first's
 			};
 			if (v1)
 				y1[c - 1] = product(v1);
 			y2[c - 1] = product(v2);
 		}
-		std::vector<ggml_tensor *> y0;		// experts: [(s U + m - 1) cols + T - 1]
+		std::vector<ggml_tensor *> y0;  // experts: [(s U + m - 1) cols + T - 1]
 		if (k.experts)
 			for (int each = 0; each < 2; each++)
 				for (int m = 1; m <= U; m++)
 					for (int T = 1; T <= cols; T++) {
-						const int64_t per = each ? m : 1;	// the input's rows a token
-						ggml_tensor *xs = ggml_view_3d(cv, x, K, per, T, x->nb[1], per * x->nb[1], 0);
-						y0.push_back(ggml_mul_mat_id(ca, v0, xs, ggml_view_2d(cv, ids, m, T, ids->nb[1], 0)));
+						const int64_t per = each ? m : 1;  // the input's rows a token
+						ggml_tensor *xs =
+							ggml_view_3d(cv, x, K, per, T, x->nb[1], per * x->nb[1], 0);
+						y0.push_back(ggml_mul_mat_id(
+							ca, v0, xs, ggml_view_2d(cv, ids, m, T, ids->nb[1], 0)));
 					}
 		ggml_backend_buffer_t buf = ggml_backend_alloc_ctx_tensors(ca, be);
 		if (!buf)
 			throw std::runtime_error("calibrating the products: no memory");
 		for (ggml_tensor *t = ggml_get_first_tensor(cv); t; t = ggml_get_next_tensor(cv, t))
 			if (!t->buffer && t->view_src->buffer && ggml_backend_view_init(t) != GGML_STATUS_SUCCESS)
-				throw std::runtime_error(std::format("calibrating the products: a view of {}", w->name));
+				throw std::runtime_error(
+					std::format("calibrating the products: a view of {}", w->name));
 		std::vector<float> xs((size_t)K * xr);
 		uint32_t s = 1;
 		for (float &v : xs) {
@@ -405,7 +421,7 @@ MatmulCosts MatmulCosts::measure(ggml_backend_t be, const std::vector<const ggml
 		ggml_backend_tensor_set(x, xs.data(), 0, ggml_nbytes(x));
 		std::vector<int32_t> chosen((size_t)U * cols);
 		for (size_t j = 0; j < chosen.size(); j++)
-			chosen[j] = (int32_t)((j % U) % E);	// a token's experts differ while there are enough
+			chosen[j] = (int32_t)((j % U) % E);  // a token's experts differ while there are enough
 		ggml_backend_tensor_set(ids, chosen.data(), 0, ggml_nbytes(ids));
 		if (i == 0) {
 			costs.over = UINT64_MAX;
@@ -418,7 +434,7 @@ MatmulCosts MatmulCosts::measure(ggml_backend_t be, const std::vector<const ggml
 				m = std::min(m, run_alone(be, one, y));
 			return m;
 		};
-		const double b1 = v1 ? (double)r1 * w->nb[1] : 0, b2 = (double)r2 * w->nb[1];	// what it reads
+		const double b1 = v1 ? (double)r1 * w->nb[1] : 0, b2 = (double)r2 * w->nb[1];  // what it reads
 		for (int c = 1; c <= cols; c++) {
 			const uint64_t m2 = least(y2[c - 1]), m1 = v1 ? least(y1[c - 1]) : costs.over;
 			const double a = m2 > m1 ? (m2 - m1) / (b2 - b1) : 0;
@@ -426,7 +442,7 @@ MatmulCosts MatmulCosts::measure(ggml_backend_t be, const std::vector<const ggml
 			if (!k.experts)
 				k.fixed.push_back(v1 ? std::max(0.0, (double)m1 - (double)costs.over - a * b1) : 0);
 		}
-		const double b0 = (double)r0 * w->nb[1];	// of an expert
+		const double b0 = (double)r0 * w->nb[1];  // of an expert
 		for (size_t j = 0; j < y0.size(); j++) {
 			const int T = (int)(j % cols) + 1, m = (int)(j / cols) % U + 1;
 			// the experts chosen, each by every token (fewer when there are not m)
@@ -448,7 +464,7 @@ void SiblingLoad::start()
 	std::ifstream f("/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/topology/thread_siblings_list");
 	std::string list;
 	f >> list;
-	for (size_t at = 0; at < list.size();) {	// "8,40" or "8-9"
+	for (size_t at = 0; at < list.size();) {  // "8,40" or "8-9"
 		size_t end = list.find_first_of(",-", at);
 		const int c = atoi(list.substr(at, end - at).c_str());
 		if (c != cpu) {
@@ -459,7 +475,7 @@ void SiblingLoad::start()
 	}
 	busy = total = 0;
 	ticks(sibling, busy, total);
-	t0 = host_ns();		// the host's CPU's ticks, over the host's time
+	t0 = host_ns();  // the host's CPU's ticks, over the host's time
 }
 
 // a CPU's ticks busy and in all so far (/proc/stat's line of it: user nice system idle iowait irq softirq steal)
@@ -492,8 +508,8 @@ std::string SiblingLoad::line() const
 	ticks(sibling, b, t);
 	b = b > busy ? b - busy : 0;
 	t = t > total ? t - total : 0;
-	return std::format("CPU {}, its core's other thread CPU {} {:.0f}% busy ({} of {} ticks) over {:.2f} s",
-		 cpu, sibling, t ? 100.0 * b / t : 0.0, b, t, (host_ns() - t0) / 1e9);
+	return std::format("CPU {}, its core's other thread CPU {} {:.0f}% busy ({} of {} ticks) over {:.2f} s", cpu,
+		sibling, t ? 100.0 * b / t : 0.0, b, t, (host_ns() - t0) / 1e9);
 }
 
-}	// namespace model
+}  // namespace model

@@ -1,17 +1,21 @@
-// The planning: of a model's data (planning/model_data.h), a layout, the devices' and the network's profiles and the
-// settings wanted, how the layers are divided among the stages, and a compute node's memory item by item: the most it
-// holds of each, a bound held while it runs. No item is chosen by what is left of the memory: a plan whose heaviest node
-// does not fit its memory is refused before anything starts. A real node and a simulation go by the same one.
-// The items: its weights; for the request it computes, a KV cache of n_ctx positions,
-// the graphs kept on it and the request's values kept and in flight; the network's buffers, what it makes for others and
-// what waits for its link up, its tables that grow with the nodes, a step's scratch, the rest of the process, and their
-// page tables (Node::held_most says the protocol's). Loading, it holds its weights, the loader's buffers, its network, its tables and a loading process's rest instead. Its budget is the larger of the two.
-// Its storage holds what the layout has it hold, which it pulls back once that is gone, and a request's logs: a plan
-// whose fullest storage does not fit the device's is refused before anything starts as well.
-// Where the nodes are of several kinds of device (device/devices.h), what all go by alike is the plan's to settle, once:
-// the layers divided for the least memory of the kinds', at the nominal device's speed; each number's range by the kind
-// it is hardest on. And each kind is judged of its own: a node may come to serve any shard, so a kind that cannot hold
-// the heaviest stage has no place in the plan.
+// The plan of a layout: how the model's layers are divided among the stages, and how much memory a node takes, item by
+// item. It is made from the model's data (planning/model_data.h), the layout, the settings, and the profiles of the
+// devices and the network. A real node and a simulation go by the same plan.
+//
+// Every item is an upper bound that holds while the node runs. None is chosen by how much memory is left. If the
+// heaviest node does not fit its memory, or the fullest storage does not fit the device's, the plan is refused before
+// anything starts.
+//
+// A node's budget is the larger of two sums:
+// - running: its weights; the KV cache, the kept graphs and the values of the request it computes; the socket buffers;
+//   what the protocol keeps (max_memory_bytes); a step's scratch; the rest of the process; the page tables;
+// - loading: its weights, the loader's buffers, the socket buffers, the protocol's tables, the ranges it pulls into its
+//   storage, the rest of a loading process, the page tables.
+//
+// The nodes may be of several kinds of device (device/devices.h). What all nodes must agree on is settled once for the
+// whole plan: the layers are divided for the smallest memory of any kind and at the nominal device's speed, and each
+// number's range follows from the kind it is hardest on. Then each kind is judged on its own. A node may move to any
+// shard, so a kind that cannot hold the heaviest stage makes the plan fail.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -19,8 +23,8 @@
 #include <string>
 #include <vector>
 
-#include "device/network.h"
 #include "device/devices.h"
+#include "device/network.h"
 #include "planning/model_data.h"
 #include "planning/numbers.h"
 #include "planning/sockets.h"
@@ -30,127 +34,128 @@
 
 namespace planning {
 
-// The process besides the items, running and loading (measured), with room.
+// The rest of the process, running and loading: measured, with a margin.
 constexpr uint64_t fixed_running = 2560ull << 10, fixed_loading = 3ull << 20;
 
 struct NodeBudget {
-	int g = 0, first = 0, last = 0;	// its stage, the stage's layers
-	StageCost stage;		// weights, KV cache, scratch, what a token reads, the tables stored, the loader's buffers
-	// the requests' values (request_values_most): those held whole; of the step it
-	// computes, what comes of it in pieces and its partial sums
+	int stage_index = 0, first = 0, last = 0;  // the stage, and its first and last layer
+	StageCost stage;  // weights, KV cache, scratch, bytes read a token, stored tables, load buffers
+	// values_kept: the request's values held whole. values_in_flight: for the step being computed, the values that
+	// arrive in pieces and the partial sums (max_run_values). network: network_bound.
 	uint64_t values_kept = 0, values_in_flight = 0, graphs = 0, network = 0;
-	// what it makes and reads for others and what waits for its link up (Node::HeldMost::serving); its tables that grow with the
-	// nodes, and the requests' headers (Node::HeldMost::tables); what it pulls into its storage, running or loading (Node::HeldMost::pulled)
-	uint64_t serving = 0, tables = 0, pulled = 0;
-	uint64_t mapped() const	// running, but the page tables
+	// From MemoryBudget. for_peers: what the node makes and reads for others, and what waits for its uplink.
+	// tables: the tables that grow with the number of nodes, and the request headers. pulling: the ranges on their
+	// way into its storage, while it runs and while it loads.
+	uint64_t for_peers = 0, tables = 0, pulling = 0;
+	uint64_t mapped() const  // running, without the page tables
 	{
-		return stage.held + stage.kv_cache + values_kept + values_in_flight + graphs + network + serving + tables +
-		       pulled + stage.scratch + fixed_running;
+		return stage.held + stage.kv_cache + values_kept + values_in_flight + graphs + network + for_peers +
+			tables + pulling + stage.scratch + fixed_running;
 	}
 	uint64_t pages() const { return page_tables(mapped()); }
 	uint64_t running() const { return mapped() + pages(); }
 	uint64_t loading() const
 	{
-		const uint64_t m = stage.held + stage.load_bytes() + network + tables + pulled + fixed_loading;
-		return m + page_tables(m);
+		const uint64_t mapped_bytes =
+			stage.held + stage.load_bytes() + network + tables + pulling + fixed_loading;
+		return mapped_bytes + page_tables(mapped_bytes);
 	}
 	uint64_t peak() const { return std::max(running(), loading()); }
 };
 
-// What a node's storage holds at most: the weights of the shards the layout has it hold and the tables of their stages
-// that read one (Layout::stores, tables_held), each as a node of its stage holds them (StageCost: held, tables), and
-// a longest request's log at the stage whose log is the largest: n_ctx steps of a token, the most a request
-// of n_ctx tokens has, each with a step's values (protocol's step_values)
+// The most a node's storage holds: the weights of the shards the layout assigns to it, the tables of their stages
+// (Layout::assigned_shards_by_node, assigned_tables), and the logs of one longest request. That request has n_ctx steps
+// of one token each (step_values_budget), logged at the stage whose log is the largest.
 struct NodeStored {
-	int node = -1;		// the node (the first of those whose storage holds the most)
-	int shards = 0;		// the shards the layout has it hold
+	int node = -1;   // the first of the nodes whose storage holds the most
+	int shards = 0;  // how many shards are assigned to it
 	uint64_t weights = 0, tables = 0, logs = 0;
-	uint64_t logs_token = 0;	// a token's share of the logs: n_ctx of them are the logs
+	uint64_t logs_token = 0;  // bytes of logs per token: logs is n_ctx times this
 	uint64_t all() const { return weights + tables + logs; }
 };
 
-// A kind of device the plan's nodes are of, and what it is to hold
+// One kind of device among the plan's nodes, and what a node of this kind must hold.
 struct KindBudget {
-	std::string name;		// (empty: every node is of it)
-	std::vector<int> nodes;		// those of it
-	uint64_t memory = 0;		// a node's, the plan's (0: not said: nothing is refused)
-	uint64_t storage = 0;		// a node's storage, the device's (0: not said: nothing is refused for it)
-	NodeStored stored;		// of its nodes, the one whose storage holds the most
-	UdpBuffers udp;			// a node's UDP sockets' buffers (planning/sockets.h, udp_room), under the device's limits
-	std::string who() const;	// what a line that is of it begins with: its name and its nodes (empty: every node is of it)
+	std::string name;         // empty: all nodes are of one kind
+	std::vector<int> nodes;   // the nodes of this kind
+	uint64_t memory = 0;      // a node's memory (0: unknown, nothing is refused for it)
+	uint64_t storage = 0;     // a node's storage (0: unknown, nothing is refused for it)
+	NodeStored stored;        // the fullest storage among its nodes
+	UdpBuffers udp;           // a node's socket buffers (udp_room), with this device's limits
+	std::string who() const;  // "device NAME (nodes ..): ", to begin a message; empty if name is
 };
 
-// Why no group is to run on this layout, whatever its nodes hold; "": nothing is against it. The rules take a model that no
-// node holds alone: of two shards at the least, so that while a request can be computed at all two nodes are there. A
-// requester numbers its request past what a node says the numbers are at, and a node says so once it has heard another
-// node since it started (Datagram::next): one alone never says it, and no request would ever begin
+// Why no group can run on this layout, however much its nodes hold; "" if one can. The protocol needs two shards at
+// least. A requester picks its number above the highest number that the nodes report, and a node reports it only once
+// it has heard another node since it started (Datagram::lowest_free_request_number). A node alone in the group never
+// reports it, so no request would ever begin.
 std::string layout_refusal(const protocol::Layout &layout);
-inline constexpr int shards_least = 2;
+inline constexpr int min_shards = 2;
 
 struct Budget {
-	int shards = 0;			// the plan's layout's
-	std::string layout_refused;	// ... and its layout_refusal
-	std::vector<int> first;		// the division: each stage's first layer, then the number of layers (G + 1)
-	std::vector<NodeBudget> node;	// by stage: every node of it (the most of its ranks)
-	std::vector<int> table_stages;	// the stages whose layers read a table, by the division (Layout::table_stages)
-	std::vector<KindBudget> kinds;	// the kinds of device the nodes are of
-	const KindBudget &kind_of(int node) const;	// ... node's
-	uint64_t graph_cap = 0;		// the graph cache's cap (UINT64_MAX: none)
-	// the numbers chosen (the settings') against the plan's conditions: their ranges, what
-	// follows of them, and whether each is within its range (planning/numbers.h)
+	int shards = 0;                 // in the layout
+	std::string layout_refused;     // layout_refusal of the layout
+	std::vector<int> first;         // each stage's first layer, then the number of layers (G + 1 entries)
+	std::vector<NodeBudget> node;   // by stage: any of its nodes (the most over the ranks)
+	std::vector<int> table_stages;  // the stages whose layers read a table (Layout::table_stages)
+	std::vector<KindBudget> kinds;  // the kinds of device among the nodes
+	const KindBudget &kind_of(int node) const;
+	uint64_t graph_cap = 0;  // the most bytes of kept graphs (UINT64_MAX: no cap)
+	// The settings' numbers against the plan's conditions: their ranges, what follows from them, and which of them
+	// are out of range (planning/numbers.h).
 	Chosen chosen;
 	Numbers numbers;
 	const NodeBudget &heaviest() const;
-	// "" if the layout is one a group can run on (layout_refusal) and on each kind of device the heaviest node fits the memory (if said), the fullest storage the device's (if said),
-	// the sockets' buffers the device's limits (if said: udp.max, bufs_over), and no number chosen fails a premise of the
-	// rules in the plan's conditions (Numbers::fails), else why not, and on which kind
+	// "" if a group can run by this plan, else the first reason why not, with the kind of device it is about. The
+	// plan is refused if the layout is (layout_refusal), if the heaviest node exceeds a kind's memory, if the
+	// fullest storage exceeds the device's, if a number breaks a premise of the protocol (Numbers::fails), or if
+	// the socket buffers exceed the device's limits (buffers_refusal). A limit that is unknown refuses nothing.
 	std::string refusal() const;
 	bool fits() const { return refusal().empty(); }
-	// a line a stage, item by item (MiB), and of each kind of device whether the heaviest node fits; then the numbers
-	// against their conditions, in sentences, and last what of all this a program reads, on a line of names and values
-	// ("figures: ..")
-	void print(FILE *f) const;
-	// ... "name value name value ..": the numbers' (Numbers::figures); the most a token of a request takes of a storage, in
-	// its logs; and what a plan is refused by, each beside what it is held against: the shards, and what a node takes of its
-	// memory, its storage and its sockets' buffers (as asked), in bytes, on the kind of device it takes the most of
+	// Prints a line per stage with each item in MiB; for each kind of device, whether the heaviest node, the
+	// storage and the sockets fit; and the numbers against their conditions, in sentences. The last line ("figures:
+	// ..") is for programs.
+	void print(FILE *file) const;
+	// "name value name value ..": the numbers (Numbers::figures), the log bytes of one token, the number of shards
+	// and the least allowed, then each amount that a plan can be refused for, followed by its limit: a node's
+	// memory, its storage and its socket buffers (as requested from the kernel), in bytes. Each pair is of the kind
+	// of device that comes closest to the limit (0 0: no limit is known).
 	std::string figures() const;
 };
 
-// The budget of the layout and the settings set on the model of data m (made for the layout's P and S, the settings'
-// n_ctx and chunk_len: else it throws), network net, with the graph cache's cap graph_cap (bytes; UINT64_MAX: none),
-// nodes of these devices (each kind's memory, bytes, 0: not said; its storage's size; its socket limits; the nominal
-// one's memory's bandwidth, which with the network reckons the layout's times); the layers divided by it (divide_layers),
-// or as given (each stage's first layer, then the number of layers); then each kind's fullest storage (KindBudget::stored).
-// A plan whose heaviest node or fullest storage does not fit is refused (Budget::refusal).
-Budget layout_budget(const ModelData &m, const protocol::Layout &layout, const device::NetworkSpec &net, const protocol::Settings &set,
-		     uint64_t graph_cap, const device::Devices &devices, const std::vector<int> *given = nullptr);
+// Makes the budget. The data must be made for the layout's P and S and the settings' n_ctx and chunk_len, else it
+// throws. graph_cap: the most bytes of kept graphs (UINT64_MAX: no cap). given: the division to use (each stage's first
+// layer, then the number of layers); nullptr: divide_layers chooses one. A plan that does not fit is returned all the
+// same: see Budget::refusal.
+Budget layout_budget(const ModelData &data, const protocol::Layout &layout, const device::NetworkSpec &network,
+	const protocol::Settings &settings, uint64_t graph_cap, const device::Devices &devices,
+	const std::vector<int> *given = nullptr);
 
-// What a model on a layout takes of its nodes, by stage: a plan's, by its data (demands_of), or a simulation's, by its
-// profile (simulator/run/build.cpp)
+// What a model asks of the nodes of a layout, by stage. A plan makes it from the model's data (demands_of), a
+// simulation from its profile (simulator/run/build.cpp).
 struct Demands {
-	protocol::ModelShape shape;		// its all-reduces, its handoff, what it hands on, a shard's weights as a storage holds them
-	// a step of a token computed on the nominal device: its memory's read of it, and what its ops take beyond that (none: a
-	// plan reckons none)
+	protocol::ModelShape shape;  // the bytes that stages exchange and store
+	// Seconds that a step of one token takes on the nominal device: reading memory, and computing beyond that.
+	// ops_s is empty in a plan, which does not reckon it.
 	std::vector<double> reads_s, ops_s;
 };
 
-// ... of a model of data m, the layers divided as `first` says (each stage's first layer, then the number of layers),
-// on nodes of a memory of gbs GB/s: a step is its node's read of what a token reads
-Demands demands_of(const ModelData &m, const protocol::Layout &layout, const std::vector<int> &first, double gbs);
+// From a model's data. first: each stage's first layer, then the number of layers. gbs: the memory's bandwidth, GB/s. A
+// step takes as long as its node reads memory for one token.
+Demands demands_of(const ModelData &data, const protocol::Layout &layout, const std::vector<int> &first, double gbs);
 
-// A step of T tokens on stage g, computed in compute_s: that, its all-reduces' and its handoff's time on the link, and the
-// ask that starts it (a trip and a tick); and what it puts on a node's link up (protocol::step_up_bytes)
+// One step on a stage, computed in compute_s. duration_s: compute_s, the stage's all-reduces and its handoff on the
+// link, and the ask that starts the step (one way and a tick). up_bytes: what the step puts on a node's uplink
+// (protocol::step_uplink_bytes).
 struct StageStep {
-	double s = 0, up_bytes = 0;
+	double duration_s = 0, up_bytes = 0;
 };
-StageStep stage_step(const protocol::ModelShape &shape, int g, double compute_s, int T, int P, const device::NetworkSpec &net,
-		     const protocol::Settings &set);
+StageStep stage_step(const protocol::ModelShape &shape, int stage, double compute_s, int token_count, int P,
+	const device::NetworkSpec &network, const protocol::Settings &settings);
 
-// The conditions the ranges of the numbers chosen follow from (planning/numbers.h): the layout, the network and the
-// devices, and what the model takes of them, each of the kind of device it takes the longest. A shard's load: the heaviest
-// stage's weights read of the storage. A poll: a datagram with no piece, as long as one may be, on the link up, or the
-// core's work on it and on its answer
-Conditions conditions(const Demands &m, const protocol::Layout &layout, const device::NetworkSpec &net, const protocol::Settings &set,
-		      const device::Devices &devices);
+// The conditions that the ranges of the chosen numbers follow from (planning/numbers.h). A step and a load are those of
+// the slowest stage on the slowest kind of device among the nodes.
+Conditions conditions(const Demands &demands, const protocol::Layout &layout, const device::NetworkSpec &network,
+	const protocol::Settings &settings, const device::Devices &devices);
 
-}	// namespace planning
+}  // namespace planning

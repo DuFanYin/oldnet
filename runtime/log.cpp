@@ -18,7 +18,7 @@ namespace {
 std::mutex mu;
 uint64_t t0 = device_ns();
 
-} // namespace
+}  // namespace
 
 void log_since(uint64_t t)
 {
@@ -27,18 +27,12 @@ void log_since(uint64_t t)
 }
 
 namespace {
-std::string owner;	// set once, before any thread but the main one
+std::string owner;  // set once, before any thread but the main one
 }
 
-void log_owner(std::string whose)
-{
-	owner = std::move(whose);
-}
+void log_owner(std::string whose) { owner = std::move(whose); }
 
-void log_own(const std::string &line)
-{
-	log_line(owner + line);
-}
+void log_own(const std::string &line) { log_line(owner + line); }
 
 void log_line(const std::string &line)
 {
@@ -58,4 +52,4 @@ void log_line(const std::string &line)
 	}
 }
 
-}	// namespace runtime
+}  // namespace runtime

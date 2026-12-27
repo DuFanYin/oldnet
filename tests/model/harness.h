@@ -15,10 +15,10 @@
 #include <vector>
 
 #include "device/clock.h"
-#include "model/run/pad.h"
 #include "ggml-cpu.h"
 #include "model/costs/layer_costs.h"
 #include "model/run/graph_cache.h"
+#include "model/run/pad.h"
 #include "model/run/runner.h"
 #include "model/step/graph.h"
 #include "model/step/inputs.h"
@@ -30,13 +30,11 @@ using namespace device;
 using namespace model;
 
 // two all-reduces alike: of as many bytes their own and added
-inline bool alike(const AllreduceSpec &a, const AllreduceSpec &b)
-{
-	return a.own == b.own && a.added == b.added;
-}
+inline bool alike(const AllreduceSpec &a, const AllreduceSpec &b) { return a.own == b.own && a.added == b.added; }
 inline bool alike(const std::vector<AllreduceSpec> &a, const std::vector<AllreduceSpec> &b)
 {
-	return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const AllreduceSpec &x, const AllreduceSpec &y) { return alike(x, y); });
+	return std::equal(a.begin(), a.end(), b.begin(), b.end(),
+		[](const AllreduceSpec &x, const AllreduceSpec &y) { return alike(x, y); });
 }
 
 // the duo256m (device/spec.h) with its CPU emulated: 21.4 times the host's, both kinds of op
@@ -75,6 +73,6 @@ inline OpCosts made_up_ops(const std::vector<std::string> &ops, uint64_t over = 
 	OpCosts t;
 	std::string why;
 	if (!t.parse(ls, why))
-		throw std::runtime_error("made_up_ops: " + why);	// the test fails (tests::run)
+		throw std::runtime_error("made_up_ops: " + why);  // the test fails (tests::run)
 	return t;
 }

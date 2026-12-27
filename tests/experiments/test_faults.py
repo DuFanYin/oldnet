@@ -46,7 +46,7 @@ class Parse(unittest.TestCase):
 
     def test_options(self):
         """cuts are the emulator's: a run on the host refuses them"""
-        args = ["--stages", "2", "--P", "2", "--fault", "cut:1@2-3"]
+        args = ["--stages", "2", "--shards-per-stage", "2", "--fault", "cut:1@2-3"]
         with self.assertRaises(SystemExit):
             cli.options(args, checking=False)
         a = cli.options([*args, "--emulate", "host"], checking=False)
@@ -117,7 +117,8 @@ class LetGo(unittest.TestCase):
 
     def test_in(self):
         """of a budget's text the line of its figures alone is read; a budget without one is no budget"""
-        budget = ("numbers: failure_timeout_ms 5000, of 100 to 100 (...)\nnumbers: poll_ms 2000, of 25 to 1988\n"
+        budget = ("numbers: failure_timeout_ms 5000, of 100 to 100 (...)\n"
+                  "numbers: refresh_interval_ms 2000, of 25 to 1988\n"
                   "figures: F_ms 4000 F_least_ms 3211 T_ms 1000 T_least_ms 73 logs_token_bytes 1572864\nsplits: none\n")
         self.assertEqual(let_go_in(budget), 12.0)
         self.assertEqual(logged_of(budget), 1.5)

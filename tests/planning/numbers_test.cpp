@@ -1,5 +1,5 @@
-// Tests of the ranges the conditions leave the numbers a person chooses, what follows of the numbers chosen, and the
-// verdict (planning/numbers.h): each formula on conditions whose result is counted by hand.
+// Tests of the ranges that the conditions leave the chosen numbers, of what follows from the numbers, and of the
+// verdict (planning/numbers.h). The expected values are worked out by hand.
 #include <algorithm>
 #include <cmath>
 
@@ -10,124 +10,146 @@ using namespace planning;
 
 namespace {
 
-bool near(double a, double b, double within = 1e-6) { return std::fabs(a - b) <= within; }
+bool is_near(double a, double b, double within = 1e-6) { return std::fabs(a - b) <= within; }
 
-// 20 stages of 16 shards, a node a shard and one more, the study's link (a trip of 24 ms, 20 Mbit/s
-// up, a datagram in a thousand lost); a shard loads in 5.3 s (pulled first in 53.4 s),
-// a step of a token takes a stage 0.35 s
-Conditions study()
+// 20 stages of 16 shards, one node a shard. The link is the default: 24 ms one way, 20 Mbit/s up, one datagram in a
+// thousand lost.
+Conditions study_conditions()
 {
-	Conditions c;
-	c.N = 320;
-	c.G = 20;
-	c.P = 16;
-	c.load_s = 5.3;
-	c.pull_s = 53.4;
-	c.step_s = 0.35;
-	return c;
+	Conditions conditions;
+	conditions.N = 320;
+	conditions.G = 20;
+	conditions.P = 16;
+	conditions.load_s = 5.3;
+	conditions.pull_s = 53.4;
+	conditions.step_s = 0.35;
+	return conditions;
 }
 
-// a timeout of 4 s, a poll period of 1 s, a meeting period of 0.25 s
+// in seconds: the failure timeout, the refresh interval, the gossip interval
 const Chosen chosen{ 4, 1, 0.25 };
 
-bool out(const std::vector<Numbers::Out> &v, const char *setting)
+bool is_listed(const std::vector<Numbers::Out> &listed, const char *setting)
 {
-	return std::any_of(v.begin(), v.end(), [&](const Numbers::Out &o) { return o.setting == setting; });
+	return std::any_of(
+		listed.begin(), listed.end(), [&](const Numbers::Out &out) { return out.setting == setting; });
 }
 
-}	// namespace
+}  // namespace
 
-TEST(numbers_timeout)
+TEST(numbers_bound_the_failure_timeout_and_the_refresh_interval)
 {
-	Conditions c = study();
-	Numbers n = numbers(c, chosen);
-	// an answer by two trips and a tick; at the most what a replacement takes
-	CHECK(near(n.ask_again_s, 0.073) && near(n.timeout_s.most, 5.349));
-	// the oldest word of one that is there 1.919 s old (320 nodes, a meeting period of 0.25 s): 1.789 s at the most
-	CHECK(near(n.told_s, 1.919, 1e-3) && near(n.timeout_s.least, 1.919 + 1 + 4 * 0.073, 1e-3));
-	CHECK(near(n.poll_s.least, 0.073) && near(n.poll_s.most, 4 - n.told_s - 4 * 0.073));
-	CHECK(n.fails.empty() && n.costs.empty());
-	// what is lost of the datagrams bounds it not: an ask and its answer tell of no node whether it is there
-	c.loss = 0.02;
-	c.load_s = 200;
-	CHECK(near(numbers(c, chosen).timeout_s.least, n.timeout_s.least) && near(failure_timeout_ms(c, 4000, 1000, 250), 4000));
-	// a shard that loads in no time: the most is no less than the least in whole ms, which costs nothing where the least is
-	// above the timeout chosen; and a timeout past that is said against what a replacement takes, 0.149 s
-	c = study();
-	c.load_s = 0.1;
-	n = numbers(c, chosen);
-	CHECK(n.timeout_s.most >= n.timeout_s.least && near(n.timeout_s.most, std::ceil(n.timeout_s.least * 1e3) / 1e3));
-	Chosen least = chosen;
-	least.timeout_s = failure_timeout_ms(c, 0, 1000, 250) / 1e3;
-	CHECK(least.timeout_s > n.timeout_s.least && numbers(c, least).costs.empty() && numbers(c, least).fails.empty());
-	least.timeout_s += 0.001;
-	CHECK(numbers(c, least).costs.size() == 1 && numbers(c, least).costs[0].why.find("more than the 149 ms a node's replacement takes") != std::string::npos);
-	// 1600 nodes: the oldest word is 2.388 s old, and the least 3.680 s
-	c = study();
-	c.N = 1600;
-	n = numbers(c, chosen);
-	CHECK(near(n.told_s, 2.388, 1e-3) && near(n.timeout_s.least, 3.680, 1e-3) && n.fails.empty());
-	// the verdict: a timeout below the least, and above the most; a poll period shorter than an answer takes. A timeout
-	// of 3 s leaves no poll period of 1 s within it either
+	Conditions conditions = study_conditions();
+	Numbers result = numbers(conditions, chosen);
+	// an answer takes a round trip and a tick; a replacement one way, a tick and the load
+	CHECK(is_near(result.retry_interval_s, 0.073) && is_near(result.timeout_s.max, 5.349));
+	// The oldest news of a live node is 1.919 s old, and the margin is a refresh interval and four retry
+	// intervals.
+	CHECK(is_near(result.gossip_spread_s, 1.919, 1e-3) &&
+		is_near(result.timeout_s.min, 1.919 + 1 + 4 * 0.073, 1e-3));
+	CHECK(is_near(result.refresh_interval_s.min, 0.073) &&
+		is_near(result.refresh_interval_s.max, 4 - result.gossip_spread_s - 4 * 0.073));
+	CHECK(result.fails.empty() && result.costs.empty());
+	// The least does not depend on the loss, nor on the load.
+	conditions.loss = 0.02;
+	conditions.load_s = 200;
+	CHECK(is_near(numbers(conditions, chosen).timeout_s.min, result.timeout_s.min) &&
+		is_near(failure_timeout_ms(conditions, 4000, 1000, 250), 4000));
+	// If a shard loads in no time, the most is the least in whole ms, so a timeout set to the least costs nothing.
+	// A timeout of one ms more costs, and the message gives what a replacement takes: 149 ms.
+	conditions = study_conditions();
+	conditions.load_s = 0.1;
+	result = numbers(conditions, chosen);
+	CHECK(result.timeout_s.max >= result.timeout_s.min &&
+		is_near(result.timeout_s.max, std::ceil(result.timeout_s.min * 1e3) / 1e3));
+	Chosen least_timeout = chosen;
+	least_timeout.timeout_s = failure_timeout_ms(conditions, 0, 1000, 250) / 1e3;
+	CHECK(least_timeout.timeout_s > result.timeout_s.min && numbers(conditions, least_timeout).costs.empty() &&
+		numbers(conditions, least_timeout).fails.empty());
+	least_timeout.timeout_s += 0.001;
+	CHECK(numbers(conditions, least_timeout).costs.size() == 1 &&
+		numbers(conditions, least_timeout)
+				.costs[0]
+				.why.find("more than the 149 ms a node's replacement takes") != std::string::npos);
+	// 1600 nodes: gossip takes longer, and the least is higher
+	conditions = study_conditions();
+	conditions.N = 1600;
+	result = numbers(conditions, chosen);
+	CHECK(is_near(result.gossip_spread_s, 2.388, 1e-3) && is_near(result.timeout_s.min, 3.680, 1e-3) &&
+		result.fails.empty());
+	// The verdict. A timeout of 3 s is below the least, and leaves no room for a refresh interval of 1 s either.
+	// One of 6 s only costs. A refresh interval shorter than an answer takes fails.
 	Chosen other = chosen;
 	other.timeout_s = 3;
-	n = numbers(c, other);
-	CHECK(out(n.fails, "failure_timeout_ms") && out(n.fails, "poll_ms") && n.fails.size() == 2);
+	result = numbers(conditions, other);
+	CHECK(is_listed(result.fails, "failure_timeout_ms") && is_listed(result.fails, "refresh_interval_ms") &&
+		result.fails.size() == 2);
 	other.timeout_s = 6;
-	CHECK(out(numbers(c, other).costs, "failure_timeout_ms") && numbers(c, other).fails.empty());
+	CHECK(is_listed(numbers(conditions, other).costs, "failure_timeout_ms") &&
+		numbers(conditions, other).fails.empty());
 	other = chosen;
-	other.poll_s = 0.05;
-	CHECK(out(numbers(c, other).fails, "poll_ms"));
-	// ... and one longer than leaves the oldest word within the timeout (4 - 2.388 - 4 A: 1.320 s)
-	CHECK(near(numbers(c, chosen).poll_s.most, 1.320, 1e-3));
-	other.poll_s = 1.33;
-	CHECK(out(numbers(c, other).fails, "poll_ms"));
-	other.poll_s = 1.31;
-	CHECK(!out(numbers(c, other).costs, "poll_ms") && !out(numbers(c, other).fails, "poll_ms"));
+	other.refresh_interval_s = 0.05;
+	CHECK(is_listed(numbers(conditions, other).fails, "refresh_interval_ms"));
+	// The most with 1600 nodes is 4 s - 2.388 s - four retry intervals = 1.320 s.
+	CHECK(is_near(numbers(conditions, chosen).refresh_interval_s.max, 1.320, 1e-3));
+	other.refresh_interval_s = 1.33;
+	CHECK(is_listed(numbers(conditions, other).fails, "refresh_interval_ms"));
+	other.refresh_interval_s = 1.31;
+	CHECK(!is_listed(numbers(conditions, other).costs, "refresh_interval_ms") &&
+		!is_listed(numbers(conditions, other).fails, "refresh_interval_ms"));
 }
 
-// 320 nodes are told what one says in 5.251 + 1.752 rounds, each a meeting period and a trip, 1600 in 6.716 + 1.998. A
-// node alive is taken as gone once the oldest word of it is a timeout old: the least of it is that word's age and a half
-// again, or and 1.292 s, a poll period and four answers' times, for which a node may hear nothing and judge on
-TEST(numbers_told)
+// Gossip reaches 320 nodes in 5.251 + 1.752 rounds and 1600 in 6.716 + 1.998. A round is a gossip interval and one way,
+// 0.274 s. The least timeout is that time and a margin: half of it, or a refresh interval and four retry
+// intervals, 1.292 s, if that is longer.
+TEST(numbers_leave_a_margin_above_the_age_of_the_oldest_news)
 {
-	Conditions c = study();
-	Numbers n = numbers(c, chosen);
-	CHECK(near(n.told_s, 7.003 * 0.274, 1e-3) && near(told_s(1600, 0.25, 0.024), 8.714 * 0.274, 1e-3));
-	CHECK(near(n.outage_s, 4 - n.told_s) && near(n.timeout_s.least, n.told_s + 1.292) && n.fails.empty());
-	c.N = 1600;
-	n = numbers(c, chosen);
-	CHECK(near(n.timeout_s.least, n.told_s + 1.292) && n.fails.empty());
-	// meetings half as often: 1600 nodes take a timeout of 6.85 s, by the half again (and no poll period fits the 4 s)
+	Conditions conditions = study_conditions();
+	Numbers result = numbers(conditions, chosen);
+	CHECK(is_near(result.gossip_spread_s, 7.003 * 0.274, 1e-3) &&
+		is_near(gossip_spread_s(1600, 0.25, 0.024), 8.714 * 0.274, 1e-3));
+	CHECK(is_near(result.outage_s, 4 - result.gossip_spread_s) &&
+		is_near(result.timeout_s.min, result.gossip_spread_s + 1.292) && result.fails.empty());
+	conditions.N = 1600;
+	result = numbers(conditions, chosen);
+	CHECK(is_near(result.timeout_s.min, result.gossip_spread_s + 1.292) && result.fails.empty());
+	// Gossip half as often, with 1600 nodes: half the spread is the longer margin, and the least is 6.85 s. No
+	// refresh interval fits a timeout of 4 s then.
 	Chosen other = chosen;
-	other.meet_s = 0.5;
-	n = numbers(c, other);
-	CHECK(n.fails.size() == 2 && out(n.fails, "failure_timeout_ms") && out(n.fails, "poll_ms") && near(failure_timeout_ms(c, 4000, 1000, 500), std::ceil(1.5e3 * n.told_s)));
-	// polls half as often: 4.68 s, by the silence
-	CHECK(near(failure_timeout_ms(c, 4000, 2000, 250), std::ceil(1e3 * (told_s(1600, 0.25, 0.024) + 2.292))));
-	CHECK(failure_timeout_ms(c, 4000, 1000, 250) == 4000 && told_s(1, 0.25, 0) == told_s(3, 0.25, 0));
+	other.gossip_interval_s = 0.5;
+	result = numbers(conditions, other);
+	CHECK(result.fails.size() == 2 && is_listed(result.fails, "failure_timeout_ms") &&
+		is_listed(result.fails, "refresh_interval_ms") &&
+		is_near(failure_timeout_ms(conditions, 4000, 1000, 500), std::ceil(1.5e3 * result.gossip_spread_s)));
+	// Refresh half as often: the refresh interval and the four retry intervals are the longer margin, and the least
+	// is 4.68 s.
+	CHECK(is_near(failure_timeout_ms(conditions, 4000, 2000, 250),
+		std::ceil(1e3 * (gossip_spread_s(1600, 0.25, 0.024) + 2.292))));
+	CHECK(failure_timeout_ms(conditions, 4000, 1000, 250) == 4000 &&
+		gossip_spread_s(1, 0.25, 0) == gossip_spread_s(3, 0.25, 0));
 }
 
-// the pause a shard lost makes: its last word 0.104 s old as it goes (two trips, a gap of 23 words a second, half a unit
-// of 25 ms), found 4 s after that and 0.125; then the load, and the step the fault met through the 20 stages;
-// the weights pulled, as said
-TEST(numbers_pause)
+// The pause that the loss of a shard makes. The last news of its node is 0.104 s old: two ways, a gap at 23 words a
+// second, half an age unit of 25 ms. The loss is noticed a timeout after that news, and acted on half a gossip interval
+// later. Then come the load, and one step through the 20 stages.
+TEST(numbers_add_up_the_pause_after_the_loss_of_a_shard)
 {
-	const Numbers n = numbers(study(), chosen);
-	CHECK(near(n.last_word_s, 0.048 + 1 / 23.0 + 0.0125) && near(n.find_s, 4.125 - n.last_word_s));
-	CHECK(near(n.pause_least_s, n.find_s + 5.3 + 7, 1e-9) && n.pull_s == 53.4);
+	const Numbers result = numbers(study_conditions(), chosen);
+	CHECK(is_near(result.last_news_age_s, 0.048 + 1 / 23.0 + 0.0125) &&
+		is_near(result.find_s, 4.125 - result.last_news_age_s));
+	CHECK(is_near(result.min_pause_s, result.find_s + 5.3 + 7, 1e-9) && result.pull_s == 53.4);
 }
 
-TEST(numbers_parity)
+TEST(numbers_give_the_parity_group_that_costs_least)
 {
-	Conditions c = study();
-	Numbers n = numbers(c, chosen);
-	// the protocol's run (Timing::run), whatever the shards a stage: a piece 0.512 ms on the link, a repair 121 ms,
-	// sqrt(2 x 0.512 / (1e-6 x 121)) = 92.0
-	CHECK(n.run == 91 || n.run == 92);
-	CHECK(near(n.parity_from, 0.512 / (0.001 * 121), 1e-9));
-	c.P = 1;
-	CHECK(numbers(c, chosen).run == n.run);
-	c.loss = 0;
-	CHECK(numbers(c, chosen).run == 254);
+	Conditions conditions = study_conditions();
+	Numbers result = numbers(conditions, chosen);
+	// The protocol's own group size, whatever P is: a piece takes 0.512 ms on the link and a repair 121 ms, and
+	// sqrt(2 x 0.512 / (1e-6 x 121)) = 92.0.
+	CHECK(result.parity_group == 91 || result.parity_group == 92);
+	CHECK(is_near(result.parity_from, 0.512 / (0.001 * 121), 1e-9));
+	conditions.P = 1;
+	CHECK(numbers(conditions, chosen).parity_group == result.parity_group);
+	conditions.loss = 0;
+	CHECK(numbers(conditions, chosen).parity_group == 254);
 }

@@ -22,7 +22,8 @@ LayerCache layer_cache(ggml_context *ctx, const Hparams &hl, int il, int n_cells
 		s.idx_pool = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, hl.idx_dim, n_cells / hl.kpool);
 	}
 	if (hl.is_ple(il))
-		s.ple_hist = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, (hl.ple_conv_k - 1) * hl.ple_ngram, hl.hc * hl.n_embd);
+		s.ple_hist =
+			ggml_new_tensor_2d(ctx, GGML_TYPE_F32, (hl.ple_conv_k - 1) * hl.ple_ngram, hl.hc * hl.n_embd);
 	return s;
 }
 
@@ -30,10 +31,11 @@ void KvCache::init(const Model &m, ggml_backend_t be, int n_ctx_)
 {
 	static std::atomic<uint64_t> next{ 1 };
 	id = next++;
-	const Hparams &hp = m.shard.shard_hparams;	// this node's share of the heads
+	const Hparams &hp = m.shard.shard_hparams;  // this node's share of the heads
 	n_ctx = kv_cache_cells(n_ctx_);
 	const ShardKey of = m.shard.key();
-	ggml_init_params ip = { ggml_tensor_overhead() * (LayerCache::tensors_most * (of.last - of.first + 1) + 1), nullptr, true };
+	ggml_init_params ip = { ggml_tensor_overhead() * (LayerCache::tensors_most * (of.last - of.first + 1) + 1),
+		nullptr, true };
 	ctx = ggml_init(ip);
 	conv.assign(hp.n_layer, nullptr);
 	ssm.assign(hp.n_layer, nullptr);
@@ -52,7 +54,7 @@ void KvCache::init(const Model &m, ggml_backend_t be, int n_ctx_)
 		if (ls.ple_hist)
 			ple_hist = ls.ple_hist;
 	}
-	if (!be) {	// no data (KvCache::init's note)
+	if (!be) {  // no data (KvCache::init's note)
 		for (ggml_tensor *t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t))
 			t->buffer = no_data_buffer();
 		return;
@@ -79,4 +81,4 @@ void KvCache::clear()
 	n_past = 0;
 }
 
-}	// namespace model
+}  // namespace model

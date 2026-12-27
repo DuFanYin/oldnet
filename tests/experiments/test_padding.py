@@ -37,7 +37,7 @@ class Cpus(unittest.TestCase):
 
 
 class Options(unittest.TestCase):
-    ARGS = ["--emulate", "duo256m", "--stages", "14", "--P", "16", "--nodes", "240"]
+    ARGS = ["--emulate", "duo256m", "--stages", "14", "--shards-per-stage", "16", "--nodes", "240"]
 
     def test_past_padding_options(self):
         """--pad-sleep (the padding slept, now the only one) is taken and does nothing; --pad-spin (retired) only
@@ -76,9 +76,9 @@ class Options(unittest.TestCase):
         self.assertEqual((a.storage_mbs, a.storage_ms), (20, 0.5))
         a = cli.options(self.ARGS + ["--storage-mbs", "200", "--storage-ms", "0"], checking=False)
         self.assertEqual((a.storage_mbs, a.storage_ms), (200, 0))
-        a = cli.options(["--stages", "2", "--P", "2"], checking=False)
+        a = cli.options(["--stages", "2", "--shards-per-stage", "2"], checking=False)
         self.assertEqual((a.storage_mbs, a.storage_ms), (0, 0))
-        a = cli.options(["--stages", "2", "--P", "2", "--storage-mbs", "200"], checking=False)
+        a = cli.options(["--stages", "2", "--shards-per-stage", "2", "--storage-mbs", "200"], checking=False)
         self.assertEqual((a.storage_mbs, a.storage_ms), (200, 0))
 
 
@@ -114,7 +114,7 @@ class DeviceSpec(unittest.TestCase):
         layout with no profile, or a device whose core is not charged: none"""
         profile = (cli.ROOT / "simulator/profiles/qwen4-20x16.txt").read_text()
         n = next(line.split()[1] for line in profile.splitlines() if line.startswith("work_message "))
-        layout = ["--emulate", "duo256m", "--stages", "20", "--P", "16", "--replication", "2"]
+        layout = ["--emulate", "duo256m", "--stages", "20", "--shards-per-stage", "16", "--replication", "2"]
         self.assertEqual(cli.options(layout, checking=False).device["core"], f"core 23926 10536 3200 {n}")
         self.assertEqual(cli.options(self.ARGS, checking=False).device["core"], "core 23926 10536 3200 0")
         self.assertNotIn("core", cli.options([*layout, "--no-core"], checking=False).device)
@@ -168,8 +168,9 @@ class DeviceSpec(unittest.TestCase):
         self.assertIn("link_up_mbit 10", self.plan(["--up-mbit", "10"]))
         self.assertFalse([x for x in lines if x.startswith("set link_") or x.startswith("datagram_max")])
         # emulated, tc netem gives the links their rates and delay; on the host they have none: no delay, and the
-        # link up's rate only the protocol's own pace (protocol/node/talk.cpp, Node::drain), as everywhere
-        on_host = cli.options(["--stages", "2", "--P", "2"], checking=False)
+        # link up's rate only the protocol's own pace (protocol/node/messages.cpp, Node::send_ready_pieces), as
+        # everywhere
+        on_host = cli.options(["--stages", "2", "--shards-per-stage", "2"], checking=False)
         with tempfile.TemporaryDirectory() as d:
             host_lines = cli.plan_lines(on_host, Path(d))
             self.assertIn("link_delay_ms 0", host_lines)
@@ -187,7 +188,7 @@ class DeviceSpec(unittest.TestCase):
         with self.assertRaises(SystemExit):
             cli.options(self.ARGS + ["--dilation", "0.5"], checking=False)
         with self.assertRaises(SystemExit):
-            cli.options(["--stages", "2", "--P", "2", "--dilation", "2"], checking=False)
+            cli.options(["--stages", "2", "--shards-per-stage", "2", "--dilation", "2"], checking=False)
 
     def test_no_bandwidth_groups(self):
         """the emulator caps no padded node's memory (the padding charges the device's): experiments.run brings it

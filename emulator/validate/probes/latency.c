@@ -24,7 +24,7 @@
 #include <unistd.h>
 
 #define MAX_NODES 4096
-#define MAGIC 0x4f4c444eu		// "OLDN"
+#define MAGIC 0x4f4c444eu  // "OLDN"
 
 struct msg {
 	uint32_t magic, src;
@@ -59,8 +59,8 @@ static void read_hosts(const char *path, int port)
 struct stats {
 	uint64_t recv, bad;
 	struct hist kernel, app;
-	uint64_t every, next, n;		// --series-ms (ns; 0: none), the next mark, what came since the last
-	int64_t k_sum, k_max, w_sum, w_max;	// of those: kernel, and app - kernel (the wait for the CPU), ns
+	uint64_t every, next, n;             // --series-ms (ns; 0: none), the next mark, what came since the last
+	int64_t k_sum, k_max, w_sum, w_max;  // of those: kernel, and app - kernel (the wait for the CPU), ns
 };
 
 // the series' lines for the marks that are past
@@ -68,8 +68,8 @@ static void series(struct stats *st, uint64_t now)
 {
 	while (st->every && now >= st->next) {
 		printf("%llu %llu %.1f %.1f %.1f %.1f\n", (unsigned long long)st->next, (unsigned long long)st->n,
-		       st->n ? st->k_sum / 1e3 / st->n : 0.0, st->n ? st->k_max / 1e3 : 0.0,
-		       st->n ? st->w_sum / 1e3 / st->n : 0.0, st->n ? st->w_max / 1e3 : 0.0);
+			st->n ? st->k_sum / 1e3 / st->n : 0.0, st->n ? st->k_max / 1e3 : 0.0,
+			st->n ? st->w_sum / 1e3 / st->n : 0.0, st->n ? st->w_max / 1e3 : 0.0);
 		st->n = 0;
 		st->k_sum = st->w_sum = 0;
 		st->k_max = st->w_max = INT64_MIN;
@@ -82,7 +82,9 @@ static void drain(int fd, struct stats *st, char *buf, size_t size)
 	for (;;) {
 		char ctl[256];
 		struct iovec iov = { buf, size };
-		struct msghdr mh = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = ctl, .msg_controllen = sizeof(ctl) };
+		struct msghdr mh = {
+			.msg_iov = &iov, .msg_iovlen = 1, .msg_control = ctl, .msg_controllen = sizeof(ctl)
+		};
 		ssize_t r = recvmsg(fd, &mh, MSG_DONTWAIT);
 		uint64_t mono = mono_ns();
 
@@ -135,7 +137,8 @@ static void serve_until(int fd, uint64_t t, struct stats *st, char *buf, size_t 
 		if (now >= t)
 			return;
 		uint64_t till = st->every && st->next < t ? st->next : t;
-		struct timespec to = { .tv_sec = (till - now) / 1000000000ull, .tv_nsec = (till - now) % 1000000000ull };
+		struct timespec to = { .tv_sec = (till - now) / 1000000000ull,
+			.tv_nsec = (till - now) % 1000000000ull };
 		if (ppoll(&p, 1, &to, NULL) > 0)
 			drain(fd, st, buf, size);
 	}
@@ -143,12 +146,11 @@ static void serve_until(int fd, uint64_t t, struct stats *st, char *buf, size_t 
 
 int main(int argc, char **argv)
 {
-	static const struct option opts[] = {
-		{ "hosts", required_argument, 0, 'h' }, { "self", required_argument, 0, 'i' },
-		{ "size", required_argument, 0, 'z' }, { "period-us", required_argument, 0, 'p' },
-		{ "port", required_argument, 0, 'P' }, { "linger-us", required_argument, 0, 'l' },
-		{ "series-ms", required_argument, 0, 's' }, TIMING_OPTS, { 0 }
-	};
+	static const struct option opts[] = { { "hosts", required_argument, 0, 'h' },
+		{ "self", required_argument, 0, 'i' }, { "size", required_argument, 0, 'z' },
+		{ "period-us", required_argument, 0, 'p' }, { "port", required_argument, 0, 'P' },
+		{ "linger-us", required_argument, 0, 'l' }, { "series-ms", required_argument, 0, 's' }, TIMING_OPTS,
+		{ 0 } };
 	struct timing t = { .dur = 10000000000ull };
 	const char *hosts = NULL;
 	long self = -1, size = 4096, period_us = 10000, port = 9000, linger_us = 300000, series_ms = 0;
@@ -158,21 +160,36 @@ int main(int argc, char **argv)
 		if (timing_opt(&t, c, optarg))
 			continue;
 		switch (c) {
-		case 'h': hosts = optarg; break;
-		case 'i': self = strtol(optarg, NULL, 10); break;
-		case 'z': size = strtol(optarg, NULL, 10); break;
-		case 'p': period_us = strtol(optarg, NULL, 10); break;
-		case 'P': port = strtol(optarg, NULL, 10); break;
-		case 'l': linger_us = strtol(optarg, NULL, 10); break;
-		case 's': series_ms = strtol(optarg, NULL, 10); break;
+		case 'h':
+			hosts = optarg;
+			break;
+		case 'i':
+			self = strtol(optarg, NULL, 10);
+			break;
+		case 'z':
+			size = strtol(optarg, NULL, 10);
+			break;
+		case 'p':
+			period_us = strtol(optarg, NULL, 10);
+			break;
+		case 'P':
+			port = strtol(optarg, NULL, 10);
+			break;
+		case 'l':
+			linger_us = strtol(optarg, NULL, 10);
+			break;
+		case 's':
+			series_ms = strtol(optarg, NULL, 10);
+			break;
 		default:
-			fprintf(stderr, "usage: latency --hosts FILE --self ID [--size B] [--period-us N] [--port N] "
+			fprintf(stderr,
+				"usage: latency --hosts FILE --self ID [--size B] [--period-us N] [--port N] "
 				"[--start NS] [--dur S] [--linger-us N] [--series-ms N]\n");
 			return 2;
 		}
 	}
 	if (!hosts || self < 0 || size < (long)sizeof(struct msg) || size > 65000 || period_us < 1 || linger_us < 0 ||
-	    series_ms < 0) {
+		series_ms < 0) {
 		fprintf(stderr, "latency: need --hosts and --self; --size from %zu to 65000\n", sizeof(struct msg));
 		return 2;
 	}
@@ -186,8 +203,8 @@ int main(int argc, char **argv)
 	if (fd < 0)
 		die("socket");
 	if (setsockopt(fd, SOL_SOCKET, SO_RCVBUFFORCE, &rbuf, sizeof(rbuf)) ||
-	    setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &sbuf, sizeof(sbuf)) ||
-	    setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &on, sizeof(on)))
+		setsockopt(fd, SOL_SOCKET, SO_SNDBUFFORCE, &sbuf, sizeof(sbuf)) ||
+		setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &on, sizeof(on)))
 		die("setsockopt");
 	if (bind(fd, (struct sockaddr *)&addr[self], sizeof(addr[self])))
 		die("bind");
@@ -232,8 +249,8 @@ int main(int argc, char **argv)
 
 	printf("{\"self\": %ld, \"nodes\": %d, \"size\": %ld, \"period_us\": %ld, \"sent\": %llu, "
 	       "\"send_err\": %llu, \"recv\": %llu, \"bad\": %llu, \"late_us\": %ld, ",
-	       self, n_nodes, size, period_us, (unsigned long long)sent, (unsigned long long)send_err,
-	       (unsigned long long)st.recv, (unsigned long long)st.bad, t.late_us);
+		self, n_nodes, size, period_us, (unsigned long long)sent, (unsigned long long)send_err,
+		(unsigned long long)st.recv, (unsigned long long)st.bad, t.late_us);
 	hist_json(stdout, "kernel", &st.kernel);
 	printf(", ");
 	hist_json(stdout, "app", &st.app);

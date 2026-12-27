@@ -12,17 +12,17 @@
 #include <unistd.h>
 #include <vector>
 
-#include "tests/model/harness.h"
 #include "device/clock.h"
-#include "model/run/pad.h"
 #include "ggml-cpu.h"
 #include "model/costs/layer_costs.h"
 #include "model/run/graph_cache.h"
+#include "model/run/pad.h"
 #include "model/run/runner.h"
 #include "model/step/graph.h"
 #include "model/step/inputs.h"
 #include "model/step/stage_plan.h"
 #include "model/tables.h"
+#include "tests/model/harness.h"
 
 using namespace model;
 
@@ -48,10 +48,22 @@ TEST(ple_rows)
 	const Hparams hp = ple_hparams();
 	const std::vector<int32_t> toks = { 4, 5, 2, 9 };
 	const std::vector<int32_t> want = {
-		6, 11, 29, 37,	// 4 (2, 2): 12 ^ 10 = 6; 6 ^ 18 = 20
-		6, 12, 29, 39,	// 5, 4 (2): 15 ^ 20 = 27; 27 ^ 18 = 9
-		3, 11, 24, 37,	// 2, 5, 4: 6 ^ 25 = 31; 31 ^ 36 = 59
-		3, 12, 23, 33,	// 9 (2, 2), cut at the 2 before it: 27 ^ 10 = 17; 17 ^ 18 = 3
+		6,
+		11,
+		29,
+		37,  // 4 (2, 2): 12 ^ 10 = 6; 6 ^ 18 = 20
+		6,
+		12,
+		29,
+		39,  // 5, 4 (2): 15 ^ 20 = 27; 27 ^ 18 = 9
+		3,
+		11,
+		24,
+		37,  // 2, 5, 4: 6 ^ 25 = 31; 31 ^ 36 = 59
+		3,
+		12,
+		23,
+		33,  // 9 (2, 2), cut at the 2 before it: 27 ^ 10 = 17; 17 ^ 18 = 3
 	};
 	std::vector<int32_t> rows;
 	ple_rows(hp, toks, 4, rows);
@@ -85,8 +97,8 @@ TEST(step_rows)
 	CHECK(r.ids[tab_embd].empty() && r.ids[tab_ple] == ple);
 }
 
-// A step's rows' bytes as given to a node that does not hold the tables (step_rows_bytes, of T alone): those of the rows
-// step_rows reads, of each table there, whatever the tokens
+// A step's rows' bytes as given to a node that does not hold the tables (step_rows_bytes, of T alone): those of the
+// rows step_rows reads, of each table there, whatever the tokens
 TEST(step_rows_bytes)
 {
 	const Hparams hp = ple_hparams();
@@ -95,12 +107,12 @@ TEST(step_rows_bytes)
 	tables[tab_embd].row_bytes = 2176;
 	tables[tab_ple].row_bytes = 72;
 	for (const auto &[embd, ple] : { std::pair{ true, true }, std::pair{ true, false }, std::pair{ false, true } })
-		for (int T = 1; T <= 3; T++) {
+		for (int token_count = 1; token_count <= 3; token_count++) {
 			tables[tab_embd].there = embd;
 			tables[tab_ple].there = ple;
 			StepRows r;
-			step_rows(hp, tables, toks, T, r);
+			step_rows(hp, tables, toks, token_count, r);
 			const size_t bytes = r.ids[tab_embd].size() * 2176 + r.ids[tab_ple].size() * 72;
-			CHECK(step_rows_bytes(hp, tables, T) == bytes && bytes > 0);
+			CHECK(step_rows_bytes(hp, tables, token_count) == bytes && bytes > 0);
 		}
 }

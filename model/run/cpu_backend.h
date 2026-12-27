@@ -34,4 +34,4 @@ struct CpuBackend {
 	CpuBackend &operator=(const CpuBackend &) = delete;
 };
 
-}	// namespace model
+}  // namespace model

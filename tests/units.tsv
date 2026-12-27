@@ -11,7 +11,8 @@ unit	base/settings	value	-	names:01	-	-
 unit	base/request_steps	value	-	names:01	-	-
 unit	base/reduce	value	-	names:01	-	-
 unit	base/bytes	value	-	names:01	-	-
-unit	base/graph	rule	-	values:what-a-step-takes-and-gives values:who-may-have	base/layout	-
+unit	base/number	value	-	-	-	-
+unit	base/graph	rule	-	values:step-inputs-outputs values:who-may-have	base/layout	-
 unit	base/formats	value	-	values:bytes	-	-
 unit	base/cached	mechanism	-	inputs:bounded-work	-	-
 unit	base/env	value	-	-	base/layout base/settings base/graph	-
@@ -21,59 +22,61 @@ unit	io/compute	interface	-	outputs:compute	-	-
 unit	io/storage	interface	-	outputs:storage	-	-
 unit	io/request_marks	interface	-	outputs:storage	-	-
 # ---- transport/
-unit	transport/datagram	value	-	talk:wire-format	-	-
-unit	transport/pieces	value	-	talk:piece-assembly talk:parity	-	-
+unit	transport/datagram	value	-	message:wire-format	-	-
+unit	transport/pieces	value	-	message:piece-assembly message:parity	-	-
 unit	transport/uplink	state	-	resource:uplink state:kept-for-others:pieces-queued	-	-
-# ---- evidence/: what a node has heard of the others
-unit	evidence/choice	rule	-	values:counterpart	-	-
-unit	evidence/evidence	state	-	state:incarnation evidence:1 evidence:5 evidence:6 talk:stamp-echo state:heard-of-each	evidence/choice	-
-unit	evidence/hearsay	state	-	state:last-known-alive evidence:4 definition:gone talk:last-known-alive	-	-
-unit	evidence/placement	kept	-	values:candidates values:counterpart	base/graph	-
-unit	evidence/roster	state	-	state:roster evidence:2 evidence:3 talk:roster	-	evidence/placement
-unit	evidence/vacancies	state+rule	-	decision:leave wait:8 wait:9 moves:3 serving:6 state:since:placed	evidence/roster evidence/hearsay evidence/evidence evidence/placement	-
-unit	evidence/peers	part	-	wait:7 evidence:3 talk:ask-word	evidence/evidence evidence/hearsay evidence/placement evidence/roster evidence/choice evidence/vacancies	evidence/evidence evidence/hearsay evidence/placement evidence/roster
+# ---- membership/: what a node has heard of the others
+unit	membership/candidate_choice	rule	-	values:counterpart	-	-
+unit	membership/peer_records	state	-	state:incarnation membership:1 membership:5 membership:6 message:stamp-echo state:peer-records	-	-
+unit	membership/liveness	state	-	state:liveness membership:4 definition:failed message:age-column	-	-
+unit	membership/placement	kept	-	values:candidates values:counterpart	base/graph	-
+unit	membership/roster	state	-	state:roster membership:2 membership:3 message:roster	-	membership/placement
+unit	membership/membership	part	-	wait:7 membership:3 message:wants-answer	membership/peer_records membership/liveness membership/placement membership/roster	membership/peer_records membership/liveness membership/placement membership/roster
+unit	membership/vacant_shards	state+rule	-	decision:move wait:8 wait:9 moves:3 serving:6 state:since:vacancy-match	membership/roster membership/liveness membership/peer_records membership/placement membership/membership	-
 # ---- serving/: where a node serves and what it keeps
-unit	serving/residence	state	-	state:shard state:weights-loaded state:storage-weights-and-tables wait:5:lacks	-	-
+unit	serving/hosted_shard	state	-	state:shard state:weights-loaded state:storage-weights-and-tables wait:5:missing	-	-
 unit	serving/log	state	-	state:log values:4 values:5	-	-
-unit	serving/headers	state	-	state:headers state:latest-number talk:greatest-number decision:which-request decision:drop-header decision:drop-log wait:10 wait:6:lacks state:since:none-complete	serving/log	serving/log
-unit	serving/told	state	-	talk:requests talk:requests-rule	serving/headers	-
-unit	serving/values	state	Values ValueBytes	memory:request-values	-	-
-unit	serving/run	state	-	state:kv-cache wait:1 serving:2 serving:3 decision:drop-kv-cache wait:2:lacks	serving/residence serving/log serving/headers	serving/log serving/headers serving/values
-unit	serving/needs	rule+kept	-	wait:3:lacks wait:4:lacks serving:2	serving/run serving/values serving/residence serving/headers	-
-unit	serving/jobs	state	Job	wait:6:jobs resource:cores state:kept-for-others:jobs	serving/run serving/headers serving/residence	-
+unit	serving/request_headers	state	-	state:request-headers state:latest-number message:next-request-number decision:choose-request decision:drop-header decision:drop-log wait:10 wait:6:missing state:since:incomplete	serving/log	serving/log
+unit	serving/request_reporter	state	-	message:request-reports message:request-reports-rule	serving/request_headers	-
+unit	serving/run_values	state	RunValues BytesPerToken	memory:run-values	-	-
+unit	serving/lane	state	-	state:kv-cache wait:1 serving:2 serving:3 decision:drop-kv-cache wait:2:missing	serving/hosted_shard serving/log serving/request_headers	serving/log serving/request_headers serving/run_values
+unit	serving/run_inputs	rule+kept	-	wait:3:missing wait:4:missing serving:2	serving/lane serving/run_values serving/hosted_shard serving/request_headers	-
+unit	serving/on_demand_values	state	OnDemandJob	wait:6:on-demand resource:cores state:kept-for-others:on-demand	serving/run_values serving/lane serving/request_headers serving/hosted_shard	-
 # ---- exchange/: what a node lacks and takes of others, and what others ask of it. What it writes in serving/ is three
 # things, each through one function there: a value come whole, put where its name says (asking); a value to be made
 # when asked for, noted as a job (asking, giving); and a value in the storage to be read for who asks, which the log
 # or the header that holds it notes as being read (giving). Each goes into its row's writes once it is there
-unit	exchange/slots	state	-	state:asking:slots	-	-
-unit	exchange/fetch	state	-	wait:2 wait:3 wait:4 wait:5 wait:6 resource:downlink state:asking state:asking:parity	-	exchange/slots
-unit	exchange/reads	state	-	state:kept-for-others:read resource:storage	-	-
-unit	exchange/holders	rule+kept	Far	values:holds values:makes serving:4	exchange/fetch exchange/slots evidence/evidence(answering_entry,ask_due,fresh,heard_of,life_heard,quiet,said,seen,self,to_ask) evidence/placement(at,begun,counterpart,from,is_gone,list,listed_at,listed_before,listed_on,next,nodes_on,place,spread) evidence/choice(add,node,take) serving/residence(shard)	-
-unit	exchange/wants	rule+kept	-	values:three-asks serving:4 moves:2 resource:downlink-order	exchange/fetch serving/needs(held,held_other,holds_up,lacks_part,log_need,name,needs,needs_by,of,operator==,over,parts,reduce,request,round,size,slices,step,sum) serving/headers(holds,lacks_from,tokens) serving/log(holder) serving/residence(lacked,pulled,pulls_its_shard,stored_changes,to_come) serving/run(env,fill,holds,logs,request) serving/jobs(all,changes,from,made_of,makes,making) evidence/evidence(to_ask) evidence/placement(changes)	exchange/fetch
-unit	exchange/whom	rule	-	principle:2 taking:whom	exchange/holders exchange/hooks exchange/fetch exchange/slots	-
-unit	exchange/holdings	part	-	principle:1	exchange/reads serving/run(head,record,request,run,slice_held,values) serving/headers(holds,losses,value) serving/log(holder,losses) serving/residence(holds,loaded,shard,stored_changes) serving/values(share) serving/jobs(makes,way) evidence/placement(changes)	exchange/reads serving/jobs(asked) serving/log(read) serving/headers(read)
-unit	exchange/give	state	-	state:kept-for-others:asks resource:uplink-order	exchange/holdings serving/values(rows_for_others)	transport/uplink()
-unit	exchange/hooks	interface	-	optimizations:hooks	exchange/fetch exchange/give exchange/holdings	-
-unit	exchange/asking	part	-	talk:ask talk:piece taking:whose-turn taking:how-often taking:large-values talk:as-before	exchange/fetch exchange/holders exchange/hooks exchange/wants exchange/whom exchange/slots exchange/holdings serving/run(held,request,run) serving/headers(holds,lacks) serving/residence(pulled,unit) serving/jobs() evidence/evidence(answering_entry,ask_due,link,quiet) evidence/placement(is_gone) evidence/hearsay(gone,hears)	exchange/fetch exchange/wants exchange/holders exchange/slots serving/run(put) serving/headers(put) serving/residence(put)
-unit	exchange/giving	part	-	talk:answer taking:giver talk:as-before-answer	exchange/give exchange/holdings evidence/evidence(link)	exchange/give exchange/holdings transport/uplink(ahead,asked,give,let_go,reads_next,waiting)
-unit	optimize/kept_asks	right-of-the-line	-	state:optimizations:kept-asks talk:kept talk:held-only talk:lost	exchange/asking(asks,holders) exchange/fetch(all,began,coming,find,holds_up,is_passed,lacked_since,lazy,left,len,name,of,off,own,own_silent,parts_come,peer,placed,taken,to) exchange/holders(behind,can_ask,holds,near,said,stands_in,turn) exchange/holdings(will_have) exchange/give(find,from,held_most,len,name,of,off,runs) evidence/evidence(answering_entry,echo,fresh_record,life_heard,link,quiet,said,self) evidence/choice(add,kind,node,take) serving/run(cache,head,kv,request,res,run,stopped_at) serving/headers(lacks_from,steps) serving/residence(shard)	exchange/give(clear,forget,keep,let_go,look)
+unit	exchange/provider_slots	state	-	state:fetch:slots	-	-
+unit	exchange/fetch_table	state	-	wait:2 wait:3 wait:4 wait:5 wait:6 resource:downlink state:fetch state:fetch:parity	-	exchange/provider_slots
+unit	exchange/reads_for_peers	state	-	state:kept-for-others:read resource:storage	-	-
+unit	exchange/peer_log_progress	kept	-	serving:4	-	-
+unit	exchange/holders	rule+kept	-	values:holder values:producer	exchange/peer_log_progress exchange/fetch_table exchange/provider_slots membership/peer_records(can_be_asked,find_fresh_and_responsive,has_heard_from,is_ask_due,is_fresh,is_unresponsive,lane,last_incarnation,node_record,records_by_node) membership/placement(advance_cursor,candidate_key,candidate_nodes,count_listed_before,counterpart,has_wrapped,is_failed,is_listed_on,is_started,position_in_listed_nodes,listed_nodes,start_key_for) membership/candidate_choice(add,choose,node) serving/hosted_shard(current_shard,object,pull_progress)	exchange/peer_log_progress
+unit	exchange/missing_values	rule+kept	-	values:priority serving:4 moves:2 resource:downlink-order	exchange/fetch_table serving/run_inputs(allreduce,blocked_since,list_run_inputs,has_request,is_all,is_done,is_held,is_partial_sum_missing,kind,make_allreduce_state,make_run_inputs_key,name,operator==,partial_sums,positions,size,slice_position,slices,step,sum,sum_position,update_allreduce_state) serving/request_headers(consecutive_token_count,first_missing_token_step,is_behind,is_in_storage) serving/hosted_shard(current_shard,is_pulling_own_shard,pull_progress,ranges_to_fetch,remaining_count,storage_version) serving/lane(env,has_locally,log_values_to_fetch,request) serving/on_demand_values(all,can_produce,inputs_of,is_reading,last_asker,version) membership/peer_records(can_be_asked) membership/placement(version)	exchange/fetch_table
+unit	exchange/fetch_target	rule	-	principle:2 fetch:target	exchange/holders exchange/hooks exchange/fetch_table exchange/provider_slots	-
+unit	exchange/local_values	part	-	principle:1	exchange/reads_for_peers serving/lane(find_slice,find_value,loaded_request,record,request,run,values) serving/request_headers(drop_version,find_value,is_in_storage) serving/log(drop_version,find_log_with) serving/hosted_shard(current_shard,loaded_shard,storage_version,stores_object) serving/run_values(share_bytes) serving/on_demand_values(can_produce,source_of) membership/placement(version)	exchange/reads_for_peers serving/on_demand_values(record_ask) serving/log(start_read) serving/request_headers(start_read)
+unit	exchange/kept_ask_table	state	-	state:kept-for-others:asks resource:uplink-order	exchange/local_values	transport/uplink()
+unit	exchange/hooks	interface	-	optimizations:hooks	exchange/fetch_table exchange/kept_ask_table exchange/local_values	-
+unit	exchange/fetcher	part	-	message:ask message:piece fetch:next-candidate fetch:how-often fetch:large-values message:kept-ask-refresh	exchange/fetch_table exchange/holders exchange/hooks exchange/missing_values exchange/fetch_target exchange/provider_slots exchange/local_values serving/lane(request) serving/request_headers() serving/hosted_shard() serving/on_demand_values() membership/peer_records(link_to) membership/placement()	exchange/fetch_table exchange/missing_values exchange/holders exchange/provider_slots serving/lane(store_value) serving/request_headers(store_value) serving/hosted_shard(write_range)
+unit	exchange/provider	part	-	message:answer fetch:provider message:kept-ask-refresh-answer	exchange/kept_ask_table exchange/local_values membership/peer_records(link_to)	exchange/kept_ask_table exchange/local_values transport/uplink(bytes_ahead_of,enqueue_pieces,is_reading_ahead_of_queue,queued_bytes,release_place,reserve_place)
+unit	optimize/kept_asks	right-of-the-line	-	state:optimizations:kept-asks message:is-kept message:only-if-held message:is-lost	exchange/fetcher(find_table,holders) exchange/fetch_table(all,are_partial_sums_expected,asked_node,blocked_since,counterpart,find,find_assembly,is_counterpart_unresponsive,is_first,is_from_holder,is_ask_left_with_producer,is_skipped,is_stored,missing_since,name,can_be_summed_here,is_for_log,priority,window_length,window_offset) exchange/holders(candidates_from_own_offset,find_record_of_request,has_address,holds,is_stand_in,rotation_offset,visit_lagging_producers) exchange/local_values(will_hold) exchange/kept_ask_table(asker,find,length,max_memory_bytes,name,offset,priority,ranges) membership/peer_records(echo,find_fresh_lane_record,find_fresh_and_responsive,is_unresponsive,lane,last_incarnation,link_to,node_record) membership/candidate_choice(add,choose,node,preference) serving/lane(idle_since,kv_cache,last_step,loaded_request,request,run) serving/request_headers(first_missing_token_step,steps) serving/hosted_shard(current_shard)	exchange/kept_ask_table(add,clear,drop_ask,drop_step_asks,take_finished)
 # ---- requester/: another process. It has an evidence and a placement of its own, which it reads and writes
-unit	requester/requester	state+rule	-	state:requester decision:take-number decision:taken-as-received decision:end-request wait:11 wait:12 wait:13 talk:requester	evidence/evidence(ask_due,classified,echo_for,fresh,life,link,next_in_turn,own_echo,quiet,said,seen,self) evidence/placement(list) evidence/choice(node) base/formats	evidence/evidence(asking,heard,repeat_unanswered_asks)
+unit	requester/requester	state+rule	-	state:requester decision:take-number decision:accepted decision:finish-request wait:11 wait:12 wait:13 message:requester	membership/peer_records(clear_foreign_echo,echo_to,find_fresh_and_responsive,incarnation,is_ask_due,is_fresh,is_unresponsive,lane,link_to,next_candidate,node_record,records_by_node) membership/placement(candidate_nodes) membership/candidate_choice(add,choose,node) base/formats	membership/peer_records(due_retries,record_ask,record_datagram)
 # ---- the node, over them all
 unit	node/state	value	-	-	-	-
-unit	node/node	part	RequestValues serving/run:request_values_most serving/run:step_values	inputs:1 decision:storage-failed talk:hand-on resource:datagram talk:group talk:self memory:4 resource:memory	*	*
+unit	node/memory	rule	RunValuesBudget serving/lane:max_run_values serving/lane:step_values_budget	memory:4 resource:memory	membership/membership(max_memory_bytes) membership/placement(max_memory_bytes) exchange/fetcher(max_asked_names,max_memory_bytes) exchange/kept_ask_table(max_count_for_uplink,max_memory_bytes) exchange/local_values(max_read_bytes) exchange/peer_log_progress(max_memory_bytes) exchange/provider_slots(max_memory_bytes) optimize/kept_asks(max_memory_bytes) serving/request_headers(max_memory_bytes) serving/hosted_shard(max_memory_bytes) serving/lane(max_steps_in_memory) serving/on_demand_values(max_memory_bytes) serving/request_reporter(max_memory_bytes) serving/run_values(allreduces,handoff,max_partial_sum,ple_sum,stage_output,sums,table_rows) transport/uplink(max_queue_bytes_per_asker,max_sent_record_bytes)	-
+unit	node/node	part	-	inputs:1 decision:restart-with-empty-storage message:dispatch resource:datagram message:group-id message:node-record	*	*
 #
 # ---- today's classes the target has no place for: owed whole until gone
 #
 # ---- what a decision does that nothing takes back, and the one place it is in
-only	decision:leave	write:Residence::shard_	Residence::moves_to
-only	decision:leave	call:Residence::moves_to	Node::leave Node::start
-only	decision:which-request	write:Lane::request_	Lane::tell
+only	decision:move	write:HostedShard::current_shard_	HostedShard::move_to_shard
+only	decision:move	call:HostedShard::move_to_shard	Node::move_to_shard Node::start
+only	decision:choose-request	write:Lane::request_id_	Lane::switch_request
 only	decision:drop-kv-cache	call:ComputeSide::drop_kv_cache	Lane::drop_kv_cache
-only	decision:drop-log	call:Logs::over	Headers::complete Headers::take Headers::found
-only	decision:drop-log	call:Log::drop	Logs::over
-only	decision:drop-header	call:NodeStorage::log_drop	Headers::drop_stored Log::drop
-only	decision:storage-failed	call:NodeStorage::restart_emptied	Node::storage_failed
+only	decision:drop-log	call:Logs::drop_logs_through	RequestHeaders::complete_if_all_written RequestHeaders::switch_to_latest_number RequestHeaders::restore
+only	decision:drop-log	call:Log::drop	Logs::drop_logs_through
+only	decision:drop-header	call:NodeStorage::drop_log	RequestHeaders::drop_header Log::drop
+only	decision:restart-with-empty-storage	call:NodeStorage::wipe_and_restart	Node::restart_with_empty_storage
 #
 wiring	Node::Node
 optimize	on

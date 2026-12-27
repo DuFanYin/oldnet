@@ -24,7 +24,7 @@ struct sched_attr_v1 {
 	uint64_t sched_flags;
 	int32_t sched_nice;
 	uint32_t sched_priority;
-	uint64_t sched_runtime;		// for SCHED_OTHER: the slice, in ns (EEVDF custom slice)
+	uint64_t sched_runtime;  // for SCHED_OTHER: the slice, in ns (EEVDF custom slice)
 	uint64_t sched_deadline;
 	uint64_t sched_period;
 	uint32_t sched_util_min;
@@ -45,12 +45,22 @@ int main(int argc, char **argv)
 
 	while ((opt = getopt(argc, argv, "+n:c:r:s:")) != -1) {
 		switch (opt) {
-		case 'n': ns = optarg; break;
-		case 'c': cg = optarg; break;
-		case 'r': rg = optarg; break;
-		case 's': slice_us = strtol(optarg, NULL, 10); break;
+		case 'n':
+			ns = optarg;
+			break;
+		case 'c':
+			cg = optarg;
+			break;
+		case 'r':
+			rg = optarg;
+			break;
+		case 's':
+			slice_us = strtol(optarg, NULL, 10);
+			break;
 		default:
-			fprintf(stderr, "usage: %s [-n netns] [-c cgroup] [-r resctrl group] [-s slice_us] -- prog [args]\n", argv[0]);
+			fprintf(stderr,
+				"usage: %s [-n netns] [-c cgroup] [-r resctrl group] [-s slice_us] -- prog [args]\n",
+				argv[0]);
 			return 127;
 		}
 	}
@@ -65,7 +75,7 @@ int main(int argc, char **argv)
 
 		snprintf(path, sizeof(path), "%s/cgroup.procs", cg);
 		fd = open(path, O_WRONLY);
-		if (fd < 0 || write(fd, "0\n", 2) != 2)	// "0" moves the writing process
+		if (fd < 0 || write(fd, "0\n", 2) != 2)  // "0" moves the writing process
 			die(path);
 		close(fd);
 		fd = open("/proc/self/oom_score_adj", O_WRONLY);
@@ -89,7 +99,7 @@ int main(int argc, char **argv)
 		char path[4096], pid[32];
 		int fd, n = snprintf(pid, sizeof(pid), "%d\n", (int)getpid());
 
-		snprintf(path, sizeof(path), "%s/tasks", rg);	// resctrl takes a pid, not "0"
+		snprintf(path, sizeof(path), "%s/tasks", rg);  // resctrl takes a pid, not "0"
 		fd = open(path, O_WRONLY);
 		if (fd < 0 || write(fd, pid, n) != n)
 			die(path);

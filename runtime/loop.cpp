@@ -27,7 +27,7 @@ constexpr int max_events = 256;
 // the epoll's data of the loop's own descriptors (gen 0) and of a socket (its gen, never 0)
 uint64_t key(uint32_t gen, int fd) { return (uint64_t)gen << 32 | (uint32_t)fd; }
 
-} // namespace
+}  // namespace
 
 Loop::Loop()
 {
@@ -108,8 +108,8 @@ LoopAwait Loop::wait(const LoopWatch &w)
 			throw std::logic_error(std::format("the loop: a wait for socket {}, not added", fd));
 		return it->second;
 	};
-	// A socket's reader waits for it again and again: its last wait, which nothing but what this wait is for holds any
-	// more (it was woken, and its coroutine resumed), is this one, not one made anew
+	// A socket's reader waits for it again and again: its last wait, which nothing but what this wait is for holds
+	// any more (it was woken, and its coroutine resumed), is this one, not one made anew
 	std::shared_ptr<LoopWait> wt;
 	LoopFd *rd = w.readable >= 0 ? &added(w.readable) : nullptr;
 	if (rd && rd->rd && rd->rd.use_count() == 1 + (w.event && w.event->w == rd->rd)) {
@@ -139,7 +139,7 @@ void Loop::notify(LoopEvent &e)
 
 void Loop::wake(const std::shared_ptr<LoopWait> &w, bool timed_out)
 {
-	if (!w->h || w->woken)	// not waiting (any more), or woken already
+	if (!w->h || w->woken)  // not waiting (any more), or woken already
 		return;
 	w->timed_out = timed_out;
 	ready_now(w);
@@ -158,8 +158,8 @@ void Loop::pass(uint64_t until)
 	uint64_t now = device_ns();
 	timespec ts{ 0, 0 };
 	if (until > now) {
-		const uint64_t h = device::host_span(until - now);	// the device's time, as the kernel waits it
-		ts = { (time_t)(h / 1000000000ULL), (long)(h % 1000000000ULL) };
+		const uint64_t hash = device::host_span(until - now);  // the device's time, as the kernel waits it
+		ts = { (time_t)(hash / 1000000000ULL), (long)(hash % 1000000000ULL) };
 	}
 	int n = epoll_pwait2(ep, evs, max_events, &ts, nullptr);
 	if (n < 0) {
@@ -184,7 +184,7 @@ void Loop::pass(uint64_t until)
 			continue;
 		}
 		auto it = fds.find(fd);
-		if (it == fds.end() || it->second.gen != gen)	// closed since
+		if (it == fds.end() || it->second.gen != gen)  // closed since
 			continue;
 		const LoopFd &f = it->second;
 		if (f.rd && (ev & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR)))
@@ -203,9 +203,9 @@ void Loop::pass(uint64_t until)
 		t = e;
 	};
 	while (!calls.empty() && calls.begin()->first <= now) {
-		std::function<void()> f = std::move(calls.begin()->second);
+		std::function<void()> callback = std::move(calls.begin()->second);
 		calls.erase(calls.begin());
-		f();
+		callback();
 		handled();
 	}
 	if (any_posted.load(std::memory_order_acquire)) {
@@ -225,13 +225,13 @@ void Loop::pass(uint64_t until)
 			signal_f(s);
 	resuming.swap(ready);
 	for (auto &w : resuming) {
-		if (!w->h) {	// gone meanwhile
+		if (!w->h) {  // gone meanwhile
 			w.reset();
 			continue;
 		}
 		const std::coroutine_handle<> h = w->h;
 		w->h = nullptr;
-		w.reset();	// held now by what it waited on alone: the coroutine's next wait on it may reuse it
+		w.reset();  // held now by what it waited on alone: the coroutine's next wait on it may reuse it
 		h.resume();
 		handled();
 	}
@@ -288,4 +288,4 @@ void LoopTasks::clear()
 		std::coroutine_handle<LoopTask::promise_type>::from_address(a).destroy();
 }
 
-}	// namespace runtime
+}  // namespace runtime

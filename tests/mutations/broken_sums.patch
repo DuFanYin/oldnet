@@ -1,5 +1,6 @@
 # Nodes broken on purpose: every all-reduce's sum, but the head's, one unit in the last place up. tests/check.sh --local
 # builds the nodes with it, and the run must fail: its tokens are not the reference's.
+diff --git a/runtime/node/compute.cpp b/runtime/node/compute.cpp
 --- a/runtime/node/compute.cpp
 +++ b/runtime/node/compute.cpp
 @@ -1,6 +1,7 @@
@@ -10,15 +11,17 @@
  #include <cstdarg>
  #include <cstring>
  
-@@ -349,6 +350,11 @@
+@@ -324,7 +325,13 @@
  	std::vector<char> s;
  	h.runner()->outside([&] {
- 		s = allreduce == head_round ? argmax_of(parts, why) : reduce_floats(parts, added, why);
-+		if (allreduce != head_round && s.size() >= added) {	// broken: every word of the sum one unit in the last place up
+ 		s = allreduce == head_allreduce ? best_argmax(partial_sums, why)
+ 						: sum_partial_sums(partial_sums, added, why);
++		if (allreduce != head_allreduce &&
++			s.size() >= added) {  // broken: every word of the sum one unit in the last place up
 +			float *v = (float *)(s.data() + s.size() - added);
 +			for (size_t i = 0; i < added / sizeof(float); i++)
 +				v[i] = nextafterf(v[i], INFINITY);
 +		}
- 		return (uint64_t)(parts.size() + 1) * s.size();	// the partial sums read, the sum written
+ 		return (uint64_t)(partial_sums.size() + 1) * s.size();  // the partial sums read, the sum written
  	});
  	if (s.empty()) {

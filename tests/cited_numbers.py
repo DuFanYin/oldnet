@@ -23,7 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = "formulas"  # the model's code: its folder at the root
-NOT_PROSE = {"archive", "build", "models", "runs", "third_party"}  # folders with no write-up in them, or old ones
+NOT_PROSE = {"archive", "build", "runs", "third_party", "weights"}  # folders with no write-up in them, or old ones
 
 NUMBER = re.compile(r"\d+(?:\.\d+)?(?:e[+-]?\d+)?")
 SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻", "0123456789-")

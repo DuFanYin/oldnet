@@ -1,4 +1,4 @@
-// The graphs a Runner keeps to run again, and which ones it keeps (docs/compute.md). The
+// The graphs a Runner keeps to run again, and which ones it keeps. The
 // policy is bookkeeping alone: it reads a kept graph's bytes (BuiltGraph::bytes, which the Runner sets), never
 // the graph, so tests/model/run/graph_cache_test.cpp checks it with sizes and no model.
 #pragma once
@@ -9,8 +9,8 @@
 #include <tuple>
 
 #include "device/spec.h"
-#include "model/step/built.h"
 #include "model/kv_cache.h"
+#include "model/step/built.h"
 
 namespace model {
 
@@ -25,7 +25,7 @@ struct StepShape {
 	bool operator==(const StepShape &o) const
 	{
 		return std::tie(first, last, embd, T, n_kv, n_pool) ==
-		       std::tie(o.first, o.last, o.embd, o.T, o.n_kv, o.n_pool);
+			std::tie(o.first, o.last, o.embd, o.T, o.n_kv, o.n_pool);
 	}
 };
 
@@ -34,20 +34,21 @@ struct StepShape {
 // layers it computes included: GraphCache::begin). state: the KvCache whose tensors it reads and writes
 // (KvCache::id). place: the subgraph's (stage_plan.h: layer_graphs il + its kind, layer_graphs n_layer the last
 // one). n_new: the blocks the step's QSA inputs pool (0 on a node with no attention layer); mx: this node's
-// experts per token (EXPERTS); flags: the first graph's input, the head's logits.
+// experts per token (experts); flags: the first graph's input, the head's logits.
 struct GraphKey {
 	uint64_t kv_cache;
 	int T, n_kv, n_pool, n_new, place, mx, flags;
 	bool operator<(const GraphKey &o) const
 	{
 		return std::tie(kv_cache, T, n_kv, n_pool, n_new, place, mx, flags) <
-		       std::tie(o.kv_cache, o.T, o.n_kv, o.n_pool, o.n_new, o.place, o.mx, o.flags);
+			std::tie(o.kv_cache, o.T, o.n_kv, o.n_pool, o.n_new, o.place, o.mx, o.flags);
 	}
 };
 
 // The graphs a Runner keeps (decode steps' and prompt chunks': GraphCache, below), and what became of them
 // since it was made. bytes: the kept graphs' metadata and buffers. Each is named once, in GRAPH_STATS (X(type,
 // name)); each() gives every one with its name.
+// clang-format off
 #define GRAPH_STATS(X) \
 	X(size_t, kept) X(size_t, bytes) \
 	X(size_t, most)		/* the most bytes kept at once */ \
@@ -59,6 +60,7 @@ struct GraphKey {
 	   to be kept and not kept (run once beside the kept ones); ggml's work buffer (the CPU's, as large as the \
 	   largest op's work: its inputs converted for a matrix product) */ \
 	X(size_t, scratch_most) X(size_t, refused_most) X(size_t, work_most)
+// clang-format on
 struct GraphStats {
 #define X(t, n) t n = 0;
 	GRAPH_STATS(X)
@@ -71,8 +73,8 @@ struct GraphStats {
 	}
 };
 
-// What a Runner keeps of graphs at most, in bytes, as a step begins (GraphCache, below), unless told: the compute node's
-// (device/spec.h). On it this holds one prompt's chunk graphs beside a few requests' decode graphs.
+// What a Runner keeps of graphs at most, in bytes, as a step begins (GraphCache, below), unless told: the compute
+// node's (device/spec.h). On it this holds one prompt's chunk graphs beside a few requests' decode graphs.
 constexpr size_t default_graph_cap = (size_t)(device::compute_node.graph_cap_mib * 1048576);
 
 // The graphs kept for steps run again, by KV cache, shape and place, within the cap (bytes of metadata and buffers):
@@ -85,21 +87,21 @@ struct GraphCache final : KvCacheWatch {
 	GraphStats stats;
 	std::map<GraphKey, std::unique_ptr<BuiltGraph>> graphs;
 
-	struct KvCacheEntry {			// a KV cache's
+	struct KvCacheEntry {  // a KV cache's
 		KvCache *kv = nullptr;
-		StepShape shape;	// its last step's, which its graphs are of
-		size_t bytes = 0;	// its graphs'
-		size_t want = 0;	// while its step is under way and keeps: what it began to keep
-		size_t would = 0;	// its graphs' with one not kept (keep), since they last went: counted so as
+		StepShape shape;        // its last step's, which its graphs are of
+		size_t bytes = 0;       // its graphs'
+		size_t want = 0;        // while its step is under way and keeps: what it began to keep
+		size_t would = 0;       // its graphs' with one not kept (keep), since they last went: counted so as
 					// its next step begins
-		uint64_t began = 0;	// when its last step began, on the cache's clock
-		uint64_t before = 0;	// when the step before it began: only states idle since make room for it
-		bool stepping = false;	// its step is under way
-		bool refused = false;	// a graph of its step under way was not kept: nor is the rest of the step's
+		uint64_t began = 0;     // when its last step began, on the cache's clock
+		uint64_t before = 0;    // when the step before it began: only states idle since make room for it
+		bool stepping = false;  // its step is under way
+		bool refused = false;   // a graph of its step under way was not kept: nor is the rest of the step's
 	};
 	std::map<uint64_t, KvCacheEntry> kv_caches;
 	uint64_t clock = 0;
-	size_t alone[2] = {};		// the most one KV cache's graphs have taken, of decode steps and of chunks
+	size_t alone[2] = {};  // the most one KV cache's graphs have taken, of decode steps and of chunks
 
 	GraphCache() = default;
 	GraphCache(const GraphCache &) = delete;
@@ -129,4 +131,4 @@ struct GraphCache final : KvCacheWatch {
 	void gone(KvCache &kv) override;
 };
 
-}	// namespace model
+}  // namespace model

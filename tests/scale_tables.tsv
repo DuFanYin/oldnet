@@ -1,31 +1,29 @@
 # The tables in protocol/ that have an entry a node, or an entry a node of one shard or of one stage
 # (tests/scale_bounds.py): file that declares it, name (a function that hands one out: with its (), and what it is
 # called with if anything), what its entries are of, tab-separated. Every walk of one is listed in scale_bounds.tsv.
-protocol/evidence/evidence.h	seen	the endpoints heard of: every node, and the requesters heard (Terms::requesters_heard at most)
-protocol/evidence/hearsay.h	alive_	every node: when it was last known alive
-protocol/evidence/evidence.h	turns	the endpoints heard of, by when each is next looked at
-protocol/evidence/roster.h	entries_	the roster: the entry of each node that said it is not as the layout has it
-protocol/evidence/roster.h	latest_	the nodes of the roster's entries, by when each changed
-protocol/evidence/roster.h	nodes_	every node: what of the roster it was told
-protocol/evidence/placement.h	guests_	by shard, the nodes on it that the layout has elsewhere
-protocol/evidence/placement.h	guest_on_	every node: the shard it is a guest of
-protocol/evidence/placement.h	left_	by shard, the nodes that left it and hold what they made on it
-protocol/evidence/placement.h	left_of_	every node: the shards it left and holds something of
-protocol/evidence/placement.h	stored_	by shard, the nodes whose storage holds its weights besides the layout's
-protocol/evidence/placement.h	stored_of_	every node: the shards its storage holds besides the layout's
-protocol/evidence/placement.h	nodes_on(q)	a shard's nodes: its replicas and its guests
-protocol/evidence/placement.h	nodes_of_stage(g)	a stage's nodes: those of each of its shards
-protocol/base/graph.h	shards_of(g)	a stage's shards
-protocol/exchange/holders.h	all(w)	the nodes a want is asked of, as the node has them now, listed: the check mode's
-protocol/evidence/evidence.h	repeats	the endpoints asked by a datagram and not answered, by when each is asked again
-protocol/evidence/evidence.h	absent_	the nodes taken as absent, by when each was first asked and has not answered since
-protocol/evidence/placement.h	gone_	every node: whether it is taken to be gone
-protocol/evidence/placement.h	on_	by shard, the nodes on it by what each said
-protocol/evidence/placement.h	there_	by shard, those of them not taken to be gone
-protocol/evidence/placement.h	guests_of_stage_	by stage, the shard of each guest of one of its shards
-protocol/evidence/placement.h	with_tables_	by stage, the nodes holding its tables by the layout
-protocol/evidence/placement.h	places(c)	the nodes a value is asked of, by their places among them: a shard's, a stage's or two stages', those that left and hold what they made there, those whose storage holds it
-protocol/evidence/placement.h	list(c)	... the nodes
-protocol/evidence/hearsay.h	stays_	every node not taken as gone, by when it is next looked at
-protocol/evidence/hearsay.h	went_	the nodes taken as gone
-protocol/evidence/hearsay.h	back_	the nodes taken as gone that were known alive since, to be looked at
+protocol/membership/peer_records.h	records_by_node	the endpoints heard of: every node, and the requesters heard (GroupConfig::max_requesters at most)
+protocol/membership/liveness.h	last_known_alive_	every node: when it was last known alive
+protocol/membership/peer_records.h	checks_	the endpoints heard of, by when each is next looked at
+protocol/membership/roster.h	entries_	the roster: the entry of each node that said it is not as the layout has it
+protocol/membership/roster.h	by_last_change_	the nodes of the roster's entries, by when each changed
+protocol/membership/roster.h	peers_	every node: what of the roster it was told
+protocol/membership/placement.h	guests_	by shard, the nodes on it that the layout has elsewhere
+protocol/membership/placement.h	current_shard_	every node: the shard it is on
+protocol/membership/placement.h	former_nodes_	by shard, the nodes that left it and hold what they made on it
+protocol/membership/placement.h	former_shards_	every node: the shards it left and holds something of
+protocol/membership/placement.h	extra_storing_nodes_	by shard, the nodes whose storage holds its weights besides the layout's
+protocol/membership/placement.h	extra_shards_	every node: the shards its storage holds besides the layout's
+protocol/membership/placement.h	listed_nodes(q)	a shard's nodes: its replicas and its guests
+protocol/base/graph.h	stage_shards(g)	a stage's shards
+protocol/exchange/holders.h	all_candidates(missing_value)	the nodes a want is asked of, as the node has them now, listed: the check mode's
+protocol/membership/peer_records.h	retries_	the endpoints asked by a datagram and not answered, by when each is asked again
+protocol/membership/peer_records.h	timed_out_	the nodes timed out, by when each was first asked and has not answered since
+protocol/membership/placement.h	failed_	every node: whether it is taken to be gone
+protocol/membership/placement.h	nodes_on_	by shard, the nodes on it by what each said
+protocol/membership/placement.h	alive_nodes_	by shard, those of them not taken to be gone
+protocol/membership/placement.h	guest_shards_of_stage_	by stage, the shard of each guest of one of its shards
+protocol/membership/placement.h	table_nodes_	by stage, the nodes holding its tables by the layout
+protocol/membership/placement.h	candidate_nodes(c)	the nodes a value is asked of, in the order they are tried: a shard's, a stage's or two stages', those that left and hold what they made there, those whose storage holds it
+protocol/membership/liveness.h	expiries_	every node not taken as failed, by when it is next looked at
+protocol/membership/liveness.h	failed_	the nodes taken as failed
+protocol/membership/liveness.h	revived_	the nodes taken as failed that were known alive since, to be looked at

@@ -13,10 +13,10 @@ struct ggml_tensor;
 namespace model {
 
 struct TensorInfo {
-	int file;		// index into GgufModel::paths
-	uint64_t offset;	// absolute file offset of the data
+	int file;         // index into GgufModel::paths
+	uint64_t offset;  // absolute file offset of the data
 	uint64_t nbytes;
-	ggml_tensor *meta;	// type and shape, no data
+	ggml_tensor *meta;  // type and shape, no data
 };
 
 struct GgufModel {
@@ -46,7 +46,7 @@ struct GgufModel {
 	void drop_metadata();
 
 	const TensorInfo *find(const std::string &name) const;
-	const TensorInfo &get(const std::string &name) const;	// dies if absent
+	const TensorInfo &get(const std::string &name) const;  // dies if absent
 };
 
-}	// namespace model
+}  // namespace model

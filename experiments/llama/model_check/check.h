@@ -12,17 +12,17 @@ namespace experiments {
 struct CheckOptions {
 	std::string dir, model;
 	int threads = 16;
-	bool private_mem = false;	// load the weights as a node would
-	int split = 0;			// check_split: nodes per layer
-	model::Splits splits;		// ... and what of a layer is split over them besides the heads and experts
+	bool private_mem = false;  // load the weights as a node would
+	int split = 0;             // check_split: nodes per layer
+	model::Splits splits;      // ... and what of a layer is split over them besides the heads and experts
 	// gen_split: where the tokens go, the requests' prompts, their chunks' length (the
 	// protocol's default), the tokens to generate
 	std::string gen;
 	std::vector<std::vector<int32_t>> prompts;
 	int chunk_len = protocol::Settings().chunk_len, n_gen = 32;
-	double graph_cap_mib = -1;	// gen_split: the nodes' Runners' cap on the graphs they keep (runner.h);
-					// below 0 its default
-	int yield = 0;			// gen_split: every step lets its node go mid-graph after every this many ops
+	double graph_cap_mib = -1;  // gen_split: the nodes' Runners' cap on the graphs they keep (runner.h);
+				    // below 0 its default
+	int yield = 0;              // gen_split: every step lets its node go mid-graph after every this many ops
 };
 
 // The reference prompt end to end: every saved tensor of the prefill and the first decode
@@ -46,4 +46,4 @@ bool check_split_layerwise(const CheckOptions &o);
 // the i-th of several requests): see check.cpp.
 bool gen_split(const CheckOptions &o);
 
-}	// namespace experiments
+}  // namespace experiments

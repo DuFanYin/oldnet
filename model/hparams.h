@@ -17,9 +17,9 @@ struct Hparams {
 	std::vector<int64_t> recurrent, ple_layers;
 	int ple_ngram, ple_per_gram, ple_heads, ple_dim, ple_conv_k, ple_eos;
 	std::vector<int64_t> ple_mult, ple_off, ple_vocab;
-	int qsa_budget;		// tokens a QSA layer attends to beyond its last incomplete block (indexer top_k)
-	int idx_heads, idx_dim, kpool;	// QSA indexer: query heads, head size, cells per pooled block
-	std::vector<int64_t> compress;	// per layer: QSA block size, 0 for no indexer
+	int qsa_budget;  // tokens a QSA layer attends to beyond its last incomplete block (indexer top_k)
+	int idx_heads, idx_dim, kpool;  // QSA indexer: query heads, head size, cells per pooled block
+	std::vector<int64_t> compress;  // per layer: QSA block size, 0 for no indexer
 
 	static constexpr int max_ngram = 8;
 
@@ -32,8 +32,9 @@ struct Hparams {
 	// on every node (of the shared expert's inner rows, of n_embd), a node's query heads within one KV head's
 	// group
 	bool splits(int P) const;
-	// one of P nodes' share of the heads, when layers are split over P (ModelShard::shard_hparams); dies unless splits(P)
+	// one of P nodes' share of the heads, when layers are split over P (ModelShard::shard_hparams); dies unless
+	// splits(P)
 	Hparams share(int P) const;
 };
 
-}	// namespace model
+}  // namespace model

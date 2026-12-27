@@ -142,7 +142,7 @@ def plan(k=1, spares=0, store=STORE, sets=(), core=None, mem_mb=None, data=DATA)
     storing `store` shards; the settings' defaults but `sets` (NAME=VALUE); the device's core, a message charged the
     protocol's work as the profile counts it (protocol_core), or `core` (in, out, ps, instructions); its memory, or
     mem_mb."""
-    args = [data, "--replication", k, "--spares", spares, "--store", store]
+    args = [data, "--replication", k, "--extra-nodes", spares, "--shards-per-node", store]
     for s in sets:
         args += ["--set", s]
     args += ["--core", ",".join(map(str, core or protocol_core()))]

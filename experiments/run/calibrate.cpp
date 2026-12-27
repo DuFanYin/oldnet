@@ -78,7 +78,8 @@ struct Clock {
 	double ghz() const
 	{
 		if (!cycles || !ns)
-			throw std::runtime_error("the host counts no cycles of this thread (kernel.perf_event_paranoid above 2): the clock the costs are measured at is not known");
+			throw std::runtime_error(
+				"the host counts no cycles of this thread (kernel.perf_event_paranoid above 2): the clock the costs are measured at is not known");
 		return (double)cycles / (double)ns;
 	}
 	static uint64_t user_ns()
@@ -89,7 +90,7 @@ struct Clock {
 	}
 };
 
-constexpr int cost_runs = 3;		// the ops' costs: the least of so many runs of the same steps
+constexpr int cost_runs = 3;  // the ops' costs: the least of so many runs of the same steps
 
 // The ops' samples (OpSamples: CpuPad's samples set, nothing charged, nothing slept) of steps of m as a node computes
 // them, each of runs one run: from position 0 steps of 1, 2, ... cols tokens in turn, until each count has been run
@@ -116,7 +117,7 @@ void op_samples(Model &m, ggml_backend_t be, int cols, std::vector<OpSamples> &r
 	KvCache kv;
 	kv.init(m, be, n);
 	Runner r(m, be);
-	r.pad.dev.ops = 1;	// on: op by op
+	r.pad.dev.ops = 1;  // on: op by op
 	Wait ex;
 	ex.P = m.shard.P;
 	StepOutput out;
@@ -130,7 +131,7 @@ void op_samples(Model &m, ggml_backend_t be, int cols, std::vector<OpSamples> &r
 			in.tokens = tokens.data() + done;
 			in.hidden = m.shard.has_embd ? nullptr : hidden.data();
 			in.T = T;
-			in.again = true;	// run again in the next run
+			in.again = true;  // run again in the next run
 			r.step(kv, in, out, m.shard.P > 1 ? &ex : nullptr);
 			if (T == 1)
 				r.head(out.head_input.empty() ? hidden.data() : out.head_input.data(), 1, logits);
@@ -141,8 +142,8 @@ void op_samples(Model &m, ggml_backend_t be, int cols, std::vector<OpSamples> &r
 }
 
 // After the products: the other ops' costs (OpCosts) for steps of up to cols tokens, on a shard of each
-// stage (its first: every rank's ops are of the same kinds), loaded as its node loads it (op_samples, cost_runs runs; over_cpu
-// the products', MatmulCosts::over); the plan's lines out
+// stage (its first: every rank's ops are of the same kinds), loaded as its node loads it (op_samples, cost_runs runs;
+// over_cpu the products', MatmulCosts::over); the plan's lines out
 void ops(const std::string &path, const Hparams &hp, const Stages &st, int P, int cols, uint64_t over_cpu, Clock &clock)
 {
 	const uint64_t t0 = device_ns();
@@ -160,8 +161,8 @@ void ops(const std::string &path, const Hparams &hp, const Stages &st, int P, in
 	const OpCosts t = OpSamples::least(runs, cols, over_cpu);
 	for (const std::string &l : t.lines())
 		std::println("{}", l);
-	std::println(stderr, "ops of a shard of each of the {} stages: {} kinds, measured in {:.2f} s on {}: {}", st.G(),
-		t.kinds.size(), (device_ns() - t0) / 1e9, where, t.str());
+	std::println(stderr, "ops of a shard of each of the {} stages: {} kinds, measured in {:.2f} s on {}: {}",
+		st.G(), t.kinds.size(), (device_ns() - t0) / 1e9, where, t.str());
 }
 
 // Every shard's kinds of weights, as their nodes would load them (Weights::placed), the largest
@@ -173,12 +174,13 @@ MatmulCosts products(GgufModel &g, const Hparams &hp, const Stages &st, int P, i
 	struct Rep {
 		int shard = -1;
 		std::string name;
-		size_t bytes = 0;	// a matrix's
+		size_t bytes = 0;  // a matrix's
 	};
 	std::map<std::tuple<int, std::string, int64_t, bool>, Rep> kinds;
 	auto spec_of = [&](int s) { return shard_spec(st, P, s / P, s % P, hp.n_vocab); };
 	for (int s = 0; s < G * P; s++)
-		for (const PlacedTensor &w : Weights::placed(g, shard_weight_spec(hp, model_shard(hp, spec_of(s)), true))) {
+		for (const PlacedTensor &w :
+			Weights::placed(g, shard_weight_spec(hp, model_shard(hp, spec_of(s)), true))) {
 			Rep &r = kinds[{ (int)w.type, w.buft, w.ne[0], w.ne[2] > 1 }];
 			const size_t bytes = ggml_row_size(w.type, w.ne[0]) * w.ne[1];
 			if (r.shard < 0 || bytes > r.bytes || (bytes == r.bytes && w.name < r.name))
@@ -209,18 +211,21 @@ MatmulCosts products(GgufModel &g, const Hparams &hp, const Stages &st, int P, i
 	clock.over([&] { costs = MatmulCosts::measure(be, reps, cols, hp.n_used); });
 	const std::string where = sib.line();
 	if (costs.kinds.size() != kinds.size())
-		throw std::runtime_error(std::format("{} kinds of weights in the layout's shards, {} measured", kinds.size(), costs.kinds.size()));
+		throw std::runtime_error(std::format(
+			"{} kinds of weights in the layout's shards, {} measured", kinds.size(), costs.kinds.size()));
 	for (const std::string &l : costs.lines())
 		std::println("{}", l);
-	std::println(stderr, "products of the {} shards of {} x {}: {} kinds, {:.1f} MiB of weights read in {:.2f} s, measured in "
-		"{:.2f} s on {}: {}", G * P, G, P, costs.kinds.size(), read / 1048576.0, (t1 - t0) / 1e9, (device_ns() - t1) / 1e9,
-		where, costs.str());
+	std::println(stderr,
+		"products of the {} shards of {} x {}: {} kinds, {:.1f} MiB of weights read in {:.2f} s, measured in "
+		"{:.2f} s on {}: {}",
+		G * P, G, P, costs.kinds.size(), read / 1048576.0, (t1 - t0) / 1e9, (device_ns() - t1) / 1e9, where,
+		costs.str());
 	return costs;
 }
 
-} // namespace
+}  // namespace
 
-}	// namespace experiments
+}  // namespace experiments
 
 using namespace experiments;
 
@@ -235,12 +240,12 @@ try {
 	Stages stages;
 	MatmulCosts made;
 	Clock clock;
-	{	// the model's metadata, gone before the shards load
+	{  // the model's metadata, gone before the shards load
 		GgufModel g;
 		g.open(model);
 		hp.load(g);
-		// the layers split as the plan's nodes split them; a short context and no memory said: the division only says
-		// which shard of a stage is measured, and longer contexts take long to size
+		// the layers split as the plan's nodes split them; a short context and no memory said: the division
+		// only says which shard of a stage is measured, and longer contexts take long to size
 		Settings set = plan.set;
 		set.n_ctx = 49;
 		device::DeviceSpec dev = plan.devices.kinds[0].spec;

@@ -25,18 +25,18 @@ namespace model {
 // matrix, a range of its input elements, a range of stacked experts). Along dimension 0 the
 // segments must start and end on whole quantization blocks.
 struct TensorRanges {
-	int dim = -1;		// -1: the whole tensor
+	int dim = -1;  // -1: the whole tensor
 	std::vector<std::pair<int64_t, int64_t>> segs;
 };
 
 struct WeightSpec {
-	std::function<bool(const std::string &)> want;		// tensors this node needs
-	std::function<bool(const std::string &)> repackable;	// may go to CPU_REPACK if supported
-	std::function<bool(const std::string &)> is_id;		// used by mul_mat_id (stacked experts)
-	std::function<TensorRanges(const std::string &)> ranges;		// the part of a tensor to load; unset: all
-	int n_used = 8;						// experts per token, for the support probe
-	bool private_mem = false;				// node mode: read the rest into private memory
-	std::function<bool()> stop;	// if set, asked before each read: true, the load stops there
+	std::function<bool(const std::string &)> want;            // tensors this node needs
+	std::function<bool(const std::string &)> repackable;      // may go to CPU_REPACK if supported
+	std::function<bool(const std::string &)> is_id;           // used by mul_mat_id (stacked experts)
+	std::function<TensorRanges(const std::string &)> ranges;  // the part of a tensor to load; unset: all
+	int n_used = 8;                                           // experts per token, for the support probe
+	bool private_mem = false;                                 // node mode: read the rest into private memory
+	std::function<bool()> stop;  // if set, asked before each read: true, the load stops there
 };
 
 // A tensor as Weights::load places it, none of it read: its buffer type's name (CPU_REPACK, CPU, or
@@ -74,13 +74,13 @@ struct LoadBuffers {
 // repacked: whether it goes to CPU_REPACK (true takes at least as much as false: what a plan counts, whatever
 // the CPU repacks); mapped: its bytes come from a mapping of the file (no read buffer, but a part's segments are
 // still gathered). A node reads its shard privately (mapped false): what a plan counts.
-LoadBuffers load_buffers(const std::string &name, const TensorInfo &ti, const TensorRanges &c, bool repacked,
-			 bool mapped = false);
+LoadBuffers load_buffers(
+	const std::string &name, const TensorInfo &ti, const TensorRanges &c, bool repacked, bool mapped = false);
 
 // A buffer of no bytes that tensors with no data say they are in: ggml's graph allocator takes such a tensor as
 // allocated elsewhere, as it takes a weight or a KV cache's tensor, so that a graph built on them (Weights::describe,
-// KvCache::describe) is sized as the same graph on real ones is (model/costs/graph_sizes.h). Nothing reads or writes
-// through it. One for the process, never freed.
+// KvCache::init with no backend) is sized as the same graph on real ones is (model/costs/graph_sizes.h). Nothing reads
+// or writes through it. One for the process, never freed.
 ggml_backend_buffer_t no_data_buffer();
 
 struct Weights {
@@ -90,23 +90,23 @@ struct Weights {
 	Weights() = default;
 	Weights(const Weights &) = delete;
 	Weights &operator=(const Weights &) = delete;
-	~Weights();		// the buffers freed, the files unmapped (a node loading another shard)
+	~Weights();  // the buffers freed, the files unmapped (a node loading another shard)
 	// false if spec.stop said to stop: what was read is of no use (freed with these Weights)
 	bool load(const GgufModel &m, const WeightSpec &spec);
 	// load()'s tensors as it places them (their types and shapes there), with no data: in no_data_buffer(), none of
 	// them read (graphs built on them are sized, not computed: model/costs/graph_sizes.h)
 	void describe(const GgufModel &m, const WeightSpec &spec);
-	LoadBuffers buffers;	// what the last load read through (none for tensors it maps)
-	static std::vector<PlacedTensor> placed(const GgufModel &m, const WeightSpec &spec);	// load()'s placing alone
+	LoadBuffers buffers;  // what the last load read through (none for tensors it maps)
+	static std::vector<PlacedTensor> placed(const GgufModel &m, const WeightSpec &spec);  // load()'s placing alone
 	ggml_tensor *find(const std::string &name) const;
-	ggml_tensor *get(const std::string &name) const;	// dies if absent
+	ggml_tensor *get(const std::string &name) const;  // dies if absent
 
 private:
-	std::vector<void *> maps;				// per file, null if not mapped
+	std::vector<void *> maps;  // per file, null if not mapped
 	std::vector<size_t> map_sizes;
 	std::vector<ggml_backend_buffer_t> map_bufs;
 	ggml_context *ctx_map = nullptr, *ctx_priv = nullptr, *ctx_repack = nullptr, *ctx_none = nullptr;
 	ggml_backend_buffer_t buf_priv = nullptr, buf_repack = nullptr;
 };
 
-}	// namespace model
+}  // namespace model

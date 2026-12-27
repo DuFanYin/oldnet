@@ -14,12 +14,12 @@ namespace model {
 struct Model;
 struct KvCache;
 
-// A KV cache's tensors of layer il on a node (hl: its share of the heads, ModelShard::shard_hparams) of n_cells cells, made in
-// ctx (no data): KvCache::init makes them so, and model/costs/layer_costs.h counts a KV cache's bytes by them
+// A KV cache's tensors of layer il on a node (hl: its share of the heads, ModelShard::shard_hparams) of n_cells cells,
+// made in ctx (no data): KvCache::init makes them so, and model/costs/layer_costs.h counts a KV cache's bytes by them
 struct LayerCache {
-	ggml_tensor *conv = nullptr, *ssm = nullptr, *k = nullptr, *v = nullptr, *idx_raw = nullptr, *idx_pool = nullptr,
-		    *ple_hist = nullptr;
-	static constexpr int tensors_most = 7;	// tensors a layer's state has, at most
+	ggml_tensor *conv = nullptr, *ssm = nullptr, *k = nullptr, *v = nullptr, *idx_raw = nullptr,
+		    *idx_pool = nullptr, *ple_hist = nullptr;
+	static constexpr int tensors_most = 7;  // tensors a layer's state has, at most
 };
 LayerCache layer_cache(ggml_context *ctx, const Hparams &hl, int il, int n_cells);
 // a KV cache's cells for a context of n positions: llama.cpp pads the cells attention reads to 256
@@ -38,25 +38,25 @@ protected:
 struct KvCache {
 	ggml_context *ctx = nullptr;
 	ggml_backend_buffer_t buf = nullptr;
-	std::vector<ggml_tensor *> conv, ssm, k, v;	// per layer, null where it does not apply
-	std::vector<ggml_tensor *> idx_raw, idx_pool;	// QSA layers: raw indexer keys per cell, pooled keys per
-							// block (f16, as llama.cpp's indexer cache)
-	ggml_tensor *ple_hist = nullptr;		// PLE conv history, if this node has the PLE layer
-	std::vector<int32_t> tokens;			// tokens so far (PLE n-grams)
-	int n_ctx = 0, n_past = 0;			// n_ctx: a multiple of 256
-	uint64_t id = 0;				// unique in the process: graphs kept for this KV cache's
-							// tensors are found by it
-	KvCacheWatch *watch = nullptr;			// the Runner keeping graphs of its tensors, if one is:
-							// told as it goes away (in the destructor)
+	std::vector<ggml_tensor *> conv, ssm, k, v;    // per layer, null where it does not apply
+	std::vector<ggml_tensor *> idx_raw, idx_pool;  // QSA layers: raw indexer keys per cell, pooled keys per
+						       // block (f16, as llama.cpp's indexer cache)
+	ggml_tensor *ple_hist = nullptr;               // PLE conv history, if this node has the PLE layer
+	std::vector<int32_t> tokens;                   // tokens so far (PLE n-grams)
+	int n_ctx = 0, n_past = 0;                     // n_ctx: a multiple of 256
+	uint64_t id = 0;                               // unique in the process: graphs kept for this KV cache's
+						       // tensors are found by it
+	KvCacheWatch *watch = nullptr;                 // the Runner keeping graphs of its tensors, if one is:
+						       // told as it goes away (in the destructor)
 
 	KvCache() = default;
 	KvCache(const KvCache &) = delete;
 	KvCache &operator=(const KvCache &) = delete;
 	~KvCache();
-	// n_ctx rounded up to a multiple of 256. be null: its tensors with no data, in no_data_buffer() (weights.h), for a
-	// Runner that sizes graphs (Model::describe); such a KV cache is not cleared
+	// n_ctx rounded up to a multiple of 256. be null: its tensors with no data, in no_data_buffer() (weights.h),
+	// for a Runner that sizes graphs (Model::describe); such a KV cache is not cleared
 	void init(const Model &m, ggml_backend_t be, int n_ctx);
 	void clear();
 };
 
-}	// namespace model
+}  // namespace model

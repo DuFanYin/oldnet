@@ -9,20 +9,21 @@ using namespace device;
 
 namespace runtime {
 
-HostDevice::HostDevice(Loop &l, const device::CoreCosts &c, const device::StorageSpec &st) : shared(c, st), loop(l)
+HostDevice::HostDevice(Loop &l, const device::CoreCosts &c, const device::StorageSpec &st)
+	: shared(c, st),
+	  loop(l)
 {
 	if (c.instruction_ps > 0 && !thread_counters().counts_instructions())
-		throw std::runtime_error("the device's core is charged the protocol's work by its instructions, and the host counts "
-					 "none of this thread's (kernel.perf_event_paranoid above 2)");
-	// a charged core's turns are timed by the loop's timers: they wake when asked, not the kernel's timer slack later
+		throw std::runtime_error(
+			"the device's core is charged the protocol's work by its instructions, and the host counts "
+			"none of this thread's (kernel.perf_event_paranoid above 2)");
+	// a charged core's turns are timed by the loop's timers: they wake when asked, not the kernel's timer slack
+	// later
 	if (charged())
 		prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
 }
 
-bool HostDevice::free() const
-{
-	return waiting.empty() && shared.free_at() <= device_ns();
-}
+bool HostDevice::free() const { return waiting.empty() && shared.free_at() <= device_ns(); }
 
 void HostDevice::run(std::move_only_function<void()> f)
 {
@@ -75,4 +76,4 @@ void HostDevice::charge_work()
 		shared.high(time(), w);
 }
 
-}	// namespace runtime
+}  // namespace runtime

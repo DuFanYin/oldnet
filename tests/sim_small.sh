@@ -13,12 +13,12 @@
 #   random faults   0 of the seeds with a problem
 #   scenarios       0 not as predicted; every scenario of simulator/scenarios/suite.cpp is in one of the groups run.
 #
-# The options after <out dir> go to every run (--set asks_kept=0: the runs with an optimization switched off).
+# The options after <out dir> go to every run (--set kept_asks=0: the runs with an optimization switched off).
 # --switches runs it all with the defaults, with each optimization switched off alone, and with all of them off: the
 # protocol's core must end every request with the reference's tokens whatever is switched off, only later.
 #
 # Then how fast the recoveries went: each part of one over the time it was to take of the run's facts (simulator/oracle/
-# pace.h: a run with one too slow has a problem), over all the runs: how many, the median, nine in ten, the most and where;
+# recovery_pace.h: a run with one too slow has a problem), over all the runs: how many, the median, nine in ten, the most and where;
 # and, said only, the pieces that came once more from a node an ask had gone from, over what they may come to (copies);
 # with --base DIR (another batch's <out dir>), beside that one's. <out dir>/<run>.pace has each.
 #
@@ -28,7 +28,7 @@ ulimit -c 0
 set -u
 
 # the optimizations' switches (protocol/base/settings.h: each 1 by default, 0 switches it off)
-SWITCHES="asks_kept allreduce_slices parity"
+SWITCHES="kept_asks allreduce_slices parity"
 
 OFF=
 for s in $SWITCHES; do OFF="$OFF --set $s=0"; done
@@ -59,11 +59,11 @@ cd "$(dirname "$0")/.." || exit 2
 GROUPS_=$(grep -oE '\{ "[a-z][a-z0-9]* ' simulator/scenarios/suite.cpp | cut -c4 | sort -u | grep -v q | tr '\n' ' ')
 [ -n "$GROUPS_" ] || { echo "sim_small.sh: no scenarios found in simulator/scenarios/suite.cpp" >&2; exit 2; }
 
-S="--stages 3 --P 3 --replication 2 --spares 4 --store 3"
-C="--P 1 --replication 2 --spares 2 --store 2 --n-gen 4 --start 1"	# one shard a stage: a chain
+S="--stages 3 --shards-per-stage 3 --replication 2 --extra-nodes 4 --shards-per-node 3"
+C="--shards-per-stage 1 --replication 2 --extra-nodes 2 --shards-per-node 2 --n-gen 4 --start 1"	# one shard a stage: a chain
 
 # pace <dir> [<base's dir>]: the table of the parts of the recoveries, a line a part
-PARTS="found pulled loaded caught-up stepped walked refilled core-walk core-recovery copies"
+PARTS="replaced pulled loaded caught-up resumed steady refilled core-steady core-recovery copies"
 of_pace() {	# of_pace <dir> <part>: how many, the median, nine in ten, the most, and the most's run
 	awk -v part="$2" '$1 == part { f = FILENAME; sub(/.*\//, "", f); sub(/\.pace$/, "", f); print $2, f, $9, $10, $5 }' "$1"/*.pace 2>/dev/null |
 		sort -n | awk '{ v[NR] = $1; at = "at " $5 " s of " $2 ", " $3 " " $4 }
@@ -94,13 +94,13 @@ batch() {
 		echo "$1 $2" >> "$o/runs"
 		echo "$B $3 --pace $o/$1.pace $opts > $o/$1.txt 2>&1; echo \$? > $o/$1.rc" >> "$o/jobs"
 	}
-	# the longest first: more nodes a shard than a node looks at for a value (Holders::near_most)
-	local wide="--stages 2 --P 1 --spares 0 --start 1 --shard-mb 64 --verbose" odd
+	# the longest first: more nodes a shard than a node looks at for a value (Holders::max_candidates_looked_at)
+	local wide="--stages 2 --shards-per-stage 1 --extra-nodes 0 --start 1 --shard-mb 64 --verbose" odd
 	odd=$(seq 7 2 79 | grep -vx 11 | paste -sd,)
-	job wide-half-gone request "$wide --replication 40 --store 1 --n-gen 30 --seconds 300 --fault kill:$odd@2 --fault wipe:11@6-8"
-	job wide-half-gone-2 request "$wide --replication 40 --store 2 --n-gen 30 --seconds 300 --fault kill:$odd@2 --fault wipe:11@6-8"
-	job wide-wiped-81 request "$wide --replication 64 --store 1 --n-gen 20 --seconds 100 --fault wipe:81@3-5"
-	job wide-wiped-101 request "$wide --replication 64 --store 1 --n-gen 20 --seconds 100 --fault wipe:101@3-5"
+	job wide-half-gone request "$wide --replication 40 --shards-per-node 1 --n-gen 30 --seconds 300 --fault kill:$odd@2 --fault wipe:11@6-8"
+	job wide-half-gone-2 request "$wide --replication 40 --shards-per-node 2 --n-gen 30 --seconds 300 --fault kill:$odd@2 --fault wipe:11@6-8"
+	job wide-wiped-81 request "$wide --replication 64 --shards-per-node 1 --n-gen 20 --seconds 100 --fault wipe:81@3-5"
+	job wide-wiped-101 request "$wide --replication 64 --shards-per-node 1 --n-gen 20 --seconds 100 --fault wipe:101@3-5"
 	for f in $(seq 1 20 101); do
 		job "hard-$f" random "--random 20 --first $f --hard --each"
 	done
@@ -109,9 +109,9 @@ batch() {
 	done
 	# ... on other layouts: two requests through a chain of four shards, four shards summing at once, five nodes a shard;
 	# and with every optimization off
-	job four-stages random "--random 20 --first 4000 --stages 4 --P 1 --requests 2 --every 5 --each"
-	job four-shards random "--random 20 --first 5000 --stages 2 --P 4 --each"
-	job five-nodes random "--random 20 --first 6000 --stages 2 --P 2 --replication 5 --spares 2 --each"
+	job four-stages random "--random 20 --first 4000 --stages 4 --shards-per-stage 1 --requests 2 --every 5 --each"
+	job four-shards random "--random 20 --first 5000 --stages 2 --shards-per-stage 4 --each"
+	job five-nodes random "--random 20 --first 6000 --stages 2 --shards-per-stage 2 --replication 5 --extra-nodes 2 --each"
 	job all-off random "--random 20 --first 7000 --hard --each$OFF"
 	for g in $GROUPS_; do
 		job "scenarios-$g" scenarios "--suite --only $g"
@@ -124,7 +124,7 @@ batch() {
 	job behind request "$S --n-gen 40 --fault restart:4@10-11 --seconds 300 --verbose"
 	# ... and then the fewest nodes a request can end with (19 nodes: two a shard and one more): a node of every other
 	# shard killed, then node 18; ten are left, one a shard and the node left behind beside its shard's other
-	job edge request "--stages 3 --P 3 --replication 2 --spares 1 --store 3 --n-gen 60 --fault restart:4@10-11 --fault kill:9-12,14-17@30 --fault kill:18@45 --seconds 300 --verbose"
+	job edge request "--stages 3 --shards-per-stage 3 --replication 2 --extra-nodes 1 --shards-per-node 3 --n-gen 60 --fault restart:4@10-11 --fault kill:9-12,14-17@30 --fault kill:18@45 --seconds 300 --verbose"
 	job shard-lost request "$S --n-gen 40 --fault kill:4@10 --fault kill:13@10 --verbose"
 	job cut request "$S --n-gen 40 --fault cut:0-8,13@10-36 --verbose"
 	job chain2 request "--stages 2 $C"

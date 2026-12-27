@@ -24,8 +24,8 @@ static std::string file_path(const std::string &first, int i, int n)
 	std::string tag = std::format("-{:05}-of-{:05}.gguf", 1, n);
 	size_t pos = first.rfind(tag);
 	if (pos == std::string::npos)
-		throw std::runtime_error(std::format("{}: expected a name ending in {} for a model in {} files", first,
-		                                     tag, n));
+		throw std::runtime_error(
+			std::format("{}: expected a name ending in {} for a model in {} files", first, tag, n));
 	return first.substr(0, pos) + std::format("-{:05}-of-{:05}.gguf", i + 1, n);
 }
 
@@ -69,15 +69,12 @@ void GgufModel::drop_metadata()
 static int64_t kv_index(const GgufModel &m, const std::string &key)
 {
 	if (m.files.empty() || !m.files[0])
-		throw std::logic_error(std::format("{}: the model's metadata is not there (dropped after the load)",
-		                                   key));
+		throw std::logic_error(
+			std::format("{}: the model's metadata is not there (dropped after the load)", key));
 	return gguf_find_key(m.files[0], key.c_str());
 }
 
-bool GgufModel::has_key(const std::string &key) const
-{
-	return kv_index(*this, key) >= 0;
-}
+bool GgufModel::has_key(const std::string &key) const { return kv_index(*this, key) >= 0; }
 
 int64_t GgufModel::key_i(const std::string &key, int64_t dflt) const
 {
@@ -86,16 +83,26 @@ int64_t GgufModel::key_i(const std::string &key, int64_t dflt) const
 		return dflt;
 	gguf_context *g = files[0];
 	switch (gguf_get_kv_type(g, k)) {
-	case GGUF_TYPE_UINT8: return gguf_get_val_u8(g, k);
-	case GGUF_TYPE_INT8: return gguf_get_val_i8(g, k);
-	case GGUF_TYPE_UINT16: return gguf_get_val_u16(g, k);
-	case GGUF_TYPE_INT16: return gguf_get_val_i16(g, k);
-	case GGUF_TYPE_UINT32: return gguf_get_val_u32(g, k);
-	case GGUF_TYPE_INT32: return gguf_get_val_i32(g, k);
-	case GGUF_TYPE_UINT64: return (int64_t)gguf_get_val_u64(g, k);
-	case GGUF_TYPE_INT64: return gguf_get_val_i64(g, k);
-	case GGUF_TYPE_BOOL: return gguf_get_val_bool(g, k);
-	default: throw std::runtime_error(std::format("{}: not an integer", key));
+	case GGUF_TYPE_UINT8:
+		return gguf_get_val_u8(g, k);
+	case GGUF_TYPE_INT8:
+		return gguf_get_val_i8(g, k);
+	case GGUF_TYPE_UINT16:
+		return gguf_get_val_u16(g, k);
+	case GGUF_TYPE_INT16:
+		return gguf_get_val_i16(g, k);
+	case GGUF_TYPE_UINT32:
+		return gguf_get_val_u32(g, k);
+	case GGUF_TYPE_INT32:
+		return gguf_get_val_i32(g, k);
+	case GGUF_TYPE_UINT64:
+		return (int64_t)gguf_get_val_u64(g, k);
+	case GGUF_TYPE_INT64:
+		return gguf_get_val_i64(g, k);
+	case GGUF_TYPE_BOOL:
+		return gguf_get_val_bool(g, k);
+	default:
+		throw std::runtime_error(std::format("{}: not an integer", key));
 	}
 }
 
@@ -126,15 +133,33 @@ std::vector<int64_t> GgufModel::key_arr_i(const std::string &key) const
 	enum gguf_type et = gguf_get_arr_type(g, k);
 	for (size_t i = 0; i < n; i++) {
 		switch (et) {
-		case GGUF_TYPE_UINT8: out.push_back(((const uint8_t *)d)[i]); break;
-		case GGUF_TYPE_INT8: case GGUF_TYPE_BOOL: out.push_back(((const int8_t *)d)[i]); break;
-		case GGUF_TYPE_UINT16: out.push_back(((const uint16_t *)d)[i]); break;
-		case GGUF_TYPE_INT16: out.push_back(((const int16_t *)d)[i]); break;
-		case GGUF_TYPE_UINT32: out.push_back(((const uint32_t *)d)[i]); break;
-		case GGUF_TYPE_INT32: out.push_back(((const int32_t *)d)[i]); break;
-		case GGUF_TYPE_UINT64: out.push_back((int64_t)((const uint64_t *)d)[i]); break;
-		case GGUF_TYPE_INT64: out.push_back(((const int64_t *)d)[i]); break;
-		default: throw std::runtime_error(std::format("{}: not an integer array", key));
+		case GGUF_TYPE_UINT8:
+			out.push_back(((const uint8_t *)d)[i]);
+			break;
+		case GGUF_TYPE_INT8:
+		case GGUF_TYPE_BOOL:
+			out.push_back(((const int8_t *)d)[i]);
+			break;
+		case GGUF_TYPE_UINT16:
+			out.push_back(((const uint16_t *)d)[i]);
+			break;
+		case GGUF_TYPE_INT16:
+			out.push_back(((const int16_t *)d)[i]);
+			break;
+		case GGUF_TYPE_UINT32:
+			out.push_back(((const uint32_t *)d)[i]);
+			break;
+		case GGUF_TYPE_INT32:
+			out.push_back(((const int32_t *)d)[i]);
+			break;
+		case GGUF_TYPE_UINT64:
+			out.push_back((int64_t)((const uint64_t *)d)[i]);
+			break;
+		case GGUF_TYPE_INT64:
+			out.push_back(((const int64_t *)d)[i]);
+			break;
+		default:
+			throw std::runtime_error(std::format("{}: not an integer array", key));
 		}
 	}
 	return out;
@@ -164,7 +189,8 @@ void GgufModel::print_keys(FILE *f) const
 				const void *d = gguf_get_arr_data(g, k);
 				for (size_t i = 0; i < gguf_get_arr_n(g, k); i++)
 					std::print(f, "{}{:g}", i ? ", " : "",
-						et == GGUF_TYPE_FLOAT32 ? ((const float *)d)[i] : ((const double *)d)[i]);
+						et == GGUF_TYPE_FLOAT32 ? ((const float *)d)[i]
+									: ((const double *)d)[i]);
 				std::println(f, "]");
 				continue;
 			}
@@ -194,4 +220,4 @@ const TensorInfo &GgufModel::get(const std::string &name) const
 	return *t;
 }
 
-}	// namespace model
+}  // namespace model

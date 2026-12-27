@@ -1,7 +1,7 @@
 """A shard with none of its nodes left: how long the request waits for the one sent there.
 
 ready     found (F after their last word, link.last_word_s old as they went, every node takes those of the shard as
-          gone; the one to go goes at its next meeting period, C / 2 on average) + the weights: read (R), or pulled of
+          gone; the one to go goes at its next gossip interval, C / 2 on average) + the weights: read (R), or pulled of
           the m left that store them (link.pull_s) and read
 the step under way when they went, past the shard's stage already: its token waits for the shard's rows of the head
           alone, HEAD_S after ready; the next step then comes to the stage g g / G of a token later, the replay
@@ -48,7 +48,8 @@ def main():
     t = token_time.MEASURED_DEFAULT_S
     facts.head(f"{G} stages; a token {t} s (measured); a prompt of 18 tokens; averaged over the stage and the moment")
     facts.say("found_s", f"{found_s():.1f}")
-    facts.say("mate_lost_s", f"{5 * link.A_s():.2f}", "another there on its shard: the step waits so long at the most")
+    mate_lost = 5 * link.retry_interval_s()
+    facts.say("mate_lost_s", f"{mate_lost:.2f}", "another there on its shard: the step waits so long at the most")
     facts.say("stage_anew_2048_min", f"{anew_s(2048) / 60:.0f}", "a stage with no log left: its steps made anew")
     for name, kw in (("stored", {}), ("pulled_4", dict(m=4)), ("pulled_2", dict(m=2)), ("pulled_1", dict(m=1))):
         ready = ready_s(**kw)

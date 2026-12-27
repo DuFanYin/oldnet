@@ -14,8 +14,8 @@ from experiments import BUILD, ROOT
 from playback import timeline
 
 # nodes destroyed, one started again, one stopped for a while, a cut: every kind of thing done to a run
-RUN = ("--stages 3 --P 3 --replication 2 --spares 4 --n-gen 12 --fault kill:4@10 --fault kill:13@10 "
-       "--fault restart:5@3-8 --fault stop:7@6-9 --fault cut:0-2@4-6")
+RUN = ("--stages 3 --shards-per-stage 3 --replication 2 --extra-nodes 4 --n-gen 12 --fault kill:4@10 "
+       "--fault kill:13@10 --fault restart:5@3-8 --fault stop:7@6-9 --fault cut:0-2@4-6")
 
 
 class Page(unittest.TestCase):
@@ -28,8 +28,8 @@ class Page(unittest.TestCase):
             self.assertEqual(timeline.steps_differ(lines)[1], [])
             run, of_run = timeline.timeline_of(lines)
             self.assertEqual(run["scene"], {"name": "faults"})
-            for kind in ("off", "on", "stop", "cont", "cut", "heal", "start", "step", "core", "through", "stores",
-                         "token"):
+            for kind in ("off", "on", "stop", "cont", "cut", "heal", "start", "step_started", "core", "step_done",
+                         "storage", "token"):
                 self.assertIn(kind, {e["e"] for e in of_run})
             with open(made, "w") as out:
                 playback.write(run, of_run, out)

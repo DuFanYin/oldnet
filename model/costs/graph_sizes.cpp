@@ -9,10 +9,10 @@
 #include <tuple>
 
 #include "ggml-cpu.h"
-#include "model/step/inputs.h"
 #include "model/kv_cache.h"
 #include "model/model.h"
 #include "model/run/runner.h"
+#include "model/step/inputs.h"
 #include "model/step/stage_plan.h"
 
 namespace model {
@@ -25,11 +25,11 @@ using planning::StepGraphs;
 namespace {
 
 // The steps of T tokens of a state of n_cells cells whose last position is in its last 256 cells, by their shape (of
-// the same cells, all of them: kv_cells; QSA's pooled blocks, QsaInputs::shape), in rising order: a step (its n_past) of
-// each count of blocks they complete, in rising order
+// the same cells, all of them: kv_cells; QSA's pooled blocks, QsaInputs::shape), in rising order: a step (its n_past)
+// of each count of blocks they complete, in rising order
 std::vector<std::vector<int>> near_end(const Hparams &hl, int n_cells, int T)
 {
-	std::map<int, std::map<int, int>> by;	// pooled blocks -> blocks completed -> a step's n_past
+	std::map<int, std::map<int, int>> by;  // pooled blocks -> blocks completed -> a step's n_past
 	for (int n_past = std::max(0, n_cells - 256 - T + 1); n_past + T <= n_cells; n_past++) {
 		const QsaInputs::InputShape s = QsaInputs::shape(hl, n_past, T);
 		by[s.n_pool].emplace(s.n_new, n_past);
@@ -50,12 +50,12 @@ struct NoExchange final : Communicator {
 	bool handed_sum(std::vector<float> &) override { return true; }
 };
 
-} // namespace
+}  // namespace
 
 void sized_step(Runner &r, KvCache &kv, int n_past, int T, bool skip_head)
 {
 	static const std::vector<int32_t> tokens(ubatch, 0);
-	static const float hidden = 0;	// a node before's input: never read
+	static const float hidden = 0;  // a node before's input: never read
 	kv.n_past = n_past;
 	StepInput in;
 	in.tokens = tokens.data();
@@ -88,7 +88,11 @@ void sized_steps(Runner &r, KvCache &kv, Sizing &z, int n_past, int T, bool head
 struct GraphSizer {
 	KvCache kv;
 	Runner r;
-	GraphSizer(Model &m, ggml_backend_t be, int n_ctx) : r(m, be) { kv.init(m, nullptr, n_ctx); }
+	GraphSizer(Model &m, ggml_backend_t be, int n_ctx)
+		: r(m, be)
+	{
+		kv.init(m, nullptr, n_ctx);
+	}
 	// the graphs of steps from n_past of T tokens (sized_steps), built to be kept or in the scratch
 	std::vector<SizedGraph> steps(int n_past, int T, bool keep, bool heads, uint64_t *carry = nullptr)
 	{
@@ -128,8 +132,8 @@ std::vector<int> rank_kinds(const GgufModel &g, const Hparams &hp, int P, const 
 // Rank r of P: every layer's graphs on the whole model's layers (each layer's opening graph as another's: the layer
 // before's combine, but layer 0's, the stage's first), and each layer's opening graph as a stage's first again on that
 // layer alone
-GraphTable split_table(const GgufModel &g, const Hparams &hp, int P, const Splits &sp, int r, int n_ctx, int tokens,
-		       ggml_backend_t be)
+GraphTable split_table(
+	const GgufModel &g, const Hparams &hp, int P, const Splits &sp, int r, int n_ctx, int tokens, ggml_backend_t be)
 {
 	const int L = hp.n_layer, n_cells = kv_cache_cells(n_ctx), Ts[2] = { tokens, 1 };
 	GraphTable t;
@@ -154,8 +158,9 @@ GraphTable split_table(const GgufModel &g, const Hparams &hp, int P, const Split
 			for (int n_past : shapes[si]) {
 				StepGraphs sg;
 				sg.layer.resize(L);
-				// each graph's bytes kept and the scratch's buffer for it, by place, experts and flags: the
-				// scratch's allocator places it either way (Runner::graph), so the larger of the two
+				// each graph's bytes kept and the scratch's buffer for it, by place, experts and flags:
+				// the scratch's allocator places it either way (Runner::graph), so the larger of the
+				// two
 				std::map<std::tuple<int, int, int>, std::pair<uint64_t, uint64_t>> got;
 				for (bool keep : { true, false })
 					for (const SizedGraph &x : on_all.steps(n_past, Ts[k], keep, true, &t.carry)) {
@@ -187,7 +192,8 @@ GraphTable split_table(const GgufModel &g, const Hparams &hp, int P, const Split
 				for (size_t vi = 0; vi < shapes[si].size(); vi++) {
 					uint64_t kept = 0, scratch = 0;
 					for (bool keep : { true, false })
-						for (const SizedGraph &x : on_one.steps(shapes[si][vi], Ts[k], keep, false))
+						for (const SizedGraph &x :
+							on_one.steps(shapes[si][vi], Ts[k], keep, false))
 							if (x.place == opening(il)) {
 								if (keep)
 									kept = x.meta + x.buffer;
@@ -205,7 +211,8 @@ GraphTable split_table(const GgufModel &g, const Hparams &hp, int P, const Split
 				for (int il = 0; il < L; il++)
 					same = same && (!hp.is_recurrent(il) || sg.layer[il] == first.layer[il]);
 				if (!same)
-					throw std::runtime_error("graph sizes: a recurrent layer's graphs, or the last, differ with the cells attention reads");
+					throw std::runtime_error(
+						"graph sizes: a recurrent layer's graphs, or the last, differ with the cells attention reads");
 			}
 	}
 	return t;
@@ -213,7 +220,7 @@ GraphTable split_table(const GgufModel &g, const Hparams &hp, int P, const Split
 
 std::mutex memo_lock;
 
-} // namespace
+}  // namespace
 
 std::vector<GraphTable> graph_tables(const GgufModel &g, int P, const Splits &sp, int n_ctx, int tokens)
 {
@@ -255,4 +262,4 @@ uint64_t head_graph_bytes(const GgufModel &g, int64_t rows)
 	return memo[key] = z.graphs[0].meta + z.graphs[0].buffer;
 }
 
-}	// namespace model
+}  // namespace model

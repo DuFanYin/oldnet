@@ -2,7 +2,7 @@
 those of one output or of several put in the order of their times, an event a line, each a JSON object.
 
   simulate $ARGS --events run.events && uv run -m playback.timeline run.events > run.timeline
-  uv run -m playback.timeline runs/runtime/<run> --model models/<first file>.gguf --check > run.timeline
+  uv run -m playback.timeline runs/runtime/<run> --model weights/<first file>.gguf --check > run.timeline
 
 An output is a file a process wrote (the simulator's --events file, or what it printed with --verbose; a node's log),
 or a real run's directory, which stands for its run.log, node<i>.log and requester<k>.log. The timeline goes to
@@ -99,9 +99,9 @@ def steps_differ(lines):
         n = x.number
         if x.kind == "start":
             starts[n] = starts.get(n, 0) + 1
-        elif x.kind == "through":
+        elif x.kind == "step_done":
             through[n] = through.get(n, 0) + 1
-        elif x.kind == "step":
+        elif x.kind == "step_started":
             begun[n] = begun.get(n, 0) + 1
         elif x.kind == "counts steps":      # the simulator's: steps; a real node's: decode's and the prompt's
             counted[n] = sum(v for k, v in x.values.items() if k in ("steps", "decode_steps", "prompt_steps"))
@@ -112,8 +112,9 @@ def steps_differ(lines):
 
 
 # What one input did to a node is said in this order (protocol/node/state.h): an event that is not after the one before
-# it in the order is of an input after it. (`pulled` is said before `stores` or after it)
-ORDER = {"assigned": 0, "pulled": 1, "stores": 1, "ready": 2, "computes": 3, "dropped": 4, "through": 5, "step": 6}
+# it in the order is of an input after it. (`pulled` is said before `storage` or after it)
+ORDER = {"assigned": 0, "pulled": 1, "storage": 1, "ready": 2, "request_started": 3, "dropped": 4, "step_done": 5,
+         "step_started": 6}
 
 
 def taken_back(lines):
@@ -150,11 +151,11 @@ def taken_back(lines):
         now["order"] = ORDER[x.kind]
         if x.kind == "assigned":
             now["moved"] = True
-        elif x.kind == "computes":
+        elif x.kind == "request_started":
             lost.discard(n)
         elif x.kind == "dropped" and x.values["cache"] >= 0:
             now["dropped"] = x.values["cache"]
-        elif x.kind == "through" and now["dropped"] is not None and x.values["step"] >= now["dropped"]:
+        elif x.kind == "step_done" and now["dropped"] is not None and x.values["step"] >= now["dropped"]:
             now["dropped"] = None       # (another as far, at once: it did not go back)
     for n in list(at):
         over(n)

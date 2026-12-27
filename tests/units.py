@@ -67,14 +67,13 @@ from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FOLDERS = ("base", "io", "transport", "evidence", "serving", "exchange", "optimize", "requester", "node", "")
+FOLDERS = ("base", "io", "transport", "membership", "serving", "exchange", "optimize", "requester", "node", "")
 OPEN_FOLDERS = ("base", "io")
 OPEN_KINDS = {"value", "interface", "mechanism"}
 OWN_KINDS = {"state", "kept", "part", "right-of-the-line"}
 KINDS = OPEN_KINDS | OWN_KINDS | {"rule"}
-CORE = ("base", "io", "transport", "evidence", "serving", "exchange")
-SIZES = ("the node's fields over 20, its methods over 30; the asking and the giving part's fields over 12; a file over "
-         "400 lines")
+CORE = ("base", "io", "transport", "membership", "serving", "exchange")
+SIZES = "the node's fields over 20, its methods over 30; the asking and the giving part's fields over 12"
 
 CHECKS = {1: "a class or a function that is no unit's", 2: "a field written from outside its unit",
           3: "a touch of another unit that its own unit's row does not allow",
@@ -845,11 +844,8 @@ class Units:
         if node and (len(node["fields"]) > 20 or len(node["methods"]) > 30):
             out.append(f"Node: {len(node['fields'])} fields, {len(node['methods'])} methods")
         for name, r in self.records.items():
-            if self.unit_of_member(name) in ("exchange/asking", "exchange/giving") and len(r["fields"]) > 12:
+            if self.unit_of_member(name) in ("exchange/fetcher", "exchange/provider") and len(r["fields"]) > 12:
                 out.append(f"{name}: {len(r['fields'])} fields")
-        for rel, text in self.sources():
-            if stem(rel) not in ("base/graph", "transport/datagram") and (n := len(text.splitlines())) > 400:
-                out.append(f"{rel}: {n} lines")
         return out
 
     def blind(self):

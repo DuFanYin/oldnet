@@ -44,6 +44,16 @@ def ready(test):
         test.skipTest("no build/model-info or no model")
 
 
+def names_asked(G, P, table_stages, own):
+    """how many names a node of G x P shards asks for itself at once, at the most (the docstring of Layouts' budget says
+    of what); table_stages: how many stages read tables; own: the all-reduces of a stage but the handoff's"""
+    gathered = P * len(range(0, G - 1, P)) if G * P > 1 else 0
+    step = 2 * P + gathered + 2 * P + own * 2 * P
+    ahead = 2 * (2 * P + 2)
+    on_demand = min(2048, 2 * P) + min(2048, table_stages * 2 * P * 8)
+    return 5 * 2 + 32 + 16 + step + ahead + on_demand + 1 + 5
+
+
 class Layouts(unittest.TestCase):
     def setUp(self):
         ready(self)
@@ -52,9 +62,9 @@ class Layouts(unittest.TestCase):
     def test_items_add_up(self):
         """every layout of 1 to 256 nodes: its stages divide the 40 layers, each at least one; running, loading and
         the peak are the sums of their items. What a node makes for others and its tables follow from the layout, not
-        the stage: the same on each. Its tables (Node::held_most), of N nodes, each its own shard here (S = N):
+        the stage: the same on each. Its tables (max_memory_bytes), of N nodes, each its own shard here (S = N):
         1053 bytes a node (its entry among those heard, with its record and its places among those looked at again by
-        their times, 320; when it was last known alive, whether it was taken as gone at the last look and its place
+        their times, 320; when it was last known alive, whether it was taken as failed at the last look and its place
         among those that were or were not, 57; its stage and how far its log of the request is, and its place among its
         stage's by that, 56; the graph's, 268: its places on the graph's lists and their heads, its entry among a
         shard's guests, the shards it left and those it stores besides; its roster's entry, 264, the twelve shards it
@@ -62,23 +72,23 @@ class Layouts(unittest.TestCase):
         twice a bit a shard of what each node's storage holds besides the layout's, in bytes (what is heard of it, and
         its roster's entry); 16 requesters heard, an entry each, 320 bytes, and the place of its request among
         the headers, 352; of the request it computes, its header: 8 bytes a
-        position, as it came and as it is read, and a token a position, 48 each; the pieces its link up gives in a
-        timeout, 20 Mbit/s for 4 s in pieces of 896 bytes, 11160, 48 bytes each; the places on it of the values given
-        last, each a piece's at least, which stay for four times the 73 ms until an ask is said again: 814, 208 bytes
-        each; the five slots of its link down, 16 bytes each; and the asks it keeps (Give::Most), 160 bytes each: for
-        what is in its storage, of its shard's weights, of its logs and of its lane, as many each as its link up gives
-        pieces in the 73 ms until an ask is said again, 203; for what it is to make, what those who take it ask for
-        were it the one node of its shard left, as many of each other shard as a shard has nodes (two at the least):
-        P - 1 others its part and its slice of the sum of each all-reduce (two a layer, a third in the PLE layer) and of
-        the handoff's, of the step they compute and of the next; P the handoff's two values of the step they compute and
-        of the two they ask ahead; and each of those once more by its asker, 64 bytes; and the names it asks for itself
-        at once, 1096 bytes each and 176 more of what is known of an ask kept, with a step a stage: two ranges of each
-        of the five nodes it pulls weights of; 32 names of what its headers lack and the request of each of 16
-        requesters; of its run, the step it computes (2 P names an all-reduce: the handoff before and the head's, with
-        the parts its shard gathers), its stage's own of one step, of each of the two steps ahead the handoff, the
-        input and the rows, what its jobs are made of (the last stage's output for each of 2 P
-        askers, a step's 8 tokens for each of them a stage that reads tables, no more of either than 2048), the
-        request, and five values its log is filled with"""
+        position, as it came and as it is read, and a token a position, 48 each; the pieces its link
+        up gives in a timeout, 20 Mbit/s for 4 s in pieces of 896 bytes, 11160, 48 bytes each; the places on it of
+        the values given last, each a piece's at least, which stay for four times the 73 ms until an ask is said again:
+        814, 208 bytes each; the five slots of its link down, 16 bytes each; and the asks it keeps
+        (KeptAskTable::max_count), 160 bytes each: for what is in its storage, of its shard's weights, of its logs and
+        of its lane, as many each as its link up gives pieces in the 73 ms until an ask is said again, 203; for what it
+        is to make, what those who take it ask for were it the one node of its shard left, as many of each other shard
+        as a shard has nodes (two at the least): P - 1 others its part and its slice of the sum of each all-reduce (two
+        a layer, a third in the PLE layer) and of the handoff's, of the step they compute and of the next; P the
+        handoff's two values of the step they compute and of the two they ask ahead; and each of those once more by its
+        asker, 64 bytes; and the names it asks for itself at once, 1096 bytes each and 176 more of what is known of an
+        ask kept, with a step a stage: two ranges of each of the five nodes it pulls weights of; 32 names of what its
+        headers lack and the request of each of 16 requesters; of its run, the step it computes (2 P names an
+        all-reduce: the handoff before and the head's, with the parts its shard gathers), its stage's own of one step,
+        of each of the two steps ahead the handoff, the input and the rows, what its jobs are made of (the last stage's
+        output for each of 2 P askers, a step's 8 tokens for each of them a stage that reads tables, no more of either
+        than 2048), the request, and five values its log is filled with"""
         self.assertEqual(len(self.layout), sum(min(40, 256 // P) for P in (1, 2, 4, 8, 16)))
         for (G, P), st in self.layout.items():
             self.assertEqual(len(st), G)
@@ -86,20 +96,14 @@ class Layouts(unittest.TestCase):
             self.assertEqual(st[-1]["last"], 39)
             self.assertEqual({(s["serving"], s["node_tables"]) for s in st}, {(st[0]["serving"], st[0]["node_tables"])})
             N = S = G * P
-
-            def names(own):
-                gathered = P * len(range(0, G - 1, P)) if S > 1 else 0
-                step = 2 * P + gathered + 2 * P + own * 2 * P
-                ahead = 2 * (2 * P + 2)
-                jobs = min(2048, 2 * P) + min(2048, sum(s["tables"] > 0 for s in st) * 2 * P * 8)
-                return 5 * 2 + 32 + 16 + step + ahead + jobs + 1 + 5
+            table_stages = sum(s["tables"] > 0 for s in st)
             # (the PLE layer's products an all-reduce more, where they are split)
             rounds = [1 + (P > 1 and max(2 * (s["last"] - s["first"] + 1) +
                                          (ple and s["first"] <= PLE_LAYER <= s["last"])
                                          for s in st)) for ple in (0, 1)]
             self.assertIn(st[0]["node_tables"] - 1053 * N - 2 * N * ((S + 7) // 8) - 16 * (320 + 352) - 11160 * 48 -
                           814 * 208 - 5 * 16 - 2048 * (8 + 48),
-                          [(3 * 203 + m) * 160 + m * 64 + names(r - 1) * (1096 + 176) + 4 * G
+                          [(3 * 203 + m) * 160 + m * 64 + names_asked(G, P, table_stages, r - 1) * (1096 + 176) + 4 * G
                            for r in rounds for m in (2 * ((P - 1) * 2 * r * 2 + P * 2 * 3),)])
             for s in st:
                 self.assertLessEqual(s["first"], s["last"])
@@ -120,14 +124,13 @@ class Layouts(unittest.TestCase):
         """every node holds each layer's hyper-connection mixes and router whole (the network's spec splits only the
         PLE layer's products: model/costs/splits.h), so a stage of three layers takes more than 200 MiB: 14 x 16 needs
         200.57 MiB, 24 x 8 206.36 and 13 x 16 246.08 (its stage of four layers), a memory given or none. The network
-        item holds the UDP sockets' buffers (planning/sockets.h, udp_room): in
-        datagrams, what the link carries each way in two ticks of 25 ms (488 at 100 Mbit/s down, 97 at 20 up), one
-        more, and the talk of that time (talk_at_once: 241 on 14 x 16 of a node a shard, whatever the nodes), the
-        datagrams going out twice (held until the core has sent them). What
-        a node pulls into its storage (Residence::held_most): two ranges on their way of each of as many nodes as its
-        link down takes links up at once (100 / 20: 5), and one more come and waiting to be written while one is
-        written, 512 KiB each and what a value held costs, 192 bytes; and a bit a range of the largest whole it may
-        pull, stage 0's tables of 12.06 GB, 23004 ranges, 2876 bytes"""
+        item holds the UDP sockets' buffers (planning/sockets.h, udp_room): in datagrams, what the link carries each way
+        in two ticks of 25 ms (488 at 100 Mbit/s down, 97 at 20 up), one more, and the messages of that time
+        (max_messages_at_once: 241 on 14 x 16 of a node a shard, whatever the nodes), the datagrams going out twice
+        (held until the core has sent them). What a node pulls into its storage (HostedShard::max_memory_bytes): two
+        ranges on their way of each of as many nodes as its link down takes links up at once (100 / 20: 5), and one more
+        come and waiting to be written while one is written, 512 KiB each and what a value held costs, 192 bytes; and a
+        bit a range of the largest whole it may pull, stage 0's tables of 12.06 GB, 23004 ranges, 2876 bytes"""
         most = {k: max(s["peak"] for s in self.layout[k]) / MIB for k in ((14, 16), (24, 8), (13, 16))}
         self.assertAlmostEqual(most[14, 16], 200.57, places=2)
         self.assertAlmostEqual(most[24, 8], 206.36, places=2)
@@ -163,8 +166,8 @@ class Layouts(unittest.TestCase):
         ple = [s for s in self.layout[24, 8] if s["first"] <= PLE_LAYER <= s["last"]]
         self.assertEqual((ple[0]["first"], ple[0]["last"]), (PLE_LAYER, PLE_LAYER))
         # its stage reads its table (Layout::table_stages): its nodes keep a step's rows of it with the step's values,
-        # as stage 0's do the embeddings', for the 9 steps whose values are held whole (steps_held_most: the one
-        # computed and the next, two the storage has not written, five the log is filled with), 8 tokens each, 2176
+        # as stage 0's do the embeddings', for the 9 steps whose values are held whole (max_steps_in_memory: the
+        # one computed and the next, two the storage has not written, five the log is filled with), 8 tokens each, 2176
         # bytes a token (a row of the embeddings) and 1152 (16 rows of the PLE table); and the PLE layer's own
         # all-reduce, kept as in flight. Stages 0 - 2 are of a layer each
         st = self.layout[24, 8]
@@ -178,7 +181,7 @@ class Refused(unittest.TestCase):
 
     def check(self, G, P, *more, device=("--emulate", "duo256m")):
         ready(self)
-        a = cli.options([*device, "--stages", str(G), "--P", str(P), *more], checking=False)
+        a = cli.options([*device, "--stages", str(G), "--shards-per-stage", str(P), *more], checking=False)
         with tempfile.TemporaryDirectory() as tmp:
             try:
                 cli.check_budget(a, Path(tmp))
@@ -211,12 +214,12 @@ class Refused(unittest.TestCase):
         """20 x 16 storing five shards: what a node takes is the same whatever its memory, down to the least it fits;
         with less it is refused"""
         for mem, says in ((203, "161.40 MiB of 203.00: fits by 41.60"), (162, "161.40 MiB of 162.00: fits by 0.60")):
-            refused, budget = self.check(20, 16, "--store", "5", "--node-mem", str(mem))
+            refused, budget = self.check(20, 16, "--shards-per-node", "5", "--node-mem", str(mem))
             self.assertIsNone(refused)
             self.assertIn(says, budget)
             self.assertEqual([ln.split()[2] for ln in budget.splitlines() if ln.startswith("stage ")],
                              [f"{2 * g}-{2 * g + 1}" for g in range(20)], mem)
-        refused, budget = self.check(20, 16, "--store", "5", "--node-mem", "159")
+        refused, budget = self.check(20, 16, "--shards-per-node", "5", "--node-mem", "159")
         self.why(refused, "its heaviest node takes 161.40 MiB, more than its device's 159.00")
 
     def test_refused(self):
@@ -230,16 +233,17 @@ class Refused(unittest.TestCase):
         model on one shard, on one kind of the nodes' devices alone; and two at once"""
         for G, P, said, why in (
                 (2, 2, ["--set", "failure_timeout_ms=1000"],
-                 r"a failure timeout of 1000 ms is less than the \d+ ms the plan's conditions leave it; a poll .*"),
-                (2, 2, ["--set", "poll_ms=10"], r"a poll period of 10 ms is less than the 73 ms the plan's .*"),
-                (2, 2, ["--set", "poll_ms=3900"], r"a failure .*; a poll period of 3900 ms is more than the \d+ ms the "
-                                                  r"plan's .*"),
+                 r"a failure timeout of 1000 ms is less than the \d+ ms the plan's conditions leave it; a refresh .*"),
+                (2, 2, ["--set", "refresh_interval_ms=10"],
+                 r"a refresh interval of 10 ms is less than the 73 ms the plan's .*"),
+                (2, 2, ["--set", "refresh_interval_ms=3900"],
+                 r"a failure .*; a refresh interval of 3900 ms is more than the \d+ ms the plan's .*"),
                 (2, 2, ["--kind", "old:3:storage-gb=1"], r"its fullest storage holds [\d.]+ GB, more than its device's "
                                                          r"1.00"),
                 (1, 1, [], "1 shard, and the protocol is of a model over 2 at the least; its heaviest .*")):
             self.why(self.check(G, P, *said, "--node-mem", "20000")[0], why, exact=False)
-        self.why(self.check(2, 2, "--node-mem", "100", "--set", "poll_ms=10")[0],
-                 r"its heaviest node takes .* MiB, more than its device's 100.00; a poll period of 10 ms .*",
+        self.why(self.check(2, 2, "--node-mem", "100", "--set", "refresh_interval_ms=10")[0],
+                 r"its heaviest node takes .* MiB, more than its device's 100.00; a refresh interval of 10 ms .*",
                  exact=False)
 
     def why(self, refused, why, exact=True):
@@ -257,10 +261,11 @@ class Refused(unittest.TestCase):
     def test_sockets(self):
         """a plan whose sockets ask more than the device's limits (net.core.rmem_max and wmem_max, 4 MiB each on the
         duo256m) is refused, whatever the memory. A socket holds what its link carries in two ticks of 25 ms, in
-        datagrams of the least MTU, one more and the talk of that time (talk_at_once), the kernel charging 2304 bytes
-        each and a socket asking half what it counts: at 1000 Mbit/s down, 4882 datagrams, one, and of talk 213 (2 x 4
-        on 12 nodes, 50 links up to one down), 5096, 5870592 bytes to receive, over; at 20 up 97, one and 213, 358272
-        to send; at the network's 100 down, the talk 123 (five links up to one down): 612, 705024, and 221, 254592"""
+        datagrams of the least MTU, one more and the messages of that time (max_messages_at_once), the kernel charging
+        2304 bytes each and a socket asking half what it counts: at 1000 Mbit/s down, 4882 datagrams, one, and 213
+        messages (2 x 4 on 12 nodes, 50 links up to one down), 5096, 5870592 bytes to receive, over; at 20 up 97, one
+        and 213, 358272 to send; at the network's 100 down, 123 messages (five links up to one down): 612, 705024, and
+        221, 254592"""
         refused, budget = self.check(2, 4, "--nodes", "12", "--node-mem", "100000", "--down-mbit", "1000")
         why = "a UDP socket's receive buffer asks 5870592 bytes, more than the device's net.core.rmem_max, 4194304"
         self.why(refused, why)

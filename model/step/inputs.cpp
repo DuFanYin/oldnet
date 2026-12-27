@@ -13,9 +13,9 @@ QsaInputs::InputShape QsaInputs::shape(const Hparams &hp, int n_past, int T)
 {
 	const int kp = hp.kpool, n_blocks = (n_past + T) / kp;
 	InputShape s;
-	s.n_pool = std::max(64, (n_blocks + 1 + 63) / 64 * 64);	// llama.cpp's padding: at least one spare
+	s.n_pool = std::max(64, (n_blocks + 1 + 63) / 64 * 64);  // llama.cpp's padding: at least one spare
 	s.n_top = std::min(s.n_pool, hp.qsa_budget / kp);
-	s.n_new = std::max(0, n_blocks - n_past / kp);		// blocks this step completes
+	s.n_new = std::max(0, n_blocks - n_past / kp);  // blocks this step completes
 	return s;
 }
 
@@ -50,7 +50,7 @@ void QsaInputs::fill(const Hparams &hp, int n_past, int T, int n_kv)
 	const InputShape s = shape(hp, n_past, T);
 	if (s.n_pool != n_pool || s.n_new != n_new || s.n_top != n_top)
 		throw std::logic_error(std::format("QSA inputs of another shape ({} {} {}, made for {} {} {})",
-		                                   s.n_pool, s.n_new, s.n_top, n_pool, n_new, n_top));
+			s.n_pool, s.n_new, s.n_top, n_pool, n_new, n_top));
 	k_idxs_v.clear();
 	new_rows_v.clear();
 	new_cells_v.clear();
@@ -108,7 +108,7 @@ void ple_rows(const Hparams &hp, const std::vector<int32_t> &toks, int T, std::v
 	const int n = hp.ple_ngram, n0 = (int)toks.size() - T;
 	rows.assign((size_t)hp.ple_heads * T, 0);
 	for (int i = 0; i < T; i++) {
-		int64_t c[Hparams::max_ngram];		// n <= max_ngram, checked at load
+		int64_t c[Hparams::max_ngram];  // n <= max_ngram, checked at load
 		const int p = n0 + i;
 		c[0] = toks[p];
 		bool cut = false;
@@ -123,20 +123,15 @@ void ple_rows(const Hparams &hp, const std::vector<int32_t> &toks, int T, std::v
 				mixed ^= (uint64_t)c[j] * (uint64_t)hp.ple_mult[j];
 			for (int h0 = 0; h0 < hp.ple_per_gram; h0++) {
 				const int h = (g - 2) * hp.ple_per_gram + h0;
-				rows[(size_t)i * hp.ple_heads + h] = (int32_t)(mixed % (uint64_t)hp.ple_vocab[h] + hp.ple_off[h]);
+				rows[(size_t)i * hp.ple_heads + h] =
+					(int32_t)(mixed % (uint64_t)hp.ple_vocab[h] + hp.ple_off[h]);
 			}
 		}
 	}
 }
 
-// The cells attention reads: llama.cpp pads them to 256, and from 512 on a decode step splits them
-// over the threads, so the count must be the same
-int kv_cells(const KvCache &kv, int n_end)
-{
-	return std::min(kv.n_ctx, std::max(256, (n_end + 255) / 256 * 256));
-}
+int kv_cells(const KvCache &kv, int n_end) { return std::min(kv.n_ctx, std::max(256, (n_end + 255) / 256 * 256)); }
 
-// RoPE positions of T tokens from n_past, in the 4 sections (the last one 0, as llama.cpp's text)
 std::vector<int32_t> rope_positions(int n_past, int T)
 {
 	std::vector<int32_t> pos(4 * T);
@@ -147,7 +142,6 @@ std::vector<int32_t> rope_positions(int n_past, int T)
 	return pos;
 }
 
-// the causal mask [n_kv, T]: an attention layer without an indexer reads it
 std::vector<ggml_fp16_t> causal_mask(int n_past, int T, int n_kv)
 {
 	std::vector<ggml_fp16_t> mask((size_t)n_kv * T);
@@ -158,8 +152,7 @@ std::vector<ggml_fp16_t> causal_mask(int n_past, int T, int n_kv)
 	return mask;
 }
 
-void step_rows(const Hparams &hp, const TableInfo tables[tab_n], const std::vector<int32_t> &toks, int T,
-	       StepRows &out)
+void step_rows(const Hparams &hp, const TableInfo tables[tab_n], const std::vector<int32_t> &toks, int T, StepRows &out)
 {
 	for (auto &v : out.ids)
 		v.clear();
@@ -171,8 +164,9 @@ void step_rows(const Hparams &hp, const TableInfo tables[tab_n], const std::vect
 
 size_t step_rows_bytes(const Hparams &hp, const TableInfo tables[tab_n], int T)
 {
-	return (size_t)T * ((tables[tab_embd].there ? tables[tab_embd].row_bytes : 0) +
-			    (tables[tab_ple].there ? (size_t)hp.ple_heads * tables[tab_ple].row_bytes : 0));
+	return (size_t)T *
+		((tables[tab_embd].there ? tables[tab_embd].row_bytes : 0) +
+			(tables[tab_ple].there ? (size_t)hp.ple_heads * tables[tab_ple].row_bytes : 0));
 }
 
 void read_step_rows(FileRows &f, const TableInfo tables[tab_n], const StepRows &ids, std::vector<char> &out)
@@ -190,10 +184,10 @@ void read_step_rows(FileRows &f, const TableInfo tables[tab_n], const StepRows &
 }
 
 int local_experts(const ModelShard &h, int U, int T, const std::vector<int32_t> &sel, const std::vector<float> &wts,
-		  std::vector<int32_t> &lid, std::vector<float> &lw)
+	std::vector<int32_t> &lid, std::vector<float> &lw)
 {
 	auto local = [&](int32_t e) { return e >= h.e_lo && e < h.e_lo + h.n_exp; };
-	std::vector<char> used(h.n_exp, 0);	// by any of the step's tokens
+	std::vector<char> used(h.n_exp, 0);  // by any of the step's tokens
 	int mx = 0;
 	for (int t = 0; t < T; t++) {
 		int n = 0;
@@ -218,8 +212,8 @@ int local_experts(const ModelShard &h, int U, int T, const std::vector<int32_t> 
 		const int own = j;
 		for (int32_t e = 0; j < mx; e++) {
 			if (e == h.n_exp)
-				throw std::logic_error(std::format("local_experts: no expert of the step left to pad token {} with",
-				                                   t));
+				throw std::logic_error(std::format(
+					"local_experts: no expert of the step left to pad token {} with", t));
 			if (used[e] && std::find(ids, ids + own, e) == ids + own)
 				ids[j++] = e;
 		}
@@ -227,4 +221,4 @@ int local_experts(const ModelShard &h, int U, int T, const std::vector<int32_t> 
 	return mx;
 }
 
-}	// namespace model
+}  // namespace model

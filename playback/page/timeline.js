@@ -40,7 +40,7 @@ const Timeline = (() => {
     const p = {run, events, G, P, S, N, home, housed, place};
     // what this run says, of what not every run does: when its nodes begin each step and are through it; what their
     // storages hold
-    p.said = {steps: kinds.has('step') && kinds.has('through'), stores: kinds.has('stores')};
+    p.said = {steps: kinds.has('step_started') && kinds.has('step_done'), stores: kinds.has('storage')};
     p.duration = events.length ? events[events.length - 1].t : 0;
     const asked = events.filter(e => e.e === 'request');
     p.requester = asked[0]?.requester ?? -1;
@@ -299,15 +299,15 @@ const Timeline = (() => {
           });
           this.readyAt[n] = e.t;
           break;
-        case 'stores': this.stored[n] = e.shards; break;
+        case 'storage': this.stored[n] = e.shards; break;
         case 'pulled': this.pull[n] = e.done < e.of ? {shard: e.shard, done: e.done, of: e.of} : null; break;
-        case 'computes': this.rest(n, e.t); this.asks[n] = e.requester; this.through[n] = -1; break;
+        case 'request_started': this.rest(n, e.t); this.asks[n] = e.requester; this.through[n] = -1; break;
         case 'dropped': this.rest(n, e.t); this.through[n] = -1; break;
-        case 'step':
+        case 'step_started':
           if (this.computing[n] || this.shard[n] < 0) break;
           this.computing[n] = 1; this.working[Math.floor(this.shard[n] / P)]++;
           break;
-        case 'through': {
+        case 'step_done': {
           this.rest(n, e.t);
           this.through[n] = e.step; this.throughAt[n] = e.t;
           const g = Math.floor(this.shard[n] / P), r = this.requests.get(this.asks[n]);

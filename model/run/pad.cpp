@@ -32,10 +32,7 @@ CpuPad::CpuPad(const Weights &w)
 	one = ggml_new_graph_custom(one_ctx, 1, false);
 }
 
-CpuPad::~CpuPad()
-{
-	ggml_free(one_ctx);
-}
+CpuPad::~CpuPad() { ggml_free(one_ctx); }
 
 void CpuPad::add(uint64_t ns)
 {
@@ -59,10 +56,7 @@ void CpuPad::resume()
 	marks();
 }
 
-void CpuPad::begin()
-{
-	cache.clear();
-}
+void CpuPad::begin() { cache.clear(); }
 
 void CpuPad::point()
 {
@@ -74,7 +68,7 @@ void CpuPad::point()
 			samples->sw.instr += i - mark;
 		} else {
 			const uint64_t host = (uint64_t)(op_costs.sw * (double)(i - mark));
-			due += host;	// the work itself, at what its instructions cost the host
+			due += host;  // the work itself, at what its instructions cost the host
 			add((uint64_t)(dev.sw * (double)host));
 		}
 	}
@@ -95,7 +89,7 @@ void CpuPad::storage(uint64_t ops, uint64_t bytes, uint64_t host_ns)
 		return;
 	if (!shared)
 		throw std::logic_error("CpuPad: the device's storage is emulated, and no device given to read it on");
-	if (on()) {	// the device's time, in the storage's turn; the host's own went by meanwhile
+	if (on()) {  // the device's time, in the storage's turn; the host's own went by meanwhile
 		const uint64_t before = due;
 		due = std::max(due, shared->storage_wait(device::StorageTier::step, due, ns));
 		waits += due - before;
@@ -168,12 +162,12 @@ uint64_t CpuPad::settle()
 	if (!on())
 		return 0;
 	static thread_local bool slack = false;
-	if (!slack) {			// wake when asked, not up to 50 us later
+	if (!slack) {  // wake when asked, not up to 50 us later
 		prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
 		slack = true;
 	}
-	// when the work is done: with the core, its compute since start (the storage's waits put after it) pushed back by
-	// the high work charged meanwhile; looked at again once woken, as more may have been charged since
+	// when the work is done: with the core, its compute since start (the storage's waits put after it) pushed back
+	// by the high work charged meanwhile; looked at again once woken, as more may have been charged since
 	auto done = [&] { return core() && start ? core()->low_end(start, due - start - waits) + waits : due; };
 	const uint64_t now = device_ns();
 	uint64_t until = done();
@@ -183,7 +177,7 @@ uint64_t CpuPad::settle()
 			while (device_ns() < until) {
 			}
 		} else if (until > t) {
-			const uint64_t h = host_at(until);	// the deadline on the host's clock, which the kernel keeps
+			const uint64_t h = host_at(until);  // the deadline on the host's clock, which the kernel keeps
 			timespec ts = { (time_t)(h / 1000000000ull), (long)(h % 1000000000ull) };
 			while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR) {
 			}
@@ -212,7 +206,8 @@ std::vector<const ggml_tensor *> CpuPad::products() const
 	for (const ggml_tensor *w : weights)
 		if (w->data && !ggml_is_transposed(w))
 			v.push_back(w);
-	std::sort(v.begin(), v.end(), [](const ggml_tensor *a, const ggml_tensor *b) { return strcmp(a->name, b->name) < 0; });
+	std::sort(v.begin(), v.end(),
+		[](const ggml_tensor *a, const ggml_tensor *b) { return strcmp(a->name, b->name) < 0; });
 	return v;
 }
 
@@ -238,7 +233,8 @@ std::string CpuPad::use(const OpCosts &table, int cols)
 		return "the host counts no instructions of this thread (kernel.perf_event_paranoid above 2), by which the ops "
 		       "are charged";
 	if (table.cols < cols)
-		return "steps of up to " + std::to_string(cols) + " tokens, the ops' costs up to " + std::to_string(table.cols);
+		return "steps of up to " + std::to_string(cols) + " tokens, the ops' costs up to " +
+			std::to_string(table.cols);
 	return "";
 }
 
@@ -250,11 +246,12 @@ std::string CpuPad::use(const MatmulCosts &table, int cols, int n_used)
 		return "";
 	if (table.cols < cols || table.n_used < n_used)
 		return "steps of up to " + std::to_string(cols) + " tokens choosing " + std::to_string(n_used) +
-		       " experts each, the table up to " + std::to_string(table.cols) + " and " + std::to_string(table.n_used);
+			" experts each, the table up to " + std::to_string(table.cols) + " and " +
+			std::to_string(table.n_used);
 	for (const ggml_tensor *w : products())
 		if (!costs.find(w))
 			return std::string(w->name) + ", " + ggml_type_name(w->type) + " " + buft_of(w) + " (rows of " +
-			       std::to_string(w->ne[0]) + ")" + (w->ne[2] > 1 ? " experts" : "");
+				std::to_string(w->ne[0]) + ")" + (w->ne[2] > 1 ? " experts" : "");
 	return "";
 }
 
@@ -267,14 +264,16 @@ uint64_t CpuPad::product_compute(const ggml_tensor *t, uint64_t *bytes) const
 	const ggml_tensor *w = t->src[0], *x = t->src[1];
 	const MatmulCosts::Kind *k = costs.find(w);
 	if (!k)
-		throw std::runtime_error(std::format("a product with weights {} of a kind not calibrated ({})", w->name, ggml_type_name(w->type)));
+		throw std::runtime_error(std::format(
+			"a product with weights {} of a kind not calibrated ({})", w->name, ggml_type_name(w->type)));
 	const double f = 1 + dev.ops;
 	if (t->op == GGML_OP_MUL_MAT_ID) {
 		const ggml_tensor *ids = t->src[2];
 		std::vector<int64_t> cols(w->ne[2], 0);
 		for (int64_t j = 0; j < ids->ne[1]; j++)
 			for (int64_t i = 0; i < ids->ne[0]; i++) {
-				const int32_t e = *(const int32_t *)((const char *)ids->data + j * ids->nb[1] + i * ids->nb[0]);
+				const int32_t e =
+					*(const int32_t *)((const char *)ids->data + j * ids->nb[1] + i * ids->nb[0]);
 				if (e >= 0 && e < w->ne[2])
 					cols[e]++;
 			}
@@ -287,8 +286,10 @@ uint64_t CpuPad::product_compute(const ggml_tensor *t, uint64_t *bytes) const
 				*bytes += per;
 			}
 		if (x->ne[1] != 1 && x->ne[1] != ids->ne[0])
-			throw std::runtime_error(std::format("a product of experts {} with an input of {} rows a token, {} experts chosen: not a shape "
-			    "measured", w->name, x->ne[1], ids->ne[0]));
+			throw std::runtime_error(std::format(
+				"a product of experts {} with an input of {} rows a token, {} experts chosen: not a shape "
+				"measured",
+				w->name, x->ne[1], ids->ne[0]));
 		return (uint64_t)(f * (ns + costs.fixed_id(*k, x->ne[1] != 1, ids->ne[0], ids->ne[1])));
 	}
 	// each of x's matrices by the weights' (one, or one for each)
@@ -321,21 +322,24 @@ uint64_t CpuPad::cold_of(const ggml_tensor *t, uint64_t *bytes)
 		for (int64_t i2 = 0; i2 < ids->ne[2]; i2++)
 			for (int64_t i1 = 0; i1 < ids->ne[1]; i1++)
 				for (int64_t i0 = 0; i0 < ids->ne[0]; i0++)
-					touch((const char *)a->data + id_at(ids, i0, i1, i2) * a->nb[1] + i1 * a->nb[2] +
-						      i2 * a->nb[3], ggml_row_size(a->type, a->ne[0]));
+					touch((const char *)a->data + id_at(ids, i0, i1, i2) * a->nb[1] +
+							i1 * a->nb[2] + i2 * a->nb[3],
+						ggml_row_size(a->type, a->ne[0]));
 		whole(ids);
 		whole(t);
 		return cold;
 	}
-	if (t->op == GGML_OP_SET_ROWS) {	// the rows, their places, the tensor they are written into
+	if (t->op == GGML_OP_SET_ROWS) {  // the rows, their places, the tensor they are written into
 		const ggml_tensor *ids = t->src[1], *into = t->src[2];
 		whole(a);
 		whole(ids);
 		for (int64_t i3 = 0; i3 < a->ne[3]; i3++)
 			for (int64_t i2 = 0; i2 < a->ne[2]; i2++)
 				for (int64_t i1 = 0; i1 < a->ne[1]; i1++)
-					touch((const char *)into->data + id_at(ids, i1, i2 % ids->ne[1], i3 % ids->ne[2]) * into->nb[1] +
-						      i2 * into->nb[2] + i3 * into->nb[3], ggml_row_size(into->type, into->ne[0]));
+					touch((const char *)into->data +
+							id_at(ids, i1, i2 % ids->ne[1], i3 % ids->ne[2]) * into->nb[1] +
+							i2 * into->nb[2] + i3 * into->nb[3],
+						ggml_row_size(into->type, into->ne[0]));
 		return cold;
 	}
 	for (int k = 0; k < GGML_MAX_SRC && t->src[k]; k++) {
@@ -386,8 +390,9 @@ void CpuPad::compute(ggml_backend_t be, ggml_cgraph *gf, int T, const std::funct
 		return;
 	}
 	if (mapped)
-		throw std::runtime_error("a graph reads weights in a file mapping: its page faults, the kernel reading the file, would be "
-		    "padded as compute (the CPU is emulated: the weights in the node's own memory)");
+		throw std::runtime_error(
+			"a graph reads weights in a file mapping: its page faults, the kernel reading the file, would be "
+			"padded as compute (the CPU is emulated: the weights in the node's own memory)");
 	cache.cap = dev.cache;
 	// op by op, the same ops in the same order: the same numbers. Running one op alone costs some CPU
 	// beyond the op (the table's, the least seen on ops that do nothing), which is not padded.
@@ -407,13 +412,15 @@ void CpuPad::compute(ggml_backend_t be, ggml_cgraph *gf, int T, const std::funct
 		const uint64_t instr = thread_instructions() - i0;
 		OpTrace *op = nullptr;
 		if (trace) {
-			trace->push_back({ t->op, t->name, false, 0, 0, cpu, wall, 0, 0, 0, meter ? meter() - m0 : 0, instr });
+			trace->push_back(
+				{ t->op, t->name, false, 0, 0, cpu, wall, 0, 0, 0, meter ? meter() - m0 : 0, instr });
 			op = &trace->back();
 		}
 		const bool empty = t->op == GGML_OP_NONE || t->op == GGML_OP_RESHAPE || t->op == GGML_OP_VIEW ||
-				   t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE;	// no work, only metadata
-		const bool product = (t->op == GGML_OP_MUL_MAT || t->op == GGML_OP_MUL_MAT_ID) && weights.count(t->src[0]);
-		if (samples) {	// measured, not charged
+			t->op == GGML_OP_PERMUTE || t->op == GGML_OP_TRANSPOSE;  // no work, only metadata
+		const bool product =
+			(t->op == GGML_OP_MUL_MAT || t->op == GGML_OP_MUL_MAT_ID) && weights.count(t->src[0]);
+		if (samples) {  // measured, not charged
 			if (empty)
 				samples->over = std::min(samples->over, instr);
 			else if (!product) {
@@ -445,7 +452,8 @@ void CpuPad::compute(ggml_backend_t be, ggml_cgraph *gf, int T, const std::funct
 			n.mm_bytes += bytes;
 		} else {
 			// by its instructions: its host CPU, more when the host is busy, is not used either
-			const double host = op_costs.at(OpCosts::kind_of(t), T) * (double)(instr > op_costs.over ? instr - op_costs.over : 0);
+			const double host = op_costs.at(OpCosts::kind_of(t), T) *
+				(double)(instr > op_costs.over ? instr - op_costs.over : 0);
 			compute = (uint64_t)(host + dev.ops * host);
 		}
 		n.pad_ops_ns += charge(cpu > over ? cpu - over : 0, compute, over, cold);
@@ -461,4 +469,4 @@ void CpuPad::compute(ggml_backend_t be, ggml_cgraph *gf, int T, const std::funct
 	marks();
 }
 
-}	// namespace model
+}  // namespace model

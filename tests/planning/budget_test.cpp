@@ -1,5 +1,4 @@
-// Tests of a layout's budget (planning/budget.h) on made-up data: a node's memory against the
-// device's, the fullest storage against the device's, and that a data read of its text plans the same.
+// Tests of a layout's budget (planning/budget.h), on made-up data.
 #include <algorithm>
 #include <vector>
 
@@ -13,249 +12,315 @@ using namespace protocol;
 
 namespace {
 
-// made-up data of 4 layers for two stages of two nodes (four shards), of the settings' context and chunk
-ModelData data_of(const Settings &set)
+// Four layers, for two stages of two nodes (four shards), with the settings' context and chunk.
+ModelData make_data(const Settings &settings)
 {
-	ModelData m = made_up(4, 7);
-	m.S = 4;
-	m.n_ctx = set.n_ctx;
-	m.tokens = set.chunk_len;
-	return m;
+	ModelData data = make_made_up_data(4, 7);
+	data.S = 4;
+	data.n_ctx = settings.n_ctx;
+	data.tokens = settings.chunk_len;
+	return data;
 }
 
-// two budgets alike: the division and every stage's items
-bool alike(const Budget &a, const Budget &b)
+// The same division, and the same items on every stage.
+bool is_same_plan(const Budget &plan, const Budget &other)
 {
-	bool same = a.first == b.first && a.table_stages == b.table_stages && a.node.size() == b.node.size() &&
-		    a.kinds[0].udp.in == b.kinds[0].udp.in && a.kinds[0].udp.out == b.kinds[0].udp.out;
-	for (size_t i = 0; same && i < a.node.size(); i++)
-		same = a.node[i].first == b.node[i].first && a.node[i].last == b.node[i].last && a.node[i].running() == b.node[i].running() &&
-		       a.node[i].loading() == b.node[i].loading() && a.node[i].values_kept == b.node[i].values_kept &&
-		       a.node[i].values_in_flight == b.node[i].values_in_flight && a.node[i].serving == b.node[i].serving;
-	return same;
+	bool is_same = plan.first == other.first && plan.table_stages == other.table_stages &&
+		plan.node.size() == other.node.size() && plan.kinds[0].udp.in == other.kinds[0].udp.in &&
+		plan.kinds[0].udp.out == other.kinds[0].udp.out;
+	for (size_t stage = 0; is_same && stage < plan.node.size(); stage++)
+		is_same = plan.node[stage].first == other.node[stage].first &&
+			plan.node[stage].last == other.node[stage].last &&
+			plan.node[stage].running() == other.node[stage].running() &&
+			plan.node[stage].loading() == other.node[stage].loading() &&
+			plan.node[stage].values_kept == other.node[stage].values_kept &&
+			plan.node[stage].values_in_flight == other.node[stage].values_in_flight &&
+			plan.node[stage].for_peers == other.node[stage].for_peers;
+	return is_same;
 }
 
-}	// namespace
+}  // namespace
 
-TEST(layout_budget)
+TEST(budget_refuses_a_plan_that_exceeds_the_memory_or_the_socket_limits)
 {
-	const Layout l = block_layout(2, 2, 8, 1);
-	const Settings set;
-	const ModelData m = data_of(set);
-	const device::NetworkSpec net;
-	device::DeviceSpec dev;	// no memory said: nothing is refused
-	const Budget all = layout_budget(m, l, net, set, UINT64_MAX, device::Devices(dev));
-	CHECK(all.fits());
-	CHECK(all.first.size() == 3 && all.first.front() == 0 && all.first.back() == 4 && all.node.size() == 2);
-	CHECK(all.node[0].first == 0 && all.node[0].last == all.first[1] - 1 && all.node[1].last == 3);
-	CHECK(all.table_stages == std::vector<int>{ 0 } || all.table_stages == (std::vector<int>{ 0, 1 }));	// layer 0's, the PLE layer 1's
-	// a memory all of it takes: the same plan; a byte less: refused, for nothing of it is less where there is less
-	dev.memory = all.heaviest().peak();
-	const Budget in = layout_budget(m, l, net, set, UINT64_MAX, device::Devices(dev), &all.first);
-	CHECK(in.fits() && alike(in, all));
-	dev.memory--;
-	const Budget over = layout_budget(m, l, net, set, UINT64_MAX, device::Devices(dev), &all.first);
-	CHECK(!over.fits() && alike(over, all) && over.refusal().find("heaviest node") != std::string::npos);
-	// the sockets' buffers against the device's limits, whatever the memory
-	dev.memory = 0;
-	dev.sock = { 1000, 1000 };
-	CHECK(!layout_budget(m, l, net, set, UINT64_MAX, device::Devices(dev)).fits());
-	dev.sock = {};
-	// a division given is taken as it is; one that is not the layout's stages of the data's layers is refused
-	const std::vector<int> given = { 0, 3, 4 }, wrong = { 0, 2, 3 }, short_ = { 0, 4 };
-	CHECK(layout_budget(m, l, net, set, UINT64_MAX, device::Devices(dev), &given).first == given);
-	CHECK_THROWS(layout_budget(m, l, net, set, UINT64_MAX, device::Devices(dev), &wrong), std::invalid_argument);
-	CHECK_THROWS(layout_budget(m, l, net, set, UINT64_MAX, device::Devices(dev), &short_), std::invalid_argument);
-	// the graphs kept within the cap: a node no heavier
-	CHECK(layout_budget(m, l, net, set, 4, device::Devices(dev)).heaviest().peak() < all.heaviest().peak());
-	// a data made for another layout, context or chunk is refused
-	Settings other = set;
-	other.n_ctx = set.n_ctx / 2;
-	CHECK_THROWS(layout_budget(m, l, net, other, UINT64_MAX, device::Devices(dev)), std::invalid_argument);
-	other = set;
-	other.chunk_len = set.chunk_len + 1;
-	CHECK_THROWS(layout_budget(m, l, net, other, UINT64_MAX, device::Devices(dev)), std::invalid_argument);
-	CHECK_THROWS(layout_budget(m, block_layout(2, 1, 4, 1), net, set, UINT64_MAX, device::Devices(dev)), std::invalid_argument);
-	CHECK_THROWS(layout_budget(m, block_layout(3, 2, 8, 1), net, set, UINT64_MAX, device::Devices(dev)), std::invalid_argument);
-	// the data read of its text plans the same, with a memory and without
-	const ModelData read = model_data_of(model_data_text(m));
-	CHECK(alike(layout_budget(read, l, net, set, UINT64_MAX, device::Devices(dev)), all));
-	dev.memory = all.heaviest().peak() - 1;
-	CHECK(alike(layout_budget(read, l, net, set, UINT64_MAX, device::Devices(dev)), layout_budget(m, l, net, set, UINT64_MAX, device::Devices(dev))));
+	const Layout layout = make_block_layout(2, 2, 8, 1);
+	const Settings settings;
+	const ModelData data = make_data(settings);
+	const device::NetworkSpec network;
+	device::DeviceSpec device;  // no memory given: nothing is refused
+	const Budget unlimited = layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device));
+	CHECK(unlimited.fits());
+	CHECK(unlimited.first.size() == 3 && unlimited.first.front() == 0 && unlimited.first.back() == 4 &&
+		unlimited.node.size() == 2);
+	CHECK(unlimited.node[0].first == 0 && unlimited.node[0].last == unlimited.first[1] - 1 &&
+		unlimited.node[1].last == 3);
+	// Layer 0 and the PLE layer 1 read tables.
+	CHECK(unlimited.table_stages == std::vector<int>{ 0 } || unlimited.table_stages == (std::vector<int>{ 0, 1 }));
+	// With just enough memory the plan is the same. With a byte less it is refused: no item shrinks to fit.
+	device.memory = unlimited.heaviest().peak();
+	const Budget exact =
+		layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device), &unlimited.first);
+	CHECK(exact.fits() && is_same_plan(exact, unlimited));
+	device.memory--;
+	const Budget one_byte_less =
+		layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device), &unlimited.first);
+	CHECK(!one_byte_less.fits() && is_same_plan(one_byte_less, unlimited) &&
+		one_byte_less.refusal().find("heaviest node") != std::string::npos);
+	// socket buffers beyond the device's limits are refused, whatever the memory
+	device.memory = 0;
+	device.sock = { 1000, 1000 };
+	CHECK(!layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device)).fits());
+	device.sock = {};
+	// A given division is taken as it is. One that does not divide the data's layers into the layout's stages is
+	// refused.
+	const std::vector<int> given = { 0, 3, 4 }, wrong_count = { 0, 2, 3 }, too_short = { 0, 4 };
+	CHECK(layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device), &given).first ==
+		given);
+	CHECK_THROWS(layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device), &wrong_count),
+		std::invalid_argument);
+	CHECK_THROWS(layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device), &too_short),
+		std::invalid_argument);
+	// with a cap on the kept graphs a node is lighter
+	CHECK(layout_budget(data, layout, network, settings, 4, device::Devices(device)).heaviest().peak() <
+		unlimited.heaviest().peak());
+	// data made for another layout, context or chunk is refused
+	Settings other_settings = settings;
+	other_settings.n_ctx = settings.n_ctx / 2;
+	CHECK_THROWS(layout_budget(data, layout, network, other_settings, UINT64_MAX, device::Devices(device)),
+		std::invalid_argument);
+	other_settings = settings;
+	other_settings.chunk_len = settings.chunk_len + 1;
+	CHECK_THROWS(layout_budget(data, layout, network, other_settings, UINT64_MAX, device::Devices(device)),
+		std::invalid_argument);
+	CHECK_THROWS(layout_budget(data, make_block_layout(2, 1, 4, 1), network, settings, UINT64_MAX,
+			     device::Devices(device)),
+		std::invalid_argument);
+	CHECK_THROWS(layout_budget(data, make_block_layout(3, 2, 8, 1), network, settings, UINT64_MAX,
+			     device::Devices(device)),
+		std::invalid_argument);
+	// data read back from its text gives the same plan, with a memory and without
+	const ModelData read_back = model_data_of(model_data_text(data));
+	CHECK(is_same_plan(
+		layout_budget(read_back, layout, network, settings, UINT64_MAX, device::Devices(device)), unlimited));
+	device.memory = unlimited.heaviest().peak() - 1;
+	CHECK(is_same_plan(layout_budget(read_back, layout, network, settings, UINT64_MAX, device::Devices(device)),
+		layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device))));
 }
 
-// The fullest storage (Budget::stored): the shards the layout has a node hold and their stages' tables, each as a node
-// of its stage holds them, and a longest request's log; a device whose storage holds less refuses the plan
-TEST(layout_budget_storage)
+// The fullest storage (Budget::kinds, KindBudget::stored) holds the shards assigned to a node, their stages' tables and
+// a longest request's logs. A device with less storage refuses the plan.
+TEST(budget_refuses_a_plan_that_exceeds_the_storage)
 {
-	const Layout l = block_layout(2, 2, 8, 2);	// two blocks of two shards: stage 0's, stage 1's
-	Settings set;
-	const ModelData m = data_of(set);
-	const device::NetworkSpec net;
-	device::DeviceSpec dev;	// no storage said: nothing is refused for it
-	const Budget b = layout_budget(m, l, net, set, UINT64_MAX, device::Devices(dev));
-	const NodeStored &s = b.kinds[0].stored;
-	const uint64_t block0 = 2 * b.node[0].stage.held + b.node[0].stage.tables, block1 = 2 * b.node[1].stage.held + b.node[1].stage.tables;
-	CHECK(b.fits() && b.kinds[0].storage == 0 && s.shards == 2 && s.logs > 0 && b.node[0].stage.tables > 0);
-	CHECK(s.logs == (uint64_t)set.n_ctx * s.logs_token);
-	CHECK(s.weights + s.tables == std::max(block0, block1) && s.node == (block0 >= block1 ? 0 : 2));	// node 0 is home 0's, node 2 home 2's
-	// every shard in one block: its weights and every stage's tables
-	const NodeStored all = layout_budget(m, block_layout(2, 2, 8, 4), net, set, UINT64_MAX, device::Devices(dev)).kinds[0].stored;
-	CHECK(all.shards == 4 && all.weights == 2 * (b.node[0].stage.held + b.node[1].stage.held) &&
-	      all.tables == b.node[0].stage.tables + b.node[1].stage.tables && all.logs == s.logs);
-	// a storage that holds it fits; one that holds less refuses the plan, and says why
-	dev.storage.gb = (double)s.all() * 1.001 / 1e9;
-	const Budget in = layout_budget(m, l, net, set, UINT64_MAX, device::Devices(dev));
-	CHECK(in.fits() && in.kinds[0].storage == dev.storage.bytes());
-	dev.storage.gb = (double)s.all() * 0.999 / 1e9;
-	const Budget out = layout_budget(m, l, net, set, UINT64_MAX, device::Devices(dev));
-	CHECK(!out.fits() && out.refusal().find("storage") != std::string::npos && out.kinds[0].stored.all() == s.all());
+	const Layout layout = make_block_layout(2, 2, 8, 2);  // two blocks of two shards: stage 0's and stage 1's
+	Settings settings;
+	const ModelData data = make_data(settings);
+	const device::NetworkSpec network;
+	device::DeviceSpec device;  // no storage given: nothing is refused for it
+	const Budget budget = layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device));
+	const NodeStored &stored = budget.kinds[0].stored;
+	const uint64_t block0 = 2 * budget.node[0].stage.held + budget.node[0].stage.tables,
+		       block1 = 2 * budget.node[1].stage.held + budget.node[1].stage.tables;
+	CHECK(budget.fits() && budget.kinds[0].storage == 0 && stored.shards == 2 && stored.logs > 0 &&
+		budget.node[0].stage.tables > 0);
+	CHECK(stored.logs == (uint64_t)settings.n_ctx * stored.logs_token);
+	// Nodes 0 and 2 are the first of the two blocks.
+	CHECK(stored.weights + stored.tables == std::max(block0, block1) && stored.node == (block0 >= block1 ? 0 : 2));
+	// one block with every shard: all weights, and every stage's tables
+	const NodeStored every_shard = layout_budget(
+		data, make_block_layout(2, 2, 8, 4), network, settings, UINT64_MAX, device::Devices(device))
+					       .kinds[0]
+					       .stored;
+	CHECK(every_shard.shards == 4 &&
+		every_shard.weights == 2 * (budget.node[0].stage.held + budget.node[1].stage.held) &&
+		every_shard.tables == budget.node[0].stage.tables + budget.node[1].stage.tables &&
+		every_shard.logs == stored.logs);
+	// a storage just larger fits, one just smaller refuses the plan
+	device.storage.gb = (double)stored.all() * 1.001 / 1e9;
+	const Budget fitting = layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device));
+	CHECK(fitting.fits() && fitting.kinds[0].storage == device.storage.bytes());
+	device.storage.gb = (double)stored.all() * 0.999 / 1e9;
+	const Budget refused = layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device));
+	CHECK(!refused.fits() && refused.refusal().find("storage") != std::string::npos &&
+		refused.kinds[0].stored.all() == stored.all());
 }
 
-// A model on one shard is refused, however many nodes are on it, and whatever they hold; on two it is not
-TEST(layout_budget_of_one_shard)
+// A layout of one shard is refused, however many nodes are on it. One of two shards is not.
+TEST(budget_refuses_a_layout_of_one_shard)
 {
-	const Settings set;
+	const Settings settings;
 	const auto refusal = [&](int G, int nodes) {
-		ModelData m = made_up(4, 7);
-		m.P = 1;
-		m.S = G;
-		m.n_ctx = set.n_ctx;
-		m.tokens = set.chunk_len;
-		return layout_budget(m, block_layout(G, 1, nodes, 1), device::NetworkSpec{}, set, UINT64_MAX, device::Devices(device::DeviceSpec{})).refusal();
+		ModelData data = make_made_up_data(4, 7);
+		data.P = 1;
+		data.S = G;
+		data.n_ctx = settings.n_ctx;
+		data.tokens = settings.chunk_len;
+		return layout_budget(data, make_block_layout(G, 1, nodes, 1), device::NetworkSpec{}, settings,
+			UINT64_MAX, device::Devices(device::DeviceSpec{}))
+			.refusal();
 	};
 	for (int nodes : { 1, 2, 5 })
 		CHECK(refusal(1, nodes).starts_with("a layout of 1 shard"), refusal(1, nodes));
 	CHECK(refusal(2, 2).empty(), refusal(2, 2));
 }
 
-// Nodes of several kinds of device. Each kind is to hold the heaviest stage, whatever its own nodes' stages, and its own
-// nodes' storages; one that does not refuses the plan by its name and its nodes. The conditions are of the kind each
-// is hardest on
-TEST(layout_budget_by_kind)
+// Nodes of several kinds of device. A node of any kind must hold the heaviest stage, wherever its home is, since it may
+// move there. Of the storage it must hold only what is assigned to the nodes of its kind. A refusal names the kind and
+// its nodes. Each condition follows from the kind it is hardest on.
+TEST(budget_checks_each_kind_of_device_against_its_own_limits)
 {
-	const Layout l = block_layout(2, 2, 8, 2);
-	const Settings set;
-	const ModelData m = data_of(set);
-	const device::NetworkSpec net;
-	device::DeviceSpec dev;
-	dev.gbs = 1e-6;
-	dev.storage = { 20, 0.5, 0 };
-	const Budget alone = layout_budget(m, l, net, set, UINT64_MAX, device::Devices(dev));
-	const uint64_t peak = alone.heaviest().peak();
-	const auto with = [&](auto &&change, const std::vector<int> &nodes) {
-		device::DeviceSpec other = dev;
+	const Layout layout = make_block_layout(2, 2, 8, 2);
+	const Settings settings;
+	const ModelData data = make_data(settings);
+	const device::NetworkSpec network;
+	device::DeviceSpec device;
+	device.gbs = 1e-6;
+	device.storage = { 20, 0.5, 0 };
+	const Budget nominal = layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device));
+	const uint64_t peak = nominal.heaviest().peak();
+	const auto budget_with = [&](auto &&change, const std::vector<int> &nodes) {
+		device::DeviceSpec other = device;
 		change(other);
-		device::Devices devices(dev);
+		device::Devices devices(device);
 		devices.add("other", other, nodes);
-		return layout_budget(m, l, net, set, UINT64_MAX, devices);
+		return layout_budget(data, layout, network, settings, UINT64_MAX, devices);
 	};
-	const int light = alone.heaviest().g == 0 ? 2 : 0;	// home on the lighter stage: it is to hold the heavier all the same
-	const Budget small = with([&](device::DeviceSpec &d) { d.memory = peak - 1; }, { light, light + 1, light + 4 });
-	const std::string why = small.refusal();
-	CHECK(small.first == alone.first && small.kinds.size() == 2 && !small.kinds[0].memory && small.kinds[1].memory == peak - 1);
-	CHECK(why.starts_with(std::format("device other (nodes {}-{}, {}): the plan's heaviest node takes", light, light + 1, light + 4)), why);
-	CHECK(with([&](device::DeviceSpec &d) { d.memory = peak; }, { light }).fits());
-	// a kind no node is of asks nothing
-	CHECK(with([&](device::DeviceSpec &d) { d.memory = 1; }, {}).fits());
-	// the storage: of the kind's own nodes alone. Node 0's block and node 2's hold different weights and tables
-	const auto stored = [&](int node) {
-		const Budget b = with([](device::DeviceSpec &) {}, { node });
-		return b.kinds[1].stored.all();
+	// Its home is on the lighter stage: it must hold the heavier one all the same.
+	const int light_node = nominal.heaviest().stage_index == 0 ? 2 : 0;
+	const Budget small_memory = budget_with([&](device::DeviceSpec &device) { device.memory = peak - 1; },
+		{ light_node, light_node + 1, light_node + 4 });
+	const std::string refusal = small_memory.refusal();
+	CHECK(small_memory.first == nominal.first && small_memory.kinds.size() == 2 && !small_memory.kinds[0].memory &&
+		small_memory.kinds[1].memory == peak - 1);
+	CHECK(refusal.starts_with(std::format("device other (nodes {}-{}, {}): the plan's heaviest node takes",
+		      light_node, light_node + 1, light_node + 4)),
+		refusal);
+	CHECK(budget_with([&](device::DeviceSpec &device) { device.memory = peak; }, { light_node }).fits());
+	// a kind that no node is of asks for nothing
+	CHECK(budget_with([&](device::DeviceSpec &device) { device.memory = 1; }, {}).fits());
+	// Only the kind's own nodes count for its storage: nodes 0 and 2 store different blocks, and a storage between
+	// the two sizes fits one of them.
+	const auto stored_bytes = [&](int node) {
+		const Budget budget = budget_with([](device::DeviceSpec &) {}, { node });
+		return budget.kinds[1].stored.all();
 	};
-	const int full = stored(0) > stored(2) ? 0 : 2, less = 2 - full;
-	const auto gb = [&](device::DeviceSpec &d) { d.storage.gb = (double)(stored(0) + stored(2)) / 2 / 1e9; };
-	CHECK(stored(full) > stored(less) && with(gb, { less }).fits());
-	const std::string over = with(gb, { less, full }).refusal();
-	CHECK(over.starts_with(std::format("device other (nodes 0, 2): node {}'s storage holds", full)), over);
-	// the sockets' limits, and the conditions: a storage half as fast loads a shard in twice the time, a memory half as fast
-	// computes a step in as much longer as its reads
-	CHECK(with([](device::DeviceSpec &d) { d.sock = { 1000, 1000 }; }, { 5 }).refusal().starts_with("device other (nodes 5): a UDP socket's"));
-	const auto conditions_with = [&](const device::DeviceSpec &d) {
-		device::Devices devices(dev);
-		devices.add("other", d, { 5 });
-		return conditions(demands_of(m, l, alone.first, dev.gbs), l, net, set, devices);
+	const int fuller_node = stored_bytes(0) > stored_bytes(2) ? 0 : 2, emptier_node = 2 - fuller_node;
+	const auto set_storage_between = [&](device::DeviceSpec &device) {
+		device.storage.gb = (double)(stored_bytes(0) + stored_bytes(2)) / 2 / 1e9;
 	};
-	const Conditions same = conditions_with(dev);
-	device::DeviceSpec slow = dev, fast = dev;
+	CHECK(stored_bytes(fuller_node) > stored_bytes(emptier_node) &&
+		budget_with(set_storage_between, { emptier_node }).fits());
+	const std::string storage_refusal = budget_with(set_storage_between, { emptier_node, fuller_node }).refusal();
+	CHECK(storage_refusal.starts_with(
+		      std::format("device other (nodes 0, 2): node {}'s storage holds", fuller_node)),
+		storage_refusal);
+	// The socket limits are the kind's own. A storage half as fast doubles the load. A memory half as fast makes a
+	// step longer.
+	CHECK(budget_with([](device::DeviceSpec &device) { device.sock = { 1000, 1000 }; }, { 5 })
+			.refusal()
+			.starts_with("device other (nodes 5): a UDP socket's"));
+	const auto conditions_with = [&](const device::DeviceSpec &other) {
+		device::Devices devices(device);
+		devices.add("other", other, { 5 });
+		return conditions(
+			demands_of(data, layout, nominal.first, device.gbs), layout, network, settings, devices);
+	};
+	const Conditions same = conditions_with(device);
+	device::DeviceSpec slow = device, fast = device;
 	slow.storage.mbs = 10, slow.storage.ms = 1, slow.gbs /= 2;
 	fast.storage.mbs = 40, fast.gbs *= 2;
 	const Conditions slower = conditions_with(slow), faster = conditions_with(fast);
-	CHECK(std::abs(slower.load_s - 2 * same.load_s) < 1e-8 && slower.step_s > same.step_s && slower.trip_s == same.trip_s && slower.pull_s == same.pull_s);
+	CHECK(std::abs(slower.load_s - 2 * same.load_s) < 1e-8 && slower.step_s > same.step_s &&
+		slower.one_way_delay_s == same.one_way_delay_s && slower.pull_s == same.pull_s);
 	CHECK(faster.load_s == same.load_s && faster.step_s == same.step_s);
-	// ... and a core of its own, busier with each datagram than the nominal one, has its all-reduces take longer
-	device::DeviceSpec busy = dev;
+	// a core slower at each datagram makes the all-reduces, and so a step, take longer
+	device::DeviceSpec busy = device;
 	busy.core.in = busy.core.out = 1000000;
 	CHECK(conditions_with(busy).step_s > same.step_s && conditions_with(busy).load_s == same.load_s);
 }
 
-// What a program reads of a budget says what it is refused by: each thing taken beside what there is of it, on the kind of
-// device it is hardest on; and what a token's logs take
-TEST(budget_figures)
+// The figures give each amount beside its limit, for the kind of device that comes closest to it, and 0 0 if no limit
+// is known. They also give the log bytes of a token.
+TEST(budget_figures_give_each_amount_beside_its_limit)
 {
-	const Layout l = block_layout(2, 2, 8, 2);
-	const Settings set;
-	const ModelData m = data_of(set);
-	device::DeviceSpec dev, small;
-	dev.gbs = small.gbs = 1e-6;
-	dev.memory = 1ull << 40, small.memory = 1000;
-	dev.sock = { 1 << 20, 1 << 30 };
+	const Layout layout = make_block_layout(2, 2, 8, 2);
+	const Settings settings;
+	const ModelData data = make_data(settings);
+	device::DeviceSpec device, small;
+	device.gbs = small.gbs = 1e-6;
+	device.memory = 1ull << 40, small.memory = 1000;
+	device.sock = { 1 << 20, 1 << 30 };
 	small.storage.gb = 2e-6;
-	device::Devices devices(dev);
+	device::Devices devices(device);
 	devices.add("small", small, { 5 });
-	const Budget b = layout_budget(m, l, device::NetworkSpec{}, set, UINT64_MAX, devices);
-	const auto has = [&](const std::string &name, uint64_t x) { return (" " + b.figures() + " ").find(std::format(" {} {} ", name, x)) != std::string::npos; };
-	CHECK(b.kinds[0].stored.logs_token > 0 && has("logs_token_bytes", b.kinds[0].stored.logs_token), b.figures());
-	CHECK(has("shards", 4) && has("shards_least", 2) && has("peak_bytes", b.heaviest().peak()) && has("memory_bytes", 1000), b.figures());
-	CHECK(has("stored_bytes", b.kinds[1].stored.all()) && has("storage_bytes", 2000), b.figures());
-	CHECK(has("receive_bytes", (uint64_t)b.kinds[0].udp.in / 2) && has("rmem_max", 1 << 20) && has("wmem_max", 1 << 30), b.figures());
-	const Budget unsaid = layout_budget(m, l, device::NetworkSpec{}, set, UINT64_MAX, device::Devices(device::DeviceSpec{}));
-	CHECK(unsaid.figures().ends_with("peak_bytes 0 memory_bytes 0 stored_bytes 0 storage_bytes 0 receive_bytes 0 rmem_max 0 send_bytes 0 wmem_max 0"), unsaid.figures());
+	const Budget budget = layout_budget(data, layout, device::NetworkSpec{}, settings, UINT64_MAX, devices);
+	const auto has_figure = [&](const std::string &name, uint64_t value) {
+		return (" " + budget.figures() + " ").find(std::format(" {} {} ", name, value)) != std::string::npos;
+	};
+	CHECK(budget.kinds[0].stored.logs_token > 0 &&
+			has_figure("logs_token_bytes", budget.kinds[0].stored.logs_token),
+		budget.figures());
+	CHECK(has_figure("shards", 4) && has_figure("shards_least", 2) &&
+			has_figure("peak_bytes", budget.heaviest().peak()) && has_figure("memory_bytes", 1000),
+		budget.figures());
+	CHECK(has_figure("stored_bytes", budget.kinds[1].stored.all()) && has_figure("storage_bytes", 2000),
+		budget.figures());
+	CHECK(has_figure("receive_bytes", (uint64_t)budget.kinds[0].udp.in / 2) && has_figure("rmem_max", 1 << 20) &&
+			has_figure("wmem_max", 1 << 30),
+		budget.figures());
+	const Budget without_limits = layout_budget(
+		data, layout, device::NetworkSpec{}, settings, UINT64_MAX, device::Devices(device::DeviceSpec{}));
+	CHECK(without_limits.figures().ends_with(
+		      "peak_bytes 0 memory_bytes 0 stored_bytes 0 storage_bytes 0 receive_bytes 0 rmem_max 0 send_bytes 0 wmem_max 0"),
+		without_limits.figures());
 }
 
-// Each all-reduce of a stage's layers is counted once: the last of a stage that hands on is the handoff, which the stage
-// does not wait at; the last stage hands none on
-TEST(demands_count_each_allreduce_once)
+// Each all-reduce of a stage's layers is counted once. The last one of a stage that hands on is the handoff, at which
+// the stage does not wait. The last stage has no handoff.
+TEST(budget_demands_count_each_allreduce_once)
 {
-	const Settings set;
-	ModelData m = data_of(set);
-	m.handoff_token = 9;
-	const std::vector<int> first{ 0, 2, m.n_layer() };	// (layers 0 and 1, the PLE layer: two all-reduces and three)
-	const Demands d = demands_of(m, block_layout(2, 2, 8, 2), first, 1e-6);
-	CHECK(d.shape.stages[0].allreduces.size() == 4 && d.shape.stages[0].handoff.added == 9);
-	CHECK(d.shape.stages[1].allreduces.size() == 4 && d.shape.stages[1].handoff == AllreduceBytes{});
+	const Settings settings;
+	ModelData data = make_data(settings);
+	data.handoff_token = 9;
+	// Layers 0 and 1, the PLE layer, have two and three all-reduces.
+	const std::vector<int> first_layers{ 0, 2, data.n_layer() };
+	const Demands demands = demands_of(data, make_block_layout(2, 2, 8, 2), first_layers, 1e-6);
+	CHECK(demands.shape.stages[0].allreduces.size() == 4 && demands.shape.stages[0].handoff.added == 9);
+	CHECK(demands.shape.stages[1].allreduces.size() == 4 && demands.shape.stages[1].handoff == AllreduceBytes{});
 }
 
-// What every node goes by alike is of the plan, not of the device that reckons it: with nodes of several kinds, the
-// layers are divided as with the nominal device alone (of the least memory), and the group's identity (group_identity) is one,
-// whatever the other kinds are and whichever nodes are of them. A node that took its own device for the nominal one
-// would come to another division, and be of another group
-TEST(layout_budget_of_one_group)
+// All nodes must come to the same division and the same group id (make_group_id), whatever kinds of device they are and
+// whichever nodes are of them. So both follow from the nominal device and the least memory. A node that took its own
+// device for the nominal one would divide the layers differently and be of another group.
+TEST(budget_gives_every_node_the_same_division_and_group_id)
 {
-	const Layout l = block_layout(2, 2, 8, 2);
-	const Settings set;
-	ModelData m = made_up(7, 7);
-	m.S = 4;
-	m.n_ctx = set.n_ctx;
-	m.tokens = set.chunk_len;
-	device::NetworkSpec net;
-	const auto identity = [&](const device::Devices &devices) {
-		const Budget b = layout_budget(m, l, net, set, UINT64_MAX, devices);
-		Layout of = l;
-		of.table_stages = b.table_stages;
-		return group_identity(of, terms_of(set, demands_of(m, l, b.first, devices.nominal().gbs).shape), timing_of(set));
+	const Layout layout = make_block_layout(2, 2, 8, 2);
+	const Settings settings;
+	ModelData data = make_made_up_data(7, 7);
+	data.S = 4;
+	data.n_ctx = settings.n_ctx;
+	data.tokens = settings.chunk_len;
+	device::NetworkSpec network;
+	const auto group_id_with = [&](const device::Devices &devices) {
+		const Budget budget = layout_budget(data, layout, network, settings, UINT64_MAX, devices);
+		Layout layout_with_tables = layout;
+		layout_with_tables.table_stages = budget.table_stages;
+		return make_group_id(layout_with_tables,
+			make_group_config(
+				settings, demands_of(data, layout, budget.first, devices.nominal().gbs).shape),
+			make_timing(settings));
 	};
 	device::DeviceSpec nominal, other;
 	nominal.gbs = 1e-7;
 	other.gbs = 1e-3;
-	nominal.memory = other.memory = 1ull << 40;	// (which any division fits: the speed settles it)
+	nominal.memory = other.memory = 1ull << 40;  // any division fits, so the speed decides
 	other.core = { 1000, 1000, 1000, 1000 };
 	other.storage = { 5, 1, 0 };
-	const uint32_t group = identity(device::Devices(nominal));
+	const uint32_t nominal_group_id = group_id_with(device::Devices(nominal));
 	for (const std::vector<int> &nodes : { std::vector<int>{ 0 }, { 1, 3, 6 }, { 0, 1, 2, 3, 4, 5, 6, 7 } }) {
 		device::Devices devices(nominal);
 		devices.add("other", other, nodes);
-		CHECK(identity(devices) == group);
+		CHECK(group_id_with(devices) == nominal_group_id);
 	}
-	CHECK(identity(device::Devices(other)) != group);	// (its division is another: this sees a node that takes its own)
+	// With the other device as the nominal one the group is another: the test would see a node that takes its own.
+	CHECK(group_id_with(device::Devices(other)) != nominal_group_id);
 }

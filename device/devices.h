@@ -1,8 +1,8 @@
 // The devices of a run's nodes: the kinds there are, and which each node is. Two things are asked of a device, and each
 // has its type, so that neither is taken for the other. The nominal device, one a run, is what the numbers are reckoned
 // of that all nodes go by alike (how the model is divided and split, the times that follow from the link): a node that
-// reckoned one of them of its own device would be of another group than the rest. A node's own device says how fast that
-// node is, and what fits it.
+// reckoned one of them of its own device would be of another group than the rest. A node's own device says how fast
+// that node is, and what fits it.
 #pragma once
 #include <map>
 #include <string>
@@ -14,9 +14,9 @@
 namespace device {
 
 struct NominalDevice {
-	double gbs = 0;		// its memory's bandwidth, GB/s
+	double gbs = 0;  // its memory's bandwidth, GB/s
 	CoreCosts core;
-	SocketLimits sock;	// ... which hold for a requester's sockets too, a process on no node
+	SocketLimits sock;  // ... which hold for a requester's sockets too, a process on no node
 };
 
 struct DeviceKind {
@@ -35,9 +35,12 @@ struct Slower {
 struct Devices {
 	// the first: every node's not said to be another, and the one the nominal device is
 	std::vector<DeviceKind> kinds;
-	std::vector<int> kind_of;	// by node: which of kinds (a node past the end: the first)
+	std::vector<int> kind_of;  // by node: which of kinds (a node past the end: the first)
 
-	explicit Devices(const DeviceSpec &every = {}) : kinds{ { "nominal", every } } {}
+	explicit Devices(const DeviceSpec &every = {})
+		: kinds{ { "nominal", every } }
+	{
+	}
 	// one kind more, which these nodes are
 	void add(std::string name, const DeviceSpec &spec, const std::vector<int> &nodes)
 	{
@@ -58,13 +61,15 @@ struct Devices {
 			out[kind(n)].push_back(n);
 		return out;
 	}
-	// How many times as long as the nominal device a node of that kind takes for each (a bandwidth not said: as long)
+	// How many times as long as the nominal device a node of that kind takes for each (a bandwidth not said: as
+	// long)
 	Slower slower(int kind) const
 	{
 		const DeviceSpec &nominal = kinds[0].spec, &own = kinds[(size_t)kind].spec;
-		return { nominal.gbs > 0 && own.gbs > 0 ? nominal.gbs / own.gbs : 1, (1 + own.ops) / (1 + nominal.ops) };
+		return { nominal.gbs > 0 && own.gbs > 0 ? nominal.gbs / own.gbs : 1,
+			(1 + own.ops) / (1 + nominal.ops) };
 	}
 	NominalDevice nominal() const { return { kinds[0].spec.gbs, kinds[0].spec.core, kinds[0].spec.sock }; }
 };
 
-}	// namespace device
+}  // namespace device

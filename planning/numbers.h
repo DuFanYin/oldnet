@@ -1,10 +1,11 @@
-// The numbers a group goes by that a person chooses (protocol/base/settings.h: the failure timeout, the poll period),
-// against the conditions the group runs in (the layout, the link, the device, the model's times): the range the
-// conditions leave each, what follows of the numbers chosen (the outage and the pause that take no node as absent, the
-// pause after a shard is lost), and whether each is within its range. Nothing here chooses a number. A number out of its
-// range either fails a premise of the rules with no fault at all (a timeout so short that a node alive is taken as gone;
-// a poll period shorter than an answer takes), and a group is not to run so; or it only costs (a timeout longer than a
-// replacement takes).
+// Checks the numbers that a person chooses (protocol/base/settings.h: the failure timeout, the refresh interval)
+// against the conditions the group runs in: the layout, the link, the device, the model's times. It gives the range
+// that the conditions leave each number, what follows from the numbers chosen, and whether each is within its range. It
+// chooses nothing.
+//
+// A number out of its range does one of two things. It breaks a premise of the protocol even with no fault (a timeout
+// so short that a live node is taken as failed; a refresh interval shorter than an answer takes), and a group must not
+// run so. Or it only costs time (a timeout longer than a replacement takes).
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -16,85 +17,87 @@
 
 namespace planning {
 
-// What the ranges follow from (planning/budget.h makes them, of a plan's model or a simulation's). Times in seconds
+// What the ranges follow from (made by planning::conditions, planning/budget.h). Times are in seconds.
 struct Conditions {
 	// ---- the layout
-	int N = 0, G = 0, P = 0;	// nodes, stages, shards a stage
+	int N = 0, G = 0, P = 0;  // nodes, stages, shards a stage
 	// ---- the link and the device
-	double trip_s = 0.024;		// a datagram's way at its longest
-	double tick_s = 0.025;		// the protocol is called at least this often
+	double one_way_delay_s = 0.024;  // the longest a datagram takes one way
+	double tick_s = 0.025;           // the protocol is called at least this often
 	double up_mbit = 20;
-	double loss = 0.001;		// of the datagrams, lost
+	double loss = 0.001;  // fraction of datagrams lost
 	// ---- the model on the layout
-	double load_s = 0;		// a shard's weights read from storage
-	double pull_s = 0;		// ... pulled first of a node that stores them, by a node whose storage does not (pull_s)
-	double step_s = 0;		// a step of one token on a stage, the slowest's: its compute and its waits. The fastest the
-					// steps go, as a pipeline: a prompt's chunks take longer
+	double load_s = 0;  // a shard's weights read from storage
+	double pull_s = 0;  // ... pulled first, by a node whose storage has none (pull_s)
+	// One step of one token on the slowest stage: its compute and its waits. The stages work as a pipeline, which
+	// goes no faster than this. A prompt's chunks take longer.
+	double step_s = 0;
 };
 
-// The numbers chosen (protocol::Settings')
+// The numbers chosen (from protocol::Settings).
 struct Chosen {
-	double timeout_s = 0, poll_s = 0, meet_s = 0;
+	double timeout_s = 0, refresh_interval_s = 0, gossip_interval_s = 0;
 };
 
-struct Range {
-	double least = 0, most = 0;
+struct Bounds {
+	double min = 0, max = 0;
 };
 
 struct Numbers {
 	// ---- what the conditions settle
-	double ask_again_s = 0;		// A: an answer has come by then (two trips and a tick)
-	int run = 0;			// the pieces a parity is of at most
-	double parity_from = 0;		// a run of fewer pieces than this saves less than its parity costs
-	// ---- the ranges of the numbers chosen (each of the conditions and of the other numbers chosen)
-	Range timeout_s;		// least: the oldest word of a node that is there is within it: by a half again, and by as long
-					// as a node may hear nothing before it judges anew (Hearsay::silence): cut off for less, it
-					// has every word so much older. (A requester, whom nobody speaks for, bounds it by nothing: it
-					// speaks once a poll period, and is forgotten once a timeout goes by with no word of it after
-					// the last echo of it is a timeout old: two timeouts at the least.) most: what
-					// replacing a node takes (no less than the least a timeout can be set to, in whole ms)
-	Range poll_s;			// least: an answer's time; most: as long as a node may hear nothing before it judges anew
-					// leaves the oldest word of one that is there within the timeout
-	// ---- what follows of the numbers chosen
-	double told_s = 0;		// the oldest word any node has of one that is there (told_s, of all the nodes)
-	double outage_s = 0;		// a node cut off, or its process stopped, this long is taken as gone by none
-	double last_word_s = 0;		// how old the last word of a node is as it goes, with those that judge it by it, on average
-	double find_s = 0;		// from a shard's last node lost to another's going there, on average
-	double pause_least_s = 0;	// the pause after a shard is lost, from the fault to the next token, its replacement's storage
-					// holding the shard: without the steps it replays of the request's logs
-	double pull_s = 0;		// ... and what the pause is longer by where the replacement's storage does not hold the shard
-	// ---- the verdict: of each number chosen out of its range, its setting's name and what is wrong: those that fail a
-	// premise of the rules, and those that only cost
+	double retry_interval_s = 0;  // an answer has come by then (a round trip and a tick)
+	int parity_group = 0;         // the most pieces one parity covers
+	double parity_from = 0;       // a group of fewer pieces than this saves less than its parity costs
+	// ---- the range of each number chosen, given the conditions and the other numbers chosen
+	// min: the age of the oldest news of a live node (gossip_spread_s) and a margin. The margin is half that age,
+	// or the time a node may hear nothing before it stops judging the others (Liveness::isolated_after), whichever
+	// is longer: after hearing nothing for less than that, all its news is older by that much. max: what replacing
+	// a node takes, but no less than the shortest timeout that can be set (min in whole ms).
+	Bounds timeout_s;
+	// min: what an answer takes. max: the longest interval for which the chosen timeout is still at least
+	// timeout_s.min.
+	Bounds refresh_interval_s;
+	// ---- what follows from the numbers chosen
+	double gossip_spread_s = 0;  // the age of the oldest news that any node has of a live one
+	double outage_s = 0;         // a node cut off or stopped for less than this is taken as failed by none
+	double last_news_age_s = 0;  // the age of the last news of a node when it fails, on average
+	double find_s = 0;           // from the loss of a shard's last node until another moves there, on average
+	// The shortest pause after a shard is lost, from the fault to the next token, if the replacement's storage
+	// holds the shard. The replay of the request's earlier steps comes on top.
+	double min_pause_s = 0;
+	double pull_s = 0;  // what the pause is longer by if the replacement must pull the shard first
+	// ---- the verdict: each number out of its range, by its setting's name, and what is wrong. fails: it breaks a
+	// premise of the protocol. costs: it only costs time.
 	struct Out {
 		std::string setting, why;
 	};
 	std::vector<Out> fails, costs;
-	void print(FILE *f, const Chosen &chosen) const;
-	// the same numbers for a program to read: "name value name value .." (F, A and T: the failure timeout, what an answer
-	// takes, the poll period)
+	void print(FILE *file, const Chosen &chosen) const;
+	// The same for a program: "name value name value ..". F, A and T are the failure timeout, what an answer takes,
+	// and the refresh interval.
 	std::string figures(const Chosen &chosen) const;
 };
 
-// the ranges, what follows and the verdict of the numbers chosen in the conditions c
-Numbers numbers(const Conditions &c, const Chosen &chosen);
+Numbers numbers(const Conditions &conditions, const Chosen &chosen);
 
-// How long until what one of N nodes says has come to all by their meetings, s. Each meets another every meet_s, and what
-// either knows both do then: those that know are three times as many after each round, but for the last ones, a few
-// rounds more, about ln ln N (Karp et al., Randomized rumor spreading, 2000; as many here, measured with 321 to 1601
-// nodes). A round is a period and a datagram's way. It is how old the oldest word is that any has of one that is there
-double told_s(int N, double meet_s, double trip_s);
+// Seconds until gossip has brought what one of the nodes says to all of them. It is also the age of the oldest news
+// that any node has of a live one. In a round, a gossip interval and one way, each node exchanges what it knows with
+// one other. So three times as many know it after each round, and the last few of N nodes take about ln ln N rounds
+// more (Karp et al., Randomized rumor spreading, 2000; measured to hold here with 321 to 1601 nodes).
+double gossip_spread_s(int node_count, double gossip_interval_s, double one_way_delay_s);
 
-// A shard's weights of `bytes` bytes pulled of the one node left that stores them, s: a piece a datagram (the piece, its
-// head, IP and UDP) on the giver's link up, which is never still: it has the next range read while one leaves
+// Seconds to pull `bytes` bytes of weights from the only node left that stores them: a piece a datagram, headers
+// included, on an uplink that is never idle (the provider reads the next range while it sends one).
 inline double pull_s(double bytes, double up_mbit)
 {
-	return bytes / (double)device::piece_bytes * (double)(device::piece_bytes + protocol::piece_head_bytes + device::ip_udp_header_bytes) * 8 /
-	       (up_mbit * 1e6);
+	return bytes / (double)device::piece_bytes *
+		(double)(device::piece_bytes + protocol::piece_header_bytes + device::ip_udp_header_bytes) * 8 /
+		(up_mbit * 1e6);
 }
 
-// The failure timeout a group goes by where none is set, ms: the one chosen (protocol::chosen), or the least the
-// conditions leave it where that is more (whole ms). The least is a premise of the rules, the most only a cost, so
-// where the least is above the chosen one the least is what the chosen one's reasons pick there
-double failure_timeout_ms(const Conditions &c, double chosen_ms, double poll_ms, double meet_ms);
+// The failure timeout in ms where none is set: the default (chosen_ms), or the least the conditions leave if that is
+// longer, in whole ms. The least is a premise of the protocol and the most is only a cost, so the least wins.
+double failure_timeout_ms(
+	const Conditions &conditions, double chosen_ms, double refresh_interval_ms, double gossip_interval_ms);
 
-}	// namespace planning
+}  // namespace planning

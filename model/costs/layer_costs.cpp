@@ -9,12 +9,12 @@
 #include <stdexcept>
 #include <string>
 
+#include "ggml.h"
 #include "model/costs/graph_sizes.h"
 #include "model/kv_cache.h"
 #include "model/run/runner.h"
 #include "model/step/stage_plan.h"
 #include "model/tables.h"
-#include "ggml.h"
 
 namespace model {
 
@@ -37,8 +37,8 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 	c.n_ctx = n_ctx;
 	c.tokens = std::max(tokens, 1);
 	const Hparams hl = model_shard(hp, ShardSpec{ 0, -1, 0, -1, P, 0, sp }).shard_hparams;
-	// the all-reduces' values a token: of a layer's kinds (the PLE layer's own apart, with its products split), as the
-	// plan of all the layers has them, and what a chunk step of each layer waits at them
+	// the all-reduces' values a token: of a layer's kinds (the PLE layer's own apart, with its products split), as
+	// the plan of all the layers has them, and what a chunk step of each layer waits at them
 	const StagePlan plan = stage_plan(hp, P, sp, 0, hp.n_layer - 1, true);
 	bool seen[(int)SubgraphKind::last] = {};
 	for (const Subgraph &p : plan.subgraphs) {
@@ -75,9 +75,9 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 		ModelData::Item mix;
 		for (const auto &[name, ti] : g.tensors) {
 			int il = -1;
-			ModelData::Item *p = sscanf(name.c_str(), "blk.%d.", &il) == 1		      ? &on.at(il)
-					      : name.rfind("output", 0) == 0 && name != "output.weight" ? &mix
-												      : nullptr;
+			ModelData::Item *p = sscanf(name.c_str(), "blk.%d.", &il) == 1    ? &on.at(il)
+				: name.rfind("output", 0) == 0 && name != "output.weight" ? &mix
+											  : nullptr;
 			if (!p)
 				continue;
 			const TensorRanges ranges = node_ranges(hp, name, P, sp, k, 0, 0);
@@ -86,7 +86,9 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 			p->held += b;
 			p->experts += routed ? b : 0;
 			p->read += routed ? b * hp.n_used / hp.n_expert : b;
-			load_most(*p, load_buffers(name, ti, ranges, weight_repackable(name) && may_repack(name, ti, ranges)));
+			load_most(*p,
+				load_buffers(
+					name, ti, ranges, weight_repackable(name) && may_repack(name, ti, ranges)));
 		}
 		auto most = [](ModelData::Item &to, const ModelData::Item &x) {
 			to.held = std::max(to.held, x.held);
@@ -99,16 +101,17 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 			most(c.layer[il], on[il]);
 		most(c.head_mix, mix);
 	}
-	int64_t rows_most = 0;	// of the S shards' rows of the head
-	if (auto out = g.tensors.find("output.weight"); out != g.tensors.end())	// the rows of each of the S shards
+	int64_t rows_most = 0;                                                   // of the S shards' rows of the head
+	if (auto out = g.tensors.find("output.weight"); out != g.tensors.end())  // the rows of each of the S shards
 		for (int q = 0; q < S; q++) {
 			const auto [lo, hi] = head_rows(S, q, hp.n_vocab);
 			const TensorRanges ranges = node_ranges(hp, out->first, P, sp, 0, lo, hi);
 			const uint64_t b = held_bytes(out->first, out->second, ranges);
 			c.head_rows.held = std::max(c.head_rows.held, b);
 			c.head_rows.read = std::max(c.head_rows.read, b);
-			load_most(c.head_rows, load_buffers(out->first, out->second, ranges, weight_repackable(out->first) &&
-										  may_repack(out->first, out->second, ranges)));
+			load_most(c.head_rows,
+				load_buffers(out->first, out->second, ranges,
+					weight_repackable(out->first) && may_repack(out->first, out->second, ranges)));
 			rows_most = std::max(rows_most, hi - lo);
 		}
 	// a request's state: its tensors as KvCache::init makes them, in a buffer of ggml's CPU alignment
@@ -121,9 +124,10 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 		c.layer[il].attention = !hp.is_recurrent(il);
 		ggml_free(ctx);
 	}
-	for (const Subgraph &p : plan.subgraphs)	// a step waits at none with one node a layer
+	for (const Subgraph &p : plan.subgraphs)  // a step waits at none with one node a layer
 		if (P > 1 && p.ar)
-			c.layer[p.il].allreduces.push_back({ (uint64_t)p.ar->own * sizeof(float), (uint64_t)p.ar->added * sizeof(float) });
+			c.layer[p.il].allreduces.push_back(
+				{ (uint64_t)p.ar->own * sizeof(float), (uint64_t)p.ar->added * sizeof(float) });
 	auto table = [&](TableId t) {
 		auto it = g.tensors.find(table_names[t]);
 		return it == g.tensors.end() ? 0 : (uint64_t)it->second.nbytes;
@@ -136,4 +140,4 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 	return c;
 }
 
-}	// namespace model
+}  // namespace model

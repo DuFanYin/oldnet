@@ -24,7 +24,7 @@ enum CarriedKind { c_res, c_inj, c_finj, c_n };
 
 struct GraphInputs {
 	const void *data[in_n] = {};
-	int T = 0, n_past = 0, n_kv = 0;	// for QSA's inputs
+	int T = 0, n_past = 0, n_kv = 0;  // for QSA's inputs
 };
 
 // A graph with what it takes and gives: built for one step (in the Runner's scratch: its metadata in
@@ -33,16 +33,16 @@ struct GraphInputs {
 // then moved to its buffer (Runner::graph), which is the allocator's plan for it: it keeps no allocator,
 // so what it holds is its metadata and that buffer (bytes), what the cache counts and the budget charges.
 struct BuiltGraph {
-	std::vector<uint8_t> mem;	// a kept graph's metadata
+	std::vector<uint8_t> mem;  // a kept graph's metadata
 	ggml_context *ctx = nullptr;
 	ggml_cgraph *gf = nullptr;
-	ggml_backend_buffer_t buf = nullptr;	// a kept graph's tensors
-	size_t bytes = 0;		// a kept graph's metadata and buffer
-	bool ran = false;		// run before: its QSA inputs hold an earlier step's values
+	ggml_backend_buffer_t buf = nullptr;  // a kept graph's tensors
+	size_t bytes = 0;                     // a kept graph's metadata and buffer
+	bool ran = false;                     // run before: its QSA inputs hold an earlier step's values
 	ggml_tensor *in[in_n] = {};
-	ggml_tensor *carried[c_n] = {};	// a kept graph's values for the next graphs, in its buffer
+	ggml_tensor *carried[c_n] = {};  // a kept graph's values for the next graphs, in its buffer
 	std::vector<ggml_tensor *> outs, stores;
-	std::vector<std::pair<std::string, ggml_tensor *>> named;	// probes (ModelOps::probe)
+	std::vector<std::pair<std::string, ggml_tensor *>> named;  // probes (ModelOps::probe)
 	QsaInputs qi;
 	bool has_qi = false;
 
@@ -65,9 +65,9 @@ struct GraphBuilder {
 	ModelOps g;
 	const Hparams &hp;
 	int T;
-	// The values carried from the graphs before it (CarriedKind), where they are: from[k], a kept graph's output or a
-	// CarryBuffer's tensor (a step that keeps no graphs carries them in a buffer of its own: Runner). kept: this graph is
-	// built to be kept, so what it carries on stays in its buffer, an output the next graphs read.
+	// The values carried from the graphs before it (CarriedKind), where they are: from[k], a kept graph's output or
+	// a CarryBuffer's tensor (a step that keeps no graphs carries them in a buffer of its own: Runner). kept: this
+	// graph is built to be kept, so what it carries on stays in its buffer, an output the next graphs read.
 	ggml_tensor *const *from = nullptr;
 	bool kept = false;
 
@@ -95,8 +95,8 @@ struct GraphBuilder {
 	// t into dst (a carried value) when the graph has computed everything else
 	void store(ggml_tensor *t, ggml_tensor *dst) { b.stores.push_back(ggml_cpy(b.ctx, t, dst)); }
 
-	// what the graph reads of carried value k: in a kept graph, a tensor of its own with from[k]'s data and no sources
-	// (a tensor with sources would bring the graph that computed it along); else from[k], the CarryBuffer's
+	// what the graph reads of carried value k: in a kept graph, a tensor of its own with from[k]'s data and no
+	// sources (a tensor with sources would bring the graph that computed it along); else from[k], the CarryBuffer's
 	ggml_tensor *carried(CarriedKind k)
 	{
 		if (!kept)
@@ -106,7 +106,8 @@ struct GraphBuilder {
 		a->buffer = from[k]->buffer;
 		return a;
 	}
-	// t carried on as value k: into the CarryBuffer at the graph's end, or in a kept graph an output the next graphs read
+	// t carried on as value k: into the CarryBuffer at the graph's end, or in a kept graph an output the next
+	// graphs read
 	void carry(CarriedKind k, ggml_tensor *t)
 	{
 		if (!kept) {
@@ -116,7 +117,7 @@ struct GraphBuilder {
 		if (t->view_src)
 			t = ggml_cont(b.ctx, t);
 		ggml_set_output(t);
-		b.stores.push_back(t);	// computed with the rest; the next graphs read it
+		b.stores.push_back(t);  // computed with the rest; the next graphs read it
 		b.carried[k] = t;
 	}
 
@@ -129,4 +130,4 @@ struct GraphBuilder {
 	}
 };
 
-}	// namespace model
+}  // namespace model

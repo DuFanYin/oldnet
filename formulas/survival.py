@@ -1,8 +1,8 @@
 """Survival: nodes drawn at random and killed at once, the odds the request is still answered bit for bit.
 
-The request finishes if and only if at least S nodes are left and every shard is stored by a node left. The storage
-is block_layout's: node n's home shard is n mod S, the S homes cut into blocks of at most C consecutive ones, as even as
-can be, a node storing its home's whole block; so every shard stored is every block keeping a node. The odds of that,
+The request finishes if and only if at least S nodes are left and every shard is stored by a node left. The storage is
+make_block_layout's: node n's home shard is n mod S, the S homes cut into blocks of at most C consecutive ones, as even
+as can be, a node storing its home's whole block; so every shard stored is every block keeping a node. The odds of that,
 and the most that may be killed for them, are survival-odds' (exact). Here, by the same counting (a polynomial of the
 groups' ways to lose nodes): every group of nodes keeping j or more, for the blocks (the worst block's nodes left, which
 sets the weights' pull: recovery) and for the shards (each still has a node of its own: none has to move).

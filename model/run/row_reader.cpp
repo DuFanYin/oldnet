@@ -22,7 +22,8 @@ uint64_t RowReader::rows_of(const StepRows &ids) const
 	return n;
 }
 
-bool RowReader::step(uint64_t kv_cache, const StepRows &ids, CpuPad &pad, const std::vector<char> *given_rows, std::vector<float> rows[tab_n])
+bool RowReader::step(uint64_t kv_cache, const StepRows &ids, CpuPad &pad, const std::vector<char> *given_rows,
+	std::vector<float> rows[tab_n])
 {
 	const char *at = nullptr;
 	if (given) {
@@ -37,7 +38,7 @@ bool RowReader::step(uint64_t kv_cache, const StepRows &ids, CpuPad &pad, const 
 		for (int t = 0; t < tab_n && have; t++)
 			have = !tables[t].there || ah.ids.ids[t] == ids.ids[t];
 		if (ah.kv_cache == kv_cache)
-			ah.got = false;	// this KV cache's: taken, or not its step's rows
+			ah.got = false;  // this KV cache's: taken, or not its step's rows
 		pad.point();
 		if (have)
 			pad.wait_storage(ah.ready);
@@ -80,4 +81,4 @@ void RowReader::ahead(uint64_t kv_cache, const StepRows &ids, CpuPad &pad)
 	ah.got = true;
 }
 
-}	// namespace model
+}  // namespace model

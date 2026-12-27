@@ -15,8 +15,8 @@ STORES = (3, 5, 8)      # shards a node stores
 
 def numbers(mode, N, c, args):
     """survival-odds --odds or --most for N nodes each storing c shards: {argument: the number it gives}"""
-    out = subprocess.run([str(BUILD / "survival-odds"), "--stages", str(STAGES), "--P", str(P), mode, str(N), str(c),
-                          *map(str, args)], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([str(BUILD / "survival-odds"), "--stages", str(STAGES), "--shards-per-stage", str(P), mode,
+                          str(N), str(c), *map(str, args)], capture_output=True, text=True, check=True).stdout
     return {float(a): float(v) for a, v in (line.split() for line in out.splitlines())}
 
 

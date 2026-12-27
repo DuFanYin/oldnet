@@ -34,12 +34,12 @@ bool GraphCache::begin(KvCache &kv, const StepShape &sh, bool may, bool again)
 	o.refused = false;
 	const size_t most = alone[sh.T > 1];
 	const size_t has = std::max(o.bytes, o.would);
-	const size_t need = has ? has : most;	// what its graphs take, or would
+	const size_t need = has ? has : most;  // what its graphs take, or would
 	// graphs of this shape kept by the step before: run, with any built beside them kept too
 	const bool keeps = may && cap > 0 && (again || o.bytes > 0) && most <= cap;
 	if (keeps)
 		room(o, need);
-	if (most > cap || others(o) + need > cap) {	// its graphs, if any, go
+	if (most > cap || others(o) + need > cap) {  // its graphs, if any, go
 		drop(o, true);
 		return false;
 	}
@@ -115,7 +115,7 @@ void GraphCache::drop(KvCacheEntry &o, bool evicted)
 	const uint64_t id = o.kv->id;
 	size_t n = 0;
 	for (auto k = graphs.lower_bound(GraphKey{ id, INT_MIN, 0, 0, 0, 0, 0, 0 });
-	     k != graphs.end() && k->first.kv_cache == id; n++) {
+		k != graphs.end() && k->first.kv_cache == id; n++) {
 		stats.bytes -= k->second->bytes;
 		k = graphs.erase(k);
 	}
@@ -137,4 +137,4 @@ void GraphCache::gone(KvCache &kv)
 	kv.watch = nullptr;
 }
 
-}	// namespace model
+}  // namespace model

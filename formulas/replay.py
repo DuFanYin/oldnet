@@ -54,11 +54,11 @@ def going_on_s(n, t_token=token_time.MEASURED_DEFAULT_S):
     return (link.load_s() + n * t) / (1 - t / t_token)
 
 
-def filled_s(stage, cells, givers):
+def filled_s(stage, cells, providers):
     """that many cells filled of so many others of the stage: their links up, or the taker's down, the bound"""
     dev = facts.device()
     bits = 8 * sum(link.sent_bytes(b) for b in log.taken(stage))
-    return cells * bits / (min(dev["link_down_mbit"], givers * dev["link_up_mbit"]) * 1e6)
+    return cells * bits / (min(dev["link_down_mbit"], providers * dev["link_up_mbit"]) * 1e6)
 
 
 def main():

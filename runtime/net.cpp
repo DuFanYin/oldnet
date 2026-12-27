@@ -1,6 +1,5 @@
 #include "runtime/net.h"
 
-
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -49,9 +48,11 @@ static std::string udp_buf(int fd, int force, int opt, int64_t bytes, int64_t de
 {
 	const int half = (int)std::min<int64_t>(bytes / 2, INT32_MAX);
 	const char *limit = opt == SO_RCVBUF ? "rmem_max" : "wmem_max";
-	if (const std::string why = planning::buf_over(opt == SO_RCVBUF ? "a UDP socket's receive buffer" : "a UDP socket's send buffer",
-					     half, device_max, limit); !why.empty())
-		return why;	// the plan's budget is refused before this (planning/budget.h)
+	if (const std::string why = planning::buffer_refusal(
+		    opt == SO_RCVBUF ? "a UDP socket's receive buffer" : "a UDP socket's send buffer", half, device_max,
+		    limit);
+		!why.empty())
+		return why;  // the plan's budget is refused before this (planning/budget.h)
 	if (setsockopt(fd, SOL_SOCKET, force, &half, sizeof(half)) != 0)
 		setsockopt(fd, SOL_SOCKET, opt, &half, sizeof(half));
 	int got = 0;
@@ -68,10 +69,11 @@ static std::string udp_buf(int fd, int force, int opt, int64_t bytes, int64_t de
 		fclose(f);
 	}
 	// the host does not meet the device's spec (its limit is under the device's, which the budget fits)
-	return std::format("a UDP socket's {} buffer: the budget needs {} bytes, the host's kernel gives {} (net.core.{} is "
-		    "{}{}): raise it to at least {} (sysctl -w net.core.{}={}), or run the node with CAP_NET_ADMIN",
-		    opt == SO_RCVBUF ? "receive" : "send", 2 * (int64_t)half, got, limit, max,
-		    device_max > 0 ? std::format(", the device's {}", device_max) : "", half, limit, half);
+	return std::format(
+		"a UDP socket's {} buffer: the budget needs {} bytes, the host's kernel gives {} (net.core.{} is "
+		"{}{}): raise it to at least {} (sysctl -w net.core.{}={}), or run the node with CAP_NET_ADMIN",
+		opt == SO_RCVBUF ? "receive" : "send", 2 * (int64_t)half, got, limit, max,
+		device_max > 0 ? std::format(", the device's {}", device_max) : "", half, limit, half);
 }
 
 std::string udp_bufs_short(const planning::UdpBuffers &b)
@@ -93,7 +95,7 @@ int udp_bind(const std::string &ip, int port, const planning::UdpBuffers &b)
 	if (fd < 0 || bind(fd, (sockaddr *)&a, sizeof(a)) != 0)
 		throw std::system_error(errno, std::generic_category(), std::format("cannot bind UDP {}:{}", ip, port));
 	for (const std::string &why : { udp_buf(fd, SO_RCVBUFFORCE, SO_RCVBUF, b.in, b.max.rmem),
-					 udp_buf(fd, SO_SNDBUFFORCE, SO_SNDBUF, b.out, b.max.wmem) })
+		     udp_buf(fd, SO_SNDBUFFORCE, SO_SNDBUF, b.out, b.max.wmem) })
 		if (!why.empty())
 			throw std::runtime_error(why);
 	return fd;
@@ -103,17 +105,17 @@ void stamp_arrivals(int fd)
 {
 	const int on = 1;
 	if (setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &on, sizeof(on)) != 0)
-		throw std::system_error(errno, std::generic_category(), "cannot have the kernel stamp a UDP socket's datagrams");
+		throw std::system_error(
+			errno, std::generic_category(), "cannot have the kernel stamp a UDP socket's datagrams");
 }
 
-bool udp_addr(const std::string &ip, int port, sockaddr_in &a)
-{
-	return addr_of(ip, port, a);
-}
+bool udp_addr(const std::string &ip, int port, sockaddr_in &a) { return addr_of(ip, port, a); }
 
 int udp_send(int fd, const sockaddr_in &to, const char *data, size_t bytes)
 {
-	return sendto(fd, data, bytes, MSG_DONTWAIT, (const sockaddr *)&to, sizeof(to)) < 0 ? errno : 0;	// lost if it cannot go now, as on a network
+	return sendto(fd, data, bytes, MSG_DONTWAIT, (const sockaddr *)&to, sizeof(to)) < 0
+		? errno
+		: 0;  // lost if it cannot go now, as on a network
 }
 
 int UdpIn::recv(int fd)
@@ -142,8 +144,10 @@ int UdpIn::recv(int fd)
 			clock_gettime(CLOCK_REALTIME, &real);
 			const int64_t mono = (int64_t)host_ns();
 			auto ns = [](const timespec &t) { return (int64_t)t.tv_sec * 1000000000LL + t.tv_nsec; };
-			const int64_t ago = std::max<int64_t>(0, ns(real) - ns(stamp));	// before now; a stamp not yet: now
-			at = device_at((uint64_t)std::max<int64_t>(1, mono - ago));	// the host's time, on the device's clock
+			const int64_t ago =
+				std::max<int64_t>(0, ns(real) - ns(stamp));  // before now; a stamp not yet: now
+			at = device_at(
+				(uint64_t)std::max<int64_t>(1, mono - ago));  // the host's time, on the device's clock
 		}
 	return 1;
 }
@@ -157,4 +161,4 @@ bool UdpIn::bytes(std::vector<char> &out, sockaddr_in &from) const
 	return true;
 }
 
-}	// namespace runtime
+}  // namespace runtime

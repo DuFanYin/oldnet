@@ -541,8 +541,8 @@ def run(a, r, prompts, rec, command):
     where = f"emulated {a.emulate}" if a.emulate else "on this host"
     rec.log(f"experiments.run: {a.stages} x {a.P} shards, {a.N} nodes {where}, {len(prompts)} request(s): {r.dir}")
     say("run", version=line.VERSION, source="processes", stages=a.stages, shards_per_stage=a.P, nodes=a.N,
-        store=a.store, requests=len(prompts), tokens=a.n_gen, prompt=len(prompts[0]), chunk=a.chunk_len,
-        command=command)
+        shards_per_node=a.shards_per_node, requests=len(prompts), tokens=a.n_gen, prompt=len(prompts[0]),
+        chunk=a.chunk_len, command=command)
     out_of_memory = container_out_of_memory() if a.emulate else 0
     for i in range(a.N):
         r.start_node(i)

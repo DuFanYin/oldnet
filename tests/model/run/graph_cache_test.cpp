@@ -13,25 +13,22 @@
 #include <unistd.h>
 #include <vector>
 
-#include "tests/model/harness.h"
 #include "device/clock.h"
-#include "model/run/pad.h"
 #include "ggml-cpu.h"
 #include "model/costs/layer_costs.h"
 #include "model/run/graph_cache.h"
+#include "model/run/pad.h"
 #include "model/run/runner.h"
 #include "model/step/graph.h"
 #include "model/step/inputs.h"
 #include "model/step/stage_plan.h"
 #include "model/tables.h"
+#include "tests/model/harness.h"
 
 using namespace model;
 
 // a step of T tokens of layers 0-0, with the tokens; n_kv, n_pool: an attention layer's
-static StepShape shape(int T, int n_kv = 0, int n_pool = 0)
-{
-	return StepShape{ 0, 0, true, T, n_kv, n_pool };
-}
+static StepShape shape(int T, int n_kv = 0, int n_pool = 0) { return StepShape{ 0, 0, true, T, n_kv, n_pool }; }
 
 static GraphKey key(const KvCache &st, const StepShape &sh, int place)
 {
@@ -100,7 +97,7 @@ TEST(cache_room)
 	u.cap = 70;
 	KvCache p, q, r;
 	p.id = 1, q.id = 2, r.id = 3;
-	CHECK(u.begin(p, shape(1), true, true));	// p's step under way: it waits in an all-reduce
+	CHECK(u.begin(p, shape(1), true, true));  // p's step under way: it waits in an all-reduce
 	CHECK(keep(u, p, shape(1), 0, 30));
 	CHECK(step(u, q, shape(1), true, 1, 30));
 	CHECK(!step(u, r, shape(1), true, 1, 30));
@@ -132,7 +129,7 @@ TEST(cache_latest_shape)
 	const StepShape s0{ 0, 3, true, 1, 256, 2 };
 	CHECK(step(c, a, s0, true, 2, 10));
 	CHECK(kept(c, a) == 2 && c.stats.again == 0);
-	CHECK(step(c, a, s0, true, 2, 10));	// the same shape: run again
+	CHECK(step(c, a, s0, true, 2, 10));  // the same shape: run again
 	CHECK(kept(c, a) == 2 && c.stats.again == 2);
 	StepShape changed[6] = { s0, s0, s0, s0, s0, s0 };
 	changed[0].first = 1;
@@ -147,7 +144,7 @@ TEST(cache_latest_shape)
 		CHECK(keep(c, a, sh, 0, 10));
 		c.end(a.id);
 		CHECK(kept(c, a) == 1);
-		CHECK(step(c, a, s0, true, 2, 10));	// back to s0: those go, s0's are built again
+		CHECK(step(c, a, s0, true, 2, 10));  // back to s0: those go, s0's are built again
 		CHECK(kept(c, a) == 2 && c.stats.bytes == 20);
 	}
 	CHECK(c.stats.evicted == 0 && c.stats.again == 2);
@@ -161,7 +158,7 @@ TEST(cache_over_alone)
 	c.cap = 100;
 	KvCache a, b, x;
 	a.id = 1, b.id = 2, x.id = 3;
-	CHECK(step(c, x, shape(8), true, 1, 10));	// a chunk's graphs
+	CHECK(step(c, x, shape(8), true, 1, 10));  // a chunk's graphs
 	// a's decode graphs, measured within its step: over the cap alone, the second not kept
 	CHECK(c.begin(a, shape(1), true, true));
 	CHECK(keep(c, a, shape(1), 0, 60));
@@ -211,9 +208,9 @@ TEST(cache_cap_held)
 	u.cap = 100;
 	KvCache p, q;
 	p.id = 1, q.id = 2;
-	CHECK(u.begin(p, shape(8), true, true));	// p's chunk graphs, its step under way
+	CHECK(u.begin(p, shape(8), true, true));  // p's chunk graphs, its step under way
 	CHECK(keep(u, p, shape(8), 0, 60));
-	CHECK(step(u, q, shape(1), true, 2, 30));	// q's decode graphs: the second does not fit beside p's
+	CHECK(step(u, q, shape(1), true, 2, 30));  // q's decode graphs: the second does not fit beside p's
 	CHECK(kept(u, q) == 1 && u.stats.bytes == 90 && u.stats.most == 90 && u.alone[0] == 60);
 	u.end(p.id);
 	// p steps again; then q, counted at what its graphs would take (60), does not fit beside p, which
@@ -257,15 +254,15 @@ TEST(cache_again)
 	GraphCache c;
 	KvCache a;
 	a.id = 1;
-	CHECK(!step(c, a, shape(8), false, 2, 10));	// a prompt's last chunk, the first
+	CHECK(!step(c, a, shape(8), false, 2, 10));  // a prompt's last chunk, the first
 	CHECK(kept(c, a) == 0);
-	CHECK(step(c, a, shape(8), true, 2, 10));	// a chunk followed by one of its length
+	CHECK(step(c, a, shape(8), true, 2, 10));  // a chunk followed by one of its length
 	CHECK(kept(c, a) == 2);
-	CHECK(step(c, a, shape(8), false, 3, 10));	// the last chunk, of the same length
+	CHECK(step(c, a, shape(8), false, 3, 10));  // the last chunk, of the same length
 	CHECK(kept(c, a) == 3 && c.stats.again == 2);
-	CHECK(!step(c, a, shape(1), false, 1, 10));	// the last decode step: those go, none kept
+	CHECK(!step(c, a, shape(1), false, 1, 10));  // the last decode step: those go, none kept
 	CHECK(kept(c, a) == 0 && c.stats.evicted == 0);
-	CHECK(!c.begin(a, shape(1), false, true));	// the caller does not let it (probes)
+	CHECK(!c.begin(a, shape(1), false, true));  // the caller does not let it (probes)
 	c.end(a.id);
 	c.cap = 0;
 	CHECK(!c.begin(a, shape(1), true, true));

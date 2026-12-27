@@ -1,5 +1,5 @@
-// Tests of a model's data as a file (planning/model_data.h): what is written is read back the same, and a text that is
-// not all of a data, each item once, is refused with its line.
+// Tests of a model's data as text (planning/model_data.h): it is read back as it was written, and a text with a line
+// missing, repeated or wrong is refused, with that line.
 #include <string>
 
 #include "planning/model_data.h"
@@ -8,69 +8,71 @@
 
 using namespace planning;
 
-// a data whose every number is another: two tables of graphs, the second's decode steps of two shapes, of two counts and
-// one
+// Data in which the numbers differ from each other. It has two graph tables. The second has two shapes of decode steps,
+// with two numbers of QSA blocks and one.
 static ModelData full()
 {
-	ModelData m = made_up(3, 5);
-	m.S = 6;
-	m.n_ctx = 64;
-	m.tokens = 8;
-	uint64_t x = 1000;
-	for (uint64_t *p : { &m.sum_token, &m.sum_most_token, &m.sums_token, &m.ple_sum_token, &m.partial_most_token, &m.hand_token,
-			     &m.handoff_token, &m.embd_token, &m.graph_meta, &m.head_graph, &m.rows_embd, &m.rows_ple, &m.rows_raw_embd,
-			     &m.rows_raw_ple, &m.rows_ids_embd, &m.rows_ids_ple, &m.embd_table, &m.ple_table })
-		*p = x += 7;
-	m.embd_table = 12052854272ull;	// larger than 32 bits hold
-	m.allreduces_layer = 5;
-	m.ple_layers = { 1, 2 };
-	m.layer[2].attention = true;
-	m.layer[0].experts = 3;
-	m.layer[1].load_gather = 9;
-	m.layer[1].allreduces = { { 512, 32 }, { 0, 8192 }, { 16, 0 } };
-	m.head_mix.allreduces = { { 1, 2 } };
-	GraphTable u = m.graphs[0];
-	u.carry = 77;
-	StepGraphs other = u.split[1][0][0];
+	ModelData data = make_made_up_data(3, 5);
+	data.S = 6;
+	data.n_ctx = 64;
+	data.tokens = 8;
+	uint64_t next_number = 1000;
+	for (uint64_t *number : { &data.sum_token, &data.sum_most_token, &data.sums_token, &data.ple_sum_token,
+		     &data.partial_most_token, &data.hand_token, &data.handoff_token, &data.embd_token,
+		     &data.graph_meta, &data.head_graph, &data.rows_embd, &data.rows_ple, &data.rows_raw_embd,
+		     &data.rows_raw_ple, &data.rows_ids_embd, &data.rows_ids_ple, &data.embd_table, &data.ple_table })
+		*number = next_number += 7;
+	data.embd_table = 12052854272ull;  // more than 32 bits hold
+	data.allreduces_layer = 5;
+	data.ple_layers = { 1, 2 };
+	data.layer[2].attention = true;
+	data.layer[0].experts = 3;
+	data.layer[1].load_gather = 9;
+	data.layer[1].allreduces = { { 512, 32 }, { 0, 8192 }, { 16, 0 } };
+	data.head_mix.allreduces = { { 1, 2 } };
+	GraphTable second_table = data.graphs[0];
+	second_table.carry = 77;
+	StepGraphs other = second_table.split[1][0][0];
 	other.layer[1].rest.graph(900, 90);
 	other.last[1].graph(31, 13);
-	u.split[1] = { { u.split[1][0][0], other }, { other } };
-	m.graphs.push_back(u);
-	return m;
+	second_table.split[1] = { { second_table.split[1][0][0], other }, { other } };
+	data.graphs.push_back(second_table);
+	return data;
 }
 
-// the text without its line that begins with `key`, and with that line twice
+// The text without the line that begins with `key`, and with that line twice.
 static std::string without(const std::string &text, const std::string &key)
 {
-	const size_t a = text.find("\n" + key + " ") + 1, b = text.find('\n', a) + 1;
-	return text.substr(0, a) + text.substr(b);
+	const size_t begin = text.find("\n" + key + " ") + 1, end = text.find('\n', begin) + 1;
+	return text.substr(0, begin) + text.substr(end);
 }
 static std::string twice(const std::string &text, const std::string &key)
 {
-	const size_t a = text.find("\n" + key + " ") + 1, b = text.find('\n', a) + 1;
-	return text.substr(0, b) + text.substr(a);
+	const size_t begin = text.find("\n" + key + " ") + 1, end = text.find('\n', begin) + 1;
+	return text.substr(0, end) + text.substr(begin);
 }
 
-TEST(model_data_text)
+TEST(model_data_reads_back_its_own_text_and_refuses_a_faulty_one)
 {
-	const ModelData m = full();
-	const std::string text = model_data_text(m);
-	CHECK(model_data_of(text) == m);
-	CHECK(model_data_of(model_data_text(made_up(9, 2))) == made_up(9, 2));
-	// one number other: another data (the comparison sees every item)
-	ModelData n = m;
-	n.graphs[1].split[1][0][1].layer[2].open_inner.scratch_most++;
-	CHECK(!(model_data_of(model_data_text(n)) == m) && model_data_of(model_data_text(n)) == n);
-	n = m;
-	n.layer[1].allreduces[2].own++;
-	CHECK(!(model_data_of(model_data_text(n)) == m));
-	// comments and empty lines are no items
-	CHECK(model_data_of("# a model's data\n\n" + text + "   # the end\n") == m);
-	// a line missing, of each kind: refused, whichever it is
-	for (const char *key : { "P", "tokens", "embd_table", "ple_layers", "head_mix", "layers", "layer 1", "graph_tables", "graph_table 1",
-				 "shape 1 1 0", "step 1 1 0 1", "graphs 1 1 0 1 2" })
+	const ModelData data = full();
+	const std::string text = model_data_text(data);
+	CHECK(model_data_of(text) == data);
+	CHECK(model_data_of(model_data_text(make_made_up_data(9, 2))) == make_made_up_data(9, 2));
+	// one changed number gives other data, so the comparison covers every item
+	ModelData changed = data;
+	changed.graphs[1].split[1][0][1].layer[2].open_inner.max_scratch++;
+	CHECK(!(model_data_of(model_data_text(changed)) == data) && model_data_of(model_data_text(changed)) == changed);
+	changed = data;
+	changed.layer[1].allreduces[2].own++;
+	CHECK(!(model_data_of(model_data_text(changed)) == data));
+	// comments and empty lines are skipped
+	CHECK(model_data_of("# a model's data\n\n" + text + "   # the end\n") == data);
+	// a line missing, whichever it is, is refused
+	for (const char *key : { "P", "tokens", "embd_table", "ple_layers", "head_mix", "layers", "layer 1",
+		     "graph_tables", "graph_table 1", "shape 1 1 0", "step 1 1 0 1", "graphs 1 1 0 1 2" })
 		CHECK_THROWS(model_data_of(without(text, key)), std::invalid_argument);
-	// ... said twice; not a number; no item; an index out of what the lines before it say; a number too many
+	// So is a repeated line, a word that is no number, an unknown key, an index out of range, and a wrong count of
+	// numbers.
 	CHECK_THROWS(model_data_of(twice(text, "sum_token")), std::invalid_argument);
 	CHECK_THROWS(model_data_of(twice(text, "layer 2")), std::invalid_argument);
 	CHECK_THROWS(model_data_of(text + "rows_embd x\n"), std::invalid_argument);
@@ -80,13 +82,13 @@ TEST(model_data_text)
 	CHECK_THROWS(model_data_of(without(text, "head_rows") + "head_rows 1 2 3 4 0 5 6 7\n"), std::invalid_argument);
 	CHECK_THROWS(model_data_of(without(text, "n_ctx") + "n_ctx 64 1\n"), std::invalid_argument);
 	CHECK_THROWS(model_data_of(without(text, "n_ctx") + "n_ctx -64\n"), std::invalid_argument);
-	// what refuses says the text's name and the line
+	// the message gives the text's name and the line
 	try {
 		model_data_of(text + "speeds 1\n", "qwen.txt");
 		CHECK(false);
 	} catch (const std::invalid_argument &e) {
-		const std::string why = e.what();
-		CHECK(why.find("qwen.txt:") == 0 && why.find("speeds 1") != std::string::npos);
+		const std::string message = e.what();
+		CHECK(message.find("qwen.txt:") == 0 && message.find("speeds 1") != std::string::npos);
 	}
 	CHECK_THROWS(read_model_data("/nonexistent/a-models-data"), std::invalid_argument);
 }

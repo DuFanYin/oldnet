@@ -8,9 +8,10 @@ from formulas import absence
 
 
 def forgotten(came, answered, m):
-    """Whether a node forgets a requester that says word i at i, all of a poll period, a timeout of m of them, by the
-    node's rule (Evidence::judge_from, absent, heard; Peers::period). came[i]: word i came, word 0 did. answered[i]: the
-    node's answer to it came back. Word 0 echoes the answer to the one before, at -1."""
+    """Whether a node forgets a requester that says word i at i, all of a refresh interval, a timeout of m of them, by
+    the node's rule (PeerRecords::start_timeout, has_timed_out, record_datagram;
+    Membership::forget_timed_out_requesters). came[i]: word i came, word 0 did. answered[i]: the node's answer to it
+    came back. Word 0 echoes the answer to the one before, at -1."""
     echo, asked, has = -1.0, None, -1.0  # echo: the last stamp echoed. has: the last the requester has
     looks = [m - 1.5 + j * 1.001 for j in range(m + 2)]  # the node looks once a period, a little late each time
     word = 1

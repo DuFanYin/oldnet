@@ -23,10 +23,7 @@ static inline uint64_t clock_ns(clockid_t c)
 	return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
 }
 
-static inline uint64_t mono_ns(void)
-{
-	return clock_ns(CLOCK_MONOTONIC);
-}
+static inline uint64_t mono_ns(void) { return clock_ns(CLOCK_MONOTONIC); }
 
 static inline void sleep_until(uint64_t t)
 {
@@ -44,9 +41,9 @@ static inline void die(const char *what)
 
 // --start and --dur, common to every benchmark. Start 0 means "now".
 struct timing {
-	uint64_t start;		// CLOCK_MONOTONIC ns
-	uint64_t dur;		// ns
-	long late_us;		// how far past start we were when ready (0 if on time)
+	uint64_t start;  // CLOCK_MONOTONIC ns
+	uint64_t dur;    // ns
+	long late_us;    // how far past start we were when ready (0 if on time)
 };
 
 static inline void timing_wait(struct timing *t)
@@ -95,9 +92,8 @@ static inline void hist_json(FILE *f, const char *name, const struct hist *h)
 {
 	int first = 1;
 
-	fprintf(f, "\"%s\": {\"count\": %llu, \"sum_us\": %.1f, \"max_us\": %.1f, \"over\": %llu, \"b\": [",
-		name, (unsigned long long)h->count, h->sum_ns / 1e3, h->max_ns / 1e3,
-		(unsigned long long)h->over);
+	fprintf(f, "\"%s\": {\"count\": %llu, \"sum_us\": %.1f, \"max_us\": %.1f, \"over\": %llu, \"b\": [", name,
+		(unsigned long long)h->count, h->sum_ns / 1e3, h->max_ns / 1e3, (unsigned long long)h->over);
 	for (int i = 0; i < HIST_US; i++) {
 		if (!h->b[i])
 			continue;
@@ -113,8 +109,12 @@ static inline void hist_json(FILE *f, const char *name, const struct hist *h)
 static inline int timing_opt(struct timing *t, int c, const char *arg)
 {
 	switch (c) {
-	case 'S': t->start = strtoull(arg, NULL, 10); return 1;
-	case 'D': t->dur = (uint64_t)(strtod(arg, NULL) * 1e9); return 1;
+	case 'S':
+		t->start = strtoull(arg, NULL, 10);
+		return 1;
+	case 'D':
+		t->dur = (uint64_t)(strtod(arg, NULL) * 1e9);
+		return 1;
 	}
 	return 0;
 }

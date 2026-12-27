@@ -1,6 +1,6 @@
 """The model on one node must match llama.cpp bit for bit (run in the container).
 
-  docker exec oldnet uv run -m experiments.llama.model_check [--model models/<first file>.gguf] [-t 16]
+  docker exec oldnet uv run -m experiments.llama.model_check [--model weights/<first file>.gguf] [-t 16]
 
 Builds the C++, makes llama.cpp's reference outputs once per model, llama.cpp commit and prompt
 (runs/ref/<model>-<commit>[-p<k>]/, with dump-ref), then runs model-check on them; exits 0 only if every saved

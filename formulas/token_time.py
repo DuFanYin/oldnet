@@ -11,9 +11,9 @@ are drawn out to 1 / (1 - rho).
   its way meanwhile
 
   own, a whole all-reduce, no ask kept:  W + max(q, (n - 1) part - W) + part + top
-      W the last of P asks that come at any time of a period, q behind the others' parts on the maker's link when it is
-      not full; when it is full (n part over a period), the backlog of the others' parts, as a period's asks leave
-      it: with k makers asked in turn W is longer, and it no shorter; top the latest of
+      W the last of P asks that come at any time of a period, q behind the others' parts on the producer's link when it
+      is not full; when it is full (n part over a period), the backlog of the others' parts, as a period's asks leave
+      it: with k producers asked in turn W is longer, and it no shorter; top the latest of
       n pieces' way
   own, asks kept:                         n part + top
   in slices:                              two rounds of n slices, not waiting to be asked
@@ -39,13 +39,13 @@ from dataclasses import dataclass, field
 
 from . import facts, link, slices
 
-NAMES = ("asks_kept", "allreduce_slices", "parity")
+NAMES = ("kept_asks", "allreduce_slices", "parity")
 # A decode token measured on the target layout's simulation, 320 nodes, no loss: every optimization on, every one off.
 # The one place they are: every section that reckons with a token's time takes it of here
 MEASURED_DEFAULT_S = 6.51
 MEASURED_CORE_S = 11.77
 CB_MS = 0.05  # a compute's answer reaches the protocol up to this long later, at random: the simulation's
-WAKE_MS = 1.0  # a wakeup the node asks for comes at most this long after its time (Timing::late)
+WAKE_MS = 1.0  # a wakeup the node asks for comes at most this long after its time (Timing::max_wakeup_delay)
 
 # Two factors that are not derived, both only of a token with no ask kept: how many periods until a node of stage 0 has
 # the token, asked of 2 P candidates one a period, those that ask the first to have it told so (fitted to runs of a
@@ -54,7 +54,7 @@ FOUND_PERIODS = 1.6
 HEAD_QUEUED = 1.4
 
 # What a token's time goes to: the compute; the protocol's and the kernel's work on the core, the compute waiting for
-# it; from a value made until its maker begins to give it; its bytes behind others on the link up; its bytes on the
+# it; from a value made until its producer begins to give it; its bytes behind others on the link up; its bytes on the
 # links; the way, of several at once the last by its jitter; what was lost, until it is there again
 ITEMS = ("compute", "work", "know", "queue", "bytes", "way", "repair")
 
@@ -207,12 +207,12 @@ class Token:
         s.part, s.H, s.slice = s.on_link(w.part), s.on_link(w.hand), w.l(w.part / P + w.hp) / (1 - s.beta)
         s.full = min(1.0, n * s.part / T)  # how busy a link up is at an all-reduce of whole parts
         # the last of P asks that come at any time of a period. With k nodes a shard: each shard goes on with the first
-        # of its k that has all, and each asks one of a part's k makers a period, in turn
+        # of its k that has all, and each asks one of a part's k producers a period, in turn
         least = 1 - math.exp(math.lgamma(1 + 1 / w.k) + math.lgamma(P + 1) - math.lgamma(P + 1 + 1 / w.k))
         s.W = T * (w.k + 1) / 2 * least
-        s.behind = s.part * math.sqrt(math.pi * n / 8) * s.full  # the others' on the maker's link, not full
-        # in slices only where asks are kept (protocol::terms_of), and by the rule (device::allreduce_in_slices): what
-        # they save the link up, a datagram at its most, past a trip
+        s.behind = s.part * math.sqrt(math.pi * n / 8) * s.full  # the others' on the producer's link, not full
+        # in slices only where asks are kept (protocol::make_group_config), and by the rule
+        # (device::allreduce_in_slices): what they save the link up, a datagram at its most, past a trip
         most = w.mtu - w.piece
         saved = n * w.l(w.part + w.pieces(w.part) * most) - 2 * n * w.l(w.part / P + most)
         s.cut = sliced and s.kept and saved > w.d + 2 * w.j
@@ -251,7 +251,7 @@ class Token:
             one = Term(work=w.call) + 2 * s.round
         elif s.kept:
             one = Term(bytes=n * s.part) + s.top
-        else:  # the link full: the backlog, of the period the asks before it come in with one maker a part
+        else:  # the link full: the backlog, of the period the asks before it come in with one producer a part
             backlog = (n - 1) * s.part - w.T * w.P / (w.P + 1)
             one = Term(know=s.W, queue=max(s.behind, backlog), bytes=s.part) + s.top
         out = s.large * one

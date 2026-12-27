@@ -44,14 +44,21 @@ inline constexpr int events_version = 2;
 
 class Line {
 public:
-	explicit Line(std::string_view kind) : s(kind) {}
+	explicit Line(std::string_view kind)
+		: s(kind)
+	{
+	}
 	// An event given as its kind and what it carries, each a name with a value of one of several types
 	// (protocol::NodeEvent)
 	template <class E>
-		requires requires(const E &e) { e.kind; e.with; }
-	explicit Line(const E &e) : s(e.kind)
+		requires requires(const E &e) {
+			e.kind;
+			e.values;
+		}
+	explicit Line(const E &e)
+		: s(e.kind)
 	{
-		for (const auto &[name, value] : e.with)
+		for (const auto &[name, value] : e.values)
 			std::visit([&](const auto &v) { put(name, v); }, value);
 	}
 
@@ -61,14 +68,15 @@ public:
 		s += std::format("{}", (std::conditional_t<std::signed_integral<T>, int64_t, uint64_t>)v);
 		return *this;
 	}
-	Line &put(std::string_view name, double v)	// to the millisecond, as a time is
+	Line &put(std::string_view name, double v)  // to the millisecond, as a time is
 	{
 		begin(name);
 		s += std::format("{:.3f}", v);
 		return *this;
 	}
 	template <std::ranges::range R>
-		requires std::integral<std::ranges::range_value_t<R>> && (!std::convertible_to<const R &, std::string_view>)
+		requires std::integral<std::ranges::range_value_t<R>> &&
+		(!std::convertible_to<const R &, std::string_view>)
 	Line &put(std::string_view name, const R &list)
 	{
 		begin(name);
@@ -115,14 +123,11 @@ private:
 };
 
 // a line of a process's output, of any sort, after its time
-inline std::string line_at(double seconds, std::string_view line)
-{
-	return std::format("{:10.3f} {}", seconds, line);
-}
+inline std::string line_at(double seconds, std::string_view line) { return std::format("{:10.3f} {}", seconds, line); }
 // ... one of the form above, after its time and whose it is
 inline std::string line_at(double seconds, std::string_view who, const Line &l)
 {
 	return std::format("{:10.3f} {}: {}", seconds, who, l.str());
 }
 
-}	// namespace device
+}  // namespace device

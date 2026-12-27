@@ -12,11 +12,11 @@
 
 namespace runtime {
 
-void log_since(uint64_t t0);		// the origin, a time of the device's clock in ns (device/clock.h: the
-					// run's origin, which it reads as the host's)
+void log_since(uint64_t t0);  // the origin, a time of the device's clock in ns (device/clock.h: the
+			      // run's origin, which it reads as the host's)
 void log_line(const std::string &line);
 // The process's own lines: after whose it is ("node 3: "), said once as the process starts
 void log_owner(std::string whose);
 void log_own(const std::string &line);
 
-}	// namespace runtime
+}  // namespace runtime

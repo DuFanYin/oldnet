@@ -19,7 +19,7 @@ build/
 __pycache__/
 
 # Model weights (GGUF), downloaded
-/models/
+/weights/
 
 # Core dumps of crashed runs (large); run with ulimit -c 0
 core

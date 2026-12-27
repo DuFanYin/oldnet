@@ -12,7 +12,7 @@ LLAMA = ROOT / "third_party" / "llama.cpp"      # its own checkout at the commit
 MODEL_FILE = "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"
 MODELS_RAM = Path("/models-ram")    # the model's files on a RAM disk in the container (README, Setup): a node's
                                     # load does not wait for the host's shared disk
-MODEL = MODELS_RAM / MODEL_FILE if (MODELS_RAM / MODEL_FILE).exists() else ROOT / "models" / MODEL_FILE
+MODEL = MODELS_RAM / MODEL_FILE if (MODELS_RAM / MODEL_FILE).exists() else ROOT / "weights" / MODEL_FILE
 
 
 def checkouts():

@@ -1,8 +1,6 @@
-// What a node of a stage holds of the model, by the model's data (planning/model_data.h), and the division of the
-// layers among the stages by it. A node holds its share of its stage's layers, its shard's rows of the head, a request's
-// KV cache of those layers, a step's graphs and, while it loads, the loader's buffers; the tables are in its storage.
-// divide_layers divides the layers so that a prompt goes as fast as it can within a node's memory, its time reckoned by
-// the device's memory and the network (planning/speeds.h).
+// What a node of a stage holds of the model, and the division of the layers among the stages. A node holds its share of
+// its stage's layers, its shard's rows of the output head, a request's KV cache of those layers, a step's graphs and,
+// while it loads, the loader's buffers. The tables are in its storage.
 #pragma once
 #include <cstdint>
 #include <vector>
@@ -12,58 +10,60 @@
 
 namespace planning {
 
-// What a node of a stage of layers [a, b) holds (its rows of the head, and the head's mix if b is the last layer's
-// end)
+// What a node of a stage of layers [first_layer, end_layer) holds, in bytes. Every stage has rows of the output head.
+// The stage with the last layer also has the head's mix.
 struct StageCost {
 	int layers = 0;
 	uint64_t held = 0, experts = 0, read = 0, tables = 0;
-	uint64_t kv_cache = 0;		// the request's
-	bool ple = false;		// it holds the PLE layer
-	uint64_t scratch = 0;		// scratch_bytes
-	uint64_t graphs_need = 0;	// graphs_kept: what its KV cache's graphs take at most
-	uint64_t graphs = 0;		// ... at most the plan's cap: what the budget charges
-	uint64_t load_read = 0, load_gather = 0;	// the loader's buffers: the largest of its layers', each
+	uint64_t kv_cache = 0;  // one request's
+	bool ple = false;       // the stage has the PLE layer
+	uint64_t scratch = 0;
+	uint64_t graphs_needed = 0;               // what the kept graphs take at most (graphs_kept)
+	uint64_t graphs = 0;                      // ... and at most the plan's cap: what the budget counts
+	uint64_t load_read = 0, load_gather = 0;  // the loader's buffers: the largest of its layers', each
 	uint64_t load_bytes() const { return load_read + load_gather; }
 };
 
-// What one KV cache's kept graphs take at most, of a node of layers [a, b): every graph that may be built of one kind of
-// step, a prompt's chunks or decode steps, and of one shape, at the longest context, each as measured. The most of a
-// group of ranks alike. The cache's cap bounds it (StageCost::graphs).
-uint64_t graphs_kept(const ModelData &c, int a, int b);
+// The most that the kept graphs of one KV cache take on a node of layers [first_layer, end_layer): all graphs of one
+// kind of step (a prompt's chunks or decode steps) and of one shape, at the longest context, as measured. It is the
+// most over the groups of equal ranks. The cap is not applied here (StageCost::graphs).
+uint64_t graphs_kept(const ModelData &data, int first_layer, int end_layer);
 
-// What a step takes besides the kept graphs: the scratch, a graph's metadata and allocator buffer as it is built, one
-// graph refused by the cache's cap, the values carried between graphs, its table rows and its rows of the head
-// (ModelData::head_graph).
-uint64_t scratch_bytes(const ModelData &c, int a, int b);
+// What a step takes besides the kept graphs: a graph's metadata and buffer while it is built, one graph that the cache
+// refused because of its cap, the values carried between graphs, its table rows, and the graph for its rows of the
+// output head.
+uint64_t scratch_bytes(const ModelData &data, int first_layer, int end_layer);
 
-// The page tables of a process holding `mapped` bytes: 8 bytes a page of 4 KiB, and 72 KiB besides.
-inline uint64_t page_tables(uint64_t mapped)
-{
-	return mapped / 512 + (72u << 10);
-}
-// graph_cap: the most the graphs kept on its KV cache may take (bytes; UINT64_MAX: no cap). The plan's, not the model's
-StageCost stage_cost(const ModelData &c, int a, int b, uint64_t graph_cap = UINT64_MAX);
+// The page tables of a process that maps `mapped` bytes: 8 bytes for each page of 4 KiB, and 72 KiB besides.
+inline uint64_t page_tables(uint64_t mapped) { return mapped / 512 + (72u << 10); }
+// graph_cap: the most bytes that the graphs kept for a KV cache may take (UINT64_MAX: no cap). It is the plan's, not
+// the model's.
+StageCost stage_cost(const ModelData &data, int first_layer, int end_layer, uint64_t graph_cap = UINT64_MAX);
 
-// What a node takes besides its weights, KV caches, scratch, page tables and the loader's buffers: per layer of its
-// stage while it runs (the values it keeps of them), on the PLE layer's stage the values of its own all-reduce, and
-// in all while it runs and while it loads (planning/budget.h). A node's memory at most: the larger of running and
-// loading, each with its page tables.
+// What a node takes besides the items of StageCost, in bytes (planning/budget.h). per_layer: the values it keeps for
+// each layer while it runs. ple: the values of the PLE layer's own all-reduce. running, loading: everything else in
+// that phase.
 struct MemoryOverhead {
 	uint64_t per_layer = 0, ple = 0, running = 0, loading = 0;
 };
-uint64_t node_peak(const StageCost &s, const MemoryOverhead &b);
+// The most memory a node takes: the larger of running and loading, each with its page tables.
+uint64_t node_peak(const StageCost &cost, const MemoryOverhead &overhead);
 
-// What a step of a chunk (ModelData::tokens) of layer il waits at its all-reduces, ms, on the network of v
-double allreduces_ms(const ModelData &c, int il, const Speeds &v);
+// Milliseconds that a step of one chunk (ModelData::tokens) waits at the all-reduces of that layer.
+double allreduces_ms(const ModelData &data, int layer, const Speeds &speeds);
 
-// G stages of contiguous layers, at least one each: each stage's first layer, then the number of layers (G + 1). Of the
-// divisions whose heaviest node (node_peak) fits memory (bytes), or with none given (0) or none fitting, of those whose
-// heaviest node is as light as it can be: the slowest stage's pace at a chunk (what its memory takes to read what a
-// chunk reads a token, and what its step waits at the all-reduces, allreduces_ms) as fast as it can be; then the stage
-// that reads most a token of a chunk reading as little as it can; then the heaviest node as light as it can be; then
-// those reads as even as they can be; then the one whose last stage begins earliest, then the stage before it, and so
-// on. Throws if G is not 1 to n_layer.
-std::vector<int> divide_layers(const ModelData &c, int G, const MemoryOverhead &b, const Speeds &v, uint64_t graph_cap = UINT64_MAX,
-			       uint64_t memory = 0);
+// Divides the layers into G contiguous stages of at least one layer. Returns each stage's first layer, then the number
+// of layers (G + 1 entries). memory: a node's, in bytes (0: unknown). Throws if G is not 1 to n_layer.
+//
+// It looks at the divisions whose heaviest node (node_peak) fits the memory. If the memory is unknown or no division
+// fits, it looks at those whose heaviest node is as light as it can be. Of these it takes, in this order of preference,
+// the one with
+// - the fastest slowest stage at a chunk (reading memory and waiting at the all-reduces);
+// - the fewest bytes read a token by the stage that reads most;
+// - the lightest heaviest node;
+// - the most even reads;
+// - the last stage that begins earliest, then the stage before it, and so on.
+std::vector<int> divide_layers(const ModelData &data, int G, const MemoryOverhead &overhead, const Speeds &speeds,
+	uint64_t graph_cap = UINT64_MAX, uint64_t memory = 0);
 
-}	// namespace planning
+}  // namespace planning

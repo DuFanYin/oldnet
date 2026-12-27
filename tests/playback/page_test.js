@@ -19,12 +19,12 @@ const NODES = [0, 1, 2, 3, 4, 5, 6, 7], STAGE = [[0, 1, 4, 5], [2, 3, 6, 7]];
 const ev = (t, e, carries = {}) => ({t, e, ...carries});
 const up = () => NODES.flatMap(n => [
   ev(0.1, 'start', {node: n}), ev(0.1, 'assigned', {node: n, shard: n % 4, was: -1}),
-  ev(0.1, 'stores', {node: n, shards: [n % 4]}), ev(0.5, 'ready', {node: n, shard: n % 4})]);
+  ev(0.1, 'storage', {node: n, shards: [n % 4]}), ev(0.5, 'ready', {node: n, shard: n % 4})]);
 const asked = () => [ev(2, 'request', {requester: 8, tokens: 4, prompt: 7}),
-                     ...NODES.map(n => ev(2.05, 'computes', {node: n, requester: 8, request: 1}))];
+                     ...NODES.map(n => ev(2.05, 'request_started', {node: n, requester: 8, request: 1}))];
 // the nodes of a stage begin a step and are through it
 const step = (stage, s, from, to, nodes = STAGE[stage]) => [
-  ...nodes.map(n => ev(from, 'step', {node: n, step: s})), ...nodes.map(n => ev(to, 'through', {node: n, step: s}))];
+  ...nodes.map(n => ev(from, 'step_started', {node: n, step: s})), ...nodes.map(n => ev(to, 'step_done', {node: n, step: s}))];
 const token = (t, n) => ev(t, 'token', {requester: 8, request: 1, n});
 const sorted = events => events.map((e, i) => [e, i]).sort(([a, i], [b, j]) => a.t - b.t || i - j).map(([e]) => e);
 const at = (events, t, run = RUN) => {
@@ -95,7 +95,7 @@ const tests = {
                     ev(5.5, 'assigned', {node: 4, shard: 2, was: 0}), ev(5.5, 'dropped', {node: 4, cache: 2}),
                     ev(5.5, 'pulled', {node: 4, shard: 2, done: 0, of: 10}),
                     ev(6.5, 'pulled', {node: 4, shard: 2, done: 5, of: 10}),
-                    ev(7.5, 'pulled', {node: 4, shard: 2, done: 10, of: 10}), ev(7.5, 'stores', {node: 4, shards: [0, 2]}),
+                    ev(7.5, 'pulled', {node: 4, shard: 2, done: 10, of: 10}), ev(7.5, 'storage', {node: 4, shards: [0, 2]}),
                     ev(8.0, 'ready', {node: 4, shard: 2}),
                     ...step(1, 0, 8.0, 8.2, [4]), ...step(1, 1, 8.2, 8.4, [4]),
                     ...step(1, 2, 8.5, 9.0, [3, 7, 4]), token(9.0, 3)];

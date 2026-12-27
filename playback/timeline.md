@@ -12,7 +12,7 @@ run, by the same code where it is the node's.
 ## The file
 
     simulate $ARGS --events run.events && uv run -m playback.timeline run.events > run.timeline
-    uv run -m playback.timeline runs/runtime/<run> --model models/<model>.gguf --check > run.timeline
+    uv run -m playback.timeline runs/runtime/<run> --model weights/<model>.gguf --check > run.timeline
 
 `playback.timeline` reads one output or several (the simulator's `--events` file, or what it printed with
 `--verbose`; a real run's directory, which is its `run.log` and every process's log), takes the events and leaves the

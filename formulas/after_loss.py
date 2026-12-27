@@ -2,7 +2,7 @@
 
 Every node on a shard asks its counterpart for each value: the i-th of its shard asks the (i mod m)-th of the m that
 make it. A node of a shard with few left so gives several the same, one after another on its link up, and the stage
-waits for the last of them. The most loaded giver, stage by stage, more than with nobody gone:
+waits for the last of them. The most loaded provider, stage by stage, more than with nobody gone:
 
   own all-reduces     2 (L - 15) l each: two rounds of slices, l a slice on the link up, L the most a node gives a
                       round

@@ -1,11 +1,13 @@
-// What every test program under tests/ is made of. TEST(name) defines a test and registers it; the program
-// (tests/main.cpp) runs them in the order their files define them, the files in the program's link order
-// (tests/CMakeLists.txt). CHECK(c) counts a check; if c is false it says the file, the line and c (and what, given:
-// CHECK(c, what)) and ends the test, from wherever in it the check is (a helper, a lambda), since what follows a check
-// that failed would only fail on from it: it throws Failed, which is no std::exception, so that nothing under test
-// takes it for one of its own; a check is made on the test's thread, in its process. CHECK_THROWS(expr, Type) is a
-// check that expr throws a Type. A test that throws anything else has failed too; the other tests still run. At the
-// end: the tests, the checks and how many tests failed; the exit status is 1 if any did.
+// The test framework. TEST(name) defines a test and registers it. The program (tests/main.cpp) runs the files' tests in
+// link order (tests/CMakeLists.txt), and the tests of one file in the order they are defined.
+//
+// CHECK(c) or CHECK(c, what) counts a check. If c is false it prints the file, the line, c and what, and ends the test,
+// even from inside a helper or a lambda: it throws Failed. Failed is not a std::exception, so the code under test does
+// not take it for one of its own. Use CHECK only on the test's own thread and in its own process. CHECK_THROWS(expr,
+// Type) checks that expr throws a Type.
+//
+// A test that throws a std::exception has failed too. The other tests still run. The exit status is 1 if any test
+// failed.
 #pragma once
 #include <cstdio>
 #include <exception>
@@ -31,10 +33,10 @@ struct Register {
 	Register(const char *name, void (*run)()) { registered().push_back({ name, run }); }
 };
 
-inline int checks = 0;		// counted
-inline int failures = 0;	// checks that failed, and tests that threw
+inline int checks = 0;
+inline int failures = 0;  // failed checks, and tests that threw
 
-struct Failed {};		// a check failed: its test ends (run)
+struct Failed {};  // thrown by a failed check, to end its test
 
 inline void failed(const char *file, int line, std::string_view c, const std::string &what = {})
 {
@@ -42,7 +44,7 @@ inline void failed(const char *file, int line, std::string_view c, const std::st
 	std::println("  FAILED {}:{}: {}{}{}", file, line, c, what.empty() ? "" : ": ", what);
 }
 
-// every test registered, a line each; the exit status
+// Runs every registered test and prints a line for each. Returns the exit status.
 inline int run(const std::string &program)
 {
 	int failed_tests = 0;
@@ -63,33 +65,33 @@ inline int run(const std::string &program)
 	return failed_tests ? 1 : 0;
 }
 
-}	// namespace tests
+}  // namespace tests
 
-#define TEST(name)                                                          \
-	static void test_##name();                                          \
+#define TEST(name) \
+	static void test_##name(); \
 	static const tests::Register register_##name(#name, test_##name); \
 	static void test_##name()
 
-#define CHECK(c, ...)                                                          \
-	do {                                                                   \
-		tests::checks++;                                               \
-		if (!(c)) {                                                    \
+#define CHECK(c, ...) \
+	do { \
+		tests::checks++; \
+		if (!(c)) { \
 			tests::failed(__FILE__, __LINE__, #c __VA_OPT__(, ) __VA_ARGS__); \
-			throw tests::Failed{};                                 \
-		}                                                              \
+			throw tests::Failed{}; \
+		} \
 	} while (0)
 
-#define CHECK_THROWS(expr, Type)                                                         \
-	do {                                                                             \
-		tests::checks++;                                                         \
-		bool threw = false;                                                      \
-		try {                                                                    \
-			(void)(expr);                                                    \
-		} catch (const Type &) {                                                 \
-			threw = true;                                                    \
-		}                                                                        \
-		if (!threw) {                                                            \
-			tests::failed(__FILE__, __LINE__, #expr " throws " #Type);       \
-			throw tests::Failed{};                                           \
-		}                                                                        \
+#define CHECK_THROWS(expr, Type) \
+	do { \
+		tests::checks++; \
+		bool threw = false; \
+		try { \
+			(void)(expr); \
+		} catch (const Type &) { \
+			threw = true; \
+		} \
+		if (!threw) { \
+			tests::failed(__FILE__, __LINE__, #expr " throws " #Type); \
+			throw tests::Failed{}; \
+		} \
 	} while (0)

@@ -208,7 +208,7 @@ else
 	# the suite's cluster (simulator/scenarios/suite.cpp): shard 4 is nodes 4 and 13
 	missed=
 	broken() {	# broken <name> <what the oracle must say> <options>: a run of it, which must end with that problem
-		if "$O/mutant-protocol/bin/simulate" --stages 3 --P 3 --replication 2 --spares 4 --store 3 --n-gen 40 "${@:3}" > "$O/mutant-$1.out" 2>&1 ||
+		if "$O/mutant-protocol/bin/simulate" --stages 3 --shards-per-stage 3 --replication 2 --extra-nodes 4 --shards-per-node 3 --n-gen 40 "${@:3}" > "$O/mutant-$1.out" 2>&1 ||
 			! grep -q "$2" "$O/mutant-$1.out"; then
 			missed="$missed $1"
 		fi
@@ -220,8 +220,8 @@ else
 		missed="$missed resources-not-built"
 	else
 		"$O/mutant-resources/bin/protocol-tests" > "$O/mutant-resources.out" 2>&1
-		for t in node_fills_its_log_with_what_its_weights_leave_of_its_link roster_as_many_as_fit reads_of_each_class_apart \
-			reads_of_a_value_for_each_class_go_apart; do
+		for t in node_backfills_its_log_with_the_provider_slots_its_weights_leave roster_as_many_as_fit reads_for_peers_a_full_quota_does_not_block_another_priority \
+			reads_for_peers_holds_a_value_for_each_priority_apart; do
 			grep -q "^FAILED $t\$" "$O/mutant-resources.out" || missed="$missed $t"
 		done
 	fi
@@ -331,7 +331,7 @@ local_run() {
 		say "$step" FAIL "not built"
 		return
 	fi
-	uv run -m experiments.run --stages 2 --P 2 $prompts --n-gen 32 "$@" > "$O/$step.out" 2>&1
+	uv run -m experiments.run --stages 2 --shards-per-stage 2 $prompts --n-gen 32 "$@" > "$O/$step.out" 2>&1
 	local rc=$?
 	local dir
 	dir=$(sed -n 's/^PASS: \([^ ]*\).*/\1/p' "$O/$step.out" | head -1)
@@ -352,7 +352,7 @@ if [ $local -eq 1 ]; then
 	# a device's 20 Mbit would take half an hour to bring. Its links here are nearly the fastest whose sockets' buffers
 	# fit the device's OS image's 4 MiB (what a link carries in two ticks, planning/sockets.h: 743 Mbit of 11 nodes);
 	# the weights come at some 16 MB/s, by what is asked at a time, and the run takes six minutes
-	local_run local-d "loaded rows=remote" "--prompt p0" --nodes 11 --store 2 \
+	local_run local-d "loaded rows=remote" "--prompt p0" --nodes 11 --shards-per-node 2 \
 		--up-mbit 700 --down-mbit 700 \
 		--fault kill:0@2 --fault kill:4@2 --fault kill:8@2 --fault kill:5@2 --fault kill:9@2 --fault kill:7@2
 	if [ $built -ne 1 ]; then
@@ -360,7 +360,7 @@ if [ $local -eq 1 ]; then
 	elif ! mutant mutant-sums tests/mutations/broken_sums.patch compute-node; then
 		say local-wrong FAIL "the mutant not built ($O/mutant-sums)"
 	else
-		uv run -m experiments.run --bin "$PWD/$O/mutant-sums/bin" --stages 2 --P 2 --prompt p0 --n-gen 32 \
+		uv run -m experiments.run --bin "$PWD/$O/mutant-sums/bin" --stages 2 --shards-per-stage 2 --prompt p0 --n-gen 32 \
 			> "$O/local-wrong.out" 2>&1
 		rc=$?
 		# its requester's tokens against the reference's, of the run's directory (the first word of what it wrote is no

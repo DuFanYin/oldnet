@@ -17,8 +17,8 @@
 #endif
 
 struct blk_q4 {
-	uint16_t d;			// fp16 scale
-	uint8_t qs[QK / 2];		// low nibbles: weights 0-15, high nibbles: 16-31
+	uint16_t d;          // fp16 scale
+	uint8_t qs[QK / 2];  // low nibbles: weights 0-15, high nibbles: 16-31
 };
 
 struct blk_q8 {
@@ -59,7 +59,7 @@ static float row_dot(const struct blk_q4 *w, const struct blk_q8 *x, int nb)
 	for (int b = 0; b < nb; b++) {
 		__m128i q = _mm_loadu_si128((const __m128i *)w[b].qs);
 		__m256i qw = _mm256_insertf128_si256(_mm256_castsi128_si256(q), _mm_srli_epi16(q, 4), 1);
-		qw = _mm256_sub_epi8(_mm256_and_si256(qw, low4), eight);		// -8 .. 7
+		qw = _mm256_sub_epi8(_mm256_and_si256(qw, low4), eight);  // -8 .. 7
 		__m256i qx = _mm256_loadu_si256((const __m256i *)x[b].qs);
 		// maddubs needs one unsigned operand: |w| times x with w's sign moved onto x
 		__m256i p16 = _mm256_maddubs_epi16(_mm256_sign_epi8(qw, qw), _mm256_sign_epi8(qx, qw));
@@ -89,9 +89,8 @@ static float row_dot(const struct blk_q4 *w, const struct blk_q8 *x, int nb)
 
 int main(int argc, char **argv)
 {
-	static const struct option opts[] = {
-		{ "mb", required_argument, 0, 'm' }, { "cols", required_argument, 0, 'c' }, TIMING_OPTS, { 0 }
-	};
+	static const struct option opts[] = { { "mb", required_argument, 0, 'm' },
+		{ "cols", required_argument, 0, 'c' }, TIMING_OPTS, { 0 } };
 	struct timing t = { .dur = 5000000000ull };
 	double mb = 0;
 	long cols = 4096;
@@ -101,9 +100,15 @@ int main(int argc, char **argv)
 		if (timing_opt(&t, c, optarg))
 			continue;
 		switch (c) {
-		case 'm': mb = strtod(optarg, NULL); break;
-		case 'c': cols = strtol(optarg, NULL, 10); break;
-		default: fprintf(stderr, "usage: matvec --mb MB [--cols N] [--start NS] [--dur S]\n"); return 2;
+		case 'm':
+			mb = strtod(optarg, NULL);
+			break;
+		case 'c':
+			cols = strtol(optarg, NULL, 10);
+			break;
+		default:
+			fprintf(stderr, "usage: matvec --mb MB [--cols N] [--start NS] [--dur S]\n");
+			return 2;
 		}
 	}
 	if (mb <= 0 || cols < QK || cols % QK) {
@@ -125,21 +130,21 @@ int main(int argc, char **argv)
 	if (!w || !x || !y)
 		die("alloc");
 	for (long i = 0; i < rows * nb; i++) {
-		w[i].d = (uint16_t)(0x2c00 + next_rand() % 0x0c00);	// scales around 2^-4 .. 2^-1
+		w[i].d = (uint16_t)(0x2c00 + next_rand() % 0x0c00);  // scales around 2^-4 .. 2^-1
 		for (int j = 0; j < QK / 2; j++)
 			w[i].qs[j] = (uint8_t)next_rand();
 	}
 	for (int b = 0; b < nb; b++) {
 		x[b].d = 0.01f;
 		for (int j = 0; j < QK; j++)
-			x[b].qs[j] = (int8_t)(next_rand() % 255 - 127);	// -127 .. 127, as Q8_0 quantizes
+			x[b].qs[j] = (int8_t)(next_rand() % 255 - 127);  // -127 .. 127, as Q8_0 quantizes
 	}
 
 	timing_wait(&t);
 	uint64_t end = t.start + t.dur, now;
 	long done = 0, r = 0;
 	do {
-		for (int k = 0; k < 64; k++) {		// check the clock every 64 rows
+		for (int k = 0; k < 64; k++) {  // check the clock every 64 rows
 			y[r] = row_dot(w + r * nb, x, nb);
 			if (++r == rows)
 				r = 0;
@@ -153,7 +158,7 @@ int main(int argc, char **argv)
 		sink += y[i];
 	printf("{\"kernel\": \"%s\", \"mb\": %.3f, \"rows\": %ld, \"cols\": %ld, \"secs\": %.4f, \"weight_gbs\": %.4f, "
 	       "\"passes_per_s\": %.3f, \"late_us\": %ld, \"sink\": %g}\n",
-	       KERNEL, rows * row_bytes / 1048576.0, rows, cols, secs, done * row_bytes / secs / 1e9,
-	       done / (double)rows / secs, t.late_us, sink);
+		KERNEL, rows * row_bytes / 1048576.0, rows, cols, secs, done * row_bytes / secs / 1e9,
+		done / (double)rows / secs, t.late_us, sink);
 	return 0;
 }

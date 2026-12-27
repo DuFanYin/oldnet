@@ -21,12 +21,12 @@
 
 #include "device/clock.h"
 #include "gguf.h"
-#include "runtime/node/budget.h"
 #include "model/model.h"
 #include "protocol/base/reduce.h"
 #include "runtime/endpoint.h"
 #include "runtime/log.h"
 #include "runtime/net.h"
+#include "runtime/node/budget.h"
 #include "runtime/node/cpu_turns.h"
 #include "runtime/node/disk_storage.h"
 #include "runtime/run_plan.h"
@@ -42,7 +42,7 @@ inline auto never = [] { return false; };
 
 // A port of the loopback that the system gives this program and no other while it runs, so that two
 // runtime-tests at once do not collide: a TCP socket bound to port 0, the port read back, the socket kept,
-// bound and not listening. It is bound with SO_REUSEADDR, as listen_on binds, so a socket of this program
+// bound and not listening. It is bound with SO_REUSEADDR, so a socket of this program that sets it too
 // can still listen on the port; until one does, a connect to it is refused. An endpoint binds UDP on its port
 // too: a port taken there is left.
 inline int free_port()

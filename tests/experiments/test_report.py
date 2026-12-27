@@ -29,8 +29,8 @@ STEPS = ("   {t:.3f} node {i}: counts steps decode_steps=3 decode_compute_ns=300
 
 class MadeUp(unittest.TestCase):
     def test_report(self):
-        a = cli.options(["--stages", "1", "--P", "2", "--emulate", "duo256m", "--pad-sleep", "--cpus", "1-2",
-                         "--fault", "kill:1@5"], checking=False)
+        a = cli.options(["--stages", "1", "--shards-per-stage", "2", "--emulate", "duo256m", "--pad-sleep",
+                         "--cpus", "1-2", "--fault", "kill:1@5"], checking=False)
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             def counts(t, i):

@@ -15,26 +15,26 @@ import playback
 from experiments import BUILD, line
 from playback import timeline
 
-SMALL = "--stages 3 --P 3 --replication 2 --spares 4 --store 3 --n-gen 20"
+SMALL = "--stages 3 --shards-per-stage 3 --replication 2 --extra-nodes 4 --shards-per-node 3 --n-gen 20"
 
 # what a simulator's run printed with --verbose: events, counts, and lines that are neither
 PRINTED = ("""\
 plan: fits a node of 40.00 MiB
-     0.000 run: run version=2 source="simulator" stages=2 shards_per_stage=1 nodes=4 store=1 requests=1 tokens=2 """
-           """prompt=7 chunk=8 seed=1 command="--stages 2 --P 1 --fault kill:3@8"
+     0.000 run: run version=2 source="simulator" stages=2 shards_per_stage=1 nodes=4 shards_per_node=1 requests=1 """
+           """tokens=2 prompt=7 chunk=8 seed=1 command="--stages 2 --shards-per-stage 1 --fault kill:3@8"
      0.005 node 1: start incarnation=1 logs=0 values=0
      0.005 node 1: assigned shard=1 was=-1
-     0.005 node 1: stores shards=[1]
+     0.005 node 1: storage shards=[1]
      0.008 node 1: ready shard=1
      1.000 requester 4: request requester=4 tokens=2 prompt=7
-     1.200 node 1: computes requester=4 request=1
-     1.300 node 1: step step=0
-     2.000 node 1: through step=0
-     2.000 node 1: step step=1
+     1.200 node 1: request_started requester=4 request=1
+     1.300 node 1: step_started step=0
+     2.000 node 1: step_done step=0
+     2.000 node 1: step_started step=1
      4.000 requester 4: token requester=4 request=1 n=1
      5.000 simulation: after-token: node -1, shard -1, needs shard -1
      8.000 run: off node=3 shard=1
-     9.000 node 1: through step=1
+     9.000 node 1: step_done step=1
     26.000 requester 4: token requester=4 request=1 n=2
     26.000 requester 4: done requester=4 request=1 tokens=2
     26.100 node 1: counts steps steps=2
@@ -51,12 +51,13 @@ def lines_of(text):
 class Timeline(unittest.TestCase):
     def test_of_what_a_run_printed(self):
         run, events = timeline.timeline_of(lines_of(PRINTED))
-        self.assertEqual(run, {"source": "simulator", "stages": 2, "shards_per_stage": 1, "nodes": 4, "store": 1,
-                               "requests": 1, "tokens": 2, "prompt": {"tokens": 7}, "chunk": 8, "seed": 1,
-                               "command": "--stages 2 --P 1 --fault kill:3@8",
+        self.assertEqual(run, {"source": "simulator", "stages": 2, "shards_per_stage": 1, "nodes": 4,
+                               "shards_per_node": 1, "requests": 1, "tokens": 2, "prompt": {"tokens": 7},
+                               "chunk": 8, "seed": 1,
+                               "command": "--stages 2 --shards-per-stage 1 --fault kill:3@8",
                                "scene": {"name": "destroyed", "destroyed": 25, "blows": 1}})
         self.assertEqual(events[0], {"t": 0.005, "e": "start", "node": 1, "incarnation": 1, "logs": 0, "values": 0})
-        self.assertEqual(events[2], {"t": 0.005, "e": "stores", "node": 1, "shards": [1]})
+        self.assertEqual(events[2], {"t": 0.005, "e": "storage", "node": 1, "shards": [1]})
         self.assertEqual(events[4], {"t": 1.0, "e": "request", "requester": 4, "tokens": 2, "prompt": 7})
         self.assertEqual(events[-1], {"t": 26.1, "e": "end", "ok": "1", "nodes": "4"})
         # the experiment's off is of the node it names; the counts and the sentences are no events
@@ -95,7 +96,8 @@ class Timeline(unittest.TestCase):
             (d / "run.log").write_text(
                 "experiments.run: 1 x 2 shards, 2 nodes on this host, 1 request(s)\n" +
                 line.write(0.5, "run", "run", version=2, source="processes", stages=1, shards_per_stage=2, nodes=2,
-                           store=1, requests=1, tokens=1, prompt=4, chunk=8, command="--stages 1 --P 2") + "\n" +
+                           shards_per_node=1, requests=1, tokens=1, prompt=4, chunk=8,
+                           command="--stages 1 --shards-per-stage 2") + "\n" +
                 line.write(8.0, "run", "stop", node=0, frozen=False) + "\n" +
                 line.write(9.0, "run", "end", took=7.0) + "\n")
             for n in (10, 0):
@@ -117,7 +119,7 @@ class Check(unittest.TestCase):
     def test_steps(self):
         self.assertEqual(timeline.steps_differ(lines_of(PRINTED)), (1, []))
         # a step its compute side counted and no event says begun
-        fewer = PRINTED.replace("     2.000 node 1: step step=1\n", "")
+        fewer = PRINTED.replace("     2.000 node 1: step_started step=1\n", "")
         looked, wrong = timeline.steps_differ(lines_of(fewer))
         self.assertEqual((looked, wrong), (1, ["node 1: through 2 steps, its compute side counted 2, begun 1"]))
         # a real node's counts: decode's steps and the prompt's
@@ -133,8 +135,8 @@ class Check(unittest.TestCase):
             return timeline.taken_back([line.read(line.write(t, "node 1", kind, **v)) for t, kind, v in events])
 
         begins = [(1.0, "start", {"incarnation": 1}), (1.0, "assigned", {"shard": 1, "was": -1}),
-                  (2.0, "computes", {"requester": 4, "request": 1}), (2.0, "step", {"step": 0}),
-                  (3.0, "through", {"step": 0}), (3.0, "step", {"step": 1}), (4.0, "through", {"step": 1})]
+                  (2.0, "request_started", {"requester": 4, "request": 1}), (2.0, "step_started", {"step": 0}),
+                  (3.0, "step_done", {"step": 0}), (3.0, "step_started", {"step": 1}), (4.0, "step_done", {"step": 1})]
         dropped = (5.0, "dropped", {"cache": 1})
         self.assertEqual(back(*begins), (0, []))
         # by nothing of its own: at the same time it says it moved, but by an input after
@@ -145,12 +147,12 @@ class Check(unittest.TestCase):
         self.assertEqual(back(*begins, (5.0, "assigned", {"shard": 2, "was": 1}), dropped), (1, []))
         lost = (4.9, "kv_cache_lost", {"run": 1})
         self.assertEqual(back(*begins, lost, dropped), (1, []))
-        again = [(6.0, "through", {"step": 0}), (7.0, "dropped", {"cache": 0})]
+        again = [(6.0, "step_done", {"step": 0}), (7.0, "dropped", {"cache": 0})]
         self.assertEqual([len(x) if isinstance(x, list) else x for x in back(*begins, lost, dropped, *again)], [2, 1])
         # an empty one, one as far at once, another request, another process: none went back
         self.assertEqual(back(*begins[:4], (5.0, "dropped", {"cache": -1})), (0, []))
-        self.assertEqual(back(*begins, dropped, (5.0, "through", {"step": 1})), (0, []))
-        self.assertEqual(back(*begins, (5.0, "computes", {"requester": 5, "request": 1})), (0, []))
+        self.assertEqual(back(*begins, dropped, (5.0, "step_done", {"step": 1})), (0, []))
+        self.assertEqual(back(*begins, (5.0, "request_started", {"requester": 5, "request": 1})), (0, []))
         self.assertEqual(back(*begins, (5.0, "start", {"incarnation": 2})), (0, []))
 
     def test_kv_caches_taken_back_as_the_oracle_counts_them(self):

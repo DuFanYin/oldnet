@@ -28,7 +28,7 @@ class World:
 
 def target(k, token):
     s, (G, P, S) = link.settings(), facts.layout()
-    F, T = s["failure_timeout_ms"] / 1e3, s["poll_ms"] / 1e3
+    F, T = s["failure_timeout_ms"] / 1e3, s["refresh_interval_ms"] / 1e3
     return World(G, P, S * k, token, link.load_s(), replay.mean_step_s(), link.pull_s, F, T, link.meet_s())
 
 
@@ -49,7 +49,7 @@ def schedule(nodes, A, B, horizon, rng, start=0.0, steady=False):
 
 
 def mixed(x, q):
-    """the hash of a node and a shard by which who goes is settled (protocol/evidence/vacancies.cpp)"""
+    """the hash of a node and a shard by which who goes is settled (protocol/membership/vacant_shards.cpp)"""
     m = (1 << 64) - 1
     h = ((x << 32 | q) + 0x9E3779B97F4A7C15) & m
     h = (h ^ h >> 30) * 0xBF58476D1CE4E5B9 & m
@@ -253,7 +253,7 @@ class Run:
             s.push(s.now + s.rng.random() * s.w.C, s.fill)
 
     def fill(s):
-        """a meeting period's: whoever is matched goes"""
+        """a gossip interval's: whoever is matched goes"""
         for x, n in s.matched(s.vacant).items():
             s.leave(n)
             s.begin(n, x)

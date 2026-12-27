@@ -1,7 +1,7 @@
 """Recovery: a share f of the nodes destroyed at once, how long until the next token, segment by segment.
 
-  1   gone: every node takes those destroyed as gone, F after the last word of each (link.last_word_s old as they went),
-      whoever they are and however many
+  1   gone: every node takes those destroyed as failed, F after the last word of each (link.last_word_s old as they
+      went), whoever they are and however many
   2   filled: each node works out the same matching of the nodes to spare to the shards with no node, once a meeting
       period C, and goes if it is matched: a shard on average after C / 2, the last of v after C v / (v + 1). First go
       those that store the shard, then any
@@ -89,11 +89,11 @@ def draw(w, f, rng):
 def bound(N, pulls):
     """at the most, seconds: found and filled of N nodes; the weights in, so many shards pulled"""
     written = facts.profile()["shard_mb"] / facts.device()["storage_mbs"]
-    found = link.settings()["failure_timeout_ms"] / 1e3 + 2 * link.told_s(N)
+    found = link.settings()["failure_timeout_ms"] / 1e3 + 2 * link.gossip_spread_s(N)
     return found, pulls * link.pull_s(1) + written + link.load_s()
 
 
-def q_(v, p):
+def quantile(v, p):
     v = sorted(v)
     return v[min(len(v) - 1, int(p * len(v)))]
 
@@ -127,7 +127,7 @@ def pulls_storing(k, f, c, n=DRAWS, seed=1):
         p = [max(0, size[b] - m[b]) for b in range(B)]
         pulls.append(sum(p))
         times.append(max((link.pull_s(m[b], p[b]) for b in range(B) if p[b]), default=0))
-    return st.mean(pulls), st.median(times), q_(times, 0.9)
+    return st.mean(pulls), st.median(times), quantile(times, 0.9)
 
 
 def main():
@@ -149,7 +149,7 @@ def main():
         w = World(k)
         X = int(f * w.N + 0.5)
         rs = cell(w, f)
-        m = lambda v: f"{st.median(v):.0f},{q_(v, 0.9):.0f}"  # noqa: E731
+        m = lambda v: f"{st.median(v):.0f},{quantile(v, 0.9):.0f}"  # noqa: E731
         key = f"k{k}_f{round(f * 100)}"
         facts.say(f"{key}_finish", f"{facts.odds(w.N, facts.STORE, X):.2f}")
         facts.say(f"{key}_moved", f"{st.median(r['moves'] for r in rs):.0f}")

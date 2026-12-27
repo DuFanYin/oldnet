@@ -18,7 +18,7 @@ sigset_t taken()
 	return s;
 }
 
-} // namespace
+}  // namespace
 
 void process_setup()
 {
@@ -32,10 +32,7 @@ void process_setup()
 	}
 }
 
-bool ends_process(int sig)
-{
-	return sig == SIGINT || sig == SIGTERM || sig == SIGHUP;
-}
+bool ends_process(int sig) { return sig == SIGINT || sig == SIGTERM || sig == SIGHUP; }
 
 void process_ending()
 {
@@ -44,4 +41,4 @@ void process_ending()
 	pthread_sigmask(SIG_UNBLOCK, &s, nullptr);
 }
 
-}	// namespace runtime
+}  // namespace runtime

@@ -14,7 +14,7 @@ namespace runtime {
 inline void tight_malloc()
 {
 #if defined(__GLIBC__)
-	mallopt(M_MMAP_THRESHOLD, 128 << 10);	// fixed: not raised by what is freed
+	mallopt(M_MMAP_THRESHOLD, 128 << 10);  // fixed: not raised by what is freed
 	mallopt(M_TRIM_THRESHOLD, 128 << 10);
 	mallopt(M_ARENA_MAX, 1);
 #endif
@@ -28,4 +28,4 @@ inline void trim_memory()
 #endif
 }
 
-}	// namespace runtime
+}  // namespace runtime

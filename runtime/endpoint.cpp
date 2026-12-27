@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstring>
 #include <format>
+#include <optional>
 #include <stdexcept>
 
 #include "device/line.h"
@@ -20,17 +21,18 @@ namespace runtime {
 namespace {
 
 // an IPv4 socket address as one key: its address, then its port
-uint64_t key_of(const sockaddr_in &a)
-{
-	return (uint64_t)a.sin_addr.s_addr << 16 | ntohs(a.sin_port);
-}
+uint64_t key_of(const sockaddr_in &a) { return (uint64_t)a.sin_addr.s_addr << 16 | ntohs(a.sin_port); }
 
-}	// namespace
+}  // namespace
 
 // The endpoint the process hosts: its socket, its way out, its counts, and the datagrams it holds until the device's
 // core has sent them (out)
 struct Endpoint::Port final : NodeNetwork {
-	Port(Endpoint &e, int id) : e(e), id(id) {}
+	Port(Endpoint &e, int id)
+		: e(e),
+		  id(id)
+	{
+	}
 	Endpoint &e;
 	const int id;
 	int fd = -1;
@@ -42,13 +44,19 @@ struct Endpoint::Port final : NodeNetwork {
 	};
 	std::deque<HeldOut> held_out;
 	size_t held_bytes = 0;
-	bool release_set = false;		// release() is to run
+	bool release_set = false;  // release() is to run
 
 	void send(int to, std::vector<char> &&bytes) override;
 };
 
 Endpoint::Endpoint(const RunPlan &p, At at, Loop &l, HostDevice &dev, const planning::UdpBuffers &bufs)
-	: plan(p), group(protocol::group_identity(p.layout, protocol::terms_of(p.set, p.shape), protocol::timing_of(p.set))), loop(l), device(dev), port(std::make_unique<Port>(*this, at.id)), tasks(l)
+	: plan(p),
+	  group(protocol::make_group_id(
+		  p.layout, protocol::make_group_config(p.set, p.shape), protocol::make_timing(p.set))),
+	  loop(l),
+	  device(dev),
+	  port(std::make_unique<Port>(*this, at.id)),
+	  tasks(l)
 {
 	plan_at.resize((size_t)p.layout.N);
 	for (int x = 0; x < p.layout.N; x++) {
@@ -60,7 +68,7 @@ Endpoint::Endpoint(const RunPlan &p, At at, Loop &l, HostDevice &dev, const plan
 			node_at[key_of(plan_at[(size_t)x])] = x;
 	}
 	port->fd = udp_bind(at.ip, at.port, bufs);
-	if (device.charged())	// what comes is charged from when it came (datagrams)
+	if (device.charged())  // what comes is charged from when it came (datagrams)
 		stamp_arrivals(port->fd);
 	loop.add(port->fd);
 }
@@ -74,10 +82,7 @@ Endpoint::~Endpoint()
 	}
 }
 
-NodeNetwork &Endpoint::way_out()
-{
-	return *port;
-}
+NodeNetwork &Endpoint::way_out() { return *port; }
 
 void Endpoint::start(std::function<void(int, std::vector<char> &&)> d)
 {
@@ -85,20 +90,11 @@ void Endpoint::start(std::function<void(int, std::vector<char> &&)> d)
 	tasks.spawn(datagrams());
 }
 
-const Endpoint::Counts &Endpoint::counts() const
-{
-	return port->counts;
-}
+const Endpoint::Counts &Endpoint::counts() const { return port->counts; }
 
-std::string Endpoint::counts_line() const
-{
-	return device::Line("counts net").add(counts()).str();
-}
+std::string Endpoint::counts_line() const { return device::Line("counts net").add(counts()).str(); }
 
-size_t Endpoint::held_out_bytes() const
-{
-	return port->held_bytes;
-}
+size_t Endpoint::held_out_bytes() const { return port->held_bytes; }
 
 bool Endpoint::where(int to, sockaddr_in &a) const
 {
@@ -116,17 +112,15 @@ bool Endpoint::where(int to, sockaddr_in &a) const
 // The endpoint a datagram came from: the node at its address; else the requester the datagram says sent it (one that
 // tells, or a piece alone), which is at that address from then on (one started again may be elsewhere, or be where
 // another was); -1: none it knows
-int Endpoint::sender(const std::vector<char> &d, const sockaddr_in &a)
+int Endpoint::sender(const std::vector<char> &bytes, const sockaddr_in &a)
 {
 	if (auto it = node_at.find(key_of(a)); it != node_at.end())
 		return it->second;
-	int32_t from = -1;
-	if (Piece p; !decode_piece(d, group, p, &from)) {
-		Datagram g;
-		if (!decode(d, group, g))
-			return -1;
-		from = g.from;
-	}
+	int32_t from = no_node;
+	if (const std::optional<ReceivedPiece> piece = decode_piece(bytes, group))
+		from = piece->sender;
+	else if (const std::optional<Datagram> datagram = decode(bytes, group))
+		from = datagram->sender;
 	if (!plan.layout.is_requester(from) || from == port->id)
 		return -1;
 	learned[from] = a;
@@ -148,21 +142,21 @@ LoopTask Endpoint::datagrams()
 			if ((busy = !device.free()))
 				break;
 			const int got = in.recv(p.fd);
-			if (got < 0)	// an error: read again
+			if (got < 0)  // an error: read again
 				continue;
 			if (got == 0)
 				break;
-			std::vector<char> d;
-			if (!in.bytes(d, a))	// longer than a datagram of the protocol
+			std::vector<char> bytes;
+			if (!in.bytes(bytes, a))  // longer than a datagram of the protocol
 				continue;
-			const int from = sender(d, a);
+			const int from = sender(bytes, a);
 			if (from < 0) {
 				p.counts.in_unknown++;
 				continue;
 			}
 			p.counts.in_udp++;
-			p.counts.in_bytes += d.size();
-			device.take(in.at, [&] { deliver(from, std::move(d)); });
+			p.counts.in_bytes += bytes.size();
+			device.take(in.at, [&] { deliver(from, std::move(bytes)); });
 		}
 		if (busy)
 			co_await loop.wait({ .until = std::max<uint64_t>(device.free_at(), 1) });
@@ -173,41 +167,42 @@ LoopTask Endpoint::datagrams()
 	}
 }
 
-void Endpoint::Port::send(int to, std::vector<char> &&d)
+void Endpoint::Port::send(int to, std::vector<char> &&bytes)
 {
 	sockaddr_in a;
-	if (to == id || d.size() > max_datagram || !e.where(to, a)) {
+	if (to == id || bytes.size() > max_datagram || !e.where(to, a)) {
 		counts.lost++;
 		return;
 	}
 	counts.out_udp++;
-	counts.out_bytes += d.size();
-	e.out(a, std::move(d));
+	counts.out_bytes += bytes.size();
+	e.out(a, std::move(bytes));
 }
 
 // A datagram the device's core sends (HostDevice::sent: once the event's work so far and what was charged before it are
 // done): it goes once the core has sent it, held until then, in order behind what is held
-void Endpoint::out(const sockaddr_in &to, std::vector<char> &&d)
+void Endpoint::out(const sockaddr_in &to, std::vector<char> &&bytes)
 {
 	Port &p = *port;
 	const uint64_t at = device.sent();
 	if (device.charged()) {
 		const uint64_t now = device_ns();
 		if (!p.held_out.empty() || at > now + release_early) {
-			p.held_bytes += d.size();
-			p.held_out.push_back(Port::HeldOut{ at, to, std::move(d) });
+			p.held_bytes += bytes.size();
+			p.held_out.push_back(Port::HeldOut{ at, to, std::move(bytes) });
 			device.counts.core_held++;
-			device.counts.core_held_most_bytes = std::max<uint64_t>(device.counts.core_held_most_bytes, held_out_bytes());
+			device.counts.core_held_most_bytes =
+				std::max<uint64_t>(device.counts.core_held_most_bytes, held_out_bytes());
 			if (!p.release_set) {
 				p.release_set = true;
 				loop.at(at - release_early, [this] { release(); });
 			}
 			return;
 		}
-		if (now > at)	// the core sent it before the loop got to it
+		if (now > at)  // the core sent it before the loop got to it
 			device.left_late(at, now);
 	}
-	unsent(udp_send(p.fd, to, d.data(), d.size()));
+	unsent(udp_send(p.fd, to, bytes.data(), bytes.size()));
 }
 
 void Endpoint::release()
@@ -239,4 +234,4 @@ void Endpoint::unsent(int err)
 	port->counts.lost_at_buffer += err == EAGAIN || err == EWOULDBLOCK || err == ENOBUFS;
 }
 
-}	// namespace runtime
+}  // namespace runtime

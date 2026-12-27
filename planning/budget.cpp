@@ -4,9 +4,9 @@
 #include <print>
 #include <stdexcept>
 
-#include "protocol/transport/datagram.h"
 #include "protocol/base/names.h"
-#include "protocol/node/node.h"
+#include "protocol/node/memory.h"
+#include "protocol/transport/datagram.h"
 
 using namespace protocol;
 
@@ -14,50 +14,57 @@ namespace planning {
 
 namespace {
 
-// a token's values of a node of a stage that reads the tables of `rows` bytes a token (none: it reads none, or holds
-// them); rows_most: the most a stage reads, which a node whose storage holds the tables reads for it
-ValueBytes value_bytes(const ModelData &c, uint64_t rows, uint64_t rows_most)
+// rows: the bytes of table rows per token that a node of the stage asks other nodes for or reads itself (0: its stage
+// reads no tables). max_rows: the most any stage reads; a node whose storage has the tables reads that much for
+// others.
+BytesPerToken value_bytes(const ModelData &data, uint64_t rows, uint64_t max_rows)
 {
-	return ValueBytes{ c.sums_token, c.allreduces_layer, c.ple_sum_token, c.partial_most_token, c.hand_token, c.handoff_token, rows, rows_most };
+	return BytesPerToken{ data.sums_token, data.allreduces_layer, data.ple_sum_token, data.partial_most_token,
+		data.hand_token, data.handoff_token, rows, max_rows };
 }
 
-// the rows a token of the tables a node of stage n reads, by the layout's stages that read them (tl): layer 0's, the
-// PLE layer's
-uint64_t rows_read(const ModelData &c, const Layout &tl, const NodeBudget &n)
+// Bytes of table rows per token that the node's stage reads: layer 0's and the PLE layer's. layout_with_tables: the
+// layout with its table stages set.
+uint64_t rows_read(const ModelData &data, const Layout &layout_with_tables, const NodeBudget &node)
 {
-	return tl.reads_tables(n.g) ? (n.first == 0 ? c.rows_raw_embd : 0) + (n.stage.ple ? c.rows_raw_ple : 0) : 0;
+	return layout_with_tables.reads_tables(node.stage_index)
+		? (node.first == 0 ? data.rows_raw_embd : 0) + (node.stage.ple ? data.rows_raw_ple : 0)
+		: 0;
 }
 
-// Of these nodes, the one whose storage holds the most by the layout (NodeStored), of budget b's division, its stages that
-// read tables and its items
-NodeStored stored_most(const ModelData &c, const Layout &layout, const Settings &set, const Budget &b, const std::vector<int> &nodes)
+// The fullest storage among these nodes. It takes the division, the table stages and the stages' items from the budget.
+NodeStored find_fullest_storage(const ModelData &data, const Layout &layout, const Settings &settings,
+	const Budget &budget, const std::vector<int> &nodes)
 {
-	Layout tl = layout;
-	tl.table_stages = b.table_stages;
-	NodeStored most;
-	for (const NodeBudget &n : b.node) {
-		const RequestValues v = step_values(tl, 1, value_bytes(c, rows_read(c, tl, n), c.rows_raw_embd + c.rows_raw_ple));
-		most.logs_token = std::max(most.logs_token, v.of_stage((uint64_t)n.stage.layers, n.stage.ple));
+	Layout layout_with_tables = layout;
+	layout_with_tables.table_stages = budget.table_stages;
+	NodeStored fullest;
+	for (const NodeBudget &stage_node : budget.node) {
+		const RunValuesBudget step_values = step_values_budget(layout_with_tables, 1,
+			value_bytes(data, rows_read(data, layout_with_tables, stage_node),
+				data.rows_raw_embd + data.rows_raw_ple));
+		fullest.logs_token = std::max(fullest.logs_token,
+			step_values.bytes_on_stage((uint64_t)stage_node.stage.layers, stage_node.stage.ple));
 	}
-	most.logs = (uint64_t)set.n_ctx * most.logs_token;
-	for (int x : nodes) {
-		NodeStored s;
-		s.node = x;
-		s.shards = (int)layout.stores[(size_t)x].size();
-		for (int q : layout.stores[(size_t)x])
-			s.weights += b.node.at((size_t)layout.stage(q)).stage.held;
-		for (int g : tl.tables_held(x))
-			s.tables += b.node.at((size_t)g).stage.tables;
-		s.logs = most.logs;
-		s.logs_token = most.logs_token;
-		if (s.all() > most.all() || most.node < 0)
-			most = s;
+	fullest.logs = (uint64_t)settings.n_ctx * fullest.logs_token;
+	for (int node : nodes) {
+		NodeStored stored;
+		stored.node = node;
+		stored.shards = (int)layout.assigned_shards_by_node[(size_t)node].size();
+		for (int shard : layout.assigned_shards_by_node[(size_t)node])
+			stored.weights += budget.node.at((size_t)layout.stage(shard)).stage.held;
+		for (int stage : layout_with_tables.assigned_tables(node))
+			stored.tables += budget.node.at((size_t)stage).stage.tables;
+		stored.logs = fullest.logs;
+		stored.logs_token = fullest.logs_token;
+		if (stored.all() > fullest.all() || fullest.node < 0)
+			fullest = stored;
 	}
-	return most;
+	return fullest;
 }
 
-// what the budget takes besides the model's data, the layout and the settings: the network, the least memory a node has,
-// the nominal device's memory's bandwidth, the cap of the graphs a node keeps
+// What the budget follows from besides the model's data, the layout and the settings. memory: the least of any kind of
+// device (0: unknown).
 struct World {
 	const device::NetworkSpec &net;
 	uint64_t memory;
@@ -65,306 +72,370 @@ struct World {
 	uint64_t graph_cap;
 };
 
-// the budget of the layout and set on data c, as they are set
-Budget budget_as_set(const ModelData &c, const Layout &layout, const Settings &set, const World &w, const std::vector<int> *given)
+// The part of the budget that all kinds of device share: the division, the table stages and the stages' items.
+Budget budget_as_set(const ModelData &data, const Layout &layout, const Settings &settings, const World &world,
+	const std::vector<int> *given)
 {
-	// the division not made yet, of no shape
-	const Terms terms = terms_of(set, ModelShape{});
-	const Timing times = timing_of(set);
-	const int tokens = set.chunk_len;
-	auto cost = [&](int a, int e) { return stage_cost(c, a, e, w.graph_cap); };
-	Budget b;
-	const uint64_t net_bytes = network_bound(udp_room(w.net, set, layout, {}));
-	// a token's rows of the tables, the most of a stage's: both tables are read on one stage at most
-	const uint64_t rows_most = c.rows_raw_embd + c.rows_raw_ple;
-	// what a node holds of the protocol's at most (Node::held_most), the values as on a stage that reads the tables, the
-	// most: none of it hangs on the division
-	Layout any = layout;
-	any.table_stages.clear();
-	for (int gi = 0; gi < layout.G; gi++)
-		any.table_stages.push_back(gi);
-	// a division's shape, as a node is told it: each stage's weights and tables in its storage, by which a node marks the
-	// ranges it pulls, and its all-reduces, by which it keeps what others ask of it
+	// for the first round: there is no division yet, so the shape is empty
+	const GroupConfig group_config = make_group_config(settings, ModelShape{});
+	const Timing timing = make_timing(settings);
+	const int tokens = settings.chunk_len;
+	auto cost = [&](int first_layer, int end_layer) {
+		return stage_cost(data, first_layer, end_layer, world.graph_cap);
+	};
+	Budget budget;
+	const uint64_t network_bytes = network_bound(udp_room(world.net, settings, layout, {}));
+	// One stage may read both tables.
+	const uint64_t max_rows = data.rows_raw_embd + data.rows_raw_ple;
+	// The protocol's memory is reckoned as if every stage read tables, which is the most, so that it does not
+	// depend on which stages do.
+	Layout layout_all_tables = layout;
+	layout_all_tables.table_stages.clear();
+	for (int stage = 0; stage < layout.G; stage++)
+		layout_all_tables.table_stages.push_back(stage);
+	// The model's shape by a division: each stage's stored bytes, which set how many ranges a pull marks, and its
+	// all-reduces, which set how much a node keeps of what others ask for.
 	const auto shape_of = [&](const std::vector<int> &first) {
 		ModelShape shape((int)first.size() - 1);
-		for (size_t gi = 0; gi + 1 < first.size(); gi++) {
-			const StageCost s = cost(first[gi], first[gi + 1]);
-			shape.stages[gi].shard_bytes = s.held;
-			shape.stages[gi].tables_bytes = s.tables;
-			for (int il = first[gi]; il < first[gi + 1]; il++)
-				for (const ModelData::Allreduce &a : c.layer[(size_t)il].allreduces)
-					shape.stages[gi].allreduces.push_back({ a.own, a.added });
+		for (size_t stage = 0; stage + 1 < first.size(); stage++) {
+			const StageCost cost_of_stage = cost(first[stage], first[stage + 1]);
+			shape.stages[stage].weights_bytes = cost_of_stage.held;
+			shape.stages[stage].tables_bytes = cost_of_stage.tables;
+			for (int layer = first[stage]; layer < first[stage + 1]; layer++)
+				for (const ModelData::AllreduceBytes &allreduce : data.layer[(size_t)layer].allreduces)
+					shape.stages[stage].allreduces.push_back({ allreduce.own, allreduce.added });
 		}
 		return shape;
 	};
+	// The division depends on the protocol's memory, and that on the shape the division gives: go round until the
+	// division stays the same, eight times at most.
 	for (int round = 0; round < 8; round++) {
-		// what a node holds of the protocol's at most (Node::held_most), by the shape as known so far
-		const Terms shaped = round > 0 ? terms_of(set, shape_of(b.first)) : terms;
-		const Node::HeldMost h = Node::held_most(any, shaped, times, tokens, value_bytes(c, rows_most, rows_most));
-		const RequestValues &v = h.values;
-		MemoryOverhead bs;
-		bs.per_layer = v.kept_layer + v.flight_layer;
-		bs.ple = v.kept_ple + v.flight_ple;
-		bs.running = v.kept + v.flight + net_bytes + h.serving + h.tables + h.pulled + fixed_running;
-		bs.loading = net_bytes + h.tables + h.pulled + fixed_loading;
-		const std::vector<int> first = given ? *given : divide_layers(c, layout.G, bs, w.speeds, w.graph_cap, w.memory);
-		const bool same = round > 0 && first == b.first;
-		b.first = first;
-		if (same)
+		const GroupConfig shaped_config =
+			round > 0 ? make_group_config(settings, shape_of(budget.first)) : group_config;
+		const MemoryBudget protocol_memory = max_memory_bytes(
+			layout_all_tables, shaped_config, timing, tokens, value_bytes(data, max_rows, max_rows));
+		const RunValuesBudget &run_values = protocol_memory.run_values;
+		MemoryOverhead overhead;
+		overhead.per_layer = run_values.whole_per_layer + run_values.in_flight_per_layer;
+		overhead.ple = run_values.whole_ple + run_values.in_flight_ple;
+		overhead.running = run_values.whole_rest + run_values.in_flight_rest + network_bytes +
+			protocol_memory.for_peers + protocol_memory.tables + protocol_memory.pulling + fixed_running;
+		overhead.loading = network_bytes + protocol_memory.tables + protocol_memory.pulling + fixed_loading;
+		const std::vector<int> first = given
+			? *given
+			: divide_layers(data, layout.G, overhead, world.speeds, world.graph_cap, world.memory);
+		const bool is_settled = round > 0 && first == budget.first;
+		budget.first = first;
+		if (is_settled)
 			break;
 	}
-	const int G = (int)b.first.size() - 1;
-	Layout tl = layout;	// the division's stages that read tables, and so ask for their rows or give them
-	for (int gi = 0; gi < G; gi++)
-		if (cost(b.first[gi], b.first[gi + 1]).tables > 0)
-			b.table_stages.push_back(gi);
-	tl.table_stages = b.table_stages;
-	const Terms shaped = terms_of(set, shape_of(b.first));
-	for (int gi = 0; gi < layout.G; gi++) {
-		NodeBudget n;
-		n.g = gi;
-		n.first = b.first[gi];
-		n.last = b.first[gi + 1] - 1;
-		n.stage = cost(n.first, n.last + 1);
-		const Node::HeldMost h = Node::held_most(tl, shaped, times, tokens, value_bytes(c, rows_read(c, tl, n), rows_most));
-		const RequestValues &sv = h.values;
-		n.values_kept = (uint64_t)n.stage.layers * sv.kept_layer + (n.stage.ple ? sv.kept_ple : 0) + sv.kept;
-		n.values_in_flight = (uint64_t)n.stage.layers * sv.flight_layer + (n.stage.ple ? sv.flight_ple : 0) + sv.flight;
-		n.graphs = n.stage.graphs;
-		n.network = net_bytes;
-		n.serving = h.serving;
-		n.tables = h.tables;
-		n.pulled = h.pulled;
-		b.node.push_back(n);
+	const int G = (int)budget.first.size() - 1;
+	Layout layout_with_tables = layout;  // with the stages that read tables by this division
+	for (int stage = 0; stage < G; stage++)
+		if (cost(budget.first[stage], budget.first[stage + 1]).tables > 0)
+			budget.table_stages.push_back(stage);
+	layout_with_tables.table_stages = budget.table_stages;
+	const GroupConfig shaped_config = make_group_config(settings, shape_of(budget.first));
+	for (int stage = 0; stage < layout.G; stage++) {
+		NodeBudget node;
+		node.stage_index = stage;
+		node.first = budget.first[stage];
+		node.last = budget.first[stage + 1] - 1;
+		node.stage = cost(node.first, node.last + 1);
+		const MemoryBudget protocol_memory = max_memory_bytes(layout_with_tables, shaped_config, timing, tokens,
+			value_bytes(data, rows_read(data, layout_with_tables, node), max_rows));
+		const RunValuesBudget &run_values = protocol_memory.run_values;
+		node.values_kept = (uint64_t)node.stage.layers * run_values.whole_per_layer +
+			(node.stage.ple ? run_values.whole_ple : 0) + run_values.whole_rest;
+		node.values_in_flight = (uint64_t)node.stage.layers * run_values.current_step_per_layer +
+			(node.stage.ple ? run_values.current_step_ple : 0) + run_values.current_step_rest;
+		node.graphs = node.stage.graphs;
+		node.network = network_bytes;
+		node.for_peers = protocol_memory.for_peers;
+		node.tables = protocol_memory.bookkeeping;
+		node.pulling = protocol_memory.pulled_ranges;
+		budget.node.push_back(node);
 	}
-	return b;
+	return budget;
 }
 
-} // namespace
+}  // namespace
 
 std::string layout_refusal(const Layout &layout)
 {
-	if (layout.S >= shards_least)
+	if (layout.S >= min_shards)
 		return "";
-	return std::format("a layout of {} shard: a node alone on it begins no request, for it has no other to hear how far the requests' numbers "
-			   "are; the protocol is of a model over two shards at the least", layout.S);
+	return std::format(
+		"a layout of {} shard: a node alone on it begins no request, for it has no other to hear how far the requests' numbers "
+		"are; the protocol is of a model over two shards at the least",
+		layout.S);
 }
 
-Budget layout_budget(const ModelData &c, const Layout &layout, const device::NetworkSpec &net, const Settings &set, uint64_t graph_cap,
-		     const device::Devices &devices, const std::vector<int> *given)
+Budget layout_budget(const ModelData &data, const Layout &layout, const device::NetworkSpec &network,
+	const Settings &settings, uint64_t graph_cap, const device::Devices &devices, const std::vector<int> *given)
 {
-	if (c.P != layout.P || c.S != layout.S || c.n_ctx != set.n_ctx || c.tokens != std::max(set.chunk_len, 1))
-		throw std::invalid_argument(std::format("the model's data is of {} nodes a stage, {} shards, n_ctx {} and steps of {} tokens: the layout "
-							"and the settings say {}, {}, {} and {}", c.P, c.S, c.n_ctx, c.tokens, layout.P, layout.S,
-							set.n_ctx, std::max(set.chunk_len, 1)));
-	if (given && ((int)given->size() != layout.G + 1 || given->front() != 0 || given->back() != c.n_layer()))
-		throw std::invalid_argument(std::format("a division of {} layers in {} stages: {} first layers and the number of layers", c.n_layer(),
-							layout.G, layout.G));
+	if (data.P != layout.P || data.S != layout.S || data.n_ctx != settings.n_ctx ||
+		data.tokens != std::max(settings.chunk_len, 1))
+		throw std::invalid_argument(std::format(
+			"the model's data is of {} nodes a stage, {} shards, n_ctx {} and steps of {} tokens: the layout "
+			"and the settings say {}, {}, {} and {}",
+			data.P, data.S, data.n_ctx, data.tokens, layout.P, layout.S, settings.n_ctx,
+			std::max(settings.chunk_len, 1)));
+	if (given && ((int)given->size() != layout.G + 1 || given->front() != 0 || given->back() != data.n_layer()))
+		throw std::invalid_argument(
+			std::format("a division of {} layers in {} stages: {} first layers and the number of layers",
+				data.n_layer(), layout.G, layout.G));
 	const std::map<int, std::vector<int>> kinds = devices.of_nodes(layout.N);
-	uint64_t least = 0;	// the least memory said
-	for (const auto &[k, nodes] : kinds)
-		if (const uint64_t memory = devices.kinds[(size_t)k].spec.memory; memory && (!least || memory < least))
-			least = memory;
+	uint64_t min_memory = 0;  // the least memory known
+	for (const auto &[kind, nodes] : kinds)
+		if (const uint64_t memory = devices.kinds[(size_t)kind].spec.memory;
+			memory && (!min_memory || memory < min_memory))
+			min_memory = memory;
 	const double gbs = devices.nominal().gbs;
-	const World w{ net, least, Speeds{ net, gbs }, graph_cap };
-	Budget b = budget_as_set(c, layout, set, w, given);
-	b.shards = layout.S;
-	b.layout_refused = layout_refusal(layout);
-	b.graph_cap = graph_cap;
-	b.chosen = Chosen{ set.failure_timeout_ms / 1e3, set.poll_ms / 1e3, set.meet_ms / 1e3 };
-	b.numbers = numbers(conditions(demands_of(c, layout, b.first, gbs), layout, net, set, devices), b.chosen);
-	for (const auto &[k, nodes] : kinds) {
-		const auto &[name, dev] = devices.kinds[(size_t)k];
-		b.kinds.push_back({ kinds.size() > 1 ? name : "", nodes, dev.memory, dev.storage.bytes(), stored_most(c, layout, set, b, nodes),
-				    udp_room(net, set, layout, dev.sock) });
+	const World world{ network, min_memory, Speeds{ network, gbs }, graph_cap };
+	Budget budget = budget_as_set(data, layout, settings, world, given);
+	budget.shards = layout.S;
+	budget.layout_refused = layout_refusal(layout);
+	budget.graph_cap = graph_cap;
+	budget.chosen = Chosen{ settings.failure_timeout_ms / 1e3, settings.refresh_interval_ms / 1e3,
+		settings.gossip_interval_ms / 1e3 };
+	budget.numbers =
+		numbers(conditions(demands_of(data, layout, budget.first, gbs), layout, network, settings, devices),
+			budget.chosen);
+	for (const auto &[kind, nodes] : kinds) {
+		const auto &[name, device] = devices.kinds[(size_t)kind];
+		budget.kinds.push_back({ kinds.size() > 1 ? name : "", nodes, device.memory, device.storage.bytes(),
+			find_fullest_storage(data, layout, settings, budget, nodes),
+			udp_room(network, settings, layout, device.sock) });
 	}
-	return b;
+	return budget;
 }
 
-Demands demands_of(const ModelData &m, const Layout &layout, const std::vector<int> &first, double gbs)
+Demands demands_of(const ModelData &data, const Layout &layout, const std::vector<int> &first, double gbs)
 {
-	const Speeds v{ {}, gbs };
-	Demands d;
-	d.shape = ModelShape(layout.G);
-	for (int g = 0; g < layout.G; g++) {
-		const int a = first[(size_t)g], e = first[(size_t)g + 1];
-		const StageCost s = stage_cost(m, a, e);
-		ModelShape::Stage &stage = d.shape.stages[(size_t)g];
-		for (int il = a; il < e; il++)
-			for (const ModelData::Allreduce &r : m.layer[(size_t)il].allreduces)
-				stage.allreduces.push_back({ r.own, r.added });
-		if (layout.P > 1 && g + 1 < layout.G) {	// its last all-reduce is the handoff: it waits there for no sum
-			stage.allreduces.pop_back();
-			stage.handoff.added = m.handoff_token;
+	const Speeds speeds{ {}, gbs };
+	Demands demands;
+	demands.shape = ModelShape(layout.G);
+	for (int stage = 0; stage < layout.G; stage++) {
+		const int first_layer = first[(size_t)stage], end_layer = first[(size_t)stage + 1];
+		const StageCost cost = stage_cost(data, first_layer, end_layer);
+		ModelShape::StageShape &stage_shape = demands.shape.stages[(size_t)stage];
+		for (int layer = first_layer; layer < end_layer; layer++)
+			for (const ModelData::AllreduceBytes &allreduce : data.layer[(size_t)layer].allreduces)
+				stage_shape.allreduces.push_back({ allreduce.own, allreduce.added });
+		// The last all-reduce of such a stage is the handoff. The stage does not wait for its sum.
+		if (layout.P > 1 && stage + 1 < layout.G) {
+			stage_shape.allreduces.pop_back();
+			stage_shape.handoff.added = data.handoff_token;
 		}
-		stage.handed_bytes = g + 1 < layout.G ? m.hand_token : m.embd_token;
-		stage.shard_bytes = s.held;
-		stage.tables_bytes = s.tables;
-		d.reads_s.push_back(read_ms(v, s.read - m.head_rows.read - (e == m.n_layer() ? m.head_mix.read : 0)) / 1e3);
+		stage_shape.output_bytes_per_token = stage + 1 < layout.G ? data.hand_token : data.embd_token;
+		stage_shape.weights_bytes = cost.held;
+		stage_shape.tables_bytes = cost.tables;
+		demands.reads_s.push_back(read_ms(speeds,
+						  cost.read - data.head_rows.read -
+							  (end_layer == data.n_layer() ? data.head_mix.read : 0)) /
+			1e3);
 	}
-	return d;
+	return demands;
 }
 
-StageStep stage_step(const ModelShape &shape, int g, double compute_s, int T, int P, const device::NetworkSpec &net, const Settings &set)
+StageStep stage_step(const ModelShape &shape, int stage, double compute_s, int token_count, int P,
+	const device::NetworkSpec &network, const Settings &settings)
 {
-	Terms terms = terms_of(set, shape);
-	terms.link.up_mbit = net.up_mbit;
-	terms.link.trip_ns = (uint64_t)std::llround(net.trip_ms() * 1e6);
-	StageStep x{ compute_s + (net.trip_ms() / 1e3 + set.tick_ms / 1e3), protocol::step_up_bytes(P, terms, g, T) };
-	const auto add = [&](const AllreduceBytes &a, bool handoff) {
-		const size_t own = a.own * (size_t)T, bytes = own + a.added * (size_t)T;
-		const bool slices = terms.allreduce_slices && device::allreduce_in_slices(net.up_mbit, net.trip_ms(), P, bytes, own, handoff);
-		x.s += device::allreduce_ms(net, P, bytes, slices, own, handoff) / 1e3;
+	GroupConfig group_config = make_group_config(settings, shape);
+	group_config.link.up_mbit = network.up_mbit;
+	group_config.link.one_way_delay_ns = (uint64_t)std::llround(network.one_way_delay_ms() * 1e6);
+	StageStep step{ compute_s + (network.one_way_delay_ms() / 1e3 + settings.tick_ms / 1e3),
+		protocol::step_uplink_bytes(P, group_config, stage, token_count) };
+	const auto add = [&](const AllreduceBytes &allreduce, bool handoff) {
+		const size_t own_bytes = allreduce.own * (size_t)token_count,
+			     bytes = own_bytes + allreduce.added * (size_t)token_count;
+		const bool in_slices = group_config.allreduce_slices &&
+			device::allreduce_in_slices(network.up_mbit, network.one_way_delay_ms(), P, bytes, own_bytes, handoff);
+		step.duration_s += device::allreduce_ms(network, P, bytes, in_slices, own_bytes, handoff) / 1e3;
 	};
-	const ModelShape::Stage &stage = shape.stages[(size_t)g];
-	for (const AllreduceBytes &a : stage.allreduces)
-		add(a, false);
-	if (stage.handoff != AllreduceBytes{})
-		add(stage.handoff, true);
-	return x;
+	const ModelShape::StageShape &stage_shape = shape.stages[(size_t)stage];
+	for (const AllreduceBytes &allreduce : stage_shape.allreduces)
+		add(allreduce, false);
+	if (stage_shape.handoff != AllreduceBytes{})
+		add(stage_shape.handoff, true);
+	return step;
 }
 
-Conditions conditions(const Demands &m, const Layout &layout, const device::NetworkSpec &net, const Settings &set, const device::Devices &devices)
+Conditions conditions(const Demands &demands, const Layout &layout, const device::NetworkSpec &network,
+	const Settings &settings, const device::Devices &devices)
 {
-	Conditions c;
-	c.N = layout.N;
-	c.G = layout.G;
-	c.P = layout.P;
-	c.trip_s = net.trip_ms() / 1e3;
-	c.tick_s = set.tick_ms / 1e3;
-	c.up_mbit = net.up_mbit;
-	c.loss = set.loss;
+	Conditions result;
+	result.N = layout.N;
+	result.G = layout.G;
+	result.P = layout.P;
+	result.one_way_delay_s = network.one_way_delay_ms() / 1e3;
+	result.tick_s = settings.tick_ms / 1e3;
+	result.up_mbit = network.up_mbit;
+	result.loss = settings.loss;
 	const std::map<int, std::vector<int>> kinds = devices.of_nodes(layout.N);
-	for (int g = 0; g < layout.G; g++) {
-		const ModelShape::Stage &stage = m.shape.stages[(size_t)g];
-		for (const auto &[k, nodes] : kinds) {
-			const device::DeviceSpec &dev = devices.kinds[(size_t)k].spec;
-			device::NetworkSpec own = net;
-			own.core = dev.core;
-			const device::Slower slower = devices.slower(k);
-			const double compute_s = slower.reads * m.reads_s[(size_t)g] + (m.ops_s.empty() ? 0 : slower.ops * m.ops_s[(size_t)g]);
-			c.step_s = std::max(c.step_s, stage_step(m.shape, g, compute_s, 1, layout.P, own, set).s);
-			c.load_s = std::max(c.load_s, (double)dev.storage.ns(1, stage.shard_bytes) / 1e9);
+	for (int stage = 0; stage < layout.G; stage++) {
+		const ModelShape::StageShape &stage_shape = demands.shape.stages[(size_t)stage];
+		for (const auto &[kind, nodes] : kinds) {
+			const device::DeviceSpec &device = devices.kinds[(size_t)kind].spec;
+			device::NetworkSpec own_network = network;
+			own_network.core = device.core;
+			const device::Slower slower = devices.slower(kind);
+			const double compute_s = slower.reads * demands.reads_s[(size_t)stage] +
+				(demands.ops_s.empty() ? 0 : slower.ops * demands.ops_s[(size_t)stage]);
+			result.step_s = std::max(result.step_s,
+				stage_step(demands.shape, stage, compute_s, 1, layout.P, own_network, settings)
+					.duration_s);
+			result.load_s =
+				std::max(result.load_s, (double)device.storage.ns(1, stage_shape.weights_bytes) / 1e9);
 		}
-		c.pull_s = std::max(c.pull_s, pull_s((double)stage.shard_bytes, net.up_mbit));
+		result.pull_s = std::max(result.pull_s, pull_s((double)stage_shape.weights_bytes, network.up_mbit));
 	}
-	return c;
+	return result;
 }
 
 const NodeBudget &Budget::heaviest() const
 {
-	size_t h = 0;
-	for (size_t i = 1; i < node.size(); i++)
-		if (node[i].peak() > node[h].peak())
-			h = i;
-	return node.at(h);
+	size_t heaviest_stage = 0;
+	for (size_t stage = 1; stage < node.size(); stage++)
+		if (node[stage].peak() > node[heaviest_stage].peak())
+			heaviest_stage = stage;
+	return node.at(heaviest_stage);
 }
 
 const KindBudget &Budget::kind_of(int node) const
 {
-	return *std::find_if(kinds.begin(), kinds.end(), [&](const KindBudget &k) { return std::find(k.nodes.begin(), k.nodes.end(), node) != k.nodes.end(); });
+	return *std::find_if(kinds.begin(), kinds.end(), [&](const KindBudget &kind) {
+		return std::find(kind.nodes.begin(), kind.nodes.end(), node) != kind.nodes.end();
+	});
 }
 
 std::string KindBudget::who() const
 {
 	if (name.empty())
 		return "";
-	std::string which;
-	for (size_t i = 0, j; i < nodes.size(); i = j) {
-		for (j = i + 1; j < nodes.size() && nodes[j] == nodes[j - 1] + 1; j++)
+	std::string node_ranges;
+	for (size_t begin = 0, end; begin < nodes.size(); begin = end) {
+		for (end = begin + 1; end < nodes.size() && nodes[end] == nodes[end - 1] + 1; end++)
 			;
-		which += std::format("{}{}{}", which.empty() ? "" : ", ", nodes[i], j > i + 1 ? std::format("-{}", nodes[j - 1]) : "");
+		node_ranges += std::format("{}{}{}", node_ranges.empty() ? "" : ", ", nodes[begin],
+			end > begin + 1 ? std::format("-{}", nodes[end - 1]) : "");
 	}
-	return std::format("device {} (nodes {}): ", name, which);
+	return std::format("device {} (nodes {}): ", name, node_ranges);
 }
 
 std::string Budget::refusal() const
 {
 	if (!layout_refused.empty())
 		return layout_refused;
-	for (const KindBudget &k : kinds)
-		if (k.memory && heaviest().peak() > k.memory)
-			return std::format("{}the plan's heaviest node takes {:.2f} MiB, more than its memory, {:.2f} MiB", k.who(), heaviest().peak() / 1048576.0,
-					   k.memory / 1048576.0);
-	for (const KindBudget &k : kinds)
-		if (const NodeStored &s = k.stored; k.storage && s.all() > k.storage)
-			return std::format("{}node {}'s storage holds {:.2f} GB by the layout (the weights of its {} shards {:.2f}, tables {:.2f}, a longest "
-					   "request's logs {:.2f}), more than the device's storage, {:.2f} GB",
-					   k.who(), s.node, s.all() / 1e9, s.shards, s.weights / 1e9, s.tables / 1e9, s.logs / 1e9, k.storage / 1e9);
+	for (const KindBudget &kind : kinds)
+		if (kind.memory && heaviest().peak() > kind.memory)
+			return std::format(
+				"{}the plan's heaviest node takes {:.2f} MiB, more than its memory, {:.2f} MiB",
+				kind.who(), heaviest().peak() / 1048576.0, kind.memory / 1048576.0);
+	for (const KindBudget &kind : kinds)
+		if (const NodeStored &stored = kind.stored; kind.storage && stored.all() > kind.storage)
+			return std::format(
+				"{}node {}'s storage holds {:.2f} GB by the layout (the weights of its {} shards {:.2f}, tables {:.2f}, a longest "
+				"request's logs {:.2f}), more than the device's storage, {:.2f} GB",
+				kind.who(), stored.node, stored.all() / 1e9, stored.shards, stored.weights / 1e9,
+				stored.tables / 1e9, stored.logs / 1e9, kind.storage / 1e9);
 	if (!numbers.fails.empty())
 		return std::format("{}: {}", numbers.fails.front().setting, numbers.fails.front().why);
-	for (const KindBudget &k : kinds)
-		if (const std::string over = bufs_over(k.udp); !over.empty())
-			return k.who() + over;
+	for (const KindBudget &kind : kinds)
+		if (const std::string sockets_refusal = buffers_refusal(kind.udp); !sockets_refusal.empty())
+			return kind.who() + sockets_refusal;
 	return "";
 }
 
-void Budget::print(FILE *f) const
+void Budget::print(FILE *file) const
 {
-	auto mib = [](uint64_t b) { return b / 1048576.0; };
-	std::println(f, "# stage layers  weights kv_cache kept flight graphs network serving nodes pulled scratch fixed pages  running  "
-		   "loading(+buffers +fixed)  peak  (MiB); read a token (MiB); tables stored (GiB)");
-	for (const NodeBudget &n : node)
-		std::println(f, "stage {} {}-{}  {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}  {:.2f}  {:.2f} ({:.2f} {:.2f})  "
-			   "{:.2f}  read {:.2f}  tables {:.2f}",
-			n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_cache), mib(n.values_kept), mib(n.values_in_flight),
-			mib(n.graphs), mib(n.network), mib(n.serving), mib(n.tables), mib(n.pulled), mib(n.stage.scratch), mib(fixed_running),
-			mib(n.pages()), mib(n.running()), mib(n.loading()), mib(n.stage.load_bytes()), mib(fixed_loading), mib(n.peak()),
-			mib(n.stage.read), n.stage.tables / 1073741824.0);
+	auto mib = [](uint64_t bytes) { return bytes / 1048576.0; };
+	std::println(file,
+		"# stage layers  weights kv_cache kept flight graphs network serving nodes pulled scratch fixed pages  running  "
+		"loading(+buffers +fixed)  peak  (MiB); read a token (MiB); tables stored (GiB)");
+	for (const NodeBudget &stage_node : node)
+		std::println(file,
+			"stage {} {}-{}  {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f} {:.2f}  {:.2f}  {:.2f} ({:.2f} {:.2f})  "
+			"{:.2f}  read {:.2f}  tables {:.2f}",
+			stage_node.stage_index, stage_node.first, stage_node.last, mib(stage_node.stage.held),
+			mib(stage_node.stage.kv_cache), mib(stage_node.values_kept), mib(stage_node.values_in_flight),
+			mib(stage_node.graphs), mib(stage_node.network), mib(stage_node.for_peers),
+			mib(stage_node.tables), mib(stage_node.pulling), mib(stage_node.stage.scratch),
+			mib(fixed_running), mib(stage_node.pages()), mib(stage_node.running()),
+			mib(stage_node.loading()), mib(stage_node.stage.load_bytes()), mib(fixed_loading),
+			mib(stage_node.peak()), mib(stage_node.stage.read), stage_node.stage.tables / 1073741824.0);
 	if (!layout_refused.empty())
-		std::println(f, "layout: DOES NOT FIT: {}", layout_refused);
-	const NodeBudget &h = heaviest();
-	// the graphs: what one KV cache's need (graphs_kept), at most the cap
-	std::println(f, "graphs: what they need, at most the cap ({}): the heaviest stage's {:.2f} MiB",
-		graph_cap == UINT64_MAX ? "none" : std::format("{:.2f} MiB", mib(graph_cap)), mib(h.stage.graphs_need));
-	for (const KindBudget &k : kinds) {
-		const std::string who = k.who();
-		// the sockets: what one asks at most (half the kernel's count), against the device's limits
-		const std::string over = bufs_over(k.udp);
-		const std::string verdict = !k.udp.max.said() ? "the plan says no limits (socket_max)"
-					    : over.empty()    ? std::format("the device's net.core.rmem_max {}, wmem_max {}: fit",
-								     k.udp.max.rmem, k.udp.max.wmem)
-							      : "DOES NOT FIT: " + over;
-		std::println(f, "{}sockets: a UDP socket asks at most {} bytes to receive, {} to send; {}",
-			who, k.udp.in / 2, k.udp.out / 2, verdict);
-		if (k.memory) {
-			const bool in = h.peak() <= k.memory;
-			std::println(f, "{}heaviest stage {}: {:.2f} MiB of {:.2f}: {} by {:.2f} MiB", who, h.g, mib(h.peak()), mib(k.memory),
-				in ? "fits" : "DOES NOT FIT", in ? mib(k.memory - h.peak()) : mib(h.peak() - k.memory));
+		std::println(file, "layout: DOES NOT FIT: {}", layout_refused);
+	const NodeBudget &heaviest_node = heaviest();
+	std::println(file, "graphs: what they need, at most the cap ({}): the heaviest stage's {:.2f} MiB",
+		graph_cap == UINT64_MAX ? "none" : std::format("{:.2f} MiB", mib(graph_cap)),
+		mib(heaviest_node.stage.graphs_needed));
+	for (const KindBudget &kind : kinds) {
+		const std::string prefix = kind.who();
+		// what one socket requests: half of what the kernel counts
+		const std::string sockets_refusal = buffers_refusal(kind.udp);
+		const std::string verdict = !kind.udp.max.said() ? "the plan says no limits (socket_max)"
+			: sockets_refusal.empty() ? std::format("the device's net.core.rmem_max {}, wmem_max {}: fit",
+							    kind.udp.max.rmem, kind.udp.max.wmem)
+						  : "DOES NOT FIT: " + sockets_refusal;
+		std::println(file, "{}sockets: a UDP socket asks at most {} bytes to receive, {} to send; {}", prefix,
+			kind.udp.in / 2, kind.udp.out / 2, verdict);
+		if (kind.memory) {
+			const bool fits = heaviest_node.peak() <= kind.memory;
+			std::println(file, "{}heaviest stage {}: {:.2f} MiB of {:.2f}: {} by {:.2f} MiB", prefix,
+				heaviest_node.stage_index, mib(heaviest_node.peak()), mib(kind.memory),
+				fits ? "fits" : "DOES NOT FIT",
+				fits ? mib(kind.memory - heaviest_node.peak())
+				     : mib(heaviest_node.peak() - kind.memory));
 		} else
-			std::println(f, "{}heaviest stage {}: {:.2f} MiB", who, h.g, mib(h.peak()));
-		// the fullest storage, against the device's
-		const NodeStored &s = k.stored;
-		const bool in = s.all() <= k.storage;
-		std::println(f, "{}storage: node {} holds the most, {:.2f} GB: the weights of its {} shards {:.2f}, tables {:.2f}, a longest request's logs {:.2f}{}",
-			     who, s.node, s.all() / 1e9, s.shards, s.weights / 1e9, s.tables / 1e9, s.logs / 1e9,
-			     !k.storage ? std::string()
-					: std::format("; of the device's {:.2f} GB: {} by {:.2f} GB", k.storage / 1e9, in ? "fits" : "DOES NOT FIT",
-						      (in ? k.storage - s.all() : s.all() - k.storage) / 1e9));
+			std::println(file, "{}heaviest stage {}: {:.2f} MiB", prefix, heaviest_node.stage_index,
+				mib(heaviest_node.peak()));
+		const NodeStored &stored = kind.stored;
+		const bool fits = stored.all() <= kind.storage;
+		std::println(file,
+			"{}storage: node {} holds the most, {:.2f} GB: the weights of its {} shards {:.2f}, tables {:.2f}, a longest request's logs {:.2f}{}",
+			prefix, stored.node, stored.all() / 1e9, stored.shards, stored.weights / 1e9,
+			stored.tables / 1e9, stored.logs / 1e9,
+			!kind.storage
+				? std::string()
+				: std::format("; of the device's {:.2f} GB: {} by {:.2f} GB", kind.storage / 1e9,
+					  fits ? "fits" : "DOES NOT FIT",
+					  (fits ? kind.storage - stored.all() : stored.all() - kind.storage) / 1e9));
 	}
-	numbers.print(f, chosen);
-	std::println(f, "figures: {}", figures());
+	numbers.print(file, chosen);
+	std::println(file, "figures: {}", figures());
 }
 
 std::string Budget::figures() const
 {
 	uint64_t logs_token = 0;
-	for (const KindBudget &k : kinds)
-		logs_token = std::max(logs_token, k.stored.logs_token);
-	// of what a node takes and its device has (0: not said), on the kind it takes the most of
-	const auto hardest = [&](const char *takes, const char *has, auto &&of) {
-		std::pair<uint64_t, uint64_t> most;
-		for (const KindBudget &k : kinds)
-			if (const std::pair<uint64_t, uint64_t> x = of(k); x.second && (!most.second || (double)x.first / x.second > (double)most.first / most.second))
-				most = x;
-		return std::format(" {} {} {} {}", takes, most.first, has, most.second);
+	for (const KindBudget &kind : kinds)
+		logs_token = std::max(logs_token, kind.stored.logs_token);
+	// What a node takes and what its device has, for the kind that comes closest to its limit (0 0: no limit is
+	// known).
+	const auto hardest = [&](const char *amount_name, const char *limit_name, auto &&amount_and_limit) {
+		std::pair<uint64_t, uint64_t> tightest;
+		for (const KindBudget &kind : kinds)
+			if (const std::pair<uint64_t, uint64_t> candidate = amount_and_limit(kind); candidate.second &&
+				(!tightest.second ||
+					(double)candidate.first / candidate.second >
+						(double)tightest.first / tightest.second))
+				tightest = candidate;
+		return std::format(" {} {} {} {}", amount_name, tightest.first, limit_name, tightest.second);
 	};
 	const uint64_t peak = heaviest().peak();
-	return std::format("{} logs_token_bytes {} shards {} shards_least {}", numbers.figures(chosen), logs_token, shards, shards_least) +
-	       hardest("peak_bytes", "memory_bytes", [&](const KindBudget &k) { return std::pair{ peak, k.memory }; }) +
-	       hardest("stored_bytes", "storage_bytes", [](const KindBudget &k) { return std::pair{ k.stored.all(), k.storage }; }) +
-	       hardest("receive_bytes", "rmem_max", [](const KindBudget &k) { return std::pair{ (uint64_t)k.udp.in / 2, (uint64_t)k.udp.max.rmem }; }) +
-	       hardest("send_bytes", "wmem_max", [](const KindBudget &k) { return std::pair{ (uint64_t)k.udp.out / 2, (uint64_t)k.udp.max.wmem }; });
+	return std::format("{} logs_token_bytes {} shards {} shards_least {}", numbers.figures(chosen), logs_token,
+		       shards, min_shards) +
+		hardest("peak_bytes", "memory_bytes", [&](const KindBudget &kind) {
+		return std::pair{ peak, kind.memory };
+	}) + hardest("stored_bytes", "storage_bytes", [](const KindBudget &kind) {
+		return std::pair{ kind.stored.all(), kind.storage };
+	}) + hardest("receive_bytes", "rmem_max", [](const KindBudget &kind) {
+		return std::pair{ (uint64_t)kind.udp.in / 2, (uint64_t)kind.udp.max.rmem };
+	}) + hardest("send_bytes", "wmem_max", [](const KindBudget &kind) {
+		return std::pair{ (uint64_t)kind.udp.out / 2, (uint64_t)kind.udp.max.wmem };
+	});
 }
 
-}	// namespace planning
+}  // namespace planning

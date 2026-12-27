@@ -1,4 +1,5 @@
-// Tests of the host's costs the device's time is charged by (model/run/host_costs.h): the products' calibrated compute, the other ops' instructions, their tables as a plan carries them, measuring them.
+// Tests of the host's costs the device's time is charged by (model/run/host_costs.h): the products' calibrated compute,
+// the other ops' instructions, their tables as a plan carries them, measuring them.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -10,24 +11,25 @@
 #include <tuple>
 #include <vector>
 
-#include "tests/model/harness.h"
 #include "device/clock.h"
-#include "model/run/pad.h"
 #include "ggml-cpu.h"
 #include "model/costs/layer_costs.h"
 #include "model/run/graph_cache.h"
+#include "model/run/pad.h"
 #include "model/run/runner.h"
 #include "model/step/graph.h"
 #include "model/step/inputs.h"
 #include "model/step/stage_plan.h"
 #include "model/tables.h"
+#include "tests/model/harness.h"
 
 using namespace model;
 
 // ADD, SILU, a reshape (nothing to do) and SCALE of [4096, 8]
 static ggml_cgraph *four_ops(ggml_context *ctx, ggml_tensor **c)
 {
-	ggml_tensor *a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4096, 8), *b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4096, 8);
+	ggml_tensor *a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4096, 8),
+		    *b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4096, 8);
 	ggml_set_f32(a, 1);
 	ggml_set_f32(b, 2);
 	*c = ggml_add(ctx, a, b);
@@ -44,7 +46,7 @@ TEST(pad_product)
 {
 	ggml_init_params ip = { 32 << 20, nullptr, false };
 	ggml_context *ctx = ggml_init(ip);
-	ggml_tensor *wt = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2048, 256);	// 2 MiB
+	ggml_tensor *wt = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2048, 256);  // 2 MiB
 	ggml_tensor *x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2048, 8);
 	ggml_set_f32(wt, 0.5f);
 	ggml_set_f32(x, 2);
@@ -57,13 +59,13 @@ TEST(pad_product)
 	w.index["w"] = wt;
 	CpuPad pad(w);
 	pad.dev = duo();
-	pad.dev.gbs = 400;				// a memory fast enough that the product is compute-bound
+	pad.dev.gbs = 400;  // a memory fast enough that the product is compute-bound
 	pad.calibrate(be, 8, 1);
 	CHECK(pad.costs.kinds.size() == 1 && pad.costs.kinds[0].by_cols.size() == 8 && pad.costs.over > 0);
 	const MatmulCosts::Kind &k = pad.costs.kinds[0];
 	CHECK(k.type == GGML_TYPE_F32 && k.k == 2048 && k.fixed.size() == 8);
 	for (double c : k.by_cols)
-		CHECK(c > 0 && c < 1);			// ns a byte: in a core's cache, far under 1
+		CHECK(c > 0 && c < 1);  // ns a byte: in a core's cache, far under 1
 	// k.fixed is not checked here: an F32 input to F32 weights is multiplied as it is (nothing made ready),
 	// so its fixed cost is about nothing and its fit comes out zero or above by noise alone
 	std::vector<OpTrace> trace;
@@ -77,7 +79,7 @@ TEST(pad_product)
 		pad.resume();
 		pad.begin();
 		if (i % 2)
-			memset(junk.data(), i, junk.size());	// the host's caches taken: its CPU for it grows
+			memset(junk.data(), i, junk.size());  // the host's caches taken: its CPU for it grows
 		pad.compute(be, gf, 8);
 		CHECK(trace.size() == 1 && trace[0].product && trace[0].compute == want);
 		CHECK(trace[0].over == pad.costs.over && trace[0].device == pad.costs.over + want);
@@ -85,7 +87,7 @@ TEST(pad_product)
 		device.push_back(trace[0].device);
 	}
 	CHECK(ggml_get_f32_1d(y, 0) == 2048.0f);
-	CHECK(std::count(device.begin(), device.end(), device[0]) == 6);	// the same each time
+	CHECK(std::count(device.begin(), device.end(), device[0]) == 6);  // the same each time
 	pad.settle();
 	ggml_backend_free(be);
 	ggml_free(ctx);
@@ -98,12 +100,12 @@ TEST(pad_product_experts)
 {
 	ggml_init_params ip = { 16 << 20, nullptr, false };
 	ggml_context *ctx = ggml_init(ip);
-	ggml_tensor *we = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 256, 1024, 4);	// 4 experts of 1 MiB
-	ggml_tensor *x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 256, 1, 3);		// 3 tokens
-	ggml_tensor *ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 2, 3);		// 2 experts a token
+	ggml_tensor *we = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 256, 1024, 4);  // 4 experts of 1 MiB
+	ggml_tensor *x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 256, 1, 3);      // 3 tokens
+	ggml_tensor *ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 2, 3);         // 2 experts a token
 	ggml_set_f32(we, 0.5f);
 	ggml_set_f32(x, 2);
-	const int32_t chosen[6] = { 0, 1, 0, 2, 0, 1 };		// expert 0 3 tokens, 1 2, 2 1, 3 none
+	const int32_t chosen[6] = { 0, 1, 0, 2, 0, 1 };  // expert 0 3 tokens, 1 2, 2 1, 3 none
 	memcpy(ids->data, chosen, sizeof(chosen));
 	ggml_tensor *y = ggml_mul_mat_id(ctx, we, x, ids);
 	ggml_cgraph *gf = ggml_new_graph(ctx);
@@ -117,7 +119,8 @@ TEST(pad_product_experts)
 	pad.calibrate(be, 4, 2);
 	CHECK(pad.costs.kinds.size() == 1);
 	const MatmulCosts::Kind &k = pad.costs.kinds[0];
-	CHECK(k.experts && k.k == 256 && k.by_cols.size() == 4 && k.fixed.size() == 2 * 2 * 4 && pad.costs.find(we) == &k);
+	CHECK(k.experts && k.k == 256 && k.by_cols.size() == 4 && k.fixed.size() == 2 * 2 * 4 &&
+		pad.costs.find(we) == &k);
 	std::vector<OpTrace> trace;
 	pad.trace = &trace;
 	pad.resume();
@@ -125,8 +128,8 @@ TEST(pad_product_experts)
 	pad.compute(be, gf, 3);
 	const double per = (double)(ggml_nbytes(we) / 4);
 	const MatmulCosts &c = pad.costs;
-	const uint64_t want = (uint64_t)((1 + pad.dev.ops) * (per * (c.at(k, 3) + c.at(k, 2) + c.at(k, 1)) +
-							      c.fixed_id(k, false, 2, 3)));	// a row a token
+	const uint64_t want = (uint64_t)((1 + pad.dev.ops) *
+		(per * (c.at(k, 3) + c.at(k, 2) + c.at(k, 1)) + c.fixed_id(k, false, 2, 3)));  // a row a token
 	CHECK(trace.size() == 1 && trace[0].product && trace[0].bytes == 3 * per && trace[0].compute == want);
 	CHECK(ggml_get_f32_1d(y, 0) == 256.0f);
 	pad.settle();
@@ -140,7 +143,8 @@ TEST(pad_costs_by_row_length)
 {
 	ggml_init_params ip = { 8 << 20, nullptr, false };
 	ggml_context *ctx = ggml_init(ip);
-	ggml_tensor *a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2048, 128), *b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 512);
+	ggml_tensor *a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2048, 128),
+		    *b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 512);
 	ggml_set_f32(a, 0.5f);
 	ggml_set_f32(b, 0.5f);
 	ggml_backend_t be = ggml_backend_cpu_init();
@@ -164,7 +168,8 @@ TEST(pad_costs_lines)
 {
 	ggml_init_params ip = { 8 << 20, nullptr, false };
 	ggml_context *ctx = ggml_init(ip);
-	ggml_tensor *a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 256), *e = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 256, 64, 4);
+	ggml_tensor *a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 256),
+		    *e = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 256, 64, 4);
 	ggml_set_name(a, "a");
 	ggml_set_name(e, "e");
 	ggml_set_f32(a, 0.5f);
@@ -180,18 +185,18 @@ TEST(pad_costs_lines)
 	CHECK(back.parse(ls, why) && back.lines() == ls && back.over == m.over && back.kinds.size() == 2);
 	for (size_t i = 0; i < 2; i++)
 		CHECK(back.kinds[i].by_cols == m.kinds[i].by_cols && back.kinds[i].fixed == m.kinds[i].fixed &&
-		      back.kinds[i].buft == "plain" && back.kinds[i].type == GGML_TYPE_F32);
+			back.kinds[i].buft == "plain" && back.kinds[i].type == GGML_TYPE_F32);
 	CHECK(back.find(a) == &back.kinds[0] && back.find(e) == &back.kinds[1]);
 	auto refused = [&](std::vector<std::string> v) {
 		MatmulCosts c;
 		std::string w;
 		return !c.parse(v, w) && !w.empty();
 	};
-	CHECK(refused({ ls[1], ls[0] }));				// a kind before the extent
-	CHECK(refused({ ls[0], ls[1] + " 1" }));			// a number too many
-	CHECK(refused({ ls[0], ls[1].substr(0, ls[1].rfind(' ')) }));	// one too few
-	CHECK(refused({ ls[0], ls[1], ls[1] }));			// a kind twice
-	CHECK(refused({ ls[0], "product q9_X CPU 512 dense 1 1 1 1 1 1" }));	// no such type
+	CHECK(refused({ ls[1], ls[0] }));                                     // a kind before the extent
+	CHECK(refused({ ls[0], ls[1] + " 1" }));                              // a number too many
+	CHECK(refused({ ls[0], ls[1].substr(0, ls[1].rfind(' ')) }));         // one too few
+	CHECK(refused({ ls[0], ls[1], ls[1] }));                              // a kind twice
+	CHECK(refused({ ls[0], "product q9_X CPU 512 dense 1 1 1 1 1 1" }));  // no such type
 	CHECK(refused({ "products 0 2 100" }));
 	CHECK(refused({}));
 	ggml_backend_free(be);
@@ -205,7 +210,7 @@ TEST(pad_uses_table)
 {
 	ggml_init_params ip = { 8 << 20, nullptr, false };
 	ggml_context *ctx = ggml_init(ip);
-	ggml_tensor *wt = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 64);	// 128 KiB
+	ggml_tensor *wt = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 64);  // 128 KiB
 	ggml_tensor *x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 3);
 	ggml_set_name(wt, "w");
 	ggml_set_f32(wt, 0.5f);
@@ -219,29 +224,30 @@ TEST(pad_uses_table)
 	w.index["w"] = wt;
 	CpuPad pad(w);
 	pad.dev = duo();
-	pad.dev.gbs = 400;				// compute-bound
+	pad.dev.gbs = 400;  // compute-bound
 	MatmulCosts t;
 	std::string why;
-	CHECK(t.parse({ "products 4 8 300", "product f32 plain 512 dense 0.5 0.25 0.125 0.0625 1000 2000 3000 4000" }, why));
+	CHECK(t.parse(
+		{ "products 4 8 300", "product f32 plain 512 dense 0.5 0.25 0.125 0.0625 1000 2000 3000 4000" }, why));
 	CHECK(pad.use(t, 4, 8).empty() && pad.costs.over == 300);
 	std::vector<OpTrace> trace;
 	pad.trace = &trace;
 	pad.resume();
 	pad.begin();
 	pad.compute(be, gf, 3);
-	const uint64_t want = (uint64_t)((1 + pad.dev.ops) * ((double)ggml_nbytes(wt) * 0.125 + 3000));	// 3 columns
+	const uint64_t want = (uint64_t)((1 + pad.dev.ops) * ((double)ggml_nbytes(wt) * 0.125 + 3000));  // 3 columns
 	CHECK(trace.size() == 1 && trace[0].product && trace[0].compute == want && trace[0].device == 300 + want);
 	MatmulCosts other;
 	CHECK(other.parse({ "products 4 8 300", "product f32 plain 256 dense 0.5 0.25 0.125 0.0625 1 2 3 4" }, why));
-	const std::string missing = pad.use(other, 4, 8);	// rows of 256 only
+	const std::string missing = pad.use(other, 4, 8);  // rows of 256 only
 	CHECK(missing.find("w, f32 plain (rows of 512)") == 0);
-	CHECK(!pad.use(t, 8, 8).empty());			// steps of 8 tokens, a table of 4
+	CHECK(!pad.use(t, 8, 8).empty());  // steps of 8 tokens, a table of 4
 	CHECK(!pad.use(t, 4, 9).empty());
 	MatmulCosts small;
 	CHECK(small.parse({ "products 2 8 300", "product f32 plain 512 dense 0.5 0.25 1000 2000" }, why));
 	CpuPad p(w);
 	p.dev = duo();
-	p.use(small, 2, 8);				// the caller's steps of 2: a step of 3 is past it
+	p.use(small, 2, 8);  // the caller's steps of 2: a step of 3 is past it
 	p.resume();
 	CHECK_THROWS(p.compute(be, gf, 3), std::runtime_error);
 	pad.settle();
@@ -265,11 +271,11 @@ TEST(op_costs_lines)
 		std::string w;
 		return !c.parse(v, w) && !w.empty();
 	};
-	CHECK(refused({ "op ADD:f32:f32 0.5 0.25", "ops 2 120 0.75" }));			// a kind before the extent
-	CHECK(refused({ "ops 2 120 0.75", "op ADD:f32:f32 0.5 0.25 1" }));		// a number too many
-	CHECK(refused({ "ops 2 120 0.75", "op ADD:f32:f32 0.5" }));			// one too few
-	CHECK(refused({ "ops 2 120 0.75", "op ADD:f32:f32 0.5 0.25", "op ADD:f32:f32 0.5 0.25" }));	// twice
-	CHECK(refused({ "ops 2 120 0.75", "op ADD:f32:f32 0.5 -1" }));			// below 0
+	CHECK(refused({ "op ADD:f32:f32 0.5 0.25", "ops 2 120 0.75" }));    // a kind before the extent
+	CHECK(refused({ "ops 2 120 0.75", "op ADD:f32:f32 0.5 0.25 1" }));  // a number too many
+	CHECK(refused({ "ops 2 120 0.75", "op ADD:f32:f32 0.5" }));         // one too few
+	CHECK(refused({ "ops 2 120 0.75", "op ADD:f32:f32 0.5 0.25", "op ADD:f32:f32 0.5 0.25" }));  // twice
+	CHECK(refused({ "ops 2 120 0.75", "op ADD:f32:f32 0.5 -1" }));                               // below 0
 	CHECK(refused({ "ops 0 120 0.75" }));
 	CHECK(refused({}));
 	CHECK_THROWS(t.at("MUL:f32:f32", 1), std::runtime_error);
@@ -291,24 +297,25 @@ TEST(pad_ops_by_instructions)
 	Weights w;
 	CpuPad pad(w);
 	pad.dev = duo();
-	pad.dev.gbs = 400;				// compute-bound
+	pad.dev.gbs = 400;  // compute-bound
 	MatmulCosts none;
 	std::string why;
 	CHECK(none.parse({ "products 8 8 300" }, why) && pad.use(none, 8, 8).empty());
 	const OpCosts t = made_up_ops({ "op ADD:f32:f32 1 1 1 1 1 1 1 0.5", op_line("UNARY.SILU:f32:f32", 2),
-					 op_line("SCALE:f32:f32", 0.25) }, 40);
+					      op_line("SCALE:f32:f32", 0.25) },
+		40);
 	CHECK(!pad.use(t, 9).empty() && pad.use(t, 8).empty());
 	std::vector<OpTrace> trace;
 	pad.trace = &trace;
 	std::vector<char> junk(64 << 20);
 	std::vector<uint64_t> cpu;
-	std::vector<std::vector<uint64_t>> instr;	// each run's, op by op
+	std::vector<std::vector<uint64_t>> instr;  // each run's, op by op
 	for (int i = 0; i < 4; i++) {
 		trace.clear();
 		pad.resume();
 		pad.begin();
 		if (i % 2)
-			memset(junk.data(), i, junk.size());	// the host's caches taken
+			memset(junk.data(), i, junk.size());  // the host's caches taken
 		pad.compute(be, gf, 8);
 		CHECK(trace.size() == 4);
 		uint64_t c_sum = 0;
@@ -322,15 +329,16 @@ TEST(pad_ops_by_instructions)
 			}
 			const double k = o.op == GGML_OP_ADD ? 0.5 : o.op == GGML_OP_UNARY ? 2 : 0.25;
 			const double host = k * (double)(o.instr - 40);
-			CHECK(o.instr > 40 && o.compute == (uint64_t)(host + pad.dev.ops * host) && o.device == 300 + o.compute);
+			CHECK(o.instr > 40 && o.compute == (uint64_t)(host + pad.dev.ops * host) &&
+				o.device == 300 + o.compute);
 		}
 		cpu.push_back(c_sum);
 		pad.settle();
 	}
 	CHECK(ggml_get_f32_1d(c, 0) == 3);
 	// the first run does some of ggml's work once (an op's first run, some thousands of instructions); from then on
-	// each op's count the same, the host's caches taken or not, but now and then a few more (in 300 runs of this test
-	// 13 had one, up to 6 an op of 1794-55883; never fewer): what the CPU's counter gives
+	// each op's count the same, the host's caches taken or not, but now and then a few more (in 300 runs of this
+	// test 13 had one, up to 6 an op of 1794-55883; never fewer): what the CPU's counter gives
 	for (size_t k = 0; k < 4; k++) {
 		uint64_t lo = UINT64_MAX, hi = 0;
 		for (size_t i = 1; i < instr.size(); i++) {
@@ -353,7 +361,7 @@ TEST(pad_samples)
 	ggml_cgraph *gf = four_ops(ctx, &c);
 	ggml_tensor *wt = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4096, 16);
 	ggml_set_f32(wt, 0.5f);
-	ggml_build_forward_expand(gf, ggml_mul_mat(ctx, wt, c));	// a product: not an op of the table
+	ggml_build_forward_expand(gf, ggml_mul_mat(ctx, wt, c));  // a product: not an op of the table
 	ggml_backend_t be = ggml_backend_cpu_init();
 	ggml_backend_cpu_set_n_threads(be, 1);
 	Weights w;
@@ -369,10 +377,10 @@ TEST(pad_samples)
 	pad.point();
 	CHECK(pad.settle() < 1000000 && pad.n.pad_ns == 0);
 	CHECK(s.ops.size() == 3 && s.ops.count({ "ADD:f32:f32", 8 }) && s.ops.count({ "UNARY.SILU:f32:f32", 8 }) &&
-	      s.ops.count({ "SCALE:f32:f32", 8 }));
+		s.ops.count({ "SCALE:f32:f32", 8 }));
 	for (const auto &[k, x] : s.ops)
 		CHECK(x.n == 1 && x.instr > 0 && x.cpu > 0);
-	CHECK(s.over > 0 && s.over < 100000);		// the reshape's
+	CHECK(s.over > 0 && s.over < 100000);  // the reshape's
 	CHECK(s.sw.n == 1 && s.sw.instr >= 100000);
 	ggml_backend_free(be);
 	ggml_free(ctx);
@@ -386,9 +394,9 @@ TEST(op_samples_least)
 	OpSamples a, b;
 	a.over = 50;
 	b.over = 40;
-	a.ops[{ "ADD:f32:f32", 1 }] = { 2, 2 * 100 + 1000, 2 * 40 + 1000 };	// 1 ns an instruction
-	b.ops[{ "ADD:f32:f32", 1 }] = { 1, 100 + 500, 40 + 1000 };		// 0.5: the least
-	a.ops[{ "ADD:f32:f32", 3 }] = { 1, 100 + 3000, 40 + 1000 };		// 3
+	a.ops[{ "ADD:f32:f32", 1 }] = { 2, 2 * 100 + 1000, 2 * 40 + 1000 };  // 1 ns an instruction
+	b.ops[{ "ADD:f32:f32", 1 }] = { 1, 100 + 500, 40 + 1000 };           // 0.5: the least
+	a.ops[{ "ADD:f32:f32", 3 }] = { 1, 100 + 3000, 40 + 1000 };          // 3
 	a.sw = { 3, 900, 1000 };
 	b.sw = { 1, 800, 1000 };
 	const OpCosts t = OpSamples::least({ a, b }, 5, 100);

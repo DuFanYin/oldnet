@@ -41,9 +41,9 @@ def main():
     facts.say("storage_gb", f"{d['storage_gb']:.0f}")
     facts.say("memory_mib", f"{d['memory']:.0f}")
     facts.say("instruction_ns", f"{d['core'][2] / 1e3:.1f}", "an instruction of the protocol's on the core")
-    givers = int(d["link_down_mbit"] / d["link_up_mbit"])
-    assert givers == link.GIVERS_MOST, "how many give at once: the link's section says otherwise"
-    facts.say("givers", givers, "how many links up a link down takes")
+    providers = int(d["link_down_mbit"] / d["link_up_mbit"])
+    assert providers == link.MAX_PROVIDERS, "how many give at once: the link's section says otherwise"
+    facts.say("providers", providers, "how many links up a link down takes")
     facts.say("range_kib", f"{s['range_kb']:.0f}", "a range of weights, and what the storage does at a time")
     facts.say("datagram_bytes", f"{f['min_mtu'] - f['ip_udp_header_bytes']:.0f}", "what a datagram has room for")
     weights = [x["weights"] * MIB / 1e6 for x in facts.plan().stages]

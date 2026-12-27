@@ -1,8 +1,8 @@
-// The planning's data of a model (planning/model_data.h), made of its GGUF: what one of P nodes holds of each layer and of
-// the head, split as chosen (model/costs/splits.h), a token's bytes of each kind of value, the all-reduces a layer's step
-// waits at, a request's KV cache by layer, and a step's graphs as measured (model/costs/graph_sizes.h). The planning
-// (planning/budget.h) divides the layers and reckons a node's memory by it; the runtime (runtime/node/budget.h) and
-// model-info take it from here.
+// The planning's data of a model (planning/model_data.h), made of its GGUF: what one of P nodes holds of each layer and
+// of the head, split as chosen (model/costs/splits.h), a token's bytes of each kind of value, the all-reduces a layer's
+// step waits at, a request's KV cache by layer, and a step's graphs as measured (model/costs/graph_sizes.h). The
+// planning (planning/budget.h) divides the layers and reckons a node's memory by it; the runtime
+// (runtime/node/budget.h) and model-info take it from here.
 #pragma once
 #include "model/gguf_model.h"
 #include "model/shard.h"
@@ -14,4 +14,4 @@ namespace model {
 // positions and steps of `tokens` tokens at most; dies unless the model splits so
 planning::ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, const Splits &sp);
 
-}	// namespace model
+}  // namespace model

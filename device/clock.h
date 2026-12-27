@@ -97,7 +97,7 @@ inline uint64_t host_ns()
 	return (uint64_t)ts.tv_sec * 1000000000ull + ts.tv_nsec;
 }
 
-// The run's clock (docs/emulator.md, "Time dilation"). A process of a run d times slower than its devices keeps the
+// The run's clock. A process of a run d times slower than its devices keeps the
 // device's time: its clock runs d times slower than the host's from the run's origin t0 (the plan's log_t0, one for
 // every process of the run), so every time it reads, waits for or reports is the device's, and nothing that reads the
 // clock knows of d. Set once, before the process starts a thread (dilate); not dilated (d = 1), the device's clock is
@@ -115,20 +115,28 @@ inline uint64_t device_at(uint64_t host)
 {
 	if (run_clock.d == 1)
 		return host;
-	return (uint64_t)((int64_t)run_clock.t0 + std::llround((double)((int64_t)host - (int64_t)run_clock.t0) / run_clock.d));
+	return (uint64_t)((int64_t)run_clock.t0 +
+		std::llround((double)((int64_t)host - (int64_t)run_clock.t0) / run_clock.d));
 }
 inline uint64_t host_at(uint64_t device)
 {
 	if (run_clock.d == 1)
 		return device;
-	return (uint64_t)((int64_t)run_clock.t0 + std::llround((double)((int64_t)device - (int64_t)run_clock.t0) * run_clock.d));
+	return (uint64_t)((int64_t)run_clock.t0 +
+		std::llround((double)((int64_t)device - (int64_t)run_clock.t0) * run_clock.d));
 }
 
 // a length of the device's time as the host waits it (ns, ms: a timeout below 0, none, stays), and a length of the
 // host's time as the device's clock counts it
-inline uint64_t host_span(uint64_t ns) { return run_clock.d == 1 ? ns : (uint64_t)std::llround((double)ns * run_clock.d); }
+inline uint64_t host_span(uint64_t ns)
+{
+	return run_clock.d == 1 ? ns : (uint64_t)std::llround((double)ns * run_clock.d);
+}
 inline int host_ms(int ms) { return run_clock.d == 1 || ms <= 0 ? ms : (int)std::ceil(ms * run_clock.d); }
-inline uint64_t device_span(uint64_t ns) { return run_clock.d == 1 ? ns : (uint64_t)std::llround((double)ns / run_clock.d); }
+inline uint64_t device_span(uint64_t ns)
+{
+	return run_clock.d == 1 ? ns : (uint64_t)std::llround((double)ns / run_clock.d);
+}
 
 // the device's clock, ns: one for every process of the run (the traces' clock)
 inline uint64_t device_ns() { return device_at(host_ns()); }
@@ -138,8 +146,8 @@ inline void sleep_ns(uint64_t ns)
 {
 	const uint64_t h = host_span(ns);
 	timespec ts = { (time_t)(h / 1000000000ull), (long)(h % 1000000000ull) };
-	while (clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, &ts) == EINTR) {	// a signal: sleep the rest
+	while (clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, &ts) == EINTR) {  // a signal: sleep the rest
 	}
 }
 
-}	// namespace device
+}  // namespace device

@@ -63,7 +63,7 @@ Results:
 | `tests/` | the whole system's checks, and `check.sh`, which runs every check of a change; each part's unit tests are beside its code |
 | `docs/` | the documentation, `results/` and `figures/` |
 | `third_party/llama.cpp` | not tracked: llama.cpp at commit `dd3417b`, whose ggml the C++ builds on |
-| `models/` | not tracked: the model's GGUF files |
+| `weights/` | not tracked: the model's GGUF files |
 | `runs/` | not tracked: every run's output |
 
 ## Getting started
@@ -89,16 +89,16 @@ docker exec oldnet sh -c 'cd third_party/llama.cpp && cmake -B build -DCMAKE_BUI
 # the C++ and the emulator's C programs
 docker exec oldnet sh -c 'cmake -S . -B build && cmake --build build -j16'
 
-# the model: put the three GGUF files of Qwen4-35B-A3B Q4_K_M in models/, then, after every start of the
+# the model: put the three GGUF files of Qwen4-35B-A3B Q4_K_M in weights/, then, after every start of the
 # container, copy them to a RAM disk, which the runs read from
 docker exec -u root oldnet sh -c 'mkdir -p /models-ram && mount -t tmpfs -o size=33g tmpfs /models-ram && chown ubuntu /models-ram'
-docker exec oldnet sh -c 'cp -L models/Qwen4-35B-A3B-Q4_K_M-0000?-of-00003.gguf /models-ram/'
+docker exec oldnet sh -c 'cp -L weights/Qwen4-35B-A3B-Q4_K_M-0000?-of-00003.gguf /models-ram/'
 ```
 
 A few things worth knowing:
 
 - **Give the container a fixed set of CPUs** (`--cpuset-cpus`), not a time quota (`--cpus`). When a quota runs out, the whole container stops until the next period, freezing every node at once. Eight cores with both hardware threads are enough for small runs; 240 emulated nodes used 24 cores. The set can be changed without recreating the container: `docker update --cpuset-cpus ... --memory ... oldnet`.
-- **The RAM disk** keeps load times steady: every node loads its shard from the model's files, and a shared disk can turn seconds into minutes. The experiments read from `/models-ram` when it is there, otherwise from `models/`.
+- **The RAM disk** keeps load times steady: every node loads its shard from the model's files, and a shared disk can turn seconds into minutes. The experiments read from `/models-ram` when it is there, otherwise from `weights/`.
 - **Setting up nodes needs root** inside the container (`docker exec -u root oldnet ...`); building and everything else run as the default `ubuntu` user.
 - **Never signal PID 1** inside the container (`docker-init`): the container would exit.
 - **Python** runs with uv (`pyproject.toml`, `uv.lock`). `emulator` and `experiments` are packages at the repository's root; run them from there as `uv run -m <package>[.<module>]`. Figures need the `plots` group (`uv run --group plots ...`).
@@ -118,9 +118,9 @@ docker exec -u root oldnet uv run -m emulator down
 Runs of the system ([experiments.md](docs/experiments.md)):
 
 ```bash
-docker exec oldnet uv run -m experiments.run --stages 2 --P 2 --replication 2 --prompt p0 --prompt long0:150
-docker exec oldnet uv run -m experiments.run --stages 2 --P 2 --replication 2 --fault kill:1@2
-docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 20 --P 16 --store 5 --nodes 641 --n-gen 32
+docker exec oldnet uv run -m experiments.run --stages 2 --shards-per-stage 2 --replication 2 --prompt p0 --prompt long0:150
+docker exec oldnet uv run -m experiments.run --stages 2 --shards-per-stage 2 --replication 2 --fault kill:1@2
+docker exec -u root oldnet uv run -m experiments.run --emulate duo256m --stages 20 --shards-per-stage 16 --shards-per-node 5 --nodes 641 --n-gen 32
 ```
 
 Checks:

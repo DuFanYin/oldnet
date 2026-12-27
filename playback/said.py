@@ -1,7 +1,7 @@
 """A request's text for a timeline (timeline.md, `prompt`): the prompt and the answer of a reference run of the real
 model, its tokens turned back into text with the model's own vocabulary.
 
-  uv run -m playback.said runs/ref/<run>/tokens.txt models/<model>.gguf > said.json
+  uv run -m playback.said runs/ref/<run>/tokens.txt weights/<model>.gguf > said.json
 
 tokens.txt is dump-ref's (experiments/llama/dump_ref.cpp): the prompt's tokens on its first line, then the token
 decoded at each step, first on its line. The vocabulary is read from the model file's metadata (the first file of a

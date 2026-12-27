@@ -10,12 +10,13 @@
 // calibrate's lines. --layers: the shard's layers (default: its stage's); --start-at: CLOCK_MONOTONIC ns of the first
 // step, for several to step at once. --ops: each op as it was charged (OpTrace), with --meter the bytes a counter file
 // went up by; --graphs: each graph kept and the budget's size of it, to be the same. stdout: a line a step, a header
-// first (hash: of all the step gives, what the stage hands on and its partial sum of the handoff, or the head's input). A host CPU must not idle while its node sleeps (it clocks down): run a burner on it at the lowest priority.
+// first (hash: of all the step gives, what the stage hands on and its partial sum of the handoff, or the head's input).
+// A host CPU must not idle while its node sleeps (it clocks down): run a burner on it at the lowest priority.
 #include <fcntl.h>
 #include <malloc.h>
-#include <unistd.h>
 #include <sys/resource.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -33,14 +34,14 @@
 #include "device/clock.h"
 #include "device/shared_device.h"
 #include "ggml-cpu.h"
-#include "model/step/built.h"
+#include "model/costs/graph_sizes.h"
 #include "model/gguf_model.h"
-#include "model/run/cpu_backend.h"
-#include "model/run/graph_cache.h"
 #include "model/kv_cache.h"
 #include "model/model.h"
-#include "model/costs/graph_sizes.h"
+#include "model/run/cpu_backend.h"
+#include "model/run/graph_cache.h"
 #include "model/run/runner.h"
+#include "model/step/built.h"
 #include "runtime/node/budget.h"
 
 using namespace device;
@@ -52,7 +53,7 @@ namespace experiments {
 
 namespace {
 
-constexpr int chunk = 8;	// a prompt's steps: chunks of 8 tokens, as the settings' chunk_len
+constexpr int chunk = 8;  // a prompt's steps: chunks of 8 tokens, as the settings' chunk_len
 
 // --graphs: a graph kept after step s (from n_past, of T tokens): its key, nodes, metadata and buffer
 struct KeptLine {
@@ -67,7 +68,7 @@ struct KeptLine {
 // (every count of the node's experts a token, with the head's input as the steps had it), once for each step whose
 // graphs kept it has not sized yet
 void measured_graphs(FILE *f, const std::string &path, const ShardSpec &spec, const Model &m, int n_ctx,
-		     const std::vector<KeptLine> &kept, const KeptLine &head)
+	const std::vector<KeptLine> &kept, const KeptLine &head)
 {
 	GgufModel g;
 	g.open(path);
@@ -75,7 +76,9 @@ void measured_graphs(FILE *f, const std::string &path, const ShardSpec &spec, co
 	dry.describe(g, spec);
 	ggml_backend_t be = ggml_backend_cpu_init();
 	std::map<std::tuple<int, int, int, int, int, int, int>, std::pair<uint64_t, uint64_t>> sized;
-	auto key = [](const GraphKey &k) { return std::make_tuple(k.T, k.n_kv, k.n_pool, k.n_new, k.place, k.mx, k.flags); };
+	auto key = [](const GraphKey &k) {
+		return std::make_tuple(k.T, k.n_kv, k.n_pool, k.n_new, k.place, k.mx, k.flags);
+	};
 	{
 		KvCache kv;
 		kv.init(dry, nullptr, n_ctx);
@@ -90,20 +93,24 @@ void measured_graphs(FILE *f, const std::string &path, const ShardSpec &spec, co
 				sized_step(r, kv, l.n_past, l.T, false);
 			r.sizing = nullptr;
 			for (const SizedGraph &x : z.graphs)
-				sized[std::make_tuple(x.T, x.n_kv, x.n_pool, x.n_new, x.place, x.mx, x.flags)] = { x.meta, x.buffer };
+				sized[std::make_tuple(x.T, x.n_kv, x.n_pool, x.n_new, x.place, x.mx, x.flags)] = {
+					x.meta, x.buffer
+				};
 		}
 	}
 	auto line = [&](const KeptLine &l, uint64_t meta, uint64_t buffer) {
-		std::println(f, "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", l.s, l.k.T, l.k.n_kv, l.k.n_pool, l.k.n_new,
-			l.k.place, l.k.mx, l.k.flags, l.nodes, l.meta, l.buffer, meta, buffer);
+		std::println(f, "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", l.s, l.k.T, l.k.n_kv, l.k.n_pool,
+			l.k.n_new, l.k.place, l.k.mx, l.k.flags, l.nodes, l.meta, l.buffer, meta, buffer);
 	};
 	for (const KeptLine &l : kept) {
 		auto it = sized.find(key(l.k));
 		if (it == sized.end())
-			throw std::logic_error(std::format("--graphs: a graph kept (place {}, mx {}) the steps done again did not build", l.k.place, l.k.mx));
+			throw std::logic_error(std::format(
+				"--graphs: a graph kept (place {}, mx {}) the steps done again did not build",
+				l.k.place, l.k.mx));
 		line(l, it->second.first, it->second.second);
 	}
-	if (head.s >= 0) {	// the shard's rows of the head, as the budget sizes them
+	if (head.s >= 0) {  // the shard's rows of the head, as the budget sizes them
 		Model hm;
 		hm.describe(g, ShardSpec{ -1, -1, m.shard.head_lo, m.shard.head_hi, 1, 0, {} });
 		Sizing z;
@@ -124,8 +131,8 @@ void measured_graphs(FILE *f, const std::string &path, const ShardSpec &spec, co
 struct Wait : Communicator {
 	int P = 1;
 	uint64_t ar_ns = 0;
-	uint64_t handed_at = 0;	// when the step handed on (0: it did not: the last stage, one node a layer)
-	std::vector<float> handoff;	// ... and its partial sum of the handoff
+	uint64_t handed_at = 0;      // when the step handed on (0: it did not: the last stage, one node a layer)
+	std::vector<float> handoff;  // ... and its partial sum of the handoff
 	std::vector<float> p;
 	bool sum(uint32_t, std::vector<float> &v, size_t own) override
 	{
@@ -156,7 +163,7 @@ uint64_t process_cpu_ns()
 	rusage ru;
 	getrusage(RUSAGE_SELF, &ru);
 	return (uint64_t)(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000000000ull +
-	       (uint64_t)(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) * 1000ull;
+		(uint64_t)(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec) * 1000ull;
 }
 
 uint64_t fnv(const std::vector<float> &v, uint64_t h = 1469598103934665603ull)
@@ -169,9 +176,9 @@ uint64_t fnv(const std::vector<float> &v, uint64_t h = 1469598103934665603ull)
 	return h;
 }
 
-} // namespace
+}  // namespace
 
-}	// namespace experiments
+}  // namespace experiments
 
 using namespace experiments;
 
@@ -241,29 +248,30 @@ try {
 		throw std::invalid_argument("--model is needed");
 	dev.cache = (size_t)(cache_kib * 1024);
 	if (dev.padded() && !(dev.cache > 0 && dev.gbs > 0 && !costs_path.empty()))
-		throw std::invalid_argument("--pad needs the device's bandwidth, --cache-kib (each above 0) and --costs");
+		throw std::invalid_argument(
+			"--pad needs the device's bandwidth, --cache-kib (each above 0) and --costs");
 
 	if (n_ctx <= 0)
 		n_ctx = n_prompt + n_steps + 1;
 	ShardSpec spec;
 	Hparams hp;
-	{	// the model's metadata, gone before the shard loads
+	{  // the model's metadata, gone before the shard loads
 		GgufModel g;
 		g.open(model);
 		hp.load(g);
 		Settings set;
 		set.n_ctx = n_ctx;
-		device::NetworkSpec net;	// the device's core, as a run's plan gives it (runtime/run_plan.h)
+		device::NetworkSpec net;  // the device's core, as a run's plan gives it (runtime/run_plan.h)
 		net.core = dev.core;
-		derive_times(set, net);	// the times that follow from the network, as a run's plan has them
-		const ModelBudget b = layout_budget(g, block_layout(G, P, G * P, 1), net, set,
-					       graph_cap_mib < 0 ? -1 : (int64_t)(graph_cap_mib * 1048576), device::Devices(dev));
+		set_from_network(set, net);  // the times that follow from the network, as a run's plan has them
+		const ModelBudget b = layout_budget(g, make_block_layout(G, P, G * P, 1), net, set,
+			graph_cap_mib < 0 ? -1 : (int64_t)(graph_cap_mib * 1048576), device::Devices(dev));
 		spec = shard_spec(b.stages(), P, shard / P, shard % P, hp.n_vocab);
 		if (la >= 0) {
 			if (lb >= hp.n_layer)
 				throw std::invalid_argument(std::format("--layers {}-{} of {}", la, lb, hp.n_layer));
 			spec.first = la;
-			spec.last = lb;	// (its rows of the head the shard's)
+			spec.last = lb;  // (its rows of the head the shard's)
 		}
 	}
 	malloc_trim(0);
@@ -278,10 +286,10 @@ try {
 	kv.init(m, be, n_ctx);
 	Runner r(m, be);
 	r.pad.dev = dev;
-	device::SharedDevice shared(device::CoreCosts{}, dev.storage);	// its storage, which only the steps' reads use
+	device::SharedDevice shared(device::CoreCosts{}, dev.storage);  // its storage, which only the steps' reads use
 	r.pad.shared = &shared;
 	r.pad.settle_spin = settle_spin;
-	if (dev.padded()) {	// the tables a run's nodes take from the plan
+	if (dev.padded()) {  // the tables a run's nodes take from the plan
 		FILE *cf = fopen(costs_path.c_str(), "r");
 		if (!cf)
 			throw std::runtime_error(std::format("cannot read {}", costs_path));
@@ -320,7 +328,8 @@ try {
 		ops = fopen(ops_path.c_str(), "w");
 		if (!ops)
 			throw std::runtime_error(std::format("cannot write {}", ops_path));
-		std::println(ops, "step\ti\top\tname\tproduct\tbytes\tcold\tcpu_ns\twall_ns\tover_ns\tcompute_ns\tdevice_ns\tmoved\tinstr");
+		std::println(ops,
+			"step\ti\top\tname\tproduct\tbytes\tcold\tcpu_ns\twall_ns\tover_ns\tcompute_ns\tdevice_ns\tmoved\tinstr");
 		r.pad.trace = &trace;
 	}
 	FILE *graphs = nullptr;
@@ -328,7 +337,8 @@ try {
 		graphs = fopen(graphs_path.c_str(), "w");
 		if (!graphs)
 			throw std::runtime_error(std::format("cannot write {}", graphs_path));
-		std::println(graphs, "step\tT\tn_kv\tn_pool\tn_new\tplace\tmx\tflags\tnodes\tmeta\tbuffer\tmeasured_meta\tmeasured_buffer");
+		std::println(graphs,
+			"step\tT\tn_kv\tn_pool\tn_new\tplace\tmx\tflags\tnodes\tmeta\tbuffer\tmeasured_meta\tmeasured_buffer");
 	}
 	if (!meter_path.empty()) {
 		const int fd = open(meter_path.c_str(), O_RDONLY);
@@ -341,10 +351,11 @@ try {
 			return (uint64_t)strtoull(b, nullptr, 10);
 		};
 	}
-	std::println(stderr, "shard {} (layers {}-{}, rank {} of {}, head rows {}-{}): {:.3f} GiB, and {:.3f} GiB of tables read by rows, "
+	std::println(stderr,
+		"shard {} (layers {}-{}, rank {} of {}, head rows {}-{}): {:.3f} GiB, and {:.3f} GiB of tables read by rows, "
 		"loaded in {:.1f} s",
-		shard, spec.first, spec.last, spec.rank, spec.P, spec.head_lo, spec.head_hi,
-		m.w.bytes / 1073741824.0, m.table_bytes() / 1073741824.0, (device_ns() - l0) / 1e9);
+		shard, spec.first, spec.last, spec.rank, spec.P, spec.head_lo, spec.head_hi, m.w.bytes / 1073741824.0,
+		m.table_bytes() / 1073741824.0, (device_ns() - l0) / 1e9);
 
 	// the same inputs every run: token ids, and the hidden state of a node before
 	std::vector<int32_t> tokens(n_prompt + n_steps);
@@ -364,25 +375,26 @@ try {
 		else
 			std::println(stderr, "started {:.3f} s late", (now - start_at) / 1e9);
 	}
-	std::println("step\tT\twall_ns\tthread_cpu_ns\tprocess_cpu_ns\tcompute_ns\tbuild_ns\tgraphs\tmem_ns\tpad_ns\tmm_bytes\t"
-	       "slept_ns\tlate_ns\tcold_ops\tcold_bytes\tpad_ops_ns\thash\tkept\tkept_bytes\tbuilt\tagain\tevicted\theap_bytes\t"
-	       "storage_ops\tstorage_bytes\tstorage_ns\tstorage_cpu_ns\tbound_ns\tscratch_most\trefused_most\twork_most\thead_ns\t"
-	       "ahead_ops\tstorage_wait_ns\thanded_ns");
+	std::println(
+		"step\tT\twall_ns\tthread_cpu_ns\tprocess_cpu_ns\tcompute_ns\tbuild_ns\tgraphs\tmem_ns\tpad_ns\tmm_bytes\t"
+		"slept_ns\tlate_ns\tcold_ops\tcold_bytes\tpad_ops_ns\thash\tkept\tkept_bytes\tbuilt\tagain\tevicted\theap_bytes\t"
+		"storage_ops\tstorage_bytes\tstorage_ns\tstorage_cpu_ns\tbound_ns\tscratch_most\trefused_most\twork_most\thead_ns\t"
+		"ahead_ops\tstorage_wait_ns\thanded_ns");
 	StepOutput out;
 	std::vector<float> logits;
 	int done = 0;
-	std::vector<KeptLine> kept;	// --graphs: each step's graphs kept, and the head's
+	std::vector<KeptLine> kept;  // --graphs: each step's graphs kept, and the head's
 	KeptLine head_line;
 	int head_T = 0;
-	auto len = [&](int at) { return at < n_prompt ? std::min(chunk, n_prompt - at) : 1; };	// a step's tokens
+	auto len = [&](int at) { return at < n_prompt ? std::min(chunk, n_prompt - at) : 1; };  // a step's tokens
 	for (int s = 0; done < n_prompt + n_steps; s++) {
 		const int T = len(done);
 		StepInput in;
 		in.tokens = tokens.data() + done;
 		in.hidden = m.shard.has_embd ? nullptr : hidden.data();
 		in.T = T;
-		in.again = done + T < n_prompt + n_steps && len(done + T) == T;	// as a node is told (StepJob::again)
-		if (done + T < n_prompt) {	// a prompt's next chunk (StepJob::next)
+		in.again = done + T < n_prompt + n_steps && len(done + T) == T;  // as a node is told (StepJob::again)
+		if (done + T < n_prompt) {  // a prompt's next chunk (StepJob::next)
 			in.next = tokens.data() + done + T;
 			in.next_T = len(done + T);
 		}
@@ -392,7 +404,8 @@ try {
 		const uint64_t wall = device_ns() - w0, cpu = thread_cpu_ns() - c0, pcpu = process_cpu_ns() - p0;
 		const PadCounts n = r.pad.n;
 		const GraphStats gs = r.graph_stats();
-		uint64_t head_ns = 0;	// the rows on the step's head input (the last stage's), or a stand-in of as many floats
+		uint64_t head_ns =
+			0;  // the rows on the step's head input (the last stage's), or a stand-in of as many floats
 		if (T == 1) {
 			const uint64_t h0 = device_ns();
 			r.head(out.head_input.empty() ? hidden.data() : out.head_input.data(), 1, logits);
@@ -400,34 +413,29 @@ try {
 		}
 		const struct mallinfo2 mi = mallinfo2();
 		std::println("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:016x}\t{}\t{}\t{}\t{}\t"
-		       "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", s, T,
-		       wall, cpu, pcpu,
-		       out.times.compute, out.times.build, out.times.graphs,
-		       n.mem_ns, n.pad_ns, n.mm_bytes,
-		       n.slept_ns, n.late_ns, n.cold_ops,
-		       n.cold_bytes, n.pad_ops_ns, fnv(ex.handoff, fnv(out.head_input.empty() ? out.hidden : out.head_input)),
-		       gs.kept, gs.bytes, gs.built, gs.again, gs.evicted,
-		       mi.uordblks + mi.hblkhd, n.storage_ops, n.storage_bytes,
-		       n.storage_ns, n.storage_cpu_ns, n.bound_ns,
-		       gs.scratch_most, gs.refused_most, gs.work_most, head_ns, n.ahead_ops,
-		       n.storage_wait_ns, ex.handed_at ? ex.handed_at - w0 : 0);
+			     "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+			s, T, wall, cpu, pcpu, out.times.compute, out.times.build, out.times.graphs, n.mem_ns, n.pad_ns,
+			n.mm_bytes, n.slept_ns, n.late_ns, n.cold_ops, n.cold_bytes, n.pad_ops_ns,
+			fnv(ex.handoff, fnv(out.head_input.empty() ? out.hidden : out.head_input)), gs.kept, gs.bytes,
+			gs.built, gs.again, gs.evicted, mi.uordblks + mi.hblkhd, n.storage_ops, n.storage_bytes,
+			n.storage_ns, n.storage_cpu_ns, n.bound_ns, gs.scratch_most, gs.refused_most, gs.work_most,
+			head_ns, n.ahead_ops, n.storage_wait_ns, ex.handed_at ? ex.handed_at - w0 : 0);
 		fflush(stdout);
 		for (size_t i = 0; ops && i < trace.size(); i++) {
 			const OpTrace &o = trace[i];
 			std::println(ops, "{}\t{}\t{}\t{}\t{:d}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", s, i,
-				ggml_op_name((ggml_op)o.op), o.name, o.product, o.bytes,
-				o.cold, o.cpu, o.wall, o.over,
-				o.compute, o.device, o.moved,
-				o.instr);
+				ggml_op_name((ggml_op)o.op), o.name, o.product, o.bytes, o.cold, o.cpu, o.wall, o.over,
+				o.compute, o.device, o.moved, o.instr);
 		}
 		trace.clear();
-		if (graphs) {	// printed after the run, with what the budget measures of them
+		if (graphs) {  // printed after the run, with what the budget measures of them
 			r.each_kept([&](const GraphKey &k, const BuiltGraph &b) {
-				kept.push_back({ s, done, T, k, ggml_graph_n_nodes(b.gf), b.mem.size(), b.bytes - b.mem.size() });
+				kept.push_back({ s, done, T, k, ggml_graph_n_nodes(b.gf), b.mem.size(),
+					b.bytes - b.mem.size() });
 			});
 			if (const BuiltGraph *b = r.head_graph(&head_T))
-				head_line = { s, done, head_T, GraphKey{ 0, head_T, 0, 0, 0, -2, 0, 0 }, ggml_graph_n_nodes(b->gf),
-					      b->mem.size(), b->bytes - b->mem.size() };
+				head_line = { s, done, head_T, GraphKey{ 0, head_T, 0, 0, 0, -2, 0, 0 },
+					ggml_graph_n_nodes(b->gf), b->mem.size(), b->bytes - b->mem.size() };
 		}
 		done += T;
 	}

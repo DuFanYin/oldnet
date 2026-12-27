@@ -1,8 +1,8 @@
 // The tables a step reads a few rows of: the token embeddings (a row a token, on the node with layer 0) and the PLE
 // n-gram table (ple_heads rows a token, on the node with the PLE layer; 11 GiB). They are not weights a node holds:
 // the rows a step reads are known before it computes (step_rows, model/step/inputs.h), are read as they are stored
-// (FileRows: by a Runner's reader, model/run/row_reader.h, on a node that holds them; for one that does not, by one that
-// does: read_step_rows), and made the floats get_rows would make of them (row_to_float: the type's to_float, the
+// (FileRows: by a Runner's reader, model/run/row_reader.h, on a node that holds them; for one that does not, by one
+// that does: read_step_rows), and made the floats get_rows would make of them (row_to_float: the type's to_float, the
 // function ggml's get_rows uses: the same bits).
 #pragma once
 #include <cstddef>
@@ -17,15 +17,15 @@ namespace model {
 struct GgufModel;
 
 enum TableId { tab_embd, tab_ple, tab_n };
-extern const char *const table_names[tab_n];	// their tensors in the model's files
+extern const char *const table_names[tab_n];  // their tensors in the model's files
 
 struct TableInfo {
-	bool there = false;		// this node reads it
+	bool there = false;  // this node reads it
 	ggml_type type = GGML_TYPE_F32;
-	int64_t row_len = 0, n_rows = 0;	// floats a row, rows
+	int64_t row_len = 0, n_rows = 0;  // floats a row, rows
 	size_t row_bytes = 0;
-	int file = 0;			// of the model's files
-	uint64_t offset = 0;		// the first row's
+	int file = 0;         // of the model's files
+	uint64_t offset = 0;  // the first row's
 	uint64_t bytes() const { return (uint64_t)row_bytes * n_rows; }
 };
 
@@ -35,14 +35,15 @@ TableInfo table_info(const GgufModel &g, TableId t, bool there);
 // a row's bytes as floats (row_len of them), as get_rows makes them
 void row_to_float(const TableInfo &t, const void *row, float *dst);
 
-// Rows read from the model's files (pread, a read a row): a node whose storage holds the tables (the model's files stand
-// for it)
+// Rows read from the model's files (pread, a read a row): a node whose storage holds the tables (the model's files
+// stand for it)
 struct FileRows {
 	FileRows(const std::vector<std::string> &paths, const TableInfo tables[tab_n]);
 	~FileRows();
 	FileRows(const FileRows &) = delete;
 	FileRows &operator=(const FileRows &) = delete;
-	// n rows of table t at ids as stored (row_bytes each) into dst; a row not in the table, or a file not read, throws
+	// n rows of table t at ids as stored (row_bytes each) into dst; a row not in the table, or a file not read,
+	// throws
 	void read(TableId t, const int32_t *ids, size_t n, char *dst);
 
 private:
@@ -51,4 +52,4 @@ private:
 	TableInfo tab[tab_n];
 };
 
-}	// namespace model
+}  // namespace model

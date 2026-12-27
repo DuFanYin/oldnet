@@ -33,4 +33,4 @@ void CpuTurns::yield()
 	lock(claim);
 }
 
-}	// namespace runtime
+}  // namespace runtime

@@ -4,28 +4,34 @@
 # and the oracle must say that it stands still.
 # Node 4 begins no step past step 18, though it holds all the next one takes: its shard's other node goes on and the
 # request is done, and the oracle must say that a node is idle.
---- a/protocol/serving/headers.cpp
-+++ b/protocol/serving/headers.cpp
-@@ -142,6 +142,11 @@
- void Headers::enter(Place &p)
+diff --git a/protocol/serving/lane_steps.cpp b/protocol/serving/lane_steps.cpp
+--- a/protocol/serving/lane_steps.cpp
++++ b/protocol/serving/lane_steps.cpp
+@@ -81,7 +81,9 @@
+ 	if (kv_cache.step || kv_cache.last_step == no_step || !hosted_shard_.is_loaded())
+ 		return std::nullopt;
+ 	const int32_t step = kv_cache.last_step + 1;
+-	return step < loaded_request()->steps.step_count() ? std::optional(step) : std::nullopt;
++	const bool is_begun = step < loaded_request()->steps.step_count() &&
++		!(env_.id == 4 && step > 18);  // broken: the rest are not begun
++	return is_begun ? std::optional(step) : std::nullopt;
+ }
+ 
+ std::optional<ValueName> Lane::find_missing_rows() const
+diff --git a/protocol/serving/request_headers.cpp b/protocol/serving/request_headers.cpp
+--- a/protocol/serving/request_headers.cpp
++++ b/protocol/serving/request_headers.cpp
+@@ -167,6 +167,13 @@
+ void RequestHeaders::add_to_queue(const RequesterEntry &entry)
  {
- 	open_.insert(p.request.requester);
+ 	requesters_with_request_.insert({ .is_complete = false, .requester = entry.request.requester });
 +	// broken: of one number, the smaller requester's alone is queued
 +	for (const RequestId &q : queue_)
-+		if (q.number == p.request.number && q.requester < p.request.requester)
++		if (q.number == entry.request.number && q.requester < entry.request.requester)
 +			return;
-+	std::erase_if(queue_, [&](const RequestId &q) { return q.number == p.request.number && q.requester > p.request.requester; });
- 	if (p.held.in_order < p.n_gen)
- 		queue_.insert(p.request);
++	std::erase_if(queue_, [&](const RequestId &q) {
++		return q.number == entry.request.number && q.requester > entry.request.requester;
++	});
+ 	if (entry.held_tokens.consecutive_count < entry.n_gen)
+ 		queue_.insert(entry.request);
  }
---- a/protocol/serving/step.cpp
-+++ b/protocol/serving/step.cpp
-@@ -68,7 +68,7 @@
- 	if (kv.step || res_.loaded() != res_.shard() || res_.loading() >= 0)
- 		return false;
- 	const int32_t i = kv.cache + 1;
--	if (i >= head()->steps.L())
-+	if (i >= head()->steps.L() || (env_.id == 4 && i > 18))	// broken: the rest are not begun
- 		return false;
- 	StepJob job;
- 	const Recipe &r = recipe(i);

@@ -277,6 +277,10 @@ def command_line(E, out):
             (d / "select.txt").write_text("\n".join(lines) + "\n")
 
 
+def layout(stages, shards_per_stage, *more):
+    return ["--stages", str(stages), "--shards-per-stage", str(shards_per_stage), *more]
+
+
 def experiments_run(E, out):
     """experiments.run's emulated nodes, where its processes go and the plan it writes, for a few runs"""
     from emulator.host import ccd_and_core_of
@@ -284,19 +288,19 @@ def experiments_run(E, out):
     from experiments.run.procs import emulation_config
     d = out / "run"
     d.mkdir()
+    duo = ["--emulate", "duo256m"]
     runs = {
-        "spread": ["--emulate", "duo256m", "--stages", "2", "--P", "2", "--replication", "2", "--cpus", "1-7"],
-        "interleave241": ["--emulate", "duo256m", "--stages", "14", "--P", "16", "--nodes", "240", "--cpus", "1-7"],
-        "interleave1124": ["--emulate", "duo256m", "--stages", "20", "--P", "16", "--nodes", "1120", "--cpus",
-                           "1-7,9-23,33-39"],
-        "lossy": ["--emulate", "duo256m", "--stages", "4", "--P", "2", "--replication", "2", "--loss", "1%",
-                  "--burst", "4", "--dilation", "2", "--cpus", "1-7"],
-        "no-core": ["--emulate", "duo256m", "--stages", "14", "--P", "16", "--nodes", "240", "--no-core"],
-        "node-mem": ["--emulate", "duo256m", "--stages", "14", "--P", "16", "--nodes", "240", "--node-mem", "180"],
-        "host": ["--emulate", "host", "--stages", "4", "--P", "2", "--replication", "2"],
-        "kinds": ["--emulate", "duo256m", "--stages", "2", "--P", "2", "--replication", "2", "--cpus", "1-7",
+        "spread": [*duo, *layout(2, 2, "--replication", "2"), "--cpus", "1-7"],
+        "interleave241": [*duo, *layout(14, 16, "--nodes", "240"), "--cpus", "1-7"],
+        "interleave1124": [*duo, *layout(20, 16, "--nodes", "1120"), "--cpus", "1-7,9-23,33-39"],
+        "lossy": [*duo, *layout(4, 2, "--replication", "2"), "--loss", "1%", "--burst", "4", "--dilation", "2",
+                  "--cpus", "1-7"],
+        "no-core": [*duo, *layout(14, 16, "--nodes", "240"), "--no-core"],
+        "node-mem": [*duo, *layout(14, 16, "--nodes", "240"), "--node-mem", "180"],
+        "host": ["--emulate", "host", *layout(4, 2, "--replication", "2")],
+        "kinds": [*duo, *layout(2, 2, "--replication", "2"), "--cpus", "1-7",
                   "--kind", "old:3,5-6:slow=2,storage-mbs=10", "--kind", "small:1:mem-mb=150.5"],
-        "local": ["--stages", "2", "--P", "2", "--replication", "2"],
+        "local": layout(2, 2, "--replication", "2"),
     }
     with tempfile.TemporaryDirectory() as tmp:
         k = Kernel(tmp, "all")

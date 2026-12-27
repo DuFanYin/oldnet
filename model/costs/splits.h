@@ -12,9 +12,9 @@ namespace model {
 
 using planning::Speeds;
 
-// The time a step of T tokens of a stage of P nodes a layer waits at an all-reduce (AllreduceSpec, model/step/stage_plan.h)
-// on its busiest node, whole or in slices as the protocol sends it (planning/speeds.h, of its bytes a token; handoff: the
-// next stage adds it, StagePlan::handoff)
+// The time a step of T tokens of a stage of P nodes a layer waits at an all-reduce (AllreduceSpec,
+// model/step/stage_plan.h) on its busiest node, whole or in slices as the protocol sends it (planning/speeds.h, of its
+// bytes a token; handoff: the next stage adds it, StagePlan::handoff)
 double allreduce_ms(const Speeds &v, int P, const AllreduceSpec &a, int T, bool handoff = false);
 
 // Of model g split over P nodes a layer (P > 1), each family split where at a decode step (a token) its bytes less the
@@ -22,4 +22,4 @@ double allreduce_ms(const Speeds &v, int P, const AllreduceSpec &a, int T, bool 
 // layers wait at more with it split than whole. None with P = 1.
 Splits choose_splits(const GgufModel &g, int P, const Speeds &v);
 
-}	// namespace model
+}  // namespace model

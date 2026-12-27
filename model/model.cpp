@@ -16,8 +16,9 @@ bool Model::load(const std::string &path, const ShardSpec &spec, bool private_me
 	shard = model_shard(hp, spec);
 	WeightSpec weight_spec = shard_weight_spec(hp, shard, private_mem);
 	weight_spec.stop = std::move(stop);
-	g.drop_metadata();	// all read (hp): it does not stay in memory with the weights (a node of 200 MiB: 22 MiB of it)
-	malloc_trim(0);		// and goes back to the system before the weights take their place (5 MiB of the heap)
+	g.drop_metadata();  // all read (hp): it does not stay in memory with the weights (a node of 200 MiB: 22 MiB of
+			    // it)
+	malloc_trim(0);     // and goes back to the system before the weights take their place (5 MiB of the heap)
 	if (!w.load(g, weight_spec))
 		return false;
 	wire(g);
@@ -100,4 +101,4 @@ void Model::wire(const GgufModel &src)
 	}
 }
 
-}	// namespace model
+}  // namespace model

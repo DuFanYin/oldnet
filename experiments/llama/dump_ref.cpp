@@ -11,7 +11,8 @@
 //   --from-step k: save the tensors of steps k..steps only
 //   decode with n_kv >= 512 splits the keys over the threads: a reference for nodes with one
 //   thread is made with -t 1
-//   names: tensor names or prefixes ending in '-' (default hc_init,l_last-,ffn_out-,ffn_moe_probs-,result_norm,result_output)
+//   names: tensor names or prefixes ending in '-' (default
+//   hc_init,l_last-,ffn_out-,ffn_moe_probs-,result_norm,result_output)
 //   --layers 2,3: also every tensor named "<name>-2" or "<name>-3"
 //
 // <dir>/tokens.txt: prompt tokens, then one line per generated token: id and the top 5 (id:logit)
@@ -58,11 +59,11 @@ static FILE *open_or_die(const std::string &path, const char *mode)
 namespace {
 struct Dump {
 	std::vector<std::string> names;
-	std::vector<int> layers;	// also every tensor named "<anything>-<il>" for these layers
-	std::string dir;		// current step's directory, empty: not dumping
+	std::vector<int> layers;  // also every tensor named "<anything>-<il>" for these layers
+	std::string dir;          // current step's directory, empty: not dumping
 	FILE *index = nullptr;
 };
-} // namespace
+}  // namespace
 
 static bool wanted(const Dump &d, const char *name)
 {
@@ -142,7 +143,7 @@ static void top5(FILE *f, const float *logits, int n_vocab, llama_token *best)
 	std::println(f, "");
 }
 
-}	// namespace experiments
+}  // namespace experiments
 
 using namespace experiments;
 
@@ -158,9 +159,12 @@ int main(int argc, char **argv)
 			std::println(stderr, "dump-ref: {} needs a value", a);
 			return 2;
 		}
-		if (a == "-m") model_path = argv[++i];
-		else if (a == "-o") out = argv[++i];
-		else if (a == "-p") prompt = argv[++i];
+		if (a == "-m")
+			model_path = argv[++i];
+		else if (a == "-o")
+			out = argv[++i];
+		else if (a == "-p")
+			prompt = argv[++i];
 		else if (a == "-f") {
 			FILE *pf = open_or_die(argv[++i], "rb");
 			prompt.clear();
@@ -168,20 +172,25 @@ int main(int argc, char **argv)
 			for (size_t n; (n = fread(buf, 1, sizeof(buf), pf)) > 0;)
 				prompt.append(buf, n);
 			fclose(pf);
-		}
-		else if (a == "-c") n_ctx = atoi(argv[++i]);
-		else if (a == "--from-step") from_step = atoi(argv[++i]);
-		else if (a == "-n") n_gen = atoi(argv[++i]);
-		else if (a == "-t") threads = atoi(argv[++i]);
-		else if (a == "--steps") steps = atoi(argv[++i]);
-		else if (a == "--names") names = argv[++i];
+		} else if (a == "-c")
+			n_ctx = atoi(argv[++i]);
+		else if (a == "--from-step")
+			from_step = atoi(argv[++i]);
+		else if (a == "-n")
+			n_gen = atoi(argv[++i]);
+		else if (a == "-t")
+			threads = atoi(argv[++i]);
+		else if (a == "--steps")
+			steps = atoi(argv[++i]);
+		else if (a == "--names")
+			names = argv[++i];
 		else if (a == "--layers") {
 			for (char *p = strtok(argv[++i], ","); p; p = strtok(nullptr, ","))
 				d.layers.push_back(atoi(p));
-		}
-		else {
-			std::println(stderr, "usage: dump-ref -m model.gguf -o dir [-p prompt | -f file] [-n 64] [-t 16] [-c 2048] "
-					"[--steps 2] [--from-step 0] [--names ...]");
+		} else {
+			std::println(stderr,
+				"usage: dump-ref -m model.gguf -o dir [-p prompt | -f file] [-n 64] [-t 16] [-c 2048] "
+				"[--steps 2] [--from-step 0] [--names ...]");
 			return 2;
 		}
 	}
@@ -211,7 +220,8 @@ int main(int argc, char **argv)
 	int n_vocab = llama_vocab_n_tokens(vocab);
 	int n_prompt = -llama_tokenize(vocab, prompt.c_str(), prompt.size(), nullptr, 0, true, true);
 	if (n_prompt + n_gen > n_ctx) {
-		std::println(stderr, "dump-ref: {} prompt tokens and {} to generate do not fit -c {}", n_prompt, n_gen, n_ctx);
+		std::println(stderr, "dump-ref: {} prompt tokens and {} to generate do not fit -c {}", n_prompt, n_gen,
+			n_ctx);
 		return 1;
 	}
 	std::vector<llama_token> toks(n_prompt);
@@ -273,6 +283,7 @@ int main(int argc, char **argv)
 	llama_batch_ext_free(batch);
 	llama_free(ctx);
 	llama_model_free(model);
-	std::println(stderr, "dump-ref: {} prompt tokens, {} generated, tensors of {} steps in {}", n_prompt, n_gen, steps + 1, out);
+	std::println(stderr, "dump-ref: {} prompt tokens, {} generated, tensors of {} steps in {}", n_prompt, n_gen,
+		steps + 1, out);
 	return 0;
 }

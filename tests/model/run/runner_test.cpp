@@ -31,14 +31,15 @@ struct TinyModel {
 		path = name;
 		gguf_context *g = gguf_init_empty();
 		gguf_set_val_str(g, "general.architecture", "qwen4exp");
-		const std::map<std::string, int> ints = {
-			{ "block_count", 3 }, { "embedding_length", E }, { "hyper_connection.count", hc }, { "hyper_connection.low_rank", lr },
+		const std::map<std::string, int> ints = { { "block_count", 3 }, { "embedding_length", E },
+			{ "hyper_connection.count", hc }, { "hyper_connection.low_rank", lr },
 			{ "attention.head_count", 2 }, { "attention.head_count_kv", 1 }, { "attention.key_length", 32 },
 			{ "rope.dimension_count", 16 }, { "expert_count", experts }, { "expert_used_count", 2 },
 			{ "expert_shared_feed_forward_length", 64 }, { "ssm.state_size", S }, { "ssm.group_count", Hk },
-			{ "ssm.time_step_rank", Hv }, { "ssm.inner_size", S * Hv }, { "ssm.conv_kernel", 4 }, { "ple.ngram_size", 2 },
-			{ "ple.heads_per_ngram", 1 }, { "embedding_length_per_layer_input", 32 }, { "ple.conv_kernel", 4 },
-			{ "ple.eos_token_id", 0 }, { "attention.indexer.top_k", 4 }, { "attention.indexer.head_count", 1 },
+			{ "ssm.time_step_rank", Hv }, { "ssm.inner_size", S * Hv }, { "ssm.conv_kernel", 4 },
+			{ "ple.ngram_size", 2 }, { "ple.heads_per_ngram", 1 },
+			{ "embedding_length_per_layer_input", 32 }, { "ple.conv_kernel", 4 }, { "ple.eos_token_id", 0 },
+			{ "attention.indexer.top_k", 4 }, { "attention.indexer.head_count", 1 },
 			{ "attention.indexer.key_length", 32 } };
 		for (const auto &[k, v] : ints)
 			gguf_set_val_u32(g, ("qwen4exp." + k).c_str(), (uint32_t)v);
@@ -47,7 +48,8 @@ struct TinyModel {
 		const std::map<std::string, std::vector<int32_t>> arrays = {
 			{ "rope.dimension_sections", { 4, 2, 2, 0 } }, { "attention.recurrent_layers", { 1, 1, 1 } },
 			{ "attention.compress_ratios", { 0, 0, 4 } }, { "ple.layer_multipliers", { 1, 1 } },
-			{ "ple.head_offsets", { 0 } }, { "ple.head_vocab_sizes", { vocab } } };
+			{ "ple.head_offsets", { 0 } }, { "ple.head_vocab_sizes", { vocab } }
+		};
 		for (const auto &[k, v] : arrays)
 			gguf_set_arr_data(g, ("qwen4exp." + k).c_str(), GGUF_TYPE_INT32, v.data(), v.size());
 		ggml_context *ctx = ggml_init({ 16 << 20, nullptr, false });
@@ -100,12 +102,12 @@ struct TinyModel {
 // The other nodes of a shard's, there at once and giving nothing of their own; what the shard's step gives them, and,
 // with the device's time charged, that each comes no sooner than the ops it is made of take the device
 struct Others final : Communicator {
-	std::vector<std::string> given;			// what left, in order
+	std::vector<std::string> given;  // what left, in order
 	std::vector<std::vector<float>> values;
-	std::vector<OpTrace> ops;			// charged so far (CpuPad::trace)
+	std::vector<OpTrace> ops;  // charged so far (CpuPad::trace)
 	bool charged = false;
-	uint64_t since = 0;				// the step has waited for nothing since then
-	size_t before = 0;				// ... the ops charged by then
+	uint64_t since = 0;  // the step has waited for nothing since then
+	size_t before = 0;   // ... the ops charged by then
 
 	void begin()
 	{
@@ -120,7 +122,8 @@ struct Others final : Communicator {
 			device += ops[i].device;
 		if (charged)
 			CHECK(device > 0 && took >= device,
-			      std::format("{}: {:.3f} ms after its work began, {:.3f} ms of the device's", what, (double)took / 1e6, (double)device / 1e6));
+				std::format("{}: {:.3f} ms after its work began, {:.3f} ms of the device's", what,
+					(double)took / 1e6, (double)device / 1e6));
 		given.push_back(what);
 		values.push_back(v);
 	}
@@ -139,26 +142,29 @@ struct Others final : Communicator {
 	}
 };
 
-} // namespace
+}  // namespace
 
-// Nothing leaves a node before its device has made it (Communicator): a step's partial sums, what its stage hands on and
-// its partial sum of the handoff, given while the step goes on, its end's hidden state or head's input, the head's rows,
-// and the work outside a step. Of a stage's first, a middle and the last layer; and the same numbers whether the
+// Nothing leaves a node before its device has made it (Communicator): a step's partial sums, what its stage hands on
+// and its partial sum of the handoff, given while the step goes on, its end's hidden state or head's input, the head's
+// rows, and the work outside a step. Of a stage's first, a middle and the last layer; and the same numbers whether the
 // device's time is charged or not
 TEST(leaves_when_made)
 {
 	const TinyModel tiny;
 	CpuBackend cpu(1);
-	const std::vector<std::vector<std::string>> want = {
-		{ "a partial sum", "what the stage hands on", "the handoff's partial sum", "the step's end", "the head's rows" },
-		{ "a partial sum", "what the stage hands on", "the handoff's partial sum", "the step's end", "the head's rows" },
+	const std::vector<std::vector<std::string>> want = { { "a partial sum", "what the stage hands on",
+								     "the handoff's partial sum", "the step's end",
+								     "the head's rows" },
+		{ "a partial sum", "what the stage hands on", "the handoff's partial sum", "the step's end",
+			"the head's rows" },
 		{ "a partial sum", "a partial sum", "the step's end", "the head's rows" } };
 	for (int layer = 0; layer < 3; layer++) {
 		Model m;
 		CHECK(m.load(tiny.path, ShardSpec{ layer, layer, 0, TinyModel::vocab, 2, 0, {} }, true));
 		std::vector<float> hidden((size_t)handed_floats(m.shard.shard_hparams, m.shard.P), 0.01f);
 		const int32_t token = 7;
-		// steps of one token, each followed by the head's rows on its input (a stand-in where the stage has none)
+		// steps of one token, each followed by the head's rows on its input (a stand-in where the stage has
+		// none)
 		auto run = [&](Runner &r, Others &o, int steps) {
 			KvCache kv;
 			kv.init(m, cpu.be, 16);
@@ -184,8 +190,10 @@ TEST(leaves_when_made)
 
 		Runner r(m, cpu.be);
 		r.pad.dev = duo();
-		r.pad.dev.ops = 300;	// far slower than the host, whose own overheads an op of so small a model's are not
-		SharedDevice shared(CoreCosts{}, r.pad.dev.storage);	// its storage, the tables' rows' of the first layer
+		r.pad.dev.ops =
+			300;  // far slower than the host, whose own overheads an op of so small a model's are not
+		SharedDevice shared(
+			CoreCosts{}, r.pad.dev.storage);  // its storage, the tables' rows' of the first layer
 		r.pad.shared = &shared;
 		r.pad.calibrate(cpu.be, 1, m.hp.n_used);
 		{
@@ -200,7 +208,8 @@ TEST(leaves_when_made)
 		timed.charged = true;
 		run(r, timed, 3);
 		CHECK(timed.values == plain.values && timed.given == plain.given);
-		CHECK(std::vector<std::string>(timed.given.begin(), timed.given.begin() + (long)want[(size_t)layer].size()) == want[(size_t)layer]);
+		CHECK(std::vector<std::string>(timed.given.begin(),
+			      timed.given.begin() + (long)want[(size_t)layer].size()) == want[(size_t)layer]);
 		CHECK(timed.given.size() == 3 * want[(size_t)layer].size());
 
 		const uint64_t t0 = device_ns();

@@ -16,18 +16,18 @@
 #include <unistd.h>
 #include <vector>
 
-#include "tests/runtime/harness.h"
 #include "device/clock.h"
 #include "gguf.h"
-#include "runtime/node/budget.h"
 #include "model/model.h"
 #include "protocol/base/reduce.h"
 #include "runtime/endpoint.h"
 #include "runtime/log.h"
 #include "runtime/net.h"
+#include "runtime/node/budget.h"
 #include "runtime/node/cpu_turns.h"
 #include "runtime/node/disk_storage.h"
 #include "runtime/run_plan.h"
+#include "tests/runtime/harness.h"
 
 using namespace device;
 using namespace model;
@@ -48,13 +48,13 @@ TEST(dilated_clock)
 	CHECK(host_span(10000000) == 20000000 && device_span(20000000) == 10000000);
 	CHECK(host_ms(200) == 400 && host_ms(-1) == -1 && host_ms(0) == 0);
 	uint64_t s0 = host_ns(), d0 = device_ns();
-	sleep_ns(20000000);	// the device's 20 ms: the host's 40
+	sleep_ns(20000000);  // the device's 20 ms: the host's 40
 	CHECK(host_ns() - s0 >= 40000000 && device_ns() - d0 >= 20000000 && host_ns() - s0 < 1000000000);
 	Loop loop;
 	uint64_t woke = 0;
 	s0 = host_ns();
 	d0 = device_ns();
-	loop.at(d0 + 20000000, [&] {	// a time of the device's clock
+	loop.at(d0 + 20000000, [&] {  // a time of the device's clock
 		woke = host_ns();
 		loop.stop();
 	});
@@ -65,7 +65,7 @@ TEST(dilated_clock)
 	const RunPlan r = read_plan(p);
 	unlink(p.c_str());
 	CHECK(r.dilation == 2 && r.log_t0 == 5);
-	CHECK(plan_refused(plan_with("dilation 2\n")));		// no origin
+	CHECK(plan_refused(plan_with("dilation 2\n")));  // no origin
 	CHECK(plan_refused(plan_with("log_t0 5\ndilation 0.5\n")));
 	CHECK(!plan_refused(plan_with("dilation 1\n")));
 }

@@ -1,5 +1,5 @@
-// What a layout's times are reckoned from: the network (its link, delay, datagrams and core) and the device's memory's
-// bandwidth. The planning takes both of the profiles it is given, never of the model's data.
+// The speeds that a layout's times are reckoned from: the network's (link, delay, datagrams, core) and the bandwidth of
+// the device's memory. Both come from the profiles given to the planning, never from the model's data.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -8,24 +8,26 @@
 
 namespace planning {
 
-// the network, and the device's memory's bandwidth (GB/s: bytes per ns; 0: not said, reads taken as free)
+// gbs: the bandwidth of the device's memory, GB/s (0: unknown, reads are taken as free).
 struct Speeds {
 	device::NetworkSpec net;
 	double gbs = 0;
 };
 
-// The time the device's memory takes to read `bytes` bytes (0 with its bandwidth not said)
-inline double read_ms(const Speeds &v, uint64_t bytes)
+// Milliseconds the memory takes to read `bytes` bytes (0 if its bandwidth is unknown).
+inline double read_ms(const Speeds &speeds, uint64_t bytes)
 {
-	return v.gbs > 0 ? (double)bytes / (v.gbs * 1e6) : 0;
+	return speeds.gbs > 0 ? (double)bytes / (speeds.gbs * 1e6) : 0;
 }
 
-// The time a step of T tokens of a stage of P nodes a layer waits at an all-reduce on its busiest node, a node's partial
-// sum of it `own` and `added` bytes a token, whole or in slices as the protocol sends it (device/network.h,
-// allreduce_ms_as_sent; handoff: the next stage adds it)
-inline double allreduce_ms(const Speeds &v, int P, uint64_t own, uint64_t added, int T, bool handoff = false)
+// Milliseconds that a step of token_count tokens waits at one all-reduce, on the busiest node of a stage of P nodes a
+// layer. own, added: the bytes a token of a node's partial sum. It is exchanged whole or in slices, as the protocol
+// would send it (device::allreduce_ms_as_sent). handoff: the next stage adds it up.
+inline double allreduce_ms(
+	const Speeds &speeds, int P, uint64_t own, uint64_t added, int token_count, bool handoff = false)
 {
-	return device::allreduce_ms_as_sent(v.net, P, (size_t)(own + added) * (size_t)T, (size_t)own * (size_t)T, handoff);
+	return device::allreduce_ms_as_sent(
+		speeds.net, P, (size_t)(own + added) * (size_t)token_count, (size_t)own * (size_t)token_count, handoff);
 }
 
-}	// namespace planning
+}  // namespace planning

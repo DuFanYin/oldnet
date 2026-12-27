@@ -7,34 +7,41 @@
 
 namespace planning {
 
-int64_t talk_at_once(const device::NetworkSpec &net, const protocol::Settings &s, const protocol::Layout &l)
+int64_t max_messages_at_once(
+	const device::NetworkSpec &network, const protocol::Settings &settings, const protocol::Layout &layout)
 {
-	const int64_t P = l.P, G = l.G, k = (l.N + l.S - 1) / l.S, columns = (l.N + (int64_t)protocol::ago_most - 1) / (int64_t)protocol::ago_most;
-	const int64_t givers = protocol::Link{ .up_mbit = net.up_mbit, .down_mbit = net.down_mbit }.givers_at_once();
-	return 2 * (2 * (2 * P - 1) + (G - 1)) + (protocol::Holders::near_most + 2 * givers - 1) + 2 * (k - 1) + (meetings_most * (1 + columns) + 2 * columns) +
-	       2 * s.requesters_heard;
+	const int64_t P = layout.P, G = layout.G, nodes_per_shard = (layout.N + layout.S - 1) / layout.S,
+		      columns = (layout.N + (int64_t)protocol::max_age_nodes - 1) / (int64_t)protocol::max_age_nodes;
+	const int64_t max_providers =
+		protocol::Link{ .up_mbit = network.up_mbit, .down_mbit = network.down_mbit }.max_providers();
+	return 2 * (2 * (2 * P - 1) + (G - 1)) + (protocol::Holders::max_candidates_looked_at + 2 * max_providers - 1) +
+		2 * (nodes_per_shard - 1) + (max_gossip_partners * (1 + columns) + 2 * columns) +
+		2 * settings.max_requesters;
 }
-UdpBuffers udp_room(const device::NetworkSpec &net, const protocol::Settings &s, const protocol::Layout &l, const device::SocketLimits &max)
+UdpBuffers udp_room(const device::NetworkSpec &network, const protocol::Settings &settings,
+	const protocol::Layout &layout, const device::SocketLimits &limits)
 {
-	const int64_t talk = talk_at_once(net, s, l);
-	auto of = [&](double mbit) { return (int64_t)(mbit * 1e3 / 8 * 2 * s.tick_ms / device::min_mtu) + 1 + talk; };
-	return udp_buffers(of(net.down_mbit), of(net.up_mbit), max);
+	const int64_t messages = max_messages_at_once(network, settings, layout);
+	auto datagrams_of = [&](double mbit) {
+		return (int64_t)(mbit * 1e3 / 8 * 2 * settings.tick_ms / device::min_mtu) + 1 + messages;
+	};
+	return udp_buffers(datagrams_of(network.down_mbit), datagrams_of(network.up_mbit), limits);
 }
 
-// what one buffer asks of the device's limit (the kernel doubles it): "" if it fits, else why not
-std::string buf_over(const char *what, int64_t asked, int64_t limit, const char *name)
+std::string buffer_refusal(const char *what, int64_t asked, int64_t limit, const char *name)
 {
 	if (limit <= 0 || asked <= limit)
 		return "";
 	return std::format("{} asks {} bytes, more than the device's net.core.{}, {} (the plan's socket_max)", what,
-		    asked, name, limit);
+		asked, name, limit);
 }
 
-std::string bufs_over(const UdpBuffers &b)
+std::string buffers_refusal(const UdpBuffers &buffers)
 {
-	const device::SocketLimits &m = b.max;
-	for (const std::string &why : { buf_over("a UDP socket's receive buffer", b.in / 2, m.rmem, "rmem_max"),
-					 buf_over("a UDP socket's send buffer", b.out / 2, m.wmem, "wmem_max") })
+	const device::SocketLimits &limits = buffers.max;
+	for (const std::string &why :
+		{ buffer_refusal("a UDP socket's receive buffer", buffers.in / 2, limits.rmem, "rmem_max"),
+			buffer_refusal("a UDP socket's send buffer", buffers.out / 2, limits.wmem, "wmem_max") })
 		if (!why.empty())
 			return why;
 	return "";
@@ -42,9 +49,10 @@ std::string bufs_over(const UdpBuffers &b)
 
 uint64_t network_bound(const UdpBuffers &udp)
 {
-	uint64_t b = (uint64_t)(udp.in + udp.out);	// the UDP socket's, as the kernel counts them
-	b += (uint64_t)udp.out;	// the datagrams held until the core has sent them (the runtime's endpoint): what goes at once, at most
-	return b;
+	uint64_t bytes = (uint64_t)(udp.in + udp.out);
+	// The runtime holds the datagrams until the core has sent them: at most what leaves at once.
+	bytes += (uint64_t)udp.out;
+	return bytes;
 }
 
-}	// namespace planning
+}  // namespace planning

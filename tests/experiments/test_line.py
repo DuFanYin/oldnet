@@ -32,7 +32,7 @@ class Read(unittest.TestCase):
         self.assertEqual(values("loaded shard=5 s=2.125"), {"shard": 5, "s": 2.125})
         self.assertEqual(values("n most=18446744073709551615 least=-9223372036854775808"),
                          {"most": 18446744073709551615, "least": -9223372036854775808})
-        self.assertEqual(values("stores shards=[3,7]"), {"shards": [3, 7]})
+        self.assertEqual(values("storage shards=[3,7]"), {"shards": [3, 7]})
         self.assertEqual(values("cut a=[0,1,2] b=[]"), {"a": [0, 1, 2], "b": []})
         self.assertEqual(values('wrong text="step 3: 2 = [1,1] ok"'), {"text": "step 3: 2 = [1,1] ok"})
         self.assertEqual(values(r'run command="--set a=\"b c\" \\d" n=1'), {"command": r'--set a="b c" \d', "n": 1})

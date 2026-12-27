@@ -14,10 +14,9 @@
 
 int main(int argc, char **argv)
 {
-	static const struct option opts[] = {
-		{ "mode", required_argument, 0, 'm' }, { "thresh-us", required_argument, 0, 't' },
-		{ "period-us", required_argument, 0, 'p' }, TIMING_OPTS, { 0 }
-	};
+	static const struct option opts[] = { { "mode", required_argument, 0, 'm' },
+		{ "thresh-us", required_argument, 0, 't' }, { "period-us", required_argument, 0, 'p' }, TIMING_OPTS,
+		{ 0 } };
 	struct timing t = { .dur = 5000000000ull };
 	const char *mode = NULL;
 	long thresh_us = 20, period_us = 1000;
@@ -27,11 +26,18 @@ int main(int argc, char **argv)
 		if (timing_opt(&t, c, optarg))
 			continue;
 		switch (c) {
-		case 'm': mode = optarg; break;
-		case 't': thresh_us = strtol(optarg, NULL, 10); break;
-		case 'p': period_us = strtol(optarg, NULL, 10); break;
+		case 'm':
+			mode = optarg;
+			break;
+		case 't':
+			thresh_us = strtol(optarg, NULL, 10);
+			break;
+		case 'p':
+			period_us = strtol(optarg, NULL, 10);
+			break;
 		default:
-			fprintf(stderr, "usage: scheduling --mode hiccup|wake [--thresh-us N] [--period-us N] "
+			fprintf(stderr,
+				"usage: scheduling --mode hiccup|wake [--thresh-us N] [--period-us N] "
 				"[--start NS] [--dur S]\n");
 			return 2;
 		}
@@ -43,7 +49,7 @@ int main(int argc, char **argv)
 
 	struct hist h;
 	hist_init(&h);
-	prctl(PR_SET_TIMERSLACK, 1);		// default 50 us slack would hide the wake-up latency
+	prctl(PR_SET_TIMERSLACK, 1);  // default 50 us slack would hide the wake-up latency
 	timing_wait(&t);
 	uint64_t end = t.start + t.dur, now = t.start;
 
@@ -56,8 +62,8 @@ int main(int argc, char **argv)
 			prev = now;
 		}
 		double secs = (now - t.start) / 1e9;
-		printf("{\"mode\": \"hiccup\", \"secs\": %.4f, \"ran\": %.5f, \"late_us\": %ld, ",
-		       secs, 1 - h.sum_ns / 1e9 / secs, t.late_us);
+		printf("{\"mode\": \"hiccup\", \"secs\": %.4f, \"ran\": %.5f, \"late_us\": %ld, ", secs,
+			1 - h.sum_ns / 1e9 / secs, t.late_us);
 	} else {
 		uint64_t next = t.start;
 

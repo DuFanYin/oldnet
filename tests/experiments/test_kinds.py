@@ -12,7 +12,7 @@ from experiments.run.procs import emulation_config
 
 
 class Kinds(unittest.TestCase):
-    ARGS = ["--emulate", "duo256m", "--stages", "2", "--P", "2", "--replication", "2", "--cpus", "1-4"]
+    ARGS = ["--emulate", "duo256m", "--stages", "2", "--shards-per-stage", "2", "--replication", "2", "--cpus", "1-4"]
     DEVICE = {"pad": "pad 17 17 0.5", "core": "core 20000 10000 3200 7000"}
 
     def plan(self, *said):

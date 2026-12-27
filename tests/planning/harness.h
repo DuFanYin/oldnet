@@ -1,61 +1,60 @@
-// What the planning's tests share: a made-up model's data and the speeds its times are reckoned by.
+// Shared by the planning's tests: the made-up data of a model, and the speeds its times are reckoned from.
 #pragma once
 #include "planning/model_data.h"
 #include "planning/speeds.h"
 
-// made-up data of L layers of two nodes a stage (MiB-ish numbers, some alike so that divisions tie), the PLE layer 1 (an
-// all-reduce more than the rest's two, each about 3 ms on the network below), a memory that reads a byte a ms, so that a
-// stage's reads weigh in its pace as its all-reduces do; a node's rows of the head, the head's mix heavy to hold and light to read; each
-// layer's graphs (one shape of one count of QSA blocks), a chunk's rest growing with its layer, so that a stage's grow
-// with its layers
-inline planning::ModelData made_up(int L, unsigned seed)
+// Made-up data of so many layers and two nodes a stage. The numbers are small, and some are equal so that divisions
+// tie. Layer 1 is the PLE layer: it has three all-reduces, the others two. The head's mix is heavy to hold and light to
+// read. A step has one shape and one number of QSA blocks. A chunk's graphs grow with the layer.
+inline planning::ModelData make_made_up_data(int layer_count, unsigned seed)
 {
-	planning::ModelData c;
-	c.P = 2;
-	c.layer.resize(L);
-	for (int il = 0; il < L; il++) {
+	planning::ModelData data;
+	data.P = 2;
+	data.layer.resize(layer_count);
+	for (int layer = 0; layer < layer_count; layer++) {
 		seed = seed * 1103515245u + 12345u;
-		planning::ModelData::Item &p = c.layer[il];
-		p.held = 10 + (seed >> 16) % 4 * 5;
-		p.read = p.held / 2 + (seed >> 20) % 3;
-		p.kv_cache = (seed >> 24) % 2;
-		p.load_read = (seed >> 26) % 3;
-		p.allreduces.assign(il == 1 ? 3 : 2, planning::ModelData::Allreduce{ 0, 4 });
+		planning::ModelData::Item &item = data.layer[layer];
+		item.held = 10 + (seed >> 16) % 4 * 5;
+		item.read = item.held / 2 + (seed >> 20) % 3;
+		item.kv_cache = (seed >> 24) % 2;
+		item.load_read = (seed >> 26) % 3;
+		item.allreduces.assign(layer == 1 ? 3 : 2, planning::ModelData::AllreduceBytes{ 0, 4 });
 	}
-	c.tokens = 2;
-	c.graph_meta = 11;
-	c.head_rows.held = 4;
-	c.head_rows.read = 4;
-	c.head_mix.held = 22;
-	c.head_mix.read = 6;
-	c.ple_layers = { 1 };
-	c.embd_table = 100;
-	c.ple_table = 1000;
-	// a chunk's (k 0) and a decode step's (1): layer il's opening graph as a stage's first, as another, its rest; the
-	// last graph without and with the head (each one graph: kept, in the scratch)
-	planning::GraphTable t;
-	t.carry = 1;
-	for (int k = 0; k < 2; k++) {
-		planning::StepGraphs sg;
-		sg.layer.resize(L);
-		for (int il = 0; il < L; il++) {
-			sg.layer[il].open_first.graph(k ? 2 : 5, k ? 1 : 3);
-			sg.layer[il].open_inner.graph(k ? 1 : 4, k ? 1 : 2);
-			sg.layer[il].rest.graph(k ? 3 : 6 + il, k ? 2 : 4 + il);
+	data.tokens = 2;
+	data.graph_meta = 11;
+	data.head_rows.held = 4;
+	data.head_rows.read = 4;
+	data.head_mix.held = 22;
+	data.head_mix.read = 6;
+	data.ple_layers = { 1 };
+	data.embd_table = 100;
+	data.ple_table = 1000;
+	// kind 0: a chunk's graphs; kind 1: a decode step's. Each graph() is one graph: its bytes kept, and in the
+	// scratch.
+	planning::GraphTable table;
+	table.carry = 1;
+	for (int kind = 0; kind < 2; kind++) {
+		planning::StepGraphs step;
+		step.layer.resize(layer_count);
+		for (int layer = 0; layer < layer_count; layer++) {
+			step.layer[layer].open_first.graph(kind ? 2 : 5, kind ? 1 : 3);
+			step.layer[layer].open_inner.graph(kind ? 1 : 4, kind ? 1 : 2);
+			step.layer[layer].rest.graph(kind ? 3 : 6 + layer, kind ? 2 : 4 + layer);
 		}
-		sg.last[0].graph(k ? 1 : 2, 1);
-		sg.last[1].graph(k ? 2 : 3, 1);
-		t.split[k] = { { sg } };
+		step.last[0].graph(kind ? 1 : 2, 1);
+		step.last[1].graph(kind ? 2 : 3, 1);
+		table.split[kind] = { { step } };
 	}
-	c.graphs = { t };
-	return c;
+	data.graphs = { table };
+	return data;
 }
 
-// a network whose trip is 3 ms, and a memory that reads a byte a ms
-inline planning::Speeds slow()
+// One way takes 3 ms and memory reads a byte a ms, so that in the made-up data the reads weigh about as much in a
+// stage's pace as the all-reduces.
+inline planning::Speeds slow_speeds()
 {
-	planning::Speeds v;
-	v.net.delay_ms = 3;
-	v.gbs = 1e-6;
-	return v;
+	planning::Speeds speeds;
+	speeds.net.delay_ms = 3;
+	speeds.gbs = 1e-6;
+	return speeds;
 }

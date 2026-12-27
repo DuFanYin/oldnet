@@ -8,9 +8,11 @@
 # built by hand, what a node hears and holds at most, whose values it takes (the rest of a node's behaviour: the
 # simulator's runs, tests/check.sh)
 add_executable(protocol-tests main.cpp protocol/base/layout_test.cpp protocol/base/names_test.cpp protocol/base/formats_test.cpp protocol/base/cached_test.cpp protocol/base/request_steps_test.cpp protocol/base/reduce_test.cpp
-               protocol/base/settings_test.cpp protocol/serving/values_test.cpp protocol/exchange/reads_test.cpp protocol/exchange/give_test.cpp protocol/exchange/holdings_test.cpp protocol/exchange/giving_test.cpp protocol/exchange/fetch_test.cpp protocol/exchange/wants_test.cpp protocol/exchange/holders_test.cpp protocol/exchange/asking_test.cpp protocol/exchange/whom_test.cpp protocol/exchange/slots_test.cpp protocol/optimize/kept_asks_test.cpp protocol/transport/datagram_test.cpp protocol/evidence/evidence_test.cpp protocol/evidence/hearsay_test.cpp protocol/evidence/placement_test.cpp protocol/evidence/roster_test.cpp protocol/evidence/vacancies_test.cpp protocol/evidence/peers_test.cpp protocol/base/graph_test.cpp
-               protocol/transport/uplink_test.cpp protocol/serving/log_test.cpp protocol/serving/headers_test.cpp protocol/serving/jobs_test.cpp protocol/serving/needs_test.cpp protocol/serving/run_test.cpp protocol/serving/told_test.cpp protocol/serving/residence_test.cpp
-               protocol/requester/requester_test.cpp protocol/node/state_test.cpp protocol/node/node_test.cpp)
+               protocol/base/settings_test.cpp protocol/serving/run_values_test.cpp protocol/exchange/reads_for_peers_test.cpp protocol/exchange/kept_ask_table_test.cpp protocol/exchange/local_values_test.cpp protocol/exchange/provider_test.cpp protocol/exchange/fetch_table_test.cpp protocol/exchange/missing_values_test.cpp protocol/exchange/holders_test.cpp protocol/exchange/fetcher_test.cpp protocol/exchange/fetch_target_test.cpp protocol/exchange/provider_slots_test.cpp protocol/optimize/kept_asks_test.cpp protocol/transport/datagram_test.cpp protocol/membership/peer_records_test.cpp protocol/membership/liveness_test.cpp protocol/membership/placement_test.cpp protocol/membership/roster_test.cpp protocol/membership/vacant_shards_test.cpp protocol/membership/membership_test.cpp protocol/base/graph_test.cpp
+               protocol/transport/pieces_test.cpp protocol/transport/uplink_test.cpp protocol/serving/log_test.cpp protocol/serving/request_headers_test.cpp protocol/serving/on_demand_values_test.cpp protocol/serving/run_inputs_test.cpp protocol/serving/lane_test.cpp protocol/serving/request_reporter_test.cpp protocol/serving/hosted_shard_test.cpp
+               protocol/requester/requester_test.cpp protocol/node/state_test.cpp protocol/node/node_lane_test.cpp protocol/node/node_logs_test.cpp
+               protocol/node/node_storage_test.cpp protocol/node/node_asks_test.cpp protocol/node/node_pieces_test.cpp
+               protocol/node/node_messages_test.cpp protocol/node/memory_test.cpp)
 target_link_libraries(protocol-tests PRIVATE protocol)
 add_test(NAME protocol-tests COMMAND protocol-tests)
 
@@ -37,9 +39,9 @@ add_test(NAME runtime-tests COMMAND runtime-tests)
 # simulator-tests: the simulator's parts on runs built by hand: the simulated network, the made-up model, the moments a
 # fault is aimed at, what the oracle takes for true and what it says, a run's settings by its plan, the faults a seed
 # draws, a run's events
-add_executable(simulator-tests main.cpp simulator/model/fake_model_test.cpp simulator/model/model_on_layout_test.cpp
-               simulator/network/network_test.cpp simulator/node/machine_test.cpp simulator/node/compute_test.cpp simulator/node/storage_test.cpp simulator/cluster/moments_test.cpp
+add_executable(simulator-tests main.cpp simulator/model/fake_model_test.cpp simulator/model/model_on_layout_test.cpp simulator/model/reference_test.cpp
+               simulator/network/network_test.cpp simulator/node/device_test.cpp simulator/node/compute_test.cpp simulator/node/storage_test.cpp simulator/cluster/moments_test.cpp
                simulator/cluster/faults_test.cpp simulator/cluster/simulated_cluster_test.cpp simulator/oracle/ground_truth_test.cpp
-               simulator/oracle/pace_test.cpp simulator/oracle/oracle_test.cpp simulator/run/build_test.cpp simulator/run/events_test.cpp simulator/scenarios/random_test.cpp)
+               simulator/oracle/recovery_pace_test.cpp simulator/oracle/oracle_test.cpp simulator/run/options_test.cpp simulator/run/build_test.cpp simulator/run/events_test.cpp simulator/scenarios/random_test.cpp simulator/scenarios/batch_settings_test.cpp)
 target_link_libraries(simulator-tests PRIVATE simulator)
 add_test(NAME simulator-tests COMMAND simulator-tests)

@@ -37,12 +37,12 @@ namespace experiments {
 		"                   [--graph-cap MIB] [--yield N]");
 }
 
-}	// namespace experiments
+}  // namespace experiments
 
 using namespace experiments;
 
-int main(int argc, char **argv) try
-{
+int main(int argc, char **argv)
+try {
 	std::string mode;
 	CheckOptions o;
 	for (int i = 1; i < argc; i++) {
@@ -59,8 +59,8 @@ int main(int argc, char **argv) try
 		} else if (a == "--prompt") {
 			FILE *f = fopen(argv[++i], "r");
 			if (!f)
-				throw std::system_error(errno, std::generic_category(), std::format("cannot read {}",
-				                                                                    argv[i]));
+				throw std::system_error(
+					errno, std::generic_category(), std::format("cannot read {}", argv[i]));
 			std::vector<int32_t> p;
 			int t;
 			while (fscanf(f, "%d", &t) == 1)
@@ -68,8 +68,8 @@ int main(int argc, char **argv) try
 			const bool all = feof(f);
 			fclose(f);
 			if (!all || p.empty())
-				throw std::invalid_argument(std::format("{}: {}", argv[i],
-				                                        p.empty() ? "no token ids" : "not only token ids"));
+				throw std::invalid_argument(std::format(
+					"{}: {}", argv[i], p.empty() ? "no token ids" : "not only token ids"));
 			o.prompts.push_back(p);
 		} else if (a == "--chunk-len")
 			o.chunk_len = atoi(argv[++i]);
@@ -93,8 +93,7 @@ int main(int argc, char **argv) try
 			if (v != "none" && v != "mixes" && v != "ple" && v != "mixes,ple")
 				usage();
 			o.splits = { .mixes = v.starts_with("mixes"), .ple = v.ends_with("ple") };
-		}
-		else
+		} else
 			usage();
 	}
 	if (mode.empty() || o.model.empty())

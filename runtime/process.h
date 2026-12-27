@@ -15,4 +15,4 @@ bool ends_process(int sig);
 // whose end hangs
 void process_ending();
 
-}	// namespace runtime
+}  // namespace runtime
