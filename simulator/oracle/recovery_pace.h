@@ -11,10 +11,11 @@
 // - pulled: a node is on a shard whose weights neither its storage nor another node on the shard has, until it has
 //   them. Due: their bytes over what the nodes that have them can send. That is each one's uplink, less what it sends
 //   ahead of weights, and its storage's reads, shared among the nodes that pull from it. At the end of each range, lost
-//   pieces are asked for again. The puller's downlink and storage are a limit too. (The other nodes on the shard pull
-//   further copies, which go after everything else. Nothing waits for them.)
+//   pieces are asked for again. The puller's downlink and storage are a limit too. Only this first copy of the shard
+//   counts here. Once another node on the shard has the weights, nothing waits for the copy any more, and all of it
+//   belongs to `refilled`.
 // - loaded: from when its storage has the weights until its compute side has them. Due: the read, and what the storage
-//   reads meanwhile for the nodes that pull from it.
+//   reads meanwhile for the nodes that pull from it: no more than these can take in from all that give to them.
 // - caught_up: from when every shard has a node that computes until each has one at the last step made. It also begins
 //   when a request goes on although all nodes of a shard are behind by more than the current step. Due: for each step
 //   the shard furthest behind lacks, the step's time or the time to write its log, whichever is longer; one more step
@@ -24,17 +25,20 @@
 //   round of asking on every stage (RecoveryRates::ask_round_s). That half round is an allowance, not the exact wait.
 // - steady: the steps of one token after that, until something is lost or the request ends. Due: each a step through
 //   every stage and the head, and more while storages take in copies.
-// - refilled: a storage lacks shards or tables that the layout assigns to it, until it has them all. Due: their bytes
-//   over what the nodes that have them can send, from as many at once as its downlink takes (Link::max_providers), once
-//   those have no first copy to give. Its own downlink and storage are a limit too. The time in which its node catches
-//   up on a request does not count: it begins no new range then (find_weights_to_fetch,
-//   protocol/exchange/missing_values.h).
+// - refilled: a node pulls anything else, until its storage has it all: a further copy of its shard's weights, and the
+//   shards and tables that the layout assigns to it. A node pulls one object at a time, its own shard first
+//   (HostedShard::start_pull). So this begins when the node has no first copy to pull, and if it gets one to pull in
+//   between, this begins again after it. Due: the bytes of one object after another, over what the nodes that have it
+//   can send, from as many at once as the puller's downlink takes (Link::max_providers), once those have no first copy
+//   to give. The puller's downlink and storage are a limit too. The time in which nobody has the object does not count.
+//   The time in which the node catches up on a request counts in what this took, but not in what is due.
 // - core_steady, core_recovery: the share of a core that the work of the protocol and the kernel takes, on the node
 //   where it is largest. The first is while a request goes on with nothing lost. The second is while something is lost,
 //   or while the node's own storage lacks something.
 //
 // Nothing is timed while the running nodes do not all reach each other or cannot compute a request. A part is dropped
-// if its node is stopped or fails. A node that starts again on the shard it had left is no replacement.
+// if its node is stopped or fails. A pull or a refill that ends before it is done is measured only if all of it could
+// have come by then. A node that starts again on the shard it had left is no replacement.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -138,36 +142,50 @@ private:
 		// its share of the storages.
 		bool is_timed = true;
 	};
-	// A storage that lacks some of what the layout assigns to it, in one life of its node.
-	struct Refill {
-		uint64_t life = 0;
-		uint64_t since = 0;
-		Transfer copies;
-	};
 	struct MissingData {  // of what the layout assigns to a storage
 		std::set<int> shards;
 		std::set<int> tables;  // by stage
 
 		bool empty() const { return shards.empty() && tables.empty(); }
 	};
+	// What a node pulls besides first copies, in one life of it.
+	struct Refill {
+		uint64_t life = 0;
+		// Shards' weights and stages' tables, each named by its range 0, in the order in which it pulls them.
+		std::vector<protocol::ValueName> objects;
+		std::vector<protocol::ValueName> missing;  // of these, those not in its storage, as last looked at
+		Transfer copies;
+		double took_s = 0;  // the time in which a node could give what it was pulling
+	};
 	// By provider: the bytes for each of the nodes that take from it.
 	using BytesByProvider = std::map<int, double>;
 
 	void advance_transfers();
 	double take_spare_uplink_bytes(int node, double seconds);
-	double read_for_takers(int node, double max_bytes, double seconds);
-	double bytes_for_each_taker(int provider, long takers, double uplink_left, double seconds);
-	double limit_by_taker(int node, double bytes, double seconds) const;
+	struct Offer {
+		int provider;
+		double bytes;
+	};
+	bool is_loading(int node) const;
+	double bytes_for_each_taker(int provider, long takers, double uplink_left, double seconds) const;
+	double take_in(int node, std::vector<Offer> offers, size_t max_givers, double missing_bytes, double seconds);
 	void advance_pull(Pull &pull, const BytesByProvider &bytes_by_provider, double seconds);
 	void advance_refill(int node, Refill &refill, const BytesByProvider &bytes_by_provider, double seconds);
 
 	bool can_provide(int node, const Pull &pull) const;
 	bool is_first_copy(const Pull &pull) const;
+	const Pull *pull_of(int node) const;  // nullptr: its shard's weights are in its storage
 	long count_pulls_from(int provider) const;
 	void drop_pulls_of(int node);
 
 	void update_refill(int node);
+	void end_refill_if_over(int node, const std::vector<protocol::ValueName> &missing, bool has_first_copy_to_pull);
+	void start_refill(int node, const std::vector<protocol::ValueName> &objects);
 	MissingData missing_on(int node) const;
+	std::vector<protocol::ValueName> objects_to_pull(int node) const;
+	double bytes_of(const protocol::ValueName &object) const;
+	const protocol::ValueName &object_due_now(const Refill &refill) const;
+	bool can_give(int provider, int taker, const protocol::ValueName &object) const;
 	bool holds_any(int node, const MissingData &missing) const;
 	bool can_refill(int provider, int taker) const;
 	long count_refills_from(int provider) const;

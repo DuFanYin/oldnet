@@ -24,7 +24,7 @@ struct PartInfo {
 constexpr PartInfo part_infos[] = {
 	// 0.8, with one node on each shard
 	{ .name = "replaced", .description = "was sent there", .max_ratio = 1.25 },
-	// 1.9
+	// 1.7
 	{ .name = "pulled", .description = "pulled its weights", .max_ratio = 3.5 },
 	// 1.9: a node that moves while it loads its shard. Its new load waits until that read is over.
 	{ .name = "loaded", .description = "loaded them", .max_ratio = 2.1 },
@@ -34,7 +34,8 @@ constexpr PartInfo part_infos[] = {
 	{ .name = "resumed", .description = "went a step on", .max_ratio = 2 },
 	// 1.3
 	{ .name = "steady", .description = "went on", .max_ratio = 2 },
-	// 2.4: all nodes of a stage emptied together, so that few nodes are left to give its tables
+	// 1.7, with a twentieth of the datagrams lost. No formula gives this limit. It was set when the largest
+	// ratio seen in the small runs was 2.4, with some room above that.
 	{ .name = "refilled", .description = "took its storage's shards in again", .max_ratio = 2.75 },
 	// 0.11: sending weights at the full uplink rate takes this much of the compute node's core
 	{ .name = "core-steady", .description = "in which a request went on", .max_ratio = 0.15 },
@@ -102,7 +103,7 @@ std::vector<std::string> RecoveryPace::find_slow_parts() const
 				      .node = node,
 				      .shard = truth_.current_shard(node),
 				      .ended_at_s = now_s(),
-				      .took_s = (now - refill.since) / 1e9,
+				      .took_s = refill.took_s,
 				      .due_s = refill.copies.total_due_s(rates_.first_answer_s) },
 				", and lacks some still");
 	for (const Pull &pull : pulls_)
@@ -311,7 +312,7 @@ void RecoveryPace::record_pulled(int node, WatchedNode &state)
 {
 	advance_transfers();
 	for (const Pull &pull : pulls_)
-		if (pull.node == node && pull.is_timed)
+		if (pull.node == node && pull.is_timed && (pull.is_first || pull.weights.remaining_bytes <= 0))
 			add_measured_part({ .part = RecoveryPart::pulled,
 				.node = node,
 				.shard = state.shard,
@@ -406,38 +407,51 @@ double RecoveryPace::take_spare_uplink_bytes(int node, double seconds)
 	return left;
 }
 
-// The bytes a node's storage reads for others, at most `most_bytes`. While it also loads the node's own shard, it takes
-// turns between that load and three ranges for others, and the load takes that much longer.
-double RecoveryPace::read_for_takers(int node, double max_bytes, double seconds)
+// Its storage reads the weights of its own shard, for its compute side.
+bool RecoveryPace::is_loading(int node) const
 {
-	const double rate = storage_rates_of(node).bytes_per_second;
-	if (rate <= 0)
-		return max_bytes;
 	const SimulatedNode &simulated_node = cluster_.nodes[(size_t)node];
-	const bool loads =
-		simulated_node.compute.is_loading && simulated_node.storage.shards.count(simulated_node.compute.shard);
-	const double bytes = std::min(max_bytes, rate * seconds * (loads ? 3.0 / 4 : 1));
-	if (loads)
-		watched_nodes_[node].storage_lent_s += bytes / rate;
-	return bytes;
+	return simulated_node.compute.is_loading && simulated_node.storage.shards.count(simulated_node.compute.shard);
 }
 
-// What each of these takers gets from a node with this much uplink left. A taker asks for two ranges at once: while the
-// last pieces of one are asked for again, the other is sent.
-double RecoveryPace::bytes_for_each_taker(int provider, long takers, double uplink_left, double seconds)
+// What each of these takers can get from a node with this much uplink left. The storage has to read it. While it loads
+// its own node's shard, it takes turns between that load and three ranges for others. A taker asks for two ranges at
+// once: while the last pieces of one are asked for again, the other is sent.
+double RecoveryPace::bytes_for_each_taker(int provider, long takers, double uplink_left, double seconds) const
 {
-	const double each = read_for_takers(provider, uplink_left, seconds) / (double)takers;
+	const double rate = storage_rates_of(provider).bytes_per_second;
+	const double readable = rate * seconds * (is_loading(provider) ? 3.0 / 4 : 1);
+	const double each = (rate > 0 ? std::min(uplink_left, readable) : uplink_left) / (double)takers;
 	if (each <= 0)
 		return 0;
 	const double range_s = seconds * rates_.range_bytes / each;
 	return seconds * rates_.range_bytes / std::max(range_s, (range_s + rates_.range_retry_s) / 2);
 }
 
-double RecoveryPace::limit_by_taker(int node, double bytes, double seconds) const
+// The bytes that arrive at a node to which these are offered. At most this many nodes give to it at once, and those
+// that offer most are counted. No more arrives than its downlink carries and its storage writes. If it lacks fewer
+// bytes, it takes only those. Which of the nodes it asks is not known here, so each is taken to give a share of what it
+// takes, in proportion to its offer. The storage of each has read that share, and a load there takes that much longer.
+double RecoveryPace::take_in(
+	int node, std::vector<Offer> offers, size_t max_givers, double missing_bytes, double seconds)
 {
-	const double arrived_bytes = std::min(bytes, rates_.downlink_bytes_per_second * seconds);
-	const double rate = storage_rates_of(node).bytes_per_second;
-	return rate > 0 ? std::min(arrived_bytes, rate * seconds) : arrived_bytes;
+	std::ranges::stable_sort(offers, std::ranges::greater{}, &Offer::bytes);
+	double offered_bytes = 0;
+	double arrived_bytes = 0;
+	for (size_t i = 0; i < offers.size(); i++) {
+		offered_bytes += offers[i].bytes;
+		if (i < max_givers)
+			arrived_bytes = offered_bytes;
+	}
+	arrived_bytes = std::min(arrived_bytes, rates_.downlink_bytes_per_second * seconds);
+	if (const double rate = storage_rates_of(node).bytes_per_second; rate > 0)
+		arrived_bytes = std::min(arrived_bytes, rate * seconds);
+	const double taken_bytes = std::min(arrived_bytes, missing_bytes);
+	for (const auto &[provider, bytes] : offers)
+		if (const double rate = storage_rates_of(provider).bytes_per_second;
+			rate > 0 && bytes > 0 && is_loading(provider))
+			watched_nodes_[provider].storage_lent_s += taken_bytes * bytes / offered_bytes / rate;
+	return arrived_bytes;
 }
 
 // The time does not count while no node can give the weights.
@@ -446,41 +460,45 @@ void RecoveryPace::advance_pull(Pull &pull, const BytesByProvider &bytes_by_prov
 	if (!pull.is_first)
 		return;
 	bool has_provider = false;
-	double arrived_bytes = 0;
+	std::vector<Offer> offers;
 	for (const SimulatedNode &simulated_node : cluster_.nodes) {
-		if (!can_provide(simulated_node.device.id, pull))
+		const int provider = simulated_node.device.id;
+		if (!can_provide(provider, pull))
 			continue;
 		has_provider = true;
-		if (const auto it = bytes_by_provider.find(simulated_node.device.id); it != bytes_by_provider.end())
-			arrived_bytes += it->second;
+		if (const auto it = bytes_by_provider.find(provider); it != bytes_by_provider.end())
+			offers.push_back({ .provider = provider, .bytes = it->second });
 	}
 	if (!has_provider)
 		return;
 	pull.took_s += seconds;
-	if (pull.weights.remaining_bytes > 0)
-		pull.weights.advance(limit_by_taker(pull.node, arrived_bytes, seconds), seconds);
+	if (const double missing_bytes = pull.weights.remaining_bytes; missing_bytes > 0)
+		pull.weights.advance(take_in(pull.node, offers, offers.size(), missing_bytes, seconds), seconds);
 }
 
 // The providers that give most count, as many as its downlink takes at once (Link::max_providers). The time in which
-// they are busy with first copies belongs to the refill. The time in which nobody has what it lacks, or in which its
-// node catches up on a request, does not.
+// they are busy with first copies belongs to the refill. The time in which nobody has what its node is pulling does
+// not. While its node catches up on a request, less may come in, so that time says nothing of what is due.
 void RecoveryPace::advance_refill(int node, Refill &refill, const BytesByProvider &bytes_by_provider, double seconds)
 {
-	const bool has_provider = std::any_of(cluster_.nodes.begin(), cluster_.nodes.end(),
-		[&](const SimulatedNode &simulated_node) { return can_refill(simulated_node.device.id, node); });
-	if (!has_provider || refill.copies.remaining_bytes <= 0 || is_catching_up(node))
+	const bool has_provider =
+		std::any_of(cluster_.nodes.begin(), cluster_.nodes.end(), [&](const SimulatedNode &simulated_node) {
+		return can_give(simulated_node.device.id, node, refill.missing.front());
+	});
+	if (!has_provider)
 		return;
-	std::vector<double> bytes_offered;
+	refill.took_s += seconds;
+	if (refill.copies.remaining_bytes <= 0)
+		return;
+	std::vector<Offer> offers;
 	for (const auto &[provider, bytes] : bytes_by_provider)
 		if (can_refill(provider, node))
-			bytes_offered.push_back(bytes);
-	std::sort(bytes_offered.rbegin(), bytes_offered.rend());
+			offers.push_back({ .provider = provider, .bytes = bytes });
 	const size_t max_providers =
 		(size_t)std::max(2, (int)(rates_.downlink_bytes_per_second / rates_.uplink_bytes_per_second));
-	double arrived_bytes = 0;
-	for (size_t i = 0; i < std::min(bytes_offered.size(), max_providers); i++)
-		arrived_bytes += bytes_offered[i];
-	refill.copies.advance(limit_by_taker(node, arrived_bytes, seconds), seconds);
+	const double arrived_bytes = take_in(node, offers, max_providers, refill.copies.remaining_bytes, seconds);
+	if (!is_catching_up(node))
+		refill.copies.advance(arrived_bytes, seconds);
 }
 
 // ---- the weights: a pull
@@ -509,6 +527,12 @@ long RecoveryPace::count_pulls_from(int provider) const
 	});
 }
 
+const RecoveryPace::Pull *RecoveryPace::pull_of(int node) const
+{
+	const auto it = std::ranges::find(pulls_, node, &Pull::node);
+	return it != pulls_.end() ? &*it : nullptr;
+}
+
 void RecoveryPace::drop_pulls_of(int node)
 {
 	std::erase_if(pulls_, [&](const Pull &pull) { return pull.node == node; });
@@ -516,38 +540,56 @@ void RecoveryPace::drop_pulls_of(int node)
 
 // ---- the weights: a storage being refilled
 
-// A refill begins when the storage is first seen to lack something while nodes are timed, and ends when it lacks
-// nothing. It begins again after its node fails or is stopped.
 void RecoveryPace::update_refill(int node)
 {
-	const uint64_t now = cluster_.env.queue.now;
-	const uint64_t life = cluster_.nodes[(size_t)node].device.life;
-	const MissingData missing = missing_on(node);
-	auto it = refills_.find(node);
-	if (it != refills_.end() && (it->second.life != life || !cluster_.is_running(node))) {
-		refills_.erase(it);
-		it = refills_.end();
-	}
-	if (it == refills_.end()) {
-		if (missing.empty() || !cluster_.is_running(node) || !is_timing())
-			return;
-		advance_transfers();
-		const double bytes = (double)missing.shards.size() * rates_.shard_bytes +
-			(double)missing.tables.size() * rates_.table_bytes;
-		refills_[node] = {
-			.life = life, .since = now, .copies = { .total_bytes = bytes, .remaining_bytes = bytes }
-		};
+	const Pull *pull = pull_of(node);
+	const bool has_first_copy_to_pull = pull && is_first_copy(*pull);
+	const std::vector<ValueName> missing = objects_to_pull(node);
+	if (refills_.contains(node))
+		end_refill_if_over(node, missing, has_first_copy_to_pull);
+	if (!refills_.contains(node) && !has_first_copy_to_pull)
+		start_refill(node, missing);
+}
+
+// It is over once nothing is missing. Before that it ends if its node fails or is stopped, gets a first copy to pull,
+// or has something to pull that it did not have before.
+void RecoveryPace::end_refill_if_over(int node, const std::vector<ValueName> &missing, bool has_first_copy_to_pull)
+{
+	Refill &refill = refills_.at(node);
+	if (refill.life != cluster_.nodes[(size_t)node].device.life || !cluster_.is_running(node)) {
+		refills_.erase(node);
 		return;
 	}
-	if (!missing.empty())
+	if (missing == refill.missing && !has_first_copy_to_pull)
 		return;
 	advance_transfers();
-	add_measured_part({ .part = RecoveryPart::refilled,
-		.node = node,
-		.shard = truth_.current_shard(node),
-		.took_s = (now - it->second.since) / 1e9,
-		.due_s = it->second.copies.total_due_s(rates_.first_answer_s) });
-	refills_.erase(it);
+	const bool has_more_to_pull = std::ranges::any_of(
+		missing, [&](const ValueName &object) { return !std::ranges::contains(refill.objects, object); });
+	if (!missing.empty() && !has_first_copy_to_pull && !has_more_to_pull) {
+		refill.missing = missing;
+		return;
+	}
+	if (missing.empty() || refill.copies.remaining_bytes <= 0)
+		add_measured_part({ .part = RecoveryPart::refilled,
+			.node = node,
+			.shard = truth_.current_shard(node),
+			.took_s = refill.took_s,
+			.due_s = refill.copies.total_due_s(rates_.first_answer_s) });
+	refills_.erase(node);
+}
+
+void RecoveryPace::start_refill(int node, const std::vector<ValueName> &objects)
+{
+	if (objects.empty() || !cluster_.is_running(node) || !is_timing())
+		return;
+	advance_transfers();
+	double bytes = 0;
+	for (const ValueName &object : objects)
+		bytes += bytes_of(object);
+	refills_[node] = { .life = cluster_.nodes[(size_t)node].device.life,
+		.objects = objects,
+		.missing = objects,
+		.copies = { .total_bytes = bytes, .remaining_bytes = bytes } };
 }
 
 RecoveryPace::MissingData RecoveryPace::missing_on(int node) const
@@ -572,9 +614,54 @@ bool RecoveryPace::holds_any(int node, const MissingData &missing) const
 	return std::ranges::any_of(missing.shards, has_shard) || std::ranges::any_of(missing.tables, has_tables);
 }
 
+// What a node still has to pull, in the order of HostedShard::start_pull.
+std::vector<ValueName> RecoveryPace::objects_to_pull(int node) const
+{
+	const Pull *pull = pull_of(node);
+	const MissingData missing = missing_on(node);
+	std::vector<ValueName> objects;
+	if (pull)
+		objects.push_back(weights_name(pull->shard, 0));
+	for (int shard : missing.shards)
+		if (!pull || shard != pull->shard)
+			objects.push_back(weights_name(shard, 0));
+	const int shard = truth_.current_shard(node);
+	const int own_stage = shard == no_shard ? no_stage : cluster_.env.layout.stage(shard);
+	if (missing.tables.contains(own_stage))
+		objects.push_back(tables_name(own_stage, 0));
+	for (int stage : missing.tables)
+		if (stage != own_stage)
+			objects.push_back(tables_name(stage, 0));
+	return objects;
+}
+
+double RecoveryPace::bytes_of(const ValueName &object) const
+{
+	return object.kind == ValueKind::weights ? rates_.shard_bytes : rates_.table_bytes;
+}
+
+// The object that its node would be pulling now if all had come as fast as it could. If the node is ahead of that, it
+// is the one the node is pulling.
+const ValueName &RecoveryPace::object_due_now(const Refill &refill) const
+{
+	double arrived_bytes = refill.copies.total_bytes - refill.copies.remaining_bytes;
+	for (const ValueName &object : refill.objects) {
+		arrived_bytes -= bytes_of(object);
+		if (arrived_bytes < 0 && std::ranges::contains(refill.missing, object))
+			return object;
+	}
+	return refill.missing.back();
+}
+
+bool RecoveryPace::can_give(int provider, int taker, const ValueName &object) const
+{
+	return provider != taker && cluster_.is_running(provider) &&
+		cluster_.nodes[(size_t)provider].storage.holds(object);
+}
+
 bool RecoveryPace::can_refill(int provider, int taker) const
 {
-	return provider != taker && cluster_.is_running(provider) && holds_any(provider, missing_on(taker));
+	return can_give(provider, taker, object_due_now(refills_.at(taker)));
 }
 
 long RecoveryPace::count_refills_from(int provider) const

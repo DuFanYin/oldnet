@@ -198,6 +198,11 @@ struct ByHand {
 		sim->nodes[(size_t)node].storage.shards = shards;
 		pace.on_input_handled(node, false);
 	}
+	void is_assigned(int node, const std::set<int> &shards)  // by the layout, and it stores just these
+	{
+		sim->env.layout.assigned_shards_by_node[(size_t)node] = shards;
+		stores(node, shards);
+	}
 	// These nodes' KV caches of request 1 come to be at this step, all at once.
 	void reach_step(const std::vector<int> &nodes, int32_t step)
 	{
@@ -663,6 +668,34 @@ TEST(recovery_pace_times_two_pulls_from_one_provider)
 		one_shard.str());
 }
 
+// Node 4 starts again and loads its shard, 2 s by itself. Node 13, back on the same shard with an empty storage, pulls
+// a further copy meanwhile. A storage reads or writes 8 bytes a second. Node 4 offers 6 of them, as it loads, and node
+// 12 offers 8. Node 13's own storage takes in 8 of the 14, so node 4 reads 24/7 a second for it. That takes 3/7 of its
+// time, and the load is due that much later. A link of 4 bytes a second down would let in half of that. With four more
+// nodes that offer 8 each, node 4's share is 6 of 46, though node 13 takes from two at once and the others offer more.
+TEST(recovery_pace_allows_a_load_more_time_for_what_the_others_take_in)
+{
+	const auto check_load = [](double downlink, bool has_more_providers, double taken, double offered) {
+		RecoveryRates slow_storage = round_rates();
+		slow_storage.storage_by_device_kind[0].bytes_per_second = 8;
+		slow_storage.downlink_bytes_per_second = downlink;
+		ByHand cluster(slow_storage);
+		if (!has_more_providers)
+			cluster.kill({ 3, 5, 14, 21 });
+		cluster.start_again(4);
+		cluster.sim->nodes[4].compute.is_loading = true;
+		cluster.sim->nodes[4].compute.shard = 4;
+		cluster.start_again_emptied(13);
+		cluster.pass(7);
+		cluster.finish_loading(4);
+		const double lent_s = 7 * taken * 6 / offered / 8;
+		CHECK(cluster.measured_once(RecoveryPart::loaded, 7, 2 + lent_s), cluster.str());
+	};
+	check_load(25, false, 8, 14);
+	check_load(4, false, 4, 14);
+	check_load(25, true, 8, 46);
+}
+
 // A pull under way is slow after 3.5 times the time due, once all its bytes could have come. Five nodes have shard 4,
 // so the limit is the puller's downlink, 25 bytes a second.
 TEST(recovery_pace_reports_a_slow_pull_under_way)
@@ -723,6 +756,109 @@ TEST(recovery_pace_times_a_refill_from_two_providers_at_once)
 	CHECK(late.only_slow_is("node 4, on shard 4, took its storage's shards in again in 43.0 s"), late.str());
 	CHECK(late.only_slow_is("to take 15.5 s"), late.str());
 	CHECK(late.only_slow_is("(refilled), and lacks some still"), late.str());
+}
+
+// A node pulls one object at a time, its own shard first. Node 4 comes back emptied, on shard 4, and only node 12 has
+// that shard. The first copy of it takes 10 s and is timed by itself. The refill begins then: shards 3 and 5, 200 bytes
+// at 20 a second. It is the same whether the layout assigns shard 4 to node 4 or not.
+TEST(recovery_pace_times_a_refill_after_the_first_copy)
+{
+	const std::set<int> stage{ 3, 4, 5 };
+	for (const std::set<int> &assigned : { stage, { 3, 5 } }) {
+		ByHand cluster;
+		cluster.sim->env.layout.assigned_shards_by_node[4] = assigned;
+		cluster.kill({ 13 });
+		for (int node : { 3, 5, 14, 21 })
+			cluster.is_assigned(node, { 3, 5 });
+		cluster.look();
+		cluster.start_again_emptied(4);
+		cluster.pass(10);
+		cluster.stores(4, { 4 });
+		CHECK(cluster.measured_once(RecoveryPart::pulled, 10, 10.5), cluster.str());
+		CHECK(cluster.measured(RecoveryPart::refilled).empty(), cluster.str());
+		cluster.pass(10);
+		cluster.stores(4, stage);
+		CHECK(cluster.measured(RecoveryPart::refilled).size() == 1 &&
+				is_near(cluster.measured(RecoveryPart::refilled)[0].took_s, 10) &&
+				is_near(cluster.measured(RecoveryPart::refilled)[0].due_s, 10.5),
+			cluster.str());
+	}
+}
+
+// Node 4 comes back emptied, on shard 4, as before. It has pulled the first copy for some seconds from node 12 when
+// node 13 is back on the shard with the weights. Nothing waits for node 4's copy any more. All of it belongs to the
+// refill from then on, with shards 3 and 5: 300 bytes at 20 a second. The pull is measured only if it was late already,
+// 12 s after it began. The other way round, node 13 is there first and is killed after 5 s. Then node 4's copy is the
+// first one: it is timed from then, and the refill begins after it.
+TEST(recovery_pace_counts_a_copy_as_the_first_only_while_it_is)
+{
+	const std::set<int> stage{ 3, 4, 5 };
+	for (const int first_for_s : { 4, 12 }) {
+		ByHand superseded;
+		superseded.kill({ 13 });
+		for (int node : { 3, 5, 14, 21 })
+			superseded.is_assigned(node, { 3, 5 });
+		superseded.start_again_emptied(4);
+		superseded.pass(first_for_s);
+		superseded.start_again(13);
+		superseded.stores(13, stage);
+		superseded.look();
+		superseded.pass(15);
+		superseded.stores(4, stage);
+		const std::vector<RecoveryPace::MeasuredPart> refilled = superseded.measured(RecoveryPart::refilled);
+		CHECK(!refilled.empty() && refilled.back().node == 4 && is_near(refilled.back().took_s, 15) &&
+				is_near(refilled.back().due_s, 15.5),
+			superseded.str());
+		if (first_for_s < 10)
+			CHECK(superseded.measured(RecoveryPart::pulled).empty(), superseded.str());
+		else
+			CHECK(superseded.measured_once(RecoveryPart::pulled, 12, 10.5), superseded.str());
+	}
+
+	ByHand left_alone;
+	for (int node : { 3, 5, 14, 21 })
+		left_alone.is_assigned(node, { 3, 5 });
+	left_alone.start_again_emptied(4);
+	left_alone.pass(5);
+	left_alone.kill({ 13 });
+	left_alone.look();
+	left_alone.pass(10);
+	left_alone.stores(4, { 4 });
+	CHECK(left_alone.measured_once(RecoveryPart::pulled, 10, 10.5), left_alone.str());
+	left_alone.pass(10);
+	left_alone.stores(4, stage);
+	const std::vector<RecoveryPace::MeasuredPart> refilled = left_alone.measured(RecoveryPart::refilled);
+	CHECK(!refilled.empty() && refilled.back().node == 4 && is_near(refilled.back().took_s, 10) &&
+			is_near(refilled.back().due_s, 10.5),
+		left_alone.str());
+}
+
+// Node 4 lacks shards 3 and 5 and pulls one after the other. Only node 3 has shard 3: 10 s. Two nodes have shard 5: 5
+// s. The time does not count in which nobody has the shard it is pulling.
+TEST(recovery_pace_times_a_refill_one_object_after_another)
+{
+	ByHand cluster;
+	cluster.kill({ 12, 13 });
+	cluster.pass(1);
+	cluster.is_assigned(3, { 3 });
+	cluster.is_assigned(5, { 5 });
+	cluster.is_assigned(14, { 5 });
+	cluster.is_assigned(21, {});
+	cluster.stores(4, { 4 });
+	cluster.pass(4);
+	cluster.stores(3, {});
+	cluster.look();
+	cluster.pass(20);
+	cluster.stores(3, { 3 });
+	cluster.look();
+	cluster.pass(6);
+	cluster.stores(4, { 3, 4 });
+	cluster.pass(5);
+	cluster.stores(4, { 3, 4, 5 });
+	const std::vector<RecoveryPace::MeasuredPart> refilled = cluster.measured(RecoveryPart::refilled);
+	CHECK(refilled.size() == 1 && refilled[0].node == 4 && is_near(refilled[0].took_s, 15) &&
+			is_near(refilled[0].due_s, 15.5),
+		cluster.str());
 }
 
 // Shard 4's only node starts again when the others are at step 10. It is due to make steps 0 to 10 in a second each,

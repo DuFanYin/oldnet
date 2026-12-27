@@ -131,6 +131,29 @@ TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 			conditions.step_s));
 }
 
+// At the end of a range, what is missing is asked for again until it has come. Pieces lost in a burst are one loss, and
+// late pieces are as many as they are: a range has 586 pieces, and some 58 of them are late if a tenth is. So bursts of
+// loss make the wait shorter only for what is lost, and never shorter than what is late takes by itself.
+TEST(build_counts_late_pieces_one_by_one_and_lost_ones_by_bursts)
+{
+	const auto wait_s = [](double loss, double burst_ms, double late_rate) {
+		SimulateOptions options = small_layout(16);
+		options.network.loss = loss;
+		options.network.burst_ms = burst_ms;
+		options.network.late_rate = late_rate;
+		return rates_of(options, layout_of(options), run_settings(options)).range_retry_s;
+	};
+	const double lost = wait_s(0.05, 0, 0), lost_in_bursts = wait_s(0.05, 62, 0), late = wait_s(0, 0, 0.1);
+	const double both = wait_s(0.05, 0, 0.1), both_in_bursts = wait_s(0.05, 62, 0.1);
+	const std::string text =
+		std::format("lost {:.3f} s, in bursts {:.3f}, late {:.3f}, both {:.3f}, in bursts {:.3f}", lost,
+			lost_in_bursts, late, both, both_in_bursts);
+	CHECK(wait_s(0, 62, 0) == 0, text);
+	CHECK(lost_in_bursts > 0 && lost_in_bursts < lost / 4, text);
+	CHECK(late == wait_s(0, 62, 0.1), text);
+	CHECK(both_in_bursts > late && both_in_bursts < both, text);
+}
+
 // For the target layout, the plan made from the model's data and the simulator's profile agree on each stage's
 // all-reduces: on how many there are, on their bytes, and on the handoff.
 TEST(build_plans_the_same_allreduces_as_the_profile)

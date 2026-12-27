@@ -286,31 +286,39 @@ Recovery recovery_of(const SimulateOptions &options, const Layout &layout, const
 
 // ---- the rates of a recovery
 
-// How much longer a wait for this many pieces takes on average because some are lost: the rounds of asking again until
-// the last has come. The first loss costs a round, unless a parity repairs it (one piece in each group). More pieces
-// need more rounds.
-static double retry_s(const RunFacts &facts, double pieces, bool has_parity)
+// The time of asking again until the last missing piece has come, on average. first_round: how likely it is that any
+// has to be asked for again. missing_count: how many are missing before that. More of them need more rounds, and a
+// round is lost with its ask or its answer.
+static double asking_again_s(const RunFacts &facts, double first_round, double missing_count)
 {
-	const double lost = facts.lost_share();               // a piece is lost
-	const double ask_lost = 1 - (1 - lost) * (1 - lost);  // an ask or its answer is lost
+	const double lost = facts.lost_share();
 	if (lost <= 0)
 		return 0;
-	const double none_lost = std::pow(1 - lost, pieces);
-	const double one_lost = pieces * lost * std::pow(1 - lost, pieces - 1);
-	const double first_round = 1 - none_lost - (has_parity ? one_lost : 0);
-	const double more_rounds = std::max(0.0, std::log(std::max(1.0, pieces * lost)) / -std::log(ask_lost));
+	const double ask_lost = 1 - (1 - lost) * (1 - lost);
+	const double more_rounds = std::max(0.0, std::log(std::max(1.0, missing_count)) / -std::log(ask_lost));
 	return (first_round / (1 - ask_lost) + more_rounds) * facts.settings.retry_interval_ms / 1e3;
 }
 
-// At the end of a range, the time of asking again until its last piece has come. Pieces lost in one burst count as one
-// loss.
+// How much longer a wait for this many pieces takes on average because some are lost. The first loss costs a round of
+// asking again, unless a parity repairs it (one piece in each group).
+static double retry_s(const RunFacts &facts, double pieces, bool has_parity)
+{
+	const double lost = facts.lost_share();  // a piece is lost
+	const double none_lost = std::pow(1 - lost, pieces);
+	const double one_lost = pieces * lost * std::pow(1 - lost, pieces - 1);
+	return asking_again_s(facts, 1 - none_lost - (has_parity ? one_lost : 0), pieces * lost);
+}
+
+// At the end of a range, the time of asking again until its last piece has come. Weights are sent without parity. The
+// pieces lost in one burst count as one loss. Each piece is late by itself, in a burst or not.
 static double range_retry_s(const RunFacts &facts, double range_bytes)
 {
-	const double burst_ms = facts.options.network.burst_ms;
-	const double lost_together =
-		burst_ms > 0 ? std::max((double)piece_bytes, facts.network.up_mbit * 1e3 / 8 * burst_ms) : piece_bytes;
-	constexpr bool has_parity = false;  // weights are sent without parity
-	return retry_s(facts, range_bytes / lost_together, has_parity);
+	const NetworkConfig &network = facts.options.network;
+	const double pieces = range_bytes / piece_bytes;
+	const double burst_bytes = facts.network.up_mbit * 1e3 / 8 * network.burst_ms;
+	const double bursts = range_bytes / std::max((double)piece_bytes, burst_bytes);
+	const double none_missing = std::pow(1 - network.loss, bursts) * std::pow(1 - network.late_rate, pieces);
+	return asking_again_s(facts, 1 - none_missing, bursts * network.loss + pieces * network.late_rate);
 }
 
 // By kind of device.
