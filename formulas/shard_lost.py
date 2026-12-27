@@ -7,6 +7,11 @@ the step under way when they went, past the shard's stage already: its token wai
           alone, HEAD_S after ready; the next step then comes to the stage g g / G of a token later, the replay
           begun at ready: replay - g t / G more
 not there yet: ready + replay, and on from that stage
+
+a stage's nodes all lost, their logs with them: the stage makes its steps anew, each t / G, the other stages none
+
+one of a shard's nodes lost, another there: a value asked of it is asked of another once it is quiet (4 A), and has come
+          an answer's time (A) later, at the most
 """
 
 from . import facts, link, replay, token_time
@@ -33,11 +38,18 @@ def later_s(stage, at, ready, prompt, decoded, t=token_time.MEASURED_DEFAULT_S):
     return max(0.0, ready + r - (there - at)), 0.0
 
 
+def anew_s(steps, t=token_time.MEASURED_DEFAULT_S):
+    """a stage's steps made anew, no log of them left"""
+    return steps * t / facts.layout()[0]
+
+
 def main():
     G = facts.layout()[0]
     t = token_time.MEASURED_DEFAULT_S
     facts.head(f"{G} stages; a token {t} s (measured); a prompt of 18 tokens; averaged over the stage and the moment")
     facts.say("found_s", f"{found_s():.1f}")
+    facts.say("mate_lost_s", f"{5 * link.A_s():.2f}", "another there on its shard: the step waits so long at the most")
+    facts.say("stage_anew_2048_min", f"{anew_s(2048) / 60:.0f}", "a stage with no log left: its steps made anew")
     for name, kw in (("stored", {}), ("pulled_4", dict(m=4)), ("pulled_2", dict(m=2)), ("pulled_1", dict(m=1))):
         ready = ready_s(**kw)
         facts.say(f"{name}_ready_s", f"{ready:.0f}")

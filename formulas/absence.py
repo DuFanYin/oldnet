@@ -5,13 +5,27 @@ long, and it is gone, and its shard filled if no other is on it. A node asked an
 ask unanswered for F: absent; for 4 A: quiet, no value asked of it. Asks unanswered are
 asked again, each twice as long after the one before.
 
+No other speaks for a requester, and whether it is there decides nothing: a node only stops giving to one it takes as
+absent, and forgets it. It comes to that in two ways. Asked (for the request itself, or a token), as any other: absent
+once its first ask is unanswered for F. Not asked, which is how it stands but for that: it says a word a poll period T
+to the nodes it speaks with; once the last stamp of the node's it echoed is F old, the node waits F more for one that
+echoes a stamp given since.
+
   q              an ask and its answer, one of them lost: 1 - (1 - p)^2
   asked again    at (2^i - 1) A from the first
   n(F)           the asks whose answer is back within F: floor(log2(F / A)) + 1
-  alive, absent  q^n(F) a round; alive, quiet: q^3
+  alive, absent  a requester asked: q^n(F) a round, at the most: a word of its own that comes meanwhile answers too. A
+                 node is taken as gone by the latest word of it, its own or another's: no ask of it decides that
+  alive, forgotten
+                 a requester not asked: m = F / T of its words in F. An echo is new when a word came, the node's answer
+                 to it came back, and a later word came: none is in n words, f(n), or in n words after one that came,
+                 g(n). Both spans fail: g(m - 1) f(m), from a word that came on (each span's words and answers its own).
+                 At the most: a word not answered is said again, soon at first, and later each time; fewer are forgotten
+                   f(n) = q^n + (1 - q)(q^n - p^n) / (q - p)
+                   g(n) = (1 - p) p^n + p f(n)
+  alive, quiet   q^3
   replace        a node replaced: a trip, a tick and its shard read
-  least asks     3 + ceil(ln(replace / 4 A) / ln(1 / q)): a node wrongly absent costs no more than one wrongly quiet
-  the range      at the least 2^(least asks - 1) A; and told(N) + max(told(N) / 2, T + 4 A) (link.told_s): the oldest
+  the range      at the least told(N) + max(told(N) / 2, T + 4 A) (link.told_s): the oldest
                  word of a node that is there, and a half again, or as long as a node may hear nothing before it judges
                  anew (cut off for less, it has every word so much older); at the most what a replacement takes
   of F chosen    a node cut off, or stopped, for F - told(N) is taken as gone by none: the oldest word of it, and as
@@ -34,13 +48,29 @@ def asks_within(F):
     return math.floor(math.log2(F / A) + 1e-9) + 1 if F >= A else 0
 
 
+def none_echoed(p, n):
+    """f(n): of n words, a period apart, none echoes an answer to one before it among them"""
+    q = 1 - (1 - p) ** 2
+    return q**n + (1 - q) * (q**n - p**n) / (q - p)
+
+
+def none_echoed_after(p, n):
+    """g(n): of n words after one that came, none echoes an answer to that one or to one before it among them"""
+    return (1 - p) * p**n + p * none_echoed(p, n)
+
+
+def words_within(F):
+    """the words a requester says within F to a node it speaks with, one a poll period"""
+    return math.floor(F / (link.settings()["poll_ms"] / 1e3) + 1e-9)
+
+
+def forgotten_odds(p, m):
+    """a requester there, and speaking m words a timeout, forgotten: the odds from one of its words that came on"""
+    return none_echoed_after(p, m - 1) * none_echoed(p, m)
+
+
 def replace_s():
     return link.trip_s() + link.tick_s() + link.load_s()
-
-
-def asks_least():
-    A = link.A_s()
-    return 3 + math.ceil(math.log(replace_s() / (4 * A)) / math.log(1 / q()) - 1e-9)
 
 
 def of_timeout(F, N):
@@ -49,6 +79,8 @@ def of_timeout(F, N):
     return {
         "asks": asks_within(F),
         "absent_odds": q() ** asks_within(F),
+        "words": words_within(F),
+        "forgotten_odds": forgotten_odds(link.settings()["loss"], words_within(F)),
         "outage_s": F - link.told_s(N),
         "outage_seen_s": F + link.meet_s(),
         "quiet_s": 4 * A,
@@ -81,21 +113,18 @@ def main():
     facts.say("asked_again_ms", ",".join(f"{(2**i - 1) * A * 1e3:.0f}" for i in range(6)))
     o = of_timeout(F, S)
     facts.say("asks_within_F", o["asks"])
-    facts.say("absent_odds", f"{o['absent_odds']:.1e}", "alive, taken as absent, a round")
+    facts.say("absent_odds", f"{o['absent_odds']:.1e}", "a requester alive, asked, taken as absent, a round")
+    facts.say("words_within_F", o["words"], "a requester's, of its own, to a node it speaks with")
+    facts.say("forgotten_odds", f"{o['forgotten_odds']:.1e}", "a requester alive, not asked, forgotten, from a word on")
     facts.say("quiet_odds", f"{q() ** 3:.0e}", "alive, taken as quiet")
     facts.say("replace_s", f"{replace_s():.1f}")
-    facts.say("asks_least", asks_least())
-    facts.say("timeout_least_asks_ms", f"{2 ** (asks_least() - 1) * A * 1e3:.0f}", "the least the asks allow")
-    plan = facts.plan()
-    assert (
-        plan.numbers["asks_least"] == asks_least() and f"{plan.numbers['absent_odds']:.1e}" == f"{o['absent_odds']:.1e}"
-    )
-    assert plan.numbers["outage_s"] == round(o["outage_s"], 2)
+    assert facts.plan().numbers["outage_s"] == round(o["outage_s"], 2), "the outage: the plan says otherwise"
     N = S * 5
     least, most = timeout_range(N)
     assert least == round(1e3 * least_told_s(N))
     facts.say("silence_s", f"{silence_s():.2f}", "nothing heard for so long: a node judges anew once it hears")
     facts.say(f"timeout_least_{N}_ms", f"{least:.0f}", "the least: the oldest word of one there, and a silence")
+    facts.say("timeout_nodes_most", link.nodes_most(least_told_s, F), "with which F as chosen is at least the least")
     facts.say("timeout_most_ms", f"{most:.0f}", "the most: what a replacement takes")
     facts.say("outage_s", f"{o['outage_s']:.2f}", f"cut off or stopped this long, taken as gone by none of {S}")
     facts.say(f"outage_{N}_s", f"{of_timeout(F, N)['outage_s']:.2f}", f"... of {N}")

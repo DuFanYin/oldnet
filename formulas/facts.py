@@ -3,7 +3,8 @@
   the layout's profile     simulator/profiles/qwen4-20x16.txt: by stage what a step reads and waits at, what a stage
                            hands on, a shard's load, what a step's ops take, the protocol's work
                            an input (what simulate --profile takes)
-  the model's data         simulator/profiles/qwen4-20x16-data.txt: what a node of the layout holds (the planning's)
+  the model's data         simulator/profiles/qwen4-20x16-data.txt: what a node of the layout holds (the planning's);
+                           qwen4-40x4-data.txt: ... of the other layout weighed, for its memory alone
   the device, the network  model-info --device duo256m (device/spec.h, device/network.h)
   the plan                 plan (planning/main.cpp): the settings, the datagram's sizes, a node's memory item by item,
                            the steps that fit, the numbers chosen against their conditions; of any number of nodes
@@ -22,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BUILD = Path(os.environ.get("OLDNET_BUILD", ROOT / "build"))
 PROFILE = ROOT / "simulator/profiles/qwen4-20x16.txt"
 DATA = ROOT / "simulator/profiles/qwen4-20x16-data.txt"
+OTHER_DATA = ROOT / "simulator/profiles/qwen4-40x4-data.txt"  # (model-info --model-data, as the layout's)
 DEVICE = "duo256m"
 
 
@@ -38,10 +40,10 @@ STORE = 8  # shards a node stores: the research's choice
 
 
 @functools.cache
-def layout():
-    """The profile's layout as the model's data has it: (G, P, S)."""
+def layout(data=DATA):
+    """The profile's layout as the model's data has it, or the one of the data given: (G, P, S)."""
     d = {}
-    for line in DATA.read_text().splitlines():
+    for line in data.read_text().splitlines():
         words = line.split()
         if len(words) == 2 and words[0] in ("P", "S"):
             d[words[0]] = int(words[1])
@@ -108,11 +110,13 @@ def core_ms(instructions):
 class Plan:
     """What plan prints, parsed: settings, format, conditions (dicts of numbers); stages (a stage's items, MiB, each by
     the name the header gives its column: weights, kv_cache, ... running, loading, peak; the parts in brackets aside);
-    numbers (what follows of the numbers chosen, by name: planning::Numbers::figures)."""
+    tables_gib (by stage, the tables a storage holds of it); numbers (what follows of the numbers chosen, by name:
+    planning::Numbers::figures)."""
 
     def __init__(self, text):
         self.text = text
         self.stages = []
+        self.tables_gib = []
         self.numbers = {}
         names = None
         for line in text.splitlines():
@@ -123,6 +127,7 @@ class Plan:
                 read = {k: float(v) for k, v in zip(words[1::2], words[2::2], strict=True)}
                 setattr(self, "numbers" if words[0] == "figures:" else words[0][:-1], read)
             elif words[0] == "stage":
+                self.tables_gib.append(float(words[-1]))
                 v = [w for w in words if not (w.startswith("(") or w.endswith(")"))]
                 s = dict(zip(names, v[1:], strict=False))
                 self.stages.append({k: float(x) for k, x in s.items() if k not in ("stage", "layers")})
@@ -132,11 +137,12 @@ class Plan:
 
 
 @functools.cache
-def plan(k=1, spares=0, store=STORE, sets=(), core=None, mem_mb=None):
-    """The plan of the profile's layout, k nodes a shard and `spares` besides, each storing `store` shards; the
-    settings' defaults but `sets` (NAME=VALUE); the device's core, a message charged the protocol's work as the profile
-    counts it (protocol_core), or `core` (in, out, ps, instructions); its memory, or mem_mb."""
-    args = [DATA, "--replication", k, "--spares", spares, "--store", store]
+def plan(k=1, spares=0, store=STORE, sets=(), core=None, mem_mb=None, data=DATA):
+    """The plan of the profile's layout (or of the one whose data is given), k nodes a shard and `spares` besides, each
+    storing `store` shards; the settings' defaults but `sets` (NAME=VALUE); the device's core, a message charged the
+    protocol's work as the profile counts it (protocol_core), or `core` (in, out, ps, instructions); its memory, or
+    mem_mb."""
+    args = [data, "--replication", k, "--spares", spares, "--store", store]
     for s in sets:
         args += ["--set", s]
     args += ["--core", ",".join(map(str, core or protocol_core()))]

@@ -6,8 +6,13 @@ can be, a node storing its home's whole block; so every shard stored is every bl
 and the most that may be killed for them, are survival-odds' (exact). Here, by the same counting (a polynomial of the
 groups' ways to lose nodes): every group of nodes keeping j or more, for the blocks (the worst block's nodes left, which
 sets the weights' pull: recovery) and for the shards (each still has a node of its own: none has to move).
+
+Beside it, by the same counting, what other ways to keep a group going leave of the same nodes: each shard's nodes a
+majority of themselves; five nodes that decide for all; no node moving to another shard; and a stage's logs, on all its
+nodes or on one node a shard.
 """
 
+from fractions import Fraction
 from math import comb
 
 from . import facts
@@ -34,7 +39,7 @@ def block_sizes(N, S, c):
 
 def keeps_at_least(sizes, X, j):
     """The odds that, X of the sum(sizes) nodes killed at random, every group keeps j nodes or more: the ways to kill a
-    of a group's s nodes leaving j (a < s - j + 1), multiplied over the groups, at z^X, over C(N, X)."""
+    of a group's s nodes leaving j (a < s - j + 1), multiplied over the groups, at z^X, over C(N, X) (exact)."""
     poly = [1]
     for s in sorted(sizes):
         ways = [comb(s, a) for a in range(max(s - j, -1) + 1)]
@@ -43,15 +48,56 @@ def keeps_at_least(sizes, X, j):
             for b, u in enumerate(ways[: X + 1 - a]):
                 new[a + b] += v * u
         poly = new
-    return poly[X] / comb(sum(sizes), X) if len(poly) > X else 0.0
+    return Fraction(poly[X], comb(sum(sizes), X)) if len(poly) > X else Fraction(0)
 
 
 def worst_block(N, c, X, most=5):
     """Of the kill sets the request survives, the share whose worst block is left with 1, 2, ... most - 1, most or
     more."""
     sizes = block_sizes(N, S, c)
-    at = [keeps_at_least(sizes, X, j) for j in range(1, most + 1)] + [0.0]
-    return [(at[j] - at[j + 1]) / at[0] for j in range(most)]
+    at = [keeps_at_least(sizes, X, j) for j in range(1, most + 1)] + [0]
+    return [float((at[j] - at[j + 1]) / at[0]) for j in range(most)]
+
+
+def all_gone(N, X, n):
+    """The odds that n nodes given are all among the X of N killed."""
+    return Fraction(comb(N - n, X - n), comb(N, X))
+
+
+def most_of(N, X, n):
+    """The odds that more than half of n nodes given are left."""
+    return Fraction(sum(comb(n, a) * comb(N - n, X - a) for a in range((n + 1) // 2)), comb(N, X))
+
+
+def most_killed(odds_of, N, want):
+    """The most of N nodes killed with which odds_of(X), which falls as X grows, is at least `want`."""
+    lo, hi = 0, N
+    while lo < hi:
+        X = (lo + hi + 1) // 2
+        lo, hi = (X, hi) if odds_of(X) >= want else (lo, X - 1)
+    return lo
+
+
+def compared():
+    """1600 nodes: what other ways leave"""
+    N, k = N_LARGE, N_LARGE // S
+    majorities = lambda X: keeps_at_least(home_counts(N, S), X, k // 2 + 1)  # noqa: E731
+    five = lambda X: most_of(N, X, 5)  # noqa: E731
+    blocks = block_sizes(N, S, facts.STORE)
+    half, three = N // 2, N * 3 // 4
+    facts.say("fails_1600_kill_800", f"{float(1 - keeps_at_least(blocks, half, 1)):.1e}", "half killed: not finished")
+    for name, odds, what in (
+        ("shard_majorities", majorities, "each shard's nodes a majority of themselves"),
+        ("five_decide", five, "a majority of five given nodes left"),
+    ):
+        most = most_killed(odds, N, Fraction(99, 100))
+        facts.say(f"{name}_most_99", f"{most / N * 100:.1f}%", f"{what}: the most killed for 99%")
+        facts.say(f"{name}_kill_half", f"{float(odds(half)):.2f}", "... half killed")
+    kept = float(keeps_at_least(home_counts(N, S), half, 1))
+    facts.say("none_emptied_1600_kill_800", f"{kept:.0e}", "half killed: every shard keeps a node, none has to move")
+    for name, n in (("all", N // G), ("one_a_shard", P)):
+        gone = float(1 - (1 - all_gone(N, three, n)) ** G)
+        facts.say(f"a_stages_logs_gone_{name}", f"{gone:.0e}" if gone < 1e-3 else f"{gone * 100:.0f}%", f"on {n} nodes")
 
 
 def main():
@@ -65,7 +111,7 @@ def main():
         m = facts.most(N, C, 0.99)
         facts.say(f"most_killed_99_{N}", m, f"the most of {N} killed for 99% to finish (survival-odds)")
         facts.say(f"most_killed_99_{N}_share", f"{m / N * 100:.1f}%")
-    kept = keeps_at_least(home_counts(N_LARGE, S), X, 1)
+    kept = float(keeps_at_least(home_counts(N_LARGE, S), X, 1))
     # a node storing its own shard alone: every block one shard, so survival-odds of C = 1 counts the same
     assert f"{kept:.6e}" == f"{facts.odds(N_LARGE, 1, X):.6e}", "survival-odds says otherwise"
     facts.say(
@@ -80,6 +126,7 @@ def main():
             f"{w[j - 1] * 100:.0f}%",
             f"of those that finish, the worst block left with {j}",
         )
+    compared()
 
 
 if __name__ == "__main__":

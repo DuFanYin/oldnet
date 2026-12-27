@@ -1,9 +1,27 @@
-"""The numbers a person chooses (protocol/base/settings.h, chosen) and the ranges the conditions leave each, as the plan
-reckons them (planning/numbers.h): the failure timeout F, the poll period T. Of the target layout's 320
+"""The numbers a person chooses (protocol/base/settings.h, chosen), the ranges the conditions leave each, as the plan
+reckons them (planning/numbers.h), and what must hold between the times whatever is chosen. Of the target layout's 320
 nodes, and of 1600: the oldest word of a node that is there bounds F from below, older with more nodes.
+
+  F   the failure timeout: from the oldest word of a node that is there and a half again, or a silence more, to what a
+      node's replacement takes
+  T   the poll period: from an answer's time to a quarter of F
+  M   how many nodes must say they wrote a request: as many as are not all among seven tenths of the nodes, destroyed
+      before the others have heard; at the most what a requester says in a trip or two
+
+What must hold:
+  F at least one and a half times told(N)       or a node there is taken as gone when a few datagrams are lost
+  F at least told(N) and a silence              or one cut off for less takes others as gone once it is back
+  an ask again no sooner than a round trip      each end handing its link a little ahead: or every ask is said twice
+  two answers compared a datagram apart         or a node that gives as fast as it can is left
+  a step's values leave within the step         or what no step waits for never does
+  what was asked is void no sooner than its giver lets go of it, two trips and what both links were handed later
+  a value made for others kept as long as an asker takes to come round its makers, F: this many nodes a shard
 """
 
-from . import facts
+from . import facts, link, token_time
+
+NODES_SAID = 33  # M (settings.h, chosen::nodes_said: the plan does not print it)
+TOKEN = 4  # bytes
 
 
 def main():
@@ -16,6 +34,24 @@ def main():
     m = facts.plan(k=5).numbers
     facts.say(f"F_range_{S * 5}_ms", f"{m['F_least_ms']:.0f}-{m['F_most_ms']:.0f}")
     facts.say("T_range_ms", f"{n['T_least_ms']:.0f}-{n['T_most_ms']:.0f}")
+    facts.say("M_all_destroyed", f"{0.7**NODES_SAID:.0e}", f"all {NODES_SAID} that wrote it among seven tenths")
+    request = p.settings["n_ctx"] * TOKEN
+    facts.say("M_requests_kib", f"{NODES_SAID * request / 1024:.0f}", "the longest request, said to so many nodes")
+
+    F, A = n["F_ms"] / 1e3, link.A_s()
+    for N in (S, S * 5):
+        told = link.told_s(N)
+        facts.say(f"told_and_half_{N}_s", f"{1.5 * told:.2f}", "at most F")
+        assert 1.5 * told <= F and round(m["F_least_ms"]) <= F * 1e3, f"F does not hold of {N} nodes"
+    there_and_back = 2 * link.trip_s() + 2 * link.handed_ahead_s()
+    facts.say("round_trip_ms", f"{there_and_back * 1e3:.0f}", f"at most an ask again, {A * 1e3:.0f}")
+    assert there_and_back <= A
+    facts.say("datagram_ms", f"{link.datagram_s() * 1e3:.2f}", "a datagram on the link up: two answers compared apart")
+    w = token_time.target()
+    chunk = int(p.settings["chunk_len"])
+    for key, tokens in (("token", 1), ("chunk", chunk)):
+        facts.say(f"step_{key}_link_up_s", f"{token_time.link_up_ms(w, tokens) / 1e3:.2f}", "a step's values, a node")
+    facts.say("makers_round_most", f"{F // A:.0f}", "nodes a shard, an ask each, within F")
 
 
 if __name__ == "__main__":

@@ -7,7 +7,10 @@ a cell replayed    t_r: the stage's step on the node alone (stage_ms + stage_ops
                    the shard is there, the asks of the others of its stage, each T again, for what it has yet to make
 the request still  t = R + n t_r: no other node of the shard has its KV cache there
 going on           t = (R + n t_r) / (1 - t_r / t_token): another node of the shard computes on
-the log filled     the values a cell takes (log.taken) of m others of the stage, in bulk: 8 b_w / min(D, m U)
+the log filled     the values a cell takes (log.taken) of m others of the stage, in bulk: 8 b_w / min(D, m U), b_w their
+                   bytes as they are sent (link.sent_bytes)
+a request put off  one written before it comes to be known: its steps made so far are replayed once it is its turn
+                   again: t_r / t_token of what they took
 """
 
 from . import facts, link, log, token_time
@@ -54,7 +57,7 @@ def going_on_s(n, t_token=token_time.MEASURED_DEFAULT_S):
 def filled_s(stage, cells, givers):
     """that many cells filled of so many others of the stage: their links up, or the taker's down, the bound"""
     dev = facts.device()
-    bits = 8 * sum(link.wire_bytes(b) for b in log.taken(stage))
+    bits = 8 * sum(link.sent_bytes(b) for b in log.taken(stage))
     return cells * bits / (min(dev["link_down_mbit"], givers * dev["link_up_mbit"]) * 1e6)
 
 
@@ -65,10 +68,12 @@ def main():
     for name, g in (("stage1", 1), ("stage2", 2), ("last", G - 1)):
         facts.say(f"replay_{name}_ms", f"{step_s(g) * 1e3:.0f}")
     facts.say("replay_mean_ms", f"{mean_step_s() * 1e3:.0f}")
+    facts.say("put_off_share", f"{mean_step_s() / t * 100:.1f}%", "a request put off: of the time its steps took")
     facts.say("replay_prompt_18_last_s", f"{cells_s(G - 1, 18, 0):.2f}")
     for n in (10, 100, 1000, 2048):
         facts.say(f"still_{n}_s", f"{link.load_s() + n * mean_step_s():.0f}", "the request still, a middling stage")
         facts.say(f"going_{n}_s", f"{going_on_s(n):.0f}", "... going on")
+    facts.say("replay_2048_mean_min", f"{2048 * mean_step_s() / 60:.1f}")
     facts.say("replay_2048_last_min", f"{2048 * step_s(G - 1) / 60:.1f}")
     for m in (1, P - 1):
         facts.say(f"fill_cell_m{m}_ms", f"{filled_s(1, 1, m) * 1e3:.0f}", f"of {m} of the stage")

@@ -7,9 +7,29 @@ of a step comes in pieces, the graphs, the network, what a node makes and reads 
 link up, its tables that grow with the nodes, the ranges it pulls into its storage, the scratch, the rest of the
 process, the page tables. Here, the plan's numbers of the profile's layout: a node of the
 heaviest stage.
+
+Of these the tables and the sockets' buffers grow with the nodes, so the memory bounds how many there may be: the most
+with which the plan still fits. The other layout weighed (facts.OTHER_DATA), of fewer and heavier shards, is here for
+its heaviest node alone, of as many nodes.
 """
 
-from . import facts
+from . import facts, link
+
+
+def most_nodes(over=100):
+    """the most nodes a shard (at most `over`) with which the heaviest node fits its memory"""
+    memory = facts.device()["memory"]
+    lo, hi = 1, over
+    while lo < hi:
+        k = (lo + hi + 1) // 2
+        lo, hi = (k, hi) if facts.plan(k=k).heaviest()["peak"] <= memory else (lo, k - 1)
+    return lo * facts.layout()[2]
+
+
+def other_heaviest(N):
+    """the heaviest node of the other layout, of as many nodes"""
+    S = facts.layout(facts.OTHER_DATA)[2]
+    return facts.plan(k=N // S, data=facts.OTHER_DATA).heaviest()
 
 
 def main():
@@ -21,7 +41,23 @@ def main():
         facts.say(f"peak_{N}_mib", f"{h['peak']:.2f}", "the heaviest node")
         facts.say(f"tables_{N}_mib", f"{h['nodes']:.2f}", "the tables that grow with the nodes")
         facts.say(f"network_{N}_mib", f"{h['network']:.2f}", "the network: the sockets' buffers")
-    h = facts.plan().heaviest()
+    few, many = (facts.plan(k=k).heaviest() for k in (1, 5))
+    for key, items in (("tables", ("nodes",)), ("whole", ("peak",))):
+        more = sum(many[i] - few[i] for i in items) * 1024 / (S * 4)
+        facts.say(f"a_node_more_{key}_kib", f"{more:.1f}", "for each node more of the group")
+    N = most_nodes()
+    facts.say("nodes_most", N, "with which the heaviest node still fits")
+    facts.say("nodes_most_meetings", f"{link.meetings_link_share(N) * 100:.1f}%", "of a link up, so many nodes")
+    h = few
+    most, (g, p, _) = S * 5, facts.layout(facts.OTHER_DATA)
+    memory = facts.device()["memory"]
+    facts.say(f"left_{most}_mib", f"{memory - many['peak']:.2f}", "of the node's memory")
+    heavier = other_heaviest(most)
+    other = heavier["peak"]
+    facts.say(f"other_peak_{most}_mib", f"{other:.2f}", f"the heaviest node of {g} x {p}")
+    facts.say("shard_mib", f"{h['weights']:.0f}", "its shard's weights")
+    facts.say("other_shard_mib", f"{heavier['weights']:.0f}", "... of the other layout's")
+    facts.say(f"other_left_{most}_mib", f"{memory - other:.2f}", "... of its memory")
     facts.say("values_mib", f"{h['kept'] + h['flight']:.2f}", "the requests' values, whole and in pieces")
     facts.say("pulled_mib", f"{h['pulled']:.2f}", "the ranges pulled into the storage, on their way and to be written")
     facts.say(

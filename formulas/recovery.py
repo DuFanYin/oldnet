@@ -12,6 +12,9 @@
       for; not there yet, that shard's replay and the stages from there on (shard_lost.later_s)
 
 The kill sets and who goes where are drawn (draw); a block's nodes left are exact (survival.py).
+
+These are the times to expect. The most a recovery is let take is reckoned apart (bound): found, F and what is said
+twice told to all; the weights, each shard of those pulled one after another of one node, written and read.
 """
 
 import random
@@ -83,6 +86,13 @@ def draw(w, f, rng):
     return out
 
 
+def bound(N, pulls):
+    """at the most, seconds: found and filled of N nodes; the weights in, so many shards pulled"""
+    written = facts.profile()["shard_mb"] / facts.device()["storage_mbs"]
+    found = link.settings()["failure_timeout_ms"] / 1e3 + 2 * link.told_s(N)
+    return found, pulls * link.pull_s(1) + written + link.load_s()
+
+
 def q_(v, p):
     v = sorted(v)
     return v[min(len(v) - 1, int(p * len(v)))]
@@ -131,6 +141,9 @@ def main():
         j = facts.STORE - m
         facts.say(f"pull_left_{m}_s", f"{link.pull_s(m, j):.0f}", f"a block left with {m} storers, {j} pulling")
     facts.say("read_s", f"{w.R:.2f}")
+    for N in (S, S * 5):
+        facts.say(f"filled_bound_{N}_s", f"{bound(N, 1)[0]:.1f}", "found and filled at the most")
+    facts.say("weights_bound_one_s", f"{bound(S, 1)[1]:.0f}", "a shard pulled, written and read at the most")
     facts.head("320 shards: k nodes a shard, a share f destroyed; medians and nine in ten of the feasible")
     for k, f in [(k, f) for k, fs in CELLS.items() for f in fs]:
         w = World(k)

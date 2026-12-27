@@ -9,26 +9,33 @@ waits for the last of them. The most loaded giver, stage by stage, more than wit
   to the next stage   h H + s l - (H + 16 l) of the node that gives h times what the stage hands on (H on the link up)
                       and s slices of its partial sum, then the next stage's round of the sum's slices, (L' - 15) l
   the head            (c - 19) I: the head's input, I on the link up, given c times where 19 with nobody gone
-Every wait is taken as on the token's way, so the sum is a bound.
+Every wait is taken as on the token's way, so the sum is a bound. With few shards short of a node a token takes less of
+it: a step waits at each stage with such a shard, and the stages with none go on as they were (share).
 """
 
-import math
 import random
 import statistics as st
 
-from . import facts, link, log, recovery, token_time
+from . import facts, log, recovery, token_time
 
 DRAWS = 60
+
+
+def share(on, k):
+    """What a token takes more, of the bound (more_s), by the share f of the stages with a shard short of a node; on:
+    how many nodes each shard has. The line is fitted to three measured: 0.3 of the bound with 8 of 320 shards short
+    (f about 0.33), 0.4 with 8 of 40 (0.36), 0.95 with 30 of 320 (0.79)"""
+    G, P, _ = facts.layout()
+    f = sum(any(m < k for m in on[g * P : (g + 1) * P]) for g in range(G)) / G
+    return min(0.95, max(0.0, 1.35 * f - 0.12))
 
 
 def more_s(on):
     """on: how many nodes compute each shard"""
     G, P, S = facts.layout()
-    p = facts.profile()
-    up = link.up_bps() / 8
-    wire = lambda b: b + math.ceil(b / link.fmt()["piece_bytes"]) * token_time.PIECE_HEAD  # noqa: E731
-    slice_, H = wire(p["partial_bytes"] / P) / up, wire(p["handed_bytes"] + token_time.VALUE_HEAD) / up
-    head = wire(p["head_in_bytes"] + token_time.VALUE_HEAD) / up
+    w = token_time.target()
+    link_s = lambda b: w.l(w.wire(b)) / 1e3  # noqa: E731  a value on a link up
+    slice_, H, head = link_s(w.part / P), link_s(w.hand), link_s(w.headin)
     # times[q][a][i]: how many of shard a's nodes have shard q's i-th for their counterpart
     times = lambda q, a: [sum(1 for x in range(on[a]) if x % on[q] == i) for i in range(on[q])]  # noqa: E731
     own = between = 0.0
@@ -36,7 +43,7 @@ def more_s(on):
     for g in range(G):
         qs = range(g * P, (g + 1) * P)
         rounds.append(max(max(map(sum, zip(*(times(q, a) for a in qs if a != q), strict=True))) for q in qs))
-        own += 2 * (rounds[g] - (P - 1)) * slice_ * sum(b > link.fmt()["piece_bytes"] for b in log.allreduces(g))
+        own += 2 * (rounds[g] - (P - 1)) * slice_ * sum(b > w.piece for b in log.allreduces(g))
     for g in range(G - 1):
         qs = range(g * P, (g + 1) * P)
         most = 0.0
@@ -50,6 +57,19 @@ def more_s(on):
     return own, between, (c - (G - 1)) * head
 
 
+def said(name, got, k):
+    """got: the shards' nodes, a draw each"""
+    more = [more_s(on) for on in got]
+    v = sorted(sum(x) for x in more)
+    facts.say(
+        f"more_{name}_s",
+        f"{st.median(v):.2f},{v[len(v) // 10]:.2f}-{v[9 * len(v) // 10]:.2f}",
+        "own {:.2f}, between {:.2f}, the head {:.2f}".format(*(st.median(x[i] for x in more) for i in range(3))),
+    )
+    shares = [share(on, k) * sum(x) for on, x in zip(got, more, strict=True)]
+    facts.say(f"expected_{name}_s", f"{st.median(shares):.2f}", "... by the share of the stages with a shard short")
+
+
 def main():
     G, P, S = facts.layout()
     facts.head(f"{G} x {P}: a token's more, a bound: medians of {DRAWS} kill sets, tenth to nine tenths; seconds")
@@ -58,13 +78,11 @@ def main():
         while len(got) < DRAWS:
             r = recovery.draw(w, killed / w.N, rng)
             if r["feasible"] and min(r["on"]):
-                got.append(more_s(r["on"]))
-        v = sorted(sum(x) for x in got)
-        facts.say(
-            f"more_{w.N}_killed_{killed}_s",
-            f"{st.median(v):.2f},{v[DRAWS // 10]:.2f}-{v[9 * DRAWS // 10]:.2f}",
-            "own {:.2f}, between {:.2f}, the head {:.2f}".format(*(st.median(x[i] for x in got) for i in range(3))),
-        )
+                got.append(r["on"])
+        said(f"{w.N}_killed_{killed}", got, k)
+    rng = random.Random(3)
+    short = [set(rng.sample(range(S), 8)) for _ in range(DRAWS)]
+    said("8_shards_of_2_short", [[2 - (q in xs) for q in range(S)] for xs in short], 2)
 
 
 if __name__ == "__main__":
