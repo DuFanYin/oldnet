@@ -13,8 +13,8 @@ nodes as the request goes on after), and the request's text: --said, a file of e
 own prompt and reference are turned into text.
 
 --check: the events are held against what else the run says, and against what the protocol promises. Of each node that
-ran in one process from the run's start to its end, the steps its events say it went through are no more than those
-its compute side counted (its last counts line), and those no more than the steps its events say it began. And no
+ran in one process, at each of its counts lines: the steps its events say it went through by then are no more than
+those its compute side counted there, and those no more than the steps its events say it had begun. And no
 node's KV cache of a request it goes on with goes back for another's sake: before each that does, the node moved to
 another shard, or its compute side lost the KV cache (one that started again, or took another request up, has a KV cache
 anew). In a simulation, whose oracle counts them too, both counts are the same."""
@@ -92,9 +92,10 @@ def timeline_of(lines, most=False):
 
 
 def steps_differ(lines):
-    """--check: (how many nodes were looked at, [what is wrong]). Of each node with one `start` and a counts line of
-    its steps: done <= counted <= started."""
-    starts, done, started, counted = Counter(), Counter(), Counter(), {}
+    """--check: (how many nodes were looked at, [what is wrong]). Of each node with one `start`, at each counts line of
+    its steps: done <= counted <= started, the events counted up to that line. A node's lines are in its own order,
+    and it writes a counts line now and then: one that was killed has none at its end."""
+    starts, done, started, counted, wrong = Counter(), Counter(), Counter(), set(), {}
     for x in lines:
         if not x.speaker.startswith("node "):
             continue
@@ -106,11 +107,13 @@ def steps_differ(lines):
         elif x.kind == "step_started":
             started[node] += 1
         elif x.kind == "counts steps":      # the simulator's: steps; a real node's: decode's and the prompt's
-            counted[node] = sum(v for k, v in x.values.items() if k in ("steps", "decode_steps", "prompt_steps"))
+            counted.add(node)
+            steps = sum(v for k, v in x.values.items() if k in ("steps", "decode_steps", "prompt_steps"))
+            if not done[node] <= steps <= started[node]:
+                wrong.setdefault(node, f"node {node}: through {done[node]} steps, its compute side counted {steps}, "
+                                       f"begun {started[node]}")
     looked = [node for node in sorted(counted) if starts[node] == 1]
-    return len(looked), [f"node {node}: through {done[node]} steps, its compute side counted {counted[node]}, "
-                         f"begun {started[node]}" for node in looked
-                         if not done[node] <= counted[node] <= started[node]]
+    return len(looked), [wrong[node] for node in looked if node in wrong]
 
 
 # The order in which a node says what one input did to it (protocol/node/state.h; tests/experiments/playback/

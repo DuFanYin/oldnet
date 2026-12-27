@@ -130,6 +130,16 @@ class Check(unittest.TestCase):
         again = PRINTED.replace("    26.100 node 1: counts", "    20.000 node 1: start incarnation=2 logs=1 values=3\n"
                                                              "    26.100 node 1: counts")
         self.assertEqual(timeline.steps_differ(lines_of(again)), (0, []))
+        # one killed after its last counts line: the steps it went through since are not held against that line
+        killed = PRINTED.replace("    26.100 node 1: counts steps steps=2\n", "").replace(
+            "     2.000 node 1: step_started step=1\n",
+            "     2.000 node 1: step_started step=1\n     2.500 node 1: counts steps steps=1\n")
+        self.assertEqual(timeline.steps_differ(lines_of(killed)), (1, []))
+        # a counts line in the middle that is behind the events of its time
+        behind = PRINTED.replace("    26.100 node 1: counts", "    25.000 node 1: counts steps steps=0\n"
+                                                              "    26.100 node 1: counts")
+        looked, wrong = timeline.steps_differ(lines_of(behind))
+        self.assertEqual((looked, len(wrong)), (1, 1))
 
     def test_the_order_of_a_nodes_events_is_the_protocols(self):
         """EVENT_ORDER against the events that protocol/node/state.h lists in the order they are to be read"""
