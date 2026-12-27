@@ -64,8 +64,14 @@ public:
 	}
 	// only nodes with a count above 0
 	const std::map<int32_t, int> &asked_counts() const { return asked_counts_; }
-	// Memory budget of the slots. asked_counts_ is not in it.
-	static uint64_t max_memory_bytes(int max_providers) { return (uint64_t)max_providers * sizeof(Slot); }
+	// Memory budget (max_memory_bytes): the slots and the counts. names: the most values asked for at once
+	// (Fetcher::max_asked_names). Each of them is asked from one node at a time (FetchState::asked_node), so no
+	// more nodes than that have a count.
+	static constexpr uint64_t bytes_per_count = 48;  // an entry of asked_counts_
+	static uint64_t max_memory_bytes(int max_providers, uint64_t names)
+	{
+		return (uint64_t)max_providers * sizeof(Slot) + names * bytes_per_count;
+	}
 
 private:
 	bool has_slot(int32_t node, uint64_t now) const

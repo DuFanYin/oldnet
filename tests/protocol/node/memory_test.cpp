@@ -6,6 +6,7 @@
 #include "protocol/exchange/local_values.h"
 #include "protocol/membership/placement.h"
 #include "protocol/node/memory.h"
+#include "protocol/optimize/kept_asks.h"
 #include "protocol/serving/hosted_shard.h"
 #include "protocol/serving/request_headers.h"
 #include "protocol/transport/datagram.h"
@@ -126,6 +127,11 @@ TEST(memory_counts_the_names_of_the_steps_being_backfilled)
 		return Fetcher::max_asked_names(layout, make_group_config({ .down_mbit = down_mbit }, model), 8);
 	};
 	CHECK(names(200) - names(100) == 5 * 5 + 5 * 2);
+	// Without all-reduces a step's sums are the handoff's and the head's. For each name there is a fetch, what is
+	// known of a kept ask, and at most one node more whose values are counted. Each provider has a slot.
+	const uint64_t more_names = 5 * 3 + 5 * 2, bytes_per_slot = 16;
+	CHECK(budget({ .down_mbit = 200 }).bookkeeping - budget({ .down_mbit = 100 }).bookkeeping ==
+		more_names * (FetchTable::bytes_per_name + KeptAskFetcher::bytes_per_name + 48) + 5 * bytes_per_slot);
 }
 
 // Its tables grow with the number of nodes, with its uplink (the pieces it sent within a failure timeout) and with the

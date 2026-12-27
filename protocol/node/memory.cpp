@@ -35,9 +35,9 @@ MemoryBudget max_memory_bytes(const Layout &layout, const GroupConfig &group_con
 	budget.bookkeeping += PeerLogProgress::max_memory_bytes(layout.N);
 	budget.bookkeeping += RequestReporter::max_memory_bytes(layout.N, group_config.max_requesters);
 	budget.bookkeeping += Fetcher::max_memory_bytes(layout, group_config, tokens);
-	budget.bookkeeping +=
-		KeptAskFetcher::max_memory_bytes(layout, Fetcher::max_asked_names(layout, group_config, tokens));
-	budget.bookkeeping += ProviderSlots::max_memory_bytes(group_config.link.max_providers());
+	const uint64_t asked_names = Fetcher::max_asked_names(layout, group_config, tokens);
+	budget.bookkeeping += KeptAskFetcher::max_memory_bytes(layout, asked_names);
+	budget.bookkeeping += ProviderSlots::max_memory_bytes(group_config.link.max_providers(), asked_names);
 	const size_t max_stored =
 		KeptAskTable::max_count_for_uplink(group_config.link, timing.retry_interval(group_config.link));
 	budget.bookkeeping += local_store_count * KeptAskTable::max_memory_bytes(max_stored);
