@@ -3185,7 +3185,7 @@ TEST(memory_bounds)
 	// what it reads of its storage for others: six ranges of the weights (three of a first copy, three of one more); of its
 	// logs, as many bytes as three for what a step waits for, and as three for what a log is filled with
 	const uint64_t reads = 12 * (512 * 1024 + value_held);
-	CHECK(Giver::read_most(terms_of(s, {})) == reads);
+	CHECK(Holdings::read_most(terms_of(s, {})) == reads);
 	// what it serves: that, the outbox's windows (its stage's others and the next stage's, a puller)
 	const uint64_t serving = serves(s);
 	CHECK(serving > reads + 9 * 64 * 1024);

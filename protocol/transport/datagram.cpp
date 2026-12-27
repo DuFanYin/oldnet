@@ -338,6 +338,19 @@ size_t header_size(const Datagram &d)
 	       (d.as_before ? as_before_bytes : 0) + (d.as_before_answer ? as_before_answer_bytes : 0);
 }
 
+size_t answers_size(size_t answers, bool as_before)
+{
+	return (answers == 0 ? 0 : 1 + answer_bytes * answers) + (as_before ? as_before_answer_bytes : 0);
+}
+
+void put_answers(Datagram &d, std::vector<Answer> &&answers, const std::optional<AsBefore::Answer> &as_before)
+{
+	d.as_before_answer = as_before;
+	while (!answers.empty() && header_size(d) + answers_size(answers.size(), false) > datagram_bytes)
+		answers.pop_back();
+	d.answers = std::move(answers);
+}
+
 bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
 {
 	Reader r{ bytes };

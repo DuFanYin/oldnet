@@ -119,6 +119,10 @@ inline Name whole_of(Name range)
 	range.step = 0;
 	return range;
 }
+// The request itself and its tokens: the request's own, held by its header (Headers) and by no step's memory or log.
+inline bool in_header(const Name &n) { return n.kind == Kind::request || n.kind == Kind::token; }
+// A part or a sum named whole: its slices are cut from it.
+inline bool has_slices(const Name &n) { return n.slice < 0 && (n.kind == Kind::part || n.kind == Kind::sum); }
 // The priority class of an ask. It follows from who wants the value, not from its name (the same sum may be awaited by
 // a step and backfilled into a log), so every ask carries it (Ask::of), and an uplink sends a lower class only when
 // nothing of a higher one is queued.

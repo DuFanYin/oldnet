@@ -118,8 +118,8 @@ public:
 		auto it = seen.find(x);
 		return it != seen.end() && time_unanswered(it->second, now) > times.quiet_after(link(x));
 	}
-	// The condition of the link to x: the profile's, for every x. Every timing that depends on the peer takes the
-	// link from here, so this is the one place to change once a node measures its links.
+	// The condition of x's link: the profile's, for every x. Every timing that depends on the peer takes the link
+	// from here, so this is the one place to change once a node measures its links.
 	const Link &link(int32_t) const { return nominal; }
 	const Entry *fresh_entry(int32_t x, uint64_t now) const { return fresh(x, now) ? &seen.at(x) : nullptr; }
 	// x's entry if it is fresh and not quiet: a value may be asked of x by what it said.

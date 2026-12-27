@@ -267,7 +267,7 @@ int suite(const SimulateOptions &base)
 		    "--fault", "kill:18@160", "--fault", "kill:1@175", "--fault", "kill:3@230" }, 4, "node 17 pulls shard 3 of node 16" },
 		// Node 0, its storage wiped, pulls shard 0 of node 1, which is wiped halfway and back in 0.1 s, before it is quiet.
 		// Nodes 4 and 8, the shard's others, are killed: the request waits for node 0, and the rest of the weights are
-		// with nodes 5 and 9 (protocol/exchange/whom.h, giver)
+		// with nodes 5 and 9 (protocol/exchange/holders.h, Holders::holder)
 		{ "w8 a node wiped as it gives a shard's weights, and back at once",
 		  { "--stages", "4", "--P", "1", "--replication", "2", "--spares", "2", "--store", "2", "--fault", "wipe:0@6-7", "--fault", "wipe:1@8.6-8.7",
 		    "--fault", "kill:4,8@9" }, 0, "node 0 pulls the rest of the others that hold it, and its first steps "

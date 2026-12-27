@@ -105,13 +105,13 @@ public:
 	// (protocol/node/state.h); then the same and more by parts: of itself, and of its lane
 	NodeState state() const;
 	const Self &self() const { return self_; }
-	int32_t shard() const { return res.shard; }
+	int32_t shard() const { return res.shard(); }
 	bool shard_loaded() const { return res.ready(); }
 	// the one its lane computes (none: it computes none)
-	const RequestId &request() const { return lane_.request; }
+	const RequestId &request() const { return lane_.request(); }
 	const Headers &requests() const { return headers; }	// ... and the headers of all it heard of
-	const LaneRecord &record() const { return lane_.rec; }
-	uint32_t run_no() const { return lane_.run ? lane_.run->id.no : 0; }	// 0: none
+	const LaneRecord &record() const { return lane_.record(); }
+	uint32_t run_no() const { return lane_.run() ? lane_.run()->id.no : 0; }	// 0: none
 	// ... whether its memory has a value of the lane's request, whole
 	bool has(const Name &n) const { return lane_.has(n); }
 	// ... a request's log at a stage in its storage, as its list says (null: none); how far the lane's log is put
@@ -147,7 +147,7 @@ public:
 	Counts counts() const
 	{
 		Counts c = counts_;
-		c.steps_held_back = lane_.steps_held_back;
+		c.steps_held_back = lane_.steps_held_back();
 		const Fetch::Copies copies = asker_.copies();
 		c.asks_moved = copies.moved, c.pieces_owed = copies.owed, c.pieces_again = copies.again, c.pieces_again_other = copies.again_other;
 		return c;
@@ -175,7 +175,7 @@ public:
 		// the request's values, kept, in flight and not yet written (request_values_most)
 		RequestValues values;
 		// What it makes for others (Give::made_most), what it reads from its storage for them
-		// (Giver::read_most), and what waits for its uplink (Uplink::outbox_most), a window of each node that
+		// (Holdings::read_most), and what waits for its uplink (Uplink::outbox_most), a window of each node that
 		// asks it a step's values at once: its stage's other P - 1 and the next stage's P, and a puller of its
 		// weights. (A piece that waits shares its value's bytes: the window's bytes are reckoned for the values
 		// no longer held otherwise, which stay until their last piece left)
@@ -218,6 +218,7 @@ private:
 	// lacks and takes of others, and what others ask of it
 	Lane lane_;
 	std::optional<Jobs> jobs_;		// what the run makes for who asks (while there is a run)
+	Holdings holdings_;			// where what others ask for is on it, and what is read for them
 	Giver giver_;				// what others ask of it: answered, kept, given
 	Asker asker_;				// what it lacks: asked for, and taken as it comes
 
@@ -241,6 +242,7 @@ private:
 		bool operator==(const Listed &) const = default;
 	};
 	OnChange<Listed> listed_;	// ... as it is written
+	void say(Asks &&asks);		// what it asks of others
 	void answer(const Datagram &d);	// what others ask of it (protocol/exchange/giving.h), answered
 	void tell_no_more(const std::set<int32_t> &askers);
 	void drain();			// what waits for its uplink: as much as it takes by the next tick
@@ -253,7 +255,7 @@ private:
 	void drop_kv_cache();
 	void retain();
 	// false: that run is over
-	bool runs(uint32_t run_no) const { return lane_.run && lane_.run->id.no == run_no; }
+	bool runs(uint32_t run_no) const { return lane_.run() && lane_.run()->id.no == run_no; }
 	// Whether a compute side's answer, by its ticket, is of the node's state still: its shard's weights loaded as
 	// they were and the run not over (run); the run's KV cache that very one (kv_cache); the step it computes that
 	// very step (step). The one place an answer is judged by what it was asked in
@@ -263,8 +265,8 @@ private:
 	// a value a log of its storage holds could not be read: it starts again, emptied
 	void storage_failed();
 	void loaded(uint32_t load_epoch, bool ok);
-	bool on_shard() const { return res.shard >= 0; }
-	int stage() const { return layout.stage(res.shard); }
+	bool on_shard() const { return res.shard() >= 0; }
+	int stage() const { return layout.stage(res.shard()); }
 	uint64_t period_at = 0, meet_at = 0;	// since when its poll period runs, and its meeting period
 	// a meeting period's, and when the word it waits for is heard: it goes to a shard with no node on it, if it is the
 	// one to go

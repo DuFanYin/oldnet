@@ -97,18 +97,22 @@ bool set_setting(Settings &s, const std::string &name, const std::string &value)
 // ---- the three parts a node is given
 
 // A link's condition: the longest one-way delay, the rates up and down, the fraction of datagrams lost, and the jitter
-// span (of two datagrams sent in order, the second may arrive up to this long before the first). Taken from the profile
-// and the same toward every peer, until nodes measure each link.
+// span (of two datagrams sent in order, the second may arrive up to this long before the first).
+//
+// A node reads a link in one of three ways, each from a place of its own: the group's, which all nodes decide alike by
+// (Terms::link); its own (Env::own); that of the node it speaks with (Evidence::link). All three are the profile's until
+// nodes measure their links.
 struct Link {
 	uint64_t trip_ns = ms_ns(24);
 	double up_mbit = 20;
 	double loss = 0.001;
 	double down_mbit = 100;
 	uint64_t jitter_ns = ms_ns(4);
-	// How many uplinks one downlink absorbs: what several storages hold (a shard's weights, in ranges) is fetched
-	// from this many nodes at a time and arrives as fast as the downlink allows. At least two: even from a single
-	// node, one range is in flight while the one before is written.
-	int givers_at_once() const { return std::max(2, (int)(down_mbit / up_mbit)); }
+	// How many uplinks like the giver's this downlink absorbs: what several storages hold (a shard's weights, in
+	// ranges) is fetched from this many nodes at a time and arrives as fast as the downlink allows. At least two:
+	// even from a single node, one range is in flight while the one before is written.
+	int givers_at_once(const Link &giver) const { return std::max(2, (int)(down_mbit / giver.up_mbit)); }
+	int givers_at_once() const { return givers_at_once(*this); }	// ... of givers whose links are as this one
 };
 
 // Upper bound on the pieces one parity covers: the count travels in one byte (Piece::parity, where 0 is a data piece).
@@ -153,8 +157,8 @@ struct Terms {
 	int n_ctx = 2048;		// positions a node's KV cache holds: a longer request is not taken
 	uint64_t range_bytes = 512 * 1024;	// weights and tables are exchanged in ranges of this many bytes
 	int requesters_heard = 16;	// a node keeps what this many requesters said at most
-	// the profile's link: used where all nodes must decide alike (whether an all-reduce is sliced), whatever each
-	// measures
+	// the profile's link: used where all nodes must decide alike (whether an all-reduce is sliced, how long after an
+	// ask it is said again), whatever each measures
 	Link link;
 	// The one optimization every node must decide alike, because it changes which values exist and who makes them:
 	// an all-reduce is sliced where that ends it sooner. Off: the same results, slower. Set only where asks are

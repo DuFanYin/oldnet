@@ -24,7 +24,7 @@ struct Job {
 
 class Jobs {
 public:
-	Jobs(Lane &lane, ComputeSide &cmp, NodeStorage &store) : lane_(lane), cmp_(cmp), store_(store) {}
+	Jobs(const Lane &lane, ComputeSide &cmp, NodeStorage &store) : lane_(lane), cmp_(cmp), store_(store) {}
 
 	// Whether the run makes n for an asker when it does not hold it: the head's part of its own shard, on a stage
 	// before the last; or a step's rows, from tables its storage holds.
@@ -43,9 +43,8 @@ public:
 	uint64_t changes() const { return changed_; }
 	std::vector<int32_t> heads_asked() const;	// the steps whose head's part is a job
 
-	// `from` asks the run for n. If n is made already and in its memory, its last use is refreshed (Lane::asked);
-	// else n is a job from now on, or stays one, asked for as of now. If the run makes no such value, nothing
-	// happens.
+	// `from` asks the run for n. If n is in its memory, made for who asked, it is kept on from now; else n is a job
+	// from now on, or stays one, asked for as of now. If the run makes no such value, nothing happens.
 	void asked(const Name &n, int32_t from, uint64_t now);
 	// The lane's own next step lacks rows which its storage holds though its weights were loaded with no tables
 	// there: they are read as for any node that asks them, the node itself the asker. false: no job began (the run
@@ -56,23 +55,29 @@ public:
 	void begin();
 	// The compute side made the head's part of a step. It is the part of the shard whose weights made it, the one
 	// loaded in this load epoch, whatever shard the node is on by now and whatever became of its KV cache
-	// meanwhile. Returns its name; the job is done.
-	Name head_made(int32_t step);
-	void made(const Name &n);	// the value is here: the job is done
-	// Its rows could not be read. If the run holds them by now, the job is done and their last use is refreshed;
-	// else it stays a job, asked for as of now.
+	// meanwhile. Returns its name, the value made.
+	Name head_made(int32_t step, uint64_t now);
+	// The value is made, and is put in the run's memory (Lane::put_made): the job is done, and the value is kept
+	// while it is asked for, from now.
+	void made(const Name &n, uint64_t now);
+	// Its rows could not be read. If the run holds them by now, the job is done and they are kept on from now; else
+	// it stays a job, asked for as of now.
 	void not_made(const Name &n, uint64_t now);
-	// Removes the jobs nobody asked for within a timeout; they are scanned only when the earliest may have expired
+	// Removes the jobs nobody asked for within a timeout, and returns the values made that nobody did, by name: they
+	// go from memory (Lane::drop_made). Each of the two is scanned only when its earliest may have expired
 	// (Earliest).
-	void expire(uint64_t now, uint64_t timeout, const Verifier &verify);
+	std::vector<Name> expire(uint64_t now, uint64_t timeout, const Verifier &verify);
 
 private:
-	Lane &lane_;	// what it made is kept in the run's memory while it is asked for
+	const Lane &lane_;
 	ComputeSide &cmp_;
 	NodeStorage &store_;
 	std::map<Name, Job> jobs_;
 	uint64_t changed_ = 0;
 	Earliest used_since_;	// when the jobs that wait to be made were last asked for: the earliest
+	std::map<Name, uint64_t> made_;	// what was made and is kept while it is asked for: when it was last
+	Earliest made_since_;	// ... the earliest of those
+	void done(const Name &n);	// n is a job no more
 	// The head's part being made for others: its step, and the load epoch it was asked in. It depends on no KV
 	// cache (its input is named by the request and the step alone), so dropping a KV cache leaves it. It depends on
 	// the weights loaded then, so another load ends it without a word: the compute side answers nothing asked

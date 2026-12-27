@@ -42,14 +42,15 @@ struct OneGiver : lane_fixture::OneLane {
 	Placement placement;
 	Uplink up;
 	Jobs jobs;
+	Holdings holdings;
 	Giver giver;
 	Self self;
 	uint64_t now = s_ns(1);
 	explicit OneGiver(Terms t = terms_with(Terms{}.range_bytes, 0), uint64_t longest = 100 * P, Layout l = block_layout(2, 1, 5, 1))
 		: OneLane(0, std::move(t), std::move(l)), ev(env.times, env.terms.link, 50), placement(env.graph), up(env.times, env.terms.link, false, longest),
-		  jobs(lane, cmp, store), giver(env, switches, verify, ev, placement, up, lane, headers, logs, res, store, changes)
+		  jobs(lane, cmp, store), holdings(env, lane, headers, logs, res, placement, store, changes), giver(env, switches, verify, ev, up, holdings)
 	{
-		self.shard = res.shard;
+		self.shard = res.shard();
 	}
 	std::map<Name, std::vector<char>> logged;	// what its logs hold, as its storage reads it
 	void logs_hold(const LogId &id, const Name &n, std::vector<char> bytes)
@@ -61,7 +62,8 @@ struct OneGiver : lane_fixture::OneLane {
 	{
 		begins();
 		has_request();
-		giver.run_changed(&jobs);
+		holdings.run_changed(&jobs);
+		giver.run_changed();
 		self.loaded = true;
 	}
 	Answer asks(int32_t x, const Name &n, Class of = Class::step, bool ready = false)
@@ -96,7 +98,7 @@ struct OneGiver : lane_fixture::OneLane {
 		for (const Name &n : Changes::take(changes.header))
 			held.push_back(n);
 		std::set<int32_t> no_more;
-		if (lane.run)
+		if (lane.run())
 			no_more = giver.kept(Holding::run, held, self, now);
 		giver.kept(Holding::weights, Changes::take(changes.read_weights), self, now);
 		giver.kept(Holding::logs, Changes::take(changes.read_logs), self, now);
@@ -109,17 +111,17 @@ struct OneGiver : lane_fixture::OneLane {
 	{
 		for (const auto &[id, n] : std::exchange(store.log_reads, {})) {
 			logs.read_done(id, n, true);
-			giver.log_read(n, true, std::vector<char>(logged.at(n)), now);
+			holdings.log_read(n, true, std::vector<char>(logged.at(n)), now);
 		}
 		for (const Name &n : std::exchange(store.ranges, {})) {
 			const uint64_t off = (uint64_t)n.step * env.terms.range_bytes;
-			giver.weights_read(n, true, std::vector<char>((size_t)std::min(env.terms.range_bytes, env.graph.stored_bytes(n) - off), 'a'), now);
+			holdings.weights_read(n, true, std::vector<char>((size_t)std::min(env.terms.range_bytes, env.graph.stored_bytes(n) - off), 'a'), now);
 		}
-		if (lane.run) {
+		if (lane.run()) {
 			jobs.begin();
 			for (const auto &[g, step] : std::exchange(store.rows, {})) {
-				jobs.made(rows_name(r, g, step));
-				lane.put_made(rows_name(r, g, step), std::vector<char>(P, 'r'), now);
+				jobs.made(rows_name(r, g, step), now);
+				lane.put_made(rows_name(r, g, step), std::vector<char>(P, 'r'));
 			}
 		}
 		looks();
@@ -131,13 +133,12 @@ struct OneGiver : lane_fixture::OneLane {
 					has[to].insert(p.name);
 					got[{ to, p.name }].insert(got[{ to, p.name }].end(), p.bytes.begin(), p.bytes.end());
 				});
-		giver.read(now);
+		holdings.read(now);
 	}
 	size_t kept(Holding c) const
 	{
 		size_t k = 0;
-		for (const auto &[n, by] : giver.asks(c).awaited)
-			k += by.size();
+		giver.asks(c).first_to_go([&](const Name &) { return [&](int32_t, const Awaited &) { return k++, false; }; });	// (every one is looked at)
 		return k;
 	}
 };
@@ -151,10 +152,10 @@ struct OneGiver : lane_fixture::OneLane {
 TEST(giving_keeps_so_many_asks_and_every_asker_is_given)
 {
 	OneGiver a(terms_with(3 * P, 10 * 3 * P, 1));
-	a.res.stored = { 0 };
+	a.res.found({ 0 }, {});
 	const Give &g = a.giver.asks(Holding::weights);
-	const size_t most = g.most.stored;
-	CHECK(most >= 2 && most <= 20 && g.most.to_make == 0, std::to_string(most));
+	const size_t most = g.most().stored;
+	CHECK(most >= 2 && most <= 20 && g.most().to_make == 0, std::to_string(most));
 	std::vector<Name> names;
 	for (int32_t k = 0; k < 10; k++)
 		names.push_back(weights_name(0, k));
@@ -171,8 +172,7 @@ TEST(giving_keeps_so_many_asks_and_every_asker_is_given)
 					const size_t before = a.kept(Holding::weights);
 					const Answer s = a.asks(x, n);
 					CHECK(s.held && !s.kept);
-					const auto by = g.awaited.find(n);
-					if (!a.giver.weight_reads().held(n, Class::step) && (by == g.awaited.end() || !by->second.count(x))) {
+					if (!a.holdings.weight_reads().held(n, Class::step) && !g.find(n, x)) {
 						turned_away++;
 						CHECK(before == most && !s.reading && s.ahead > 0);
 					}
@@ -182,7 +182,7 @@ TEST(giving_keeps_so_many_asks_and_every_asker_is_given)
 			a.goes_on(has);
 	}
 	CHECK(has == wants, std::format("after {} rounds", rounds));
-	CHECK(kept_most == most && turned_away > 20 && g.kept[true] == a.kept(Holding::weights), std::format("{} kept, {} turned away", kept_most, turned_away));
+	CHECK(kept_most == most && turned_away > 20 && g.kept(true) == a.kept(Holding::weights), std::format("{} kept, {} turned away", kept_most, turned_away));
 }
 
 // What the run is to make is kept apart from what it reads of its storage: it keeps so many asks for a value it makes
@@ -194,9 +194,9 @@ TEST(giving_says_which_asks_it_keeps)
 {
 	OneGiver a(terms_with(Terms{}.range_bytes, 0, 0.5));
 	a.runs();
-	a.res.tables = { 0, 1 };
+	a.res.found({}, { 0, 1 });
 	const Give &g = a.giver.asks(Holding::run);
-	const int32_t M = (int32_t)g.most.to_make, S = (int32_t)g.most.stored;
+	const int32_t M = (int32_t)g.most().to_make, S = (int32_t)g.most().stored;
 	CHECK(M >= 3 && M <= 25 && S >= 1 && S <= 15, std::format("{} {}", M, S));
 	const Name made = handed_name(a.r, 0, 3), next = handed_name(a.r, 0, 4), stored = rows_name(a.r, 0, 0), other = rows_name(a.r, 1, 0);
 	const auto kept = [&](int32_t x, const Name &n) {
@@ -210,7 +210,7 @@ TEST(giving_says_which_asks_it_keeps)
 	for (int32_t x = 1; x <= S; x++)
 		CHECK(a.asks(30 + x, stored).held);
 	CHECK(a.asks(30, other).ahead > 0 && a.kept(Holding::run) == (size_t)(M + S));
-	CHECK(g.kept[false] == (size_t)M && g.kept[true] == (size_t)S && a.jobs.has(stored) && !a.jobs.has(other));
+	CHECK(g.kept(false) == (size_t)M && g.kept(true) == (size_t)S && a.jobs.has(stored) && !a.jobs.has(other));
 	CHECK(!a.asks(1, made, Class::step, true).kept);	// (looked for of who holds it: nothing is kept of it)
 	a.lane.put(made, encode_handed({ 7 }, std::vector<char>(2 * P, 'p')));
 	std::map<int32_t, std::set<Name>> has;
@@ -220,11 +220,11 @@ TEST(giving_says_which_asks_it_keeps)
 		CHECK(has[x] == std::set<Name>{ made }, std::to_string(x));
 	for (int32_t x = 1; x <= S; x++)
 		CHECK(has[30 + x] == std::set<Name>{ stored }, std::to_string(x));
-	CHECK(has.size() == (size_t)(M + S) && g.kept[false] == 0 && g.kept[true] == 0);
+	CHECK(has.size() == (size_t)(M + S) && g.kept(false) == 0 && g.kept(true) == 0);
 	CHECK(kept(4, next));
 	// it makes it no more: the ask is dropped, and its place with it
 	a.self.loaded = false;
-	CHECK(!kept(5, next) && a.looks() == std::set<int32_t>{ 4 } && g.kept[false] == 0);
+	CHECK(!kept(5, next) && a.looks() == std::set<int32_t>{ 4 } && g.kept(false) == 0);
 }
 
 // What it keeps of an asker's asks for what it is to make: so many, of that digest of their names, as each is kept and
@@ -235,14 +235,14 @@ TEST(giving_keeps_on_what_is_said_as_before)
 {
 	OneGiver a;
 	a.runs();
-	a.res.tables = { 0 };
+	a.res.found({}, { 0 });
 	const Name part = handed_name(a.r, 0, 3), sum = handed_name(a.r, 0, 4), third = handed_name(a.r, 0, 5), stored = rows_name(a.r, 0, 0);
 	const Give &g = a.giver.asks(Holding::run);
 	CHECK(a.asks(1, part).kept && a.asks(1, sum).kept && a.asks(2, part).kept && a.asks(1, stored).held);
 	CHECK(g.as_before(1) == (AsBefore{ 2, name_digest(part) ^ name_digest(sum) }) && g.as_before(2) == (AsBefore{ 1, name_digest(part) }) && g.as_before(3) == AsBefore{});
 	a.lane.put(part, encode_handed({ 7 }, std::vector<char>(P, 'p')));
 	a.looks();
-	CHECK(g.as_before(1) == (AsBefore{ 1, name_digest(sum) }) && g.as_before(2) == AsBefore{} && g.left.size() == 1);
+	CHECK(g.as_before(1) == (AsBefore{ 1, name_digest(sum) }) && g.as_before(2) == AsBefore{});
 	CHECK(a.asks(1, third).kept && a.asks(2, third).kept && a.kept(Holding::run) == 4);
 	const uint64_t kept_for = a.times.asks_kept_for(), tick = a.times.tick;
 	a.now += kept_for - tick;
@@ -250,13 +250,13 @@ TEST(giving_keeps_on_what_is_said_as_before)
 	CHECK(a.says_as_before(1, a.left(1)));
 	a.now += 2 * tick;	// node 2's is as old as an ask is kept, and the one for what is stored; node 1's were said since
 	a.looks();
-	CHECK(a.kept(Holding::run) == 2 && g.as_before(1).count == 2 && g.as_before(2) == AsBefore{} && g.kept[true] == 0, std::to_string(a.kept(Holding::run)));
+	CHECK(a.kept(Holding::run) == 2 && g.as_before(1).count == 2 && g.as_before(2) == AsBefore{} && g.kept(true) == 0, std::to_string(a.kept(Holding::run)));
 	a.now += kept_for - 2 * tick;
 	a.looks();
 	CHECK(a.kept(Holding::run) == 2);
 	a.now += 2 * tick;
 	a.looks();
-	CHECK(a.kept(Holding::run) == 0 && g.left.empty());
+	CHECK(a.kept(Holding::run) == 0 && g.as_before(1) == AsBefore{});
 }
 
 // What the run makes only when asked for is asked for still by an ask said as before, as by one said by name: the job
@@ -280,7 +280,7 @@ TEST(giving_makes_on_what_is_said_as_before)
 	CHECK(a.jobs.has(head) && a.kept(Holding::run) == 1 && g.as_before(1) == (AsBefore{ 1, name_digest(head) }));
 	a.now += a.times.asks_kept_for() + a.times.tick;
 	goes_on();
-	CHECK(a.kept(Holding::run) == 0 && g.left.empty() && a.jobs.has(head));
+	CHECK(a.kept(Holding::run) == 0 && g.as_before(1) == AsBefore{} && a.jobs.has(head));
 	a.now += a.ev.timeout;
 	goes_on();
 	CHECK(a.jobs.all().empty());
@@ -293,9 +293,9 @@ TEST(giving_says_it_reads)
 {
 	OneGiver a(terms_with(100 * P, 101 * P));
 	a.runs();
-	a.res.stored = { 0 };
+	a.res.found({ 0 }, {});
 	const Name one = weights_name(0, 0), two = weights_name(0, 1), held = handed_name(a.r, 0, 5);	// (a hundred pieces, one piece; and one in memory)
-	a.lane.put_made(held, std::vector<char>(100 * P, 'h'), a.now);
+	a.lane.put_made(held, std::vector<char>(100 * P, 'h'));
 	std::map<int32_t, std::set<Name>> has;
 	CHECK(a.asks(1, one, Class::bulk).reading && a.asks(2, two, Class::bulk).reading);
 	CHECK(!a.asks(3, held).reading && !a.asks(4, held).reading);
@@ -360,7 +360,7 @@ TEST(giving_reads_its_logs_within_a_bound)
 		a.goes_on(has);
 		for (const auto &[id, n] : a.store.log_reads)
 			CHECK(came < asked.size() && n == name(asked[came++]));
-		most = std::max(most, a.giver.held_bytes());
+		most = std::max(most, a.holdings.held_bytes());
 	}
 	CHECK(came == asked.size() && most >= 4 * large && most <= 3 * (a.env.terms.range_bytes + value_held), std::format("{} came, {} held", came, most));
 }
@@ -373,7 +373,7 @@ TEST(giving_reads_the_next_value_while_one_leaves)
 	const Timing times;
 	const uint32_t window = pieces_of(times.window({})) * P, range = 4 * window;
 	OneGiver a(terms_with(range, 8 * (uint64_t)range), range);
-	a.res.stored = { 0 };
+	a.res.found({ 0 }, {});
 	struct Puller {
 		std::vector<Name> wants;
 		uint32_t got = 0, asked = 0;	// of the first of them
@@ -396,7 +396,7 @@ TEST(giving_reads_the_next_value_while_one_leaves)
 				w.last = a.now;
 			}
 		while (!reads.empty() && reads[0].first <= a.now) {
-			a.giver.weights_read(reads[0].second, true, std::vector<char>(range, 'w'), a.now);
+			a.holdings.weights_read(reads[0].second, true, std::vector<char>(range, 'w'), a.now);
 			reads.erase(reads.begin());
 		}
 		a.looks();
@@ -418,7 +418,7 @@ TEST(giving_reads_the_next_value_while_one_leaves)
 			});
 		if (a.now % a.times.tick == 0)
 			a.up.forget(a.now, a.times.timeout);
-		a.giver.read(a.now);
+		a.holdings.read(a.now);
 		for (const Name &n : std::exchange(a.store.ranges, {}))
 			reads.emplace_back(a.now + ms_ns(100), n);
 	}

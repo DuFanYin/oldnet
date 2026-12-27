@@ -18,11 +18,8 @@ TEST(values_put)
 	CHECK(!v.get(part) && !v.held(part) && v.bytes() == 0);
 	CHECK(v.put(part, bytes(8, 'a'), Values::Kept::step) && *v.get(part) == bytes(8, 'a') && v.held(part)->kept == Values::Kept::step);
 	CHECK(!v.put(part, bytes(6, 'b'), Values::Kept::step) && *v.get(part) == bytes(6, 'b') && v.that_go().size() == 1);
-	// why it is held is the putter's to say: one made for who asked, with when it was asked
-	CHECK(v.put(rows, bytes(4, 'c'), Values::Kept::asked, 70) && v.held(rows)->kept == Values::Kept::asked && v.held(rows)->used == 70);
-	v.asked(rows, 90);
-	v.asked(rows_name(r1, 0, 6), 90);	// (of none held: nothing)
-	CHECK(v.held(rows)->used == 90 && v.that_go().size() == 2 && v.bytes() == 10);
+	// why it is held is the putter's to say: one made for who asked
+	CHECK(v.put(rows, bytes(4, 'c'), Values::Kept::asked) && v.held(rows)->kept == Values::Kept::asked && v.that_go().size() == 2 && v.bytes() == 10);
 	// the request and a token are the run's, whatever the putter says, and are not among those that go
 	const Name token = token_name(r1, 7);
 	CHECK(v.put(token, bytes(4, 't'), Values::Kept::step) && v.held(token)->kept == Values::Kept::run && *v.get(token) == bytes(4, 't'));
@@ -37,7 +34,7 @@ TEST(values_drop)
 	v.put(token_name(r1, 4), bytes(4, 't'), Values::Kept::run);
 	for (int32_t i = 3; i < 7; i++)
 		v.put(handed_name(r1, 0, i), bytes(2, 'h'), Values::Kept::step);
-	v.put(rows_name(r1, 0, 4), bytes(5, 'c'), Values::Kept::asked, 10);
+	v.put(rows_name(r1, 0, 4), bytes(5, 'c'), Values::Kept::asked);
 	std::vector<Name> seen;
 	v.drop([&](const Name &n, const Values::Held &h) {
 		seen.push_back(n);

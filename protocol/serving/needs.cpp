@@ -9,7 +9,7 @@ std::vector<Need> needs(const Lane &l)
 {
 	using Of = Need::Of;
 	std::vector<Need> out;
-	const KvCache &kv = l.run->kv;
+	const KvCache &kv = l.run()->kv;
 	auto group = [&](Of of) -> Need & {
 		out.emplace_back().of = of;
 		return out.back();
@@ -26,7 +26,7 @@ std::vector<Need> needs(const Lane &l)
 		return out;
 	}
 	group(Of::jobs);	// the jobs it was asked to make: what they are made of
-	if (!l.on_shard() || l.res.loaded != l.res.shard || kv.cache == NONE)
+	if (!l.on_shard() || l.res().loaded() != l.res().shard() || kv.cache == NONE)
 		return out;
 	const int g = l.stage();
 	// The all-reduces of the step it computes: the one it waits at and those ahead of it (each part is given once
@@ -68,13 +68,13 @@ std::vector<Need> needs(const Lane &l)
 
 NeedsBy needs_by(const Lane &l)
 {
-	const KvCache &kv = l.run->kv;
-	return NeedsBy{ l.head() != nullptr, l.res.shard, l.res.loaded, l.request, kv.cache, kv.step ? kv.step->i : NONE, kv.step ? kv.step->waiting : -1, summed(l) };
+	const KvCache &kv = l.run()->kv;
+	return NeedsBy{ l.head() != nullptr, l.res().shard(), l.res().loaded(), l.request(), kv.cache, kv.step ? kv.step->i : NONE, kv.step ? kv.step->waiting : -1, summed(l) };
 }
 
 bool summed(const Lane &l)
 {
-	const KvCache &kv = l.run->kv;
+	const KvCache &kv = l.run()->kv;
 	if (!kv.step)
 		return false;
 	const int g = l.stage();
@@ -94,8 +94,8 @@ bool summed(const Lane &l)
 // too.
 Reduce reduce(const Lane &l, const Round &a)
 {
-	const Env &env = l.env;
-	const int32_t shard = l.res.shard;
+	const Env &env = l.env();
+	const int32_t shard = l.res().shard();
 	Reduce r;
 	r.over = l.holds(a.sum);
 	if (r.over)
@@ -132,7 +132,7 @@ Reduce reduce(const Lane &l, const Round &a)
 // the whole), or a part.
 bool held_other(const Lane &l, const Round &a, Reduce &r, const Name &n, std::vector<size_t> &places)
 {
-	const int32_t shard = l.res.shard;
+	const int32_t shard = l.res().shard();
 	const auto held = [&](Reduce::Value &v, size_t place) {
 		if (std::exchange(v.held, l.holds(v.name)) != v.held)
 			places.push_back(place);

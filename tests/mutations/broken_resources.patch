@@ -22,7 +22,7 @@
  		out.push_back(e);
 --- a/protocol/exchange/reads.h
 +++ b/protocol/exchange/reads.h
-@@ -60,7 +60,7 @@
+@@ -67,7 +67,7 @@
  	{
  		while (!turns.empty()) {
  			const Class of = turns.begin()->first.first;
@@ -31,7 +31,7 @@
  				return;
  			const Name n = turns.begin()->second;
  			const uint64_t asked = waiting.at({ of, n }).asked;
-@@ -99,8 +99,10 @@
+@@ -106,8 +106,10 @@
  	}
  	Bytes held(const Name &n, Class of) const	// for askers of this class
  	{
@@ -42,16 +42,16 @@
 +				return it->second.bytes;
 +		return nullptr;
  	}
- 	bool held(const Name &n) const	// ... of any
+ 	bool held(const Name &n) const	// for askers of any class
  	{
 --- a/protocol/exchange/asking.cpp
 +++ b/protocol/exchange/asking.cpp
-@@ -76,7 +76,7 @@
- 			r.in.made_with(env_.graph, n, now + env_.times.ask_again(env_.terms.link));
- 	r.of.hear(env_, verify_, ev_, lane.request, res.shard, lane.run->kv.cache, now, since.peers);
- 	lane_.fill_on(r.of.log_heard);
--	const std::vector<Name> fill = log_fill(env_, lane, r.of.log_heard, weights_wanted_.its_shards_places(res));
-+	const std::vector<Name> fill = log_fill(env_, lane, r.of.log_heard, 0);	// broken: its shard's weights take no place first
- 	const int32_t said = r.of.request_said;
+@@ -83,7 +83,7 @@
+ 			r.in.made_with(env_.graph, n, now + again());
+ 	r.made.says(env_.layout, res.shard(), lane.run()->kv.cache);
+ 	r.made.hear(env_.layout, holders_, holders_.hear(since.peers, now));
+-	const std::vector<Name> fill = log_fill(env_, lane, holders_.log_heard(), weights_places);
++	const std::vector<Name> fill = log_fill(env_, lane, holders_.log_heard(), 0);	// broken: its shard's weights take no place first
+ 	const RunNow run{ lane, *jobs_, holders_.request_said() };
  	std::optional<std::vector<Need>> anew;
- 	if (r.by.changed(wants_by(lane, *jobs_, placement_, res, said, fill)))
+ 	if (r.by.changed(wants_by(run, placement_, res, fill)))

@@ -1,9 +1,11 @@
 #include "planning/sockets.h"
 
+#include "protocol/exchange/holders.h"
 #include <format>
 
 namespace planning {
 
+	return 2 * (2 * (2 * P - 1) + (G - 1)) + (protocol::Holders::near_most + 2 * givers - 1) + 2 * (k - 1) + (meetings_most * (1 + columns) + 2 * columns) +
 // what one buffer asks of the device's limit (the kernel doubles it): "" if it fits, else why not
 std::string buf_over(const char *what, int64_t asked, int64_t limit, const char *name)
 {

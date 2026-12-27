@@ -35,40 +35,38 @@ struct ValueBytes {
 // has left, whether the value is still held or was dropped.
 class Values {
 public:
-	// Why a value is held, which decides how long. A request or a token is always `run`, whoever puts it (of_run).
+	// Why a value is held, which decides how long. A request or a token is always `run`, whoever puts it (in_header).
 	// For any other kind the caller of put says why: one kind of value is held for one reason on one node and for
 	// another on the next (table rows: taken to make a step, or read for an asker).
 	enum class Kept : uint8_t {
 		run,	// the request, of the run the lane computes: as long as its owner
 		step,	// a step value, made or taken to make the step: until the step is done (Lane::memory_goes)
-		asked,	// made or read for others: while it is asked for, by the time of its last use
+		asked,	// made or read for others: while it is asked for (Jobs)
 	};
 	using Bytes = std::shared_ptr<const std::vector<char>>;
 	struct Held {
 		Bytes shared;
 		Kept kept = Kept::step;
-		uint64_t used = 0;	// when it was last asked for (Kept::asked; 0: by no one)
 		const std::vector<char> &bytes() const { return *shared; }
 	};
 	// Values that stay and values that go in time (as many as the steps under way take) are kept in separate maps,
 	// so that drop and that_go scan what may go without what stays. Which map a value is in follows from its name
-	// alone.
-	static bool of_run(const Name &n) { return n.kind == Kind::request || n.kind == Kind::token; }
-
+	// alone (in_header).
+	//
 	// changed: where each name is appended when it comes to be held (not when one of its name is replaced) or is
 	// dropped, in the order it happens (nullptr: nowhere). What is cached of which values are held is repaired for
 	// these names and no other.
 	explicit Values(std::vector<Name> *changed = nullptr) : changed_(changed) {}
 
 	// Holds a value, in place of one of its name held before. Returns whether the name is new.
-	bool put(const Name &n, std::vector<char> &&bytes, Kept kept, uint64_t used = 0)
+	bool put(const Name &n, std::vector<char> &&bytes, Kept kept)
 	{
-		if (of_run(n))
+		if (in_header(n))
 			kept = Kept::run;
 		const auto [it, fresh] = among(n).try_emplace(n);
 		if (!fresh)
 			as_[(size_t)it->second.kept]--;
-		it->second = Held{ std::make_shared<const std::vector<char>>(std::move(bytes)), kept, used };
+		it->second = Held{ std::make_shared<const std::vector<char>>(std::move(bytes)), kept };
 		as_[(size_t)kept]++;
 		count_++;
 		if (fresh && changed_)
@@ -91,13 +89,6 @@ public:
 	{
 		const Held *h = held(n);
 		return h ? h->shared : nullptr;
-	}
-	// it was asked for now
-	void asked(const Name &n, uint64_t now)
-	{
-		std::map<Name, Held> &m = among(n);
-		if (const auto it = m.find(n); it != m.end())
-			it->second.used = now;
 	}
 	// Drops each value for which gone(name, held) is true, asked in name order. Only those that go in time are
 	// asked: a run's stay.
@@ -129,8 +120,8 @@ public:
 
 private:
 	std::map<Name, Held> run_, go_;	// a run's; those that go in time
-	std::map<Name, Held> &among(const Name &n) { return of_run(n) ? run_ : go_; }
-	const std::map<Name, Held> &among(const Name &n) const { return of_run(n) ? run_ : go_; }
+	std::map<Name, Held> &among(const Name &n) { return in_header(n) ? run_ : go_; }
+	const std::map<Name, Held> &among(const Name &n) const { return in_header(n) ? run_ : go_; }
 	std::vector<Name> *changed_;
 	uint64_t count_ = 0;
 	size_t as_[3] = {};	// by Kept

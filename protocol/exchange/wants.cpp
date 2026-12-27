@@ -8,30 +8,29 @@ namespace protocol {
 
 // ---- the weights and the tables
 
-Ranges weights_wants(const Env &env, const Residence &res, const std::map<Name, Asked> &asked, bool first, bool pressed, int storing)
+Ranges weights_wants(const Residence &res, const Fetch &in, int givers, bool first, bool pressed)
 {
 	Ranges out;
-	if (!res.pulled)
+	if (!res.pulled())
 		return out;
 	const bool copy = one_more_copy(res, first);
-	const int givers = std::clamp(storing, 1, env.terms.link.givers_at_once());
 	for (const Name &n : res.lacked(givers * Residence::of_each))
-		if (!copy || !pressed || asked.count(n))
+		if (!copy || !pressed || in.find(n))
 			out.wants.push_back(Want{ .name = n, .of = copy ? Class::spare : Class::bulk });
-	out.places = copy ? 0 : std::min(givers, res.pulled->to_come());
+	out.places = copy ? 0 : std::min(givers, res.pulled()->to_come());
 	return out;
 }
 
 // ---- the headers
 
-std::vector<Want> headers_wants(const Evidence &ev, const Headers &headers, const HeadersWanted &kept, const std::map<Name, Asked> *run_asked, uint64_t now)
+std::vector<Want> headers_wants(const Evidence &ev, const Headers &headers, const std::map<int32_t, HasMore> &has, const Fetch *run, uint64_t now)
 {
 	std::vector<Want> wants;
-	for (const auto &[requester, m] : kept.more) {
+	for (const auto &[requester, m] : has) {
 		if (!ev.to_ask(m.x, now))	// (until another says so)
 			continue;
 		const auto want = [&](const Name &n) {
-			if (!headers.holds(n) && !(run_asked && run_asked->count(n)))
+			if (!headers.holds(n) && !(run && run->find(n)))
 				wants.push_back(Want{ .name = n, .hint = m.x, .holds_up = HoldsUp::not_yet, .of = Class::bulk, .said = true });
 		};
 		const RequestId &r = m.said.request;
@@ -53,19 +52,19 @@ std::vector<Need> needs_of(const Lane &lane, const std::vector<Name> &fill)
 	return out;
 }
 
-WantsBy wants_by(const Lane &lane, const Jobs &jobs, const Placement &placement, const Residence &res, int32_t request_said, const std::vector<Name> &fill)
+WantsBy wants_by(const RunNow &run, const Placement &placement, const Residence &res, const std::vector<Name> &fill)
 {
-	const NeedsBy needs = needs_by(lane);
-	return WantsBy{ needs, needs.request ? -1 : request_said, jobs.changes(), placement.changes(), res.stored_changes, fill };
+	const NeedsBy needs = needs_by(run.lane);
+	return WantsBy{ needs, needs.request ? -1 : run.request_said, run.jobs.changes(), placement.changes(), res.stored_changes(), fill };
 }
 
 namespace {
 
 // a value a step waits for, unless the lane holds it (what it makes itself when asked, it asks of no one: a step's rows
 // of the tables its own storage holds)
-void want(const Lane &lane, const Jobs &jobs, std::vector<Want> &out, const Name &n, HoldsUp up, int32_t hint = -1)
+void want(const RunNow &run, std::vector<Want> &out, const Name &n, HoldsUp up, int32_t hint = -1)
 {
-	if (!lane.holds(n) && !jobs.makes(n))
+	if (!run.lane.holds(n) && !run.jobs.makes(n))
 		out.push_back(Want{ .name = n, .hint = hint, .holds_up = up, .of = Class::step });
 }
 
@@ -73,7 +72,7 @@ void want(const Lane &lane, const Jobs &jobs, std::vector<Want> &out, const Name
 
 // What it lacks of a lane's request, in the order it asks for it, need by need, each name once: where it is first
 // said, with what is said there of who may hold it
-std::vector<Want> wants(const Lane &lane, const Jobs &jobs, int32_t request_said, const std::vector<Need> &needs)
+std::vector<Want> wants(const RunNow &run, const std::vector<Need> &needs)
 {
 	std::vector<Want> out;
 	std::set<Name> seen;
@@ -83,34 +82,34 @@ std::vector<Want> wants(const Lane &lane, const Jobs &jobs, int32_t request_said
 	};
 	for (const Need &g : needs)
 		if (g.of == Need::Of::round) {
-			const Reduce r = reduce(lane, g.round);
+			const Reduce r = reduce(run.lane, g.round);
 			for (size_t i = 0; i < r.size(); i++)
 				if (const std::optional<Want> w = want_at(r, i, g.holds_up))
 					add(*w);
 		} else
-			for (const Want &w : routes(lane, jobs, request_said, g))
+			for (const Want &w : routes(run, g))
 				add(w);
 	return out;
 }
 
 // the names a need is asked by, as things are: by which values are held and which are coming (reads_value says which
 // names it looks at)
-std::vector<Want> routes(const Lane &lane, const Jobs &jobs, int32_t request_said, const Need &g)
+std::vector<Want> routes(const RunNow &run, const Need &g)
 {
 	using Of = Need::Of;
 	std::vector<Want> out;
 	switch (g.of) {
-	case Of::request: want(lane, jobs, out, request_name(lane.request), g.holds_up, request_said); break;
+	case Of::request: want(run, out, request_name(run.lane.request()), g.holds_up, run.request_said); break;
 	case Of::jobs:
-		for (const auto &[n, s] : jobs.all())	// likely of who asked
+		for (const auto &[n, s] : run.jobs.all())	// likely of who asked
 			if (!s.making)
-				for (const Name &m : jobs.made_of(n))
-					want(lane, jobs, out, m, g.holds_up, s.from);
+				for (const Name &m : run.jobs.made_of(n))
+					want(run, out, m, g.holds_up, s.from);
 		break;
 	case Of::round: break;	// (reduce)
-	case Of::value: want(lane, jobs, out, g.name, g.holds_up); break;
+	case Of::value: want(run, out, g.name, g.holds_up); break;
 	case Of::log:
-		if (!lane.logs.holder(g.name))	// (a log in its storage holds it not, written or being written)
+		if (!run.lane.logs().holder(g.name))	// (a log in its storage holds it not, written or being written)
 			out.push_back(Want{ .name = g.name, .holds_up = g.holds_up, .peer = true, .of = Class::bulk });
 		break;
 	}
@@ -124,7 +123,7 @@ bool reads_value(const Env &env, const Need &g, const Name &n)
 	using Of = Need::Of;
 	switch (g.of) {
 	case Of::request: return n.kind == Kind::request;
-	case Of::jobs: return n.kind == Kind::token || (n.kind == Kind::handed && n.at == env.graph.LAST());
+	case Of::jobs: return n.kind == Kind::token || env.graph.head_input(n);
 	case Of::round:	// (the head's: the parts it gathers are of shards of other stages)
 		if (n.step != g.step || n.round != g.round.round)
 			return false;
@@ -140,7 +139,7 @@ bool reads_value(const Env &env, const Need &g, const Name &n)
 
 // A sum (or a sum's slice) it lacks comes two ways, both open as long as it lacks it: of a node that holds it, or made
 // here of its parts. So its parts are asked for, each of its counterpart, and the sum besides, lazily (Want::lazy): a
-// value like any other whose maker is this node, soon while each part it lacks is on its way (Asker::ask_for). Here,
+// value like any other whose maker is this node, soon while each part it lacks is on its way (Asker::ask_one). Here,
 // what is wanted at a place of it: a part, the sum, one of the sum's other slices
 std::optional<Want> want_at(const Reduce &r, size_t place, HoldsUp up)
 {
@@ -153,6 +152,65 @@ std::optional<Want> want_at(const Reduce &r, size_t place, HoldsUp up)
 		return r.sum.held ? std::nullopt : std::optional(want(r.sum.name, true));
 	const Reduce::Value &s = r.slices[place - r.parts.size() - 1];
 	return s.held ? std::nullopt : std::optional(want(s.name));
+}
+
+// ---- kept from one settle to the next
+
+std::vector<char> Wanted::laid_out(const Lane &lane, std::vector<Need> &anew)
+{
+	std::vector<char> fresh;
+	std::vector<Routed> was = std::exchange(needs_, {});
+	size_t k = 0;	// (they keep their order: each looked for past the last found)
+	for (Need &n : anew) {
+		Routed &g = needs_.emplace_back();
+		g.need = std::move(n);
+		if (g.need.of != Need::Of::round)
+			continue;
+		const auto one = std::find_if(was.begin() + (ptrdiff_t)k, was.end(), [&](const Routed &x) { return x.reduce && x.need.round.sum == g.need.round.sum; });
+		fresh.resize(needs_.size());
+		if (one == was.end()) {
+			g.reduce = reduce(lane, g.need.round);
+			fresh.back() = true;
+		} else {
+			g.reduce = std::move(one->reduce);
+			k = (size_t)(one - was.begin()) + 1;
+		}
+	}
+	return fresh;
+}
+
+void Wanted::kept_up(const RunNow &run, std::vector<Need> *anew, const Changes &since, Fetch &f)
+{
+	std::vector<char> fresh;
+	if (anew)
+		fresh = laid_out(run.lane, *anew);
+	fresh.resize(needs_.size());
+	f.groups_are(needs_.size());
+	std::vector<size_t> places;
+	for (size_t i = 0; i < needs_.size(); i++) {
+		Routed &g = needs_[i];
+		const auto reads = [&](const Name &n) { return reads_value(run.lane.env(), g.need, n); };
+		if (!g.reduce) {
+			if (anew || std::any_of(since.held.begin(), since.held.end(), reads) || std::any_of(since.coming.begin(), since.coming.end(), reads))
+				f.want(i, routes(run, g.need));
+			continue;
+		}
+		Reduce &r = *g.reduce;
+		places.clear();
+		bool all = anew != nullptr;
+		if (!fresh[i])
+			for (const Name &n : since.held)
+				all |= reads(n) && held_other(run.lane, g.need.round, r, n, places);
+		const auto at = [&](size_t p) { f.want(i, p, want_at(r, p, g.need.holds_up)); };
+		if (all) {
+			f.places_are(i, r.size());
+			for (size_t p = 0; p < r.size(); p++)
+				at(p);
+		} else
+			for (size_t p : places)
+				at(p);
+	}
+	f.said();
 }
 
 }	// namespace protocol

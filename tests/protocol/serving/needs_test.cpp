@@ -30,9 +30,9 @@ TEST(needs_before_a_step)
 	CHECK(kinds(needs(w.lane)) == std::vector<Of>{ Of::request });
 	w.has_request();
 	CHECK(kinds(needs(w.lane)) == std::vector<Of>{ Of::jobs });	// (weights not loaded)
-	w.res.loaded = 1;
+	w.loads();
 	CHECK(kinds(needs(w.lane)) == std::vector<Of>{ Of::jobs });	// (no KV cache)
-	w.res.shard = -1;
+	w.res.moves_to(-1);
 	CHECK(kinds(needs(w.lane)) == std::vector<Of>{ Of::jobs });
 }
 
@@ -43,9 +43,9 @@ TEST(needs_of_the_next_steps)
 	OneLane w(1);	// on the last stage: a step begins with what stage 0 hands on
 	w.begins();
 	w.has_request();
-	w.res.loaded = 1;
+	w.loads();
 	std::optional<Name> rows;
-	CHECK(w.lane.next(rows) && w.lane.run->kv.cache == EMPTY && !summed(w.lane));
+	CHECK(w.lane.next(rows) && w.lane.run()->kv.cache == EMPTY && !summed(w.lane));
 	const std::vector<Need> lacks = needs(w.lane);
 	CHECK(lacks.front().of == Of::jobs);
 	std::vector<Name> begins;
@@ -75,7 +75,7 @@ TEST(needs_follow_from_what_they_are_laid_out_by)
 	w.has_request();
 	const NeedsBy with = needs_by(w.lane);
 	CHECK(!(with == before) && with.request);
-	w.res.loaded = 1;
+	w.loads();
 	const NeedsBy loaded = needs_by(w.lane);
 	CHECK(!(loaded == with) && loaded.loaded == 1);
 	std::optional<Name> rows;
@@ -93,7 +93,7 @@ TEST(needs_an_all_reduce_by_what_the_lane_holds)
 	OneLane w(1, OneLane::terms_on(l), l);
 	w.begins();
 	const RequestId r = w.r;
-	const auto holds = [&](const Name &n) { w.lane.run->values.put(n, { 'v' }, Values::Kept::step); };
+	const auto holds = [&](const Name &n) { w.lane.put(n, { 'v' }); };
 	Round a{ 0, 0, sum_name(r, 0, 0, 3), {}, {} };
 	for (int32_t p = 0; p < 4; p++)
 		a.parts.push_back(part_name(r, p, 0, 3));

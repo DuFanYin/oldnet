@@ -1,5 +1,6 @@
 // Tests of how a node's asks go on (protocol/exchange/fetch.h): a node that does not give is passed; what a value is
-// wanted for; an ask that stands; wants by place; asked again whatever it is wanted for; the copies going from a node cost.
+// wanted for; an ask that stands; wants by place; asked again whatever it is wanted for; what is asked for of what is
+// missing; the copies going from a node cost.
 #include <array>
 #include <cstdint>
 #include <optional>
@@ -8,8 +9,10 @@
 
 #include "protocol/exchange/fetch.h"
 #include "tests/check.h"
+#include "tests/protocol/exchange/fetch_fixture.h"
 
 using namespace protocol;
+using namespace fetch_fixture;
 
 // What a node asked for a value answers decides whether it is asked on (Fetch::answered), whatever the class of the value:
 // a step's, one a log is filled with, a shard's weights. One that holds it not is passed, the value to be asked for now; an answer of
@@ -24,74 +27,72 @@ TEST(fetch_passes_a_node_that_does_not_give)
 	const uint64_t apart = 50;
 	for (const auto &[n, in] : std::vector<std::pair<Name, Class>>{ { handed_name(r, 0, 3), Class::step }, { sum_name(r, 1, 0, 3), Class::bulk }, { weights_name(1, 0), Class::spare } }) {
 		Fetch f;
-		f.say({ Want{ n } });
-		Asked &a = f.asked.at(n);
-		const auto asks = [&](int32_t x, uint64_t at, bool taken = true) {
-			f.asks(a, x, in);
-			a.taken = taken;
-			a.left = !taken;
-			f.asked_at(a, at);
-		};
-		a.of = in;
+		f.say({ as(in, n) });
+		Asked &a = *f.find(n);
 		const std::array<uint64_t, classes> apart_by{ in == Class::step ? apart : 1, in == Class::bulk ? apart : 1, in == Class::spare ? apart : 1 };
-		const auto says = [&](int32_t x, uint64_t t, bool held, uint32_t ahead = 0, uint32_t life = 1, std::optional<Class> of = std::nullopt) {
-			a.of = of.value_or(in);
+		const auto says = [&](int32_t x, uint64_t t, bool held, uint32_t ahead = 0, uint32_t life = 1) {
 			f.answered(Answer{ n, held, ahead }, x, Stamp{ Life{ life, (uint32_t)x }, t }, t, apart_by);
-			a.of = in;
+		};
+		const auto comes = [&](int32_t x, uint32_t k, uint32_t life, uint64_t now) {
+			return f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), k * piece_bytes), x, Life{ life, (uint32_t)x }, now, ms_ns(4));
 		};
 		// not held
-		asks(4, 100);
+		ask(f, a, 4, 100);
 		says(5, 10, false);
-		CHECK(a.passed.empty() && a.at() == 100);
+		CHECK(a.passed().empty() && a.at() == 100);
 		says(4, 10, false);
-		CHECK(a.passed == (std::vector<int32_t>{ 4 }) && a.at() == 0, n.str());
-		asks(3, 150, false);	// (left with it, to be made)
+		CHECK(a.passed() == (std::vector<int32_t>{ 4 }) && a.at() == 0, n.str());
+		ask(f, a, 3, 150, Maker::soon);
 		says(3, 10, false);
 		CHECK(a.is_passed(3) == in_storage(n) && (a.at() == 0) == in_storage(n), n.str());
-		a.passed = { 4 };
+		CHECK(a.passed() == (std::vector<int32_t>{ 4 }) && a.at() == 150, n.str());
 		// held: fewer bytes before it, then no fewer
-		asks(6, 200);
+		ask(f, a, 6, 200);
 		says(6, 1000, true, 3000);
 		says(6, 1000 + apart, true, 2000);
-		CHECK(!a.still && a.from == 6);
+		CHECK(!a.still() && a.from() == 6);
 		says(6, 1000 + 2 * apart - 1, true, 2000);
-		CHECK(!a.still);
+		CHECK(!a.still());
 		says(6, 1000 + 2 * apart, true, 2000);
-		CHECK(a.still && a.at() == 200 && !a.is_passed(6), n.str());
+		CHECK(a.still() && a.at() == 200 && !a.is_passed(6), n.str());
 		// a piece of it, come behind that word
-		std::optional<std::vector<char>> whole;
-		bool began = false;
-		CHECK(f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), 0), 6, Life{ 1, 6 }, 550, whole, ms_ns(4), began) && !whole && !a.still);
+		const Fetch::Took first = comes(6, 0, 1, 550);
+		CHECK(first.taken && first.began && !first.whole && !a.still());
 		says(6, 1000 + 3 * apart, true, 2000);
-		CHECK(!a.still);
-		says(6, 1000 + 4 * apart, true, 2000, 1, in == Class::step ? Class::bulk : Class::step);
-		CHECK(!a.still);
+		CHECK(!a.still());
+		// asked as another class, and as this one again
+		const Class other = in == Class::step ? Class::bulk : Class::step;
+		f.say({ as(other, n) });
+		ask(f, a, 6, 551);
+		says(6, 1000 + 4 * apart, true, 2000);
+		CHECK(a.of() == other && !a.still());
+		f.say({ as(in, n) });
+		ask(f, a, 6, 552);
 		says(6, 1000 + 5 * apart, true, 2000);
-		CHECK(!a.still);
+		CHECK(a.of() == in && !a.still());
 		says(6, 10, true, 2000, 2);
-		CHECK(!a.still);
+		CHECK(!a.still());
 		says(6, 10 + apart, true, 2000, 2);
-		CHECK(a.still);
+		CHECK(a.still());
 		// it reads: it is stayed with, and the word after is compared with none before
 		f.answered(Answer{ n, true, 0, true }, 6, Stamp{ Life{ 2, 6 }, 10 + 2 * apart }, 1, apart_by);
-		CHECK(!a.still && a.from == 6);
+		CHECK(!a.still() && a.from() == 6);
 		says(6, 10 + 3 * apart, true, 2000, 2);
-		CHECK(!a.still);
+		CHECK(!a.still());
 		// next to leave, and nothing came: no reason to stay
 		says(6, 10 + 4 * apart, true, 0, 2);
-		CHECK(!a.still);
+		CHECK(!a.still());
 		says(6, 10 + 5 * apart, true, 0, 2);
-		CHECK(a.still);
+		CHECK(a.still());
 		// a piece that another brought first: it gives all the same
-		CHECK(!f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), 0), 6, Life{ 2, 6 }, 555, whole, ms_ns(4), began) && !a.still);
+		CHECK(!comes(6, 0, 2, 555).taken && !a.still());
 		says(6, 10 + 6 * apart, true, 0, 2);
-		CHECK(!a.still);
+		CHECK(!a.still());
 		says(6, 10 + 7 * apart, true, 0, 2);
-		CHECK(a.still);
+		CHECK(a.still());
 		// one passed that gives again is in the turn again; another node's piece does not take the ask from the one asked
-		a.still = false;
-		a.passed = { 4 };
-		CHECK(f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), piece_bytes), 4, Life{ 1, 4 }, 560, whole, ms_ns(4), began) && a.passed.empty() && a.from == 6);
+		CHECK(a.passed() == (std::vector<int32_t>{ 4 }));
+		CHECK(comes(4, 1, 1, 560).taken && a.passed().empty() && a.from() == 6);
 	}
 }
 
@@ -102,9 +103,8 @@ TEST(fetch_asks_at_once_as_of_a_class_before)
 	const RequestId r{ 9, 1 };
 	const Name n = sum_name(r, 1, 0, 3), m = sum_name(r, 1, 1, 3);
 	const auto log = [](const Name &x) {
-		Want w{ x };
+		Want w = as(Class::bulk, x);
 		w.peer = true;
-		w.of = Class::bulk;
 		return w;
 	};
 	Fetch f;
@@ -112,21 +112,18 @@ TEST(fetch_asks_at_once_as_of_a_class_before)
 	f.places_are(0, 1);
 	f.want(1, { log(n), log(m) });
 	f.said();
-	for (const Name &x : { n, m }) {
-		f.asks(f.asked.at(x), 3, Class::bulk);
-		f.asked_at(f.asked.at(x), 100);
-	}
-	CHECK(f.due(110, 50).empty() && f.asks_as(Class::bulk) && !f.asks_as(Class::spare));
+	for (const Name &x : { n, m })
+		ask(f, *f.find(x), 3, 100);
+	CHECK(f.due({}, 110, 50).empty() && f.asks_as(Class::bulk) && !f.asks_as(Class::spare));
 	f.want(0, 0, Want{ n });
 	f.said();
-	const std::vector<Asked *> due = f.due(110, 50);
-	CHECK(due.size() == 1 && due[0] == &f.asked.at(n) && f.want(*due[0]).of == Class::step && !f.want(*due[0]).peer);
-	f.asks(*due[0], 3, Class::step);
-	f.asked_at(*due[0], 110);
+	const std::vector<Asked *> due = f.due({}, 110, 50);
+	CHECK(due.size() == 1 && due[0] == f.find(n) && f.want(*due[0]).of == Class::step && !f.want(*due[0]).peer);
+	ask(f, *due[0], 3, 110);
 	f.want(0, 0, std::nullopt);
 	f.said();
-	CHECK(f.want(f.asked.at(n)).of == Class::bulk && f.due(120, 50).empty() && f.due(150, 50) == (std::vector<Asked *>{ &f.asked.at(m) }) &&
-	      f.due(160, 50).size() == 2);
+	CHECK(f.want(*f.find(n)).of == Class::bulk && f.due({}, 120, 50).empty() && f.due({}, 150, 50) == (std::vector<Asked *>{ f.find(m) }) &&
+	      f.due({}, 160, 50).size() == 2);
 }
 
 // An ask that stands (Fetch::stands) is not among those to ask, however long ago it was asked, until the time it stands
@@ -140,18 +137,16 @@ TEST(fetch_looks_at_an_ask_that_stands_when_it_is_to_be_said_again)
 	f.groups_are(1);
 	f.want(0, { Want{ n }, Want{ m }, Want{ k } });
 	f.said();
-	Asked &an = f.asked.at(n), &am = f.asked.at(m), &ak = f.asked.at(k);
-	f.asks(an, 3, Class::step);
-	f.asks(am, 4, Class::step);
-	f.asks(ak, 3, Class::step);
-	for (Asked *a : { &an, &am, &ak })
-		f.asked_at(*a, 100);
+	Asked &an = *f.find(n), &am = *f.find(m), &ak = *f.find(k);
+	ask(f, an, 3, 100);
+	ask(f, am, 4, 100);
+	ask(f, ak, 3, 100);
 	f.stands(an, 1000);
 	f.stands(am, 1000);
-	CHECK(f.due(150, 50) == std::vector<Asked *>{ &ak } && an.until() == 1000);
+	CHECK(f.due({}, 150, 50) == std::vector<Asked *>{ &ak } && an.until() == 1000);
+	CHECK(f.is_due({ &ak }, 150, 50) && !f.is_due({ &an, &ak }, 150, 50) && !f.is_due({}, 150, 50) && !f.is_due({ &ak }, 1000, 50));
 	// what is heard of node 3 is other: of those that stand, the one at it
-	f.heard(3);
-	CHECK(f.due(151, 50) == (std::vector<Asked *>{ &an, &ak }) && an.until() == 0 && am.until() == 1000);
+	CHECK(f.due({ 3 }, 151, 50) == (std::vector<Asked *>{ &an, &ak }) && an.until() == 0 && am.until() == 1000);
 	f.asked_at(an, 151);
 	f.asked_at(ak, 151);
 	// the earliest time stands
@@ -161,23 +156,23 @@ TEST(fetch_looks_at_an_ask_that_stands_when_it_is_to_be_said_again)
 	f.looked_by(am, 2000);
 	f.looked_by(ak, 300);
 	CHECK(an.until() == 500 && am.until() == 1000 && ak.until() == 0);
-	CHECK(f.due(499, 1000).empty() && f.due(500, 1000) == std::vector<Asked *>{ &an });
+	CHECK(f.due({}, 499, 1000).empty() && f.due({}, 500, 1000) == std::vector<Asked *>{ &an });
 	f.asked_at(an, 500);
 	// wanted as it was: it stands; wanted otherwise (a step waits for it now): looked at now
 	f.want(0, { Want{ n }, Want{ m }, Want{ k } });
 	f.said();
-	CHECK(f.due(501, 1000).empty() && f.stand_now() == 1);
+	CHECK(f.due({}, 501, 1000).empty() && f.stand_now() == 1);
 	Want now{ m };
 	now.holds_up = HoldsUp::stopped;
 	f.want(0, 1, now);
 	f.said();
-	CHECK(f.due(501, 1000) == std::vector<Asked *>{ &am } && f.stand_now() == 0);
+	CHECK(f.due({}, 501, 1000) == std::vector<Asked *>{ &am } && f.stand_now() == 0);
 	// asked for no more
 	f.asked_at(am, 501);
 	f.stands(am, 3000);
 	f.want(0, 1, std::nullopt);
 	f.said();
-	CHECK(!f.asked.count(m) && f.stand_now() == 0 && f.due(3000, 5000).empty());
+	CHECK(!f.find(m) && f.stand_now() == 0 && f.due({}, 3000, 5000).empty());
 }
 
 // What is wanted, a place at a time: a name wanted at two places is asked for once, as the first has it, and keeps its ask
@@ -188,35 +183,31 @@ TEST(fetch_wants_by_place)
 	const RequestId r{ 9, 1 };
 	const Name a = token_name(r, 1), b = token_name(r, 2), c = token_name(r, 3);
 	std::vector<Name> noted;
-	Fetch f(&noted);
+	Fetch f(nullptr, &noted);
 	f.groups_are(2);
 	f.want(0, { Want{ a }, Want{ b } });
 	f.want(1, { Want{ b, 7 }, Want{ c } });
 	f.said();
-	CHECK(f.wants() == (std::vector<Want>{ Want{ a }, Want{ b }, Want{ c } }) && f.asked.size() == 3 && f.want(f.asked.at(b)).hint == -1);
-	f.asked.at(b).to = 5;
+	CHECK(f.wants() == (std::vector<Want>{ Want{ a }, Want{ b }, Want{ c } }) && f.size() == 3 && f.want(*f.find(b)).hint == -1);
+	ask(f, *f.find(b), 5, 5);
 	f.want(0, 1, std::nullopt);
 	f.said();
-	CHECK(f.wants() == (std::vector<Want>{ Want{ a }, Want{ b, 7 }, Want{ c } }) && f.asked.at(b).to == 5);	// (as the second place has it)
+	CHECK(f.wants() == (std::vector<Want>{ Want{ a }, Want{ b, 7 }, Want{ c } }) && f.find(b)->to() == 5);	// (as the second place has it)
 	f.want(0, 0, Want{ c });
 	f.want(1, 1, Want{ a });
 	f.said();
-	CHECK(f.wants() == (std::vector<Want>{ Want{ c }, Want{ b, 7 }, Want{ a } }) && f.asked.at(b).to == 5);
-	std::optional<std::vector<char>> whole;
-	bool began = false;
-	f.take(piece_at(b, std::vector<char>(2 * piece_bytes, 'x'), 0), 5, Life{ 1, 5 }, 10, whole, ms_ns(4), began);
-	CHECK(!whole && f.coming.count(b) == 1);
+	CHECK(f.wants() == (std::vector<Want>{ Want{ c }, Want{ b, 7 }, Want{ a } }) && f.find(b)->to() == 5);
+	CHECK(!f.take(piece_at(b, std::vector<char>(2 * piece_bytes, 'x'), 0), 5, Life{ 1, 5 }, 10, ms_ns(4)).whole && f.coming(b));
 	f.want(1, 0, std::nullopt);
 	f.said();
-	CHECK(f.wants() == (std::vector<Want>{ Want{ c }, Want{ a } }) && f.coming.empty() && !f.asked.count(b) &&
+	CHECK(f.wants() == (std::vector<Want>{ Want{ c }, Want{ a } }) && f.held_bytes() == 0 && !f.coming(b) && !f.find(b) &&
 	      noted == (std::vector<Name>{ b, b }));
-	f.take(piece_at(a, std::vector<char>(4, 'y'), 0), 5, Life{ 1, 5 }, 20, whole, ms_ns(4), began);
-	CHECK(whole && !f.asked.count(a));
+	CHECK(f.take(piece_at(a, std::vector<char>(4, 'y'), 0), 5, Life{ 1, 5 }, 20, ms_ns(4)).whole && !f.find(a));
 	f.said();
-	CHECK(f.asked.count(a) == 1 && f.wants() == (std::vector<Want>{ Want{ c }, Want{ a } }));
+	CHECK(f.find(a) && f.wants() == (std::vector<Want>{ Want{ c }, Want{ a } }));
 	f.groups_are(1);
 	f.said();
-	CHECK(f.wants() == (std::vector<Want>{ Want{ c } }) && f.asked.size() == 1);
+	CHECK(f.wants() == (std::vector<Want>{ Want{ c } }) && f.size() == 1);
 }
 
 // A value is asked for again an answer's time after, whatever it is wanted for: it is asked again for a piece lost. In the
@@ -224,22 +215,20 @@ TEST(fetch_wants_by_place)
 TEST(fetch_asks_again_whatever_it_is_wanted_for)
 {
 	const RequestId r{ 9, 1 };
-	Want log{ sum_name(r, 1, 0, 3) }, copy{ weights_name(1, 0) };
-	log.of = Class::bulk;
-	copy.of = Class::spare;
+	const Want log = as(Class::bulk, sum_name(r, 1, 0, 3)), copy = as(Class::spare, weights_name(1, 0));
 	const Name a = handed_name(r, 0, 3);
 	Fetch f;
 	f.say({ log, Want{ a }, copy });
 	const auto due = [&](uint64_t now) {
 		std::vector<Name> out;
-		for (const Asked *x : f.due(now, 70))
+		for (const Asked *x : f.due({}, now, 70))
 			out.push_back(f.want(*x).name);
 		return out;
 	};
 	CHECK(due(100) == (std::vector<Name>{ log.name, a, copy.name }));
-	f.asked_at(f.asked.at(copy.name), 100);
-	f.asked_at(f.asked.at(a), 110);
-	f.asked_at(f.asked.at(log.name), 110);
+	f.asked_at(*f.find(copy.name), 100);
+	f.asked_at(*f.find(a), 110);
+	f.asked_at(*f.find(log.name), 110);
 	CHECK(due(169).empty() && due(170) == (std::vector<Name>{ copy.name }) && due(180) == (std::vector<Name>{ log.name, a, copy.name }));
 }
 
@@ -250,19 +239,16 @@ TEST(fetch_asks_again_while_pieces_arrive)
 	const Name n = weights_name(1, 0);
 	const uint32_t P = piece_bytes;
 	Fetch f;
-	f.say({ Want{ n } });
-	Asked &a = f.asked.at(n);
-	f.asks(a, 7, Class::bulk);
-	Fetch::window_is(a, 0, 8 * P);
-	f.asked_at(a, 100);
-	std::optional<std::vector<char>> whole;
-	bool began = false;
-	const auto comes = [&](uint32_t at, uint64_t now) { return f.take(Piece{ n, at * P, 16 * P, std::vector<char>(P, 'x') }, 7, Life{ 1, 7 }, now, whole, 0, began); };
-	CHECK(comes(0, 140) && began && !whole && a.at() == 100);
-	CHECK(f.due(149, 50).empty() && f.due(150, 50) == std::vector<Asked *>{ &a });
+	f.say({ as(Class::bulk, n) });
+	Asked &a = *f.find(n);
+	ask(f, a, 7, 100, Maker::no, 8 * P);
+	const auto comes = [&](uint32_t at, uint64_t now) { return f.take(Piece{ n, at * P, 16 * P, std::vector<char>(P, 'x') }, 7, Life{ 1, 7 }, now, 0); };
+	const Fetch::Took first = comes(0, 140);
+	CHECK(first.taken && first.began && first.of == Class::bulk && !first.whole && a.at() == 100);
+	CHECK(f.due({}, 149, 50).empty() && f.due({}, 150, 50) == std::vector<Asked *>{ &a });
 	f.asked_at(a, 150);
-	CHECK(comes(1, 160) && comes(2, 170) && a.at() == 150 && f.due(199, 50).empty());
-	CHECK(comes(3, 180) && a.at() == 0 && f.due(181, 50) == std::vector<Asked *>{ &a });
+	CHECK(comes(1, 160).taken && comes(2, 170).taken && a.at() == 150 && f.due({}, 199, 50).empty());
+	CHECK(comes(3, 180).taken && a.at() == 0 && f.due({}, 181, 50) == std::vector<Asked *>{ &a });
 }
 
 // An ask that stands where it is kept, said up to a poll period ago, stands no more once a piece of its value comes:
@@ -273,90 +259,157 @@ TEST(fetch_a_piece_ends_its_asks_standing)
 	const uint32_t P = piece_bytes;
 	Fetch f;
 	f.say({ Want{ n } });
-	Asked &a = f.asked.at(n);
-	f.asks(a, 3, Class::step);
-	Fetch::window_is(a, 0, 64 * 1024);
-	f.asked_at(a, 100);
+	Asked &a = *f.find(n);
+	ask(f, a, 3, 100, Maker::soon);
 	f.stands(a, 1100);
-	CHECK(f.due(139, 50).empty() && a.until() == 1100);
-	std::optional<std::vector<char>> whole;
-	bool began = false;
-	CHECK(f.take(Piece{ n, 0, 4 * P, std::vector<char>(P, 'x') }, 3, Life{ 1, 7 }, 140, whole, 0, began));
-	CHECK(a.until() == 0 && a.at() == 140 && f.due(189, 50).empty() && f.due(190, 50) == std::vector<Asked *>{ &a });
+	CHECK(f.due({}, 139, 50).empty() && a.until() == 1100);
+	CHECK(f.take(Piece{ n, 0, 4 * P, std::vector<char>(P, 'x') }, 3, Life{ 1, 7 }, 140, 0).taken);
+	CHECK(a.until() == 0 && a.at() == 140 && f.due({}, 189, 50).empty() && f.due({}, 190, 50) == std::vector<Asked *>{ &a });
 }
 
 // What is asked of no one only for want of a slot presses as what is asked does, as the class it is wanted as
 TEST(fetch_what_waits_for_a_slot_presses)
 {
-	Want w{ weights_name(1, 0) };
-	w.of = Class::bulk;
+	const Want w = as(Class::bulk, weights_name(1, 0));
 	Fetch f;
 	f.say({ w });
-	Asked &a = f.asked.at(w.name);
+	Asked &a = *f.find(w.name);
 	CHECK(!f.asks_as(Class::bulk));
-	Fetch::waits_for_slot(a, true);
+	a.waits_for_slot(true);
 	CHECK(f.asks_as(Class::bulk) && !f.asks_as(Class::spare) && !f.asks_as(Class::step));
-	Fetch::waits_for_slot(a, false);
+	a.waits_for_slot(false);
 	CHECK(!f.asks_as(Class::bulk));
-	f.asks(a, 7, Class::bulk);
+	ask(f, a, 7, 100);
 	CHECK(f.asks_as(Class::bulk));
 }
 
-// What becomes of an ask as it is gone about, each a step the fetch takes of it: looked at, it lacks the value from
-// then, the node that stood still is passed and a counterpart that did not answer is silent; the turn's end; late once;
-// asked of another node it waits no more where its ask was kept, and what the other said says nothing; the asks kept at
-// a node said again with one; and what a node made before a value that came was lost
-TEST(fetch_an_ask_as_it_is_gone_about)
+// Looked at, to be asked: it lacks the value from then; the node that stood still is passed; a counterpart that did not
+// answer an ask left with it is silent, until another is the counterpart or the turn is over
+TEST(fetch_an_ask_as_it_is_looked_at)
+{
+	const Name n = handed_name(RequestId{ 9, 1 }, 0, 3);
+	Fetch f;
+	f.say({ Want{ n } });
+	Asked &a = *f.find(n);
+	ask(f, a, 3, 50);
+	for (uint64_t t : { 10, 20 })
+		f.answered(Answer{ n, true, 5 }, 3, Stamp{ Life{ 1, 3 }, t }, t, { 1, 1, 1 });
+	CHECK(a.still());
+	CHECK(a.looked_at(Counterpart{ 5 }, false, 100).of == -1 && a.lacked_since() == 100 && a.is_passed(3) && !a.still() && a.own() == 5 && !a.own_silent());
+	a.looked_at(Counterpart{ 5 }, true, 200);
+	CHECK(a.lacked_since() == 100 && a.own_silent());
+	a.looked_at(Counterpart{ 5 }, false, 300);
+	CHECK(a.own_silent());
+	a.looked_at(Counterpart{ 6, true }, true, 400);	// (it was the one before that did not answer)
+	CHECK(!a.own_silent() && a.own() == 6 && a.stands_in());
+	a.looked_at(Counterpart{ 6, true }, true, 500);
+	a.turn_came(Placement::Turn{ true, false, 2, 4 });
+	CHECK(a.own_silent() && a.named().begun);
+	a.turn_over();
+	CHECK(a.passed().empty() && !a.named().begun && !a.own_silent());
+}
+
+// An ask left with a node that keeps it waits there while it is left with that same one; asked of it as of one that holds
+// the value, or of another, it waits there no more. What a node said is compared with what it says next as long as no
+// other was asked between
+TEST(fetch_an_ask_goes_to_a_node)
+{
+	const Name n = handed_name(RequestId{ 9, 1 }, 0, 3);
+	Fetch f;
+	f.say({ Want{ n } });
+	Asked &a = *f.find(n);
+	const auto keeps = [&] { f.answered(Answer{ n, false, 0, false, true }, 3, Stamp{ Life{ 1, 3 }, 500 }, 550, { 1, 1, 1 }); };
+	const auto holds = [&](uint64_t t) { f.answered(Answer{ n, true, 5 }, 3, Stamp{ Life{ 1, 3 }, t }, t, { 1, 1, 1 }); };
+	CHECK(ask(f, a, 3, 600, Maker::soon, 100) == (std::vector<Ask>{ Ask{ n, 0, 100 } }));
+	CHECK(a.to() == 3 && !a.taken() && a.left() && a.maker() == Maker::soon && a.last() == 600 && a.at() == 600 && a.len() == 100 && a.on_its_way());
+	keeps();
+	CHECK(a.kept().at == 550 && a.kept().life == (Life{ 1, 3 }));
+	ask(f, a, 3, 610, Maker::later);
+	CHECK(a.kept().at == 550 && !a.on_its_way());
+	ask(f, a, 3, 620);
+	CHECK(a.kept().at == 0 && a.taken() && !a.left() && a.on_its_way());
+	ask(f, a, 3, 630, Maker::soon);
+	keeps();
+	ask(f, a, 4, 640, Maker::soon);
+	CHECK(a.kept().at == 0 && a.to() == 4);
+	f.goes_to(a, -1, false, Maker::no, 650);	// of no one: looked at again as long after, and what it was asked last stands
+	CHECK(a.at() == 650 && a.last() == 640 && a.to() == 4 && a.left());
+	// what node 3 says
+	ask(f, a, 3, 660);
+	holds(1000);
+	ask(f, a, 3, 670);
+	holds(1001);
+	CHECK(a.still());
+	ask(f, a, 4, 680);
+	ask(f, a, 3, 690);
+	holds(1002);
+	CHECK(!a.still());
+}
+
+// The asks kept at a node are said again with one, unless pieces of them come; and what a node made before a value that
+// came was lost, if it is missing still by then
+TEST(fetch_the_asks_kept_at_a_node)
 {
 	const RequestId r{ 9, 1 };
 	const Name n = handed_name(r, 0, 3), m = handed_name(r, 0, 4);
 	Fetch f;
 	f.say({ Want{ n }, Want{ m } });
-	Asked &a = f.asked.at(n), &b = f.asked.at(m);
-	a.word.of = 3;
-	a.still = true;
-	Fetch::looked_at(a, 100, true);
-	CHECK(a.lacked_since == 100 && a.is_passed(3) && a.own_silent && !a.still);
-	Fetch::looked_at(a, 200, false);
-	CHECK(a.lacked_since == 100 && a.own_silent);
-	Fetch::turn_came(a, Placement::Turn{ true, false, 2, 4 });
-	CHECK(a.named.begun);
-	Fetch::turn_over(a);
-	CHECK(a.passed.empty() && !a.named.begun && !a.own_silent);
-	// left with node 3, which is to make it and keeps the ask
-	f.asks(a, 3, Class::step);
-	Fetch::asked_as(a, false, Maker::soon, 600);
-	CHECK(!a.taken && a.left && a.maker == Maker::soon && a.last == 600 && a.on_its_way());
-	a.kept = Asked::Kept{ Life{ 1, 3 }, 550 };
-	Fetch::goes_to(a, 3, true);
-	CHECK(a.kept.at == 550 && a.word.of == 3);
-	Fetch::goes_to(a, 3, false);	// (asked of it as one that holds it: it waits there no more)
-	CHECK(a.kept.at == 0 && a.word.of == 3);
-	a.kept = Asked::Kept{ Life{ 1, 3 }, 550 };
-	Fetch::goes_to(a, 4, true);
-	CHECK(a.kept.at == 0 && a.word.of == -1);
-	Fetch::asked_as(a, true, Maker::no, 650);
-	Fetch::window_is(a, 16, 8);
-	CHECK(a.taken && !a.left && a.off == 16 && a.len == 8);
-	// said again at node 3: the other kept there with it, unless pieces of it come
-	f.asks(a, 3, Class::step);
-	f.asks(b, 3, Class::step);
-	a.kept = Asked::Kept{ Life{ 1, 3 }, 550 };
-	b.kept = Asked::Kept{ Life{ 1, 3 }, 560 };
-	std::vector<Name> said;
-	const auto say = [&](const Name &other, const Asked &) { said.push_back(other); };
-	f.said_again_at(a, 3, 700, say);
-	CHECK(said == std::vector<Name>{ m } && b.kept.at == 700 && a.kept.at == 550);
-	f.said_again_at(a, 4, 800, say);
-	CHECK(said.size() == 1 && b.kept.at == 700);
+	Asked &a = *f.find(n), &b = *f.find(m);
+	const Life life{ 1, 3 };
+	for (const Name &x : { n, m }) {
+		ask(f, *f.find(x), 3, 600, Maker::soon, 100);
+		f.answered(Answer{ x, false, 0, false, true }, 3, Stamp{ life, 500 }, 550, { 1, 1, 1 });
+	}
+	CHECK(f.kept_at(3, life) == (std::vector<Name>{ n, m }) && f.kept_at(4, life) == std::vector<Name>{} && !f.kept_at(3, Life{ 2, 3 }));
+	CHECK(f.said_again(a, 700) == (std::vector<Ask>{ Ask{ m, 0, 100 } }) && b.kept().at == 700 && a.kept().at == 550);
+	f.kept_still(3, Life{ 2, 3 }, 800);
+	f.kept_still(3, life, 650);
+	CHECK(a.kept().at == 650 && b.kept().at == 700);
 	// the first piece of a value node 3 made after m came: m, kept there, was lost on its way if missing still by then
-	bool all = false;
-	int32_t of = -1;
 	f.lost_behind(3, Class::step, 900, [&](const Name &x) { return x == m; });
-	CHECK(!f.lost_due(899) && f.lost_due(900) && !f.lost_now(a, 900, all, of) && f.lost_now(b, 900, all, of) && all && of == 3);
-	f.comes(m);
-	f.said_again_at(a, 3, 950, say);	// (pieces of it come: it is asked by them)
-	CHECK(said.size() == 1);
+	CHECK(!f.lost_due(899) && f.lost_due(900) && a.looked_at({}, false, 900).of == -1);
+	CHECK(b.looked_at({}, false, 899).of == -1);
+	const Asked::Lost lost = b.looked_at({}, false, 900);
+	CHECK(lost.of == 3 && lost.all && b.looked_at({}, false, 901).of == -1);
+	// a parity of m's comes, and none of its pieces: m is asked by its pieces
+	CHECK(f.take(Piece{ m, 0, 4 * piece_bytes, std::vector<char>(piece_bytes, 'x'), 2 }, 3, life, 910, 0).taken && b.kept().at == 700);
+	CHECK(f.said_again(a, 950).empty() && !f.kept_at(3, life));
+	// left with another node
+	ask(f, a, 4, 960, Maker::soon);
+	CHECK(f.said_again(a, 970).empty() && b.kept().at == 700);
+}
+
+// What is asked for of a value (Fetch::asks): the window from the first piece missing, of it the pieces missing only; as
+// lost, of the node it was on its way from: all of that, or the missing pieces of the kept parity's run and nothing else.
+// What takes a slot is asked for only if it is held
+TEST(fetch_asks_for_what_is_missing)
+{
+	const uint32_t P = piece_bytes;
+	const Name n = weights_name(1, 0);
+	for (const Class of : { Class::step, Class::bulk }) {
+		const bool ready = of == Class::bulk;
+		Fetch f;
+		f.say({ as(of, n) });
+		Asked &a = *f.find(n);
+		const auto asks = [&](int32_t x, const Asked::Lost &lost = {}) {
+			f.goes_to(a, x, true, Maker::no, 100);
+			return f.asks(a, x, 4 * P, lost);
+		};
+		const auto comes = [&](uint32_t k, uint8_t parity = 0) { f.take(Piece{ n, k * P, 8 * P, std::vector<char>(P, 'x'), parity }, 3, Life{ 1, 3 }, 200, 10); };
+		const auto part = [&](uint32_t k, uint32_t pieces, bool lost = false) { return Ask{ n, k * P, pieces * P, ready, of, lost }; };
+		CHECK(asks(3) == (std::vector<Ask>{ part(0, 4) }) && a.off() == 0 && a.len() == 4 * P && a.may_give());
+		comes(0);
+		comes(2);
+		CHECK(asks(3) == (std::vector<Ask>{ part(1, 1), part(3, 2) }) && a.off() == P && a.len() == 4 * P);
+		CHECK(asks(3, { 3, true }) == (std::vector<Ask>{ part(1, 1, true), part(3, 2, true) }));
+		CHECK(asks(4, { 3, true }) == (std::vector<Ask>{ part(1, 1), part(3, 2) }));
+		comes(3, 3);	// (a parity of pieces 3 to 5)
+		CHECK(f.lost_due(210) && !f.lost_due(209));
+		const Asked::Lost lost = a.looked_at({}, false, 210);
+		CHECK(lost.of == 3 && !lost.all);
+		CHECK(asks(3, lost) == (std::vector<Ask>{ part(3, 3, true) }) && a.off() == P && a.len() == 4 * P);
+		CHECK(asks(4, lost) == (std::vector<Ask>{ part(1, 1), part(3, 2) }));
+	}
 }
 
 // What going from one node to another cost is counted (Fetch::Copies): each time the ask goes from a node that may still
@@ -368,63 +421,48 @@ TEST(fetch_an_ask_as_it_is_gone_about)
 TEST(fetch_counts_the_copies_going_from_a_node_cost)
 {
 	const Name n = weights_name(1, 0), m = weights_name(1, 1);
-	const uint32_t total = 4 * piece_bytes;
+	const uint32_t P = piece_bytes;
 	const std::array<uint64_t, classes> apart{ 1, 1, 1 };
 	Fetch f;
-	f.say({ Want{ n }, Want{ m } });
-	Asked &a = f.asked.at(n);
-	const auto piece = [&](uint32_t k, uint8_t parity = 0, const Name &of = weights_name(1, 0)) {
-		Piece p;
-		p.name = of;
-		p.off = k * piece_bytes;
-		p.total = total;
-		p.parity = parity;
-		p.bytes.assign(piece_bytes, (char)k);
-		return p;
-	};
+	f.say({ as(Class::bulk, n), as(Class::bulk, m) });
+	Asked &a = *f.find(n);
 	const auto comes = [&](int32_t of, uint32_t k, uint8_t parity = 0, const Name &name = weights_name(1, 0)) {
-		std::optional<std::vector<char>> whole;
-		bool began = false;
-		return f.take(piece(k, parity, name), of, Life{ 1, (uint32_t)of }, 100, whole, 0, began);
+		return f.take(Piece{ name, k * P, 4 * P, std::vector<char>(P, (char)k), parity }, of, Life{ 1, (uint32_t)of }, 100, 0).taken;
 	};
 	const auto counted = [&](uint64_t moved, uint64_t owed, uint64_t again, uint64_t other) {
-		return f.copies.moved == moved && f.copies.owed == owed && f.copies.again == again && f.copies.again_other == other;
+		const Fetch::Copies &c = f.copies();
+		return c.moved == moved && c.owed == owed && c.again == again && c.again_other == other;
 	};
 	// asked of node 3 for a window of three pieces: it may give
-	f.asks(a, 3, Class::bulk);
-	CHECK(!a.may_give && counted(0, 0, 0, 0));
-	Fetch::window_is(a, 0, 3 * piece_bytes);
-	CHECK(a.may_give && comes(3, 0) && !comes(3, 0) && counted(0, 0, 0, 0));	// (twice from the one asked: no copy of another's)
+	CHECK(!a.may_give());
+	ask(f, a, 3, 10, Maker::no, 3 * P);
+	CHECK(a.may_give() && comes(3, 0) && !comes(3, 0) && counted(0, 0, 0, 0));	// (twice from the one asked: no copy of another's)
 	// asked of it again: nothing is gone from
-	f.asks(a, 3, Class::bulk);
-	CHECK(a.may_give && a.gone_from.empty() && counted(0, 0, 0, 0));
+	ask(f, a, 3, 20, Maker::no, 3 * P);
+	CHECK(a.may_give() && a.gone_from().empty() && counted(0, 0, 0, 0));
 	// it goes to node 4: node 3 may still give its window
-	f.asks(a, 4, Class::bulk);
-	Fetch::window_is(a, piece_bytes, 2 * piece_bytes);
-	CHECK(a.gone_from == std::vector<int32_t>{ 3 } && counted(1, 3, 0, 0));
+	ask(f, a, 4, 30, Maker::no, 2 * P);
+	CHECK(a.gone_from() == std::vector<int32_t>{ 3 } && counted(1, 3, 0, 0));
 	CHECK(comes(4, 1) && !comes(3, 1) && counted(1, 3, 1, 0));	// node 3 brings again what node 4 brought
 	CHECK(!comes(5, 1) && counted(1, 3, 1, 1));	// and so does a node it never went from
 	CHECK(!comes(4, 1) && counted(1, 3, 1, 1));
 	CHECK(!comes(3, 0, 2) && counted(1, 3, 1, 1));	// (a parity with nothing of its run missing)
 	// node 4 says it has it not, and keeps no ask: going from it costs nothing; back at node 3, that one is gone from no more
 	f.answered(Answer{ n }, 4, Stamp{ Life{ 1, 4 }, 150 }, 100, apart);
-	CHECK(!a.may_give);
-	f.asks(a, 3, Class::bulk);
-	Fetch::window_is(a, 2 * piece_bytes, 2 * piece_bytes);
-	CHECK(a.gone_from.empty() && counted(1, 3, 1, 1));
+	CHECK(!a.may_give());
+	ask(f, a, 3, 40, Maker::soon, 2 * P);
+	CHECK(a.off() == 2 * P && a.gone_from().empty() && counted(1, 3, 1, 1));
 	// node 3 says it has it not but keeps the ask: it gives once it has it
 	f.answered(Answer{ n, false, 0, false, true }, 3, Stamp{ Life{ 1, 3 }, 200 }, 150, apart);
-	CHECK(a.may_give);
-	f.asks(a, 6, Class::bulk);
-	CHECK(a.gone_from == std::vector<int32_t>{ 3 } && counted(2, 5, 1, 1));
+	CHECK(a.may_give());
+	ask(f, a, 6, 50);
+	CHECK(a.gone_from() == std::vector<int32_t>{ 3 } && counted(2, 5, 1, 1));
 	// whole: what comes after counts no more
-	CHECK(comes(6, 2) && comes(6, 3) && !f.asked.count(n) && !comes(3, 2) && counted(2, 5, 1, 1));
+	CHECK(comes(6, 2) && comes(6, 3) && !f.find(n) && !comes(3, 2) && counted(2, 5, 1, 1));
 	// gone from before any piece came, twice: the windows asked then were of eight pieces, the value has four
-	Asked &b = f.asked.at(m);
-	for (int32_t x : { 3, 4, 5 }) {
-		f.asks(b, x, Class::bulk);
-		Fetch::window_is(b, 0, 8 * piece_bytes);
-	}
-	CHECK(b.gone_from == (std::vector<int32_t>{ 3, 4 }) && b.gone_unsized == 2 && counted(4, 5, 1, 1));
-	CHECK(comes(5, 0, 0, m) && b.gone_unsized == 0 && counted(4, 13, 1, 1));
+	Asked &b = *f.find(m);
+	for (int32_t x : { 3, 4, 5 })
+		ask(f, b, x, 60, Maker::no, 8 * P);
+	CHECK(b.gone_from() == (std::vector<int32_t>{ 3, 4 }) && counted(4, 5, 1, 1));
+	CHECK(comes(5, 0, 0, m) && counted(4, 13, 1, 1));
 }

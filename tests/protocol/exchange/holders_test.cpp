@@ -1,6 +1,6 @@
-// Tests of who holds a value and who is to make it (protocol/exchange/candidates.h): a shard's weights of a node whose
+// Tests of who holds a value and who is to make it (protocol/exchange/holders.h): a shard's weights of a node whose
 // storage holds them besides the layout's, wherever it is, as its entry in the roster says; a node's counterpart of
-// those that are there; a log's value of the stage's nodes; and how far the nodes' logs are (protocol/exchange/far.h).
+// those that are there; a log's value of the stage's nodes; how far the nodes' logs are, and who has the request.
 #include <algorithm>
 #include <cstdint>
 #include <format>
@@ -8,8 +8,8 @@
 #include <utility>
 #include <vector>
 
-#include "protocol/exchange/candidates.h"
-#include "protocol/exchange/far.h"
+#include "protocol/exchange/asking.h"
+#include "protocol/exchange/holders.h"
 #include "tests/check.h"
 #include "tests/protocol/exchange/peers_fixture.h"
 
@@ -18,7 +18,7 @@ using namespace peers_fixture;
 
 // node 2 pulled shard 1's weights and is on shard 0 again: node 1, whose storage was emptied, asks it for them, as it says
 // so itself
-TEST(candidates_weights_of_who_holds_them)
+TEST(holders_weights_of_who_holds_them)
 {
 	World w;
 	const Name n = weights_name(1, 0);
@@ -31,11 +31,11 @@ TEST(candidates_weights_of_who_holds_them)
 
 // How many store a shard's weights is counted of those that answer and say so: none heard, none; the layout's node
 // once it answers; and one that pulled them besides
-TEST(candidates_how_many_store_a_shards_weights)
+TEST(holders_how_many_store_a_shards_weights)
 {
 	World w;
 	const Name n = weights_name(1, 0);
-	const auto storing = [&](uint64_t now) { return protocol::storing(w.env, w.peers.ev, w.peers.placement, 1, now, n); };
+	const auto storing = [&](uint64_t now) { return At{ w, now }.holders.storing(n, now); };
 	CHECK(storing(100) == 0);
 	w.says(3, 1, 2, 150, 200);
 	CHECK(storing(300) == 1);
@@ -46,7 +46,7 @@ TEST(candidates_how_many_store_a_shards_weights)
 }
 
 // ... and as another node, node 0, tells of it by its entry in the roster, this node never having heard it
-TEST(candidates_who_stores_a_shard_is_told)
+TEST(holders_who_stores_a_shard_is_told)
 {
 	const Name weights = weights_name(1, 0);
 	auto tells = [](World &w, uint64_t now) {
@@ -71,18 +71,17 @@ TEST(candidates_who_stores_a_shard_is_told)
 	CHECK(w.candidates(weights, 450) == (std::vector<int32_t>{ 3 }));
 }
 
-// A node's counterpart is of the nodes that are there (counterpart): node 1, the first of shard 1's, takes what
+// A node's counterpart is of the nodes that are there (Holders::counterpart): node 1, the first of shard 1's, takes what
 // stage 0 hands on of the first of shard 0's that it does not take as gone and whose entry in the roster has it on
 // that shard. Node 0 not known alive for a timeout, while node 1 hears others: of node 2. Node 2 says it is on shard 1
 // since: of node 4, which answers
-TEST(candidates_counterpart_of_those_there)
+TEST(holders_counterpart_of_those_there)
 {
 	World w(8);	// shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
 	const Name n = handed_name(w.request, 0, 3);
 	const auto own = [&](uint64_t now) {
 		w.peers.take_changed(now);	// (who is gone is brought up as a node settles: Node::settle)
-		const At at{ w, now, 1, verify_off };
-		return at.counterpart(n);
+		return At{ w, now }.holders.counterpart(Want{ n }, now).x;
 	};
 	CHECK(own(100) == 0);
 	w.says(2, 0, 3, 150, 200);
@@ -94,25 +93,21 @@ TEST(candidates_counterpart_of_those_there)
 	w.says(2, 1, 3, T + 250, T + 300);
 	CHECK(w.peers.placement.on(2, 1) && own(T + 400) == 4);
 	// on no shard, it has none
-	const At off{ w, T + 400, -1, verify_off };
-	CHECK(off.counterpart(n) == -1);
+	CHECK(At(w, T + 400, -1).holders.counterpart(Want{ n }, T + 400).x == -1);
 }
 
 // A value wanted to fill its stage's log (Want::peer) is asked of the stage's nodes alone: node 1, on stage 1, takes what
 // stage 0 hands on of stage 0's nodes and of its own stage's for a step of its own, and of its own stage's alone for its
 // log. And how far its stage's nodes say their logs are put (Far::most): none while none of them says anything of the lane;
 // then the most of those that answer, whatever a node of another stage says
-TEST(candidates_a_logs_value_is_of_the_stages_nodes)
+TEST(holders_a_logs_value_is_of_the_stages_nodes)
 {
 	World w(8);	// shard 0: nodes 0, 2, 4, 6; shard 1: nodes 1, 3, 5, 7
 	const Name n = handed_name(w.request, 0, 3);
-	const auto at = [&](uint64_t now) {
-		return At{ w, now, 1, verify_off };
-	};
 	Want fill{ n };
 	fill.peer = true;
-	CHECK(at(100).candidates(Want{ n }) == (std::vector<int32_t>{ 0, 2, 4, 6, 3, 5, 7 }));
-	CHECK(at(100).candidates(fill) == (std::vector<int32_t>{ 3, 5, 7 }));
+	CHECK(w.candidates(n, 100) == (std::vector<int32_t>{ 0, 2, 4, 6, 3, 5, 7 }));
+	CHECK(At(w, 100).holders.all(fill) == (std::vector<int32_t>{ 3, 5, 7 }));
 	CHECK(w.far(100).most(1) == NONE);
 	w.log_to = 5;
 	w.says(3, 1, 5, 150, 200);
@@ -127,7 +122,7 @@ TEST(candidates_a_logs_value_is_of_the_stages_nodes)
 // How far the logs are, brought up to what a node at a time says, is asked as by going through them all: the farthest of a
 // stage; the first of those that hold a step, from a place on, those whose log has just come to it before those farther;
 // the farthest of those that do not hold it yet
-TEST(candidates_how_far_the_logs_are)
+TEST(holders_how_far_the_logs_are)
 {
 	uint32_t draw = 4321;
 	const auto one_of = [&](uint32_t n) { return (draw = draw * 1103515245u + 12345u) / 65536u % n; };
@@ -158,4 +153,47 @@ TEST(candidates_how_far_the_logs_are)
 		      std::format("after {} changes", k));
 	}
 	CHECK(far.most(-1) == NONE && far.nearest(-1, 3, [](int32_t) { return true; }) == -1);
+}
+
+// The first time every node heard is looked at; after, those of which what is heard is other, and no other. The
+// farthest log of its own stage is what its own is filled by; a stage has made every step a node of it, or of a stage
+// after it, said its KV cache was after, and the node's own, and stays so whatever is said later
+TEST(holders_keep_how_far_the_others_are)
+{
+	World w;	// nodes 0 and 2 on shard 0 (stage 0), 1 and 3 on shard 1 (stage 1); node 1 asks
+	Residence res(w.env);
+	res.moves_to(1);
+	Holders holders(w.env, verify_on, w.peers.ev, w.peers.placement, res);
+	Made made(w.layout);
+	holders.of(&w.request);
+	CHECK(holders.log_heard() == NONE && holders.request_said() == -1 && made.to(0, EMPTY) == EMPTY && made.to(-1, 7) == EMPTY);
+	w.log_to = 5;
+	w.says(3, 1, 4, 150, 200);
+	w.log_to = 9;
+	w.says(2, 0, 6, 150, 200);
+	made.hear(w.layout, holders, holders.hear({}, 300));	// (it begins: none named, all looked at)
+	CHECK(holders.log_heard() == 5 && holders.far().most(0) == 9 && holders.far() == w.far(300));
+	// node 3, of stage 1, was after step 4: so were stage 0's; node 2, of stage 0, after step 6
+	CHECK(made.to(1, EMPTY) == 4 && made.to(0, EMPTY) == 6 && made.to(1, 5) == 5);
+	// node 3 says more, node 2 too: only the one named is looked at again
+	w.log_to = 7;
+	w.says(3, 1, 3, 350, 400);	// (its KV cache went back: what was made was made)
+	w.log_to = 11;
+	w.says(2, 0, 6, 350, 400);
+	Holders partly(w.env, verify_off, w.peers.ev, w.peers.placement, res);
+	partly.of(&w.request);
+	partly.hear({}, 300);
+	w.log_to = 13;
+	w.says(2, 0, 6, 450, 480);
+	CHECK(partly.hear({ 3 }, 500) == std::vector<int32_t>{ 3 } && partly.log_heard() == 7 && partly.far().most(0) == 11);
+	made.hear(w.layout, holders, holders.hear({ 2, 3 }, 500));
+	CHECK(holders.log_heard() == 7 && holders.far().most(0) == 13 && holders.far() == w.far(500) && made.to(1, EMPTY) == 4);
+	made.says(w.layout, 1, 8);	// (its own)
+	CHECK(made.to(1, EMPTY) == 8 && made.to(0, EMPTY) == 8);
+	// on no shard: no log of a stage of its own. Of another request, or none: nothing is kept
+	res.moves_to(-1);
+	CHECK(holders.log_heard() == NONE);
+	res.moves_to(1);
+	holders.of(nullptr);
+	CHECK(holders.log_heard() == NONE && holders.request_said() == -1);
 }

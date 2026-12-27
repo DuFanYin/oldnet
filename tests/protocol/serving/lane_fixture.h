@@ -53,13 +53,18 @@ struct OneLane {
 		: layout(std::move(l)), terms(std::move(t)), env(id, layout, terms, Timing{}, 0), res(env), headers(logs, store, 2048, changes.header),
 		  lane(env, verify, res, cmp, store, logs, headers, changes)
 	{
-		res.shard = layout.home(id);
+		res.moves_to(layout.home(id));
 	}
 	static Terms terms_on(const Layout &l)
 	{
 		Terms t;
 		t.model = ModelShape(l.G);
 		return t;
+	}
+	void loads()	// its shard's weights are loaded
+	{
+		res.load(cmp);
+		res.answered(res.epoch(), true);
 	}
 	void begins()	// the lane is told to compute r, of which the name alone is here
 	{

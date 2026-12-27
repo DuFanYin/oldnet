@@ -150,7 +150,7 @@ private:
 		bool wrote(int32_t step);	// false: not held, or written before
 	};
 	// place_held covers a place, its map entry, its places in the sets, and who has what its request lacks
-	// (HeadersWanted::more). Its place in the queue of news is counted by Told.
+	// (HeadersWanted). Its place in the queue of news is counted by Told.
 	static_assert(sizeof(Place) + 48 + 2 * 48 + sizeof(RequestId) + sizeof(int32_t) + sizeof(Said) + 48 <= place_held);
 
 	Logs &logs_;

@@ -20,40 +20,35 @@ class Residence {
 public:
 	explicit Residence(const Env &env) : env(env) {}
 
-	int32_t shard = -1;		// the shard it is on (-1: none)
-	void moves_to(int32_t q) { shard = q; }	// the only place `shard` is assigned
-	int32_t loaded = -1;		// the shard the compute side has loaded (-1: none)
-	int32_t loading = -1;		// the shard the compute side is loading (-1: none)
-	uint32_t epoch = 0;		// the load epoch: the compute side's answers carry the one they were asked in
-	std::set<int32_t> stored;	// the shards whose weights its storage holds
-	std::set<int32_t> tables;	// the stages whose tables its storage holds
+	int32_t shard() const { return shard_; }	// the shard it is on (-1: none)
+	void moves_to(int32_t q) { shard_ = q; }	// the only place it is assigned
+	int32_t loaded() const { return loaded_; }	// the shard the compute side has loaded (-1: none)
+	int32_t loading() const { return loading_; }	// the shard the compute side is loading (-1: none)
+	uint32_t epoch() const { return epoch_; }	// the load epoch: the compute side's answers carry the one they were asked in
+	const std::set<int32_t> &stored() const { return stored_; }	// the shards whose weights its storage holds
+	const std::set<int32_t> &tables() const { return tables_; }	// the stages whose tables its storage holds
 	// the storage held these shards' weights and these stages' tables when the process started
 	void found(const std::set<int> &shards, const std::set<int> &of_stages)
 	{
-		stored = std::set<int32_t>(shards.begin(), shards.end());
-		tables = std::set<int32_t>(of_stages.begin(), of_stages.end());
+		stored_ = std::set<int32_t>(shards.begin(), shards.end());
+		tables_ = std::set<int32_t>(of_stages.begin(), of_stages.end());
 	}
 	// version of `stored` and `tables`: one more at each change (a key of what is cached from them)
-	uint64_t stored_changes = 0;
-	// The weights were loaded while the storage held the tables their stage reads, so the compute side reads a
-	// step's rows itself. It is of the load epoch, as the loaded weights are: tables that came into the storage
-	// since then are there for whoever asks for their rows, the node's own steps among them, and its next load has
-	// them.
-	bool tables_loaded = false;
+	uint64_t stored_changes() const { return stored_changes_; }
 	// Whether its storage holds the whole that `range` is a range of: the shard's weights, or the stage's tables.
-	bool holds(const Name &range) const { return (range.kind == Kind::weights ? stored : tables).count(range.at) > 0; }
+	bool holds(const Name &range) const { return (range.kind == Kind::weights ? stored_ : tables_).count(range.at) > 0; }
 	// its storage report: how its storage differs from the layout
-	OffLayout said() const { return env.layout.off_layout(env.id, stored, tables); }
+	OffLayout said() const { return env.layout.off_layout(env.id, stored_, tables_); }
 	// The storage report its own steps go by: the same, except that the tables its shard's stage reads count as
-	// they were when its weights were loaded (tables_loaded).
+	// they were when its weights were loaded (tables_loaded_).
 	OffLayout as_loaded() const
 	{
-		std::set<int32_t> with = tables;
-		if (tables_loaded)
-			with.insert(env.layout.stage(shard));
+		std::set<int32_t> with = tables_;
+		if (tables_loaded_)
+			with.insert(env.layout.stage(shard_));
 		else
-			with.erase(env.layout.stage(shard));
-		return env.layout.off_layout(env.id, stored, with);
+			with.erase(env.layout.stage(shard_));
+		return env.layout.off_layout(env.id, stored_, with);
 	}
 	struct Pulled {			// a shard's weights, or a stage's tables, being pulled into its storage
 		Name unit;		// the whole whose ranges these are (whole_of)
@@ -64,15 +59,15 @@ public:
 		int32_t to_come() const { return ranges - done - (int32_t)writing.size(); }
 		bool has(int32_t r) const { return r >= 0 && r < ranges && written[(size_t)r]; }
 	};
-	std::optional<Pulled> pulled;
+	const std::optional<Pulled> &pulled() const { return pulled_; }
 	// what it pulls is its shard's weights
-	bool pulls_its_shard() const { return pulled && shard >= 0 && pulled->unit == weights_name(shard, 0); }
+	bool pulls_its_shard() const { return pulled_ && shard_ >= 0 && pulled_->unit == weights_name(shard_, 0); }
 
 	// the compute side has its shard's weights
-	bool ready() const { return loaded == shard && shard >= 0; }
+	bool ready() const { return loaded_ == shard_ && shard_ >= 0; }
 	// Whether its shard's weights should be loaded now: its storage holds them, the compute side has another
 	// shard's or none, and no load is under way.
-	bool to_load() const { return loading < 0 && shard >= 0 && loaded != shard && stored.count(shard) > 0; }
+	bool to_load() const { return loading_ < 0 && shard_ >= 0 && loaded_ != shard_ && stored_.count(shard_) > 0; }
 	// Starts loading them, in a new load epoch.
 	void load(ComputeSide &cmp);
 	// Starts pulling what its storage should hold and does not, in ranges (Graph::ranges), one whole at a time. Its
@@ -113,6 +108,16 @@ public:
 
 private:
 	const Env &env;
+	int32_t shard_ = -1, loaded_ = -1, loading_ = -1;
+	uint32_t epoch_ = 0;
+	std::set<int32_t> stored_, tables_;
+	uint64_t stored_changes_ = 0;
+	// The weights were loaded while the storage held the tables their stage reads, so the compute side reads a
+	// step's rows itself. It is of the load epoch, as the loaded weights are: tables that came into the storage
+	// since then are there for whoever asks for their rows, the node's own steps among them, and its next load has
+	// them.
+	bool tables_loaded_ = false;
+	std::optional<Pulled> pulled_;
 };
 
 }	// namespace protocol

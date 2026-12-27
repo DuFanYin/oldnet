@@ -68,6 +68,8 @@ public:
 			roster.told(to, d.stamp.t, now);
 		return d.stamp.t;
 	}
+	// what waits for endpoint `to` is not sent: a node that is gone, a requester that is absent
+	bool gone(int32_t to, uint64_t now) const { return env.layout.is_node(to) ? hearsay.gone(to, now) : ev.absent(to, now); }
 	// ---- meeting every other node in turn
 	// A roster change reaches whoever speaks with a node that has it, and how long ago each node was alive reaches
 	// whoever is told it (Datagram::ago). So that both reach every node, whoever is present, a node meets one other

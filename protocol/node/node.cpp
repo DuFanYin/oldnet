@@ -22,14 +22,12 @@ Env env_of(const Layout &l, const ModelShape &m, const Settings &s, int id)
 
 Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
 	: env(env_of(l, m, s, id)), layout(env.layout), terms(env.terms), switches(switches_of(s)), times(env.times), group(env.group), verify(s.verify != 0), id(id), net(n), cmp(c), store(st),
-	  verifier_(verify, [this](const std::string &what) { std::fputs(std::format("node {}: {}\n", this->id, what).c_str(), stderr); }), peers(env, changes_.peers), up(times, terms.link, switches.parity, terms.range_bytes),
+	  verifier_(verify, [this](const std::string &what) { std::fputs(std::format("node {}: {}\n", this->id, what).c_str(), stderr); }), peers(env, changes_.peers), up(times, env.own, switches.parity, terms.range_bytes),
 	  res(env), headers(logs, st, terms.n_ctx, changes_.header),
 	  told_(l.N),
 	  lane_(env, verifier_, res, cmp, store, logs, headers, changes_),
-	  giver_(env, switches, verifier_, peers.ev, peers.placement, up, lane_, headers, logs, res, store, changes_),
-	  asker_(env, switches, verifier_, peers.ev, peers.placement, peers.hearsay,
-		 Asker::Voice{ [this](int32_t to, size_t most) { return head(to, most); }, [this](int32_t to, Datagram &&d) { send(to, std::move(d)); } }, res, store, headers, lane_,
-		 changes_)
+	  holdings_(env, lane_, headers, logs, res, peers.placement, store, changes_), giver_(env, switches, verifier_, peers.ev, up, holdings_),
+	  asker_(env, switches, verifier_, peers.ev, peers.placement, peers.hearsay, res, store, headers, lane_, changes_)
 {
 }
 
@@ -80,8 +78,8 @@ void Node::input(uint64_t t, Computed &&in)
 	case Computed::What::hidden: to_lane(Of::kv_cache, [&](Lane &l) { l.hidden_out(in.of.step, std::move(in.bytes)); }); break;
 	case Computed::What::done: to_lane(Of::step, [&](Lane &l) { l.done(in.of.step, std::move(in.result)); }); break;
 	case Computed::What::head:	// (of the shard whose weights made it, the one loaded then: stands)
-		if (stands(in.of, Of::run) && res.loaded >= 0) {
-			lane_.put_made(jobs_->head_made(in.of.step), std::move(in.bytes), now);
+		if (stands(in.of, Of::run) && res.loaded() >= 0) {
+			lane_.put_made(jobs_->head_made(in.of.step, now), std::move(in.bytes));
 			settle();
 		}
 		break;
@@ -95,7 +93,7 @@ void Node::input(uint64_t t, Stored &&in)
 	now = std::max(now, t);
 	switch (in.what) {
 	case Stored::What::range_read:
-		giver_.weights_read(in.range, in.ok, std::move(in.data), now);
+		holdings_.weights_read(in.range, in.ok, std::move(in.data), now);
 		settle();
 		break;
 	case Stored::What::range_written:
@@ -104,17 +102,17 @@ void Node::input(uint64_t t, Stored &&in)
 		break;
 	case Stored::What::rows_read:
 		if (runs(in.run)) {
-			const Name rows = rows_name(lane_.request, in.stage, in.step);
+			const Name rows = rows_name(lane_.request(), in.stage, in.step);
 			if (in.ok) {
-				jobs_->made(rows);
-				lane_.put_made(rows, std::move(in.data), now);
+				jobs_->made(rows, now);
+				lane_.put_made(rows, std::move(in.data));
 			} else
 				jobs_->not_made(rows, now);
 			settle();
 		}
 		break;
 	// No settle for it: what the node decides by which values are written (how far its log is filled,
-	// Lane::fill_on; whether its storage holds a step back, Lane::compute_step) is seen at its next settle, a tick
+	// Lane::fill; whether its storage holds a step back, Lane::compute_step) is seen at its next settle, a tick
 	// later at most.
 	case Stored::What::log_written:
 		if (Log *l = logs.find(in.log))
@@ -133,7 +131,7 @@ void Node::input(uint64_t t, Stored &&in)
 		// (read for a step of the lane's, or for another node while the lane's step takes it too)
 		if (in.ok)
 			lane_.read_from_log(in.value, in.data);
-		giver_.log_read(in.value, in.ok, std::move(in.data), now);
+		holdings_.log_read(in.value, in.ok, std::move(in.data), now);
 		settle();
 		break;
 	}
@@ -181,7 +179,7 @@ void Node::settle()
 {
 	while (next()) {
 	}
-	if (lane_.run) {
+	if (lane_.run()) {
 		lane_.note_stopped(now);
 		retain();
 		jobs_->begin();
@@ -194,7 +192,7 @@ void Node::settle()
 	// this one copy. The nodes heard are taken after the asks kept are looked at: taking them writes who is gone
 	// into the placement, which those read.
 	Changes since;
-	if (lane_.run) {
+	if (lane_.run()) {
 		// the run's values, then what came into its header's memory
 		since.held = Changes::take(changes_.held);
 		for (const Name &n : Changes::take(changes_.header))
@@ -206,7 +204,7 @@ void Node::settle()
 	since.peers = peers.take_changed(now);	// as they said, or by time alone
 	since.put = Changes::take(changes_.put);
 	since.coming = Changes::take(changes_.coming);
-	asker_.ask(since, mates.first_copy(), now);
+	say(asker_.ask(since, mates.first_copy(), now));
 	drain();
 }
 
@@ -223,7 +221,7 @@ bool Node::next()
 	// device's
 	if (res.pull())
 		return true;
-	if (res.loaded != res.shard)		// a step is computed on a shard, with its weights loaded
+	if (res.loaded() != res.shard())		// a step is computed on a shard, with its weights loaded
 		return false;
 	if (!lane_.head())
 		return false;
@@ -242,24 +240,25 @@ bool Node::next()
 bool Node::choose(int32_t heard)
 {
 	std::optional<RequestId> r = headers.first([&](int32_t x) { return x == heard || !peers.hearsay.gone(x, now); });
-	if (!r && headers.unfinished(lane_.request))
-		r = lane_.request;
+	if (!r && headers.unfinished(lane_.request()))
+		r = lane_.request();
 	if (!lane_.tell(r))
 		return false;
 	changes_.run_over();
 	// what goes with the run, and is made with one: in this one place
-	if (lane_.run)
+	if (lane_.run())
 		jobs_.emplace(lane_, cmp, store);
 	else
 		jobs_.reset();
-	giver_.run_changed(jobs_ ? &*jobs_ : nullptr);
+	holdings_.run_changed(jobs_ ? &*jobs_ : nullptr);
+	giver_.run_changed();
 	asker_.run_changed(jobs_ ? &*jobs_ : nullptr);
 	return true;
 }
 
 void Node::drop_kv_cache()
 {
-	if (lane_.run)
+	if (lane_.run())
 		lane_.drop_kv_cache();
 }
 
@@ -268,15 +267,14 @@ void Node::drop_kv_cache()
 void Node::retain()
 {
 	lane_.retain(jobs_->heads_asked(), jobs_->changes());
-	jobs_->expire(now, peers.ev.timeout, verifier_);
-	lane_.drop_made(now, peers.ev.timeout);
+	lane_.drop_made(jobs_->expire(now, peers.ev.timeout, verifier_));
 }
 
 bool Node::stands(const Ticket &t, Of of) const
 {
-	if (t.load_epoch != res.epoch || !runs(t.run))
+	if (t.load_epoch != res.epoch() || !runs(t.run))
 		return false;
-	const KvCache &kv = lane_.run->kv;
+	const KvCache &kv = lane_.run()->kv;
 	return of == Of::run || (t.kv_cache == kv.version && (of == Of::kv_cache || (kv.step && kv.step->i == t.step)));
 }
 
@@ -288,7 +286,7 @@ bool Node::stands(const Ticket &t, Of of) const
 // computed is in the logs; its KV cache is dropped, in the middle of a step as well.
 void Node::fill_vacancy()
 {
-	const ToFill f = shard_to_fill(env, peers.ev, peers.hearsay, peers.placement, peers.roster, res.shard, now, matched);
+	const ToFill f = shard_to_fill(env, peers.ev, peers.hearsay, peers.placement, peers.roster, res.shard(), now, matched);
 	mates = f.mates;
 	if (f.ask >= 0)
 		ask_about_itself(f.ask);
@@ -314,20 +312,20 @@ NodeState Node::state() const
 	NodeState s;
 	s.shard = self_.shard;
 	s.loaded = self_.loaded;
-	s.stored.assign(res.stored.begin(), res.stored.end());
-	if (res.pulled && res.pulled->unit.kind == Kind::weights)
-		s.pull = NodeState::Pull{ res.pulled->unit.at, res.pulled->done, res.pulled->ranges };
-	s.request = lane_.request;
-	s.kv_cache = lane_.run ? lane_.run->kv.version : 0;
-	s.rec = lane_.rec;
+	s.stored.assign(res.stored().begin(), res.stored().end());
+	if (res.pulled() && res.pulled()->unit.kind == Kind::weights)
+		s.pull = NodeState::Pull{ res.pulled()->unit.at, res.pulled()->done, res.pulled()->ranges };
+	s.request = lane_.request();
+	s.kv_cache = lane_.run() ? lane_.run()->kv.version : 0;
+	s.rec = lane_.record();
 	return s;
 }
 
 std::string Node::waits() const
 {
-	std::string s = std::format("node {}: shard {}{}", id, res.shard, res.loaded == res.shard ? "" : " (not loaded)");
+	std::string s = std::format("node {}: shard {}{}", id, res.shard(), res.loaded() == res.shard() ? "" : " (not loaded)");
 	s += asker_.waits(Holding::weights, now);
-	if (lane_.run)
+	if (lane_.run())
 		s += lane_.waits() + asker_.waits(Holding::run, now);
 	return s;
 }
@@ -336,11 +334,11 @@ std::string Node::waits() const
 
 uint64_t Node::held_bytes() const
 {
-	uint64_t b = headers.held_bytes() + giver_.held_bytes() + asker_.held_bytes() + (lane_.run ? lane_.run->values.bytes() : 0);
+	uint64_t b = headers.held_bytes() + holdings_.held_bytes() + asker_.held_bytes() + (lane_.run() ? lane_.run()->values.bytes() : 0);
 	// ... and what its storage has not written yet, the bytes of which the lane's memory shares no more
 	for (const auto &[id, log] : logs.all())
 		for (const auto &[n, bytes] : log.putting())
-			if (!lane_.run || !lane_.run->values.held(n))
+			if (!lane_.run() || !lane_.run()->values.held(n))
 				b += bytes;
 	return b;
 }
@@ -350,8 +348,8 @@ Node::HeldMost Node::held_most(const Layout &layout, const Terms &t, const Timin
 	const uint64_t askers = 2 * (uint64_t)layout.P + 1;
 	HeldMost h;
 	h.values = request_values_most(layout, t, tokens, b);
-	h.serving = Give::made_most(layout, tokens, b) + askers * Uplink::outbox_most(times, t.link, Give::names_asked) + Giver::read_most(t);
-	const size_t stored = Give::stored_most(t, times);	// (of the weights, of the logs, and of the lane)
+	h.serving = Give::made_most(layout, tokens, b) + askers * Uplink::outbox_most(times, t.link, Give::names_asked) + Holdings::read_most(t);
+	const size_t stored = Give::stored_most(t.link, times.ask_again(t.link));	// (of the weights, of the logs, and of the lane)
 	h.tables = Peers::held_most(layout, t) + Placement::held_most(layout) + Far::held_most(layout.N) + Slots::held_most(t.link.givers_at_once()) + 2 * Give::awaited_most({ stored, 0 }) +
 		   Give::awaited_most({ stored, Give::to_make_most(layout, t) }) + Uplink::gave_most(times, t.link) + Headers::held_most(t.n_ctx, t.requesters_heard) + Told::held_most(layout.N, t.requesters_heard);
 	h.pulled = Residence::held_most(t);

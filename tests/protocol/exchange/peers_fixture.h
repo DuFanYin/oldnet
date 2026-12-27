@@ -5,8 +5,9 @@
 #include <vector>
 
 #include "protocol/evidence/peers.h"
-#include "protocol/exchange/candidates.h"
+#include "protocol/exchange/holders.h"
 #include "protocol/exchange/whom.h"
+#include "protocol/serving/residence.h"
 
 namespace peers_fixture {
 
@@ -70,38 +71,43 @@ struct World {
 		bool back = false;
 		peers.hear(d, now, back);
 	}
-	// how far each node's log is of the lane's request, as they say now (log_says, as a run keeps it)
+	// how far each node's log is of the lane's request, as they say now
 	Far far(uint64_t now) const;
 	std::vector<int32_t> candidates(const Name &n, uint64_t now) const;
 };
 
 
-// the rules as node 1 calls them at a time: on a shard (-1: none), with what it asks for now
+// node 1 at a time, on a shard (-1: none): who has what it lacks by all it heard, and whom it asks
 struct At {
 	const World &w;
-	uint64_t now;
-	int32_t shard = 1;
-	const Verifier &verify = verify_off;
-	std::vector<const Fetch *> asks = {};
-	Slots slots{ w.env.terms.link.givers_at_once() };	// (none taken, unless the test takes them)
-	Whom whom(const Want &want, Asked &a, const RequestId *request, uint32_t turn, const Far *far) const
+	const uint64_t now;
+	Residence res;
+	Holders holders;
+	Slots slots;	// (none taken, unless the test takes them)
+	At(const World &w, uint64_t now, int32_t shard = 1, const Verifier &verify = verify_off)
+		: w(w), now(now), res(w.env), holders(w.env, verify, w.peers.ev, w.peers.placement, res), slots(w.env.givers_at_once())
 	{
-		const Own own = own_node(w.env, w.peers.ev, w.peers.placement, shard, now, want, a);	// (as the asking side goes about it)
-		Fetch::counterpart_is(a, own.x, own.stands_in, own.silent);
-		return protocol::whom(w.env, w.switches, verify, w.peers.ev, w.peers.placement, shard, now, asks, want, a, request, turn, far, slots);
+		res.moves_to(shard);
+		hears();
 	}
-	std::vector<int32_t> candidates(const Want &want) const { return protocol::candidates(w.env, w.peers.ev, w.peers.placement, shard, want); }
-	int32_t counterpart(const Name &n) const { return protocol::counterpart(w.env, w.peers.placement, shard, n); }
-	uint32_t place() const { return protocol::place(w.env, w.peers.placement, shard); }
+	void hears()	// as a run that begins now
+	{
+		holders.of(&w.request);
+		holders.hear({}, now);
+	}
+	Whom whom(const Want &want, Asked &a)	// (as the asking side goes about it: Asker::whom)
+	{
+		hears();
+		a.looked_at(holders.counterpart(want, now), false, now);
+		if (const Whom gives = who_gives(holders, want, a, slots, now); gives.x >= 0 || want.said)
+			return gives;
+		if (const Whom makes = takes_slot(want) ? Whom{} : left_with(holders, want, a, now); makes.x >= 0)
+			return makes;
+		return holders.next(want, a, slots, now);
+	}
 };
 
-inline Far World::far(uint64_t now) const
-{
-	Far f(layout.G, layout.N);
-	for (const auto &[x, e] : peers.ev.seen)
-		log_says(env, peers.ev, now, f, x, &request);
-	return f;
-}
-inline std::vector<int32_t> World::candidates(const Name &n, uint64_t now) const { return At{ *this, now }.candidates(Want{ n }); }
+inline Far World::far(uint64_t now) const { return At{ *this, now }.holders.far(); }
+inline std::vector<int32_t> World::candidates(const Name &n, uint64_t now) const { return At{ *this, now }.holders.all(Want{ n }); }
 
 }	// namespace peers_fixture

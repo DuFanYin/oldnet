@@ -6,7 +6,7 @@
 # request is done, and the oracle must say that a node is idle.
 --- a/protocol/serving/headers.cpp
 +++ b/protocol/serving/headers.cpp
-@@ -139,6 +139,11 @@
+@@ -142,6 +142,11 @@
  void Headers::enter(Place &p)
  {
  	open_.insert(p.request.requester);
@@ -20,12 +20,12 @@
  }
 --- a/protocol/serving/step.cpp
 +++ b/protocol/serving/step.cpp
-@@ -505,7 +505,7 @@
- 	if (kv.step || res.loaded != res.shard || res.loading >= 0)
+@@ -68,7 +68,7 @@
+ 	if (kv.step || res_.loaded() != res_.shard() || res_.loading() >= 0)
  		return false;
  	const int32_t i = kv.cache + 1;
 -	if (i >= head()->steps.L())
-+	if (i >= head()->steps.L() || (env.id == 4 && i > 18))	// broken: the rest are not begun
++	if (i >= head()->steps.L() || (env_.id == 4 && i > 18))	// broken: the rest are not begun
  		return false;
  	StepJob job;
  	const Recipe &r = recipe(i);

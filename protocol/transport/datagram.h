@@ -206,6 +206,10 @@ bool of_layout(const Layout &l, const Graph &graph, const Datagram &d);
 size_t header_size(const Datagram &d);
 constexpr size_t name_bytes = 20, ask_bytes = name_bytes + 8, answer_bytes = name_bytes + 4, as_before_bytes = 6, as_before_answer_bytes = 5;
 
+// Answers in a datagram whose header is there: the bytes so many take, and as many of them as fit, put in it.
+size_t answers_size(size_t answers, bool as_before);
+void put_answers(Datagram &d, std::vector<Answer> &&answers, const std::optional<AsBefore::Answer> &as_before);
+
 // A piece travels in a datagram of its own with no stamp, no echo and nothing its sender says. A value is what its name
 // says, whoever sends it, so a piece is no word of its sender, and receiving one is not hearing from that node (the ask
 // for the pieces is answered separately, and that answer is). It begins with piece_identity, which no general datagram

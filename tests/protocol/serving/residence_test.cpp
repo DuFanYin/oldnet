@@ -34,8 +34,8 @@ Terms terms_on(const Layout &l)
 std::vector<Name> pulls(Residence &res, Store &st)
 {
 	std::vector<Name> out;
-	for (int i = 0; i < 64 && (res.pulled || res.pull()); i++) {
-		out.push_back(res.pulled->unit);
+	for (int i = 0; i < 64 && (res.pulled() || res.pull()); i++) {
+		out.push_back(res.pulled()->unit);
 		for (const Name &r : res.lacked(64)) {
 			res.put(r, std::vector<char>(8), st);
 			res.written(r, st);
@@ -55,17 +55,16 @@ TEST(residence_pulls_its_block)
 	Store st;
 	const Env env_res{ 0, l, t, Timing{}, 0 };
 	Residence res(env_res);
-	res.shard = 0;
+	res.moves_to(0);
 	CHECK(pulls(res, st) == (std::vector<Name>{ weights_name(0, 0), weights_name(1, 0), weights_name(2, 0), tables_name(0, 0) }));
-	CHECK(res.stored == (std::set<int32_t>{ 0, 1, 2 }) && res.tables == std::set<int32_t>{ 0 } && res.said() == OffLayout{} &&
+	CHECK(res.stored() == (std::set<int32_t>{ 0, 1, 2 }) && res.tables() == std::set<int32_t>{ 0 } && res.said() == OffLayout{} &&
 	      st.wholes.size() == 4 && !res.pull());
 	// a storage that holds what the layout has it hold pulls nothing
 	const Env env_whole{ 0, l, t, Timing{}, 0 };
 	Residence whole(env_whole);
-	whole.shard = 0;
-	whole.stored = { 0, 1, 2 };
-	whole.tables = { 0 };
-	CHECK(!whole.pull() && !whole.pulled);
+	whole.moves_to(0);
+	whole.found({ 0, 1, 2 }, { 0 });
+	CHECK(!whole.pull() && !whole.pulled());
 }
 
 // A block over two stages that both read tables: the other shards in their order before any tables, its stage's tables
@@ -79,7 +78,7 @@ TEST(residence_pull_order)
 	Store st;
 	const Env env_on{ 2, l, t, Timing{}, 0 };
 	Residence on(env_on);
-	on.shard = 2;
+	on.moves_to(2);
 	CHECK(pulls(on, st) ==
 	      (std::vector<Name>{ weights_name(2, 0), weights_name(0, 0), weights_name(1, 0), tables_name(1, 0), tables_name(0, 0) }));
 	CHECK(on.said() == OffLayout{});
@@ -91,9 +90,9 @@ TEST(residence_pull_order)
 	// shard 1's stage's first
 	const Env env_sent{ 2, l, t, Timing{}, 0 };
 	Residence sent(env_sent);
-	CHECK(sent.pull() && sent.pulled->unit == weights_name(0, 0));
-	sent.shard = 1;
-	CHECK(sent.pull() && sent.pulled->unit == weights_name(1, 0) && sent.lacked(64).size() == 1);
+	CHECK(sent.pull() && sent.pulled()->unit == weights_name(0, 0));
+	sent.moves_to(1);
+	CHECK(sent.pull() && sent.pulled()->unit == weights_name(1, 0) && sent.lacked(64).size() == 1);
 	CHECK(pulls(sent, st) ==
 	      (std::vector<Name>{ weights_name(1, 0), weights_name(0, 0), weights_name(2, 0), tables_name(0, 0), tables_name(1, 0) }));
 }
@@ -108,9 +107,9 @@ TEST(residence_asks_no_new_range_while_ranges_wait_to_be_written)
 	t.model.stages[0].shard_bytes = 10 * t.range_bytes;	// ten ranges
 	const Env env_res{ 0, l, t, Timing{}, 0 };
 	Residence res(env_res);
-	res.shard = 0;
+	res.moves_to(0);
 	Store st;
-	CHECK(res.pull() && res.pulled->unit == weights_name(0, 0));
+	CHECK(res.pull() && res.pulled()->unit == weights_name(0, 0));
 	const auto range = [](int32_t r) {
 		Name n = weights_name(0, 0);
 		n.step = r;

@@ -15,18 +15,22 @@
 // So a value whose next node has no slot, none being free, waits for one and is asked of no one (by_name): the nodes
 // that hold slots and give nothing are then asked no more, and their slots are free a slot_void later.
 //
+// Here too, how many names are asked of each node as a class no step waits for, of all this node's holdings: what each has
+// to give behind what steps wait for. Whom one more is asked of goes by it (Holders::holder).
+//
 // The bound is on the nodes that send at one time. It is this life's: a node that starts again knows none of those it
 // asked before, which go on for as long as an ask lasts unrepeated (Timing::said_still) beside those it asks anew.
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <map>
 #include <vector>
 
 namespace protocol {
 
 class Slots {
 public:
-	explicit Slots(int most) : most_(most) {}
+	explicit Slots(int most) : most_(most) { slots_.reserve((size_t)most); }
 	// Node x may be asked now: it has a slot, or one is free.
 	bool may(int32_t x, uint64_t now) const
 	{
@@ -53,6 +57,12 @@ public:
 		else
 			s->until = until;
 	}
+	void counts(int32_t x, int by)	// so many names more are asked of x so, or fewer
+	{
+		if ((in_bulk_[x] += by) == 0)
+			in_bulk_.erase(x);
+	}
+	const std::map<int32_t, int> &in_bulk() const { return in_bulk_; }	// (only nodes of which any is)
 
 private:
 	struct Slot {
@@ -61,6 +71,7 @@ private:
 	};
 	const int most_;
 	std::vector<Slot> slots_;
+	std::map<int32_t, int> in_bulk_;
 
 public:
 	// memory budget (Node::held_most): a slot each

@@ -147,6 +147,24 @@ public:
 	// one step, whatever their stages: each is made on demand, from the same input. So once one of them has
 	// arrived, the others have been made too.
 	bool made_together(const Name &a, const Name &b) const;
+	// Whether n is the last stage's output of a step: the head's input, from which each shard's part of the head's
+	// all-reduce is made.
+	bool head_input(const Name &n) const { return n.kind == Kind::handed && n.at == LAST(); }
+	// The stages whose every node logs n alike once it is past n's step: the one that makes it (a sum: that adds it)
+	// and, of a stage's output, the next, which takes it (-1: none does). nullopt: n is neither a stage's output nor a
+	// sum. (A slice of a sum: as the sum.)
+	struct Alike {
+		int made = -1, taken = -1;
+	};
+	std::optional<Alike> logged_alike(const Name &n) const
+	{
+		if (n.kind == Kind::sum)
+			return Alike{ adding_stage(n.at, n.round), -1 };
+		return n.kind == Kind::handed ? std::optional(Alike{ n.at, n.at + 1 < layout.G ? n.at + 1 : -1 }) : std::nullopt;
+	}
+	// Whether n, a value of a step of stage g, is one the step takes from others, or adds from their parts, and that
+	// every node of the stage takes and logs alike: the output of the stage before, or a sum.
+	static bool taken_alike(const Name &n, int g) { return n.kind == Kind::sum || (n.kind == Kind::handed && n.at == g - 1); }
 	// Whether a node that makes both makes a before b: both belong to one request and are made on one stage at a
 	// point of a step (neither on demand), and a is of an earlier step than b, or of the same step and earlier in
 	// it. A step's order: it sums the handoff of the stage before; then, all-reduce by all-reduce, it makes its
@@ -186,8 +204,8 @@ public:
 	// The nodes that may hold n. First those on the shard, or the stage, that makes it, and those that left it and
 	// still hold what they made there. After them those that take it unchanged as input of their own steps and hold
 	// it while they keep the step: for a stage's output, the next stage's nodes; for a token, stage 0's. For a
-	// shard's weights: the nodes whose storage holds them, and those on the shard. For a request and its tokens,
-	// also the requester. (A part is taken only to be summed: whoever took it holds the sum, and the sum is asked
+	// shard's weights: the nodes whose storage holds them, and those on the shard. For a request itself, every node:
+	// each that heard of it has it. For it and its tokens, also the requester. (A part is taken only to be summed: whoever took it holds the sum, and the sum is asked
 	// of the nodes of the stage that sums it.)
 	Candidates candidates(const Name &n) const;
 	// The nodes whose storage may hold stage g's log: those on its shards, and those that left one and still hold
@@ -240,7 +258,7 @@ public:
 	// A request, a token, weights and tables are not step values: always true.
 	template <class Holds> bool kept(const Name &n, int32_t shard, int32_t cache, Holds &&holds) const
 	{
-		if (n.kind != Kind::handed && n.kind != Kind::rows && n.kind != Kind::sum && n.kind != Kind::part)
+		if (in_header(n) || in_storage(n))
 			return true;
 		if (cache == NONE || n.step <= cache || n.step > cache + steps_asked_ahead || !of_step(n, shard))
 			return false;

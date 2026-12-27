@@ -65,7 +65,10 @@ TEST(placement_candidates)
 	for (int32_t x : g.nodes_of_stage(0))
 		tokens.push_back(x);
 	tokens.push_back(9);
-	CHECK(g.list(graph.candidates(token_name(r1, 5))) == tokens && g.list(graph.candidates(request_name(r1))) == (std::vector<int32_t>{ 9 }));
+	// the request itself: every node, stage by stage, then its requester
+	std::vector<int32_t> every = handed;
+	every.push_back(9);
+	CHECK(g.list(graph.candidates(token_name(r1, 5))) == tokens && g.list(graph.candidates(request_name(r1))) == every);
 	// a shard's weights: the nodes whose storage holds it, then those on it
 	CHECK(g.list(graph.candidates(weights_name(1, 0))) == (std::vector<int32_t>{ 1, 5 }));
 	// a stage's tables: the nodes whose storage holds them by the layout, as its rows'

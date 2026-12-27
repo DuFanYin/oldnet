@@ -20,7 +20,7 @@ TEST(jobs_are_of_what_the_run_makes_when_asked)
 	w.has_request();
 	CHECK(w.lane.head() != nullptr);
 	CHECK(jobs.makes(head) && !jobs.makes(part_name(w.r, 1, head_round, 1)) && !jobs.makes(part_name(w.r, 0, 0, 1)) && !jobs.makes(rows));
-	w.res.tables = { 0 };
+	w.res.found({}, { 0 });
 	CHECK(jobs.makes(rows) && !jobs.makes(rows_name(w.r, 1, 0)));
 	jobs.asked(head, 3, 100);
 	CHECK(jobs.has(head) && jobs.changes() == 1 && jobs.all().at(head).from == 3 && jobs.heads_asked() == std::vector<int32_t>{ 1 });
@@ -40,7 +40,7 @@ TEST(jobs_say_what_becomes_of_an_ask)
 	Jobs jobs(w.lane, w.cmp, w.store);
 	const Name rows = rows_name(w.r, 0, 0), head = part_name(w.r, 0, head_round, 1);
 	w.begins();
-	w.res.tables = { 0 };
+	w.res.found({}, { 0 });
 	CHECK(jobs.way(rows) == Jobs::Way::none);
 	w.has_request();
 	CHECK(jobs.way(rows) == Jobs::Way::read && jobs.way(head) == Jobs::Way::made && jobs.way(rows_name(w.r, 0, 2)) == Jobs::Way::made);
@@ -56,11 +56,11 @@ TEST(jobs_begin_and_are_made)
 	const Name head = part_name(w.r, 0, head_round, 1), rows = rows_name(w.r, 0, 0);
 	w.begins();
 	w.has_request();
-	w.res.tables = { 0 };
+	w.res.found({}, { 0 });
 	jobs.asked(head, 3, 100);
 	jobs.begin();
 	CHECK(w.cmp.heads.empty() && jobs.has(head));	// (no weights loaded)
-	w.res.loaded = 0;
+	w.loads();
 	jobs.begin();
 	CHECK(w.cmp.heads.empty() && jobs.has(head));	// (what it is made of is not here)
 	const std::vector<char> hidden{ 'h' };
@@ -69,7 +69,7 @@ TEST(jobs_begin_and_are_made)
 	jobs.begin();
 	CHECK(w.cmp.heads == std::vector<int32_t>{ 1 } && jobs.has(head));
 	const uint64_t before = jobs.changes();
-	CHECK(jobs.head_made(1) == head && !jobs.has(head) && jobs.changes() == before + 1);
+	CHECK(jobs.head_made(1, 200) == head && !jobs.has(head) && jobs.changes() == before + 1);
 	jobs.asked(rows, 2, 300);
 	jobs.begin();
 	jobs.begin();
@@ -78,18 +78,19 @@ TEST(jobs_begin_and_are_made)
 	CHECK(!jobs.all().at(rows).making && jobs.all().at(rows).used == 400);
 	jobs.begin();
 	CHECK(w.store.rows.size() == 2);
-	jobs.made(rows);
+	jobs.made(rows, 420);
 	CHECK(jobs.all().empty());
 	// made and in its memory, what is asked for again is kept on from then, and is no job
-	w.lane.put_made(rows, { 'r' }, 420);
+	const uint64_t timeout = 1000;
+	w.lane.put_made(rows, { 'r' });
 	jobs.asked(rows, 2, 450);
-	CHECK(jobs.all().empty() && w.lane.run->values.held(rows)->used == 450);
+	CHECK(jobs.all().empty() && jobs.expire(450 + timeout, timeout, w.verify) == std::vector<Name>{ head });
 	jobs.not_made(rows, 460);	// (a reading of them that failed since: they are here)
-	CHECK(jobs.all().empty() && w.lane.run->values.held(rows)->used == 460);
-	w.lane.run->values.drop([&](const Name &n, const Values::Held &) { return n == rows; });
+	CHECK(jobs.all().empty() && jobs.expire(460 + timeout, timeout, w.verify).empty() && jobs.expire(461 + timeout, timeout, w.verify) == std::vector<Name>{ rows });
+	w.lane.drop_made({ rows });
 	// one the run makes no more goes as the jobs are begun: its storage holds the tables no more
 	jobs.asked(rows, 2, 500);
-	w.res.tables.clear();
+	w.res.found({}, {});
 	jobs.begin();
 	CHECK(jobs.all().empty());
 }
@@ -103,16 +104,16 @@ TEST(jobs_a_reading_that_fails_with_the_value_here_ends_the_job)
 	const Name rows = rows_name(w.r, 0, 0);
 	w.begins();
 	w.has_request();
-	w.res.tables = { 0 };
+	w.res.found({}, { 0 });
 	jobs.asked(rows, 2, 300);
 	jobs.begin();
 	CHECK(jobs.all().at(rows).making);
 	const uint64_t before = jobs.changes();
-	w.lane.put_made(rows, { 'r' }, 350);
+	w.lane.put_made(rows, { 'r' });
 	jobs.not_made(rows, 400);
-	CHECK(!jobs.has(rows) && jobs.changes() == before + 1 && w.lane.run->values.held(rows)->used == 400);
+	CHECK(!jobs.has(rows) && jobs.changes() == before + 1 && w.lane.held(rows));
 	// lost of its memory later and asked for again, it is a job anew, and is read
-	w.lane.run->values.drop([&](const Name &n, const Values::Held &) { return n == rows; });
+	w.lane.drop_made({ rows });
 	jobs.asked(rows, 2, 500);
 	jobs.begin();
 	CHECK(jobs.all().at(rows).making && w.store.rows.size() == 2);
@@ -126,7 +127,7 @@ TEST(jobs_go_a_timeout_after_the_last_ask)
 	const Name head = part_name(w.r, 0, head_round, 1), rows = rows_name(w.r, 0, 0);
 	w.begins();
 	w.has_request();
-	w.res.tables = { 0 };
+	w.res.found({}, { 0 });
 	const uint64_t timeout = 1000;
 	jobs.asked(head, 3, 100);
 	jobs.asked(rows, 3, 100);
@@ -156,7 +157,7 @@ TEST(jobs_one_for_its_own_steps_rows)
 	w.begins();
 	w.has_request();
 	CHECK(!jobs.for_own_step(rows, 100) && !jobs.has(rows));
-	w.res.tables = { 0 };
+	w.res.found({}, { 0 });
 	CHECK(jobs.for_own_step(rows, 100) && jobs.has(rows) && jobs.all().at(rows).from == w.env.id && jobs.changes() == 1);
 	CHECK(!jobs.for_own_step(rows, 200) && jobs.changes() == 1 && jobs.all().at(rows).used == 100);
 }

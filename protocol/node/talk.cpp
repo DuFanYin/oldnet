@@ -92,7 +92,7 @@ bool Node::hear(Datagram &&d)
 	// is on the shard: it is judged now, not at its next meeting period (and at no other datagram: the matching
 	// looks at every node)
 	if (node && matched.to >= 0 && d.from < id)
-		if (const Entry *e = peers.ev.answered(d.from, matched.since); e && e->self.shard == res.shard)
+		if (const Entry *e = peers.ev.answered(d.from, matched.since); e && e->self.shard == res.shard())
 			fill_vacancy();
 	return back;
 }
@@ -109,7 +109,7 @@ Datagram Node::head(int32_t to, size_t most)
 	d.from = id;
 	d.echo = peers.ev.echo_for(to);
 	d.self = self_;
-	d.section = Section{ lane_.request, lane_.rec };
+	d.section = Section{ lane_.request(), lane_.record() };
 	speak_of(to, d);
 	d.roster = peers.roster.digest();
 	const size_t size = header_size(d);
@@ -143,7 +143,7 @@ void Node::send_piece(int32_t to, const Piece &piece)
 Self Node::make_self() const
 {
 	Self s;
-	s.shard = res.shard;
+	s.shard = res.shard();
 	s.loaded = shard_loaded();
 	s.storage = peers.roster.mine().storage;
 	return s;
@@ -155,7 +155,7 @@ void Node::speak_of(int32_t to, Datagram &d)
 {
 	const Evidence &ev = std::as_const(peers).ev;
 	const auto of = layout.is_node(to) ? ev.seen.find(to) : ev.seen.end();
-	Told::Says s = told_.says(to, of != ev.seen.end() ? std::optional(Told::Theirs{ of->second.said.request.requester, of->second.turn }) : std::nullopt, lane_.request.requester, headers);
+	Told::Says s = told_.says(to, of != ev.seen.end() ? std::optional(Told::Theirs{ of->second.said.request.requester, of->second.turn }) : std::nullopt, lane_.request().requester, headers);
 	d.requests = std::move(s.requests);
 	d.next = s.next;
 }
@@ -165,11 +165,11 @@ void Node::speak_of(int32_t to, Datagram &d)
 // (Listing::left). It is as it was while what it follows from is (Listed)
 void Node::list_itself()
 {
-	const Listed by{ peers.ev.life, res.shard, res.stored_changes, logs.changes() };
+	const Listed by{ peers.ev.life, res.shard(), res.stored_changes(), logs.changes() };
 	const bool same = listed_.is(by);
 	if (same && !verifier_.on())
 		return;
-	const bool other = peers.list_own(res.shard, res.said(), shards_logged(layout, id, res.shard, logs));
+	const bool other = peers.list_own(res.shard(), res.said(), shards_logged(layout, id, res.shard(), logs));
 	verifier_.check([&] { return !(other && same); }, "its entry in the roster was to be other");
 	listed_.set(by);
 }
@@ -205,6 +205,16 @@ void Node::tell_ago(int32_t x)
 	}
 }
 
+// ---- what it asks of others (protocol/exchange/asking.h), said
+
+// What it asks goes in datagrams (say_in_datagrams), each begun with what it says of itself to that endpoint.
+void Node::say(Asks &&asks)
+{
+	say_in_datagrams(
+		std::move(asks), [&](int32_t to) { return head(to, header_most); },
+		[&](int32_t to, Datagram &&d) { send(to, std::move(d)); });
+}
+
 // ---- what others ask of it (protocol/exchange/giving.h), answered
 
 // The asks of a datagram are answered by the giving side (Giver::answer); the asker is told at once that it was heard
@@ -214,19 +224,12 @@ void Node::tell_ago(int32_t x)
 void Node::answer(const Datagram &d)
 {
 	Giver::Said given = giver_.answer(d, self_, now);
-	std::vector<Answer> &said = given.answers;
-	const std::optional<AsBefore::Answer> &as_before = given.as_before;
 	if (d.meeting && layout.is_node(d.from))
 		tell_ago(d.from);
 	else if (d.asking) {
 		// (fewer than the bytes the asks took)
-		const size_t room = (said.empty() ? 0 : 1 + answer_bytes * said.size()) + (as_before ? as_before_answer_bytes : 0);
-		Datagram back = head(d.from, datagram_bytes - room);
-		back.as_before_answer = as_before;
-		// (what it says of itself is larger than that)
-		while (!said.empty() && header_size(back) + 1 + answer_bytes * said.size() > datagram_bytes)
-			said.pop_back();
-		back.answers = std::move(said);
+		Datagram back = head(d.from, datagram_bytes - answers_size(given.answers.size(), given.as_before.has_value()));
+		put_answers(back, std::move(given.answers), given.as_before);	// (what it says of itself may be larger than that)
 		send(d.from, std::move(back));
 	}
 }
@@ -244,10 +247,10 @@ void Node::tell_no_more(const std::set<int32_t> &askers)
 void Node::drain()
 {
 	up.drain(
-		now, [&](int32_t to) { return layout.is_node(to) ? peers.hearsay.gone(to, now) : peers.ev.absent(to, now); },
+		now, [&](int32_t to) { return peers.gone(to, now); },
 		[&](int32_t to, const Piece &piece) { send_piece(to, piece); });
 	// what left makes room for what is next to be read for others
-	giver_.read(now);
+	holdings_.read(now);
 }
 
 }	// namespace protocol

@@ -27,7 +27,7 @@ Datagram from(int32_t x, uint64_t stamp, uint64_t echo, int32_t cache)
 
 int32_t cache_of(const Entry &e) { return e.said.rec.cache; }
 
-// What a test's classifier takes a candidate for, and the node asked as a node goes about it (Asker::ask_for): one that
+// What a test's classifier takes a candidate for, and the node asked as a node goes about it (Asker::ask_one): one that
 // holds the value, a fact, before any that is to make it; of those, one that is to make it soon before one later, the
 // asker's own that said nothing counted as soon; with none, the next whose turn it is
 enum What { nothing, maker, soon, holder };

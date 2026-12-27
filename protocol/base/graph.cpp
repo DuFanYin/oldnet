@@ -196,7 +196,10 @@ Candidates Graph::candidates(const Name &n) const
 	const bool stage = n.at >= 0 && n.at < layout.G, shard = n.at >= 0 && n.at < layout.S;
 	Candidates c;
 	switch (n.kind) {
-	case Kind::request: c.also = n.request.requester; break;
+	case Kind::request:
+		c.made = { 0, layout.S, false };
+		c.also = n.request.requester;
+		break;
 	case Kind::token:	// made by the last stage, taken by stage 0
 		c.made = { LAST() * P, layout.S, true };
 		c.taken = { 0, P, false };

@@ -63,9 +63,9 @@ TEST(graph_candidates)
 	CHECK(g.candidates(handed_name(r1, 0, 5)) == (Candidates{ .made = { 0, 2, true }, .taken = { 2, 4, false } }));
 	const Candidates last = g.candidates(handed_name(r1, 1, 5));
 	CHECK(last.made == (Shards{ 2, 4, true }) && last.taken.from >= last.taken.to);
-	// a token: the last stage, which makes it; stage 0, which takes it; its requester. The request: its requester
+	// a token: the last stage, which makes it; stage 0, which takes it; its requester. The request: every node, its requester
 	CHECK(g.candidates(token_name(r1, 5)) == (Candidates{ .made = { 2, 4, true }, .taken = { 0, 2, false }, .also = 9 }));
-	CHECK(g.candidates(request_name(r1)) == (Candidates{ .also = 9 }));
+	CHECK(g.candidates(request_name(r1)) == (Candidates{ .made = { 0, 4, false }, .also = 9 }));
 	// a shard's weights; a stage's tables, as its rows
 	CHECK(g.candidates(weights_name(1, 0)) == (Candidates{ .weights = 1 }) && g.candidates(tables_name(0, 0)) == (Candidates{ .tables = 0 }) &&
 	      g.candidates(rows_name(r1, 0, 3)) == (Candidates{ .tables = 0 }));
@@ -408,4 +408,45 @@ TEST(graph_of_layout)
 	junk = token_name(r1, 0);
 	junk.round = 2;
 	CHECK(!g.of_layout(junk));
+}
+
+// Where a value is, by its name: the request and its tokens in the header, weights and tables in the storages, the rest
+// a step's; which are cut in slices; which is the head's input; and which every node of a stage logs alike, with the
+// stage that makes it and the one that takes it. On three stages of two shards, every name of a step and every stored one
+TEST(graph_says_where_a_value_is)
+{
+	const Layout l = block_layout(3, 2, 12, 1);
+	const Graph g(l, terms_on(l, { 2, 1, 1 }));
+	std::vector<Name> all{ request_name(r1), token_name(r1, 4), weights_name(3, 0), tables_name(0, 0) };
+	for (int s = 0; s < l.G; s++) {
+		all.push_back(handed_name(r1, s, 4));
+		all.push_back(rows_name(r1, s, 4));
+		for (uint8_t j : { (uint8_t)0, (uint8_t)1, handoff_round, head_round })
+			for (int slice : { -1, 0, 1 }) {
+				all.push_back(slice_name(sum_name(r1, s, j, 4), slice));
+				for (int32_t q : g.shards_of(s))
+					all.push_back(slice_name(part_name(r1, q, j, 4), slice));
+			}
+	}
+	for (const Name &n : all) {
+		const bool step = n.kind == Kind::handed || n.kind == Kind::rows || n.kind == Kind::sum || n.kind == Kind::part;
+		CHECK(in_header(n) + in_storage(n) + step == 1 && in_header(n) == (n.kind == Kind::request || n.kind == Kind::token));
+		CHECK(has_slices(n) == ((n.kind == Kind::sum || n.kind == Kind::part) && n.slice == -1));
+		CHECK(g.head_input(n) == (n == handed_name(r1, 2, 4)));
+		const std::optional<Graph::Alike> alike = g.logged_alike(n);
+		CHECK(alike.has_value() == (n.kind == Kind::handed || n.kind == Kind::sum));
+		if (n.kind == Kind::handed)
+			CHECK(alike->made == n.at && alike->taken == (n.at < 2 ? n.at + 1 : -1));
+		if (n.kind == Kind::sum)	// the handoff's is added by the next stage
+			CHECK(alike->made == (n.round == handoff_round ? n.at + 1 : n.at) && alike->taken == -1);
+		// a node that says its log is whole through the step holds what its stage logs alike, and no other stage's node does
+		if (alike && g.of_layout(n))
+			for (int32_t q = 0; q < l.S; q++) {
+				Says x = on(q, 4);
+				x.lane.log_to = { 4, EMPTY };
+				CHECK(g.holds(q, x.self, x.lane, n) == (l.stage(q) == alike->made || l.stage(q) == alike->taken));
+			}
+		for (int s = 0; s < l.G; s++)
+			CHECK(Graph::taken_alike(n, s) == (n.kind == Kind::sum || n == handed_name(r1, s - 1, 4)));
+	}
 }

@@ -7,7 +7,7 @@ add_library(protocol STATIC
             base/layout.cpp base/names.cpp base/settings.cpp base/request_steps.cpp base/graph.cpp
             transport/datagram.cpp transport/uplink.cpp
             evidence/placement.cpp evidence/roster.cpp evidence/vacancies.cpp evidence/peers.cpp
-            exchange/fetch.cpp exchange/wants.cpp exchange/candidates.cpp exchange/of_run.cpp exchange/whom.cpp exchange/holdings.cpp exchange/giving.cpp exchange/asking.cpp
+            exchange/fetch.cpp exchange/wants.cpp exchange/holders.cpp exchange/whom.cpp exchange/holdings.cpp exchange/give.cpp exchange/giving.cpp exchange/asking.cpp
             serving/residence.cpp serving/log.cpp serving/headers.cpp serving/told.cpp serving/run.cpp serving/step.cpp serving/replay.cpp serving/needs.cpp serving/jobs.cpp
             requester/requester.cpp
             node/state.cpp node/node.cpp node/talk.cpp)

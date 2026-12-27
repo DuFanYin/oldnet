@@ -78,11 +78,11 @@ listed the lowest first.
 | `exchange/` | fetch | state | each lacked name and how far its asking is; pieces half arrived |
 | | give | state | what others asked for and is not held yet |
 | | reads | state | what is read from storage for others |
-| | candidates | rule + cache | who holds a value, who is to make it; how far each node's log is |
-| | of_run | cache | what is heard of the others about the request a run computes |
+| | slots | state | which nodes give the values no step waits for, no more at once than the link down takes |
+| | holders | rule + cache | who holds a value, who is to make it, whom to ask for it; how far each node's log is |
 | | wants | rule + cache | what the weights, the headers, the logs and a run lack, as one list of asks |
 | | whom | rule | of whom a lacked value is asked now |
-| | holdings | rule | where a named value is on this node; where an arrived value goes |
+| | holdings | part | where a named value is on this node; how it is got for one that asks |
 | | asking | part | sends each ask that is due; takes each arriving piece |
 | | giving | part | answers each ask; queues its value on the uplink |
 | `requester/` | requester | state + rule | one request: its number, the tokens received, when it ends |
@@ -170,17 +170,6 @@ alike, and it belongs to the graph's recipes; it is set only where asks are kept
 - The optimizations are inside the asking and the giving code and in whom, each behind its switch. They are to be one
   file each in a folder of their own, attached through hooks whose default is the core's rule, so that the core reads
   no switch. `tests/units.tsv` already has the row of those hooks; the file does not exist.
-- The asking side moves on from where a lane's log is not yet filled (`Lane::fill_on`): a write into `serving/` that is
-  none of the three above. It is the one line the units check has as owed.
-- The asking side sends through two calls the node hands it (`Asker::Voice`). Through them, by way of the node, it
-  changes what was told of the requests, the evidence, the roster and the uplink.
 - The two sides of the exchange read `serving/` and `evidence/` directly, wider than the rules above them would need.
   The members are listed in their rows.
-- `wants.h` keeps two states beside its rules (`WeightsWanted`, `HeadersWanted`), and the asking side writes them.
-- The fetch has functions that only set a field of an ask. The rule that decides the value is in `Asker::ask_for`,
-  which is one long function.
-- The rules of whom to ask take long lists of parameters: what they read together is a unit that has no name yet.
-- needs and jobs reach where the node serves through the lane's public reference, not as a parameter; jobs writes the
-  run (`Jobs::asked`).
-- The fields of `Asked`, `Fetch`, `Give`, `Lane` and `Residence` are public: that only their own unit writes them is
-  held by the units check, not by the language.
+- needs and jobs reach where the node serves through the lane (`Lane::res`), not as a parameter.

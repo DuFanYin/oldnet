@@ -16,7 +16,7 @@ protocol/evidence/placement.h	stored_of_	every node: the shards its storage hold
 protocol/evidence/placement.h	nodes_on(q)	a shard's nodes: its replicas and its guests
 protocol/evidence/placement.h	nodes_of_stage(g)	a stage's nodes: those of each of its shards
 protocol/base/graph.h	shards_of(g)	a stage's shards
-protocol/exchange/candidates.h	candidates(env, ev, placement, shard, w)	the nodes a want is asked of, as the node has them now, listed: the check mode's
+protocol/exchange/holders.h	all(w)	the nodes a want is asked of, as the node has them now, listed: the check mode's
 protocol/evidence/evidence.h	repeats	the endpoints asked by a datagram and not answered, by when each is asked again
 protocol/evidence/evidence.h	absent_	the nodes taken as absent, by when each was first asked and has not answered since
 protocol/evidence/placement.h	gone_	every node: whether it is taken to be gone

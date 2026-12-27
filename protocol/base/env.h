@@ -12,7 +12,7 @@ namespace protocol {
 struct Env {
 	// group: the group's identity, a digest of the other three (group_identity)
 	Env(int id, const Layout &layout, const Terms &terms, const Timing &times, uint32_t group)
-		: id(id), layout(layout), terms(terms), times(times), group(group), graph(layout, terms)
+		: id(id), layout(layout), terms(terms), times(times), group(group), graph(layout, terms), own(terms.link)
 	{
 	}
 	const int id;
@@ -21,6 +21,9 @@ struct Env {
 	const Timing times;
 	const uint32_t group;
 	const Graph graph;
+	const Link own;		// its own link: how fast it sends, and what it takes in at once
+	// How many nodes' links up its link down takes in at once (Link::givers_at_once): the givers' as the group's.
+	int givers_at_once() const { return own.givers_at_once(terms.link); }
 };
 
 }	// namespace protocol

@@ -10,10 +10,12 @@
 #include "protocol/exchange/asking.h"
 #include "protocol/exchange/whom.h"
 #include "tests/check.h"
+#include "tests/protocol/exchange/fetch_fixture.h"
 #include "tests/protocol/exchange/peers_fixture.h"
 
 using namespace protocol;
 using namespace peers_fixture;
+using namespace fetch_fixture;
 
 // a piece of a shard's weights came of node 5, so the rest is asked of it though node 3 stores them too: as long as it is
 // in the life it gave the piece in. Started again, its storage emptied, it is asked no more, however soon it is back
@@ -23,12 +25,13 @@ TEST(whom_who_gave_a_piece_and_started_again)
 	const Name n = weights_name(1, 0);
 	w.says(3, 1, 2, 150, 200);
 	w.says(5, 1, 2, 150, 200);
-	Asked a;
-	a.from = 5;
-	a.from_life = Life{ 1, 10 };
+	Fetch f;
+	f.say({ Want{ n } });
+	Asked &a = *f.find(n);
+	ask(f, a, 5, 205);
+	f.take(piece_at(n, std::vector<char>(3 * piece_bytes, 'x'), 0), 5, Life{ 1, 10 }, 206, 0);
 	auto whom = [&](uint64_t now) {
-		const At at{ w, now, 1, verify_off };
-		return at.whom(Want{ n }, a, nullptr, 0, nullptr).x;
+		return At(w, now).whom(Want{ n }, a).x;
 	};
 	CHECK(whom(210) == 5 && whom(220) == 5);
 	Datagram d;
@@ -54,9 +57,7 @@ TEST(whom_one_that_stands_in_is_asked_once_it_answers)
 		Asked a;
 		const auto whom = [&](uint64_t now) {
 			w.peers.take_changed(now);
-			const At at{ w, now, 1, verify_off };
-			const Far far = w.far(now);
-			return at.whom(Want{ n }, a, &w.request, 0, &far);
+			return At(w, now).whom(Want{ n }, a);
 		};
 		CHECK(whom(210) == (Whom{ 0, false, Maker::soon }));
 		w.says(4, 0, cache, 160, 215);
@@ -67,7 +68,7 @@ TEST(whom_one_that_stands_in_is_asked_once_it_answers)
 			w.says(4, 0, cache, t - 50, t, -1, 2);
 		w.peers.ev.asking(4, gone - 60);
 		w.says(4, 0, cache, gone - 50, gone, -1, 2);
-		CHECK(w.peers.hearsay.gone(0, gone) && whom(gone) == (Whom{ 4, false, cache == 2 ? Maker::soon : Maker::later }) && a.own == 2 && a.stands_in);
+		CHECK(w.peers.hearsay.gone(0, gone) && whom(gone) == (Whom{ 4, false, cache == 2 ? Maker::soon : Maker::later }) && a.own() == 2 && a.stands_in());
 		Datagram d;	// (it computes none yet: it is to begin)
 		d.from = 2;
 		d.stamp = Stamp{ Life{ 1, 5 }, gone + 10 };
@@ -75,7 +76,7 @@ TEST(whom_one_that_stands_in_is_asked_once_it_answers)
 		d.self.shard = 0;
 		d.self.loaded = true;
 		w.hear(d, gone + 10);
-		CHECK(whom(gone + 20) == (cache == 2 ? Whom{ 4, false, Maker::soon } : Whom{ 2, false, Maker::later }) && !a.stands_in);
+		CHECK(whom(gone + 20) == (cache == 2 ? Whom{ 4, false, Maker::soon } : Whom{ 2, false, Maker::later }) && !a.stands_in());
 		w.says(2, 0, -1, gone + 25, gone + 30);	// it says where it is: far behind
 		CHECK(whom(gone + 40) == (cache == 2 ? Whom{ 4, false, Maker::soon } : Whom{ 2, false, Maker::later }));
 	}
@@ -104,37 +105,40 @@ TEST(whom_asks_the_next_once_a_node_is_passed)
 	}
 	w.says(5, 1, 2, 150, 200);
 	w.says(3, 1, 2, 150, 200);
-	Asked a;
-	const auto whom = [&] {
-		const At at{ w, 210, 1, verify_on };
-		const Far far = w.far(210);
-		return at.whom(Want{ n }, a, &w.request, 0, &far);
+	Fetch f;
+	f.say({ Want{ n } });
+	Asked &a = *f.find(n);
+	uint64_t t = 210;
+	const auto says = [&](int32_t x, bool held) { f.answered(Answer{ n, held }, x, Stamp{ Life{ 1, (uint32_t)x + 5 }, t }, t, { 1, 1, 1 }); };
+	const auto asked_says = [&](int32_t x, bool held) {	// x, asked as one that holds it, says whether it does
+		ask(f, a, x, ++t);
+		says(x, held);
 	};
+	At at(w, 210, 1, verify_on);
+	const auto whom = [&] { return at.whom(Want{ n }, a); };
 	CHECK(whom() == (Whom{ 0, true }));
-	a.to = 0;
-	a.passed = { 0 };
+	asked_says(0, false);
 	const Whom next = whom();
 	CHECK(next.taken && (next.x == 2 || next.x == 4));
-	a.to = next.x;
+	ask(f, a, next.x, ++t);
 	CHECK(whom() == next);	// it stays with the node it asks
-	a.passed = { 0, next.x };
+	says(next.x, false);
 	CHECK(whom() == (Whom{ 6 - next.x, true }));
-	a.from = 5;
-	a.from_life = Life{ 1, 10 };
+	says(5, true);
 	CHECK(whom() == (Whom{ 6 - next.x, true }));
-	a.passed = { 0, 2, 4 };
-	CHECK(whom() == (Whom{ 5, true }));
-	a.passed = { 0, 2, 4, 5 };
+	asked_says(6 - next.x, false);
+	CHECK(a.passed() == (std::vector<int32_t>{ 0, 2, 4 }) && whom() == (Whom{ 5, true }));
+	asked_says(5, false);
 	const Whom by_name = whom();	// (the last of its candidates: it may hold it and its record not say so)
 	CHECK(by_name.x == 3 && !by_name.taken && by_name.named && !by_name.over);
-	a.named = *by_name.named;	// asked by name, it is asked so no more in this turn: the turn is over
+	a.turn_came(*by_name.named);	// asked by name, it is asked so no more in this turn: the turn is over
 	CHECK(whom().x == -1 && whom().over);
-	a.named = {};
-	a.passed = { 0, 2, 3, 4, 5 };
-	CHECK(whom().x == -1 && whom().over);
+	a.turn_came({});
+	asked_says(3, false);
+	CHECK(a.passed() == (std::vector<int32_t>{ 0, 2, 3, 4, 5 }) && whom().x == -1 && whom().over);
 	// the one asked holds it, by its word: it is stayed with, whatever another's record says
-	a.passed = {};
-	a.to = 5;
+	a.turn_over();
+	asked_says(5, true);
 	CHECK(whom() == (Whom{ 5, true }));
 }
 
@@ -161,27 +165,27 @@ TEST(whom_who_says_it_holds_is_found)
 	};
 	says(2, 0, false);
 	Asked a;
-	Fetch others;
-	const auto whom = [&](const Want &want) {
-		const At at{ w, 210, 1, verify_on, { &others } };
-		const Far far = w.far(210);
-		return at.whom(want, a, &w.request, 0, &far);
-	};
+	At at(w, 210, 1, verify_on);
+	Fetch others(&at.slots);
+	const auto whom = [&](const Want &want) { return at.whom(want, a); };
 	CHECK(whom(Want{ n }) == (Whom{ 2, true }));
 	says(3, 1, true);
 	Want fill{ n };
 	fill.peer = true;
 	fill.of = Class::bulk;
 	CHECK(whom(fill) == (Whom{ 3, true }));
-	a.passed = { 3 };
-	CHECK(whom(fill) == (Whom{ 2, true }));
-	a.passed = {};
+	Fetch f;
+	f.say({ fill });
+	Asked &passed = *f.find(n);
+	ask(f, passed, 3, 211);
+	f.answered(Answer{ n }, 3, Stamp{ Life{ 1, 8 }, 211 }, 211, { 1, 1, 1 });
+	CHECK(passed.is_passed(3) && at.whom(fill, passed) == (Whom{ 2, true }));
 	Want other{ sum_name(w.request, 1, 0, 3) };
 	other.of = Class::bulk;
 	others.say({ other });
-	others.asks(others.asked.at(other.name), 3, Class::bulk);
+	ask(others, *others.find(other.name), 3, 211);
 	CHECK(whom(fill) == (Whom{ 2, true }));
-	others.asks(others.asked.at(other.name), 2, Class::bulk);
+	ask(others, *others.find(other.name), 2, 212);
 	CHECK(whom(fill) == (Whom{ 3, true }));
 }
 
@@ -202,13 +206,14 @@ TEST(whom_ranges_are_spread_over_those_that_hold_them)
 	emptied.self.storage = w.layout.off_layout(9, {}, {});
 	w.peers.ev.own_echo(emptied);
 	w.hear(emptied, 200);
-	const At at{ w, 210, 1, verify_off };
+	At at(w, 210);
 	std::map<int32_t, int> of;
 	for (int32_t r = 3; r < 11; r++) {
 		Asked a;
 		const Want range{ weights_name(1, r) };
-		const Whom d = at.whom(range, a, nullptr, Asker::turn_of(range, at.place()), nullptr);
 		CHECK(d.maker == Maker::soon && at.candidates(range).size() == 24);
+		const Whom d = at.whom(range, a);
+		CHECK(d.taken && d.maker == Maker::no && at.holders.all(range).size() == 24);
 		of[d.x]++;
 	}
 	CHECK(of == (std::map<int32_t, int>{ { 7, 2 }, { 23, 2 }, { 25, 2 }, { 41, 2 } }));
@@ -229,11 +234,11 @@ TEST(whom_asks_no_node_without_a_slot_for_what_takes_one)
 		n.of = Class::bulk;
 		return n;
 	};
-	const auto whom = [&](const At &at, const Want &n) {
+	const auto whom = [&](At &at, const Want &n) {
 		Asked a;
-		return at.whom(n, a, nullptr, Asker::turn_of(n, at.place()), nullptr);
+		return at.whom(n, a);
 	};
-	At full{ w, 210, 1, verify_off };
+	At full(w, 210);
 	for (int k = 0; k < most; k++)	// (nodes of another shard, asked for its weights a moment ago)
 		full.slots.asked(2 + 2 * k, 205, 500);
 	CHECK(takes_slot(range(3)) && full.slots.taken(210) == most && whom(full, range(3)).x == -1);
@@ -241,7 +246,7 @@ TEST(whom_asks_no_node_without_a_slot_for_what_takes_one)
 	waited.of = Class::step;
 	CHECK(!takes_slot(waited) && whom(full, waited).taken);
 	// one of the slots is a node's that holds the shard: every range is asked of it, and of none of the others that do
-	At one{ w, 210, 1, verify_off };
+	At one(w, 210);
 	for (int k = 0; k + 1 < most; k++)
 		one.slots.asked(2 + 2 * k, 205, 500);
 	one.slots.asked(25, 205, 500);
@@ -250,7 +255,7 @@ TEST(whom_asks_no_node_without_a_slot_for_what_takes_one)
 	// by time, and no sooner
 	for (int32_t x : there)
 		w.says(x, 1, 2, 450, 495);
-	At sooner{ w, 499, 1, verify_off }, later{ w, 500, 1, verify_off };
+	At sooner(w, 499), later(w, 500);
 	for (int k = 0; k < most; k++) {
 		sooner.slots.asked(2 + 2 * k, 205, 500);
 		later.slots.asked(2 + 2 * k, 205, 500);
@@ -259,19 +264,20 @@ TEST(whom_asks_no_node_without_a_slot_for_what_takes_one)
 	CHECK(whom(sooner, range(9)).x == -1 && d.taken && std::count(there.begin(), there.end(), d.x) == 1);
 	// Not the node it was asked of last, nor the one a piece of it came from, without a slot. With none to ask it
 	// waits for a slot, the turn by name no farther than the node that lacks one: no node is passed over
-	Asked last;
-	last.to = 23;
-	CHECK(full.whom(range(3), last, nullptr, 0, nullptr).x == -1);
-	Asked gave;
-	gave.from = gave.to = 23, gave.from_life = w.peers.ev.life_heard(23);
-	CHECK(full.whom(range(3), gave, nullptr, 0, nullptr).x == -1 && one.whom(range(3), gave, nullptr, 0, nullptr).x == 25);
+	Fetch f;
+	f.say({ range(3) });
+	Asked &last = *f.find(range(3).name);
+	ask(f, last, 23, 205);
+	CHECK(full.whom(range(3), last).x == -1);
+	f.answered(Answer{ range(3).name, true }, 23, Stamp{ w.peers.ev.life_heard(23), 206 }, 206, { 1, 1, 1 });
+	CHECK(last.from() == 23 && full.whom(range(3), last).x == -1 && one.whom(range(3), last).x == 25);
 	const Whom waits = whom(full, range(3));
 	CHECK(waits.waits && !waits.over && waits.named && waits.named->begun && waits.named->next == waits.named->from);
 	CHECK(!whom(one, range(3)).waits && !whom(later, range(9)).waits);
 	// What fills a log takes a slot as a range does
 	Want fill{ handed_name(w.request, 0, 3) };
 	fill.of = Class::bulk, fill.peer = true;
-	CHECK(takes_slot(fill) && full.whom(fill, last, nullptr, 0, nullptr).x == -1);
+	CHECK(takes_slot(fill) && full.whom(fill, last).x == -1);
 }
 
 // Of several that hold what no step waits for, a value wanted anew is asked of the one that is asked for the least of
@@ -284,8 +290,8 @@ TEST(whom_the_next_range_is_of_who_gives_the_least)
 	const std::vector<int32_t> there{ 7, 23, 25, 41 };
 	for (int32_t x : there)
 		w.says(x, 1, 2, 150, 200);
-	Fetch weights, log;
-	const At at{ w, 210, 1, verify_off, { &weights, &log } };
+	At at(w, 210);
+	Fetch weights(&at.slots), log(&at.slots);
 	const auto range = [&](int32_t r) {
 		Want n{ weights_name(1, r) };
 		n.of = Class::bulk;
@@ -298,27 +304,28 @@ TEST(whom_the_next_range_is_of_who_gives_the_least)
 		weights.say(ws);
 		std::vector<int32_t> of;
 		for (const Want &n : ws) {
-			Asked &a = weights.asked.at(n.name);
-			weights.asks(a, at.whom(n, a, nullptr, Asker::turn_of(n, at.place()), nullptr).x, n.of);
-			of.push_back(a.to);
+			Asked &a = *weights.find(n.name);
+			ask(weights, a, at.whom(n, a).x, 211);
+			of.push_back(a.to());
 		}
 		return of;
 	};
 	const std::vector<int32_t> first = pulls({ 0, 1, 2, 3, 4 });
 	CHECK(std::set<int32_t>(first.begin(), first.begin() + 4) == std::set<int32_t>(there.begin(), there.end()) && first[4] == first[0]);
-	CHECK(weights.in_bulk().at(first[0]) == 2 && weights.in_bulk().at(first[3]) == 1 && weights.in_bulk().size() == 4);
+	CHECK(at.slots.in_bulk().at(first[0]) == 2 && at.slots.in_bulk().at(first[3]) == 1 && at.slots.in_bulk().size() == 4);
 	// the third came whole
 	std::vector<int32_t> next = pulls({ 0, 1, 3, 4, 5 });
 	CHECK(next == (std::vector<int32_t>{ first[0], first[1], first[3], first[4], first[2] }));
 	// all but one give another holding of the asker's
-	const Want of_log{ handed_name(w.request, 0, 3) };
-	log.say({ of_log, Want{ handed_name(w.request, 0, 4) } });
+	const Name of_log = handed_name(w.request, 0, 3), and_next = handed_name(w.request, 0, 4);
+	log.say({ as(Class::bulk, of_log), Want{ and_next } });
 	pulls({ 0, 1 });
-	log.asks(log.asked.begin()->second, first[2], Class::bulk);
+	ask(log, *log.find(of_log), first[2], 211);
 	next = pulls({ 0, 1, 6 });
 	CHECK(next == (std::vector<int32_t>{ first[0], first[1], first[3] }));
-	log.asks(log.asked.begin()->second, first[2], Class::step);	// (what a step waits for says nothing of it)
-	log.asks(log.asked.rbegin()->second, first[3], Class::bulk);
+	log.say({ Want{ of_log }, as(Class::bulk, and_next) });	// (what a step waits for says nothing of it)
+	ask(log, *log.find(of_log), first[2], 211);
+	ask(log, *log.find(and_next), first[3], 211);
 	pulls({ 0, 1 });
 	next = pulls({ 0, 1, 8 });
 	CHECK(next == (std::vector<int32_t>{ first[0], first[1], first[2] }));
@@ -332,8 +339,8 @@ TEST(whom_ranges_are_asked_of_as_many_as_the_link_down_takes)
 	World w(50);
 	for (int32_t x = 3; x < 21; x += 2)
 		w.says(x, 1, 2, 150, 200);
-	Fetch weights, log;
-	const At at{ w, 210, 1, verify_off, { &weights, &log } };
+	At at(w, 210);
+	Fetch weights(&at.slots), log(&at.slots);
 	const auto pulls = [&](int32_t from) {
 		std::vector<Want> ws;
 		for (int32_t r = from; r < from + 10; r++) {
@@ -342,10 +349,10 @@ TEST(whom_ranges_are_asked_of_as_many_as_the_link_down_takes)
 		}
 		weights.say(ws);
 		for (const Want &n : ws) {
-			Asked &a = weights.asked.at(n.name);
-			weights.asks(a, at.whom(n, a, nullptr, Asker::turn_of(n, at.place()), nullptr).x, n.of);
+			Asked &a = *weights.find(n.name);
+			ask(weights, a, at.whom(n, a).x, 211);
 		}
-		return weights.in_bulk();
+		return at.slots.in_bulk();
 	};
 	const std::map<int32_t, int> of = pulls(0);
 	CHECK(w.terms.link.givers_at_once() == 5 && of.size() == 5 && std::all_of(of.begin(), of.end(), [](const auto &kv) { return kv.second == 2; }));
@@ -353,15 +360,15 @@ TEST(whom_ranges_are_asked_of_as_many_as_the_link_down_takes)
 		CHECK(pulls(from) == of);
 	std::vector<Want> values;
 	for (int32_t k = 0; k < 5; k++)
-		values.push_back(Want{ handed_name(w.request, 0, k) });
+		values.push_back(as(Class::bulk, handed_name(w.request, 0, k)));
 	log.say(values);
 	int32_t x = 31;
-	for (auto &[n, a] : log.asked)
-		log.asks(a, x += 2, Class::bulk);
+	for (const Want &v : values)
+		ask(log, *log.find(v.name), x += 2, 211);
 	weights.say(std::vector<Want>{});
 	Want first{ weights_name(1, 0) };
 	first.of = Class::bulk;
 	weights.say({ first });
-	const int32_t giver = at.whom(first, weights.asked.at(first.name), nullptr, 0, nullptr).x;
+	const int32_t giver = at.whom(first, *weights.find(first.name)).x;
 	CHECK(giver >= 3 && giver < 21);
 }
