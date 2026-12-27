@@ -254,8 +254,8 @@ private:
 	// ---- its loop (node.cpp)
 	void settle();
 	bool next();			// true: one action was taken; the process's first, then the lane's
-	// Chooses the request its lane computes; true: a run ended or one began. heard: a node just heard
-	bool choose(int32_t heard = -1);
+	bool choose();			// the request its lane computes; true: a run ended or one began
+	bool is_there(int32_t x) const { return layout.is_node(x) && !peers.hearsay.gone(x, now); }
 	void drop_kv_cache();
 	void retain();
 	// false: that run is over

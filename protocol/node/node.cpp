@@ -239,12 +239,15 @@ bool Node::next()
 }
 
 // The lane computes the first request of those to compute (Headers::first), whatever step it is at: when another comes
-// before it, that one is taken up at once, and this one waits in the queue, its logs kept. With none to compute, the
+// before it, that one is taken up, and this one waits in the queue, its logs kept. That drops its KV cache, so it is
+// done only once a timeout has shown that the other is not computed elsewhere already. With none to compute, the
 // one it has stays until it is over: it lacks tokens that a node there has. true: its run ended or one began; what the
 // node asks and gives of the run is dropped with it, and created with the new one.
-bool Node::choose(int32_t heard)
+bool Node::choose()
 {
-	std::optional<RequestId> r = headers.first([&](int32_t x) { return x == heard || !peers.hearsay.gone(x, now); });
+	const bool has_steps = lane_.run() && lane_.run()->kv.cache >= 0;	// in its KV cache; an empty one costs nothing to drop
+	const std::optional<RequestId> kept = has_steps ? std::optional(lane_.request()) : std::nullopt;
+	std::optional<RequestId> r = headers.first([this](int32_t x) { return is_there(x); }, kept, now, times.timeout);
 	if (!r && headers.unfinished(lane_.request()))
 		r = lane_.request();
 	if (!lane_.tell(r))

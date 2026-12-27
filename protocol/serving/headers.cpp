@@ -70,6 +70,7 @@ void Headers::take(const RequestId &r)
 	p.first = p.n_gen = 0;
 	p.held = p.stored = {};
 	p.most_at = -1, p.most = 0;
+	p.none_since = 0;
 	open_.erase(r.requester);
 	computed_.erase(r.requester);
 	queue_.erase(before);
@@ -94,21 +95,6 @@ void Headers::note(Place &p)
 		return;
 	p.put = m;
 	store_.mark_put(m);
-}
-
-void Headers::hear(int32_t from, std::span<const Said> said, uint32_t next)
-{
-	next_ = std::max(next_, next);
-	for (const Said &s : said) {
-		take(s.request);
-		const auto i = places_.find(s.request.requester);
-		if (i == places_.end())
-			continue;
-		Place &p = i->second;
-		const int32_t has = s.request == p.request ? std::max(s.tokens, 0) : 0;
-		if (has >= p.most || from == p.most_at)
-			p.most_at = from, p.most = has;
-	}
 }
 
 bool Headers::put(const Name &n, std::vector<char> &&bytes)

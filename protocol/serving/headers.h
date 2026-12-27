@@ -34,7 +34,8 @@ namespace protocol {
 //
 // The requests that are here themselves and lack a token queue in the order of their numbers (ByNumber), the same on
 // every node. A node computes the first of them, except one that a present node says it has every token of: of that one
-// it lacks only the tokens, and asks for them.
+// it lacks only the tokens, and asks for them. That none says so may only not have been heard yet, so it stands for a
+// timeout before a KV cache is dropped on it (first).
 //
 // Once every token of a request is written here, its logs (Logs) are dropped. Nothing here knows of a lane or a run.
 class Headers {
@@ -51,8 +52,22 @@ public:
 	// At process start, after Logs::found: what the storage holds. What of it belongs to no header is dropped.
 	void found(const std::vector<RequestMark> &marks, const std::vector<StoredLog> &stored);
 	// What another node says of the requests, or a requester of its own. next: one past the greatest number the
-	// sender knows of (Datagram::next).
-	void hear(int32_t from, std::span<const Said> said, uint32_t next);
+	// sender knows of (Datagram::next). is_there(x): x is a node, and present (x: any endpoint, or -1).
+	template <class IsThere> void hear(int32_t from, std::span<const Said> said, uint32_t next, IsThere is_there)
+	{
+		next_ = std::max(next_, next);
+		for (const Said &s : said) {
+			take(s.request);
+			const auto i = places_.find(s.request.requester);
+			if (i == places_.end())
+				continue;
+			Place &p = i->second;
+			const int32_t has = s.request == p.request ? std::max(s.tokens, 0) : 0;
+			// of those that say as many the last stands, but none that is gone in the place of a present node
+			if (has > p.most || from == p.most_at || (has == p.most && (is_there(from) || !is_there(p.most_at))))
+				p.most_at = from, p.most = has;
+		}
+	}
 	// The request itself, or one of its tokens, arrives (false: not taken: not its requester's latest, held
 	// already, or malformed).
 	bool put(const Name &n, std::vector<char> &&bytes);
@@ -62,12 +77,24 @@ public:
 
 	// ---- what the node decides by: the headers as it holds them
 	// The request to compute (nullopt: there is none): the first in the queue that no present node says it has
-	// every token of. there(x): node x is present.
-	template <class There> std::optional<RequestId> first(There there) const
+	// every token of (is_there: as for hear). kept: the request whose KV cache would be dropped for another
+	// (nullopt: none). While that one is itself to be computed, one before it is returned only once no present node
+	// has said for `wait` that it has every token of it. Call it at each settle: it notes when one last said so.
+	template <class IsThere> std::optional<RequestId> first(IsThere is_there, const std::optional<RequestId> &kept, uint64_t now, uint64_t wait)
 	{
-		for (const RequestId &r : queue_)
-			if (const Place &p = places_.at(r.requester); p.most < p.n_gen || !there(p.most_at))
+		const auto whole_elsewhere = [&](const Place &p) { return p.most >= p.n_gen && is_there(p.most_at); };
+		const bool keeps = kept && queue_.count(*kept) > 0 && !whole_elsewhere(places_.at(kept->requester));
+		for (const RequestId &r : queue_) {
+			Place &p = places_.at(r.requester);
+			if (whole_elsewhere(p)) {
+				p.none_since = now;
+				continue;
+			}
+			if (p.none_since == 0)
+				p.none_since = now;
+			if (!keeps || r == *kept || now - p.none_since >= wait)
 				return r;
+		}
 		return std::nullopt;
 	}
 	const std::set<RequestId, ByNumber> &queued() const { return queue_; }
@@ -143,7 +170,11 @@ private:
 		// many tokens it is to have; then the tokens held, and of those the ones the storage wrote.
 		int32_t first = 0, n_gen = 0;
 		Run held, stored;
-		int32_t most_at = -1, most = 0;	// the node that last said it has the most tokens of it, and how many
+		int32_t most_at = -1, most = 0;	// who said it has the most tokens of it, a present node before others, and how many
+		// Since when no present node says it has every token of it (0: not looked at since the request itself
+		// came). Kept up by `first` for the requests before the one it returns; one behind that is returned
+		// itself, or passed for being whole elsewhere, before another after it is.
+		uint64_t none_since = 0;
 		explicit Place(int32_t requester) : request{ requester, 0 }, put{ request, 0, 0 }, written(put) {}
 		bool has(int32_t step) const;
 		bool take(int32_t step);	// false: held already, or no step that gives a token

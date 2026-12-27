@@ -132,7 +132,11 @@ struct Node {
 		while (write()) {
 		}
 	}
-	void hear(std::initializer_list<Said> said, uint32_t next = 0, int32_t from = 1) { headers->hear(from, std::span(said.begin(), said.size()), next); }
+	// (there: the nodes there, as for first)
+	void hear(std::initializer_list<Said> said, uint32_t next = 0, int32_t from = 1, const std::set<int32_t> &there = { 1, 2, 3 })
+	{
+		headers->hear(from, std::span(said.begin(), said.size()), next, [&](int32_t x) { return there.count(x) > 0; });
+	}
 	void hold(const RequestId &r)	// heard of, and the request itself comes
 	{
 		hear({ { r, 0 } });
@@ -161,7 +165,12 @@ struct Node {
 	bool has_log(const RequestId &r) const { return logs->find({ r, 1 }) != nullptr; }
 	// the first of its queue, whoever says it has every token (there: the nodes there, by which one that such a node has is
 	// not to be computed)
-	RequestId first(const std::set<int32_t> &there = {}) const { return headers->first([&](int32_t x) { return there.count(x) > 0; }).value_or(RequestId{}); }
+	RequestId first(const std::set<int32_t> &there = {}) const { return first_past({}, 0, there); }
+	// ... at `now`, with a KV cache of `kept`: one before that is gone to once none there said for ten that it has it whole
+	RequestId first_past(const std::optional<RequestId> &kept, uint64_t now, const std::set<int32_t> &there) const
+	{
+		return headers->first([&](int32_t x) { return there.count(x) > 0; }, kept, now, 10).value_or(RequestId{});
+	}
 	Said said(const RequestId &r) const { return headers->said(r.requester); }
 	bool stores_header(const RequestId &r) const { return store.logs.count(header_log(r)) > 0; }
 };
@@ -510,6 +519,70 @@ TEST(header_whole_elsewhere_is_not_computed)
 	}
 }
 
+// Two nodes say they have every token of a request, one there and one gone: it is not to be computed, whichever said it
+// last; and once the first is gone and the other there, by a word of that one. Both there, it is not though the first
+// says otherwise since
+TEST(header_whole_at_one_there_and_one_gone)
+{
+	Node n;
+	n.hold(b1);
+	n.hold(a1);
+	n.hear({ { a1, n_gen } }, 0, 2, { 1, 2 });
+	n.hear({ { a1, n_gen } }, 0, 3, { 1, 2 });
+	CHECK(n.first({ 1, 2 }) == b1);
+	CHECK(n.first({ 1, 3 }) == a1);
+	n.hear({ { a1, n_gen } }, 0, 3, { 1, 3 });
+	CHECK(n.first({ 1, 3 }) == b1);
+	n.hear({ { a1, n_gen } }, 0, 2);
+	n.hear({ { a1, 1 } }, 0, 3);
+	CHECK(n.first({ 1, 2, 3 }) == b1);
+}
+
+// With a KV cache of a request to be computed, one before it is gone to once none there said for a while that it has every
+// token of that one: since the request itself came, or since the last that said so counts no more. With none, at once
+TEST(header_a_kv_cache_is_kept_until_none_said_whole_for_a_while)
+{
+	const std::set<int32_t> all{ 1, 2, 3 }, but_2{ 1, 3 };
+	Node n;
+	n.hold(b1);
+	n.hear({ { a1, 0 } });			// (its name alone: the while does not run)
+	CHECK(n.first_past(b1, 50, all) == b1);
+	n.put(a1);
+	CHECK(n.first_past(b1, 100, all) == b1 && n.first_past(b1, 109, all) == b1);
+	CHECK(n.first_past(b1, 110, all) == a1);
+	// said by node 2 until it is gone: the while runs from the last look at which it was there
+	n.hear({ { a1, n_gen } }, 0, 2);
+	CHECK(n.first_past(b1, 200, all) == b1 && n.first_past(b1, 250, all) == b1);
+	CHECK(n.first_past(b1, 255, but_2) == b1 && n.first_past(b1, 259, but_2) == b1);
+	CHECK(n.first_past(b1, 260, but_2) == a1);
+
+	// no KV cache, or one of a request that is whole elsewhere itself: there is none to keep
+	Node m;
+	m.hold(b1);
+	m.hold(a1);
+	CHECK(m.first_past({}, 100, all) == a1);
+	Node k;
+	k.hold(b1);
+	k.hear({ { b1, n_gen } }, 0, 2);
+	k.hold(a1);
+	CHECK(k.first_past(b1, 100, all) == a1);
+
+	// two come before it, one after the other: the one that stood its while is gone to, though the other is before it
+	Node two;
+	two.hold(c1);
+	two.hold(b1);
+	CHECK(two.first_past(c1, 100, all) == c1);
+	two.hold(a1);
+	CHECK(two.first_past(c1, 105, all) == c1 && two.first_past(c1, 110, all) == b1);
+	// the requester's next is another request: its while is its own
+	CHECK(two.first_past(c1, 115, all) == a1);
+	two.hear({ ended(b1) });
+	two.hear({ { a2, 0 } });
+	two.put(a2);
+	two.hold(request_of(2, 5));
+	CHECK(two.first_past(request_of(2, 5), 200, all) == request_of(2, 5));
+}
+
 // Four nodes and three requesters of up to three requests each: a requester comes to any node, any two hear one another,
 // all make tokens, processes stop, requesters end or go on to their next. At rest every node has the same queue, a request
 // that ended is held by none, and one that did not is computed; nothing ended comes back meanwhile
@@ -536,7 +609,7 @@ TEST(headers_at_random)
 			for (const int32_t q : { from.first().requester, turn[&from], turn[&to] })
 				if (q > 0)
 					said.push_back(from.headers->said(q));
-			to.headers->hear((int32_t)(&from - nodes.data()), said, from.headers->next());
+			to.headers->hear((int32_t)(&from - nodes.data()), said, from.headers->next(), [](int32_t) { return true; });
 			for (const Said &s : said)
 				if (to.headers->lacks(s) && from.headers->holds(request_name(s.request)))	// (read off its storage)
 					to.put(s.request);

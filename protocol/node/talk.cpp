@@ -56,15 +56,13 @@ bool Node::hear(Datagram &&d)
 	const bool node = layout.is_node(d.from);
 	if (d.from == id || (!node && !layout.is_requester(d.from)))
 		return false;
-	// What it says of the requests is taken first: the request the lane computes may change by it. (A requester
-	// speaks of its own alone.)
+	// (a requester speaks of its own requests alone)
 	if (!node)
 		std::erase_if(d.requests, [&](const RequestSaid &s) { return s.request.requester != d.from; });
 	if (node)
 		told_.heard_node();
-	headers.hear(d.from, d.requests, d.next);
-	choose(node ? d.from : -1);	// (it is there, though what it says of itself is taken after)
-	// what it says of itself and of its lane, and what it tells of the roster (Peers::hear)
+	// What it says of itself and of its lane, and what it tells of the roster, is taken before what it says of the
+	// requests: whether its word of those counts goes by whether it is there, with this very datagram heard.
 	const auto computes = [&] {
 		const Evidence &ev = std::as_const(peers).ev;
 		const auto e = ev.seen.find(d.from);
@@ -76,6 +74,8 @@ bool Node::hear(Datagram &&d)
 	// it computes another request now: the asks it left here for the former one's steps are dropped
 	if (computed && computes() != computed)
 		giver_.let_go(d.from, computed);
+	headers.hear(d.from, d.requests, d.next, [this](int32_t x) { return is_there(x); });
+	choose();
 	for (const RequestSaid &s : d.requests)
 		asker_.heard(d.from, s);
 	// another keeps an entry of this node of a life not earlier than its own: its storage was wiped, as by such an

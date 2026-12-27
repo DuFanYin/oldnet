@@ -32,7 +32,7 @@ struct Here {
 		for (int32_t q : requesters) {
 			const RequestId r{ q, 1 };
 			const Headers::Said said[] = { { r, 0 } };
-			headers.hear(1, said, 0);
+			headers.hear(1, said, 0, [](int32_t) { return true; });
 			headers.put(request_name(r), encode_request(Request{ r, 3, 8, { 5 } }));
 		}
 	}
