@@ -51,14 +51,14 @@ struct NotedCommunicator final : Communicator {
 		: noted(noted)
 	{
 	}
-	bool sum(uint32_t, std::vector<float> &, size_t) override
+	bool exchange_sum(uint32_t, std::vector<float> &, size_t) override
 	{
 		noted.calls.push_back("sum");
 		return true;
 	}
 	void hand_on(const std::vector<float> &) override { noted.calls.push_back("hand on"); }
-	void give(std::vector<float> &&) override { noted.calls.push_back("give"); }
-	bool handed_sum(std::vector<float> &) override
+	void give_handoff(std::vector<float> &&) override { noted.calls.push_back("give"); }
+	bool wait_for_handoff(std::vector<float> &) override
 	{
 		noted.calls.push_back("handed sum");
 		return true;
@@ -68,15 +68,15 @@ struct NotedCommunicator final : Communicator {
 // Another step wants the CPU once.
 struct NotedTurn final : CpuTurn {
 	Noted &noted;
-	bool let_go = false;
+	bool has_let_go = false;
 	explicit NotedTurn(Noted &noted)
 		: noted(noted)
 	{
 	}
-	bool wanted() override { return !let_go; }
-	void give() override
+	bool is_wanted() override { return !has_let_go; }
+	void let_go() override
 	{
-		let_go = true;
+		has_let_go = true;
 		noted.calls.push_back("let go");
 	}
 };
@@ -97,20 +97,20 @@ TEST(runner_waits_for_its_device_before_anything_leaves)
 	NotedDevice device(noted);
 	NotedCommunicator others(noted);
 	NotedTurn turn(noted);
-	Runner runner(model, cpu.be, &device);
+	Runner runner(model, cpu.backend, { .device = &device });
 	KvCache kv;
-	kv.init(model, cpu.be, 16);
+	kv.init(model, cpu.backend, 16);
 	const int32_t token = 7;
 	StepInput in;
 	in.tokens = &token;
-	in.hidden = hidden.data();
-	in.T = 1;
-	in.turn = &turn;
+	in.hidden_state = hidden.data();
+	in.token_count = 1;
+	in.cpu_turn = &turn;
 	StepOutput out;
-	runner.step(kv, in, out, &others);
+	runner.run_step(kv, in, out, &others);
 	noted.calls.push_back("the step's end");
 	std::vector<float> logits;
-	runner.head(hidden.data(), 1, logits);
+	runner.compute_head(hidden.data(), 1, logits);
 	noted.calls.push_back("the head's rows");
 	std::map<std::string, int> seen;
 	bool done = true;  // the device has done all that it was given

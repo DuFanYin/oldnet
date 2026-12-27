@@ -26,7 +26,7 @@ struct ModelOps {
 	// keep t for checking under llama.cpp's name for it ("<name>-<il>" inside a layer); free when off.
 	// A view gets a copy of its own: its memory is its source's, which the allocator may reuse once
 	// the source's last reader is done, whatever flags the view carries. The copies are added to
-	// the graph at the end (Runner::step), so the computation itself does not change.
+	// the graph at the end (Runner::run_step), so the computation itself does not change.
 	ggml_tensor *probe(ggml_tensor *t, const char *name, int il = -1);
 
 	ggml_tensor *norm(ggml_tensor *x, ggml_tensor *w);

@@ -1,7 +1,8 @@
-// The rows of the tables a step reads (model/tables.h), as a Runner reads them for its steps (RowReader).
+// Reads the rows of the tables that a step needs (model/tables.h).
 #pragma once
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -11,48 +12,53 @@
 
 namespace model {
 
-// What a step's rows took: the reads of the storage, those of them for the next step, and the device's wait for a read
-// ahead.
+// Of the tables that are there.
+uint64_t count_rows(const TableInfo tables[tab_n], const StepRows &rows);
+
+// What it took: reads of the storage, how many of them were for the next step, and the device's wait for a read ahead.
 struct RowReads {
 	uint64_t count = 0, ahead = 0, wait_ns = 0;
 };
 
-// A Runner's table rows: a step's, as floats, and the next step's read ahead of it. On a node that holds the tables
-// they are read from its storage (the model's files stand for it: FileRows, made when first wanted), a read of
-// the device's storage (ComputeDevice::read_storage). On one that does not (given) each step's come with it
-// (StepInput::rows, had of a node that does: read_step_rows), and none is read here. The next step's rows
-// (StepInput::next) are read once this step's are, while the step computes (read_storage_ahead); the KV cache whose
-// next step they are for takes them if they are its rows. One read ahead at a time.
-struct RowReader {
-	bool given = false;  // the rows come with each step: this node does not hold the tables
-
-	RowReader(const std::vector<std::string> &paths, const TableInfo tables[tab_n])
-		: paths(paths),
-		  tables(tables)
+// If this node holds the tables, the rows are read from its storage, for which the model's files stand. If not
+// (are_rows_given), they come with each step (StepInput::table_rows), from a node that does.
+//
+// The rows of a request's next step are read while this one computes, if its tokens are known. One such read is kept at
+// a time. It is taken if the next step of that request needs just those rows.
+class RowReader {
+public:
+	RowReader(const std::vector<std::string> &paths, const TableInfo tables[tab_n], bool are_rows_given)
+		: paths_(paths),
+		  tables_(tables),
+		  are_rows_given_(are_rows_given)
 	{
 	}
-	// the rows of state's step (its KvCache::id) at ids, as floats: rows[t] of each table there; of its given rows
-	// (given: read_step_rows's bytes), else read. False: the given rows are not of the step's bytes
-	bool step(uint64_t kv_cache, const StepRows &ids, ComputeDevice &device, const std::vector<char> *given_rows,
-		std::vector<float> rows[tab_n], RowReads &reads);
-	bool reads_ahead() const;  // the next step's rows are read ahead: it reads tables, of its own storage
-	// the rows of state's next step at ids, read now
-	void ahead(uint64_t kv_cache, const StepRows &ids, ComputeDevice &device, RowReads &reads);
+	bool are_rows_given() const { return are_rows_given_; }
+
+	// The rows `ids` of the KV cache's step, as floats: floats[t] of table t. given: the bytes that came with the
+	// step, as read_step_rows makes them. Nothing: they are not as many as the step needs.
+	std::optional<RowReads> rows_for_step(uint64_t kv_cache, const StepRows &ids, ComputeDevice &device,
+		const std::vector<char> *given, std::vector<float> floats[tab_n]);
+
+	bool can_read_ahead() const;
+	// Reads the rows of the KV cache's next step now.
+	RowReads read_ahead(uint64_t kv_cache, const StepRows &ids, ComputeDevice &device);
 
 private:
-	const std::vector<std::string> &paths;
-	const TableInfo *tables;
-	std::unique_ptr<FileRows> files;
-	FileRows &file_rows();
-	std::vector<char> raw;  // a step's rows as stored, read now: kept from step to step (its capacity)
-	// what was read ahead: for which state, its ids, its bytes as stored
-	struct RowsAhead {
-		bool got = false;
-		uint64_t kv_cache = 0;
+	FileRows &files();
+	bool take_read_ahead(uint64_t kv_cache, const StepRows &ids);
+
+	const std::vector<std::string> &paths_;
+	const TableInfo *tables_;
+	const bool are_rows_given_;
+	std::unique_ptr<FileRows> files_;
+	std::vector<char> stored_;  // as they are stored; kept for its capacity
+	struct ReadAhead {
+		bool is_there = false;
+		uint64_t kv_cache = 0;  // whose next step it is for
 		StepRows ids;
-		std::vector<char> raw;
-	} ah;
-	uint64_t rows_of(const StepRows &ids) const;  // how many rows ids are, of the tables there
+		std::vector<char> stored;
+	} read_ahead_;
 };
 
 }  // namespace model

@@ -33,12 +33,25 @@ namespace {
 
 bool exists(const std::string &path) { return access(path.c_str(), F_OK) == 0; }
 
-// StepInput::again of a prompt's ubatch of T tokens that ends at `end` of n, the prompt cut into ubatches of
-// ubatch: the next ubatch is of as many tokens, or a ubatch of one token is followed by a decode step
+// StepInput::next_has_same_size of a prompt's ubatch of T tokens that ends at `end` of n, the prompt cut into ubatches
+// of ubatch: the next ubatch is of as many tokens, or a ubatch of one token is followed by a decode step
 bool again_after(size_t n, size_t end, int T, bool decodes)
 {
 	return end < n ? std::min<size_t>(ubatch, n - end) == (size_t)T : T == 1 && decodes;
 }
+
+// The named intermediate tensors of a step, and of the head's rows after it, if they are wanted.
+struct NotedProbes final : StepWatch {
+	bool wanted = false;
+	std::vector<Probe> probes;
+	bool wants_probes() const override { return wanted; }
+	void on_probe(Probe &&probe) override { probes.push_back(std::move(probe)); }
+	void before_step(bool wanted_)
+	{
+		wanted = wanted_;
+		probes.clear();
+	}
+};
 
 struct ReferenceStep {
 	std::string dir;
@@ -158,7 +171,8 @@ bool check_ref(const CheckOptions &o)
 	ggml_backend_t be = cpu_backend(o.threads);
 	KvCache kv;
 	kv.init(m, be, std::max<int>(2048, prompt.size() + gen.size()));
-	Runner r(m, be);
+	NotedProbes noted;
+	Runner r(m, be, { .watch = &noted });
 	const int V = m.hp.n_vocab;
 	std::println(
 		"{} weights: {:.2f} GiB, {:.2f} repacked, {:.2f} mapped, {:.2f} private; tables {:.2f} GiB read by rows; prompt {} "
@@ -176,21 +190,21 @@ bool check_ref(const CheckOptions &o)
 	int last = 0;
 	for (size_t b0 = 0; b0 < prompt.size(); b0 += ubatch) {
 		last = (int)std::min<size_t>(ubatch, prompt.size() - b0);
-		r.probes = has_step0 && b0 + last == prompt.size();
+		noted.before_step(has_step0 && b0 + last == prompt.size());
 		StepInput in{ prompt.data() + b0, nullptr, last, true };
-		in.again = again_after(prompt.size(), b0 + last, last, gen.size() > 1);
+		in.next_has_same_size = again_after(prompt.size(), b0 + last, last, gen.size() > 1);
 		if (b0 + last < prompt.size()) {  // the next ubatch's rows read ahead, as a node of stage 0 reads them
-			in.next = prompt.data() + b0 + last;
-			in.next_T = (int)std::min<size_t>(ubatch, prompt.size() - b0 - last);
+			in.next_tokens = prompt.data() + b0 + last;
+			in.next_token_count = (int)std::min<size_t>(ubatch, prompt.size() - b0 - last);
 		}
-		r.step(kv, in, out);
-		r.head(out.head_input.data(), last, logits);  // the head's rows on its input (all of them here)
+		r.run_step(kv, in, out);
+		r.compute_head(out.head_input.data(), last, logits);  // the head's rows on its input (all of them here)
 	}
 	if (has_step0) {
 		ReferenceStep s0;
 		s0.open(o.dir + "/step0");
 		std::println("prefill:");
-		worst = fmax(worst, compare(s0, r.out_probes, false));
+		worst = fmax(worst, compare(s0, noted.probes, false));
 	}
 	int match = 0, first_miss = -1;
 	int tok = greedy(logits.data() + (size_t)V * (last - 1), V);
@@ -202,17 +216,17 @@ bool check_ref(const CheckOptions &o)
 		if (k + 1 == gen.size())
 			break;
 		const std::string sdir = o.dir + "/step" + std::to_string(k + 1);
-		r.probes = k + 1 <= 2 && exists(sdir + "/index.txt");
+		noted.before_step(k + 1 <= 2 && exists(sdir + "/index.txt"));
 		int32_t t = gen[k];  // the reference token, so that the steps stay comparable
 		StepInput in{ &t, nullptr, 1, false };
-		in.again = k + 2 < gen.size();
-		r.step(kv, in, out);
-		r.head(out.head_input.data(), 1, logits);
-		if (r.probes) {
+		in.next_has_same_size = k + 2 < gen.size();
+		r.run_step(kv, in, out);
+		r.compute_head(out.head_input.data(), 1, logits);
+		if (noted.wanted) {
 			ReferenceStep sk;
 			sk.open(sdir);
 			std::println("decode step {}:", k + 1);
-			worst = fmax(worst, compare(sk, r.out_probes, getenv("MODEL_CHECK_VERBOSE") != nullptr));
+			worst = fmax(worst, compare(sk, noted.probes, getenv("MODEL_CHECK_VERBOSE") != nullptr));
 		}
 		tok = greedy(logits.data(), V);
 	}
@@ -252,9 +266,9 @@ bool check_layerwise(const CheckOptions &o)
 		if (il > 0 && !ref.load(std::format("l_last-{}", il - 1), in))
 			throw std::runtime_error(std::format("no reference input for layer {}", il));
 		kv.clear();
-		r.step(kv, { prompt.data(), il > 0 ? in.data() : nullptr, T, false }, out);
+		r.run_step(kv, { prompt.data(), il > 0 ? in.data() : nullptr, T, false }, out);
 		ref.load(std::format("l_last-{}", il), want);
-		double rel = rel_error(out.hidden, want);
+		double rel = rel_error(out.hidden_state, want);
 		std::println("  layer {:2} ({}): rel {:.2e}", il, m.hp.is_recurrent(il) ? "deltanet" : "qsa", rel);
 		if (rel > worst) {
 			worst = rel;
@@ -309,7 +323,7 @@ struct LocalCommunicator : Communicator {
 		  rank(r)
 	{
 	}
-	bool sum(uint32_t, std::vector<float> &v, size_t own) override
+	bool exchange_sum(uint32_t, std::vector<float> &v, size_t own) override
 	{
 		s.partial[rank] = v;
 		s.barrier();
@@ -328,8 +342,8 @@ struct LocalCommunicator : Communicator {
 	}
 	// the nodes of one stage: no stage before, nor after (ModelShard::handoff)
 	void hand_on(const std::vector<float> &) override { throw std::logic_error("one stage: nothing handed on"); }
-	void give(std::vector<float> &&) override { throw std::logic_error("one stage: no handoff"); }
-	bool handed_sum(std::vector<float> &) override { throw std::logic_error("one stage: no handoff"); }
+	void give_handoff(std::vector<float> &&) override { throw std::logic_error("one stage: no handoff"); }
+	bool wait_for_handoff(std::vector<float> &) override { throw std::logic_error("one stage: no handoff"); }
 };
 
 // every step's top 5 from dump-ref's tokens.txt: "<id> <id>:<logit> ..." after the prompt line
@@ -368,8 +382,8 @@ struct Watched final : StepWatch {
 		: routes(n_layer)
 	{
 	}
-	void routed(int il, const std::vector<int32_t> &experts) override { routes[il] = experts; }
-	void ended(const std::vector<float> &hidden) override
+	void on_routed(int il, const std::vector<int32_t> &experts) override { routes[il] = experts; }
+	void on_ended(const std::vector<float> &hidden) override
 	{
 		state_hash = 1469598103934665603ull;
 		for (float x : hidden) {
@@ -392,7 +406,7 @@ struct SplitStage {
 	LocalSum sum;
 
 	// n_ctx 0: no states (the caller keeps its own); watch: the runners tell what checking compares
-	SplitStage(const CheckOptions &o, int n_ctx, bool watch = true)
+	SplitStage(const CheckOptions &o, int n_ctx, bool watch = true, size_t graph_cap = default_graph_cap)
 		: P(o.split),
 		  threads(std::max(1, o.threads / o.split)),
 		  sum(o.split)
@@ -413,11 +427,12 @@ struct SplitStage {
 				kv.push_back(std::make_unique<KvCache>());
 				kv[k]->init(*m[k], be[k], n_ctx);
 			}
-			r.push_back(std::make_unique<Runner>(*m[k], be[k]));
+			RunnerOptions options{ .graph_cap = graph_cap };
 			if (watch) {
 				watched.push_back(std::make_unique<Watched>(hp.n_layer));
-				r[k]->watch = watched[k].get();
+				options.watch = watched[k].get();
 			}
+			r.push_back(std::make_unique<Runner>(*m[k], be[k], options));
 			ex.push_back(std::make_unique<LocalCommunicator>(sum, k));
 		}
 	}
@@ -434,7 +449,7 @@ struct SplitStage {
 	void head(int k, const StepOutput &out, std::vector<float> &logits)
 	{
 		std::vector<float> rows;
-		r[k]->head(out.head_input.data(), 1, rows);
+		r[k]->compute_head(out.head_input.data(), 1, rows);
 		std::copy(rows.begin(), rows.end(), logits.begin() + m[k]->shard.head_lo);
 	}
 
@@ -444,7 +459,7 @@ struct SplitStage {
 		out.resize(P);
 		std::vector<std::thread> th;
 		for (int k = 0; k < P; k++)
-			th.emplace_back([&, k] { r[k]->step(*kv[k], in, out[k], ex[k].get()); });
+			th.emplace_back([&, k] { r[k]->run_step(*kv[k], in, out[k], ex[k].get()); });
 		for (auto &t : th)
 			t.join();
 		for (int k = 1; k < (int)watched.size(); k++)
@@ -477,14 +492,15 @@ bool check_split(const CheckOptions &o)
 	std::vector<StepOutput> out(P);
 	std::vector<float> logits(V);
 	bool same_state = true;
-	// next: the next prompt chunk's tokens, its rows read ahead as a node of stage 0 reads them (StepJob::next)
+	// next: the next prompt chunk's tokens, its rows read ahead as a node of stage 0 reads them
+	// (StepJob::next_tokens)
 	auto run = [&](const int32_t *tokens, int T, bool final, bool again, const int32_t *next = nullptr,
 			   int next_T = 0) {
 		StepInput in{ tokens, nullptr, T, false };
-		in.skip_head = !final;
-		in.again = again;
-		in.next = next;
-		in.next_T = next_T;
+		in.skips_head = !final;
+		in.next_has_same_size = again;
+		in.next_tokens = next;
+		in.next_token_count = next_T;
 		same_state = sg.step(in, out) && same_state;
 		if (final)
 			for (int k = 0; k < P; k++)
@@ -539,9 +555,9 @@ bool check_split(const CheckOptions &o)
 			break;
 		int32_t t = gen[k];  // the reference token, so that the steps stay comparable
 		run(&t, 1, true, k + 2 < gen.size());
-		build += out[0].times.build / 1e6;
-		compute += out[0].times.compute / 1e6;
-		wait += out[0].times.wait / 1e6;
+		build += out[0].times.build_ns / 1e6;
+		compute += out[0].times.compute_ns / 1e6;
+		wait += out[0].times.wait_ns / 1e6;
 		graphs += out[0].times.graphs;
 	}
 	const double n = gen.size() - 1;
@@ -593,7 +609,7 @@ bool check_split_layerwise(const CheckOptions &o)
 			throw std::runtime_error(std::format("no reference input for layer {}", il));
 		const bool same = sg.step({ prompt.data(), il > 0 ? in.data() : nullptr, T, false }, out);
 		ref.load(std::format("l_last-{}", il), want);
-		const double rel = rel_error(out[0].hidden, want);
+		const double rel = rel_error(out[0].hidden_state, want);
 		// tokens whose experts differ from llama.cpp's (its router's top n_used): a near tie that
 		// the rounding of the split turned the other way
 		int rerouted = -1;
@@ -656,10 +672,7 @@ bool gen_split(const CheckOptions &o)
 {
 	const int P = o.split, C = (int)o.prompts.size();
 	const int n_ctx = 2048;  // a node's (runtime/run_plan.h)
-	SplitStage sg(o, 0, false);
-	if (o.graph_cap_mib >= 0)
-		for (auto &r : sg.r)
-			r->graph_cap = (size_t)(o.graph_cap_mib * 1048576);
+	SplitStage sg(o, 0, false, o.graph_cap_mib >= 0 ? (size_t)(o.graph_cap_mib * 1048576) : default_graph_cap);
 	for (const auto &pr : o.prompts)
 		if ((int)pr.size() + o.n_gen > n_ctx)
 			throw std::invalid_argument(std::format(
@@ -681,17 +694,17 @@ bool gen_split(const CheckOptions &o)
 			  taken(t)
 		{
 		}
-		bool sum(uint32_t number, std::vector<float> &v, size_t own) override
+		bool exchange_sum(uint32_t number, std::vector<float> &v, size_t own) override
 		{
 			held->unlock();
-			const bool on = ex.sum(number, v, own);
+			const bool on = ex.exchange_sum(number, v, own);
 			held->lock();
 			taken++;
 			return on;
 		}
 		void hand_on(const std::vector<float> &h) override { ex.hand_on(h); }
-		void give(std::vector<float> &&p) override { ex.give(std::move(p)); }
-		bool handed_sum(std::vector<float> &v) override { return ex.handed_sum(v); }
+		void give_handoff(std::vector<float> &&p) override { ex.give_handoff(std::move(p)); }
+		bool wait_for_handoff(std::vector<float> &v) override { return ex.wait_for_handoff(v); }
 	};
 	struct Mid : CpuTurn {
 		int every;
@@ -705,8 +718,8 @@ bool gen_split(const CheckOptions &o)
 			  others(x)
 		{
 		}
-		bool wanted() override { return ++n % every == 0; }
-		void give() override
+		bool is_wanted() override { return ++n % every == 0; }
+		void let_go() override
 		{
 			const uint64_t t0 = taken.load();
 			held->unlock();
@@ -735,7 +748,7 @@ bool gen_split(const CheckOptions &o)
 				ex.push_back(std::make_unique<Yield>(sum, k, cpu[k], taken[k]));
 				mid.push_back(std::make_unique<Mid>(o.yield, taken[k], gave, others));
 				if (o.yield > 0)
-					mid[k]->be = cpu_backend(1);
+					mid[k]->backend = cpu_backend(1);
 			}
 			std::vector<float> logits(V);
 			auto step = [&](const int32_t *tokens, int T, bool final, bool again,
@@ -745,15 +758,16 @@ bool gen_split(const CheckOptions &o)
 				for (int k = 0; k < P; k++)
 					rk.emplace_back([&, k] {
 						StepInput in{ tokens, nullptr, T, false };
-						in.skip_head = !final;
-						in.again = again;
-						in.next = next;  // the next chunk's rows read ahead (StepJob::next)
-						in.next_T = next_T;
-						in.turn = o.yield > 0 ? mid[k].get() : nullptr;
+						in.skips_head = !final;
+						in.next_has_same_size = again;
+						in.next_tokens = next;  // the next chunk's rows read ahead
+									// (StepJob::next_tokens)
+						in.next_token_count = next_T;
+						in.cpu_turn = o.yield > 0 ? mid[k].get() : nullptr;
 						std::unique_lock<std::mutex> g(cpu[k]);
 						taken[k]++;
 						ex[k]->held = mid[k]->held = &g;
-						sg.r[k]->step(*kv[k], in, out[k], ex[k].get());
+						sg.r[k]->run_step(*kv[k], in, out[k], ex[k].get());
 					});
 				for (auto &t : rk)
 					t.join();
@@ -764,7 +778,7 @@ bool gen_split(const CheckOptions &o)
 					}
 			};
 			// the steps, and whether each is followed by one of as many tokens, as a node is told
-			// (StepJob::again)
+			// (StepJob::next_has_same_size)
 			const RequestSteps steps((int)prompt.size(), o.chunk_len, o.n_gen);
 			const int last = steps.prompt_step_count() + o.n_gen - 2;
 			for (int i = 0; i < steps.prompt_step_count(); i++)
@@ -783,8 +797,8 @@ bool gen_split(const CheckOptions &o)
 			for (int k = 0; k < P; k++) {  // its graphs go with it
 				std::lock_guard<std::mutex> g(cpu[k]);
 				kv[k].reset();
-				if (mid[k]->be)
-					ggml_backend_free(mid[k]->be);
+				if (mid[k]->backend)
+					ggml_backend_free(mid[k]->backend);
 			}
 		});
 	for (auto &t : th)

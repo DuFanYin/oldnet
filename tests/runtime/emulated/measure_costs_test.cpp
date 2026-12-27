@@ -8,75 +8,72 @@
 #include "tests/check.h"
 #include "tests/runtime/emulated/harness.h"
 
-// Weights of one type but two row lengths are two kinds (a product's cost beyond its weights' bytes, making
-// its columns ready, follows the row length), each found for its own weights
-TEST(costs_are_measured_by_row_length)
+// Making a product's columns ready takes as long as they are, whatever the weights' type.
+TEST(matmul_costs_are_measured_by_row_length)
 {
-	ggml_init_params ip = { 8 << 20, nullptr, false };
-	ggml_context *ctx = ggml_init(ip);
-	ggml_tensor *a = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2048, 128),
-		    *b = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 512);
+	ggml_init_params params = { 8 << 20, nullptr, false };
+	ggml_context *context = ggml_init(params);
+	ggml_tensor *a = ggml_new_tensor_2d(context, GGML_TYPE_F32, 2048, 128),
+		    *b = ggml_new_tensor_2d(context, GGML_TYPE_F32, 512, 512);
 	ggml_set_f32(a, 0.5f);
 	ggml_set_f32(b, 0.5f);
-	ggml_backend_t be = ggml_backend_cpu_init();
-	ggml_backend_cpu_set_n_threads(be, 1);
-	Weights w;
-	w.index["a"] = a;
-	w.index["b"] = b;
-	const MatmulCosts costs = measured(w, be, 2, 1);
+	ggml_backend_t backend = ggml_backend_cpu_init();
+	ggml_backend_cpu_set_n_threads(backend, 1);
+	Weights weights;
+	weights.index["a"] = a;
+	weights.index["b"] = b;
+	const MatmulCosts costs = measured(weights, backend, 2, 1);
 	CHECK(costs.kinds.size() == 2);
-	const MatmulCosts::Kind *ka = costs.find(a), *kb = costs.find(b);
-	CHECK(ka && kb && ka != kb && ka->k == 2048 && kb->k == 512);
-	ggml_backend_free(be);
-	ggml_free(ctx);
+	const MatmulCosts::Kind *kind_a = costs.find(a), *kind_b = costs.find(b);
+	CHECK(kind_a && kind_b && kind_a != kind_b && kind_a->row_length == 2048 && kind_b->row_length == 512);
+	ggml_backend_free(backend);
+	ggml_free(context);
 }
 
-// Measuring the ops: nothing charged, nothing slept; each kind's ops at the step's tokens summed (the
-// products apart), the least instructions of an op that does nothing, and the work outside graphs
-TEST(sampler_charges_nothing_and_notes_each_op)
+// The products are left out.
+TEST(op_sampler_charges_nothing_and_notes_each_op)
 {
-	ggml_init_params ip = { 16 << 20, nullptr, false };
-	ggml_context *ctx = ggml_init(ip);
-	ggml_tensor *c = nullptr;
-	ggml_cgraph *gf = four_ops(ctx, &c);
-	ggml_tensor *wt = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 4096, 16);
-	ggml_set_f32(wt, 0.5f);
-	ggml_build_forward_expand(gf, ggml_mul_mat(ctx, wt, c));  // a product: not an op of the table
-	ggml_backend_t be = ggml_backend_cpu_init();
-	ggml_backend_cpu_set_n_threads(be, 1);
-	Weights w;
-	w.index["w"] = wt;
-	OpSampler sampler(w);
-	OpSamples s;
-	sampler.sample_into(s);
+	ggml_init_params params = { 16 << 20, nullptr, false };
+	ggml_context *context = ggml_init(params);
+	ggml_tensor *sum = nullptr;
+	ggml_cgraph *graph = four_ops(context, &sum);
+	ggml_tensor *matrix = ggml_new_tensor_2d(context, GGML_TYPE_F32, 4096, 16);
+	ggml_set_f32(matrix, 0.5f);
+	ggml_build_forward_expand(graph, ggml_mul_mat(context, matrix, sum));
+	ggml_backend_t backend = ggml_backend_cpu_init();
+	ggml_backend_cpu_set_n_threads(backend, 1);
+	Weights weights;
+	weights.index["w"] = matrix;
+	OpSampler sampler(weights);
+	OpSamples samples;
+	sampler.sample_into(samples);
 	sampler.begin_step();
-	sampler.compute(be, gf, 8);
+	sampler.compute(backend, graph, 8);
 	retire(100000);
 	CHECK(sampler.wait_until_done().slept_ns == 0);
-	CHECK(s.ops.size() == 3 && s.ops.count({ "ADD:f32:f32", 8 }) && s.ops.count({ "UNARY.SILU:f32:f32", 8 }) &&
-		s.ops.count({ "SCALE:f32:f32", 8 }));
-	for (const auto &[k, x] : s.ops)
-		CHECK(x.n == 1 && x.instr > 0 && x.cpu > 0);
-	CHECK(s.over > 0 && s.over < 100000);        // the reshape's
-	CHECK(s.sw.n == 2 && s.sw.instr >= 100000);  // before the graph and after
-	ggml_backend_free(be);
-	ggml_free(ctx);
+	CHECK(samples.ops.size() == 3 && samples.ops.count({ "ADD:f32:f32", 8 }) &&
+		samples.ops.count({ "UNARY.SILU:f32:f32", 8 }) && samples.ops.count({ "SCALE:f32:f32", 8 }));
+	for (const auto &[kind, sample] : samples.ops)
+		CHECK(sample.count == 1 && sample.instructions > 0 && sample.cpu_ns > 0);
+	CHECK(samples.single_op_instructions > 0 && samples.single_op_instructions < 100000);  // the reshape's
+	CHECK(samples.outside.count == 2 && samples.outside.instructions >= 100000);  // before the graph and after
+	ggml_backend_free(backend);
+	ggml_free(context);
 }
 
-// The table of several runs: each kind at each T its least ns an instruction over the runs, beyond running an op
-// alone (the products' CPU of it, the runs' least instructions of it); a T not seen takes the nearest T's, the lower
-// on a tie; the work outside graphs its least
+// Beyond what running an op alone takes. A size that no run had takes the nearest one's, the smaller of two as near.
 TEST(op_costs_are_the_least_of_the_runs)
 {
 	OpSamples a, b;
-	a.over = 50;
-	b.over = 40;
+	a.single_op_instructions = 50;
+	b.single_op_instructions = 40;
 	a.ops[{ "ADD:f32:f32", 1 }] = { 2, 2 * 100 + 1000, 2 * 40 + 1000 };  // 1 ns an instruction
 	b.ops[{ "ADD:f32:f32", 1 }] = { 1, 100 + 500, 40 + 1000 };           // 0.5: the least
 	a.ops[{ "ADD:f32:f32", 3 }] = { 1, 100 + 3000, 40 + 1000 };          // 3
-	a.sw = { 3, 900, 1000 };
-	b.sw = { 1, 800, 1000 };
-	const OpCosts t = OpSamples::least({ a, b }, 5, 100);
-	CHECK(t.cols == 5 && t.over == 40 && t.sw == 0.8 && t.kinds.size() == 1);
-	CHECK(t.kinds.at("ADD:f32:f32") == std::vector<double>({ 0.5, 0.5, 3, 3, 3 }));
+	a.outside = { 3, 900, 1000 };
+	b.outside = { 1, 800, 1000 };
+	const OpCosts costs = OpSamples::make_least_costs({ a, b }, 5, 100);
+	CHECK(costs.max_tokens == 5 && costs.single_op_instructions == 40 && costs.outside_ns == 0.8 &&
+		costs.kinds.size() == 1);
+	CHECK(costs.kinds.at("ADD:f32:f32") == std::vector<double>({ 0.5, 0.5, 3, 3, 3 }));
 }

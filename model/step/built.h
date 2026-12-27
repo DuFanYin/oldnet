@@ -30,7 +30,7 @@ struct GraphInputs {
 // A graph with what it takes and gives: built for one step (in the Runner's scratch: its metadata in
 // the scratch's memory, its tensors in the scratch's buffer), or kept with metadata and a buffer of its
 // own, so that its tensors stay where they are. A kept graph is placed by the scratch's allocator and
-// then moved to its buffer (Runner::graph), which is the allocator's plan for it: it keeps no allocator,
+// then moved to its buffer (Runner::take_graph), which is the allocator's plan for it: it keeps no allocator,
 // so what it holds is its metadata and that buffer (bytes), what the cache counts and the budget charges.
 struct BuiltGraph {
 	std::vector<uint8_t> mem;  // a kept graph's metadata

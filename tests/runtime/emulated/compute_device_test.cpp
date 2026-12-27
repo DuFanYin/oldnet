@@ -16,7 +16,7 @@
 #include "tests/check.h"
 #include "tests/runtime/emulated/harness.h"
 
-// this thread's CPU busy for ns
+// This thread's CPU is busy for so long.
 static void busy(uint64_t ns)
 {
 	const uint64_t end = thread_cpu_ns() + ns;
@@ -24,13 +24,13 @@ static void busy(uint64_t ns)
 	}
 }
 
-// reads of the storage that take the host no time
+// Reads that take the host no time.
 static std::function<StorageReads()> reads(uint64_t count, uint64_t bytes)
 {
 	return [=] { return StorageReads{ count, bytes }; };
 }
 
-// the duo's storage alone: the CPU is the host's own
+// The storage is the duo's, and the CPU is the host's own.
 static DeviceSpec duo_storage()
 {
 	DeviceSpec spec;
@@ -38,16 +38,15 @@ static DeviceSpec duo_storage()
 	return spec;
 }
 
-// A read of the device's storage: the host's CPU in it (the kernel standing for the storage) is not charged, and the
-// device waits the storage's time for it
-TEST(read_of_the_storage_takes_the_storages_time)
+// The host's CPU in a read stands for the storage, so it is not charged.
+TEST(compute_device_takes_the_storages_time_for_a_read)
 {
 	const DeviceSpec spec = duo();
 	SmallDevice small(Weights(), spec, { {}, made_up_ops({}) });
 	EmulatedComputeDevice &device = small.device;
 	const PadCounts &counts = device.counts();
 	const uint64_t want = spec.storage.ns(17, 3328);  // a decode step's rows on shard 0 of 14 x 16
-	const uint64_t t0 = device_ns();
+	const uint64_t began_at = device_ns();
 	device.begin_step();
 	retire(1000000);
 	uint64_t padded = 0;
@@ -61,13 +60,13 @@ TEST(read_of_the_storage_takes_the_storages_time)
 	CHECK(counts.pad_ns - padded < 2140000);  // not the read's 21.4 ms
 	CHECK(counts.storage_ops == 17 && counts.storage_bytes == 3328 && counts.storage_ns == want);
 	CHECK(counts.storage_cpu_ns >= 1000000);
-	const uint64_t took = device_ns() - t0;
-	CHECK(took >= padded + 1000000 + want);            // the work, its padding and the storage
-	CHECK(took < padded + 1000000 + want + 15000000);  // and not the read's CPU padded too
+	const uint64_t took = device_ns() - began_at;
+	CHECK(took >= padded + 1000000 + want);            // the work, what is charged beyond it, and the storage
+	CHECK(took < padded + 1000000 + want + 15000000);  // and not the read's CPU
 }
 
-// With the host's own CPU a read still takes the storage's time, and what the host took to read counts as part of it
-TEST(read_of_the_storage_takes_its_time_on_the_hosts_own_cpu)
+// What the host took to read is part of it.
+TEST(compute_device_takes_the_storages_time_for_a_read_on_the_hosts_own_cpu)
 {
 	const DeviceSpec spec = duo_storage();
 	SmallDevice small(Weights(), spec, {});
@@ -76,7 +75,7 @@ TEST(read_of_the_storage_takes_its_time_on_the_hosts_own_cpu)
 	uint64_t t = device_ns();
 	small.device.read_storage(reads(17, 3328));
 	CHECK(device_ns() - t >= want);
-	uint64_t least = want;  // beyond the host's read (the least of five: a busy machine only adds)
+	uint64_t least = want;  // beyond the host's read (the least of five: a busy host only adds)
 	for (int i = 0; i < 5; i++) {
 		t = device_ns();
 		uint64_t host = 0;
@@ -90,10 +89,9 @@ TEST(read_of_the_storage_takes_its_time_on_the_hosts_own_cpu)
 	CHECK(least < want / 2);
 }
 
-// A read ahead of the work that wants it (a prompt's next chunk's rows): the device's compute goes on meanwhile and
-// waits only where the rows are used, for what is left of the read. The storage does one read at a time, first asked
-// first within a tier, so a read after it waits for it too.
-TEST(read_ahead_is_waited_for_where_it_is_used)
+// The device computes on meanwhile, and waits only for what is left of the read. A read after it waits for it too: the
+// storage does one at a time.
+TEST(compute_device_waits_for_a_read_ahead_where_it_is_used)
 {
 	const DeviceSpec spec = duo();
 	SmallDevice small(Weights(), spec, { {}, made_up_ops({}) });
@@ -101,7 +99,7 @@ TEST(read_ahead_is_waited_for_where_it_is_used)
 	const PadCounts &counts = device.counts();
 	const uint64_t few = spec.storage.ns(17, 3328), many = spec.storage.ns(136, 26624);  // 14 x 16's
 	CHECK(few < 15000000 && many > 60000000);
-	const uint64_t t0 = device_ns();
+	const uint64_t began_at = device_ns();
 	device.begin_step();
 	device.read_storage_ahead(reads(17, 3328));
 	CHECK(counts.storage_ns == few && counts.ahead_ops == 17 && counts.storage_ops == 17);
@@ -115,11 +113,10 @@ TEST(read_ahead_is_waited_for_where_it_is_used)
 	device.read_storage(reads(17, 3328));      // after the read ahead, which it waits for
 	CHECK(device.wait_for_read_ahead() == 0);  // done before the read after it
 	device.wait_until_done();
-	CHECK(device_ns() - t0 >= 21400000 + 2 * many + few);
+	CHECK(device_ns() - began_at >= 21400000 + 2 * many + few);
 }
 
-// With the host's own CPU a read ahead is slept for where it is used
-TEST(read_ahead_is_waited_for_on_the_hosts_own_cpu)
+TEST(compute_device_waits_for_a_read_ahead_on_the_hosts_own_cpu)
 {
 	const DeviceSpec spec = duo_storage();
 	SmallDevice small(Weights(), spec, {});
@@ -132,10 +129,9 @@ TEST(read_ahead_is_waited_for_on_the_hosts_own_cpu)
 	CHECK(device_ns() - t >= want);
 }
 
-// Work outside a graph on bytes of memory (a KV cache saved or loaded) is charged by the same rule: what its
-// instructions cost the host, padded, and its bytes, all read from the device's memory, at its bandwidth if they
-// take longer. The device has done it when the call returns
-TEST(work_outside_a_step_is_charged_as_an_op_is)
+// Such as a KV cache saved: its instructions, or its bytes at the memory's bandwidth if they take longer. All its bytes
+// come from the memory. The device has done it when the call returns.
+TEST(compute_device_charges_work_outside_a_step_as_an_op)
 {
 	const DeviceSpec spec = duo();
 	SmallDevice small(Weights(), spec, { {}, made_up_ops({}) });
@@ -154,39 +150,39 @@ TEST(work_outside_a_step_is_charged_as_an_op_is)
 	CHECK(work(8000000) >= 22400000);  // 8 MB at 0.5 GB/s: 16 ms, under 22.4 x 1 ms
 	CHECK(counts.cold_ops == 1 && counts.cold_bytes == 8000000 && counts.mem_ns == (uint64_t)(8000000 / gbs));
 	CHECK(counts.pad_ns >= 21400000 && counts.bound_ns == 0);
-	const uint64_t mem = (uint64_t)(80000000 / gbs);
-	CHECK(work(80000000) >= mem);  // 80 MB: 160 ms, the memory the longer
-	CHECK(counts.cold_ops == 1 && counts.mem_ns == mem);
-	CHECK(counts.bound_ns + counts.pad_ns > mem - 10000000 && counts.bound_ns + counts.pad_ns < mem);
+	const uint64_t memory_ns = (uint64_t)(80000000 / gbs);
+	CHECK(work(80000000) >= memory_ns);  // 80 MB: 160 ms, the memory the longer
+	CHECK(counts.cold_ops == 1 && counts.mem_ns == memory_ns);
+	CHECK(counts.bound_ns + counts.pad_ns > memory_ns - 10000000 && counts.bound_ns + counts.pad_ns < memory_ns);
 	work(100000);  // less than the cache: from memory all the same
 	CHECK(counts.cold_ops == 1 && counts.mem_ns == (uint64_t)(100000 / gbs) && counts.pad_ns >= 21400000 &&
 		counts.bound_ns == 0);
 }
 
-// The weights' product, run as a node runs it: its weights, its activations and its output read from the
-// device's memory unless the cache holds them (no rule of their own for weights: used again in the step,
-// they are in it); the cache empty at each step's start
-TEST(weights_used_again_in_a_step_are_in_the_cache)
+// What an op reads and writes comes from the memory unless the cache holds it, weights like the rest. The cache is
+// empty as a step begins.
+TEST(compute_device_finds_weights_used_again_in_its_cache)
 {
-	ggml_init_params ip = { 16 << 20, nullptr, false };
-	ggml_context *ctx = ggml_init(ip);
-	ggml_tensor *wt = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 256, 64);  // 64 KiB
-	ggml_tensor *x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 256, 4);    // 4 KiB
-	ggml_set_f32(wt, 0.5f);
-	ggml_set_f32(x, 2);
-	ggml_tensor *y = ggml_mul_mat(ctx, wt, x);  // 64 x 4: 1 KiB
-	ggml_tensor *z = ggml_add(ctx, y, y);
-	ggml_tensor *x2 = ggml_scale(ctx, x, 2);
-	ggml_tensor *y2 = ggml_mul_mat(ctx, wt, x2);  // the weights again
-	ggml_cgraph *gf = ggml_new_graph(ctx);
-	ggml_build_forward_expand(gf, z);
-	ggml_build_forward_expand(gf, y2);
-	ggml_backend_t be = ggml_backend_cpu_init();
-	ggml_backend_cpu_set_n_threads(be, 1);
-	Weights w;
-	w.index["w"] = wt;
-	SmallDevice small(w, duo(),
-		{ measured(w, be, 4, 1), made_up_ops({ op_line("ADD:f32:f32", 1), op_line("SCALE:f32:f32", 1) }) });
+	ggml_init_params params = { 16 << 20, nullptr, false };
+	ggml_context *context = ggml_init(params);
+	ggml_tensor *matrix = ggml_new_tensor_2d(context, GGML_TYPE_F32, 256, 64);  // 64 KiB
+	ggml_tensor *input = ggml_new_tensor_2d(context, GGML_TYPE_F32, 256, 4);    // 4 KiB
+	ggml_set_f32(matrix, 0.5f);
+	ggml_set_f32(input, 2);
+	ggml_tensor *product = ggml_mul_mat(context, matrix, input);  // 64 x 4: 1 KiB
+	ggml_tensor *sum = ggml_add(context, product, product);
+	ggml_tensor *scaled_input = ggml_scale(context, input, 2);
+	ggml_tensor *second_product = ggml_mul_mat(context, matrix, scaled_input);  // the weights again
+	ggml_cgraph *graph = ggml_new_graph(context);
+	ggml_build_forward_expand(graph, sum);
+	ggml_build_forward_expand(graph, second_product);
+	ggml_backend_t backend = ggml_backend_cpu_init();
+	ggml_backend_cpu_set_n_threads(backend, 1);
+	Weights weights;
+	weights.index["w"] = matrix;
+	SmallDevice small(weights, duo(),
+		{ measured(weights, backend, 4, 1),
+			made_up_ops({ op_line("ADD:f32:f32", 1), op_line("SCALE:f32:f32", 1) }) });
 	small.device.check_costs(4, 1);
 	const PadCounts &counts = small.device.counts();
 	std::vector<OpTrace> trace;
@@ -194,197 +190,197 @@ TEST(weights_used_again_in_a_step_are_in_the_cache)
 	for (int step = 0; step < 2; step++) {
 		trace.clear();
 		small.device.begin_step();
-		small.device.compute(be, gf, 4);
+		small.device.compute(backend, graph, 4);
 		CHECK(trace.size() == 4);
-		CHECK(trace[0].product && trace[0].bytes == ggml_nbytes(wt));
-		CHECK(trace[0].cold == ggml_nbytes(wt) + ggml_nbytes(x) + ggml_nbytes(y));  // all of it, cold
-		CHECK(trace[1].cold == ggml_nbytes(z));                                     // y in the cache
-		CHECK(trace[2].cold == ggml_nbytes(x2));                                    // x in the cache
-		CHECK(trace[3].product && trace[3].cold == ggml_nbytes(y2));                // weights in the cache
+		CHECK(trace[0].is_product && trace[0].bytes == ggml_nbytes(matrix));
+		CHECK(trace[0].cold_bytes ==
+			ggml_nbytes(matrix) + ggml_nbytes(input) + ggml_nbytes(product));  // all of it, cold
+		CHECK(trace[1].cold_bytes == ggml_nbytes(sum));                            // y in the cache
+		CHECK(trace[2].cold_bytes == ggml_nbytes(scaled_input));                   // x in the cache
+		CHECK(trace[3].is_product &&
+			trace[3].cold_bytes == ggml_nbytes(second_product));  // weights in the cache
 		CHECK(counts.cold_ops == 4 &&
-			counts.cold_bytes == trace[0].cold + trace[1].cold + trace[2].cold + trace[3].cold);
+			counts.cold_bytes ==
+				trace[0].cold_bytes + trace[1].cold_bytes + trace[2].cold_bytes + trace[3].cold_bytes);
 	}
-	CHECK(ggml_get_f32_1d(z, 0) == 512 && ggml_get_f32_1d(y2, 0) == 512);
-	ggml_backend_free(be);
-	ggml_free(ctx);
+	CHECK(ggml_get_f32_1d(sum, 0) == 512 && ggml_get_f32_1d(second_product, 0) == 512);
+	ggml_backend_free(backend);
+	ggml_free(context);
 }
 
-// Rows written into a cache (a step's keys and values): charged for the rows given, their places and the rows written,
-// however long the cache is
-TEST(rows_written_are_charged_alone)
+// A step's keys and values are written into the KV cache, however long that is.
+TEST(compute_device_charges_a_write_of_rows_by_the_rows_written)
 {
 	for (int cells : { 64, 4096 }) {
-		ggml_init_params ip = { 4 << 20, nullptr, false };
-		ggml_context *ctx = ggml_init(ip);
-		ggml_tensor *into = ggml_new_tensor_2d(ctx, GGML_TYPE_F16, 64, cells);
-		ggml_tensor *rows = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 64, 2);
-		ggml_tensor *at = ggml_new_tensor_1d(ctx, GGML_TYPE_I64, 2);
+		ggml_init_params params = { 4 << 20, nullptr, false };
+		ggml_context *context = ggml_init(params);
+		ggml_tensor *into = ggml_new_tensor_2d(context, GGML_TYPE_F16, 64, cells);
+		ggml_tensor *rows = ggml_new_tensor_2d(context, GGML_TYPE_F32, 64, 2);
+		ggml_tensor *at = ggml_new_tensor_1d(context, GGML_TYPE_I64, 2);
 		ggml_set_zero(into);
 		ggml_set_f32(rows, 1);
 		((int64_t *)at->data)[0] = 3;
 		((int64_t *)at->data)[1] = 40;
-		ggml_cgraph *gf = ggml_new_graph(ctx);
-		ggml_build_forward_expand(gf, ggml_set_rows(ctx, into, rows, at));
-		ggml_backend_t be = ggml_backend_cpu_init();
-		ggml_backend_cpu_set_n_threads(be, 1);
-		Weights w;
-		SmallDevice small(w, duo(), { {}, made_up_ops({ op_line("SET_ROWS:f16:f32", 1) }) });
+		ggml_cgraph *graph = ggml_new_graph(context);
+		ggml_build_forward_expand(graph, ggml_set_rows(context, into, rows, at));
+		ggml_backend_t backend = ggml_backend_cpu_init();
+		ggml_backend_cpu_set_n_threads(backend, 1);
+		Weights weights;
+		SmallDevice small(weights, duo(), { {}, made_up_ops({ op_line("SET_ROWS:f16:f32", 1) }) });
 		std::vector<OpTrace> trace;
 		small.device.trace = &trace;
 		small.device.begin_step();
-		small.device.compute(be, gf, 2);
+		small.device.compute(backend, graph, 2);
 		const uint64_t bytes = ggml_nbytes(rows) + ggml_nbytes(at) + 2 * ggml_row_size(into->type, 64);
 		const bool written = ggml_get_f32_nd(into, 5, 3, 0, 0) == 1 &&
 			ggml_get_f32_nd(into, 5, 40, 0, 0) == 1 && ggml_get_f32_nd(into, 5, 0, 0, 0) == 0;
-		ggml_backend_free(be);
-		ggml_free(ctx);
+		ggml_backend_free(backend);
+		ggml_free(context);
 		CHECK(written && trace.size() == 1);
-		CHECK(trace[0].bytes == bytes && trace[0].cold == bytes && small.device.counts().cold_bytes == bytes);
+		CHECK(trace[0].bytes == bytes && trace[0].cold_bytes == bytes &&
+			small.device.counts().cold_bytes == bytes);
 	}
 }
 
-// With the CPU emulated no graph may read weights in a file mapping (its page faults would be padded as
-// compute): a node computing on such weights throws; the same graph on weights of its own is computed
-TEST(weights_in_a_file_mapping_are_refused)
+// Their page faults would be charged as compute.
+TEST(compute_device_refuses_weights_in_a_file_mapping)
 {
 	for (int mapped = 0; mapped < 2; mapped++) {
-		ggml_init_params ip = { 1 << 20, nullptr, false };
-		ggml_context *ctx = ggml_init(ip);
-		ggml_tensor *a = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 4),
-			    *b = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, 4);
+		ggml_init_params params = { 1 << 20, nullptr, false };
+		ggml_context *context = ggml_init(params);
+		ggml_tensor *a = ggml_new_tensor_1d(context, GGML_TYPE_F32, 4),
+			    *b = ggml_new_tensor_1d(context, GGML_TYPE_F32, 4);
 		ggml_set_f32(a, 1);
 		ggml_set_f32(b, 2);
-		ggml_tensor *c = ggml_add(ctx, a, b);
-		ggml_cgraph *gf = ggml_new_graph(ctx);
-		ggml_build_forward_expand(gf, c);
-		ggml_backend_t be = ggml_backend_cpu_init();
-		Weights w;
-		w.mapped = mapped;
-		SmallDevice small(w, duo(), { {}, made_up_ops({ op_line("ADD:f32:f32", 1) }) });
+		ggml_tensor *sum_tensor = ggml_add(context, a, b);
+		ggml_cgraph *graph = ggml_new_graph(context);
+		ggml_build_forward_expand(graph, sum_tensor);
+		ggml_backend_t backend = ggml_backend_cpu_init();
+		Weights weights;
+		weights.mapped = mapped;
+		SmallDevice small(weights, duo(), { {}, made_up_ops({ op_line("ADD:f32:f32", 1) }) });
 		small.device.begin_step();
 		bool threw = false;
 		try {
-			small.device.compute(be, gf, 1);
+			small.device.compute(backend, graph, 1);
 		} catch (const std::runtime_error &) {
 			threw = true;
 		}
-		const float sum = ggml_get_f32_1d(c, 3);
-		ggml_backend_free(be);
-		ggml_free(ctx);
+		const float sum = ggml_get_f32_1d(sum_tensor, 3);
+		ggml_backend_free(backend);
+		ggml_free(context);
 		CHECK(threw == (mapped == 1) && (mapped || sum == 3));
 	}
 }
 
-// A product reading weights: its compute is the device's factor times the host's cost of its weights in a
-// core's cache at its columns, measured once, not its CPU this time: the same every time it
-// runs, whatever the host was doing meanwhile; its memory as any op's
-TEST(product_is_charged_by_its_measured_cost)
+// So it is charged the same each time, whatever the host does meanwhile.
+TEST(compute_device_charges_a_product_by_its_measured_cost)
 {
-	ggml_init_params ip = { 32 << 20, nullptr, false };
-	ggml_context *ctx = ggml_init(ip);
-	ggml_tensor *wt = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2048, 256);  // 2 MiB
-	ggml_tensor *x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 2048, 8);
-	ggml_set_f32(wt, 0.5f);
-	ggml_set_f32(x, 2);
-	ggml_tensor *y = ggml_mul_mat(ctx, wt, x);
-	ggml_cgraph *gf = ggml_new_graph(ctx);
-	ggml_build_forward_expand(gf, y);
-	ggml_backend_t be = ggml_backend_cpu_init();
-	ggml_backend_cpu_set_n_threads(be, 1);
-	Weights w;
-	w.index["w"] = wt;
-	const MatmulCosts costs = measured(w, be, 8, 1);
-	CHECK(costs.kinds.size() == 1 && costs.kinds[0].by_cols.size() == 8 && costs.over > 0);
-	const MatmulCosts::Kind &k = costs.kinds[0];
-	CHECK(k.type == GGML_TYPE_F32 && k.k == 2048 && k.fixed.size() == 8);
-	for (double c : k.by_cols)
+	ggml_init_params params = { 32 << 20, nullptr, false };
+	ggml_context *context = ggml_init(params);
+	ggml_tensor *matrix = ggml_new_tensor_2d(context, GGML_TYPE_F32, 2048, 256);  // 2 MiB
+	ggml_tensor *input = ggml_new_tensor_2d(context, GGML_TYPE_F32, 2048, 8);
+	ggml_set_f32(matrix, 0.5f);
+	ggml_set_f32(input, 2);
+	ggml_tensor *product = ggml_mul_mat(context, matrix, input);
+	ggml_cgraph *graph = ggml_new_graph(context);
+	ggml_build_forward_expand(graph, product);
+	ggml_backend_t backend = ggml_backend_cpu_init();
+	ggml_backend_cpu_set_n_threads(backend, 1);
+	Weights weights;
+	weights.index["w"] = matrix;
+	const MatmulCosts costs = measured(weights, backend, 8, 1);
+	CHECK(costs.kinds.size() == 1 && costs.kinds[0].byte_ns.size() == 8 && costs.single_op_ns > 0);
+	const MatmulCosts::Kind &kind = costs.kinds[0];
+	CHECK(kind.type == GGML_TYPE_F32 && kind.row_length == 2048 && kind.fixed_ns.size() == 8);
+	for (double c : kind.byte_ns)
 		CHECK(c > 0 && c < 1);  // ns a byte: in a core's cache, far under 1
-	// k.fixed is not checked here: an F32 input to F32 weights is multiplied as it is (nothing made ready),
-	// so its fixed cost is about nothing and its fit comes out zero or above by noise alone
+	// fixed_ns is not checked: F32 weights multiply an F32 input as it is, so it is about nothing.
 	DeviceSpec spec = duo();
 	spec.gbs = 400;  // a memory fast enough that the product is compute-bound
-	SmallDevice small(w, spec, { costs, made_up_ops({}) });
+	SmallDevice small(weights, spec, { costs, made_up_ops({}) });
 	std::vector<OpTrace> trace;
 	small.device.trace = &trace;
-	const uint64_t want = (uint64_t)((1 + spec.ops) * costs.ns(k, (double)ggml_nbytes(wt), 8));
-	std::vector<uint64_t> device;
+	const uint64_t want = (uint64_t)((1 + spec.ops) * costs.dense_product_ns(kind, (double)ggml_nbytes(matrix), 8));
+	std::vector<uint64_t> device_times;
 	std::vector<char> junk(64 << 20);
 	for (int i = 0; i < 6; i++) {
 		trace.clear();
 		if (i % 2)
 			memset(junk.data(), i, junk.size());  // the host's caches taken: its CPU for it grows
 		small.device.begin_step();
-		small.device.compute(be, gf, 8);
-		CHECK(trace.size() == 1 && trace[0].product && trace[0].compute == want);
-		CHECK(trace[0].over == costs.over && trace[0].device == costs.over + want);
-		CHECK(small.device.counts().mm_bytes == ggml_nbytes(wt));
-		device.push_back(trace[0].device);
+		small.device.compute(backend, graph, 8);
+		CHECK(trace.size() == 1 && trace[0].is_product && trace[0].compute_ns == want);
+		CHECK(trace[0].single_op_ns == costs.single_op_ns && trace[0].device_ns == costs.single_op_ns + want);
+		CHECK(small.device.counts().mm_bytes == ggml_nbytes(matrix));
+		device_times.push_back(trace[0].device_ns);
 	}
-	CHECK(ggml_get_f32_1d(y, 0) == 2048.0f);
-	CHECK(std::count(device.begin(), device.end(), device[0]) == 6);  // the same each time
-	ggml_backend_free(be);
-	ggml_free(ctx);
+	CHECK(ggml_get_f32_1d(product, 0) == 2048.0f);
+	CHECK(std::count(device_times.begin(), device_times.end(), device_times[0]) == 6);  // the same each time
+	ggml_backend_free(backend);
+	ggml_free(context);
 }
 
-// Experts (MUL_MAT_ID) are a kind of their own, measured as MUL_MAT_ID multiplies them: a chosen expert's bytes
-// at the tokens chosen for it, and the product beyond them at its shape (tokens, experts a token, the input a
-// row a token)
-TEST(product_of_experts_is_charged_by_its_shape)
+// Each chosen expert's bytes count at as many columns as tokens chose it, and what is beyond them by the product's
+// shape.
+TEST(compute_device_charges_a_product_of_experts_by_its_shape)
 {
-	ggml_init_params ip = { 16 << 20, nullptr, false };
-	ggml_context *ctx = ggml_init(ip);
-	ggml_tensor *we = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 256, 1024, 4);  // 4 experts of 1 MiB
-	ggml_tensor *x = ggml_new_tensor_3d(ctx, GGML_TYPE_F32, 256, 1, 3);      // 3 tokens
-	ggml_tensor *ids = ggml_new_tensor_2d(ctx, GGML_TYPE_I32, 2, 3);         // 2 experts a token
-	ggml_set_f32(we, 0.5f);
-	ggml_set_f32(x, 2);
+	ggml_init_params params = { 16 << 20, nullptr, false };
+	ggml_context *context = ggml_init(params);
+	ggml_tensor *experts = ggml_new_tensor_3d(context, GGML_TYPE_F32, 256, 1024, 4);  // 4 experts of 1 MiB
+	ggml_tensor *input = ggml_new_tensor_3d(context, GGML_TYPE_F32, 256, 1, 3);       // 3 tokens
+	ggml_tensor *chosen_experts = ggml_new_tensor_2d(context, GGML_TYPE_I32, 2, 3);   // 2 experts a token
+	ggml_set_f32(experts, 0.5f);
+	ggml_set_f32(input, 2);
 	const int32_t chosen[6] = { 0, 1, 0, 2, 0, 1 };  // expert 0 3 tokens, 1 2, 2 1, 3 none
-	memcpy(ids->data, chosen, sizeof(chosen));
-	ggml_tensor *y = ggml_mul_mat_id(ctx, we, x, ids);
-	ggml_cgraph *gf = ggml_new_graph(ctx);
-	ggml_build_forward_expand(gf, y);
-	ggml_backend_t be = ggml_backend_cpu_init();
-	ggml_backend_cpu_set_n_threads(be, 1);
-	Weights w;
-	w.index["e"] = we;
-	const MatmulCosts c = measured(w, be, 4, 2);
-	CHECK(c.kinds.size() == 1);
-	const MatmulCosts::Kind &k = c.kinds[0];
-	CHECK(k.experts && k.k == 256 && k.by_cols.size() == 4 && k.fixed.size() == 2 * 2 * 4 && c.find(we) == &k);
+	memcpy(chosen_experts->data, chosen, sizeof(chosen));
+	ggml_tensor *product = ggml_mul_mat_id(context, experts, input, chosen_experts);
+	ggml_cgraph *graph = ggml_new_graph(context);
+	ggml_build_forward_expand(graph, product);
+	ggml_backend_t backend = ggml_backend_cpu_init();
+	ggml_backend_cpu_set_n_threads(backend, 1);
+	Weights weights;
+	weights.index["e"] = experts;
+	const MatmulCosts costs = measured(weights, backend, 4, 2);
+	CHECK(costs.kinds.size() == 1);
+	const MatmulCosts::Kind &kind = costs.kinds[0];
+	CHECK(kind.is_experts && kind.row_length == 256 && kind.byte_ns.size() == 4 &&
+		kind.fixed_ns.size() == 2 * 2 * 4 && costs.find(experts) == &kind);
 	const DeviceSpec spec = duo();
-	SmallDevice small(w, spec, { c, made_up_ops({}) });
+	SmallDevice small(weights, spec, { costs, made_up_ops({}) });
 	std::vector<OpTrace> trace;
 	small.device.trace = &trace;
 	small.device.begin_step();
-	small.device.compute(be, gf, 3);
-	const double per = (double)(ggml_nbytes(we) / 4);
+	small.device.compute(backend, graph, 3);
+	const double expert_bytes = (double)(ggml_nbytes(experts) / 4);
 	const uint64_t want = (uint64_t)((1 + spec.ops) *
-		(per * (c.at(k, 3) + c.at(k, 2) + c.at(k, 1)) + c.fixed_id(k, false, 2, 3)));  // a row a token
-	CHECK(trace.size() == 1 && trace[0].product && trace[0].bytes == 3 * per && trace[0].compute == want);
-	CHECK(ggml_get_f32_1d(y, 0) == 256.0f);
-	ggml_backend_free(be);
-	ggml_free(ctx);
+		(expert_bytes * (costs.byte_ns_of(kind, 3) + costs.byte_ns_of(kind, 2) + costs.byte_ns_of(kind, 1)) +
+			costs.fixed_ns_of_experts(kind, false, 2, 3)));  // a row a token
+	CHECK(trace.size() == 1 && trace[0].is_product && trace[0].bytes == 3 * expert_bytes &&
+		trace[0].compute_ns == want);
+	CHECK(ggml_get_f32_1d(product, 0) == 256.0f);
+	ggml_backend_free(backend);
+	ggml_free(context);
 }
 
-// A small device charges by the table it is given: a made-up table's numbers come out in the device's time. A table
-// without the kind of one of the weights, or for smaller steps than the node's, is refused; and a product past the
-// table (more columns than it was made for) is not guessed at: it throws.
-TEST(product_is_charged_by_the_table_given)
+// A table without the kind of one of the weights, or for smaller steps than the node's, is refused. A product of more
+// columns than the table has is not guessed at.
+TEST(compute_device_charges_a_product_by_the_table_given)
 {
-	ggml_init_params ip = { 8 << 20, nullptr, false };
-	ggml_context *ctx = ggml_init(ip);
-	ggml_tensor *wt = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 64);  // 128 KiB
-	ggml_tensor *x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, 512, 3);
-	ggml_set_name(wt, "w");
-	ggml_set_f32(wt, 0.5f);
-	ggml_set_f32(x, 2);
-	ggml_tensor *y = ggml_mul_mat(ctx, wt, x);
-	ggml_cgraph *gf = ggml_new_graph(ctx);
-	ggml_build_forward_expand(gf, y);
-	ggml_backend_t be = ggml_backend_cpu_init();
-	ggml_backend_cpu_set_n_threads(be, 1);
-	Weights w;
-	w.index["w"] = wt;
+	ggml_init_params params = { 8 << 20, nullptr, false };
+	ggml_context *context = ggml_init(params);
+	ggml_tensor *matrix = ggml_new_tensor_2d(context, GGML_TYPE_F32, 512, 64);  // 128 KiB
+	ggml_tensor *input = ggml_new_tensor_2d(context, GGML_TYPE_F32, 512, 3);
+	ggml_set_name(matrix, "w");
+	ggml_set_f32(matrix, 0.5f);
+	ggml_set_f32(input, 2);
+	ggml_tensor *product = ggml_mul_mat(context, matrix, input);
+	ggml_cgraph *graph = ggml_new_graph(context);
+	ggml_build_forward_expand(graph, product);
+	ggml_backend_t backend = ggml_backend_cpu_init();
+	ggml_backend_cpu_set_n_threads(backend, 1);
+	Weights weights;
+	weights.index["w"] = matrix;
 	DeviceSpec spec = duo();
 	spec.gbs = 400;  // compute-bound
 	const auto table = [](const std::vector<std::string> &lines) {
@@ -395,18 +391,19 @@ TEST(product_is_charged_by_the_table_given)
 	};
 	const HostCosts costs =
 		table({ "products 4 8 300", "product f32 plain 512 dense 0.5 0.25 0.125 0.0625 1000 2000 3000 4000" });
-	SmallDevice small(w, spec, costs);
+	SmallDevice small(weights, spec, costs);
 	small.device.check_costs(4, 8);
 	std::vector<OpTrace> trace;
 	small.device.trace = &trace;
 	small.device.begin_step();
-	small.device.compute(be, gf, 3);
-	const uint64_t want = (uint64_t)((1 + spec.ops) * ((double)ggml_nbytes(wt) * 0.125 + 3000));  // 3 columns
-	CHECK(trace.size() == 1 && trace[0].product && trace[0].compute == want && trace[0].device == 300 + want);
+	small.device.compute(backend, graph, 3);
+	const uint64_t want = (uint64_t)((1 + spec.ops) * ((double)ggml_nbytes(matrix) * 0.125 + 3000));  // 3 columns
+	CHECK(trace.size() == 1 && trace[0].is_product && trace[0].compute_ns == want &&
+		trace[0].device_ns == 300 + want);
 	CHECK_THROWS(small.device.check_costs(8, 8), std::runtime_error);  // steps of 8 tokens, a table of 4
 	CHECK_THROWS(small.device.check_costs(4, 9), std::runtime_error);
-	SmallDevice other(
-		w, spec, table({ "products 4 8 300", "product f32 plain 256 dense 0.5 0.25 0.125 0.0625 1 2 3 4" }));
+	SmallDevice other(weights, spec,
+		table({ "products 4 8 300", "product f32 plain 256 dense 0.5 0.25 0.125 0.0625 1 2 3 4" }));
 	std::string refused;
 	try {
 		other.device.check_costs(4, 8);  // rows of 256 only
@@ -414,26 +411,25 @@ TEST(product_is_charged_by_the_table_given)
 		refused = e.what();
 	}
 	CHECK(refused.find("w, f32 plain (rows of 512)") != std::string::npos, refused);
-	SmallDevice narrow(w, spec, table({ "products 2 8 300", "product f32 plain 512 dense 0.5 0.25 1000 2000" }));
+	SmallDevice narrow(
+		weights, spec, table({ "products 2 8 300", "product f32 plain 512 dense 0.5 0.25 1000 2000" }));
 	narrow.device.begin_step();
-	CHECK_THROWS(narrow.device.compute(be, gf, 3), std::runtime_error);  // 3 columns are past it
-	ggml_backend_free(be);
-	ggml_free(ctx);
+	CHECK_THROWS(narrow.device.compute(backend, graph, 3), std::runtime_error);  // 3 columns are past it
+	ggml_backend_free(backend);
+	ggml_free(context);
 }
 
-// Another op is charged what the instructions it retires cost the host by the table (its kind's, at the step's
-// tokens; beyond those of running an op alone), times the device's factor: not its CPU, which a busy host makes
-// more, so the same every time it runs. An op that does nothing costs running one alone (the products' table's).
-// A table for smaller steps than the node's is refused.
-TEST(other_op_is_charged_by_its_instructions)
+// By the table's ns an instruction of its kind, at the step's tokens. An op that does nothing costs what running one
+// alone does.
+TEST(compute_device_charges_another_op_by_its_instructions)
 {
-	ggml_init_params ip = { 16 << 20, nullptr, false };
-	ggml_context *ctx = ggml_init(ip);
-	ggml_tensor *c = nullptr;
-	ggml_cgraph *gf = four_ops(ctx, &c);
-	ggml_backend_t be = ggml_backend_cpu_init();
-	ggml_backend_cpu_set_n_threads(be, 1);
-	Weights w;
+	ggml_init_params params = { 16 << 20, nullptr, false };
+	ggml_context *context = ggml_init(params);
+	ggml_tensor *sum = nullptr;
+	ggml_cgraph *graph = four_ops(context, &sum);
+	ggml_backend_t backend = ggml_backend_cpu_init();
+	ggml_backend_cpu_set_n_threads(backend, 1);
+	Weights weights;
 	DeviceSpec spec = duo();
 	spec.gbs = 400;  // compute-bound
 	HostCosts costs;
@@ -442,49 +438,48 @@ TEST(other_op_is_charged_by_its_instructions)
 	costs.others = made_up_ops({ "op ADD:f32:f32 1 1 1 1 1 1 1 0.5", op_line("UNARY.SILU:f32:f32", 2),
 					   op_line("SCALE:f32:f32", 0.25) },
 		40);
-	SmallDevice small(w, spec, costs);
+	SmallDevice small(weights, spec, costs);
 	small.device.check_costs(8, 8);
 	CHECK_THROWS(small.device.check_costs(9, 8), std::runtime_error);
 	std::vector<OpTrace> trace;
 	small.device.trace = &trace;
 	std::vector<char> junk(64 << 20);
 	std::vector<uint64_t> cpu;
-	std::vector<std::vector<uint64_t>> instr;  // each run's, op by op
+	std::vector<std::vector<uint64_t>> instructions_by_run;  // each run's, op by op
 	for (int i = 0; i < 4; i++) {
 		trace.clear();
 		if (i % 2)
 			memset(junk.data(), i, junk.size());  // the host's caches taken
 		small.device.begin_step();
-		small.device.compute(be, gf, 8);
+		small.device.compute(backend, graph, 8);
 		CHECK(trace.size() == 4);
-		uint64_t c_sum = 0;
-		instr.emplace_back();
-		for (const OpTrace &o : trace) {
-			instr.back().push_back(o.instr);
-			c_sum += o.cpu;
-			if (o.op == GGML_OP_RESHAPE) {
-				CHECK(o.device == 300);
+		uint64_t cpu_sum = 0;
+		instructions_by_run.emplace_back();
+		for (const OpTrace &op : trace) {
+			instructions_by_run.back().push_back(op.instructions);
+			cpu_sum += op.cpu_ns;
+			if (op.op == GGML_OP_RESHAPE) {
+				CHECK(op.device_ns == 300);
 				continue;
 			}
-			const double k = o.op == GGML_OP_ADD ? 0.5 : o.op == GGML_OP_UNARY ? 2 : 0.25;
-			const double host = k * (double)(o.instr - 40);
-			CHECK(o.instr > 40 && o.compute == (uint64_t)(host + spec.ops * host) &&
-				o.device == 300 + o.compute);
+			const double k = op.op == GGML_OP_ADD ? 0.5 : op.op == GGML_OP_UNARY ? 2 : 0.25;
+			const double host = k * (double)(op.instructions - 40);
+			CHECK(op.instructions > 40 && op.compute_ns == (uint64_t)(host + spec.ops * host) &&
+				op.device_ns == 300 + op.compute_ns);
 		}
-		cpu.push_back(c_sum);
+		cpu.push_back(cpu_sum);
 	}
-	CHECK(ggml_get_f32_1d(c, 0) == 3);
-	// the first run does some of ggml's work once (an op's first run, some thousands of instructions); from then on
-	// each op's count the same, the host's caches taken or not, but now and then a few more (in 300 runs of this
-	// test 13 had one, up to 6 an op of 1794-55883; never fewer): what the CPU's counter gives
+	CHECK(ggml_get_f32_1d(sum, 0) == 3);
+	// ggml does some work once, in the first run. From then on an op's count is the same but for a few
+	// instructions, which are the counter's own.
 	for (size_t k = 0; k < 4; k++) {
-		uint64_t lo = UINT64_MAX, hi = 0;
-		for (size_t i = 1; i < instr.size(); i++) {
-			lo = std::min(lo, instr[i][k]);
-			hi = std::max(hi, instr[i][k]);
+		uint64_t fewest = UINT64_MAX, most = 0;
+		for (size_t i = 1; i < instructions_by_run.size(); i++) {
+			fewest = std::min(fewest, instructions_by_run[i][k]);
+			most = std::max(most, instructions_by_run[i][k]);
 		}
-		CHECK(hi - lo <= 32);
+		CHECK(most - fewest <= 32);
 	}
-	ggml_backend_free(be);
-	ggml_free(ctx);
+	ggml_backend_free(backend);
+	ggml_free(context);
 }

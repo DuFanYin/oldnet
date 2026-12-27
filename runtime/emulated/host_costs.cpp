@@ -1,5 +1,6 @@
 #include "runtime/emulated/host_costs.h"
 
+#include <algorithm>
 #include <format>
 #include <sstream>
 #include <stdexcept>
@@ -9,9 +10,9 @@
 
 namespace runtime {
 
-std::string buft_of(const ggml_tensor *w)
+std::string buffer_type_of(const ggml_tensor *tensor)
 {
-	return w->buffer ? ggml_backend_buft_name(ggml_backend_buffer_get_type(w->buffer)) : "plain";
+	return tensor->buffer ? ggml_backend_buft_name(ggml_backend_buffer_get_type(tensor->buffer)) : "plain";
 }
 
 std::unordered_set<const ggml_tensor *> tensors_of(const model::Weights &weights)
@@ -27,243 +28,250 @@ bool is_product_of(const ggml_tensor *op, const std::unordered_set<const ggml_te
 	return (op->op == GGML_OP_MUL_MAT || op->op == GGML_OP_MUL_MAT_ID) && weights.contains(op->src[0]);
 }
 
-const MatmulCosts::Kind *MatmulCosts::find(const ggml_tensor *w) const
+bool MatmulCosts::Kind::is_of(const ggml_tensor *weights) const
 {
-	const std::string buft = buft_of(w);
-	for (const Kind &k : kinds)
-		if (k.type == (int)w->type && k.buft == buft && k.k == w->ne[0] && k.experts == (w->ne[2] > 1))
-			return &k;
+	return type == (int)weights->type && row_length == weights->ne[0] && is_experts == (weights->ne[2] > 1) &&
+		buffer_type == buffer_type_of(weights);
+}
+
+const MatmulCosts::Kind *MatmulCosts::find(const ggml_tensor *weights) const
+{
+	for (const Kind &kind : kinds)
+		if (kind.is_of(weights))
+			return &kind;
 	return nullptr;
 }
 
-static std::string kind_name(const MatmulCosts::Kind &k)
+static std::string kind_name(const MatmulCosts::Kind &kind)
 {
-	return std::format(
-		"{} {} (rows of {}){}", ggml_type_name((ggml_type)k.type), k.buft, k.k, k.experts ? " experts" : "");
+	return std::format("{} {} (rows of {}){}", ggml_type_name((ggml_type)kind.type), kind.buffer_type,
+		kind.row_length, kind.is_experts ? " experts" : "");
 }
 
-double MatmulCosts::at(const Kind &k, int64_t n) const
+double MatmulCosts::byte_ns_of(const Kind &kind, int64_t columns) const
 {
-	if (n < 1 || n > (int64_t)k.by_cols.size())
+	if (columns < 1 || columns > (int64_t)kind.byte_ns.size())
 		throw std::runtime_error(
-			std::format("a product of {} columns of {}: its costs were measured for 1 to {}", n,
-				kind_name(k), k.by_cols.size()));
-	return k.by_cols[n - 1];
+			std::format("a product of {} columns of {}: its costs were measured for 1 to {}", columns,
+				kind_name(kind), kind.byte_ns.size()));
+	return kind.byte_ns[columns - 1];
 }
 
-double MatmulCosts::fixed_at(const Kind &k, int64_t n) const
+double MatmulCosts::fixed_ns_of(const Kind &kind, int64_t columns) const
 {
-	if (k.experts || n < 1 || n > (int64_t)k.fixed.size())
+	if (kind.is_experts || columns < 1 || columns > (int64_t)kind.fixed_ns.size())
 		throw std::runtime_error(
-			std::format("a product of {} columns of {}: its costs were measured for 1 to {}", n,
-				kind_name(k), k.experts ? 0 : k.fixed.size()));
-	return k.fixed[n - 1];
+			std::format("a product of {} columns of {}: its costs were measured for 1 to {}", columns,
+				kind_name(kind), kind.is_experts ? 0 : kind.fixed_ns.size()));
+	return kind.fixed_ns[columns - 1];
 }
 
-double MatmulCosts::fixed_id(const Kind &k, bool each, int64_t m, int64_t T) const
+double MatmulCosts::fixed_ns_of_experts(const Kind &kind, bool has_row_an_expert, int64_t experts, int64_t tokens) const
 {
-	if (!k.experts || m < 1 || m > n_used || T < 1 || T > cols || k.fixed.size() != (size_t)(2 * n_used * cols))
+	if (!kind.is_experts || experts < 1 || experts > max_experts || tokens < 1 || tokens > max_columns ||
+		kind.fixed_ns.size() != (size_t)(2 * max_experts * max_columns))
 		throw std::runtime_error(std::format(
 			"a product of {}, {} tokens choosing {} each: its costs were measured for 1 to {} tokens "
 			"choosing 1 to {}",
-			kind_name(k), T, m, cols, n_used));
-	return k.fixed[((each ? n_used : 0) + m - 1) * cols + T - 1];
+			kind_name(kind), tokens, experts, max_columns, max_experts));
+	return kind.fixed_ns[fixed_index(has_row_an_expert, experts, tokens)];
 }
 
-std::string MatmulCosts::str() const
+std::string MatmulCosts::summary() const
 {
-	std::string s;
-	for (const Kind &k : kinds) {
-		s += std::format("{}{}:", s.empty() ? "" : "; ", kind_name(k));
-		for (double c : k.by_cols) {
-			s += std::format(" {:.1f}", c * 1000);
+	std::string text;
+	for (const Kind &kind : kinds) {
+		text += std::format("{}{}:", text.empty() ? "" : "; ", kind_name(kind));
+		for (double ns : kind.byte_ns) {
+			text += std::format(" {:.1f}", ns * 1000);
 		}
-		// of experts, at n_used chosen a token: the input a row a token, then a row a chosen expert
-		for (int each = 0; each < (k.experts ? 2 : 1); each++) {
-			s += " |";
-			for (int c = 0; c < cols && (size_t)c < k.fixed.size(); c++) {
-				const double f =
-					k.experts ? k.fixed[((each ? n_used : 0) + n_used - 1) * cols + c] : k.fixed[c];
-				s += std::format(" {:.2f}", f / 1e3);
+		// of experts, with the most of them chosen
+		for (int has_row_an_expert = 0; has_row_an_expert < (kind.is_experts ? 2 : 1); has_row_an_expert++) {
+			text += " |";
+			for (int i = 0; i < max_columns && (size_t)i < kind.fixed_ns.size(); i++) {
+				const double ns = kind.is_experts
+					? kind.fixed_ns[fixed_index(has_row_an_expert, max_experts, i + 1)]
+					: kind.fixed_ns[i];
+				text += std::format(" {:.2f}", ns / 1e3);
 			}
 		}
 	}
-	return "ps a byte of weights | us a product beyond them (of experts, " + std::to_string(n_used) +
-		" chosen a token: the input a row a token | a row a chosen expert), by columns from 1: " + s +
-		std::format("; an op alone {:.2f} us", over / 1e3);
+	return "ps a byte of weights | us a product beyond them (of experts, " + std::to_string(max_experts) +
+		" chosen a token: the input a row a token | a row a chosen expert), by columns from 1: " + text +
+		std::format("; an op alone {:.2f} us", single_op_ns / 1e3);
 }
 
-std::vector<std::string> MatmulCosts::lines() const
+std::vector<std::string> MatmulCosts::plan_lines() const
 {
-	std::vector<std::string> out;
-	out.push_back(std::format("products {} {} {}", cols, n_used, over));
-	for (const Kind &k : kinds) {
-		std::string l = std::string("product ") + ggml_type_name((ggml_type)k.type) + " " + k.buft + " " +
-			std::to_string(k.k) + (k.experts ? " experts" : " dense");
-		for (const auto *v : { &k.by_cols, &k.fixed })
-			for (double x : *v) {
-				l += std::format(" {:.17g}", x);
+	std::vector<std::string> lines;
+	lines.push_back(std::format("products {} {} {}", max_columns, max_experts, single_op_ns));
+	for (const Kind &kind : kinds) {
+		std::string line = std::string("product ") + ggml_type_name((ggml_type)kind.type) + " " +
+			kind.buffer_type + " " + std::to_string(kind.row_length) +
+			(kind.is_experts ? " experts" : " dense");
+		for (const auto *numbers : { &kind.byte_ns, &kind.fixed_ns })
+			for (double number : *numbers) {
+				line += std::format(" {:.17g}", number);
 			}
-		out.push_back(l);
+		lines.push_back(line);
 	}
-	return out;
+	return lines;
 }
 
-bool MatmulCosts::parse(const std::vector<std::string> &ls, std::string &why)
+bool MatmulCosts::parse(const std::vector<std::string> &lines, std::string &why)
 {
 	*this = {};
-	for (size_t i = 0; i < ls.size(); i++) {
-		std::istringstream in(ls[i]);
-		std::string what;
-		in >> what;
-		if (what == "products") {
-			unsigned long long o = 0;
+	for (size_t i = 0; i < lines.size(); i++) {
+		std::istringstream words(lines[i]);
+		std::string word;
+		words >> word;
+		if (word == "products") {
+			unsigned long long ns = 0;
 			std::string more;
-			if (i != 0 || !(in >> cols >> n_used >> o) || in >> more || cols < 1 || n_used < 1) {
-				why = "products <columns> <experts a token> <ns of an op alone>, first: " + ls[i];
+			if (i != 0 || !(words >> max_columns >> max_experts >> ns) || words >> more ||
+				max_columns < 1 || max_experts < 1) {
+				why = "products <columns> <experts a token> <ns of an op alone>, first: " + lines[i];
 				return false;
 			}
-			over = o;
+			single_op_ns = ns;
 			continue;
 		}
-		Kind k;
+		Kind kind;
 		std::string type, form, more;
-		if (i == 0 || what != "product" || !(in >> type >> k.buft >> k.k >> form) ||
+		if (i == 0 || word != "product" || !(words >> type >> kind.buffer_type >> kind.row_length >> form) ||
 			(form != "dense" && form != "experts")) {
 			why = "after products, product <type> <buffer type> <row length> dense|experts <numbers>: " +
-				ls[i];
+				lines[i];
 			return false;
 		}
-		k.type = -1;
-		for (int t = 0; t < GGML_TYPE_COUNT; t++)
-			if (ggml_get_type_traits((ggml_type)t)->type_name && type == ggml_type_name((ggml_type)t))
-				k.type = t;
-		k.experts = form == "experts";
-		const size_t n_fixed = k.experts ? (size_t)(2 * n_used * cols) : (size_t)cols;
-		k.by_cols.resize(cols);
-		k.fixed.resize(n_fixed);
-		bool ok = k.type >= 0 && k.k > 0;
-		for (auto *v : { &k.by_cols, &k.fixed })
-			for (double &x : *v)
-				ok = ok && (in >> x) && x >= 0;
-		if (!ok || in >> more) {
-			why = "a product line with no type of that name, or not " + std::to_string(cols) + " + " +
-				std::to_string(n_fixed) + " numbers of 0 or more: " + ls[i];
+		kind.type = -1;
+		for (int type_number = 0; type_number < GGML_TYPE_COUNT; type_number++)
+			if (ggml_get_type_traits((ggml_type)type_number)->type_name &&
+				type == ggml_type_name((ggml_type)type_number))
+				kind.type = type_number;
+		kind.is_experts = form == "experts";
+		const size_t fixed_count =
+			kind.is_experts ? (size_t)(2 * max_experts * max_columns) : (size_t)max_columns;
+		kind.byte_ns.resize(max_columns);
+		kind.fixed_ns.resize(fixed_count);
+		bool is_whole = kind.type >= 0 && kind.row_length > 0;
+		for (auto *numbers : { &kind.byte_ns, &kind.fixed_ns })
+			for (double &number : *numbers)
+				is_whole = is_whole && (words >> number) && number >= 0;
+		if (!is_whole || words >> more) {
+			why = "a product line with no type of that name, or not " + std::to_string(max_columns) +
+				" + " + std::to_string(fixed_count) + " numbers of 0 or more: " + lines[i];
 			return false;
 		}
-		if (find_kind(k)) {
-			why = "a kind given twice: " + ls[i];
+		if (std::any_of(kinds.begin(), kinds.end(), [&](const Kind &other) {
+			return kind.type == other.type && kind.buffer_type == other.buffer_type &&
+				kind.row_length == other.row_length && kind.is_experts == other.is_experts;
+		})) {
+			why = "a kind given twice: " + lines[i];
 			return false;
 		}
-		kinds.push_back(std::move(k));
+		kinds.push_back(std::move(kind));
 	}
-	if (cols < 1) {
+	if (max_columns < 1) {
 		why = "no products line";
 		return false;
 	}
 	return true;
 }
 
-const MatmulCosts::Kind *MatmulCosts::find_kind(const Kind &o) const
+std::string OpCosts::kind_of(const ggml_tensor *op)
 {
-	for (const Kind &k : kinds)
-		if (k.type == o.type && k.buft == o.buft && k.k == o.k && k.experts == o.experts)
-			return &k;
-	return nullptr;
+	std::string kind = ggml_op_name(op->op);
+	if (op->op == GGML_OP_UNARY)
+		kind += std::string(".") + ggml_unary_op_name(ggml_get_unary_op(op));
+	else if (op->op == GGML_OP_GLU)
+		kind += std::string(".") + ggml_glu_op_name(ggml_get_glu_op(op));
+	else if (const char *custom = model::custom_op_name(op))
+		kind += std::string(".") + custom;
+	kind += std::string(":") + ggml_type_name(op->type);
+	if (op->src[0])
+		kind += std::string(":") + ggml_type_name(op->src[0]->type);
+	return kind;
 }
 
-std::string OpCosts::kind_of(const ggml_tensor *t)
-{
-	std::string k = ggml_op_name(t->op);
-	if (t->op == GGML_OP_UNARY)
-		k += std::string(".") + ggml_unary_op_name(ggml_get_unary_op(t));
-	else if (t->op == GGML_OP_GLU)
-		k += std::string(".") + ggml_glu_op_name(ggml_get_glu_op(t));
-	else if (const char *c = model::custom_op_name(t))
-		k += std::string(".") + c;
-	k += std::string(":") + ggml_type_name(t->type);
-	if (t->src[0])
-		k += std::string(":") + ggml_type_name(t->src[0]->type);
-	return k;
-}
-
-double OpCosts::at(const std::string &kind, int T) const
+double OpCosts::instruction_ns(const std::string &kind, int tokens) const
 {
 	const auto it = kinds.find(kind);
 	if (it == kinds.end())
 		throw std::runtime_error(std::format(
 			"an op {}: the ops' costs have no such kind (measured on the steps of a shard of each stage)",
 			kind));
-	if (T < 1 || T > (int)it->second.size())
+	if (tokens < 1 || tokens > (int)it->second.size())
 		throw std::runtime_error(
-			std::format("an op {} in a step of {} tokens: its costs were measured for 1 to {}", kind, T,
-				it->second.size()));
-	return it->second[T - 1];
+			std::format("an op {} in a step of {} tokens: its costs were measured for 1 to {}", kind,
+				tokens, it->second.size()));
+	return it->second[tokens - 1];
 }
 
-std::string OpCosts::str() const
+std::string OpCosts::summary() const
 {
-	std::string s;
-	for (const auto &[kind, v] : kinds) {
-		s += (s.empty() ? "" : "; ") + kind + ":";
-		for (double x : v) {
-			s += std::format(" {:.3f}", x);
+	std::string text;
+	for (const auto &[kind, by_tokens] : kinds) {
+		text += (text.empty() ? "" : "; ") + kind + ":";
+		for (double ns : by_tokens) {
+			text += std::format(" {:.3f}", ns);
 		}
 	}
-	return "ns an instruction, by tokens from 1: " + s +
-		std::format("; outside graphs {:.3f}; an op alone {} instructions", sw, over);
+	return "ns an instruction, by tokens from 1: " + text +
+		std::format("; outside graphs {:.3f}; an op alone {} instructions", outside_ns, single_op_instructions);
 }
 
-std::vector<std::string> OpCosts::lines() const
+std::vector<std::string> OpCosts::plan_lines() const
 {
-	std::vector<std::string> out;
-	out.push_back(std::format("ops {} {} {:.17g}", cols, over, sw));
-	for (const auto &[kind, v] : kinds) {
-		std::string l = "op " + kind;
-		for (double x : v) {
-			l += std::format(" {:.17g}", x);
+	std::vector<std::string> lines;
+	lines.push_back(std::format("ops {} {} {:.17g}", max_tokens, single_op_instructions, outside_ns));
+	for (const auto &[kind, by_tokens] : kinds) {
+		std::string line = "op " + kind;
+		for (double ns : by_tokens) {
+			line += std::format(" {:.17g}", ns);
 		}
-		out.push_back(l);
+		lines.push_back(line);
 	}
-	return out;
+	return lines;
 }
 
-bool OpCosts::parse(const std::vector<std::string> &ls, std::string &why)
+bool OpCosts::parse(const std::vector<std::string> &lines, std::string &why)
 {
 	*this = {};
-	for (size_t i = 0; i < ls.size(); i++) {
-		std::istringstream in(ls[i]);
-		std::string what, more;
-		in >> what;
-		if (what == "ops") {
-			unsigned long long o = 0;
-			if (i != 0 || !(in >> cols >> o >> sw) || in >> more || cols < 1 || sw < 0) {
+	for (size_t i = 0; i < lines.size(); i++) {
+		std::istringstream words(lines[i]);
+		std::string word, more;
+		words >> word;
+		if (word == "ops") {
+			unsigned long long instructions = 0;
+			if (i != 0 || !(words >> max_tokens >> instructions >> outside_ns) || words >> more ||
+				max_tokens < 1 || outside_ns < 0) {
 				why = "ops <tokens> <instructions of an op alone> <ns an instruction outside graphs>, first: " +
-					ls[i];
+					lines[i];
 				return false;
 			}
-			over = o;
+			single_op_instructions = instructions;
 			continue;
 		}
 		std::string kind;
-		if (i == 0 || what != "op" || !(in >> kind)) {
-			why = "after ops, op <kind> <numbers>: " + ls[i];
+		if (i == 0 || word != "op" || !(words >> kind)) {
+			why = "after ops, op <kind> <numbers>: " + lines[i];
 			return false;
 		}
-		std::vector<double> v(cols);
-		bool ok = true;
-		for (double &x : v)
-			ok = ok && (in >> x) && x >= 0;
-		if (!ok || in >> more) {
-			why = "an op line without " + std::to_string(cols) + " numbers of 0 or more: " + ls[i];
+		std::vector<double> by_tokens(max_tokens);
+		bool is_whole = true;
+		for (double &ns : by_tokens)
+			is_whole = is_whole && (words >> ns) && ns >= 0;
+		if (!is_whole || words >> more) {
+			why = "an op line without " + std::to_string(max_tokens) + " numbers of 0 or more: " + lines[i];
 			return false;
 		}
-		if (!kinds.emplace(kind, std::move(v)).second) {
-			why = "a kind given twice: " + ls[i];
+		if (!kinds.emplace(kind, std::move(by_tokens)).second) {
+			why = "a kind given twice: " + lines[i];
 			return false;
 		}
 	}
-	if (cols < 1) {
+	if (max_tokens < 1) {
 		why = "no ops line";
 		return false;
 	}

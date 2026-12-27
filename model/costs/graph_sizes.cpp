@@ -43,64 +43,50 @@ std::vector<std::vector<int>> near_end(const Hparams &hl, int n_cells, int T)
 	return out;
 }
 
-struct NoExchange final : Communicator {
-	bool sum(uint32_t, std::vector<float> &, size_t) override { return true; }
-	void hand_on(const std::vector<float> &) override {}
-	void give(std::vector<float> &&) override {}
-	bool handed_sum(std::vector<float> &) override { return true; }
-};
-
 }  // namespace
 
-void sized_step(Runner &r, KvCache &kv, int n_past, int T, bool skip_head)
+void size_step_at(
+	Runner &runner, KvCache &kv_cache, Sizing &sizing, int first_position, int token_count, bool skips_head)
 {
 	static const std::vector<int32_t> tokens(ubatch, 0);
 	static const float hidden = 0;  // a node before's input: never read
-	kv.n_past = n_past;
-	StepInput in;
-	in.tokens = tokens.data();
-	in.hidden = &hidden;
-	in.T = T;
-	in.skip_head = skip_head;
-	StepOutput out;
-	NoExchange ex;
-	r.step(kv, in, out, r.m.shard.P > 1 ? &ex : nullptr);
+	kv_cache.n_past = first_position;
+	StepInput input;
+	input.tokens = tokens.data();
+	input.hidden_state = &hidden;
+	input.token_count = token_count;
+	input.skips_head = skips_head;
+	runner.size_step(kv_cache, input, sizing);
 }
 
 namespace {
 
-// Steps from n_past of T tokens on r, sizing into z: with each count of the node's experts a token (none to the most a
-// token has on the node), without the head's input and, if heads, with it
-void sized_steps(Runner &r, KvCache &kv, Sizing &z, int n_past, int T, bool heads)
-{
-	r.sizing = &z;
-	const int mx_most = std::min(r.m.hp.n_used, (int)r.m.shard.n_exp);
-	for (int mx = 0; mx <= mx_most; mx++) {
-		z.mx = mx;
-		sized_step(r, kv, n_past, T, true);
-		if (heads)
-			sized_step(r, kv, n_past, T, false);
-	}
-	r.sizing = nullptr;
-}
-
-// A Runner sizing graphs on m, with a state of n_ctx positions
+// Sizes the graphs of steps on a model, of a KV cache of n_ctx positions
 struct GraphSizer {
+	const Model &m;
 	KvCache kv;
 	Runner r;
-	GraphSizer(Model &m, ggml_backend_t be, int n_ctx)
-		: r(m, be)
+	GraphSizer(Model &m_, ggml_backend_t be, int n_ctx)
+		: m(m_),
+		  r(m_, be)
 	{
-		kv.init(m, nullptr, n_ctx);
+		kv.init(m_, nullptr, n_ctx);
 	}
-	// the graphs of steps from n_past of T tokens (sized_steps), built to be kept or in the scratch
+	// The graphs of steps from n_past of T tokens, built to be kept or in the scratch: with each count of the
+	// node's experts a token (none to the most a token has on the node), without the head's input and, if heads,
+	// with it
 	std::vector<SizedGraph> steps(int n_past, int T, bool keep, bool heads, uint64_t *carry = nullptr)
 	{
 		Sizing z;
-		z.keep = keep;
-		sized_steps(r, kv, z, n_past, T, heads);
+		z.keeps_graphs = keep;
+		const int mx_most = std::min(m.hp.n_used, (int)m.shard.n_exp);
+		for (z.expert_count = 0; z.expert_count <= mx_most; z.expert_count++) {
+			size_step_at(r, kv, z, n_past, T, true);
+			if (heads)
+				size_step_at(r, kv, z, n_past, T, false);
+		}
 		if (carry)
-			*carry = std::max(*carry, z.carry);
+			*carry = std::max(*carry, z.carry_bytes);
 		return z.graphs;
 	}
 };
@@ -159,15 +145,15 @@ GraphTable split_table(
 				StepGraphs sg;
 				sg.layer.resize(L);
 				// each graph's bytes kept and the scratch's buffer for it, by place, experts and flags:
-				// the scratch's allocator places it either way (Runner::graph), so the larger of the
-				// two
+				// the scratch's allocator places it either way (Runner::take_graph), so the larger of
+				// the two
 				std::map<std::tuple<int, int, int>, std::pair<uint64_t, uint64_t>> got;
 				for (bool keep : { true, false })
 					for (const SizedGraph &x : on_all.steps(n_past, Ts[k], keep, true, &t.carry)) {
-						auto &[kept, scratch] = got[{ x.place, x.mx, x.flags }];
+						auto &[kept, scratch] = got[{ x.place, x.expert_count, x.flags }];
 						if (keep)
-							kept = x.meta + x.buffer;
-						scratch = std::max(scratch, x.buffer);
+							kept = x.metadata_bytes + x.buffer_bytes;
+						scratch = std::max(scratch, x.buffer_bytes);
 					}
 				for (const auto &[key, v] : got) {
 					const auto [place, mx, flags] = key;
@@ -196,8 +182,8 @@ GraphTable split_table(
 							on_one.steps(shapes[si][vi], Ts[k], keep, false))
 							if (x.place == opening(il)) {
 								if (keep)
-									kept = x.meta + x.buffer;
-								scratch = std::max(scratch, x.buffer);
+									kept = x.metadata_bytes + x.buffer_bytes;
+								scratch = std::max(scratch, x.buffer_bytes);
 							}
 					t.split[k][si][vi].layer[il].open_first.graph(kept, scratch);
 				}
@@ -250,16 +236,11 @@ uint64_t head_graph_bytes(const GgufModel &g, int64_t rows)
 	m.describe(g, ShardSpec{ -1, -1, 0, rows, 1, 0, {} });
 	ggml_backend_t be = ggml_backend_cpu_init();
 	Sizing z;
-	{
-		Runner r(m, be);
-		r.sizing = &z;
-		std::vector<float> logits;
-		r.head(nullptr, 1, logits);
-	}
+	Runner(m, be).size_head(1, z);
 	ggml_backend_free(be);
 	if (z.graphs.size() != 1)
 		throw std::runtime_error("graph sizes: the head's graph not sized");
-	return memo[key] = z.graphs[0].meta + z.graphs[0].buffer;
+	return memo[key] = z.graphs[0].metadata_bytes + z.graphs[0].buffer_bytes;
 }
 
 }  // namespace model

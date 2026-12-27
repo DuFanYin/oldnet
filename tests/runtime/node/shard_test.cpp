@@ -11,6 +11,7 @@
 
 #include "device/clock.h"
 #include "model/run/cpu_backend.h"
+#include "protocol/io/compute.h"
 #include "runtime/node/cpu_turns.h"
 #include "runtime/node/storage_thread.h"
 #include "runtime/run_plan.h"
@@ -58,8 +59,8 @@ TEST(shard_load_in_the_storage_is_given_up_for_a_newer_one)
 	CpuTurns turns;
 	std::mutex mutex;
 	std::vector<uint32_t> loaded;
-	ShardSlot slot(
-		plan, 0, cpu.be, turns, storage_thread, {}, { [](const std::string &) {}, [&](uint32_t epoch, bool ok) {
+	ShardSlot slot(plan, 0, cpu.backend, turns, storage_thread, {},
+		{ [](const std::string &) {}, [&](uint32_t epoch, bool ok) {
 		std::lock_guard<std::mutex> lock(mutex);
 		loaded.push_back(ok ? epoch : 0);
 	} });

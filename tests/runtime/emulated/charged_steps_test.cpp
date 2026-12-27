@@ -19,15 +19,15 @@
 
 namespace {
 
-// The other nodes of a shard's, there at once and giving nothing of their own; what the shard's step gives them, and,
-// with the device's time charged, that each comes no sooner than the ops it is made of take the device
+// The other nodes of the shard. They are there at once, and give nothing of their own. What the step gives them is
+// noted. If the device's time is charged, each must come no sooner than the ops that made it take the device.
 struct Others final : Communicator {
 	std::vector<std::string> given;  // what left, in order
 	std::vector<std::vector<float>> values;
 	std::vector<OpTrace> ops;  // charged so far (EmulatedComputeDevice::trace)
-	bool charged = false;
-	uint64_t since = 0;  // the step has waited for nothing since then
-	size_t before = 0;   // ... the ops charged by then
+	bool charged = false;      // by a small device
+	uint64_t since = 0;        // when the step last waited
+	size_t before = 0;         // the ops that were charged by then
 
 	void begin()
 	{
@@ -39,7 +39,7 @@ struct Others final : Communicator {
 		const uint64_t took = device_ns() - since;
 		uint64_t device = 0;
 		for (size_t i = before; i < ops.size(); i++)
-			device += ops[i].device;
+			device += ops[i].device_ns;
 		if (charged)
 			CHECK(device > 0 && took >= device,
 				std::format("{}: {:.3f} ms after its work began, {:.3f} ms of the device's", what,
@@ -47,42 +47,42 @@ struct Others final : Communicator {
 		given.push_back(what);
 		values.push_back(v);
 	}
-	bool sum(uint32_t, std::vector<float> &v, size_t) override
+	bool exchange_sum(uint32_t, std::vector<float> &v, size_t) override
 	{
 		leaves("a partial sum", v);
 		begin();
 		return true;
 	}
 	void hand_on(const std::vector<float> &v) override { leaves("what the stage hands on", v); }
-	void give(std::vector<float> &&v) override { leaves("the handoff's partial sum", v); }
-	bool handed_sum(std::vector<float> &) override
+	void give_handoff(std::vector<float> &&v) override { leaves("the handoff's partial sum", v); }
+	bool wait_for_handoff(std::vector<float> &) override
 	{
 		begin();
 		return true;
 	}
 };
 
-// Steps of one token on a state of their own. Each is followed by the head's rows on what the step gives the head. If
-// it gives nothing (the stage is not the last), they are on `hidden`.
+// Steps of one token on a KV cache of their own. Each is followed by the head's rows, on the step's own input for them
+// or, if the stage is not the last, on `hidden`.
 void run_steps(const Model &model, CpuBackend &cpu, Runner &runner, Others &others, const std::vector<float> &hidden,
 	int steps)
 {
 	const int32_t token = 7;
 	KvCache kv;
-	kv.init(model, cpu.be, 16);
+	kv.init(model, cpu.backend, 16);
 	for (int i = 0; i < steps; i++) {
 		StepInput in;
 		in.tokens = &token;
-		in.hidden = model.shard.has_embd ? nullptr : hidden.data();
-		in.T = 1;
-		in.again = true;
+		in.hidden_state = model.shard.has_embd ? nullptr : hidden.data();
+		in.token_count = 1;
+		in.next_has_same_size = true;
 		StepOutput out;
 		others.begin();
-		runner.step(kv, in, out, &others);
-		others.leaves("the step's end", out.head_input.empty() ? out.hidden : out.head_input);
+		runner.run_step(kv, in, out, &others);
+		others.leaves("the step's end", out.head_input.empty() ? out.hidden_state : out.head_input);
 		std::vector<float> logits;
 		others.begin();
-		runner.head(out.head_input.empty() ? hidden.data() : out.head_input.data(), 1, logits);
+		runner.compute_head(out.head_input.empty() ? hidden.data() : out.head_input.data(), 1, logits);
 		others.leaves("the head's rows", logits);
 	}
 }
@@ -91,14 +91,14 @@ void run_steps(const Model &model, CpuBackend &cpu, Runner &runner, Others &othe
 HostCosts measured_costs(Model &model, CpuBackend &cpu, const std::vector<float> &hidden)
 {
 	HostCosts costs;
-	costs.matmuls = measured(model.w, cpu.be, 1, model.hp.n_used);
+	costs.matmuls = measured(model.w, cpu.backend, 1, model.hp.n_used);
 	std::vector<OpSamples> samples(1);
 	OpSampler sampler(model.w);
 	sampler.sample_into(samples[0]);
-	Runner runner(model, cpu.be, &sampler);
+	Runner runner(model, cpu.backend, { .device = &sampler });
 	Others others;
 	run_steps(model, cpu, runner, others, hidden, 3);
-	costs.others = OpSamples::least(samples, 1, costs.matmuls.over);
+	costs.others = OpSamples::make_least_costs(samples, 1, costs.matmuls.single_op_ns);
 	return costs;
 }
 
@@ -111,7 +111,7 @@ struct ChargedRunner {
 	ChargedRunner(Model &model, CpuBackend &cpu, const DeviceSpec &spec, const std::vector<float> &hidden)
 		: costs(measured_costs(model, cpu, hidden)),
 		  small(model.w, spec, costs),
-		  runner(model, cpu.be, &small.device)
+		  runner(model, cpu.backend, { .device = &small.device })
 	{
 		small.device.check_costs(1, model.hp.n_used);
 	}
@@ -119,11 +119,9 @@ struct ChargedRunner {
 
 }  // namespace
 
-// Nothing leaves a node before its device has made it (Communicator): a step's partial sums, what its stage hands on
-// and its partial sum of the handoff, given while the step goes on, its end's hidden state or head's input, the head's
-// rows, and the work outside a step. Of a stage's first, a middle and the last layer; and the same numbers whether the
-// device's time is charged or not
-TEST(leaves_when_made)
+// A step's partial sums, what its stage hands on, its end, the head's rows, and the work outside a step: of a stage's
+// first layer, a middle one and the last. The values are the same as without the device.
+TEST(runner_gives_nothing_before_the_device_made_it)
 {
 	const TinyModel tiny;
 	CpuBackend cpu(1);
@@ -134,37 +132,37 @@ TEST(leaves_when_made)
 			"the head's rows" },
 		{ "a partial sum", "a partial sum", "the step's end", "the head's rows" } };
 	for (int layer = 0; layer < 3; layer++) {
-		Model m;
-		CHECK(m.load(tiny.path, ShardSpec{ layer, layer, 0, TinyModel::vocab, 2, 0, {} }, true));
-		const std::vector<float> hidden((size_t)handed_floats(m.shard.shard_hparams, m.shard.P), 0.01f);
+		Model model;
+		CHECK(model.load(tiny.path, ShardSpec{ layer, layer, 0, TinyModel::vocab, 2, 0, {} }, true));
+		const std::vector<float> hidden((size_t)handed_floats(model.shard.shard_hparams, model.shard.P), 0.01f);
 		Others plain, timed;
-		Runner host(m, cpu.be);
-		run_steps(m, cpu, host, plain, hidden, 3);
+		Runner host(model, cpu.backend);
+		run_steps(model, cpu, host, plain, hidden, 3);
 
 		DeviceSpec device = duo();
-		device.ops = 300;  // far slower than the host, whose own overheads an op of so small a model's are not
-		ChargedRunner charged(m, cpu, device, hidden);
-		Runner &r = charged.runner;
+		device.ops = 300;  // so slow that the host's overhead an op of so small a model is nothing beside it
+		ChargedRunner charged(model, cpu, device, hidden);
+		Runner &runner = charged.runner;
 		charged.small.device.trace = &timed.ops;
 		timed.charged = true;
-		run_steps(m, cpu, r, timed, hidden, 3);
+		run_steps(model, cpu, runner, timed, hidden, 3);
 		CHECK(timed.values == plain.values && timed.given == plain.given);
 		CHECK(std::vector<std::string>(timed.given.begin(),
 			      timed.given.begin() + (long)want[(size_t)layer].size()) == want[(size_t)layer]);
 		CHECK(timed.given.size() == 3 * want[(size_t)layer].size());
 
-		const uint64_t t0 = device_ns();
-		r.outside([] {
+		const uint64_t began_at = device_ns();
+		runner.work_outside_step([] {
 			retire(1000000);
 			return (uint64_t)0;
 		});
-		CHECK(device_ns() - t0 >= (uint64_t)(device.sw * charged.costs.others.sw * 1e6));
+		CHECK(device_ns() - began_at >= (uint64_t)(device.sw * charged.costs.others.outside_ns * 1e6));
 	}
 }
 
 namespace {
 
-// Another state's step wants the CPU between any two ops. It does some work of its own each time it has the CPU.
+// Another request's step wants the CPU between any two ops, and does some work each time it has it.
 struct AlwaysWanted final : CpuTurn {
 	static constexpr uint64_t instructions = 20000;
 	const std::vector<OpTrace> &ops;  // the first step's, as they are charged
@@ -176,13 +174,13 @@ struct AlwaysWanted final : CpuTurn {
 		: ops(ops_)
 	{
 	}
-	bool wanted() override { return true; }
-	void give() override
+	bool is_wanted() override { return true; }
+	void let_go() override
 	{
 		const uint64_t taken = device_ns();
 		uint64_t device = 0;
 		for (const OpTrace &op : ops)
-			device += op.device;
+			device += op.device_ns;
 		early += taken - began - used_ns < device;
 		times++;
 		retire(instructions);
@@ -208,7 +206,7 @@ TEST(runner_charges_a_step_the_same_if_it_lets_the_cpu_go_mid_graph)
 	std::vector<OpTrace> ops;
 	charged.small.device.trace = &ops;
 	KvCache kv;
-	kv.init(model, cpu.be, 16);
+	kv.init(model, cpu.backend, 16);
 	AlwaysWanted other(ops);
 	struct Charged {
 		std::vector<OpTrace> ops;
@@ -218,15 +216,15 @@ TEST(runner_charges_a_step_the_same_if_it_lets_the_cpu_go_mid_graph)
 		const int32_t token = 7;
 		StepInput in;
 		in.tokens = &token;
-		in.hidden = hidden.data();
-		in.T = 1;
-		in.again = true;
-		in.turn = turn;
+		in.hidden_state = hidden.data();
+		in.token_count = 1;
+		in.next_has_same_size = true;
+		in.cpu_turn = turn;
 		StepOutput out;
 		Others others;
 		ops.clear();
 		other.began = device_ns();
-		runner.step(kv, in, out, &others);
+		runner.run_step(kv, in, out, &others);
 		CHECK(out.times.gave == (uint64_t)other.times);
 		const PadCounts &counts = charged.small.device.counts();
 		return Charged{ ops, counts.pad_ns - counts.pad_ops_ns };
@@ -238,13 +236,14 @@ TEST(runner_charges_a_step_the_same_if_it_lets_the_cpu_go_mid_graph)
 	uint64_t ops_ns = 0;
 	for (size_t i = 0; i < alone.ops.size(); i++) {
 		const OpTrace &a = alone.ops[i], &b = shared.ops[i];
-		CHECK(a.op == b.op && a.product == b.product && a.bytes == b.bytes && a.cold == b.cold);
-		CHECK(!a.product || a.device == b.device);
-		ops_ns += b.device;
+		CHECK(a.op == b.op && a.is_product == b.is_product && a.bytes == b.bytes &&
+			a.cold_bytes == b.cold_bytes);
+		CHECK(!a.is_product || a.device_ns == b.device_ns);
+		ops_ns += b.device_ns;
 	}
 	// Charged again, the ops or the other step's work would add at least this much to the work between graphs.
-	const double other_ns =
-		(double)((uint64_t)other.times * AlwaysWanted::instructions) * charged.costs.others.sw * spec.sw;
+	const double other_ns = (double)((uint64_t)other.times * AlwaysWanted::instructions) *
+		charged.costs.others.outside_ns * spec.sw;
 	const double charged_again = std::min((double)ops_ns, other_ns);
 	CHECK((double)shared.work_between_graphs < (double)alone.work_between_graphs + charged_again / 2,
 		std::format(
@@ -267,26 +266,26 @@ TEST(runner_reads_the_next_steps_rows_ahead)
 	};
 	const auto run = [&](Runner &runner, bool reads_ahead) {
 		KvCache kv;
-		kv.init(model, cpu.be, 16);
+		kv.init(model, cpu.backend, 16);
 		Others others;
 		Ran ran;
 		for (size_t i = 0; i < tokens.size(); i++) {
 			StepInput in;
 			in.tokens = &tokens[i];
-			in.T = 1;
-			in.again = true;
+			in.token_count = 1;
+			in.next_has_same_size = true;
 			if (reads_ahead && i + 1 < tokens.size()) {
-				in.next = &tokens[i + 1];
-				in.next_T = 1;
+				in.next_tokens = &tokens[i + 1];
+				in.next_token_count = 1;
 			}
 			StepOutput out;
-			runner.step(kv, in, out, &others);
+			runner.run_step(kv, in, out, &others);
 			ran.times.push_back(out.times);
 		}
 		ran.given = others.values;
 		return ran;
 	};
-	Runner host(model, cpu.be);
+	Runner host(model, cpu.backend);
 	const Ran plain = run(host, false);
 	DeviceSpec emulated = duo(), storage_alone;
 	emulated.storage = storage_alone.storage = StorageSpec{ .ms = 100 };  // far longer than a step computes
@@ -306,6 +305,6 @@ TEST(runner_reads_the_next_steps_rows_ahead)
 	ChargedRunner charged(model, cpu, emulated, hidden);
 	check(charged.runner);
 	SmallDevice small(model.w, storage_alone, {});
-	Runner uncharged(model, cpu.be, &small.device);
+	Runner uncharged(model, cpu.backend, { .device = &small.device });
 	check(uncharged);
 }

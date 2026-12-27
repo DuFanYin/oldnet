@@ -1,13 +1,8 @@
-// A node's compute side (the protocol's ComputeSide) on the model: its shard (shard.h), the requests' KV caches and
-// their steps. Each request has a thread of its own that does what the protocol asks in order; the node's CPU (its
-// Runner) is held by one at a time (CpuTurns). A step gives the CPU up at each all-reduce while it waits for the
-// stage's partial sums (give_allreduce_input), and between two ops when one to go first waits for it, so requests never
-// wait on each other in a circle. At the last stage a step gives the head's input to the protocol (on_stage_output) and
-// computes the shard's rows of the head. A KV cache let go of and a load leave what was asked before them: a step under
-// way stops at its next all-reduce.
+// A node's compute side (the protocol's ComputeSide) on the model.
 #pragma once
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <format>
 #include <map>
@@ -26,7 +21,7 @@
 #include "protocol/node/node.h"
 #include "runtime/event_gate.h"
 #include "runtime/log.h"
-#include "runtime/node/allreduce_handoff.h"
+#include "runtime/node/allreduce_wait.h"
 #include "runtime/node/cpu_turns.h"
 #include "runtime/node/disk_storage.h"
 #include "runtime/node/shard.h"
@@ -35,32 +30,87 @@
 
 namespace runtime {
 
-struct RealCompute : protocol::ComputeSide {
-	// storage_thread: the node's, where a shard's load waits its turn. make_device: makes what a loaded shard's
-	// steps are computed on; none, the host itself
-	RealCompute(const RunPlan &p, int id, EventGate &gate, DiskStorage &disk, StorageThread &storage_thread,
+// Each request has a thread of its own, which does what the protocol asks of the request, in order. One of them at a
+// time holds the node's CPU, and with it the shard (ShardSlot::Held). A step lets the CPU go while it waits at an
+// all-reduce, and between two ops when a step that goes first waits for it, so requests never wait for each other in a
+// circle. The head's rows that other nodes' steps ask for are computed on one more thread.
+//
+// Dropping a request's KV cache, and loading a shard, leave what was asked before: a step under way stops at its next
+// all-reduce.
+class RealCompute final : public protocol::ComputeSide {
+public:
+	// storage_thread: the node's, where a load waits its turn. make_device: makes what a loaded shard's steps are
+	// computed on. None: the host.
+	RealCompute(const RunPlan &plan, int id, EventGate &gate, DiskStorage &disk, StorageThread &storage_thread,
 		model::MakeComputeDevice make_device = {});
-	// Its answers go to node, each an event at the gate, from now on: given once the node is made, before
-	// it starts (its first ask, a load, comes as it starts)
-	void start(protocol::Node &node);
+	// Every request's thread ends, its KV cache dropped. What they still answer is not run.
 	~RealCompute() override;
+
+	// Its answers go to this node from now on, each an event at the gate. Called before the node starts.
+	void start(protocol::Node &node);
 
 	void compute_step(protocol::StepJob &&job) override;
 	void compute_head(const protocol::RunId &run, int32_t step, std::vector<char> &&input) override;
 	void give_allreduce_input(uint32_t run_number, uint32_t kv_cache_version, int32_t step, uint32_t allreduce,
-		protocol::AllreduceInput &&in) override;
+		protocol::AllreduceInput &&input) override;
 	void drop_kv_cache(uint32_t run_number) override;
 	void end_run(uint32_t run_number) override;
-	void load_shard(int shard, uint32_t load_epoch_) override;
+	void load_shard(int shard, uint32_t load_epoch) override;
 
-	// where a step's time goes, the steps done to their end: decode steps (one token) and prompt
-	// steps (more), computing (the weights read and the rest of the CPU), waiting at the all-reduces for
-	// the stage's partial sums (its own sent too), and, the sum in, waiting for the CPU while another
-	// request's step holds it; the time between steps is the rest. Then the step's own counts as the Runner
-	// gives them (model/run/runner.h, STEP_TIMES_COUNTED: late_ns and storage_wait_ns of compute_ns, gave's waits
-	// in cpu_ns).
+	const ShardSlot &shard_slot() const { return slot_; }
+	size_t runs_held() const { return requests_.size(); }  // the runs that it keeps a KV cache for
+	size_t graphs_kept_bytes() const;                      // as the last step or drop left them
+	// The counts line (runtime/log.h): the decode steps' times (decode_), the prompt's (prompt_), and the graphs
+	// that the shard's Runner keeps, since the shard was loaded (graphs_, model/run/graph_cache.h).
+	std::string counts_line() const;
+
+private:
+	// What a request's thread does: a step, or, with none, it drops the KV cache and ends.
+	struct ComputeOp {
+		uint64_t number = 0;
+		std::optional<protocol::StepJob> job;
+	};
+	struct RequestThread {
+		protocol::RunId run;
+		std::mutex mutex;
+		std::condition_variable changed;
+		std::deque<ComputeOp> ops;
+		uint64_t cut = 0;  // the ops before this one are left
+		AllreduceWait allreduce_wait{ mutex, changed, cut };
+		std::atomic<bool> is_finished{ false };
+		std::thread thread;
+		// the thread's own
+		std::unique_ptr<model::KvCache> kv_cache;
+		ggml_backend_t backend = nullptr;  // its steps', if they may let the CPU go mid-graph (CpuTurn)
+	};
+	// A step under way, on its request's thread, with the CPU held.
+	struct Step {
+		RequestThread &request;
+		const uint64_t op_number;
+		const protocol::StepJob &job;
+		ShardSlot::Held &shard;
+		const protocol::Ticket ticket;  // what its answers carry
+		uint64_t began_at = 0;
+		uint64_t head_wait_ns = 0;  // at the head's all-reduce, which comes after what the Runner does
+		uint64_t cpu_wait_ns = 0;   // for the CPU: part of the waits
+	};
+	class StepExchange;   // a step's all-reduces and what it hands on (compute.cpp)
+	class MidGraphYield;  // it lets the CPU go between two ops (compute.cpp)
+	class CoreEvents;     // says what the node's core is at (compute.cpp)
+	struct HeadJob {      // the head's rows for a step of another node
+		protocol::RunId run;
+		int32_t step = 0;
+		uint32_t load_epoch = 0;  // it was asked for in
+		std::vector<char> input;
+	};
+
+	// Where a step's time goes, by the steps done to their end. The time between steps is the rest.
+	// - compute_ns: computing, on a small device its waits for its memory and its storage too.
+	// - allreduce_ns: waiting for the others at all-reduces.
+	// - cpu_ns: waiting for the CPU while another request's step holds it.
+	// Then the counts that the Runner gives (model/run/runner.h, STEP_TIMES_COUNTED).
 #define STEP_COUNTS(X) X(steps) X(tokens) X(compute_ns) X(allreduce_ns) X(cpu_ns) STEP_TIMES_COUNTED(X)
-	struct StepCounts {  // each named once, in STEP_COUNTS; each() gives every one with its name
+	struct StepCounts {
 #define X(n) std::atomic<uint64_t> n{ 0 };
 		STEP_COUNTS(X)
 #undef X
@@ -70,146 +120,67 @@ struct RealCompute : protocol::ComputeSide {
 			STEP_COUNTS(X)
 #undef X
 		}
-	} times[2];
-	// their counts line (runtime/log.h): the decode steps' (decode_), the prompt's (prompt_), and the graphs the
-	// shard's Runner keeps, since the shard was loaded (graphs_, model/run/graph_cache.h)
-	std::string counts_line() const;
-	size_t graphs_kept_bytes() const  // the graphs the Runner keeps, as the last step or forget left them
-	{
-		std::lock_guard<std::mutex> l(graphs_mu);
-		return graphs.bytes;
-	}
-	size_t runs_held() const { return requests.size(); }  // the requests' runs it keeps a KV cache for
-	// for the storage: the rows of stage g's tables a node that holds them gives (ShardSlot::read_rows)
-	bool read_rows(int stage, int token_count, const std::vector<int32_t> &tokens, std::vector<char> &out,
-		uint64_t &rows) const
-	{
-		return slot.read_rows(stage, token_count, tokens, out, rows);
-	}
-
-private:
-	mutable std::mutex graphs_mu;
-	model::GraphStats graphs;  // the Runner's, as the last step or forget left them
-	void note_graphs(const ShardSlot::Held &h);
-	struct ComputeOp {
-		enum class Kind { step, forget } kind = Kind::step;
-		ComputeOp() = default;
-		explicit ComputeOp(Kind k)
-			: kind(k)
-		{
-		}
-		uint64_t no = 0;
-		protocol::StepJob job;
-	};
-	// a request's run's thread and what it shares with the loop's
-	struct RequestThread {
-		protocol::RunId id;
-		std::mutex mu;
-		std::condition_variable cv;
-		std::deque<ComputeOp> ops;
-		uint64_t cut = 0;                         // what was asked before this is left
-		AllreduceHandoff handoff{ mu, cv, cut };  // a step's wait at an all-reduce
-		std::atomic<bool> finished{ false };
-		std::thread th;
-		std::unique_ptr<model::KvCache> kv_cache;  // its thread's
-		uint64_t claim = 0;                        // on the CPU (CpuTurns) for what its thread does now
-		std::unique_ptr<model::CpuBackend> be;     // its steps', with threads 1 (CpuTurn); its thread's
 	};
 
-	const RunPlan &plan;
-	const int id;
-	EventGate &gate;
-	protocol::Node *node = nullptr;  // start's
-	DiskStorage &disk;
-	// the loop's thread
-	std::map<uint32_t, std::shared_ptr<RequestThread>> requests;  // by run
-	std::vector<std::shared_ptr<RequestThread>> dying;
-	uint64_t op_no = 0;
-	model::CpuBackend backend;
-	CpuTurns cpu;
-	ShardSlot slot;  // its model with the CPU (ShardSlot::with_cpu)
-
+	// ---- the loop's thread
 	std::shared_ptr<RequestThread> request_of(const protocol::RunId &run);
-	void push(RequestThread &c, ComputeOp &&op, bool cut);
-	void reap();
-	void run(std::shared_ptr<RequestThread> c);
-	void step(RequestThread &c, ComputeOp &op, ShardSlot::Held &h);
-	// where one step's time went (times counts it)
-	struct StepTimeBreakdown {
-		uint64_t start = 0;       // computing begun
-		uint64_t waited = 0;      // at the all-reduces, the CPU taken again after them included
-		uint64_t cpu_waited = 0;  // ... of it, for the CPU
-		model::StepTimes step;    // the Runner's (its STEP_TIMES_COUNTED counted as they are)
-	};
-	bool take_input(const RequestThread &c, const protocol::StepJob &job, const ShardSlot::Held &h,
-		uint32_t load_epoch_, model::StepInput &in);
-	bool compute_step(RequestThread &c, uint64_t number, const protocol::StepJob &job, ShardSlot::Held &h,
-		uint32_t load_epoch_, model::StepInput &in, protocol::StepResult &d, StepTimeBreakdown &spent);
-	void hand_back(const RequestThread &c, const protocol::StepJob &job, uint32_t load_epoch_,
-		protocol::StepResult &&d, const StepTimeBreakdown &spent);
-	// What its core is at, said by who holds the CPU as that changes (core, step: the step it computes for, its own
-	// node's or the head's rows of another's; -1: none): the node's own events say which step it is at, and not
-	// whether it computes or waits for others. Not said: a slice added while its step waits, some tens of us
-	void say_core(int32_t step) { log_own(device::Line("core").put("step", step).str()); }
-	struct AtCore {  // at that step from here to its end, but where it says otherwise
-		RealCompute &rc;
-		AtCore(RealCompute &rc_, int32_t step)
-			: rc(rc_)
-		{
-			rc.say_core(step);
-		}
-		~AtCore() { rc.say_core(-1); }
-	};
-	bool wait_sum(RequestThread &c, uint64_t number, ShardSlot::Held &h, uint32_t load_epoch_,
-		const protocol::StepJob &job, uint32_t allreduce, std::vector<char> &&partial_, size_t added,
-		std::vector<char> &sum, uint64_t &cpu_ns);
-	std::vector<char> add(const RequestThread &c, const ShardSlot::Held &h, uint32_t load_epoch_,
-		const protocol::StepJob &job, uint32_t allreduce, size_t added,
+	void push(RequestThread &request, std::optional<protocol::StepJob> &&job);
+	void end_requests();  // each drops its KV cache and ends
+	void join_finished();
+
+	// ---- a request's thread
+	void run(RequestThread &request);
+	static ComputeOp take_op(RequestThread &request);
+	void do_step(Step &&step);
+	std::optional<model::StepInput> take_input(const Step &step);
+	std::optional<int32_t> choose_token(Step &step, const std::vector<float> &head_input);
+	std::optional<std::vector<char>> wait_for_sum(
+		Step &step, uint32_t allreduce, std::vector<char> &&partial_sum, size_t added_bytes);
+	std::vector<char> add_partial_sums(const Step &step, uint32_t allreduce, size_t added_bytes,
 		const std::vector<std::vector<char>> &partial_sums);
-	template <class... A>
-	void logf(std::format_string<A...> fmt, A &&...a)  // whole, however long (a shard's costs)
-	{
-		log_own(std::format(fmt, std::forward<A>(a)...));
-	}
-	// A check failed: what it was given for a step is not what the step takes. An event (wrong: text)
-	template <class... A> void wrong(std::format_string<A...> fmt, A &&...a)
-	{
-		log_own(device::Line("wrong").put("text", std::format(fmt, std::forward<A>(a)...)).str());
-	}
-	// what the compute side tells the protocol: an event at the gate, on the loop's thread
-	template <class F> void later(F f)
-	{
-		gate.post([this, f = std::move(f)]() mutable { f(*node); });
-	}
-	// the step could not be done or the KV cache not taken: the protocol is told the KV cache is gone, and an event
-	// says so (kv_cache_lost: run, the number of the node's run)
-	void kv_cache_lost(uint32_t load_epoch_, uint32_t run_number, uint32_t kv_cache_version)
-	{
-		log_own(device::Line("kv_cache_lost").put("run", run_number).str());
-		later([load_epoch_, run_number, kv_cache_version](protocol::Node &k) {
-			k.input(device::device_ns(),
-				protocol::ComputeAnswer::kv_cache_lost({ load_epoch_, run_number, kv_cache_version }));
-		});
-	}
-	// this shard's rows of the head on its input (n_embd floats), the CPU held: their best token and its logit, 8
-	// bytes (the head's partial sum); empty if the input is not of the model's size (logged)
-	std::vector<char> head_best(const ShardSlot::Held &h, const float *input, size_t floats,
+	void lose_kv_cache(const Step &step);
+	void count_step(const Step &step, const model::StepTimes &times);
+
+	// ---- the head's thread
+	void compute_heads();
+
+	// ---- whoever holds the CPU
+	std::vector<char> best_of_head(const ShardSlot::Held &shard, const float *input, size_t floats,
 		const protocol::RequestId &request, int32_t step);
-	// the head's rows asked of a node of a stage before the last (compute_head), in the load epoch they were asked
-	// in
-	struct HeadJob {
-		protocol::RunId run;
-		int32_t step = 0;
-		uint32_t load_epoch = 0;
-		std::vector<char> input;
-	};
-	uint32_t asked_epoch = 0;  // the loop's: the load epoch of the last load asked
-	std::mutex head_mu;
-	std::condition_variable head_cv;
-	std::deque<HeadJob> head_jobs;
-	bool head_stop = false;
-	std::thread head_th;
-	void heads();  // the head's thread
+	void record_graphs(const ShardSlot::Held &shard);
+
+	void answer(protocol::ComputeAnswer &&answer);  // to the protocol: an event at the gate, on the loop's thread
+	// An event: what the compute side was given for a step is not what the step takes.
+	template <class... A> void log_wrong(std::format_string<A...> format, A &&...args)
+	{
+		log_own(device::Line("wrong").put("text", std::format(format, std::forward<A>(args)...)).str());
+	}
+
+	const RunPlan &plan_;
+	const int id_;
+	EventGate &gate_;
+	DiskStorage &disk_;
+	protocol::Node *node_ = nullptr;
+
+	// the loop's
+	std::map<uint32_t, std::shared_ptr<RequestThread>> requests_;  // by run
+	std::vector<std::shared_ptr<RequestThread>> ending_;           // their threads not joined yet
+	uint64_t op_count_ = 0;
+	uint32_t asked_load_epoch_ = 0;  // of the last load asked for
+
+	model::CpuBackend backend_;
+	CpuTurns cpu_;
+	ShardSlot slot_;
+
+	std::mutex head_mutex_;  // head_jobs_, is_stopping_
+	std::condition_variable head_changed_;
+	std::deque<HeadJob> head_jobs_;
+	bool is_stopping_ = false;
+	std::thread head_thread_;
+
+	StepCounts decode_counts_, prompt_counts_;
+	mutable std::mutex graphs_mutex_;
+	model::GraphStats graphs_;
 };
 
 }  // namespace runtime

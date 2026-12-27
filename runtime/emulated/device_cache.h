@@ -1,5 +1,5 @@
-// The device's memory as an op sees it: what its cache holds (DeviceCache), and how long an op takes on the device
-// (roofline). Numbers only: compute_device.h charges the ops by it.
+// A small device's memory as its ops see it: what is in its cache, and how long an op takes. compute_device.h charges
+// by it.
 #pragma once
 #include <algorithm>
 #include <cstddef>
@@ -9,86 +9,90 @@
 
 namespace runtime {
 
-// The device's cache: the address ranges the ops touched, least recently used out first, holding at most cap
-// bytes. A range larger than the cache streams through it and leaves nothing (nor anything else) in it.
+// The address ranges that the ops touched, at most max_bytes of them, the least recently used out first. A range larger
+// than the cache streams through it and leaves nothing in it.
 struct DeviceCache {
-	size_t cap = 0;
-	// of [lo, hi), the bytes not in the cache; then [lo, hi) is in it, the most recently used
-	uint64_t touch(uintptr_t lo, uintptr_t hi);
-	void fill(uint64_t bytes);  // bytes of something else go through it (work outside graphs)
+	size_t max_bytes = 0;
+	// Puts the range in the cache, as the most recently used. Returns how many of its bytes were not there.
+	uint64_t touch(uintptr_t begin, uintptr_t end);
+	void fill(uint64_t bytes);  // so many bytes of something else go through the cache
 	void clear();
 
 private:
 	struct Range {
-		uintptr_t lo, hi;
+		uintptr_t begin, end;
 	};
-	std::list<Range> lru;                                // the most recent first
-	std::map<uintptr_t, std::list<Range>::iterator> at;  // by lo; the ranges do not overlap
-	size_t size = 0;
-	void evict(size_t keep);  // least recent out until at most keep bytes are held
+	std::list<Range> by_use_;                                     // the most recent first
+	std::map<uintptr_t, std::list<Range>::iterator> by_address_;  // by where a range begins; they do not overlap
+	size_t held_bytes_ = 0;
+	void evict(size_t max_kept_bytes);
 };
 
-// One rule for every op and all work outside a graph: on the device it takes as long as its slowest resource, its
-// compute or reading its cold bytes from memory at gbs (GB/s, bytes a ns; 0: memory not modelled), and over besides
-// (running an op alone, on the host)
-inline uint64_t roofline(uint64_t compute, uint64_t over, uint64_t cold, double gbs)
+// An op takes the device as long as its slowest resource: its compute, or its cold bytes at the memory's bandwidth, gbs
+// bytes a ns (0: the memory is not modelled). What running an op alone costs the host comes on top. So it is for work
+// outside a graph too.
+struct Roofline {
+	uint64_t total_ns = 0;
+	uint64_t memory_ns = 0;  // of the cold bytes alone
+};
+inline Roofline roofline(uint64_t compute_ns, uint64_t single_op_ns, uint64_t cold_bytes, double gbs)
 {
-	const uint64_t mem = gbs > 0 ? (uint64_t)(cold / gbs) : 0;
-	return over + std::max(compute, mem);
+	const uint64_t memory_ns = gbs > 0 ? (uint64_t)((double)cold_bytes / gbs) : 0;
+	return { .total_ns = single_op_ns + std::max(compute_ns, memory_ns), .memory_ns = memory_ns };
 }
 
-inline uint64_t DeviceCache::touch(uintptr_t lo, uintptr_t hi)
+inline uint64_t DeviceCache::touch(uintptr_t begin, uintptr_t end)
 {
-	if (hi <= lo)
+	if (end <= begin)
 		return 0;
-	// the ranges held that overlap [lo, hi): what of it is in the cache; they and it become one range
+	// The ranges that overlap this one become one with it.
 	uint64_t held = 0;
-	uintptr_t a = lo, b = hi;
-	auto it = at.upper_bound(lo);
-	if (it != at.begin())
+	uintptr_t joined_begin = begin, joined_end = end;
+	auto it = by_address_.upper_bound(begin);
+	if (it != by_address_.begin())
 		--it;
-	while (it != at.end() && it->first < hi) {
-		const Range r = *it->second;
-		if (r.hi <= lo) {
+	while (it != by_address_.end() && it->first < end) {
+		const Range range = *it->second;
+		if (range.end <= begin) {
 			++it;
 			continue;
 		}
-		held += std::min(r.hi, hi) - std::max(r.lo, lo);
-		a = std::min(a, r.lo);
-		b = std::max(b, r.hi);
-		size -= r.hi - r.lo;
-		lru.erase(it->second);
-		it = at.erase(it);
+		held += std::min(range.end, end) - std::max(range.begin, begin);
+		joined_begin = std::min(joined_begin, range.begin);
+		joined_end = std::max(joined_end, range.end);
+		held_bytes_ -= range.end - range.begin;
+		by_use_.erase(it->second);
+		it = by_address_.erase(it);
 	}
-	const uint64_t cold = (hi - lo) - held;
-	if (b - a > cap) {  // it streams through the cache
+	const uint64_t cold = (end - begin) - held;
+	if (joined_end - joined_begin > max_bytes) {  // it streams through the cache
 		clear();
 		return cold;
 	}
-	lru.push_front({ a, b });
-	at[a] = lru.begin();
-	size += b - a;
-	evict(cap);
+	by_use_.push_front({ joined_begin, joined_end });
+	by_address_[joined_begin] = by_use_.begin();
+	held_bytes_ += joined_end - joined_begin;
+	evict(max_bytes);
 	return cold;
 }
 
-inline void DeviceCache::fill(uint64_t bytes) { evict(bytes >= cap ? 0 : cap - bytes); }
+inline void DeviceCache::fill(uint64_t bytes) { evict(bytes >= max_bytes ? 0 : max_bytes - bytes); }
 
-inline void DeviceCache::evict(size_t keep)
+inline void DeviceCache::evict(size_t max_kept_bytes)
 {
-	while (size > keep) {
-		const Range r = lru.back();
-		at.erase(r.lo);
-		size -= r.hi - r.lo;
-		lru.pop_back();
+	while (held_bytes_ > max_kept_bytes) {
+		const Range range = by_use_.back();
+		by_address_.erase(range.begin);
+		held_bytes_ -= range.end - range.begin;
+		by_use_.pop_back();
 	}
 }
 
 inline void DeviceCache::clear()
 {
-	lru.clear();
-	at.clear();
-	size = 0;
+	by_use_.clear();
+	by_address_.clear();
+	held_bytes_ = 0;
 }
 
 }  // namespace runtime

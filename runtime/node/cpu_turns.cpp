@@ -1,36 +1,55 @@
 #include "runtime/node/cpu_turns.h"
 
-using namespace protocol;
+#include "device/clock.h"
 
 namespace runtime {
 
+void CpuTurns::update_first_waiting()
+{
+	first_waiting_.store(waiting_.empty() ? UINT64_MAX : waiting_.begin()->first, std::memory_order_relaxed);
+}
+
 void CpuTurns::lock(uint64_t claim)
 {
-	std::unique_lock<std::mutex> g(mu);
-	const std::pair<uint64_t, uint64_t> me{ claim, next++ };
-	waiting.insert(me);
-	note_first();
-	cv.wait(g, [&] { return !held && *waiting.begin() == me; });
-	waiting.erase(waiting.begin());
-	held = true;
-	holder.store(claim, std::memory_order_relaxed);
-	note_first();
+	std::unique_lock<std::mutex> lock(mutex_);
+	const std::pair<uint64_t, uint64_t> mine{ claim, asked_count_++ };
+	waiting_.insert(mine);
+	update_first_waiting();
+	changed_.wait(lock, [&] { return !is_held_ && *waiting_.begin() == mine; });
+	waiting_.erase(waiting_.begin());
+	is_held_ = true;
+	holder_.store(claim, std::memory_order_relaxed);
+	update_first_waiting();
 }
 
 void CpuTurns::unlock()
 {
 	{
-		std::lock_guard<std::mutex> g(mu);
-		held = false;
+		const std::lock_guard<std::mutex> lock(mutex_);
+		is_held_ = false;
 	}
-	cv.notify_all();
+	changed_.notify_all();
 }
 
 void CpuTurns::yield()
 {
-	const uint64_t claim = holder.load(std::memory_order_relaxed);
+	const uint64_t claim = holder_.load(std::memory_order_relaxed);
 	unlock();
 	lock(claim);
+}
+
+void CpuHold::let_go()
+{
+	is_held_ = false;
+	turns_.unlock();
+}
+
+uint64_t CpuHold::take()
+{
+	const uint64_t since = device::device_ns();
+	turns_.lock(claim_);
+	is_held_ = true;
+	return device::device_ns() - since;
 }
 
 }  // namespace runtime

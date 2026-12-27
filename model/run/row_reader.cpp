@@ -2,80 +2,91 @@
 
 namespace model {
 
-FileRows &RowReader::file_rows()
+template <class F> static void for_each_table(const TableInfo tables[tab_n], F &&visit)
 {
-	if (!files)
-		files = std::make_unique<FileRows>(paths, tables);
-	return *files;
+	for (int id = 0; id < tab_n; id++)
+		if (tables[id].there)
+			visit(id, tables[id]);
 }
 
-uint64_t RowReader::rows_of(const StepRows &ids) const
+uint64_t count_rows(const TableInfo tables[tab_n], const StepRows &rows)
 {
-	uint64_t n = 0;
-	for (int t = 0; t < tab_n; t++)
-		n += tables[t].there ? ids.ids[t].size() : 0;
-	return n;
+	uint64_t count = 0;
+	for_each_table(tables, [&](int id, const TableInfo &) { count += rows.ids[id].size(); });
+	return count;
 }
 
-bool RowReader::step(uint64_t kv_cache, const StepRows &ids, ComputeDevice &device, const std::vector<char> *given_rows,
-	std::vector<float> rows[tab_n], RowReads &reads)
+FileRows &RowReader::files()
 {
-	const char *at = nullptr;
-	if (given) {
+	if (!files_)
+		files_ = std::make_unique<FileRows>(paths_, tables_);
+	return *files_;
+}
+
+// Whether the rows read ahead are those of this step. Either way what was read for this KV cache is used up.
+bool RowReader::take_read_ahead(uint64_t kv_cache, const StepRows &ids)
+{
+	if (!read_ahead_.is_there || read_ahead_.kv_cache != kv_cache)
+		return false;
+	read_ahead_.is_there = false;
+	bool same = true;
+	for_each_table(
+		tables_, [&](int id, const TableInfo &) { same = same && read_ahead_.ids.ids[id] == ids.ids[id]; });
+	return same;
+}
+
+std::optional<RowReads> RowReader::rows_for_step(uint64_t kv_cache, const StepRows &ids, ComputeDevice &device,
+	const std::vector<char> *given, std::vector<float> floats[tab_n])
+{
+	RowReads reads;
+	const char *stored = nullptr;
+	if (are_rows_given_) {
 		size_t bytes = 0;
-		for (int t = 0; t < tab_n; t++)
-			bytes += tables[t].there ? ids.ids[t].size() * tables[t].row_bytes : 0;
-		if (!given_rows || given_rows->size() != bytes)
-			return false;
-		at = given_rows->data();
+		for_each_table(tables_,
+			[&](int id, const TableInfo &table) { bytes += ids.ids[id].size() * table.row_bytes; });
+		if (!given || given->size() != bytes)
+			return std::nullopt;
+		stored = given->data();
+	} else if (take_read_ahead(kv_cache, ids)) {
+		reads.wait_ns = device.wait_for_read_ahead();
+		stored = read_ahead_.stored.data();
 	} else {
-		bool have = ah.got && ah.kv_cache == kv_cache;
-		for (int t = 0; t < tab_n && have; t++)
-			have = !tables[t].there || ah.ids.ids[t] == ids.ids[t];
-		if (ah.kv_cache == kv_cache)
-			ah.got = false;  // this KV cache's: taken, or not its step's rows
-		if (have)
-			reads.wait_ns += device.wait_for_read_ahead();
-		else
-			device.read_storage([&] {
-				read_step_rows(file_rows(), tables, ids, raw);
-				reads.count += rows_of(ids);
-				return StorageReads{ rows_of(ids), raw.size() };
-			});
-		at = have ? ah.raw.data() : raw.data();
+		device.read_storage([&] {
+			read_step_rows(files(), tables_, ids, stored_);
+			reads.count = count_rows(tables_, ids);
+			return StorageReads{ reads.count, stored_.size() };
+		});
+		stored = stored_.data();
 	}
-	for (int t = 0; t < tab_n; t++) {
-		const TableInfo &ti = tables[t];
-		if (!ti.there)
-			continue;
-		const size_t n = ids.ids[t].size();
-		rows[t].resize(n * ti.row_len);
-		for (size_t i = 0; i < n; i++)
-			row_to_float(ti, at + i * ti.row_bytes, rows[t].data() + i * ti.row_len);
-		at += n * ti.row_bytes;
-	}
-	return true;
-}
-
-bool RowReader::reads_ahead() const
-{
-	bool any = false;
-	for (int t = 0; t < tab_n; t++)
-		any = any || tables[t].there;
-	return any && !given;
-}
-
-void RowReader::ahead(uint64_t kv_cache, const StepRows &ids, ComputeDevice &device, RowReads &reads)
-{
-	ah.ids = ids;
-	device.read_storage_ahead([&] {
-		read_step_rows(file_rows(), tables, ah.ids, ah.raw);
-		reads.count += rows_of(ah.ids);
-		reads.ahead += rows_of(ah.ids);
-		return StorageReads{ rows_of(ah.ids), ah.raw.size() };
+	for_each_table(tables_, [&](int id, const TableInfo &table) {
+		const size_t count = ids.ids[id].size();
+		floats[id].resize(count * table.row_len);
+		for (size_t i = 0; i < count; i++)
+			row_to_float(table, stored + i * table.row_bytes, floats[id].data() + i * table.row_len);
+		stored += count * table.row_bytes;
 	});
-	ah.kv_cache = kv_cache;
-	ah.got = true;
+	return reads;
+}
+
+bool RowReader::can_read_ahead() const
+{
+	bool reads_any = false;
+	for_each_table(tables_, [&](int, const TableInfo &) { reads_any = true; });
+	return reads_any && !are_rows_given_;
+}
+
+RowReads RowReader::read_ahead(uint64_t kv_cache, const StepRows &ids, ComputeDevice &device)
+{
+	read_ahead_.ids = ids;
+	uint64_t count = 0;
+	device.read_storage_ahead([&] {
+		read_step_rows(files(), tables_, read_ahead_.ids, read_ahead_.stored);
+		count = count_rows(tables_, ids);
+		return StorageReads{ count, read_ahead_.stored.size() };
+	});
+	read_ahead_.kv_cache = kv_cache;
+	read_ahead_.is_there = true;
+	return { .count = count, .ahead = count };
 }
 
 }  // namespace model

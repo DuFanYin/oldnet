@@ -47,8 +47,8 @@
 #include "runtime/node/budget.h"
 #include "runtime/node/compute.h"
 #include "runtime/node/disk_storage.h"
-#include "runtime/node/mem.h"
 #include "runtime/node/storage_thread.h"
+#include "runtime/node/trim_memory.h"
 #include "runtime/process.h"
 #include "runtime/run_plan.h"
 
@@ -246,7 +246,9 @@ void NodeProcess::start()
 	},
 		.read_rows =
 			[this](int stage, int token_count, const std::vector<int32_t> &tokens, std::vector<char> &out,
-				uint64_t &rows) { return compute_.read_rows(stage, token_count, tokens, out, rows); },
+				uint64_t &rows) {
+		return compute_.shard_slot().read_rows(stage, token_count, tokens, out, rows);
+	},
 		.restart = [this] { restart_process(argv_); },
 	});
 	endpoint_.start([this](int sender, std::vector<char> &&bytes) {

@@ -1,5 +1,5 @@
 // A node's state of one sequence on the layers it holds (a KV cache): its tensors, as a Model's shard has them.
-// Runner::step writes it (runner.cpp on the order).
+// Runner::run_step writes it (runner.cpp on the order).
 #pragma once
 #include <cstdint>
 #include <vector>

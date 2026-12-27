@@ -1,19 +1,16 @@
-// A step's order of ops is part of its correctness. The KV cache is read and written by the step's
-// graphs, and ggml runs a graph's nodes in the order they were added:
-//   - a QSA layer stores this step's keys and values before its attention reads the cache
-//     (added right there, in ModelOps::attention);
-//   - recurrent state (DeltaNet conv and ssm state, PLE conv history) and the values carried to
-//     the next graph are read by the graph and written back at its end (BuiltGraph::stores, added
-//     after the outputs).
-// Split into graphs at the all-reduces, every graph holds whole layers' state reads and writes, so the
-// same holds for each. A graph kept (decode steps, a prompt's chunks: graph_cache.h)
-// is the same graph run again: what changes from step to step (positions, cells, tokens, experts)
-// comes in as inputs, never as a constant in the graph.
+// The order of a step's ops is part of its correctness: ggml computes a graph's nodes in the order in which they were
+// added.
+// - An attention layer stores the step's keys and values before it reads the KV cache (ModelOps::attention).
+// - What a recurrent layer keeps, and what one graph carries to the next, is written back at the graph's end
+//   (BuiltGraph::stores).
+// A step is cut into graphs at its all-reduces, and every graph holds all of a layer's reads and writes of its state. A
+// kept graph is run again as it is: whatever changes from step to step is an input of it, never a constant in it.
 #include "model/run/runner.h"
 
 #include <algorithm>
 #include <cstring>
 #include <format>
+#include <optional>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -29,921 +26,989 @@ using namespace device;
 
 namespace model {
 
-// The carried values of split layers for steps of T tokens that are not kept, in a buffer of the
-// node's own (a kept graph's stay in its own buffer, where the next graphs read them).
+// The values that a step carries from one graph to the next if it keeps no graphs. They are the step's own, so that
+// another request's step may run while it waits. (A kept graph holds its values itself, and the next one reads them
+// there.)
 struct CarryBuffer {
-	int T = 0;
-	int most = 0;         // the tokens its buffer was made for
-	bool reused = false;  // the Runner's, given back as its step ends (Runner::carry); else the step's (sizing)
-	ggml_context *ctx = nullptr;
-	ggml_backend_buffer_t buf = nullptr;
-	ggml_tensor *v[c_n] = {};
+	int token_count = 0;
+	int max_token_count = 0;  // that its buffer has room for
+	bool is_reused = false;   // it goes back to the Runner as the step ends
+	ggml_context *context = nullptr;
+	ggml_backend_buffer_t buffer = nullptr;
+	ggml_tensor *values[c_n] = {};
 
 	CarryBuffer() = default;
 	CarryBuffer(const CarryBuffer &) = delete;
 	CarryBuffer &operator=(const CarryBuffer &) = delete;
 	~CarryBuffer()
 	{
-		if (buf)
-			ggml_backend_buffer_free(buf);
-		if (ctx)
-			ggml_free(ctx);
+		if (buffer)
+			ggml_backend_buffer_free(buffer);
+		if (context)
+			ggml_free(context);
 	}
 };
 
-// The metadata of graphs as they are built, and the allocator of those not kept: the Runner's, reused
-// from step to step, or taken along by a step that lets the CPU go mid-graph (CpuTurn)
+// Metadata for the graph that is being built, and the allocator that places every graph. The next graph takes it over.
 struct Runner::Scratch {
-	std::vector<uint8_t> mem;
-	ggml_gallocr_t ga;
+	std::vector<uint8_t> memory;
+	ggml_gallocr_t allocator;
 
-	explicit Scratch(ggml_backend_t be)
-		: ga(ggml_gallocr_new(ggml_backend_get_default_buffer_type(be)))
+	explicit Scratch(ggml_backend_t backend)
+		: allocator(ggml_gallocr_new(ggml_backend_get_default_buffer_type(backend)))
 	{
 	}
 	Scratch(const Scratch &) = delete;
 	Scratch &operator=(const Scratch &) = delete;
-	~Scratch() { ggml_gallocr_free(ga); }
-	size_t bytes() const { return mem.size() + ggml_gallocr_get_buffer_size(ga, 0); }
+	~Scratch() { ggml_gallocr_free(allocator); }
+	size_t bytes() const { return memory.size() + ggml_gallocr_get_buffer_size(allocator, 0); }
+	void *metadata();  // for max_graph_nodes
 };
 
 namespace {
 
-// a graph of `cap` nodes' metadata
-size_t graph_bytes(size_t cap) { return ggml_tensor_overhead() * cap + ggml_graph_overhead_custom(cap, false); }
-
-template <class V> void get(ggml_tensor *t, V &v)
+size_t metadata_bytes(size_t node_count)
 {
-	v.resize(ggml_nbytes(t) / sizeof(v[0]));
-	ggml_backend_tensor_get(t, v.data(), 0, ggml_nbytes(t));
+	return ggml_tensor_overhead() * node_count + ggml_graph_overhead_custom(node_count, false);
 }
 
-constexpr size_t graph_nodes = 4096;  // a graph of a step's, at most
+template <class V> void read_tensor(ggml_tensor *tensor, V &values)
+{
+	values.resize(ggml_nbytes(tensor) / sizeof(values[0]));
+	ggml_backend_tensor_get(tensor, values.data(), 0, ggml_nbytes(tensor));
+}
+
+constexpr size_t max_graph_nodes = 4096;  // of a step's
+
+// The nodes' shares of a value come rank by rank. The graphs read them token by token, each token's shares in the order
+// of the ranks. share_floats: of one rank's share, for all tokens.
+void put_token_by_token(
+	std::vector<float> &value, std::vector<float> &shares, size_t share_floats, int P, int token_count)
+{
+	const size_t token_floats = share_floats / token_count;
+	shares.assign(value.begin(), value.begin() + (long)(share_floats * P));
+	for (int rank = 0; rank < P; rank++)
+		for (int token = 0; token < token_count; token++)
+			std::copy_n(shares.data() + ((size_t)rank * token_count + token) * token_floats, token_floats,
+				value.data() + ((size_t)token * P + rank) * token_floats);
+}
 
 }  // namespace
 
-// A step's time (StepTimes), and every call that it makes of the device it is computed on. A step begins, its own
-// setup; a graph is computed; the CPU is let go and taken again (let_go, between: Suspension); the step ends. Work
-// outside steps (outside, alone).
+void *Runner::Scratch::metadata()
+{
+	if (memory.size() < metadata_bytes(max_graph_nodes))
+		memory.resize(metadata_bytes(max_graph_nodes));
+	return memory.data();
+}
+
+// Where a step's time goes, and what it asks of the device that it is computed on. If the step lets the CPU go, another
+// step may use both: its own times are put aside until it goes on.
 struct Runner::StepClock {
 	ComputeDevice &device;
-	StepTimes t;  // the step under way's (put aside while it lets the CPU go)
-	int T = 0;    // ... its tokens
+	StepTimes times;      // of the step under way
+	int token_count = 0;  // its tokens
 
 	explicit StepClock(ComputeDevice &device)
 		: device(device)
 	{
 	}
-	void begin(int T_)  // a step of T_ tokens begins
+	void begin(int step_token_count)
 	{
-		t = {};
-		T = T_;
+		times = {};
+		token_count = step_token_count;
 		device.begin_step();
 	}
-	void setup(uint64_t t_start) { t.build += device_ns() - t_start; }  // the step's own, from starts_at on
-	void rows_read(const RowReads &reads)
+	// The work before the first graph.
+	void count_setup(uint64_t began_at) { times.build_ns += device_ns() - began_at; }
+	void count_row_reads(const RowReads &reads)
 	{
-		t.storage_ops += reads.count;
-		t.ahead_ops += reads.ahead;
-		t.storage_wait_ns += reads.wait_ns;
+		times.storage_ops += reads.count;
+		times.ahead_ops += reads.ahead;
+		times.storage_wait_ns += reads.wait_ns;
 	}
-	// a graph computed on be, its build (or lookup) begun at t0; between (if any) called between its ops, away the
-	// time it let the CPU go (not compute)
-	void graph(uint64_t t0, ggml_backend_t be, ggml_cgraph *gf, const std::function<void()> &between,
-		const uint64_t &away)
+	// Computes a graph. With a turn, the step lets the CPU go between two ops if another step wants it, and calls
+	// before_letting_go first. The clock is read before the device charges the work so far, so that the reading is
+	// part of that work.
+	void compute_graph(uint64_t build_began_at, ggml_backend_t backend, ggml_cgraph *graph, CpuTurn *turn,
+		const std::function<void()> &before_letting_go)
 	{
-		const uint64_t t1 = device_ns();
-		device.compute(be, gf, T, between);
-		t.build += t1 - t0;
-		t.compute += device_ns() - t1 - away;
-		t.graphs++;
+		uint64_t away_ns = 0;
+		std::function<void()> between_ops;
+		if (turn)
+			between_ops = [&] {
+				if (!turn->is_wanted())
+					return;
+				before_letting_go();
+				away_ns += let_go_mid_graph(*turn);
+			};
+		const uint64_t began_at = device_ns();
+		device.compute(backend, graph, token_count, between_ops);
+		times.build_ns += began_at - build_began_at;
+		times.compute_ns += device_ns() - began_at - away_ns;
+		times.graphs++;
 	}
-	// The step lets the CPU go (another state's step may use the Runner meanwhile, and so this clock and the
-	// device): its times put aside, and taken up again when it has the CPU back, its work counted from then, the
-	// time away added to its waiting (and to *away, if given)
-	struct Suspension {
-		StepClock &c;
-		const StepTimes mine;
-		const int T;
-		uint64_t *away;
-		const uint64_t t0;
-		explicit Suspension(StepClock &c_, uint64_t *away_ = nullptr)
-			: c(c_),
-			  mine(c_.t),
-			  T(c_.T),
-			  away(away_),
-			  t0(device_ns())
-		{
-		}
-		~Suspension()
-		{
-			const uint64_t w = device_ns() - t0;
-			c.t = mine;
-			c.T = T;
-			c.device.resume();
-			c.t.wait += w;
-			if (away)
-				*away += w;
-		}
-		Suspension(const Suspension &) = delete;
-		Suspension &operator=(const Suspension &) = delete;
-	};
-	// the device has made what the step did so far (building, reading results back)
+	// Until the device has done all that the step did so far.
 	void settle()
 	{
-		const uint64_t t0 = device_ns();
+		const uint64_t began_at = device_ns();
 		const ComputeDevice::Wait wait = device.wait_until_done();
-		t.build += device_ns() - t0 - wait.slept_ns;
-		t.compute += wait.slept_ns;
-		t.late_ns += wait.late_ns;
+		times.build_ns += device_ns() - began_at - wait.slept_ns;
+		times.compute_ns += wait.slept_ns;
+		times.late_ns += wait.late_ns;
 	}
-	// ... while wait() blocks (an all-reduce), what it gives there made first. Returns what wait returns
+	// Waits without the CPU, once the device has done the work so far. Returns what wait returns.
 	bool let_go(const std::function<bool()> &wait)
 	{
 		settle();
-		Suspension a(*this);
-		return wait();
+		bool came = false;
+		wait_without_cpu([&] { came = wait(); });
+		return came;
 	}
-	// ... and goes on: something it made goes out, and it waits for nothing
-	void goes_out()
+	// Before something leaves that the step does not wait for.
+	void let_output_go()
 	{
 		settle();
 		device.resume();
 	}
-	// ... mid-graph, between two ops (CpuTurn): what was computed so far made first. The time it was away
-	uint64_t between(const std::function<void()> &give)
-	{
-		t.late_ns += device.wait_until_done().late_ns;
-		uint64_t w = 0;
-		{
-			Suspension a(*this, &w);
-			give();
-		}
-		t.gave++;
-		return w;
-	}
-	void end() { settle(); }  // the step ends: what it did since its last graph
-	// work outside a step (Runner::outside)
-	void outside(const std::function<uint64_t()> &f) { device.work_outside_step(f); }
-	// a graph outside a step (the head's rows, on T_ tokens' input): its inputs set, computed on be, its results
-	// read, all of it made before they go out
-	void alone(ggml_backend_t be, ggml_cgraph *gf, int T_, const std::function<void()> &set,
-		const std::function<void()> &get)
+	void end() { settle(); }
+	void work_outside_step(const std::function<uint64_t()> &work) { device.work_outside_step(work); }
+	// A graph that is no step's: the head's rows.
+	void compute_outside_step(ggml_backend_t backend, ggml_cgraph *graph, int graph_token_count,
+		const std::function<void()> &set_inputs, const std::function<void()> &read_outputs)
 	{
 		device.resume();
-		set();
-		device.compute(be, gf, T_);
-		get();
+		set_inputs();
+		device.compute(backend, graph, graph_token_count);
+		read_outputs();
 		device.wait_until_done();
+	}
+
+private:
+	// Returns how long the CPU was away. It counts as waiting.
+	uint64_t wait_without_cpu(const std::function<void()> &wait)
+	{
+		const StepTimes own_times = times;
+		const int own_token_count = token_count;
+		const uint64_t left_at = device_ns();
+		wait();
+		const uint64_t away_ns = device_ns() - left_at;
+		times = own_times;
+		token_count = own_token_count;
+		device.resume();
+		times.wait_ns += away_ns;
+		return away_ns;
+	}
+	uint64_t let_go_mid_graph(CpuTurn &turn)
+	{
+		times.late_ns += device.wait_until_done().late_ns;
+		const uint64_t away_ns = wait_without_cpu([&] { turn.let_go(); });
+		times.gave++;
+		return away_ns;
 	}
 };
 
-Runner::Runner(Model &m_, ggml_backend_t be_, ComputeDevice *device)
-	: m(m_),
-	  be(be_),
-	  rows(m_.g.paths, m_.tables),
-	  scratch(std::make_unique<Scratch>(be_)),
-	  cache(std::make_unique<GraphCache>()),
-	  device_(device ? *device : host_),
-	  clock(std::make_unique<StepClock>(device_))
+Runner::Runner(Model &model, ggml_backend_t backend, const RunnerOptions &options)
+	: model_(model),
+	  backend_(backend),
+	  watch_(options.watch),
+	  row_reader_(model.g.paths, model.tables, options.are_rows_given),
+	  scratch_(std::make_unique<Scratch>(backend)),
+	  graph_cache_(std::make_unique<GraphCache>()),
+	  device_(options.device ? *options.device : host_),
+	  clock_(std::make_unique<StepClock>(device_))
 {
+	graph_cache_->cap = options.graph_cap;
 }
 
-Runner::~Runner() { cache.reset(); }
+Runner::~Runner() { graph_cache_.reset(); }
 
-GraphStats Runner::graph_stats() const { return cache->stats; }
+GraphStats Runner::graph_stats() const { return graph_cache_->stats; }
 
-void Runner::each_kept(const std::function<void(const GraphKey &, const BuiltGraph &)> &f) const
+void Runner::each_kept(const std::function<void(const GraphKey &, const BuiltGraph &)> &visit) const
 {
-	for (const auto &[k, b] : cache->graphs)
-		f(k, *b);
+	for (const auto &[key, graph] : graph_cache_->graphs)
+		visit(key, *graph);
 }
 
-// The values a step of T tokens carries from graph to graph when its graphs are not kept: the
-// step's own, so that another state's step may run while it waits in an all-reduce
-static void carried_of(CarryBuffer &c, const Hparams &hp, int T)
+static void make_carried_values(CarryBuffer &carry, const Hparams &hparams, int token_count)
 {
-	c.T = T;
-	c.v[c_res] = ggml_new_tensor_3d(c.ctx, GGML_TYPE_F32, hp.n_embd, hp.hc, T);
-	c.v[c_inj] = ggml_new_tensor_2d(c.ctx, GGML_TYPE_F32, hp.hc, T);
-	c.v[c_finj] = ggml_new_tensor_2d(c.ctx, GGML_TYPE_F32, hp.hc, T);
+	carry.token_count = token_count;
+	carry.values[c_res] = ggml_new_tensor_3d(carry.context, GGML_TYPE_F32, hparams.n_embd, hparams.hc, token_count);
+	carry.values[c_inj] = ggml_new_tensor_2d(carry.context, GGML_TYPE_F32, hparams.hc, token_count);
+	carry.values[c_finj] = ggml_new_tensor_2d(carry.context, GGML_TYPE_F32, hparams.hc, token_count);
 }
 
-std::unique_ptr<CarryBuffer> Runner::made_carry(int T)
+std::unique_ptr<CarryBuffer> Runner::make_carry(int token_count)
 {
-	auto c = std::make_unique<CarryBuffer>();
-	ggml_init_params ip = { c_n * ggml_tensor_overhead(), nullptr, true };
-	c->ctx = ggml_init(ip);
-	carried_of(*c, m.shard.shard_hparams, T);
-	c->buf = ggml_backend_alloc_ctx_tensors(c->ctx, be);
-	if (!c->buf)
+	auto carry = std::make_unique<CarryBuffer>();
+	ggml_init_params metadata = { c_n * ggml_tensor_overhead(), nullptr, true };
+	carry->context = ggml_init(metadata);
+	make_carried_values(*carry, model_.shard.shard_hparams, token_count);
+	carry->buffer = ggml_backend_alloc_ctx_tensors(carry->context, backend_);
+	if (!carry->buffer)
 		throw std::runtime_error("cannot allocate the carried values");
-	c->most = T;
-	return c;
+	carry->max_token_count = token_count;
+	return carry;
 }
 
-// A step ended gave its buffer back: its tensors are made again for T tokens in its metadata, and placed in its buffer
-// if it was made for as many tokens or more (a decode step's in a chunk's); else it is made anew for T. As many are
-// kept as steps carried at once (one with one stream: the budget's, scratch_bytes), each of the most tokens a step of
-// it carried
-std::unique_ptr<CarryBuffer> Runner::carry(int T)
+// A decode step's values fit in a chunk's buffer: the tensors are made again in it.
+std::unique_ptr<CarryBuffer> Runner::take_carry(int token_count)
 {
-	std::unique_ptr<CarryBuffer> c;
-	if (!carries.empty()) {
-		c = std::move(carries.back());
-		carries.pop_back();
+	std::unique_ptr<CarryBuffer> carry;
+	if (!spare_carries_.empty()) {
+		carry = std::move(spare_carries_.back());
+		spare_carries_.pop_back();
 	}
-	if (!c || c->most < T)
-		c = made_carry(T);
+	if (!carry || carry->max_token_count < token_count)
+		carry = make_carry(token_count);
 	else {
-		ggml_reset(c->ctx);
-		carried_of(*c, m.shard.shard_hparams, T);
-		ggml_tallocr at = ggml_tallocr_new(c->buf);
-		for (ggml_tensor *t : c->v)
-			if (ggml_tallocr_alloc(&at, t) != GGML_STATUS_SUCCESS)
+		ggml_reset(carry->context);
+		make_carried_values(*carry, model_.shard.shard_hparams, token_count);
+		ggml_tallocr allocator = ggml_tallocr_new(carry->buffer);
+		for (ggml_tensor *value : carry->values)
+			if (ggml_tallocr_alloc(&allocator, value) != GGML_STATUS_SUCCESS)
 				throw std::runtime_error("cannot place the carried values");
 	}
-	c->reused = true;
-	return c;
+	carry->is_reused = true;
+	return carry;
 }
 
-// The metadata a graph built in metadata for cap nodes (b) takes when kept, built again in metadata of its own: its
-// own tensors, and a graph as large as its nodes or its leafs (its sources that are not nodes: inputs, and tensors
-// of other contexts such as the weights). Its bytes, and the graph's size in nodes.
-static std::pair<size_t, size_t> kept_meta(const BuiltGraph &b, size_t cap)
+// What a graph needs in metadata of its own, now that it is built in metadata for built_node_count nodes: the bytes,
+// and the nodes to make room for. (ggml counts leafs, the sources that are no nodes, against the same number.)
+static std::pair<size_t, size_t> size_to_keep(const BuiltGraph &graph, size_t built_node_count)
 {
-	const size_t own = (ggml_used_mem(b.ctx) - ggml_graph_overhead_custom(cap, false)) / ggml_tensor_overhead() + 1;
+	const size_t tensor_count = (ggml_used_mem(graph.ctx) - ggml_graph_overhead_custom(built_node_count, false)) /
+			ggml_tensor_overhead() +
+		1;
 	std::unordered_set<const ggml_tensor *> nodes, leafs;
-	for (int i = 0; i < ggml_graph_n_nodes(b.gf); i++)
-		nodes.insert(ggml_graph_node(b.gf, i));
-	for (const ggml_tensor *t : nodes)
-		for (int j = 0; j < GGML_MAX_SRC && t->src[j]; j++)
-			if (!nodes.count(t->src[j]))
-				leafs.insert(t->src[j]);
-	const size_t size = std::max(nodes.size(), leafs.size()) + 16;
-	return { ggml_tensor_overhead() * (own + 4) + ggml_graph_overhead_custom(size, false), size };
+	for (int i = 0; i < ggml_graph_n_nodes(graph.gf); i++)
+		nodes.insert(ggml_graph_node(graph.gf, i));
+	for (const ggml_tensor *node : nodes)
+		for (int j = 0; j < GGML_MAX_SRC && node->src[j]; j++)
+			if (!nodes.count(node->src[j]))
+				leafs.insert(node->src[j]);
+	const size_t node_count = std::max(nodes.size(), leafs.size()) + 16;
+	return { ggml_tensor_overhead() * (tensor_count + 4) + ggml_graph_overhead_custom(node_count, false),
+		node_count };
 }
 
-// A graph's tensors with no place yet: those an allocator will place, or view (the rest are where they are: a value
-// a graph before it carries, read where it is)
-static std::vector<ggml_tensor *> unplaced(const BuiltGraph &b)
+// The tensors that an allocator will place. The others are where they are: weights, the KV cache, values of other
+// graphs.
+static std::vector<ggml_tensor *> find_unplaced(const BuiltGraph &graph)
 {
-	std::vector<ggml_tensor *> v;
-	for (ggml_tensor *t = ggml_get_first_tensor(b.ctx); t; t = ggml_get_next_tensor(b.ctx, t))
+	std::vector<ggml_tensor *> tensors;
+	for (ggml_tensor *t = ggml_get_first_tensor(graph.ctx); t; t = ggml_get_next_tensor(graph.ctx, t))
 		if (!t->buffer)
-			v.push_back(t);
-	return v;
+			tensors.push_back(t);
+	return tensors;
 }
 
-// A graph an allocator has just placed (b; its tensors that had no place before, fresh), moved to a buffer of its
-// own of what they reach there: the end of the last one's block, as the allocator's plan rounds each (a plan made for
-// this graph: so its size, ggml_gallocr_reserve_n_size), the tensors it placed and their views given the same
-// offsets in it; the rest (views of the weights or the KV cache, other graphs' values) are left. So the graph holds its
-// metadata and that buffer, and no allocator. An allocator of the graph's own for the while (passing) is freed before
-// the buffer is made, so that the two are not held at once. Its size.
-static size_t move_out(BuiltGraph &b, const std::vector<ggml_tensor *> &fresh, ggml_backend_buffer_type_t buft,
-	ggml_gallocr_t passing = nullptr)
+// Moves a graph that an allocator has just placed (`placed`: its tensors that had no place before) into a buffer of its
+// own, as large as they reach. So it holds no allocator, and the next graph may be placed. If the allocator is given,
+// it is the graph's alone: it is freed before the buffer is made, so that both are never held at once. Returns the
+// buffer's bytes.
+static size_t move_out(BuiltGraph &graph, const std::vector<ggml_tensor *> &placed,
+	ggml_backend_buffer_type_t buffer_type, ggml_gallocr_t allocator = nullptr)
 {
 	ggml_backend_buffer_t from = nullptr;
-	for (ggml_tensor *t : fresh)
-		if (t->buffer && !t->view_src) {  // placed (an input no op reads is not)
+	for (ggml_tensor *t : placed)
+		if (t->buffer && !t->view_src) {  // an input that no op reads has none
 			if (from && t->buffer != from)
 				throw std::logic_error("a graph placed in more than one buffer");
 			from = t->buffer;
 		}
-	std::vector<std::pair<ggml_tensor *, size_t>> at;  // the tensors to move, at their offsets
-	const size_t align = ggml_backend_buft_get_alignment(buft);
+	std::vector<std::pair<ggml_tensor *, size_t>> offsets;
+	const size_t alignment = ggml_backend_buft_get_alignment(buffer_type);
 	const char *base = from ? (const char *)ggml_backend_buffer_get_base(from) : nullptr;
 	size_t end = 0;
-	for (ggml_tensor *t : fresh)
+	for (ggml_tensor *t : placed)
 		if (from && t->buffer == from) {
-			const size_t off = (size_t)((const char *)t->data - base);
-			at.emplace_back(t, off);
+			const size_t offset = (size_t)((const char *)t->data - base);
+			offsets.emplace_back(t, offset);
 			if (!t->view_src)
-				end = std::max(end, off + GGML_PAD(ggml_backend_buft_get_alloc_size(buft, t), align));
+				end = std::max(end,
+					offset + GGML_PAD(ggml_backend_buft_get_alloc_size(buffer_type, t), alignment));
 		}
-	if (passing)
-		ggml_gallocr_free(passing);
+	if (allocator)
+		ggml_gallocr_free(allocator);
 	if (!from)
 		return 0;
-	b.buf = ggml_backend_buft_alloc_buffer(buft, end);
-	if (!b.buf)
+	graph.buf = ggml_backend_buft_alloc_buffer(buffer_type, end);
+	if (!graph.buf)
 		throw std::runtime_error(std::format("cannot allocate a graph's buffer of {} bytes", end));
-	char *to = (char *)ggml_backend_buffer_get_base(b.buf);
-	for (const auto &[t, off] : at) {
-		t->data = to + off;
-		t->buffer = b.buf;
+	char *to = (char *)ggml_backend_buffer_get_base(graph.buf);
+	for (const auto &[t, offset] : offsets) {
+		t->data = to + offset;
+		t->buffer = graph.buf;
 	}
 	return end;
 }
 
-void Runner::make(BuiltGraph &b, void *mem, size_t bytes, size_t size, int T, const Hparams &hp,
-	const std::function<void(GraphBuilder &)> &build)
+void Runner::build_graph(BuiltGraph &graph, void *metadata, size_t metadata_bytes, size_t node_count, int token_count,
+	const Hparams &hparams, const std::function<void(GraphBuilder &)> &build)
 {
-	ggml_init_params ip = { bytes, mem, true };
-	b.ctx = ggml_init(ip);
-	b.gf = ggml_new_graph_custom(b.ctx, size, false);
-	GraphBuilder bd{ b, ModelOps{ b.ctx, hp, T, probes ? &b.named : nullptr }, hp, T, nullptr, false };
-	build(bd);
-	for (ggml_tensor *t : b.outs)
-		ggml_build_forward_expand(b.gf, t);
-	for (ggml_tensor *t : b.stores)
-		ggml_build_forward_expand(b.gf, t);
-	for (const auto &[name, t] : b.named)  // probe copies of views (ModelOps::probe)
-		ggml_build_forward_expand(b.gf, t);
+	ggml_init_params params = { metadata_bytes, metadata, true };
+	graph.ctx = ggml_init(params);
+	graph.gf = ggml_new_graph_custom(graph.ctx, node_count, false);
+	GraphBuilder builder{ graph,
+		ModelOps{ graph.ctx, hparams, token_count, wants_probes() ? &graph.named : nullptr }, hparams,
+		token_count, nullptr, false };
+	build(builder);
+	for (ggml_tensor *t : graph.outs)
+		ggml_build_forward_expand(graph.gf, t);
+	for (ggml_tensor *t : graph.stores)
+		ggml_build_forward_expand(graph.gf, t);
+	for (const auto &[name, t] : graph.named)  // probe copies of views (ModelOps::probe)
+		ggml_build_forward_expand(graph.gf, t);
 }
 
-size_t graph_meta_bytes() { return graph_bytes(graph_nodes); }
+size_t graph_meta_bytes() { return metadata_bytes(max_graph_nodes); }
 
 std::shared_ptr<const StagePlan> Runner::plan()
 {
-	const ModelShard &h = m.shard;
-	if (!h.has_layers())
+	const ModelShard &shard = model_.shard;
+	if (!shard.has_layers())
 		throw std::logic_error("this node has no layers: no stage's plan");
-	if (!plan_ || plan_->first != h.first || plan_->last != h.last || plan_->P != h.P || handoff_ != h.handoff) {
-		plan_ = std::make_shared<const StagePlan>(stage_plan(m.hp, h.P, h.splits, h.first, h.last, h.handoff));
-		handoff_ = h.handoff;
+	if (!plan_ || plan_->first != shard.first || plan_->last != shard.last || plan_->P != shard.P ||
+		plan_has_handoff_ != shard.handoff) {
+		plan_ = std::make_shared<const StagePlan>(
+			stage_plan(model_.hp, shard.P, shard.splits, shard.first, shard.last, shard.handoff));
+		plan_has_handoff_ = shard.handoff;
 	}
 	return plan_;
 }
 
 void Runner::StepVectors::clear()
 {
-	pos.clear();
+	positions.clear();
 	for (std::vector<float> &v : rows)
 		v.clear();
 	cells.clear();
 	mask.clear();
-	for (std::vector<float> *v : { &partial, &added, &shares, &wts, &lw })
+	for (std::vector<float> *v : { &partial_sum, &added, &shares, &expert_weights, &own_expert_weights })
 		v->clear();
-	sel.clear();
-	lid.clear();
+	experts.clear();
+	own_experts.clear();
 }
 
-// One step's inputs and shapes, what its graphs are built from (SubgraphStep: the step as its subgraphs' graphs see
-// it), and what its walk carries from one graph to the next (Runner::step). Its host vectors (StepVectors) and its
-// CarryBuffer are the Runner's, taken as it begins and given back as it ends.
+// A step under way: what its graphs are built from (SubgraphStep), and what goes from one to the next. Its vectors and
+// its buffers are the Runner's, taken as it begins and given back as it ends.
 struct Runner::StepRun : SubgraphStep, Runner::StepVectors {
-	Runner &r;
-	const StepInput &in;
-	StepOutput &out;
-	Communicator *ex;
+	Runner &runner;
+	const StepInput &input;
+	StepOutput &output;
+	Communicator *communicator;
 	const int head_flags;
-	bool keep = false;     // its graphs are kept (GraphCache::begin; not, from one the cache refused)
-	bool attends = false;  // a layer of this node has attention: graphs differ by the context
-	GraphInputs d;
-	QsaInputs::InputShape qs;
+	bool keeps_graphs = false;   // until the cache refuses one
+	bool has_attention = false;  // if not, its graphs are the same at every length of the context
+	GraphInputs graph_inputs;
+	QsaInputs::InputShape index_shape;
 
-	// what the walk carries: the carried values the next graph reads (a kept graph's outputs, else the
-	// CarryBuffer's tensors, written at the end of each graph)
-	ggml_tensor *src[c_n] = {};
-	std::unique_ptr<CarryBuffer> own;
+	// What the next graph reads of those before it: in the graph before, if graphs are kept, or in carry_buffer.
+	ggml_tensor *carried[c_n] = {};
+	std::unique_ptr<CarryBuffer> carry_buffer;
 
-	std::unique_ptr<Scratch> held;  // the scratch its graph is in, taken along (run, between two ops)
+	std::unique_ptr<Scratch> taken_scratch;  // the one that its graph is in, while it lets the CPU go
 
-	StepRun(Runner &r_, KvCache &kv_, const StepInput &in_, StepOutput &out_, Communicator *ex_,
-		const StagePlan &plan_)
-		: SubgraphStep(r_.m, plan_, kv_, in_.T, r_.m.shard.has_head_mix && !in_.skip_head, in_.all_positions),
-		  r(r_),
-		  in(in_),
-		  out(out_),
-		  ex(ex_),
-		  head_flags((head ? 1 : 0) | (in_.all_positions ? 2 : 0))
+	StepRun(Runner &runner, KvCache &kv_cache, const StepInput &input, StepOutput &output,
+		Communicator *communicator, const StagePlan &plan)
+		: SubgraphStep(runner.model_, plan, kv_cache, input.token_count,
+			  runner.model_.shard.has_head_mix && !input.skips_head, input.wants_all_positions),
+		  runner(runner),
+		  input(input),
+		  output(output),
+		  communicator(communicator),
+		  head_flags((head ? 1 : 0) | (input.wants_all_positions ? 2 : 0))
 	{
 		for (int il = m.shard.first; il <= m.shard.last; il++)
-			attends = attends || !hp.is_recurrent(il);
-		qs = QsaInputs::shape(hp, n_past, T);
-		if (!r.vectors.empty()) {
-			static_cast<StepVectors &>(*this) = std::move(r.vectors.back());
-			r.vectors.pop_back();
+			has_attention = has_attention || !hp.is_recurrent(il);
+		index_shape = QsaInputs::shape(hp, n_past, T);
+		if (!runner.spare_vectors_.empty()) {
+			static_cast<StepVectors &>(*this) = std::move(runner.spare_vectors_.back());
+			runner.spare_vectors_.pop_back();
 			StepVectors::clear();
 		}
 	}
 	~StepRun()
 	{
-		r.give_back(*this);
-		r.vectors.push_back(std::move(static_cast<StepVectors &>(*this)));
-		if (own && own->reused)
-			r.carries.push_back(std::move(own));
+		runner.give_scratch_back(*this);
+		runner.spare_vectors_.push_back(std::move(static_cast<StepVectors &>(*this)));
+		if (carry_buffer && carry_buffer->is_reused)
+			runner.spare_carries_.push_back(std::move(carry_buffer));
 	}
 	StepRun(const StepRun &) = delete;
 	StepRun &operator=(const StepRun &) = delete;
 
-	// the step's inputs: their shapes, then its data (x: its tokens join the KV cache, its tables' rows are read).
-	// False: the rows given are not the step's (RowReader::step)
-	bool prepare(StepExecutor &x);
+	// False: the table rows given are not the step's.
+	bool prepare(StepExecutor &executor);
 	bool read_data()
 	{
-		if (in.tokens)
-			kv.tokens.insert(kv.tokens.end(), in.tokens, in.tokens + T);
+		if (input.tokens)
+			kv.tokens.insert(kv.tokens.end(), input.tokens, input.tokens + T);
 		if (m.tables[tab_ple].there && (int)kv.tokens.size() < n_end)
 			throw std::logic_error("the PLE layer needs the token ids");
-		// the rows' bytes from where they are, then made floats (RowReader), and the next step's (a prompt's
-		// next chunk) read ahead of it
-		StepRows ids;
-		step_rows(hp, m.tables, kv.tokens, T, ids);
-		RowReads reads;
-		if (!r.rows.step(kv.id, ids, r.device_, in.rows, rows, reads))
+		StepRows wanted;
+		step_rows(hp, m.tables, kv.tokens, T, wanted);
+		const std::optional<RowReads> reads =
+			runner.row_reader_.rows_for_step(kv.id, wanted, runner.device_, input.table_rows, rows);
+		if (!reads)
 			return false;
-		if (in.next && in.next_T > 0 && r.rows.reads_ahead()) {
-			const size_t had = kv.tokens.size();
-			kv.tokens.insert(kv.tokens.end(), in.next, in.next + in.next_T);
-			StepRows next;
-			step_rows(hp, m.tables, kv.tokens, in.next_T, next);
-			kv.tokens.resize(had);
-			r.rows.ahead(kv.id, next, r.device_, reads);
-		}
-		r.clock->rows_read(reads);
-		d.data[in_embd] = rows[tab_embd].empty() ? nullptr : rows[tab_embd].data();
-		d.data[in_hidden] = in.hidden;
-		d.data[in_ple] = rows[tab_ple].empty() ? nullptr : rows[tab_ple].data();
-		d.data[in_pos] = pos.data();
-		d.data[in_mask] = mask.empty() ? nullptr : mask.data();
-		d.data[in_kv_idx] = cells.data();
+		runner.clock_->count_row_reads(*reads);
+		if (input.next_tokens && input.next_token_count > 0 && runner.row_reader_.can_read_ahead())
+			read_next_rows_ahead();
+		graph_inputs.data[in_embd] = rows[tab_embd].empty() ? nullptr : rows[tab_embd].data();
+		graph_inputs.data[in_hidden] = input.hidden_state;
+		graph_inputs.data[in_ple] = rows[tab_ple].empty() ? nullptr : rows[tab_ple].data();
+		graph_inputs.data[in_pos] = positions.data();
+		graph_inputs.data[in_mask] = mask.empty() ? nullptr : mask.data();
+		graph_inputs.data[in_kv_idx] = cells.data();
 		return true;
 	}
 
-	// the step's shape; with no attention layer, every context's graphs are the same
+	// Which rows they are follows from all the request's tokens, so the next ones join them for a moment.
+	void read_next_rows_ahead()
+	{
+		const size_t token_count = kv.tokens.size();
+		kv.tokens.insert(kv.tokens.end(), input.next_tokens, input.next_tokens + input.next_token_count);
+		StepRows next;
+		step_rows(hp, m.tables, kv.tokens, input.next_token_count, next);
+		kv.tokens.resize(token_count);
+		runner.clock_->count_row_reads(runner.row_reader_.read_ahead(kv.id, next, runner.device_));
+	}
+
 	StepShape shape() const
 	{
-		return StepShape{ m.shard.first, m.shard.last, m.shard.has_embd, T, attends ? n_kv : 0,
-			attends ? qs.n_pool : 0 };
+		return StepShape{ m.shard.first, m.shard.last, m.shard.has_embd, T, has_attention ? n_kv : 0,
+			has_attention ? index_shape.n_pool : 0 };
 	}
 
-	// a graph of this step: the step's shape for all of them, as a kept graph reads the one before it (built for a
-	// step of the same shape)
-	GraphKey key(int place, int mx, int flags) const
+	GraphKey key_of(int place, int expert_count, int flags) const
 	{
-		const StepShape sh = shape();
-		return GraphKey{ kv.id, sh.T, sh.n_kv, sh.n_pool, attends ? qs.n_new : 0, place, mx, flags };
+		const StepShape step_shape = shape();
+		return GraphKey{ kv.id, step_shape.token_count, step_shape.n_kv, step_shape.n_pool,
+			has_attention ? index_shape.n_new : 0, place, expert_count, flags };
 	}
-	// a subgraph's graph's flags: the stage's opening one's input (1 the embeddings, 2 the stage before's), the
-	// last one's head's input (head_flags)
-	int flags(const Subgraph &p) const
+	// What a graph has besides its place: the first one reads the embeddings (1) or the stage before (2), and the
+	// last one makes the head's input or not (head_flags).
+	int flags_of(const Subgraph &subgraph) const
 	{
-		if (p.kind == SubgraphKind::last)
+		if (subgraph.kind == SubgraphKind::last)
 			return head_flags;
-		return p.opens && p.il == plan.first ? (m.shard.has_embd ? 1 : 2) : 0;
+		return subgraph.opens && subgraph.il == plan.first ? (m.shard.has_embd ? 1 : 2) : 0;
 	}
 };
 
-// How a step's walk of its plan is carried out (Runner::walk): ComputingExecutor computes it; SizingExecutor builds
-// each graph once a key and sizes it with the scratch's allocator, computing nothing (Sizing, runner.h)
+// What a step does at each point of its plan (walk_subgraphs).
 struct Runner::StepExecutor {
 	virtual ~StepExecutor() = default;
-	virtual bool keeps(StepRun &s) = 0;  // its graphs are kept
-	virtual bool data(StepRun &s) = 0;   // its tokens and rows (false: the rows not had)
-	virtual std::unique_ptr<CarryBuffer> carry(
-		StepRun &s) = 0;  // a buffer of the carried values, if they are in one
-	// the graph for k: kept, or built now by build (into once if not kept)
-	virtual BuiltGraph &graph(StepRun &s, const GraphKey &k, const std::function<void(GraphBuilder &)> &build,
-		std::unique_ptr<BuiltGraph> &once) = 0;
-	// b run on the step's inputs (its build or lookup begun at t0); refused: built to be kept, and not kept
-	virtual void run(StepRun &s, BuiltGraph &b, uint64_t t0, bool refused) = 0;
-	virtual void read(BuiltGraph &b, int i, std::vector<float> &v) = 0;  // b's output i
-	virtual void read(BuiltGraph &b, int i, std::vector<int32_t> &v) = 0;
-	virtual bool sum(StepRun &s, const Subgraph &p) = 0;  // p's all-reduce (false: the step is left)
-	// the handoff (Communicator): what the stage hands on but the sum (the step's out.hidden), its partial sum (the
-	// step's partial); the stage before's sum into the step's partial, its size (false: the step is left)
-	virtual void hand_on(StepRun &s) = 0;
-	virtual void give(StepRun &s) = 0;
-	virtual bool handed_sum(StepRun &s) = 0;
-	virtual int experts(StepRun &s) = 0;  // this node's experts a token, of the router's choice
+	virtual bool begin_keeping(StepRun &step) = 0;  // whether the step's graphs are to be kept
+	virtual bool read_data(StepRun &step) = 0;      // false: the table rows given are not the step's
+	virtual std::unique_ptr<CarryBuffer> take_carry(StepRun &step) = 0;  // null: the graphs hold what they carry
+	// The graph for the key, kept or built now. It is in `once` if it is not kept.
+	virtual BuiltGraph &take_graph(StepRun &step, const GraphKey &key,
+		const std::function<void(GraphBuilder &)> &build, std::unique_ptr<BuiltGraph> &once) = 0;
+	// is_refused: the graph was built to be kept, and is not.
+	virtual void run_graph(StepRun &step, BuiltGraph &graph, uint64_t build_began_at, bool is_refused) = 0;
+	virtual void read_output(BuiltGraph &graph, int index, std::vector<float> &values) = 0;
+	virtual void read_output(BuiltGraph &graph, int index, std::vector<int32_t> &values) = 0;
+	// As the Communicator's, on the step's partial_sum. False: the step is left.
+	virtual bool exchange_sum(StepRun &step, const Subgraph &subgraph) = 0;
+	virtual void hand_on(StepRun &step) = 0;
+	virtual void give_handoff(StepRun &step) = 0;
+	virtual bool wait_for_handoff(StepRun &step) = 0;
+	virtual int choose_own_experts(StepRun &step) = 0;  // of the router's choice: how many a token at most
 };
 
-bool Runner::StepRun::prepare(StepExecutor &x)
+bool Runner::StepRun::prepare(StepExecutor &executor)
 {
-	pos = rope_positions(n_past, T);
+	positions = rope_positions(n_past, T);
 	cells.resize(T);
 	for (int i = 0; i < T; i++)
 		cells[i] = n_past + i;
 	if (masked)
 		mask = causal_mask(n_past, T, n_kv);
-	d.T = T;
-	d.n_past = n_past;
-	d.n_kv = n_kv;
-	return x.data(*this);
+	graph_inputs.T = T;
+	graph_inputs.n_past = n_past;
+	graph_inputs.n_kv = n_kv;
+	return executor.read_data(*this);
 }
 
 struct Runner::ComputingExecutor final : Runner::StepExecutor {
-	Runner &r;
-	explicit ComputingExecutor(Runner &r_)
-		: r(r_)
+	Runner &runner;
+	explicit ComputingExecutor(Runner &runner)
+		: runner(runner)
 	{
 	}
 
-	bool keeps(StepRun &s) override { return r.cache->begin(s.kv, s.shape(), !r.probes, s.in.again); }
-	bool data(StepRun &s) override { return s.read_data(); }
-	// a step that keeps no graphs carries its values in a CarryBuffer of its own, so that another state's step may
-	// run while it waits in an all-reduce (a kept graph's stay in its own buffer, where the next graphs read them)
-	std::unique_ptr<CarryBuffer> carry(StepRun &s) override { return s.keep ? nullptr : r.carry(s.T); }
+	std::unique_ptr<BuiltGraph> build_in_scratch(StepRun &step, const std::function<void(GraphBuilder &)> &build)
+	{
+		auto graph = std::make_unique<BuiltGraph>();
+		runner.build_graph(*graph, runner.scratch_->metadata(), metadata_bytes(max_graph_nodes),
+			max_graph_nodes, step.T, step.hp, build);
+		GraphStats &stats = runner.graph_cache_->stats;
+		stats.work_most = std::max(stats.work_most, ggml_graph_plan(graph->gf, 1, nullptr).work_size);
+		return graph;
+	}
+	// The same graph again, in metadata and a buffer of its own. counted: the one in the scratch, which says how
+	// large they are.
+	std::unique_ptr<BuiltGraph> build_to_keep(
+		StepRun &step, const BuiltGraph &counted, const std::function<void(GraphBuilder &)> &build)
+	{
+		const auto [metadata_bytes, node_count] = size_to_keep(counted, max_graph_nodes);
+		auto graph = std::make_unique<BuiltGraph>();
+		graph->mem.resize(metadata_bytes);
+		runner.build_graph(*graph, graph->mem.data(), graph->mem.size(), node_count, step.T, step.hp, build);
+		const std::vector<ggml_tensor *> to_place = find_unplaced(*graph);
+		place(*graph, true);
+		graph->bytes = graph->mem.size() +
+			move_out(*graph, to_place, ggml_backend_get_default_buffer_type(runner.backend_));
+		return graph;
+	}
+	// With a plan of its own (plans_anew), the graph's buffer is of its own size. Without one, the allocator would
+	// put a graph of the same nodes where the last one's tensors were: a decode step's where its prompt's chunk's
+	// were.
+	void place(BuiltGraph &graph, bool plans_anew)
+	{
+		ggml_gallocr_t allocator = runner.scratch_->allocator;
+		if ((plans_anew && !ggml_gallocr_reserve(allocator, graph.gf)) ||
+			!ggml_gallocr_alloc_graph(allocator, graph.gf))
+			throw std::runtime_error("cannot allocate the compute graph");
+		GraphStats &stats = runner.graph_cache_->stats;
+		stats.scratch_most = std::max(stats.scratch_most, runner.scratch_->bytes());
+	}
+	// The cache refused a graph: the rest of the step is not kept either, and what it carries goes on in a buffer
+	// of its own.
+	void stop_keeping(StepRun &step)
+	{
+		step.carry_buffer = runner.take_carry(step.T);
+		for (int c = 0; c < c_n; c++) {
+			ggml_tensor *to = step.carry_buffer->values[c];
+			if (const ggml_tensor *from = step.carried[c]) {
+				if (from->type != to->type || ggml_nelements(from) != ggml_nelements(to) ||
+					!ggml_is_contiguous(from))
+					throw std::logic_error(
+						std::format("carried value {}: not as a CarryBuffer holds it", c));
+				memcpy(to->data, from->data, ggml_nbytes(to));
+			}
+			step.carried[c] = to;
+		}
+		step.keeps_graphs = false;
+	}
 
-	// Kept from an earlier step, or built now. A graph to keep is built twice, once to count its tensors and once
-	// in metadata of that size (kept_meta), placed by the scratch's allocator and moved to a buffer of its own
-	// (move_out); one the cache does not keep (GraphCache::keep) is in once, as a graph not kept is, and freed with
-	// it. Every graph is placed by the scratch's allocator, so the scratch's buffer is the largest of them all.
-	BuiltGraph &graph(StepRun &s, const GraphKey &k, const std::function<void(GraphBuilder &)> &build,
+	bool begin_keeping(StepRun &step) override
+	{
+		return runner.graph_cache_->begin(
+			step.kv, step.shape(), !runner.wants_probes(), step.input.next_has_same_size);
+	}
+	bool read_data(StepRun &step) override { return step.read_data(); }
+	std::unique_ptr<CarryBuffer> take_carry(StepRun &step) override
+	{
+		return step.keeps_graphs ? nullptr : runner.take_carry(step.T);
+	}
+
+	// Every graph is placed by the scratch's allocator first, so its buffer is as large as the largest of them all.
+	BuiltGraph &take_graph(StepRun &step, const GraphKey &key, const std::function<void(GraphBuilder &)> &build,
 		std::unique_ptr<BuiltGraph> &once) override
 	{
-		if (BuiltGraph *b = s.keep ? r.cache->find(k) : nullptr)
-			return *b;
-		GraphStats &gs = r.cache->stats;
-		gs.built++;
-		std::vector<uint8_t> &mem = r.scratch->mem;
-		if (mem.size() < graph_bytes(graph_nodes))
-			mem.resize(graph_bytes(graph_nodes));
-		auto b = std::make_unique<BuiltGraph>();
-		r.make(*b, mem.data(), graph_bytes(graph_nodes), graph_nodes, s.T, s.hp, build);
-		gs.work_most = std::max(gs.work_most, ggml_graph_plan(b->gf, 1, nullptr).work_size);
-		if (!s.keep) {
-			if (!ggml_gallocr_alloc_graph(r.scratch->ga, b->gf))
-				throw std::runtime_error("cannot allocate the compute graph");
-			gs.scratch_most = std::max(gs.scratch_most, r.scratch->bytes());
-			once = std::move(b);
+		if (BuiltGraph *graph = step.keeps_graphs ? runner.graph_cache_->find(key) : nullptr)
+			return *graph;
+		runner.graph_cache_->stats.built++;
+		once = build_in_scratch(step, build);
+		if (!step.keeps_graphs) {
+			place(*once, false);
 			return *once;
 		}
-		const auto [meta, size] = kept_meta(*b, graph_nodes);
-		b = std::make_unique<BuiltGraph>();
-		b->mem.resize(meta);
-		r.make(*b, b->mem.data(), b->mem.size(), size, s.T, s.hp, build);
-		// a plan of its own (the allocator would place a graph like the last it placed, of the same nodes,
-		// where that one's tensors went: a decode step's where its prompt's chunk's did), then placed by it and
-		// moved out
-		const std::vector<ggml_tensor *> fresh = unplaced(*b);
-		if (!ggml_gallocr_reserve(r.scratch->ga, b->gf) || !ggml_gallocr_alloc_graph(r.scratch->ga, b->gf))
-			throw std::runtime_error("cannot allocate the compute graph");
-		gs.scratch_most = std::max(gs.scratch_most, r.scratch->bytes());
-		b->bytes = b->mem.size() +
-			move_out(*b, fresh, ggml_backend_get_default_buffer_type(r.be));  // the cache's count
-		if (BuiltGraph *kept = r.cache->keep(k, b))
+		once = build_to_keep(step, *once, build);
+		if (BuiltGraph *kept = runner.graph_cache_->keep(key, once))
 			return *kept;
-		gs.refused_most = std::max(gs.refused_most, b->bytes);
-		once = std::move(b);
+		runner.graph_cache_->stats.refused_most =
+			std::max(runner.graph_cache_->stats.refused_most, once->bytes);
 		return *once;
 	}
 
-	void run(StepRun &s, BuiltGraph &b, uint64_t t0, bool refused) override
+	void run_graph(StepRun &step, BuiltGraph &graph, uint64_t build_began_at, bool is_refused) override
 	{
-		s.d.data[in_cur] = s.partial.data();
-		s.d.data[in_lid] = s.lid.empty() ? nullptr : s.lid.data();
-		s.d.data[in_lw] = s.lw.empty() ? nullptr : s.lw.data();
-		r.run(s, b, t0);
+		step.graph_inputs.data[in_cur] = step.partial_sum.data();
+		step.graph_inputs.data[in_lid] = step.own_experts.empty() ? nullptr : step.own_experts.data();
+		step.graph_inputs.data[in_lw] =
+			step.own_expert_weights.empty() ? nullptr : step.own_expert_weights.data();
+		runner.run_graph(step, graph, build_began_at);
 		for (int c = 0; c < c_n; c++)
-			if (b.carried[c])
-				s.src[c] = b.carried[c];
-		if (s.keep &&
-			refused) {  // built to be kept and not kept (GraphCache::keep): neither is the rest of the
-				    // step, and what it carries goes on in a CarryBuffer, as a step's that keeps none
-			s.own = r.carry(s.T);
-			for (int c = 0; c < c_n; c++) {
-				ggml_tensor *to = s.own->v[c];
-				if (s.src[c] &&
-					(s.src[c]->type != to->type || ggml_nelements(s.src[c]) != ggml_nelements(to) ||
-						!ggml_is_contiguous(s.src[c])))
-					throw std::logic_error(
-						std::format("carried value {}: not as a Carry holds it", c));
-				if (s.src[c])  // both in host memory, as carried() reads them
-					memcpy(to->data, s.src[c]->data, ggml_nbytes(to));
-				s.src[c] = to;
-			}
-			s.keep = false;
-		}
+			if (graph.carried[c])
+				step.carried[c] = graph.carried[c];
+		if (step.keeps_graphs && is_refused)
+			stop_keeping(step);
 	}
 
-	void read(BuiltGraph &b, int i, std::vector<float> &v) override { get(b.outs[i], v); }
-	void read(BuiltGraph &b, int i, std::vector<int32_t> &v) override { get(b.outs[i], v); }
-
-	// The partial sum through the exchange, the CPU let go meanwhile; then the value. Of shares, the value is rank
-	// by rank, each share token by token; the graphs read it token by token, each token's shares in rank order (its
-	// n_embd), the rest after as it is. Without an exchange (one node a layer) the partial sum is the value.
-	bool sum(StepRun &s, const Subgraph &p) override
+	void read_output(BuiltGraph &graph, int index, std::vector<float> &values) override
 	{
-		if (!s.ex)
+		read_tensor(graph.outs[index], values);
+	}
+	void read_output(BuiltGraph &graph, int index, std::vector<int32_t> &values) override
+	{
+		read_tensor(graph.outs[index], values);
+	}
+
+	// With one node a stage the partial sum is the value.
+	bool exchange_sum(StepRun &step, const Subgraph &subgraph) override
+	{
+		if (!step.communicator)
 			return true;
-		const size_t own = (size_t)p.ar->own * s.T;
-		if (!r.clock->let_go([&] { return s.ex->sum(p.ar_number, s.partial, own); }) ||
-			!s.ex->finish(p.ar_number, s.partial))
+		const size_t own_floats = (size_t)subgraph.ar->own * step.T;
+		if (!runner.clock_->let_go([&] {
+			return step.communicator->exchange_sum(subgraph.ar_number, step.partial_sum, own_floats);
+		}) || !step.communicator->finish_sum(subgraph.ar_number, step.partial_sum))
 			return false;
-		if (own && s.T > 1) {
-			const size_t n = own / s.T;
-			const int P = s.plan.P;
-			s.shares.assign(s.partial.begin(), s.partial.begin() + (long)(own * P));
-			for (int k = 0; k < P; k++)
-				for (int t = 0; t < s.T; t++)
-					std::copy_n(s.shares.data() + ((size_t)k * s.T + t) * n, n,
-						s.partial.data() + (size_t)t * s.E + k * n);
-		}
+		if (own_floats && step.T > 1)
+			put_token_by_token(step.partial_sum, step.shares, own_floats, step.plan.P, step.T);
 		return true;
 	}
 
-	void hand_on(StepRun &s) override
+	void hand_on(StepRun &step) override
 	{
-		r.clock->goes_out();
-		s.ex->hand_on(s.out.hidden);
+		runner.clock_->let_output_go();
+		step.communicator->hand_on(step.output.hidden_state);
 	}
-	void give(StepRun &s) override
+	void give_handoff(StepRun &step) override
 	{
-		r.clock->goes_out();
-		s.ex->give(std::move(s.partial));
+		runner.clock_->let_output_go();
+		step.communicator->give_handoff(std::move(step.partial_sum));
 	}
-	// the CPU let go while it waits, then held for what the exchange does with it (finish), as at sum
-	bool handed_sum(StepRun &s) override
+	bool wait_for_handoff(StepRun &step) override
 	{
-		return r.clock->let_go([&] { return s.ex->handed_sum(s.partial); }) &&
-			s.ex->finish(handoff_number, s.partial);
+		return runner.clock_->let_go([&] { return step.communicator->wait_for_handoff(step.partial_sum); }) &&
+			step.communicator->finish_sum(handoff_number, step.partial_sum);
 	}
 
-	int experts(StepRun &s) override
+	int choose_own_experts(StepRun &step) override
 	{
-		return local_experts(r.m.shard, r.m.hp.n_used, s.T, s.sel, s.wts, s.lid, s.lw);
+		return local_experts(runner.model_.shard, runner.model_.hp.n_used, step.T, step.experts,
+			step.expert_weights, step.own_experts, step.own_expert_weights);
 	}
 };
 
 struct Runner::SizingExecutor final : Runner::StepExecutor {
-	Runner &r;
-	Sizing *z;
-	SizingExecutor(Runner &r_, Sizing *z_)
-		: r(r_),
-		  z(z_)
+	Runner &runner;
+	Sizing &sizing;
+	SizingExecutor(Runner &runner, Sizing &sizing)
+		: runner(runner),
+		  sizing(sizing)
 	{
 	}
 
-	bool keeps(StepRun &) override { return z->keep; }
-	bool data(StepRun &) override { return true; }  // no data: no input is set, no row read
-	// the CarryBuffer's either way: a kept graph reads its values as it would read the graph's before it, in a
-	// buffer not its own; sized too
-	std::unique_ptr<CarryBuffer> carry(StepRun &s) override
+	bool begin_keeping(StepRun &) override { return sizing.keeps_graphs; }
+	bool read_data(StepRun &) override { return true; }
+	// A buffer either way: a graph that is sized as a kept one reads its values as it would the graph's before it.
+	std::unique_ptr<CarryBuffer> take_carry(StepRun &step) override
 	{
-		auto c = r.made_carry(s.T);
-		z->carry = std::max<uint64_t>(z->carry, ggml_backend_buffer_get_size(c->buf));
-		return c;
+		auto carry = runner.make_carry(step.T);
+		sizing.carry_bytes =
+			std::max<uint64_t>(sizing.carry_bytes, ggml_backend_buffer_get_size(carry->buffer));
+		return carry;
 	}
 
-	// built once a key (z->graphs), in the scratch, and sized; what the step goes on with: nothing of it is read
-	BuiltGraph &graph(StepRun &s, const GraphKey &k, const std::function<void(GraphBuilder &)> &build,
+	// Nothing of the graph is read, so a step goes on with an empty one if its key was sized before.
+	BuiltGraph &take_graph(StepRun &step, const GraphKey &key, const std::function<void(GraphBuilder &)> &build,
 		std::unique_ptr<BuiltGraph> &once) override
 	{
 		once = std::make_unique<BuiltGraph>();
-		for (const SizedGraph &g : z->graphs)
-			if (g.kept == s.keep && g.T == k.T && g.n_kv == k.n_kv && g.n_pool == k.n_pool &&
-				g.n_new == k.n_new && g.place == k.place && g.mx == k.mx && g.flags == k.flags)
+		for (const SizedGraph &sized : sizing.graphs)
+			if (sized.is_kept == step.keeps_graphs && sized.token_count == key.token_count &&
+				sized.n_kv == key.n_kv && sized.n_pool == key.n_pool && sized.n_new == key.n_new &&
+				sized.place == key.place && sized.expert_count == key.expert_count &&
+				sized.flags == key.flags)
 				return *once;
-		std::vector<uint8_t> &mem = r.scratch->mem;
-		if (mem.size() < graph_bytes(graph_nodes))
-			mem.resize(graph_bytes(graph_nodes));
-		r.make(*once, mem.data(), graph_bytes(graph_nodes), graph_nodes, s.T, s.hp, build);
-		// what the scratch's allocator plans for it: a kept graph's buffer (of its graph built again in its own
-		// metadata, the same nodes in the same order: move_out), the scratch's
-		size_t buffer = 0;
-		ggml_gallocr_reserve_n_size(r.scratch->ga, once->gf, nullptr, nullptr, &buffer);
-		z->graphs.push_back({ k.T, k.n_kv, k.n_pool, k.n_new, k.place, k.mx, k.flags, s.keep,
-			s.keep ? kept_meta(*once, graph_nodes).first : 0, buffer });
+		runner.build_graph(*once, runner.scratch_->metadata(), metadata_bytes(max_graph_nodes), max_graph_nodes,
+			step.T, step.hp, build);
+		// The plan is that of a kept graph's buffer too: the same nodes in the same order.
+		size_t buffer_bytes = 0;
+		ggml_gallocr_reserve_n_size(runner.scratch_->allocator, once->gf, nullptr, nullptr, &buffer_bytes);
+		sizing.graphs.push_back({ key.token_count, key.n_kv, key.n_pool, key.n_new, key.place, key.expert_count,
+			key.flags, step.keeps_graphs,
+			step.keeps_graphs ? size_to_keep(*once, max_graph_nodes).first : 0, buffer_bytes });
 		return *once;
 	}
 
-	void run(StepRun &, BuiltGraph &, uint64_t, bool) override {}
-	void read(BuiltGraph &, int, std::vector<float> &) override {}
-	void read(BuiltGraph &, int, std::vector<int32_t> &) override {}
-	bool sum(StepRun &, const Subgraph &) override { return true; }
+	void run_graph(StepRun &, BuiltGraph &, uint64_t, bool) override {}
+	void read_output(BuiltGraph &, int, std::vector<float> &) override {}
+	void read_output(BuiltGraph &, int, std::vector<int32_t> &) override {}
+	bool exchange_sum(StepRun &, const Subgraph &) override { return true; }
 	void hand_on(StepRun &) override {}
-	void give(StepRun &) override {}
-	bool handed_sum(StepRun &) override { return true; }
-	int experts(StepRun &) override { return z->mx; }
+	void give_handoff(StepRun &) override {}
+	bool wait_for_handoff(StepRun &) override { return true; }
+	int choose_own_experts(StepRun &) override { return sizing.expert_count; }
 };
 
-// The scratch a step took along (CpuTurn) back to the Runner once its graph is done with, the larger one
-// kept if the Runner has made another meanwhile
-void Runner::give_back(StepRun &s)
+// The Runner may have made another scratch meanwhile. The larger one stays.
+void Runner::give_scratch_back(StepRun &step)
 {
-	if (s.held && (!scratch || s.held->bytes() > scratch->bytes()))
-		scratch = std::move(s.held);
-	s.held.reset();
+	if (step.taken_scratch && (!scratch_ || step.taken_scratch->bytes() > scratch_->bytes()))
+		scratch_ = std::move(step.taken_scratch);
+	step.taken_scratch.reset();
 }
 
-// The graph for k (StepExecutor::graph); the step's graph before it is done with
-BuiltGraph &Runner::graph(StepExecutor &x, StepRun &s, const GraphKey &k,
+Runner::Scratch &Runner::own_scratch()
+{
+	if (!scratch_)
+		scratch_ = std::make_unique<Scratch>(backend_);
+	return *scratch_;
+}
+
+// The step's graph before this one is done with.
+BuiltGraph &Runner::take_graph(StepExecutor &executor, StepRun &step, const GraphKey &key,
 	const std::function<void(GraphBuilder &)> &build, std::unique_ptr<BuiltGraph> &once)
 {
-	give_back(s);
-	if (!scratch)  // taken along by a step that let the CPU go mid-graph
-		scratch = std::make_unique<Scratch>(be);
-	return x.graph(s, k, build, once);
+	give_scratch_back(step);
+	own_scratch();
+	return executor.take_graph(step, key, build, once);
 }
 
-// Run b on the step's inputs: set them, compute (with the CPU padded if it is; letting it go between ops
-// if the step has a turn), keep the probes. t0: when the graph's build (or lookup) began.
-void Runner::run(StepRun &s, BuiltGraph &b, uint64_t t0)
+void Runner::set_inputs(const StepRun &step, BuiltGraph &graph)
 {
-	const GraphInputs &d = s.d;
+	const GraphInputs &inputs = step.graph_inputs;
 	for (int k = 0; k < in_n; k++)
-		if (b.in[k] && b.in[k]->buffer) {  // inputs no op reads are not allocated
-			if (!d.data[k])
+		if (graph.in[k] && graph.in[k]->buffer) {  // an input that no op reads has no buffer
+			if (!inputs.data[k])
 				throw std::runtime_error(std::format("a graph's input {} has no data", k));
-			ggml_backend_tensor_set(b.in[k], d.data[k], 0, ggml_nbytes(b.in[k]));
+			ggml_backend_tensor_set(graph.in[k], inputs.data[k], 0, ggml_nbytes(graph.in[k]));
 		}
-	if (b.has_qi) {
-		if (b.ran)  // built for an earlier step: its QSA inputs are that step's
-			b.qi.fill(m.shard.shard_hparams, d.n_past, d.T, d.n_kv);
-		b.qi.set();
+	if (graph.has_qi) {
+		if (graph.ran)  // it was built for an earlier step
+			graph.qi.fill(model_.shard.shard_hparams, inputs.n_past, inputs.T, inputs.n_kv);
+		graph.qi.set();
 	}
-	b.ran = true;
-	// Mid-graph, between two ops, the CPU let go if another step wants it (StepClock::between); a graph not kept
-	// (its buffer not its own) takes the scratch it is in along
-	CpuTurn *turn = s.in.turn;
-	const bool own = b.buf != nullptr;
-	uint64_t waited = 0;
-	std::function<void()> between;
-	if (turn)
-		between = [&] {
-			if (!turn->wanted())
-				return;
-			if (!own && !s.held)
-				s.held = std::move(scratch);
-			waited += clock->between([turn] { turn->give(); });
-		};
-	clock->graph(t0, turn && turn->be ? turn->be : be, b.gf, between, waited);
-	keep_probes(b);
 }
 
-void Runner::keep_probes(const BuiltGraph &b)
+void Runner::run_graph(StepRun &step, BuiltGraph &graph, uint64_t build_began_at)
 {
-	for (const auto &[name, t] : b.named) {
-		if (t->type != GGML_TYPE_F32 || !ggml_is_contiguous(t))
+	set_inputs(step, graph);
+	graph.ran = true;
+	CpuTurn *turn = step.input.cpu_turn;
+	// A graph that is not kept lies in the scratch, so the step takes the scratch along as it lets the CPU go.
+	const bool is_in_scratch = graph.buf == nullptr;
+	clock_->compute_graph(build_began_at, turn && turn->backend ? turn->backend : backend_, graph.gf, turn, [&] {
+		if (is_in_scratch && !step.taken_scratch)
+			step.taken_scratch = std::move(scratch_);
+	});
+	tell_probes(graph);
+}
+
+void Runner::tell_probes(const BuiltGraph &graph)
+{
+	for (const auto &[name, tensor] : graph.named) {
+		if (tensor->type != GGML_TYPE_F32 || !ggml_is_contiguous(tensor))
 			throw std::runtime_error(std::format("probe {} is not contiguous f32", name));
-		Probe p{ name, { t->ne[0], t->ne[1], t->ne[2], t->ne[3] }, std::vector<float>(ggml_nelements(t)) };
-		ggml_backend_tensor_get(t, p.data.data(), 0, ggml_nbytes(t));
-		out_probes.push_back(std::move(p));
+		Probe probe{ name, { tensor->ne[0], tensor->ne[1], tensor->ne[2], tensor->ne[3] },
+			std::vector<float>(ggml_nelements(tensor)) };
+		ggml_backend_tensor_get(tensor, probe.data.data(), 0, ggml_nbytes(tensor));
+		watch_->on_probe(std::move(probe));
 	}
 }
 
-void Runner::outside(const std::function<uint64_t()> &f) { clock->outside(f); }
+void Runner::work_outside_step(const std::function<uint64_t()> &work) { clock_->work_outside_step(work); }
 
-void Runner::step(KvCache &kv, const StepInput &in, StepOutput &out, Communicator *ex)
+void Runner::check_step(const KvCache &kv_cache, const StepInput &input, const Communicator *communicator) const
 {
-	const uint64_t t_start = device_ns();
-	if (in.T <= 0 || in.T > ubatch)
-		throw std::logic_error(std::format("a step of {} tokens: 1 to {}", in.T, ubatch));
-	if (!m.shard.has_layers())
+	if (input.token_count <= 0 || input.token_count > ubatch)
+		throw std::logic_error(std::format("a step of {} tokens: 1 to {}", input.token_count, ubatch));
+	if (!model_.shard.has_layers())
 		throw std::logic_error("this node has no layers: a node of the head alone is not run");
-	if (kv.n_past + in.T > kv.n_ctx)
-		throw std::runtime_error(std::format("context {} exceeds {}", kv.n_past + in.T, kv.n_ctx));
-	if (m.shard.has_embd && !in.tokens)
+	if (kv_cache.n_past + input.token_count > kv_cache.n_ctx)
+		throw std::runtime_error(
+			std::format("context {} exceeds {}", kv_cache.n_past + input.token_count, kv_cache.n_ctx));
+	if (model_.shard.has_embd && !input.tokens)
 		throw std::logic_error("the first node needs the token ids");
-	if (!m.shard.has_embd && !in.hidden)
+	if (!model_.shard.has_embd && !input.hidden_state)
 		throw std::logic_error("this node needs the hidden state of the node before");
-	if (!ex && m.shard.P > 1)
+	if (!communicator && model_.shard.P > 1)
 		throw std::logic_error(
-			std::format("a step of layers split over {} nodes needs an exchange", m.shard.P));
-	const std::shared_ptr<const StagePlan> held = plan();  // this step's, to its end
-	StepRun s(*this, kv, in, out, ex, *held);
-	ComputingExecutor live(*this);
-	SizingExecutor sized(*this, sizing);
-	StepExecutor &x = sizing ? static_cast<StepExecutor &>(sized) : static_cast<StepExecutor &>(live);
-	clock->begin(in.T);
-	out_probes.clear();
-	cache->cap = graph_cap;
-	s.keep = x.keeps(s);
+			std::format("a step of layers split over {} nodes needs an exchange", model_.shard.P));
+}
+
+void Runner::run_step(KvCache &kv_cache, const StepInput &input, StepOutput &output, Communicator *communicator)
+{
+	ComputingExecutor executor(*this);
+	carry_out_step(kv_cache, input, output, communicator, executor);
+}
+
+namespace {
+
+// While steps are sized nothing is exchanged.
+struct NoOtherNodes final : Communicator {
+	bool exchange_sum(uint32_t, std::vector<float> &, size_t) override { return true; }
+	void hand_on(const std::vector<float> &) override {}
+	void give_handoff(std::vector<float> &&) override {}
+	bool wait_for_handoff(std::vector<float> &) override { return true; }
+};
+
+}  // namespace
+
+void Runner::size_step(KvCache &kv_cache, const StepInput &input, Sizing &sizing)
+{
+	SizingExecutor executor(*this, sizing);
+	NoOtherNodes others;
+	StepOutput output;
+	carry_out_step(kv_cache, input, output, &others, executor);
+}
+
+void Runner::carry_out_step(KvCache &kv_cache, const StepInput &input, StepOutput &output, Communicator *communicator,
+	StepExecutor &executor)
+{
+	const uint64_t began_at = device_ns();
+	check_step(kv_cache, input, communicator);
+	const std::shared_ptr<const StagePlan> step_plan = plan();  // the step keeps it if the model changes
+	StepRun step(*this, kv_cache, input, output, communicator, *step_plan);
+	clock_->begin(input.token_count);
+	step.keeps_graphs = executor.begin_keeping(step);
 	struct StepEnd {  // however the step ends
-		Runner &r;
-		uint64_t id;
-		StepOutput &out;
+		Runner &runner;
+		uint64_t kv_cache_id;
+		StepOutput &output;
 		~StepEnd()
 		{
-			r.cache->end(id);
-			out.times = r.clock->t;
+			runner.graph_cache_->end(kv_cache_id);
+			output.times = runner.clock_->times;
 		}
-	} done{ *this, kv.id, out };
-	if (!s.prepare(x) || !walk(s, x, t_start)) {  // the rows given not the step's, or the exchange said to leave:
-						      // its tokens joined the KV cache, which is given up
-		out.left = true;
+	} end{ *this, kv_cache.id, output };
+	if (!step.prepare(executor) || !walk_subgraphs(step, executor, began_at)) {
+		output.is_left = true;
 		return;
 	}
-	clock->end();
-	kv.n_past += s.T;
+	clock_->end();
+	kv_cache.n_past += step.T;
 }
 
-// A step walks its plan (stage_plan.h), a graph a piece, cut at the all-reduces and at the router's choice.
-// Between the graphs only the all-reduces' values and the router's choice go
-// through the host; the rest is carried in the node's memory (a kept graph's buffer, or a CarryBuffer). With a handoff
-// the step waits for the stage before's sum first, and a stage that hands one on gives what it hands on as soon as
-// it is made (Subgraph::gives_handed), and ends with its partial sum (Communicator). False: the exchange said to leave
-// the step.
-bool Runner::walk(StepRun &s, StepExecutor &x, uint64_t t_start)
+// What the step goes on with is read back. What the stage hands on, besides the handoff's sum, leaves at once.
+void Runner::read_outputs(StepRun &step, StepExecutor &executor, const Subgraph &subgraph, BuiltGraph &graph)
 {
-	s.own = x.carry(s);
-	if (s.own)
+	switch (subgraph.kind) {
+	case SubgraphKind::ple:     // this node's share of the value, then what is added: the key's sums
+	case SubgraphKind::ffn_in:  // this node's share of the input, then what is added: the router's logits
+		executor.read_output(graph, 0, step.partial_sum);
+		executor.read_output(graph, 1, step.added);
+		step.partial_sum.insert(step.partial_sum.end(), step.added.begin(), step.added.end());
+		break;
+	case SubgraphKind::router:
+		executor.read_output(graph, 0, step.experts);
+		executor.read_output(graph, 1, step.expert_weights);
+		break;
+	case SubgraphKind::last:
+		executor.read_output(graph, 0, step.output.hidden_state);
+		if (step.head)
+			executor.read_output(graph, 1, step.output.head_input);
+		break;
+	default:
+		executor.read_output(graph, 0, step.partial_sum);
+	}
+	if (subgraph.gives_handed) {
+		const int handed = (int)graph.outs.size() - 2;
+		executor.read_output(graph, handed, step.output.hidden_state);
+		executor.read_output(graph, handed + 1, step.added);
+		step.output.hidden_state.insert(step.output.hidden_state.end(), step.added.begin(), step.added.end());
+		executor.hand_on(step);
+	}
+}
+
+// The plan's subgraphs in order (model/step/stage_plan.h), a graph each. Between two of them only an all-reduce's value
+// and the router's choice go through the host. The rest stays where the next graph reads it.
+bool Runner::walk_subgraphs(StepRun &step, StepExecutor &executor, uint64_t began_at)
+{
+	step.carry_buffer = executor.take_carry(step);
+	if (step.carry_buffer)
 		for (int k = 0; k < c_n; k++)
-			s.src[k] = s.own->v[k];
-	clock->setup(t_start);
-	if (s.plan.handed_in) {
-		s.partial.assign((size_t)s.plan.handed_in->value(s.plan.P) * s.T, 0.0f);
-		if (!x.handed_sum(s))
+			step.carried[k] = step.carry_buffer->values[k];
+	clock_->count_setup(began_at);
+	if (step.plan.handed_in) {
+		step.partial_sum.assign((size_t)step.plan.handed_in->value(step.plan.P) * step.T, 0.0f);
+		if (!executor.wait_for_handoff(step))
 			return false;
 	}
-	int mx = 0;  // this node's experts a token, of the router's choice of the layer
-	for (const Subgraph &p : s.plan.subgraphs) {
-		if (p.kind == SubgraphKind::experts && mx == 0 &&
-			!m.L[p.il].up_sh)  // none of this node's: a partial sum of 0
-			s.partial.assign((size_t)s.E * s.T, 0.0f);
+	int own_expert_count = 0;  // of this node a token, by the router's choice
+	for (const Subgraph &subgraph : step.plan.subgraphs) {
+		if (subgraph.kind == SubgraphKind::experts && own_expert_count == 0 &&
+			!model_.L[subgraph.il].up_sh)  // this node adds nothing
+			step.partial_sum.assign((size_t)step.E * step.T, 0.0f);
 		else {
-			std::unique_ptr<BuiltGraph> once;  // a graph not kept: done with once its outputs are read
-			const uint64_t t0 = device_ns();
-			BuiltGraph &b =
-				graph(x, s, s.key(p.place, p.kind == SubgraphKind::experts ? mx : 0, s.flags(p)),
-					[&](GraphBuilder &bd) {
-				bd.from = s.src;  // where the values the graphs before it carry are
-				bd.kept = s.keep;
-				build_subgraph(bd, s, p, mx);
+			std::unique_ptr<BuiltGraph> once;  // a graph that is not kept
+			const uint64_t build_began_at = device_ns();
+			BuiltGraph &graph = take_graph(executor, step,
+				step.key_of(subgraph.place,
+					subgraph.kind == SubgraphKind::experts ? own_expert_count : 0,
+					step.flags_of(subgraph)),
+				[&](GraphBuilder &builder) {
+				builder.from = step.carried;
+				builder.kept = step.keeps_graphs;
+				build_subgraph(builder, step, subgraph, own_expert_count);
 			}, once);
-			x.run(s, b, t0, once != nullptr);
-			switch (p.kind) {
-			case SubgraphKind::ple:     // this node's share of the value, then the key's sums over it
-			case SubgraphKind::ffn_in:  // this node's share of the input, then the router's logits of it
-				x.read(b, 0, s.partial);
-				x.read(b, 1, s.added);
-				s.partial.insert(s.partial.end(), s.added.begin(), s.added.end());
-				break;
-			case SubgraphKind::router:
-				x.read(b, 0, s.sel);
-				x.read(b, 1, s.wts);
-				break;
-			case SubgraphKind::last:  // the hidden state (for the next stage, and the watch), the head's
-						  // input
-				x.read(b, 0, s.out.hidden);
-				if (s.head)
-					x.read(b, 1, s.out.head_input);
-				break;
-			default:
-				x.read(b, 0, s.partial);
-			}
-			if (p.gives_handed) {  // what the stage hands on but the handoff's sum, given at once
-				const int at = (int)b.outs.size() - 2;
-				x.read(b, at, s.out.hidden);
-				x.read(b, at + 1, s.added);
-				s.out.hidden.insert(s.out.hidden.end(), s.added.begin(), s.added.end());
-				x.hand_on(s);
-			}
+			executor.run_graph(step, graph, build_began_at, once != nullptr);
+			read_outputs(step, executor, subgraph, graph);
 		}
-		if (p.kind == SubgraphKind::router) {
-			if (watch)
-				watch->routed(p.il, s.sel);
-			mx = x.experts(s);
+		if (subgraph.kind == SubgraphKind::router) {
+			if (watch_)
+				watch_->on_routed(subgraph.il, step.experts);
+			own_expert_count = executor.choose_own_experts(step);
 		}
-		if (p.ar && !x.sum(s, p))
+		if (subgraph.ar && !executor.exchange_sum(step, subgraph))
 			return false;
-		if (p.hands_on)
-			x.give(s);
+		if (subgraph.hands_on)
+			executor.give_handoff(step);
 	}
-	if (watch)
-		watch->ended(s.out.hidden);
-	if (s.head)
-		s.out.hidden.clear();
+	if (watch_)
+		watch_->on_ended(step.output.hidden_state);
+	if (step.head)
+		step.output.hidden_state.clear();
 	return true;
 }
 
-// This node's rows of the head on its input (runner.h): a graph of the product (and its probes), kept for the
-// next of as many tokens; on the Runner's backend, padded as a step's work, settled before the logits go out. Its
-// probes join the last step's.
-void Runner::head(const float *input, int T, std::vector<float> &logits)
+std::unique_ptr<BuiltGraph> Runner::make_head_graph(int token_count)
 {
-	if (!m.shard.has_head)
+	if (!model_.shard.has_head)
 		throw std::logic_error("this node has no rows of the head");
-	if (T <= 0 || T > ubatch)
-		throw std::logic_error(std::format("the head on {} tokens: 1 to {}", T, ubatch));
-	if (!head_built || head_T != T || head_probes != probes) {
-		head_built.reset();
-		auto b = std::make_unique<BuiltGraph>();
-		constexpr size_t cap = 16;  // the input, the product, a probe's copy
-		b->mem.resize(graph_bytes(cap));
-		make(*b, b->mem.data(), b->mem.size(), cap, T, m.hp, [&](GraphBuilder &bd) {
-			bd.out(head_rows_graph(bd.g, m, bd.in(in_cur, GGML_TYPE_F32, m.hp.n_embd, T)));
-		});
-		if (sizing) {  // sized, as kept: its metadata and its allocator's buffer (place -2)
-			if (!scratch)
-				scratch = std::make_unique<Scratch>(be);
-			size_t buffer = 0;
-			ggml_gallocr_reserve_n_size(scratch->ga, b->gf, nullptr, nullptr, &buffer);
-			sizing->graphs.push_back({ T, 0, 0, 0, -2, 0, 0, true, b->mem.size(), buffer });
-			return;
-		}
-		// placed by an allocator of its own for the while (not the scratch's: another step's graph may be
-		// under way in it, the CPU let go mid-graph) and moved to its buffer
-		ggml_backend_buffer_type_t buft = ggml_backend_get_default_buffer_type(be);
-		const std::vector<ggml_tensor *> fresh = unplaced(*b);
-		ggml_gallocr_t ga = ggml_gallocr_new(buft);
-		if (!ggml_gallocr_alloc_graph(ga, b->gf))
-			throw std::runtime_error("cannot allocate the head's graph");
-		b->bytes = b->mem.size() + move_out(*b, fresh, buft, ga);
-		head_built = std::move(b);
-		head_T = T;
-		head_probes = probes;
-	}
-	BuiltGraph &b = *head_built;
-	clock->alone(
-		be, b.gf, T, [&] { ggml_backend_tensor_set(b.in[in_cur], input, 0, ggml_nbytes(b.in[in_cur])); }, [&] {
-		get(b.outs[0], logits);
-		keep_probes(b);
+	if (token_count <= 0 || token_count > ubatch)
+		throw std::logic_error(std::format("the head on {} tokens: 1 to {}", token_count, ubatch));
+	auto graph = std::make_unique<BuiltGraph>();
+	constexpr size_t node_count = 16;  // the input, the product, a probe's copy
+	graph->mem.resize(metadata_bytes(node_count));
+	build_graph(*graph, graph->mem.data(), graph->mem.size(), node_count, token_count, model_.hp,
+		[&](GraphBuilder &builder) {
+		builder.out(head_rows_graph(
+			builder.g, model_, builder.in(in_cur, GGML_TYPE_F32, model_.hp.n_embd, token_count)));
 	});
+	return graph;
+}
+
+// The graph is kept for the next call with as many tokens. An allocator of its own places it, for another step's graph
+// may lie in the scratch: that step let the CPU go in the middle of it.
+void Runner::compute_head(const float *input, int token_count, std::vector<float> &logits)
+{
+	if (!head_graph_ || head_token_count_ != token_count || head_has_probes_ != wants_probes()) {
+		head_graph_.reset();
+		std::unique_ptr<BuiltGraph> graph = make_head_graph(token_count);
+		ggml_backend_buffer_type_t buffer_type = ggml_backend_get_default_buffer_type(backend_);
+		const std::vector<ggml_tensor *> to_place = find_unplaced(*graph);
+		ggml_gallocr_t allocator = ggml_gallocr_new(buffer_type);
+		if (!ggml_gallocr_alloc_graph(allocator, graph->gf))
+			throw std::runtime_error("cannot allocate the head's graph");
+		graph->bytes = graph->mem.size() + move_out(*graph, to_place, buffer_type, allocator);
+		head_graph_ = std::move(graph);
+		head_token_count_ = token_count;
+		head_has_probes_ = wants_probes();
+	}
+	BuiltGraph &graph = *head_graph_;
+	clock_->compute_outside_step(backend_, graph.gf, token_count,
+		[&] { ggml_backend_tensor_set(graph.in[in_cur], input, 0, ggml_nbytes(graph.in[in_cur])); }, [&] {
+		read_tensor(graph.outs[0], logits);
+		tell_probes(graph);
+	});
+}
+
+void Runner::size_head(int token_count, Sizing &sizing)
+{
+	const std::unique_ptr<BuiltGraph> graph = make_head_graph(token_count);
+	size_t buffer_bytes = 0;
+	ggml_gallocr_reserve_n_size(own_scratch().allocator, graph->gf, nullptr, nullptr, &buffer_bytes);
+	sizing.graphs.push_back({ token_count, 0, 0, 0, -2, 0, 0, true, graph->mem.size(), buffer_bytes });
 }
 
 int greedy(const float *logits, int n_vocab)

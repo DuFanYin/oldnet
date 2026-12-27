@@ -1,6 +1,6 @@
-// The host's costs that a small device's time is charged by (compute_device.h): what a product reading weights costs
-// the host with them in a core's cache (MatmulCosts), and what the other ops' and the work's instructions cost it
-// (OpCosts); the plan's lines of both. measure_costs.h measures them.
+// What work costs the host's CPU, with its data in a core's cache: a small device's time is charged by it
+// (compute_device.h). It is measured once for a run, before the nodes start (measure_costs.h), and every node has it
+// from the plan's lines (runtime/run_plan.h).
 #pragma once
 #include <cstdint>
 #include <map>
@@ -13,77 +13,76 @@
 
 namespace runtime {
 
-// the name of the buffer type of w's ("plain": none)
-std::string buft_of(const ggml_tensor *w);
+// The name of its buffer type. "plain": it is in no buffer.
+std::string buffer_type_of(const ggml_tensor *tensor);
 
-// The tensors that weights hold, and whether an op is a product that reads one of them. Such an op's compute is charged
-// by MatmulCosts, any other's by OpCosts. Any weights count, a vector too: the shared expert's gate is one row, and
-// once the router is cut no matrix of the node's has its kind (f32, rows of n_embd).
+// A product that reads a tensor of the weights is charged by MatmulCosts, any other op by OpCosts. A vector counts as
+// weights too: the shared expert's gate is one row.
 std::unordered_set<const ggml_tensor *> tensors_of(const model::Weights &weights);
 bool is_product_of(const ggml_tensor *op, const std::unordered_set<const ggml_tensor *> &weights);
 
-// The host's cost of a product reading weights with them in a core's cache: ns a byte of weights, and ns a
-// product beyond its weights' bytes (its setup), by the weights' type, buffer type (CPU_REPACK: interleaved), row
-// length and product (experts: MUL_MAT_ID), and the columns multiplied. Made once for a run, before its nodes start
-// (the plan's products lines, runtime/run_plan.h).
+// The products that read weights: ns a byte of the weights, and ns a product beyond its bytes (its setup), by the kind
+// of the weights and by how many columns they are multiplied with.
 struct MatmulCosts {
 	struct Kind {
-		int type = 0;                 // ggml_type
-		std::string buft;             // the name of its buffer type ("plain": none)
-		int64_t k = 0;                // the weights' row length
-		bool experts = false;         // multiplied by MUL_MAT_ID (more than one matrix)
-		std::vector<double> by_cols;  // [n - 1]: ns a byte at n columns (of experts, of an expert)
-		// ns a product beyond its bytes: dense, [n - 1] at n columns; experts, [(s n_used + m - 1) cols + T -
-		// 1] for T tokens choosing m experts each, with the input one row a token (s 0: up and gate) or one row
-		// a chosen expert (s 1: down)
-		std::vector<double> fixed;
+		int type = 0;  // ggml_type
+		std::string buffer_type;
+		int64_t row_length = 0;
+		bool is_experts = false;      // several matrices, multiplied by MUL_MAT_ID
+		std::vector<double> byte_ns;  // [columns - 1]; of experts, with the columns of one expert
+		// A product beyond its bytes: [columns - 1], or, of experts, by fixed_index.
+		std::vector<double> fixed_ns;
+		bool is_of(const ggml_tensor *weights) const;
 	};
-	int cols = 0, n_used = 0;  // the products measured: columns, experts a token
+	int max_columns = 0, max_experts = 0;  // measured: columns of a product, experts a token
 	std::vector<Kind> kinds;
-	uint64_t over = 0;                             // CPU of running an op alone (the least of many empty ops)
-	const Kind *find(const ggml_tensor *w) const;  // the kind of weights w, or none
-	const Kind *find_kind(const Kind &k) const;    // the kind of k's type, buffer type, row length and product
-	// ns a byte of a kind's weights at n columns; ns a dense product beyond its bytes at n columns; ns a product
-	// of experts beyond its bytes, T tokens choosing m each, the input a row a chosen expert (each) or a token.
-	// Past the table: none was measured, it dies.
-	double at(const Kind &k, int64_t n) const;
-	double fixed_at(const Kind &k, int64_t n) const;
-	double fixed_id(const Kind &k, bool each, int64_t m, int64_t T) const;
-	double ns(const Kind &k, double bytes, int64_t n) const { return bytes * at(k, n) + fixed_at(k, n); }
-	std::string str() const;  // for a log
-	// The plan's lines (runtime/run_plan.h): "products <cols> <n_used> <over ns>", then a line a kind, "product
-	// <type> <buffer type> <row length> dense|experts" and its by_cols and fixed, in order
-	std::vector<std::string> lines() const;
-	// a table from such lines; false, and why, if they are not one
+	uint64_t single_op_ns = 0;                           // of the CPU, to run one op alone
+	const Kind *find(const ggml_tensor *weights) const;  // null: no such kind was measured
+	// Each throws if no product of so many columns was measured. Of experts: `tokens` tokens choose `experts` each,
+	// and the input has a row for each expert that a token chooses, or one row a token.
+	double byte_ns_of(const Kind &kind, int64_t columns) const;
+	double fixed_ns_of(const Kind &kind, int64_t columns) const;
+	double fixed_ns_of_experts(const Kind &kind, bool has_row_an_expert, int64_t experts, int64_t tokens) const;
+	size_t fixed_index(bool has_row_an_expert, int64_t experts, int64_t tokens) const
+	{
+		return (size_t)(((has_row_an_expert ? max_experts : 0) + experts - 1) * max_columns + tokens - 1);
+	}
+	double dense_product_ns(const Kind &kind, double bytes, int64_t columns) const
+	{
+		return bytes * byte_ns_of(kind, columns) + fixed_ns_of(kind, columns);
+	}
+	std::string summary() const;  // for a log
+	// "products <columns> <experts a token> <ns of an op alone>", then a line a kind: "product <type> <buffer type>
+	// <row length> dense|experts", byte_ns, fixed_ns.
+	std::vector<std::string> plan_lines() const;
+	// False if these lines are not such a table: why says what is wrong.
 	bool parse(const std::vector<std::string> &lines, std::string &why);
 };
 
-// The host's cost of the ops that are not products reading weights, and of the work outside graphs, by the
-// instructions they retire in user mode (device::thread_instructions): ns an instruction on a core whose other thread
-// is idle, the op's data in its cache. By kind (kind_of) and by the step's tokens, 1 to cols. Made once for a run with
-// the products' (the plan's ops and op lines, runtime/run_plan.h), from steps of a shard of each stage (OpSamples).
+// The other ops, and the work outside graphs: ns an instruction that they retire in user mode
+// (device::thread_instructions). By the kind of op, and by how many tokens its step has.
 struct OpCosts {
-	int cols = 0;       // steps of 1 to cols tokens (0: no table)
-	uint64_t over = 0;  // instructions of running an op alone (the least on ops that do nothing)
-	double sw = 0;      // ns an instruction of the work outside graphs
-	std::map<std::string, std::vector<double>> kinds;  // [T - 1]: ns an instruction in a step of T tokens
-	static std::string kind_of(const ggml_tensor *t);  // e.g. "UNARY.SILU:f32:f32"
-	double at(const std::string &kind, int T) const;   // not in the table: it dies (nothing is guessed)
-	std::string str() const;                           // for a log
-	// "ops <cols> <instructions of an op alone> <ns an instruction outside graphs>", then a line a kind, "op <kind>
-	// <ns an instruction at 1 token> ... <at cols>"
-	std::vector<std::string> lines() const;
-	bool parse(const std::vector<std::string> &lines, std::string &why);  // false, and why, if not one
+	int max_tokens = 0;                                  // measured: tokens of a step (0: nothing was)
+	uint64_t single_op_instructions = 0;                 // to run one op alone
+	double outside_ns = 0;                               // an instruction of the work outside graphs
+	std::map<std::string, std::vector<double>> kinds;    // [tokens - 1]: ns an instruction
+	static std::string kind_of(const ggml_tensor *op);   // e.g. "UNARY.SILU:f32:f32"
+	double instruction_ns(                               // throws if it was not measured
+		const std::string &kind, int tokens) const;  // not in the table: it dies (nothing is guessed)
+	std::string summary() const;                         // for a log
+	// "ops <tokens> <instructions of an op alone> <ns an instruction outside graphs>", then a line a kind:
+	// "op <kind>" and its ns an instruction, by tokens from 1.
+	std::vector<std::string> plan_lines() const;
+	bool parse(const std::vector<std::string> &lines, std::string &why);
 };
 
-// Both tables, as a plan of a small device carries them.
 struct HostCosts {
 	MatmulCosts matmuls;
 	OpCosts others;
-	// From lines of a plan, or of what calibrate printed. The two tables' lines may be mixed, and lines of anything
-	// else are passed over. Throws std::runtime_error if a table is not there or not one.
+	// The two tables may be mixed, and lines of anything else are passed over. Throws std::runtime_error if one of
+	// them is missing or is not whole.
 	static HostCosts parse(const std::vector<std::string> &lines);
-	static bool is_line(const std::string &line);  // of one of the tables
+	static bool is_line(const std::string &line);  // of one of the two tables
 };
 
 }  // namespace runtime

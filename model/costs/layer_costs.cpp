@@ -11,6 +11,7 @@
 
 #include "ggml.h"
 #include "model/costs/graph_sizes.h"
+#include "model/costs/splits.h"
 #include "model/kv_cache.h"
 #include "model/run/runner.h"
 #include "model/step/stage_plan.h"
@@ -138,6 +139,24 @@ ModelData model_costs(const GgufModel &g, int P, int S, int n_ctx, int tokens, c
 	c.graphs = graph_tables(g, P, sp, n_ctx, c.tokens);
 	c.head_graph = rows_most > 0 ? head_graph_bytes(g, rows_most) : 0;
 	return c;
+}
+
+double decode_step_ms(const Hparams &hparams, const Splits &splits, int P, const std::vector<StageReads> &stages,
+	const Speeds &speeds)
+{
+	const double one_way_ms = speeds.net.delay_ms;
+	const double output_bits = (double)handed_floats(hparams, P) * sizeof(float) * 8;
+	const double output_ms = output_bits / (speeds.net.up_mbit * 1e3);
+	double ms = 3 * one_way_ms;
+	for (const StageReads &stage : stages) {
+		ms += read_ms(speeds, stage.bytes);
+		const StagePlan plan = stage_plan(hparams, P, splits, stage.first, stage.last, true);
+		if (stage.last < hparams.n_layer - 1)
+			ms += output_ms + (plan.handoff ? allreduce_ms(speeds, P, *plan.handoff, 1, true) : one_way_ms);
+		for (const AllreduceSpec &allreduce : plan.allreduces)
+			ms += allreduce_ms(speeds, P, allreduce, 1);
+	}
+	return ms;
 }
 
 }  // namespace model

@@ -20,14 +20,16 @@ namespace model {
 // are alike (one when P divides every tensor evenly). Measured once a model, P, n_ctx and tokens in a process.
 std::vector<planning::GraphTable> graph_tables(const GgufModel &g, int P, const Splits &sp, int n_ctx, int tokens);
 
-// The graph of a node's rows of the head, `rows` of them, on a token's input (Runner::head, which keeps it): its
-// metadata and buffer. Measured once a model and rows count in a process.
+// The graph of a node's rows of the head, `rows` of them, on a token's input (Runner::compute_head, which keeps it):
+// its metadata and buffer. Measured once a model and rows count in a process.
 uint64_t head_graph_bytes(const GgufModel &g, int64_t rows);
 
-struct Runner;
+class Runner;
 struct KvCache;
-// A step of T tokens from n_past on r, which sizes graphs (Runner::sizing), on kv (a KV cache with no data), with or
-// without the head's input: with an exchange that is never called if the node's layers are split (as a node's)
-void sized_step(Runner &r, KvCache &kv, int n_past, int T, bool skip_head);
+struct Sizing;
+// The graphs of a step of T tokens from n_past on r (Runner::size_step), of kv (a KV cache with no data), with or
+// without the head's input
+void size_step_at(
+	Runner &runner, KvCache &kv_cache, Sizing &sizing, int first_position, int token_count, bool skips_head);
 
 }  // namespace model

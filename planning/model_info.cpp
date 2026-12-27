@@ -393,30 +393,6 @@ int print_model_data(const Options &options)
 	return 0;
 }
 
-// The time of a decode step on a layout, ms, by the network's cost rule (model/costs/splits.h):
-// - each stage reads its weights, its rows of the head among them, and waits at its all-reduces;
-// - each stage but the last puts its output on its uplink, then the output travels one way; where the handoff is an
-//   all-reduce of the two stages, its partial sums follow on the same uplink, and it is waited at instead;
-// - the head takes three one-way delays: its input goes to every shard, each shard's best token to the stage that takes
-//   the next step, and the token to the first stage.
-double decode_step_ms(const Hparams &hparams, const Budget &budget, const Splits &splits, int P, const Speeds &speeds)
-{
-	const double one_way_ms = speeds.net.delay_ms;
-	const double output_bits = (double)handed_floats(hparams, P) * sizeof(float) * 8;
-	const double output_ms = output_bits / (speeds.net.up_mbit * 1e3);
-	double ms = 3 * one_way_ms;
-	for (const NodeBudget &node : budget.node) {
-		ms += read_ms(speeds, node.stage.read);
-		const StagePlan stage = stage_plan(hparams, P, splits, node.first, node.last, true);
-		if (node.last < hparams.n_layer - 1)
-			ms += output_ms +
-				(stage.handoff ? allreduce_ms(speeds, P, *stage.handoff, 1, true) : one_way_ms);
-		for (const AllreduceSpec &allreduce : stage.allreduces)
-			ms += allreduce_ms(speeds, P, allreduce, 1);
-	}
-	return ms;
-}
-
 // A line a stage: "stage", G, P, the stage, its first and last layer, then the bytes of BUDGET_KEYS
 // (tests/experiments/test_budget.py), in that order.
 void print_stage_lines(const Budget &budget, int G, int P)
@@ -454,7 +430,10 @@ int print_layouts(const Options &options)
 			const ModelBudget budget = layout_budget(model, make_layout(options, G, P), hardware.network,
 				settings, options.graph_cap, devices);
 			print_stage_lines(budget, G, P);
-			const double ms = decode_step_ms(hparams, budget, budget.splits, P, hardware.speeds());
+			std::vector<StageReads> stages;
+			for (const NodeBudget &node : budget.node)
+				stages.push_back({ node.first, node.last, node.stage.read });
+			const double ms = decode_step_ms(hparams, budget.splits, P, stages, hardware.speeds());
 			std::println("layout {} {} {:d} {:d} {:.1f} {} {:d}", G, P, budget.splits.mixes,
 				budget.splits.ple, ms, budget.heaviest().peak(), budget.fits());
 			if (budget.fits() && (!fastest_G || ms < fastest_ms)) {

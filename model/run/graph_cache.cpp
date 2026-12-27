@@ -15,7 +15,7 @@ GraphCache::~GraphCache()
 bool GraphCache::begin(KvCache &kv, const StepShape &sh, bool may, bool again)
 {
 	if (kv.watch && kv.watch != this)
-		throw std::logic_error("Runner::step: a KV cache whose graphs another Runner keeps");
+		throw std::logic_error("Runner::run_step: a KV cache whose graphs another Runner keeps");
 	auto [it, fresh] = kv_caches.try_emplace(kv.id);
 	KvCacheEntry &o = it->second;
 	if (fresh) {
@@ -23,7 +23,7 @@ bool GraphCache::begin(KvCache &kv, const StepShape &sh, bool may, bool again)
 		kv.watch = this;
 	}
 	if (o.stepping)
-		throw std::logic_error("Runner::step: a KV cache whose step is under way");
+		throw std::logic_error("Runner::run_step: a KV cache whose step is under way");
 	if (!(sh == o.shape)) {
 		drop(o, false);
 		o.shape = sh;
@@ -32,14 +32,14 @@ bool GraphCache::begin(KvCache &kv, const StepShape &sh, bool may, bool again)
 	o.began = ++clock;
 	o.stepping = true;
 	o.refused = false;
-	const size_t most = alone[sh.T > 1];
+	const size_t most = alone[sh.token_count > 1];
 	const size_t has = std::max(o.bytes, o.would);
 	const size_t need = has ? has : most;  // what its graphs take, or would
 	// graphs of this shape kept by the step before: run, with any built beside them kept too
 	const bool keeps = may && cap > 0 && (again || o.bytes > 0) && most <= cap;
 	if (keeps)
-		room(o, need);
-	if (most > cap || others(o) + need > cap) {  // its graphs, if any, go
+		make_room(o, need);
+	if (most > cap || count_others_bytes(o) + need > cap) {  // its graphs, if any, go
 		drop(o, true);
 		return false;
 	}
@@ -72,10 +72,10 @@ BuiltGraph *GraphCache::keep(const GraphKey &k, std::unique_ptr<BuiltGraph> &b)
 	if (o.refused)
 		return nullptr;
 	const size_t with = o.bytes + b->bytes;
-	size_t &most = alone[o.shape.T > 1];
+	size_t &most = alone[o.shape.token_count > 1];
 	most = std::max(most, with);
-	room(o, with);
-	if (others(o) + with > cap) {
+	make_room(o, with);
+	if (count_others_bytes(o) + with > cap) {
 		o.refused = true;
 		o.would = std::max(o.would, with);
 		return nullptr;
@@ -88,7 +88,7 @@ BuiltGraph *GraphCache::keep(const GraphKey &k, std::unique_ptr<BuiltGraph> &b)
 	return kept;
 }
 
-size_t GraphCache::others(const KvCacheEntry &o) const
+size_t GraphCache::count_others_bytes(const KvCacheEntry &o) const
 {
 	size_t n = 0;
 	for (const auto &[id, s] : kv_caches)
@@ -97,9 +97,9 @@ size_t GraphCache::others(const KvCacheEntry &o) const
 	return n;
 }
 
-void GraphCache::room(const KvCacheEntry &o, size_t need)
+void GraphCache::make_room(const KvCacheEntry &o, size_t need)
 {
-	while (others(o) + need > cap) {
+	while (count_others_bytes(o) + need > cap) {
 		KvCacheEntry *old = nullptr;
 		for (auto &[id, s] : kv_caches)
 			if (!s.stepping && s.bytes > 0 && s.began < o.before && (!old || s.began < old->began))
@@ -110,7 +110,7 @@ void GraphCache::room(const KvCacheEntry &o, size_t need)
 	}
 }
 
-void GraphCache::drop(KvCacheEntry &o, bool evicted)
+void GraphCache::drop(KvCacheEntry &o, bool is_evicted)
 {
 	const uint64_t id = o.kv->id;
 	size_t n = 0;
@@ -121,7 +121,7 @@ void GraphCache::drop(KvCacheEntry &o, bool evicted)
 	}
 	o.bytes = o.would = 0;
 	stats.kept = graphs.size();
-	if (evicted)
+	if (is_evicted)
 		stats.evicted += n;
 }
 

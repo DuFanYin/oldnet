@@ -16,7 +16,7 @@ public:
 	}
 	const device::CoreCosts costs;
 
-	// each as device::CoreTimeline's
+	// Each is device::CoreTimeline's.
 	uint64_t high(uint64_t t, uint64_t w)
 	{
 		const std::lock_guard<std::mutex> lock(mutex_);

@@ -8,20 +8,19 @@ diff --git a/runtime/node/compute.cpp b/runtime/node/compute.cpp
  
  #include <algorithm>
 +#include <cmath>
- #include <cstdarg>
  #include <cstring>
  
-@@ -324,7 +325,13 @@
- 	std::vector<char> s;
- 	h.runner()->outside([&] {
- 		s = allreduce == head_allreduce ? best_argmax(partial_sums, why)
- 						: sum_partial_sums(partial_sums, added, why);
+ #include "device/clock.h"
+@@ -537,6 +538,12 @@ std::vector<char> RealCompute::add_partial_sums(
+ 	step.shard.runner()->work_outside_step([&] {
+ 		sum = allreduce == head_allreduce ? best_argmax(partial_sums, why)
+ 						  : sum_partial_sums(partial_sums, added_bytes, why);
 +		if (allreduce != head_allreduce &&
-+			s.size() >= added) {  // broken: every word of the sum one unit in the last place up
-+			float *v = (float *)(s.data() + s.size() - added);
-+			for (size_t i = 0; i < added / sizeof(float); i++)
-+				v[i] = nextafterf(v[i], INFINITY);
++			sum.size() >= added_bytes) {  // broken: every word of the sum one unit in the last place up
++			float *values = (float *)(sum.data() + sum.size() - added_bytes);
++			for (size_t i = 0; i < added_bytes / sizeof(float); i++)
++				values[i] = nextafterf(values[i], INFINITY);
 +		}
- 		return (uint64_t)(partial_sums.size() + 1) * s.size();  // the partial sums read, the sum written
+ 		return (uint64_t)(partial_sums.size() + 1) * sum.size();  // read, and written
  	});
- 	if (s.empty()) {
+ 	if (sum.empty())

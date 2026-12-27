@@ -1,0 +1,96 @@
+// A request's step waiting at an all-reduce, between two threads.
+#pragma once
+#include <condition_variable>
+#include <cstdint>
+#include <mutex>
+#include <optional>
+
+#include "protocol/io/compute.h"
+
+namespace runtime {
+
+// The request's thread waits. The loop's thread gives it what came: the sum or the partial sums, which end the wait,
+// and slices of the partial sums to add meanwhile. Only what is for the wait under way is taken. What comes for another
+// KV cache, step or all-reduce, or before the wait begins or after it ended, is not.
+//
+// It is under the request's lock, which also keeps the request's ops and which of them are left.
+class AllreduceWait {
+public:
+	struct WaitedValue {
+		uint32_t kv_cache_version = 0, allreduce = 0;
+		int32_t step = 0;
+		bool operator==(const WaitedValue &) const = default;
+	};
+	// changed: signals what changes under the lock. cut: the ops before this one are left.
+	AllreduceWait(std::mutex &mutex, std::condition_variable &changed, const uint64_t &cut)
+		: mutex_(mutex),
+		  changed_(changed),
+		  cut_(cut)
+	{
+	}
+
+	// The request's thread, in the op of this number. False: that op is left already.
+	bool begin(uint64_t op_number, const WaitedValue &value)
+	{
+		const std::lock_guard<std::mutex> lock(mutex_);
+		if (op_number < cut_)
+			return false;
+		op_number_ = op_number;
+		value_ = value;
+		is_waiting_ = true;
+		last_.reset();
+		slice_.reset();
+		return true;
+	}
+
+	// The loop's thread. True: it is taken (the wait is for this value, and has none of its kind yet).
+	bool give(const WaitedValue &value, protocol::AllreduceInput &&input)
+	{
+		{
+			const std::lock_guard<std::mutex> lock(mutex_);
+			std::optional<protocol::AllreduceInput> &place = is_slice(input) ? slice_ : last_;
+			if (!is_waiting_ || last_ || !(value_ == value) || place)
+				return false;
+			place = std::move(input);
+		}
+		changed_.notify_all();
+		return true;
+	}
+
+	// The request's thread. A slice: the wait goes on. The sum or the partial sums, or nothing, as the op is left:
+	// it has ended.
+	std::optional<protocol::AllreduceInput> wait()
+	{
+		std::unique_lock<std::mutex> lock(mutex_);
+		changed_.wait(lock, [&] { return last_ || slice_ || op_number_ < cut_; });
+		if (last_ || op_number_ < cut_) {
+			is_waiting_ = false;
+			slice_.reset();
+			return take(last_);
+		}
+		return take(slice_);
+	}
+
+	static bool is_slice(const protocol::AllreduceInput &input)
+	{
+		return input.kind == protocol::AllreduceInput::Kind::slice;
+	}
+
+private:
+	static std::optional<protocol::AllreduceInput> take(std::optional<protocol::AllreduceInput> &place)
+	{
+		std::optional<protocol::AllreduceInput> taken = std::move(place);
+		place.reset();
+		return taken;
+	}
+
+	std::mutex &mutex_;
+	std::condition_variable &changed_;
+	const uint64_t &cut_;
+	uint64_t op_number_ = 0;
+	WaitedValue value_;
+	bool is_waiting_ = false;
+	std::optional<protocol::AllreduceInput> last_, slice_;  // last_: what ends the wait
+};
+
+}  // namespace runtime

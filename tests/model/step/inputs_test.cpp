@@ -1,31 +1,17 @@
 // Tests of the rows a step reads of the tables (model/step/inputs.h).
-#include <algorithm>
-#include <cmath>
-#include <cstdlib>
-#include <cstring>
-#include <functional>
-#include <memory>
-#include <optional>
-#include <string>
-#include <sys/wait.h>
-#include <tuple>
-#include <unistd.h>
+#include "model/step/inputs.h"
+
+#include <cstdint>
+#include <utility>
 #include <vector>
 
-#include "device/clock.h"
-#include "ggml-cpu.h"
-#include "model/costs/layer_costs.h"
-#include "model/run/graph_cache.h"
-#include "model/run/runner.h"
-#include "model/step/graph.h"
-#include "model/step/inputs.h"
-#include "model/step/stage_plan.h"
+#include "model/hparams.h"
 #include "model/tables.h"
-#include "tests/model/harness.h"
+#include "tests/check.h"
 
 using namespace model;
 
-// PLE n-grams of up to 3 tokens, 2 heads each of 2- and 3-grams, token 2 the end of a text
+// N-grams of up to 3 tokens, 2 heads each for those of 2 and of 3. Token 2 ends a text.
 static Hparams ple_hparams()
 {
 	Hparams hp{};
@@ -39,13 +25,12 @@ static Hparams ple_hparams()
 	return hp;
 }
 
-// A token's rows: its n-gram with the tokens before it, cut at the text's start and at an end of text
-// before it (the rest of the n-gram taken as ends of text), the products xor-ed, per head modulo its
-// vocabulary plus its offset. Worked by hand.
-TEST(ple_rows)
+// An n-gram reaches back to the text's start, and takes ends of text for what is before it. The rows are worked by
+// hand: the xor of the products, for each head modulo its vocabulary and with its offset.
+TEST(ple_rows_are_those_of_each_tokens_n_gram)
 {
 	const Hparams hp = ple_hparams();
-	const std::vector<int32_t> toks = { 4, 5, 2, 9 };
+	const std::vector<int32_t> tokens = { 4, 5, 2, 9 };
 	const std::vector<int32_t> want = {
 		6,
 		11,
@@ -65,43 +50,41 @@ TEST(ple_rows)
 		33,  // 9 (2, 2), cut at the 2 before it: 27 ^ 10 = 17; 17 ^ 18 = 3
 	};
 	std::vector<int32_t> rows;
-	ple_rows(hp, toks, 4, rows);
+	ple_rows(hp, tokens, 4, rows);
 	CHECK(rows == want);
-	// a step of the last two tokens: their n-grams reach back into the tokens before the step
-	ple_rows(hp, toks, 2, rows);
+	// The n-grams of a step's tokens reach back into the tokens before the step.
+	ple_rows(hp, tokens, 2, rows);
 	CHECK(rows == std::vector<int32_t>(want.begin() + 8, want.end()));
 }
 
-// The rows each table is read at: the step's tokens for the embeddings, their n-grams for the PLE table,
-// only for the tables this node reads
-TEST(step_rows)
+// The embeddings are read by the step's tokens, the PLE table by their n-grams.
+TEST(step_rows_are_of_the_tables_that_are_there)
 {
 	const Hparams hp = ple_hparams();
-	const std::vector<int32_t> toks = { 4, 5, 2, 9 };
+	const std::vector<int32_t> tokens = { 4, 5, 2, 9 };
 	TableInfo tables[tab_n];
 	tables[tab_embd].there = tables[tab_ple].there = true;
-	StepRows r;
-	step_rows(hp, tables, toks, 3, r);
+	StepRows rows;
+	step_rows(hp, tables, tokens, 3, rows);
 	std::vector<int32_t> ple;
-	ple_rows(hp, toks, 3, ple);
-	CHECK(r.ids[tab_embd] == std::vector<int32_t>({ 5, 2, 9 }));
-	CHECK(r.ids[tab_ple] == ple && ple.size() == 12);
+	ple_rows(hp, tokens, 3, ple);
+	CHECK(rows.ids[tab_embd] == std::vector<int32_t>({ 5, 2, 9 }));
+	CHECK(rows.ids[tab_ple] == ple && ple.size() == 12);
 	tables[tab_ple].there = false;
-	step_rows(hp, tables, toks, 1, r);
-	CHECK(r.ids[tab_embd] == std::vector<int32_t>({ 9 }) && r.ids[tab_ple].empty());
+	step_rows(hp, tables, tokens, 1, rows);
+	CHECK(rows.ids[tab_embd] == std::vector<int32_t>({ 9 }) && rows.ids[tab_ple].empty());
 	tables[tab_embd].there = false;
 	tables[tab_ple].there = true;
-	step_rows(hp, tables, toks, 1, r);
-	ple_rows(hp, toks, 1, ple);
-	CHECK(r.ids[tab_embd].empty() && r.ids[tab_ple] == ple);
+	step_rows(hp, tables, tokens, 1, rows);
+	ple_rows(hp, tokens, 1, ple);
+	CHECK(rows.ids[tab_embd].empty() && rows.ids[tab_ple] == ple);
 }
 
-// A step's rows' bytes as given to a node that does not hold the tables (step_rows_bytes, of T alone): those of the
-// rows step_rows reads, of each table there, whatever the tokens
-TEST(step_rows_bytes)
+// It is known from the number of tokens alone, for a node that gets the rows with the step.
+TEST(step_rows_bytes_is_the_size_of_the_steps_rows)
 {
 	const Hparams hp = ple_hparams();
-	const std::vector<int32_t> toks = { 4, 5, 2, 9, 1 };
+	const std::vector<int32_t> tokens = { 4, 5, 2, 9, 1 };
 	TableInfo tables[tab_n];
 	tables[tab_embd].row_bytes = 2176;
 	tables[tab_ple].row_bytes = 72;
@@ -109,9 +92,9 @@ TEST(step_rows_bytes)
 		for (int token_count = 1; token_count <= 3; token_count++) {
 			tables[tab_embd].there = embd;
 			tables[tab_ple].there = ple;
-			StepRows r;
-			step_rows(hp, tables, toks, token_count, r);
-			const size_t bytes = r.ids[tab_embd].size() * 2176 + r.ids[tab_ple].size() * 72;
+			StepRows rows;
+			step_rows(hp, tables, tokens, token_count, rows);
+			const size_t bytes = rows.ids[tab_embd].size() * 2176 + rows.ids[tab_ple].size() * 72;
 			CHECK(step_rows_bytes(hp, tables, token_count) == bytes && bytes > 0);
 		}
 }

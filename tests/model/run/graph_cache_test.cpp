@@ -1,270 +1,266 @@
 // Tests of which graphs a Runner keeps (model/run/graph_cache.h).
-#include <algorithm>
-#include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <functional>
-#include <memory>
-#include <optional>
-#include <string>
-#include <sys/wait.h>
-#include <tuple>
-#include <unistd.h>
-#include <vector>
-
-#include "device/clock.h"
-#include "ggml-cpu.h"
-#include "model/costs/layer_costs.h"
 #include "model/run/graph_cache.h"
-#include "model/run/runner.h"
-#include "model/step/graph.h"
-#include "model/step/inputs.h"
-#include "model/step/stage_plan.h"
-#include "model/tables.h"
-#include "tests/model/harness.h"
+
+#include <cstddef>
+#include <memory>
+
+#include "model/kv_cache.h"
+#include "model/step/built.h"
+#include "tests/check.h"
 
 using namespace model;
 
-// a step of T tokens of layers 0-0, with the tokens; n_kv, n_pool: an attention layer's
-static StepShape shape(int T, int n_kv = 0, int n_pool = 0) { return StepShape{ 0, 0, true, T, n_kv, n_pool }; }
+namespace {
 
-static GraphKey key(const KvCache &st, const StepShape &sh, int place)
+struct TestKvCache : KvCache {
+	explicit TestKvCache(uint64_t id_) { id = id_; }
+};
+
+// Of a step of layer 0 with the tokens. n_kv, n_pool: an attention layer's.
+StepShape shape_of(int token_count, int n_kv = 0, int n_pool = 0)
 {
-	return GraphKey{ st.id, sh.T, sh.n_kv, sh.n_pool, 0, place, 0, 0 };
+	return StepShape{ 0, 0, true, token_count, n_kv, n_pool };
 }
 
-// a graph of `bytes` for st at place, given the cache to keep as Runner::graph gives one it has built: whether
-// it is kept
-static bool keep(GraphCache &c, const KvCache &st, const StepShape &sh, int place, size_t bytes)
+GraphKey key_of(const KvCache &kv_cache, const StepShape &shape, int place)
 {
-	auto b = std::make_unique<BuiltGraph>();
-	b->bytes = bytes;
-	BuiltGraph *kept = c.keep(key(st, sh, place), b);
-	return kept && !b && kept->bytes == bytes;
+	return GraphKey{ kv_cache.id, shape.token_count, shape.n_kv, shape.n_pool, 0, place, 0, 0 };
 }
 
-// the graphs kept for st
-static size_t kept(const GraphCache &c, const KvCache &st)
+// Gives the cache a graph of so many bytes, as Runner::take_graph gives one that it has built. Returns whether it is
+// kept.
+bool keep_graph(GraphCache &cache, const KvCache &kv_cache, const StepShape &shape, int place, size_t bytes)
 {
-	size_t n = 0;
-	for (const auto &[k, b] : c.graphs)
-		n += k.kv_cache == st.id;
-	return n;
+	auto graph = std::make_unique<BuiltGraph>();
+	graph->bytes = bytes;
+	const BuiltGraph *kept = cache.keep(key_of(kv_cache, shape, place), graph);
+	return kept && !graph && kept->bytes == bytes;
 }
 
-// A step of st of shape sh with n graphs of `bytes` each, as Runner::step goes: a graph kept for its place
-// is run again, any other is built, and given the cache to keep if the step keeps its graphs. Returns whether
-// it keeps them (as it begins).
-static bool step(GraphCache &c, KvCache &st, const StepShape &sh, bool again, int n, size_t bytes)
+size_t count_kept(const GraphCache &cache, const KvCache &kv_cache)
 {
-	const bool keeps = c.begin(st, sh, true, again);
-	for (int place = 0; place < n; place++)
-		if (keeps && !c.find(key(st, sh, place)))
-			keep(c, st, sh, place, bytes);
-	c.end(st.id);
+	size_t count = 0;
+	for (const auto &[key, graph] : cache.graphs)
+		count += key.kv_cache == kv_cache.id;
+	return count;
+}
+
+// A step of graph_count graphs of so many bytes each, as Runner::run_step goes. next_has_same_size: of as many tokens.
+// Returns whether the step keeps its graphs, as it begins.
+bool run_step(GraphCache &cache, KvCache &kv_cache, const StepShape &shape, bool next_has_same_size, int graph_count,
+	size_t bytes)
+{
+	const bool keeps = cache.begin(kv_cache, shape, true, next_has_same_size);
+	for (int place = 0; place < graph_count; place++)
+		if (keeps && !cache.find(key_of(kv_cache, shape, place)))
+			keep_graph(cache, kv_cache, shape, place, bytes);
+	cache.end(kv_cache.id);
 	return keeps;
 }
 
-// Over the cap, room is made from the KV caches idle since the asking state's step before, the least
-// recently stepped first; never from one stepped since, nor from one whose step is under way.
-TEST(cache_room)
+}  // namespace
+
+// Room is made from the KV caches that are idle since the step before of the one that asks, the least recent first.
+TEST(graph_cache_makes_room_from_the_kv_cache_idle_longest)
 {
-	GraphCache c;
-	c.cap = 100;
-	KvCache a, b, x, d;
-	a.id = 1, b.id = 2, x.id = 3, d.id = 4;
-	CHECK(step(c, a, shape(1), true, 1, 30));
-	CHECK(step(c, b, shape(1), true, 1, 30));
-	CHECK(step(c, x, shape(1), true, 1, 30));
-	CHECK(c.stats.bytes == 90 && c.stats.kept == 3);
-	// d's first step: no KV cache is idle since its step before (it has none), so it makes no room, and does
-	// not fit
-	CHECK(!step(c, d, shape(1), true, 1, 30));
-	CHECK(kept(c, a) == 1 && kept(c, b) == 1 && kept(c, x) == 1 && kept(c, d) == 0);
-	CHECK(c.stats.evicted == 0);
-	// a steps again and runs its graph
-	CHECK(step(c, a, shape(1), true, 1, 30));
-	CHECK(c.stats.again == 1);
-	// d's second step: b and x were idle since d's first; b, stepped longer ago, goes; a stepped since
-	CHECK(step(c, d, shape(1), true, 1, 30));
-	CHECK(kept(c, a) == 1 && kept(c, b) == 0 && kept(c, x) == 1 && kept(c, d) == 1);
-	CHECK(c.stats.evicted == 1 && c.stats.bytes == 90 && c.stats.kept == 3);
-
-	// a KV cache whose step is under way is not evicted, though it stepped longest ago
-	GraphCache u;
-	u.cap = 70;
-	KvCache p, q, r;
-	p.id = 1, q.id = 2, r.id = 3;
-	CHECK(u.begin(p, shape(1), true, true));  // p's step under way: it waits in an all-reduce
-	CHECK(keep(u, p, shape(1), 0, 30));
-	CHECK(step(u, q, shape(1), true, 1, 30));
-	CHECK(!step(u, r, shape(1), true, 1, 30));
-	CHECK(step(u, r, shape(1), true, 1, 30));
-	CHECK(kept(u, p) == 1 && kept(u, q) == 0 && kept(u, r) == 1);
-	u.end(p.id);
-
-	// a graph kept within a step (its KV cache's graphs grow: more experts a token) makes room as a step
-	// begins does
-	GraphCache g;
-	g.cap = 100;
-	KvCache e, f;
-	e.id = 1, f.id = 2;
-	CHECK(step(g, e, shape(1), true, 1, 50));
-	CHECK(step(g, f, shape(1), true, 1, 40));
-	CHECK(g.begin(f, shape(1), true, true));
-	CHECK(keep(g, f, shape(1), 1, 30));
-	g.end(f.id);
-	CHECK(kept(g, e) == 0 && kept(g, f) == 2 && g.stats.evicted == 1 && g.stats.bytes == 70);
+	TestKvCache first(1), second(2), third(3), fourth(4);
+	GraphCache cache;
+	cache.cap = 100;
+	CHECK(run_step(cache, first, shape_of(1), true, 1, 30));
+	CHECK(run_step(cache, second, shape_of(1), true, 1, 30));
+	CHECK(run_step(cache, third, shape_of(1), true, 1, 30));
+	CHECK(cache.stats.bytes == 90 && cache.stats.kept == 3);
+	// It has had no step before, so none is idle since.
+	CHECK(!run_step(cache, fourth, shape_of(1), true, 1, 30));
+	CHECK(count_kept(cache, first) == 1 && count_kept(cache, second) == 1 && count_kept(cache, third) == 1 &&
+		count_kept(cache, fourth) == 0);
+	CHECK(cache.stats.evicted == 0);
+	CHECK(run_step(cache, first, shape_of(1), true, 1, 30));
+	CHECK(cache.stats.again == 1);
+	// The second and the third are idle since, and the second stepped longer ago.
+	CHECK(run_step(cache, fourth, shape_of(1), true, 1, 30));
+	CHECK(count_kept(cache, first) == 1 && count_kept(cache, second) == 0 && count_kept(cache, third) == 1 &&
+		count_kept(cache, fourth) == 1);
+	CHECK(cache.stats.evicted == 1 && cache.stats.bytes == 90 && cache.stats.kept == 3);
 }
 
-// A KV cache keeps only graphs of its latest shape: when any of the shape changes, its graphs go (not
-// evicted: they would not come back) and it keeps the new shape's.
-TEST(cache_latest_shape)
+TEST(graph_cache_makes_no_room_from_a_step_under_way)
 {
-	GraphCache c;
-	KvCache a;
-	a.id = 1;
-	const StepShape s0{ 0, 3, true, 1, 256, 2 };
-	CHECK(step(c, a, s0, true, 2, 10));
-	CHECK(kept(c, a) == 2 && c.stats.again == 0);
-	CHECK(step(c, a, s0, true, 2, 10));  // the same shape: run again
-	CHECK(kept(c, a) == 2 && c.stats.again == 2);
-	StepShape changed[6] = { s0, s0, s0, s0, s0, s0 };
+	TestKvCache waiting(1), second(2), third(3);
+	GraphCache cache;
+	cache.cap = 70;
+	CHECK(cache.begin(waiting, shape_of(1), true, true));
+	CHECK(keep_graph(cache, waiting, shape_of(1), 0, 30));
+	CHECK(run_step(cache, second, shape_of(1), true, 1, 30));
+	CHECK(!run_step(cache, third, shape_of(1), true, 1, 30));
+	CHECK(run_step(cache, third, shape_of(1), true, 1, 30));
+	CHECK(count_kept(cache, waiting) == 1 && count_kept(cache, second) == 0 && count_kept(cache, third) == 1);
+	cache.end(waiting.id);
+}
+
+// A step may build more graphs than the step before: more of its experts are this node's.
+TEST(graph_cache_makes_room_within_a_step_too)
+{
+	TestKvCache idle(1), growing(2);
+	GraphCache cache;
+	cache.cap = 100;
+	CHECK(run_step(cache, idle, shape_of(1), true, 1, 50));
+	CHECK(run_step(cache, growing, shape_of(1), true, 1, 40));
+	CHECK(cache.begin(growing, shape_of(1), true, true));
+	CHECK(keep_graph(cache, growing, shape_of(1), 1, 30));
+	cache.end(growing.id);
+	CHECK(count_kept(cache, idle) == 0 && count_kept(cache, growing) == 2 && cache.stats.evicted == 1 &&
+		cache.stats.bytes == 70);
+}
+
+// The graphs of the shape before go as the shape changes. They do not count as evicted, for nothing would run them
+// again.
+TEST(graph_cache_keeps_the_graphs_of_the_latest_shape)
+{
+	TestKvCache kv_cache(1);
+	GraphCache cache;
+	const StepShape shape{ 0, 3, true, 1, 256, 2 };
+	CHECK(run_step(cache, kv_cache, shape, true, 2, 10));
+	CHECK(count_kept(cache, kv_cache) == 2 && cache.stats.again == 0);
+	CHECK(run_step(cache, kv_cache, shape, true, 2, 10));
+	CHECK(count_kept(cache, kv_cache) == 2 && cache.stats.again == 2);
+	StepShape changed[6] = { shape, shape, shape, shape, shape, shape };
 	changed[0].first = 1;
 	changed[1].last = 2;
-	changed[2].embd = false;
-	changed[3].T = 2;
+	changed[2].has_embeddings = false;
+	changed[3].token_count = 2;
 	changed[4].n_kv = 512;
 	changed[5].n_pool = 3;
-	for (const StepShape &sh : changed) {
-		CHECK(c.begin(a, sh, true, true));
-		CHECK(kept(c, a) == 0 && c.stats.bytes == 0 && c.stats.kept == 0);
-		CHECK(keep(c, a, sh, 0, 10));
-		c.end(a.id);
-		CHECK(kept(c, a) == 1);
-		CHECK(step(c, a, s0, true, 2, 10));  // back to s0: those go, s0's are built again
-		CHECK(kept(c, a) == 2 && c.stats.bytes == 20);
+	for (const StepShape &other : changed) {
+		CHECK(cache.begin(kv_cache, other, true, true));
+		CHECK(count_kept(cache, kv_cache) == 0 && cache.stats.bytes == 0 && cache.stats.kept == 0);
+		CHECK(keep_graph(cache, kv_cache, other, 0, 10));
+		cache.end(kv_cache.id);
+		CHECK(count_kept(cache, kv_cache) == 1);
+		CHECK(run_step(cache, kv_cache, shape, true, 2, 10));
+		CHECK(count_kept(cache, kv_cache) == 2 && cache.stats.bytes == 20);
 	}
-	CHECK(c.stats.evicted == 0 && c.stats.again == 2);
+	CHECK(cache.stats.evicted == 0 && cache.stats.again == 2);
 }
 
-// Once one KV cache's graphs of a kind (decode steps, chunks) were over the cap alone, no KV cache keeps that
-// kind, and none makes room for it; the other kind is still kept.
-TEST(cache_over_alone)
+// As its shape changes its graphs go, but the room for the new ones is taken already.
+TEST(graph_cache_counts_a_step_under_way_for_what_it_began_to_keep)
 {
-	GraphCache c;
-	c.cap = 100;
-	KvCache a, b, x;
-	a.id = 1, b.id = 2, x.id = 3;
-	CHECK(step(c, x, shape(8), true, 1, 10));  // a chunk's graphs
-	// a's decode graphs, measured within its step: over the cap alone, the second not kept
-	CHECK(c.begin(a, shape(1), true, true));
-	CHECK(keep(c, a, shape(1), 0, 60));
-	CHECK(!keep(c, a, shape(1), 1, 60));
-	c.end(a.id);
-	CHECK(kept(c, a) == 1 && c.alone[0] == 120 && c.stats.most == 70);
-	// a's next step: its graph goes (evicted, as its graphs would not fit) and it keeps none
-	CHECK(!step(c, a, shape(1), true, 2, 60));
-	CHECK(kept(c, a) == 0 && c.stats.evicted == 1 && c.stats.bytes == 10);
-	// nor does another state of that kind, which makes no room for them: x's chunk graphs stay
-	CHECK(!step(c, b, shape(1), true, 1, 60));
-	CHECK(!step(c, b, shape(1), true, 1, 60));
-	CHECK(kept(c, b) == 0 && kept(c, x) == 1 && c.stats.evicted == 1);
-	// a chunk's graphs are still kept
-	CHECK(step(c, b, shape(8), true, 1, 10));
-	CHECK(kept(c, b) == 1);
+	TestKvCache growing(1), other(2);
+	GraphCache cache;
+	cache.cap = 100;
+	CHECK(run_step(cache, growing, shape_of(1, 256), true, 2, 30));
+	CHECK(cache.begin(growing, shape_of(1, 512), true, true));
+	CHECK(cache.stats.bytes == 0);
+	CHECK(!run_step(cache, other, shape_of(1), true, 1, 50));
+	CHECK(keep_graph(cache, growing, shape_of(1, 512), 0, 30));
+	CHECK(keep_graph(cache, growing, shape_of(1, 512), 1, 30));
+	cache.end(growing.id);
+	CHECK(count_kept(cache, growing) == 2 && count_kept(cache, other) == 0);
 }
 
-// The cap holds from a kind's first step on: a graph that does not fit beside what is kept is not kept, nor
-// is the rest of its step's (a kept graph reads what the one before it carries), and what is kept is never
-// over the cap. The KV cache is counted at what its graphs would have taken with it: at its next step, and for
-// the kind's most.
-TEST(cache_cap_held)
+// Decode steps and chunks are two kinds. Once one KV cache's graphs of a kind are over the cap alone, no KV cache keeps
+// that kind, and none makes room for it.
+TEST(graph_cache_keeps_no_kind_that_is_over_the_cap_alone)
 {
-	GraphCache c;
-	c.cap = 100;
-	KvCache a, b;
-	a.id = 1, b.id = 2;
-	// a's first decode step, of graphs of 30, 40, 50 and 10: the third does not fit (120), and the fourth,
-	// which would (80), is not kept either
-	CHECK(c.begin(a, shape(1), true, true));
-	CHECK(keep(c, a, shape(1), 0, 30));
-	CHECK(keep(c, a, shape(1), 1, 40));
-	CHECK(!keep(c, a, shape(1), 2, 50));
-	CHECK(!keep(c, a, shape(1), 3, 10));
-	c.end(a.id);
-	CHECK(kept(c, a) == 2 && c.stats.bytes == 70 && c.stats.most == 70 && c.alone[0] == 120);
-	// its next step: its graphs would be over the cap alone, so they go and it keeps none; nor does another
-	// state of that kind
-	CHECK(!step(c, a, shape(1), true, 4, 30));
-	CHECK(kept(c, a) == 0 && c.stats.evicted == 2 && c.stats.bytes == 0);
-	CHECK(!step(c, b, shape(1), true, 1, 10));
-	CHECK(c.graphs.empty() && c.stats.most == 70);
-
-	// within the cap alone, not beside another state's graphs that cannot go
-	GraphCache u;
-	u.cap = 100;
-	KvCache p, q;
-	p.id = 1, q.id = 2;
-	CHECK(u.begin(p, shape(8), true, true));  // p's chunk graphs, its step under way
-	CHECK(keep(u, p, shape(8), 0, 60));
-	CHECK(step(u, q, shape(1), true, 2, 30));  // q's decode graphs: the second does not fit beside p's
-	CHECK(kept(u, q) == 1 && u.stats.bytes == 90 && u.stats.most == 90 && u.alone[0] == 60);
-	u.end(p.id);
-	// p steps again; then q, counted at what its graphs would take (60), does not fit beside p, which
-	// stepped since q's step before: its graph goes, and it does not build one to keep that would not be
-	CHECK(step(u, p, shape(8), true, 1, 60));
-	CHECK(!step(u, q, shape(1), true, 2, 30));
-	CHECK(kept(u, q) == 0 && kept(u, p) == 1 && u.stats.evicted == 1);
-	// q's next step: p, idle since q's step before, makes room, and q keeps both its graphs
-	CHECK(step(u, q, shape(1), true, 2, 30));
-	CHECK(kept(u, q) == 2 && kept(u, p) == 0 && u.stats.evicted == 2 && u.stats.bytes == 60 && u.stats.most == 90);
+	TestKvCache first(1), second(2), chunks(3);
+	GraphCache cache;
+	cache.cap = 100;
+	CHECK(run_step(cache, chunks, shape_of(8), true, 1, 10));
+	CHECK(cache.begin(first, shape_of(1), true, true));
+	CHECK(keep_graph(cache, first, shape_of(1), 0, 60));
+	CHECK(!keep_graph(cache, first, shape_of(1), 1, 60));
+	cache.end(first.id);
+	CHECK(count_kept(cache, first) == 1 && cache.alone[0] == 120 && cache.stats.most == 70);
+	CHECK(!run_step(cache, first, shape_of(1), true, 2, 60));
+	CHECK(count_kept(cache, first) == 0 && cache.stats.evicted == 1 && cache.stats.bytes == 10);
+	CHECK(!run_step(cache, second, shape_of(1), true, 1, 60));
+	CHECK(!run_step(cache, second, shape_of(1), true, 1, 60));
+	CHECK(count_kept(cache, second) == 0 && count_kept(cache, chunks) == 1 && cache.stats.evicted == 1);
+	CHECK(run_step(cache, second, shape_of(8), true, 1, 10));
+	CHECK(count_kept(cache, second) == 1);
 }
 
-// When a KV cache goes, its graphs go; when the cache goes first, the KV cache is no longer watched.
-TEST(cache_state_goes)
+// Once a graph of a step does not fit, the rest of the step is not kept either: a kept graph reads what the one before
+// it carries. The KV cache counts for what its graphs would have taken with that one.
+TEST(graph_cache_is_within_its_cap_from_the_first_step)
 {
-	KvCache s;
-	s.id = 3;
+	TestKvCache first(1), second(2);
+	GraphCache cache;
+	cache.cap = 100;
+	CHECK(cache.begin(first, shape_of(1), true, true));
+	CHECK(keep_graph(cache, first, shape_of(1), 0, 30));
+	CHECK(keep_graph(cache, first, shape_of(1), 1, 40));
+	CHECK(!keep_graph(cache, first, shape_of(1), 2, 50));  // 120 with it
+	CHECK(!keep_graph(cache, first, shape_of(1), 3, 10));  // 80 with it, but it is after one that is not kept
+	cache.end(first.id);
+	CHECK(count_kept(cache, first) == 2 && cache.stats.bytes == 70 && cache.stats.most == 70 &&
+		cache.alone[0] == 120);
+	CHECK(!run_step(cache, first, shape_of(1), true, 4, 30));
+	CHECK(count_kept(cache, first) == 0 && cache.stats.evicted == 2 && cache.stats.bytes == 0);
+	CHECK(!run_step(cache, second, shape_of(1), true, 1, 10));
+	CHECK(cache.graphs.empty() && cache.stats.most == 70);
+}
+
+// Its graphs are within the cap alone, but do not fit beside the others' that cannot go.
+TEST(graph_cache_keeps_a_kv_caches_graphs_once_there_is_room_beside_the_others)
+{
+	TestKvCache chunks(1), decode(2);
+	GraphCache cache;
+	cache.cap = 100;
+	CHECK(cache.begin(chunks, shape_of(8), true, true));
+	CHECK(keep_graph(cache, chunks, shape_of(8), 0, 60));
+	CHECK(run_step(cache, decode, shape_of(1), true, 2, 30));
+	CHECK(count_kept(cache, decode) == 1 && cache.stats.bytes == 90 && cache.stats.most == 90 &&
+		cache.alone[0] == 60);
+	cache.end(chunks.id);
+	// The other one stepped since, so it stays. The two graphs, 60 bytes, do not fit beside it.
+	CHECK(run_step(cache, chunks, shape_of(8), true, 1, 60));
+	CHECK(!run_step(cache, decode, shape_of(1), true, 2, 30));
+	CHECK(count_kept(cache, decode) == 0 && count_kept(cache, chunks) == 1 && cache.stats.evicted == 1);
+	// It is idle since, so it makes room.
+	CHECK(run_step(cache, decode, shape_of(1), true, 2, 30));
+	CHECK(count_kept(cache, decode) == 2 && count_kept(cache, chunks) == 0 && cache.stats.evicted == 2 &&
+		cache.stats.bytes == 60 && cache.stats.most == 90);
+}
+
+TEST(graph_cache_drops_the_graphs_of_a_kv_cache_that_goes)
+{
+	TestKvCache outlives(3);
 	{
-		GraphCache c;
-		KvCache a;
-		a.id = 1;
-		auto b = std::make_unique<KvCache>();
-		b->id = 2;
-		CHECK(step(c, a, shape(1), true, 2, 10));
-		CHECK(step(c, *b, shape(1), true, 3, 10));
-		CHECK(b->watch == &c && c.stats.kept == 5);
-		b.reset();
-		CHECK(c.kv_caches.count(2) == 0 && c.stats.kept == 2 && c.stats.bytes == 20 && c.stats.evicted == 0);
-		CHECK(kept(c, a) == 2);
-		CHECK(step(c, s, shape(1), true, 1, 10));
-		CHECK(s.watch == &c);
+		GraphCache cache;
+		TestKvCache stays(1);
+		auto goes = std::make_unique<TestKvCache>(2);
+		CHECK(run_step(cache, stays, shape_of(1), true, 2, 10));
+		CHECK(run_step(cache, *goes, shape_of(1), true, 3, 10));
+		CHECK(goes->watch == &cache && cache.stats.kept == 5);
+		goes.reset();
+		CHECK(cache.kv_caches.count(2) == 0 && cache.stats.kept == 2 && cache.stats.bytes == 20 &&
+			cache.stats.evicted == 0);
+		CHECK(count_kept(cache, stays) == 2);
+		CHECK(run_step(cache, outlives, shape_of(1), true, 1, 10));
+		CHECK(outlives.watch == &cache);
 	}
-	CHECK(s.watch == nullptr);
+	CHECK(outlives.watch == nullptr);
 }
 
-// A step keeps its graphs only when its KV cache's next step is of as many tokens (again), or when its KV cache
-// keeps graphs of its shape (the step before was of its length: it runs them, and keeps any it builds
-// beside them); and only if the caller lets it and the cap is not 0.
-TEST(cache_again)
+// A step keeps its graphs if the next step is of as many tokens, or if it has graphs of its shape already.
+TEST(graph_cache_keeps_only_what_may_run_again)
 {
-	GraphCache c;
-	KvCache a;
-	a.id = 1;
-	CHECK(!step(c, a, shape(8), false, 2, 10));  // a prompt's last chunk, the first
-	CHECK(kept(c, a) == 0);
-	CHECK(step(c, a, shape(8), true, 2, 10));  // a chunk followed by one of its length
-	CHECK(kept(c, a) == 2);
-	CHECK(step(c, a, shape(8), false, 3, 10));  // the last chunk, of the same length
-	CHECK(kept(c, a) == 3 && c.stats.again == 2);
-	CHECK(!step(c, a, shape(1), false, 1, 10));  // the last decode step: those go, none kept
-	CHECK(kept(c, a) == 0 && c.stats.evicted == 0);
-	CHECK(!c.begin(a, shape(1), false, true));  // the caller does not let it (probes)
-	c.end(a.id);
-	c.cap = 0;
-	CHECK(!c.begin(a, shape(1), true, true));
-	c.end(a.id);
-	CHECK(c.graphs.empty());
+	TestKvCache kv_cache(1);
+	GraphCache cache;
+	CHECK(!run_step(cache, kv_cache, shape_of(8), false, 2, 10));
+	CHECK(count_kept(cache, kv_cache) == 0);
+	CHECK(run_step(cache, kv_cache, shape_of(8), true, 2, 10));
+	CHECK(count_kept(cache, kv_cache) == 2);
+	CHECK(run_step(cache, kv_cache, shape_of(8), false, 3, 10));  // the last chunk, of the same size
+	CHECK(count_kept(cache, kv_cache) == 3 && cache.stats.again == 2);
+	CHECK(!run_step(cache, kv_cache, shape_of(1), false, 1, 10));  // the last decode step
+	CHECK(count_kept(cache, kv_cache) == 0 && cache.stats.evicted == 0);
+	CHECK(!cache.begin(kv_cache, shape_of(1), false, true));  // the caller does not let it
+	cache.end(kv_cache.id);
+	cache.cap = 0;
+	CHECK(!cache.begin(kv_cache, shape_of(1), true, true));
+	cache.end(kv_cache.id);
+	CHECK(cache.graphs.empty());
 }

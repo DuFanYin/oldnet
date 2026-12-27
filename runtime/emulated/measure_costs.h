@@ -1,6 +1,5 @@
-// Measuring the host's costs (host_costs.h), once for a run: the products' on weights alone (measure_matmul_costs), the
-// other ops' on a shard's steps, computed op by op on a device that notes each op's cost (OpSampler, OpSamples). And
-// how busy the core's other thread was meanwhile (SiblingLoad).
+// Measures what work costs the host's CPU (host_costs.h): the products on weights alone, the other ops on a shard's
+// steps.
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -19,46 +18,51 @@
 
 namespace runtime {
 
-// The costs of products with these weights (each kind's largest matrix, its first rows) on the backend, of 1 to cols
-// columns and of experts 1 to n_used a token.
+// Of products with 1 to max_columns columns, and of experts with 1 to max_experts a token. Each kind of weights is
+// measured on the first rows of its largest matrix.
 MatmulCosts measure_matmul_costs(
-	ggml_backend_t be, const std::vector<const ggml_tensor *> &weights, int cols, int n_used);
+	ggml_backend_t backend, const std::vector<const ggml_tensor *> &weights, int max_columns, int max_experts);
 
-// What was seen while a shard's steps were measured (OpSampler): of each kind of op at each step's tokens, its ops,
-// their CPU and their instructions, summed; of the work outside graphs, its CPU and instructions; the least
-// instructions of an op that does nothing. least() makes the table of several runs of the same steps.
+// What a run of steps cost, noted op by op: the sum over the ops of one kind in the steps of one size, and over the
+// work outside graphs. single_op_instructions: the fewest that an op took which computes nothing.
 struct OpSamples {
 	struct Sum {
-		uint64_t n = 0, cpu = 0, instr = 0;
+		uint64_t count = 0, cpu_ns = 0, instructions = 0;
 	};
 	std::map<std::pair<std::string, int>, Sum> ops;
-	Sum sw;
-	uint64_t over = UINT64_MAX;
-	// Each kind at each T its least ns an instruction over the runs, beyond running an op alone (over_cpu ns of
-	// CPU: MatmulCosts::over; the runs' least instructions): steps of 1 to cols tokens; a T a kind was not seen at
-	// takes the nearest T's. Of the work outside graphs, the least too.
-	static OpCosts least(const std::vector<OpSamples> &runs, int cols, uint64_t over_cpu);
+	Sum outside;
+	uint64_t single_op_instructions = UINT64_MAX;
+	// The least of several runs of the same steps, beyond what running an op alone takes (single_op_ns: of the
+	// CPU). A kind that no step of some size had takes the cost of the nearest size.
+	static OpCosts make_least_costs(const std::vector<OpSamples> &runs, int max_tokens, uint64_t single_op_ns);
 };
 
-// How busy the other hardware thread of the core this thread runs on was between start() and line()
-// (/proc/stat, in the kernel's ticks of 10 ms)
-struct SiblingLoad {
-	int cpu = -1, sibling = -1;
-	uint64_t busy = 0, total = 0, t0 = 0;
+// How busy the other hardware thread of this thread's core was since start: for the log beside what was measured.
+class SiblingLoad {
+public:
 	void start();
-	std::string line() const;  // "CPU 8, its core's other thread CPU 40 0% busy (0 of 2 ticks) over 0.02 s"
-	static void ticks(int cpu, uint64_t &busy, uint64_t &total);  // so far (/proc/stat)
+	std::string summary() const;  // "CPU 8, its core's other thread CPU 40 0% busy (0 of 2 ticks) over 0.02 s"
+
+private:
+	struct Ticks {
+		uint64_t busy = 0, total = 0;
+	};
+	static Ticks ticks_of(int cpu);  // since the host started
+
+	int cpu_ = -1, sibling_ = -1;
+	Ticks before_;
+	uint64_t started_at_ = 0;
 };
 
-// The host at its own speed, op by op as a small device's compute is charged (EmulatedComputeDevice), so that what it
-// notes is what is charged there. It notes each op but the products of weights, and the work between the graphs.
+// The host at its own speed. It takes a step op by op, just as a small device's compute is charged
+// (EmulatedComputeDevice), so what it notes is what is charged there. The products that read weights are left out.
 class OpSampler final : public model::ComputeDevice {
 public:
 	explicit OpSampler(const model::Weights &weights)
 		: weights_(tensors_of(weights))
 	{
 	}
-	void sample_into(OpSamples &samples) { samples_ = &samples; }  // before the first step
+	void sample_into(OpSamples &samples) { samples_ = &samples; }  // called before the first step
 
 	void begin_step() override { resume(); }
 	void resume() override;
