@@ -28,7 +28,7 @@ from experiments import line
 from playback.said import text_of
 
 # what whoever runs the experiment does to a run besides destroying nodes: a run with one of these is of "faults"
-OTHER_FAULTS = ("on", "stop", "cont", "cut", "heal", "corrupt", "hang", "forget", "unreadable", "norows", "restarts")
+OTHER_FAULTS = ("on", "stop", "cont", "cut", "heal", "corrupt", "hang", "forget", "unreadable", "restarts")
 
 
 def outputs(path):

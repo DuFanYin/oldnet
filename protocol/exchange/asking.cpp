@@ -187,6 +187,10 @@ Whom Asker::whom(Holding h, const Asked &a, uint64_t now) const
 	if (waiting_ && !takes_slot(w))
 		if (const Waiting::Stay s = waiting_->stay(h, w, a, now); s.at >= 0)
 			return Whom(s);
+	// What the head's part is made of, for the node that asked this one to make it: that one makes it, a moment later
+	// if not yet. It is asked while it answers, and not looked for by name among all that could have it.
+	if (w.hint >= 0 && env_.graph.head_input(w.name) && holders_.there(w.hint, now))
+		return Whom(w.hint);
 	return holders_.next(w, a, slots_, now);
 }
 

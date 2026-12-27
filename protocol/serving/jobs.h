@@ -19,7 +19,7 @@ namespace protocol {
 struct Job {
 	bool making = false;	// its rows are being read
 	uint64_t used = 0;	// when it was last asked for
-	int32_t from = -1;	// who asked, and holds what it is made of
+	int32_t from = -1;	// who asked last, and holds what it is made of
 };
 
 class Jobs {
@@ -39,12 +39,13 @@ public:
 	std::vector<Name> made_of(const Name &n) const;
 	const std::map<Name, Job> &all() const { return jobs_; }
 	bool has(const Name &n) const { return jobs_.count(n) > 0; }
-	// version: one more at each change of which jobs there are, whether each is being read, and for whom
+	// version: one more at each change of which jobs there are, whether each is being read, and who asked last
 	uint64_t changes() const { return changed_; }
 	std::vector<int32_t> heads_asked() const;	// the steps whose head's part is a job
 
 	// `from` asks the run for n. If n is in its memory, made for who asked, it is kept on from now; else n is a job
-	// from now on, or stays one, asked for as of now. If the run makes no such value, nothing happens.
+	// from now on, or stays one, asked for as of now and by `from`: one that asked before may want it no more, and what
+	// it is made of is asked of who does. If the run makes no such value, nothing happens.
 	void asked(const Name &n, int32_t from, uint64_t now);
 	// The lane's own next step lacks rows which its storage holds though its weights were loaded with no tables
 	// there: they are read as for any node that asks them, the node itself the asker. false: no job began (the run

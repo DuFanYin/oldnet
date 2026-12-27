@@ -79,6 +79,73 @@ TEST(giving_says_it_reads)
 	CHECK(read.held && !read.reading && read.ahead > 0, std::format("{} {} {}", read.held, read.reading, read.ahead));
 }
 
+// The head's part of its shard, which it makes when it is asked: its weights loaded, it says it has it and that it is not
+// there yet, as of a value being read, and the ask is a job from then, of who asked. Before its weights are loaded it
+// could not make it, and says it has it not; and one that asks only for what is ready is told so too, and begins nothing
+TEST(giving_says_it_makes_the_heads_part)
+{
+	OneGiver a(terms_with(100 * P, 101 * P));
+	a.runs();
+	const Name head = part_name(a.r, 0, head_round, 1);
+	CHECK(!a.asks(3, head).held);	// (no weights loaded)
+	a.loads();
+	a.jobs.expire(a.now + 2 * a.times.timeout, a.times.timeout, a.verify);	// (the job of that ask is gone)
+	CHECK(!a.asks(3, head, Class::step, true).held && !a.jobs.has(head));
+	const Answer at = a.asks(4, head);
+	CHECK(at.held && at.reading && a.jobs.has(head) && a.jobs.all().at(head).from == 4, std::format("{} {} {}", at.held, at.reading, a.jobs.has(head)));
+}
+
+// It has what it makes when asked only of the shard it is on and of the request it computes: of the head's part of another
+// shard of its stage, or of another request, it says that it has it not, and nothing is begun. With another request
+// computed it is that one's it has. Nor has it a step's rows whose tokens it lacks, though it begins them: the tokens are
+// others' to make, and may be long in coming
+TEST(giving_makes_the_heads_part_of_its_shard_and_request_alone)
+{
+	const Layout two = block_layout(2, 2, 9, 1);
+	Terms t;
+	t.model = ModelShape(two.G);
+	OneGiver a(t, 100 * P, two);
+	a.runs();
+	a.loads();
+	const RequestId other{ 6, 1 };
+	const Name own = part_name(a.r, 0, head_round, 1), of_other = part_name(other, 0, head_round, 1);
+	for (const Name &n : { part_name(a.r, 1, head_round, 1), of_other })
+		CHECK(!a.asks(3, n).held && a.jobs.all().empty(), n.str());
+	CHECK(a.asks(3, own).held && a.jobs.has(own));
+	a.res.found({}, { 0 });
+	const Name rows = rows_name(a.r, 0, 2);
+	CHECK(!a.asks(3, rows).held && a.jobs.has(rows));
+	a.computes(other);
+	CHECK(!a.asks(3, own).held && a.asks(3, of_other).held);
+}
+
+// The ask for what it makes when asked stays with those for what its storage holds, asks kept or not: once the part is made
+// each that asked is given it, with no other word from it. One that asked only for what is ready is given nothing
+TEST(giving_gives_the_heads_part_once_it_is_made)
+{
+	for (const bool kept : { true, false }) {
+		OneGiver a;
+		if (!kept)
+			a.giver.attach(nullptr);
+		a.runs();
+		a.loads();
+		const Name head = part_name(a.r, 0, head_round, 1);
+		const Give &g = a.giver.asks(Holding::run);
+		CHECK(a.asks(3, head).held && a.asks(4, head).held && !a.asks(2, head, Class::step, true).held);
+		CHECK(g.find(head, 3) && g.find(head, 4) && g.kept() == 2 && a.left.asks().kept() == 0);
+		std::map<int32_t, std::set<Name>> has;
+		a.lane.put(handed_name(a.r, 1, 1), encode_handed({ 7 }, std::vector<char>{ 'h' }));
+		a.goes_on(has);
+		CHECK(a.cmp.heads == std::vector<int32_t>{ 1 } && has.empty() && g.kept() == 2);
+		a.now += a.times.tick;
+		CHECK(a.jobs.head_made(1, a.now) == head);
+		a.lane.put_made(head, std::vector<char>(8, 'm'));
+		for (int k = 0; k < 3; k++, a.now += a.times.tick)
+			a.goes_on(has);
+		CHECK(has == (std::map<int32_t, std::set<Name>>{ { 3, { head } }, { 4, { head } } }) && g.kept() == 0);
+	}
+}
+
 // A slice asked of a node's logs is given of the whole its log holds: the whole is read once for every slice asked, and
 // each asker is given its slice cut of it (Graph::cut), the slices together the whole. Stage 0 of three shards, an
 // all-reduce that adds 8 bytes a token

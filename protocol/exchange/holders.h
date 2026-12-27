@@ -188,7 +188,8 @@ private:
 	const LaneRecord *record(const Entry &e, const RequestId &r, uint64_t now) const { return ev_.fresh(e, now) && e.said.request == r ? &e.said.rec : nullptr; }
 	void says(Far &far, int32_t x, uint64_t now) const;
 	Candidates candidates(const Want &w) const;
-	bool may_ask(int32_t x, uint64_t now) const { return can_ask(x) && (!ev_.quiet(x, now) || ev_.ask_due(x, now)); }
+	// (a node taken as gone is not asked by name: it is asked again as any node not heard, when that is due)
+	bool may_ask(int32_t x, uint64_t now) const { return can_ask(x) && !(env_.layout.is_node(x) && placement_.is_gone(x)) && (!ev_.quiet(x, now) || ev_.ask_due(x, now)); }
 	uint32_t place() const;	// its place among its stage's nodes
 };
 

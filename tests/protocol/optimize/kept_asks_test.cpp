@@ -71,6 +71,35 @@ TEST(kept_asks_one_that_stands_in_is_asked_once_it_answers)
 	}
 }
 
+// The head's part is made for the request its maker computes, and the ask for it is not left with one that says it computes
+// another. It counts by what that node said since the value is lacked: said before, it may have taken the request up since.
+// One that computes none is to take it up; and what a stage hands on is made by one that comes to the request, whatever it
+// computes now
+TEST(kept_asks_a_heads_part_is_not_left_with_one_that_computes_another)
+{
+	const RequestId other{ 6, 1 };
+	enum class Says { before, since, none_since };
+	for (const Says says : { Says::before, Says::since, Says::none_since })
+		for (const bool head : { true, false }) {
+			OneAsker o;
+			o.runs();
+			const Want w{ head ? part_name(o.r, 0, head_round, 0) : handed_name(o.r, 0, 0) };
+			Asked a;
+			const auto of_0 = [&](const RequestId &computes) { peers_fixture::says(o.peers, computes, EMPTY, 0, 0, EMPTY, o.now, o.now); };
+			of_0(other);
+			o.says(2, EMPTY);
+			o.now += ms_ns(1);
+			CHECK(o.asker.holders().counterpart(w) == 0);
+			a.looked_at(0, false, o.now);	// (lacked from now)
+			o.now += ms_ns(1);
+			if (says != Says::before)
+				of_0(says == Says::since ? other : RequestId{});
+			o.asks();
+			const Waiting::Stay s = o.left.stay(Holding::run, w, a, o.now);
+			CHECK(s.at == (head && says == Says::since ? 2 : 0), std::format("{} {}: {}", (int)says, head, s.at));
+		}
+}
+
 // Left with the node that is to make them and kept there, the asks for the inputs of its next steps are said again a poll
 // period later and no sooner, all together, and one word goes in place of them: once more a poll period after that node
 // confirms it, by name if it did not. An ask that is not kept is said each time it is due, and so are all once the node

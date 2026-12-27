@@ -54,8 +54,9 @@ void Peers::hear(const Datagram &d, uint64_t now, bool &back)
 			changed.push_back(x);
 }
 
-// A requester not heard for a timeout is forgotten: whether it is there decides nothing. A forgotten one is appended to
-// `changed` here, because Evidence::turned says nothing of an endpoint whose entry is erased.
+// A requester is forgotten two timeouts after its last word at the earliest: not heard for one, it is judged from then
+// on, and forgotten if it has not spoken for one more (Evidence::judge_from). Whether it is there decides nothing. A
+// forgotten one is appended to `changed` here, because Evidence::turned says nothing of an endpoint whose entry is erased.
 void Peers::period(uint64_t now)
 {
 	ev.forget_absent_requesters(now, [&](int32_t x) {

@@ -302,9 +302,15 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	if (const int most = steps_held_most(terms.link); sim.steps_unwritten_most > most)
 		r.problems.push_back(std::format("a node held the values of {} steps its storage had not written, more than the {} its budget counts",
 						 sim.steps_unwritten_most, most));
-	// the core says no word of an optimization: with those a node sets for itself both off, none was said
-	if (const uint64_t words = sim.counts().optimization_words; words > 0 && !sim.env.set.asks_kept && !sim.env.set.parity)
-		r.problems.push_back(std::format("the nodes said {} words of the optimizations, with none of them on", words));
+	// The core says no word of an optimization: none of an optimization that is off, and with those a node sets for
+	// itself both off, none at all (that a piece is taken as lost is a word of either).
+	const auto counted = sim.counts();
+	if (counted.kept_ask_words > 0 && !sim.env.set.asks_kept)
+		r.problems.push_back(std::format("the nodes said {} words of the asks kept, with those off", counted.kept_ask_words));
+	if (counted.parity_words > 0 && !sim.env.set.parity)
+		r.problems.push_back(std::format("the nodes sent {} parities, with those off", counted.parity_words));
+	if (counted.optimization_words > 0 && !sim.env.set.asks_kept && !sim.env.set.parity)
+		r.problems.push_back(std::format("the nodes said {} words of the optimizations, with none of them on", counted.optimization_words));
 	r.ok = r.problems.empty();
 	r.hash = sim.env.record.hash;
 	if (!o.pace.empty())

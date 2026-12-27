@@ -1441,6 +1441,134 @@ TEST(node_makes_a_heads_part_of_a_step_long_past)
 	CHECK(o.node.has(part) && !o.node.has(of));
 }
 
+// What the head's part is made of is asked of the node that asked for the part, each time while it answers: it makes that
+// value, if not yet. Another asks for the part: it is asked of that one from then on. That one answers no more: it is
+// looked for by name. Node 4, on the first of two stages, asks not kept; nodes 3 and 5 are on the last
+TEST(node_takes_what_a_heads_part_is_made_of_from_who_asked_last)
+{
+	OneNode o(block_layout(2, 1, 9, 1), 4, with(&Settings::asks_kept, 0));
+	const RequestId a{ 9, 1 };
+	o.begins(Request{ a, 4, 8, { 11 } });
+	const Name part = part_name(a, 0, head_round, 0), of = handed_name(a, 1, 0);
+	// node x says that it computes the request too, and may ask for the part; then of whom the node asks `of` till it would
+	// ask again
+	std::multiset<int> asked;
+	const auto says = [&](int x, bool asks) {
+		Datagram d;
+		d.from = x;
+		d.stamp = Stamp{ Life{ 1, (uint32_t)x + 10 }, o.t += 1000000 };
+		d.echo = Stamp{ o.node.evidence().life, o.t };
+		d.self.shard = 1;
+		d.self.loaded = true;
+		computes(d, a);
+		d.section.rec.prompt = true;
+		d.section.rec.cache = EMPTY;
+		if (asks)
+			d.asks = { Ask{ part, 0, 0 } };
+		d.asking = asks;
+		o.node.input(o.t, Arrived{ x, encode(d, o.node.group) });
+	};
+	const auto goes_on = [&] {
+		o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
+		for (const auto &[to, d] : o.net.sent)
+			for (const Ask &q : d.asks)
+				if (q.name == of)
+					asked.insert(to);
+		o.net.sent.clear();
+	};
+	o.net.sent.clear();
+	for (int k = 0; k < 12; k++) {
+		says(3, true);
+		goes_on();
+	}
+	CHECK(asked.size() >= 10 && asked.count(3) == asked.size(), std::format("asked {} times, of node 3 {}", asked.size(), asked.count(3)));
+	asked.clear();
+	for (int k = 0; k < 12; k++) {
+		says(3, false);
+		says(5, true);
+		goes_on();
+	}
+	CHECK(asked.size() >= 10 && asked.count(5) == asked.size(), std::format("asked {} times, of node 5 {}", asked.size(), asked.count(5)));
+	asked.clear();
+	for (int k = 0; k < 12; k++) {
+		says(3, false);
+		goes_on();
+	}
+	CHECK(asked.count(5) >= 1 && asked.count(5) < asked.size() / 2, std::format("asked {} times, of node 5 {}", asked.size(), asked.count(5)));
+}
+
+// The tokens of which a step's rows are made are looked for by name, though the node that asked for the rows answers: it
+// makes no token by asking, and may lack them as well
+TEST(node_looks_for_the_tokens_of_rows_by_name)
+{
+	OneNode o(block_layout(2, 1, 9, 1), 4, with(&Settings::asks_kept, 0));
+	const RequestId a{ 9, 1 };
+	o.begins(Request{ a, 4, 8, { 11 } });
+	std::set<int> asked;
+	for (int k = 0; k < 12; k++) {
+		Datagram d;
+		d.from = 3;
+		d.stamp = Stamp{ Life{ 1, 13 }, o.t += 1000000 };
+		d.echo = Stamp{ o.node.evidence().life, o.t };
+		d.self.shard = 1;
+		d.self.loaded = true;
+		computes(d, a);
+		d.section.rec.prompt = true;
+		d.section.rec.cache = EMPTY;
+		d.asks = { Ask{ rows_name(a, 0, 1), 0, 0 } };
+		d.asking = true;
+		o.node.input(o.t, Arrived{ 3, encode(d, o.node.group) });
+		o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
+	}
+	for (const auto &[to, d] : o.net.sent)
+		for (const Ask &q : d.asks)
+			if (q.name == token_name(a, 0))
+				asked.insert(to);
+	CHECK(asked.size() >= 3, std::format("asked of {}", asked.size()));
+}
+
+// A node taken as gone is asked for no value by name, though it is time to ask of it: the others are, each in its turn. It
+// is asked about itself all the while, and once it answers it has its turn again. Node 3 asks for what stage 0 hands on: any other node may
+// have it, of the stage that makes it or of its own, which takes it
+TEST(node_asks_no_node_that_is_gone_by_name)
+{
+	OneNode o(block_layout(2, 1, 9, 1), 3, with(&Settings::asks_kept, 0));
+	const RequestId a{ 9, 1 };
+	for (int x : { 0, 1, 2, 4, 5, 6, 7 })
+		o.answers(x, x % 2);
+	o.lose({ 2 });
+	o.begins(Request{ a, 4, 8, { 11 } });
+	const Name n = handed_name(a, 0, 0);
+	bool about_itself = false;
+	// for so long: of whom it asked for the value. All it speaks to answer, node 2 only if it is back
+	const auto asked_in = [&](uint64_t span, bool back) {
+		std::set<int> of;
+		for (const uint64_t until = o.t + span; o.t < until;) {
+			o.net.sent.clear();
+			o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
+			std::set<int> to;
+			for (const auto &[x, d] : o.net.sent) {
+				to.insert(x);
+				for (const Ask &q : d.asks)
+					if (q.name == n)
+						of.insert(x);
+			}
+			about_itself |= o.net.asked_about_itself(2);
+			for (int x : to)
+				if (x == o.last) {
+					o.said.echo = o.net.last.at(x);
+					o.hears();
+				} else if (x != 2 || back)
+					o.answers(x, x % 2);
+		}
+		return of;
+	};
+	CHECK(o.node.hearsay().gone(2, o.t));
+	CHECK(asked_in(2 * o.node.times.timeout, false) == (std::set<int>{ 0, 1, 4, 5, 6, 7, 8 }) && o.node.hearsay().gone(2, o.t));
+	CHECK(about_itself);
+	CHECK(asked_in(2 * o.node.times.timeout, true) == (std::set<int>{ 0, 1, 2, 4, 5, 6, 7, 8 }) && !o.node.hearsay().gone(2, o.t));
+}
+
 // A storage emptied: the node pulls its shard's weights again and loads them, then pulls the tables the layout has it
 // hold. Until they are there it says it has none, and a step's rows are another node's to give; from then it says it
 // has them, and reads its rows of its own storage as it would for a node that asked, though its weights were loaded
@@ -3036,7 +3164,8 @@ TEST(node_gives_a_parity)
 // The words that are an optimization's are counted as they are said (Counts::optimization_words), each once: that asks are
 // as before, and the answer to that; that what is asked was lost; that an ask is kept; an ask only for what is held now, of
 // what a step waits for; a parity. What the core says is not: its asks and answers, nor its asks only for what is held now,
-// of a range of the weights, which take a slot of the link down
+// of a range of the weights, which take a slot of the link down. Those of the asks kept are counted apart, and the
+// parities; that what is asked was lost is said for either, and is in neither count
 TEST(node_counts_the_words_of_its_optimizations)
 {
 	struct Words {
@@ -3063,7 +3192,12 @@ TEST(node_counts_the_words_of_its_optimizations)
 		}
 		return w;
 	};
-	const auto counted = [](const OneNode &o) { return o.node.counts().optimization_words; };
+	const auto counted = [&](const OneNode &o) {
+		const Words w = said(o);
+		const Node::Counts c = o.node.counts();
+		CHECK(c.kept_ask_words == w.all() - (uint64_t)(w.lost + w.parity) && c.parity_words == (uint64_t)w.parity, std::format("{} of the asks kept, {} parities", c.kept_ask_words, c.parity_words));
+		return c.optimization_words;
+	};
 	const RequestId a{ 9, 1 };
 	{	// it pulls its shard's weights
 		OneNode o(block_layout(2, 1, 5, 1), 1, {}, true);

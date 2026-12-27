@@ -45,6 +45,10 @@ public:
 	Values::Bytes gives(Holding c, const Name &n, Class of) const;
 	// The storage holds it, to be read when asked: of a slice, the whole it is cut from.
 	bool stores(Holding c, const Name &n) const;
+	// Whether it makes n once it is asked for, and so has it for who asks as it has what it reads: the head's part of
+	// its shard, its weights loaded. (Of the request its lane computes: a name of another request is not the run's,
+	// by `of`.) Without one of the three it would say it has what it cannot give.
+	bool made_when_asked(Holding c, const Name &n) const;
 	// Whether the holding is to have a value it lacks. The run: it reads or makes the value for an asker, or makes it
 	// as it goes on, by what the node says of itself (self) and by its lane's record. The others: what their storage
 	// holds.

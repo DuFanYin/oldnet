@@ -43,8 +43,13 @@ void Jobs::asked(const Name &n, int32_t from, uint64_t now)
 	if (lane_.held(n)) {
 		if (const auto it = made_.find(n); it != made_.end())
 			it->second = now;
-	} else if (auto it = jobs_.find(n); it != jobs_.end())
+	} else if (auto it = jobs_.find(n); it != jobs_.end()) {
 		it->second.used = now;
+		if (it->second.from != from) {
+			it->second.from = from;
+			changed_++;
+		}
+	}
 	else if (makes(n)) {
 		jobs_[n] = Job{ false, now, from };
 		changed_++;

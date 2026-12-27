@@ -180,8 +180,9 @@ public:
 		if (first)
 			turns_next(x, e);
 	}
-	// A requester is never asked (it speaks while it is there): one that is not fresh is judged from `now` on by
-	// whether it speaks again.
+	// A requester is not asked whether it is there, as a node is: it speaks while it is there. (Asked for what it
+	// holds, it is judged by that ask as any endpoint.) One that is not fresh, and of which no ask waits, is judged
+	// from `now` on by whether it speaks again.
 	void judge_from(int32_t x, uint64_t now)
 	{
 		Entry &e = seen[x];

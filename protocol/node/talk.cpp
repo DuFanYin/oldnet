@@ -135,7 +135,10 @@ uint64_t Node::optimization_words(const Datagram &d) const
 uint64_t Node::send(int32_t to, Datagram &&d)
 {
 	const uint64_t stamp = peers.sent(to, d, now);
-	counts_.optimization_words += optimization_words(d);
+	// (of the words of the optimizations, those that a piece is taken as lost are of either; the others of the asks kept)
+	const uint64_t words = optimization_words(d);
+	counts_.optimization_words += words;
+	counts_.kept_ask_words += words - (uint64_t)std::count_if(d.asks.begin(), d.asks.end(), [](const Ask &a) { return a.lost; });
 	std::vector<char> b = encode(d, group);
 	counts_.datagrams_out++;
 	counts_.bytes_out += b.size();
@@ -149,6 +152,7 @@ void Node::send_piece(int32_t to, const Piece &piece)
 {
 	std::vector<char> b = encode_piece(piece, id, group);
 	counts_.optimization_words += piece.parity != 0;	// (a parity is one too)
+	counts_.parity_words += piece.parity != 0;
 	counts_.datagrams_out++;
 	counts_.bytes_out += b.size();
 	up.sent(b.size(), now);

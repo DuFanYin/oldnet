@@ -24,8 +24,8 @@ TEST(jobs_are_of_what_the_run_makes_when_asked)
 	CHECK(jobs.makes(rows) && !jobs.makes(rows_name(w.r, 1, 0)));
 	jobs.asked(head, 3, 100);
 	CHECK(jobs.has(head) && jobs.changes() == 1 && jobs.all().at(head).from == 3 && jobs.heads_asked() == std::vector<int32_t>{ 1 });
-	jobs.asked(head, 2, 200);	// (asked for still: the same job)
-	CHECK(jobs.changes() == 1 && jobs.all().at(head).used == 200 && jobs.all().at(head).from == 3);
+	jobs.asked(head, 2, 200);	// (asked for still: the same job, of who asked last)
+	CHECK(jobs.changes() == 2 && jobs.all().at(head).used == 200 && jobs.all().at(head).from == 2);
 	jobs.asked(sum_name(w.r, 0, 0, 1), 3, 100);
 	CHECK(jobs.all().size() == 1);
 	CHECK(jobs.made_of(head) == std::vector<Name>{ handed_name(w.r, 1, 1) } && jobs.made_of(rows).empty());
@@ -88,6 +88,23 @@ TEST(jobs_begin_and_are_made)
 	w.res.found({}, {});
 	jobs.begin();
 	CHECK(jobs.all().empty());
+}
+
+// What a job is made of is asked of who asked for it last: one that asked before may want it no more
+TEST(jobs_are_for_who_asked_last)
+{
+	OneLane w;
+	Jobs jobs(w.lane, w.cmp, w.store);
+	const Name head = part_name(w.r, 0, head_round, 1);
+	w.begins();
+	w.has_request();
+	w.res.found({}, { 0 });
+	jobs.asked(head, 3, 100);
+	const uint64_t before = jobs.changes();
+	jobs.asked(head, 3, 150);
+	CHECK(jobs.all().at(head).from == 3 && jobs.all().at(head).used == 150 && jobs.changes() == before);
+	jobs.asked(head, 4, 200);
+	CHECK(jobs.all().at(head).from == 4 && jobs.changes() == before + 1);
 }
 
 // A job nobody asked for in a timeout goes; one being read stays

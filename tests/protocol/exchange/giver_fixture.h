@@ -46,7 +46,7 @@ struct OneGiver : lane_fixture::OneLane {
 	Self self;
 	uint64_t now = s_ns(1);
 	explicit OneGiver(Terms t = terms_with(Terms{}.range_bytes, 0), uint64_t longest = 100 * P, Layout l = block_layout(2, 1, 5, 1))
-		: OneLane(0, std::move(t), std::move(l)), ev(env.times, env.terms.link, 50), placement(env.graph), up(env.times, env.terms.link, false, longest),
+		: OneLane(0, std::move(t), std::move(l)), ev(env.times, env.terms.link, 50), placement(env.graph), up(env.times, env.terms.link, 0, longest),
 		  jobs(lane, cmp, store), holdings(env, lane, headers, logs, res, placement, store, changes), giver(env, verify, ev, up, holdings),
 		  left(env, verify, holdings)
 	{

@@ -63,6 +63,11 @@ bool Holdings::stores(Holding c, const Name &n) const
 	return false;
 }
 
+bool Holdings::made_when_asked(Holding c, const Name &n) const
+{
+	return c == Holding::run && jobs_ && n.kind == Kind::part && jobs_->makes(n) && res_.loaded() == res_.shard();
+}
+
 bool Holdings::will_have(Holding c, const Self &self, const Name &n) const
 {
 	if (c != Holding::run)

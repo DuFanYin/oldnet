@@ -127,7 +127,7 @@ public:
 	// every one with its name
 #define NODE_COUNTS(X) \
 	X(steps_held_back) X(moves) X(datagrams_in) X(datagrams_out) X(bytes_out) X(pieces_in) X(pieces_unused) \
-	X(asks_moved) X(pieces_owed) X(pieces_again) X(pieces_again_other) X(optimization_words)
+	X(asks_moved) X(pieces_owed) X(pieces_again) X(pieces_again_other) X(optimization_words) X(kept_ask_words) X(parity_words)
 	struct Counts {
 #define X(n) uint64_t n = 0;
 		NODE_COUNTS(X)

@@ -52,6 +52,10 @@ LeftAsks::Maker LeftAsks::to_make(int32_t x, const Want &w, const Asked &a, uint
 	const Entry *e = ev_.answering_entry(x, now);
 	if (!e)
 		return x != a.own() || a.own_silent() || ev_.quiet(x, now) ? Maker::no : asker_.holders().stands_in(w, x) ? Maker::unheard : Maker::soon;
+	// The head's part is made for the request its maker computes, for no other. By what it said since the value is
+	// lacked: a word from before may be from before it took the request up, and says not that it makes it not.
+	if (w.name.kind == Kind::part && env_.graph.made_when_asked(w.name) && e->said.request && e->said.request != w.name.request && e->echo >= a.lacked_since())
+		return Maker::no;
 	const Maker m = makes(x, w.name, now);
 	return m == Maker::later && x == a.own() && w.name.request && e->echo < a.lacked_since() ? Maker::soon : m;
 }

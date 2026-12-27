@@ -67,7 +67,9 @@ Answer Giver::answer(Holding c, const Ask &a, int32_t from, const Self &self, ui
 		return ahead > 0 && up_.reads_next(a.of) ? Answer{ a.name, true, 0, true } : Answer{ a.name, true, ahead };
 	}
 	Keeping *const keeping = c == Holding::run ? keeping_ : nullptr;
-	if (!holdings_.stores(c, a.name)) {
+	// What it makes when asked is as what it reads: it has it, and the ask stays here until it is made, so that the
+	// asker waits at this node and goes to no other. One that asks only for what is ready begins nothing.
+	if (!holdings_.stores(c, a.name) && (a.ready || !holdings_.made_when_asked(c, a.name))) {
 		if (a.ready)
 			return Answer{ a.name };
 		holdings_.start(c, a.name, from, a.of, now);
