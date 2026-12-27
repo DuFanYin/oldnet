@@ -102,22 +102,23 @@ TEST(storage_thread_gives_up_a_wait_that_is_not_wanted_any_more)
 	CHECK(device_ns() - start < 60 * ms);
 }
 
-// An owner that goes has its writes done first. Its reads go, and it is told of the writes alone.
-TEST(storage_thread_finishes_an_owners_writes_and_drops_its_reads)
+// The process ends: every write is done first, and told of. The reads go, the one under way too, and nobody is told.
+TEST(storage_thread_finishes_the_writes_and_drops_the_reads)
 {
 	StorageThread storage(two_ms_a_piece);
-	const int owner = 0;
 	std::atomic<int> written{ 0 }, read{ 0 };
 	const uint64_t start = device_ns();
 	const auto ask = [&](StorageTier tier, uint64_t us, std::atomic<int> &told) {
-		storage.ask(tier, start, [us] { return lasting_us(us); }, [&told](uint64_t) { told++; }, &owner);
+		storage.ask(tier, start, [us] { return lasting_us(us); }, [&told](uint64_t) { told++; });
 	};
+	ask(StorageTier::others, 1000000, read);
+	sleep_ns(5 * ms);  // it has the storage
 	ask(StorageTier::write, 10000, written);
 	ask(StorageTier::others, 1000000, read);
 	ask(StorageTier::log, 10000, written);
-	storage.finish_writes(&owner);
+	storage.finish_writes();
 	const uint64_t took = device_ns() - start;
-	CHECK(written == 2 && read == 0 && took >= 10 * ms && took < 500 * ms);
+	CHECK(written == 2 && read == 0 && took >= 20 * ms && took < 500 * ms);
 }
 
 // With no storage said, a wait returns at once. A request is done all the same, on the storage's thread, and takes only

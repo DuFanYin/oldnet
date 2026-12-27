@@ -6,6 +6,8 @@
 #include <vector>
 
 #include "device/clock.h"
+#include "runtime/endpoint.h"
+#include "runtime/event_gate.h"
 #include "tests/runtime/emulated/harness.h"
 #include "tests/runtime/harness.h"
 
@@ -50,7 +52,7 @@ TEST(network_passes_a_datagram_on_at_once_if_the_core_is_nearly_done)
 
 	const RunPlan plan = plan_of({ free_port() });
 	EventGate at_once(loop);
-	Endpoint endpoint(plan, at_of(plan, 0), loop, at_once, test_bufs(plan));
+	Endpoint endpoint(plan, 0, plan.node_addresses[0], loop, at_once, test_buffers(plan));
 	EmulatedNetwork real(endpoint, core, loop);
 	real.send(1, numbered(2, 10));  // a requester that the endpoint has not heard from
 	CHECK(endpoint.counts().lost == 1 && endpoint.counts().out_udp == 0 && core.counts.core_out == 2);

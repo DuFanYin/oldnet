@@ -24,8 +24,8 @@ TEST(core_runs_an_event_once_what_was_charged_before_it_is_done)
 	const RunPlan plan = plan_of({ free_port(), free_port() });
 	EventGate at_once(loop);
 	EmulatedCore core(loop, CoreCosts{ .in = 3 * ms });
-	Endpoint sender(plan, at_of(plan, 0), loop, at_once, test_bufs(plan));
-	Endpoint receiver(plan, at_of(plan, 1), loop, core, test_bufs(plan));
+	Endpoint sender(plan, 0, plan.node_addresses[0], loop, at_once, test_buffers(plan));
+	Endpoint receiver(plan, 1, plan.node_addresses[1], loop, core, test_buffers(plan));
 	std::vector<uint64_t> times;  // the core's, of each datagram's event
 	std::vector<int> order;
 	receiver.start([&](int, std::vector<char> &&bytes) {
@@ -61,8 +61,8 @@ TEST(core_times_do_not_add_up_the_loops_lateness)
 	const RunPlan plan = plan_of({ free_port(), free_port() });
 	EventGate at_once(loop);
 	EmulatedCore core(loop, CoreCosts{ .in = 1000000, .out = 500000 });
-	Endpoint sender(plan, at_of(plan, 0), loop, at_once, test_bufs(plan));
-	Endpoint receiver(plan, at_of(plan, 1), loop, core, test_bufs(plan));
+	Endpoint sender(plan, 0, plan.node_addresses[0], loop, at_once, test_buffers(plan));
+	Endpoint receiver(plan, 1, plan.node_addresses[1], loop, core, test_buffers(plan));
 	EmulatedNetwork network(receiver, core, loop);
 	std::vector<uint64_t> times, read;
 	uint64_t free_after_send = 0;
@@ -132,13 +132,13 @@ TEST(core_counts_the_time_the_loop_is_behind_once)
 	Loop loop;
 	EmulatedCore core(loop, CoreCosts{ .in = 1000, .out = 1000 });
 	for (int k = 0; k < 5; k++)  // sent at 100 to 104, and all left at 200
-		core.note_late(100 + k, 200);
+		core.record_late_datagram(100 + k, 200);
 	CHECK(core.counts.core_late == 5 && core.counts.core_late_ns == 100 + 99 + 98 + 97 + 96);
 	CHECK(core.counts.core_behind_ns == 100);
-	core.note_late(300, 310);  // apart: whole
+	core.record_late_datagram(300, 310);  // apart: whole
 	CHECK(core.counts.core_behind_ns == 110);
-	core.note_late(305, 330);  // from inside what is counted: only 310 to 330
+	core.record_late_datagram(305, 330);  // from inside what is counted: only 310 to 330
 	CHECK(core.counts.core_behind_ns == 130);
-	core.note_late(320, 330);  // within it: nothing more
+	core.record_late_datagram(320, 330);  // within it: nothing more
 	CHECK(core.counts.core_behind_ns == 130 && core.counts.core_late == 8);
 }

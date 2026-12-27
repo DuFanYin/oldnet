@@ -1,166 +1,145 @@
-// What the runtime's tests share: the fixtures of several files' tests.
+// What the runtime's tests share.
 #pragma once
-#include <atomic>
-#include <condition_variable>
-#include <cstdio>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdint>
 #include <cstdlib>
-#include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
-#include <memory>
-#include <mutex>
-#include <netinet/in.h>
-#include <print>
+#include <stdexcept>
 #include <string>
-#include <sys/socket.h>
-#include <sys/stat.h>
 #include <system_error>
-#include <thread>
-#include <unistd.h>
 #include <vector>
 
 #include "device/clock.h"
-#include "gguf.h"
-#include "model/model.h"
-#include "protocol/base/reduce.h"
-#include "runtime/endpoint.h"
-#include "runtime/log.h"
-#include "runtime/net.h"
-#include "runtime/node/budget.h"
-#include "runtime/node/cpu_turns.h"
-#include "runtime/node/disk_storage.h"
+#include "planning/sockets.h"
+#include "runtime/loop.h"
 #include "runtime/run_plan.h"
 #include "tests/check.h"
 
-using namespace model;
 using namespace protocol;
 using namespace runtime;
 
-inline const std::string lo = "127.0.0.1";
+inline const std::string loopback = "127.0.0.1";
 
-inline auto never = [] { return false; };
-
-// A port of the loopback that the system gives this program and no other while it runs, so that two
-// runtime-tests at once do not collide: a TCP socket bound to port 0, the port read back, the socket kept,
-// bound and not listening. It is bound with SO_REUSEADDR, so a socket of this program that sets it too
-// can still listen on the port; until one does, a connect to it is refused. An endpoint binds UDP on its port
-// too: a port taken there is left.
+// A port of the loopback for an endpoint of this program, which binds UDP on it. No other call gives the same one, in
+// this program or in another that calls this at the same time: a TCP socket holds the number until the program ends.
+// Nothing connects to it.
 inline int free_port()
 {
 	for (;;) {
-		const int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-		const int one = 1;
-		setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-		sockaddr_in a{};
-		a.sin_family = AF_INET;
-		a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-		socklen_t n = sizeof(a);
-		if (fd < 0 || bind(fd, (sockaddr *)&a, n) != 0 || getsockname(fd, (sockaddr *)&a, &n) != 0)
+		const int holder = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+		sockaddr_in address{};
+		address.sin_family = AF_INET;
+		address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+		socklen_t size = sizeof(address);
+		if (holder < 0 || bind(holder, (sockaddr *)&address, size) != 0 ||
+			getsockname(holder, (sockaddr *)&address, &size) != 0)
 			throw std::system_error(errno, std::generic_category(), "no port");
-		const int u = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-		const bool udp_free = u >= 0 && bind(u, (sockaddr *)&a, n) == 0;
-		close(u);
-		if (udp_free)
-			return ntohs(a.sin_port);
+		const int udp = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+		const bool is_free = udp >= 0 && bind(udp, (sockaddr *)&address, size) == 0;
+		close(udp);
+		if (is_free)  // (else some other program has the UDP port of that number: another number is tried)
+			return ntohs(address.sin_port);
 	}
 }
 
-inline double since(uint64_t t0) { return (device::device_ns() - t0) / 1e9; }
-
-// a run's directory, gone with the test (declared before the stores in it)
+// The directory of a run, which goes with the test. It is declared before the storages in it.
 struct RunDir {
-	std::string d;
+	std::string path;
 	RunDir()
 	{
-		char t[] = "/tmp/store-test-XXXXXX";
-		d = mkdtemp(t) ? t : "";
+		char name[] = "/tmp/store-test-XXXXXX";
+		if (!mkdtemp(name))
+			throw std::system_error(errno, std::generic_category(), "no directory");
+		path = name;
 	}
 	~RunDir()
 	{
-		if (!d.empty())
-			(void)!system(("rm -rf '" + d + "'").c_str());
+		std::error_code error;
+		std::filesystem::remove_all(path, error);
 	}
+	RunDir(const RunDir &) = delete;
+	RunDir &operator=(const RunDir &) = delete;
 };
 
-// a plan of a node for each of `devices`, the name of its kind (empty: none said), with these lines after them
-inline std::string plan_with(const std::string &lines, const std::vector<std::string> &devices = { "" })
+// Writes a plan of a node for each of `kinds`, its kind of device ("": the nominal one), with these lines after them.
+// Returns the file's path.
+inline std::string plan_with(const std::string &lines, const std::vector<std::string> &kinds = { "" })
 {
-	static int k = 0;
-	const std::string path = "/tmp/runtime-tests-plan-" + std::to_string(getpid()) + "-" + std::to_string(k++);
-	std::ofstream f(path);
-	f << "model m.gguf\ndir /tmp\nlayout 1 1 " << devices.size() << "\n";
-	for (size_t n = 0; n < devices.size(); n++)
-		f << "node " << n << " 127.0.0.1 " << 9000 + n << (devices[n].empty() ? "" : " ") << devices[n] << "\n";
-	f << lines;
+	static int count = 0;
+	const std::string path = "/tmp/runtime-tests-plan-" + std::to_string(getpid()) + "-" + std::to_string(count++);
+	std::ofstream file(path);
+	file << "model m.gguf\ndir /tmp\nlayout 1 1 " << kinds.size() << "\n";
+	for (size_t node = 0; node < kinds.size(); node++)
+		file << "node " << node << " " << loopback << " " << 9000 + node << (kinds[node].empty() ? "" : " ")
+		     << kinds[node] << "\n";
+	file << lines;
 	return path;
 }
 
-// whether read_plan refuses the plan at path (throws a runtime_error); the file is removed
+// The plan of a file, which is removed.
+inline RunPlan take_plan(const std::string &path)
+{
+	struct Removed {
+		const std::string &path;
+		~Removed() { unlink(path.c_str()); }
+	} const removed{ path };
+	return read_plan(path);
+}
+
+// Whether read_plan refuses the plan of a file, which is removed.
 inline bool plan_refused(const std::string &path)
 {
-	bool refused = false;
 	try {
-		read_plan(path);
+		take_plan(path);
 	} catch (const std::runtime_error &) {
-		refused = true;
+		return true;
 	}
-	unlink(path.c_str());
-	return refused;
+	return false;
 }
 
-// a plan of a node at each port, in order (a layout of as many: node k at ports[k]); requesters from N
+// A plan of a node at each of these ports of the loopback. The requesters' numbers follow the nodes'.
 inline RunPlan plan_of(const std::vector<int> &ports)
 {
-	RunPlan p;
-	p.layout.N = (int)ports.size();
-	for (int pt : ports)
-		p.addr.push_back({ lo, pt });
-	return p;
-}
-// endpoint id of plan p, as a process that hosts it binds it (Endpoint::At)
-inline Endpoint::At at_of(const RunPlan &p, int id)
-{
-	Endpoint::At a{ id, "", 0 };
-	plan_address(p, id, a.ip, a.port);
-	return a;
-}
-// a process's buffers (a requester's, a test's)
-inline planning::UdpBuffers test_bufs(const RunPlan &p)
-{
-	return planning::udp_room(p.net, p.set, p.layout, p.devices.nominal().sock);
+	RunPlan plan;
+	plan.layout.N = (int)ports.size();
+	for (const int port : ports)
+		plan.node_addresses.push_back({ loopback, port });
+	return plan;
 }
 
-// the loop run until done() or s seconds: whether done
-inline bool run_until(Loop &loop, double s, const std::function<bool()> &done)
+inline planning::UdpBuffers test_buffers(const RunPlan &plan)
 {
-	const uint64_t end = device::device_ns() + (uint64_t)(s * 1e9);
-	bool ok = false;
+	return planning::udp_room(plan.net, plan.set, plan.layout, plan.devices.nominal().sock);
+}
+
+// Runs the loop until done() or for so many seconds. Returns whether it is done.
+inline bool run_until(Loop &loop, double seconds, const std::function<bool()> &done)
+{
+	const uint64_t end = device::device_ns() + (uint64_t)(seconds * 1e9);
+	bool is_done = false;
 	loop.run(1000000, [&] {
-		if (done()) {
-			ok = true;
-			loop.stop();
-		} else if (device::device_ns() > end)
+		is_done = done();
+		if (is_done || device::device_ns() > end)
 			loop.stop();
 	});
-	return ok;
+	return is_done;
 }
 
-// datagram k's bytes, of its own pattern (not the protocol's datagram: its first byte is no version of it, for any k
-// below 8)
-inline std::vector<char> numbered(int k, size_t bytes)
+// The bytes of the k-th datagram of a test. None is of the protocol, for a k below 8: the first byte is no version of
+// it.
+inline std::vector<char> numbered(int k, size_t size)
 {
-	std::vector<char> d(bytes);
-	for (size_t i = 0; i < bytes; i++)
-		d[i] = (char)(k * 31 + i * 7 + 2);
-	return d;
+	std::vector<char> bytes(size);
+	for (size_t i = 0; i < size; i++)
+		bytes[i] = (char)(k * 31 + i * 7 + 2);
+	return bytes;
 }
 
-inline bool intact(const std::vector<char> &d, int k, size_t bytes)
-{
-	if (d.size() != bytes)
-		return false;
-	for (size_t i = 0; i < bytes; i++)
-		if (d[i] != (char)(k * 31 + i * 7 + 2))
-			return false;
-	return true;
-}
+inline bool intact(const std::vector<char> &bytes, int k, size_t size) { return bytes == numbered(k, size); }

@@ -1,22 +1,22 @@
-// The process's output: lines on stderr, each after its time in seconds since an origin (the plan's log_t0, one
-// for every process of a run on one host; else the process's start), then whose it is. Those a program reads, its
-// events and its counts, are of one form (device/line.h: a device::Line's str()); any other is a sentence for a
-// person. A line is written whole and at once,
-// from whichever thread logs it: none waits in memory, so a process killed (SIGKILL) has written every line
-// it logged, the last check that failed too. stderr is a pipe or a socket to the system's logger (experiments.run's
-// LogWriter): a file there would hold the thread that logs, the loop's too, while its file system waits (a
-// commit, which a log's fdatasync starts, holds every write to it, seconds on a slow or full disk).
+// The process's log: lines on stderr, each after its time in seconds and whose it is. The lines that a program reads,
+// the process's events and its counts, are of one form (common/line.h). Any other is a sentence for a person.
+//
+// A line is written whole and at once, by the thread that logs it. None waits in memory: so a process that is killed
+// has written every line it logged, the one that says why not least. stderr is to be a pipe or a socket to whoever
+// keeps the log (experiments.run's LogWriter). A file would hold the thread that logs, the loop's too, while its file
+// system waits: a commit, which an fdatasync of the storage starts, holds every write to it for seconds on a slow or
+// full disk.
 #pragma once
 #include <cstdint>
 #include <string>
 
 namespace runtime {
 
-void log_since(uint64_t t0);  // the origin, a time of the device's clock in ns (device/clock.h: the
-			      // run's origin, which it reads as the host's)
-void log_line(const std::string &line);
-// The process's own lines: after whose it is ("node 3: "), said once as the process starts
-void log_owner(std::string whose);
+// The time that the lines' times count from (device_ns): one for every process of a run, the plan's log_t0. Until it is
+// set, the process's start.
+void set_log_origin(uint64_t t);
+// Whose the lines are, as it stands before each: "node 3: ".
+void set_log_owner(std::string owner);
 void log_own(const std::string &line);
 
 }  // namespace runtime

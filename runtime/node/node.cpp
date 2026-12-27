@@ -1,34 +1,40 @@
-// compute-node --plan <file> --id <n>: node n of a run (run_plan.h), one device. Its protocol (protocol/node/node.h:
-// the node) on a real network (endpoint.h: its endpoint, on one core and one link up), the model (compute.h) and a
-// storage that outlives the process (disk_storage.h). It runs until it is killed, or asked to end (SIGINT, SIGTERM,
-// SIGHUP: it then writes its counts, ends its threads and what its storage still had to write, and exits 0). SIGUSR1:
-// its counts, now. A storage it could not read a log of it has emptied, and starts again in its own place
+// compute-node --plan <file> --id <n>: the process of node n of a run (run_plan.h).
+//
+// It joins the node's protocol (protocol/node/node.h) to a network (endpoint.h), to the model (compute.h), and to a
+// storage that outlives the process (disk_storage.h). If the plan says that the node stands for a small device, it also
+// takes that device's time (runtime/emulated/device.h).
+//
+// It runs until it is killed or asked to end. Asked to end (SIGINT, SIGTERM, SIGHUP), it logs its counts, ends its
+// threads, writes what its storage still had to write, and exits 0. On SIGUSR1 it logs its counts and goes on. If its
+// storage is not to be trusted any more, it marks it to be emptied and starts again in its own place
 // (NodeStorage::wipe_and_restart).
 //
-// The node writes nothing itself. Its process says, as events (device/line.h): start (incarnation, logs, values: it
-// starts, its storage holding so many logs of so many values; whoever reads the events takes the node's state as
-// NodeState{} from here); after each event of the node's, the events between its state then and before
-// (protocol/node/state.h); and what its parts know of themselves: loaded (shard.cpp), core, wrong and kv_cache_lost
-// (compute.h), restarts (disk_storage.cpp). Its counts, every ten seconds and at its end; and sentences for a person:
-// its budget, a request that stands still, its memory at its most.
+// It logs these events (common/line.h):
+// - start (incarnation, logs, values): the node starts, and its storage holds so many logs with so many values. Whoever
+//   reads the events takes the node's state to be NodeState{} from here on;
+// - after each event of the node, what has changed of its state (protocol/node/state.h);
+// - what its parts know of themselves: loaded (shard.cpp), core, wrong and kv_cache_lost (compute.h), and restarts
+//   (disk_storage.cpp).
+// It logs its counts every ten seconds and at its end. It logs sentences for a person: its budget, a request that
+// stands still, and its memory at its most.
 #include <fcntl.h>
+#include <malloc.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <format>
-#include <map>
 #include <memory>
+#include <optional>
 #include <print>
 #include <random>
-#include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "common/line.h"
 #include "device/clock.h"
@@ -37,98 +43,324 @@
 #include "runtime/endpoint.h"
 #include "runtime/event_gate.h"
 #include "runtime/log.h"
+#include "runtime/loop.h"
 #include "runtime/node/budget.h"
 #include "runtime/node/compute.h"
 #include "runtime/node/disk_storage.h"
 #include "runtime/node/mem.h"
+#include "runtime/node/storage_thread.h"
 #include "runtime/process.h"
+#include "runtime/run_plan.h"
 
 using namespace device;
-using namespace model;
 using namespace protocol;
 
 namespace runtime {
 
 namespace {
 
-// A request that has not gone on for a second, once a second: where the node is and what it waits for
-// (Node::describe_waiting), as the simulation tells of a node left behind.
-struct StallReport {
-	struct At {  // of the lane: its run, its KV cache and step
-		uint32_t run = 0;
-		int32_t cache = no_step, step = no_step;
-		bool operator==(const At &) const = default;
-	};
-	At was;
-	uint64_t since = 0;
+constexpr uint64_t second_ns = 1000000000;
 
-	void check(const Node &protocol, uint64_t t)
+double mib(uint64_t bytes) { return bytes / 1048576.0; }
+
+// Logs, once a second, a request that has not gone on for a second: where the node is with it, and what it waits for.
+class StallReport {
+public:
+	void check(const Node &node, uint64_t now)
 	{
-		const LaneRecord &r = protocol.lane().record();
-		const At at{ protocol.lane().run_number(), r.kv_cache_step, r.computing_step };
-		if (at != was || at.run == 0) {
-			was = at;
-			since = t;
-		} else if (t - since >= 1000000000ULL)
-			log_own(std::format("request {} still for {:.1f} s: {}", protocol.lane().request().str(),
-				(t - since) / 1e9, protocol.describe_waiting()));
+		const LaneRecord &record = node.lane().record();
+		const Progress progress{ node.lane().run_number(), record.kv_cache_step, record.computing_step };
+		if (progress != last_ || progress.run_number == 0) {
+			last_ = progress;
+			since_ = now;
+		} else if (now - since_ >= second_ns)
+			log_own(std::format("request {} still for {:.1f} s: {}", node.lane().request().str(),
+				(now - since_) / 1e9, node.describe_waiting()));
 	}
+
+private:
+	struct Progress {
+		uint32_t run_number = 0;
+		int32_t kv_cache_step = no_step, computing_step = no_step;
+		bool operator==(const Progress &) const = default;
+	};
+	Progress last_;
+	uint64_t since_ = 0;
 };
 
-// Its memory at its most, by what holds it: each time its resident memory has grown a MiB past what it last told, what
-// the budget's items that change as it runs hold now (budget.h): the values it holds, those coming in pieces and what
-// it makes for others (Node::memory_bytes), the kept graphs, the datagrams held to go later, and what malloc has in use
-// and free in its heap. A node over its memory is killed (memory.max): its last such line is its memory just before.
-struct MemoryHigh {
-	int fd = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
-	uint64_t told = 0;  // resident bytes when it last told
-
-	void check(const Node &protocol, RealCompute &cmp, size_t held_out_bytes)
+// Logs the node's memory each time it has grown by a MiB more than it ever was: how much is resident, and what the
+// items of its budget that change as it runs hold of it (budget.h). A node that takes more memory than it has is
+// killed. The last such line then says what held its memory just before.
+class PeakMemoryReport {
+public:
+	void check(const Node &node, const RealCompute &compute, size_t held_datagram_bytes)
 	{
-		char b[128];
-		const ssize_t r = fd >= 0 ? pread(fd, b, sizeof(b) - 1, 0) : -1;
-		if (r <= 0)
+		char text[128];
+		const ssize_t size = statm_ >= 0 ? pread(statm_, text, sizeof(text) - 1, 0) : -1;
+		if (size <= 0)
 			return;
-		b[r] = 0;
-		unsigned long size = 0, resident = 0, shared = 0;
-		if (sscanf(b, "%lu %lu %lu", &size, &resident, &shared) != 3)
+		text[size] = 0;
+		unsigned long all_pages = 0, resident_pages = 0, shared_pages = 0;
+		if (sscanf(text, "%lu %lu %lu", &all_pages, &resident_pages, &shared_pages) != 3)
 			return;
-		const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE), res = resident * page;
-		if (res < told + (1u << 20))
+		const uint64_t page = (uint64_t)sysconf(_SC_PAGESIZE), resident = resident_pages * page;
+		if (resident < logged_ + (1u << 20))
 			return;
-		told = res;
-		auto mib = [](uint64_t x) { return x / 1048576.0; };
-		const std::string s = std::format(
+		logged_ = resident;
+		std::string line = std::format(
 			"memory at its most: resident {:.2f} MiB (shared {:.2f}): values held {:.2f}, graphs kept {:.2f}, "
 			"datagrams held {:.2f}",
-			mib(res), mib(shared * page), mib(protocol.memory_bytes()), mib(cmp.graphs_kept_bytes()),
-			mib(held_out_bytes));
+			mib(resident), mib(shared_pages * page), mib(node.memory_bytes()),
+			mib(compute.graphs_kept_bytes()), mib(held_datagram_bytes));
 #if defined(__GLIBC__)
-		const struct mallinfo2 m = mallinfo2();
-		log_own(s +
-			std::format("; malloc in use {:.2f} (mapped {:.2f}), free in its heap {:.2f}",
-				mib(m.uordblks + m.hblkhd), mib(m.hblkhd), mib(m.fordblks)));
-#else
-		log_own(s);
+		const struct mallinfo2 heap = mallinfo2();
+		line += std::format("; malloc in use {:.2f} (mapped {:.2f}), free in its heap {:.2f}",
+			mib(heap.uordblks + heap.hblkhd), mib(heap.hblkhd), mib(heap.fordblks));
 #endif
+		log_own(line);
 	}
+
+private:
+	const int statm_ = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
+	uint64_t logged_ = 0;  // resident bytes, in the last line
 };
 
-// its stage's budget, item by item (MiB), of the memory its device has, for the log
-std::string budget_line(const planning::NodeBudget &n, uint64_t memory)
+// The budget of the node's stage, item by item, and the memory that its device has (0: the plan does not say).
+std::string budget_line(const planning::NodeBudget &node, uint64_t memory)
 {
-	auto mib = [](uint64_t x) { return x / 1048576.0; };
-	const std::string s = std::format(
+	const std::string line = std::format(
 		"budget of stage {} (layers {}-{}): weights {:.2f}, KV cache {:.2f}, values kept {:.2f}, in flight {:.2f}, graphs {:.2f}, "
-		"network {:.2f}, serving {:.2f}, pulled {:.2f}, scratch {:.2f}, fixed {:.2f}, page tables {:.2f}: running {:.2f}; "
-		"loading {:.2f} (load buffers {:.2f}); peak {:.2f} MiB",
-		n.stage_index, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_cache), mib(n.values_kept),
-		mib(n.values_in_flight), mib(n.graphs), mib(n.network), mib(n.for_peers), mib(n.pulling),
-		mib(n.stage.scratch), mib(planning::fixed_running), mib(n.pages()), mib(n.running()), mib(n.loading()),
-		mib(n.stage.load_bytes()), mib(n.peak()));
-	if (!memory)
-		return s + " (the plan says no memory: nothing refused)";
-	return s + std::format(" of {:.2f}", mib(memory));
+		"network {:.2f}, serving {:.2f}, nodes {:.2f}, pulled {:.2f}, scratch {:.2f}, fixed {:.2f}, page tables {:.2f}: "
+		"running {:.2f}; loading {:.2f} (load buffers {:.2f}); peak {:.2f} MiB",
+		node.stage_index, node.first, node.last, mib(node.stage.held), mib(node.stage.kv_cache),
+		mib(node.values_kept), mib(node.values_in_flight), mib(node.graphs), mib(node.network),
+		mib(node.for_peers), mib(node.tables), mib(node.pulling), mib(node.stage.scratch),
+		mib(planning::fixed_running), mib(node.pages()), mib(node.running()), mib(node.loading()),
+		mib(node.stage.load_bytes()), mib(node.peak()));
+	return line + (memory ? std::format(" of {:.2f}", mib(memory)) : " (the plan says no memory: nothing refused)");
+}
+
+// Logs the node's budget. Throws if the node cannot run by it: if a node of the plan does not fit its device, if the
+// plan says other than its budget settles, or if this host does not give the node's socket its buffers. Whoever starts
+// a run asks the first two of the plan before (model-info --budget). The node asks them again, for a plan that was not.
+void check_budget(const RunPlan &plan, int id, const ModelBudget &budget)
+{
+	const planning::KindBudget &kind = budget.kind_of(id);
+	const int stage = plan.layout.stage(plan.layout.home_shard(id));
+	log_own(budget_line(budget.node.at((size_t)stage), kind.memory));
+	if (const std::string why = budget.refusal(); !why.empty())
+		throw std::runtime_error(std::format("node {}: {} (model-info --budget)", id, why));
+	if (const std::optional<std::string> why = difference_from_plan(plan, budget))
+		throw std::runtime_error(std::format("node {}: {} (model-info --budget)", id, *why));
+	if (const std::string why = host_buffers_refusal(kind.udp); !why.empty())
+		throw std::runtime_error(std::format("node {}: {}", id, why));
+}
+
+// The process again from its first line: the same program, given the same, in this process's place. Its threads end
+// with it. Nothing that it had open goes over: each file is closed as the new program takes over and not before, since
+// a thread may be at work until then.
+[[noreturn]] void restart_process(char **argv)
+{
+	close_range(3, ~0U, CLOSE_RANGE_CLOEXEC);
+	execv("/proc/self/exe", argv);
+	std::println(stderr, "cannot start again: {}", strerror(errno));
+	_exit(1);
+}
+
+// ---------------------------------------------------------------- the node
+
+// The node and all that it runs on. The parts are made in the order that each needs the ones before it, and they go in
+// the opposite order: so when the storage goes, and has the last writes done, nothing else is left that uses it.
+class NodeProcess {
+public:
+	// argv: what the program was started with, to start it again.
+	NodeProcess(const RunPlan &plan, int id, const planning::UdpBuffers &buffers, char **argv);
+	void run();  // until it is asked to end
+
+private:
+	void start();
+	void on_signal(int signal);
+	void on_tick();
+	void log_new_events();
+	void set_link_wakeup();
+	void log_counts();
+
+	char **const argv_;
+	Loop loop_;
+	StorageThread storage_thread_;
+	const std::unique_ptr<EmulatedDevice> emulated_;  // the small device that the node stands for. Null: none
+	EventGate at_once_;
+	EventGate &gate_;
+	DiskStorage disk_;
+	RealCompute compute_;
+	Endpoint endpoint_;
+	Node node_;
+
+	NodeState logged_state_;         // the state that the events logged so far lead to
+	uint64_t link_wakeup_at_ = 0;    // when the uplink's next call is (0: none is set)
+	bool is_tick_waiting_ = false;   // a tick waits at the gate
+	bool are_counts_asked_ = false;  // by SIGUSR1: experiments.run asks for them before it ends the run
+	uint64_t counts_logged_at_ = 0, stall_checked_at_ = 0;
+	int end_signal_ = 0;
+	StallReport stall_report_;
+	PeakMemoryReport memory_report_;
+};
+
+NodeProcess::NodeProcess(const RunPlan &plan, int id, const planning::UdpBuffers &buffers, char **argv)
+	: argv_(argv),
+	  storage_thread_(plan.devices.at(id).storage),
+	  emulated_(EmulatedDevice::for_node(plan, id, loop_, storage_thread_)),
+	  at_once_(loop_),
+	  gate_(emulated_ ? emulated_->gate() : at_once_),
+	  disk_(plan.dir, id, plan.layout.assigned_shards(id), plan.layout.assigned_tables(id), storage_thread_),
+	  compute_(plan, id, gate_, disk_, storage_thread_,
+		  emulated_ ? model::MakeComputeDevice(
+				      [this](const model::Model &model) { return emulated_->compute_device(model); })
+			    : model::MakeComputeDevice()),
+	  endpoint_(plan, id, plan.node_addresses[(size_t)id], loop_, gate_, buffers),
+	  node_(plan.layout, plan.shape, plan.set, id, emulated_ ? emulated_->network(endpoint_) : endpoint_, compute_,
+		  disk_)
+{
+}
+
+void NodeProcess::run()
+{
+	start();
+	counts_logged_at_ = stall_checked_at_ = device_ns();
+	loop_.on_signal([this](int signal) { on_signal(signal); });
+	loop_.run(node_.tick_ns(), [this] { on_tick(); });
+	release_signals();
+	log_own(std::format("asked to end ({})", strsignal(end_signal_)));
+	log_counts();
+}
+
+// Each part is told where what it does goes. The protocol starts last: it asks the others at once.
+void NodeProcess::start()
+{
+	compute_.start(node_);
+	disk_.start({
+		.answer =
+			[this](StorageAnswer &&answer) {
+		gate_.post(
+			[this, answer = std::move(answer)]() mutable { node_.input(device_ns(), std::move(answer)); });
+	},
+		.read_rows =
+			[this](int stage, int token_count, const std::vector<int32_t> &tokens, std::vector<char> &out,
+				uint64_t &rows) { return compute_.read_rows(stage, token_count, tokens, out, rows); },
+		.restart = [this] { restart_process(argv_); },
+	});
+	endpoint_.start([this](int sender, std::vector<char> &&bytes) {
+		node_.input(device_ns(), DatagramInput{ sender, std::move(bytes) });
+	});
+	gate_.after_event = [this] {
+		log_new_events();
+		set_link_wakeup();
+	};
+	size_t value_count = 0;
+	for (const StoredLog &log : disk_.stored_logs())
+		value_count += log.names.size();
+	log_own(Line("start")
+			.put("incarnation", disk_.incarnation())
+			.put("logs", disk_.stored_logs().size())
+			.put("values", value_count)
+			.str());
+	// The incarnation's second half is drawn from the system's entropy: no other process has the same.
+	node_.start(device_ns(), Incarnation{ disk_.incarnation(), std::random_device{}() }, disk_.shards(),
+		disk_.tables());
+	log_new_events();
+}
+
+void NodeProcess::on_signal(int signal)
+{
+	if (is_end_signal(signal)) {
+		end_signal_ = signal;
+		loop_.stop();
+	} else if (signal == SIGUSR1)
+		are_counts_asked_ = true;
+}
+
+void NodeProcess::on_tick()
+{
+	if (!is_tick_waiting_) {  // (while one waits for the core, no other is asked for)
+		is_tick_waiting_ = true;
+		gate_.run([this] {
+			is_tick_waiting_ = false;
+			node_.input(device_ns(), WakeupInput::tick);
+		});
+	}
+	if (are_counts_asked_ || device_ns() - counts_logged_at_ > 10 * second_ns) {
+		are_counts_asked_ = false;
+		log_counts();
+	}
+	if (const uint64_t now = device_ns(); now - stall_checked_at_ >= second_ns) {
+		stall_checked_at_ = now;
+		stall_report_.check(node_, now);
+	}
+	memory_report_.check(node_, compute_, emulated_ ? emulated_->held_bytes() : 0);
+}
+
+// What happened to the node is what its state is now and was not when this was last called.
+void NodeProcess::log_new_events()
+{
+	NodeState state = node_.state();
+	if (state == logged_state_)
+		return;
+	for (const NodeEvent &event : events_between(logged_state_, state))
+		log_own(Line(event).str());
+	logged_state_ = std::move(state);
+}
+
+// The node's uplink wants to be called at a time that may be before the next tick (Node::next_link_wakeup_at). One call
+// is set for it, and another if the node then wants an earlier one.
+void NodeProcess::set_link_wakeup()
+{
+	const uint64_t wakeup_at = node_.next_link_wakeup_at();
+	if (!wakeup_at || (link_wakeup_at_ && link_wakeup_at_ <= wakeup_at))
+		return;
+	link_wakeup_at_ = wakeup_at;
+	loop_.at(wakeup_at, [this, wakeup_at] {
+		if (link_wakeup_at_ != wakeup_at)  // an earlier one was set since
+			return;
+		gate_.run([this] {
+			link_wakeup_at_ = 0;
+			node_.input(device_ns(), WakeupInput::link);
+		});
+	});
+}
+
+// The counts lines: the network's, the protocol's, the CPU that the loop's thread took, what the node holds, the small
+// device's core, the storage and the steps. (experiments' report sets the loop's CPU beside what the core is charged
+// for datagrams in and out, which stands for it.)
+void NodeProcess::log_counts()
+{
+	counts_logged_at_ = device_ns();
+	log_own(endpoint_.counts_line());
+	log_own(Line("counts protocol").add(node_.counts()).str());
+	rusage usage{};
+	getrusage(RUSAGE_THREAD, &usage);
+	const auto ns = [](const timeval &time) {
+		return (uint64_t)time.tv_sec * 1000000000 + (uint64_t)time.tv_usec * 1000;
+	};
+	log_own(Line("counts loop")
+			.put("loop_user_ns", ns(usage.ru_utime))
+			.put("loop_sys_ns", ns(usage.ru_stime))
+			.str());
+	// (held_requests: those that it knows of and that did not end. None is left once every node heard that they
+	// did)
+	log_own(Line("counts held")
+			.put("held_requests", (uint64_t)node_.request_headers().held_request_count())
+			.put("held_kv_caches", compute_.runs_held())
+			.str());
+	if (emulated_)
+		emulated_->log_counts();
+	if (storage_thread_.takes_time()) {
+		const StorageQueue::Counts storage = storage_thread_.counts();
+		log_own(Line("counts storage")
+				.put("storage_pieces", storage.pieces)
+				.put("storage_waited_ns", storage.waited_ns)
+				.str());
+	}
+	log_own(compute_.counts_line());
 }
 
 }  // namespace
@@ -142,191 +374,30 @@ try {
 	std::string plan_path;
 	int id = -1;
 	for (int i = 1; i + 1 < argc; i += 2) {
-		const std::string a = argv[i];
-		if (a == "--plan")
+		const std::string option = argv[i];
+		if (option == "--plan")
 			plan_path = argv[i + 1];
-		else if (a == "--id")
+		else if (option == "--id")
 			id = atoi(argv[i + 1]);
 		else
 			throw std::invalid_argument("usage: compute-node --plan <file> --id <n>");
 	}
 	if (plan_path.empty() || id < 0)
 		throw std::invalid_argument("usage: compute-node --plan <file> --id <n>");
-	process_setup();
+	set_up_signals();
 	tight_malloc();
-	log_owner(std::format("node {}: ", id));
+	set_log_owner(std::format("node {}: ", id));
 	const RunPlan plan = read_plan(plan_path);
-	// its memory by the plan (budget.h): a plan it does not fit, or that says other than its budget takes, is
-	// refused, here too
 	const ModelBudget budget = plan_budget(plan);
 	if (!plan.layout.is_node(id))
 		throw std::invalid_argument(std::format("node {}: the plan has {} nodes", id, plan.layout.N));
 	device::dilate(plan.log_t0, plan.dilation);  // before any thread, and before the clock is read for the run
 	if (plan.log_t0)
-		log_since(plan.log_t0);
-	const planning::KindBudget &mine = budget.kind_of(id);
-	log_own(budget_line(budget.node.at(plan.layout.stage(plan.layout.home_shard(id))), mine.memory));
-	if (const std::string why = budget.refusal(); !why.empty())
-		throw std::runtime_error(std::format("node {}: {} (model-info --budget)", id, why));
-	if (const std::string why = plan_differs(plan, budget); !why.empty())
-		throw std::runtime_error(std::format("node {}: {} (model-info --budget)", id, why));
-	if (const std::string why = udp_bufs_short(mine.udp); !why.empty())  // the host's limit, not the plan's
-		throw std::runtime_error(std::format("node {}: {}", id, why));
-
-	// Made in the order each needs the ones before: the loop and the storage's thread; the small device it stands
-	// for, if the plan says one; its storage, its compute, its network; then its protocol, which holds them. Then
-	// each is started with where what it does goes, the protocol last
-	Loop loop;
-	loop.log_slow("", [](const std::string &s) { log_own(s); });
-	StorageThread storage_thread(plan.devices.at(id).storage);
-	const std::unique_ptr<EmulatedDevice> emulated = EmulatedDevice::for_node(plan, id, loop, storage_thread);
-	EventGate at_once(loop);
-	EventGate &gate = emulated ? emulated->gate() : at_once;
-	DiskStorage disk(
-		plan.dir, id, plan.layout.assigned_shards_by_node[id], plan.layout.assigned_tables(id), storage_thread);
-	MakeComputeDevice make_device;
-	if (emulated)
-		make_device = [&emulated](const Model &model) { return emulated->compute_device(model); };
-	RealCompute cmp(plan, id, gate, disk, storage_thread, make_device);
-	Endpoint::At at{ id, "", 0 };
-	if (!plan_address(plan, id, at.ip, at.port))
-		throw std::invalid_argument(std::format("node {}: the plan gives it no address", id));
-	Endpoint endpoint(plan, at, loop, gate, mine.udp);
-	NodeNetwork &network = emulated ? emulated->network(endpoint) : endpoint;
-	Node node(plan.layout, plan.shape, plan.set, id, network, cmp, disk);
-	cmp.start(node);
-	disk.start({
-		.answer =
-			[&gate, &node](StorageAnswer &&answer) {
-		gate.post(
-			[&node, answer = std::move(answer)]() mutable { node.input(device_ns(), std::move(answer)); });
-	},
-		.read_rows = [&cmp](int stage, int token_count, const std::vector<int32_t> &tokens,
-				     std::vector<char> &out,
-				     uint64_t &rows) { return cmp.read_rows(stage, token_count, tokens, out, rows); },
-		// the process again, from its first line: the same program with what it was given, in this process's
-		// place (its threads end with it, and nothing it had open goes over)
-		.restart =
-			[argv] {
-		close_range(
-			3, ~0U, CLOSE_RANGE_CLOEXEC);  // (as it goes: a thread at work until then finds its files open)
-		execv("/proc/self/exe", argv);
-		std::println(stderr, "cannot start again: {}", strerror(errno));
-		_exit(1);
-	},
-	});
-	endpoint.start([&node](int from, std::vector<char> &&bytes) {
-		node.input(device_ns(), DatagramInput{ from, std::move(bytes) });
-	});
-	// Its link up asks to be called at a time, between its ticks (Node::next_link_wakeup_at): asked after each
-	// event, the call an event of its own then; set once for a time, and again when the node
-	// says an earlier one
-	uint64_t link_call = 0;  // the time of the call set, until it is run (0: none)
-	// What happened to the node is said after each event too: the events between its state now and the last said
-	NodeState was;
-	const auto says = [&] {
-		NodeState now = node.state();
-		if (now == was)
-			return;
-		for (const NodeEvent &e : events_between(was, now))
-			log_own(device::Line(e).str());
-		was = std::move(now);
-	};
-	gate.after_event = [&] {
-		says();
-		const uint64_t t = node.next_link_wakeup_at();
-		if (!t || (link_call && link_call <= t))
-			return;
-		link_call = t;
-		loop.at(t, [&, t] {
-			if (link_call != t)  // asked for an earlier time since
-				return;
-			gate.run([&] {
-				link_call = 0;
-				node.input(device_ns(), WakeupInput::link);
-			});
-		});
-	};
-	size_t logged = 0;
-	for (const StoredLog &l : disk.stored_logs())
-		logged += l.names.size();
-	log_own(device::Line("start")
-			.put("incarnation", disk.incarnation)
-			.put("logs", disk.stored_logs().size())
-			.put("values", logged)
-			.str());
-	// its incarnation: the number, and a draw of the system's entropy that no other process has
-	node.start(device_ns(), protocol::Incarnation{ disk.incarnation, std::random_device{}() }, disk.shards(),
-		disk.tables());
-	says();
-	uint64_t last_counts = device_ns(), last_stalls = device_ns();
-	bool counts_asked = false;  // experiments.run asks for them before it ends the run
-	int ended_by = 0;
-	loop.on_signal([&](int sig) {
-		if (ends_process(sig)) {
-			ended_by = sig;
-			loop.stop();
-		} else if (sig == SIGUSR1)
-			counts_asked = true;
-	});
-	// its counts lines (device/line.h): the network's, the protocol's, the loop's thread's CPU (what the device's
-	// core is charged for its in and out stands for: experiments' report sets them side by side), the core's, the
-	// steps'
-	auto counts = [&] {
-		last_counts = device_ns();
-		log_own(endpoint.counts_line());
-		log_own(device::Line("counts protocol").add(node.counts()).str());
-		rusage u{};
-		getrusage(RUSAGE_THREAD, &u);
-		log_own(device::Line("counts loop")
-				.put("loop_user_ns",
-					(uint64_t)u.ru_utime.tv_sec * 1000000000ULL +
-						(uint64_t)u.ru_utime.tv_usec * 1000)
-				.put("loop_sys_ns",
-					(uint64_t)u.ru_stime.tv_sec * 1000000000ULL +
-						(uint64_t)u.ru_stime.tv_usec * 1000)
-				.str());
-		// the requests it knows of that did not end: none, once every node heard that they did
-		log_own(device::Line("counts held")
-				.put("held_requests", (uint64_t)node.request_headers().held_request_count())
-				.put("held_kv_caches", cmp.runs_held())
-				.str());
-		if (emulated)
-			emulated->log_counts();
-		if (storage_thread.takes_time()) {  // its storage's pieces, and the time they waited for others'
-			const device::StorageQueue::Counts sc = storage_thread.counts();
-			log_own(device::Line("counts storage")
-					.put("storage_pieces", sc.pieces)
-					.put("storage_waited_ns", sc.waited_ns)
-					.str());
-		}
-		log_own(cmp.counts_line());
-	};
-	StallReport stalls;
-	MemoryHigh memory;
-	bool tick_waits = false;  // a tick waits at the gate: the next is not asked for meanwhile
-	loop.run(node.tick_ns(), [&] {
-		if (!tick_waits) {
-			tick_waits = true;
-			gate.run([&] {
-				tick_waits = false;
-				node.input(device_ns(), WakeupInput::tick);
-			});
-		}
-		if (device_ns() - last_counts > 10000000000ULL || counts_asked) {  // every 10 s, or asked
-			counts_asked = false;
-			counts();
-		}
-		if (device_ns() - last_stalls >= 1000000000ULL) {
-			last_stalls = device_ns();
-			stalls.check(node, last_stalls);
-		}
-		memory.check(node, cmp, emulated ? emulated->held_bytes() : 0);
-	});
-	process_ending();
-	log_own(std::string("asked to end (") + strsignal(ended_by) + ")");
-	counts();
-	return 0;  // its threads ended, its storage written, as what holds them goes (RealCompute, DiskStorage)
+		set_log_origin(plan.log_t0);
+	check_budget(plan, id, budget);
+	NodeProcess process(plan, id, budget.kind_of(id).udp, argv);
+	process.run();
+	return 0;
 } catch (const std::exception &e) {
 	std::println(stderr, "{}", e.what());
 	return 1;

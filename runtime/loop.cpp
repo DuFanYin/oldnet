@@ -6,17 +6,17 @@
 #include <sys/signalfd.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
-#include <cstdio>
-#include <cstring>
+#include <ctime>
 #include <format>
-#include <stdexcept>
 #include <system_error>
+#include <utility>
 
 #include "device/clock.h"
+#include "runtime/log.h"
 
 using namespace device;
-using namespace protocol;
 
 namespace runtime {
 
@@ -24,268 +24,173 @@ namespace {
 
 constexpr int max_events = 256;
 
-// the epoll's data of the loop's own descriptors (gen 0) and of a socket (its gen, never 0)
-uint64_t key(uint32_t gen, int fd) { return (uint64_t)gen << 32 | (uint32_t)fd; }
+[[noreturn]] void throw_errno(const char *what)
+{
+	throw std::system_error(errno, std::generic_category(), std::format("the loop: {}", what));
+}
+
+void log_if_slow(uint64_t held_ns, const char *what)
+{
+	if (held_ns >= Loop::slow_event_ns)
+		log_own(std::format("the loop's thread held {:.3f} s by one {}", held_ns / 1e9, what));
+}
 
 }  // namespace
 
 Loop::Loop()
+	: epoll_(epoll_create1(EPOLL_CLOEXEC)),
+	  wakeup_fd_(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC))
 {
-	ep = epoll_create1(EPOLL_CLOEXEC);
-	efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-	if (ep < 0 || efd < 0)
-		throw std::system_error(errno, std::generic_category(), "the loop");
-	epoll_event e{};
-	e.events = EPOLLIN | EPOLLET;
-	e.data.u64 = key(0, efd);
-	if (epoll_ctl(ep, EPOLL_CTL_ADD, efd, &e) != 0)
-		throw std::system_error(errno, std::generic_category(), "the loop");
+	if (epoll_ < 0 || wakeup_fd_ < 0)
+		throw_errno("making it");
+	add_to_epoll(wakeup_fd_);
 }
 
 Loop::~Loop()
 {
-	for (int fd : { sfd, efd, ep })
-		if (fd >= 0)
-			close(fd);
+	for (const int file : { signal_fd_, wakeup_fd_, epoll_ })
+		if (file >= 0)
+			close(file);
 }
 
-void Loop::post(std::move_only_function<void()> f)
+void Loop::add_to_epoll(int file)
+{
+	epoll_event event{};
+	event.events = EPOLLIN | EPOLLET;
+	event.data.fd = file;
+	if (epoll_ctl(epoll_, EPOLL_CTL_ADD, file, &event) != 0)
+		throw_errno("adding to its epoll");
+}
+
+void Loop::post(std::move_only_function<void()> function)
 {
 	{
-		std::lock_guard<std::mutex> g(mu);
-		posted.push_back(std::move(f));
-		any_posted.store(true, std::memory_order_release);
+		const std::lock_guard<std::mutex> lock(posted_mutex_);
+		posted_.push_back(std::move(function));
+		has_posted_.store(true, std::memory_order_release);
 	}
 	const uint64_t one = 1;
-	(void)!write(efd, &one, sizeof(one));
+	(void)!write(wakeup_fd_, &one, sizeof(one));
 }
 
-void Loop::on_signal(std::function<void(int)> f)
+void Loop::on_signal(std::function<void(int)> callback)
 {
 	sigset_t blocked;
 	pthread_sigmask(SIG_BLOCK, nullptr, &blocked);
-	sfd = signalfd(-1, &blocked, SFD_NONBLOCK | SFD_CLOEXEC);
-	if (sfd < 0)
-		throw std::system_error(errno, std::generic_category(), "the loop: signalfd");
-	epoll_event e{};
-	e.events = EPOLLIN | EPOLLET;
-	e.data.u64 = key(0, sfd);
-	if (epoll_ctl(ep, EPOLL_CTL_ADD, sfd, &e) != 0)
-		throw std::system_error(errno, std::generic_category(), "the loop");
-	signal_f = std::move(f);
+	signal_fd_ = signalfd(-1, &blocked, SFD_NONBLOCK | SFD_CLOEXEC);
+	if (signal_fd_ < 0)
+		throw_errno("signalfd");
+	add_to_epoll(signal_fd_);
+	on_signal_ = std::move(callback);
 }
 
-void Loop::add(int fd)
+void Loop::watch(int socket, std::function<void()> on_readable)
 {
-	LoopFd &f = fds[fd];
-	f.gen = ++gens ? gens : ++gens;
-	epoll_event e{};
-	e.events = EPOLLIN | EPOLLOUT | EPOLLRDHUP | EPOLLET;
-	e.data.u64 = key(f.gen, fd);
-	if (epoll_ctl(ep, EPOLL_CTL_ADD, fd, &e) != 0)
-		throw std::system_error(errno, std::generic_category(), std::format("the loop: adding socket {}", fd));
+	add_to_epoll(socket);
+	sockets_[socket] = Watched{ .on_readable = std::move(on_readable) };
 }
 
-void Loop::remove(int fd)
+void Loop::read_again(int socket, uint64_t t) { sockets_.at(socket).read_at = t; }
+
+void Loop::unwatch(int socket)
 {
-	auto it = fds.find(fd);
-	if (it == fds.end())
-		return;
-	epoll_ctl(ep, EPOLL_CTL_DEL, fd, nullptr);
-	const LoopFd f = std::move(it->second);
-	fds.erase(it);
-	if (f.rd)
-		wake(f.rd, false);
-	if (f.wr)
-		wake(f.wr, false);
+	if (sockets_.erase(socket) > 0)
+		epoll_ctl(epoll_, EPOLL_CTL_DEL, socket, nullptr);
 }
 
-LoopAwait Loop::wait(const LoopWatch &w)
+void Loop::run(uint64_t tick_interval, const std::function<void()> &tick)
 {
-	auto added = [&](int fd) -> LoopFd & {
-		auto it = fds.find(fd);
-		if (it == fds.end())
-			throw std::logic_error(std::format("the loop: a wait for socket {}, not added", fd));
-		return it->second;
-	};
-	// A socket's reader waits for it again and again: its last wait, which nothing but what this wait is for holds
-	// any more (it was woken, and its coroutine resumed), is this one, not one made anew
-	std::shared_ptr<LoopWait> wt;
-	LoopFd *rd = w.readable >= 0 ? &added(w.readable) : nullptr;
-	if (rd && rd->rd && rd->rd.use_count() == 1 + (w.event && w.event->w == rd->rd)) {
-		wt = rd->rd;
-		*wt = LoopWait{};
-	} else {
-		wt = std::make_shared<LoopWait>();
-	}
-	if (rd)
-		rd->rd = wt;
-	if (w.writable >= 0)
-		added(w.writable).wr = wt;
-	if (w.event)
-		w.event->w = wt;
-	if (w.until)
-		timers.push({ w.until, seq++, wt });
-	if (w.yield)
-		ready_now(wt);
-	return LoopAwait{ wt };
-}
-
-void Loop::notify(LoopEvent &e)
-{
-	if (e.w)
-		wake(e.w, false);
-}
-
-void Loop::wake(const std::shared_ptr<LoopWait> &w, bool timed_out)
-{
-	if (!w->h || w->woken)  // not waiting (any more), or woken already
-		return;
-	w->timed_out = timed_out;
-	ready_now(w);
-}
-
-void Loop::ready_now(const std::shared_ptr<LoopWait> &w)
-{
-	w->woken = true;
-	ready.push_back(w);
-}
-
-// waits for events until `until` (0: does not wait), and handles what came
-void Loop::pass(uint64_t until)
-{
-	epoll_event evs[max_events];
-	uint64_t now = device_ns();
-	timespec ts{ 0, 0 };
-	if (until > now) {
-		const uint64_t hash = device::host_span(until - now);  // the device's time, as the kernel waits it
-		ts = { (time_t)(hash / 1000000000ULL), (long)(hash % 1000000000ULL) };
-	}
-	int n = epoll_pwait2(ep, evs, max_events, &ts, nullptr);
-	if (n < 0) {
-		if (errno != EINTR)
-			throw std::system_error(errno, std::generic_category(), "the loop: epoll");
-		n = 0;
-	}
-	std::vector<int> sigs;
-	for (int i = 0; i < n; i++) {
-		const uint32_t gen = (uint32_t)(evs[i].data.u64 >> 32);
-		const int fd = (int)(uint32_t)evs[i].data.u64;
-		const uint32_t ev = evs[i].events;
-		if (!gen) {
-			if (fd == efd) {
-				uint64_t c;
-				(void)!read(efd, &c, sizeof(c));
-			} else if (fd == sfd) {
-				signalfd_siginfo si;
-				while (read(sfd, &si, sizeof(si)) == (ssize_t)sizeof(si))
-					sigs.push_back((int)si.ssi_signo);
-			}
-			continue;
-		}
-		auto it = fds.find(fd);
-		if (it == fds.end() || it->second.gen != gen)  // closed since
-			continue;
-		const LoopFd &f = it->second;
-		if (f.rd && (ev & (EPOLLIN | EPOLLRDHUP | EPOLLHUP | EPOLLERR)))
-			wake(f.rd, false);
-		if (f.wr && (ev & (EPOLLOUT | EPOLLHUP | EPOLLERR)))
-			wake(f.wr, false);
-	}
-	// The time once, then once after each handler: how long each held the thread (held) is the time between
-	now = device_ns();
-	for (; !timers.empty() && timers.top().t <= now; timers.pop())
-		wake(timers.top().w, true);
-	uint64_t t = now;
-	auto handled = [&] {
-		const uint64_t e = device_ns();
-		held(e - t, false);
-		t = e;
-	};
-	while (!calls.empty() && calls.begin()->first <= now) {
-		std::function<void()> callback = std::move(calls.begin()->second);
-		calls.erase(calls.begin());
-		callback();
-		handled();
-	}
-	if (any_posted.load(std::memory_order_acquire)) {
-		{
-			std::lock_guard<std::mutex> g(mu);
-			running.swap(posted);
-			any_posted.store(false, std::memory_order_relaxed);
-		}
-		for (auto &f : running) {
-			f();
-			handled();
-		}
-		running.clear();
-	}
-	for (int s : sigs)
-		if (signal_f)
-			signal_f(s);
-	resuming.swap(ready);
-	for (auto &w : resuming) {
-		if (!w->h) {  // gone meanwhile
-			w.reset();
-			continue;
-		}
-		const std::coroutine_handle<> h = w->h;
-		w->h = nullptr;
-		w.reset();  // held now by what it waited on alone: the coroutine's next wait on it may reuse it
-		h.resume();
-		handled();
-	}
-	resuming.clear();
-}
-
-void Loop::run(uint64_t every, const std::function<void()> &tick)
-{
-	stopped = false;
-	uint64_t next = device_ns() + every;
-	while (!stopped) {
-		uint64_t until = next;
-		if (!timers.empty())
-			until = std::min(until, timers.top().t);
-		if (!calls.empty())
-			until = std::min(until, calls.begin()->first);
-		if (!ready.empty() || any_posted.load(std::memory_order_acquire))
-			until = 0;
-		pass(until);
-		if (const uint64_t t = device_ns(); !stopped && t >= next) {
+	is_stopped_ = false;
+	uint64_t next_tick = device_ns() + tick_interval;
+	while (!is_stopped_) {
+		run_pass(std::min(next_tick, next_due_at()));
+		if (const uint64_t began = device_ns(); !is_stopped_ && began >= next_tick) {
 			tick();
-			const uint64_t e = device_ns();
-			held(e - t, true);
-			next = e + every;
+			const uint64_t ended = device_ns();
+			log_if_slow(ended - began, "tick");
+			next_tick = ended + tick_interval;
 		}
 	}
 }
 
-void Loop::log_slow(const std::string &who, std::function<void(const std::string &)> log)
+// When there is something to do although nothing comes: 0 if there is now.
+uint64_t Loop::next_due_at() const
 {
-	slow_ns = slow_event_ns;
-	on_slow = [who, log = std::move(log)](uint64_t ns, bool tick) {
-		log(who + std::format("the loop's thread held {:.3f} s by one {}", ns / 1e9, tick ? "tick" : "event"));
+	if (has_posted_.load(std::memory_order_acquire))
+		return 0;
+	uint64_t due_at = calls_.empty() ? never : calls_.begin()->first;
+	for (const auto &[socket, watched] : sockets_)
+		due_at = std::min(due_at, watched.read_at);
+	return due_at;
+}
+
+// Waits until something comes, or until a time that may have gone by. Returns the signals that came.
+std::vector<int> Loop::wait_for_events(uint64_t until)
+{
+	const uint64_t now = device_ns();
+	const uint64_t wait_ns = until > now ? host_span(until - now) : 0;  // the device's time, as the kernel waits it
+	const timespec timeout{ (time_t)(wait_ns / 1000000000), (long)(wait_ns % 1000000000) };
+	epoll_event events[max_events];
+	const int count = epoll_pwait2(epoll_, events, max_events, &timeout, nullptr);
+	if (count < 0 && errno != EINTR)
+		throw_errno("epoll");
+	std::vector<int> signals;
+	for (int i = 0; i < count; i++) {
+		const int file = events[i].data.fd;
+		if (file == wakeup_fd_) {
+			uint64_t posts;
+			(void)!read(wakeup_fd_, &posts, sizeof(posts));
+		} else if (file == signal_fd_) {
+			signalfd_siginfo info;
+			while (read(signal_fd_, &info, sizeof(info)) == (ssize_t)sizeof(info))
+				signals.push_back((int)info.ssi_signo);
+		} else if (Watched &watched = sockets_.at(file); watched.read_at == never)
+			watched.read_at = 0;  // (one that is to read again later reads this then too)
+	}
+	return signals;
+}
+
+void Loop::run_pass(uint64_t until)
+{
+	const std::vector<int> signals = wait_for_events(until);
+	const uint64_t now = device_ns();
+	// The clock is read once after each event, and not before it too.
+	uint64_t last_ended = now;
+	const auto on_event_ended = [&] {
+		const uint64_t ended = device_ns();
+		log_if_slow(ended - last_ended, "event");
+		last_ended = ended;
 	};
-}
 
-// ---------------------------------------------------------------- tasks
+	while (!calls_.empty() && calls_.begin()->first <= now) {
+		const std::function<void()> callback = std::move(calls_.begin()->second);
+		calls_.erase(calls_.begin());
+		callback();
+		on_event_ended();
+	}
 
-void LoopTasks::spawn(LoopTask t)
-{
-	t.h.promise().owner = this;
-	live.insert(t.h.address());
-	auto w = std::make_shared<LoopWait>();
-	w->h = t.h;
-	t.h.promise().start = w;
-	loop.ready_now(w);
-}
+	if (has_posted_.load(std::memory_order_acquire)) {
+		{
+			const std::lock_guard<std::mutex> lock(posted_mutex_);
+			running_.swap(posted_);
+			has_posted_.store(false, std::memory_order_relaxed);
+		}
+		for (auto &function : running_) {
+			function();
+			on_event_ended();
+		}
+		running_.clear();
+	}
 
-void LoopTasks::clear()
-{
-	const std::vector<void *> all(live.begin(), live.end());
-	live.clear();
-	for (void *a : all)
-		std::coroutine_handle<LoopTask::promise_type>::from_address(a).destroy();
+	for (const int signal : signals)
+		on_signal_(signal);
+
+	for (auto &[socket, watched] : sockets_)
+		if (watched.read_at <= now) {
+			watched.read_at = never;
+			watched.on_readable();
+			on_event_ended();
+		}
 }
 
 }  // namespace runtime

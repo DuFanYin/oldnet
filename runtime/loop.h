@@ -1,173 +1,74 @@
-// A process's event loop: the one thread that runs its protocol (a node, or a requester) and its network. It waits, in
-// one epoll (edge-triggered), for its sockets, its timers, the functions other threads post (an eventfd) and the
-// process's signals (a signalfd: process.h). What reads and writes the sockets are coroutines (LoopTask) that wait
-// for one of these at a time (Loop::wait): nothing the loop runs blocks. A pass: the events that came, the timers
-// due, the functions posted, the coroutines these made ready; then the tick, if its time has come. A coroutine waits
-// for a socket only after the call that needs it said EAGAIN.
+// The event loop of a process: the one thread that runs its protocol (a node's or a requester's) and its network. It
+// waits in one epoll for its sockets, for the times of its calls, for what other threads post, and for the process's
+// signals (process.h). Nothing that it runs may block.
+//
+// A pass runs, in this order: the calls whose time has come, the functions that were posted, the signals, and the
+// sockets that something came to. The tick follows a pass once its time has come.
 #pragma once
 #include <atomic>
-#include <coroutine>
 #include <cstdint>
 #include <functional>
 #include <map>
-#include <memory>
 #include <mutex>
-#include <queue>
-#include <string>
-#include <unordered_map>
-#include <unordered_set>
 #include <vector>
-
-#include "runtime/net.h"
 
 namespace runtime {
 
-struct LoopTasks;
+class Loop {
+public:
+	// An event or a tick that holds the loop's thread this long is logged. Nothing else that comes to the process
+	// is looked at meanwhile, so the other nodes may take this one for failed.
+	static constexpr uint64_t slow_event_ns = 300000000;
 
-// one wait of a coroutine: woken by the first of what it waits for
-struct LoopWait {
-	std::coroutine_handle<> h;  // the coroutine waiting; null before it waits and once it is gone
-	bool woken = false, timed_out = false;
-};
-
-// what one coroutine may be told (Loop::notify): it wakes the coroutine waiting on it, if one is
-struct LoopEvent {
-	std::shared_ptr<LoopWait> w;
-};
-
-// what a wait is for: any of them wakes it
-struct LoopWatch {
-	int readable = -1;  // a socket (Loop::add) readable, hung up or in error
-	int writable = -1;  // a socket writable (a connect over), or in error
-	LoopEvent *event = nullptr;
-	uint64_t until = 0;  // a time (device_ns): woken timed out
-	bool yield = false;  // at once, after the others ready: a turn given up
-};
-
-// co_await loop.wait(watch): false if it timed out
-struct LoopAwait {
-	std::shared_ptr<LoopWait> w;
-	bool await_ready() const noexcept { return false; }
-	void await_suspend(std::coroutine_handle<> h) noexcept { w->h = h; }
-	bool await_resume() const noexcept { return !w->timed_out; }
-	~LoopAwait()
-	{
-		if (w)
-			w->h = nullptr;
-	}
-};
-
-// a coroutine the loop runs: given to a LoopTasks, which owns it until it ends
-struct LoopTask {
-	struct promise_type;
-	std::coroutine_handle<promise_type> h;
-};
-
-struct Loop {
 	Loop();
 	~Loop();
 	Loop(const Loop &) = delete;
 	Loop &operator=(const Loop &) = delete;
 
-	// from any thread: f runs on the loop's thread, in the next pass
-	void post(std::move_only_function<void()> f);
-	// the loop's thread only: f runs at time t (device_ns) or a little after, in a pass
-	void at(uint64_t t, std::function<void()> callback) { calls.emplace(t, std::move(callback)); }
+	// From any thread: `function` runs on the loop's thread, in the next pass. All else here is for the loop's own
+	// thread.
+	void post(std::move_only_function<void()> function);
 
-	// the loop's thread only
-	void run(uint64_t every, const std::function<void()> &tick);  // until stop(): tick at least every `every` ns
-	void stop() { stopped = true; }
-	void on_signal(std::function<void(int)> f);  // the signals process_setup() blocked, as they come
-	void add(int fd);                            // a socket coroutines wait on
-	void remove(int fd);                         // before it is closed: whoever waits on it is woken
-	LoopAwait wait(const LoopWatch &w);
-	void notify(LoopEvent &e);
+	// Runs until stop(). It ticks once every tick_interval ns, counted from the end of the tick before.
+	void run(uint64_t tick_interval, const std::function<void()> &tick);
+	void stop() { is_stopped_ = true; }
 
-	// told of an event or tick that held the thread slow_ns or more (how long, whether a tick):
-	// while it runs, nothing else the process got is looked at
-	uint64_t slow_ns = 0;
-	std::function<void(uint64_t, bool)> on_slow;
+	// `callback` runs in the first pass at time t (device_ns) or later. Two of one time run in the order they were
+	// asked.
+	void at(uint64_t t, std::function<void()> callback) { calls_.emplace(t, std::move(callback)); }
+	// `callback` is told of each signal that set_up_signals blocked.
+	void on_signal(std::function<void(int)> callback);
 
-	// a line in the log for each event or tick that holds the thread slow_event_ns or more, after who: a node held
-	// that long hears nobody, and the others may take it as failed
-	static constexpr uint64_t slow_event_ns = 300000000;
-	void log_slow(const std::string &who, std::function<void(const std::string &)> log);
+	// on_readable runs in each pass that finds something new in the socket. What is there already counts as new.
+	// The kernel tells of it once: so on_readable reads until the socket says it is empty, or asks to read again.
+	void watch(int socket, std::function<void()> on_readable);
+	// on_readable runs once more, whether anything new comes or not, in the first pass at time t or later. It does
+	// not run before then. Only from the socket's own on_readable.
+	void read_again(int socket, uint64_t t);
+	// Before the socket is closed. Not from an on_readable.
+	void unwatch(int socket);
 
 private:
-	friend struct LoopTasks;
-	struct LoopFd {
-		uint32_t gen = 0;  // in the epoll's data: an event of a socket closed since wakes nothing
-		std::shared_ptr<LoopWait> rd, wr;
+	static constexpr uint64_t never = UINT64_MAX;
+	struct Watched {
+		std::function<void()> on_readable;
+		uint64_t read_at = never;  // when on_readable is to run
 	};
-	struct LoopTimer {
-		uint64_t t, seq;
-		std::shared_ptr<LoopWait> w;
-		bool operator>(const LoopTimer &o) const { return t != o.t ? t > o.t : seq > o.seq; }
-	};
-	int ep = -1, efd = -1, sfd = -1;
-	std::unordered_map<int, LoopFd> fds;
-	uint32_t gens = 0;
-	uint64_t seq = 0;
-	std::priority_queue<LoopTimer, std::vector<LoopTimer>, std::greater<LoopTimer>> timers;
-	std::multimap<uint64_t, std::function<void()>> calls;  // at(): by when
-	// the ready, and those a pass resumes (swapped: neither made anew a pass)
-	std::vector<std::shared_ptr<LoopWait>> ready, resuming;
-	std::mutex mu;
-	std::vector<std::move_only_function<void()>> posted,
-		running;                        // posted: under mu; running: what a pass took of it
-	std::atomic<bool> any_posted{ false };  // posted is not empty: read without mu (set and cleared under it)
-	std::function<void(int)> signal_f;
-	bool stopped = false;
+	void add_to_epoll(int file);
+	uint64_t next_due_at() const;
+	std::vector<int> wait_for_events(uint64_t until);
+	void run_pass(uint64_t until);
 
-	void wake(const std::shared_ptr<LoopWait> &w, bool timed_out);
-	void ready_now(const std::shared_ptr<LoopWait> &w);
-	void pass(uint64_t until);
-	void held(uint64_t ns, bool tick)
-	{
-		if (on_slow && slow_ns && ns >= slow_ns)
-			on_slow(ns, tick);
-	}
-};
+	int epoll_ = -1, wakeup_fd_ = -1, signal_fd_ = -1;
+	std::map<int, Watched> sockets_;
+	std::multimap<uint64_t, std::function<void()>> calls_;  // by when
+	std::function<void(int)> on_signal_;
+	bool is_stopped_ = false;
 
-// The coroutines one owner started (Endpoint): those not ended are destroyed with it, before what they use is.
-struct LoopTasks {
-	explicit LoopTasks(Loop &l)
-		: loop(l)
-	{
-	}
-	~LoopTasks() { clear(); }
-	LoopTasks(const LoopTasks &) = delete;
-	LoopTasks &operator=(const LoopTasks &) = delete;
-	void spawn(LoopTask t);  // it starts in the loop's next pass
-	void clear();            // those not ended, destroyed
-	size_t size() const { return live.size(); }
-
-	Loop &loop;
-	std::unordered_set<void *> live;
-};
-
-struct LoopTask::promise_type {
-	LoopTasks *owner = nullptr;
-	std::shared_ptr<LoopWait> start;
-	LoopTask get_return_object() { return LoopTask{ std::coroutine_handle<promise_type>::from_promise(*this) }; }
-	std::suspend_always initial_suspend() noexcept { return {}; }
-	struct Final {
-		bool await_ready() noexcept { return false; }
-		void await_suspend(std::coroutine_handle<promise_type> h) noexcept
-		{
-			h.promise().owner->live.erase(h.address());
-			h.destroy();
-		}
-		void await_resume() noexcept {}
-	};
-	Final final_suspend() noexcept { return {}; }
-	void return_void() {}
-	void unhandled_exception() { std::terminate(); }
-	~promise_type()
-	{
-		if (start)
-			start->h = nullptr;
-	}
+	std::mutex posted_mutex_;
+	std::vector<std::move_only_function<void()>> posted_;
+	std::atomic<bool> has_posted_{ false };                 // posted_ is not empty, read without the lock
+	std::vector<std::move_only_function<void()>> running_;  // what a pass took of posted_
 };
 
 }  // namespace runtime

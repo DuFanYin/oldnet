@@ -31,11 +31,11 @@ add_test(NAME planning-tests COMMAND planning-tests)
 
 # runtime-tests: the runtime's parts that need no model file, a small device emulated, the device's facts, the run's
 # clock
-add_executable(runtime-tests main.cpp runtime/node/allreduce_handoff_test.cpp runtime/node/storage_thread_test.cpp runtime/node/disk_storage_test.cpp runtime/node/cpu_turns_test.cpp runtime/node/shard_test.cpp
+add_executable(runtime-tests main.cpp runtime/node/allreduce_handoff_test.cpp runtime/node/storage_thread_test.cpp runtime/node/disk_storage_test.cpp runtime/node/budget_test.cpp runtime/node/cpu_turns_test.cpp runtime/node/shard_test.cpp
                runtime/emulated/core_test.cpp runtime/emulated/network_test.cpp runtime/emulated/device_cache_test.cpp runtime/emulated/host_costs_test.cpp
                runtime/emulated/host_meter_test.cpp runtime/emulated/measure_costs_test.cpp runtime/emulated/compute_device_test.cpp runtime/emulated/charged_steps_test.cpp
                runtime/emulated/device_test.cpp
-               runtime/run_plan_test.cpp runtime/loop_test.cpp runtime/net_test.cpp runtime/endpoint_test.cpp common/line_test.cpp device/core_test.cpp
+               runtime/run_plan_test.cpp runtime/loop_test.cpp runtime/net_test.cpp runtime/endpoint_test.cpp runtime/requester/number_test.cpp common/line_test.cpp device/core_test.cpp
                device/clock_test.cpp device/storage_test.cpp device/kinds_test.cpp)
 target_link_libraries(runtime-tests PRIVATE emulated)
 add_test(NAME runtime-tests COMMAND runtime-tests)

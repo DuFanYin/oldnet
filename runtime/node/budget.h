@@ -1,51 +1,51 @@
-// A plan's budget on its model: the planning's (planning/budget.h: the layers' division, a node's memory
-// item by item) of the model's data (model/costs/layer_costs.h), with what of a layer the model
-// splits on the plan's network (model/costs/splits.h). A plan whose heaviest node does not fit its memory is refused
-// before anything starts (model-info --budget, experiments/run).
+// A plan's budget on the plan's model: how the model's layers are divided over the stages and split over a stage's
+// shards, and what a node's memory holds, item by item. The planning reckons it (planning/budget.h) from the model's
+// data (model/costs/layer_costs.h). A plan whose heaviest node does not fit its memory is refused before anything
+// starts (model-info --budget, experiments/run).
 #pragma once
 #include <cstdint>
 #include <cstdio>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "device/devices.h"
+#include "device/network.h"
 #include "model/gguf_model.h"
 #include "model/shard.h"
 #include "planning/budget.h"
 #include "protocol/base/layout.h"
+#include "protocol/base/settings.h"
 #include "runtime/run_plan.h"
 
 namespace runtime {
 
 struct ModelBudget : planning::Budget {
-	model::Splits splits;  // what of a layer split over a stage's shards is split
-	// the model's shape on the layout, as the protocol goes by it: by stage, its step's all-reduces but the head's
-	// and its handoff's, their partial sums' bytes a token, as its plan has them (model/step/stage_plan.h); how
-	// many tokens before a step's its PLE rows are of (its n-grams', on a stage that reads the PLE table); a
-	// shard's weights (the most of its ranks)
-	protocol::ModelShape shape;
-	int n_vocab = 0;  // how many tokens the model has (RunPlan::n_vocab)
-	// the stages' layers (the budget's division) and what of them is split, as a shard is made of them
+	model::Splits splits;        // what of a layer is split over a stage's shards
+	protocol::ModelShape shape;  // the model's shape on the layout, as the protocol goes by it
+	int n_vocab = 0;             // how many tokens the model has
+	// What a shard is made by: the stages' layers, and what of them is split.
 	model::Stages stages() const { return model::Stages{ first, splits }; }
-	// the planning's lines (planning::Budget::print), then what of a layer is split
-	void print(FILE *f) const;
+	// The planning's lines, and then what of a layer is split.
+	void print(FILE *file) const;
 };
 
-// The budget of the layout, network net and settings set (n_ctx among them) on model g, with the graph cache's cap
-// graph_cap (bytes; below 0: default_graph_cap; INT64_MAX: none), nodes of these devices; the layers split
-// (choose_splits) and divided by the planning, or as given (its layers alone).
-ModelBudget layout_budget(const model::GgufModel &g, const protocol::Layout &layout, const device::NetworkSpec &network,
-	const protocol::Settings &set, int64_t graph_cap, const device::Devices &devices,
-	const model::Stages *given = nullptr);
-ModelBudget plan_budget(const RunPlan &p);  // the plan's (its model opened, metadata only)
-ModelBudget plan_budget(
-	const model::GgufModel &g, const RunPlan &p);  // ... on its model g: the plan's division, if it says one
-// What a plan's budget b decides, as the plan's lines say it: the stages whose layers read a table (their nodes hold
-// those tables, or ask for their rows: Layout::table_stages), how many tokens the model has, and its shape on the
-// layout, a line a stage (the group's identity is of it: protocol::ModelShape). Every process runs by its plan as it
-// reads it, and a requester has no model to reckon a budget by: so a plan says these itself (who makes it adds the
-// lines, model-info --budget prints them), and a node whose budget takes other than its plan says refuses the plan
-// (plan_differs: how, or empty)
-std::vector<std::string> budget_lines(const ModelBudget &b);
-std::string plan_differs(const RunPlan &p, const ModelBudget &b);
+// The budget of a layout of this model. graph_cap: how many bytes of its steps' graphs a node keeps (below 0:
+// default_graph_cap; INT64_MAX: no cap). given: the division of the layers. Without it the planning divides them.
+ModelBudget layout_budget(const model::GgufModel &gguf, const protocol::Layout &layout,
+	const device::NetworkSpec &network, const protocol::Settings &settings, int64_t graph_cap,
+	const device::Devices &devices, const model::Stages *given = nullptr);
+// The budget of a plan, by its own division if it says one. The first opens the plan's model, of which it reads the
+// metadata alone.
+ModelBudget plan_budget(const RunPlan &plan);
+ModelBudget plan_budget(const model::GgufModel &gguf, const RunPlan &plan);
+
+// The lines of a plan that say what its budget settles: the stages whose layers read a table, how many tokens the model
+// has, and the model's shape. Every process runs by these as the plan says them, since a requester has no model to
+// reckon a budget by, and they are a part of the group's identity. Whoever makes the plan adds them to it (model-info
+// --budget prints them).
+std::vector<std::string> budget_lines(const ModelBudget &budget);
+// How the plan says other than its budget settles, or nothing. Such a plan is refused.
+std::optional<std::string> difference_from_plan(const RunPlan &plan, const ModelBudget &budget);
 
 }  // namespace runtime

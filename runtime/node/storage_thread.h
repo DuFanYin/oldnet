@@ -35,14 +35,15 @@ public:
 	// Asks for a request that may start at `from`. Returns its number.
 	// - start runs when the request first has the storage. It does the host's work and says what that was.
 	// - done runs once the request's last piece has ended, and is told when that was.
-	// Both run on the storage's thread. owner: whose request it is (finish_writes).
+	// Both run on the storage's thread.
 	uint64_t ask(protocol::StorageTier tier, uint64_t from, std::function<StorageWork()> start,
-		std::function<void(uint64_t ended_at)> done, const void *owner = nullptr);
+		std::function<void(uint64_t ended_at)> done);
 	// Takes a request back: nothing more of it is done, and its done is not called. A piece of it that is under way
 	// ends.
 	void cancel(uint64_t request);
-	// Takes the owner's reads back and returns once its writes are done.
-	void finish_writes(const void *owner);
+	// Takes every read back, and returns once every write is done. The process is ending: nobody waits for a read
+	// any more.
+	void finish_writes();
 
 	// Waits on this thread for a request whose work the host has done already. Returns when the request ended, or
 	// nothing if still_wanted, asked now and then, said no meanwhile. If the spec says no storage, it returns at
@@ -57,7 +58,6 @@ private:
 	struct Request {
 		std::function<StorageWork()> start;
 		std::function<void(uint64_t)> done;
-		const void *owner = nullptr;
 		protocol::StorageTier tier = protocol::StorageTier::write;
 	};
 	void run();
@@ -70,7 +70,7 @@ private:
 	device::StorageQueue queue_{ device::storage_piece_ns(spec_) };
 	std::map<uint64_t, Request> requests_;  // by number: those in the queue
 	uint64_t free_from_ = 0;                // the storage is busy until then
-	const void *running_owner_ = nullptr;   // whose request has the storage now
+	bool is_working_ = false;               // a piece is under way, its start or done included
 	bool stopping_ = false;
 	std::thread thread_;  // made with the first request
 };

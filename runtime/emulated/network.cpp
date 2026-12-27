@@ -26,7 +26,7 @@ void EmulatedNetwork::send(int to, std::vector<char> &&bytes)
 void EmulatedNetwork::go_on(Held &&datagram, uint64_t now)
 {
 	if (now > datagram.sent_at)
-		core_.note_late(datagram.sent_at, now);
+		core_.record_late_datagram(datagram.sent_at, now);
 	network_.send(datagram.to, std::move(datagram.bytes));
 }
 

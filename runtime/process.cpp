@@ -1,7 +1,6 @@
 #include "runtime/process.h"
 
 #include <signal.h>
-#include <sys/resource.h>
 
 #include <initializer_list>
 
@@ -9,36 +8,31 @@ namespace runtime {
 
 namespace {
 
-sigset_t taken()
+sigset_t loop_signals()
 {
-	sigset_t s;
-	sigemptyset(&s);
-	for (int sig : { SIGINT, SIGTERM, SIGHUP, SIGUSR1 })
-		sigaddset(&s, sig);
-	return s;
+	sigset_t signals;
+	sigemptyset(&signals);
+	for (const int signal : { SIGINT, SIGTERM, SIGHUP, SIGUSR1 })
+		sigaddset(&signals, signal);
+	return signals;
 }
 
 }  // namespace
 
-void process_setup()
+void set_up_signals()
 {
 	signal(SIGPIPE, SIG_IGN);
-	const sigset_t s = taken();
-	pthread_sigmask(SIG_BLOCK, &s, nullptr);
-	rlimit r;
-	if (getrlimit(RLIMIT_NOFILE, &r) == 0 && r.rlim_cur < r.rlim_max) {
-		r.rlim_cur = r.rlim_max;
-		setrlimit(RLIMIT_NOFILE, &r);
-	}
+	const sigset_t signals = loop_signals();
+	pthread_sigmask(SIG_BLOCK, &signals, nullptr);
 }
 
-bool ends_process(int sig) { return sig == SIGINT || sig == SIGTERM || sig == SIGHUP; }
+bool is_end_signal(int signal) { return signal == SIGINT || signal == SIGTERM || signal == SIGHUP; }
 
-void process_ending()
+void release_signals()
 {
 	signal(SIGUSR1, SIG_IGN);
-	const sigset_t s = taken();
-	pthread_sigmask(SIG_UNBLOCK, &s, nullptr);
+	const sigset_t signals = loop_signals();
+	pthread_sigmask(SIG_UNBLOCK, &signals, nullptr);
 }
 
 }  // namespace runtime

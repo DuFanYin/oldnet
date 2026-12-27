@@ -1,15 +1,12 @@
 #include "runtime/net.h"
 
 #include <arpa/inet.h>
-#include <netinet/in.h>
 #include <sys/socket.h>
-#include <sys/uio.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <format>
@@ -17,148 +14,160 @@
 #include <system_error>
 
 #include "device/clock.h"
+#include "protocol/transport/datagram.h"
 
 using namespace device;
-using namespace protocol;
+using protocol::max_datagram_bytes;
 
 namespace runtime {
 
-static bool addr_of(const std::string &ip, int port, sockaddr_in &a)
-{
-	a = {};
-	a.sin_family = AF_INET;
-	a.sin_port = htons(port);
-	return inet_pton(AF_INET, ip.c_str(), &a.sin_addr) == 1;
-}
+namespace {
 
-static sockaddr_in must_addr(const std::string &ip, int port)
-{
-	sockaddr_in a;
-	if (!addr_of(ip, port, a))
-		throw std::runtime_error(std::format("bad address {}", ip));
-	return a;
-}
+// One of a socket's two buffers, as the kernel names it.
+struct BufferKind {
+	const char *name;
+	int option, forced_option;
+	const char *limit_name;  // of net.core
+};
+constexpr BufferKind receive_buffer{ "receive", SO_RCVBUF, SO_RCVBUFFORCE, "rmem_max" };
+constexpr BufferKind send_buffer{ "send", SO_SNDBUF, SO_SNDBUFFORCE, "wmem_max" };
 
-// ---------------------------------------------------------------- datagrams
-
-// a socket's buffer: half the bytes (the kernel doubles it), forced where the process may (CAP_NET_ADMIN), but
-// never beyond the device's limit (0: not said). "" if the kernel gives it, else why not: it caps the size at the
-// host's limit unless it may be forced
-static std::string udp_buf(int fd, int force, int opt, int64_t bytes, int64_t device_max)
+// The host's net.core.<name>, as it is written there. "?" if it cannot be read.
+std::string host_limit(const char *name)
 {
-	const int half = (int)std::min<int64_t>(bytes / 2, INT32_MAX);
-	const char *limit = opt == SO_RCVBUF ? "rmem_max" : "wmem_max";
-	if (const std::string why = planning::buffer_refusal(
-		    opt == SO_RCVBUF ? "a UDP socket's receive buffer" : "a UDP socket's send buffer", half, device_max,
-		    limit);
-		!why.empty())
-		return why;  // the plan's budget is refused before this (planning/budget.h)
-	if (setsockopt(fd, SOL_SOCKET, force, &half, sizeof(half)) != 0)
-		setsockopt(fd, SOL_SOCKET, opt, &half, sizeof(half));
-	int got = 0;
-	socklen_t n = sizeof(got);
-	if (getsockopt(fd, SOL_SOCKET, opt, &got, &n) != 0)
-		return std::format("cannot read a UDP socket's buffer: {}", strerror(errno));
-	if ((int64_t)got >= 2 * (int64_t)half)
-		return "";
-	std::string max = "?";
-	if (FILE *f = fopen(std::format("/proc/sys/net/core/{}", limit).c_str(), "r")) {
-		char line[32] = {};
-		if (fgets(line, sizeof(line), f))
-			max = strtok(line, "\n");
-		fclose(f);
+	char line[32] = {};
+	if (FILE *file = fopen(std::format("/proc/sys/net/core/{}", name).c_str(), "r")) {
+		if (!fgets(line, sizeof(line), file))
+			line[0] = 0;
+		fclose(file);
 	}
-	// the host does not meet the device's spec (its limit is under the device's, which the budget fits)
+	const char *text = strtok(line, "\n");
+	return text ? text : "?";
+}
+
+// Gives the socket a buffer of so many bytes, as the kernel counts them: twice what it is asked for. It is forced where
+// the process may, but it is never larger than the device's limit (0: unknown). Returns "", or why the socket has not
+// got it.
+std::string set_buffer(int socket, const BufferKind &kind, int64_t bytes, int64_t device_limit)
+{
+	const int asked = (int)std::min<int64_t>(bytes / 2, INT32_MAX);
+	if (const std::string why = planning::buffer_refusal(
+		    std::format("a UDP socket's {} buffer", kind.name).c_str(), asked, device_limit, kind.limit_name);
+		!why.empty())
+		return why;  // (a plan's budget is refused for it before: planning/budget.h)
+	if (setsockopt(socket, SOL_SOCKET, kind.forced_option, &asked, sizeof(asked)) != 0)
+		setsockopt(socket, SOL_SOCKET, kind.option, &asked, sizeof(asked));
+	int given = 0;
+	socklen_t size = sizeof(given);
+	if (getsockopt(socket, SOL_SOCKET, kind.option, &given, &size) != 0)
+		return std::format("cannot read a UDP socket's buffer: {}", strerror(errno));
+	if ((int64_t)given >= 2 * (int64_t)asked)
+		return "";
 	return std::format(
 		"a UDP socket's {} buffer: the budget needs {} bytes, the host's kernel gives {} (net.core.{} is "
 		"{}{}): raise it to at least {} (sysctl -w net.core.{}={}), or run the node with CAP_NET_ADMIN",
-		opt == SO_RCVBUF ? "receive" : "send", 2 * (int64_t)half, got, limit, max,
-		device_max > 0 ? std::format(", the device's {}", device_max) : "", half, limit, half);
+		kind.name, 2 * (int64_t)asked, given, kind.limit_name, host_limit(kind.limit_name),
+		device_limit > 0 ? std::format(", the device's {}", device_limit) : "", asked, kind.limit_name, asked);
 }
 
-std::string udp_bufs_short(const planning::UdpBuffers &b)
+std::string set_buffers(int socket, const planning::UdpBuffers &buffers)
 {
-	const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	if (fd < 0)
+	const std::string why = set_buffer(socket, receive_buffer, buffers.in, buffers.max.rmem);
+	return !why.empty() ? why : set_buffer(socket, send_buffer, buffers.out, buffers.max.wmem);
+}
+
+int64_t ns_of(const timespec &time) { return (int64_t)time.tv_sec * 1000000000 + time.tv_nsec; }
+
+// A time that the kernel stamped by the host's real-time clock, on the device's clock. One later than now counts as
+// now.
+uint64_t device_time_of(const timespec &stamp)
+{
+	timespec real_now;
+	clock_gettime(CLOCK_REALTIME, &real_now);
+	const int64_t now = (int64_t)host_ns();
+	const int64_t ago = std::max<int64_t>(0, ns_of(real_now) - ns_of(stamp));
+	return device_at((uint64_t)std::max<int64_t>(1, now - ago));
+}
+
+}  // namespace
+
+std::optional<sockaddr_in> make_socket_address(const std::string &ip, int port)
+{
+	sockaddr_in address{};
+	address.sin_family = AF_INET;
+	address.sin_port = htons((uint16_t)port);
+	if (inet_pton(AF_INET, ip.c_str(), &address.sin_addr) != 1)
+		return std::nullopt;
+	return address;
+}
+
+int bind_udp(const std::string &ip, int port, const planning::UdpBuffers &buffers)
+{
+	const std::optional<sockaddr_in> address = make_socket_address(ip, port);
+	if (!address)
+		throw std::runtime_error(std::format("bad address {}", ip));
+	const int socket = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (socket < 0 || bind(socket, (const sockaddr *)&*address, sizeof(*address)) != 0)
+		throw std::system_error(errno, std::generic_category(), std::format("cannot bind UDP {}:{}", ip, port));
+	if (const std::string why = set_buffers(socket, buffers); !why.empty())
+		throw std::runtime_error(why);
+	return socket;
+}
+
+std::string host_buffers_refusal(const planning::UdpBuffers &buffers)
+{
+	const int socket = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+	if (socket < 0)
 		return std::format("cannot make a UDP socket: {}", strerror(errno));
-	std::string why = udp_buf(fd, SO_RCVBUFFORCE, SO_RCVBUF, b.in, b.max.rmem);
-	if (why.empty())
-		why = udp_buf(fd, SO_SNDBUFFORCE, SO_SNDBUF, b.out, b.max.wmem);
-	close(fd);
+	const std::string why = set_buffers(socket, buffers);
+	close(socket);
 	return why;
 }
 
-int udp_bind(const std::string &ip, int port, const planning::UdpBuffers &b)
-{
-	int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-	sockaddr_in a = must_addr(ip, port);
-	if (fd < 0 || bind(fd, (sockaddr *)&a, sizeof(a)) != 0)
-		throw std::system_error(errno, std::generic_category(), std::format("cannot bind UDP {}:{}", ip, port));
-	for (const std::string &why : { udp_buf(fd, SO_RCVBUFFORCE, SO_RCVBUF, b.in, b.max.rmem),
-		     udp_buf(fd, SO_SNDBUFFORCE, SO_SNDBUF, b.out, b.max.wmem) })
-		if (!why.empty())
-			throw std::runtime_error(why);
-	return fd;
-}
-
-void stamp_arrivals(int fd)
+void stamp_arrivals(int socket)
 {
 	const int on = 1;
-	if (setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPNS, &on, sizeof(on)) != 0)
+	if (setsockopt(socket, SOL_SOCKET, SO_TIMESTAMPNS, &on, sizeof(on)) != 0)
 		throw std::system_error(
 			errno, std::generic_category(), "cannot have the kernel stamp a UDP socket's datagrams");
 }
 
-bool udp_addr(const std::string &ip, int port, sockaddr_in &a) { return addr_of(ip, port, a); }
-
-int udp_send(int fd, const sockaddr_in &to, const char *data, size_t bytes)
+int send_udp(int socket, const sockaddr_in &to, const std::vector<char> &bytes)
 {
-	return sendto(fd, data, bytes, MSG_DONTWAIT, (const sockaddr *)&to, sizeof(to)) < 0
-		? errno
-		: 0;  // lost if it cannot go now, as on a network
+	const ssize_t sent =
+		sendto(socket, bytes.data(), bytes.size(), MSG_DONTWAIT, (const sockaddr *)&to, sizeof(to));
+	return sent < 0 ? errno : 0;
 }
 
-int UdpIn::recv(int fd)
+UdpReadResult read_udp(int socket)
 {
-	iovec v{ buf.get(), max_datagram + 1 };
-	alignas(cmsghdr) char ctl[CMSG_SPACE(sizeof(timespec))];
-	msghdr h{};
-	h.msg_name = &from_;
-	h.msg_namelen = sizeof(from_);
-	h.msg_iov = &v;
-	h.msg_iovlen = 1;
-	h.msg_control = ctl;
-	h.msg_controllen = sizeof(ctl);
-	ssize_t r;
+	ReceivedDatagram datagram;
+	char buffer[max_datagram_bytes + 1];  // one more than the longest: so a longer one shows
+	iovec into{ buffer, sizeof(buffer) };
+	alignas(cmsghdr) char control[CMSG_SPACE(sizeof(timespec))];
+	msghdr message{};
+	message.msg_name = &datagram.from;
+	message.msg_namelen = sizeof(datagram.from);
+	message.msg_iov = &into;
+	message.msg_iovlen = 1;
+	message.msg_control = control;
+	message.msg_controllen = sizeof(control);
+	ssize_t size;
 	do
-		r = recvmsg(fd, &h, MSG_DONTWAIT);
-	while (r < 0 && errno == EINTR);
-	if (r < 0)
-		return errno == EAGAIN || errno == EWOULDBLOCK ? 0 : -1;
-	got = (size_t)r;
-	at = 0;
-	for (cmsghdr *c = CMSG_FIRSTHDR(&h); c; c = CMSG_NXTHDR(&h, c))
-		if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_TIMESTAMPNS) {
-			timespec stamp, real;
-			memcpy(&stamp, CMSG_DATA(c), sizeof(stamp));
-			clock_gettime(CLOCK_REALTIME, &real);
-			const int64_t mono = (int64_t)host_ns();
-			auto ns = [](const timespec &t) { return (int64_t)t.tv_sec * 1000000000LL + t.tv_nsec; };
-			const int64_t ago =
-				std::max<int64_t>(0, ns(real) - ns(stamp));  // before now; a stamp not yet: now
-			at = device_at(
-				(uint64_t)std::max<int64_t>(1, mono - ago));  // the host's time, on the device's clock
+		size = recvmsg(socket, &message, MSG_DONTWAIT);
+	while (size < 0 && errno == EINTR);
+	if (size < 0)
+		return { .is_empty = errno == EAGAIN || errno == EWOULDBLOCK, .datagram = {} };
+	if ((size_t)size > max_datagram_bytes)
+		return {};
+	for (cmsghdr *header = CMSG_FIRSTHDR(&message); header; header = CMSG_NXTHDR(&message, header))
+		if (header->cmsg_level == SOL_SOCKET && header->cmsg_type == SCM_TIMESTAMPNS) {
+			timespec stamp;
+			memcpy(&stamp, CMSG_DATA(header), sizeof(stamp));
+			datagram.arrived_at = device_time_of(stamp);
 		}
-	return 1;
-}
-
-bool UdpIn::bytes(std::vector<char> &out, sockaddr_in &from) const
-{
-	if (got > max_datagram)
-		return false;
-	out.assign(buf.get(), buf.get() + got);
-	from = from_;
-	return true;
+	datagram.bytes.assign(buffer, buffer + size);
+	return { .is_empty = false, .datagram = std::move(datagram) };
 }
 
 }  // namespace runtime

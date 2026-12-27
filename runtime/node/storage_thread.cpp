@@ -1,6 +1,5 @@
 #include "runtime/node/storage_thread.h"
 
-#include <algorithm>
 #include <chrono>
 #include <future>
 #include <memory>
@@ -23,13 +22,13 @@ StorageThread::~StorageThread()
 }
 
 uint64_t StorageThread::ask(protocol::StorageTier tier, uint64_t from, std::function<StorageWork()> start,
-	std::function<void(uint64_t)> done, const void *owner)
+	std::function<void(uint64_t)> done)
 {
 	const std::lock_guard<std::mutex> lock(mutex_);
 	if (!thread_.joinable())
 		thread_ = std::thread([this] { run(); });
 	const uint64_t request = queue_.push((int)tier, protocol::takes_turns(tier), from);
-	requests_[request] = Request{ std::move(start), std::move(done), owner, tier };
+	requests_[request] = Request{ std::move(start), std::move(done), tier };
 	changed_.notify_all();
 	return request;
 }
@@ -42,22 +41,17 @@ void StorageThread::cancel(uint64_t request)
 	changed_.notify_all();
 }
 
-void StorageThread::finish_writes(const void *owner)
+void StorageThread::finish_writes()
 {
 	std::unique_lock<std::mutex> lock(mutex_);
 	std::erase_if(requests_, [&](const auto &entry) {
-		const bool goes = entry.second.owner == owner && !protocol::is_write(entry.second.tier);
-		if (goes)
+		const bool is_read = !protocol::is_write(entry.second.tier);
+		if (is_read)
 			queue_.cancel(entry.first);
-		return goes;
+		return is_read;
 	});
 	changed_.notify_all();
-	changed_.wait(lock, [&] {
-		return stopping_ ||
-			(running_owner_ != owner &&
-				std::none_of(requests_.begin(), requests_.end(),
-					[&](const auto &entry) { return entry.second.owner == owner; }));
-	});
+	changed_.wait(lock, [&] { return stopping_ || (!is_working_ && requests_.empty()); });
 }
 
 std::optional<uint64_t> StorageThread::wait(
@@ -108,7 +102,7 @@ void StorageThread::run()
 
 void StorageThread::do_piece(const StorageQueue::Next &next, std::unique_lock<std::mutex> &lock)
 {
-	running_owner_ = requests_.at(next.id).owner;
+	is_working_ = true;
 	if (!next.begun) {
 		const std::function<StorageWork()> start = std::move(requests_.at(next.id).start);
 		lock.unlock();
@@ -130,7 +124,7 @@ void StorageThread::do_piece(const StorageQueue::Next &next, std::unique_lock<st
 			lock.lock();
 		}
 	}
-	running_owner_ = nullptr;
+	is_working_ = false;
 	changed_.notify_all();
 }
 

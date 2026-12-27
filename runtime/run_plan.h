@@ -1,71 +1,91 @@
-// The plan of a run (experiments/run/ writes it), one file that every node and requester of the run reads: a line a
-// setting, its name and then its values. Each field of RunPlan names its lines and what holds without them. A
-// requester (endpoint N on) is not in the plan: nodes learn its address from its datagrams (endpoint.h).
+// The plan of a run, one file that every node and every requester of the run reads. experiments/run/ writes it. Each
+// line is a setting: its name, then its values. A requester is not in the plan: the nodes learn its address from its
+// datagrams (endpoint.h).
 #pragma once
 #include <cstdint>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "device/devices.h"
+#include "device/network.h"
+#include "device/spec.h"
 #include "protocol/base/layout.h"
 #include "protocol/base/settings.h"
-#include "runtime/net.h"
 
 namespace runtime {
 
-struct RunPlan {
-	std::string model;  // model <gguf>: every shard is read from it
-	std::string dir;    // dir <path>: node n's storage is <dir>/n<n>/ (disk_storage.h)
-	// layout <G> <P> <N>: G stages of P shards, N nodes, node n's home shard n mod G*P; shards_per_node <c>: shards
-	// a node's storage holds at first, its home shard and c - 1 more; node <id> <ip> <port> [<device>]: node id's
-	// endpoint, a UDP socket, and the kind of device it is (below; none: the nominal one); tables <g,..>|none: the
-	// stages whose layers read a table (Layout::table_stages; no line: stage 0)
-	protocol::Layout layout;
-	// stage <g> weights <bytes> history <tokens> handoff <own> <added> allreduces [<own> <added>]..: the model's
-	// shape on the layout, stage g's (protocol::ModelShape::StageShape; no line: none of each). The model's, which
-	// a requester does not open: so a plan says it (budget_lines)
-	protocol::ModelShape shape;
-	// vocab <n>: how many tokens the model has, numbered from 0 (no line: not said); said by the plan as the shape
-	// is
-	int n_vocab = 0;
-	// Whether each of these is a token of the model (n_vocab not said: any from 0 on is taken): a requester asks
-	// for no request with another, for a node reads a row of the tables for each
-	bool has_tokens(const std::vector<int32_t> &tokens) const;
-	// link_up_mbit <x> (20), link_down_mbit <x> (100), link_delay_ms <x> (20), link_jitter_ms <x> (2), link_loss
-	// <x> (0.001): a node's link up and down, a datagram's delay from one node to another and its jitter, the
-	// datagrams lost (the network's: device/network.h); its core's costs are the device's (core)
-	device::NetworkSpec net;
-	protocol::Settings set;  // set <name> <value>, n_ctx <n> (protocol/base/settings.h)
-	int threads = 1;         // threads <n>: a node's compute threads
-	// the devices the nodes emulate (device/spec.h; device_lines): pad <ops> <sw> <GB/s> its CPU and memory,
-	// cache_kib <n> a core's cache, core <in> <out> <instruction_ps> <message_instructions> its core's high work
-	// (device/core.h, CoreCosts; both with a pad line), memory <MiB>, socket_max <rmem> <wmem> and storage_gb <x>
-	// (a plan whose budget asks more is refused before anything starts), storage_mbs <x>, storage_ms <x>. These
-	// lines say the nominal device, every node's that is not said to be of another kind (device/devices.h); device
-	// <name> <one of these lines> says what a kind of that name has other than it, a line each, wherever in the
-	// plan they are
-	device::Devices devices;
-	// products <cols> <n_used> <ns> and product lines, ops <cols> <over> <sw> and op lines: the host's costs, made
-	// once for the run (calibrate), as they are (HostCosts::parse, runtime/emulated/host_costs.h); with a pad line
-	std::vector<std::string> cost_lines;
-	std::string calibrated;     // calibrated <text>: where and how the costs were made (a node logs it)
-	int64_t graph_cap = -1;     // graph_cap <MiB>|none, bytes: below 0 the Runner's own; INT64_MAX none
-	std::vector<int> division;  // division <F1,..>: stages 1 to G - 1's first layers, rising; empty: the budget's
-	uint64_t log_t0 = 0;        // log_t0 <ns>: the logs' times are since this CLOCK_MONOTONIC time (0: each start)
-	double dilation = 1;  // dilation <d>: the run d times slower than its devices (device/clock.h; needs log_t0)
-	std::vector<std::pair<std::string, int>> addr;  // by node: ip, port (node lines)
+// Where an endpoint's UDP socket is bound.
+struct EndpointAddress {
+	std::string ip;
+	int port = 0;
 };
 
+// What a plan says. Each field names its lines, and says what holds without them.
+struct RunPlan {
+	// model <gguf>: the file that every shard is read from
+	std::string model;
+	// dir <path>: node n keeps its storage in <path>/n<n>/ (node/disk_storage.h)
+	std::string dir;
+
+	// layout <G> <P> <N>: G stages of P shards, and N nodes
+	// shards_per_node <c>: how many shards a node's storage holds at first, its home shard among them (1)
+	// tables <g,..>|none: the stages whose layers read a table (stage 0)
+	protocol::Layout layout;
+	// node <id> <ip> <port> [<device>], a line a node: its UDP socket, and its kind of device (the nominal one)
+	std::vector<EndpointAddress> node_addresses;  // by node
+
+	// stage <g> weights <bytes> tables <bytes> history <tokens> handoff <own> <added> handed <bytes> allreduces
+	// [<own> <added>]..: the model's shape at stage g (StageShape; all 0). It follows from the model, which a
+	// requester does not open. So the plan says it (budget_lines)
+	protocol::ModelShape shape;
+	// vocab <n>: how many tokens the model has, numbered from 0 (0: the plan does not say)
+	int n_vocab = 0;
+	// Whether each of these is a token of the model. If the plan does not say how many there are, each from 0 on
+	// is. A node reads a row of the tables for each token, so a requester asks for no request with another.
+	bool has_tokens(const std::vector<int32_t> &tokens) const;
+
+	// link_up_mbit <x>, link_down_mbit <x>, link_delay_ms <x>, link_jitter_ms <x>, link_loss <x>: device/network.h
+	// says what each is, and its default. What a datagram costs a core is the nominal device's `core` line
+	device::NetworkSpec net;
+	// set <name> <value>, n_ctx <n> (protocol/base/settings.h). The times that no line sets follow from the network
+	protocol::Settings set;
+
+	// The devices that the nodes stand for (device/spec.h). These lines say the nominal one. `device <name> <one of
+	// these lines>` says what a kind of that name has other than it, a line each, anywhere in the plan.
+	// - pad <ops> <sw> <GB/s>: its CPU and its memory's bandwidth. cache_kib <n>: a core's cache. A CPU needs both
+	// - core <in> <out> <instruction_ps> <message_instructions>: its core's high work (device/core.h). It needs a
+	// pad
+	//   line
+	// - storage_mbs <x>, storage_ms <x>, storage_gb <x>: its storage's rate, latency and size
+	// - memory <MiB>, socket_max <rmem> <wmem>: a plan whose budget needs more is refused before anything starts
+	device::Devices devices;
+	// products, product, ops and op lines: what the host takes for the work that the devices are charged by. They
+	// are measured once for a run (calibrate), and read by HostCosts::parse (runtime/emulated/host_costs.h). A pad
+	// line needs them
+	std::vector<std::string> cost_lines;
+	// calibrated <text>: where and how they were measured, for the log
+	std::string calibrated;
+
+	int threads = 1;  // threads <n>: the threads a node computes with
+	// graph_cap <MiB>|none: how much a node keeps of its steps' graphs, in bytes. Below 0: the Runner's own cap.
+	// INT64_MAX: none
+	int64_t graph_cap = -1;
+	// division <F1,..>: the first layers of stages 1 to G - 1, rising. Empty: the budget divides the layers
+	std::vector<int> division;
+
+	// log_t0 <ns>: the time of CLOCK_MONOTONIC from which the logs count (0: from each process's start)
+	uint64_t log_t0 = 0;
+	// dilation <d>: the run goes d times slower than its devices would (device/clock.h). It needs log_t0
+	double dilation = 1;
+};
+
+// Throws a runtime_error that says what is wrong with the plan.
 RunPlan read_plan(const std::string &path);
 
-// A device's lines of a plan, as read_plan reads them: if its CPU is emulated, its CPU and memory (pad, at host_ghz,
-// the clock the run's host cores hold; 0: the one its core costs were measured at), its cache and its core (core false:
-// not charged); its storage, its socket limits (the machine's own where it says none), a node's memory and graph cap;
-// and the network's link (device/network.h). What experiments/run copies into a plan (model-info --device).
-std::vector<std::string> device_lines(const device::DeviceFacts &d, double host_ghz, bool core);
-
-// endpoint e's address as the plan gives it: a node's; false: a requester's (learnt) or no endpoint
-bool plan_address(const RunPlan &p, int e, std::string &ip, int &port);
+// The lines of a plan that say this device and the default network. experiments/run copies them into a plan (model-info
+// --device). host_ghz: the clock that the run's host cores hold, which its CPU is slowed against (0: the one that the
+// core's costs were measured at). is_core_charged: whether there is a core line. Where the device says no socket
+// limits, they are this machine's.
+std::vector<std::string> device_lines(const device::DeviceFacts &facts, double host_ghz, bool is_core_charged);
 
 }  // namespace runtime

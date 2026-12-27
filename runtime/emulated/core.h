@@ -36,14 +36,14 @@ public:
 	// A datagram that the core had sent at sent_at left only now: the loop was behind the core between the two. The
 	// time behind is the union of these spans, so a burst that left late together counts its span once. (The spans
 	// end in order: the clock never goes back.)
-	void note_late(uint64_t sent_at, uint64_t now);
+	void record_late_datagram(uint64_t sent_at, uint64_t now);
 
 	SharedCore shared;
 
 	// The ns charged and what for: datagrams in, datagrams out, the protocol's work and its instructions. The
 	// events that waited for the core, and the longest wait. The datagrams held until the core had sent them
 	// (network.h), and the most bytes held at once. The datagrams that left late, by how much in all, and the time
-	// behind (note_late).
+	// behind (record_late_datagram).
 	// clang-format off
 #define NODE_CORE_COUNTS(X) \
 	X(core_in) X(core_in_ns) X(core_out) X(core_out_ns) X(core_work_ns) X(core_instructions) X(core_waited) X(core_wait_most_ns) X(core_held) \
@@ -72,7 +72,7 @@ private:
 	void charge_work();  // the event's work that is not charged yet
 
 	std::deque<Waiting> waiting_;
-	bool waiting_set_ = false;  // run_waiting_later has a call set
+	bool is_call_set_ = false;  // run_waiting_later has a call set
 	bool in_event_ = false;
 	uint64_t event_at_ = 0;      // when the event that runs now began on the core
 	uint64_t charged_to_ = 0;    // the thread's instructions up to which its work is charged

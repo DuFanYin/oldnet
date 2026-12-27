@@ -1,513 +1,431 @@
 #include "runtime/node/disk_storage.h"
 
-#include "common/line.h"
-#include "runtime/log.h"
-
-#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
-#include <cstring>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <initializer_list>
-#include <optional>
+#include <iterator>
+#include <span>
 #include <stdexcept>
+#include <system_error>
+#include <utility>
 
+#include "common/line.h"
 #include "device/clock.h"
-#include "runtime/net.h"
+#include "runtime/log.h"
 
 using namespace device;
 using namespace protocol;
 
 namespace runtime {
 
-// bytes in 64 bits (FNV-1a): a log value's in its header, a mark's in its line
-static uint64_t digest(const std::vector<char> &bytes)
+namespace {
+
+// ---- files. The pages of what was read or written are let go of: the kernel counts them in the node's memory.
+
+bool write_all(int file, std::span<const char> bytes)
 {
-	uint64_t hash = 14695981039346656037ull;
-	for (const char c : bytes)
-		hash = (hash ^ (unsigned char)c) * 1099511628211ull;
-	return hash;
+	while (!bytes.empty()) {
+		const ssize_t written = write(file, bytes.data(), bytes.size());
+		if (written < 0 && errno == EINTR)
+			continue;
+		if (written <= 0)
+			return false;
+		bytes = bytes.subspan((size_t)written);
+	}
+	return true;
 }
 
-// Whole or not at all: written to path.tmp, synced, renamed into place (the rename does not outlive
-// the data); its pages then let go of (a page cache's pages are charged to the node's memory)
-static bool write_whole(const std::string &path, const void *data, size_t n)
+bool read_all(int file, uint64_t begin, std::span<char> bytes)
 {
-	const std::string tmp = path + ".tmp";
-	const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-	if (fd < 0)
-		return false;
-	const char *p = (const char *)data;
-	bool ok = true;
-	while (ok && n) {
-		const ssize_t w = write(fd, p, n);
-		if (w < 0 && errno == EINTR)
+	while (!bytes.empty()) {
+		const ssize_t got = pread(file, bytes.data(), bytes.size(), (off_t)begin);
+		if (got < 0 && errno == EINTR)
 			continue;
-		ok = w > 0;
-		if (ok) {
-			p += w;
-			n -= (size_t)w;
-		}
+		if (got <= 0)
+			return false;
+		begin += (uint64_t)got;
+		bytes = bytes.subspan((size_t)got);
 	}
-	ok = ok && fdatasync(fd) == 0;
+	return true;
+}
+
+// Writes a file anew, whole or not at all: beside it, synced, and then renamed into its place.
+bool replace_file(const std::string &path, std::span<const char> bytes)
+{
+	const std::string beside = path + ".tmp";
+	const int file = open(beside.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+	if (file < 0)
+		return false;
+	const bool ok = write_all(file, bytes) && fdatasync(file) == 0;
 	if (ok)
-		posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
-	if (close(fd) != 0 || !ok || rename(tmp.c_str(), path.c_str()) != 0) {
-		unlink(tmp.c_str());
+		posix_fadvise(file, 0, 0, POSIX_FADV_DONTNEED);
+	if (close(file) != 0 || !ok || rename(beside.c_str(), path.c_str()) != 0) {
+		unlink(beside.c_str());
 		return false;
 	}
 	return true;
 }
 
-// a whole file in one read (its pages let go of after)
-static bool read_whole(const std::string &path, std::vector<char> &data)
+// Nothing if the file could not be read.
+std::optional<std::vector<char>> read_file(const std::string &path)
 {
-	const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-	if (fd < 0)
-		return false;
-	struct stat sb;
-	bool ok = fstat(fd, &sb) == 0;
-	if (ok)
-		data.resize((size_t)sb.st_size);
-	size_t at = 0;
-	while (ok && at < data.size()) {
-		const ssize_t r = read(fd, data.data() + at, data.size() - at);
-		if (r < 0 && errno == EINTR)
-			continue;
-		ok = r > 0;
-		if (ok)
-			at += (size_t)r;
-	}
-	posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
-	close(fd);
-	return ok;
+	const int file = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+	if (file < 0)
+		return std::nullopt;
+	struct stat about;
+	bool ok = fstat(file, &about) == 0;
+	std::vector<char> bytes(ok ? (size_t)about.st_size : 0);
+	ok = ok && read_all(file, 0, bytes);
+	posix_fadvise(file, 0, 0, POSIX_FADV_DONTNEED);
+	close(file);
+	return ok ? std::optional(std::move(bytes)) : std::nullopt;
 }
 
-// Appended and synced, all of it or none (one cut short would hide what follows it): from where on it is (none: it
-// could not be)
-static std::optional<uint64_t> append_whole(
-	const std::string &path, std::initializer_list<const std::vector<char> *> parts)
+void cut_file(const std::string &path, uint64_t bytes)
 {
-	const int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
-	if (fd < 0)
-		return std::nullopt;
-	struct stat sb;
-	if (fstat(fd, &sb) != 0) {
-		close(fd);
-		return std::nullopt;
-	}
-	const uint64_t at = (uint64_t)sb.st_size;
-	bool ok = true;
-	for (const std::vector<char> *part : parts) {
-		const char *q = part->data();
-		size_t left = part->size();
-		while (ok && left) {
-			const ssize_t w = write(fd, q, left);
-			if (w < 0 && errno == EINTR)
-				continue;
-			ok = w > 0;
-			if (ok) {
-				q += w;
-				left -= (size_t)w;
-			}
-		}
-	}
-	ok = ok && fdatasync(fd) == 0;
-	posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
-	close(fd);
-	if (ok)
-		return at;
-	if (truncate(path.c_str(), (off_t)at) != 0)
+	if (truncate(path.c_str(), (off_t)bytes) != 0)
 		log_own(std::format("cannot cut {} short", path));
+}
+
+// Appends the parts and syncs them: all of them or none, as one cut short would hide what is appended after it. Returns
+// where they begin, or nothing if they could not be written.
+std::optional<uint64_t> append_to_file(const std::string &path, std::initializer_list<std::span<const char>> parts)
+{
+	const int file = open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+	if (file < 0)
+		return std::nullopt;
+	struct stat about;
+	if (fstat(file, &about) != 0) {
+		close(file);
+		return std::nullopt;
+	}
+	bool ok = true;
+	for (const std::span<const char> part : parts)
+		ok = ok && write_all(file, part);
+	ok = ok && fdatasync(file) == 0;
+	posix_fadvise(file, 0, 0, POSIX_FADV_DONTNEED);
+	close(file);
+	const uint64_t begin = (uint64_t)about.st_size;
+	if (ok)
+		return begin;
+	cut_file(path, begin);
 	return std::nullopt;
 }
 
-DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int> &first_stores,
-	const std::set<int> &first_tables, StorageThread &storage_thread_)
-	: storage_thread(storage_thread_)
+// A file of whole numbers, a line each.
+bool write_numbers(const std::string &path, const std::set<int> &numbers)
 {
-	dir = run_dir + "/n" + std::to_string(id);
-	mkdir(run_dir.c_str(), 0755);
-	mkdir(dir.c_str(), 0755);
-	mkdir((dir + "/logs").c_str(), 0755);
-	if (access((dir + "/emptied").c_str(), F_OK) == 0 && !empty())
-		throw std::runtime_error(std::format("cannot empty {}", dir));
-	{
-		std::ifstream f(dir + "/incarnation");
-		f >> incarnation;
+	std::string text;
+	for (const int number : numbers)
+		text += std::format("{}\n", number);
+	return replace_file(path, text);
+}
+
+std::set<int> read_numbers(std::ifstream &file) { return { std::istream_iterator<int>(file), {} }; }
+
+// ---- what the files hold
+
+// FNV-1a
+uint64_t digest(std::span<const char> bytes)
+{
+	uint64_t hash = 14695981039346656037ull;
+	for (const char byte : bytes)
+		hash = (hash ^ (unsigned char)byte) * 1099511628211ull;
+	return hash;
+}
+
+// Little-endian numbers of so many bytes.
+void put_number(std::vector<char> &out, uint64_t number, size_t bytes)
+{
+	for (size_t i = 0; i < bytes; i++)
+		out.push_back((char)(number >> (8 * i)));
+}
+
+uint64_t number_at(const char *place, size_t bytes)
+{
+	uint64_t number = 0;
+	for (size_t i = 0; i < bytes; i++)
+		number |= (uint64_t)(unsigned char)place[i] << (8 * i);
+	return number;
+}
+
+// What stands before a value's bytes in its log's file.
+struct ValueHeader {
+	static constexpr size_t size = 24;
+	ValueName name;  // (its request is the log's, and is not in the file)
+	uint32_t bytes = 0;
+	uint64_t digest = 0;
+};
+
+std::vector<char> encode_value_header(const ValueHeader &header)
+{
+	std::vector<char> out;
+	put_number(out, header.bytes, 4);
+	out.push_back((char)header.name.kind);
+	out.push_back((char)header.name.allreduce_number);
+	put_number(out, (uint16_t)header.name.slice, 2);
+	put_number(out, (uint32_t)header.name.stage_or_shard, 4);
+	put_number(out, (uint32_t)header.name.step, 4);
+	put_number(out, header.digest, 8);
+	return out;
+}
+
+ValueHeader decode_value_header(const RequestId &request, const char *in)
+{
+	ValueHeader header;
+	header.bytes = (uint32_t)number_at(in, 4);
+	header.name = make_name(request, (ValueKind)in[4], (uint8_t)in[5], (int32_t)number_at(in + 8, 4),
+		(int32_t)number_at(in + 12, 4));
+	header.name.slice = (int16_t)number_at(in + 6, 2);
+	header.digest = number_at(in + 16, 8);
+	return header;
+}
+
+// A request's mark as its file has it.
+std::vector<char> encode_mark(const RequestMark &mark)
+{
+	std::vector<char> out;
+	for (const uint32_t number : { (uint32_t)mark.request.requester, mark.request.number,
+		     (uint32_t)mark.first_token_step, (uint32_t)mark.n_gen })
+		put_number(out, number, 4);
+	put_number(out, digest(out), 4);
+	return out;
+}
+
+// Nothing if it is not whole.
+std::optional<RequestMark> decode_mark(std::span<const char> in)
+{
+	const RequestMark mark{ RequestId{ (int32_t)number_at(&in[0], 4), (uint32_t)number_at(&in[4], 4) },
+		(int32_t)number_at(&in[8], 4), (int32_t)number_at(&in[12], 4) };
+	return std::ranges::equal(encode_mark(mark), in) ? std::optional(mark) : std::nullopt;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------- the process's start
+
+DiskStorage::DiskStorage(const std::string &run_dir, int id, const std::set<int> &assigned_shards,
+	const std::set<int> &assigned_tables, StorageThread &storage_thread)
+	: dir_(std::format("{}/n{}", run_dir, id)),
+	  storage_thread_(storage_thread)
+{
+	for (const std::string &dir : { run_dir, dir_, dir_ + "/logs" })
+		mkdir(dir.c_str(), 0755);
+	if (access((dir_ + "/emptied").c_str(), F_OK) == 0 && !erase_files())
+		throw std::runtime_error(std::format("cannot empty {}", dir_));
+	incarnation_ = begin_incarnation();
+	if (std::ifstream shards(dir_ + "/stores"); shards) {
+		std::ifstream tables(dir_ + "/tables");  // (an emptied storage has none)
+		stored_shards_ = read_numbers(shards);
+		stored_tables_ = read_numbers(tables);
+	} else {
+		stored_shards_ = assigned_shards;
+		stored_tables_ = assigned_tables;
+		if (!write_numbers(dir_ + "/stores", assigned_shards) ||
+			!write_numbers(dir_ + "/tables", assigned_tables))
+			throw std::runtime_error(std::format("cannot write {}/stores", dir_));
 	}
+	load_log_index();
+	load_marks();
+}
+
+DiskStorage::~DiskStorage() { storage_thread_.finish_writes(); }
+
+void DiskStorage::start(Hooks hooks) { hooks_ = std::move(hooks); }
+
+// Leaves what a wiped storage leaves: no log, no mark, no incarnation and no tables. The file of the shards is there
+// and names none, as a missing one would be written anew from the layout. The mark `emptied` goes last: if this is cut
+// short, the next start does it again. False: it could not be done.
+bool DiskStorage::erase_files()
+{
+	std::error_code error;
+	for (const auto &log : std::filesystem::directory_iterator(dir_ + "/logs", error))
+		unlink(log.path().c_str());
+	for (const char *name : { "/requests", "/incarnation", "/tables" })
+		unlink((dir_ + name).c_str());
+	return write_numbers(dir_ + "/stores", {}) && unlink((dir_ + "/emptied").c_str()) == 0;
+}
+
+uint32_t DiskStorage::begin_incarnation()
+{
+	const std::string path = dir_ + "/incarnation";
+	uint32_t incarnation = 0;
+	std::ifstream(path) >> incarnation;
 	incarnation++;
-	const std::string s = std::to_string(incarnation) + "\n";
-	if (!write_whole(dir + "/incarnation", s.data(), s.size()))
-		throw std::runtime_error(std::format("cannot write {}/incarnation", dir));
-	// what it holds of the shards' weights and of the stages' tables: at its first start the layout's
-	// (first_stores, first_tables); from then on what its files say: one emptied since has a stores file with no
-	// shard in it and no tables file
-	std::ifstream f(dir + "/stores");
-	if (f) {
-		int shard;
-		while (f >> shard)
-			stores.insert(shard);
-		std::ifstream t(dir + "/tables");
-		while (t >> shard)
-			tables_.insert(shard);
-	} else if (!set_stores(first_stores) || !set_tables(first_tables))
-		throw std::runtime_error(std::format("cannot write {}/stores", dir));
-	logs_read();
-	marks_read();
+	if (!replace_file(path, std::format("{}\n", incarnation)))
+		throw std::runtime_error(std::format("cannot write {}", path));
+	return incarnation;
 }
 
-// As a storage wiped: no log, no mark, no incarnation, no tables, and a stores file with no shard in it (one
-// missing would be written anew as the layout's). The mark goes last: a start cut short empties again
-bool DiskStorage::empty()
+std::string DiskStorage::log_path(const LogId &log) const
 {
-	if (DIR *d = opendir((dir + "/logs").c_str())) {
-		while (dirent *e = readdir(d))
-			if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0)
-				unlink((dir + "/logs/" + e->d_name).c_str());
-		closedir(d);
-	}
-	for (const char *file : { "/requests", "/incarnation", "/tables" })
-		unlink((dir + file).c_str());
-	return set_stores({}) && unlink((dir + "/emptied").c_str()) == 0;
+	return std::format("{}/logs/{}_{}_{}", dir_, log.request.requester, log.request.number, log.stage);
 }
 
-// The mark first, whole and synced: whatever becomes of the process from here, the next one empties the storage
+// Reads each log's file through, and finds where its values are. From the first one that is not whole on, the file is
+// cut off.
+void DiskStorage::load_log_index()
+{
+	std::error_code error;
+	for (const auto &entry : std::filesystem::directory_iterator(dir_ + "/logs", error)) {
+		LogId log;
+		char rest;
+		if (sscanf(entry.path().filename().c_str(), "%d_%u_%d%c", &log.request.requester, &log.request.number,
+			    &log.stage, &rest) != 3)
+			continue;
+		const std::optional<std::vector<char>> file = read_file(log_path(log));
+		if (!file)
+			continue;
+		std::map<ValueName, Extent> &index = log_index_[log];
+		StoredLog found{ log, {} };
+		size_t end = 0;  // of the last whole value
+		while (end + ValueHeader::size <= file->size()) {
+			const ValueHeader header = decode_value_header(log.request, file->data() + end);
+			const std::span<const char> left = std::span(*file).subspan(end + ValueHeader::size);
+			if (header.bytes > left.size() || header.digest != digest(left.first(header.bytes)))
+				break;
+			index[header.name] = Extent{ end + ValueHeader::size, header.bytes };
+			found.names.push_back(header.name);
+			end += ValueHeader::size + header.bytes;
+		}
+		if (end < file->size())
+			cut_file(log_path(log), end);
+		found_logs_.push_back(std::move(found));
+	}
+}
+
+// Reads the marks. From the first one that is not whole on, the file is cut off.
+void DiskStorage::load_marks()
+{
+	const std::string path = dir_ + "/requests";
+	if (access(path.c_str(), F_OK) != 0)
+		return;
+	const std::optional<std::vector<char>> file = read_file(path);
+	if (!file)
+		throw std::runtime_error(std::format("cannot read {}", path));
+	size_t end = 0;  // of the last whole mark
+	for (; end + request_mark_bytes <= file->size(); end += request_mark_bytes) {
+		const std::optional<RequestMark> mark = decode_mark(std::span(*file).subspan(end, request_mark_bytes));
+		if (!mark)
+			break;
+		marks_.restore(*mark);
+	}
+	if (end < file->size())
+		cut_file(path, end);
+	found_marks_ = marks_.latest_marks();
+}
+
+// ---------------------------------------------------------------- requests to the storage's thread
+
+// Asks the storage's thread. start does the work on the host's files. The time this takes is part of the storage's.
+// Once the storage is to be emptied, neither start nor done runs.
+uint64_t DiskStorage::ask(StorageTier tier, std::function<StorageWork()> start, std::function<void()> done)
+{
+	return storage_thread_.ask(tier, device_ns(), [this, start = std::move(start)] {
+		return is_to_be_emptied_ ? StorageWork{} : start();
+	}, [this, done = std::move(done)](uint64_t) {
+		if (!is_to_be_emptied_)
+			done();
+	});
+}
+
+// The mark comes first, whole and synced: whatever becomes of this process then, the next one empties the storage.
 void DiskStorage::wipe_and_restart()
 {
-	if (to_empty.exchange(true))
+	if (is_to_be_emptied_.exchange(true))
 		return;
-	// an event: its storage is to be emptied, and its process started again
-	log_own(device::Line("restarts").put("emptied", 1).str());
-	if (!write_whole(dir + "/emptied", "", 0))
-		throw std::runtime_error(std::format("cannot write {}/emptied", dir));
-	hooks.restart();
+	log_own(Line("restarts").put("emptied", 1).str());  // an event
+	if (!replace_file(dir_ + "/emptied", {}))
+		throw std::runtime_error(std::format("cannot write {}/emptied", dir_));
+	hooks_.restart();
 }
 
-// What is said to be held and cannot be written is held nowhere: whatever else is in the storage, the node cannot say
-// what of it is so
-void DiskStorage::cannot_write(const std::string &what)
+// The node says that it holds this, and nothing holds it: so it cannot say what else of its storage is true.
+void DiskStorage::on_write_failed(const std::string &what)
 {
 	log_own("cannot write " + what);
 	wipe_and_restart();
 }
 
-// ---- the logs
-
-// a log value's header in its file: its bytes' length, its name but the request (the file's), its bytes' digest
-constexpr size_t log_header = 24;
-
-static void put_le(std::vector<char> &out, uint64_t v, size_t n)
+void DiskStorage::raise_incarnation(uint32_t incarnation)
 {
-	for (size_t i = 0; i < n; i++)
-		out.push_back((char)(v >> (8 * i)));
-}
-
-static uint64_t get_le(const char *p, size_t n)
-{
-	uint64_t v = 0;
-	for (size_t i = 0; i < n; i++)
-		v |= (uint64_t)(unsigned char)p[i] << (8 * i);
-	return v;
-}
-
-std::string DiskStorage::log_path(const LogId &log) const
-{
-	return std::format("{}/logs/{}_{}_{}", dir, log.request.requester, log.request.number, log.stage);
-}
-
-// Each log file read through: its values whole, by name, where each is; from the first one not whole on (a write a
-// kill cut short) the file is cut off
-void DiskStorage::logs_read()
-{
-	DIR *d = opendir((dir + "/logs").c_str());
-	if (!d)
-		return;
-	while (dirent *e = readdir(d)) {
-		LogId log;
-		char tail;
-		if (sscanf(e->d_name, "%d_%u_%d%c", &log.request.requester, &log.request.number, &log.stage, &tail) !=
-			3)
-			continue;
-		const std::string p = log_path(log);
-		std::vector<char> data;
-		if (!read_whole(p, data))
-			continue;
-		std::map<ValueName, Extent> &index = log_index[log];
-		StoredLog found{ log, {} };
-		size_t at = 0;
-		while (at + log_header <= data.size()) {
-			const char *h = data.data() + at;
-			const uint32_t bytes = (uint32_t)get_le(h, 4);
-			if (bytes > data.size() - at - log_header ||
-				get_le(h + 16, 8) != digest(std::vector<char>(h + log_header, h + log_header + bytes)))
-				break;
-			ValueName name = make_name(log.request, (ValueKind)h[4], (uint8_t)h[5],
-				(int32_t)get_le(h + 8, 4), (int32_t)get_le(h + 12, 4));
-			name.slice = (int16_t)get_le(h + 6, 2);
-			index[name] = Extent{ at + log_header, bytes };
-			found.names.push_back(name);
-			at += log_header + bytes;
-		}
-		if (at < data.size() && truncate(p.c_str(), (off_t)at) != 0)
-			log_own(std::format("cannot cut {} short", p));
-		logs_found.push_back(std::move(found));
-	}
-	closedir(d);
-}
-
-// Appended in its turn and synced, then in the index; a name written or being written is not written again
-void DiskStorage::append_log(const LogId &log, const ValueName &name, std::shared_ptr<const std::vector<char>> bytes)
-{
-	std::lock_guard<std::mutex> g(wmu);
-	if (const auto i = log_index.find(log);
-		i != log_index.end() && i->second.count(name) && !log_dropping.count(log))
-		return;
-	if (const auto u = log_unwritten.find(log); u != log_unwritten.end() && u->second.count(name))
-		return;
-	const uint64_t id = ask(StorageTier::log, [this, log, name, bytes] {
-		std::vector<char> h;
-		put_le(h, bytes->size(), 4);
-		h.push_back((char)name.kind);
-		h.push_back((char)name.allreduce_number);
-		put_le(h, (uint16_t)name.slice, 2);
-		put_le(h, (uint32_t)name.stage_or_shard, 4);
-		put_le(h, (uint32_t)name.step, 4);
-		put_le(h, digest(*bytes), 8);
-		const std::optional<uint64_t> at = append_whole(log_path(log), { &h, bytes.get() });
-		if (!at)
-			cannot_write(std::format("{} of log {} ({} bytes)", name.str(), log_path(log), bytes->size()));
-		else {
-			std::lock_guard<std::mutex> l(wmu);
-			log_index[log][name] = Extent{ *at + log_header, (uint32_t)bytes->size() };
-		}
-		return StorageWork{ 1, log_header + bytes->size() };
-	}, [this, log, name, bytes] {
-		bool still = false;  // its log not dropped meanwhile
-		{
-			std::lock_guard<std::mutex> l(wmu);
-			if (const auto u = log_unwritten.find(log);
-				u != log_unwritten.end() && u->second.count(name) && u->second[name].first == bytes) {
-				u->second.erase(name);
-				if (u->second.empty())
-					log_unwritten.erase(u);
-				still = true;
-			}
-		}
-		if (still)
-			hooks.answer(StorageAnswer::log_written(log, name));
-	});
-	log_unwritten[log][name] = { std::move(bytes), id };
-}
-
-// One not written yet is read from memory, at once; else in the storage's turn
-void DiskStorage::read_log(const LogId &log, const ValueName &name, bool step)
-{
-	std::shared_ptr<const std::vector<char>> mem;
-	{
-		std::lock_guard<std::mutex> g(wmu);
-		if (const auto u = log_unwritten.find(log); u != log_unwritten.end())
-			if (const auto v = u->second.find(name); v != u->second.end())
-				mem = v->second.first;
-	}
-	if (mem) {
-		hooks.answer(StorageAnswer::log_read(log, name, true, std::vector<char>(*mem)));
-		return;
-	}
-	auto data = std::make_shared<std::vector<char>>();
-	auto ok = std::make_shared<bool>(false);
-	ask(step ? StorageTier::step : StorageTier::others, [this, log, name, data, ok] {
-		Extent x;
-		{
-			std::lock_guard<std::mutex> l(wmu);
-			const auto i = log_dropping.count(log) ? log_index.end() : log_index.find(log);
-			const auto e =
-				i != log_index.end() ? i->second.find(name) : std::map<ValueName, Extent>::iterator{};
-			*ok = i != log_index.end() && e != i->second.end();
-			if (*ok)
-				x = e->second;
-		}
-		const int fd = *ok ? open(log_path(log).c_str(), O_RDONLY | O_CLOEXEC) : -1;
-		data->resize(fd >= 0 ? x.bytes : 0);
-		size_t got = 0;
-		while (fd >= 0 && got < data->size()) {
-			const ssize_t r = pread(fd, data->data() + got, data->size() - got, (off_t)(x.at + got));
-			if (r < 0 && errno == EINTR)
-				continue;
-			if (r <= 0)
-				break;
-			got += (size_t)r;
-		}
-		if (fd >= 0)
-			close(fd);
-		*ok = fd >= 0 && got == data->size();
-		return *ok ? StorageWork{ 1, data->size() } : StorageWork{};
-	}, [this, log, name, data, ok] { hooks.answer(StorageAnswer::log_read(log, name, *ok, std::move(*data))); });
-}
-
-// gone from the process at once (what waits to be written is not written); its file deleted in the storage's turn,
-// after every value of it written before; one put meanwhile is written after that, into the file begun anew
-void DiskStorage::drop_log(const LogId &log)
-{
-	{
-		std::lock_guard<std::mutex> g(wmu);
-		if (const auto u = log_unwritten.find(log); u != log_unwritten.end()) {
-			for (const auto &[n, w] : u->second)
-				storage_thread.cancel(w.second);
-			log_unwritten.erase(u);
-		}
-		log_dropping[log]++;
-	}
-	ask(StorageTier::log, [this, log] {
-		unlink(log_path(log).c_str());
-		std::lock_guard<std::mutex> l(wmu);
-		log_index.erase(log);
-		if (--log_dropping[log] == 0)
-			log_dropping.erase(log);
-		return StorageWork{ 1, 0 };
+	incarnation_ = incarnation;
+	ask(StorageTier::write, [this, incarnation] {
+		if (!replace_file(dir_ + "/incarnation", std::format("{}\n", incarnation)))
+			on_write_failed(dir_ + "/incarnation");
+		return StorageWork{ .accesses = 1 };
 	}, [] {});
 }
 
-// ---- the requests' marks
-
-static std::vector<char> mark_line(const RequestMark &mark)
-{
-	std::vector<char> bytes;
-	for (const uint32_t v : { (uint32_t)mark.request.requester, mark.request.number,
-		     (uint32_t)mark.first_token_step, (uint32_t)mark.n_gen })
-		put_le(bytes, v, 4);
-	put_le(bytes, digest(bytes), 4);
-	return bytes;
-}
-
-// The file read through: from the first line not whole on (a write a kill cut short) it is cut off
-void DiskStorage::marks_read()
-{
-	const std::string p = dir + "/requests";
-	std::vector<char> data;
-	if (access(p.c_str(), F_OK) != 0)
-		return;
-	if (!read_whole(p, data))
-		throw std::runtime_error(std::format("cannot read {}", p));
-	size_t at = 0;
-	for (; at + request_mark_bytes <= data.size(); at += request_mark_bytes) {
-		const char *l = data.data() + at;
-		const RequestMark mark{ RequestId{ (int32_t)get_le(l, 4), (uint32_t)get_le(l + 4, 4) },
-			(int32_t)get_le(l + 8, 4), (int32_t)get_le(l + 12, 4) };
-		if (mark_line(mark) != std::vector<char>(l, l + request_mark_bytes))
-			break;
-		marks.restore(mark);
-	}
-	if (at < data.size() && truncate(p.c_str(), (off_t)at) != 0)
-		log_own(std::format("cannot cut {} short", p));
-	marks_found = marks.latest_marks();
-}
-
-// Appended in its turn and synced; or the file written again, whole or not at all, each requester's last alone
-void DiskStorage::write_mark(const RequestMark &mark)
-{
-	ask(StorageTier::log, [this, mark] {
-		const bool again = marks.should_compact();
-		marks.put(mark);
-		const std::string p = dir + "/requests";
-		std::vector<char> lines;
-		bool ok = false;
-		if (again) {
-			for (const RequestMark &mark : marks.latest_marks()) {
-				const std::vector<char> l = mark_line(mark);
-				lines.insert(lines.end(), l.begin(), l.end());
-			}
-			ok = write_whole(p, lines.data(), lines.size());
-		} else {
-			lines = mark_line(mark);
-			ok = append_whole(p, { &lines }).has_value();
-		}
-		if (!ok)
-			cannot_write(p);
-		return StorageWork{ 1, lines.size() };
-	}, [this, mark] { hooks.answer(StorageAnswer::mark_written(mark)); });
-}
-
-bool DiskStorage::set_stores(const std::set<int> &s)
-{
-	{
-		std::lock_guard<std::mutex> g(mu);
-		stores = s;
-	}
-	std::string text;
-	for (int shard : s)
-		text += std::to_string(shard) + "\n";
-	return write_whole(dir + "/stores", text.data(), text.size());
-}
-
-bool DiskStorage::set_tables(const std::set<int> &s)
-{
-	{
-		std::lock_guard<std::mutex> g(mu);
-		tables_ = s;
-	}
-	std::string text;
-	for (int stage : s)
-		text += std::to_string(stage) + "\n";
-	return write_whole(dir + "/tables", text.data(), text.size());
-}
+// ---- weights and tables
 
 std::set<int> DiskStorage::shards() const
 {
-	std::lock_guard<std::mutex> g(mu);
-	return stores;
+	const std::lock_guard<std::mutex> lock(stored_mutex_);
+	return stored_shards_;
 }
 
 std::set<int> DiskStorage::tables() const
 {
-	std::lock_guard<std::mutex> g(mu);
-	return tables_;
+	const std::lock_guard<std::mutex> lock(stored_mutex_);
+	return stored_tables_;
 }
 
 bool DiskStorage::holds(int shard) const
 {
-	std::lock_guard<std::mutex> g(mu);
-	return stores.count(shard) > 0;
+	const std::lock_guard<std::mutex> lock(stored_mutex_);
+	return stored_shards_.count(shard) > 0;
 }
 
-bool DiskStorage::holds_tables(int stage) const
+bool DiskStorage::holds_tables(int tables_stage) const
 {
-	std::lock_guard<std::mutex> g(mu);
-	return tables_.count(stage) > 0;
+	const std::lock_guard<std::mutex> lock(stored_mutex_);
+	return stored_tables_.count(tables_stage) > 0;
 }
 
-// A request of its own in the device's storage's queue: start runs on the storage's thread when the request has the
-// storage, and says how many reads or writes of how many bytes the device does for it (the host's own time in it is
-// within the device's: its pieces start before it). done runs on that thread once the device has done it. Neither once
-// the storage is to be emptied
-uint64_t DiskStorage::ask(StorageTier tier, std::function<StorageWork()> start, std::function<void()> done)
-{
-	return storage_thread.ask(tier, device_ns(), [this, start = std::move(start)] {
-		return to_empty ? StorageWork{} : start();
-	}, [this, done = std::move(done)](uint64_t) {
-		if (!to_empty)
-			done();
-	}, this);
-}
-
-// a range of a shard's weights or of a stage's tables: its bytes stand for theirs (the model file has them)
+// The bytes given stand for the range's: they are the same for each read of it.
 void DiskStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
 {
-	ask(StorageTier::others, [bytes] { return StorageWork{ 1, bytes }; }, [this, range, bytes] {
+	ask(StorageTier::others, [bytes] { return StorageWork{ .accesses = 1, .bytes = bytes }; },
+		[this, range, bytes] {
 		const bool ok = range.kind == ValueKind::weights ? holds(range.stage_or_shard)
 								 : holds_tables(range.stage_or_shard);
-		std::vector<char> data(
-			ok ? bytes : 0, (char)(range.stage_or_shard * 31 + range.step + (int)range.kind));
-		hooks.answer(StorageAnswer::range_read(range, ok, std::move(data)));
+		const char filler = (char)(range.stage_or_shard * 31 + range.step + (int)range.kind);
+		hooks_.answer(StorageAnswer::range_read(range, ok, std::vector<char>(ok ? bytes : 0, filler)));
 	});
 }
 
-// read of the model's files, which stand for the storage, a read a row
+void DiskStorage::write_range(const ValueName &range, uint64_t, std::vector<char> &&data)
+{
+	const uint64_t bytes = data.size();
+	ask(StorageTier::write, [bytes] { return StorageWork{ .accesses = 1, .bytes = bytes }; },
+		[this, range] { hooks_.answer(StorageAnswer::range_written(range)); });
+}
+
+// The object is held from now on. The file that says so is written in its turn, with all that is held then.
+void DiskStorage::mark_object_stored(const ValueName &whole)
+{
+	const bool is_weights = whole.kind == ValueKind::weights;
+	{
+		const std::lock_guard<std::mutex> lock(stored_mutex_);
+		(is_weights ? stored_shards_ : stored_tables_).insert(whole.stage_or_shard);
+	}
+	ask(StorageTier::write, [this, is_weights, whole] {
+		const std::string path = dir_ + (is_weights ? "/stores" : "/tables");
+		if (!write_numbers(path, is_weights ? shards() : tables()))
+			on_write_failed(std::format("{} ({} stored)", path, whole.str()));
+		return StorageWork{ .accesses = 1 };
+	}, [] {});
+}
+
 void DiskStorage::read_table_rows(
 	uint32_t run_number, int stage, int32_t step, int token_count, std::vector<int32_t> &&tokens)
 {
@@ -516,54 +434,156 @@ void DiskStorage::read_table_rows(
 		std::vector<char> data;
 		bool ok = false;
 	};
-	auto r = std::make_shared<Read>();
-	r->tokens = std::move(tokens);
-	ask(StorageTier::step, [this, r, stage, token_count] {
+	const auto read = std::make_shared<Read>();
+	read->tokens = std::move(tokens);
+	ask(StorageTier::step, [this, read, stage, token_count] {
 		uint64_t rows = 0;
-		r->ok = hooks.read_rows(stage, token_count, r->tokens, r->data, rows);
-		return r->ok ? StorageWork{ rows, r->data.size() } : StorageWork{};
-	}, [this, r, run_number, stage, step] {
-		hooks.answer(StorageAnswer::rows_read(run_number, stage, step, r->ok, std::move(r->data)));
+		read->ok = hooks_.read_rows(stage, token_count, read->tokens, read->data, rows);
+		return read->ok ? StorageWork{ .accesses = rows, .bytes = read->data.size() } : StorageWork{};
+	}, [this, read, run_number, stage, step] {
+		hooks_.answer(StorageAnswer::rows_read(run_number, stage, step, read->ok, std::move(read->data)));
 	});
 }
 
-// its time taken, its bytes not kept (the model file has them)
-void DiskStorage::write_range(const ValueName &range, uint64_t, std::vector<char> &&data)
+// ---- the requests' logs
+
+// Where a value that was written is. Nothing if it was not, or if its log was dropped. Under logs_mutex_.
+std::optional<DiskStorage::Extent> DiskStorage::find_extent(const LogId &log, const ValueName &name) const
 {
-	const uint64_t bytes = data.size();
-	ask(StorageTier::write, [bytes] { return StorageWork{ 1, bytes }; },
-		[this, range] { hooks.answer(StorageAnswer::range_written(range)); });
+	const auto values = log_index_.find(log);
+	if (values == log_index_.end() || dropping_.count(log))
+		return std::nullopt;
+	const auto value = values->second.find(name);
+	return value != values->second.end() ? std::optional(value->second) : std::nullopt;
 }
 
-// held from now on; the file that says so written in its turn
-void DiskStorage::mark_object_stored(const ValueName &whole)
+void DiskStorage::append_log(const LogId &log, const ValueName &name, std::shared_ptr<const std::vector<char>> bytes)
 {
-	const bool weights = whole.kind == ValueKind::weights;
+	const std::lock_guard<std::mutex> lock(logs_mutex_);
+	const auto unwritten = unwritten_.find(log);
+	if (find_extent(log, name) || (unwritten != unwritten_.end() && unwritten->second.count(name)))
+		return;
+	const uint64_t request = ask(StorageTier::log,
+		[this, log, name, bytes] { return write_log_value(log, name, *bytes); }, [this, log, name, bytes] {
+		if (take_unwritten(log, name, bytes))
+			hooks_.answer(StorageAnswer::log_written(log, name));
+	});
+	unwritten_[log][name] = { std::move(bytes), request };
+}
+
+StorageWork DiskStorage::write_log_value(const LogId &log, const ValueName &name, const std::vector<char> &bytes)
+{
+	const std::vector<char> header =
+		encode_value_header({ .name = name, .bytes = (uint32_t)bytes.size(), .digest = digest(bytes) });
+	if (const std::optional<uint64_t> begin = append_to_file(log_path(log), { header, bytes })) {
+		const std::lock_guard<std::mutex> lock(logs_mutex_);
+		log_index_[log][name] = Extent{ *begin + header.size(), (uint32_t)bytes.size() };
+	} else
+		on_write_failed(std::format("{} of log {} ({} bytes)", name.str(), log_path(log), bytes.size()));
+	return { .accesses = 1, .bytes = header.size() + bytes.size() };
+}
+
+// These bytes of the value are written. False: its log was dropped meanwhile (and may have been begun again, with other
+// bytes of the same name), so nobody is told of them.
+bool DiskStorage::take_unwritten(
+	const LogId &log, const ValueName &name, const std::shared_ptr<const std::vector<char>> &bytes)
+{
+	const std::lock_guard<std::mutex> lock(logs_mutex_);
+	const auto values = unwritten_.find(log);
+	if (values == unwritten_.end())
+		return false;
+	const auto value = values->second.find(name);
+	if (value == values->second.end() || value->second.bytes != bytes)
+		return false;
+	values->second.erase(value);
+	if (values->second.empty())
+		unwritten_.erase(values);
+	return true;
+}
+
+// A value that is not written yet is given from memory, at once.
+void DiskStorage::read_log(const LogId &log, const ValueName &name, bool step)
+{
+	std::shared_ptr<const std::vector<char>> in_memory;
 	{
-		std::lock_guard<std::mutex> g(mu);
-		(weights ? stores : tables_).insert(whole.stage_or_shard);
+		const std::lock_guard<std::mutex> lock(logs_mutex_);
+		if (const auto values = unwritten_.find(log); values != unwritten_.end())
+			if (const auto value = values->second.find(name); value != values->second.end())
+				in_memory = value->second.bytes;
 	}
-	ask(StorageTier::write, [this, weights, whole] {
-		if (!(weights ? set_stores(shards()) : set_tables(tables())))
-			cannot_write(std::format("{}/{} ({} stored)", dir, weights ? "stores" : "tables", whole.str()));
-		return StorageWork{ 1, 0 };
+	if (in_memory) {
+		hooks_.answer(StorageAnswer::log_read(log, name, true, std::vector<char>(*in_memory)));
+		return;
+	}
+	const auto read = std::make_shared<std::optional<std::vector<char>>>();
+	ask(step ? StorageTier::step : StorageTier::others, [this, log, name, read] {
+		*read = read_log_value(log, name);
+		return *read ? StorageWork{ .accesses = 1, .bytes = (*read)->size() } : StorageWork{};
+	}, [this, log, name, read] {
+		const bool ok = read->has_value();
+		hooks_.answer(StorageAnswer::log_read(log, name, ok, ok ? std::move(**read) : std::vector<char>()));
+	});
+}
+
+// Nothing if the storage does not hold the value, or if it could not be read.
+std::optional<std::vector<char>> DiskStorage::read_log_value(const LogId &log, const ValueName &name) const
+{
+	std::optional<Extent> extent;
+	{
+		const std::lock_guard<std::mutex> lock(logs_mutex_);
+		extent = find_extent(log, name);
+	}
+	const int file = extent ? open(log_path(log).c_str(), O_RDONLY | O_CLOEXEC) : -1;
+	if (file < 0)
+		return std::nullopt;
+	std::vector<char> bytes(extent->bytes);
+	const bool ok = read_all(file, extent->begin, bytes);
+	close(file);
+	return ok ? std::optional(std::move(bytes)) : std::nullopt;
+}
+
+// The log is gone from the process at once, and what waits to be written of it is not written. Its file is deleted in
+// its turn, after every value of it that was written before. What is appended meanwhile is written after that, into a
+// new file.
+void DiskStorage::drop_log(const LogId &log)
+{
+	{
+		const std::lock_guard<std::mutex> lock(logs_mutex_);
+		if (const auto values = unwritten_.find(log); values != unwritten_.end()) {
+			for (const auto &[name, value] : values->second)
+				storage_thread_.cancel(value.request);
+			unwritten_.erase(values);
+		}
+		dropping_[log]++;
+	}
+	ask(StorageTier::log, [this, log] {
+		unlink(log_path(log).c_str());
+		const std::lock_guard<std::mutex> lock(logs_mutex_);
+		log_index_.erase(log);
+		if (--dropping_[log] == 0)
+			dropping_.erase(log);
+		return StorageWork{ .accesses = 1 };
 	}, [] {});
 }
 
-void DiskStorage::start(Hooks h) { hooks = std::move(h); }
+// ---- the requests' marks
 
-DiskStorage::~DiskStorage() { storage_thread.finish_writes(this); }
-
-// An incarnation learnt from the other nodes (this storage was wiped): the next start goes on from it
-void DiskStorage::raise_incarnation(uint32_t v)
+// The mark is appended, or the file is written again with each requester's last mark alone.
+void DiskStorage::write_mark(const RequestMark &mark)
 {
-	incarnation = v;
-	ask(StorageTier::write, [this, v] {
-		const std::string s = std::to_string(v) + "\n";
-		if (!write_whole(dir + "/incarnation", s.data(), s.size()))
-			cannot_write(dir + "/incarnation");
-		return StorageWork{ 1, 0 };
-	}, [] {});
+	ask(StorageTier::log, [this, mark] {
+		const bool is_compacting = marks_.should_compact();
+		marks_.put(mark);
+		const std::string path = dir_ + "/requests";
+		std::vector<char> lines;
+		for (const RequestMark &written : is_compacting ? marks_.latest_marks() : std::vector{ mark }) {
+			const std::vector<char> line = encode_mark(written);
+			lines.insert(lines.end(), line.begin(), line.end());
+		}
+		if (!(is_compacting ? replace_file(path, lines) : append_to_file(path, { lines }).has_value()))
+			on_write_failed(path);
+		return StorageWork{ .accesses = 1, .bytes = lines.size() };
+	}, [this, mark] { hooks_.answer(StorageAnswer::mark_written(mark)); });
 }
 
 }  // namespace runtime

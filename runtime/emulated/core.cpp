@@ -50,7 +50,7 @@ uint64_t EmulatedCore::charge_datagram_out()
 	return shared.high(time(), shared.costs.out);
 }
 
-void EmulatedCore::note_late(uint64_t sent_at, uint64_t now)
+void EmulatedCore::record_late_datagram(uint64_t sent_at, uint64_t now)
 {
 	counts.core_late++;
 	counts.core_late_ns += now - sent_at;
@@ -78,11 +78,11 @@ void EmulatedCore::run_event_at(uint64_t t, std::move_only_function<void()> &eve
 
 void EmulatedCore::run_waiting_later()
 {
-	if (waiting_set_ || waiting_.empty())
+	if (is_call_set_ || waiting_.empty())
 		return;
-	waiting_set_ = true;
+	is_call_set_ = true;
 	loop_.at(shared.free_at(), [this] {
-		waiting_set_ = false;
+		is_call_set_ = false;
 		while (!waiting_.empty() && shared.free_at() <= device_ns()) {
 			Waiting next = std::move(waiting_.front());
 			waiting_.pop_front();
