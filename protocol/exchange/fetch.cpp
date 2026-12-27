@@ -32,14 +32,24 @@ void Asked::turn_over()
 
 void Asked::pass(int32_t x)
 {
-	if (const auto it = std::lower_bound(passed_.begin(), passed_.end(), x); it == passed_.end() || *it != x)
-		passed_.insert(it, x);
+	if (is_passed(x))
+		return;
+	if (passed_.size() == passed_most)
+		passed_.erase(passed_.begin());
+	passed_.push_back(x);
 }
 
 void Asked::unpass(int32_t x)
 {
-	if (const auto it = std::lower_bound(passed_.begin(), passed_.end(), x); it != passed_.end() && *it == x)
+	if (const auto it = std::find(passed_.begin(), passed_.end(), x); it != passed_.end())
 		passed_.erase(it);
+}
+
+std::vector<int32_t> Asked::passed() const
+{
+	std::vector<int32_t> out = passed_;
+	std::sort(out.begin(), out.end());
+	return out;
 }
 
 void Asked::gives(int32_t of)
@@ -303,8 +313,11 @@ void Fetch::moves(Asked &a, int32_t x)
 {
 	const auto place = [&](int32_t of) { return std::lower_bound(a.gone_from_.begin(), a.gone_from_.end(), of); };
 	if (a.to_ >= 0 && a.may_give_) {
-		if (const auto at = place(a.to_); at == a.gone_from_.end() || *at != a.to_)
+		if (const auto at = place(a.to_); at == a.gone_from_.end() || *at != a.to_) {
 			a.gone_from_.insert(at, a.to_);
+			if (a.gone_from_.size() > Asked::passed_most)
+				a.gone_from_.erase(a.gone_from_.begin() + (a.gone_from_.front() == a.to_));
+		}
 		copies_.moved++;
 		if (const Assembly *c = coming(want(a).name); c && !c->have.empty())
 			copies_.owed += pieces_of(std::min(a.len_, c->total - std::min(a.off_, c->total)));

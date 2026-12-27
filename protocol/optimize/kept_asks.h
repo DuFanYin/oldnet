@@ -41,6 +41,11 @@ public:
 		: env_(env), ev_(ev), lane_(lane), headers_(headers), asker_(asker), made_((size_t)env.layout.G, EMPTY)
 	{
 	}
+	// Memory budget (Node::held_most), of so many names asked for (Asker::names_most): what is known of each ask
+	// besides, by its name (120 bytes with the map's), and a node told that its asks are as before for each at most
+	// (56); a step for each stage.
+	static constexpr uint64_t left_held = 176;
+	static uint64_t held_most(const Layout &layout, uint64_t names) { return names * left_held + (uint64_t)layout.G * sizeof(int32_t); }
 	Stay stay(Holding h, const Want &w, const Asked &a, uint64_t now) override;
 	Besides besides(Holding h, const Want &w, const Asked &a, uint64_t now) override;
 	std::vector<Ask> said(Holding h, const Want &w, const Asked &a, bool anew, uint64_t now) override;

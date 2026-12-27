@@ -302,6 +302,9 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	if (const int most = steps_held_most(terms.link); sim.steps_unwritten_most > most)
 		r.problems.push_back(std::format("a node held the values of {} steps its storage had not written, more than the {} its budget counts",
 						 sim.steps_unwritten_most, most));
+	// ... and of the names a node asks for at once (Asker::names_most)
+	if (const uint64_t most = Node::names_asked_most(sim.env.layout, terms_of(sim.env.set, sim.env.model.shape), sim.env.set.chunk_len); sim.names_asked_most > most)
+		r.problems.push_back(std::format("a node asked for {} names at once, more than the {} its budget counts", sim.names_asked_most, most));
 	// The core says no word of an optimization: none of an optimization that is off, and with those a node sets for
 	// itself both off, none at all (that a piece is taken as lost is a word of either).
 	const auto counted = sim.counts();

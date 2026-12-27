@@ -421,6 +421,7 @@ void SimulatedCluster::after_event(Machine &m)
 		return;
 	const size_t n = (size_t)m.id;
 	steps_unwritten_most = std::max(steps_unwritten_most, m.node->steps_unwritten());
+	names_asked_most = std::max(names_asked_most, m.node->names_asked());
 	if (watcher)
 		watcher->after(m.id, before[n]);
 	NodeState now = m.node->state();

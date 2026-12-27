@@ -307,6 +307,28 @@ TEST(fetch_an_ask_as_it_is_looked_at)
 	CHECK(a.passed().empty() && !a.named().begun && !a.own_silent());
 }
 
+// No more nodes are kept as passed than passed_most, the last passed: one passed before those counts as not passed. So
+// what an ask keeps does not grow with the nodes it may be asked of; and of the nodes it went from, the same
+TEST(fetch_keeps_the_last_nodes_passed)
+{
+	const Name n = handed_name(RequestId{ 9, 1 }, 0, 3);
+	Fetch f;
+	f.say({ Want{ n } });
+	Asked &a = *f.find(n);
+	const int most = (int)Asked::passed_most;
+	for (int x = 0; x < most; x++) {	// each taken to hold it, and says it does not
+		ask(f, a, 100 + x, 10 + (uint64_t)x, As::holder, 100);
+		f.answered(Answer{ n, false }, 100 + x, Stamp{ Life{ 1, 3 }, 500 }, { 1, 1, 1 });
+	}
+	CHECK(a.passed().size() == (size_t)most && a.is_passed(100) && a.is_passed(100 + most - 1));
+	ask(f, a, 7, 90, As::holder, 100);
+	f.answered(Answer{ n, false }, 7, Stamp{ Life{ 1, 3 }, 500 }, { 1, 1, 1 });
+	CHECK(a.passed().size() == (size_t)most && !a.is_passed(100) && a.is_passed(101) && a.is_passed(7));
+	f.answered(Answer{ n, false }, 7, Stamp{ Life{ 1, 3 }, 600 }, { 1, 1, 1 });	// (passed already: nothing goes for it)
+	CHECK(a.is_passed(101));
+	CHECK(a.gone_from().size() <= Asked::passed_most);
+}
+
 // A node is asked for a value as one that holds it, as one the ask is left with, or as the next by name: a value is on its
 // way of the first, and of the second if it is to have it soon. An ask left with a node stands there while it says that it
 // gives the value once it has it, and is due at once when it says otherwise. What a node said is compared with what it says

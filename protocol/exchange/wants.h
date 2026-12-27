@@ -57,6 +57,21 @@ struct HasMore {	// what an endpoint, a node or the request's requester, says it
 // lane's run asks for (run; nullptr: there is none) is left out.
 std::vector<Want> headers_wants(const Evidence &ev, const Headers &headers, const std::map<int32_t, HasMore> &has, const Fetch *run, uint64_t now);
 
+// ---- memory budget (Node::held_most): the most names asked for at once, of each holding
+// The weights: weights_wants. The headers: headers_wants, with the request of each requester heard.
+inline uint64_t weights_names_most(const Terms &t) { return (uint64_t)t.link.givers_at_once() * Residence::of_each; }
+inline uint64_t headers_names_most(const Terms &t) { return header_names_at_once + (uint64_t)t.requesters_heard; }
+// The lane's run (needs, wants), on the stage that asks the most; tokens: the most of a step.
+//   An all-reduce: the other shards' parts (the handoff's: every shard's), its sum, the sum's other slices: 2 P at most.
+//   The step it computes: the handoff before, and the head's, with the parts its shard gathers.
+//   Its stage's own, of one step: the next step's are asked for once it has the sums of those of the step it computes.
+//   Of each next step, the handoff before, its input and its rows.
+//   What its jobs are made of: what the last stage hands on of a step, for each node that asks it for the head's part
+//   (one of each shard, for its next steps: Give::made_most), and the tokens of a step's rows, for each that asks it
+//   for rows; no more of either than a request has tokens.
+//   The request itself; and what its log is filled with, as many values as its downlink takes uplinks.
+uint64_t run_names_most(const Layout &layout, const Terms &t, int tokens);
+
 // ---- what a lane's run needs
 // What the names a run's needs are asked by are found from
 struct RunNow {

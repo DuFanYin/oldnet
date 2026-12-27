@@ -165,6 +165,9 @@ public:
 	// the bytes of the values it holds whole, of what comes in pieces, and of what waits to be written to its logs;
 	// and of the request its lane computes, as its header has it (Headers::held_bytes)
 	uint64_t held_bytes() const;
+	// ... how many names it asks for; and the most its budget counts (Asker::names_most)
+	size_t names_asked() const { return asker_.names_asked(); }
+	static uint64_t names_asked_most(const Layout &layout, const Terms &t, int tokens) { return Asker::names_most(layout, t, tokens); }
 	// ... the steps of which a value waits to be written, of all its logs
 	int steps_unwritten() const { return logs.steps_unwritten(); }
 	// ... whether the lane's next step waits for the storage alone
@@ -183,8 +186,8 @@ public:
 		// no longer held otherwise, which stay until their last piece left)
 		uint64_t serving = 0;
 		// Its tables. Those that grow with the nodes: what it heard of each (Peers), where each is (Placement),
-		// how far each one's log of the request is (Far), whom it last spoke of a request to (Told). And what
-		// others asked it and wait for (Give, KeptAsks), the pieces it gave in a timeout (Uplink::gave_most),
+		// how far each one's log of the request is (Far), whom it last spoke of a request to (Told). What it asks
+		// for, name by name (Asker, LeftAsks). And what others asked it and wait for (Give, KeptAsks), the pieces it gave in a timeout (Uplink::gave_most),
 		// and the requests' headers (Headers::held_most: of the requesters it hears)
 		uint64_t tables = 0;
 		// What it pulls into its storage: the ranges on their way and not yet written (Residence::held_most).

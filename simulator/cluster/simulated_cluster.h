@@ -134,6 +134,7 @@ struct SimulatedCluster final : EndpointProcesses {
 	std::vector<std::string> mem_over;
 	double mem_most = 0;
 	int steps_unwritten_most = 0;		// the most steps of values a node ever held for its storage to write
+	size_t names_asked_most = 0;		// the most names a node ever asked for at once
 
 	// faults, of an endpoint: a node or a requester (wipe, restart, a frozen stop: a node)
 	void start_node(int n);

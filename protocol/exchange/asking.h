@@ -139,6 +139,14 @@ public:
 	}
 	// the bytes of what comes in pieces
 	uint64_t held_bytes() const { return weights_in_.held_bytes() + (run_ ? run_->in.held_bytes() : 0); }
+	// How many names it asks for now, of all its holdings; the most that is (wants.h), and the memory budget of that
+	// many (Node::held_most).
+	size_t names_asked() const { return weights_in_.size() + headers_in_.size() + (run_ ? run_->in.size() : 0); }
+	static uint64_t names_most(const Layout &layout, const Terms &t, int tokens)
+	{
+		return weights_names_most(t) + headers_names_most(t) + run_names_most(layout, t, tokens);
+	}
+	static uint64_t held_most(const Layout &layout, const Terms &t, int tokens) { return Fetch::held_most(names_most(layout, t, tokens)); }
 	// one line: what a holding asks and of whom (empty: nothing)
 	std::string waits(Holding h, uint64_t now) const;
 

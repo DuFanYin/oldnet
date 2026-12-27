@@ -44,6 +44,22 @@ std::vector<Want> headers_wants(const Evidence &ev, const Headers &headers, cons
 
 // ---- the lane's run
 
+uint64_t run_names_most(const Layout &layout, const Terms &t, int tokens)
+{
+	const uint64_t P = (uint64_t)layout.P, ahead = steps_asked_ahead, C = (uint64_t)std::max(tokens, 1), most = (uint64_t)t.n_ctx;
+	uint64_t own = 0, gathered = 0;
+	for (const ModelShape::Stage &s : t.model.stages)
+		own = std::max<uint64_t>(own, s.allreduces.size());
+	for (int q = (layout.G - 1) * layout.P; layout.S > 1 && q < layout.S; q++)
+		gathered = std::max<uint64_t>(gathered, layout.head_served(q).size());
+	const uint64_t round = 2 * P;
+	const uint64_t step = round + gathered + round + own * round;
+	const uint64_t next = ahead * (round + 2);
+	const uint64_t askers = P * ahead;
+	const uint64_t jobs = std::min(most, askers) + std::min(most, (uint64_t)layout.table_stages.size() * askers * C);
+	return step + next + jobs + 1 + (uint64_t)t.link.givers_at_once();
+}
+
 std::vector<Need> needs_of(const Lane &lane, const std::vector<Name> &fill)
 {
 	std::vector<Need> out = needs(lane);

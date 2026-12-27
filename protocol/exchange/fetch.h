@@ -69,9 +69,12 @@ public:
 
 	// ---- of whom it may be asked next
 	// The nodes this turn is through with, ascending by id: one that said it holds the value and gave nothing of it
-	// (still); one taken to hold it that said it does not.
-	const std::vector<int32_t> &passed() const { return passed_; }
-	bool is_passed(int32_t x) const { return std::binary_search(passed_.begin(), passed_.end(), x); }
+	// (still); one taken to hold it that said it does not. No more than passed_most are kept, the last passed: one
+	// passed before those counts as not passed, and may be asked once more in the turn. (The one passed last is
+	// always kept: no node is asked again at once for being forgotten.)
+	static constexpr size_t passed_most = 16;
+	std::vector<int32_t> passed() const;
+	bool is_passed(int32_t x) const { return std::find(passed_.begin(), passed_.end(), x) != passed_.end(); }
 	// How far its turn through its candidates by name came (Holders::next). A node asked by name is not asked by name
 	// again until the turn is over, and nothing else is held against it.
 	const Placement::Turn &named() const { return named_; }
@@ -92,7 +95,9 @@ public:
 	// The node asked may still give of the window: it was asked for it, and has not said since that it neither holds the
 	// value nor will give it once it does (Answer::kept).
 	bool may_give() const { return may_give_; }
-	// The nodes it went from while each might still give of the window asked of it, ascending by id.
+	// The nodes it went from while each might still give of the window asked of it, ascending by id. No more than
+	// passed_most: with one more, that of the least id is dropped, and what comes of it once more is counted as of a
+	// node the ask did not go from (Fetch::Copies).
 	const std::vector<int32_t> &gone_from() const { return gone_from_; }
 
 	// ---- as it is gone about, to be asked (Asker::ask_one)
@@ -119,7 +124,7 @@ private:
 	uint32_t off_ = 0, len_ = 0;
 	As as_ = As::next;
 
-	std::vector<int32_t> passed_;
+	std::vector<int32_t> passed_;	// in the order they were passed
 	Placement::Turn named_;
 	int32_t from_ = -1;
 	Life from_life_;
@@ -290,6 +295,12 @@ public:
 	};
 	const Copies &copies() const { return copies_; }
 	uint64_t held_bytes() const;
+	// Memory budget (Node::held_most), of so many names asked for at once. Of each: its ask by its name (344 bytes
+	// with the map's), the two places it is wanted at and the wants there (104), its turn among those to ask (32) and,
+	// while it stands, by when and with whom (128), the nodes passed and gone from, Asked::passed_most of each (168),
+	// and what is kept of its pieces as they come besides their bytes: which came, by the name (316).
+	static constexpr uint64_t asked_held = 1096;
+	static uint64_t held_most(uint64_t names) { return names * asked_held; }
 	// one line: what it asks and of whom, and the pieces missing of what is arriving
 	std::string waits(uint64_t now) const;
 
