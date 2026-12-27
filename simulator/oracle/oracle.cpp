@@ -276,9 +276,8 @@ void Oracle::second()
 		if (sim.running(n))
 			idling(n);
 	const std::vector<int> world = truth.world();
-	if (world.empty())
-		return;
-	const bool feasible = sim.feasible({ world.begin(), world.end() });
+	const bool feasible = !world.empty() && sim.feasible({ world.begin(), world.end() });
+	std::set<uint32_t> to_go_on;
 	const uint32_t first = truth.first(world);
 	std::set<int> served;
 	int pulls = 0;		// the nodes on a shard whose weights their storage lacks, and those to be sent to a shard with no node
@@ -309,6 +308,7 @@ void Oracle::second()
 		const bool in_turn = first == 0 || first == k;
 		if (!feasible || !(g.made == last ? there : (there || truth.known(k, world)) && in_turn))
 			continue;
+		to_go_on.insert(k);
 		std::vector<int32_t> to((size_t)layout.S, EMPTY);	// by shard: the farthest of its nodes
 		for (const Stand &x : w.on)
 			if (x.life != 0 && x.shard >= 0)
@@ -331,6 +331,7 @@ void Oracle::second()
 				if (n.machine.node)
 					sim.env.record.note("  " + n.machine.node->waits());
 	}
+	pace.second(world, feasible, to_go_on);
 }
 
 // what the request waits at, its steps made up to `made`: the shard furthest behind, its nodes, and what the farthest of
@@ -377,6 +378,8 @@ Oracle::Verdict Oracle::verify() const
 	some(untrue.size(), [&](size_t i) { return untrue[i]; });
 	some(stuck.size(), [&](size_t i) { return stuck[i]; });
 	some(taken_back_for_others.size(), [&](size_t i) { return taken_back_for_others[i]; });
+	const std::vector<std::string> slow = pace.slow();
+	some(slow.size(), [&](size_t i) { return slow[i]; });
 	if (idle)
 		bad.push_back(std::format("a node idle with its next step's inputs, {} times seen; the first {}", idle, idle_first));
 	some(emptied.size(), [&](size_t i) {

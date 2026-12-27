@@ -5,7 +5,8 @@
 #   --quick:  a change's check in a few minutes, between whole ones: build/ built on as it is (not from empty), ctest,
 #             the simulation's small runs in place of its standard outputs (small: tests/sim_small.sh into
 #             runs/check/<name>/small/, each run meeting its own verdict; with <base dir>, another quick check's
-#             small/ or sim_small.sh's out dir, each output the same as the base's, byte for byte), layers, scale,
+#             small/ or sim_small.sh's out dir, each output the same as the base's, byte for byte; after its line, how
+#             fast the recoveries went, part by part, beside the base's), layers, scale,
 #             numbers and pytests. No mutants, no Python's lint, no emulator's
 #   build     build/ made again from empty: it must build with no warning
 #   ctest     the unit tests and the simulation's scenarios
@@ -112,7 +113,7 @@ if [ $built -eq 1 ]; then
 	if [ $quick -eq 1 ]; then
 		# the small runs, each judged by what it wrote (sim_small.sh's last line counts them); against the base's, the
 		# outputs alone (jobs names the binary; runs, summary and the exit codes follow from the outputs)
-		tests/sim_small.sh -P "$P" build/simulate "$O/small" > "$O/small.out" 2>&1
+		tests/sim_small.sh -P "$P" ${base:+--base "$base"} build/simulate "$O/small" > "$O/small.out" 2>&1
 		rc=$?
 		differ=
 		if [ -n "$base" ]; then
@@ -129,6 +130,7 @@ if [ $built -eq 1 ]; then
 		else
 			say small FAIL "not the same as $base:$differ"
 		fi
+		sed 's/^/          /' "$O/small/pace" | tee -a "$O/summary"
 	else
 	tests/sim_outputs.sh -P "$P" build/simulate "$O/sim" > "$O/sim.out" 2>&1
 	outs=$(cd "$O/sim" && ls -- *.txt 2>/dev/null | tr '\n' ' ')

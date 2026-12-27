@@ -129,6 +129,12 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 			else
 				o.timeline = args[++i];
 		}
+		else if (a == "--pace") {
+			if (i + 1 >= args.size())
+				missing = true;
+			else
+				o.pace = args[++i];
+		}
 		else if (a == "--protocol-cost") o.protocol_cost = num();
 		else if (a == "--twice") o.twice = true;
 		else if (a == "--suite") o.suite = true;

@@ -33,7 +33,7 @@ SimulateOptions with(std::vector<std::string> faults)
 struct Watched {
 	std::unique_ptr<SimulatedCluster> sim;
 	Oracle oracle;
-	explicit Watched(const SimulateOptions &o) : sim(build(o, 1)), oracle(*sim, recovery_of(o, sim->env.layout, sim->env.set)) { sim->watcher = &oracle; }
+	explicit Watched(const SimulateOptions &o) : sim(build(o, 1)), oracle(*sim, recovery_of(o, sim->env.layout, sim->env.set), rates_of(o, sim->env.layout, sim->env.set)) { sim->watcher = &oracle; }
 	bool done() const { return sim->requester_of(1)->done(); }
 	void until(double s, bool to_its_end = false)
 	{

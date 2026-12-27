@@ -35,7 +35,10 @@ TEST(made_of_a_run_midway)
 	sim->run_until(500000000ULL);
 	CHECK(truth.world().size() == 22, std::format("{} nodes", truth.world().size()));
 	CHECK(!truth.known(1, truth.world()) && truth.made(1, truth.world(), true) == NONE, std::format("step {}", truth.made(1, truth.world(), true)));
+	// the request told to every node, and none of its prompt's chunks computed yet: known, and no step of it made
+	sim->run_until(2300000000ULL);
 	CHECK(sim->nodes[6].machine.node->record().prompt && truth.step(6, 1) == EMPTY && truth.made(1, truth.world(), true) == EMPTY,
+	      std::format("step {}", truth.made(1, truth.world(), true)));
 	sim->run_until(12000000000ULL);
 	const std::vector<int> all = truth.world();
 	// node 21 is shard 3's third, as its others are on it

@@ -136,7 +136,7 @@ TEST(requester_gone)
 {
 	const SimulateOptions o = asked("kill:r0@10", true);
 	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
-	Oracle oracle(*sim, recovery_of(o, sim->env.layout, sim->env.set));
+	Oracle oracle(*sim, recovery_of(o, sim->env.layout, sim->env.set), rates_of(o, sim->env.layout, sim->env.set));
 	sim->watcher = &oracle;
 	sim->run_until(s_ns(100));
 	CHECK(!sim->alive(22) && sim->requester_of(2)->done() && !sim->requester_of(1)->done());

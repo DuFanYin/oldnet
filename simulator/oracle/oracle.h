@@ -1,5 +1,5 @@
 // The simulation's oracle of a run (simulated_cluster.h): it watches the cluster as it runs (Watcher: after each input of
-// a node's process) and checks what the run left at its end, reading the cluster and never writing it. It judges three
+// a node's process) and checks what the run left at its end, reading the cluster and never writing it. It judges four
 // things:
 // - right, in any world: each token a requester or a node has is that of the request computed in one place (the
 //   reference), and so is each step's KV cache (Record::wrong); and what the nodes go by is so: a node has what its
@@ -12,7 +12,8 @@
 //   may take is of what was lost;
 // - sparing: a node's KV cache goes back by its own node's failing or moving alone (taken_back_for_others), a shard is
 //   left with no node by a failure alone (emptied), nothing is kept of a request that is over (let_go), and a node
-//   with all it takes for its next step computes it (idle).
+//   with all it takes for its next step computes it (idle);
+// - in time: no part of a recovery takes more than so many times what it is to of the resources there are (Pace).
 // It counts, and judges nothing by it, the steps a node began with all they take of others in its log already
 // (replayed), and the KV caches a process let go of while its lane's request went on (taken_back).
 #pragma once
@@ -26,6 +27,7 @@
 #include "protocol/base/request_steps.h"
 #include "simulator/cluster/simulated_cluster.h"
 #include "simulator/oracle/ground_truth.h"
+#include "simulator/oracle/pace.h"
 
 namespace simulator {
 
@@ -46,11 +48,13 @@ struct Recovery {
 };
 
 struct Oracle final : Watcher {
-	Oracle(const SimulatedCluster &sim, const Recovery &recovery) : sim(sim), truth(sim), graph(sim.env.graph), recovery(recovery) {}
+	Oracle(const SimulatedCluster &sim, const Recovery &recovery, const Rates &rates)
+		: sim(sim), truth(sim), graph(sim.env.graph), recovery(recovery), pace(truth, rates) {}
 	const SimulatedCluster &sim;
 	const GroundTruth truth;
 	const protocol::Graph &graph;	// the layout's: every node on its home
 	const Recovery recovery;
+	Pace pace;
 
 	void after(int n, const NodeSays &before) override;
 	void second() override;

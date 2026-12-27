@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdio>
 #include <format>
+#include <fstream>
 #include <map>
 #include <optional>
 #include <print>
@@ -176,6 +177,21 @@ void scene_of(const std::vector<std::string> &faults, int nodes, Timeline::Run &
 	run.blows = (int)times.size();
 }
 
+// --pace: the parts of the run's recoveries added to the file, a line each: the part, how many times what it was to take it
+// took, both times (s), when it was over, the node, the shard, the request; and the run, by its seed, its conditions and its faults
+void add_pace(const Pace &pace, const SimulateOptions &o, uint64_t seed)
+{
+	std::ofstream out(o.pace, std::ios::app);
+	std::string of = std::format(" ({})", describe(o));
+	for (const std::string &f : o.faults)
+		of += " " + f;
+	for (const Pace::Took &t : pace.took)
+		std::println(out, "{} {:.4f} {:.3f} {:.3f} {:.3f} {} {} {} seed {}{}", name_of(t.part), t.times(), t.took_s, t.due_s, t.at_s, t.node, t.shard,
+			     t.request, seed, of);
+	if (!out)
+		throw std::runtime_error(std::format("--pace {}: not written", o.pace));
+}
+
 }	// namespace
 
 RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
@@ -238,8 +254,15 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	}
 	if (o.protocol_cost >= 0 && device::thread_counters().on())
 		sim.env.counters = &device::thread_counters();
-	Oracle oracle(sim, recovery_of(o, sim.env.layout, sim.env.set));
+	Oracle oracle(sim, recovery_of(o, sim.env.layout, sim.env.set), rates_of(o, sim.env.layout, sim.env.set));
 	sim.watcher = &oracle;
+	// what goes on a link up ahead of weights, or with them: all but the weights and the tables themselves
+	sim.net.on_send = [&pace = oracle.pace, group = sim.env.model.group, also = std::move(sim.net.on_send)](int from, int to, const std::vector<char> &d) {
+		if (Piece p; !decode_bulk(d, group, p) || (p.name.kind != Kind::weights && p.name.kind != Kind::tables))
+			pace.sent(from, d.size() + device::ip_udp_header_bytes);
+		if (also)
+			also(from, to, d);
+	};
 	const auto limit = [&] { return o.seconds > 0 ? s_ns(o.seconds) : longest(o, sim); };
 	// it ends once every request is over, looked at every tick
 	const uint64_t tick = ms_ns(sim.env.set.tick_ms);
@@ -270,6 +293,7 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 				std::println("  node {}: shard {}, KV cache after step {}, log put through step {}, its parts through {}", nd.machine.id, k.self().shard,
 					     k.record().cache, k.record().log_to.shared, k.record().log_to.parts);
 			}
+	oracle.pace.end();
 	Oracle::Verdict verdict = oracle.verify();
 	r.problems = std::move(verdict.problems);
 	r.wrong = verdict.wrong;
@@ -280,6 +304,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 						 sim.steps_unwritten_most, most));
 	r.ok = r.problems.empty();
 	r.hash = sim.env.record.hash;
+	if (!o.pace.empty())
+		add_pace(oracle.pace, o, seed);
 	r.t_end = sim.env.queue.now / 1e9;
 	r.delivered = sim.delivered;
 	r.bytes = (double)sim.bytes;

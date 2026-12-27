@@ -100,7 +100,7 @@ ORDER = {
     "simulator/network": ("network",),
     "simulator/node": ("environment", "work_meter", "machine", "storage", "compute", "node"),
     "simulator/cluster": ("moments", "simulated_cluster", "faults"),
-    "simulator/oracle": ("ground_truth", "oracle"),
+    "simulator/oracle": ("ground_truth", "pace", "oracle"),
     "simulator/run": ("options", "build", "report", "account", "protocol_cost", "run"),
     "simulator/scenarios": ("suite", "random"),
 }

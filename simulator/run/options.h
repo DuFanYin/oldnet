@@ -44,6 +44,7 @@ struct SimulateOptions {
 	bool whereabouts = false;	// --whereabouts: how long the nodes took to know where each other is, said at the end (run.cpp)
 	bool ages = false;		// --ages: how long ago the nodes knew each other alive, second by second, said at the end (run.cpp)
 	std::string timeline;		// --timeline FILE: the run's timeline written there (base/timeline.h); of one run only
+	std::string pace;		// --pace FILE: each part of each recovery and how long it took (Pace::took), added to it, a line each
 	std::string only;		// --suite: the scenarios whose names begin so (none: all)
 	double protocol_cost = -1;	// --protocol-cost PCT: the protocol's own work counted, said, and a problem past PCT% of
 					// a device's core on average (0: said only; below 0: not counted)

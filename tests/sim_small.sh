@@ -1,5 +1,5 @@
 #!/bin/bash
-# tests/sim_small.sh [-P N] [--switches] <simulate> <out dir> [simulate options]...
+# tests/sim_small.sh [-P N] [--switches] [--base DIR] <simulate> <out dir> [simulate options]...
 #
 # The simulation's runs on small layouts, each judged by what it wrote: one to three minutes. On three stages of three
 # shards (22 nodes): requests without a fault, four with known faults and every node's log (one of them on 19 nodes,
@@ -16,6 +16,10 @@
 # --switches runs it all with the defaults, with each optimization switched off alone, and with all of them off: the
 # protocol's core must end every request with the reference's tokens whatever is switched off, only later.
 #
+# Then how fast the recoveries went: each part of one over the time it was to take of the run's facts (simulator/oracle/
+# pace.h: a run with one too slow has a problem), over all the runs: how many, the median, nine in ten, the most and where;
+# with --base DIR (another batch's <out dir>), beside that one's. <out dir>/<run>.pace has each.
+#
 # Each line written is a run: "ok", or "FAILED" with what is wrong. It ends with 1 if a run failed, with 2 if it could
 # not run. N runs at once (6 unless given). Run from anywhere.
 ulimit -c 0
@@ -29,15 +33,17 @@ for s in $SWITCHES; do OFF="$OFF --set $s=0"; done
 
 P=6
 switches=0
+BASE=
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-P) P=$2; shift 2 ;;
 	--switches) switches=1; shift ;;
+	--base) BASE=$(realpath "$2") || exit 2; shift 2 ;;
 	*) break ;;
 	esac
 done
 if [ $# -lt 2 ]; then
-	echo "usage: tests/sim_small.sh [-P N] [--switches] <simulate> <out dir> [simulate options]..." >&2
+	echo "usage: tests/sim_small.sh [-P N] [--switches] [--base DIR] <simulate> <out dir> [simulate options]..." >&2
 	exit 2
 fi
 B=$(realpath "$1")
@@ -54,14 +60,37 @@ GROUPS_=$(grep -oE '\{ "[a-z][a-z0-9]* ' simulator/scenarios/suite.cpp | cut -c4
 S="--stages 3 --P 3 --replication 2 --spares 4 --store 3"
 C="--P 1 --replication 2 --spares 2 --store 2 --n-gen 4 --start 1"	# one shard a stage: a chain
 
-# batch <dir> <options>: every run with these options, into <dir>; returns how many failed
+# pace <dir> [<base's dir>]: the table of the parts of the recoveries, a line a part
+PARTS="found pulled loaded caught-up stepped walked refilled core-walk core-recovery"
+of_pace() {	# of_pace <dir> <part>: how many, the median, nine in ten, the most, and the most's run
+	awk -v part="$2" '$1 == part { f = FILENAME; sub(/.*\//, "", f); sub(/\.pace$/, "", f); print $2, f, $9, $10, $5 }' "$1"/*.pace 2>/dev/null |
+		sort -n | awk '{ v[NR] = $1; at = "at " $5 " s of " $2 ", " $3 " " $4 }
+		END { if (NR) printf "%6d %7.3f %7.3f %7.3f|%s", NR, v[int((NR + 1) / 2)], v[int((9 * NR + 9) / 10)], v[NR], at; else printf "%6d %7s %7s %7s|", 0, "-", "-", "-" }'
+}
+pace() {
+	local p mine base
+	printf '%-13s %6s %7s %7s %7s' "times due" runs median "9 in 10" most
+	[ -n "${2:-}" ] && printf '   the base: %6s %7s %7s %7s' runs median "9 in 10" most
+	echo "   the most"
+	for p in $PARTS; do
+		mine=$(of_pace "$1" "$p")
+		printf '%-13s %s' "$p" "${mine%%|*}"
+		if [ -n "${2:-}" ]; then
+			base=$(of_pace "$2" "$p")
+			printf '             %s' "${base%%|*}"
+		fi
+		echo "   ${mine#*|}"
+	done
+}
+
+# batch <dir> <options> [<base's dir>]: every run with these options, into <dir>; returns how many failed
 batch() {
 	local o=$1 opts=$2 failed=0 n f rc last why
 	rm -rf "${o:?}"
 	mkdir -p "$o"
 	job() {		# job <name> <kind> <arguments>: one program, its output and how it ended
 		echo "$1 $2" >> "$o/runs"
-		echo "$B $3 $opts > $o/$1.txt 2>&1; echo \$? > $o/$1.rc" >> "$o/jobs"
+		echo "$B $3 --pace $o/$1.pace $opts > $o/$1.txt 2>&1; echo \$? > $o/$1.rc" >> "$o/jobs"
 	}
 	# the longest first
 	for f in $(seq 1 20 101); do
@@ -132,12 +161,13 @@ batch() {
 		fi
 	done < "$o/runs" > "$o/summary"
 	cat "$o/summary"
+	pace "$o" "${3:-}" | tee "$o/pace"
 	echo "$(wc -l < "$o/runs") runs ($scenarios scenarios), $failed failed${opts:+, with $opts}" | tee -a "$o/summary"
 	return $failed
 }
 
 if [ $switches = 0 ]; then
-	batch "$O" "$EXTRA"
+	batch "$O" "$EXTRA" "$BASE"
 	[ $? = 0 ]
 	exit
 fi
@@ -145,12 +175,12 @@ fi
 failed=0
 label() { echo "== $1"; }
 label "the defaults"
-batch "$O/default" "$EXTRA" || failed=1
+batch "$O/default" "$EXTRA" "${BASE:+$BASE/default}" || failed=1
 for s in $SWITCHES; do
 	label "$s off"
-	batch "$O/$s" "--set $s=0 $EXTRA" || failed=1
+	batch "$O/$s" "--set $s=0 $EXTRA" "${BASE:+$BASE/$s}" || failed=1
 done
 label "all off"
-batch "$O/all" "${OFF# } $EXTRA" || failed=1
+batch "$O/all" "${OFF# } $EXTRA" "${BASE:+$BASE/all}" || failed=1
 [ $failed = 0 ] && echo "every setting: nothing failed" || echo "FAILED: see above"
 exit $failed

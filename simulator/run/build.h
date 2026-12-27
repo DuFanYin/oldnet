@@ -1,5 +1,5 @@
 // A run built: its layout and settings of the options (with a model's data, the planning's), its conditions, its
-// cluster with its requesters and its faults; and the longest it, and a recovery in it, may take.
+// cluster with its requesters and its faults; the longest it, and a recovery in it, may take, and what sets a recovery's pace.
 #pragma once
 #include <cstdint>
 #include <memory>
@@ -26,6 +26,7 @@ planning::Conditions conditions_of(const SimulateOptions &o, const protocol::Lay
 // of the run's layout, or the plan's heaviest node does not fit the device
 std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed, bool *bad = nullptr);
 Recovery recovery_of(const SimulateOptions &o, const protocol::Layout &layout, const protocol::Settings &set);	// (Oracle)
+Rates rates_of(const SimulateOptions &o, const protocol::Layout &layout, const protocol::Settings &set);		// (Pace)
 uint64_t longest(const SimulateOptions &o, const SimulatedCluster &sim);	// the longest a run may take, ns
 
 }	// namespace simulator

@@ -40,6 +40,6 @@ add_test(NAME runtime-tests COMMAND runtime-tests)
 add_executable(simulator-tests main.cpp simulator/base/timeline_test.cpp simulator/model/fake_model_test.cpp simulator/model/model_on_layout_test.cpp
                simulator/network/network_test.cpp simulator/node/compute_test.cpp simulator/node/storage_test.cpp simulator/cluster/moments_test.cpp
                simulator/cluster/faults_test.cpp simulator/cluster/simulated_cluster_test.cpp simulator/oracle/ground_truth_test.cpp
-               simulator/oracle/oracle_test.cpp simulator/run/build_test.cpp simulator/scenarios/random_test.cpp)
+               simulator/oracle/pace_test.cpp simulator/oracle/oracle_test.cpp simulator/run/build_test.cpp simulator/scenarios/random_test.cpp)
 target_link_libraries(simulator-tests PRIVATE simulator)
 add_test(NAME simulator-tests COMMAND simulator-tests)

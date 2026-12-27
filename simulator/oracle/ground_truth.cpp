@@ -133,7 +133,6 @@ int32_t GroundTruth::made(uint32_t request, const std::vector<int> &nodes, bool 
 		if (const int q = on_shard(x); q >= 0 && layout.last_stage(q))
 			if (const int32_t i = step(x, request); i != EMPTY)	// (one with none says nothing of the request)
 				to = std::max(to, i);
-			if (k.told(l).admission.epoch != 0 && sim.env.request_no(k.told(l).request()) == request && k.record(l).tokens > 0)
 		const auto of = [&](const auto &held) {
 			for (const auto &[id, values] : held)
 				if ((of_header(id) || (logs && id.stage == layout.G - 1)) && sim.env.request_no(id.request) == request)
