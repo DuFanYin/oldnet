@@ -1,24 +1,22 @@
 """The kinds of device a run's nodes are besides the one --emulate names, the nominal one: what --kind says of each,
 and its lines of the run's plan (runtime/run_plan.h: `device <name> <one of a device's lines>`, and its name at the end
 of its nodes' lines)."""
-import re
 from dataclasses import dataclass
 
-from emulator.host import fmt_list, parse_list
+from common.device import kinds_said
+from emulator.host import fmt_list
 
-# What a kind has other than the nominal device, as the simulation's --kind says it (simulator/run/options.cpp): its
-# memory's bandwidth, GB/s; the memory a node has, MiB; its storage's MB/s, ms an access and GB. And slow, here alone:
-# how many times slower its CPU, its memory and its core all are
+# What --kind says of a kind (device/kinds.h, which checks it) that is a line of a device's in the plan as it is. The
+# rest, its memory's bandwidth (mem-gbs) and how many times slower its CPU, its memory and its core all are (slow), are
+# said against the nominal device's (cpu_lines)
 LINES = {"mem-mb": "memory", "storage-mbs": "storage_mbs", "storage-ms": "storage_ms", "storage-gb": "storage_gb"}
-WHAT = ("slow", "mem-gbs", *LINES)
-ZERO = ("storage-mbs", "storage-ms", "storage-gb")      # those that may be 0: no limit, no wait, not said
 
 
 @dataclass(frozen=True)
 class Kind:
     name: str
     nodes: tuple    # which are of it
-    has: dict       # {one of WHAT: how much}
+    has: dict       # {what it has other than the nominal device, as --kind says it: how much}
 
     def __str__(self):
         return f"{self.name}, nodes {fmt_list(self.nodes)}: " + ", ".join(f"{k} {v:g}" for k, v in self.has.items())
@@ -27,28 +25,7 @@ class Kind:
 def parse(said, N):
     """The kinds --kind says, each NAME:NODES:WHAT=VALUE[,WHAT=VALUE..], of a run of N nodes; ValueError, with what is
     wrong"""
-    kinds, taken = [], {}
-    for text in said:
-        name, _, rest = text.partition(":")
-        which, _, values = rest.partition(":")
-        try:
-            nodes = tuple(sorted(set(parse_list(which))))
-            has = {k: float(v) for k, _, v in (x.partition("=") for x in values.split(","))}
-        except ValueError:
-            raise ValueError(f"{text}: NAME:NODES:WHAT=VALUE[,WHAT=VALUE..]") from None
-        if not re.fullmatch(r"[A-Za-z][\w-]*", name) or name == "nominal" or any(k.name == name for k in kinds):
-            raise ValueError(f"{text}: a name of its own, one word (nominal is the device's that --emulate names)")
-        if not nodes or nodes[-1] >= N:
-            raise ValueError(f"{text}: nodes 0 to {N - 1}")
-        if unknown := [k for k in has if k not in WHAT]:
-            raise ValueError(f"{text}: {', '.join(unknown)}: not one of {', '.join(WHAT)}")
-        if bad := [k for k, v in has.items() if not (0 < v < 1e9 or v == 0 and k in ZERO)]:
-            raise ValueError(f"{text}: {', '.join(bad)}: more than 0")
-        if twice := [i for i in nodes if i in taken]:
-            raise ValueError(f"{text}: node {twice[0]} is of {taken[twice[0]]} already")
-        taken |= dict.fromkeys(nodes, name)
-        kinds.append(Kind(name, nodes, has))
-    return kinds
+    return [Kind(*k) for k in kinds_said(said, N)]
 
 
 def of_node(kinds, i):

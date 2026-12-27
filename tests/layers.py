@@ -53,12 +53,11 @@ MAY = {
     # a deployment's plan, of data alone: no model, no process
     "planning": ("device",) + PROTOCOL,
     # the simulator, a directory a part, each on those below it: virtual time and the run's record, whose events are
-    # lines as a device's process writes them (base, on device/line.h); the made-up
-    # model (model) and the network (network), neither on the other; a node (node); the cluster and its faults
-    # (cluster); the oracle; a run built, run and reported (run), which alone takes the planning; what is run
-    # (scenarios)
+    # lines as a device's process writes them (base, on device/line.h); the made-up model (model), its times by the
+    # devices, and the network (network), neither on the other; a node (node); the cluster and its faults (cluster);
+    # the oracle; a run built, run and reported (run), which alone takes the planning; what is run (scenarios)
     "simulator/base": ("device/line",),
-    "simulator/model": ("simulator/base",) + PROTOCOL[:3],
+    "simulator/model": ("device/devices", "simulator/base") + PROTOCOL[:3],
     "simulator/network": ("device/network", "simulator/base") + PROTOCOL[:1],
     "simulator/node": ("device",) + SIMULATOR[:3] + PROTOCOL,
     "simulator/cluster": ("device",) + SIMULATOR[:4] + PROTOCOL,
@@ -77,7 +76,7 @@ MAY = {
 
 # a folder whose files are layers too -> its files' stems (x.h and x.cpp), the lowest first
 ORDER = {
-    "device": ("line", "clock", "core", "network", "spec", "devices", "memory", "storage", "shared_device"),
+    "device": ("line", "clock", "core", "network", "spec", "devices", "kinds", "memory", "storage", "shared_device"),
     "model": ("gguf_model", "hparams", "weights", "shard", "tables", "model", "kv_cache"),
     "model/step": ("stage_plan", "inputs", "graph", "built", "subgraph"),
     "model/run": ("cpu_backend", "host_costs", "pad", "row_reader", "graph_cache", "runner"),

@@ -30,7 +30,7 @@ add_test(NAME planning-tests COMMAND planning-tests)
 # runtime-tests: the runtime's parts that need no model, the device's core, the run's clock
 add_executable(runtime-tests main.cpp runtime/node/allreduce_handoff_test.cpp runtime/node/disk_storage_test.cpp runtime/node/cpu_turns_test.cpp runtime/node/shard_test.cpp runtime/device_test.cpp
                runtime/run_plan_test.cpp runtime/net_test.cpp runtime/endpoint_test.cpp device/line_test.cpp device/core_test.cpp
-               device/clock_test.cpp device/memory_test.cpp device/storage_test.cpp)
+               device/clock_test.cpp device/memory_test.cpp device/storage_test.cpp device/kinds_test.cpp)
 target_link_libraries(runtime-tests PRIVATE node)
 add_test(NAME runtime-tests COMMAND runtime-tests)
 
@@ -38,7 +38,7 @@ add_test(NAME runtime-tests COMMAND runtime-tests)
 # fault is aimed at, what the oracle takes for true and what it says, a run's settings by its plan, the faults a seed
 # draws, a run's events
 add_executable(simulator-tests main.cpp simulator/model/fake_model_test.cpp simulator/model/model_on_layout_test.cpp
-               simulator/network/network_test.cpp simulator/node/compute_test.cpp simulator/node/storage_test.cpp simulator/cluster/moments_test.cpp
+               simulator/network/network_test.cpp simulator/node/machine_test.cpp simulator/node/compute_test.cpp simulator/node/storage_test.cpp simulator/cluster/moments_test.cpp
                simulator/cluster/faults_test.cpp simulator/cluster/simulated_cluster_test.cpp simulator/oracle/ground_truth_test.cpp
                simulator/oracle/pace_test.cpp simulator/oracle/oracle_test.cpp simulator/run/build_test.cpp simulator/run/events_test.cpp simulator/scenarios/random_test.cpp)
 target_link_libraries(simulator-tests PRIVATE simulator)

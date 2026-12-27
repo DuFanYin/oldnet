@@ -1,7 +1,8 @@
 // Tests of what the oracle says of a run (simulator/oracle/oracle.h): nothing, of one in which a shard is lost and the
 // request goes on of the logs, and what it counts of it; and of runs broken on purpose, each what is broken in it: a
 // request that stands still, whatever happens beside it, and nothing where no request can be computed; a KV cache given
-// up for another node's sake; a log its storage has lost; what is kept of a request that is over.
+// up for another node's sake; a shard left with no node; a log its storage has lost; a token that is not the
+// reference's; what is kept of a request that is over.
 #include <algorithm>
 #include <format>
 #include <memory>
@@ -160,6 +161,33 @@ TEST(oracle_says_a_kv_cache_given_up)
 	before.shard = 4;
 	w.oracle.after(4, before);
 	CHECK(w.oracle.taken_back == 2 && said(w.oracle.verify().problems, "neither failed nor moved"));
+}
+
+// A node that left its shard of itself, and no node is on it: said, of a node that went on no other's word; and nothing
+// while another is there still
+TEST(oracle_says_a_shard_left_empty)
+{
+	Watched w(with({}));
+	w.until(20);
+	NodeState before = w.sim->nodes[4].machine.node->state();
+	before.shard = 3;	// (nodes 3, 12 and 21 are on it)
+	w.oracle.after(4, before);
+	CHECK(w.oracle.emptied.empty());
+	for (int n : { 3, 12, 21 })
+		w.sim->power_off(n);
+	w.oracle.after(4, before);
+	CHECK(w.oracle.emptied.size() == 1 && said(w.oracle.verify().problems, "node 4 left shard 3"));
+}
+
+// A token at the requester, and in the nodes' storages, that is not the request's computed in one place
+TEST(oracle_says_a_token_not_the_references)
+{
+	Watched w(with({}));
+	w.until(20);
+	CHECK(w.sim->requester_of(1)->tokens().out().size() > 5 && !said(w.oracle.verify().problems, "the reference's"));
+	w.sim->env.refs.at(1).tokens[3]++;
+	const std::vector<std::string> bad = w.oracle.verify().problems;
+	CHECK(said(bad, "the requester's token 3 is") && said(bad, "node 4's token of step 5 is"));
 }
 
 // What is kept of a request that ended: a log left in a node's storage

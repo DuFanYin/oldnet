@@ -4,7 +4,7 @@ nodes, and of 1600: the oldest word of a node that is there bounds F from below,
 
   F   the failure timeout: from the oldest word of a node that is there and a half again, or a silence more, to what a
       node's replacement takes
-  T   the poll period: from an answer's time to a quarter of F
+  T   the poll period: from an answer's time to F less told(N) and four answers' time
   M   how many nodes must say they wrote a request: as many as are not all among seven tenths of the nodes, destroyed
       before the others have heard; at the most what a requester says in a trip or two
 

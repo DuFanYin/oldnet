@@ -65,6 +65,7 @@ struct NodeStored {
 	int node = -1;		// the node (the first of those whose storage holds the most)
 	int shards = 0;		// the shards the layout has it hold
 	uint64_t weights = 0, tables = 0, logs = 0;
+	uint64_t logs_token = 0;	// a token's share of the logs: n_ctx of them are the logs
 	uint64_t all() const { return weights + tables + logs; }
 };
 
@@ -79,7 +80,16 @@ struct KindBudget {
 	std::string who() const;	// what a line that is of it begins with: its name and its nodes (empty: every node is of it)
 };
 
+// Why no group is to run on this layout, whatever its nodes hold; "": nothing is against it. The rules take a model that no
+// node holds alone: of two shards at the least, so that while a request can be computed at all two nodes are there. A
+// requester numbers its request past what a node says the numbers are at, and a node says so once it has heard another
+// node since it started (Datagram::next): one alone never says it, and no request would ever begin
+std::string layout_refusal(const protocol::Layout &layout);
+inline constexpr int shards_least = 2;
+
 struct Budget {
+	int shards = 0;			// the plan's layout's
+	std::string layout_refused;	// ... and its layout_refusal
 	std::vector<int> first;		// the division: each stage's first layer, then the number of layers (G + 1)
 	std::vector<NodeBudget> node;	// by stage: every node of it (the most of its ranks)
 	std::vector<int> table_stages;	// the stages whose layers read a table, by the division (Layout::table_stages)
@@ -91,15 +101,19 @@ struct Budget {
 	Chosen chosen;
 	Numbers numbers;
 	const NodeBudget &heaviest() const;
-	// "" if on each kind of device the heaviest node fits the memory (if said), the fullest storage the device's (if said),
+	// "" if the layout is one a group can run on (layout_refusal) and on each kind of device the heaviest node fits the memory (if said), the fullest storage the device's (if said),
 	// the sockets' buffers the device's limits (if said: udp.max, bufs_over), and no number chosen fails a premise of the
 	// rules in the plan's conditions (Numbers::fails), else why not, and on which kind
 	std::string refusal() const;
 	bool fits() const { return refusal().empty(); }
 	// a line a stage, item by item (MiB), and of each kind of device whether the heaviest node fits; then the numbers
 	// against their conditions, in sentences, and last what of all this a program reads, on a line of names and values
-	// ("figures: ..", Numbers::figures)
+	// ("figures: ..")
 	void print(FILE *f) const;
+	// ... "name value name value ..": the numbers' (Numbers::figures); the most a token of a request takes of a storage, in
+	// its logs; and what a plan is refused by, each beside what it is held against: the shards, and what a node takes of its
+	// memory, its storage and its sockets' buffers (as asked), in bytes, on the kind of device it takes the most of
+	std::string figures() const;
 };
 
 // The budget of the layout and the settings set on the model of data m (made for the layout's P and S, the settings'
@@ -115,7 +129,9 @@ Budget layout_budget(const ModelData &m, const protocol::Layout &layout, const d
 // profile (simulator/run/build.cpp)
 struct Demands {
 	protocol::ModelShape shape;		// its all-reduces, its handoff, what it hands on, a shard's weights as a storage holds them
-	std::vector<double> compute_s;		// a step of a token computed, on the nominal device
+	// a step of a token computed on the nominal device: its memory's read of it, and what its ops take beyond that (none: a
+	// plan reckons none)
+	std::vector<double> reads_s, ops_s;
 };
 
 // ... of a model of data m, the layers divided as `first` says (each stage's first layer, then the number of layers),

@@ -16,6 +16,12 @@ double told_s(int N, double meet_s, double trip_s)
 	return (std::log(n) / std::log(3.0) + std::log(std::log(n))) * (meet_s + trip_s);
 }
 
+// the least whole number of ms in s, as a timeout is set
+static double whole_ms(double s)
+{
+	return std::ceil(s * 1e3 - 1e-6);
+}
+
 Numbers numbers(const Conditions &c, const Chosen &chosen)
 {
 	Numbers n;
@@ -30,7 +36,8 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	// whatever the silence turns out to be
 	n.told_s = told_s(c.N, chosen.meet_s, c.trip_s);
 	n.timeout_s.least = n.told_s + std::max(n.told_s / 2, T + 4 * A);
-	n.timeout_s.most = std::max(c.trip_s + c.tick_s + c.load_s, n.timeout_s.least);
+	const double replaced_s = c.trip_s + c.tick_s + c.load_s;
+	n.timeout_s.most = std::max(replaced_s, whole_ms(n.timeout_s.least) / 1e3);
 	n.outage_s = std::max(F - n.told_s, 0.0);
 	// The poll period: no shorter than an answer takes; no longer than leaves the oldest word of a node that is there
 	// within the timeout with a node that heard nothing for a period and 4 A (the verdict). An ask kept is kept three of
@@ -69,7 +76,7 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 						F * 1e3, n.timeout_s.least * 1e3, (n.timeout_s.least - n.told_s) * 1e3, n.told_s * 1e3) });
 	else if (F > n.timeout_s.most + 1e-9)
 		n.costs.push_back({ "failure_timeout_ms", std::format("a timeout of {:.0f} ms is more than the {:.0f} ms a node's replacement takes", F * 1e3,
-								     n.timeout_s.most * 1e3) });
+								     replaced_s * 1e3) });
 	if (T < n.poll_s.least - 1e-9)
 		n.fails.push_back({ "poll_ms", std::format("a poll period of {:.0f} ms is less than the {:.0f} ms an answer takes", T * 1e3, A * 1e3) });
 	// A node that heard nothing for a poll period and 4 A judges anew by the words it has (Evidence::silence): a longer
@@ -84,8 +91,7 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 
 double failure_timeout_ms(const Conditions &c, double chosen_ms, double poll_ms, double meet_ms)
 {
-	const double least = numbers(c, Chosen{ chosen_ms / 1e3, poll_ms / 1e3, meet_ms / 1e3 }).timeout_s.least * 1e3;
-	return std::max(chosen_ms, std::ceil(least - 1e-6));
+	return std::max(chosen_ms, whole_ms(numbers(c, Chosen{ chosen_ms / 1e3, poll_ms / 1e3, meet_ms / 1e3 }).timeout_s.least));
 }
 
 std::string Numbers::figures(const Chosen &chosen) const

@@ -15,21 +15,39 @@ const char *name_of(Part p)
 	return names[(size_t)p];
 }
 
-double Rates::Step::through_s(const std::vector<double> &slow) const
+std::vector<int> Rates::Step::paced_by(const std::vector<std::set<int>> &kinds) const
 {
-	double compute = *std::max_element(slow.begin(), slow.end()) * head_s, wait = ask_s;
+	std::vector<int> out;
+	const size_t P = kinds.size() / stages.size();
+	for (size_t g = 0; g < stages.size(); g++) {
+		const auto faster = [&](int a, int b) { return stages[g].compute_s[(size_t)a] < stages[g].compute_s[(size_t)b]; };
+		int last = -1;
+		for (size_t q = g * P; q < (g + 1) * P; q++)
+			if (!kinds[q].empty())
+				if (const int first = *std::min_element(kinds[q].begin(), kinds[q].end(), faster); last < 0 || faster(last, first))
+					last = first;
+		out.push_back(std::max(last, 0));
+	}
+	return out;
+}
+
+double Rates::Step::through_s(const std::vector<int> &paced) const
+{
+	double compute = 0, wait = ask_s;
+	for (int k : paced)
+		compute = std::max(compute, head_s[(size_t)k]);
 	for (size_t g = 0; g < stages.size(); g++)
-		compute += slow[g] * stages[g].compute_s, wait += stages[g].wait_s;
+		compute += stages[g].compute_s[(size_t)paced[g]], wait += stages[g].wait_s;
 	return compute + wait;
 }
 
-const Rates::Step::Stage &Rates::Step::slowest(const std::vector<double> &slow) const
+size_t Rates::Step::slowest(const std::vector<int> &paced) const
 {
 	size_t most = 0;
 	for (size_t g = 1; g < stages.size(); g++)
-		if (caught_up_s(stages[g], slow[g]) > caught_up_s(stages[most], slow[most]))
+		if (caught_up_s(g, paced) > caught_up_s(most, paced))
 			most = g;
-	return stages[most];
+	return most;
 }
 
 double Rates::Step::log_most_s() const
@@ -384,36 +402,33 @@ double Pace::copying_s(bool rows, double log_s) const
 	return rates.piece_s / (wait ? 1 : steps_unwritten_most) + log_s;
 }
 
-std::vector<double> Pace::times_slower() const
+std::vector<int> Pace::paced() const
 {
-	std::vector<double> fastest((size_t)sim.env.layout.S), out((size_t)sim.env.layout.G);
+	std::vector<std::set<int>> kinds((size_t)sim.env.layout.S);
 	for (const SimulatedNode &nd : sim.nodes)
 		if (const int q = truth.on_shard(nd.machine.id); q >= 0)
-			if (const double t = sim.env.devices.times_slower(sim.env.devices.kind(nd.machine.id)); fastest[(size_t)q] == 0 || t < fastest[(size_t)q])
-				fastest[(size_t)q] = t;
-	for (int q = 0; q < sim.env.layout.S; q++)
-		out[(size_t)sim.env.layout.stage(q)] = std::max(out[(size_t)sim.env.layout.stage(q)], fastest[(size_t)q]);
-	std::replace(out.begin(), out.end(), 0.0, 1.0);	// (a stage where none computes)
-	return out;
+			kinds[(size_t)q].insert(sim.env.devices.kind(nd.machine.id));
+	return rates.token.paced_by(kinds);
 }
 
 // Step i's time, on the slowest stage or through every one, on the nodes there are
 double Pace::step_s(uint32_t request, int32_t i, bool through) const
 {
 	const Rates::Step &s = chunk(request, i) ? rates.chunk : rates.token;
-	const std::vector<double> slow = times_slower(), times = times_given();
+	const std::vector<int> on = paced();
+	const std::vector<double> times = times_given();
 	double takes = 0, log_s = 0;
 	if (through) {	// it waits on each stage for its nodes' giving
-		takes = s.through_s(slow);
+		takes = s.through_s(on);
 		double more = 0;
 		for (size_t g = 0; g < times.size(); g++)
 			more += (times[g] - 1) * s.stages[g].up_s;
 		takes += more;
 		log_s = s.log_most_s();
 	} else {	// ... on the stage that gives the most
-		const Rates::Step::Stage &g = s.slowest(slow);
-		takes = Rates::Step::caught_up_s(g, slow[(size_t)(&g - s.stages.data())]) + (*std::max_element(times.begin(), times.end()) - 1) * s.up_most_s();
-		log_s = g.log_s;
+		const size_t g = s.slowest(on);
+		takes = s.caught_up_s(g, on) + (*std::max_element(times.begin(), times.end()) - 1) * s.up_most_s();
+		log_s = s.stages[g].log_s;
 	}
 	return (rates.piece_s + log_s > takes ? std::max(takes, copying_s(through, log_s)) : takes) * (double)std::max<size_t>(1, going.size());
 }
@@ -482,8 +497,9 @@ void Pace::steps_on(uint32_t request, Again &a)
 {
 	const bool caught_up = a.due_s > 0;
 	a = Again{ Again::Doing::steps, sim.env.queue.now, std::max(truth.made(request, world, false), EMPTY), 0 };
+	const Rates::Step &step = chunk(request, a.to) ? rates.chunk : rates.token;
 	a.due_s = step_s(request, a.to + 1, true) + rates.stages * rates.round_s / 2 +
-		  (caught_up ? steps_unwritten_most * (chunk(request, a.to) ? rates.chunk : rates.token).slowest(times_slower()).log_s : 0);
+		  (caught_up ? steps_unwritten_most * step.stages[step.slowest(paced())].log_s : 0);
 }
 
 void Pace::on(int n, uint32_t request, Again &a)

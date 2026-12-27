@@ -6,6 +6,10 @@
 //                                                   device_lines), its CPU at the host's clock G (default: the one its
 //                                                   core costs were measured at), its core charged unless --no-core;
 //                                                   what experiments/run copies into a plan
+//   model-info --kinds <N> [<kind>]..               the kinds of device said of a run of N nodes (--kind's, device/kinds.h:
+//                                                   NAME:NODES:WHAT=VALUE,..), checked: a line each, its name, its nodes with
+//                                                   commas between, then what it has other than the nominal device, name
+//                                                   and value; what experiments/run takes its --kind by
 //   model-info --budget <plan>                      a node's memory in the plan's layout, stage by stage and item by
 //                                                   item (planning/budget.h); exit 1 if the heaviest node does not
 //                                                   fit the plan's memory (experiments/run asks before a run); then
@@ -50,6 +54,7 @@
 #include <vector>
 
 #include "ggml.h"
+#include "device/kinds.h"
 #include "model/costs/layer_costs.h"
 #include "model/costs/splits.h"
 #include "model/gguf_model.h"
@@ -171,6 +176,7 @@ static void stage_lines(const ModelBudget &b, int G, int P)
 {
 	throw std::invalid_argument("usage: model-info --info <model> [--layers a-b]\n"
 	    "       model-info --device <name> [--host-ghz G] [--no-core]\n"
+	    "       model-info --kinds <N> [NAME:NODES:WHAT=VALUE,..]..\n"
 	    "       model-info --budget <plan>\n"
 	    "       model-info --layout <model> G P [--division F1,F2,..] [--n-ctx N] [--store C] [--graph-cap MIB|none] "
 	    "[--memory MIB] [--socket-max RMEM,WMEM] [--set NAME=VALUE]..\n"
@@ -194,7 +200,7 @@ try {
 	bool core = true;
 	device::SocketLimits sock;
 	std::string what, path, division;
-	std::vector<std::string> sets;
+	std::vector<std::string> sets, kinds;
 	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
 		auto next = [&]() -> const char * {
@@ -205,6 +211,11 @@ try {
 		if (a == "--info" || a == "--budget" || a == "--layouts" || a == "--device" || a == "--data-layout") {
 			what = a;
 			path = next();
+		} else if (a == "--kinds") {
+			what = a;
+			nodes = atoi(next());
+			kinds.assign(argv + i + 1, argv + argc);
+			i = argc;
 		} else if (a == "--layout" || a == "--sim-profile" || a == "--model-data") {
 			what = a;
 			path = next();
@@ -291,6 +302,16 @@ try {
 		}
 		for (const std::string &line : device_lines(*d, host_ghz, core))
 			std::println("{}", line);
+	}
+	else if (what == "--kinds") {
+		for (const device::KindSaid &k : device::kinds_said(kinds, nodes, true)) {
+			std::string line = k.name + " ";
+			for (size_t i = 0; i < k.nodes.size(); i++)
+				line += std::format("{}{}", i ? "," : "", k.nodes[i]);
+			for (const auto &[option, x] : k.has)
+				line += std::format(" {} {}", option->name, x);
+			std::println("{}", line);
+		}
 	}
 	else if (what == "--budget") {
 		const RunPlan p = read_plan(path);

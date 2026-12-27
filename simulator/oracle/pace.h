@@ -60,21 +60,27 @@ namespace simulator {
 
 // What the parts go by, of the run's facts (rates_of, simulator/run/build.h)
 struct Rates {
-	// a step's time, by stage: its compute on the nominal device, longer on a slower one; its waits; the slowest
+	// a step's time, by stage: its compute, by kind of device (device::Devices::kinds); its waits; the slowest
 	// storage's to write its log; and a link up's to give what a node of it gives in it, each of its values once. And
-	// besides the stages, the head's rows, and the ask that the head's step waits for
+	// besides the stages, the head's rows, by kind, and the ask that the head's step waits for
 	struct Step {
 		struct Stage {
-			double compute_s = 0, wait_s = 0, log_s = 0, up_s = 0;
+			std::vector<double> compute_s;
+			double wait_s = 0, log_s = 0, up_s = 0;
 		};
 		std::vector<Stage> stages;
-		double head_s = 0, ask_s = 0;
-		// How long a step takes where each stage computes so many times as long as the nominal device (slow, by stage):
-		// through every one of them and the head, whose rows the slowest of them all computes too
-		double through_s(const std::vector<double> &slow) const;
+		std::vector<double> head_s;
+		double ask_s = 0;
+		// The kind of device each stage computes a step as fast as, where its shards' nodes are of these (by shard): a
+		// shard's values are there as the first of its nodes makes them, and the stage waits for the last of its shards
+		// (one no node is on: none; a stage with none: the nominal)
+		std::vector<int> paced_by(const std::vector<std::set<int>> &kinds) const;
+		// How long a step takes where the stages compute as fast as these kinds (by stage): through every one of them and the
+		// head, whose rows the slowest of them all computes too
+		double through_s(const std::vector<int> &paced) const;
 		// ... caught up, on the stage that takes the longest, with what it writes in its log; which that is
-		const Stage &slowest(const std::vector<double> &slow) const;
-		static double caught_up_s(const Stage &g, double slow) { return std::max(slow * g.compute_s + g.wait_s, g.log_s); }
+		size_t slowest(const std::vector<int> &paced) const;
+		double caught_up_s(size_t g, const std::vector<int> &paced) const { return std::max(stages[g].compute_s[(size_t)paced[g]] + stages[g].wait_s, stages[g].log_s); }
 		double log_most_s() const, up_most_s() const;	// of any stage
 	};
 	double timeout_s = 0, told_s = 0;	// (told: what one node says has come to all)
@@ -211,9 +217,7 @@ private:
 	std::vector<int32_t> farthest(uint32_t request) const;	// by shard: the step its farthest node's KV cache is after
 	void on(int n, uint32_t request, Again &a);
 	bool chunk(uint32_t request, int32_t i) const;		// step i is of several tokens, a prompt's
-	// by stage, how many times as long as the nominal device it computes a step: a shard's values are there as the
-	// first of its nodes makes them, and the stage waits for the last of its shards
-	std::vector<double> times_slower() const;
+	std::vector<int> paced() const;			// by stage: the kind of device it computes as fast as now (Rates::Step::paced_by)
 	double step_s(uint32_t request, int32_t i, bool through) const;
 	double copying_s(bool rows, double log_s) const;	// a step's wait for the storages that take in what they lack, or give it
 	std::vector<double> times_given() const;	// by stage

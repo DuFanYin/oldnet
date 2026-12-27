@@ -39,17 +39,24 @@ using namespace runtime;
 
 // A UDP socket's buffers as the budget counts them (planning/sockets.h): the room a node keeps (udp_room), each datagram
 // charged datagram_charge (udp_buffers). Each way, what its link carries in two of the protocol's ticks, in datagrams of the
-// least MTU, and a record from each node (to each). The kernel's count of a buffer is no more (twice what it is asked:
-// the same, when the size may be forced), and a socket bound with them keeps that many datagrams
+// least MTU, and the talk of that time (talk_at_once), which is of those that speak to a node and not of all the nodes.
+// The kernel's count of a buffer is no more (twice what it is asked: the same, when the size may be forced), and a socket
+// bound with them keeps that many datagrams
 TEST(udp_buffers)
 {
 	const device::NetworkSpec net;
 	const Settings set;
-	const UdpBuffers b = udp_room(net, set, 224, {});
-	// 100 Mbit/s down and 20 up for 50 ms, in datagrams of 1280 bytes: 488 and 97 (and one more), and the 224 nodes'
-	CHECK(b.in == (488 + 1 + 224) * datagram_charge && b.out == (97 + 1 + 224) * datagram_charge);
-	// a layout of more nodes: a datagram more for each
-	CHECK(udp_room(net, set, 1000, {}).in == b.in + (1000 - 224) * datagram_charge);
+	const Layout a_node_a_shard = block_layout(14, 16, 224, 1);
+	const UdpBuffers b = udp_room(net, set, a_node_a_shard, {});
+	// 14 stages of 16 shards, a node each: its counterparts' asks and its own, each once and again, 2 (2 x 31 + 13);
+	// those asked whether they are there for a range, 32 + 2 x 5 - 1; a meeting's, 8 x 2 + 2; the requesters', 2 x 16
+	const int talk = 150 + 41 + 18 + 32;
+	CHECK(talk_at_once(net, set, a_node_a_shard) == talk);
+	// 100 Mbit/s down and 20 up for 50 ms, in datagrams of 1280 bytes: 488 and 97 (and one more), and the talk
+	CHECK(b.in == (488 + 1 + talk) * datagram_charge && b.out == (97 + 1 + talk) * datagram_charge);
+	// Five times the nodes, five a shard: the four others of the shard, an ask and an answer each, and a second datagram
+	// for each column of how long ago a node was heard, 8 + 2. Not a datagram a node
+	CHECK(talk_at_once(net, set, block_layout(14, 16, 5 * 224, 1)) == talk + 2 * 4 + 10);
 	const int fd = udp_bind(lo, free_port(), b);
 	int in = 0, out = 0;
 	socklen_t n = sizeof(int);
@@ -63,7 +70,7 @@ TEST(udp_buffers)
 	CHECK(getsockname(fd, (sockaddr *)&to, &tl) == 0);
 	const int tx = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	const std::vector<char> piece(max_datagram, 'p');
-	const int want = 488 + 1 + 224;
+	const int want = 488 + 1 + talk;
 	for (int k = 0; k < want; k++)
 		CHECK(sendto(tx, piece.data(), piece.size(), 0, (sockaddr *)&to, sizeof(to)) == (ssize_t)piece.size());
 	std::this_thread::sleep_for(std::chrono::milliseconds(50));

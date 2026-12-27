@@ -1,7 +1,8 @@
 // Tests of the simulated network (simulator/network/network.h): the links, which queue, on datagrams sent by hand, no protocol
 // running: a receiver's link down serves datagrams in the order they reach it, not in the order they were sent; a value's
 // pieces each at their own time, each lost on its own; packets lost in stretches of time, as long for a node that seldom
-// sends as for one that always does; cuts, one way or both, and who reaches whom following them.
+// sends as for one that always does; datagrams doubled, and late; cuts, one way or both, and who reaches whom following
+// them.
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -29,7 +30,8 @@ struct NetBench : EndpointProcesses {
 	EventQueue events;
 	Network net;
 	std::vector<Got> got;
-	NetBench(double jitter_ms, double loss = 0, double burst_ms = 0) : net(layout, config(jitter_ms, loss, burst_ms), events, *this, 1) {}
+	explicit NetBench(double jitter_ms, double loss = 0, double burst_ms = 0) : NetBench(config(jitter_ms, loss, burst_ms)) {}
+	explicit NetBench(const NetConfig &c) : net(layout, c, events, *this, 1) {}
 	// every node's process there and running; what comes is taken, by the tag in its first bytes
 	bool alive(int) const override { return true; }
 	bool running(int) const override { return true; }
@@ -181,6 +183,39 @@ TEST(network)
 		CHECK(share > 0.038 && share < 0.062 && ms > 80 && ms < 120, std::format("a node that always sends: {:.3f} lost, {:.0f} ms at a time", share, ms));
 		CHECK(alone > 0.038 && alone < 0.062 && seldom.longest <= 3,
 		      std::format("a node that sends once a second: {:.3f} lost, {} one after another at the most", alone, seldom.longest));
+	}
+	// 2000 datagrams, 10 ms apart, one in ten to be doubled: every one comes, some twice, the second time later by less than
+	// the way takes (21 ms). One in ten late: every one comes once, those late by up to 5 s, past others sent after them
+	{
+		NetConfig doubled = NetBench::config(0, 0, 0), late = doubled;
+		doubled.dup = 0.1;
+		late.late = 0.1;
+		NetBench twice(doubled), behind(late);
+		for (uint32_t i = 0; i < 2000; i++)
+			for (NetBench *n : { &twice, &behind })
+				n->send(i * 10000000ULL, 0, 1, 1 + i, 100);
+		twice.run_until(30000000000ULL);
+		behind.run_until(30000000000ULL);
+		const uint64_t way = twice.net.latency(100);
+		std::vector<std::vector<uint64_t>> came(2000);
+		for (const Got &g : twice.got)
+			came[g.tag - 1].push_back(g.t - (g.tag - 1) * 10000000ULL);
+		size_t again = 0;
+		for (const std::vector<uint64_t> &c : came) {
+			CHECK((c.size() == 1 || c.size() == 2) && c[0] == way && c.back() <= 2 * way + 1);
+			again += c.size() == 2;
+		}
+		CHECK(again > 150 && again < 250 && again == twice.net.twice, std::format("{} of 2000 came twice, {} counted", again, twice.net.twice));
+		size_t held = 0;
+		uint64_t most = 0;
+		for (const Got &g : behind.got) {
+			const uint64_t took = g.t - (g.tag - 1) * 10000000ULL;
+			held += took > way;
+			most = std::max(most, took - way);
+		}
+		size_t times = 0;
+		CHECK(behind.got.size() == 2000 && behind.lost(1, 2000).lost == 0 && held > 150 && held < 250 && !behind.in_order(&times) && most > 4000000000ULL && most <= 5000000000ULL,
+		      std::format("{} came, {} of them late, by {:.2f} s at the most", behind.got.size(), held, most / 1e9));
 	}
 	// Cuts: node 0 cut from node 1 one way, a datagram each way: 1 to 0 comes, 0 to 1 does not. Node 0 cut from the rest:
 	// it reaches nobody; healed, it reaches all again

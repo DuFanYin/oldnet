@@ -102,7 +102,6 @@ try {
 	log_owner(std::format("requester {}: ", id));
 	Loop loop;
 	HostDevice dev(loop, device::CoreCosts{});	// a device of its own that charges nothing
-	Endpoint net(plan, Endpoint::At{ id, ip, port }, loop, dev, planning::udp_room(plan.net, plan.set, plan.layout.N, plan.dev.sock));
 	Endpoint net(plan, Endpoint::At{ id, ip, port }, loop, dev, planning::udp_room(plan.net, plan.set, plan.layout, plan.devices.nominal().sock));
 	Requester requester(plan.layout, plan.shape, plan.set, net.way_out(), id, prompt, n_gen);
 	if (plan.set.asks_kept)

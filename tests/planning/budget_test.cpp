@@ -97,6 +97,7 @@ TEST(layout_budget_storage)
 	const NodeStored &s = b.kinds[0].stored;
 	const uint64_t block0 = 2 * b.node[0].stage.held + b.node[0].stage.tables, block1 = 2 * b.node[1].stage.held + b.node[1].stage.tables;
 	CHECK(b.fits() && b.kinds[0].storage == 0 && s.shards == 2 && s.logs > 0 && b.node[0].stage.tables > 0);
+	CHECK(s.logs == (uint64_t)set.n_ctx * s.logs_token);
 	CHECK(s.weights + s.tables == std::max(block0, block1) && s.node == (block0 >= block1 ? 0 : 2));	// node 0 is home 0's, node 2 home 2's
 	// every shard in one block: its weights and every stage's tables
 	const NodeStored all = layout_budget(m, block_layout(2, 2, 8, 4), net, set, UINT64_MAX, device::Devices(dev)).kinds[0].stored;
@@ -109,6 +110,23 @@ TEST(layout_budget_storage)
 	dev.storage.gb = (double)s.all() * 0.999 / 1e9;
 	const Budget out = layout_budget(m, l, net, set, UINT64_MAX, device::Devices(dev));
 	CHECK(!out.fits() && out.refusal().find("storage") != std::string::npos && out.kinds[0].stored.all() == s.all());
+}
+
+// A model on one shard is refused, however many nodes are on it, and whatever they hold; on two it is not
+TEST(layout_budget_of_one_shard)
+{
+	const Settings set;
+	const auto refusal = [&](int G, int nodes) {
+		ModelData m = made_up(4, 7);
+		m.P = 1;
+		m.S = G;
+		m.n_ctx = set.n_ctx;
+		m.tokens = set.chunk_len;
+		return layout_budget(m, block_layout(G, 1, nodes, 1), device::NetworkSpec{}, set, UINT64_MAX, device::Devices(device::DeviceSpec{})).refusal();
+	};
+	for (int nodes : { 1, 2, 5 })
+		CHECK(refusal(1, nodes).starts_with("a layout of 1 shard"), refusal(1, nodes));
+	CHECK(refusal(2, 2).empty(), refusal(2, 2));
 }
 
 // Nodes of several kinds of device. Each kind is to hold the heaviest stage, whatever its own nodes' stages, and its own
@@ -165,6 +183,47 @@ TEST(layout_budget_by_kind)
 	const Conditions slower = conditions_with(slow), faster = conditions_with(fast);
 	CHECK(std::abs(slower.load_s - 2 * same.load_s) < 1e-8 && slower.step_s > same.step_s && slower.trip_s == same.trip_s && slower.pull_s == same.pull_s);
 	CHECK(faster.load_s == same.load_s && faster.step_s == same.step_s);
+	// ... and a core of its own, busier with each datagram than the nominal one, has its all-reduces take longer
+	device::DeviceSpec busy = dev;
+	busy.core.in = busy.core.out = 1000000;
+	CHECK(conditions_with(busy).step_s > same.step_s && conditions_with(busy).load_s == same.load_s);
+}
+
+// What a program reads of a budget says what it is refused by: each thing taken beside what there is of it, on the kind of
+// device it is hardest on; and what a token's logs take
+TEST(budget_figures)
+{
+	const Layout l = block_layout(2, 2, 8, 2);
+	const Settings set;
+	const ModelData m = data_of(set);
+	device::DeviceSpec dev, small;
+	dev.gbs = small.gbs = 1e-6;
+	dev.memory = 1ull << 40, small.memory = 1000;
+	dev.sock = { 1 << 20, 1 << 30 };
+	small.storage.gb = 2e-6;
+	device::Devices devices(dev);
+	devices.add("small", small, { 5 });
+	const Budget b = layout_budget(m, l, device::NetworkSpec{}, set, UINT64_MAX, devices);
+	const auto has = [&](const std::string &name, uint64_t x) { return (" " + b.figures() + " ").find(std::format(" {} {} ", name, x)) != std::string::npos; };
+	CHECK(b.kinds[0].stored.logs_token > 0 && has("logs_token_bytes", b.kinds[0].stored.logs_token), b.figures());
+	CHECK(has("shards", 4) && has("shards_least", 2) && has("peak_bytes", b.heaviest().peak()) && has("memory_bytes", 1000), b.figures());
+	CHECK(has("stored_bytes", b.kinds[1].stored.all()) && has("storage_bytes", 2000), b.figures());
+	CHECK(has("receive_bytes", (uint64_t)b.kinds[0].udp.in / 2) && has("rmem_max", 1 << 20) && has("wmem_max", 1 << 30), b.figures());
+	const Budget unsaid = layout_budget(m, l, device::NetworkSpec{}, set, UINT64_MAX, device::Devices(device::DeviceSpec{}));
+	CHECK(unsaid.figures().ends_with("peak_bytes 0 memory_bytes 0 stored_bytes 0 storage_bytes 0 receive_bytes 0 rmem_max 0 send_bytes 0 wmem_max 0"), unsaid.figures());
+}
+
+// Each all-reduce of a stage's layers is counted once: the last of a stage that hands on is the handoff, which the stage
+// does not wait at; the last stage hands none on
+TEST(demands_count_each_allreduce_once)
+{
+	const Settings set;
+	ModelData m = data_of(set);
+	m.handoff_token = 9;
+	const std::vector<int> first{ 0, 2, m.n_layer() };	// (layers 0 and 1, the PLE layer: two all-reduces and three)
+	const Demands d = demands_of(m, block_layout(2, 2, 8, 2), first, 1e-6);
+	CHECK(d.shape.stages[0].allreduces.size() == 4 && d.shape.stages[0].handoff.added == 9);
+	CHECK(d.shape.stages[1].allreduces.size() == 4 && d.shape.stages[1].handoff == AllreduceBytes{});
 }
 
 // What every node goes by alike is of the plan, not of the device that reckons it: with nodes of several kinds, the

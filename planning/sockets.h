@@ -6,6 +6,7 @@
 
 #include "device/network.h"
 #include "device/spec.h"
+#include "protocol/base/layout.h"
 #include "protocol/base/settings.h"
 
 namespace planning {
@@ -22,15 +23,29 @@ inline UdpBuffers udp_buffers(int64_t in_datagrams, int64_t out_datagrams, const
 {
 	return UdpBuffers{ in_datagrams * datagram_charge, out_datagrams * datagram_charge, max };
 }
+// How many datagrams of talk (asks, answers and records: not the pieces of values, which the link's rate bounds) come to
+// a node between two of its wakeups, two ticks apart at the most; as many leave it, for an ask heard is an answer said.
+// Each term is a rule of the protocol's, and those that speak to a node in so short a time are few, whatever the nodes:
+// - its counterparts: a value is asked of the node at the asker's place, so of a node the P - 1 other shards of its
+//   stage ask and the P of the next, and it asks as many; the head's step, a node of each other stage. From each an ask
+//   and the same ask again (asked every ask_again, longer than the two ticks), and to each;
+// - the nodes that store its shard, each asked whether it is there as a range begins to be pulled: near_most of them,
+//   and the ranges asked at once each begin at the next node on (two of each node that gives at once);
+// - the other nodes of its shard, k - 1: asked at once for a value looked for, and whether they are there when the
+//   node is to leave;
+// - those that meet it: each node meets one node a meeting period, so one in five of these spans brings one, and more
+//   than meetings_most next to never; a meeting is an ask, the column of how long ago each node was heard (a datagram
+//   for each ago_most nodes), and the answer with its column;
+// - the requesters, two datagrams each of those whose word it keeps.
+// It grows with the nodes only by the nodes a shard and by the datagrams a column takes. No room is kept for every node
+// of two stages asking one node at once, as when it alone holds a log: a buffer that is full loses a datagram, and what
+// is lost is asked again.
+constexpr int meetings_most = 8;
+int64_t talk_at_once(const device::NetworkSpec &net, const protocol::Settings &s, const protocol::Layout &l);
 // The room a node's socket keeps, in datagrams, for what comes and goes at once: what its link carries each way in two of
 // the protocol's ticks, in datagrams of the least MTU (a node is ticked at least once a tick, and gives its link up a
-// tick ahead: Node::drain), and a record from each of N nodes and to each (polls and their answers come and go
-// together)
-inline UdpBuffers udp_room(const device::NetworkSpec &net, const protocol::Settings &s, int N, const device::SocketLimits &max)
-{
-	auto of = [&](double mbit) { return (int64_t)(mbit * 1e3 / 8 * 2 * s.tick_ms / device::min_mtu) + 1 + N; };
-	return udp_buffers(of(net.down_mbit), of(net.up_mbit), max);
-}
+// tick ahead: Node::drain), and the talk of that time (talk_at_once)
+UdpBuffers udp_room(const device::NetworkSpec &net, const protocol::Settings &s, const protocol::Layout &l, const device::SocketLimits &max);
 
 // What a socket's buffer, `what`, asks of the device's limit on it: asked bytes (half what the kernel counts) against
 // limit, its net.core.<name> (0: not said). "" if it fits, else why not.

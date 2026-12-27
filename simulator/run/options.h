@@ -31,16 +31,9 @@ struct SimulateOptions {
 	protocol::Settings set;
 	NetConfig net;
 	device::DeviceSpec device = device::duo256m();	// the nodes' (its memory 0: not watched), but those of another kind
-	// --kind NAME:NODES:OPTION=X,..: these nodes are of a kind of device of that name, which is as the others' but for
-	// what the options of the device say of it (storage-mbs, storage-ms, storage-gb, mem-mb, mem-gbs)
-	using DeviceOption = void (*)(device::DeviceSpec &, double);
-	struct Kind {
-		std::string given, name;
-		std::vector<int> nodes;
-		std::vector<std::pair<DeviceOption, double>> other;
-	};
-	std::vector<Kind> kinds;
-	std::vector<int> slow;		// --slow N: node N is of a kind that takes three times as long to compute
+	// --kind, each as it was said (device/kinds.h): these nodes are of a kind of device of that name
+	std::vector<std::string> kinds;
+	std::vector<int> slow;		// --slow N: node N is of a kind whose memory and CPU take three times as long
 	SimulationConfig config;
 	// --model-data FILE: the planning's data of the model on the run's layout (planning/model_data.h, model-info
 	// --model-data). With it a run whose plan does not fit its nodes is refused, as a real node refuses it

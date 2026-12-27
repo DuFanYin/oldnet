@@ -253,3 +253,39 @@ TEST(storage_holds_a_requests_logs_until_its_tokens_are_there)
 	sim->run_until(sim->env.queue.now + s_ns(60), [&] { return every(empty); });
 	CHECK(every(empty));
 }
+
+// A node's storage is its own device's: one half as fast writes a value in twice the time (100 KB at 10 MB/s and 1 ms: 11 ms)
+TEST(storage_is_its_nodes_own)
+{
+	SimulateOptions o;
+	o.G = 2;
+	o.P = 1;
+	o.requests = 0;
+	o.kinds = { "old:1:storage-mbs=10,storage-ms=1" };
+	const auto sim = build(o, 1);
+	sim->run_until(sim->env.queue.now + s_ns(1));
+	const RequestId r{ 77, 1 };
+	const LogId id{ r, 0 };
+	const Name a = handed_name(r, 0, 0);
+	const auto held = [&](int node) { return sim->nodes[(size_t)node].store.log_value(id, a, false) != nullptr; };
+	for (int node : { 0, 1 })
+		sim->nodes[(size_t)node].store.log_put(id, a, value(100000, 'a'));
+	sim->run_until(sim->env.queue.now + 5600000);
+	CHECK(held(0) && !held(1));
+	sim->run_until(sim->env.queue.now + 5300000);
+	CHECK(!held(1));
+	sim->run_until(sim->env.queue.now + 300000);
+	CHECK(held(1));
+}
+
+// The nodes' logs hold a value of the same bytes once; of other bytes, though of the same name, each its own
+TEST(logged_values_of_the_same_bytes_are_one)
+{
+	LoggedValues logged;
+	const RequestId r{ 77, 1 };
+	const LogId id{ r, 0 };
+	const Name a = handed_name(r, 0, 0);
+	const LoggedValues::Bytes first = logged.one(id, a, value(10, 'a')), other = value(10, 'b');
+	CHECK(logged.one(id, a, value(10, 'a')) == first);
+	CHECK(logged.one(id, a, other) == other && (*first)[0] == 'a');
+}

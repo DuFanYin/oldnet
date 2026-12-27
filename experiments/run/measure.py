@@ -1,7 +1,6 @@
 """What a run measures besides the tokens: each node's memory while the requests run (MemoryWatch, and its state as
 seen.json keeps it), and what a node's lines say (experiments.line's Lines of its log: counts_of, counts_time,
 shards_loaded)."""
-import re
 import threading
 import time
 from pathlib import Path
@@ -121,27 +120,25 @@ def budget_of(text):
     return out
 
 
-LOGS = re.compile(r"^layout .*\bn_ctx (\d+)|a longest request's logs (\d+\.\d+)", re.M)
+def figures_of(text):
+    """{name: number} of a plan's budget, what of it a program reads: the names and values of its one line "figures:"
+    (planning/budget.h, Budget::print), which model-info --budget prints"""
+    [line] = [x for x in text.splitlines() if x.startswith("figures: ")]
+    words = line.split()[1:]
+    return {name: float(value) for name, value in zip(words[::2], words[1::2], strict=True)}
 
 
 def logged_of(text):
-    """by model-info --budget's lines, what a node's storage takes of a token of a request at most, MiB: the logs of a
-    longest request, of n_ctx tokens, on the node whose storage they fill the most, a token's share"""
-    found = LOGS.findall(text)
-    n_ctx, logs = [int(n) for n, _ in found if n], [float(gb) for _, gb in found if gb]
-    return max(logs) * 1e9 / MIB / n_ctx[0]
-
-
-NUMBERS = re.compile(r"^numbers: (failure_timeout_ms|poll_ms) (\d+)", re.M)
+    """by model-info --budget's figures, the most a token of a request takes of a node's storage, in its logs, MiB"""
+    return figures_of(text)["logs_token_bytes"] / MIB
 
 
 def let_go_in(text):
-    """by model-info --budget's lines, the device's seconds from a request's end, or the last fault's, in which every
-    node lets go of it, as the simulation's oracle has it (simulator/run.cpp): two failure timeouts and four polls (the
-    nodes tell each other; one stopped or cut off, once it is reached again). None if they do not
-    say"""
-    n = {name: float(v) / 1e3 for name, v in NUMBERS.findall(text)}
-    return 2 * n["failure_timeout_ms"] + 4 * n["poll_ms"] if len(n) == 2 else None
+    """by model-info --budget's figures, the device's seconds from a request's end, or the last fault's, in which every
+    node lets go of it, as the simulation has it (simulator/run/run.cpp): two failure timeouts and four polls (the
+    nodes tell each other; one stopped or cut off, once it is reached again)"""
+    figures = figures_of(text)
+    return (2 * figures["F_ms"] + 4 * figures["T_ms"]) / 1e3
 
 
 def memory_lines(state, stages, P, budget=None):

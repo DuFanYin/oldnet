@@ -24,6 +24,14 @@ struct DeviceKind {
 	DeviceSpec spec;
 };
 
+// How many times as long a node takes as the nominal device for each part of a step: its memory's read of what the step
+// reads, and what its ops take of its CPU beyond that. A memory slower alone has the step wait longer for its reads and
+// no more (memory.h, roofline: an op takes as long as the slower of the two, so a step takes this at the most: one that
+// its compute held up has room for some of a slower read)
+struct Slower {
+	double reads = 1, ops = 1;
+};
+
 struct Devices {
 	// the first: every node's not said to be another, and the one the nominal device is
 	std::vector<DeviceKind> kinds;
@@ -50,12 +58,11 @@ struct Devices {
 			out[kind(n)].push_back(n);
 		return out;
 	}
-	// How many times as long as the nominal device a node of that kind computes a step: a step is its memory's read of the
-	// weights (a bandwidth not said: as long)
-	double times_slower(int kind) const
+	// How many times as long as the nominal device a node of that kind takes for each (a bandwidth not said: as long)
+	Slower slower(int kind) const
 	{
-		const double nominal = kinds[0].spec.gbs, own = kinds[(size_t)kind].spec.gbs;
-		return nominal > 0 && own > 0 ? nominal / own : 1;
+		const DeviceSpec &nominal = kinds[0].spec, &own = kinds[(size_t)kind].spec;
+		return { nominal.gbs > 0 && own.gbs > 0 ? nominal.gbs / own.gbs : 1, (1 + own.ops) / (1 + nominal.ops) };
 	}
 	NominalDevice nominal() const { return { kinds[0].spec.gbs, kinds[0].spec.core, kinds[0].spec.sock }; }
 };

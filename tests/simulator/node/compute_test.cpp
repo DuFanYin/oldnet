@@ -23,6 +23,7 @@ TEST(step_time_by_tokens)
 	m.stage_ops_ms = { 10, 5 };
 	m.stage_token_ms = { 8, 7 };
 	CHECK(m.ms_of(0) == 110 && m.ms_of(0, 8) == 166 && m.ms_of(1, 2) == 92);
+	CHECK(m.ms_of(0, 8, { .reads = 2 }) == 266 && m.ms_of(0, 8, { .reads = 2, .ops = 3 }) == 200 + 3 * 66);
 	auto total = [&](double head_ms) {
 		SimulateOptions x = o;
 		x.config.model.head_ms = head_ms;

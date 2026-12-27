@@ -49,9 +49,10 @@ struct Numbers {
 	// ---- the ranges of the numbers chosen (each of the conditions and of the other numbers chosen)
 	Range timeout_s;		// least: the oldest word of a node that is there is within it: by a half again, and by as long
 					// as a node may hear nothing before it judges anew (Hearsay::silence): cut off for less, it
-					// has every word so much older. (A requester, whom nobody speaks for, is taken as gone a
-					// timeout after its own last word: it speaks once a poll period, well within this.) most: what
-					// replacing a node takes (no less than the least)
+					// has every word so much older. (A requester, whom nobody speaks for, bounds it by nothing: it
+					// speaks once a poll period, and is forgotten once a timeout goes by with no word of it after
+					// the last echo of it is a timeout old: two timeouts at the least.) most: what
+					// replacing a node takes (no less than the least a timeout can be set to, in whole ms)
 	Range poll_s;			// least: an answer's time; most: as long as a node may hear nothing before it judges anew
 					// leaves the oldest word of one that is there within the timeout
 	// ---- what follows of the numbers chosen

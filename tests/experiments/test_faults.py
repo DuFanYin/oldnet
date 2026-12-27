@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from emulator import network
 from experiments.run import cli, faults
-from experiments.run.measure import let_go_in
+from experiments.run.measure import let_go_in, logged_of
 from experiments.run.procs import Run
 from experiments.run.report import let_go
 
@@ -116,9 +116,13 @@ class LetGo(unittest.TestCase):
         self.assertIn("node 3: 1 requests not told done, 1 KV caches", line)
 
     def test_in(self):
-        self.assertEqual(let_go_in("numbers: failure_timeout_ms 4000, of 100 to 100 (...)\nnumbers:   so ...\n"
-                                   "numbers: poll_ms 1000, of 25 to 1988; ...\n"), 12.0)
-        self.assertIsNone(let_go_in("splits: none\n"))
+        """of a budget's text the line of its figures alone is read; a budget without one is no budget"""
+        budget = ("numbers: failure_timeout_ms 5000, of 100 to 100 (...)\nnumbers: poll_ms 2000, of 25 to 1988\n"
+                  "figures: F_ms 4000 F_least_ms 3211 T_ms 1000 T_least_ms 73 logs_token_bytes 1572864\nsplits: none\n")
+        self.assertEqual(let_go_in(budget), 12.0)
+        self.assertEqual(logged_of(budget), 1.5)
+        with self.assertRaises(ValueError):
+            let_go_in("splits: none\n")
 
 
 class Router(unittest.TestCase):

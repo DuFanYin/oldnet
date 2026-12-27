@@ -70,6 +70,7 @@ TEST(faults_only_while_feasible)
 		const auto r = after({ "--fault", f });
 		CHECK(count(*r, off) == 4 && r->sim->can_lose({}, SimulatedCluster::Loss::node), f);
 	}
+	CHECK(count(*after({ "--fault", "killrand:0.5@10" }), off) == 3);	// (that share of the nodes)
 	CHECK(count(*after({ "--fault", "kill:~2@10" }), off) == 2 && count(*after({ "--fault", "kill:~6@10" }), off) == 6);
 	// wiped, all of them are back: one storage of each shard is left as it was; started again, none has lost anything
 	const auto wiped = after({ "--fault", "wipe:~6/feasible@10-10.2" });

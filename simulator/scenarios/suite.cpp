@@ -38,6 +38,7 @@ namespace simulator {
 struct Timed {
 	std::vector<std::string> args;	// more of the scenario's arguments
 	double made_by = 0;		// as Scenario::made_by
+	double made_from = 0;		// ... and not before then (0: not predicted)
 };
 struct Scenario {
 	const char *name;
@@ -313,7 +314,9 @@ int suite(const SimulateOptions &base)
 		// Nodes of two kinds of device: a third of them compute half as fast and have a storage half as fast. The three
 		// nodes of shard 3 are lost, and shard 4 has nodes of the slow kind alone: each stage's steps are its own nodes'
 		{ "y1 a third of the nodes of a slower kind, a shard lost",
-		  { "--kind", "old:0,4,5,10,13,17,20:mem-gbs=0.25,storage-mbs=10", "--fault", "kill:3,12,21@10" }, 1, "one move onto shard 3, by as much slower as its stage's nodes are" },
+		  { "--kind", "old:0,4,5,10,13,17,20:mem-gbs=0.25,storage-mbs=10", "--fault", "kill:3,12,21@10" }, 1,
+		  "one move onto shard 3, by as much slower as its stage's nodes are: the last token no sooner than its steps take on them", nullptr, false, 0, -1,
+		  -1, -1, false, 0, [](double made, double within) { return Timed{ {}, made, made - within + within / Pace::most[(size_t)Part::walked] }; } },
 	};
 	// The real number of shards, 5% of datagrams lost, a hundred shards down to one node and shard 5 lost: a
 	// node goes to it; 8 steps
@@ -355,7 +358,7 @@ int suite(const SimulateOptions &base)
 		o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3, o.n_gen = 40;
 		if (!parse(o, s.args))
 			return 2;
-		double made_by = s.made_by;
+		double made_by = s.made_by, made_from = 0;
 		std::string timed;	// what follows from the run's pace, as said
 		if (s.timed) {
 			const double within = made_within(o), made = std::ceil(o.start + within);
@@ -363,7 +366,9 @@ int suite(const SimulateOptions &base)
 			if (!parse(o, t.args))
 				return 2;
 			made_by = t.made_by;
-			timed = std::format("the first request's last token is to be made by {:.0f} s, and so:", made);
+			made_from = t.made_from;
+			timed = std::format("the first request's last token is to be made by {:.0f} s{}{}", made,
+					    made_from > 0 ? std::format(" and not before {:.0f} s", made_from) : "", t.args.empty() ? "" : ", and so:");
 			for (const std::string &a : t.args)
 				timed += " " + a;
 		}
@@ -405,6 +410,8 @@ int suite(const SimulateOptions &base)
 				miss.push_back(std::format("went from a request to one before it {} times (predicted {})", r.evicted, s.evicted));
 			if (made_by > 0 && !(r.made > 0 && r.made < made_by))
 				miss.push_back(std::format("the last token made at {:.1f} s (predicted before {:.1f})", r.made, made_by));
+			if (made_from > 0 && !(r.made >= made_from))
+				miss.push_back(std::format("the last token made at {:.1f} s (predicted no sooner than {:.1f})", r.made, made_from));
 			if (s.first_made_by > 0 && !(r.made_first > 0 && r.made_first < s.first_made_by))
 				miss.push_back(std::format("the first request's last token made at {:.1f} s (predicted before {:.1f})", r.made_first, s.first_made_by));
 			if (s.replayed >= 0 && r.replayed < (uint64_t)s.replayed)

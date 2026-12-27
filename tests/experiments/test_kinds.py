@@ -59,6 +59,7 @@ class Kinds(unittest.TestCase):
         for said, why in {"old": "NAME:NODES", "old:1:slow": "NAME:NODES", "old:8:slow=2": "nodes 0 to 7",
                           "nominal:1:slow=2": "a name of its own", "a b:1:slow=2": "a name of its own",
                           "old:1:speed=2": "speed: not one of", "old:1:slow=0": "slow: more than 0",
+                          "old:1:storage-mbs=-1": "storage-mbs: 0 or more", "old:1:mem-mb=1,mem-mb=2": "said twice",
                           "old:1:mem-gbs=nan": "mem-gbs: more than 0"}.items():
             with self.assertRaises(SystemExit, msg=said) as e:
                 self.plan("--kind", said)

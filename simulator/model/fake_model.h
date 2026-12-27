@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "device/devices.h"
 #include "protocol/base/reduce.h"
 #include "protocol/base/settings.h"
 #include "simulator/base/rng.h"
@@ -53,7 +54,7 @@ struct FakeModel {
 	size_t own_bytes = 0;			// ... of it the node's own, which the sum takes as it is
 	int vocab = 248320;
 	size_t head_in_bytes = 8192;		// the head's input a token
-	double head_ms = 12;			// a shard's rows of the head
+	double head_ms = 12;			// a shard's rows of the head: its memory's read of them
 	double cb_ms = 0.05;			// an answer reaches the protocol up to this long later, at random (a real node's: 0.022 ms on
 						// average, from the thread that computes to the protocol's)
 	bool warm = true;			// the run starts with every home shard read
@@ -63,10 +64,12 @@ struct FakeModel {
 	int rows_embd = 1, rows_ple = 16;	// a token's rows of the tables, and their bytes
 	double row_embd_bytes = 2176, row_ple_bytes = 72;
 	int rows_history = 2;			// the tokens before a step's its PLE rows are of (the n-grams': ple_ngram - 1)
-	double ms_of(int g, int T = 1) const	// a step of T tokens on stage g
+	// a step of T tokens on stage g, on a device so much slower than the nominal one: the weights are read once, whatever the
+	// tokens, and all else is its ops'
+	double ms_of(int g, int T = 1, const device::Slower &slower = {}) const
 	{
 		auto of = [g](const std::vector<double> &by_stage, double each) { return g >= 0 && g < (int)by_stage.size() ? by_stage[(size_t)g] : each; };
-		return of(stage_ms, step_ms) + of(stage_ops_ms, 0) + of(stage_token_ms, token_ms) * (T - 1);
+		return slower.reads * of(stage_ms, step_ms) + slower.ops * of(stage_ops_ms, 0) + slower.ops * of(stage_token_ms, token_ms) * (T - 1);
 	}
 	// a step's rows of the tables, of T tokens (the simulation's stage 0 reads both): how many, and their bytes as stored
 	uint64_t rows_of(int T) const { return (uint64_t)T * (uint64_t)(rows_embd + rows_ple); }

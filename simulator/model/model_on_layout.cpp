@@ -39,15 +39,17 @@ int ModelOnLayout::n_allreduces(int shard, bool final) const
 
 // a step is a stretch of compute before each of its all-reduces (the handoff's too) and one more, together the stage's time
 // for its tokens (the test constants: allreduces + 1 stretches, whatever the layout)
-double ModelOnLayout::stretch_ns(int g, int T) const
+double ModelOnLayout::stretch_ns(int g, int T, const device::Slower &slower) const
 {
 	const int n = fake.stage_allreduces.empty() ? fake.allreduces : own_allreduces(g) + (hands_off(g) ? 1 : 0);
-	return fake.ms_of(g, T) * 1e6 / (n + 1);
+	return fake.ms_of(g, T, slower) * 1e6 / (n + 1);
 }
 
-double ModelOnLayout::tail_ns(int g, int T) const
+double ModelOnLayout::tail_ns(int g, int T, const device::Slower &slower) const
 {
-	return hands_off(g) && !fake.stage_tail_ms.empty() ? std::min(fake.stage_tail_ms[(size_t)g] * 1e6, 2 * stretch_ns(g, T)) : 0;
+	if (!hands_off(g) || fake.stage_tail_ms.empty())
+		return 0;
+	return std::min(fake.stage_tail_ms[(size_t)g] * 1e6 * (fake.ms_of(g, T, slower) / fake.ms_of(g, T)), 2 * stretch_ns(g, T, slower));
 }
 
 }	// namespace simulator

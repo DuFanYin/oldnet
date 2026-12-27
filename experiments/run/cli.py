@@ -20,8 +20,8 @@ from emulator.host import parse_list
 from emulator.network import BURST
 from experiments import BUILD, MODEL, MODEL_FILE, MODELS_RAM, ROOT, model_tag
 from experiments.llama.model_check import ref_dir, ref_dir_long
-from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, PROG, RUN_REF, faults, kinds
-from experiments.run.measure import budget_of, logged_of
+from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, MIB, PROG, RUN_REF, faults, kinds
+from experiments.run.measure import budget_of, figures_of, logged_of
 from experiments.run.placement import default_cpus
 from experiments.run.procs import Run, child_setup, pin_runner, place_of, run
 from experiments.run.report import load_seen, report, write_counts
@@ -76,8 +76,9 @@ def references(model, P, chunk_len, n_gen, prompts, threads, bin_dir, splits):
 
 def parser():
     ap = argparse.ArgumentParser(prog=PROG, description=package.__doc__.split("\n")[0])
-    ap.add_argument("--stages", "-G", type=int, default=1)
-    ap.add_argument("--P", type=int, default=1, help="shards a stage")
+    ap.add_argument("--stages", "-G", type=int, default=None, help="how many (to be said: with --P, of two shards at "
+                    "the least)")
+    ap.add_argument("--P", type=int, default=1, help="shards a stage (default 1)")
     ap.add_argument("--replication", type=int, default=1, help="nodes of each shard (N = replication * G * P)")
     ap.add_argument("--nodes", type=int, default=0, help="N, instead of --replication (at least G * P)")
     ap.add_argument("--store", type=int, default=1, help="shards a node stores at first")
@@ -157,6 +158,10 @@ def options(argv=None, checking=True):
     a = parser().parse_args(argv)
     if a.report:
         return a
+    if a.stages is None:
+        if checking:
+            sys.exit(f"{PROG}: --stages: the layout is to be said")
+        a.stages = 1            # what a past run that said none had
     if not a.prompt:
         a.prompt = ["p0"]
     try:
@@ -368,14 +373,45 @@ def fitting_memory(a, d):
     return round(max(peaks) + 0.01, 2)
 
 
+def refused_for(figures):
+    """what a plan is refused for, by its budget's figures (planning/budget.h, Budget::figures): each thing taken
+    against what there is of it, said"""
+    f = figures
+
+    def more(what, takes, has, unit=MIB, name="MiB"):
+        return [f"{what} {f[takes] / unit:.2f} {name}, more than its device's {f[has] / unit:.2f}"
+                ] if 0 < f[has] < f[takes] else []
+
+    def buffer(way, takes, has):
+        return [f"a UDP socket's {way} buffer asks {f[takes]:.0f} bytes, more than the device's net.core.{has}, "
+                f"{f[has]:.0f}"] if 0 < f[has] < f[takes] else []
+
+    def outside(what, x, least=None, most=None):
+        return ([f"{what} of {f[x]:.0f} ms is less than the {f[least]:.0f} ms the plan's conditions leave it"]
+                if least and f[x] < f[least] else []) + \
+               ([f"{what} of {f[x]:.0f} ms is more than the {f[most]:.0f} ms the plan's conditions leave it"]
+                if most and f[x] > f[most] else [])
+
+    return "; ".join(
+        ([f"{f['shards']:.0f} shard, and the protocol is of a model over {f['shards_least']:.0f} at the least"]
+         if f["shards"] < f["shards_least"] else []) +
+        more("its heaviest node takes", "peak_bytes", "memory_bytes") +
+        more("its fullest storage holds", "stored_bytes", "storage_bytes", 1e9, "GB") +
+        buffer("receive", "receive_bytes", "rmem_max") + buffer("send", "send_bytes", "wmem_max") +
+        outside("a failure timeout", "F_ms", least="F_least_ms") +     # (more than its most only costs)
+        outside("a poll period", "T_ms", "T_least_ms", "T_most_ms")
+    ) or "by less than its figures are printed to"
+
+
 def check_budget(a, d):
     """a node's memory and sockets by the plan (model-info --budget: planning/budget.h), to d/budget.txt: a layout
-    whose heaviest node does not fit a node's memory, or whose sockets ask more than the device's limits
-    (net.core.rmem_max, wmem_max), is refused here, before anything starts; with --node-mem fits, the memory found
-    first (fitting_memory()). The plan's lines from here on say what the budget takes (its lines "plan: ...": the
-    tables' stages, the model's shape a stage): every process runs by the plan as it reads it, and a node refuses one
-    that says other than its budget takes; the budget in d/budget.txt is that plan's. What of a layer the layout splits
-    (its line "splits: S", as model-check --splits takes it)"""
+    whose heaviest node does not fit a node's memory, whose sockets ask more than the device's limits
+    (net.core.rmem_max, wmem_max), or that the budget refuses for another reason, is refused here, before anything
+    starts, with why, by its figures (refused_for()); with --node-mem fits, the memory found first (fitting_memory()).
+    The plan's lines from here on say what the budget takes (its lines "plan: ...": the tables' stages, the model's
+    shape a stage): every process runs by the plan as it reads it, and a node refuses one that says other than its
+    budget takes; the budget in d/budget.txt is that plan's. What of a layer the layout splits (its line "splits: S",
+    as model-check --splits takes it)"""
     if a.node_fits:
         a.node_mem = fitting_memory(a, d)
         print(f"{PROG}: --node-mem fits: {a.node_mem:.2f} MiB", flush=True)
@@ -389,10 +425,9 @@ def check_budget(a, d):
                      f"other:\n{r.stdout}")
     (d / "budget.txt").write_text(r.stdout + r.stderr)
     give_back(d / "budget.txt")
-    if r.returncode == 1:
-        why = "; ".join(ln for ln in r.stdout.splitlines() if "DOES NOT FIT" in ln)
-        sys.exit(f"{PROG}: the plan does not fit the device by its budget ({why}); refused before anything started "
-                 f"({d / 'budget.txt'}):\n{r.stdout}")
+    if r.returncode == 1 and r.stdout:  # (a budget made; else it could not be)
+        sys.exit(f"{PROG}: the plan is refused by its budget ({refused_for(figures_of(r.stdout))}) before "
+                 f"anything started ({d / 'budget.txt'}):\n{r.stdout}")
     if r.returncode:
         sys.exit(f"{PROG}: model-info --budget failed:\n{(r.stdout + r.stderr)[-3000:]}")
     splits = [ln.split()[1] for ln in r.stdout.splitlines() if ln.startswith("splits: ")]

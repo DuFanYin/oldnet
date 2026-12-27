@@ -168,10 +168,10 @@ void FakeCompute::give_cpu()
 	const int g = env.layout.stage(shard);
 	// the last two, about the handoff: up to what the stage hands on, then the rest of them (stretch_done)
 	const bool last_two = !r.head && env.model.hands_off(g) && r.allreduces_done == env.model.own_allreduces(g);
-	const double tail = last_two ? env.model.tail_ns(g, r.job.T) : 0;
-	const double compute_ns = r.handed ? tail : (last_two ? 2 : 1) * env.model.stretch_ns(g, r.job.T) - tail;
-	const uint64_t dt = r.cut ? r.left
-			    : (uint64_t)((r.head || r.head_rows ? env.config.model.head_ms * 1e6 : compute_ns) * env.devices.times_slower(env.devices.kind(m.id)));
+	const device::Slower slower = env.devices.slower(env.devices.kind(m.id));
+	const double tail = last_two ? env.model.tail_ns(g, r.job.T, slower) : 0;
+	const double compute_ns = r.handed ? tail : (last_two ? 2 : 1) * env.model.stretch_ns(g, r.job.T, slower) - tail;
+	const uint64_t dt = r.cut ? r.left : (uint64_t)(r.head || r.head_rows ? env.config.model.head_ms * 1e6 * slower.reads : compute_ns);
 	r.cut = false;
 	m.core.low_from(env.queue.now);
 	piece_start = env.queue.now;

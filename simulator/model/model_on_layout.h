@@ -34,8 +34,10 @@ struct ModelOnLayout {
 	int own_allreduces(int g) const { return (int)shape.stages[(size_t)g].allreduces.size(); }
 	size_t handed_bytes() const { return tensor_parallel() ? fake.handed_bytes : fake.hidden_bytes; }
 	int n_allreduces(int shard, bool final) const;		// its own, the head's included
-	double stretch_ns(int g, int T) const;			// a stretch of compute of a step of T tokens on stage g
-	double tail_ns(int g, int T) const;			// ... of its last two, about the handoff, what comes after what it hands on
+	// a stretch of compute of a step of T tokens on stage g, on a device so much slower than the nominal one; and of its last
+	// two, about the handoff, what comes after what it hands on (the same part of the step on every device)
+	double stretch_ns(int g, int T, const device::Slower &slower = {}) const;
+	double tail_ns(int g, int T, const device::Slower &slower = {}) const;
 	// What a datagram is, as a device's work on it is charged: one that says something; or a piece alone, of a shard's
 	// weights or a stage's tables (bulk: put in its place, and little more), or of any other value (piece: of what a
 	// request's steps take, which its node goes on with once it is whole)

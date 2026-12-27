@@ -51,10 +51,17 @@ TEST(numbers_timeout)
 	c.loss = 0.02;
 	c.load_s = 200;
 	CHECK(near(numbers(c, chosen).timeout_s.least, n.timeout_s.least) && near(failure_timeout_ms(c, 4000, 1000, 250), 4000));
-	// a shard that loads in no time: the most is no less than the least
+	// a shard that loads in no time: the most is no less than the least in whole ms, which costs nothing where the least is
+	// above the timeout chosen; and a timeout past that is said against what a replacement takes, 0.149 s
 	c = study();
 	c.load_s = 0.1;
-	CHECK(near(numbers(c, chosen).timeout_s.most, numbers(c, chosen).timeout_s.least));
+	n = numbers(c, chosen);
+	CHECK(n.timeout_s.most >= n.timeout_s.least && near(n.timeout_s.most, std::ceil(n.timeout_s.least * 1e3) / 1e3));
+	Chosen least = chosen;
+	least.timeout_s = failure_timeout_ms(c, 0, 1000, 250) / 1e3;
+	CHECK(least.timeout_s > n.timeout_s.least && numbers(c, least).costs.empty() && numbers(c, least).fails.empty());
+	least.timeout_s += 0.001;
+	CHECK(numbers(c, least).costs.size() == 1 && numbers(c, least).costs[0].why.find("more than the 149 ms a node's replacement takes") != std::string::npos);
 	// 1600 nodes: the oldest word is 2.388 s old, and the least 3.680 s
 	c = study();
 	c.N = 1600;

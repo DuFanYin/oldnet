@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "device/kinds.h"
 #include "simulator/cluster/faults.h"
 
 using namespace protocol;
@@ -19,29 +20,28 @@ Layout layout_of(const SimulateOptions &o)
 
 // A message a node takes in that says something is charged the protocol's work as the model counts it (ProtocolWork): a
 // core's costs say as much, for what the run's plan and its conditions reckon with is what its nodes are charged. The
-// model's times are the nominal device's; a slow node's memory reads a third as fast (Devices::times_slower)
+// model's times are the nominal device's, and another's as much longer as its memory and its CPU are slower
+// (Devices::slower). Throws at a kind no run could go by (device/kinds.h), and at a slow node that is none, or of a kind
 device::Devices devices_of(const SimulateOptions &o)
 {
 	device::DeviceSpec every = o.device;
 	every.core.message_instructions = o.config.model.work.message;
 	device::Devices devices(every);
 	const int N = layout_of(o).N;
-	const auto add = [&](const std::string &name, const device::DeviceSpec &spec, const std::vector<int> &nodes) {
-		for (int n : nodes)
-			if (n < 0 || n >= N)
-				throw std::invalid_argument(std::format("a device {}: node {} of a layout of {}", name, n, N));
-		devices.add(name, spec, nodes);
-	};
-	for (const SimulateOptions::Kind &k : o.kinds) {
+	for (const device::KindSaid &k : device::kinds_said(o.kinds, N, false)) {
 		device::DeviceSpec spec = every;
-		for (const auto &[say, x] : k.other)
-			say(spec, x);
-		add(k.name, spec, k.nodes);
+		for (const auto &[option, x] : k.has)
+			option->set(spec, x);
+		devices.add(k.name, spec, k.nodes);
 	}
 	if (!o.slow.empty()) {
+		for (int n : o.slow)
+			if (n < 0 || n >= N || devices.kind(n))
+				throw std::invalid_argument(std::format("--slow {}: {}", n, n < 0 || n >= N ? std::format("nodes 0 to {}", N - 1) : "it is of a --kind already"));
 		device::DeviceSpec spec = every;
 		spec.gbs /= 3;
-		add("slow", spec, o.slow);
+		spec.ops = (1 + spec.ops) * 3 - 1;
+		devices.add("slow", spec, o.slow);
 	}
 	return devices;
 }
@@ -91,10 +91,12 @@ planning::Budget planned(const SimulateOptions &o, const Layout &layout, const S
 	return planning::layout_budget(*o.data, layout, network_of(o), set, graph_cap, devices);
 }
 
-// A run's settings: those wanted, and with a model's data its plan made and judged. A plan
-// whose heaviest node does not fit is refused, as a real node refuses it: nothing runs
+// A run's settings: those wanted. A layout no group is to run on is refused, and with a model's data its plan is made and
+// one that does not fit refused too, as a real node refuses them (planning/budget.h): nothing runs
 static Settings settings_of(const SimulateOptions &o, const Layout &layout)
 {
+	if (const std::string why = planning::layout_refusal(layout); !why.empty())
+		throw std::invalid_argument(why);
 	const Settings set = wanted(o);
 	if (!o.data)
 		return set;
@@ -103,16 +105,25 @@ static Settings settings_of(const SimulateOptions &o, const Layout &layout)
 	return set;
 }
 
-// A step of T tokens on stage g computed, all its stretches, s
-static double compute_s(const ModelOnLayout &w, int g, int T)
+// A step of T tokens on stage g computed on a device so much slower than the nominal one, all its stretches, s
+static double compute_s(const ModelOnLayout &w, int g, int T, const device::Slower &slower = {})
 {
-	return w.stretch_ns(g, T) * (w.own_allreduces(g) + (w.hands_off(g) ? 1 : 0) + 1) / 1e9;
+	return w.stretch_ns(g, T, slower) * (w.own_allreduces(g) + (w.hands_off(g) ? 1 : 0) + 1) / 1e9;
 }
 
-// ... and its waits, its compute so many times as long (planning/budget.h)
-static planning::StageStep stage_step(const ModelOnLayout &w, const device::NetworkSpec &net, int g, int T, double slow = 1)
+// ... and its waits, computed in so long (planning/budget.h)
+static planning::StageStep stage_step(const ModelOnLayout &w, const device::NetworkSpec &net, int g, int T, double compute_s)
 {
-	return planning::stage_step(w.shape, g, slow * compute_s(w, g, T), T, w.layout.P, net, w.set);
+	return planning::stage_step(w.shape, g, compute_s, T, w.layout.P, net, w.set);
+}
+
+// The most `of` comes to of the kinds of device a run's nodes are of, each so much slower than the nominal one
+template <class Of> static double slowest(const device::Devices &devices, int N, Of of)
+{
+	double most = 0;
+	for (const auto &[k, nodes] : devices.of_nodes(N))
+		most = std::max(most, (double)of(devices.slower(k)));
+	return most;
 }
 
 // What a step of T tokens on stage g puts in a node's log: what it takes of others and makes, but its rows of the tables,
@@ -136,8 +147,10 @@ planning::Conditions conditions_of(const SimulateOptions &o, const Layout &layou
 	const ModelOnLayout w(layout, set, o.config.model);
 	planning::Demands m;
 	m.shape = w.shape;
-	for (int g = 0; g < layout.G; g++)
-		m.compute_s.push_back(compute_s(w, g, 1));
+	for (int g = 0; g < layout.G; g++) {
+		m.reads_s.push_back(compute_s(w, g, 1, { .reads = 1, .ops = 0 }));
+		m.ops_s.push_back(compute_s(w, g, 1, { .reads = 0, .ops = 1 }));
+	}
 	return planning::conditions(m, layout, network_of(o), set, devices_of(o));
 }
 
@@ -160,9 +173,6 @@ Recovery recovery_of(const SimulateOptions &o, const Layout &layout, const Setti
 	const device::NetworkSpec net = network_of(o);
 	const device::Devices devices = devices_of(o);
 	const std::map<int, std::vector<int>> kinds = devices.of_nodes(layout.N);
-	double slowest = 0;	// how many times as long the slowest node computes as the nominal device
-	for (const auto &[k, nodes] : kinds)
-		slowest = std::max(slowest, devices.times_slower(k));
 	const double timeout = set.failure_timeout_ms / 1e3, poll = set.poll_ms / 1e3;
 	const int each = (layout.N + layout.S - 1) / layout.S;	// a shard's nodes
 	Recovery r;
@@ -176,7 +186,7 @@ Recovery recovery_of(const SimulateOptions &o, const Layout &layout, const Setti
 	auto step = [&](int T) {
 		double most = 0;
 		for (int g = 0; g < layout.G; g++) {
-			const planning::StageStep x = stage_step(w, net, g, T, slowest);
+			const planning::StageStep x = stage_step(w, net, g, T, slowest(devices, layout.N, [&](const device::Slower &s) { return compute_s(w, g, T, s); }));
 			const double pieces = std::max(1.0, x.up_bytes / device::piece_bytes);
 			const double again = gone > 0 ? gone / (1 - gone) + std::log(pieces) / -std::log(gone) : 0;
 			const int waits = w.own_allreduces(g) + 2 + (g == layout.G - 1 ? 1 : 0);	// ... the step's input, its rows, the head
@@ -186,7 +196,7 @@ Recovery recovery_of(const SimulateOptions &o, const Layout &layout, const Setti
 				stored_s = std::max(stored_s, 2 * devices.kinds[(size_t)k].spec.storage.ns(waits, (size_t)x.up_bytes) / 1e9);
 			s += stored_s;
 			if (g == layout.G - 1)
-				s += o.config.model.head_ms / 1e3 * slowest + c.trip_s + c.tick_s;
+				s += o.config.model.head_ms / 1e3 * slowest(devices, layout.N, [](const device::Slower &s) { return s.reads; }) + c.trip_s + c.tick_s;
 			most = std::max(most, s);
 		}
 		return most;
@@ -245,13 +255,18 @@ Rates rates_of(const SimulateOptions &o, const Layout &layout, const Settings &s
 	r.stages = layout.G;
 	r.round_s = set.asks_kept ? 0 : (2.0 * layout.N / layout.G - 1) * set.ask_again_ms / 1e3;
 	auto step = [&](int T) {
-		Rates::Step one{ {}, o.config.model.head_ms / 1e3, c.trip_s + c.tick_s };
+		Rates::Step one{ {}, {}, c.trip_s + c.tick_s };
+		for (int k = 0; k < (int)devices.kinds.size(); k++)
+			one.head_s.push_back(o.config.model.head_ms / 1e3 * devices.slower(k).reads);
 		for (int g = 0; g < layout.G; g++) {
-			const planning::StageStep x = stage_step(w, net, g, T);
+			std::vector<double> compute;
+			for (int k = 0; k < (int)devices.kinds.size(); k++)
+				compute.push_back(compute_s(w, g, T, devices.slower(k)));
+			const planning::StageStep x = stage_step(w, net, g, T, compute[0]);
 			const int waits = w.own_allreduces(g) + 2 + (g == layout.G - 1 ? 1 : 0);	// ... its input, its rows, the head
 			const double again = waits * asked_again_s(o, set, layout.P * std::max(1.0, x.up_bytes / piece_bytes / waits), set.parity);
-			const double s = x.s + again, compute = stage_step(w, net, g, T, 2).s - x.s;	// (a slow node's compute alone is longer)
-			one.stages.push_back({ compute, s - compute, writes > 0 ? logged_bytes(w, g, T) / writes : 0, x.up_bytes / r.up });
+			const double wait = x.s + again - compute[0];
+			one.stages.push_back({ std::move(compute), wait, writes > 0 ? logged_bytes(w, g, T) / writes : 0, x.up_bytes / r.up });
 		}
 		return one;
 	};
@@ -263,12 +278,17 @@ Rates rates_of(const SimulateOptions &o, const Layout &layout, const Settings &s
 double made_within(const SimulateOptions &o)
 {
 	const Settings set = wanted(o);
-	const Rates r = rates_of(o, layout_of(o), set);
+	const Layout layout = layout_of(o);
+	const Rates r = rates_of(o, layout, set);
+	const device::Devices devices = devices_of(o);
+	std::vector<std::set<int>> kinds((size_t)layout.S);	// by shard, those of its nodes as the run starts
+	for (int n = 0; n < layout.N; n++)
+		kinds[(size_t)layout.home(n)].insert(devices.kind(n));
+	const std::vector<int> paced = r.token.paced_by(kinds);
 	const RequestSteps steps(o.prompt, set.chunk_len, o.n_gen);
-	const std::vector<double> nominal((size_t)o.G, 1.0);
 	double s = 0;
 	for (int32_t i = 0; i < steps.L(); i++)
-		s += (steps.T(i) > 1 ? r.chunk : r.token).through_s(nominal);
+		s += (steps.T(i) > 1 ? r.chunk : r.token).through_s(paced);
 	return Pace::most[(size_t)Part::walked] * s;
 }
 
@@ -294,7 +314,7 @@ std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed,
 }
 
 // The longest a run may take: generous, from the run's facts. Each request's steps six times over, a step through every
-// stage (its compute, a trip for each all-reduce it waits at and one for its hand-on: the link's delay, its jitter
+// stage (its compute on the slowest kind of the nodes' devices, a trip for each all-reduce it waits at and one for its hand-on: the link's delay, its jitter
 // twice, an ask again and two ticks) and the head's; the gap before it. Each fault: two failure timeouts, a shard
 // loaded (read, and pulled at a fifth of the slower link) and the request's steps again, of its log. From the last
 // fault's time (later as one aimed at a moment comes to be due)
@@ -302,9 +322,9 @@ uint64_t longest(const SimulateOptions &o, const SimulatedCluster &sim)
 {
 	const SimulationEnvironment &w = sim.env;
 	const double trip = (o.net.delay_ms + 2 * o.net.jitter_ms + w.set.ask_again_ms + 2 * w.set.tick_ms) / 1e3;
-	double step = o.config.model.head_ms / 1e3 + trip;
+	double step = o.config.model.head_ms / 1e3 * slowest(w.devices, w.layout.N, [](const device::Slower &s) { return s.reads; }) + trip;
 	for (int g = 0; g < w.layout.G; g++)
-		step += o.config.model.ms_of(g) / 1e3 + (w.model.n_allreduces(g * w.layout.P, false) + 1) * trip;
+		step += slowest(w.devices, w.layout.N, [&](const device::Slower &s) { return o.config.model.ms_of(g, 1, s); }) / 1e3 + (w.model.n_allreduces(g * w.layout.P, false) + 1) * trip;
 	const double link = std::max(1.0, std::min(o.net.up_mbit, o.net.down_mbit));
 	const double load = conditions_of(o, w.layout, w.set).load_s + o.config.model.shard_mb * 8 / link * 5;
 	double s = o.start + load;

@@ -127,7 +127,6 @@ inline Endpoint::At at_of(const RunPlan &p, int id)
 // a process's buffers (a requester's, a test's)
 inline planning::UdpBuffers test_bufs(const RunPlan &p)
 {
-	return planning::udp_room(p.net, p.set, p.layout.N, p.dev.sock);
 	return planning::udp_room(p.net, p.set, p.layout, p.devices.nominal().sock);
 }
 

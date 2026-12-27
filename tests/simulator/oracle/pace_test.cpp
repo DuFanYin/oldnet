@@ -42,11 +42,15 @@ struct Paced {
 		for (Rates::Storage &s : r.storages)
 			s.rate *= faster;
 		for (Rates::Step *s : { &r.token, &r.chunk }) {
-			s->head_s /= steps;
 			s->ask_s /= steps;
-			for (Rates::Step::Stage &g : s->stages)
-				for (double *of : { &g.compute_s, &g.wait_s, &g.log_s, &g.up_s })
+			for (double &of : s->head_s)
+				of /= steps;
+			for (Rates::Step::Stage &g : s->stages) {
+				for (double &of : g.compute_s)
+					of /= steps;
+				for (double *of : { &g.wait_s, &g.log_s, &g.up_s })
 					*of /= steps;
+			}
 		}
 		return r;
 	}
@@ -111,8 +115,8 @@ TEST(pace_of_a_step_a_node_gives_alone)
 	o.faults = { "kill:1,5,9,13,17,21@10" };
 	const Paced p(o);
 	const Rates r = rates_of(o, p.sim->env.layout, p.sim->env.set);
-	const std::vector<double> nominal = { 1, 1 };
-	const double due = r.token.through_s(nominal) + 4 * r.token.stages[0].up_s + protocol::steps_unwritten_most * r.token.slowest(nominal).log_s;
+	const std::vector<int> nominal = { 0, 0 };
+	const double due = r.token.through_s(nominal) + 4 * r.token.stages[0].up_s + protocol::steps_unwritten_most * r.token.stages[r.token.slowest(nominal)].log_s;
 	const std::vector<Pace::Took> stepped = p.of(Part::stepped);
 	CHECK(r.token.stages[0].up_s > 0.03 && stepped.size() == 1 && std::abs(stepped[0].due_s - due) < 1e-9, std::format("{:.4f}: {}", due, p.str()));
 	CHECK(p.oracle.pace.slow().empty(), p.str());
@@ -135,8 +139,8 @@ TEST(pace_of_the_steps_with_no_shard_lost)
 TEST(pace_of_the_steps_with_slow_nodes)
 {
 	const Paced quiet(with({}));
-	const std::vector<double> nominal = { 1, 1, 1 };
-	for (const auto &[slow, by_stage] : { std::pair(std::vector<int>{ 4 }, nominal), std::pair(std::vector<int>{ 4, 13 }, std::vector<double>{ 1, 3, 1 }) }) {
+	const std::vector<int> nominal = { 0, 0, 0 };	// (the slow kind: 1)
+	for (const auto &[slow, by_stage] : { std::pair(std::vector<int>{ 4 }, nominal), std::pair(std::vector<int>{ 4, 13 }, std::vector<int>{ 0, 1, 0 }) }) {
 		SimulateOptions o = with({});
 		o.slow = slow;
 		const Paced p(o);
@@ -146,6 +150,53 @@ TEST(pace_of_the_steps_with_slow_nodes)
 		const double longer = walked[0].due_s - was[0].due_s, a_step = r.token.through_s(by_stage) - r.token.through_s(nominal);
 		CHECK(std::abs(longer - 38 * a_step) < 1e-6 && walked[0].times() > 0.9 && walked[0].times() < 1.1, std::format("{:.4f} s a step: {}{}", a_step, quiet.str(), p.str()));
 	}
+}
+
+// Each node by its own device: shard 4's nodes gone, the one that comes in their stead (17) has a storage half as fast as the
+// others', and is to load its shard in twice the time, whichever kind the other nodes are of
+TEST(pace_of_a_load_from_a_storage_of_another_kind)
+{
+	const SimulateOptions o = with({ "kill:4,13@10" });
+	const Paced alike(o);
+	const std::vector<Pace::Took> was = alike.of(Part::loaded);
+	CHECK(was.size() == 1, alike.str());
+	for (const bool its_own : { true, false }) {
+		SimulateOptions x = o;
+		std::string nodes;	// that node; or every other
+		for (int n = 0; n < 22; n++)
+			if ((n == was[0].node) == its_own)
+				nodes += std::format("{}{}", nodes.empty() ? "" : ",", n);
+		x.kinds = { "old:" + nodes + ":storage-mbs=10,storage-ms=1" };
+		const Paced p(x);
+		const std::vector<Pace::Took> loaded = p.of(Part::loaded);
+		CHECK(loaded.size() == 1 && loaded[0].node == was[0].node && std::abs(loaded[0].due_s / was[0].due_s - (its_own ? 2 : 1)) < 0.01 && loaded[0].times() < 1.1, p.str());
+	}
+}
+
+// A memory half as fast has a step wait twice as long for its weights' read, and no more: what its ops take beyond that,
+// and each token more, are as they were; the plan's conditions and the oracle's rates go by the same
+TEST(pace_of_a_slower_memory_alone)
+{
+	SimulateOptions o = with({});
+	o.config.model.stage_ms = { 200, 200, 200 };
+	o.config.model.stage_ops_ms = { 60, 60, 60 };
+	const auto on = [&](const char *kind) {
+		SimulateOptions x = o;
+		if (*kind)
+			x.kinds = { kind };
+		return x;
+	};
+	const SimulateOptions slow = on("old:0-21:mem-gbs=0.25");
+	const Paced nominal(on("")), p(slow);
+	const Rates r = rates_of(slow, p.sim->env.layout, p.sim->env.set);
+	const auto near = [](double a, double b) { return std::abs(a - b) < 1e-6; };
+	CHECK(near(r.token.stages[0].compute_s[0], 0.26) && near(r.token.stages[0].compute_s[1], 0.46) && near(r.token.head_s[1], 2 * r.token.head_s[0]));
+	CHECK(near(r.chunk.stages[0].compute_s[1] - r.chunk.stages[0].compute_s[0], 0.2));
+	const auto step_s = [&](const SimulateOptions &x) { return conditions_of(x, p.sim->env.layout, p.sim->env.set).step_s; };
+	CHECK(near(step_s(slow) - step_s(on("")), 0.2));
+	const std::vector<Pace::Took> was = nominal.of(Part::walked), walked = p.of(Part::walked);
+	CHECK(was.size() == 1 && walked.size() == 1, p.str());
+	CHECK(near(walked[0].due_s - was[0].due_s, 38 * (3 * 0.2 + 0.012)) && std::abs(walked[0].times() - was[0].times()) < 0.05, nominal.str() + p.str());
 }
 
 // A node whose storage was emptied takes the weights of its shards in beside the request, which goes on with the shard's
@@ -202,7 +253,7 @@ TEST(pace_of_the_steps_as_a_slow_storage_is_filled)
 		const Rates r = rates_of(o, p.sim->env.layout, p.sim->env.set);
 		const std::vector<Pace::Took> walked = p.of(Part::walked);
 		const double due = r.piece_s / a_piece + r.token.log_most_s();	// a step's, once the storage takes the copies in
-		const double step_s = r.token.through_s({ 1, 1, 1 });
+		const double step_s = r.token.through_s({ 0, 0, 0 });
 		CHECK(due > step_s && !walked.empty(), std::format("{:.2f} {:.2f}: {}", due, step_s, p.str()));
 		CHECK(!walked.empty() && walked.back().due_s > 25 * due && walked.back().times() > 0.6 && walked.back().times() < 1.15, p.str());
 	}
