@@ -2,6 +2,7 @@
 // change in the reckoning is seen. The rest tests what each bound grows with.
 #include <cstdint>
 
+#include "protocol/exchange/fetcher.h"
 #include "protocol/exchange/local_values.h"
 #include "protocol/membership/placement.h"
 #include "protocol/node/memory.h"
@@ -114,6 +115,19 @@ TEST(memory_counts_the_ranges_being_pulled)
 		11 * (range + value_overhead_bytes) + 6144 / 8);
 }
 
+// A downlink with room for five more providers fetches ten more ranges of weights, and five more steps to backfill the
+// log. Each step is its input and four sums: the handoff's, two of its stage, the head's.
+TEST(memory_counts_the_names_of_the_steps_being_backfilled)
+{
+	ModelShape model(2);
+	for (ModelShape::StageShape &stage : model.stages)
+		stage.allreduces.resize(2);
+	const auto names = [&](double down_mbit) {
+		return Fetcher::max_asked_names(layout, make_group_config({ .down_mbit = down_mbit }, model), 8);
+	};
+	CHECK(names(200) - names(100) == 5 * 5 + 5 * 2);
+}
+
 // Its tables grow with the number of nodes, with its uplink (the pieces it sent within a failure timeout) and with the
 // length of a request.
 TEST(memory_of_the_tables_grows_with_nodes_uplink_and_request_length)
@@ -124,7 +138,10 @@ TEST(memory_of_the_tables_grows_with_nodes_uplink_and_request_length)
 	// A position of a request takes a token as received, a token as read, and its place in the header. Each
 	// requester it keeps takes an entry.
 	const uint64_t n_ctx = Settings{}.n_ctx, bytes_per_position = 2 * 4 + RequestHeaders::bytes_per_token;
-	CHECK(budget({ .n_ctx = 2 * (int)n_ctx }).bookkeeping - tables == n_ctx * bytes_per_position);
+	const uint64_t arriving_bytes_per_position =
+		4;  // in the pieces of a request that is arriving, one from each requester
+	CHECK(budget({ .n_ctx = 2 * (int)n_ctx }).bookkeeping - tables ==
+		n_ctx * (bytes_per_position + Settings{}.max_requesters * arriving_bytes_per_position));
 	CHECK(RequestHeaders::max_memory_bytes((int)n_ctx, 3) ==
 		n_ctx * bytes_per_position + 3 * RequestHeaders::bytes_per_requester);
 	// what Placement keeps for each node

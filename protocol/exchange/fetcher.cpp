@@ -6,6 +6,8 @@
 #include <set>
 #include <utility>
 
+#include "protocol/base/formats.h"
+
 namespace protocol {
 
 Fetcher::Fetcher(const Env &env, const Verifier &verify, const PeerRecords &peer_records, const Placement &placement,
@@ -67,6 +69,19 @@ size_t Fetcher::asked_name_count() const
 		if (const FetchTable *fetch_table = find_table(store))
 			names += fetch_table->size();
 	return names;
+}
+
+uint64_t Fetcher::memory_bytes() const
+{
+	const uint64_t run_bytes = run_fetch_ ? run_fetch_->table.memory_bytes() : 0;
+	return weights_table_.memory_bytes() + headers_table_.memory_bytes() + run_bytes;
+}
+
+uint64_t Fetcher::max_memory_bytes(const Layout &layout, const GroupConfig &group_config, int tokens)
+{
+	const uint64_t request_bytes = max_request_bytes(group_config.n_ctx) + piece_bytes;  // (and a parity)
+	const uint64_t names = max_asked_names(layout, group_config, tokens);
+	return FetchTable::max_memory_bytes(names) + (uint64_t)group_config.max_requesters * request_bytes;
 }
 
 bool Fetcher::is_fetched_with_slot(const ValueName &name) const

@@ -115,10 +115,7 @@ public:
 	const ProviderSlots &slots() const { return slots_; }
 	FetchTable::DuplicateCounts duplicate_counts() const;  // over all local stores and all runs so far
 	// The bytes of the values arriving in pieces.
-	uint64_t memory_bytes() const
-	{
-		return weights_table_.memory_bytes() + (run_fetch_ ? run_fetch_->table.memory_bytes() : 0);
-	}
+	uint64_t memory_bytes() const;
 	// How many values are being fetched now over all local stores, and the most there can be (missing_values.h).
 	size_t asked_name_count() const;
 	static uint64_t max_asked_names(const Layout &layout, const GroupConfig &group_config, int tokens)
@@ -126,10 +123,9 @@ public:
 		return max_weights_names(group_config) + max_request_names(group_config) +
 			max_run_names(layout, group_config, tokens);
 	}
-	static uint64_t max_memory_bytes(const Layout &layout, const GroupConfig &group_config, int tokens)
-	{
-		return FetchTable::max_memory_bytes(max_asked_names(layout, group_config, tokens));
-	}
+	// Memory budget: the fetches of that many values, and the pieces of the requests arriving, one from each
+	// requester. The pieces of run values and of weights are in the budgets of the run and of the weights.
+	static uint64_t max_memory_bytes(const Layout &layout, const GroupConfig &group_config, int tokens);
 	// For logs: what this local store is fetching, and from whom (empty: nothing).
 	std::string describe_waiting(LocalStore store, uint64_t now) const;
 

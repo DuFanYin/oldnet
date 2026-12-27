@@ -96,7 +96,7 @@ inline uint64_t max_request_names(const GroupConfig &group_config)
 // - each step fetched ahead: the handoff before, the step's input and its table rows;
 // - the inputs of on-demand values: the last stage's output, for one node of each shard and each step ahead, and the
 //   tokens of a step's table rows for each of those. Of neither more than a request has tokens;
-// - the request itself, and the log backfill: Link::max_providers values.
+// - the request itself, and the log backfill: Link::max_providers steps, of each the input and the sums.
 uint64_t max_run_names(const Layout &layout, const GroupConfig &group_config, int tokens);
 
 // ---- what the lane's run needs

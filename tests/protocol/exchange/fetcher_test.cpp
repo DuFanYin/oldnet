@@ -266,6 +266,30 @@ TEST(fetcher_sends_an_ask_at_a_new_priority_at_once)
 	CHECK(nodes_asked_for(asker.make_asks(), name).empty());  // nothing new to say
 }
 
+// A request arriving in pieces takes memory from its first piece on, although the node computes nothing yet. The budget
+// has room for one request from every requester at once.
+TEST(fetcher_counts_the_memory_of_an_arriving_request)
+{
+	OneFetcher asker;
+	const int32_t requester = asker.request.requester;
+	asker.receive_record(requester, before_first_step);
+	const RequestReport reports[] = { { asker.request, 0 } };
+	asker.headers.merge_reports(requester, reports, asker.now, [](int32_t) { return true; });
+	asker.fetcher.record_report(requester, reports[0]);
+	CHECK(nodes_asked_for(asker.make_asks(), request_name(asker.request)) == std::vector<int32_t>{ requester } &&
+		asker.fetcher.memory_bytes() == 0);
+	const uint32_t request_bytes = (uint32_t)max_request_bytes(asker.env.config.n_ctx);
+	asker.receive_piece(requester, request_name(asker.request), std::max(request_bytes, 3 * (uint32_t)piece_bytes));
+	CHECK(asker.fetcher.memory_bytes() == std::max<uint64_t>(request_bytes, 3 * piece_bytes));
+	GroupConfig one_requester = asker.env.config, two_requesters = asker.env.config;
+	one_requester.max_requesters = 1;
+	two_requesters.max_requesters = 2;
+	const auto budget = [&](const GroupConfig &config) {
+		return Fetcher::max_memory_bytes(asker.layout, config, 1);
+	};
+	CHECK(budget(two_requesters) - budget(one_requester) >= request_bytes + piece_bytes);
+}
+
 // At the next asks the hook is told which values are no longer fetched, and of no others, so that it can drop what it
 // keeps about them.
 TEST(fetcher_tells_the_hook_which_fetches_ended)

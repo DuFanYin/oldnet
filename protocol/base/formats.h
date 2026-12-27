@@ -78,6 +78,9 @@ inline std::vector<char> encode_request(const Request &request)
 	return bytes;
 }
 
+// Upper bound on an encoded request: its prompt has at most n_ctx tokens (request_fits).
+constexpr uint64_t max_request_bytes(int n_ctx) { return request_header_bytes + field_bytes * (uint64_t)n_ctx; }
+
 // nullopt: the prompt length does not match the bytes.
 inline std::optional<Request> decode_request(const std::vector<char> &bytes)
 {

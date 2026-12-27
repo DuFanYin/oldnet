@@ -82,9 +82,11 @@ uint64_t max_run_names(const Layout &layout, const GroupConfig &group_config, in
 	const uint64_t askers = P * steps_ahead;
 	const uint64_t on_demand_names = std::min(max_tokens, askers) +
 		std::min(max_tokens, (uint64_t)layout.table_stages.size() * askers * chunk_tokens);
+	constexpr uint64_t input = 1, handoff_sum = 1, head_sum = 1;
+	const uint64_t logged_per_step = input + handoff_sum + max_own_allreduces + head_sum;
 	constexpr uint64_t request_itself = 1;
 	return step_names + ahead_names + on_demand_names + request_itself +
-		(uint64_t)group_config.link.max_providers();
+		(uint64_t)group_config.link.max_providers() * logged_per_step;
 }
 
 std::vector<RunInput> list_inputs_with_backfill(
