@@ -1,8 +1,9 @@
-// Byte formats of the values whose content the protocol reads: a stage's output, a token, a request. Every field is a
+// Byte formats of the values whose content the protocol reads: a stage output, a token, a request. Every field is a
 // little-endian int32. All other values are opaque bytes to the protocol.
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -11,77 +12,89 @@
 
 namespace protocol {
 
-// Stage output H(g, i): the step's token count, its tokens, then the hidden state (the last stage's: the head's input).
-struct Handed {
+constexpr size_t field_bytes = 4;
+
+// The number of the step's tokens, the tokens, then the hidden state.
+struct StageOutput {
 	std::vector<int32_t> tokens;
-	std::span<const char> hidden;	// view into the decoded bytes; valid only while they are
+	std::span<const char> hidden_state;  // a view into the decoded bytes: valid only while they are
 };
 
-inline std::vector<char> encode_handed(const std::vector<int32_t> &tokens, std::span<const char> hidden)
+inline std::vector<char> encode_stage_output(const std::vector<int32_t> &tokens, std::span<const char> hidden_state)
 {
-	std::vector<char> b;
-	b.reserve(4 + 4 * tokens.size() + hidden.size());
-	put_int(b, (int32_t)tokens.size());
-	for (int32_t t : tokens)
-		put_int(b, t);
-	b.insert(b.end(), hidden.begin(), hidden.end());
-	return b;
+	std::vector<char> bytes;
+	bytes.reserve(field_bytes * (1 + tokens.size()) + hidden_state.size());
+	append_int(bytes, (int32_t)tokens.size());
+	for (int32_t token : tokens)
+		append_int(bytes, token);
+	bytes.insert(bytes.end(), hidden_state.begin(), hidden_state.end());
+	return bytes;
 }
 
-// False if the token count is negative or exceeds the bytes.
-inline bool decode_handed(const std::vector<char> &b, Handed &h)
+// nullopt: the token count is negative or exceeds the bytes.
+inline std::optional<StageOutput> decode_stage_output(const std::vector<char> &bytes)
 {
-	if (b.size() < 4 || int_at(b, 0) < 0 || (size_t)int_at(b, 0) > (b.size() - 4) / 4)
-		return false;
-	const size_t T = (size_t)int_at(b, 0);
-	h.tokens.resize(T);
-	for (size_t k = 0; k < T; k++)
-		h.tokens[k] = int_at(b, 4 + 4 * k);
-	h.hidden = std::span<const char>(b).subspan(4 + 4 * T);
-	return true;
+	if (bytes.size() < field_bytes)
+		return std::nullopt;
+	const int32_t count = read_int(bytes, 0);
+	if (count < 0 || (size_t)count > bytes.size() / field_bytes - 1)
+		return std::nullopt;
+	const size_t hidden_offset = field_bytes * (1 + (size_t)count);
+	StageOutput output;
+	for (size_t offset = field_bytes; offset < hidden_offset; offset += field_bytes)
+		output.tokens.push_back(read_int(bytes, offset));
+	output.hidden_state = std::span<const char>(bytes).subspan(hidden_offset);
+	return output;
 }
 
-// Token Y(i): one int32 (no_token for a prompt chunk that yields none).
+// A token: one int32.
 inline std::vector<char> encode_token(int32_t token)
 {
-	std::vector<char> b;
-	put_int(b, token);
-	return b;
+	std::vector<char> bytes;
+	append_int(bytes, token);
+	return bytes;
 }
 
-inline bool decode_token(const std::vector<char> &b, int32_t &token)
+inline std::optional<int32_t> decode_token(const std::vector<char> &bytes)
 {
-	if (b.size() != 4)
-		return false;
-	token = int_at(b, 0);
-	return true;
+	if (bytes.size() != field_bytes)
+		return std::nullopt;
+	return read_int(bytes, 0);
 }
 
-// Request: requester, number, n_gen, chunk_len, prompt length, then the prompt's tokens.
-inline std::vector<char> encode_request(const Request &r)
+// A request: requester, number, n_gen, chunk_len, prompt length, then the prompt's tokens.
+constexpr size_t request_header_bytes = 5 * field_bytes;
+
+inline std::vector<char> encode_request(const Request &request)
 {
-	std::vector<char> b;
-	for (int32_t v : { r.id.requester, (int32_t)r.id.number, r.n_gen, r.chunk_len, (int32_t)r.prompt.size() })
-		put_int(b, v);
-	for (int32_t t : r.prompt)
-		put_int(b, t);
-	return b;
+	std::vector<char> bytes;
+	append_int(bytes, request.id.requester);
+	append_int(bytes, (int32_t)request.id.number);
+	append_int(bytes, request.n_gen);
+	append_int(bytes, request.chunk_len);
+	append_int(bytes, (int32_t)request.prompt.size());
+	for (int32_t token : request.prompt)
+		append_int(bytes, token);
+	return bytes;
 }
 
-inline bool decode_request(const std::vector<char> &b, Request &r)
+// nullopt: the prompt length does not match the bytes.
+inline std::optional<Request> decode_request(const std::vector<char> &bytes)
 {
-	if (b.size() < 20)
-		return false;
-	r.id = RequestId{ int_at(b, 0), (uint32_t)int_at(b, 4) };
-	r.n_gen = int_at(b, 8);
-	r.chunk_len = int_at(b, 12);
-	const int32_t m = int_at(b, 16);
-	if (m < 0 || b.size() != 20 + 4 * (size_t)m)
-		return false;
-	r.prompt.resize((size_t)m);
-	for (int32_t k = 0; k < m; k++)
-		r.prompt[(size_t)k] = int_at(b, 20 + 4 * (size_t)k);
-	return true;
+	if (bytes.size() < request_header_bytes)
+		return std::nullopt;
+	Request request{
+		.id = { .requester = read_int(bytes, 0), .number = (uint32_t)read_int(bytes, 4) },
+		.n_gen = read_int(bytes, 8),
+		.chunk_len = read_int(bytes, 12),
+		.prompt = {},
+	};
+	const int32_t prompt_length = read_int(bytes, 16);
+	if (prompt_length < 0 || bytes.size() != request_header_bytes + field_bytes * (size_t)prompt_length)
+		return std::nullopt;
+	for (size_t offset = request_header_bytes; offset < bytes.size(); offset += field_bytes)
+		request.prompt.push_back(read_int(bytes, offset));
+	return request;
 }
 
-}	// namespace protocol
+}  // namespace protocol

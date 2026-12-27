@@ -1,92 +1,162 @@
 #include "protocol/base/layout.h"
 
 #include <algorithm>
-#include <cstdlib>
 #include <format>
 #include <stdexcept>
 
 namespace protocol {
 
-std::vector<int> Layout::neighbour_shards(int q) const
+// ---- a storage's report
+
+bool StorageDiff::has_extra(int32_t shard) const
 {
-	std::vector<int> out;
-	if (q < 0 || q >= S)
-		return out;
-	const int g = stage(q), k = rank(q);
-	for (int kk = 0; kk < P; kk++) {
-		out.push_back(shard(g, kk));
-		if (g < G - 1)	// stage output and handoff go to every shard of the next stage
-			out.push_back(shard(g + 1, kk));
-		if (g > 0)	// and come from every shard of the stage before
-			out.push_back(shard(g - 1, kk));
-	}
-	out.push_back(shard(g + 1, k));	// same rank, wrapping: the last stage and stage 0 exchange tokens
-	out.push_back(shard(g - 1, k));
-	if (!last_stage(q))	// its head gatherer; below, the shards it gathers for
-		out.push_back(head_from(g));
-	for (int s : head_served(q))
-		out.push_back(s);
-	std::sort(out.begin(), out.end());
-	out.erase(std::unique(out.begin(), out.end()), out.end());
-	return out;
+	const size_t byte = (size_t)shard / 8;
+	return shard >= 0 && byte < extra_weights.size() && (extra_weights[byte] >> (shard % 8) & 1);
 }
 
-bool Layout::neighbours(int a, int b) const
+void StorageDiff::add_extra(int32_t shard)
 {
-	if (a < 0 || a >= S || b < 0 || b >= S)
+	const size_t byte = (size_t)shard / 8;
+	extra_weights.resize(std::max(extra_weights.size(), byte + 1));
+	extra_weights[byte] |= (uint8_t)(1u << (shard % 8));
+}
+
+std::vector<int32_t> StorageDiff::extra_shards() const
+{
+	std::vector<int32_t> shards;
+	for (int32_t shard = 0; shard < (int32_t)(8 * extra_weights.size()); shard++)
+		if (has_extra(shard))
+			shards.push_back(shard);
+	return shards;
+}
+
+// ---- what the layout assigns a node to store
+
+const std::set<int> &Layout::assigned_shards(int node) const
+{
+	static const std::set<int> none;
+	return node >= 0 && node < (int)assigned_shards_by_node.size() ? assigned_shards_by_node[(size_t)node] : none;
+}
+
+bool Layout::assigns_tables(int node, int tables_stage) const
+{
+	if (!reads_tables(tables_stage))
 		return false;
-	const int d = ((stage(b) - stage(a)) % G + G) % G;
-	return d == 0 || std::abs(stage(b) - stage(a)) == 1 || ((d == 1 || d == G - 1) && rank(a) == rank(b)) || head_serves(a, b) ||
-	       head_serves(b, a);
+	const std::set<int> &assigned = assigned_shards(node);
+	return std::any_of(assigned.begin(), assigned.end(), [&](int shard) { return stage(shard) == tables_stage; });
 }
 
-std::vector<int> Layout::head_served(int q) const
+std::set<int> Layout::assigned_tables(int node) const
 {
-	std::vector<int> out;
-	if (q < 0 || q >= S || !last_stage(q))
-		return out;
-	for (int g = rank(q); g < G - 1; g += P)
-		for (int kk = 0; kk < P; kk++)
-			out.push_back(shard(g, kk));
-	return out;
+	std::set<int> stages;
+	for (int stage : table_stages)
+		if (assigns_tables(node, stage))
+			stages.insert(stage);
+	return stages;
 }
 
-std::vector<int> block_starts(int S, int c)
+uint32_t Layout::table_bit(int node, int stage) const
 {
-	const int B = (S + std::max(c, 1) - 1) / std::max(c, 1);
+	uint32_t bit = 1;
+	for (int table_stage : table_stages)
+		if (assigns_tables(node, table_stage)) {
+			if (table_stage == stage)
+				return bit;
+			bit <<= 1;
+		}
+	return 0;
+}
+
+// ---- what a node's storage holds, by its report
+
+bool Layout::stores_weights(int node, const StorageDiff &storage_diff, int shard) const
+{
+	const std::set<int> &assigned = assigned_shards(node);
+	const auto found = assigned.find(shard);
+	if (found == assigned.end())
+		return storage_diff.has_extra(shard);
+	const auto bit = std::distance(assigned.begin(), found);
+	return !(storage_diff.missing_weights >> bit & 1);
+}
+
+bool Layout::holds_tables(int node, const StorageDiff &storage_diff, int tables_stage) const
+{
+	const uint32_t bit = table_bit(node, tables_stage);
+	return bit && !(storage_diff.missing_tables & bit);
+}
+
+StorageDiff Layout::make_storage_diff(int node, const std::set<int32_t> &shards, const std::set<int32_t> &tables) const
+{
+	StorageDiff storage_diff;
+	for (int stage : table_stages)
+		if (!tables.count(stage))
+			storage_diff.missing_tables |= table_bit(node, stage);
+	const std::set<int> &assigned = assigned_shards(node);
+	uint32_t bit = 1;
+	for (int shard : assigned) {
+		if (!shards.count(shard))
+			storage_diff.missing_weights |= bit;
+		bit <<= 1;
+	}
+	for (int32_t shard : shards)
+		if (!assigned.count(shard))
+			storage_diff.add_extra(shard);
+	return storage_diff;
+}
+
+// ---- the head's all-reduce
+
+std::vector<int> Layout::shards_gathered_by(int gathering_shard) const
+{
+	std::vector<int> gathered_shards;
+	if (!is_shard(gathering_shard) || !is_last_stage(gathering_shard))
+		return gathered_shards;
+	for (int stage = rank(gathering_shard); stage < G - 1; stage += P)
+		for (int gathered_rank = 0; gathered_rank < P; gathered_rank++)
+			gathered_shards.push_back(shard(stage, gathered_rank));
+	return gathered_shards;
+}
+
+// ---- layouts in blocks
+
+std::vector<int> block_starts(int S, int shards_per_node)
+{
+	const int per_block = std::max(shards_per_node, 1);
+	const int blocks = (S + per_block - 1) / per_block;
 	std::vector<int> starts;
-	for (int b = 0; b <= B; b++)
-		starts.push_back(b * S / B);
+	for (int block = 0; block <= blocks; block++)
+		starts.push_back(block * S / blocks);
 	return starts;
 }
 
-Layout block_layout(int G, int P, int N, int c)
+Layout make_block_layout(int G, int P, int N, int shards_per_node)
 {
-	if (c > 32)	// OffLayout::lacks has 32 bits
-		throw std::invalid_argument(std::format("a storage of {} shards: 32 at most", c));
-	if (G * P > shards_most)
-		throw std::invalid_argument(std::format("{} shards: {} at most", G * P, shards_most));
+	if (shards_per_node > 32)  // StorageDiff::missing_weights has 32 bits
+		throw std::invalid_argument(std::format("a storage of {} shards: 32 at most", shards_per_node));
+	if (G * P > max_shards)
+		throw std::invalid_argument(std::format("{} shards: {} at most", G * P, max_shards));
 	Layout layout;
 	layout.G = G;
 	layout.P = P;
 	layout.S = G * P;
 	layout.N = N;
-	layout.store = c;
-	const std::vector<int> starts = block_starts(layout.S, c);
-	std::vector<int> block_of(layout.S);
-	for (size_t b = 0; b + 1 < starts.size(); b++)
-		for (int h = starts[b]; h < starts[b + 1]; h++)
-			block_of[h] = (int)b;
-	layout.stores.assign(N, {});
-	layout.storers.assign(layout.S, {});
-	for (int n = 0; n < N; n++) {
-		const int b = block_of[layout.home(n)];
-		for (int q = starts[b]; q < starts[b + 1]; q++) {
-			layout.stores[n].insert(q);
-			layout.storers[q].push_back(n);
+	layout.shards_per_node = shards_per_node;
+	layout.assigned_shards_by_node.resize((size_t)N);
+	layout.assigned_nodes_by_shard.resize((size_t)layout.S);
+
+	const std::vector<int> starts = block_starts(layout.S, shards_per_node);
+	std::vector<size_t> block_of((size_t)layout.S);
+	for (size_t block = 0; block + 1 < starts.size(); block++)
+		for (int home = starts[block]; home < starts[block + 1]; home++)
+			block_of[(size_t)home] = block;
+	for (int node = 0; node < N; node++) {
+		const size_t block = block_of[(size_t)layout.home_shard(node)];
+		for (int shard = starts[block]; shard < starts[block + 1]; shard++) {
+			layout.assigned_shards_by_node[(size_t)node].insert(shard);
+			layout.assigned_nodes_by_shard[(size_t)shard].push_back(node);
 		}
 	}
 	return layout;
 }
 
-}	// namespace protocol
+}  // namespace protocol

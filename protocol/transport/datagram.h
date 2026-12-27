@@ -1,6 +1,8 @@
-// The protocol's two datagrams: the general one, which always carries its sender's evidence and may carry asks and
-// answers, and the piece datagram, which carries one piece of a value and nothing else. There are no sessions, sequence
-// numbers or acknowledgements: a missing value is asked for again, a value that came twice is stored once.
+// The protocol's two kinds of datagram, their wire format and their sizes.
+//
+// A general datagram always carries its sender's stamp, echo and records, and may carry asks and answers. A piece
+// datagram carries one piece of a value and nothing else. There are no sessions, sequence numbers or acknowledgements:
+// a node asks again for a value it still lacks, and stores a value that arrives twice once.
 #pragma once
 #include <algorithm>
 #include <cstddef>
@@ -17,238 +19,246 @@
 
 namespace protocol {
 
-// An ask for bytes [off, off + len) of a value (len 0: a window's bytes from off, Timing::window).
-// ready: serve it only if the value is held now, in memory or in storage; if it is not, drop the ask: do not keep it,
-// do not make the value. So a node can look for a value among the nodes that may hold it while its ask waits at the
-// node that will make it.
-// of: what the value is wanted for (Class).
-// lost: the asker has evidence that these bytes were lost on their way (what was sent after them arrived, and a jitter
-// span went by): they are sent again, however recently they left.
+// Asks for bytes [offset, offset + length) of a value. Length 0 asks for one window from offset on
+// (Timing::window_bytes).
 struct Ask {
-	Name name;
-	uint32_t off = 0, len = 0;	// len: below 2^28 (on the wire its top bits carry lost, of and ready)
-	bool ready = false;
-	Class of = Class::step;
-	bool lost = false;
+	ValueName name;
+	uint32_t offset = 0, length = 0;  // below 2^28: on the wire its top bits carry the three fields below
+	// The receiver serves the ask only if it holds the value now, in memory or in storage. Otherwise it drops the
+	// ask: it neither keeps it nor makes the value. So a node can look for a finished copy while its other ask
+	// stays with the producer.
+	bool only_if_held = false;
+	// what the asker wants the value for
+	Priority priority = Priority::step;
+	// The asker has evidence that these bytes were lost on the way. They are sent again, however recently they
+	// left.
+	bool is_for_lost_bytes = false;
 	bool operator==(const Ask &) const = default;
 };
 
-// What a node says of a value it was asked for, in the datagram that answers the ask. One of three: it does not hold
-// the value; it holds it, in memory or in storage, with `ahead` bytes of the ask's class queued on its uplink before
-// it; or it holds it and what leaves next in that class, this value or one before it, is still being read from storage
-// (reading). That it is sending the value is said by the pieces, not here.
+// What a node says about a value it was asked for, in the datagram that answers the ask. One of three:
+// - it does not hold the value;
+// - it holds the value, in memory or in storage, or makes it now that it is asked for. bytes_ahead bytes of the ask's
+//   priority leave its uplink first;
+// - it holds the value, but a value still being read from storage, this one or one before it, leaves next (is_reading).
 //
-// The asker chooses among holders by it: a node that does not hold the value is not asked again in this round; one
-// that, from one answer to the next, neither sent a piece nor reports fewer bytes ahead is asked after the others. A
-// read is not compared: it always ends, if only because the storage is wiped.
-//
-// kept: it does not hold the value and keeps the ask: it will send the value once it has it, without being asked again.
-// Having heard the ask does not mean that.
+// The asker decides by it whom to ask next. It stays with a holder that sends pieces or whose bytes_ahead shrinks from
+// one answer to the next. An answer with is_reading is not compared.
 struct Answer {
-	Name name;
-	bool held = false;
-	uint32_t ahead = 0;	// bytes; when held, below 2^32 - 3 (above: the wire's codes for the other cases)
-	bool reading = false;
-	bool kept = false;
+	ValueName name;
+	bool is_held = false;
+	uint32_t bytes_ahead = 0;  // only if is_held; below 2^32 - 3: the wire uses the values above as codes
+	bool is_reading = false;
+	// The node does not hold the value, but it keeps the ask and will send the value once it has it. Without this
+	// flag an answer means only that the ask was heard.
+	bool is_ask_kept = false;
 	bool operator==(const Answer &) const = default;
 };
 
-// "As before": sent in place of repeating one by one the asks the sender has left with the receiver and the receiver
-// confirmed keeping (Answer::kept): their count, and the xor of their names' digests (name_digest). The receiver
-// computes both over what it keeps for the sender at that moment. Equal: each of those asks counts as repeated, and the
-// answer says `same`. Different: nothing changes, the answer says so, and the sender repeats the asks one by one, each
-// answered like any ask. Either answer carries the digest it answers.
-struct AsBefore {
+// Repeats in one word all the asks that the sender left with the receiver and that the receiver confirmed keeping
+// (Answer::is_ask_kept). It carries their count and the xor of their names' digests (name_digest). The receiver
+// computes both over the asks it keeps for the sender at that moment. If they are equal, each of those asks counts as
+// repeated. If not, nothing changes, and the sender repeats its asks one by one.
+struct KeptAskRefresh {
 	uint16_t count = 0;
 	uint32_t digest = 0;
-	bool operator==(const AsBefore &) const = default;
+	bool operator==(const KeptAskRefresh &) const = default;
 	struct Answer {
-		bool same = false;
-		uint32_t digest = 0;
+		// whether the count and the digest were equal
+		bool matches = false;
+		// the digest of the refresh being answered
+		uint32_t refresh_digest = 0;
 		bool operator==(const Answer &) const = default;
 	};
 };
-uint32_t name_digest(const Name &n);
+uint32_t name_digest(const ValueName &name);
 
-// Bytes [off, off + bytes.size()) of a value of `total` bytes. With parity n > 0 it carries instead the parity of the
-// value's n pieces from off: their xor, as long as the first of them (the value's last piece may be shorter and counts
-// as padded with zeros). Any one of the n pieces is the parity xor the others; the parity of one piece is that piece.
+// Bytes [offset, offset + bytes.size()) of a value of total_bytes bytes.
+//
+// With parity_count n > 0 it is a parity instead: the xor of the value's n pieces from offset on. It is as long as the
+// first of them, and a shorter last piece counts as padded with zeros. Any one of the n pieces is the xor of the parity
+// and the others. The parity of one piece is that piece.
 struct Piece {
-	Name name;
-	uint32_t off = 0, total = 0;
+	ValueName name;
+	uint32_t offset = 0, total_bytes = 0;
 	std::vector<char> bytes;
-	uint8_t parity = 0;
+	uint8_t parity_count = 0;
 	bool operator==(const Piece &) const = default;
 };
 
-// Identifies a process: its incarnation (a node's is one more at each start and is kept in its storage; a requester's
-// is 0) and a random draw, so that no two processes share a Life even when a wiped storage hands out an incarnation
+// Identifies one process of an endpoint. number: a node's goes up by one at each start and is kept in its storage; a
+// requester's is 0. nonce: a random number. It keeps two processes apart even if a wiped storage hands out a number
 // again.
-struct Life {
-	uint32_t incarnation = 0, draw = 0;
-	auto operator<=>(const Life &) const = default;
+struct Incarnation {
+	uint32_t number = 0, nonce = 0;
+	auto operator<=>(const Incarnation &) const = default;
 };
 
-// The sender's Life and its clock's reading. A device's clock may go back when it restarts; a node's stamps, ordered by
-// incarnation first, never do. An echo is a reading of the receiver's clock only if it carries the receiver's Life.
+// The sender's incarnation and a reading of its clock. A device's clock may go back when the device restarts. A node's
+// stamps never go back, because they are ordered by incarnation first. An echo is a time on the receiver's clock only
+// if it carries the receiver's own incarnation.
 struct Stamp {
-	Life life;
-	uint64_t t = 0;		// 0: none
+	Incarnation incarnation;
+	uint64_t time = 0;  // 0: none
 	auto operator<=>(const Stamp &) const = default;
 };
 
-// A node's entry in the roster: where it is and what it holds, as the node itself said, versioned by (life, seq): of
-// two entries for a node the later one stands. About its storage it says everything, each shard's weights and each
-// stage's tables (OffLayout); about the values it holds from shards it left it may say less.
-struct Listing {
-	int32_t node = -1;
-	Life life;
-	uint32_t seq = 0;		// version within that life: one more each time the fields below change
-	int32_t shard = -1;		// the shard it is on (-1: none)
-	OffLayout storage;		// how its storage differs from the layout
-	// The shards it has left and still holds a request's values from, ascending: values it made there with a KV
-	// cache it has since dropped. Only the last left_most it left: of earlier ones it says nothing, so values it
-	// alone holds from them are made again, which costs time and nothing else.
-	std::vector<int32_t> left;
-	bool later_than(const Listing &o) const { return life != o.life ? life > o.life : seq > o.seq; }
-	bool operator==(const Listing &) const = default;
+// One node's entry in the roster: where the node is and what it holds, as the node itself said. Of two entries for a
+// node, the one with the later (incarnation, version) wins. The entry covers all of the node's storage, every shard's
+// weights and every stage's tables (StorageDiff). Its list of former shards may be incomplete.
+struct RosterEntry {
+	int32_t node = no_node;
+	Incarnation incarnation;
+	uint32_t version = 0;      // goes up by one, within an incarnation, when a field below changes
+	int32_t shard = no_shard;  // the shard it is on (no_shard: none)
+	StorageDiff storage_diff;  // how its storage differs from the layout
+	// The shards the node has left and still holds a request's values from, ascending. Only the latest
+	// max_former_shards are listed. Values that it alone holds from an earlier one are computed again, which costs
+	// time and nothing else.
+	std::vector<int32_t> former_shards;
+	bool is_later_than(const RosterEntry &other) const
+	{
+		return incarnation != other.incarnation ? incarnation > other.incarnation : version > other.version;
+	}
+	bool operator==(const RosterEntry &) const = default;
 };
-// listing_bytes: an entry's size in a datagram. listings_most: a datagram counts its entries in one byte. left_most:
-// the most shards an entry lists as left.
-size_t listing_bytes(const Listing &e);
-constexpr size_t listings_most = 255;
-constexpr size_t left_most = 12;
-// An entry's digest, over its bytes as a datagram carries them. A roster's digest is the xor of its entries'.
-uint64_t listing_digest(const Listing &e);
+// an entry's size in a datagram
+size_t roster_entry_bytes(const RosterEntry &entry);
+// the most entries in one datagram, which counts them in one byte
+constexpr size_t max_roster_entries = 255;
+// the most shards an entry lists as former
+constexpr size_t max_former_shards = 12;
+// The digest of an entry's encoded bytes. A roster's digest is the xor of its entries' digests.
+uint64_t roster_entry_digest(const RosterEntry &entry);
 
-// What the sender says of its lane: the request it computes (none: it computes none) and how far it is. A requester's
-// section is about its own request: that it has it, and how many tokens it has.
-struct Section {
+// What the sender says of its lane: the request the lane computes (none: it computes none) and how far it is. A
+// requester sends this about its own request: that it has the request, and how many tokens it has.
+struct NamedLaneRecord {
 	RequestId request;
-	LaneRecord rec;
-	bool operator==(const Section &) const = default;
+	LaneRecord record;
+	bool operator==(const NamedLaneRecord &) const = default;
 };
 
-constexpr size_t requests_most = 3;	// the most requests one datagram reports on
+constexpr size_t max_request_reports = 3;  // the most requests one datagram reports on
 
 struct Datagram {
-	int32_t from = -1;
-	Stamp stamp;			// the sender's
-	Stamp echo;			// the receiver's stamp the sender last heard (t 0: none)
-	Self self;			// a node's
-	Section section;
-	// The requests reported on, each once. From a node: one in rotation, then the one it computes and the one the
-	// receiver computes; to a requester, that requester's. From a requester: its own.
-	std::vector<RequestSaid> requests;
-	// One past the highest request number the sender knows, sent whether or not `requests` is empty: the least
-	// number a requester may pick next. 0, to a requester: the node has heard no other node yet and cannot tell.
-	uint32_t next = 0;
-	uint64_t roster = 0;		// the digest of the sender's roster
-	std::vector<Listing> entries;	// roster entries the receiver may lack, the most recently changed first
-	bool asking = false;		// an ask: the receiver answers with at least one datagram
-	bool meeting = false;		// ... and it opens a meeting: the answer carries the ago column below
+	int32_t sender = no_node;
+	Stamp stamp;             // the sender's
+	Stamp echo;              // the receiver's stamp that the sender last heard (time 0: none)
+	NodeRecord node_record;  // set by a node only
+	NamedLaneRecord lane;
+	// The requests reported on, each once. A node reports on up to three to another node, and to a requester only
+	// on that requester's (RequestReporter::make_reports). A requester reports on its own.
+	std::vector<RequestReport> request_reports;
+	// One more than the highest request number the sender knows: the lowest number a requester may take next. It is
+	// sent even if request_reports is empty. 0, to a requester: the node has not heard another node yet and cannot
+	// tell.
+	uint32_t lowest_free_request_number = 0;
+	uint64_t roster_digest = 0;  // the digest of the sender's roster
+	// entries the receiver may lack, the most recently changed first
+	std::vector<RosterEntry> roster_entries;
+	bool wants_answer = false;   // the receiver answers with at least one datagram
+	bool starts_gossip = false;  // opens a gossip: the answer carries liveness_ages
 	// How long ago each node was last known alive, as the sender has it when it sends: one byte per node from
-	// ago_from on, in units of ago_unit, rounded up; ago_unknown: unknown, or longer than a byte can say. A
-	// meeting's answer carries a column and so does the reply to that answer, each as many nodes as fit one
-	// datagram.
-	uint16_t ago_from = 0;
-	std::vector<uint8_t> ago;
+	// first_age_node on, in units of age_unit, rounded up. age_unknown: not known, or longer than a byte can say.
+	// The answer to a gossip carries it, and so does the reply to that answer, each in as many datagrams as it
+	// takes.
+	uint16_t first_age_node = 0;
+	std::vector<uint8_t> liveness_ages;
 	std::vector<Ask> asks;
-	std::vector<Answer> answers;	// one for each value the datagram being answered asked for
-	std::optional<AsBefore> as_before;	// stands for the asks the sender has left with the receiver
-	std::optional<AsBefore::Answer> as_before_answer;	// the reply to an as_before
+	std::vector<Answer> answers;  // one for each value that the datagram being answered asked for
+	// repeats the asks that the receiver keeps for the sender
+	std::optional<KeptAskRefresh> kept_ask_refresh;
+	// the answer to the receiver's own kept_ask_refresh
+	std::optional<KeptAskRefresh::Answer> kept_ask_refresh_answer;
 	bool operator==(const Datagram &) const = default;
 };
 
-// The most bytes in a datagram: the smallest MTU less the IP and UDP headers.
-constexpr size_t datagram_bytes = device::min_mtu - device::ip_udp_header_bytes;
-// The bytes of a value in each piece; the value's last piece may have fewer.
+// The most bytes in a datagram: the smallest MTU minus the IP and UDP headers.
+constexpr size_t max_datagram_bytes = device::min_mtu - device::ip_udp_header_bytes;
+// The bytes of a value in one piece. The value's last piece may have fewer.
 constexpr uint32_t piece_bytes = (uint32_t)device::piece_bytes;
-// The ago column (Datagram::ago). ago_unit: its unit, ns. ago_unknown: the code for unknown. ago_most: the most nodes
-// in one datagram, as many as a piece has bytes. ago_head_bytes: what the column takes besides, for ago_from and its
-// count.
-constexpr uint64_t ago_unit = 25'000'000;
-constexpr uint8_t ago_unknown = 255;
-constexpr size_t ago_most = device::piece_bytes, ago_head_bytes = 4;
-// The most a datagram's header may take when asks follow it: a piece's worth of bytes is left for them.
-constexpr size_t header_most = datagram_bytes - piece_bytes;
-// pieces_of: how many pieces a value of `total` bytes has (an empty value has one, empty). piece_len: the size of its
-// piece at `off`.
-constexpr uint32_t pieces_of(uint32_t total) { return total == 0 ? 1 : (uint32_t)(((uint64_t)total + piece_bytes - 1) / piece_bytes); }
-constexpr uint32_t piece_len(uint32_t total, uint32_t off) { return std::min(piece_bytes, total - std::min(off, total)); }
-// The offsets of the pieces an ask covers in a value of `total` bytes, at least one: from the ask's offset, rounded
-// down to a piece boundary, for its length (0: `window` bytes). An offset past the value's end asks from its start.
-std::vector<uint32_t> pieces_asked(const Ask &a, uint32_t total, uint32_t window);
-Piece piece_at(const Name &n, const std::vector<char> &bytes, uint32_t off);
-std::vector<Piece> pieces_asked(const Ask &a, const std::vector<char> &bytes, uint32_t window);
-// The parity of the `count` pieces from off. off must be a piece boundary and all `count` pieces within the value.
-Piece parity_at(const Name &n, const std::vector<char> &bytes, uint32_t off, uint32_t count);
-// Whether a parity is consistent with the value it names: its offset is a piece boundary, every piece it covers is
-// within the value, and it is as long as the first of them.
-bool parity_fits(const Piece &parity);
-// Piece k of a parity's run, rebuilt from the others. bytes: the value as far as it has arrived, zeros elsewhere; the
-// result is right when k is the only piece of the run that is missing.
-std::vector<char> restored(const Piece &parity, const std::vector<char> &bytes, uint32_t k);
-
-// The group's identity: a digest of what all its nodes must agree on (the layout, the terms, the agreed timings) and of
-// the wire format's version. Every datagram begins with it, and bytes that begin otherwise are no datagram: a node of
-// another group looks absent, which can leave a request unfinished but never finished wrong.
-uint32_t group_identity(const Layout &layout, const Terms &terms, const Timing &times);
-
-std::vector<char> encode(const Datagram &d, uint32_t group);
-bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d);	// false: not a datagram of this group
-// Whether what a datagram says is of the layout: each name it asks for or answers of is one of the layout's values
-// (Graph::of_layout), and what it says of a node's shards, its sender's and each roster entry's, is within the layout's
-// (the one it is on, those its storage holds besides, those it left). A datagram of the group that is not, is dropped.
-bool of_layout(const Layout &l, const Graph &graph, const Datagram &d);
-// The encoded size of a datagram; and the sizes of a name, an ask, an answer (plus one byte for their count when there
-// are any), an as_before and its answer.
-size_t header_size(const Datagram &d);
-constexpr size_t name_bytes = 20, ask_bytes = name_bytes + 8, answer_bytes = name_bytes + 4, as_before_bytes = 6, as_before_answer_bytes = 5;
-
-// Answers in a datagram whose header is there: the bytes so many take, and as many of them as fit, put in it.
-size_t answers_size(size_t answers, bool as_before);
-void put_answers(Datagram &d, std::vector<Answer> &&answers, const std::optional<AsBefore::Answer> &as_before);
-
-// A piece travels in a datagram of its own with no stamp, no echo and nothing its sender says. A value is what its name
-// says, whoever sends it, so a piece is no word of its sender, and receiving one is not hearing from that node (the ask
-// for the pieces is answered separately, and that answer is). It begins with piece_identity, which no general datagram
-// begins with; then the sender, the value's name, the piece's offset, the value's total, the parity count, and the
-// piece's bytes to the end.
-constexpr uint32_t piece_identity(uint32_t group) { return group ^ 0x6b6c7562; }
-constexpr size_t piece_head_bytes = 4 + 4 + name_bytes + 9;
-static_assert(piece_head_bytes + piece_bytes <= datagram_bytes);
-std::vector<char> encode_piece(const Piece &p, int32_t from, uint32_t group);
-// False: not a piece datagram of this group. from: the sender it names.
-bool decode_piece(const std::vector<char> &bytes, uint32_t group, Piece &p, int32_t *from = nullptr);
-// The kind of the value a piece datagram carries (nullopt: not a piece datagram). The simulator accounts traffic by it.
-std::optional<Kind> piece_kind(const std::vector<char> &bytes, uint32_t group);
-
-// Encoded sizes. head_bytes: a datagram with no asks, no roster entries and no section (group, from, the stamps, self,
-// the roster's digest, the counts). section_bytes: the section (the request and the record).
-constexpr size_t head_bytes = 56, section_bytes = 28;
-// said_bytes: one request reported. requests_bytes: all of them, with their count and `next`.
-constexpr size_t said_bytes = 12;
-inline size_t requests_bytes(const Datagram &d) { return d.requests.empty() && !d.next ? 0 : 5 + said_bytes * d.requests.size(); }
-// storage_bytes: Self::storage; nothing when it equals the layout, else `lacks`, the byte count of `more` and `more`
-// itself, with no_tables before `more` when it is nonzero. listings_bytes: the roster entries carried, with their
-// count.
-constexpr size_t off_layout_bytes = 4 + 1, tables_lacked_bytes = 4;
-inline size_t storage_bytes(const OffLayout &o)
+// the unit of Datagram::liveness_ages, in ns
+constexpr uint64_t age_unit = 25'000'000;
+// not known, or longer than a byte can say
+constexpr uint8_t age_unknown = 255;
+// The most nodes in one datagram's liveness_ages, and the bytes that go with them (first_age_node and its count).
+constexpr size_t max_age_nodes = device::piece_bytes, age_header_bytes = 4;
+// The largest header a datagram may have if asks follow it: a piece's worth of bytes is left for them.
+constexpr size_t max_header_bytes = max_datagram_bytes - piece_bytes;
+// How many pieces a value of `total` bytes has. An empty value has one, which is empty.
+constexpr uint32_t count_pieces(uint32_t total)
 {
-	return o == OffLayout{} ? 0 : off_layout_bytes + (o.no_tables ? tables_lacked_bytes : 0) + o.more.size();
+	return total == 0 ? 1 : (uint32_t)(((uint64_t)total + piece_bytes - 1) / piece_bytes);
 }
-inline size_t listings_bytes(const std::vector<Listing> &entries)
+// The length of the piece at `offset` (0: past the value's end).
+constexpr uint32_t piece_length(uint32_t total, uint32_t offset)
 {
-	size_t n = entries.empty() ? 0 : 1;
-	for (const Listing &e : entries)
-		n += listing_bytes(e);
-	return n;
+	return std::min(piece_bytes, total - std::min(offset, total));
 }
 
-// The largest header without asks or roster entries (the section, the most requests, the largest layout, the fullest
-// storage report) is within header_most, and leaves room for a full ago column.
-constexpr size_t header_least_most = head_bytes + section_bytes + 5 + said_bytes * requests_most + off_layout_bytes + tables_lacked_bytes + shards_most / 8;
-static_assert(header_least_most <= header_most && header_least_most + ago_head_bytes + ago_most <= datagram_bytes);
+// The group's identity: a digest of everything its nodes must agree on (the layout, the group config, the agreed
+// timings) and of the wire format's version. Every datagram begins with it, or for a piece with one derived from it. A
+// node drops bytes that begin otherwise, so a node of another group looks failed. That can leave a request unfinished,
+// but never finish it wrong.
+uint32_t make_group_id(const Layout &layout, const GroupConfig &group_config, const Timing &timing);
 
-}	// namespace protocol
+std::vector<char> encode(const Datagram &datagram, uint32_t group_id);
+// nullopt: not a general datagram of this group
+std::optional<Datagram> decode(const std::vector<char> &bytes, uint32_t group_id);
+// Whether everything a datagram says exists in the layout: the names it asks for or answers about
+// (Graph::is_valid_name), and the shards of its sender and of each roster entry (the one the node is on, those its
+// storage holds besides, those it left). A node drops a datagram that fails this.
+bool is_within_layout(const Layout &layout, const Graph &graph, const Datagram &datagram);
+// The encoded size of a datagram with all that is in it.
+size_t datagram_bytes(const Datagram &datagram);
+// The encoded sizes of a name, an ask, an answer (if there are any, their count takes one more byte), a refresh of the
+// kept asks and the answer to one.
+constexpr size_t name_bytes = 20;
+constexpr size_t ask_bytes = name_bytes + 8;
+constexpr size_t answer_bytes = name_bytes + 4;
+constexpr size_t refresh_bytes = 6;
+constexpr size_t refresh_answer_bytes = 5;
+
+// The bytes that this many answers take, and the answer to a refresh if there is one.
+size_t answers_bytes(size_t answer_count, bool has_refresh_answer);
+// Adds the refresh answer and the answers to a datagram whose header is complete. The last answers are dropped if they
+// do not all fit.
+void add_answers(
+	Datagram &datagram, std::vector<Answer> &&answers, const std::optional<KeptAskRefresh::Answer> &refresh_answer);
+
+// A piece travels in a datagram of its own, with no stamp, echo or record. A value is the same whoever sends it, so a
+// piece says nothing about its sender, and receiving one does not count as hearing from that node.
+//
+// The format: the piece identity, which no general datagram begins with; the sender; the value's name; the piece's
+// offset, the value's total bytes and the parity count; then the piece's bytes, to the end.
+constexpr size_t piece_header_bytes = 4 + 4 + name_bytes + 9;
+static_assert(piece_header_bytes + piece_bytes <= max_datagram_bytes);
+std::vector<char> encode_piece(const Piece &piece, int32_t sender, uint32_t group_id);
+struct ReceivedPiece {
+	Piece piece;
+	int32_t sender = no_node;  // as the datagram names it
+};
+// nullopt: not a piece datagram of this group
+std::optional<ReceivedPiece> decode_piece(const std::vector<char> &bytes, uint32_t group_id);
+// The kind of the value a piece datagram carries (nullopt: not a piece datagram). The simulator counts traffic by it.
+std::optional<ValueKind> find_piece_kind(const std::vector<char> &bytes, uint32_t group_id);
+
+// Encoded sizes of the header's parts. min_header_bytes: what every datagram carries besides the lane record.
+// lane_record_bytes: the lane record with its request.
+constexpr size_t min_header_bytes = 55, lane_record_bytes = 29;
+// the count of the request reports with lowest_free_request_number; one report
+constexpr size_t report_header_bytes = 5, request_report_bytes = 12;
+// NodeRecord::storage_diff takes no bytes if the storage is as the layout has it. Otherwise it is missing_weights, the
+// byte count of extra_weights, missing_tables if nonzero, and extra_weights itself.
+constexpr size_t storage_diff_bytes = 4 + 1, missing_tables_bytes = 4;
+size_t encoded_diff_bytes(const StorageDiff &storage_diff);
+
+// The largest header without asks and roster entries leaves room for a piece's worth of asks, and for the most liveness
+// ages.
+constexpr size_t max_fixed_header_bytes = min_header_bytes + lane_record_bytes + report_header_bytes +
+	request_report_bytes * max_request_reports + storage_diff_bytes + missing_tables_bytes + max_shards / 8;
+static_assert(max_fixed_header_bytes <= max_header_bytes &&
+	max_fixed_header_bytes + age_header_bytes + max_age_nodes <= max_datagram_bytes);
+
+}  // namespace protocol

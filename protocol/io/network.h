@@ -1,21 +1,20 @@
-// What the protocol asks of the network, and a datagram's arrival as a node's input. The simulator gives every node a
-// made-up network, the runtime a real one.
+// What the protocol asks of the network, and a datagram's arrival. The simulator has a fake network, the runtime a real
+// one.
 #pragma once
 #include <vector>
 
 namespace protocol {
 
-// Datagrams (UDP): each may be lost, duplicated or late. The endpoints are the nodes (0 .. N - 1) and the requesters
-// (Layout::is_requester).
+// Sends UDP datagrams: each may be lost, duplicated or late. `to` is a node or a requester (Layout::is_requester).
 struct NodeNetwork {
 	virtual ~NodeNetwork() = default;
 	virtual void send(int to, std::vector<char> &&bytes) = 0;
 };
 
 // A datagram arrived: one of a node's inputs.
-struct Arrived {
-	int from = -1;
+struct DatagramInput {
+	int sender = -1;
 	std::vector<char> bytes;
 };
 
-}	// namespace protocol
+}  // namespace protocol

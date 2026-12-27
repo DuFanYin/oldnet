@@ -1,35 +1,43 @@
 // How a request's tokens are divided into steps. The division is part of the request: the KV cache depends on which
-// tokens were computed together, so a replay repeats it.
+// tokens were computed together, so a replay must repeat it.
 #pragma once
 #include <cstdint>
 #include <vector>
 
 namespace protocol {
 
-// The prompt's m tokens are cut into ubatches of 512 (llama.cpp's, as a single node would), each ubatch into chunks of
-// at most chunk_len tokens, none of a single token unless its ubatch is one token; each chunk is a step. Then every
-// generated token but the last is a step of its own. Steps M - 1 .. M + n_gen - 2 each yield a token: n_gen tokens, the
-// first from the prompt's last step.
+// The prompt is cut into ubatches of 512 tokens, as llama.cpp does on a single machine, and each ubatch into chunks of
+// at most chunk_len tokens. Each chunk is a step. A chunk of one token would get other bits than llama.cpp's: ggml adds
+// in another order when it multiplies one row than when it multiplies several. So a chunk has a single token only if
+// its ubatch does. chunk_len is therefore at least 2, and with 2 a chunk may have 3 tokens. After the prompt, every
+// generated token but the last is a step of its own. The prompt's last step and every step after it yield one token
+// each.
 struct RequestSteps {
-	int m = 0, chunk_len = 64, n_gen = 0;
-	std::vector<int> start;		// by prompt step: the position of its first token; one more entry, m
+	int prompt_tokens = 0, chunk_len = 64, n_gen = 0;
+	std::vector<int> chunk_starts;  // by prompt step: its first token's position; then prompt_tokens
 
 	RequestSteps() = default;
-	RequestSteps(int m_, int chunk_len_, int n_gen_);
-	int M() const { return (int)start.size() - 1; }		// number of prompt steps
-	int L() const { return M() + n_gen - 1; }		// number of steps in all
-	int pos(int i) const { return i < M() ? start[i] : m + (i - M()); }
-	int T(int i) const { return i < M() ? start[i + 1] - start[i] : 1; }
-	bool final(int i) const { return i >= M() - 1; }	// the head runs: the step yields a token
-	int end(int i) const { return pos(i) + T(i); }		// KV cache positions filled after step i
+	RequestSteps(int prompt_length, int chunk_length, int n_gen);
+	int prompt_step_count() const { return (int)chunk_starts.size() - 1; }
+	int step_count() const { return prompt_step_count() + n_gen - 1; }
+	int first_position(int step) const
+	{
+		return step < prompt_step_count() ? chunk_starts[step] : prompt_tokens + (step - prompt_step_count());
+	}
+	int token_count(int step) const
+	{
+		return step < prompt_step_count() ? chunk_starts[step + 1] - chunk_starts[step] : 1;
+	}
+	bool yields_token(int step) const { return step >= prompt_step_count() - 1; }  // the head runs
+	// How many KV cache positions are filled after the step.
+	int end_position(int step) const { return first_position(step) + token_count(step); }
 };
 
-// Whether the group serves such a request: a prompt, chunks and output of at least one token each, and the prompt plus
-// every generated token but the last (which is never fed back) within the KV cache's n_ctx positions. The requester
-// applies it before asking, a node before accepting a request.
-inline bool fits(int prompt, int chunk_len, int n_gen, int n_ctx)
+// Whether the group serves such a request. The last generated token is never fed back, so it needs no position in the
+// KV cache. The requester checks this before it asks, a node before it accepts a request.
+inline bool request_fits(int prompt_length, int chunk_length, int n_gen, int n_ctx)
 {
-	return prompt >= 1 && chunk_len >= 1 && n_gen >= 1 && (int64_t)prompt + n_gen - 1 <= n_ctx;
+	return prompt_length >= 1 && chunk_length >= 1 && n_gen >= 1 && (int64_t)prompt_length + n_gen - 1 <= n_ctx;
 }
 
-}	// namespace protocol
+}  // namespace protocol

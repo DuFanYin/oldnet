@@ -1,6 +1,6 @@
-// A node's state as whoever runs it reads it (Node::state): one value, the same for all that follow a node from
-// outside. And the events between two such values: what happened to the node from one to the other. A node says none
-// of this itself: whoever runs it reads its state after each input and holds it against the one before.
+// A node's state as one value, for whoever runs or watches the node (Node::state), and the events between two such
+// values. A node reports no events itself: whoever runs it reads its state after each input and compares it with the
+// one before.
 #pragma once
 #include <cstdint>
 #include <optional>
@@ -13,49 +13,52 @@
 
 namespace protocol {
 
-// All of it is as of the node's last settle; every input that changes any of it settles.
+// All of it is as of the node's last Node::reconcile. Every input that changes any of it reconciles.
 struct NodeState {
-	int32_t shard = -1;		// the shard it is on (-1: none: no process has started)
-	bool loaded = false;		// that shard's weights are loaded: it can compute
-	std::vector<int32_t> stored;	// the shards whose weights its storage holds, ascending
-	struct Pull {			// a shard's weights being pulled into its storage
+	int32_t shard = -1;                  // the shard it is on (-1: no process has started)
+	bool is_loaded = false;              // that shard's weights are loaded, so it can compute
+	std::vector<int32_t> stored_shards;  // the shards whose weights its storage holds, ascending
+	struct PullState {                   // the pull of a shard's weights into its storage
 		int32_t shard = -1;
-		int32_t done = 0, of = 0;	// the ranges written, of so many
-		bool operator==(const Pull &) const = default;
+		int32_t written_count = 0, range_count = 0;  // how many ranges are written, and of how many
+		bool operator==(const PullState &) const = default;
 	};
-	std::optional<Pull> pull;	// (none: it pulls no weights)
-	RequestId request;		// the one its lane computes (none: it computes none)
-	// which KV cache of its lane the record's is: another number once that one is dropped (0: it computes no request)
-	uint32_t kv_cache = 0;
-	LaneRecord rec;			// the lane's record of that request
+	std::optional<PullState> pull;  // none: it pulls no weights
+	RequestId request;              // the request its lane computes (none: it computes none)
+	// Which KV cache the lane record is about: the number changes when that KV cache is dropped (0: it computes no
+	// request).
+	uint32_t kv_cache_version = 0;
+	LaneRecord lane_record;  // the lane's record of that request
 	bool operator==(const NodeState &) const = default;
 };
 
-// One thing that happened to a node: its kind, and what it carries, each by name.
+// One thing that happened to a node: its kind, and its values by name.
 struct NodeEvent {
 	using Value = std::variant<int64_t, std::vector<int32_t>>;
 	std::string_view kind;
-	std::vector<std::pair<std::string_view, Value>> with;
+	std::vector<std::pair<std::string_view, Value>> values;
 	bool operator==(const NodeEvent &) const = default;
 };
 
-// What happened to a node between two of its states, in the order it is to be read in:
+// What happened to a node between two of its states, in the order it is to be read:
 //
-//   assigned  shard, was     it is on another shard (was -1: its process started)
-//   pulled    shard, done,   how far that shard's weights are pulled into its storage, in ranges: as the pull begins,
-//             of             as each tenth of them is written, and once they all are
-//   stores    shards         its storage holds these shards' weights: all of them, said when that changes
-//   ready     shard          its shard's weights are loaded
-//   computes  requester,     its lane computes another request (requester -1: none)
-//             request
-//   dropped   cache          it let go of its KV cache of the request it computes, which included that step
-//   through   step           its KV cache includes that step
-//   step      step           it begins to compute that step
+//   assigned         shard, was          it is on another shard (was -1: its process started)
+//   pulled           shard, done, of     `done` of the `of` ranges of that shard's weights are in its storage: when
+//                                        the pull begins, at each tenth, and at the end (then before `storage`)
+//   storage          shards              its storage holds these shards' weights (all of them), after a change
+//   ready            shard               its shard's weights are loaded
+//   request_started  requester, request  its lane computes another request (requester -1: none)
+//   dropped          cache               it dropped its KV cache of the request it still computes, which included the
+//                                        steps up to this one (-1: no step yet)
+//   step_done        step                its KV cache includes this step
+//   step_started     step                it begins to compute this step
 //
-// A step begun and not gone through was cut short: by `dropped`, or by any event that says its KV cache is another's
-// (assigned, computes). A process that starts is held against NodeState{}, the state of no process: what it says
-// first is how it differs from that, so one that starts with an empty storage says no `stores`, and whoever reads the
-// events takes a node's state as NodeState{} from where its process starts.
-std::vector<NodeEvent> events(const NodeState &before, const NodeState &after);
+// A step that was started and not done was cut short: by `dropped`, or by an event that means another KV cache
+// (`assigned`, `request_started`).
+//
+// A process that starts is compared with NodeState{}, the state of no process, so its first events are how it differs
+// from that. One that starts with an empty storage has no `storage` event. Whoever reads the events must therefore
+// reset a node to NodeState{} where its process starts.
+std::vector<NodeEvent> events_between(const NodeState &before, const NodeState &after);
 
-}	// namespace protocol
+}  // namespace protocol

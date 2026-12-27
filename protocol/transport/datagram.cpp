@@ -3,533 +3,746 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <utility>
 
 namespace protocol {
 
+// ---- the wire format
+// Each part of a datagram has a function of Writer that writes it and one of Reader that reads it, one after the other
+// below.
+
 namespace {
 
-constexpr uint32_t form = 35;	// wire format version; part of the group's identity
+constexpr uint32_t wire_format_version = 35;  // the wire format's version; part of the group's identity
 
 struct Writer {
-	std::vector<char> out;
-	template <class T> void put(T v)
+	std::vector<char> bytes;
+
+	template <class T> void put(T value)
 	{
-		const size_t n = out.size();
-		out.resize(n + sizeof v);
-		memcpy(out.data() + n, &v, sizeof v);
+		const size_t end = bytes.size();
+		bytes.resize(end + sizeof value);
+		memcpy(bytes.data() + end, &value, sizeof value);
 	}
-	void put_request(const RequestId &r)
-	{
-		put(r.requester);
-		put(r.number);
-	}
-	void put_name(const Name &n)
-	{
-		put_request(n.request);
-		put((uint8_t)n.kind);
-		put(n.round);
-		put(n.at);
-		put(n.step);
-		put(n.slice);
-	}
-	// A roster entry on the wire. `lacks` and `no_tables` are present only when nonzero; a flags byte says which.
-	void put_listing(const Listing &e)
-	{
-		put(e.node);
-		put(e.life.incarnation);
-		put(e.life.draw);
-		put(e.seq);
-		put((int16_t)e.shard);
-		const OffLayout &o = e.storage;
-		put((uint8_t)((o.lacks != 0) | (o.no_tables != 0) << 1));
-		if (o.lacks)
-			put(o.lacks);
-		if (o.no_tables)
-			put(o.no_tables);
-		const std::vector<int32_t> more = o.besides();
-		put((uint16_t)more.size());
-		for (int32_t q : more)
-			put((uint16_t)q);
-		put((uint8_t)e.left.size());
-		for (int32_t q : e.left)
-			put((uint16_t)q);
-	}
+	void put_request(const RequestId &request);
+	void put_name(const ValueName &name);
+	void put_stamp(const Stamp &stamp);
+	void put_node_record(const NodeRecord &node_record);
+	void put_lane_record(const NamedLaneRecord &named_record);
+	void put_roster_entry(const RosterEntry &entry);
+	void put_roster_entries(const std::vector<RosterEntry> &entries);
+	void put_request_reports(uint32_t lowest_free_request_number, const std::vector<RequestReport> &reports);
+	void put_liveness_ages(uint16_t first_node, const std::vector<uint8_t> &ages);
+	void put_asks(const std::vector<Ask> &asks);
+	void put_answers(const std::vector<Answer> &answers);
+	void put_refresh(const KeptAskRefresh &refresh);
+	void put_refresh_answer(const KeptAskRefresh::Answer &answer);
 };
 
+// Bytes that end too soon, or that no Writer writes, set `ok` to false, and it stays false.
 struct Reader {
-	const std::vector<char> &in;
+	const std::vector<char> &bytes;
 	size_t at = 0;
 	bool ok = true;
+
 	template <class T> T get()
 	{
-		T v{};
-		if (at + sizeof v > in.size()) {
+		T value{};
+		if (at + sizeof value > bytes.size()) {
 			ok = false;
-			return v;
+			return value;
 		}
-		memcpy(&v, in.data() + at, sizeof v);
-		at += sizeof v;
-		return v;
+		memcpy(&value, bytes.data() + at, sizeof value);
+		at += sizeof value;
+		return value;
 	}
-	RequestId request()
-	{
-		RequestId r;
-		r.requester = get<int32_t>();
-		r.number = get<uint32_t>();
-		return r;
-	}
-	Name name()
-	{
-		Name n;
-		n.request = request();
-		n.kind = (Kind)get<uint8_t>();
-		n.round = get<uint8_t>();
-		n.at = get<int32_t>();
-		n.step = get<int32_t>();
-		n.slice = get<int16_t>();
-		if (n.kind < Kind::request || n.kind > Kind::tables)
-			ok = false;
-		return n;
-	}
-	// Accepts only what put_listing can write: shard lists strictly ascending and below shards_most, at most
-	// left_most shards left, flags that match nonzero fields.
-	Listing listing()
-	{
-		Listing e;
-		e.node = get<int32_t>();
-		e.life.incarnation = get<uint32_t>();
-		e.life.draw = get<uint32_t>();
-		e.seq = get<uint32_t>();
-		e.shard = get<int16_t>();
-		const uint8_t has = get<uint8_t>();
-		if (has & 1)
-			e.storage.lacks = get<uint32_t>();
-		if (has & 2)
-			e.storage.no_tables = get<uint32_t>();
-		int32_t last = -1;
-		const auto shard = [&] {
-			const int32_t q = get<uint16_t>();
-			if (q <= last || q >= shards_most)
-				ok = false;
-			return last = q;
-		};
-		for (int n = get<uint16_t>(); n > 0 && ok; n--)
-			if (const int32_t q = shard(); ok)
-				e.storage.hold_besides(q);
-		last = -1;
-		const int left = get<uint8_t>();
-		ok = ok && left <= (int)left_most;
-		for (int n = left; n > 0 && ok; n--)
-			if (const int32_t q = shard(); ok)
-				e.left.push_back(q);
-		if (e.shard < -1 || e.shard >= shards_most || has > 3 || ((has & 1) && !e.storage.lacks) || ((has & 2) && !e.storage.no_tables))
-			ok = false;
-		return e;
-	}
+	RequestId request();
+	ValueName name();
+	Stamp stamp();
+	NodeRecord node_record();
+	NamedLaneRecord lane_record();
+	RosterEntry roster_entry();
+	std::vector<int32_t> shards(int count);
+	std::vector<RosterEntry> roster_entries();
+	void request_reports(uint32_t &lowest_free_request_number, std::vector<RequestReport> &reports);
+	void liveness_ages(uint16_t &first_node, std::vector<uint8_t> &ages);
+	std::vector<Ask> asks();
+	std::vector<Answer> answers();
+	KeptAskRefresh refresh();
+	KeptAskRefresh::Answer refresh_answer();
 };
 
-// Codes in an answer's `ahead` field on the wire: not held; not held and the ask kept; held and being read from
-// storage.
+void Writer::put_request(const RequestId &request)
+{
+	put(request.requester);
+	put(request.number);
+}
+
+RequestId Reader::request()
+{
+	RequestId request;
+	request.requester = get<int32_t>();
+	request.number = get<uint32_t>();
+	return request;
+}
+
+void Writer::put_name(const ValueName &name)
+{
+	put_request(name.request);
+	put((uint8_t)name.kind);
+	put(name.allreduce_number);
+	put(name.stage_or_shard);
+	put(name.step);
+	put(name.slice);
+}
+
+ValueName Reader::name()
+{
+	ValueName name;
+	name.request = request();
+	name.kind = (ValueKind)get<uint8_t>();
+	name.allreduce_number = get<uint8_t>();
+	name.stage_or_shard = get<int32_t>();
+	name.step = get<int32_t>();
+	name.slice = get<int16_t>();
+	if (name.kind < ValueKind::request || name.kind > ValueKind::tables)
+		ok = false;
+	return name;
+}
+
+void Writer::put_stamp(const Stamp &stamp)
+{
+	put(stamp.incarnation.number);
+	put(stamp.incarnation.nonce);
+	put(stamp.time);
+}
+
+Stamp Reader::stamp()
+{
+	Stamp stamp;
+	stamp.incarnation.number = get<uint32_t>();
+	stamp.incarnation.nonce = get<uint32_t>();
+	stamp.time = get<uint64_t>();
+	return stamp;
+}
+
+// Flags of a NodeRecord. missing_tables_follow_flag is in the byte that counts StorageDiff::extra_weights:
+// missing_tables comes before them.
+constexpr uint8_t loaded_flag = 1 << 1;
+constexpr uint8_t storage_diff_flag = 1 << 3;  // the storage is not as the layout has it: the difference follows
+constexpr uint8_t missing_tables_follow_flag = 1 << 7;
+
+void Writer::put_node_record(const NodeRecord &node_record)
+{
+	const StorageDiff &storage_diff = node_record.storage_diff;
+	const bool is_off_layout = storage_diff != StorageDiff{};
+	put(node_record.shard);
+	put((uint8_t)((node_record.is_loaded ? loaded_flag : 0) | (is_off_layout ? storage_diff_flag : 0)));
+	if (!is_off_layout)
+		return;
+	put(storage_diff.missing_weights);
+	put((uint8_t)(storage_diff.extra_weights.size() |
+		(storage_diff.missing_tables ? missing_tables_follow_flag : 0)));
+	if (storage_diff.missing_tables)
+		put(storage_diff.missing_tables);
+	for (uint8_t byte : storage_diff.extra_weights)
+		put(byte);
+}
+
+NodeRecord Reader::node_record()
+{
+	NodeRecord node_record;
+	node_record.shard = get<int32_t>();
+	const uint8_t flags = get<uint8_t>();
+	node_record.is_loaded = flags & loaded_flag;
+	if (!(flags & storage_diff_flag))
+		return node_record;
+	node_record.storage_diff.missing_weights = get<uint32_t>();
+	const uint8_t count_and_flag = get<uint8_t>();
+	if (count_and_flag & missing_tables_follow_flag)
+		node_record.storage_diff.missing_tables = get<uint32_t>();
+	for (int remaining = count_and_flag & ~missing_tables_follow_flag; remaining > 0 && ok; remaining--)
+		node_record.storage_diff.extra_weights.push_back(get<uint8_t>());
+	return node_record;
+}
+
+void Writer::put_lane_record(const NamedLaneRecord &named_record)
+{
+	const LaneRecord &lane_record = named_record.record;
+	put_request(named_record.request);
+	put((uint8_t)lane_record.has_request);
+	put(lane_record.kv_cache_step);
+	put(lane_record.computing_step);
+	put(lane_record.first_missing_token_step);
+	put(lane_record.log_progress.shared_through);
+	put(lane_record.log_progress.partial_sums_through);
+}
+
+NamedLaneRecord Reader::lane_record()
+{
+	NamedLaneRecord named_record;
+	LaneRecord &lane_record = named_record.record;
+	named_record.request = request();
+	lane_record.has_request = get<uint8_t>() & 1;
+	lane_record.kv_cache_step = get<int32_t>();
+	lane_record.computing_step = get<int32_t>();
+	lane_record.first_missing_token_step = get<int32_t>();
+	lane_record.log_progress.shared_through = get<int32_t>();
+	lane_record.log_progress.partial_sums_through = get<int32_t>();
+	return named_record;
+}
+
+// Flags of a roster entry: missing_weights and missing_tables are written only if nonzero.
+constexpr uint8_t missing_weights_flag = 1 << 0;
+constexpr uint8_t missing_tables_flag = 1 << 1;
+
+// The extra shards are written as numbers. A node record writes them as bits, so that a header's size has a bound
+// (max_fixed_header_bytes). An entry needs none, because it goes into a datagram only if it fits.
+void Writer::put_roster_entry(const RosterEntry &entry)
+{
+	const StorageDiff &storage_diff = entry.storage_diff;
+	put(entry.node);
+	put(entry.incarnation.number);
+	put(entry.incarnation.nonce);
+	put(entry.version);
+	put((int16_t)entry.shard);
+	put((uint8_t)((storage_diff.missing_weights ? missing_weights_flag : 0) |
+		(storage_diff.missing_tables ? missing_tables_flag : 0)));
+	if (storage_diff.missing_weights)
+		put(storage_diff.missing_weights);
+	if (storage_diff.missing_tables)
+		put(storage_diff.missing_tables);
+	const std::vector<int32_t> extra_shards = storage_diff.extra_shards();
+	put((uint16_t)extra_shards.size());
+	for (int32_t shard : extra_shards)
+		put((uint16_t)shard);
+	put((uint8_t)entry.former_shards.size());
+	for (int32_t shard : entry.former_shards)
+		put((uint16_t)shard);
+}
+
+// Accepts only what put_roster_entry can write: shard lists strictly ascending and below max_shards, at most
+// max_former_shards former shards, and flags that match nonzero fields.
+RosterEntry Reader::roster_entry()
+{
+	RosterEntry entry;
+	StorageDiff &storage_diff = entry.storage_diff;
+	entry.node = get<int32_t>();
+	entry.incarnation.number = get<uint32_t>();
+	entry.incarnation.nonce = get<uint32_t>();
+	entry.version = get<uint32_t>();
+	entry.shard = get<int16_t>();
+	if (entry.shard < no_shard || entry.shard >= max_shards)
+		ok = false;
+	const uint8_t flags = get<uint8_t>();
+	if (flags & ~(missing_weights_flag | missing_tables_flag))
+		ok = false;
+	if (flags & missing_weights_flag) {
+		storage_diff.missing_weights = get<uint32_t>();
+		ok = ok && storage_diff.missing_weights != 0;
+	}
+	if (flags & missing_tables_flag) {
+		storage_diff.missing_tables = get<uint32_t>();
+		ok = ok && storage_diff.missing_tables != 0;
+	}
+	for (int32_t shard : shards(get<uint16_t>()))
+		storage_diff.add_extra(shard);
+	const int former_shard_count = get<uint8_t>();
+	if (former_shard_count > (int)max_former_shards)
+		ok = false;
+	entry.former_shards = shards(former_shard_count);
+	return entry;
+}
+
+// Reads `count` shards, which must be strictly ascending and below max_shards.
+std::vector<int32_t> Reader::shards(int count)
+{
+	std::vector<int32_t> shards;
+	int32_t previous = -1;
+	for (int remaining = count; remaining > 0 && ok; remaining--) {
+		const int32_t shard = get<uint16_t>();
+		if (shard <= previous || shard >= max_shards)
+			ok = false;
+		if (ok)
+			shards.push_back(shard);
+		previous = shard;
+	}
+	return shards;
+}
+
+void Writer::put_roster_entries(const std::vector<RosterEntry> &entries)
+{
+	put((uint8_t)entries.size());
+	for (const RosterEntry &entry : entries)
+		put_roster_entry(entry);
+}
+
+std::vector<RosterEntry> Reader::roster_entries()
+{
+	std::vector<RosterEntry> entries;
+	for (int remaining = get<uint8_t>(); remaining > 0 && ok; remaining--)
+		entries.push_back(roster_entry());
+	return entries;
+}
+
+void Writer::put_request_reports(uint32_t lowest_free_request_number, const std::vector<RequestReport> &reports)
+{
+	put((uint8_t)reports.size());
+	put(lowest_free_request_number);
+	for (const RequestReport &report : reports) {
+		put_request(report.request);
+		put(report.held_token_count);
+	}
+}
+
+void Reader::request_reports(uint32_t &lowest_free_request_number, std::vector<RequestReport> &reports)
+{
+	const int count = get<uint8_t>();
+	lowest_free_request_number = get<uint32_t>();
+	if ((count == 0 && !lowest_free_request_number) || count > (int)max_request_reports)
+		ok = false;
+	for (int remaining = count; remaining > 0 && ok; remaining--) {
+		RequestReport report;
+		report.request = request();
+		report.held_token_count = get<int32_t>();
+		reports.push_back(report);
+	}
+}
+
+void Writer::put_liveness_ages(uint16_t first_node, const std::vector<uint8_t> &ages)
+{
+	put(first_node);
+	put((uint16_t)ages.size());
+	for (uint8_t age : ages)
+		put(age);
+}
+
+void Reader::liveness_ages(uint16_t &first_node, std::vector<uint8_t> &ages)
+{
+	first_node = get<uint16_t>();
+	const size_t count = get<uint16_t>();
+	if (count == 0 || count > max_age_nodes)
+		ok = false;
+	for (size_t remaining = count; remaining > 0 && ok; remaining--)
+		ages.push_back(get<uint8_t>());
+}
+
+// The top bits of an ask's length carry its other fields.
+constexpr int ask_lost_bit = 28, ask_priority_bit = 29, ask_only_if_held_bit = 31;
+
+void Writer::put_asks(const std::vector<Ask> &asks)
+{
+	put((uint8_t)asks.size());
+	for (const Ask &ask : asks) {
+		put_name(ask.name);
+		put(ask.offset);
+		put(ask.length | (uint32_t)ask.is_for_lost_bytes << ask_lost_bit |
+			(uint32_t)ask.priority << ask_priority_bit |
+			(uint32_t)ask.only_if_held << ask_only_if_held_bit);
+	}
+}
+
+std::vector<Ask> Reader::asks()
+{
+	std::vector<Ask> asks;
+	for (int remaining = get<uint8_t>(); remaining > 0 && ok; remaining--) {
+		Ask ask;
+		ask.name = name();
+		ask.offset = get<uint32_t>();
+		const uint32_t length = get<uint32_t>();
+		ask.length = length & ((1u << ask_lost_bit) - 1);
+		ask.is_for_lost_bytes = length >> ask_lost_bit & 1;
+		ask.priority = (Priority)(length >> ask_priority_bit & 3);
+		ask.only_if_held = length >> ask_only_if_held_bit;
+		ok = ok && (size_t)ask.priority < priority_count;
+		asks.push_back(ask);
+	}
+	return asks;
+}
+
+// Codes in an answer's bytes_ahead for the cases that have no number: not held; not held, but the ask is kept; held,
+// but still being read from storage.
 constexpr uint32_t not_held = UINT32_MAX, not_held_kept = UINT32_MAX - 1, held_reading = UINT32_MAX - 2;
 
-void put_head(Writer &w, const Datagram &d, uint32_t group)
+uint32_t encode_answer_state(const Answer &answer)
 {
-	w.put(group);
-	w.put(d.from);
-	for (const Stamp *s : { &d.stamp, &d.echo }) {
-		w.put(s->life.incarnation);
-		w.put(s->life.draw);
-		w.put(s->t);
-	}
-	const Self &self = d.self;
-	w.put(self.shard);
-	const OffLayout &off = self.storage;
-	const bool as_layout = off == OffLayout{};
-	w.put((uint8_t)(self.loaded << 1 | !as_layout << 3));
-	if (!as_layout) {
-		w.put(off.lacks);
-		w.put((uint8_t)(off.more.size() | (off.no_tables != 0) << 7));
-		if (off.no_tables)
-			w.put(off.no_tables);
-		for (uint8_t b : off.more)
-			w.put(b);
-	}
-	w.put_request(d.section.request);
-	const LaneRecord &r = d.section.rec;
-	w.put((uint8_t)(r.prompt ? 1 : 0));
-	w.put(r.cache);
-	w.put(r.step);
-	w.put(r.tokens);
-	w.put(r.log_to.shared);
-	w.put(r.log_to.parts);
-	w.put(d.roster);
-	w.put((uint8_t)(d.asking | !d.entries.empty() << 1 | !d.answers.empty() << 2 | d.meeting << 3 | !d.ago.empty() << 4 | (d.next || !d.requests.empty()) << 5 |
-			  d.as_before.has_value() << 6 | d.as_before_answer.has_value() << 7));
-	if (!d.entries.empty()) {
-		w.put((uint8_t)d.entries.size());
-		for (const Listing &e : d.entries)
-			w.put_listing(e);
-	}
-	if (d.next || !d.requests.empty()) {
-		w.put((uint8_t)d.requests.size());
-		w.put(d.next);
-		for (const RequestSaid &s : d.requests) {
-			w.put_request(s.request);
-			w.put(s.tokens);
-		}
-	}
-	if (!d.ago.empty()) {
-		w.put(d.ago_from);
-		w.put((uint16_t)d.ago.size());
-		for (uint8_t a : d.ago)
-			w.put(a);
-	}
-	w.put((uint8_t)d.asks.size());
-	for (const Ask &a : d.asks) {
-		w.put_name(a.name);
-		w.put(a.off);
-		w.put(a.len | (a.lost ? 1u << 28 : 0) | (uint32_t)a.of << 29 | (a.ready ? 1u << 31 : 0));
-	}
-	if (!d.answers.empty()) {
-		w.put((uint8_t)d.answers.size());
-		for (const Answer &s : d.answers) {
-			w.put_name(s.name);
-			w.put(!s.held ? s.kept ? not_held_kept : not_held : s.reading ? held_reading : s.ahead);
-		}
-	}
-	if (d.as_before) {
-		w.put(d.as_before->count);
-		w.put(d.as_before->digest);
-	}
-	if (d.as_before_answer) {
-		w.put((uint8_t)d.as_before_answer->same);
-		w.put(d.as_before_answer->digest);
+	if (!answer.is_held)
+		return answer.is_ask_kept ? not_held_kept : not_held;
+	return answer.is_reading ? held_reading : answer.bytes_ahead;
+}
+
+void Writer::put_answers(const std::vector<Answer> &answers)
+{
+	put((uint8_t)answers.size());
+	for (const Answer &answer : answers) {
+		put_name(answer.name);
+		put(encode_answer_state(answer));
 	}
 }
 
-}	// namespace
-
-uint32_t name_digest(const Name &n)
+std::vector<Answer> Reader::answers()
 {
-	Writer w;
-	w.put_name(n);
-	uint64_t h = 14695981039346656037ull;	// FNV-1a over the name's wire bytes, folded to 32 bits
-	for (char c : w.out) {
-		h ^= (uint8_t)c;
-		h *= 1099511628211ull;
+	std::vector<Answer> answers;
+	for (int remaining = get<uint8_t>(); remaining > 0 && ok; remaining--) {
+		Answer answer;
+		answer.name = name();
+		const uint32_t bytes_ahead = get<uint32_t>();
+		answer.is_held = bytes_ahead <= held_reading;
+		answer.bytes_ahead = bytes_ahead < held_reading ? bytes_ahead : 0;
+		answer.is_reading = bytes_ahead == held_reading;
+		answer.is_ask_kept = bytes_ahead == not_held_kept;
+		answers.push_back(answer);
 	}
-	return (uint32_t)(h ^ h >> 32);
+	return answers;
 }
 
-size_t listing_bytes(const Listing &e)
+void Writer::put_refresh(const KeptAskRefresh &refresh)
 {
-	// 19: node 4, life 8, seq 4, shard 2, flags 1; then the optional words and the two counted lists
-	return 19 + (e.storage.lacks ? 4 : 0) + (e.storage.no_tables ? 4 : 0) + 2 + 2 * e.storage.besides().size() + 1 + 2 * e.left.size();
+	put(refresh.count);
+	put(refresh.digest);
 }
 
-uint64_t listing_digest(const Listing &e)
+KeptAskRefresh Reader::refresh()
 {
-	Writer w;
-	w.put_listing(e);
-	// FNV-1a over its wire bytes, then a finalizer, so that the xor of many digests is as good as each
-	uint64_t h = 14695981039346656037ull;
-	for (char c : w.out) {
-		h ^= (uint8_t)c;
-		h *= 1099511628211ull;
-	}
-	h ^= h >> 30;
-	h *= 0xbf58476d1ce4e5b9ull;
-	h ^= h >> 27;
-	h *= 0x94d049bb133111ebull;
-	return h ^ (h >> 31);
+	KeptAskRefresh refresh;
+	refresh.count = get<uint16_t>();
+	refresh.digest = get<uint32_t>();
+	return refresh;
 }
 
-uint32_t group_identity(const Layout &l, const Terms &t, const Timing &times)
+void Writer::put_refresh_answer(const KeptAskRefresh::Answer &answer)
 {
-	uint64_t h = 14695981039346656037ull;	// FNV-1a, of each number's eight bytes
-	const auto mix = [&](uint64_t v) {
-		for (int k = 0; k < 8; k++) {
-			h ^= (v >> (8 * k)) & 0xff;
-			h *= 1099511628211ull;
-		}
-	};
-	mix(form);
-	mix(piece_bytes);
-	for (int v : { l.G, l.P, l.S, l.N, (int)l.stores.size(), (int)l.table_stages.size() })
-		mix((uint64_t)v);
-	for (const std::set<int> &stored : l.stores) {
-		mix(stored.size());
-		for (int q : stored)
-			mix((uint64_t)q);
-	}
-	for (int g : l.table_stages)
-		mix((uint64_t)g);
-	uint64_t up = 0, down = 0;
-	memcpy(&up, &t.link.up_mbit, sizeof up);
-	memcpy(&down, &t.link.down_mbit, sizeof down);
-	for (uint64_t v : { (uint64_t)t.n_ctx, t.range_bytes, (uint64_t)t.requesters_heard, t.link.trip_ns, t.link.jitter_ns, up, down,
-			    (uint64_t)t.allreduce_slices, times.poll, times.timeout, times.meet })
-		mix(v);
-	mix(t.model.stages.size());
-	for (const ModelShape::Stage &s : t.model.stages) {
-		mix(s.allreduces.size());
-		for (const AllreduceBytes &a : s.allreduces)
-			for (uint64_t v : { (uint64_t)a.own, (uint64_t)a.added })
-				mix(v);
-		for (uint64_t v : { (uint64_t)s.handoff.own, (uint64_t)s.handoff.added, s.handed_bytes, (uint64_t)s.rows_history, s.shard_bytes, s.tables_bytes })
-			mix(v);
-	}
-	return (uint32_t)(h ^ (h >> 32));
+	put((uint8_t)answer.matches);
+	put(answer.refresh_digest);
 }
 
-std::vector<char> encode(const Datagram &d, uint32_t group)
+KeptAskRefresh::Answer Reader::refresh_answer()
 {
-	Writer w;
-	put_head(w, d, group);
-	return std::move(w.out);
+	KeptAskRefresh::Answer answer;
+	const uint8_t matches = get<uint8_t>();
+	if (matches > 1)
+		ok = false;
+	answer.matches = matches == 1;
+	answer.refresh_digest = get<uint32_t>();
+	return answer;
 }
 
-std::vector<char> encode_piece(const Piece &p, int32_t from, uint32_t group)
+// Which optional parts a datagram carries, a bit each. wants_answer and starts_gossip have no bytes besides their bit.
+namespace part {
+constexpr uint8_t wants_answer = 1 << 0;
+constexpr uint8_t roster_entries = 1 << 1;
+constexpr uint8_t answers = 1 << 2;
+constexpr uint8_t starts_gossip = 1 << 3;
+constexpr uint8_t liveness_ages = 1 << 4;
+constexpr uint8_t request_reports = 1 << 5;
+constexpr uint8_t refresh = 1 << 6;
+constexpr uint8_t refresh_answer = 1 << 7;
+}  // namespace part
+
+uint8_t present_parts(const Datagram &datagram)
 {
-	Writer w;
-	w.out.reserve(piece_head_bytes + p.bytes.size());
-	w.put(piece_identity(group));
-	w.put(from);
-	w.put_name(p.name);
-	w.put(p.off);
-	w.put(p.total);
-	w.put(p.parity);
-	w.out.insert(w.out.end(), p.bytes.begin(), p.bytes.end());
-	return std::move(w.out);
+	int parts = 0;
+	parts |= datagram.wants_answer ? part::wants_answer : 0;
+	parts |= !datagram.roster_entries.empty() ? part::roster_entries : 0;
+	parts |= !datagram.answers.empty() ? part::answers : 0;
+	parts |= datagram.starts_gossip ? part::starts_gossip : 0;
+	parts |= !datagram.liveness_ages.empty() ? part::liveness_ages : 0;
+	parts |= datagram.lowest_free_request_number || !datagram.request_reports.empty() ? part::request_reports : 0;
+	parts |= datagram.kept_ask_refresh ? part::refresh : 0;
+	parts |= datagram.kept_ask_refresh_answer ? part::refresh_answer : 0;
+	return (uint8_t)parts;
 }
 
-std::optional<Kind> piece_kind(const std::vector<char> &bytes, uint32_t group)
+// What a piece datagram begins with, where a general one has the group's identity.
+uint32_t piece_group_id(uint32_t group_id) { return group_id ^ 0x6b6c7562; }
+
+}  // namespace
+
+std::vector<char> encode(const Datagram &datagram, uint32_t group_id)
 {
-	Reader r{ bytes };
-	if (r.get<uint32_t>() != piece_identity(group))
+	const uint8_t parts = present_parts(datagram);
+	Writer out;
+	out.put(group_id);
+	out.put(datagram.sender);
+	out.put_stamp(datagram.stamp);
+	out.put_stamp(datagram.echo);
+	out.put_node_record(datagram.node_record);
+	out.put_lane_record(datagram.lane);
+	out.put(datagram.roster_digest);
+	out.put(parts);
+	if (parts & part::roster_entries)
+		out.put_roster_entries(datagram.roster_entries);
+	if (parts & part::request_reports)
+		out.put_request_reports(datagram.lowest_free_request_number, datagram.request_reports);
+	if (parts & part::liveness_ages)
+		out.put_liveness_ages(datagram.first_age_node, datagram.liveness_ages);
+	out.put_asks(datagram.asks);
+	if (parts & part::answers)
+		out.put_answers(datagram.answers);
+	if (parts & part::refresh)
+		out.put_refresh(*datagram.kept_ask_refresh);
+	if (parts & part::refresh_answer)
+		out.put_refresh_answer(*datagram.kept_ask_refresh_answer);
+	return std::move(out.bytes);
+}
+
+std::optional<Datagram> decode(const std::vector<char> &bytes, uint32_t group_id)
+{
+	Reader in{ .bytes = bytes };
+	if (in.get<uint32_t>() != group_id)
 		return std::nullopt;
-	r.get<int32_t>();
-	const Name n = r.name();
-	return r.ok ? std::optional<Kind>(n.kind) : std::nullopt;
+	Datagram datagram;
+	datagram.sender = in.get<int32_t>();
+	datagram.stamp = in.stamp();
+	datagram.echo = in.stamp();
+	datagram.node_record = in.node_record();
+	datagram.lane = in.lane_record();
+	datagram.roster_digest = in.get<uint64_t>();
+	const uint8_t parts = in.get<uint8_t>();
+	datagram.wants_answer = parts & part::wants_answer;
+	datagram.starts_gossip = parts & part::starts_gossip;
+	if (parts & part::roster_entries)
+		datagram.roster_entries = in.roster_entries();
+	if (parts & part::request_reports)
+		in.request_reports(datagram.lowest_free_request_number, datagram.request_reports);
+	if (parts & part::liveness_ages)
+		in.liveness_ages(datagram.first_age_node, datagram.liveness_ages);
+	datagram.asks = in.asks();
+	if (parts & part::answers)
+		datagram.answers = in.answers();
+	if (parts & part::refresh)
+		datagram.kept_ask_refresh = in.refresh();
+	if (parts & part::refresh_answer)
+		datagram.kept_ask_refresh_answer = in.refresh_answer();
+	if (!in.ok || in.at != bytes.size())
+		return std::nullopt;
+	return datagram;
 }
 
-bool decode_piece(const std::vector<char> &bytes, uint32_t group, Piece &p, int32_t *from)
+std::vector<char> encode_piece(const Piece &piece, int32_t sender, uint32_t group_id)
 {
-	Reader r{ bytes };
-	if (r.get<uint32_t>() != piece_identity(group))
-		return false;
-	const int32_t sender = r.get<int32_t>();
-	if (from)
-		*from = sender;
-	p.name = r.name();
-	p.off = r.get<uint32_t>();
-	p.total = r.get<uint32_t>();
-	p.parity = r.get<uint8_t>();
-	if (!r.ok || (uint64_t)p.off + (bytes.size() - r.at) > p.total)
-		return false;
-	p.bytes.assign(bytes.begin() + (ptrdiff_t)r.at, bytes.end());
-	return true;
+	Writer out;
+	out.bytes.reserve(piece_header_bytes + piece.bytes.size());
+	out.put(piece_group_id(group_id));
+	out.put(sender);
+	out.put_name(piece.name);
+	out.put(piece.offset);
+	out.put(piece.total_bytes);
+	out.put(piece.parity_count);
+	out.bytes.insert(out.bytes.end(), piece.bytes.begin(), piece.bytes.end());
+	return std::move(out.bytes);
 }
 
-size_t header_size(const Datagram &d)
+std::optional<ReceivedPiece> decode_piece(const std::vector<char> &bytes, uint32_t group_id)
 {
-	return head_bytes + section_bytes + storage_bytes(d.self.storage) + requests_bytes(d) + listings_bytes(d.entries) + ask_bytes * d.asks.size() +
-	       (d.answers.empty() ? 0 : 1 + answer_bytes * d.answers.size()) + (d.ago.empty() ? 0 : ago_head_bytes + d.ago.size()) +
-	       (d.as_before ? as_before_bytes : 0) + (d.as_before_answer ? as_before_answer_bytes : 0);
+	Reader in{ .bytes = bytes };
+	if (in.get<uint32_t>() != piece_group_id(group_id))
+		return std::nullopt;
+	ReceivedPiece received;
+	received.sender = in.get<int32_t>();
+	Piece &piece = received.piece;
+	piece.name = in.name();
+	piece.offset = in.get<uint32_t>();
+	piece.total_bytes = in.get<uint32_t>();
+	piece.parity_count = in.get<uint8_t>();
+	if (!in.ok || (uint64_t)piece.offset + (bytes.size() - in.at) > piece.total_bytes)
+		return std::nullopt;
+	piece.bytes.assign(bytes.begin() + (ptrdiff_t)in.at, bytes.end());
+	return received;
 }
 
-size_t answers_size(size_t answers, bool as_before)
+std::optional<ValueKind> find_piece_kind(const std::vector<char> &bytes, uint32_t group_id)
 {
-	return (answers == 0 ? 0 : 1 + answer_bytes * answers) + (as_before ? as_before_answer_bytes : 0);
+	Reader in{ .bytes = bytes };
+	if (in.get<uint32_t>() != piece_group_id(group_id))
+		return std::nullopt;
+	in.get<int32_t>();  // the sender
+	const ValueName name = in.name();
+	return in.ok ? std::optional(name.kind) : std::nullopt;
 }
 
-void put_answers(Datagram &d, std::vector<Answer> &&answers, const std::optional<AsBefore::Answer> &as_before)
+// ---- sizes on the wire
+
+size_t roster_entry_bytes(const RosterEntry &entry)
 {
-	d.as_before_answer = as_before;
-	while (!answers.empty() && header_size(d) + answers_size(answers.size(), false) > datagram_bytes)
+	const StorageDiff &storage_diff = entry.storage_diff;
+	size_t bytes = 4 + 8 + 4 + 2 + 1;  // node, incarnation, version, shard, flags
+	bytes += storage_diff.missing_weights ? 4 : 0;
+	bytes += storage_diff.missing_tables ? 4 : 0;
+	bytes += 2 + 2 * storage_diff.extra_shards().size();
+	bytes += 1 + 2 * entry.former_shards.size();
+	return bytes;
+}
+
+size_t encoded_diff_bytes(const StorageDiff &storage_diff)
+{
+	if (storage_diff == StorageDiff{})
+		return 0;
+	return storage_diff_bytes + (storage_diff.missing_tables ? missing_tables_bytes : 0) +
+		storage_diff.extra_weights.size();
+}
+
+size_t answers_bytes(size_t answer_count, bool has_refresh_answer)
+{
+	return (answer_count == 0 ? 0 : 1 + answer_bytes * answer_count) +
+		(has_refresh_answer ? refresh_answer_bytes : 0);
+}
+
+size_t datagram_bytes(const Datagram &datagram)
+{
+	size_t bytes = min_header_bytes + encoded_diff_bytes(datagram.node_record.storage_diff) + lane_record_bytes;
+	if (!datagram.roster_entries.empty())
+		bytes += 1;  // their count
+	for (const RosterEntry &entry : datagram.roster_entries)
+		bytes += roster_entry_bytes(entry);
+	if (datagram.lowest_free_request_number || !datagram.request_reports.empty())
+		bytes += report_header_bytes + request_report_bytes * datagram.request_reports.size();
+	if (!datagram.liveness_ages.empty())
+		bytes += age_header_bytes + datagram.liveness_ages.size();
+	bytes += ask_bytes * datagram.asks.size();
+	bytes += answers_bytes(datagram.answers.size(), datagram.kept_ask_refresh_answer.has_value());
+	if (datagram.kept_ask_refresh)
+		bytes += refresh_bytes;
+	return bytes;
+}
+
+void add_answers(
+	Datagram &datagram, std::vector<Answer> &&answers, const std::optional<KeptAskRefresh::Answer> &refresh_answer)
+{
+	datagram.kept_ask_refresh_answer = refresh_answer;
+	const size_t bytes_before = datagram_bytes(datagram);  // the answer to the refresh included
+	const auto bytes_added = [&] { return answers_bytes(answers.size(), /*has_refresh_answer=*/false); };
+	while (!answers.empty() && bytes_before + bytes_added() > max_datagram_bytes)
 		answers.pop_back();
-	d.answers = std::move(answers);
+	datagram.answers = std::move(answers);
 }
 
-bool decode(const std::vector<char> &bytes, uint32_t group, Datagram &d)
-{
-	Reader r{ bytes };
-	d = Datagram{};
-	if (r.get<uint32_t>() != group)
-		return false;
-	d.from = r.get<int32_t>();
-	for (Stamp *s : { &d.stamp, &d.echo }) {
-		s->life.incarnation = r.get<uint32_t>();
-		s->life.draw = r.get<uint32_t>();
-		s->t = r.get<uint64_t>();
-	}
-	Self &self = d.self;
-	self.shard = r.get<int32_t>();
-	const uint8_t flags = r.get<uint8_t>();
-	self.loaded = flags & 2;
-	if (flags & 8) {
-		OffLayout &off = self.storage;
-		off.lacks = r.get<uint32_t>();
-		const uint8_t more = r.get<uint8_t>();
-		if (more & 0x80)
-			off.no_tables = r.get<uint32_t>();
-		for (int n = more & 0x7f; n > 0 && r.ok; n--)
-			off.more.push_back(r.get<uint8_t>());
-	}
-	d.section.request = r.request();
-	LaneRecord &c = d.section.rec;
-	const uint8_t has = r.get<uint8_t>();
-	c.prompt = (has & 1) != 0;
-	c.cache = r.get<int32_t>();
-	c.step = r.get<int32_t>();
-	c.tokens = r.get<int32_t>();
-	c.log_to.shared = r.get<int32_t>();
-	c.log_to.parts = r.get<int32_t>();
-	d.roster = r.get<uint64_t>();
-	const uint8_t asking = r.get<uint8_t>();
-	d.asking = asking & 1;
-	if (asking & 2)
-		for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--)
-			d.entries.push_back(r.listing());
-	d.meeting = (asking & 8) != 0;
-	if (asking & 32) {
-		const int n = r.get<uint8_t>();
-		d.next = r.get<uint32_t>();
-		if ((n == 0 && !d.next) || n > (int)requests_most)
-			return false;
-		for (int k = 0; k < n && r.ok; k++) {
-			RequestSaid s;
-			s.request = r.request();
-			s.tokens = r.get<int32_t>();
-			d.requests.push_back(s);
-		}
-	}
-	if (asking & 16) {
-		d.ago_from = r.get<uint16_t>();
-		const size_t n = r.get<uint16_t>();
-		if (n == 0 || n > ago_most)
-			return false;
-		for (size_t k = 0; k < n && r.ok; k++)
-			d.ago.push_back(r.get<uint8_t>());
-	}
-	for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
-		Ask a;
-		a.name = r.name();
-		a.off = r.get<uint32_t>();
-		a.len = r.get<uint32_t>();
-		a.ready = a.len >> 31;
-		a.of = (Class)(a.len >> 29 & 3);
-		a.lost = a.len >> 28 & 1;
-		a.len &= (1u << 28) - 1;
-		r.ok = r.ok && (size_t)a.of < classes;
-		d.asks.push_back(a);
-	}
-	if (asking & 4)
-		for (int n = r.get<uint8_t>(); n > 0 && r.ok; n--) {
-			Answer s;
-			s.name = r.name();
-			const uint32_t ahead = r.get<uint32_t>();
-			s.held = ahead <= held_reading;
-			s.reading = ahead == held_reading;
-			s.ahead = ahead < held_reading ? ahead : 0;
-			s.kept = ahead == not_held_kept;
-			d.answers.push_back(s);
-		}
-	if (asking & 64) {
-		AsBefore all;
-		all.count = r.get<uint16_t>();
-		all.digest = r.get<uint32_t>();
-		d.as_before = all;
-	}
-	if (asking & 128) {
-		AsBefore::Answer s;
-		const uint8_t same = r.get<uint8_t>();
-		s.same = same == 1;
-		s.digest = r.get<uint32_t>();
-		r.ok = r.ok && same <= 1;
-		d.as_before_answer = s;
-	}
-	return r.ok && r.at == bytes.size();
-}
-
-std::vector<uint32_t> pieces_asked(const Ask &a, uint32_t total, uint32_t window)
-{
-	std::vector<uint32_t> out;
-	uint32_t off = a.off - a.off % piece_bytes;
-	if (total > 0 && off >= total)
-		off = 0;
-	const uint32_t end = (uint32_t)std::min<uint64_t>(total, (uint64_t)off + (a.len ? a.len : window));
-	do {
-		out.push_back(off);
-		off += std::min(piece_bytes, total - off);
-	} while (off < end);
-	return out;
-}
-
-Piece piece_at(const Name &n, const std::vector<char> &bytes, uint32_t off)
-{
-	const uint32_t total = (uint32_t)bytes.size();
-	const uint32_t k = piece_len(total, off);
-	return Piece{ n, off, total, std::vector<char>(bytes.begin() + std::min(off, total), bytes.begin() + std::min(off, total) + k) };
-}
-
-Piece parity_at(const Name &n, const std::vector<char> &bytes, uint32_t off, uint32_t count)
-{
-	const uint32_t total = (uint32_t)bytes.size();
-	Piece p{ n, off, total, std::vector<char>(piece_len(total, off)), (uint8_t)count };
-	for (uint32_t i = 0; i < count; i++) {
-		const uint32_t from = off + i * piece_bytes, len = piece_len(total, from);
-		for (uint32_t b = 0; b < len; b++)
-			p.bytes[b] ^= bytes[from + b];
-	}
-	return p;
-}
-
-bool parity_fits(const Piece &p)
-{
-	return p.parity > 0 && p.off % piece_bytes == 0 && p.off / piece_bytes + p.parity <= pieces_of(p.total) && p.bytes.size() == piece_len(p.total, p.off);
-}
-
-std::vector<char> restored(const Piece &p, const std::vector<char> &bytes, uint32_t k)
-{
-	std::vector<char> out = p.bytes;
-	for (uint32_t i = 0; i < p.parity; i++) {
-		const uint32_t from = p.off + i * piece_bytes, len = piece_len(p.total, from);
-		if (from / piece_bytes != k)
-			for (uint32_t b = 0; b < len; b++)
-				out[b] ^= bytes[from + b];
-	}
-	out.resize(piece_len(p.total, k * piece_bytes));
-	return out;
-}
-
-std::vector<Piece> pieces_asked(const Ask &a, const std::vector<char> &bytes, uint32_t window)
-{
-	std::vector<Piece> out;
-	for (uint32_t off : pieces_asked(a, (uint32_t)bytes.size(), window))
-		out.push_back(piece_at(a.name, bytes, off));
-	return out;
-}
+// ---- digests
 
 namespace {
 
-// Whether what is said of a node's shards is within the layout: the one it is on, those its storage holds besides (a
-// bit each, no byte past the last shard's), those it left (ascending, as a datagram has them).
-bool of_layout(const Layout &l, int32_t shard, const OffLayout &storage, const std::vector<int32_t> &left = {})
+// FNV-1a, one byte at a time.
+struct Fnv1a {
+	uint64_t value = 14695981039346656037ull;
+
+	void add(uint8_t byte)
+	{
+		value ^= byte;
+		value *= 1099511628211ull;
+	}
+	void add_bytes(const std::vector<char> &bytes)
+	{
+		for (char byte : bytes)
+			add((uint8_t)byte);
+	}
+	void add_number(uint64_t number)  // its eight bytes, the lowest first
+	{
+		for (int k = 0; k < 8; k++)
+			add((uint8_t)(number >> (8 * k)));
+	}
+};
+
+}  // namespace
+
+uint32_t name_digest(const ValueName &name)
 {
-	const std::vector<uint8_t> &more = storage.more;
-	// one past the last it holds besides
-	const size_t past = more.empty() ? 0 : 8 * (more.size() - 1) + (size_t)std::bit_width(more.back());
-	return shard < l.S && more.size() <= ((size_t)l.S + 7) / 8 && past <= (size_t)l.S && (left.empty() || left.back() < l.S);
+	Writer out;
+	out.put_name(name);
+	Fnv1a digest;
+	digest.add_bytes(out.bytes);
+	return (uint32_t)(digest.value ^ digest.value >> 32);
 }
 
-}	// namespace
-
-bool of_layout(const Layout &l, const Graph &graph, const Datagram &d)
+uint64_t roster_entry_digest(const RosterEntry &entry)
 {
-	return std::all_of(d.asks.begin(), d.asks.end(), [&](const Ask &a) { return graph.of_layout(a.name); }) &&
-	       std::all_of(d.answers.begin(), d.answers.end(), [&](const Answer &s) { return graph.of_layout(s.name); }) && of_layout(l, d.self.shard, d.self.storage) &&
-	       std::all_of(d.entries.begin(), d.entries.end(), [&](const Listing &e) { return of_layout(l, e.shard, e.storage, e.left); });
+	Writer out;
+	out.put_roster_entry(entry);
+	Fnv1a digest;
+	digest.add_bytes(out.bytes);
+	// A finalizer mixes the bits, so that the xor of many digests is as good as each digest.
+	uint64_t hash = digest.value;
+	hash ^= hash >> 30;
+	hash *= 0xbf58476d1ce4e5b9ull;
+	hash ^= hash >> 27;
+	hash *= 0x94d049bb133111ebull;
+	return hash ^ (hash >> 31);
 }
 
-}	// namespace protocol
+uint32_t make_group_id(const Layout &layout, const GroupConfig &group_config, const Timing &timing)
+{
+	Fnv1a digest;
+	digest.add_number(wire_format_version);
+	digest.add_number(piece_bytes);
+
+	for (int count : { layout.G, layout.P, layout.S, layout.N, (int)layout.assigned_shards_by_node.size(),
+		     (int)layout.table_stages.size() })
+		digest.add_number((uint64_t)count);
+	for (const std::set<int> &stored : layout.assigned_shards_by_node) {
+		digest.add_number(stored.size());
+		for (int shard : stored)
+			digest.add_number((uint64_t)shard);
+	}
+	for (int stage : layout.table_stages)
+		digest.add_number((uint64_t)stage);
+
+	digest.add_number((uint64_t)group_config.n_ctx);
+	digest.add_number(group_config.range_bytes);
+	digest.add_number((uint64_t)group_config.max_requesters);
+	digest.add_number(group_config.link.one_way_delay_ns);
+	digest.add_number(group_config.link.jitter_ns);
+	digest.add_number(std::bit_cast<uint64_t>(group_config.link.up_mbit));
+	digest.add_number(std::bit_cast<uint64_t>(group_config.link.down_mbit));
+	digest.add_number((uint64_t)group_config.allreduce_slices);
+	digest.add_number(timing.refresh_interval);
+	digest.add_number(timing.failure_timeout);
+	digest.add_number(timing.gossip_interval);
+
+	digest.add_number(group_config.model.stages.size());
+	for (const ModelShape::StageShape &stage_shape : group_config.model.stages) {
+		digest.add_number(stage_shape.allreduces.size());
+		for (const AllreduceBytes &allreduce : stage_shape.allreduces) {
+			digest.add_number((uint64_t)allreduce.own);
+			digest.add_number((uint64_t)allreduce.added);
+		}
+		digest.add_number((uint64_t)stage_shape.handoff.own);
+		digest.add_number((uint64_t)stage_shape.handoff.added);
+		digest.add_number(stage_shape.output_bytes_per_token);
+		digest.add_number((uint64_t)stage_shape.row_history_tokens);
+		digest.add_number(stage_shape.weights_bytes);
+		digest.add_number(stage_shape.tables_bytes);
+	}
+	return (uint32_t)(digest.value ^ digest.value >> 32);
+}
+
+// ---- whether what a datagram says is within the layout
+
+// Whether the shards said of a node are within the layout: the one it is on, those its storage holds besides (a bitmap,
+// with no byte past the last shard's), and those it left (ascending).
+static bool are_shards_of_layout(
+	const Layout &layout, int32_t shard, const StorageDiff &storage_diff, const std::vector<int32_t> &former_shards)
+{
+	const std::vector<uint8_t> &extra_weights = storage_diff.extra_weights;
+	// one past the last shard in the bitmap (0: none)
+	const size_t end_shard = extra_weights.empty()
+		? 0
+		: 8 * (extra_weights.size() - 1) + (size_t)std::bit_width(extra_weights.back());
+	if (extra_weights.size() > ((size_t)layout.S + 7) / 8 || end_shard > (size_t)layout.S)
+		return false;
+	return shard < layout.S && (former_shards.empty() || former_shards.back() < layout.S);
+}
+
+bool is_within_layout(const Layout &layout, const Graph &graph, const Datagram &datagram)
+{
+	for (const Ask &ask : datagram.asks)
+		if (!graph.is_valid_name(ask.name))
+			return false;
+	for (const Answer &answer : datagram.answers)
+		if (!graph.is_valid_name(answer.name))
+			return false;
+	for (const RosterEntry &entry : datagram.roster_entries)
+		if (!are_shards_of_layout(layout, entry.shard, entry.storage_diff, entry.former_shards))
+			return false;
+	return are_shards_of_layout(layout, datagram.node_record.shard, datagram.node_record.storage_diff, {});
+}
+
+}  // namespace protocol

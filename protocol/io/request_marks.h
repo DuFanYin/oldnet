@@ -1,6 +1,6 @@
-// Request marks: what a node's storage keeps of the requests besides their logs. A mark is appended each time what the
-// node says of a requester changes. Marks outlive the requests' logs: that a request ended is remembered for good
-// (spec: Queue).
+// Request marks: what a node's storage keeps of the requests besides their logs. The node writes a mark each time what
+// it says of a requester changes. Marks outlive the logs, so the node remembers for good that a request ended (spec:
+// RequestQueue).
 #pragma once
 #include <algorithm>
 #include <cstddef>
@@ -13,47 +13,54 @@
 namespace protocol {
 
 struct RequestMark {
-	RequestId request;		// the requester's latest request; those before it have ended
-	// first: the step that yields its first token; n_gen: how many tokens it is to have (0: the request itself is
-	// not held)
-	int32_t first = 0, n_gen = 0;
+	RequestId request;  // the requester's latest; its earlier ones have ended
+	// first_token_step: the step that yields the first token. n_gen: how many tokens to generate (0: the node does
+	// not hold the request itself).
+	int32_t first_token_step = 0, n_gen = 0;
 	bool operator==(const RequestMark &) const = default;
 };
 
-inline constexpr size_t request_mark_bytes = 20;	// size of one mark in the storage
+inline constexpr size_t request_mark_bytes = 20;
 
-// The marks in a storage; of each requester the last one put counts. The file is compacted (rewritten with those alone)
-// once it holds twice as many lines as requesters, and at least `fewest`: its length follows the number of requesters,
-// however many requests come.
+// The marks in a storage's file, one per line. Only the last mark of each requester counts. The file is compacted,
+// rewritten with those alone, once it has at least min_lines lines and twice as many as requesters. So its length
+// follows the number of requesters, not of requests.
 class RequestMarks {
 public:
-	static constexpr size_t fewest = 64;
-	bool again() const { return lines_ >= std::max(fewest, 2 * last_.size()); }	// the next put compacts it
-	// how many lines the next put writes
-	size_t next_lines(const RequestMark &m) const { return again() ? last_.size() + !last_.count(m.request.requester) : 1; }
-	void put(const RequestMark &m)
+	static constexpr size_t min_lines = 64;
+	// Whether the next put compacts the file.
+	bool should_compact() const { return lines_ >= std::max(min_lines, 2 * latest_.size()); }
+	// How many lines the next put writes.
+	size_t lines_to_write(const RequestMark &mark) const
 	{
-		const size_t lines = next_lines(m);
-		lines_ = again() ? lines : lines_ + lines;
-		last_[m.request.requester] = m;
+		if (!should_compact())
+			return 1;
+		const bool is_new_requester = !latest_.count(mark.request.requester);
+		return latest_.size() + is_new_requester;
 	}
-	void found(const RequestMark &m)	// a line of the file, read back at startup
+	void put(const RequestMark &mark)
 	{
-		last_[m.request.requester] = m;
+		const size_t lines = lines_to_write(mark);
+		lines_ = should_compact() ? lines : lines_ + lines;
+		latest_[mark.request.requester] = mark;
+	}
+	void restore(const RequestMark &mark)  // a line of the file, read back at startup
+	{
+		latest_[mark.request.requester] = mark;
 		lines_++;
 	}
-	std::vector<RequestMark> last() const	// each requester's last mark
+	std::vector<RequestMark> latest_marks() const
 	{
-		std::vector<RequestMark> out;
-		for (const auto &[q, m] : last_)
-			out.push_back(m);
-		return out;
+		std::vector<RequestMark> marks;
+		for (const auto &[requester, mark] : latest_)
+			marks.push_back(mark);
+		return marks;
 	}
 	size_t lines() const { return lines_; }
 
 private:
-	std::map<int32_t, RequestMark> last_;	// by requester
-	size_t lines_ = 0;			// lines in the file
+	std::map<int32_t, RequestMark> latest_;  // by requester
+	size_t lines_ = 0;                       // in the file
 };
 
-}	// namespace protocol
+}  // namespace protocol

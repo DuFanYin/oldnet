@@ -1,5 +1,5 @@
-// What stays the same as long as a node lives: its number, the group's layout, terms and timetable, the group's
-// identity, the value graph. The node builds one; a unit that reads any of it keeps a reference to it.
+// What stays the same for a node's whole life: its number, the layout, the group's configuration, the timing and the
+// graph. The node builds one, and its units keep a reference to it.
 #pragma once
 #include <cstdint>
 
@@ -10,22 +10,30 @@
 namespace protocol {
 
 struct Env {
-	// group: the group's identity, a digest of the other three (group_identity)
-	Env(int id, const Layout &layout, const Terms &terms, const Timing &times, uint32_t group)
-		: id(id), layout(layout), terms(terms), times(times), group(group), graph(layout, terms), own(terms.link)
-	{
-	}
 	const int id;
 	const Layout &layout;
-	const Terms terms;
-	const Timing times;
-	const uint32_t group;
+	const GroupConfig config;
+	const Timing timing;
+	const uint32_t group_id;
 	const Graph graph;
-	const Link own;		// its own link: how fast it sends, and what it takes in at once
-	// How many nodes' links up its link down takes in at once (Link::givers_at_once): the givers' as the group's.
-	int givers_at_once() const { return own.givers_at_once(terms.link); }
-	// How long after an ask a value is asked for again, whoever is asked: by the group's link.
-	uint64_t again() const { return times.ask_again(terms.link); }
+	const Link own_link;  // how fast it sends and receives
+
+	// group_id: the digest of the layout, the configuration and the timing (make_group_id)
+	Env(int id, const Layout &layout, const GroupConfig &group_config, const Timing &timing, uint32_t group_id)
+		: id(id),
+		  layout(layout),
+		  config(group_config),
+		  timing(timing),
+		  group_id(group_id),
+		  graph(layout, group_config),
+		  own_link(group_config.link)
+	{
+	}
+
+	// How many providers the node's downlink takes in at once, if each has the group's link.
+	int max_providers() const { return own_link.max_providers(config.link); }
+	// How long after an ask a value is asked for again, by the group's link, whichever node was asked.
+	uint64_t retry_interval() const { return timing.retry_interval(config.link); }
 };
 
-}	// namespace protocol
+}  // namespace protocol

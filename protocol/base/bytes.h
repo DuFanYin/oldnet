@@ -1,5 +1,5 @@
-// An int32 field in a value's bytes, little-endian (the host's order: names.h asserts it): put_int appends one; int_at
-// reads one, 0 if it would pass the end.
+// Appends and reads an int32 field in a value's bytes, little-endian. The host must be little-endian too (names.h
+// asserts it).
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -8,19 +8,20 @@
 
 namespace protocol {
 
-inline void put_int(std::vector<char> &b, int32_t v)
+inline void append_int(std::vector<char> &bytes, int32_t value)
 {
-	const size_t n = b.size();
-	b.resize(n + 4);
-	memcpy(b.data() + n, &v, 4);
+	const size_t size = bytes.size();
+	bytes.resize(size + 4);
+	memcpy(bytes.data() + size, &value, 4);
 }
 
-inline int32_t int_at(const std::vector<char> &b, size_t at)
+// 0 if the field would pass the end.
+inline int32_t read_int(const std::vector<char> &bytes, size_t offset)
 {
-	int32_t v = 0;
-	if (at + 4 <= b.size())
-		memcpy(&v, b.data() + at, 4);
-	return v;
+	int32_t value = 0;
+	if (offset + 4 <= bytes.size())
+		memcpy(&value, bytes.data() + offset, 4);
+	return value;
 }
 
-}	// namespace protocol
+}  // namespace protocol

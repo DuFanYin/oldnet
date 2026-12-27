@@ -6,43 +6,62 @@ namespace protocol {
 
 namespace {
 
-NodeEvent pulled(const NodeState::Pull &p) { return { "pulled", { { "shard", p.shard }, { "done", p.done }, { "of", p.of } } }; }
-int tenths(const NodeState::Pull &p) { return p.of > 0 ? 10 * p.done / p.of : 0; }
-bool stores(const NodeState &s, int32_t shard) { return std::binary_search(s.stored.begin(), s.stored.end(), shard); }
-
-}	// namespace
-
-std::vector<NodeEvent> events(const NodeState &before, const NodeState &after)
+NodeEvent make_pulled_event(const NodeState::PullState &pull)
 {
-	std::vector<NodeEvent> out;
-	if (after == before)
-		return out;
-	const NodeState &b = before, &a = after;
-	if (a.shard != b.shard)
-		out.push_back({ "assigned", { { "shard", a.shard }, { "was", b.shard } } });
-	// the pull it was at is over, and its storage holds that shard: the last range was written
-	const bool same_pull = a.pull && b.pull && a.pull->shard == b.pull->shard;
-	if (b.pull && !same_pull && stores(a, b.pull->shard) && !stores(b, b.pull->shard))
-		out.push_back(pulled({ b.pull->shard, b.pull->of, b.pull->of }));
-	if (a.stored != b.stored)
-		out.push_back({ "stores", { { "shards", a.stored } } });
-	if (a.pull && (!same_pull || tenths(*a.pull) != tenths(*b.pull)))
-		out.push_back(pulled(*a.pull));
-	if (a.loaded && (!b.loaded || a.shard != b.shard))
-		out.push_back({ "ready", { { "shard", a.shard } } });
-	const bool same_request = a.request == b.request;
-	if (!same_request)
-		out.push_back({ "computes", { { "requester", a.request.requester }, { "request", a.request.number } } });
-	// the record is held against that of the same KV cache; another KV cache begins as one of no request does
-	const bool same_cache = same_request && a.kv_cache == b.kv_cache;
-	if (same_request && !same_cache && b.rec.cache != NONE)
-		out.push_back({ "dropped", { { "cache", b.rec.cache } } });
-	const LaneRecord from = same_cache ? b.rec : LaneRecord{};
-	if (a.rec.cache >= 0 && a.rec.cache > from.cache)
-		out.push_back({ "through", { { "step", a.rec.cache } } });
-	if (a.rec.step != NONE && a.rec.step != from.step)
-		out.push_back({ "step", { { "step", a.rec.step } } });
-	return out;
+	return { "pulled", { { "shard", pull.shard }, { "done", pull.written_count }, { "of", pull.range_count } } };
 }
 
-}	// namespace protocol
+int tenths(const NodeState::PullState &pull)
+{
+	return pull.range_count > 0 ? 10 * pull.written_count / pull.range_count : 0;
+}
+
+bool has_stored(const NodeState &state, int32_t shard)
+{
+	return std::binary_search(state.stored_shards.begin(), state.stored_shards.end(), shard);
+}
+
+}  // namespace
+
+std::vector<NodeEvent> events_between(const NodeState &before, const NodeState &after)
+{
+	std::vector<NodeEvent> events;
+	if (after == before)
+		return events;
+	if (after.shard != before.shard)
+		events.push_back({ "assigned", { { "shard", after.shard }, { "was", before.shard } } });
+
+	const bool is_same_pull = after.pull && before.pull && after.pull->shard == before.pull->shard;
+	if (before.pull && !is_same_pull) {
+		// The earlier pull is over. If the storage holds that shard now, its last range was written.
+		const auto &[shard, written_count, range_count] = *before.pull;
+		if (has_stored(after, shard) && !has_stored(before, shard))
+			events.push_back(make_pulled_event(
+				{ .shard = shard, .written_count = range_count, .range_count = range_count }));
+	}
+	if (after.stored_shards != before.stored_shards)
+		events.push_back({ "storage", { { "shards", after.stored_shards } } });
+	if (after.pull && (!is_same_pull || tenths(*after.pull) != tenths(*before.pull)))
+		events.push_back(make_pulled_event(*after.pull));
+	if (after.is_loaded && (!before.is_loaded || after.shard != before.shard))
+		events.push_back({ "ready", { { "shard", after.shard } } });
+
+	const bool is_same_request = after.request == before.request;
+	if (!is_same_request) {
+		const auto &[requester, number] = after.request;
+		events.push_back({ "request_started", { { "requester", requester }, { "request", number } } });
+	}
+	// The lane record is compared with that of the same KV cache. A new KV cache is compared with an empty record.
+	const bool is_same_cache = is_same_request && after.kv_cache_version == before.kv_cache_version;
+	if (is_same_request && !is_same_cache && before.lane_record.kv_cache_step != no_step)
+		events.push_back({ "dropped", { { "cache", before.lane_record.kv_cache_step } } });
+	const LaneRecord record_before = is_same_cache ? before.lane_record : LaneRecord{};
+	if (after.lane_record.kv_cache_step >= 0 && after.lane_record.kv_cache_step > record_before.kv_cache_step)
+		events.push_back({ "step_done", { { "step", after.lane_record.kv_cache_step } } });
+	if (after.lane_record.computing_step != no_step &&
+		after.lane_record.computing_step != record_before.computing_step)
+		events.push_back({ "step_started", { { "step", after.lane_record.computing_step } } });
+	return events;
+}
+
+}  // namespace protocol

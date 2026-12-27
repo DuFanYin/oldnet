@@ -1,15 +1,13 @@
-// Asks kept (Switches::asks_kept): a value is asked of the node that is to make it before any node has it, and that node
-// keeps the ask and gives the value the moment it has it. In a pipeline that flows the node that takes a value waits for
-// the one that makes it, so most values are asked before they are: kept, an ask costs the value one trip from the moment it
-// is made; not kept, the asker finds it at its next turn through the candidates.
+// Kept asks (OptimizationSwitches::kept_asks). A value that no node holds yet is asked of the node that will produce
+// it. That node keeps the ask and sends the value the moment it has it.
 //
-// That a node will make a value is a forecast: its record says where it stands, not that what it waits for will come.
-// So it decides nothing but where an ask waits. A node that holds the value is asked before any that is to make it, and
-// while an ask waits the asker goes on looking for a holder, as fast as without asks kept if its node is behind others.
+// That a node will produce a value is a forecast, so it decides only where an ask waits. A node that holds the value is
+// always asked first, and while an ask waits, the asker goes on looking for other holders.
 #pragma once
 #include <array>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -19,132 +17,159 @@
 #include "protocol/base/layout.h"
 #include "protocol/base/names.h"
 #include "protocol/base/settings.h"
-#include "protocol/evidence/evidence.h"
-#include "protocol/exchange/asking.h"
-#include "protocol/exchange/give.h"
+#include "protocol/exchange/fetcher.h"
 #include "protocol/exchange/holders.h"
-#include "protocol/exchange/holdings.h"
 #include "protocol/exchange/hooks.h"
-#include "protocol/serving/headers.h"
-#include "protocol/serving/run.h"
+#include "protocol/exchange/kept_ask_table.h"
+#include "protocol/exchange/local_values.h"
+#include "protocol/membership/peer_records.h"
+#include "protocol/serving/hosted_shard.h"
+#include "protocol/serving/lane.h"
+#include "protocol/serving/request_headers.h"
 #include "protocol/transport/datagram.h"
 
 namespace protocol {
 
-// The asking side of it: where each ask for a value no node is said to hold waits, and what the node it waits at said of
-// it. Said once, it is said again only as it says something new, or a poll period after, all that wait at one node together,
-// and then one word may go in place of them (AsBefore).
-class LeftAsks : public Waiting {
+// The fetching side: which node each ask is left with, and what that node said about it. A kept ask is repeated only if
+// it says something new, or after a refresh interval. The asks kept by one node are repeated together, and then one
+// message may replace them (KeptAskRefresh).
+class KeptAskFetcher : public FetchHook {
 public:
-	// asker: whose asks they are
-	LeftAsks(const Env &env, const Evidence &ev, const Lane &lane, const Headers &headers, const Asker &asker)
-		: env_(env), ev_(ev), lane_(lane), headers_(headers), asker_(asker), made_((size_t)env.layout.G, EMPTY)
+	// fetcher: the one whose asks these are.
+	KeptAskFetcher(const Env &env, const PeerRecords &peer_records, const Lane &lane,
+		const HostedShard &hosted_shard, const RequestHeaders &headers, const Fetcher &fetcher);
+	// Memory budget (max_memory_bytes), for so many names asked for (Fetcher::max_asked_names). Per name: 120 bytes
+	// for its state with the map entry, and 56 for an entry in unconfirmed_digests_. Per stage: one step.
+	static constexpr uint64_t bytes_per_name = 176;
+	static uint64_t max_memory_bytes(const Layout &layout, uint64_t names)
 	{
+		return names * bytes_per_name + (uint64_t)layout.G * sizeof(int32_t);
 	}
-	// Memory budget (Node::held_most), of so many names asked for (Asker::names_most): what is known of each ask
-	// besides, by its name (120 bytes with the map's), and a node told that its asks are as before for each at most
-	// (56); a step for each stage.
-	static constexpr uint64_t left_held = 176;
-	static uint64_t held_most(const Layout &layout, uint64_t names) { return names * left_held + (uint64_t)layout.G * sizeof(int32_t); }
-	Stay stay(Holding h, const Want &w, const Asked &a, uint64_t now) override;
-	Besides besides(Holding h, const Want &w, const Asked &a, uint64_t now) override;
-	std::vector<Ask> said(Holding h, const Want &w, const Asked &a, bool anew, uint64_t now) override;
-	std::map<int32_t, Same> together() override;
-	void answered(Holding h, const Answer &s, const Word &by) override;
-	void answered(const AsBefore::Answer &s, const Word &by) override;
-	std::vector<By> came(Holding h, const Name &n, const Fetch::Took &took, int32_t from, uint64_t now) override;
-	std::vector<By> made(const Name &n, uint64_t now) override;
-	void heard(const std::vector<int32_t> &of) override;
-	void gone(Holding h, const Name &n) override;
-	void run_changed() override;
+	ProducerChoice choose_producer(
+		LocalStore store, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) override;
+	ExtraSearch choose_extra_search(
+		LocalStore store, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) override;
+	std::vector<Ask> take_asks_to_repeat(LocalStore store, const MissingValue &missing_value,
+		const FetchState &fetch, bool says_something_new, uint64_t now) override;
+	std::map<int32_t, CombinedRefresh> take_refreshes() override;
+	void on_answer(LocalStore store, const Answer &answer, const AnswerSource &source) override;
+	void on_answer(const KeptAskRefresh::Answer &answer, const AnswerSource &source) override;
+	std::vector<Deadline> on_piece(LocalStore store, const ValueName &name, const FetchTable::PieceResult &result,
+		int32_t sender, uint64_t now) override;
+	std::vector<Deadline> on_value_stored(const ValueName &name, uint64_t now) override;
+	void on_nodes_changed(const std::vector<int32_t> &nodes) override;
+	void on_fetch_ended(LocalStore store, const ValueName &name) override;
+	void on_run_changed() override;
 
 private:
+	// What is known of one ask besides its FetchState.
+	struct KeptAskState {
+		// The last answer in which a node said that it keeps the ask. echo is 0 if none did, or if a piece of
+		// the value came since. It counts only while the ask is with that node (find_fetch_kept_by).
+		AnswerSource kept_answer;
+		// The value is late from this time on, because one produced at the same point of the step has come (0:
+		// none has).
+		uint64_t late_at = 0;
+		// When other holders were last looked for: the likely ones, and the next candidate of the round.
+		uint64_t searched_likely_at = 0;
+		uint64_t searched_next_at = 0;
+
+		// Until when the ask need not be repeated: answer_lifetime after kept_answer, but not once the value is
+		// late.
+		uint64_t suspended_until(uint64_t answer_lifetime) const;
+	};
+	// What a node is to a value it does not hold. not_producer: it will not produce it. unconfirmed: it stands in
+	// for a failed counterpart and has not answered yet (Holders::is_stand_in). later, soon: it will produce it.
+	// The order matters: a greater rank is preferred.
+	enum class ProducerRank : uint8_t { not_producer, unconfirmed, later, soon };
+	struct RankedProducer {
+		int32_t node = no_node;
+		ProducerRank rank = ProducerRank::not_producer;
+	};
+
+	// By the node's record (Graph::will_produce).
+	ProducerRank rank_by_record(int32_t node, const ValueName &name, uint64_t now) const;
+	// The rank of a node that has not answered this node.
+	ProducerRank rank_of_silent_node(
+		int32_t node, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+	ProducerRank rank_to_leave_ask_with(
+		int32_t node, const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+	// The node to leave the ask with (its node is no_node: none).
+	RankedProducer find_producer(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+	bool is_producer_behind(const MissingValue &missing_value, const FetchState &fetch, uint64_t now) const;
+	int32_t last_produced_step(int stage) const;
+	void record_produced(int32_t shard, int32_t step);  // a node on this shard computed this step
+	static bool is_ask_kept_by(int32_t node, const KeptAskState &kept_ask, const FetchState &fetch);
+	// The ask, if the node keeps it (nullptr otherwise).
+	const FetchState *find_fetch_kept_by(int32_t node, LocalStore store, const ValueName &name) const;
+	// The names of all asks this node keeps. nullopt: one message cannot replace them, because one has something
+	// new to say, or was kept in another incarnation of the node.
+	std::optional<std::set<ValueName>> names_to_refresh(int32_t node) const;
+
 	const Env &env_;
-	const Evidence &ev_;
+	const PeerRecords &peer_records_;
 	const Lane &lane_;
-	const Headers &headers_;
-	const Asker &asker_;
+	const HostedShard &hosted_shard_;
+	const RequestHeaders &request_headers_;
+	const Fetcher &fetcher_;
 
-	// What is known of one ask, beside what the asking side keeps of it (Asked)
-	struct Left {
-		// the node it is left with keeps it: its last word of that (echo 0: it said no such thing, or a piece of the value
-		// came since). Of that node alone: void once another is asked (kept_by)
-		Word kept;
-		uint64_t late_at = 0;	// a value made with it came, an answer's time before: it is late from then on (0: none did)
-		// when it was last looked for besides, near and at the next by name
-		uint64_t near_at = 0, next_at = 0;
-	};
-	std::array<std::map<Name, Left>, holdings> left_;	// by Holding, of the names asked for
-	// By stage: the farthest step known to be made on it, by what a node of it, or of a later stage, has said its KV cache
-	// includes, over all that nodes said while the run lasts (each stage made every step through it). What was made stays
-	// made, however long ago it was said and whatever became of that node since.
-	std::vector<int32_t> made_;
-	// the nodes told that their asks are as before and that have not confirmed it since, each with the digest sent
-	std::map<int32_t, uint32_t> unconfirmed_;
-	// of the asks said since the last word (together): the nodes to which kept ones were said again, their poll period
-	// over; and those to which one said something new
-	std::set<int32_t> again_, anew_;
-
-	// what a node is to a value it does not hold. no: it is not to make it. unheard: it stands in for the counterpart,
-	// which is gone, and has not answered (Holders::stands_in). later, soon: it is to make it later, or soon
-	enum class Maker : uint8_t { no, unheard, later, soon };
-	struct Made {
-		int32_t x = -1;
-		Maker maker = Maker::no;
-	};
-	Maker makes(int32_t x, const Name &n, uint64_t now) const;	// by its record, a forecast (Graph::makes)
-	Maker to_make(int32_t x, const Want &w, const Asked &a, uint64_t now) const;
-	Made maker_of(const Want &w, const Asked &a, uint64_t now) const;	// the one to leave it with (x -1: none)
-	bool behind(const Want &w, const Asked &a, uint64_t now) const;
-	int32_t made_to(int stage) const;
-	void says(int32_t shard, int32_t step);				// a node on this shard has made this step
-	static bool kept_by(int32_t x, const Left &l, const Asked &a) { return l.kept.echo != 0 && l.kept.from == x && a.to() == x && !a.taken(); }
-	const Asked *kept_by(int32_t x, Holding h, const Name &n) const;	// the ask of n, if x keeps it (nullptr: it does not)
+	// By LocalStore, then by name asked for.
+	std::array<std::map<ValueName, KeptAskState>, local_store_count> states_;
+	// By stage: the farthest step known to be computed there, over all that nodes said during the run. A node whose
+	// KV cache includes a step proves the step for its own stage and for every earlier one. This never goes back: a
+	// step once computed stays so, whatever becomes of the node. An earlier stage is never behind a later one.
+	std::vector<int32_t> produced_through_;
+	// The nodes that were sent a refresh and have not confirmed it, each with the digest sent.
+	std::map<int32_t, uint32_t> unconfirmed_digests_;
+	// Since the last take_refreshes: the nodes whose kept asks were repeated because their refresh interval was
+	// over, and the nodes that were sent an ask that says something new.
+	std::set<int32_t> refreshed_nodes_;
+	std::set<int32_t> nodes_told_something_new_;
 };
 
-// The giving side of it: the asks others left with this node for what its lane's run is to make. They have a quota of
-// their own: such asks come step after step without end, and in a shared one they would keep out those for what the
-// node holds. An ask past the quota is not kept, and its answer does not say it is.
-class KeptAsks : public Keeping {
+// The providing side: the asks others left here for what the lane's run will produce. They have a quota of their own.
+// Such asks come step after step without end, and in a shared quota they would keep out the asks for what the node has.
+// An ask beyond the quota is not kept, and the answer does not say that it is.
+class KeptAskProvider : public ProvideHook {
 public:
-	KeptAsks(const Env &env, const Verifier &verify, const Holdings &holdings)
-		: holdings_(holdings), left_(env, verify, holdings, Holding::run, most(env.layout, env.terms))
-	{
-	}
-	bool keep(const Ask &a, int32_t from, const Self &self, uint64_t now) override;
-	void forget(const Name &n, int32_t from) override;
-	Again as_before(const AsBefore &said, int32_t from) const override;
-	std::vector<Give::Gone> due(const std::vector<Name> &held_changed, const Self &self, uint64_t now) override;
-	void let_go(int32_t from, const RequestId &r) override;
-	void run_changed() override;
+	KeptAskProvider(const Env &env, const Verifier &verify, const LocalValues &local_values);
+	bool try_keep(const Ask &ask, int32_t asker, const NodeRecord &node_record, uint64_t now) override;
+	void drop_ask(const ValueName &name, int32_t asker) override;
+	RefreshResult check_refresh(const KeptAskRefresh &refresh, int32_t asker) const override;
+	std::vector<KeptAskTable::FinishedAsk> take_finished(
+		const std::vector<ValueName> &held_changed, const NodeRecord &node_record, uint64_t now) override;
+	void drop_step_asks(int32_t asker, const RequestId &request) override;
+	void on_run_changed() override;
 
-	const Give &asks() const { return left_; }
-	AsBefore left_by(int32_t from) const;	// what `from` left here, as it says it in one word
+	const KeptAskTable &kept_asks() const { return asks_; }
+	// The asks `asker` left here, as one refresh.
+	KeptAskRefresh expected_refresh_from(int32_t asker) const;
 
-	// As many as the takers of its values ask for at once, were it the only node of its shard left. Then the nodes of
-	// each other shard all pair with it (Placement::counterpart), as many as a shard has (two at least: it may stand in
-	// for one). The stage's other shards ask for its part of each all-reduce of a step, or a slice of it, and for the
-	// slice of the sum it makes, for the step they compute and the next (needs); the next stage's shards ask for its
-	// stage's output and its part of the handoff, for the step they compute and those they ask ahead.
-	static size_t most(const Layout &layout, const Terms &t);
-	// Memory budget (Node::held_most): each ask, and its name once more by its asker (by_asker_).
-	static uint64_t held_most(const Layout &layout, const Terms &t)
+	// As many asks as this node gets if it is the only one left on its shard. Then every node of a shard that takes
+	// its values has it as counterpart: as many as a shard has nodes, at least two. The other shards of its stage
+	// ask for its partial sum and its slice of the sum, for each all-reduce of two steps. The next stage's shards
+	// ask for its stage output and its partial sum of the handoff, for the step they compute and the
+	// fetch_ahead_steps after it.
+	static size_t max_count(const Layout &layout, const GroupConfig &group_config);
+	// Memory budget (max_memory_bytes): each ask, and its name once more in names_by_asker_.
+	static uint64_t max_memory_bytes(const Layout &layout, const GroupConfig &group_config)
 	{
-		const size_t n = most(layout, t);
-		return Give::held_most(n) + n * by_asker_held;
+		const size_t asks = max_count(layout, group_config);
+		return KeptAskTable::max_memory_bytes(asks) + asks * bytes_per_name;
 	}
 
 private:
-	static constexpr uint64_t by_asker_held = 64;
-	const Holdings &holdings_;
-	Give left_;
-	std::map<int32_t, std::set<Name>> by_asker_;	// the names of the same asks
+	static constexpr uint64_t bytes_per_name = 64;
 
-	void goes(const Name &n, int32_t from);		// from by_asker_
+	void erase_name(const ValueName &name, int32_t asker);  // from names_by_asker_
+
+	const LocalValues &local_values_;
+	KeptAskTable asks_;
+	std::map<int32_t, std::set<ValueName>> names_by_asker_;  // the names of the same asks
 };
 
-// The same for a requester, which asks for its tokens: whether node x, by what it says of itself (e), is to make token n, so
-// that the ask for it is left with x (Requester::attach).
-bool makes_token(const Graph &graph, int32_t x, const Entry &e, const Name &n);
+// For a requester, which asks for its tokens (Requester::set_producer_forecast): whether the node will produce this
+// token, by its record `peer`, so that the ask can be left with it.
+bool will_produce_token(const Graph &graph, int32_t node, const PeerRecord &peer, const ValueName &token);
 
-}	// namespace protocol
+}  // namespace protocol

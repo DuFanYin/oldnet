@@ -1,270 +1,315 @@
-// A node's loop: each input goes where it belongs, then the node does what it can now, one action at a time (settle),
-// and asks for what it lacks; where a run in its lane begins and ends; what moves the node to another shard. What it
-// hears and says is in talk.cpp.
+// A node's loop: where each input goes, what the node does then (reconcile), where a run in its lane begins and ends,
+// and how the node moves to another shard. What it hears and says is in messages.cpp.
+#include "protocol/node/node.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <format>
-
-#include "protocol/node/node.h"
 
 namespace protocol {
 
 namespace {
 
-Env env_of(const Layout &l, const ModelShape &m, const Settings &s, int id)
+Env make_env(const Layout &layout, const ModelShape &model, const Settings &settings, int id)
 {
-	const Terms terms = terms_of(s, m);
-	const Timing times = timing_of(s, l.P, terms);
-	return Env(id, l, terms, times, group_identity(l, terms, times));
+	const GroupConfig group_config = make_group_config(settings, model);
+	const Timing timing = make_timing(settings, layout.P, group_config);
+	return Env(id, layout, group_config, timing, make_group_id(layout, group_config, timing));
 }
 
-}	// namespace
-
-Node::Node(const Layout &l, const ModelShape &m, const Settings &s, int id, NodeNetwork &n, ComputeSide &c, NodeStorage &st)
-	: env(env_of(l, m, s, id)), layout(env.layout), terms(env.terms), switches(switches_of(s)), times(env.times), group(env.group), verify(s.verify != 0), id(id), net(n), cmp(c), store(st),
-	  verifier_(verify, [this](const std::string &what) { std::fputs(std::format("node {}: {}\n", this->id, what).c_str(), stderr); }), peers(env, changes_.peers), up(times, env.own, switches.parity ? times.run(env.own) : 0, terms.range_bytes),
-	  res(env), headers(logs, st, terms.n_ctx, changes_.header),
-	  told_(l.N),
-	  lane_(env, verifier_, res, cmp, store, logs, headers, changes_),
-	  holdings_(env, lane_, headers, logs, res, peers.placement, store, changes_), giver_(env, verifier_, peers.ev, up, holdings_),
-	  asker_(env, verifier_, peers.ev, peers.placement, peers.hearsay, res, store, headers, lane_, changes_)
+void print_mismatch(int node, const std::string &what)
 {
-	// the optimizations it runs with
-	if (switches.asks_kept) {
-		giver_.attach(&kept_asks_.emplace(env, verifier_, holdings_));
-		asker_.attach(&left_asks_.emplace(env, peers.ev, lane_, headers, asker_));
+	std::fputs(std::format("node {}: {}\n", node, what).c_str(), stderr);
+}
+
+}  // namespace
+
+Node::Node(const Layout &layout, const ModelShape &model, const Settings &settings, int id, NodeNetwork &network,
+	ComputeSide &compute, NodeStorage &storage)
+	: env(make_env(layout, model, settings, id)),
+	  network_(network),
+	  compute_(compute),
+	  storage_(storage),
+	  verifier_(settings.verify != 0, [id](const std::string &what) { print_mismatch(id, what); }),
+	  membership_(env, changes_.changed_nodes),
+	  uplink_(env.timing, env.own_link,
+		  make_switches(settings).parity ? env.timing.max_parity_group(env.own_link) : 0,
+		  env.config.range_bytes),
+	  hosted_shard_(env),
+	  request_headers_(logs_, storage_, env.config.n_ctx, changes_.new_header_values),
+	  request_reporter_(layout.N),
+	  lane_(env, verifier_, hosted_shard_, compute_, storage_, logs_, request_headers_, changes_),
+	  local_values_(env, lane_, request_headers_, logs_, hosted_shard_, membership_.placement, storage_, changes_),
+	  provider_(env, verifier_, membership_.peer_records, uplink_, local_values_),
+	  fetcher_(env, verifier_, membership_.peer_records, membership_.placement, hosted_shard_, storage_,
+		  request_headers_, lane_, changes_)
+{
+	// the optimizations that are switched on
+	if (make_switches(settings).kept_asks) {
+		provider_.attach(&kept_ask_provider_.emplace(env, verifier_, local_values_));
+		fetcher_.attach(&kept_ask_fetcher_.emplace(
+			env, membership_.peer_records, lane_, hosted_shard_, request_headers_, fetcher_));
 	}
 }
 
-void Node::start(uint64_t t, Life life, const std::set<int> &stored, const std::set<int> &tables)
+void Node::start(
+	uint64_t now, Incarnation incarnation, const std::set<int> &stored_shards, const std::set<int> &stored_tables)
 {
-	now = t;
-	peers.begins(t, life);
-	res.found(stored, tables);
-	const std::vector<StoredLog> held = store.logs_held();
-	logs.found(held);
-	headers.found(store.marks_held(), held);
-	res.moves_to(layout.home(id));
-	period_at = meet_at = t;
-	settle();	// it goes on from what its storage holds
+	now_ = now;
+	membership_.start_process(now, incarnation);
+	hosted_shard_.restore(stored_shards, stored_tables);
+	const std::vector<StoredLog> stored_logs = storage_.stored_logs();
+	logs_.restore(stored_logs);
+	request_headers_.restore(storage_.stored_marks(), stored_logs);
+	hosted_shard_.move_to_shard(env.layout.home_shard(env.id));
+	refresh_at_ = gossip_at_ = now;
+	reconcile();  // it goes on from what its storage holds
 }
 
 // ---- what comes in
 
-void Node::input(uint64_t t, Arrived &&in)
+void Node::input(uint64_t now, DatagramInput &&datagram)
 {
-	now = std::max(now, t);
-	message(in.from, std::move(in.bytes));
+	now_ = std::max(now_, now);
+	receive_datagram(datagram.sender, std::move(datagram.bytes));
 }
 
-void Node::input(uint64_t t, const Due &in)
+void Node::input(uint64_t now, WakeupInput wakeup)
 {
-	now = std::max(now, t);
-	if (in.of == Due::Of::link)
-		drain();
+	now_ = std::max(now_, now);
+	if (wakeup == WakeupInput::link)
+		use_free_uplink();
 	else
 		tick();
 }
 
-void Node::input(uint64_t t, Computed &&in)
+void Node::input(uint64_t now, ComputeAnswer &&answer)
 {
-	now = std::max(now, t);
-	// an answer for the lane's run goes to the lane if what it was asked in still stands (stands); then the node
-	// settles
-	const auto to_lane = [&](Of of, auto &&answer) {
-		if (stands(in.of, of)) {
-			answer(lane_);
-			settle();
-		}
-	};
-	switch (in.what) {
-	case Computed::What::partial: to_lane(Of::step, [&](Lane &l) { l.partial_out(in.of.step, in.allreduce, std::move(in.bytes)); }); break;
-	case Computed::What::sum: to_lane(Of::kv_cache, [&](Lane &l) { l.sum_out(in.of.step, in.allreduce, std::move(in.bytes)); }); break;
-	case Computed::What::hidden: to_lane(Of::kv_cache, [&](Lane &l) { l.hidden_out(in.of.step, std::move(in.bytes)); }); break;
-	case Computed::What::done: to_lane(Of::step, [&](Lane &l) { l.done(in.of.step, std::move(in.result)); }); break;
-	case Computed::What::head:	// (of the shard whose weights made it, the one loaded then: stands)
-		if (stands(in.of, Of::run) && res.loaded() >= 0) {
-			lane_.put_made(jobs_->head_made(in.of.step, now), std::move(in.bytes));
-			settle();
-		}
+	now_ = std::max(now_, now);
+	// An answer is taken only if what it was asked in still stands (is_current). Then the node reconciles.
+	//
+	// A sum or a stage output is stored by its name, whatever step is current. A partial sum stops the current step
+	// and `done` ends it, so these two must be of that step.
+	switch (answer.kind) {
+	case ComputeAnswer::Kind::partial_sum:
+		if (!is_current(answer.ticket, AnswerScope::step))
+			return;
+		lane_.on_partial_sum(answer.ticket.step, answer.allreduce, std::move(answer.bytes));
 		break;
-	case Computed::What::kv_cache_lost: to_lane(Of::kv_cache, [&](Lane &l) { l.drop_kv_cache(); }); break;
-	case Computed::What::loaded: loaded(in.of.load_epoch, in.ok); break;
+	case ComputeAnswer::Kind::sum:
+		if (!is_current(answer.ticket, AnswerScope::kv_cache))
+			return;
+		lane_.on_sum(answer.ticket.step, answer.allreduce, std::move(answer.bytes));
+		break;
+	case ComputeAnswer::Kind::stage_output:
+		if (!is_current(answer.ticket, AnswerScope::kv_cache))
+			return;
+		lane_.on_stage_output(answer.ticket.step, std::move(answer.bytes));
+		break;
+	case ComputeAnswer::Kind::done:
+		if (!is_current(answer.ticket, AnswerScope::step))
+			return;
+		lane_.on_step_done(answer.ticket.step, std::move(answer.result));
+		break;
+	case ComputeAnswer::Kind::head_partial_sum:
+		// The value is of the shard whose weights made it, so those must still be loaded.
+		if (!is_current(answer.ticket, AnswerScope::run) || hosted_shard_.loaded_shard() == no_shard)
+			return;
+		lane_.store_on_demand_value(
+			on_demand_values_->finish_head(answer.ticket.step, now_), std::move(answer.bytes));
+		break;
+	case ComputeAnswer::Kind::kv_cache_lost:
+		if (!is_current(answer.ticket, AnswerScope::kv_cache))
+			return;
+		lane_.drop_kv_cache();
+		break;
+	case ComputeAnswer::Kind::loaded:
+		if (!hosted_shard_.finish_load(answer.ticket.load_epoch, answer.ok))
+			return;
+		break;
 	}
+	reconcile();
 }
 
-void Node::input(uint64_t t, Stored &&in)
+void Node::input(uint64_t now, StorageAnswer &&answer)
 {
-	now = std::max(now, t);
-	switch (in.what) {
-	case Stored::What::range_read:
-		if (!in.ok && res.holds(in.range)) {
-			storage_failed();
+	now_ = std::max(now_, now);
+	switch (answer.kind) {
+	case StorageAnswer::Kind::range_read:
+		if (!answer.ok && hosted_shard_.stores_object(answer.range)) {
+			restart_with_empty_storage();
 			break;
 		}
-		holdings_.weights_read(in.range, in.ok, std::move(in.data), now);
-		settle();
+		local_values_.finish_weights_read(answer.range, answer.ok, std::move(answer.data), now_);
+		reconcile();
 		break;
-	case Stored::What::range_written:
-		res.written(in.range, store);
-		settle();
+	case StorageAnswer::Kind::range_written:
+		hosted_shard_.mark_range_written(answer.range, storage_);
+		reconcile();
 		break;
-	case Stored::What::rows_read:
-		if (!in.ok)	// (whichever run asked for them)
-			storage_failed();
-		else if (runs(in.run)) {
-			const Name rows = rows_name(lane_.request(), in.stage, in.step);
-			jobs_->made(rows, now);
-			lane_.put_made(rows, std::move(in.data));
-			settle();
+	case StorageAnswer::Kind::rows_read:
+		// A failed read counts whichever run asked for the rows.
+		if (!answer.ok)
+			restart_with_empty_storage();
+		else if (is_current_run(answer.run)) {
+			const ValueName rows = table_rows_name(lane_.request(), answer.stage, answer.step);
+			on_demand_values_->finish_job(rows, now_);
+			lane_.store_on_demand_value(rows, std::move(answer.data));
+			reconcile();
 		}
 		break;
-	// No settle for it: what the node decides by which values are written (how far its log is filled,
-	// Lane::fill; whether its storage holds a step back, Lane::compute_step) is seen at its next settle, a tick
-	// later at most.
-	case Stored::What::log_written:
-		if (Log *l = logs.find(in.log))
-			l->wrote(in.value);
-		else if (headers.wrote(in.log, in.value))	// its last token: no more of the request to compute
-			settle();
+	// The node does not reconcile for a written value. What it decides by them (Lane::log_values_to_fetch,
+	// Lane::start_step) is looked at in its next reconcile, a tick later at most.
+	case StorageAnswer::Kind::log_written:
+		if (is_header_log(answer.log)) {
+			// If it was the request's last token, the request is no longer one to compute.
+			if (request_headers_.record_token_written(answer.log, answer.value))
+				reconcile();
+		} else if (Log *log = logs_.find(answer.log)) {
+			log->mark_written(answer.value);
+		}
 		break;
-	case Stored::What::mark_written:
-		if (headers.wrote(in.mark))
-			told_.mark_written(in.mark.request.requester);
+	case StorageAnswer::Kind::mark_written:
+		if (request_headers_.record_mark_written(answer.mark))
+			request_reporter_.add_news(answer.mark.request.requester);
 		break;
-	// read for who asked it, another node or the lane's own step
-	case Stored::What::log_read:
-		if (!(of_header(in.log) ? headers.read_done(in.value, in.ok, in.data) : logs.read_done(in.log, in.value, in.ok)))
-			storage_failed();
-		// (read for a step of the lane's, or for another node while the lane's step takes it too)
-		if (in.ok)
-			lane_.read_from_log(in.value, in.data);
-		holdings_.log_read(in.value, in.ok, std::move(in.data), now);
-		settle();
+	// read for another node or for the lane's own step
+	case StorageAnswer::Kind::log_read:
+		if (is_header_log(answer.log) ? !request_headers_.finish_read(answer.value, answer.ok, answer.data)
+					      : !logs_.finish_read(answer.log, answer.value, answer.ok))
+			restart_with_empty_storage();
+		// The lane may need the value too, whoever it was read for.
+		if (answer.ok)
+			lane_.store_logged_value(answer.value, answer.data);
+		local_values_.finish_log_read(answer.value, answer.ok, std::move(answer.data), now_);
+		reconcile();
 		break;
 	}
 }
 
-// A value its storage holds could not be read: what the node says it holds it cannot give, and a log with a
-// step missing is no log a KV cache past that step can be made again from. The storage is taken as emptied, whole, and
-// the process starts again as a node wiped comes back (spec/2-decisions/whole: Unreadable)
-void Node::storage_failed()
-{
-	store.restart_emptied();
-}
+// The storage could not read a value it holds. The node cannot give what it said it holds, and a log with a step
+// missing cannot rebuild a KV cache past that step. So the whole storage counts as lost, and the process comes back as
+// a wiped node does (spec/decisions/log-replay-partial-view: AfterUnreadableStep).
+void Node::restart_with_empty_storage() { storage_.wipe_and_restart(); }
 
 void Node::tick()
 {
-	// Once per poll period: the work that walks every node heard. (For a datagram, or any other tick, a node's work
-	// is the same at any number of nodes.)
-	if (now - period_at >= times.poll) {
-		period_at = now;
-		up.forget(now, peers.ev.timeout);
-		peers.period(now);
+	// Work that goes over every endpoint heard of is done once per refresh interval, not for every input.
+	if (now_ - refresh_at_ >= env.timing.refresh_interval) {
+		refresh_at_ = now_;
+		uplink_.expire_records(now_, env.timing.failure_timeout);
+		membership_.forget_timed_out_requesters(now_);
 	}
-	told_.tick(now, times.poll);
-	const bool period = now - meet_at >= times.meet;
-	if (period) {
-		meet_at = now;
-		fill_vacancy();
+	request_reporter_.update_news(now_, env.timing.refresh_interval);
+	const bool is_new_interval = now_ - gossip_at_ >= env.timing.gossip_interval;
+	if (is_new_interval) {
+		gossip_at_ = now_;
+		move_if_needed();
 	}
-	settle();
-	// The nodes asked about themselves that did not answer are asked again. After settle, which asks for what the
-	// node lacks: of them, the one a value is asked of was asked with it.
-	peers.repeat_unanswered_asks(now, [&](int32_t x) { ask_about_itself(x); });
-	meet(period);
-}
-
-void Node::loaded(uint32_t epoch, bool ok)
-{
-	if (res.answered(epoch, ok))
-		settle();
+	reconcile();
+	// Asks again the nodes that have not answered. This comes after reconcile, because an ask for a value counts
+	// too: a node that was just sent one is not asked again.
+	for (int32_t endpoint : membership_.due_retries(now_))
+		send_probe(endpoint);
+	start_gossip(is_new_interval);
 }
 
 // ---- what it does now
 
-void Node::settle()
+void Node::reconcile()
 {
-	while (next()) {
+	while (take_next_action()) {
 	}
 	if (lane_.run()) {
-		lane_.note_stopped(now);
-		lane_.note_filled(asker_.holders().log_heard());
-		retain();
-		jobs_->begin();
+		lane_.record_idle_since(now_);
+		lane_.record_backfill_start(fetcher_.holders().max_stage_log_step());
+		drop_unneeded_values();
+		on_demand_values_->start_ready_jobs();
 	}
-	list_itself();
-	self_ = make_self();
-	lane_.keep_record();
-	// What changed since it last settled is taken of the change list here, each list once, at these points in this
-	// order, and nowhere else. `held` has two readers, the asks kept (kept) and what the run wants (ask): both read
-	// this one copy. The nodes heard are taken after the asks kept are looked at: taking them writes who is gone
-	// into the placement, which those read.
-	Changes since;
+	update_own_entry();
+	node_record_ = NodeRecord{ .shard = hosted_shard_.current_shard(),
+		.is_loaded = hosted_shard_.is_loaded(),
+		.storage_diff = membership_.roster.own_entry().storage_diff };
+	lane_.update_record();
+	// The change list is taken here and nowhere else, each list once, in this order. held_changed has two readers,
+	// answer_kept_asks and make_asks, and both read this one copy. changed_nodes is taken after the kept asks are
+	// looked at: taking it writes into the placement which nodes are failed, and the kept asks read the placement.
+	ChangeList taken_changes;
 	if (lane_.run()) {
-		// the run's values, then what came into its header's memory
-		since.held = Changes::take(changes_.held);
-		for (const Name &n : Changes::take(changes_.header))
-			since.held.push_back(n);
-		tell_no_more(giver_.kept(Holding::run, since.held, self_, now));
+		// the run's values, then those that came into its header's memory
+		taken_changes.held_changed = ChangeList::take(changes_.held_changed);
+		for (const ValueName &name : ChangeList::take(changes_.new_header_values))
+			taken_changes.held_changed.push_back(name);
+		tell_value_will_not_come(
+			provider_.answer_kept_asks(LocalStore::run, taken_changes.held_changed, node_record_, now_));
 	}
-	tell_no_more(giver_.kept(Holding::weights, Changes::take(changes_.read_weights), self_, now));
-	tell_no_more(giver_.kept(Holding::logs, Changes::take(changes_.read_logs), self_, now));
-	since.peers = peers.take_changed(now);	// as they said, or by time alone
-	since.put = Changes::take(changes_.put);
-	since.coming = Changes::take(changes_.coming);
-	say(asker_.ask(since, mates.first_copy(), now));
-	drain();
+	tell_value_will_not_come(provider_.answer_kept_asks(
+		LocalStore::weights, ChangeList::take(changes_.weights_read_for_peers), node_record_, now_));
+	tell_value_will_not_come(provider_.answer_kept_asks(
+		LocalStore::logs, ChangeList::take(changes_.logs_read_for_peers), node_record_, now_));
+	taken_changes.changed_nodes = membership_.take_changed_nodes(now_);  // by what they said, or by time alone
+	verifier_.check([&] { return membership_.find_liveness_mismatch(now_) == no_node; }, [&] {
+		return std::format("node {} has failed by the placement but not by the liveness, or the reverse",
+			membership_.find_liveness_mismatch(now_));
+	});
+	taken_changes.run_value_puts = ChangeList::take(changes_.run_value_puts);
+	taken_changes.arriving_changed = ChangeList::take(changes_.arriving_changed);
+	send_asks(fetcher_.make_asks(taken_changes, shard_peers_.should_pull_first_copy(), now_));
+	use_free_uplink();
 }
 
-bool Node::next()
+bool Node::take_next_action()
 {
-	if (choose())
+	if (update_request())
 		return true;
-	if (res.to_load()) {				// its shard's weights, which its storage holds
+	// its shard's weights, which its storage holds
+	if (hosted_shard_.should_load()) {
 		drop_kv_cache();
-		res.load(cmp);
+		hosted_shard_.start_load(compute_);
 		return true;
 	}
-	// What its storage is to hold and does not (Residence::pull), whatever its node does: the storage is the
-	// device's
-	if (res.pull())
+	// The storage pulls what it should hold, whatever the node computes.
+	if (hosted_shard_.start_pull())
 		return true;
-	if (res.loaded() != res.shard())		// a step is computed on a shard, with its weights loaded
+	// A step needs the weights of the shard the node is on.
+	if (hosted_shard_.loaded_shard() != hosted_shard_.current_shard())
 		return false;
-	if (!lane_.head())
+	if (!lane_.loaded_request())
 		return false;
-	std::optional<Name> rows;	// the rows its next step lacks
-	if (lane_.next(rows))
+	if (lane_.advance())
 		return true;
-	// its rows, which its own storage holds though its weights were loaded with no tables there: read as for
-	// any node that asks them, no node asked
-	return rows && jobs_->for_own_step(*rows, now);
+	// The next step lacks its table rows, and the storage may have them: its tables came after the weights were
+	// loaded. They are read as for another node that asks.
+	const std::optional<ValueName> rows = lane_.find_missing_rows();
+	return rows && on_demand_values_->start_own_rows_job(*rows, now_);
 }
 
-// The lane computes the first request of those to compute (Headers::first), whatever step it is at: when another comes
-// before it, that one is taken up, and this one waits in the queue, its logs kept. That drops its KV cache, so it is
-// done only once a timeout has shown that the other is not computed elsewhere already. With none to compute, the
-// one it has stays until it is over: it lacks tokens that a node there has. true: its run ended or one began; what the
-// node asks and gives of the run is dropped with it, and created with the new one.
-bool Node::choose()
+// The lane computes the first request in the queue (RequestHeaders::choose_request), whatever step it is at. Switching
+// drops the KV cache. So if that has steps in it, the lane switches only after no live node has said for a failure
+// timeout that it has every token of the other request. With none to compute, the lane keeps its request until that is
+// over: it lacks tokens that another node has.
+bool Node::update_request()
 {
-	const bool has_steps = lane_.run() && lane_.run()->kv.cache >= 0;	// in its KV cache; an empty one costs nothing to drop
-	const std::optional<RequestId> kept = has_steps ? std::optional(lane_.request()) : std::nullopt;
-	std::optional<RequestId> r = headers.first([this](int32_t x) { return is_there(x); }, kept, now, times.timeout);
-	if (!r && headers.unfinished(lane_.request()))
-		r = lane_.request();
-	if (!lane_.tell(r))
+	// the request whose KV cache has steps in it (an empty one costs nothing to drop)
+	std::optional<RequestId> request_with_kv_cache;
+	if (lane_.run() && lane_.run()->kv_cache.last_step >= 0)
+		request_with_kv_cache = lane_.request();
+	const auto is_there = [this](int32_t node) { return this->is_alive(node); };
+	std::optional<RequestId> request =
+		request_headers_.choose_request(is_there, request_with_kv_cache, now_, env.timing.failure_timeout);
+	if (!request && request_headers_.is_unfinished(lane_.request()))
+		request = lane_.request();
+	if (!lane_.switch_request(request))
 		return false;
-	changes_.run_over();
-	// what goes with the run, and is made with one: in this one place
+	changes_.clear_run();
+	// What belongs to a run is made and dropped with it, in this one place.
 	if (lane_.run())
-		jobs_.emplace(lane_, cmp, store);
+		on_demand_values_.emplace(lane_, hosted_shard_, compute_, storage_);
 	else
-		jobs_.reset();
-	holdings_.run_changed(jobs_ ? &*jobs_ : nullptr);
-	giver_.run_changed();
-	asker_.run_changed(jobs_ ? &*jobs_ : nullptr);
+		on_demand_values_.reset();
+	local_values_.on_run_changed(on_demand_values_ ? &*on_demand_values_ : nullptr);
+	provider_.on_run_changed();
+	fetcher_.on_run_changed(on_demand_values_ ? &*on_demand_values_ : nullptr);
 	return true;
 }
 
@@ -274,99 +319,107 @@ void Node::drop_kv_cache()
 		lane_.drop_kv_cache();
 }
 
-// Lets go of what the lane's run need not keep (Lane::retain), and of what it made for others once no one has asked for
-// it for a timeout.
-void Node::retain()
+// Drops what the run need not keep (Lane::drop_unneeded_values), and what it made for others once no one has asked for
+// it for a failure timeout.
+void Node::drop_unneeded_values()
 {
-	lane_.retain(jobs_->heads_asked(), jobs_->changes());
-	lane_.drop_made(jobs_->expire(now, peers.ev.timeout, verifier_));
+	lane_.drop_unneeded_values(on_demand_values_->asked_head_steps(), on_demand_values_->version());
+	lane_.drop_on_demand_values(on_demand_values_->take_expired(now_, env.timing.failure_timeout, verifier_));
 }
 
-bool Node::stands(const Ticket &t, Of of) const
+bool Node::is_current(const Ticket &ticket, AnswerScope scope) const
 {
-	if (t.load_epoch != res.epoch() || !runs(t.run))
+	if (ticket.load_epoch != hosted_shard_.load_epoch() || !is_current_run(ticket.run_number))
 		return false;
-	const KvCache &kv = lane_.run()->kv;
-	return of == Of::run || (t.kv_cache == kv.version && (of == Of::kv_cache || (kv.step && kv.step->i == t.step)));
+	if (scope == AnswerScope::run)
+		return true;
+	const KvCacheState &kv_cache = lane_.run()->kv_cache;
+	if (ticket.kv_cache_version != kv_cache.version)
+		return false;
+	return scope == AnswerScope::kv_cache || (kv_cache.step && kv_cache.step->step == ticket.step);
 }
 
 // ---- what moves it
 
-// A vacant shard is filled by the nodes themselves: each works out who goes where and whether it is the one to go, on
-// the word of the node that stays on its shard, said since it was matched (shard_to_fill); a node that waits for that
-// word asks for it, once a meeting period; the word heard, it is judged again at once (Node::hear). What it has
-// computed is in the logs; its KV cache is dropped, in the middle of a step as well.
-void Node::fill_vacancy()
+// The nodes fill a vacant shard by themselves: each works out who goes where and whether it is the one to go
+// (decide_move). It leaves on the word of a node that stays on its shard, said since it was matched. While it waits for
+// that word it asks for it once per gossip interval, and it judges again as soon as the word is heard
+// (handle_datagram). What it has computed is in its logs. Its KV cache is dropped, even in the middle of a step.
+void Node::move_if_needed()
 {
-	const ToFill f = shard_to_fill(env, peers.ev, peers.hearsay, peers.placement, peers.roster, res.shard(), now, matched);
-	mates = f.mates;
-	if (f.ask >= 0)
-		ask_about_itself(f.ask);
-	if (f.to < 0)
+	const MoveDecision decision =
+		decide_move(env, membership_, hosted_shard_.current_shard(), vacancy_match_, now_);
+	shard_peers_ = decision.shard_peers;
+	vacancy_match_ = decision.match;
+	if (decision.node_to_confirm != no_node)
+		send_probe(decision.node_to_confirm);
+	if (decision.shard_to_move_to == no_shard)
 		return;
-	leave(f.to);
+	move_to_shard(decision.shard_to_move_to);
 	counts_.moves++;
 }
 
-void Node::leave(int32_t to)
+void Node::move_to_shard(int32_t shard)
 {
 	drop_kv_cache();
-	res.moves_to(to);
-	left_on = mates.said;
-	mates = {};
-	matched = {};
+	hosted_shard_.move_to_shard(shard);
+	move_confirmed_by_ = shard_peers_.lowest_confirmed_below_self;
+	shard_peers_ = {};
+	vacancy_match_ = {};
 }
 
 // ---- what is read of it
 
 NodeState Node::state() const
 {
-	NodeState s;
-	s.shard = self_.shard;
-	s.loaded = self_.loaded;
-	s.stored.assign(res.stored().begin(), res.stored().end());
-	if (res.pulled() && res.pulled()->unit.kind == Kind::weights)
-		s.pull = NodeState::Pull{ res.pulled()->unit.at, res.pulled()->done, res.pulled()->ranges };
-	s.request = lane_.request();
-	s.kv_cache = lane_.run() ? lane_.run()->kv.version : 0;
-	s.rec = lane_.record();
-	return s;
+	NodeState state;
+	state.shard = node_record_.shard;
+	state.is_loaded = node_record_.is_loaded;
+	state.stored_shards.assign(hosted_shard_.stored_shards().begin(), hosted_shard_.stored_shards().end());
+	if (const auto &pulled = hosted_shard_.pull_progress(); pulled && pulled->object.kind == ValueKind::weights)
+		state.pull = NodeState::PullState{ .shard = pulled->object.shard(),
+			.written_count = pulled->written_count,
+			.range_count = pulled->range_count };
+	state.request = lane_.request();
+	state.kv_cache_version = lane_.run() ? lane_.run()->kv_cache.version : 0;
+	state.lane_record = lane_.record();
+	return state;
 }
 
-std::string Node::waits() const
+Node::Counts Node::counts() const
 {
-	std::string s = std::format("node {}: shard {}{}", id, res.shard(), res.loaded() == res.shard() ? "" : " (not loaded)");
-	s += asker_.waits(Holding::weights, now);
+	Counts counts = counts_;
+	counts.steps_blocked_by_storage = lane_.storage_blocked_count();
+	const FetchTable::DuplicateCounts duplicate_counts = fetcher_.duplicate_counts();
+	counts.provider_switches = duplicate_counts.switches;
+	counts.pieces_left_in_flight = duplicate_counts.left_in_flight;
+	counts.duplicate_pieces_after_switch = duplicate_counts.after_switch;
+	counts.duplicate_pieces_from_search = duplicate_counts.from_search;
+	return counts;
+}
+
+std::string Node::describe_waiting() const
+{
+	const bool is_loaded = hosted_shard_.loaded_shard() == hosted_shard_.current_shard();
+	std::string line = std::format(
+		"node {}: shard {}{}", env.id, hosted_shard_.current_shard(), is_loaded ? "" : " (not loaded)");
+	line += fetcher_.describe_waiting(LocalStore::weights, now_);
 	if (lane_.run())
-		s += lane_.waits() + asker_.waits(Holding::run, now);
-	return s;
+		line += lane_.describe_waiting() + fetcher_.describe_waiting(LocalStore::run, now_);
+	return line;
 }
 
-// ---- what it holds: the bytes it holds now, and the most it may hold, each part's own most added up
-
-uint64_t Node::held_bytes() const
+uint64_t Node::memory_bytes() const
 {
-	uint64_t b = headers.held_bytes() + holdings_.held_bytes() + asker_.held_bytes() + (lane_.run() ? lane_.run()->values.bytes() : 0);
-	// ... and what its storage has not written yet, the bytes of which the lane's memory shares no more
-	for (const auto &[id, log] : logs.all())
-		for (const auto &[n, bytes] : log.putting())
-			if (!lane_.run() || !lane_.run()->values.held(n))
-				b += bytes;
-	return b;
+	uint64_t total = request_headers_.memory_bytes() + local_values_.memory_bytes() + fetcher_.memory_bytes();
+	if (lane_.run())
+		total += lane_.run()->values.total_bytes();
+	// What the storage has not written yet, unless the run's memory shares its bytes.
+	for (const auto &[id, log] : logs_.all())
+		for (const auto &[name, bytes] : log.unwritten_values())
+			if (!lane_.run() || !lane_.run()->values.find(name))
+				total += bytes;
+	return total;
 }
 
-Node::HeldMost Node::held_most(const Layout &layout, const Terms &t, const Timing &times, int tokens, const ValueBytes &b)
-{
-	const uint64_t askers = 2 * (uint64_t)layout.P + 1;
-	HeldMost h;
-	h.values = request_values_most(layout, t, tokens, b);
-	h.serving = Give::made_most(layout, tokens, b) + askers * Uplink::outbox_most(times, t.link, Give::names_asked) + Holdings::read_most(t);
-	const size_t stored = Give::stored_most(t.link, times.ask_again(t.link));	// (of the weights, of the logs, and of the lane)
-	h.tables = Peers::held_most(layout, t) + Placement::held_most(layout) + Far::held_most(layout.N) + Slots::held_most(t.link.givers_at_once()) + 3 * Give::held_most(stored) +
-		   KeptAsks::held_most(layout, t) + Uplink::gave_most(times, t.link) + Headers::held_most(t.n_ctx, t.requesters_heard) + Told::held_most(layout.N, t.requesters_heard);
-	h.tables += Asker::held_most(layout, t, tokens) + LeftAsks::held_most(layout, Asker::names_most(layout, t, tokens));
-	h.pulled = Residence::held_most(t);
-	return h;
-}
-
-}	// namespace protocol
+}  // namespace protocol

@@ -1,9 +1,9 @@
-// The protocol's settings: the times and sizes every node of a run goes by, each settable by name (a plan file's "set"
-// lines, simulate's --set). They come from outside: a node is given them as Terms, Switches and Timing, and no part of
-// the protocol holds Settings whole.
+// The protocol's settings: the times and sizes that every node of a run goes by. Each can be set by name, in a plan
+// file's "set" lines or with simulate's --set. The protocol keeps them in three parts, GroupConfig,
+// OptimizationSwitches and Timing, and never holds Settings whole.
 #pragma once
 #include <algorithm>
-#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -14,249 +14,239 @@
 namespace protocol {
 
 // Settings are in milliseconds or seconds; the protocol's clock is in nanoseconds.
-inline uint64_t ms_ns(double ms) { return (uint64_t)(ms * 1e6); }
-inline uint64_t s_ns(double s) { return (uint64_t)(s * 1e9); }
+inline uint64_t ms_to_ns(double ms) { return (uint64_t)(ms * 1e6); }
+inline uint64_t s_to_ns(double s) { return (uint64_t)(s * 1e9); }
 
-// Hand-picked defaults, each defined here and nowhere else. Each lies within the range its constraints leave
-// (planning/numbers.h computes the range under any conditions, and what follows from the number chosen) for the study's
-// layouts: 20 stages of 16 shards, 320 to 1600 nodes, eight shards stored per node; a 24 ms trip, 20 Mbit/s up, one
-// datagram in a thousand lost; a shard loaded in 5.3 s. A group under other conditions sets its own (its plan's set
-// lines).
-namespace chosen {
-// The failure timeout. Lower bound: one and a half times the age the news of a live node can reach, or the longest a
-// node may hear nothing before it judges again (3.2 s at 320 nodes, 3.7 s at 1600). Upper bound: 5.3 s, the time a
-// node's replacement takes. At 4 s a node cut off or stopped for 2.1 s (1.6 s at 1600 nodes) is declared gone by no
-// one. The lower bound is a premise of the rules, the upper only a cost: a layout whose lower bound is above 4 s goes
-// by that bound unless it sets a value (planning::failure_timeout_ms).
-inline constexpr double failure_timeout_ms = 4000;
-// The poll period. Range: from 73 ms, the time an answer takes, to a quarter of the timeout, so that a kept ask is
-// repeated three times before it expires. Chosen at the top: the least work, and the three repeats are the margin
-// against loss.
-inline constexpr double poll_ms = 1000;
-// The meeting period. Upper bound: the oldest news of a live node must stay within two thirds of the timeout (news
-// reaches every node within a few times log N meetings). Lower bound: meetings may take a hundredth of the uplink and
-// of a core; a meeting's two columns cost one byte per node each.
-inline constexpr double meet_ms = 250;
-// How many nodes must tell a requester that they wrote its request, or that it ended, before the requester counts that
-// as done (capped at the number of shards: a group able to compute has that many nodes). It covers the few seconds
-// until every node has heard: with seven tenths of the nodes destroyed in that time, all of these are among them once
-// in a hundred thousand. Upper bound: as many as a requester can talk to within a round trip or two.
-inline constexpr int nodes_said = 33;
-}	// namespace chosen
+// ---- the settings, as a run is given them
 
+// Four defaults are chosen by hand within a range: refresh_interval_ms, gossip_interval_ms, failure_timeout_ms and
+// required_writers. They fit 320 to 1600 nodes, a 24 ms one-way delay, 20 Mbit/s uplinks and one datagram in a thousand
+// lost. A group under other conditions sets its own; planning/numbers.h computes the ranges.
 struct Settings {
-	double tick_ms = 25;		// the protocol is ticked at least this often
-	// poll period: a node asks one node of its own shard, and the nodes before it in the order, once per period
-	double poll_ms = chosen::poll_ms;
-	// meeting period: a node meets the next of all the other nodes, in rotation, once per period
-	double meet_ms = chosen::meet_ms;
-	// a node asked and not heard of for this long is absent: the only failure detector
-	double failure_timeout_ms = chosen::failure_timeout_ms;
-	// retry: a value still missing after this long is asked from another node (derive_times)
-	double ask_again_ms = 50;
-	double jitter_ms = 4;		// jitter span: the most one datagram's delay exceeds another's (derive_times)
-	double up_mbit = 20;		// uplink rate, Mbit/s: what a node sends leaves no faster (derive_times)
-	// downlink rate, Mbit/s: what it receives from several nodes at once arrives no faster (derive_times)
-	double down_mbit = 100;
-	int chunk_len = 8;		// tokens per prompt chunk
-	int n_ctx = 2048;		// positions a node's KV cache holds: a longer request is not taken
-	// 1: an ask is kept by the node that will make the value and answered once it has it. It is said again only
-	// until that node says it keeps it, then once a poll period, and every ask_again once the value is late; and
-	// while it waits there the value is looked for by name at other nodes. 0: every ask goes to a node that may hold
-	// the value now, each ask_again
-	int asks_kept = 1;
-	// 1: an all-reduce is exchanged in slices where that ends it sooner on the uplinks; 0: always whole. Only with
-	// asks kept: a slice is asked of the node that makes it before it is made (terms_of)
+	double tick_ms = 25;  // a node is called at least this often
+	// How often a kept ask is repeated, and how often a requester repeats itself to a node. At least the time an
+	// answer takes. At most what lets a node notice that it was cut off (after this plus
+	// Timing::unresponsive_after) before live nodes seem failed to it.
+	double refresh_interval_ms = 1000;
+	// How often a node gossips, with each other node in turn. Not so often that gossip takes more than a hundredth
+	// of the uplink or of a core. Often enough that news, which spreads in a few times log N intervals, stays
+	// younger than two thirds of the failure timeout.
+	double gossip_interval_ms = 250;
+	// A node not heard of for this long counts as failed; nothing else detects failures. At least one and a half
+	// times the age that news of a live node can reach. The rules depend on this, so a layout where it exceeds the
+	// default goes by it, unless a value is set (planning::failure_timeout_ms). At most the time it takes to
+	// replace a node: more only costs time.
+	double failure_timeout_ms = 4000;
+	// The retry interval, the jitter and the link rates follow from the network (set_from_network). A value still
+	// missing after the retry interval is asked for again.
+	double retry_interval_ms = 50;
+	double jitter_ms = 4;    // the most by which one datagram's delay exceeds another's
+	double up_mbit = 20;     // uplink rate, Mbit/s
+	double down_mbit = 100;  // downlink rate, Mbit/s
+	int chunk_len = 8;       // tokens per prompt chunk
+	int n_ctx = 2048;        // positions in a node's KV cache; a longer request is refused
+	// 1: the node that will make a value keeps the ask and answers once it has the value. The asker repeats a kept
+	// ask once per refresh interval, or per retry interval once the value is late, and looks for the value
+	// elsewhere meanwhile. 0: every ask goes to a node that may hold the value now, once per retry interval.
+	int kept_asks = 1;
+	// 1: an all-reduce is exchanged in slices where that ends it sooner. 0: always whole. It needs kept_asks,
+	// because a slice is asked for before it is made (make_group_config).
 	int allreduce_slices = 1;
-	// fraction of datagrams lost on a link, as nodes plan for it (it sizes the parity runs: Timing::run)
+	// The fraction of datagrams lost that nodes plan for. It sets how many pieces one parity covers
+	// (Timing::max_parity_group).
 	double loss = 0.001;
-	// 1: the pieces sent are followed by a parity per run, so a lost piece is rebuilt from the others instead of
-	// asked again (a one-piece run: the piece twice); 0: no parity
+	// 1: a parity follows each group of pieces, so that one lost piece is rebuilt instead of asked for again. A
+	// group of one piece is sent twice. 0: no parity.
 	int parity = 1;
-	int requesters_heard = 16;	// requesters whose word a node keeps, at most; one more is heard again later
-	// requester: its request is the nodes' to keep once this many say they wrote it
-	int nodes_said = chosen::nodes_said;
-	// weights and tables are exchanged in ranges of this many KiB: one storage read per ask
+	int max_requesters = 16;  // how many requesters' reports a node keeps at most
+	// How many nodes must say they wrote a request before it is accepted, and that it ended before it is over;
+	// capped at the number of shards. It covers the seconds until every node has heard: if seven tenths of all
+	// nodes fail in that time, all 33 are among them once in a hundred thousand. At most as many as a requester can
+	// talk to within a round trip or two.
+	int required_writers = 33;
+	// weights and tables are fetched in ranges of this many KiB, one storage read each
 	int range_kb = 512;
-	// 1: every cached result is recomputed at each settle and the process aborts on a difference: for tests, at the
-	// cost of what caching saves; 0: off
+	// 1: every cached result is recomputed each time the node reconciles, and the process aborts on a difference.
+	// For tests: it costs what caching saves. 0: off.
 	int verify = 0;
 };
 
-// Sets what follows from the network: ask_again (a round trip at the longest delay, plus a tick), the jitter span and
-// the link rates. Not the loss: a run's network may lose nothing while its nodes still plan for the profile's loss.
-void derive_times(Settings &set, const device::NetworkSpec &net);
+// Sets a setting by its field name. False: there is no such setting, or the value is not a number (for an integer
+// setting, not a whole number).
+bool set_setting(Settings &settings, const std::string &name, const std::string &value);
 
-// The longest one-way delay nodes assume, ms: derive_times inverted.
-inline double trip_ms(const Settings &s) { return (s.ask_again_ms - s.tick_ms) / 2; }
+// Sets the retry interval, the jitter and the link rates from the network. The retry interval is a round trip at the
+// longest delay plus a tick. The loss is not set: a run's network may lose nothing while its nodes still plan for
+// losses.
+void set_from_network(Settings &settings, const device::NetworkSpec &network);
 
-// Sets a setting by its field name. False: no such setting, or the value is not a number (not a whole number, for an
-// integer setting).
-bool set_setting(Settings &s, const std::string &name, const std::string &value);
+// The longest one-way delay that nodes assume, ms. The inverse of set_from_network.
+inline double one_way_delay_ms(const Settings &settings) { return (settings.retry_interval_ms - settings.tick_ms) / 2; }
 
-// ---- the three parts a node is given
+// ---- the three parts the protocol keeps: GroupConfig, OptimizationSwitches, Timing
 
-// A link's condition: the longest one-way delay, the rates up and down, the fraction of datagrams lost, and the jitter
-// span (of two datagrams sent in order, the second may arrive up to this long before the first).
-//
-// A node reads a link in one of three ways, each from a place of its own: the group's, which all nodes decide alike by
-// (Terms::link); its own (Env::own); that of the node it speaks with (Evidence::link). All three are the profile's until
-// nodes measure their links.
+// A link's condition. A node reads it from one of three places: GroupConfig::link where all nodes must decide alike,
+// Env::own_link for its own link, PeerRecords::link_to for a peer's. All three are the configured profile until nodes
+// measure their links.
 struct Link {
-	uint64_t trip_ns = ms_ns(24);
+	uint64_t one_way_delay_ns = ms_to_ns(24);  // the longest, jitter included
 	double up_mbit = 20;
-	double loss = 0.001;
+	double loss = 0.001;  // fraction of datagrams lost
 	double down_mbit = 100;
-	uint64_t jitter_ns = ms_ns(4);
-	// How many uplinks like the giver's this downlink absorbs: what several storages hold (a shard's weights, in
-	// ranges) is fetched from this many nodes at a time and arrives as fast as the downlink allows. At least two:
-	// even from a single node, one range is in flight while the one before is written.
-	int givers_at_once(const Link &giver) const { return std::max(2, (int)(down_mbit / giver.up_mbit)); }
-	int givers_at_once() const { return givers_at_once(*this); }	// ... of givers whose links are as this one
+	uint64_t jitter_ns = ms_to_ns(4);  // a datagram may arrive up to this long before one sent earlier
+
+	// How many providers' uplinks this downlink takes in. A value that several storages hold is fetched from this
+	// many nodes at once. At least two: even with a single node, one range is then in flight while the one before
+	// is written.
+	int max_providers(const Link &provider_link) const
+	{
+		return std::max(2, (int)(down_mbit / provider_link.up_mbit));
+	}
+	int max_providers() const { return max_providers(*this); }  // for providers with links like this one
 };
 
-// Upper bound on the pieces one parity covers: the count travels in one byte (Piece::parity, where 0 is a data piece).
-constexpr uint32_t parity_most = 254;
-
-// The size of an all-reduce's partial sums, in bytes per token: the shard's own bytes (kept as they are), then the
-// bytes summed word by word.
+// The size of a partial sum, in bytes per token: first the shard's own bytes, which are not summed, then the added
+// bytes, which are (protocol/base/reduce.h).
 struct AllreduceBytes {
 	size_t own = 0, added = 0;
 	bool operator==(const AllreduceBytes &) const = default;
 };
 
-// The model's shape on the layout, by stage: which values exist and how many bytes each has. Fixed for the run, the
-// same on every node and known before any shard is loaded; whoever constructs a node supplies it. Two nodes that differ
-// in it are two groups: one would ask for a value the other never makes.
+// The model on this layout, stage by stage: which values exist and how many bytes each has. It is fixed for the run and
+// known before any shard is loaded. All nodes must have the same: otherwise one would ask for a value that the other
+// never makes.
 struct ModelShape {
-	struct Stage {
-		// partial-sum sizes of the all-reduces within a step, by number; the handoff's and the head's are not
-		// among them
+	struct StageShape {
+		// the all-reduces within a step, by number; without the handoff and the head
 		std::vector<AllreduceBytes> allreduces;
-		AllreduceBytes handoff;		// the handoff's (handoff_round), summed by the next stage (zero: none)
-		// stage output, bytes per token: the next stage's input; the last stage's is the head's input
-		uint64_t handed_bytes = 0;
-		// how many tokens before the step's own its table rows depend on (the PLE table's n-grams; 0: none);
-		// the node that reads the rows works out which tokens they are
-		int rows_history = 0;
-		// size of one shard's weights in a storage; fetched in ranges, W(q, r)
-		uint64_t shard_bytes = 0;
-		// size of the tables the stage reads (0: none); fetched in ranges, T(g, r)
+		AllreduceBytes handoff;  // zero: the stage has none
+		// stage output, bytes per token (the last stage's is the head's input)
+		uint64_t output_bytes_per_token = 0;
+		// How many tokens before the step's own its table rows depend on, for the n-grams of the PLE table (0:
+		// none).
+		int row_history_tokens = 0;
+		// size of one shard's weights
+		uint64_t weights_bytes = 0;
+		// size of the tables the stage reads (0: none)
 		uint64_t tables_bytes = 0;
-		bool operator==(const Stage &) const = default;
+		bool operator==(const StageShape &) const = default;
 	};
+	std::vector<StageShape> stages;
+
 	ModelShape() = default;
-	explicit ModelShape(int G) : stages((size_t)G) {}
-	std::vector<Stage> stages;
+	explicit ModelShape(int G)
+		: stages((size_t)G)
+	{
+	}
 	bool operator==(const ModelShape &) const = default;
 };
 
-// The group's terms: what all nodes deployed together must agree on, besides the Layout. Two nodes that differ in one
-// wait for each other forever, or hold different bytes under one name.
-struct Terms {
-	int n_ctx = 2048;		// positions a node's KV cache holds: a longer request is not taken
-	uint64_t range_bytes = 512 * 1024;	// weights and tables are exchanged in ranges of this many bytes
-	int requesters_heard = 16;	// a node keeps what this many requesters said at most
-	// the profile's link: used where all nodes must decide alike (whether an all-reduce is sliced, how long after an
-	// ask it is said again), whatever each measures
+// What all nodes of a group must agree on, besides the layout. Two nodes that differ in any of it wait for each other
+// forever, or hold different bytes under one name.
+struct GroupConfig {
+	int n_ctx = 2048;                   // positions in a node's KV cache; a longer request is refused
+	uint64_t range_bytes = 512 * 1024;  // weights and tables are fetched in ranges of this size
+	int max_requesters = 16;            // how many requesters' reports a node keeps at most
+	// for what all nodes must decide alike, whatever each measures: whether an all-reduce is sliced, when an ask is
+	// repeated
 	Link link;
-	// The one optimization every node must decide alike, because it changes which values exist and who makes them:
-	// an all-reduce is sliced where that ends it sooner. Off: the same results, slower. Set only where asks are
-	// kept as well (terms_of): so whether they are is the group's too, wherever slices are set.
+	// An all-reduce is sliced where that ends it sooner. This is the one optimization that all nodes must agree on,
+	// because it changes which values exist and who makes them. It is set only together with kept asks
+	// (make_group_config).
 	bool allreduce_slices = true;
-	ModelShape model;		// one entry per stage of the layout
-	// Number of ranges: of `bytes` bytes; of a stage-g shard's weights; of the tables stage g reads.
-	int32_t ranges_of(uint64_t bytes) const { return (int32_t)((bytes + range_bytes - 1) / range_bytes); }
-	int32_t ranges(int g) const { return ranges_of(model.stages[(size_t)g].shard_bytes); }
-	int32_t table_ranges(int g) const { return ranges_of(model.stages[(size_t)g].tables_bytes); }
+	ModelShape model;  // one entry per stage of the layout
+
+	int32_t count_ranges(uint64_t bytes) const { return (int32_t)((bytes + range_bytes - 1) / range_bytes); }
 };
 
-// Optimization switches, a node's own. Any of them off leaves every result the same, only slower. (Another node's
-// parity may differ. Its asks kept may not where the settings ask for slices: Terms::allreduce_slices goes by both.)
-struct Switches {
-	bool asks_kept = true, parity = true;
+// The optimizations a node switches on for itself. Switching one off changes no result, only the time. One restriction:
+// where GroupConfig::allreduce_slices is set, every node must keep asks.
+struct OptimizationSwitches {
+	bool kept_asks = true, parity = true;
 };
 
-// Every duration and rate of the protocol, and none of its state. The group's values must agree between nodes (how long
-// an ask is kept against how often it is repeated). The per-link ones follow the condition of the link to a peer and
-// only decide what goes first and how fast: a wrong one costs time and bytes, never a result.
+// Upper bound on the pieces one parity covers. The count travels in one byte (Piece::parity_count), where 0 means a
+// data piece.
+constexpr uint32_t max_parity_count = 254;
+
+// Every duration of the protocol; it holds no state. The group's values must be the same on all nodes: one end drops a
+// kept ask after a time, the other must repeat it within that time. What depends on a link only decides order and
+// speed: a wrong value costs time and bytes, never a result.
 struct Timing {
-	// ---- the group's (ns)
-	uint64_t tick = ms_ns(25);	// the protocol is ticked at least this often
-	uint64_t poll = ms_ns(chosen::poll_ms);	// poll period (Settings::poll_ms)
-	// failure timeout (Settings::failure_timeout_ms); also how long a value made for another node is kept
-	uint64_t timeout = ms_ns(chosen::failure_timeout_ms);
-	uint64_t meet = ms_ns(chosen::meet_ms);	// meeting period (Settings::meet_ms)
-	// A kept ask expires this long after it was last repeated: three poll periods, where its asker repeats it once
-	// per poll period. Both ends derive it from the same number, so two repeats lost in a row leave the ask in
-	// place, whatever the timeout.
-	uint64_t asks_kept_for() const { return 3 * poll; }
-	// ---- the device's
-	uint64_t late = ms_ns(1);	// a wakeup the node asks for at a given time comes at most this long after it
-	// ---- of the layout and the model on it
-	// How long one step's values occupy an uplink at the busiest stage (step_up_most): a lower Class may wait this
-	// long behind them for its turn.
-	uint64_t step_up = 0;
-	// ---- per link (l: the link to the peer)
-	// By then an answer has arrived: a round trip and a tick's margin. A value still missing is then asked for
-	// again, whatever its class: this retry is what recovers a lost piece.
-	uint64_t ask_again(const Link &l) const { return 2 * l.trip_ns + tick; }
-	// A peer that has not answered for this long is quiet: no value is asked from it meanwhile.
-	uint64_t quiet_after(const Link &l) const { return 4 * ask_again(l); }
-	// What was read from storage for another node is kept this long after its last piece was sent: if that piece is
-	// lost, the asker says so within an ask_again of it (it asks every ask_again while it lacks the value), and is
-	// heard a trip later.
-	uint64_t read_kept(const Link &l) const { return 2 * ask_again(l); }
-	// By then an uplink has sent one queued datagram of class c: step pieces are handed to the link a tick ahead
-	// and a datagram takes its time on it; lower classes also wait behind a step's values. A node asked reports how
-	// much is queued ahead of the value (Answer::ahead), and its asker stays with it while that shrinks: two
-	// reports are compared only if they are at least this far apart.
-	uint64_t sends_one(const Link &l, Class c) const
+	// the group's, ns
+	uint64_t tick_interval = ms_to_ns(Settings{}.tick_ms);                 // a node is called at least this often
+	uint64_t refresh_interval = ms_to_ns(Settings{}.refresh_interval_ms);  // how often a kept ask is repeated
+	// a node not heard of for this long counts as failed; a value made for another node is kept for as long
+	uint64_t failure_timeout = ms_to_ns(Settings{}.failure_timeout_ms);
+	uint64_t gossip_interval = ms_to_ns(Settings{}.gossip_interval_ms);  // how often a node gossips
+	// the device's, ns: a node is woken at most this long after the time it asked for
+	uint64_t max_wakeup_delay = ms_to_ns(1);
+	// of the layout and the model, ns: how long the values of one step occupy an uplink at the busiest stage
+	// (max_step_uplink_bytes); a lower Priority may wait this long behind them
+	uint64_t step_uplink_time = 0;
+
+	// ---- how long an ask lasts, and when it is repeated
+	// A kept ask expires this long after it was last repeated. Its asker repeats it every refresh interval, so two
+	// repeats lost in a row do not drop it.
+	uint64_t kept_ask_expires_after() const { return 3 * refresh_interval; }
+	// How long after an ask a value still missing is asked for again: a round trip and one tick. This is what
+	// recovers a lost piece. (Here and below, `link` is the link to the peer.)
+	uint64_t retry_interval(const Link &link) const { return 2 * link.one_way_delay_ns + tick_interval; }
+	// A peer that has not answered for this long is unresponsive: no value is asked of it until it answers.
+	uint64_t unresponsive_after(const Link &link) const { return 4 * retry_interval(link); }
+	// An ask for a value that the provider has is over when it was not repeated for this long. The asker repeats it
+	// every retry interval while it lacks the value, so by then it has the value or asks another node.
+	uint64_t ask_expires_after(const Link &link) const { return 4 * retry_interval(link); }
+	// How long after the last ask to a node its slot becomes free (ProviderSlots): the node sends nothing more for
+	// that ask. The ask takes one delay, the provider sends for up to ask_expires_after from then, the last piece
+	// takes one delay. Ask and piece may each be handed to a link two late wakeups early; these four are doubled
+	// for margin.
+	uint64_t provider_slot_expires_after(const Link &link) const
 	{
-		return tick + on_link(l, (size_t)(device::min_mtu - device::ip_udp_header_bytes)) + (c == Class::step ? 0 : step_up);
+		return ask_expires_after(link) + 2 * link.one_way_delay_ns + 8 * max_wakeup_delay;
 	}
-	// An ask for a value its holder has is repeated every ask_again: one not repeated for this long is over (its
-	// asker has the value, or asks another node).
-	uint64_t said_still(const Link &l) const { return 4 * ask_again(l); }
-	// What a node was asked for last is void this long after that ask left: nothing more of it comes. The ask takes
-	// a trip; the node hands its link nothing more of it said_still after it heard it (Uplink::drain); the last piece
-	// takes a trip; and each end hands its link a datagram up to two late wakeups ahead, the ask and the piece alike:
-	// four of them, taken twice over for margin.
-	uint64_t slot_void(const Link &l) const { return said_still(l) + 2 * l.trip_ns + 8 * late; }
-	// A piece sent less than this before an ask for it arrives crossed that ask in flight: it is not lost.
-	uint64_t crossing(const Link &l) const { return 2 * l.trip_ns; }
-	// The bytes of a larger value asked from one holder at a time: what the uplink sends in two round trips,
-	// rounded up to whole 64 KiB. A window is asked again once half of it has arrived, which keeps the link busy.
-	uint32_t window(const Link &l) const
-	{
-		const double kb = 2 * l.up_mbit * 1e3 / 8 * 2 * ((double)l.trip_ns / 1e6) / 1e3;
-		return (uint32_t)std::max(64, 64 * (int)std::ceil(kb / 64)) * 1024;
-	}
+	// A value read from storage for another node is kept this long after its last piece was sent. If that piece is
+	// lost, the asker repeats its ask within one retry interval, and the ask arrives one delay later.
+	uint64_t peer_read_retention(const Link &link) const { return 2 * retry_interval(link); }
+
+	// ---- what a link takes, and how much is asked of it at once
 	// How long a datagram with `bytes` bytes of payload occupies the uplink, ns.
-	uint64_t on_link(const Link &l, size_t bytes) const { return (uint64_t)((double)(bytes + device::ip_udp_header_bytes) * 8e3 / l.up_mbit); }
-	// The most pieces one parity covers (a run): the g where one more piece's time on the link equals the retries
-	// the parity saves. A run of g pieces and its parity loses two, so that one must be asked again, about (g p)^2
-	// / 2 of the time (p: Link::loss); a retry costs ask_again plus a round trip. Per piece that is g p^2 / 2
-	// retries saved, against 1 / g of a piece's time on the link for the parity.
-	uint32_t run(const Link &l) const
+	uint64_t transmit_time(const Link &link, size_t bytes) const
 	{
-		if (l.loss <= 0)
-			return parity_most;
-		const double piece = (double)on_link(l, (size_t)(device::min_mtu - device::ip_udp_header_bytes)), repair = (double)(ask_again(l) + 2 * l.trip_ns);
-		return (uint32_t)std::clamp(std::sqrt(2 * piece / (l.loss * l.loss * repair)), 1.0, (double)parity_most);
+		return (uint64_t)((double)(bytes + device::ip_udp_header_bytes) * 8e3 / link.up_mbit);
 	}
+	// Two answers of a provider are compared only if they are at least this far apart. By then its uplink has sent
+	// a queued datagram of the priority, so Answer::bytes_ahead has shrunk if the provider is sending. Step pieces
+	// are handed over a tick ahead; lower priorities also wait behind a step's values.
+	uint64_t min_answer_comparison_gap(const Link &link, Priority priority) const;
+	// A piece sent less than this before an ask for it arrives may still be in flight: it does not count as lost.
+	uint64_t in_flight_time(const Link &link) const { return 2 * link.one_way_delay_ns; }
+	// How many bytes of a large value are asked of one holder at a time: what the uplink sends in two round trips,
+	// rounded up to 64 KiB. The next window is asked for when half of this one has arrived, which keeps the link
+	// busy.
+	uint32_t window_bytes(const Link &link) const;
+	// The most pieces one parity covers: g = sqrt(2 t / (p^2 R)), where t is a piece's time on the link, p the loss
+	// and R the time a retry takes. At this g the parities cost as much time as the retries that remain, those of
+	// groups that lose two pieces.
+	uint32_t max_parity_group(const Link &link) const;
 };
 
-Terms terms_of(const Settings &s, const ModelShape &model);
-Switches switches_of(const Settings &s);
-Timing timing_of(const Settings &s);
-// With step_up, for a layout of P shards per stage and steps of the settings' chunk_len tokens.
-Timing timing_of(const Settings &s, int P, const Terms &t);
-// The bytes one step of `tokens` tokens puts on the uplink of a node at stage g: its all-reduces, the handoff among
-// them, each whole or in slices as it would be exchanged; and its stage output, to one node of the next stage, or, at
-// the last stage, the last token's to one node of each other stage.
-double step_up_bytes(int P, const Terms &t, int g, int tokens);
-// The maximum over the stages.
-double step_up_most(int P, const Terms &t, int tokens);
+GroupConfig make_group_config(const Settings &settings, const ModelShape &model);
+OptimizationSwitches make_switches(const Settings &settings);
+Timing make_timing(const Settings &settings);
+// Also sets step_uplink_time, for P shards per stage and steps of the settings' chunk_len tokens.
+Timing make_timing(const Settings &settings, int P, const GroupConfig &group_config);
 
-}	// namespace protocol
+// ---- what a step puts on an uplink
+
+// Whether an all-reduce among P shards ends sooner in slices than whole, on uplinks of this rate. whole: the bytes of a
+// partial sum; own: those of them that are not summed; handoff: the next stage sums it.
+bool is_slicing_sooner(const Link &link, int P, size_t whole, size_t own, bool handoff);
+// How many bytes a step of `tokens` tokens puts on the uplink of a node at this stage: its all-reduces with the
+// handoff, as they would be exchanged, and its stage output to one node of the next stage. The last stage sends only
+// the last token's output, to one node of every other stage, as the head's input.
+double step_uplink_bytes(int P, const GroupConfig &group_config, int stage, int tokens);
+// The maximum over the stages.
+double max_step_uplink_bytes(int P, const GroupConfig &group_config, int tokens);
+
+}  // namespace protocol

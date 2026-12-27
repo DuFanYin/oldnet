@@ -1,0 +1,118 @@
+// What a node knows of the other nodes: what each said last (PeerRecords), when each was last known alive (Liveness),
+// and where each is (Roster, and Placement derived from it). It also keeps the gossip rotation that makes these
+// converge, and the list of nodes whose state changed since the node last reconciled.
+//
+// It knows nothing of values or of request runs: a lane record is kept as its node said it.
+#pragma once
+#include <cstdint>
+#include <vector>
+
+#include "protocol/base/env.h"
+#include "protocol/base/graph.h"
+#include "protocol/base/layout.h"
+#include "protocol/base/settings.h"
+#include "protocol/membership/liveness.h"
+#include "protocol/membership/peer_records.h"
+#include "protocol/membership/placement.h"
+#include "protocol/membership/roster.h"
+
+namespace protocol {
+
+class Membership {
+public:
+	// changed: where a node is appended when what is known of it changes (ChangeList::changed_nodes).
+	Membership(const Env &env, std::vector<int32_t> &changed);
+	PeerRecords peer_records;
+	Liveness liveness;    // updated by every datagram that PeerRecords records
+	Placement placement;  // written by Roster (where a node is) and by take_changed_nodes (whether it failed)
+	Roster roster;        // where to look for a node; never evidence about it
+
+	// ---- the process
+	// Every change to peer_records goes through this class. Others only read it.
+
+	void start_process(uint64_t now, const Incarnation &incarnation)
+	{
+		peer_records.start_process(now, incarnation);
+	}
+	// If the storage was wiped, the node may start with an incarnation number the others already know. These two
+	// detect that, from a datagram's echo and from another node's roster entry for this node, and move to a later
+	// incarnation. They return whether peer_records.incarnation changed.
+	bool move_past_echoed_incarnation(const Datagram &datagram)
+	{
+		return peer_records.move_past_echoed_incarnation(datagram);
+	}
+	bool move_past_roster_incarnation();
+	// Sets this node's own roster entry, under its current incarnation. Returns whether the entry changed.
+	bool update_own_entry(int32_t shard, const StorageDiff &storage_diff, const std::vector<int32_t> &shards)
+	{
+		return roster.set_own_entry(peer_records.incarnation, shard, storage_diff, shards);
+	}
+	std::vector<int32_t> due_retries(uint64_t now) { return peer_records.due_retries(now); }
+
+	// ---- what comes in
+	// Records a datagram from another endpoint: what it says of itself and of its lane, its liveness ages and its
+	// roster entries. A sender whose state changed is noted for take_changed_nodes. If the datagram shows that the
+	// network was cut, the timeouts that the cut may have caused are voided (PeerRecords::void_timeouts). Returns
+	// whether a datagram should go back now for the rosters' sake (Roster::record_datagram).
+	bool record_datagram(const Datagram &datagram, uint64_t now);
+	// Forgets the requesters not heard for long enough. Called once per refresh interval.
+	void forget_timed_out_requesters(uint64_t now);
+
+	// ---- what goes out
+	// The roster entries for a datagram to `to`, within `room` bytes.
+	std::vector<RosterEntry> entries_to_send(int32_t to, size_t room, uint64_t now);
+	// Puts this node's stamp in a datagram that is about to be sent to `to`, and returns the stamp's time. Records
+	// that the datagram asks, if it wants an answer, and that its roster entries were sent.
+	uint64_t stamp_and_record(int32_t to, Datagram &datagram, uint64_t now);
+	// Whether what is queued for `to` need not be sent: it is a failed node, or a requester that has timed out.
+	bool is_unreachable(int32_t to, uint64_t now) const
+	{
+		return env_.layout.is_node(to) ? liveness.is_failed(to, now) : peer_records.has_timed_out(to, now);
+	}
+
+	// ---- gossip
+	// Roster changes and last-known-alive times spread through gossip. Once per gossip interval a node picks the
+	// next of all other nodes, in a fixed order of its own. Failed nodes keep their turn: after a cut of the
+	// network, asking is the only way the two sides find each other again.
+	//
+	// A gossip exchange is three datagrams: this node asks, the partner answers with its liveness ages, and this
+	// node replies with its own. Each of the two comes with an echo of what its receiver just said, so both sides
+	// can use it.
+
+	// The node to ask now (no_node: none). starts_interval: a gossip interval begins, so the next node is due.
+	// Within an interval, the next one is due only if the partner has not answered for a retry interval.
+	int32_t take_gossip_partner(uint64_t now, bool starts_interval);
+	// Records the stamp of the datagram that asked the partner.
+	void record_gossip_ask(uint64_t stamp) { gossip_ask_stamp_ = stamp; }
+	// Whether the datagram is the partner's answer. True once per exchange: this node's liveness ages should then
+	// go back to it.
+	bool finish_gossip(const Datagram &datagram);
+
+	// ---- what changed
+	// The endpoints whose state changed since the last call: by what they said, by a voided timeout, by time alone
+	// (PeerRecords::take_time_changes), or because they failed or came back (Liveness::take_changes). For the last
+	// kind it also updates Placement::set_failed, so the pairing of counterparts follows the liveness.
+	std::vector<int32_t> take_changed_nodes(uint64_t now);
+	// To verify, after take_changed_nodes: a node that has failed by the placement but not by the liveness, or the
+	// reverse (no_node: none).
+	int32_t find_liveness_mismatch(uint64_t now) const;
+
+	static uint64_t max_memory_bytes(const Layout &layout, const GroupConfig &group_config)
+	{
+		return PeerRecords::max_memory_bytes(layout, group_config) + Liveness::max_memory_bytes(layout) +
+			Roster::max_memory_bytes(layout, group_config);
+	}
+
+private:
+	bool may_keep_record_of(int32_t endpoint) const;
+
+	const Env &env_;
+	std::vector<int32_t> &changed_nodes_;  // the nodes whose state changed, until take_changed_nodes
+	const uint32_t gossip_stride_;         // from one partner to the next (gossip_stride)
+	uint32_t gossip_count_ = 0;            // how many partners it has picked
+	int32_t gossip_partner_ = no_node;     // the partner asked last (no_node: none, or it answered)
+	uint64_t partner_asked_at_ = 0;        // when it was asked
+	uint64_t gossip_ask_stamp_ = 0;        // the stamp of the datagram that asked it
+};
+
+}  // namespace protocol

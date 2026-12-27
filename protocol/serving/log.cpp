@@ -1,285 +1,315 @@
 #include "protocol/serving/log.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <iterator>
 #include <utility>
 
 namespace protocol {
 
 namespace {
 
-Name of_step_0(Name n)
+ValueName of_step_0(ValueName name)
 {
-	n.step = 0;
-	return n;
+	name.step = 0;
+	return name;
 }
 
-}	// namespace
-
-bool Reach::spanned(const Name &n) const
+// The names for which is_wanted(name) is true, in the same order.
+template <class IsWanted> LoggedNamesByStep::Names pick(const LoggedNamesByStep::Names &names, IsWanted &&is_wanted)
 {
-	if (n.step < 0 || n.step > to_)
+	if (!names)
+		return std::nullopt;
+	std::vector<ValueName> picked;
+	std::copy_if(names->begin(), names->end(), std::back_inserter(picked), is_wanted);
+	return picked;
+}
+
+}  // namespace
+
+// ---- which values were put in a log
+
+bool LoggedSteps::is_in_span(const ValueName &name) const
+{
+	if (name.step < 0 || name.step > last_step_)
 		return false;
-	const auto s = std::upper_bound(spans_.begin(), spans_.end(), n.step, [](int32_t i, const Span &x) { return i < x.from; });
-	return s != spans_.begin() && std::binary_search(std::prev(s)->names.begin(), std::prev(s)->names.end(), of_step_0(n));
+	const auto next = std::upper_bound(spans_.begin(), spans_.end(), name.step,
+		[](int32_t step, const StepSpan &span) { return step < span.first_step; });
+	if (next == spans_.begin())
+		return false;
+	const std::vector<ValueName> &names = std::prev(next)->names;
+	return std::binary_search(names.begin(), names.end(), of_step_0(name));
 }
 
-bool Reach::has(const Name &n) const { return spanned(n) || ahead_.count(n) > 0; }
+bool LoggedSteps::has(const ValueName &name) const { return is_in_span(name) || later_names_.count(name) > 0; }
 
-void Reach::put(const Name &n)
+void LoggedSteps::put(const ValueName &name)
 {
-	if (!spanned(n))
-		ahead_.insert(n);
+	if (!is_in_span(name))
+		later_names_.insert(name);
 }
 
-// Advances to_ over each next step whose names are all put, moving them from ahead_ into the spans.
-int32_t Reach::to(const Cell &cell, const Verifier &verify)
+std::optional<ValueName> LoggedSteps::first_missing(const std::vector<ValueName> &names) const
 {
-	const auto lacked = [&](const std::vector<Name> &names) { return std::find_if(names.begin(), names.end(), [&](const Name &x) { return ahead_.count(x) == 0; }); };
-	if (lacks_ && by_.is(cell.by) && !ahead_.count(*lacks_)) {
+	const auto missing = std::find_if(
+		names.begin(), names.end(), [&](const ValueName &name) { return !later_names_.count(name); });
+	return missing == names.end() ? std::nullopt : std::optional(*missing);
+}
+
+// Moves the names from later_names_ to the spans. If they differ from the last span's only in the step, that span
+// grows.
+void LoggedSteps::add_step(const std::vector<ValueName> &names)
+{
+	std::vector<ValueName> names_at_step_0;
+	for (const ValueName &name : names) {
+		later_names_.erase(name);
+		names_at_step_0.push_back(of_step_0(name));
+	}
+	std::sort(names_at_step_0.begin(), names_at_step_0.end());
+	names_at_step_0.erase(std::unique(names_at_step_0.begin(), names_at_step_0.end()), names_at_step_0.end());
+	last_step_++;
+	if (spans_.empty() || spans_.back().names != names_at_step_0)
+		spans_.push_back(StepSpan{ .first_step = last_step_, .names = std::move(names_at_step_0) });
+}
+
+int32_t LoggedSteps::advance(const LoggedNamesByStep &log_names, const Verifier &verify)
+{
+	const bool is_still_missing =
+		missing_name_ && key_.matches(log_names.key) && !later_names_.count(*missing_name_);
+	if (is_still_missing) {
+		const auto is_same_missing = [&] {
+			const LoggedNamesByStep::Names names = log_names.names(last_step_ + 1);
+			return names && first_missing(*names) == missing_name_;
+		};
 		verify.check(
-			[&] {
-				const std::optional<std::vector<Name>> names = cell.names(to_ + 1);
-				if (!names)
-					return false;
-				const auto n = lacked(*names);
-				return n != names->end() && *n == *lacks_;
-			},
-			"what a log's next step lacks first is not what it was found to lack");
-		return to_;
+			is_same_missing, "the first value missing for a log's next step is not the one found before");
+		return last_step_;
 	}
-	lacks_.reset();
-	for (;;) {
-		const int32_t i = to_ + 1;
-		const std::optional<std::vector<Name>> names = cell.names(i);
-		if (!names)
-			return to_;
-		if (const auto n = lacked(*names); n != names->end()) {
-			lacks_ = *n;
-			by_.set(cell.by);
-			return to_;
+	missing_name_.reset();
+	while (const LoggedNamesByStep::Names names = log_names.names(last_step_ + 1)) {
+		missing_name_ = first_missing(*names);
+		if (missing_name_) {
+			key_.set(log_names.key);
+			break;
 		}
-		std::vector<Name> shape;
-		for (const Name &n : *names) {
-			ahead_.erase(n);
-			shape.push_back(of_step_0(n));
-		}
-		std::sort(shape.begin(), shape.end());
-		shape.erase(std::unique(shape.begin(), shape.end()), shape.end());
-		if (spans_.empty() || spans_.back().names != shape)
-			spans_.push_back(Span{ i, std::move(shape) });
-		to_ = i;
+		add_step(*names);
 	}
+	return last_step_;
 }
 
-Reach &Log::reach(const Name &n) { return n.kind == Kind::part ? parts_[n.at] : shared_; }
+// ---- one log
 
-const Reach *Log::reach(const Name &n) const
+const LoggedSteps *Log::find_group(const ValueName &name) const
 {
-	if (n.kind != Kind::part)
-		return &shared_;
-	const auto it = parts_.find(n.at);
-	return it == parts_.end() ? nullptr : &it->second;
+	if (name.kind != ValueKind::partial_sum)
+		return &shared_steps_;
+	const auto found = partial_sum_steps_.find(name.stage_or_shard);
+	return found == partial_sum_steps_.end() ? nullptr : &found->second;
 }
 
-bool Log::has(const Name &n) const
+void Log::restore(const std::vector<ValueName> &names)
 {
-	const Reach *r = reach(n);
-	return r && r->has(n);
+	for (const ValueName &name : names)
+		group_of(name).put(name);
 }
 
-void Log::found(const std::vector<Name> &names)
+void Log::append(const ValueName &name, std::shared_ptr<const std::vector<char>> bytes, NodeStorage &storage)
 {
-	for (const Name &n : names)
-		reach(n).put(n);
-}
-
-void Log::put(const Name &n, std::shared_ptr<const std::vector<char>> bytes, NodeStorage &store)
-{
-	if (has(n))
+	if (contains(name))
 		return;
 	const uint64_t size = bytes->size();
-	store.log_put(id_, n, std::move(bytes));
-	putting_.emplace(n, size);
-	putting_bytes_ += size;
-	reach(n).put(n);
+	storage.append_log(id_, name, std::move(bytes));
+	unwritten_values_.emplace(name, size);
+	group_of(name).put(name);
 }
 
-bool Log::first_of(const Name &n) const
+// ignores a value that this log does not wait for
+void Log::mark_written(const ValueName &name) { unwritten_values_.erase(name); }
+
+void Log::drop(NodeStorage &storage)
 {
-	const Reach *r = reach(n);
-	return !r || r->empty();
+	storage.drop_log(id_);
+	shared_steps_ = {};
+	partial_sum_steps_.clear();
+	unwritten_values_.clear();
 }
 
-void Log::wrote(const Name &n)
+bool Log::contains(const ValueName &name) const
 {
-	const auto it = putting_.find(n);
-	if (it == putting_.end())	// not put through this log: nothing to record
-		return;
-	putting_bytes_ -= it->second;
-	putting_.erase(it);
+	const LoggedSteps *group = find_group(name);
+	return group && group->has(name);
 }
 
-void Log::drop(NodeStorage &store)
+int Log::count_unwritten_steps(int32_t before) const
 {
-	store.log_drop(id_);
-	shared_.clear();
-	parts_.clear();
-	putting_.clear();
-	putting_bytes_ = 0;
+	std::set<int32_t> steps;
+	for (const auto &[name, bytes] : unwritten_values_)
+		if (name.step < before)
+			steps.insert(name.step);
+	return (int)steps.size();
 }
 
-// The shared values and shard q's parts are advanced separately, each as far as it goes. Parts are looked for only once
-// one of the shard's has been put: a stage that hands off nothing has none at any step. The cell is asked once per step
-// even when both stand at the same step.
-LogTo Log::to(int32_t q, const Cell &cell, const Verifier &verify)
+bool Log::is_first_of_group(const ValueName &name) const
 {
-	std::optional<std::pair<int32_t, std::optional<std::vector<Name>>>> last;
-	const auto once = [&](int32_t i) -> const std::optional<std::vector<Name>> & {
-		if (!last || last->first != i)
-			last.emplace(i, cell.names(i));
-		return last->second;
+	const LoggedSteps *group = find_group(name);
+	return !group || group->empty();
+}
+
+bool Log::empty() const { return shared_steps_.empty() && partial_sum_shards().empty(); }
+
+std::vector<int32_t> Log::partial_sum_shards() const
+{
+	std::vector<int32_t> shards;
+	for (const auto &[shard, steps] : partial_sum_steps_)
+		if (!steps.empty())
+			shards.push_back(shard);
+	return shards;
+}
+
+// The shared values and the shard's partial sums advance separately, each as far as it goes. The partial sums are
+// looked at only once the shard has put one: at a stage without a handoff no step has any, so every step would count as
+// complete. The names of a step are computed once, even if both look at the same step.
+LogProgress Log::update_progress(int32_t shard, const LoggedNamesByStep &log_names, const Verifier &verify)
+{
+	std::optional<int32_t> last_step;
+	LoggedNamesByStep::Names last_names;
+	const auto names_of = [&](int32_t step) -> const LoggedNamesByStep::Names & {
+		if (last_step != step) {
+			last_names = log_names.names(step);
+			last_step = step;
+		}
+		return last_names;
 	};
-	const auto of = [&](bool part) {
-		return Cell{ cell.by, [&, part](int32_t i) -> std::optional<std::vector<Name>> {
-				    const std::optional<std::vector<Name>> &names = once(i);
-				    if (!names)
-					    return std::nullopt;
-				    std::vector<Name> out;
-				    for (const Name &n : *names)
-					    if ((n.kind == Kind::part) == part && (!part || n.at == q))
-						    out.push_back(n);
-				    return out;
-			    } };
+	const auto shared_names = [&](int32_t step) {
+		return pick(names_of(step), [](const ValueName &name) { return name.kind != ValueKind::partial_sum; });
 	};
-	const auto parts = parts_.find(q);
-	return LogTo{ shared_.to(of(false), verify), parts == parts_.end() ? EMPTY : parts->second.to(of(true), verify) };
+	const auto partial_sum_names = [&](int32_t step) {
+		return pick(names_of(step), [&](const ValueName &name) {
+			return name.kind == ValueKind::partial_sum && name.stage_or_shard == shard;
+		});
+	};
+
+	LogProgress progress;
+	progress.shared_through = shared_steps_.advance(LoggedNamesByStep{ log_names.key, shared_names }, verify);
+	if (const auto partial_sums = partial_sum_steps_.find(shard); partial_sums != partial_sum_steps_.end())
+		progress.partial_sums_through =
+			partial_sums->second.advance(LoggedNamesByStep{ log_names.key, partial_sum_names }, verify);
+	return progress;
 }
 
-bool Log::empty() const { return shared_.empty() && shards().empty(); }
+// ---- the logs of a node
 
-std::vector<int32_t> Log::shards() const
+void Logs::restore(const std::vector<StoredLog> &stored)
 {
-	std::vector<int32_t> out;
-	for (const auto &[q, r] : parts_)
-		if (!r.empty())
-			out.push_back(q);
-	return out;
+	for (const StoredLog &log : stored)
+		if (!is_header_log(log.id))
+			use_log(log.id).restore(log.names);
 }
 
-void Logs::found(const std::vector<StoredLog> &stored)
-{
-	for (const StoredLog &s : stored)
-		if (!of_header(s.id))
-			of(s.id).found(s.names);
-}
-
-Log &Logs::of(const LogId &id)
+Log &Logs::use_log(const LogId &id)
 {
 	Log &log = logs_.try_emplace(id, id).first->second;
-	changes_ += log.last_used != uses_ || uses_ == 0;
-	log.last_used = ++uses_;
+	const bool was_last_used = use_count_ > 0 && log.last_use == use_count_;
+	if (!was_last_used)
+		version_++;
+	log.last_use = ++use_count_;
 	return log;
 }
 
-void Logs::put(const LogId &id, const Name &n, std::shared_ptr<const std::vector<char>> bytes, NodeStorage &store)
+void Logs::put(
+	const LogId &id, const ValueName &name, std::shared_ptr<const std::vector<char>> bytes, NodeStorage &storage)
 {
-	Log &log = of(id);
-	changes_ += log.first_of(n);
-	log.put(n, std::move(bytes), store);
+	Log &log = use_log(id);
+	if (log.is_first_of_group(name))
+		version_++;
+	log.append(name, std::move(bytes), storage);
 }
 
-std::vector<const Log *> Logs::latest() const
+void Logs::drop_logs_through(const RequestId &request, NodeStorage &storage)
 {
-	std::vector<const Log *> out;
+	const auto has_ended = [&](const LogId &id) {
+		return id.request.requester == request.requester && id.request.number <= request.number;
+	};
+	auto it = logs_.lower_bound(LogId{ RequestId{ request.requester, 0 }, no_stage });
+	while (it != logs_.end() && has_ended(it->first)) {
+		it->second.drop(storage);
+		it = logs_.erase(it);
+		drop_version_++;
+		version_++;
+	}
+}
+
+std::vector<const Log *> Logs::by_last_use() const
+{
+	std::vector<const Log *> logs;
 	for (const auto &[id, log] : logs_)
-		out.push_back(&log);
-	std::sort(out.begin(), out.end(), [](const Log *a, const Log *b) { return a->last_used > b->last_used; });
-	return out;
+		logs.push_back(&log);
+	std::sort(logs.begin(), logs.end(), [](const Log *a, const Log *b) { return a->last_use > b->last_use; });
+	return logs;
 }
 
 const Log *Logs::find(const LogId &id) const
 {
-	const auto it = logs_.find(id);
-	return it == logs_.end() ? nullptr : &it->second;
+	const auto found = logs_.find(id);
+	return found == logs_.end() ? nullptr : &found->second;
 }
 
 Log *Logs::find(const LogId &id) { return const_cast<Log *>(std::as_const(*this).find(id)); }
 
-void Logs::over(const RequestId &r, NodeStorage &store)
+const Log *Logs::find_log_with(const ValueName &name) const
 {
-	for (auto it = logs_.lower_bound(LogId{ RequestId{ r.requester, 0 }, -1 }); it != logs_.end() && it->first.request.requester == r.requester && it->first.request.number <= r.number;) {
-		it->second.drop(store);
-		it = logs_.erase(it);
-		losses_++;
-		changes_++;
-	}
-}
-
-const Log *Logs::holder(const Name &n) const
-{
-	if (!n.request)
+	if (!name.request)
 		return nullptr;
-	for (auto it = logs_.lower_bound(LogId{ n.request, -1 }); it != logs_.end() && it->first.request == n.request; ++it)
-		if (it->second.has(n))
+	auto it = logs_.lower_bound(LogId{ name.request, no_stage });
+	for (; it != logs_.end() && it->first.request == name.request; ++it)
+		if (it->second.contains(name))
 			return &it->second;
 	return nullptr;
 }
 
-uint64_t Logs::putting_bytes() const
+int Logs::count_unwritten_steps() const
 {
-	uint64_t b = 0;
+	int steps = 0;
 	for (const auto &[id, log] : logs_)
-		b += log.putting_bytes();
-	return b;
+		steps += log.count_unwritten_steps(INT32_MAX);
+	return steps;
 }
 
-int Log::steps_unwritten(int32_t before) const
+bool Logs::start_read(const ValueName &name, bool is_for_step, NodeStorage &storage)
 {
-	std::set<int32_t> steps;
-	for (const auto &[n, bytes] : putting_)
-		if (n.step < before)
-			steps.insert(n.step);
-	return (int)steps.size();
-}
-
-int Logs::steps_unwritten() const
-{
-	int out = 0;
-	for (const auto &[id, log] : logs_)
-		out += log.steps_unwritten(INT32_MAX);
-	return out;
-}
-
-std::vector<int32_t> shards_logged(const Layout &layout, int32_t id, int32_t shard, const Logs &logs)
-{
-	std::vector<int32_t> holds;
-	const auto of_its_own = [&](int g) { return layout.stage(layout.home(id)) == g || (shard >= 0 && layout.stage(shard) == g); };
-	for (const Log *l : logs.latest()) {
-		const std::vector<int32_t> made = l->shards();
-		holds.insert(holds.end(), made.begin(), made.end());
-		if (made.empty() && !l->empty() && !of_its_own(l->id().stage))
-			holds.push_back(layout.shard(l->id().stage, 0));
-	}
-	return holds;
-}
-
-bool Logs::read(const Name &n, bool step, NodeStorage &store)
-{
-	if (reads(n))
+	if (is_reading(name))
 		return true;
-	const Log *l = holder(n);
-	if (!l)
+	const Log *log = find_log_with(name);
+	if (!log)
 		return false;
-	store.log_read(l->id(), n, step);
-	reading_.insert(n);
+	storage.read_log(log->id(), name, is_for_step);
+	reading_.insert(name);
 	return true;
 }
 
-bool Logs::read_done(const LogId &id, const Name &n, bool ok)
+bool Logs::finish_read(const LogId &id, const ValueName &name, bool ok)
 {
-	reading_.erase(n);
-	const Log *l = find(id);
-	return ok || !l || !l->has(n);
+	reading_.erase(name);
+	const Log *log = find(id);
+	return ok || !log || !log->contains(name);
 }
 
-}	// namespace protocol
+// ---- the shards whose values the logs still hold
+
+std::vector<int32_t> shards_with_logged_values(const Layout &layout, int32_t node, int32_t shard, const Logs &logs)
+{
+	const int home_stage = layout.stage(layout.home_shard(node));
+	const int current_stage = shard != no_shard ? layout.stage(shard) : no_stage;
+	std::vector<int32_t> shards;
+	for (const Log *log : logs.by_last_use()) {
+		const std::vector<int32_t> partial_sum_shards = log->partial_sum_shards();
+		shards.insert(shards.end(), partial_sum_shards.begin(), partial_sum_shards.end());
+		const int stage = log->id().stage;
+		const bool is_own_stage = stage == home_stage || stage == current_stage;
+		if (partial_sum_shards.empty() && !log->empty() && !is_own_stage)
+			shards.push_back(layout.shard(stage, 0));
+	}
+	return shards;
+}
+
+}  // namespace protocol

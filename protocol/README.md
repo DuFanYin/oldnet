@@ -1,179 +1,181 @@
 # protocol/
 
-Every rule of the distributed system, and nothing else. It knows nothing of the model, does no input or output and
-reads no clock: the time is a parameter, and the interfaces in `io/` are its only way out. A node writes no line of
-its own: whoever runs it reads its state after each input, as one value (`Node::state`), and what happened is the
-difference of two. The simulator and the runtime run the same code, each behind its own network, compute side and
-storage.
+The protocol is called Yith, and this folder is all of it: every rule of the distributed system, and nothing else.
 
-There are two endpoints. A **node** serves one shard of the model and computes requests on it. A **requester** submits
-one request and collects its tokens.
+It knows nothing of the model, does no input or output and reads no clock. The time is a parameter, and the interfaces
+in `io/` are its only way out. The simulator and the runtime run this same code, each with its own network, compute side
+and storage. A node logs nothing itself. Whoever runs it reads its state after each input, as one value (`Node::state`),
+and compares two such values to learn what happened (`events_between`).
+
+There are two kinds of endpoint. A **node** serves one shard of the model and computes requests on it. A **requester**
+submits one request and collects its tokens.
 
 ## How a node runs
 
-A node has four inputs: a datagram, a tick, an answer of the compute side, an answer of the storage. Each is handled
-the same way:
+A node has four inputs: a datagram, a wakeup, an answer of the compute side, an answer of the storage. It handles each
+in the same way:
 
-1. The input goes to the one unit that keeps what it tells (each field of a datagram too).
-2. The node goes over its state once and does what it can do now, the decisions in a fixed order (`Node::settle`).
+1. The input goes to the one unit that keeps what it says. A datagram is split up, and each field goes to its unit.
+2. The node goes over its state once and does everything it can do now. It makes its decisions in a fixed order
+   (`Node::reconcile`).
 3. It asks for what it still lacks.
 
 Nothing remembers "after this arrives, do that". A datagram may be lost, repeated or late, so what a node does next
-follows from its state alone, and a lost word is said again.
+follows from its state alone, and a lost message is said again.
 
 ## The one rule
 
-The boundaries are not chosen from the code. A node keeps a fixed list of state (where it serves, its weights, its
-logs, the requests' headers, what it heard of each other node, what it keeps for others), and each item has exactly one
-owner.
+A node keeps a fixed list of state: the shard it is on and its weights, the logs, the request headers, what it heard of
+each other node, what it keeps for others, and so on. Each item has exactly one owner. The units follow from that list.
 
 | Kind | What it is |
 |---|---|
-| **state** | owns one item of that list, or a few that change together, with whatever can be done by reading it alone. Only its own methods write its fields; others change it by calling one |
-| **rule** | reads several units and concludes one thing. A pure function: its parameters are what it reads, all `const`, and it stores nothing |
-| **part** | turns conclusions into actions: the asking side, the giving side, the node's loop |
-| **optimization** | only saves time. It has state and a quota of its own, and reads the core; the core knows it as a hook that may be attached |
-| **value** | a name, a datagram, an ask. No state of the protocol: anyone may make one |
-| **cached result** | computed from state and kept only to bound the work of one input (one mechanism, below) |
+| **state** | Owns one item of the list, or a few that change together, and does whatever can be done by reading them alone. Only its own methods write its fields. Others change it by calling one |
+| **rule** | Reads several units and concludes one thing. It is a pure function: its parameters are what it reads, all `const`, and it stores nothing |
+| **part** | Turns conclusions into actions: the asking side, the providing side, the node's loop |
+| **optimization** | Only saves time. It has state and limits of its own and reads the core. The core knows it only as a hook that may be attached |
+| **value** | A name, a datagram, an ask. It is no state of the protocol, and anyone may make one |
+| **cached result** | Computed from state, and kept only to bound the work of one input (see below) |
 
-Two consequences:
+Two things follow:
 
-- Where a thing belongs follows from what it reads. Computed from one unit, it is that unit's method or cache; from
-  several, it is a rule, in the last folder among those it reads.
-- No class only holds references. A class has state of its own, or it is a rule, which is a function. A unit may keep a
-  reference to a unit that comes before it, `const` when it only reads.
+- What a thing reads decides where it belongs. If it is computed from one unit, it is a method or a cache of that unit.
+  If it is computed from several, it is a rule, in the last folder among those it reads.
+- No class only holds references. A class has state of its own, or else it is a rule, and a rule is a function. A unit
+  may keep a reference to a unit that comes before it, `const` if it only reads.
 
 ## Folders, the lowest first
 
-`base` ← `io` ← `transport` ← `evidence`, `serving` ← `exchange` ← `optimize`, `requester` ← `node`
+`base` ← `io` ← `transport` ← `membership`, `serving` ← `exchange` ← `optimize`, `requester` ← `node`
 
-A folder includes only those before it; `evidence` and `serving` do not know each other, nor do `optimize` and
-`requester`. Within a folder the units are
-listed the lowest first.
+A folder includes only those before it. `membership` and `serving` do not know each other, `optimize` and `requester` do
+not either, and `node` does not include `requester`.
 
 | Folder | Unit | Kind | What it keeps or concludes |
 |---|---|---|---|
-| `base/` | names, layout, settings, request_steps, reduce, bytes | value | a request's id and the names of its values; shards and nodes; the times and sizes all nodes go by; how tokens are divided into steps; the all-reduce's arithmetic |
-| | graph | rule | of a request's values: who makes one, which shards may hold it, what a step takes and gives, what a node holds by its record. From the layout alone |
-| | formats | value | the bytes of the three values whose content the protocol reads: a stage's output, a token, a request |
+| `base/` | layout, names, request_steps, bytes, reduce, settings | value | shards and nodes; a request's id and the names of its values; how tokens are divided into steps; the arithmetic of an all-reduce; the times and sizes all nodes go by |
+| | formats | value | the bytes of the three values whose content the protocol reads: a stage output, a token, a request |
 | | cached | mechanism | cached results |
-| | env | value | what stays the same as long as a node lives, built once and read by reference |
-| `io/` | network, compute, storage, request_marks | interface | what the protocol asks of each and what each answers |
-| `transport/` | datagram | value | the two datagrams and their bytes; whether what one says is within the layout |
-| | pieces | value | reassembly of bytes that arrive in pieces, with one parity |
-| | uplink | state | the pieces a node has queued to send, in three classes |
-| `evidence/` | choice | rule | picking one among candidates that are alike |
-| | evidence | state | per endpoint: its stamp and echo, what it said of itself and of its lane, the asks it has not answered. This endpoint's own stamp |
-| | hearsay | state | when each node was last known alive; which nodes are gone |
-| | placement | cache | who is on which shard, each asker's counterpart, the order candidates are tried in |
-| | roster | state | where each node is said to be and what its storage holds |
-| | vacancies | rule | which spare node goes to a shard with no node on it; whether this node should leave |
-| | peers | part | owns the five above; whose turn it is to be met |
-| `serving/` | residence | state | the shard, whether its weights are loaded, the weights and tables in storage |
-| | log | state | per request and stage, the values its steps took and made, in storage; from which step on it is not filled |
-| | headers | state | per requester, its latest request and the tokens made of it; which request to compute |
-| | told | state | which requests this node speaks of, and to whom |
-| | values | state | the values a run holds whole in memory |
-| | run | state | the lane, the run, the KV cache, the step computed from it, nested by lifetime; replay from the logs |
-| | needs | rule + cache | the names a step lacks, and since when each holds it up |
-| | jobs | state | what a run makes for others when asked: partial sums of the head, table rows |
-| `exchange/` | fetch | state | each lacked name and how far its asking is; pieces half arrived |
-| | reads | state | what is read from storage for others |
-| | slots | state | which nodes give the values no step waits for, no more at once than the link down takes |
-| | holders | rule + cache | who holds a value, who is to make it, whom to ask for it; how far each node's log is |
-| | wants | rule + cache | what the weights, the headers, the logs and a run lack, as one list of asks |
-| | whom | rule | of whom a lacked value is asked now |
-| | holdings | part | where a named value is on this node; how it is got for one that asks |
-| | give | state | what others asked for and is not in memory yet |
+| | graph | rule | about a request's values, from the layout and the group config alone: who produces one, which shards may hold it, what a step takes and gives, what a node holds by its record |
+| | env | value | what stays the same as long as a node lives; built once and read by reference |
+| `io/` | network, compute, storage, request_marks | interface | what the protocol asks of each, and what each answers |
+| `transport/` | datagram | value | the two kinds of datagram and their bytes; whether what one says is within the layout |
+| | pieces | value | how a value is cut into pieces and put together again, with a parity |
+| | uplink | state | the pieces a node has queued to send, in three priorities |
+| `membership/` | candidate_choice | rule | picks one of several candidates that are alike |
+| | peer_records | state | for each endpoint: its stamp and echo, what it said of itself and of its lane, the asks it has not answered. Also this endpoint's own incarnation and stamp |
+| | liveness | state | when each node was last known alive, and which nodes are failed |
+| | placement | cache | who is on which shard, each asker's counterpart, the order in which candidates are tried |
+| | roster | state | where each node is said to be, and what its storage holds |
+| | membership | part | owns the four above; which node to gossip with next |
+| | vacant_shards | rule | which spare node goes to a shard with no node on it, and whether this node should leave its own |
+| `serving/` | run_values | state | the values a run holds whole in memory |
+| | hosted_shard | state | the shard the node is on, which weights are loaded, and the weights and tables in its storage |
+| | log | state | for each request and stage, the values its steps took and made, in the storage |
+| | request_headers | state | for each requester, its latest request and the tokens made of it; which request to compute |
+| | request_reporter | state | which requests this node reports on, and to whom |
+| | lane | state | the lane, its run, the KV cache and the step computed from it, nested by lifetime; replay from the logs. In three files: `lane`, `lane_steps`, `lane_replay` |
+| | run_inputs | rule + cache | the names a step lacks, and since when each blocks it |
+| | on_demand_values | state | what a run makes for others only when asked: partial sums of the head, table rows |
+| `exchange/` | reads_for_peers | state | what is read from storage for others |
+| | provider_slots | state | which nodes are asked for background values and extra copies, never more at once than the downlink takes |
+| | fetch_table | state | each missing value and how far fetching it is, with the pieces that have arrived |
+| | peer_log_progress | cache | how far each node's log of the request is |
+| | holders | rule + cache | who holds a value, who will produce it, and whom to ask for it |
+| | missing_values | rule + cache | what the weights, the headers, the logs and the run lack, as one list of values to ask for |
+| | local_values | part | where a named value is on this node, and how it is got for a node that asks |
+| | kept_ask_table | state | the asks of others whose values are not in memory yet |
 | | hooks | interface | what the core asks an optimization, and what it tells it |
-| | asking | part | sends each ask that is due; takes each arriving piece |
-| | giving | part | answers each ask; queues its value on the uplink |
-| `optimize/` | kept_asks | optimization | an ask waits with the node that is to make its value: the asks this node leaves with others, and those they left with it |
+| | fetch_target | rule | which node a missing value is asked of now |
+| | provider | part | answers each ask, and queues the value on the uplink |
+| | fetcher | part | sends each ask that is due, and takes each piece that arrives |
+| `optimize/` | kept_asks | optimization | an ask waits at the node that will produce the value: the asks this node leaves with others, and those they leave with it |
 | `requester/` | requester | state + rule | one request: its number, the tokens received, when it ends |
-| `node/` | state | value | a node's state as whoever runs it reads it, and the events between two such states |
-| | node | part | one class in two files: the loop and its decisions (`node.cpp`), what it hears and says (`talk.cpp`). Also what its units hold in memory, added up, and what whoever runs or judges it reads of it |
+| `node/` | memory | rule | the most memory the protocol may use on a node: the bounds its units state, added up |
+| | state | value | a node's state as whoever runs it reads it, and the events between two such states |
+| | node | part | one class in two files: its loop and its decisions (`node.cpp`), what it hears and says (`messages.cpp`) |
 
-What each unit reads and writes of the others, down to the method, is in `tests/units.tsv`.
+`tests/units.tsv` lists what each unit reads and writes of the others, down to the method.
 
-**Exchange is over serving.** Its work is matching what this node holds and lacks, which `serving/` knows, with who
-else holds it, which `evidence/` knows. So it reads both and neither knows it. It writes into `serving/` in three ways
-only, each through one function there:
+**`exchange/` is above `serving/` and `membership/`.** It matches what this node holds and lacks, which `serving/`
+knows, with who else holds it, which `membership/` knows. So it reads both, and neither knows it. It writes into
+`serving/` in three ways only:
 
-- a value that has come whole is put where its name says: the run's memory, a header, the storage;
-- a value made only when asked for is noted as a job;
-- a value in the storage is marked to be read for who asks.
+- a value that has arrived whole is put where its name says: the run's memory, a request header, the storage;
+- a value that is made only when asked for is noted as a job (`OnDemandValues::record_ask`);
+- a value in a log or a header is marked as being read for the node that asks (`start_read`).
 
-What changes with a run (the asks of the request being computed, what is cached of other nodes' logs for it) is made
-and let go of in the same place of the node as the run itself.
+What belongs to a run in these units (the asks for the request being computed, the cached progress of other nodes' logs)
+is made and dropped together with the run, in one place (`Node::update_request`).
 
 ## Decisions
 
-A decision is one function that judges. What it does that nothing takes back is done in one place, and the node's pass
-over its state calls the decisions in a fixed order.
+One function judges each decision. The step that cannot be taken back happens in one place only.
 
 | Decision | Judged by | Done only in |
 |---|---|---|
-| leave to fill an empty shard | vacancies | `Residence::moves_to`, called by `Node::leave` and `Node::start` |
-| which request to compute | headers | `Lane::tell` |
-| drop the KV cache | run | `Lane::drop_kv_cache` |
-| drop a log | headers | `Logs::over`, then `Log::drop` |
-| drop a header | headers | `Headers::drop_stored` |
-| start over after a storage failure | node | `Node::storage_failed` |
-| take a number, take a token as received, end | requester | requester |
+| leave to fill a vacant shard | vacant_shards | `HostedShard::move_to_shard`, called by `Node::move_to_shard` and, for the first shard, `Node::start` |
+| which request to compute | request_headers | `Lane::switch_request` |
+| drop the KV cache | lane, node | `Lane::drop_kv_cache` |
+| drop a request's logs | request_headers | `Logs::drop_logs_through`, through `Log::drop` |
+| drop a header | request_headers | `RequestHeaders::drop_header` |
+| start over after a storage failure | node | `Node::restart_with_empty_storage` |
+| take a number, count a request as accepted, end it | requester | `Requester` |
 
 ## Cached results
 
-One input does bounded work, whatever the number of nodes or the length of the request. So what is computed from state
-is kept, and repaired only where the state changed. There are two forms and no other (`base/cached.h`):
+The work for one input is bounded, whatever the number of nodes or the length of the request. So a result computed from
+state is kept, and repaired only where the state changed. There are two forms and no others (`base/cached.h`):
 
-- **Recomputed whole.** Kept under a key, the versions of the units it reads (`OnChange`). Same key: nothing is redone.
-- **Repaired in part.** The rule is a pure function. What is kept is an index with one way in: *these changed*.
+- **Recomputed whole.** The result is kept under a key made of the versions of the units it reads (`CacheKey`). As long
+  as the key is the same, nothing is computed again.
+- **Repaired in part.** The rule is a pure function, and what is kept is an index. The index changes in one way only: it
+  is told *these changed*.
 
-There is one list of changes (`Changes`): which peers' words changed, which names came to be held or not, which names'
-pieces began or stopped coming, which values were put into a run's memory or read from storage. Whoever changes state
-notes it there. When each kind is taken, and by which index, is written once, in `Node::settle`.
+A node has one list of changes (`ChangeList`): which nodes' records changed, which values came into memory or left it,
+which values began or stopped arriving, which were read from storage. Whoever changes state notes it there.
+`Node::reconcile` is the one place that takes the list, each kind at a fixed point.
 
-With `Settings::verify` on, every keyed result is recomputed and compared each time, and every index is recomputed by
-its rule where it was just repaired. A difference is written to standard error and stops the process. The rule is
-given by the unit; the comparing and the stopping are the mechanism's alone (`Verifier`).
+With `Settings::verify` on, every result kept under a key is computed again and compared each time, and every index is
+compared with its rule right after a repair. A difference is written to standard error and stops the process. The unit
+gives the rule. Only the mechanism compares and stops (`Verifier`).
 
 ## Optimizations
 
-The core ends every request with the reference's tokens with every optimization off. An optimization only saves time:
-it may change an order, whom to ask first, when a word is said or spared, and one more piece sent. It may not change a
-value, who holds what, a "have" or "have not", or a decision.
+With every optimization off, the core still ends every request with the same tokens as the reference. An optimization
+only saves time. It may change an order, which node is asked first, when something is said or left unsaid, and whether
+one more piece is sent. It may not change a value, who holds what, an answer that a value is held or not, or a decision.
 
-Two have a switch a node sets for itself (`Switches`): an ask kept by the node that will make the value (said again
-once a period only, and the value looked for at other nodes meanwhile), and a parity piece after a run of pieces.
-The asks kept decide for the core by a guess, so they stand behind the two hooks of `exchange/hooks.h`, in `optimize/`.
-The parity decides nothing: it is a number of the transport, how many pieces one parity follows (0: none is sent), which
-the uplink is given where the node is put together; a piece a parity made is to the core a piece that came late.
-Slicing an all-reduce (`Terms::allreduce_slices`) is the group's: it changes which values exist, so all nodes decide it
-alike, and it belongs to the graph's recipes; it is set only where asks are kept as well.
+Each node switches two of them for itself (`OptimizationSwitches`):
+
+- **Kept asks.** The node that will produce a value keeps the ask for it. The asker repeats the ask only once per
+  refresh interval, and meanwhile looks for the value at other nodes. This decides for the core by a forecast, so it is
+  in `optimize/`, behind the two hooks of `exchange/hooks.h`.
+- **Parity.** A parity piece follows a group of pieces. This decides nothing. It is a number the uplink is given when
+  the node is built: how many pieces one parity covers (0: none is sent). To the core, a piece rebuilt from a parity is
+  a piece that arrived late.
+
+A third one, **slicing an all-reduce** (`GroupConfig::allreduce_slices`), is the group's. It changes which values exist,
+so all nodes must decide it alike, and it is part of what the graph says a step takes and gives. It is on only if asks
+are kept too.
 
 ## Where a new thing goes
 
 | To add | Where |
 |---|---|
 | a state | the unit that owns that item of the node's state |
-| a word said between nodes | a field of the datagram; said and heard in the unit that owns the state; one line each way in `node/talk.cpp` |
-| a wait | needs, or wants |
-| a decision | a function that judges; one call in `Node::settle`; its row in the table above and in `tests/units.tsv` |
-| something computed from state and kept | a pure function for the rule and one of the two cache forms; in the unit, if it reads only that unit |
-| an optimization | a file in `optimize/`, attached to a hook (`exchange/hooks.h`) where the node is wired, by a switch of its own: off, nothing is attached and the core's rule holds |
+| something nodes tell each other | a field of the datagram. The unit that owns the state says it and hears it, with one line each way in `node/messages.cpp` |
+| a wait | run_inputs or missing_values |
+| a decision | a function that judges, one call in `Node::reconcile`, and a row in the table above and in `tests/units.tsv` |
+| something computed from state and kept | a pure function for the rule, and one of the two cache forms; inside the unit, if it reads only that unit |
+| an optimization | a file in `optimize/`, attached to a hook (`exchange/hooks.h`) in the node's constructor, by a switch of its own. Off means that nothing is attached and the core's rule holds |
 
 ## The checks
 
-- `tests/units.py` reads from the syntax tree which fields of which class each function touches, however deep the
-  chain, and holds it against `tests/units.tsv`: every class is a unit's; a state's fields are written by its own
-  methods; a function touches of another unit only what its row allows; no class only holds references; each action
-  nothing takes back is in its one place. What the code does not meet is listed there as owed, and that list only
-  shrinks.
-- `tests/layers.py` holds every include to the order of the folders.
-- `tests/protocol/` has a folder for each folder here.
-
-## Not as the rule has it yet
-
-- The two sides of the exchange read `serving/` and `evidence/` directly, wider than the rules above them would need.
-  The members are listed in their rows.
-- needs and jobs reach where the node serves through the lane (`Lane::res`), not as a parameter.
+- `tests/units.py` reads from the syntax tree which fields of which class each function touches, and compares that with
+  `tests/units.tsv`. Every class belongs to a unit. Only a state's own methods write its fields. A function touches of
+  another unit only what its row allows. No class only holds references. Each step that cannot be taken back is in its
+  one place. Code that breaks a rule must be listed there as owed, and that list may only shrink.
+- `tests/layers.py` checks every include against the order of the folders, and of the units within a folder.
+- `tests/scale_bounds.py` checks that the work for a message, an ask or a tick does not grow with the layout.
+- `tests/protocol/` has a folder of unit tests for each folder here.
