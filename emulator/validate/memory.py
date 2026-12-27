@@ -2,7 +2,8 @@
 (python -m emulator.validate bandwidth, cache, resctrl, burst, calib)."""
 import statistics
 
-from emulator.config import CCD0, DILATION, nodes_config, wan32
+from emulator.config import DILATION, nodes_config, wan32
+from emulator.host import CCD0
 from emulator.lifecycle import emulated
 from emulator.validate.common import (
     PI5_CAP,

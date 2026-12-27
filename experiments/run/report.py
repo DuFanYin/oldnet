@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from emulator.host import fmt_list
+from emulator.noise import noise_lines
 from experiments import line
 from experiments.run import faults, stage_of
 from experiments.run.measure import budget_of, counts_of, memory_lines, shards_loaded
@@ -240,7 +241,6 @@ def report(a, d, prompts, want, seen):
     are done (let_go()); then the memory, what the nodes sent and pulled, a token's time, the shards loaded, the
     noise. From the run directory d's files and seen (what run() saw, as seen.json keeps it). Returns ok, the lines
     and every node's counts."""
-    from emulator.noise import noise_lines
     d = Path(d)
     logs = {i: lines_of(d / f"node{i}.log") for i in range(a.N)}
     wrong = [(i, x) for i in range(a.N) for x in logs[i] if x.kind == "wrong"]

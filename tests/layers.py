@@ -76,7 +76,7 @@ MAY = {
 
 # a folder whose files are layers too -> its files' stems (x.h and x.cpp), the lowest first
 ORDER = {
-    "device": ("line", "clock", "core", "network", "spec", "memory", "storage", "shared_device"),
+    "device": ("line", "clock", "core", "network", "spec", "devices", "memory", "storage", "shared_device"),
     "model": ("gguf_model", "hparams", "weights", "shard", "tables", "model", "kv_cache"),
     "model/step": ("stage_plan", "inputs", "graph", "built", "subgraph"),
     "model/run": ("cpu_backend", "host_costs", "pad", "row_reader", "graph_cache", "runner"),

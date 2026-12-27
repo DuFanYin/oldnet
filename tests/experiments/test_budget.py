@@ -9,6 +9,7 @@ from pathlib import Path
 
 from experiments import BUILD, MODEL
 from experiments.run import cli
+from experiments.run.measure import logged_of
 
 MIB = 1 << 20
 PLE_LAYER = 1                   # the model's PLE layer (its table: 10.7 GiB, in its stage's storage)
@@ -63,9 +64,9 @@ class Layouts(unittest.TestCase):
         position, as it came and as it is read, and a token a position, 48 each; the pieces its link up gives in a
         timeout, 20 Mbit/s for 4 s in pieces of 896 bytes, 11160, 48 bytes each; the places on it of the values given
         last, each a piece's at least, which stay for four times the 73 ms until an ask is said again: 814, 208 bytes
-        each; the five slots of its link down, 16 bytes each; and the asks it keeps (Give::Most), 160 bytes each: for what is in its storage, of its shard's weights,
-        of its logs and of its lane, as many each as its link up gives pieces in the 73 ms until an ask is said again,
-        203; for what it is to make, what those who take it ask for
+        each; the five slots of its link down, 16 bytes each; and the asks it keeps (Give::Most), 160 bytes each: for
+        what is in its storage, of its shard's weights, of its logs and of its lane, as many each as its link up gives
+        pieces in the 73 ms until an ask is said again, 203; for what it is to make, what those who take it ask for
         were it the one node of its shard left, as many of each other shard as a shard has nodes (two at the least):
         P - 1 others its part and its slice of the sum of each all-reduce (two a layer, a third in the PLE layer) and of
         the handoff's, of the step they compute and of the next; P the handoff's two values of the step they compute and
@@ -190,6 +191,15 @@ class Refused(unittest.TestCase):
         self.assertIn("graphs: what they need, at most the cap (16.00 MiB): the heaviest stage's 14.57 MiB", budget)
         self.assertIn("heaviest stage 19: 161.00 MiB of 200.00: fits by 39.00 MiB", budget)
         self.assertIn("heaviest stage 19: 160.57 MiB of 200.00: fits by 39.43 MiB", budget)
+
+    def test_storage(self):
+        """an emulated node's storage holds twice what its logs come to, by the budget: on 2 x 2, whose stages are of
+        20 layers, 0.41 MiB a token at most; on 20 x 16 less than the least it is given does for a short request"""
+        _, budget = self.check(2, 2, "--node-mem", "6144")
+        self.assertAlmostEqual(logged_of(budget), 0.4, delta=0.01)
+        self.assertEqual(cli.storage_each(31, budget), 25)
+        _, budget = self.check(20, 16)
+        self.assertEqual([cli.storage_each(n, budget) for n in (23, 182)], [8, 45])
 
     def test_same_with_less(self):
         """20 x 16 storing five shards: what a node takes is the same whatever its memory, down to the least it fits;

@@ -18,7 +18,7 @@ import tempfile
 from functools import cache
 from pathlib import Path
 
-from emulator.record import git_version
+from common.record import git_version
 from experiments import BUILD, LLAMA, MODEL, ROOT, checkouts, model_tag, no_core
 
 PROG = "experiments.llama.model_check"

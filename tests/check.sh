@@ -351,10 +351,23 @@ if [ $local -eq 1 ]; then
 		uv run -m experiments.run --bin "$PWD/$O/mutant-sums/bin" --stages 2 --P 2 --prompt p0 --n-gen 32 \
 			> "$O/local-wrong.out" 2>&1
 		rc=$?
-		if [ $rc -ne 0 ] && grep -q "DIFFERENT from token" "$O/local-wrong.out"; then
-			say local-wrong PASS "broken sums caught: $(grep -m1 'DIFFERENT from token' "$O/local-wrong.out" | sed 's/^ *//; s/;.*//')"
+		# its requester's tokens against the reference's, of the run's directory (the first word of what it wrote is no
+		# token): as many as there are, one of them another's
+		dir=$(sed -n 's/^FAIL: \([^ ]*\).*/\1/p' "$O/local-wrong.out" | head -1)
+		if [ $rc -eq 0 ] || [ -z "$dir" ] || [ ! -s "$dir/requester0.out" ] || [ ! -s "$dir/reference0.txt" ]; then
+			say local-wrong FAIL "not a run with an answer of its own (exit $rc, $O/local-wrong.out)"
 		else
-			say local-wrong FAIL "broken sums not caught (exit $rc, $O/local-wrong.out)"
+			read -r -a got < <(tr '\n' ' ' < "$dir/requester0.out") || true
+			read -r -a want < <(tr '\n' ' ' < "$dir/reference0.txt") || true
+			first=
+			for ((i = 0; i < ${#want[@]} && i + 1 < ${#got[@]}; i++)); do
+				[ "${got[i + 1]}" = "${want[i]}" ] || { first=$i; break; }
+			done
+			if [ -n "$first" ]; then
+				say local-wrong PASS "broken sums caught: the answer differs from the reference's token $first on"
+			else
+				say local-wrong FAIL "broken sums not caught: no token is another ($dir)"
+			fi
 		fi
 	fi
 fi

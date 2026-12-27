@@ -2,8 +2,8 @@
 import subprocess
 
 from emulator import cgroup, launch
-from emulator.config import CCD0, wan32
-from emulator.host import keyed, parse_list
+from emulator.config import wan32
+from emulator.host import CCD0, keyed, parse_list
 from emulator.lifecycle import emulated
 
 

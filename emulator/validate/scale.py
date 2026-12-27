@@ -12,10 +12,11 @@ import subprocess
 import sys
 import time
 
-from emulator import ROOT, cgroup, host, lifecycle
+from common import ROOT
+from common.record import ExperimentTest
+from common.signals import end_on
+from emulator import cgroup, host, lifecycle
 from emulator import config as configmod
-from emulator.record import ExperimentTest
-from emulator.signals import end_on
 
 
 def kernel_bytes():
@@ -23,18 +24,12 @@ def kernel_bytes():
     return host.keyed(cgroup.CG / "memory.stat")["kernel"]
 
 
-def busy(cpus):
-    """(busy, total) jiffies of the CPUs so far"""
-    v = host.cpu_sum(host.proc_stat(), cpus)
-    return host.busy(v), sum(v.values())
-
-
 def busy_for(cpus, seconds):
     """the share of the CPUs busy over the next seconds"""
-    b0, t0 = busy(cpus)
+    before = host.proc_stat()
     time.sleep(seconds)
-    b1, t1 = busy(cpus)
-    return (b1 - b0) / max(1, t1 - t0)
+    moved = host.busy_between(before, host.proc_stat())
+    return sum(moved[c][0] for c in cpus) / max(1, sum(moved[c][1] for c in cpus))
 
 
 def config(n, a):
@@ -76,7 +71,7 @@ def one(t, n, a):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--nodes", type=int, nargs="+", default=[128, 256, 512])
-    ap.add_argument("--cpus", default=configmod.CCD0, help=f"the nodes' CPUs (default {configmod.CCD0}, CCD 0)")
+    ap.add_argument("--cpus", default=host.CCD0, help=f"the nodes' CPUs (default {host.CCD0}, CCD 0)")
     ap.add_argument("--memory", default="48M", help="memory.max per node (default 48M: idle, ping, python)")
     ap.add_argument("--idle", type=float, default=30,
                     help="seconds the CPUs are measured, before bring-up and with the network up (default 30)")

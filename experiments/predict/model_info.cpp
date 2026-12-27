@@ -247,6 +247,7 @@ try {
 	device::DeviceSpec dev = device::duo256m();	// the compute node the system is sized for
 	dev.memory = memory;
 	dev.sock = sock;
+	const device::Devices devices(dev);	// every node's
 	device::NetworkSpec net;	// the network's spec, the device's core (as a run's plan gives it, runtime/run_plan.h)
 	net.core = dev.core;
 	// a layout's settings as its run's plan has them (runtime/run_plan.cpp): the times that follow from the network
@@ -312,7 +313,7 @@ try {
 		of_data.chunk_len = d.tokens;
 		const std::vector<int> given = first_layers(d.S / d.P, d.n_layer());
 		const uint64_t cap = graph_cap < 0 ? default_graph_cap : graph_cap == INT64_MAX ? UINT64_MAX : (uint64_t)graph_cap;
-		const Budget b = planning::layout_budget(d, layout(d.S / d.P, d.P), net, settings(of_data), cap, dev, given.empty() ? nullptr : &given);
+		const Budget b = planning::layout_budget(d, layout(d.S / d.P, d.P), net, settings(of_data), cap, devices, given.empty() ? nullptr : &given);
 		b.print(stdout);
 		return b.fits() ? 0 : 1;
 	} else {
@@ -336,7 +337,7 @@ try {
 				std::print("{}", model_data_text(model_costs(g, P, G * P, set.n_ctx, set.chunk_len, sp)));
 				return 0;
 			}
-			const ModelBudget b = layout_budget(g, layout(G, P), net, set, graph_cap, dev, division.empty() ? nullptr : &given);
+			const ModelBudget b = layout_budget(g, layout(G, P), net, set, graph_cap, devices, division.empty() ? nullptr : &given);
 			if (what == "--sim-profile") {
 				sim_profile(g, hp, b, layout(G, P), net, set, dev);
 				return 0;
@@ -352,7 +353,7 @@ try {
 		for (int P_ = 1; P_ <= nodes; P_++)
 			for (int G_ = 1; hp.splits(P_) && G_ <= hp.n_layer && G_ * P_ <= nodes; G_++) {
 				const Settings set = settings({});
-				const ModelBudget b = layout_budget(g, layout(G_, P_), net, set, graph_cap, dev);
+				const ModelBudget b = layout_budget(g, layout(G_, P_), net, set, graph_cap, devices);
 				stage_lines(b, G_, P_);
 				const double ms = token_ms(hp, b, P_, Speeds{ net, dev.gbs });
 				std::println("layout {} {} {:d} {:d} {:.1f} {} {:d}", G_, P_, b.splits.mixes, b.splits.ple, ms,

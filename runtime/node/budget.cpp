@@ -16,13 +16,13 @@ using namespace protocol;
 namespace runtime {
 
 ModelBudget layout_budget(const GgufModel &g, const Layout &layout, const device::NetworkSpec &net, const Settings &set, int64_t graph_cap,
-			  const device::DeviceSpec &dev, const Stages *given)
+			  const device::Devices &devices, const Stages *given)
 {
 	ModelBudget b;
-	b.splits = choose_splits(g, layout.P, Speeds{ net, dev.gbs });
+	b.splits = choose_splits(g, layout.P, Speeds{ net, devices.nominal().gbs });
 	const planning::ModelData data = model_costs(g, layout.P, layout.S, set.n_ctx, set.chunk_len, b.splits);
 	const uint64_t cap = graph_cap < 0 ? default_graph_cap : graph_cap == INT64_MAX ? UINT64_MAX : (uint64_t)graph_cap;
-	static_cast<planning::Budget &>(b) = planning::layout_budget(data, layout, net, set, cap, dev, given ? &given->first : nullptr);
+	static_cast<planning::Budget &>(b) = planning::layout_budget(data, layout, net, set, cap, devices, given ? &given->first : nullptr);
 	Hparams hp;
 	hp.load(g);
 	const auto bytes = [](const AllreduceSpec &a) { return AllreduceBytes{ (size_t)a.own * sizeof(float), (size_t)a.added * sizeof(float) }; };
@@ -47,7 +47,7 @@ ModelBudget layout_budget(const GgufModel &g, const Layout &layout, const device
 ModelBudget plan_budget(const GgufModel &g, const RunPlan &p)
 {
 	if (p.division.empty())
-		return layout_budget(g, p.layout, p.net, p.set, p.graph_cap, p.dev);
+		return layout_budget(g, p.layout, p.net, p.set, p.graph_cap, p.devices);
 	Hparams hp;
 	hp.load(g);
 	Stages given;
@@ -56,7 +56,7 @@ ModelBudget plan_budget(const GgufModel &g, const RunPlan &p)
 	given.first.push_back(hp.n_layer);
 	if (given.first[given.first.size() - 2] >= hp.n_layer)
 		throw std::runtime_error(std::format("plan: a division of {} layers: first layers below {}", hp.n_layer, hp.n_layer));
-	return layout_budget(g, p.layout, p.net, p.set, p.graph_cap, p.dev, &given);
+	return layout_budget(g, p.layout, p.net, p.set, p.graph_cap, p.devices, &given);
 }
 
 ModelBudget plan_budget(const RunPlan &p)

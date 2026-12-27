@@ -1,6 +1,7 @@
 // Tests of a run's events (simulator/base/record.h, --events): the file a run writes says what the run is, each thing
 // that happened once, and its result; and of each node as many steps gone through as its compute side computed, and as
 // many begun, unless a fault cut some short.
+#include <algorithm>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -76,6 +77,82 @@ TEST(events_of_a_run)
 		CHECK(through <= computed && computed <= begun, std::format("node {}: through {}, computed {}, begun {}", n, through, computed, begun));
 		const uint64_t cuts = n == 4 || n == 13 ? 1 : ran.count("dropped", node) + ran.count("assigned", node) - 1 + ran.count("computes", node);
 		CHECK(begun - through <= cuts, std::format("node {}: {} steps cut short, {} events that cut one", n, begun - through, cuts));
+	}
+}
+
+namespace {
+
+// what a node's core did in each step it went through, of its events: the step, from when to when it was at it, and the
+// time of that its core computed for it; and the longest it did not at once, in the steps cut short too, s
+struct AtStep {
+	int step = -1;
+	double from = 0, to = 0, computed = 0, idle = 0;
+};
+std::vector<AtStep> at_steps(const Ran &ran, int n)
+{
+	std::vector<AtStep> out;
+	AtStep now;
+	int core = -1;
+	double since = 0;	// ... at that
+	const std::string who = std::format(" node {}: ", n);
+	const auto upto = [&](double t) {	// the time since the core was last said to change, to the step it is at
+		if (now.step < 0)
+			return;
+		const double of = t - std::max(since, now.from);
+		if (core == now.step)
+			now.computed += of;
+		else
+			now.idle = std::max(now.idle, of);
+	};
+	for (const std::string &l : ran.lines) {
+		if (l.find(who) != 10)
+			continue;
+		const double t = std::stod(l);
+		const std::string kind = l.substr(10 + who.size(), l.find(' ', 10 + who.size()) - 10 - who.size());
+		if (kind != "step" && kind != "through" && kind != "core")
+			continue;
+		const int step = std::stoi(l.substr(l.find(" step=") + 6));
+		if (kind == "core") {
+			upto(t);
+			core = step, since = t;
+		} else if (kind == "through") {
+			upto(t);
+			now.to = t;
+			out.push_back(now);
+			now = AtStep{};
+		} else {
+			now = AtStep{ step, t };
+			since = std::max(since, t);
+		}
+	}
+	return out;
+}
+
+}	// namespace
+
+// Whether a node computes or waits, in a step it is at. Undisturbed: its core computes for each step it goes through,
+// and not all along, for at each all-reduce it waits for the others of its stage; as long as the model says, which the
+// protocol's own work on the core makes a little longer. A shard of a stage lost: the nodes of the stage's others are
+// at a step meanwhile, and their cores at none until another node has come
+TEST(events_of_what_a_core_is_at)
+{
+	const Ran quiet({});
+	const SimulateOptions o;
+	for (int n = 0; n < 18; n++) {
+		const std::vector<AtStep> steps = at_steps(quiet, n);
+		CHECK(steps.size() >= 21, std::format("node {}: {} steps", n, steps.size()));
+		for (const AtStep &s : steps) {
+			const double least = o.config.model.step_ms / 1e3 - 0.002;	// (its times are to the millisecond)
+			CHECK(s.computed >= least && s.computed < s.to - s.from, std::format("node {} step {}: its core computed {:.3f} s of {:.3f}, no less than {:.3f}", n, s.step,
+											    s.computed, s.to - s.from, least));
+		}
+	}
+	const Ran lost({ "--fault", "kill:4,13@10" });
+	for (int n : { 3, 5 }) {
+		double idle = 0;
+		for (const AtStep &s : at_steps(lost, n))
+			idle = std::max(idle, s.idle);
+		CHECK(idle > 0.9 * lost.r.pause - 1 && idle < lost.r.pause, std::format("node {}: idle {:.2f} s at once in a step, the request's pause {:.2f} s", n, idle, lost.r.pause));
 	}
 }
 

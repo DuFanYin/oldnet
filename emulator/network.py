@@ -4,7 +4,7 @@ Every node reaches every other directly, as hosts across the internet do: one ro
 the network between them, and each node is joined to it by a veth pair of its own, a /31. A node's link up is its end's
 way out (the network's one-way delay and jitter, its loss, the link's rate up); its link down is the router's end's way
 out (the rate down). So a packet from node a to node b takes a's link up, the delay, and b's link down, as in the
-simulator's network (simulator/cluster/fake_network.h).
+simulator's network (simulator/network/network.h).
 
 Each end of a pair has one netem qdisc. The link's "shaping" is the configured link dilated (dilate()): its delay there
 is netem's, the configured delay and the jitter's mean, and its jitter netem's spread about it (netem draws a delay

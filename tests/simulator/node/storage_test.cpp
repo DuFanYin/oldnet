@@ -39,7 +39,7 @@ TEST(storage_keeps_a_log)
 	const auto sim = build(o, 1);
 	SimulatedNode &node = sim->nodes[0];
 	FakeStorage &s = node.store;
-	CHECK(o.config.device.storage.mbs == 20 && o.config.device.storage.ms == 0.5);
+	CHECK(o.device.storage.mbs == 20 && o.device.storage.ms == 0.5);
 	const RequestId r{ 77, 1 };
 	const LogId id{ r, 0 };
 	const Name a = handed_name(r, 0, 0), b = sum_name(r, 0, 1, 0);
@@ -183,7 +183,7 @@ TEST(storage_reads_for_others_beside_a_load)
 	CHECK(node.compute.loading);
 	uint64_t read = 0;
 	const uint64_t asked = sim->env.queue.now;
-	node.machine.storage_ask(device::StorageTier::others, [&] { return o.config.device.storage.ns(1, 1 << 20); }, [&] { read = sim->env.queue.now; });
+	node.machine.storage_ask(device::StorageTier::others, [&] { return o.device.storage.ns(1, 1 << 20); }, [&] { read = sim->env.queue.now; });
 	sim->run_until(t + s_ns(30), [&] { return !node.compute.loading; });
 	CHECK(read > asked + ms_ns(52) && read < asked + ms_ns(160), std::format("{:.1f} ms", (read - asked) / 1e6));
 	CHECK(sim->env.queue.now - t > s_ns(1.55) && sim->env.queue.now - t < s_ns(1.7), std::format("{:.3f} s", (sim->env.queue.now - t) / 1e9));

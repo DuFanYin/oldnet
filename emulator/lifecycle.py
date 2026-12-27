@@ -5,7 +5,7 @@ up() takes a cluster laid out from its config (emulator/config.py, build) and ma
 and links (emulator/netns.py), their shaping, the nodes' cgroups (emulator/cgroup.py) and storage
 (emulator/storage.py), the burners (emulator/launch.py), the resctrl groups (emulator/rdt.py), and the state files;
 it returns the bring-up (Emulation), which runs programs in its nodes. Neither up nor down is cut short by Ctrl-C,
-SIGTERM or SIGHUP: they are held back until it is over (emulator/signals.py), and then act. A bring-up that fails,
+SIGTERM or SIGHUP: they are held back until it is over (common/signals.py), and then act. A bring-up that fails,
 whatever the error, is taken down again before the error goes on. `down` goes on past what it cannot remove (a node
 cgroup whose processes do not die), removes everything else, and says what is left (NotDownError); active.json stays
 until everything is gone, so that a later `down` finds the rest.
@@ -19,11 +19,12 @@ import tomllib
 from contextlib import contextmanager
 from pathlib import Path
 
-from emulator import ACTIVE, ROOT, STATE, cgroup, host, launch, need_root, netns, rdt, storage, system_link
+from common import ROOT
+from common.record import give_back, runs_dir
+from common.signals import held
+from emulator import ACTIVE, STATE, cgroup, host, launch, need_root, netns, rdt, storage, system_link
 from emulator import config as configmod
 from emulator.noise import HostNoise
-from emulator.record import give_back, runs_dir
-from emulator.signals import held
 from emulator.watch import why_of
 
 

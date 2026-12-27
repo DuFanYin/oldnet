@@ -82,12 +82,16 @@ struct RunDir {
 	}
 };
 
-// a plan of one node with these lines after the layout
-inline std::string plan_with(const std::string &lines)
+// a plan of a node for each of `devices`, the name of its kind (empty: none said), with these lines after them
+inline std::string plan_with(const std::string &lines, const std::vector<std::string> &devices = { "" })
 {
 	static int k = 0;
 	const std::string path = "/tmp/runtime-tests-plan-" + std::to_string(getpid()) + "-" + std::to_string(k++);
-	std::ofstream(path) << "model m.gguf\ndir /tmp\nlayout 1 1 1\nnode 0 127.0.0.1 9000\n" << lines;
+	std::ofstream f(path);
+	f << "model m.gguf\ndir /tmp\nlayout 1 1 " << devices.size() << "\n";
+	for (size_t n = 0; n < devices.size(); n++)
+		f << "node " << n << " 127.0.0.1 " << 9000 + n << (devices[n].empty() ? "" : " ") << devices[n] << "\n";
+	f << lines;
 	return path;
 }
 
@@ -124,6 +128,7 @@ inline Endpoint::At at_of(const RunPlan &p, int id)
 inline planning::UdpBuffers test_bufs(const RunPlan &p)
 {
 	return planning::udp_room(p.net, p.set, p.layout.N, p.dev.sock);
+	return planning::udp_room(p.net, p.set, p.layout, p.devices.nominal().sock);
 }
 
 // the loop run until done() or s seconds: whether done

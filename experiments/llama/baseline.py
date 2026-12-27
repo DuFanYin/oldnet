@@ -16,11 +16,11 @@ import subprocess
 import sys
 import time
 
-from emulator import cgroup, launch, lifecycle, netns
+from common.record import ExperimentTest, git_version
+from common.signals import end_on, held
+from emulator import cgroup, host, launch, lifecycle, netns
 from emulator import config as configmod
 from emulator.noise import log_noise
-from emulator.record import ExperimentTest, git_version
-from emulator.signals import end_on, held
 from experiments import LLAMA, MODEL, model_tag
 
 PROG = "experiments.llama.baseline"
@@ -146,7 +146,7 @@ def run_single_pi(t, a):
 
 
 def run_single(t, a):
-    cfg = {"name": "rpc-single", "nodes": {"count": 1, "profile": "big", "placement": "ccd", "cpus": configmod.CCD0},
+    cfg = {"name": "rpc-single", "nodes": {"count": 1, "profile": "big", "placement": "ccd", "cpus": host.CCD0},
            "profiles": {"big": {"cpu": 16, "memory": "48G", "mem_bw": 55}}, "cpu": {"mode": "pin"}}
     with lifecycle.emulated(t, cfg) as emu:
         t.log("== single node: whole model, 16 CPUs (CCD 0), no network")

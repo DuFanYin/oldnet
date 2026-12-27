@@ -7,7 +7,8 @@ import time
 
 from emulator import host
 from emulator import network as networkmod
-from emulator.config import CCD0, wan32
+from emulator.config import wan32
+from emulator.host import CCD0
 from emulator.lifecycle import collect, emulated
 from emulator.noise import node_usage
 from emulator.validate.common import PROBE, fmt_stats, hist_merge, hist_stats, late, start_at

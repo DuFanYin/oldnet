@@ -1,14 +1,23 @@
-"""The host's facts, read only: the CPUs and memory the container may use, where each CPU is (its CCD and core, the
-other thread of its core), the clock its cores are locked at; what the kernel counts (the CPU times of /proc/stat, a
-cgroup's keyed files and pressure files, a process's /proc/<pid>/status), parsed in one place; and lists of CPUs or
-nodes written as ranges (0-3,7). What the emulator lays its nodes out by (emulator/config.py) and what experiments
-count by."""
+"""The host's facts. Read from it (nothing here writes): the CPUs and memory the container may use, where each CPU is
+(its CCD and core, the other thread of its core); what the kernel counts (the CPU times of /proc/stat, the softirqs, a
+cgroup's keyed files and pressure files, a process's /proc/<pid>/status), parsed in one place. Of this host, what cannot
+be read from it. And lists of CPUs or nodes written as ranges (0-3,7). What the emulator lays its nodes out by
+(emulator/config.py) and what experiments count by."""
 import re
 from pathlib import Path
 
 CG = Path("/sys/fs/cgroup")             # the container's own cgroup
 SYS = Path("/sys/devices/system/cpu")
 CPU_FIELDS = ("user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal")
+
+# This host, by its CPU and as measured on it: what cannot be read from it. Cores of two threads in CCDs of 8, each CCD
+# with an L3 of its own. resctrl (AMD L3 QoS): 16 classes of service, one kept by the root group; a bandwidth limit
+# applies to all the threads of a class on one CCD together; L3 has 16 ways of 2 MB per CCD, a group gets one
+CCD0 = "0-7,32-39"      # both threads of CCD 0's 8 cores: where experiments run unless told otherwise
+RDT_GROUPS = 15
+RDT_SUPPLY_GBS = 50     # what all of a CCD's groups may draw at once, under its ~55 GB/s
+STREAM32_GBS = 1.75     # what each of 32 nodes on a CCD, two a thread, reads of memory with all of them streaming at
+                        # once (uv run -m emulator.validate calib)
 
 
 def limits():
@@ -82,6 +91,12 @@ def proc_stat(text=None):
     return out
 
 
+def busy_between(before, after):
+    """{cpu: (its ticks busy, its ticks in all)} between two looks at the CPUs (proc_stat()), of those in both"""
+    return {c: (busy(after[c]) - busy(before[c]), sum(after[c].values()) - sum(before[c].values()))
+            for c in after if c in before}
+
+
 def cpu_sum(per_cpu, cpus):
     """the CPU times of cpus (proc_stat()'s) summed: {field: ticks}"""
     tot = dict.fromkeys(CPU_FIELDS, 0)
@@ -94,6 +109,15 @@ def cpu_sum(per_cpu, cpus):
 def busy(times):
     """the ticks of times (one CPU's or a sum) that were busy: all but idle and iowait"""
     return sum(times[k] for k in CPU_FIELDS) - times["idle"] - times["iowait"]
+
+
+def softirqs(text=None):
+    """{softirq: {cpu: how many}} since the host is up, from /proc/softirqs (or its text)"""
+    if text is None:
+        text = Path("/proc/softirqs").read_text()
+    head, *rows = text.splitlines()
+    cpus = [int(name[3:]) for name in head.split()]
+    return {name[:-1]: dict(zip(cpus, map(int, counts), strict=True)) for name, *counts in map(str.split, rows)}
 
 
 def parse_keyed(text):

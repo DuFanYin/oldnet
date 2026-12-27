@@ -10,8 +10,8 @@ using namespace protocol;
 
 namespace simulator {
 
-SimulationEnvironment::SimulationEnvironment(const Layout &l, const Settings &s, const SimulationConfig &c, uint64_t seed_)
-	: layout(l), set(s), config(c), seed(seed_), model(layout, set, config.model), graph(layout, terms_of(set, model.shape))
+SimulationEnvironment::SimulationEnvironment(const Layout &l, const Settings &s, const device::Devices &d, const SimulationConfig &c, uint64_t seed_)
+	: layout(l), set(s), devices(d), config(c), seed(seed_), model(layout, set, config.model), graph(layout, terms_of(set, model.shape))
 {
 }
 

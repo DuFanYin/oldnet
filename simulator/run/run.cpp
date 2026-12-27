@@ -189,8 +189,9 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	if (print && o.data) {	// what the plan says, before anything runs (one that does not fit: build says why)
 		const planning::Budget b = planned(o, layout_of(o), wanted(o));
 		if (b.fits())
-			std::println("plan: fits a node of {:.2f} MiB, its heaviest stage {} at {:.2f} MiB (planning/budget.h)",
-				     b.memory / 1048576.0, b.heaviest().g, b.heaviest().peak() / 1048576.0);
+			for (const planning::KindBudget &k : b.kinds)
+				std::println("plan: {}fits a node of {:.2f} MiB, its heaviest stage {} at {:.2f} MiB (planning/budget.h)", k.who(),
+					     k.memory / 1048576.0, b.heaviest().g, b.heaviest().peak() / 1048576.0);
 	}
 	std::unique_ptr<SimulatedCluster> built = build(o, seed, &bad);
 	SimulatedCluster &sim = *built;
@@ -315,7 +316,9 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	for (const auto &[k, at] : oracle.made)
 		r.made = std::max(r.made, at / 1e9);
 	r.evicted = sim.moments.times(Decision::evict);
-	r.rows_remote = part_counts(sim).rows_remote;
+	const PartCounts parts = part_counts(sim);
+	r.rows_remote = parts.rows_remote;
+	r.rows_failed = parts.rows_failed;
 	r.replayed = oracle.replayed;
 	r.taken_back = oracle.taken_back;
 	r.emptied = sim.storages_emptied;
@@ -338,13 +341,19 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 		const Result result = result_of(sim, r, o.requests, seed);
 		// The run's last lines of the form programs read: the steps each node's compute side computed to their end,
 		// as a real node's counts say them; and the run's last event, its result line name by name, each value as
-		// the text it is there. What the nodes do while their letting go is checked is said no more
+		// the text it is there, and how often the oracle saw a KV cache go back (Oracle::taken_back), which who reads
+		// the events counts of them (playback/timeline.py). What the nodes do while their letting go is checked is
+		// said no more
 		if (sim.env.record.read())
-			for (const SimulatedNode &nd : sim.nodes)
+			for (const SimulatedNode &nd : sim.nodes) {
 				sim.env.record.event(nd.machine.name(), device::Line("counts steps").put("steps", nd.compute.counts.steps));
+				if (sim.env.counters)
+					sim.env.record.event(nd.machine.name(), inputs_most(nd.machine));
+			}
 		device::Line end("end");
 		for (const auto &[name, value] : result)
 			end.put(name, value);
+		end.put("taken_back", oracle.taken_back).put("taken_back_for_others", oracle.taken_back_for_others.size());
 		sim.env.record.event("run", end);
 		sim.env.record.verbose = false;
 		sim.env.record.events = nullptr;

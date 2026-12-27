@@ -10,7 +10,7 @@ using namespace protocol;
 namespace simulator {
 
 Machine::Machine(SimulationEnvironment &env_, int id_)
-	: env(env_), id(id_), cb(mix64(env_.seed, 0x636200000000ULL + (uint64_t)id_)), storage(device::storage_piece_ns(env_.config.device.storage)), meter(env_)
+	: env(env_), id(id_), dev(env_.devices.at(id_)), cb(mix64(env_.seed, 0x636200000000ULL + (uint64_t)id_)), storage(device::storage_piece_ns(dev.storage)), meter(env_)
 {
 }
 
@@ -38,7 +38,7 @@ void Machine::on_call(uint64_t at_life, uint32_t slot)
 uint64_t Machine::storage_ask(device::StorageTier tier, std::function<uint64_t()> start, std::function<void()> done)
 {
 	const uint64_t id = storage.push(tier, env.queue.now);
-	if (!env.config.device.storage.on()) {
+	if (!dev.storage.on()) {
 		storage.cancel(id);
 		later_for(0, [start = std::move(start), done = std::move(done)] {
 			start();
@@ -169,7 +169,7 @@ void Machine::run(Pending &&p)
 	case WorkMeter::Input::piece:
 	case WorkMeter::Input::bulk: {	// the kernel's work on it, the protocol's (a piece alone its own, by what it is of)
 		const ProtocolWork &w = env.config.model.work;
-		charge(env.config.device.core.in);
+		charge(dev.core.in);
 		charge_work(p.kind == WorkMeter::Input::message ? w.message : p.kind == WorkMeter::Input::piece ? w.piece_in : w.bulk_in);
 		env.record.mix((uint64_t)id << 32 ^ (uint64_t)(uint32_t)p.from << 8 ^ p.d.size());
 		WorkMeter::InProtocol in(meter, p.kind);
@@ -227,7 +227,7 @@ uint64_t Machine::sends(bool bulk)
 		charge_work(env.config.model.work.bulk_out);
 		meter.gave_bulk();
 	}
-	return charge(env.config.device.core.out);
+	return charge(dev.core.out);
 }
 
 void Machine::core_anew()

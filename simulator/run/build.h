@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <memory>
 
+#include "device/devices.h"
 #include "planning/budget.h"
 #include "planning/numbers.h"
 #include "protocol/base/layout.h"
@@ -15,6 +16,7 @@
 namespace simulator {
 
 protocol::Layout layout_of(const SimulateOptions &o);
+device::Devices devices_of(const SimulateOptions &o);	// the nodes'
 // the settings wanted: the options', the times that follow from the network (derive_times), but those the options set
 protocol::Settings wanted(const SimulateOptions &o);
 // the plan of a run with a model's data (std::invalid_argument: the data is of another layout)

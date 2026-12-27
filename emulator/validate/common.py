@@ -3,7 +3,7 @@ import statistics
 import time
 from pathlib import Path
 
-from emulator import BUILD, built
+from common import BUILD, built
 from emulator.config import DILATION, PROFILES
 
 PROBES = Path(__file__).resolve().parent / "probes"     # their sources; CMake builds them into build/probes/

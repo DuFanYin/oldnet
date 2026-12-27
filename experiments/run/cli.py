@@ -13,14 +13,15 @@ import time
 from pathlib import Path
 
 import experiments.run as package
-from emulator import device_lines
+from common.device import device_lines
+from common.record import ExperimentRecord, give_back, runs_dir
+from common.signals import end_on
 from emulator.host import parse_list
 from emulator.network import BURST
-from emulator.record import give_back, runs_dir
 from experiments import BUILD, MODEL, MODEL_FILE, MODELS_RAM, ROOT, model_tag
 from experiments.llama.model_check import ref_dir, ref_dir_long
-from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, PROG, RUN_REF, faults
-from experiments.run.measure import budget_of
+from experiments.run import BASE_PORT, MAX_EMULATED, MAX_NODES, PROG, RUN_REF, faults, kinds
+from experiments.run.measure import budget_of, logged_of
 from experiments.run.placement import default_cpus
 from experiments.run.procs import Run, child_setup, pin_runner, place_of, run
 from experiments.run.report import load_seen, report, write_counts
@@ -106,6 +107,10 @@ def parser():
     ap.add_argument("--emulate", default="", metavar="DEVICE",
                     help="every process on the emulator as DEVICE (device/spec.h: duo256m; "
                          "host: the network only)")
+    ap.add_argument("--kind", action="append", default=[], metavar="NAME:NODES:WHAT=X,..",
+                    help="emulated: these nodes (0-3,7) are another kind of device, named so: DEVICE but for what is "
+                         "said (repeat, a kind each): slow, how many times slower its CPU, memory and core are; "
+                         "mem-gbs, mem-mb, storage-mbs, storage-ms, storage-gb")
     ap.add_argument("--cpus", default=None, help="emulated: the hardware threads the processes share (default: one "
                     "thread of each core of CCD 0-2 but the first)")
     ap.add_argument("--up-mbit", type=float, default=None, metavar="R",
@@ -179,7 +184,15 @@ def options(argv=None, checking=True):
         sys.exit(f"{PROG}: {e}")
     if a.cuts and not a.emulate:
         sys.exit(f"{PROG}: --fault cut and oneway are the emulator's (--emulate)")
+    try:
+        a.kinds = kinds.parse(a.kind, a.N)
+    except ValueError as e:
+        sys.exit(f"{PROG}: --kind {e}")
+    if a.kinds and not a.emulate:
+        sys.exit(f"{PROG}: --kind is the emulator's (--emulate)")
     node_mem(a)
+    if a.node_fits and any("mem-mb" in k.has for k in a.kinds):
+        sys.exit(f"{PROG}: --node-mem fits is every node's memory: no --kind has its own then")
     if a.graph_cap is not None and a.graph_cap != "none":
         try:
             if float(a.graph_cap) < 0:
@@ -194,6 +207,8 @@ def options(argv=None, checking=True):
         a.device = device_of(a)
     except ValueError as e:
         sys.exit(f"{PROG}: --emulate {a.emulate}: {str(e).partition(': ')[2]}")
+    if "pad" not in a.device and any(k.has.keys() & {"slow", "mem-gbs"} for k in a.kinds):
+        sys.exit(f"{PROG}: --kind: slow and mem-gbs are of a CPU emulated, and --emulate {a.emulate} emulates none")
     fact = {k: line.split()[1] for k, line in a.device.items()}
     if a.emulate:
         a.graph_cap = fact["graph_cap"] if a.graph_cap is None else a.graph_cap
@@ -227,17 +242,14 @@ def options(argv=None, checking=True):
     return a
 
 
-STEP_STORED_KIB = 96    # what a node's storage takes of one step of a request, at most (its stage's values, logged)
-
-
-def storage_each(steps):
-    """an emulated node's storage, MiB: twice what the logs of requests of so many steps in all can come to, 8 MiB at
-    least (its stores, tables and marks are a few KiB)"""
-    return max(8, math.ceil(2 * steps * STEP_STORED_KIB / 1024))
+def storage_each(tokens, budget):
+    """an emulated node's storage, MiB: twice what the logs of requests of so many tokens in all can come to by the
+    plan's budget (the text of model-info --budget), 8 MiB at least (its stores, tables and marks are a few KiB)"""
+    return max(8, math.ceil(2 * tokens * logged_of(budget)))
 
 
 def device_of(a, host_ghz=None):
-    """the run's device's lines and the network's (emulator.device_lines), its CPU at the host's clock host_ghz (None:
+    """the run's device's lines and the network's (common.device), its CPU at the host's clock host_ghz (None:
     the one its core's costs were measured at). Its core with what a message stands for where its work is reckoned
     before it is done, in the protocol's instructions as the layout's profile has them counted: what a simulation of
     the layout charges. 0, not reckoned, of a layout with no profile"""
@@ -280,9 +292,12 @@ def cpus_of(a):
         sys.exit(f"{PROG}: --cpus: no CPUs")
 
 
-def node_memory(a):
-    """a node's memory, MiB: --node-mem's, or the emulated device's; None on the host unless given (not said:
-    nothing refused)"""
+def node_memory(a, i=None):
+    """node i's memory, MiB (None: one of the nominal device's): its kind's own, --node-mem's, or the emulated device's;
+    None on the host unless given (not said: nothing refused)"""
+    kind = None if i is None else kinds.of_node(a.kinds, i)
+    if kind and "mem-mb" in kind.has:
+        return kind.has["mem-mb"]
     if a.node_mem:
         return a.node_mem
     if not a.emulate:
@@ -311,15 +326,17 @@ def plan_lines(a, d, place=None, log_t0=0, memory=True):
     if memory and node_memory(a):
         lines.append(f"memory {node_memory(a):.2f}".rstrip("0").rstrip("."))
     lines += place.pad if place else cpu_lines(a.device)
+    lines += kinds.plan_lines(a.kinds, place.device if place else a.device, memory)
     lines += [f"set {s.replace('=', ' ', 1)}" for s in a.set]
     lines += getattr(a, "budget_says", [])      # after --set's: what the budget takes of them (check_budget())
     ip = place.ip if place else (lambda i: "127.0.0.1")
-    lines += [f"node {i} {ip(i)} {BASE_PORT + i}" for i in range(a.N)]
+    named = {i: f" {k.name}" for k in a.kinds for i in k.nodes}
+    lines += [f"node {i} {ip(i)} {BASE_PORT + i}{named.get(i, '')}" for i in range(a.N)]
     return lines
 
 
 def cpu_lines(device):
-    """of a device's lines (emulator.device_lines), its CPU's and memory's: pad, cache_kib, core; none if its CPU is not
+    """of a device's lines (common.device), its CPU's and memory's: pad, cache_kib, core; none if its CPU is not
     emulated"""
     return [device[k] for k in ("pad", "cache_kib", "core") if k in device]
 
@@ -388,14 +405,12 @@ def main(argv=None):
     a = options(argv)
     if a.report:
         return report_dir(a.report, a.report_to)
-    from emulator.record import ExperimentRecord
-    from emulator.signals import end_on
     end_on(PROG)
     r = Run(a)
     splits = check_budget(a, r.dir)
     prompts = [prompt_tokens(s, a.model) for s in a.prompt]
     if a.emulate and a.node_storage is None:
-        a.node_storage = storage_each(sum(len(p) + a.n_gen for p in prompts))
+        a.node_storage = storage_each(sum(len(p) + a.n_gen for p in prompts), (r.dir / "budget.txt").read_text())
     want = references(a.model, a.P, a.chunk_len, a.n_gen, prompts, a.threads, a.bin, splits)
     for k, w in enumerate(want):     # what --report checks the run against
         (r.dir / f"reference{k}.txt").write_text(" ".join(map(str, w)) + "\n")

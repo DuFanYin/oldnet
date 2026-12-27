@@ -9,7 +9,7 @@
 // The node writes nothing itself. Its process says, as events (device/line.h): start (incarnation, logs, values: it
 // starts, its storage holding so many logs of so many values; whoever reads the events takes the node's state as
 // NodeState{} from here); after each event of the node's, the events between its state then and before
-// (protocol/node/state.h); and what its parts know of themselves: loaded (shard.cpp), wrong and kv_cache_lost
+// (protocol/node/state.h); and what its parts know of themselves: loaded (shard.cpp), core, wrong and kv_cache_lost
 // (compute.h), restarts (disk_storage.cpp). Its counts, every ten seconds and at its end; and sentences for a person:
 // its budget, a request that stands still, its memory at its most.
 #include <fcntl.h>
@@ -109,8 +109,8 @@ struct MemoryHigh {
 	}
 };
 
-// its stage's budget, item by item (MiB), for the log
-std::string budget_line(const planning::NodeBudget &n, const planning::Budget &b)
+// its stage's budget, item by item (MiB), of the memory its device has, for the log
+std::string budget_line(const planning::NodeBudget &n, uint64_t memory)
 {
 	auto mib = [](uint64_t x) { return x / 1048576.0; };
 	const std::string s = std::format("budget of stage {} (layers {}-{}): weights {:.2f}, KV cache {:.2f}, values kept {:.2f}, in flight {:.2f}, graphs {:.2f}, "
@@ -119,9 +119,9 @@ std::string budget_line(const planning::NodeBudget &n, const planning::Budget &b
 		 n.g, n.first, n.last, mib(n.stage.held), mib(n.stage.kv_cache), mib(n.values_kept), mib(n.values_in_flight),
 		 mib(n.graphs), mib(n.network), mib(n.serving), mib(n.pulled), mib(n.stage.scratch), mib(planning::fixed_running), mib(n.pages()),
 		 mib(n.running()), mib(n.loading()), mib(n.stage.load_bytes()), mib(n.peak()));
-	if (!b.memory)
+	if (!memory)
 		return s + " (the plan says no memory: nothing refused)";
-	return s + std::format(" of {:.2f}", mib(b.memory));
+	return s + std::format(" of {:.2f}", mib(memory));
 }
 
 } // namespace
@@ -156,26 +156,27 @@ try {
 	device::dilate(plan.log_t0, plan.dilation);	// before any thread, and before the clock is read for the run
 	if (plan.log_t0)
 		log_since(plan.log_t0);
-	log_own(budget_line(budget.node.at(plan.layout.stage(plan.layout.home(id))), budget));
+	const planning::KindBudget &mine = budget.kind_of(id);
+	log_own(budget_line(budget.node.at(plan.layout.stage(plan.layout.home(id))), mine.memory));
 	if (const std::string why = budget.refusal(); !why.empty())
 		throw std::runtime_error(std::format("node {}: {} (model-info --budget)", id, why));
 	if (const std::string why = plan_differs(plan, budget); !why.empty())
 		throw std::runtime_error(std::format("node {}: {} (model-info --budget)", id, why));
-	if (const std::string why = udp_bufs_short(budget.udp); !why.empty())	// the host's limit, not the plan's
+	if (const std::string why = udp_bufs_short(mine.udp); !why.empty())	// the host's limit, not the plan's
 		throw std::runtime_error(std::format("node {}: {}", id, why));
 
 	// Made in the order each needs the ones before: the device (its core with the plan's core line, its storage), its
 	// storage, its compute, its network; then its protocol, which holds them; then each is started with where what it
 	// does goes, the protocol last
 	Loop loop;
-	HostDevice dev(loop, plan.dev.core, plan.dev.storage);
+	HostDevice dev(loop, plan.devices.at(id).core, plan.devices.at(id).storage);
 	DiskStorage disk(plan.dir, id, plan.layout.stores[id], plan.layout.tables_held(id), dev.shared);
 	loop.log_slow("", [](const std::string &s) { log_own(s); });
 	RealCompute cmp(plan, id, loop, dev, disk);
 	Endpoint::At at{ id, "", 0 };
 	if (!plan_address(plan, id, at.ip, at.port))
 		throw std::invalid_argument(std::format("node {}: the plan gives it no address", id));
-	Endpoint net(plan, at, loop, dev, budget.udp);
+	Endpoint net(plan, at, loop, dev, mine.udp);
 	Node node(plan.layout, plan.shape, plan.set, id, net.way_out(), cmp, disk);
 	cmp.start(node);
 	disk.start({ [&dev, &node](const protocol::Name &range, bool ok, std::vector<char> &&data) {

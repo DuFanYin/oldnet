@@ -35,7 +35,9 @@ said it of itself; and what it carries, under the names the process wrote.
 
 `--check` holds the events against the counts: of each node that ran in one process from the run's start to its end,
 the steps its events say it went through are no more than those its compute side counted, and those no more than the
-steps its events say it began. `uv run -m playback.pauses run.timeline` says of each long wait between two tokens
+steps its events say it began. And it counts the KV caches that went back while their node went on with the request:
+before each, the node moved to another shard or its compute side lost it, never for another node's sake; in a
+simulation the oracle's own counts (in the `end` event) are the same. `uv run -m playback.pauses run.timeline` says of each long wait between two tokens
 what happened within it.
 
 ## The fold
@@ -56,6 +58,10 @@ A node, from its events:
 | `computes` | its lane computes that requester's request |
 | `step`, `through` | it is at work on that step from `step` until `through` (or until `dropped`, another `computes`, `assigned`, `off`: the step was cut short); its KV cache includes the step from `through` on |
 | `stop`, `cont` (the experiment's) | its process is stopped, and goes on |
+
+Between a node's `step` and its `through` its core computes, or waits for what the other shards of its stage add. Its
+`core` says which, as it changes: the step its core computes for (-1: none), which is another than its own while it
+makes its rows of the head for another node. The fold does not take it: a node is drawn at work for all of a step.
 
 The experiment's `on` is a mark of what was done; the node's own `start` is what the fold takes. `cut` and `heal`
 are the cuts of the network that hold now. `request`, `token` and `done` are a requester's.

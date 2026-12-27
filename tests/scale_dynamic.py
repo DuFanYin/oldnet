@@ -7,41 +7,39 @@ walks the nodes; this, what runs: the periods and the decisions after a mass kil
                                                 input's kind) grow less than half from 320 nodes to 1600, and the most
                                                 one input costs a device's core is under a tenth of a poll period;
                                                 else each that does not hold, and exit 1. <out dir>/<nodes>.txt: each
-                                                run's output
+                                                run's output; <nodes>.events: its events (device/line.h), whose lines
+                                                `counts inputs`, one a node, are what is read
 """
-import re
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+from experiments import line  # noqa: E402
+
 COPIES = (1, 3, 5)
 GROWTH_MOST = 1.5	# from the fewest nodes to the most
 POLL_MS = 1000
-# protocol-cost at the most: an input's instructions, a message M (device D), a piece P (device D), a bulk piece B
-# (device D), a tick T (device D), a call C (device D), a link call L (device D), a note N (device D); on a device's
-# core X ms at the most
-ONE = r"(\d+) \(device (-?\d+)\)"
-MOST = re.compile(rf"^protocol-cost at the most: an input's instructions, a message {ONE}, a piece {ONE}, "
-                  rf"a bulk piece {ONE}, "
-                  rf"a tick {ONE}, a call {ONE}, a link call {ONE}, a note {ONE}; "
-                  r"on a device's core ([\d.]+) ms at the most", re.M)
-KINDS = ("message", "piece", "bulk piece", "tick", "call", "link call", "note")
 
 
 def run(simulate, out, k):
+    """(how many nodes, ({an input's kind: (its instructions at the most, the device)}, the longest on a device's core,
+    ms), or None when nothing was counted)"""
     nodes = 320 * k
     args = [simulate, "--stages", "20", "--P", "16", "--replication", str(k), "--spares", "0", "--store", "5",
             "--profile", str(ROOT / "simulator/profiles/qwen4-20x16.txt"), "--n-gen", "64", "--prompt", "7",
-            "--loss", "0.001", "--fault", "killrand:0.75@30", "--seconds", "120", "--seed", "1", "--protocol-cost", "0"]
-    text = subprocess.run(args, capture_output=True, text=True, cwd=ROOT).stdout
-    (out / f"{nodes}.txt").write_text(text)
-    m = MOST.search(text)
-    if not m:
+            "--loss", "0.001", "--fault", "killrand:0.75@30", "--seconds", "120", "--seed", "1", "--protocol-cost", "0",
+            "--events", str(out / f"{nodes}.events")]
+    (out / f"{nodes}.txt").write_text(subprocess.run(args, capture_output=True, text=True, cwd=ROOT).stdout)
+    with open(out / f"{nodes}.events") as f:
+        said = [x for x in map(line.read, (s for s in f if ": counts inputs " in s)) if x]
+    most = {kind: max((x.values[kind], x.number) for x in said) for kind in (said[0].values if said else ())}
+    if not most or not most["core_ns"][0]:
         return nodes, None
-    g = m.groups()
-    return nodes, ({k: (int(g[2 * i]), int(g[2 * i + 1])) for i, k in enumerate(KINDS)}, float(g[2 * len(KINDS)]))
+    ns, _ = most.pop("core_ns")
+    return nodes, (most, ns / 1e6)
 
 
 def main(simulate, out):
@@ -49,12 +47,12 @@ def main(simulate, out):
     out.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(len(COPIES)) as pool:
         got = dict(pool.map(lambda k: run(simulate, out, k), COPIES))
-    errors = [f"{n} nodes: no protocol-cost at the most (no instructions counted?)" for n, g in got.items() if not g]
+    errors = [f"{n} nodes: no instructions counted" for n, g in got.items() if not g]
     if errors:
         print(*errors, sep="\n")
         return 1
     least, most = min(got), max(got)
-    for kind in KINDS:
+    for kind in got[least][0]:
         a, b = got[least][0][kind][0], got[most][0][kind][0]
         print(f"{kind}: an input's instructions at the most (and the device), " +
               ", ".join(f"{n} nodes {got[n][0][kind][0]} ({got[n][0][kind][1]})" for n in sorted(got)))

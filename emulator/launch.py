@@ -4,7 +4,8 @@ import subprocess
 import time
 from pathlib import Path
 
-from emulator import BUILD, built, cgroup, rdt
+from common import BUILD, built
+from emulator import cgroup, rdt
 
 HERE = Path(__file__).resolve().parent
 LAUNCH = BUILD / "launch"

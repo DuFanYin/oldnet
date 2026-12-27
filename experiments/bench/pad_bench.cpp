@@ -257,7 +257,7 @@ try {
 		net.core = dev.core;
 		derive_times(set, net);	// the times that follow from the network, as a run's plan has them
 		const ModelBudget b = layout_budget(g, block_layout(G, P, G * P, 1), net, set,
-					       graph_cap_mib < 0 ? -1 : (int64_t)(graph_cap_mib * 1048576), dev);
+					       graph_cap_mib < 0 ? -1 : (int64_t)(graph_cap_mib * 1048576), device::Devices(dev));
 		spec = shard_spec(b.stages(), P, shard / P, shard % P, hp.n_vocab);
 		if (la >= 0) {
 			if (lb >= hp.n_layer)

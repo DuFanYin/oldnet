@@ -1,6 +1,8 @@
-"""What the shared host does on an experiment's CPUs while it runs (docs/emulator.md): CPU time not charged to any node
-cgroup nor to the burners (other users, interrupts, softirqs), per run and per thread that nodes are pinned to, and how
-busy the other thread of each such core was; the lines that say it, flagged past NOISY and SIBLING_BUSY."""
+"""What the shared host does on an experiment's CPUs while it runs: CPU time not charged to any node cgroup nor to the
+burners (other users, interrupts, softirqs), per run and per thread that nodes are pinned to, and how busy the other
+thread of each such core was; the lines that say it, flagged past NOISY and SIBLING_BUSY. And how busy each thread of
+the host is before any node is on it (busy_shares()): what a run picks a quiet core by, to measure its device's costs
+on."""
 import os
 import statistics
 import time
@@ -10,6 +12,11 @@ from emulator import cgroup, host
 NOISY = 0.10            # runs with more CPU busy outside the nodes than this are flagged
 SIBLING_BUSY = 0.10     # and node threads whose core's other thread was busier than this (it slows their CPU work:
                         # with the CPU emulated, not the device's time it is charged, but its steps may end late)
+
+
+def busy_shares(before, after):
+    """{cpu: the share of the time between two looks (host.proc_stat()) that it was busy, whoever ran there}"""
+    return {c: busy / total if total > 0 else 0.0 for c, (busy, total) in host.busy_between(before, after).items()}
 
 
 def node_usage(cluster):
@@ -61,7 +68,7 @@ class HostNoise:
     def __exit__(self, *exc):
         ps, (nu, each), t1 = host.proc_stat(), node_usage(self.cluster), time.monotonic()
         tick, dt = os.sysconf("SC_CLK_TCK"), t1 - self.t0
-        busy = {c: (host.busy(ps[c]) - host.busy(self.ps[c])) / tick for c in ps if c in self.ps}
+        busy = {c: ticks / tick for c, (ticks, _) in host.busy_between(self.ps, ps).items()}
         burn = {c: (u - self.burn.get(c, 0)) / 1e6 for c, u in cgroup.burn_usage().items()}    # ours, idle
         other = max(0.0, sum(busy.get(c, 0.0) for c in self.cpus) - (nu["usage_usec"] - self.nu["usage_usec"]) / 1e6
                     - sum(burn.values())) / (len(self.cpus) * dt)

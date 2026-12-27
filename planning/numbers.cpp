@@ -10,17 +10,6 @@
 
 namespace planning {
 
-namespace {
-
-// the asks whose answer is back within f, each twice as long after the one before as that was after its own (the first
-// after a: Evidence::ask_interval)
-int asks_within(double f, double a)
-{
-	return a > 0 && f >= a ? (int)std::floor(std::log2(f / a) + 1e-9) + 1 : 0;
-}
-
-}	// namespace
-
 double told_s(int N, double meet_s, double trip_s)
 {
 	const double n = std::max(N, 3);
@@ -35,23 +24,13 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	// 0, A and 3 A), and no value is asked of it
 	const double A = 2 * c.trip_s + c.tick_s;
 	n.ask_again_s = A;
-	// Absent: as many asks more as make a node alive taken as absent by loss cost no more than one taken as quiet. A
-	// node wrongly quiet costs the value asked of it 4 A, with the odds of three asks lost; one wrongly absent costs its
-	// replacement (another goes to its shard and loads it), with the odds of n
-	const double q = 1 - (1 - c.loss) * (1 - c.loss), replace = c.trip_s + c.tick_s + c.load_s;
-	n.asks_least = 3;
-	if (q > 0 && replace > 4 * A)
-		n.asks_least += (int)std::ceil(std::log(replace / (4 * A)) / std::log(1 / q) - 1e-9);
-	// The timeout at the least: that ask's answer is back (the asks at (2^i - 1) A). At the most: what replacing a node
-	// takes. Waiting longer for a silent node than its replacement takes loses whatever the silence turns out to be
-	n.by_asks_s = std::ldexp(A, n.asks_least - 1);
-	// ... and no node that is there is taken as gone: the oldest word of one is within the timeout by a half again, and
-	// by a silence (a poll period and 4 A: a node that heard nothing for less goes on by the words it had)
+	// The timeout at the least: no node that is there is taken as gone: the oldest word of one is within the timeout by a
+	// half again, and by a silence (a poll period and 4 A: a node that heard nothing for less goes on by the words it
+	// had). At the most: what replacing a node takes. Waiting longer for a silent node than its replacement takes loses
+	// whatever the silence turns out to be
 	n.told_s = told_s(c.N, chosen.meet_s, c.trip_s);
-	n.by_told_s = n.told_s + std::max(n.told_s / 2, T + 4 * A);
-	n.timeout_s.least = std::max(n.by_asks_s, n.by_told_s);
-	n.timeout_s.most = std::max(replace, n.timeout_s.least);
-	n.absent_odds = std::pow(q, asks_within(F, A));
+	n.timeout_s.least = n.told_s + std::max(n.told_s / 2, T + 4 * A);
+	n.timeout_s.most = std::max(c.trip_s + c.tick_s + c.load_s, n.timeout_s.least);
 	n.outage_s = std::max(F - n.told_s, 0.0);
 	// The poll period: no shorter than an answer takes; no longer than leaves the oldest word of a node that is there
 	// within the timeout with a node that heard nothing for a period and 4 A (the verdict). An ask kept is kept three of
@@ -84,14 +63,10 @@ Numbers numbers(const Conditions &c, const Chosen &chosen)
 	// the verdict
 	if (F < n.timeout_s.least - 1e-9)
 		n.fails.push_back({ "failure_timeout_ms",
-				    n.by_told_s > n.by_asks_s
-					    ? std::format("a timeout of {:.0f} ms is less than the {:.0f} ms that leave {:.0f} ms (a half again, or as long as a node "
-							  "may hear nothing before it judges anew) above the oldest word a node has of one that is there, {:.0f} "
-							  "ms old: a node alive is taken as gone",
-							  F * 1e3, n.by_told_s * 1e3, (n.by_told_s - n.told_s) * 1e3, n.told_s * 1e3)
-				    : std::format("a timeout of {:.0f} ms is less than the {:.0f} ms in which {} asks are answered (an answer comes "
-							  "by {:.0f} ms): loss alone takes a node alive as absent",
-							  F * 1e3, n.timeout_s.least * 1e3, n.asks_least, A * 1e3) });
+				    std::format("a timeout of {:.0f} ms is less than the {:.0f} ms that leave {:.0f} ms (a half again, or as long as a node "
+						"may hear nothing before it judges anew) above the oldest word a node has of one that is there, {:.0f} "
+						"ms old: a node alive is taken as gone",
+						F * 1e3, n.timeout_s.least * 1e3, (n.timeout_s.least - n.told_s) * 1e3, n.told_s * 1e3) });
 	else if (F > n.timeout_s.most + 1e-9)
 		n.costs.push_back({ "failure_timeout_ms", std::format("a timeout of {:.0f} ms is more than the {:.0f} ms a node's replacement takes", F * 1e3,
 								     n.timeout_s.most * 1e3) });
@@ -113,14 +88,22 @@ double failure_timeout_ms(const Conditions &c, double chosen_ms, double poll_ms,
 	return std::max(chosen_ms, std::ceil(least - 1e-6));
 }
 
+std::string Numbers::figures(const Chosen &chosen) const
+{
+	return std::format("F_ms {:.0f} F_least_ms {:.0f} F_most_ms {:.0f} A_ms {:.0f} outage_s {:.2f} told_s {:.2f} "
+			   "T_ms {:.0f} T_least_ms {:.0f} T_most_ms {:.0f} find_s {:.2f} pause_least_s {:.1f} pull_more_s {:.1f} parity_run {} "
+			   "parity_from {:.1f}",
+			   chosen.timeout_s * 1e3, timeout_s.least * 1e3, timeout_s.most * 1e3, ask_again_s * 1e3, outage_s, told_s,
+			   chosen.poll_s * 1e3, poll_s.least * 1e3, poll_s.most * 1e3, find_s, pause_least_s, pull_s, run, parity_from);
+}
+
 void Numbers::print(FILE *f, const Chosen &chosen) const
 {
-	std::println(f, "numbers: failure_timeout_ms {:.0f}, of {:.0f} to {:.0f} (an answer has come by {:.0f} ms, {} asks unanswered at the least; a "
-			"replacement at the most)",
-		     chosen.timeout_s * 1e3, timeout_s.least * 1e3, timeout_s.most * 1e3, ask_again_s * 1e3, asks_least);
-	std::println(f, "numbers:   so a node cut off or stopped for {:.2f} s is taken as gone by none (the oldest word of one that is there is {:.2f} s "
-			"old); loss alone takes a node alive as absent with {:.1e} an ask of a round",
-		     outage_s, told_s, absent_odds);
+	std::println(f, "numbers: failure_timeout_ms {:.0f}, of {:.0f} to {:.0f} (at the least the oldest word of a node that is there, and what may be added "
+			"to it; at the most a replacement)",
+		     chosen.timeout_s * 1e3, timeout_s.least * 1e3, timeout_s.most * 1e3);
+	std::println(f, "numbers:   so a node cut off or stopped for {:.2f} s is taken as gone by none (the oldest word of one that is there is {:.2f} s old)",
+		     outage_s, told_s);
 	std::println(f, "numbers: poll_ms {:.0f}, of {:.0f} to {:.0f}", chosen.poll_s * 1e3, poll_s.least * 1e3, poll_s.most * 1e3);
 	std::println(f, "numbers:   so a shard lost is found in {:.2f} s on average, and the request pauses {:.1f} s at least from the fault to its next "
 			"token (and as long as its steps so far take to replay), {:.1f} s more where the replacement's storage does not hold the shard",

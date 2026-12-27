@@ -12,10 +12,14 @@ the reference's tokens, no check failed at a node, none ended by itself, every f
 leave a shard no node can serve: survival-odds --draw ... --want
 infeasible), when every request ends at --timeout with fewer tokens, each the reference's.
 
+Emulated, every node is the device --emulate names, or some of them another kind (--kind, kinds.py):
+
+  --emulate duo256m --kind old:3,7:slow=2,mem-mb=190 --kind card:5:storage-mbs=80
+
 The modules: cli (the options, the references, the plan; main), placement (where the processes run on the threads),
-faults (what --fault says), procs (the processes and the run), measure (memory, the nodes' log lines), report (the
-summary). What a process writes for a program, its events and its counts, has one form (device/line.h), read and, for
-what the run itself does, written by experiments.line.
+faults (what --fault says), kinds (what --kind says), procs (the processes and the run), measure (memory, the nodes'
+log lines), report (the summary). What a process writes for a program, its events and its counts, has one form
+(device/line.h), read and, for what the run itself does, written by experiments.line.
 """
 from experiments import ROOT
 

@@ -28,7 +28,8 @@ class Page(unittest.TestCase):
             self.assertEqual(timeline.steps_differ(lines)[1], [])
             run, of_run = timeline.timeline_of(lines)
             self.assertEqual(run["scene"], {"name": "faults"})
-            for kind in ("off", "on", "stop", "cont", "cut", "heal", "start", "step", "through", "stores", "token"):
+            for kind in ("off", "on", "stop", "cont", "cut", "heal", "start", "step", "core", "through", "stores",
+                         "token"):
                 self.assertIn(kind, {e["e"] for e in of_run})
             with open(made, "w") as out:
                 playback.write(run, of_run, out)

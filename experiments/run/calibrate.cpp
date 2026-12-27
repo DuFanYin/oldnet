@@ -243,9 +243,9 @@ try {
 		// which shard of a stage is measured, and longer contexts take long to size
 		Settings set = plan.set;
 		set.n_ctx = 49;
-		device::DeviceSpec dev = plan.dev;
+		device::DeviceSpec dev = plan.devices.kinds[0].spec;
 		dev.memory = 0;
-		stages = layout_budget(g, plan.layout, plan.net, set, -1, dev).stages();
+		stages = layout_budget(g, plan.layout, plan.net, set, -1, device::Devices(dev)).stages();
 		made = products(g, hp, stages, P, cols, clock);
 	}
 	malloc_trim(0);

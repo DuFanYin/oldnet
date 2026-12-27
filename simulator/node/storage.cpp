@@ -61,9 +61,9 @@ void FakeStorage::log_put(const LogId &id, const Name &n, Bytes bytes)
 		return;
 	const size_t size = bytes->size();
 	LogWrite &w = logs_unwritten[id][n];
-	w.bytes = std::move(bytes);
+	w.bytes = env.logged.one(id, n, std::move(bytes));
 	w.t = env.queue.now;
-	w.write = m.storage_ask(device::StorageTier::log, [this, size] { return env.config.device.storage.ns(1, size); }, [this, id, n] {
+	w.write = m.storage_ask(device::StorageTier::log, [this, size] { return m.dev.storage.ns(1, size); }, [this, id, n] {
 		const auto u = logs_unwritten.find(id);
 		if (u == logs_unwritten.end() || !u->second.count(n))	// dropped
 			return;
@@ -105,7 +105,7 @@ void FakeStorage::log_read(const LogId &id, const Name &n, bool step)
 	}
 	m.storage_ask(step ? device::StorageTier::step : device::StorageTier::others, [this, id, n] {
 		const Bytes b = log_value(id, n, false);	// as the storage has it now
-		return env.config.device.storage.ns(1, b ? b->size() : 0);
+		return m.dev.storage.ns(1, b ? b->size() : 0);
 	}, [this, id, n] {
 		const Bytes b = log_value(id, n, false);
 		log_read_done(id, n, b && reads_no_more(id, n) ? nullptr : b);
@@ -146,7 +146,10 @@ void FakeStorage::log_drop(const LogId &id)
 	if (const auto l = logs.find(id); l != logs.end()) {
 		logs_dropping[id].merge(l->second);
 		logs.erase(l);
-		m.storage_ask(device::StorageTier::log, [this] { return env.config.device.storage.ns(1, 0); }, [this, id] { logs_dropping.erase(id); });
+		m.storage_ask(device::StorageTier::log, [this] { return m.dev.storage.ns(1, 0); }, [this, id] {
+			logs_dropping.erase(id);
+			env.logged.dropped(id);
+		});
 	}
 }
 
@@ -154,7 +157,7 @@ void FakeStorage::log_drop(const LogId &id)
 void FakeStorage::mark_put(const RequestMark &mark)
 {
 	WorkMeter::Outside o(m.meter);
-	m.storage_ask(device::StorageTier::log, [this, mark] { return env.config.device.storage.ns(1, request_mark_bytes * marks.next_lines(mark)); }, [this, mark] {
+	m.storage_ask(device::StorageTier::log, [this, mark] { return m.dev.storage.ns(1, request_mark_bytes * marks.next_lines(mark)); }, [this, mark] {
 		marks.put(mark);
 		m.protocol_note([this, mark] { m.node->input(m.clock(), Stored::mark_written(mark)); });
 	});
@@ -175,10 +178,12 @@ std::vector<StoredLog> FakeStorage::logs_held() const
 void FakeStorage::rows_read(uint32_t run_no, int g, int32_t step, int T, std::vector<int32_t> &&)
 {
 	WorkMeter::Outside o(m.meter);
-	m.storage_ask(device::StorageTier::step, [this, T] { return env.config.device.storage.ns(env.config.model.rows_of(T), env.config.model.rows_bytes(T)); },
+	m.storage_ask(device::StorageTier::step, [this, T] { return m.dev.storage.ns(env.config.model.rows_of(T), env.config.model.rows_bytes(T)); },
 		      [this, run_no, g, step, T] {
-			      auto d = std::make_shared<std::vector<char>>(env.config.model.rows_bytes(T), (char)(g * 7 + step));
-			      m.protocol_call([this, run_no, g, step, d] { m.node->input(m.clock(), Stored::rows_read(run_no, g, step, true, std::move(*d))); });
+			      const bool ok = !no_rows;
+			      auto d = std::make_shared<std::vector<char>>(ok ? env.config.model.rows_bytes(T) : 0, (char)(g * 7 + step));
+			      counts.rows_failed += !ok;
+			      m.protocol_call([this, run_no, g, step, ok, d] { m.node->input(m.clock(), Stored::rows_read(run_no, g, step, ok, std::move(*d))); });
 		      });
 }
 
@@ -186,7 +191,7 @@ void FakeStorage::rows_read(uint32_t run_no, int g, int32_t step, int T, std::ve
 void FakeStorage::range_read(const Name &range, uint64_t, size_t bytes)
 {
 	WorkMeter::Outside o(m.meter);
-	m.storage_ask(device::StorageTier::others, [this, bytes] { return env.config.device.storage.ns(1, bytes); }, [this, range, bytes] {
+	m.storage_ask(device::StorageTier::others, [this, bytes] { return m.dev.storage.ns(1, bytes); }, [this, range, bytes] {
 		const bool ok = holds(range);
 		auto d = std::make_shared<std::vector<char>>(ok ? bytes : 0, (char)(range.at * 31 + range.step + (int)range.kind));
 		m.protocol_call([this, range, ok, d] { m.node->input(m.clock(), Stored::range_read(range, ok, std::move(*d))); });
@@ -197,7 +202,7 @@ void FakeStorage::range_write(const Name &range, uint64_t, std::vector<char> &&d
 {
 	WorkMeter::Outside o(m.meter);
 	const size_t bytes = data.size();
-	m.storage_ask(device::StorageTier::write, [this, bytes] { return env.config.device.storage.ns(1, bytes); }, [this, range] {
+	m.storage_ask(device::StorageTier::write, [this, bytes] { return m.dev.storage.ns(1, bytes); }, [this, range] {
 		m.protocol_call([this, range] { m.node->input(m.clock(), Stored::range_written(range)); });
 	});
 }
@@ -210,7 +215,7 @@ void FakeStorage::stored(const Name &whole)
 	const int at = whole.at;
 	(weights ? shards : tables).insert(at);
 	(weights ? shards_unwritten : tables_unwritten).insert(at);
-	m.storage_ask(device::StorageTier::write, [this] { return env.config.device.storage.ns(1, 0); },
+	m.storage_ask(device::StorageTier::write, [this] { return m.dev.storage.ns(1, 0); },
 		      [this, weights, at] { (weights ? shards_unwritten : tables_unwritten).erase(at); });
 }
 
@@ -219,7 +224,7 @@ void FakeStorage::incarnation_put(uint32_t v)
 {
 	WorkMeter::Outside o(m.meter);
 	counts.incarnations_learnt++;
-	m.storage_ask(device::StorageTier::write, [this] { return env.config.device.storage.ns(1, 0); }, [this, v] { m.incarnation = v; });
+	m.storage_ask(device::StorageTier::write, [this] { return m.dev.storage.ns(1, 0); }, [this, v] { m.incarnation = v; });
 }
 
 }	// namespace simulator

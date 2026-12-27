@@ -15,6 +15,33 @@ const char *name_of(Part p)
 	return names[(size_t)p];
 }
 
+double Rates::Step::through_s(const std::vector<double> &slow) const
+{
+	double compute = *std::max_element(slow.begin(), slow.end()) * head_s, wait = ask_s;
+	for (size_t g = 0; g < stages.size(); g++)
+		compute += slow[g] * stages[g].compute_s, wait += stages[g].wait_s;
+	return compute + wait;
+}
+
+const Rates::Step::Stage &Rates::Step::slowest(const std::vector<double> &slow) const
+{
+	size_t most = 0;
+	for (size_t g = 1; g < stages.size(); g++)
+		if (caught_up_s(stages[g], slow[g]) > caught_up_s(stages[most], slow[most]))
+			most = g;
+	return stages[most];
+}
+
+double Rates::Step::log_most_s() const
+{
+	return std::max_element(stages.begin(), stages.end(), [](const Stage &a, const Stage &b) { return a.log_s < b.log_s; })->log_s;
+}
+
+double Rates::Step::up_most_s() const
+{
+	return std::max_element(stages.begin(), stages.end(), [](const Stage &a, const Stage &b) { return a.up_s < b.up_s; })->up_s;
+}
+
 void Pace::add(Part p, int node, int shard, uint32_t request, double took_s, double due_s)
 {
 	if (due_s > 0)
@@ -111,11 +138,11 @@ void Pace::carry()
 		const auto refilled = asked ? 0 : std::count_if(refills.begin(), refills.end(), [&](const auto &r) { return r.second.left > 0 && refills_of(h, r.first); });
 		if (!asked && !refilled)
 			continue;
-		if (rates.storage > 0) {	// (beside a load, three ranges are read for others, and each has its turn)
+		if (const double reads = storage(h).rate; reads > 0) {	// (beside a load, three ranges are read for others, and each has its turn)
 			const bool loads = nd.compute.loading && nd.store.shards.count(nd.compute.shard);
-			free = std::min(free, rates.storage * dt * (loads ? 3.0 / 4 : 1));
+			free = std::min(free, reads * dt * (loads ? 3.0 / 4 : 1));
 			if (loads)
-				at[h].lent_s += free / rates.storage;
+				at[h].lent_s += free / reads;
 		}
 		free /= (double)(asked ? asked : refilled);
 		// (each asks it for two ranges at once: while the last pieces of one are asked for again the other leaves)
@@ -140,8 +167,8 @@ void Pace::carry()
 		for (size_t i = 0; i < each.size() && (int)i < at_once; i++)
 			come += each[i];
 		come = std::min(come, rates.down * dt);
-		if (rates.storage > 0)
-			come = std::min(come, rates.storage * dt);
+		if (const double writes = storage(n).rate; writes > 0)
+			come = std::min(come, writes * dt);
 		r.due_s += come >= r.left ? dt * r.left / come : dt;
 		r.left = std::max(0.0, r.left - come);
 	}
@@ -159,8 +186,8 @@ void Pace::carry()
 		if (!any)
 			continue;	// (nobody could give it: no time of the pull's)
 		come = std::min(come, rates.down * dt);
-		if (rates.storage > 0)
-			come = std::min(come, rates.storage * dt);
+		if (const double writes = storage(p.node).rate; writes > 0)
+			come = std::min(come, writes * dt);
 		p.took_s += dt;
 		if (p.left <= 0)
 			continue;
@@ -279,7 +306,8 @@ void Pace::look(int n)
 	}
 	if (a.doing == Doing::loads && truth.on_shard(n) == q) {
 		carry();
-		add(Part::loaded, n, q, 0, (now - a.since) / 1e9, rates.load_s > 0 ? rates.load_s + a.lent_s : 0);
+		const double load_s = storage(n).load_s;
+		add(Part::loaded, n, q, 0, (now - a.since) / 1e9, load_s > 0 ? load_s + a.lent_s : 0);
 		a.doing = Doing::nothing;
 	}
 	refill_looked(n);
@@ -356,30 +384,38 @@ double Pace::copying_s(bool rows, double log_s) const
 	return rates.piece_s / (wait ? 1 : steps_unwritten_most) + log_s;
 }
 
-// Step i's time, on the slowest stage or through every one: on the nodes there are, of each shard's the fastest
+std::vector<double> Pace::times_slower() const
+{
+	std::vector<double> fastest((size_t)sim.env.layout.S), out((size_t)sim.env.layout.G);
+	for (const SimulatedNode &nd : sim.nodes)
+		if (const int q = truth.on_shard(nd.machine.id); q >= 0)
+			if (const double t = sim.env.devices.times_slower(sim.env.devices.kind(nd.machine.id)); fastest[(size_t)q] == 0 || t < fastest[(size_t)q])
+				fastest[(size_t)q] = t;
+	for (int q = 0; q < sim.env.layout.S; q++)
+		out[(size_t)sim.env.layout.stage(q)] = std::max(out[(size_t)sim.env.layout.stage(q)], fastest[(size_t)q]);
+	std::replace(out.begin(), out.end(), 0.0, 1.0);	// (a stage where none computes)
+	return out;
+}
+
+// Step i's time, on the slowest stage or through every one, on the nodes there are
 double Pace::step_s(uint32_t request, int32_t i, bool through) const
 {
-	double slowest = 1;
-	if (!sim.env.slow.empty())
-		for (int q = 0; q < sim.env.layout.S; q++) {
-			double least = 0;
-			for (const SimulatedNode &nd : sim.nodes)
-				if (truth.on_shard(nd.machine.id) == q)
-					if (const double s = sim.env.slow[(size_t)nd.machine.id]; least == 0 || s < least)
-						least = s;
-			slowest = std::max(slowest, least);
-		}
-	const Rates::Step &s = chunk(request, i) ? through ? rates.chunk_through : rates.chunk : through ? rates.token_through : rates.token;
-	// a step through every stage waits on each for its nodes' giving; one on the slowest stage, on the stage that gives most
-	const std::vector<double> times = times_given();
-	double more = 0;
-	if (through && s.up_each.size() == times.size())
+	const Rates::Step &s = chunk(request, i) ? rates.chunk : rates.token;
+	const std::vector<double> slow = times_slower(), times = times_given();
+	double takes = 0, log_s = 0;
+	if (through) {	// it waits on each stage for its nodes' giving
+		takes = s.through_s(slow);
+		double more = 0;
 		for (size_t g = 0; g < times.size(); g++)
-			more += (times[g] - 1) * s.up_each[g];
-	else
-		more = (*std::max_element(times.begin(), times.end()) - 1) * s.up_s;
-	const double takes = s.s(slowest) + more;
-	return (rates.piece_s + s.log_s > takes ? std::max(takes, copying_s(through, s.log_s)) : takes) * (double)std::max<size_t>(1, going.size());
+			more += (times[g] - 1) * s.stages[g].up_s;
+		takes += more;
+		log_s = s.log_most_s();
+	} else {	// ... on the stage that gives the most
+		const Rates::Step::Stage &g = s.slowest(slow);
+		takes = Rates::Step::caught_up_s(g, slow[(size_t)(&g - s.stages.data())]) + (*std::max_element(times.begin(), times.end()) - 1) * s.up_most_s();
+		log_s = g.log_s;
+	}
+	return (rates.piece_s + log_s > takes ? std::max(takes, copying_s(through, log_s)) : takes) * (double)std::max<size_t>(1, going.size());
 }
 
 // Does every shard have a node that computes? As it comes to, each request that waits for it goes on from what there is
@@ -447,7 +483,7 @@ void Pace::steps_on(uint32_t request, Again &a)
 	const bool caught_up = a.due_s > 0;
 	a = Again{ Again::Doing::steps, sim.env.queue.now, std::max(truth.made(request, world, false), EMPTY), 0 };
 	a.due_s = step_s(request, a.to + 1, true) + rates.stages * rates.round_s / 2 +
-		  (caught_up ? steps_unwritten_most * (chunk(request, a.to) ? rates.chunk : rates.token).log_s : 0);
+		  (caught_up ? steps_unwritten_most * (chunk(request, a.to) ? rates.chunk : rates.token).slowest(times_slower()).log_s : 0);
 }
 
 void Pace::on(int n, uint32_t request, Again &a)

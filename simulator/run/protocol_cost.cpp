@@ -10,6 +10,21 @@ using namespace protocol;
 
 namespace simulator {
 
+static const char *const input_names[WorkMeter::inputs] = { "message", "piece", "bulk piece", "tick", "call", "link call", "note" };
+
+device::Line inputs_most(const Machine &m)
+{
+	device::Line l("counts inputs");
+	uint64_t most = 0;
+	for (int k = 0; k < WorkMeter::inputs; k++) {
+		std::string name = input_names[k];
+		std::replace(name.begin(), name.end(), ' ', '_');
+		l.put(name, m.meter.work[k].most);
+		most = std::max(most, m.meter.work[k].most);
+	}
+	return l.put("core_ns", m.dev.core.of(most));
+}
+
 // The protocol's own work (WorkMeter::Work), on its line: of each device, its cycles on its core (a host core at the
 // device's clock) over the run, the most and the mean; its instructions a second at the most, a step's on average (every
 // device's, over the requests' steps), the cycles an instruction; the instructions on average, as a profile gives them
@@ -24,8 +39,9 @@ void protocol_cost(const SimulatedCluster &sim, double limit, bool steady, RunRe
 	}
 	using In = WorkMeter::Input;
 	constexpr int K = WorkMeter::inputs;
-	static const char *inputs[K] = { "message", "piece", "bulk piece", "tick", "call", "link call", "note" };
-	const double t = (double)sim.env.queue.now, ps = (double)sim.env.config.device.core.instruction_ps;
+	const auto &inputs = input_names;
+	const double t = (double)sim.env.queue.now, nominal_ps = (double)sim.env.devices.nominal().core.instruction_ps;
+	double longest_ms = 0;	// an input's, on its device's core
 	double most = 0, sum = 0, ips = 0, instr = 0, cycles = 0, charged = 0;
 	int top = -1;
 	double by[K][3] = {};	// instructions, inputs, the pieces given alone in them: by WorkMeter::Input
@@ -33,6 +49,7 @@ void protocol_cost(const SimulatedCluster &sim, double limit, bool steady, RunRe
 	int most_at[K];
 	std::fill(most_at, most_at + K, -1);
 	for (const SimulatedNode &nd : sim.nodes) {
+		const double ps = (double)nd.machine.dev.core.instruction_ps;
 		double i = 0, c = 0;
 		for (int k = 0; k < K; k++) {
 			const WorkMeter::Work &wk = nd.machine.meter.work[k];
@@ -41,6 +58,7 @@ void protocol_cost(const SimulatedCluster &sim, double limit, bool steady, RunRe
 			by[k][0] += (double)wk.instructions;
 			by[k][1] += (double)wk.inputs;
 			by[k][2] += (double)wk.given;
+			longest_ms = std::max(longest_ms, (double)wk.most * ps / 1e9);
 			if ((double)wk.most > most_by[k]) {
 				most_by[k] = (double)wk.most;
 				most_at[k] = nd.machine.id;
@@ -80,7 +98,7 @@ void protocol_cost(const SimulatedCluster &sim, double limit, bool steady, RunRe
 		for (int k = 0; k < K; k++)
 			at_most += std::format(" a {} {:.0f} (device {}){}", inputs[k], most_by[k], most_at[k], k + 1 < K ? "," : ";");
 		std::println("protocol-cost at the most: an input's instructions,{} on a device's core {:.2f} ms at the most", at_most,
-			     *std::max_element(most_by, most_by + K) * ps / 1e9);
+			     longest_ms);
 		// how a kind's inputs spread (WorkMeter::spread): by the octave of an input's instructions, from 2^b (in 1024s), the
 		// share of the inputs and the share of the kind's instructions. A kind of two sorts shows two humps
 		for (int k = 0; k < K; k++) {
@@ -103,7 +121,7 @@ void protocol_cost(const SimulatedCluster &sim, double limit, bool steady, RunRe
 		}
 	}
 	const std::vector<SimulatedCluster::WorkAt> &ws = sim.work_by_second;
-	// second by second: a device's core the protocol took (the instructions counted, not what was charged), its messages,
+	// second by second: the nominal device's core the protocol took (the instructions counted, not what was charged), its messages,
 	// and the tokens the requesters had: where in a request the work falls (a prompt's steps carry several tokens each)
 	if (print && ws.size() > 1) {
 		auto messages = [](const SimulatedCluster::WorkAt &w) { return w.by_input[(int)In::message].inputs + w.by_input[(int)In::piece].inputs + w.by_input[(int)In::bulk].inputs; };
@@ -112,7 +130,7 @@ void protocol_cost(const SimulatedCluster &sim, double limit, bool steady, RunRe
 			double i = 0;
 			for (int k = 0; k < K; k++)
 				i += (double)(ws[s].by_input[k].instructions - ws[s - 1].by_input[k].instructions);
-			line += std::format(" {:.1f} {:.0f} {};", 100 * i / devs * ps / 1e12,
+			line += std::format(" {:.1f} {:.0f} {};", 100 * i / devs * nominal_ps / 1e12,
 					    (double)(messages(ws[s]) - messages(ws[s - 1])) / devs, ws[s].tokens);
 		}
 		std::println("{}", line);

@@ -177,8 +177,10 @@ void RealCompute::heads()
 		uint32_t epoch = 0;
 		slot.with_cpu(step_claim(1), [&](ShardSlot::Held &held) {
 			epoch = held.epoch();
-			if (held.runner() && epoch == h.load_epoch && held.model()->shard.has_head)
+			if (held.runner() && epoch == h.load_epoch && held.model()->shard.has_head) {
+				const AtCore at(*this, h.step);
 				best = head_best(held, (const float *)h.input.data(), h.input.size() / sizeof(float), h.run.request, h.step);
+			}
 		});
 		if (!best.empty())
 			later([epoch, h = std::move(h), best = std::move(best)](Node &k) mutable {
@@ -278,6 +280,7 @@ bool RealCompute::wait_sum(RequestThread &c, uint64_t no, ShardSlot::Held &h, ui
 	});
 	AllreduceInput in;
 	bool got = false;
+	say_core(-1);
 	h.without([&](auto back) {
 		for (;;) {
 			const AllreduceHandoff::Got g = c.handoff.wait(in);
@@ -289,6 +292,7 @@ bool RealCompute::wait_sum(RequestThread &c, uint64_t no, ShardSlot::Held &h, ui
 			back([&] { add(c, h, load_epoch_, j, allreduce, slice_of(added, (int)in.slice, plan.layout.P).size, in.parts); });
 		}
 	}, cpu_ns);
+	say_core(j.step);
 	if (got)
 		sum = in.what == AllreduceInput::Kind::sum ? std::move(in.sum) : add(c, h, load_epoch_, j, allreduce, added, in.parts);
 	return got;
@@ -327,6 +331,7 @@ void RealCompute::step(RequestThread &c, ComputeOp &op, ShardSlot::Held &h)
 	StepInput in;
 	if (!take_input(c, j, h, load_epoch_, in))
 		return;
+	const AtCore at(*this, j.step);
 	StepResult d;
 	StepTimeBreakdown spent;
 	if (!compute_step(c, op.no, j, h, load_epoch_, in, d, spent))
@@ -437,19 +442,23 @@ bool RealCompute::compute_step(RequestThread &c, uint64_t no, const StepJob &j, 
 	} ex(*this, c, h, no, load_epoch_, j, spent);
 	// mid-graph, the CPU to a step to go first (CpuTurns::outranked), on the request's own backend
 	struct Mid final : CpuTurn {
+		RealCompute &rc;
 		ShardSlot::Held &h;
+		const int32_t step;
 		StepTimeBreakdown &spent;
-		Mid(ShardSlot::Held &h_, StepTimeBreakdown &spent_) : h(h_), spent(spent_) {}
+		Mid(RealCompute &rc_, ShardSlot::Held &h_, int32_t step_, StepTimeBreakdown &spent_) : rc(rc_), h(h_), step(step_), spent(spent_) {}
 		bool wanted() override { return h.outranked(); }
 		void give() override
 		{
 			const uint64_t w0 = device_ns();
+			rc.say_core(-1);
 			h.yield();
+			rc.say_core(step);
 			const uint64_t w = device_ns() - w0;
 			spent.waited += w;
 			spent.cpu_waited += w;
 		}
-	} mid(h, spent);
+	} mid(*this, h, j.step, spent);
 	mid.be = c.be ? c.be->be : nullptr;
 	in.skip_head = !final;
 	in.turn = c.be ? &mid : nullptr;

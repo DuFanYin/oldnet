@@ -7,7 +7,7 @@
 #include <utility>
 #include <vector>
 
-#include "device/spec.h"
+#include "device/devices.h"
 #include "protocol/base/layout.h"
 #include "protocol/base/settings.h"
 #include "runtime/net.h"
@@ -18,7 +18,8 @@ struct RunPlan {
 	std::string model;		// model <gguf>: every shard is read from it
 	std::string dir;		// dir <path>: node n's storage is <dir>/n<n>/ (disk_storage.h)
 	// layout <G> <P> <N>: G stages of P shards, N nodes, node n's home shard n mod G*P; store <c>: shards a node's
-	// storage holds at first, its home shard and c - 1 more; node <id> <ip> <port>: node id's endpoint, a UDP socket;
+	// storage holds at first, its home shard and c - 1 more; node <id> <ip> <port> [<device>]: node id's endpoint, a UDP
+	// socket, and the kind of device it is (below; none: the nominal one);
 	// tables <g,..>|none: the stages whose layers read a table (Layout::table_stages; no line: stage 0)
 	protocol::Layout layout;
 	// stage <g> weights <bytes> history <tokens> handoff <own> <added> allreduces [<own> <added>]..: the model's shape on
@@ -31,11 +32,13 @@ struct RunPlan {
 	device::NetworkSpec net;
 	protocol::Settings set;			// set <name> <value>, n_ctx <n> (protocol/base/settings.h)
 	int threads = 1;			// threads <n>: a node's compute threads
-	// the device each node emulates (device/spec.h; device_lines): pad <ops> <sw> <GB/s> its CPU and memory, cache_kib
+	// the devices the nodes emulate (device/spec.h; device_lines): pad <ops> <sw> <GB/s> its CPU and memory, cache_kib
 	// <n> a core's cache, core <in> <out> <instruction_ps> <message_instructions> its core's high work (device/core.h,
 	// CoreCosts; both with a pad line), memory <MiB>, socket_max <rmem> <wmem> and storage_gb <x> (a plan whose budget
-	// asks more is refused before anything starts), storage_mbs <x>, storage_ms <x>
-	device::DeviceSpec dev;
+	// asks more is refused before anything starts), storage_mbs <x>, storage_ms <x>. These lines say the nominal device,
+	// every node's that is not said to be of another kind (device/devices.h); device <name> <one of these lines> says what
+	// a kind of that name has other than it, a line each, wherever in the plan they are
+	device::Devices devices;
 	// products <cols> <n_used> <ns> and product lines, ops <cols> <over> <sw> and op lines: the host's costs, made
 	// once for the run (calibrate; model/run/host_costs.h, MatmulCosts and OpCosts), as they are; with a pad line
 	std::vector<std::string> products;

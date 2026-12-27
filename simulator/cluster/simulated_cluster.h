@@ -16,10 +16,14 @@
 //   forget     node                            its storage loses the logs it was given, its node not told
 //   unreadable node, requester, request,       its storage reads that step of that request's log of that stage no more
 //              stage, step                     (said by the storage, as the read fails)
+//   norows     node, lasts                     its storage reads no step's rows for who asks them from now on (lasts 0:
+//                                              it does again)
 // As each node, in its process's place: start (incarnation, logs, values: the process starts, its storage holding so
 // many logs of so many values; whoever reads the events takes the node's state as NodeState{} from here), then the
-// events between its states after each input (protocol/node/state.h), and restarts (emptied: its storage is emptied
-// and its process started again, as it asked). As each requester: request (requester, tokens, prompt: it starts to
+// events between its states after each input (protocol/node/state.h), and what the parts of it that are not the protocol
+// know: core (step: its core computes for that step from now on, its own or the head's rows of another node's; -1: for
+// none, it waits or has nothing to do) and restarts (emptied: its storage is emptied and its process started again, as
+// it asked). As each requester: request (requester, tokens, prompt: it starts to
 // ask a request of so many tokens, its prompt of so many), token (requester, request, n: it has its n-th token) and
 // done (requester, request, tokens: it has them all).
 #pragma once
@@ -102,7 +106,7 @@ struct SimulatedCluster final : EndpointProcesses {
 	Moments moments;				// what a fault can be aimed at, as it comes
 	uint64_t faults_until = 0;			// when the last of the faults given is due, of those that wait for no moment still
 
-	SimulatedCluster(const protocol::Layout &l, const protocol::Settings &s, const NetConfig &n, const SimulationConfig &h, uint64_t seed);
+	SimulatedCluster(const protocol::Layout &l, const protocol::Settings &s, const device::Devices &d, const NetConfig &n, const SimulationConfig &h, uint64_t seed);
 	// the next request, which starts at t_start_s, or, gap_s of 0 or more, that long after the one before it is done (the
 	// first at t_start_s); by: the requester that asks it, of those there are (-1: one of its own)
 	void add_request(std::vector<int32_t> prompt, int n_gen, double t_start_s, double gap_s = -1, int by = -1);

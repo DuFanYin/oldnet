@@ -4,10 +4,11 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
-#include "device/spec.h"
+#include "device/devices.h"
 #include "protocol/base/layout.h"
 #include "device/clock.h"
 #include "protocol/io/compute.h"
@@ -29,29 +30,47 @@ struct PlantedBugs {
 };
 
 struct SimulationConfig {
-	device::DeviceSpec device = device::duo256m();	// its memory (0: not watched), storage, core
 	FakeModel model;
 	PlantedBugs bugs;
-	uint64_t work_ns(uint64_t instructions) const { return device.core.of(instructions); }	// on the device's core
-	// The device's core, a message a node takes in that says something charged the protocol's work as the model counts
-	// it (ProtocolWork): what the run's plan and its conditions reckon with, as its nodes are charged
-	device::CoreCosts core() const
-	{
-		device::CoreCosts c = device.core;
-		c.message_instructions = model.work.message;
-		return c;
-	}
 };
 
 struct StepAccount;
+
+// The bytes of the nodes' logs' values, kept once for all the nodes: those of a stage log the same values of a request,
+// each a copy of its own of a long prompt's otherwise. A node's storage is given its value back, or one that another's
+// holds of the same name with the same bytes; what no storage holds is kept no more
+class LoggedValues {
+public:
+	using Bytes = std::shared_ptr<const std::vector<char>>;
+	Bytes one(const protocol::LogId &id, const protocol::Name &n, Bytes bytes)
+	{
+		std::weak_ptr<const std::vector<char>> &held = values[id][n];
+		if (Bytes same = held.lock(); same && *same == *bytes)
+			return same;
+		held = bytes;
+		return bytes;
+	}
+	void dropped(const protocol::LogId &id)	// a storage holds that log no more
+	{
+		const auto l = values.find(id);
+		if (l == values.end())
+			return;
+		std::erase_if(l->second, [](const auto &v) { return v.second.expired(); });
+		if (l->second.empty())
+			values.erase(l);
+	}
+
+private:
+	std::map<protocol::LogId, std::map<protocol::Name, std::weak_ptr<const std::vector<char>>>> values;
+};
 
 struct SimulationEnvironment {
 	EventQueue queue;		// time: the events due
 	protocol::Layout layout;
 	protocol::Settings set;
+	const device::Devices devices;	// by node: its memory (0: not watched) and how fast it reads, storage, core
 	SimulationConfig config;
 	uint64_t seed;
-	std::vector<double> slow;	// by node: its compute this many times slower (empty: none)
 	std::map<uint32_t, Reference> refs;	// by request, numbered from 1 as they were given to their requesters
 	std::map<protocol::RequestId, uint32_t> requests;	// ... a request's number here, by its name
 	uint32_t request_no(const protocol::RequestId &r) const	// (0: none asked by that name)
@@ -63,12 +82,13 @@ struct SimulationEnvironment {
 	StepAccount *step_account = nullptr;			// each step's times are kept in it (none: not kept)
 
 	Record record{ queue };	// the record: the hash, the lines logged
+	LoggedValues logged;
 
 	// the model on the layout; the protocol's graph of a request's values on it, the layout's (every node on its home)
 	const ModelOnLayout model;
 	const protocol::Graph graph;
 
-	SimulationEnvironment(const protocol::Layout &l, const protocol::Settings &s, const SimulationConfig &c, uint64_t seed);
+	SimulationEnvironment(const protocol::Layout &l, const protocol::Settings &s, const device::Devices &d, const SimulationConfig &c, uint64_t seed);
 };
 
 }	// namespace simulator

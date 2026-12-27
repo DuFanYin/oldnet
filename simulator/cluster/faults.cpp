@@ -143,7 +143,7 @@ bool parse_when(const std::string &s, When &w)
 
 // a fault as its spec has it: what it does, to whom, when
 struct Fault {
-	enum Kind { killrand, kill, restart, wipe, stop, freeze, corrupt, hang, forget, unread, cut, oneway };
+	enum Kind { killrand, kill, restart, wipe, stop, freeze, corrupt, hang, forget, unread, norows, cut, oneway };
 	Kind kind = kill;
 	Whom a, b;		// (a cut: its two sides, b none: a from everything else)
 	When when;
@@ -173,6 +173,7 @@ bool parse_fault(const SimulatedCluster &sim, const std::string &f, Fault &out)
 	static const std::map<std::string, Fault::Kind> kinds = { { "killrand", Fault::killrand }, { "kill", Fault::kill }, { "restart", Fault::restart },
 								   { "wipe", Fault::wipe }, { "stop", Fault::stop }, { "freeze", Fault::freeze },
 								   { "corrupt", Fault::corrupt }, { "hang", Fault::hang }, { "forget", Fault::forget }, { "unread", Fault::unread },
+							   { "norows", Fault::norows },
 								   { "cut", Fault::cut },
 								   { "oneway", Fault::oneway } };
 	const auto k = kinds.find(kind);
@@ -193,7 +194,8 @@ bool parse_fault(const SimulatedCluster &sim, const std::string &f, Fault &out)
 		if (!parse_whom(sim, arg, aimed, a) ||
 		    (out.kind != Fault::kill && out.kind != Fault::stop && !a.named.empty() && *a.named.rbegin() >= sim.env.layout.N))
 			return false;
-		const bool ends = out.kind == Fault::restart || out.kind == Fault::wipe || out.kind == Fault::stop || out.kind == Fault::freeze;
+		const bool ends = out.kind == Fault::restart || out.kind == Fault::wipe || out.kind == Fault::stop || out.kind == Fault::freeze ||
+				  out.kind == Fault::norows;
 		if (ends && !when.span)
 			return false;
 	}
@@ -250,6 +252,17 @@ void arrange(SimulatedCluster *sim, const Fault &fault)
 	case Fault::unread:	// a storage's own fault: a read of a log it holds fails (FakeStorage::unread_next)
 		begins = each([sim](int x) { sim->nodes[(size_t)x].store.unread_next(); });
 		break;
+	case Fault::norows: {	// ... of the tables', for a while (FakeStorage::no_rows)
+		const auto set = [sim](bool lasts) {
+			return [sim, lasts](int x) {
+				sim->nodes[(size_t)x].store.no_rows = lasts;
+				sim->env.record.event("run", device::Line("norows").put("node", x).put("lasts", lasts));
+			};
+		};
+		begins = each(set(true));
+		ends = each(set(false));
+		break;
+	}
 	case Fault::cut:
 	case Fault::oneway: {
 		const bool one = fault.kind == Fault::oneway;

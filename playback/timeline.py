@@ -12,9 +12,12 @@ nodes as the request goes on after), and the request's text: --said, a file of p
 first n tokens; or, of a real run's directory, --model, the model's file, by whose vocabulary the run's own prompt and
 reference are turned into text.
 
---check: of each node that ran in one process from the run's start to its end, the steps its events say it went through
-are no more than those its compute side counted (its last counts line), and those no more than the steps its events
-say it began."""
+--check: the events are held against what else the run says, and against what the protocol promises. Of each node that
+ran in one process from the run's start to its end, the steps its events say it went through are no more than those
+its compute side counted (its last counts line), and those no more than the steps its events say it began. And no
+node's KV cache of a request it goes on with goes back for another's sake: before each that does, the node moved to
+another shard, or its compute side lost the KV cache (one that started again, or took another request up, has a KV cache
+anew). In a simulation, whose oracle counts them too, both counts are the same."""
 import argparse
 import json
 import sys
@@ -25,7 +28,7 @@ from experiments import line
 from playback.said import text_of
 
 # what whoever runs the experiment does to a run besides destroying nodes: a run with one of these is of "faults"
-OTHER_FAULTS = ("on", "stop", "cont", "cut", "heal", "corrupt", "hang", "forget", "unreadable", "restarts")
+OTHER_FAULTS = ("on", "stop", "cont", "cut", "heal", "corrupt", "hang", "forget", "unreadable", "norows", "restarts")
 
 
 def outputs(path):
@@ -108,6 +111,67 @@ def steps_differ(lines):
                          if not through.get(n, 0) <= counted[n] <= begun.get(n, 0)]
 
 
+# What one input did to a node is said in this order (protocol/node/state.h): an event that is not after the one before
+# it in the order is of an input after it. (`pulled` is said before `stores` or after it)
+ORDER = {"assigned": 0, "pulled": 1, "stores": 1, "ready": 2, "computes": 3, "dropped": 4, "through": 5, "step": 6}
+
+
+def taken_back(lines):
+    """--check: the KV caches that went back, to an earlier step or to none, while their node went on with the request:
+    (how many, [each that was by nothing of the node's own])."""
+    count, for_others = 0, []
+    at = {}     # by node: of its last input, when, the order of its last event, whether it moved, the KV cache dropped
+    lost = set()        # the nodes whose compute side said it lost a KV cache, and which have dropped none since
+
+    def over(n):
+        nonlocal count
+        x = at.pop(n, None)
+        if x and x["dropped"] is not None:
+            count += 1
+            if not x["moved"] and n not in lost:
+                for_others.append(f"node {n} at {x['t']:.3f} s let go of its KV cache of step {x['dropped']}")
+            lost.discard(n)
+
+    for x in lines:
+        if not x.who.startswith("node ") or x.kind not in {*ORDER, "start", "kv_cache_lost"}:
+            continue
+        n = x.number
+        if x.kind == "kv_cache_lost":
+            lost.add(n)
+            continue
+        if x.kind == "start":
+            over(n)
+            lost.discard(n)
+            continue
+        now = at.get(n)
+        if not now or now["t"] != x.t or ORDER[x.kind] < now["order"] or (ORDER[x.kind] == now["order"] != 1):
+            over(n)
+            now = at[n] = {"t": x.t, "order": 0, "moved": False, "dropped": None}
+        now["order"] = ORDER[x.kind]
+        if x.kind == "assigned":
+            now["moved"] = True
+        elif x.kind == "computes":
+            lost.discard(n)
+        elif x.kind == "dropped" and x.values["cache"] >= 0:
+            now["dropped"] = x.values["cache"]
+        elif x.kind == "through" and now["dropped"] is not None and x.values["step"] >= now["dropped"]:
+            now["dropped"] = None       # (another as far, at once: it did not go back)
+    for n in list(at):
+        over(n)
+    return count, for_others
+
+
+def taken_back_differ(lines):
+    """--check: (how many KV caches went back, [what is wrong])."""
+    count, for_others = taken_back(lines)
+    wrong = [f"{x}, and it neither moved nor lost it" for x in for_others]
+    end = next((x.values for x in reversed(lines) if x.kind == "end"), {})
+    if "taken_back" in end and (end["taken_back"], end["taken_back_for_others"]) != (count, len(for_others)):
+        wrong.append(f"by the events {count} KV caches went back, {len(for_others)} of them for others; the oracle "
+                     f"counted {end['taken_back']} and {end['taken_back_for_others']}")
+    return count, wrong
+
+
 def said(name):
     """A request's text from playback.said's file; name:n, with the first n tokens of its answer."""
     path, _, tokens = name.partition(":")
@@ -125,7 +189,8 @@ def main():
     p.add_argument("--said", help="the request's text: a file of playback.said's (:n, its answer's first n tokens)")
     p.add_argument("--model", help="of a run directory: the model's GGUF file that holds its metadata, by which the "
                                    "run's prompt and reference are turned into text")
-    p.add_argument("--check", action="store_true", help="compare each node's steps with what its compute side counted")
+    p.add_argument("--check", action="store_true", help="hold the events against what else the run says, and against "
+                                                        "what the protocol promises of a node's KV cache")
     a = p.parse_args()
     lines = lines_of([f for o in a.outputs for f in outputs(o)])
     try:
@@ -144,12 +209,15 @@ def main():
     playback.write(run, events, sys.stdout)
     print(f"{len(events)} events of {len(lines)} lines that say something", file=sys.stderr)
     if a.check:
-        looked, wrong = steps_differ(lines)
-        print(f"check: {looked} nodes that ran in one process, {len(wrong)} whose steps do not agree", file=sys.stderr)
-        for w in wrong:
+        looked, steps = steps_differ(lines)
+        print(f"check: {looked} nodes that ran in one process, {len(steps)} whose steps do not agree", file=sys.stderr)
+        back, others = taken_back_differ(lines)
+        print(f"check: {back} KV caches went back while their request went on, {len(others)} not as they are to",
+              file=sys.stderr)
+        for w in steps + others:
             print(f"  {w}", file=sys.stderr)
-        if wrong:
-            raise SystemExit("check: the events are not the run's")
+        if steps or others:
+            raise SystemExit("check: failed")
 
 
 if __name__ == "__main__":

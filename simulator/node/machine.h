@@ -25,6 +25,7 @@ enum class Power { up, stopped, off };
 struct Machine {
 	SimulationEnvironment &env;
 	const int id;
+	const device::DeviceSpec &dev;	// its device
 	std::string name() const { return "node " + std::to_string(id); }	// whose its events are (Record::event)
 	std::unique_ptr<protocol::NodeNetwork> io;		// its node's way out
 	std::unique_ptr<protocol::Node> node;		// its protocol: made anew at each start, kept once stopped (read)
@@ -94,7 +95,7 @@ struct Machine {
 	WorkMeter meter;	// the protocol's own work on it
 	uint64_t charge_work(uint64_t instructions)	// ... charged now: when it is done
 	{
-		const uint64_t ns = env.config.work_ns(instructions);
+		const uint64_t ns = dev.core.of(instructions);
 		meter.charged_work += ns;
 		return charge(ns);
 	}

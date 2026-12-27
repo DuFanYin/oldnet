@@ -42,6 +42,7 @@ struct Scenario {
 	int emptied = -1;		// storages emptied as their own process asked (-1: not predicted)
 	bool held_back = false;		// steps the nodes' storages held back: some (else none)
 	int evicted = 0;		// times the nodes went from a request to one before it (-1: not predicted)
+	bool rows_failed = false;	// reads of a step's rows that failed: some (else none)
 };
 
 int suite(const SimulateOptions &base)
@@ -282,6 +283,20 @@ int suite(const SimulateOptions &base)
 		  { "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--fault", "restart:3@8-12", "--fault", "unread:1@8" },
 		  0, "node 1 comes back with an empty storage and pulls shard 1, node 3 goes on",
 		  nullptr, false, 0, -1, -1, 1 },
+		// A read of a step's rows that fails, and again as it is tried again, for some seconds. Four stages of one shard;
+		// node 0's storage is wiped, and it asks others for the rows of the steps it replays, which none of those that
+		// hold the tables can read for it until 15 s. The shard's other nodes go on meanwhile, whose compute side
+		// reads the rows itself; then node 0 is given its rows and catches up. A read that failed is tried again at once,
+		// and a step's rows go before all else a storage does: those that fail take the giver's storage meanwhile, and
+		// its own log waits behind them, for which its step is to wait
+		{ "w10 the reads of a step's rows fail for a while",
+		  { "--stages", "4", "--P", "1", "--replication", "2", "--spares", "2", "--store", "2", "--n-gen", "60", "--fault", "wipe:0@6-7",
+		    "--fault", "norows:1,2,3,4,5,6,7,8,9@6-15" }, 0, "the request goes on, and node 0 takes its rows once they are read again",
+		  nullptr, true, 0, -1, -1, -1, false, 0, nullptr, 1, "steps held back by a storage", 0, true },
+		// Nodes of two kinds of device: a third of them compute half as fast and have a storage half as fast. The three
+		// nodes of shard 3 are lost, and shard 4 has nodes of the slow kind alone: each stage's steps are its own nodes'
+		{ "y1 a third of the nodes of a slower kind, a shard lost",
+		  { "--kind", "old:0,4,5,10,13,17,20:mem-gbs=0.25,storage-mbs=10", "--fault", "kill:3,12,21@10" }, 1, "one move onto shard 3, by as much slower as its stage's nodes are" },
 	};
 	// The real number of shards, 5% of datagrams lost, a hundred shards down to one node and shard 5 lost: a
 	// node goes to it; 8 steps
@@ -366,6 +381,8 @@ int suite(const SimulateOptions &base)
 			     s.taken_back >= 0 ? std::format(", KV caches taken back {}", r.taken_back) : "",
 			     s.emptied >= 0 ? std::format(", storages emptied {}", r.emptied) : "",
 			     s.held_back ? std::format(", steps held back {}, steps not written {}", r.steps_held_back, r.steps_unwritten) : "");
+			if ((r.rows_failed > 0) != s.rows_failed)
+				miss.push_back(std::format("reads of a step's rows that failed {} (predicted {})", r.rows_failed, s.rows_failed ? "some" : "none"));
 		std::println("      predicted: {}", s.says);
 		for (const std::string &p : r.problems)
 			std::println("      PROBLEM: {}", p);

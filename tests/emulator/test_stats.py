@@ -1,19 +1,25 @@
-"""emulator.host (ranges, /proc/stat, keyed and pressure files), emulator.noise's per-thread noise, the
-signals held back while the emulator comes up or goes down, and the run directories.
+"""emulator.host (ranges, /proc/stat, keyed and pressure files), emulator.noise's per-thread noise, and the checks'
+histograms.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
 import random
-import signal
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
-from emulator.host import busy, cpu_sum, fmt_list, parse_keyed, parse_list, pressure_full_us, proc_stat
-from emulator.noise import noise_lines, thread_use
-from emulator.record import new_run_dir, runs_dir
-from emulator.signals import held
+from emulator.host import (
+    busy,
+    busy_between,
+    cpu_sum,
+    fmt_list,
+    parse_keyed,
+    parse_list,
+    pressure_full_us,
+    proc_stat,
+    softirqs,
+)
+from emulator.noise import busy_shares, noise_lines, thread_use
 
 
 class Ranges(unittest.TestCase):
@@ -51,6 +57,16 @@ class Kernel(unittest.TestCase):
         self.assertEqual((tot["user"], tot["idle"]), (11, 130))
         self.assertEqual(busy(tot), 37)
 
+    def test_busy_between_two_looks(self):
+        """a CPU's ticks busy and in all, of those both looks saw; the share busy, none of a CPU whose clock stood"""
+        later = proc_stat("cpu0 11 2 3 60 5 6 7 8 0 0\ncpu7 10 0 0 90 0 0 0 0 0 0\ncpu9 1 0 0 1 0 0 0 0 0 0\n")
+        self.assertEqual(busy_between(proc_stat(self.STAT), later), {0: (10, 30), 7: (0, 0)})
+        self.assertEqual(busy_shares(proc_stat(self.STAT), later), {0: 10 / 30, 7: 0.0})
+
+    def test_softirqs(self):
+        text = "              CPU0       CPU2\n    HI:          1          2\nNET_RX:         30         40\n"
+        self.assertEqual(softirqs(text), {"HI": {0: 1, 2: 2}, "NET_RX": {0: 30, 2: 40}})
+
     def test_keyed(self):
         self.assertEqual(parse_keyed("usage_usec 12\nuser_usec 3\nnr_periods x\n"), {"usage_usec": 12, "user_usec": 3})
 
@@ -86,48 +102,6 @@ class Noise(unittest.TestCase):
                       "mean 7.5%", lines[1])
         self.assertIn("free of nodes, busy up to 30.0% (CPU 33)", lines[1])
         self.assertEqual(noise_lines([]), [])
-
-
-class Held(unittest.TestCase):
-    def test_a_signal_waits_for_the_block(self):
-        got = []
-
-        def handler(sig, frame):
-            got.append(("handled", sig))
-        old = signal.signal(signal.SIGHUP, handler)
-        try:
-            with held():
-                signal.raise_signal(signal.SIGHUP)
-                got.append("block done")
-            self.assertEqual(got, ["block done", ("handled", signal.SIGHUP)])
-            self.assertIs(signal.getsignal(signal.SIGHUP), handler)
-        finally:
-            signal.signal(signal.SIGHUP, old)
-
-    def test_after_an_error_too(self):
-        got = []
-        old = signal.signal(signal.SIGTERM, lambda sig, frame: got.append(sig))
-        try:
-            with self.assertRaises(ValueError), held():
-                signal.raise_signal(signal.SIGTERM)
-                raise ValueError
-            self.assertEqual(got, [signal.SIGTERM])
-        finally:
-            signal.signal(signal.SIGTERM, old)
-
-
-class Dirs(unittest.TestCase):
-    def test_runs_dir_and_new_run_dir(self):
-        with tempfile.TemporaryDirectory() as d:
-            p = runs_dir(Path(d) / "a" / "b")
-            self.assertTrue(p.is_dir())
-            self.assertEqual(runs_dir(p), p)
-            first = new_run_dir(p, "x-%H%M%S")
-            t0 = time.time()
-            second = new_run_dir(p, "x-%H%M%S")         # the same second: the next one's name
-            self.assertNotEqual(first, second)
-            self.assertTrue(first.is_dir() and second.is_dir())
-            self.assertLess(time.time() - t0, 2.5)
 
 
 class EmulatedTime(unittest.TestCase):

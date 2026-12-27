@@ -5,8 +5,8 @@ figures in docs/figures/. Here: where the files are, and which model they use.""
 import resource
 from pathlib import Path
 
-from emulator import BUILD as BUILD  # what CMakeLists.txt builds: the C++ and the emulator's C programs
-from emulator import ROOT
+from common import BUILD as BUILD  # (its programs take it from here)
+from common import ROOT
 
 LLAMA = ROOT / "third_party" / "llama.cpp"      # its own checkout at the commit followed (dd3417b)
 MODEL_FILE = "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"

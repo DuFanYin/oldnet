@@ -2,9 +2,9 @@
 // against the conditions the group runs in (the layout, the link, the device, the model's times): the range the
 // conditions leave each, what follows of the numbers chosen (the outage and the pause that take no node as absent, the
 // pause after a shard is lost), and whether each is within its range. Nothing here chooses a number. A number out of its
-// range either fails a premise of the rules with no fault at all (a timeout so short that a node alive is taken as
-// absent by loss alone; a poll period shorter than an answer takes), and a group is not to run so; or it only costs (a
-// timeout longer than a replacement takes).
+// range either fails a premise of the rules with no fault at all (a timeout so short that a node alive is taken as gone;
+// a poll period shorter than an answer takes), and a group is not to run so; or it only costs (a timeout longer than a
+// replacement takes).
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -44,19 +44,17 @@ struct Range {
 struct Numbers {
 	// ---- what the conditions settle
 	double ask_again_s = 0;		// A: an answer has come by then (two trips and a tick)
-	int asks_least = 0;		// asks unanswered in a row before a node may be taken as absent, by the loss
 	int run = 0;			// the pieces a parity is of at most
 	double parity_from = 0;		// a run of fewer pieces than this saves less than its parity costs
 	// ---- the ranges of the numbers chosen (each of the conditions and of the other numbers chosen)
-	Range timeout_s;		// least: the more of the two after; most: what replacing a node takes (no less than the least)
-	double by_asks_s = 0;		// ... the asks_least-th ask's answer is back
-	double by_told_s = 0;		// ... and the oldest word of a node that is there is within it: by a half again, and by as long
-					// as a node may hear nothing before it judges anew (Evidence::silence): cut off for less, it
-					// has every word so much older
+	Range timeout_s;		// least: the oldest word of a node that is there is within it: by a half again, and by as long
+					// as a node may hear nothing before it judges anew (Hearsay::silence): cut off for less, it
+					// has every word so much older. (A requester, whom nobody speaks for, is taken as gone a
+					// timeout after its own last word: it speaks once a poll period, well within this.) most: what
+					// replacing a node takes (no less than the least)
 	Range poll_s;			// least: an answer's time; most: as long as a node may hear nothing before it judges anew
-					// (by_told_s) leaves the oldest word of one that is there within the timeout
+					// leaves the oldest word of one that is there within the timeout
 	// ---- what follows of the numbers chosen
-	double absent_odds = 0;		// a node alive is taken as absent, an ask of a round, by loss alone
 	double told_s = 0;		// the oldest word any node has of one that is there (told_s, of all the nodes)
 	double outage_s = 0;		// a node cut off, or its process stopped, this long is taken as gone by none
 	double last_word_s = 0;		// how old the last word of a node is as it goes, with those that judge it by it, on average
@@ -71,6 +69,9 @@ struct Numbers {
 	};
 	std::vector<Out> fails, costs;
 	void print(FILE *f, const Chosen &chosen) const;
+	// the same numbers for a program to read: "name value name value .." (F, A and T: the failure timeout, what an answer
+	// takes, the poll period)
+	std::string figures(const Chosen &chosen) const;
 };
 
 // the ranges, what follows and the verdict of the numbers chosen in the conditions c

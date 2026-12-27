@@ -30,10 +30,10 @@ struct ModelBudget : planning::Budget {
 };
 
 // The budget of the layout, network net and settings set (n_ctx among them) on model g, with the graph cache's cap
-// graph_cap (bytes; below 0: default_graph_cap; INT64_MAX: none), nodes of device dev; the layers split (choose_splits)
+// graph_cap (bytes; below 0: default_graph_cap; INT64_MAX: none), nodes of these devices; the layers split (choose_splits)
 // and divided by the planning, or as given (its layers alone).
 ModelBudget layout_budget(const model::GgufModel &g, const protocol::Layout &layout, const device::NetworkSpec &net,
-			  const protocol::Settings &set, int64_t graph_cap, const device::DeviceSpec &dev, const model::Stages *given = nullptr);
+			  const protocol::Settings &set, int64_t graph_cap, const device::Devices &devices, const model::Stages *given = nullptr);
 ModelBudget plan_budget(const RunPlan &p);		// the plan's (its model opened, metadata only)
 ModelBudget plan_budget(const model::GgufModel &g, const RunPlan &p);	// ... on its model g: the plan's division, if it says one
 // What a plan's budget b decides, as the plan's lines say it: the stages whose layers read a table (their nodes hold those

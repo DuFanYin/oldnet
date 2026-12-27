@@ -3,38 +3,40 @@ leave as they are, byte for byte (tests/check.sh's emu step compares them with a
 configs the code makes, on two made-up hosts; what it does to the kernel bringing some of them up and down (every ip
 and tc batch, every write under /sys, the other commands, the burners' command lines, the state files) and taking a
 bring-up that fails back down; each node's launch command line; the configs' TOML; a cut's lines; what its command
-line prints; experiments.run's placement and plan files; the noise lines.
+line prints; experiments.run's placement and plan files, and what it has the router do for a run's cuts; the noise
+lines; and its own checks (emulator.validate), each whole: the configs it brings up, what it runs in the nodes and what
+it says of their answers.
 
 Needs no root and touches nothing of the system: the kernel is a recorder at the boundary of processes and files
 (subprocess, and pathlib's paths under /sys/fs/cgroup, /sys/fs/resctrl, /sys/devices/system/cpu, runs/emulator-up,
-build/ and the nodes' storages' directory, which go to a directory of its own). Nothing in the emulator's code is
-there for it. The emulator's names it calls are in one place below (EMULATOR), so that the same program runs on the
-code before a rewrite and after it.
+build/ and the nodes' storages' directory, which go to a directory of its own), and what runs in the nodes is made up
+(made_up_host.py). Nothing in the emulator's code is there for it. The emulator's names it calls are in one place below
+(EMULATOR), so that the same program runs on the code before a rewrite and after it.
 """
 import contextlib
 import io
+import itertools
 import json
-import os
-import pathlib
-import re
 import shutil
-import subprocess
+import signal
 import sys
 import tempfile
-import threading
 from pathlib import Path
 from unittest import mock
 
-ROOT = Path(__file__).resolve().parents[1]
+from made_up_host import CG, HOSTS, KERNEL, ROOT, STORAGES, Kernel
+
 sys.path.insert(0, str(ROOT))
 
 
 # ---- the emulator's names this program calls
 
 def EMULATOR():
+    from common import record, signals
     from emulator import __main__ as cli_main
-    from emulator import config, launch, lifecycle, network, noise, record, signals
+    from emulator import config, launch, lifecycle, network, noise
     from emulator.host import parse_list
+    from emulator.validate import __main__ as checks_main
     from emulator.validate import scale
     return {
         "wan32": config.wan32,
@@ -52,189 +54,11 @@ def EMULATOR():
         "select": cli_main.select,
         "noise_lines": noise.noise_lines,
         "held": signals.held,
+        "checks": {**{name: (checks_main.main, [name]) for name in checks_main.CHECKS},
+                   "scale": (scale.main, ["--nodes", "8", "40", "--idle", "1"])},
+        "records": record,          # the module whose ROOT is where the checks' records go (runs/)
         "parse_list": parse_list,
     }
-
-
-# ---- the made-up hosts: 64 threads, cpu c and c + 32 on core c % 32, 8 cores a CCD
-
-HOSTS = {"ccd0": ("0-7,32-39", 128 << 30), "all": ("0-63", None)}
-CG, RESCTRL, CPU_SYS = Path("/sys/fs/cgroup"), Path("/sys/fs/resctrl"), Path("/sys/devices/system/cpu")
-KERNEL = (CG, RESCTRL)
-STORAGES = Path("/run/oldnet-storages")      # where the made-up runs' nodes' storages are mounted
-REAL_RUN, REAL_POPEN = subprocess.run, subprocess.Popen     # model-info --device (the device's and the network's
-                                                            # numbers) runs as it is
-
-
-class Kernel:
-    """the kernel and the host as the emulator sees them: files under a directory of its own, the commands answered
-    and recorded"""
-
-    def __init__(self, tmp, host):
-        self.tmp = Path(tmp)
-        self.roots = {CG: self.tmp / "cg", RESCTRL: self.tmp / "resctrl", CPU_SYS: self.tmp / "cpu",
-                      ROOT / "runs" / "emulator-up": self.tmp / "state", ROOT / "build": self.tmp / "build",
-                      STORAGES: self.tmp / "storages"}
-        cpus, mem = HOSTS[host]
-        for c in range(64):
-            d = self.roots[CPU_SYS] / f"cpu{c}"
-            (d / "topology").mkdir(parents=True)
-            (d / "cache" / "index3").mkdir(parents=True)
-            (d / "topology" / "core_id").write_text(f"{c % 32}\n")
-            (d / "topology" / "thread_siblings_list").write_text(f"{c % 32},{c % 32 + 32}\n")
-            (d / "cache" / "index3" / "id").write_text(f"{c % 32 // 8}\n")
-        cg = self.roots[CG]
-        (cg / "nodes").mkdir(parents=True)
-        (cg / "cpuset.cpus.effective").write_text(cpus + "\n")
-        (cg / "memory.max").write_text(f"{mem if mem else 'max'}\n")
-        (cg / "nodes" / "cgroup.subtree_control").write_text("cpu cpuset memory pids\n")
-        self.roots[RESCTRL].mkdir()
-        for exe in ("launch", "burn"):
-            (self.roots[ROOT / "build"]).mkdir(exist_ok=True)
-            (self.roots[ROOT / "build"] / exe).write_text("")
-        (self.roots[ROOT / "build"] / "model-info").symlink_to(ROOT / "build" / "model-info")
-        (self.roots[ROOT / "runs" / "emulator-up"]).mkdir()
-        self.lock = threading.Lock()
-        self.sys, self.calls, self.batches = [], [], {}
-        self.ns, self.devs, self.mounts = set(), {}, set()
-        self.fail_ns, self.pid = None, 1000
-
-    # paths
-    def remap(self, p):
-        s = str(p)
-        for k, v in self.roots.items():
-            if s == str(k) or s.startswith(str(k) + "/"):
-                return Path(str(v) + s[len(str(k)):]), k
-        return None, None
-
-    def unmap(self, p):
-        s = str(p)
-        for k, v in self.roots.items():
-            if s == str(v) or s.startswith(str(v) + "/"):
-                return Path(str(k) + s[len(str(v)):])
-        return Path(p)
-
-    def note(self, what, p, text=None):
-        if any(str(p).startswith(str(k)) for k in KERNEL):
-            with self.lock:
-                self.sys.append(f"{what} {p}" + (f" {text!r}" if text is not None else ""))
-
-    # commands
-    def run(self, cmd, input=None, **kw):
-        cmd = [str(x) for x in cmd]
-        if Path(cmd[0]).name == "model-info":
-            with mock.patch.object(subprocess, "Popen", REAL_POPEN):
-                return REAL_RUN(cmd, input=input, **kw)
-        out = ""
-        with self.lock:
-            if cmd[:3] == ["ip", "-j", "netns"]:
-                out = json.dumps([{"name": n} for n in sorted(self.ns)])
-            elif "-batch" in cmd:
-                tool, ns = cmd[0], cmd[2] if cmd[1] == "-n" else None
-                self.batches.setdefault((tool, ns or "(host)"), []).append(
-                    (" ".join(cmd) + "\n" if "-force" in cmd else "") + input)
-                if ns is None or "-force" in cmd:
-                    self.host_batch(input, ns)
-                if self.fail_ns and ns == self.fail_ns and tool == "ip":
-                    return subprocess.CompletedProcess(cmd, 1, "", f"RTNETLINK answers: made to fail in {ns}")
-            elif cmd[0] == "ip" and cmd[1] == "-n" and "-j" in cmd and "link" in cmd:
-                out = json.dumps([{"ifname": d, "operstate": "UP"} for d in sorted(self.devs.get(cmd[2], ()))])
-            elif cmd[:3] == ["ip", "netns", "exec"] and cmd[4] == "cat":
-                self.calls.append(" ".join(cmd))
-                out = "0\n" if cmd[5].endswith("/rp_filter") else "1\n"     # as netns.ROUTER_SYSCTL sets them
-            elif cmd[0] == "findmnt":
-                out = "".join(t + "\n" for t in sorted(self.mounts))
-            elif cmd[0] == "umount":
-                self.calls.append(" ".join(cmd))
-                self.mounts.discard(cmd[-1])
-            elif cmd[:3] == ["ip", "netns", "exec"] or cmd[0] == "mount":
-                self.calls.append(" ".join(cmd))
-                if cmd[0] == "mount" and "resctrl" in cmd:
-                    (self.roots[RESCTRL] / "info").mkdir(exist_ok=True)
-                if cmd[0] == "mount" and "tmpfs" in cmd:
-                    self.mounts.add(cmd[-1])
-            elif cmd[0] == "git":
-                out = "abcdef0\n"
-            else:
-                raise AssertionError(f"a command the recorder does not know: {cmd}")
-        return subprocess.CompletedProcess(cmd, 0, out, "")
-
-    def host_batch(self, text, ns):
-        for line in text.splitlines():
-            f = line.split()
-            if f[:2] == ["netns", "add"]:
-                self.ns.add(f[2])
-                self.devs.setdefault(f[2], {"lo"})
-            elif f[:2] == ["netns", "del"]:
-                self.ns.discard(f[2])
-                self.devs.pop(f[2], None)
-            elif f[:2] == ["link", "add"]:
-                self.devs.setdefault(f[5], {"lo"}).add(f[3])
-                self.devs.setdefault(f[14], {"lo"}).add(f[12])
-            elif f[:2] == ["link", "del"] and ns:
-                self.devs[ns].discard(f[3])
-
-    def popen(self, cmd, **kw):
-        cmd = [str(x) for x in cmd]
-        with self.lock:
-            self.pid += 1
-            self.calls.append("popen " + " ".join(cmd))
-            if "emulator.watch" in cmd:     # the watchdog: ready at once, and gone when its stdin is closed
-                return mock.Mock(pid=self.pid, stdout=io.BytesIO(b"ready\n"), stdin=mock.Mock(),
-                                 wait=lambda timeout=None: 0)
-            if "-c" in cmd:
-                procs = self.roots[CG] / Path(cmd[cmd.index("-c") + 1]).relative_to(CG) / "cgroup.procs"
-                procs.write_text(procs.read_text() + f"{self.pid}\n")
-        return mock.Mock(pid=self.pid, poll=lambda: None, wait=lambda timeout=None: -9)
-
-    @contextlib.contextmanager
-    def patched(self):
-        k = self
-        orig = {n: getattr(pathlib.Path, n) for n in ("read_text", "write_text", "mkdir", "rmdir", "iterdir",
-                                                         "exists", "is_dir", "stat", "unlink", "open", "resolve")}
-
-        def wrap(name):
-            def f(self, *a, **kw):
-                to, _ = k.remap(self)
-                if to is None:
-                    return orig[name](self, *a, **kw)
-                if name == "write_text":
-                    k.note("write", self, a[0])
-                    if self.name == "cgroup.kill":
-                        (to.parent / "cgroup.procs").write_text("")
-                        return len(a[0])
-                elif name == "mkdir":
-                    k.note("mkdir", self)
-                    r = orig[name](to, *a, **kw)
-                    if str(self).startswith(str(CG) + "/"):
-                        (to / "cgroup.procs").write_text("")
-                    return r
-                elif name == "rmdir":
-                    k.note("rmdir", self)
-                    if any(str(self).startswith(str(r) + "/") for r in KERNEL):
-                        return shutil.rmtree(to)
-                elif name == "iterdir":
-                    return (k.unmap(c) for c in orig[name](to))
-                elif name == "resolve":
-                    return self
-                return orig[name](to, *a, **kw)
-            return f
-
-        with contextlib.ExitStack() as st:
-            for n in orig:
-                st.enter_context(mock.patch.object(pathlib.Path, n, wrap(n)))
-            st.enter_context(mock.patch.object(subprocess, "run", self.run))
-            st.enter_context(mock.patch.object(subprocess, "Popen", self.popen))
-            st.enter_context(mock.patch.object(os, "geteuid", lambda: 0))
-            st.enter_context(mock.patch.object(os, "chown", lambda *a, **kw: None))
-            yield
-
-    def text(self, s):
-        """s with the made-up directories named as the paths they stand for, and the times taken out"""
-        for k, v in self.roots.items():
-            s = s.replace(str(v), str(k))
-        s = s.replace(sys.executable, "<python>").replace(str(self.tmp), "<tmp>").replace(str(ROOT), "<root>")
-        return re.sub(r"\d+\.\d\d s", "T s", s)
 
 
 # ---- the configs the code makes
@@ -271,6 +95,12 @@ def configs(E):
                       network={"loss": "1%", "burst": 4, "up": "10mbit"})
     out["stored"] = nc("stored", 6, {"cpu": 1, "memory": "200M"}, "1-3,33-35", "spread", burn=True,
                        storage={"dir": str(STORAGES / "run"), "each": "8M"})
+    out["mixed"] = nc("mixed", 7, ["big", "half", "half", "slow", "half", "big", "slow"], "0-7", dilation=2,
+                      profiles={"big": {"cpu": 2, "memory": "2G"}, "half": {"cpu": 0.5, "memory": "512M"},
+                                "slow": {"cpu": 0.25, "memory": "200M"}})
+    out["mixed-quota"] = nc("mixed-quota", 3, ["half", "slow", "slow"], "0-1", mode="quota",
+                            profiles={"half": {"cpu": 0.5, "memory": "512M"},
+                                      "slow": {"cpu": 0.0625, "memory": "200M"}})
     return out
 
 
@@ -300,6 +130,11 @@ BAD = {
     "l3": {"name": "x", "nodes": {"count": 1}, "emulation": {"l3_ways": 17}},
     "rdt-slots": {"name": "x", "nodes": {"count": 32, "profile": "q", "cpus": "0-7,32-39", "placement": "spread"},
                   "profiles": {"q": {"cpu": 0.25, "memory": "200M", "mem_bw": 0.5}}, "emulation": {"rdt": True}},
+    "profiles-count": {"name": "x", "nodes": {"count": 3, "profile": ["pi5", "pi5"]}},
+    "profiles-room": {"name": "x", "nodes": {"count": 3, "profile": ["p", "q", "p"], "cpus": "0-1"},
+                      "profiles": {"p": {"cpu": 0.5, "memory": "1G"}, "q": {"cpu": 1, "memory": "1G"}}},
+    "rdt-unlike": {"name": "x", "nodes": {"count": 2, "profile": ["p", "q"], "cpus": "0-1"}, "emulation": {"rdt": True},
+                   "profiles": {"p": {"cpu": 0.5, "mem_bw": 1}, "q": {"cpu": 0.5, "mem_bw": 2}}},
     "device": {"name": "x", "nodes": {"count": 1, "profile": "p"}, "profiles": {"p": {"cpu": 1, "device": "vax"}}},
 }
 
@@ -407,7 +242,7 @@ def command_line(E, out):
     with tempfile.TemporaryDirectory() as tmp:
         k = Kernel(tmp, "ccd0")
         files = {}
-        for name in ("resctrl30", "burn14", "lossy"):
+        for name in ("resctrl30", "burn14", "lossy", "mixed"):
             files[name] = Path(tmp) / f"{name}.toml"
             files[name].write_text(E["to_toml"](cfgs[name]))
         runs = [("check", []), ("check-graph", ["--graph"])] + [(f"check-{n}", [str(p)]) for n, p in files.items()]
@@ -459,6 +294,8 @@ def experiments_run(E, out):
         "no-core": ["--emulate", "duo256m", "--stages", "14", "--P", "16", "--nodes", "240", "--no-core"],
         "node-mem": ["--emulate", "duo256m", "--stages", "14", "--P", "16", "--nodes", "240", "--node-mem", "180"],
         "host": ["--emulate", "host", "--stages", "4", "--P", "2", "--replication", "2"],
+        "kinds": ["--emulate", "duo256m", "--stages", "2", "--P", "2", "--replication", "2", "--cpus", "1-7",
+                  "--kind", "old:3,5-6:slow=2,storage-mbs=10", "--kind", "small:1:mem-mb=150.5"],
         "local": ["--stages", "2", "--P", "2", "--replication", "2"],
     }
     with tempfile.TemporaryDirectory() as tmp:
@@ -475,12 +312,59 @@ def experiments_run(E, out):
                     text += [f"process {p} node {p} thread {x['cpus']}" for p, x in enumerate(cluster["nodes"][:a.N])]
                     text += [f"probe end {k} node {p} thread {cluster['nodes'][p]['cpus']}" for k, p in enumerate(ends)]
                     (d / f"{name}.placed").write_text("\n".join(text) + "\n")
-                place_ = mock.Mock(pad=cli.cpu_lines(a.device) if a.emulate else [],
+                place_ = mock.Mock(pad=cli.cpu_lines(a.device) if a.emulate else [], device=a.device,
                                    ip=lambda i: f"10.1.{i // 128}.{2 * (i % 128) + 1}")
                 pd = Path(tmp) / name
                 pd.mkdir()
                 plan = cli.write_plan(a, pd, place_, 0)
                 (d / f"{name}.plan").write_text(k.text((pd / plan.name).read_text()))
+
+
+def run_cuts(E, out):
+    """what a run's cuts have the router do (experiments.run: --fault cut and oneway, begun and healed), each batch"""
+    from experiments.run import faults
+    from experiments.run.procs import EmulatedLauncher
+    events, cuts = faults.parse(["cut:1,5@2-12", "oneway:0-1|3,r@3-4", "cut:r|2@5"], 8, 1)
+    with tempfile.TemporaryDirectory() as tmp:
+        k = Kernel(tmp, "ccd0")
+        with k.patched():
+            place = EmulatedLauncher(mock.Mock(cluster=E["layout"](configs(E)["wan32"])), {}, [], [])
+            for _, what, which in events:
+                place.cut(which, cuts[which], what != "heal")
+        (out / "run" / "cuts.txt").write_text("".join(t + "--\n" for t in k.batches[("ip", "wan")]))
+
+
+def own_checks(E, out):
+    """each of the emulator's own checks as its command runs it, on a quiet host whose programs answer at once: what it
+    prints and leaves as its summary, the configs it brings up, the commands it runs (a teardown's unmounts sorted: they
+    run side by side), and what the router was given"""
+    for name, (main, args) in E["checks"].items():
+        d = out / "validate" / name
+        d.mkdir(parents=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            k = Kernel(tmp, "ccd0")
+            repo, said = Path(tmp) / "repo", io.StringIO()
+            repo.mkdir()
+            handlers = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+            with (k.patched(), k.clock.patched(), mock.patch.object(E["records"], "ROOT", repo),
+                  mock.patch.object(sys, "argv", ["check", *args]), contextlib.redirect_stdout(said)):
+                try:
+                    rc = main()
+                except RuntimeError as e:
+                    rc = f"{type(e).__name__}: {e}"
+            for s, h in handlers.items():       # a check ends on a signal: this program as before
+                signal.signal(s, h)
+            left = next(p.parent for p in repo.rglob("summary.json"))
+            calls = [x for unmount, xs in itertools.groupby(k.calls, lambda x: x.startswith("umount "))
+                     for x in (sorted(xs) if unmount else xs)]
+            for f, text in (("said.txt", said.getvalue() + f"ends with {rc}\n"),
+                            ("summary.json", (left / "summary.json").read_text() + "\n"),
+                            ("configs.toml", "".join(p.read_text() + "\n" for p in sorted(left.glob("*.toml")))),
+                            ("calls.txt", "\n".join(calls) + "\n"),
+                            ("router.txt", "".join(t + "--\n" for t in k.batches[("ip", "wan")]
+                                                   if "-force" not in t and " table " in t))):
+                if text:
+                    (d / f).write_text(k.text(text))
 
 
 def noise(E, out):
@@ -501,7 +385,7 @@ def main():
         shutil.rmtree(out)
     out.mkdir(parents=True)
     E = EMULATOR()
-    for step in (layouts, updown, cuts, command_line, experiments_run, noise):
+    for step in (layouts, updown, cuts, command_line, experiments_run, run_cuts, noise, own_checks):
         step(E, out)
     print(f"{sum(1 for p in out.rglob('*') if p.is_file())} files in {out}")
 

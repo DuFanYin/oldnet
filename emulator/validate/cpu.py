@@ -1,7 +1,8 @@
 """CPU: how exactly a node gets its share, and where its threads go (python -m emulator.validate cpu)."""
 import statistics
 
-from emulator.config import CCD0, nodes_config
+from emulator.config import nodes_config
+from emulator.host import CCD0
 from emulator.lifecycle import emulated
 from emulator.validate.common import matvec, spread_stats
 

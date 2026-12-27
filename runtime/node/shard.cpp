@@ -157,7 +157,7 @@ void ShardSlot::read(const Ask &a)
 	if (plan.layout.P > 1 && allreduces >= head_round)
 		throw std::runtime_error(std::format("node: shard {}: {} all-reduces a step: a value's name numbers them 0 to {}, the head's {}", a.shard, allreduces,
 		    head_round - 1, head_round));
-	runner->pad.dev = plan.dev;
+	runner->pad.dev = plan.devices.at(id);
 	runner->pad.shared = shared;
 	const int g = plan.layout.stage(a.shard);
 	runner->rows.given = plan.layout.reads_tables(g) && !(a.tables && plan.layout.holds_tables(id, g));	// its rows of those that hold them

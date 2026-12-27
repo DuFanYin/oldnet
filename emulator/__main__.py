@@ -17,10 +17,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from common.record import give_back, runs_dir
 from emulator import ACTIVE, CG_OK, STATE, cgroup, launch, lifecycle, need_root, netns, network, verify
 from emulator import config as configmod
 from emulator.host import fmt_list
-from emulator.record import give_back, runs_dir
 
 PROG = "emulator"
 
@@ -76,11 +76,19 @@ def cpu_share(profile):
     return "CPUs given each node" if profile["cpu"] is None else f"{profile['cpu']:g} CPU"
 
 
+def nodes_of(t):
+    """[(a profile of the cluster's, which nodes are of it in words: nothing when all are)]"""
+    of = configmod.profiles_of(t)
+    return [(p, f", nodes {fmt_list(ids)}" if len(of) > 1 else "") for p, ids in of]
+
+
 def cmd_check(args):
     t = load_cluster(args.config)
-    p, c = t["profile"], t["cpu"]
-    print(f"{t['name']}: ok: {len(t['nodes'])} nodes on a WAN, profile {p['name']} "
-          f"({cpu_share(p)}, {p['memory'] >> 20} MiB), cpu {c['mode']}/{c['placement']} on {c['cpus']}, "
+    c = t["cpu"]
+    profiles = ", ".join(f"profile {p['name']} ({cpu_share(p)}, {p['memory'] >> 20} MiB{which})"
+                         for p, which in nodes_of(t))
+    print(f"{t['name']}: ok: {len(t['nodes'])} nodes on a WAN, {profiles}, "
+          f"cpu {c['mode']}/{c['placement']} on {c['cpus']}, "
           f"slice {c['slice_us'] or 'default'} us, dilation {t['dilation']:g}")
     if t.get("rdt"):
         g = t["rdt"]["groups"]
@@ -141,8 +149,9 @@ def cmd_status(args):
     have = set(names)
     missing = [x for x in want if x not in have]
     print(f"{t['name']}: {len(t['nodes'])} nodes on a WAN, up since {st['started']}")
-    print(f"profile {t['profile']['name']}: {cpu_share(t['profile'])}, {t['profile']['memory'] >> 20} MiB; "
-          f"cpu {t['cpu']['mode']}/{t['cpu']['placement']} on {t['cpu']['cpus']}")
+    for p, which in nodes_of(t):
+        print(f"profile {p['name']}: {cpu_share(p)}, {p['memory'] >> 20} MiB{which}; ", end="")
+    print(f"cpu {t['cpu']['mode']}/{t['cpu']['placement']} on {t['cpu']['cpus']}")
     print(f"each node's link: {describe(t['link'])}" +
           (f"; time dilation {t['dilation']:g}" if t["dilation"] != 1 else ""))
     print(f"namespaces present {len(want) - len(missing)}/{len(want)}" +

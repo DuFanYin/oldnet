@@ -5,7 +5,7 @@ from xml.sax.saxutils import escape
 import matplotlib.pyplot as plt
 from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator
 
-from emulator import ROOT
+from common import ROOT
 
 plt.switch_backend("svg")
 OUT = ROOT / "docs" / "figures"

@@ -9,9 +9,8 @@ a second in which the links were late, or a thread did not run what was ready on
 protocol's. No verdict."""
 import threading
 import time
-from pathlib import Path
 
-from emulator.host import parse_list
+from emulator.host import parse_list, softirqs
 
 EVERY = 0.1     # s of the host's clock from one datagram of an end to its next
 SIZE = 64       # a datagram's bytes: one frame
@@ -57,10 +56,8 @@ class NetworkReadings:
         cpus = sorted({c for i in self.ends for c in parse_list(self.run.place.at(i)["cpus"])})
 
         def look():
-            lines = Path("/proc/softirqs").read_text().splitlines()
-            col = {name: k for k, name in enumerate(lines[0].split())}
-            rows = {x.split()[0]: x.split()[1:] for x in lines[1:]}
-            return [int(rows[what][col[f"CPU{c}"]]) for what in ("NET_RX:", "NET_TX:") for c in cpus]
+            seen = softirqs()
+            return [seen[what][c] for what in ("NET_RX", "NET_TX") for c in cpus]
 
         with open(self.run.dir / "softirqs.tsv", "w") as f:
             f.write("mono_ns\t" + "\t".join(f"{what}{c}" for what in ("rx", "tx") for c in cpus) + "\n")

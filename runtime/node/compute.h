@@ -137,6 +137,15 @@ private:
 	bool compute_step(RequestThread &c, uint64_t no, const protocol::StepJob &j, ShardSlot::Held &h, uint32_t load_epoch_, model::StepInput &in,
 			  protocol::StepResult &d, StepTimeBreakdown &spent);
 	void hand_back(const RequestThread &c, const protocol::StepJob &j, uint32_t load_epoch_, protocol::StepResult &&d, const StepTimeBreakdown &spent);
+	// What its core is at, said by who holds the CPU as that changes (core, step: the step it computes for, its own node's
+	// or the head's rows of another's; -1: none): the node's own events say which step it is at, and not whether it
+	// computes or waits for others. Not said: a slice added while its step waits, some tens of us
+	void say_core(int32_t step) { log_own(device::Line("core").put("step", step).str()); }
+	struct AtCore {		// at that step from here to its end, but where it says otherwise
+		RealCompute &rc;
+		AtCore(RealCompute &rc_, int32_t step) : rc(rc_) { rc.say_core(step); }
+		~AtCore() { rc.say_core(-1); }
+	};
 	bool wait_sum(RequestThread &c, uint64_t no, ShardSlot::Held &h, uint32_t load_epoch_, const protocol::StepJob &j, uint32_t allreduce, std::vector<char> &&partial_,
 		      size_t own, size_t added, std::vector<char> &sum, uint64_t &cpu_ns);
 	std::vector<char> add(const RequestThread &c, const ShardSlot::Held &h, uint32_t load_epoch_, const protocol::StepJob &j, uint32_t allreduce, size_t added,

@@ -41,29 +41,20 @@ TEST(numbers_timeout)
 {
 	Conditions c = study();
 	Numbers n = numbers(c, chosen);
-	// an answer by two trips and a tick; a replacement's 5.349 s against 4 A = 0.292 s is 18 times, less than one more
-	// ask's odds (1 / q = 500): four asks, the fourth's answer back by 8 A. At the most what the replacement takes
-	CHECK(near(n.ask_again_s, 0.073) && n.asks_least == 4);
-	CHECK(near(n.by_asks_s, 0.584) && near(n.timeout_s.most, 5.349));
-	// of the 4 s chosen: six asks are answered within it (the sixth 31 A after the first)
-	CHECK(near(n.absent_odds, std::pow(1 - 0.999 * 0.999, 6), 1e-20));
+	// an answer by two trips and a tick; at the most what a replacement takes
+	CHECK(near(n.ask_again_s, 0.073) && near(n.timeout_s.most, 5.349));
 	// the oldest word of one that is there 1.919 s old (320 nodes, a meeting period of 0.25 s): 1.789 s at the most
-	CHECK(near(n.told_s, 1.919, 1e-3) && near(n.timeout_s.least, n.by_told_s) && near(n.by_told_s, 1.919 + 1 + 4 * 0.073, 1e-3));
+	CHECK(near(n.told_s, 1.919, 1e-3) && near(n.timeout_s.least, 1.919 + 1 + 4 * 0.073, 1e-3));
 	CHECK(near(n.poll_s.least, 0.073) && near(n.poll_s.most, 4 - n.told_s - 4 * 0.073));
 	CHECK(n.fails.empty() && n.costs.empty());
-	// no loss reckoned with: quiet and absent at once
-	c.loss = 0;
-	CHECK(numbers(c, chosen).asks_least == 3 && near(numbers(c, chosen).by_asks_s, 0.292) && numbers(c, chosen).absent_odds == 0);
-	// a datagram in fifty lost (1 / q = 25.3): 18 times takes one ask more, a load of 200 s (685 times) three
-	c = study();
+	// what is lost of the datagrams bounds it not: an ask and its answer tell of no node whether it is there
 	c.loss = 0.02;
-	CHECK(numbers(c, chosen).asks_least == 4);
 	c.load_s = 200;
-	CHECK(numbers(c, chosen).asks_least == 6 && near(numbers(c, chosen).by_asks_s, 0.073 * 32));
-	// a shard that loads in no time: a node absent costs no more than one quiet; and the most is no less than the least
+	CHECK(near(numbers(c, chosen).timeout_s.least, n.timeout_s.least) && near(failure_timeout_ms(c, 4000, 1000, 250), 4000));
+	// a shard that loads in no time: the most is no less than the least
 	c = study();
 	c.load_s = 0.1;
-	CHECK(numbers(c, chosen).asks_least == 3 && near(numbers(c, chosen).timeout_s.most, numbers(c, chosen).timeout_s.least));
+	CHECK(near(numbers(c, chosen).timeout_s.most, numbers(c, chosen).timeout_s.least));
 	// 1600 nodes: the oldest word is 2.388 s old, and the least 3.680 s
 	c = study();
 	c.N = 1600;

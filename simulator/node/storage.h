@@ -29,9 +29,10 @@ struct FakeStorage : protocol::NodeStorage {
 	{
 		return layout.off_layout(id, std::set<int32_t>(shards.begin(), shards.end()), std::set<int32_t>(tables.begin(), tables.end()));
 	}
-	// The requests' logs: written, by name, their bytes (shared with the node's while it holds them); being written,
-	// each with its write's request; dropped by the process, deleted in the storage's turn
-	using Bytes = std::shared_ptr<const std::vector<char>>;
+	// The requests' logs: written, by name, their bytes (shared with the node's while it holds them, and with the other
+	// storages': LoggedValues); being written, each with its write's request; dropped by the process, deleted in the
+	// storage's turn
+	using Bytes = LoggedValues::Bytes;
 	struct LogWrite {
 		Bytes bytes;
 		uint64_t write = 0, t = 0;	// ... and when it was put
@@ -51,10 +52,11 @@ struct FakeStorage : protocol::NodeStorage {
 	// A read that fails (the fault `unread`): the step of the first value of a log read of it from now on is read no
 	// more, its bytes there still, until the storage is wiped
 	void unread_next() { unreads = true; }
+	bool no_rows = false;		// while so (the fault `norows`), a read of a step's rows fails, for whoever asked it
 	// counted for the report: the incarnations written; the longest a value of a log was in memory alone, from its put
-	// until written
+	// until written; the reads of a step's rows that failed
 	struct Counts {
-		uint64_t incarnations_learnt = 0, log_unwritten_most_ns = 0;
+		uint64_t incarnations_learnt = 0, log_unwritten_most_ns = 0, rows_failed = 0;
 	};
 	Counts counts;
 

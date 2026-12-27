@@ -7,7 +7,7 @@ import sys
 import matplotlib.pyplot as plt
 from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator
 
-from emulator import ROOT
+from common import ROOT
 from experiments.figures.style import INK2, MARK, S, end_label, end_labels, footer, log2_axis, save
 
 RUNS, OLD_RUNS = ROOT / "runs" / "emulator", ROOT / "runs" / "stage0"

@@ -9,6 +9,7 @@
 //   end no step from then on, their processes answering as ever: the same), forget:NODES@T (the nodes' storages lose
 //   the logs they were given, the nodes not told: the checks must say so), unread:NODES@T (a read of the nodes' storages
 //   fails: the step of the first value of a log read of each from T on is read no more, its node told so by the read),
+//   norows:NODES@T1-T2 (the nodes' storages read no step's rows of the tables for who asks them meanwhile, each told so),
 //   wipe:NODES@T1-T2 (as restart, its storage wiped: its incarnation, its logs, its shards and its tables gone)
 //   SET: nodes and ranges of nodes, "r" for every requester, "rI" for requester I: 0-15,40,r0. NODES: a SET of nodes
 //   only (each one the same at once: kill:0-3,7@60); of kill and

@@ -62,8 +62,10 @@ struct FakeComputeData {
 	// step, of a storage that holds them: another node's, or its own since)
 	bool tables_loaded = false;
 	uint64_t stretch = 0, load_no = 0;	// stale timers do nothing
-	uint32_t running = 0;			// busy: the run whose stretch is computed, and its step
+	uint32_t running = 0;			// busy: the run whose stretch is computed, and its step (FakeStep::no)
 	uint64_t running_no = 0;
+	int32_t running_step = protocol::NONE;	// ... the request's step it is for
+	int32_t core_said = protocol::NONE;	// ... as last said (say_core; NONE: the core at none)
 	// ... the piece of it computed now: from when, how much (ns of the core to itself), and when it ends, the high work
 	// charged to the machine's core so far having had the core first (Machine::core; looked at again then)
 	uint64_t piece_start = 0, piece_dt = 0, piece_end = 0;
@@ -109,7 +111,9 @@ private:
 	// low work, as a stretch is, and waits for what the core has yet to do of the protocol's and the kernel's
 	void when_free(std::function<void()> &&f);
 	void begin(FakeStep &r);	// the step's start: its KV cache's place checked, what it computes from
-	void schedule();
+	void schedule();		// the CPU to the step to go first; and what it is at, said if that changed
+	void give_cpu();
+	void say_core();
 	void stretch_done(uint32_t run_no, uint64_t step_no, uint64_t stretch_no);	// a stretch of a step computed
 	void head_done(uint32_t run_no);
 	void finish(uint32_t run_no);

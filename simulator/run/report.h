@@ -21,6 +21,7 @@ struct RunResult {
 	uint64_t moves = 0, delivered = 0, hash = 0;
 	uint64_t evicted = 0;					// times the nodes went from a request to one before it (Decision::evict)
 	uint64_t rows_remote = 0;				// steps whose rows of the tables came from another node
+	uint64_t rows_failed = 0;				// reads of a step's rows that failed
 	uint64_t replayed = 0, taken_back = 0;			// steps begun of a node's own log; KV caches taken back (Oracle)
 	uint64_t emptied = 0;					// storages emptied as their process asked (SimulatedCluster::storages_emptied)
 	uint64_t steps_held_back = 0;				// steps begun later for a node's storage (Node::Counts)
@@ -32,7 +33,7 @@ struct RunResult {
 
 // what the nodes' storages, machines and compute sides counted, every node's over its lives
 struct PartCounts {
-	uint64_t incarnations_learnt = 0, storage_waited_ns = 0;
+	uint64_t incarnations_learnt = 0, storage_waited_ns = 0, rows_failed = 0;
 	uint64_t rows_remote = 0, forgotten_answers = 0;
 };
 PartCounts part_counts(const SimulatedCluster &sim);

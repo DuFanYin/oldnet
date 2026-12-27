@@ -1,17 +1,21 @@
 """playback.timeline: a run's timeline of the events its processes wrote, one output or several; what the run is of
-(its scene) by its events; and --check, each node's steps against what its compute side counted.
+(its scene) by its events; and --check, each node's steps against what its compute side counted, and the KV caches that
+went back against what the simulation's oracle counted.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
 """
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 import playback
-from experiments import line
+from experiments import BUILD, line
 from playback import timeline
+
+SMALL = "--stages 3 --P 3 --replication 2 --spares 4 --store 3 --n-gen 20"
 
 # what a simulator's run printed with --verbose: events, counts, and lines that are neither
 PRINTED = ("""\
@@ -123,6 +127,46 @@ class Check(unittest.TestCase):
         again = PRINTED.replace("    26.100 node 1: counts", "    20.000 node 1: start incarnation=2 logs=1 values=3\n"
                                                              "    26.100 node 1: counts")
         self.assertEqual(timeline.steps_differ(lines_of(again)), (0, []))
+
+    def test_kv_caches_taken_back(self):
+        def back(*events):
+            return timeline.taken_back([line.read(line.write(t, "node 1", kind, **v)) for t, kind, v in events])
+
+        begins = [(1.0, "start", {"incarnation": 1}), (1.0, "assigned", {"shard": 1, "was": -1}),
+                  (2.0, "computes", {"requester": 4, "request": 1}), (2.0, "step", {"step": 0}),
+                  (3.0, "through", {"step": 0}), (3.0, "step", {"step": 1}), (4.0, "through", {"step": 1})]
+        dropped = (5.0, "dropped", {"cache": 1})
+        self.assertEqual(back(*begins), (0, []))
+        # by nothing of its own: at the same time it says it moved, but by an input after
+        self.assertEqual(back(*begins, dropped), (1, ["node 1 at 5.000 s let go of its KV cache of step 1"]))
+        self.assertEqual(back(*begins, dropped, (5.0, "assigned", {"shard": 2, "was": 1}))[0], 1)
+        self.assertEqual(len(back(*begins, dropped, (5.0, "assigned", {"shard": 2, "was": 1}))[1]), 1)
+        # it moved; its compute side lost it, which excuses one
+        self.assertEqual(back(*begins, (5.0, "assigned", {"shard": 2, "was": 1}), dropped), (1, []))
+        lost = (4.9, "kv_cache_lost", {"run": 1})
+        self.assertEqual(back(*begins, lost, dropped), (1, []))
+        again = [(6.0, "through", {"step": 0}), (7.0, "dropped", {"cache": 0})]
+        self.assertEqual([len(x) if isinstance(x, list) else x for x in back(*begins, lost, dropped, *again)], [2, 1])
+        # an empty one, one as far at once, another request, another process: none went back
+        self.assertEqual(back(*begins[:4], (5.0, "dropped", {"cache": -1})), (0, []))
+        self.assertEqual(back(*begins, dropped, (5.0, "through", {"step": 1})), (0, []))
+        self.assertEqual(back(*begins, (5.0, "computes", {"requester": 5, "request": 1})), (0, []))
+        self.assertEqual(back(*begins, (5.0, "start", {"incarnation": 2})), (0, []))
+
+    def test_kv_caches_taken_back_as_the_oracle_counts_them(self):
+        for args, least in (("--fault kill:4,13@10", 1),    # a shard lost: the node that goes there drops its own
+                            ("--fault wipe:4@10-11 --fault kill:3,12,21@14", 1),
+                            ("--requests 2 --every 3 --fault stop:r0@8-20 --fault kill:5,14@12", 1), ("", 0)):
+            with self.subTest(args), tempfile.TemporaryDirectory() as d:
+                events = Path(d) / "run.events"
+                r = subprocess.run([BUILD / "simulate", *SMALL.split(), *args.split(), "--events", events],
+                                   capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+                lines = timeline.lines_of([events])
+                count, wrong = timeline.taken_back_differ(lines)
+                self.assertEqual((wrong, timeline.steps_differ(lines)[1]), ([], []))
+                self.assertGreaterEqual(count, least)
+                self.assertIn("taken_back", next(x for x in lines if x.kind == "end").values)
 
 
 if __name__ == "__main__":

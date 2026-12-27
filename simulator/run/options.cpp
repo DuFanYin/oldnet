@@ -14,6 +14,59 @@ using namespace protocol;
 
 namespace simulator {
 
+namespace {
+
+// the options that say something of a device, by their names
+const std::map<std::string, SimulateOptions::DeviceOption> device_options = {
+	{ "storage-mbs", [](DeviceSpec &d, double x) { d.storage.mbs = x; } },
+	{ "storage-ms", [](DeviceSpec &d, double x) { d.storage.ms = x; } },
+	{ "storage-gb", [](DeviceSpec &d, double x) { d.storage.gb = x; } },
+	{ "mem-mb", [](DeviceSpec &d, double x) { d.memory = (uint64_t)(x * 1048576); } },
+	{ "mem-gbs", [](DeviceSpec &d, double x) { d.gbs = x; } },
+};
+
+// --kind's NAME:NODES:OPTION=X,.., NODES as 0-3,21: false if it is not that
+bool parse_kind(const std::string &given, SimulateOptions::Kind &k)
+{
+	const size_t a = given.find(':'), b = a == std::string::npos ? a : given.find(':', a + 1);
+	if (a == 0 || b == std::string::npos)
+		return false;
+	k.given = given;
+	k.name = given.substr(0, a);
+	const auto each = [](const std::string &list, auto &&item) {	// ... of a list with commas between
+		for (size_t i = 0; i <= list.size();) {
+			const size_t j = std::min(list.find(',', i), list.size());
+			if (!item(list.substr(i, j - i)))
+				return false;
+			i = j + 1;
+		}
+		return true;
+	};
+	return each(given.substr(a + 1, b - a - 1), [&](const std::string &s) {
+		int from = 0, to = 0, end = -1;
+		if (sscanf(s.c_str(), "%d-%d%n", &from, &to, &end) != 2 || end != (int)s.size()) {
+			end = -1;
+			if (sscanf(s.c_str(), "%d%n", &from, &end) != 1 || end != (int)s.size())
+				return false;
+			to = from;
+		}
+		for (int n = from; n <= to; n++)
+			k.nodes.push_back(n);
+		return 0 <= from && from <= to;
+	}) && each(given.substr(b + 1), [&](const std::string &s) {
+		const size_t eq = std::min(s.find('='), s.size());
+		const auto of = device_options.find(s.substr(0, eq));
+		double x = 0;
+		int end = -1;
+		if (of == device_options.end() || sscanf(s.c_str() + eq, "=%lf%n", &x, &end) != 1 || eq + (size_t)end != s.size())
+			return false;
+		k.other.push_back({ of->second, x });
+		return true;
+	});
+}
+
+}	// namespace
+
 bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 {
 	o.args.insert(o.args.end(), args.begin(), args.end());
@@ -91,15 +144,20 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 		else if (a == "--allreduces") o.config.model.allreduces = (int)num();
 		else if (a == "--own-bytes") o.config.model.own_bytes = (size_t)num();
 		else if (a == "--cb-ms") o.config.model.cb_ms = num();
-		else if (a == "--storage-mbs") o.config.device.storage.mbs = num();
-		else if (a == "--storage-ms") o.config.device.storage.ms = num();
-		else if (a == "--storage-gb") o.config.device.storage.gb = num();
 		else if (a == "--late-cb") o.config.bugs.forgotten_answer = num();
-		else if (a == "--mem-mb") o.config.device.memory = (uint64_t)(num() * 1048576);
-		else if (a == "--mem-gbs") o.config.device.gbs = num();
-		else if (a == "--core") {	// the device's one core (SimulationConfig::device, CoreCosts; a message's work is the model's)
+		// the devices
+		else if (const auto of = device_options.find(a.substr(std::min<size_t>(2, a.size()))); a.starts_with("--") && of != device_options.end())
+			of->second(o.device, num());
+		else if (a == "--kind") {
 			const std::string v = i + 1 < args.size() ? args[++i] : "";
-			CoreCosts &c = o.config.device.core;
+			if (!parse_kind(v, o.kinds.emplace_back())) {
+				std::println(stderr, "--kind {}: not NAME:NODES:OPTION=X,.., of the options of a device", v);
+				return false;
+			}
+		}
+		else if (a == "--core") {	// the device's one core (CoreCosts; a message's work is the model's)
+			const std::string v = i + 1 < args.size() ? args[++i] : "";
+			CoreCosts &c = o.device.core;
 			unsigned long long in, out, ps;
 			int end = -1;
 			if (sscanf(v.c_str(), "%llu,%llu,%llu%n", &in, &out, &ps, &end) != 3 || end != (int)v.size()) {
@@ -163,11 +221,14 @@ bool parse(SimulateOptions &o, const std::vector<std::string> &args)
 
 std::string describe(const SimulateOptions &o)
 {
-	const SimulationConfig d{};
+	const SimulateOptions d{};
 	std::string core;
-	const CoreCosts &c = o.config.device.core, &dc = d.device.core;
+	const CoreCosts &c = o.device.core, &dc = d.device.core;
 	if (c.in != dc.in || c.out != dc.out || c.instruction_ps != dc.instruction_ps)
 		core = std::format(" core {},{},{}", c.in, c.out, c.instruction_ps);
+	std::string kinds;
+	for (const SimulateOptions::Kind &k : o.kinds)
+		kinds += " kind " + k.given;
 	const NetConfig dn{};
 	std::string net;
 	if (o.net.delay_ms != dn.delay_ms || o.net.up_mbit != dn.up_mbit || o.net.down_mbit != dn.down_mbit)
@@ -179,11 +240,11 @@ std::string describe(const SimulateOptions &o)
 		 o.G, o.P, o.replication, o.spares, o.store, o.n_gen, more, o.net.loss, o.net.burst_ms > 0 ? std::format(" burst-ms {:g}", o.net.burst_ms) : "",
 		 o.net.jitter_ms, o.net.dup, o.net.late, net,
 		 o.config.model.cb_ms, o.config.bugs.forgotten_answer,
-		 o.config.device.memory > 0 ? " mem-mb " + std::to_string((int)(o.config.device.memory / 1048576)) : "",
-		 o.config.device.storage.mbs != d.device.storage.mbs ? " storage-mbs " + std::to_string(o.config.device.storage.mbs) : "",
-		 o.config.device.storage.ms != d.device.storage.ms ? " storage-ms " + std::to_string(o.config.device.storage.ms) : "",
-		 o.config.device.storage.gb != d.device.storage.gb ? " storage-gb " + std::to_string(o.config.device.storage.gb) : "",
-		 o.config.device.gbs != d.device.gbs ? " mem-gbs " + std::to_string(o.config.device.gbs) : "", core);
+		 o.device.memory > 0 ? " mem-mb " + std::to_string((int)(o.device.memory / 1048576)) : "",
+		 o.device.storage.mbs != d.device.storage.mbs ? " storage-mbs " + std::to_string(o.device.storage.mbs) : "",
+		 o.device.storage.ms != d.device.storage.ms ? " storage-ms " + std::to_string(o.device.storage.ms) : "",
+		 o.device.storage.gb != d.device.storage.gb ? " storage-gb " + std::to_string(o.device.storage.gb) : "",
+		 o.device.gbs != d.device.gbs ? " mem-gbs " + std::to_string(o.device.gbs) : "", core + kinds);
 }
 
 }	// namespace simulator

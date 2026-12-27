@@ -1,6 +1,8 @@
 // plan: a layout's plan by the planning, printed; nothing runs. The settings it is of and the datagram's sizes; what a
 // compute node's plan of that layout decides (a node's memory stage by stage and item by item, the numbers chosen
-// against their conditions: planning/budget.h, planning/numbers.h); and the conditions those numbers follow from.
+// against their conditions: planning/budget.h, planning/numbers.h); and the conditions those numbers follow from. A
+// program reads the lines that are a word and names and values after it (settings:, format:, figures:, conditions:) and the
+// stages' table; the rest is for a person.
 //
 //   plan <model data> [--replication k] [--spares s] [--store C] [--mem-mb M] [--core in,out,ps,instructions]
 //        [--set NAME=VALUE]..
@@ -22,7 +24,7 @@
 #include <vector>
 
 #include "device/network.h"
-#include "device/spec.h"
+#include "device/devices.h"
 #include "planning/budget.h"
 #include "planning/model_data.h"
 #include "planning/numbers.h"
@@ -116,16 +118,17 @@ try {
 	}
 	const int G = data.S / data.P;
 	const protocol::Layout layout = protocol::block_layout(G, data.P, G * data.P * k + spares, store);
+	const device::Devices devices(dev);
 	const uint64_t graph_cap = node.graph_cap_mib < 0 ? UINT64_MAX : (uint64_t)(node.graph_cap_mib * 1048576);
 	const auto conditions = [&](const planning::Budget &b) {	// ... of the layers' division the budget makes
-		return planning::conditions(planning::demands_of(data, layout, b.first, dev.gbs), layout, net, set, dev);
+		return planning::conditions(planning::demands_of(data, layout, b.first, dev.gbs), layout, net, set, devices);
 	};
 	// the failure timeout, unless set, as the conditions leave it
 	if (std::none_of(sets.begin(), sets.end(), [](const std::string &kv) { return kv.starts_with("failure_timeout_ms="); })) {
-		const planning::Budget first = planning::layout_budget(data, layout, net, set, graph_cap, dev);
+		const planning::Budget first = planning::layout_budget(data, layout, net, set, graph_cap, devices);
 		set.failure_timeout_ms = planning::failure_timeout_ms(conditions(first), set.failure_timeout_ms, set.poll_ms, set.meet_ms);
 	}
-	const planning::Budget b = planning::layout_budget(data, layout, net, set, graph_cap, dev);
+	const planning::Budget b = planning::layout_budget(data, layout, net, set, graph_cap, devices);
 	std::println("plan: {} stages of {} shards, {} nodes, each storing {} shards", G, data.P, layout.N, store);
 	print_settings(set);
 	b.print(stdout);

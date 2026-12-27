@@ -1,4 +1,4 @@
-"""What experiments leave under runs/: directories made and left to the repository's owner (the container runs as
+"""What the programs leave under runs/: directories made and left to the repository's owner (the container runs as
 root), the code's version, and an experiment's record (ExperimentRecord: its directory, the lines it printed, the host's
 noise, what goes to summary.json; ExperimentTest: an emulator check's or a baseline's, under runs/<base>/)."""
 import json
@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from emulator import ROOT
+from common import ROOT
 
 
 def give_back(*paths):

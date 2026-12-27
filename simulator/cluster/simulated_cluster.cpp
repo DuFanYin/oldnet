@@ -13,8 +13,8 @@ using namespace protocol;
 
 namespace simulator {
 
-SimulatedCluster::SimulatedCluster(const Layout &l, const Settings &s, const NetConfig &n, const SimulationConfig &h, uint64_t seed_)
-	: env(l, s, h, seed_), net(env.layout, n, env.queue, *this, seed_), rng_start(mix64(seed_, 0x7374617274ULL)),
+SimulatedCluster::SimulatedCluster(const Layout &l, const Settings &s, const device::Devices &d, const NetConfig &n, const SimulationConfig &h, uint64_t seed_)
+	: env(l, s, d, h, seed_), net(env.layout, n, env.queue, *this, seed_), rng_start(mix64(seed_, 0x7374617274ULL)),
 	  rng_fault(mix64(seed_, 0x6661756c74ULL))
 {
 	const int N = env.layout.N;
@@ -41,7 +41,7 @@ SimulatedCluster::SimulatedCluster(const Layout &l, const Settings &s, const Net
 	for (int i = 0; i < N; i++)	// each node starts at a time of its own within 100 ms
 		env.queue.at(rng_start.next() % 100000000ULL, [this, i] { start_node(i); });
 	env.queue.at(1000000000ULL, [this] { second(); });
-	if (env.config.device.memory > 0)
+	if (std::any_of(nodes.begin(), nodes.end(), [](const SimulatedNode &nd) { return nd.machine.dev.memory > 0; }))
 		env.queue.at(100000000ULL, [this] { mem_tick(); });
 }
 
@@ -230,7 +230,7 @@ void SimulatedCluster::mem_tick()
 		for (const auto &[k, kv] : nd.compute.kv_caches)
 			mb += env.config.model.graph_mb + env.config.model.kv_cache_kb * kv.n_past / 1024;
 		mem_most = std::max(mem_most, mb);
-		if (env.config.device.memory > 0 && mb > (double)env.config.device.memory / 1048576.0) {
+		if (const uint64_t memory = nd.machine.dev.memory; memory > 0 && mb > (double)memory / 1048576.0) {
 			mem_over.push_back(std::format("at {:.3f} node {}: out of memory ({:.1f} MiB, a step of {} tokens)", env.queue.now / 1e9, n, mb, T));
 			env.record.note(mem_over.back());
 			power_off(n);

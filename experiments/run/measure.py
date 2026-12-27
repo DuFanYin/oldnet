@@ -121,6 +121,17 @@ def budget_of(text):
     return out
 
 
+LOGS = re.compile(r"^layout .*\bn_ctx (\d+)|a longest request's logs (\d+\.\d+)", re.M)
+
+
+def logged_of(text):
+    """by model-info --budget's lines, what a node's storage takes of a token of a request at most, MiB: the logs of a
+    longest request, of n_ctx tokens, on the node whose storage they fill the most, a token's share"""
+    found = LOGS.findall(text)
+    n_ctx, logs = [int(n) for n, _ in found if n], [float(gb) for _, gb in found if gb]
+    return max(logs) * 1e9 / MIB / n_ctx[0]
+
+
 NUMBERS = re.compile(r"^numbers: (failure_timeout_ms|poll_ms) (\d+)", re.M)
 
 

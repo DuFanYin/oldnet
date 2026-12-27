@@ -14,8 +14,10 @@ import threading
 import time
 from contextlib import contextmanager, nullcontext
 
-from emulator.host import CG, fmt_list, keyed, parse_list
-from emulator.signals import held
+from common.record import new_run_dir
+from common.signals import held
+from emulator.host import CG, fmt_list, keyed, parse_list, proc_stat, sibling
+from emulator.noise import SIBLING_BUSY, HostNoise, busy_shares
 from experiments import line, no_core
 from experiments.run import BASE_PORT, MIB, REQUESTER_PORT_OFFSET, RUNS, faults
 from experiments.run.measure import MemoryWatch, counts_of, counts_time, let_go_in
@@ -61,17 +63,6 @@ def calibrate(a, d, rec, plan, tries=30):
     noise.SIBLING_BUSY) and stayed so meanwhile; else it waits a second and looks again, and after tries it
     refuses the run. The clock its core ran at meanwhile, GHz (measured with them: calibrate), and the plan's lines:
     products, product, ops, op, and calibrated, which says where and at what clock they were made."""
-    from emulator.host import CPU_FIELDS, proc_stat, sibling
-    from emulator.host import busy as busy_of
-    from emulator.noise import SIBLING_BUSY
-
-    def busy(t0, t1):
-        out = {}
-        for c in t1:
-            total = sum(t1[c][k] - t0[c][k] for k in CPU_FIELDS)
-            out[c] = (busy_of(t1[c]) - busy_of(t0[c])) / total if total > 0 else 0.0
-        return out
-
     cmd = [str(a.bin / "calibrate"), "--plan", str(d / "calibrate-plan.txt")]
     (d / "calibrate-plan.txt").write_text("\n".join(plan) + "\n")
     try:
@@ -82,7 +73,7 @@ def calibrate(a, d, rec, plan, tries=30):
             t0 = proc_stat()
             time.sleep(1)
             t1 = proc_stat()
-            before = busy(t0, t1)
+            before = busy_shares(t0, t1)
             c = calibration_core(cpus, before, sib, SIBLING_BUSY)
             if c is None:
                 quietest = sorted(cpus, key=lambda x: max(before.get(x, 0), before.get(sib[x], 0)))[:3]
@@ -101,7 +92,7 @@ def calibrate(a, d, rec, plan, tries=30):
             if p.returncode != 0:
                 raise SystemExit(f"experiments.run: the device's costs: {' '.join(cmd)}: exit {p.returncode}\n"
                                  f"{p.stderr}")
-            during = busy(t0, t1).get(sib[c], 0) if sib[c] is not None else 0
+            during = busy_shares(t0, t1).get(sib[c], 0) if sib[c] is not None else 0
             if during > SIBLING_BUSY:
                 seen = f"CPU {c}'s other thread CPU {sib[c]} {during:.0%} busy while they were measured"
                 continue
@@ -202,6 +193,7 @@ def host_ip(ifname="eth0"):
 class LocalLauncher:
     """this host: every process at its address, one port each"""
     pad = []
+    device = {}
 
     def __init__(self):
         self.host = host_ip()
@@ -219,9 +211,11 @@ class LocalLauncher:
 class EmulatedLauncher:
     """the emulator: process i (the requesters after the nodes) in the namespace and cgroup of the emulator's node i"""
 
-    def __init__(self, emu, pad, probes):
+    def __init__(self, emu, device, pad, probes):
         from emulator import cgroup
-        self.emu, self.cluster, self.pad = emu, emu.cluster, pad
+        self.emu, self.cluster = emu, emu.cluster
+        self.device = device    # the nominal device's lines at the clock its costs were measured at (cli.device_of)
+        self.pad = pad          # ... its CPU's of them, and the costs (calibrate())
         self.probes = probes    # the emulator's nodes that are the readings' probe ends (emulation_config())
         self.cg = cgroup.NODES
 
@@ -246,7 +240,8 @@ class EmulatedLauncher:
 
 def emulation_config(a, core_of):
     """The emulator's config for the run's processes (the nodes, then the requesters), each an emulator node on the
-    thread place() gives it, of a.cpus (core_of: their {cpu: (ccd, core)}), its memory the node's, the run's network,
+    thread place() gives it, of a.cpus (core_of: their {cpu: (ccd, core)}), its memory the node's (a requester's and a
+    probe end's a node's of the nominal device), the run's network,
     the time dilated, a burner on each thread, no resctrl group (the padding charges the device's memory); after them
     one more emulator node on each thread that has nodes, a probe end of the run's network readings
     (experiments/run/readings.py), on a link like theirs. Returns it, the most nodes of one stage on a thread, and
@@ -257,9 +252,14 @@ def emulation_config(a, core_of):
     thread, most = place(configmod.order(parse_list(a.cpus), core_of, "spread"), a.N, a.stages * a.P, a.P,
                          len(a.prompt))
     ends = list(dict.fromkeys(thread[:a.N]))
-    cfg = configmod.nodes_config(f"run{a.N}", len(thread) + len(ends), {"memory": f"{math.ceil(node_memory(a))}M"},
+    count = len(thread) + len(ends)
+    named = {i: k.name for k in a.kinds for i in k.nodes}
+    profiles = {name: {"memory": f"{math.ceil(node_memory(a, i))}M"}
+                for name, i in {"nominal": None, **{k.name: k.nodes[0] for k in a.kinds}}.items()}
+    cfg = configmod.nodes_config(f"run{a.N}", count,
+                                 [named.get(i, "nominal") for i in range(count)] if named else profiles["nominal"],
                                  a.cpus, dilation=a.dilation, burn=True, network=network_of(a),
-                                 cpus_each=map(str, [*thread, *ends]))
+                                 cpus_each=map(str, [*thread, *ends]), profiles=profiles if named else None)
     return cfg, most, list(range(len(thread), len(thread) + len(ends)))
 
 
@@ -285,10 +285,12 @@ def place_of(a, d, rec, plan):
     lines = [f"  placement: a stage's nodes spread over the threads, at most {most} on one; a burner on each of "
              f"{threads} threads"]
     ghz, costs = calibrate(a, d, rec, plan)     # before the emulator's burners are up
-    pad = cpu_lines(device_of(a, ghz))
+    device = device_of(a, ghz)
+    pad = cpu_lines(device)
     if pad:
         lines.append(f"  device: {a.emulate} (device/spec.h), its time reckoned at the clock its costs were measured "
                      f"at, {ghz:.2f} GHz; " + work_said(a))
+    lines += [f"  another kind of device than {a.emulate}: {k}" for k in a.kinds]
     with lifecycle.emulated(rec, cfg, log=lambda s: rec.log(f"  emulator: {s}")) as emu:
         cluster = emu.cluster
         for line in lines:
@@ -297,7 +299,7 @@ def place_of(a, d, rec, plan):
             {"link": cluster["link"],
              "nodes": [{k: x[k] for k in ("id", "ns", "ip", "cpus")} for x in cluster["nodes"]]},
             indent=1))
-        yield EmulatedLauncher(emu, pad + costs, probes)
+        yield EmulatedLauncher(emu, device, pad + costs, probes)
 
 
 def work_said(a):
@@ -316,7 +318,6 @@ def network_of(a):
 
 class Run:
     def __init__(self, a):
-        from emulator.record import new_run_dir
         self.a = a
         self.dir = new_run_dir(RUNS, "%m%d-%H%M%S" + (f"-{a.name}".replace("%", "%%") if a.name else ""))
         self.nodes = {}
@@ -549,7 +550,6 @@ def run(a, r, prompts, rec, command):
         took = r.wait_ready()
         rec.log(f"  every node ready after {took:.1f} s")
         if a.emulate:
-            from emulator.noise import HostNoise
             from experiments.run.readings import NetworkReadings
             noise = HostNoise(rec.noise, r.place.emu.cluster, "requests")
             readings = NetworkReadings(r)

@@ -7,7 +7,7 @@ to iproute2 in batches (ip -batch, tc -batch), worked out from the cluster first
 namespace, so that bring-up time grows with the work, not with process starts; the namespaces' batches
 run side by side (each_ns()), as they touch nothing of each other's. Every iproute2 process is in a process
 group of its own, so that a Ctrl-C at the terminal does not cut a bring-up or a teardown short (the Python
-side holds it back until it is over, emulator/signals.py).
+side holds it back until it is over, common/signals.py).
 """
 import json
 import re

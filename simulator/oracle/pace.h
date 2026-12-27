@@ -45,6 +45,7 @@
 // the nodes that run do not all reach each other or cannot compute a request, nor of a node that is stopped or fails
 // in it, nor where a node started again fills the shard it had left: then no more is to be asked of it.
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <map>
@@ -59,24 +60,36 @@ namespace simulator {
 
 // What the parts go by, of the run's facts (rates_of, simulator/run/build.h)
 struct Rates {
-	// a step's time: its compute, longer on a slow node, and its waits; a storage's to write its log; and a link up's to
-	// give what a node of the busiest stage gives in it, each of its values once (through every stage: of each stage)
+	// a step's time, by stage: its compute on the nominal device, longer on a slower one; its waits; the slowest
+	// storage's to write its log; and a link up's to give what a node of it gives in it, each of its values once. And
+	// besides the stages, the head's rows, and the ask that the head's step waits for
 	struct Step {
-		double compute_s = 0, wait_s = 0, log_s = 0, up_s = 0;
-		std::vector<double> up_each;
-		double s(double slow) const { return slow * compute_s + wait_s; }
+		struct Stage {
+			double compute_s = 0, wait_s = 0, log_s = 0, up_s = 0;
+		};
+		std::vector<Stage> stages;
+		double head_s = 0, ask_s = 0;
+		// How long a step takes where each stage computes so many times as long as the nominal device (slow, by stage):
+		// through every one of them and the head, whose rows the slowest of them all computes too
+		double through_s(const std::vector<double> &slow) const;
+		// ... caught up, on the stage that takes the longest, with what it writes in its log; which that is
+		const Stage &slowest(const std::vector<double> &slow) const;
+		static double caught_up_s(const Stage &g, double slow) { return std::max(slow * g.compute_s + g.wait_s, g.log_s); }
+		double log_most_s() const, up_most_s() const;	// of any stage
 	};
 	double timeout_s = 0, told_s = 0;	// (told: what one node says has come to all)
 	double shard_bytes = 0, range_bytes = 0;	// a shard's weights, and a range of them, as sent: each piece with its heads, and those lost again
 	double table_bytes = 0;			// ... a stage's tables, as sent
 	double range_again_s = 0;		// ... at a range's end, the rounds of asking again until its last piece has come
 	double up = 0, down = 0;		// a link's bytes a second
-	double storage = 0;			// a storage's, read or written (0: no limit)
+	struct Storage {
+		double rate = 0;		// its bytes a second, read or written (0: no limit)
+		double load_s = 0;		// a shard's read (0: no time)
+	};
+	std::vector<Storage> storages;		// by kind of device (device::Devices::kinds)
 	double answer_s = 0;			// from an ask to the first of what it asks for
-	double load_s = 0;			// a shard's read (0: no time)
-	double piece_s = 0;			// the longest piece of a storage's read or write, which a log's write waits for (0: no time)
-	Step token, chunk;			// a step caught up on the slowest stage, of a token and of a prompt's chunk
-	Step token_through, chunk_through;	// ... through every stage, and the head
+	double piece_s = 0;			// the longest piece of a storage's read or write, on the slowest, which a log's write waits for (0: no time)
+	Step token, chunk;			// a step of a token, and of a prompt's chunk
 	// With no ask left with a node (Settings::asks_kept off), a stage's output is asked of one candidate after another, the
 	// stage's nodes and the next's: what the round of them takes. A value one node alone holds is had half a round late.
 	// (The last stage's, for the head, has that stage's nodes alone, and a token the requester besides: a little less
@@ -198,10 +211,14 @@ private:
 	std::vector<int32_t> farthest(uint32_t request) const;	// by shard: the step its farthest node's KV cache is after
 	void on(int n, uint32_t request, Again &a);
 	bool chunk(uint32_t request, int32_t i) const;		// step i is of several tokens, a prompt's
+	// by stage, how many times as long as the nominal device it computes a step: a shard's values are there as the
+	// first of its nodes makes them, and the stage waits for the last of its shards
+	std::vector<double> times_slower() const;
 	double step_s(uint32_t request, int32_t i, bool through) const;
 	double copying_s(bool rows, double log_s) const;	// a step's wait for the storages that take in what they lack, or give it
 	std::vector<double> times_given() const;	// by stage
 	void add(Part p, int node, int shard, uint32_t request, double took_s, double due_s);
+	const Rates::Storage &storage(int n) const { return rates.storages.at((size_t)sim.env.devices.kind(n)); }
 	double now_s() const { return sim.env.queue.now / 1e9; }
 	static std::string said(const Took &t);
 };

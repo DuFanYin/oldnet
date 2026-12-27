@@ -6,8 +6,10 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "device/spec.h"
 #include "planning/model_data.h"
 #include "protocol/base/layout.h"
 #include "protocol/base/settings.h"
@@ -28,6 +30,17 @@ struct SimulateOptions {
 	double seconds = 0;		// the longest a run may take (0: from the run's facts, run.cpp)
 	protocol::Settings set;
 	NetConfig net;
+	device::DeviceSpec device = device::duo256m();	// the nodes' (its memory 0: not watched), but those of another kind
+	// --kind NAME:NODES:OPTION=X,..: these nodes are of a kind of device of that name, which is as the others' but for
+	// what the options of the device say of it (storage-mbs, storage-ms, storage-gb, mem-mb, mem-gbs)
+	using DeviceOption = void (*)(device::DeviceSpec &, double);
+	struct Kind {
+		std::string given, name;
+		std::vector<int> nodes;
+		std::vector<std::pair<DeviceOption, double>> other;
+	};
+	std::vector<Kind> kinds;
+	std::vector<int> slow;		// --slow N: node N is of a kind that takes three times as long to compute
 	SimulationConfig config;
 	// --model-data FILE: the planning's data of the model on the run's layout (planning/model_data.h, model-info
 	// --model-data). With it a run whose plan does not fit its nodes is refused, as a real node refuses it
@@ -35,7 +48,6 @@ struct SimulateOptions {
 	std::shared_ptr<const planning::ModelData> data;
 	uint64_t seed = 1, other = 0;
 	std::vector<std::string> faults;
-	std::vector<int> slow;
 	bool verbose = false, twice = false, suite = false, each = false;
 	bool moments = false;		// --moments: with --verbose, the moments a fault can be aimed at, as they come (cluster/moments.h)
 	bool account = false;		// --account: where a step's time goes, on its lines (run.cpp)

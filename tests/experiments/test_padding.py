@@ -1,5 +1,5 @@
 """experiments.run's emulated CPUs (placement.default_cpus, cli.cpus_of): the CPUs a run takes; the options; the
-device's numbers the plan gives a node (model-info --device, through emulator.device_lines), at the clock its costs were
+device's numbers the plan gives a node (model-info --device, through common.device), at the clock its costs were
 measured at and with a message's work as the layout's profile has it; and where the prompts are found.
 
   docker exec oldnet uv run python -m unittest discover -p 'test_*.py'
@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from emulator import device_lines
+from common.device import device_lines
 from emulator.host import parse_list
 from experiments.llama import model_check
 from experiments.run import cli

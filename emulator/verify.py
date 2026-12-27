@@ -12,10 +12,10 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
+from common.record import ExperimentTest
+from common.signals import end_on
 from emulator import ACTIVE, launch, need_root, netns, network
 from emulator.network import rate_bps, time_us
-from emulator.record import ExperimentTest
-from emulator.signals import end_on
 
 # a round trip may take this much longer than its links' delays (scheduling, serialisation)
 RTT_SLACK_US, RTT_SLACK = 150, 0.05

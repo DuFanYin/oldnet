@@ -103,12 +103,29 @@ void FakeCompute::head(const RunId &run, int32_t step, std::vector<char> &&input
 
 uint64_t FakeCompute::rows_read_ns(int T) const
 {
-	return env.config.device.storage.ns(env.config.model.rows_of(T), env.config.model.rows_bytes(T));
+	return m.dev.storage.ns(env.config.model.rows_of(T), env.config.model.rows_bytes(T));
+}
+
+void FakeCompute::schedule()
+{
+	give_cpu();
+	say_core();
+}
+
+// What the core is at, said as it changes (core, step: the step it computes for, its own node's or the head's rows of
+// another's; -1: none). The node's own events say which step it is at, and not whether it computes or waits for others
+void FakeCompute::say_core()
+{
+	const int32_t at = busy ? running_step : NONE;
+	if (at == core_said)
+		return;
+	core_said = at;
+	env.record.event(m.name(), device::Line("core").put("step", at == NONE ? -1 : at));
 }
 
 // the CPU to the step to go first of those that want it, taken from the step computing if that one goes after it. The
 // head's rows of a request go as a step of one token, before a step of as many (another stage waits for them)
-void FakeCompute::schedule()
+void FakeCompute::give_cpu()
 {
 	if (!busy)	// no low work on the core until a stretch begins
 		m.core.low_none();
@@ -145,6 +162,7 @@ void FakeCompute::schedule()
 	busy = true;
 	running = run_no;
 	running_no = r.no;
+	running_step = r.job.step;
 	const uint64_t stretch_no = stretch = ++serial, step_no = r.no;
 	r.begun = true;
 	const int g = env.layout.stage(shard);
@@ -153,7 +171,7 @@ void FakeCompute::schedule()
 	const double tail = last_two ? env.model.tail_ns(g, r.job.T) : 0;
 	const double compute_ns = r.handed ? tail : (last_two ? 2 : 1) * env.model.stretch_ns(g, r.job.T) - tail;
 	const uint64_t dt = r.cut ? r.left
-			    : (uint64_t)((r.head || r.head_rows ? env.config.model.head_ms * 1e6 : compute_ns) * (env.slow.empty() ? 1.0 : env.slow[m.id]));
+			    : (uint64_t)((r.head || r.head_rows ? env.config.model.head_ms * 1e6 : compute_ns) * env.devices.times_slower(env.devices.kind(m.id)));
 	r.cut = false;
 	m.core.low_from(env.queue.now);
 	piece_start = env.queue.now;
@@ -508,7 +526,7 @@ void FakeCompute::load(int q, uint32_t epoch)
 	const bool warm = env.config.model.warm && m.incarnation == 1 && env.queue.now < 1000000000ULL;
 	const bool stored = store.shards.count(q) > 0;
 	const uint64_t bytes = env.model.shape.stages[(size_t)env.layout.stage(q)].shard_bytes;
-	const uint64_t read_ns = stored && !warm ? env.config.device.storage.ns(1, bytes) : 0;
+	const uint64_t read_ns = stored && !warm ? m.dev.storage.ns(1, bytes) : 0;
 	auto loaded = [this, no, q, epoch] {
 		const bool read_ok = store.shards.count(q) > 0;	// as the storage holds it now
 		if (load_no == no) {

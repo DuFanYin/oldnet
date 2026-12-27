@@ -15,7 +15,6 @@ container).
 
 import functools
 import os
-import re
 import subprocess
 from pathlib import Path
 
@@ -109,7 +108,7 @@ def core_ms(instructions):
 class Plan:
     """What plan prints, parsed: settings, format, conditions (dicts of numbers); stages (a stage's items, MiB, each by
     the name the header gives its column: weights, kv_cache, ... running, loading, peak; the parts in brackets aside);
-    numbers (the lines' numbers by what they are)."""
+    numbers (what follows of the numbers chosen, by name: planning::Numbers::figures)."""
 
     def __init__(self, text):
         self.text = text
@@ -120,42 +119,13 @@ class Plan:
             words = line.split()
             if line.startswith("# stage "):
                 names = [w.split("(")[0] for w in line[2:].split(";")[0].split() if not w.startswith(("(", "+"))]
-            elif words[0] in ("settings:", "format:", "conditions:"):
-                setattr(self, words[0][:-1], {k: float(v) for k, v in zip(words[1::2], words[2::2], strict=True)})
+            elif words[0] in ("settings:", "format:", "conditions:", "figures:"):
+                read = {k: float(v) for k, v in zip(words[1::2], words[2::2], strict=True)}
+                setattr(self, "numbers" if words[0] == "figures:" else words[0][:-1], read)
             elif words[0] == "stage":
                 v = [w for w in words if not (w.startswith("(") or w.endswith(")"))]
                 s = dict(zip(names, v[1:], strict=False))
                 self.stages.append({k: float(x) for k, x in s.items() if k not in ("stage", "layers")})
-            elif words[0] == "numbers:":
-                self.numbers.update(self._numbers(line))
-
-    @staticmethod
-    def _numbers(line):
-        n = {}
-        f = lambda pattern: [float(x) for x in re.search(pattern, line).groups()]  # noqa: E731
-        if "failure_timeout_ms" in line:
-            n["F_ms"], n["F_least_ms"], n["F_most_ms"], n["A_ms"] = f(
-                r"failure_timeout_ms (\d+), of (\d+) to (\d+) "
-                r"\(an answer has come by (\d+) ms"
-            )
-            n["asks_least"] = f(r"(\d+) asks unanswered")[0]
-        elif "a node cut off" in line:
-            n["outage_s"], n["told_s"], n["absent_odds"] = f(
-                r"stopped for ([\d.]+) s .* there is ([\d.]+) s old\); .* with ([\d.e+-]+) an ask"
-            )
-        elif "poll_ms" in line:
-            n["T_ms"], n["T_least_ms"], n["T_most_ms"] = f(r"poll_ms (\d+), of (\d+) to (\d+)")
-        elif "a shard lost is found" in line:
-            n["find_s"], n["pause_least_s"], n["pull_more_s"] = f(
-                r"found in ([\d.]+) s .* pauses ([\d.]+) s at least .* replay\), "
-                r"([\d.]+) s more"
-            )
-        elif "a parity for every" in line:
-            n["parity_run"], n["parity_from"] = f(
-                r"every (\d+) pieces at most, none worth it for a run of fewer than "
-                r"([\d.]+)"
-            )
-        return n
 
     def heaviest(self):
         return max(self.stages, key=lambda s: s["peak"])
@@ -187,4 +157,4 @@ def odds(N, C, K):
 def most(N, C, p):
     """The most of N nodes that may be killed for the requests to finish with probability p."""
     out = program("survival-odds", "--most", N, C, p)
-    return int(re.findall(r"(\d+)", out.strip().splitlines()[-1])[-1])
+    return int(out.split()[-1])
