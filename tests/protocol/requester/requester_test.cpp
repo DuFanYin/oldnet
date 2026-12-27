@@ -200,12 +200,13 @@ TEST(requester_gives_pieces_alone)
 }
 
 // The ask for a token no node is said to have: with asks kept (makes_token), it is left with the one node that is to make
-// it, as often as it is said; else one after another is asked
+// it, whichever of the last stage's that is, as often as it is said: one that computes another request is not to make it,
+// wherever that one stands. Else one after another is asked
 TEST(requester_leaves_the_ask_for_a_token)
 {
-	for (const bool kept : { true, false }) {
+	for (const int32_t one : { -1, 2, 3, 6, 7 }) {	// (the last stage's nodes: this one alone computes the request, the others another; -1: not kept)
 		OneRequester o;
-		if (kept)
+		if (one >= 0)
 			o.q.attach(makes_token);
 		o.says(0, 5);
 		const RequestId r = o.q.request_id;
@@ -213,14 +214,14 @@ TEST(requester_leaves_the_ask_for_a_token)
 			o.wrote(x, r);
 		std::set<int> of;
 		for (int k = 0; k < 40; k++) {
-			for (int32_t x : { 2, 3, 6, 7 }) {	// (the last stage's nodes: 6 alone computes the request, the others another)
+			for (int32_t x : { 2, 3, 6, 7 }) {
 				Datagram d;
 				d.stamp = Stamp{ Life{ 1, (uint32_t)x + 10 }, o.t };
 				d.echo = o.net.last[x];
 				d.next = r.number + 1;
 				d.self.shard = x % 4;
 				d.self.loaded = true;
-				d.section.request = x == 6 ? r : RequestId{ r.requester, r.number + 7 };
+				d.section.request = x == (one < 0 ? 6 : one) ? r : RequestId{ r.requester, r.number + 7 };
 				o.q.message(o.t, x, encode(d, o.q.group));
 			}
 			o.net.sent.clear();
@@ -230,6 +231,6 @@ TEST(requester_leaves_the_ask_for_a_token)
 					if (k >= 20 && a.name == token_name(r, 0))	// (all of them heard by then)
 						of.insert(to);
 		}
-		CHECK(kept ? of == std::set<int>{ 6 } : of.size() >= 4, std::format("asked of {}", of.size()));
+		CHECK(one >= 0 ? of == std::set<int>{ one } : of.size() >= 4, std::format("{}: asked of {}", one, of.size()));
 	}
 }

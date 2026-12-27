@@ -60,7 +60,8 @@ Result result_of(const SimulatedCluster &sim, const RunResult &r, int requests, 
 		       { "mbytes_out", std::format("{:.1f}", c.bytes_out / 1e6) },
 		       { "pieces_in", std::to_string(c.pieces_in) },
 		       { "pieces_unused", std::to_string(c.pieces_unused) },
-		       { "forgotten_answers", std::to_string(p.forgotten_answers) } };
+		       { "forgotten_answers", std::to_string(p.forgotten_answers) },
+		       { "optimization_words", std::to_string(c.optimization_words) } };
 	// what else came up: said only when there was any
 	if (r.steps_held_back) {
 		out.emplace_back("steps_held_back", std::to_string(r.steps_held_back));

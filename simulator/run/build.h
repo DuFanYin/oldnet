@@ -30,5 +30,10 @@ std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed,
 Recovery recovery_of(const SimulateOptions &o, const protocol::Layout &layout, const protocol::Settings &set);	// (Oracle)
 Rates rates_of(const SimulateOptions &o, const protocol::Layout &layout, const protocol::Settings &set);		// (Pace)
 uint64_t longest(const SimulateOptions &o, const SimulatedCluster &sim);	// the longest a run may take, ns
+// Within how long of its start a request's last token is to be made with nothing lost, s: each of its steps through
+// every stage and the head as the run's facts have it take (rates_of), as many times over as the oracle lets a request
+// that goes on be (Pace::most, of walked). What a scenario goes by whose faults are to fall once a request is made, at
+// whatever pace the run's settings have it go
+double made_within(const SimulateOptions &o);
 
 }	// namespace simulator

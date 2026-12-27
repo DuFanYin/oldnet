@@ -260,6 +260,110 @@ TEST(kept_asks_what_takes_a_slot_is_asked_of_one_at_a_time)
 	}
 }
 
+// The ask is with one node at a time: asked of another meanwhile, it is not taken as kept where it was before, though
+// that node said so and is there; it is said there again until that node says so again
+TEST(kept_asks_one_asked_of_another_is_kept_no_more)
+{
+	OneAsker o;
+	o.runs();
+	const Name first = handed_name(o.r, 0, 0), next = handed_name(o.r, 0, 1);
+	const auto goes_on = [&] {
+		o.now += o.again;
+		o.says(0, EMPTY);
+		return o.asks();
+	};
+	goes_on();
+	for (const Name &n : { first, next })
+		o.answers(0, n, false, true);
+	CHECK(asked_of(goes_on(), 0).empty());
+	o.says(2, 0, 0);	// (its log has it; asked, it has it not)
+	CHECK(of_whom(goes_on(), first) == std::vector<int32_t>{ 2 });
+	o.answers(2, first, false);
+	for (int k = 0; k < 3; k++)
+		CHECK(asked_of(goes_on(), 0) == std::set<Name>{ first }, std::to_string(k));
+	o.answers(0, first, false, true);
+	CHECK(asked_of(goes_on(), 0).empty());
+}
+
+// The word that the asks left with a node are as before stands for those it keeps and that say nothing new. One said as
+// lost is new: no such word goes with it. One a piece came of is kept there no more: the word is of the others
+TEST(kept_asks_as_before_is_said_of_what_is_kept_and_not_new)
+{
+	for (const bool lost : { true, false }) {
+		OneAsker o;
+		o.runs();
+		const Name first = handed_name(o.r, 0, 0), next = handed_name(o.r, 0, 1);
+		o.says(0, EMPTY);
+		o.asks();
+		for (const Name &n : { first, next })
+			o.answers(0, n, false, true);
+		const uint64_t poll_over = o.now + o.times.poll;
+		o.now += o.again;
+		CHECK(asked_of(o.asks(), 0).empty());
+		o.now = poll_over - o.env.terms.link.jitter_ns;
+		o.says(0, EMPTY);
+		CHECK(asked_of(o.asks(), 0).empty());
+		o.comes(0, lost ? next : first, 4 * piece_bytes);	// (made after the other: what is missing of that one was lost)
+		o.now = poll_over;
+		const Asks s = o.asks();
+		bool says_lost = false;
+		for (const Asks::Saying &x : s.all)
+			says_lost |= x.ask && x.to == 0 && x.ask->lost;
+		CHECK(says_lost == lost);
+		if (lost)
+			CHECK(s.as_before.empty());
+		else
+			CHECK(s.as_before.contains(0) && s.as_before.at(0).word == (AsBefore{ 1, name_digest(next) }));
+	}
+}
+
+// What came of a node says that another value left it before only if both were asked as the same class: what no step waits
+// for leaves behind what one does
+TEST(kept_asks_what_came_of_another_class_says_nothing)
+{
+	OneAsker o;
+	o.runs();
+	const Name first = handed_name(o.r, 0, 0), next = handed_name(o.r, 0, 1);
+	o.says(0, EMPTY);
+	o.asks();
+	o.answers(0, first, false, true);
+	const auto came = [&](Class of) {
+		std::vector<Name> out;
+		for (const Waiting::By &m : o.left.came(Holding::run, next, Fetch::Took{ .taken = true, .began = true, .of = of, .whole = {} }, 0, o.now))
+			out.push_back(m.name);
+		return out;
+	};
+	CHECK(came(Class::bulk).empty() && came(Class::step) == std::vector<Name>{ first });
+}
+
+// What the nodes said they made is of one request: with the next one's begun, the node an ask is left with is behind no
+// one, though another of its stage was steps further in the one before. So others are looked at a poll period later, and
+// not at once
+TEST(kept_asks_another_request_begins_with_nothing_made)
+{
+	OneAsker o;
+	o.runs();
+	o.says(0, EMPTY);
+	o.says(2, 2);
+	o.asks();
+	const RequestId q{ 6, 1 };
+	o.computes(q);
+	const Name waited = handed_name(q, 0, 0);
+	const uint64_t from = o.now;
+	const auto goes_on = [&] {
+		for (int32_t x : { 0, 2 })
+			o.says(x, EMPTY);
+		return of_whom(o.asks(), waited);
+	};
+	CHECK(goes_on() == std::vector<int32_t>{ 0 });
+	for (const Name &n : { waited, handed_name(q, 0, 1) })
+		o.answers(0, n, false, true);
+	for (o.now += o.again; o.now + o.again < from + o.times.poll; o.now += o.again)
+		CHECK(goes_on().empty(), std::format("{} ms after", (o.now - from) / 1000000));
+	o.now = from + o.times.poll + o.again;
+	CHECK(goes_on().size() > 1);
+}
+
 // ---- the giving side
 
 // What the run is to make is kept apart from what it reads of its storage: it keeps so many asks for a value it makes
@@ -324,7 +428,7 @@ TEST(giving_keeps_nothing_with_asks_not_kept)
 
 // A step's rows asked for while the run lacks the step's tokens are to be made, and the ask is left here; asked again once
 // it has them, they are to be read, and the ask is kept with those for what the storage holds, and is left here no more.
-// And the other way, the storage's tables gone
+// And the other way: the head's part, had while the shard's weights are loaded, is to be made once they are loaded again
 TEST(giving_keeps_an_ask_in_one_place)
 {
 	OneGiver a;
@@ -336,6 +440,11 @@ TEST(giving_keeps_an_ask_in_one_place)
 	a.headers.put(token_name(a.r, 0), encode_token(5));
 	a.looks();
 	CHECK(a.asks(1, rows).held && g.find(rows, 1) && !left.find(rows, 1) && a.left.left_by(1) == AsBefore{});
+	const Name head = part_name(a.r, 0, head_round, 1);
+	a.loads();
+	CHECK(a.asks(1, head).held && g.find(head, 1) && !left.find(head, 1));
+	a.res.load(a.cmp);
+	CHECK(a.asks(1, head).kept && left.find(head, 1) && !g.find(head, 1));
 }
 
 // What it keeps of an asker's asks for what it is to make: so many, of that digest of their names, as each is kept and
@@ -396,4 +505,40 @@ TEST(giving_makes_on_what_is_said_as_before)
 	a.now += a.ev.timeout;
 	goes_on();
 	CHECK(a.jobs.all().empty());
+}
+
+// The asks left are the run's: with another request computed here none is kept, whoever left it, no one is told of it, and
+// none is as before
+TEST(giving_keeps_no_ask_for_a_request_before)
+{
+	OneGiver a;
+	a.runs();
+	const Name made = handed_name(a.r, 0, 3);
+	CHECK(a.asks(1, made).kept && a.asks(2, made).kept);
+	const AsBefore left = a.left.left_by(1);
+	a.computes(RequestId{ 6, 1 });
+	CHECK(a.left.asks().kept() == 0 && a.left.left_by(1) == AsBefore{} && !says_as_before(a, 1, left) && a.looks().empty());
+}
+
+// What is read of the storage is given to who still says its ask as it comes: one that said it no more for as long as it
+// would have had several answers is asking elsewhere. An ask left here is said once a poll period, and is given for all the
+// same, as long as it is kept
+TEST(giving_gives_what_it_read_to_who_still_asks)
+{
+	for (const bool late : { false, true }) {
+		OneGiver a;
+		a.runs();
+		const Name read = handed_name(r1, 0, 0), made = handed_name(a.r, 0, 3);
+		a.logs_hold(LogId{ r1, 0 }, read, std::vector<char>(P, 'x'));
+		CHECK(a.asks(1, read).held && a.asks(2, made).kept);
+		std::map<int32_t, std::set<Name>> has;
+		a.goes_on(has);
+		CHECK(has.empty() && a.store.log_reads.size() == 1);
+		a.now += a.times.said_still(a.link) + late;
+		CHECK(a.times.said_still(a.link) + 1 < a.times.asks_kept_for());
+		a.lane.put(made, encode_handed({ 7 }, std::vector<char>(P, 'p')));
+		for (int k = 0; k < 10; k++, a.now += a.times.tick)
+			a.goes_on(has);
+		CHECK(has.count(1) == !late && has[2] == std::set<Name>{ made }, std::to_string(late));
+	}
 }

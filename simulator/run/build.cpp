@@ -260,8 +260,18 @@ Rates rates_of(const SimulateOptions &o, const Layout &layout, const Settings &s
 	return r;
 }
 
+double made_within(const SimulateOptions &o)
+{
+	const Settings set = wanted(o);
+	const Rates r = rates_of(o, layout_of(o), set);
+	const RequestSteps steps(o.prompt, set.chunk_len, o.n_gen);
 	const std::vector<double> nominal((size_t)o.G, 1.0);
+	double s = 0;
+	for (int32_t i = 0; i < steps.L(); i++)
 		s += (steps.T(i) > 1 ? r.chunk : r.token).through_s(nominal);
+	return Pace::most[(size_t)Part::walked] * s;
+}
+
 // The simulation of a run: its nodes, its requesters, its faults on the queue (run attaches the oracle). All of it here:
 // the same seed, the same run.
 std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed, bool *bad)

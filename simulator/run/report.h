@@ -17,6 +17,7 @@ struct RunResult {
 	// of the requests, at the most: from its start to its first token, to its last, the longest between two tokens; s
 	double first = 0, total = 0, pause = 0, t_end = 0;
 	double made = 0;					// when the last token of the last request was made; s of the run
+	double made_first = 0;					// ... of the first request (0: it was not)
 	size_t wrong = 0;					// steps and tokens (Oracle::Verdict)
 	uint64_t moves = 0, delivered = 0, hash = 0;
 	uint64_t evicted = 0;					// times the nodes went from a request to one before it (Decision::evict)

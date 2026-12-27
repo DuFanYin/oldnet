@@ -61,11 +61,15 @@ struct OneGiver : lane_fixture::OneLane {
 	}
 	void runs()	// its lane computes r, the request itself here, and its shard's weights are loaded
 	{
-		begins();
-		has_request();
+		computes(r);
+		self.loaded = true;
+	}
+	void computes(const RequestId &q)	// its lane computes q, another before it or none
+	{
+		begins(q);
+		has_request(q);
 		holdings.run_changed(&jobs);
 		giver.run_changed();
-		self.loaded = true;
 	}
 	std::set<std::pair<int32_t, Name>> asked;	// who asked for what
 	Answer asks(int32_t x, const Name &n, Class of = Class::step, bool ready = false)

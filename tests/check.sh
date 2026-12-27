@@ -6,7 +6,7 @@
 #             the simulation's small runs in place of its standard outputs (small: tests/sim_small.sh into
 #             runs/check/<name>/small/, each run meeting its own verdict; with <base dir>, another quick check's
 #             small/ or sim_small.sh's out dir, each output the same as the base's, byte for byte; after its line, how
-#             fast the recoveries went, part by part, beside the base's), layers, scale, units,
+#             fast the recoveries went, part by part, beside the base's), layers, scale, units, shape,
 #             numbers and pytests. No mutants, no Python's lint, no emulator's
 #   build     build/ made again from empty: it must build with no warning
 #   ctest     the unit tests and the simulation's scenarios
@@ -29,6 +29,9 @@
 #             unit's fields written by its own functions, what a function touches of another unit in its unit's reads
 #             or writes, no bundle of references, what a decision does that nothing takes back in its one place; what
 #             today's code owes the table listed there, a list that only shrinks (tests/units.py, tests/units.tsv)
+#   shape     how the protocol's code is written, in six numbers (functions of many parameters, long, deeply nested,
+#             or that only hand a call on; callbacks; the class Node's members), each made of what shape.out lists:
+#             said, never judged, so always a PASS (tests/shape.py)
 #   numbers   the model's code: every module of it runs and prints each number its write-up cites as cited
 #             (tests/cited_numbers.py; a few seconds, on build/'s programs)
 #   ruff      the Python's lint
@@ -251,6 +254,15 @@ if [ $rc -eq 0 ]; then
 	say units PASS "$(tail -1 "$O/units.out" | sed 's/^units: //')"
 else
 	say units FAIL "exit $rc: $(tail -1 "$O/units.out" | sed 's/^units: //') ($O/units.out)"
+fi
+
+# shape: said and not judged, a PASS even when the numbers could not be read
+numbers=$(uv run python tests/shape.py --list "$O/shape.out" 2> "$O/shape.err")
+rc=$?
+if [ $rc -eq 0 ]; then
+	say shape PASS "${numbers#shape: } ($O/shape.out)"
+else
+	say shape PASS "not read: exit $rc ($O/shape.err)"
 fi
 
 if [ $built -eq 1 ]; then

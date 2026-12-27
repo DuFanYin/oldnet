@@ -117,11 +117,25 @@ Datagram Node::head(int32_t to, size_t most)
 	return d;
 }
 
+// The words of a datagram that the core says never: that the asks left are as before, and the answer to that; that what
+// is asked was lost on its way; that an ask is kept; an ask for what is ready alone, of a value that takes no slot (one
+// that does, the core asks so).
+uint64_t Node::optimization_words(const Datagram &d) const
+{
+	uint64_t words = d.as_before.has_value() + d.as_before_answer.has_value();
+	for (const Ask &a : d.asks)
+		words += a.lost + (a.ready && !asker_.asked_takes_slot(a.name));
+	for (const Answer &s : d.answers)
+		words += s.kept;
+	return words;
+}
+
 // Sends a datagram: it gets the node's stamp, and what it asks and tells of the roster is recorded (Peers::sent).
 // Returns the stamp it went with.
 uint64_t Node::send(int32_t to, Datagram &&d)
 {
 	const uint64_t stamp = peers.sent(to, d, now);
+	counts_.optimization_words += optimization_words(d);
 	std::vector<char> b = encode(d, group);
 	counts_.datagrams_out++;
 	counts_.bytes_out += b.size();
@@ -134,6 +148,7 @@ uint64_t Node::send(int32_t to, Datagram &&d)
 void Node::send_piece(int32_t to, const Piece &piece)
 {
 	std::vector<char> b = encode_piece(piece, id, group);
+	counts_.optimization_words += piece.parity != 0;	// (a parity is one too)
 	counts_.datagrams_out++;
 	counts_.bytes_out += b.size();
 	up.sent(b.size(), now);

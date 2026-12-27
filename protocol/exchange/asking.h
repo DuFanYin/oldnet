@@ -123,6 +123,8 @@ public:
 	// What d's sender says of the values asked of it, each passed to the holding that takes its name.
 	void answered(const Datagram &d);
 	const Holders &holders() const { return holders_; }
+	// whether n, which it asks for, takes a slot of the link down (takes_slot)
+	bool asked_takes_slot(const Name &n) const;
 	const Fetch *asks(Holding h) const { return const_cast<Asker *>(this)->in(h); }	// (nullptr: of the run, and there is none)
 	int slots_taken(uint64_t now) const { return slots_.taken(now); }	// (Slots::taken)
 	// what asking of one node after another cost, of all it asked for (Fetch::Copies)

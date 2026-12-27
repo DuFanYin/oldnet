@@ -1,16 +1,46 @@
 // Tests of the asking side (protocol/exchange/asking.h): which of its holdings takes a piece that comes, and how what it
-// says is put in datagrams.
+// says is put in datagrams; and what it keeps to whatever an optimization attached to it says (Waiting).
 #include <cstdint>
 #include <format>
+#include <map>
+#include <set>
 #include <vector>
 
 #include "protocol/exchange/asking.h"
 #include "protocol/serving/jobs.h"
 #include "tests/check.h"
+#include "tests/protocol/exchange/asker_fixture.h"
 #include "tests/protocol/serving/lane_fixture.h"
 
 using namespace protocol;
+using namespace asker_fixture;
 using lane_fixture::OneLane;
+
+namespace {
+
+// One attached that leaves every ask where the test says, and notes what it is asked and told
+struct Attached : Waiting {
+	Stay is;
+	std::map<Name, int> looked;	// how many times it was asked where an ask waits
+	std::set<Name> over;		// what is asked for no more
+	Stay stay(Holding, const Want &w, const Asked &, uint64_t) override
+	{
+		looked[w.name]++;
+		return is;
+	}
+	Besides besides(Holding, const Want &, const Asked &, uint64_t) override { return {}; }
+	std::vector<Ask> said(Holding, const Want &, const Asked &, bool, uint64_t) override { return {}; }
+	std::map<int32_t, Same> together() override { return {}; }
+	void answered(Holding, const Answer &, const Word &) override {}
+	void answered(const AsBefore::Answer &, const Word &) override {}
+	std::vector<By> came(Holding, const Name &, const Fetch::Took &, int32_t, uint64_t) override { return {}; }
+	std::vector<By> made(const Name &, uint64_t) override { return {}; }
+	void heard(const std::vector<int32_t> &) override {}
+	void gone(Holding, const Name &n) override { over.insert(n); }
+	void run_changed() override {}
+};
+
+}	// namespace
 
 // A piece that comes is a holding's to take by its name: of no request, the weights'; the request itself or a token
 // its headers hold not, the headers'; of the request the lane computes, held neither by the run nor by its header, the
@@ -113,4 +143,72 @@ TEST(asking_says_its_asks_in_datagrams)
 		CHECK(sent[1].to == 5 && sent[1].d.as_before == word && sent[1].d.asks == (std::vector<Ask>{ ask(1, true), ask(2, false, true), ask(3) }));
 		CHECK(sent[2].to == 6 && steps(sent[2].d) == std::vector<int32_t>{ 0 } && !sent[2].d.as_before);
 	}
+}
+
+// An ask left with a node is not looked at before the time the one attached says, and never later than a poll period on,
+// whatever it says: so a node that is gone is found. Said to that node when the one attached says so, and not else
+TEST(asking_looks_at_an_ask_left_once_a_poll_period)
+{
+	OneAsker o;
+	Attached on;
+	o.asker.attach(&on);
+	o.runs();
+	const Name n = handed_name(o.r, 0, 0);
+	on.is = { .at = 0, .soon = true };
+	CHECK(of_whom(o.asks(), n) == std::vector<int32_t>{ 0 });
+	o.now += o.again;
+	const uint64_t from = o.now;
+	on.is = { .at = 0, .soon = true, .say = false, .until = from + 10 * o.times.poll };
+	on.looked.clear();
+	CHECK(of_whom(o.asks(), n).empty() && on.looked[n] == 1);
+	for (; o.now + o.again < from + o.times.poll; o.now += o.again)
+		CHECK(of_whom(o.asks(), n).empty() && on.looked[n] == 1, std::format("{} ms after", (o.now - from) / 1000000));
+	o.now = from + o.times.poll;
+	on.is.say = true;
+	CHECK(of_whom(o.asks(), n) == std::vector<int32_t>{ 0 } && on.looked[n] == 2);
+}
+
+// An ask that would say something new is said, though the one attached says that its node has it: of another class than it
+// was asked as last. What stage 0 hands on of step 2 is taken for the log first, of node 3, which has it not; then, step 0
+// done, for a step to come
+TEST(asking_says_an_ask_of_another_class_at_once)
+{
+	OneAsker o;
+	Attached on;
+	o.asker.attach(&on);
+	o.runs();
+	const Name n = handed_name(o.r, 0, 2);
+	const auto class_of = [&] {
+		const Fetch &f = *o.asker.asks(Holding::run);
+		const Asked *a = f.find(n);
+		return a ? std::optional(f.want(*a).of) : std::nullopt;
+	};
+	o.says(3, 2, 2);
+	CHECK(of_whom(o.asks(), n) == std::vector<int32_t>{ 3 } && class_of() == Class::bulk);
+	o.answers(3, n, false);
+	on.is = { .at = 0, .soon = true, .say = false };
+	o.lane.put(handed_name(o.r, 0, 0), encode_handed({ 11 }, std::vector<char>(8, 'h')));
+	o.goes_on();
+	o.lane.done(0, StepResult{ true, 33 });
+	o.goes_on();
+	o.now += o.again;
+	CHECK(of_whom(o.asks(), n) == std::vector<int32_t>{ 0 } && class_of() == Class::step);
+	o.now += o.again;
+	CHECK(of_whom(o.asks(), n).empty());	// (nothing new)
+}
+
+// The one attached is told of each name asked for no more, at the next asks and of no other: what it keeps of it goes
+TEST(asking_tells_what_is_asked_for_no_more)
+{
+	OneAsker o;
+	Attached on;
+	o.asker.attach(&on);
+	o.runs();
+	const Name n = handed_name(o.r, 0, 0);
+	on.is = { .at = 0, .soon = true };
+	CHECK(of_whom(o.asks(), n).size() == 1);
+	on.over.clear();
+	o.lane.put(n, encode_handed({ 11 }, std::vector<char>(8, 'h')));
+	o.asks();
+	CHECK(on.over == std::set<Name>{ n });
 }

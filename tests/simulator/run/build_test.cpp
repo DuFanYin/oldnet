@@ -1,5 +1,5 @@
 // Tests of a run built (simulator/run/build.h): its settings the options', and with a model's data the planning's budget of the
-// run's layout, which refuses it as a real node's plan does.
+// run's layout, which refuses it as a real node's plan does; and by when a request is to be made.
 #include <cmath>
 #include <format>
 #include <memory>
@@ -8,6 +8,7 @@
 
 #include "planning/budget.h"
 #include "simulator/run/build.h"
+#include "simulator/run/run.h"
 #include "tests/check.h"
 #include "tests/planning/harness.h"
 
@@ -75,6 +76,7 @@ TEST(run_planned)
 	o.P = 1;
 	CHECK_THROWS(build(o, 1), std::invalid_argument);
 }
+
 // What a recovery's parts are to take is reckoned from the same conditions as the plan's numbers and the model's sections
 // (planning/numbers.h, which formulas/ is held against): with nothing lost, the times both have are the same
 TEST(run_rates_are_the_plans)
@@ -97,6 +99,24 @@ TEST(run_rates_are_the_plans)
 	CHECK(same(g.compute_s + g.wait_s, c.step_s), std::format("a step in {:.4f} s, by the plan {:.4f}", g.compute_s + g.wait_s, c.step_s));
 }
 
+// By when a request's last token is to be made follows the run's pace: with nothing lost it is made within that, and
+// not in a third of it; so it is with the asks not kept, which takes longer; and twice the tokens are to take longer
+TEST(run_made_within)
+{
+	SimulateOptions o;	// three stages of three shards, two nodes a shard and four more
+	o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3;
+	const double within = made_within(o);
+	const RunResult r = run(o, 1, false);
+	CHECK(r.ok && r.made - o.start < within && r.made - o.start > within / 3, std::format("made {:.1f} s after its start, within {:.1f}", r.made - o.start, within));
+	SimulateOptions off = o;
+	off.set.asks_kept = 0;
+	const RunResult slower = run(off, 1, false);
+	CHECK(slower.ok && slower.made > r.made && slower.made - o.start < made_within(off),
+	      std::format("made {:.1f} s after its start, within {:.1f}", slower.made - o.start, made_within(off)));
+	SimulateOptions twice = o;
+	twice.n_gen *= 2;
+	CHECK(made_within(twice) > 1.5 * within);
+}
 
 // Nodes of other kinds of device (--kind): each as the others but for what its options say; a slow node (--slow) takes
 // three times as long to compute, and is as the others in all else

@@ -118,6 +118,14 @@ Asker::Took Asker::take(const Piece &p, int32_t from, const Life &life, uint64_t
 	return t;
 }
 
+bool Asker::asked_takes_slot(const Name &n) const
+{
+	for (const Fetch *f : { &weights_in_, &headers_in_, run_ ? &run_->in : nullptr })
+		if (const Asked *a = f ? f->find(n) : nullptr)
+			return protocol::takes_slot(f->want(*a));
+	return false;
+}
+
 void Asker::put(Holding h, const Name &n, std::vector<char> &&bytes)
 {
 	switch (h) {

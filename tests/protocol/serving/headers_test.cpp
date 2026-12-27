@@ -536,6 +536,13 @@ TEST(header_whole_at_one_there_and_one_gone)
 	n.hear({ { a1, n_gen } }, 0, 2);
 	n.hear({ { a1, 1 } }, 0, 3);
 	CHECK(n.first({ 1, 2, 3 }) == b1);
+	// both gone as they say it: the last stands, so that it counts once that one is there
+	Node m;
+	m.hold(b1);
+	m.hold(a1);
+	m.hear({ { a1, n_gen } }, 0, 2, { 1 });
+	m.hear({ { a1, n_gen } }, 0, 3, { 1 });
+	CHECK(m.first({ 1 }) == a1 && m.first({ 1, 3 }) == b1);
 }
 
 // With a KV cache of a request to be computed, one before it is gone to once none there said for a while that it has every

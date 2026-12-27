@@ -122,11 +122,12 @@ public:
 	int32_t spared_by() const { return left_on; }
 	// What it did: the steps its storage held back (steps_unwritten_most), the shards it left for another;
 	// datagrams in and out, the bytes out; the pieces that came, and of them those of what it held or no longer
-	// asked; what asking a value of one node after another cost (Fetch::Copies). Each named once, in NODE_COUNTS;
-	// each() gives every one with its name
+	// asked; what asking a value of one node after another cost (Fetch::Copies); the words it said that are an
+	// optimization's (optimization_words: with none attached it says none). Each named once, in NODE_COUNTS; each() gives
+	// every one with its name
 #define NODE_COUNTS(X) \
 	X(steps_held_back) X(moves) X(datagrams_in) X(datagrams_out) X(bytes_out) X(pieces_in) X(pieces_unused) \
-	X(asks_moved) X(pieces_owed) X(pieces_again) X(pieces_again_other)
+	X(asks_moved) X(pieces_owed) X(pieces_again) X(pieces_again_other) X(optimization_words)
 	struct Counts {
 #define X(n) uint64_t n = 0;
 		NODE_COUNTS(X)
@@ -231,6 +232,7 @@ private:
 	bool hear(Datagram &&d);	// true: a datagram is to go back for the roster (Roster::heard)
 	Datagram head(int32_t to, size_t most);
 	uint64_t send(int32_t to, Datagram &&d);
+	uint64_t optimization_words(const Datagram &d) const;
 	void send_piece(int32_t to, const Piece &piece);
 	void ask_about_itself(int32_t x);		// x asked of itself: what it says comes back
 	void meet(bool period);

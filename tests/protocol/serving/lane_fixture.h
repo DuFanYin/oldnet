@@ -66,16 +66,15 @@ struct OneLane {
 		res.load(cmp);
 		res.answered(res.epoch(), true);
 	}
-	void begins()	// the lane is told to compute r, of which the name alone is here
+	void begins() { begins(r); }	// the lane is told to compute r, of which the name alone is here
+	void begins(const RequestId &q)
 	{
-		const Headers::Said said[] = { { r, 0 } };
+		const Headers::Said said[] = { { q, 0 } };
 		headers.hear(4, said, 0, [](int32_t) { return true; });
-		lane.tell(r);
+		lane.tell(q);
 	}
-	void has_request()	// the request itself comes: a prompt of one step, four tokens to make
-	{
-		headers.put(request_name(r), encode_request(Request{ r, 4, 8, { 11 } }));
-	}
+	void has_request() { has_request(r); }	// the request itself comes: a prompt of one step, four tokens to make
+	void has_request(const RequestId &q) { headers.put(request_name(q), encode_request(Request{ q, 4, 8, { 11 } })); }
 };
 
 }	// namespace lane_fixture

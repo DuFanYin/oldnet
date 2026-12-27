@@ -38,18 +38,27 @@ struct OneAsker : lane_fixture::OneLane {
 	void runs()	// its lane computes r, from its start: the request itself is here, its shard's weights are loaded
 	{
 		loads();
-		begins();
-		has_request();
+		computes(r);
+	}
+	void computes(const RequestId &q)	// ... or q, another before it or none
+	{
+		begins(q);
+		has_request(q);
 		asker.run_changed(&jobs);
+		goes_on();
+	}
+	void goes_on()	// its lane does what it can
+	{
 		std::optional<Name> rows;
 		while (lane.next(rows)) {
 		}
 	}
-	// node x says: its KV cache is after step `cache`, its log put through step `log_to`; it heard this node just now.
+	// node x says, of the request computed here: its KV cache is after step `cache`, its log put through step `log_to`; it
+	// heard this node just now.
 	// alive: it heard that node just before
 	void says(int32_t x, int32_t cache, int32_t log_to = EMPTY, int32_t alive = -1)
 	{
-		peers_fixture::says(peers, r, log_to, x, layout.home(x), cache, now, now, -1, alive);
+		peers_fixture::says(peers, lane.run() ? lane.request() : r, log_to, x, layout.home(x), cache, now, now, -1, alive);
 	}
 	Datagram of(int32_t x) const	// a datagram of x, in the life it says all else in
 	{

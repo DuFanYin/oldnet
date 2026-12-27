@@ -6,11 +6,14 @@
 # down to the fewest a request can end with), random faults from 240 seeds, twenty of them with every optimization off,
 # and the scenarios with their predictions (all but the one on the target layout, which tests/sim_outputs.sh runs). On two
 # and three stages of one shard: a request each. Random faults from twenty seeds each on four stages of one shard, two of
-# four, and two of two with five nodes a shard.
+# four, and two of two with five nodes a shard. On two stages of one shard with 40 and 64 nodes a shard, more than a node
+# looks at for a value: a request each, half of the nodes killed and one wiped, or one wiped.
 #
 #   a request       its program ends with 0, its last line says ok=1, and no line says PROBLEM
 #   random faults   0 of the seeds with a problem
-#   scenarios       0 not as predicted; every scenario of simulator/scenarios/suite.cpp is in one of the groups run
+#   scenarios       0 not as predicted; every scenario of simulator/scenarios/suite.cpp is in one of the groups run.
+#                   The runs that miss by what the protocol is known to owe alone (suite.cpp, Scenario::owed) are not
+#                   failures: they are said on the group's line and counted on the last
 #
 # The options after <out dir> go to every run (--set asks_kept=0: the runs with an optimization switched off).
 # --switches runs it all with the defaults, with each optimization switched off alone, and with all of them off: the
@@ -93,7 +96,13 @@ batch() {
 		echo "$1 $2" >> "$o/runs"
 		echo "$B $3 --pace $o/$1.pace $opts > $o/$1.txt 2>&1; echo \$? > $o/$1.rc" >> "$o/jobs"
 	}
-	# the longest first
+	# the longest first: more nodes a shard than a node looks at for a value (Holders::near_most)
+	local wide="--stages 2 --P 1 --spares 0 --start 1 --shard-mb 64 --verbose" odd
+	odd=$(seq 7 2 79 | grep -vx 11 | paste -sd,)
+	job wide-half-gone request "$wide --replication 40 --store 1 --n-gen 30 --seconds 300 --fault kill:$odd@2 --fault wipe:11@6-8"
+	job wide-half-gone-2 request "$wide --replication 40 --store 2 --n-gen 30 --seconds 300 --fault kill:$odd@2 --fault wipe:11@6-8"
+	job wide-wiped-81 request "$wide --replication 64 --store 1 --n-gen 20 --seconds 100 --fault wipe:81@3-5"
+	job wide-wiped-101 request "$wide --replication 64 --store 1 --n-gen 20 --seconds 100 --fault wipe:101@3-5"
 	for f in $(seq 1 20 101); do
 		job "hard-$f" random "--random 20 --first $f --hard --each"
 	done
@@ -124,7 +133,7 @@ batch() {
 	job chain3 request "--stages 3 $C"
 	tr '\n' '\0' < "$o/jobs" | xargs -0 -P "$P" -I{} bash -c '{}'
 
-	local scenarios=0
+	local scenarios=0 owed=0 owes
 	while read -r n kind; do
 		f=$o/$n.txt
 		rc=$(cat "$o/$n.rc" 2>/dev/null)
@@ -148,6 +157,12 @@ batch() {
 			if [[ ! $last =~ ^([0-9]+)\ scenarios,\ ([0-9]+)\ not\ as\ predicted$ ]]; then why="did not end with its count"
 			else
 				scenarios=$((scenarios + BASH_REMATCH[1]))
+				owes=$(grep -m 1 -E '^owed: [0-9]+ runs ' "$f")
+				if [ -n "$owes" ]; then
+					last="$last; $owes"
+					owes=${owes#owed: }
+					owed=$((owed + ${owes%% *}))
+				fi
 				if [ "${BASH_REMATCH[1]}" = 0 ]; then why="no scenario run"
 				elif [ "${BASH_REMATCH[2]}" != 0 ]; then why="$(grep -E ' MISSED' "$f" | sed -E 's/ +MISSED:/:/' | paste -sd ';')"
 				elif [ "$rc" != 0 ]; then why="ended with ${rc:-nothing}"
@@ -163,7 +178,8 @@ batch() {
 	done < "$o/runs" > "$o/summary"
 	cat "$o/summary"
 	pace "$o" "${3:-}" | tee "$o/pace"
-	echo "$(wc -l < "$o/runs") runs ($scenarios scenarios), $failed failed${opts:+, with $opts}" | tee -a "$o/summary"
+	[ $owed = 0 ] && owes= || owes=", $owed runs of the scenarios owed"
+	echo "$(wc -l < "$o/runs") runs ($scenarios scenarios), $failed failed$owes${opts:+, with $opts}" | tee -a "$o/summary"
 	return $failed
 }
 

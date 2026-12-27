@@ -302,6 +302,9 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	if (const int most = steps_held_most(terms.link); sim.steps_unwritten_most > most)
 		r.problems.push_back(std::format("a node held the values of {} steps its storage had not written, more than the {} its budget counts",
 						 sim.steps_unwritten_most, most));
+	// the core says no word of an optimization: with those a node sets for itself both off, none was said
+	if (const uint64_t words = sim.counts().optimization_words; words > 0 && !sim.env.set.asks_kept && !sim.env.set.parity)
+		r.problems.push_back(std::format("the nodes said {} words of the optimizations, with none of them on", words));
 	r.ok = r.problems.empty();
 	r.hash = sim.env.record.hash;
 	if (!o.pace.empty())
@@ -315,6 +318,8 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	r.steps_unwritten = sim.steps_unwritten_most;
 	for (const auto &[k, at] : oracle.made)
 		r.made = std::max(r.made, at / 1e9);
+	if (const auto first = oracle.made.find(sim.env.refs.begin()->first); first != oracle.made.end())
+		r.made_first = first->second / 1e9;
 	r.evicted = sim.moments.times(Decision::evict);
 	const PartCounts parts = part_counts(sim);
 	r.rows_remote = parts.rows_remote;

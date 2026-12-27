@@ -459,6 +459,64 @@ TEST(node_goes_by_no_word_of_a_node_that_is_gone)
 	CHECK(o.node.request() == b && o.node.run_no() == 2);
 }
 
+// A requester says that it has every token of the request computed here: it is no node, so by its word none has them, and
+// the KV cache is kept; a node that is there says the same, and the next request is gone to
+TEST(node_goes_by_no_requester_that_a_request_is_whole)
+{
+	OneNode o;
+	const RequestId a{ 5, 1 }, b{ 6, 1 };
+	o.begins(Request{ a, 4, 8, { 11 } });
+	o.piece(handed_name(a, 0, 0), handed(11, 'a'));
+	o.node.input(o.t, Computed::done({ o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0 }, StepResult{ true, 33 }));
+	o.begins(Request{ b, 4, 8, { 22 } });
+	const auto says_whole = [&](int x) {
+		Datagram d;
+		d.from = x;
+		d.stamp = Stamp{ Life{ 1, (uint32_t)x + 10 }, o.t += 1000000 };
+		d.echo = Stamp{ o.node.evidence().life, o.t };
+		if (o.layout.is_node(x))
+			d.self.shard = x % o.layout.S;
+		d.requests = { RequestSaid{ a, 4 } };
+		o.node.input(o.t, Arrived{ x, encode(d, o.node.group) });
+	};
+	says_whole(a.requester);
+	CHECK(o.node.request() == a && o.node.run_no() == 1 && o.node.record().cache == 0 && o.compute.dropped.empty());
+	says_whole(3);
+	CHECK(o.node.request() == b);
+}
+
+// What a node says of itself is heard before what it says of the requests, in one datagram: one that was gone, and is there
+// by this very word, is a witness by it. Node 2 has every token of a request; so does node 3, which is gone still as it says
+// so, then back; node 2 gone after that, the request is whole at node 3 still, and is not gone back to
+TEST(node_hears_that_a_node_is_there_before_what_it_says_of_requests)
+{
+	OneNode o;
+	const RequestId a{ 5, 1 }, b{ 6, 1 };
+	o.begins(Request{ a, 4, 8, { 11 } });
+	o.begins(Request{ b, 4, 8, { 22 } });
+	CHECK(o.node.request() == a);
+	o.lose({ 3 });
+	const auto says_whole = [&](int x, bool hears = true) {	// (hears: it heard this node just now)
+		Datagram d;
+		d.from = x;
+		d.stamp = Stamp{ Life{ 1, (uint32_t)x + 10 }, o.t += 1000000 };
+		if (hears)
+			d.echo = Stamp{ o.node.evidence().life, o.t };
+		d.self.shard = x % o.layout.S;
+		d.requests = { RequestSaid{ a, 4 } };
+		o.node.input(o.t, Arrived{ x, encode(d, o.node.group) });
+	};
+	says_whole(2);
+	CHECK(o.node.request() == b);
+	says_whole(3, false);
+	CHECK(o.node.request() == b && o.node.hearsay().gone(3, o.t));
+	says_whole(3);
+	CHECK(o.node.request() == b && !o.node.hearsay().gone(3, o.t));
+	o.lose({ 2 });
+	CHECK(o.node.hearsay().gone(2, o.t) && !o.node.hearsay().gone(3, o.t));
+	CHECK(o.node.request() == b);
+}
+
 // A step's values go into its stage's log as they come to be held, each put to the storage once: what it takes (what the
 // stage before hands on), what it comes to have (the head's sum), what it makes (what it hands on to the head); not the
 // request nor the token. Once each of step 0's is put the log is put through step 0, written or not; the storage's word
@@ -2892,12 +2950,15 @@ TEST(node_asks_for_what_was_lost)
 
 // The pieces a node gives are followed by their parity (Settings::parity). Node 2, on the last stage, asked for what its
 // stage hands on of step 0, four pieces: the four, then the parity of the four, which with three of them makes the
-// fourth. Asked for the request, one piece: the piece, and the piece again. Without the setting, the pieces alone
+// fourth. Asked for the request, one piece: the piece, and the piece again. Without the setting, the pieces alone. The
+// parities are the words of an optimization it says, its asks not kept (Node::Counts): two, or none
 TEST(node_gives_a_parity)
 {
 	const uint32_t P = piece_bytes;
 	for (int parity : { 0, 1 }) {
-		OneNode o(block_layout(2, 2, 9, 1), 2, with(&Settings::parity, parity));
+		Settings set = with(&Settings::parity, parity);
+		set.asks_kept = 0;
+		OneNode o(block_layout(2, 2, 9, 1), 2, set);
 		const RequestId a{ 9, 1 };
 		const Name handed_on = handed_name(a, 1, 0);
 		o.begins(Request{ a, 4, 8, { 11 } });
@@ -2953,6 +3014,112 @@ TEST(node_gives_a_parity)
 			CHECK(one[0] == piece_at(request_name(a), request, 0));
 			CHECK(!parity || (one[1].parity == 1 && one[1].bytes == request && one[1] == parity_at(request_name(a), request, 0, 1)));
 		}
+		CHECK(o.node.counts().optimization_words == (uint64_t)(2 * parity), std::to_string(o.node.counts().optimization_words));
+	}
+}
+
+// The words that are an optimization's are counted as they are said (Counts::optimization_words), each once: that asks are
+// as before, and the answer to that; that what is asked was lost; that an ask is kept; an ask only for what is held now, of
+// what a step waits for; a parity. What the core says is not: its asks and answers, nor its asks only for what is held now,
+// of a range of the weights, which take a slot of the link down
+TEST(node_counts_the_words_of_its_optimizations)
+{
+	struct Words {
+		int as_before = 0, as_before_answer = 0, lost = 0, kept = 0, held_now = 0, parity = 0;
+		int slots = 0;	// (the core's: held now, of what takes a slot)
+		uint64_t all() const { return (uint64_t)(as_before + as_before_answer + lost + kept + held_now + parity); }
+	};
+	const auto said = [](const OneNode &o) {	// by all it sent
+		Words w;
+		for (const auto &[to, d] : o.net.sent) {
+			if (d.piece) {
+				w.parity += d.piece->parity != 0;
+				continue;
+			}
+			w.as_before += d.as_before.has_value();
+			w.as_before_answer += d.as_before_answer.has_value();
+			for (const Ask &a : d.asks) {
+				w.lost += a.lost;
+				w.held_now += a.ready && a.of == Class::step;
+				w.slots += a.ready && a.of != Class::step;
+			}
+			for (const Answer &s : d.answers)
+				w.kept += s.kept;
+		}
+		return w;
+	};
+	const auto counted = [](const OneNode &o) { return o.node.counts().optimization_words; };
+	const RequestId a{ 9, 1 };
+	{	// it pulls its shard's weights
+		OneNode o(block_layout(2, 1, 5, 1), 1, {}, true);
+		o.hears();
+		for (int k = 0; k < 10; k++)
+			o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
+		const Words w = said(o);
+		CHECK(w.slots > 0 && w.all() == 0 && counted(o) == 0, std::format("{} of slots, {} said, {} counted", w.slots, w.all(), counted(o)));
+	}
+	// a node on its home shard says that it computes the request, with what the test adds
+	const auto says = [&](OneNode &o, int x, Datagram d) {
+		d.from = x;
+		d.stamp = Stamp{ Life{ 1, (uint32_t)x + 2 }, o.t += 1000000 };
+		d.echo = Stamp{ o.node.evidence().life, o.t };
+		d.self.shard = x % o.layout.S;
+		d.self.loaded = true;
+		computes(d, a);
+		d.section.rec.prompt = true;
+		d.section.rec.cache = EMPTY;
+		d.section.rec.step = 0;
+		o.node.input(o.t, Arrived{ x, encode(d, o.node.group) });
+	};
+	{	// node 3 leaves an ask with it, says it is as before, and is given the value
+		OneNode o(block_layout(2, 2, 9, 1), 2);
+		o.begins(Request{ a, 4, 8, { 11 } });
+		o.piece(handed_name(a, 0, 0), handed(11, 'a'));
+		CHECK(o.compute.jobs.size() == 1 && said(o).all() == 0 && counted(o) == 0);
+		const Name out = handed_name(a, 1, 0);
+		Datagram d;
+		d.asking = true;
+		d.asks = { Ask{ out, 0, 0 } };
+		says(o, 3, d);
+		CHECK(said(o).kept == 1 && counted(o) == 1);
+		d.asks.clear();
+		d.as_before = AsBefore{ 1, name_digest(out) };
+		says(o, 3, d);
+		CHECK(said(o).as_before_answer == 1 && counted(o) == 2);
+		o.node.input(o.t, Computed::hidden({ o.compute.epoch, 1, o.compute.jobs[0].kv_cache_version, 0 }, std::vector<char>(4, 'h')));
+		for (int k = 0; k < 4; k++)
+			o.node.input(o.t += ms_ns(o.set.tick_ms), Due{});
+		CHECK(said(o).parity == 1 && said(o).all() == 3 && counted(o) == 3, std::format("{} said, {} counted", said(o).all(), counted(o)));
+	}
+	{	// it leaves its asks with node 2 for more than a poll period, looks for them besides, and loses pieces of one
+		OneNode o(block_layout(2, 1, 9, 1), 3);
+		o.begins(Request{ a, 4, 8, { 11 } });
+		const Name hidden = handed_name(a, 0, 0), next = handed_name(a, 0, 1);
+		CHECK(o.net.asked(2, hidden) && o.net.asked(2, next) && said(o).all() == 0 && counted(o) == 0);
+		size_t heard = 0;	// (of what it sent: node 2 answers each ask by name, that it keeps it; the others, that they are there)
+		for (const uint64_t until = o.t + 2 * o.node.times.poll; o.t < until; o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{})) {
+			Datagram d;
+			std::set<int> others;
+			for (; heard < o.net.sent.size(); heard++) {
+				const auto &[to, s] = o.net.sent[heard];
+				if (to != 2)
+					others.insert(to);
+				else
+					for (const Ask &q : s.asks)
+						d.answers.push_back(Answer{ q.name, false, 0, false, true });
+			}
+			says(o, 2, d);
+			for (int x : others)
+				o.answers(x, x % o.layout.S);
+		}
+		CHECK(said(o).as_before > 0 && said(o).held_now > 0 && said(o).lost == 0, std::format("{} as before, {} held now", said(o).as_before, said(o).held_now));
+		CHECK(counted(o) == said(o).all(), std::format("{} said, {} counted", said(o).all(), counted(o)));
+		std::vector<char> bytes = handed(11, 'a');
+		bytes.resize(3 * piece_bytes + 100, 'b');
+		for (const Piece &p : { piece_at(hidden, bytes, 0), piece_at(hidden, bytes, 3 * piece_bytes), parity_at(hidden, bytes, 0, 4) })
+			o.node.input(o.t, Arrived{ 2, encode_piece(p, 2, o.node.group) });
+		o.node.input(o.t += ms_ns(5), Due{});
+		CHECK(said(o).lost > 0 && counted(o) == said(o).all(), std::format("{} said, {} counted", said(o).all(), counted(o)));
 	}
 }
 
