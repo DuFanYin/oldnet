@@ -1,7 +1,6 @@
-// The layout of a run: the shards, the nodes and what each stores. No model, no addresses; the settings are Settings'
-// (settings.h).
-//
-// A shard is (g, k): stage g of G, rank k of P; shard number q = g * P + k. A node is on a shard; with its memory empty it loads its home shard, n mod S.
+// The layout of a run: its shards, its nodes and what each node stores; no model, no addresses. A shard is (g, k),
+// stage g of G and rank k of P, numbered q = g * P + k. A node is on one shard; with nothing loaded it loads its home
+// shard, n mod S.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -10,25 +9,25 @@
 
 namespace protocol {
 
-// What a node's storage holds where that is not what the layout has it hold: the layout tells what each storage held at
-// the start, the node what its own holds now (a storage emptied holds nothing until the node has pulled it again; a
-// node moved holds the shard it pulled).
-// Nothing in it: as the layout. Of the weights and of the tables it says all, neither more nor less, each shard's and
-// each stage's by themselves: they have no other source than the storages that hold them, and of what no node says it
-// holds nothing is asked and nothing decided
+// How a node's storage differs from what the layout assigns it. The layout says what each storage held at the start;
+// the node says what its own holds now (a wiped storage holds nothing until it is refilled; a node that moved holds the
+// shard it fetched). Default-constructed: exactly as the layout. For weights and tables the report is complete, shard
+// by shard and stage by stage: storages are their only source, so what no node reports is neither asked for nor counted
+// on.
 struct OffLayout {
-	uint32_t lacks = 0;		// the layout's shards whose weights it does not hold: a bit each, in their order
-	// the stages whose tables the layout has it hold and it does not: a bit each, as the layout lists them
-	// (Layout::tables_bit; no more of them than of its shards)
+	uint32_t lacks = 0;		// bitmask over the shards the layout assigns it, ascending: weights not held
+	// bitmask over the stages whose tables the layout assigns it, in table_stages order (Layout::tables_bit):
+	// tables it does not hold
 	uint32_t no_tables = 0;
-	std::vector<uint8_t> more;	// the shards whose weights it holds besides: a bit each of all the shards, up to the last held
+	// bitmap over all shards, cut after the last one set: weights it holds beyond the layout's
+	std::vector<uint8_t> more;
 	bool holds_besides(int32_t q) const { return q >= 0 && (size_t)q / 8 < more.size() && (more[(size_t)q / 8] >> (q % 8) & 1); }
 	void hold_besides(int32_t q)
 	{
 		more.resize(std::max(more.size(), (size_t)q / 8 + 1));
 		more[(size_t)q / 8] |= (uint8_t)(1u << (q % 8));
 	}
-	std::vector<int32_t> besides() const	// those shards, ascending
+	std::vector<int32_t> besides() const	// the shards set in `more`, ascending
 	{
 		std::vector<int32_t> out;
 		for (size_t b = 0; b < more.size(); b++)
@@ -39,32 +38,32 @@ struct OffLayout {
 	}
 	bool operator==(const OffLayout &) const = default;
 };
-// the shards of a layout at most: what a node says of its storage goes in every datagram it sends, a bit a shard, and
-// leaves room there for what else a datagram says (protocol/transport/datagram.h)
+// Upper bound on a layout's shards: every datagram carries its sender's OffLayout, one bit per shard, and must leave
+// room for the rest of its header (checked in protocol/transport/datagram.h).
 constexpr int shards_most = 512;
 
 struct Layout {
 	int G = 1, P = 1, S = 1, N = 1;
 	std::vector<std::set<int>> stores;	// by node: the shards its storage holds at the start
-	std::vector<std::vector<int>> storers;	// by shard: the nodes whose storage holds it at the start (stores turned round)
-	int store = 1;		// shards stored at the start
-	// The stages whose layers read a table (model/tables.h, a few rows of it a token): layer 0's the token embeddings,
-	// the PLE layer's the n-gram table. They follow the division of the layers, which the model's budget makes: the
-	// runtime sets them from its plan's (read_plan); stage 0 alone unless set (the simulation's model reads no tables,
-	// its stage 0 standing for one whose layers read both, as stage 0 of 14 x 16 or 20 x 16 does)
+	std::vector<std::vector<int>> storers;	// by shard: the nodes that store it at the start (stores inverted)
+	int store = 1;		// the most shards a node stores at the start
+	// The stages whose layers read a table (a few rows per token): layer 0 reads the token embeddings, the PLE
+	// layer the n-gram table. Which stages those are follows from how the layers are divided, so the runtime sets
+	// it from its plan. The default is stage 0 alone: the simulator's model reads no tables, and its stage 0 stands
+	// for a stage that reads both.
 	std::vector<int> table_stages{ 0 };
 	bool reads_tables(int g) const { return std::find(table_stages.begin(), table_stages.end(), g) != table_stages.end(); }
 
-	// The endpoints of a run, the one place that says what a number stands for: the nodes are 0 .. N - 1; a requester (who asks a request and takes its tokens, outside the nodes)
-	// is any number from N on
+	// Endpoint numbers: the nodes are 0 .. N - 1; any number from N up is a requester (it submits a request and
+	// collects its tokens).
 	bool is_node(int e) const { return e >= 0 && e < N; }
 	bool is_requester(int e) const { return e >= N; }
 
 	int home(int n) const { return n % S; }
-	// whether node n's storage holds the tables stage g reads (none if it reads none): it holds a shard of stage g by
-	// the layout, and those tables once with it, however many it holds. A shard pulled moves its weights alone: a node
-	// on a shard of such a stage whose weights it loaded with no tables of it in its storage has each step's rows of
-	// one that holds them (R(g, i), protocol/base/names.h)
+	// Whether the layout assigns node n the tables stage g reads (false if g reads none): it does when n stores a
+	// shard of stage g, one copy however many such shards. Fetching a shard moves its weights only: a node that
+	// serves a shard of such a stage without the tables gets each step's rows, R(g, i), from a node that holds
+	// them.
 	bool holds_tables(int n, int g) const
 	{
 		if (n < 0 || n >= (int)stores.size() || !reads_tables(g))
@@ -74,7 +73,7 @@ struct Layout {
 				return true;
 		return false;
 	}
-	// ... the tables of any stage
+	// Whether the layout assigns node n any tables.
 	bool holds_tables(int n) const
 	{
 		for (int g : table_stages)
@@ -82,8 +81,8 @@ struct Layout {
 				return true;
 		return false;
 	}
-	// the bit of stage g's tables in what node n says its storage lacks of them (OffLayout::no_tables): the stages whose
-	// tables the layout has it hold, as table_stages lists them; none if g's are not among them
+	// Stage g's bit in node n's OffLayout::no_tables: the stages whose tables the layout assigns n are numbered in
+	// table_stages order. 0 if g's are not among them.
 	uint32_t tables_bit(int n, int g) const
 	{
 		uint32_t bit = 1;
@@ -95,13 +94,13 @@ struct Layout {
 			}
 		return 0;
 	}
-	// ... as node n says of its storage (OffLayout): the layout's, but a stage's it says are not there
+	// Whether node n holds stage g's tables, by its report `o`.
 	bool holds_tables(int n, const OffLayout &o, int g) const
 	{
 		const uint32_t bit = tables_bit(n, g);
 		return bit && !(o.no_tables & bit);
 	}
-	// the stages whose tables the layout has node n's storage hold
+	// The stages whose tables the layout assigns node n.
 	std::set<int> tables_held(int n) const
 	{
 		std::set<int> out;
@@ -110,7 +109,7 @@ struct Layout {
 				out.insert(g);
 		return out;
 	}
-	// whether node n's storage holds shard q's weights, as it says of it
+	// Whether node n holds shard q's weights, by its report `o`.
 	bool stores_weights(int n, const OffLayout &o, int q) const
 	{
 		if (n >= 0 && n < (int)stores.size())
@@ -118,7 +117,7 @@ struct Layout {
 				return !(o.lacks >> std::distance(stores[(size_t)n].begin(), it) & 1);
 		return o.holds_besides(q);
 	}
-	// the shards node n's storage holds the weights of, as it says of it
+	// The shards whose weights node n holds, by its report `o`.
 	std::set<int> stored(int n, const OffLayout &o) const
 	{
 		std::set<int> out;
@@ -131,7 +130,7 @@ struct Layout {
 				out.insert(q);
 		return out;
 	}
-	// what node n says of a storage that holds the weights of `held` and the tables of the stages `tables`
+	// Node n's report for a storage that holds the weights of `held` and the tables of the stages `tables`.
 	OffLayout off_layout(int n, const std::set<int32_t> &held, const std::set<int32_t> &tables) const
 	{
 		OffLayout o;
@@ -152,35 +151,35 @@ struct Layout {
 	int shard(int g, int k) const { return ((g % G + G) % G) * P + k; }
 	bool first_stage(int q) const { return q / P == 0; }
 	bool last_stage(int q) const { return q / P == G - 1; }
-	// The head (head_round, protocol/base/names.h): stage g's partner (g < G - 1), the last stage's shard of rank g mod P,
-	// a stage to each rank in turn. Its part of the head's all-reduce is its own best followed by the best of each of
-	// those stages' shards' rows of the head's input. The shards of the stages the last stage's shard q is the partner of, in shard order (none
-	// for q of another stage); last shard a is the partner of shard b's stage
+	// The head's all-reduce (head_round) is gathered by the last stage. head_from(g): the last-stage shard that
+	// gathers for stage g < G - 1: rank g mod P, so the stages are spread over the ranks. head_served(q): the
+	// shards last-stage shard q gathers for, ascending (empty for any other q). head_serves(a, b): a gathers for
+	// b's stage. A gatherer's partial sum is its own argmax followed by the argmax of each shard it gathers for.
 	int head_from(int g) const { return shard(G - 1, g % P); }
 	std::vector<int> head_served(int q) const;
 	bool head_serves(int a, int b) const { return last_stage(a) && !last_stage(b) && head_from(stage(b)) == a; }
-	// shard q's neighbours, the shards it exchanges values with, q too: its stage's and the stages' before and after
-	// (with several shards a stage, every shard of them: the handoff; the last stage and stage 0, adjacent by the
-	// tokens, of the same rank), and the head's: its stage's partner, or, of a shard of the last stage, the shards of
-	// the stages it is the partner of; none for a q that is no shard. The nodes on them are q's nodes' neighbours
-	// (Directory::neighbours).
+	// The shards q exchanges values with, q included, ascending: its own stage's; every shard of the stage before
+	// and of the stage after (stage output, handoff); the same rank one stage on and one stage back, wrapping, so
+	// that the last stage and stage 0 are adjacent (tokens); its head gatherer, or the shards it gathers for. Empty
+	// if q is not a shard.
 	std::vector<int> neighbour_shards(int q) const;
-	bool neighbours(int a, int b) const;	// b is one of neighbour_shards(a) (and a of b's)
+	bool neighbours(int a, int b) const;	// b is in neighbour_shards(a); symmetric
 };
 
-// The target layout: the model in 20 stages of 16 shards (320), each shard on two nodes (640 nodes), each node storing
-// eight shards; a simulation and the odds take it unless told otherwise
+// The target layout: 20 stages of 16 shards (320), each shard on two nodes (640 nodes), each node storing eight shards.
+// The default of the simulator and of the survival odds.
 struct TargetLayout {
 	static constexpr int G = 20, P = 16, replication = 2, spares = 0, store = 8;
 };
 
-// The blocks of homes the nodes' storage holds: the S homes in ceil(S / c) blocks of consecutive homes, as even as can be,
-// c at most each. Block b is homes [starts[b], starts[b + 1]): the vector has one more entry than there are blocks.
-// Blocks, not each node its home and the c - 1 after it: when many nodes fail at once, the shards' sets of storers do
-// not overlap, so fewer kill sets take all of one (the odds a layout survives: experiments/predict/survival_odds.cpp)
+// Storage blocks: the S home shards cut into ceil(S / c) runs of consecutive homes, as even as possible, at most c
+// each. Block b is homes [starts[b], starts[b + 1]), so the result has one entry more than there are blocks. Blocks,
+// rather than each node storing its home and the c - 1 after it: the shards' sets of storers then never partly overlap,
+// so fewer sets of simultaneous failures take every storer of some shard (experiments/predict/survival_odds.cpp).
 std::vector<int> block_starts(int S, int c);
 
-// G stages of P shards, N nodes (node n's home shard is n mod S), each storing the shards of its home's block (at most c)
+// G stages of P shards and N nodes; node n's home is n mod S, and it stores its home's block (at most c shards). Throws
+// std::invalid_argument for more shards per storage or per layout than a datagram can report.
 Layout block_layout(int G, int P, int N, int c);
 
 }	// namespace protocol

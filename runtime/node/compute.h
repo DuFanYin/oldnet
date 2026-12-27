@@ -21,7 +21,7 @@
 #include "model/run/cpu_backend.h"
 #include "model/kv_cache.h"
 #include "model/run/runner.h"
-#include "protocol/node.h"
+#include "protocol/node/node.h"
 #include "runtime/device.h"
 #include "runtime/log.h"
 #include "runtime/loop.h"

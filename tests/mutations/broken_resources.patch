@@ -32,7 +32,7 @@
  			const Name n = turns.begin()->second;
  			const uint64_t asked = waiting.at({ of, n }).asked;
 @@ -99,8 +99,10 @@
- 	std::vector<Name> take_came() { return std::exchange(came_, {}); }	// those that came since the last call
+ 	}
  	Bytes held(const Name &n, Class of) const	// for askers of this class
  	{
 -		const auto it = begun.find({ of, n });
@@ -44,14 +44,14 @@
  	}
  	bool held(const Name &n) const	// ... of any
  	{
---- a/protocol/serving/run.cpp
-+++ b/protocol/serving/run.cpp
-@@ -191,7 +191,7 @@
- 	// the steps its own next steps ask for (needs): none while it computes none
- 	const int32_t asked_to = host.res.loaded == q && cache != NONE ? cache + steps_asked_ahead : EMPTY;
- 	const int32_t from = filled_from();
--	const int at_once = host.terms.link.givers_at_once() - host.res.its_shards_places() - steps_unwritten(0);
-+	const int at_once = host.terms.link.givers_at_once() - steps_unwritten(0);	// broken: its shard's weights take no place first
- 	const int32_t to = std::min({ o.log_heard, h->steps.L() - 1, from + at_once - 1 });
- 	for (int32_t i = std::max(from, asked_to + 1); i <= to; i++)
- 		for (const Name &n : log_takes(recipe(i)))
+--- a/protocol/exchange/asking.cpp
++++ b/protocol/exchange/asking.cpp
+@@ -76,7 +76,7 @@
+ 			r.in.made_with(env_.graph, n, now + env_.times.ask_again(env_.terms.link));
+ 	r.of.hear(env_, verify_, ev_, lane.request, res.shard, lane.run->kv.cache, now, since.peers);
+ 	lane_.fill_on(r.of.log_heard);
+-	const std::vector<Name> fill = log_fill(env_, lane, r.of.log_heard, weights_wanted_.its_shards_places(res));
++	const std::vector<Name> fill = log_fill(env_, lane, r.of.log_heard, 0);	// broken: its shard's weights take no place first
+ 	const int32_t said = r.of.request_said;
+ 	std::optional<std::vector<Need>> anew;
+ 	if (r.by.changed(wants_by(lane, *jobs_, placement_, res, said, fill)))

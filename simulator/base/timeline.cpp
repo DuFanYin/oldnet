@@ -54,7 +54,7 @@ std::string time_of(uint64_t ns)
 	return s;
 }
 
-// The protocol's lines that are events (protocol/node.cpp says them): each a
+// The protocol's lines that are events (protocol/node/node.cpp says them): each a
 // pattern, the event's kind and its keys, in the order of the pattern's groups. Every key is a number
 struct Line {
 	std::regex pattern;

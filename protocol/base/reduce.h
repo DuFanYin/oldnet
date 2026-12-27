@@ -1,15 +1,5 @@
-// An all-reduce's arithmetic: the one convention the compute side (model/, runtime/), the protocol (protocol/: how a
-// partial sum's slices go on the wire) and the simulation's made-up model (simulator/) share (docs/compute.md, Split
-// layers).
-//
-// A partial sum is its node's own bytes, which the sum takes as they are, in rank order (the node's share of a value
-// put together), then the bytes that are added: whole 4-byte words, added word by word in rank order (floats on the
-// compute side; the simulation's model combines them its own way, slice by slice). What is added may go in P slices
-// (slice_of): slice s of the sum is slice s of the partial sums added, so the P slices of the sum, their own bytes in
-// rank order and then their added bytes one after another, are the sum (join_slices).
-//
-// The head's all-reduce is of bests: a token and its logit, 8 bytes; a partial sum is one or more of them, and the sum
-// is the best of them all, the highest logit and of equals the lowest token, whatever their order (argmax_of).
+// All-reduce arithmetic: the one convention shared by the compute side (model/, runtime/), the protocol (how a partial
+// sum's slices travel) and the simulator's model.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -19,19 +9,28 @@
 
 namespace protocol {
 
+// A partial sum is the shard's own bytes followed by the added bytes. The own bytes are not summed: the sum takes them
+// as they are, in rank order (the shard's share of a value assembled from all shards). The added bytes are whole 4-byte
+// words, summed word by word in rank order (floats on the compute side; the simulator's model combines them its own
+// way, slice by slice). The added bytes may travel in P slices (slice_of): slice s of the sum is the sum of slice s of
+// every partial sum, so the sum is every shard's own bytes in rank order followed by the P summed slices in order
+// (join_slices).
+//
+// The head's all-reduce is an argmax over 8-byte entries (token, logit): a partial sum is one or more entries, and the
+// sum is the best of them all, the highest logit and among equals the lowest token, whatever their order (argmax_of).
 struct ByteRange {
 	size_t at, size;
 };
 
-// Slice s of P of `bytes` bytes that are added (whole 4-byte words): its first byte and its size
+// Slice s of P of `bytes` added bytes; slices are cut on word boundaries.
 inline ByteRange slice_of(size_t bytes, int s, int P)
 {
 	const size_t words = bytes / 4, a = words * (size_t)s / (size_t)P, b = words * (size_t)(s + 1) / (size_t)P;
 	return ByteRange{ 4 * a, 4 * (b - a) };
 }
 
-// P partial sums' added floats, n each, added in rank order: the first, then each next one added to it. Every node adds
-// them so and gets the same bits; the reference does the same.
+// Sums n floats of each partial sum in rank order: the first, then each next one added to it. Float addition is not
+// associative: every node and the reference use this one order and so get the same bits.
 inline void add_partials(float *out, const std::vector<const float *> &partials, size_t n)
 {
 	for (size_t i = 0; i < n; i++)
@@ -41,13 +40,14 @@ inline void add_partials(float *out, const std::vector<const float *> &partials,
 			out[i] += partials[r][i];
 }
 
-// The sum of partial sums in rank order, each its own bytes and then the last `added` bytes, which are added: their own
-// bytes one after another, then what is added, as add(out, in, added) combines it (in: each partial sum's added bytes, in
-// rank order; out: the sum's). Partial sums of fewer bytes: none, and why says so. None given: none, why left as it is.
 inline std::string not_added(size_t bytes, size_t added)
 {
 	return "a partial sum of " + std::to_string(bytes) + " bytes, of which " + std::to_string(added) + " to add";
 }
+// The sum of partial sums given in rank order, each its own bytes followed by `added` bytes: the own bytes
+// concatenated, then the added bytes combined by add(out, in, added) (in: each partial sum's added bytes, in rank
+// order). A partial sum shorter than `added`: returns empty and sets `why`. No partial sums: returns empty, `why`
+// untouched.
 template <class Add>
 std::vector<char> reduce_with(const std::vector<std::vector<char>> &partials, size_t added, Add &&add, std::string &why)
 {
@@ -70,8 +70,8 @@ std::vector<char> reduce_with(const std::vector<std::vector<char>> &partials, si
 	return out;
 }
 
-// ... what is added added as floats (add_partials): the compute side's. What is added not whole floats: none, and why
-// says so.
+// reduce_with for floats (add_partials): the compute side's sum. `added` not a multiple of 4: returns empty and sets
+// `why`.
 inline std::vector<char> reduce_floats(const std::vector<std::vector<char>> &partials, size_t added, std::string &why)
 {
 	if (!partials.empty() && added % sizeof(float)) {
@@ -86,7 +86,7 @@ inline std::vector<char> reduce_floats(const std::vector<std::vector<char>> &par
 	}, why);
 }
 
-// The head's: a token of the rows of the head and its logit
+// An entry of the head's all-reduce: a token among a shard's rows of the head, and its logit.
 struct LocalArgmax {
 	int32_t token;
 	float logit;
@@ -95,7 +95,7 @@ inline bool better(const LocalArgmax &a, const LocalArgmax &b)
 {
 	return a.logit > b.logit || (a.logit == b.logit && a.token < b.token);
 }
-// a LocalArgmax's bytes as argmax_bytes packs it: the token, then the logit
+// encoded size: the token, then the logit
 inline constexpr size_t local_argmax_bytes = 8;
 inline std::vector<char> argmax_bytes(const LocalArgmax &b)
 {
@@ -112,8 +112,8 @@ inline LocalArgmax argmax_at(const char *p)
 	return b;
 }
 
-// The best of partial sums of the head, each one or more bests: its 8 bytes. One that is not: none, and why says so.
-// None given: none, why left as it is.
+// The best entry among the head's partial sums, each one or more 8-byte entries, encoded. A partial sum of another
+// size: returns empty and sets `why`. No partial sums: returns empty, `why` untouched.
 inline std::vector<char> argmax_of(const std::vector<std::vector<char>> &partials, std::string &why)
 {
 	if (partials.empty())
@@ -131,9 +131,8 @@ inline std::vector<char> argmax_of(const std::vector<std::vector<char>> &partial
 	return std::vector<char>(argmax, argmax + 8);
 }
 
-// The sum of an all-reduce from its P slices in rank order (each slice s of the sum: the own bytes of the shard of rank
-// s, `own` of them, then slice s of what is added): their own bytes one after another, then their added bytes one
-// after another
+// Joins the P slices of a sum, given in rank order, into the sum. Slice s is the own bytes of the shard of rank s
+// (`own` bytes) followed by slice s of the summed bytes.
 inline std::vector<char> join_slices(const std::vector<const std::vector<char> *> &slices, size_t own)
 {
 	size_t n = 0;

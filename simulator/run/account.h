@@ -10,15 +10,15 @@
 #include <utility>
 #include <vector>
 
-#include "protocol/base/graph.h"
 #include "protocol/base/names.h"
+#include "protocol/evidence/placement.h"
 #include "simulator/cluster/simulated_cluster.h"
 #include "simulator/run/options.h"
 
 namespace simulator {
 
 // --account: what each endpoint sent, read as it is sent (Network::on_send). A piece by the value it is of, and whether
-// its sender is the receiver's counterpart for that value among the nodes that are there (Graph::counterpart: the
+// its sender is the receiver's counterpart for that value among the nodes that are there (Placement::counterpart: the
 // pairing that has each link up carry one asker's share; a sum whole has none); a datagram by what else it carries
 struct Sent {
 	enum Class { part_paired, part_other, slice_paired, slice_other, sum_whole, handed_paired, handed_other, rest, classes };
@@ -35,7 +35,7 @@ struct Sent {
 	std::unordered_map<uint64_t, uint64_t> to;	// (from, to): bytes
 	uint64_t unread = 0;
 	// where the nodes are, as it is and not as any of them has heard: each said of as it sends
-	std::optional<protocol::Graph> where;
+	std::optional<protocol::Placement> where;
 	std::vector<int32_t> on;	// ... by node, the shard last said of it (its home at first; -1: none)
 	// one node's datagrams in a window (--account-node): its asks and those sent to it as they are; a value's pieces to
 	// or from one peer together, from the first to the last of them

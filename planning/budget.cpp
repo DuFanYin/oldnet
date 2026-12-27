@@ -6,7 +6,7 @@
 
 #include "protocol/transport/datagram.h"
 #include "protocol/base/names.h"
-#include "protocol/node.h"
+#include "protocol/node/node.h"
 
 using namespace protocol;
 

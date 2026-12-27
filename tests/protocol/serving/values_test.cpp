@@ -1,4 +1,4 @@
-#include "protocol/exchange/values.h"
+#include "protocol/serving/values.h"
 #include "tests/check.h"
 
 using namespace protocol;

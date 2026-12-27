@@ -1,4 +1,4 @@
-// Tests of a node (protocol/node.h) alone, fed datagrams by hand: it takes the values of the request in its lane and of
+// Tests of a node (protocol/node/node.h) alone, fed datagrams by hand: it takes the values of the request in its lane and of
 // no other, whatever comes late; a lane's next request finds nothing of the one before, on it or on its compute side.
 // A sum it lacks is asked of a node that holds it before a part of it that is only to be made. With asks not kept, a value
 // is asked of the nodes that may hold it, each in its turn. Asked once, an ask left with the node that is to make the
@@ -16,7 +16,8 @@
 #include <vector>
 
 #include "protocol/base/bytes.h"
-#include "protocol/node.h"
+#include "protocol/base/formats.h"
+#include "protocol/node/node.h"
 #include "tests/check.h"
 
 using namespace protocol;
@@ -2821,6 +2822,31 @@ TEST(node_keeps_a_steps_values_in_its_log)
 	CHECK(p.node.roster().entry(6) && p.node.roster().entry(6)->left == (std::vector<int32_t>{ 3, 4 }));
 }
 
+// The turn in which a node speaks of the requests to another is kept with what it heard of that node. To a node it has
+// neither heard nor asked yet it keeps none: its first datagram to that node speaks of the first in turn and so does
+// the second, and from then on each speaks of the next. Three requests here, the node computes the second: the turns
+// go between the first and the third
+TEST(node_speaks_in_turn_from_the_second_time)
+{
+	const RequestId a{ 100, 3 }, b{ 101, 1 }, c{ 102, 5 };
+	OneNode o(block_layout(2, 1, 5, 1), 1, {}, false, { StoredLog{ { a, 1 }, {} }, StoredLog{ { b, 1 }, {} }, StoredLog{ { c, 1 }, {} } });
+	CHECK(o.node.request() == b);
+	for (int k = 0; k < 200; k++)	// it asks and meets the others, none of which says a word
+		o.node.input(o.t += o.node.tick_ns(), Due{});
+	std::map<int, std::vector<int32_t>> in_turn;	// by node spoken to: the requester spoken of first in each datagram
+	for (const auto &[to, d] : o.net.sent)
+		if (!d.piece && !d.requests.empty())
+			in_turn[to].push_back(d.requests.front().request.requester);
+	int spoken_thrice = 0;
+	for (const auto &[to, turns] : in_turn) {
+		CHECK(turns[0] == a.requester && (turns.size() < 2 || turns[1] == a.requester), std::format("to node {}", to));
+		for (size_t k = 2; k < turns.size(); k++)
+			CHECK(turns[k] == (k % 2 ? a.requester : c.requester), std::format("to node {}, datagram {}", to, k));
+		spoken_thrice += turns.size() >= 3;
+	}
+	CHECK(spoken_thrice >= 1);
+}
+
 // A node speaks of three requests at most, each once: whoever it speaks to hears each time of the one it computes, and of
 // the others in turn, those before the next; and what became of the one the other computes, or spoke of last. What is new
 // comes first. It speaks of none where it gives a piece, and to a requester of its own alone
@@ -2938,7 +2964,7 @@ TEST(node_makes_a_header_whole)
 		return piece_at(token_name(a, i), b, 0);
 	};
 	says(L - 5);
-	CHECK(asked().size() == (size_t)LogsExchange::names_at_once && *asked().rbegin() == LogsExchange::names_at_once - 1);
+	CHECK(asked().size() == (size_t)header_names_at_once && *asked().rbegin() == header_names_at_once - 1);
 	for (int32_t i = 0; i < L - 5; i++)
 		says(L - 5, token(i));
 	CHECK(o.node.record().tokens == L - 5 && o.node.run_no() == 1);
@@ -3041,7 +3067,7 @@ TEST(memory_bounds)
 	// what it reads of its storage for others: six ranges of the weights (three of a first copy, three of one more); of its
 	// logs, as many bytes as three for what a step waits for, and as three for what a log is filled with
 	const uint64_t reads = 12 * (512 * 1024 + value_held);
-	CHECK(WeightsExchange::read_most(terms_of(s, {})) + LogsExchange::read_most(terms_of(s, {})) == reads);
+	CHECK(Giver::read_most(terms_of(s, {})) == reads);
 	// what it serves: that, the outbox's windows (its stage's others and the next stage's, a puller)
 	const uint64_t serving = serves(s);
 	CHECK(serving > reads + 9 * 64 * 1024);
@@ -3063,8 +3089,8 @@ TEST(memory_bounds)
 	Settings fast = s;
 	fast.up_mbit = 100;
 	CHECK(tables(l, fast) > tables(l, s));
-	// of each node, what the graph's tables keep: each says its own
-	CHECK(Graph::node_held == 3 * 48 + 5 * 4 + 2 * 24 + 2 * 28);
+	// of each node, what the placement tables keep: each says its own
+	CHECK(Placement::node_held == 3 * 48 + 5 * 4 + 2 * 24 + 2 * 28);
 }
 
 // A requester comes to a node, whichever: node 1 of five. It asks the requester for the request itself and computes it; it says

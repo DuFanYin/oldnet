@@ -83,7 +83,7 @@ void Account::attach(SimulatedCluster &sim, const SimulateOptions &o)
 		const protocol::Name &n = piece->name;
 		const protocol::Node *t = node(to);
 		if (t)
-			for (const int32_t q : { t->shard(), sent.where->made_for(n, t->shard()) })
+			for (const int32_t q : { t->shard(), sent.where->graph.made_for(n, t->shard()) })
 				for (const int32_t x : sent.where->nodes_on(q))
 					sent.where->gone(x, !node(x));
 		const bool paired = t && t->shard() >= 0 && sent.where->counterpart(n, t->shard(), to) == from;

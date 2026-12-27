@@ -7,10 +7,10 @@
 # protocol-tests: the layout, the names and the datagram, the value graph, the judgements on records
 # built by hand, what a node hears and holds at most, whose values it takes (the rest of a node's behaviour: the
 # simulator's runs, tests/check.sh)
-add_executable(protocol-tests main.cpp protocol/base/layout_test.cpp protocol/base/request_steps_test.cpp protocol/base/reduce_test.cpp
-               protocol/base/settings_test.cpp protocol/exchange/values_test.cpp protocol/exchange/reads_test.cpp protocol/exchange/giving_test.cpp protocol/exchange/sources_test.cpp protocol/transport/datagram_test.cpp protocol/evidence/evidence_test.cpp protocol/evidence/roster_test.cpp protocol/evidence/vacancies_test.cpp protocol/evidence/peers_test.cpp protocol/base/graph_test.cpp
-               protocol/transport/uplink_test.cpp protocol/serving/log_test.cpp protocol/serving/headers_test.cpp protocol/serving/residence_test.cpp
-               protocol/requester/requester_test.cpp protocol/node_test.cpp)
+add_executable(protocol-tests main.cpp protocol/base/layout_test.cpp protocol/base/names_test.cpp protocol/base/formats_test.cpp protocol/base/cached_test.cpp protocol/base/request_steps_test.cpp protocol/base/reduce_test.cpp
+               protocol/base/settings_test.cpp protocol/serving/values_test.cpp protocol/exchange/reads_test.cpp protocol/exchange/give_test.cpp protocol/exchange/holdings_test.cpp protocol/exchange/giving_test.cpp protocol/exchange/fetch_test.cpp protocol/exchange/wants_test.cpp protocol/exchange/candidates_test.cpp protocol/exchange/of_run_test.cpp protocol/exchange/asking_test.cpp protocol/exchange/whom_test.cpp protocol/transport/datagram_test.cpp protocol/evidence/evidence_test.cpp protocol/evidence/hearsay_test.cpp protocol/evidence/placement_test.cpp protocol/evidence/roster_test.cpp protocol/evidence/vacancies_test.cpp protocol/evidence/peers_test.cpp protocol/base/graph_test.cpp
+               protocol/transport/uplink_test.cpp protocol/serving/log_test.cpp protocol/serving/headers_test.cpp protocol/serving/jobs_test.cpp protocol/serving/needs_test.cpp protocol/serving/run_test.cpp protocol/serving/told_test.cpp protocol/serving/residence_test.cpp
+               protocol/requester/requester_test.cpp protocol/node/node_test.cpp)
 target_link_libraries(protocol-tests PRIVATE protocol)
 add_test(NAME protocol-tests COMMAND protocol-tests)
 

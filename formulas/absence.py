@@ -11,9 +11,9 @@ asked again, each twice as long after the one before.
   alive, absent  q^n(F) a round; alive, quiet: q^3
   replace        a node replaced: a trip, a tick and its shard read
   least asks     3 + ceil(ln(replace / 4 A) / ln(1 / q)): a node wrongly absent costs no more than one wrongly quiet
-  the range      at the least 2^(least asks - 1) A; and told(N) + max(told(N) / 2, T + 4 A) (link.told_s): the oldest word of a
-                 node that is there, and a half again, or as long as a node may hear nothing before it judges anew (cut
-                 off for less, it has every word so much older); at the most what a replacement takes
+  the range      at the least 2^(least asks - 1) A; and told(N) + max(told(N) / 2, T + 4 A) (link.told_s): the oldest
+                 word of a node that is there, and a half again, or as long as a node may hear nothing before it judges
+                 anew (cut off for less, it has every word so much older); at the most what a replacement takes
   of F chosen    a node cut off, or stopped, for F - told(N) is taken as gone by none: the oldest word of it, and as
                  long again as it was not heard; for F and a meeting period, by all; no value asked of a node gone
                  after 4 A

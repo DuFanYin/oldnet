@@ -60,7 +60,7 @@ void Uplink::run_on(const Queued &q, Line &l, const Key &at)
 		l.waits.emplace(behind, std::move(parity));
 	};
 	Run &r = runs.try_emplace({ q.to, q.name }, Run{ q.off, 0 }).first->second;
-	if (r.off + r.count * piece_bytes != q.off) {	// it follows another piece than the run's last: that run ends, one begins
+	if (r.off + r.count * piece_bytes != q.off) {	// not the piece after the run's last: that run ends, one begins
 		put(r);
 		r = Run{ q.off, 0 };
 	}

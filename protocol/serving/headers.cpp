@@ -4,7 +4,7 @@
 #include <iterator>
 #include <utility>
 
-#include "protocol/base/bytes.h"
+#include "protocol/base/formats.h"
 #include "protocol/transport/datagram.h"
 
 namespace protocol {
@@ -53,9 +53,10 @@ bool Headers::ended(const RequestId &r) const
 
 // ---- what it is made of
 
-// A node has heard of r. The one join there is: of a requester's numbers the greater stands. The requests before it ended:
-// they go, from memory now, from the storage once the mark that says so is put before. Their logs go whether the request
-// itself came here or not: a node that is not of the last stage holds the values it made of one it only heard named
+// The node has heard of r. This is the only merge rule: of a requester's numbers the greater stands. The requests
+// before r ended: they are dropped, from memory now, from the storage once the mark that says so has been put. Their
+// logs are dropped whether the request itself came here or not: a node not on the last stage holds values it made for a
+// request it only heard named.
 void Headers::take(const RequestId &r)
 {
 	if (!r)
@@ -76,15 +77,16 @@ void Headers::take(const RequestId &r)
 		held_.reset();
 	note(p);
 	if (was_here) {
-		store_.log_drop(header_log(before));
+		drop_stored(header_log(before));
 		losses_++;
 	}
-	logs_.over(RequestId{ r.requester, r.number - 1 }, store_);	// (each before r)
+	logs_.over(RequestId{ r.requester, r.number - 1 }, store_);	// every request of the requester before r
 }
 
-// What is written of a requester: its latest number, and, once the request itself is here, where its tokens have their
-// places. In this order: the request itself (put), then the mark that says it is here; the mark of a greater number, then
-// the header and the logs of the one before go (take). So whenever the process stops, a request the marks say is here is, or was being let go of
+// What is written of a requester: its latest number and, once the request itself is here, where its tokens have their
+// places. The order of writes is the invariant: the request itself (put) before the mark that says it is here; the mark
+// of a greater number before the header and the logs of the one before are dropped (take). So whenever the process
+// stops, a request the marks say is here is here, or was being dropped.
 void Headers::note(Place &p)
 {
 	const RequestMark m{ p.request, p.first, p.n_gen };
@@ -113,7 +115,8 @@ bool Headers::put(const Name &n, std::vector<char> &&bytes)
 {
 	Place *p = latest(n.request);
 	const Bytes b = std::make_shared<const std::vector<char>>(std::move(bytes));
-	if (!p || !(n.kind == Kind::request ? take_request(*p, *b) : n.kind == Kind::token && b->size() == sizeof(int32_t) && p->take(n.step)))
+	int32_t token;
+	if (!p || !(n.kind == Kind::request ? take_request(*p, *b) : n.kind == Kind::token && decode_token(*b, token) && p->take(n.step)))
 		return false;
 	store_.log_put(header_log(n.request), n, b);
 	remember(n, b);
@@ -125,7 +128,7 @@ bool Headers::put(const Name &n, std::vector<char> &&bytes)
 	return true;
 }
 
-// the request itself is here: its tokens have their places
+// The request itself arrived: from it follows where its tokens have their places.
 bool Headers::take_request(Place &p, const std::vector<char> &bytes)
 {
 	Request q;
@@ -149,7 +152,7 @@ bool Headers::wrote(const LogId &id, const Name &n)
 	return p && p->wrote(n.step) && complete(id.request.requester);
 }
 
-// every token is in the header, written: the logs were for making them
+// Every token is written in the header: the request's logs were only for making them, and are dropped.
 bool Headers::complete(int32_t requester)
 {
 	const Place &p = places_.at(requester);
@@ -161,19 +164,18 @@ bool Headers::complete(int32_t requester)
 	return true;
 }
 
-void Headers::wrote(const RequestMark &m)
+bool Headers::wrote(const RequestMark &m)
 {
 	const auto i = places_.find(m.request.requester);
-	if (i == places_.end())	// (no mark of this process's)
-		return;
-	Place &p = i->second;
-	p.written = m;
-	if (!std::exchange(p.news, true))
-		news_.push_back(m.request.requester);
+	if (i == places_.end())	// not a mark this process put
+		return false;
+	i->second.written = m;
+	return true;
 }
 
-// The marks say which number each requester is at, and whether that request is here; the names in its header, which tokens
-// it has. Whatever else the storage holds, a header or a log, was being let go of, or is of a mark not written
+// The marks say which number each requester is at, and whether that request is here; the names in its header's log say
+// which tokens it has. Whatever else the storage holds, a header or a log, was being dropped, or belongs to a mark that
+// was not written.
 void Headers::found(const std::vector<RequestMark> &marks, const std::vector<StoredLog> &stored)
 {
 	for (const RequestMark &m : marks) {
@@ -187,7 +189,7 @@ void Headers::found(const std::vector<RequestMark> &marks, const std::vector<Sto
 			continue;
 		Place *p = latest(l.id.request);
 		if (!p || !p->put.n_gen) {
-			store_.log_drop(l.id);
+			drop_stored(l.id);
 			continue;
 		}
 		p->first = p->put.first;
@@ -198,7 +200,8 @@ void Headers::found(const std::vector<RequestMark> &marks, const std::vector<Sto
 		enter(*p);
 		complete(l.id.request.requester);
 	}
-	// (a mark may have been written with its request on the way, dropped before that was: it is not here)
+	// a mark may have been written with its request still on the way to the storage, and the request dropped before
+	// it was written: then the request is not here
 	for (auto &[q, p] : places_)
 		if (!p.n_gen)
 			p.put = p.written = RequestMark{ p.request, 0, 0 };
@@ -242,7 +245,7 @@ void Headers::compute(const std::optional<RequestId> &r)
 		return;
 	held_.emplace().id = *r;
 	const Place *p = latest(*r);
-	if (!p || !p->n_gen)	// (it comes: put)
+	if (!p || !p->n_gen)	// the request itself is not here yet: it comes through put
 		return;
 	read(request_name(*r), true);
 	for (int32_t i = 0; i < p->held.in_order; i++)
@@ -260,8 +263,12 @@ void Headers::remember(const Name &n, Bytes bytes)
 			return;
 		held_->steps = RequestSteps((int)held_->req.prompt.size(), held_->req.chunk_len, held_->req.n_gen);
 		held_->bytes = std::move(bytes);
-	} else
-		held_->tokens.emplace(n.step, int_at(*bytes, 0));
+	} else {
+		int32_t token;
+		if (!decode_token(*bytes, token))
+			return;
+		held_->tokens.emplace(n.step, token);
+	}
 	came_.push_back(n);
 }
 
@@ -278,9 +285,7 @@ Headers::Bytes Headers::value(const Name &n) const
 		return nullptr;
 	if (n.kind == Kind::request)
 		return held_->bytes;
-	std::vector<char> b;
-	put_int(b, held_->tokens.at(n.step));
-	return std::make_shared<const std::vector<char>>(std::move(b));
+	return std::make_shared<const std::vector<char>>(encode_token(held_->tokens.at(n.step)));
 }
 
 // ---- what it says
@@ -292,16 +297,6 @@ Headers::Said Headers::said(int32_t requester) const
 		return Said{ { requester, 0 } };
 	const RequestMark &m = p->second.written;
 	return Said{ m.request, m.n_gen && m.request == p->second.request ? p->second.stored.in_order : -1 };
-}
-
-int32_t Headers::news()
-{
-	if (news_.empty())
-		return -1;
-	const int32_t q = news_.front();
-	news_.pop_front();
-	places_.at(q).news = false;
-	return q;
 }
 
 int32_t Headers::after(int32_t last) const

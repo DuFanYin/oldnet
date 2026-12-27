@@ -53,13 +53,15 @@ TEST(residence_pulls_its_block)
 	const Layout l = block_layout(3, 3, 22, 3);	// a block a stage: node 0 stores shards 0, 1 and 2, and stage 0's tables
 	const Terms t = terms_on(l);
 	Store st;
-	Residence res(l, t, 0);
+	const Env env_res{ 0, l, t, Timing{}, 0 };
+	Residence res(env_res);
 	res.shard = 0;
 	CHECK(pulls(res, st) == (std::vector<Name>{ weights_name(0, 0), weights_name(1, 0), weights_name(2, 0), tables_name(0, 0) }));
 	CHECK(res.stored == (std::set<int32_t>{ 0, 1, 2 }) && res.tables == std::set<int32_t>{ 0 } && res.said() == OffLayout{} &&
 	      st.wholes.size() == 4 && !res.pull());
 	// a storage that holds what the layout has it hold pulls nothing
-	Residence whole(l, t, 0);
+	const Env env_whole{ 0, l, t, Timing{}, 0 };
+	Residence whole(env_whole);
 	whole.shard = 0;
 	whole.stored = { 0, 1, 2 };
 	whole.tables = { 0 };
@@ -75,17 +77,20 @@ TEST(residence_pull_order)
 	l.table_stages = { 0, 1 };		// ... and stage 0's tables and stage 1's
 	const Terms t = terms_on(l);
 	Store st;
-	Residence on(l, t, 2);
+	const Env env_on{ 2, l, t, Timing{}, 0 };
+	Residence on(env_on);
 	on.shard = 2;
 	CHECK(pulls(on, st) ==
 	      (std::vector<Name>{ weights_name(2, 0), weights_name(0, 0), weights_name(1, 0), tables_name(1, 0), tables_name(0, 0) }));
 	CHECK(on.said() == OffLayout{});
-	Residence none(l, t, 2);	// (on no shard)
+	const Env env_none{ 2, l, t, Timing{}, 0 };
+	Residence none(env_none);	// (on no shard)
 	CHECK(pulls(none, st) ==
 	      (std::vector<Name>{ weights_name(0, 0), weights_name(1, 0), weights_name(2, 0), tables_name(0, 0), tables_name(1, 0) }));
 	// sent to shard 1 as it pulls shard 0: shard 1 first, then shard 0 again from its start, shard 2, and the tables,
 	// shard 1's stage's first
-	Residence sent(l, t, 2);
+	const Env env_sent{ 2, l, t, Timing{}, 0 };
+	Residence sent(env_sent);
 	CHECK(sent.pull() && sent.pulled->unit == weights_name(0, 0));
 	sent.shard = 1;
 	CHECK(sent.pull() && sent.pulled->unit == weights_name(1, 0) && sent.lacked(64).size() == 1);
@@ -101,7 +106,8 @@ TEST(residence_asks_no_new_range_while_ranges_wait_to_be_written)
 	const Layout l = block_layout(1, 1, 2, 1);
 	Terms t = terms_on(l);
 	t.model.stages[0].shard_bytes = 10 * t.range_bytes;	// ten ranges
-	Residence res(l, t, 0);
+	const Env env_res{ 0, l, t, Timing{}, 0 };
+	Residence res(env_res);
 	res.shard = 0;
 	Store st;
 	CHECK(res.pull() && res.pulled->unit == weights_name(0, 0));

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "protocol/base/bytes.h"
+#include "protocol/base/formats.h"
 #include "protocol/requester/requester.h"
 #include "tests/check.h"
 

@@ -18,14 +18,14 @@
  	if (p.held.in_order < p.n_gen)
  		queue_.insert(p.request);
  }
---- a/protocol/serving/run.cpp
-+++ b/protocol/serving/run.cpp
+--- a/protocol/serving/step.cpp
++++ b/protocol/serving/step.cpp
 @@ -505,7 +505,7 @@
- 	if (kv.step || host.res.loaded != host.res.shard || host.res.loading >= 0)
+ 	if (kv.step || res.loaded != res.shard || res.loading >= 0)
  		return false;
  	const int32_t i = kv.cache + 1;
 -	if (i >= head()->steps.L())
-+	if (i >= head()->steps.L() || (host.id == 4 && i > 18))	// broken: the rest are not begun
++	if (i >= head()->steps.L() || (env.id == 4 && i > 18))	// broken: the rest are not begun
  		return false;
  	StepJob job;
  	const Recipe &r = recipe(i);

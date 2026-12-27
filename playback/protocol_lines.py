@@ -1,5 +1,5 @@
 """The protocol's lines that are a timeline's events (timeline.md): the nodes say them by the same code in the simulator
-and in a real run (protocol/node.cpp), so both are read here."""
+and in a real run (protocol/node/node.cpp), so both are read here."""
 import re
 
 N = r"(-?\d+)"

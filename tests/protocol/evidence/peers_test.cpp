@@ -1,8 +1,8 @@
 // Tests of the turn in which a node meets every other (protocol/evidence/peers.h, Peers::meet): one a poll period, each
 // once in as many periods as there are others, those taken as absent too; and the next at once while the one asked
-// last has not answered. Of the nodes with it on its shard on whose word it may leave (Peers::mates): those of a lower id
+// last has not answered. Of the nodes with it on its shard on whose word it may leave (mates): those of a lower id
 // that said they are on it, however long ago, while anyone knows them alive. And of the shard it is to go to
-// (Peers::vacancy).
+// (vacancy, shard_to_fill).
 #include <cstdint>
 #include <set>
 #include <vector>
@@ -21,11 +21,11 @@ const Timing times;
 struct World {
 	const Layout layout;
 	const Terms terms = terms_of_layout();
-	Graph graph{ layout, terms };
-	const RequestId request;	// (its lane computes none)
+	const Env env;
+	std::vector<int32_t> changed;	// the nodes of which what is heard changed, until taken
 	Peers peers;
 	const uint64_t again = times.ask_again(terms.link);
-	World(int nodes, int32_t id, int stages = 1) : layout(block_layout(stages, 1, nodes, 1)), peers(id, layout, terms, times, graph, request) {}
+	World(int nodes, int32_t id, int stages = 1) : layout(block_layout(stages, 1, nodes, 1)), env(id, layout, terms, times, 0), peers(env, changed) {}
 	Terms terms_of_layout() const
 	{
 		Terms t;
@@ -40,7 +40,7 @@ struct World {
 		d.stamp = Stamp{ Life{ 1, (uint32_t)x + 1 }, now };
 		d.echo = Stamp{ peers.ev.life, stamp };
 		d.self.shard = layout.home(x);
-		d.ago = peers.ev.ago(0, x, now);
+		d.ago = peers.hearsay.ago(0, x, now);
 		bool back = false;
 		peers.hear(d, now, back);
 		return peers.met_answers(d);
@@ -139,11 +139,12 @@ TEST(peers_leaves_on_a_lower_nodes_word)
 			says(5, 1, 0, now, ago);
 		}
 	};
-	const auto lowest = [&] { return w.peers.mates(0, now).lowest; };
-	const auto said = [&] { return w.peers.mates(0, now).said; };
+	const auto with = [&] { return mates(w.env, w.peers.ev, w.peers.hearsay, w.peers.placement, w.peers.roster, 0, now); };
+	const auto lowest = [&] { return with().lowest; };
+	const auto said = [&] { return with().said; };
 	// the roster has them all on shard 0, and none of them is gone to one that heard no one yet: node 0 is the lowest, and none
 	// said a word. A node of a higher id says it is there; node 1 says it with no echo (a hint, not an answer)
-	CHECK(lowest() == 0 && said() == -1 && w.peers.mates(0, now).stored);
+	CHECK(lowest() == 0 && said() == -1 && with().stored);
 	says(5, 1, 0, now);
 	says(1, 1, 0, 0);
 	CHECK(lowest() == 0 && said() == -1);
@@ -156,7 +157,7 @@ TEST(peers_leaves_on_a_lower_nodes_word)
 	hears_for(3 * times.timeout, { ago_unknown, 1, ago_unknown, 0, 0, 0 });
 	CHECK(lowest() == 1 && said() == 1);
 	hears_for(times.timeout, { ago_unknown, ago_unknown, ago_unknown, 0, 0, 0 });
-	CHECK(lowest() == -1 && said() == -1 && w.peers.mates(0, now).stored);	// (nodes 4 and 5 are there, and store it)
+	CHECK(lowest() == -1 && said() == -1 && with().stored);	// (nodes 4 and 5 are there, and store it)
 	// known alive again by another, it is there again, and what it said last with it
 	says(5, 1, 0, now, { ago_unknown, 0, ago_unknown, 0, 0, 0 });
 	CHECK(lowest() == 1 && said() == 1);
@@ -177,9 +178,9 @@ TEST(peers_leaves_on_a_lower_nodes_word)
 	// the storages of 4 and 5 emptied: the first copy is its own to pull
 	OffLayout none;
 	none.lacks = 1;
-	CHECK(!w.peers.mates(0, now).first_copy());
+	CHECK(!with().first_copy());
 	says(5, 1, 0, now, {}, { Listing{ 4, Life{ 2, 5 }, 1, 0, none, {} }, Listing{ 5, Life{ 2, 6 }, 1, 0, none, {} } });
-	CHECK(!w.peers.mates(0, now).stored && w.peers.mates(0, now).first_copy());
+	CHECK(!with().stored && with().first_copy());
 }
 
 // Five nodes on two shards (0, 2 and 4; 1 and 3), node 2: while each shard has a node there it is to go nowhere. With nodes
@@ -206,13 +207,52 @@ TEST(peers_vacancy)
 			says(ago);
 		}
 	};
-	CHECK(w.peers.vacancy(now) == -1);
+	const auto to = [&] { return vacancy(w.env, w.peers.hearsay, w.peers.roster, now); };
+	const auto fill = [&](int32_t shard) { return shard_to_fill(w.env, w.peers.ev, w.peers.hearsay, w.peers.placement, w.peers.roster, shard, now); };
+	CHECK(to() == -1 && fill(0).to == -1 && fill(0).ask == -1 && fill(0).mates.lowest == 0);
 	hears_for(2 * times.timeout, { 0, ago_unknown, 0, 0, 0 });
-	CHECK(w.peers.vacancy(now) == -1);	// (node 3 is on shard 1 still)
+	CHECK(to() == -1);	// (node 3 is on shard 1 still)
 	hears_for(2 * times.timeout, { 0, ago_unknown, 0, ago_unknown, 0 });
 	std::vector<Placed> placed(5);
 	placed[0].shard = placed[2].shard = placed[4].shard = 0;
-	CHECK((w.peers.vacancy(now) == 1) == (to_vacant_shards(w.layout, placed)[1] == 2));
+	CHECK((to() == 1) == (to_vacant_shards(w.layout, placed)[1] == 2));
 	says({ 0, ago_unknown, 0, ago_unknown, 0 }, { Listing{ 4, Life{ 1, 5 }, 1, -1, {}, {} } });
-	CHECK(w.peers.vacancy(now) == 1);
+	CHECK(to() == 1);
+	// it goes on a word of the lowest node there on its shard that it is on it, node 0 here, which said so; with no such
+	// word it asks it and stays; on no shard it leaves none
+	const ToFill f = fill(0);
+	CHECK(f.mates.lowest == 0 && f.mates.said == 0 && f.to == 1 && f.ask == -1);
+	CHECK(fill(-1).to == -1 && fill(-1).ask == -1 && fill(-1).mates.lowest == -1);
+	// node 0 says it is on another shard, though the roster has it here still: there is no word of it to go on. Node 2
+	// asks it, and stays
+	Datagram d;
+	d.from = 0;
+	d.stamp = Stamp{ Life{ 1, 1 }, now += 1000 };
+	d.echo = Stamp{ w.peers.ev.life, now - 1 };
+	d.self.shard = 1;
+	d.ago = { 0, ago_unknown, 0, ago_unknown, 0 };
+	bool back = false;
+	w.peers.hear(d, now, back);
+	const ToFill g = fill(0);
+	CHECK(to() == 1 && g.mates.lowest == 0 && g.mates.said == -1 && g.to == -1 && g.ask == 0);
+}
+
+// Every datagram a node sends gets its stamp where it is recorded as sent: of its life, at its clock, and later than
+// the one before though the clock stood still or went back. One that asks is recorded as an ask of that stamp
+TEST(peers_stamp_what_is_sent)
+{
+	World w(4, 0);
+	const Life life{ 3, 77 };
+	w.peers.begins(50, life);
+	Datagram d;
+	CHECK(w.peers.sent(2, d, 100) == 100 && d.stamp == (Stamp{ life, 100 }));
+	CHECK(w.peers.sent(2, d, 100) == 101 && d.stamp == (Stamp{ life, 101 }));
+	CHECK(w.peers.sent(3, d, 60) == 102);
+	CHECK(w.peers.sent(3, d, 500) == 500 && d.stamp.t == 500);
+	const Evidence &ev = w.peers.ev;
+	CHECK(ev.seen.count(2) == 0);	// (none of them asked)
+	d.asking = true;
+	const uint64_t asked = w.peers.sent(2, d, 500);
+	CHECK(asked == 501 && ev.seen.at(2).asked == 501 && ev.seen.at(2).last_ask == 501);
+	CHECK(w.peers.sent(2, d, 900) == 900 && ev.seen.at(2).asked == 501 && ev.seen.at(2).last_ask == 900);
 }

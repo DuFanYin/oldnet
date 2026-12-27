@@ -14,7 +14,10 @@
 #include <vector>
 
 #include "protocol/base/bytes.h"
+#include "protocol/base/cached.h"
+#include "protocol/base/formats.h"
 #include "protocol/serving/headers.h"
+#include "protocol/serving/told.h"
 #include "protocol/transport/datagram.h"
 #include "tests/check.h"
 
@@ -82,13 +85,22 @@ struct Node {
 	Store store;
 	std::unique_ptr<Logs> logs;
 	std::unique_ptr<Headers> headers;
+	std::vector<Name> came;		// what came into the headers' memory, until taken
+	Told told{ 8 };			// what it said of them; its news, one a call
+	uint64_t told_at = 0;
+	int32_t news()
+	{
+		told.tick(++told_at, 1);
+		return told.news();
+	}
 
 	Node() { start(); }
 	void start()	// its process, on what its storage has written
 	{
 		store.asked.clear();
 		logs = std::make_unique<Logs>();
-		headers = std::make_unique<Headers>(*logs, store, 2048);
+		came.clear();
+		headers = std::make_unique<Headers>(*logs, store, 2048, came);
 		store.read.clear();
 		logs->found(store.logs_held());
 		headers->found(store.marks_held(), store.logs_held());
@@ -109,7 +121,8 @@ struct Node {
 			break;
 		case Store::Ask::What::mark:
 			store.marks.put(a.mark);
-			headers->wrote(a.mark);
+			if (headers->wrote(a.mark))
+				told.mark_written(a.mark.request.requester);
 			break;
 		}
 		return true;
@@ -359,14 +372,14 @@ TEST(header_memory_is_of_the_one_computed)
 	n.write_all();
 	CHECK(n.headers->queued().size() == 400 && n.store.logs.size() == 401);	// (a header each, and the log of the one)
 	CHECK(n.token(b1, 1) && n.token(b1, 0) && !n.headers->value(token_name(b1, 0)) && n.headers->held_bytes() == one);
-	CHECK(n.headers->tokens(b1) == 2 && n.headers->take_came() == (std::vector<Name>{ request_name(a1), token_name(a1, 0) }));
+	CHECK(n.headers->tokens(b1) == 2 && Changes::take(n.came) == (std::vector<Name>{ request_name(a1), token_name(a1, 0) }));
 	n.write_all();
 	n.headers->compute(b1);
 	CHECK(!n.headers->held(b1) && !n.headers->held(a1) && !n.headers->value(request_name(a1)) && n.headers->held_bytes() == 0);
 	CHECK(n.store.read.size() == 3 && n.token(b1, 2) && n.headers->value(token_name(b1, 2)));
 	n.reads();
 	CHECK(n.headers->held(b1) && n.headers->held(b1)->tokens.size() == 3 && int_at(*n.headers->value(token_name(b1, 1)), 0) == token_of(b1, 1));
-	CHECK(n.headers->take_came().size() == 4 && n.headers->take_came().empty());
+	CHECK(Changes::take(n.came).size() == 4 && Changes::take(n.came).empty());
 	n.hear({ ended(b1) });
 	CHECK(!n.headers->held(b1) && n.headers->held_bytes() == 0);
 }
@@ -377,7 +390,7 @@ TEST(header_memory_is_of_the_one_computed)
 TEST(header_turns)
 {
 	Node n;
-	CHECK(n.headers->news() == -1 && n.headers->after(-1) == -1);
+	CHECK(n.news() == -1 && n.headers->after(-1) == -1);
 	n.hold(c1);
 	for (int i = 0; i < n_gen; i++)
 		n.make(c1);
@@ -388,7 +401,7 @@ TEST(header_turns)
 	const auto news = [&](int k) {
 		std::vector<int32_t> out;
 		for (int i = 0; i < k; i++)
-			out.push_back(n.headers->news() - 100);
+			out.push_back(n.news() - 100);
 		return out;
 	};
 	const auto turns = [&](int32_t last, int k) {
@@ -535,7 +548,7 @@ TEST(headers_at_random)
 		};
 		const auto meet = [&](Node &a, Node &b) {
 			for (const auto &[x, y] : { std::pair{ &a, &b }, std::pair{ &b, &a } })
-				if ((turn[x] = x->headers->news()) < 0)
+				if ((turn[x] = x->news()) < 0)
 					turn[x] = last[{ x, y }] = x->headers->after(last[{ x, y }]);
 			speak(a, b), speak(b, a);
 		};

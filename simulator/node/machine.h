@@ -12,7 +12,7 @@
 
 #include "device/core.h"
 #include "device/storage.h"
-#include "protocol/node.h"
+#include "protocol/node/node.h"
 #include "simulator/base/rng.h"
 #include "simulator/node/environment.h"
 #include "simulator/node/work_meter.h"

@@ -7,6 +7,7 @@
 #include <memory>
 #include <vector>
 
+#include "protocol/base/cached.h"
 #include "protocol/exchange/reads.h"
 #include "tests/check.h"
 
@@ -43,7 +44,8 @@ struct Asked {
 // still is not read, and takes no other's place
 TEST(reads_three_of_the_longest_at_once_the_first_asked_first)
 {
-	Reads r(longest);
+	std::vector<Name> came;
+	Reads r(longest, came);
 	Asked reads;
 	for (int32_t k : { 5, 3, 7, 9, 1 })
 		r.ask(value(k), Class::step, 10);
@@ -73,7 +75,8 @@ TEST(reads_three_of_the_longest_at_once_the_first_asked_first)
 // and once those held go the others are read
 TEST(reads_short_values_as_many_as_take_the_room)
 {
-	Reads r(longest);
+	std::vector<Name> came;
+	Reads r(longest, came);
 	for (int32_t k = 0; k < 100; k++)
 		r.ask(value(k), Class::bulk, 10);
 	const size_t size = 800, room = 3 * (longest + value_held);
@@ -107,7 +110,8 @@ TEST(reads_short_values_as_many_as_take_the_room)
 // class before too, it is read for each
 TEST(reads_one_more_copy_when_no_other_waits)
 {
-	Reads r(longest);
+	std::vector<Name> came;
+	Reads r(longest, came);
 	Asked reads;
 	for (int32_t k : { 5, 6, 7, 8 })
 		r.ask(range(k), Class::spare, 10);
@@ -129,13 +133,14 @@ TEST(reads_one_more_copy_when_no_other_waits)
 	reads.of(r);
 	CHECK(reads.names == (std::vector<Name>{ range(4), range(8) }));
 	r.came(range(8), bytes(longest), 50);	// (read once, for both)
-	CHECK(r.held(range(8), Class::bulk) && r.held(range(8), Class::spare) && r.take_came().back() == range(8));
+	CHECK(r.held(range(8), Class::bulk) && r.held(range(8), Class::spare) && Changes::take(came).back() == range(8));
 }
 
 // Each class has a room of its own: what fills one keeps nothing of another from being read
 TEST(reads_of_each_class_apart)
 {
-	Reads r(longest);
+	std::vector<Name> came;
+	Reads r(longest, came);
 	Asked reads;
 	for (int32_t k = 0; k < 5; k++)
 		r.ask(range(k), Class::bulk, 10);
@@ -152,7 +157,8 @@ TEST(reads_of_each_class_apart)
 // room of what is read of the same value for a node that waits for it
 TEST(reads_of_a_value_for_each_class_go_apart)
 {
-	Reads r(longest);
+	std::vector<Name> came;
+	Reads r(longest, came);
 	Asked reads;
 	for (int32_t k : { 0, 1, 2, 3 })
 		r.ask(range(k), Class::bulk, 10);
@@ -174,7 +180,8 @@ TEST(reads_of_a_value_for_each_class_go_apart)
 	reads.of(r);
 	CHECK(waits && reads.names == (std::vector<Name>{ range(0) }) && !r.held(range(0), Class::bulk));
 	// ... one read once for both no less: the one more copy's pieces wait for the link up, and are given still
-	Reads both(longest);
+	std::vector<Name> came_both;
+	Reads both(longest, came_both);
 	for (Class c : { Class::bulk, Class::spare })
 		both.ask(range(8), c, 0);
 	reads.of(both);
@@ -191,12 +198,13 @@ TEST(reads_of_a_value_for_each_class_go_apart)
 // the next look, looked for so often and no more
 TEST(reads_are_held_a_while_after_the_last_piece_left)
 {
-	Reads r(longest);
+	std::vector<Name> came;
+	Reads r(longest, came);
 	Asked reads;
 	r.ask(range(0), Class::bulk, 0);
 	reads.of(r);
 	r.came(range(0), bytes(100), 10);
-	CHECK(r.take_came() == (std::vector<Name>{ range(0) }) && r.take_came().empty() && r.bytes() == 100);
+	CHECK(Changes::take(came) == (std::vector<Name>{ range(0) }) && Changes::take(came).empty() && r.bytes() == 100);
 	{
 		const Reads::Bytes waits = r.held(range(0), Class::bulk);
 		r.gave(range(0), Class::bulk, 20);

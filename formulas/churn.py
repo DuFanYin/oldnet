@@ -62,7 +62,8 @@ def binom_least(n, p, m):
 def of_most(on, k):
     """what a token takes more, of the bound after_loss has for it, by the share f of the stages with a shard short of a
     node (on: how many nodes each shard has): a step waits at each such stage, and the stages with none go on as they
-    were. Measured: 0.3 with 8 of 320 shards short (f about 0.33), 0.4 with 8 of 40 (0.36), 0.95 with 30 of 320 (0.79)"""
+    were. Measured: 0.3 with 8 of 320 shards short (f about 0.33), 0.4 with 8 of 40 (0.36), 0.95 with 30 of 320
+    (0.79)"""
     G, P, _ = facts.layout()
     f = sum(any(m < k for m in on[g * P : (g + 1) * P]) for g in range(G)) / G
     return min(0.95, max(0.0, 1.35 * f - 0.12))

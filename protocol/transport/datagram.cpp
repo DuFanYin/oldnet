@@ -1,33 +1,14 @@
 #include "protocol/transport/datagram.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
-#include <format>
-
-#include "protocol/base/bytes.h"
 
 namespace protocol {
 
-std::string RequestId::str() const { return *this ? std::format("{}/{}", requester, number) : "none"; }
-
-std::string Name::str() const
-{
-	switch (kind) {
-	case Kind::request: return "request";
-	case Kind::token: return std::format("Y({})", step);
-	case Kind::handed: return std::format("H({},{})", at, step);
-	case Kind::part: return std::format("A({},{},{}){}", at, (int)round, step, slice >= 0 ? std::format("/{}", slice) : "");
-	case Kind::sum: return std::format("S({},{},{}){}", at, (int)round, step, slice >= 0 ? std::format("/{}", slice) : "");
-	case Kind::weights: return std::format("W({},{})", at, step);
-	case Kind::rows: return std::format("R({},{})", at, step);
-	case Kind::tables: return std::format("T({},{})", at, step);
-	}
-	return "?";
-}
-
 namespace {
 
-constexpr uint32_t form = 35;	// the datagram's form: what it carries and how (of the group's identity)
+constexpr uint32_t form = 35;	// wire format version; part of the group's identity
 
 struct Writer {
 	std::vector<char> out;
@@ -51,9 +32,7 @@ struct Writer {
 		put(n.step);
 		put(n.slice);
 	}
-	// A roster's entry: the node, its life and its count; the shard it is on; of its storage, the layout's shards it
-	// lacks and the stages it lacks the tables of, each if any (a byte says which), and the shards it holds besides,
-	// one by one; the shards it left
+	// A roster entry on the wire. `lacks` and `no_tables` are present only when nonzero; a flags byte says which.
 	void put_listing(const Listing &e)
 	{
 		put(e.node);
@@ -112,8 +91,8 @@ struct Reader {
 			ok = false;
 		return n;
 	}
-	// (as put_listing writes it, and no other way: the shards it names ascending, none past the most a layout has, and of
-	// those it left no more than an entry says)
+	// Accepts only what put_listing can write: shard lists strictly ascending and below shards_most, at most
+	// left_most shards left, flags that match nonzero fields.
 	Listing listing()
 	{
 		Listing e;
@@ -149,7 +128,8 @@ struct Reader {
 	}
 };
 
-// what an answer says where one of a value held says the bytes before it: not held; not held, and its ask kept; being read
+// Codes in an answer's `ahead` field on the wire: not held; not held and the ask kept; held and being read from
+// storage.
 constexpr uint32_t not_held = UINT32_MAX, not_held_kept = UINT32_MAX - 1, held_reading = UINT32_MAX - 2;
 
 void put_head(Writer &w, const Datagram &d, uint32_t group)
@@ -166,7 +146,7 @@ void put_head(Writer &w, const Datagram &d, uint32_t group)
 	const OffLayout &off = self.storage;
 	const bool as_layout = off == OffLayout{};
 	w.put((uint8_t)(self.loaded << 1 | !as_layout << 3));
-	if (!as_layout) {	// its storage is not as the layout has it: what it lacks, what it holds besides
+	if (!as_layout) {
 		w.put(off.lacks);
 		w.put((uint8_t)(off.more.size() | (off.no_tables != 0) << 7));
 		if (off.no_tables)
@@ -233,7 +213,7 @@ uint32_t name_digest(const Name &n)
 {
 	Writer w;
 	w.put_name(n);
-	uint64_t h = 14695981039346656037ull;	// FNV-1a, of the name's bytes as a datagram has them; folded
+	uint64_t h = 14695981039346656037ull;	// FNV-1a over the name's wire bytes, folded to 32 bits
 	for (char c : w.out) {
 		h ^= (uint8_t)c;
 		h *= 1099511628211ull;
@@ -243,7 +223,7 @@ uint32_t name_digest(const Name &n)
 
 size_t listing_bytes(const Listing &e)
 {
-	// the node, its life, its count, the shard, which of the two it lacks; the counts of the shards held besides and left
+	// 19: node 4, life 8, seq 4, shard 2, flags 1; then the optional words and the two counted lists
 	return 19 + (e.storage.lacks ? 4 : 0) + (e.storage.no_tables ? 4 : 0) + 2 + 2 * e.storage.besides().size() + 1 + 2 * e.left.size();
 }
 
@@ -251,7 +231,8 @@ uint64_t listing_digest(const Listing &e)
 {
 	Writer w;
 	w.put_listing(e);
-	uint64_t h = 14695981039346656037ull;	// FNV-1a of its bytes, then mixed, so that the xor of many is as good as each
+	// FNV-1a over its wire bytes, then a finalizer, so that the xor of many digests is as good as each
+	uint64_t h = 14695981039346656037ull;
 	for (char c : w.out) {
 		h ^= (uint8_t)c;
 		h *= 1099511628211ull;
@@ -289,7 +270,6 @@ uint32_t group_identity(const Layout &l, const Terms &t, const Timing &times)
 	for (uint64_t v : { (uint64_t)t.n_ctx, t.range_bytes, (uint64_t)t.requesters_heard, t.link.trip_ns, t.link.jitter_ns, up, down,
 			    (uint64_t)t.allreduce_slices, times.poll, times.timeout, times.meet })
 		mix(v);
-	// the model's shape: which values there are, and how many bytes each all-reduce, what is handed on and each shard's weights are
 	mix(t.model.stages.size());
 	for (const ModelShape::Stage &s : t.model.stages) {
 		mix(s.allreduces.size());
@@ -353,7 +333,6 @@ bool decode_piece(const std::vector<char> &bytes, uint32_t group, Piece &p, int3
 
 size_t header_size(const Datagram &d)
 {
-	// the group, from, the stamps, self, the counts
 	return head_bytes + section_bytes + storage_bytes(d.self.storage) + requests_bytes(d) + listings_bytes(d.entries) + ask_bytes * d.asks.size() +
 	       (d.answers.empty() ? 0 : 1 + answer_bytes * d.answers.size()) + (d.ago.empty() ? 0 : ago_head_bytes + d.ago.size()) +
 	       (d.as_before ? as_before_bytes : 0) + (d.as_before_answer ? as_before_answer_bytes : 0);
@@ -519,30 +498,25 @@ std::vector<Piece> pieces_asked(const Ask &a, const std::vector<char> &bytes, ui
 	return out;
 }
 
-std::vector<char> encode_request(const Request &r)
+namespace {
+
+// Whether what is said of a node's shards is within the layout: the one it is on, those its storage holds besides (a
+// bit each, no byte past the last shard's), those it left (ascending, as a datagram has them).
+bool of_layout(const Layout &l, int32_t shard, const OffLayout &storage, const std::vector<int32_t> &left = {})
 {
-	std::vector<char> b;
-	for (int32_t v : { r.id.requester, (int32_t)r.id.number, r.n_gen, r.chunk_len, (int32_t)r.prompt.size() })
-		put_int(b, v);
-	for (int32_t t : r.prompt)
-		put_int(b, t);
-	return b;
+	const std::vector<uint8_t> &more = storage.more;
+	// one past the last it holds besides
+	const size_t past = more.empty() ? 0 : 8 * (more.size() - 1) + (size_t)std::bit_width(more.back());
+	return shard < l.S && more.size() <= ((size_t)l.S + 7) / 8 && past <= (size_t)l.S && (left.empty() || left.back() < l.S);
 }
 
-bool decode_request(const std::vector<char> &b, Request &r)
+}	// namespace
+
+bool of_layout(const Layout &l, const Graph &graph, const Datagram &d)
 {
-	if (b.size() < 20)
-		return false;
-	r.id = RequestId{ int_at(b, 0), (uint32_t)int_at(b, 4) };
-	r.n_gen = int_at(b, 8);
-	r.chunk_len = int_at(b, 12);
-	const int32_t m = int_at(b, 16);
-	if (m < 0 || b.size() != 20 + 4 * (size_t)m)
-		return false;
-	r.prompt.resize((size_t)m);
-	for (int32_t k = 0; k < m; k++)
-		r.prompt[(size_t)k] = int_at(b, 20 + 4 * (size_t)k);
-	return true;
+	return std::all_of(d.asks.begin(), d.asks.end(), [&](const Ask &a) { return graph.of_layout(a.name); }) &&
+	       std::all_of(d.answers.begin(), d.answers.end(), [&](const Answer &s) { return graph.of_layout(s.name); }) && of_layout(l, d.self.shard, d.self.storage) &&
+	       std::all_of(d.entries.begin(), d.entries.end(), [&](const Listing &e) { return of_layout(l, e.shard, e.storage, e.left); });
 }
 
 }	// namespace protocol

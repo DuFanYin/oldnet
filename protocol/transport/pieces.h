@@ -1,5 +1,6 @@
-// Bytes that come in pieces, put together: which pieces are there, and a parity kept until all but one of its run came.
-// It knows nothing of what the bytes are, nor of whom they are asked: whoever takes pieces of something has one.
+// Reassembly of bytes that arrive in pieces: which pieces have arrived, and one parity kept until all but one piece of
+// its run has arrived. It knows nothing of what the bytes are or of whom they are asked: whoever takes pieces of
+// something has one.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -16,20 +17,21 @@ struct Assembly {
 	std::vector<char> bytes;
 	std::vector<bool> have;
 	uint32_t missing = 0;
-	// a parity that came with more than one of its pieces missing (some may be on their way still), the latest: once
-	// all but one of them came, that one is made of it
+	// The latest parity that arrived with more than one piece of its run missing (some may still be in flight):
+	// once all but one have arrived, that one is rebuilt from it.
 	std::optional<Piece> parity;
 
-	// a piece is one of bytes in pieces: at a piece's place, of a piece's length (a parity: of a run that fits)
+	// Whether a piece is well-formed: at a piece boundary, within the value, and of a piece's length there (a
+	// parity: parity_fits).
 	static bool fits(const Piece &p)
 	{
 		return p.off % piece_bytes == 0 && !(p.total > 0 && p.off >= p.total) && (p.parity ? parity_fits(p) : p.bytes.size() == piece_len(p.total, p.off));
 	}
 	bool whole() const { return !have.empty() && missing == 0; }
 
-	// What is asked next of it, a window's bytes from the first piece missing (off: where that is): of the window, the
-	// pieces missing only, each run of them (those that came after a lost one stay), 16 runs at most. None of it
-	// here yet, or nothing missing in the window: none (the window is asked whole)
+	// What to ask next: within `window` bytes from the first missing piece (off: its offset), the runs of missing
+	// pieces as (offset, length), 16 at most. Pieces that arrived after a lost one are not asked for again. Empty
+	// when no piece has arrived yet (the window is then asked whole) or none is missing.
 	std::vector<std::pair<uint32_t, uint32_t>> gaps(uint32_t window, uint32_t &off) const
 	{
 		std::vector<std::pair<uint32_t, uint32_t>> out;
@@ -46,7 +48,7 @@ struct Assembly {
 		}
 		return out;
 	}
-	// the pieces missing of the run of the parity kept, each run of them (none kept: none)
+	// The missing pieces of the kept parity's run, as (offset, length) runs (empty: no parity kept).
 	std::vector<std::pair<uint32_t, uint32_t>> parity_gaps() const
 	{
 		std::vector<std::pair<uint32_t, uint32_t>> out;
@@ -61,9 +63,10 @@ struct Assembly {
 			}
 		return out;
 	}
-	// the window asked (off, len) came half: the rest and as much again is asked at once, what is on its way is not
-	// given again. (last_once: the last window of the bytes is asked on at no half. A window past the bytes' end, asked
-	// of bytes that then began anew shorter: none of it is to come)
+	// Whether the first half of the window asked, (off, len), has arrived: the rest and as much again is then asked
+	// at once, and what is in flight is not sent again. last_once: false for the value's last window, which is not
+	// asked again at the half. A window past the end (asked before the value restarted shorter) is clamped to
+	// nothing.
 	bool half_come(uint32_t off, uint32_t len, bool last_once) const
 	{
 		const uint32_t pieces = (uint32_t)have.size(), from = std::min(pieces, off / piece_bytes);
@@ -72,10 +75,12 @@ struct Assembly {
 		       std::all_of(have.begin() + from, have.begin() + std::max(from, from + (to - std::min(from, to) + 1) / 2), [](bool h) { return h; });
 	}
 
-	// What a piece that fits brought: nothing (held already; a parity of a run none of which is missing); a parity
-	// kept, more than one of its run missing; or a piece put in its place, and with it what the parity kept made
+	// What put() did with a well-formed piece. nothing: it was already there, or it is a parity of a run with none
+	// missing. parity_kept: a parity of a run with more than one missing. placed: a piece stored, and with it any
+	// piece the kept parity could then rebuild.
 	enum class Put : uint8_t { nothing, parity_kept, placed };
-	// (bytes of another length than the piece says begin anew: the piece is of what is asked now)
+	// Requires fits(p). A piece whose `total` differs from the assembly's restarts it: the piece is of what is
+	// asked now.
 	Put put(const Piece &p)
 	{
 		const uint32_t pieces = pieces_of(p.total);
@@ -106,7 +111,9 @@ struct Assembly {
 			from = &made;
 		} else if (have[k])
 			return Put::nothing;
-		for (;;) {	// the piece; and with it, what the parity kept is all but one of: that one too
+		// store the piece; if the kept parity's run then lacks exactly one piece, rebuild that one and store it
+		// too
+		for (;;) {
 			std::copy(from->begin(), from->end(), bytes.begin() + (size_t)k * piece_bytes);
 			have[k] = true;
 			missing--;

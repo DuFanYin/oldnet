@@ -5,8 +5,7 @@
 
 namespace protocol {
 
-// a piece of a value asked for, of whichever node it came (a name's bytes are the same on each): the whole value, once
-// every piece came
+// A piece counts whichever node it came from: a name's bytes are the same on every node.
 bool Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t now, std::optional<std::vector<char>> &whole, bool last_once, uint64_t span, bool &began)
 {
 	auto a = asked.find(p.name);
@@ -15,32 +14,35 @@ bool Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t now, std
 	began = !coming.contains(p.name);
 	Assembly &s = comes(p.name);
 	switch (s.put(p)) {
-	case Assembly::Put::nothing:	// (it came before, of another: this one gives all the same)
+	case Assembly::Put::nothing:	// a duplicate, first brought by another node: this node gives all the same
 		holds(a->second, of, life);
 		gives(a->second, of);
 		return false;
-	case Assembly::Put::parity_kept:	// its run left before it: what is missing of the run a jitter's span from now was lost
+	// its run left before it: what is still missing of the run a jitter span from now was lost
+	case Assembly::Put::parity_kept:
 		gives(a->second, of);
 		lost_by(a->second, now + span, false, of);
 		return true;
 	case Assembly::Put::placed: break;
 	}
-	a->second.kept = {};	// the value is there: its ask waits no more for it to be made (what is missing of it is asked for)
+	// the value exists: its ask waits no more for it to be made (what is missing of it is asked for)
+	a->second.kept = {};
 	holds(a->second, of, life);
 	gives(a->second, of);
-	if (!a->second.lost_all && !s.parity)	// (the parity kept made its piece: nothing of its run is missing)
+	if (!a->second.lost_all && !s.parity)	// the parity kept made its piece: nothing of its run is missing
 		a->second.lost_at = 0;
 	if (s.missing == 0) {
 		whole = std::move(s.bytes);
 		coming.erase(p.name);
-		if (notes)
-			noted.push_back(p.name);
+		if (noted)
+			noted->push_back(p.name);
 		came.emplace_back(p.name, std::move(a->second.places_));
 		goes(a);
 		return true;
 	}
-	asked_at(a->second, now);	// it comes: asked again only once none has come for a while
-	if (s.half_come(a->second.off, a->second.len, last_once))	// the window asked came half: asked on at once
+	asked_at(a->second, now);	// it is arriving: asked again only once no piece has come for a while
+	// half of the window asked has arrived: more is asked at once
+	if (s.half_come(a->second.off, a->second.len, last_once))
 		asked_at(a->second, 0);
 	return true;
 }
@@ -91,8 +93,8 @@ void Fetch::want(size_t group, size_t at, const std::optional<Want> &w)
 	is = w;
 	if (w && !one)
 		wanted_at(w->name, p);
-	// wanted for more than it was asked for as: said at once, so that who gives it gives it as that. And one whose ask
-	// stands is looked at now: what is wanted of it is other than as it was left
+	// Wanted for a higher class than it was asked as: said at once, so that its giver gives it as that class. And
+	// an ask that stands is due now: what is wanted of it is not as it was left.
 	if (w)
 		if (const auto a = asked.find(w->name); a != asked.end() && ((a->second.place() == p && w->of < a->second.of) || a->second.until_ != 0))
 			asked_at(a->second, 0);
@@ -131,8 +133,8 @@ void Fetch::said()
 		if (it == asked.end() || !it->second.places_.empty())	// (gone, or wanted at another place since)
 			continue;
 		goes(it);
-		if (coming.erase(n) > 0 && notes)
-			noted.push_back(n);
+		if (coming.erase(n) > 0 && noted)
+			noted->push_back(n);
 	}
 }
 
@@ -166,7 +168,8 @@ void Fetch::answered(const Answer &s, int32_t of, const Stamp &at, uint64_t echo
 		a.still = false;
 		return;
 	}
-	const bool one = w.of == of && w.at.life == at.life && w.in == a.of;	// this one's word before, of the same line
+	// this one's word before, of the same line
+	const bool one = w.of == of && w.at.life == at.life && w.in == a.of;
 	if (one && at.t < w.at.t + apart[(size_t)a.of])
 		return;
 	a.still = one && !w.gave && s.ahead >= w.ahead;

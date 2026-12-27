@@ -32,7 +32,7 @@
 //   first copy is pulled of it (these copies go after all else), shared among those that refill so of it; its own link
 //   down and its storage's writes at most (formulas/link.py, refilled; its own shard's read, which takes the storage
 //   meanwhile, is no part of it where the links are slower). None of the time it catches a request up: its log's values go first, and these copies
-//   begin no new range meanwhile (protocol/serving/weights_exchange.h, pressed);
+//   begin no new range meanwhile (protocol/exchange/wants.h, WeightsWanted::pressed);
 // And of each node's core, the part its protocol's and its kernel's work takes, of the node it takes the most of: while a
 // request goes on with nothing lost (core-walk), and while something is, or its own storage lacks what the layout has it
 // hold and takes that in (core-recovery).

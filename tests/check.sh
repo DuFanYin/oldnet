@@ -6,7 +6,7 @@
 #             the simulation's small runs in place of its standard outputs (small: tests/sim_small.sh into
 #             runs/check/<name>/small/, each run meeting its own verdict; with <base dir>, another quick check's
 #             small/ or sim_small.sh's out dir, each output the same as the base's, byte for byte; after its line, how
-#             fast the recoveries went, part by part, beside the base's), layers, scale,
+#             fast the recoveries went, part by part, beside the base's), layers, scale, units,
 #             numbers and pytests. No mutants, no Python's lint, no emulator's
 #   build     build/ made again from empty: it must build with no warning
 #   ctest     the unit tests and the simulation's scenarios
@@ -25,6 +25,10 @@
 #   scale     each use of the number of nodes in the protocol, and each walk of a table with an entry a node, listed
 #             with when it runs, none in a message's, a question's or a tick's work but those listed as owed
 #             (tests/scale_bounds.py, tests/scale_bounds.tsv, tests/scale_tables.tsv)
+#   units     who touches whose fields in the protocol, by clang's syntax tree, against the table of its units: each
+#             unit's fields written by its own functions, what a function touches of another unit in its unit's reads
+#             or writes, no bundle of references, what a decision does that nothing takes back in its one place; what
+#             today's code owes the table listed there, a list that only shrinks (tests/units.py, tests/units.tsv)
 #   numbers   the model's code: every module of it runs and prints each number its write-up cites as cited
 #             (tests/cited_numbers.py; a few seconds, on build/'s programs)
 #   ruff      the Python's lint
@@ -239,6 +243,14 @@ if [ $rc -eq 0 ]; then
 	say scale PASS "$(tail -1 "$O/scale.out" | sed 's/^scale_bounds: //')"
 else
 	say scale FAIL "exit $rc ($O/scale.out)"
+fi
+
+uv run python tests/units.py > "$O/units.out" 2>&1
+rc=$?
+if [ $rc -eq 0 ]; then
+	say units PASS "$(tail -1 "$O/units.out" | sed 's/^units: //')"
+else
+	say units FAIL "exit $rc: $(tail -1 "$O/units.out" | sed 's/^units: //') ($O/units.out)"
 fi
 
 if [ $built -eq 1 ]; then

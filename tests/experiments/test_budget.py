@@ -52,19 +52,20 @@ class Layouts(unittest.TestCase):
         the peak are the sums of their items. What a node makes for others and its tables follow from the layout, not
         the stage: the same on each. Its tables (Node::held_most), of N nodes, each its own shard here (S = N):
         1053 bytes a node (its entry among those heard, with its record and its places among those looked at again by
-        their times, 320; when it was last known alive, whether it was taken as gone at the last look and its place among those that
-        were or were not, 57; its stage and how far its log of the request is, and its place among its stage's by that,
-        56; the graph's, 268: its places on the graph's lists and their heads, its entry among a
+        their times, 320; when it was last known alive, whether it was taken as gone at the last look and its place
+        among those that were or were not, 57; its stage and how far its log of the request is, and its place among its
+        stage's by that, 56; the graph's, 268: its places on the graph's lists and their heads, its entry among a
         shard's guests, the shards it left and those it stores besides; its roster's entry, 264, the twelve shards it
         left last among it, and what was told to it, 88);
         twice a bit a shard of what each node's storage holds besides the layout's, in bytes (what is heard of it, and
         its roster's entry); 16 requesters heard, an entry each, 320 bytes, and the place of its request among
         the headers, 352; of the request it computes, its header: 8 bytes a
-        position, as it came and as it is read, and a token a position, 48 each; the pieces its link up gives in a timeout, 20 Mbit/s for 4 s in pieces of 896 bytes, 11160, 48 bytes
-        each; the places on it of the values given last, each a piece's at least, which stay for four times the 73 ms
-        until an ask is said again: 814, 192 bytes each; and the asks it keeps (Give::Most), 160 bytes each: for what
-        is in its storage, of its shard's weights, of its logs and of its lane, as many each as its link up gives pieces
-        in the 73 ms until an ask is said again, 203; for what it is to make, what those who take it ask for
+        position, as it came and as it is read, and a token a position, 48 each; the pieces its link up gives in a
+        timeout, 20 Mbit/s for 4 s in pieces of 896 bytes, 11160, 48 bytes each; the places on it of the values given
+        last, each a piece's at least, which stay for four times the 73 ms until an ask is said again: 814, 192 bytes
+        each; and the asks it keeps (Give::Most), 160 bytes each: for what is in its storage, of its shard's weights,
+        of its logs and of its lane, as many each as its link up gives pieces in the 73 ms until an ask is said again,
+        203; for what it is to make, what those who take it ask for
         were it the one node of its shard left, as many of each other shard as a shard has nodes (two at the least):
         P - 1 others its part and its slice of the sum of each all-reduce (two a layer, a third in the PLE layer) and of
         the handoff's, of the step they compute and of the next; P the handoff's two values of the step they compute and
@@ -77,11 +78,13 @@ class Layouts(unittest.TestCase):
             self.assertEqual({(s["serving"], s["node_tables"]) for s in st}, {(st[0]["serving"], st[0]["node_tables"])})
             N = S = G * P
             # (the PLE layer's products an all-reduce more, where they are split)
-            rounds = [1 + (P > 1 and max(2 * (s["last"] - s["first"] + 1) + (ple and s["first"] <= PLE_LAYER <= s["last"])
+            rounds = [1 + (P > 1 and max(2 * (s["last"] - s["first"] + 1) +
+                                         (ple and s["first"] <= PLE_LAYER <= s["last"])
                                          for s in st)) for ple in (0, 1)]
             self.assertIn(st[0]["node_tables"] - 1053 * N - 2 * N * ((S + 7) // 8) - 16 * (320 + 352) - 11160 * 48 -
                           814 * 192 - 2048 * (8 + 48),
-                          [(3 * 203 + m) * 160 + m * 64 for m in (2 * ((P - 1) * 2 * r * 2 + P * 2 * 3) for r in rounds)])
+                          [(3 * 203 + m) * 160 + m * 64
+                           for m in (2 * ((P - 1) * 2 * r * 2 + P * 2 * 3) for r in rounds)])
             for s in st:
                 self.assertLessEqual(s["first"], s["last"])
                 self.assertEqual(s["running"], sum(s[k] for k in ("held", "kv_cache", "kept", "flight", "graphs",

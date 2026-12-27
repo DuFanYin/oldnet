@@ -10,7 +10,6 @@
 
 #include "protocol/base/reduce.h"
 #include "protocol/serving/log.h"
-#include "protocol/serving/logs_exchange.h"
 #include "tests/check.h"
 
 using namespace protocol;
@@ -27,6 +26,9 @@ struct Store : NodeStorage {
 	void log_read(const LogId &id, const Name &n, bool) override { read.emplace_back(id, n); }
 	void log_drop(const LogId &id) override { dropped.push_back(id); }
 };
+
+// how far a log is put is asked with verifying on, which looks again where it would not; or off (quiet)
+const Verifier checks(true, {}), quiet(false, {});
 
 std::shared_ptr<const std::vector<char>> bytes(char c) { return std::make_shared<const std::vector<char>>(4, c); }
 
@@ -121,23 +123,23 @@ TEST(log_lists_what_is_put)
 	log.put(a0, bytes('a'), store);
 	log.put(a0, bytes('a'), store);
 	CHECK(store.put.size() == 1 && store.put[0].first == id && store.put[0].second == a0);
-	CHECK(log.puts(a0) && log.has(a0) && log.to(4, cell).shared == EMPTY && log.putting_bytes() == 4);
+	CHECK(log.puts(a0) && log.has(a0) && log.to(4, cell, checks).shared == EMPTY && log.putting_bytes() == 4);
 	log.put(b0, bytes('b'), store);
-	CHECK(log.to(4, cell).shared == 0 && log.putting_bytes() == 8);	// put, though not written
+	CHECK(log.to(4, cell, checks).shared == 0 && log.putting_bytes() == 8);	// put, though not written
 	log.wrote(a0);
 	CHECK(log.has(a0) && !log.puts(a0) && log.putting_bytes() == 4);
 	log.put(a0, bytes('a'), store);		// written: not again
 	log.wrote(b1);				// not put by this list: nothing
 	CHECK(store.put.size() == 2 && !log.has(b1) && log.putting_bytes() == 4);
 	log.put(b1, bytes('d'), store);
-	CHECK(log.to(4, cell).shared == 0);		// step 1 lacks a1
+	CHECK(log.to(4, cell, checks).shared == 0);		// step 1 lacks a1
 	log.put(a1, bytes('c'), store);
-	CHECK(log.to(4, cell).shared == 1 && log.has(a0) && log.has(b1));
+	CHECK(log.to(4, cell, checks).shared == 1 && log.has(a0) && log.has(b1));
 	log.drop(store);
-	CHECK(store.dropped == std::vector<LogId>{ id } && !log.has(a0) && log.putting().empty() && log.to(4, cell).shared == EMPTY);
+	CHECK(store.dropped == std::vector<LogId>{ id } && !log.has(a0) && log.putting().empty() && log.to(4, cell, checks).shared == EMPTY);
 	Log again(id);
 	again.found({ a0, b0, a1 });
-	CHECK(again.has(a1) && !again.has(b1) && again.to(4, cell).shared == 0);
+	CHECK(again.has(a1) && !again.has(b1) && again.to(4, cell, checks).shared == 0);
 	again.put(b0, bytes('b'), store);
 	CHECK(store.put.size() == 4);
 }
@@ -163,17 +165,17 @@ TEST(log_holds_by_the_cells_as_they_were)
 	for (int32_t i = 0; i < 2; i++)
 		for (const Name &n : *names(i))
 			log.put(n, bytes('a'), store);
-	CHECK(log.to(1, cell()) == (LogTo{ 1, 1 }));		// step 2 lacks what it hands on, its part and its rows
+	CHECK(log.to(1, cell(), checks) == (LogTo{ 1, 1 }));		// step 2 lacks what it hands on, its part and its rows
 	rows = false;	// its storage holds the tables from step 2 on
 	for (int32_t i = 2; i < 4; i++)
 		for (const Name &n : *names(i))
 			log.put(n, bytes('a'), store);
-	CHECK(log.to(1, cell()) == (LogTo{ 3, 3 }) && log.has(rows_name(r1, 0, 1)) && !log.has(rows_name(r1, 0, 2)) && !log.has(rows_name(r1, 0, 3)));
+	CHECK(log.to(1, cell(), checks) == (LogTo{ 3, 3 }) && log.has(rows_name(r1, 0, 1)) && !log.has(rows_name(r1, 0, 2)) && !log.has(rows_name(r1, 0, 3)));
 	q = 2;	// on shard 2: none of shard 2's parts
-	CHECK(log.to(2, cell()) == (LogTo{ 3, EMPTY }) && !log.has(part_name(r1, 2, handoff_round, 0)) && log.has(part_name(r1, 1, handoff_round, 0)));
+	CHECK(log.to(2, cell(), checks) == (LogTo{ 3, EMPTY }) && !log.has(part_name(r1, 2, handoff_round, 0)) && log.has(part_name(r1, 1, handoff_round, 0)));
 	CHECK(log.shards() == std::vector<int32_t>{ 1 });
 	q = 1;
-	CHECK(log.to(1, cell()) == (LogTo{ 3, 3 }));
+	CHECK(log.to(1, cell(), checks) == (LogTo{ 3, 3 }));
 }
 
 // What a stage's nodes log alike and a shard's parts are counted each for itself: a log filled of its stage's says how
@@ -188,14 +190,14 @@ TEST(log_counts_the_shared_and_the_parts_apart)
 			} };
 	for (int32_t i = 0; i < 4; i++)
 		log.put(handed_name(r1, 0, i), bytes('a'), store);
-	CHECK(log.to(1, cell) == (LogTo{ 3, EMPTY }));
+	CHECK(log.to(1, cell, checks) == (LogTo{ 3, EMPTY }));
 	log.put(part_name(r1, 1, handoff_round, 1), bytes('a'), store);
-	CHECK(log.to(1, cell) == (LogTo{ 3, EMPTY }));
+	CHECK(log.to(1, cell, checks) == (LogTo{ 3, EMPTY }));
 	log.put(part_name(r1, 1, handoff_round, 0), bytes('a'), store);
-	CHECK(log.to(1, cell) == (LogTo{ 3, 1 }) && log.to(0, cell) == (LogTo{ 3, EMPTY }));
+	CHECK(log.to(1, cell, checks) == (LogTo{ 3, 1 }) && log.to(0, cell, checks) == (LogTo{ 3, EMPTY }));
 	for (int32_t i = 2; i < 5; i++)
 		log.put(part_name(r1, 1, handoff_round, i), bytes('a'), store);
-	CHECK(log.to(1, cell) == (LogTo{ 3, 4 }));
+	CHECK(log.to(1, cell, checks) == (LogTo{ 3, 4 }));
 }
 
 // A name a step was found to lack is waited for as the step's cell was then: of another cell, one with no rows to take, the
@@ -212,8 +214,8 @@ TEST(log_looks_again_once_the_cell_is_another)
 			    } };
 	};
 	log.put(handed_name(r1, 0, 0), bytes('a'), store);
-	CHECK(log.to(0, cell(true)).shared == EMPTY && log.to(0, cell(true)).shared == EMPTY);
-	CHECK(log.to(0, cell(false)).shared == 0);
+	CHECK(log.to(0, cell(true), checks).shared == EMPTY && log.to(0, cell(true), checks).shared == EMPTY);
+	CHECK(log.to(0, cell(false), checks).shared == 0);
 }
 
 // How far a log is put is asked at the cost of the steps it moves on, however long the request: of a stage that hands
@@ -228,16 +230,18 @@ TEST(log_moves_on_a_step_at_a_time)
 				asked++;
 				return i < 2000 ? std::optional(std::vector<Name>{ handed_name(r1, 1, i) }) : std::nullopt;
 			} };
-	CHECK(log.to(7, cell).shared == EMPTY && asked <= 2);
+	CHECK(log.to(7, cell, quiet).shared == EMPTY && asked <= 2);
 	log.put(handed_name(r1, 1, 0), bytes('a'), store);
 	log.put(handed_name(r1, 1, 1), bytes('a'), store);
 	asked = 0;
-	CHECK(log.to(7, cell).shared == 1 && asked <= 3, std::format("{} cells asked", asked));	// (the two steps, and the next)
+	CHECK(log.to(7, cell, quiet).shared == 1 && asked <= 3, std::format("{} cells asked", asked));	// (the two steps, and the next)
 	asked = 0;
 	log.put(handed_name(r1, 1, 3), bytes('a'), store);
-	CHECK(log.to(7, cell).shared == 1 && asked == 0);
+	CHECK(log.to(7, cell, quiet).shared == 1 && asked == 0);
+	CHECK(log.to(7, cell, checks).shared == 1 && asked == 1);	// (verifying, the step is looked at again: it lacks the same)
+	asked = 0;
 	log.put(handed_name(r1, 1, 2), bytes('a'), store);
-	CHECK(log.to(7, cell).shared == 3);
+	CHECK(log.to(7, cell, checks).shared == 3);
 }
 
 // A node's logs: found as the process starts, or begun as a value comes to be held; a lane told their request is over
@@ -279,57 +283,6 @@ TEST(logs_of_a_node)
 	CHECK(logs.read_done(LogId{ r1, 0 }, handed_name(r1, 0, 0), false));
 }
 
-// A slice asked of a node's logs is given of the whole its log holds: held as the whole is, the whole read once for every
-// slice asked, and each cut of it (Graph::cut), the slices together the whole. The whole is held as long as pieces of a
-// slice cut of it wait, and goes with the last of them. A whole not read: no slice is made of it. Stage 0 of three shards,
-// an all-reduce that adds 8 bytes a token
-TEST(logs_give_a_slice_of_the_whole)
-{
-	const Layout three = block_layout(3, 3, 22, 3);
-	Terms t = terms_on(three);
-	t.model.stages[0].allreduces[0] = AllreduceBytes{ 0, 8 };
-	const Graph g(three, t);
-	const Timing times;
-	Store store;
-	Logs logs;
-	const Name whole = sum_name(r1, 0, 0, 1);
-	const std::vector<char> sum{ 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h' };
-	logs.put(LogId{ r1, 0 }, whole, std::make_shared<const std::vector<char>>(sum), store);
-	Headers headers(logs, store, 2048);
-	LogsExchange x(logs, headers, g, t, times, store);
-	CHECK(x.stores(slice_name(whole, 1)) && x.will_have(slice_name(whole, 0)) && x.stores(whole) && !x.holds(whole));
-	CHECK(!x.stores(slice_name(sum_name(r1, 0, 0, 2), 1)) && !x.stores(slice_name(sum_name(r1, 0, 1, 1), 1)));
-	for (int k = 0; k < 2; k++)
-		CHECK(x.read_for(slice_name(whole, k), Class::step, 0));
-	x.read(0);
-	x.read(0);
-	CHECK(store.read == (std::vector<std::pair<LogId, Name>>{ { LogId{ r1, 0 }, whole } }));
-	x.read_done(whole, true, std::vector<char>(sum), 0);
-	CHECK(logs.read_done(LogId{ r1, 0 }, whole, true));
-	{
-		std::vector<Values::Bytes> cut;
-		for (int k = 0; k < 3; k++) {
-			cut.push_back(x.to_give(slice_name(whole, k), Class::step));
-			CHECK(cut.back() && *cut.back() == *g.cut(slice_name(whole, k), sum));
-			x.gave(slice_name(whole, k), Class::step, 0);
-		}
-		CHECK(join_slices({ cut[0].get(), cut[1].get(), cut[2].get() }, 0) == sum);
-		cut.resize(1);
-		x.read(s_ns(1));
-		CHECK(x.holds(whole) && x.held_bytes() == sum.size());
-	}
-	x.read(s_ns(1) + times.read_kept(t.link));
-	CHECK(x.holds(whole));	// (held a while, for a piece lost)
-	x.read(s_ns(2));
-	CHECK(!x.holds(whole) && x.held_bytes() == 0);
-	// the whole not read: no slice is made of it
-	x.read_for(slice_name(whole, 2), Class::step, s_ns(2));
-	x.read(s_ns(2));
-	CHECK(store.read.size() == 2 && !logs.read_done(LogId{ r1, 0 }, whole, false));
-	x.read_done(whole, false, {}, s_ns(2));
-	CHECK(!x.to_give(slice_name(whole, 2), Class::step) && !x.to_give(whole, Class::step));
-}
-
 // The steps of a log of which a value is not written yet, those before one: a step goes once each of its values is
 TEST(log_counts_the_steps_not_written)
 {
@@ -348,38 +301,29 @@ TEST(log_counts_the_steps_not_written)
 	CHECK(log.steps_unwritten(2) == 1);
 }
 
-// What a node reads of its logs for others is bounded, however many ask: of what is wanted for one thing as many bytes as
-// two ranges of the weights, read or held, and the rest wait, those asked first the first, whatever their names
-TEST(logs_read_for_others_within_a_bound)
+// The shards a node reports in its roster entry by its logs: each shard whose parts of the handoff a log has; of a log
+// with none, its stage's first, unless the stage is the node's own, its home's or the one it is on; nothing of an empty
+// log; those of the logs used last first. And the steps not yet written, over all its logs
+TEST(logs_say_which_shards_their_node_is_asked_for)
 {
-	const Layout two = block_layout(2, 1, 5, 1);
-	const Terms t = terms_on(two);
-	const Graph g(two, t);
-	const Timing times;
+	const Layout l = block_layout(3, 2, 12, 1);
+	const int32_t id = 0, own = l.stage(l.home(id));
+	const int g1 = (own + 1) % 3, g2 = (own + 2) % 3;
+	const int32_t q = l.shard(g1, 1);
 	Store store;
 	Logs logs;
-	const auto name = [](int32_t i) { return handed_name(r1, 0, i); };
-	const size_t large = times.window(t.link);		// as large as a window of a value
-	for (int32_t i = 0; i < 12; i++)
-		logs.put(LogId{ r1, 0 }, name(i), std::make_shared<const std::vector<char>>(large, 'x'), store);
-	Headers headers(logs, store, 2048);
-	LogsExchange x(logs, headers, g, t, times, store);
-	const std::vector<int32_t> asked{ 9, 2, 11, 5, 0, 8, 1, 3, 10, 4 };
-	uint64_t now = s_ns(1), most = 0;
-	size_t came = 0;
-	for (int k = 0; k < 100 && came < asked.size(); k++, now += times.tick) {
-		for (size_t i = came; i < asked.size(); i++)	// (each asked for until it has it)
-			CHECK(x.read_for(name(asked[i]), Class::bulk, now));
-		x.read(now);
-		most = std::max(most, x.held_bytes());
-		for (; came < store.read.size(); came++) {
-			const Name n = store.read[came].second;
-			CHECK(n == name(asked[came]));
-			logs.read_done(LogId{ r1, 0 }, n, true);
-			x.read_done(n, true, std::vector<char>(large, 'x'), now);
-			x.gave(n, Class::bulk, now);
-		}
-		most = std::max(most, x.held_bytes());
-	}
-	CHECK(came == asked.size() && most >= 4 * large && most <= 3 * (t.range_bytes + value_held), std::format("{} came, {} held", came, most));
+	CHECK(shards_logged(l, id, l.home(id), logs).empty() && logs.steps_unwritten() == 0);
+	logs.put(LogId{ r1, own }, handed_name(r1, 0, 0), bytes('a'), store);
+	CHECK(shards_logged(l, id, l.home(id), logs).empty());
+	logs.put(LogId{ r1, g2 }, handed_name(r1, 0, 0), bytes('b'), store);
+	CHECK(shards_logged(l, id, l.home(id), logs) == std::vector<int32_t>{ l.shard(g2, 0) });
+	logs.put(LogId{ r1, g1 }, part_name(r1, q, handoff_round, 1), bytes('c'), store);
+	CHECK(shards_logged(l, id, l.home(id), logs) == (std::vector<int32_t>{ q, l.shard(g2, 0) }));
+	logs.put(LogId{ r1, g2 }, handed_name(r1, 0, 1), bytes('d'), store);	// (used last)
+	CHECK(shards_logged(l, id, l.home(id), logs) == (std::vector<int32_t>{ l.shard(g2, 0), q }));
+	CHECK(shards_logged(l, id, l.shard(g2, 1), logs) == std::vector<int32_t>{ q });	// (on that stage now: its own)
+	CHECK(shards_logged(l, id, -1, logs) == (std::vector<int32_t>{ l.shard(g2, 0), q }));
+	logs.found({ StoredLog{ LogId{ r2, g2 }, {} } });	// (an empty log says nothing)
+	CHECK(shards_logged(l, id, -1, logs) == (std::vector<int32_t>{ l.shard(g2, 0), q }));
+	CHECK(logs.steps_unwritten() == 4);	// (a step of the first log, two of the second, one of the third)
 }

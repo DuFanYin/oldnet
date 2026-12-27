@@ -1,5 +1,5 @@
-// What the protocol asks of a node's storage, and what the storage answers. The simulation (simulator/) gives every node
-// a made-up one, the runtime (runtime/) a real one.
+// What the protocol asks of a node's storage and what the storage answers. The simulator gives every node a made-up
+// one, the runtime a real one.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -11,61 +11,60 @@
 
 namespace protocol {
 
-// A request's header in a storage (spec/2-decisions/head) is a log of no stage: the request itself and its tokens, by
-// their names; what the node says of it is its mark
+// A request's header is stored as a log with no stage: the request and its tokens, by name. What the node says of the
+// request is its mark.
 inline LogId header_log(const RequestId &r) { return LogId{ r, -1 }; }
 inline bool of_header(const LogId &id) { return id.stage < 0; }
 
-// a log the storage holds when the process starts, with the names of the values written in it
+// A log the storage holds when the process starts, with the names of the values written in it.
 struct StoredLog {
 	LogId id;
 	std::vector<Name> names;
 };
 
-// What the protocol asks of the node's storage: the shards' weights and the tables' rows a node holds read for others, and
-// the requests' logs. They outlive the process. The defaults keep nothing.
+// A node's storage: the weights and tables it holds, read for other nodes and written as they are fetched; the
+// requests' logs and marks. What is written outlives the process. Reads and writes are done off the node's loop: their
+// results come later as Stored inputs, never from within the call. The default implementation keeps nothing.
 struct NodeStorage {
 	virtual ~NodeStorage() = default;
-	// the node's life learnt of the others' echoes, greater than its storage had (it was wiped): kept for its next start,
-	// which takes the one after it
+	// The node learnt from other nodes' echoes that it has lived a later incarnation than its storage records (the
+	// storage was wiped). The storage keeps it: the next start takes the one after.
 	virtual void incarnation_put(uint32_t) {}
-	// What a storage holds from the start, a shard's weights and the tables a stage reads, in ranges (W(q, r), T(g, r):
-	// `bytes` of them from `offset`): read off the node's loop for the nodes that pull them (the node is told by
-	// WeightsExchange::read_done, later, whether it could be, and its bytes), and written as they are pulled into it (told
-	// as its storage answers (Node::input), later); once every range of one is written, stored (whole: its range 0): the storage holds
-	// it from then on, and outlives the process with it
+	// Weights and tables, by range (W(q, r), T(g, r)); offset: where the range begins in the whole object; bytes:
+	// its size. range_read reads a range for a node that fetches it and answers range_read: ok or not, with the
+	// bytes. range_write writes a fetched range and answers range_written. stored(whole) is called once every range
+	// of an object is written (whole: its range 0): from then on the storage holds the object, across restarts.
 	virtual void range_read(const Name & /*range*/, uint64_t /*offset*/, size_t /*bytes*/) {}
 	virtual void range_write(const Name & /*range*/, uint64_t /*offset*/, std::vector<char> &&) {}
 	virtual void stored(const Name & /*whole*/) {}
-	// The rows of the tables stage g reads (R(g, step) of a run's request), of the last T of these tokens (those before
-	// them: their history, ModelShape::Stage::rows_history), read off the node's loop for a node that asked them (the node is
-	// told by RunExchange::rows_read, later, whether they could be, and their bytes); a storage that holds no such tables
-	// reads none
+	// Reads R(g, step) for a run's request, for a node that asked for it: the table rows of the last T of `tokens`
+	// (the tokens before them are their history, ModelShape::Stage::rows_history). Answers rows_read: ok or not,
+	// with the bytes. A storage that does not hold stage g's tables reads none.
 	virtual void rows_read(uint32_t /*run_no*/, int /*g*/, int32_t /*step*/, int /*T*/, std::vector<int32_t> && /*tokens*/) {}
-	// A request's log at a stage (LogId): values by name, written in their turn, one after another; once written they
-	// outlive the process. A name put again is not written again. The bytes are shared, not copied: they stay until
-	// written, whatever the node lets go of meanwhile. The node is told of each written as its storage answers
-	// (Node::input), later, never from within log_put; of one whose log is dropped before it is written it is not
+	// Appends a value to a log, by name. Values are written in the order put and outlive the process once written;
+	// a name put again is not written again. The bytes are shared, not copied: they stay alive until written,
+	// whatever the node drops meanwhile. Answers log_written for each value, except for one whose log is dropped
+	// before it is written.
 	virtual void log_put(const LogId &, const Name &, std::shared_ptr<const std::vector<char>>) {}
-	// reads a value of a log off the node's loop (the node is told, later, never from within this call, whether it
-	// could be read, and its bytes): one not written yet of memory. step: a step of the node waits for it (else another
-	// node does)
+	// Reads a value of a log and answers log_read: ok or not, with the bytes. A value not yet written is served
+	// from memory. step: a step of this node waits for it (false: another node does).
 	virtual void log_read(const LogId &, const Name &, bool /*step*/) {}
-	// the whole log, written or not; what is put in it from here on is of a log begun anew
+	// Drops the whole log, written or not. What is put in it afterwards begins a new log.
 	virtual void log_drop(const LogId &) {}
-	// A mark of a request (RequestMark), written after every value and mark put before it, and before every log dropped
-	// after it. The node is told of each written, in their order, later, never from within mark_put
+	// Writes a mark, after every value and mark put before it and before every log dropped after it. Answers
+	// mark_written for each, in order.
 	virtual void mark_put(const RequestMark &) {}
-	virtual std::vector<RequestMark> marks_held() const { return {}; }	// each requester's last, as the process started
-	// A value a log holds could not be read: the storage is no longer what it was given to keep, and nothing in it is
-	// trusted. (One that cannot write what it is given is no better, and does this of itself.) The host is to empty it
-	// whole and start the process again, as a node whose storage was wiped comes back. At once, never coming back from
-	// this call, or later: nothing the process does from here on is counted on
+	// each requester's last mark, as of the process's start
+	virtual std::vector<RequestMark> marks_held() const { return {}; }
+	// A value a log holds could not be read: the storage is corrupt and nothing in it is trusted (a storage that
+	// cannot write what it is given does this by itself). The host must wipe it and restart the process, which then
+	// comes back as a node with a wiped storage does. That may happen at once, without this call returning, or
+	// later: nothing the process does from here on is relied on.
 	virtual void restart_emptied() {}
-	virtual std::vector<StoredLog> logs_held() const { return {}; }	// as the process started
+	virtual std::vector<StoredLog> logs_held() const { return {}; }	// as of the process's start
 };
 
-// the storage answers: one of a node's inputs (Node::input)
+// An answer of the storage: one of a node's inputs.
 struct Stored {
 	enum class What : uint8_t { range_read, range_written, rows_read, log_read, log_written, mark_written } what = What::range_read;
 	Name range;			// range_read, range_written: W(q, r) or T(g, r)

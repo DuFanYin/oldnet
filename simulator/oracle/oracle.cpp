@@ -105,7 +105,7 @@ void Oracle::left(int n, int from)
 // Node n says it holds v, of its lane's request (Graph::holds, which every node goes by), and has it
 // neither in its memory nor in a log of the request in its storage, of whatever stage, or its header (written or not):
 // what it gives
-// (Node::asked_of)
+// (Giver::answer)
 void Oracle::said_held(int n, const Name &v)
 {
 	const SimulatedNode &nd = sim.nodes[(size_t)n];

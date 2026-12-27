@@ -9,11 +9,11 @@ bool Roster::own(const Life &life, int32_t shard, const OffLayout &storage, cons
 {
 	std::vector<int32_t> left;
 	for (int32_t q : holds)
-		if (left.size() < left_most && q != shard && q != layout.home(id) && std::find(left.begin(), left.end(), q) == left.end())
+		if (left.size() < left_most && q != shard && q != env.layout.home(env.id) && std::find(left.begin(), left.end(), q) == left.end())
 			left.push_back(q);
 	std::sort(left.begin(), left.end());
-	Listing e{ id, life, own_.seq, shard, storage, std::move(left) };
-	const bool first = own_.node != id;
+	Listing e{ env.id, life, own_.seq, shard, storage, std::move(left) };
+	const bool first = own_.node != env.id;
 	if (!first && (e.shard != own_.shard || e.storage != own_.storage || e.left != own_.left))
 		e.seq++;
 	if (!first && e == own_)
@@ -37,9 +37,9 @@ void Roster::put(const Listing &e)
 	k.changed = ++changes_;
 	digest_ ^= k.digest;
 	latest_.emplace(k.changed, e.node);
-	// (its own: what it holds, as any node; where it is its tables do not say, for it asks nothing of itself, and its
-	// place among those that ask is the one its home gives it)
-	graph.said(e.node, e.node == id ? layout.home(id) : e.shard, e.left, e.storage.besides());
+	// For its own entry the placement gets what it holds, as for any node, but its home as its shard: it asks
+	// nothing of itself, and its place among those that ask is the one its home gives it.
+	placement.said(e.node, e.node == env.id ? env.layout.home(env.id) : e.shard, e.left, e.storage.besides());
 }
 
 bool Roster::more(const Peer &p) const
@@ -52,7 +52,7 @@ bool Roster::more(const Peer &p) const
 
 bool Roster::heard(const Datagram &d, const Life &mine, uint64_t now)
 {
-	if (!layout.is_node(d.from))
+	if (!env.layout.is_node(d.from))
 		return false;
 	Peer &p = nodes_[(size_t)d.from];
 	if (!p.met) {
@@ -60,23 +60,23 @@ bool Roster::heard(const Datagram &d, const Life &mine, uint64_t now)
 		p.met = true;
 	} else if (d.stamp.life != p.life) {
 		if (d.stamp.life < p.life)
-			return false;	// of a process before: it says nothing of the roster its node has now
-		p = Peer{ d.stamp.life };	// another process: its roster began empty
+			return false;	// from an earlier process: it says nothing of the roster its node has now
+		p = Peer{ d.stamp.life };	// a new process: its roster began empty
 		p.met = true;
 	}
-	if (p.down == 0) {	// (nothing told yet: from the latest)
+	if (p.down == 0) {	// nothing told yet: start from the latest
 		p.top = changes_;
 		p.down = changes_ + 1;
 	}
-	// The entries it tells, each taken if it is later than the one kept of its node. It has them: told every change up to
-	// here, it is told every change still
+	// Take its entries, each if later than the one kept for its node. The peer has these already, so they are not
+	// owed to it: if it was told every change up to here, it still is.
 	const bool level = p.top == changes_;
 	bool own = false;
 	uint32_t above = 0;
 	for (const Listing &e : d.entries) {
-		if (!layout.is_node(e.node))
+		if (!env.layout.is_node(e.node))
 			continue;
-		if (e.node == id) {
+		if (e.node == env.id) {
 			own = true;
 			if (e.life != own_.life) {
 				if (!other_ || e.life > *other_)
@@ -88,11 +88,11 @@ bool Roster::heard(const Datagram &d, const Life &mine, uint64_t now)
 	}
 	if (level)
 		p.top = changes_;
-	// ... of this node itself, which another keeps. Its own entry is made of what the node is and of nothing else:
-	// none is taken of another. It keeps its own from here, so that the other, if earlier, goes; one of its life that
-	// is other than its own and not earlier, it says its own above; one of another life its node is told of, which
-	// takes a later life if that one is not earlier (other_life)
-	if (own && own_.node == id && (!kept_ || above > own_.seq)) {
+	// An entry for this node itself, kept by another. This node's entry is made from what the node is, never taken
+	// from another. From here on it keeps its own in the roster, so that the other, if earlier, is replaced; if the
+	// other is of this life, differs and is not earlier, its own gets a higher seq; if it is of another life, the
+	// node is told (other_life) and takes a later life if that one is not earlier.
+	if (own && own_.node == env.id && (!kept_ || above > own_.seq)) {
 		own_.seq = std::max(own_.seq, above);
 		kept_ = true;
 		put(own_);
@@ -106,15 +106,15 @@ bool Roster::heard(const Datagram &d, const Life &mine, uint64_t now)
 		p.due = false;
 		return false;
 	}
-	const bool unheard = p.stamp != 0 && !p.heard;	// what it was told last it has not echoed
+	const bool unheard = p.stamp != 0 && !p.heard;	// the last batch it was told has not been echoed
 	if (unheard ? now - p.at >= again : more(p))
 		return p.due = true;
-	if (!d.entries.empty())	// it told, and they differ still: answered, it goes on
+	if (!d.entries.empty())	// it told entries and the rosters still differ: answering keeps it going
 		return p.due = true;
 	if (unheard)
 		return false;
-	// Nothing to tell it, and it told nothing: it has what this one lacks, and is told that they differ, once in the
-	// time an answer takes
+	// Nothing to tell it, and it told nothing: it has what this node lacks. It is sent the digest alone, at most
+	// once per answer time, so that it tells.
 	if (p.said != 0 && now - p.said < again)
 		return false;
 	p.said = now;
@@ -123,7 +123,7 @@ bool Roster::heard(const Datagram &d, const Life &mine, uint64_t now)
 
 std::vector<Listing> Roster::tell(int32_t to, size_t room, uint64_t now, bool there)
 {
-	if (!layout.is_node(to))
+	if (!env.layout.is_node(to))
 		return {};	// a requester (it keeps no roster)
 	Peer &p = nodes_[(size_t)to];
 	const bool due = std::exchange(p.due, false);
@@ -133,13 +133,13 @@ std::vector<Listing> Roster::tell(int32_t to, size_t room, uint64_t now, bool th
 		p.top = changes_;
 		p.down = changes_ + 1;
 	}
-	if (p.open) {	// what was given last has not gone: as if not given
+	if (p.open) {	// the last batch never went: as if not given
 		p.top = p.was_top;
 		p.down = p.was_down;
 	} else if (p.stamp != 0 && !p.heard) {
 		if (now - p.at < again)
-			return {};	// what it was told last is on its way
-		p.top = p.was_top;	// ... is lost: again
+			return {};	// the last batch is still in flight
+		p.top = p.was_top;	// the last batch was lost: tell it again
 		p.down = p.was_down;
 	}
 	const uint64_t top = p.top, down = p.down;
@@ -152,8 +152,8 @@ std::vector<Listing> Roster::tell(int32_t to, size_t room, uint64_t now, bool th
 		out.push_back(e);
 		return true;
 	};
-	// those changed since it was last told, the earliest first; then those before, the latest first, down to what it
-	// had when the two were the same
+	// First the entries changed since it was last told, earliest first; then the earlier ones, latest first, back
+	// to what it had when the two were equal.
 	auto up = latest_.upper_bound(p.top);
 	for (; up != latest_.end() && fits(entries_.at(up->second).entry); ++up)
 		p.top = up->first;
@@ -174,7 +174,7 @@ std::vector<Listing> Roster::tell(int32_t to, size_t room, uint64_t now, bool th
 
 void Roster::told(int32_t to, uint64_t stamp, uint64_t now)
 {
-	if (!layout.is_node(to))
+	if (!env.layout.is_node(to))
 		return;
 	Peer &p = nodes_[(size_t)to];
 	p.stamp = stamp;

@@ -3,7 +3,6 @@
 #include <iterator>
 #include <numeric>
 
-#include "protocol/evidence/vacancies.h"
 
 namespace protocol {
 
@@ -20,70 +19,43 @@ uint32_t Peers::stride_of(int32_t id, int32_t nodes)
 
 int32_t Peers::meet(uint64_t now, bool period)
 {
-	if (layout.N < 2)
+	if (env.layout.N < 2)
 		return -1;
 	if (!period) {
-		if (met < 0 || now - met_at < again)	// (none being met, its answer come: met_answers; or it may come yet)
+		// no node is being met (or it answered), or its answer may still come
+		if (met < 0 || now - met_at < again)
 			return -1;
 	}
-	met = (int32_t)(((uint64_t)id + 1 + (uint64_t)meet_turn++ * stride % ((uint64_t)layout.N - 1)) % (uint64_t)layout.N);
+	met = (int32_t)(((uint64_t)env.id + 1 + (uint64_t)meet_turn++ * stride % ((uint64_t)env.layout.N - 1)) % (uint64_t)env.layout.N);
 	met_at = now;
 	return met;
 }
 
 void Peers::hear(const Datagram &d, uint64_t now, bool &back)
 {
-	const bool node = layout.is_node(d.from);
-	// a requester more than it keeps what they said of: it is heard again once another is forgotten
-	const auto first = ev.seen.lower_bound(layout.N);
-	if (!(node || ev.seen.count(d.from) || std::distance(first, ev.seen.end()) < requesters_heard))
+	const bool node = env.layout.is_node(d.from);
+	// a requester beyond the requesters_heard whose word it keeps is not heard until another is forgotten
+	const Evidence &heard = ev;
+	const auto first = heard.seen.lower_bound(env.layout.N);
+	if (!(node || heard.seen.count(d.from) || std::distance(first, heard.seen.end()) < requesters_heard))
 		return;
-	const std::optional<uint64_t> cut_off = node ? ev.refutes_absence(d, now) : std::nullopt;	// the network not cut until then
+	// the network was not cut until then
+	const std::optional<uint64_t> cut_off = node ? ev.refutes_absence(d, now) : std::nullopt;
 	const Change c = ev.heard(d, now);
+	hearsay.heard(d, now);
 	back = roster.heard(d, ev.life, now);
 	if (node && (c.self || c.lane || c.answers || c.life))
 		changed.push_back(d.from);
-	// one taken as absent answers, its process the same: the network was cut, and those judged absent meanwhile may
-	// be there too (one whose timeout had run out while that node still answered was not judged by the cut, and
-	// stays). Each is as one never asked
+	// A node judged absent answers, in the same life: the network was cut, and those judged absent meanwhile may be
+	// present too. (One whose timeout had run out while that node still answered was not judged by the cut, and
+	// stays absent.) Each is as if never asked.
 	if (cut_off)
 		for (int32_t x : ev.forget_absences(now, *cut_off))
 			changed.push_back(x);
 }
 
-Peers::Mates Peers::mates(int32_t q, uint64_t now) const
-{
-	Mates m;
-	for (int32_t x : graph.nodes_on(q)) {
-		if (x == id || !graph.on(x, q) || ev.gone(x, now))	// (its home's list has a node that is elsewhere)
-			continue;
-		const Listing *of = roster.entry(x);
-		m.stored = m.stored || layout.stores_weights(x, of ? of->storage : OffLayout{}, q);
-		if (x > id)
-			continue;
-		if (m.lowest < 0 || x < m.lowest)
-			m.lowest = x;
-		if (const Entry *e = ev.answered(x); e && e->self.shard == q && (m.said < 0 || x < m.said))
-			m.said = x;
-	}
-	return m;
-}
-
-int32_t Peers::vacancy(uint64_t now) const
-{
-	std::vector<Placed> placed((size_t)layout.N);
-	for (int32_t x = 0; x < layout.N; x++)
-		if (x == id || !ev.gone(x, now)) {
-			const Listing *e = roster.entry(x);	// (none: as the layout has it)
-			placed[(size_t)x] = e ? Placed{ e->shard, &e->storage } : Placed{ layout.home(x), nullptr };
-		}
-	const std::vector<int32_t> to = to_vacant_shards(layout, placed);
-	const auto mine = std::find(to.begin(), to.end(), id);
-	return mine == to.end() ? -1 : (int32_t)(mine - to.begin());
-}
-
-// A requester not heard for a timeout is forgotten: whether it is there decides nothing. One forgotten is noted as changed
-// (what turned by time says nothing of it once it is gone)
+// A requester not heard for a timeout is forgotten: whether it is there decides nothing. A forgotten one is appended to
+// `changed` here, because Evidence::turned says nothing of an endpoint whose entry is erased.
 void Peers::period(uint64_t now)
 {
 	ev.forget_absent_requesters(now, [&](int32_t x) {

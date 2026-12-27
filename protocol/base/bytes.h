@@ -1,4 +1,5 @@
-// An int32 in a value's bytes, as every node writes and reads it: at the end of them, or at `at` (0 past their end).
+// An int32 field in a value's bytes, little-endian (the host's order: names.h asserts it): put_int appends one; int_at
+// reads one, 0 if it would pass the end.
 #pragma once
 #include <cstddef>
 #include <cstdint>

@@ -1,7 +1,6 @@
 // Tests of the two datagrams (protocol/transport/datagram.h): what each carries comes back as it went, a datagram cut
 // short or with bytes to spare is none, one of a whole piece fits the smallest MTU, and neither is read as the other;
-// the pieces an ask asks for; the request as a value; and how far one word of a requester is past another
-// (protocol/base/names.h, as_far).
+// the pieces an ask asks for; and how far one word of a requester is past another (protocol/base/names.h, as_far).
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
@@ -9,6 +8,7 @@
 #include <vector>
 
 #include "protocol/transport/datagram.h"
+#include "protocol/base/env.h"
 #include "tests/check.h"
 
 using namespace protocol;
@@ -222,16 +222,6 @@ TEST(datagram_pieces_asked)
 	CHECK(piece_len(0, 0) == 0 && piece_len(P + 1, 0) == P && piece_len(P + 1, P) == 1 && piece_len(P, 2 * P) == 0);
 }
 
-TEST(datagram_request)
-{
-	const Request r{ r1, 32, 8, { 1, 2, 3, 151643 } };
-	Request back;
-	const std::vector<char> b = encode_request(r);
-	CHECK(b.size() == 20 + 16 && decode_request(b, back) && back == r);
-	CHECK(!decode_request(std::vector<char>(b.begin(), b.end() - 1), back) && !decode_request({}, back));
-	CHECK(part_name(r1, 3, 41, 12).str() == "A(3,41,12)" && slice_name(sum_name(r1, 1, 254, 4), 2).str() == "S(1,254,4)/2" &&
-	      token_name(r1, 5).str() == "Y(5)" && weights_name(3, 8).str() == "W(3,8)");
-}
 
 // The order of the requests: by their numbers, then by who asks
 TEST(requests_by_number)
@@ -332,4 +322,37 @@ TEST(datagram_of_a_piece_alone)
 	}
 	b.push_back(0);	// (the value's last piece, and a byte more)
 	CHECK(!decode_piece(b, group, back));
+}
+
+// What a datagram says is of the layout when each name it asks for or answers of is one of the layout's values, and the
+// shards said of its sender and in each roster entry are the layout's: the one a node is on, those its storage holds
+// besides, those it left
+TEST(datagram_says_what_is_of_the_layout)
+{
+	const Layout l = block_layout(2, 2, 8, 1);
+	Terms terms;
+	terms.model = ModelShape(l.G);
+	const Env env(0, l, terms, Timing{}, 0);
+	const auto ok = [&](const Datagram &d) { return of_layout(l, env.graph, d); };
+	const Name here = handed_name(r1, 0, 3), nowhere = handed_name(r1, l.G, 3);
+	CHECK(env.graph.of_layout(here) && !env.graph.of_layout(nowhere));
+	Datagram d;
+	d.self.shard = l.S - 1;
+	d.self.storage = besides(0, { l.S - 1 });
+	d.asks = { Ask{ here, 0, 0 } };
+	d.answers = { Answer{ here, true, 0 } };
+	d.entries = { Listing{ 1, Life{ 1, 5 }, 0, 0, besides(0, { 0 }), { 0, l.S - 1 } } };
+	CHECK(ok(d) && ok(Datagram{}));
+	const auto with = [&](auto &&change) {
+		Datagram other = d;
+		change(other);
+		return ok(other);
+	};
+	CHECK(!with([&](Datagram &x) { x.asks.push_back(Ask{ nowhere, 0, 0 }); }));
+	CHECK(!with([&](Datagram &x) { x.answers.push_back(Answer{ nowhere, false, 0 }); }));
+	CHECK(!with([&](Datagram &x) { x.self.shard = l.S; }) && with([&](Datagram &x) { x.self.shard = -1; }));
+	CHECK(!with([&](Datagram &x) { x.self.storage = besides(0, { l.S }); }));
+	CHECK(!with([&](Datagram &x) { x.entries[0].shard = l.S; }));
+	CHECK(!with([&](Datagram &x) { x.entries[0].storage = besides(0, { l.S + 9 }); }));
+	CHECK(!with([&](Datagram &x) { x.entries[0].left = { 0, l.S }; }));
 }

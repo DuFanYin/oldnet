@@ -1,7 +1,5 @@
-// How far each node's log of a request is put at the stage it is on, as it says (LogTo::shared): the nodes of a stage by how
-// far, and of those as far by their ids. Whether a node holds a step's values is of the node, not of the value's name: a
-// step's sums and what its stage takes and hands on are in its log or they are not. So this one order, brought up to one
-// node at a time as it says more, answers for every name who holds it; nothing is kept of a name's candidates.
+// How far each node's log of a request is put at the stage it is on, as the node says (LogTo::shared): per stage, the
+// nodes ordered by how far, then by id.
 #pragma once
 #include <climits>
 #include <cstdint>
@@ -13,11 +11,15 @@
 
 namespace protocol {
 
+// Whether a node holds a step's values depends on the node, not on the value's name: a step's sums and what its stage
+// takes and hands on are in its log or they are not. So this one index, updated one node at a time as it says more,
+// tells for every name who holds it; nothing is kept per name.
 class Far {
 public:
 	Far(int stages, int32_t nodes) : of_((size_t)stages), at_((size_t)nodes, { -1, NONE }) {}
 	bool operator==(const Far &) const = default;
-	void says(int32_t x, int stage, int32_t to)	// node x, on this stage, says so (stage -1: it says nothing now)
+	// node x, on this stage, says its log is put through step `to` (stage -1: it says nothing now)
+	void says(int32_t x, int stage, int32_t to)
 	{
 		auto &[g, was] = at_[(size_t)x];
 		if (g == stage && was == to)
@@ -29,8 +31,8 @@ public:
 		g = stage, was = to;
 	}
 	int32_t most(int stage) const { return stage < 0 || of_[(size_t)stage].empty() ? NONE : of_[(size_t)stage].rbegin()->first; }
-	// a node of the stage whose log holds this step: of those that will do, the first from node `turn` on, the least far
-	// before the farther, and round (-1: none)
+	// A node of the stage whose log holds this step: of those for which will_do is true, the first from (step,
+	// turn) on in the order, so the least far before the farther, wrapping (-1: none).
 	template <class Do> int32_t holder(int stage, int32_t step, int32_t turn, Do will_do) const
 	{
 		if (most(stage) < step)
@@ -45,7 +47,7 @@ public:
 				return it->second;
 		return -1;
 	}
-	// ... and one whose log does not yet, the farthest first
+	// A node of the stage whose log does not hold this step yet: the farthest for which will_do is true (-1: none).
 	template <class Do> int32_t nearest(int stage, int32_t step, Do will_do) const
 	{
 		if (stage < 0)
@@ -57,8 +59,7 @@ public:
 		return -1;
 	}
 
-	// what a run keeps of it at most, as the node's budget counts it (Node::held_most): of each node its stage and how
-	// far, and its place among its stage's (a set's)
+	// Memory budget (Node::held_most), per node: its stage and how far, and its place in its stage's set.
 	static uint64_t held_most(int32_t nodes) { return (uint64_t)nodes * (8 + 48); }
 
 private:

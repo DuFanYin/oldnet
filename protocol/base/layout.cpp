@@ -15,14 +15,14 @@ std::vector<int> Layout::neighbour_shards(int q) const
 	const int g = stage(q), k = rank(q);
 	for (int kk = 0; kk < P; kk++) {
 		out.push_back(shard(g, kk));
-		if (g < G - 1)	// the stage after: what this stage hands on, and its handoff to every shard of it
+		if (g < G - 1)	// stage output and handoff go to every shard of the next stage
 			out.push_back(shard(g + 1, kk));
-		if (g > 0)	// the stage before: what it hands on, and its handoff from every shard of it
+		if (g > 0)	// and come from every shard of the stage before
 			out.push_back(shard(g - 1, kk));
 	}
-	out.push_back(shard(g + 1, k));	// the last stage and stage 0, of the same rank: the tokens
+	out.push_back(shard(g + 1, k));	// same rank, wrapping: the last stage and stage 0 exchange tokens
 	out.push_back(shard(g - 1, k));
-	if (!last_stage(q))	// the head's: its stage's partner, or the shards of the stages it is the partner of
+	if (!last_stage(q))	// its head gatherer; below, the shards it gathers for
 		out.push_back(head_from(g));
 	for (int s : head_served(q))
 		out.push_back(s);
@@ -62,7 +62,7 @@ std::vector<int> block_starts(int S, int c)
 
 Layout block_layout(int G, int P, int N, int c)
 {
-	if (c > 32)	// (a node tells which of them its storage lacks in as many bits: OffLayout)
+	if (c > 32)	// OffLayout::lacks has 32 bits
 		throw std::invalid_argument(std::format("a storage of {} shards: 32 at most", c));
 	if (G * P > shards_most)
 		throw std::invalid_argument(std::format("{} shards: {} at most", G * P, shards_most));

@@ -1,4 +1,4 @@
-// compute-node --plan <file> --id <n>: node n of a run (run_plan.h), one device. Its protocol (protocol/node.h: the
+// compute-node --plan <file> --id <n>: node n of a run (run_plan.h), one device. Its protocol (protocol/node/node.h: the
 // node) on a real network (endpoint.h: its
 // endpoint, on one core and one link up), the model (compute.h) and a storage that outlives the process
 // (disk_storage.h). It runs until it is killed, or asked to end (SIGINT, SIGTERM,
@@ -25,7 +25,7 @@
 #include <string>
 
 #include "device/clock.h"
-#include "protocol/node.h"
+#include "protocol/node/node.h"
 #include "runtime/node/budget.h"
 #include "runtime/node/compute.h"
 #include "runtime/endpoint.h"

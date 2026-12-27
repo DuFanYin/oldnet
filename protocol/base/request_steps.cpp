@@ -11,7 +11,9 @@ RequestSteps::RequestSteps(int m_, int chunk_len_, int n_gen_) : m(m_), chunk_le
 		const int n = std::min(ubatch, m - p);
 		for (int s = 0; s < n;) {
 			int t = std::min(chunk_len, n - s);
-			if (n - s - t == 1)	// would leave one token alone: it goes with this chunk's last
+			// a one-token chunk would remain: leave it one of this chunk's tokens, or absorb it when this
+			// chunk has only two
+			if (n - s - t == 1)
 				t = t > 2 ? t - 1 : t + 1;
 			start.push_back(p + s);
 			s += t;

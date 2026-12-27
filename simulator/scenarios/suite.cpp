@@ -23,7 +23,7 @@ namespace simulator {
 //
 // What follows from them. A node killed whose shard has another goes unnoticed but for its values asked of others. A
 // shard lost (every node of it failed) is found by each node a timeout after anyone heard one of its nodes last; one that
-// can leave its shard (Node::spare) goes to it, before others one whose storage holds it: one move, at once. That node
+// can leave its shard (shard_to_fill) goes to it, before others one whose storage holds it: one move, at once. That node
 // computes from the empty KV cache: what each of its steps takes is in the logs of the nodes that made or took it, its
 // own among them when it is of the shard's stage (it replays that log), so no other node goes back: in memory a node
 // has the values of the step it computes and of the one after alone. A node that lost its KV cache replays its own log,
@@ -267,7 +267,7 @@ int suite(const SimulateOptions &base)
 		    "--fault", "kill:18@160", "--fault", "kill:1@175", "--fault", "kill:3@230" }, 4, "node 17 pulls shard 3 of node 16" },
 		// Node 0, its storage wiped, pulls shard 0 of node 1, which is wiped halfway and back in 0.1 s, before it is quiet.
 		// Nodes 4 and 8, the shard's others, are killed: the request waits for node 0, and the rest of the weights are
-		// with nodes 5 and 9 (Sources::of_its_pieces)
+		// with nodes 5 and 9 (protocol/exchange/whom.h, giver)
 		{ "w8 a node wiped as it gives a shard's weights, and back at once",
 		  { "--stages", "4", "--P", "1", "--replication", "2", "--spares", "2", "--store", "2", "--fault", "wipe:0@6-7", "--fault", "wipe:1@8.6-8.7",
 		    "--fault", "kill:4,8@9" }, 0, "node 0 pulls the rest of the others that hold it, and its first steps "

@@ -1,5 +1,5 @@
-// What the protocol asks of a node's compute side, and what the compute side answers. The simulation (simulator/) gives
-// every node a made-up one, the runtime (runtime/) a real one.
+// What the protocol asks of a node's compute side and what the compute side answers. The simulator gives every node a
+// made-up one, the runtime a real one.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -9,51 +9,51 @@
 
 namespace protocol {
 
-// A request's run on a node, from its admission until it is over there (Node::Run), as the protocol names it to
-// the compute side and the storage. No two runs of a process have one number, and what comes back carries it: an answer
-// that comes after its run is over is no other's
+// Names one run of a request on a node to the compute side and the storage. `no` is unique within the process and every
+// answer carries it, so an answer that arrives after its run is over is never taken for another run's.
 struct RunId {
 	uint32_t no = 0;
 	RequestId request;
 };
 
-// a step for the compute side
+// One step, as handed to the compute side.
 struct StepJob {
 	RunId run;
-	uint32_t kv_cache_version = 0;		// of the request's KV cache here: what comes back carries it
+	uint32_t kv_cache_version = 0;		// version of the run's KV cache; the answers carry it
 	int32_t step = 0;
-	int32_t pos = 0;		// the position the step starts at: the KV cache's
-	int T = 0;			// its tokens
+	int32_t pos = 0;		// KV cache position the step starts at
+	int T = 0;			// number of tokens
 	std::vector<int32_t> tokens;
-	std::vector<char> hidden;	// what the stage before hands on (none for stage 0)
-	bool final = true;		// the head runs (a prompt's last chunk, a generated token's step)
-	bool again = false;		// the request's next step is of as many tokens: the compute side may keep what it builds
-	std::vector<int32_t> next;	// a prompt's chunk followed by another: the next chunk's tokens if the node
-					// has them, so the compute side may read its table rows ahead
-	// on a stage that reads tables this node does not hold (Layout::holds_tables): the step's rows of them, R(g, i), had
-	// of a node that holds them; else none (the compute side reads its storage's)
+	std::vector<char> hidden;	// the previous stage's output (empty at stage 0)
+	bool final = true;		// the head runs (a prompt's last chunk, or a generated token's step)
+	bool again = false;		// the next step has as many tokens: the compute side may keep what it builds
+	// a prompt chunk followed by another: the next chunk's tokens if the node has them, so that the compute side
+	// may read its table rows ahead
+	std::vector<int32_t> next;
+	// R(g, i), obtained from a node that holds the tables, when the stage reads tables this node's storage lacks;
+	// else empty (the compute side reads its own storage)
 	std::vector<char> rows;
 };
 
-// what a step gave at its end (what its stage hands on was given as it was made: Node::hidden_out)
+// A step's result at its end. The stage output was delivered earlier, as soon as it was computed.
 struct StepResult {
-	bool has_token = false;		// the last stage, a step whose head runs: the step's token
+	bool has_token = false;		// last stage, a step whose head runs: `token` is the step's token
 	int32_t token = no_token;
 };
 
-// What the protocol gives a step waiting at an all-reduce (ComputeSide::allreduce_in), the sum made as protocol/base/reduce.h says:
-// the same bits on every node, whatever its KV cache
+// What the protocol gives a step that waits at an all-reduce. The sum is formed as protocol/base/reduce.h says and has
+// the same bits on every node, whatever its KV cache.
 struct AllreduceInput {
 	enum class Kind : uint8_t {
-		sum,		// the sum, from a node that has it (put together of its slices, when the partial sums go in
-				// slices: join_slices): the step goes on with it
-		partials,	// the stage's partial sums, in rank order and of one size (this node's own among them; the
-				// head's: bests, argmax_of), which the compute side adds, goes on with and gives back
-				// (Node::sum_out)
-		slice,		// slice `slice` of the stage's partial sums (slice_of), in rank order and of one size but the
-				// slice's own rank's, its own bytes before it, which the compute side adds as it adds
-				// Kind::partials (that node's own bytes, then the slices added) and gives back
-				// (Node::sum_out); the step waits on for the sum
+		// the whole sum, received from a node that has it or joined from its slices: the step continues with it
+		sum,
+		// the stage's partial sums in rank order, equal in size, this node's own among them (the head's: argmax
+		// entries): the compute side sums them, continues with the sum and returns it (Computed::sum)
+		partials,
+		// slice `slice` of each of the stage's partial sums, in rank order and equal in size, except that the
+		// one of rank `slice` has its own bytes first: the compute side sums them as it sums partials and
+		// returns the summed slice (Computed::sum); the step keeps waiting for the whole sum
+		slice,
 	} what = Kind::sum;
 	uint32_t slice = 0;				// Kind::slice's
 	std::vector<char> sum;				// Kind::sum's
@@ -81,68 +81,65 @@ struct AllreduceInput {
 	}
 };
 
-// What the protocol asks of the compute side, of one run at a time: its steps, and the head's rows for others, which a
-// step waiting at an all-reduce does not hold up (the model's yielding).
+// The compute side works on one run at a time: its steps, and head rows computed for other nodes, which a step waiting
+// at an all-reduce must not hold up.
 //
-// Its answers come later, as calls into the protocol, each with the load epoch and (for a run) the run's number and the
-// state version it was asked in; the protocol drops those of an older load epoch or KV cache version, or of a run over, so the
-// compute side may answer late, or answer work that has been replaced. Between load() and the
-// loaded() of its load epoch the protocol asks for no step. When the compute side
-// cannot do what it was asked (a step fails), it
-// says so with Node::kv_cache_lost: the protocol takes it that the run's KV cache is gone.
+// Its answers arrive later as Computed inputs, each with a Ticket. The protocol ignores an answer whose ticket is
+// stale, so the compute side may answer late, or answer work that has been replaced. Between load() and the `loaded`
+// answer of the same load epoch the protocol asks for no step. A step that cannot be computed is answered with
+// kv_cache_lost: the protocol then takes the run's KV cache as gone.
 struct ComputeSide {
 	virtual ~ComputeSide() = default;
-	// one step; then Node::partial_out at each all-reduce (saying which of its bytes are its own, not
-	// added), Node::done at its end. On a stage that takes a handoff (handoff_round, protocol/base/names.h), first
-	// Node::partial_out of the handoff with nothing of its own: the step waits for its sum. On a stage before the
-	// last, what it hands on (Node::hidden_out) as soon as it is made: with a handoff, before its partial sum of the
-	// handoff, which is not waited for (the step ends). At the last stage, of a step whose head runs: the head's input
-	// (Node::hidden_out) before the head's all-reduce, whose partial sum is the best token of the shard's rows of the
-	// head and its logit (head_round)
+	// Computes one step. Its answers, in this order:
+	// - a stage that receives a handoff first answers `partial` for handoff_round, with no bytes: the step
+	//   waits for the handoff's sum;
+	// - `partial` at each all-reduce (own: how many leading bytes are the shard's own, not added);
+	// - before the last stage, `hidden` (the stage output) as soon as it is computed; on a stage that hands
+	//   off, that is before its `partial` for handoff_round, whose sum the step does not wait for;
+	// - at the last stage, on a step whose head runs, `hidden` (the head's input) before the head's
+	//   all-reduce (head_round), where the partial sum is the argmax entry of the shard's rows of the head;
+	// - `done` at the end.
 	virtual void compute(StepJob &&j) = 0;
-	// The head's rows of this node's shard on the head's input of step `step` (what the last stage hands on, H(G - 1,
-	// step), after its tokens): their best token and its logit, 8 bytes, as a node of the last stage gives its own at
-	// the head's all-reduce; then RunExchange::head_made. Of no KV cache: asked of a node of any other stage, whatever
-	// it holds of the request, a step of it being computed or not
+	// Applies this shard's rows of the head to the head's input of step `step` (the hidden state in H(G - 1, step),
+	// after its tokens) and answers `head` with the argmax entry, 8 bytes, as a last-stage node makes its own at
+	// the head's all-reduce. It uses no KV cache: it is asked of nodes at other stages, whatever they hold of the
+	// request and whether or not a step is being computed.
 	virtual void head(const RunId &run, int32_t step, std::vector<char> &&input) = 0;
-	// What the protocol has of the all-reduce the step waits at (AllreduceInput); what is not of that run's KV cache
-	// version, step and all-reduce, or comes once the step has what ends its wait, is dropped
+	// The input for the all-reduce the step waits at. Ignored unless it matches the run's KV cache version, step
+	// and all-reduce, and once the step has what ends its wait.
 	virtual void allreduce_in(uint32_t run_no, uint32_t kv_cache_version, int32_t step, uint32_t allreduce, AllreduceInput &&in) = 0;
-	// A run's work is of two owners, as its answers' tickets say: of its KV cache (a step, an all-reduce's
-	// input), or of the run alone (the head's rows, of no KV cache). Its KV cache goes, and what was asked
-	// of it with it, answered no more; the head's rows asked before are made and answered all the same
+	// Drops the run's KV cache and the work that belongs to it (a step, an all-reduce's input), which is answered
+	// no more. Work from head() belongs to the run alone, not to a KV cache: it is still done and answered.
 	virtual void drop_kv_cache(uint32_t run_no) = 0;
-	// ... the run is over: all that was asked of it goes
+	// The run is over: all its work is dropped, head() work too.
 	virtual void run_over(uint32_t run_no) = 0;
-	// load shard, which this node's storage holds, as load epoch `load_epoch`: every KV cache goes, and all that was
-	// asked before, the head's rows too (they are of the weights loaded then), answered no more; then Node::loaded,
-	// once: done, or failed (the storage does not hold the shard after all, or its read failed: it is pulled again)
+	// Loads `shard`, which this node's storage holds, as load epoch `load_epoch`. Every KV cache and all earlier
+	// work is dropped and answered no more, head() work included (it used the weights loaded before). Answers
+	// `loaded` exactly once: ok, or failed (the storage does not hold the shard after all, or could not read it;
+	// the node then fetches it again).
 	virtual void load(int shard, uint32_t load_epoch) = 0;
 };
 
-// The order in which what is ready on a node takes its CPU, one at a time: the smaller claim first, fewer tokens first,
-// so the head's rows of a step wait for no prompt's chunk
+// Scheduling priority of the ready work on a node's CPU, one job at a time, lowest first: fewer tokens first, so head
+// rows for a step never wait behind a prompt chunk.
 inline uint64_t step_claim(int T) { return (uint64_t)(uint32_t)T; }
 
-// What a piece of work the node hands its compute side is of, which the answer carries back: the load epoch its shard's
-// weights are loaded in, the run, the version of the run's KV cache and the step. An answer whose ticket is of the
-// node's state no more (the weights loaded anew, the run over, that KV cache let go of, the step replaced) is not
-// taken, and that is judged in one place (Node::lane_of): the compute side may answer late, or answer work that has
-// been replaced
+// What a piece of compute work belongs to; its answer carries the ticket back. An answer whose ticket no longer matches
+// the node's state (weights loaded anew, run over, KV cache dropped, step replaced) is ignored.
 struct Ticket {
 	uint32_t load_epoch = 0;
-	uint32_t run = 0;		// RunId::no (0: of no run)
-	uint32_t kv_cache = 0;		// the version of the run's KV cache (0: of none)
-	int32_t step = NONE;		// (NONE: of no step)
+	uint32_t run = 0;		// RunId::no (0: no run)
+	uint32_t kv_cache = 0;		// version of the run's KV cache (0: none)
+	int32_t step = NONE;		// NONE: no step
 };
 
-// the compute side answers: one of a node's inputs (Node::input)
+// An answer of the compute side: one of a node's inputs.
 struct Computed {
 	enum class What : uint8_t { partial, sum, hidden, done, head, kv_cache_lost, loaded } what = What::done;
 	Ticket of;
 	uint32_t allreduce = 0;		// partial, sum
-	std::vector<char> bytes;	// a partial sum; a sum; what the stage hands on; the head's best
-	size_t own = 0;			// partial: how many of its bytes are its own, not added
+	std::vector<char> bytes;	// a partial sum; a sum; the stage output; the head's argmax entry
+	size_t own = 0;			// partial: how many leading bytes are the shard's own, not added
 	StepResult result;		// done
 	bool ok = true;			// loaded
 

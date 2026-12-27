@@ -32,8 +32,10 @@ struct End {
 	const int32_t id;
 	Life life;
 	const Terms terms = terms_of_layout();
-	Graph graph{ layout, terms };
-	Roster roster{ id, layout, times, terms.link, graph };
+	const Env env{ id, layout, terms, times, 0 };
+	const Graph &graph = env.graph;
+	Placement placement{ graph };
+	Roster roster{ env, placement };
 	uint64_t clock = 0;
 	std::map<int32_t, Stamp> theirs;
 	size_t sent = 0;	// the entries it told, counted
@@ -102,11 +104,11 @@ TEST(roster_which_entry_stands)
 	d.stamp = Stamp{ Life{ 1, 9 }, 1 };
 	d.entries = { more, a };
 	b.hear(d, 1);
-	CHECK(b.roster.size() == 1 && *b.roster.entry(3) == more && b.graph.guest_on(3) == 0);
+	CHECK(b.roster.size() == 1 && *b.roster.entry(3) == more && b.placement.guest_on(3) == 0);
 	d.stamp.t = 2;
 	d.entries = { a, born };
 	b.hear(d, 2);
-	CHECK(*b.roster.entry(3) == born && b.graph.guest_on(3) == -1 && b.roster.digest() == listing_digest(born));
+	CHECK(*b.roster.entry(3) == born && b.placement.guest_on(3) == -1 && b.roster.digest() == listing_digest(born));
 }
 
 // a node as the layout has it says nothing, and no roster keeps anything of it; once it said otherwise it keeps its
@@ -120,17 +122,17 @@ TEST(roster_as_the_layout_is_not_kept)
 	CHECK(meet(a, b, 1) == 2 && b.roster.size() == 0 && a.sent == 0 && b.sent == 0);
 	a.own(3);
 	CHECK(a.roster.listed() && a.roster.size() == 1 && a.roster.entry(1)->seq == 1 && a.roster.entry(1)->shard == 3);
-	CHECK(a.graph.guest_on(1) == -1);	// (where it is itself its own tables do not say)
+	CHECK(a.placement.guest_on(1) == -1);	// (where it is itself its own tables do not say)
 	a.own(3);	// said again: the same entry
 	CHECK(a.roster.entry(1)->seq == 1 && a.roster.changes() == 1);
 	a.own(3, {}, { 3, 1, 0, 0 });	// the shards it left: not the one it is on, nor its home
 	CHECK(a.roster.entry(1)->seq == 2 && a.roster.entry(1)->left == (std::vector<int32_t>{ 0 }));
 	a.own(1);
-	CHECK(a.roster.size() == 1 && a.roster.entry(1)->seq == 3 && a.roster.entry(1)->shard == 1 && a.graph.guest_on(1) == -1 && a.roster.digest() != 0);
+	CHECK(a.roster.size() == 1 && a.roster.entry(1)->seq == 3 && a.roster.entry(1)->shard == 1 && a.placement.guest_on(1) == -1 && a.roster.digest() != 0);
 	// one on no shard
 	End c(4, Life{ 1, 7 });
 	c.own(-1);
-	CHECK(c.roster.listed() && c.roster.entry(4)->shard == -1 && c.graph.guest_on(4) == -1);
+	CHECK(c.roster.listed() && c.roster.entry(4)->shard == -1 && c.placement.guest_on(4) == -1);
 }
 
 // A node that goes from shard to shard, holding values of each it left: its entry says the last twelve it left, and is no
@@ -140,8 +142,9 @@ TEST(roster_says_the_last_shards_left)
 	const Layout many = block_layout(20, 1, 20, 1);
 	Terms t;
 	t.model = ModelShape(many.G);
-	Graph graph{ many, t };
-	Roster roster{ 0, many, times, t.link, graph };
+	const Env env{ 0, many, t, times, 0 };
+	Placement placement{ env.graph };
+	Roster roster{ env, placement };
 	std::vector<int32_t> holds;	// of shards 1, 2, ..., the last first
 	size_t longest = 0;
 	for (int32_t q = 1; q <= 14; q++) {
@@ -189,15 +192,15 @@ TEST(roster_two_made_the_same)
 	CHECK(a.roster.digest() != b.roster.digest());
 	CHECK(meet(a, b, 1) <= 4 && a.roster.digest() == b.roster.digest() && a.roster.size() == 2 && *b.roster.entry(1) == *a.roster.entry(1));
 	CHECK(a.sent == 1 && b.sent == 1);	// (what one told the other is not told back)
-	CHECK(b.graph.guest_on(1) == 3 && b.graph.nodes_on(3).back() == 1);
-	CHECK(a.graph.candidates(weights_name(0, 0)).list().back() == 2 && a.graph.candidates(part_name(RequestId{ requester, 1 }, 1, 0, 5)).list().back() == 2);
+	CHECK(b.placement.guest_on(1) == 3 && b.placement.nodes_on(3).back() == 1);
+	CHECK(a.placement.list(a.graph.candidates(weights_name(0, 0))).back() == 2 && a.placement.list(a.graph.candidates(part_name(RequestId{ requester, 1 }, 1, 0, 5))).back() == 2);
 	// a third's, that said nothing of itself: it has no entry of its own, and takes the others'
-	CHECK(meet(c, a, 2) <= 4 && c.roster.digest() == a.roster.digest() && c.roster.size() == 2 && c.sent == 0 && c.graph.guest_on(1) == 3);
+	CHECK(meet(c, a, 2) <= 4 && c.roster.digest() == a.roster.digest() && c.roster.size() == 2 && c.sent == 0 && c.placement.guest_on(1) == 3);
 	// the same already: nothing is told
 	CHECK(meet(a, b, 3) == 2 && meet(c, b, 3) == 2 && a.sent == 3 && b.sent == 1);
 	// a change of one comes to the third by the second
 	a.own(0);
-	CHECK(meet(b, a, 4) <= 3 && meet(c, b, 5) <= 3 && c.roster.entry(1)->shard == 0 && c.graph.guest_on(1) == 0 && a.sent == 4 && b.sent == 2);
+	CHECK(meet(b, a, 4) <= 3 && meet(c, b, 5) <= 3 && c.roster.entry(1)->shard == 0 && c.placement.guest_on(1) == 0 && a.sent == 4 && b.sent == 2);
 }
 
 // what was told is not told again: not while its answer may be on its way, not once it was echoed. Lost, it is told
@@ -263,13 +266,13 @@ TEST(roster_an_entry_of_a_life_before)
 	End a(1, Life{ 1, 5 }), b(2, Life{ 1, 6 }), c(3, Life{ 1, 7 });
 	a.own(3, storing(0));
 	meet(a, b, 1);
-	CHECK(b.graph.guest_on(1) == 3 && b.roster.size() == 1);
+	CHECK(b.placement.guest_on(1) == 3 && b.roster.size() == 1);
 	End again_(1, Life{ 2, 9 });
 	again_.own(1);
 	CHECK(!again_.roster.listed() && again_.roster.digest() == 0);
 	CHECK(meet(again_, b, 2) <= 4 && again_.roster.listed() && again_.roster.digest() == b.roster.digest());
-	CHECK(b.roster.size() == 1 && b.roster.entry(1)->life == (Life{ 2, 9 }) && b.roster.entry(1)->seq == 0 && b.graph.guest_on(1) == -1);
-	CHECK(b.graph.candidates(weights_name(0, 0)).list() == Graph(layout, terms_of_layout()).candidates(weights_name(0, 0)).list());
+	CHECK(b.roster.size() == 1 && b.roster.entry(1)->life == (Life{ 2, 9 }) && b.roster.entry(1)->seq == 0 && b.placement.guest_on(1) == -1);
+	CHECK(b.placement.list(b.graph.candidates(weights_name(0, 0))) == Placement(b.graph).list(b.graph.candidates(weights_name(0, 0))));
 	// (the life before was earlier: nothing to do about its own)
 	CHECK(again_.roster.other_life() && *again_.roster.other_life() == (Life{ 1, 5 }));
 	Evidence ev(times, again_.terms.link, layout.N);
@@ -295,15 +298,15 @@ TEST(roster_storage_emptied)
 	End c(3, Life{ 1, 7 });
 	meet(c, b, 2);
 	meet(wiped, c, 3);
-	CHECK(wiped.roster.listed() && c.roster.entry(1)->life == (Life{ 3, 5 }) && c.graph.guest_on(1) == 3);
+	CHECK(wiped.roster.listed() && c.roster.entry(1)->life == (Life{ 3, 5 }) && c.placement.guest_on(1) == 3);
 	CHECK(wiped.roster.other_life() && *wiped.roster.other_life() == (Life{ 3, 5 }));
 	Evidence ev(times, wiped.terms.link, layout.N);
 	ev.life = wiped.life;
 	CHECK(ev.outlived(*wiped.roster.other_life()) && ev.life == (Life{ 4, 77 }) && !ev.outlived(*wiped.roster.other_life()));
 	wiped.life = ev.life;
 	wiped.own(1);
-	CHECK(meet(wiped, c, 4) <= 4 && c.roster.entry(1)->life == (Life{ 4, 77 }) && c.graph.guest_on(1) == -1 && c.roster.digest() == wiped.roster.digest());
-	CHECK(meet(wiped, b, 5) <= 4 && b.roster.entry(1)->life == (Life{ 4, 77 }) && b.graph.guest_on(1) == -1 && b.roster.digest() == wiped.roster.digest());
+	CHECK(meet(wiped, c, 4) <= 4 && c.roster.entry(1)->life == (Life{ 4, 77 }) && c.placement.guest_on(1) == -1 && c.roster.digest() == wiped.roster.digest());
+	CHECK(meet(wiped, b, 5) <= 4 && b.roster.entry(1)->life == (Life{ 4, 77 }) && b.placement.guest_on(1) == -1 && b.roster.digest() == wiped.roster.digest());
 }
 
 // ... and what its process before said stands over what it says now, for a while: a node took its new entry, then
@@ -318,9 +321,9 @@ TEST(roster_what_a_node_said_before_its_storage_was_emptied)
 	lacks.lacks = 1;
 	wiped.own(1, lacks);	// (its storage holds its shard's weights no more: it says so, as the layout has it not)
 	meet(wiped, e, 2);
-	CHECK(e.roster.entry(1)->life == (Life{ 0, 77 }) && e.roster.entry(1)->storage == lacks && e.graph.guest_on(1) == -1);
+	CHECK(e.roster.entry(1)->life == (Life{ 0, 77 }) && e.roster.entry(1)->storage == lacks && e.placement.guest_on(1) == -1);
 	meet(e, b, 3);	// the entry before comes to it, by one that keeps it still
-	CHECK(e.roster.entry(1)->life == (Life{ 3, 5 }) && e.graph.guest_on(1) == 3 && e.graph.candidates(weights_name(0, 0)).list().back() == 1);
+	CHECK(e.roster.entry(1)->life == (Life{ 3, 5 }) && e.placement.guest_on(1) == 3 && e.placement.list(e.graph.candidates(weights_name(0, 0))).back() == 1);
 	CHECK(b.roster.entry(1)->life == (Life{ 3, 5 }));	// (and the new one to none that keeps the one before)
 	meet(wiped, e, 4);
 	CHECK(wiped.roster.other_life() && *wiped.roster.other_life() == (Life{ 3, 5 }) && e.roster.entry(1)->life == (Life{ 3, 5 }));
@@ -330,8 +333,8 @@ TEST(roster_what_a_node_said_before_its_storage_was_emptied)
 	CHECK(ev.outlived(*wiped.roster.other_life()));
 	wiped.life = ev.life;
 	wiped.own(1, lacks);
-	CHECK(meet(wiped, e, 5) <= 4 && *e.roster.entry(1) == *wiped.roster.entry(1) && e.roster.entry(1)->life == (Life{ 4, 77 }) && e.graph.guest_on(1) == -1);
-	CHECK(e.graph.candidates(weights_name(0, 0)).list().back() != 1 && meet(e, b, 6) <= 4 && *b.roster.entry(1) == *wiped.roster.entry(1));
+	CHECK(meet(wiped, e, 5) <= 4 && *e.roster.entry(1) == *wiped.roster.entry(1) && e.roster.entry(1)->life == (Life{ 4, 77 }) && e.placement.guest_on(1) == -1);
+	CHECK(e.placement.list(e.graph.candidates(weights_name(0, 0))).back() != 1 && meet(e, b, 6) <= 4 && *b.roster.entry(1) == *wiped.roster.entry(1));
 }
 
 // an entry of itself, of its own life, that is other than its own and not earlier (its count the same, or greater):

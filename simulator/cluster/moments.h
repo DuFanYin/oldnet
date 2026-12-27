@@ -15,7 +15,7 @@
 #include <utility>
 #include <vector>
 
-#include "protocol/node.h"
+#include "protocol/node/node.h"
 
 namespace simulator {
 

@@ -155,7 +155,6 @@ def meetings_core_share(N):
 
 def main():
     G, P, S = facts.layout()
-    F = settings()["failure_timeout_ms"] / 1e3
     facts.head(
         f"{G} x {P}, the link {settings()['up_mbit']:.0f} Mbit/s up, a trip {trip_s() * 1e3:.0f} ms at its longest"
     )

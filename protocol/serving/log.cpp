@@ -31,20 +31,31 @@ void Reach::put(const Name &n)
 		ahead_.insert(n);
 }
 
-// Each step past to_ once every name of its cell is put: they are then taken out of ahead_ into the spans
-int32_t Reach::to(const Cell &cell)
+// Advances to_ over each next step whose names are all put, moving them from ahead_ into the spans.
+int32_t Reach::to(const Cell &cell, const Verifier &verify)
 {
-	if (lacks_ && by_ == cell.by && !ahead_.count(*lacks_))
+	const auto lacked = [&](const std::vector<Name> &names) { return std::find_if(names.begin(), names.end(), [&](const Name &x) { return ahead_.count(x) == 0; }); };
+	if (lacks_ && by_.is(cell.by) && !ahead_.count(*lacks_)) {
+		verify.check(
+			[&] {
+				const std::optional<std::vector<Name>> names = cell.names(to_ + 1);
+				if (!names)
+					return false;
+				const auto n = lacked(*names);
+				return n != names->end() && *n == *lacks_;
+			},
+			"what a log's next step lacks first is not what it was found to lack");
 		return to_;
+	}
 	lacks_.reset();
 	for (;;) {
 		const int32_t i = to_ + 1;
 		const std::optional<std::vector<Name>> names = cell.names(i);
 		if (!names)
 			return to_;
-		if (const auto n = std::find_if(names->begin(), names->end(), [&](const Name &x) { return ahead_.count(x) == 0; }); n != names->end()) {
+		if (const auto n = lacked(*names); n != names->end()) {
 			lacks_ = *n;
-			by_ = cell.by;
+			by_.set(cell.by);
 			return to_;
 		}
 		std::vector<Name> shape;
@@ -102,7 +113,7 @@ bool Log::first_of(const Name &n) const
 void Log::wrote(const Name &n)
 {
 	const auto it = putting_.find(n);
-	if (it == putting_.end())	// (not put by this list: nothing to note)
+	if (it == putting_.end())	// not put through this log: nothing to record
 		return;
 	putting_bytes_ -= it->second;
 	putting_.erase(it);
@@ -117,10 +128,10 @@ void Log::drop(NodeStorage &store)
 	putting_bytes_ = 0;
 }
 
-// What the stage's nodes log alike and the shard's parts, each as far as it is, whichever is further: a part of a step
-// is looked for once one of the shard's is put, for a stage that hands nothing on has none at any step. (Where both
-// stand at one step its cell is asked once)
-LogTo Log::to(int32_t q, const Cell &cell)
+// The shared values and shard q's parts are advanced separately, each as far as it goes. Parts are looked for only once
+// one of the shard's has been put: a stage that hands off nothing has none at any step. The cell is asked once per step
+// even when both stand at the same step.
+LogTo Log::to(int32_t q, const Cell &cell, const Verifier &verify)
 {
 	std::optional<std::pair<int32_t, std::optional<std::vector<Name>>>> last;
 	const auto once = [&](int32_t i) -> const std::optional<std::vector<Name>> & {
@@ -141,7 +152,7 @@ LogTo Log::to(int32_t q, const Cell &cell)
 			    } };
 	};
 	const auto parts = parts_.find(q);
-	return LogTo{ shared_.to(of(false)), parts == parts_.end() ? EMPTY : parts->second.to(of(true)) };
+	return LogTo{ shared_.to(of(false), verify), parts == parts_.end() ? EMPTY : parts->second.to(of(true), verify) };
 }
 
 bool Log::empty() const { return shared_.empty() && shards().empty(); }
@@ -229,6 +240,27 @@ int Log::steps_unwritten(int32_t before) const
 		if (n.step < before)
 			steps.insert(n.step);
 	return (int)steps.size();
+}
+
+int Logs::steps_unwritten() const
+{
+	int out = 0;
+	for (const auto &[id, log] : logs_)
+		out += log.steps_unwritten(INT32_MAX);
+	return out;
+}
+
+std::vector<int32_t> shards_logged(const Layout &layout, int32_t id, int32_t shard, const Logs &logs)
+{
+	std::vector<int32_t> holds;
+	const auto of_its_own = [&](int g) { return layout.stage(layout.home(id)) == g || (shard >= 0 && layout.stage(shard) == g); };
+	for (const Log *l : logs.latest()) {
+		const std::vector<int32_t> made = l->shards();
+		holds.insert(holds.end(), made.begin(), made.end());
+		if (made.empty() && !l->empty() && !of_its_own(l->id().stage))
+			holds.push_back(layout.shard(l->id().stage, 0));
+	}
+	return holds;
 }
 
 bool Logs::read(const Name &n, bool step, NodeStorage &store)

@@ -1,7 +1,6 @@
-// What a node knows of the others: what it heard of each (Evidence); who is where, and what each storage holds (its
-// roster, which says whom to ask), with the turn in which it meets every other node, so that the rosters come to be the
-// same; who is with it on its shard, and the shard with no node it is to go to; and of which nodes what is heard changed since it was last gone through. It knows nothing of the values nor
-// of a request's run: what a node said of its lane it keeps as it was said.
+// What a node knows of the others. Owns the evidence, the hearsay, the placement and the roster, and the turn in which
+// the node meets every other node so that the rosters converge; says which nodes' evidence changed since the node last
+// settled. It knows nothing of values or of a request's run: what a node said of its lane is kept as it was said.
 #pragma once
 #include <algorithm>
 #include <cstdint>
@@ -11,7 +10,10 @@
 #include <vector>
 
 #include "protocol/evidence/evidence.h"
+#include "protocol/evidence/hearsay.h"
+#include "protocol/evidence/placement.h"
 #include "protocol/evidence/roster.h"
+#include "protocol/base/env.h"
 #include "protocol/base/graph.h"
 #include "protocol/base/layout.h"
 #include "protocol/base/settings.h"
@@ -20,35 +22,69 @@ namespace protocol {
 
 class Peers {
 public:
-	// request: the one the node's own lane computes, as what is heard is read by it
-	Peers(int32_t id, const Layout &layout, const Terms &terms, const Timing &times, Graph &graph, const RequestId &request)
-		: ev(times, terms.link, layout.N), roster(id, layout, times, terms.link, graph), id(id), layout(layout), requesters_heard(terms.requesters_heard), graph(graph), request(request),
-		  again(times.ask_again(terms.link)), stride(stride_of(id, layout.N))
+	// changed: where the nodes whose evidence changed are appended (Changes::peers)
+	Peers(const Env &env, std::vector<int32_t> &changed)
+		: ev(env.times, env.terms.link, env.layout.N), hearsay(env.times, env.terms.link, env.layout.N), placement(env.graph), roster(env, placement), changed(changed),
+		  env(env), requesters_heard(env.terms.requesters_heard), again(env.times.ask_again(env.terms.link)), stride(stride_of(env.id, env.layout.N))
 	{
 	}
 	Evidence ev;
+	Hearsay hearsay;	// fed each datagram that Evidence hears (hear)
+	Placement placement;	// written by Roster when it puts an entry, by take_changed when a node is gone or back
 	Roster roster;		// who is where: whom to ask, and no evidence of anything
 
-	// ---- what comes in (peers.cpp)
-	// A datagram of another endpoint is heard: what it says of itself and of its lane replaces what it said before
-	// (Evidence::heard), what it tells of the roster is taken (back: a datagram is to go back to it now for that,
-	// Roster::heard), and of which nodes what is heard changed is noted (changed); those that were taken as absent by a
-	// silence the network's cut had a part in are as ones never asked from here
+	// ---- the process
+	// begins: it starts at t, in this life. wiped, wiped_by_an_entry: its storage was wiped and the others heard a
+	// process before it with its incarnation or a later one, as a datagram's echo shows, or a roster entry another
+	// node keeps of this node; ev.life has the incarnation after from then. list_own: its own roster entry, in the
+	// life it is in.
+	void begins(uint64_t t, const Life &life) { ev.begins(t, life); }
+	bool wiped(const Datagram &d) { return ev.wiped(d); }
+	bool wiped_by_an_entry()
+	{
+		const std::optional<Life> &other = roster.other_life();
+		return other && ev.outlived(*other);
+	}
+	bool list_own(int32_t shard, const OffLayout &storage, const std::vector<int32_t> &holds) { return roster.own(ev.life, shard, storage, holds); }
+	template <class Ask> void repeat_unanswered_asks(uint64_t now, Ask ask) { ev.repeat_unanswered_asks(now, ask); }
+	// ---- what comes in
+	// A datagram from another endpoint is heard: what it says of itself and of its lane replaces what it said
+	// before, its roster entries are taken (back: a datagram should go back to it now, for the roster), and the
+	// nodes whose evidence changed are appended to `changed`. Where it shows that the network was cut, the absences
+	// the cut may have had a part in are voided (Evidence::forget_absences).
 	void hear(const Datagram &d, uint64_t now, bool &back);
-	void period(uint64_t now);	// a poll period's: the requesters not heard for a timeout forgotten
-	// ---- every other node met in turn. A change of the roster comes to whoever speaks with one that has it
-	// (roster.h), and how long ago each node was alive to whoever is told it (Datagram::ago); so that both come to every
-	// node, whoever is there, a node meets another once a meeting period, in an order of its own that has every other
-	// node: those gone too, for one of them that is there again, or was never away but for the network's cut, is found
-	// by being asked and by nothing else. A meeting is three words: it asks; the other answers, with its column; it
-	// answers that with its own. So each column comes with an echo of what the one that hears it said a moment before,
-	// and serves both. While the node asked last has not answered for as long as an answer takes, the next is asked at
-	// once, not a period on.
-	// The node to ask now (-1: none), a meeting period begun or not; and the stamp of the datagram that asked it
+	void period(uint64_t now);	// once per poll period: the requesters not heard for a timeout are forgotten
+	// ---- what goes out
+	// tell: the roster entries for a datagram to endpoint `to`, within `room` bytes. sent: a datagram goes to it,
+	// with this node's stamp from here on (Evidence::stamps; returned: its time); one that asks is recorded as an
+	// ask, and its entries as told.
+	std::vector<Listing> tell(int32_t to, size_t room, uint64_t now) { return roster.tell(to, room, now, ev.answering_entry(to, now) != nullptr); }
+	uint64_t sent(int32_t to, Datagram &d, uint64_t now)
+	{
+		d.stamp = ev.stamps(now);
+		if (d.asking)
+			ev.asking(to, d.stamp.t);
+		if (!d.entries.empty())
+			roster.told(to, d.stamp.t, now);
+		return d.stamp.t;
+	}
+	// ---- meeting every other node in turn
+	// A roster change reaches whoever speaks with a node that has it, and how long ago each node was alive reaches
+	// whoever is told it (Datagram::ago). So that both reach every node, whoever is present, a node meets one other
+	// node per meeting period, in an order of its own that has every other node, the gone ones too: a node that is
+	// back, or was never away but for a cut of the network, is found by being asked and by nothing else.
+	//
+	// A meeting is three datagrams: this node asks; the other answers, with its ago column; this node answers that
+	// with its own. So each column comes with an echo of what its receiver said a moment before, and serves both.
+	// While the node asked last has not answered for as long as an answer takes, the next is asked at once, not a
+	// period later.
+	//
+	// meet: the node to ask now (-1: none); period: a meeting period has begun. met_by: the stamp of the datagram
+	// that asked it.
 	int32_t meet(uint64_t now, bool period);
 	void met_by(uint64_t stamp) { met_stamp = stamp; }
-	// a datagram heard is the answer of the node being met, the first of it: this node's column is to go back to it, and
-	// the meeting is over
+	// Whether d is the first answer of the node being met: this node's ago column should go back to it, and the
+	// meeting is over.
 	bool met_answers(const Datagram &d)
 	{
 		if (met < 0 || d.from != met || d.ago.empty() || d.echo.t < met_stamp)
@@ -57,64 +93,41 @@ public:
 		return true;
 	}
 
-	// ---- its place on its shard, and the shards with no node on them. Where the others are is as the roster has it, and
-	// whether they are there as whoever heard them last says (Evidence::gone): both come to every node alike, so that all
-	// of them work out the same without a word about it. That it may leave its own shard is not left to those: it goes on
-	// a word of the node that stays.
-	// Of the nodes there on shard q with a lower id than its own, the lowest (-1: none: it is the lowest there, and does
-	// not leave); and the lowest that said itself, last it answered, that it is on q: on its word it may leave. So each
-	// shard's lowest node stays, and one that leaves went on a lower one's word, that one on a lower one's still if it
-	// left too: no move empties a shard, however old the words, but by a fault of one of those nodes after its word. And
-	// whether another there on q has q's weights in its storage, whatever its id
-	struct Mates {
-		int32_t lowest = -1, said = -1;
-		bool stored = false;
-		// The first copy of its shard's weights is this node's to pull: what waits for the shard waits for that one
-		bool first_copy() const { return !stored && lowest < 0; }
-	};
-	Mates mates(int32_t q, uint64_t now) const;
-	// the shard with no node there on it that this node is matched to (to_vacant_shards; -1: none)
-	int32_t vacancy(uint64_t now) const;
-
-	// What a node keeps of the others at most, as its budget counts it (Node::held_most): what it heard of each
-	// (Evidence), and its roster
-	static uint64_t held_most(const Layout &layout, const Terms &t) { return Evidence::held_most(layout, t) + Roster::held_most(layout, t); }
-	// ---- what changed. The nodes of which what is heard changed since the node last settled, as they said it
-	// (Evidence::heard) or as the absences were forgotten; those that turned by time alone come with them as it settles
-	// (Evidence::turned)
-	std::vector<int32_t> changed;
-	// ... taken, with those that turned by time alone, and those that are gone or gone no more since: the pairing goes
-	// by these (Graph::gone: a node not known alive for a timeout is not there, whoever heard it last)
+	static uint64_t held_most(const Layout &layout, const Terms &t) { return Evidence::held_most(layout, t) + Hearsay::held_most(layout) + Roster::held_most(layout, t); }
+	// ---- what changed
+	// The nodes whose evidence changed since the node last settled, by what they said or because absences were
+	// voided.
+	std::vector<int32_t> &changed;
+	// Takes them, with the nodes whose fresh, quiet or absent changed by time alone (Evidence::turned) and those
+	// that came to be gone, or gone no more (Hearsay::went). Placement::gone is updated for the latter, and the
+	// pairing goes by it: a node not known alive for a timeout is not present, whoever heard it last.
 	std::vector<int32_t> take_changed(uint64_t now)
 	{
 		std::vector<int32_t> heard = std::exchange(changed, {});
 		for (int32_t x : ev.turned(now))
 			heard.push_back(x);
-		for (int32_t x : ev.went(now))
-			if (x != id) {
-				graph.gone(x, ev.taken_gone(x));
+		for (int32_t x : hearsay.went(now))
+			if (x != env.id) {
+				placement.gone(x, hearsay.taken_gone(x));
 				heard.push_back(x);
 			}
 		return heard;
 	}
 
 private:
-	const int32_t id;
-	const Layout &layout;
+	const Env &env;
 	const int requesters_heard;
-	Graph &graph;
-	const RequestId &request;
-	// Its order through the other nodes: from the one after it, by a stride of its own that has no divisor in common
-	// with their number, so that as many meeting periods take it to each of them once. Another node's stride is another:
-	// who meets whom is as good as drawn, and what one node has comes to all in a few times the logarithm of their
-	// number of periods, not in its square root (the nodes all a step on each period would carry it a period's step
-	// farther each time)
+	// The node's order through the other nodes: from the one after it, in steps of a stride of its own that is
+	// coprime to their number, so that as many meeting periods as there are other nodes take it to each of them
+	// once. Another node has another stride: who meets whom is as good as random, and what one node has reaches all
+	// in a few times the logarithm of their number of periods, not in its square root (with every node one step on
+	// each period, news would travel only a period's step farther each time).
 	static uint32_t stride_of(int32_t id, int32_t nodes);
-	const uint64_t again;		// what an answer takes
+	const uint64_t again;		// the time an answer takes (Timing::ask_again)
 	const uint32_t stride;
 	uint32_t meet_turn = 0;
 	int32_t met = -1;		// the node asked last in that turn (-1: none, or it answered)
-	uint64_t met_at = 0, met_stamp = 0;	// ... when, and by the datagram of which stamp
+	uint64_t met_at = 0, met_stamp = 0;	// when it was asked, and the stamp of the datagram that asked it
 };
 
 }	// namespace protocol

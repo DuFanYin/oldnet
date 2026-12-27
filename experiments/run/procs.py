@@ -429,8 +429,8 @@ class Run:
         return sorted(waiting)
 
     def held_now(self, i):
-        """what node i holds of requests, by its last counts: [node, requests it is told of and not done, KV caches]; None: its
-        counts do not say"""
+        """what node i holds of requests, by its last counts: [node, requests it is told of and not done, KV caches];
+        None: its counts do not say"""
         c = counts_of(self.log_tail(i))
         if "held_requests" not in c:
             return None

@@ -1,5 +1,5 @@
-"""Each part of the C++ includes only the parts under it, so that the folders are the system's layers
-(docs/system.md tells each part's).
+"""Each part of the C++ includes only the parts under it, so that the folders are the system's layers (MAY, below,
+is the list of them; protocol/README.md tells the protocol's).
 
   tests/layers.py    exit 0 if every unit test is under tests/ and every #include "a/b.h" of the repository's C++ is
                      an edge MAY allows; else each one that does not hold, and exit 1
@@ -18,8 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MODEL = ("model", "model/step", "model/run")
 # the protocol's parts, the lowest first: each includes those before it
-PROTOCOL = ("protocol/base", "protocol/io", "protocol/transport", "protocol/evidence", "protocol/exchange",
-            "protocol/serving", "protocol/requester", "protocol")
+PROTOCOL = ("protocol/base", "protocol/io", "protocol/transport", "protocol/evidence", "protocol/serving",
+            "protocol/exchange", "protocol/requester", "protocol/node")
 PLANNING = ("planning",)
 RUNTIME = ("runtime", "runtime/node", "runtime/requester")
 SIMULATOR = ("simulator/base", "simulator/model", "simulator/network", "simulator/node", "simulator/cluster",
@@ -38,18 +38,17 @@ MAY = {
     "model/costs": ("device",) + MODEL + ("planning/model_data", "planning/speeds"),
     # the protocol, a directory a part: the world's facts (base); what it asks of the network, the compute side and the
     # storage, and what they answer (io); the datagram and a node's link up (transport); what a node heard (evidence);
-    # the values a node holds, takes and gives (exchange); where a node serves and the logs it keeps (serving);
-    # the requester; and over them all the node and what it
-    # holds at most (protocol/'s own files). It takes of the device the network's facts (device/network.h): its
-    # datagram, the link's rate
+    # where a node serves, the logs it keeps and the run it computes (serving); the values it takes and gives
+    # (exchange); the requester; and over them all the node (node). It takes of the device the network's facts
+    # (device/network.h): its datagram, the link's rate
     "protocol/base": ("device/network",),
     "protocol/io": PROTOCOL[:1],
     "protocol/transport": ("device/network",) + PROTOCOL[:2],
     "protocol/evidence": PROTOCOL[:3],
-    "protocol/exchange": PROTOCOL[:4],
-    "protocol/serving": PROTOCOL[:5],
+    "protocol/serving": PROTOCOL[:3],
+    "protocol/exchange": PROTOCOL[:5],
     "protocol/requester": PROTOCOL[:6],
-    "protocol": PROTOCOL[:7],
+    "protocol/node": PROTOCOL[:7],
     # a deployment's plan, of data alone: no model, no process
     "planning": ("device",) + PROTOCOL,
     # the simulator, a directory a part, each on those below it: virtual time and the run's record (base); the made-up
@@ -84,15 +83,16 @@ ORDER = {
     # the protocol's parts: the layout, the names, a request's steps, an all-reduce's arithmetic, the settings, the
     # value graph; the datagram and the link up; what a node heard; the values a node holds, takes and gives; where a
     # node is, and the logs it keeps
-    "protocol/base": ("layout", "names", "request_steps", "bytes", "reduce", "settings", "graph"),
+    "protocol/base": ("layout", "names", "request_steps", "bytes", "formats", "cached", "reduce", "settings", "graph",
+                      "env"),
     "protocol/transport": ("datagram", "pieces", "uplink"),
-    "protocol/evidence": ("evidence", "roster", "vacancies", "peers", "sender"),
-    "protocol/exchange": ("values", "reads", "fetch", "give", "far", "owner", "sources", "giving", "asking"),
-    "protocol/serving": ("residence", "log", "headers", "logs_exchange", "run", "run_exchange", "weights_exchange"),
+    "protocol/evidence": ("choice", "evidence", "hearsay", "placement", "roster", "vacancies", "peers"),
+    "protocol/serving": ("values", "residence", "log", "headers", "told", "run", "step", "replay", "needs", "jobs"),
+    "protocol/exchange": ("reads", "fetch", "give", "far", "candidates", "of_run", "wants", "whom", "holdings",
+                          "giving", "asking"),
     "protocol/requester": ("requester",),
-    # the node (its process and where its parts meet, what it holds at most; what it takes of others and gives
-    # them)
-    "protocol": ("node",),
+    # the node: its loop and what it holds; what it hears and says
+    "protocol/node": ("node", "talk"),
     # the planning, and its program that prints a plan (main)
     "planning": ("speeds", "model_data", "stage", "sockets", "numbers", "budget", "main"),
     "simulator/base": ("rng", "event_queue", "timeline", "record"),

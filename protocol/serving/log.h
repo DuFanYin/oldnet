@@ -1,8 +1,6 @@
-// A request's logs in a node's storage (LogId): at each stage the node served the request at, the values its steps of
-// that stage took of others and made, each written as it comes to be held. A log is of the
-// request and the stage alone, not of the lane, a run or a shard: the node keeps them all in one place (Logs), whether
-// its lane runs the request now or not, as its storage keeps them whatever becomes of its memory. It is for making the
-// tokens: it is dropped once the request's header has them all, or says that the request ended (protocol/serving/headers.h).
+// A request's logs in a node's storage: for each stage at which the node served the request, the values its steps there
+// took from others and made, each written when it comes to be held. A log serves to make the tokens: it is dropped once
+// the request's header has them all, or says the request ended.
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -13,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "protocol/base/cached.h"
 #include "protocol/base/graph.h"
 #include "protocol/base/layout.h"
 #include "protocol/base/names.h"
@@ -20,121 +19,138 @@
 
 namespace protocol {
 
-// A node begins a step while of the steps before it at most one is not written whole yet: with so many it waits for its
-// storage, whatever else is there for the step. So the steps it computed and its storage has not written are no more
-// than this (request_values_most), however slow the storage is, and a storage that keeps up never holds a step back: a
-// log's write waits for a step's reads and a piece of another's read or write at most (device/storage.h, StorageTier),
-// less than a step takes on a stage
+// Backpressure from the storage: a node begins a step only while at most one earlier step is not yet written whole;
+// with this many it waits for its storage, whatever else is ready for the step. So the steps computed and not yet
+// written never exceed this, however slow the storage is (request_values_most counts on it), and a storage that keeps
+// up never holds a step back: a log's write waits for one step's reads and one piece of another read or write at most
+// (device/storage.h, StorageTier), which is less than a step takes on a stage.
 constexpr int steps_unwritten_most = 2;
 
-// The names of step i's values in a log, as the lane's recipe has them (none: past the request's last step); and by what
-// they are so, the step aside: the shard, and the count of what the storage holds of the tables (while neither is other,
-// a step's names are the same)
+// names(i): the names of step i's values in a log, by the lane's recipe (nullopt: i is past the request's last step).
+// by: what the names depend on besides the step: the shard, and the version of what the storage holds of the tables.
+// While `by` is the same, a step's names are the same.
 struct Cell {
 	std::pair<int32_t, uint64_t> by;
 	std::function<std::optional<std::vector<Name>>(int32_t)> names;
 };
 
-// Which values of a log are put, with no name kept of a step it is past: through `to`, every step's, as its cell had
-// them then (the cells of the steps a span apart are alike but for the step: spans); and the names put besides (ahead).
-// It is moved on a step at a time as it is asked how far it is, so each time is the work of the steps it moves; and until
-// the name the next step was found to lack is put, it is not looked at again. What is put stays put: a log goes whole or
-// not at all
+// Which values of a log have been put, without keeping names per completed step: every value of every step through
+// `to`, as its cell listed them at the time (kept as spans: runs of steps whose names differ only in the step), and the
+// single names put beyond that (ahead). to() advances a step at a time when it is asked, so each call costs the steps
+// it advances; and until the name the next step was found to lack has been put, it does not look again. Nothing is ever
+// removed: a log is dropped whole or not at all.
 class Reach {
 public:
 	bool has(const Name &n) const;
 	void put(const Name &n);
-	int32_t to(const Cell &cell);	// how far it is, moved on
-	bool empty() const { return to_ == EMPTY && ahead_.empty(); }	// nothing is put
+	// the last step put whole (EMPTY: none), after advancing. When verifying, a step not looked at again is: it is to
+	// lack the name it was found to lack, before any other
+	int32_t to(const Cell &cell, const Verifier &verify);
+	bool empty() const { return to_ == EMPTY && ahead_.empty(); }	// nothing has been put
 	void clear() { *this = Reach{}; }
 
 private:
 	struct Span {
 		int32_t from;
-		std::vector<Name> names;	// a step's, as of step 0, sorted
+		std::vector<Name> names;	// one step's names with the step set to 0, sorted
 	};
 	int32_t to_ = EMPTY;
-	std::vector<Span> spans_;		// of the steps through to_, the first from step 0
+	std::vector<Span> spans_;		// covering the steps through to_; the first starts at step 0
 	std::set<Name> ahead_;
-	std::optional<Name> lacks_;		// a name of the step after to_ that is not put, as its cell was by by_ (none: not looked at since)
-	std::pair<int32_t, uint64_t> by_;
-	bool spanned(const Name &n) const;	// of a step through to_, its cell had n
+	// a name of step to_ + 1 that is not put, found with the cell at by_ (nullopt: not looked since)
+	std::optional<Name> lacks_;
+	OnChange<std::pair<int32_t, uint64_t>> by_;
+	bool spanned(const Name &n) const;	// n is of a step through to_ and that step's cell listed it
 };
 
-// One log: which values are put, written or not (Reach); and those put and not written yet. It is the one list of them:
-// what the storage is told and what the list says change together, here. Its own part of its stage's handoff a shard's
-// nodes alone make: those of each shard are reached apart, so a node on another shard of the stage since is not
-// taken to hold its own of the steps it made on the first
+// One log: which values have been put, written or not (Reach), and which are put and not yet written. This is the only
+// list of the latter: it and what the storage is told change together, here. A shard's own partial sums of its stage's
+// handoff are tracked per shard, because only that shard's nodes make them: a node that moved to another shard of the
+// stage must not be taken to hold the new shard's for the steps it computed on the old one.
 class Log {
 public:
 	explicit Log(const LogId &id) : id_(id) {}
 	const LogId &id() const { return id_; }
-	const std::map<Name, uint64_t> &putting() const { return putting_; }	// put, not yet written: with its bytes
+	// put and not yet written, with each value's size
+	const std::map<Name, uint64_t> &putting() const { return putting_; }
 	uint64_t putting_bytes() const { return putting_bytes_; }
-	int steps_unwritten(int32_t before) const;	// ... the steps before `before` of which a value is so
+	int steps_unwritten(int32_t before) const;	// how many steps before `before` have a value not yet written
 	bool has(const Name &n) const;			// put, written or not
 	bool puts(const Name &n) const { return putting_.count(n) > 0; }	// ... not written
 
-	void found(const std::vector<Name> &names);	// the storage held them as the process started
-	// a value comes to be held: put to the storage, unless it is written or being written (its bytes the same: its name's)
+	void found(const std::vector<Name> &names);	// the storage held these when the process started
+	// A value comes to be held: it is handed to the storage, unless it is written or being written already (the
+	// bytes are then the same: the name's).
 	void put(const Name &n, std::shared_ptr<const std::vector<char>> bytes, NodeStorage &store);
-	bool first_of(const Name &n) const;	// it holds none yet of those it is among: of what the stage logs alike, or of a shard's parts
-	void wrote(const Name &n);			// ... is written
-	void drop(NodeStorage &store);			// the request is over: all of it, written or not
+	// the log has none yet of n's group: the stage's shared values, or one shard's parts
+	bool first_of(const Name &n) const;
+	void wrote(const Name &n);			// the storage wrote it
+	void drop(NodeStorage &store);			// the request is over: the whole log goes, written or not
 
-	// Of a node on shard q, of the log's stage: how far it is put, as cell has each step's values
-	LogTo to(int32_t q, const Cell &cell);
+	// How far the log is complete for a node on shard q of the log's stage, with each step's values as `cell` lists
+	// them.
+	LogTo to(int32_t q, const Cell &cell, const Verifier &verify);
 	bool empty() const;
-	std::vector<int32_t> shards() const;		// whose parts of the handoff it holds
-	uint64_t last_used = 0;		// the count of the uses of its node's logs as it was last one's (Logs::of)
+	std::vector<int32_t> shards() const;		// the shards whose handoff parts it holds
+	uint64_t last_used = 0;		// the value of Logs' use counter when this log was last used
 
 private:
 	LogId id_;
-	Reach shared_;				// what every node of the stage logs alike
-	std::map<int32_t, Reach> parts_;	// by shard, its part of the handoff
+	Reach shared_;				// the values every node of the stage logs alike
+	std::map<int32_t, Reach> parts_;	// by shard: its partial sums of the handoff
 	std::map<Name, uint64_t> putting_;
 	uint64_t putting_bytes_ = 0;
 	Reach &reach(const Name &n);
 	const Reach *reach(const Name &n) const;
 };
 
-// A node's logs: those its storage held as the process started, and each a run began since. Whether one is still
-// for something is the request's header's to say (over: Headers alone calls it); until then it stays, another run of the
-// request takes it up, and another node may need it of this one. A value of them is read off the storage once at a time,
-// whoever wants it
+// A node's logs: those its storage held when the process started and those runs began since. Whether a log is still
+// needed is for the request's header to say (over is called by Headers alone); until then it stays: another run of the
+// request resumes it, and another node may need it from this one. A value is read from storage by one read at a time,
+// whoever wants it.
 class Logs {
 public:
-	void found(const std::vector<StoredLog> &stored);	// as the process starts (but the headers: Headers::found)
-	// a value of the log comes to be held (Log::put), which is made, if none
+	// at process start; headers are not taken here (Headers::found)
+	void found(const std::vector<StoredLog> &stored);
+	// A value of log `id` comes to be held (Log::put); the log is created if there is none.
 	void put(const LogId &id, const Name &n, std::shared_ptr<const std::vector<char>> bytes, NodeStorage &store);
-	// counts the changes of which they are, the last used first, and of which shards' parts each holds: what is made of
-	// these is made again past it
+	// Version of: which logs there are, their order by last use, and which shards' parts each holds. What is
+	// derived from these is recomputed when it changes.
 	uint64_t changes() const { return changes_; }
-	std::vector<const Log *> latest() const;	// every one, that of which a value came to be held last first
+	std::vector<const Log *> latest() const;	// all logs, the most recently used first
 	const Log *find(const LogId &id) const;		// (null: none)
 	Log *find(const LogId &id);
-	// nothing of r, nor of any earlier request of its requester, is to be made any more: each of their stages' logs go
+	// Request r and every earlier request of its requester are over: their logs at every stage are dropped.
 	void over(const RequestId &r, NodeStorage &store);
-	// the log a value of this name is in, written or being written: of any stage (null: none)
+	// The log that holds a value of this name, written or being written, at any stage (null: none).
 	const Log *holder(const Name &n) const;
-	uint64_t putting_bytes() const;			// of every log: put, not yet written
-	// A value of a log read off the storage (step: a step of the node waits for it), unless one is being read: whether
-	// one is, now (none, if no log holds it). read_done: the storage answered, of log id. False: it could not read a
-	// value the log holds still, and so is a storage to be trusted no more (NodeStorage::restart_emptied); one of a log
-	// dropped meanwhile is of a request over, and nothing
+	uint64_t putting_bytes() const;			// over all logs: put and not yet written
+	int steps_unwritten() const;			// ... the steps of which a value is not yet written
+	// read: starts reading a value from storage unless a read of it is in progress (step: a step of this node waits
+	// for it). Returns whether a read is in progress now (false: no log holds the value). read_done: the storage
+	// answered, for log `id`. Returns false if it could not read a value the log still holds: the storage can no
+	// longer be trusted (NodeStorage::restart_emptied). A failed read from a log dropped meanwhile is of a request
+	// that is over, and means nothing.
 	bool read(const Name &n, bool step, NodeStorage &store);
 	bool reads(const Name &n) const { return reading_.count(n) > 0; }
 	bool read_done(const LogId &id, const Name &n, bool ok);
-	// counts the times a value a log held was let go of, dropped with its log: what says a value held may be held no
-	// more
+	// Version of losses: one more each time a log is dropped with the values it held. Whatever recorded that a
+	// value is held must check again after it.
 	uint64_t losses() const { return losses_; }
 	const std::map<LogId, Log> &all() const { return logs_; }
 
 private:
-	Log &of(const LogId &id);	// made, if none, and the last used
+	Log &of(const LogId &id);	// the log, created if there is none, and marked as the last used
 	std::map<LogId, Log> logs_;
-	std::set<Name> reading_;	// what is being read
+	std::set<Name> reading_;	// reads in progress
 	uint64_t losses_ = 0, uses_ = 0, changes_ = 0;
 };
+
+// The shards node `id` is to be asked for what was made there though it is on them no more, by the logs its storage
+// holds (a process started again has them as the one before): each shard whose parts of the handoff a log has; and of a
+// log with none (the last stage's, or one filled alone) its stage's first, for the stage is what is asked for what its
+// nodes log alike, unless the stage is the node's own (its home's, or that of `shard`, which it is on; -1: on none).
+// Those of the logs used last first.
+std::vector<int32_t> shards_logged(const Layout &layout, int32_t id, int32_t shard, const Logs &logs);
 
 }	// namespace protocol

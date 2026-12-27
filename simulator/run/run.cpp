@@ -15,6 +15,7 @@
 #include <string>
 #include <tuple>
 
+#include "protocol/node/node.h"
 #include "simulator/oracle/oracle.h"
 #include "simulator/run/account.h"
 #include "simulator/run/build.h"
@@ -80,8 +81,8 @@ struct Whereabouts {
 	}
 };
 
-// --ages: how long ago each node that runs knew each other node alive (Evidence::alive_at, of its own clock; at most as
-// long as it hears others: Evidence::hears_since), looked at ten times a second.
+// --ages: how long ago each node that runs knew each other node alive (Hearsay::alive_at, of its own clock; at most as
+// long as it hears others: Hearsay::hears_since), looked at ten times a second.
 // Of every pair of nodes that run and are not cut off: the oldest, the median and what one pair in a thousand is past,
 // the most of each second; and how many of the pairs take the other as gone, at the most. Of those that do not run: how
 // many pairs do not take the other as gone yet
@@ -111,16 +112,17 @@ struct Ages {
 				continue;
 			const Machine &m = sim.nodes[(size_t)x].machine;
 			const Evidence &ev = m.node->evidence();
+			const Hearsay &hearsay = m.node->hearsay();
 			const uint64_t clock = m.clock();
 			for (int y = 0; y < N; y++) {
 				if (y == x)
 					continue;
-				const bool gone = ev.gone(y, clock);
+				const bool gone = hearsay.gone(y, clock);
 				if (!runs[(size_t)y]) {
 					s.unnoticed += !gone;
 					continue;
 				}
-				const uint64_t age = clock - std::min(clock, std::max({ ev.alive_at(y), ev.born, ev.hears_since }));
+				const uint64_t age = clock - std::min(clock, std::max({ hearsay.alive_at(y), ev.born, hearsay.hears_since }));
 				s.oldest = std::max(s.oldest, age);
 				s.mistaken += gone;
 				by[std::min<size_t>(age / bucket, by.size() - 1)]++;

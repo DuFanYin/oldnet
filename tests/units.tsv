@@ -1,0 +1,79 @@
+# The units of protocol/ as they are to be, the lowest first, and what today's code owes them (tests/units.py checks it
+# and tells the columns: its head). A unit is a file: x is protocol/x.h and protocol/x.cpp. Tab-separated; - for nothing.
+# unit	name	kind	has (claimed of other files)	cells	reads	writes
+# Members listed of a unit in another folder are those touched today; one touched no more must go, a new one is a line
+# changed here. leaving, only, optimize and owed: after the units.
+#
+# ---- base/: the world's facts, anyone's to use
+unit	base/names	value	-	names:01 names:02	-	-
+unit	base/layout	value	-	names:01	-	-
+unit	base/settings	value	-	names:01	-	-
+unit	base/request_steps	value	-	names:01	-	-
+unit	base/reduce	value	-	names:01	-	-
+unit	base/bytes	value	-	names:01	-	-
+unit	base/graph	rule	-	values:what-a-step-takes-and-gives values:who-may-have	base/layout	-
+unit	base/formats	value	-	values:bytes	-	-
+unit	base/cached	mechanism	-	inputs:bounded-work	-	-
+unit	base/env	value	-	-	base/layout base/settings base/graph	-
+# ---- io/: what the protocol asks of the network, the compute side and the storage
+unit	io/network	interface	-	outputs:network	-	-
+unit	io/compute	interface	-	outputs:compute	-	-
+unit	io/storage	interface	-	outputs:storage	-	-
+unit	io/request_marks	interface	-	outputs:storage	-	-
+# ---- transport/
+unit	transport/datagram	value	-	talk:wire-format	-	-
+unit	transport/pieces	value	-	talk:piece-assembly	-	-
+unit	transport/uplink	state	-	resource:uplink state:kept-for-others:pieces-queued	-	-
+# ---- evidence/: what a node has heard of the others
+unit	evidence/choice	rule	-	values:counterpart	-	-
+unit	evidence/evidence	state	-	state:incarnation evidence:1 evidence:5 evidence:6 talk:stamp-echo	evidence/choice	-
+unit	evidence/hearsay	state	-	state:last-known-alive evidence:4 definition:gone talk:last-known-alive	-	-
+unit	evidence/placement	kept	-	values:candidates values:counterpart	base/graph	-
+unit	evidence/roster	state	-	state:roster evidence:2 evidence:3 talk:roster	-	evidence/placement
+unit	evidence/vacancies	rule	-	decision:leave wait:8 wait:9 moves:3 serving:6	evidence/roster evidence/hearsay evidence/evidence evidence/placement	-
+unit	evidence/peers	part	-	wait:7 evidence:3 talk:ask-word	evidence/evidence evidence/hearsay evidence/placement evidence/roster evidence/choice evidence/vacancies	evidence/evidence evidence/hearsay evidence/placement evidence/roster
+# ---- serving/: where a node serves and what it keeps
+unit	serving/residence	state	-	state:shard state:weights-loaded state:storage-weights-and-tables wait:5:lacks	-	-
+unit	serving/log	state	-	state:log values:4 values:5	-	-
+unit	serving/headers	state	-	state:headers state:latest-number talk:greatest-number decision:which-request decision:drop-header decision:drop-log wait:10 wait:6:lacks	serving/log	serving/log
+unit	serving/told	state	-	talk:requests talk:requests-rule	serving/headers	-
+unit	serving/values	state	Values ValueBytes	memory:request-values	-	-
+unit	serving/run	state	-	state:kv-cache wait:1 serving:2 serving:3 decision:drop-kv-cache wait:2:lacks	serving/residence serving/log serving/headers	serving/log serving/headers serving/values
+unit	serving/needs	rule+kept	-	wait:3:lacks wait:4:lacks serving:2	serving/run serving/values serving/residence serving/headers	-
+unit	serving/jobs	state	Job	wait:6:jobs resource:cores	serving/run serving/headers serving/residence	serving/run
+# ---- exchange/: what a node lacks and takes of others, and what others ask of it. What it writes in serving/ is three
+# things, each through one function there: a value come whole, put where its name says (asking); a value to be made
+# when asked for, noted as a job (asking, giving); and a value in the storage to be read for who asks, which the log
+# or the header that holds it notes as being read (giving). Each goes into its row's writes once it is there
+unit	exchange/fetch	state	-	wait:2 wait:3 wait:4 wait:5 wait:6 resource:downlink	-	-
+unit	exchange/give	state	-	state:kept-for-others:asks resource:uplink-order	serving/values(rows_for_others)	transport/uplink()
+unit	exchange/reads	state	-	state:kept-for-others:read resource:storage	-	-
+unit	exchange/candidates	rule+kept	Far	values:holds values:makes	exchange/fetch evidence/evidence(answering_entry,fresh,fresh_record,heard_of,said,self) evidence/placement(at,from,list,listed_before,spread)	-
+unit	exchange/of_run	kept	-	serving:4	evidence/evidence(said,seen,self) exchange/candidates	-
+unit	exchange/wants	rule+kept	-	values:three-asks serving:4 moves:2 resource:downlink-order	exchange/fetch serving/needs(held,holds_up,lacks_part,log_need,name,needs,needs_by,of,operator==,over,parts,reduce,request,round,size,slices,step,sum) serving/headers(holds,lacks,lacks_from,tokens) serving/log(holder) serving/residence(lacked,pulled,pulls_its_shard,stored_changes,to_come) serving/run(fill,holds,logs,request) serving/jobs(all,changes,from,made_of,makes,making) evidence/evidence(to_ask) evidence/placement(changes)	-
+unit	exchange/whom	rule	-	principle:2 taking:whom	exchange/candidates exchange/fetch evidence/evidence(answering_entry,ask_due,echo,life_heard,quiet,to_ask) evidence/placement(begun,counterpart,listed_on,next,spread) evidence/choice(add,kind,node,take)	-
+unit	exchange/holdings	rule	-	principle:1	serving/run(held,request,run,slice_held,values) serving/headers(holds,value) serving/log(holder) serving/residence() serving/values(share) exchange/reads	-
+unit	exchange/asking	part	-	talk:ask talk:piece taking:whose-turn taking:how-often taking:large-values talk:as-before	exchange/fetch exchange/of_run exchange/wants exchange/candidates exchange/whom exchange/holdings serving/run(cache,env,head,kv,request,run,stopped_at) serving/needs(held_other,holds_up,of,reduce,round,size) serving/headers(lacks_from,steps) serving/residence(pulled,shard,unit) serving/jobs() evidence/evidence(answering_entry,ask_due,life_heard,link,quiet) evidence/placement(is_gone,nodes_on,place) evidence/hearsay(gone,hears)	exchange/fetch exchange/wants exchange/of_run serving/run(put) serving/headers(put) serving/residence(put)
+unit	exchange/giving	part	-	talk:answer taking:giver talk:as-before-answer	exchange/give exchange/reads exchange/holdings serving/run(head,rec) serving/headers(losses) serving/log(losses) serving/residence(holds,stored_changes) serving/values() evidence/evidence(link) evidence/placement(changes) serving/jobs(way)	exchange/give exchange/reads transport/uplink(ahead,asked,give,let_go,reads_next,waiting) serving/jobs(asked) serving/log(read) serving/headers(read)
+unit	exchange/hooks	interface	-	optimizations:hooks	-	-
+# ---- requester/: another process. It has an evidence and a placement of its own, which it reads and writes
+unit	requester/requester	state+rule	-	state:requester decision:take-number decision:taken-as-received decision:end-request wait:11 wait:12 talk:requester	evidence/evidence(ask_due,classified,echo_for,fresh,life,link,next_in_turn,own_echo,quiet,said,seen,self) evidence/placement(list) evidence/choice(node) base/formats	evidence/evidence(asking,heard,repeat_unanswered_asks)
+# ---- the node, over them all
+unit	node/node	part	RequestValues serving/run:request_values_most serving/run:step_values	inputs:1 decision:storage-failed talk:hand-on resource:datagram talk:group talk:self memory:4 resource:memory	*	*
+#
+# ---- today's classes the target has no place for: owed whole until gone
+#
+# ---- what a decision does that nothing takes back, and the one place it is in
+only	decision:leave	write:Residence::shard	Residence::moves_to
+only	decision:leave	call:Residence::moves_to	Node::leave Node::start
+only	decision:which-request	write:Lane::request	Lane::tell
+only	decision:drop-kv-cache	call:ComputeSide::drop_kv_cache	Lane::drop_kv_cache
+only	decision:drop-log	call:Logs::over	Headers::complete Headers::take Headers::found
+only	decision:drop-log	call:Log::drop	Logs::over
+only	decision:drop-header	call:NodeStorage::log_drop	Headers::drop_stored Log::drop
+only	decision:storage-failed	call:NodeStorage::restart_emptied	Node::storage_failed
+#
+optimize	off
+#
+# ---- owed: what today's code does against the table (check, then what names it). It only shrinks
+owed	3	exchange/asking	run_wants	serving/run	fill_on

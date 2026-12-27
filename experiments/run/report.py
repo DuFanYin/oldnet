@@ -216,7 +216,8 @@ def let_go(left):
     if not left["held"]:
         return True, f"  held of the requests {when}: nothing, by the {left['nodes']} nodes asked"
     return False, (f"  held of the requests {when}, and it is to be NOTHING: " +
-                   "; ".join(f"node {i}: {told} requests not told done, {kv} KV caches" for i, told, kv in left["held"]))
+                   "; ".join(f"node {i}: {told} requests not told done, {kv} KV caches"
+                             for i, told, kv in left["held"]))
 
 
 def write_counts(d, counts):
@@ -249,8 +250,9 @@ def network_lines(n):
 def report(a, d, prompts, want, seen):
     """The summary's report lines and the verdict: every request's tokens against the reference, no node
     WRONG, none ended by itself, every fault happened, nothing held of the requests once they are done (let_go()); then
-    the memory, what the nodes sent and pulled, a token's time, the shards fetched and loaded, the noise. From the run directory d's files and seen
-    (what run() saw, as seen.json keeps it). Returns ok, the lines and every node's counts."""
+    the memory, what the nodes sent and pulled, a token's time, the shards fetched and loaded, the noise. From the run
+    directory d's files and seen (what run() saw, as seen.json keeps it). Returns ok, the lines and every node's
+    counts."""
     from emulator.noise import noise_lines
     d = Path(d)
     logs = {i: node_log(d, i) for i in range(a.N)}
@@ -317,7 +319,7 @@ def report(a, d, prompts, want, seen):
         full = f" ({tot['lost_at_buffer']} with no room in the send buffer)" if tot["lost_at_buffer"] else ""
         lines.append(f"  sent, all nodes: {tot['out_bytes'] / 1e6:.1f} MB in {tot['out_udp']} datagrams, dropped going "
                      f"out {tot['lost']}{full}")
-        # the protocol's own (protocol/node.h, Node::Counts): a piece unused is one of a value the node held or no
+        # the protocol's own (protocol/node/node.h, Node::Counts): a piece unused is one of a value the node held or no
         # longer asked (a copy, or one that crossed a later answer)
         lines.append(f"  the protocol, all nodes: datagrams in {tot['datagrams_in']}, out {tot['datagrams_out']} "
                      f"({tot['bytes_out'] / 1e6:.1f} MB); pieces in {tot['pieces_in']}, unused {tot['pieces_unused']}")
