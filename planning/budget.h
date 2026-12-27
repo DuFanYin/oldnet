@@ -125,8 +125,8 @@ struct Budget {
 
 // Makes the budget. The data must be made for the layout's P and S and the settings' n_ctx and chunk_len, else it
 // throws. graph_cap: the most bytes of kept graphs (UINT64_MAX: no cap). given: the division to use (each stage's first
-// layer, then the number of layers); nullptr: divide_layers chooses one. A plan that does not fit is returned all the
-// same: see Budget::refusal.
+// layer, then the number of layers); nullptr: divide_layers makes one that fits with the memory that the protocol
+// takes under it, if one is found. A plan that does not fit is returned all the same: see Budget::refusal.
 Budget layout_budget(const ModelData &data, const protocol::Layout &layout, const device::NetworkSpec &network,
 	const protocol::Settings &settings, uint64_t graph_cap, const device::Devices &devices,
 	const std::vector<int> *given = nullptr);

@@ -22,6 +22,26 @@ ModelData make_data(const Settings &settings)
 	return data;
 }
 
+// Data in which only the last layer takes long to read, so a division is the faster the more layers its first stage
+// has. Both stages read a table, whatever the division.
+ModelData make_data_with_a_slow_layer(const Settings &settings)
+{
+	ModelData data = make_data(settings);
+	data.ple_layers = { 3 };
+	data.layer[3].read = 1000;
+	return data;
+}
+
+// Its budget on two stages of two shards, with a node's memory in bytes (0: unknown).
+Budget budget_with(const ModelData &data, uint64_t memory, const std::vector<int> *given = nullptr)
+{
+	device::DeviceSpec device;
+	device.gbs = 1e-6;
+	device.memory = memory;
+	return layout_budget(data, make_block_layout(2, 2, 8, 1), device::NetworkSpec{}, Settings{}, UINT64_MAX,
+		device::Devices(device), given);
+}
+
 // The same division, and the same items on every stage.
 bool is_same_plan(const Budget &plan, const Budget &other)
 {
@@ -105,6 +125,61 @@ TEST(budget_refuses_a_plan_that_exceeds_the_memory_or_the_socket_limits)
 	device.memory = unlimited.heaviest().peak() - 1;
 	CHECK(is_same_plan(layout_budget(read_back, layout, network, settings, UINT64_MAX, device::Devices(device)),
 		layout_budget(data, layout, network, settings, UINT64_MAX, device::Devices(device))));
+}
+
+// The protocol's memory grows with the all-reduces of the stage that has most. Here the fastest division has seven on a
+// stage and the lightest five. Below the memory that the fastest takes there is a range in which it fits with what five
+// all-reduces take, but not with what its own seven take. There the two lead to each other in turn. The plan takes the
+// lightest: the budget never returns a division that does not fit with its own protocol memory.
+TEST(budget_takes_no_division_that_does_not_fit_with_its_own_protocol_memory)
+{
+	ModelData data = make_data_with_a_slow_layer({});
+	for (int layer = 0; layer < 3; layer++)
+		data.layer[(size_t)layer].held = 5000;  // so the lightest has two layers on each stage
+	const std::vector<int> fastest = { 0, 3, 4 }, lightest = { 0, 2, 4 };
+	const Budget of_fastest = budget_with(data, 0, &fastest), of_lightest = budget_with(data, 0, &lightest);
+	const uint64_t enough = of_fastest.heaviest().peak(), least = of_lightest.heaviest().peak();
+	// The range: it fits there with the other's protocol memory.
+	const uint64_t range_begin = enough - (of_fastest.node[0].tables - of_lightest.node[0].tables);
+	CHECK(least < range_begin && range_begin + 10000 < enough, std::format("{} {} {}", least, range_begin, enough));
+	for (uint64_t memory = least; memory < enough + 2000; memory += 499) {
+		const Budget budget = budget_with(data, memory);
+		CHECK(budget.first == (memory < enough ? lightest : fastest), std::format("{} below", enough - memory));
+		CHECK(budget.fits() && budget.heaviest().peak() <= memory, budget.refusal());
+		CHECK(is_same_plan(budget, budget_with(data, memory, &budget.first)));
+	}
+	CHECK(budget_with(data, enough - 1).first == lightest && budget_with(data, enough).first == fastest);
+	// Without a memory, or with too little for any division, it is the lightest.
+	CHECK(budget_with(data, 0).first == lightest && budget_with(data, 0).fits());
+	const Budget too_little = budget_with(data, least - 1);
+	CHECK(too_little.first == lightest && too_little.refusal().find("heaviest node") != std::string::npos);
+}
+
+// Three divisions that lead to each other in turn. The fastest has seven all-reduces on a stage, the next five and the
+// slowest six, and the faster is the heavier. The fastest fits only with what five all-reduces take. The other two fit
+// with their own protocol memory, and the plan takes the faster of them.
+TEST(budget_takes_the_fastest_division_that_fits_with_its_own_protocol_memory)
+{
+	ModelData data = make_data_with_a_slow_layer({});
+	for (int layer = 0; layer < 4; layer++)
+		data.layer[(size_t)layer].allreduces.assign(layer == 0 ? 3 : 2, ModelData::AllreduceBytes{ 0, 4 });
+	data.layer[0].held = 30000;
+	data.layer[1].held = 6000;
+	data.layer[2].held = 13000;
+	const std::vector<int> slowest = { 0, 1, 4 }, middle = { 0, 2, 4 }, fastest = { 0, 3, 4 };
+	const Budget of_slowest = budget_with(data, 0, &slowest), of_middle = budget_with(data, 0, &middle),
+		     of_fastest = budget_with(data, 0, &fastest);
+	// What a node takes under the division if the protocol takes what it does under the other one.
+	const auto peak_with = [](const Budget &budget, const Budget &other) {
+		return budget.heaviest().peak() + other.node[0].tables - budget.node[0].tables;
+	};
+	// Enough for the slowest with any of them.
+	const uint64_t memory = peak_with(of_slowest, of_fastest) + 2000;
+	CHECK(peak_with(of_fastest, of_middle) < memory && peak_with(of_fastest, of_slowest) > memory + 1000);
+	CHECK(peak_with(of_middle, of_slowest) < memory && peak_with(of_middle, of_fastest) > memory + 1000);
+	const Budget budget = budget_with(data, memory);
+	CHECK(budget.first == middle && budget.fits() && is_same_plan(budget, of_middle), budget.refusal());
+	CHECK(budget_with(data, memory, &slowest).fits() && !budget_with(data, memory, &fastest).fits());
 }
 
 // The fullest storage (Budget::kinds, KindBudget::stored) holds the shards assigned to a node, their stages' tables and

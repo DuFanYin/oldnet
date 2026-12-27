@@ -15,13 +15,15 @@ namespace planning {
 
 namespace {
 
+// The most bytes of table rows per token that a stage reads: one stage may read both tables.
+uint64_t max_rows(const ModelData &data) { return data.rows_raw_embd + data.rows_raw_ple; }
+
 // rows: the bytes of table rows per token that a node of the stage asks other nodes for or reads itself (0: its stage
-// reads no tables). max_rows: the most any stage reads; a node whose storage has the tables reads that much for
-// others.
-BytesPerToken value_bytes(const ModelData &data, uint64_t rows, uint64_t max_rows)
+// reads no tables). A node whose storage has the tables reads for others the most that a stage reads.
+BytesPerToken value_bytes(const ModelData &data, uint64_t rows)
 {
 	return BytesPerToken{ data.sums_token, data.allreduces_layer, data.ple_sum_token, data.partial_most_token,
-		data.hand_token, data.handoff_token, rows, max_rows };
+		data.hand_token, data.handoff_token, rows, max_rows(data) };
 }
 
 // Bytes of table rows per token that the node's stage reads: layer 0's and the PLE layer's. layout_with_tables: the
@@ -41,9 +43,8 @@ NodeStored find_fullest_storage(const ModelData &data, const Layout &layout, con
 	layout_with_tables.table_stages = budget.table_stages;
 	NodeStored fullest;
 	for (const NodeBudget &stage_node : budget.node) {
-		const RunValuesBudget step_values = step_values_budget(layout_with_tables, 1,
-			value_bytes(data, rows_read(data, layout_with_tables, stage_node),
-				data.rows_raw_embd + data.rows_raw_ple));
+		const RunValuesBudget step_values = step_values_budget(
+			layout_with_tables, 1, value_bytes(data, rows_read(data, layout_with_tables, stage_node)));
 		fullest.logs_token = std::max(fullest.logs_token,
 			step_values.bytes_on_stage((uint64_t)stage_node.stage.layers, stage_node.stage.ple));
 	}
@@ -64,79 +65,116 @@ NodeStored find_fullest_storage(const ModelData &data, const Layout &layout, con
 	return fullest;
 }
 
-// What the budget follows from besides the model's data, the layout and the settings. memory: the least of any kind of
-// device (0: unknown).
+// What the budget follows from besides the model's data, the layout and the settings. network_bytes: what a node's
+// network takes (network_bound). memory: the least of any kind of device (0: unknown).
 struct World {
-	const device::NetworkSpec &net;
+	uint64_t network_bytes;
 	uint64_t memory;
 	Speeds speeds;
 	uint64_t graph_cap;
 };
 
-// The part of the budget that all kinds of device share: the division, the table stages and the stages' items.
-Budget budget_as_set(const ModelData &data, const Layout &layout, const Settings &settings, const World &world,
-	const std::vector<int> *given)
+// The model's shape under a division: each stage's stored bytes, which set how many ranges a pull marks, and its
+// all-reduces, which set how much a node asks for and keeps of what others ask for.
+ModelShape shape_of(const ModelData &data, const std::vector<int> &first, uint64_t graph_cap)
 {
-	// for the first round: there is no division yet, so the shape is empty
-	const GroupConfig group_config = make_group_config(settings, ModelShape{});
-	const Timing timing = make_timing(settings);
-	const int tokens = settings.chunk_len;
-	auto cost = [&](int first_layer, int end_layer) {
-		return stage_cost(data, first_layer, end_layer, world.graph_cap);
-	};
-	Budget budget;
-	const uint64_t network_bytes = network_bound(udp_room(world.net, settings, layout, {}));
-	// One stage may read both tables.
-	const uint64_t max_rows = data.rows_raw_embd + data.rows_raw_ple;
-	// The protocol's memory is reckoned as if every stage read tables, which is the most, so that it does not
-	// depend on which stages do.
+	ModelShape shape((int)first.size() - 1);
+	for (size_t stage = 0; stage + 1 < first.size(); stage++) {
+		const StageCost cost = stage_cost(data, first[stage], first[stage + 1], graph_cap);
+		shape.stages[stage].weights_bytes = cost.held;
+		shape.stages[stage].tables_bytes = cost.tables;
+		for (int layer = first[stage]; layer < first[stage + 1]; layer++)
+			for (const ModelData::AllreduceBytes &allreduce : data.layer[(size_t)layer].allreduces)
+				shape.stages[stage].allreduces.push_back({ allreduce.own, allreduce.added });
+	}
+	return shape;
+}
+
+// What a node takes besides the items of StageCost, on a model of this shape. The protocol's memory is reckoned as if
+// every stage read tables, which is the most, so that it does not depend on which stages do.
+MemoryOverhead overhead_of(const ModelData &data, const Layout &layout, const Settings &settings, const World &world,
+	const ModelShape &shape)
+{
 	Layout layout_all_tables = layout;
 	layout_all_tables.table_stages.clear();
 	for (int stage = 0; stage < layout.G; stage++)
 		layout_all_tables.table_stages.push_back(stage);
-	// The model's shape by a division: each stage's stored bytes, which set how many ranges a pull marks, and its
-	// all-reduces, which set how much a node keeps of what others ask for.
-	const auto shape_of = [&](const std::vector<int> &first) {
-		ModelShape shape((int)first.size() - 1);
-		for (size_t stage = 0; stage + 1 < first.size(); stage++) {
-			const StageCost cost_of_stage = cost(first[stage], first[stage + 1]);
-			shape.stages[stage].weights_bytes = cost_of_stage.held;
-			shape.stages[stage].tables_bytes = cost_of_stage.tables;
-			for (int layer = first[stage]; layer < first[stage + 1]; layer++)
-				for (const ModelData::AllreduceBytes &allreduce : data.layer[(size_t)layer].allreduces)
-					shape.stages[stage].allreduces.push_back({ allreduce.own, allreduce.added });
-		}
-		return shape;
+	const MemoryBudget protocol_memory = max_memory_bytes(layout_all_tables, make_group_config(settings, shape),
+		make_timing(settings), settings.chunk_len, value_bytes(data, max_rows(data)));
+	const RunValuesBudget &run_values = protocol_memory.run_values;
+	MemoryOverhead overhead;
+	overhead.per_layer = run_values.whole_per_layer + run_values.current_step_per_layer;
+	overhead.ple = run_values.whole_ple + run_values.current_step_ple;
+	overhead.running = run_values.whole_rest + run_values.current_step_rest + world.network_bytes +
+		protocol_memory.for_peers + protocol_memory.bookkeeping + protocol_memory.pulled_ranges + fixed_running;
+	overhead.loading =
+		world.network_bytes + protocol_memory.bookkeeping + protocol_memory.pulled_ranges + fixed_loading;
+	return overhead;
+}
+
+// Divides the layers among the stages. A division has to be right for the protocol's memory, and that memory follows
+// from the model's shape under the division. So each division leads to a next one, the one that divide_layers makes for
+// its memory, until one comes back. There are finitely many, so one does.
+//
+// If it leads to itself, it is the plan's. Otherwise the divisions since it lead to each other in turn. Then the plan
+// takes the fastest of them that fits with its own memory.
+std::vector<int> find_division(
+	const ModelData &data, const Layout &layout, const Settings &settings, const World &world)
+{
+	struct Round {
+		std::vector<int> first;
+		MemoryOverhead made_for;  // what divide_layers was given
+		MemoryOverhead own;       // what a node takes under this division
 	};
-	// The division depends on the protocol's memory, and that on the shape the division gives: go round until the
-	// division stays the same, eight times at most.
-	for (int round = 0; round < 8; round++) {
-		const GroupConfig shaped_config =
-			round > 0 ? make_group_config(settings, shape_of(budget.first)) : group_config;
-		const MemoryBudget protocol_memory = max_memory_bytes(
-			layout_all_tables, shaped_config, timing, tokens, value_bytes(data, max_rows, max_rows));
-		const RunValuesBudget &run_values = protocol_memory.run_values;
-		MemoryOverhead overhead;
-		overhead.per_layer = run_values.whole_per_layer + run_values.in_flight_per_layer;
-		overhead.ple = run_values.whole_ple + run_values.in_flight_ple;
-		overhead.running = run_values.whole_rest + run_values.in_flight_rest + network_bytes +
-			protocol_memory.for_peers + protocol_memory.tables + protocol_memory.pulling + fixed_running;
-		overhead.loading = network_bytes + protocol_memory.tables + protocol_memory.pulling + fixed_loading;
-		const std::vector<int> first = given
-			? *given
-			: divide_layers(data, layout.G, overhead, world.speeds, world.graph_cap, world.memory);
-		const bool is_settled = round > 0 && first == budget.first;
-		budget.first = first;
-		if (is_settled)
-			break;
+	const auto fits = [&](const Round &round) {
+		for (size_t stage = 0; stage + 1 < round.first.size(); stage++)
+			if (node_peak(stage_cost(data, round.first[stage], round.first[stage + 1], world.graph_cap),
+				    round.own) > world.memory)
+				return false;
+		return true;
+	};
+	std::vector<Round> rounds;
+	MemoryOverhead overhead = overhead_of(data, layout, settings, world, ModelShape{});
+	for (;;) {
+		Round round{ .first = divide_layers(
+				     data, layout.G, overhead, world.speeds, world.graph_cap, world.memory),
+			.made_for = overhead,
+			.own = {} };
+		const auto came_back = std::ranges::find(rounds, round.first, &Round::first);
+		// One of several that lead to each other always fits. The one with the least memory of its own was made
+		// for at least as much. If it fitted that, it fits its own. If nothing did, it is the lightest of all,
+		// and the next one, which is another, fits its memory, so it does too.
+		//
+		// The less memory a division was made for, the more divisions there were to choose from, so the faster
+		// it is. (The shape changes `running` and `loading` by the same amount, and nothing else.)
+		if (came_back != rounds.end())
+			return std::ranges::min_element(came_back, rounds.end(), {}, [&](const Round &candidate) {
+				return std::pair(!fits(candidate), candidate.made_for.running);
+			})->first;
+		round.own = overhead =
+			overhead_of(data, layout, settings, world, shape_of(data, round.first, world.graph_cap));
+		rounds.push_back(std::move(round));
 	}
+}
+
+// The part of the budget that all kinds of device share: the division, the table stages and the stages' items.
+Budget budget_as_set(const ModelData &data, const Layout &layout, const Settings &settings, const World &world,
+	const std::vector<int> *given)
+{
+	const Timing timing = make_timing(settings);
+	const int tokens = settings.chunk_len;
+	const auto cost = [&](int first_layer, int end_layer) {
+		return stage_cost(data, first_layer, end_layer, world.graph_cap);
+	};
+	Budget budget;
+	budget.first = given ? *given : find_division(data, layout, settings, world);
 	const int G = (int)budget.first.size() - 1;
 	Layout layout_with_tables = layout;  // with the stages that read tables by this division
 	for (int stage = 0; stage < G; stage++)
 		if (cost(budget.first[stage], budget.first[stage + 1]).tables > 0)
 			budget.table_stages.push_back(stage);
 	layout_with_tables.table_stages = budget.table_stages;
-	const GroupConfig shaped_config = make_group_config(settings, shape_of(budget.first));
+	const GroupConfig shaped_config = make_group_config(settings, shape_of(data, budget.first, world.graph_cap));
 	for (int stage = 0; stage < layout.G; stage++) {
 		NodeBudget node;
 		node.stage_index = stage;
@@ -144,14 +182,14 @@ Budget budget_as_set(const ModelData &data, const Layout &layout, const Settings
 		node.last = budget.first[stage + 1] - 1;
 		node.stage = cost(node.first, node.last + 1);
 		const MemoryBudget protocol_memory = max_memory_bytes(layout_with_tables, shaped_config, timing, tokens,
-			value_bytes(data, rows_read(data, layout_with_tables, node), max_rows));
+			value_bytes(data, rows_read(data, layout_with_tables, node)));
 		const RunValuesBudget &run_values = protocol_memory.run_values;
 		node.values_kept = (uint64_t)node.stage.layers * run_values.whole_per_layer +
 			(node.stage.ple ? run_values.whole_ple : 0) + run_values.whole_rest;
 		node.values_in_flight = (uint64_t)node.stage.layers * run_values.current_step_per_layer +
 			(node.stage.ple ? run_values.current_step_ple : 0) + run_values.current_step_rest;
 		node.graphs = node.stage.graphs;
-		node.network = network_bytes;
+		node.network = world.network_bytes;
 		node.for_peers = protocol_memory.for_peers;
 		node.tables = protocol_memory.bookkeeping;
 		node.pulling = protocol_memory.pulled_ranges;
@@ -193,7 +231,8 @@ Budget layout_budget(const ModelData &data, const Layout &layout, const device::
 			memory && (!min_memory || memory < min_memory))
 			min_memory = memory;
 	const double gbs = devices.nominal().gbs;
-	const World world{ network, min_memory, Speeds{ network, gbs }, graph_cap };
+	const World world{ network_bound(udp_room(network, settings, layout, {})), min_memory, Speeds{ network, gbs },
+		graph_cap };
 	Budget budget = budget_as_set(data, layout, settings, world, given);
 	budget.shards = layout.S;
 	budget.layout_refused = layout_refusal(layout);
