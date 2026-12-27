@@ -1,0 +1,283 @@
+#include "simulator/node/device.h"
+
+#include <algorithm>
+
+using namespace device;
+using namespace protocol;
+
+namespace simulator {
+
+namespace {
+
+constexpr uint64_t answer_stream = 0x636200000000ULL;
+
+// The average work of the protocol on an input of this kind, in instructions. A `link` input is charged by the pieces
+// it sends instead (SimulatedDevice::charge_send).
+uint64_t average_work(const InputCosts &costs, WorkMeter::Input kind)
+{
+	switch (kind) {
+	case WorkMeter::Input::message:
+		return costs.message;
+	case WorkMeter::Input::piece:
+		return costs.piece;
+	case WorkMeter::Input::bulk:
+		return costs.bulk_piece;
+	case WorkMeter::Input::tick:
+		return costs.tick;
+	case WorkMeter::Input::call:
+		return costs.call;
+	case WorkMeter::Input::noted:
+		return costs.note;
+	case WorkMeter::Input::link:
+		return 0;
+	}
+	return 0;
+}
+
+}  // namespace
+
+SimulatedDevice::SimulatedDevice(SimulationEnvironment &env, int id)
+	: env(env),
+	  id(id),
+	  spec(env.devices.at(id)),
+	  callback_random(mix64(env.seed, answer_stream + (uint64_t)id)),
+	  meter(env),
+	  storage_(device::storage_piece_ns(spec.storage))
+{
+}
+
+void SimulatedDevice::call_after(uint64_t delay, std::function<void()> callback)
+{
+	env.queue.push(
+		env.queue.now + delay, EventKind::device_call, id, life, env.queue.store_call(std::move(callback)));
+}
+
+void SimulatedDevice::on_call(uint64_t at_life, uint32_t slot)
+{
+	std::function<void()> callback = env.queue.take_call(slot);
+	if (life != at_life || power == Power::off)
+		return;
+	if (power == Power::stopped)
+		calls_on_resume.push_back(std::move(callback));
+	else
+		callback();
+}
+
+// ---- its storage
+
+uint64_t SimulatedDevice::request_storage(
+	device::StorageTier tier, std::function<uint64_t()> start, std::function<void()> done)
+{
+	const uint64_t id = storage_.push(tier, env.queue.now);
+	if (!spec.storage.on()) {
+		storage_.cancel(id);
+		call_after(0, [start = std::move(start), done = std::move(done)] {
+			start();
+			done();
+		});
+		return id;
+	}
+	storage_calls_[id] = StorageCalls{ .start = std::move(start), .done = std::move(done) };
+	storage_next();
+	return id;
+}
+
+void SimulatedDevice::cancel_storage_request(uint64_t id)
+{
+	storage_.cancel(id);
+	storage_calls_.erase(id);
+}
+
+void SimulatedDevice::drop_storage_requests()
+{
+	storage_.clear();
+	storage_calls_.clear();
+	is_storage_running_ = false;
+	storage_wakeup_at_ = 0;
+}
+
+// Starts the next piece, if the storage is free. The queue says of which request, and when it may start.
+void SimulatedDevice::storage_next()
+{
+	if (is_storage_running_)
+		return;
+	const std::optional<device::StorageQueue::Next> next = storage_.next(env.queue.now, storage_free_at_);
+	if (!next)
+		return;
+	if (next->at > env.queue.now) {
+		wake_storage_at(next->at);
+		return;
+	}
+	StorageCalls &calls = storage_calls_[next->id];
+	if (!next->begun)
+		storage_.begin(next->id, calls.start ? calls.start() : 0);
+	const uint64_t waited_before = storage_.counts().waited_ns;
+	const device::StorageQueue::Piece piece = storage_.piece(next->id, next->at);
+	storage_wait_ns += storage_.counts().waited_ns - waited_before;
+	storage_free_at_ = piece.end;
+	std::function<void()> done;  // empty: more pieces follow
+	if (piece.last) {
+		done = std::move(calls.done);
+		storage_calls_.erase(next->id);
+	}
+	is_storage_running_ = true;
+	auto piece_ended = [this, done = std::move(done)] {
+		is_storage_running_ = false;
+		if (done)
+			done();
+		storage_next();
+	};
+	// The storage goes on while the process is stopped. A piece that ended meanwhile is done at once.
+	const uint64_t left = piece.end > env.queue.now ? piece.end - env.queue.now : 0;
+	call_after(left, std::move(piece_ended));
+}
+
+// Looks for the next piece at that time, unless it is already going to look sooner.
+void SimulatedDevice::wake_storage_at(uint64_t at)
+{
+	if (storage_wakeup_at_ && storage_wakeup_at_ <= at)
+		return;
+	storage_wakeup_at_ = at;
+	call_after(at - env.queue.now, [this, at] {
+		if (storage_wakeup_at_ == at)
+			storage_wakeup_at_ = 0;
+		storage_next();
+	});
+}
+
+// ---- its core
+
+void SimulatedDevice::answer_later(std::function<void(Node &)> callback)
+{
+	const double max_delay_ms = env.config.model.max_callback_delay_ms;
+	const uint64_t delay = max_delay_ms > 0 ? (uint64_t)(max_delay_ms * 1e6 * callback_random.uniform()) : 0;
+	call_after(delay, [this, callback = std::move(callback)]() mutable {
+		send_call([this, callback = std::move(callback)] { callback(*node); });
+	});
+}
+
+void SimulatedDevice::send_input(ProtocolInput &&input)
+{
+	if (is_core_free()) {
+		run(std::move(input));
+		return;
+	}
+	input.arrived_at = env.queue.now;
+	waiting_for_core_.push_back(std::move(input));
+	drain_core();
+}
+
+void SimulatedDevice::drain_core()
+{
+	if (is_core_turn_due_ || waiting_for_core_.empty() || power != Power::up)
+		return;
+	is_core_turn_due_ = true;
+	env.queue.push(std::max(env.queue.now, core.free_at()), EventKind::core_turn, id, life);
+}
+
+// Runs the waiting inputs while the core is free, then asks for another turn when it will be free again.
+void SimulatedDevice::on_core_turn(uint64_t at_life)
+{
+	if (life != at_life)
+		return;
+	is_core_turn_due_ = false;
+	while (!waiting_for_core_.empty() && power == Power::up && core.free_at() <= env.queue.now) {
+		ProtocolInput input = std::move(waiting_for_core_.front());
+		waiting_for_core_.pop_front();
+		const uint64_t waited = env.queue.now - input.arrived_at;
+		core_wait_count++;
+		core_wait_ns += waited;
+		max_core_wait_ns = std::max(max_core_wait_ns, waited);
+		run(std::move(input));
+	}
+	drain_core();
+}
+
+// A tick takes its turn on the core like any input. Ticks go on while the node is stopped, but give it no input.
+void SimulatedDevice::on_tick(uint64_t at_life)
+{
+	if (life != at_life || power == Power::off)
+		return;
+	if (power == Power::up)
+		send_input({ .kind = WorkMeter::Input::tick });
+	env.queue.push(env.queue.now + node->tick_ns(), EventKind::tick, id, life);
+}
+
+void SimulatedDevice::run(ProtocolInput &&input)
+{
+	const uint64_t work = average_work(env.config.model.input_costs, input.kind);
+	switch (input.kind) {
+	case WorkMeter::Input::message:
+	case WorkMeter::Input::piece:
+	case WorkMeter::Input::bulk: {
+		// The kernel's work on the datagram.
+		charge_core(spec.core.in);
+		charge_instructions(work);
+		env.record.mix_into_hash(
+			(uint64_t)id << 32 ^ (uint64_t)(uint32_t)input.from << 8 ^ input.datagram.size());
+		WorkMeter::ProtocolSection section(meter, input.kind);
+		node->input(local_time(), DatagramInput{ .sender = input.from, .bytes = std::move(input.datagram) });
+		break;
+	}
+	case WorkMeter::Input::tick: {
+		charge_instructions(work);
+		env.record.mix_into_hash(0x7c ^ (uint64_t)id);
+		WorkMeter::ProtocolSection section(meter, input.kind);
+		node->input(local_time(), WakeupInput::tick);
+		break;
+	}
+	case WorkMeter::Input::call:
+	case WorkMeter::Input::noted: {
+		charge_instructions(work);
+		WorkMeter::ProtocolSection section(meter, input.kind);
+		input.call();
+		break;
+	}
+	case WorkMeter::Input::link: {
+		// From here on the node can ask for another call (schedule_link_call).
+		link_call_at_ = 0;
+		WorkMeter::ProtocolSection section(meter, input.kind);
+		node->input(local_time(), WakeupInput::link);
+		break;
+	}
+	}
+	schedule_link_call();
+	if (after_input)
+		after_input();
+}
+
+void SimulatedDevice::schedule_link_call()
+{
+	const uint64_t free_at = node ? node->next_link_wakeup_at() : 0;  // 0: it asks for no call
+	if (!free_at)
+		return;
+	const uint64_t at = std::max(world_time(free_at), env.queue.now);
+	const bool is_asked = link_call_at_ && link_call_life_ == life;
+	if (is_asked && link_call_at_ <= at)
+		return;
+	link_call_at_ = at;
+	link_call_life_ = life;
+	call_after(at - env.queue.now, [this, at] {
+		// Unless the node has asked for an earlier time since.
+		if (link_call_at_ == at && link_call_life_ == life)
+			send_input({ .kind = WorkMeter::Input::link });
+	});
+}
+
+uint64_t SimulatedDevice::charge_send(ModelOnLayout::DatagramContent content)
+{
+	if (content != ModelOnLayout::DatagramContent::message) {
+		charge_instructions(env.config.model.input_costs.bulk_piece_sent);
+		meter.record_piece_sent();
+	}
+	return charge_core(spec.core.out);
+}
+
+void SimulatedDevice::reset_core()
+{
+	core = CoreTimeline{};
+	waiting_for_core_.clear();
+	is_core_turn_due_ = false;
+}
+
+}  // namespace simulator

@@ -7,44 +7,48 @@ namespace simulator {
 
 void WorkMeter::count_to()
 {
-	const device::ThreadCounters::Reading r = env.counters->read();
-	work[(size_t)counting].instructions += r.instructions - mark.instructions;
-	work[(size_t)counting].cycles += r.cycles - mark.cycles;
+	const device::ThreadCounters::Reading now = env_.counters->read();
+	of(counting_).instructions += now.instructions - mark_.instructions;
+	of(counting_).cycles += now.cycles - mark_.cycles;
 }
 
-WorkMeter::InProtocol::InProtocol(WorkMeter &m_, Input kind_) : m(m_), kind(kind_)
+WorkMeter::ProtocolSection::ProtocolSection(WorkMeter &meter, Input kind)
+	: meter_(meter),
+	  kind_(kind)
 {
-	if (!m.env.counters || m.inside++ > 0)
+	if (!meter_.env_.counters || meter_.protocol_depth_++ > 0)
 		return;
-	m.counting = kind;
-	m.work[(size_t)kind].inputs++;
-	m.input_from = m.work[(size_t)kind].instructions;
-	m.mark = m.env.counters->read();
+	meter_.counting_ = kind;
+	meter_.of(kind).input_count++;
+	meter_.instructions_before_input_ = meter_.of(kind).instructions;
+	meter_.mark_ = meter_.env_.counters->read();
 }
 
-WorkMeter::InProtocol::~InProtocol()
+WorkMeter::ProtocolSection::~ProtocolSection()
 {
-	if (!m.env.counters || --m.inside > 0)
+	if (!meter_.env_.counters || --meter_.protocol_depth_ > 0)
 		return;
-	m.count_to();
-	Work &k = m.work[(size_t)m.counting];
-	const uint64_t n = k.instructions - m.input_from;
-	k.most = std::max(k.most, n);
-	uint64_t *s = m.spread[(size_t)m.counting][std::min(std::bit_width(n), octaves) - (n > 0)];
-	s[0]++;
-	s[1] += n;
+	meter_.count_to();
+	WorkTotals &work_of_kind = meter_.of(meter_.counting_);
+	const uint64_t instructions = work_of_kind.instructions - meter_.instructions_before_input_;
+	work_of_kind.max_instructions = std::max(work_of_kind.max_instructions, instructions);
+	const int octave = instructions > 0 ? std::min(std::bit_width(instructions), octave_count) - 1 : 0;
+	Octave &counted = meter_.spread[(size_t)meter_.counting_][octave];
+	counted.input_count++;
+	counted.instructions += instructions;
 }
 
-WorkMeter::Outside::Outside(WorkMeter &m_) : m(m_)
+WorkMeter::OutsideSection::OutsideSection(WorkMeter &meter)
+	: meter_(meter)
 {
-	if (m.env.counters && m.inside > 0 && m.outside++ == 0)
-		m.count_to();
+	if (meter_.env_.counters && meter_.protocol_depth_ > 0 && meter_.outside_depth_++ == 0)
+		meter_.count_to();
 }
 
-WorkMeter::Outside::~Outside()
+WorkMeter::OutsideSection::~OutsideSection()
 {
-	if (m.env.counters && m.inside > 0 && --m.outside == 0)
-		m.mark = m.env.counters->read();
+	if (meter_.env_.counters && meter_.protocol_depth_ > 0 && --meter_.outside_depth_ == 0)
+		meter_.mark_ = meter_.env_.counters->read();
 }
 
-}	// namespace simulator
+}  // namespace simulator

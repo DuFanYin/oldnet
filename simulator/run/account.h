@@ -1,4 +1,5 @@
-// --account: where a step's time goes, and what each endpoint sent, read as it is sent; said once the run is over.
+// --account: where the time of each step goes, and what each endpoint sent. Collected as the run goes, printed at its
+// end.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -6,54 +7,97 @@
 #include <optional>
 #include <string>
 #include <tuple>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "protocol/base/names.h"
-#include "protocol/evidence/placement.h"
+#include "protocol/membership/placement.h"
+#include "protocol/transport/datagram.h"
 #include "simulator/cluster/simulated_cluster.h"
 #include "simulator/run/options.h"
 
 namespace simulator {
 
-// --account: what each endpoint sent, read as it is sent (Network::on_send). A piece by the value it is of, and whether
-// its sender is the receiver's counterpart for that value among the nodes that are there (Placement::counterpart: the
-// pairing that has each link up carry one asker's share; a sum whole has none); a datagram by what else it carries
-struct Sent {
-	enum Class { part_paired, part_other, slice_paired, slice_other, sum_whole, handed_paired, handed_other, rest, classes };
-	static constexpr const char *class_names[classes] = { "parts of the receiver's counterpart", "parts of another", "a sum's slices of the counterpart",
-							      "a sum's slices of another", "sums whole", "handed of the counterpart", "handed of another",
-							      "the rest" };
-	static constexpr const char *kind_names[9] = { "", "the request", "tokens", "handed", "parts", "sums", "weights", "rows", "tables" };
-	struct Of {
-		std::array<uint64_t, classes> bytes{};	// its pieces' bytes
-		uint64_t datagrams = 0, with_piece = 0, asking = 0, with_asks = 0, got = 0, got_asking = 0, got_with_asks = 0;
-		std::array<uint64_t, 9> asks{}, got_asks{};	// the asks it sent and those sent to it, by the kind of value
+// The pieces sent, by the kind of value and by whether the sender is the receiver's counterpart for it among the
+// present nodes (Placement::counterpart). When every value comes from the counterpart, each uplink carries the share of
+// one asker. A whole sum has no counterpart.
+enum class PieceClass {
+	partial_sum_paired,
+	partial_sum_other,
+	slice_paired,
+	slice_other,
+	whole_sum,
+	stage_output_paired,
+	stage_output_other,
+	rest
+};
+constexpr size_t piece_classes = 8;
+constexpr size_t kind_count = 9;  // by protocol::ValueKind, which starts at 1
+
+// What one endpoint sent, and what was sent to it.
+struct EndpointTraffic {
+	std::array<uint64_t, piece_classes> piece_bytes{};  // by PieceClass
+	uint64_t sent_datagrams = 0;
+	uint64_t sent_piece_datagrams = 0;
+	uint64_t sent_wants_answer = 0;
+	uint64_t sent_ask_datagrams = 0;
+	std::array<uint64_t, kind_count> sent_asks{};  // by ValueKind
+	// The same for the datagrams sent to it.
+	uint64_t received_datagrams = 0;
+	uint64_t received_wants_answer = 0;
+	uint64_t received_ask_datagrams = 0;
+	std::array<uint64_t, kind_count> received_asks{};
+};
+
+// The datagrams of one node in a span of time (--account-node). Each datagram with asks is kept as it is. The pieces of
+// a value to or from one peer are kept together.
+struct WatchedNode {
+	int node = protocol::no_node;
+	uint64_t from = 0;
+	uint64_t to = 0;
+	struct Pieces {
+		uint64_t first = 0;
+		uint64_t last = 0;
+		uint64_t count = 0;
+		uint64_t bytes = 0;
 	};
-	std::vector<Of> of;				// by endpoint
-	std::unordered_map<uint64_t, uint64_t> to;	// (from, to): bytes
-	uint64_t unread = 0;
-	// where the nodes are, as it is and not as any of them has heard: each said of as it sends
-	std::optional<protocol::Placement> where;
-	std::vector<int32_t> on;	// ... by node, the shard last said of it (its home at first; -1: none)
-	// one node's datagrams in a window (--account-node): its asks and those sent to it as they are; a value's pieces to
-	// or from one peer together, from the first to the last of them
-	int node = -1;
-	uint64_t node_from = 0, node_to = 0;
-	struct Pieces { uint64_t first = 0, last = 0, n = 0, bytes = 0; };
-	std::map<std::tuple<bool, int, protocol::Name>, Pieces> node_pieces;	// by (sent by it, the peer, the value)
-	std::vector<std::pair<uint64_t, std::string>> node_asks;
-	static bool off_pairing(int c) { return c == part_other || c == slice_other || c == sum_whole || c == handed_other; }
+	std::map<std::tuple<bool, int, protocol::ValueName>, Pieces> pieces;  // by (sent by it, the peer, the value)
+	std::vector<std::pair<uint64_t, std::string>> asks;                   // when, and the line to print
+
+	bool is_watching(int sender, int receiver, uint64_t now) const
+	{
+		return (sender == node || receiver == node) && now >= from && now < to;
+	}
+	void record_asks(int sender, int receiver, uint64_t now, const protocol::Datagram &datagram);
+	void record_piece(int sender, int receiver, uint64_t now, const protocol::Piece &piece);
 };
 
+class Account {
+public:
+	// Begins to collect: the times of each step, and each datagram as it is sent (Network::on_send).
+	void attach(SimulatedCluster &cluster, const SimulateOptions &options);
+	void print(const SimulatedCluster &cluster) const;
 
-struct Account {
-	StepAccount steps;
-	Sent sent;
-	// kept as sim runs: each step's times, each datagram as it is sent (Network::on_send); --account-node's of o
-	void attach(SimulatedCluster &sim, const SimulateOptions &o);
-	void print(const SimulatedCluster &sim) const;
+private:
+	void record_datagram(const SimulatedCluster &cluster, int from, int to, const std::vector<char> &bytes);
+	void follow_sender(const SimulatedCluster &cluster, int from);
+	void count_datagram(int from, int to, const protocol::Datagram &datagram);
+	void count_piece(const SimulatedCluster &cluster, int from, int to, const protocol::Piece &piece);
+
+	void print_watched_node() const;
+	void print_pieces(const SimulatedCluster &cluster) const;
+	void print_busiest_nodes(const SimulatedCluster &cluster) const;
+	void print_node(const SimulatedCluster &cluster, int node) const;
+
+	StepTimings steps_;
+	std::vector<EndpointTraffic> by_endpoint_;
+	std::map<std::pair<int, int>, uint64_t> bytes_between_;  // by (sender, receiver)
+	uint64_t unread_ = 0;                                    // datagrams that could not be decoded
+	// Where the nodes really are, not where any of them believes the others to be. Updated for a node when it
+	// sends.
+	std::optional<protocol::Placement> placement_;
+	std::vector<int32_t> last_shard_;  // by node: its shard in placement_, at first its home
+	WatchedNode watched_;
 };
 
-}	// namespace simulator
+}  // namespace simulator

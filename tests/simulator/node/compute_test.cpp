@@ -1,55 +1,345 @@
-// Tests of the made-up compute side (simulator/node/compute.h): a step's time, as the profile gives it, with the head's
-// rows beside the other shards', and what the stage hands on given before the step's end.
+// Tests of the made-up compute side (simulator/node/compute.h): the time of a step, as the profile gives it; that a
+// stage's output is given before the step ends; the bytes that it makes; and that it reports every breach of the
+// contract of ComputeSide (protocol/io/compute.h) once. If it stopped looking for breaches, no run would show it.
+#include <format>
+#include <functional>
 #include <memory>
 #include <print>
+#include <string>
+#include <vector>
 
+#include "simulator/model/fake_values.h"
 #include "simulator/run/build.h"
-#include "tests/check.h"
+#include "tests/simulator/harness.h"
 
 using namespace protocol;
 using namespace simulator;
 
-// a step's time on a stage: its weights read, its ops beyond that and each token more, as the profile gives them; and the
-// last stage's rows of the head computed beside the other shards', not before them: with rows of 200 ms a token takes 200 ms
-// more than with none, not 400
-TEST(step_time_by_tokens)
+namespace {
+
+// The compute sides of a small cluster, asked by hand in the protocol's place. There are 2 stages of 2 shards, node N
+// is alone on shard N, and every shard is loaded. Request 1 is the cluster's own, which its requester asks only long
+// after the test is over.
+struct DrivenCompute {
+	static constexpr uint32_t run_number = 77;
+	static constexpr uint32_t request = 1;
+
+	DrivenCompute()
+	{
+		SimulateOptions options;
+		options.G = 2;
+		options.P = 2;
+		options.replication = 1;
+		options.extra_nodes = 0;
+		options.shards_per_node = 1;
+		options.start = 1000;
+		cluster = build(options, 1);
+		cluster->env.request_numbers[run.request] = request;
+		run_for_ms(1000);
+		for (const SimulatedNode &node : cluster->nodes)
+			CHECK(node.compute.is_loaded);
+	}
+
+	SimulatedNode &node(int id) { return cluster->nodes[(size_t)id]; }
+	void run_for_ms(double ms) { cluster->run_until(cluster->env.queue.now + ms_to_ns(ms)); }
+	void run_until(const std::function<bool()> &is_reached)
+	{
+		cluster->run_until(cluster->env.queue.now + s_to_ns(20), is_reached);
+		CHECK(is_reached());
+	}
+	void restart(SimulatedNode &restarted)
+	{
+		restarted.power_off();
+		restarted.start();
+	}
+
+	// A step of the request, as the protocol asks it of a node of stage 0.
+	StepJob make_job(int32_t step) const
+	{
+		const RequestSteps &steps = cluster->env.references.at(request).steps;
+		StepJob job;
+		job.run = run;
+		job.step = step;
+		job.first_position = steps.first_position(step);
+		job.token_count = steps.token_count(step);
+		job.yields_token = steps.yields_token(step);
+		const std::vector<int32_t> &prompt = cluster->requests[0].requester->request().prompt;
+		for (int32_t at = job.first_position; at < job.first_position + job.token_count; at++)
+			job.tokens.push_back(at < (int32_t)prompt.size() ? prompt[(size_t)at] : 0);
+		return job;
+	}
+	// Node 0 computes step 0 up to its first all-reduce.
+	void wait_at_first_allreduce()
+	{
+		node(0).compute.compute_step(make_job(0));
+		run_until([&] { return node(0).compute.steps.at(run_number).is_waiting; });
+	}
+	// The partial sums of both shards of stage 0 at that all-reduce.
+	std::vector<std::vector<char>> first_partial_sums() const
+	{
+		const StepJob job = make_job(0);
+		const AllreduceBytes &bytes = cluster->env.model.shape.stages[0].allreduces[0];
+		const uint64_t running_hash = step_input_hash(job.first_position, job.tokens, 0);
+		std::vector<std::vector<char>> partial_sums;
+		for (int shard : { 0, 1 })
+			partial_sums.push_back(
+				make_partial_sum(partial_sum_hash(empty_kv_cache_hash(shard, request), running_hash, 0),
+					(bytes.own + bytes.added) * job.token_count, bytes.own * job.token_count, 2));
+		return partial_sums;
+	}
+	void give(AllreduceInput &&input)
+	{
+		node(0).compute.give_allreduce_input(run_number, 0, 0, 0, std::move(input));
+	}
+
+	const std::vector<std::string> &reported() const { return cluster->env.record.failures; }
+	// This is the only failure reported since the test began.
+	void check_reported(const std::string &what) const
+	{
+		CHECK(reported().size() == 1, std::format("{} reported, not one: {}", reported().size(), what));
+		CHECK(reported()[0] == what, reported()[0]);
+	}
+
+	const RunId run{ .number = run_number, .request = { .requester = 4, .number = 1 } };
+	std::unique_ptr<SimulatedCluster> cluster;
+};
+
+}  // namespace
+
+// ---- what it reports of the protocol
+
+// Step 0 of the request to its end, with the partial sums that the stage's nodes would make. There is nothing to
+// report.
+TEST(compute_reports_nothing_for_a_correct_step)
 {
-	SimulateOptions o;
-	o.G = 2;
-	o.P = 2;
-	FakeModel &m = o.config.model;
-	CHECK(m.ms_of(0) == 260 && m.ms_of(1, 8) == 260 + 7 * 13);
-	m.stage_ms = { 100, 80 };
-	m.stage_ops_ms = { 10, 5 };
-	m.stage_token_ms = { 8, 7 };
-	CHECK(m.ms_of(0) == 110 && m.ms_of(0, 8) == 166 && m.ms_of(1, 2) == 92);
-	CHECK(m.ms_of(0, 8, { .reads = 2 }) == 266 && m.ms_of(0, 8, { .reads = 2, .ops = 3 }) == 200 + 3 * 66);
+	DrivenCompute driven;
+	driven.wait_at_first_allreduce();
+	driven.give(AllreduceInput::from_partial_sums(driven.first_partial_sums()));
+	driven.run_until([&] { return driven.node(0).compute.steps.empty(); });
+	CHECK(driven.node(0).compute.kv_caches.at(DrivenCompute::run_number).position_count == 8);
+	CHECK(driven.reported().empty());
+}
+
+TEST(compute_reports_a_kv_cache_that_is_not_the_references)
+{
+	DrivenCompute driven;
+	driven.wait_at_first_allreduce();
+	std::vector<std::vector<char>> partial_sums = driven.first_partial_sums();
+	partial_sums[1][0] ^= 1;
+	driven.give(AllreduceInput::from_partial_sums(std::move(partial_sums)));
+	driven.run_until([&] { return driven.node(0).compute.steps.empty(); });
+	driven.check_reported("node 0: WRONG: request 1 step 0 on shard 0: the KV cache is not the reference's");
+}
+
+TEST(compute_reports_a_step_asked_while_its_shard_loads)
+{
+	DrivenCompute driven;
+	driven.restart(driven.node(0));
+	CHECK(driven.node(0).compute.is_loading);
+	driven.node(0).compute.compute_step(driven.make_job(0));
+	driven.check_reported("node 0: WRONG: request 1 step 0 asked of the compute side without its shard loaded");
+}
+
+TEST(compute_reports_a_second_step_of_a_run_at_once)
+{
+	DrivenCompute driven;
+	driven.node(0).compute.compute_step(driven.make_job(0));
+	CHECK(driven.reported().empty());
+	driven.node(0).compute.compute_step(driven.make_job(0));
+	driven.check_reported(
+		"node 0: WRONG: request 1 step 0 asked of the compute side while a step of it is being computed");
+}
+
+TEST(compute_reports_a_step_past_the_last)
+{
+	DrivenCompute driven;
+	const int32_t past_the_last = driven.cluster->env.references.at(DrivenCompute::request).last_step() + 1;
+	StepJob job = driven.make_job(past_the_last);
+	// This is where the KV cache is. Another position would be a second breach.
+	job.first_position = 0;
+	driven.node(0).compute.compute_step(std::move(job));
+	driven.check_reported(std::format(
+		"node 0: WRONG: request 1 step {} asked of the compute side beyond its last step", past_the_last));
+}
+
+TEST(compute_reports_a_step_that_does_not_go_on_from_its_kv_cache)
+{
+	DrivenCompute driven;
+	StepJob job = driven.make_job(0);
+	job.first_position = 5;
+	driven.node(0).compute.compute_step(std::move(job));
+	driven.run_until([&] { return driven.node(0).compute.steps.at(DrivenCompute::run_number).has_begun; });
+	driven.check_reported("node 0: WRONG: request 1 step 0 given at 5, the KV cache is at 0");
+}
+
+TEST(compute_reports_table_rows_given_to_a_node_that_has_the_tables)
+{
+	DrivenCompute driven;
+	StepJob job = driven.make_job(0);
+	job.table_rows.resize(5);
+	driven.node(0).compute.compute_step(std::move(job));
+	driven.check_reported("node 0: WRONG: request 1 step 0: 5 bytes of rows given, for 0");
+}
+
+TEST(compute_reports_no_table_rows_given_to_a_node_without_the_tables)
+{
+	DrivenCompute driven;
+	SimulatedNode &node = driven.node(0);
+	node.storage.tables.clear();
+	driven.restart(node);
+	driven.run_until([&] { return node.compute.is_loaded; });
+	CHECK(!node.compute.are_tables_loaded);
+	const StepJob job = driven.make_job(0);
+	const uint64_t rows_bytes = driven.cluster->env.config.model.rows_bytes(job.token_count);
+	node.compute.compute_step(StepJob(job));
+	driven.check_reported(
+		std::format("node 0: WRONG: request 1 step 0: 0 bytes of rows given, for {}", rows_bytes));
+}
+
+TEST(compute_reports_head_rows_asked_while_its_shard_loads)
+{
+	DrivenCompute driven;
+	driven.restart(driven.node(0));
+	driven.node(0).compute.compute_head(driven.run, 3, std::vector<char>(8192));
+	driven.check_reported(
+		"node 0: WRONG: request 1 step 3: the head's rows asked of the compute side without its shard loaded");
+}
+
+TEST(compute_reports_head_rows_asked_twice_at_once)
+{
+	DrivenCompute driven;
+	driven.node(0).compute.compute_head(driven.run, 3, std::vector<char>(8192));
+	CHECK(driven.reported().empty());
+	driven.node(0).compute.compute_head(driven.run, 3, std::vector<char>(8192));
+	driven.check_reported(
+		"node 0: WRONG: request 1 step 3: the head's rows asked of the compute side while the head of it is being computed");
+}
+
+// The nodes of the last stage compute their head rows in their own steps.
+TEST(compute_reports_head_rows_asked_of_the_last_stage)
+{
+	DrivenCompute driven;
+	driven.node(2).compute.compute_head(driven.run, 3, std::vector<char>(8192));
+	driven.check_reported(
+		"node 2: WRONG: request 1 step 3: the head's rows asked of the compute side on the last stage");
+}
+
+TEST(compute_reports_partial_sums_of_two_sizes)
+{
+	DrivenCompute driven;
+	driven.wait_at_first_allreduce();
+	driven.give(AllreduceInput::from_partial_sums({ std::vector<char>(64), std::vector<char>(72) }));
+	driven.check_reported("node 0: WRONG: request 1 step 0 all-reduce 0: partial sums given that do not add up");
+}
+
+TEST(compute_reports_slices_of_two_sizes)
+{
+	DrivenCompute driven;
+	driven.wait_at_first_allreduce();
+	driven.give(AllreduceInput::from_slice(0, { std::vector<char>(64), std::vector<char>(72) }));
+	driven.check_reported("node 0: WRONG: request 1 step 0 all-reduce 0: slices given that do not add up");
+}
+
+// ---- what it makes
+
+// What the nodes' logs hold of step 2, the prompt's last, and of step 3. A run checks its nodes against the reference,
+// which makes its values with the same functions. These numbers depend on neither.
+TEST(compute_makes_the_values_written_down)
+{
+	SimulateOptions options;
+	options.G = 2;
+	options.P = 2;
+	options.replication = 1;
+	options.extra_nodes = 0;
+	options.shards_per_node = 1;
+	options.n_gen = 9;
+	FakeModel &model = options.config.model;
+	model.allreduce_count = 2;
+	model.output_bytes = 4096;
+	model.output_bytes_with_handoff = 4100;
+	model.partial_bytes = 1024;
+	model.own_bytes = 64;
+	model.vocab_size = 1000;
+	model.head_input_bytes = 1024;
+	const std::unique_ptr<SimulatedCluster> cluster = build(options, 1);
+	const Requester &requester = *cluster->requester_of(1);
+	cluster->run_until(s_to_ns(60), [&] { return requester.tokens().tokens.size() == 6; });
+	CHECK(requester.tokens().tokens == (std::vector<int32_t>{ 966, 708, 979, 652, 243, 30 }));
+
+	const RequestId request = requester.request_id;
+	struct Written {
+		int node;  // a node that has it in its log
+		int stage;
+		ValueName name;
+		uint64_t hash;
+	};
+	const std::vector<Written> all = {
+		{ 0, 0, sum_name(request, 0, 0, 2), 0x84aa5bc0ff43dcc9ULL },
+		{ 0, 0, sum_name(request, 0, 0, 3), 0xb06dd63e574cb09dULL },
+		{ 0, 0, stage_output_name(request, 0, 2), 0xa604e4426fbbe2c6ULL },
+		{ 0, 0, stage_output_name(request, 0, 3), 0x0f7fc9bfffdc7d32ULL },
+		{ 0, 0, partial_sum_name(request, 0, handoff_allreduce, 3), 0xe6cbc7ed8feecb2aULL },
+		{ 1, 0, partial_sum_name(request, 1, handoff_allreduce, 3), 0x838db6d72d289dc0ULL },
+		{ 2, 1, sum_name(request, 0, handoff_allreduce, 3), 0x05182606b92724a5ULL },
+		{ 2, 1, sum_name(request, 1, 0, 2), 0x91d559846a2c5305ULL },
+		{ 2, 1, sum_name(request, 1, 1, 3), 0xf9eaa70905820fdcULL },
+		{ 2, 1, stage_output_name(request, 1, 3), 0xb0fb274a5c1bc7efULL },
+		{ 2, 1, sum_name(request, 1, head_allreduce, 3), 0x26f647be4f7c3b14ULL },
+	};
+	for (const Written &written : all) {
+		const auto &log = cluster->nodes[(size_t)written.node].storage.logs.at(LogId{ request, written.stage });
+		CHECK(log.contains(written.name), written.name.str());
+		CHECK(hash_of_bytes(*log.at(written.name)) == written.hash, written.name.str());
+	}
+}
+
+// ---- how long it takes
+
+// The time of a step on a stage is that of reading its weights, its ops beyond that, and each further token, as the
+// profile gives them. The last stage computes its head rows at the same time as the other shards do, not before them.
+// So with head rows of 200 ms a token takes 200 ms more than with none, not 400.
+TEST(compute_takes_the_time_the_profile_gives_a_step)
+{
+	SimulateOptions options;
+	options.G = 2;
+	options.P = 2;
+	FakeModel &model = options.config.model;
+	CHECK(model.step_duration_ms(0) == 260 && model.step_duration_ms(1, 8) == 260 + 7 * 13);
+	model.stage_ms = { 100, 80 };
+	model.stage_ops_ms = { 10, 5 };
+	model.stage_token_ms = { 8, 7 };
+	CHECK(model.step_duration_ms(0) == 110 && model.step_duration_ms(0, 8) == 166 &&
+		model.step_duration_ms(1, 2) == 92);
+	CHECK(model.step_duration_ms(0, 8, { .reads = 2 }) == 266 &&
+		model.step_duration_ms(0, 8, { .reads = 2, .ops = 3 }) == 200 + 3 * 66);
 	auto total = [&](double head_ms) {
-		SimulateOptions x = o;
-		x.config.model.head_ms = head_ms;
-		x.n_gen = 9;
-		const auto sim = build(x, 1);
-		sim->run_until(s_ns(60), [&] { return sim->requester_of(1) && sim->requester_of(1)->done(); });
+		SimulateOptions with_head_ms = options;
+		with_head_ms.config.model.head_ms = head_ms;
+		with_head_ms.n_gen = 9;
+		const auto sim = build(with_head_ms, 1);
+		sim->run_until(
+			s_to_ns(60), [&] { return sim->requester_of(1) && sim->requester_of(1)->has_all_tokens(); });
 		return (double)sim->env.queue.now / 1e6;
 	};
 	const double more = (total(200) - total(0)) / 9;
 	CHECK(more > 190 && more < 230);
 }
 
-// a stage gives what it hands on once that is made, and computes its partial sum of the handoff after it: the next stage
-// has the one while the other is computed, so a token is sooner, by no more than what is left to compute. One shard a
-// stage has no handoff, and nothing is left
-TEST(handed_on_before_the_step_ends)
+// A stage gives its output as soon as it is made and computes its partial sum of the handoff after that. The next stage
+// has the output in the meantime, so a token comes sooner, by at most the time that computing took. With one shard a
+// stage there is no handoff, and nothing changes.
+TEST(compute_gives_the_stage_output_before_the_step_ends)
 {
 	const auto token_ms = [](int P, double tail_ms) {
-		SimulateOptions o;
-		o.G = 2;
-		o.P = P;
-		o.n_gen = 9;
-		o.config.model.stage_tail_ms = { tail_ms, 0 };
-		const auto sim = build(o, 1);
-		sim->run_until(s_ns(60), [&] { return sim->requester_of(1) && sim->requester_of(1)->done(); });
-		CHECK(sim->requester_of(1) && sim->requester_of(1)->done());
+		SimulateOptions options;
+		options.G = 2;
+		options.P = P;
+		options.n_gen = 9;
+		options.config.model.stage_tail_ms = { tail_ms, 0 };
+		const auto sim = build(options, 1);
+		sim->run_until(
+			s_to_ns(60), [&] { return sim->requester_of(1) && sim->requester_of(1)->has_all_tokens(); });
+		CHECK(sim->requester_of(1) && sim->requester_of(1)->has_all_tokens());
 		return (double)sim->env.queue.now / 9 / 1e6;
 	};
 	const double sooner = token_ms(2, 0) - token_ms(2, 40);

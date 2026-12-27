@@ -1,6 +1,7 @@
 #include "simulator/run/protocol_cost.h"
 
 #include <algorithm>
+#include <array>
 #include <format>
 #include <print>
 #include <string>
@@ -10,174 +11,291 @@ using namespace protocol;
 
 namespace simulator {
 
-static const char *const input_names[WorkMeter::inputs] = { "message", "piece", "bulk piece", "tick", "call", "link call", "note" };
+namespace {
 
-device::Line inputs_most(const Machine &m)
+using InputKind = WorkMeter::Input;
+constexpr int kinds = WorkMeter::input_kind_count;  // by WorkMeter::Input
+constexpr const char *input_names[kinds] = { "message", "piece", "bulk piece", "tick", "call", "link call", "note" };
+
+}  // namespace
+
+device::Line inputs_line(const SimulatedDevice &device)
 {
-	device::Line l("counts inputs");
-	uint64_t most = 0;
-	for (int k = 0; k < WorkMeter::inputs; k++) {
-		std::string name = input_names[k];
+	device::Line line("counts inputs");
+	uint64_t max_instructions = 0;
+	for (int kind = 0; kind < kinds; kind++) {
+		std::string name = input_names[kind];
 		std::replace(name.begin(), name.end(), ' ', '_');
-		l.put(name, m.meter.work[k].most);
-		most = std::max(most, m.meter.work[k].most);
+		const uint64_t instructions = device.meter.work[kind].max_instructions;
+		line.put(name, instructions);
+		max_instructions = std::max(max_instructions, instructions);
 	}
-	return l.put("core_ns", m.dev.core.of(most));
+	return line.put("core_ns", device.spec.core.of(max_instructions));
 }
 
-// The protocol's own work (WorkMeter::Work), on its line: of each device, its cycles on its core (a host core at the
-// device's clock) over the run, the most and the mean; its instructions a second at the most, a step's on average (every
-// device's, over the requests' steps), the cycles an instruction; the instructions on average, as a profile gives them
-// (ProtocolWork), and an input's at the most by its kind. Not in the run's record: it is the host's, not the run's. Past the limit (above 0), a problem; and in a run
-// with no faults, an input of a kind that takes a quarter more in the last eighth of the tokens than in the first
-void protocol_cost(const SimulatedCluster &sim, double limit, bool steady, RunResult &r, bool print)
+// ---- the whole run
+
+namespace {
+
+// The inputs of one kind, over all devices.
+struct KindWork {
+	double instructions = 0;
+	double input_count = 0;
+	double sent_piece_count = 0;  // pieces sent in them, each alone in its datagram
+	double max_instructions = 0;  // the most one input took
+	int max_at_device = no_node;  // the device where that was
+};
+
+struct MeasuredWork {
+	std::array<KindWork, kinds> by_kind;
+	const KindWork &for_kind(InputKind kind) const { return by_kind[(size_t)kind]; }
+	double instructions = 0;
+	double cycles = 0;
+	// Shares of a device's core over the run: of the work counted, the sum over the devices and the largest; of the
+	// work charged, the sum.
+	double core_share_sum = 0;
+	double max_core_share = 0;
+	int busiest_device = no_node;
+	double charged_share_sum = 0;
+	double max_instructions_per_second = 0;
+	double max_input_ms = 0;
+};
+
+}  // namespace
+
+static MeasuredWork measured_work(const SimulatedCluster &cluster)
 {
-	if (!sim.env.counters) {
-		if (print)
-			std::println("protocol-cost: not counted (the host gives no counters)");
-		return;
-	}
-	using In = WorkMeter::Input;
-	constexpr int K = WorkMeter::inputs;
-	const auto &inputs = input_names;
-	const double t = (double)sim.env.queue.now, nominal_ps = (double)sim.env.devices.nominal().core.instruction_ps;
-	double longest_ms = 0;	// an input's, on its device's core
-	double most = 0, sum = 0, ips = 0, instr = 0, cycles = 0, charged = 0;
-	int top = -1;
-	double by[K][3] = {};	// instructions, inputs, the pieces given alone in them: by WorkMeter::Input
-	double most_by[K] = {};
-	int most_at[K];
-	std::fill(most_at, most_at + K, -1);
-	for (const SimulatedNode &nd : sim.nodes) {
-		const double ps = (double)nd.machine.dev.core.instruction_ps;
-		double i = 0, c = 0;
-		for (int k = 0; k < K; k++) {
-			const WorkMeter::Work &wk = nd.machine.meter.work[k];
-			i += (double)wk.instructions;
-			c += (double)wk.cycles;
-			by[k][0] += (double)wk.instructions;
-			by[k][1] += (double)wk.inputs;
-			by[k][2] += (double)wk.given;
-			longest_ms = std::max(longest_ms, (double)wk.most * ps / 1e9);
-			if ((double)wk.most > most_by[k]) {
-				most_by[k] = (double)wk.most;
-				most_at[k] = nd.machine.id;
+	const double run_ns = (double)cluster.env.queue.now;
+	const auto of_the_run = [&](double ns) { return run_ns > 0 ? ns / run_ns : 0; };
+	MeasuredWork all;
+	for (const SimulatedNode &simulated_node : cluster.nodes) {
+		const SimulatedDevice &device = simulated_node.device;
+		const double instruction_ps = (double)device.spec.core.instruction_ps;
+		double instructions = 0;
+		for (int kind = 0; kind < kinds; kind++) {
+			const WorkMeter::WorkTotals &work = device.meter.work[kind];
+			KindWork &total = all.by_kind[(size_t)kind];
+			instructions += (double)work.instructions;
+			all.cycles += (double)work.cycles;
+			total.instructions += (double)work.instructions;
+			total.input_count += (double)work.input_count;
+			total.sent_piece_count += (double)work.sent_piece_count;
+			all.max_input_ms =
+				std::max(all.max_input_ms, (double)work.max_instructions * instruction_ps / 1e9);
+			if ((double)work.max_instructions > total.max_instructions) {
+				total.max_instructions = (double)work.max_instructions;
+				total.max_at_device = device.id;
 			}
 		}
-		const double share = t > 0 ? i * ps / 1000 / t : 0;
-		if (share > most) {
-			most = share;
-			top = nd.machine.id;
+		const double share = of_the_run(instructions * instruction_ps / 1000);
+		if (share > all.max_core_share) {
+			all.max_core_share = share;
+			all.busiest_device = device.id;
 		}
-		sum += share;
-		charged += t > 0 ? (double)nd.machine.meter.charged_work / t : 0;
-		ips = std::max(ips, t > 0 ? i / (t / 1e9) : 0);
-		instr += i;
-		cycles += c;
+		all.core_share_sum += share;
+		all.charged_share_sum += of_the_run((double)device.meter.charged_ns);
+		all.instructions += instructions;
+		const double a_second = run_ns > 0 ? instructions / (run_ns / 1e9) : 0;
+		all.max_instructions_per_second = std::max(all.max_instructions_per_second, a_second);
 	}
-	int32_t steps = 0;
-	for (const auto &[k, ref] : sim.env.refs)
-		steps += ref.last() + 1;
-	const double devs = (double)sim.nodes.size();
-	// a piece given alone, by the calls for the link up, which do nothing else; and an input, less the pieces it gave so
-	const double *link = by[(int)In::link];
-	const double given = link[2] > 0 ? link[0] / link[2] : 0;
-	auto mean = [&](In k) { return by[(int)k][1] > 0 ? (by[(int)k][0] - by[(int)k][2] * given) / by[(int)k][1] : 0; };
-	auto rate = [&](In k) { return t > 0 ? by[(int)k][1] / devs / (t / 1e9) : 0; };	// a device's, a second
-	if (print) {
-		std::println("protocol-cost: a device's core {:.2f}% at most (device {}), {:.2f}% on average (charged {:.2f}%); {:.2f} M "
-			     "instructions a second at most, {:.0f} k a step on average, {:.2f} cycles an instruction; the instructions on "
-			     "average (ProtocolWork): message {:.0f}, tick {:.0f}, call {:.0f}, piece_in {:.0f}, bulk_in {:.0f}, bulk_out {:.0f}, "
-			     "noted {:.0f}; a device's inputs a second on average: messages {:.0f}, pieces {:.0f}, bulk pieces {:.0f}, ticks "
-			     "{:.1f}, calls {:.1f}, link calls {:.1f}, notes {:.1f}",
-			     100 * most, top, 100 * sum / devs, 100 * charged / devs, ips / 1e6, steps > 0 ? instr / devs / steps / 1e3 : 0,
-			     instr > 0 ? cycles / instr : 0, mean(In::message), mean(In::tick), mean(In::call), mean(In::piece), mean(In::bulk), given,
-			     mean(In::noted), rate(In::message), rate(In::piece), rate(In::bulk), rate(In::tick), rate(In::call), rate(In::link),
-			     rate(In::noted));
-		std::string at_most;
-		for (int k = 0; k < K; k++)
-			at_most += std::format(" a {} {:.0f} (device {}){}", inputs[k], most_by[k], most_at[k], k + 1 < K ? "," : ";");
-		std::println("protocol-cost at the most: an input's instructions,{} on a device's core {:.2f} ms at the most", at_most,
-			     longest_ms);
-		// how a kind's inputs spread (WorkMeter::spread): by the octave of an input's instructions, from 2^b (in 1024s), the
-		// share of the inputs and the share of the kind's instructions. A kind of two sorts shows two humps
-		for (int k = 0; k < K; k++) {
-			double of[WorkMeter::octaves][2] = {}, n = 0, i = 0;
-			for (const SimulatedNode &nd : sim.nodes)
-				for (int b = 0; b < WorkMeter::octaves; b++) {
-					of[b][0] += (double)nd.machine.meter.spread[k][b][0];
-					of[b][1] += (double)nd.machine.meter.spread[k][b][1];
-					n += (double)nd.machine.meter.spread[k][b][0];
-					i += (double)nd.machine.meter.spread[k][b][1];
-				}
-			if (n == 0 || i == 0)
-				continue;
-			std::string line = std::format("protocol-cost spread: a {}'s instructions by the octave, from (k): the inputs' share, their instructions' share;",
-						       inputs[k]);
-			for (int b = 0; b < WorkMeter::octaves; b++)
-				if (of[b][0] >= 0.005 * n || of[b][1] >= 0.005 * i)
-					line += std::format(" {:g}k: {:.0f}% {:.0f}%;", (double)(1ULL << b) / 1024, 100 * of[b][0] / n, 100 * of[b][1] / i);
-			std::println("{}", line);
-		}
-	}
-	const std::vector<SimulatedCluster::WorkAt> &ws = sim.work_by_second;
-	// second by second: the nominal device's core the protocol took (the instructions counted, not what was charged), its messages,
-	// and the tokens the requesters had: where in a request the work falls (a prompt's steps carry several tokens each)
-	if (print && ws.size() > 1) {
-		auto messages = [](const SimulatedCluster::WorkAt &w) { return w.by_input[(int)In::message].inputs + w.by_input[(int)In::piece].inputs + w.by_input[(int)In::bulk].inputs; };
-		std::string line = "protocol-cost by the second, a device's core % and messages on average, the tokens so far:";
-		for (size_t s = 1; s < ws.size(); s++) {
-			double i = 0;
-			for (int k = 0; k < K; k++)
-				i += (double)(ws[s].by_input[k].instructions - ws[s - 1].by_input[k].instructions);
-			line += std::format(" {:.1f} {:.0f} {};", 100 * i / devs * nominal_ps / 1e12,
-					    (double)(messages(ws[s]) - messages(ws[s - 1])) / devs, ws[s].tokens);
-		}
-		std::println("{}", line);
-	}
-	// an input's instructions on average, by its kind, in the first eighth of the requests' tokens and in the last (every
-	// second's totals): what a node does on an input of a kind must not grow as a request goes on, as what it keeps does not
-	if (!ws.empty() && ws.back().tokens >= 16) {
-		const size_t T = ws.back().tokens, eighth = T / 8;
-		auto at = [&](size_t tokens) {	// the first second the requesters had so many
-			return (size_t)(std::find_if(ws.begin(), ws.end(), [&](const SimulatedCluster::WorkAt &w) { return w.tokens >= tokens; }) - ws.begin());
-		};
-		const size_t a0 = at(1), a1 = at(eighth), b0 = at(T - eighth), b1 = ws.size() - 1;
-		auto avg = [](const WorkMeter::Work &from, const WorkMeter::Work &to, double &m) {	// false: too few inputs to tell
-			const uint64_t n = to.inputs - from.inputs;
-			m = n ? (double)(to.instructions - from.instructions) / (double)n : 0;
-			return n >= 100;
-		};
-		std::string line = std::format("protocol-cost as the request goes on: an input's instructions on average, the first eighth of the {} "
-					       "tokens and the last, by kind:", T);
-		std::vector<std::string> grew;
-		for (int k = 0; k < K; k++) {
-			double first = 0, last = 0;
-			const bool enough = avg(ws[a0].by_input[k], ws[a1].by_input[k], first) & avg(ws[b0].by_input[k], ws[b1].by_input[k], last);
-			if (first == 0 && last == 0)
-				continue;
-			line += std::format(" {} {:.0f} {:.0f}", inputs[k], first, last);
-			if (enough && first > 0 && last > 1.25 * first)
-				grew.push_back(std::format("{} {:.0f}%", inputs[k], 100 * (last / first - 1)));
-		}
-		if (print)
-			std::println("{}", line);
-		if (limit > 0 && steady && !grew.empty()) {
-			std::string g;
-			for (const std::string &x : grew)
-				g += (g.empty() ? "" : ", ") + x;
-			r.problems.push_back(std::format("the protocol's work an input of a kind grew from the first eighth of the tokens to the last: {}", g));
-			r.ok = false;
-			if (print)
-				std::println("  PROBLEM: {}", r.problems.back());
-		}
-	}
-	if (const double mean_share = 100 * sum / devs; limit > 0 && mean_share > limit) {
-		r.problems.push_back(std::format("the protocol takes {:.2f}% of a device's core on average, more than {:g}%", mean_share, limit));
-		r.ok = false;
-		if (print)
-			std::println("  PROBLEM: {}", r.problems.back());
-	}
+	return all;
 }
 
-}	// namespace simulator
+// Averages are given in the form a profile has them (InputCosts). Cycles are counted on the host, at the device's
+// clock. These numbers are no part of the run's record: they depend on the host.
+static void print_totals(const SimulatedCluster &cluster, const MeasuredWork &work)
+{
+	const double run_s = (double)cluster.env.queue.now / 1e9;
+	const double devices = (double)cluster.nodes.size();
+	int32_t steps = 0;
+	for (const auto &[request, reference] : cluster.env.references)
+		steps += reference.last_step() + 1;
+	// The calls for the uplink only send pieces, so they give the cost of sending one. The averages of the other
+	// kinds leave out the pieces that were sent in them.
+	const KindWork &link = work.for_kind(InputKind::link);
+	const double a_piece_given = link.sent_piece_count > 0 ? link.instructions / link.sent_piece_count : 0;
+	const auto mean = [&](InputKind kind) {
+		const KindWork &of_kind = work.for_kind(kind);
+		return of_kind.input_count > 0
+			? (of_kind.instructions - of_kind.sent_piece_count * a_piece_given) / of_kind.input_count
+			: 0;
+	};
+	// Per device.
+	const auto a_second = [&](InputKind kind) {
+		return run_s > 0 ? work.for_kind(kind).input_count / devices / run_s : 0;
+	};
+	std::println(
+		"protocol-cost: a device's core {:.2f}% at most (device {}), {:.2f}% on average (charged {:.2f}%); {:.2f} M "
+		"instructions a second at most, {:.0f} k a step on average, {:.2f} cycles an instruction; the instructions on "
+		"average (ProtocolWork): message {:.0f}, tick {:.0f}, call {:.0f}, piece_in {:.0f}, bulk_in {:.0f}, bulk_out {:.0f}, "
+		"noted {:.0f}; a device's inputs a second on average: messages {:.0f}, pieces {:.0f}, bulk pieces {:.0f}, ticks "
+		"{:.1f}, calls {:.1f}, link calls {:.1f}, notes {:.1f}",
+		100 * work.max_core_share, work.busiest_device, 100 * work.core_share_sum / devices,
+		100 * work.charged_share_sum / devices, work.max_instructions_per_second / 1e6,
+		steps > 0 ? work.instructions / devices / steps / 1e3 : 0,
+		work.instructions > 0 ? work.cycles / work.instructions : 0, mean(InputKind::message),
+		mean(InputKind::tick), mean(InputKind::call), mean(InputKind::piece), mean(InputKind::bulk),
+		a_piece_given, mean(InputKind::noted), a_second(InputKind::message), a_second(InputKind::piece),
+		a_second(InputKind::bulk), a_second(InputKind::tick), a_second(InputKind::call),
+		a_second(InputKind::link), a_second(InputKind::noted));
+	std::string at_most;
+	for (int kind = 0; kind < kinds; kind++) {
+		const KindWork &of_kind = work.by_kind[(size_t)kind];
+		at_most += std::format(" a {} {:.0f} (device {}){}", input_names[kind], of_kind.max_instructions,
+			of_kind.max_at_device, kind + 1 < kinds ? "," : ";");
+	}
+	std::println("protocol-cost at the most: an input's instructions,{} on a device's core {:.2f} ms at the most",
+		at_most, work.max_input_ms);
+}
+
+// How the instructions of a kind's inputs are spread (WorkMeter::spread): for each octave, the share of the inputs and
+// of the instructions. Two humps show that a kind has two sorts of input.
+static void print_spread(const SimulatedCluster &cluster, int kind)
+{
+	struct Octave {
+		double inputs = 0;
+		double instructions = 0;
+	};
+	std::array<Octave, WorkMeter::octave_count> octaves;
+	Octave all;
+	for (const SimulatedNode &simulated_node : cluster.nodes)
+		for (int octave = 0; octave < WorkMeter::octave_count; octave++) {
+			const auto &[inputs, instructions] = simulated_node.device.meter.spread[kind][octave];
+			octaves[(size_t)octave].inputs += (double)inputs;
+			octaves[(size_t)octave].instructions += (double)instructions;
+			all.inputs += (double)inputs;
+			all.instructions += (double)instructions;
+		}
+	if (all.inputs == 0 || all.instructions == 0)
+		return;
+	std::string line = std::format(
+		"protocol-cost spread: a {}'s instructions by the octave, from (k): the inputs' share, their instructions' share;",
+		input_names[kind]);
+	for (int octave = 0; octave < WorkMeter::octave_count; octave++) {
+		const auto &[inputs, instructions] = octaves[(size_t)octave];
+		if (inputs >= 0.005 * all.inputs || instructions >= 0.005 * all.instructions)
+			line += std::format(" {:g}k: {:.0f}% {:.0f}%;", (double)(1ULL << octave) / 1024,
+				100 * inputs / all.inputs, 100 * instructions / all.instructions);
+	}
+	std::println("{}", line);
+}
+
+// ---- second by second (SimulatedCluster::work_by_second)
+
+static uint64_t messages_of(const SimulatedCluster::WorkSample &work)
+{
+	uint64_t messages = 0;
+	for (InputKind kind : { InputKind::message, InputKind::piece, InputKind::bulk })
+		messages += work.by_input[(int)kind].input_count;
+	return messages;
+}
+
+// The share of the nominal device's core that the work took (as counted, not as charged), the messages, and the tokens
+// so far. This shows where in a request the work falls.
+static void print_by_second(const SimulatedCluster &cluster)
+{
+	const std::vector<SimulatedCluster::WorkSample> &seconds = cluster.work_by_second;
+	if (seconds.size() <= 1)
+		return;
+	const double devices = (double)cluster.nodes.size();
+	const double nominal_ps = (double)cluster.env.devices.nominal().core.instruction_ps;
+	std::string line = "protocol-cost by the second, a device's core % and messages on average, the tokens so far:";
+	for (size_t second = 1; second < seconds.size(); second++) {
+		const SimulatedCluster::WorkSample &before = seconds[second - 1];
+		const SimulatedCluster::WorkSample &now = seconds[second];
+		double instructions = 0;
+		for (int kind = 0; kind < kinds; kind++)
+			instructions += (double)(now.by_input[kind].instructions - before.by_input[kind].instructions);
+		line += std::format(" {:.1f} {:.0f} {};", 100 * instructions / devices * nominal_ps / 1e12,
+			(double)(messages_of(now) - messages_of(before)) / devices, now.tokens);
+	}
+	std::println("{}", line);
+}
+
+namespace {
+
+struct Average {
+	double instructions = 0;  // per input
+	bool is_enough = false;   // false: too few inputs to judge by
+};
+
+}  // namespace
+
+static Average average_between(const WorkMeter::WorkTotals &from, const WorkMeter::WorkTotals &to)
+{
+	const uint64_t inputs = to.input_count - from.input_count;
+	if (inputs == 0)
+		return {};
+	return { .instructions = (double)(to.instructions - from.instructions) / (double)inputs,
+		.is_enough = inputs >= 100 };
+}
+
+// Compares the average instructions of an input, by kind, in the first eighth of the requests' tokens and in the last.
+// They must not grow as a request goes on. Returns the kinds that grew by more than a quarter, and by how much ("":
+// none).
+static std::string growth(const SimulatedCluster &cluster, bool prints)
+{
+	const std::vector<SimulatedCluster::WorkSample> &seconds = cluster.work_by_second;
+	constexpr size_t min_tokens = 16;
+	if (seconds.empty() || seconds.back().tokens < min_tokens)
+		return "";
+	const size_t tokens = seconds.back().tokens;
+	// The first second in which the requesters had this many tokens.
+	const auto with_tokens = [&](size_t count) -> const SimulatedCluster::WorkSample & {
+		return *std::find_if(seconds.begin(), seconds.end(),
+			[&](const SimulatedCluster::WorkSample &second) { return second.tokens >= count; });
+	};
+	const SimulatedCluster::WorkSample &first_from = with_tokens(1);
+	const SimulatedCluster::WorkSample &first_to = with_tokens(tokens / 8);
+	const SimulatedCluster::WorkSample &last_from = with_tokens(tokens - tokens / 8);
+	const SimulatedCluster::WorkSample &last_to = seconds.back();
+	std::string line = std::format(
+		"protocol-cost as the request goes on: an input's instructions on average, the first eighth of the {} "
+		"tokens and the last, by kind:",
+		tokens);
+	std::string grown;
+	for (int kind = 0; kind < kinds; kind++) {
+		const Average first = average_between(first_from.by_input[kind], first_to.by_input[kind]);
+		const Average last = average_between(last_from.by_input[kind], last_to.by_input[kind]);
+		if (first.instructions == 0 && last.instructions == 0)
+			continue;
+		line += std::format(" {} {:.0f} {:.0f}", input_names[kind], first.instructions, last.instructions);
+		const bool is_enough = first.is_enough && last.is_enough && first.instructions > 0;
+		if (is_enough && last.instructions > 1.25 * first.instructions)
+			grown += std::format("{}{} {:.0f}%", grown.empty() ? "" : ", ", input_names[kind],
+				100 * (last.instructions / first.instructions - 1));
+	}
+	if (prints)
+		std::println("{}", line);
+	return grown;
+}
+
+std::vector<std::string> protocol_cost(const SimulatedCluster &cluster, double limit, bool has_faults, bool prints)
+{
+	if (!cluster.env.counters) {
+		if (prints)
+			std::println("protocol-cost: not counted (the host gives no counters)");
+		return {};
+	}
+	const MeasuredWork work = measured_work(cluster);
+	if (prints) {
+		print_totals(cluster, work);
+		for (int kind = 0; kind < kinds; kind++)
+			print_spread(cluster, kind);
+		print_by_second(cluster);
+	}
+	std::vector<std::string> problems;
+	const std::string grown = growth(cluster, prints);
+	if (limit > 0 && !has_faults && !grown.empty())
+		problems.push_back(std::format(
+			"the protocol's work an input of a kind grew from the first eighth of the tokens to the last: {}",
+			grown));
+	const double mean_share = 100 * work.core_share_sum / (double)cluster.nodes.size();
+	if (limit > 0 && mean_share > limit)
+		problems.push_back(
+			std::format("the protocol takes {:.2f}% of a device's core on average, more than {:g}%",
+				mean_share, limit));
+	return problems;
+}
+
+}  // namespace simulator

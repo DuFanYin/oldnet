@@ -1,50 +1,57 @@
-// simulate: the nodes' protocols of a run in one process, the requesters, made-up compute, a made-up network, virtual
-// time and faults. The same seed gives the same run.
+// simulate: runs the protocol of all nodes and requesters in one process and in virtual time, on a made-up model,
+// network and storage, with faults. The same seed gives the same run.
 //
-//   simulate [options] [--fault SPEC]...   one run; a line of key=value pairs, "simulation-result: ..."
+//   simulate [options] [--fault SPEC]...   one run; prints a line "simulation-result: key=value ..."
 //   simulate --suite                       the scenarios, each with its prediction, and the checks broken on purpose
 //   simulate --random N [--first SEED] [--hard] [--long] [--prefill] [--chunks] [--each]
 //                                          N runs with faults drawn from the seeds
 //
-// docs/simulation/running.md lists the options; faults.cpp the faults; oracle/oracle.cpp (Oracle::verify) the checks.
+// run/options.cpp lists the options, cluster/faults.h the faults, oracle/oracle.cpp (Oracle::verify) the checks.
 #include <cstdio>
 #include <print>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 #include "simulator/run/options.h"
 #include "simulator/run/run.h"
 #include "simulator/scenarios/random.h"
 #include "simulator/scenarios/suite.h"
 
-using namespace protocol;
-
 using namespace simulator;
+
+// Runs once, then again as --twice (the same seed) and --other-seed ask. True: the run passed and each repeat matched
+// it.
+static bool run_once_or_again(const SimulateOptions &options)
+{
+	const RunResult result = run_and_print(options, options.seed);
+	bool is_ok = result.is_ok;
+	if (options.is_run_twice) {
+		const bool is_same = run(options, options.seed).hash == result.hash;
+		std::println("again with the same seed: {}", is_same ? "the same events" : "DIFFERENT events");
+		is_ok = is_ok && is_same;
+	}
+	if (options.other_seed) {
+		const RunResult other = run(options, options.other_seed);
+		const bool is_same = other.is_ok && other.tokens == result.tokens;
+		std::println("again with seed {}: {}", options.other_seed,
+			is_same ? "the same tokens" : "DIFFERENT tokens or problems");
+		is_ok = is_ok && is_same;
+	}
+	return is_ok;
+}
 
 int main(int argc, char **argv)
 try {
-	SimulateOptions o;
-	if (!parse(o, std::vector<std::string>(argv + 1, argv + argc)))
+	SimulateOptions options;
+	if (!parse(options, std::vector<std::string>(argv + 1, argv + argc)))
 		return 2;
-	if (o.suite)
-		return suite(o);
-	if (o.random)
-		return random_runs(o);
-	RunResult r = run(o, o.seed, true);
-	bool ok = r.ok;
-	if (o.twice) {
-		const RunResult r2 = run(o, o.seed, false);
-		const bool same = r2.hash == r.hash;
-		std::println("again with the same seed: {}", same ? "the same events" : "DIFFERENT events");
-		ok = ok && same;
-	}
-	if (o.other) {
-		const RunResult r2 = run(o, o.other, false);
-		const bool same = r2.tokens == r.tokens && r2.ok;
-		std::println("again with seed {}: {}", o.other, same ? "the same tokens" : "DIFFERENT tokens or problems");
-		ok = ok && same;
-	}
-	return ok ? 0 : 1;
-} catch (const std::exception &e) {
-	std::println(stderr, "{}", e.what());
+	if (options.suite)
+		return suite(options);
+	if (options.random)
+		return random_runs(options);
+	return run_once_or_again(options) ? 0 : 1;
+} catch (const std::exception &error) {
+	std::println(stderr, "{}", error.what());
 	return 1;
 }

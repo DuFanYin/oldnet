@@ -1,6 +1,5 @@
 #include "simulator/node/node.h"
 
-#include <deque>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -9,104 +8,135 @@ using namespace protocol;
 
 namespace simulator {
 
-void NodeIo::send(int to, std::vector<char> &&d)
+namespace {
+
+// Each use of the seed for a node's lives has its own stream.
+constexpr uint64_t boot_stream = 0x626f6f74;
+constexpr uint64_t life_stream = 0x64726177;
+
+WorkMeter::Input input_kind(ModelOnLayout::DatagramContent content)
 {
-	WorkMeter::Outside o(m.meter);
-	const uint64_t t = m.sends(env.model.carries(d) != ModelOnLayout::Carries::says);
-	if (t <= env.queue.now)
-		net.send(m.id, to, std::move(d));
-	else
-		m.later_for(t - env.queue.now, [this, to, d = std::move(d)]() mutable { net.send(m.id, to, std::move(d)); });
+	switch (content) {
+	case ModelOnLayout::DatagramContent::message:
+		return WorkMeter::Input::message;
+	case ModelOnLayout::DatagramContent::piece:
+		return WorkMeter::Input::piece;
+	case ModelOnLayout::DatagramContent::bulk_piece:
+		return WorkMeter::Input::bulk;
+	}
+	return WorkMeter::Input::message;
 }
 
-SimulatedNode::SimulatedNode(SimulationEnvironment &env_, Network &net, int id)
-	: machine(env_, id), store(env_, machine), compute(env_, machine, store), env(env_)
+}  // namespace
+
+void SimulatedNodeNetwork::send(int to, std::vector<char> &&datagram)
 {
-	machine.io = std::make_unique<NodeIo>(env, net, machine);
-	store.shards = env.layout.stores[(size_t)id];
-	store.tables = env.layout.tables_held(id);
+	WorkMeter::OutsideSection outside(device_.meter);
+	const uint64_t leaves_at = device_.charge_send(env_.model.content_of(datagram));
+	if (leaves_at <= env_.queue.now) {
+		network_.send(device_.id, to, std::move(datagram));
+		return;
+	}
+	device_.call_after(leaves_at - env_.queue.now, [this, to, datagram = std::move(datagram)]() mutable {
+		network_.send(device_.id, to, std::move(datagram));
+	});
 }
 
-void SimulatedNode::process_gone()
+SimulatedNode::SimulatedNode(SimulationEnvironment &env, Network &network, int id)
+	: device(env, id),
+	  storage(env, device),
+	  compute(env, device, storage),
+	  env_(env)
 {
-	machine.held.clear();
-	machine.on_resume.clear();
-	machine.core_anew();
+	device.io = std::make_unique<SimulatedNodeNetwork>(env, network, device);
+	storage.shards = env.layout.assigned_shards_by_node[(size_t)id];
+	storage.tables = env.layout.assigned_tables(id);
+}
+
+void SimulatedNode::drop_process_state()
+{
+	device.held_datagrams.clear();
+	device.calls_on_resume.clear();
+	device.reset_core();
 	compute.reset();
-	store.lose_unwritten();
+	storage.drop_unwritten();
 }
 
 void SimulatedNode::start()
 {
-	const int n = machine.id;
-	machine.incarnation++;
-	const uint64_t life = ++machine.life;
-	machine.power = Power::up;
-	// its device boots: its clock 1 to 5 s at its process's start, whatever it was before
-	machine.booted = env.queue.now;
-	machine.boot_clock = s_ns(1) + mix64(env.seed ^ 0x626f6f74, (uint64_t)n << 32 | machine.incarnation) % s_ns(4);
-	process_gone();
-	machine.requesters_known.clear();
-	if (machine.node)
-		machine.past += machine.node->counts();
-	machine.node = std::make_unique<Node>(env.layout, env.model.shape, env.set, n, *machine.io, compute, store);
-	WorkMeter::InProtocol in(machine.meter, WorkMeter::Input::call);
-	// its life: the incarnation, and a draw of its own (of the seed: the same seed, the same run)
-	const Life l{ machine.incarnation, (uint32_t)mix64(env.seed ^ 0x64726177, (uint64_t)n << 32 | life) };
-	machine.node->start(machine.clock(), l, store.shards, store.tables);
+	const auto draw = [&](uint64_t stream, uint64_t number) {
+		return mix64(env_.seed ^ stream, (uint64_t)device.id << 32 | number);
+	};
+	device.incarnation++;
+	const uint64_t life = ++device.life;
+	device.power = Power::up;
+	// Its device boots. The clock starts at 1 to 5 s, whatever it was before.
+	device.booted_at = env_.queue.now;
+	device.clock_at_boot = s_to_ns(1) + draw(boot_stream, device.incarnation) % s_to_ns(4);
+	drop_process_state();
+	device.known_requesters.clear();
+	if (device.node)
+		device.past_counts += device.node->counts();
+	device.node = std::make_unique<Node>(
+		env_.layout, env_.model.shape, env_.settings, device.id, *device.io, compute, storage);
+	WorkMeter::ProtocolSection section(device.meter, WorkMeter::Input::call);
+	// The nonce is drawn from the seed, so that the same seed gives the same run.
+	const Incarnation incarnation{ .number = device.incarnation, .nonce = (uint32_t)draw(life_stream, life) };
+	device.node->start(device.local_time(), incarnation, storage.shards, storage.tables);
 }
 
 void SimulatedNode::power_off()
 {
-	machine.power = Power::off;
-	machine.storage_lost();
-	machine.life++;
-	process_gone();
+	device.power = Power::off;
+	device.drop_storage_requests();
+	device.life++;
+	drop_process_state();
 }
 
-void SimulatedNode::stop(bool kernel_too)
+void SimulatedNode::stop()
 {
-	machine.power = Power::stopped;
-	machine.frozen = kernel_too;
+	device.power = Power::stopped;
+	device.is_frozen = false;
 }
 
-void SimulatedNode::resume(EndpointProcesses &hosts)
+void SimulatedNode::freeze()
 {
-	machine.power = Power::up;
-	std::deque<std::pair<int, std::vector<char>>> h = std::move(machine.held);
-	machine.held.clear();
-	for (auto &[from, d] : h)
-		hosts.take(machine.id, from, std::move(d));
-	std::vector<std::function<void()>> r = std::move(machine.on_resume);
-	machine.on_resume.clear();
-	for (auto &fn : r)
-		fn();
-	machine.drain_core();
+	device.power = Power::stopped;
+	device.is_frozen = true;
+}
+
+void SimulatedNode::resume(EndpointHost &hosts)
+{
+	device.power = Power::up;
+	for (HeldDatagram &datagram : std::exchange(device.held_datagrams, {}))
+		hosts.deliver(device.id, datagram.from, std::move(datagram.bytes));
+	for (const std::function<void()> &call : std::exchange(device.calls_on_resume, {}))
+		call();
+	device.drain_core();
 }
 
 void SimulatedNode::wipe()
 {
-	machine.incarnation = 0;
-	store.wipe();
+	device.incarnation = 0;
+	storage.wipe();
 }
 
-protocol::OffLayout SimulatedNode::as_loaded() const
+protocol::StorageDiff SimulatedNode::storage_diff_at_load() const
 {
-	OffLayout o = store.said(env.layout, machine.id);
-	o.no_tables = !compute.tables_loaded;
-	return o;
+	StorageDiff storage_diff = storage.storage_diff(env_.layout, device.id);
+	storage_diff.missing_tables = !compute.are_tables_loaded;
+	return storage_diff;
 }
 
-void SimulatedNode::take(int from, std::vector<char> &&d)
+void SimulatedNode::receive(int from, std::vector<char> &&datagram)
 {
-	if (machine.power == Power::stopped) {
-		if (!machine.frozen)
-			machine.held.emplace_back(from, std::move(d));
+	if (device.power == Power::stopped) {
+		if (!device.is_frozen)
+			device.held_datagrams.push_back({ .from = from, .bytes = std::move(datagram) });
 		return;
 	}
-	const ModelOnLayout::Carries c = env.model.carries(d);
-	const WorkMeter::Input kind = c == ModelOnLayout::Carries::says ? WorkMeter::Input::message : c == ModelOnLayout::Carries::piece ? WorkMeter::Input::piece : WorkMeter::Input::bulk;
-	machine.to_protocol(Machine::Pending{ kind, from, std::move(d), {} });
+	const WorkMeter::Input kind = input_kind(env_.model.content_of(datagram));
+	device.send_input({ .kind = kind, .from = from, .datagram = std::move(datagram) });
 }
 
-}	// namespace simulator
+}  // namespace simulator

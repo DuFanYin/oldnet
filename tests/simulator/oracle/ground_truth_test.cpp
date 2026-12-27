@@ -1,6 +1,6 @@
-// Tests of what the oracle takes for true (simulator/oracle/ground_truth.h) on a run stopped in its midst: how far the
-// request is made and each node's KV cache is, and what is left of it with a shard's nodes gone; the nodes to be counted
-// on, by what is cut; and what the lane holds, before a request, with one, and with it done.
+// Tests of GroundTruth (simulator/oracle/ground_truth.h) on runs that are stopped midway: how far the request and each
+// KV cache are, and which things show it; which nodes are connected under which cuts; and which request is to be
+// computed.
 #include <format>
 #include <memory>
 #include <vector>
@@ -15,92 +15,167 @@ namespace simulator {
 
 namespace {
 
-// the scenarios' cluster (simulator/scenarios/suite.cpp): 3 stages of 3 shards, 22 nodes, shard 4's nodes 4 and 13,
-// shard 8's 8 and 17; a prompt of 20 tokens (steps 0 - 2) and n_gen more
-std::unique_ptr<SimulatedCluster> cluster(int n_gen)
-{
-	SimulateOptions o;
-	o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3, o.n_gen = n_gen;
-	return build(o, 1);
-}
+// The small layout: nodes 4 and 13 are on shard 4, nodes 8 and 17 on shard 8. The prompt has 20 tokens (steps 0 to 2),
+// and n_gen more are made.
+std::unique_ptr<SimulatedCluster> cluster(int n_gen) { return build(small_layout(n_gen), 1); }
 
-}	// namespace
+const RequestId request_1{ 22, 1 };
 
-// 12 s in, some seven tokens made
-TEST(made_of_a_run_midway)
+}  // namespace
+
+// At 12 s some seven tokens are made.
+TEST(ground_truth_follows_a_request_as_it_is_made)
 {
 	const std::unique_ptr<SimulatedCluster> sim = cluster(40);
 	const GroundTruth truth(*sim);
-	CHECK(truth.world().empty());	// (no node has started)
+	CHECK(truth.connected_nodes().empty());  // no node has started
 	sim->run_until(500000000ULL);
-	CHECK(truth.world().size() == 22, std::format("{} nodes", truth.world().size()));
-	CHECK(!truth.known(1, truth.world()) && truth.made(1, truth.world(), true) == NONE, std::format("step {}", truth.made(1, truth.world(), true)));
-	// the request told to every node, and none of its prompt's chunks computed yet: known, and no step of it made
+	CHECK(truth.connected_nodes().size() == 22, std::format("{} nodes", truth.connected_nodes().size()));
+	CHECK(!truth.is_known_to(1, truth.connected_nodes()) &&
+			truth.last_step_left(1, truth.connected_nodes()) == no_step,
+		std::format("step {}", truth.last_step_left(1, truth.connected_nodes())));
+	// Every node was told the request, and none has computed a chunk of its prompt: known, but no step made.
 	sim->run_until(2300000000ULL);
-	CHECK(sim->nodes[6].machine.node->record().prompt && truth.step(6, 1) == EMPTY && truth.made(1, truth.world(), true) == EMPTY,
-	      std::format("step {}", truth.made(1, truth.world(), true)));
+	CHECK(sim->nodes[6].device.node->lane().record().has_request &&
+			truth.kv_cache_step(6, 1) == before_first_step &&
+			truth.last_step_left(1, truth.connected_nodes()) == before_first_step,
+		std::format("step {}", truth.last_step_left(1, truth.connected_nodes())));
 	sim->run_until(12000000000ULL);
-	const std::vector<int> all = truth.world();
-	// node 21 is shard 3's third, as its others are on it
-	CHECK(truth.on_shard(21) == 3 && truth.serves(21) == 3 && truth.on_shard(3) == 3 && truth.on_shard(12) == 3 &&
-	      truth.on_shard(13) == 4 && truth.serves(13) == 4);
-	const int32_t had = (int32_t)sim->requester_of(1)->tokens().out().size(), made = truth.made(1, all, false);
-	CHECK(all.size() == 22 && truth.known(1, all) && had > 3 && made >= had + 1 && made <= had + 3, std::format("step {}, {} tokens", made, had));
-	CHECK(truth.step(4, 1) >= made - 1 && truth.step(4, 2) == EMPTY);
-	// the last stage's nodes gone: what is left of the steps made is the tokens the others have; the last stage's logs say
-	// it too; and of no node nothing
+	const std::vector<int> all = truth.connected_nodes();
+	// Node 21 is the third on shard 3, with nodes 3 and 12.
+	CHECK(truth.computing_shard(21) == 3 && truth.current_shard(21) == 3 && truth.computing_shard(3) == 3 &&
+		truth.computing_shard(12) == 3 && truth.computing_shard(13) == 4 && truth.current_shard(13) == 4);
+	const int32_t token_count = (int32_t)sim->requester_of(1)->tokens().tokens.size(),
+		      last_step = truth.last_step_made(1, all);
+	CHECK(all.size() == 22 && truth.is_known_to(1, all) && token_count > 3 && last_step >= token_count + 1 &&
+			last_step <= token_count + 3,
+		std::format("step {}, {} tokens", last_step, token_count));
+	CHECK(truth.kv_cache_step(4, 1) >= last_step - 1 && truth.kv_cache_step(4, 2) == before_first_step);
+	// Without the last stage's nodes, the others' tokens show the steps made. The last stage's nodes alone show
+	// them too. No nodes show nothing.
 	std::vector<int> others;
-	for (int x : all)
-		if (x % 9 < 6)
-			others.push_back(x);
-	CHECK(truth.known(1, others) && truth.made(1, others, true) <= made && truth.made(1, { 6, 7, 8 }, true) >= made - 1);
-	CHECK(truth.made(1, {}, true) == NONE);
+	for (int node : all)
+		if (node % 9 < 6)
+			others.push_back(node);
+	CHECK(truth.is_known_to(1, others) && truth.last_step_left(1, others) <= last_step &&
+		truth.last_step_left(1, { 6, 7, 8 }) >= last_step - 1);
+	CHECK(truth.last_step_left(1, {}) == no_step);
 }
 
-// The nodes to be counted on: all; the larger side of a cut; without one stopped; none, two that run cut from each other
-// and both reaching the rest
-TEST(world_by_what_is_cut)
+// Only one node is left, on the last stage. Each thing it has shows on its own how far the request is made: its KV
+// cache; its stage's log, but only to last_step_left; and a token in the header's log, written or being written.
+TEST(ground_truth_finds_the_last_step_from_each_source_alone)
+{
+	const std::unique_ptr<SimulatedCluster> sim = cluster(40);
+	const GroundTruth truth(*sim);
+	sim->run_until(20000000000ULL);
+	SimulatedNode &node = sim->nodes[6];
+	FakeStorage &storage = node.storage;
+	storage.unwritten_logs.clear();
+	const int32_t step = truth.kv_cache_step(6, 1);
+	auto stage_log = storage.logs.extract(LogId{ request_1, 2 });
+	std::erase_if(storage.logs.at(header_log_id(request_1)),
+		[](const auto &value) { return value.first.kind != ValueKind::request; });
+	CHECK(step > 5 && truth.last_step_made(1, { 6 }) == step);
+	node.compute.kv_caches.clear();
+	CHECK(truth.last_step_made(1, { 6 }) == before_first_step);
+	CHECK(truth.last_step_left(1, { 6 }) == before_first_step);
+	storage.logs.insert(std::move(stage_log));
+	CHECK(truth.last_step_made(1, { 6 }) == before_first_step);
+	CHECK(truth.last_step_left(1, { 6 }) >= step - 1);
+	storage.unwritten_logs[header_log_id(request_1)][token_name(request_1, 5)] = {};
+	CHECK(truth.last_step_made(1, { 6 }) == 5);
+}
+
+// The connected nodes: all; the larger side of a cut; all but one that is stopped; and none, when two running nodes are
+// cut from each other but both reach the rest.
+TEST(ground_truth_connects_nodes_by_cuts_and_stops)
 {
 	const std::unique_ptr<SimulatedCluster> sim = cluster(40);
 	const GroundTruth truth(*sim);
 	sim->run_until(1000000000ULL);
-	CHECK(truth.world().size() == 22 && truth.joined(22, truth.world()));
-	const int side = sim->add_cut({ 0, 1, 2, 3, 22 }, {});
-	CHECK(truth.world().size() == 18 && truth.world().front() == 4 && !truth.joined(22, truth.world()) && truth.joined(22, { 0, 1 }));
-	sim->remove_cut(side);
+	CHECK(truth.connected_nodes().size() == 22 && truth.is_connected_to(22, truth.connected_nodes()));
+	const int half_cut = sim->add_cut({ 0, 1, 2, 3, 22 }, {});
+	CHECK(truth.connected_nodes().size() == 18 && truth.connected_nodes().front() == 4 &&
+		!truth.is_connected_to(22, truth.connected_nodes()) && truth.is_connected_to(22, { 0, 1 }));
+	sim->remove_cut(half_cut);
 	sim->stop(5);
-	CHECK(truth.world().size() == 21);
+	CHECK(truth.connected_nodes().size() == 21);
 	sim->resume(5);
-	const int two = sim->add_cut({ 0 }, { 1 });
-	CHECK(truth.world().empty());
+	const int pair_cut = sim->add_cut({ 0 }, { 1 });
+	CHECK(truth.connected_nodes().empty());
 	sim->stop(1);
-	CHECK(truth.world().size() == 21);
+	CHECK(truth.connected_nodes().size() == 21);
 	sim->resume(1);
-	sim->remove_cut(two);
-	const int oneway = sim->add_cut({ 0 }, { 1 }, true);
-	CHECK(truth.world().empty());
-	sim->remove_cut(oneway);
-	CHECK(truth.world().size() == 22);
+	sim->remove_cut(pair_cut);
+	const int one_way_cut = sim->add_cut({ 0 }, { 1 }, { .is_oneway = true });
+	CHECK(truth.connected_nodes().empty());
+	sim->remove_cut(one_way_cut);
+	CHECK(truth.connected_nodes().size() == 22);
 }
 
-// The nodes are to compute nothing before a request has a row in a storage of theirs; then that request, until one of them
-// has every token; then nothing, and once its requester has them too each storage it was in says that it ended
-TEST(the_first_to_compute)
+// An endpoint is connected to nodes only if they reach each other both ways.
+TEST(ground_truth_connects_only_what_reaches_each_other_both_ways)
+{
+	const std::unique_ptr<SimulatedCluster> sim = cluster(40);
+	const GroundTruth truth(*sim);
+	sim->run_until(1000000000ULL);
+	CHECK(truth.is_connected_to(22, { 0, 1 }));
+	const int from_node = sim->add_cut({ 0 }, { 22 }, { .is_oneway = true });
+	CHECK(!truth.is_connected_to(22, { 0, 1 }));
+	CHECK(truth.is_connected_to(22, { 1 }));
+	sim->remove_cut(from_node);
+	sim->add_cut({ 22 }, { 0 }, { .is_oneway = true });
+	CHECK(!truth.is_connected_to(22, { 0, 1 }));
+}
+
+// Nothing is to be computed before a storage has the request. Then it is that request, until a node has every token.
+// Then it is nothing again, and once the requester has the tokens too, every storage says that the request ended.
+TEST(ground_truth_next_request_lasts_until_a_node_has_every_token)
 {
 	const std::unique_ptr<SimulatedCluster> sim = cluster(4);
 	const GroundTruth truth(*sim);
 	sim->run_until(500000000ULL);
-	CHECK(truth.first(truth.world()) == 0 && !truth.open(0, 1) && !truth.ended(0, 1));
-	sim->run_until(60000000000ULL, [&] { return truth.first(truth.world()) != 0; });
-	CHECK(truth.first(truth.world()) == 1 && truth.known(1, truth.world()));
-	sim->run_until(60000000000ULL, [&] { return truth.first(truth.world()) == 0; });
-	CHECK(truth.open(0, 1) && !truth.ended(0, 1));
-	sim->run_until(60000000000ULL, [&] { return sim->requester_of(1)->done(); });
-	CHECK(sim->requester_of(1)->done(), "the request is not done in a minute");
+	CHECK(truth.next_request(truth.connected_nodes()) == 0 && !truth.is_open_on(0, 1) && !truth.is_ended_on(0, 1));
+	sim->run_until(60000000000ULL, [&] { return truth.next_request(truth.connected_nodes()) != 0; });
+	CHECK(truth.next_request(truth.connected_nodes()) == 1 && truth.is_known_to(1, truth.connected_nodes()));
+	sim->run_until(60000000000ULL, [&] { return truth.next_request(truth.connected_nodes()) == 0; });
+	for (int node : truth.connected_nodes())
+		CHECK(truth.is_open_on(node, 1) && !truth.is_ended_on(node, 1), std::format("node {}", node));
+	sim->run_until(60000000000ULL, [&] { return sim->requester_of(1)->has_all_tokens(); });
+	CHECK(sim->requester_of(1)->has_all_tokens(), "the request is not done in a minute");
 	sim->run_until(sim->env.queue.now + 10000000000ULL);
-	for (int x = 0; x < sim->env.layout.N; x++)
-		CHECK(truth.ended(x, 1) && !truth.open(x, 1), std::format("node {}", x));
-	CHECK(!truth.known(1, truth.world()));
+	for (int node = 0; node < sim->env.layout.N; node++)
+		CHECK(truth.is_ended_on(node, 1) && !truth.is_open_on(node, 1), std::format("node {}", node));
+	CHECK(!truth.is_known_to(1, truth.connected_nodes()));
 }
 
-}	// namespace simulator
+// A requester's latest request counts, whichever storage knows of it. It is to be computed if one of them has the
+// request itself, even if another has only its number.
+TEST(ground_truth_next_request_goes_by_the_latest_mark_in_any_storage)
+{
+	SimulateOptions options = small_layout();
+	options.requests = 2;
+	options.one_requester = true;
+	options.every = 10;
+	const std::unique_ptr<SimulatedCluster> sim = build(options, 1);
+	const GroundTruth truth(*sim);
+	sim->run_until(12000000000ULL);
+	const RequestId request_2{ 22, 2 };
+	const auto set_mark = [&](int node, const RequestMark &mark) {
+		sim->nodes[(size_t)node].storage.logs.clear();
+		sim->nodes[(size_t)node].storage.marks = {};
+		sim->nodes[(size_t)node].storage.marks.put(mark);
+	};
+	set_mark(0, { .request = request_1, .first_token_step = 2, .n_gen = 40 });
+	set_mark(1, { .request = request_2, .first_token_step = 2, .n_gen = 40 });
+	CHECK(truth.next_request({ 0 }) == 1);
+	CHECK(truth.next_request({ 0, 1 }) == 2);
+	CHECK(truth.next_request({ 1, 0 }) == 2);
+	set_mark(0, { .request = request_2 });
+	CHECK(truth.next_request({ 0 }) == 0);
+	CHECK(truth.next_request({ 0, 1 }) == 2);
+	CHECK(truth.next_request({ 1, 0 }) == 2);
+}
+
+}  // namespace simulator

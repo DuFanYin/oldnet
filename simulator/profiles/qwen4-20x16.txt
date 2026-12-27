@@ -1,6 +1,6 @@
-# Qwen4-35B-A3B Q4_K_M on 20 stages of 16 nodes, each storing 8 shards: the simulator's model of it (simulate --profile),
-# as model-info --sim-profile models/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf 20 16 --store 8 writes it (how many shards a
-# node stores changes nothing in it)
+# Qwen4-35B-A3B Q4_K_M on 20 stages of 16 nodes, for simulate --profile. Written by
+#   model-info --sim-profile weights/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf 20 16 --shards-per-node 8
+# It does not depend on how many shards a node stores.
 # model-info --sim-profile: 20 stages of 16 nodes, n_ctx 2048
 stages 20
 allreduce 0 0 8192
@@ -80,27 +80,26 @@ row_embd_bytes 2176
 rows_ple 16
 row_ple_bytes 72
 rows_history 2
-# what a step's ops take beyond the reading of its weights (stage_ms), and each token more of a step (a prompt's), ms by
-# stage: measured (not the model's rule: pad-bench on the emulated device, duo256m, its costs a real run's of 321 nodes: a
-# shard alone, steps of 1 to 8 tokens, no protocol beside it), the mean of the sixteen ranks of stages 0, 1, 2, 3 and 19;
-# of the others, whose layers are those of 1 and 3 or of 2, theirs. A rank is up to twice another of its stage (a stage waits
-# for the slowest of its ranks, which this leaves out)
+# By stage, in ms: what the ops of a step take beyond the reading of its weights (stage_ms), and what each further token of
+# a prompt's step adds. Measured, not from the model's rule: with pad-bench on the emulated device (duo256m, with the costs
+# of a real run of 321 nodes), one shard alone, steps of 1 to 8 tokens, no protocol beside it. Each number is the mean of
+# the sixteen ranks. Stages 0, 1, 2, 3 and 19 were measured. The others have the layers of 1 and 3, or of 2, and take
+# their numbers. A rank can take twice as long as another of its stage. The stage waits for the slowest, which this leaves
+# out.
 stage_ops_ms 10.2,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,6.3,7.9,7.5
 stage_token_ms 7.2,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.8,7.6,7.5
-# ... and of it, what a step still computes once it has handed on (its last FFN mix from the projection up, the router and
-# its experts, whose sum is the handoff's), a step of one token: measured the same way (pad-bench's handed_ns). A step of 8
-# tokens has 34 to 35 ms of it, which this leaves out
+# The part of stage_ms and stage_ops_ms that is still to compute once a step of one token has handed on its output: the
+# last FFN mix from the projection up, the router and its experts, whose sum is the handoff's. Measured the same way
+# (pad-bench's handed_ns). A step of 8 tokens has 34 to 35 ms of it, which this leaves out.
 stage_tail_ms 16.0,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,15.8,16.5,0
-# the protocol's work on this layout, instructions (not the model's: counted of the program by
-#   simulate --stages 20 --P 16 --spares 1 --prompt 7 --n-gen 9 --profile <this file> --protocol-cost 0
-# one node a shard, 321 nodes, no fault, two seeds within 1% of each other; to be counted again when what the protocol
-# does on an input changes). Every piece of a value comes alone in its datagram. One of what a request's steps take
-# (work_piece_in) is put in its place, and the node looks at all it has to do once the value is whole: three in five
-# take under 2000, the rest what a message takes or more. One of a shard's weights or of a stage's tables
-# (work_bulk_in) is put in its place and no more: no such piece comes in that run, and the number is of a run that
-# pulls; on 9 real nodes, 2 stages of 2, one that did nothing but take a shard's weights in spent 3100 a datagram, its
-# ticks with it, and one that did little but give them 12600, by their processes' counters. A piece given
-# (work_bulk_out) is what that run's calls for the link up took a piece
+# The protocol's own work on this layout, in instructions for one input of each kind. Counted on the program with
+#   simulate --stages 20 --shards-per-stage 16 --extra-nodes 1 --prompt 7 --n-gen 9 --profile <this file> --protocol-cost 0
+# which has one node on each shard, 321 nodes, and no fault. Two seeds are within 1% of each other. Count again when the
+# protocol does more or less on an input.
+# work_piece_in: a piece of a value that a step takes. The node stores it, and once the value is whole it looks at all it
+# has to do. Three in five take under 2000, the rest as much as a message or more.
+# work_bulk_in: a piece of weights or tables, which is only stored. That run has none, so this is from a run that pulls.
+# work_bulk_out: a piece sent, by what the calls for the uplink take for each.
 work_message 34200
 work_tick 55900
 work_call 150900

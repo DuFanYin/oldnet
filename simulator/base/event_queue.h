@@ -1,111 +1,125 @@
-// Virtual time and the events due: one queue, by time, then by the order they were put on it. An event is a small
-// record of fixed size; what is rare (a fault, the run's start) is a call kept aside.
+// The event queue and its virtual clock. Events are handled in order of time; events of the same time, in the order
+// they were pushed. An event is a small record of fixed size. Rare ones (a fault, the start of a run) carry a callback,
+// which is stored apart (store_call).
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <utility>
 #include <vector>
 
 namespace simulator {
 
 enum class EventKind : uint8_t {
-	call,		// slot: a call
-	device_call,	// a: device, b: its life, slot: a call (dropped once the life is over, held while stopped)
-	tick,		// a: device, b: life
-	requester_tick,	// a: the request it asks, from 0
-	core_turn,	// a: device, b: life
-	datagram_down,	// a: a datagram in flight: at the receiver's link down
-	datagram_in,	// a: a datagram in flight: handed to the receiver
+	call,                   // call_slot: the callback
+	device_call,            // subject: device; life: its life; call_slot: the callback, dropped after that life
+	tick,                   // subject: device; life: its life
+	requester_tick,         // subject: the request's index, from 0
+	core_turn,              // subject: device; life: its life
+	datagram_at_link_down,  // subject: a datagram in flight, which reaches the receiver's downlink
+	datagram_delivered,     // subject: a datagram in flight, delivered to the receiver
 };
 
 struct Event {
-	uint64_t t = 0, no = 0;
-	uint64_t b = 0;
-	int32_t a = 0;
-	uint32_t slot = 0;
+	uint64_t at = 0, number = 0;
+	uint64_t life = 0;
+	int32_t subject = 0;
+	uint32_t call_slot = 0;
 	EventKind kind = EventKind::call;
 };
 
 class EventQueue {
 public:
-	uint64_t now = 0;	// the time of the event being handled
+	uint64_t now = 0;  // the time of the event being handled
 
-	void push(uint64_t t, EventKind k, int32_t a = 0, uint64_t b = 0, uint32_t slot = 0)
+	void push(uint64_t at, EventKind kind, int32_t subject = 0, uint64_t life = 0, uint32_t slot = 0)
 	{
-		heap_.push_back(Event{ t, no_++, b, a, slot, k });
-		up(heap_.size() - 1);
+		heap_.push_back(Event{ .at = at,
+			.number = next_number_++,
+			.life = life,
+			.subject = subject,
+			.call_slot = slot,
+			.kind = kind });
+		sift_up(heap_.size() - 1);
 	}
-	uint32_t keep(std::function<void()> fn)
+	uint32_t store_call(std::function<void()> callback)
 	{
 		if (free_.empty()) {
-			calls_.push_back(std::move(fn));
+			calls_.push_back(std::move(callback));
 			return (uint32_t)calls_.size() - 1;
 		}
-		const uint32_t s = free_.back();
+		const uint32_t slot = free_.back();
 		free_.pop_back();
-		calls_[s] = std::move(fn);
-		return s;
+		calls_[slot] = std::move(callback);
+		return slot;
 	}
-	std::function<void()> take(uint32_t slot)
+	std::function<void()> take_call(uint32_t slot)
 	{
-		std::function<void()> fn = std::move(calls_[slot]);
+		std::function<void()> callback = std::move(calls_[slot]);
 		calls_[slot] = nullptr;
 		free_.push_back(slot);
-		return fn;
+		return callback;
 	}
-	void at(uint64_t t, std::function<void()> fn) { push(t, EventKind::call, 0, 0, keep(std::move(fn))); }
-	// the next event due by `until`, moved out (now set); false: none
-	bool next(uint64_t until, Event &e)
+	void call_at(uint64_t at, std::function<void()> callback)
 	{
-		if (heap_.empty() || heap_[0].t > until)
-			return false;
-		e = heap_[0];
+		push(at, EventKind::call, 0, 0, store_call(std::move(callback)));
+	}
+	// Removes and returns the next event due by `until`, and sets `now` to its time. nullopt: none is due.
+	std::optional<Event> take_next(uint64_t until)
+	{
+		if (heap_.empty() || heap_[0].at > until)
+			return std::nullopt;
+		const Event first = heap_[0];
 		heap_[0] = heap_.back();
 		heap_.pop_back();
 		if (!heap_.empty())
-			down(0);
-		now = e.t;
-		return true;
+			sift_down(0);
+		now = first.at;
+		return first;
 	}
-	uint64_t events() const { return no_; }
+	uint64_t event_count() const { return next_number_; }
 
 private:
-	std::vector<Event> heap_;	// 4-ary, least first
+	static constexpr size_t children = 4;  // of a node of the heap
+	std::vector<Event> heap_;              // the earliest event first
 	std::vector<std::function<void()>> calls_;
 	std::vector<uint32_t> free_;
-	uint64_t no_ = 0;
-	static bool before(const Event &x, const Event &y) { return x.t != y.t ? x.t < y.t : x.no < y.no; }
-	void up(size_t i)
+	uint64_t next_number_ = 0;
+	static bool is_before(const Event &one, const Event &other)
 	{
-		const Event e = heap_[i];
-		while (i > 0) {
-			const size_t p = (i - 1) / 4;
-			if (!before(e, heap_[p]))
-				break;
-			heap_[i] = heap_[p];
-			i = p;
-		}
-		heap_[i] = e;
+		return one.at != other.at ? one.at < other.at : one.number < other.number;
 	}
-	void down(size_t i)
+	void sift_up(size_t index)
 	{
-		const Event e = heap_[i];
-		const size_t n = heap_.size();
-		for (;;) {
-			size_t best = i, c = 4 * i + 1;
-			const Event *m = &e;
-			for (size_t k = c; k < c + 4 && k < n; k++)
-				if (before(heap_[k], *m)) {
-					best = k;
-					m = &heap_[k];
-				}
-			if (best == i)
+		const Event event = heap_[index];
+		while (index > 0) {
+			const size_t parent = (index - 1) / children;
+			if (!is_before(event, heap_[parent]))
 				break;
-			heap_[i] = heap_[best];
-			i = best;
+			heap_[index] = heap_[parent];
+			index = parent;
 		}
-		heap_[i] = e;
+		heap_[index] = event;
+	}
+	void sift_down(size_t index)
+	{
+		const Event event = heap_[index];
+		const size_t size = heap_.size();
+		for (;;) {
+			size_t best = index, first_child = children * index + 1;
+			const Event *first = &event;
+			for (size_t child = first_child; child < first_child + children && child < size; child++)
+				if (is_before(heap_[child], *first)) {
+					best = child;
+					first = &heap_[child];
+				}
+			if (best == index)
+				break;
+			heap_[index] = heap_[best];
+			index = best;
+		}
+		heap_[index] = event;
 	}
 };
 
-}	// namespace simulator
+}  // namespace simulator

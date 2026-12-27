@@ -1,84 +1,109 @@
-// A node's storage, as the runtime's (runtime/node/disk_storage.h): the shards and the stages' tables it holds; the
-// requests' logs and headers, written, and those put and not written yet (read from memory meanwhile, lost with the
-// process), and the marks of the requests; the ranges of a shard's weights or of a stage's tables read for the nodes
-// that pull them and written as they are pulled (their time taken, their bytes not kept: the stand-in model has none).
-// Every read and write is a request in the device's storage's queue (Machine::storage_ask, device/storage.h), of the
-// tier of what waits for it. What the process holds of it changes at once; what outlives it (a log's value, a mark, the
-// shards and the tables held, a delete, the incarnation), once written. A restart keeps the shards, the tables and what
-// is written; a wipe leaves nothing: the shards' weights and the tables are gone too, and come back as the node pulls
-// them.
+// A node's storage, like the real one (runtime/node/disk_storage.h). It holds the weights of shards, the tables of
+// stages, and the requests' logs, headers and marks. The ranges of weights and tables take their time to read and
+// write, but their bytes are not kept: the made-up model has none.
+// Every read and write is a request in the queue of the device's storage (SimulatedDevice::request_storage), with the
+// tier of whoever waits for it. For the process a change counts at once; a logged value that is not written yet is read
+// from memory. What outlives the process is what was written. A restart keeps that; a wipe leaves nothing, and the node
+// pulls its weights and tables again.
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <map>
-#include <memory>
 #include <optional>
 #include <set>
-#include <utility>
 #include <vector>
 
-#include "simulator/node/machine.h"
+#include "simulator/node/device.h"
 
 namespace simulator {
 
-struct FakeStorage : protocol::NodeStorage {
-	std::set<int> shards, tables;				// the shards, and the stages' tables, held, as the process has them
-	std::set<int> shards_unwritten, tables_unwritten;	// ... of them, those the storage has not written are held
-	bool holds(const protocol::Name &range) const { return (range.kind == protocol::Kind::weights ? shards : tables).count(range.at) > 0; }
-	// what node `id` says of this storage where it is not as the layout has it
-	protocol::OffLayout said(const protocol::Layout &layout, int id) const
-	{
-		return layout.off_layout(id, std::set<int32_t>(shards.begin(), shards.end()), std::set<int32_t>(tables.begin(), tables.end()));
-	}
-	// The requests' logs: written, by name, their bytes (shared with the node's while it holds them, and with the other
-	// storages': LoggedValues); being written, each with its write's request; dropped by the process, deleted in the
-	// storage's turn
-	using Bytes = LoggedValues::Bytes;
-	struct LogWrite {
-		Bytes bytes;
-		uint64_t write = 0, t = 0;	// ... and when it was put
-	};
-	std::map<protocol::LogId, std::map<protocol::Name, Bytes>> logs, logs_dropping;
-	std::map<protocol::LogId, std::map<protocol::Name, LogWrite>> logs_unwritten;
-	protocol::RequestMarks marks;	// the requests' marks, written
-	uint64_t logs_lost = 0;		// the times values of them were gone from it, whoever did it (the oracle's)
-	uint64_t log_bytes() const;	// written, and not dropped
-	// what a read of a log's value finds: written; or, unwritten too, being written (null: neither)
-	Bytes log_value(const protocol::LogId &id, const protocol::Name &n, bool unwritten) const;
+// The shards whose weights, and the stages whose tables, a storage holds.
+struct StoredObjects {
+	std::set<int> shards, tables;
+};
 
-	FakeStorage(SimulationEnvironment &env, Machine &m) : env(env), m(m) {}
-	void lose_unwritten();		// the process goes: what was not written, and what it asked of the storage
-	void wipe();			// nothing left: the logs, the marks, the shards and the tables
-	void forget_logs();		// broken on purpose: the logs it was given gone, written or not, the process not told
-	// A read that fails (the fault `unread`): the step of the first value of a log read of it from now on is read no
-	// more, its bytes there still, until the storage is wiped
-	void unread_next() { unreads = true; }
-	// counted for the report: the incarnations written; the longest a value of a log was in memory alone, from its put
-	// until written
+struct FakeStorage : protocol::NodeStorage {
+	std::set<int> shards, tables;                       // held, as the process sees it
+	std::set<int> unwritten_weights, unwritten_tables;  // of these, not written yet: the shards; the stages
+	bool holds(const protocol::ValueName &range) const
+	{
+		return (range.kind == protocol::ValueKind::weights ? shards : tables).contains(range.stage_or_shard);
+	}
+	StoredObjects written_objects() const;  // what is left of them if the process goes now
+	// The storage report of node `id`: where this storage differs from the layout.
+	protocol::StorageDiff storage_diff(const protocol::Layout &layout, int id) const
+	{
+		return layout.make_storage_diff(id, shards, tables);
+	}
+	// The values of the requests' logs, by name. logs: written. unwritten_logs: being written, each with its
+	// request to the storage. dropping_logs: dropped by the process, to be deleted in the storage's turn. The bytes
+	// are shared with the node while it holds them, and with the other storages (SharedLogValues).
+	using Bytes = SharedLogValues::Bytes;
+	struct PendingLogWrite {
+		Bytes bytes;
+		uint64_t request_id = 0, put_at = 0;  // put_at: when it was put
+	};
+	std::map<protocol::LogId, std::map<protocol::ValueName, Bytes>> logs, dropping_logs;
+	std::map<protocol::LogId, std::map<protocol::ValueName, PendingLogWrite>> unwritten_logs;
+	protocol::RequestMarks marks;  // the written ones
+	// One more whenever logged values are lost or dropped; the oracle reads it.
+	uint64_t lost_log_version = 0;
+	// A written value of a log. nullptr: none, or the process has dropped the log.
+	Bytes written_value(const protocol::LogId &id, const protocol::ValueName &name) const;
+	// The same, or a value that is still being written.
+	Bytes any_value(const protocol::LogId &id, const protocol::ValueName &name) const;
+
+	FakeStorage(SimulationEnvironment &env, SimulatedDevice &device)
+		: env_(env),
+		  device_(device)
+	{
+	}
+	void drop_unwritten();  // the process goes: what was not written is lost, and so is what it asked for
+	void wipe();            // empties it: the logs, the marks, the weights and the tables
+	// Broken on purpose: all logs are lost, written or not, and the process is not told.
+	void lose_logs();
+	// The `unread` fault. The next log value that is read fails, and from then on every value of the same step of
+	// that log. The bytes stay. A wipe ends it.
+	void fail_next_read() { will_fail_next_read_ = true; }
+	// For the report: how often an incarnation was written, and the longest time that a logged value was only in
+	// memory.
 	struct Counts {
-		uint64_t incarnations_learnt = 0, log_unwritten_most_ns = 0;
+		uint64_t written_incarnation_count = 0, max_log_unwritten_ns = 0;
 	};
 	Counts counts;
 
-	void incarnation_put(uint32_t v) override;
-	void range_read(const protocol::Name &range, uint64_t offset, size_t bytes) override;
-	void range_write(const protocol::Name &range, uint64_t offset, std::vector<char> &&data) override;
-	void stored(const protocol::Name &whole) override;
-	void rows_read(uint32_t run_no, int g, int32_t step, int T, std::vector<int32_t> &&tokens) override;
-	void log_put(const protocol::LogId &id, const protocol::Name &n, Bytes bytes) override;
-	void log_read(const protocol::LogId &id, const protocol::Name &n, bool step) override;
-	void log_drop(const protocol::LogId &id) override;
-	void mark_put(const protocol::RequestMark &mark) override;
-	void restart_emptied() override;
-	std::vector<protocol::StoredLog> logs_held() const override;
-	std::vector<protocol::RequestMark> marks_held() const override { return marks.last(); }
+	void raise_incarnation(uint32_t incarnation) override;
+	void read_range(const protocol::ValueName &range, uint64_t offset, size_t bytes) override;
+	void write_range(const protocol::ValueName &range, uint64_t offset, std::vector<char> &&data) override;
+	void mark_object_stored(const protocol::ValueName &object) override;
+	void read_table_rows(
+		uint32_t run_number, int stage, int32_t step, int token_count, std::vector<int32_t> &&tokens) override;
+	void append_log(const protocol::LogId &id, const protocol::ValueName &name, Bytes bytes) override;
+	void read_log(const protocol::LogId &id, const protocol::ValueName &name, bool is_for_step) override;
+	void drop_log(const protocol::LogId &id) override;
+	void write_mark(const protocol::RequestMark &mark) override;
+	void wipe_and_restart() override;
+	std::vector<protocol::StoredLog> stored_logs() const override;
+	std::vector<protocol::RequestMark> stored_marks() const override { return marks.latest_marks(); }
 
 private:
-	SimulationEnvironment &env;
-	Machine &m;
-	void log_read_done(const protocol::LogId &id, const protocol::Name &n, const Bytes &bytes);
-	bool unreads = false;		// the next value read says which step is read no more
-	std::optional<std::pair<protocol::LogId, int32_t>> unread;	// ... that step, of that log
-	bool reads_no_more(const protocol::LogId &id, const protocol::Name &n);
+	SimulationEnvironment &env_;
+	SimulatedDevice &device_;
+	// Asks for one access of that many bytes, in its turn. `done` is called once it has ended. Returns the request.
+	uint64_t ask(device::StorageTier tier, uint64_t bytes, std::function<void()> done);
+	void on_log_written(const protocol::LogId &id, const protocol::ValueName &name);
+	// A `bytes` of nullptr says that the value could not be read.
+	void give_log_value(const protocol::LogId &id, const protocol::ValueName &name, const Bytes &bytes);
+
+	struct LogStep {
+		protocol::LogId log;
+		int32_t step = protocol::no_step;
+		bool operator==(const LogStep &) const = default;
+	};
+	bool will_fail_next_read_ = false;        // the next value read sets unreadable_step_
+	std::optional<LogStep> unreadable_step_;  // the step that can no longer be read
+	void settle_unreadable(const LogStep &read);
+	bool is_unreadable(const LogStep &read) const { return unreadable_step_ == read; }
 };
 
-}	// namespace simulator
+}  // namespace simulator

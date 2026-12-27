@@ -1,9 +1,8 @@
-// What is true of a run, read off the cluster (simulated_cluster.h) and never written: the nodes there are and where each
-// serves, how far their KV caches are, what their storages hold, who reaches whom, how far a request is made. It takes
-// none of the protocol's judgments and shares no code with them.
+// What is true of a run, read from the simulated cluster: which nodes are connected, which shard each is on, how far
+// its KV cache is, what its storage holds, and how far each request is. It only reads, and it shares no code with the
+// protocol's own judgments.
 #pragma once
 #include <cstdint>
-#include <string>
 #include <vector>
 
 #include "simulator/cluster/simulated_cluster.h"
@@ -11,36 +10,45 @@
 namespace simulator {
 
 struct GroundTruth {
-	explicit GroundTruth(const SimulatedCluster &sim) : sim(sim) {}
-	const SimulatedCluster &sim;
+	explicit GroundTruth(const SimulatedCluster &cluster)
+		: cluster(cluster)
+	{
+	}
+	const SimulatedCluster &cluster;
 
-	// The nodes to be counted on now: the most that run, each reaching every other both ways, with no path either way
-	// to a node that runs beside them. To them the rest are as good as destroyed, so what the protocol is to do with
-	// the rest destroyed it is to do now. Nodes some of which reach others that some do not are none such (none: empty)
-	std::vector<int> world() const;
-	// endpoint x runs, and it and each of these nodes reach each other
-	bool joined(int x, const std::vector<int> &nodes) const;
+	// ---- the nodes together
+	// The largest set of running nodes that all reach each other both ways and have no path, in either direction,
+	// to any other running node. What the protocol must do if all other nodes were gone, it must do with these now.
+	// Empty if there is no such set, for example when two running nodes cannot reach each other but both reach a
+	// third.
+	std::vector<int> connected_nodes() const;
+	// The endpoint is running, and it and each of these nodes reach each other.
+	bool is_connected_to(int endpoint, const std::vector<int> &nodes) const;
 
-	// the shard a node serves or is on its way to serve (-1: none)
-	int serves(int x) const;
-	// ... and computes on: its compute side has loaded that shard's weights (-1: none)
-	int on_shard(int x) const;
-	// the step the node's KV cache of the request is after, on a shard it computes on (EMPTY: it has none, or an empty
-	// one; NONE: it computes on no shard)
-	int32_t step(int x, uint32_t request) const;
+	// ---- a node
+	int current_shard(int node) const;    // the shard it is on, its weights loaded or not (no_shard: none)
+	int computing_shard(int node) const;  // the same, once its weights are loaded (no_shard: otherwise)
+	// The last step in its KV cache of the request (before_first_step: it has none, or an empty one; no_step: it
+	// computes on no shard).
+	int32_t kv_cache_step(int node, uint32_t request) const;
+	// What the marks in its storage say: that the request ended; that it is its requester's latest and has not
+	// ended.
+	bool is_ended_on(int node, uint32_t request) const;
+	bool is_open_on(int node, uint32_t request) const;
+	// Its storage has a log of the request, written or being written: the header's or a stage's.
+	bool has_log(int node, uint32_t request) const;
 
-	// The request these nodes are to compute now (0: none): of those a storage of theirs has, no storage of theirs
-	// knowing a later one of the same requester and none having every token of them, the first in the order of their numbers
-	uint32_t first(const std::vector<int> &nodes) const;
-	// node x's storage says that the request ended; that it is still to be computed, or to be taken
-	bool ended(int x, uint32_t request) const;
-	bool open(int x, uint32_t request) const;
-	// the storage of one of these nodes has the request itself, or a log of it: the nodes need no requester for it
-	bool known(uint32_t request, const std::vector<int> &nodes) const;
-	// The last step of the request made, of what these nodes have of it: the farthest a KV cache of the last stage is
-	// after, or a token is of that a storage has, written or being written; with logs, the farthest step of a log of the last stage too, which is
-	// what is left of the steps made once those KV caches are gone (EMPTY: none, the request known; NONE: not known)
-	int32_t made(uint32_t request, const std::vector<int> &nodes, bool logs) const;
+	// ---- the requests, by what these nodes have
+	// The request these nodes should compute now (0: none). It is the first in request order that is its
+	// requester's latest known here, that a storage here has itself, and of which no storage here has every token.
+	uint32_t next_request(const std::vector<int> &nodes) const;
+	// A storage of theirs has a written log of the request, so they can compute it without its requester.
+	bool is_known_to(uint32_t request, const std::vector<int> &nodes) const;
+	// The last step made of the request, by the KV caches on the last stage and the tokens in the storages, written
+	// or being written (before_first_step: the request is known, but no step is made; no_step: it is not known).
+	int32_t last_step_made(uint32_t request, const std::vector<int> &nodes) const;
+	// The same, but the last stage's logs count too: what is left of the steps made once those KV caches are gone.
+	int32_t last_step_left(uint32_t request, const std::vector<int> &nodes) const;
 };
 
-}	// namespace simulator
+}  // namespace simulator

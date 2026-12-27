@@ -1,8 +1,9 @@
-// A run's report: where it waits if it did not finish, its problems, its counts and its line of results.
 #include <algorithm>
 #include <format>
+#include <fstream>
 #include <print>
 #include <set>
+#include <stdexcept>
 
 #include "simulator/run/report.h"
 
@@ -10,86 +11,121 @@ using namespace protocol;
 
 namespace simulator {
 
-PartCounts part_counts(const SimulatedCluster &sim)
+void print_unsuited_setting(const UnsuitableSetting &unsuited)
 {
-	PartCounts p;
-	for (const SimulatedNode &nd : sim.nodes) {
-		p.incarnations_learnt += nd.store.counts.incarnations_learnt;
-		p.storage_waited_ns += nd.machine.storage_waited_ns;
-		p.rows_remote += nd.compute.counts.rows_remote;
-		p.forgotten_answers += nd.compute.counts.forgotten_answers;
-	}
-	return p;
+	std::println("numbers: {} as set: {}", unsuited.setting, unsuited.reason);
 }
 
-Result result_of(const SimulatedCluster &sim, const RunResult &r, int requests, uint64_t seed)
+void UnsuitableSettingPrinter::print_new(const RunResult &result)
 {
-	// what is left at the end: the nodes there are, the shards none of them stores, the most shards one of them stores,
-	// and whether a request can be computed by them
-	const Layout &l = sim.env.layout;
-	const std::set<int> there = sim.there();
-	size_t most = 0;
-	for (int n : there)
-		most = std::max(most, sim.nodes[(size_t)n].store.shards.size());
-	const Node::Counts c = sim.counts();
-	const PartCounts p = part_counts(sim);
-	Result out = { { "ok", std::format("{:d}", r.ok) },
-		       { "seed", std::to_string(seed) },
-		       { "nodes", std::to_string(l.N) },
-		       { "shards", std::to_string(l.S) },
-		       { "requests", std::to_string(requests) },
-		       { "done", std::format("{:d}", r.done) },
-		       { "t_end", std::format("{:.3f}", r.t_end) },
-		       { "first", std::format("{:.3f}", r.first) },
-		       { "total", std::format("{:.3f}", r.total) },
-		       { "pause", std::format("{:.3f}", r.pause) },
-		       { "moves", std::to_string(r.moves) },
-		       { "delivered", std::to_string(sim.delivered) },
-		       { "dropped", std::to_string(sim.net.dropped) },
-		       { "mbytes", std::format("{:.1f}", sim.bytes / 1e6) },
-		       { "events", std::to_string(sim.env.queue.events()) },
-		       { "hash", std::format("{:016x}", sim.env.record.hash) },
-		       { "alive", std::to_string(there.size()) },
-		       { "unstored", std::to_string(sim.unstored(there)) },
-		       { "possible", std::format("{:d}", sim.feasible(there)) },
-		       { "most_stored", std::to_string(most) },
-		       { "wrong", std::to_string(r.wrong) },
-		       { "mem_mb", std::format("{:.1f}", sim.mem_most) },
-		       { "datagrams_out", std::to_string(c.datagrams_out) },
-		       { "mbytes_out", std::format("{:.1f}", c.bytes_out / 1e6) },
-		       { "pieces_in", std::to_string(c.pieces_in) },
-		       { "pieces_unused", std::to_string(c.pieces_unused) },
-		       { "forgotten_answers", std::to_string(p.forgotten_answers) },
-		       { "optimization_words", std::to_string(c.optimization_words) } };
-	// what else came up: said only when there was any
-	if (r.steps_held_back) {
-		out.emplace_back("steps_held_back", std::to_string(r.steps_held_back));
-		out.emplace_back("steps_unwritten", std::to_string(r.steps_unwritten));
-	}
-	if (p.storage_waited_ns)
-		out.emplace_back("storage_waited_s", std::format("{:.3f}", p.storage_waited_ns / 1e9));
-	if (p.rows_remote)	// steps of a stage that reads the tables whose rows came from another node
-		out.emplace_back("rows_remote", std::to_string(p.rows_remote));
-	if (sim.net.to_unknown)		// what nodes could not send a requester whose address they had not learnt
-		out.emplace_back("to_unknown", std::to_string(sim.net.to_unknown));
-	if (sim.storages_wiped) {
-		out.emplace_back("wiped", std::to_string(sim.storages_wiped));
-		out.emplace_back("learnt", std::to_string(p.incarnations_learnt));
-	}
-	return out;
+	for (const UnsuitableSetting &unsuited : result.unsuitable_settings)
+		if (printed_settings_.insert(unsuited.setting).second)
+			print_unsuited_setting(unsuited);
 }
 
-void report(const Oracle &oracle, const RunResult &r, const Result &result)
+NodeTotals node_totals(const SimulatedCluster &cluster)
 {
-	if (!r.done)
-		for (const std::string &s : oracle.waiting())
-			std::println("  waiting: {}", s);
-	for (const std::string &s : r.problems)
-		std::println("  PROBLEM: {}", s);
-	std::string line = "simulation-result:";
-	for (const auto &[k, v] : result)
-		line += " " + k + "=" + v;
-	std::println("{}", line);
+	NodeTotals totals;
+	for (const SimulatedNode &simulated_node : cluster.nodes) {
+		totals.written_incarnation_count += simulated_node.storage.counts.written_incarnation_count;
+		totals.storage_wait_ns += simulated_node.device.storage_wait_ns;
+		totals.remote_row_count += simulated_node.compute.counts.remote_row_count;
+		totals.forgotten_answer_count += simulated_node.compute.counts.forgotten_answer_count;
+	}
+	return totals;
 }
 
-}	// namespace simulator
+ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, int requests, uint64_t seed)
+{
+	// What is left at the end: the present nodes, the weights that none of them stores, and the most shards in one
+	// storage.
+	const Layout &layout = cluster.env.layout;
+	const std::set<int> present_nodes = cluster.present_nodes();
+	size_t max_stored_shards = 0;
+	for (int node : present_nodes)
+		max_stored_shards = std::max(max_stored_shards, cluster.nodes[(size_t)node].storage.shards.size());
+	const Node::Counts counts = cluster.counts();
+	const NodeTotals totals = node_totals(cluster);
+	ResultLine line = { { "ok", std::format("{:d}", result.is_ok) }, { "seed", std::to_string(seed) },
+		{ "nodes", std::to_string(layout.N) }, { "shards", std::to_string(layout.S) },
+		{ "requests", std::to_string(requests) }, { "done", std::format("{:d}", result.is_done) },
+		{ "t_end", std::format("{:.3f}", result.end_s) },
+		{ "first", std::format("{:.3f}", result.max_first_token_s) },
+		{ "total", std::format("{:.3f}", result.max_last_token_s) },
+		{ "pause", std::format("{:.3f}", result.max_pause_s) }, { "moves", std::to_string(result.move_count) },
+		{ "delivered", std::to_string(cluster.delivered_count) },
+		{ "dropped", std::to_string(cluster.network.dropped_count) },
+		{ "mbytes", std::format("{:.1f}", cluster.delivered_bytes / 1e6) },
+		{ "events", std::to_string(cluster.env.queue.event_count()) },
+		{ "hash", std::format("{:016x}", cluster.env.record.hash) },
+		{ "alive", std::to_string(present_nodes.size()) },
+		{ "unstored", std::to_string(cluster.count_unstored_shards(present_nodes)) },
+		{ "possible", std::format("{:d}", cluster.is_feasible(present_nodes)) },
+		{ "most_stored", std::to_string(max_stored_shards) }, { "wrong", std::to_string(result.wrong_count) },
+		{ "mem_mb", std::format("{:.1f}", cluster.max_memory_mb) },
+		{ "datagrams_out", std::to_string(counts.datagrams_out) },
+		{ "mbytes_out", std::format("{:.1f}", counts.bytes_out / 1e6) },
+		{ "pieces_in", std::to_string(counts.pieces_in) },
+		{ "pieces_unused", std::to_string(counts.pieces_unused) },
+		{ "forgotten_answers", std::to_string(totals.forgotten_answer_count) },
+		{ "optimization_words", std::to_string(counts.optimization_words) } };
+	// Printed only when there is any.
+	if (result.storage_blocked_count) {
+		line.emplace_back("steps_blocked_by_storage", std::to_string(result.storage_blocked_count));
+		line.emplace_back("steps_unwritten", std::to_string(result.max_unwritten_steps));
+	}
+	if (totals.storage_wait_ns)
+		line.emplace_back("storage_waited_s", std::format("{:.3f}", totals.storage_wait_ns / 1e9));
+	if (totals.remote_row_count)
+		line.emplace_back("rows_remote", std::to_string(totals.remote_row_count));
+	// What nodes could not send to a requester because they did not know its address yet.
+	if (cluster.network.unknown_address_count)
+		line.emplace_back("to_unknown", std::to_string(cluster.network.unknown_address_count));
+	if (cluster.wiped_storage_count) {
+		line.emplace_back("wiped", std::to_string(cluster.wiped_storage_count));
+		line.emplace_back("learnt", std::to_string(totals.written_incarnation_count));
+	}
+	return line;
+}
+
+void report(const Oracle &oracle, const RunResult &result, const ResultLine &line)
+{
+	if (!result.is_done)
+		for (const std::string &waiting : oracle.describe_waiting())
+			std::println("  waiting: {}", waiting);
+	for (const std::string &problem : result.problems)
+		std::println("  PROBLEM: {}", problem);
+	std::string text = "simulation-result:";
+	for (const auto &[name, value] : line)
+		text += " " + name + "=" + value;
+	std::println("{}", text);
+}
+
+// A line for each part: its name, its ratio to the due time, the time it took and was due to take (s), when it ended,
+// the node, the shard, the request, and then the run (its seed, options and faults).
+//
+// Then a `copies` line for all nodes together (FetchTable::DuplicateCounts). It begins with the pieces that came again
+// from a provider that was switched away from, over the most there may be: the pieces such providers still had to send,
+// and the datagrams that the network duplicated. Then come both numbers, when the run ended, the number of switches,
+// the pieces that came again from any other node, and the datagrams duplicated.
+void add_pace(const RecoveryPace &pace, const SimulatedCluster &cluster, const SimulateOptions &options, uint64_t seed)
+{
+	std::string run = std::format("seed {} ({})", seed, describe(options));
+	for (const std::string &fault : options.faults)
+		run += " " + fault;
+	std::ofstream out(options.pace, std::ios::app);
+	for (const RecoveryPace::MeasuredPart &part : pace.measured_parts)
+		std::println(out, "{} {:.4f} {:.3f} {:.3f} {:.3f} {} {} {} {}", name_of(part.part), part.ratio_to_due(),
+			part.took_s, part.due_s, part.ended_at_s, part.node, part.shard, part.request, run);
+	const Node::Counts counts = cluster.counts();
+	const uint64_t max_duplicate_pieces = counts.pieces_left_in_flight + cluster.network.duplicated_count;
+	const double ratio =
+		(double)counts.duplicate_pieces_after_switch / (double)std::max<uint64_t>(max_duplicate_pieces, 1);
+	std::println(out, "copies {:.4f} {} {} {:.3f} {} {} {} {}", ratio, counts.duplicate_pieces_after_switch,
+		max_duplicate_pieces, cluster.env.queue.now / 1e9, counts.provider_switches,
+		counts.duplicate_pieces_from_search, cluster.network.duplicated_count, run);
+	if (!out)
+		throw std::runtime_error(std::format("--pace {}: not written", options.pace));
+}
+
+}  // namespace simulator

@@ -1,6 +1,6 @@
-// Tests of a run built (simulator/run/build.h): its settings the options', and with a model's data the planning's budget of the
-// run's layout, which refuses it as a real node's plan does; the timeout of the largest layout, none given; by when a
-// request is to be made; and a node that comes to take more memory than its device has.
+// Tests of building a run (simulator/run/build.h): its settings; its plan with model data, which can refuse it as a
+// real node's plan does; the failure timeout when none is given; when a request is due; its devices; and a node that
+// takes more memory than it has.
 #include <cmath>
 #include <filesystem>
 #include <format>
@@ -17,211 +17,261 @@
 using namespace protocol;
 using namespace simulator;
 
-TEST(run_planned)
+TEST(build_refuses_a_plan_that_does_not_fit)
 {
-	SimulateOptions o;	// two stages of two shards, a node a shard and one more
-	o.G = 2;
-	o.P = 2;
-	o.replication = 1;
-	o.spares = 1;
-	o.store = 1;
-	// no data: built, whatever the device's memory
-	o.device.memory = 1000;
-	CHECK(build(o, 1)->env.set.chunk_len == o.set.chunk_len);
-	o.device.memory = 0;
-	// a made-up model's data of that layout, which fits the compute node's own memory: the settings are the options'
-	planning::ModelData m = made_up(4, 7);
-	m.S = 4;
-	m.n_ctx = o.set.n_ctx;
-	m.tokens = o.set.chunk_len;
-	o.data = std::make_shared<const planning::ModelData>(m);
-	const Settings all = build(o, 1)->env.set;
-	CHECK(all.n_ctx == o.set.n_ctx && all.chunk_len == o.set.chunk_len);
-	// the same budget as the planning's own, of the run's layout, network and device: built with a memory all of it
-	// takes, refused with a byte less
-	const Layout layout = block_layout(2, 2, 5, 1);
-	device::DeviceSpec dev = o.device;
-	dev.sock = device::compute_node.sock;
-	device::NetworkSpec net = o.net;
-	net.core = dev.core;
-	const uint64_t cap = (uint64_t)(device::compute_node.graph_cap_mib * 1048576);
-	uint64_t peak = planning::layout_budget(m, layout, net, all, cap, device::Devices(dev)).heaviest().peak();
-	for (int k = 0; k < 8; k++) {	// (the layers divided for a memory of just that)
-		dev.memory = peak;
-		peak = planning::layout_budget(m, layout, net, all, cap, device::Devices(dev)).heaviest().peak();
+	SimulateOptions options;  // two stages of two shards, a node on each and one more
+	options.G = 2;
+	options.P = 2;
+	options.replication = 1;
+	options.extra_nodes = 1;
+	options.shards_per_node = 1;
+	// Without model data it is built, whatever the device's memory.
+	options.device.memory = 1000;
+	CHECK(build(options, 1)->env.settings.chunk_len == options.settings.chunk_len);
+	options.device.memory = 0;
+	// A made-up model's data of this layout, which fits into the compute node's own memory. The settings are the
+	// options'.
+	planning::ModelData model_data = make_made_up_data(4, 7);
+	model_data.S = 4;
+	model_data.n_ctx = options.settings.n_ctx;
+	model_data.tokens = options.settings.chunk_len;
+	options.model_data = std::make_shared<const planning::ModelData>(model_data);
+	const Settings settings = build(options, 1)->env.settings;
+	CHECK(settings.n_ctx == options.settings.n_ctx && settings.chunk_len == options.settings.chunk_len);
+	// The budget is the one the planning makes for this layout, network and device: with exactly the memory it
+	// needs the run is built, and with a byte less it is refused.
+	const Layout layout = make_block_layout(2, 2, 5, 1);
+	device::DeviceSpec device_spec = options.device;
+	device_spec.sock = device::compute_node.sock;
+	device::NetworkSpec network = options.network;
+	network.core = device_spec.core;
+	const uint64_t graph_cap = (uint64_t)(device::compute_node.graph_cap_mib * 1048576);
+	uint64_t peak =
+		planning::layout_budget(model_data, layout, network, settings, graph_cap, device::Devices(device_spec))
+			.heaviest()
+			.peak();
+	// The layers are divided to fit the memory given, so the peak for exactly that memory has to be approached.
+	for (int round = 0; round < 8; round++) {
+		device_spec.memory = peak;
+		peak = planning::layout_budget(
+			model_data, layout, network, settings, graph_cap, device::Devices(device_spec))
+			       .heaviest()
+			       .peak();
 	}
-	o.device.memory = peak;
-	CHECK(build(o, 1)->env.set.chunk_len == all.chunk_len);
-	o.device.memory = peak - 1;
-	CHECK_THROWS(build(o, 1), std::invalid_argument);
-	// one kind of the nodes' devices a byte short of the heaviest node, which any node may come to be: refused, and said
-	// which nodes'; as much as it takes: built
-	o.device.memory = peak + 1000;
-	const auto small = [](uint64_t bytes) { return std::format("small:3-4:mem-mb={:.17g}", (double)bytes / 1048576); };
-	o.kinds = { small(peak - 1) };
+	options.device.memory = peak;
+	CHECK(build(options, 1)->env.settings.chunk_len == settings.chunk_len);
+	options.device.memory = peak - 1;
+	CHECK_THROWS(build(options, 1), std::invalid_argument);
+	// One kind of device has a byte less than the heaviest node needs. Any node may come to be the heaviest, so the
+	// run is refused, and the reason names the nodes of that kind. With just enough it is built.
+	options.device.memory = peak + 1000;
+	const auto small = [](uint64_t bytes) {
+		return std::format("small:3-4:mem-mb={:.17g}", (double)bytes / 1048576);
+	};
+	options.kinds = { small(peak - 1) };
 	std::string why;
 	try {
-		build(o, 1);
-	} catch (const std::invalid_argument &e) {
-		why = e.what();
+		build(options, 1);
+	} catch (const std::invalid_argument &error) {
+		why = error.what();
 	}
-	CHECK(why.find("device small (nodes 3-4)") != std::string::npos && why.find("nominal") == std::string::npos, why);
-	o.kinds = { small(peak) };
-	CHECK(build(o, 1)->env.set.chunk_len == all.chunk_len);
-	o.kinds.clear();
-	// a plan that does not fit is refused, and so is a data of another layout: nothing is built
-	o.device.memory = 1000;
-	CHECK_THROWS(build(o, 1), std::invalid_argument);
-	o.device.memory = 0;
-	o.P = 1;
-	CHECK_THROWS(build(o, 1), std::invalid_argument);
+	CHECK(why.find("device small (nodes 3-4)") != std::string::npos && why.find("nominal") == std::string::npos,
+		why);
+	options.kinds = { small(peak) };
+	CHECK(build(options, 1)->env.settings.chunk_len == settings.chunk_len);
+	options.kinds.clear();
+	// A plan that does not fit is refused, and so is data of another layout.
+	options.device.memory = 1000;
+	CHECK_THROWS(build(options, 1), std::invalid_argument);
+	options.device.memory = 0;
+	options.P = 1;
+	CHECK_THROWS(build(options, 1), std::invalid_argument);
 }
 
-// A layout of one shard is refused with a model's data and without, as a real node's plan refuses it
-TEST(run_of_one_shard_refused)
+// A layout of one shard is refused, as a real node's plan refuses it.
+TEST(build_refuses_a_layout_of_one_shard)
 {
-	SimulateOptions o;
-	o.G = 1, o.P = 1, o.spares = 0, o.store = 1;
+	SimulateOptions options;
+	options.G = 1, options.P = 1, options.extra_nodes = 0, options.shards_per_node = 1;
 	for (int nodes : { 1, 3 }) {
-		o.replication = nodes;
-		CHECK_THROWS(build(o, 1), std::invalid_argument);
+		options.replication = nodes;
+		CHECK_THROWS(build(options, 1), std::invalid_argument);
 	}
-	o.G = 2, o.replication = 1;
-	CHECK(build(o, 1)->env.layout.N == 2);
+	options.G = 2, options.replication = 1;
+	CHECK(build(options, 1)->env.layout.N == 2);
 }
 
-// What a recovery's parts are to take is reckoned from the same conditions as the plan's numbers and the model's sections
-// (planning/numbers.h, which formulas/ is held against): with nothing lost, the times both have are the same
-TEST(run_rates_are_the_plans)
+// The rates of a recovery are worked out from the same conditions as the plan's numbers (planning/numbers.h). If
+// nothing is lost on the way, the times that both have are the same.
+TEST(build_gives_recovery_rates_that_match_the_plans_numbers)
 {
-	SimulateOptions o;
-	o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3;
-	o.net.loss = o.net.late = 0;
-	const Layout layout = layout_of(o);
-	const Settings set = wanted(o);
-	const planning::Conditions c = conditions_of(o, layout, set);
-	const planning::Numbers n = planning::numbers(c, { set.failure_timeout_ms / 1e3, set.poll_ms / 1e3, set.meet_ms / 1e3 });
-	const Rates r = rates_of(o, layout, set);
+	SimulateOptions options = small_layout(16);
+	options.network.loss = options.network.late_rate = 0;
+	const Layout layout = layout_of(options);
+	const Settings settings = run_settings(options);
+	const planning::Conditions conditions = conditions_of(options, layout, settings);
+	const planning::Numbers numbers = planning::numbers(conditions,
+		{ settings.failure_timeout_ms / 1e3, settings.refresh_interval_ms / 1e3,
+			settings.gossip_interval_ms / 1e3 });
+	const RecoveryRates rates = rates_of(options, layout, settings);
 	const auto same = [](double a, double b) { return std::fabs(a - b) <= 1e-6 * b; };
-	CHECK(same(r.timeout_s, set.failure_timeout_ms / 1e3) && same(r.told_s, n.told_s) && same(r.answer_s, n.ask_again_s));
-	CHECK(same(r.shard_bytes / r.up, n.pull_s), std::format("a shard pulled in {:.3f} s, by the plan {:.3f}", r.shard_bytes / r.up, n.pull_s));
-	CHECK(same(r.storages[0].load_s, c.load_s), std::format("loaded in {:.3f} s, by the plan {:.3f}", r.storages[0].load_s, c.load_s));
-	// a step of a token on the slowest stage: its compute and its waits
+	CHECK(same(rates.timeout_s, settings.failure_timeout_ms / 1e3) &&
+		same(rates.spread_s, numbers.gossip_spread_s) && same(rates.first_answer_s, numbers.retry_interval_s));
+	CHECK(same(rates.shard_bytes / rates.uplink_bytes_per_second, numbers.pull_s),
+		std::format("a shard pulled in {:.3f} s, by the plan {:.3f}",
+			rates.shard_bytes / rates.uplink_bytes_per_second, numbers.pull_s));
+	CHECK(same(rates.storage_by_device_kind[0].load_s, conditions.load_s),
+		std::format("loaded in {:.3f} s, by the plan {:.3f}", rates.storage_by_device_kind[0].load_s,
+			conditions.load_s));
+	// A step of one token on the slowest stage: its compute and its waits.
 	const std::vector<int> nominal((size_t)layout.G, 0);
-	const Rates::Step::Stage &g = r.token.stages[r.token.slowest(nominal)];
-	CHECK(same(g.compute_s[0] + g.wait_s, c.step_s), std::format("a step in {:.4f} s, by the plan {:.4f}", g.compute_s[0] + g.wait_s, c.step_s));
+	const RecoveryRates::Step::Stage &stage = rates.token_step.stages[rates.token_step.slowest_stage(nominal)];
+	CHECK(same(stage.compute_s[0] + stage.wait_s, conditions.step_s),
+		std::format("a step in {:.4f} s, by the plan {:.4f}", stage.compute_s[0] + stage.wait_s,
+			conditions.step_s));
 }
 
-// The target layout's plan, of the model's data, has each stage wait at the all-reduces its profile has, which the model's
-// own plan of a stage says: as many, of the same bytes, with the same handed on
-TEST(plan_waits_where_the_profile_does)
+// For the target layout, the plan made from the model's data and the simulator's profile agree on each stage's
+// all-reduces: on how many there are, on their bytes, and on the handoff.
+TEST(build_plans_the_same_allreduces_as_the_profile)
 {
-	const std::filesystem::path profiles = std::filesystem::path(__FILE__).parent_path() / "../../../simulator/profiles";
-	SimulateOptions o;
-	CHECK(parse(o, { "--stages", "20", "--P", "16", "--replication", "1", "--spares", "0", "--store", "8", "--profile", (profiles / "qwen4-20x16.txt").string(),
-			 "--model-data", (profiles / "qwen4-20x16-data.txt").string() }));
-	const Layout layout = layout_of(o);
-	const Settings set = wanted(o);
-	const planning::Demands plan = planning::demands_of(*o.data, layout, planned(o, layout, set).first, o.device.gbs);
-	const ModelOnLayout profile(layout, set, o.config.model);
-	for (int g = 0; g < layout.G; g++) {
-		const ModelShape::Stage &a = plan.shape.stages[(size_t)g], &b = profile.shape.stages[(size_t)g];
-		CHECK(a.allreduces == b.allreduces && a.handoff == b.handoff, std::format("stage {}: {} all-reduces, {} by the profile", g, a.allreduces.size(), b.allreduces.size()));
+	const std::filesystem::path profiles =
+		std::filesystem::path(__FILE__).parent_path() / "../../../simulator/profiles";
+	SimulateOptions options;
+	CHECK(parse(options,
+		{ "--stages", "20", "--shards-per-stage", "16", "--replication", "1", "--extra-nodes", "0",
+			"--shards-per-node", "8", "--profile", (profiles / "qwen4-20x16.txt").string(), "--model-data",
+			(profiles / "qwen4-20x16-data.txt").string() }));
+	const Layout layout = layout_of(options);
+	const Settings settings = run_settings(options);
+	const planning::Demands plan = planning::demands_of(
+		*options.model_data, layout, plan_of(options, layout, settings).first, options.device.gbs);
+	const ModelOnLayout profile(layout, settings, options.config.model);
+	for (int stage = 0; stage < layout.G; stage++) {
+		const ModelShape::StageShape &planned = plan.shape.stages[(size_t)stage],
+					     &profiled = profile.shape.stages[(size_t)stage];
+		CHECK(planned.allreduces == profiled.allreduces && planned.handoff == profiled.handoff,
+			std::format("stage {}: {} all-reduces, {} by the profile", stage, planned.allreduces.size(),
+				profiled.allreduces.size()));
 	}
 }
 
-// With no failure timeout given a run's is one its layout can go by, of the largest too: the settings' own where that is
-// enough, and the least the layout leaves it where that is more (nodes that meet half as often)
-TEST(run_timeout_not_given)
+// If no failure timeout is given, a run gets one that its layout can go by, even the largest: the settings' own if that
+// is enough, else the least that the layout allows, here when nodes gossip half as often.
+TEST(build_chooses_a_failure_timeout_that_the_layout_allows)
 {
-	SimulateOptions o;	// 20 stages of 16 shards, five nodes a shard and one more
-	o.G = 20, o.P = 16, o.replication = 5, o.spares = 1, o.store = 5;
-	const Layout layout = layout_of(o);
-	const auto fails = [&](const Settings &set) {
-		return planning::numbers(conditions_of(o, layout, set), { set.failure_timeout_ms / 1e3, set.poll_ms / 1e3, set.meet_ms / 1e3 }).fails;
+	SimulateOptions options;  // 20 stages of 16 shards, five nodes on each and one more
+	options.G = 20, options.P = 16, options.replication = 5, options.extra_nodes = 1, options.shards_per_node = 5;
+	const Layout layout = layout_of(options);
+	const auto fails = [&](const Settings &settings) {
+		return planning::numbers(conditions_of(options, layout, settings),
+			{ settings.failure_timeout_ms / 1e3, settings.refresh_interval_ms / 1e3,
+				settings.gossip_interval_ms / 1e3 })
+			.fails;
 	};
-	CHECK(layout.N == 1601 && wanted(o).failure_timeout_ms == o.set.failure_timeout_ms && fails(wanted(o)).empty());
-	o.set.meet_ms *= 2;
-	const Settings set = wanted(o);
-	CHECK(set.failure_timeout_ms > o.set.failure_timeout_ms && fails(set).empty(), std::format("{} ms", set.failure_timeout_ms));
-	Settings given = set;
-	given.failure_timeout_ms = o.set.failure_timeout_ms;
+	CHECK(layout.N == 1601 && run_settings(options).failure_timeout_ms == options.settings.failure_timeout_ms &&
+		fails(run_settings(options)).empty());
+	options.settings.gossip_interval_ms *= 2;
+	const Settings settings = run_settings(options);
+	CHECK(settings.failure_timeout_ms > options.settings.failure_timeout_ms && fails(settings).empty(),
+		std::format("{} ms", settings.failure_timeout_ms));
+	Settings given = settings;
+	given.failure_timeout_ms = options.settings.failure_timeout_ms;
 	CHECK(!fails(given).empty());
 }
 
-// A node whose memory the prompt's steps take it past goes off then, and stays off: the request is done without it, and
-// the run is not right for it, and says which node and when. With the memory the others have it is
-TEST(run_out_of_memory)
+// The prompt's steps take one node past its memory. It goes off and stays off, and the request is finished without it.
+// The run fails, and says which node and when. With as much memory as the others, it passes.
+TEST(build_limits_each_node_to_its_devices_memory)
 {
 	const auto with = [](const char *memory) {
-		SimulateOptions o;
-		o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3;
-		CHECK(parse(o, { "--mem-mb", "200", "--kind", std::string("small:4:mem-mb=") + memory }));
-		return run(o, 1, false);
+		SimulateOptions options = small_layout(16);
+		CHECK(parse(options, { "--mem-mb", "200", "--kind", std::string("small:4:mem-mb=") + memory }));
+		return run(options, 1);
 	};
 	const RunResult small = with("169.5"), enough = with("200");
-	CHECK(enough.ok && enough.done && enough.spare == 22 - 9);
-	CHECK(small.done && !small.ok && small.wrong == 0 && small.spare == 21 - 9 && small.problems.size() == 1);
-	CHECK(small.problems[0].find("node 4: out of memory") != std::string::npos && std::stod(small.problems[0].substr(3)) > 1, small.problems[0]);
+	CHECK(enough.is_ok && enough.is_done && enough.extra_node_count == 22 - 9);
+	CHECK(small.is_done && !small.is_ok && small.wrong_count == 0 && small.extra_node_count == 21 - 9 &&
+		small.problems.size() == 1);
+	CHECK(small.problems[0].find("node 4: out of memory") != std::string::npos &&
+			std::stod(small.problems[0].substr(3)) > 1,
+		small.problems[0]);
 }
 
-// By when a request's last token is to be made follows the run's pace: with nothing lost it is made within that, and
-// not in a third of it; so it is with the asks not kept, which takes longer; and twice the tokens are to take longer
-TEST(run_made_within)
+// When a request is due follows the run's pace. If nothing is lost it is made in that time, but not in a third of it.
+// With kept asks off it takes longer, and is still made in time. Twice the tokens get more time.
+TEST(build_max_run_s_follows_the_pace_of_the_run)
 {
-	SimulateOptions o;	// three stages of three shards, two nodes a shard and four more
-	o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3;
-	const double within = made_within(o);
-	const RunResult r = run(o, 1, false);
-	CHECK(r.ok && r.made - o.start < within && r.made - o.start > within / 3, std::format("made {:.1f} s after its start, within {:.1f}", r.made - o.start, within));
-	SimulateOptions off = o;
-	off.set.asks_kept = 0;
-	const RunResult slower = run(off, 1, false);
-	CHECK(slower.ok && slower.made > r.made && slower.made - o.start < made_within(off),
-	      std::format("made {:.1f} s after its start, within {:.1f}", slower.made - o.start, made_within(off)));
-	SimulateOptions twice = o;
-	twice.n_gen *= 2;
-	CHECK(made_within(twice) > 1.5 * within);
+	const SimulateOptions options = small_layout(16);
+	const double max_s = max_run_s(options);
+	const RunResult result = run(options, 1);
+	CHECK(result.is_ok && result.last_made_at_s - options.start < max_s &&
+			result.last_made_at_s - options.start > max_s / 3,
+		std::format(
+			"made {:.1f} s after its start, within {:.1f}", result.last_made_at_s - options.start, max_s));
+	SimulateOptions without_kept_asks = options;
+	without_kept_asks.settings.kept_asks = 0;
+	const RunResult slower_result = run(without_kept_asks, 1);
+	CHECK(slower_result.is_ok && slower_result.last_made_at_s > result.last_made_at_s &&
+			slower_result.last_made_at_s - options.start < max_run_s(without_kept_asks),
+		std::format("made {:.1f} s after its start, within {:.1f}",
+			slower_result.last_made_at_s - options.start, max_run_s(without_kept_asks)));
+	SimulateOptions twice_the_tokens = options;
+	twice_the_tokens.n_gen *= 2;
+	CHECK(max_run_s(twice_the_tokens) > 1.5 * max_s);
 }
 
-// Nodes of other kinds of device (--kind): each as the others but for what its options say; a slow node (--slow) takes
-// three times as long to compute, and is as the others in all else
-TEST(run_devices)
+// Nodes of other kinds of device (--kind) differ from the others only in what their options say. A slow node (--slow)
+// takes three times as long to compute, and is like the others in everything else.
+TEST(build_gives_each_node_the_device_of_its_kind)
 {
-	SimulateOptions o;
-	o.G = 2, o.P = 2, o.replication = 2, o.spares = 0, o.store = 2;
-	CHECK(parse(o, { "--kind", "old:1,4-5:mem-gbs=0.25,storage-mbs=10", "--storage-ms", "2", "--slow", "7", "--mem-mb", "200" }));
-	const device::Devices d = devices_of(o);
-	CHECK(d.kinds.size() == 3 && d.at(0).gbs == 0.5 && d.at(0).storage.mbs == 20 && d.at(0).storage.ms == 2);
-	for (int n : { 1, 4, 5 })
-		CHECK(d.kinds[(size_t)d.kind(n)].name == "old" && d.at(n).storage.mbs == 10 && d.at(n).storage.ms == 2 && d.at(n).memory == 200ull << 20 &&
-		      d.slower(d.kind(n)).reads == 2 && d.slower(d.kind(n)).ops == 1);
-	CHECK(d.kinds[(size_t)d.kind(7)].name == "slow" && d.slower(d.kind(7)).reads == 3 && d.slower(d.kind(7)).ops == 3 && d.at(7).storage.mbs == 20 && d.at(7).core.in == d.at(0).core.in);
-	for (int n : { 0, 2, 3, 6 })
-		CHECK(d.kind(n) == 0);
-	CHECK(describe(o).find(" kind old:1,4-5:mem-gbs=0.25,storage-mbs=10") != std::string::npos, describe(o));
-	// what no run could go by is refused as the run is built, not taken for another: a kind (device/kinds.h), a node of two,
-	// a value of the nominal device; and its memory's speed alone, which would change nothing
-	for (const std::vector<std::string> &bad : std::vector<std::vector<std::string>>{ { "--kind", "old:1" }, { "--kind", "old:8:mem-mb=100" }, { "--kind", "old:1:slow=2" },
-											  { "--kind", "old:1:mem-gbs=0" }, { "--kind", "old:1:mem-mb=100", "--slow", "1" }, { "--slow", "8" } }) {
-		SimulateOptions x = o;
-		x.kinds.clear();
-		x.slow.clear();
-		CHECK(parse(x, bad), bad[1]);
-		CHECK_THROWS(devices_of(x), std::invalid_argument);
+	SimulateOptions options;
+	options.G = 2, options.P = 2, options.replication = 2, options.extra_nodes = 0, options.shards_per_node = 2;
+	CHECK(parse(options,
+		{ "--kind", "old:1,4-5:mem-gbs=0.25,storage-mbs=10", "--storage-ms", "2", "--slow", "7", "--mem-mb",
+			"200" }));
+	const device::Devices devices = devices_of(options);
+	CHECK(devices.kinds.size() == 3 && devices.at(0).gbs == 0.5 && devices.at(0).storage.mbs == 20 &&
+		devices.at(0).storage.ms == 2);
+	for (int node : { 1, 4, 5 })
+		CHECK(devices.kinds[(size_t)devices.kind(node)].name == "old" && devices.at(node).storage.mbs == 10 &&
+			devices.at(node).storage.ms == 2 && devices.at(node).memory == 200ull << 20 &&
+			devices.slower(devices.kind(node)).reads == 2 && devices.slower(devices.kind(node)).ops == 1);
+	CHECK(devices.kinds[(size_t)devices.kind(7)].name == "slow" && devices.slower(devices.kind(7)).reads == 3 &&
+		devices.slower(devices.kind(7)).ops == 3 && devices.at(7).storage.mbs == 20 &&
+		devices.at(7).core.in == devices.at(0).core.in);
+	for (int node : { 0, 2, 3, 6 })
+		CHECK(devices.kind(node) == 0);
+	CHECK(describe(options).find(" kind old:1,4-5:mem-gbs=0.25,storage-mbs=10") != std::string::npos,
+		describe(options));
+	// Building the run refuses what no run could use: a bad kind (device/kinds.h), a node of two kinds, a slow node
+	// that does not exist. Parsing refuses bad values for the nominal device, and its memory speed alone, which
+	// would change nothing.
+	for (const std::vector<std::string> &bad : std::vector<std::vector<std::string>>{ { "--kind", "old:1" },
+		     { "--kind", "old:8:mem-mb=100" }, { "--kind", "old:1:slow=2" }, { "--kind", "old:1:mem-gbs=0" },
+		     { "--kind", "old:1:mem-mb=100", "--slow", "1" }, { "--slow", "8" } }) {
+		SimulateOptions refused = options;
+		refused.kinds.clear();
+		refused.slow_nodes.clear();
+		CHECK(parse(refused, bad), bad[1]);
+		CHECK_THROWS(devices_of(refused), std::invalid_argument);
 	}
-	for (const std::vector<std::string> &bad : std::vector<std::vector<std::string>>{ { "--mem-gbs", "0.25" }, { "--storage-mbs", "-1" }, { "--mem-mb", "0" }, { "--kind" } })
-		CHECK(!parse(o, bad), bad[0]);
+	for (const std::vector<std::string> &bad : std::vector<std::vector<std::string>>{
+		     { "--mem-gbs", "0.25" }, { "--storage-mbs", "-1" }, { "--mem-mb", "0" }, { "--kind" } })
+		CHECK(!parse(options, bad), bad[0]);
 }
 
-// The longest a run may take is of the slowest of its nodes: with every node's memory 25 times as slow a request is done
-// yet, later than a run on the nominal device is given
-TEST(run_of_slow_nodes_is_given_the_time)
+// The time limit follows the slowest node. If every node's memory is 25 times as slow, the request is still finished,
+// later than a run on the nominal device may take.
+TEST(build_gives_a_run_of_slow_nodes_more_time)
 {
-	SimulateOptions o;
-	o.G = 2, o.P = 2, o.replication = 1, o.spares = 0, o.store = 1, o.n_gen = 40;
-	const uint64_t nominal = longest(o, *build(o, 1));
-	o.kinds = { "old:0-3:mem-gbs=0.02" };
-	const RunResult r = run(o, 1, false);
-	CHECK(r.done && r.made > nominal / 1e9, std::format("made at {:.0f} s, a run of the nominal device is given {:.0f} s", r.made, nominal / 1e9));
+	SimulateOptions options;
+	options.G = 2, options.P = 2, options.replication = 1, options.extra_nodes = 0, options.shards_per_node = 1,
+	options.n_gen = 40;
+	const uint64_t nominal = longest_run_ns(options, *build(options, 1));
+	options.kinds = { "old:0-3:mem-gbs=0.02" };
+	const RunResult result = run(options, 1);
+	CHECK(result.is_done && result.last_made_at_s > nominal / 1e9,
+		std::format("made at {:.0f} s, a run of the nominal device is given {:.0f} s", result.last_made_at_s,
+			nominal / 1e9));
 }

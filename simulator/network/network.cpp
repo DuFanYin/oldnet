@@ -11,234 +11,271 @@ using namespace protocol;
 
 namespace simulator {
 
-Network::Network(const Layout &l, const NetConfig &c, EventQueue &e, EndpointProcesses &h, uint64_t seed_)
-	: cfg(c), layout(l), events(e), hosts(h), seed(seed_)
+namespace {
+
+// Each use of random numbers has its own streams.
+constexpr uint64_t loss_stream = 0x6c6f730000ULL;
+constexpr uint64_t network_stream = 0x6e65740000ULL;
+
+}  // namespace
+
+Network::Network(const Layout &layout, const NetworkConfig &network_config, EventQueue &events, EndpointHost &hosts,
+	uint64_t seed)
+	: config(network_config),
+	  layout_(layout),
+	  events_(events),
+	  hosts_(hosts),
+	  seed_(seed),
+	  up_free_at_((size_t)layout.N, 0),
+	  down_free_at_((size_t)layout.N, 0)
 {
-	up_free.assign((size_t)layout.N, 0);
-	down_free.assign((size_t)layout.N, 0);
 }
 
 void Network::add_requester()
 {
-	requesters++;
-	up_free.push_back(0);
-	down_free.push_back(0);
-	for (auto &[k, c] : cuts) {	// a requester that came after a cut is on neither of its sides
-		c.a.push_back(0);
-		c.b.push_back(0);
+	requester_count_++;
+	up_free_at_.push_back(0);
+	down_free_at_.push_back(0);
+	// A requester added after a cut is on neither side of it.
+	for (auto &[id, cut] : cuts_) {
+		cut.first_side.push_back(0);
+		cut.second_side.push_back(0);
 	}
 }
 
-Rng &Network::stream(std::vector<Rng> &v, uint64_t salt, int e)
+Rng &Network::stream(std::vector<Rng> &streams, uint64_t use, int endpoint)
 {
-	while ((int)v.size() <= e)
-		v.emplace_back(mix64(seed, salt + v.size()));
-	return v[(size_t)e];
+	while ((int)streams.size() <= endpoint)
+		streams.emplace_back(mix64(seed_, use + streams.size()));
+	return streams[(size_t)endpoint];
 }
 
-// Is a packet that leaves the link up at time `at` lost? With burst_ms, by the link's state then (Gilbert's model): the bad
-// one loses every packet, the good one none; each lasts a time drawn (exponential), the bad burst_ms on average, the good as
-// long as makes the bad `loss` of the time
-bool Network::lost(int from, uint64_t at)
+// With burst_ms, the uplink is in a good or a bad state (Gilbert's model). The bad state loses every packet, the good
+// one none. Their lengths are exponential: burst_ms on average for the bad one, and for the good one what makes the
+// link bad for `loss` of the time.
+bool Network::draw_packet_loss(int from, uint64_t at)
 {
-	if (cfg.loss <= 0)
+	if (config.loss <= 0)
 		return false;
-	Rng &r = stream(rng_loss, 0x6c6f730000ULL, from);
-	if (cfg.burst_ms <= 0)
-		return r.uniform() < cfg.loss;
-	if (cfg.loss >= 1)
+	Rng &random = stream(rng_loss_, loss_stream, from);
+	if (config.burst_ms <= 0)
+		return random.uniform() < config.loss;
+	if (config.loss >= 1)
 		return true;
-	if ((int)link_state.size() <= from)
-		link_state.resize((size_t)from + 1);
-	LinkState &s = link_state[(size_t)from];
-	auto lasts = [&] {
-		const double ms = s.bad ? cfg.burst_ms : cfg.burst_ms * (1 - cfg.loss) / cfg.loss;
-		return 1 + (uint64_t)(-std::log(1 - r.uniform()) * ms * 1e6);
+	if ((int)link_state_.size() <= from)
+		link_state_.resize((size_t)from + 1);
+	LinkState &link = link_state_[(size_t)from];
+	const auto draw_duration = [&] {
+		const double average_ms =
+			link.is_bad ? config.burst_ms : config.burst_ms * (1 - config.loss) / config.loss;
+		return 1 + (uint64_t)(-std::log(1 - random.uniform()) * average_ms * 1e6);
 	};
-	if (s.until == 0) {	// as it is found
-		s.bad = r.uniform() < cfg.loss;
-		s.until = lasts();
+	// The first state.
+	if (link.until == 0) {
+		link.is_bad = random.uniform() < config.loss;
+		link.until = draw_duration();
 	}
-	while (s.until <= at) {
-		s.bad = !s.bad;
-		s.until += lasts();
+	while (link.until <= at) {
+		link.is_bad = !link.is_bad;
+		link.until += draw_duration();
 	}
-	return s.bad;
+	return link.is_bad;
+}
+
+bool Network::draw_loss(int from, size_t bytes, uint64_t at)
+{
+	const size_t packet_bytes = (size_t)(config.mtu - 20);                 // without its IP header
+	const size_t packets = (8 + bytes + packet_bytes - 1) / packet_bytes;  // 8: the UDP header (first packet)
+	bool is_lost = false;
+	for (size_t i = 0; i < packets; i++)
+		is_lost = draw_packet_loss(from, at) || is_lost;
+	return is_lost;
 }
 
 // ---- who reaches whom
 
-bool Network::reachable(int a, int b) const
+bool Network::can_reach(int from, int to) const
 {
-	return hosts.alive(a) && hosts.alive(b) && path(a, b);
+	return hosts_.is_powered(from) && hosts_.is_powered(to) && is_path_open(from, to, Counted::every_cut);
 }
 
-bool Network::cut_off(int e, bool for_good) const
+bool Network::has_path(int endpoint, Counted counted) const
 {
-	for (int x = 0; x < endpoints(); x++)
-		if (x != e && (path(e, x, for_good) || path(x, e, for_good)))
-			return false;
-	return true;
+	for (int other = 0; other < endpoint_count(); other++)
+		if (other != endpoint &&
+			(is_path_open(endpoint, other, counted) || is_path_open(other, endpoint, counted)))
+			return true;
+	return false;
 }
 
-bool Network::path(int a, int b, bool for_good) const
+bool Network::is_path_open(int from, int to, Counted counted) const
 {
-	if (a == b)
+	if (from == to)
 		return true;
-	for (const auto &[k, c] : cuts) {
-		if (for_good && !c.for_good)
-			continue;
-		const bool aa = c.a[(size_t)a], ab = c.a[(size_t)b];
-		if (c.rest ? aa != ab : c.oneway ? aa && c.b[(size_t)b] : (aa && c.b[(size_t)b]) || (ab && c.b[(size_t)a]))
+	for (const auto &[id, cut] : cuts_)
+		if ((counted == Counted::every_cut || cut.is_permanent) && cut.blocks(from, to))
 			return false;
-	}
 	return true;
 }
 
-std::vector<int> Network::sides() const
+bool Network::Cut::blocks(int from, int to) const
 {
-	std::map<std::vector<char>, int> of;
-	std::vector<int> out;
-	for (size_t e = 0; e < (size_t)endpoints(); e++) {
-		std::vector<char> in;	// by cut: on which of its sides
-		for (const auto &[k, c] : cuts)
-			in.push_back((char)(c.a[e] + 2 * c.b[e]));
-		out.push_back(of.emplace(std::move(in), (int)of.size()).first->second);
+	if (is_from_the_rest)
+		return first_side[(size_t)from] != first_side[(size_t)to];
+	const bool is_forward = first_side[(size_t)from] && second_side[(size_t)to];
+	const bool is_backward = second_side[(size_t)from] && first_side[(size_t)to];
+	return is_forward || (is_backward && !is_oneway);
+}
+
+std::vector<int> Network::connected_sides() const
+{
+	std::map<std::vector<char>, int> numbers;  // by the endpoint's side of every cut
+	std::vector<int> side_by_endpoint;
+	for (size_t endpoint = 0; endpoint < (size_t)endpoint_count(); endpoint++) {
+		std::vector<char> side_by_cut;
+		for (const auto &[id, cut] : cuts_) {
+			// 0: neither; 1: a; 2: b; 3: both.
+			const int side = cut.first_side[endpoint] + 2 * cut.second_side[endpoint];
+			side_by_cut.push_back((char)side);
+		}
+		side_by_endpoint.push_back(numbers.emplace(std::move(side_by_cut), (int)numbers.size()).first->second);
 	}
-	return out;
+	return side_by_endpoint;
 }
 
-uint64_t Network::wire(size_t n) const
+// ---- how long a datagram takes
+
+uint64_t Network::wire_bytes(size_t bytes) { return (uint64_t)bytes + device::ip_udp_header_bytes; }
+
+uint64_t Network::link_ns(size_t bytes, double mbit)
 {
-	return (uint64_t)n + device::ip_udp_header_bytes;
+	return (uint64_t)((double)wire_bytes(bytes) * 8.0 / (mbit * 1e6) * 1e9);
 }
 
-uint64_t Network::latency(size_t n) const
+// Rounded once, at the end. The sum of link_ns() and the delay would be rounded several times.
+uint64_t Network::unloaded_latency_ns(size_t bytes) const
 {
-	const double bits = (double)wire(n) * 8.0;
-	return (uint64_t)(bits / (cfg.up_mbit * 1e6) * 1e9 + cfg.delay_ms * 1e6 + bits / (cfg.down_mbit * 1e6) * 1e9);
+	const double bits = (double)wire_bytes(bytes) * 8.0;
+	return (uint64_t)(bits / (config.up_mbit * 1e6) * 1e9 + config.delay_ms * 1e6 +
+		bits / (config.down_mbit * 1e6) * 1e9);
 }
 
-uint64_t Network::up_ns(size_t n) const
+uint64_t Network::take_link_up(int from, size_t bytes)
 {
-	return (uint64_t)((double)wire(n) * 8.0 / (cfg.up_mbit * 1e6) * 1e9);
+	const uint64_t carried_ns = link_ns(bytes, config.up_mbit);
+	if (up_busy_ns.size() <= (size_t)from)
+		up_busy_ns.resize((size_t)from + 1);
+	up_busy_ns[(size_t)from] += carried_ns;
+	uint64_t &free_at = up_free_at_[(size_t)from];
+	free_at = std::max(free_at, events_.now) + carried_ns;
+	return free_at;
 }
 
-uint64_t Network::down(int b, size_t n, uint64_t t)
+uint64_t Network::take_link_down(int to, size_t bytes)
 {
-	uint64_t &free = down_free[(size_t)b];
-	free = std::max(t, free) + (uint64_t)((double)wire(n) * 8.0 / (cfg.down_mbit * 1e6) * 1e9);
-	return free;
+	uint64_t &free_at = down_free_at_[(size_t)to];
+	free_at = std::max(free_at, events_.now) + link_ns(bytes, config.down_mbit);
+	return free_at;
 }
 
-uint64_t Network::jitter(Rng &r) const
+uint64_t Network::draw_jitter(Rng &random) const
 {
-	return cfg.jitter_ms > 0 ? (uint64_t)(2 * cfg.jitter_ms * 1e6 * r.uniform()) : 0;
+	return config.jitter_ms > 0 ? (uint64_t)(2 * config.jitter_ms * 1e6 * random.uniform()) : 0;
 }
 
-// ---- what is sent
+// ---- sending
 
-// A datagram leaves the link up after the one before it (lost or not), is lost when one of its packets is, and crosses
-// on its own; on a path none passes one sent before it (but those late or doubled on purpose)
-void Network::send(int from, int to, std::vector<char> &&d)
+// A datagram takes its time on the uplink even if it is then lost. On one path no datagram overtakes an earlier one,
+// except the late and the duplicated ones.
+void Network::send(int from, int to, std::vector<char> &&datagram)
 {
-	if (is_node(from) && !hosts.running(from))
+	if (is_node(from) && !hosts_.is_running(from))
 		return;
 	if (!is_endpoint(to) || to == from) {
-		hosts.failed(from, std::format("a datagram to endpoint {}, which there is not", to));
+		hosts_.record_failure(from, std::format("a datagram to endpoint {}, which there is not", to));
 		return;
 	}
-	if (is_node(from) && !is_node(to) && !hosts.knows(from, to)) {
-		to_unknown++;
-		dropped++;
+	if (is_node(from) && !is_node(to) && !hosts_.knows_address(from, to)) {
+		unknown_address_count++;
+		dropped_count++;
 		return;
 	}
-	Rng &r = stream(rng_net, 0x6e65740000ULL, from);
-	uint64_t &up = up_free[(size_t)from];
-	up = std::max(up, events.now) + up_ns(d.size());
-	if (up_busy.size() <= (size_t)from)
-		up_busy.resize((size_t)from + 1);
-	up_busy[(size_t)from] += up_ns(d.size());
+	const uint64_t up_at = take_link_up(from, datagram.size());
 	if (on_send)
-		on_send(from, to, d);
-	const size_t packets = (8 + d.size() + cfg.mtu - 21) / (size_t)(cfg.mtu - 20);
-	const bool path_ok = reachable(from, to);
-	bool gone = !path_ok;
-	for (size_t i = 0; i < packets && path_ok; i++)
-		gone = lost(from, up) || gone;
-	if (gone) {
-		dropped++;
+		on_send(from, to, datagram);
+	if (!can_reach(from, to) || draw_loss(from, datagram.size(), up_at)) {
+		dropped_count++;
 		return;
 	}
-	uint64_t &last = path_last[(uint64_t)(uint32_t)from << 32 | (uint32_t)to];
-	const uint64_t at_down = std::max(up + (uint64_t)(cfg.delay_ms * 1e6) + jitter(r), last);
-	last = at_down;
-	Flight f;
-	f.from = from;
-	f.to = to;
-	if (cfg.dup > 0 && r.uniform() < cfg.dup) {
-		f.again = 1 + (uint64_t)(latency(d.size()) * r.uniform());
-		twice++;
+	Rng &random = stream(rng_net_, network_stream, from);
+	uint64_t &last_down_at = last_down_at_by_path_[(uint64_t)(uint32_t)from << 32 | (uint32_t)to];
+	last_down_at = std::max(up_at + (uint64_t)(config.delay_ms * 1e6) + draw_jitter(random), last_down_at);
+	Flight flight{ .sender = from, .receiver = to };
+	if (config.duplicate_rate > 0 && random.uniform() < config.duplicate_rate) {
+		flight.copy_delay_ns = 1 + (uint64_t)(unloaded_latency_ns(datagram.size()) * random.uniform());
+		duplicated_count++;
 	}
-	if (cfg.late > 0 && r.uniform() < cfg.late)
-		f.late = (uint64_t)(cfg.late_s * 1e9 * r.uniform());
-	f.d = std::move(d);
-	uint32_t id;
-	if (free_flights.empty()) {
-		id = (uint32_t)flights.size();
-		flights.push_back(std::move(f));
+	if (config.late_rate > 0 && random.uniform() < config.late_rate)
+		flight.late_ns = (uint64_t)(config.max_late_s * 1e9 * random.uniform());
+	flight.datagram = std::move(datagram);
+	put_in_flight(std::move(flight), last_down_at);
+}
+
+void Network::put_in_flight(Flight &&flight, uint64_t down_at)
+{
+	uint32_t id = (uint32_t)flights_.size();
+	if (free_flights_.empty()) {
+		flights_.push_back(std::move(flight));
 	} else {
-		id = free_flights.back();
-		free_flights.pop_back();
-		flights[id] = std::move(f);
+		id = free_flights_.back();
+		free_flights_.pop_back();
+		flights_[id] = std::move(flight);
 	}
-	events.push(at_down, EventKind::datagram_down, (int32_t)id);
+	events_.push(down_at, EventKind::datagram_at_link_down, (int32_t)id);
 }
 
 void Network::flight_down(uint32_t id)
 {
-	Flight &f = flights[id];
-	const uint64_t t = down(f.to, f.d.size(), events.now);
-	if (f.again)
-		events.at(t + f.again, [this, from = f.from, to = f.to, d = f.d]() mutable {
-			if (reachable(from, to))
-				datagram_in(from, to, std::move(d));
-			else
-				dropped++;
-		});
-	events.push(t + f.late, EventKind::datagram_in, (int32_t)id);
+	const Flight &flight = flights_[id];
+	const uint64_t through_at = take_link_down(flight.receiver, flight.datagram.size());
+	if (flight.copy_delay_ns)
+		events_.call_at(through_at + flight.copy_delay_ns,
+			[this, copy = flight]() mutable { arrive(std::move(copy)); });
+	events_.push(through_at + flight.late_ns, EventKind::datagram_delivered, (int32_t)id);
 }
 
 void Network::flight_in(uint32_t id)
 {
-	Flight f = std::move(flights[id]);
-	flights[id] = Flight{};
-	free_flights.push_back(id);
-	if (reachable(f.from, f.to))	// a datagram in flight when the path broke is lost
-		datagram_in(f.from, f.to, std::move(f.d));
-	else
-		dropped++;
+	Flight flight = std::exchange(flights_[id], {});
+	free_flights_.push_back(id);
+	arrive(std::move(flight));
 }
 
-void Network::datagram_in(int from, int to, std::vector<char> &&d)
+void Network::arrive(Flight &&flight)
 {
-	if (is_node(to) && !is_node(from))
-		hosts.learn(to, from);
-	if (!hosts.alive(to) || !hosts.started(to)) {
-		dropped++;
+	const int from = flight.sender, to = flight.receiver;
+	// The path may have broken while the datagram was in flight.
+	if (!can_reach(from, to)) {
+		dropped_count++;
 		return;
 	}
-	hosts.take(to, from, std::move(d));
+	if (is_node(to) && !is_node(from))
+		hosts_.record_address(to, from);
+	if (!hosts_.is_powered(to) || !hosts_.has_started(to)) {
+		dropped_count++;
+		return;
+	}
+	hosts_.deliver(to, from, std::move(flight.datagram));
 }
 
-void Network::handle(const Event &e)
+void Network::on_event(const Event &event)
 {
-	switch (e.kind) {
-	case EventKind::datagram_down:
-		flight_down((uint32_t)e.a);
+	switch (event.kind) {
+	case EventKind::datagram_at_link_down:
+		flight_down((uint32_t)event.subject);
 		break;
-	case EventKind::datagram_in:
-		flight_in((uint32_t)e.a);
+	case EventKind::datagram_delivered:
+		flight_in((uint32_t)event.subject);
 		break;
 	default:
 		break;
@@ -247,26 +284,23 @@ void Network::handle(const Event &e)
 
 // ---- faults
 
-int Network::add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway, bool for_good)
+int Network::add_cut(const std::set<int> &first_side, const std::set<int> &second_side, const CutOptions &options)
 {
-	const int id = cut_no++;
-	Cut c;
-	c.a.assign((size_t)endpoints(), 0);
-	c.b.assign((size_t)endpoints(), 0);
-	for (int x : a)
-		c.a[(size_t)x] = 1;
-	for (int x : b)
-		c.b[(size_t)x] = 1;
-	c.rest = b.empty();
-	c.oneway = oneway && !b.empty();
-	c.for_good = for_good;
-	cuts[id] = std::move(c);
+	Cut cut;
+	cut.first_side.assign((size_t)endpoint_count(), 0);
+	cut.second_side.assign((size_t)endpoint_count(), 0);
+	for (int endpoint : first_side)
+		cut.first_side[(size_t)endpoint] = 1;
+	for (int endpoint : second_side)
+		cut.second_side[(size_t)endpoint] = 1;
+	cut.is_from_the_rest = second_side.empty();
+	cut.is_oneway = options.is_oneway && !second_side.empty();
+	cut.is_permanent = options.is_permanent;
+	const int id = cut_number_++;
+	cuts_[id] = std::move(cut);
 	return id;
 }
 
-void Network::remove_cut(int id)
-{
-	cuts.erase(id);
-}
+void Network::remove_cut(int id) { cuts_.erase(id); }
 
-}	// namespace simulator
+}  // namespace simulator

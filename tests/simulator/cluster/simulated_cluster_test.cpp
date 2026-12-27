@@ -1,7 +1,7 @@
-// Tests of the cluster (simulator/cluster/simulated_cluster.h). Whether a request can be computed by the nodes there are,
-// as their storages hold the weights and tables. A requester that stops or goes away, and what the oracle asks
-// then: one stopped takes nothing until it runs again, and then all that came; of one gone no end is asked, but that once
-// its lane is another's the nodes keep nothing of its request.
+// Tests of the cluster (simulator/cluster/simulated_cluster.h): whether its nodes can compute a request with what their
+// storages hold; requesters that stop, go away or ask again, and what the oracle asks then; and the maxima that a run
+// is checked by.
+#include <algorithm>
 #include <format>
 #include <memory>
 #include <set>
@@ -18,134 +18,299 @@ namespace simulator {
 
 namespace {
 
-// 3 stages of 3 shards, 22 nodes, one lane; a request at 1 s, and with `two` another at 6 s
+// 3 stages of 3 shards and 22 nodes. One request at 1 s and, with `two`, another at 6 s.
 SimulateOptions asked(const char *fault, bool two)
 {
-	SimulateOptions o;
-	o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3, o.n_gen = 20;
-	o.requests = two ? 2 : 1;
-	o.every = two ? 5 : -1;
-	o.faults = { fault };
-	return o;
+	SimulateOptions options = small_layout(20);
+	options.requests = two ? 2 : 1;
+	options.every = two ? 5 : -1;
+	options.faults = { fault };
+	return options;
 }
 
-}	// namespace
+// The most that any node had, looked at from outside after each input of each node.
+struct MaxSeen : ClusterWatcher {
+	explicit MaxSeen(const SimulatedCluster &cluster)
+		: cluster(cluster)
+	{
+	}
+	void on_input_handled(int node, const NodeState &) override
+	{
+		const Node &protocol_node = *cluster.nodes[(size_t)node].device.node;
+		max_asked_names = std::max(max_asked_names, protocol_node.fetcher().asked_name_count());
+		max_unwritten_steps = std::max(max_unwritten_steps, protocol_node.logs().count_unwritten_steps());
+	}
+	void on_second() override {}
 
-// Two stages of one shard, three nodes each (0, 2, 4 and 1, 3, 5), each storage its node's own shard. A request takes
-// two nodes, one a shard. Nodes 1 and 3 killed and node 5 stopped meanwhile, one of shard 0's goes to shard 1 and pulls
-// its weights of node 5, back, whose storage alone has them
-TEST(feasible_by_what_the_storages_hold)
+	const SimulatedCluster &cluster;
+	size_t max_asked_names = 0;
+	int max_unwritten_steps = 0;
+};
+
+}  // namespace
+
+// Two stages of one shard, with three nodes each (0, 2, 4 and 1, 3, 5). Each storage holds the shard of its own node. A
+// request takes two nodes, one per shard. Nodes 1 and 3 are killed while node 5 is stopped. Then a node of shard 0 goes
+// to shard 1, and once node 5 is back it pulls the weights from there, the only storage that has them.
+TEST(simulated_cluster_is_feasible_by_what_the_storages_hold)
 {
-	SimulateOptions o;
-	o.G = 2, o.P = 1, o.replication = 3, o.spares = 0, o.store = 1, o.n_gen = 60;
-	o.faults = { "stop:5@10-30" };
-	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
+	SimulateOptions options;
+	options.G = 2, options.P = 1, options.replication = 3, options.extra_nodes = 0, options.shards_per_node = 1,
+	options.n_gen = 60;
+	options.faults = { "stop:5@10-30" };
+	const std::unique_ptr<SimulatedCluster> sim = build(options, 1);
 	const GroundTruth truth(*sim);
-	sim->run_until(10000000000ULL);
-	CHECK(sim->there() == (std::set<int>{ 0, 1, 2, 3, 4, 5 }) && sim->feasible(sim->there()));
-	CHECK(sim->feasible({ 0, 5 }));					// as few as can do
-	CHECK(!sim->feasible({ 0, 2 }));				// as many, and shard 1 on none of them
-	CHECK(!sim->feasible({ 0, 2, 4 }) && sim->unstored({ 0, 2, 4 }) == 1);	// enough of them, and shard 1 in no storage
+	sim->run_until(s_to_ns(10));
+	CHECK(sim->present_nodes() == (std::set<int>{ 0, 1, 2, 3, 4, 5 }));
+	CHECK(sim->is_feasible(sim->present_nodes()));
+	CHECK(sim->is_feasible({ 0, 5 }));      // as few as possible
+	CHECK(!sim->is_feasible({ 0, 2 }));     // as many, but shard 1 is in no storage
+	CHECK(!sim->is_feasible({ 0, 2, 4 }));  // more nodes, but shard 1 is in no storage
+	CHECK(sim->count_unstored_shards({ 0, 2, 4 }) == 1);
 	sim->power_off(1);
 	sim->power_off(3);
-	CHECK(sim->there() == (std::set<int>{ 0, 2, 4, 5 }));
-	sim->run_until(80000000000ULL);
-	int moved = -1;
-	for (int x : { 0, 2, 4 })
-		if (truth.on_shard(x) == 1)
-			moved = x;
-	CHECK(moved >= 0, "no node went to shard 1");
-	// the last copy of shard 1 is one that was pulled, by a node the layout has on shard 0: three nodes can do
+	CHECK(sim->present_nodes() == (std::set<int>{ 0, 2, 4, 5 }));
+	sim->run_until(s_to_ns(80));
+	int moved = no_node;
+	for (int node : { 0, 2, 4 })
+		if (truth.computing_shard(node) == 1)
+			moved = node;
+	CHECK(moved != no_node, "no node went to shard 1");
+	// The last copy of shard 1 is now the one that was pulled, by a node whose home is shard 0. The three nodes can
+	// compute.
 	sim->power_off(5);
-	CHECK(sim->there() == (std::set<int>{ 0, 2, 4 }) && sim->feasible(sim->there()));
-	// the last copy of shard 0 is with that node, which has left the shard: three nodes can do, node 3 back among them
+	CHECK(sim->present_nodes() == (std::set<int>{ 0, 2, 4 }));
+	CHECK(sim->is_feasible(sim->present_nodes()));
+	// Among these three nodes, the last copy of shard 0 is on the node that has left it. They can compute.
 	sim->restart(3);
-	CHECK(sim->feasible({ moved, 3, 5 }));
-	// ... and the same with no tables in its storage, which stage 0 reads: they cannot, though every shard is stored
-	sim->nodes[(size_t)moved].store.tables.clear();
-	CHECK(!sim->feasible({ moved, 3, 5 }) && sim->unstored({ moved, 3, 5 }) == 0);
-	CHECK(sim->feasible(sim->there()));				// (the others of shard 0 hold them)
+	CHECK(sim->is_feasible({ moved, 3, 5 }));
+	// Without the tables that stage 0 reads they cannot, though every shard is stored.
+	sim->nodes[(size_t)moved].storage.tables.clear();
+	CHECK(!sim->is_feasible({ moved, 3, 5 }));
+	CHECK(sim->count_unstored_shards({ moved, 3, 5 }) == 0);
+	CHECK(sim->is_feasible(sim->present_nodes()));  // the others of shard 0 hold the tables
 }
 
-TEST(requester_stopped)
+// Whether a request can still be computed depends on how something is lost: with its node; with the whole storage of a
+// node that comes back; or only what was not written. There are two stages of one shard, with nodes 0 and 2 on the
+// first and 1 and 3 on the second. Each storage holds its own shard.
+TEST(simulated_cluster_can_lose_a_node_or_only_its_storage_or_memory)
 {
-	// (stopped between two tokens, the next asked for by then: that one is given it while it is stopped)
-	const std::unique_ptr<SimulatedCluster> sim = build(asked("stop:r0@10.5-12.5", false), 1);
-	const Requester &q = *sim->requester_of(1);
-	sim->run_until(s_ns(10.5));
-	const size_t had = q.tokens().out().size();
-	CHECK(had > 2 && sim->alive(22) && !sim->running(22));
-	sim->run_until(s_ns(12.4));
-	CHECK(q.tokens().out().size() == had && !sim->requester(22).held.empty());
-	sim->run_until(s_ns(16.5));	// (shorter than a timeout: its request goes on)
-	CHECK(sim->running(22) && sim->requester(22).held.empty() && q.tokens().out().size() > had + 1 && sim->moments.times(Decision::begin) == 1);
+	using Loss = SimulatedCluster::LossKind;
+	SimulateOptions options;
+	options.G = 2, options.P = 1, options.replication = 2, options.extra_nodes = 0, options.shards_per_node = 1;
+	const std::unique_ptr<SimulatedCluster> cluster = build(options, 1);
+	cluster->run_until(s_to_ns(0.5));
+	const std::set<int> one_of_each{ 0, 1 }, both_of_one{ 0, 2 }, all{ 0, 1, 2, 3 };
+	for (const Loss loss : { Loss::node, Loss::storage, Loss::memory }) {
+		CHECK(cluster->can_lose({}, loss));
+		CHECK(cluster->can_lose({ 4 }, loss));  // a requester, which computes nothing
+		CHECK(cluster->can_lose(one_of_each, loss));
+	}
+	CHECK(!cluster->can_lose(both_of_one, Loss::node));
+	CHECK(!cluster->can_lose(both_of_one, Loss::storage));
+	CHECK(cluster->can_lose(all, Loss::memory));
+
+	// What is not written is lost with the memory.
+	FakeStorage &first = cluster->nodes[0].storage, &third = cluster->nodes[2].storage;
+	first.unwritten_weights = { 0 };
+	CHECK(cluster->can_lose({ 0 }, Loss::memory));
+	CHECK(cluster->can_lose({ 2 }, Loss::memory));
+	CHECK(!cluster->can_lose({ 0, 2 }, Loss::storage));
+	third.unwritten_weights = { 0 };
+	CHECK(!cluster->can_lose({ 0, 2 }, Loss::memory));
+	first.unwritten_weights = third.unwritten_weights = {};
+
+	// The same for the tables.
+	third.tables.clear();
+	CHECK(!cluster->can_lose({ 0 }, Loss::node));
+	CHECK(!cluster->can_lose({ 0 }, Loss::storage));
+	CHECK(cluster->can_lose({ 0 }, Loss::memory));
+	first.unwritten_tables = { 0 };
+	CHECK(!cluster->can_lose({ 0 }, Loss::memory));
+
+	// One storage holds everything that is needed. Its node alone is too few. With the others back it is enough,
+	// though their storages are empty.
+	FakeStorage &fourth = cluster->nodes[3].storage;
+	fourth.shards = { 0, 1 };
+	fourth.tables = { 0, 1 };
+	CHECK(!cluster->can_lose({ 0, 1, 2 }, Loss::node));
+	CHECK(cluster->can_lose({ 0, 1, 2 }, Loss::storage));
 }
 
-// A requester cut off with fewer nodes than it counts on (min(nodes_said, S): 9; 8 of 22 with it): those write its request,
-// and it is not taken as accepted for that. Once the cut heals, enough have written it, and it is done
-TEST(requester_accepted_by_as_many_as_it_counts_on)
+// Nodes 0 and 2 of the same cluster are on shard 0. One of them can be lost as long as the other is there or will come
+// back.
+TEST(simulated_cluster_can_lose_a_node_while_another_will_come_back)
+{
+	SimulateOptions options;
+	options.G = 2, options.P = 1, options.replication = 2, options.extra_nodes = 0, options.shards_per_node = 1;
+	const auto can_lose_after = [&](const char *fault) {
+		options.faults = { fault };
+		const std::unique_ptr<SimulatedCluster> cluster = build(options, 1);
+		cluster->run_until(s_to_ns(3));
+		CHECK(cluster->will_come_back(1));
+		CHECK(cluster->will_come_back(0) == cluster->can_lose({ 2 }, SimulatedCluster::LossKind::node), fault);
+		return cluster->will_come_back(0);
+	};
+	for (const char *ends : { "restart:0@2-9", "cut:0@2-9", "stop:0@2-9", "freeze:0@2-9" })
+		CHECK(can_lose_after(ends), ends);
+	for (const char *never_ends : { "kill:0@2", "cut:0@2" })
+		CHECK(!can_lose_after(never_ends), never_ends);
+}
+
+TEST(simulated_cluster_requester_stopped_briefly_goes_on_with_its_request)
+{
+	// It stops between two tokens and has asked for the next one by then. So that token arrives while it is
+	// stopped.
+	const std::unique_ptr<SimulatedCluster> sim = build(asked("stop:r0@10.5-12.5", false), 1);
+	const Requester &requester = *sim->requester_of(1);
+	sim->run_until(s_to_ns(10.5));
+	const size_t had = requester.tokens().tokens.size();
+	CHECK(had > 2);
+	CHECK(sim->is_powered(22));
+	CHECK(!sim->is_running(22));
+	sim->run_until(s_to_ns(12.4));
+	CHECK(requester.tokens().tokens.size() == had);
+	CHECK(!sim->requester(22).held_datagrams.empty());
+	// It was stopped for less than the failure timeout, so its request goes on.
+	sim->run_until(s_to_ns(16.5));
+	CHECK(sim->is_running(22));
+	CHECK(sim->requester(22).held_datagrams.empty());
+	CHECK(requester.tokens().tokens.size() > had + 1);
+	CHECK(sim->moments.count_of(Decision::begin) == 1);
+}
+
+// A requester is cut off together with 8 of the 22 nodes, but it counts on 9 to write its request:
+// min(required_writers, S). The 8 write it, and it is not accepted for that. Once the cut heals enough nodes have
+// written it, and it is done.
+TEST(simulated_cluster_requester_is_accepted_only_by_enough_writers)
 {
 	const std::unique_ptr<SimulatedCluster> sim = build(asked("cut:0-7,r0@0.5-20", false), 1);
-	const Requester &q = *sim->requester_of(1);
-	sim->run_until(s_ns(19));
-	int wrote = 0;
-	for (const SimulatedNode &n : sim->nodes)
-		wrote += n.machine.node->requests().said(q.request_id.requester) == RequestSaid{ q.request_id, 0 };
-	CHECK(q.request_id && wrote == 8 && !q.accepted() && q.tokens().out().empty(), std::format("{} wrote it", wrote));
-	sim->run_until(s_ns(80), [&] { return q.done(); });
-	CHECK(q.accepted() && q.done());
+	const Requester &requester = *sim->requester_of(1);
+	sim->run_until(s_to_ns(19));
+	int writer_count = 0;
+	for (const SimulatedNode &node : sim->nodes)
+		writer_count += node.device.node->request_headers().report_for(requester.request_id.requester) ==
+			RequestReport{ requester.request_id, 0 };
+	CHECK(requester.request_id);
+	CHECK(writer_count == 8, std::format("{} wrote it", writer_count));
+	CHECK(!requester.is_accepted());
+	CHECK(requester.tokens().tokens.empty());
+	sim->run_until(s_to_ns(80), [&] { return requester.has_all_tokens(); });
+	CHECK(requester.is_accepted());
+	CHECK(requester.has_all_tokens());
 }
 
-// One requester asks a second request once it has every token of the first: at the same endpoint, by a number past
-// those it said
-TEST(requester_asks_another)
+// One requester asks a second request once it has every token of the first. It keeps its endpoint and takes a number
+// past those it has used.
+TEST(simulated_cluster_requester_asks_a_second_request_under_a_new_number)
 {
-	SimulateOptions o;
-	o.G = 2, o.P = 1, o.replication = 2, o.spares = 1, o.store = 2, o.n_gen = 4;
-	o.requests = 2, o.one_requester = true;
-	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
-	const int x = sim->env.layout.N;
-	CHECK(sim->requesters.size() == 1 && sim->net.endpoints() == x + 1);
-	sim->run_until(s_ns(120), [&] { return sim->requester_of(2)->done(); });
-	// (having every token of the first it said number 2)
-	CHECK(sim->requester_of(1)->request_id == (RequestId{ x, 1 }) && sim->requester_of(2)->request_id == (RequestId{ x, 3 }));
-	CHECK(sim->env.request_no({ x, 3 }) == 2 && sim->env.request_no({ x, 2 }) == 0);
-	for (const uint32_t k : { 1u, 2u })
-		CHECK(sim->requester_of(k)->tokens().out() == sim->env.refs.at(k).tokens && !sim->given_up(k), std::format("request {}", k));
-	CHECK(sim->requester_of(2)->started() >= sim->requester_of(1)->tokens().came_at().back() + s_ns(o.stagger) && sim->moments.times(Decision::begin) == 2);
+	SimulateOptions options;
+	options.G = 2, options.P = 1, options.replication = 2, options.extra_nodes = 1, options.shards_per_node = 2,
+	options.n_gen = 4;
+	options.requests = 2, options.one_requester = true;
+	const std::unique_ptr<SimulatedCluster> sim = build(options, 1);
+	const int endpoint = sim->env.layout.N;
+	CHECK(sim->requesters.size() == 1);
+	CHECK(sim->network.endpoint_count() == endpoint + 1);
+	sim->run_until(s_to_ns(120), [&] { return sim->requester_of(2)->has_all_tokens(); });
+	// It used number 2 to say that it had every token of the first.
+	const Requester &first = *sim->requester_of(1), &second = *sim->requester_of(2);
+	CHECK(first.request_id == (RequestId{ endpoint, 1 }));
+	CHECK(second.request_id == (RequestId{ endpoint, 3 }));
+	CHECK(sim->env.request_number({ endpoint, 3 }) == 2);
+	CHECK(sim->env.request_number({ endpoint, 2 }) == 0);
+	for (const uint32_t request : { 1u, 2u }) {
+		CHECK(sim->requester_of(request)->tokens().tokens == sim->env.references.at(request).tokens,
+			std::format("request {}", request));
+		CHECK(!sim->is_given_up(request), std::format("request {}", request));
+	}
+	CHECK(second.started_at() >= first.tokens().arrived_at.back() + s_to_ns(options.stagger));
+	CHECK(sim->moments.count_of(Decision::begin) == 2);
 }
 
-// ... or before: the first is given up. No token of it comes to anyone from then on, and what is sent goes to the
-// process that asks the second
-TEST(requester_gives_one_up_for_another)
+// The second request begins before the first is done, so the first is given up. It gets no more tokens, and what is
+// sent to the endpoint goes to the process that asks the second.
+TEST(simulated_cluster_requester_gives_up_the_first_request_for_the_second)
 {
-	SimulateOptions o;
-	o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3, o.n_gen = 20;
-	o.requests = 2, o.one_requester = true, o.every = 8;
-	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
-	sim->run_until(s_ns(8.9));
-	const size_t had = sim->requester_of(1)->tokens().out().size();
-	CHECK(had > 0 && had < 20 && !sim->given_up(1) && !sim->requester_of(2)->on());
-	sim->run_until(s_ns(30));
-	CHECK(sim->given_up(1) && !sim->given_up(2) && sim->requester_of(2)->on() && sim->requester(22).asks == 1);
-	CHECK(sim->requester_of(1)->tokens().out().size() <= had + 1);
+	SimulateOptions options = small_layout(20);
+	options.requests = 2, options.one_requester = true, options.every = 8;
+	const std::unique_ptr<SimulatedCluster> sim = build(options, 1);
+	sim->run_until(s_to_ns(8.9));
+	const Requester &first = *sim->requester_of(1), &second = *sim->requester_of(2);
+	const size_t had = first.tokens().tokens.size();
+	CHECK(had > 0);
+	CHECK(had < 20);
+	CHECK(!sim->is_given_up(1));
+	CHECK(!second.has_started());
+	sim->run_until(s_to_ns(30));
+	CHECK(sim->is_given_up(1));
+	CHECK(!sim->is_given_up(2));
+	CHECK(second.has_started());
+	CHECK(sim->requester(22).current_request_index == 1);
+	CHECK(first.tokens().tokens.size() <= had + 1);
 }
 
-// A requester gone for good in the midst of its request: nothing goes by it. The nodes compute the request to its last
-// token, keep it, and go on to the next one's; of the one nobody will say that it ended the oracle asks nothing
-TEST(requester_gone)
+// A requester goes away for good in the middle of its request. The nodes compute that request to its last token, keep
+// it, and go on to the next one. The oracle asks for no end of a request that nobody will report as ended.
+TEST(simulated_cluster_finishes_the_request_of_a_requester_that_is_killed)
 {
-	const SimulateOptions o = asked("kill:r0@10", true);
-	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
-	Oracle oracle(*sim, recovery_of(o, sim->env.layout, sim->env.set), rates_of(o, sim->env.layout, sim->env.set));
+	const SimulateOptions options = asked("kill:r0@10", true);
+	const std::unique_ptr<SimulatedCluster> sim = build(options, 1);
+	Oracle oracle(*sim, recovery_of(options, sim->env.layout, sim->env.settings),
+		rates_of(options, sim->env.layout, sim->env.settings));
 	sim->watcher = &oracle;
-	sim->run_until(s_ns(100));
-	CHECK(!sim->alive(22) && sim->requester_of(2)->done() && !sim->requester_of(1)->done());
-	CHECK(sim->moments.times(Decision::begin) == 2 && sim->moments.times(Decision::evict) == 0);
-	CHECK(oracle.let_go().empty() && oracle.verify().problems.empty());
+	sim->run_until(s_to_ns(100));
+	CHECK(!sim->is_powered(22));
+	CHECK(sim->requester_of(2)->has_all_tokens());
+	CHECK(!sim->requester_of(1)->has_all_tokens());
+	CHECK(sim->moments.count_of(Decision::begin) == 2);
+	CHECK(sim->moments.count_of(Decision::put_off) == 0);
+	CHECK(oracle.find_unreleased_state().empty());
+	CHECK(oracle.verify().problems.empty());
 	const RequestId first = sim->requester_of(1)->request_id;
-	for (const SimulatedNode &n : sim->nodes)
-		CHECK(n.machine.node->requests().computed(first) && !oracle.truth.known(2, { n.machine.id }), std::format("node {}", n.machine.id));
+	for (const SimulatedNode &node : sim->nodes) {
+		const RequestHeaders &headers = node.device.node->request_headers();
+		CHECK(headers.is_in_storage(request_name(first)), node.device.name());
+		// Every token is written.
+		CHECK(!headers.is_unfinished(first), node.device.name());
+		CHECK(!oracle.truth.is_known_to(2, { node.device.id }), node.device.name());
+	}
 }
 
-}	// namespace simulator
+// A run is held to its budget by this maximum and the next (run.cpp). If one were not kept, that check would always
+// pass. Each is the most that any node had at any time, not what is there at the end.
+TEST(simulated_cluster_keeps_the_max_of_names_a_node_asked_for)
+{
+	const std::unique_ptr<SimulatedCluster> cluster = build(asked("kill:4@10", false), 1);
+	MaxSeen seen(*cluster);
+	cluster->watcher = &seen;
+	cluster->run_until(s_to_ns(80), [&] { return cluster->requester_of(1)->has_all_tokens(); });
+	CHECK(cluster->requester_of(1)->has_all_tokens());
+	CHECK(seen.max_asked_names > 1);
+	CHECK(cluster->max_asked_names == seen.max_asked_names);
+	size_t asked_name_count_at_the_end = 0;
+	for (const SimulatedNode &node : cluster->nodes)
+		asked_name_count_at_the_end =
+			std::max(asked_name_count_at_the_end, node.device.node->fetcher().asked_name_count());
+	CHECK(asked_name_count_at_the_end < seen.max_asked_names);
+}
+
+// The storages here are so slow that a node goes on before the step it made is written.
+TEST(simulated_cluster_keeps_the_max_of_unwritten_steps_of_a_node)
+{
+	SimulateOptions options = asked("kill:4@10", false);
+	options.device.storage.mbs = 1;
+	const std::unique_ptr<SimulatedCluster> cluster = build(options, 1);
+	MaxSeen seen(*cluster);
+	cluster->watcher = &seen;
+	cluster->run_until(s_to_ns(200), [&] { return cluster->requester_of(1)->has_all_tokens(); });
+	CHECK(cluster->requester_of(1)->has_all_tokens());
+	CHECK(seen.max_unwritten_steps > 1);
+	CHECK(cluster->max_unwritten_steps == seen.max_unwritten_steps);
+	cluster->run_until(cluster->env.queue.now + s_to_ns(20));
+	for (const SimulatedNode &node : cluster->nodes)
+		CHECK(node.device.node->logs().count_unwritten_steps() == 0, node.device.name());
+}
+
+}  // namespace simulator

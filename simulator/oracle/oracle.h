@@ -1,21 +1,15 @@
-// The simulation's oracle of a run (simulated_cluster.h): it watches the cluster as it runs (Watcher: after each input of
-// a node's process) and checks what the run left at its end, reading the cluster and never writing it. It judges four
-// things:
-// - right, in any world: each token a requester or a node has is that of the request computed in one place (the
-//   reference), and so is each step's KV cache (Record::wrong); and what the nodes go by is so: a node has what its
-//   record says it has (untrue), it begins no step of a request that its storage says ended, and its compute side holds
-//   one KV cache a lane at most (wrong);
-// - complete, in one sentence: while the nodes that run and all reach each other (GroundTruth::world) can compute a
-//   request (SimulatedCluster::feasible), each request they are to go on with goes a step on within the longest a
-//   recovery takes (Recovery), until its last step is made and its requester has every token (stuck). What was
-//   lost, who holds what, whether a node leads, whether the requester is there: none of it is asked, only how long it
-//   may take is of what was lost;
-// - sparing: a node's KV cache goes back by its own node's failing or moving alone (taken_back_for_others), a shard is
-//   left with no node by a failure alone (emptied), nothing is kept of a request that is over (let_go), and a node
-//   with all it takes for its next step computes it (idle);
-// - in time: no part of a recovery takes more than so many times what it is to of the resources there are (Pace).
-// It counts, and judges nothing by it, the steps a node began with all they take of others in its log already
-// (replayed), and the KV caches a process let go of while its lane's request went on (taken_back).
+// The oracle watches a simulated run (ClusterWatcher), checks it as it goes and judges it at its end. It only reads the
+// cluster. It judges four things:
+// - correct, whatever the faults: every token and every step's KV cache is that of the reference, the request computed
+//   in one place (RunRecord::failures). A node has what its record says it has, begins no step of a request that its
+//   storage says ended, and has at most one KV cache.
+// - complete: while the connected nodes (GroundTruth::connected_nodes) can compute a request, every request that should
+//   make progress does so within the longest time a recovery may take, until its requester has every token. That time
+//   depends on what was lost (Recovery). Nothing else about the faults counts.
+// - sparing: a KV cache goes back only if its own node fails or moves. Only a failure leaves a shard without a node.
+//   Nothing is kept of a request that is over. A node that can compute its next step does so.
+// - in time: no part of a recovery takes much longer than the resources allow (RecoveryPace).
+// It also counts, without judging them, the steps that nodes replay from their logs and the KV caches that go back.
 #pragma once
 #include <cstdint>
 #include <map>
@@ -27,121 +21,180 @@
 #include "protocol/base/request_steps.h"
 #include "simulator/cluster/simulated_cluster.h"
 #include "simulator/oracle/ground_truth.h"
-#include "simulator/oracle/pace.h"
+#include "simulator/oracle/recovery_pace.h"
 
 namespace simulator {
 
-// The longest a recovery takes, of the run's facts (recovery_of, simulator/run/build.h), by what was lost: what is lost
-// is found and nodes are where it was; the nodes on a shard whose weights their storage lacks pull them, all of the one
-// node left that holds them, its link up shared (what a node pulls only to have one more goes after: Uplink); a shard is
-// read; then the shards behind make again every step they lack up to the next one, each stage at another step at a time,
-// as in a pipeline
+// The longest a recovery may take, from the run's facts (recovery_of, simulator/run/build.h) and from what was lost.
+// First the loss is found and nodes move to where they are needed. Then the nodes that lack their shard's weights pull
+// them, all from one node, which shares its uplink among them. Then a shard is loaded. Then the shards behind make
+// their missing steps again, up to the next one, each stage at another step, as in a pipeline.
 struct Recovery {
-	double found_s = 0;
-	double pull_s = 0;	// a shard's weights pulled of one node and written, for each of those that pull of it at once
-	int pulls_most = 0;	// ... that many at the most
-	double load_s = 0;	// ... read
-	double chunk_s = 0, token_s = 0;	// a step on the slowest stage: of a prompt's chunk, of a token
+	double detect_s = 0;
+	double pull_s = 0;   // to pull and write one shard's weights, for each node that pulls at once
+	int max_pulls = 0;   // more pulls than this take no longer
+	double load_s = 0;   // to load a shard
+	double chunk_s = 0;  // a step of a prompt chunk, on the slowest stage
+	double token_s = 0;  // a step of one token, on the slowest stage
 	int stages = 1;
-	// step `next` made, the shard furthest behind `behind` steps before the one before it, `pulls` nodes pulling their shard's weights
-	double s(const protocol::RequestSteps &steps, int32_t next, int32_t behind, int pulls) const;
+	// The time until step `next` is made, if the shard furthest behind lacks the `behind` steps before it and
+	// `pulls` nodes pull their shard's weights.
+	double duration_s(const protocol::RequestSteps &steps, int32_t next, int32_t behind, int pulls) const;
 };
 
-struct Oracle final : Watcher {
-	Oracle(const SimulatedCluster &sim, const Recovery &recovery, const Rates &rates)
-		: sim(sim), truth(sim), graph(sim.env.graph), recovery(recovery), pace(truth, rates) {}
-	const SimulatedCluster &sim;
+struct Oracle final : ClusterWatcher {
+	Oracle(const SimulatedCluster &cluster, const Recovery &recovery, const RecoveryRates &rates)
+		: cluster(cluster),
+		  truth(cluster),
+		  graph(cluster.env.graph),
+		  recovery(recovery),
+		  pace(truth, rates)
+	{
+	}
+	const SimulatedCluster &cluster;
 	const GroundTruth truth;
-	const protocol::Graph &graph;	// the layout's: every node on its home
+	const protocol::Graph &graph;  // of the layout: every node on its home shard
 	const Recovery recovery;
-	Pace pace;
 
-	void after(int n, const protocol::NodeState &before) override;
-	void second() override;
+	// ---- as the run goes
+	void on_input_handled(int node, const protocol::NodeState &before) override;
+	void on_second() override;
+	// Nothing more is expected for the request. Its requester has every token, went away, or asked its next
+	// request; or it is cut off for good, and the last step is made or no node has the request.
+	bool is_over(uint32_t request) const;
 
-	// Nothing more is asked of the run for the request: its requester has every token, or went away, or asks another
-	// since, or is cut off for good and the last token is made
-	bool over(uint32_t request) const;
-
-	std::vector<std::string> stuck;		// a request that went no step on for longer than a recovery takes
-	double nearest = 0;			// the most of that time a request took to a step, of all of it
-	std::vector<std::string> untrue;	// what a node said it had, and had not
-	uint64_t idle = 0;			// the seconds a node was found with its next step's inputs, and no step begun
-	std::string idle_first;
-	// The steps begun whose values of others (the step's input, its rows, each all-reduce's sum: those its stage's log
-	// is to hold) were in the node's log of the stage already, every one: a step it has no one to ask for. And the
-	// times a process's KV cache of a request its lane goes on with came to be after an earlier step, or none; a process
-	// started again is another, and not counted. Of those, the ones by nothing of the node's own (it is on the shard it
-	// was on): it gave its KV cache up for another's sake, which nothing in the protocol is to ask (NoneTakenBack)
-	uint64_t replayed = 0, taken_back = 0;
-	std::vector<std::string> taken_back_for_others;
-
-	// NoneEmptied: a node left its shard for another and no node up is on it, though
-	// no node failed of those whose words it went by: the node whose word it went on (Node::spared_by), the node that
-	// one had gone on as it left the shard itself, and so on (left). A fault of any other node excuses nothing
-	struct Emptied {
-		uint64_t t;
-		int node, from, on;	// ... the node whose word it went on (-1: none)
-	};
-	std::vector<Emptied> emptied;
-
-	std::map<uint32_t, uint64_t> made;	// by request: when its last token was, whether or not its requester was there to take it
-
-	std::vector<std::string> wrong;		// what the lane adds, broken
-
+	// ---- after it
 	struct Verdict {
 		std::vector<std::string> problems;
-		size_t wrong = 0;	// what was wrong, done or not: the steps logged so, the requesters' tokens not the reference's
+		// Failed checks of steps and wrong tokens at the requesters. Counted whether the run finished or not.
+		size_t wrong_count = 0;
 	};
-	Verdict verify() const;				// after the run
-	std::vector<std::string> let_go() const;	// LetGo: once a request ended, no node keeps anything of it
-	std::vector<std::string> waiting(size_t most = 16) const;	// of a run that did not finish: where each request waits
+	Verdict verify() const;
+	// What nodes still keep of requests that ended (NothingKeptAfterDone: nothing).
+	std::vector<std::string> find_unreleased_state() const;
+	// Where each request waits, for a run that did not finish.
+	std::vector<std::string> describe_waiting(size_t max_lines = 16) const;
+
+	// ---- what it found: not correct
+	std::vector<std::string> broken_rules;   // rules a node's process must keep, broken
+	std::vector<std::string> false_records;  // what a node said it had, and had not
+
+	// ---- what it found: not complete
+	std::vector<std::string> stalled_requests;  // no progress for longer than a recovery may take
+	double max_stall_share = 0;                 // the largest share of that time that was used (1: all)
+
+	// ---- what it found: not sparing
+	// KV caches that went back although their node neither failed nor moved. Nothing in the protocol may ask a node
+	// to give up its KV cache for another node.
+	std::vector<std::string> unexcused_rollbacks;
+	// A node moved off its shard, no running node is on the shard, and no failure excuses that. A failure excuses
+	// it only if it hit the node on whose word this one left (Node::move_confirmed_by), or the node on whose word
+	// that one had left the shard, and so on, after that word was given.
+	struct EmptiedShard {
+		uint64_t at = 0;  // when it left
+		int node = protocol::no_node;
+		int shard = protocol::no_shard;        // the shard it left
+		int confirmed_by = protocol::no_node;  // the node on whose word it left (no_node: none)
+	};
+	std::vector<EmptiedShard> emptied_shards;
+	uint64_t idle_seconds = 0;  // in which a node had its next step's inputs and did not begin it
+	std::string first_idle;     // describes the first of them
+
+	// ---- what it found: not in time
+	RecoveryPace pace;
+
+	// ---- counted, not judged
+	// Steps begun although the node's log of the stage already held everything they take from other nodes.
+	uint64_t replayed_step_count = 0;
+	// How often a KV cache went back to an earlier step, or to none, while the lane stayed on its request. A
+	// process that started again has a new KV cache, which does not count.
+	uint64_t rollback_count = 0;
+	// By request: when its last token was made, whether or not its requester was there to take it.
+	std::map<uint32_t, uint64_t> last_token_made_at;
 
 private:
-	// What a request stands on, by node, as of a second: each node of the world, its process (life; 0: not of the world),
-	// the shard it serves and the step its KV cache of the request is after (GroundTruth)
-	struct Stand {
-		uint64_t life = 0;
-		int shard = -1;
-		int32_t step = protocol::NONE;
-	};
-	std::vector<Stand> stand(uint32_t request, const std::vector<int> &world) const;
-	bool lost(const std::vector<Stand> &before, const std::vector<Stand> &now) const;
-	// A request on its way. How far it is: the steps made, the tokens its requester has; both only grow, until something
-	// it stands on is lost. waited_s: the seconds since then, or since it last went on, in which it was to go on;
-	// behind, pulls: the most of each in them (Recovery::s)
-	struct Going {
-		bool looked = false;
-		int32_t made = protocol::NONE;
-		size_t had = 0;
-		double waited_s = 0;
-		int32_t behind = 0;
-		int pulls = 0;
-		bool told = false;	// said to be stuck
-	};
-	struct Watched {
-		std::vector<Stand> on;
-		Going going;
-	};
-	std::map<uint32_t, Watched> watched;
-	std::string where(uint32_t request, const std::vector<Stand> &on, int32_t made) const;
+	// ---- the start of a message
+	std::string at_node(int node) const;             // the time and the node
+	std::string at_node_on_request(int node) const;  // the same, with its shard and its lane's request
 
-	bool begun_of_log(int n) const;
-	void idling(int n);
-	void says_true(int n, const protocol::LaneRecord &seen);
-	void said_held(int n, const protocol::Name &v);
-	void log_true(int n, bool parts, int32_t from, int32_t to);
-	std::map<int, uint64_t> logs_lost;	// by node: the times its storage lost values of its logs, as last looked at (after)
-	// The keep model's ghost: each node's last move off a shard in its process (by node and shard): the node whose word
-	// it went on (-1: none), the life that word was said in, and the process that moved (Machine::incarnation)
-	struct Leave {
-		int32_t on = -1;
-		protocol::Life word;
-		uint32_t incarnation = 0;
+	const protocol::Node &process_of(int node) const { return *cluster.nodes[(size_t)node].device.node; }
+	uint32_t request_of(int node) const { return cluster.env.request_number(process_of(node).lane().request()); }
+
+	// ---- after an input: its KV cache, and the step it begins
+	void check_one_kv_cache(int node);
+	void check_no_rollback(int node, const protocol::NodeState &before);
+	void check_step_start(int node);
+	bool is_replayed_step(int node) const;
+	void record_last_token(int node);
+
+	// ---- after an input: what its record claims
+	// The two parts of a log: the values every shard of the stage logs alike, and the shard's own partial sums of
+	// the handoff.
+	enum class LogPart { shared, partial_sums };
+	void check_record(int node, const protocol::LogProgress &looked_at);
+	void check_is_held(int node, const protocol::ValueName &name);
+	bool is_in_any_log(int node, const protocol::ValueName &name) const;
+	void check_log(int node, LogPart kind, int32_t from);
+	void check_values_of_other_stages(int node);
+	void check_values_of_step(int node);
+
+	// ---- after an input: the shard it left
+	// How a node last left a shard.
+	struct Departure {
+		int32_t confirmed_by = protocol::no_node;        // the node on whose word it left (no_node: none)
+		protocol::Incarnation confirmed_by_incarnation;  // the incarnation that gave the word
+		uint32_t process_number = 0;                     // the process that left (SimulatedDevice::incarnation)
 	};
-	std::map<std::pair<int, int>, Leave> leaves;
-	std::map<int, uint32_t> process;	// by node: its process as last looked at (after)
-	void left(int n, int from);				// node n left shard `from`: NoneEmptied
+	void check_shard_left(int node, int shard);
+	bool is_any_node_on(int shard, int except) const;
+	bool is_excused_by_failure(const Departure &departure, int shard) const;
+
+	std::map<std::pair<int, int>, Departure> departures_;  // by node and shard
+	std::map<int, uint32_t> incarnations_;                 // by node: its process when it was last looked at
+	std::map<int, uint64_t> lost_log_versions_;            // by node: its storage's lost_log_version then
+
+	// ---- every second: idle nodes, and requests that stand still
+	void check_not_idle(int node);
+	// What a request stands on at one node, as of a second.
+	struct NodePosition {
+		uint64_t life = 0;                 // SimulatedDevice::life (0: the node is not connected)
+		int shard = protocol::no_shard;    // the shard it is on
+		int32_t step = protocol::no_step;  // the last step in its KV cache of the request
+	};
+	// How far a request is. Both numbers only grow, until the request loses something it stands on.
+	struct Progress {
+		bool has_started = false;
+		int32_t last_step_made = protocol::no_step;
+		size_t token_count = 0;
+		// The seconds without progress in which there should have been some, since the last progress or loss;
+		// and the most that Recovery::duration_s has to count with in them.
+		double stalled_s = 0;
+		int32_t max_steps_behind = 0;
+		int max_pulls = 0;
+		bool is_reported = false;  // the stall was reported
+	};
+	struct WatchedRequest {
+		std::vector<NodePosition> positions;  // by node
+		Progress progress;
+	};
+	std::map<uint32_t, WatchedRequest> watched_requests_;  // by request
+
+	std::vector<NodePosition> positions_for(uint32_t request, const std::vector<int> &connected_nodes) const;
+	bool is_position_lost(const std::vector<NodePosition> &before, const std::vector<NodePosition> &now) const;
+	int pulls_to_come(const std::vector<int> &connected_nodes) const;
+	void update_progress(uint32_t request, const std::vector<int> &connected_nodes, WatchedRequest &watched) const;
+	bool should_progress(uint32_t request, const std::vector<int> &connected_nodes, uint32_t first,
+		const Progress &progress) const;
+	int32_t slowest_shard_step(const std::vector<NodePosition> &on) const;
+	void add_stalled_second(WatchedRequest &watched, int pulls) const;
+	void check_not_stalled(uint32_t request, WatchedRequest &watched);
+	std::string describe_stall(uint32_t request, const std::vector<NodePosition> &on, int32_t last_step) const;
+
+	// ---- at the end
+	std::vector<std::string> describe_emptied_shards() const;
+	size_t check_requester_tokens(uint32_t request, std::vector<std::string> &problems) const;
+	void check_node_tokens(uint32_t request, std::vector<std::string> &problems) const;
+	std::vector<std::string> find_unreleased_state_on(int node, uint32_t request) const;
 };
 
-}	// namespace simulator
+}  // namespace simulator

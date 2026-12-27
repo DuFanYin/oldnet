@@ -1,9 +1,7 @@
-// A node of the simulation, put together as runtime/node/node.cpp puts a real one: its device (machine.h), its storage
-// (storage.h), its compute side (compute.h) and its way out (the network's); and the lives of its process: it starts,
-// goes with the power, is stopped and goes on, and its storage is wiped. The process holds nothing of a life before
-// it: what it held goes with the power and again as it starts.
+// A simulated node, put together as runtime/node/node.cpp puts together a real one: its device, its storage, its
+// compute side and its way out to the network. It also carries out what happens to the process: start, power off, stop,
+// resume, and the wipe of its storage. A new process keeps nothing that an earlier one held in memory.
 #pragma once
-#include <string>
 #include <vector>
 
 #include "protocol/io/network.h"
@@ -12,36 +10,44 @@
 
 namespace simulator {
 
-// what a node's process sends goes to the network once its core has sent it
-struct NodeIo : protocol::NodeNetwork {
-	NodeIo(SimulationEnvironment &env, Network &net, Machine &m) : env(env), net(net), m(m) {}
-	void send(int to, std::vector<char> &&d) override;
+// Sends what a node's process sends, once the node's core has done the work of sending it.
+struct SimulatedNodeNetwork : protocol::NodeNetwork {
+	SimulatedNodeNetwork(SimulationEnvironment &env, Network &network, SimulatedDevice &device)
+		: env_(env),
+		  network_(network),
+		  device_(device)
+	{
+	}
+	void send(int to, std::vector<char> &&datagram) override;
 
 private:
-	SimulationEnvironment &env;
-	Network &net;
-	Machine &m;
+	SimulationEnvironment &env_;
+	Network &network_;
+	SimulatedDevice &device_;
 };
 
 struct SimulatedNode {
-	SimulatedNode(SimulationEnvironment &env, Network &net, int id);
-	Machine machine;
-	FakeStorage store;
+	SimulatedNode(SimulationEnvironment &env, Network &network, int id);
+	SimulatedDevice device;
+	FakeStorage storage;
 	FakeCompute compute;
 
-	void start();				// its process starts: its memory empty, its storage as it is; it loads its home shard
-	void power_off();			// its power goes, its process with it
-	void stop(bool kernel_too);		// its process does not run (kernel_too: nor its kernel, which loses what comes)
-	void resume(EndpointProcesses &hosts);	// ... runs again: what its kernel took is taken again, through hosts
-	void wipe();				// (off) its storage emptied, its incarnation with it
-	void take(int from, std::vector<char> &&d);	// a datagram for its process, in its turn of the core (or held, stopped)
-	// what it says of its storage where that is not as the layout has it, as its own steps go by it: the tables as they
-	// were when its weights were loaded (Residence::as_loaded)
-	protocol::OffLayout as_loaded() const;
+	void start();                      // its process starts with an empty memory and loads its home shard
+	void power_off();                  // its power goes, and its process with it
+	void stop();                       // its process does not run; its kernel still queues what arrives
+	void freeze();                     // its kernel does not run either: what arrives is lost
+	void resume(EndpointHost &hosts);  // it runs again and takes, through hosts, what its kernel queued
+	void wipe();                       // only while off: empties its storage, incarnation included
+	// Gives its process a datagram, in turn on the core. While it is stopped its kernel holds the datagram, or
+	// loses it if frozen.
+	void receive(int from, std::vector<char> &&datagram);
+	// The storage report that its own steps go by: the tables count as they were when its weights were loaded
+	// (HostedShard::storage_diff_for_steps).
+	protocol::StorageDiff storage_diff_at_load() const;
 
 private:
-	SimulationEnvironment &env;
-	void process_gone();		// what the process held, and what it asked of the device
+	SimulationEnvironment &env_;
+	void drop_process_state();  // drops what the process held and what it asked of the device
 };
 
-}	// namespace simulator
+}  // namespace simulator

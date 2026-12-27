@@ -1,77 +1,100 @@
 #include "simulator/model/reference.h"
 
-#include <algorithm>
-
 #include "protocol/base/names.h"
 #include "simulator/model/fake_model.h"
+#include "simulator/model/fake_values.h"
 
 using namespace protocol;
 
 namespace simulator {
 
-Reference reference(const ModelOnLayout &model, uint32_t request, const std::vector<int32_t> &prompt, int n_gen)
+namespace {
+
+// What a step takes from the sum at one of its all-reduces (digest_of_sum). It is worked out from the KV caches,
+// without making the bytes of the partial sums. The compute side does make them, so this checks it.
+uint64_t digest_from_partial_sums(const Layout &layout, int stage, const std::vector<uint64_t> &kv_caches,
+	uint64_t running_hash, int allreduce, const AllreduceBytes &token_bytes, int token_count)
 {
-	const Layout &layout = model.layout;
-	const FakeModel &md = model.fake;
-	Reference r;
-	r.n_gen = n_gen;
-	r.steps = RequestSteps((int)prompt.size(), model.set.chunk_len, n_gen);
-	const int M = r.steps.M(), last = r.last();
-	std::vector<uint64_t> kv(layout.S);
-	for (int q = 0; q < layout.S; q++)
-		kv[q] = kv_cache0(q, request);
-	for (int i = 0; i <= last; i++) {
-		const int pos = r.steps.pos(i), T = r.steps.T(i);
-		std::vector<int32_t> toks;
-		if (i < M)
-			toks.assign(prompt.begin() + pos, prompt.begin() + pos + T);
-		else
-			toks = { r.tokens.back() };
-		uint64_t hd = 0, handoff = 0;	// what the stage before hands on, the sum of its handoff
-		for (int g = 0; g < layout.G; g++) {
-			uint64_t acc = input(pos, toks, hd);
-			if (layout.P < 2)
-				acc = mix64(acc, kv[layout.shard(g, 0)]);
-			// all-reduce j's sum of stage g's partial sums, as the step goes on with it (sum_said)
-			auto said = [&](int j, size_t own, size_t n) {
-				uint64_t x = 0;
-				for (int k = 0; k < layout.P && own; k++)
-					x = mix64(x, head_of(mix64(partial(kv[layout.shard(g, k)], acc, j), own_salt), own));
-				for (int sl = 0; sl < layout.P; sl++) {
-					uint64_t s = 0;
-					for (int k = 0; k < layout.P; k++)
-						s = mix64(s, digest_of_slice(partial(kv[layout.shard(g, k)], acc, j), n, sl, layout.P));
-					x = mix64(x, head_of(s, slice_of(n, sl, layout.P).size));
-				}
-				return x;
-			};
-			if (model.hands_in(g))
-				acc = mix64(acc, handoff);
-			for (int j = 0; j < model.own_allreduces(g); j++) {
-				const AllreduceBytes &b = model.shape.stages[(size_t)g].allreduces[(size_t)j];
-				acc = mix64(acc, said(j, b.own * T, b.added * T));
-			}
-			if (model.hands_off(g)) {
-				const AllreduceBytes b = model.shape.stages[(size_t)g].handoff;
-				handoff = said(handoff_round, b.own * T, b.added * T);
-			}
-			if (g == layout.G - 1 && r.steps.final(i)) {	// the head: every shard's rows, in shard order
-				const uint64_t in = digest_of_bytes(head_input(acc), md.head_in_bytes);
-				LocalArgmax best{ no_token, -1 };
-				for (int q = 0; q < layout.S; q++) {
-					const LocalArgmax b = head(in, q, layout.S, md.vocab);
-					if (better(b, best))
-						best = b;
-				}
-				r.tokens.push_back(best.token);
-			}
-			for (int k = 0; k < layout.P; k++)
-				kv[layout.shard(g, k)] = next_kv_cache(kv[layout.shard(g, k)], acc);
-			hd = digest_of_bytes(hidden(acc), model.handed_bytes() * T);
-		}
-		r.kv_cache_hash.push_back(kv);
+	const size_t own = token_bytes.own * token_count, added = token_bytes.added * token_count;
+	std::vector<uint64_t> partial_sums;  // by rank
+	for (int rank = 0; rank < layout.P; rank++)
+		partial_sums.push_back(partial_sum_hash(kv_caches[layout.shard(stage, rank)], running_hash, allreduce));
+	uint64_t sum = 0;
+	if (own)
+		for (const uint64_t partial_sum : partial_sums)
+			sum = mix64(sum, leading_bytes(mix64(partial_sum, own_salt), own));
+	for (int slice = 0; slice < layout.P; slice++) {
+		uint64_t slice_of_sum = 0;
+		for (const uint64_t partial_sum : partial_sums)
+			slice_of_sum = mix64(slice_of_sum, digest_of_slice(partial_sum, added, slice, layout.P));
+		sum = mix64(sum, leading_bytes(slice_of_sum, slice_range(added, slice, layout.P).size));
 	}
-	return r;
+	return sum;
 }
 
-}	// namespace simulator
+// The token of a step: the best of all shards' head rows.
+int32_t best_token(uint64_t head_input_digest, int shard_count, int vocab_size)
+{
+	LocalArgmax best{ no_token, -1 };
+	for (int shard = 0; shard < shard_count; shard++) {
+		const LocalArgmax best_of_shard = fake_argmax(head_input_digest, shard, shard_count, vocab_size);
+		if (is_better(best_of_shard, best))
+			best = best_of_shard;
+	}
+	return best.token;
+}
+
+}  // namespace
+
+Reference compute_reference(const ModelOnLayout &model, uint32_t request, const std::vector<int32_t> &prompt, int n_gen)
+{
+	const Layout &layout = model.layout;
+	Reference reference;
+	reference.n_gen = n_gen;
+	reference.steps = RequestSteps((int)prompt.size(), model.settings.chunk_len, n_gen);
+	std::vector<uint64_t> kv_caches(layout.S);  // by shard
+	for (int shard = 0; shard < layout.S; shard++)
+		kv_caches[shard] = empty_kv_cache_hash(shard, request);
+	for (int32_t step = 0; step <= reference.last_step(); step++) {
+		const int position = reference.steps.first_position(step),
+			  token_count = reference.steps.token_count(step);
+		std::vector<int32_t> tokens;
+		if (step < reference.steps.prompt_step_count())
+			tokens.assign(prompt.begin() + position, prompt.begin() + position + token_count);
+		else
+			tokens = { reference.tokens.back() };
+		uint64_t hidden_digest = 0;  // of the output of the stage before
+		uint64_t handoff_sum = 0;    // what the step takes from the handoff of the stage before
+		for (int stage = 0; stage < layout.G; stage++) {
+			const ModelShape::StageShape &stage_shape = model.shape.stages[(size_t)stage];
+			uint64_t running_hash = step_input_hash(position, tokens, hidden_digest);
+			if (layout.P < 2)
+				running_hash = mix64(running_hash, kv_caches[layout.shard(stage, 0)]);
+			if (model.has_handoff(stage))
+				running_hash = mix64(running_hash, handoff_sum);
+			for (int allreduce = 0; allreduce < model.stage_allreduce_count(stage); allreduce++)
+				running_hash = mix64(running_hash,
+					digest_from_partial_sums(layout, stage, kv_caches, running_hash, allreduce,
+						stage_shape.allreduces[(size_t)allreduce], token_count));
+			if (model.hands_off(stage))
+				handoff_sum = digest_from_partial_sums(layout, stage, kv_caches, running_hash,
+					handoff_allreduce, stage_shape.handoff, token_count);
+			if (stage == layout.G - 1 && reference.steps.yields_token(step)) {
+				const uint64_t head_input_digest = digest_of_value(
+					head_input_hash(running_hash), model.fake_model.head_input_bytes);
+				reference.tokens.push_back(
+					best_token(head_input_digest, layout.S, model.fake_model.vocab_size));
+			}
+			for (int rank = 0; rank < layout.P; rank++) {
+				uint64_t &kv_cache = kv_caches[layout.shard(stage, rank)];
+				kv_cache = next_kv_cache_hash(kv_cache, running_hash);
+			}
+			hidden_digest =
+				digest_of_value(hidden_state_hash(running_hash), model.output_bytes() * token_count);
+		}
+		reference.kv_cache_hashes.push_back(kv_caches);
+	}
+	return reference;
+}
+
+}  // namespace simulator

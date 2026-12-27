@@ -1,8 +1,10 @@
-// The wide-area network the devices are spread over (docs/simulation/README.md): each device reaches every other through its
-// access link. A datagram leaves the sender's link up at its rate behind what went before, crosses in the one-way delay
-// and a jitter, and comes in through the receiver's link down behind what came before; it is lost when one of its
-// packets is. A node sends a requester datagrams once it has its address: the requester sent it one. Faults: cuts
-// between sets of endpoints. The hosts on it (EndpointProcesses) say whether a process is there to take what comes.
+// The wide-area network between the endpoints. Every endpoint has an access link and can reach every other endpoint. A
+// datagram waits for the sender's uplink, crosses in the one-way delay plus a jitter, and then waits for the receiver's
+// downlink. It is lost if one of its packets is lost.
+// A node can send to a requester only once it knows the requester's address, which it learns from a datagram of the
+// requester's.
+// Faults are cuts between sets of endpoints. The hosts (EndpointHost) tell whether a process is there to take a
+// datagram.
 #pragma once
 #include <cstdint>
 #include <functional>
@@ -19,107 +21,130 @@
 
 namespace simulator {
 
-// The network: the nodes' (device::NetworkSpec) but no loss unless given; and what only a simulation sets. A datagram
-// larger than a packet goes in fragments of mtu - 20 bytes, lost when one is. Loss: `loss` of the packets a link up
-// sends, each alone (burst_ms 0), or `loss` of the time, in stretches of burst_ms on average (Gilbert's model): what loses
-// packets one after another is on the way (a queue full, a signal faded) and passes in its own time, however little
-// the node sends meanwhile.
-struct NetConfig : device::NetworkSpec {
-	NetConfig() { loss = 0; }
+// The nodes' network (device::NetworkSpec), without loss unless some is given, and what only a simulation sets.
+// A datagram larger than a packet goes in fragments of mtu - 20 bytes and is lost if one of them is. With burst_ms 0
+// each packet on an uplink is lost with probability `loss`, independently. Otherwise the uplink loses everything for
+// `loss` of the time, in bursts of burst_ms on average (Gilbert's model). Bursts follow the time, not the traffic: they
+// pass even if the node sends nothing.
+struct NetworkConfig : device::NetworkSpec {
+	NetworkConfig() { loss = 0; }
 	double burst_ms = 0;
 	int mtu = 1500;
-	double dup = 0;			// datagrams delivered twice, at random
-	double late = 0;		// datagrams up to late_s later, at random
-	double late_s = 5;
+	double duplicate_rate = 0;  // probability that a datagram is delivered twice
+	double late_rate = 0;       // probability that a datagram is up to max_late_s late
+	double max_late_s = 5;
 };
 
-// what the network asks of the hosts
-struct EndpointProcesses {
-	virtual bool alive(int x) const = 0;		// its process is
-	virtual bool running(int x) const = 0;		// ... and runs
-	virtual bool started(int x) const = 0;		// a process to take a datagram
-	virtual bool knows(int node, int x) const = 0;	// a node's process has endpoint x's address
-	virtual void learn(int node, int requester) = 0;
-	virtual void take(int to, int from, std::vector<char> &&d) = 0;	// the one way into a process
-	virtual void failed(int endpoint, const std::string &what) = 0;	// a check failed, by what the endpoint did
+// The options of a cut.
+struct CutOptions {
+	bool is_oneway = false;     // only what the first set sends the second is lost
+	bool is_permanent = false;  // it is never healed
+};
+
+// What the network asks about the endpoints.
+struct EndpointHost {
+	virtual bool is_powered(int endpoint) const = 0;               // it has a process, running or stopped
+	virtual bool is_running(int endpoint) const = 0;               // ... and the process runs
+	virtual bool has_started(int endpoint) const = 0;              // its process can take a datagram
+	virtual bool knows_address(int node, int endpoint) const = 0;  // the node knows the requester's address
+	virtual void record_address(int node, int requester) = 0;
+	virtual void deliver(int to, int from, std::vector<char> &&bytes) = 0;   // the only way into a process
+	virtual void record_failure(int endpoint, const std::string &what) = 0;  // the endpoint broke a rule
 
 protected:
-	~EndpointProcesses() = default;
+	~EndpointHost() = default;
 };
 
 class Network {
 public:
-	Network(const protocol::Layout &layout, const NetConfig &cfg, EventQueue &events, EndpointProcesses &hosts, uint64_t seed);
-	const NetConfig cfg;
+	Network(const protocol::Layout &layout, const NetworkConfig &network_config, EventQueue &events,
+		EndpointHost &hosts, uint64_t seed);
+	const NetworkConfig config;
 
-	// endpoints: the nodes 0 .. N - 1, the requesters N + i
+	// Endpoints: the nodes are 0 .. N - 1, requester i is N + i.
 	void add_requester();
-	bool is_node(int e) const { return layout.is_node(e); }
-	bool is_endpoint(int e) const { return e >= 0 && e < endpoints(); }
-	int endpoints() const { return layout.N + requesters; }
+	bool is_node(int endpoint) const { return layout_.is_node(endpoint); }
+	bool is_endpoint(int endpoint) const { return endpoint >= 0 && endpoint < endpoint_count(); }
+	int endpoint_count() const { return layout_.N + requester_count_; }
 
-	void send(int from, int to, std::vector<char> &&d);	// one datagram
-	void handle(const Event &e);	// its events
+	void send(int from, int to, std::vector<char> &&datagram);
+	void on_event(const Event &event);  // handles the network's events
 
-	// faults
-	int add_cut(const std::set<int> &a, const std::set<int> &b, bool oneway = false, bool for_good = false);	// b empty: a from the rest
+	// ---- faults
+	// Returns the id of the cut. An empty second_side stands for all endpoints but the first side's.
+	int add_cut(const std::set<int> &first_side, const std::set<int> &second_side, const CutOptions &options = {});
 	void remove_cut(int id);
 
-	bool reachable(int a, int b) const;	// a's packets reach b: both on, a path from a to b
-	// no path from e to any other, nor from any to it (for_good: nor will there be, once the cuts that heal have)
-	bool cut_off(int e, bool for_good = false) const;
-	// by endpoint, a number for where the cuts have it: two of one number reach, and are reached by, the same others
-	std::vector<int> sides() const;
-	uint64_t latency(size_t bytes) const;	// with nothing else on the links, no jitter
+	bool can_reach(int from, int to) const;  // both have a process, and no cut is in the way
+	// No other endpoint can be reached from it, nor can reach it.
+	bool is_cut_off(int endpoint) const { return !has_path(endpoint, Counted::every_cut); }
+	// The same once every cut that is not permanent has healed.
+	bool is_cut_off_for_good(int endpoint) const { return !has_path(endpoint, Counted::for_good); }
+	// By endpoint, a number for its side of the cuts. Endpoints with the same number reach, and are reached by, the
+	// same others.
+	std::vector<int> connected_sides() const;
+	uint64_t unloaded_latency_ns(size_t bytes) const;  // with idle links and no jitter
 
-	uint64_t dropped = 0, to_unknown = 0;
-	uint64_t twice = 0;	// datagrams delivered twice (Config::dup)
-	std::vector<uint64_t> up_busy;		// by endpoint: how long its link up carried what it sent, ns
-	std::function<void(int, int, const std::vector<char> &)> on_send;	// asked for: each datagram (from, to) as it is sent
+	uint64_t dropped_count = 0, unknown_address_count = 0;
+	uint64_t duplicated_count = 0;     // datagrams sent a second time (duplicate_rate)
+	std::vector<uint64_t> up_busy_ns;  // by endpoint: how long its uplink was busy
+	// If set, called with each datagram sent: from, to, bytes.
+	std::function<void(int, int, const std::vector<char> &)> on_send;
 
 private:
-	const protocol::Layout &layout;
-	EventQueue &events;
-	EndpointProcesses &hosts;
-	const uint64_t seed;
-	int requesters = 0;
+	const protocol::Layout &layout_;
+	EventQueue &events_;
+	EndpointHost &hosts_;
+	const uint64_t seed_;
+	int requester_count_ = 0;
 
-	// a stream of draws for each sending endpoint and use: one more of one does not move the others
-	std::vector<Rng> rng_net, rng_loss;
+	// One stream per sending endpoint and use, so that one more draw of one does not change the others.
+	std::vector<Rng> rng_net_, rng_loss_;
 	struct LinkState {
-		uint64_t until = 0;	// it lasts to then (0: none drawn yet)
-		bool bad = false;
+		uint64_t until = 0;  // the state lasts until then (0: none drawn yet)
+		bool is_bad = false;
 	};
-	std::vector<LinkState> link_state;	// by endpoint: its link up's (NetConfig::burst_ms)
-	Rng &stream(std::vector<Rng> &v, uint64_t salt, int e);
-	bool lost(int from, uint64_t at);	// (asked of one sender's times as they go on)
+	std::vector<LinkState> link_state_;  // by endpoint: the state of its uplink (NetworkConfig::burst_ms)
+	Rng &stream(std::vector<Rng> &streams, uint64_t use, int endpoint);
+	// Whether a packet that leaves the uplink at `at` is lost. For one sender, `at` must not go back between calls.
+	bool draw_packet_loss(int from, uint64_t at);
+	// Whether a datagram is lost: one of its packets is.
+	bool draw_loss(int from, size_t bytes, uint64_t at);
 
 	struct Cut {
-		std::vector<char> a, b;	// by endpoint
-		bool oneway = false, rest = false;	// rest: a from everything else
-		bool for_good = false;
+		std::vector<char> first_side, second_side;  // by endpoint: it is on that side
+		bool is_oneway = false,
+		     is_from_the_rest = false;  // is_from_the_rest: first_side is cut from all others
+		bool is_permanent = false;
+		bool blocks(int from, int to) const;
 	};
-	std::map<int, Cut> cuts;
-	int cut_no = 0;
-	bool path(int a, int b, bool for_good = false) const;	// (for_good: by the cuts for good alone)
+	std::map<int, Cut> cuts_;
+	int cut_number_ = 0;
+	enum class Counted { every_cut, for_good };  // which cuts count
+	bool is_path_open(int from, int to, Counted counted) const;
+	bool has_path(int endpoint, Counted counted) const;  // from it to another endpoint, or back
 
-	std::vector<uint64_t> up_free, down_free;	// by endpoint
-	std::unordered_map<uint64_t, uint64_t> path_last;	// (from, to): when its last datagram reached the link down
-	uint64_t wire(size_t bytes) const;		// a datagram's bytes on a link: with the IP and UDP headers
-	uint64_t up_ns(size_t bytes) const;
-	uint64_t down(int b, size_t bytes, uint64_t t);	// the link down taken from t: when it is through
-	uint64_t jitter(Rng &r) const;
+	std::vector<uint64_t> up_free_at_, down_free_at_;  // by endpoint: when the link is free
+	// By path (from, to): when its last datagram reaches the downlink.
+	std::unordered_map<uint64_t, uint64_t> last_down_at_by_path_;
+	static uint64_t wire_bytes(size_t bytes);            // its bytes on a link: with the IP and UDP headers
+	static uint64_t link_ns(size_t bytes, double mbit);  // how long a link of that rate is busy with it
+	// Puts a datagram on the link behind what the link already carries. Returns when it is through.
+	uint64_t take_link_up(int from, size_t bytes);
+	uint64_t take_link_down(int to, size_t bytes);
+	uint64_t draw_jitter(Rng &random) const;
 
-	struct Flight {			// a datagram on its way
-		int from = 0, to = 0;
-		std::vector<char> d;
-		uint64_t late = 0, again = 0;	// again: a copy that much after (0: none)
+	struct Flight {  // a datagram on its way
+		int sender = 0, receiver = 0;
+		std::vector<char> datagram = {};
+		uint64_t late_ns = 0, copy_delay_ns = 0;  // how late it is; how long after it a copy comes (0: none)
 	};
-	std::vector<Flight> flights;
-	std::vector<uint32_t> free_flights;
-	void flight_down(uint32_t f);
-	void flight_in(uint32_t f);
-	void datagram_in(int from, int to, std::vector<char> &&d);
+	std::vector<Flight> flights_;
+	std::vector<uint32_t> free_flights_;
+	void put_in_flight(Flight &&flight, uint64_t down_at);  // down_at: when it reaches the receiver's downlink
+	void flight_down(uint32_t id);
+	void flight_in(uint32_t id);
+	void arrive(Flight &&flight);  // takes it to the receiver, unless the path has broken
 };
 
-}	// namespace simulator
+}  // namespace simulator

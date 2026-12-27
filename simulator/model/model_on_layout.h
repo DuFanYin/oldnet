@@ -1,6 +1,6 @@
-// The made-up model on a run's layout: the shape its nodes and its requesters are given it in and the group's identity;
-// a step's all-reduces and stretches of compute, what a stage hands on. Of a run's facts, which it
-// reads and does not hold.
+// The made-up model on a run's layout: the model's shape as the nodes and requesters get it, the group's id, and how a
+// step divides into all-reduces and stretches of compute. It keeps references to the layout, the settings and the
+// model, which must outlive it.
 #pragma once
 #include <cstdint>
 #include <optional>
@@ -14,39 +14,44 @@
 namespace simulator {
 
 struct ModelOnLayout {
-	// std::invalid_argument: a profile of other stages than the layout's
-	ModelOnLayout(const protocol::Layout &layout, const protocol::Settings &set, const FakeModel &fake);
+	// Throws std::invalid_argument if a profile has another number of stages than the layout.
+	ModelOnLayout(const protocol::Layout &layout, const protocol::Settings &settings, const FakeModel &model);
 	ModelOnLayout(const ModelOnLayout &) = delete;
 	ModelOnLayout &operator=(const ModelOnLayout &) = delete;
 	const protocol::Layout &layout;
-	const protocol::Settings &set;
-	const FakeModel &fake;
+	const protocol::Settings &settings;
+	const FakeModel &fake_model;
 
-	// With several shards a stage, its all-reduces; the handoff: a stage before the last hands its last all-reduce to
-	// the next stage, which waits for its sum first
-	bool tensor_parallel() const { return layout.P > 1 && (!fake.stage_allreduces.empty() || fake.allreduces > 0); }
-	bool hands_off(int g) const { return tensor_parallel() && g < layout.G - 1; }
-	bool hands_in(int g) const { return g > 0 && hands_off(g - 1); }
-	// ... as its nodes and its requesters are given it: by stage, the all-reduces a step waits at and the handoff's, the
-	// tokens before a step's its rows are of, a shard's weights
-	protocol::ModelShape shape;
-	uint32_t group = 0;	// the group's identity, what its datagrams begin with
-	int own_allreduces(int g) const { return (int)shape.stages[(size_t)g].allreduces.size(); }
-	size_t handed_bytes() const { return tensor_parallel() ? fake.handed_bytes : fake.hidden_bytes; }
-	int n_allreduces(int shard, bool final) const;		// its own, the head's included
-	// a stretch of compute of a step of T tokens on stage g, on a device so much slower than the nominal one; and of its last
-	// two, about the handoff, what comes after what it hands on (the same part of the step on every device)
-	double stretch_ns(int g, int T, const device::Slower &slower = {}) const;
-	double tail_ns(int g, int T, const device::Slower &slower = {}) const;
-	// What a datagram is, as a device's work on it is charged: one that says something; or a piece alone, of a shard's
-	// weights or a stage's tables (bulk: put in its place, and little more), or of any other value (piece: of what a
-	// request's steps take, which its node goes on with once it is whole)
-	enum class Carries : uint8_t { says, piece, bulk };
-	Carries carries(const std::vector<char> &datagram) const
+	// With several shards a stage, its steps have all-reduces. A stage before the last hands off its last
+	// all-reduce: the next stage adds the partial sums and waits for that sum before it computes.
+	bool is_tensor_parallel() const
 	{
-		const std::optional<protocol::Kind> k = protocol::piece_kind(datagram, group);
-		return !k ? Carries::says : *k == protocol::Kind::weights || *k == protocol::Kind::tables ? Carries::bulk : Carries::piece;
+		return layout.P > 1 && (!fake_model.stage_allreduces.empty() || fake_model.allreduce_count > 0);
 	}
+	bool hands_off(int stage) const { return is_tensor_parallel() && stage < layout.G - 1; }
+	bool has_handoff(int stage) const { return stage > 0 && hands_off(stage - 1); }
+	// The model's shape as the nodes and requesters get it: for each stage the all-reduces of a step, the handoff,
+	// the size of its output, weights and tables, and how many earlier tokens its table rows depend on.
+	protocol::ModelShape shape;
+	uint32_t group_id = 0;  // the group's id, with which its datagrams begin
+	int stage_allreduce_count(int stage) const { return (int)shape.stages[(size_t)stage].allreduces.size(); }
+	size_t output_bytes() const
+	{
+		return is_tensor_parallel() ? fake_model.output_bytes_with_handoff : fake_model.output_bytes;
+	}
+	int allreduce_count(int shard, bool is_final) const;  // its own and, on a final step, the head's
+	// How long one stretch of compute of a step takes, on a device so much slower than the nominal one.
+	// after_handoff_ns: what is left of the last two stretches once the stage's output is made. It is the same
+	// share of a step on every device.
+	double compute_stretch_ns(int stage, int token_count, const device::Slower &slower = {}) const;
+	double after_handoff_ns(int stage, int token_count, const device::Slower &slower = {}) const;
+	// What a datagram carries, which decides the work it costs a device: a message that says something; a piece of
+	// a value that a step takes; or a piece of weights or tables (bulk_piece).
+	enum class DatagramContent : uint8_t { message, piece, bulk_piece };
+	DatagramContent content_of(const std::vector<char> &datagram) const;
+
+private:
+	protocol::ModelShape::StageShape stage_shape(int stage) const;
 };
 
-}	// namespace simulator
+}  // namespace simulator

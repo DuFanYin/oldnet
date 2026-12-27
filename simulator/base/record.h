@@ -1,8 +1,9 @@
-// A run's record: every event of the simulation mixed into the hash (FNV-1a); and what the run says as it goes, which is
-// no part of the hash. That is of two sorts. Events (device/line.h: something happened, in a form programs read), each
-// said by whoever knows it: with --verbose on the screen, with --events in that file. And the oracle's notes, sentences
-// for a person, with --verbose alone. A check that failed is an event said through failed(), which keeps it for the
-// run's verdict.
+// What a run records. Every tick and every datagram that a node or a requester takes is mixed into a hash (FNV-1a),
+// which tells whether two runs were the same.
+// A run also writes two kinds of output, which are no part of the hash:
+// - events (device/line.h), lines that programs read: to the screen with --verbose, to a file with --events;
+// - the oracle's notes, sentences for a person: to the screen with --verbose.
+// record_failure() writes a failed check as an event and keeps it for the run's verdict.
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -17,50 +18,57 @@
 
 namespace simulator {
 
-struct Record {
-	explicit Record(const EventQueue &queue) : queue(queue) {}
-	uint64_t hash = 1469598103934665603ULL;
-	std::vector<std::string> wrong;	// the checks that failed, each as "<who>: WRONG: <what>"
+struct RunRecord {
+	// The offset of FNV-1a without its last digit. Do not correct it: every recorded hash of a run starts from it.
+	static constexpr uint64_t fnv_offset = 1469598103934665603ULL;
+	static constexpr uint64_t fnv_prime = 1099511628211ULL;
+
+	explicit RunRecord(const EventQueue &queue)
+		: queue_(queue)
+	{
+	}
+	uint64_t hash = fnv_offset;
+	std::vector<std::string> failures;  // the failed checks, each "<who>: WRONG: <what>"
 	bool verbose = false;
-	std::FILE *events = nullptr;	// --events: the file the events are written to (none: not written)
-	uint64_t written = 0;		// ... and how many were
-	void mix(uint64_t x)
+	std::FILE *events_file = nullptr;  // --events: the file the events go to (null: none)
+	uint64_t written_event_count = 0;  // how many events went there
+	void mix_into_hash(uint64_t value)
 	{
 		for (int i = 0; i < 8; i++) {
-			hash ^= (x >> (8 * i)) & 0xff;
-			hash *= 1099511628211ULL;
+			hash ^= (value >> (8 * i)) & 0xff;
+			hash *= fnv_prime;
 		}
 	}
-	// someone reads the events: one who says many asks first, and makes none when no one does
-	bool read() const { return verbose || events; }
-	// an event, now: who says it ("node 3", "requester 20", "run": the simulation itself), and its line
-	void event(std::string_view who, const device::Line &l)
+	// Whether anyone reads the events. A caller with many events asks first and builds none if nobody does.
+	bool is_read() const { return verbose || events_file; }
+	// Writes an event at the current time. who: "node 3", "requester 20", or "run" for the simulation itself.
+	void write_event(std::string_view who, const device::Line &line)
 	{
-		if (!read())
+		if (!is_read())
 			return;
-		const std::string s = device::line_at(queue.now / 1e9, who, l);
-		if (events) {
-			std::println(events, "{}", s);
-			written++;
+		const std::string text = device::line_at(queue_.now / 1e9, who, line);
+		if (events_file) {
+			std::println(events_file, "{}", text);
+			written_event_count++;
 		}
 		if (verbose)
-			std::println("{}", s);
+			std::println("{}", text);
 	}
-	// a check failed, by what `who` did
-	void failed(std::string_view who, const std::string &what)
+	// Records a failed check that `who` caused.
+	void record_failure(std::string_view who, const std::string &what)
 	{
-		wrong.push_back(std::format("{}: WRONG: {}", who, what));
-		event(who, device::Line("wrong").put("text", what));
+		failures.push_back(std::format("{}: WRONG: {}", who, what));
+		write_event(who, device::Line("wrong").put("text", what));
 	}
-	// the oracle's: no event
-	void note(const std::string &line) const
+	// Writes a note of the oracle's. It is not an event.
+	void write_note(const std::string &line) const
 	{
 		if (verbose)
-			std::println("{:10.3f} simulation: {}", queue.now / 1e9, line);
+			std::println("{:10.3f} simulation: {}", queue_.now / 1e9, line);
 	}
 
 private:
-	const EventQueue &queue;
+	const EventQueue &queue_;
 };
 
-}	// namespace simulator
+}  // namespace simulator

@@ -1,7 +1,7 @@
-// The protocol's own work on a device when SimulationEnvironment::counters counts it: from each input to the protocol
-// until it returns, by its kind (Input; a call: the compute's and the storage's answers), but what the protocol asks of
-// the simulation meanwhile (sending, the compute side, the storage, the log), which is charged its own way.
-// InProtocol around the protocol's code, Outside around the simulation's it calls.
+// Measures the protocol's own work on a device, if SimulationEnvironment::counters is set: from each input until the
+// protocol returns, by kind of input. What the protocol calls in the simulation meanwhile (sending, the compute side,
+// the storage) does not count; it is charged in other ways. A ProtocolSection goes around the protocol's code, an
+// OutsideSection around the simulation's code that it calls.
 #pragma once
 #include <cstdint>
 
@@ -11,56 +11,64 @@
 namespace simulator {
 
 struct WorkMeter {
-	// the kinds of a protocol's inputs (piece, bulk: a message that is a piece alone, of a value a request's steps take or
-	// of a shard's weights or a stage's tables, ModelOnLayout::carries; link: the call its node asks for its link up,
-	// Machine's link_wanted; noted: a storage's answer the protocol only notes, deciding nothing on it, as a log's value
-	// written, where a call settles)
+	// The kinds of input. message, piece, bulk: a datagram, by what it carries (ModelOnLayout::content_of). call:
+	// an answer of the compute side or the storage. noted: a storage answer that the node only notes, such as a
+	// value written. link: the call that the node asks for its uplink (SimulatedDevice::schedule_link_call).
 	enum class Input : uint8_t { message, piece, bulk, tick, call, link, noted };
-	static constexpr int inputs = 7;
+	static constexpr int input_kind_count = 7;
 
-	explicit WorkMeter(const SimulationEnvironment &env) : env(env) {}
-	struct Work {
-		uint64_t instructions = 0, cycles = 0, inputs = 0;
-		uint64_t given = 0;	// the pieces sent in them, each alone in its datagram
-		uint64_t most = 0;	// one input's instructions at the most
-	};
-	Work work[inputs];	// by Input
-	// ... and how an input's instructions spread: by Input, then by the octave (the inputs of 2^b instructions up to
-	// twice that; none under bucket 0's), how many inputs and their instructions. An average says nothing of a kind
-	// whose inputs are of two sorts, one tens of times the other
-	static constexpr int octaves = 40;
-	uint64_t spread[inputs][octaves][2] = {};
-	uint64_t charged_work = 0;	// what its core was charged for that work, ns: each input its kind's average (ProtocolWork)
-	uint64_t input_from = 0;	// the input being counted: its kind's instructions when it began
-	void gave_bulk()		// a piece sent, in the input being counted if any
+	explicit WorkMeter(const SimulationEnvironment &env)
+		: env_(env)
 	{
-		if (inside > 0)
-			work[(size_t)counting].given++;
 	}
-	class InProtocol {
-	public:
-		InProtocol(WorkMeter &m, Input kind);
-		~InProtocol();
-
-	private:
-		WorkMeter &m;
-		Input kind;
+	struct WorkTotals {
+		uint64_t instructions = 0, cycles = 0, input_count = 0;
+		uint64_t sent_piece_count = 0;  // pieces sent during these inputs
+		uint64_t max_instructions = 0;  // the most that one input took
 	};
-	class Outside {
+	WorkTotals work[input_kind_count];  // by Input
+	// How the inputs' instructions spread, by Input and then by octave: octave b has the inputs of 2^b to 2^(b + 1)
+	// instructions, octave 0 also those of none. An average hides that a kind may have two sorts of inputs, one
+	// tens of times as large as the other.
+	static constexpr int octave_count = 40;
+	struct Octave {
+		uint64_t input_count = 0, instructions = 0;
+	};
+	Octave spread[input_kind_count][octave_count];
+	// What the core was charged for this work: the average of each input's kind (InputCosts)
+	uint64_t charged_ns = 0;
+	// Counts a piece that was sent, if it was sent during an input.
+	void record_piece_sent()
+	{
+		if (protocol_depth_ > 0)
+			of(counting_).sent_piece_count++;
+	}
+	class ProtocolSection {
 	public:
-		explicit Outside(WorkMeter &m);
-		~Outside();
+		ProtocolSection(WorkMeter &meter, Input kind);
+		~ProtocolSection();
 
 	private:
-		WorkMeter &m;
+		WorkMeter &meter_;
+		Input kind_;
+	};
+	class OutsideSection {
+	public:
+		explicit OutsideSection(WorkMeter &meter);
+		~OutsideSection();
+
+	private:
+		WorkMeter &meter_;
 	};
 
 private:
-	const SimulationEnvironment &env;
-	device::ThreadCounters::Reading mark;	// the counters when the protocol's work was last counted to
-	Input counting = Input::call;		// the input whose work is being counted
-	int inside = 0, outside = 0;		// InProtocol and Outside open
-	void count_to();			// its work since mark, to the input's
+	const SimulationEnvironment &env_;
+	device::ThreadCounters::Reading mark_;        // up to here the work is counted
+	Input counting_ = Input::call;                // the kind of the input being counted
+	uint64_t instructions_before_input_ = 0;      // the instructions of its kind when it began
+	int protocol_depth_ = 0, outside_depth_ = 0;  // how many of each section are open
+	WorkTotals &of(Input kind) { return work[(size_t)kind]; }
+	void count_to();  // adds the work since mark_ to the input's kind
 };
 
-}	// namespace simulator
+}  // namespace simulator

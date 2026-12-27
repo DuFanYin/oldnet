@@ -1,0 +1,888 @@
+// Tests of RecoveryPace (simulator/oracle/recovery_pace.h) on the small layout: 3 stages of 3 shards, 22 nodes, and
+// three shards in each storage. Some are whole runs (Paced). In the others no event runs and the test sets what is true
+// (ByHand), so that the times are exact.
+#include <algorithm>
+#include <cmath>
+#include <format>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "protocol/serving/log.h"
+#include "simulator/oracle/oracle.h"
+#include "simulator/oracle/recovery_pace.h"
+#include "simulator/oracle/recovery_rates.h"
+#include "simulator/run/build.h"
+#include "tests/simulator/harness.h"
+
+using namespace protocol;
+
+namespace simulator {
+
+namespace {
+
+bool is_near(double a, double b, double by = 1e-9) { return std::abs(a - b) < by; }
+
+std::vector<RecoveryPace::MeasuredPart> parts_of(const RecoveryPace &pace, RecoveryPart part)
+{
+	std::vector<RecoveryPace::MeasuredPart> out;
+	for (const RecoveryPace::MeasuredPart &took : pace.measured_parts)
+		if (took.part == part)
+			out.push_back(took);
+	return out;
+}
+
+std::string str(const RecoveryPace &pace)
+{
+	std::string out;
+	for (const RecoveryPace::MeasuredPart &took : pace.measured_parts)
+		out += std::format("{} node {} shard {}: {:.2f} s of {:.2f}; ", name_of(took.part), took.node,
+			took.shard, took.took_s, took.due_s);
+	return out;
+}
+
+// How a run is watched: for how long at most, and with rates that may be faster than the real ones.
+struct Watching {
+	double seconds = 150;
+	double links_faster = 1;  // of the links and the storages
+	double steps_faster = 1;  // of a step
+};
+
+// A run until its requests are done or its time is up.
+struct Paced {
+	std::unique_ptr<SimulatedCluster> sim;
+	RecoveryRates rates;  // the real ones
+	Oracle oracle;
+
+	explicit Paced(const SimulateOptions &options, const Watching &watching = {})
+		: sim(build(options, options.seed)),
+		  rates(rates_of(options, sim->env.layout, sim->env.settings)),
+		  oracle(*sim, recovery_of(options, sim->env.layout, sim->env.settings), taken_to_be(rates, watching))
+	{
+		sim->watcher = &oracle;
+		sim->run_until(s_to_ns(watching.seconds), [&] {
+			for (int request = 1; request <= options.requests; request++)
+				if (!sim->requester_of((uint32_t)request)->has_all_tokens())
+					return false;
+			return true;
+		});
+		oracle.pace.on_run_end();
+	}
+	static RecoveryRates taken_to_be(RecoveryRates rates, const Watching &watching)
+	{
+		rates.uplink_bytes_per_second *= watching.links_faster;
+		rates.downlink_bytes_per_second *= watching.links_faster;
+		for (RecoveryRates::Storage &storage : rates.storage_by_device_kind)
+			storage.bytes_per_second *= watching.links_faster;
+		for (RecoveryRates::Step *step : { &rates.token_step, &rates.chunk_step }) {
+			step->ask_s /= watching.steps_faster;
+			for (double &head_s : step->head_s)
+				head_s /= watching.steps_faster;
+			for (RecoveryRates::Step::Stage &stage : step->stages) {
+				for (double &compute_s : stage.compute_s)
+					compute_s /= watching.steps_faster;
+				for (double *part_s : { &stage.wait_s, &stage.log_s, &stage.uplink_s })
+					*part_s /= watching.steps_faster;
+			}
+		}
+		return rates;
+	}
+
+	std::vector<RecoveryPace::MeasuredPart> measured(RecoveryPart part) const
+	{
+		return parts_of(oracle.pace, part);
+	}
+	std::string str() const { return simulator::str(oracle.pace); }
+	// One slow part is reported with all of these words.
+	bool reports_slow(const std::vector<std::string> &words) const
+	{
+		return std::ranges::any_of(oracle.pace.find_slow_parts(), [&](const std::string &said) {
+			return std::ranges::all_of(words, [&](const std::string &word) { return said.contains(word); });
+		});
+	}
+};
+
+SimulateOptions with(std::vector<std::string> faults)
+{
+	SimulateOptions options;
+	options.G = 3;
+	options.P = 3;
+	options.replication = 2;
+	options.extra_nodes = 4;
+	options.shards_per_node = 3;
+	options.n_gen = 40;
+	options.device.storage.mbs = 20;
+	options.faults = std::move(faults);
+	return options;
+}
+
+// Rates in round numbers. A node is missed after 4 s, its news reaches all in 1 s, and an ask is answered in 0.5 s. A
+// shard has 100 bytes, in ranges of 10. A link sends 10 bytes a second and receives 25. A storage loads a shard in 2 s,
+// and has no other limit. A step takes a second on each of the three stages, and nothing else takes time.
+RecoveryRates round_rates()
+{
+	RecoveryRates rates;
+	rates.timeout_s = 4;
+	rates.spread_s = 1;
+	rates.first_answer_s = 0.5;
+	rates.shard_bytes = 100;
+	rates.range_bytes = 10;
+	rates.uplink_bytes_per_second = 10;
+	rates.downlink_bytes_per_second = 25;
+	rates.storage_by_device_kind = { { .bytes_per_second = 0, .load_s = 2 } };
+	rates.stage_count = 3;
+	rates.token_step.stages.assign(3, { .compute_s = { 1 } });
+	rates.token_step.head_s = { 0 };
+	rates.chunk_step = rates.token_step;
+	return rates;
+}
+
+// A cluster in which no event runs. At first every node runs with its home shard loaded and its storage as the layout
+// has it, and no step is made. After that the test sets what is true and lets time pass. There are two requests, of 40
+// steps of one token each, and one of them goes on.
+struct ByHand {
+	std::unique_ptr<SimulatedCluster> sim;
+	GroundTruth truth;
+	RecoveryPace pace;
+	std::set<uint32_t> unfinished_requests{ 1 };  // the requests that should make progress
+
+	explicit ByHand(const RecoveryRates &rates = round_rates())
+		: sim(build(one_token_a_step(), 1)),
+		  truth(*sim),
+		  pace(truth, rates)
+	{
+		for (int node = 0; node < sim->env.layout.N; node++) {
+			start_again(node);
+			finish_loading(node);
+		}
+		look();
+	}
+	static SimulateOptions one_token_a_step()
+	{
+		SimulateOptions options = with({});
+		options.requests = 2;
+		options.prompt = 1;
+		return options;
+	}
+
+	// ---- what is true
+	void finish_loading(int node)
+	{
+		FakeCompute &compute = sim->nodes[(size_t)node].compute;
+		compute.shard = sim->env.layout.home_shard(node);
+		compute.is_loaded = true;
+		compute.is_loading = false;
+		pace.on_input_handled(node, false);
+	}
+	void kill(const std::set<int> &nodes)
+	{
+		for (int node : nodes)
+			sim->power_off(node);
+	}
+	void start_again(int node)  // at once, its storage unchanged
+	{
+		sim->power_off(node);
+		sim->restart(node);
+		pace.on_input_handled(node, false);
+	}
+	void start_again_emptied(int node)
+	{
+		sim->power_off(node);
+		sim->wipe_storage(node);
+		sim->restart(node);
+		pace.on_input_handled(node, false);
+	}
+	void stores(int node, const std::set<int> &shards)
+	{
+		sim->nodes[(size_t)node].storage.shards = shards;
+		pace.on_input_handled(node, false);
+	}
+	// These nodes' KV caches of request 1 come to be at this step, all at once.
+	void reach_step(const std::vector<int> &nodes, int32_t step)
+	{
+		const RequestId id{ .requester = sim->env.layout.N, .number = 1 };
+		sim->env.request_numbers[id] = 1;
+		const FakeComputeState::FakeKvCache kv_cache{ .position_count = step + 1, .request = id };
+		for (int node : nodes)
+			sim->nodes[(size_t)node].compute.kv_caches[1] = kv_cache;
+		for (int node : nodes)
+			pace.on_input_handled(node, true);
+	}
+
+	// ---- time
+	void look(bool feasible = true) { pace.on_second(truth.connected_nodes(), feasible, unfinished_requests); }
+	void pass(int seconds, bool feasible = true)
+	{
+		for (int i = 0; i < seconds; i++) {
+			sim->env.queue.now += s_to_ns(1);
+			look(feasible);
+		}
+	}
+
+	std::vector<RecoveryPace::MeasuredPart> measured(RecoveryPart part) const { return parts_of(pace, part); }
+	// Exactly one part of this kind was measured, with these times.
+	bool measured_once(RecoveryPart part, double took_s, double due_s) const
+	{
+		const std::vector<RecoveryPace::MeasuredPart> said = measured(part);
+		return said.size() == 1 && is_near(said[0].took_s, took_s) && is_near(said[0].due_s, due_s);
+	}
+	// Exactly one part is slow, and its report has these words.
+	bool only_slow_is(const std::string &said) const
+	{
+		const std::vector<std::string> all = pace.find_slow_parts();
+		return all.size() == 1 && all[0].contains(said);
+	}
+	std::string str() const
+	{
+		std::string out = simulator::str(pace);
+		for (const std::string &said : pace.find_slow_parts())
+			out += "slow: " + said + "; ";
+		return out;
+	}
+};
+
+}  // namespace
+
+// ---- whole runs
+
+// Shard 4 loses its nodes, and the other two shards of its stage all but one. A node of another stage moves there and
+// pulls the weights from the two nodes left that have them (12 and 14): 32.7 MB at 5 MB/s. Each part is measured once.
+// If links and storages are taken to be ten times as fast, only the pull is slow.
+TEST(recovery_pace_times_each_part_of_a_recovery)
+{
+	const SimulateOptions options = with({ "kill:3-5,13,21@10" });
+	const Paced run(options);
+	for (RecoveryPart part :
+		{ RecoveryPart::replaced, RecoveryPart::pulled, RecoveryPart::loaded, RecoveryPart::caught_up,
+			RecoveryPart::resumed, RecoveryPart::core_steady, RecoveryPart::core_recovery })
+		CHECK(run.measured(part).size() == 1, std::format("{}: {}", name_of(part), run.str()));
+	CHECK(run.oracle.pace.find_slow_parts().empty(), run.str());
+	const RecoveryPace::MeasuredPart replaced = run.measured(RecoveryPart::replaced)[0];
+	const RecoveryPace::MeasuredPart pulled = run.measured(RecoveryPart::pulled)[0];
+	CHECK(pulled.shard == 4 && pulled.node == replaced.node, run.str());
+	CHECK(pulled.due_s > 6 && pulled.due_s < 7, run.str());
+	// The failure timeout; twice the time in which news reaches 22 nodes, 3.94 gossip intervals of 0.25 s with a
+	// trip each; and an answer.
+	CHECK(is_near(replaced.due_s, 4 + 2 * 3.942 * 0.274 + run.rates.first_answer_s, 0.01), run.str());
+	CHECK(replaced.ratio_to_due() < 1, run.str());
+
+	// It counts from when another node runs again, two seconds later, as that may be the one to move.
+	const Paced back(with({ "kill:3-5,13,21@10", "restart:0@10-12" }));
+	const std::vector<RecoveryPace::MeasuredPart> later = back.measured(RecoveryPart::replaced);
+	CHECK(later.size() == 1 && later[0].ratio_to_due() < 1, back.str());
+	CHECK(is_near(later[0].due_s, replaced.due_s + 2, 0.1), back.str());
+
+	const Paced fast(options, { .links_faster = 10 });
+	CHECK(fast.oracle.pace.find_slow_parts().size() == 1, fast.str());
+	CHECK(fast.reports_slow({ "on shard 4, pulled its weights in" }), fast.str());
+	CHECK(!fast.oracle.verify().problems.empty());
+}
+
+// All six nodes of a shard are killed, and one node moves there. Alone, it sends its values five times instead of once,
+// as when every shard has as many nodes. The step is due that much later, by its stage's uplink time.
+TEST(recovery_pace_allows_a_step_more_time_when_one_node_sends_for_its_shard)
+{
+	SimulateOptions options;
+	options.G = 2;
+	options.P = 2;
+	options.replication = 5;
+	options.extra_nodes = 2;
+	options.shards_per_node = 3;
+	options.n_gen = 40;
+	options.faults = { "kill:1,5,9,13,17,21@10" };
+	const Paced run(options);
+	const RecoveryRates::Step &step = run.rates.token_step;
+	const std::vector<int> nominal = { 0, 0 };
+	const double logs_s = max_unwritten_steps * step.stages[step.slowest_stage(nominal)].log_s;
+	const double due_s = step.all_stages_s(nominal) + 4 * step.stages[0].uplink_s + logs_s;
+	CHECK(step.stages[0].uplink_s > 0.03);
+	const std::vector<RecoveryPace::MeasuredPart> resumed = run.measured(RecoveryPart::resumed);
+	CHECK(resumed.size() == 1 && is_near(resumed[0].due_s, due_s), std::format("{:.4f}: {}", due_s, run.str()));
+	CHECK(run.oracle.pace.find_slow_parts().empty(), run.str());
+}
+
+// Without a failure, the steps are one walk from the first token to the last, in the time they are due. If a node is
+// lost and its shard has another, the walk is cut in two, and the wait until the node is missed belongs to neither. No
+// recovery is measured.
+TEST(recovery_pace_times_steady_steps_when_no_shard_is_lost)
+{
+	const Paced without_faults(with({}));
+	const std::vector<RecoveryPace::MeasuredPart> steady = without_faults.measured(RecoveryPart::steady);
+	CHECK(steady.size() == 1 && steady[0].ratio_to_due() > 0.9 && steady[0].ratio_to_due() < 1.1,
+		without_faults.str());
+	const std::vector<RecoveryPace::MeasuredPart> core = without_faults.measured(RecoveryPart::core_steady);
+	CHECK(core.size() == 1 && core[0].ratio_to_due() < 0.1, without_faults.str());
+	CHECK(without_faults.oracle.pace.measured_parts.size() == 2, without_faults.str());
+
+	const Paced one_lost(with({ "kill:4@15" }));
+	CHECK(one_lost.measured(RecoveryPart::steady).size() == 2 &&
+			one_lost.measured(RecoveryPart::steady)[1].ratio_to_due() < 1.1,
+		one_lost.str());
+	CHECK(one_lost.measured(RecoveryPart::replaced).empty() && one_lost.measured(RecoveryPart::loaded).empty(),
+		one_lost.str());
+}
+
+// One slow node on a shard delays nobody: the other node's values are there first. If both nodes of a shard are slow,
+// their stage takes three times as long to compute, and so do their rows of the head. The other stages take as long as
+// before.
+TEST(recovery_pace_allows_steps_more_time_only_when_a_whole_shard_is_slow)
+{
+	struct Slow {
+		std::vector<int> nodes;
+		std::vector<int> by_stage;  // the kind that sets its pace (1: the slow kind)
+	};
+	const Paced without_faults(with({}));
+	const std::vector<RecoveryPace::MeasuredPart> before = without_faults.measured(RecoveryPart::steady);
+	CHECK(before.size() == 1, without_faults.str());
+	for (const Slow &slow : { Slow{ .nodes = { 4 }, .by_stage = { 0, 0, 0 } },
+		     Slow{ .nodes = { 4, 13 }, .by_stage = { 0, 1, 0 } } }) {
+		SimulateOptions options = with({});
+		options.slow_nodes = slow.nodes;
+		const Paced run(options);
+		const RecoveryRates::Step &step = run.rates.token_step;
+		const double longer_s = step.all_stages_s(slow.by_stage) - step.all_stages_s({ 0, 0, 0 });
+		const std::vector<RecoveryPace::MeasuredPart> steady = run.measured(RecoveryPart::steady);
+		const std::string text =
+			std::format("{:.4f} s a step: {}{}", longer_s, without_faults.str(), run.str());
+		CHECK(steady.size() == 1 && is_near(steady[0].due_s - before[0].due_s, 38 * longer_s, 1e-6), text);
+		CHECK(steady[0].ratio_to_due() > 0.9 && steady[0].ratio_to_due() < 1.1, text);
+	}
+}
+
+// Each node is measured by its own device. The node that moves to shard 4 has a storage half as fast as the others',
+// and is due to load its shard in twice the time. Of which kind the other nodes are makes no difference.
+TEST(recovery_pace_times_a_load_by_the_nodes_own_storage)
+{
+	const Paced alike(with({ "kill:4,13@10" }));
+	const std::vector<RecoveryPace::MeasuredPart> before = alike.measured(RecoveryPart::loaded);
+	CHECK(before.size() == 1, alike.str());
+	const auto one_kind_older = [&](bool is_its_own) {  // of the old kind is that node, or every other one
+		std::string nodes;
+		for (int node = 0; node < 22; node++)
+			if ((node == before[0].node) == is_its_own)
+				nodes += (nodes.empty() ? "" : ",") + std::to_string(node);
+		SimulateOptions options = with({ "kill:4,13@10" });
+		options.kinds = { "old:" + nodes + ":storage-mbs=10,storage-ms=1" };
+		return options;
+	};
+	for (const bool is_its_own : { true, false }) {
+		const Paced run(one_kind_older(is_its_own));
+		const std::vector<RecoveryPace::MeasuredPart> loaded = run.measured(RecoveryPart::loaded);
+		CHECK(loaded.size() == 1 && loaded[0].node == before[0].node, run.str());
+		CHECK(is_near(loaded[0].due_s / before[0].due_s, is_its_own ? 2 : 1, 0.01), run.str());
+		CHECK(loaded[0].ratio_to_due() < 1.1, run.str());
+	}
+}
+
+// If memory is half as fast, a step waits twice as long for its weights to be read, and no longer: its other work, and
+// each further token, take the same time. The plan's conditions and the oracle's rates agree on that.
+TEST(recovery_pace_allows_a_slower_memory_only_its_longer_reads)
+{
+	SimulateOptions options = with({});
+	options.config.model.stage_ms = { 200, 200, 200 };
+	options.config.model.stage_ops_ms = { 60, 60, 60 };
+	SimulateOptions slower = options;
+	slower.kinds = { "old:0-21:mem-gbs=0.25" };
+	const Paced nominal(options);
+	const Paced run(slower);
+	const auto is_same = [](double a, double b) { return is_near(a, b, 1e-6); };
+	const RecoveryRates &rates = run.rates;
+	const std::vector<double> &token_s = rates.token_step.stages[0].compute_s;
+	const std::vector<double> &chunk_s = rates.chunk_step.stages[0].compute_s;
+	CHECK(is_same(token_s[0], 0.26) && is_same(token_s[1], 0.46));
+	CHECK(is_same(rates.token_step.head_s[1], 2 * rates.token_step.head_s[0]));
+	CHECK(is_same(chunk_s[1] - chunk_s[0], 0.2));
+	const auto planned_step_s = [&](const SimulateOptions &run_options) {
+		return conditions_of(run_options, run.sim->env.layout, run.sim->env.settings).step_s;
+	};
+	CHECK(is_same(planned_step_s(slower) - planned_step_s(options), 0.2));
+
+	const std::vector<RecoveryPace::MeasuredPart> before = nominal.measured(RecoveryPart::steady);
+	const std::vector<RecoveryPace::MeasuredPart> steady = run.measured(RecoveryPart::steady);
+	CHECK(before.size() == 1 && steady.size() == 1, run.str());
+	CHECK(is_same(steady[0].due_s - before[0].due_s, 38 * (3 * 0.2 + 0.012)), nominal.str() + run.str());
+	CHECK(is_near(steady[0].ratio_to_due(), before[0].ratio_to_due(), 0.05), nominal.str() + run.str());
+}
+
+// A node's storage was wiped and takes its three shards in again, while the request goes on with the other node on its
+// shard. What its core does then counts for the recovery, not for the request. The shards come from the other nodes of
+// its stage, with what the request leaves of their uplinks. If links and storages are taken to be three times as fast,
+// this is slow.
+TEST(recovery_pace_times_a_refill_beside_a_request)
+{
+	const SimulateOptions options = with({ "wipe:4@10-11" });
+	const Paced run(options, { .seconds = 300 });
+	const std::vector<RecoveryPace::MeasuredPart> steady_core = run.measured(RecoveryPart::core_steady);
+	CHECK(steady_core.size() == 1 && steady_core[0].node != 4 && steady_core[0].ratio_to_due() < 0.06, run.str());
+	const std::vector<RecoveryPace::MeasuredPart> recovery_core = run.measured(RecoveryPart::core_recovery);
+	CHECK(recovery_core.size() == 1 && recovery_core[0].node == 4 &&
+			recovery_core[0].ratio_to_due() > steady_core[0].ratio_to_due(),
+		run.str());
+
+	const RecoveryRates &rates = run.rates;
+	// With its downlink full all the time.
+	const double least_s = 3 * rates.shard_bytes /
+		std::min(rates.downlink_bytes_per_second, rates.storage_by_device_kind[0].bytes_per_second);
+	const std::vector<RecoveryPace::MeasuredPart> refilled = run.measured(RecoveryPart::refilled);
+	const std::string text = std::format("{:.2f}: {}", least_s, run.str());
+	CHECK(refilled.size() == 1 && refilled[0].node == 4 && refilled[0].due_s > least_s, text);
+	CHECK(refilled[0].ratio_to_due() > 0.5 && refilled[0].ratio_to_due() < max_ratio_of(RecoveryPart::refilled),
+		text);
+	CHECK(run.oracle.pace.find_slow_parts().empty(), run.str());
+
+	const Paced fast(options, { .seconds = 300, .links_faster = 3 });
+	CHECK(fast.reports_slow({ "node 4", "(refilled)" }), fast.str());
+}
+
+// The same node is killed two seconds later, or stopped for longer than the weights take. Its storage is not timed any
+// more and nothing is reported, however long the request goes on. The stopped node is timed anew when it runs again,
+// for what it lacks then.
+TEST(recovery_pace_drops_a_refill_when_its_node_fails_or_is_stopped)
+{
+	const auto describe_run = [](const Paced &run) {
+		std::string all = run.str();
+		for (const std::string &slow : run.oracle.pace.find_slow_parts())
+			all += slow + "; ";
+		return all;
+	};
+	const Paced killed(with({ "wipe:4@10-11", "kill:4@13" }), { .seconds = 300 });
+	CHECK(killed.measured(RecoveryPart::refilled).empty() && killed.oracle.pace.find_slow_parts().empty(),
+		describe_run(killed));
+
+	SimulateOptions options = with({ "wipe:4@10-11", "stop:4@13-43" });
+	options.n_gen = 80;
+	const Paced stopped(options, { .seconds = 300 });
+	const std::vector<RecoveryPace::MeasuredPart> refilled = stopped.measured(RecoveryPart::refilled);
+	CHECK(refilled.size() == 1 && refilled[0].node == 4 && refilled[0].took_s < 30, describe_run(stopped));
+	CHECK(stopped.oracle.pace.find_slow_parts().empty(), describe_run(stopped));
+}
+
+// Storages of 0.2 MB/s take 2.4 s for a piece of a copy, which is longer than a step, and the logs of two steps are
+// written after each piece. If every storage with the tables gives copies, each step's table rows wait for a piece.
+TEST(recovery_pace_allows_steps_more_time_while_a_slow_storage_is_refilled)
+{
+	struct Filled {
+		std::vector<std::string> faults;
+		int steps_a_piece;
+	};
+	const Filled one_storage{ .faults = { "wipe:4@10-11" }, .steps_a_piece = max_unwritten_steps };
+	const Filled every_table_storage{ .faults = { "kill:0,2,9,11,18-20@4", "wipe:10@4-5" }, .steps_a_piece = 1 };
+	for (const Filled &filled : { one_storage, every_table_storage }) {
+		SimulateOptions options = with(filled.faults);
+		options.device.storage.mbs = 0.2144;
+		const Paced run(options, { .seconds = 600 });
+		const RecoveryRates::Step &step = run.rates.token_step;
+		const double step_s = step.all_stages_s({ 0, 0, 0 });
+		// Once the storage takes copies in.
+		const double due_s = run.rates.max_piece_s / filled.steps_a_piece + step.max_log_s();
+		CHECK(due_s > step_s, std::format("{:.2f} {:.2f}: {}", due_s, step_s, run.str()));
+		const std::vector<RecoveryPace::MeasuredPart> steady = run.measured(RecoveryPart::steady);
+		CHECK(!steady.empty() && steady.back().due_s > 25 * due_s, run.str());
+		CHECK(steady.back().ratio_to_due() > 0.6 && steady.back().ratio_to_due() < 1.15, run.str());
+	}
+}
+
+// Two requests, and one node left on each shard of the last stage. One of these two moves to the other shard and its
+// storage is wiped. When the first request ends, that shard has no log of the second and makes its steps again. This is
+// a catch-up, not a walk. It takes less than the time due, because the nodes ahead already have the sums of those
+// steps. If steps are taken to be five times as fast, it is slow.
+TEST(recovery_pace_times_a_stage_that_repeats_its_steps_as_a_catch_up)
+{
+	SimulateOptions options;
+	options.G = 2;
+	options.P = 2;
+	options.replication = 5;
+	options.extra_nodes = 2;
+	options.shards_per_node = 3;
+	options.n_gen = 24;
+	options.requests = 2;
+	options.every = 3.03412;
+	options.seed = 6007;
+	options.network.jitter_ms = 2;
+	options.config.model.max_callback_delay_ms = 3.69371;
+	options.config.bugs.forgotten_answer_rate = 0.313759;
+	options.faults = { "cut:~11,r1@before-begin+0.001-24.088", "wipe:self/feasible@after-evict#1+0.372-0.594",
+		"killrand:0.927/feasible@after-token#34+0.555" };
+	const Paced run(options);
+	CHECK(run.sim->requester_of(2)->has_all_tokens(), run.str());
+	const std::vector<RecoveryPace::MeasuredPart> caught_up = run.measured(RecoveryPart::caught_up);
+	const auto second = std::ranges::find(caught_up, 2u, &RecoveryPace::MeasuredPart::request);
+	CHECK(second != caught_up.end() && second->took_s > 5, run.str());
+	CHECK(second->ratio_to_due() > 0.5 && second->ratio_to_due() < 1.5, run.str());
+	CHECK(run.oracle.pace.find_slow_parts().empty(), run.str());
+
+	const Paced fast(options, { .steps_faster = 5 });
+	CHECK(fast.reports_slow({ "request 2: ", "(caught-up)" }), fast.str());
+}
+
+// A pull that was under way while timing was stopped is not measured, but it still reads from storages. A node that
+// loads its shard later, and is one of the two that give this pull, gets that much more time. (Node 20's two partners
+// on shard 2 are killed two seconds before the others. If all were killed together, node 20 might take the nodes of
+// shard 1 as failed first and move there, depending on whom it heard last.)
+TEST(recovery_pace_allows_a_load_more_time_beside_a_pull_that_is_not_timed)
+{
+	SimulateOptions options = with({ "kill:2,11@8", "kill:0-1,9-10,19@10", "cut:3|4@16-18", "restart:20@19-19.5" });
+	options.device.storage.mbs = 1;
+	const Paced run(options);
+	CHECK(run.measured(RecoveryPart::pulled).empty(), run.str());
+	const std::vector<RecoveryPace::MeasuredPart> loaded = run.measured(RecoveryPart::loaded);
+	const auto load_of_node_20 = std::ranges::find(loaded, 20, &RecoveryPace::MeasuredPart::node);
+	CHECK(load_of_node_20 != loaded.end() && load_of_node_20->took_s > 35, run.str());
+	CHECK(load_of_node_20->ratio_to_due() > 0.7 && load_of_node_20->ratio_to_due() < 1.2, run.str());
+}
+
+// Nothing is due from nodes that do not all reach each other, nor from one that was stopped and runs again.
+TEST(recovery_pace_times_nothing_during_a_cut_or_after_a_stop)
+{
+	const Paced cut(with({ "kill:4,13@10", "cut:0|1@9-140" }));
+	CHECK(cut.measured(RecoveryPart::replaced).empty() && cut.measured(RecoveryPart::loaded).empty() &&
+			cut.measured(RecoveryPart::resumed).empty(),
+		cut.str());
+	const Paced stopped(with({ "stop:4,13@10-13" }));
+	CHECK(stopped.measured(RecoveryPart::replaced).empty() && stopped.measured(RecoveryPart::loaded).empty(),
+		stopped.str());
+}
+
+// ---- set by hand
+
+// A shard with no node is slow after 1.25 times the time in which one is due to come: a failure timeout, twice the
+// spread of news and an answer, 6.5 s. If another node fails meanwhile, that one has to be missed too, and the time
+// counts from then.
+TEST(recovery_pace_reports_a_vacant_shard_that_no_node_moves_to)
+{
+	ByHand one_failure;
+	one_failure.kill({ 4, 13 });
+	one_failure.pass(8);
+	CHECK(one_failure.pace.find_slow_parts().empty(), one_failure.str());
+	one_failure.pass(1);
+	CHECK(one_failure.only_slow_is("shard 4 has had no node for 9.0 s, one was to come in 6.5 s"),
+		one_failure.str());
+
+	ByHand later_failure;
+	later_failure.kill({ 4, 13 });
+	later_failure.pass(3);
+	later_failure.kill({ 0 });
+	later_failure.pass(8);
+	CHECK(later_failure.pace.find_slow_parts().empty(), later_failure.str());
+	later_failure.pass(1);
+	CHECK(later_failure.only_slow_is("shard 4 has had no node for 12.0 s, one was to come in 9.5 s"),
+		later_failure.str());
+}
+
+// A pull is due by what the only provider left (12) can send: 100 bytes at 10 a second, and an answer. If the node has
+// them sooner, some were there before, and the rate until then counts for all.
+TEST(recovery_pace_times_a_pull_by_what_its_provider_can_send)
+{
+	const auto pulled_after = [](ByHand &cluster, int seconds) {  // node 13 pulls shard 4
+		cluster.kill({ 3, 4, 5, 14, 21 });
+		cluster.start_again_emptied(13);
+		cluster.pass(seconds);
+		cluster.stores(13, { 4 });
+	};
+	ByHand alone;
+	pulled_after(alone, 10);
+	CHECK(alone.measured_once(RecoveryPart::pulled, 10, 10.5), alone.str());
+	alone.pass(2);  // then it loads it
+	alone.finish_loading(13);
+	CHECK(alone.measured_once(RecoveryPart::loaded, 2, 2), alone.str());
+	ByHand sooner;
+	pulled_after(sooner, 5);
+	CHECK(sooner.measured_once(RecoveryPart::pulled, 5, 10.5), sooner.str());
+
+	// Its provider is stopped for 5 s. The time in which nobody could give the weights does not count.
+	ByHand provided_late;
+	provided_late.kill({ 3, 4, 5, 14, 21 });
+	provided_late.start_again_emptied(13);
+	provided_late.pass(4);
+	provided_late.sim->stop(12);
+	provided_late.pass(5);
+	provided_late.sim->resume(12);
+	provided_late.pass(6);
+	provided_late.stores(13, { 4 });
+	CHECK(provided_late.measured_once(RecoveryPart::pulled, 10, 10.5), provided_late.str());
+
+	// 25 bytes that go ahead of the weights keep the provider's uplink busy for 2.5 s.
+	ByHand behind_others;
+	behind_others.pace.on_sent(12, 25);
+	pulled_after(behind_others, 13);
+	CHECK(behind_others.measured_once(RecoveryPart::pulled, 13, 13), behind_others.str());
+
+	// At the end of each range, 3 s pass until its last piece has come. Two ranges are asked for at once, which
+	// makes 5 bytes a second.
+	RecoveryRates lossy = round_rates();
+	lossy.range_retry_s = 3;
+	ByHand asked_again(lossy);
+	pulled_after(asked_again, 20);
+	CHECK(asked_again.measured_once(RecoveryPart::pulled, 20, 20.5), asked_again.str());
+
+	// A storage that reads 8 bytes a second, and three quarters of that for others while it loads its own node's
+	// shard.
+	RecoveryRates slow_storage = round_rates();
+	slow_storage.storage_by_device_kind[0].bytes_per_second = 8;
+	ByHand of_storage(slow_storage);
+	pulled_after(of_storage, 13);
+	CHECK(of_storage.measured_once(RecoveryPart::pulled, 13, 12.5 + 0.5), of_storage.str());
+	ByHand of_two(slow_storage);  // each of the two gives 8 a second, and its own storage writes 8
+	of_two.kill({ 3, 4, 5, 21 });
+	of_two.start_again_emptied(13);
+	of_two.pass(13);
+	of_two.stores(13, { 4 });
+	CHECK(of_two.measured_once(RecoveryPart::pulled, 13, 12.5 + 0.5), of_two.str());
+	ByHand beside_load(slow_storage);
+	beside_load.sim->nodes[12].compute.is_loading = true;
+	pulled_after(beside_load, 17);
+	CHECK(beside_load.measured_once(RecoveryPart::pulled, 17, 100.0 / 6 + 0.5), beside_load.str());
+}
+
+// Two nodes that pull different shards from one node get half its uplink each. If two pull the same shard, the recovery
+// only waits for the first. That one gets the whole uplink, and the other pull is not measured.
+TEST(recovery_pace_times_two_pulls_from_one_provider)
+{
+	ByHand two_shards;
+	two_shards.kill({ 3, 4, 5, 21 });
+	two_shards.start_again_emptied(13);
+	two_shards.start_again_emptied(14);
+	two_shards.pass(20);
+	two_shards.stores(13, { 4 });
+	CHECK(two_shards.measured_once(RecoveryPart::pulled, 20, 20.5), two_shards.str());
+	two_shards.stores(14, { 5 });
+	const std::vector<RecoveryPace::MeasuredPart> pulled = two_shards.measured(RecoveryPart::pulled);
+	CHECK(pulled.size() == 2 && is_near(pulled[1].due_s, 20.5), two_shards.str());
+
+	ByHand one_shard;
+	one_shard.kill({ 3, 5, 14, 21 });
+	one_shard.start_again_emptied(4);
+	one_shard.start_again_emptied(13);
+	one_shard.pass(10);
+	one_shard.stores(4, { 4 });
+	one_shard.pass(5);
+	one_shard.stores(13, { 4 });
+	CHECK(one_shard.measured_once(RecoveryPart::pulled, 10, 10.5) &&
+			one_shard.measured(RecoveryPart::pulled)[0].node == 4,
+		one_shard.str());
+}
+
+// A pull under way is slow after 3.5 times the time due, once all its bytes could have come. Five nodes have shard 4,
+// so the limit is the puller's downlink, 25 bytes a second.
+TEST(recovery_pace_reports_a_slow_pull_under_way)
+{
+	ByHand cluster;
+	cluster.kill({ 13 });
+	cluster.start_again_emptied(4);
+	cluster.pass(15);
+	CHECK(cluster.pace.find_slow_parts().empty(), cluster.str());
+	cluster.pass(1);
+	CHECK(cluster.only_slow_is("node 4, on shard 4, pulled its weights in 16.0 s, to take 4.5 s"), cluster.str());
+	CHECK(cluster.only_slow_is("(pulled), and has not all"), cluster.str());
+}
+
+// An emptied storage takes its three shards in from two others, as many as its downlink takes at once: 300 bytes at 20
+// a second. The time in which its node catches up on a request does not count. When the node starts again, it is timed
+// anew. It is slow after 2.75 times the time due.
+TEST(recovery_pace_times_a_refill_from_two_providers_at_once)
+{
+	const std::set<int> all{ 3, 4, 5 };
+	ByHand cluster;
+	cluster.stores(4, {});
+	cluster.pass(15);
+	cluster.stores(4, all);
+	CHECK(cluster.measured_once(RecoveryPart::refilled, 15, 15.5), cluster.str());
+
+	RecoveryRates with_tables = round_rates();
+	with_tables.table_bytes = 60;
+	ByHand tables(with_tables);
+	tables.sim->nodes[1].storage.tables.clear();
+	tables.look();
+	tables.pass(3);
+	tables.sim->nodes[1].storage.tables = { 0 };
+	tables.look();
+	CHECK(tables.measured_once(RecoveryPart::refilled, 3, 3.5), tables.str());
+
+	ByHand behind;
+	behind.reach_step(behind.truth.connected_nodes(), 10);
+	behind.reach_step({ 4 }, 5);
+	behind.stores(4, {});
+	behind.pass(15);
+	behind.stores(4, all);
+	CHECK(behind.measured(RecoveryPart::refilled).empty(), behind.str());
+
+	ByHand again;
+	again.stores(4, {});
+	again.pass(5);
+	again.start_again(4);
+	again.pass(15);
+	again.stores(4, all);
+	CHECK(again.measured_once(RecoveryPart::refilled, 15, 15.5), again.str());
+
+	ByHand late;
+	late.stores(4, {});
+	late.pass(42);
+	CHECK(late.pace.find_slow_parts().empty(), late.str());
+	late.pass(1);
+	CHECK(late.only_slow_is("node 4, on shard 4, took its storage's shards in again in 43.0 s"), late.str());
+	CHECK(late.only_slow_is("to take 15.5 s"), late.str());
+	CHECK(late.only_slow_is("(refilled), and lacks some still"), late.str());
+}
+
+// Shard 4's only node starts again when the others are at step 10. It is due to make steps 0 to 10 in a second each,
+// and one more for each of the two stages after the first. Then one step goes through all three stages, with half a
+// round of asking on each. Under way, these are slow after 2.5 and 2 times the time due. A request at its last step
+// makes no further one.
+TEST(recovery_pace_times_a_catch_up_and_the_step_after_it)
+{
+	const auto one_starts_again = [](ByHand &cluster, int32_t last_step) {
+		cluster.kill({ 13 });
+		cluster.pass(1);
+		cluster.reach_step(cluster.truth.connected_nodes(), last_step);
+		cluster.start_again(4);
+		cluster.pass(2);
+		cluster.finish_loading(4);
+	};
+	RecoveryRates asked_in_rounds = round_rates();
+	asked_in_rounds.ask_round_s = 2;
+	ByHand cluster(asked_in_rounds);
+	one_starts_again(cluster, 10);
+	CHECK(cluster.measured_once(RecoveryPart::loaded, 2, 2), cluster.str());
+	cluster.pass(13);
+	cluster.reach_step({ 4 }, 10);
+	CHECK(cluster.measured_once(RecoveryPart::caught_up, 13, 11 + 2), cluster.str());
+	cluster.pass(12);
+	CHECK(cluster.pace.find_slow_parts().empty(), cluster.str());
+	cluster.pass(1);
+	CHECK(cluster.only_slow_is("request 1: went a step on in 13.0 s, to take 6.0 s"), cluster.str());
+	CHECK(cluster.only_slow_is("(resumed), and has not yet"), cluster.str());
+	cluster.reach_step(cluster.truth.connected_nodes(), 11);
+	CHECK(cluster.measured_once(RecoveryPart::resumed, 13, 3 + 3 * 1), cluster.str());
+
+	ByHand late;
+	one_starts_again(late, 10);
+	late.pass(32);
+	CHECK(late.pace.find_slow_parts().empty(), late.str());
+	late.pass(1);
+	CHECK(late.only_slow_is("request 1: caught up last in 33.0 s, to take 13.0 s"), late.str());
+	CHECK(late.only_slow_is("(caught-up), and has not yet"), late.str());
+
+	// A storage takes in copies, a piece in 6 s. A log's write waits for a piece, and two steps go by for each
+	// piece.
+	RecoveryRates slow_pieces = round_rates();
+	slow_pieces.max_piece_s = 6;
+	ByHand beside_copies(slow_pieces);
+	beside_copies.stores(3, { 3 });
+	one_starts_again(beside_copies, 10);
+	beside_copies.pass(39);
+	beside_copies.reach_step({ 4 }, 10);
+	CHECK(beside_copies.measured_once(RecoveryPart::caught_up, 39, (11 + 2) * 3), beside_copies.str());
+
+	// An uplink takes 1 s for what a node sends in a step. Node 4 is alone on its shard and sends to 11 nodes on
+	// five other shards, which is 2.2 times what it would be with a node on each.
+	RecoveryRates slow_links = round_rates();
+	for (RecoveryRates::Step::Stage &stage : slow_links.token_step.stages)
+		stage.uplink_s = 1;
+	ByHand provides_alone(slow_links);
+	one_starts_again(provides_alone, 10);
+	provides_alone.pass(20);
+	provides_alone.reach_step({ 4 }, 10);
+	CHECK(provides_alone.measured_once(RecoveryPart::caught_up, 20, (11 + 2) * (1 + 1.2)), provides_alone.str());
+	provides_alone.pass(4);
+	provides_alone.reach_step(provides_alone.truth.connected_nodes(), 11);
+	CHECK(provides_alone.measured_once(RecoveryPart::resumed, 4, 3 + 1.2), provides_alone.str());
+
+	ByHand at_its_end;
+	one_starts_again(at_its_end, 39);
+	at_its_end.pass(42);
+	at_its_end.reach_step({ 4 }, 39);
+	at_its_end.pass(100);
+	CHECK(at_its_end.measured_once(RecoveryPart::caught_up, 42, 42) && at_its_end.pace.find_slow_parts().empty(),
+		at_its_end.str());
+	// A shard that is behind the last step holds nothing up.
+	ByHand not_waited_for;
+	not_waited_for.reach_step(not_waited_for.truth.connected_nodes(), 39);
+	not_waited_for.reach_step({ 4, 13 }, 30);
+	not_waited_for.pass(1);
+	not_waited_for.reach_step({ 4, 13 }, 39);
+	CHECK(not_waited_for.pace.measured_parts.empty(), not_waited_for.str());
+}
+
+// Five or more steps in a row are a walk. Each is due in a second on each of three stages. If two requests should make
+// progress, each has half the nodes' time. Fewer steps are not measured, nor is a core in less than 5 s.
+TEST(recovery_pace_times_five_or_more_steady_steps_in_a_row)
+{
+	const auto walk = [](ByHand &cluster, int steps) {
+		cluster.reach_step(cluster.truth.connected_nodes(), 0);
+		for (int32_t step = 1; step <= steps; step++) {
+			cluster.sim->nodes[7].device.core_charged_ns += s_to_ns(0.1);
+			cluster.pass(1);
+			cluster.reach_step(cluster.truth.connected_nodes(), step);
+		}
+		cluster.pace.on_run_end();
+	};
+	ByHand five;
+	walk(five, 5);
+	CHECK(five.measured_once(RecoveryPart::steady, 5, 5 * 3), five.str());
+	CHECK(five.measured_once(RecoveryPart::core_steady, 0.5, 5) &&
+			five.measured(RecoveryPart::core_steady)[0].node == 7,
+		five.str());
+	ByHand four;
+	walk(four, 4);
+	CHECK(four.pace.measured_parts.empty(), four.str());
+	ByHand started_again;  // node 7: the second in which it starts again does not count
+	started_again.pass(1);
+	started_again.start_again(7);
+	started_again.finish_loading(7);
+	walk(started_again, 4);
+	CHECK(started_again.measured(RecoveryPart::core_steady).empty(), started_again.str());
+
+	// Every storage with the first stage's tables takes in a copy, a piece in 6 s, so each step's rows wait for
+	// one.
+	RecoveryRates slow_pieces = round_rates();
+	slow_pieces.max_piece_s = 6;
+	ByHand rows_wait(slow_pieces);
+	for (int node : { 0, 1, 2, 9, 10, 11, 18, 19, 20 })
+		rows_wait.stores(node, { 1, 2 });
+	walk(rows_wait, 5);
+	CHECK(rows_wait.measured_once(RecoveryPart::steady, 5, 5 * 6), rows_wait.str());
+
+	ByHand two;
+	two.unfinished_requests = { 1, 2 };
+	two.look();
+	walk(two, 5);
+	CHECK(two.measured_once(RecoveryPart::steady, 5, 2 * 5 * 3), two.str());
+}
+
+// Nothing is due any more, and what is under way is not timed any more, once a running node cannot be reached or the
+// nodes cannot compute a request. That goes for a shard with no node and for a load. A shard whose nodes were stopped
+// and run again waits for no other node.
+TEST(recovery_pace_times_nothing_while_no_request_can_be_computed)
+{
+	ByHand cut;
+	cut.kill({ 4, 13 });
+	cut.pass(5);
+	cut.sim->add_cut({ 0 }, {});
+	cut.pass(10);
+	CHECK(cut.truth.connected_nodes().size() == 19 && cut.pace.find_slow_parts().empty(), cut.str());
+
+	ByHand infeasible;
+	infeasible.kill({ 4, 13 });
+	infeasible.pass(5);
+	infeasible.pass(10, false);
+	CHECK(infeasible.pace.find_slow_parts().empty(), infeasible.str());
+
+	ByHand loads;
+	loads.start_again(4);
+	loads.pass(1, false);
+	loads.finish_loading(4);
+	CHECK(loads.pace.measured_parts.empty(), loads.str());
+
+	ByHand stopped;
+	stopped.unfinished_requests.clear();
+	stopped.sim->stop(4);
+	stopped.sim->stop(13);
+	stopped.pass(3);
+	stopped.sim->resume(4);
+	stopped.sim->resume(13);
+	stopped.pass(20);
+	CHECK(stopped.pace.measured_parts.empty() && stopped.pace.find_slow_parts().empty(), stopped.str());
+}
+
+}  // namespace simulator

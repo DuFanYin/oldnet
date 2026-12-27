@@ -8,48 +8,78 @@ using namespace protocol;
 
 namespace simulator {
 
-ModelOnLayout::ModelOnLayout(const Layout &l, const Settings &s, const FakeModel &f) : layout(l), set(s), fake(f)
+ModelOnLayout::ModelOnLayout(const Layout &layout, const Settings &settings, const FakeModel &model)
+	: layout(layout),
+	  settings(settings),
+	  fake_model(model)
 {
-	const FakeModel &m = fake;
-	for (const size_t n : { m.stage_allreduces.size(), m.stage_ms.size(), m.stage_tail_ms.size() })
-		if (n != 0 && (int)n != layout.G)
-			throw std::invalid_argument(std::format("the model's profile is of {} stages, the layout has {}", n, layout.G));
-	const size_t own = std::min(m.own_bytes, m.partial_bytes);
-	shape = protocol::ModelShape(layout.G);
-	for (int g = 0; g < layout.G; g++) {
-		protocol::ModelShape::Stage &s = shape.stages[(size_t)g];
-		if (tensor_parallel() && !m.stage_allreduces.empty())
-			s.allreduces = m.stage_allreduces[(size_t)g];
-		else if (tensor_parallel())
-			s.allreduces.assign((size_t)(m.allreduces - (hands_off(g) ? 1 : 0)), AllreduceBytes{ own, m.partial_bytes - own });
-		if (hands_off(g))
-			s.handoff = AllreduceBytes{ 0, m.partial_bytes };
-		s.handed_bytes = g + 1 < layout.G ? handed_bytes() : m.head_in_bytes;
-		s.rows_history = layout.reads_tables(g) ? m.rows_history : 0;
-		s.shard_bytes = (uint64_t)(m.shard_mb * 1e6);
-		s.tables_bytes = layout.reads_tables(g) ? (uint64_t)(m.tables_mb * 1e6) : 0;
+	for (const size_t stages :
+		{ fake_model.stage_allreduces.size(), fake_model.stage_ms.size(), fake_model.stage_tail_ms.size() })
+		if (stages != 0 && (int)stages != layout.G)
+			throw std::invalid_argument(std::format(
+				"the model's profile is of {} stages, the layout has {}", stages, layout.G));
+	shape = ModelShape(layout.G);
+	for (int stage = 0; stage < layout.G; stage++)
+		shape.stages[(size_t)stage] = stage_shape(stage);
+	group_id = make_group_id(layout, make_group_config(settings, shape), make_timing(settings));
+}
+
+ModelShape::StageShape ModelOnLayout::stage_shape(int stage) const
+{
+	ModelShape::StageShape stage_shape;
+	if (is_tensor_parallel() && !fake_model.stage_allreduces.empty()) {
+		stage_shape.allreduces = fake_model.stage_allreduces[(size_t)stage];
+	} else if (is_tensor_parallel()) {
+		const int count = fake_model.allreduce_count - (hands_off(stage) ? 1 : 0);
+		const size_t own = std::min(fake_model.own_bytes, fake_model.partial_bytes);
+		stage_shape.allreduces.assign(
+			(size_t)count, AllreduceBytes{ .own = own, .added = fake_model.partial_bytes - own });
 	}
-	group = group_identity(layout, terms_of(set, shape), timing_of(set));
+	if (hands_off(stage))
+		stage_shape.handoff = AllreduceBytes{ .own = 0, .added = fake_model.partial_bytes };
+	stage_shape.output_bytes_per_token = stage + 1 < layout.G ? output_bytes() : fake_model.head_input_bytes;
+	stage_shape.weights_bytes = (uint64_t)(fake_model.shard_mb * 1e6);
+	if (layout.reads_tables(stage)) {
+		stage_shape.row_history_tokens = fake_model.rows_history;
+		stage_shape.tables_bytes = (uint64_t)(fake_model.tables_mb * 1e6);
+	}
+	return stage_shape;
 }
 
-int ModelOnLayout::n_allreduces(int shard, bool final) const
+int ModelOnLayout::allreduce_count(int shard, bool is_final) const
 {
-	return own_allreduces(layout.stage(shard)) + (layout.last_stage(shard) && final && layout.S > 1 ? 1 : 0);
+	const bool has_head_allreduce = layout.is_last_stage(shard) && is_final && layout.S > 1;
+	return stage_allreduce_count(layout.stage(shard)) + (has_head_allreduce ? 1 : 0);
 }
 
-// a step is a stretch of compute before each of its all-reduces (the handoff's too) and one more, together the stage's time
-// for its tokens (the test constants: allreduces + 1 stretches, whatever the layout)
-double ModelOnLayout::stretch_ns(int g, int T, const device::Slower &slower) const
+// A step is a stretch of compute before each of its all-reduces, the handoff's included, and one more at the end. All
+// stretches of a step are equally long. If the model gives no all-reduces by stage, a step has allreduce_count + 1
+// stretches on every layout.
+double ModelOnLayout::compute_stretch_ns(int stage, int token_count, const device::Slower &slower) const
 {
-	const int n = fake.stage_allreduces.empty() ? fake.allreduces : own_allreduces(g) + (hands_off(g) ? 1 : 0);
-	return fake.ms_of(g, T, slower) * 1e6 / (n + 1);
+	const int count = fake_model.stage_allreduces.empty()
+		? fake_model.allreduce_count
+		: stage_allreduce_count(stage) + (hands_off(stage) ? 1 : 0);
+	return fake_model.step_duration_ms(stage, token_count, slower) * 1e6 / (count + 1);
 }
 
-double ModelOnLayout::tail_ns(int g, int T, const device::Slower &slower) const
+double ModelOnLayout::after_handoff_ns(int stage, int token_count, const device::Slower &slower) const
 {
-	if (!hands_off(g) || fake.stage_tail_ms.empty())
+	if (!hands_off(stage) || fake_model.stage_tail_ms.empty())
 		return 0;
-	return std::min(fake.stage_tail_ms[(size_t)g] * 1e6 * (fake.ms_of(g, T, slower) / fake.ms_of(g, T)), 2 * stretch_ns(g, T, slower));
+	const double slowdown = fake_model.step_duration_ms(stage, token_count, slower) /
+		fake_model.step_duration_ms(stage, token_count);
+	const double tail = fake_model.stage_tail_ms[(size_t)stage] * 1e6 * slowdown;
+	return std::min(tail, 2 * compute_stretch_ns(stage, token_count, slower));
 }
 
-}	// namespace simulator
+ModelOnLayout::DatagramContent ModelOnLayout::content_of(const std::vector<char> &datagram) const
+{
+	const std::optional<ValueKind> piece_kind = find_piece_kind(datagram, group_id);
+	if (!piece_kind)
+		return DatagramContent::message;
+	const bool is_of_the_model = *piece_kind == ValueKind::weights || *piece_kind == ValueKind::tables;
+	return is_of_the_model ? DatagramContent::bulk_piece : DatagramContent::piece;
+}
+
+}  // namespace simulator

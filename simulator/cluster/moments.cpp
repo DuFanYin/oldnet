@@ -1,6 +1,5 @@
 #include "simulator/cluster/moments.h"
 
-#include <algorithm>
 #include <array>
 #include <format>
 
@@ -10,68 +9,90 @@ namespace simulator {
 
 namespace {
 
-struct Named {
+struct DecisionName {
 	const char *name;
-	bool before;	// it has a before that can be seen
+	bool has_before;  // it can be seen from outside before it is made
 };
-constexpr std::array<Named, 6> names = { { { "begin", true },
-					    { "evict", false },
-					    { "replay", false },
-					    { "leave", false },
-					    { "done", true },
-					    { "token", false } } };
+constexpr std::array<DecisionName, 6> decisions = { {
+	// by Decision
+	{ "begin", true },
+	{ "evict", false },
+	{ "replay", false },
+	{ "leave", false },
+	{ "done", true },
+	{ "token", false },
+} };
 
-}	// namespace
+}  // namespace
 
-std::optional<std::pair<Decision, bool>> Moment::named(const std::string &name)
+std::optional<DecisionPoint> Moment::parse_moment_name(const std::string &name)
 {
 	const size_t dash = name.find('-');
-	const std::string when = name.substr(0, dash), of = dash == std::string::npos ? "" : name.substr(dash + 1);
-	for (size_t i = 0; i < names.size(); i++)
-		if (of == names[i].name && (when == "after" || (when == "before" && names[i].before)))
-			return std::pair{ (Decision)i, when == "after" };
+	if (dash == std::string::npos)
+		return std::nullopt;
+	const std::string when = name.substr(0, dash);
+	const std::string decision = name.substr(dash + 1);
+	const bool is_after = when == "after";
+	const bool is_before = when == "before";
+	for (size_t i = 0; i < decisions.size(); i++)
+		if (decision == decisions[i].name && (is_after || (is_before && decisions[i].has_before)))
+			return DecisionPoint{ .decision = (Decision)i, .is_made = is_after };
 	return std::nullopt;
 }
 
 std::string Moment::str() const
 {
-	return std::format("{}-{}: node {}, shard {}, needs shard {}", made ? "after" : "before", names[(size_t)of].name, node, shard, needs);
+	return std::format("{}-{}: node {}, shard {}, needs shard {}", is_made ? "after" : "before",
+		decisions[(size_t)decision].name, node, shard, needed_shard);
 }
 
-void Moments::comes(const Moment &m)
+void Moments::comes(const Moment &moment)
 {
-	const int k = ++count[{ m.of, m.made }];
-	if (each)
-		each(m);
-	const auto [first, last] = waiting.equal_range(Key{ m.of, m.made, k });
+	const DecisionPoint point{ .decision = moment.decision, .is_made = moment.is_made };
+	const int nth = ++count_[point];
+	if (on_every_moment)
+		on_every_moment(moment);
+	const auto [first, last] = waiting_.equal_range(Key{ .point = point, .nth = nth });
 	for (auto it = first; it != last; ++it)
-		it->second(m);
-	waiting.erase(first, last);
+		it->second(moment);
+	waiting_.erase(first, last);
 }
 
-void Moments::tokens(size_t before, size_t now, size_t all)
+void Moments::record_tokens(size_t before, size_t now, size_t all)
 {
 	for (size_t i = before; i < now; i++)
-		comes({ Decision::token });
+		comes({ .decision = Decision::token });
 	if (all > 0 && before < all - 1 && now >= all - 1)
-		comes({ Decision::done, false });
+		comes({ .decision = Decision::done, .is_made = false });
 	if (before < all && now >= all)
-		comes({ Decision::done });
+		comes({ .decision = Decision::done });
 }
 
-void Moments::node(int n, const NodeState &before, const NodeState &now, bool put_off)
+int Moments::count_of(Decision decision) const
 {
-	const int q = before.shard;	// where it was as it decided
-	bool gone = now.shard != before.shard;
-	const LaneRecord &r = now.rec, &r0 = before.rec;
-	if (now.request && begun.insert(now.request).second)
-		comes({ Decision::begin, true, n });
-	if (put_off && evicted.emplace(before.request, now.request).second)
-		comes({ Decision::evict, true, n });
-	if (r.cache != NONE && r0.cache == NONE && r.log_to.shared > r.cache)
-		comes({ Decision::replay, true, n, now.shard, now.shard });
-	if (gone)
-		comes({ Decision::leave, true, n, q, now.shard });
+	const auto found = count_.find({ .decision = decision, .is_made = true });
+	return found != count_.end() ? found->second : 0;
 }
 
-}	// namespace simulator
+void Moments::record_node_change(int node, const NodeState &before, const NodeState &now, bool is_put_off)
+{
+	const bool is_first_to_compute = now.request && begun_.insert(now.request).second;
+	if (is_first_to_compute)
+		comes({ .decision = Decision::begin, .node = node });
+
+	const bool is_first_to_put_off = is_put_off && put_off_.emplace(before.request, now.request).second;
+	if (is_first_to_put_off)
+		comes({ .decision = Decision::put_off, .node = node });
+
+	const bool has_a_kv_cache_now =
+		now.lane_record.kv_cache_step != no_step && before.lane_record.kv_cache_step == no_step;
+	const bool is_logged_further = now.lane_record.log_progress.shared_through > now.lane_record.kv_cache_step;
+	if (has_a_kv_cache_now && is_logged_further)
+		comes({ .decision = Decision::replay, .node = node, .shard = now.shard, .needed_shard = now.shard });
+
+	// The moment belongs to the shard that the node left.
+	if (now.shard != before.shard)
+		comes({ .decision = Decision::leave, .node = node, .shard = before.shard, .needed_shard = now.shard });
+}
+
+}  // namespace simulator

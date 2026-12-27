@@ -1,5 +1,6 @@
-// A run built: its layout and settings of the options (with a model's data, the planning's), its conditions, its
-// cluster with its requesters and its faults; the longest it, and a recovery in it, may take, and what sets a recovery's pace.
+// Builds a run from its options: the layout, the devices, the settings, the conditions, and the cluster with its
+// requests and faults. Also works out how long the run and a recovery in it may take, and the rates a recovery is
+// judged by.
 #pragma once
 #include <cstdint>
 #include <memory>
@@ -11,29 +12,41 @@
 #include "protocol/base/settings.h"
 #include "simulator/cluster/simulated_cluster.h"
 #include "simulator/oracle/oracle.h"
+#include "simulator/oracle/recovery_rates.h"
 #include "simulator/run/options.h"
 
 namespace simulator {
 
-protocol::Layout layout_of(const SimulateOptions &o);
-device::Devices devices_of(const SimulateOptions &o);	// the nodes'
-// the settings wanted: the options', the times that follow from the network (derive_times), but those the options set
-protocol::Settings wanted(const SimulateOptions &o);
-// the plan of a run with a model's data (std::invalid_argument: the data is of another layout)
-planning::Budget planned(const SimulateOptions &o, const protocol::Layout &layout, const protocol::Settings &set);
-// the conditions of a run (planning/numbers.h), as its simulation has them
-planning::Conditions conditions_of(const SimulateOptions &o, const protocol::Layout &layout, const protocol::Settings &set);
-// the cluster of a run of o with seed, its faults scheduled (bad: one did not parse).
-// With a model's data (SimulateOptions::data) its settings are the planning's: std::invalid_argument if the data is not
-// of the run's layout, or the plan's heaviest node does not fit the device
-std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed, bool *bad = nullptr);
-Recovery recovery_of(const SimulateOptions &o, const protocol::Layout &layout, const protocol::Settings &set);	// (Oracle)
-Rates rates_of(const SimulateOptions &o, const protocol::Layout &layout, const protocol::Settings &set);		// (Pace)
-uint64_t longest(const SimulateOptions &o, const SimulatedCluster &sim);	// the longest a run may take, ns
-// Within how long of its start a request's last token is to be made with nothing lost, s: each of its steps through
-// every stage and the head as the run's facts have it take on the nodes it starts with (rates_of), as many times over as the oracle lets a request
-// that goes on be (Pace::most, of walked). What a scenario goes by whose faults are to fall once a request is made, at
-// whatever pace the run's settings have it go
-double made_within(const SimulateOptions &o);
+protocol::Layout layout_of(const SimulateOptions &options);
+// The nodes' devices. Throws std::invalid_argument for a kind that no run could use (device/kinds.h), and for a slow
+// node that does not exist or is of another kind already.
+device::Devices devices_of(const SimulateOptions &options);
+// The options' settings. Of those not given (SimulateOptions::given), the ones about time and rate follow from the
+// network (set_from_network), and the failure timeout from the run's conditions (planning::failure_timeout_ms).
+protocol::Settings run_settings(const SimulateOptions &options);
+// The plan of a run with model data (SimulateOptions::model_data). Throws std::invalid_argument if the data is of
+// another layout.
+planning::Budget plan_of(
+	const SimulateOptions &options, const protocol::Layout &layout, const protocol::Settings &settings);
+// The conditions of a run (planning/numbers.h). What the model costs is taken from its profile.
+planning::Conditions conditions_of(
+	const SimulateOptions &options, const protocol::Layout &layout, const protocol::Settings &settings);
+// The cluster of a run with this seed, with its faults scheduled. bad: set to true if a fault does not parse. Throws
+// std::invalid_argument if no group may run on the layout; and, with model data, if the data is of another layout or
+// the plan does not fit the nodes.
+std::unique_ptr<SimulatedCluster> build(const SimulateOptions &options, uint64_t seed, bool *bad = nullptr);
 
-}	// namespace simulator
+// What the oracle judges recoveries by: the longest a whole one may take, and the rates its parts are held against.
+Recovery recovery_of(
+	const SimulateOptions &options, const protocol::Layout &layout, const protocol::Settings &settings);
+RecoveryRates rates_of(
+	const SimulateOptions &options, const protocol::Layout &layout, const protocol::Settings &settings);
+// The longest a run may take.
+uint64_t longest_run_ns(const SimulateOptions &options, const SimulatedCluster &cluster);
+// How long after its start a request's last token is due at the latest, in seconds, if nothing is lost. It is the time
+// of its steps through every stage and the head, on the nodes the run starts with (rates_of), times what the oracle
+// allows for steady steps (max_ratio_of). A scenario uses it to place a fault after a request is made, whatever the
+// settings.
+double max_run_s(const SimulateOptions &options);
+
+}  // namespace simulator

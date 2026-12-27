@@ -3,146 +3,245 @@
 #include <algorithm>
 #include <map>
 #include <set>
+#include <utility>
 
 using namespace protocol;
 
 namespace simulator {
 
-std::vector<int> GroundTruth::world() const
+using Nodes = std::vector<int>;
+
+// ---- the nodes together
+
+// The running nodes, grouped so that no cut separates two nodes of a group. The nodes of a group reach the same others,
+// so one node stands for its group below.
+static std::vector<Nodes> running_nodes_by_side(const SimulatedCluster &cluster)
 {
-	// the endpoints no cut tells apart are alike: a side is looked at by one node of it that runs
-	const std::vector<int> side = sim.net.sides();
-	std::vector<std::vector<int>> of;	// by side: its nodes that run
-	for (int x = 0; x < sim.env.layout.N; x++)
-		if (sim.running(x)) {
-			of.resize(std::max(of.size(), (size_t)side[(size_t)x] + 1));
-			of[(size_t)side[(size_t)x]].push_back(x);
+	const std::vector<int> side_of = cluster.network.connected_sides();
+	std::map<int, Nodes> nodes_of;
+	for (int node = 0; node < cluster.env.layout.N; node++)
+		if (cluster.is_running(node))
+			nodes_of[side_of[(size_t)node]].push_back(node);
+	std::vector<Nodes> sides;
+	for (auto &[side, nodes] : nodes_of)
+		sides.push_back(std::move(nodes));
+	return sides;
+}
+
+// The sides that a path connects to `from`, directly or over other sides, in at least one direction. `from` comes
+// first.
+static std::vector<size_t> linked_sides(const Network &network, const std::vector<Nodes> &sides, size_t from)
+{
+	std::vector<bool> is_linked(sides.size());
+	is_linked[from] = true;
+	std::vector<size_t> linked{ from };
+	// The list grows while the loop runs.
+	for (size_t next = 0; next < linked.size(); next++) {
+		const int node = sides[linked[next]].front();
+		for (size_t side = 0; side < sides.size(); side++) {
+			const int other = sides[side].front();
+			if (!is_linked[side] && (network.can_reach(node, other) || network.can_reach(other, node))) {
+				is_linked[side] = true;
+				linked.push_back(side);
+			}
 		}
-	std::erase_if(of, [](const std::vector<int> &s) { return s.empty(); });
-	std::vector<int> best;
-	std::vector<char> seen(of.size());
-	for (size_t s = 0; s < of.size(); s++) {
-		if (seen[s])
-			continue;
-		std::vector<size_t> sides{ s };		// those a path leads to from it, one way at least, over others too
-		seen[s] = true;
-		for (size_t i = 0; i < sides.size(); i++)
-			for (size_t t = 0; t < of.size(); t++)
-				if (const int a = of[sides[i]].front(), b = of[t].front(); !seen[t] && (sim.net.reachable(a, b) || sim.net.reachable(b, a))) {
-					seen[t] = true;
-					sides.push_back(t);
-				}
-		const bool closed = std::all_of(sides.begin(), sides.end(), [&](size_t t) {
-			return std::all_of(sides.begin(), sides.end(), [&](size_t u) { return sim.net.reachable(of[t].front(), of[u].front()); });
-		});
-		std::vector<int> nodes;
-		for (size_t t : sides)
-			nodes.insert(nodes.end(), of[t].begin(), of[t].end());
-		if (closed && nodes.size() > best.size())
-			best = std::move(nodes);
 	}
-	std::sort(best.begin(), best.end());
-	return best;
+	return linked;
 }
 
-bool GroundTruth::joined(int x, const std::vector<int> &nodes) const
+static bool reach_each_other(const Network &network, const std::vector<Nodes> &sides, const std::vector<size_t> &linked)
 {
-	return sim.running(x) && std::all_of(nodes.begin(), nodes.end(), [&](int y) { return sim.net.reachable(x, y) && sim.net.reachable(y, x); });
+	for (size_t from : linked)
+		for (size_t to : linked)
+			if (!network.can_reach(sides[from].front(), sides[to].front()))
+				return false;
+	return true;
 }
 
-int GroundTruth::serves(int x) const
+std::vector<int> GroundTruth::connected_nodes() const
 {
-	return sim.nodes[(size_t)x].machine.node->shard();
-}
-
-int GroundTruth::on_shard(int x) const
-{
-	const SimulatedNode &nd = sim.nodes[(size_t)x];
-	return sim.running(x) && nd.compute.ok && !nd.compute.loading && serves(x) == nd.compute.shard ? nd.compute.shard : -1;
-}
-
-int32_t GroundTruth::step(int x, uint32_t request) const
-{
-	if (on_shard(x) < 0)
-		return NONE;
-	for (const auto &[run, kv] : sim.nodes[(size_t)x].compute.kv_caches)
-		if (kv.n_past > 0 && sim.env.request_no(kv.request) == request) {
-			const RequestSteps &s = sim.env.refs.at(request).steps;
-			if (kv.n_past > s.m)
-				return s.M() - 1 + (kv.n_past - s.m);
-			return (int32_t)(std::lower_bound(s.start.begin(), s.start.end(), kv.n_past) - s.start.begin()) - 1;
+	const std::vector<Nodes> sides = running_nodes_by_side(cluster);
+	std::vector<bool> is_looked_at(sides.size());
+	Nodes largest;
+	for (size_t side = 0; side < sides.size(); side++) {
+		if (is_looked_at[side])
+			continue;
+		const std::vector<size_t> linked = linked_sides(cluster.network, sides, side);
+		Nodes nodes;
+		for (size_t other : linked) {
+			is_looked_at[other] = true;
+			nodes.insert(nodes.end(), sides[other].begin(), sides[other].end());
 		}
-	return EMPTY;
+		if (nodes.size() > largest.size() && reach_each_other(cluster.network, sides, linked))
+			largest = std::move(nodes);
+	}
+	std::ranges::sort(largest);
+	return largest;
 }
 
-bool GroundTruth::ended(int x, uint32_t request) const
+bool GroundTruth::is_connected_to(int endpoint, const std::vector<int> &nodes) const
 {
-	const std::vector<RequestMark> marks = sim.nodes[(size_t)x].store.marks.last();
-	return std::any_of(marks.begin(), marks.end(), [&](const RequestMark &m) {
-		const RequestId r = sim.requester_of(request)->request_id;
-		return m.request.requester == r.requester && m.request.number > r.number;
+	return cluster.is_running(endpoint) && std::ranges::all_of(nodes, [&](int node) {
+		return cluster.network.can_reach(endpoint, node) && cluster.network.can_reach(node, endpoint);
 	});
 }
 
-bool GroundTruth::open(int x, uint32_t request) const
+// ---- a node
+
+int GroundTruth::current_shard(int node) const { return cluster.nodes[(size_t)node].device.node->current_shard(); }
+
+int GroundTruth::computing_shard(int node) const
 {
-	const std::vector<RequestMark> marks = sim.nodes[(size_t)x].store.marks.last();
-	return std::any_of(marks.begin(), marks.end(), [&](const RequestMark &m) { return m.request == sim.requester_of(request)->request_id; });
+	const FakeCompute &compute = cluster.nodes[(size_t)node].compute;
+	const bool computes = cluster.is_running(node) && compute.is_loaded && compute.shard == current_shard(node);
+	return computes ? compute.shard : no_shard;
 }
 
-uint32_t GroundTruth::first(const std::vector<int> &nodes) const
+// The last step in a KV cache that holds this many token positions.
+static int32_t step_ending_at(const RequestSteps &steps, int32_t positions)
 {
-	std::map<int32_t, RequestMark> all;	// by requester: what the storages say together
-	for (int x : nodes)
-		for (const RequestMark &m : sim.nodes[(size_t)x].store.marks.last()) {
-			RequestMark &a = all.try_emplace(m.request.requester, m).first->second;
-			if (m.request.number > a.request.number || (m.request == a.request && m.n_gen))
-				a = m;
+	if (positions > steps.prompt_tokens)
+		return steps.prompt_step_count() - 1 + (positions - steps.prompt_tokens);
+	const auto next = std::lower_bound(steps.chunk_starts.begin(), steps.chunk_starts.end(), positions);
+	return (int32_t)(next - steps.chunk_starts.begin()) - 1;
+}
+
+int32_t GroundTruth::kv_cache_step(int node, uint32_t request) const
+{
+	if (computing_shard(node) == no_shard)
+		return no_step;
+	for (const auto &[run, kv_cache] : cluster.nodes[(size_t)node].compute.kv_caches)
+		if (kv_cache.position_count > 0 && cluster.env.request_number(kv_cache.request) == request)
+			return step_ending_at(cluster.env.references.at(request).steps, kv_cache.position_count);
+	return before_first_step;
+}
+
+bool GroundTruth::is_ended_on(int node, uint32_t request) const
+{
+	const RequestId &asked = cluster.requester_of(request)->request_id;
+	return std::ranges::any_of(
+		cluster.nodes[(size_t)node].storage.marks.latest_marks(), [&](const RequestMark &mark) {
+		return mark.request.requester == asked.requester && mark.request.number > asked.number;
+	});
+}
+
+bool GroundTruth::is_open_on(int node, uint32_t request) const
+{
+	const RequestId &asked = cluster.requester_of(request)->request_id;
+	return std::ranges::any_of(cluster.nodes[(size_t)node].storage.marks.latest_marks(),
+		[&](const RequestMark &mark) { return mark.request == asked; });
+}
+
+template <class Logs> static bool has_log_of(const SimulatedCluster &cluster, const Logs &logs, uint32_t request)
+{
+	return std::ranges::any_of(
+		logs, [&](const auto &log) { return cluster.env.request_number(log.first.request) == request; });
+}
+
+bool GroundTruth::has_log(int node, uint32_t request) const
+{
+	const FakeStorage &storage = cluster.nodes[(size_t)node].storage;
+	return has_log_of(cluster, storage.logs, request) || has_log_of(cluster, storage.unwritten_logs, request);
+}
+
+// ---- the requests, by what these nodes have
+
+// By requester, the mark of the latest request that these storages know of. If several know of it, the mark of one that
+// has the request itself wins over one that has only its number (n_gen 0).
+static std::map<int32_t, RequestMark> latest_marks(const SimulatedCluster &cluster, const Nodes &nodes)
+{
+	std::map<int32_t, RequestMark> latest;
+	for (int node : nodes)
+		for (const RequestMark &mark : cluster.nodes[(size_t)node].storage.marks.latest_marks()) {
+			RequestMark &latest_mark = latest.try_emplace(mark.request.requester, mark).first->second;
+			const bool is_later = mark.request.number > latest_mark.request.number;
+			const bool has_request_itself = mark.request == latest_mark.request && mark.n_gen != 0;
+			if (is_later || has_request_itself)
+				latest_mark = mark;
 		}
-	std::set<RequestId, ByNumber> queue;
-	for (const auto &[q, m] : all)
-		if (m.n_gen)
-			queue.insert(m.request);
-	for (const RequestId &r : queue) {
-		const uint32_t k = sim.env.request_no(r);
-		const bool whole = std::any_of(nodes.begin(), nodes.end(), [&](int x) {
-			const auto &logs = sim.nodes[(size_t)x].store.logs;
-			const auto h = logs.find(header_log(r));
-			return h != logs.end() && (int)h->second.size() > sim.env.refs.at(k).n_gen;	// (the request itself, and each token)
-		});
-		if (!whole)
-			return k;
-	}
+	return latest;
+}
+
+static bool has_every_token(const SimulatedCluster &cluster, int node, const RequestId &request)
+{
+	const auto &logs = cluster.nodes[(size_t)node].storage.logs;
+	const auto header = logs.find(header_log_id(request));
+	if (header == logs.end())
+		return false;
+	const int n_gen = cluster.env.references.at(cluster.env.request_number(request)).n_gen;
+	// The header's log holds the request itself and one value for each token.
+	return (int)header->second.size() > n_gen;
+}
+
+uint32_t GroundTruth::next_request(const std::vector<int> &nodes) const
+{
+	std::set<RequestId, RequestOrder> queue;
+	for (const auto &[requester, mark] : latest_marks(cluster, nodes))
+		if (mark.n_gen != 0)
+			queue.insert(mark.request);
+	for (const RequestId &request : queue)
+		if (std::ranges::none_of(nodes, [&](int node) { return has_every_token(cluster, node, request); }))
+			return cluster.env.request_number(request);
 	return 0;
 }
 
-bool GroundTruth::known(uint32_t request, const std::vector<int> &nodes) const
+bool GroundTruth::is_known_to(uint32_t request, const std::vector<int> &nodes) const
 {
-	return std::any_of(nodes.begin(), nodes.end(), [&](int x) {
-		const auto &logs = sim.nodes[(size_t)x].store.logs;
-		return std::any_of(logs.begin(), logs.end(), [&](const auto &l) { return sim.env.request_no(l.first.request) == request; });
-	});
+	return std::ranges::any_of(nodes,
+		[&](int node) { return has_log_of(cluster, cluster.nodes[(size_t)node].storage.logs, request); });
 }
 
-int32_t GroundTruth::made(uint32_t request, const std::vector<int> &nodes, bool logs) const
+namespace {
+
+// Which logs of a request are searched for its last step.
+enum class SearchedLogs { header, header_and_last_stage };
+
+}  // namespace
+
+// The last step with a value in these logs (before_first_step: only the request itself; no_step: nothing of it).
+template <class Logs>
+static int32_t last_step_in(const SimulatedCluster &cluster, const Logs &logs, uint32_t request, SearchedLogs looked_in)
 {
-	int32_t to = known(request, nodes) ? EMPTY : NONE;
-	const Layout &layout = sim.env.layout;
-	for (int x : nodes) {
-		const SimulatedNode &nd = sim.nodes[(size_t)x];
-		if (const int q = on_shard(x); q >= 0 && layout.last_stage(q))
-			if (const int32_t i = step(x, request); i != EMPTY)	// (one with none says nothing of the request)
-				to = std::max(to, i);
-		const auto of = [&](const auto &held) {
-			for (const auto &[id, values] : held)
-				if ((of_header(id) || (logs && id.stage == layout.G - 1)) && sim.env.request_no(id.request) == request)
-					for (const auto &[n, bytes] : values)
-						to = std::max(to, n.kind == Kind::request ? EMPTY : n.step);
-		};
-		of(nd.store.logs);
-		of(nd.store.logs_unwritten);
+	const int last_stage = cluster.env.layout.G - 1;
+	int32_t last = no_step;
+	for (const auto &[log, values] : logs) {
+		const bool is_looked_in = is_header_log(log) ||
+			(looked_in == SearchedLogs::header_and_last_stage && log.stage == last_stage);
+		if (!is_looked_in || cluster.env.request_number(log.request) != request)
+			continue;
+		for (const auto &[name, value] : values)
+			last = std::max(last, name.kind == ValueKind::request ? before_first_step : name.step);
 	}
-	return to;
+	return last;
 }
 
-}	// namespace simulator
+static int32_t last_step(const GroundTruth &truth, uint32_t request, const Nodes &nodes, SearchedLogs looked_in)
+{
+	const SimulatedCluster &cluster = truth.cluster;
+	int32_t last = truth.is_known_to(request, nodes) ? before_first_step : no_step;
+	for (int node : nodes) {
+		const int shard = truth.computing_shard(node);
+		const int32_t step = shard != no_shard && cluster.env.layout.is_last_stage(shard)
+			? truth.kv_cache_step(node, request)
+			: before_first_step;
+		// A node without a KV cache of the request does not show that the request is known.
+		if (step != before_first_step)
+			last = std::max(last, step);
+		const FakeStorage &storage = cluster.nodes[(size_t)node].storage;
+		last = std::max(last, last_step_in(cluster, storage.logs, request, looked_in));
+		last = std::max(last, last_step_in(cluster, storage.unwritten_logs, request, looked_in));
+	}
+	return last;
+}
+
+int32_t GroundTruth::last_step_made(uint32_t request, const std::vector<int> &nodes) const
+{
+	return last_step(*this, request, nodes, SearchedLogs::header);
+}
+
+int32_t GroundTruth::last_step_left(uint32_t request, const std::vector<int> &nodes) const
+{
+	return last_step(*this, request, nodes, SearchedLogs::header_and_last_stage);
+}
+
+}  // namespace simulator

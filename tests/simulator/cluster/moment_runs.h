@@ -1,5 +1,5 @@
-// What the tests of the moments and of the faults aimed at them share: the scenarios' cluster run with what comes seen,
-// and the worlds in which each decision is made.
+// What the tests of the moments and of the faults aimed at them share: the suite's cluster with every moment recorded,
+// and arguments that make each decision happen.
 #pragma once
 #include <memory>
 #include <string>
@@ -13,40 +13,43 @@
 namespace simulator {
 
 struct Seen {
-	uint64_t t;
-	Moment m;
+	uint64_t at;
+	Moment moment;
 };
 
-// the scenarios' cluster (simulator/scenarios/suite.cpp): 3 stages of 3 shards, 22 nodes, node 21 shard 3's third, shard 4's
-// nodes 4 and 13; a request of 20 tokens; what comes seen
+// The suite's cluster (simulator/scenarios/suite.cpp) with one request of 20 tokens, and the moments that came. It has
+// 3 stages of 3 shards and 22 nodes. Node 21 is the third node of shard 3. Shard 4 has nodes 4 and 13.
 struct Run {
 	std::unique_ptr<SimulatedCluster> sim;
 	std::vector<Seen> seen;
 	explicit Run(const std::vector<std::string> &args)
 	{
-		SimulateOptions o;
-		o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3, o.n_gen = 20;
-		bool bad = false;
-		CHECK(parse(o, args));
-		sim = build(o, 1, &bad);
-		CHECK(!bad);
-		sim->moments.each = [this](const Moment &m) { seen.push_back({ sim->env.queue.now, m }); };
+		SimulateOptions options = small_layout(20);
+		bool is_bad = false;
+		CHECK(parse(options, args));
+		sim = build(options, 1, &is_bad);
+		CHECK(!is_bad);
+		sim->moments.on_every_moment = [this](const Moment &moment) {
+			seen.push_back({ sim->env.queue.now, moment });
+		};
 	}
-	void until(double s) { sim->run_until(protocol::s_ns(s)); }
+	void until(double until_s) { sim->run_until(protocol::s_to_ns(until_s)); }
 	std::vector<Seen> of(const std::string &name) const
 	{
-		std::vector<Seen> out;
-		for (const Seen &s : seen)
-			if (std::pair{ s.m.of, s.m.made } == *Moment::named(name))
-				out.push_back(s);
-		return out;
+		std::vector<Seen> found;
+		const DecisionPoint point = *Moment::parse_moment_name(name);
+		for (const Seen &one : seen)
+			if (DecisionPoint{ .decision = one.moment.decision, .is_made = one.moment.is_made } == point)
+				found.push_back(one);
+		return found;
 	}
-	bool off(int n) const { return sim->nodes[(size_t)n].machine.power == Power::off; }
+	bool is_off_node(int node) const { return sim->nodes[(size_t)node].device.power == Power::off; }
 };
 
-// worlds in which each decision is made: a shard lost; two requests, each come to one half of the nodes while they are
-// cut in halves
+// shard_lost: both nodes of a shard are killed. two_halves: there are two requests, and while the nodes are cut into
+// two halves each request reaches one half.
 inline const std::vector<std::string> shard_lost = { "--fault", "kill:4,13@10" };
-inline const std::vector<std::string> two_halves = { "--requests", "2", "--every", "0", "--fault", "cut:1,3,5,7,9,11,13,15,17,19,21,r1@0.5-10" };
+inline const std::vector<std::string> two_halves = { "--requests", "2", "--every", "0", "--fault",
+	"cut:1,3,5,7,9,11,13,15,17,19,21,r1@0.5-10" };
 
-}	// namespace simulator
+}  // namespace simulator

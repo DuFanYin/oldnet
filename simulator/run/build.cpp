@@ -13,328 +13,471 @@ using namespace protocol;
 
 namespace simulator {
 
-Layout layout_of(const SimulateOptions &o)
+// ---- the layout, the devices, the settings
+
+Layout layout_of(const SimulateOptions &options)
 {
-	return block_layout(o.G, o.P, o.G * o.P * o.replication + o.spares, o.store);
+	const int nodes = options.G * options.P * options.replication + options.extra_nodes;
+	return make_block_layout(options.G, options.P, nodes, options.shards_per_node);
 }
 
-// A message a node takes in that says something is charged the protocol's work as the model counts it (ProtocolWork): a
-// core's costs say as much, for what the run's plan and its conditions reckon with is what its nodes are charged. The
-// model's times are the nominal device's, and another's as much longer as its memory and its CPU are slower
-// (Devices::slower). Throws at a kind no run could go by (device/kinds.h), and at a slow node that is none, or of a kind
-device::Devices devices_of(const SimulateOptions &o)
+// --slow: these nodes get a kind of their own, whose memory and CPU take three times as long.
+static void add_slow_nodes(
+	device::Devices &devices, const std::vector<int> &slow, int nodes, const device::DeviceSpec &nominal)
 {
-	device::DeviceSpec every = o.device;
-	every.core.message_instructions = o.config.model.work.message;
-	device::Devices devices(every);
-	const int N = layout_of(o).N;
-	for (const device::KindSaid &k : device::kinds_said(o.kinds, N, false)) {
-		device::DeviceSpec spec = every;
-		for (const auto &[option, x] : k.has)
-			option->set(spec, x);
-		devices.add(k.name, spec, k.nodes);
+	if (slow.empty())
+		return;
+	for (int node : slow) {
+		if (node < 0 || node >= nodes)
+			throw std::invalid_argument(std::format("--slow {}: nodes 0 to {}", node, nodes - 1));
+		if (devices.kind(node))
+			throw std::invalid_argument(std::format("--slow {}: it is of a --kind already", node));
 	}
-	if (!o.slow.empty()) {
-		for (int n : o.slow)
-			if (n < 0 || n >= N || devices.kind(n))
-				throw std::invalid_argument(std::format("--slow {}: {}", n, n < 0 || n >= N ? std::format("nodes 0 to {}", N - 1) : "it is of a --kind already"));
-		device::DeviceSpec spec = every;
-		spec.gbs /= 3;
-		spec.ops = (1 + spec.ops) * 3 - 1;
-		devices.add("slow", spec, o.slow);
+	device::DeviceSpec spec = nominal;
+	spec.gbs /= 3;
+	spec.ops = (1 + spec.ops) * 3 - 1;
+	devices.add("slow", spec, slow);
+}
+
+// A message costs a core what the model counts for it (InputCosts), so that the plan and the conditions reckon with
+// what the nodes are charged. The model's times are for the nominal device. Another device takes longer by as much as
+// its memory and its CPU are slower (Devices::slower).
+device::Devices devices_of(const SimulateOptions &options)
+{
+	device::DeviceSpec nominal = options.device;
+	nominal.core.message_instructions = options.config.model.input_costs.message;
+	device::Devices devices(nominal);
+	const int nodes = layout_of(options).N;
+	for (const device::KindSaid &kind : device::kinds_said(options.kinds, nodes, false)) {
+		device::DeviceSpec spec = nominal;
+		for (const auto &[option, value] : kind.has)
+			option->set(spec, value);
+		devices.add(kind.name, spec, kind.nodes);
 	}
+	add_slow_nodes(devices, options.slow_nodes, nodes, nominal);
 	return devices;
 }
 
-// The run's network, its core the nominal device's, as a run's plan gives it
-static device::NetworkSpec network_of(const SimulateOptions &o)
+// With the nominal device's core, as in the plan of a real run.
+static device::NetworkSpec network_of(const SimulateOptions &options)
 {
-	device::NetworkSpec net = o.net;
-	net.core = devices_of(o).nominal().core;
-	return net;
+	device::NetworkSpec network = options.network;
+	network.core = devices_of(options).nominal().core;
+	return network;
 }
 
-// the settings wanted: the options', the times that follow from the network (derive_times) and the failure timeout
-// that follows from the run's conditions (planning::failure_timeout_ms), but those the options set
-Settings wanted(const SimulateOptions &o)
+Settings run_settings(const SimulateOptions &options)
 {
-	Settings set = o.set;
-	Settings derived = set;
-	derive_times(derived, o.net);
-	if (!o.given.count("set ask_again_ms"))
-		set.ask_again_ms = derived.ask_again_ms;
-	if (!o.given.count("set up_mbit"))
-		set.up_mbit = derived.up_mbit;
-	if (!o.given.count("set down_mbit"))
-		set.down_mbit = derived.down_mbit;
-	if (!o.given.count("set failure_timeout_ms"))
-		set.failure_timeout_ms =
-			planning::failure_timeout_ms(conditions_of(o, layout_of(o), set), set.failure_timeout_ms, set.poll_ms, set.meet_ms);
-	return set;
+	const auto is_given = [&](const std::string &setting) { return options.given.contains("set " + setting); };
+	Settings settings = options.settings;
+	Settings derived = settings;
+	set_from_network(derived, options.network);
+	if (!is_given("retry_interval_ms"))
+		settings.retry_interval_ms = derived.retry_interval_ms;
+	if (!is_given("up_mbit"))
+		settings.up_mbit = derived.up_mbit;
+	if (!is_given("down_mbit"))
+		settings.down_mbit = derived.down_mbit;
+	if (!is_given("failure_timeout_ms")) {
+		const planning::Conditions conditions = conditions_of(options, layout_of(options), settings);
+		settings.failure_timeout_ms = planning::failure_timeout_ms(conditions, settings.failure_timeout_ms,
+			settings.refresh_interval_ms, settings.gossip_interval_ms);
+	}
+	return settings;
 }
 
-// The plan of a run with a model's data (SimulateOptions::data): the layout's budget by the planning, as a real node's
-// plan has it (planning/budget.h), of the settings wanted, on the run's network and
-// the run's devices: their memory the options' (--mem-mb), else what the compute node may use of its own
-// (device/spec.h); their sockets' limits and their graphs' cap the compute node's. Throws if the data is of another layout
-planning::Budget planned(const SimulateOptions &o, const Layout &layout, const Settings &set)
+// As a real node's plan is made (planning/budget.h). A device without a memory limit of its own (--mem-mb) gets what
+// the compute node may use (device/spec.h). Socket limits that are not given, and the limit on the graphs, are the
+// compute node's too.
+planning::Budget plan_of(const SimulateOptions &options, const Layout &layout, const Settings &settings)
 {
 	const device::DeviceFacts &node = device::compute_node;
-	device::Devices devices = devices_of(o);
-	for (device::DeviceKind &k : devices.kinds) {
-		if (!k.spec.memory)
-			k.spec.memory = (uint64_t)(node.memory_mib * 1048576);
-		if (!k.spec.sock.said())
-			k.spec.sock = node.sock;
+	device::Devices devices = devices_of(options);
+	for (device::DeviceKind &kind : devices.kinds) {
+		if (!kind.spec.memory)
+			kind.spec.memory = (uint64_t)(node.memory_mib * 1048576);
+		if (!kind.spec.sock.said())
+			kind.spec.sock = node.sock;
 	}
 	const uint64_t graph_cap = node.graph_cap_mib < 0 ? UINT64_MAX : (uint64_t)(node.graph_cap_mib * 1048576);
-	return planning::layout_budget(*o.data, layout, network_of(o), set, graph_cap, devices);
+	return planning::layout_budget(*options.model_data, layout, network_of(options), settings, graph_cap, devices);
 }
 
-// A run's settings: those wanted. A layout no group is to run on is refused, and with a model's data its plan is made and
-// one that does not fit refused too, as a real node refuses them (planning/budget.h): nothing runs
-static Settings settings_of(const SimulateOptions &o, const Layout &layout)
+// Throws what build throws: a real node refuses the same layouts and plans.
+static Settings accepted_settings(const SimulateOptions &options, const Layout &layout)
 {
 	if (const std::string why = planning::layout_refusal(layout); !why.empty())
 		throw std::invalid_argument(why);
-	const Settings set = wanted(o);
-	if (!o.data)
-		return set;
-	if (const std::string why = planned(o, layout, set).refusal(); !why.empty())
+	const Settings settings = run_settings(options);
+	if (!options.model_data)
+		return settings;
+	if (const std::string why = plan_of(options, layout, settings).refusal(); !why.empty())
 		throw std::invalid_argument(std::format("--model-data: {}", why));
-	return set;
+	return settings;
 }
 
-// A step of T tokens on stage g computed on a device so much slower than the nominal one, all its stretches, s
-static double compute_s(const ModelOnLayout &w, int g, int T, const device::Slower &slower = {})
+// ---- how long a step takes
+
+// All compute stretches of a step with this many tokens on a stage. slower: the device against the nominal one.
+static double compute_s(const ModelOnLayout &model, int stage, int tokens, const device::Slower &slower = {})
 {
-	return w.stretch_ns(g, T, slower) * (w.own_allreduces(g) + (w.hands_off(g) ? 1 : 0) + 1) / 1e9;
+	const int stretches = model.stage_allreduce_count(stage) + (model.hands_off(stage) ? 1 : 0) + 1;
+	return model.compute_stretch_ns(stage, tokens, slower) * stretches / 1e9;
 }
 
-// ... and its waits, computed in so long (planning/budget.h)
-static planning::StageStep stage_step(const ModelOnLayout &w, const device::NetworkSpec &net, int g, int T, double compute_s)
+// The same step with its waits, if its compute takes this long (planning/budget.h).
+static planning::StageStep stage_step(
+	const ModelOnLayout &model, const device::NetworkSpec &network, int stage, int tokens, double compute_s)
 {
-	return planning::stage_step(w.shape, g, compute_s, T, w.layout.P, net, w.set);
+	return planning::stage_step(model.shape, stage, compute_s, tokens, model.layout.P, network, model.settings);
 }
 
-// The most `of` comes to of the kinds of device a run's nodes are of, each so much slower than the nominal one
-template <class Of> static double slowest(const device::Devices &devices, int N, Of of)
+// How often a step waits on a stage: at each of its all-reduces, for its input, for its table rows, and on the last
+// stage for the head.
+static int allreduce_waits(const ModelOnLayout &model, int stage)
 {
-	double most = 0;
-	for (const auto &[k, nodes] : devices.of_nodes(N))
-		most = std::max(most, (double)of(devices.slower(k)));
-	return most;
+	const bool is_last = stage == model.layout.G - 1;
+	return model.stage_allreduce_count(stage) + 2 + (is_last ? 1 : 0);
 }
 
-// What a step of T tokens on stage g puts in a node's log: what it takes of others and makes, but its rows of the tables,
-// which are little (protocol::logged)
-static double logged_bytes(const ModelOnLayout &w, int g, int T)
+// The largest `time_on` over the kinds of device that the nodes are of.
+template <class TimeOn> static double slowest_stage_s(const device::Devices &devices, int nodes, TimeOn time_on)
 {
-	const auto of = [&](const AllreduceBytes &a) { return (double)((a.own + a.added) * (size_t)T); };	// its sum, or a node's part of it
+	double max_s = 0;
+	for (const auto &[kind, of_kind] : devices.of_nodes(nodes))
+		max_s = std::max(max_s, (double)time_on(devices.slower(kind)));
+	return max_s;
+}
+
+// What a step with this many tokens adds to a node's log (protocol::is_logged). The table rows are left out: they are
+// small.
+static double logged_bytes(const ModelOnLayout &model, int stage, int tokens)
+{
+	const std::vector<ModelShape::StageShape> &stages = model.shape.stages;
+	const double stage_output_bytes = (double)(model.output_bytes() * (size_t)tokens);
+	// The size of an all-reduce's sum, and of a node's partial sum.
+	const auto bytes_of = [&](const AllreduceBytes &allreduce) {
+		return (double)((allreduce.own + allreduce.added) * (size_t)tokens);
+	};
 	double bytes = 0;
-	for (const AllreduceBytes &a : w.shape.stages[(size_t)g].allreduces)
-		bytes += of(a);
-	if (g > 0)
-		bytes += (double)(w.handed_bytes() * (size_t)T) + (w.hands_in(g) ? of(w.shape.stages[(size_t)g - 1].handoff) : 0);
-	if (g < w.layout.G - 1)
-		bytes += (double)(w.handed_bytes() * (size_t)T) + (w.hands_off(g) ? of(w.shape.stages[(size_t)g].handoff) : 0);
+	for (const AllreduceBytes &allreduce : stages[(size_t)stage].allreduces)
+		bytes += bytes_of(allreduce);
+	if (stage > 0)
+		bytes += stage_output_bytes +
+			(model.has_handoff(stage) ? bytes_of(stages[(size_t)stage - 1].handoff) : 0);
+	if (stage < model.layout.G - 1)
+		bytes += stage_output_bytes + (model.hands_off(stage) ? bytes_of(stages[(size_t)stage].handoff) : 0);
 	return bytes;
 }
 
-// The conditions of a run (planning/budget.h), as its simulation has them: what the model takes by its profile
-planning::Conditions conditions_of(const SimulateOptions &o, const Layout &layout, const Settings &set)
+planning::Conditions conditions_of(const SimulateOptions &options, const Layout &layout, const Settings &settings)
 {
-	const ModelOnLayout w(layout, set, o.config.model);
-	planning::Demands m;
-	m.shape = w.shape;
-	for (int g = 0; g < layout.G; g++) {
-		m.reads_s.push_back(compute_s(w, g, 1, { .reads = 1, .ops = 0 }));
-		m.ops_s.push_back(compute_s(w, g, 1, { .reads = 0, .ops = 1 }));
+	const ModelOnLayout model(layout, settings, options.config.model);
+	planning::Demands demands;
+	demands.shape = model.shape;
+	for (int stage = 0; stage < layout.G; stage++) {
+		demands.reads_s.push_back(compute_s(model, stage, 1, { .reads = 1, .ops = 0 }));
+		demands.ops_s.push_back(compute_s(model, stage, 1, { .reads = 0, .ops = 1 }));
 	}
-	return planning::conditions(m, layout, network_of(o), set, devices_of(o));
+	return planning::conditions(demands, layout, network_of(options), settings, devices_of(options));
 }
 
-// The longest a recovery takes (Recovery), of the run's facts:
-// - what is lost is found, and nodes are where it was: every node finds a shard lost a timeout after any heard of its
-//   nodes, and the one to go goes at a meeting period on its shard's lowest's word; it may leave its own shard with no
-//   node, and another goes there; and a node that has nothing to do with it is lost meanwhile, and every node is to be
-//   heard of again. Five timeouts and four polls, a bound wider than these;
-// - a shard is pulled of the one node left whose storage holds it, which gives it to each of the others that are to
-//   (Layout::store shards' nodes, but itself), what is lost on the way sent again, and at each range's end asked again until
-//   its last piece has come; and written; and read, once the read its storage is at is over (the shard it was on, or what
-//   others asked of it);
-// - a step on the slowest stage, on a slow node: its compute and its waits, what it gives, to each node of
-//   the shard that takes it, its values written and read, and what is lost on the way asked again: of the pieces that
-//   come to it at each wait, until the last has come
-Recovery recovery_of(const SimulateOptions &o, const Layout &layout, const Settings &set)
+// ---- what a recovery takes
+
+namespace {
+
+// What the times of a run are worked out from.
+struct RunFacts {
+	const SimulateOptions &options;
+	const Layout &layout;
+	const Settings &settings;
+	const ModelOnLayout model;
+	const planning::Conditions conditions;
+	const device::NetworkSpec network;
+	const device::Devices devices;
+
+	RunFacts(const SimulateOptions &options, const Layout &layout, const Settings &settings)
+		: options(options),
+		  layout(layout),
+		  settings(settings),
+		  model(layout, settings, options.config.model),
+		  conditions(conditions_of(options, layout, settings)),
+		  network(network_of(options)),
+		  devices(devices_of(options))
+	{
+	}
+	// The share of datagrams that are lost, or so late that they are asked for again.
+	double lost_share() const { return std::min(0.9, options.network.loss + options.network.late_rate); }
+	int nodes_a_shard() const { return (layout.N + layout.S - 1) / layout.S; }
+};
+
+}  // namespace
+
+// The time to write and then read the values of a stage's step, on the slowest storage of the nodes.
+static double stored_s(const RunFacts &facts, int waits, double bytes)
 {
-	const planning::Conditions c = conditions_of(o, layout, set);
-	const ModelOnLayout w(layout, set, o.config.model);
-	const device::NetworkSpec net = network_of(o);
-	const device::Devices devices = devices_of(o);
-	const std::map<int, std::vector<int>> kinds = devices.of_nodes(layout.N);
-	const double timeout = set.failure_timeout_ms / 1e3, poll = set.poll_ms / 1e3;
-	const int each = (layout.N + layout.S - 1) / layout.S;	// a shard's nodes
-	Recovery r;
-	r.found_s = 5 * timeout + 4 * poll;
-	const Rates rates = rates_of(o, layout, set);
-	r.pull_s = c.pull_s / (1 - std::min(0.9, o.net.loss + o.net.late)) + rates.shard_bytes / rates.range_bytes * rates.range_again_s + c.load_s;	// (written as fast as it is read)
-	r.pulls_most = each * layout.store - 1;
-	r.load_s = 2 * c.load_s;
-	r.stages = layout.G;
-	const double gone = 1 - std::pow(1 - std::min(0.9, o.net.loss + o.net.late), 2);	// an ask, or its answer
-	auto step = [&](int T) {
-		double most = 0;
-		for (int g = 0; g < layout.G; g++) {
-			const planning::StageStep x = stage_step(w, net, g, T, slowest(devices, layout.N, [&](const device::Slower &s) { return compute_s(w, g, T, s); }));
-			const double pieces = std::max(1.0, x.up_bytes / device::piece_bytes);
-			const double again = gone > 0 ? gone / (1 - gone) + std::log(pieces) / -std::log(gone) : 0;
-			const int waits = w.own_allreduces(g) + 2 + (g == layout.G - 1 ? 1 : 0);	// ... the step's input, its rows, the head
-			double s = x.s + (each - 1) * x.up_bytes * 8 / (net.up_mbit * 1e6) + waits * again * (set.ask_again_ms + o.net.burst_ms) / 1e3;
-			double stored_s = 0;	// on the slowest storage
-			for (const auto &[k, nodes] : kinds)
-				stored_s = std::max(stored_s, 2 * devices.kinds[(size_t)k].spec.storage.ns(waits, (size_t)x.up_bytes) / 1e9);
-			s += stored_s;
-			if (g == layout.G - 1)
-				s += o.config.model.head_ms / 1e3 * slowest(devices, layout.N, [](const device::Slower &s) { return s.reads; }) + c.trip_s + c.tick_s;
-			most = std::max(most, s);
+	double max_s = 0;
+	for (const auto &[kind, nodes] : facts.devices.of_nodes(facts.layout.N))
+		max_s = std::max(
+			max_s, 2 * facts.devices.kinds[(size_t)kind].spec.storage.ns(waits, (size_t)bytes) / 1e9);
+	return max_s;
+}
+
+// A step on the slowest stage, as the bound on a recovery counts it (recovery_of).
+static double recovery_step_s(const RunFacts &facts, int tokens)
+{
+	const SimulateOptions &options = facts.options;
+	const int nodes = facts.layout.N;
+	// That an ask or its answer is lost. (retry_s uses a product for this, and the last bit may differ.)
+	const double ask_lost = 1 - std::pow(1 - facts.lost_share(), 2);
+	double max_s = 0;
+	for (int stage = 0; stage < facts.layout.G; stage++) {
+		const double computed_s = slowest_stage_s(facts.devices, nodes,
+			[&](const device::Slower &slower) { return compute_s(facts.model, stage, tokens, slower); });
+		const planning::StageStep step = stage_step(facts.model, facts.network, stage, tokens, computed_s);
+		const double pieces = std::max(1.0, step.up_bytes / device::piece_bytes);
+		const double rounds =
+			ask_lost > 0 ? ask_lost / (1 - ask_lost) + std::log(pieces) / -std::log(ask_lost) : 0;
+		const int waits = allreduce_waits(facts.model, stage);
+		double takes_s = step.duration_s +
+			(facts.nodes_a_shard() - 1) * step.up_bytes * 8 / (facts.network.up_mbit * 1e6) +
+			waits * rounds * (facts.settings.retry_interval_ms + options.network.burst_ms) / 1e3;
+		takes_s += stored_s(facts, waits, step.up_bytes);
+		if (stage == facts.layout.G - 1) {
+			const double head_slower = slowest_stage_s(
+				facts.devices, nodes, [](const device::Slower &slower) { return slower.reads; });
+			takes_s += options.config.model.head_ms / 1e3 * head_slower + facts.conditions.one_way_delay_s +
+				facts.conditions.tick_s;
 		}
-		return most;
-	};
-	r.token_s = step(1);
-	r.chunk_s = step(set.chunk_len);
-	return r;
+		max_s = std::max(max_s, takes_s);
+	}
+	return max_s;
 }
 
-// What a wait for so many pieces takes longer on average, for those lost on the way: the asks' rounds until the last has
-// come. The first loss, unless the parity mends it (one piece of each run), costs one; the more pieces, the more rounds
-static double asked_again_s(const SimulateOptions &o, const Settings &set, double pieces, bool parity)
+// Bounds, not estimates:
+// - detect_s: a shard is found lost a failure timeout after its nodes were last heard, and the node that moves to it
+//   needs another node's word. It may leave its own shard with no node, and another has to follow. An unrelated node
+//   may fail meanwhile, and every node has to be heard again. Five timeouts and four refresh intervals are more than
+//   all of this.
+// - pull_s: a single node is left that has the shard, and it gives it to every other node that has to store it. Lost
+//   pieces are sent again. At the end of each range, asking again goes on until its last piece has come. The shard is
+//   written as fast as it is read.
+// - load_s: the shard is read after the read that the storage is at.
+// - token_s, chunk_s: a step on the slowest stage and the slowest device: its compute and its waits; what it sends, to
+//   each node of the shard that takes it; its values written and read; and at each wait, asking again until the last
+//   piece has come.
+Recovery recovery_of(const SimulateOptions &options, const Layout &layout, const Settings &settings)
 {
-	const double p = std::min(0.9, o.net.loss + o.net.late), gone = 1 - (1 - p) * (1 - p);	// a piece; an ask, or its answer
-	if (p <= 0)
+	const RunFacts facts(options, layout, settings);
+	const RecoveryRates rates = rates_of(options, layout, settings);
+	const double timeout_s = settings.failure_timeout_ms / 1e3;
+	const double refresh_interval_s = settings.refresh_interval_ms / 1e3;
+	const double load_s = facts.conditions.load_s;
+	Recovery recovery;
+	recovery.detect_s = 5 * timeout_s + 4 * refresh_interval_s;
+	recovery.pull_s = facts.conditions.pull_s / (1 - facts.lost_share()) +
+		rates.shard_bytes / rates.range_bytes * rates.range_retry_s + load_s;
+	recovery.max_pulls = facts.nodes_a_shard() * layout.shards_per_node - 1;
+	recovery.load_s = 2 * load_s;
+	recovery.stages = layout.G;
+	recovery.token_s = recovery_step_s(facts, 1);
+	recovery.chunk_s = recovery_step_s(facts, settings.chunk_len);
+	return recovery;
+}
+
+// ---- the rates of a recovery
+
+// How much longer a wait for this many pieces takes on average because some are lost: the rounds of asking again until
+// the last has come. The first loss costs a round, unless a parity repairs it (one piece in each group). More pieces
+// need more rounds.
+static double retry_s(const RunFacts &facts, double pieces, bool has_parity)
+{
+	const double lost = facts.lost_share();               // a piece is lost
+	const double ask_lost = 1 - (1 - lost) * (1 - lost);  // an ask or its answer is lost
+	if (lost <= 0)
 		return 0;
-	const double none = std::pow(1 - p, pieces), one = pieces * p * std::pow(1 - p, pieces - 1);
-	const double first = 1 - none - (parity ? one : 0), more = std::max(0.0, std::log(std::max(1.0, pieces * p)) / -std::log(gone));
-	return (first / (1 - gone) + more) * set.ask_again_ms / 1e3;
+	const double none_lost = std::pow(1 - lost, pieces);
+	const double one_lost = pieces * lost * std::pow(1 - lost, pieces - 1);
+	const double first_round = 1 - none_lost - (has_parity ? one_lost : 0);
+	const double more_rounds = std::max(0.0, std::log(std::max(1.0, pieces * lost)) / -std::log(ask_lost));
+	return (first_round / (1 - ask_lost) + more_rounds) * facts.settings.retry_interval_ms / 1e3;
 }
 
-// What sets a recovery's pace, of the run's facts: its links, storages and times, with nothing else on them. Of the bytes
-// a shard is sent in, each piece with its heads, those lost on the way are sent again
-Rates rates_of(const SimulateOptions &o, const Layout &layout, const Settings &set)
+// At the end of a range, the time of asking again until its last piece has come. Pieces lost in one burst count as one
+// loss.
+static double range_retry_s(const RunFacts &facts, double range_bytes)
 {
-	const planning::Conditions c = conditions_of(o, layout, set);
-	const ModelOnLayout w(layout, set, o.config.model);
-	const device::NetworkSpec net = network_of(o);
-	const device::Devices devices = devices_of(o);
-	Rates r;
-	r.timeout_s = set.failure_timeout_ms / 1e3;
-	r.told_s = planning::told_s(layout.N, set.meet_ms / 1e3, c.trip_s);
-	const double sent = (double)(piece_bytes + piece_head_bytes + device::ip_udp_header_bytes) / piece_bytes / (1 - std::min(0.9, o.net.loss + o.net.late));
-	const double range = std::min(set.range_kb * 1024.0, o.config.model.shard_mb * 1e6);
-	r.shard_bytes = o.config.model.shard_mb * 1e6 * sent;
-	r.range_bytes = range * sent;
-	r.table_bytes = o.config.model.tables_mb * 1e6 * sent;
-	// (lost one after another, a range's pieces are as many losses alone as bursts it takes to send)
-	const double each = o.net.burst_ms > 0 ? std::max((double)piece_bytes, net.up_mbit * 1e3 / 8 * o.net.burst_ms) : piece_bytes;
-	r.range_again_s = asked_again_s(o, set, range / each, false);
-	r.up = net.up_mbit * 1e6 / 8;
-	r.down = net.down_mbit * 1e6 / 8;
-	for (const device::DeviceKind &k : devices.kinds) {
-		uint64_t load = 0;
-		for (const ModelShape::Stage &stage : w.shape.stages)
-			load = std::max(load, k.spec.storage.ns(1, stage.shard_bytes));
-		r.storages.push_back({ k.spec.storage.mbs * 1e6, load / 1e9 });
-	}
-	double writes = 0;	// the slowest storage's bytes a second (0: no limit)
-	for (const auto &[k, nodes] : devices.of_nodes(layout.N)) {
-		r.piece_s = std::max(r.piece_s, device::storage_piece_ns(devices.kinds[(size_t)k].spec.storage) / 1e9);
-		if (const double rate = r.storages[(size_t)k].rate; rate > 0 && (writes == 0 || rate < writes))
-			writes = rate;
-	}
-	r.answer_s = 2 * c.trip_s + c.tick_s;
-	r.stages = layout.G;
-	r.round_s = set.asks_kept ? 0 : (2.0 * layout.N / layout.G - 1) * set.ask_again_ms / 1e3;
-	auto step = [&](int T) {
-		Rates::Step one{ {}, {}, c.trip_s + c.tick_s };
-		for (int k = 0; k < (int)devices.kinds.size(); k++)
-			one.head_s.push_back(o.config.model.head_ms / 1e3 * devices.slower(k).reads);
-		for (int g = 0; g < layout.G; g++) {
-			std::vector<double> compute;
-			for (int k = 0; k < (int)devices.kinds.size(); k++)
-				compute.push_back(compute_s(w, g, T, devices.slower(k)));
-			const planning::StageStep x = stage_step(w, net, g, T, compute[0]);
-			const int waits = w.own_allreduces(g) + 2 + (g == layout.G - 1 ? 1 : 0);	// ... its input, its rows, the head
-			const double again = waits * asked_again_s(o, set, layout.P * std::max(1.0, x.up_bytes / piece_bytes / waits), set.parity);
-			const double wait = x.s + again - compute[0];
-			one.stages.push_back({ std::move(compute), wait, writes > 0 ? logged_bytes(w, g, T) / writes : 0, x.up_bytes / r.up });
-		}
-		return one;
-	};
-	r.token = step(1);
-	r.chunk = step(set.chunk_len);
-	return r;
+	const double burst_ms = facts.options.network.burst_ms;
+	const double lost_together =
+		burst_ms > 0 ? std::max((double)piece_bytes, facts.network.up_mbit * 1e3 / 8 * burst_ms) : piece_bytes;
+	constexpr bool has_parity = false;  // weights are sent without parity
+	return retry_s(facts, range_bytes / lost_together, has_parity);
 }
 
-double made_within(const SimulateOptions &o)
+// By kind of device.
+static std::vector<RecoveryRates::Storage> storage_rates(const RunFacts &facts)
 {
-	const Settings set = wanted(o);
-	const Layout layout = layout_of(o);
-	const Rates r = rates_of(o, layout, set);
-	const device::Devices devices = devices_of(o);
-	std::vector<std::set<int>> kinds((size_t)layout.S);	// by shard, those of its nodes as the run starts
-	for (int n = 0; n < layout.N; n++)
-		kinds[(size_t)layout.home(n)].insert(devices.kind(n));
-	const std::vector<int> paced = r.token.paced_by(kinds);
-	const RequestSteps steps(o.prompt, set.chunk_len, o.n_gen);
-	double s = 0;
-	for (int32_t i = 0; i < steps.L(); i++)
-		s += (steps.T(i) > 1 ? r.chunk : r.token).through_s(paced);
-	return Pace::most[(size_t)Part::walked] * s;
+	std::vector<RecoveryRates::Storage> storages;
+	for (const device::DeviceKind &kind : facts.devices.kinds) {
+		uint64_t load_ns = 0;
+		for (const ModelShape::StageShape &stage_shape : facts.model.shape.stages)
+			load_ns = std::max(load_ns, kind.spec.storage.ns(1, stage_shape.weights_bytes));
+		storages.push_back({ .bytes_per_second = kind.spec.storage.mbs * 1e6, .load_s = load_ns / 1e9 });
+	}
+	return storages;
 }
 
-// The simulation of a run: its nodes, its requesters, its faults on the queue (run attaches the oracle). All of it here:
-// the same seed, the same run.
-std::unique_ptr<SimulatedCluster> build(const SimulateOptions &o, uint64_t seed, bool *bad)
+// What a step with this many tokens takes, by stage. up: an uplink's bytes per second. log_rate: the slowest storage's
+// bytes per second (0: no limit).
+static RecoveryRates::Step step_rates(const RunFacts &facts, int tokens, double up, double log_rate)
 {
-	const Layout layout = layout_of(o);
-	const Settings set = settings_of(o, layout);
-	auto sim = std::make_unique<SimulatedCluster>(layout, set, devices_of(o), o.net, o.config, seed);
-	// the requests: the first at `start`; each next `stagger` after the one before is done, or `every` after it started;
-	// each of a requester of its own, or all of one
-	for (int k = 0; k < o.requests; k++) {
-		std::vector<int32_t> prompt((size_t)o.prompt);
-		for (int i = 0; i < o.prompt; i++)
-			prompt[(size_t)i] = (int32_t)(mix64(1000 + (uint64_t)k, (uint64_t)i) % (uint64_t)o.config.model.vocab);
-		sim->add_request(prompt, o.n_gen, o.start + (o.every >= 0 ? k * o.every : 0), o.every >= 0 ? -1 : o.stagger, o.one_requester && k > 0 ? 0 : -1);
+	const ModelOnLayout &model = facts.model;
+	const int kinds = (int)facts.devices.kinds.size();
+	RecoveryRates::Step step;
+	step.ask_s = facts.conditions.one_way_delay_s + facts.conditions.tick_s;
+	for (int kind = 0; kind < kinds; kind++)
+		step.head_s.push_back(facts.options.config.model.head_ms / 1e3 * facts.devices.slower(kind).reads);
+	for (int stage = 0; stage < facts.layout.G; stage++) {
+		std::vector<double> computed_s;  // by kind of device
+		for (int kind = 0; kind < kinds; kind++)
+			computed_s.push_back(compute_s(model, stage, tokens, facts.devices.slower(kind)));
+		const double nominal_s = computed_s[0];
+		const planning::StageStep planned = stage_step(model, facts.network, stage, tokens, nominal_s);
+		const int waits = allreduce_waits(model, stage);
+		const double pieces_a_wait = facts.layout.P * std::max(1.0, planned.up_bytes / piece_bytes / waits);
+		const double retries_s = waits * retry_s(facts, pieces_a_wait, facts.settings.parity);
+		step.stages.push_back({ .compute_s = std::move(computed_s),
+			.wait_s = planned.duration_s + retries_s - nominal_s,
+			.log_s = log_rate > 0 ? logged_bytes(model, stage, tokens) / log_rate : 0,
+			.uplink_s = planned.up_bytes / up });
 	}
-	for (const std::string &f : o.faults)
-		if (!schedule(sim.get(), f) && bad)
+	return step;
+}
+
+RecoveryRates rates_of(const SimulateOptions &options, const Layout &layout, const Settings &settings)
+{
+	const RunFacts facts(options, layout, settings);
+	const FakeModel &model = options.config.model;
+	const double shard_bytes = model.shard_mb * 1e6;
+	const double range_bytes = std::min(settings.range_kb * 1024.0, shard_bytes);
+	// The bytes sent for each byte of a value: with the headers of each piece, and with lost pieces sent again.
+	const double sent_per_byte = (double)(piece_bytes + piece_header_bytes + device::ip_udp_header_bytes) /
+		piece_bytes / (1 - facts.lost_share());
+	RecoveryRates rates;
+	rates.timeout_s = settings.failure_timeout_ms / 1e3;
+	rates.spread_s = planning::gossip_spread_s(
+		layout.N, settings.gossip_interval_ms / 1e3, facts.conditions.one_way_delay_s);
+	rates.shard_bytes = shard_bytes * sent_per_byte;
+	rates.range_bytes = range_bytes * sent_per_byte;
+	rates.table_bytes = model.tables_mb * 1e6 * sent_per_byte;
+	rates.range_retry_s = range_retry_s(facts, range_bytes);
+	rates.uplink_bytes_per_second = facts.network.up_mbit * 1e6 / 8;
+	rates.downlink_bytes_per_second = facts.network.down_mbit * 1e6 / 8;
+	rates.storage_by_device_kind = storage_rates(facts);
+	double log_rate = 0;  // of the slowest storage, bytes per second (0: no limit)
+	for (const auto &[kind, nodes] : facts.devices.of_nodes(layout.N)) {
+		rates.max_piece_s = std::max(rates.max_piece_s,
+			device::storage_piece_ns(facts.devices.kinds[(size_t)kind].spec.storage) / 1e9);
+		const double rate = rates.storage_by_device_kind[(size_t)kind].bytes_per_second;
+		if (rate > 0 && (log_rate == 0 || rate < log_rate))
+			log_rate = rate;
+	}
+	rates.first_answer_s = 2 * facts.conditions.one_way_delay_s + facts.conditions.tick_s;
+	rates.stage_count = layout.G;
+	rates.ask_round_s = settings.kept_asks ? 0 : (2.0 * layout.N / layout.G - 1) * settings.retry_interval_ms / 1e3;
+	rates.token_step = step_rates(facts, 1, rates.uplink_bytes_per_second, log_rate);
+	rates.chunk_step = step_rates(facts, settings.chunk_len, rates.uplink_bytes_per_second, log_rate);
+	return rates;
+}
+
+double max_run_s(const SimulateOptions &options)
+{
+	const Settings settings = run_settings(options);
+	const Layout layout = layout_of(options);
+	const RecoveryRates rates = rates_of(options, layout, settings);
+	const device::Devices devices = devices_of(options);
+	std::vector<std::set<int>> kinds((size_t)layout.S);  // by shard: the kinds of the nodes that start on it
+	for (int node = 0; node < layout.N; node++)
+		kinds[(size_t)layout.home_shard(node)].insert(devices.kind(node));
+	const std::vector<int> paced = rates.token_step.pacing_kinds(kinds);
+	const RequestSteps steps(options.prompt, settings.chunk_len, options.n_gen);
+	double through_s = 0;
+	for (int32_t step = 0; step < steps.step_count(); step++) {
+		const bool is_chunk = steps.token_count(step) > 1;
+		through_s += (is_chunk ? rates.chunk_step : rates.token_step).all_stages_s(paced);
+	}
+	return max_ratio_of(RecoveryPart::steady) * through_s;
+}
+
+// ---- the run
+
+// The oracle is attached later (run.cpp). The same seed gives the same run.
+std::unique_ptr<SimulatedCluster> build(const SimulateOptions &options, uint64_t seed, bool *bad)
+{
+	const Layout layout = layout_of(options);
+	const Settings settings = accepted_settings(options, layout);
+	auto sim = std::make_unique<SimulatedCluster>(
+		layout, settings, devices_of(options), options.network, options.config, seed);
+	// The first request starts at `start`. Each next one starts `stagger` after the one before is done, or `every`
+	// after it started. Each has a requester of its own, or one requester asks all of them.
+	const bool is_regular = options.every >= 0;
+	for (int request = 0; request < options.requests; request++) {
+		std::vector<int32_t> prompt;
+		for (int i = 0; i < options.prompt; i++)
+			prompt.push_back((int32_t)(mix64(1000 + (uint64_t)request, (uint64_t)i) %
+				(uint64_t)options.config.model.vocab_size));
+		SimulatedCluster::RequestPlan plan{
+			.prompt = std::move(prompt), .n_gen = options.n_gen, .start_s = options.start
+		};
+		if (is_regular)
+			plan.start_s += request * options.every;
+		else if (options.stagger >= 0)
+			plan.gap_s = options.stagger;
+		if (options.one_requester && request > 0)
+			plan.requester = 0;
+		sim->add_request(std::move(plan));
+	}
+	for (const std::string &fault : options.faults)
+		if (!schedule_fault(sim.get(), fault) && bad)
 			*bad = true;
 	return sim;
 }
 
-// The longest a run may take: generous, from the run's facts. Each request's steps six times over, a step through every
-// stage (its compute on the slowest kind of the nodes' devices, a trip for each all-reduce it waits at and one for its hand-on: the link's delay, its jitter
-// twice, an ask again and two ticks) and the head's; the gap before it. Each fault: two failure timeouts, a shard
-// loaded (read, and pulled at a fifth of the slower link) and the request's steps again, of its log. From the last
-// fault's time (later as one aimed at a moment comes to be due)
-uint64_t longest(const SimulateOptions &o, const SimulatedCluster &sim)
+// Generous on purpose. For each request: the gap before it, and six times its steps, each through every stage on the
+// slowest kind of device, with one exchange for each all-reduce and one for the stage output. An exchange takes the
+// link's delay, twice its jitter, one retry and two ticks. For each fault: two failure timeouts, a shard pulled at a
+// fifth of the slower link and read, and the steps of the longest request again. All of this counts from the last
+// fault, which moves later when a fault aimed at a moment falls due.
+uint64_t longest_run_ns(const SimulateOptions &options, const SimulatedCluster &cluster)
 {
-	const SimulationEnvironment &w = sim.env;
-	const double trip = (o.net.delay_ms + 2 * o.net.jitter_ms + w.set.ask_again_ms + 2 * w.set.tick_ms) / 1e3;
-	double step = o.config.model.head_ms / 1e3 * slowest(w.devices, w.layout.N, [](const device::Slower &s) { return s.reads; }) + trip;
-	for (int g = 0; g < w.layout.G; g++)
-		step += slowest(w.devices, w.layout.N, [&](const device::Slower &s) { return o.config.model.ms_of(g, 1, s); }) / 1e3 + (w.model.n_allreduces(g * w.layout.P, false) + 1) * trip;
-	const double link = std::max(1.0, std::min(o.net.up_mbit, o.net.down_mbit));
-	const double load = conditions_of(o, w.layout, w.set).load_s + o.config.model.shard_mb * 8 / link * 5;
-	double s = o.start + load;
-	int32_t steps = 0;
-	for (const auto &[k, ref] : w.refs) {
-		s += std::max(o.stagger, o.every) + 6 * (ref.last() + 1) * step;
-		steps = std::max(steps, ref.last() + 1);
+	const SimulationEnvironment &env = cluster.env;
+	const FakeModel &model = options.config.model;
+	const auto slowest_ms = [&](auto time_on) { return slowest_stage_s(env.devices, env.layout.N, time_on); };
+	const double exchange_s = (options.network.delay_ms + 2 * options.network.jitter_ms +
+					  env.settings.retry_interval_ms + 2 * env.settings.tick_ms) /
+		1e3;
+	double step_s = model.head_ms / 1e3 * slowest_ms([](const device::Slower &slower) { return slower.reads; }) +
+		exchange_s;
+	for (int stage = 0; stage < env.layout.G; stage++) {
+		const int exchange_count = env.model.allreduce_count(stage * env.layout.P, false) + 1;
+		step_s += slowest_ms([&](const device::Slower &slower) {
+			return model.step_duration_ms(stage, 1, slower);
+		}) / 1e3 +
+			exchange_count * exchange_s;
 	}
-	s += (double)o.faults.size() * (2 * w.set.failure_timeout_ms / 1e3 + load + steps * step);
-	return sim.faults_until + s_ns(s);
+	const double link_mbit = std::max(1.0, std::min(options.network.up_mbit, options.network.down_mbit));
+	const double load_s =
+		conditions_of(options, env.layout, env.settings).load_s + model.shard_mb * 8 / link_mbit * 5;
+	double longest_s = options.start + load_s;
+	int32_t max_steps = 0;
+	for (const auto &[request, reference] : env.references) {
+		const int32_t steps = reference.last_step() + 1;
+		longest_s += std::max(options.stagger, options.every) + 6 * steps * step_s;
+		max_steps = std::max(max_steps, steps);
+	}
+	longest_s += (double)options.faults.size() *
+		(2 * env.settings.failure_timeout_ms / 1e3 + load_s + max_steps * step_s);
+	return cluster.last_fault_at + s_to_ns(longest_s);
 }
 
-}	// namespace simulator
+}  // namespace simulator

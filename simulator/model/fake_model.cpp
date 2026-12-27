@@ -1,71 +1,139 @@
 #include "simulator/model/fake_model.h"
 
 #include <algorithm>
-#include <cstdlib>
 #include <format>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <variant>
+
+#include "protocol/base/number.h"
 
 namespace simulator {
 
-// A model's profile on a layout (model-info --sim-profile): "key value" lines of FakeModel's fields, # comments; a
-// step's times lists, by stage; "stages N", then "allreduce G OWN ADDED" for each all-reduce a
-// step of stage G waits at, in order (bytes a token)
-void read_profile(FakeModel &m, const std::string &path)
+namespace {
+
+// ---- setting a field of the model from a profile's text (false: not a valid value)
+
+template <class Number> bool set_field(Number &field, const std::string &text)
 {
-	std::ifstream in(path);
-	if (!in)
+	const std::optional<Number> number = protocol::parse_number<Number>(text);
+	if (number)
+		field = *number;
+	return number.has_value();
+}
+
+// Numbers by stage, with commas between them.
+bool set_field(std::vector<double> &field, const std::string &text)
+{
+	field.clear();
+	for (size_t begin = 0; begin <= text.size();) {
+		const size_t end = std::min(text.find(',', begin), text.size());
+		const std::optional<double> number = protocol::parse_number<double>(text.substr(begin, end - begin));
+		if (!number)
+			return false;
+		field.push_back(*number);
+		begin = end + 1;
+	}
+	return true;
+}
+
+using Field = std::variant<double *, size_t *, int *, std::vector<double> *>;
+
+std::map<std::string, Field> fields_by_key(FakeModel &model)
+{
+	return {
+		{ "step_ms", &model.step_ms },
+		{ "stage_ms", &model.stage_ms },
+		{ "stage_ops_ms", &model.stage_ops_ms },
+		{ "stage_token_ms", &model.stage_token_ms },
+		{ "stage_tail_ms", &model.stage_tail_ms },
+		{ "head_ms", &model.head_ms },
+		{ "allreduces", &model.allreduce_count },
+		{ "hidden_bytes", &model.output_bytes },
+		{ "handed_bytes", &model.output_bytes_with_handoff },
+		{ "partial_bytes", &model.partial_bytes },
+		{ "own_bytes", &model.own_bytes },
+		{ "head_in_bytes", &model.head_input_bytes },
+		{ "vocab", &model.vocab_size },
+		{ "shard_mb", &model.shard_mb },
+		{ "tables_mb", &model.tables_mb },
+		{ "rows_embd", &model.rows_embd },
+		{ "rows_ple", &model.embedding_rows_per_token },
+		{ "rows_history", &model.rows_history },
+		{ "row_embd_bytes", &model.row_embd_bytes },
+		{ "row_ple_bytes", &model.embedding_row_bytes },
+		{ "mem_base", &model.base_memory_mb },
+		{ "mem_tok_kb", &model.memory_per_token_kb },
+		{ "graph_mb", &model.compute_graph_mb },
+		{ "kv_cache_kb", &model.kv_cache_kb },
+		{ "work_message", &model.input_costs.message },
+		{ "work_tick", &model.input_costs.tick },
+		{ "work_call", &model.input_costs.call },
+		{ "work_piece_in", &model.input_costs.piece },
+		{ "work_bulk_in", &model.input_costs.bulk_piece },
+		{ "work_bulk_out", &model.input_costs.bulk_piece_sent },
+		{ "work_noted", &model.input_costs.note },
+	};
+}
+
+// "allreduce STAGE OWN ADDED" adds the next all-reduce of a stage.
+bool add_allreduce(FakeModel &model, const std::vector<std::string> &values)
+{
+	if (values.size() != 3)
+		return false;
+	const std::optional<size_t> stage = protocol::parse_number<size_t>(values[0]);
+	const std::optional<size_t> own = protocol::parse_number<size_t>(values[1]);
+	const std::optional<size_t> added = protocol::parse_number<size_t>(values[2]);
+	if (!stage || !own || !added || *stage >= model.stage_allreduces.size())
+		return false;
+	model.stage_allreduces[*stage].push_back({ .own = *own, .added = *added });
+	return true;
+}
+
+// Reads one line of a profile. False: not a key of the model with a valid value.
+bool read_line(FakeModel &model, const std::map<std::string, Field> &fields, const std::string &key,
+	const std::vector<std::string> &values)
+{
+	if (key == "allreduce")
+		return add_allreduce(model, values);
+	if (values.size() != 1)
+		return false;
+	if (key == "stages") {
+		const std::optional<size_t> count = protocol::parse_number<size_t>(values[0]);
+		model.stage_allreduces.assign(count.value_or(0), {});
+		return count.has_value();
+	}
+	const auto found = fields.find(key);
+	return found != fields.end() &&
+		std::visit([&](auto *field) { return set_field(*field, values[0]); }, found->second);
+}
+
+}  // namespace
+
+void read_profile(FakeModel &model, const std::string &path)
+{
+	std::ifstream file(path);
+	if (!file)
 		throw std::invalid_argument(std::format("--profile {}: cannot read it", path));
-	const std::map<std::string, double *> reals = { { "step_ms", &m.step_ms }, { "head_ms", &m.head_ms },
-		{ "shard_mb", &m.shard_mb }, { "tables_mb", &m.tables_mb }, { "mem_base", &m.mem_base }, { "mem_tok_kb", &m.mem_tok_kb },
-		{ "graph_mb", &m.graph_mb }, { "kv_cache_kb", &m.kv_cache_kb },
-		{ "row_embd_bytes", &m.row_embd_bytes }, { "row_ple_bytes", &m.row_ple_bytes } };
-	const std::map<std::string, size_t *> sizes = { { "hidden_bytes", &m.hidden_bytes }, { "handed_bytes", &m.handed_bytes },
-		{ "partial_bytes", &m.partial_bytes }, { "own_bytes", &m.own_bytes }, { "head_in_bytes", &m.head_in_bytes },
-		{ "work_message", &m.work.message }, { "work_tick", &m.work.tick }, { "work_call", &m.work.call }, { "work_piece_in", &m.work.piece_in }, { "work_bulk_in", &m.work.bulk_in },
-		{ "work_bulk_out", &m.work.bulk_out }, { "work_noted", &m.work.noted } };
-	const std::map<std::string, std::vector<double> *> times = { { "stage_ms", &m.stage_ms },
-		{ "stage_ops_ms", &m.stage_ops_ms }, { "stage_token_ms", &m.stage_token_ms },
-		{ "stage_tail_ms", &m.stage_tail_ms } };	// by stage
-	const std::map<std::string, int *> ints = { { "allreduces", &m.allreduces }, { "vocab", &m.vocab },
-		{ "rows_embd", &m.rows_embd }, { "rows_ple", &m.rows_ple }, { "rows_history", &m.rows_history } };
+	const std::map<std::string, Field> fields = fields_by_key(model);
 	std::string line;
-	for (int no = 1; std::getline(in, line); no++) {
-		std::istringstream ls(line.substr(0, line.find('#')));
+	for (int line_number = 1; std::getline(file, line); line_number++) {
+		std::istringstream words(line.substr(0, line.find('#')));
 		std::string key;
-		if (!(ls >> key))
+		if (!(words >> key))
 			continue;
-		std::vector<std::string> v;
-		for (std::string x; ls >> x;)
-			v.push_back(x);
-		bool ok = v.size() == 1;
-		if (key == "allreduce") {
-			const int g = v.size() == 3 ? atoi(v[0].c_str()) : -1;
-			ok = g >= 0 && g < (int)m.stage_allreduces.size();
-			if (ok)
-				m.stage_allreduces[(size_t)g].push_back({ (size_t)atoll(v[1].c_str()), (size_t)atoll(v[2].c_str()) });
-		} else if (ok && key == "stages")
-			m.stage_allreduces.assign((size_t)std::max(0, atoi(v[0].c_str())), {});
-		else if (ok && times.count(key)) {
-			times.at(key)->clear();
-			std::istringstream vs(v[0]);
-			for (std::string x; std::getline(vs, x, ',');) {
-				ok = ok && !x.empty();
-				times.at(key)->push_back(atof(x.c_str()));
-			}
-		} else if (ok && reals.count(key))
-			*reals.at(key) = atof(v[0].c_str());
-		else if (ok && sizes.count(key))
-			*sizes.at(key) = (size_t)atoll(v[0].c_str());
-		else if (ok && ints.count(key))
-			*ints.at(key) = atoi(v[0].c_str());
-		else
-			ok = false;
-		if (!ok)
-			throw std::invalid_argument(std::format("--profile {}:{}: not a key of the made-up model and its value (an all-reduce: after stages)", path, no));
+		std::vector<std::string> values;
+		for (std::string value; words >> value;)
+			values.push_back(value);
+		if (!read_line(model, fields, key, values))
+			throw std::invalid_argument(
+				std::format("--profile {}:{}: not a key of the made-up model and its value "
+					    "(an all-reduce: after stages)",
+					path, line_number));
 	}
 }
 
-}	// namespace simulator
+}  // namespace simulator

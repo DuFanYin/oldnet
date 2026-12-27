@@ -1,48 +1,94 @@
-// What a run found, and how it is told: its result line and the counts behind it.
+// What a run found and how it is printed: its result line, the counts behind it, and the parts of its recoveries
+// (--pace).
 #pragma once
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "simulator/oracle/oracle.h"
+#include "simulator/run/options.h"
 
 namespace simulator {
 
+// A setting given by hand (--set) that does not suit the run's conditions (planning/numbers.h). The run goes on with
+// it. When a setting that was not given by hand does not suit them, nothing runs.
+struct UnsuitableSetting {
+	std::string setting;
+	std::string reason;
+};
+void print_unsuited_setting(const UnsuitableSetting &unsuited);
+
 struct RunResult {
-	bool ok = false, done = false;
+	std::vector<UnsuitableSetting> unsuitable_settings;
+
+	// ---- whether it passed
+	bool is_ok = false;
+	bool is_done = false;
 	std::vector<std::string> problems;
-	std::map<uint32_t, std::vector<int32_t>> tokens;	// by request: its requester's
-	// of the requests, at the most: from its start to its first token, to its last, the longest between two tokens; s
-	double first = 0, total = 0, pause = 0, t_end = 0;
-	double made = 0;					// when the last token of the last request was made; s of the run
-	double made_first = 0;					// ... of the first request (0: it was not)
-	size_t wrong = 0;					// steps and tokens (Oracle::Verdict)
-	uint64_t moves = 0, delivered = 0, hash = 0;
-	uint64_t evicted = 0;					// times the nodes went from a request to one before it (Decision::evict)
-	uint64_t rows_remote = 0;				// steps whose rows of the tables came from another node
-	uint64_t replayed = 0, taken_back = 0;			// steps begun of a node's own log; KV caches taken back (Oracle)
-	uint64_t emptied = 0;					// storages emptied as their process asked (SimulatedCluster::storages_emptied)
-	uint64_t steps_held_back = 0;				// steps begun later for a node's storage (Node::Counts)
-	int steps_unwritten = 0;				// the most steps of values a node held for its storage to write
-	double bytes = 0;					// delivered
-	bool feasible = false;					// a request can be computed by the nodes left (SimulatedCluster::feasible) ...
-	int spare = 0;						// ... how many more than the fewest it takes
+	size_t wrong_count = 0;  // failed checks of steps, and wrong tokens (Oracle::Verdict)
+
+	// ---- the tokens, and when they came
+	std::map<uint32_t, std::vector<int32_t>> tokens;  // by request: those its requester has
+	// The largest over the requests, in seconds: from its start to its first token, to its last, and between two
+	// tokens.
+	double max_first_token_s = 0;
+	double max_last_token_s = 0;
+	double max_pause_s = 0;
+	double end_s = 0;            // when the run ended
+	double last_made_at_s = 0;   // when the last token of the last request was made
+	double first_made_at_s = 0;  // when the first request's last token was made (0: it was not)
+
+	// ---- what the nodes did
+	uint64_t move_count = 0;
+	// Times that nodes went from a request to an earlier one. The nodes that follow the first do not count again.
+	uint64_t put_off_count = 0;
+	uint64_t replayed_step_count = 0;         // steps replayed from a node's own log (Oracle)
+	uint64_t rollback_count = 0;              // KV caches that went back (Oracle)
+	uint64_t remote_row_count = 0;            // steps with table rows from another node
+	uint64_t self_emptied_storage_count = 0;  // emptied because their own process asked for it
+	uint64_t storage_blocked_count = 0;       // steps that had to wait for their node's storage
+	int max_unwritten_steps = 0;              // the most steps a node held that its storage had not written
+
+	// ---- what the simulation counted
+	uint64_t delivered_count = 0;  // datagrams
+	double delivered_bytes = 0;
+	uint64_t hash = 0;  // of the run's events (RunRecord::hash)
+
+	// ---- what is left at its end
+	bool is_feasible = false;  // the nodes left can compute a request (SimulatedCluster::is_feasible)
+	int extra_node_count = 0;  // how many nodes are left beyond one for each shard
 };
 
-// what the nodes' storages, machines and compute sides counted, every node's over its lives
-struct PartCounts {
-	uint64_t incarnations_learnt = 0, storage_waited_ns = 0;
-	uint64_t rows_remote = 0, forgotten_answers = 0;
+// Added up over all nodes and all their lives.
+struct NodeTotals {
+	uint64_t written_incarnation_count = 0;
+	uint64_t storage_wait_ns = 0;
+	uint64_t remote_row_count = 0;
+	uint64_t forgotten_answer_count = 0;
 };
-PartCounts part_counts(const SimulatedCluster &sim);
+NodeTotals node_totals(const SimulatedCluster &cluster);
 
-// the run's result: its counts, by name, in the order they are said
-using Result = std::vector<std::pair<std::string, std::string>>;
-Result result_of(const SimulatedCluster &sim, const RunResult &r, int requests, uint64_t seed);
-// where it waits if it did not finish, its problems, and its line of results
-// (simulation-result: name=value ...), on stdout
-void report(const Oracle &oracle, const RunResult &r, const Result &result);
+// A run's counts by name, in the order they are printed.
+using ResultLine = std::vector<std::pair<std::string, std::string>>;
+ResultLine result_of(const SimulatedCluster &cluster, const RunResult &result, int requests, uint64_t seed);
+// Prints where the run waits if it did not finish, its problems, and its result line (simulation-result: name=value
+// ...).
+void report(const Oracle &oracle, const RunResult &result, const ResultLine &line);
 
-}	// namespace simulator
+// For the runs of a batch, which print nothing themselves: prints each unsuited setting once, after the first run that
+// has it.
+class UnsuitableSettingPrinter {
+public:
+	void print_new(const RunResult &result);
+
+private:
+	std::set<std::string> printed_settings_;
+};
+
+// --pace: appends the parts of the run's recoveries to the file, and what switching providers cost in duplicate pieces.
+void add_pace(const RecoveryPace &pace, const SimulatedCluster &cluster, const SimulateOptions &options, uint64_t seed);
+
+}  // namespace simulator

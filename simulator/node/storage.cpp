@@ -1,228 +1,299 @@
 #include "simulator/node/storage.h"
 
-#include <format>
-#include <memory>
+#include <algorithm>
+#include <utility>
 
 using namespace device;
 using namespace protocol;
 
 namespace simulator {
 
-void FakeStorage::lose_unwritten()
+namespace {
+
+// The value of that name in that log. nullptr: none.
+template <class Value>
+const Value *find_value(const std::map<LogId, std::map<ValueName, Value>> &logs, const LogId &id, const ValueName &name)
 {
-	for (int q : shards_unwritten)
-		shards.erase(q);
-	shards_unwritten.clear();
-	for (int g : tables_unwritten)
-		tables.erase(g);
-	tables_unwritten.clear();
-	logs_unwritten.clear();
-	logs_lost++;
-	for (auto &[id, values] : logs_dropping)	// (the deletes it asked for go with it: its next process finds them written, and drops them again)
+	const auto log = logs.find(id);
+	if (log == logs.end())
+		return nullptr;
+	const auto value = log->second.find(name);
+	return value != log->second.end() ? &value->second : nullptr;
+}
+
+}  // namespace
+
+// ---- what it holds
+
+StoredObjects FakeStorage::written_objects() const
+{
+	StoredObjects written{ .shards = shards, .tables = tables };
+	for (int shard : unwritten_weights)
+		written.shards.erase(shard);
+	for (int stage : unwritten_tables)
+		written.tables.erase(stage);
+	return written;
+}
+
+FakeStorage::Bytes FakeStorage::written_value(const LogId &id, const ValueName &name) const
+{
+	const Bytes *written = find_value(logs, id, name);
+	return written ? *written : nullptr;
+}
+
+FakeStorage::Bytes FakeStorage::any_value(const LogId &id, const ValueName &name) const
+{
+	if (Bytes written = written_value(id, name))
+		return written;
+	const PendingLogWrite *unwritten = find_value(unwritten_logs, id, name);
+	return unwritten ? unwritten->bytes : nullptr;
+}
+
+std::vector<StoredLog> FakeStorage::stored_logs() const
+{
+	std::vector<StoredLog> stored_logs;
+	for (const auto &[id, values] : logs) {
+		StoredLog &log = stored_logs.emplace_back(StoredLog{ .id = id, .names = {} });
+		for (const auto &[name, bytes] : values)
+			log.names.push_back(name);
+	}
+	return stored_logs;
+}
+
+void FakeStorage::drop_unwritten()
+{
+	StoredObjects written = written_objects();
+	shards = std::move(written.shards);
+	tables = std::move(written.tables);
+	unwritten_weights.clear();
+	unwritten_tables.clear();
+	unwritten_logs.clear();
+	lost_log_version++;
+	// The deletes that the process asked for go with it. The next process finds these logs written and drops them
+	// again.
+	for (auto &[id, values] : dropping_logs)
 		logs[id].merge(values);
-	logs_dropping.clear();
-	m.storage_lost();
+	dropping_logs.clear();
+	device_.drop_storage_requests();
 }
 
 void FakeStorage::wipe()
 {
 	logs.clear();
 	marks = {};
-	logs_lost++;
+	lost_log_version++;
 	shards.clear();
 	tables.clear();
-	unreads = false;
-	unread.reset();
+	will_fail_next_read_ = false;
+	unreadable_step_.reset();
 }
 
-void FakeStorage::forget_logs()
+void FakeStorage::lose_logs()
 {
 	logs.clear();
-	logs_unwritten.clear();	// (their writes find them gone: dropped)
-	logs_lost++;
+	// The writes under way will find nothing here and do nothing.
+	unwritten_logs.clear();
+	lost_log_version++;
 }
 
-uint64_t FakeStorage::log_bytes() const
+uint64_t FakeStorage::ask(StorageTier tier, uint64_t bytes, std::function<void()> done)
 {
-	uint64_t b = 0;
-	for (const auto &[id, values] : logs)
-		for (const auto &[n, bytes] : values)
-			b += bytes->size();
-	return b;
+	return device_.request_storage(
+		tier, [this, bytes] { return device_.spec.storage.ns(1, bytes); }, std::move(done));
 }
 
-// Written in its turn, or at once with no storage time; a name written or being written is not written again
-void FakeStorage::log_put(const LogId &id, const Name &n, Bytes bytes)
+// ---- the requests' logs and marks
+
+// A name that is written or being written is not written again.
+void FakeStorage::append_log(const LogId &id, const ValueName &name, Bytes bytes)
 {
-	WorkMeter::Outside o(m.meter);
-	if (const auto l = logs.find(id); l != logs.end() && l->second.count(n))
-		return;
-	if (const auto u = logs_unwritten.find(id); u != logs_unwritten.end() && u->second.count(n))
+	WorkMeter::OutsideSection outside(device_.meter);
+	if (any_value(id, name))
 		return;
 	const size_t size = bytes->size();
-	LogWrite &w = logs_unwritten[id][n];
-	w.bytes = env.logged.one(id, n, std::move(bytes));
-	w.t = env.queue.now;
-	w.write = m.storage_ask(device::StorageTier::log, [this, size] { return m.dev.storage.ns(1, size); }, [this, id, n] {
-		const auto u = logs_unwritten.find(id);
-		if (u == logs_unwritten.end() || !u->second.count(n))	// dropped
-			return;
-		const auto v = u->second.find(n);
-		counts.log_unwritten_most_ns = std::max(counts.log_unwritten_most_ns, env.queue.now - v->second.t);
-		logs[id][n] = std::move(v->second.bytes);
-		u->second.erase(v);
-		if (u->second.empty())
-			logs_unwritten.erase(u);
-		m.protocol_note([this, id, n] { m.node->input(m.clock(), Stored::log_written(id, n)); });	// (the node only notes it)
-	});
+	PendingLogWrite &put = unwritten_logs[id][name];
+	put.bytes = env_.shared_log_values.share(id, name, std::move(bytes));
+	put.put_at = env_.queue.now;
+	put.request_id = ask(StorageTier::log, size, [this, id, name] { on_log_written(id, name); });
 }
 
-void FakeStorage::log_read_done(const LogId &id, const Name &n, const Bytes &bytes)
+// The write of a value has ended.
+void FakeStorage::on_log_written(const LogId &id, const ValueName &name)
 {
-	auto d = std::make_shared<std::vector<char>>(bytes ? *bytes : std::vector<char>());
-	m.protocol_call([this, id, n, ok = bytes != nullptr, d] { m.node->input(m.clock(), Stored::log_read(id, n, ok, std::move(*d))); });
+	const auto log = unwritten_logs.find(id);
+	// The log was dropped meanwhile.
+	if (log == unwritten_logs.end())
+		return;
+	const auto put = log->second.find(name);
+	// The log was dropped meanwhile, and other values of it were put since.
+	if (put == log->second.end())
+		return;
+	counts.max_log_unwritten_ns = std::max(counts.max_log_unwritten_ns, env_.queue.now - put->second.put_at);
+	logs[id][name] = std::move(put->second.bytes);
+	log->second.erase(put);
+	if (log->second.empty())
+		unwritten_logs.erase(log);
+	// The node only notes this answer, which costs less than another.
+	device_.send_note(
+		[this, id, name] { device_.node->input(device_.local_time(), StorageAnswer::log_written(id, name)); });
 }
 
-FakeStorage::Bytes FakeStorage::log_value(const LogId &id, const Name &n, bool unwritten) const
+// A value that is not written yet is read from memory: at once, but not inside this call. A written one is read in its
+// turn.
+void FakeStorage::read_log(const LogId &id, const ValueName &name, bool is_for_step)
 {
-	if (const auto l = logs.find(id); l != logs.end())
-		if (const auto v = l->second.find(n); v != l->second.end())
-			return v->second;
-	if (unwritten)
-		if (const auto u = logs_unwritten.find(id); u != logs_unwritten.end())
-			if (const auto v = u->second.find(n); v != u->second.end())
-				return v->second.bytes;
-	return nullptr;
-}
-
-// One not written yet is read at once, off the node's loop; one written in its turn
-void FakeStorage::log_read(const LogId &id, const Name &n, bool step)
-{
-	WorkMeter::Outside o(m.meter);
-	if (const auto u = logs_unwritten.find(id); u != logs_unwritten.end() && u->second.count(n)) {
-		m.later_for(0, [this, id, n, b = log_value(id, n, true)] { log_read_done(id, n, b); });
+	WorkMeter::OutsideSection outside(device_.meter);
+	if (find_value(unwritten_logs, id, name)) {
+		device_.call_after(
+			0, [this, id, name, bytes = any_value(id, name)] { give_log_value(id, name, bytes); });
 		return;
 	}
-	m.storage_ask(step ? device::StorageTier::step : device::StorageTier::others, [this, id, n] {
-		const Bytes b = log_value(id, n, false);	// as the storage has it now
-		return m.dev.storage.ns(1, b ? b->size() : 0);
-	}, [this, id, n] {
-		const Bytes b = log_value(id, n, false);
-		log_read_done(id, n, b && reads_no_more(id, n) ? nullptr : b);
+	const auto read_ns = [this, id, name] {
+		const Bytes bytes = written_value(id, name);  // as the storage has it when the read begins
+		return device_.spec.storage.ns(1, bytes ? bytes->size() : 0);
+	};
+	device_.request_storage(is_for_step ? StorageTier::step : StorageTier::others, read_ns, [this, id, name] {
+		const Bytes bytes = written_value(id, name);
+		const LogStep read{ .log = id, .step = name.step };
+		if (bytes)
+			settle_unreadable(read);
+		give_log_value(id, name, is_unreadable(read) ? nullptr : bytes);
 	});
 }
 
-// whether a value it holds, read now, is of the step read no more: the first read once the fault fell says which
-bool FakeStorage::reads_no_more(const LogId &id, const Name &n)
+void FakeStorage::give_log_value(const LogId &id, const ValueName &name, const Bytes &bytes)
 {
-	if (unreads) {
-		unreads = false;
-		unread.emplace(id, n.step);
-		env.record.event("run", device::Line("unreadable").put("node", m.id).put("requester", id.request.requester).put("request", id.request.number).put("stage", id.stage).put("step", n.step));
-	}
-	return unread && unread->first == id && unread->second == n.step;
-}
-
-// off the node's loop, as the storage's answers: by whoever holds the node's lives
-void FakeStorage::restart_emptied()
-{
-	WorkMeter::Outside o(m.meter);
-	m.later_for(0, [this] {
-		if (m.restarts_emptied)
-			m.restarts_emptied();
+	const bool is_read = bytes != nullptr;
+	std::vector<char> data = is_read ? *bytes : std::vector<char>();
+	device_.send_call([this, id, name, is_read, data = std::move(data)]() mutable {
+		device_.node->input(device_.local_time(), StorageAnswer::log_read(id, name, is_read, std::move(data)));
 	});
 }
 
-// gone from the process at once; from the storage once deleted, in its turn
-void FakeStorage::log_drop(const LogId &id)
+// The first value read after the fault sets the step that can no longer be read. That read fails too.
+void FakeStorage::settle_unreadable(const LogStep &read)
 {
-	WorkMeter::Outside o(m.meter);
-	logs_lost++;
-	if (const auto u = logs_unwritten.find(id); u != logs_unwritten.end()) {
-		for (const auto &[n, w] : u->second)
-			m.storage_cancel(w.write);
-		logs_unwritten.erase(u);
+	if (!will_fail_next_read_)
+		return;
+	will_fail_next_read_ = false;
+	unreadable_step_ = read;
+	device::Line line("unreadable");
+	line.put("node", device_.id)
+		.put("requester", read.log.request.requester)
+		.put("request", read.log.request.number);
+	line.put("stage", read.log.stage).put("step", read.step);
+	env_.record.write_event("run", line);
+}
+
+// For the process the log is gone at once. The storage deletes it in its turn.
+void FakeStorage::drop_log(const LogId &id)
+{
+	WorkMeter::OutsideSection outside(device_.meter);
+	lost_log_version++;
+	if (const auto unwritten = unwritten_logs.find(id); unwritten != unwritten_logs.end()) {
+		for (const auto &[name, put] : unwritten->second)
+			device_.cancel_storage_request(put.request_id);
+		unwritten_logs.erase(unwritten);
 	}
-	if (const auto l = logs.find(id); l != logs.end()) {
-		logs_dropping[id].merge(l->second);
-		logs.erase(l);
-		m.storage_ask(device::StorageTier::log, [this] { return m.dev.storage.ns(1, 0); }, [this, id] {
-			logs_dropping.erase(id);
-			env.logged.dropped(id);
+	if (const auto written = logs.find(id); written != logs.end()) {
+		dropping_logs[id].merge(written->second);
+		logs.erase(written);
+		ask(StorageTier::log, 0, [this, id] {
+			dropping_logs.erase(id);
+			env_.shared_log_values.drop_unused(id);
 		});
 	}
 }
 
-// a line of the marks' file, or the file again
-void FakeStorage::mark_put(const RequestMark &mark)
+// Adds a line to the file of the marks, or writes the file anew when that is due.
+void FakeStorage::write_mark(const RequestMark &mark)
 {
-	WorkMeter::Outside o(m.meter);
-	m.storage_ask(device::StorageTier::log, [this, mark] { return m.dev.storage.ns(1, request_mark_bytes * marks.next_lines(mark)); }, [this, mark] {
+	WorkMeter::OutsideSection outside(device_.meter);
+	const auto write_ns = [this, mark] {
+		return device_.spec.storage.ns(1, request_mark_bytes * marks.lines_to_write(mark));
+	};
+	device_.request_storage(StorageTier::log, write_ns, [this, mark] {
 		marks.put(mark);
-		m.protocol_note([this, mark] { m.node->input(m.clock(), Stored::mark_written(mark)); });
+		device_.send_note(
+			[this, mark] { device_.node->input(device_.local_time(), StorageAnswer::mark_written(mark)); });
 	});
 }
 
-std::vector<StoredLog> FakeStorage::logs_held() const
-{
-	std::vector<StoredLog> out;
-	for (const auto &[id, values] : logs) {
-		StoredLog &s = out.emplace_back(StoredLog{ id, {} });
-		for (const auto &[n, bytes] : values)
-			s.names.push_back(n);
-	}
-	return out;
-}
+// ---- the weights and the tables
 
-// a step's rows of the tables, as many as T tokens' are, the same bytes on every node that holds them, a read a row
-void FakeStorage::rows_read(uint32_t run_no, int g, int32_t step, int T, std::vector<int32_t> &&)
+// The rows that a step's tokens need, one read per row. Every node that holds the tables gives the same bytes.
+void FakeStorage::read_table_rows(
+	uint32_t run_number, int stage, int32_t step, int token_count, std::vector<int32_t> &&)
 {
-	WorkMeter::Outside o(m.meter);
-	m.storage_ask(device::StorageTier::step, [this, T] { return m.dev.storage.ns(env.config.model.rows_of(T), env.config.model.rows_bytes(T)); },
-		      [this, run_no, g, step, T] {
-			      auto d = std::make_shared<std::vector<char>>(env.config.model.rows_bytes(T), (char)(g * 7 + step));
-			      m.protocol_call([this, run_no, g, step, d] { m.node->input(m.clock(), Stored::rows_read(run_no, g, step, true, std::move(*d))); });
-		      });
-}
-
-// as the storage holds what the range is of when the read is done
-void FakeStorage::range_read(const Name &range, uint64_t, size_t bytes)
-{
-	WorkMeter::Outside o(m.meter);
-	m.storage_ask(device::StorageTier::others, [this, bytes] { return m.dev.storage.ns(1, bytes); }, [this, range, bytes] {
-		const bool ok = holds(range);
-		auto d = std::make_shared<std::vector<char>>(ok ? bytes : 0, (char)(range.at * 31 + range.step + (int)range.kind));
-		m.protocol_call([this, range, ok, d] { m.node->input(m.clock(), Stored::range_read(range, ok, std::move(*d))); });
+	WorkMeter::OutsideSection outside(device_.meter);
+	const FakeModel &model = env_.config.model;
+	const uint64_t rows = model.row_count(token_count), bytes = model.rows_bytes(token_count);
+	const auto read_ns = [this, rows, bytes] { return device_.spec.storage.ns(rows, bytes); };
+	device_.request_storage(StorageTier::step, read_ns, [this, run_number, stage, step, bytes] {
+		std::vector<char> data(bytes, (char)(stage * 7 + step));
+		device_.send_call([this, run_number, stage, step, data = std::move(data)]() mutable {
+			device_.node->input(device_.local_time(),
+				StorageAnswer::rows_read(run_number, stage, step, true, std::move(data)));
+		});
 	});
 }
 
-void FakeStorage::range_write(const Name &range, uint64_t, std::vector<char> &&data)
+// The range counts as held if the storage holds its object when the read ends.
+void FakeStorage::read_range(const ValueName &range, uint64_t, size_t bytes)
 {
-	WorkMeter::Outside o(m.meter);
-	const size_t bytes = data.size();
-	m.storage_ask(device::StorageTier::write, [this, bytes] { return m.dev.storage.ns(1, bytes); }, [this, range] {
-		m.protocol_call([this, range] { m.node->input(m.clock(), Stored::range_written(range)); });
+	WorkMeter::OutsideSection outside(device_.meter);
+	ask(StorageTier::others, bytes, [this, range, bytes] {
+		const bool is_held = holds(range);
+		std::vector<char> data(
+			is_held ? bytes : 0, (char)(range.stage_or_shard * 31 + range.step + (int)range.kind));
+		device_.send_call([this, range, is_held, data = std::move(data)]() mutable {
+			device_.node->input(
+				device_.local_time(), StorageAnswer::range_read(range, is_held, std::move(data)));
+		});
 	});
 }
 
-// held at once; past the process once its file is written
-void FakeStorage::stored(const Name &whole)
+void FakeStorage::write_range(const ValueName &range, uint64_t, std::vector<char> &&data)
 {
-	WorkMeter::Outside o(m.meter);
-	const bool weights = whole.kind == Kind::weights;
-	const int at = whole.at;
-	(weights ? shards : tables).insert(at);
-	(weights ? shards_unwritten : tables_unwritten).insert(at);
-	m.storage_ask(device::StorageTier::write, [this] { return m.dev.storage.ns(1, 0); },
-		      [this, weights, at] { (weights ? shards_unwritten : tables_unwritten).erase(at); });
+	WorkMeter::OutsideSection outside(device_.meter);
+	ask(StorageTier::write, data.size(), [this, range] {
+		device_.send_call([this, range] {
+			device_.node->input(device_.local_time(), StorageAnswer::range_written(range));
+		});
+	});
 }
 
-// the next start goes on from it once it is written
-void FakeStorage::incarnation_put(uint32_t v)
+// For the process the object is held at once. It outlives the process only once this write has ended.
+void FakeStorage::mark_object_stored(const ValueName &object)
 {
-	WorkMeter::Outside o(m.meter);
-	counts.incarnations_learnt++;
-	m.storage_ask(device::StorageTier::write, [this] { return m.dev.storage.ns(1, 0); }, [this, v] { m.incarnation = v; });
+	WorkMeter::OutsideSection outside(device_.meter);
+	const bool is_shard = object.kind == ValueKind::weights;
+	std::set<int> &stored = is_shard ? shards : tables;
+	std::set<int> &unwritten = is_shard ? unwritten_weights : unwritten_tables;
+	stored.insert(object.stage_or_shard);
+	unwritten.insert(object.stage_or_shard);
+	ask(StorageTier::write, 0,
+		[&unwritten, stage_or_shard = object.stage_or_shard] { unwritten.erase(stage_or_shard); });
 }
 
-}	// namespace simulator
+// ---- the node's process
+
+// The next start counts on from this incarnation, once it is written.
+void FakeStorage::raise_incarnation(uint32_t incarnation)
+{
+	WorkMeter::OutsideSection outside(device_.meter);
+	counts.written_incarnation_count++;
+	ask(StorageTier::write, 0, [this, incarnation] { device_.incarnation = incarnation; });
+}
+
+// Not inside this call: like the storage's answers, it comes later. The cluster restarts the node.
+void FakeStorage::wipe_and_restart()
+{
+	WorkMeter::OutsideSection outside(device_.meter);
+	device_.call_after(0, [this] {
+		if (device_.on_restart_emptied)
+			device_.on_restart_emptied();
+	});
+}
+
+}  // namespace simulator

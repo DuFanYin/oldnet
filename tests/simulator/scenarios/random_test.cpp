@@ -1,6 +1,6 @@
-// Tests of the faults a seed draws (simulator/scenarios/random.h): the same again for the same seed, each one the
-// simulator takes, those anywhere even over the run and past its end, those aimed at every decision; and that however
-// they fall, a request can be computed by what is left.
+// Tests of the faults that a seed draws (simulator/scenarios/random.h). The same seed gives the same faults, and each
+// one parses. Those anywhere are spread evenly over the run and past its end, and those aimed reach every decision.
+// Whatever falls, the nodes that are left can compute a request.
 #include <algorithm>
 #include <cstdio>
 #include <format>
@@ -18,57 +18,65 @@ using namespace protocol;
 
 namespace simulator {
 
-TEST(random_faults_drawn)
+TEST(random_faults_cover_the_run_and_every_decision)
 {
 	std::map<std::string, int> aimed, kinds;
-	std::vector<double> when;	// of those anywhere: the share of the run's tokens it falls after (past 1: after its end)
-	int two = 0, wait = 0;
+	// Of the faults anywhere: the share of the run's tokens they fall after (above 1: after its end).
+	std::vector<double> shares;
+	int with_two_requests = 0, with_a_waiting_request = 0;
 	for (int seed = 1; seed <= 400; seed++) {
-		const SimulateOptions o = drawn({}, seed);
-		CHECK(o.faults == drawn({}, seed).faults && !o.faults.empty());
-		two += o.requests == 2;
-		wait += o.requests == 2 && o.every >= 0;
-		const std::unique_ptr<SimulatedCluster> sim = build(o, o.seed);
-		for (const std::string &f : o.faults) {
-			CHECK(schedule(sim.get(), f), f);
-			kinds[f.substr(0, f.find(':'))]++;
-			const std::string at = f.substr(f.find('@') + 1);
-			if (int k = 0; sscanf(at.c_str(), "after-token#%d", &k) == 1)
-				when.push_back((double)k / (o.requests * o.n_gen));
+		const SimulateOptions options = random_options({}, seed);
+		CHECK(options.faults == random_options({}, seed).faults && !options.faults.empty());
+		with_two_requests += options.requests == 2;
+		with_a_waiting_request += options.requests == 2 && options.every >= 0;
+		const std::unique_ptr<SimulatedCluster> sim = build(options, options.seed);
+		for (const std::string &fault : options.faults) {
+			CHECK(schedule_fault(sim.get(), fault), fault);
+			kinds[fault.substr(0, fault.find(':'))]++;
+			const std::string time = fault.substr(fault.find('@') + 1);
+			if (int token = 0; sscanf(time.c_str(), "after-token#%d", &token) == 1)
+				shares.push_back((double)token / (options.requests * options.n_gen));
 			else
-				aimed[at.substr(0, at.find_first_of("#+"))]++;
+				aimed[time.substr(0, time.find_first_of("#+"))]++;
 		}
 	}
-	// as many in each quarter of the run, within a half: what is to bring a decision about comes before its end
+	// Each quarter has the mean number, give or take half. (Causes of aimed faults count too, and fall before the
+	// end.)
 	int quarter[4] = {};
-	for (double w : when)
-		quarter[std::min(3, (int)(w * 4))]++;
-	const int mean = (int)when.size() / 4;
-	for (int q = 0; q < 4; q++)
-		CHECK(std::abs(quarter[q] - mean) < mean / 2, std::format("{} of {} in quarter {}", quarter[q], when.size(), q));
-	// every moment there is but a token's, which is the run's clock
+	for (double share : shares)
+		quarter[std::min(3, (int)(share * 4))]++;
+	const int mean = (int)shares.size() / 4;
+	for (int index = 0; index < 4; index++)
+		CHECK(std::abs(quarter[index] - mean) < mean / 2,
+			std::format("{} of {} in quarter {}", quarter[index], shares.size(), index));
+	// Every moment occurs except a token's, which is the run's clock.
 	CHECK(aimed.size() == 7, std::format("{} moments", aimed.size()));
-	for (const auto &[m, n] : aimed)
-		CHECK(n >= 10, std::format("{}: {} times", m, n));
-	for (const char *k : { "kill", "restart", "wipe", "stop", "freeze", "cut", "oneway", "killrand" })
-		CHECK(kinds[k] >= 10, std::format("{}: {} times", k, kinds[k]));
-	CHECK(two > 160 && two < 290 && wait > 40, std::format("two requests {}, one waiting for the other's lane {}", two, wait));
+	for (const auto &[moment, count] : aimed)
+		CHECK(count >= 10, std::format("{}: {} times", moment, count));
+	for (const char *kind : { "kill", "restart", "wipe", "stop", "freeze", "cut", "oneway", "killrand" })
+		CHECK(kinds[kind] >= 10, std::format("{}: {} times", kind, kinds[kind]));
+	CHECK(with_two_requests > 160 && with_two_requests < 290 && with_a_waiting_request > 40,
+		std::format("two requests {}, one waiting for the other's lane {}", with_two_requests,
+			with_a_waiting_request));
 }
 
-TEST(random_faults_leave_a_request_possible)
+TEST(random_faults_leave_enough_nodes_for_a_request)
 {
 	int fewest = 0;
 	for (int seed = 1; seed <= 12; seed++) {
 		SimulateOptions base;
-		base.G = 2, base.P = 1, base.replication = 5, base.spares = 1, base.store = 1, base.n_gen = 12;
-		base.given = { "stages", "P", "replication", "spares", "store", "n-gen", "mem-mb" };
-		SimulateOptions o = drawn(base, seed);
-		o.faults.push_back("killrand:1/feasible@after-token#6+0.5");
-		const RunResult r = run(o, o.seed, false);
-		CHECK(r.feasible && r.spare >= 0, std::format("seed {}: {} nodes more than the fewest", seed, r.spare));
-		fewest += r.spare == 0;
+		base.G = 2, base.P = 1, base.replication = 5, base.extra_nodes = 1, base.shards_per_node = 1,
+		base.n_gen = 12;
+		base.given = { "stages", "shards-per-stage", "replication", "extra-nodes", "shards-per-node", "n-gen",
+			"mem-mb" };
+		SimulateOptions options = random_options(base, seed);
+		options.faults.push_back("killrand:1/feasible@after-token#6+0.5");
+		const RunResult result = run(options, options.seed);
+		CHECK(result.is_feasible && result.extra_node_count >= 0,
+			std::format("seed {}: {} nodes more than the fewest", seed, result.extra_node_count));
+		fewest += result.extra_node_count == 0;
 	}
 	CHECK(fewest >= 6, std::format("as few as can do in {} of 12", fewest));
 }
 
-}	// namespace simulator
+}  // namespace simulator

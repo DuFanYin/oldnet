@@ -1,28 +1,45 @@
-// The faults a run is given (--fault SPEC), put on the event queue's queue as the cluster's (simulated_cluster.h: on the hosts,
-// a node's power off, its restart, a node stopped and going on; on the network, Network's: cuts).
-//   kill:NODES@T, restart:NODES@T1-T2 (off at T1, its process starts again at T2), stop:NODES@T1-T2 (its process does not
-//   run; its kernel takes what comes), freeze:NODES@T1-T2 (nor its kernel: what comes is lost),
-//   cut:SET@T1-T2 (SET from everything else), cut:SET|SET@T1-T2 (the two sets from each other, both
-//   reach the rest; no T2: for good), oneway:SET|SET@T1-T2 (what the first set sends the second is
-//   lost: a shard's ranges or a step's rows asked one way do not come back), killrand:F@T (kill of ~F x N nodes),
-//   corrupt:NODES@T (the nodes' KV caches changed: the checks must say so), hang:NODES@T (the nodes' compute sides
-//   end no step from then on, their processes answering as ever: the same), forget:NODES@T (the nodes' storages lose
-//   the logs they were given, the nodes not told: the checks must say so), unread:NODES@T (a read of the nodes' storages
-//   fails: the step of the first value of a log read of each from T on is read no more, its node told so by the read),
-//   wipe:NODES@T1-T2 (as restart, its storage wiped: its incarnation, its logs, its shards and its tables gone)
-//   SET: nodes and ranges of nodes, "r" for every requester, "rI" for requester I: 0-15,40,r0. NODES: a SET of nodes
-//   only (each one the same at once: kill:0-3,7@60); of kill and
-//   stop, requesters too (kill:r0@60: it goes away in the midst of its request, and does not come back). A SPEC whose
-//   nodes or set do not parse is refused, not cut short. Of either, as the fault falls: "sQ", the nodes on shard Q then;
-//   "~K", K nodes more, drawn of those not off. Whom such a one came to is said on the log's lines.
-// NODES/feasible: each of them only if a request can still be computed without it (kill, killrand, a cut for good),
-// without what its storage holds (wipe, unread) or has not written (restart), once every fault that ends has ended
-// (SimulatedCluster::can_lose); of ~K, then, as many others in its place: kill:~22/feasible leaves the fewest that can do.
-// A fault aimed at a decision (moments.h) has a moment before its times, which count from then: @after-leave#2+0.3
-// (0.3 s after the second node to leave its shard has left it), @after-replay#1+0.5-10.5; no #: the first; no +: at
-// once. One whose moment never comes never falls. Its SET may say, of that moment, "self" (the node that decides
-// or goes), "mates" (the others on the shard it is of), "holders" (whose storage holds that shard's weights),
-// "mate" and "holder" (one of them, drawn); of a moment that is of no one shard, of a shard drawn.
+// The faults of a run (--fault SPEC). SPEC is KIND:WHOM@WHEN. A spec that is not valid to its last character is
+// refused.
+//
+// The kinds, with T, T1 and T2 in seconds of the run. A fault with T1-T2 begins at T1 and ends at T2, which must be
+// later.
+//   kill:NODES@T           the power goes off for good
+//   restart:NODES@T1-T2    the power goes off at T1; the process starts again at T2
+//   wipe:NODES@T1-T2       as restart, and the storage is emptied: incarnation, logs, weights and tables
+//   stop:NODES@T1-T2       the process does not run; its kernel still queues what arrives
+//   freeze:NODES@T1-T2     the kernel does not run either: what arrives is lost
+//   killrand:F@T           a share F (0 to 1) of the nodes, drawn at random, is killed
+//   cut:SET@T1-T2          SET cannot reach the others, nor they SET; without -T2 the cut is permanent
+//   cut:SET|SET@T1-T2      the two sets cannot reach each other; both still reach the rest
+//   oneway:SET|SET@T1-T2   only what the first set sends the second is lost
+//   corrupt:NODES@T        the KV caches are changed; the run's checks must report it
+//   hang:NODES@T           the compute side ends no more steps, while the process still answers; the checks must report
+//                          it
+//   forget:NODES@T         the storage loses its logs and the node is not told; the checks must report it
+//   unread:NODES@T         a read of the storage fails: the first log value read from T on, and from then on every
+//                          value of the same step of that log; the failed read tells the node
+//
+// SET is a list with commas of nodes, ranges of nodes and requesters: 0-15,40,r0. "r" is every requester, "rI"
+// requester I. NODES is a SET without requesters, each node struck at the same time; only kill and stop also take
+// requesters. A killed requester leaves in the middle of its request and does not come back.
+// Two items are resolved when the fault falls. "sQ": the nodes then on shard Q. "~K": K more nodes, drawn from those
+// that are not off; once per set. The run's events say which nodes they were.
+//
+// NODES/feasible strikes a node only if a request can still be computed afterwards, once every fault with an end has
+// ended (SimulatedCluster::can_lose): for wipe and unread without what its storage holds, for restart without what it
+// has not written yet, for the other kinds without the node. ~K then draws other nodes in place of those spared, so
+// kill:~22/feasible leaves the fewest nodes that can compute.
+//
+// A fault may be aimed at a moment (moments.h). Its times then count from that moment: @after-leave#2+0.3 is 0.3 s
+// after the second node left its shard; @after-replay#1+0.5-10.5 has an end. Without #, it is the first such moment;
+// without +, at once. If the moment never comes, neither does the fault. Its sets may also name nodes by the moment:
+//   self              the node that decides or moves
+//   mates, mate       the other nodes on the moment's shard; one of them, drawn
+//   holders, holder   the other nodes whose storage holds the weights of the shard needed next; one of them, drawn
+// If the moment belongs to no shard, a shard is drawn.
+//
+// The nodes start one by one within the first 0.1 s. A node that is off by then does not start until it is restarted
+// (never with kill:4@0; at 0.05 s with restart:4@0-0.05). A stopped node starts when it resumes.
 #pragma once
 #include <string>
 
@@ -30,8 +47,7 @@
 
 namespace simulator {
 
-// Puts fault f on sim's queue, or has it wait for its moment (SimulatedCluster::faults_until: when the last is due). False:
-// f does not parse.
-bool schedule(SimulatedCluster *sim, const std::string &f);
+// Queues fault f, or keeps it until its moment comes. False: f is not a valid fault.
+bool schedule_fault(SimulatedCluster *cluster, const std::string &spec);
 
-}	// namespace simulator
+}  // namespace simulator

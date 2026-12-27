@@ -1,12 +1,14 @@
-// simulate's options. The protocol's settings go by name (--set name=value, as the plan file's "set"
-// lines): no switch of the simulation's own repeats one.
+// The protocol's settings are given by name, as in a plan file: --set name=value. No option here repeats one of them.
+#include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <format>
+#include <optional>
 #include <print>
 #include <stdexcept>
+#include <string_view>
 
 #include "device/kinds.h"
+#include "protocol/base/number.h"
 #include "simulator/run/options.h"
 
 using namespace device;
@@ -14,192 +16,343 @@ using namespace protocol;
 
 namespace simulator {
 
-bool parse(SimulateOptions &o, const std::vector<std::string> &args)
+void use_small_layout(SimulateOptions &options, int n_gen)
 {
-	o.args.insert(o.args.end(), args.begin(), args.end());
-	for (size_t i = 0; i < args.size(); i++) {
-		const std::string &a = args[i];
-		bool missing = false;
-		auto num = [&]() {
-			if (i + 1 >= args.size()) {
-				missing = true;
-				return 0.0;
-			}
-			return atof(args[++i].c_str());
-		};
-		if (a.rfind("--", 0) == 0)
-			o.given.insert(a.substr(2));
-		if (a == "--stages") o.G = (int)num();
-		else if (a == "--P") o.P = (int)num();
-		else if (a == "--replication") o.replication = (int)num();
-		else if (a == "--spares") o.spares = (int)num();
-		else if (a == "--store") o.store = (int)num();
-		else if (a == "--requests") o.requests = (int)num();
-		else if (a == "--start") o.start = num();
-		else if (a == "--stagger") o.stagger = num();
-		else if (a == "--every") o.every = num();
-		else if (a == "--one-requester") o.one_requester = true;
-		else if (a == "--n-gen") o.n_gen = (int)num();
-		else if (a == "--prompt") o.prompt = (int)num();
-		else if (a == "--seconds") o.seconds = num();
-		else if (a == "--seed") o.seed = (uint64_t)num();
-		else if (a == "--other-seed") o.other = (uint64_t)num();
-		else if (a == "--set") {
-			const std::string kv = i + 1 < args.size() ? args[++i] : "";
-			const size_t eq = kv.find('=');
-			if (eq == std::string::npos || !set_setting(o.set, kv.substr(0, eq), kv.substr(eq + 1))) {
-				std::println(stderr, "--set {}: not a setting=value of Settings (protocol/base/settings.h)", kv);
-				return false;
-			}
-			o.given.insert("set " + kv.substr(0, eq));
-		}
-		// the network
-		else if (a == "--loss") o.net.loss = num();
-		else if (a == "--burst-ms") o.net.burst_ms = num();
-		else if (a == "--jitter-ms") o.net.jitter_ms = num();
-		else if (a == "--delay-ms") o.net.delay_ms = num();
-		else if (a == "--dup") o.net.dup = num();
-		else if (a == "--late") o.net.late = num();
-		else if (a == "--late-s") o.net.late_s = num();
-		else if (a == "--up-mbit") o.net.up_mbit = num();
-		else if (a == "--down-mbit") o.net.down_mbit = num();
-		// the compute side
-		else if (a == "--profile") {
-			if (i + 1 >= args.size())
-				missing = true;
-			else
-				try {
-					read_profile(o.config.model, args[++i]);
-				} catch (const std::invalid_argument &e) {
-					std::println(stderr, "{}", e.what());
-					return false;
-				}
-		}
-		else if (a == "--model-data") {
-			if (i + 1 >= args.size())
-				missing = true;
-			else
-				try {
-					o.data = std::make_shared<const planning::ModelData>(planning::read_model_data(args[++i]));
-				} catch (const std::invalid_argument &e) {
-					std::println(stderr, "--model-data: {}", e.what());
-					return false;
-				}
-		}
-		else if (a == "--step-ms") o.config.model.step_ms = num();
-		else if (a == "--shard-mb") o.config.model.shard_mb = num();
-		else if (a == "--allreduces") o.config.model.allreduces = (int)num();
-		else if (a == "--own-bytes") o.config.model.own_bytes = (size_t)num();
-		else if (a == "--cb-ms") o.config.model.cb_ms = num();
-		else if (a == "--late-cb") o.config.bugs.forgotten_answer = num();
-		// the devices
-		else if (const DeviceOption *of = a.starts_with("--") ? device_option(a.substr(2)) : nullptr; of && of->set) {
-			const double x = num();
-			// (every time a run is given is the nominal device's: its memory's speed is what the others' are set against)
-			const std::string why = of->name == "mem-gbs" ? "of some of the nodes, by --kind NAME:NODES:mem-gbs=X: of every node alike it changes nothing"
-								      : value_refused(*of, x);
-			if (!missing && !why.empty()) {
-				std::println(stderr, "{}: {}", a, why);
-				return false;
-			}
-			of->set(o.device, x);
-		}
-		else if (a == "--kind") {
-			if (i + 1 >= args.size())
-				missing = true;
-			else
-				o.kinds.push_back(args[++i]);
-		}
-		else if (a == "--core") {	// the device's one core (CoreCosts; a message's work is the model's)
-			const std::string v = i + 1 < args.size() ? args[++i] : "";
-			CoreCosts &c = o.device.core;
-			unsigned long long in, out, ps;
-			int end = -1;
-			if (sscanf(v.c_str(), "%llu,%llu,%llu%n", &in, &out, &ps, &end) != 3 || end != (int)v.size()) {
-				std::println(stderr, "--core {}: not in,out,instruction_ps (ns, ns, ps), 0 or more", v);
-				return false;
-			}
-			c = { in, out, ps };
-		}
-		else if (a == "--cold") o.config.model.warm = false;
-		else if (a == "--slow") o.slow.push_back((int)num());
-		// the run
-		else if (a == "--fault" && i + 1 < args.size()) o.faults.push_back(args[++i]);
-		else if (a == "--only") o.only = i + 1 < args.size() ? args[++i] : "";
-		else if (a == "--verbose") o.verbose = true;
-		else if (a == "--moments") o.moments = true;
-		else if (a == "--account") o.account = true;
-		else if (a == "--account-node" && i + 3 < args.size()) {
-			o.account_node = std::stoi(args[++i]);
-			o.account_from = std::stod(args[++i]);
-			o.account_to = std::stod(args[++i]);
-		}
-		else if (a == "--whereabouts") o.whereabouts = true;
-		else if (a == "--ages") o.ages = true;
-		else if (a == "--events") {
-			if (i + 1 >= args.size())
-				missing = true;
-			else
-				o.events = args[++i];
-		}
-		else if (a == "--pace") {
-			if (i + 1 >= args.size())
-				missing = true;
-			else
-				o.pace = args[++i];
-		}
-		else if (a == "--protocol-cost") o.protocol_cost = num();
-		else if (a == "--twice") o.twice = true;
-		else if (a == "--suite") o.suite = true;
-		else if (a == "--random") o.random = (int)num();
-		else if (a == "--first") o.first = (int)num();
-		else if (a == "--each") o.each = true;
-		else if (a == "--hard") o.hard = true;
-		else if (a == "--long") o.longer = true;
-		else if (a == "--prefill") o.prefill = true;
-		else if (a == "--chunks") o.chunks = true;
-		else {
-			std::println(stderr, "unknown option {}", a);
-			return false;
-		}
-		if (missing) {
-			std::println(stderr, "{} wants a value", a);
-			return false;
-		}
+	options.G = 3;
+	options.P = 3;
+	options.replication = 2;
+	options.extra_nodes = 4;
+	options.shards_per_node = 3;
+	options.n_gen = n_gen;
+}
+
+SimulateOptions small_layout(int n_gen)
+{
+	SimulateOptions options;
+	use_small_layout(options, n_gen);
+	return options;
+}
+
+// ---- the options, by name
+
+namespace {
+
+struct FlagOption {
+	std::string_view name;
+	bool SimulateOptions::*flag;
+};
+constexpr FlagOption flag_options[] = {
+	{ "--one-requester", &SimulateOptions::one_requester },
+	{ "--verbose", &SimulateOptions::verbose },
+	{ "--moments", &SimulateOptions::moments },
+	{ "--account", &SimulateOptions::account },
+	{ "--roster-convergence", &SimulateOptions::roster_convergence },
+	{ "--liveness-ages", &SimulateOptions::liveness_ages },
+	{ "--twice", &SimulateOptions::is_run_twice },
+	{ "--suite", &SimulateOptions::suite },
+	{ "--each", &SimulateOptions::each },
+	{ "--hard", &SimulateOptions::hard },
+	{ "--long", &SimulateOptions::longer },
+	{ "--prefill", &SimulateOptions::prefill },
+	{ "--chunks", &SimulateOptions::chunks },
+};
+
+struct TextOption {
+	std::string_view name;
+	std::string SimulateOptions::*text;
+};
+constexpr TextOption text_options[] = {
+	{ "--events", &SimulateOptions::events },
+	{ "--pace", &SimulateOptions::pace },
+};
+
+struct NumberOption {
+	std::string_view name;
+	void (*set)(SimulateOptions &options, double value);
+};
+constexpr NumberOption integer_options[] = {
+	// a fraction is refused
+	// the layout and the requests
+	{ "--stages", [](SimulateOptions &options, double value) { options.G = (int)value; } },
+	{ "--shards-per-stage", [](SimulateOptions &options, double value) { options.P = (int)value; } },
+	{ "--replication", [](SimulateOptions &options, double value) { options.replication = (int)value; } },
+	{ "--extra-nodes", [](SimulateOptions &options, double value) { options.extra_nodes = (int)value; } },
+	{ "--shards-per-node", [](SimulateOptions &options, double value) { options.shards_per_node = (int)value; } },
+	{ "--requests", [](SimulateOptions &options, double value) { options.requests = (int)value; } },
+	{ "--n-gen", [](SimulateOptions &options, double value) { options.n_gen = (int)value; } },
+	{ "--prompt", [](SimulateOptions &options, double value) { options.prompt = (int)value; } },
+	// the compute side
+	{ "--allreduces",
+		[](SimulateOptions &options, double value) { options.config.model.allreduce_count = (int)value; } },
+	{ "--own-bytes",
+		[](SimulateOptions &options, double value) { options.config.model.own_bytes = (size_t)value; } },
+	{ "--slow", [](SimulateOptions &options, double value) { options.slow_nodes.push_back((int)value); } },
+	// the run
+	{ "--seed", [](SimulateOptions &options, double value) { options.seed = (uint64_t)value; } },
+	{ "--other-seed", [](SimulateOptions &options, double value) { options.other_seed = (uint64_t)value; } },
+	{ "--random", [](SimulateOptions &options, double value) { options.random = (int)value; } },
+	{ "--first", [](SimulateOptions &options, double value) { options.first_seed = (int)value; } },
+};
+constexpr NumberOption number_options[] = {
+	// the requests
+	{ "--start", [](SimulateOptions &options, double value) { options.start = value; } },
+	{ "--stagger", [](SimulateOptions &options, double value) { options.stagger = value; } },
+	{ "--every", [](SimulateOptions &options, double value) { options.every = value; } },
+	// the network
+	{ "--loss", [](SimulateOptions &options, double value) { options.network.loss = value; } },
+	{ "--burst-ms", [](SimulateOptions &options, double value) { options.network.burst_ms = value; } },
+	{ "--jitter-ms", [](SimulateOptions &options, double value) { options.network.jitter_ms = value; } },
+	{ "--delay-ms", [](SimulateOptions &options, double value) { options.network.delay_ms = value; } },
+	{ "--dup", [](SimulateOptions &options, double value) { options.network.duplicate_rate = value; } },
+	{ "--late", [](SimulateOptions &options, double value) { options.network.late_rate = value; } },
+	{ "--late-s", [](SimulateOptions &options, double value) { options.network.max_late_s = value; } },
+	{ "--up-mbit", [](SimulateOptions &options, double value) { options.network.up_mbit = value; } },
+	{ "--down-mbit", [](SimulateOptions &options, double value) { options.network.down_mbit = value; } },
+	// the compute side
+	{ "--step-ms", [](SimulateOptions &options, double value) { options.config.model.step_ms = value; } },
+	{ "--shard-mb", [](SimulateOptions &options, double value) { options.config.model.shard_mb = value; } },
+	{ "--cb-ms",
+		[](SimulateOptions &options, double value) { options.config.model.max_callback_delay_ms = value; } },
+	{ "--late-cb",
+		[](SimulateOptions &options, double value) { options.config.bugs.forgotten_answer_rate = value; } },
+	// the run
+	{ "--seconds", [](SimulateOptions &options, double value) { options.seconds = value; } },
+	{ "--protocol-cost", [](SimulateOptions &options, double value) { options.protocol_cost = value; } },
+};
+
+template <class Option, size_t count> const Option *find_option(const Option (&options)[count], std::string_view name)
+{
+	const Option *found =
+		std::find_if(options, options + count, [&](const Option &option) { return option.name == name; });
+	return found != options + count ? found : nullptr;
+}
+
+// ---- the arguments
+
+struct Refused {
+	std::string reason;
+};
+
+class Arguments {
+public:
+	explicit Arguments(const std::vector<std::string> &all)
+		: all_(all)
+	{
 	}
-	if (!o.events.empty() && (o.suite || o.random > 1)) {
-		std::println(stderr, "--events is of one run: not of --suite or --random with more than one");
+
+	size_t left() const { return all_.size() - next_; }
+	const std::string &take() { return all_[next_++]; }  // only if left() > 0
+	std::string take_if_any() { return left() > 0 ? take() : ""; }
+	const std::string &take_value_of(const std::string &option)
+	{
+		if (left() == 0)
+			throw Refused{ std::format("{} wants a value", option) };
+		return take();
+	}
+	double take_number_of(const std::string &option)
+	{
+		const std::string &text = take_value_of(option);
+		const std::optional<double> number = protocol::parse_number<double>(text);
+		if (!number)
+			throw Refused{ std::format("{} {}: not a number", option, text) };
+		return *number;
+	}
+	double take_integer_of(const std::string &option)
+	{
+		const double number = take_number_of(option);
+		if (number != std::floor(number))
+			throw Refused{ std::format("{} {:g}: not a whole number", option, number) };
+		return number;
+	}
+
+private:
+	const std::vector<std::string> &all_;
+	size_t next_ = 0;
+};
+
+void take_setting(SimulateOptions &options, const std::string &text)
+{
+	const size_t equals = text.find('=');
+	if (equals == std::string::npos ||
+		!set_setting(options.settings, text.substr(0, equals), text.substr(equals + 1)))
+		throw Refused{ std::format(
+			"--set {}: not a setting=value of Settings (protocol/base/settings.h)", text) };
+	options.given.insert("set " + text.substr(0, equals));
+}
+
+void take_profile(SimulateOptions &options, const std::string &file)
+{
+	try {
+		read_profile(options.config.model, file);
+	} catch (const std::invalid_argument &error) {
+		throw Refused{ error.what() };
+	}
+}
+
+void take_model_data(SimulateOptions &options, const std::string &file)
+{
+	try {
+		options.model_data = std::make_shared<const planning::ModelData>(planning::read_model_data(file));
+	} catch (const std::invalid_argument &error) {
+		throw Refused{ std::format("--model-data: {}", error.what()) };
+	}
+}
+
+// The device's one core (CoreCosts). What a message costs it is part of the model.
+void take_core(SimulateOptions &options, const std::string &text)
+{
+	unsigned long long in, out, instruction_ps;
+	int end = -1;
+	const int read = sscanf(text.c_str(), "%llu,%llu,%llu%n", &in, &out, &instruction_ps, &end);
+	if (read != 3 || end != (int)text.size())
+		throw Refused{ std::format("--core {}: not in,out,instruction_ps (ns, ns, ps), 0 or more", text) };
+	options.device.core = { in, out, instruction_ps };
+}
+
+// An option of the nodes' device, by its own name (device/kinds.h). The times a run is given are those of the nominal
+// device, and memory speed only compares other kinds with it. So it cannot be set for all nodes alike.
+void take_device_option(SimulateOptions &options, const DeviceOption &device, const std::string &option, double value)
+{
+	if (device.name == "mem-gbs")
+		throw Refused{ std::format(
+			"{}: of some of the nodes, by --kind NAME:NODES:mem-gbs=X: of every node alike it changes nothing",
+			option) };
+	if (const std::string why = value_refused(device, value); !why.empty())
+		throw Refused{ std::format("{}: {}", option, why) };
+	device.set(options.device, value);
+}
+
+void take_account_node(SimulateOptions &options, const std::string &option, Arguments &arguments)
+{
+	options.account_node = (int)arguments.take_integer_of(option);
+	options.account_from = arguments.take_number_of(option);
+	options.account_to = arguments.take_number_of(option);
+}
+
+const DeviceOption *settable_device_option(const std::string &option)
+{
+	const DeviceOption *device = option.starts_with("--") ? device_option(option.substr(2)) : nullptr;
+	return device && device->set ? device : nullptr;
+}
+
+// Applies one option, taking its values from the arguments that follow. False: there is no such option.
+bool take(SimulateOptions &options, const std::string &option, Arguments &arguments)
+{
+	if (const FlagOption *flag = find_option(flag_options, option))
+		options.*flag->flag = true;
+	else if (const TextOption *text = find_option(text_options, option))
+		options.*text->text = arguments.take_value_of(option);
+	else if (const NumberOption *integer = find_option(integer_options, option))
+		integer->set(options, arguments.take_integer_of(option));
+	else if (const NumberOption *number = find_option(number_options, option))
+		number->set(options, arguments.take_number_of(option));
+	else if (const DeviceOption *device = settable_device_option(option))
+		take_device_option(options, *device, option, arguments.take_number_of(option));
+	else if (option == "--set")
+		take_setting(options, arguments.take_if_any());
+	else if (option == "--profile")
+		take_profile(options, arguments.take_value_of(option));
+	else if (option == "--model-data")
+		take_model_data(options, arguments.take_value_of(option));
+	else if (option == "--kind")
+		options.kinds.push_back(arguments.take_value_of(option));
+	else if (option == "--core")
+		take_core(options, arguments.take_if_any());
+	else if (option == "--cold")
+		options.config.model.is_warm = false;
+	else if (option == "--only")
+		options.only = arguments.take_if_any();
+	else if (option == "--fault" && arguments.left() >= 1)
+		options.faults.push_back(arguments.take());
+	else if (option == "--account-node" && arguments.left() >= 3)
+		take_account_node(options, option, arguments);
+	else
+		return false;
+	return true;
+}
+
+}  // namespace
+
+bool parse(SimulateOptions &options, const std::vector<std::string> &args)
+{
+	options.args.insert(options.args.end(), args.begin(), args.end());
+	try {
+		Arguments arguments(args);
+		while (arguments.left() > 0) {
+			const std::string &option = arguments.take();
+			if (option.starts_with("--"))
+				options.given.insert(option.substr(2));
+			if (!take(options, option, arguments))
+				throw Refused{ std::format("unknown option {}", option) };
+		}
+		if (!options.events.empty() && (options.suite || options.random > 1))
+			throw Refused{ "--events is of one run: not of --suite or --random with more than one" };
+	} catch (const Refused &refused) {
+		std::println(stderr, "{}", refused.reason);
 		return false;
 	}
 	return true;
 }
 
-std::string describe(const SimulateOptions &o)
+// ---- the options as text: most of them only if they differ from the defaults
+
+static std::string describe_requests(const SimulateOptions &options)
 {
-	const SimulateOptions d{};
-	std::string core;
-	const CoreCosts &c = o.device.core, &dc = d.device.core;
-	if (c.in != dc.in || c.out != dc.out || c.instruction_ps != dc.instruction_ps)
-		core = std::format(" core {},{},{}", c.in, c.out, c.instruction_ps);
-	std::string kinds;
-	for (const std::string &k : o.kinds)
-		kinds += " kind " + k;
-	const NetConfig dn{};
-	std::string net;
-	if (o.net.delay_ms != dn.delay_ms || o.net.up_mbit != dn.up_mbit || o.net.down_mbit != dn.down_mbit)
-		net = std::format(" delay-ms {:g} up-mbit {:g} down-mbit {:g}", o.net.delay_ms, o.net.up_mbit, o.net.down_mbit);
-	std::string more;
-	if (o.requests > 1)
-		more = std::format(" requests {}{}{}", o.requests, o.one_requester ? " of one requester" : "", o.every >= 0 ? std::format(" every {:g}", o.every) : "");
-	return std::format("{}x{} replication {} spares {} store {}, n-gen {}{}, loss {:g}{} jitter-ms {:g} dup {:g} late {:g}{}, cb-ms {:g} late-cb {:g}{}{}{}{}{}",
-		 o.G, o.P, o.replication, o.spares, o.store, o.n_gen, more, o.net.loss, o.net.burst_ms > 0 ? std::format(" burst-ms {:g}", o.net.burst_ms) : "",
-		 o.net.jitter_ms, o.net.dup, o.net.late, net,
-		 o.config.model.cb_ms, o.config.bugs.forgotten_answer,
-		 o.device.memory > 0 ? " mem-mb " + std::to_string((int)(o.device.memory / 1048576)) : "",
-		 o.device.storage.mbs != d.device.storage.mbs ? " storage-mbs " + std::to_string(o.device.storage.mbs) : "",
-		 o.device.storage.ms != d.device.storage.ms ? " storage-ms " + std::to_string(o.device.storage.ms) : "",
-		 o.device.storage.gb != d.device.storage.gb ? " storage-gb " + std::to_string(o.device.storage.gb) : "",
-		 core + kinds);
+	if (options.requests <= 1)
+		return "";
+	std::string text = std::format(" requests {}", options.requests);
+	if (options.one_requester)
+		text += " of one requester";
+	if (options.every >= 0)
+		text += std::format(" every {:g}", options.every);
+	return text;
 }
 
-}	// namespace simulator
+static std::string describe_network(const NetworkConfig &network_config)
+{
+	const NetworkConfig usual;
+	std::string text = std::format(" loss {:g}", network_config.loss);
+	if (network_config.burst_ms > 0)
+		text += std::format(" burst-ms {:g}", network_config.burst_ms);
+	text += std::format(" jitter-ms {:g} dup {:g} late {:g}", network_config.jitter_ms,
+		network_config.duplicate_rate, network_config.late_rate);
+	if (network_config.delay_ms != usual.delay_ms || network_config.up_mbit != usual.up_mbit ||
+		network_config.down_mbit != usual.down_mbit)
+		text += std::format(" delay-ms {:g} up-mbit {:g} down-mbit {:g}", network_config.delay_ms,
+			network_config.up_mbit, network_config.down_mbit);
+	return text;
+}
+
+static std::string describe_device(const DeviceSpec &device)
+{
+	const DeviceSpec usual = SimulateOptions{}.device;
+	std::string text;
+	if (device.memory > 0)
+		text += std::format(" mem-mb {}", (int)(device.memory / 1048576));
+	if (device.storage.mbs != usual.storage.mbs)
+		text += " storage-mbs " + std::to_string(device.storage.mbs);
+	if (device.storage.ms != usual.storage.ms)
+		text += " storage-ms " + std::to_string(device.storage.ms);
+	if (device.storage.gb != usual.storage.gb)
+		text += " storage-gb " + std::to_string(device.storage.gb);
+	const CoreCosts &core = device.core;
+	if (core.in != usual.core.in || core.out != usual.core.out || core.instruction_ps != usual.core.instruction_ps)
+		text += std::format(" core {},{},{}", core.in, core.out, core.instruction_ps);
+	return text;
+}
+
+std::string describe(const SimulateOptions &options)
+{
+	std::string text = std::format("{}x{} replication {} extra-nodes {} shards-per-node {}, n-gen {}", options.G,
+		options.P, options.replication, options.extra_nodes, options.shards_per_node, options.n_gen);
+	text += describe_requests(options);
+	text += "," + describe_network(options.network);
+	text += std::format(", cb-ms {:g} late-cb {:g}", options.config.model.max_callback_delay_ms,
+		options.config.bugs.forgotten_answer_rate);
+	text += describe_device(options.device);
+	for (const std::string &kind : options.kinds)
+		text += " kind " + kind;
+	return text;
+}
+
+}  // namespace simulator
