@@ -125,20 +125,6 @@ void Jobs::made(const Name &n, uint64_t now)
 	made_since_.note(now);
 }
 
-void Jobs::not_made(const Name &n, uint64_t now)
-{
-	if (lane_.held(n)) {	// they arrived meanwhile: the job is done as if they had been read
-		done(n);
-		asked(n, lane_.env().id, now);
-		return;
-	}
-	Job &job = jobs_[n];
-	changed_++;
-	job.making = false;
-	job.used = now;
-	used_since_.note(job.used);
-}
-
 std::vector<Name> Jobs::expire(uint64_t now, uint64_t timeout, const Verifier &verify)
 {
 	const auto job_goes = [&](const auto &kv) { return !kv.second.making && now - kv.second.used > timeout; };

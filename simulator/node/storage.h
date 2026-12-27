@@ -52,11 +52,10 @@ struct FakeStorage : protocol::NodeStorage {
 	// A read that fails (the fault `unread`): the step of the first value of a log read of it from now on is read no
 	// more, its bytes there still, until the storage is wiped
 	void unread_next() { unreads = true; }
-	bool no_rows = false;		// while so (the fault `norows`), a read of a step's rows fails, for whoever asked it
 	// counted for the report: the incarnations written; the longest a value of a log was in memory alone, from its put
-	// until written; the reads of a step's rows that failed
+	// until written
 	struct Counts {
-		uint64_t incarnations_learnt = 0, log_unwritten_most_ns = 0, rows_failed = 0;
+		uint64_t incarnations_learnt = 0, log_unwritten_most_ns = 0;
 	};
 	Counts counts;
 

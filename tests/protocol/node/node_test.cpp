@@ -1658,6 +1658,21 @@ TEST(node_gives_a_shard_to_those_on_it_first)
 	CHECK(to.front() == 5);
 }
 
+// A range of what its storage holds, or a step's rows, not read: the storage is emptied and the process starts again
+TEST(node_starts_over_when_its_storage_reads_nothing)
+{
+	AskedNode a;
+	CHECK(a.believes_both());
+	const Name w = weights_name(2, 0);
+	a.says(0, { a.asks(w) });
+	CHECK(a.o.storage.reads == (std::vector<Name>{ w }) && a.o.storage.restarts == 0);
+	a.o.node.input(a.o.t, Stored::range_read(w, false, {}));
+	CHECK(a.o.storage.restarts == 1);
+	OneNode rows(block_layout(2, 1, 5, 1), 0);
+	rows.node.input(rows.t, Stored::rows_read(rows.node.run_no() + 1, 0, 0, false, {}));	// (of a run over by now)
+	CHECK(rows.storage.restarts == 1);
+}
+
 // ... and reads as many ranges at once for them as if it read none for one more copy, which has a room of its own: node 0
 // asks for three stages' tables, which are read, and for a range of shard 2's weights, which waits for that room; then node
 // 5 for all of shard 2's weights, three ranges read at once. The fourth is read once one of them is given and what may be

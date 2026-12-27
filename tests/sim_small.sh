@@ -12,8 +12,6 @@
 #   a request       its program ends with 0, its last line says ok=1, and no line says PROBLEM
 #   random faults   0 of the seeds with a problem
 #   scenarios       0 not as predicted; every scenario of simulator/scenarios/suite.cpp is in one of the groups run.
-#                   The runs that miss by what the protocol is known to owe alone (suite.cpp, Scenario::owed) are not
-#                   failures: they are said on the group's line and counted on the last
 #
 # The options after <out dir> go to every run (--set asks_kept=0: the runs with an optimization switched off).
 # --switches runs it all with the defaults, with each optimization switched off alone, and with all of them off: the
@@ -133,7 +131,7 @@ batch() {
 	job chain3 request "--stages 3 $C"
 	tr '\n' '\0' < "$o/jobs" | xargs -0 -P "$P" -I{} bash -c '{}'
 
-	local scenarios=0 owed=0 owes
+	local scenarios=0
 	while read -r n kind; do
 		f=$o/$n.txt
 		rc=$(cat "$o/$n.rc" 2>/dev/null)
@@ -157,12 +155,6 @@ batch() {
 			if [[ ! $last =~ ^([0-9]+)\ scenarios,\ ([0-9]+)\ not\ as\ predicted$ ]]; then why="did not end with its count"
 			else
 				scenarios=$((scenarios + BASH_REMATCH[1]))
-				owes=$(grep -m 1 -E '^owed: [0-9]+ runs ' "$f")
-				if [ -n "$owes" ]; then
-					last="$last; $owes"
-					owes=${owes#owed: }
-					owed=$((owed + ${owes%% *}))
-				fi
 				if [ "${BASH_REMATCH[1]}" = 0 ]; then why="no scenario run"
 				elif [ "${BASH_REMATCH[2]}" != 0 ]; then why="$(grep -E ' MISSED' "$f" | sed -E 's/ +MISSED:/:/' | paste -sd ';')"
 				elif [ "$rc" != 0 ]; then why="ended with ${rc:-nothing}"
@@ -178,8 +170,7 @@ batch() {
 	done < "$o/runs" > "$o/summary"
 	cat "$o/summary"
 	pace "$o" "${3:-}" | tee "$o/pace"
-	[ $owed = 0 ] && owes= || owes=", $owed runs of the scenarios owed"
-	echo "$(wc -l < "$o/runs") runs ($scenarios scenarios), $failed failed$owes${opts:+, with $opts}" | tee -a "$o/summary"
+	echo "$(wc -l < "$o/runs") runs ($scenarios scenarios), $failed failed${opts:+, with $opts}" | tee -a "$o/summary"
 	return $failed
 }
 

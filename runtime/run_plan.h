@@ -26,6 +26,11 @@ struct RunPlan {
 	// the layout, stage g's (protocol::ModelShape::Stage; no line: none of each). The model's, which a requester does
 	// not open: so a plan says it (budget_lines)
 	protocol::ModelShape shape;
+	// vocab <n>: how many tokens the model has, numbered from 0 (no line: not said); said by the plan as the shape is
+	int n_vocab = 0;
+	// Whether each of these is a token of the model (n_vocab not said: any from 0 on is taken): a requester asks for
+	// no request with another, for a node reads a row of the tables for each
+	bool has_tokens(const std::vector<int32_t> &tokens) const;
 	// link_up_mbit <x> (20), link_down_mbit <x> (100), link_delay_ms <x> (20), link_jitter_ms <x> (2), link_loss <x>
 	// (0.001): a node's link up and down, a datagram's delay from one node to another and its jitter, the datagrams lost
 	// (the network's: device/network.h); its core's costs are the device's (core)

@@ -28,6 +28,7 @@ ModelBudget layout_budget(const GgufModel &g, const Layout &layout, const device
 	const auto bytes = [](const AllreduceSpec &a) { return AllreduceBytes{ (size_t)a.own * sizeof(float), (size_t)a.added * sizeof(float) }; };
 	const Stages stages = b.stages();
 	b.shape = ModelShape(stages.G());
+	b.n_vocab = hp.n_vocab;
 	for (int s = 0; s < stages.G(); s++) {
 		ModelShape::Stage &of = b.shape.stages[(size_t)s];
 		const StagePlan sp = stage_plan(hp, layout.P, stages.splits, stages.begin(s), stages.end(s) - 1, true);
@@ -78,7 +79,7 @@ std::vector<std::string> budget_lines(const ModelBudget &b)
 	std::string tables;
 	for (int g : b.table_stages)
 		tables += std::format("{}{}", tables.empty() ? "" : ",", g);
-	std::vector<std::string> lines{ std::format("tables {}", tables.empty() ? "none" : tables) };
+	std::vector<std::string> lines{ std::format("tables {}", tables.empty() ? "none" : tables), std::format("vocab {}", b.n_vocab) };
 	for (size_t g = 0; g < b.shape.stages.size(); g++) {
 		const ModelShape::Stage &of = b.shape.stages[g];
 		std::string line = std::format("stage {} weights {} tables {} history {} handoff {} {} handed {} allreduces", g, of.shard_bytes, of.tables_bytes, of.rows_history,
@@ -92,12 +93,12 @@ std::vector<std::string> budget_lines(const ModelBudget &b)
 
 std::string plan_differs(const RunPlan &p, const ModelBudget &b)
 {
-	if (b.table_stages == p.layout.table_stages && b.shape == p.shape)
+	if (b.table_stages == p.layout.table_stages && b.shape == p.shape && b.n_vocab == p.n_vocab)
 		return "";
 	std::string lines;
 	for (const std::string &l : budget_lines(b))
 		lines += std::format("{}{}", lines.empty() ? "" : "; ", l);
-	return std::format("the plan's budget takes other tables' stages, or its model another shape, than the plan says: "
+	return std::format("the plan's budget takes other tables' stages, or its model another shape or other tokens, than the plan says: "
 			   "the plan is to say: {}",
 			   lines);
 }

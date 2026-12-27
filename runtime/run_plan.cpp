@@ -153,6 +153,9 @@ RunPlan read_plan(const std::string &path)
 				tables->push_back((int)g);
 				at = comma + 1;
 			}
+		} else if (k == "vocab") {
+			if (!(in >> p.n_vocab) || p.n_vocab < 1)
+				throw std::runtime_error(std::format("plan {}: vocab <how many tokens the model has>: {}", path, line));
 		} else if (k == "stage") {
 			int g = -1;
 			protocol::ModelShape::Stage s;
@@ -266,6 +269,11 @@ RunPlan read_plan(const std::string &path)
 		if (!set_setting(p.set, n, v))
 			throw std::runtime_error(std::format("plan {}: no setting {}, or {} is not a value of it", path, n, v));
 	return p;
+}
+
+bool RunPlan::has_tokens(const std::vector<int32_t> &tokens) const
+{
+	return std::all_of(tokens.begin(), tokens.end(), [&](int32_t t) { return t >= 0 && (n_vocab == 0 || t < n_vocab); });
 }
 
 std::vector<std::string> device_lines(const device::DeviceFacts &d, double host_ghz, bool core)

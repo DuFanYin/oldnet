@@ -74,17 +74,23 @@ struct Run {
 		bool operator==(const Retained &) const = default;
 	};
 	OnChange<Retained> retained;
-	// Cached of the request's logs (Lane::filled_from): for this stage, a step before which they hold, written, all
-	// that each step takes alike on every shard of the stage. It only moves forward, as a log only grows; for
-	// another stage than the one the node is on, it is step 0 again.
+	KvCache kv;
+	// changes: the node's change list, where its values note what comes to be held or is dropped
+	Run(const RunId &id, uint32_t version, Changes &changes) : id(id), values(&changes.held), kv(version) {}
+
+private:
+	friend class Lane;	// alone reads and writes what follows
+	// Cached of the request's logs: for this stage, a step before which they hold, written, all that each step takes
+	// alike on every shard of the stage. It only moves forward, as a log only grows; for another stage than the one
+	// the node is on it says nothing. Lane::note_filled writes it; Lane::filled_from goes on from it.
 	struct Filled {
 		int stage = -1;
 		int32_t from = 0;
-	};
-	mutable Filled filled;
-	// The cached recipes (Lane::recipe) of the steps it asks for next and of those it fills its log with. Key: the
-	// shard it is on, what is loaded there and what its storage holds; when the key changes they are computed
-	// again. A step takes its own recipe as it begins.
+	} filled;
+	// The recipes Lane::recipe computed, of the steps it asks for next and of those it fills its log with: what each
+	// is follows from the key and the step alone, so whether one is kept changes no answer, and Lane::recipe, a
+	// question, writes them (mutable). Key: the shard it is on, what is loaded there and what its storage holds;
+	// when the key changes they are computed again. A step takes its own recipe as it begins.
 	struct RecipesBy {
 		int32_t shard;
 		uint32_t epoch;		// Residence::epoch
@@ -93,9 +99,6 @@ struct Run {
 	};
 	mutable OnChange<RecipesBy> recipes_by;
 	mutable std::map<int32_t, Recipe> recipes;	// by step
-	KvCache kv;
-	// changes: the node's change list, where its values note what comes to be held or is dropped
-	Run(const RunId &id, uint32_t version, Changes &changes) : id(id), values(&changes.held), kv(version) {}
 };
 
 // ---- the lane: where a node computes a request, one at a time
@@ -161,6 +164,9 @@ public:
 	// request's, a stage's it left). So what is being taken and what waits for the storage together never exceed
 	// those cells: while the storage is busy (loading its weights) nothing more is taken.
 	std::vector<Name> fill(int32_t through, int cells) const;
+	// Call as the node settles, with the same `through`: where fill goes on from (Run::filled) moves past what the
+	// storage has written since. fill gives the same without it, only looking at those steps again.
+	void note_filled(int32_t through);
 	void drop_kv_cache();
 	// Drops from memory the step values that no step to come takes or makes (memory_goes). heads_asked: the steps
 	// whose head's part it is to make for an asker (Jobs::heads_asked): the last stage's output of such a step is
@@ -225,6 +231,8 @@ private:
 	std::vector<Name> log_takes(const Recipe &r) const;
 	// the first step for which the request's logs do not hold, written, all that it takes alike (log_takes)
 	int32_t filled_from() const;
+	bool fills(int32_t through) const;	// `through` is past the steps its own next steps ask for (needs)
+	int32_t asked_to() const;		// ... the last of those (EMPTY: none, while it computes none)
 	// what read_log should read now: values of its logs neither held nor being read
 	std::vector<Name> log_reads() const;
 	bool has_input(int32_t i, const Recipe &r, StepJob &job) const;	// r: the step's recipe

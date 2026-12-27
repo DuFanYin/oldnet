@@ -44,10 +44,18 @@ ShardSlot::ShardSlot(const RunPlan &p, int id_, ggml_backend_t be_, CpuTurns &cp
 	th = std::thread([this] { run(); });
 }
 
+void check_rows(const TableInfo tab[tab_n], const StepRows &ids)
+{
+	for (int t = 0; t < tab_n; t++)
+		for (const int32_t row : tab[t].there ? ids.ids[t] : std::vector<int32_t>{})
+			if (row < 0 || row >= tab[t].n_rows)
+				throw std::logic_error(std::format("a step's rows: row {} of {}'s {}", row, table_names[t], tab[t].n_rows));
+}
+
 bool ShardSlot::read_rows(int g, int T, const std::vector<int32_t> &tokens, std::vector<char> &out, uint64_t &rows) const
 {
 	if (g < 0 || g >= (int)stage_tables.size() || T < 1 || (int)tokens.size() < T)
-		return false;
+		throw std::logic_error(std::format("a step's rows: stage {} of {}, the last {} of {} tokens", g, stage_tables.size(), T, tokens.size()));
 	TableInfo tab[tab_n];
 	for (int t = 0; t < tab_n; t++) {
 		tab[t] = tables[t];
@@ -55,6 +63,7 @@ bool ShardSlot::read_rows(int g, int T, const std::vector<int32_t> &tokens, std:
 	}
 	StepRows ids;
 	step_rows(hp, tab, tokens, T, ids);
+	check_rows(tab, ids);
 	rows = 0;
 	for (int t = 0; t < tab_n; t++)
 		rows += tab[t].there ? ids.ids[t].size() : 0;
@@ -63,7 +72,8 @@ bool ShardSlot::read_rows(int g, int T, const std::vector<int32_t> &tokens, std:
 		files = std::make_unique<FileRows>(paths, tables);
 	try {
 		read_step_rows(*files, tab, ids, out);
-	} catch (const std::exception &) {	// a row not in the tables: tokens not the model's
+	} catch (const std::runtime_error &e) {	// a file not opened, not read, or shorter than its rows
+		hooks.log(e.what());
 		return false;
 	}
 	return true;

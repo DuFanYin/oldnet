@@ -15,7 +15,6 @@ PartCounts part_counts(const SimulatedCluster &sim)
 	PartCounts p;
 	for (const SimulatedNode &nd : sim.nodes) {
 		p.incarnations_learnt += nd.store.counts.incarnations_learnt;
-		p.rows_failed += nd.store.counts.rows_failed;
 		p.storage_waited_ns += nd.machine.storage_waited_ns;
 		p.rows_remote += nd.compute.counts.rows_remote;
 		p.forgotten_answers += nd.compute.counts.forgotten_answers;
@@ -71,8 +70,6 @@ Result result_of(const SimulatedCluster &sim, const RunResult &r, int requests, 
 		out.emplace_back("storage_waited_s", std::format("{:.3f}", p.storage_waited_ns / 1e9));
 	if (p.rows_remote)	// steps of a stage that reads the tables whose rows came from another node
 		out.emplace_back("rows_remote", std::to_string(p.rows_remote));
-	if (p.rows_failed)	// reads of a step's rows that failed
-		out.emplace_back("rows_failed", std::to_string(p.rows_failed));
 	if (sim.net.to_unknown)		// what nodes could not send a requester whose address they had not learnt
 		out.emplace_back("to_unknown", std::to_string(sim.net.to_unknown));
 	if (sim.storages_wiped) {

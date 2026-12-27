@@ -98,6 +98,10 @@ void Node::input(uint64_t t, Stored &&in)
 	now = std::max(now, t);
 	switch (in.what) {
 	case Stored::What::range_read:
+		if (!in.ok && res.holds(in.range)) {
+			storage_failed();
+			break;
+		}
 		holdings_.weights_read(in.range, in.ok, std::move(in.data), now);
 		settle();
 		break;
@@ -106,13 +110,12 @@ void Node::input(uint64_t t, Stored &&in)
 		settle();
 		break;
 	case Stored::What::rows_read:
-		if (runs(in.run)) {
+		if (!in.ok)	// (whichever run asked for them)
+			storage_failed();
+		else if (runs(in.run)) {
 			const Name rows = rows_name(lane_.request(), in.stage, in.step);
-			if (in.ok) {
-				jobs_->made(rows, now);
-				lane_.put_made(rows, std::move(in.data));
-			} else
-				jobs_->not_made(rows, now);
+			jobs_->made(rows, now);
+			lane_.put_made(rows, std::move(in.data));
 			settle();
 		}
 		break;
@@ -142,7 +145,7 @@ void Node::input(uint64_t t, Stored &&in)
 	}
 }
 
-// A value a log of its storage holds could not be read: what the node says it holds it cannot give, and a log with a
+// A value its storage holds could not be read: what the node says it holds it cannot give, and a log with a
 // step missing is no log a KV cache past that step can be made again from. The storage is taken as emptied, whole, and
 // the process starts again as a node wiped comes back (spec/2-decisions/whole: Unreadable)
 void Node::storage_failed()
@@ -186,6 +189,7 @@ void Node::settle()
 	}
 	if (lane_.run()) {
 		lane_.note_stopped(now);
+		lane_.note_filled(asker_.holders().log_heard());
 		retain();
 		jobs_->begin();
 	}

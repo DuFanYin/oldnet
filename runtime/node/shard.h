@@ -21,12 +21,16 @@
 
 #include "device/clock.h"
 #include "model/run/runner.h"
+#include "model/step/inputs.h"
 #include "protocol/io/storage.h"
 #include "runtime/node/budget.h"
 #include "runtime/node/cpu_turns.h"
 #include "runtime/run_plan.h"
 
 namespace runtime {
+
+// Each row a step reads is in its table, of those there: std::logic_error if one is not
+void check_rows(const model::TableInfo tables[model::tab_n], const model::StepRows &ids);
 
 struct ShardSlot {
 	// called on the reading thread
@@ -52,8 +56,10 @@ struct ShardSlot {
 	std::vector<std::array<bool, model::tab_n>> stage_tables;
 	int ple_history = 0;
 	// The rows of the tables stage g reads, of the last T of tokens (those before: their history), as a node that holds
-	// them gives them (model::read_step_rows), read of the model's files into out, and how many: false if a row is not in
-	// the tables. On the storage's thread (protocol::NodeStorage::rows_read), one at a time
+	// them gives them (model::read_step_rows), read of the model's files into out, and how many. false: the files could
+	// not be read, and that alone. A stage or a row there is none of throws std::logic_error: a requester asks for no
+	// request with a token the model has not (RunPlan::has_tokens). On the storage's thread
+	// (protocol::NodeStorage::rows_read), one at a time
 	bool read_rows(int g, int T, const std::vector<int32_t> &tokens, std::vector<char> &out, uint64_t &rows) const;
 	// Read shard for the load of epoch, which this node's storage holds (stored false: it fails), once ready() (asked
 	// now and then). The loop's thread; a newer load replaces it.

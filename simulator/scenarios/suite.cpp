@@ -57,14 +57,9 @@ struct Scenario {
 	// made, and `within`, how long after its start that is (none: nothing)
 	Timed (*timed)(double made, double within) = nullptr;
 	int seeds = 1;			// run with so many seeds, from the one given on: the prediction is of each
-	// What the protocol is known to do against the prediction and has yet to mend: a run whose one miss has this in it
-	// is said to be owed, and is not counted as not as predicted; any other miss of it is. The scenarios that owe are
-	// counted at the end, a list that is only to shrink
-	const char *owed = nullptr;
 	// the first request's last token made by then; s of the run (0: not predicted): what a scenario stands on whose
 	// fault is to fall once that request is made, at a time written down
 	double first_made_by = 0;
-	bool rows_failed = false;	// reads of a step's rows that failed: some (else none)
 };
 
 int suite(const SimulateOptions &base)
@@ -221,15 +216,12 @@ int suite(const SimulateOptions &base)
 		  "both done; the odd half puts the second request off for the first", nullptr, false, 0, -1, -1, -1, false, 1 },
 		// ... and the half with the first request has every token of it by the time the cut heals, its requester stopped: the
 		// other half, in the midst of the second, takes the tokens and goes on with what it computes.
-		// Owed: in some seeds a node of that half goes to the first request as it hears of it, and back to the second
-		// within milliseconds. It had heard of a node that is there that the first has every token; a node it takes for
-		// gone says so too, and that word takes the first one's place; or it hears of the request before it hears that.
 		// (A node that goes to a first request not made by the time the cut heals does as it is to: that run misses by
-		// its own time, which is said, and is not owed)
+		// its own time, which is said)
 		{ "u11 one half done with a request nobody takes, the other in the midst of the next",
 		  { "--requests", "2", "--every", "18", "--n-gen", "16", "--fault", "cut:1,3,5,7,9,11,13,15,17,19,21,r1@0.5-32", "--fault", "stop:r0@8-60" }, 0,
 		  "both done; no node leaves the second request", nullptr, false, 60, -1, -1, -1, false, 0, nullptr, 20,
-		  "went from a request to one before it", 32 },
+		  32 },
 		// Two requesters take their numbers at once: each takes number 1, and the queue has requester 22's first. Those
 		// that hear requester 23's first compute it, and go to the other as they hear of it; once that one is done, they
 		// go back to 23's, replaying what its logs hold
@@ -318,16 +310,6 @@ int suite(const SimulateOptions &base)
 		  { "--stages", "2", "--P", "1", "--replication", "2", "--spares", "1", "--store", "1", "--fault", "restart:3@8-12", "--fault", "unread:1@8" },
 		  0, "node 1 comes back with an empty storage and pulls shard 1, node 3 goes on",
 		  nullptr, false, 0, -1, -1, 1 },
-		// A read of a step's rows that fails, and again as it is tried again, for some seconds. Four stages of one shard;
-		// node 0's storage is wiped, and it asks others for the rows of the steps it replays, which none of those that
-		// hold the tables can read for it until 15 s. The shard's other nodes go on meanwhile, whose compute side
-		// reads the rows itself; then node 0 is given its rows and catches up. A read that failed is tried again at once,
-		// and a step's rows go before all else a storage does: those that fail take the giver's storage meanwhile, and
-		// its own log waits behind them, for which its step is to wait
-		{ "w10 the reads of a step's rows fail for a while",
-		  { "--stages", "4", "--P", "1", "--replication", "2", "--spares", "2", "--store", "2", "--n-gen", "60", "--fault", "wipe:0@6-7",
-		    "--fault", "norows:1,2,3,4,5,6,7,8,9@6-15" }, 0, "the request goes on, and node 0 takes its rows once they are read again",
-		  nullptr, true, 0, -1, -1, -1, false, 0, nullptr, 1, "steps held back by a storage", 0, true },
 		// Nodes of two kinds of device: a third of them compute half as fast and have a storage half as fast. The three
 		// nodes of shard 3 are lost, and shard 4 has nodes of the slow kind alone: each stage's steps are its own nodes'
 		{ "y1 a third of the nodes of a slower kind, a shard lost",
@@ -367,8 +349,6 @@ int suite(const SimulateOptions &base)
 	};
 	all.insert(all.end(), broken.begin(), broken.end());
 	int missed = 0;
-	std::string owing;	// the scenarios with runs that miss by what is owed alone, each with how many
-	size_t owed = 0;
 	std::erase_if(all, [&](const Scenario &s) { return !std::string(s.name).starts_with(base.only); });
 	for (const Scenario &s : all) {
 		SimulateOptions o = base;
@@ -399,12 +379,11 @@ int suite(const SimulateOptions &base)
 			missed += !seen;
 			continue;
 		}
-		// each seed's run against the prediction: what it misses, and whether that is what is owed alone
+		// each seed's run against the prediction: what it misses
 		struct Seed {
 			uint64_t seed;
 			RunResult r;
 			std::vector<std::string> misses;
-			bool owed = false;
 			std::string miss() const
 			{
 				std::string all;
@@ -422,8 +401,6 @@ int suite(const SimulateOptions &base)
 				miss.push_back(std::format("moves {} (predicted {})", r.moves, s.moves));
 			if ((r.rows_remote > 0) != s.rows_remote)
 				miss.push_back(std::format("rows from another node in {} steps", r.rows_remote));
-			if ((r.rows_failed > 0) != s.rows_failed)
-				miss.push_back(std::format("reads of a step's rows that failed {} (predicted {})", r.rows_failed, s.rows_failed ? "some" : "none"));
 			if (s.evicted >= 0 && r.evicted != (uint64_t)s.evicted)
 				miss.push_back(std::format("went from a request to one before it {} times (predicted {})", r.evicted, s.evicted));
 			if (made_by > 0 && !(r.made > 0 && r.made < made_by))
@@ -442,7 +419,6 @@ int suite(const SimulateOptions &base)
 				miss.push_back("not done");
 			if (!r.ok)
 				miss.push_back("problems");
-			d.owed = s.owed && miss.size() == 1 && miss[0].find(s.owed) != std::string::npos;
 			seeds.push_back(std::move(d));
 		}
 		const auto measured = [&](const RunResult &r) {
@@ -457,27 +433,22 @@ int suite(const SimulateOptions &base)
 					   s.emptied >= 0 ? std::format(", storages emptied {}", r.emptied) : "",
 					   s.held_back ? std::format(", steps held back {}, steps not written {}", r.steps_held_back, r.steps_unwritten) : "");
 		};
-		// how many of the seeds are so, and which
-		const auto which = [&](bool is_owed) {
-			size_t n = 0;
-			std::string of;
-			for (const Seed &d : seeds)
-				if (!d.misses.empty() && d.owed == is_owed)
-					n++, of += (of.empty() ? "" : " ") + std::to_string(d.seed);
-			return std::pair{ n, std::format("in {} of {} seeds ({})", n, seeds.size(), of) };
-		};
-		const auto [n_missed, in_missed] = which(false);
-		const auto [n_owed, in_owed] = which(true);
+		// how many of the seeds miss, and which
+		size_t n_missed = 0;
+		std::string of;
+		for (const Seed &d : seeds)
+			if (!d.misses.empty())
+				n_missed++, of += (of.empty() ? "" : " ") + std::to_string(d.seed);
 		if (s.seeds == 1) {
 			const Seed &d = seeds.front();
-			std::println("{:<62} {}", s.name, d.misses.empty() ? "as predicted" : (d.owed ? "OWED:" : "MISSED:") + d.miss());
+			std::println("{:<62} {}", s.name, d.misses.empty() ? "as predicted" : "MISSED:" + d.miss());
 			std::println("      measured: {}", measured(d.r));
 		} else {
 			std::println("{:<62} {}", s.name,
-				     n_missed ? "MISSED: " + in_missed + (n_owed ? "; owed " + in_owed : "") : n_owed ? "OWED: " + in_owed
-												  : std::format("as predicted, in each of {} seeds", seeds.size()));
+				     n_missed ? std::format("MISSED: in {} of {} seeds ({})", n_missed, seeds.size(), of)
+					      : std::format("as predicted, in each of {} seeds", seeds.size()));
 			for (const Seed &d : seeds)
-				std::println("      seed {}: {}{}", d.seed, measured(d.r), d.misses.empty() ? "" : (d.owed ? "; owed:" : "; missed:") + d.miss());
+				std::println("      seed {}: {}{}", d.seed, measured(d.r), d.misses.empty() ? "" : "; missed:" + d.miss());
 		}
 		if (s.timed)
 			std::println("      timed: {}", timed);
@@ -486,14 +457,7 @@ int suite(const SimulateOptions &base)
 			for (const std::string &p : d.r.problems)
 				std::println("      PROBLEM{}: {}", s.seeds == 1 ? "" : std::format(", seed {}", d.seed), p);
 		missed += n_missed > 0;
-		if (n_owed) {
-			const std::string name = s.name;
-			owing += std::format("{}{}: {}", owing.empty() ? "" : ", ", name.substr(0, name.find(' ')), n_owed);
-			owed += n_owed;
-		}
 	}
-	if (owed)
-		std::println("owed: {} runs not as predicted by what the protocol is known to do and has yet to mend ({})", owed, owing);
 	std::println("{} scenarios, {} not as predicted", all.size(), missed);
 	return missed ? 1 : 0;
 }

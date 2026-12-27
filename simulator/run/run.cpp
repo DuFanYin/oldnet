@@ -323,7 +323,6 @@ RunResult run(const SimulateOptions &o, uint64_t seed, bool print)
 	r.evicted = sim.moments.times(Decision::evict);
 	const PartCounts parts = part_counts(sim);
 	r.rows_remote = parts.rows_remote;
-	r.rows_failed = parts.rows_failed;
 	r.replayed = oracle.replayed;
 	r.taken_back = oracle.taken_back;
 	r.emptied = sim.storages_emptied;

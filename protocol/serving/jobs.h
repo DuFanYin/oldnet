@@ -60,9 +60,6 @@ public:
 	// The value is made, and is put in the run's memory (Lane::put_made): the job is done, and the value is kept
 	// while it is asked for, from now.
 	void made(const Name &n, uint64_t now);
-	// Its rows could not be read. If the run holds them by now, the job is done and they are kept on from now; else
-	// it stays a job, asked for as of now.
-	void not_made(const Name &n, uint64_t now);
 	// Removes the jobs nobody asked for within a timeout, and returns the values made that nobody did, by name: they
 	// go from memory (Lane::drop_made). Each of the two is scanned only when its earliest may have expired
 	// (Earliest).

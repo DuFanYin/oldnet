@@ -112,9 +112,9 @@ const Recipe &Lane::recipe(int32_t i) const
 	const auto now = [&] { return env_.graph.recipe(request_, head()->steps, res_.shard(), env_.id, res_.as_loaded(), i); };
 	auto it = kept.find(i);
 	if (it == kept.end()) {
-		const int32_t cache = run_->kv.cache;
-		const int32_t filled = run_->filled.stage == stage() ? run_->filled.from : 0;
-		std::erase_if(kept, [&](const auto &x) { return x.first < filled && (x.first <= cache || x.first > cache + steps_asked_ahead); });
+		// those far behind this one go, but of its own next steps: a log is filled in order, givers_at_once steps at a time
+		const int32_t cache = run_->kv.cache, behind = i - env_.givers_at_once();
+		std::erase_if(kept, [&](const auto &x) { return x.first < behind && (x.first <= cache || x.first > cache + steps_asked_ahead); });
 		it = kept.emplace(i, now()).first;
 	} else
 		verify_.check([&] { return it->second == now(); }, [&] { return std::format("the recipe it kept of step {} is not the step's", i); });

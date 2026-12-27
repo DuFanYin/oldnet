@@ -180,10 +180,8 @@ void FakeStorage::rows_read(uint32_t run_no, int g, int32_t step, int T, std::ve
 	WorkMeter::Outside o(m.meter);
 	m.storage_ask(device::StorageTier::step, [this, T] { return m.dev.storage.ns(env.config.model.rows_of(T), env.config.model.rows_bytes(T)); },
 		      [this, run_no, g, step, T] {
-			      const bool ok = !no_rows;
-			      auto d = std::make_shared<std::vector<char>>(ok ? env.config.model.rows_bytes(T) : 0, (char)(g * 7 + step));
-			      counts.rows_failed += !ok;
-			      m.protocol_call([this, run_no, g, step, ok, d] { m.node->input(m.clock(), Stored::rows_read(run_no, g, step, ok, std::move(*d))); });
+			      auto d = std::make_shared<std::vector<char>>(env.config.model.rows_bytes(T), (char)(g * 7 + step));
+			      m.protocol_call([this, run_no, g, step, d] { m.node->input(m.clock(), Stored::rows_read(run_no, g, step, true, std::move(*d))); });
 		      });
 }
 

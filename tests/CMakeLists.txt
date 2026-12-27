@@ -28,7 +28,7 @@ target_link_libraries(planning-tests PRIVATE planning)
 add_test(NAME planning-tests COMMAND planning-tests)
 
 # runtime-tests: the runtime's parts that need no model, the device's core, the run's clock
-add_executable(runtime-tests main.cpp runtime/node/allreduce_handoff_test.cpp runtime/node/disk_storage_test.cpp runtime/node/cpu_turns_test.cpp runtime/device_test.cpp
+add_executable(runtime-tests main.cpp runtime/node/allreduce_handoff_test.cpp runtime/node/disk_storage_test.cpp runtime/node/cpu_turns_test.cpp runtime/node/shard_test.cpp runtime/device_test.cpp
                runtime/run_plan_test.cpp runtime/net_test.cpp runtime/endpoint_test.cpp device/line_test.cpp device/core_test.cpp
                device/clock_test.cpp device/memory_test.cpp device/storage_test.cpp)
 target_link_libraries(runtime-tests PRIVATE node)

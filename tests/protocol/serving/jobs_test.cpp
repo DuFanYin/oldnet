@@ -74,10 +74,6 @@ TEST(jobs_begin_and_are_made)
 	jobs.begin();
 	jobs.begin();
 	CHECK(w.store.rows == (std::vector<std::pair<int, int32_t>>{ { 0, 0 } }) && jobs.all().at(rows).making);
-	jobs.not_made(rows, 400);	// (the storage could not read them: to be read again)
-	CHECK(!jobs.all().at(rows).making && jobs.all().at(rows).used == 400);
-	jobs.begin();
-	CHECK(w.store.rows.size() == 2);
 	jobs.made(rows, 420);
 	CHECK(jobs.all().empty());
 	// made and in its memory, what is asked for again is kept on from then, and is no job
@@ -85,38 +81,13 @@ TEST(jobs_begin_and_are_made)
 	w.lane.put_made(rows, { 'r' });
 	jobs.asked(rows, 2, 450);
 	CHECK(jobs.all().empty() && jobs.expire(450 + timeout, timeout, w.verify) == std::vector<Name>{ head });
-	jobs.not_made(rows, 460);	// (a reading of them that failed since: they are here)
-	CHECK(jobs.all().empty() && jobs.expire(460 + timeout, timeout, w.verify).empty() && jobs.expire(461 + timeout, timeout, w.verify) == std::vector<Name>{ rows });
+	CHECK(jobs.expire(451 + timeout, timeout, w.verify) == std::vector<Name>{ rows });
 	w.lane.drop_made({ rows });
 	// one the run makes no more goes as the jobs are begun: its storage holds the tables no more
 	jobs.asked(rows, 2, 500);
 	w.res.found({}, {});
 	jobs.begin();
 	CHECK(jobs.all().empty());
-}
-
-// A step's rows being read could not be read, and they are here by now (they came meanwhile): the job is done, as if
-// they had been read, not one that is being read for good and never begun again
-TEST(jobs_a_reading_that_fails_with_the_value_here_ends_the_job)
-{
-	OneLane w;
-	Jobs jobs(w.lane, w.cmp, w.store);
-	const Name rows = rows_name(w.r, 0, 0);
-	w.begins();
-	w.has_request();
-	w.res.found({}, { 0 });
-	jobs.asked(rows, 2, 300);
-	jobs.begin();
-	CHECK(jobs.all().at(rows).making);
-	const uint64_t before = jobs.changes();
-	w.lane.put_made(rows, { 'r' });
-	jobs.not_made(rows, 400);
-	CHECK(!jobs.has(rows) && jobs.changes() == before + 1 && w.lane.held(rows));
-	// lost of its memory later and asked for again, it is a job anew, and is read
-	w.lane.drop_made({ rows });
-	jobs.asked(rows, 2, 500);
-	jobs.begin();
-	CHECK(jobs.all().at(rows).making && w.store.rows.size() == 2);
 }
 
 // A job nobody asked for in a timeout goes; one being read stays
@@ -142,9 +113,8 @@ TEST(jobs_go_a_timeout_after_the_last_ask)
 	const uint64_t before = jobs.changes();
 	jobs.expire(1601, timeout, w.verify);
 	CHECK(!jobs.has(head) && jobs.has(rows) && jobs.changes() == before + 1);
-	jobs.not_made(rows, 1700);
-	jobs.expire(2701, timeout, w.verify);
-	CHECK(jobs.all().empty());
+	jobs.expire(5000, timeout, w.verify);
+	CHECK(jobs.has(rows));
 }
 
 // Its own next step lacks rows its storage holds: a job as for any node that asks them, the node itself the asker; none

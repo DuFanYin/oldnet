@@ -16,8 +16,6 @@
 //   forget     node                            its storage loses the logs it was given, its node not told
 //   unreadable node, requester, request,       its storage reads that step of that request's log of that stage no more
 //              stage, step                     (said by the storage, as the read fails)
-//   norows     node, lasts                     its storage reads no step's rows for who asks them from now on (lasts 0:
-//                                              it does again)
 // As each node, in its process's place: start (incarnation, logs, values: the process starts, its storage holding so
 // many logs of so many values; whoever reads the events takes the node's state as NodeState{} from here), then the
 // events between its states after each input (protocol/node/state.h), and what the parts of it that are not the protocol

@@ -93,6 +93,12 @@ try {
 			prompt.push_back(t);
 		fclose(f);
 	}
+	// a request the nodes would not take, or could not compute, is not asked
+	if (!fits((int)prompt.size(), plan.set.chunk_len, n_gen, plan.set.n_ctx))
+		throw std::runtime_error(std::format("requester {}: {} prompt tokens and {} to generate are none, or do not fit in the nodes' {} positions", id, prompt.size(),
+		    n_gen, plan.set.n_ctx));
+	if (!plan.has_tokens(prompt))
+		throw std::runtime_error(std::format("requester {}: a token of the prompt is not one of the model's {}", id, plan.n_vocab));
 	log_owner(std::format("requester {}: ", id));
 	Loop loop;
 	HostDevice dev(loop, device::CoreCosts{});	// a device of its own that charges nothing
@@ -102,9 +108,6 @@ try {
 	if (plan.set.asks_kept)
 		requester.attach(makes_token);
 	loop.log_slow("", [](const std::string &s) { log_own(s); });
-	if (!fits((int)prompt.size(), plan.set.chunk_len, n_gen, plan.set.n_ctx))
-		throw std::runtime_error(std::format("requester {}: {} prompt tokens and {} to generate are none, or do not fit in the nodes' {} positions", id, prompt.size(),
-		    n_gen, plan.set.n_ctx));
 	// each token as it comes is an event (token: requester, request, n: it has its n-th of the request of that
 	// number), and the last one more (done: requester, request, tokens)
 	net.start([&requester, id, n_gen](int from, std::vector<char> &&d) {

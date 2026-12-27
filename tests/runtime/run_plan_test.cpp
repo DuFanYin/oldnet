@@ -194,16 +194,18 @@ TEST(plan_says_its_budget)
 	CHECK(plan_refused(plan_with("tables 0,0\n")) && plan_refused(plan_with("tables x\n")));
 	// a stage line: of a stage the layout has, once, its all-reduces' bytes in pairs; with none, a stage of nothing
 	CHECK(a.shape == protocol::ModelShape(1));
+	CHECK(plan_refused(plan_with("vocab 0\n")) && plan_refused(plan_with("vocab x\n")));
 	CHECK(plan_refused(plan_with("stage 1 weights 1 tables 0 history 0 handoff 0 0 handed 0 allreduces\n")));
 	CHECK(plan_refused(plan_with("stage 0 weights 1 tables 0 history 0 handoff 0 0 handed 0 allreduces 8\n")) && plan_refused(plan_with("stage 0 weights 1 tables 0 history 0 handoff 0 0 handed 0\n")));
 	CHECK(plan_refused(plan_with("stage 0 weights 1 tables 0 history 0 handoff 0 0 handed 0 allreduces\nstage 0 weights 1 tables 0 history 0 handoff 0 0 handed 0 allreduces\n")));
 
 	ModelBudget b;
 	b.shape = protocol::ModelShape(1);
+	b.n_vocab = 1000;
 	b.shape.stages[0] = protocol::ModelShape::Stage{ { { 4096, 0 }, { 2048, 2048 } }, { 0, 4096 }, 10240, 2, 5000000, 7000000 };
 	CHECK(!plan_differs(a, b).empty());
 	const std::vector<std::string> lines = budget_lines(b);
-	CHECK(lines == std::vector<std::string>({ "tables none",
+	CHECK(lines == std::vector<std::string>({ "tables none", "vocab 1000",
 						  "stage 0 weights 5000000 tables 7000000 history 2 handoff 0 4096 handed 10240 allreduces 4096 0 2048 2048" }));
 	std::string text;
 	for (const std::string &l : lines)
@@ -213,9 +215,15 @@ TEST(plan_says_its_budget)
 	unlink(pd.c_str());
 	CHECK(d.layout.table_stages.empty() && d.shape == b.shape);
 	CHECK(plan_differs(d, b).empty());
+	// a requester's prompt is of the model's tokens, the first to the last; the count not said, any from 0 on
+	CHECK(d.has_tokens({ 0, 999 }) && !d.has_tokens({ 0, 1000 }) && !d.has_tokens({ -1 }));
+	CHECK(a.has_tokens({ 0, 1000 }) && !a.has_tokens({ -1 }));
 	b.table_stages = { 0 };
 	CHECK(!plan_differs(d, b).empty());	// the tables' stages alone
 	b.table_stages.clear();
+	b.n_vocab++;
+	CHECK(!plan_differs(d, b).empty());	// ... the model's tokens alone
+	b.n_vocab--;
 	b.shape.stages[0].allreduces.pop_back();
 	CHECK(!plan_differs(d, b).empty());	// ... the model's shape alone
 }

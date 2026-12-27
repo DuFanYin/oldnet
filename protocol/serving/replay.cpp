@@ -51,19 +51,30 @@ std::vector<Name> Lane::log_takes(const Recipe &r) const
 
 int32_t Lane::filled_from() const
 {
-	Run::Filled &f = run_->filled;
-	if (f.stage != stage())
-		f = Run::Filled{ stage(), 0 };
+	int32_t from = run_->filled.stage == stage() ? run_->filled.from : 0;
 	const auto written = [&](const Name &n) {
 		const Log *l = logs_.holder(n);
 		return l && !l->puts(n);
 	};
-	for (; f.from < head()->steps.L(); f.from++) {
-		const std::vector<Name> takes = log_takes(recipe(f.from));
+	for (; from < head()->steps.L(); from++) {
+		const std::vector<Name> takes = log_takes(recipe(from));
 		if (!std::all_of(takes.begin(), takes.end(), written))
 			break;
 	}
-	return f.from;
+	return from;
+}
+
+int32_t Lane::asked_to() const
+{
+	return res_.loaded() == res_.shard() && run_->kv.cache != NONE ? run_->kv.cache + steps_asked_ahead : EMPTY;
+}
+
+bool Lane::fills(int32_t through) const { return on_shard() && head() && through > asked_to(); }
+
+void Lane::note_filled(int32_t through)
+{
+	if (fills(through))
+		run_->filled = Run::Filled{ stage(), filled_from() };
 }
 
 // Nothing while its stage's logs are put no further than its own steps ask for: a node level with its stage fills
@@ -71,18 +82,12 @@ int32_t Lane::filled_from() const
 std::vector<Name> Lane::fill(int32_t through, int cells) const
 {
 	std::vector<Name> out;
-	const Headers::Held *h = head();
-	if (!on_shard() || !h)
-		return out;
-	const int32_t cache = run_->kv.cache;
-	// the steps its own next steps ask for (needs): none while it computes none
-	const int32_t asked_to = res_.loaded() == res_.shard() && cache != NONE ? cache + steps_asked_ahead : EMPTY;
-	if (through <= asked_to)
+	if (!fills(through))
 		return out;
 	const int32_t from = filled_from();
 	const int at_once = cells - steps_unwritten(0);
-	const int32_t to = std::min({ through, h->steps.L() - 1, from + at_once - 1 });
-	for (int32_t i = std::max(from, asked_to + 1); i <= to; i++)
+	const int32_t to = std::min({ through, head()->steps.L() - 1, from + at_once - 1 });
+	for (int32_t i = std::max(from, asked_to() + 1); i <= to; i++)
 		for (const Name &n : log_takes(recipe(i)))
 			if (!logs_.holder(n))
 				out.push_back(n);

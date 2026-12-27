@@ -127,10 +127,10 @@ TEST(faults_that_do_not_parse)
 	o.G = 3, o.P = 3, o.replication = 2, o.spares = 4, o.store = 3;
 	const std::unique_ptr<SimulatedCluster> sim = build(o, 1);
 	for (const char *f : { "kill:self@10", "kill:3@before-leave", "kill:3@before-take-over", "kill:3@after-nothing", "kill:3@after-leave#0", "kill:3@after-leave#1x+1",
-			       "restart:self@after-leave+1", "kill:selves@after-leave", "kill:23@after-leave", "restart:r0@1-2", "stop:3x@1-2", "kill:3", "kill:s9@10", "kill:~0@10", "freeze:3@10", "kill:3/possible@10", "unread:r0@10", "norows:3@10", "norows:r0@10-12" })
+			       "restart:self@after-leave+1", "kill:selves@after-leave", "kill:23@after-leave", "restart:r0@1-2", "stop:3x@1-2", "kill:3", "kill:s9@10", "kill:~0@10", "freeze:3@10", "kill:3/possible@10", "unread:r0@10" })
 		CHECK(!schedule(sim.get(), f), f);
 	for (const char *f : { "kill:self,3@after-leave", "kill:3@after-leave+1", "restart:mate@after-leave#3+0.5-1", "cut:self|holders@after-replay#2+1-9",
-			       "cut:self@after-replay#2+1", "kill:0-3,21@7", "stop:r0@1-2", "kill:r@after-token#3", "cut:~4,r0|s2@after-token#3+0-5", "wipe:holders/feasible@after-leave+1-2", "unread:4@10", "unread:s2/feasible@after-replay+0.1", "norows:4@10-12", "hang:s2@after-token#3" })
+			       "cut:self@after-replay#2+1", "kill:0-3,21@7", "stop:r0@1-2", "kill:r@after-token#3", "cut:~4,r0|s2@after-token#3+0-5", "wipe:holders/feasible@after-leave+1-2", "unread:4@10", "unread:s2/feasible@after-replay+0.1", "hang:s2@after-token#3" })
 		CHECK(schedule(sim.get(), f), f);
 }
 
