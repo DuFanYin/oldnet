@@ -39,7 +39,7 @@ namespace simulator {
 //   took it. If the node comes from the same stage, that includes its own log, which it replays. So no other node's KV
 //   cache goes back.
 // - A node that lost its KV cache replays its own log. No other node has to go back for it.
-// Pauses are measured, not predicted.
+// A pause is measured and printed. It is predicted only where the scenario is about a wait (Prediction::min_pause_s).
 //
 // Some faults must fall after a request is made, or before. Their times follow from the run's own pace (Timed): from
 // when the first request's last token is due at the latest (max_run_s, run/build.h). A fixed time would only suit the
@@ -64,6 +64,8 @@ struct Prediction {
 	// The first request's last token is made by then. In seconds of the run (0: not predicted). For a scenario
 	// whose fault has a fixed time and must fall after that request is made.
 	double first_made_by = 0;
+	// The longest time between two tokens of a request is at least so long, in seconds (0: not predicted).
+	double min_pause_s = 0;
 	// The least number of steps that nodes replay from their own logs.
 	std::optional<int> min_replayed_steps = std::nullopt;
 	// KV caches that go back while their process stays on its request.
@@ -155,12 +157,14 @@ static std::vector<Scenario> scenarios()
 		// and computes from the first step. Node 0 is killed 3 s later, when the request is at about step 88
 		// and node 2 at about step 11. Nobody else is on shard 0, so stage 1 waits until node 2 has computed
 		// the steps between. It computes some ten steps a second, so the request pauses for some 8 s. (That is
-		// faster than the request goes on, so a much later kill would find node 2 level again.)
+		// faster than the request goes on. A kill at 100 s finds node 2 level again, and the pause is 0.6 s.)
+		// With --set kept_asks=0 the request is slower and has fewer steps by then, so the pause is some 5 s.
 		{ "b7 one shard a stage: a node of stage 0, left behind, is all its shard keeps",
 			{ "--stages", "2", "--shards-per-stage", "1", "--replication", "2", "--extra-nodes", "0",
 				"--shards-per-node", "1", "--n-gen", "200", "--fault", "restart:2@24-25", "--fault",
 				"kill:0@28" },
-			"no move: node 2 comes up by computing, and stage 1 waits for it", { .move_count = 0 } },
+			"no move: node 2 comes up by computing, and stage 1 waits for it, 4 s at least",
+			{ .move_count = 0, .min_pause_s = 4 } },
 		// Node 13 starts again at 11 s. Its storage has what each of its steps took from other nodes. It reads
 		// its log ahead of the step it computes, and asks nobody. After the end of its log it takes the steps
 		// that the others made since, from the logs that have them.
@@ -536,6 +540,9 @@ static std::vector<std::string> misses_of(
 		(result.first_made_at_s <= 0 || result.first_made_at_s >= predicted.first_made_by))
 		miss(std::format("the first request's last token made at {:.1f} s (predicted before {:.1f})",
 			result.first_made_at_s, predicted.first_made_by));
+	if (result.max_pause_s < predicted.min_pause_s)
+		miss(std::format("the longest pause {:.2f} s (predicted {:.0f} s at least)", result.max_pause_s,
+			predicted.min_pause_s));
 	if (predicted.min_replayed_steps && result.replayed_step_count < (uint64_t)*predicted.min_replayed_steps)
 		miss(std::format("steps replayed {} (predicted {} at least)", result.replayed_step_count,
 			*predicted.min_replayed_steps));
