@@ -2419,6 +2419,78 @@ TEST(node_pulls_of_all_that_hold_a_shard)
 	      std::format("{} {} {}", of[4].size(), of[6].size(), of[8].size()));
 }
 
+// No more nodes give a shard's ranges at once than the link down takes links up, and a node asked counts as one until
+// what it was asked for is void: seven nodes hold the shard, five are asked. One of the five says it holds none of what
+// it was asked for: its ranges go to the other four, and to neither of the two that have no slot, for what it handed
+// its link before it said so may be on its way. Asked no more, a node counts until nothing more of what it was asked
+// for comes (Timing::slot_void), and no sooner: node 0 of another group asks node 2 for its shard's one range
+TEST(node_asks_no_more_nodes_for_ranges_than_its_link_down_takes)
+{
+	OneNode o(block_layout(2, 1, 17, 1), 0, {}, true, {}, 24 * Terms{}.range_bytes);
+	o.hears();
+	const std::vector<int> there{ 2, 4, 6, 8, 10, 12, 14 };
+	for (int x : there)
+		o.answers(x, 0);
+	const auto ranges = [&] {	// by node: the ranges asked of it at the node's next ask
+		std::map<int, std::set<int32_t>> of;
+		o.net.sent.clear();
+		o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
+		for (const auto &[to, d] : o.net.sent)
+			for (const Ask &k : d.asks)
+				if (k.name.kind == Kind::weights)
+					of[to].insert(k.name.step);
+		return of;
+	};
+	const auto has_none = [&](int x, const std::set<int32_t> &of) {	// node x answers that it holds none of them
+		Datagram d;
+		d.from = x;
+		d.stamp = Stamp{ Life{ 1, (uint32_t)x + 10 }, o.t += 1000000 };
+		d.echo = Stamp{ o.node.evidence().life, o.t - 1 };
+		d.self.shard = 0;
+		for (int32_t r : of)
+			d.answers.push_back(Answer{ weights_name(0, r) });
+		o.node.input(o.t, Arrived{ x, encode(d, o.node.group) });
+	};
+	const std::map<int, std::set<int32_t>> first = ranges();
+	CHECK(first.size() == 5 && o.node.slots_taken() == 5, std::format("{} nodes asked, {} slots taken", first.size(), o.node.slots_taken()));
+	if (first.size() != 5)
+		return;
+	const int left = first.begin()->first;
+	has_none(left, first.at(left));
+	bool to_the_others = false;
+	for (int k = 0; k < 2; k++) {
+		const std::map<int, std::set<int32_t>> of = ranges();
+		const auto without_a_slot = std::count_if(of.begin(), of.end(), [&](const auto &kv) { return !first.count(kv.first); });
+		CHECK(without_a_slot == 0, std::format("{} asked that had no slot", without_a_slot));
+		for (const auto &[x, rs] : of)
+			for (int32_t r : first.at(left))
+				to_the_others = to_the_others || (x != left && rs.count(r));
+	}
+	CHECK(to_the_others && o.node.slots_taken() == 5, std::format("{} slots taken", o.node.slots_taken()));
+
+	OneNode silent(block_layout(2, 1, 5, 1), 0, {}, true, {}, 2 * piece_bytes);
+	silent.hears();
+	silent.answers(2, 0);
+	silent.node.input(silent.t += ms_ns(silent.set.ask_again_ms), Due{});
+	const Name range = weights_name(0, 0);
+	CHECK(silent.net.asked(2, range) && silent.node.slots_taken() == 1, std::format("{} slots taken", silent.node.slots_taken()));
+	// (it is asked on while it counts as answering; the time runs from the last ask)
+	const uint64_t slot_void = silent.node.times.slot_void(silent.node.env.terms.link);
+	uint64_t asked_at = silent.t;
+	bool taken = true;
+	int ticks = 0;
+	for (; silent.t + silent.node.tick_ns() < asked_at + slot_void && ticks < 1000; ticks++) {
+		silent.net.sent.clear();
+		silent.node.input(silent.t += silent.node.tick_ns(), Due{});
+		if (silent.net.asked(2, range))
+			asked_at = silent.t;
+		taken = taken && silent.node.slots_taken() == 1;
+	}
+	silent.net.sent.clear();
+	silent.node.input(silent.t = asked_at + slot_void, Due{});
+	CHECK(taken && ticks < 1000 && !silent.net.asked(2, range) && silent.node.slots_taken() == 0, std::format("{} slots taken after {} ticks", silent.node.slots_taken(), ticks));
+}
+
 // The one node that holds a shard's weights says it holds them not (its storage emptied since): the turn is over at once,
 // and the next begins an answer's time after the node was asked, not at once
 TEST(node_begins_a_turn_an_answers_time_after)
@@ -3246,4 +3318,171 @@ TEST(node_keeps_its_entry_and_meets_the_others)
 	o.said.entries = { Listing{ 3, Life{ 5, 9 }, 3, 1, {}, {} } };
 	hears(false);
 	CHECK(o.node.evidence().life == (Life{ 6, 1 }) && o.node.roster().entry(3)->life == (Life{ 6, 1 }) && o.node.roster().entry(3)->shard == 0);
+}
+
+namespace {
+// node x, of shard q, says it is there and answers; with r: it computes r, its log as far as `to`
+void word_of(OneNode &o, int x, int32_t q, const std::vector<Answer> &as, const RequestId *r = nullptr, int32_t to = NONE, bool loaded = true)
+{
+	Datagram d;
+	d.from = x;
+	d.stamp = Stamp{ Life{ 1, (uint32_t)x + 10 }, o.t += 1000 };
+	d.echo = Stamp{ o.node.evidence().life, o.t - 1 };
+	d.self.shard = q;
+	d.self.loaded = loaded;
+	d.answers = as;
+	if (r) {
+		computes(d, *r);
+		d.section.rec.prompt = true;
+		d.section.rec.cache = to;
+		d.section.rec.log_to = LogTo{ to, to };
+	}
+	o.node.input(o.t, Arrived{ x, encode(d, o.node.group) });
+}
+}
+
+// Nodes that hold the slots and give nothing do not keep the others out. Seven say they hold the shard, and each asked
+// says as much waits before the range as ever. The ranges go from one to the next of the five that have slots, and
+// then wait for a slot before the sixth, asked of no one: so the five are asked no more, their slots are free in the
+// time an ask lasts, and the sixth and the seventh are asked. At no time were more than five asked within that time
+TEST(node_asks_on_past_the_nodes_that_hold_its_slots_and_give_nothing)
+{
+	OneNode o(block_layout(2, 1, 17, 1), 0, {}, true, {}, 24 * Terms{}.range_bytes);
+	o.hears();
+	const std::vector<int> there{ 2, 4, 6, 8, 10, 12, 14 };
+	for (int x : there)
+		word_of(o, x, 0, {});
+	const uint64_t t0 = o.t, void_after = o.node.times.slot_void(o.node.terms.link);
+	const int most = Link{}.givers_at_once();
+	std::map<int, uint64_t> first, last, heard;
+	int at_once = 0;
+	while (o.t < t0 + ms_ns(6000)) {
+		o.net.sent.clear();
+		o.node.input(o.t += o.node.tick_ns(), Due{});
+		std::map<int, std::vector<Answer>> say;
+		for (const auto &[to, d] : o.net.sent)
+			for (const Ask &k : d.asks)
+				if (k.name.kind == Kind::weights) {
+					CHECK(k.ready);	// (of what it holds: the ask is left with none)
+					first.try_emplace(to, o.t - t0);
+					last[to] = o.t;
+					say[to].push_back(Answer{ k.name, true, 100000 });
+				}
+		at_once = std::max(at_once, (int)std::count_if(last.begin(), last.end(), [&](const auto &l) { return o.t - l.second < void_after; }));
+		CHECK(o.node.slots_taken() <= most);
+		for (int x : there)
+			if (say.count(x) || o.t - heard[x] > ms_ns(500))
+				word_of(o, x, 0, say[x]), heard[x] = o.t;
+	}
+	uint64_t latest = 0;
+	for (const auto &[x, at] : first)
+		latest = std::max(latest, at);
+	CHECK(first.size() == there.size() && latest < ms_ns(3000) && at_once == most, std::format("{} asked, the last first after {} ms; {} at once", first.size(), latest / 1000000, at_once));
+}
+
+// A log's values are not kept waiting by one more copy. The node pulls another stage's shard, of nodes that hold all
+// five slots, when a request comes whose log it is to fill, of a node that is none of the five. The log's values wait
+// for a slot, and press as if they were asked: no new range is begun. Whether the five give their ranges, which then come and are asked no more, or say they hold them and give
+// nothing, so that the ranges go from one to the next and then wait for a slot themselves: the slots are free an ask's
+// time after, and the log is asked for, of the node that has it and of no other
+TEST(node_fills_its_log_before_one_more_copy)
+{
+	for (const bool gives : { true, false }) {
+		Settings set;
+		set.range_kb = 1;
+		OneNode o(block_layout(2, 3, 73, 2), 3, set, false, {}, 2000 * 1024);
+		const RequestId a{ 73, 1 };
+		CHECK(o.layout.stores[3] == (std::set<int>{ 2, 3 }) && o.layout.stage(3) == 1 && o.layout.stage(4) == 1 && o.layout.stage(2) == 0);
+		const std::vector<int> other{ 2, 8, 14, 20, 26, 32, 38, 44, 50, 56, 62, 68 };
+		std::map<int, uint64_t> heard;
+		o.hears();
+		for (int x : other)
+			word_of(o, x, 2, {});
+		const uint64_t t0 = o.t;
+		uint64_t log_first = 0, began = 0;
+		// (it presses from the settle after the one that finds it waiting: two ranges of each giver may begin meanwhile)
+		const int most_at_once = Link{}.givers_at_once() * 2;
+		int anew = 0;
+		std::set<Name> seen;
+		std::set<int> log_of;
+		size_t w = 0;
+		while (o.t < t0 + ms_ns(4000)) {
+			if (!began && o.t > t0 + ms_ns(1000)) {
+				o.begins(Request{ a, 12, 40, { 11 } });
+				word_of(o, 4, 4, {}, &a, 9);
+				began = o.t;
+			}
+			o.net.sent.clear();
+			o.node.input(o.t += o.node.tick_ns(), Due{});
+			const auto sent = o.net.sent;
+			std::map<int, std::vector<Answer>> say;
+			for (const auto &[to, d] : sent)
+				for (const Ask &k : d.asks) {
+					if (k.name.kind == Kind::weights && std::count(other.begin(), other.end(), to)) {
+						if (began && !log_first && seen.insert(k.name).second)
+							anew++;
+						else
+							seen.insert(k.name);
+						const std::vector<char> bytes(1024, 'w');
+						if (gives)
+							for (uint32_t off : { 0u, piece_bytes })
+								o.node.input(o.t += 1000, Arrived{ to, encode_piece(piece_at(k.name, bytes, off), to, o.node.group) });
+						else	// (it holds it, and as much waits before it as ever)
+							say[to].push_back(Answer{ k.name, true, 100000 });
+					}
+					if (k.name.kind == Kind::handed && k.name.step >= 2) {	// (past what its own next steps take)
+						CHECK(k.ready);
+						log_of.insert(to);
+						if (!log_first)
+							log_first = o.t;
+					}
+				}
+			for (; w < o.storage.written.size(); w++)
+				o.node.input(o.t, Stored::range_written(o.storage.written[w]));
+			for (int x : other)
+				if (say.count(x) || o.t - heard[x] > ms_ns(500))
+					word_of(o, x, 2, say[x]), heard[x] = o.t;
+			if (began)
+				word_of(o, 4, 4, {}, &a, 9);
+		}
+		CHECK(log_first != 0 && log_first - began < ms_ns(gives ? 600 : 1500) && anew <= 2 * most_at_once && log_of == (std::set<int>{ 4 }),
+		      std::format("{}: the log first asked {} ms after the request, of {} nodes; {} ranges begun meanwhile", gives ? "given" : "not given",
+				  log_first ? (log_first - began) / 1000000 : 0, log_of.size(), anew));
+	}
+}
+
+// A range that no node is known to hold is looked for by name of one node at a time. A value a step waits for, its ask
+// with a node, is looked for meanwhile of the nodes of its shard and of the next by name: a range is not, for those
+// would give with no slot
+TEST(node_looks_for_a_range_of_one_node_at_a_time)
+{
+	OneNode o(block_layout(2, 1, 17, 1), 0, {}, true, {}, 24 * Terms{}.range_bytes);
+	o.hears();
+	const std::vector<int> there{ 2, 4, 6, 8, 10, 12, 14 };
+	for (int x : there)	// (on its shard, with nothing of it)
+		word_of(o, x, 0, {}, nullptr, NONE, false);
+	const uint64_t t0 = o.t;
+	std::map<int, uint64_t> heard;
+	std::set<int> asked;
+	int asks = 0;
+	while (o.t < t0 + ms_ns(3000)) {
+		o.net.sent.clear();
+		o.node.input(o.t += o.node.tick_ns(), Due{});
+		std::map<Name, std::set<int>> of;
+		std::map<int, std::vector<Answer>> say;
+		for (const auto &[to, d] : o.net.sent)
+			for (const Ask &k : d.asks)
+				if (k.name.kind == Kind::weights) {
+					of[k.name].insert(to);
+					asked.insert(to);
+					asks++;
+					say[to].push_back(Answer{ k.name });	// (it has it not)
+				}
+		for (const auto &[n, xs] : of)
+			CHECK(xs.size() == 1, std::format("{} asked of {} nodes at once", n.str(), xs.size()));
+		for (int x : there)
+			if (say.count(x) || o.t - heard[x] > ms_ns(500))
+				word_of(o, x, 0, say[x], nullptr, NONE, false), heard[x] = o.t;
+	}
+	CHECK(asks > 0 && asked.size() > 1, std::format("{} asks of {} nodes", asks, asked.size()));
 }

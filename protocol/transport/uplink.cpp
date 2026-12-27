@@ -24,6 +24,7 @@ Uplink::Place &Uplink::place(int32_t to, const Ask &a, Class of, uint64_t size, 
 	}
 	p.size = size;
 	p.used = std::max(p.used, at);
+	p.asked = std::max(p.asked, at);
 	return p;
 }
 

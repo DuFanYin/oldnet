@@ -352,7 +352,7 @@ Node::HeldMost Node::held_most(const Layout &layout, const Terms &t, const Timin
 	h.values = request_values_most(layout, t, tokens, b);
 	h.serving = Give::made_most(layout, tokens, b) + askers * Uplink::outbox_most(times, t.link, Give::names_asked) + Giver::read_most(t);
 	const size_t stored = Give::stored_most(t, times);	// (of the weights, of the logs, and of the lane)
-	h.tables = Peers::held_most(layout, t) + Placement::held_most(layout) + Far::held_most(layout.N) + 2 * Give::awaited_most({ stored, 0 }) +
+	h.tables = Peers::held_most(layout, t) + Placement::held_most(layout) + Far::held_most(layout.N) + Slots::held_most(t.link.givers_at_once()) + 2 * Give::awaited_most({ stored, 0 }) +
 		   Give::awaited_most({ stored, Give::to_make_most(layout, t) }) + Uplink::gave_most(times, t.link) + Headers::held_most(t.n_ctx, t.requesters_heard) + Told::held_most(layout.N, t.requesters_heard);
 	h.pulled = Residence::held_most(t);
 	return h;

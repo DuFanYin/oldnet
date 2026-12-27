@@ -34,6 +34,10 @@ bool Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t now, std
 	}
 	// the value exists: its ask waits no more for it to be made (what is missing of it is asked for)
 	a->second.kept = {};
+	// (its ask stood where it was kept, last said up to a poll period ago: what is missing of it is asked for as
+	// long after this piece as after an ask)
+	if (a->second.until_ != 0)
+		asked_at(a->second, now);
 	holds(a->second, of, life);
 	gives(a->second, of);
 	if (!a->second.lost_all && !s.parity)	// the parity kept made its piece: nothing of its run is missing
@@ -47,8 +51,8 @@ bool Fetch::take(const Piece &p, int32_t of, const Life &life, uint64_t now, std
 		goes(a);
 		return true;
 	}
-	asked_at(a->second, now);	// it is arriving: asked again only once no piece has come for a while
-	// half of the window asked has arrived: more is asked at once
+	// (arriving, it is asked for again as long after the last ask as when nothing comes: its giver gives while it
+	// is asked.) Half of the window asked has arrived: more is asked at once
 	if (s.half_come(a->second.off, a->second.len))
 		asked_at(a->second, 0);
 	return true;

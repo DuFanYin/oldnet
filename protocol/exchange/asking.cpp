@@ -308,15 +308,16 @@ void Asker::ask_for(Settling &s, Fetch &f, const RequestId *request, const OfRun
 		const uint32_t turn = turn_of(w, place);
 		const Own own_now = own_node(env, ev, placement, shard, now, w, a);
 		Fetch::counterpart_is(a, own_now.x, own_now.stands_in, own_now.silent);
-		Whom d = whom(env, switches, verify_, ev, placement, shard, now, asks, w, a, request, turn, far);
+		Whom d = whom(env, switches, verify_, ev, placement, shard, now, asks, w, a, request, turn, far, slots_);
 		if (d.over) {	// the turn is over
 			Fetch::turn_over(a);
-			d = now - a.last >= again ? whom(env, switches, verify_, ev, placement, shard, now, asks, w, a, request, turn, far) : Whom{};
+			d = now - a.last >= again ? whom(env, switches, verify_, ev, placement, shard, now, asks, w, a, request, turn, far, slots_) : Whom{};
 		}
 		if (d.over)
 			Fetch::turn_came(a, {});
 		else if (d.named)
 			Fetch::turn_came(a, *d.named);
+		Fetch::waits_for_slot(a, d.waits);
 		// A sum this node makes of parts that are on their way (Want::lazy) is asked of no one while no node is seen
 		// to hold it: it waits here. A node that holds it is asked at once: waiting a poll period for this node's own
 		// parts, or for its counterpart to make the value, made a token no sooner where it was measured (320 and 640
@@ -365,7 +366,8 @@ void Asker::ask_for(Settling &s, Fetch &f, const RequestId *request, const OfRun
 		const LaneRecord *maker = with_maker ? made_by(ev, x, now, request) : nullptr;
 		const bool behind = with_maker && (!maker || works_from(*maker) + 1 < (of_run ? made_to(graph.made_on(w.name).stage) : EMPTY));
 		auto look_on = [&](uint32_t off, uint32_t len) {
-			if (!switches.asks_kept || taken || w.holds_up == HoldsUp::not_yet)
+			// (what takes a slot is asked of one node at a time)
+			if (!switches.asks_kept || taken || w.holds_up == HoldsUp::not_yet || takes_slot(w))
 				return;
 			const uint64_t since = w.holds_up == HoldsUp::stopped ? std::max(a.lacked_since, stopped_at) : a.lacked_since;
 			if (now - since < (!behind ? times.poll : maker ? 0 : again))
@@ -405,7 +407,7 @@ void Asker::ask_for(Settling &s, Fetch &f, const RequestId *request, const OfRun
 		const bool lost_run = evident && x == lost_of && !lost_all && slot != none && slot->second.parity;
 		const bool lost = evident && x == lost_of && lost_all;
 		// it waits at x to be made (no piece of it came: one that came says the value is there, and what is
-		// missing of it is asked for, by its pieces, once none came for a while: Fetch::take), x keeps it, by
+		// missing of it is asked for, by its pieces, an ask's time after: Fetch::take), x keeps it, by
 		// its word of no longer than a poll period ago; and it has nothing new to say
 		if (switches.asks_kept && a.kept.at != 0 && a.kept.life == ev.life_heard(x) && a.kept.at + times.poll > now && a.of == w.of &&
 		    slot == none && !(a.late_at != 0 && now >= a.late_at) && !lost) {
@@ -424,21 +426,26 @@ void Asker::ask_for(Settling &s, Fetch &f, const RequestId *request, const OfRun
 		const uint32_t window = times.window(ev.link(x));
 		uint32_t off = 0;
 		std::vector<Ask> gaps;
+		// What takes a slot is asked of a node for what it holds, and is left with none that does not (Ask::ready):
+		// one that kept the ask would give the value once it has it, its slot long free.
+		const bool held_only = takes_slot(w);
 		if (slot != none)
 			for (const auto &[at, len] : slot->second.gaps(window, off))
-				gaps.push_back(Ask{ name, at, len, false, w.of, lost });
+				gaps.push_back(Ask{ name, at, len, held_only, w.of, lost });
 		if (gaps.empty())
-			gaps.push_back(Ask{ name, off, window, false, w.of, lost });
+			gaps.push_back(Ask{ name, off, window, held_only, w.of, lost });
 		Fetch::window_is(a, off, window);
 		// lost of it, the pieces missing of the run of the parity kept alone: those, and nothing else of it now
-		// (the rest may be on its way: asked for once none came for a while)
+		// (the rest may be on its way: asked for when its ask is due again)
 		if (lost_run) {
 			gaps.clear();
 			for (const auto &[at, len] : slot->second.parity_gaps())
-				gaps.push_back(Ask{ name, at, len, false, w.of, true });
+				gaps.push_back(Ask{ name, at, len, held_only, w.of, true });
 		}
 		for (const Ask &g : gaps)
 			datagram_to(x).asks.push_back(g);
+		if (takes_slot(w))
+			slots_.asked(x, now, now + times.slot_void(ev.link(x)));
 		// said again as its poll period at x is over: so are the others that wait there, and their periods
 		// begin again with its own, so that all go in one datagram from then on, and their answers in one. (Its
 		// own does as x answers: until then it is said again each time, and they with it.) In place of them all

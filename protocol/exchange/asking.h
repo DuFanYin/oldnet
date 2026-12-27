@@ -78,6 +78,7 @@ public:
 	// asks said to be as before (AsBefore): if it confirms the digest last sent, each of them is still kept, by its
 	// word now.
 	void answered(const Datagram &d);
+	int slots_taken(uint64_t now) const { return slots_.taken(now); }	// (Slots::taken)
 	// what asking of one node after another cost, of all it asked for (Fetch::Copies)
 	Fetch::Copies copies() const
 	{
@@ -135,6 +136,9 @@ private:
 	};
 	std::optional<OfLane> run_;
 	Fetch::Copies copies_before_;	// of the runs before this one
+	// The nodes that give it what takes a slot of its link down, of all its holdings; they outlive the run and the
+	// node's place: what was asked may still come.
+	Slots slots_{ env_.terms.link.givers_at_once() };
 	// the nodes it told that its asks are as before (as_before) and that have not confirmed since, each with the
 	// digest sent
 	std::map<int32_t, uint32_t> as_before_waits_;

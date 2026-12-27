@@ -89,7 +89,7 @@ ORDER = {
     "protocol/transport": ("datagram", "pieces", "uplink"),
     "protocol/evidence": ("choice", "evidence", "hearsay", "placement", "roster", "vacancies", "peers"),
     "protocol/serving": ("values", "residence", "log", "headers", "told", "run", "step", "replay", "needs", "jobs"),
-    "protocol/exchange": ("reads", "fetch", "give", "far", "candidates", "of_run", "wants", "whom", "holdings",
+    "protocol/exchange": ("reads", "fetch", "slots", "give", "far", "candidates", "of_run", "wants", "whom", "holdings",
                           "giving", "asking"),
     "protocol/requester": ("requester",),
     # the node: its state as a value; its loop and what it holds; what it hears and says

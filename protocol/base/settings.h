@@ -200,7 +200,8 @@ struct Timing {
 	// A peer that has not answered for this long is quiet: no value is asked from it meanwhile.
 	uint64_t quiet_after(const Link &l) const { return 4 * ask_again(l); }
 	// What was read from storage for another node is kept this long after its last piece was sent: if that piece is
-	// lost, the asker says so one ask_again after the last piece that arrived, and is heard a trip later.
+	// lost, the asker says so within an ask_again of it (it asks every ask_again while it lacks the value), and is
+	// heard a trip later.
 	uint64_t read_kept(const Link &l) const { return 2 * ask_again(l); }
 	// By then an uplink has sent one queued datagram of class c: step pieces are handed to the link a tick ahead
 	// and a datagram takes its time on it; lower classes also wait behind a step's values. A node asked reports how
@@ -213,6 +214,11 @@ struct Timing {
 	// An ask for a value its holder has is repeated every ask_again: one not repeated for this long is over (its
 	// asker has the value, or asks another node).
 	uint64_t said_still(const Link &l) const { return 4 * ask_again(l); }
+	// What a node was asked for last is void this long after that ask left: nothing more of it comes. The ask takes
+	// a trip; the node hands its link nothing more of it said_still after it heard it (Uplink::drain); the last piece
+	// takes a trip; and each end hands its link a datagram up to two late wakeups ahead, the ask and the piece alike:
+	// four of them, taken twice over for margin.
+	uint64_t slot_void(const Link &l) const { return said_still(l) + 2 * l.trip_ns + 8 * late; }
 	// A piece sent less than this before an ask for it arrives crossed that ask in flight: it is not lost.
 	uint64_t crossing(const Link &l) const { return 2 * l.trip_ns; }
 	// The bytes of a larger value asked from one holder at a time: what the uplink sends in two round trips,

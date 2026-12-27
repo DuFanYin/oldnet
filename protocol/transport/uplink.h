@@ -86,6 +86,11 @@ public:
 	// piece queued a moment later in a higher class has next to nothing ahead of it, and the retry timers hold,
 	// which assume next to nothing queued on either link. gone(to): true drops the piece (whom not to send to is
 	// the node's decision). send(to, piece): the node sends it in a datagram and calls sent().
+	//
+	// A piece no step waits for is dropped, not sent, once its asker has not asked for the value for
+	// Timing::said_still, counted from when the last ask was heard and not from when a piece last left: an asker
+	// that lacks a value asks for it every ask_again, so this one asks no more, and takes the node for one that sends
+	// it nothing (Timing::slot_void).
 	template <class Gone, class Send> void drain(uint64_t now, Gone gone, Send send)
 	{
 		for (;;) {
@@ -106,7 +111,9 @@ public:
 				p = &places.at({ q.to, q.name });
 				p->waits--;
 			}
-			if (gone(q.to)) {
+			// (or no step waits for it, and its asker has not asked for the value again for said_still: it has
+			// it, or asks another node, and counts on nothing more of it from here)
+			if (gone(q.to) || (c != (size_t)Class::step && !asked_still(q, now))) {
 				runs.erase({ q.to, q.name });
 				continue;
 			}
@@ -160,7 +167,7 @@ private:
 	// Bytes counted per entry, map overhead included: a queued piece (in its queue and in `queued`); a queued
 	// parity (in its queue and in `owed`); a run in progress; a record of a piece sent; a position (in `places` and
 	// in `owed`).
-	static constexpr uint64_t queued_held = 112 + 80, parity_held = 112 + 80, run_held = 96, gave_held = 48, place_held = 112 + 80;
+	static constexpr uint64_t queued_held = 112 + 80, parity_held = 112 + 80, run_held = 96, gave_held = 48, place_held = 128 + 80;
 	const Timing times;
 	const Link link;
 	const uint32_t run_most;	// the most pieces in a run (0: no parity)
@@ -187,6 +194,7 @@ private:
 		// the value's size; the end of the furthest piece sent (at first: where its asker began)
 		uint64_t size = 0, gone = 0;
 		uint64_t used = 0;		// when it was last asked for, or a piece of it left
+		uint64_t asked = 0;		// when it was last asked for
 		uint32_t waits = 0;		// its queued pieces
 		bool reads = false;		// still being read from storage
 	};
@@ -207,6 +215,12 @@ private:
 		uint64_t next_turn = 0, given = 0;
 	};
 	std::array<Line, classes> lines;
+	// whether the value of a queued piece or parity was asked for said_still ago or less
+	bool asked_still(const Queued &q, uint64_t now) const
+	{
+		const auto p = places.find({ q.to, q.name });
+		return p != places.end() && now <= p->second.asked + times.said_still(link);
+	}
 	Line &line(Class c) { return lines[(size_t)c]; }
 	const Line &line(Class c) const { return lines[(size_t)c]; }
 	static uint32_t ahead(const Line &l, uint64_t turn)

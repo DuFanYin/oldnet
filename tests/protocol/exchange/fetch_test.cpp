@@ -243,6 +243,65 @@ TEST(fetch_asks_again_whatever_it_is_wanted_for)
 	CHECK(due(169).empty() && due(170) == (std::vector<Name>{ copy.name }) && due(180) == (std::vector<Name>{ log.name, a, copy.name }));
 }
 
+// A value lacked is asked for as long after its last ask whether pieces of it arrive meanwhile or not: its giver gives
+// while it is asked, and takes an asker that says nothing for one that has it. Half of the window there, it is due at once
+TEST(fetch_asks_again_while_pieces_arrive)
+{
+	const Name n = weights_name(1, 0);
+	const uint32_t P = piece_bytes;
+	Fetch f;
+	f.say({ Want{ n } });
+	Asked &a = f.asked.at(n);
+	f.asks(a, 7, Class::bulk);
+	Fetch::window_is(a, 0, 8 * P);
+	f.asked_at(a, 100);
+	std::optional<std::vector<char>> whole;
+	bool began = false;
+	const auto comes = [&](uint32_t at, uint64_t now) { return f.take(Piece{ n, at * P, 16 * P, std::vector<char>(P, 'x') }, 7, Life{ 1, 7 }, now, whole, 0, began); };
+	CHECK(comes(0, 140) && began && !whole && a.at() == 100);
+	CHECK(f.due(149, 50).empty() && f.due(150, 50) == std::vector<Asked *>{ &a });
+	f.asked_at(a, 150);
+	CHECK(comes(1, 160) && comes(2, 170) && a.at() == 150 && f.due(199, 50).empty());
+	CHECK(comes(3, 180) && a.at() == 0 && f.due(181, 50) == std::vector<Asked *>{ &a });
+}
+
+// An ask that stands where it is kept, said up to a poll period ago, stands no more once a piece of its value comes:
+// the value is there, and what is missing of it is asked for an ask's time after that piece
+TEST(fetch_a_piece_ends_its_asks_standing)
+{
+	const Name n = sum_name(RequestId{ 9, 1 }, 1, 0, 3);
+	const uint32_t P = piece_bytes;
+	Fetch f;
+	f.say({ Want{ n } });
+	Asked &a = f.asked.at(n);
+	f.asks(a, 3, Class::step);
+	Fetch::window_is(a, 0, 64 * 1024);
+	f.asked_at(a, 100);
+	f.stands(a, 1100);
+	CHECK(f.due(139, 50).empty() && a.until() == 1100);
+	std::optional<std::vector<char>> whole;
+	bool began = false;
+	CHECK(f.take(Piece{ n, 0, 4 * P, std::vector<char>(P, 'x') }, 3, Life{ 1, 7 }, 140, whole, 0, began));
+	CHECK(a.until() == 0 && a.at() == 140 && f.due(189, 50).empty() && f.due(190, 50) == std::vector<Asked *>{ &a });
+}
+
+// What is asked of no one only for want of a slot presses as what is asked does, as the class it is wanted as
+TEST(fetch_what_waits_for_a_slot_presses)
+{
+	Want w{ weights_name(1, 0) };
+	w.of = Class::bulk;
+	Fetch f;
+	f.say({ w });
+	Asked &a = f.asked.at(w.name);
+	CHECK(!f.asks_as(Class::bulk));
+	Fetch::waits_for_slot(a, true);
+	CHECK(f.asks_as(Class::bulk) && !f.asks_as(Class::spare) && !f.asks_as(Class::step));
+	Fetch::waits_for_slot(a, false);
+	CHECK(!f.asks_as(Class::bulk));
+	f.asks(a, 7, Class::bulk);
+	CHECK(f.asks_as(Class::bulk));
+}
+
 // What becomes of an ask as it is gone about, each a step the fetch takes of it: looked at, it lacks the value from
 // then, the node that stood still is passed and a counterpart that did not answer is silent; the turn's end; late once;
 // asked of another node it waits no more where its ask was kept, and what the other said says nothing; the asks kept at

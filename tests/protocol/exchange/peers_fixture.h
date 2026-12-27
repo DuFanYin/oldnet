@@ -83,11 +83,12 @@ struct At {
 	int32_t shard = 1;
 	const Verifier &verify = verify_off;
 	std::vector<const Fetch *> asks = {};
+	Slots slots{ w.env.terms.link.givers_at_once() };	// (none taken, unless the test takes them)
 	Whom whom(const Want &want, Asked &a, const RequestId *request, uint32_t turn, const Far *far) const
 	{
 		const Own own = own_node(w.env, w.peers.ev, w.peers.placement, shard, now, want, a);	// (as the asking side goes about it)
 		Fetch::counterpart_is(a, own.x, own.stands_in, own.silent);
-		return protocol::whom(w.env, w.switches, verify, w.peers.ev, w.peers.placement, shard, now, asks, want, a, request, turn, far);
+		return protocol::whom(w.env, w.switches, verify, w.peers.ev, w.peers.placement, shard, now, asks, want, a, request, turn, far, slots);
 	}
 	std::vector<int32_t> candidates(const Want &want) const { return protocol::candidates(w.env, w.peers.ev, w.peers.placement, shard, want); }
 	int32_t counterpart(const Name &n) const { return protocol::counterpart(w.env, w.peers.placement, shard, n); }

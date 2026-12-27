@@ -152,6 +152,8 @@ public:
 		c.asks_moved = copies.moved, c.pieces_owed = copies.owed, c.pieces_again = copies.again, c.pieces_again_other = copies.again_other;
 		return c;
 	}
+	// how many nodes may still give it what takes a slot of its link down (Slots::taken)
+	int slots_taken() const { return asker_.slots_taken(now); }
 	const Evidence &evidence() const { return peers.ev; }
 	const Roster &roster() const { return peers.roster; }	// who is where, as it has it
 	// who is known alive and since when, and who is taken as gone, as it has it of all that heard them

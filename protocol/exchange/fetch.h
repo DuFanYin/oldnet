@@ -83,6 +83,7 @@ struct Asked {
 	std::vector<int32_t> passed;
 	uint64_t last = 0;	// when a node was last asked for it
 	Class of = Class::step;	// the class it was last asked as
+	bool no_slot = false;	// it is asked of no one for want of a slot of the link down (Fetch::waits_for_slot)
 	// The node asked (to), which is to make the value, keeps the ask: it said so (Answer::kept) in this life of
 	// its, having heard this node's stamp `at` (0: it did not say so; or a piece of the value came since, and the
 	// ask waits there no more).
@@ -109,7 +110,7 @@ struct Asked {
 	uint32_t gone_unsized = 0, gone_len = 0;
 	int32_t own = -1;		// its asker's counterpart, as it was asked last
 	bool stands_in = false;		// ... which stands in for one that is gone, and has not answered (stands_in)
-	uint64_t at() const { return at_; }	// when last asked, or a piece last came (0: to be asked now)
+	uint64_t at() const { return at_; }	// when last asked (0: to be asked now)
 	// its ask stands as it was left until then (Fetch::stands; 0: it does not stand)
 	uint64_t until() const { return until_; }
 	// A place in what is wanted (Fetch::groups): of a group, and in the group
@@ -132,8 +133,9 @@ private:
 };
 // What is wanted, the ask of each name, and the pieces arriving. What is wanted is set place by place, only where it
 // changed (want): a change at one place costs the work of that place's names, however many are wanted. A name is
-// examined when it is due to be asked: at once, then again some time after it was last asked or a piece of it last came
-// (due); or, when its ask stands where it was left with nothing new to say, only when it is to be said again (stands).
+// examined when it is due to be asked: at once, then again some time after it was last asked (due), whether pieces of
+// it arrive meanwhile or not; or, when its ask stands where it was left with nothing new to say, only when it is to be
+// said again (stands).
 struct Fetch {
 	std::map<Name, Assembly> coming;	// by name asked: its pieces
 	// by name wanted (except one whose value came whole since what is wanted was last set)
@@ -171,8 +173,7 @@ struct Fetch {
 		want(0, ws);
 		said();
 	}
-	// a was asked, or a piece of it came, at `at` (0: it is due now). `at` must be no earlier than any given
-	// before.
+	// a was asked at `at` (0: it is due now). `at` must be no earlier than any given before.
 	void asked_at(Asked &a, uint64_t at)
 	{
 		std::list<Asked *> &of = stood(a);
@@ -262,9 +263,11 @@ struct Fetch {
 	// Those due now, in the list's order: due at once (those whose ask stood until now among them), or last asked
 	// `again` ago or more.
 	std::vector<Asked *> due(uint64_t now, uint64_t again);
-	bool asks_as(Class of) const	// something is asked for as this class
+	// Something is asked for as this class; or is wanted as it and asked of no one only for want of a slot: it
+	// presses no less than one that is asked.
+	bool asks_as(Class of) const
 	{
-		return std::any_of(asked.begin(), asked.end(), [&](const auto &kv) { return kv.second.to >= 0 && kv.second.of == of; });
+		return std::any_of(asked.begin(), asked.end(), [&](const auto &kv) { return kv.second.no_slot ? want(kv.second).of == of : kv.second.to >= 0 && kv.second.of == of; });
 	}
 	// What asking a value of one node after another cost, counted. moved: the times an ask went from a node that might
 	// still give of the window asked of it; owed: the pieces of those windows, no more of each than the value has from
@@ -349,6 +352,9 @@ struct Fetch {
 		if (x != a.to)
 			a.word = {};
 	}
+	// a is asked of no one now, or is again: the next node to ask has no slot of the link down, and none is free
+	// (ByName::waits)
+	static void waits_for_slot(Asked &a, bool waits) { a.no_slot = waits; }
 	// how a is asked now: of a node taken to hold it; or left with one that is to make it, which is `maker` to the
 	// value
 	static void asked_as(Asked &a, bool taken, Maker maker, uint64_t now)

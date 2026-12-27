@@ -254,6 +254,48 @@ TEST(uplink_one_more_copy_goes_last)
 	CHECK(left.size() == 24 && calls > 0 && calls < 24, std::format("{} pieces in {} calls", left.size(), calls));
 }
 
+// What no step waits for leaves only while it is asked for: its pieces still waiting when the asker has not asked for
+// the value for said_still are dropped, each as its turn comes, and nothing more of it leaves; asked for again in that
+// time, by the time the last ask was heard, they leave; asked for again after it, what did not leave is queued anew and
+// leaves. What a step waits for leaves however long ago it was asked
+TEST(uplink_gives_no_more_of_what_is_asked_no_more)
+{
+	const Timing times;
+	const Name part = part_name(r1, 0, 0, 3), weights = weights_name(2, 0);
+	const Uplink::Bytes big = value(40 * P);
+	const uint64_t still = times.said_still(nominal);
+	const auto count = [&](const std::vector<Left> &left, int32_t to) { return std::count_if(left.begin(), left.end(), [&](const Left &l) { return l.to == to; }); };
+	{
+		Uplink up(times, nominal, false, longest);
+		up.give(8, Ask{ weights, 0, 40 * P }, big, 0, nominal, Class::bulk);
+		up.give(3, Ask{ part, 0, 40 * P }, big, 0, nominal, Class::step);
+		std::vector<Left> left = leave_all(up, still + 1);
+		CHECK(count(left, 3) == 40 && count(left, 8) == 0 && up.wanted_at() == 0, std::format("{} and {}", count(left, 3), count(left, 8)));
+		// asked for again: all of it, none having left
+		up.give(8, Ask{ weights, 0, 40 * P }, big, 2 * still, nominal, Class::bulk);
+		left = leave_all(up, 2 * still);
+		CHECK(count(left, 8) == 40, std::format("{}", count(left, 8)));
+	}
+	{
+		Uplink up(times, nominal, false, longest);
+		up.give(8, Ask{ weights, 0, 40 * P }, big, 0, nominal, Class::spare);
+		up.give(8, Ask{ weights, 0, 40 * P }, big, still / 2, nominal, Class::spare);	// (said again: nothing queued twice)
+		CHECK(count(leave_all(up, still + 1), 8) == 40);
+	}
+	{	// one more copy alike: not asked for again, none of it leaves
+		Uplink up(times, nominal, false, longest);
+		up.give(8, Ask{ weights, 0, 40 * P }, big, 0, nominal, Class::spare);
+		CHECK(count(leave_all(up, still + 1), 8) == 0 && up.wanted_at() == 0);
+	}
+	{	// some left, and the asker says no more: the rest does not leave, though the link is free
+		Uplink up(times, nominal, false, longest);
+		up.give(8, Ask{ weights, 0, 40 * P }, big, 0, nominal, Class::bulk);
+		const std::vector<Left> first = leave(up, 0);
+		const std::vector<Left> rest = leave_all(up, still + 1);
+		CHECK(!first.empty() && first.size() < 40 && rest.empty() && up.wanted_at() == 0, std::format("{} then {}", first.size(), rest.size()));
+	}
+}
+
 // Pieces that wait as one more copy for a node, asked for since as of a class before (the node is on that shard now), go
 // with those of that class, behind what waits there; asked for as one more copy again, with those, behind what waits there
 TEST(uplink_moves_what_is_asked_for_as_of_another_class)
@@ -347,7 +389,13 @@ TEST(uplink_a_value_leaves_whole_before_the_next)
 	CHECK(before == 4 * window && up.waiting(Class::bulk) == 8 * window);
 	std::string order;	// whose pieces left, without repeats
 	size_t pieces = 0;
+	uint64_t said = 0;
 	for (uint64_t now = 0; now < s_ns(5) && (got[0] < 4 * window || got[1] < 4 * window); now = std::max(up.wanted_at(), now + ms_ns(1))) {
+		// (the asker that has nothing of its value yet says its ask again, as one that lacks a value does)
+		if (got[1] == 0 && now >= said + times.ask_again(nominal)) {
+			asks(1, now);
+			said = now;
+		}
 		for (const Left &l : leave(up, now)) {
 			if (order.empty() || order.back() != (char)('0' + l.to))
 				order += (char)('0' + l.to);

@@ -214,6 +214,66 @@ TEST(whom_ranges_are_spread_over_those_that_hold_them)
 	CHECK(of == (std::map<int32_t, int>{ { 7, 2 }, { 23, 2 }, { 25, 2 }, { 41, 2 } }));
 }
 
+// The slots of the link down are hard (Slots): with each taken by a node that may still give, a range is asked of no
+// node without one, though nodes say they hold it; a node with a slot that holds the range is asked, for every range;
+// and once the slots are free, by time, another that holds it. What a step waits for takes no slot
+TEST(whom_asks_no_node_without_a_slot_for_what_takes_one)
+{
+	World w(50);	// shard 1: the odd nodes
+	const std::vector<int32_t> there{ 7, 23, 25, 41 };
+	for (int32_t x : there)
+		w.says(x, 1, 2, 150, 200);
+	const int most = w.env.terms.link.givers_at_once();
+	const auto range = [](int32_t r) {
+		Want n{ weights_name(1, r) };
+		n.of = Class::bulk;
+		return n;
+	};
+	const auto whom = [&](const At &at, const Want &n) {
+		Asked a;
+		return at.whom(n, a, nullptr, Asker::turn_of(n, at.place()), nullptr);
+	};
+	At full{ w, 210, 1, verify_off };
+	for (int k = 0; k < most; k++)	// (nodes of another shard, asked for its weights a moment ago)
+		full.slots.asked(2 + 2 * k, 205, 500);
+	CHECK(takes_slot(range(3)) && full.slots.taken(210) == most && whom(full, range(3)).x == -1);
+	Want waited = range(3);
+	waited.of = Class::step;
+	CHECK(!takes_slot(waited) && whom(full, waited).taken);
+	// one of the slots is a node's that holds the shard: every range is asked of it, and of none of the others that do
+	At one{ w, 210, 1, verify_off };
+	for (int k = 0; k + 1 < most; k++)
+		one.slots.asked(2 + 2 * k, 205, 500);
+	one.slots.asked(25, 205, 500);
+	for (int32_t r = 3; r < 8; r++)
+		CHECK(whom(one, range(r)) == (Whom{ 25, true }));
+	// by time, and no sooner
+	for (int32_t x : there)
+		w.says(x, 1, 2, 450, 495);
+	At sooner{ w, 499, 1, verify_off }, later{ w, 500, 1, verify_off };
+	for (int k = 0; k < most; k++) {
+		sooner.slots.asked(2 + 2 * k, 205, 500);
+		later.slots.asked(2 + 2 * k, 205, 500);
+	}
+	const Whom d = whom(later, range(9));
+	CHECK(whom(sooner, range(9)).x == -1 && d.taken && std::count(there.begin(), there.end(), d.x) == 1);
+	// Not the node it was asked of last, nor the one a piece of it came from, without a slot. With none to ask it
+	// waits for a slot, the turn by name no farther than the node that lacks one: no node is passed over
+	Asked last;
+	last.to = 23;
+	CHECK(full.whom(range(3), last, nullptr, 0, nullptr).x == -1);
+	Asked gave;
+	gave.from = gave.to = 23, gave.from_life = w.peers.ev.life_heard(23);
+	CHECK(full.whom(range(3), gave, nullptr, 0, nullptr).x == -1 && one.whom(range(3), gave, nullptr, 0, nullptr).x == 25);
+	const Whom waits = whom(full, range(3));
+	CHECK(waits.waits && !waits.over && waits.named && waits.named->begun && waits.named->next == waits.named->from);
+	CHECK(!whom(one, range(3)).waits && !whom(later, range(9)).waits);
+	// What fills a log takes a slot as a range does
+	Want fill{ handed_name(w.request, 0, 3) };
+	fill.of = Class::bulk, fill.peer = true;
+	CHECK(takes_slot(fill) && full.whom(fill, last, nullptr, 0, nullptr).x == -1);
+}
+
 // Of several that hold what no step waits for, a value wanted anew is asked of the one that is asked for the least of
 // those now, whichever of the asker's holdings asks: node 1 pulls five ranges of four nodes, one of them two; the first that
 // gave a range whole is asked for the next, be it by its number another's turn, and so is one that gives nothing where

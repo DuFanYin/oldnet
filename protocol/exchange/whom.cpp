@@ -20,20 +20,23 @@ namespace protocol {
 // one of the above at once, whether the turn came past it or not. None left by name: the turn is over, and begins again
 // (Asker::ask_for)
 Whom whom(const Env &env, const Switches &switches, const Verifier &verify, const Evidence &ev, const Placement &placement, int32_t shard, uint64_t now,
-	  const std::vector<const Fetch *> &asks, const Want &w, const Asked &a, const RequestId *request, uint32_t turn, const Far *far)
+	  const std::vector<const Fetch *> &asks, const Want &w, const Asked &a, const RequestId *request, uint32_t turn, const Far *far, const Slots &slots)
 {
 	if (w.said) {	// (of the node that says it has it, and of no other)
 		const bool there = !a.is_passed(w.hint) && ev.to_ask(w.hint, now);
 		return Whom{ there ? w.hint : -1, there };
 	}
-	const bool word = a.from >= 0 && a.from != env.id && !a.is_passed(a.from) && ev.answering_entry(a.from, now) && ev.life_heard(a.from) == a.from_life;
+	const Slots *slot = takes_slot(w) ? &slots : nullptr;
+	const auto has_slot = [&](int32_t x) { return !slot || slot->may(x, now); };
+	const bool word =
+		a.from >= 0 && a.from != env.id && !a.is_passed(a.from) && ev.answering_entry(a.from, now) && ev.life_heard(a.from) == a.from_life && has_slot(a.from);
 	if (word && a.from == a.to)
 		return Whom{ a.from, true };
 	const auto gives = [&](int32_t x) {
-		const Entry *e = candidate(env, ev, x) && !a.is_passed(x) ? ev.answering_entry(x, now) : nullptr;
+		const Entry *e = candidate(env, ev, x) && !a.is_passed(x) && has_slot(x) ? ev.answering_entry(x, now) : nullptr;
 		return e && holds(env, ev, now, x, *e, w.name, request);
 	};
-	for (int32_t x : { a.to, a.own, giver(env, ev, placement, shard, now, asks, w, a, request, turn, far) })
+	for (int32_t x : { a.to, a.own, giver(env, ev, placement, shard, now, asks, w, a, request, turn, far, slot) })
 		if (x >= 0 && gives(x))
 			return Whom{ x, true };
 	verify.check(
@@ -46,9 +49,9 @@ Whom whom(const Env &env, const Switches &switches, const Verifier &verify, cons
 		[&] { return std::format("it finds none that holds {}, and one says so", w.name.str()); });
 	if (word)
 		return Whom{ a.from, true };
-	if (const Whom m = switches.asks_kept ? left_with(env, ev, placement, shard, now, asks, w, a, request, turn, far) : Whom{}; m.x >= 0)
+	if (const Whom m = switches.asks_kept && !slot ? left_with(env, ev, placement, shard, now, asks, w, a, request, turn, far) : Whom{}; m.x >= 0)
 		return m;
-	return by_name(env, ev, placement, shard, now, w, a, turn);
+	return by_name(env, ev, placement, shard, now, w, a, turn, -1, -1, slot);
 }
 
 Own own_node(const Env &env, const Evidence &ev, const Placement &placement, int32_t shard, uint64_t now, const Want &w, const Asked &a)
@@ -61,12 +64,13 @@ Own own_node(const Env &env, const Evidence &ev, const Placement &placement, int
 }
 
 ByName by_name(const Env &env, const Evidence &ev, const Placement &placement, int32_t shard, uint64_t now, const Want &w, const Asked &a, uint32_t turn, int32_t but,
-	       int32_t but_on)
+	       int32_t but_on, const Slots *slots)
 {
 	const auto may = [&](int32_t x) {
 		return x != but && !(but_on >= 0 && placement.listed_on(x, but_on)) && candidate(env, ev, x) && !a.is_passed(x) && !(a.own_silent && x == a.own) &&
 		       (!ev.quiet(x, now) || ev.ask_due(x, now));
 	};
+	const auto has_slot = [&](int32_t x) { return !slots || slots->may(x, now); };
 	const Candidates c = candidates_of(env, shard, w);
 	const uint64_t begin = placement.spread(c, turn);
 	ByName d;
@@ -75,21 +79,28 @@ ByName by_name(const Env &env, const Evidence &ev, const Placement &placement, i
 	// not (once had, it has it); and then its requester, which has it
 	const int32_t first[] = { w.hint, w.name.kind == Kind::request ? c.also : -1 };
 	if (!d.named.begun) {
-		d.named = Placement::Turn{ true, false, begin, begin };
 		for (int32_t x : first)
 			if (may(x)) {
-				d.x = x;
+				if (has_slot(x))
+					d.x = x, d.named = Placement::Turn{ true, false, begin, begin };
+				else
+					d.waits = true;
 				return d;
 			}
+		d.named = Placement::Turn{ true, false, begin, begin };
 	}
 	for (int k = 0; k < skipped_most; k++) {
+		const Placement::Turn before = d.named;
 		const std::optional<int32_t> x = placement.next(c, d.named, begin);
 		if (!x) {
 			d.over = true;
 			return d;
 		}
 		if (*x != first[0] && *x != first[1] && may(*x)) {
-			d.x = *x;
+			if (has_slot(*x))
+				d.x = *x;
+			else
+				d.named = before, d.waits = true;
 			return d;
 		}
 	}
@@ -106,11 +117,11 @@ ByName by_name(const Env &env, const Evidence &ev, const Placement &placement, i
 // each node's is the order has as its record says it (log_says). A value to fill its own stage's log is taken of that
 // stage's first
 int32_t giver(const Env &env, const Evidence &ev, const Placement &placement, int32_t shard, uint64_t now, const std::vector<const Fetch *> &asks, const Want &w,
-	      const Asked &a, const RequestId *request, uint32_t turn, const Far *far)
+	      const Asked &a, const RequestId *request, uint32_t turn, const Far *far, const Slots *slots)
 {
 	const Name &n = w.name;
 	const auto gives = [&](int32_t x) {
-		const Entry *e = candidate(env, ev, x) && !a.is_passed(x) ? ev.answering_entry(x, now) : nullptr;
+		const Entry *e = candidate(env, ev, x) && !a.is_passed(x) && (!slots || slots->may(x, now)) ? ev.answering_entry(x, now) : nullptr;
 		return e && holds(env, ev, now, x, *e, n, request);
 	};
 	if (far && (n.kind == Kind::handed || n.kind == Kind::sum)) {	// what every node of a stage logs alike
@@ -144,9 +155,9 @@ bool stands_in(const Env &env, const Evidence &ev, const Placement &placement, i
 	return own >= 0 && !ev.answering_entry(own, now) && placement.counterpart(n, shard, env.id, true) != own;
 }
 
-// What no step waits for is wanted several at once, and asked of as many nodes at once as the link down takes links up:
-// each gives one after another, and none has its link up idle while another has more to give. How many each is asked
-// for now, of all this node's holdings (of what a step waits for: none is counted)
+// What no step waits for is wanted several at once, and asked of as many nodes at once as the link down takes links up
+// (no more: Slots): each gives one after another, and none has its link up idle while another has more to give. How
+// many each is asked for now, of all this node's holdings (of what a step waits for: none is counted)
 std::map<int32_t, int> in_bulk(const std::vector<const Fetch *> &asks, const Want &w)
 {
 	std::map<int32_t, int> of;
