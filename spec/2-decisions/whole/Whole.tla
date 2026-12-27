@@ -61,7 +61,7 @@ VARIABLES st,  \* "up"; "off": down, may come back; "gone"
     lg,      \* its log, by stage: the steps it holds whole
     hp,      \* the parts of handoffs in its storage: <<shard, step>>
     wt, pr,  \* the weights in its storage; the request itself is in its storage
-    said,    \* the nodes whose answer it has that they are on its shard (the answer may be old)
+    said,    \* the nodes whose answer it has that they are on its shard, heard since it may go (it may be old by now)
     ok,      \* a ghost: no fault since it had the first of those answers, nor since any the ones it heard went on had
     ros,     \* ros[m][n]: n's entry in m's roster, as m last heard it: <<where n is, the stages whose log it keeps
              \* away from its place>>
@@ -209,9 +209,18 @@ Finish(n) ==
     /\ UNCHANGED <<st, at, w, wt, pr, said, ok, other>>
 
 \* who may leave its shard: one that has the answer of a node of its shard with a lower id, found by the roster (or
-\* the layout) and asked. Nothing of how far either is
+\* the layout) and asked since there is a shard for it to go to (../filling/ has the rule, and what it is for). Nothing
+\* of how far either is
+\* n may find itself paired with a shard that has no node by its roster, or take one so wrongly
+MayBePaired(n) == Is(\E q \in Shards : ~Is(Occupied(n, q))) \/ mis < MIS
+\* a step after which a node may not ends its pair: with it go the answers heard in it. (A step that says this says all
+\* that MayBePaired reads before it.) n is the node that moves or starts, NONE for none
+NONE == -1
+Unpaired(n) == [x \in Nodes |-> x = n \/ ~MayBePaired(x)']
+Answers(n) == /\ said' = [x \in Nodes |-> IF Unpaired(n)[x] THEN {} ELSE said[x]]
+              /\ ok' = [x \in Nodes |-> Unpaired(n)[x] \/ ok[x]]
 Stays(m, n) == m \in Up /\ at[m] = at[n] /\ Lower(m, n) /\ Reach(n, m) /\ (Home(m) = at[n] \/ ros[n][m][1] = at[n])
-Hear(n, m) == /\ n \in Up /\ Is(Stays(m, n)) /\ m \notin said[n]
+Hear(n, m) == /\ n \in Up /\ MayBePaired(n) /\ Is(Stays(m, n)) /\ m \notin said[n]
               /\ said' = [said EXCEPT ![n] = @ \cup {m}]
               /\ ok' = [ok EXCEPT ![n] = IF said[n] = {} THEN ok[m] ELSE @ /\ ok[m]]
               /\ UNCHANGED <<st, at, w, p, in, lg, hp, wt, pr, hw, tk, other>>
@@ -219,17 +228,16 @@ MayLeave(n) == Is(n \in Up /\ said[n] # {})
 Go(n, q) == /\ at' = [at EXCEPT ![n] = q]
             /\ w' = [w EXCEPT ![n] = FALSE] /\ p' = [p EXCEPT ![n] = -1] /\ in' = [in EXCEPT ![n] = FALSE]
             /\ lg' = [lg EXCEPT ![n] = KeptLeaving(n)[1]] /\ hp' = [hp EXCEPT ![n] = KeptLeaving(n)[2]]
-            /\ said' = [said EXCEPT ![n] = {}] /\ ok' = [ok EXCEPT ![n] = TRUE]
-            /\ UNCHANGED <<st, wt, pr, hw, tk, ros, iso, gaveup>>
+            /\ UNCHANGED <<st, wt, pr, hw, tk, ros, iso, gaveup>> /\ Answers(n)
 \* a node that may leave goes to a shard that has no node by its roster. (Which of several goes is ../filling/'s)
-Fill(n, q) == ~Is(Occupied(n, q)) /\ MayLeave(n) /\ Go(n, q) /\ UNCHANGED spent
+Fill(n, q) == ~Is(Occupied(n, q)) /\ MayLeave(n) /\ UNCHANGED spent /\ Go(n, q)
 \* m hears n's roster entry
 Learn(m, n) == /\ m \in Up /\ n \in Up /\ m # n /\ Reach(m, n) /\ ros[m][n] # Entry(n)
                /\ ros' = [ros EXCEPT ![m][n] = Entry(n)]
-               /\ UNCHANGED <<st, at, w, p, in, lg, hp, wt, pr, said, ok, hw, tk, iso, gaveup, spent>>
+               /\ UNCHANGED <<st, at, w, p, in, lg, hp, wt, pr, hw, tk, iso, gaveup, spent>> /\ Answers(NONE)
 \* the cut heals (the network's premise: datagrams between two up nodes get through in the end)
 Heal == /\ iso # {} /\ iso' = {}
-        /\ UNCHANGED <<st, at, w, p, in, lg, hp, wt, pr, said, ok, ros, hw, tk, gaveup, spent>>
+        /\ UNCHANGED <<st, at, w, p, in, lg, hp, wt, pr, ros, hw, tk, gaveup, spent>> /\ Answers(NONE)
 
 \* "this shard has no node", taken so wrongly though the roster has one there that is up
 Misjudged(n) == /\ mis < MIS /\ mis' = mis + 1 /\ MayLeave(n)
@@ -269,7 +277,7 @@ Unreadable(n, g, t) == Fail(n, "off", 0, TRUE)
 Unread(n, g, t) == /\ unread < UNREAD /\ n \in Up /\ t \in lg[n][g] /\ unread' = unread + 1
                    /\ UNCHANGED <<dn, rs, wp>> /\ Unreadable(n, g, t)
 Back(n) == /\ st[n] = "off" /\ st' = [st EXCEPT ![n] = "up"]
-           /\ UNCHANGED <<at, w, p, in, lg, hp, wt, pr, said, ok, ros, hw, tk, iso, gaveup, spent>>
+           /\ UNCHANGED <<at, w, p, in, lg, hp, wt, pr, ros, hw, tk, iso, gaveup, spent>> /\ Answers(n)
 \* a node is cut off from the rest
 Cut(n) == /\ cuts < CUTS /\ iso = {} /\ n \in Up /\ cuts' = cuts + 1 /\ iso' = {n}
           /\ UNCHANGED <<st, at, w, p, in, lg, hp, wt, pr, said, ok, ros, hw, tk, gaveup, dn, rs, wp, mis, losses,
@@ -331,7 +339,8 @@ Covered == Cardinality({q \in Shards : \E m \in Up : at[m] = q})
 Work(n) == 20 * p[n] + (IF in[n] THEN 1 ELSE 0) + (IF w[n] THEN 1 ELSE 0) + Cardinality(wt[n])
            + Cardinality(said[n]) + 10 * Sum([g \in Stages |-> Cardinality(lg[n][g])], Stages)
 Synced == Cardinality({x \in Nodes \X Nodes : x[1] # x[2] /\ ros[x[1]][x[2]] = Entry(x[2])})
-Rank == 100000 * Covered + Sum([n \in Nodes |-> Work(n)], Nodes) + Synced
+\* (an entry learnt may end a pair, and with it go at most N - 1 answers)
+Rank == 100000 * Covered + Sum([n \in Nodes |-> Work(n)], Nodes) + N * Synced
 InVain(n) == \E m \in Up : at[m] = at'[n]
 Onward == [][spent' = spent /\ st' = st /\ iso = {} /\ iso' = {}
              /\ (\A n \in Nodes : at'[n] # at[n] => ok[n] /\ ~InVain(n)) => Rank' > Rank]_vars

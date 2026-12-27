@@ -139,7 +139,7 @@ TEST(peers_leaves_on_a_lower_nodes_word)
 			says(5, 1, 0, now, ago);
 		}
 	};
-	const auto with = [&] { return mates(w.env, w.peers.ev, w.peers.hearsay, w.peers.placement, w.peers.roster, 0, now); };
+	const auto with = [&] { return mates(w.env, w.peers.ev, w.peers.hearsay, w.peers.placement, w.peers.roster, 0, now, 0); };
 	const auto lowest = [&] { return with().lowest; };
 	const auto said = [&] { return with().said; };
 	// the roster has them all on shard 0, and none of them is gone to one that heard no one yet: node 0 is the lowest, and none
@@ -208,7 +208,8 @@ TEST(peers_vacancy)
 		}
 	};
 	const auto to = [&] { return vacancy(w.env, w.peers.hearsay, w.peers.roster, now); };
-	const auto fill = [&](int32_t shard) { return shard_to_fill(w.env, w.peers.ev, w.peers.hearsay, w.peers.placement, w.peers.roster, shard, now); };
+	Matched matched;
+	const auto fill = [&](int32_t shard) { return shard_to_fill(w.env, w.peers.ev, w.peers.hearsay, w.peers.placement, w.peers.roster, shard, now, matched); };
 	CHECK(to() == -1 && fill(0).to == -1 && fill(0).ask == -1 && fill(0).mates.lowest == 0);
 	hears_for(2 * times.timeout, { 0, ago_unknown, 0, 0, 0 });
 	CHECK(to() == -1);	// (node 3 is on shard 1 still)
@@ -218,11 +219,42 @@ TEST(peers_vacancy)
 	CHECK((to() == 1) == (to_vacant_shards(w.layout, placed)[1] == 2));
 	says({ 0, ago_unknown, 0, ago_unknown, 0 }, { Listing{ 4, Life{ 1, 5 }, 1, -1, {}, {} } });
 	CHECK(to() == 1);
-	// it goes on a word of the lowest node there on its shard that it is on it, node 0 here, which said so; with no such
-	// word it asks it and stays; on no shard it leaves none
+	// it goes on a word of the lowest node there on its shard that it is on it, node 0 here; but on one that answers
+	// what it sent since it was matched. What node 0 said before is none (it might have stopped with nodes 1 and 3):
+	// matched, it asks node 0 and stays
+	Datagram sent;
+	w.peers.sent(0, sent, now);	// (its last stamp, before it is matched)
+	const ToFill asks = fill(0);
+	CHECK(asks.mates.lowest == 0 && asks.mates.said == -1 && asks.to == -1 && asks.ask == 0);
+	CHECK(matched.to == 1 && matched.since == w.peers.ev.stamped());
+	const uint64_t since = matched.since;
+	// node 0 says it again, in answer to what was sent just before the node was matched (the echo is of that stamp, no
+	// later one): still no word to go on, at the next look as at the first
+	const auto says_echoing = [&](uint64_t echo) {
+		Datagram d;
+		d.from = 0;
+		d.stamp = Stamp{ Life{ 1, 1 }, now += 1000 };
+		d.echo = Stamp{ w.peers.ev.life, echo };
+		d.self.shard = 0;
+		d.ago = { 0, ago_unknown, 0, ago_unknown, 0 };
+		bool back = false;
+		w.peers.hear(d, now, back);
+	};
+	says_echoing(since);
+	const ToFill still = fill(0);
+	CHECK(still.mates.said == -1 && still.to == -1 && still.ask == 0 && matched.to == 1 && matched.since == since);
+	// matched to another shard before, it begins again: the stamp is this match's
+	Matched other{ 0, 5 };
+	const ToFill again = shard_to_fill(w.env, w.peers.ev, w.peers.hearsay, w.peers.placement, w.peers.roster, 0, now, other);
+	CHECK(again.to == -1 && again.ask == 0 && other.to == 1 && other.since == w.peers.ev.stamped());
+	// node 0 says it with an echo of what was sent since: the node goes. Matched still, it began no new wait
+	says_echoing(w.peers.sent(0, sent, now));
 	const ToFill f = fill(0);
-	CHECK(f.mates.lowest == 0 && f.mates.said == 0 && f.to == 1 && f.ask == -1);
-	CHECK(fill(-1).to == -1 && fill(-1).ask == -1 && fill(-1).mates.lowest == -1);
+	CHECK(f.mates.lowest == 0 && f.mates.said == 0 && f.to == 1 && f.ask == -1 && matched.to == 1 && matched.since == since);
+	// on no shard it leaves none
+	Matched none;
+	const ToFill off = shard_to_fill(w.env, w.peers.ev, w.peers.hearsay, w.peers.placement, w.peers.roster, -1, now, none);
+	CHECK(off.to == -1 && off.ask == -1 && off.mates.lowest == -1 && none.to == -1);
 	// node 0 says it is on another shard, though the roster has it here still: there is no word of it to go on. Node 2
 	// asks it, and stays
 	Datagram d;

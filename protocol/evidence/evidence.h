@@ -79,6 +79,7 @@ public:
 		stamped_ = std::max(now, stamped_ + 1);
 		return Stamp{ life, stamped_ };
 	}
+	uint64_t stamped() const { return stamped_; }	// its last stamp: whatever echoes a later one answers what it sends from now on
 
 	// Memory budget (Node::held_most), per endpoint heard of: its entry in the map; its place in `turns`; its place
 	// in `repeats` or `absent_`; and, for the weights its storage holds beyond the layout's, one bit per shard.
@@ -145,11 +146,12 @@ public:
 	// was of its life before). So whoever waits for the answers of many nodes, asked one after another, has them
 	// all in the end; it might never have them all fresh at one time.
 	static bool answers(const Entry &e, uint64_t echo, const Stamp &stamp, uint64_t since) { return echo > since && stamp.life == e.theirs.life; }
-	// What node x answered of itself (Entry::self) to anything it was ever asked (nullptr: nothing yet).
-	const Entry *answered(int32_t x) const
+	// What node x answered of itself (Entry::self) to what it was sent after stamp `since` (0: to anything, ever;
+	// nullptr: nothing yet).
+	const Entry *answered(int32_t x, uint64_t since) const
 	{
 		auto it = seen.find(x);
-		return it != seen.end() && answers(it->second, it->second.echo, it->second.stamp, 0) ? &it->second : nullptr;
+		return it != seen.end() && answers(it->second, it->second.echo, it->second.stamp, since) ? &it->second : nullptr;
 	}
 
 	// Whether d echoes a stamp of another process that had this one's incarnation or a later one. Then this node's

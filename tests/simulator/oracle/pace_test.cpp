@@ -88,8 +88,10 @@ TEST(pace_times_each_part_of_a_recovery)
 	CHECK(p.oracle.pace.slow().empty(), p.str());
 	const std::vector<Pace::Took> pulled = p.of(Part::pulled), found = p.of(Part::found);
 	CHECK(pulled.size() == 1 && pulled[0].shard == 4 && pulled[0].due_s > 6 && pulled[0].due_s < 7 && found[0].node == pulled[0].node, p.str());
-	// (the timeout, and twice what 22 nodes take to be told: 3.94 meetings of 0.25 s and a trip one after another)
-	CHECK(found.size() == 1 && std::abs(found[0].due_s - (4 + 2 * 3.942 * 0.274)) < 0.01 && found[0].times() < 1, p.str());
+	// (the timeout, twice what 22 nodes take to be told: 3.94 meetings of 0.25 s and a trip one after another; and an
+	// ask's answer)
+	const double answer_s = rates_of(o, p.sim->env.layout, p.sim->env.set).answer_s;
+	CHECK(found.size() == 1 && std::abs(found[0].due_s - (4 + 2 * 3.942 * 0.274 + answer_s)) < 0.01 && found[0].times() < 1, p.str());
 	// ... from when a node ran again, which may be the one to come: two seconds later
 	const Paced back(with({ "kill:3-5,13,21@10", "restart:0@10-12" }));
 	const std::vector<Pace::Took> later = back.of(Part::found);

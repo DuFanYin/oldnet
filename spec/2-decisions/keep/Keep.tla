@@ -5,7 +5,8 @@
 (* lost its KV cache replays its own log. No value is ever said to be      *)
 (* gone: a node takes a value of a node that holds it, and a step that     *)
 (* nobody holds is done as an ordinary step. A node leaves its shard only  *)
-(* on the word of a node of its shard with a lower id, however old.        *)
+(* on the word of a node of its shard with a lower id, heard while there   *)
+(* is a shard with no node for it to go to.                                *)
 (*                                                                         *)
 (* There are no messages and no time, only the order of events. That a     *)
 (* value an up node holds comes to whoever asks for it is taken as given   *)
@@ -57,7 +58,7 @@ VARIABLES st,  \* "up"; "off": down, may come back; "gone"
     lg,      \* its log, by stage: the steps it holds whole
     hp,      \* the parts of handoffs in its storage: <<shard, step>>
     wt, pr,  \* the weights in its storage; the request itself is in its storage
-    said,    \* the nodes whose word it has that they are on its shard (the word may be old)
+    said,    \* the nodes whose word it has that they are on its shard, heard since it may go (the word may be old by now)
     ok,      \* a ghost: no fault since it had the first of those words, nor since any word the ones it heard went on
              \* had (when it heard them)
     hd,      \* the tokens in its head, in its storage (with HEAD)
@@ -183,21 +184,26 @@ Finish(n) ==
         /\ Head(n, g, t)
     /\ UNCHANGED <<st, at, w, wt, pr, said, ok, spent>>
 
-\* who may leave its shard: one that has the word of a node of its shard with a lower id. Nothing of how far
-\* either is
+\* who may leave its shard: one that has the word of a node of its shard with a lower id, heard since there is a shard
+\* for it to go to (../filling/ has the rule, and what it is for). Nothing of how far either is
+Empty(q) == Is(\A m \in Up : at[m] # q)
+\* a node may find itself paired with a shard that has no node, or take one so wrongly
+MayBePaired == Is(\E q \in Shards : Empty(q)) \/ mis < MIS
+\* a step after which it may not ends the pairs: with them go the words heard in them. n is the node that moves or starts
+Unpaired(n) == [x \in Nodes |-> x = n \/ ~MayBePaired']
 Stays(m, n) == m \in Up /\ at[m] = at[n] /\ Lower(m, n)
-Hear(n, m) == /\ n \in Up /\ Is(Stays(m, n)) /\ m \notin said[n]
+Hear(n, m) == /\ n \in Up /\ MayBePaired /\ Is(Stays(m, n)) /\ m \notin said[n]
               /\ said' = [said EXCEPT ![n] = @ \cup {m}]
               /\ ok' = [ok EXCEPT ![n] = IF said[n] = {} THEN ok[m] ELSE @ /\ ok[m]]
               /\ UNCHANGED <<st, at, w, p, in, lg, hp, wt, pr, req, spent>>
 MayLeave(n) == Is(n \in Up /\ said[n] # {} /\ Ready(n))
 Go(n, q) == /\ at' = [at EXCEPT ![n] = q]
             /\ w' = [w EXCEPT ![n] = FALSE] /\ p' = [p EXCEPT ![n] = -1] /\ in' = [in EXCEPT ![n] = "none"]
-            /\ said' = [said EXCEPT ![n] = {}] /\ ok' = [ok EXCEPT ![n] = TRUE]
             /\ UNCHANGED <<st, lg, hp, wt, pr, req>>
-Empty(q) == Is(\A m \in Up : at[m] # q)
+            /\ said' = [x \in Nodes |-> IF Unpaired(n)[x] THEN {} ELSE said[x]]
+            /\ ok' = [x \in Nodes |-> Unpaired(n)[x] \/ ok[x]]
 \* a node that may leave goes to a shard with no node
-Fill(n, q) == Empty(q) /\ MayLeave(n) /\ Go(n, q) /\ UNCHANGED spent
+Fill(n, q) == Empty(q) /\ MayLeave(n) /\ UNCHANGED spent /\ Go(n, q)
 \* "this shard has no node", taken so wrongly
 Misjudged(n) == /\ mis < MIS /\ mis' = mis + 1 /\ MayLeave(n)
                 /\ \E q \in Shards \ {at[n]} : ~Empty(q) /\ Go(n, q)
@@ -228,7 +234,9 @@ Restart(n) == /\ rs < RS /\ rs' = rs + 1 /\ UNCHANGED <<dn, wp>>
                                     /\ Fail(n, "off", ks, FALSE)
 Wipe(n) == /\ wp < WP /\ wp' = wp + 1 /\ UNCHANGED <<dn, rs>> /\ Fail(n, "off", 0, TRUE) /\ StoredBy(Alive \ {n})
 Back(n) == /\ st[n] = "off" /\ st' = [st EXCEPT ![n] = "up"]
-           /\ UNCHANGED <<at, w, p, in, lg, hp, wt, pr, said, ok, req, spent>>
+           /\ UNCHANGED <<at, w, p, in, lg, hp, wt, pr, req, spent>>
+           /\ said' = [x \in Nodes |-> IF Unpaired(n)[x] THEN {} ELSE said[x]]
+           /\ ok' = [x \in Nodes |-> Unpaired(n)[x] \/ ok[x]]
 
 \* The world's: n's storage is found too full, whatever fills it (other requests' heads and logs), and n lets go of its
 \* log of stage g, its parts of that stage's handoffs with it

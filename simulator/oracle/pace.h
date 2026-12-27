@@ -4,7 +4,7 @@
 // - found: a shard is left with no node; a node comes to it from elsewhere. To take: from the last failure on, or since a
 //   node last ran again, which may be the one to come and listens as long, a timeout, in which every node comes to take
 //   those of the shard as gone, and what one says to come to all twice: where the nodes are, and once more where two went
-//   to one shard;
+//   to one shard; and an ask and its answer: the node that goes asks one that stays on its shard first;
 // - pulled: a node is on a shard whose weights its storage lacks, and no other's on it has them; it has them. To take:
 //   their bytes over what the nodes that hold them can send it then: of each its link up, less the steps' values and all
 //   else it sends ahead of weights, and its storage's reads, shared among those that pull so of it and with the load of its
@@ -22,8 +22,11 @@
 //   steps_unwritten_most steps go on a piece (copying_s);
 // - stepped: then; the last stage has made a step more. To take: a step through every stage, and the head; and where some
 //   caught up, the writes of the logs they have not written yet (steps_unwritten_most), which it waits for; and with no
-//   ask left with a node, half a round of asking at each stage (Rates::round_s): a shard has but the one node as far as
-//   the last step, and the next stage's ask is with it one turn in a round;
+//   ask left with a node, an allowance of half a round of asking at each stage (Rates::round_s): a shard that caught up
+//   has but the one node as far as the last step, and the next stage's ask is with it one turn in a round. (An
+//   allowance, not the wait itself: it is given at every stage, caught up or not; where a stage has several shards as
+//   many nodes hold what it hands on, and the turn comes sooner; the asks for the parts of a stage's own all-reduces,
+//   of the nodes of one shard, are not counted. The steps after, walked, have none.)
 // - walked: the steps after that, a token each, until something is lost again or the request ends. To take: each a step
 //   through every stage, and the head; or, while storages take in what they lack, a piece as above: one a step where
 //   they are all those that have a stage's tables, whose rows a step's token names. (So a link down or a storage that
@@ -76,6 +79,8 @@ struct Rates {
 	Step token_through, chunk_through;	// ... through every stage, and the head
 	// With no ask left with a node (Settings::asks_kept off), a stage's output is asked of one candidate after another, the
 	// stage's nodes and the next's: what the round of them takes. A value one node alone holds is had half a round late.
+	// (The last stage's, for the head, has that stage's nodes alone, and a token the requester besides: a little less
+	// and a little more than this.)
 	double round_s = 0;
 	int stages = 1;
 };

@@ -63,7 +63,7 @@ std::vector<std::string> Pace::slow() const
 
 uint64_t Pace::to_come(uint64_t failed) const
 {
-	return failed + s_ns(rates.timeout_s + 2 * rates.told_s);
+	return failed + s_ns(rates.timeout_s + 2 * rates.told_s + rates.answer_s);
 }
 
 void Pace::left(int shard, uint64_t t)

@@ -151,11 +151,9 @@ def token(w, on=()):
     q = part * math.sqrt(math.pi * n / 8) * u  # behind the others' on the maker's link, not full
     # the rule (device::allreduce_in_slices): what slices save the link up, each a datagram at its most, past a trip
     cut = slices and n * w.l(w.wire(w.part)) - 2 * n * w.l(w.part / P + w.piece_most) > w.d + 2 * w.j
-    # a sum's slice with no ask kept: after m periods a node has 1 + m (m + 1) / 2 of the P
-    find = T * (math.ceil((math.sqrt(8 * P - 7) - 1) / 2) + 0.3)
-    if cut:
-        own = own_period = w.call + (2 * (n * sl + top) if kept else W + sl + s + find)
-        vals, pcs, span = 2 * P * n, 1, n * sl if kept else W
+    if cut:  # (asks kept, then)
+        own = own_period = w.call + 2 * (n * sl + top)
+        vals, pcs, span = 2 * P * n, 1, n * sl
     else:
         own = own_period = (n * part + top) if kept else W + q + part + s
         if not kept:  # the link full: the backlog; the core's period below still the wait without it, as checked
@@ -164,7 +162,7 @@ def token(w, on=()):
     if kept:
         hop = (H + s + P * sl + (top - s) + w.call + n * sl + top) if cut else H + P * part + top
     else:
-        hop = T + H + s + (w.call + find if cut else q)
+        hop = T + H + s + q
     small = [b for a in w.ar for b in a if b <= w.piece]
     nb = sum(b > w.piece for a in w.ar for b in a)
     little = sum((n * w.l(b + w.hp) + top) if kept else W + s for b in small)

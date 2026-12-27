@@ -1,6 +1,6 @@
 # spec/2-decisions/keep/
 
-`Keep.tla` checks that no value is lost and that a node leaves its shard safely, with no messages and no time. A node writes to its storage (its log) what it used and made of each step of its stage, and a node that lost its KV cache replays its own log; no value is ever said to be gone, and a step nobody holds is done as an ordinary step. A node leaves its shard on the word of a node of its shard with a lower id, however old that word is.
+`Keep.tla` checks that no value is lost and that a node leaves its shard safely, with no messages and no time. A node writes to its storage (its log) what it used and made of each step of its stage, and a node that lost its KV cache replays its own log; no value is ever said to be gone, and a step nobody holds is done as an ordinary step. A node leaves its shard on the word of a node of its shard with a lower id, heard since there is a shard for it to go to.
 
 ## The model
 
@@ -17,7 +17,7 @@ A step `t` of stage `g` takes an input (stage 0: a chunk of the prompt or token 
 | `in[n]` | `"none"`, or it has the next step's input in hand, has made its part of the all-reduce and waits for the sum: `"any"` (of who has it, or added of the parts), `"parts"` (the parts only: a variant's alone, see "Rules with no variant here") |
 | `lg[n][g]` | its log of stage `g`: the steps it holds whole. It stays when the node leaves the stage |
 | `hp[n]` | the parts of handoffs in its storage |
-| `said[n]`, `ok[n]` | the nodes whose word it has that they are on its shard (the word may be old); no fault since it had the first of them |
+| `said[n]`, `ok[n]` | the nodes whose word it has that they are on its shard, heard since it may go (the word may be old by the time it goes); no fault since it had the first of them |
 
 Who gives what is taken as given, with no messages: any up node gives what is in its storage, wherever it is now (`Logged`, `Handoff`), and a node of the stage gives what it has in hand (`InputThere`).
 
@@ -28,7 +28,7 @@ Who gives what is taken as given, with no messages: any up node gives what is in
 | `Replay(n)` | a step in its log, on its own KV cache, asking nothing of anyone; its part of the handoff is made again |
 | `TakeInput(n)` | a step not in its log: the input of who has it, and its part of the all-reduce made |
 | `Finish(n)` | the sum of a node that has it, or added of every shard's part, whichever comes first: the step goes into the log |
-| `Hear(n, m)` | `n` has `m`'s word that it is on `n`'s shard; `m` has a lower id |
+| `Hear(n, m)` | `n` has `m`'s word that it is on `n`'s shard; `m` has a lower id. Only while `n` may find itself paired with a shard (`MayBePaired`): one has no node, or `n` may still take one so wrongly. When that is over the words are gone. The rule is `../filling/`'s, where each node has a pair of its own |
 | `Fill(n, q)` | a node that has such a word goes by itself to a shard with no node. Which of several goes to which of several shards is left open: that is `../filling/`'s, where each node judges by a roster of its own |
 | `Misjudged(n)` | the same to a shard that has a node, taken wrongly to have none (at most `MIS` times) |
 | `Stop(n)`, `Restart(n)`, `Wipe(n)`, `Back(n)` | at most `DN`, `RS`, `WP`, and `FA` in all. A node starts again at home with no KV cache; a restart loses the last steps of the log that were not written yet, with the KV cache; a stop or a wipe loses the storage. A fault is only taken while the rest still hold every shard's weights and the request |
@@ -120,44 +120,46 @@ A model with no messages cannot tell these rules apart, because in it the three 
 
 | rule | variant (operator) | worlds (distinct states, no violation) |
 |---|---|---|
-| both ways to the sum at once | `Waits(n) == IF Logged(Stage(n), p[n] + 1) THEN "any" ELSE "parts"`: a node asks for the sum first; if nobody has it, it waits for the parts alone | 1 stage of 2 shards, 3 nodes, 3 steps, no fault (1,594); `g1p2n3-faults` (156,142); `g2p2n5-fault` (924,511). A node that waits for a part its peer no longer has fills the step from that peer's log |
-| the log filled at any time | `MayFill(n) == in[n] # "none"`: only with the next step's input in hand | `g2n3-faults` (583,169). A step in another's log is an input there, and is then the sum on `Logged` |
-| the same | `MayFill(n) == p[n] = -1`: only while the node has no KV cache yet | `g2n3-faults` (727,422) |
-| leaving waits for nothing | `Ready <- ReadyBehindNone`: a node leaves only once a lower node of its shard has its log as far as its own | `g2n3-fault` (45,318); `g2p2n5-fault` (470,716); `g2n3-faults` (750,599). The one that stays fills its log of the one that would leave, at any time, so the wait comes to an end: it costs time, for nothing |
+| both ways to the sum at once | `Waits(n) == IF Logged(Stage(n), p[n] + 1) THEN "any" ELSE "parts"`: a node asks for the sum first; if nobody has it, it waits for the parts alone | 1 stage of 2 shards, 3 nodes, 3 steps, no fault (797); `g1p2n3-faults` (71,460); `g2p2n5-fault` (453,521). A node that waits for a part its peer no longer has fills the step from that peer's log |
+| the log filled at any time | `MayFill(n) == in[n] # "none"`: only with the next step's input in hand | `g2n3-faults` (280,588). A step in another's log is an input there, and is then the sum on `Logged` |
+| the same | `MayFill(n) == p[n] = -1`: only while the node has no KV cache yet | `g2n3-faults` (342,799) |
+| leaving waits for nothing | `Ready <- ReadyBehindNone`: a node leaves only once a lower node of its shard has its log as far as its own | `g2n3-fault` (21,390); `g2p2n5-fault` (226,398); `g2n3-faults` (345,301). The one that stays fills its log of the one that would leave, at any time, so the wait comes to an end: it costs time, for nothing |
+
+That a word counts only from the pair on has none here either: `NoneEmptied` excuses any fault after the word, old or not. Which fault may come between is `../filling/`'s to say (`NotOnTheGone`), and its variants are there.
 
 The rule that every node of a shard computes has no variant either: without it no property changes, it only makes the shard go on at once when one of its nodes is lost.
 
 ## Results
 
-TLC, breadth first, 8 workers on 4 cores of a busy machine, at most 10 minutes each.
+TLC, breadth first, 4 workers on 2 cores of a busy machine, at most 10 minutes each.
 
 | configuration | distinct states | depth | time |
 |---|---:|---:|---:|
-| `g2n3-quiet` | 5,694 | 29 | 1 s |
-| `g2n3-fault` | 58,438 | 36 | 6 s |
-| `g2n3-faults` | 890,732 | 46 | 54 s |
-| `g1p2n3-faults` | 86,338 | 28 | 7 s |
-| `g2p2n5-quiet` | 50,814 | 29 | 15 s |
-| `g2p2n5-fault` | 596,344 | 36 | 1 min 29 s |
-| `g2n6-moves` | 55,808 | 20 | 3 s |
-| `g2n6-moves-stop` | 195,484 | 20 | 9 s |
-| `g2n2-drop` | 2,714 | 21 | 1 s |
-| `g2n3-drop` | 1,605,536 | 33 | 2 min 21 s |
-| `g2n3-drop-stop` | 34,590 | 25 | 5 s |
-| `g2n3-full` | 8,134 | 30 | 2 s |
-| `g2n3-full-fault` | 73,166 | 37 | 10 s |
-| `g2p2n5-full` | 65,838 | 30 | 15 s |
-| `g2n3-full-drop` | 36,670 | 26 | 6 s |
-| `g2n3-full-fault-uncomputed` | 104,014 | 43 | 10 s |
-| `g2p2n5-full-uncomputed` | 76,442 | 30 | 3 s |
-| `let-go-unwritten` (broken) | 491 | 14 | |
-| `parts-last-only` (broken) | 1,679 | 14 | |
-| `lowest-leaves` (broken) | 222 | 6 | |
-| `no-exception-stop` | 958 | 8 | |
+| `g2n3-quiet` | 3,086 | 28 | 1 s |
+| `g2n3-fault` | 28,344 | 35 | 4 s |
+| `g2n3-faults` | 417,812 | 45 | 34 s |
+| `g1p2n3-faults` | 40,506 | 26 | 6 s |
+| `g2p2n5-quiet` | 26,982 | 28 | 12 s |
+| `g2p2n5-fault` | 295,154 | 35 | 1 min 6 s |
+| `g2n6-moves` | 15,424 | 17 | 3 s |
+| `g2n6-moves-stop` | 58,363 | 18 | 5 s |
+| `g2n2-drop` | 2,714 | 21 | 4 s |
+| `g2n3-drop` | 755,823 | 32 | 2 min 24 s |
+| `g2n3-drop-stop` | 21,812 | 25 | 4 s |
+| `g2n3-full` | 4,306 | 29 | 2 s |
+| `g2n3-full-fault` | 36,088 | 36 | 6 s |
+| `g2p2n5-full` | 34,494 | 29 | 17 s |
+| `g2n3-full-drop` | 23,892 | 26 | 5 s |
+| `g2n3-full-fault-uncomputed` | 50,948 | 42 | 4 s |
+| `g2p2n5-full-uncomputed` | 39,796 | 29 | 8 s |
+| `let-go-unwritten` (broken) | 199 | 14 | |
+| `parts-last-only` (broken) | 850 | 13 | |
+| `lowest-leaves` (broken) | 141 | 6 | |
+| `no-exception-stop` | 1,313 | 6 | |
 | `drop-when-told` (broken) | 181 | 13 | |
-| `end-to-one` (broken) | 66 | 5 | |
-| `lets-go-any-log` (broken) | 27 | 6 | |
-| `replays-of-others` (broken) | 90 | 8 | |
+| `end-to-one` (broken) | 43 | 6 | |
+| `lets-go-any-log` (broken) | 17 | 6 | |
+| `replays-of-others` (broken) | 85 | 8 | |
 
 No violation in the worlds; each broken variant is caught on the property its table names. A broken variant's depth is the states of its counterexample; that and its distinct states vary by a few from run to run.
 

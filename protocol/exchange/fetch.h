@@ -27,7 +27,7 @@ struct Want {
 	// wanted to make what another node asked for: that node, which likely holds it (-1: none)
 	int32_t hint = -1;
 	// A sum this node makes from the parts wanted in its group: while each of those parts is on its way, the sum is
-	// asked only of a node that holds it, and only once one has held it for a poll period.
+	// asked only of a node that holds it.
 	bool lazy = false;
 	HoldsUp holds_up = HoldsUp::asked;	// its need's
 	// Wanted to fill its stage's log (Need::Of::log): asked only of the nodes of its stage, whose logs hold it as

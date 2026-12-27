@@ -88,6 +88,12 @@ bool Node::hear(Datagram &&d)
 		answer(d);
 	if (node && peers.met_answers(d))
 		tell_ago(d.from);
+	// the word it waits for to leave its shard is this one, of a lower node that says, since it was matched, that it
+	// is on the shard: it is judged now, not at its next meeting period (and at no other datagram: the matching
+	// looks at every node)
+	if (node && matched.to >= 0 && d.from < id)
+		if (const Entry *e = peers.ev.answered(d.from, matched.since); e && e->self.shard == res.shard)
+			fill_vacancy();
 	return back;
 }
 

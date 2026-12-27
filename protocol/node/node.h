@@ -264,10 +264,12 @@ private:
 	bool on_shard() const { return res.shard >= 0; }
 	int stage() const { return layout.stage(res.shard); }
 	uint64_t period_at = 0, meet_at = 0;	// since when its poll period runs, and its meeting period
-	// a meeting period's: it goes to a shard with no node on it, if it is the one to go
+	// a meeting period's, and when the word it waits for is heard: it goes to a shard with no node on it, if it is the
+	// one to go
 	void fill_vacancy();
-	// who is with it on its shard, as of the last meeting period (none: not looked at yet)
+	// who is with it on its shard, as last looked at (none: not yet); the vacant shard it is matched to, and since when
 	Mates mates;
+	Matched matched;
 	int32_t left_on = -1;		// (spared_by)
 	void leave(int32_t to);		// its shard, for another
 };

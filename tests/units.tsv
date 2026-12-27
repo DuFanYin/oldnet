@@ -26,26 +26,27 @@ unit	transport/pieces	value	-	talk:piece-assembly	-	-
 unit	transport/uplink	state	-	resource:uplink state:kept-for-others:pieces-queued	-	-
 # ---- evidence/: what a node has heard of the others
 unit	evidence/choice	rule	-	values:counterpart	-	-
-unit	evidence/evidence	state	-	state:incarnation evidence:1 evidence:5 evidence:6 talk:stamp-echo	evidence/choice	-
+unit	evidence/evidence	state	-	state:incarnation evidence:1 evidence:5 evidence:6 talk:stamp-echo state:heard-of-each	evidence/choice	-
 unit	evidence/hearsay	state	-	state:last-known-alive evidence:4 definition:gone talk:last-known-alive	-	-
 unit	evidence/placement	kept	-	values:candidates values:counterpart	base/graph	-
 unit	evidence/roster	state	-	state:roster evidence:2 evidence:3 talk:roster	-	evidence/placement
-unit	evidence/vacancies	rule	-	decision:leave wait:8 wait:9 moves:3 serving:6	evidence/roster evidence/hearsay evidence/evidence evidence/placement	-
+unit	evidence/vacancies	state+rule	-	decision:leave wait:8 wait:9 moves:3 serving:6 state:since:placed	evidence/roster evidence/hearsay evidence/evidence evidence/placement	-
 unit	evidence/peers	part	-	wait:7 evidence:3 talk:ask-word	evidence/evidence evidence/hearsay evidence/placement evidence/roster evidence/choice evidence/vacancies	evidence/evidence evidence/hearsay evidence/placement evidence/roster
 # ---- serving/: where a node serves and what it keeps
 unit	serving/residence	state	-	state:shard state:weights-loaded state:storage-weights-and-tables wait:5:lacks	-	-
 unit	serving/log	state	-	state:log values:4 values:5	-	-
-unit	serving/headers	state	-	state:headers state:latest-number talk:greatest-number decision:which-request decision:drop-header decision:drop-log wait:10 wait:6:lacks	serving/log	serving/log
+unit	serving/headers	state	-	state:headers state:latest-number talk:greatest-number decision:which-request decision:drop-header decision:drop-log wait:10 wait:6:lacks state:since:none-complete	serving/log	serving/log
 unit	serving/told	state	-	talk:requests talk:requests-rule	serving/headers	-
 unit	serving/values	state	Values ValueBytes	memory:request-values	-	-
 unit	serving/run	state	-	state:kv-cache wait:1 serving:2 serving:3 decision:drop-kv-cache wait:2:lacks	serving/residence serving/log serving/headers	serving/log serving/headers serving/values
 unit	serving/needs	rule+kept	-	wait:3:lacks wait:4:lacks serving:2	serving/run serving/values serving/residence serving/headers	-
-unit	serving/jobs	state	Job	wait:6:jobs resource:cores	serving/run serving/headers serving/residence	serving/run
+unit	serving/jobs	state	Job	wait:6:jobs resource:cores state:kept-for-others:jobs	serving/run serving/headers serving/residence	serving/run
 # ---- exchange/: what a node lacks and takes of others, and what others ask of it. What it writes in serving/ is three
 # things, each through one function there: a value come whole, put where its name says (asking); a value to be made
 # when asked for, noted as a job (asking, giving); and a value in the storage to be read for who asks, which the log
 # or the header that holds it notes as being read (giving). Each goes into its row's writes once it is there
-unit	exchange/fetch	state	-	wait:2 wait:3 wait:4 wait:5 wait:6 resource:downlink	-	-
+unit	exchange/fetch	state	-	wait:2 wait:3 wait:4 wait:5 wait:6 resource:downlink state:asking	-	-
+unit	exchange/slots	state	-	state:asking:slots	-	-
 unit	exchange/give	state	-	state:kept-for-others:asks resource:uplink-order	serving/values(rows_for_others)	transport/uplink()
 unit	exchange/reads	state	-	state:kept-for-others:read resource:storage	-	-
 unit	exchange/candidates	rule+kept	Far	values:holds values:makes	exchange/fetch evidence/evidence(answering_entry,fresh,fresh_record,heard_of,said,self) evidence/placement(at,from,list,listed_before,spread)	-
@@ -56,6 +57,8 @@ unit	exchange/holdings	rule	-	principle:1	serving/run(held,request,run,slice_hel
 unit	exchange/asking	part	-	talk:ask talk:piece taking:whose-turn taking:how-often taking:large-values talk:as-before	exchange/fetch exchange/of_run exchange/wants exchange/candidates exchange/whom exchange/holdings serving/run(cache,env,head,kv,request,run,stopped_at) serving/needs(held_other,holds_up,of,reduce,round,size) serving/headers(lacks_from,steps) serving/residence(pulled,shard,unit) serving/jobs() evidence/evidence(answering_entry,ask_due,life_heard,link,quiet) evidence/placement(is_gone,nodes_on,place) evidence/hearsay(gone,hears)	exchange/fetch exchange/wants exchange/of_run serving/run(put) serving/headers(put) serving/residence(put)
 unit	exchange/giving	part	-	talk:answer taking:giver talk:as-before-answer	exchange/give exchange/reads exchange/holdings serving/run(head,rec) serving/headers(losses) serving/log(losses) serving/residence(holds,stored_changes) serving/values() evidence/evidence(link) evidence/placement(changes) serving/jobs(way)	exchange/give exchange/reads transport/uplink(ahead,asked,give,let_go,reads_next,waiting) serving/jobs(asked) serving/log(read) serving/headers(read)
 unit	exchange/hooks	interface	-	optimizations:hooks	-	-
+unit	optimize/kept_asks	right-of-the-line	-	state:optimizations:kept-asks talk:kept talk:held-only talk:lost	-	-
+unit	optimize/parity	right-of-the-line	-	state:optimizations:parity talk:parity	-	-
 # ---- requester/: another process. It has an evidence and a placement of its own, which it reads and writes
 unit	requester/requester	state+rule	-	state:requester decision:take-number decision:taken-as-received decision:end-request wait:11 wait:12 talk:requester	evidence/evidence(ask_due,classified,echo_for,fresh,life,link,next_in_turn,own_echo,quiet,said,seen,self) evidence/placement(list) evidence/choice(node) base/formats	evidence/evidence(asking,heard,repeat_unanswered_asks)
 # ---- the node, over them all

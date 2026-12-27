@@ -109,9 +109,13 @@ Paired(X, Q) ==
     ELSE LET first == CHOOSE pr \in X \X Q : \A r \in X \X Q : Key(pr[1], pr[2]) <= Key(r[1], r[2])
          IN {first} \cup Paired(X \ {first[1]}, Q \ {first[2]})
 
-\* n finds itself paired with q, and goes there: a node of a lower id said that it is on n's shard
+\* a node of a lower id, asked by n, answers that it is on n's shard: so it is up. (That one that answered may stop
+\* before n goes is ../filling/'s, where a word and the move are two steps.)
+Answered(n) == \E m \in Nodes : m < n /\ said[m].on = shard[n] /\ up[m] /\ shard[m] = shard[n]
+
+\* n finds itself paired with q, and goes there on such an answer
 Fill(n, q) ==
-    /\ up[n] /\ shard[n] # q /\ Spared(n, shard[n])
+    /\ up[n] /\ shard[n] # q /\ Answered(n)
     /\ <<n, q>> \in Paired(Spares, Empties)
     /\ shard' = [shard EXCEPT ![n] = q]
     /\ UNCHANGED <<up, store, said, faults>>

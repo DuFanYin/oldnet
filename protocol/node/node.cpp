@@ -283,11 +283,12 @@ bool Node::stands(const Ticket &t, Of of) const
 // ---- what moves it
 
 // A vacant shard is filled by the nodes themselves: each works out who goes where and whether it is the one to go, on
-// the word of the node that stays on its shard (shard_to_fill); a node that waits for that word asks for it. What it
-// has computed is in the logs; its KV cache is dropped, in the middle of a step as well.
+// the word of the node that stays on its shard, said since it was matched (shard_to_fill); a node that waits for that
+// word asks for it, once a meeting period; the word heard, it is judged again at once (Node::hear). What it has
+// computed is in the logs; its KV cache is dropped, in the middle of a step as well.
 void Node::fill_vacancy()
 {
-	const ToFill f = shard_to_fill(env, peers.ev, peers.hearsay, peers.placement, peers.roster, res.shard, now);
+	const ToFill f = shard_to_fill(env, peers.ev, peers.hearsay, peers.placement, peers.roster, res.shard, now, matched);
 	mates = f.mates;
 	if (f.ask >= 0)
 		ask_about_itself(f.ask);
@@ -303,6 +304,7 @@ void Node::leave(int32_t to)
 	res.moves_to(to);
 	left_on = mates.said;
 	mates = {};
+	matched = {};
 }
 
 // ---- what is read of it

@@ -44,6 +44,11 @@ struct Net : NodeNetwork {
 		}
 		sent.emplace_back(to, d);
 	}
+	// whether it asked node `of` about itself (a datagram that asks, with no ask for a value)
+	bool asked_about_itself(int of) const
+	{
+		return std::any_of(sent.begin(), sent.end(), [&](const auto &s) { return s.first == of && !s.second.piece && s.second.asking; });
+	}
 	// what it asked last of node `of`, by name
 	bool asked(int of, const Name &n) const
 	{
@@ -1231,6 +1236,8 @@ TEST(node_heads_part_is_of_the_shard_loaded)
 	const RequestId a{ 9, 1 };
 	o.answers(0, 0);
 	o.lose({ 1, 5, 6, 7 });
+	CHECK(o.node.shard() == 0 && o.node.counts().moves == 0);	// (what node 0 said before it was matched is no word to leave on)
+	o.answers(0, 0);
 	CHECK(o.node.shard() == 1 && !o.node.shard_loaded());
 	o.begins(Request{ a, 4, 8, { 11 } });
 	CHECK(o.node.run_no() == 1);
@@ -1267,6 +1274,8 @@ TEST(node_heads_part_outlives_its_kv_cache)
 	CHECK(o.compute.heads == (std::vector<int32_t>{ 0, 1 }));
 	o.answers(0, 0);
 	o.lose({ 1, 5, 6, 7 });
+	CHECK(o.node.shard() == 0 && o.node.counts().moves == 0);	// (what node 0 said before it was matched is no word to leave on)
+	o.answers(0, 0);
 	o.piece(weights_name(1, 0), std::vector<char>(1, 'w'));
 	o.node.input(o.t, Stored::range_written(weights_name(1, 0)));
 	CHECK(o.compute.epoch == 2);
@@ -1850,6 +1859,22 @@ TEST(node_asks_not_kept)
 	}
 	CHECK(part_of[7] >= 1 && part_of[3] >= 1 && part_of[3] <= part_of[7], std::format("the part asked of 3 {} times, of 7 {}", part_of[3], part_of[7]));
 	CHECK(sum_of[3] + sum_of[6] + sum_of[7] + sum_of[8] >= 1);
+	// lacked for longer than a poll period, the part is asked of one node an ask_again still, and looked for at no
+	// other besides (no ask for what a node holds only: that is of an ask kept)
+	bool held_only = false;
+	int at_once = 0;
+	for (const uint64_t until = o.t + 2 * ms_ns(o.set.poll_ms); o.t < until;) {
+		o.net.sent.clear();
+		o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
+		int of = 0;
+		for (const auto &[to, d] : o.net.sent)
+			for (const Ask &k : d.asks) {
+				held_only = held_only || k.ready;
+				of += k.name == part;
+			}
+		at_once = std::max(at_once, of);
+	}
+	CHECK(!held_only && at_once <= 1, std::format("asked of {} at once", at_once));
 	says(7, past_it);
 	o.net.sent.clear();
 	o.node.input(o.t += ms_ns(o.set.ask_again_ms), Due{});
@@ -2823,6 +2848,9 @@ TEST(node_keeps_a_steps_values_in_its_log)
 	mate.section.rec.cache = 0;
 	o.node.input(o.t, Arrived{ 2, encode(mate, o.node.group) });
 	o.lose({ 0, 4, 5, 7 });
+	mate.stamp.t = o.t += 1000000;	// (it leaves on a word said since it was matched)
+	mate.echo.t = o.t - 1;
+	o.node.input(o.t, Arrived{ 2, encode(mate, o.node.group) });
 	CHECK(o.node.shard() == 0 && o.node.counts().moves == 1);
 	CHECK(!o.node.has(in) && !o.node.has(out));
 	o.said.asks = { Ask{ out, 0, 0 } };
@@ -3205,6 +3233,8 @@ TEST(node_keeps_its_entry_and_meets_the_others)
 	o.answers(1, 1);
 	o.net.sent.clear();
 	o.lose({ 0, 2 });
+	CHECK(o.node.shard() == 1 && o.net.asked_about_itself(1));	// (what node 1 said before is no word to leave on: it is asked)
+	o.answers(1, 1);
 	const Listing *own = o.node.roster().entry(3);
 	CHECK(o.node.shard() == 0 && o.node.roster().listed() && own && own->shard == 0 && own->seq == 1 && own->life == (Life{ 1, 1 }));
 	CHECK(std::any_of(o.net.sent.begin(), o.net.sent.end(), [&](const auto &s) {

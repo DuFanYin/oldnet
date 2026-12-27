@@ -1,6 +1,7 @@
-// Vacancies: which node goes to a shard with no node on it. A rule with no state and no message: every node computes
-// the same matching from where the nodes are said to be (Roster) and which of them are present (Hearsay::gone), and
-// goes if it is matched. Who went, or did not, is seen in the rosters.
+// Vacancies: which node goes to a shard with no node on it. A rule with no message of its own: every node computes the
+// same matching from where the nodes are said to be (Roster) and which of them are present (Hearsay::gone), and goes if
+// it is matched and a node that stays on its shard said so since. Who went, or did not, is seen in the rosters. All a
+// node keeps for it is the shard it is matched to and since when (Matched).
 #pragma once
 #include <cstdint>
 #include <vector>
@@ -41,11 +42,13 @@ std::vector<int32_t> to_vacant_shards(const Layout &layout, const std::vector<Pl
 // not left to those two: it leaves on the word of a node that stays.
 //
 // The other present nodes on shard q. lowest: the lowest of them with an id below this node's (-1: none; this node is
-// the lowest present, and does not leave). said: the lowest of those that said itself, when it last answered, that it
-// is on q; on its word this node may leave. So each shard's lowest node stays, and a node that leaves went on a lower
-// node's word, which went on a still lower one's if it left too: no move empties a shard, however old the words, unless
-// one of those nodes fails after its word. stored: another present node on q, of any id, has q's weights in its
-// storage.
+// the lowest present, and does not leave). said: the lowest of those that said itself that it is on q, in answer to
+// what this node sent after the stamp `since` (Evidence::answered); on its word this node may leave. So each shard's
+// lowest node stays, and a node that leaves went on a lower node's word, which went on a still lower one's if it left
+// too: no move empties a shard unless one of those nodes fails after its word. The word has to be later than the
+// match: a node of the shard that stopped in the same blow that emptied the other shard is not gone to this node yet
+// (each node's silence is timed apart), and what it said before would send this node off the shard it alone is left
+// on. stored: another present node on q, of any id, has q's weights in its storage.
 struct Mates {
 	int32_t lowest = -1, said = -1;
 	bool stored = false;
@@ -53,16 +56,25 @@ struct Mates {
 	// copy.
 	bool first_copy() const { return !stored && lowest < 0; }
 };
-Mates mates(const Env &env, const Evidence &ev, const Hearsay &hearsay, const Placement &placement, const Roster &roster, int32_t q, uint64_t now);
+Mates mates(const Env &env, const Evidence &ev, const Hearsay &hearsay, const Placement &placement, const Roster &roster, int32_t q, uint64_t now,
+	    uint64_t since);
 // The vacant shard this node is matched to (-1: none).
 int32_t vacancy(const Env &env, const Hearsay &hearsay, const Roster &roster, uint64_t now);
+// The vacant shard the node is matched to (-1: none), and its last stamp when it first was, the match unbroken since:
+// only a word that echoes a later stamp is one to leave on. Matched to another shard, or to none, it begins again.
+struct Matched {
+	int32_t to = -1;
+	uint64_t since = 0;
+};
 // Whether the node, on `shard` (-1: on none), leaves it now for a vacant shard. It does (to) when it is not the lowest
-// present on its shard, the matching sends it to a shard, and a lower present node said it is on the shard: it leaves
-// on that word. With no such word yet it stays, and asks the lowest for it (ask). mates: the mates this was judged by.
+// present on its shard, the matching sends it to a shard, and a lower present node said since (matched, which this
+// keeps) that it is on the shard: it leaves on that word. With no such word yet it stays, and asks the lowest for it
+// (ask). mates: the mates this was judged by.
 struct ToFill {
 	Mates mates;
 	int32_t ask = -1, to = -1;
 };
-ToFill shard_to_fill(const Env &env, const Evidence &ev, const Hearsay &hearsay, const Placement &placement, const Roster &roster, int32_t shard, uint64_t now);
+ToFill shard_to_fill(const Env &env, const Evidence &ev, const Hearsay &hearsay, const Placement &placement, const Roster &roster, int32_t shard, uint64_t now,
+		     Matched &matched);
 
 }	// namespace protocol

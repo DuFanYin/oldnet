@@ -24,7 +24,7 @@ What a node says of its log of a stage is `Rec(n, g)`, read off the log (how far
 | action | what changes from `Keep` |
 |---|---|
 | `FillLog(n)`, `TakeInput(n)`, `Finish(n)` | the value of a node that `Gives` it; `TakeInput` as long as `MayDo(n)` (a rule: always) |
-| `Hear(n, m)` | `m` is found by the layout or `n`'s roster, and within reach |
+| `Hear(n, m)` | `m` is found by the layout or `n`'s roster, and within reach; only while `n` may find itself paired with a shard (`MayBePaired`): its roster has one with no node, or it may still take one so wrongly |
 | `Fill(n, q)` | `n` goes to a shard its roster has no node on that is up, as far as `n` hears (`Occupied`, a rule). That a node that stopped or is cut off is taken as absent is given (`Absent`, `../../5-evidence/hearsay/`). A roster that is old may send it to a shard that has a node: a move in vain |
 | `Learn(m, n)` | `m` hears `n`'s roster entry as `n` says it now |
 | `Cut(n)`, `Heal` | `n` is cut off from the rest (at most `CUTS` times); the cut heals. `Heal` is the network's premise and counted with the protocol's acts: a world where a cut stays is not one the protocol is said to finish in |
@@ -40,7 +40,7 @@ The rules a broken variant swaps out are operators of their own: `Rec`, `MayDo`,
 | property | kind | what it says |
 |---|---|---|
 | `NoStall` | invariant | while the world is feasible and the request not done, something can be done (a cut heals: `Heal` is one of the things) |
-| `Onward` | action | with no fault, no cut, no misjudged or lost thing and no move in vain (those come to an end: `MovesEnd`, `../filling/`), each step raises a bounded rank (`Keep`'s, and one for each roster entry that is as its node says it). With `NoStall`: once the faults are spent and the network is whole, the request is done. **`NoStall` and `Onward` together are `Live`** |
+| `Onward` | action | with no fault, no cut, no misjudged or lost thing and no move in vain (those come to an end: `MovesEnd`, `../filling/`), each step raises a bounded rank (`Keep`'s, and `N` for each roster entry that is as its node says it). With `NoStall`: once the faults are spent and the network is whole, the request is done. **`NoStall` and `Onward` together are `Live`** |
 | `SaysHas` | invariant | what an up node says of its log it holds: it gives every step it says |
 | `Kept` | invariant | a node that passed a step holds it |
 | `NoneEmptied`, `NoneEmptiedEver`, `NoneTakenBack` | action | as in `Keep` |
@@ -53,7 +53,7 @@ Thrift that only costs time (a step done by a node while another holds it; an as
 
 It stalls the request once a rule waits for what is said. Let a node do a step only if no node it may ask says it holds it, and take it otherwise (`MayDo <- MayDoIfNoneSays`): with true records that holds too (one who says, holds, and gives), and with records that say more it stalls in 12 states: both nodes of a stage hold step 0 and restart with it unwritten; each comes back saying that it holds it, and waits to take it of the other. So that a node says only what it can read out is needed exactly where some rule defers to what is said; the rules here defer nowhere.
 
-**A wrong guess that only costs time in one rule becomes a stall in another** where a rule reads it as a fact: an ask that brought nothing read as "it has it no more" (`gives-up`); a token the head tells was made read as "do not make it again" (`waits-when-told`); the roster read as the answer "a node is on that shard" (`roster-as-answer`, the entry of a node that stopped stays in every roster). With the rules as they are, none of them waits for another: filling a log waits for nothing, leaving waits for nothing, going to a shard with no node waits for no one's word that it may.
+**A wrong guess that only costs time in one rule becomes a stall in another** where a rule reads it as a fact: an ask that brought nothing read as "it has it no more" (`gives-up`); a token the head tells was made read as "do not make it again" (`waits-when-told`); the roster read as the answer "a node is on that shard" (`roster-as-answer`, the entry of a node that stopped stays in every roster). With the rules as they are, none of them waits for another: filling a log waits for nothing, leaving waits for the answer of a node that is there to give it and nothing else, going to a shard with no node waits for no one's word that it may.
 
 **A step of a log that cannot be read, the process running on, stalls the request.** Take the step out of the log and run on (`Unreadable <- UnreadableRunsOn`): the node's KV cache is past the hole, so neither replay (a KV cache behind the log), nor the ordinary step (a KV cache at the log's head), nor filling the log (another that holds the step) brings it back; and its record says nothing from the hole on. Where it alone held the step, whoever needs it waits for good (`runs-on-with-a-hole`, 4 states: stage 0's one node does step 0, cannot read it, and stage 1 waits). With the rule, a read that fails is a wipe: the node starts again with nothing, and a step nobody holds is made again by the nodes that have not passed it, as after any wipe.
 
@@ -63,25 +63,25 @@ It stalls the request once a rule waits for what is said. Let a node do a step o
 
 ## Worlds
 
-TLC, breadth first, 8 workers on 4 cores of a busy machine, at most 10 minutes each. Every world checks `Kept`, `SaysHas`, `NoStall`, `NoneEmptied`, `NoneTakenBack` and `Onward`; no violation in any.
+TLC, breadth first, 4 workers on 2 cores of a busy machine, at most 10 minutes each. Every world checks `Kept`, `SaysHas`, `NoStall`, `NoneEmptied`, `NoneTakenBack` and `Onward`; no violation in any.
 
 | world | what it is | distinct states | depth | time |
 |---|---|---:|---:|---:|
-| `g1n2-restarts` | 1 stage of 1 shard, 2 nodes, 2 steps; two restarts | 3,302 | 18 | 1 s |
-| `g2n2-fault` | 2 stages of 1 shard, 2 nodes, 3 steps; a restart or a wipe, a cut, a lost ask | 2,672 | 24 | 1 s |
-| `g2n3-quiet` | 2 stages, 3 nodes, 3 steps; one misjudged move | 19,926 | 31 | 3 s |
-| `g2n3-cut` | 2 stages, 3 nodes, 3 steps; one cut, healed | 25,122 | 33 | 4 s |
-| `g2n3-moves` | 2 stages, 3 nodes, 2 steps; two misjudged moves | 23,988 | 28 | 3 s |
-| `g2n3-fault` | 2 stages, 3 nodes, 2 steps; a stop, a restart or a wipe | 50,700 | 28 | 6 s |
-| `g1p2n3-fault` | 1 stage of 2 shards, 3 nodes, 2 steps; a stop, a restart or a wipe | 50,192 | 27 | 3 s |
-| `g2n3-cut-fault` | 2 stages, 3 nodes, 2 steps; a cut and a fault | 836,305 | 37 | 54 s |
-| `g2n3-faults` | 2 stages, 3 nodes, 2 steps; two faults | 1,186,538 | 40 | 1 min 2 s |
-| `g2p2n5-stop` | 2 stages of 2 shards (a handoff), 5 nodes, 2 steps of prompt; a stop | 81,980 | 32 | 13 s |
-| `g2p2n4-restart` | 2 stages of 2 shards, one node a shard: 4 nodes, 2 steps of prompt; a restart | 3,168 | 23 | 1 s |
-| `g2p2n4-wipe` | the same with a wipe alone | 2,083 | 24 | 1 s |
-| `g2n2-unread` | 2 stages of 1 shard, 2 nodes, 2 steps; a step of a log can be read no more, once | 63 | 16 | under 1 s |
-| `g2n3-unread` | the same with 3 nodes | 17,238 | 28 | 3 s |
-| `g2n3-aside` | 2 stages, 3 nodes, 2 steps; no fault; twice a node turns to a request before this one, and back | 2,056 | 18 | 1 s |
+| `g1n2-restarts` | 1 stage of 1 shard, 2 nodes, 2 steps; two restarts | 1,391 | 17 | 1 s |
+| `g2n2-fault` | 2 stages of 1 shard, 2 nodes, 3 steps; a restart or a wipe, a cut, a lost ask | 2,672 | 24 | 2 s |
+| `g2n3-quiet` | 2 stages, 3 nodes, 3 steps; one misjudged move | 10,202 | 30 | 4 s |
+| `g2n3-cut` | 2 stages, 3 nodes, 3 steps; one cut, healed | 13,446 | 32 | 5 s |
+| `g2n3-moves` | 2 stages, 3 nodes, 2 steps; two misjudged moves | 14,867 | 27 | 8 s |
+| `g2n3-fault` | 2 stages, 3 nodes, 2 steps; a stop, a restart or a wipe | 25,746 | 27 | 7 s |
+| `g1p2n3-fault` | 1 stage of 2 shards, 3 nodes, 2 steps; a stop, a restart or a wipe | 24,638 | 26 | 7 s |
+| `g2n3-cut-fault` | 2 stages, 3 nodes, 2 steps; a cut and a fault | 444,464 | 36 | 1 min 12 s |
+| `g2n3-faults` | 2 stages, 3 nodes, 2 steps; two faults | 576,773 | 39 | 1 min 51 s |
+| `g2p2n5-stop` | 2 stages of 2 shards (a handoff), 5 nodes, 2 steps of prompt; a stop | 77,347 | 32 | 48 s |
+| `g2p2n4-restart` | 2 stages of 2 shards, one node a shard: 4 nodes, 2 steps of prompt; a restart | 3,168 | 23 | 3 s |
+| `g2p2n4-wipe` | the same with a wipe alone | 2,083 | 24 | 3 s |
+| `g2n2-unread` | 2 stages of 1 shard, 2 nodes, 2 steps; a step of a log can be read no more, once | 63 | 15 | 1 s |
+| `g2n3-unread` | the same with 3 nodes | 8,526 | 27 | 5 s |
+| `g2n3-aside` | 2 stages, 3 nodes, 2 steps; no fault; twice a node turns to a request before this one, and back | 1,028 | 17 | 1 s |
 
 ## Broken variants
 
@@ -106,13 +106,13 @@ Tried and not caught: no violation of what the world checks (the configurations 
 
 | rule | variant | world (distinct states) |
 |---|---|---|
-| a node says only what it can read out (as a rule of `Live`) | `Rec <- RecHigh`, checking `NoStall`, `Kept`, `Onward` | `g1n2-restarts` (3,302); the same with 3 steps (11,355); 2 stages, 3 nodes, 2 steps, two restarts (1,003,460) |
-| a node does the next step without asking who holds it | `MayDo <- MayDoIfNoneSays`, records true | `g1n2-restarts` (3,071) |
-| a log is the request's and the stage's: kept on leaving the shard | `KeptLeaving <- KeptLeavingNone` | the world of `log-by-shard` (839,012); `g2n3-moves` (19,298); `g2p2n5-stop`, a handoff (74,364) |
-| the same, kept on turning to a request before this one | `KeptAside <- KeptAsideNone` | the world of `log-by-lane` (524); `g2n3-aside` (5,550) |
-| the roster says which stages' logs a node keeps away from its place | `AwayListed <- AwayNotListed` | `g2n3-moves` (23,988) |
-| a node does the next step whatever it was told was made (where no value is lost) | `MayDo <- MayDoIfNotTold` | the worlds of `log-by-shard` (869,652) and `log-by-lane` (266); `g2n3-moves` (23,260); with a fault it is caught (`waits-when-told`) |
-| a node fills its log at any time | `MayFill <- MayFillReplayed`: only once it has replayed its own | `g2n3-fault` (37,910): the steps it may not fill yet come to it, once it has replayed, as the sum another holds |
+| a node says only what it can read out (as a rule of `Live`) | `Rec <- RecHigh`, checking `NoStall`, `Kept`, `Onward` | `g1n2-restarts` (1,391); the same with 3 steps (4,695); 2 stages, 3 nodes, 2 steps, two restarts (492,314) |
+| a node does the next step without asking who holds it | `MayDo <- MayDoIfNoneSays`, records true | `g1n2-restarts` (1,322) |
+| a log is the request's and the stage's: kept on leaving the shard | `KeptLeaving <- KeptLeavingNone` | the world of `log-by-shard` (122,424); `g2n3-moves` (11,918); `g2p2n5-stop`, a handoff (69,731) |
+| the same, kept on turning to a request before this one | `KeptAside <- KeptAsideNone` | the world of `log-by-lane` (262); `g2n3-aside` (2,775) |
+| the roster says which stages' logs a node keeps away from its place | `AwayListed <- AwayNotListed` | `g2n3-moves` (14,867) |
+| a node does the next step whatever it was told was made (where no value is lost) | `MayDo <- MayDoIfNotTold` | the worlds of `log-by-shard` (127,156) and `log-by-lane` (133); `g2n3-moves` (14,139); with a fault it is caught (`waits-when-told`) |
+| a node fills its log at any time | `MayFill <- MayFillReplayed`: only once it has replayed its own | `g2n3-fault` (19,376): the steps it may not fill yet come to it, once it has replayed, as the sum another holds |
 
 `SaysHas` is caught by `says-more`, but it says the rule again; what the rule is for shows only with a rule that defers to what is said (`says-more-waits`).
 

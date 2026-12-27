@@ -18,5 +18,6 @@ StoreByLayout(n) == IF Believed(n) THEN {Home(n)} ELSE {}
 
 \* a node leaves its shard for another whether or not one stays there
 SparedAlways(n, q) == TRUE
+AnsweredAlways(n) == TRUE
 
 =============================================================================

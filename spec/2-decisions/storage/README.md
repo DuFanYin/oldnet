@@ -16,7 +16,7 @@ Every node comes to hear what every other says of its storage: that is the roste
 |---|---|
 | `Hear(n)`, `DeclareAbsent(n)` | `n`'s word is heard as it is now; a node that is down is taken as absent |
 | `Take(n)` | `n`'s storage lacks its shard's weights, and a node says it holds them, is up and does: they come into `n`'s storage, and are loaded from there |
-| `Fill(n, q)` | `n`, which can be spared (`Spared`: one of a lower id is on its shard), goes by itself to `q`, which no believed node is on, if it is paired with it: all the pairs of a node that can be spared and a shard with no node stand in one order (`Key`) and are taken from the first down, each node and each shard once. First come the pairs where the node has the shard's weights already, then those that leave a node with its own shard's weights behind. It does not ask whether the world is feasible |
+| `Fill(n, q)` | `n`, which can be spared (`Spared`: one of a lower id is on its shard), goes by itself to `q`, which no believed node is on, if it is paired with it and one of a lower id that is up answers it that it is on `n`'s shard (`Answered`; that a word from before the pair does not count, and what comes of one that answers and stops then, is `../filling/`'s): all the pairs of a node that can be spared and a shard with no node stand in one order (`Key`) and are taken from the first down, each node and each shard once. First come the pairs where the node has the shard's weights already, then those that leave a node with its own shard's weights behind. It does not ask whether the world is feasible |
 | `Stop(n)`, `Restart(n)`, `Wipe(n)`, `Misjudge(n)` | at most `F`, `RS`, `WP`, `MJ` times. A node starts again on its home shard; a storage is emptied with its node up or down; a node that is up is taken as absent until it is heard again |
 
 Every action but the faults is weakly fair.
@@ -48,7 +48,7 @@ Each checks `Live` and `MovesEnd`.
 
 ### Why a node asks for no feasible world
 
-It need not know whether the world is feasible, and could not be sure of it. Once every word is heard, a world that stays feasible is served all the same; in one that is not, what it does in vain is a move, and those come to an end (`MovesEnd`): a node is sent only if one of a lower id stays on its shard, to a shard no node says it is on.
+It need not know whether the world is feasible, and could not be sure of it. Once every word is heard, a world that stays feasible is served all the same; in one that is not, what it does in vain is a move, and those come to an end (`MovesEnd`): a node goes only if one of a lower id answers that it is on its shard, to a shard no node says it is on.
 
 ## Broken variants
 
@@ -58,19 +58,19 @@ In `broken/StorageBroken.tla` (which extends `Storage`), swapped in by a configu
 |---|---|---|---|
 | `says-one-besides` | `n4s3` | `Says <- SaysOneBesides`: a node says one alone of the shards its storage holds besides the layout's | `Live` violated: the last copy is one its node does not say it has |
 | `storage-by-layout` | `n3s2` | `StoreOf <- StoreByLayout`: a storage is taken to hold what the layout has it hold, whatever its node says | `Live` violated: a copy that was pulled is never counted nor asked for |
-| `leave-any-shard` | 4 nodes, 3 shards, one stop | `Spared <- SparedAlways`: a node leaves its shard for another whether or not one stays there | `Live` violated: a shard is filled by emptying another, for ever |
+| `leave-any-shard` | 4 nodes, 3 shards, one stop | `Spared <- SparedAlways`, `Answered <- AnsweredAlways`: a node leaves its shard for another whether or not one stays there | `Live` violated: a shard is filled by emptying another, for ever |
 | `leave-any-shard-for-ever` | the same | the same, looked at from what it costs | `MovesEnd` violated: nodes go on moving between two shards for ever |
 
 ## Results
 
-TLC, breadth first, 8 workers on 4 cores. No violation in the worlds, each checked whole; each broken variant is caught.
+TLC, breadth first, 4 workers on 2 cores. No violation in the worlds, each checked whole; each broken variant is caught.
 
 | configuration | distinct states | depth | time |
 |---|---:|---:|---:|
-| `n3s2` | 20,777 | 16 | 3 s |
-| `n4s2` | 91,461 | 19 | 8 s |
-| `n4s3` | 74,426 | 11 | 7 s |
-| `says-one-besides` (broken) | 37,196 | 6 | |
+| `n3s2` | 20,777 | 16 | 4 s |
+| `n4s2` | 91,461 | 19 | 10 s |
+| `n4s3` | 74,426 | 11 | 9 s |
+| `says-one-besides` (broken) | 57,416 | 6 | |
 | `storage-by-layout` (broken) | 16,752 | 9 | |
 | `leave-any-shard` (broken) | 3,440 | 6 | |
 | `leave-any-shard-for-ever` (broken) | 3,440 | 6 | |

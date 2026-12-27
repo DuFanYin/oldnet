@@ -92,7 +92,8 @@ std::vector<int32_t> to_vacant_shards(const Layout &layout, const std::vector<Pl
 	return out;
 }
 
-Mates mates(const Env &env, const Evidence &ev, const Hearsay &hearsay, const Placement &placement, const Roster &roster, int32_t q, uint64_t now)
+Mates mates(const Env &env, const Evidence &ev, const Hearsay &hearsay, const Placement &placement, const Roster &roster, int32_t q, uint64_t now,
+	    uint64_t since)
 {
 	Mates m;
 	for (int32_t x : placement.nodes_on(q)) {
@@ -105,7 +106,7 @@ Mates mates(const Env &env, const Evidence &ev, const Hearsay &hearsay, const Pl
 			continue;
 		if (m.lowest < 0 || x < m.lowest)
 			m.lowest = x;
-		if (const Entry *e = ev.answered(x); e && e->self.shard == q && (m.said < 0 || x < m.said))
+		if (const Entry *e = ev.answered(x, since); e && e->self.shard == q && (m.said < 0 || x < m.said))
 			m.said = x;
 	}
 	return m;
@@ -124,14 +125,17 @@ int32_t vacancy(const Env &env, const Hearsay &hearsay, const Roster &roster, ui
 	return mine == to.end() ? -1 : (int32_t)(mine - to.begin());
 }
 
-ToFill shard_to_fill(const Env &env, const Evidence &ev, const Hearsay &hearsay, const Placement &placement, const Roster &roster, int32_t shard, uint64_t now)
+ToFill shard_to_fill(const Env &env, const Evidence &ev, const Hearsay &hearsay, const Placement &placement, const Roster &roster, int32_t shard, uint64_t now,
+		     Matched &matched)
 {
 	ToFill f;
 	if (shard >= 0)
-		f.mates = mates(env, ev, hearsay, placement, roster, shard, now);
-	if (f.mates.lowest < 0)
-		return f;
-	const int32_t q = vacancy(env, hearsay, roster, now);
+		f.mates = mates(env, ev, hearsay, placement, roster, shard, now, matched.since);
+	const int32_t q = f.mates.lowest < 0 ? -1 : vacancy(env, hearsay, roster, now);
+	if (q != matched.to) {	// matched anew, or no more: no word answers yet what it sends from now on
+		matched = q < 0 ? Matched{} : Matched{ q, ev.stamped() };
+		f.mates.said = -1;
+	}
 	if (q < 0)
 		return f;
 	if (f.mates.said < 0)

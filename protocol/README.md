@@ -139,10 +139,10 @@ The core ends every request with the reference's tokens with every optimization 
 it may change an order, whom to ask first, when a word is said or spared, and one more piece sent. It may not change a
 value, who holds what, a "have" or "have not", or a decision.
 
-Four have a switch a node sets for itself (`Switches`): an ask kept by the node that will make the value, a parity
-piece after a run of pieces, a kept ask said again once a period only, the last window of a value asked once. Slicing
-an all-reduce (`Terms::allreduce_slices`) is the group's: it changes which values exist, so all nodes decide it alike,
-and it belongs to the graph's recipes.
+Two have a switch a node sets for itself (`Switches`): an ask kept by the node that will make the value (said again
+once a period only, and the value looked for at other nodes meanwhile), and a parity piece after a run of pieces.
+Slicing an all-reduce (`Terms::allreduce_slices`) is the group's: it changes which values exist, so all nodes decide it
+alike, and it belongs to the graph's recipes; it is set only where asks are kept as well.
 
 ## Where a new thing goes
 
